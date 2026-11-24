@@ -64,6 +64,7 @@ public:
     FormDialog(const FormDialog&) = delete;
     FormDialog& operator=(const FormDialog&) = delete;
     bool Show(HWND owner, FormDialogSpec spec, bool dark, D2D1_COLOR_F accent);
+    bool ShowModal(HWND owner, FormDialogSpec spec, bool dark, D2D1_COLOR_F accent);
     bool SetStates(const std::vector<extensions::UiStateEntry>& states);
     bool UpdateForm(const extensions::UiTree& form);
     std::optional<std::string> StateValue(const std::string& key) const;

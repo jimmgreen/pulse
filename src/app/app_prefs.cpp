@@ -206,6 +206,7 @@ void AppPrefs::ResetToDefaults() {
     toolbar_view_order = app::NormalizeToolbarViewOrder({});
     toolbar_selection = app::DefaultToolbarSelection();
     toolbar_apps.clear();
+    m_toolbar_scripts.clear();
     toolbar_app_breaks.clear();
     accent_rgb.clear();
     accent_follow_system = false;
@@ -548,6 +549,26 @@ std::wstring AppPrefs::ToJson() const {
         out += L"\"" + escaped_app + L"\"";
     }
     out += L"]";
+    if(!m_toolbar_scripts.empty())
+    {
+        out += L",\n  \"toolbar_scripts\":[";
+        bool first = true;
+        for(const auto& path : toolbar_apps)
+        {
+            const auto* script = find_toolbar_script(m_toolbar_scripts, path);
+            if(!script) continue;
+
+            std::wstring escaped_path, escaped_name, escaped_arguments;
+            pulse::json::Escape(script->m_path, escaped_path);
+            pulse::json::Escape(script->m_name, escaped_name);
+            pulse::json::Escape(script->m_arguments, escaped_arguments);
+            if(!first) out += L",";
+            first = false;
+            out += L"{\"path\":\"" + escaped_path + L"\",\"name\":\"" + escaped_name +
+                L"\",\"arguments\":\"" + escaped_arguments + L"\"}";
+        }
+        out += L"]";
+    }
     // Only the separators of apps still pinned.
     std::vector<std::wstring> breaks;
     for (const auto& app : toolbar_app_breaks)
@@ -905,6 +926,21 @@ bool AppPrefs::FromJson(const std::wstring& json) {
         for (const auto& kept : toolbar_apps) pinned = pinned || _wcsicmp(kept.c_str(), app.c_str()) == 0;
         if (!pinned) toolbar_apps.push_back(std::move(app));
     }
+    m_toolbar_scripts.clear();
+    pulse::json::ForEachElement(pulse::json::ExtractArray(json, L"toolbar_scripts"), [&](const std::wstring& row)
+    {
+        ToolbarScript script{pulse::json::ExtractString(row, L"path"),
+                             pulse::json::ExtractString(row, L"name"),
+                             pulse::json::ExtractString(row, L"arguments")};
+        if(toolbar_script_kind(script.m_path) == ToolbarScriptKind::Unsupported ||
+           script.m_name.empty() || find_toolbar_script(m_toolbar_scripts, script.m_path))
+            return;
+        const auto pinned = std::find_if(toolbar_apps.begin(), toolbar_apps.end(), [&](const std::wstring& path)
+        {
+            return _wcsicmp(path.c_str(), script.m_path.c_str()) == 0;
+        });
+        if(pinned != toolbar_apps.end()) m_toolbar_scripts.push_back(std::move(script));
+    });
     toolbar_app_breaks.clear();
     for (auto& app : pulse::json::ExtractStringArray(json, L"toolbar_app_breaks")) {
         bool pinned = false;

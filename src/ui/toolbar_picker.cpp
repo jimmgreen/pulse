@@ -387,8 +387,18 @@ private:
     const std::vector<ToolbarPickerTile>& Tiles(int page) const {
         return page == kTools ? spec_->pins : page == kSel ? spec_->selection : spec_->apps;
     }
-    size_t TileCount(int page) const {
-        return Tiles(page).size() + (page == kApps && spec_->add_app ? 1u : 0u);
+    size_t AddTileCount(int page) const
+    {
+        return page == kApps ? static_cast<size_t>(!!spec_->add_app) +
+            static_cast<size_t>(!!spec_->m_add_script) : 0;
+    }
+    size_t TileCount(int page) const
+    {
+        return Tiles(page).size() + AddTileCount(page);
+    }
+    bool IsScriptAdd(size_t index) const
+    {
+        return spec_->m_add_script && index == spec_->apps.size() + static_cast<size_t>(!!spec_->add_app);
     }
     bool IsAdd(int page, size_t i) const { return page == kApps && i >= spec_->apps.size(); }
     // A selection action whose command is pinned as a tool: the chip skips it.
@@ -449,7 +459,8 @@ private:
             }
         }
         // Arbitrary application names remain bounded, unlike built-in commands.
-        label_h_[kApps] = std::max(34.0f, height(tile_fmt_.get(), spec_->add_app_text, TileW() - 10.0f));
+        label_h_[kApps] = std::max({34.0f, height(tile_fmt_.get(), spec_->add_app_text, TileW() - 10.0f),
+            height(tile_fmt_.get(), spec_->m_add_script_text, TileW() - 10.0f)});
         note_h_[kApps] = 15.0f;
     }
 
@@ -543,8 +554,8 @@ private:
                 set_gone(i, !match);
                 if (match) shown.push_back(i);
             }
-            const bool add = page == kApps && spec_->add_app;
-            const size_t count = shown.size() + (add ? 1u : 0u);
+            const size_t add_count = AddTileCount(page);
+            const size_t count = shown.size() + add_count;
             if (count == 0) { ps.sec_top[sec] = y; continue; }
             if (titled) {
                 ps.head_shown[sec] = true;
@@ -553,7 +564,11 @@ private:
             }
             ps.sec_top[sec] = y;
             for (size_t k = 0; k < shown.size(); ++k) place(shown[k], k, y);
-            if (add) { place(spec_->apps.size(), shown.size(), y); set_gone(spec_->apps.size(), false); }
+            for(size_t i = 0; i < add_count; ++i)
+            {
+                place(spec_->apps.size() + i, shown.size() + i, y);
+                set_gone(spec_->apps.size() + i, false);
+            }
             ps.visible += count;
             y += std::ceil(static_cast<float>(count) / cols_) * (th + kTileGap) - kTileGap + kSecGap;
         }
@@ -642,7 +657,6 @@ private:
 
     void ToggleTile(int page, size_t i) {
         const uint64_t now = motion::NowMs();
-        if (page == kApps && i >= spec_->apps.size()) { AddApp(); return; }
         if (i >= Tiles(page).size()) return;
         ToolbarPickerTile& t = Tiles(page)[i];
         const size_t limit = page == kApps ? spec_->max_apps : page == kTools ? spec_->max_tools : 0;
@@ -731,11 +745,15 @@ private:
         if (spec_->on_link) spec_->on_link(page, tile, tile >= 0 ? Tiles(page)[tile].value : std::wstring{});
     }
 
-    void AddApp() {
-        if (!spec_->add_app) return;
+    void AddApp(size_t index)
+    {
+        const bool script = IsScriptAdd(index);
+        const auto& add = script ? spec_->m_add_script : spec_->add_app;
+        if(!add) return;
+
         ToolbarPickerTile row;
         busy_ = true;   // the file dialog takes the activation; stay open
-        const bool picked = spec_->add_app(hwnd_, row);
+        const bool picked = add(hwnd_, row);
         busy_ = false;
         if (!hwnd_) return;
         if (GetForegroundWindow() != hwnd_) SetForegroundWindow(hwnd_);
@@ -744,11 +762,13 @@ private:
         for (size_t i = 0; i < spec_->apps.size(); ++i) {
             ToolbarPickerTile& existing = spec_->apps[i];
             if (_wcsicmp(existing.value.c_str(), row.value.c_str()) != 0) continue;
-            if (!existing.checked && CheckedCount(kApps) < spec_->max_apps) {
-                existing.checked = true;
-                pages_[kApps].tiles[i].check_at = now;
-                Emit(kApps);
-            }
+            const bool was_checked = existing.checked;
+            const bool checked = was_checked || CheckedCount(kApps) < spec_->max_apps;
+            if(script)
+                existing = std::move(row);
+            existing.checked = checked;
+            if(checked && !was_checked) pages_[kApps].tiles[i].check_at = now;
+            if(checked && (script || !was_checked)) Emit(kApps);
             Frame();
             return;
         }
@@ -758,7 +778,7 @@ private:
         // The new tile takes the add tile's place and pops in; the add tile moves on.
         PageState& ps = pages_[kApps];
         TileAnim fresh;
-        if (!ps.tiles.empty() && spec_->add_app) fresh = ps.tiles.back();
+        if(index < ps.tiles.size()) fresh = ps.tiles[index];
         fresh.check_at = now;
         ps.tiles.insert(ps.tiles.begin() + static_cast<std::ptrdiff_t>(spec_->apps.size() - 1), fresh);
         Layout(kApps, true);
@@ -845,7 +865,7 @@ private:
         for (const auto& list : ps.sec_list)
             for (size_t i : list)
                 if (i < ps.tiles.size() && ps.tiles[i].gone.to < 0.5f) return Hit{ Part::Tile, static_cast<int>(i) };
-        if (page_ == kApps && spec_->add_app && ps.tiles.size() > spec_->apps.size())
+        if (page_ == kApps && ps.tiles.size() > spec_->apps.size())
             return Hit{ Part::Add, static_cast<int>(spec_->apps.size()) };
         return Hit{ Part::Search, -1 };
     }
@@ -948,7 +968,7 @@ private:
         case Part::Tile: ToggleTile(page_, static_cast<size_t>(hit.index)); break;
         case Part::Switch: FlipSwitch(static_cast<size_t>(hit.index)); break;
         case Part::Break: ToggleBreak(static_cast<size_t>(hit.index)); break;
-        case Part::Add: AddApp(); break;
+        case Part::Add: AddApp(static_cast<size_t>(hit.index)); break;
         default: break;
         }
     }
@@ -1225,7 +1245,8 @@ private:
             Glyph(t->glyph, D2D1::Point2F((r.left + r.right) * 0.5f, art_cy), S(21.0f),
                   Alpha(on ? pal.accent : pal.text, alpha * dim));
         }
-        const std::wstring& label = add ? spec_->add_app_text : t->label;
+        const std::wstring& label = !add ? t->label
+            : IsScriptAdd(i) ? spec_->m_add_script_text : spec_->add_app_text;
         const D2D1_COLOR_F label_color = on || hot ? pal.text : pal.sub;
         DrawWrapped(label, D2D1::RectF(r.left + S(5.0f), label_top, r.right - S(5.0f), label_bottom),
                     tile_fmt_.get(), Alpha(label_color, alpha), DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -1297,7 +1318,11 @@ private:
         // Reading order (sections, then the page order) staggers the entrance.
         std::vector<size_t> seq;
         for (const auto& list : ps.sec_list) seq.insert(seq.end(), list.begin(), list.end());
-        if (page == kApps && spec_->add_app && ps.tiles.size() > spec_->apps.size()) seq.push_back(spec_->apps.size());
+        if(page == kApps)
+        {
+            for(size_t i = spec_->apps.size(); i < ps.tiles.size(); ++i)
+                seq.push_back(i);
+        }
         for (size_t i = 0; i < ps.tiles.size(); ++i)
             if (std::find(seq.begin(), seq.end(), i) == seq.end()) seq.push_back(i);   // fading out
         const bool lifting = drag_.active && drag_.page == page;

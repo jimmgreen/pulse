@@ -6663,6 +6663,13 @@ BEGIN
     IDS_OPEN_FAILED_ACCESS_DENIED_NOTE "Windows 拒绝启动它的默认应用。可以换一个应用打开；如果 Pulse 是以受限权限启动的，请用普通方式重新启动 Pulse 后再试。"
     IDS_QUICK_PREVIEW_UNAVAILABLE "无法预览此文件"
     IDS_QUICK_PREVIEW_UNAVAILABLE_HINT "按 Enter 用默认应用打开"
+    IDS_TOOLBAR_ADD_SCRIPT "添加脚本…"
+    IDS_TOOLBAR_SCRIPT_FILTER "脚本文件"
+    IDS_TOOLBAR_SCRIPT_FOLDER "点击工具栏按钮时，脚本在当前窗格的目录中运行。"
+    IDS_TOOLBAR_SCRIPT_NAME "按钮名称"
+    IDS_TOOLBAR_SCRIPT_ARGUMENTS "参数（可选）"
+    IDS_TOOLBAR_SCRIPT_NEEDS_FOLDER "请先打开要运行脚本的文件夹。"
+    IDS_TOOLBAR_SCRIPT_NEEDS_DRIVE "请从本地或已映射到盘符的文件夹运行批处理脚本。"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13325,6 +13332,13 @@ BEGIN
     IDS_OPEN_FAILED_ACCESS_DENIED_NOTE "Windows refused to start its default app. Open it with another app, or, if Pulse was started with restricted rights, restart Pulse normally and try again."
     IDS_QUICK_PREVIEW_UNAVAILABLE "Can't preview this file"
     IDS_QUICK_PREVIEW_UNAVAILABLE_HINT "Press Enter to open it in its default app"
+    IDS_TOOLBAR_ADD_SCRIPT "Add a script…"
+    IDS_TOOLBAR_SCRIPT_FILTER "Script files"
+    IDS_TOOLBAR_SCRIPT_FOLDER "Click the toolbar button to run the script in the active pane’s folder."
+    IDS_TOOLBAR_SCRIPT_NAME "Button name"
+    IDS_TOOLBAR_SCRIPT_ARGUMENTS "Arguments (optional)"
+    IDS_TOOLBAR_SCRIPT_NEEDS_FOLDER "Open a folder to run the script."
+    IDS_TOOLBAR_SCRIPT_NEEDS_DRIVE "Run batch scripts from a folder on a local or mapped drive."
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

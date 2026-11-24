@@ -6683,5 +6683,12 @@
 #define IDS_OPEN_FAILED_ACCESS_DENIED_NOTE                                               8064
 #define IDS_QUICK_PREVIEW_UNAVAILABLE                                                    8065
 #define IDS_QUICK_PREVIEW_UNAVAILABLE_HINT                                               8066
+#define IDS_TOOLBAR_ADD_SCRIPT                                                           8067
+#define IDS_TOOLBAR_SCRIPT_FILTER                                                        8068
+#define IDS_TOOLBAR_SCRIPT_FOLDER                                                        8069
+#define IDS_TOOLBAR_SCRIPT_NAME                                                          8070
+#define IDS_TOOLBAR_SCRIPT_ARGUMENTS                                                     8071
+#define IDS_TOOLBAR_SCRIPT_NEEDS_FOLDER                                                  8072
+#define IDS_TOOLBAR_SCRIPT_NEEDS_DRIVE                                                   8073
 
 #endif  // PULSE_STRING_IDS_H

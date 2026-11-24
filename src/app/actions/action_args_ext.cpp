@@ -463,11 +463,17 @@ bool Contains(const std::wstring& hay, const std::wstring& needle) {
 
 // The pin `want` names: its name, part of it, or its program's file name.
 size_t FindToolbarApp(AppState& s, const std::wstring& want) {
-    const size_t n = s.appPrefs.toolbar_apps.size();
-    if (want.empty()) return n == 1 ? 0 : SIZE_MAX;
-    for (size_t i = 0; i < n; ++i)
-        if (_wcsicmp(ToolbarAppName(s, i).c_str(), want.c_str()) == 0) return i;
-    for (size_t i = 0; i < n; ++i) {
+    std::vector<size_t> programs;
+    for(size_t i = 0; i < s.appPrefs.toolbar_apps.size(); ++i)
+    {
+        if(!find_toolbar_script(s.appPrefs.m_toolbar_scripts, s.appPrefs.toolbar_apps[i]))
+            programs.push_back(i);
+    }
+    if(want.empty()) return programs.size() == 1 ? programs.front() : SIZE_MAX;
+    for(size_t i : programs)
+        if(_wcsicmp(ToolbarAppName(s, i).c_str(), want.c_str()) == 0) return i;
+    for(size_t i : programs)
+    {
         const std::wstring name = ToolbarAppName(s, i);
         if (Contains(name, want) || Contains(want, name) || Contains(ExeStem(s.appPrefs.toolbar_apps[i]), want))
             return i;
@@ -477,7 +483,11 @@ size_t FindToolbarApp(AppState& s, const std::wstring& want) {
 
 json::Value ToolbarAppList(AppState& s) {
     json::Value apps = json::Value::Array();
-    for (size_t i = 0; i < s.appPrefs.toolbar_apps.size(); ++i) apps.push(U8(ToolbarAppName(s, i)));
+    for(size_t i = 0; i < s.appPrefs.toolbar_apps.size(); ++i)
+    {
+        if(!find_toolbar_script(s.appPrefs.m_toolbar_scripts, s.appPrefs.toolbar_apps[i]))
+            apps.push(U8(ToolbarAppName(s, i)));
+    }
     return apps;
 }
 

@@ -493,6 +493,13 @@ bool FormDialog::Show(HWND owner, FormDialogSpec spec, bool dark, D2D1_COLOR_F a
     return true;
 }
 
+bool FormDialog::ShowModal(HWND owner, FormDialogSpec spec, bool dark, D2D1_COLOR_F accent)
+{
+    if(!Show(owner, std::move(spec), dark, accent)) return false;
+    impl_->Run();
+    return true;
+}
+
 bool FormDialog::SetStates(const std::vector<extensions::UiStateEntry>& states) {
     if (!IsOpen() || !impl_->tree.Hwnd() || !impl_->tree.SetStates(states)) return false;
     PostMessageW(impl_->hwnd, kFitMessage, 0, 0);

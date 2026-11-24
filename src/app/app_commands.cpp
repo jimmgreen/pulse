@@ -4953,7 +4953,7 @@ void ShowToolbarMore(AppState& s) {
         BeginToolbarMenuDrag(s, s.menu->DraggedCommand() - 1, s.menu->DragPoint());
         return;
     }
-    if (RunToolbarAppMenuCommand(s,cmd)) return;
+    if(RunToolbarAppMenuCommand(s, cmd, true)) return;
     if (cmd!=app::CmdNone) DispatchMenuCommand(s,cmd);
 }
 
@@ -5233,7 +5233,7 @@ void RunToolbarAction(AppState& s, bool pin, int index) {
     }
     const auto pins = ToolbarPinActions(s);
     if (index >= static_cast<int>(pins.size())) {   // pinned apps follow the commands
-        RunToolbarApp(s, static_cast<size_t>(index - static_cast<int>(pins.size())));
+        RunToolbarApp(s, static_cast<size_t>(index - static_cast<int>(pins.size())), true);
         return;
     }
     if (index < 0) return;
@@ -5337,6 +5337,7 @@ void ShowToolbarCustomize(AppState& s, int page) {
     spec.done_text = l10n::Get(l10n::StringId::ToolbarDone);
     spec.tools_tab = l10n::Get(l10n::StringId::ToolbarPickerToolsTab);
     spec.apps_tab = l10n::Get(l10n::StringId::ToolbarPickerAppsTab);
+    spec.m_add_script_text = l10n::Get(l10n::StringId::ToolbarAddScript);
     spec.sel_tab = l10n::Get(l10n::StringId::ToolbarPickerSelTab);
     spec.sel_desc = l10n::Get(l10n::StringId::ToolbarPickerSelDesc);
     spec.on_toolbar_text = l10n::Get(l10n::StringId::ToolbarPickerOnToolbar);
@@ -6419,13 +6420,23 @@ bool PickImageFile(AppState& s, std::wstring& path) {
     return ui::ShowFolderPicker(s.hwnd, spec, s.darkMode, s.accentColor, path);
 }
 
-bool PickToolbarAppFile(AppState& s, HWND owner, std::wstring& path) {
+bool PickToolbarAppFile(AppState& s, HWND owner, std::wstring& path, bool script)
+{
     ui::FolderPickerSpec spec = MakePickerSpec(s, ui::PickerMode::File);
-    spec.title = l10n::Get(l10n::StringId::ToolbarAppPickerTitle);
-    spec.filters = {{l10n::Get(l10n::StringId::ToolbarAppPickerFilter) + L" (*.exe; *.lnk)", L"*.exe;*.lnk"}};
-    wchar_t programs[MAX_PATH]{};
-    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_COMMON_PROGRAMS, nullptr, 0, programs)))
-        spec.initial_path = programs;
+    if(script)
+    {
+        spec.title = l10n::Get(l10n::StringId::ToolbarAddScript);
+        spec.filters = {{l10n::Get(l10n::StringId::ToolbarScriptFilter) + L" (*.ps1; *.bat; *.cmd)",
+                         L"*.ps1;*.bat;*.cmd"}};
+    }
+    else
+    {
+        spec.title = l10n::Get(l10n::StringId::ToolbarAppPickerTitle);
+        spec.filters = {{l10n::Get(l10n::StringId::ToolbarAppPickerFilter) + L" (*.exe; *.lnk)", L"*.exe;*.lnk"}};
+        wchar_t programs[MAX_PATH]{};
+        if(SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_COMMON_PROGRAMS, nullptr, 0, programs)))
+            spec.initial_path = programs;
+    }
     ui::FilePickerResult result;
     if (!ui::ShowFilePicker(owner ? owner : s.hwnd, spec, s.darkMode, s.accentColor, result) || result.paths.empty())
         return false;
