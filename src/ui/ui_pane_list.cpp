@@ -2558,6 +2558,42 @@ D2D1_COLOR_F FolderCardMix(const D2D1_COLOR_F& a, const D2D1_COLOR_F& b, float t
 }
 }  // namespace
 
+float MainRenderer::FolderCardLift(const std::wstring& path, bool hovered) {
+    auto& cur = folder_card_hover_[0];
+    auto& prev = folder_card_hover_[1];
+    if (hovered && cur.path != path) {
+        if (prev.path == path) std::swap(cur, prev);
+        else {
+            if (!cur.path.empty() && cur.t > 0.004f) prev = std::move(cur);
+            cur = FolderCardHover{path, 0.0f, 0.0f, motion_now_, false};
+        }
+    }
+    FolderCardHover* h = cur.path == path ? &cur : (prev.path == path ? &prev : nullptr);
+    if (!h) return 0.0f;
+    const float target = h == &cur && hovered ? 1.0f : 0.0f;
+    if (motion_now_ > h->at) {
+        float dt = static_cast<float>(std::min<uint64_t>(motion_now_ - h->at, 48)) / 1000.0f;
+        h->at = motion_now_;
+        // Slightly underdamped spring (zeta 0.72): a small settle, done in ~180 ms.
+        constexpr float k = 420.0f, c = 2.0f * 0.72f * 20.4939f;
+        while (dt > 0.0f) {
+            const float s = std::min(dt, 0.008f);
+            h->v += (k * (target - h->t) - c * h->v) * s;
+            h->t += h->v * s;
+            dt -= s;
+        }
+    }
+    if (std::fabs(target - h->t) < 0.004f && std::fabs(h->v) < 0.05f) {
+        h->t = target;
+        h->v = 0.0f;
+    } else {
+        RequestMotionFrame();
+    }
+    const float t = std::max(0.0f, h->t);
+    if (h == &prev && t == 0.0f) prev = FolderCardHover{};
+    return t;
+}
+
 void MainRenderer::DrawFolderCard(ID2D1DeviceContext* dc, const D2D1_RECT_F& dest, const ListEntryView& entry,
                                   float opacity, bool empty, bool align_bottom, D2D1_RECT_F* artwork) {
     const float side = std::min(dest.right - dest.left, dest.bottom - dest.top);
@@ -2631,14 +2667,21 @@ void MainRenderer::DrawFolderCard(ID2D1DeviceContext* dc, const D2D1_RECT_F& des
         MakeBrush(dc, color, brFolderCard_);
         return brFolderCard_.get();
     };
-    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(10.0f, 66.0f, 246.0f, 247.0f), 12.0f, 12.0f),
-                             brush(D2D1::ColorF(0.0f, 0.0f, 0.0f, dark ? 0.30f : 0.10f)));
+    // Hover: the card lifts off its shadow and its paper rises (FolderCardLift).
+    const float rise = folder_card_lift_;
+    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(10.0f, 66.0f + 4.0f * rise, 246.0f, 247.0f), 12.0f, 12.0f),
+                             brush(D2D1::ColorF(0.0f, 0.0f, 0.0f, (dark ? 0.30f : 0.10f) * (1.0f + 0.5f * rise))));
+    const D2D1_MATRIX_3X2_F card = D2D1::Matrix3x2F::Translation(0.0f, -7.0f * rise) * box;
+    dc->SetTransform(card);
     dc->FillGeometry(folder_card_geometry_.get(), brush(back));
     if (!empty) {
         const D2D1_COLOR_F paper = D2D1::ColorF(dark ? 0xE9EBEF : 0xFFFFFF);
         const D2D1_COLOR_F rule = D2D1::ColorF(dark ? 0xC9CDD4 : 0xDDE1E6);
-        const auto sheet = [&](const D2D1_RECT_F& r, float angle) {
-            dc->SetTransform(D2D1::Matrix3x2F::Rotation(angle, D2D1::Point2F((r.left + r.right) * 0.5f, r.bottom)) * box);
+        const auto sheet = [&](D2D1_RECT_F r, float angle) {
+            r.top -= 14.0f * rise;
+            r.bottom -= 14.0f * rise;
+            angle *= 1.0f + 0.6f * rise;
+            dc->SetTransform(D2D1::Matrix3x2F::Rotation(angle, D2D1::Point2F((r.left + r.right) * 0.5f, r.bottom)) * card);
             dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(r.left, r.top + 2.0f, r.right, r.bottom + 2.0f),
                                                        7.0f, 7.0f), brush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.12f)));
             dc->FillRoundedRectangle(D2D1::RoundedRect(r, 7.0f, 7.0f), brush(paper));
@@ -2647,7 +2690,7 @@ void MainRenderer::DrawFolderCard(ID2D1DeviceContext* dc, const D2D1_RECT_F& des
         };
         sheet(D2D1::RectF(30.0f, 84.0f, 150.0f, 150.0f), -5.0f);
         sheet(D2D1::RectF(104.0f, 76.0f, 228.0f, 150.0f), 4.0f);
-        dc->SetTransform(box);
+        dc->SetTransform(card);
     }
     dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(8.0f, 115.0f, 248.0f, 244.0f), 12.0f, 12.0f),
                              brush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.08f)));
@@ -2681,11 +2724,36 @@ PreviewDrawResult MainRenderer::DrawEntryThumbnail(ID2D1DeviceContext* dc,
             // The cover once the host has baked it; until then, and for folders
             // without a picture, the tinted card (never the shell icon, so a
             // tile does not change shape when its cover arrives).
-            if (folder_thumbnails_enabled_ && !entry.cloud_recall &&
+            // Hover lifts the baked card by the same 7/256 as the tinted one,
+            // over a shadow that stays put; the artwork rect does not move.
+            const float side = std::min(dest.right - dest.left, dest.bottom - dest.top);
+            const float up = folder_card_lift_ * side * (7.0f / 256.0f);
+            D2D1_MATRIX_3X2_F before;
+            dc->GetTransform(&before);
+            const auto lifted = [&] {
+                if (up <= 0.0f) return;
+                const float x0 = dest.left + (dest.right - dest.left - side) * 0.5f;
+                const float y0 = align_bottom ? dest.bottom - side : dest.top + (dest.bottom - dest.top - side) * 0.5f;
+                const float u = side / 256.0f;
+                MakeBrush(dc, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.16f * folder_card_lift_ * opacity), brFolderCard_);
+                dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x0 + 12.0f * u, y0 + 72.0f * u, x0 + 244.0f * u,
+                    y0 + 247.0f * u), 12.0f * u, 12.0f * u), brFolderCard_.get());
+                dc->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, -up) * before);
+            };
+            // The shadow goes under the bitmap, so it follows the last frame's
+            // result (the lift starts at 0, before the shadow could show).
+            FolderCardHover* hov = up <= 0.0f ? nullptr
+                : folder_card_hover_[0].path == entry.path ? &folder_card_hover_[0]
+                : folder_card_hover_[1].path == entry.path ? &folder_card_hover_[1] : nullptr;
+            if (hov && hov->cover) lifted();
+            else if (up > 0.0f) dc->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, -up) * before);
+            const bool drew = folder_thumbnails_enabled_ && !entry.cloud_recall &&
                 folder_thumbnail_cache_.Draw(dc, dest, entry.path, entry.attrs, folder_pixels, generation,
                     entry.modified_value, entry.size_value, opacity, align_bottom, artwork, false, true) ==
-                    PreviewDrawResult::Bitmap)
-                return PreviewDrawResult::Bitmap;
+                    PreviewDrawResult::Bitmap;
+            dc->SetTransform(before);
+            if (hov) hov->cover = drew;
+            if (drew) return PreviewDrawResult::Bitmap;
             DrawFolderCard(dc, dest, entry, opacity, false, align_bottom, artwork);
             return PreviewDrawResult::Bitmap;
         }
@@ -6760,6 +6828,8 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                 // A folder probed empty: neither a contents thumbnail nor the shell icon.
                 const bool empty_folder = e.is_dir && !e.record_only && vm.empty_folders.contains(src);
                 folder_card_dark_ = 0.2126f * theme.text.r + 0.7152f * theme.text.g + 0.0722f * theme.text.b > 0.5f;
+                folder_card_lift_ = folder_card_style_ && iconGrid && e.is_dir && !e.record_only && !IsHighContrast()
+                    ? FolderCardLift(e.path, hover) : 0.0f;
                 if (empty_folder && iconGrid && folder_card_style_ && !IsHighContrast()) {
                     DrawFolderCard(dc, thumbRect, e, hidden_alpha * icon_fade, true, true, &artwork);
                     artwork_hit_valid = true;
@@ -6782,6 +6852,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                         &media_duration_ms)
                         == PreviewDrawResult::Bitmap);
                 drewCloudThumbnail = drewThumbnail;
+                folder_card_lift_ = 0.0f;
                 artwork_hit_valid = artwork_hit_valid || drewThumbnail;
                 // Photos and videos look alike as thumbnails: say which program
                 // opens the file, and how long a video plays (like Explorer).

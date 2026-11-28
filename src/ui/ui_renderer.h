@@ -1215,6 +1215,9 @@ private:
     // paper peeking out of the pocket unless empty. Same box as the host card.
     void DrawFolderCard(ID2D1DeviceContext* dc, const D2D1_RECT_F& dest, const ListEntryView& entry,
                         float opacity, bool empty, bool align_bottom, D2D1_RECT_F* artwork);
+    // Hover spring of a folder card: only the hovered card and the one it
+    // left move, no work while nothing is hovered. 0 at rest, 1 lifted.
+    float FolderCardLift(const std::wstring& path, bool hovered);
     PreviewDrawResult DrawEntryThumbnail(ID2D1DeviceContext* dc, const D2D1_RECT_F& dest,
         const ListEntryView& entry, ViewMode mode, uint64_t generation, uint32_t pixels,
         float opacity, bool align_bottom, D2D1_RECT_F* artwork, uint32_t* duration = nullptr);
@@ -1397,6 +1400,9 @@ private:
     bool thumbnail_badges_ = true;
     bool folder_card_style_ = false;
     bool folder_card_dark_ = false;  // ink of the pane being drawn (DrawFolderCard)
+    float folder_card_lift_ = 0.0f;  // hover lift of the card being drawn, 0..1 (FolderCardLift)
+    struct FolderCardHover { std::wstring path; float t = 0.0f, v = 0.0f; uint64_t at = 0; bool cover = false; };
+    FolderCardHover folder_card_hover_[2];  // the hovered card, and the one settling back
     unsigned row_actions_ = 7u;
     uint32_t details_columns_ = kDetailsColumnsDefault;
     DetailsColumnOrder details_order_ = kDetailsColumnOrderDefault;
