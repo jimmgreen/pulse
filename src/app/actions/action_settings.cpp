@@ -73,6 +73,7 @@ const SetDef kSettingDefs[] = {
     SET_SW("tag_name_color", ListTagNameColor, 9, 0, 22, list_tag_name_color),
     SET_SW("selection_outline", ListSelectionOutline, 9, 0, 33, list_selection_outline),
     SET_SW("thumbnail_app_badges", ListThumbnailBadges, 9, 0, 34, list_thumbnail_badges),
+    SET_SW("folder_cards", FolderCardStyle, 9, 0, 87, folder_card_style),
     SET_SW("media_columns", MediaColumnsTitle, 9, 0, 80, media_columns),
     SET_SW("tree_sticky", SettingsTreeSticky, 9, 0, 79, list_tree_sticky),
     SET_SW("scroll_past_end", SettingsScrollPastEnd, 9, 0, 84, list_scroll_past_end),

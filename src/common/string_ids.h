@@ -2910,6 +2910,8 @@
 #define IDS_SETTINGS_NETWORK_RECENT_DESC                                                 4118
 #define IDS_SETTINGS_RECENT_ITEMS                                                        8035
 #define IDS_SETTINGS_RECENT_ITEMS_DESC                                                   8036
+#define IDS_FOLDER_CARD_STYLE                                                            8037
+#define IDS_FOLDER_CARD_STYLE_DESC                                                       8038
 #define IDS_SETTINGS_HIDDEN_SHARES_DESC                                                  4119
 #define IDS_SETTINGS_LAN_CACHE                                                           4120
 #define IDS_SETTINGS_LAN_CACHE_DESC                                                      4121

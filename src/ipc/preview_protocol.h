@@ -67,6 +67,10 @@ constexpr uint32_t kPreviewRequestFlagPreGranted64M = 1u << 10;
 // A picture inside an archive: the path is "<archive path>|<member path>"
 // ('|' never occurs in a Windows path). Quick Look's archive thumbnail view.
 constexpr uint32_t kPreviewRequestFlagArchiveMember = 1u << 11;
+// Folder artwork as a card (folder card style): the first picture inside fills
+// a tabbed card behind a frosted leaf. A folder without a picture fails, and
+// the UI draws its tinted card instead.
+constexpr uint32_t kPreviewRequestFlagFolderCard = 1u << 12;
 constexpr wchar_t kPreviewArchiveMemberSeparator = L'|';
 inline bool IsArchiveMemberPath(const std::wstring& path) noexcept {
     const size_t bar = path.find(kPreviewArchiveMemberSeparator);

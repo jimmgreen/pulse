@@ -724,6 +724,8 @@ public:
     }
     // Grid thumbnails: default-program badge and video playing time.
     void SetThumbnailBadges(bool on) { thumbnail_badges_ = on; }
+    // Icon grids draw folders as cards (cover picture or tint); off = shell folder icons.
+    void SetFolderCardStyle(bool on) { folder_card_style_ = on; }
     // Default programs changed (SHCNE_ASSOCCHANGED).
     void InvalidateOpenWithIcons() {
         open_with_icons_.InvalidateAssociations();
@@ -1209,6 +1211,10 @@ private:
     // the shell folder, no paper). Fills [x, x+size] like DrawFolderIcon.
     void DrawEmptyFolderIcon(float x, float y, float size, const Theme& theme,
                              float opacity = 1.0f);
+    // Folder card style without a cover: tinted by known folder or first tag,
+    // paper peeking out of the pocket unless empty. Same box as the host card.
+    void DrawFolderCard(ID2D1DeviceContext* dc, const D2D1_RECT_F& dest, const ListEntryView& entry,
+                        float opacity, bool empty, bool align_bottom, D2D1_RECT_F* artwork);
     PreviewDrawResult DrawEntryThumbnail(ID2D1DeviceContext* dc, const D2D1_RECT_F& dest,
         const ListEntryView& entry, ViewMode mode, uint64_t generation, uint32_t pixels,
         float opacity, bool align_bottom, D2D1_RECT_F* artwork, uint32_t* duration = nullptr);
@@ -1389,6 +1395,8 @@ private:
     bool tree_sticky_ = true;
     bool scroll_past_end_ = true;
     bool thumbnail_badges_ = true;
+    bool folder_card_style_ = false;
+    bool folder_card_dark_ = false;  // ink of the pane being drawn (DrawFolderCard)
     unsigned row_actions_ = 7u;
     uint32_t details_columns_ = kDetailsColumnsDefault;
     DetailsColumnOrder details_order_ = kDetailsColumnOrderDefault;
@@ -1707,6 +1715,9 @@ private:
     ComPtr<ID2D1PathGeometry> play_triangle_geometry_;
     // Empty-folder icon: back/front in a 24-unit box, and a 96-unit large form.
     ComPtr<ID2D1PathGeometry> empty_folder_geometry_[4];
+    ComPtr<ID2D1PathGeometry> folder_card_geometry_;  // card back, 256-unit box
+    ComPtr<ID2D1SolidColorBrush> brFolderCard_;
+    ID2D1DeviceContext* folder_card_dc_ = nullptr;  // owner of the two above
     mutable ComPtr<ID2D1SolidColorBrush> brEmptyFolder_;
     ID2D1DeviceContext* empty_folder_dc_ = nullptr; // owner of the two above
     mutable ComPtr<ID2D1SolidColorBrush> brFpsBg_;

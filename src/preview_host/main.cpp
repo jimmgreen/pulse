@@ -135,7 +135,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
                 made = preview::DecodeFolderThumbnail(path, std::clamp(req.pixel_size, 32u, 512u),
                     pixels, w, h, stride,
                     (req.flags & ipc::kPreviewRequestFlagFolderSingle) != 0,
-                    (req.flags & ipc::kPreviewRequestFlagFolderRefresh) != 0);
+                    (req.flags & ipc::kPreviewRequestFlagFolderRefresh) != 0,
+                    (req.flags & ipc::kPreviewRequestFlagFolderCard) != 0);
             response.kind = made ? ipc::PreviewContentKind::Bitmap : ipc::PreviewContentKind::Unsupported;
             response.status = made ? 0 : GetLastError() == ERROR_TIMEOUT ? ERROR_TIMEOUT : 1;
         } else if ((req.flags & ipc::kPreviewRequestFlagArchiveMember) != 0) {

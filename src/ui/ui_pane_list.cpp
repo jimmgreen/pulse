@@ -32,7 +32,9 @@
 #include <windowsx.h>
 #include <d2d1effects.h>
 #include <shlwapi.h>
+#include <shlobj.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cwchar>
 #include <cwctype>
@@ -2524,6 +2526,137 @@ void MainRenderer::DrawEmptyFolderIcon(float x, float y, float size, const Theme
     dc->SetTransform(previous);
 }
 
+namespace {
+// Known folders get their own card color. The shell is asked once where they
+// really live (redirected or not); a draw is then six length checks.
+enum class FolderCardKind { Amber, Documents, Downloads, Pictures, Music, Videos, Desktop };
+FolderCardKind KnownFolderCardKind(const std::wstring& path) {
+    struct Known { std::wstring path; FolderCardKind kind = FolderCardKind::Amber; };
+    static const std::array<Known, 6> known = [] {
+        const std::pair<const KNOWNFOLDERID*, FolderCardKind> ids[] = {
+            {&FOLDERID_Documents, FolderCardKind::Documents}, {&FOLDERID_Downloads, FolderCardKind::Downloads},
+            {&FOLDERID_Pictures, FolderCardKind::Pictures}, {&FOLDERID_Music, FolderCardKind::Music},
+            {&FOLDERID_Videos, FolderCardKind::Videos}, {&FOLDERID_Desktop, FolderCardKind::Desktop}};
+        std::array<Known, 6> out{};
+        for (size_t i = 0; i < out.size(); ++i) {
+            PWSTR found = nullptr;
+            if (SUCCEEDED(SHGetKnownFolderPath(*ids[i].first, KF_FLAG_DONT_VERIFY, nullptr, &found)) && found)
+                out[i] = {found, ids[i].second};
+            CoTaskMemFree(found);
+        }
+        return out;
+    }();
+    std::wstring_view p(path);
+    while (p.size() > 3 && (p.back() == L'\\' || p.back() == L'/')) p.remove_suffix(1);
+    for (const auto& k : known)
+        if (!k.path.empty() && k.path.size() == p.size() && _wcsnicmp(k.path.c_str(), p.data(), p.size()) == 0)
+            return k.kind;
+    return FolderCardKind::Amber;
+}
+D2D1_COLOR_F FolderCardMix(const D2D1_COLOR_F& a, const D2D1_COLOR_F& b, float t) {
+    return D2D1::ColorF(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t);
+}
+}  // namespace
+
+void MainRenderer::DrawFolderCard(ID2D1DeviceContext* dc, const D2D1_RECT_F& dest, const ListEntryView& entry,
+                                  float opacity, bool empty, bool align_bottom, D2D1_RECT_F* artwork) {
+    const float side = std::min(dest.right - dest.left, dest.bottom - dest.top);
+    if (!dc || side <= 1.0f || opacity <= 0.0f) return;
+    if (folder_card_dc_ != dc) {
+        folder_card_geometry_.reset();
+        brFolderCard_.reset();
+        folder_card_dc_ = dc;
+    }
+    if (!folder_card_geometry_.get()) {
+        ComPtr<ID2D1Factory> factory;
+        dc->GetFactory(&factory);
+        ComPtr<ID2D1PathGeometry> geometry;
+        ComPtr<ID2D1GeometrySink> sink;
+        if (!factory.get() || FAILED(factory->CreatePathGeometry(&geometry)) || FAILED(geometry->Open(&sink)))
+            return;
+        const auto arc = [&](D2D1_POINT_2F to, float r) {
+            sink->AddArc(D2D1::ArcSegment(to, D2D1::SizeF(r, r), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                                          D2D1_ARC_SIZE_SMALL));
+        };
+        // folder_thumbnail.cpp CardBackPath, in the same 256-unit box.
+        sink->BeginFigure({8.0f, 60.0f}, D2D1_FIGURE_BEGIN_FILLED);
+        arc({16.0f, 52.0f}, 8.0f);
+        sink->AddLine({84.0f, 52.0f});
+        sink->AddBezier(D2D1::BezierSegment({90.0f, 52.0f}, {93.0f, 54.0f}, {96.0f, 57.0f}));
+        sink->AddLine({101.0f, 62.0f});
+        sink->AddBezier(D2D1::BezierSegment({103.0f, 63.5f}, {105.0f, 64.0f}, {108.0f, 64.0f}));
+        sink->AddLine({236.0f, 64.0f});
+        arc({248.0f, 76.0f}, 12.0f);
+        sink->AddLine({248.0f, 232.0f});
+        arc({236.0f, 244.0f}, 12.0f);
+        sink->AddLine({20.0f, 244.0f});
+        arc({8.0f, 232.0f}, 12.0f);
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        if (FAILED(sink->Close())) return;
+        folder_card_geometry_ = std::move(geometry);
+    }
+    const bool dark = folder_card_dark_;
+    D2D1_COLOR_F back, front;
+    if (empty) {  // DrawEmptyFolderIcon's slate
+        back = D2D1::ColorF(dark ? 0x5F6E88 : 0x7F8DA6);
+        front = D2D1::ColorF(dark ? 0x8090AB : 0xA3AFC3);
+    } else if (entry.tag_dot_count > 0) {
+        const D2D1_COLOR_F tag = entry.tag_dots[0];
+        back = FolderCardMix(tag, D2D1::ColorF(0.0f, 0.0f, 0.0f), 0.18f);
+        front = FolderCardMix(tag, D2D1::ColorF(1.0f, 1.0f, 1.0f), dark ? 0.12f : 0.30f);
+    } else {
+        static constexpr uint32_t kLight[][2] = {{0xE5A12A, 0xFFC94D}, {0x2E9A72, 0x5EC79E}, {0x2D7CD6, 0x62A8F0},
+            {0x8760D0, 0xAF8FEA}, {0xD5548A, 0xF08AB1}, {0xDC5F45, 0xF4957A}, {0x55708F, 0x89A2C0}};
+        static constexpr uint32_t kDark[][2] = {{0xB9821F, 0xE0AA3E}, {0x23785A, 0x3FA37E}, {0x245FA6, 0x4386D0},
+            {0x674A9F, 0x8C6FC9}, {0xA6416B, 0xC8648F}, {0xAC4A36, 0xD06F57}, {0x435870, 0x6A84A2}};
+        const auto& c = (dark ? kDark : kLight)[static_cast<int>(KnownFolderCardKind(entry.path))];
+        back = D2D1::ColorF(c[0]);
+        front = D2D1::ColorF(c[1]);
+    }
+    const float x0 = dest.left + (dest.right - dest.left - side) * 0.5f;
+    const float y0 = align_bottom ? dest.bottom - side : dest.top + (dest.bottom - dest.top - side) * 0.5f;
+    const float k = side / 256.0f;
+    if (artwork) *artwork = D2D1::RectF(x0 + 8.0f * k, y0 + 52.0f * k, x0 + 248.0f * k, y0 + 244.0f * k);
+    D2D1_MATRIX_3X2_F previous;
+    dc->GetTransform(&previous);
+    const D2D1_MATRIX_3X2_F box = D2D1::Matrix3x2F::Scale(k, k) * D2D1::Matrix3x2F::Translation(x0, y0) * previous;
+    dc->SetTransform(box);
+    // One layer keeps overlapping parts from showing through while faded.
+    const bool layered = opacity < 0.999f;
+    if (layered)
+        dc->PushLayer(D2D1::LayerParameters1(D2D1::RectF(0.0f, 40.0f, 256.0f, 256.0f), nullptr,
+                                             D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), opacity,
+                                             nullptr, D2D1_LAYER_OPTIONS1_NONE), nullptr);
+    const auto brush = [&](const D2D1_COLOR_F& color) {
+        MakeBrush(dc, color, brFolderCard_);
+        return brFolderCard_.get();
+    };
+    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(10.0f, 66.0f, 246.0f, 247.0f), 12.0f, 12.0f),
+                             brush(D2D1::ColorF(0.0f, 0.0f, 0.0f, dark ? 0.30f : 0.10f)));
+    dc->FillGeometry(folder_card_geometry_.get(), brush(back));
+    if (!empty) {
+        const D2D1_COLOR_F paper = D2D1::ColorF(dark ? 0xE9EBEF : 0xFFFFFF);
+        const D2D1_COLOR_F rule = D2D1::ColorF(dark ? 0xC9CDD4 : 0xDDE1E6);
+        const auto sheet = [&](const D2D1_RECT_F& r, float angle) {
+            dc->SetTransform(D2D1::Matrix3x2F::Rotation(angle, D2D1::Point2F((r.left + r.right) * 0.5f, r.bottom)) * box);
+            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(r.left, r.top + 2.0f, r.right, r.bottom + 2.0f),
+                                                       7.0f, 7.0f), brush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.12f)));
+            dc->FillRoundedRectangle(D2D1::RoundedRect(r, 7.0f, 7.0f), brush(paper));
+            dc->FillRectangle(D2D1::RectF(r.left + 12.0f, r.top + 14.0f, r.right - 12.0f, r.top + 18.0f), brush(rule));
+            dc->FillRectangle(D2D1::RectF(r.left + 12.0f, r.top + 25.0f, r.right - 34.0f, r.top + 29.0f), brush(rule));
+        };
+        sheet(D2D1::RectF(30.0f, 84.0f, 150.0f, 150.0f), -5.0f);
+        sheet(D2D1::RectF(104.0f, 76.0f, 228.0f, 150.0f), 4.0f);
+        dc->SetTransform(box);
+    }
+    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(8.0f, 115.0f, 248.0f, 244.0f), 12.0f, 12.0f),
+                             brush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.08f)));
+    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(8.0f, 118.0f, 248.0f, 244.0f), 12.0f, 12.0f), brush(front));
+    dc->DrawLine({20.0f, 119.6f}, {236.0f, 119.6f}, brush(D2D1::ColorF(1.0f, 1.0f, 1.0f, dark ? 0.28f : 0.55f)), 1.6f);
+    if (layered) dc->PopLayer();
+    dc->SetTransform(previous);
+}
+
 PreviewDrawResult MainRenderer::DrawEntryThumbnail(ID2D1DeviceContext* dc,
     const D2D1_RECT_F& dest, const ListEntryView& entry, ViewMode mode,
     uint64_t generation, uint32_t pixels, float opacity, bool align_bottom,
@@ -2534,13 +2667,28 @@ PreviewDrawResult MainRenderer::DrawEntryThumbnail(ID2D1DeviceContext* dc,
                           mode == ViewMode::ExtraLargeIcons;
         const bool drive_root = (entry.path.size() == 3 && entry.path[1] == L':') ||
             (entry.path.size() == 7 && entry.path.starts_with(L"\\\\?\\") && entry.path[5] == L':');
-        if (!folder_thumbnails_enabled_ || !grid || entry.is_link || entry.record_only || entry.cloud_recall || drive_root || IsHighContrast())
+        const bool card = folder_card_style_ && grid && !entry.is_link && !entry.record_only && !drive_root &&
+                          !IsHighContrast();
+        if (!card && (!folder_thumbnails_enabled_ || !grid || entry.is_link || entry.record_only ||
+                      entry.cloud_recall || drive_root || IsHighContrast()))
             return PreviewDrawResult::Failed;
         // Folder composites need only their on-screen resolution. In particular
         // a 96 px large icon should not consume a 256 px CPU+GPU cache slot.
         const float edge = std::max(dest.right - dest.left, dest.bottom - dest.top);
         const uint32_t folder_pixels = edge <= 64.0f ? 64 : edge <= 128.0f ? 128 :
                                        edge <= 256.0f ? 256 : 512;
+        if (card) {
+            // The cover once the host has baked it; until then, and for folders
+            // without a picture, the tinted card (never the shell icon, so a
+            // tile does not change shape when its cover arrives).
+            if (folder_thumbnails_enabled_ && !entry.cloud_recall &&
+                folder_thumbnail_cache_.Draw(dc, dest, entry.path, entry.attrs, folder_pixels, generation,
+                    entry.modified_value, entry.size_value, opacity, align_bottom, artwork, false, true) ==
+                    PreviewDrawResult::Bitmap)
+                return PreviewDrawResult::Bitmap;
+            DrawFolderCard(dc, dest, entry, opacity, false, align_bottom, artwork);
+            return PreviewDrawResult::Bitmap;
+        }
         return folder_thumbnail_cache_.Draw(dc, dest, entry.path, entry.attrs, folder_pixels,
             generation, entry.modified_value, entry.size_value, opacity, align_bottom, artwork,
             mode == ViewMode::MediumIcons);
@@ -6611,7 +6759,11 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                 uint32_t media_duration_ms = 0;
                 // A folder probed empty: neither a contents thumbnail nor the shell icon.
                 const bool empty_folder = e.is_dir && !e.record_only && vm.empty_folders.contains(src);
-                if (empty_folder) {
+                folder_card_dark_ = 0.2126f * theme.text.r + 0.7152f * theme.text.g + 0.0722f * theme.text.b > 0.5f;
+                if (empty_folder && iconGrid && folder_card_style_ && !IsHighContrast()) {
+                    DrawFolderCard(dc, thumbRect, e, hidden_alpha * icon_fade, true, true, &artwork);
+                    artwork_hit_valid = true;
+                } else if (empty_folder) {
                     // Both forms put their ink at x 1/12..11/12, y 1/6..5/6: rest it
                     // on the name baseline like the shell artwork below.
                     const float align_bottom = iconGrid ? renderedIconSize / 6.0f : 0.0f;

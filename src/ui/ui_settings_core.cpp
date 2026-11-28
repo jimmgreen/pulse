@@ -1171,6 +1171,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         toggle(lay.list_style_row[4],I::ListSelectionOutline,I::ListSelectionOutlineDesc,L"\xE8B3",vm.settings_list_selection_outline,33);
         toggle(lay.list_style_row[5],I::ListThumbnailBadges,I::ListThumbnailBadgesDesc,L"\xE8B9",vm.settings_list_thumbnail_badges,34);
         toggle(lay.list_style_row[6],I::MediaColumnsTitle,I::MediaColumnsDesc,L"\xE714",vm.settings_media_columns,80);
+        toggle(lay.list_style_row[7],I::FolderCardStyle,I::FolderCardStyleDesc,L"\xE8B7",vm.settings_folder_card_style,87);
         if(lay.thumb_cache_row.bottom>lay.thumb_cache_row.top) {
             // 缩略图缓存: usage bar against the 512 MB budget, then 清除缓存.
             const auto& r=lay.thumb_cache_row;

@@ -6631,4 +6631,6 @@ BEGIN
     IDS_SETTINGS_SIDEBAR_NEW_TAB_DESC "收藏、快速存取、磁碟、網路等側欄項目都新開分頁，已開啟的位置直接切換過去"
     IDS_SETTINGS_RECENT_ITEMS "記錄最近使用的檔案和資料夾"
     IDS_SETTINGS_RECENT_ITEMS_DESC "關閉後不再記錄新項目；現有項目會保留，直到手動清除。"
+    IDS_FOLDER_CARD_STYLE "卡片式資料夾"
+    IDS_FOLDER_CARD_STYLE_DESC "圖示檢視中資料夾顯示為卡片：有圖片時以第一張圖片作封面，否則依資料夾類型或標籤著色。"
 END

@@ -2730,6 +2730,15 @@ int wmain(int argc, wchar_t** argv) {
     parsed_prefs.recent_items_enabled = false;
     passed &= Report("older preferences keep recording recent items",
         parsed_prefs.FromJson(L"{}") && parsed_prefs.recent_items_enabled);
+    passed &= Report("folder cards are off by default", !prefs.folder_card_style);
+    settings_ui.ToggleUi(87);
+    passed &= Report("folder card switch turns on and persists",
+        prefs.folder_card_style && parsed_prefs.FromJson(prefs.ToJson()) && parsed_prefs.folder_card_style);
+    settings_ui.ToggleUi(87);
+    passed &= Report("folder card switch turns back off", !prefs.folder_card_style);
+    parsed_prefs.folder_card_style = true;
+    passed &= Report("older preferences keep shell folder icons",
+        parsed_prefs.FromJson(L"{}") && !parsed_prefs.folder_card_style);
     passed &= Report("confirm before deleting setting has localized text",
         !pulse::l10n::Get(pulse::l10n::StringId::SettingsConfirmDelete).empty() &&
         !pulse::l10n::Get(pulse::l10n::StringId::SettingsConfirmDeleteDesc).empty() &&

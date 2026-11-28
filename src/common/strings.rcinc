@@ -6633,6 +6633,8 @@ BEGIN
     IDS_SETTINGS_SIDEBAR_NEW_TAB_DESC "收藏、快速访问、磁盘、网络等侧栏项目都新开标签页，已打开的位置直接切换过去"
     IDS_SETTINGS_RECENT_ITEMS "记录最近使用的文件和文件夹"
     IDS_SETTINGS_RECENT_ITEMS_DESC "关闭后不再记录新项目；已有项目会保留，直到手动清除。"
+    IDS_FOLDER_CARD_STYLE "卡片式文件夹"
+    IDS_FOLDER_CARD_STYLE_DESC "图标视图中文件夹显示为卡片：有图片时以第一张图片作封面，否则按文件夹类型或标签着色。"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13265,6 +13267,8 @@ BEGIN
     IDS_SETTINGS_SIDEBAR_NEW_TAB_DESC "Starred, Quick access, drives, network and other sidebar items open in a new tab; a location that is already open is switched to"
     IDS_SETTINGS_RECENT_ITEMS "Record recently used files and folders"
     IDS_SETTINGS_RECENT_ITEMS_DESC "Turning this off stops new records; existing items remain until manually cleared."
+    IDS_FOLDER_CARD_STYLE "Folder cards"
+    IDS_FOLDER_CARD_STYLE_DESC "In icon views, folders appear as cards: the first picture inside becomes the cover, otherwise the card takes the folder's kind or tag color."
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.
