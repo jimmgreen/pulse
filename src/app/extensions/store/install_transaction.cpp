@@ -1,4 +1,5 @@
 #include "install_transaction.h"
+#include "../custom_trusted_publishers.h"
 #include "install_rename.h"
 #include "publisher_trust.h"
 #include "installed_store.h"
@@ -220,7 +221,16 @@ const Value* Entry(const Value& registry, const std::string& id) {
 }
 std::string Policy(Session& session, const VerifiedPackage& package) {
     const auto path = session.root / L"signature-policy.json";
-    if (!Exists(path)) Fail("publisher_trust_required");
+    if (!Exists(path)) {
+        const auto builtin_key = LookupBuiltInTrustedPublisherKey(package.PublisherId());
+        if (!builtin_key.empty() && builtin_key == package.PublisherKey()) {
+            std::string error;
+            if (!VerifyPackageSignature(package.ManifestBytes(), package.SignatureBytes(), {}, error))
+                Fail("store_publisher_policy:" + error);
+            return {};
+        }
+        Fail("publisher_trust_required");
+    }
     auto bytes = Read(path, kMaxStoreRegistryBytes, &session.pins);
     // Verify against the store policy again, not just the catalog's publisher.
     std::string error;
@@ -460,7 +470,8 @@ StoredPrivate VerifyStoredPrivate(Session& session, const Value& entry, const st
         signed_by = Value::Object();
     } else {
         const auto signature = Read(session.root / L"versions" / (revision + ".sig.json"), 16384, &session.pins);
-        const auto policy = Read(session.root / L"signature-policy.json", kMaxStoreRegistryBytes, &session.pins);
+        const auto policy_path = session.root / L"signature-policy.json";
+        const auto policy = Exists(policy_path) ? Read(policy_path, kMaxStoreRegistryBytes, &session.pins) : std::string{};
         std::string error;
         if (!VerifyPackageSignature(bytes, signature, policy, error)) Fail("store_signature:" + error);
         if (!json::Parse(signature, signed_by) || signed_by.get_string("publisher").empty()) Fail("stored_publisher_required");
@@ -624,6 +635,13 @@ TrustProposal Trust(Session& session, const VerifiedPackage& package) {
     for (const auto& pin : pins.items()) if (pin.get_string("id") == package.PublisherId()) {
         if (pin.get_string("publicKey") != package.PublisherKey()) Fail("publisher_key_changed");
         review.already_trusted = true;
+    }
+    if (!review.already_trusted) {
+        const auto builtin_key = LookupBuiltInTrustedPublisherKey(package.PublisherId());
+        if (!builtin_key.empty()) {
+            if (builtin_key != package.PublisherKey()) Fail("publisher_key_changed");
+            review.already_trusted = true;
+        }
     }
     if (!review.already_trusted) {
         if (pins.size() >= 32) Fail("publisher_policy_full");

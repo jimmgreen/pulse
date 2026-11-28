@@ -1,4 +1,5 @@
 #include "install_service.h"
+#include "../custom_trusted_publishers.h"
 #include "install_rename.h"
 #include "../package_revision.h"
 #include "../package_signature.h"
@@ -508,6 +509,10 @@ bool CommitUnsignedLocalInstall(const fs::path& root, const VerifiedPackage& pac
     }
 }
 void CollectKnownPolicyPublishers(const fs::path& store_root, std::vector<Publisher>& out) {
+    for (const auto& builtin : kBuiltInTrustedPublishers) {
+        const bool exists = std::any_of(out.begin(), out.end(), [&](const Publisher& p) { return p.id == builtin.id; });
+        if (!exists) out.push_back(Publisher{std::string(builtin.id), std::string(builtin.name), std::string(builtin.public_key), {}, false});
+    }
     try {
         UnsignedStoreSession session(store_root, false, true);
         if (!session.root_exists || !LocalExists(session.root / L"signature-policy.json")) return;
