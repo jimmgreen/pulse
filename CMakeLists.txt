@@ -1235,7 +1235,6 @@ add_executable(pulse_background_image_test
     src/ui/background_image_layout.cpp)
 target_link_libraries(pulse_background_image_test PRIVATE
     winhttp shlwapi ole32 user32 pulse_localization)
-pulse_enable_lumatext(pulse_background_image_test)
 
 # A swap chain that cannot be resized is rebuilt, never left without a target
 # (white window after the monitor it was on went away).

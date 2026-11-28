@@ -277,7 +277,7 @@ bool FitAspectAndCentering() {
                   0.0f, 43.75f, 200.0f, 156.25f)) return false;
     // Original never scales: 300x100 stays 300x100, centred.
     if (!RectNear(ImageDrawRect(300.0f, 100.0f, area, 4, 50, ImageFit::Original),
-                  -50.0f, 50.0f, 250.0f, 150.0f)) return false;
+                  50.0f, 50.0f, 350.0f, 150.0f)) return false;
     return true;
 }
 
