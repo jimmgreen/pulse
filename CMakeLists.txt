@@ -23,6 +23,20 @@ if(PULSE_WIN81_CANDIDATE AND MSVC_VERSION GREATER_EQUAL 1950)
 endif()
 
 add_compile_options(/utf-8 /permissive- /W4 /EHsc)
+
+# AddressSanitizer test builds, in a build directory of their own:
+#   cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DPULSE_ASAN=ON -B build-asan
+# then run tests from a vcvars prompt (the ASan runtime DLL is on its PATH),
+# or with scripts/run_asan_tests.ps1. Never for release builds.
+option(PULSE_ASAN "Build with AddressSanitizer (test builds only)" OFF)
+if(PULSE_ASAN)
+    add_compile_options(/fsanitize=address /Zi)
+    add_link_options(/INCREMENTAL:NO /DEBUG)
+    # Rust and prebuilt libraries have no container annotations; without
+    # these the linker rejects the mix (annotate_vector mismatch).
+    add_compile_definitions(_DISABLE_VECTOR_ANNOTATION _DISABLE_STRING_ANNOTATION)
+endif()
+
 # Expose optional SDK COM interfaces; runtime calls are capability-checked.
 add_compile_definitions(UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0603 WINVER=0x0603 _WIN32_IE=0x0A00 NTDDI_VERSION=NTDDI_WIN10_NI)
 
