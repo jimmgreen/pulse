@@ -2,6 +2,7 @@
 
 #include <winternl.h>
 #include <psapi.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
 #include <atomic>
@@ -30,12 +31,16 @@ struct MarkEntry {
     int occurrence;
     double ms;
     DWORD thread;
+    double private_mb;   // PULSE_STARTUP_TRACE=2 (memory mode) only
+    double working_mb;
+    int threads;
 };
 
 struct DllEntry {
     wchar_t name[48];
     double ms;
     DWORD thread;
+    double private_mb;
 };
 
 struct MessageEntry {
@@ -57,6 +62,12 @@ using RegisterFn = LONG(NTAPI*)(ULONG flags, DllNotificationFn fn, PVOID context
 constexpr ULONG kDllLoaded = 1;
 
 int g_state = 0;  // 0 unknown, 1 enabled, -1 disabled; set on the UI thread
+// PULSE_STARTUP_TRACE=2: every mark and DLL load also records the private
+// bytes (and marks the working set and thread count), ticks every 10 s and
+// the trace is written after 90 s, so memory can be pinned to a phase.
+bool g_memory = false;
+constexpr UINT_PTR kTickTimerId = 0x50545254;  // 'PTRT'
+int g_ticks = 0;
 ULONGLONG g_created = 0;
 DWORD g_main_thread = 0;
 struct CounterEntry { const char* label; double value; };
@@ -83,6 +94,29 @@ double SinceCreation() noexcept {
     return static_cast<double>(NowFileTime() - g_created) / 10000.0;
 }
 
+void Memory(double& private_mb, double& working_mb) noexcept {
+    PROCESS_MEMORY_COUNTERS_EX counters{};
+    counters.cb = sizeof(counters);
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),
+                                sizeof(counters))) {
+        private_mb = static_cast<double>(counters.PrivateUsage) / (1024.0 * 1024.0);
+        working_mb = static_cast<double>(counters.WorkingSetSize) / (1024.0 * 1024.0);
+    }
+}
+
+int ThreadCount() noexcept {
+    const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE) return -1;
+    THREADENTRY32 entry{};
+    entry.dwSize = sizeof(entry);
+    int count = 0;
+    const DWORD self = GetCurrentProcessId();
+    for (BOOL ok = Thread32First(snap, &entry); ok; ok = Thread32Next(snap, &entry))
+        if (entry.th32OwnerProcessID == self) ++count;
+    CloseHandle(snap);
+    return count;
+}
+
 VOID CALLBACK OnDllNotification(ULONG reason, const DllNotificationData* data, PVOID) {
     // Runs under the loader lock: no allocation, no further loads.
     if (reason != kDllLoaded || !data || !data->base_name) return;
@@ -95,6 +129,11 @@ VOID CALLBACK OnDllNotification(ULONG reason, const DllNotificationData* data, P
     entry.name[chars] = L'\0';
     entry.ms = SinceCreation();
     entry.thread = GetCurrentThreadId();
+    entry.private_mb = 0.0;
+    if (g_memory) {
+        double working = 0.0;
+        Memory(entry.private_mb, working);
+    }
 }
 
 bool Enabled() noexcept {
@@ -109,6 +148,7 @@ bool Enabled() noexcept {
     GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
     g_created = (static_cast<ULONGLONG>(created.dwHighDateTime) << 32) | created.dwLowDateTime;
     g_main_thread = GetCurrentThreadId();
+    g_memory = value[0] == L'2';
     g_state = 1;
     DWORD bytes = 0;
     if (K32EnumProcessModules(GetCurrentProcess(), g_static_modules, sizeof(g_static_modules), &bytes))
@@ -139,6 +179,8 @@ void Flush() noexcept {
     for (size_t i = 0; i < g_mark_count; ++i) {
         const MarkEntry& m = g_marks[i];
         const bool other = m.thread != g_main_thread;
+        if (g_memory)
+            fwprintf(f, L"%9.2f  priv %7.1f MB  ws %7.1f MB  thr %3d  ", m.ms, m.private_mb, m.working_mb, m.threads);
         if (m.occurrence > 1)
             fwprintf(f, L"%9.2f  +%8.2f  %hs#%d%ls\n", m.ms, m.ms - prev, m.label, m.occurrence,
                      other ? L"  [worker]" : L"");
@@ -161,14 +203,25 @@ void Flush() noexcept {
     const size_t dlls = (std::min)(g_dll_count.load(std::memory_order_relaxed), kMaxDlls);
     fwprintf(f, L"\n# DLLs loaded after the first mark (%zu)\n", dlls);
     for (size_t i = 0; i < dlls; ++i)
-        fwprintf(f, L"%9.2f  %ls%ls\n", g_dlls[i].ms, g_dlls[i].name,
+        fwprintf(f, L"%9.2f  %7.1f MB  %ls%ls\n", g_dlls[i].ms, g_dlls[i].private_mb, g_dlls[i].name,
                  g_dlls[i].thread != g_main_thread ? L"  [worker]" : L"");
     fclose(f);
 }
 
 VOID CALLBACK OnFlushTimer(HWND hwnd, UINT, UINT_PTR id, DWORD) {
     KillTimer(hwnd, id);
+    KillTimer(hwnd, kTickTimerId);
     Flush();
+}
+
+VOID CALLBACK OnTickTimer(HWND hwnd, UINT, UINT_PTR id, DWORD) {
+    static const char* const kLabels[] = {"idle_10s", "idle_20s", "idle_30s", "idle_40s", "idle_50s",
+                                          "idle_60s", "idle_70s", "idle_80s"};
+    if (g_ticks >= static_cast<int>(ARRAYSIZE(kLabels))) {
+        KillTimer(hwnd, id);
+        return;
+    }
+    Mark(kLabels[g_ticks++]);
 }
 
 // Earliest point the CRT reaches in this image: the gap from process creation
@@ -188,8 +241,16 @@ void Mark(const char* label) noexcept {
     int occurrence = 1;
     for (size_t i = 0; i < g_mark_count; ++i)
         if (g_marks[i].label == label) ++occurrence;
-    if (occurrence <= 3 && g_mark_count < kMaxMarks)
-        g_marks[g_mark_count++] = {label, occurrence, SinceCreation(), GetCurrentThreadId()};
+    const bool keep = occurrence <= 3 && g_mark_count < kMaxMarks;
+    ReleaseSRWLockExclusive(&g_lock);
+    if (!keep) return;
+    MarkEntry entry{label, occurrence, SinceCreation(), GetCurrentThreadId(), 0.0, 0.0, 0};
+    if (g_memory) {
+        Memory(entry.private_mb, entry.working_mb);
+        entry.threads = ThreadCount();
+    }
+    AcquireSRWLockExclusive(&g_lock);
+    if (g_mark_count < kMaxMarks) g_marks[g_mark_count++] = entry;
     ReleaseSRWLockExclusive(&g_lock);
 }
 
@@ -209,6 +270,10 @@ void Counter(const char* label, double value) noexcept {
 
 void ScheduleFlush(HWND hwnd, UINT delay_ms) noexcept {
     if (!Enabled() || g_flushed) return;
+    if (g_memory && hwnd) {
+        delay_ms = 90000;
+        SetTimer(hwnd, kTickTimerId, 10000, OnTickTimer);
+    }
     if (!hwnd || !SetTimer(hwnd, kFlushTimerId, delay_ms, OnFlushTimer)) Flush();
 }
 
