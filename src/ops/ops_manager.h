@@ -502,6 +502,18 @@ public:
     void EnableArchiveOpenFallback() { archive_open_fallback_enabled_ = true; }
     void SetCustomOpenFallbackExtensions(std::vector<std::wstring> extensions);
     std::vector<std::wstring> TakeArchiveOpenFallbacks();
+    // An open the open thread could not do (default app, terminal, menu
+    // command). The UI thread shows it in a Pulse dialog: a MessageBox from
+    // the worker looked foreign and could not offer another way.
+    struct OpenFailure {
+        std::wstring title;    // what failed
+        std::wstring path;     // the item (may be empty)
+        std::wstring detail;   // system text and code
+        DWORD error = 0;
+        bool offer_open_with = false;   // a file whose default app failed
+    };
+    std::vector<OpenFailure> TakeOpenFailures();
+    bool HasOpenFailures() const;
 
     // Shell "properties" verb on the ops worker thread. Compile-verified only
     // in 1B-2; wired to the context menu but exercised manually.
@@ -950,6 +962,8 @@ private:
     std::atomic<bool> archive_open_fallback_enabled_{false};
     std::vector<std::wstring> custom_open_fallback_extensions_;
     std::vector<std::wstring> archive_open_fallbacks_;
+    std::vector<OpenFailure> open_failures_;   // guarded by open_mutex_
+    void QueueOpenFailure(OpenFailure failure);
 };
 
 // wt.exe argument string for "open terminal here" (unit-tested; launching is

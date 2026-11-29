@@ -2768,6 +2768,10 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         if (s) HandleZipMessage(*s, msg, wParam, lParam);
         return 0;
 
+    case WM_OPEN_FAILED:
+        if (s) ShowOpenFailures(*s);
+        return 0;
+
     case WM_OPEN_SESSION_WINDOWS:
         if (s) OpenSessionWindows(*s);
         return 0;
@@ -3565,6 +3569,8 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
                 if (!extensions::native::HandleArchiveOpenFallback(*s, path))
                     s->ops.OpenWith(path, false); // Missing/disabled plugin: normal Windows behavior, no loop.
             }
+            // A modal dialog here would hold the ops notification while it is up.
+            if (s->ops.HasOpenFailures()) PostMessageW(hwnd, WM_OPEN_FAILED, 0, 0);
             ops::OpStatus st = s->ops.Status();
             app::hang::SetOperationContext(st.task_id, static_cast<uint32_t>(st.phase),
                 st.completed_items, st.total_items);

@@ -6579,7 +6579,15 @@ void ToggleQuickPreview(AppState& s) {
     }
     if(DeferContentSelection(s,[](AppState& v){ToggleQuickPreview(v);},true)) return;
     ui::QuickPreviewItem item;
-    if (SelectedQuickPreviewItem(s, item)) OpenQuickPreview(s, item, true);
+    if (!SelectedQuickPreviewItem(s, item)) return;
+    OpenQuickPreview(s, item, true);
+    // The preview could not come up (its window failed, the volume is going
+    // away): say so instead of a Space that does nothing.
+    if (!s.quickPreview->visible())
+        s.notification_toast.ShowSnack(s.hwnd, ui::SnackIcon::Suggest,
+            l10n::Get(l10n::StringId::QuickPreviewUnavailable).c_str(),
+            item.name + L" \u00B7 " + l10n::Get(l10n::StringId::QuickPreviewUnavailableHint).c_str(),
+            {}, {}, 5000);
 }
 
 void OpenQuickPreview(AppState& s, const ui::QuickPreviewItem& item, bool activate) {

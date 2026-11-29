@@ -16,6 +16,7 @@
 #include "../ui/quick_preview_window.h"
 #include "../ui/typography.h"
 #include "../ui/color_picker.h"
+#include "../ui/confirm_dialog.h"
 #include "../common/localization.h"
 #include "../common/text_format.h"
 #include "../common/path_utils.h"
@@ -2009,6 +2010,43 @@ void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
         }
         if (!OperationWindowVisible(s)) ShowOperationWindow(s, status, true);
     }
+}
+
+void ShowOpenFailures(AppState& s) {
+    static bool showing = false;   // a burst queued while one is up waits for it
+    if (showing) return;
+    showing = true;
+    for (int round = 0; round < 8; ++round) {
+        auto failures = s.ops.TakeOpenFailures();
+        if (failures.empty()) break;
+        const auto& first = failures.front();
+        ui::ConfirmDialogSpec spec;
+        spec.title = first.title;
+        while (!spec.title.empty() && (spec.title.back() == L'\u3002' || spec.title.back() == L'.'))
+            spec.title.pop_back();
+        spec.message = first.detail;
+        size_t total = 0;
+        for (const auto& failure : failures) {
+            if (failure.path.empty()) continue;
+            if (spec.items.size() < 6) spec.items.push_back(failure.path);
+            ++total;
+        }
+        if (total > spec.items.size()) spec.items_total = total;
+        spec.tone = ui::ConfirmTone::Warning;
+        if (first.error == ERROR_ACCESS_DENIED)
+            spec.note = l10n::Get(l10n::StringId::OpenFailedAccessDeniedNote).c_str();
+        const bool offer = failures.size() == 1 && first.offer_open_with;
+        if (offer) {
+            spec.confirm_text = l10n::Get(l10n::StringId::OpenFailedOpenWith).c_str();
+            spec.cancel_text = l10n::Get(l10n::StringId::Close).c_str();
+        } else {
+            spec.single_button = true;
+            spec.confirm_text = l10n::Get(l10n::StringId::Close).c_str();
+        }
+        const ui::ConfirmChoice choice = ui::ShowConfirmDialogEx(s.hwnd, spec, s.darkMode, s.accentColor);
+        if (offer && choice == ui::ConfirmChoice::Confirm) s.ops.ExecuteVerb(first.path, L"openas");
+    }
+    showing = false;
 }
 
 } // namespace pulse

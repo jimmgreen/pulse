@@ -6657,4 +6657,8 @@ BEGIN
     IDS_FOLDER_CARD_GLASS_STANDARD "標準"
     IDS_FOLDER_CARD_GLASS_FROST "濃霧"
     IDS_QUICK_LOOK_COLLAPSE_FILMSTRIP "收起膠片列"
+    IDS_OPEN_FAILED_OPEN_WITH "用其他應用程式開啟…"
+    IDS_OPEN_FAILED_ACCESS_DENIED_NOTE "Windows 拒絕啟動它的預設應用程式。可以換一個應用程式開啟；如果 Pulse 是以受限權限啟動的，請用一般方式重新啟動 Pulse 後再試。"
+    IDS_QUICK_PREVIEW_UNAVAILABLE "無法預覽此檔案"
+    IDS_QUICK_PREVIEW_UNAVAILABLE_HINT "按 Enter 用預設應用程式開啟"
 END

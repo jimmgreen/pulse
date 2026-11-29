@@ -129,3 +129,6 @@ constexpr UINT WM_VFS_OP_DONE = WM_APP + 148;
 constexpr UINT WM_VFS_UNDO = WM_APP + 149;  // the archive "updated" snack's 撤销
 // A grid thumbnail wants a plugin that has not activated yet (extensions::native::RequestThumbnailPackages).
 constexpr UINT WM_PLUGIN_THUMBNAILS = WM_APP + 150;
+// The open thread could not open something (OpsManager::TakeOpenFailures):
+// shown in a Pulse dialog outside the ops notification.
+constexpr UINT WM_OPEN_FAILED = WM_APP + 152;

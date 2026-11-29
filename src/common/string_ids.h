@@ -6679,5 +6679,9 @@
 #define IDS_DOCK_SPRING_DROPPED                                                          8032
 #define IDS_SETTINGS_SIDEBAR_NEW_TAB                                                     8033
 #define IDS_SETTINGS_SIDEBAR_NEW_TAB_DESC                                                8034
+#define IDS_OPEN_FAILED_OPEN_WITH                                                        8063
+#define IDS_OPEN_FAILED_ACCESS_DENIED_NOTE                                               8064
+#define IDS_QUICK_PREVIEW_UNAVAILABLE                                                    8065
+#define IDS_QUICK_PREVIEW_UNAVAILABLE_HINT                                               8066
 
 #endif  // PULSE_STRING_IDS_H

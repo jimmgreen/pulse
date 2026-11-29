@@ -6659,6 +6659,10 @@ BEGIN
     IDS_FOLDER_CARD_GLASS_STANDARD "标准"
     IDS_FOLDER_CARD_GLASS_FROST "浓雾"
     IDS_QUICK_LOOK_COLLAPSE_FILMSTRIP "收起胶片栏"
+    IDS_OPEN_FAILED_OPEN_WITH "用其他应用打开…"
+    IDS_OPEN_FAILED_ACCESS_DENIED_NOTE "Windows 拒绝启动它的默认应用。可以换一个应用打开；如果 Pulse 是以受限权限启动的，请用普通方式重新启动 Pulse 后再试。"
+    IDS_QUICK_PREVIEW_UNAVAILABLE "无法预览此文件"
+    IDS_QUICK_PREVIEW_UNAVAILABLE_HINT "按 Enter 用默认应用打开"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13317,6 +13321,10 @@ BEGIN
     IDS_FOLDER_CARD_GLASS_STANDARD "Standard"
     IDS_FOLDER_CARD_GLASS_FROST "Frosted"
     IDS_QUICK_LOOK_COLLAPSE_FILMSTRIP "Collapse filmstrip"
+    IDS_OPEN_FAILED_OPEN_WITH "Open with another app…"
+    IDS_OPEN_FAILED_ACCESS_DENIED_NOTE "Windows refused to start its default app. Open it with another app, or, if Pulse was started with restricted rights, restart Pulse normally and try again."
+    IDS_QUICK_PREVIEW_UNAVAILABLE "Can't preview this file"
+    IDS_QUICK_PREVIEW_UNAVAILABLE_HINT "Press Enter to open it in its default app"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

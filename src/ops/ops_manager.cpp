@@ -1324,6 +1324,7 @@ void OpsManager::Stop() {
     {
         std::lock_guard lock(open_mutex_);
         archive_open_fallbacks_.clear();
+        open_failures_.clear();
         custom_open_fallback_extensions_.clear();
         archive_open_fallback_enabled_ = false;
     }
@@ -1673,6 +1674,48 @@ std::vector<std::wstring> OpsManager::TakeArchiveOpenFallbacks() {
     std::vector<std::wstring> result;
     result.swap(archive_open_fallbacks_);
     return result;
+}
+
+namespace {
+// "拒绝访问。 (5)": the system text without its line break, then the code.
+std::wstring SystemErrorText(DWORD error) {
+    wchar_t text[512]{};
+    FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr,
+        error, 0, text, ARRAYSIZE(text), nullptr);
+    std::wstring detail = text;
+    while (!detail.empty() && (detail.back() == L'\r' || detail.back() == L'\n' || detail.back() == L' '))
+        detail.pop_back();
+    if (!detail.empty()) detail += L" ";
+    return detail + L"(" + std::to_wstring(error) + L")";
+}
+} // namespace
+
+std::vector<OpsManager::OpenFailure> OpsManager::TakeOpenFailures() {
+    std::lock_guard lock(open_mutex_);
+    std::vector<OpenFailure> result;
+    result.swap(open_failures_);
+    return result;
+}
+
+bool OpsManager::HasOpenFailures() const {
+    std::lock_guard lock(open_mutex_);
+    return !open_failures_.empty();
+}
+
+void OpsManager::QueueOpenFailure(OpenFailure failure) {
+    if (!notify_) {
+        // No window to tell (tests, early start): the plain box as before.
+        const std::wstring message = failure.title + L"\n" +
+            (failure.path.empty() ? std::wstring() : failure.path + L"\n") + failure.detail;
+        MessageBoxW(nullptr, message.c_str(), L"Pulse", MB_OK | MB_ICONERROR);
+        return;
+    }
+    {
+        std::lock_guard lock(open_mutex_);
+        if (open_failures_.size() >= 32) return;
+        open_failures_.push_back(std::move(failure));
+    }
+    notify_();
 }
 
 void OpsManager::OpenWith(const std::wstring& path, bool allow_archive_fallback) {
@@ -3164,12 +3207,12 @@ void OpsManager::OpenThread() {
                 {"cancelled", result.error == ERROR_CANCELLED},
                 {"elevation_requested", result.elevation_requested}, {"elapsed_ms", GetTickCount64() - started}});
             if (result.error && result.error != ERROR_CANCELLED) {
-                wchar_t detail[512]{};
-                FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr,
-                    result.error, 0, detail, ARRAYSIZE(detail), nullptr);
-                const auto message = std::wstring(l10n::Get(l10n::StringId::CouldNotOpenTheTerminal).c_str()) +
-                    L"\n" + detail + L" (" + std::to_wstring(result.error) + L")";
-                MessageBoxW(dialog_owner, message.c_str(), L"Pulse", MB_OK | MB_ICONERROR);
+                OpenFailure failure;
+                failure.title = l10n::Get(l10n::StringId::CouldNotOpenTheTerminal).c_str();
+                failure.path = item.open_path;
+                failure.detail = SystemErrorText(result.error);
+                failure.error = result.error;
+                QueueOpenFailure(std::move(failure));
             }
             continue;
         }
@@ -3185,14 +3228,14 @@ void OpsManager::OpenThread() {
                 {"create_error", result.create_error}, {"error", result.error},
                 {"elevation_requested", result.elevation_requested}, {"elapsed_ms", GetTickCount64() - started}});
             if (result.error && result.error != ERROR_CANCELLED) {
-                wchar_t detail[512]{};
-                FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr,
-                    result.error, 0, detail, ARRAYSIZE(detail), nullptr);
                 const auto title = shell_new && path::EqualInsensitive(item.open_paths[1], L".lnk")
                     ? l10n::StringId::CannotCreateShortcut : l10n::StringId::CouldNotLaunchThisMenuCommand;
-                const auto message = std::wstring(l10n::Get(title).c_str()) +
-                    L"\n" + detail + L" (" + std::to_wstring(result.error) + L")";
-                MessageBoxW(dialog_owner, message.c_str(), L"Pulse", MB_OK | MB_ICONERROR);
+                OpenFailure failure;
+                failure.title = l10n::Get(title).c_str();
+                failure.path = item.open_path;
+                failure.detail = SystemErrorText(result.error);
+                failure.error = result.error;
+                QueueOpenFailure(std::move(failure));
             }
             continue;
         }
@@ -3322,14 +3365,18 @@ void OpsManager::OpenThread() {
             {"working_dir_ms", prepared - started}, {"shell_ms", GetTickCount64() - prepared},
             {"elapsed_ms", GetTickCount64() - started}});
         if (result.error && result.error != ERROR_CANCELLED) {
-            wchar_t detail[512]{};
-            FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr,
-                result.error, 0, detail, ARRAYSIZE(detail), nullptr);
-            const auto message = std::wstring(item.open_verb.empty()
+            OpenFailure failure;
+            failure.title = item.open_verb.empty()
                 ? l10n::Get(l10n::StringId::CouldNotOpenThisFileWithItsDefaultApplication).c_str()
-                : l10n::Get(l10n::StringId::CouldNotCompleteThisOpenOperation).c_str()) +
-                L"\n" + target + L"\n" + detail + L" (" + std::to_wstring(result.error) + L")";
-            MessageBoxW(dialog_owner, message.c_str(), L"Pulse", MB_OK | MB_ICONERROR);
+                : l10n::Get(l10n::StringId::CouldNotCompleteThisOpenOperation).c_str();
+            failure.path = target;
+            failure.detail = SystemErrorText(result.error);
+            failure.error = result.error;
+            // The default app of a file would not start: another app may.
+            const DWORD attrs = GetFileAttributesW(target.c_str());
+            failure.offer_open_with = item.open_verb.empty() && item.open_file.empty() &&
+                attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
+            QueueOpenFailure(std::move(failure));
         }
     }
     if (SUCCEEDED(com_hr)) CoUninitialize();
