@@ -3976,6 +3976,15 @@ void CloseActiveTab(AppState& s) {
     CloseLayoutTab(s, s.window_tabs.active);
 }
 
+void SelectWindowTabPane(AppState& s, size_t idx, int pane) {
+    if (idx >= s.window_tabs.items.size()) return;
+    if (idx != s.window_tabs.active) SwitchTab(s, idx);
+    app::LayoutTab* layout = s.window_tabs.items[idx].get();
+    const auto visible = layout->VisiblePanes();
+    if (pane >= 0 && pane < static_cast<int>(visible.size()))
+        FocusPane(s, visible[static_cast<size_t>(pane)]);
+}
+
 void SwitchTab(AppState& s, size_t idx) {
     if (idx >= s.window_tabs.items.size()) return;
     DismissPaneLayoutControls(s);

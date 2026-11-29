@@ -943,11 +943,13 @@ static DWORD ResolveDropTargetImpl(AppState& s, const std::vector<std::wstring>&
 
     // Resting on a tab of the strip opens it (M6e); the tab takes the drop
     // into the folder it shows.
-    const bool on_strip_tab = hit.region == ui::HitTestResult::Tab && hit.index >= 0 &&
+    const bool on_strip_tab = (hit.region == ui::HitTestResult::Tab ||
+                               hit.region == ui::HitTestResult::TabPane) && hit.index >= 0 &&
                               hit.index < static_cast<int>(s.window_tabs.items.size());
     if (app::AdvanceTabSpring(s.springTab, s.springTabStart, on_strip_tab ? hit.index : -1, s.window_tabs.active,
                               GetTickCount64()))
-        SwitchTab(s, static_cast<size_t>(hit.index));
+        SelectWindowTabPane(s, static_cast<size_t>(hit.index),
+                            hit.region == ui::HitTestResult::TabPane ? hit.pane_index : -1);
 
     app::Pane* hitPane = PaneAtSlot(s, hit.pane_index);
     app::Tab* tab = hitPane ? hitPane->ActiveTab() : ActiveTab(s);
@@ -4195,15 +4197,21 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
                     SetCapture(hwnd);
                 }
             }
-        } else if (hit.region == ui::HitTestResult::Tab && hit.index >= 0) {
-            pulse::ArmTabDoubleClick(*s, static_cast<size_t>(hit.index));
-            SwitchTab(*s, hit.index);
-            s->tabDragPending = true;
-            s->tabDragging = false;
-            s->tabDragFromChip = false;
-            s->tabDragIndex = hit.index;
-            s->tabDragStartPt = POINT{ mx, my };
-            SetCapture(hwnd);
+        } else if ((hit.region == ui::HitTestResult::Tab ||
+                    hit.region == ui::HitTestResult::TabPane) && hit.index >= 0) {
+            if (hit.region == ui::HitTestResult::TabPane) {
+                // A sub-tab inside a two-pane layout tab: focus that pane.
+                SelectWindowTabPane(*s, static_cast<size_t>(hit.index), hit.pane_index);
+            } else {
+                pulse::ArmTabDoubleClick(*s, static_cast<size_t>(hit.index));
+                s->tabDragPending = true;
+                s->tabDragging = false;
+                s->tabDragFromChip = false;
+                s->tabDragIndex = hit.index;
+                s->tabDragStartPt = POINT{ mx, my };
+                SetCapture(hwnd);
+                SwitchTab(*s, static_cast<size_t>(hit.index));
+            }
         } else if (hit.region == ui::HitTestResult::TabClose && hit.index >= 0) {
             s->renderer.FreezeTabWidths(BuildVm(*s, false), static_cast<float>(s->compositor.Width()));
             CloseLayoutTab(*s, static_cast<size_t>(hit.index));

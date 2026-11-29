@@ -1397,6 +1397,7 @@ void SettingsController::IntegrationAction(int index) {
 
 void SettingsController::ToggleUi(int index) {
     if (!prefs_ || !context_) return;
+    if (index == 91) { prefs_->dual_pane_tabs = !prefs_->dual_pane_tabs; SaveAndApply(SettingsEffect::None); return; }
     if (index == 81) { ArrangeMinimized(prefs_->arrange_include_minimized ? 0 : 1); return; }
     if (index == 84) {  // 滚动到最后一项之后
         prefs_->list_scroll_past_end = !prefs_->list_scroll_past_end;

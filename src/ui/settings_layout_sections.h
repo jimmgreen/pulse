@@ -396,6 +396,7 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
             for(int i=0;i<3;++i) l.tab_rows_choices[i]=D2D1::RectF(r.left+16*scale+i*cell,r.bottom-44*scale,r.left+16*scale+(i+1)*cell,r.bottom-12*scale);
         } else segments(l.tab_rows_card,l.tab_rows_choices,3,192);
         l.vertical_tabs_row=row(64);
+        l.dual_pane_tabs_row=row(64);
         l.pinned_names_row=row(64);
         l.close_tab_double_click_row=row(64);
         l.sidebar_new_tab_row=row(64);

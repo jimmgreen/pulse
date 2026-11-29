@@ -6683,5 +6683,7 @@
 #define IDS_OPEN_FAILED_ACCESS_DENIED_NOTE                                               8064
 #define IDS_QUICK_PREVIEW_UNAVAILABLE                                                    8065
 #define IDS_QUICK_PREVIEW_UNAVAILABLE_HINT                                               8066
+#define IDS_SETTINGS_DUAL_PANE_TABS                                                      8071
+#define IDS_SETTINGS_DUAL_PANE_TABS_DESC                                                 8072
 
 #endif  // PULSE_STRING_IDS_H

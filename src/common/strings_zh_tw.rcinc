@@ -6661,4 +6661,6 @@ BEGIN
     IDS_OPEN_FAILED_ACCESS_DENIED_NOTE "Windows 拒絕啟動它的預設應用程式。可以換一個應用程式開啟；如果 Pulse 是以受限權限啟動的，請用一般方式重新啟動 Pulse 後再試。"
     IDS_QUICK_PREVIEW_UNAVAILABLE "無法預覽此檔案"
     IDS_QUICK_PREVIEW_UNAVAILABLE_HINT "按 Enter 用預設應用程式開啟"
+    IDS_SETTINGS_DUAL_PANE_TABS "雙欄標籤"
+    IDS_SETTINGS_DUAL_PANE_TABS_DESC "雙欄時在標籤欄顯示兩個窗格，點擊標籤切換目前窗格；三欄及以上維持原樣"
 END

@@ -6663,6 +6663,8 @@ BEGIN
     IDS_OPEN_FAILED_ACCESS_DENIED_NOTE "Windows 拒绝启动它的默认应用。可以换一个应用打开；如果 Pulse 是以受限权限启动的，请用普通方式重新启动 Pulse 后再试。"
     IDS_QUICK_PREVIEW_UNAVAILABLE "无法预览此文件"
     IDS_QUICK_PREVIEW_UNAVAILABLE_HINT "按 Enter 用默认应用打开"
+    IDS_SETTINGS_DUAL_PANE_TABS "双栏标签"
+    IDS_SETTINGS_DUAL_PANE_TABS_DESC "双栏时在标签栏显示两个窗格，点击标签切换当前窗格；三栏及以上保持原样"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13325,6 +13327,8 @@ BEGIN
     IDS_OPEN_FAILED_ACCESS_DENIED_NOTE "Windows refused to start its default app. Open it with another app, or, if Pulse was started with restricted rights, restart Pulse normally and try again."
     IDS_QUICK_PREVIEW_UNAVAILABLE "Can't preview this file"
     IDS_QUICK_PREVIEW_UNAVAILABLE_HINT "Press Enter to open it in its default app"
+    IDS_SETTINGS_DUAL_PANE_TABS "Dual-pane tabs"
+    IDS_SETTINGS_DUAL_PANE_TABS_DESC "Show the two panes as tabs and click one to focus it; unchanged with three or more panes"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

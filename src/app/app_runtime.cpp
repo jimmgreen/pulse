@@ -3022,6 +3022,29 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
             vm.pane.can_create_folder = true;
     }
     app::FillWindowTabStrip(vm, s.window_tabs);
+    if (s.appPrefs.dual_pane_tabs) {
+        // Every two-pane layout keeps its single tab; its two panes become
+        // sub-tabs drawn inside that tab. Three-or-more-pane layouts stay stock.
+        for (size_t i = 0; i < vm.tabs.size() && i < s.window_tabs.items.size(); ++i) {
+            const auto visible = s.window_tabs.items[i]->VisiblePanes();
+            if (visible.size() != 2) continue;
+            ui::TabView& tv = vm.tabs[i];
+            tv.dual_pane = true;
+            tv.focused_pane = visible[0]->focused ? 0 : 1;
+            // The tab's own title is only a width hint here: the face draws
+            // the two pane names instead.
+            tv.title.clear();
+            for (size_t p = 0; p < 2; ++p) {
+                const app::Tab* folder = visible[p]->ActiveTab();
+                tv.pane_titles[p] = folder ? (folder->virtual_title.empty()
+                                                  ? app::TabTitle(folder->current_path)
+                                                  : folder->virtual_title)
+                                           : l10n::Get(l10n::StringId::ThisPc);
+                if (p) tv.title += L"   ";
+                tv.title += tv.pane_titles[p];
+            }
+        }
+    }
     if(s.window_tabs.active<vm.tabs.size()) {
         const auto* layout=s.window_tabs.Active();
         if(layout&&ZoomedPane(*layout)) vm.tabs[s.window_tabs.active].title += L" · "+l10n::Get(l10n::StringId::AiCtlExpand);
@@ -3067,6 +3090,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     vm.settings_hover_select = s.appPrefs.hover_select;
     vm.settings_item_checkboxes = s.appPrefs.item_checkboxes;
     vm.settings_vertical_tabs = s.appPrefs.vertical_tabs;
+    vm.settings_dual_pane_tabs = s.appPrefs.dual_pane_tabs;
     vm.tab_active_style = s.appPrefs.tab_active_style;
     vm.window_active = !s.hwnd || s.shot.active || GetForegroundWindow() == s.hwnd;
     vm.tab_layout = s.appPrefs.tab_layout;
@@ -3943,6 +3967,17 @@ std::wstring TooltipForHover(AppState& s) {
     case R::AddressSearchClear: return text(I::Clear);
     case R::AddressSearchClose: return text(I::Back);
     case R::TabClose: return text(I::TooltipCloseTab);
+    case R::TabPane: {
+        const int i = s.hoverControlIndex;
+        const int p = s.hoverPaneIndex >= 0 ? s.hoverPaneIndex : 0;
+        if (i < 0 || i >= static_cast<int>(s.window_tabs.items.size())) return L"";
+        const app::LayoutTab* layout = s.window_tabs.items[static_cast<size_t>(i)].get();
+        const auto visible = layout ? layout->VisiblePanes() : std::vector<app::Pane*>{};
+        const app::Pane* pane = p >= 0 && p < static_cast<int>(visible.size())
+            ? visible[static_cast<size_t>(p)] : nullptr;
+        const app::Tab* folder = pane ? pane->ActiveTab() : nullptr;
+        return folder ? app::TabTitle(folder->current_path) : text(I::ThisPc);
+    }
     case R::Tab: {
         if (!s.pane) return L"";
         int i = s.hoverControlIndex;
