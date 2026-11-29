@@ -236,6 +236,62 @@ std::wstring LowerExtension(const std::wstring& path) {
     return ext;
 }
 
+// AV1 from the file header, without Media Foundation (whose probe costs
+// seconds on a cold start): Matroska / WebM name the codec "V_AV1" in their
+// track header; MP4 / MOV carry an 'av01' sample entry with its 'av1C' box in
+// the moov box (found by walking the top-level boxes, so a moov kept at the
+// end is read too). Offline placeholders are not read (no download).
+constexpr GUID kAv1VideoSubtype{0x31305641, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}};
+bool SniffAv1(const std::wstring& path) {
+    const std::wstring ext = LowerExtension(path);
+    const bool matroska = ext == L".mkv" || ext == L".webm";
+    const bool iso = ext == L".mp4" || ext == L".m4v" || ext == L".mov";
+    if (!matroska && !iso) return false;
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & (FILE_ATTRIBUTE_OFFLINE | 0x00400000u | 0x00040000u))) return false;
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER size{};
+    GetFileSizeEx(file, &size);
+    const auto read_at = [&](LONGLONG at, DWORD bytes) {
+        std::string out(bytes, '\0');
+        LARGE_INTEGER pos{};
+        pos.QuadPart = at;
+        DWORD got = 0;
+        if (!SetFilePointerEx(file, pos, nullptr, FILE_BEGIN) || !ReadFile(file, out.data(), bytes, &got, nullptr)) got = 0;
+        out.resize(got);
+        return out;
+    };
+    bool found = false;
+    if (matroska) {
+        found = read_at(0, 256 * 1024).find("V_AV1") != std::string::npos;
+    } else {
+        LONGLONG at = 0;
+        for (int boxes = 0; boxes < 64 && at + 8 <= size.QuadPart; ++boxes) {
+            const std::string header = read_at(at, 16);
+            if (header.size() < 8) break;
+            const auto byte = [&](size_t i) { return static_cast<uint64_t>(static_cast<unsigned char>(header[i])); };
+            uint64_t box = (byte(0) << 24) | (byte(1) << 16) | (byte(2) << 8) | byte(3);
+            if (box == 1 && header.size() >= 16) {
+                box = 0;
+                for (size_t i = 8; i < 16; ++i) box = (box << 8) | byte(i);
+            } else if (box == 0) {
+                box = static_cast<uint64_t>(size.QuadPart - at);
+            }
+            if (box < 8) break;
+            if (header.compare(4, 4, "moov") == 0) {
+                const std::string moov = read_at(at, static_cast<DWORD>((std::min<uint64_t>)(box, 2u * 1024 * 1024)));
+                found = moov.find("av01") != std::string::npos && moov.find("av1C") != std::string::npos;
+                break;
+            }
+            at += static_cast<LONGLONG>(box);
+        }
+    }
+    CloseHandle(file);
+    return found;
+}
+
 // ".ts" is both MPEG transport stream and TypeScript. A transport stream
 // repeats the 0x47 sync byte every 188 bytes (192 with a BDAV timecode);
 // anything else is source text. The last answer is cached because playback
@@ -513,6 +569,15 @@ void VideoPreview::Step() {
 void (*g_video_preview_open_for_test)() = nullptr;
 #endif
 
+void VideoPreview::WarmPack() {
+    // Starts the pack's ffmpeg.exe once in the background (at idle after
+    // startup and after the pack installs), so an antivirus scan of a new
+    // ffmpeg.exe is not waited out by the first video.
+    const std::wstring ffmpeg = packs::PackToolPath(packs::PackId::Media, L"ffmpeg.exe");
+    bool known = false;
+    if (!ffmpeg.empty()) FfmpegSubtitleFilters(ffmpeg, nullptr, true, &known);
+}
+
 bool VideoPreview::PackFirst(const std::wstring& ext, bool missing_decoder, bool subtype_known, const GUID& video_subtype) {
     // MPEG program streams: Media Foundation runs the clock and the audio but
     // presents only a grey picture (MPEG-1 and MPEG-2 alike).
@@ -566,7 +631,27 @@ void VideoPreview::Run(std::shared_ptr<Shared> state, std::wstring path) {
     };
     if (FAILED(com)) { fail(com); return; }
     NativeProbe probe;
-    if (!IsAudio(path) && !state->stop.load()) {
+    // The FFmpeg preview pack takes over what Media Foundation cannot play:
+    // containers it does not know, and videos without an installed decoder.
+    const std::wstring pack_ffmpeg = packs::PackToolPath(packs::PackId::Media, L"ffmpeg.exe");
+    // AV1 (read from the header): MFPlay cannot play it even with the Store
+    // extension, so the pack plays it, or the card offers the pack at once.
+    const bool av1 = !IsAudio(path) && !state->stop.load() && SniffAv1(path);
+    if (av1) {
+        probe.result = S_OK;
+        probe.subtype = kAv1VideoSubtype;
+        probe.subtype_known = true;
+        diagnostics::runtime::Event("playback_av1_sniff", {{"session", state->session}, {"pack", !pack_ffmpeg.empty()}});
+        if (pack_ffmpeg.empty()) {
+            const CodecInfo codec = DescribeCodec(kAv1VideoSubtype);
+            std::lock_guard lock(state->mutex);
+            state->snapshot.missing_decoder = true;
+            state->snapshot.opening = false;  // the card shows now; the sound may still play below
+            state->snapshot.codec = codec.short_name;
+            state->snapshot.codec_name = codec.name;
+            state->snapshot.store_id = codec.store;
+        }
+    } else if (!IsAudio(path) && !state->stop.load()) {
         const ULONGLONG probe_started = GetTickCount64();
         CodecInfo codec;
         const bool missing = MissingVideoDecoder(pulse::path::StripExtendedPathPrefix(path), codec, probe);
@@ -586,14 +671,16 @@ void VideoPreview::Run(std::shared_ptr<Shared> state, std::wstring path) {
             {"decoders", probe.decoders}, {"missing_decoder", missing}},
             FAILED(probe.result) ? diagnostics::runtime::Level::Warning : diagnostics::runtime::Level::Info);
     }
-    // The FFmpeg preview pack takes over what Media Foundation cannot play:
-    // containers it does not know, and videos without an installed decoder.
-    const std::wstring pack_ffmpeg = packs::PackToolPath(packs::PackId::Media, L"ffmpeg.exe");
+    // Subtitle support of the pack: the cached answer only. The first start of
+    // ffmpeg.exe can wait many seconds on an antivirus scan; that is taken in
+    // the background (WarmPack), never before the first picture.
     const ULONGLONG capability_start = GetTickCount64();
-    const bool subtitles_available = !pack_ffmpeg.empty() && FfmpegSubtitleFilters(pack_ffmpeg, &state->stop);
+    bool subtitles_known = false;
+    const bool subtitles_available = !pack_ffmpeg.empty() &&
+        FfmpegSubtitleFilters(pack_ffmpeg, &state->stop, true, &subtitles_known);
     if (!pack_ffmpeg.empty()) diagnostics::runtime::Event("playback_pack_capability", {{"session", state->session},
-        {"subtitle_filters", subtitles_available}, {"elapsed_ms", GetTickCount64() - capability_start},
-        {"cancelled", state->stop.load()}});
+        {"subtitle_filters", subtitles_available}, {"known", subtitles_known},
+        {"elapsed_ms", GetTickCount64() - capability_start}, {"cancelled", state->stop.load()}});
     {
         std::lock_guard lock(state->mutex);
         state->snapshot.ffmpeg_subtitles_available = subtitles_available;

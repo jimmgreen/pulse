@@ -128,7 +128,8 @@ bool QuickPreviewWindow::GalleryActive() const noexcept {
 bool QuickPreviewWindow::GalleryMatches(int row) const noexcept {
     if (!item_.gallery || row < 0 || row >= static_cast<int>(item_.gallery->kinds.size())) return false;
     const int kind = item_.gallery->kinds[static_cast<size_t>(row)];
-    return gallery_filter_ == 0 || kind == gallery_filter_;
+    // 全部 is every picture and video: folders and other files are never stepped onto.
+    return kind != 0 && (gallery_filter_ == 0 || kind == gallery_filter_);
 }
 
 int QuickPreviewWindow::GalleryTarget(int dir) const noexcept {
@@ -148,10 +149,9 @@ int QuickPreviewWindow::GalleryTarget(int dir) const noexcept {
 // 1-based place of `row` among the rows the filter keeps (0 when it is not kept).
 int QuickPreviewWindow::GalleryRank(int row) const noexcept {
     if (!GalleryMatches(row)) return 0;
-    if (gallery_filter_ == 0) return row + 1;
     int rank = 0;
     for (int r = 0; r <= row; ++r)
-        if (item_.gallery->kinds[static_cast<size_t>(r)] == gallery_filter_) ++rank;
+        if (GalleryMatches(r)) ++rank;
     return rank;
 }
 
@@ -167,11 +167,11 @@ void QuickPreviewWindow::OnGalleryItem() {
     gallery_counts_[0] = gallery_counts_[1] = gallery_counts_[2] = 0;
     if (gallery && gallery->current >= 0 && gallery->current < static_cast<int>(gallery->kinds.size())) {
         cursor = gallery->current;
-        gallery_counts_[0] = static_cast<int>(gallery->kinds.size());
         for (const uint8_t kind : gallery->kinds) {
             if (kind == 1) ++gallery_counts_[1];
             else if (kind == 2) ++gallery_counts_[2];
         }
+        gallery_counts_[0] = gallery_counts_[1] + gallery_counts_[2];
     }
     if (gallery_target_ >= 0) {
         // A later jump is still on its way: keep heading there.

@@ -82,6 +82,7 @@ namespace pulse::app { bool RunMediaColumnResizeCapture(); }
 #include "../ui/file_operation_dialog.h"
 #include "../ui/batch_rename_dialog.h"
 #include "../ui/quick_preview_window.h"
+#include "../ui/video_preview.h"
 #include "app_sidebar_refresh.h"
 #include "virtual_drop.h"
 #include "cloud_sync_probe.h"
@@ -3918,6 +3919,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             case 1:
                 s->quickPreview->Initialize(hwnd, WM_QUICK_PREVIEW_NAVIGATE,
                                             WM_QUICK_PREVIEW_OPEN, WM_QUICK_PREVIEW_COMMAND);
+                ui::VideoPreview::WarmPack();
                 pulse::app::startup_trace::Mark("deferred_quick_look");
                 break;
             default:

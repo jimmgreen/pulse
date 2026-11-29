@@ -81,20 +81,38 @@ bool ParseFfmpegSubtitleFilters(std::string_view output) {
     return subtitles && setpts;
 }
 
-bool FfmpegSubtitleFilters(const std::wstring& executable, const std::atomic<bool>* stop) {
+bool FfmpegSubtitleFilters(const std::wstring& executable, const std::atomic<bool>* stop, bool cached_only,
+                           bool* known) {
+    if (known) *known = false;
     auto cancelled = [&] { return stop && stop->load(); };
     if (cancelled()) return false;
     WIN32_FILE_ATTRIBUTE_DATA attributes{};
     if (!GetFileAttributesExW(executable.c_str(), GetFileExInfoStandard, &attributes)) return false;
     struct Entry { std::wstring executable; FILETIME modified; DWORD size_high, size_low; bool supported; };
-    static std::mutex mutex;
-    static std::vector<Entry> cache;
+    // Never destroyed: a background probe may still run while the process exits.
+    static std::mutex& mutex = *new std::mutex;
+    static std::vector<Entry>& cache = *new std::vector<Entry>;
+    static std::vector<std::wstring>& running = *new std::vector<std::wstring>;
     {
         std::lock_guard lock(mutex);
         for (const auto& entry : cache)
             if (entry.executable == executable && CompareFileTime(&entry.modified, &attributes.ftLastWriteTime) == 0 &&
-                entry.size_high == attributes.nFileSizeHigh && entry.size_low == attributes.nFileSizeLow)
+                entry.size_high == attributes.nFileSizeHigh && entry.size_low == attributes.nFileSizeLow) {
+                if (known) *known = true;
                 return entry.supported;
+            }
+        if (cached_only) {
+            // Worked out once in the background; this caller goes on without it.
+            if (std::find(running.begin(), running.end(), executable) == running.end()) {
+                running.push_back(executable);
+                std::thread([executable] {
+                    FfmpegSubtitleFilters(executable, nullptr);
+                    std::lock_guard done(mutex);
+                    std::erase(running, executable);
+                }).detach();
+            }
+            return false;
+        }
     }
     ffmpeg::Process process;
     ffmpeg::LaunchOptions options;
@@ -158,7 +176,7 @@ bool ProbeFfmpegMedia(const std::wstring& ffmpeg_exe, const std::wstring& path, 
     }
     reader.join();
     if (!finished || cancelled() || !ParseFfmpegMediaInfo(log, info)) return false;
-    info.subtitle_filters = FfmpegSubtitleFilters(ffmpeg_exe, stop);
+    info.subtitle_filters = FfmpegSubtitleFilters(ffmpeg_exe, stop, true);  // cached; worked out in the background
     if (cancelled()) return false;
     if (!info.subtitle_filters)
         for (auto& track : info.subtitle_tracks) track.supported = false;

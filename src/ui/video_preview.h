@@ -62,6 +62,8 @@ public:
     // waveform).
     static bool Supports(const std::wstring& path);
     static bool IsAudio(const std::wstring& path);
+    // Background first start of the FFmpeg pack (caches its subtitle support).
+    static void WarmPack();
     // Backend policy (pure; unit tested). True when the FFmpeg pack, if installed,
     // should play the file before Media Foundation is tried.
     static bool PackFirst(const std::wstring& ext, bool missing_decoder, bool subtype_known, const GUID& video_subtype);

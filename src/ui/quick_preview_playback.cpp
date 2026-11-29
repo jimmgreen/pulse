@@ -1134,6 +1134,7 @@ void QuickPreviewWindow::OnExtraPackInstalled() {
     Update(item);
 }
 void QuickPreviewWindow::OnMediaPackInstalled() {
+    VideoPreview::WarmPack();
     thumbnails_.Evict();
     if (!hwnd_ || !visible()) return;
     // Reopen what the pack can play now: a card that could not decode it, or
@@ -1165,6 +1166,12 @@ void QuickPreviewWindow::DrawCodecCard(ID2D1DeviceContext* dc, const D2D1_RECT_F
         t.get = zh ? l10n::Cn(L"获取 ") + state.codec + l10n::Cn(L" 视频扩展") : L"Get " + state.codec + L" Video Extension";
     t.hint = l10n::Get(l10n::StringId::ReopenThePreviewAfterInstalling).c_str();
     t.pack = pack_offer_.installable || pack_offer_.installing;
+    // AV1: the Store extension does not play in the preview (MFPlay fails on
+    // Play), so the pack is the one answer offered.
+    if (t.pack && state.codec == L"AV1") {
+        t.store_id = nullptr;
+        t.get.clear();
+    }
     DrawCodecCardText(dc, content, t, brush);
 }
 
