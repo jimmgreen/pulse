@@ -2486,12 +2486,12 @@ std::vector<ui::FluentMenuItem> BuildFinderItemMenu(
         const auto picked = tab->SelectedIndices();
         if (!picked.empty() && picked[0] >= 0 && picked[0] < static_cast<int>(tab->EntryCount()) &&
             tab->EntryAt(static_cast<size_t>(picked[0])).is_dir) {
-            const std::wstring folder = EntryFullPath(*tab, picked[0]);
-            if (!folder.empty()) {
+            const std::wstring look_folder = EntryFullPath(*tab, picked[0]);
+            if (!look_folder.empty()) {
                 auto at = std::find_if(items.begin(), items.end(),
                     [](const ui::FluentMenuItem& item) { return item.command == app::CmdSetAlias; });
                 items.insert(at == items.end() ? items.end() : std::next(at),
-                             BuildFolderLookMenu(app::FolderLookStore::Instance().Find(folder)));
+                             BuildFolderLookMenu(app::FolderLookStore::Instance().Find(look_folder)));
             }
         }
     }
@@ -6799,7 +6799,9 @@ void ApplySettingsEffects(AppState& s, app::SettingsEffect effects) {
         s.renderer.SetThumbnailBadges(s.appPrefs.list_thumbnail_badges);
         s.renderer.SetFolderCardStyle(s.appPrefs.folder_card_style);
         s.renderer.SetFolderCardLook(s.appPrefs.folder_card_preset, s.appPrefs.folder_card_photos,
-            s.appPrefs.folder_card_tags, s.appPrefs.folder_card_fan);
+            s.appPrefs.folder_card_tags, s.appPrefs.folder_card_fan,
+            s.appPrefs.folder_card_glass, s.appPrefs.folder_card_name_in, s.appPrefs.folder_card_count,
+            s.appPrefs.folder_card_go);
         app::SetMediaColumnsEnabled(s.appPrefs.media_columns);
         app::SetExtensionColumnPrefs(s.appPrefs.extension_columns_hidden, s.appPrefs.extension_column_widths);
     }

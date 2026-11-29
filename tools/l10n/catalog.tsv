@@ -2934,7 +2934,20 @@ FolderCardPhotosDesc	IDS_FOLDER_CARD_PHOTOS_DESC	8050	文件夹里有图片时�
 FolderCardTags	IDS_FOLDER_CARD_TAGS	8051	按标签着色	Color by tag	依標籤著色
 FolderCardTagsDesc	IDS_FOLDER_CARD_TAGS_DESC	8052	带标签的文件夹使用第一个标签的颜色	Tagged folders take the color of their first tag	有標籤的資料夾使用第一個標籤的顏色
 FolderCardFan	IDS_FOLDER_CARD_FAN	8053	悬停展开	Fan out on hover	停留時展開
-FolderCardFanDesc	IDS_FOLDER_CARD_FAN_DESC	8054	鼠标停留在卡片上时，纸张从卡片里展开	Pointing at a card fans its pages out	滑鼠停留在卡片上時，紙張從卡片裡展開
+FolderCardFanDesc	IDS_FOLDER_CARD_FAN_DESC	8054	鼠标停留时纸张从卡片里展开，文件夹不再弹出悬停预览卡片	Pointing at a card fans its pages out; folders no longer open a hover preview	滑鼠停留時紙張從卡片裡展開，資料夾不再彈出停留預覽卡片
+FolderCardGlass	IDS_FOLDER_CARD_GLASS	8057	玻璃	Glass	玻璃
+FolderCardGlassDesc	IDS_FOLDER_CARD_GLASS_DESC	8058	卡片前片的磨砂程度	How frosted the front of the card is	卡片前片的磨砂程度
+FolderCardGlassClear	IDS_FOLDER_CARD_GLASS_CLEAR	8059	通透	Clear	通透
+FolderCardGlassStandard	IDS_FOLDER_CARD_GLASS_STANDARD	8060	标准	Standard	標準
+FolderCardGlassFrost	IDS_FOLDER_CARD_GLASS_FROST	8061	浓雾	Frosted	濃霧
+FolderCardNameIn	IDS_FOLDER_CARD_NAME_IN	8062	名称写在卡片上	Name on the card	名稱寫在卡片上
+FolderCardNameInDesc	IDS_FOLDER_CARD_NAME_IN_DESC	8063	关闭则名称显示在卡片下方	Off: the name shows below the card	關閉則名稱顯示在卡片下方
+FolderCardCount	IDS_FOLDER_CARD_COUNT	8064	显示项目数	Show item count	顯示項目數
+FolderCardCountDesc	IDS_FOLDER_CARD_COUNT_DESC	8065	名称下方显示文件夹里有多少项	How many items a folder holds, under its name	名稱下方顯示資料夾裡有多少項
+FolderCardGo	IDS_FOLDER_CARD_GO	8066	显示进入按钮	Show open button	顯示進入按鈕
+FolderCardGoDesc	IDS_FOLDER_CARD_GO_DESC	8067	卡片右下角的 → 在新标签页打开文件夹	The → at the corner opens the folder in a new tab	卡片右下角的 → 在新分頁開啟資料夾
+FolderCardEmpty	IDS_FOLDER_CARD_EMPTY	8068	空文件夹	Empty folder	空資料夾
+FolderCardItems	IDS_FOLDER_CARD_ITEMS	8069	%d 个项目	%d items	%d 個項目
 FolderLookMenu	IDS_FOLDER_LOOK_MENU	8055	文件夹外观	Folder look	資料夾外觀
 FolderLookDefault	IDS_FOLDER_LOOK_DEFAULT	8056	跟随设置	Follow Settings	跟隨設定
 SettingsHiddenSharesDesc	IDS_SETTINGS_HIDDEN_SHARES_DESC	4119	列出以 $ 结尾的共享（如 C$、ADMIN$），通常只有管理员会用到。	Lists shares ending in $ (like C$ and ADMIN$). Usually only administrators need them.	列出以 $ 結尾的共用（如 C$、ADMIN$），通常只有系統管理員會用到。

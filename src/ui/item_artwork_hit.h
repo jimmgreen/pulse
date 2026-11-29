@@ -29,6 +29,10 @@ public:
         if (items_.size() >= 4096) items_.erase(items_.begin());
         items_.emplace(std::move(key), artwork);
     }
+    const D2D1_RECT_F* Find(const ItemArtworkKey& key) const {
+        const auto it=items_.find(key);
+        return it!=items_.end() ? &it->second : nullptr;
+    }
     bool Contains(const ItemArtworkKey& key, float x, float y) const {
         if (auto it=items_.find(key); it!=items_.end()) {
             const auto& r=it->second;

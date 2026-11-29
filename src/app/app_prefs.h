@@ -75,6 +75,10 @@ struct AppPrefs {
     bool folder_card_photos = true;   // a folder's first picture is its cover
     bool folder_card_tags = true;     // tagged folders take their first tag's colour
     bool folder_card_fan = true;      // pages fan out of a hovered card
+    int folder_card_glass = 55;       // 玻璃: how frosted the front flap is, 0 clear .. 100 frosted
+    bool folder_card_name_in = true;  // 名称写在卡片上 (off: below the card)
+    bool folder_card_count = true;    // 显示项目数, under the name on the card
+    bool folder_card_go = true;       // 显示进入按钮: → opens the folder in a new tab
     bool media_columns = true;          // 媒体文件夹使用专用列 (media_columns_ui.h)
     // 修改时间提示 (ui/mtime_hint.h): 0 off, 1 dots, 2 bars, 3 text only.
     int list_mtime_hint = 1;

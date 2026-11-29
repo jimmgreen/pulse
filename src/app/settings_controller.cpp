@@ -1126,6 +1126,16 @@ bool SettingsController::SliderValue(int which, int value) {
         prefs_->frame_transparency = value;
         return true;
     }
+    if (which == 6) {
+        // 卡片式文件夹 › 玻璃: live on the cards; snaps to 标准 (55) unless Shift is held.
+        if (!prefs_) return false;
+        value = std::clamp(value, 0, 100);
+        if (GetKeyState(VK_SHIFT) >= 0 && std::abs(value - 55) <= 2) value = 55;
+        if (prefs_->folder_card_glass == value) return false;
+        prefs_->folder_card_glass = value;
+        Apply(SettingsEffect::ListStyle);
+        return true;
+    }
     if (!prefs_ || which < 0 || which > 1) return false;
     const bool snap = GetKeyState(VK_SHIFT) >= 0;
     int& target = which == 0 ? prefs_->wallpaper_look : prefs_->wallpaper_blur;
@@ -1475,6 +1485,15 @@ void SettingsController::ToggleUi(int index) {
         SaveAndApply(SettingsEffect::ListStyle);
     } else if (index == 90) {
         prefs_->folder_card_fan = !prefs_->folder_card_fan;
+        SaveAndApply(SettingsEffect::ListStyle);
+    } else if (index == 91) {
+        prefs_->folder_card_name_in = !prefs_->folder_card_name_in;
+        SaveAndApply(SettingsEffect::ListStyle);
+    } else if (index == 92) {
+        prefs_->folder_card_count = !prefs_->folder_card_count;
+        SaveAndApply(SettingsEffect::ListStyle);
+    } else if (index == 93) {
+        prefs_->folder_card_go = !prefs_->folder_card_go;
         SaveAndApply(SettingsEffect::ListStyle);
     } else if (index == 80) {
         prefs_->media_columns = !prefs_->media_columns;

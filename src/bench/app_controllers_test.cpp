@@ -2748,6 +2748,17 @@ int wmain(int argc, wchar_t** argv) {
     settings_ui.FolderCardPreset(9);
     passed &= Report("card cover ignores unknown choices", prefs.folder_card_preset == 3);
     settings_ui.FolderCardPreset(0);
+    passed &= Report("card label options start on", prefs.folder_card_name_in && prefs.folder_card_count &&
+        prefs.folder_card_go && prefs.folder_card_glass == 55);
+    settings_ui.ToggleUi(91);
+    passed &= Report("name on card switch persists",
+        !prefs.folder_card_name_in && parsed_prefs.FromJson(prefs.ToJson()) && !parsed_prefs.folder_card_name_in);
+    settings_ui.ToggleUi(91);
+    settings_ui.SliderValue(6, 30);
+    settings_ui.EndSlider();
+    passed &= Report("card glass persists",
+        prefs.folder_card_glass == 30 && parsed_prefs.FromJson(prefs.ToJson()) && parsed_prefs.folder_card_glass == 30);
+    settings_ui.SliderValue(6, 55);
     parsed_prefs.folder_card_style = true;
     passed &= Report("older preferences keep shell folder icons",
         parsed_prefs.FromJson(L"{}") && !parsed_prefs.folder_card_style);

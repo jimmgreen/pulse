@@ -1193,9 +1193,23 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                         compositor_->SmallFormat(),selected ? theme.accent : theme.text,fluent::HorizontalAlignment::Center);
                 }
             }
+            {
+                const I glass_names[]={I::FolderCardGlassClear,I::FolderCardGlassStandard,I::FolderCardGlassFrost};
+                const int glass_ticks[]={0,55,100};
+                slider(lay.folder_glass_card,lay.folder_glass_row,vm.settings_folder_card_glass,100,glass_ticks,glass_names,
+                       H::SettingsFolderGlass,I::FolderCardGlass,I::FolderCardGlassDesc,L"%",L"\xE9CA");
+            }
             toggle(lay.list_style_row[8],I::FolderCardPhotos,I::FolderCardPhotosDesc,L"\xEB9F",vm.settings_folder_card_photos,88);
             toggle(lay.list_style_row[9],I::FolderCardTags,I::FolderCardTagsDesc,L"\xE8EC",vm.settings_folder_card_tags,89);
-            toggle(lay.list_style_row[10],I::FolderCardFan,I::FolderCardFanDesc,L"\xE8A9",vm.settings_folder_card_fan,90);
+            toggle(lay.list_style_row[10],I::FolderCardNameIn,I::FolderCardNameInDesc,L"\xE8D2",vm.settings_folder_card_name_in,91);
+            {
+                // The count and the button live in the card's label.
+                const bool label_dim=dim_begin(!vm.settings_folder_card_name_in);
+                toggle(lay.list_style_row[11],I::FolderCardCount,I::FolderCardCountDesc,L"\xE8FD",vm.settings_folder_card_count,92);
+                toggle(lay.list_style_row[12],I::FolderCardGo,I::FolderCardGoDesc,L"\xE8A7",vm.settings_folder_card_go,93);
+                dim_end(label_dim);
+            }
+            toggle(lay.list_style_row[13],I::FolderCardFan,I::FolderCardFanDesc,L"\xE8A9",vm.settings_folder_card_fan,90);
             dim_end(dim);
         }
         if(lay.thumb_cache_row.bottom>lay.thumb_cache_row.top) {

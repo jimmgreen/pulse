@@ -4306,10 +4306,12 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
         } else if (hit.region == ui::HitTestResult::SettingsWallpaperLook ||
                    hit.region == ui::HitTestResult::SettingsWallpaperBlur ||
                    hit.region == ui::HitTestResult::SettingsFrameLook ||
+                   hit.region == ui::HitTestResult::SettingsFolderGlass ||
                    hit.region == ui::HitTestResult::SettingsAccentSlider) {
             const int which = hit.region == ui::HitTestResult::SettingsWallpaperLook ? 0
                 : hit.region == ui::HitTestResult::SettingsWallpaperBlur ? 1
-                : hit.region == ui::HitTestResult::SettingsFrameLook ? 5 : 2 + std::clamp(hit.sub_index, 0, 2);
+                : hit.region == ui::HitTestResult::SettingsFrameLook ? 5
+                : hit.region == ui::HitTestResult::SettingsFolderGlass ? 6 : 2 + std::clamp(hit.sub_index, 0, 2);
             s->settings.BeginSlider(which);
             s->settings.SliderValue(which, hit.index);
             SetCapture(hwnd);

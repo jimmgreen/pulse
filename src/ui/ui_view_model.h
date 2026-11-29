@@ -1588,6 +1588,10 @@ struct WindowViewModel {
     bool settings_folder_card_photos = true;
     bool settings_folder_card_tags = true;
     bool settings_folder_card_fan = true;
+    int settings_folder_card_glass = 55;
+    bool settings_folder_card_name_in = true;
+    bool settings_folder_card_count = true;
+    bool settings_folder_card_go = true;
     bool settings_media_columns = true;
     // 缩略图缓存 row: 0 counting, 1 ready, 2 clearing, 3 cleared, 4 no cache
     // folder (SettingsController::ThumbCacheState).
@@ -1912,6 +1916,7 @@ struct HitTestResult {
         SettingsMtimePalette,
         SettingsFolderSort,
         SettingsFolderLook,
+        SettingsFolderGlass,     // 卡片式文件夹 › 玻璃 slider; index = value
         SettingsStartupOpen,
         SettingsNotifyIcon,
         SettingsTabActiveStyle, SettingsTabLayout, SettingsTabRows,
