@@ -970,7 +970,7 @@ void FluentMenu::LayoutWindow(POINT screen_pt) {
     if (dropdown_) {
         const int gap = static_cast<int>(std::lround(4 * scale_));
         const RECT placement = AnchoredPopupPosition(dropdown_rect_, mi.rcWork, w, h,
-            ShadowMargin(), gap, dropdown_above_);
+            ShadowMargin(), gap, dropdown_above_, dropdown_right_);
         x = placement.left;
         y = placement.top;
         natural_y = dropdown_rect_.bottom + gap - ShadowMargin();

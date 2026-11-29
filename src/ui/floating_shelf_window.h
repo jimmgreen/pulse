@@ -19,10 +19,11 @@ namespace pulse::ui {
 struct FloatingShelfCallbacks {
     // Queries fresh TrayDeckView for the active shelf.
     std::function<TrayDeckView(bool expanded)> build_view;
-    // Menus anchored in screen coordinates.
-    std::function<void(POINT anchor_screen)> open_switch_menu;
-    std::function<void(POINT anchor_screen)> open_more_menu;
-    std::function<void(POINT anchor_screen)> open_release_menu;
+    // Menus anchored to the button that opened them (screen px); an empty
+    // rect is a right click at that point.
+    std::function<void(RECT anchor_screen)> open_switch_menu;
+    std::function<void(RECT anchor_screen)> open_more_menu;
+    std::function<void(RECT anchor_screen)> open_release_menu;
     // Shelf mutations & actions.
     std::function<void(const std::wstring& new_name)> commit_rename;
     std::function<void()> toggle_pin;
@@ -60,7 +61,10 @@ public:
     FloatingShelfWindow& operator=(const FloatingShelfWindow&) = delete;
 
     void SetCallbacks(FloatingShelfCallbacks cb);
-    void SetAppearance(bool dark, WindowEffect effect, D2D1_COLOR_F accent, bool view_grid);
+    // transparency: the panel transparency slider (AppPrefs::wallpaper_look,
+    // 0..90), so the shelf's glass matches the main window's.
+    void SetAppearance(bool dark, WindowEffect effect, D2D1_COLOR_F accent, bool view_grid,
+                       int transparency = 50);
 
     // Shows (or moves if already visible) at screen pixel coordinates (x, y),
     // clamped to the target monitor's work area. For a drag summon, coordinates

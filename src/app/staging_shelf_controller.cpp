@@ -100,9 +100,9 @@ public:
             view.dragging_out = dragging_out_;
             return view;
         };
-        cb.open_switch_menu = [this](POINT p) { if (auto* s = Owner()) Menu(*s, p); };
-        cb.open_more_menu = cb.open_switch_menu;
-        cb.open_release_menu = [this](POINT p) { if (auto* s = Owner()) ReleaseMenu(*s, p); };
+        cb.open_switch_menu = [this](RECT r) { if (auto* s = Owner()) Menu(*s, {r.left, r.bottom}, &r, false); };
+        cb.open_more_menu = [this](RECT r) { if (auto* s = Owner()) Menu(*s, {r.left, r.bottom}, &r, true); };
+        cb.open_release_menu = [this](RECT r) { if (auto* s = Owner()) ReleaseMenu(*s, r); };
         cb.commit_rename = [this](const std::wstring& name) {
             if (auto* s = Owner(); s && s->tray.RenameShelf(s->tray.active_shelf_id(), name)) Refresh(*s);
         };
@@ -228,6 +228,7 @@ public:
         if (const auto* tab = ActiveTab(*owner)) add(std::hash<std::wstring>{}(tab->current_path));
         add(owner->darkMode);
         add(std::hash<std::wstring>{}(owner->appPrefs.window_effect));
+        add(static_cast<size_t>(owner->appPrefs.wallpaper_look));
         for (float c : {owner->accentColor.r, owner->accentColor.g, owner->accentColor.b})
             add(std::hash<float>{}(c));
         for (const auto& shelf : tray.shelves()) {
@@ -306,7 +307,9 @@ public:
         InvalidateShelves(s);
     }
 
-    void Menu(AppState& s, POINT p) {
+    // button: the floating shelf's control (screen px) the menu drops from,
+    // its right edge lined up for the "..." button; null opens at `p`.
+    void Menu(AppState& s, POINT p, const RECT* button = nullptr, bool align_right = false) {
         if (!EnsureMenu(s)) return;
         enum { kNew = 1, kRename, kPromote, kDelete, kClear, kFloat, kColor = 20, kSwitch = 100 };
         std::vector<ui::FluentMenuItem> menu;
@@ -343,7 +346,7 @@ public:
             item.swatch_color = D2D1::ColorF(app::kShelfPaletteRgb[i]);
             colors.children.push_back(std::move(item));
         }
-        const int cmd = s.menu->TrackPopup(p, menu);
+        const int cmd = TrackShelfMenu(s, p, button, align_right, menu);
         if (cmd >= kSwitch && static_cast<size_t>(cmd - kSwitch) < ids.size()) {
             if (s.tray.SwitchShelf(ids[cmd - kSwitch])) ResetViews(s);
         } else if (cmd == kNew) {
@@ -380,7 +383,7 @@ private:
 
     void Appearance(AppState& s) {
         window_.SetAppearance(s.darkMode, ui::WindowEffectFromId(s.appPrefs.window_effect),
-                              s.accentColor, s.appPrefs.shelf_view_grid);
+                              s.accentColor, s.appPrefs.shelf_view_grid, s.appPrefs.wallpaper_look);
     }
 
     void UpdateWatcher() {
@@ -423,7 +426,21 @@ private:
             Release(s, path);
     }
 
-    void ReleaseMenu(AppState& s, POINT p) {
+    // The floating shelf is topmost: its menus go in the topmost band too, or
+    // they open behind it. A non-empty button rect anchors the menu to it
+    // (flipping above near the bottom of the screen) instead of the point.
+    int TrackShelfMenu(AppState& s, POINT p, const RECT* button, bool align_right,
+                       const std::vector<ui::FluentMenuItem>& menu) {
+        const bool topmost = Visible();
+        if (topmost) s.menu->SetTopmost(true);
+        if (button && button->right > button->left && button->bottom > button->top)
+            s.menu->SetDropdownRect(*button, false, align_right);
+        const int cmd = s.menu->TrackPopup(p, menu);
+        if (topmost) s.menu->SetTopmost(false);
+        return cmd;
+    }
+
+    void ReleaseMenu(AppState& s, const RECT& button) {
         if (!EnsureMenu(s)) return;
         std::vector<ui::FluentMenuItem> menu;
         const auto add = [&](int cmd, std::wstring text, bool radio = false) {
@@ -441,7 +458,7 @@ private:
         const auto dests = TrayDestList(s);
         for (size_t i = 0; i < dests.size(); ++i) add(10 + static_cast<int>(i), dests[i]);
         add(4, l10n::Get(I::ShelfReleaseMenuOther));
-        const int cmd = s.menu->TrackPopup(p, menu);
+        const int cmd = TrackShelfMenu(s, {button.right, button.bottom}, &button, true, menu);
         if (cmd >= 1 && cmd <= 3) {
             release_mode_ = static_cast<app::TrayReleaseMode>(cmd - 1);
             Refresh(s);

@@ -282,8 +282,13 @@ void MainRenderer::DrawTrayShelf(const WindowViewModel& vm, const D2D1_RECT_F& r
     const float panel_h = rc.bottom - rc.top;
     const float radius = std::min(12.0f * s, panel_h * 0.5f);
 
+    // Over a window material or wallpaper the card is glass like the sidebar
+    // it sits in: a soft share of the card opacity, enough for its edge and
+    // text, instead of a solid block. Badge rings keep the solid tray colour.
+    D2D1_COLOR_F panel = p.tray;
+    if (!IsHighContrast() && card_alpha_ < 0.999f) panel.a = std::clamp(card_alpha_ * 0.55f, 0.18f, 0.90f);
     ComPtr<ID2D1SolidColorBrush> br;
-    dc->CreateSolidColorBrush(p.tray, &br);
+    dc->CreateSolidColorBrush(panel, &br);
     if (!br.get()) return;
     // A hiding empty tray fades out over its last 40 dip.
     const bool fading = d.hide_empty && panel_h < 40.0f * s;

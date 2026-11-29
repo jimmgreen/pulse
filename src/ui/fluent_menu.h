@@ -270,8 +270,10 @@ public:
     void SetMorphFrom(RECT screen_rc) { morph_button_ = screen_rc; morph_next_ = true; }
     // Align below its control, or centered above an icon; flip at screen edges.
     // Cleared after use.
-    void SetDropdownRect(RECT screen_rc, bool prefer_above = false) {
+    // align_right lines the menu's right edge up with the control's.
+    void SetDropdownRect(RECT screen_rc, bool prefer_above = false, bool align_right = false) {
         dropdown_rect_ = screen_rc; dropdown_ = true; dropdown_above_ = prefer_above;
+        dropdown_right_ = align_right;
     }
     // Position the visible card at a screen point, excluding its transparent shadow.
     static POINT CardOrigin(POINT point) { return {point.x - kShadowMargin, point.y - kShadowMargin}; }
@@ -438,6 +440,7 @@ private:
     RECT dropdown_rect_{};
     bool dropdown_ = false;
     bool dropdown_above_ = false;
+    bool dropdown_right_ = false;
     POINT popup_pt_{};
     bool top_center_ = false;
     bool topmost_ = false;
