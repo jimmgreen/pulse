@@ -1548,8 +1548,8 @@ float MainRenderer::SettingsDestinationOffset(const WindowViewModel& vm, int set
     case I::SettingsBackgroundPosition: target=l.wallpaper_position_card;break;
     case I::SettingsBackgroundRegion: target=l.wallpaper_region_card;break;
     case I::SettingsBackgroundOpacity: target=l.wallpaper_opacity_card;break;
-    case I::SettingsBackgroundSwitch: target=l.wallpaper_switch_card;break;
-    case I::SettingsBackgroundInterval: target=l.wallpaper_interval_card;break;
+    case I::SettingsBackgroundSwitch: target=(l.wallpaper_switch_card.bottom>l.wallpaper_switch_card.top) ? l.wallpaper_switch_card : l.wallpaper_source_card;break;
+    case I::SettingsBackgroundInterval: target=(l.wallpaper_interval_card.bottom>l.wallpaper_interval_card.top) ? l.wallpaper_interval_card : ((l.wallpaper_switch_card.bottom>l.wallpaper_switch_card.top) ? l.wallpaper_switch_card : l.wallpaper_source_card);break;
     case I::SettingsFrameLook: target=l.frame_look_card;break;
     case I::SettingsTrayIcon: target=l.tray_icon_card;break;
     case I::SettingsShelfShake: target=l.shelf_shake_row;break;

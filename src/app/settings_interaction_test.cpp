@@ -96,6 +96,23 @@ int RunSettingsInteractionTest(AppState& s,const wchar_t* output) {
     check(s.appPrefs.background_opacity==55,"background opacity value reaches the controller");
     s.settings.BackgroundRatio(30);
     check(s.appPrefs.background_ratio==30,"background ratio value reaches the controller");
+    OpenSettingsTab(s,0);
+    s.settings.BackgroundSource(3);
+    {
+        const auto vm_edit=BuildVm(s,false);
+        const float ew=static_cast<float>(s.compositor.Width()), eh=static_cast<float>(s.compositor.Height());
+        s.settings.SetScroll(s.renderer.SettingsDestinationOffset(vm_edit,static_cast<int>(I::SettingsBackgroundSource),ew,eh),
+            s.renderer.SettingsMaxScroll(vm_edit,ew,eh));
+    }
+    Render(s);
+    StartBackgroundUrlEdit(s,false);
+    if (s.hwndBackgroundUrlEdit) {
+        SetWindowTextW(s.hwndBackgroundUrlEdit, L"https://example.com/api.json");
+        StartBackgroundUrlEdit(s,true);
+        check(s.appPrefs.background_url==L"https://example.com/api.json",
+            "switching from URL field to pointer field commits typed URL");
+        ShowWindow(s.hwndBackgroundUrlEdit, SW_HIDE);
+    }
     s.contentSearch.Configure(index::ContentIndexConfig{});
     check(wait([&]{return s.contentSearch.GetConfig().roots.empty();}),"isolated content fixture configuration cleared");
     log<<"failures="<<failures<<'\n';return failures ? 1 : 0;

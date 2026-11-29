@@ -3801,6 +3801,9 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     // stays what every renderer has always drawn.
     const app::BackgroundImageSnapshot bg = s.core.background_image.Snapshot();
     vm.background_resolved_path = bg.path.empty() ? s.appPrefs.background_image : bg.path;
+    vm.background_folder = s.appPrefs.background_folder;
+    vm.background_url = s.appPrefs.background_url;
+    vm.background_api_pointer = s.appPrefs.background_api_pointer;
     vm.background_source = s.appPrefs.background_source;
     vm.background_switch = s.appPrefs.background_switch;
     vm.background_interval_min = s.appPrefs.background_interval_min;
@@ -3811,7 +3814,45 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     vm.background_opacity = s.appPrefs.background_opacity;
     vm.background_image_version = bg.version;
     vm.background_busy = bg.busy;
-    vm.background_notice = bg.error;
+    const bool bg_edit_visible = s.hwndBackgroundUrlEdit && IsWindowVisible(s.hwndBackgroundUrlEdit);
+    vm.background_url_editing = bg_edit_visible && !s.backgroundUrlEditPointer;
+    vm.background_pointer_editing = bg_edit_visible && s.backgroundUrlEditPointer;
+    switch (bg.notice) {
+    case app::BackgroundImageNotice::NoFolder:
+        vm.background_notice = l10n::HantText(l10n::Get(l10n::StringId::BackgroundErrNoFolder).c_str()); break;
+    case app::BackgroundImageNotice::EmptyFolder:
+        vm.background_notice = l10n::HantText(l10n::Get(l10n::StringId::BackgroundFolderEmpty).c_str()); break;
+    case app::BackgroundImageNotice::FolderInaccessible:
+        vm.background_notice = l10n::HantText(l10n::Get(l10n::StringId::BackgroundErrFolderInaccessible).c_str()); break;
+    case app::BackgroundImageNotice::NoUrl:
+        vm.background_notice = l10n::HantText(l10n::Get(l10n::StringId::BackgroundErrNoUrl).c_str()); break;
+    case app::BackgroundImageNotice::Timeout:
+        vm.background_notice = l10n::HantText(l10n::Get(l10n::StringId::BackgroundErrTimeout).c_str()); break;
+    case app::BackgroundImageNotice::TooLarge:
+        vm.background_notice = l10n::HantText(l10n::Get(l10n::StringId::BackgroundErrTooLarge).c_str()); break;
+    case app::BackgroundImageNotice::NetworkError:
+        vm.background_notice = l10n::HantText(l10n::Get(l10n::StringId::BackgroundLoadFailed).c_str());
+        if (bg.error_code != 0) vm.background_notice += L" (" + std::to_wstring(bg.error_code) + L")";
+        break;
+    case app::BackgroundImageNotice::EmptyResponse:
+        vm.background_notice = l10n::HantText(l10n::Get(l10n::StringId::BackgroundErrEmptyResponse).c_str()); break;
+    case app::BackgroundImageNotice::NotAnImage:
+        vm.background_notice = l10n::HantText(l10n::Get(l10n::StringId::BackgroundErrNotImage).c_str()); break;
+    case app::BackgroundImageNotice::InvalidJson:
+        vm.background_notice = l10n::HantText(l10n::Get(l10n::StringId::BackgroundErrInvalidJson).c_str()); break;
+    case app::BackgroundImageNotice::PointerNotFound:
+        vm.background_notice = l10n::HantText(l10n::Get(l10n::StringId::BackgroundErrPointerNotFound).c_str()); break;
+    case app::BackgroundImageNotice::PointerNotString:
+        vm.background_notice = l10n::HantText(l10n::Get(l10n::StringId::BackgroundErrPointerNotString).c_str()); break;
+    case app::BackgroundImageNotice::InvalidUrl:
+        vm.background_notice = l10n::HantText(l10n::Get(l10n::StringId::BackgroundErrInvalidUrl).c_str()); break;
+    case app::BackgroundImageNotice::CacheWriteFailed:
+        vm.background_notice = l10n::HantText(l10n::Get(l10n::StringId::BackgroundErrCache).c_str()); break;
+    case app::BackgroundImageNotice::None:
+    default:
+        vm.background_notice = bg.error;
+        break;
+    }
     vm.wallpaper_look = s.appPrefs.wallpaper_look;
     vm.wallpaper_blur = s.appPrefs.wallpaper_blur;
     vm.frame_transparency = s.appPrefs.frame_transparency;
@@ -3998,8 +4039,10 @@ std::wstring TooltipForHover(AppState& s) {
         return text(I::SettingsWindowEffect);
     }
     case R::SettingsWallpaper:
-        return text(s.hoverControlIndex == 1
-            ? I::TooltipClearBackground : I::TooltipChooseBackground);
+        if (s.hoverControlIndex == 0) return text(I::TooltipChooseBackground);
+        if (s.hoverControlIndex == 1) return text(I::TooltipClearBackground);
+        if (s.hoverControlIndex == 4) return text(I::SettingsHomeFolderPick);
+        return L"";
     case R::SettingsDensity: return text(I::SettingsRowHeight);
     case R::SettingsFolderSort: return text(I::SettingsFolderSort);
     case R::SettingsStartupOpen: return text(I::SettingsStartupOpen);
@@ -4016,6 +4059,15 @@ std::wstring TooltipForHover(AppState& s) {
     case R::SettingsDoubleCtrlGap: return text(I::GlobalSearchDoubleCtrlGap);
     case R::SettingsWallpaperLook: return text(I::SettingsWallpaperLook);
     case R::SettingsWallpaperBlur: return text(I::SettingsWallpaperBlur);
+    case R::SettingsWallpaperSource: return text(I::SettingsBackgroundSource);
+    case R::SettingsWallpaperFit: return text(I::SettingsBackgroundFit);
+    case R::SettingsWallpaperPosition: return text(I::SettingsBackgroundPosition);
+    case R::SettingsWallpaperRatio: return text(I::SettingsBackgroundRatio);
+    case R::SettingsWallpaperRegion: return text(I::SettingsBackgroundRegion);
+    case R::SettingsWallpaperOpacity: return text(I::SettingsBackgroundOpacity);
+    case R::SettingsWallpaperSwitch: return text(I::SettingsBackgroundSwitch);
+    case R::SettingsWallpaperInterval: return text(I::SettingsBackgroundInterval);
+    case R::SettingsWallpaperNext: return text(I::BackgroundNext);
     case R::SettingsFrameLook: return text(I::SettingsFrameLook);
     case R::SettingsAccent:
         return text(s.hoverControlIndex == 0 ? I::TooltipFollowAccent : I::SettingsThemeColor);

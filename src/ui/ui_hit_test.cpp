@@ -89,9 +89,9 @@ int MainRenderer::SettingsSliderValueAt(const WindowViewModel& vm, const D2D1_RE
     if (which == 5) return SettingsSliderValue(SettingsSlider(lay.frame_look_row, scale_), x, kFrameTransparencyMax);
     // 6..8: the random background's ratio / opacity / interval sliders. Ratio
     // and interval are normalised by the controller afterwards.
-    if (which == 6) return SettingsSliderValue(SettingsSlider(lay.wallpaper_ratio_row, scale_), x, 100);
+    if (which == 6) return SettingsSliderValueRange(SettingsSlider(lay.wallpaper_ratio_row, scale_), x, 20, 100);
     if (which == 7) return SettingsSliderValue(SettingsSlider(lay.wallpaper_opacity_row, scale_), x, 100);
-    if (which == 8) return SettingsSliderValue(SettingsSlider(lay.wallpaper_interval_row, scale_), x, 1440);
+    if (which == 8) return TrackPosToBackgroundInterval(SettingsSlider(lay.wallpaper_interval_row, scale_), x);
     return which == 0
         ? SettingsSliderValue(SettingsSlider(lay.wallpaper_look_row, scale_), x, kPanelTransparencyMax)
         : SettingsSliderValue(SettingsSlider(lay.wallpaper_blur_row, scale_), x, kWallpaperBlurMax);
@@ -612,30 +612,40 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                         return r;
                     }
                 }
-                if (ContainsPt(lay.wallpaper_clear, x, y)) {
+                const bool has_clear_state = !vm.background_resolved_path.empty() ||
+                    !vm.background_image.empty() || vm.background_source != 0 ||
+                    !vm.background_folder.empty() || !vm.background_url.empty() ||
+                    !vm.background_api_pointer.empty();
+                if (has_clear_state && ContainsPt(lay.wallpaper_clear, x, y)) {
                     r.region = HitTestResult::SettingsWallpaper;
                     r.index = 1;
                     return r;
                 }
-                // 随机背景图: 选择图片/选择文件夹 (0, the source decides which),
-                // 下一张, and the two hosted address fields.
-                if (ContainsPt(lay.wallpaper_pick, x, y)) {
+                if (ContainsPt(lay.wallpaper_choose, x, y)) {
                     r.region = HitTestResult::SettingsWallpaper;
                     r.index = 0;
                     return r;
                 }
-                if (ContainsPt(lay.wallpaper_next, x, y)) {
+                const bool has_next_target =
+                    (vm.background_source == 1 && !vm.background_folder.empty()) ||
+                    ((vm.background_source == 2 || vm.background_source == 3) && !vm.background_url.empty());
+                if (!vm.background_busy && has_next_target && ContainsPt(lay.wallpaper_next, x, y)) {
                     r.region = HitTestResult::SettingsWallpaperNext;
                     r.index = 0;
                     return r;
                 }
-                if ((vm.background_source == 2 || vm.background_source == 3) &&
-                    ContainsPt(lay.wallpaper_url_row, x, y)) {
+                if (ContainsPt(lay.wallpaper_folder_pick, x, y) ||
+                    ContainsPt(lay.wallpaper_folder_row, x, y)) {
+                    r.region = HitTestResult::SettingsWallpaper;
+                    r.index = 4;
+                    return r;
+                }
+                if (ContainsPt(lay.wallpaper_url_row, x, y)) {
                     r.region = HitTestResult::SettingsWallpaper;
                     r.index = 2;
                     return r;
                 }
-                if (vm.background_source == 3 && ContainsPt(lay.wallpaper_pointer_row, x, y)) {
+                if (ContainsPt(lay.wallpaper_pointer_row, x, y)) {
                     r.region = HitTestResult::SettingsWallpaper;
                     r.index = 3;
                     return r;
@@ -665,9 +675,10 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                                                   kWallpaperBlurMax);
                     return r;
                 }
-                if (ContainsPt(slider_zone(lay.wallpaper_ratio_row), x, y)) {
+                if (lay.wallpaper_ratio_card.bottom > lay.wallpaper_ratio_card.top &&
+                    ContainsPt(slider_zone(lay.wallpaper_ratio_row), x, y)) {
                     r.region = HitTestResult::SettingsWallpaperRatio;
-                    r.index = SettingsSliderValue(SettingsSlider(lay.wallpaper_ratio_row, scale_), x, 100);
+                    r.index = SettingsSliderValueRange(SettingsSlider(lay.wallpaper_ratio_row, scale_), x, 20, 100);
                     return r;
                 }
                 if (ContainsPt(slider_zone(lay.wallpaper_opacity_row), x, y)) {
@@ -675,9 +686,10 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                     r.index = SettingsSliderValue(SettingsSlider(lay.wallpaper_opacity_row, scale_), x, 100);
                     return r;
                 }
-                if (ContainsPt(slider_zone(lay.wallpaper_interval_row), x, y)) {
+                if (lay.wallpaper_interval_card.bottom > lay.wallpaper_interval_card.top &&
+                    ContainsPt(slider_zone(lay.wallpaper_interval_row), x, y)) {
                     r.region = HitTestResult::SettingsWallpaperInterval;
-                    r.index = SettingsSliderValue(SettingsSlider(lay.wallpaper_interval_row, scale_), x, 1440);
+                    r.index = TrackPosToBackgroundInterval(SettingsSlider(lay.wallpaper_interval_row, scale_), x);
                     return r;
                 }
                 // Choice rows and the position grid (disjoint from the sliders above).

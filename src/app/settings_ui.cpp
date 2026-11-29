@@ -133,28 +133,36 @@ std::vector<ui::FluentMenuItem> FilterSettings(const std::wstring& query) {
         case I::SettingsWallpaperLook: haystack += L" " + l10n::Get(I::SettingsWallpaperLookDesc); break;
         case I::SettingsWallpaperBlur: haystack += L" " + l10n::Get(I::SettingsWallpaperBlurDesc); break;
         case I::SettingsBackgroundSource:
-            haystack += L" " + l10n::Get(I::BackgroundSourceImage) + L" " + l10n::Get(I::BackgroundSourceFolder) +
+            haystack += L" " + l10n::Get(I::SettingsBackgroundSourceDesc) +
+                        L" " + l10n::Get(I::BackgroundSourceImage) + L" " + l10n::Get(I::BackgroundSourceFolder) +
                         L" " + l10n::Get(I::BackgroundSourceUrl) + L" " + l10n::Get(I::BackgroundSourceApi) +
-                        L" " + l10n::Get(I::BackgroundApiPointer) + L" " + l10n::Get(I::BackgroundApiPointerDesc);
+                        L" " + l10n::Get(I::BackgroundFolderRow) + L" " + l10n::Get(I::BackgroundUrlInputTitle) +
+                        L" " + l10n::Get(I::BackgroundApiInputTitle) + L" " + l10n::Get(I::BackgroundApiPointer) +
+                        L" " + l10n::Get(I::BackgroundApiPointerDesc);
             break;
         case I::SettingsBackgroundFit:
-            haystack += L" " + l10n::Get(I::BackgroundFitContain) + L" " + l10n::Get(I::BackgroundFitCover) +
+            haystack += L" " + l10n::Get(I::SettingsBackgroundFitDesc) +
+                        L" " + l10n::Get(I::BackgroundFitContain) + L" " + l10n::Get(I::BackgroundFitCover) +
                         L" " + l10n::Get(I::BackgroundFitStretch) + L" " + l10n::Get(I::BackgroundFitOriginal);
             break;
         case I::SettingsBackgroundPosition:
-            haystack += L" " + l10n::Get(I::SettingsBackgroundPositionDesc) + L" " + l10n::Get(I::SettingsBackgroundRatio);
+            haystack += L" " + l10n::Get(I::SettingsBackgroundPositionDesc) + L" " + l10n::Get(I::SettingsBackgroundRatio) +
+                        L" " + l10n::Get(I::SettingsBackgroundRatioDesc);
             break;
         case I::SettingsBackgroundRegion:
-            haystack += L" " + l10n::Get(I::BackgroundRegionWindow) + L" " + l10n::Get(I::BackgroundRegionList);
+            haystack += L" " + l10n::Get(I::SettingsBackgroundRegionDesc) +
+                        L" " + l10n::Get(I::BackgroundRegionWindow) + L" " + l10n::Get(I::BackgroundRegionList);
             break;
         case I::SettingsBackgroundOpacity: haystack += L" " + l10n::Get(I::SettingsBackgroundOpacityDesc); break;
         case I::SettingsBackgroundSwitch:
-            haystack += L" " + l10n::Get(I::BackgroundSwitchManual) + L" " + l10n::Get(I::BackgroundSwitchStartup) +
+            haystack += L" " + l10n::Get(I::SettingsBackgroundSwitchDesc) +
+                        L" " + l10n::Get(I::BackgroundSwitchManual) + L" " + l10n::Get(I::BackgroundSwitchStartup) +
                         L" " + l10n::Get(I::BackgroundSwitchTimed) + L" " + l10n::Get(I::BackgroundSwitchNavigate) +
                         L" " + l10n::Get(I::BackgroundNext);
             break;
         case I::SettingsBackgroundInterval:
-            haystack += L" " + l10n::Get(I::SettingsBackgroundSwitch) + L" " + l10n::Get(I::BackgroundSwitchTimed);
+            haystack += L" " + l10n::Get(I::SettingsBackgroundIntervalDesc) +
+                        L" " + l10n::Get(I::SettingsBackgroundSwitch) + L" " + l10n::Get(I::BackgroundSwitchTimed);
             break;
         case I::SettingsLanguage: haystack += L" " + l10n::Get(I::SettingsLanguageDesc); break;
         case I::SettingsTextRender: haystack += L" " + l10n::Get(I::SettingsTextRenderDesc); break;

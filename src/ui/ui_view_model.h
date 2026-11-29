@@ -1406,6 +1406,9 @@ struct WindowViewModel {
     // service resolved (empty: draw background_image), where the picture comes
     // from, how it fills its area and when it changes.
     std::wstring background_resolved_path;
+    std::wstring background_folder;
+    std::wstring background_url;
+    std::wstring background_api_pointer;
     int background_source = 0;
     int background_switch = 0;
     int background_interval_min = 30;
@@ -1416,6 +1419,8 @@ struct WindowViewModel {
     int background_opacity = 100;
     uint64_t background_image_version = 0;
     bool background_busy = false;
+    bool background_url_editing = false;
+    bool background_pointer_editing = false;
     std::wstring background_notice;
     int wallpaper_look = 50; // interface transparency 0..90 (AppPrefs::wallpaper_look)
     int wallpaper_blur = 14; // wallpaper blur in DIPs 0..40

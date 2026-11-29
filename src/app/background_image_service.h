@@ -37,12 +37,32 @@ struct BackgroundImageConfig {
     bool operator==(const BackgroundImageConfig&) const = default;
 };
 
+enum class BackgroundImageNotice : uint8_t {
+    None = 0,
+    NoFolder,
+    EmptyFolder,
+    FolderInaccessible,
+    NoUrl,
+    Timeout,
+    TooLarge,
+    NetworkError,
+    EmptyResponse,
+    NotAnImage,
+    InvalidJson,
+    PointerNotFound,
+    PointerNotString,
+    InvalidUrl,
+    CacheWriteFailed,
+};
+
 struct BackgroundImageSnapshot {
     std::wstring path;     // empty means there is nothing to draw
     uint64_t version = 0;  // incremented for every publish, even the same path
     bool network = false;
     bool busy = false;  // a scan or request is in flight
     std::wstring error; // the most recent failure; path is kept
+    BackgroundImageNotice notice = BackgroundImageNotice::None;
+    uint32_t error_code = 0;
 };
 
 // A shuffled deck of [0, count). Entries inside one deck never repeat, and a
@@ -106,7 +126,9 @@ private:
     bool PostLocked(JobKind kind);
     void PublishLocked(std::wstring path, bool network);
     void ClearPathLocked();
-    void FailLocked(const std::wstring& error);
+    void FailLocked(const std::wstring& error,
+                    BackgroundImageNotice notice = BackgroundImageNotice::None,
+                    uint32_t error_code = 0);
     void ResetScheduleLocked();
 
     // True when both configurations would fetch the same picture; the switch

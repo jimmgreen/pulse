@@ -1679,20 +1679,51 @@ int RunSettingsFlowTest(AppState& s,const wchar_t* output) {
         const auto png=std::filesystem::path(output).parent_path()/(L"settings-context-"+std::to_wstring(w)+L".png");
         check(s.compositor.SaveSnapshot(png.c_str()),"context menu page screenshot captured");
     }
-    // 随机背景图: page 0 geometry, the 3x3 position grid and the hit mapping.
+    // 随机背景图: progressive disclosure, 3x3 grid geometry, sliders and hit mapping.
     {
-        auto background_vm=BuildVm(s,false);
-        background_vm.settings_open=true;background_vm.settings_page=0;
-        background_vm.settings_scroll=0;background_vm.settings_expanded=0xFFFFFFFFu;
-        background_vm.settings_search_query.clear();background_vm.settings_search_results.clear();
+        auto filled=[](D2D1_RECT_F r) { return r.bottom>r.top && r.right>r.left; };
+        auto middle=[](D2D1_RECT_F r) {
+            return D2D1::Point2F((r.left+r.right)/2.0f,(r.top+r.bottom)/2.0f); };
         const float background_scale=s.scale;
         const auto background_window=D2D1::RectF(0,0,1280*background_scale,2600*background_scale);
+
+        // 1) Default single-image / centered mode hides source-specific and non-center rows.
+        auto default_vm=BuildVm(s,false);
+        default_vm.settings_open=true;default_vm.settings_page=0;
+        default_vm.settings_scroll=0;default_vm.settings_expanded=0xFFFFFFFFu;
+        default_vm.settings_search_query.clear();default_vm.settings_search_results.clear();
+        default_vm.background_source=0;default_vm.background_position=4;default_vm.background_switch=0;
+        const auto def_layout=ui::MakeSettingsLayout(default_vm,background_window,background_scale,
+            s.renderer.TitleBarHeight(),28*background_scale,&painter);
+        check(filled(def_layout.wallpaper_choose) && !filled(def_layout.wallpaper_next) &&
+            !filled(def_layout.wallpaper_folder_row) && !filled(def_layout.wallpaper_url_row) &&
+            !filled(def_layout.wallpaper_pointer_row) && !filled(def_layout.wallpaper_switch_card) &&
+            !filled(def_layout.wallpaper_interval_card) && !filled(def_layout.wallpaper_ratio_card),
+            "default single-image centered layout collapses irrelevant rows");
+        check(s.renderer.SettingsDestinationOffset(default_vm,static_cast<int>(I::SettingsBackgroundInterval),
+                background_window.right,background_window.bottom) > 0.0f,
+            "collapsed interval search destination falls back to source card");
+
+        // 2) Folder mode exposes the folder picker row and its hit target.
+        auto folder_vm=default_vm;folder_vm.background_source=1;folder_vm.background_folder=L"C:\\Wallpapers";
+        const auto folder_layout=ui::MakeSettingsLayout(folder_vm,background_window,background_scale,
+            s.renderer.TitleBarHeight(),28*background_scale,&painter);
+        const auto folder_hit=s.renderer.HitTest(folder_vm,background_window,
+            middle(folder_layout.wallpaper_folder_pick).x,middle(folder_layout.wallpaper_folder_pick).y);
+        check(filled(folder_layout.wallpaper_folder_row) && filled(folder_layout.wallpaper_folder_pick) &&
+            folder_hit.region==H::SettingsWallpaper && folder_hit.index==4,
+            "folder source shows folder row and hits folder picker");
+
+        // 3) API + Timed + Corner position reveals all dependent rows and maps hits accurately.
+        auto background_vm=default_vm;
+        background_vm.background_source=3;background_vm.background_url=L"https://img.example/api";
+        background_vm.background_switch=2;background_vm.background_position=0;background_vm.background_busy=false;
         const auto background=ui::MakeSettingsLayout(background_vm,background_window,background_scale,
             s.renderer.TitleBarHeight(),28*background_scale,&painter);
-        auto filled=[](D2D1_RECT_F r) { return r.bottom>r.top && r.right>r.left; };
-        bool background_rows=filled(background.wallpaper_source_card) && filled(background.wallpaper_pick) &&
+        bool background_rows=filled(background.wallpaper_source_card) && !filled(background.wallpaper_choose) &&
             filled(background.wallpaper_next) && filled(background.wallpaper_url_row) &&
-            filled(background.wallpaper_pointer_row) && filled(background.wallpaper_fit_card) &&
+            filled(background.wallpaper_url_field) && filled(background.wallpaper_pointer_row) &&
+            filled(background.wallpaper_pointer_field) && filled(background.wallpaper_fit_card) &&
             filled(background.wallpaper_position_card) && filled(background.wallpaper_ratio_card) &&
             filled(background.wallpaper_region_card) && filled(background.wallpaper_opacity_card) &&
             filled(background.wallpaper_switch_card) && filled(background.wallpaper_interval_card);
@@ -1702,15 +1733,13 @@ int RunSettingsFlowTest(AppState& s,const wchar_t* output) {
             filled(background.wallpaper_opacity_row[i]) && filled(background.wallpaper_interval_row[i]);
         for(int i=0;i<2;++i) background_rows &= filled(background.wallpaper_region_row[i]);
         for(int i=0;i<9;++i) background_rows &= filled(background.wallpaper_position_cell[i]);
-        check(background_rows,"random background rows and every 3x3 cell have visible geometry");
+        check(background_rows,"expanded random background rows and every 3x3 cell have visible geometry");
         bool background_disjoint=true;
         for(int i=0;i<9;++i) for(int j=i+1;j<9;++j) {
             const auto a=background.wallpaper_position_cell[i],b=background.wallpaper_position_cell[j];
             background_disjoint &= !(a.left<b.right && b.left<a.right && a.top<b.bottom && b.top<a.bottom);
         }
         check(background_disjoint,"the 3x3 position cells do not overlap");
-        auto middle=[](D2D1_RECT_F r) {
-            return D2D1::Point2F((r.left+r.right)/2.0f,(r.top+r.bottom)/2.0f); };
         const auto grid_tl=middle(background.wallpaper_position_cell[0]);
         const auto grid_center=middle(background.wallpaper_position_cell[4]);
         const auto grid_br=middle(background.wallpaper_position_cell[8]);
@@ -1746,7 +1775,85 @@ int RunSettingsFlowTest(AppState& s,const wchar_t* output) {
         }
         const auto next_hit=background_hit(background.wallpaper_next);
         background_choices &= next_hit.region==H::SettingsWallpaperNext && next_hit.index==0;
-        check(background_choices,"source, fit, region, switch rows and 下一张 hit their own target");
+        const auto url_hit=background_hit(background.wallpaper_url_field);
+        const auto ptr_hit=background_hit(background.wallpaper_pointer_field);
+        background_choices &= url_hit.region==H::SettingsWallpaper && url_hit.index==2 &&
+            ptr_hit.region==H::SettingsWallpaper && ptr_hit.index==3;
+        check(background_choices,"source, fit, region, switch, fields and 下一张 hit their own target");
+        const int min_ratio=s.renderer.HitTest(background_vm,background_window,
+            background.wallpaper_ratio_row[0].left,middle(background.wallpaper_ratio_row[0]).y).index;
+        const int max_ratio=s.renderer.HitTest(background_vm,background_window,
+            background.wallpaper_ratio_row[2].right-1.0f,middle(background.wallpaper_ratio_row[2]).y).index;
+        const int min_iv=s.renderer.HitTest(background_vm,background_window,
+            background.wallpaper_interval_row[0].left,middle(background.wallpaper_interval_row[0]).y).index;
+        const int max_iv=s.renderer.HitTest(background_vm,background_window,
+            background.wallpaper_interval_row[2].right-1.0f,middle(background.wallpaper_interval_row[2]).y).index;
+        check(min_ratio==20 && max_ratio==100 && min_iv==1 && max_iv==1440,
+            "ratio maps [20,100] and interval slider reaches [1,1440] stops");
+
+        // 4) Busy state disables 下一张 hit target.
+        auto busy_vm=background_vm;busy_vm.background_busy=true;
+        const auto busy_layout=ui::MakeSettingsLayout(busy_vm,background_window,background_scale,
+            s.renderer.TitleBarHeight(),28*background_scale,&painter);
+        const auto busy_hit=s.renderer.HitTest(busy_vm,background_window,
+            middle(busy_layout.wallpaper_next).x,middle(busy_layout.wallpaper_next).y);
+        check(busy_hit.region!=H::SettingsWallpaperNext,"busy background disables 下一张 hit target");
+
+        // 5) Narrow (720 DIP @ 1.5x) and English/zh-TW layouts keep every rect inside bounds.
+        const float narrow_scale=1.5f;
+        s.compositor.RecreateTextFormats(narrow_scale);s.renderer.SetScale(narrow_scale);painter.SetScale(narrow_scale);
+        const auto narrow_window=D2D1::RectF(0,0,720.0f*narrow_scale,1600.0f*narrow_scale);
+        for (const auto* loc : {L"zh-CN", L"en-US", L"zh-TW"}) {
+            l10n::SetLanguage(loc);
+            auto nvm=background_vm;nvm.background_notice=l10n::HantText(l10n::Get(I::BackgroundErrTimeout).c_str());
+            const auto nl=ui::MakeSettingsLayout(nvm,narrow_window,narrow_scale,
+                s.renderer.TitleBarHeight(),28*narrow_scale,&painter);
+            bool fits=filled(nl.wallpaper_card) && filled(nl.wallpaper_source_card) && filled(nl.wallpaper_notice_row) &&
+                filled(nl.wallpaper_url_field) && filled(nl.wallpaper_pointer_field) && filled(nl.wallpaper_position_card) &&
+                nl.wallpaper_source_row[3].right <= nl.wallpaper_source_card.right - 15.0f*narrow_scale &&
+                nl.wallpaper_fit_row[3].right <= nl.wallpaper_fit_card.right - 15.0f*narrow_scale &&
+                nl.wallpaper_switch_row[3].right <= nl.wallpaper_switch_card.right - 15.0f*narrow_scale &&
+                nl.wallpaper_position_cell[8].right <= nl.wallpaper_position_card.right - 15.0f*narrow_scale;
+            check(fits, "narrow 720@1.5x layout stays inside card bounds across locales");
+        }
+        l10n::SetLanguage(L"zh-CN");
+        s.compositor.RecreateTextFormats(original_scale);s.renderer.SetScale(original_scale);painter.SetScale(original_scale);
+        // Capture the redesigned background section in API+Timed+Corner state for visual review.
+        {
+            const auto prev_prefs=s.appPrefs;const int prev_page=s.settings.page();
+            const float prev_scroll=s.settings.scroll();
+            s.appPrefs.background_source=3;
+            s.appPrefs.background_url=L"https://api.example.com/wallpaper";
+            s.appPrefs.background_api_pointer=L"/data/url";
+            s.appPrefs.background_switch=2;
+            s.appPrefs.background_interval_min=30;
+            s.appPrefs.background_position=0;
+            s.appPrefs.background_ratio=45;
+            s.appPrefs.background_opacity=85;
+            OpenSettingsTab(s,0);
+            const auto vm_shot=BuildVm(s,false);
+            const float sw=static_cast<float>(s.compositor.Width()), sh=static_cast<float>(s.compositor.Height());
+            s.settings.SetScroll(s.renderer.SettingsDestinationOffset(vm_shot,static_cast<int>(I::SettingsWallpaper),sw,sh),
+                s.renderer.SettingsMaxScroll(vm_shot,sw,sh));
+            Render(s);
+            const auto png1=std::filesystem::path(output).parent_path()/L"settings-bg-top.png";
+            s.compositor.SaveSnapshot(png1.c_str());
+            s.settings.SetScroll(s.renderer.SettingsDestinationOffset(vm_shot,static_cast<int>(I::SettingsBackgroundRegion),sw,sh),
+                s.renderer.SettingsMaxScroll(vm_shot,sw,sh));
+            Render(s);
+            const auto png2=std::filesystem::path(output).parent_path()/L"settings-bg-bottom.png";
+            s.compositor.SaveSnapshot(png2.c_str());
+            const float prev_w=sw, prev_h=sh;
+            s.compositor.Resize(720, 960);
+            s.settings.SetScroll(s.renderer.SettingsDestinationOffset(BuildVm(s,false),static_cast<int>(I::SettingsWallpaper),720.0f,960.0f),
+                s.renderer.SettingsMaxScroll(BuildVm(s,false),720.0f,960.0f));
+            Render(s);
+            const auto png3=std::filesystem::path(output).parent_path()/L"settings-bg-narrow.png";
+            s.compositor.SaveSnapshot(png3.c_str());
+            s.compositor.Resize(static_cast<int>(prev_w), static_cast<int>(prev_h));
+            s.appPrefs=prev_prefs;s.settings.SelectPage(prev_page);
+            s.settings.SetScroll(prev_scroll,s.renderer.SettingsMaxScroll(BuildVm(s,false),sw,sh));
+        }
     }
     // A legacy profile carries none of the new keys: the view model must expose
     // the image-source defaults and leave an unresolved path on the single image.
@@ -1762,7 +1869,14 @@ int RunSettingsFlowTest(AppState& s,const wchar_t* output) {
             "legacy profiles fill the view model with the random background defaults");
         check(defaults_vm.background_resolved_path==defaults_vm.background_image,
             "an unresolved random background falls back to the single image path");
+        // Service failure produces a localized notice instead of raw English error text.
+        s.appPrefs.background_source=1;s.appPrefs.background_folder.clear();
+        SyncBackgroundImage(s);
+        const auto err_vm=BuildVm(s,false);
+        check(err_vm.background_notice==l10n::HantText(l10n::Get(I::BackgroundErrNoFolder).c_str()),
+            "service error maps to localized background_notice in BuildVm");
         s.appPrefs=previous_prefs;
+        SyncBackgroundImage(s);
     }
     log<<"failures="<<failures<<'\n';return failures ? 1 : 0;
 }

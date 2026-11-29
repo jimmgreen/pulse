@@ -6660,33 +6660,72 @@ DockSpringCopyFormat	IDS_DOCK_SPRING_COPY_FORMAT	8031	复制到「%s」	Copy to 
 DockSpringDropped	IDS_DOCK_SPRING_DROPPED	8032	已放入「%s」	Moved to %s	已放入「%s」
 SettingsSidebarNewTab	IDS_SETTINGS_SIDEBAR_NEW_TAB	8033	侧栏单击在新标签页中打开	Open sidebar items in a new tab	側欄按一下在新分頁中開啟
 SettingsSidebarNewTabDesc	IDS_SETTINGS_SIDEBAR_NEW_TAB_DESC	8034	收藏、快速访问、磁盘、网络等侧栏项目都新开标签页，已打开的位置直接切换过去	Starred, Quick access, drives, network and other sidebar items open in a new tab; a location that is already open is switched to	收藏、快速存取、磁碟、網路等側欄項目都新開分頁，已開啟的位置直接切換過去
-SettingsBackgroundSource	IDS_SETTINGSBACKGROUNDSOURCE	8037	背景图来源	Background image source	背景圖來源
+SettingsBackgroundSource	IDS_SETTINGSBACKGROUNDSOURCE	8037	背景图来源	Background source	背景圖來源
 BackgroundSourceImage	IDS_BACKGROUNDSOURCEIMAGE	8038	单张图片	Single image	單張圖片
 BackgroundSourceFolder	IDS_BACKGROUNDSOURCEFOLDER	8039	本地文件夹	Local folder	本機資料夾
-BackgroundSourceUrl	IDS_BACKGROUNDSOURCEURL	8040	网络地址	Image URL	網路位址
+BackgroundSourceUrl	IDS_BACKGROUNDSOURCEURL	8040	网络地址	Image URL	網路網址
 BackgroundSourceApi	IDS_BACKGROUNDSOURCEAPI	8041	图片 API	Image API	圖片 API
-SettingsBackgroundFit	IDS_SETTINGSBACKGROUNDFIT	8042	展示方式	How it fits	展示方式
+SettingsBackgroundFit	IDS_SETTINGSBACKGROUNDFIT	8042	填充方式	Image fit	填滿方式
 BackgroundFitContain	IDS_BACKGROUNDFITCONTAIN	8043	适应	Fit	適應
 BackgroundFitCover	IDS_BACKGROUNDFITCOVER	8044	填充	Fill	填滿
 BackgroundFitStretch	IDS_BACKGROUNDFITSTRETCH	8045	拉伸	Stretch	拉伸
 BackgroundFitOriginal	IDS_BACKGROUNDFITORIGINAL	8046	原始大小	Original size	原始大小
-SettingsBackgroundPosition	IDS_SETTINGSBACKGROUNDPOSITION	8047	展示位置	Position	展示位置
-SettingsBackgroundPositionDesc	IDS_SETTINGSBACKGROUNDPOSITIONDESC	8048	九宫格选择图片出现的位置，中央为整窗	Pick where the picture sits; the centre fills the window	九宮格選擇圖片出現的位置，中央為整窗
+SettingsBackgroundPosition	IDS_SETTINGSBACKGROUNDPOSITION	8047	展示位置	Position	顯示位置
+SettingsBackgroundPositionDesc	IDS_SETTINGSBACKGROUNDPOSITIONDESC	8048	九宫格选择图片落点，中央为铺满可用区域	Pick where the picture sits; the center fills the area	九宮格選擇圖片落點，中央為鋪滿可用區域
 SettingsBackgroundRatio	IDS_SETTINGSBACKGROUNDRATIO	8049	区域占比	Area size	區域佔比
-SettingsBackgroundRegion	IDS_SETTINGSBACKGROUNDREGION	8050	展示区域	Where it shows	展示區域
+SettingsBackgroundRegion	IDS_SETTINGSBACKGROUNDREGION	8050	展示区域	Display area	顯示區域
 BackgroundRegionWindow	IDS_BACKGROUNDREGIONWINDOW	8051	整个窗口	Whole window	整個視窗
 BackgroundRegionList	IDS_BACKGROUNDREGIONLIST	8052	仅文件列表	File list only	僅檔案清單
 SettingsBackgroundOpacity	IDS_SETTINGSBACKGROUNDOPACITY	8053	图片不透明度	Image opacity	圖片不透明度
-SettingsBackgroundOpacityDesc	IDS_SETTINGSBACKGROUNDOPACITYDESC	8054	只影响背景图，与界面透明度相互独立	Affects the picture only, independent of the interface transparency	只影響背景圖，與介面透明度相互獨立
-SettingsBackgroundSwitch	IDS_SETTINGSBACKGROUNDSWITCH	8055	切换方式	Change picture	切換方式
+SettingsBackgroundOpacityDesc	IDS_SETTINGSBACKGROUNDOPACITYDESC	8054	只影响背景图，与界面透明度相互独立	Affects the picture only, independent of interface transparency	只影響背景圖，與介面透明度相互獨立
+SettingsBackgroundSwitch	IDS_SETTINGSBACKGROUNDSWITCH	8055	自动切换	Change picture	自動切換
 BackgroundSwitchManual	IDS_BACKGROUNDSWITCHMANUAL	8056	手动	Manual	手動
 BackgroundSwitchStartup	IDS_BACKGROUNDSWITCHSTARTUP	8057	启动时	On startup	啟動時
 BackgroundSwitchTimed	IDS_BACKGROUNDSWITCHTIMED	8058	定时	On a timer	定時
-BackgroundSwitchNavigate	IDS_BACKGROUNDSWITCHNAVIGATE	8059	导航时	On navigation	導覽時
-SettingsBackgroundInterval	IDS_SETTINGSBACKGROUNDINTERVAL	8060	切换间隔	Interval	切換間隔
+BackgroundSwitchNavigate	IDS_BACKGROUNDSWITCHNAVIGATE	8059	切换目录时	On navigation	切換目錄時
+SettingsBackgroundInterval	IDS_SETTINGSBACKGROUNDINTERVAL	8060	切换间隔	Switch interval	切換間隔
 BackgroundNext	IDS_BACKGROUNDNEXT	8061	下一张	Next picture	下一張
-BackgroundApiPointer	IDS_BACKGROUNDAPIPOINTER	8062	JSON 路径	JSON pointer	JSON 路徑
-BackgroundApiPointerDesc	IDS_BACKGROUNDAPIPOINTERDESC	8063	从接口返回的 JSON 中取出图片地址，例如 /data/url；留空表示直接返回图片地址	Reads the picture URL from the JSON body, e.g. /data/url; leave empty when the body is the URL	從介面回傳的 JSON 中取出圖片網址，例如 /data/url；留空表示直接回傳圖片網址
-BackgroundFolderEmpty	IDS_BACKGROUNDFOLDEREMPTY	8064	该文件夹里没有图片	No pictures in that folder	該資料夾裡沒有圖片
-BackgroundLoadFailed	IDS_BACKGROUNDLOADFAILED	8065	背景图加载失败，已保留上一张	The picture could not be loaded; the previous one is kept	背景圖載入失敗，已保留上一張
+BackgroundApiPointer	IDS_BACKGROUNDAPIPOINTER	8062	JSON 字段路径	JSON pointer	JSON 欄位路徑
+BackgroundApiPointerDesc	IDS_BACKGROUNDAPIPOINTERDESC	8063	从接口返回的 JSON 中读取图片地址（如 /data/url）；留空则把响应文本作为图片地址	Reads the image URL from JSON (e.g. /data/url); leave blank if the response body is the URL	從介面回傳的 JSON 中讀取圖片網址（如 /data/url）；留空則把回應文字視為圖片網址
+BackgroundFolderEmpty	IDS_BACKGROUNDFOLDEREMPTY	8064	所选文件夹里没有可用图片	No supported pictures in that folder	所選資料夾裡沒有可用圖片
+BackgroundLoadFailed	IDS_BACKGROUNDLOADFAILED	8065	背景图加载失败，已保留当前图片	Could not load the picture; keeping the current one	背景圖載入失敗，已保留目前圖片
 BackgroundUrlPlaceholder	IDS_BACKGROUNDURLPLACEHOLDER	8066	https://example.com/image.jpg	https://example.com/image.jpg	https://example.com/image.jpg
+SettingsBackgroundSourceDesc	IDS_SETTINGSBACKGROUNDSOURCEDESC	8067	选择单张图片、文件夹随机抽取或从网络获取	Choose a single picture, a random folder, or a web source	選擇單張圖片、資料夾隨機抽取或從網路取得
+BackgroundFolderRow	IDS_BACKGROUNDFOLDERROW	8068	图片文件夹	Picture folder	圖片資料夾
+BackgroundFolderUnset	IDS_BACKGROUNDFOLDERUNSET	8069	尚未选择文件夹，点击右侧按钮浏览	No folder selected yet; choose one on the right	尚未選擇資料夾，點擊右側按鈕瀏覽
+BackgroundUrlInputTitle	IDS_BACKGROUNDURLINPUTTITLE	8070	图片网址	Picture address	圖片網址
+BackgroundUrlInputDesc	IDS_BACKGROUNDURLINPUTDESC	8071	输入直链或跳转地址，回车或移开焦点后生效	Enter a direct or redirect image URL, then press Enter	輸入直連或跳轉網址，按 Enter 或移開焦點後生效
+BackgroundApiInputTitle	IDS_BACKGROUNDAPIINPUTTITLE	8072	接口地址	API endpoint	介面網址
+BackgroundApiInputDesc	IDS_BACKGROUNDAPIINPUTDESC	8073	输入返回 JSON 或图片链接的接口地址，回车生效	Enter the API URL returning JSON or an image link	輸入回傳 JSON 或圖片連結的介面網址，按 Enter 生效
+SettingsBackgroundFitDesc	IDS_SETTINGSBACKGROUNDFITDESC	8074	图片与展示区域比例不同时的缩放与对齐方式	How the picture scales when its aspect ratio differs	圖片與顯示區域比例不同時的縮放與對齊方式
+SettingsBackgroundRatioDesc	IDS_SETTINGSBACKGROUNDRATIODESC	8075	非中央位置时，图片区域占画布的比例	Applies to corner or edge positions only	非中央位置時，圖片區域佔畫布的比例
+SettingsBackgroundRegionDesc	IDS_SETTINGSBACKGROUNDREGIONDESC	8076	选「仅文件列表」时，标题栏与侧边栏保持窗口材质	Keeps window material on the title bar and sidebar in list-only mode	選「僅檔案清單」時，標題列與側邊欄維持視窗材質
+SettingsBackgroundSwitchDesc	IDS_SETTINGSBACKGROUNDSWITCHDESC	8077	控制文件夹或网络来源自动更换新图片的时机	When to pick a new picture automatically	控制資料夾或網路來源自動更換新圖片的時機
+SettingsBackgroundIntervalDesc	IDS_SETTINGSBACKGROUNDINTERVALDESC	8078	定时模式下自动更换背景图的间隔时间	How often to switch in timed mode	定時模式下自動更換背景圖的間隔時間
+BackgroundLoading	IDS_BACKGROUNDLOADING	8079	正在获取背景图…	Loading background picture…	正在取得背景圖…
+BackgroundUnitMinutes	IDS_BACKGROUNDUNITMINUTES	8080	%d 分钟	%d min	%d 分鐘
+BackgroundUnitHours	IDS_BACKGROUNDUNITHOURS	8081	%d 小时	%d hr	%d 小時
+BackgroundErrNoFolder	IDS_BACKGROUNDERRNOFOLDER	8082	请先选择一个包含图片的文件夹	Choose a folder containing pictures	請先選擇一個包含圖片的資料夾
+BackgroundErrFolderInaccessible	IDS_BACKGROUNDERRFOLDERINACCESSIBLE	8083	无法访问所选文件夹，请检查路径或权限	Could not open that folder; check the path or permissions	無法存取所選資料夾，請檢查路徑或權限
+BackgroundErrNoUrl	IDS_BACKGROUNDERRNOURL	8084	请输入以 http:// 或 https:// 开头的地址	Enter an http:// or https:// URL	請輸入以 http:// 或 https:// 開頭的網址
+BackgroundErrTimeout	IDS_BACKGROUNDERRTIMEOUT	8085	获取背景图超时，已保留当前图片	Picture request timed out; keeping the current one	取得背景圖逾時，已保留目前圖片
+BackgroundErrTooLarge	IDS_BACKGROUNDERRTOOLARGE	8086	图片体积超过 32 MB 限制，已保留当前图片	Picture exceeds the 32 MB limit; keeping the current one	圖片大小超過 32 MB 限制，已保留目前圖片
+BackgroundErrEmptyResponse	IDS_BACKGROUNDERREMPTYRESPONSE	8087	接口返回为空，已保留当前图片	Empty response; keeping the current picture	介面回傳為空，已保留目前圖片
+BackgroundErrNotImage	IDS_BACKGROUNDERRNOTIMAGE	8088	返回的内容不是有效图片，已保留当前图片	Response is not a valid image; keeping the current one	回傳的內容不是有效圖片，已保留目前圖片
+BackgroundErrInvalidJson	IDS_BACKGROUNDERRINVALIDJSON	8089	接口返回的不是有效的 JSON 数据	Response is not valid JSON	介面回傳的不是有效的 JSON 資料
+BackgroundErrPointerNotFound	IDS_BACKGROUNDERRPOINTERNOTFOUND	8090	在返回的 JSON 中未找到该字段路径	JSON pointer was not found in the response	在回傳的 JSON 中找不到該欄位路徑
+BackgroundErrPointerNotString	IDS_BACKGROUNDERRPOINTERNOTSTRING	8091	JSON 字段路径指向的值不是文本地址	JSON pointer did not resolve to a string URL	JSON 欄位路徑指向的值不是文字網址
+BackgroundErrInvalidUrl	IDS_BACKGROUNDERRINVALIDURL	8092	解析出的图片地址必须以 http:// 或 https:// 开头	Resolved URL must start with http:// or https://	解析出的圖片網址必須以 http:// 或 https:// 開頭
+BackgroundErrCache	IDS_BACKGROUNDERRCACHE	8093	无法写入背景图缓存，已保留当前图片	Could not write the picture cache; keeping the current one	無法寫入背景圖快取，已保留目前圖片
+BackgroundStatusNoSourceFolder	IDS_BACKGROUNDSTATUSNOSOURCEFOLDER	8094	文件夹模式 · 尚未选择文件夹	Folder mode · no folder chosen	資料夾模式 · 尚未選擇資料夾
+BackgroundStatusNoSourceUrl	IDS_BACKGROUNDSTATUSNOSOURCEURL	8095	网络模式 · 尚未填写图片网址	Web URL · no address entered	網路模式 · 尚未填寫圖片網址
+BackgroundStatusNoSourceApi	IDS_BACKGROUNDSTATUSNOSOURCEAPI	8096	API 模式 · 尚未填写接口地址	Image API · no endpoint entered	API 模式 · 尚未填寫介面網址
+BackgroundPosCenterLabel	IDS_BACKGROUNDPOSCENTERLABEL	8097	中央（铺满）	Center (full)	中央（鋪滿）
+BackgroundPosCornerTopLeft	IDS_BACKGROUNDPOSCORNERTOPLEFT	8098	左上	Top-left	左上
+BackgroundPosCornerTop	IDS_BACKGROUNDPOSCORNERTOP	8099	上方	Top	上方
+BackgroundPosCornerTopRight	IDS_BACKGROUNDPOSCORNERTOPRIGHT	8100	右上	Top-right	右上
+BackgroundPosCornerLeft	IDS_BACKGROUNDPOSCORNERLEFT	8101	左侧	Left	左側
+BackgroundPosCornerRight	IDS_BACKGROUNDPOSCORNERRIGHT	8102	右侧	Right	右側
+BackgroundPosCornerBottomLeft	IDS_BACKGROUNDPOSCORNERBOTTOMLEFT	8103	左下	Bottom-left	左下
+BackgroundPosCornerBottom	IDS_BACKGROUNDPOSCORNERBOTTOM	8104	下方	Bottom	下方
+BackgroundPosCornerBottomRight	IDS_BACKGROUNDPOSCORNERBOTTOMRIGHT	8105	右下	Bottom-right	右下

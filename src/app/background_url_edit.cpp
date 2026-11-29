@@ -1,4 +1,4 @@
-// background_url_edit.cpp — 设置 › 背景图's 网络地址 / API 指针 inline fields.
+// background_url_edit.cpp — 设置 › 背景图's URL / API-pointer inline fields.
 #include "../common/windows_compat.h"
 #include "app_internal.h"
 #include "../ui/ui_renderer.h"
@@ -15,15 +15,6 @@ std::wstring FieldText(HWND hwnd) {
     GetWindowTextW(hwnd, text.data(), length + 1);
     text.resize(static_cast<size_t>(length));
     return text;
-}
-
-// The editor covers the right part of its row so the label keeps the left.
-D2D1_RECT_F FieldRect(const D2D1_RECT_F& row, float scale) {
-    const float height = 32.0f * scale;
-    const float top = row.top + (std::max)(0.0f, (row.bottom - row.top - height) * 0.5f);
-    const float left = (std::max)(row.left + 16.0f * scale,
-                                  row.right - 16.0f * scale - 360.0f * scale);
-    return D2D1::RectF(left, top, row.right - 16.0f * scale, top + height);
 }
 
 LRESULT CALLBACK BackgroundUrlEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
@@ -68,15 +59,15 @@ void LayoutBackgroundUrlEdit(AppState& s) {
         ShowWindow(s.hwndBackgroundUrlEdit, SW_HIDE);
         return;
     }
-    // Row cached by the settings page draw; empty until that row has been drawn.
-    const D2D1_RECT_F row =
+    // Exact field rect cached by the settings page draw; empty when hidden.
+    const D2D1_RECT_F field =
         s.renderer.SettingsBackgroundFieldRect(s.backgroundUrlEditPointer ? 1 : 0);
-    if (row.bottom <= row.top) {
+    if (field.bottom <= field.top || field.right <= field.left) {
         ShowWindow(s.hwndBackgroundUrlEdit, SW_HIDE);
         return;
     }
-    if (row.bottom <= s.renderer.TitleBarHeight() ||
-        row.top >= static_cast<float>(s.compositor.Height())) {
+    if (field.bottom <= s.renderer.TitleBarHeight() ||
+        field.top >= static_cast<float>(s.compositor.Height())) {
         // Scrolled out: commit instead of leaving the field over another row.
         CommitBackgroundUrl(s);
         ShowWindow(s.hwndBackgroundUrlEdit, SW_HIDE);
@@ -84,7 +75,7 @@ void LayoutBackgroundUrlEdit(AppState& s) {
     }
     EnsureEditVisuals(s);
     SendMessageW(s.hwndBackgroundUrlEdit, WM_SETFONT, reinterpret_cast<WPARAM>(s.editFont), FALSE);
-    PlaceHostedEdit(s.hwndBackgroundUrlEdit, s.hwnd, FieldRect(row, s.scale), s.scale, 2, 2);
+    PlaceHostedEdit(s.hwndBackgroundUrlEdit, s.hwnd, field, s.scale, 2, 2);
 }
 
 void StartBackgroundUrlEdit(AppState& s, bool pointer_row) {
@@ -92,6 +83,9 @@ void StartBackgroundUrlEdit(AppState& s, bool pointer_row) {
     if (!s.hwndBackgroundUrlEdit)
         s.hwndBackgroundUrlEdit = CreateHostedEdit(s, BackgroundUrlEditProc);
     if (!s.hwndBackgroundUrlEdit) return;
+    // Clicking directly from one hosted field to the other must save the first.
+    if (IsWindowVisible(s.hwndBackgroundUrlEdit) && s.backgroundUrlEditPointer != pointer_row)
+        CommitBackgroundUrl(s);
     s.backgroundUrlEditPointer = pointer_row;
     const std::wstring& current = pointer_row ? s.appPrefs.background_api_pointer
                                               : s.appPrefs.background_url;
@@ -100,6 +94,7 @@ void StartBackgroundUrlEdit(AppState& s, bool pointer_row) {
     LayoutBackgroundUrlEdit(s);
     SetFocus(s.hwndBackgroundUrlEdit);
     SendMessageW(s.hwndBackgroundUrlEdit, EM_SETSEL, 0, -1);
+    InvalidateRect(s.hwnd, nullptr, FALSE);
 }
 
 } // namespace pulse

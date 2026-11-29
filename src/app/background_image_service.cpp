@@ -167,17 +167,20 @@ bool WriteCacheFile(const std::filesystem::path& directory, const std::vector<ui
 }
 
 void ScanBackgroundFolder(const std::wstring& root, std::vector<std::wstring>& files,
-                          std::wstring& error) {
+                          std::wstring& error, BackgroundImageNotice& notice) {
     files.clear();
     error.clear();
+    notice = BackgroundImageNotice::None;
     if (root.empty()) {
         error = L"empty folder";
+        notice = BackgroundImageNotice::NoFolder;
         return;
     }
     std::error_code directory_error;
     const std::filesystem::path directory(root);
     if (!std::filesystem::is_directory(directory, directory_error) || directory_error) {
         error = L"folder is not accessible";
+        notice = BackgroundImageNotice::FolderInaccessible;
         return;
     }
     std::filesystem::recursive_directory_iterator iterator(directory,
@@ -185,6 +188,7 @@ void ScanBackgroundFolder(const std::wstring& root, std::vector<std::wstring>& f
     const std::filesystem::recursive_directory_iterator end;
     if (directory_error) {
         error = L"folder is not accessible";
+        notice = BackgroundImageNotice::FolderInaccessible;
         return;
     }
     size_t entries = 0;
@@ -219,6 +223,12 @@ std::wstring NetworkErrorText(uint32_t error) {
     if (error == ERROR_TIMEOUT) return L"network timeout";
     if (error == ERROR_FILE_TOO_LARGE) return L"response is too large";
     return L"network error " + std::to_wstring(error);
+}
+
+BackgroundImageNotice NetworkNoticeKind(uint32_t error) noexcept {
+    if (error == ERROR_TIMEOUT) return BackgroundImageNotice::Timeout;
+    if (error == ERROR_FILE_TOO_LARGE) return BackgroundImageNotice::TooLarge;
+    return BackgroundImageNotice::NetworkError;
 }
 
 }  // namespace
@@ -295,6 +305,8 @@ bool BackgroundImageService::SetConfig(BackgroundImageConfig config) {
     pending_.reset();
     ++generation_;
     snapshot_.error.clear();
+    snapshot_.notice = BackgroundImageNotice::None;
+    snapshot_.error_code = 0;
 
     switch (config_.source) {
         case BackgroundSource::Image:
@@ -308,7 +320,7 @@ bool BackgroundImageService::SetConfig(BackgroundImageConfig config) {
         case BackgroundSource::Folder:
             if (config_.folder.empty()) {
                 snapshot_.busy = false;
-                FailLocked(L"no folder configured");
+                FailLocked(L"no folder configured", BackgroundImageNotice::NoFolder);
                 return true;
             }
             break;
@@ -316,7 +328,7 @@ bool BackgroundImageService::SetConfig(BackgroundImageConfig config) {
         case BackgroundSource::Api:
             if (config_.url.empty()) {
                 snapshot_.busy = false;
-                FailLocked(L"no URL configured");
+                FailLocked(L"no URL configured", BackgroundImageNotice::NoUrl);
                 return true;
             }
             break;
@@ -332,6 +344,8 @@ bool BackgroundImageService::SetConfig(BackgroundImageConfig config) {
     pending_ = std::move(job);
     snapshot_.busy = true;
     snapshot_.error.clear();
+    snapshot_.notice = BackgroundImageNotice::None;
+    snapshot_.error_code = 0;
     cv_.notify_one();
     return true;
 }
@@ -395,6 +409,8 @@ void BackgroundImageService::Clear() {
     snapshot_.network = false;
     snapshot_.busy = false;
     snapshot_.error.clear();
+    snapshot_.notice = BackgroundImageNotice::None;
+    snapshot_.error_code = 0;
     ++snapshot_.version;
     startup_consumed_ = true;
     timed_armed_ = false;
@@ -483,7 +499,8 @@ void BackgroundImageService::ExecuteFolder(const Job& job) {
 
     std::vector<std::wstring> files;
     std::wstring error;
-    ScanBackgroundFolder(job.folder, files, error);
+    BackgroundImageNotice notice = BackgroundImageNotice::None;
+    ScanBackgroundFolder(job.folder, files, error, notice);
 
     std::lock_guard lock(mutex_);
     if (!IsCurrentBackgroundGeneration(job.generation,
@@ -491,7 +508,8 @@ void BackgroundImageService::ExecuteFolder(const Job& job) {
         return;
     }
     if (files.empty()) {
-        FailLocked(error.empty() ? L"empty folder" : error);
+        FailLocked(error.empty() ? L"empty folder" : error,
+                   notice != BackgroundImageNotice::None ? notice : BackgroundImageNotice::EmptyFolder);
         snapshot_.busy = false;
         return;
     }
@@ -508,18 +526,18 @@ void BackgroundImageService::ExecuteNetwork(const Job& job, const BackgroundFetc
         return IsCurrentBackgroundGeneration(job.generation,
             generation_.load(std::memory_order_acquire));
     };
-    const auto fail = [&](std::wstring error) {
+    const auto fail = [&](std::wstring error, BackgroundImageNotice notice, uint32_t error_code = 0) {
         std::lock_guard lock(mutex_);
         if (!IsCurrentBackgroundGeneration(job.generation,
                 generation_.load(std::memory_order_relaxed))) {
             return;
         }
-        FailLocked(error);
+        FailLocked(error, notice, error_code);
         snapshot_.busy = false;
     };
 
     if (!fetch) {
-        fail(L"network transport is unavailable");
+        fail(L"network transport is unavailable", BackgroundImageNotice::NetworkError);
         return;
     }
     if (!current()) return;
@@ -538,7 +556,7 @@ void BackgroundImageService::ExecuteNetwork(const Job& job, const BackgroundFetc
             job.source == BackgroundSource::Api ? kBackgroundMaxJsonBytes
                                                 : kBackgroundMaxImageBytes,
             first)) {
-        fail(NetworkErrorText(first.error));
+        fail(NetworkErrorText(first.error), NetworkNoticeKind(first.error), first.error);
         return;
     }
     if (!current()) return;
@@ -551,7 +569,7 @@ void BackgroundImageService::ExecuteNetwork(const Job& job, const BackgroundFetc
             image_url = UrlFromBody(first.body);
         } else {
             if (first.body.empty()) {
-                fail(L"empty JSON response");
+                fail(L"empty JSON response", BackgroundImageNotice::EmptyResponse);
                 return;
             }
             const std::string_view text(reinterpret_cast<const char*>(first.body.data()),
@@ -561,25 +579,25 @@ void BackgroundImageService::ExecuteNetwork(const Job& job, const BackgroundFetc
                 case JsonPointerStatus::Found:
                     break;
                 case JsonPointerStatus::InvalidJson:
-                    fail(L"JSON response is invalid");
+                    fail(L"JSON response is invalid", BackgroundImageNotice::InvalidJson);
                     return;
                 case JsonPointerStatus::NotFound:
-                    fail(L"JSON pointer was not found");
+                    fail(L"JSON pointer was not found", BackgroundImageNotice::PointerNotFound);
                     return;
                 case JsonPointerStatus::NotString:
-                    fail(L"JSON pointer did not resolve to a string");
+                    fail(L"JSON pointer did not resolve to a string", BackgroundImageNotice::PointerNotString);
                     return;
             }
             image_url = Utf8ToWide(value);
         }
         if (!IsHttpUrl(image_url)) {
-            fail(L"image URL must start with http:// or https://");
+            fail(L"image URL must start with http:// or https://", BackgroundImageNotice::InvalidUrl);
             return;
         }
         if (!current()) return;
         BackgroundFetchResult second;
         if (!request(image_url, kBackgroundMaxImageBytes, second)) {
-            fail(NetworkErrorText(second.error));
+            fail(NetworkErrorText(second.error), NetworkNoticeKind(second.error), second.error);
             return;
         }
         body = std::move(second.body);
@@ -591,12 +609,12 @@ void BackgroundImageService::ExecuteNetwork(const Job& job, const BackgroundFetc
     if (!current()) return;
 
     if (body.empty()) {
-        fail(L"empty response");
+        fail(L"empty response", BackgroundImageNotice::EmptyResponse);
         return;
     }
     const BackgroundImageFormat format = SniffBackgroundImage(body.data(), body.size());
     if (format == BackgroundImageFormat::Unknown) {
-        fail(L"response is not an image");
+        fail(L"response is not an image", BackgroundImageNotice::NotAnImage);
         return;
     }
 
@@ -610,14 +628,14 @@ void BackgroundImageService::ExecuteNetwork(const Job& job, const BackgroundFetc
         cache_root = cache_root_;
     }
     if (cache_root.empty()) {
-        fail(L"wallpaper cache directory is unavailable");
+        fail(L"wallpaper cache directory is unavailable", BackgroundImageNotice::CacheWriteFailed);
         return;
     }
 
     std::wstring cached_path;
     std::wstring cache_error;
     if (!WriteCacheFile(cache_root, body, format, final_url, cached_path, cache_error)) {
-        fail(cache_error);
+        fail(cache_error, BackgroundImageNotice::CacheWriteFailed);
         return;
     }
 
@@ -657,6 +675,8 @@ bool BackgroundImageService::PostLocked(JobKind kind) {
     pending_ = std::move(job);
     snapshot_.busy = true;
     snapshot_.error.clear();
+    snapshot_.notice = BackgroundImageNotice::None;
+    snapshot_.error_code = 0;
     cv_.notify_one();
     return true;
 }
@@ -665,6 +685,8 @@ void BackgroundImageService::PublishLocked(std::wstring path, bool network) {
     snapshot_.path = std::move(path);
     snapshot_.network = network;
     snapshot_.error.clear();
+    snapshot_.notice = BackgroundImageNotice::None;
+    snapshot_.error_code = 0;
     ++snapshot_.version;
 }
 
@@ -672,11 +694,17 @@ void BackgroundImageService::ClearPathLocked() {
     snapshot_.path.clear();
     snapshot_.network = false;
     snapshot_.error.clear();
+    snapshot_.notice = BackgroundImageNotice::None;
+    snapshot_.error_code = 0;
     ++snapshot_.version;
 }
 
-void BackgroundImageService::FailLocked(const std::wstring& error) {
+void BackgroundImageService::FailLocked(const std::wstring& error,
+                                        BackgroundImageNotice notice,
+                                        uint32_t error_code) {
     snapshot_.error = error;
+    snapshot_.notice = notice;
+    snapshot_.error_code = error_code;
 }
 
 void BackgroundImageService::ResetScheduleLocked() {

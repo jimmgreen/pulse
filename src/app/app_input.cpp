@@ -4323,11 +4323,12 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
             if (hit.index >= 0 && hit.index < static_cast<int>(std::size(languages)))
                 s->settings.Language(languages[hit.index]);
         } else if (hit.region == ui::HitTestResult::SettingsWallpaper) {
-            // 0 chooses a picture (or a folder once the source says so), 1
-            // clears every source, 2/3 open the URL / API-pointer fields.
+            // 0 chooses a single image, 1 clears every source, 2/3 open the
+            // URL / API-pointer fields, 4 picks the source folder.
             if (hit.index == 2) StartBackgroundUrlEdit(*s, false);
             else if (hit.index == 3) StartBackgroundUrlEdit(*s, true);
-            else if (hit.index == 0 && s->appPrefs.background_source == app::kBackgroundSourceFolder)
+            else if (hit.index == 4 ||
+                     (hit.index == 0 && s->appPrefs.background_source == app::kBackgroundSourceFolder))
                 s->settings.BackgroundPickFolder();
             else
                 s->settings.Wallpaper(hit.index);

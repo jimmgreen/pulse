@@ -269,55 +269,136 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         l.menu_acrylic_row=row(64);
 
         section(I::SettingsSecBackground);
-        l.wallpaper_card=row(narrow ? 124.0f : 84.0f);
-        l.wallpaper_preview=D2D1::RectF(left+16*scale,l.wallpaper_card.top+14*scale,left+112*scale,l.wallpaper_card.top+70*scale);
         {
-            const float cw=button_w(I::Clear,80), bw=button_w(I::ChooseImage,120);
-            const float top=narrow ? l.wallpaper_card.bottom-44*scale : (l.wallpaper_card.top+l.wallpaper_card.bottom)/2-16*scale;
-            l.wallpaper_clear=D2D1::RectF(right-16*scale-cw,top,right-16*scale,top+32*scale);
-            l.wallpaper_choose=D2D1::RectF(l.wallpaper_clear.left-8*scale-bw,top,l.wallpaper_clear.left-8*scale,top+32*scale);
+            const int source = std::clamp(vm.background_source, 0, 3);
+            const float cw = button_w(I::Clear, 80);
+            // The next button carries a 14-DIP leading glyph + 6-DIP gap in DrawButton.
+            const float action_w = source == 0 ? button_w(I::ChooseImage, 120) : (button_w(I::BackgroundNext, 96) + 22*scale);
+            const float buttons_total = action_w + 8*scale + cw;
+            const bool stack_card = narrow || (right - left - 140*scale - buttons_total < 200*scale);
+            l.wallpaper_card = row(stack_card ? 124.0f : 84.0f);
+            l.wallpaper_preview = D2D1::RectF(left+16*scale, l.wallpaper_card.top+14*scale, left+112*scale, l.wallpaper_card.top+70*scale);
+            const float top = stack_card ? l.wallpaper_card.bottom-44*scale : (l.wallpaper_card.top+l.wallpaper_card.bottom)/2-16*scale;
+            l.wallpaper_clear = D2D1::RectF(right-16*scale-cw, top, right-16*scale, top+32*scale);
+            const D2D1_RECT_F action_rect = D2D1::RectF(l.wallpaper_clear.left-8*scale-action_w, top, l.wallpaper_clear.left-8*scale, top+32*scale);
+            if (source == 0) l.wallpaper_choose = action_rect;
+            else l.wallpaper_next = action_rect;
         }
-        l.wallpaper_blur_card=row(seg_h,true); segments(l.wallpaper_blur_card,l.wallpaper_blur_row,3,282);
-        l.wallpaper_look_card=row(seg_h); segments(l.wallpaper_look_card,l.wallpaper_look_row,3,282);
-
-        // 随机背景图: the source picks which row below it applies, so it comes
-        // first; then the actions, the address rows and the picture settings.
-        l.wallpaper_source_card=row(seg_h);
-        segments(l.wallpaper_source_card,l.wallpaper_source_row,4,narrow ? 300.0f : 400.0f);
-        {
-            // 选择图片 / 选择文件夹 and 下一张: one row of their own so the
-            // existing 选择/清除 buttons above keep their geometry.
-            const auto r=row(seg_h);
-            const float top=r.bottom-44*scale;
-            l.wallpaper_next=D2D1::RectF(right-16*scale-96*scale,top,right-16*scale,top+32*scale);
-            l.wallpaper_pick=D2D1::RectF(l.wallpaper_next.left-8*scale-140*scale,top,
-                l.wallpaper_next.left-8*scale,top+32*scale);
+        // Inline 4-segment layout for background rows: stays on one row whenever
+        // the label column still has >= 180 DIP left; wraps long descriptions cleanly.
+        auto bg_segments = [&](D2D1_RECT_F& r, D2D1_RECT_F* output, std::initializer_list<I> labels, I desc_id, bool is_child) {
+            std::vector<float> widths;
+            float total = 0.0f;
+            for (const auto id : labels) {
+                const float measured = painter ? painter->MeasureButtonWidth(l10n::Get(id)) + 6*scale : (l10n::Get(id).size()*13.0f + 22)*scale;
+                const float width = (std::max)(52*scale, measured);
+                widths.push_back(width); total += width;
+            }
+            const float row_left = is_child ? left + child_inset : left;
+            const float available = r.right - row_left - 32*scale;
+            const float shrink = (std::min)(1.0f, available / (std::max)(1.0f, total));
+            const float label_budget = available - total * shrink - 54*scale;
+            const bool stacked = narrow || label_budget < 175*scale;
+            const float desc_w = stacked ? (r.right - row_left - 70*scale) : (label_budget - 12*scale);
+            const float desc_h = (painter && desc_w > 40*scale) ? painter->MeasureWrappedCaptionHeight(l10n::Get(desc_id), desc_w)/scale : 21.0f;
+            const float target_h = stacked ? (std::max)(102.0f, 40.0f + desc_h + 44.0f) : (std::max)(64.0f, 44.0f + desc_h);
+            if (target_h*scale > r.bottom - r.top) {
+                const float delta = target_h*scale - (r.bottom - r.top);
+                r.bottom += delta; y += delta;
+            }
+            float x = stacked ? (row_left + 16*scale) : (r.right - 16*scale - total*shrink);
+            for (size_t i = 0; i < widths.size(); ++i) {
+                const float width = widths[i] * shrink;
+                output[i] = D2D1::RectF(x, r.bottom - 44*scale, x + width, r.bottom - 12*scale);
+                x += width;
+            }
+        };
+        l.wallpaper_source_card = row(64.0f, true);
+        bg_segments(l.wallpaper_source_card, l.wallpaper_source_row,
+                    {I::BackgroundSourceImage, I::BackgroundSourceFolder, I::BackgroundSourceUrl, I::BackgroundSourceApi},
+                    I::SettingsBackgroundSourceDesc, true);
+        if (vm.background_source == 1) {
+            const float row_left = left + child_inset;
+            const float fw = button_w(I::SettingsHomeFolderPick, 120);
+            const bool stack_folder = narrow || (right - row_left - 70*scale - fw < 200*scale);
+            l.wallpaper_folder_row = row(stack_folder ? 98.0f : 64.0f, true);
+            const float ftop = stack_folder ? l.wallpaper_folder_row.bottom - 44*scale : (l.wallpaper_folder_row.top + l.wallpaper_folder_row.bottom)/2 - 16*scale;
+            l.wallpaper_folder_pick = D2D1::RectF(right-16*scale-fw, ftop, right-16*scale, ftop+32*scale);
         }
-        l.wallpaper_url_row=row(seg_h);
-        l.wallpaper_pointer_row=row(seg_h);
-        l.wallpaper_fit_card=row(seg_h);
-        segments(l.wallpaper_fit_card,l.wallpaper_fit_row,4,narrow ? 300.0f : 360.0f);
-        {
-            // A square 3x3 grid on the right of its card; the drawing card puts
-            // the position glyphs in the cells.
-            l.wallpaper_position_card=row(228.0f);
-            const float grid=204.0f*scale, gap=8.0f*scale, cell=(grid-2.0f*gap)/3.0f;
-            const float gx=right-16*scale-grid, gy=l.wallpaper_position_card.top+12*scale;
-            for(int i=0;i<9;++i) {
-                const float cx=gx+(i%3)*(cell+gap), cy=gy+(i/3)*(cell+gap);
-                l.wallpaper_position_cell[i]=D2D1::RectF(cx,cy,cx+cell,cy+cell);
+        auto layout_edit_row = [&](D2D1_RECT_F& out_row, D2D1_RECT_F& out_field, I desc_id) {
+            const float row_left = left + child_inset;
+            const float max_field_w = (std::min)(340.0f*scale, (std::max)(180.0f*scale, (right - row_left - 32*scale)*0.46f));
+            const float text_w = right - row_left - 70*scale - max_field_w - 12*scale;
+            const bool stack_edit = narrow || text_w < 175*scale;
+            const float desc_w = stack_edit ? (right - row_left - 70*scale) : text_w;
+            const float desc_h = (painter && desc_w > 40*scale) ? painter->MeasureWrappedCaptionHeight(l10n::Get(desc_id), desc_w)/scale : 21.0f;
+            const float h_dip = stack_edit ? (std::max)(104.0f, 40.0f + desc_h + 48.0f) : (std::max)(64.0f, 44.0f + desc_h);
+            out_row = row(h_dip, true);
+            if (stack_edit) {
+                out_field = D2D1::RectF(row_left+54*scale, out_row.bottom - 44*scale, right-16*scale, out_row.bottom - 12*scale);
+            } else {
+                const float ftop = out_row.top + (std::max)(0.0f, (out_row.bottom - out_row.top - 32*scale)*0.5f);
+                out_field = D2D1::RectF(right-16*scale-max_field_w, ftop, right-16*scale, ftop+32*scale);
+            }
+        };
+        if (vm.background_source == 2 || vm.background_source == 3) {
+            layout_edit_row(l.wallpaper_url_row, l.wallpaper_url_field,
+                            vm.background_source == 3 ? I::BackgroundApiInputDesc : I::BackgroundUrlInputDesc);
+        }
+        if (vm.background_source == 3) {
+            layout_edit_row(l.wallpaper_pointer_row, l.wallpaper_pointer_field, I::BackgroundApiPointerDesc);
+        }
+        if (!vm.background_notice.empty()) {
+            const float row_left = left + child_inset;
+            const float nw = (std::max)(60.0f*scale, right - row_left - 74*scale);
+            const float nh = painter ? painter->MeasureWrappedCaptionHeight(vm.background_notice, nw)/scale : 20.0f;
+            l.wallpaper_notice_row = row((std::max)(40.0f, nh + 18.0f), true);
+        }
+        if (vm.background_source != 0) {
+            l.wallpaper_switch_card = row(64.0f, true);
+            bg_segments(l.wallpaper_switch_card, l.wallpaper_switch_row,
+                        {I::BackgroundSwitchManual, I::BackgroundSwitchStartup, I::BackgroundSwitchTimed, I::BackgroundSwitchNavigate},
+                        I::SettingsBackgroundSwitchDesc, true);
+            if (vm.background_switch == 2) {
+                l.wallpaper_interval_card = row(seg_h, true);
+                segments(l.wallpaper_interval_card, l.wallpaper_interval_row, 3, narrow ? 300.0f : 340.0f);
             }
         }
-        l.wallpaper_ratio_card=row(seg_h);
-        segments(l.wallpaper_ratio_card,l.wallpaper_ratio_row,3,narrow ? 300.0f : 360.0f);
-        l.wallpaper_region_card=row(seg_h);
-        segments(l.wallpaper_region_card,l.wallpaper_region_row,2,282);
-        l.wallpaper_opacity_card=row(seg_h);
-        segments(l.wallpaper_opacity_card,l.wallpaper_opacity_row,3,narrow ? 300.0f : 360.0f);
-        l.wallpaper_switch_card=row(seg_h);
-        segments(l.wallpaper_switch_card,l.wallpaper_switch_row,4,narrow ? 300.0f : 400.0f);
-        l.wallpaper_interval_card=row(seg_h);
-        segments(l.wallpaper_interval_card,l.wallpaper_interval_row,3,narrow ? 300.0f : 360.0f);
+        l.wallpaper_blur_card = row(seg_h, true); segments(l.wallpaper_blur_card, l.wallpaper_blur_row, 3, 282);
+        l.wallpaper_look_card = row(seg_h); segments(l.wallpaper_look_card, l.wallpaper_look_row, 3, 282);
+        l.wallpaper_region_card = row(64.0f);
+        bg_segments(l.wallpaper_region_card, l.wallpaper_region_row, {I::BackgroundRegionWindow, I::BackgroundRegionList},
+                    I::SettingsBackgroundRegionDesc, false);
+        l.wallpaper_fit_card = row(64.0f);
+        bg_segments(l.wallpaper_fit_card, l.wallpaper_fit_row,
+                    {I::BackgroundFitContain, I::BackgroundFitCover, I::BackgroundFitStretch, I::BackgroundFitOriginal},
+                    I::SettingsBackgroundFitDesc, false);
+        l.wallpaper_opacity_card = row(seg_h);
+        segments(l.wallpaper_opacity_card, l.wallpaper_opacity_row, 3, narrow ? 300.0f : 340.0f);
+        {
+            const float grid_w = 144.0f*scale, grid_h = 99.0f*scale, gap = 6.0f*scale;
+            const float cw = (grid_w - 2.0f*gap)/3.0f, ch = (grid_h - 2.0f*gap)/3.0f;
+            const bool stack_pos = narrow || (right - left - 70*scale - grid_w < 200*scale);
+            const float desc_w = stack_pos ? (right - left - 70*scale) : (right - left - 70*scale - grid_w - 16*scale);
+            const float desc_h = (painter && desc_w > 40*scale) ? painter->MeasureWrappedCaptionHeight(l10n::Get(I::SettingsBackgroundPositionDesc), desc_w)/scale : 22.0f;
+            const float card_h = stack_pos ? (std::max)(196.0f, 70.0f + desc_h + grid_h/scale + 16.0f) : (std::max)(123.0f, 70.0f + desc_h);
+            l.wallpaper_position_card = row(card_h);
+            const float gx = stack_pos ? (left + 54*scale) : (right - 16*scale - grid_w);
+            const float gy = stack_pos ? (l.wallpaper_position_card.bottom - 12*scale - grid_h)
+                                       : (l.wallpaper_position_card.top + (l.wallpaper_position_card.bottom - l.wallpaper_position_card.top - grid_h)*0.5f);
+            for (int i = 0; i < 9; ++i) {
+                const float cx = gx + (i % 3)*(cw + gap), cy = gy + (i / 3)*(ch + gap);
+                l.wallpaper_position_cell[i] = D2D1::RectF(cx, cy, cx + cw, cy + ch);
+            }
+        }
+        if (vm.background_position != 4) {
+            const float row_left = left + child_inset;
+            const float slider_w = narrow ? 300.0f : 340.0f;
+            const float desc_w = (std::max)(40.0f*scale, right - row_left - 70*scale - slider_w - 12*scale);
+            const float desc_h = (!narrow && painter) ? painter->MeasureWrappedCaptionHeight(l10n::Get(I::SettingsBackgroundRatioDesc), desc_w)/scale : 21.0f;
+            l.wallpaper_ratio_card = row(narrow ? 98.0f : (std::max)(64.0f, 44.0f + desc_h), true);
+            segments(l.wallpaper_ratio_card, l.wallpaper_ratio_row, 3, slider_w);
+        }
 
         section(I::SettingsSecTextLanguage);
         l.language_card=row(seg_h); l.language_choice=choice(l.language_card,176);
