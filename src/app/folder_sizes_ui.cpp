@@ -195,7 +195,13 @@ void FillFolderSizes(AppState& s, ui::WindowViewModel& vm) {
         if (value.has_value) text = format::ByteSize(value.bytes);
         else if (scanning) text = l10n::Get(l10n::StringId::Calculating);
         else if (pending) row.pane->folder_size_pending.insert(row.index);
-        else { text = L"\u2014"; row.pane->folder_size_idle.insert(row.index); }
+        else if (work.activity == app::FolderSizeActivity::Deferred && work.bytes > 0) {
+            // An automatic walk that stopped at its budget shows what it added
+            // up (muted, at least); a click still calculates the whole folder.
+            text = L"\u2265 " + format::ByteSize(work.bytes);
+            row.pane->folder_size_muted.insert(row.index);
+            row.pane->folder_size_idle.insert(row.index);
+        } else { text = L"\u2014"; row.pane->folder_size_idle.insert(row.index); }
         if (value.has_value && value.partial) text = L"\u2265 " + text;
         if (value.has_value && (value.state == app::FolderSizeState::Cached ||
             value.source != app::FolderSizeSource::Scan)) row.pane->folder_size_muted.insert(row.index);

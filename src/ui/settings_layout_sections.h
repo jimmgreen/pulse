@@ -344,7 +344,7 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
             }
         }
         l.folder_glass_card=row(seg_h,true); segments(l.folder_glass_card,l.folder_glass_row,3,282);
-        for(int i=8;i<14;++i) l.list_style_row[i]=row(64,true);
+        for(int i=8;i<11;++i) l.list_style_row[i]=row(64,true);
         {
             // 缩略图缓存: title, description, then the usage bar; the button
             // is as wide as its longest label so it does not jump.

@@ -3056,9 +3056,6 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     vm.settings_folder_card_tags = s.appPrefs.folder_card_tags;
     vm.settings_folder_card_fan = s.appPrefs.folder_card_fan;
     vm.settings_folder_card_glass = s.appPrefs.folder_card_glass;
-    vm.settings_folder_card_name_in = s.appPrefs.folder_card_name_in;
-    vm.settings_folder_card_count = s.appPrefs.folder_card_count;
-    vm.settings_folder_card_go = s.appPrefs.folder_card_go;
     vm.settings_media_columns = s.appPrefs.media_columns;
     vm.settings_mtime = app::MtimeHintFromPrefs(s.appPrefs);
     vm.settings_mtime.tree = s.appPrefs.list_mtime_tree;   // the switch shows the pref itself

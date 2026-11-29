@@ -2940,14 +2940,6 @@ FolderCardGlassDesc	IDS_FOLDER_CARD_GLASS_DESC	8058	卡片前片的磨砂程度	
 FolderCardGlassClear	IDS_FOLDER_CARD_GLASS_CLEAR	8059	通透	Clear	通透
 FolderCardGlassStandard	IDS_FOLDER_CARD_GLASS_STANDARD	8060	标准	Standard	標準
 FolderCardGlassFrost	IDS_FOLDER_CARD_GLASS_FROST	8061	浓雾	Frosted	濃霧
-FolderCardNameIn	IDS_FOLDER_CARD_NAME_IN	8062	名称写在卡片上	Name on the card	名稱寫在卡片上
-FolderCardNameInDesc	IDS_FOLDER_CARD_NAME_IN_DESC	8063	关闭则名称显示在卡片下方	Off: the name shows below the card	關閉則名稱顯示在卡片下方
-FolderCardCount	IDS_FOLDER_CARD_COUNT	8064	显示项目数	Show item count	顯示項目數
-FolderCardCountDesc	IDS_FOLDER_CARD_COUNT_DESC	8065	名称下方显示文件夹里有多少项	How many items a folder holds, under its name	名稱下方顯示資料夾裡有多少項
-FolderCardGo	IDS_FOLDER_CARD_GO	8066	显示进入按钮	Show open button	顯示進入按鈕
-FolderCardGoDesc	IDS_FOLDER_CARD_GO_DESC	8067	卡片右下角的 → 在新标签页打开文件夹	The → at the corner opens the folder in a new tab	卡片右下角的 → 在新分頁開啟資料夾
-FolderCardEmpty	IDS_FOLDER_CARD_EMPTY	8068	空文件夹	Empty folder	空資料夾
-FolderCardItems	IDS_FOLDER_CARD_ITEMS	8069	%d 个项目	%d items	%d 個項目
 FolderLookMenu	IDS_FOLDER_LOOK_MENU	8055	文件夹外观	Folder look	資料夾外觀
 FolderLookDefault	IDS_FOLDER_LOOK_DEFAULT	8056	跟随设置	Follow Settings	跟隨設定
 SettingsHiddenSharesDesc	IDS_SETTINGS_HIDDEN_SHARES_DESC	4119	列出以 $ 结尾的共享（如 C$、ADMIN$），通常只有管理员会用到。	Lists shares ending in $ (like C$ and ADMIN$). Usually only administrators need them.	列出以 $ 結尾的共用（如 C$、ADMIN$），通常只有系統管理員會用到。

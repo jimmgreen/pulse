@@ -1486,15 +1486,6 @@ void SettingsController::ToggleUi(int index) {
     } else if (index == 90) {
         prefs_->folder_card_fan = !prefs_->folder_card_fan;
         SaveAndApply(SettingsEffect::ListStyle);
-    } else if (index == 91) {
-        prefs_->folder_card_name_in = !prefs_->folder_card_name_in;
-        SaveAndApply(SettingsEffect::ListStyle);
-    } else if (index == 92) {
-        prefs_->folder_card_count = !prefs_->folder_card_count;
-        SaveAndApply(SettingsEffect::ListStyle);
-    } else if (index == 93) {
-        prefs_->folder_card_go = !prefs_->folder_card_go;
-        SaveAndApply(SettingsEffect::ListStyle);
     } else if (index == 80) {
         prefs_->media_columns = !prefs_->media_columns;
         SaveAndApply(SettingsEffect::ListStyle);

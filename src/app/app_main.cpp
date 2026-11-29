@@ -1898,8 +1898,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         s->renderer.SetFolderCardStyle(s->appPrefs.folder_card_style);
         s->renderer.SetFolderCardLook(s->appPrefs.folder_card_preset, s->appPrefs.folder_card_photos,
             s->appPrefs.folder_card_tags, s->appPrefs.folder_card_fan,
-            s->appPrefs.folder_card_glass, s->appPrefs.folder_card_name_in, s->appPrefs.folder_card_count,
-            s->appPrefs.folder_card_go);
+            s->appPrefs.folder_card_glass);
         app::InstallMediaColumns();
         app::SetMediaColumnsEnabled(s->appPrefs.media_columns);
         app::InstallExtensionColumns();

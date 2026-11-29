@@ -4,7 +4,6 @@
 #pragma once
 #include "ui_view_model.h"
 #include "ui_compositor.h"
-#include "folder_item_count.h"
 #include "shell_icons.h"
 #include "open_with_icons.h"
 #include "panel_metrics.h"
@@ -728,9 +727,9 @@ public:
     // Icon grids draw folders as cards (cover picture or tint); off = shell folder icons.
     void SetFolderCardStyle(bool on) { folder_card_style_ = on; }
     // 卡片封面 (0 mix, 1..7 a texture) and the card options under it.
-    void SetFolderCardLook(int preset, bool photos, bool tags, bool fan, int glass, bool name_in, bool count, bool go) {
+    void SetFolderCardLook(int preset, bool photos, bool tags, bool fan, int glass) {
         folder_card_preset_ = preset; folder_card_photos_ = photos; folder_card_tags_ = tags; folder_card_fan_ = fan;
-        folder_card_glass_ = glass; folder_card_name_in_ = name_in; folder_card_count_ = count; folder_card_go_ = go;
+        folder_card_glass_ = glass;
     }
     // Default programs changed (SHCNE_ASSOCCHANGED).
     void InvalidateOpenWithIcons() {
@@ -1232,18 +1231,6 @@ private:
     const FolderCardSkin* FolderCardSkinFor(ID2D1DeviceContext* dc, int cover);
     bool EnsureFolderCardResources(ID2D1DeviceContext* dc);
     bool BuildFolderCardVeils(ID2D1DeviceContext* dc);  // the flap's glass, as 玻璃 sets it
-    IDWriteTextFormat* FolderCardFont(int kind, float px);  // 0 name (semibold), 1 count
-    // 名称写在卡片上: this folder's card carries its name (the name below is not drawn).
-    bool FolderCardNamed(const PaneViewModel& vm, const ListEntryView& entry) const;
-    // The card's → (opens a new tab), from the card's rect; empty on small cards.
-    static D2D1_RECT_F FolderCardGoRect(const D2D1_RECT_F& card, float scale);
-    struct FolderCardLabel {
-        std::wstring_view name;
-        std::wstring count;
-        bool go = false;
-        D2D1_COLOR_F tags[3]{};
-        int tag_count = 0;
-    };
     // Hover spring of a folder card: only the hovered card and the one it
     // left move, no work while nothing is hovered. 0 at rest, 1 lifted.
     float FolderCardLift(const std::wstring& path, bool hovered);
@@ -1432,12 +1419,7 @@ private:
     int folder_card_preset_ = 0;
     bool folder_card_photos_ = true, folder_card_tags_ = true, folder_card_fan_ = true;
     int folder_card_glass_ = 55, folder_card_glass_built_ = -1;
-    bool folder_card_name_in_ = true, folder_card_count_ = true, folder_card_go_ = true;
-    const FolderCardLabel* folder_card_label_ = nullptr;  // the row being drawn (DrawFolderCard)
-    uint32_t folder_card_tag_rgb_ = 0;  // its first tag: kFolderCardTint | RGB, 0 = none
-    ComPtr<IDWriteTextFormat> folder_card_fonts_[2];
-    float folder_card_font_px_[2]{};
-    FolderItemCounter folder_item_counts_;
+    uint32_t folder_card_tag_rgb_ = 0;  // the row being drawn: its first tag, kFolderCardTint | RGB (0 none)
     float folder_card_lift_ = 0.0f;  // hover lift of the card being drawn, 0..1 (FolderCardLift)
     struct FolderCardHover { std::wstring path; float t = 0.0f, v = 0.0f; uint64_t at = 0; bool cover = false; };
     FolderCardHover folder_card_hover_[2];  // the hovered card, and the one settling back

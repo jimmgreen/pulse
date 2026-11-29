@@ -6658,14 +6658,6 @@ BEGIN
     IDS_FOLDER_CARD_GLASS_CLEAR "通透"
     IDS_FOLDER_CARD_GLASS_STANDARD "标准"
     IDS_FOLDER_CARD_GLASS_FROST "浓雾"
-    IDS_FOLDER_CARD_NAME_IN "名称写在卡片上"
-    IDS_FOLDER_CARD_NAME_IN_DESC "关闭则名称显示在卡片下方"
-    IDS_FOLDER_CARD_COUNT "显示项目数"
-    IDS_FOLDER_CARD_COUNT_DESC "名称下方显示文件夹里有多少项"
-    IDS_FOLDER_CARD_GO "显示进入按钮"
-    IDS_FOLDER_CARD_GO_DESC "卡片右下角的 → 在新标签页打开文件夹"
-    IDS_FOLDER_CARD_EMPTY "空文件夹"
-    IDS_FOLDER_CARD_ITEMS "%d 个项目"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13323,14 +13315,6 @@ BEGIN
     IDS_FOLDER_CARD_GLASS_CLEAR "Clear"
     IDS_FOLDER_CARD_GLASS_STANDARD "Standard"
     IDS_FOLDER_CARD_GLASS_FROST "Frosted"
-    IDS_FOLDER_CARD_NAME_IN "Name on the card"
-    IDS_FOLDER_CARD_NAME_IN_DESC "Off: the name shows below the card"
-    IDS_FOLDER_CARD_COUNT "Show item count"
-    IDS_FOLDER_CARD_COUNT_DESC "How many items a folder holds, under its name"
-    IDS_FOLDER_CARD_GO "Show open button"
-    IDS_FOLDER_CARD_GO_DESC "The → at the corner opens the folder in a new tab"
-    IDS_FOLDER_CARD_EMPTY "Empty folder"
-    IDS_FOLDER_CARD_ITEMS "%d items"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

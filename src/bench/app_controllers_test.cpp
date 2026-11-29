@@ -2748,12 +2748,7 @@ int wmain(int argc, wchar_t** argv) {
     settings_ui.FolderCardPreset(9);
     passed &= Report("card cover ignores unknown choices", prefs.folder_card_preset == 3);
     settings_ui.FolderCardPreset(0);
-    passed &= Report("card label options start on", prefs.folder_card_name_in && prefs.folder_card_count &&
-        prefs.folder_card_go && prefs.folder_card_glass == 55);
-    settings_ui.ToggleUi(91);
-    passed &= Report("name on card switch persists",
-        !prefs.folder_card_name_in && parsed_prefs.FromJson(prefs.ToJson()) && !parsed_prefs.folder_card_name_in);
-    settings_ui.ToggleUi(91);
+    passed &= Report("card glass starts at standard", prefs.folder_card_glass == 55);
     settings_ui.SliderValue(6, 30);
     settings_ui.EndSlider();
     passed &= Report("card glass persists",

@@ -409,8 +409,8 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                     return r;
                 }
             }
-            for(int list_row=0;list_row<14;++list_row)
-                if((list_row<8 || vm.settings_folder_card_style) && ContainsPt(lay.list_style_row[list_row],x,y)) {r.region=HitTestResult::SettingsToggle;r.index=list_row<3 ? 17+list_row : (list_row==3 ? 22 : list_row==4 ? 33 : list_row==5 ? 34 : list_row==6 ? 80 : list_row==7 ? 87 : list_row<=9 ? 80+list_row : list_row==13 ? 90 : 81+list_row);return r;}
+            for(int list_row=0;list_row<11;++list_row)
+                if((list_row<8 || vm.settings_folder_card_style) && ContainsPt(lay.list_style_row[list_row],x,y)) {r.region=HitTestResult::SettingsToggle;r.index=list_row<3 ? 17+list_row : (list_row==3 ? 22 : list_row==4 ? 33 : list_row==5 ? 34 : list_row==6 ? 80 : list_row==7 ? 87 : 80+list_row);return r;}
             if(ContainsPt(lay.double_click_interval_choice,x,y)) {
                 r.region=HitTestResult::SettingsDropdown;r.index=13;return r;
             }
@@ -2125,30 +2125,11 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                             out.path = entry.path;
                             return out;
                         }
-                        const bool card_named = FolderCardNamed(paneVm, entry);
-                        if (card_named && folder_card_go_) {
-                            if (const D2D1_RECT_F* art = item_artwork_hits_.Find({paneVm.view_generation, idx,
-                                    static_cast<int>(paneVm.view_mode), entry.path, entry.name,
-                                    entry.modified_value, entry.size_value, cell})) {
-                                // The pointer is on the card, so it has lifted (6 of its 240 units).
-                                D2D1_RECT_F card = *art;
-                                const float lift = (card.right - card.left) * (6.0f / 240.0f);
-                                card.top -= lift;
-                                card.bottom -= lift;
-                                const D2D1_RECT_F go = FolderCardGoRect(card, scale_);
-                                if (go.right > go.left && x >= go.left - 2.0f * scale_ && x < go.right + 2.0f * scale_ &&
-                                    y >= go.top - 2.0f * scale_ && y < go.bottom + 2.0f * scale_) {
-                                    out.region = HitTestResult::RowNewTab;
-                                    out.index = idx;
-                                    return out;
-                                }
-                            }
-                        }
                         const auto folder_size_rect = paneVm.view_mode == ViewMode::Details
                             ? D2D1::RectF(columns.Left(ColumnKind::Size), cell.top,
                                 columns.Left(ColumnKind::Size) + columns.Width(ColumnKind::Size), cell.bottom)
                             : layout.FolderSizeRect(viewRow);
-                        if (!card_named && ShowsFolderSize(paneVm.view_mode) && paneVm.folder_size_actions.contains(idx) &&
+                        if (ShowsFolderSize(paneVm.view_mode) && paneVm.folder_size_actions.contains(idx) &&
                             ContainsPt(folder_size_rect, x, y)) {
                             out.region = HitTestResult::RowFolderSize; out.index = idx; return out;
                         }

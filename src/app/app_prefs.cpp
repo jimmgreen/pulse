@@ -86,9 +86,6 @@ void AppPrefs::ResetToDefaults() {
     folder_card_tags = true;
     folder_card_fan = true;
     folder_card_glass = 55;
-    folder_card_name_in = true;
-    folder_card_count = true;
-    folder_card_go = true;
     media_columns = true;
     list_mtime_hint = 1;
     list_mtime_range = 7;
@@ -294,12 +291,6 @@ std::wstring AppPrefs::ToJson() const {
     out += folder_card_fan ? L"true" : L"false";
     out += L",\n  \"folder_card_glass\":";
     out += std::to_wstring(folder_card_glass >= 0 && folder_card_glass <= 100 ? folder_card_glass : 55);
-    out += L",\n  \"folder_card_name_in\":";
-    out += folder_card_name_in ? L"true" : L"false";
-    out += L",\n  \"folder_card_count\":";
-    out += folder_card_count ? L"true" : L"false";
-    out += L",\n  \"folder_card_go\":";
-    out += folder_card_go ? L"true" : L"false";
     out += L",\n  \"media_columns\":";
     out += media_columns ? L"true" : L"false";
     out += L",\n  \"list_mtime_hint\":" + std::to_wstring(list_mtime_hint);
@@ -705,9 +696,6 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     folder_card_fan = pulse::json::ExtractBool(json, L"folder_card_fan", true);
     folder_card_glass = pulse::json::ExtractInt(json, L"folder_card_glass", 55);
     if (folder_card_glass < 0 || folder_card_glass > 100) folder_card_glass = 55;
-    folder_card_name_in = pulse::json::ExtractBool(json, L"folder_card_name_in", true);
-    folder_card_count = pulse::json::ExtractBool(json, L"folder_card_count", true);
-    folder_card_go = pulse::json::ExtractBool(json, L"folder_card_go", true);
     media_columns = pulse::json::ExtractBool(json, L"media_columns", true);
     list_mtime_hint = std::clamp(pulse::json::ExtractInt(json, L"list_mtime_hint", 1), 0, 3);
     list_mtime_range = ui::ClampMtimeRange(pulse::json::ExtractInt(json, L"list_mtime_range", 7));

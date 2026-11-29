@@ -1996,7 +1996,7 @@ bool MainRenderer::PointInItemName(const PaneViewModel& vm, const D2D1_RECT_F& f
     if (view_index < 0) return false;
 
     const ListEntryView& entry = MakeVisibleEntry(vm, static_cast<size_t>(source_index));
-    if (entry.name.empty() || FolderCardNamed(vm, entry)) return false;  // named cards: no name below
+    if (entry.name.empty()) return false;
     const float extra_top = PaneExtraTop(vm, scale_, pane_bounds.right - pane_bounds.left, compositor_);
     D2D1_RECT_F name = NameCellRect(
         pane_bounds, view_index, vm.scroll_y, extra_top,
@@ -2986,63 +2986,6 @@ void MainRenderer::DrawFolderCard(ID2D1DeviceContext* dc, const D2D1_RECT_F& des
     folder_card_spec_[tone]->SetOpacity(0.55f + 0.45f * std::clamp(t, 0.0f, 1.0f));
     dc->FillGeometry(folder_card_front_.get(), folder_card_spec_[tone].get());
     dc->DrawGeometry(folder_card_front_.get(), folder_card_rim_[tone].get(), 1.3f);
-    // 名称写在卡片上: tag dots on the flap, then the name, the item count and
-    // the → in pixels (crisp text at every card size).
-    if (folder_card_label_ && side >= 40.0f) {
-        const FolderCardLabel& label = *folder_card_label_;
-        for (int i = 0; i < std::min(label.tag_count, 3); ++i) {
-            const auto dot = D2D1::Ellipse(D2D1::Point2F(222.0f - 11.0f * static_cast<float>(i), 94.0f), 3.6f, 3.6f);
-            dc->FillEllipse(dot, solid(label.tags[i]));
-            dc->DrawEllipse(dot, solid(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.8f)), 1.2f);
-        }
-        dc->SetTransform(previous);
-        const float cw = 240.0f * k;
-        const D2D1_RECT_F card_rect = D2D1::RectF(x0 + 8.0f * k, y0 + (52.0f - 6.0f * t) * k, x0 + 248.0f * k,
-                                                  y0 + (244.0f - 6.0f * t) * k);
-        const D2D1_COLOR_F ink = tone == 0 ? D2D1::ColorF(0x1D1D1F) : D2D1::ColorF(1.0f, 1.0f, 1.0f);
-        const float pad = cw * 0.08f, bottom = card_rect.bottom - 192.0f * k * 0.08f;
-        const D2D1_RECT_F go = label.go ? FolderCardGoRect(card_rect, scale_) : D2D1_RECT_F{};
-        const bool has_go = go.right > go.left;
-        const float text_right = has_go ? go.left - 6.0f * scale_ : card_rect.right - pad;
-        const float name_px = std::clamp(cw * 0.066f, 11.5f * scale_, 15.0f * scale_);
-        const float count_px = std::clamp(cw * 0.056f, 10.0f * scale_, 13.0f * scale_);
-        const float name_h = std::round(name_px * 1.4f), count_h = std::round(count_px * 1.4f);
-        const float flap_top = card_rect.top + 80.0f * k;
-        const bool has_count = !label.count.empty() && cw >= 104.0f * scale_ && bottom - count_h - name_h >= flap_top;
-        float line_bottom = bottom;
-        if (has_count) {
-            if (IDWriteTextFormat* format = FolderCardFont(1, count_px)) {
-                D2D1_COLOR_F faint = ink;
-                faint.a = 0.62f;
-                dc->DrawText(label.count.data(), static_cast<UINT32>(label.count.size()), format,
-                             D2D1::RectF(card_rect.left + pad, bottom - count_h, text_right, bottom), solid(faint),
-                             D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                line_bottom = bottom - count_h;
-            }
-        }
-        if (!label.name.empty()) {
-            if (IDWriteTextFormat* format = FolderCardFont(0, name_px))
-                dc->DrawText(label.name.data(), static_cast<UINT32>(label.name.size()), format,
-                             D2D1::RectF(card_rect.left + pad, line_bottom - name_h, text_right, line_bottom), solid(ink),
-                             D2D1_DRAW_TEXT_OPTIONS_CLIP);
-        }
-        if (has_go) {
-            D2D1_COLOR_F edge = ink;
-            edge.a = 0.55f + 0.4f * std::clamp(t, 0.0f, 1.0f);
-            ID2D1SolidColorBrush* brush = solid(edge);
-            const float gs = go.right - go.left, radius = gs * 0.29f;
-            dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(go.left + 0.5f, go.top + 0.5f, go.right - 0.5f,
-                                                                    go.bottom - 0.5f), radius, radius),
-                                     brush, std::max(1.0f, scale_));
-            const float u = gs * 0.46f / 12.0f;
-            const float ox = (go.left + go.right) * 0.5f - 6.0f * u, oy = (go.top + go.bottom) * 0.5f - 6.0f * u;
-            const auto at = [&](float px, float py) { return D2D1::Point2F(ox + px * u, oy + py * u); };
-            const float stroke = std::max(1.2f * scale_, gs * 0.058f);
-            dc->DrawLine(at(2.5f, 6.0f), at(9.5f, 6.0f), brush, stroke, roundCapStroke_.get());
-            dc->DrawLine(at(6.5f, 3.0f), at(9.5f, 6.0f), brush, stroke, roundCapStroke_.get());
-            dc->DrawLine(at(9.5f, 6.0f), at(6.5f, 9.0f), brush, stroke, roundCapStroke_.get());
-        }
-    }
     dc->SetTransform(box);
     if (layered) dc->PopLayer();
     dc->SetTransform(previous);
@@ -3067,56 +3010,6 @@ bool MainRenderer::BuildFolderCardVeils(ID2D1DeviceContext* dc) {
                            D2D1::ColorF(0.047f, 0.039f, 0.055f, 0.20f + 0.40f * g), folder_card_veil_[1]);
     folder_card_glass_built_ = light && dark ? folder_card_glass_ : -1;
     return light && dark;
-}
-
-IDWriteTextFormat* MainRenderer::FolderCardFont(int kind, float px) {
-    kind = kind ? 1 : 0;
-    px = std::round(px * 2.0f) / 2.0f;
-    auto& slot = folder_card_fonts_[kind];
-    if (slot.get() && folder_card_font_px_[kind] == px) return slot.get();
-    slot.reset();
-    folder_card_font_px_[kind] = px;
-    IDWriteFactory2* factory = compositor_ ? compositor_->DwriteFactory() : nullptr;
-    IDWriteTextFormat* base = compositor_ ? compositor_->FileNameFormat() : nullptr;
-    if (!factory || !base) return nullptr;
-    wchar_t family[128] = L"Segoe UI";
-    wchar_t locale[LOCALE_NAME_MAX_LENGTH] = L"";
-    if (FAILED(base->GetFontFamilyName(family, 128))) wcscpy_s(family, L"Segoe UI");
-    base->GetLocaleName(locale, LOCALE_NAME_MAX_LENGTH);
-    ComPtr<IDWriteFontCollection> collection;
-    base->GetFontCollection(&collection);
-    if (FAILED(factory->CreateTextFormat(family, collection.get(),
-                                         kind == 0 ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
-                                         DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, px, locale, &slot)) ||
-        !slot.get())
-        return nullptr;
-    slot->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-    slot->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
-    ComPtr<IDWriteInlineObject> ellipsis;
-    if (SUCCEEDED(factory->CreateEllipsisTrimmingSign(slot.get(), &ellipsis)) && ellipsis.get())
-        slot->SetTrimming(&trimming, ellipsis.get());
-    return slot.get();
-}
-
-bool MainRenderer::FolderCardNamed(const PaneViewModel& vm, const ListEntryView& e) const {
-    if (!folder_card_style_ || !folder_card_name_in_ || !e.is_dir || e.record_only || e.is_link || IsHighContrast())
-        return false;
-    if (vm.view_mode != ViewMode::MediumIcons && vm.view_mode != ViewMode::LargeIcons &&
-        vm.view_mode != ViewMode::ExtraLargeIcons)
-        return false;
-    if (e.launcher_rgb || e.device || e.net_kind || e.path.empty()) return false;
-    const auto& p = e.path;
-    const bool drive_root = (p.size() == 3 && p[1] == L':') || (p.size() == 7 && p.starts_with(L"\\\\?\\") && p[5] == L':');
-    return !drive_root;
-}
-
-D2D1_RECT_F MainRenderer::FolderCardGoRect(const D2D1_RECT_F& card, float scale) {
-    const float cw = card.right - card.left;
-    if (cw < 120.0f * scale) return D2D1_RECT_F{};
-    const float gs = std::round(std::clamp(cw * 0.12f, 18.0f * scale, 26.0f * scale));
-    const float right = card.right - cw * 0.08f, bottom = card.bottom - (card.bottom - card.top) * 0.08f;
-    return D2D1::RectF(right - gs, bottom - gs, right, bottom);
 }
 
 // Settings 卡片封面 tiles: the real card at tile size; 混搭 shows three.
@@ -6906,8 +6799,6 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
             const bool wallPic = wall_rows && WallPicture(e.name, e.is_dir);
             if (wall_rows && !wallPic) thumbRect = iconRect;
             if (wallPic) iconRect = thumbRect;
-            // 名称写在卡片上: the card carries the name; nothing is drawn below it.
-            const bool card_named = src != vm.rename_index && FolderCardNamed(vm, e);
             if (wall_prev) {
                 const size_t at = static_cast<size_t>(i);
                 const int now_row = wall_rows->RowOf(i), was_row = wall_prev->RowOf(i);
@@ -7248,52 +7139,27 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                 // A folder probed empty: neither a contents thumbnail nor the shell icon.
                 const bool empty_folder = e.is_dir && !e.record_only && vm.empty_folders.contains(src);
                 folder_card_dark_ = 0.2126f * theme.text.r + 0.7152f * theme.text.g + 0.0722f * theme.text.b > 0.5f;
-                // Folder card: its first tag colours it; 名称写在卡片上 moves the card
-                // down into the name's room and writes the name on its flap.
-                FolderCardLabel card_label;
-                std::wstring card_name;
+                // 按标签着色: the card takes the folder's first tag colour.
                 folder_card_tag_rgb_ = 0;
-                if (folder_card_style_ && iconGrid && e.is_dir && !e.record_only && !IsHighContrast()) {
+                if (folder_card_style_ && folder_card_tags_ && iconGrid && e.is_dir && !e.record_only && !IsHighContrast()) {
                     const std::vector<int>* card_tags = vm.tag_catalog ? vm.tag_catalog->TagIndicesForPath(e.path) : nullptr;
-                    const std::vector<D2D1_COLOR_F>* card_dots = nullptr;
-                    if (!card_tags && vm.tag_dots) {
-                        const auto found = vm.tag_dots->find(src);
-                        if (found != vm.tag_dots->end()) card_dots = &found->second;
-                    }
-                    const size_t card_tag_total = card_tags ? card_tags->size() : card_dots ? card_dots->size() : 0;
-                    for (size_t d = 0; d < card_tag_total && card_label.tag_count < 3; ++d) {
-                        if (card_tags) {
-                            const int tag_index = (*card_tags)[d];
+                    bool tagged = false;
+                    D2D1_COLOR_F first_tag{};
+                    if (card_tags) {
+                        for (const int tag_index : *card_tags) {
                             if (tag_index < 0 || tag_index >= static_cast<int>(vm.tag_catalog->tags.size())) continue;
-                            card_label.tags[card_label.tag_count++] = HexColor(vm.tag_catalog->tags[static_cast<size_t>(tag_index)].rgb);
-                        } else {
-                            card_label.tags[card_label.tag_count++] = (*card_dots)[d];
+                            first_tag = HexColor(vm.tag_catalog->tags[static_cast<size_t>(tag_index)].rgb);
+                            tagged = true;
+                            break;
+                        }
+                    } else if (vm.tag_dots) {
+                        const auto found = vm.tag_dots->find(src);
+                        if (found != vm.tag_dots->end() && !found->second.empty()) {
+                            first_tag = found->second.front();
+                            tagged = true;
                         }
                     }
-                    if (card_label.tag_count > 0)
-                        folder_card_tag_rgb_ = static_cast<uint32_t>(kFolderCardTint) | FolderCardRgb(card_label.tags[0]);
-                }
-                if (card_named) {
-                    card_name = e.alias.empty() ? ShownName(e) : e.alias;
-                    card_label.name = card_name;
-                    if (folder_card_count_) {
-                        if (empty_folder) {
-                            card_label.count = l10n::Get(l10n::StringId::FolderCardEmpty);
-                        } else if (const int items = folder_item_counts_.Get(e.path, e.modified_value, notify_hwnd_); items >= 0) {
-                            wchar_t items_text[64]{};
-                            swprintf_s(items_text, l10n::Get(l10n::StringId::FolderCardItems).c_str(), items);
-                            card_label.count = items_text;
-                        }
-                    }
-                    card_label.go = folder_card_go_;
-                    folder_card_label_ = &card_label;
-                    // Same card size, centred over the icon and the name's room.
-                    const float card_side = std::min(thumbRect.right - thumbRect.left, thumbRect.bottom - thumbRect.top);
-                    const float span_bottom = std::max(thumbRect.bottom, nameRc.bottom);
-                    const float card_left = std::round((thumbRect.left + thumbRect.right - card_side) * 0.5f);
-                    float card_top = (thumbRect.top + span_bottom) * 0.5f - card_side * (148.0f / 256.0f);
-                    card_top = std::round(std::min(card_top, span_bottom - card_side * (247.0f / 256.0f)));
-                    thumbRect = D2D1::RectF(card_left, card_top, card_left + card_side, card_top + card_side);
+                    if (tagged) folder_card_tag_rgb_ = static_cast<uint32_t>(kFolderCardTint) | FolderCardRgb(first_tag);
                 }
                 folder_card_lift_ = folder_card_style_ && iconGrid && e.is_dir && !e.record_only && !IsHighContrast()
                     ? FolderCardLift(e.path, hover) : 0.0f;
@@ -7322,7 +7188,6 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                         == PreviewDrawResult::Bitmap);
                 drewCloudThumbnail = drewThumbnail;
                 folder_card_lift_ = 0.0f;
-                folder_card_label_ = nullptr;
                 folder_card_tag_rgb_ = 0;
                 artwork_hit_valid = artwork_hit_valid || drewThumbnail;
                 // Photos and videos look alike as thumbnails: say which program
@@ -7469,7 +7334,6 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
             // Text shares the same opaque pass as the short geometry transition.
             row_perf.Next(frame_perf_.row_text_us, frame_perf_.row_text_fallbacks);
             if (!draw_text) continue;
-            if (card_named) continue;  // written on the card
 
             float nameX = nameRc.left;
             float textY = nameRc.top;

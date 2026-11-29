@@ -36,6 +36,10 @@ constexpr uint64_t kParkAfterMs = 250;
 // Only trees beyond this much automatic work wait for a click.
 constexpr uint64_t kAutoBudgetEntries = 3000000;
 constexpr uint64_t kAutoBudgetMs = 60000;
+// Folders inside Windows, Program Files and ProgramData get a short automatic
+// walk: most add up at once, the giants (WinSxS, System32) wait for a click.
+constexpr uint64_t kSystemBudgetEntries = 150000;
+constexpr uint64_t kSystemBudgetMs = 2500;
 // New rows give the index service this long to answer before a walk starts,
 // unless the service is known not to answer.
 constexpr uint64_t kIndexWaitMs = 150;
@@ -48,8 +52,7 @@ bool OverviewPath(const std::wstring& key) {
     return p.size() >= 3 && p[1] == L':' &&
         (p.size() == 3 || p.find(L'\\', 3) == std::wstring::npos);
 }
-bool ExpensiveAutomaticPath(const std::wstring& key) {
-    if (OverviewPath(key)) return true;
+const std::vector<std::wstring>& SystemRoots() {
     static const auto system_roots = [] {
         std::vector<std::wstring> paths;
         wchar_t buffer[32768]{};
@@ -60,7 +63,20 @@ bool ExpensiveAutomaticPath(const std::wstring& key) {
         }
         return paths;
     }();
-    return std::any_of(system_roots.begin(), system_roots.end(), [&](const auto& root) { return Within(key, root); });
+    return system_roots;
+}
+// Volume overview rows and the system folders themselves wait for a click (or
+// the index). Their subfolders used to wait as well, so most of C:\Windows
+// showed a dash although they add up in a moment.
+bool ExpensiveAutomaticPath(const std::wstring& key) {
+    if (OverviewPath(key)) return true;
+    const auto& roots = SystemRoots();
+    return std::any_of(roots.begin(), roots.end(), [&](const auto& root) { return Within(key, root) && Within(root, key); });
+}
+// A subfolder of a system folder: walked automatically on the short budget.
+bool SystemSubfolder(const std::wstring& key) {
+    const auto& roots = SystemRoots();
+    return std::any_of(roots.begin(), roots.end(), [&](const auto& root) { return Within(key, root) && !Within(root, key); });
 }
 bool VolumeRoot(const std::wstring& key) {
     const auto p = pulse::path::StripExtendedPathPrefix(key);
@@ -810,8 +826,13 @@ struct FolderSizes::Impl {
                     active_scan_path.clear();
                     stats.entries_scanned += job->entries_scanned - before_entries;
                     stats.subtree_hits += job->subtree_hits - before_hits;
+                    const bool system_walk = SystemSubfolder(job->path);
+                    const uint64_t budget_ms = system_walk ? (std::min)(auto_budget_ms.load(), kSystemBudgetMs)
+                                                           : auto_budget_ms.load();
+                    const uint64_t budget_entries = system_walk ? (std::min)(auto_budget_entries.load(), kSystemBudgetEntries)
+                                                                : auto_budget_entries.load();
                     if (!completed && !manual.contains(job->path) &&
-                        (job->active_ms >= auto_budget_ms.load() || job->entries_scanned >= auto_budget_entries.load())) {
+                        (job->active_ms >= budget_ms || job->entries_scanned >= budget_entries)) {
                         const auto found = store.entries.find(job->path);
                         if (found != store.entries.end() && found->second.request_epoch == job->request_epoch) {
                             found->second.auto_deferred = true;
