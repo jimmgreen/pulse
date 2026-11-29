@@ -136,6 +136,31 @@ void ClearTextWidthCache() {
         const float t = std::clamp((x - g.left) / (std::max)(1.0f, g.right - g.left), 0.0f, 1.0f);
         return static_cast<int>(t * static_cast<float>(max_value) + 0.5f);
     }
+    inline int SettingsSliderValueRange(const SettingsSliderGeom& g, float x, int min_value, int max_value) noexcept {
+        const float t = std::clamp((x - g.left) / (std::max)(1.0f, g.right - g.left), 0.0f, 1.0f);
+        return min_value + static_cast<int>(t * static_cast<float>(max_value - min_value) + 0.5f);
+    }
+    inline constexpr int kBackgroundIntervalStops[10] = {1, 5, 10, 15, 30, 60, 120, 360, 720, 1440};
+    inline float BackgroundIntervalToTrackPos(int minutes) noexcept {
+        const int m = std::clamp(minutes, 1, 1440);
+        constexpr int n = static_cast<int>(std::size(kBackgroundIntervalStops));
+        if (m <= kBackgroundIntervalStops[0]) return 0.0f;
+        if (m >= kBackgroundIntervalStops[n - 1]) return 1.0f;
+        for (int i = 0; i + 1 < n; ++i) {
+            const int lo = kBackgroundIntervalStops[i], hi = kBackgroundIntervalStops[i + 1];
+            if (m <= hi) {
+                const float frac = static_cast<float>(m - lo) / static_cast<float>(hi - lo);
+                return (static_cast<float>(i) + frac) / static_cast<float>(n - 1);
+            }
+        }
+        return 1.0f;
+    }
+    inline int TrackPosToBackgroundInterval(const SettingsSliderGeom& g, float x) noexcept {
+        const float t = std::clamp((x - g.left) / (std::max)(1.0f, g.right - g.left), 0.0f, 1.0f);
+        constexpr int n = static_cast<int>(std::size(kBackgroundIntervalStops));
+        const int idx = std::clamp(static_cast<int>(t * static_cast<float>(n - 1) + 0.5f), 0, n - 1);
+        return kBackgroundIntervalStops[idx];
+    }
     constexpr float kTabMinW = 96.0f;  // crowded tabs stop here and the strip scrolls
     constexpr float kTabMaxW = 240.0f;
     constexpr float kTabPinnedW = 36.0f; // Chrome pinned tab: icon-only square
@@ -3158,6 +3183,33 @@ struct SettingsLayout {
     D2D1_RECT_F wallpaper_look_row[3]{};
     D2D1_RECT_F wallpaper_blur_card{};
     D2D1_RECT_F wallpaper_blur_row[3]{};
+    // 随机背景图: where the picture comes from, then how and when it is drawn.
+    // wallpaper_url_row / wallpaper_pointer_row are the whole rows; the hosted
+    // editors inset them (background_url_edit.cpp).
+    D2D1_RECT_F wallpaper_source_card{};
+    D2D1_RECT_F wallpaper_source_row[4]{};
+    D2D1_RECT_F wallpaper_next{};
+    D2D1_RECT_F wallpaper_folder_row{};
+    D2D1_RECT_F wallpaper_folder_pick{};
+    D2D1_RECT_F wallpaper_url_row{};
+    D2D1_RECT_F wallpaper_url_field{};
+    D2D1_RECT_F wallpaper_pointer_row{};
+    D2D1_RECT_F wallpaper_pointer_field{};
+    D2D1_RECT_F wallpaper_notice_row{};
+    D2D1_RECT_F wallpaper_fit_card{};
+    D2D1_RECT_F wallpaper_fit_row[4]{};
+    D2D1_RECT_F wallpaper_position_card{};
+    D2D1_RECT_F wallpaper_position_cell[9]{};   // 3x3, row-major like the pref
+    D2D1_RECT_F wallpaper_ratio_card{};
+    D2D1_RECT_F wallpaper_ratio_row[3]{};       // the three cells of the slider track
+    D2D1_RECT_F wallpaper_region_card{};
+    D2D1_RECT_F wallpaper_region_row[2]{};
+    D2D1_RECT_F wallpaper_opacity_card{};
+    D2D1_RECT_F wallpaper_opacity_row[3]{};
+    D2D1_RECT_F wallpaper_switch_card{};
+    D2D1_RECT_F wallpaper_switch_row[4]{};
+    D2D1_RECT_F wallpaper_interval_card{};
+    D2D1_RECT_F wallpaper_interval_row[3]{};
     D2D1_RECT_F frame_look_card{};     // 窗口效果 › 侧边栏与标题栏
     D2D1_RECT_F frame_look_row[3]{};
     D2D1_RECT_F startup_row[3]{};
