@@ -1,4 +1,5 @@
-// ai_archive_tools.cpp - System32 archiveint.dll inspect/extract + folder diff.
+// ai_archive_tools.cpp - System32 archiveint.dll inspect/extract + folder diff;
+// ZIP extraction through native/pulse_archive when the build has it.
 #include "ai_archive_tools.h"
 
 #include "ai_tools_fs.h"
@@ -8,9 +9,15 @@
 
 #include <algorithm>
 #include <cwctype>
+#include <optional>
+#include <thread>
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
+
+#if PULSE_HAS_RUST_ARCHIVE
+#include "pulse_archive.h"
+#endif
 
 namespace pulse::app::ai {
 namespace {
@@ -224,6 +231,224 @@ bool SanitizeArchiveRelativePath(std::wstring_view raw_path, std::wstring& out_r
     return true;
 }
 
+#if PULSE_HAS_RUST_ARCHIVE
+namespace {
+
+static_assert(sizeof(PulseUnzipEntry) == 56 && sizeof(PulseUnzipJob) == 24 && sizeof(PulseUnzipOutcome) == 32,
+              "shared with native/pulse_archive");
+static_assert(sizeof(std::atomic<bool>) == 1 && sizeof(std::atomic<uint64_t>) == 8,
+              "pulse_archive reads the flags as one byte and a u64");
+
+// ZIP goes through the Rust reader (native/pulse_archive: members inflated on
+// every core) unless PULSE_UNZIP_ENGINE=cpp, which keeps libarchive
+// (benchmarks, a way back). Anything it does not read - other formats,
+// encryption, methods besides stored and deflate - still goes to libarchive.
+bool RustUnzipWanted() {
+    wchar_t value[16]{};
+    const DWORD n = GetEnvironmentVariableW(L"PULSE_UNZIP_ENGINE", value, ARRAYSIZE(value));
+    return !(n && n < ARRAYSIZE(value) && _wcsicmp(value, L"cpp") == 0);
+}
+
+uint32_t UnzipThreads() {
+    wchar_t value[8]{};  // PULSE_UNZIP_THREADS: for benchmarks
+    const DWORD n = GetEnvironmentVariableW(L"PULSE_UNZIP_THREADS", value, ARRAYSIZE(value));
+    if (n && n < ARRAYSIZE(value) && _wtoi(value) >= 1 && _wtoi(value) <= 64) return static_cast<uint32_t>(_wtoi(value));
+    // Eight workers extracted as fast as twenty on an SSD (small and big
+    // members alike) with half the memory: past that, file creation and the
+    // disk set the pace, not inflate.
+    const unsigned cores = std::thread::hardware_concurrency();
+    return std::clamp(cores ? cores : 4u, 1u, 8u);
+}
+
+// Names without the UTF-8 flag are in the OEM code page, as libarchive reads
+// them on Windows.
+std::wstring ZipEntryName(const PulseUnzipEntry& e) {
+    if (!e.name_len) return {};
+    const char* bytes = reinterpret_cast<const char*>(e.name);
+    const int len = static_cast<int>(e.name_len);
+    const UINT cp = (e.flags & PULSE_UNZIP_UTF8) ? CP_UTF8 : CP_OEMCP;
+    const int n = MultiByteToWideChar(cp, 0, bytes, len, nullptr, 0);
+    if (n <= 0) return {};
+    std::wstring out(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(cp, 0, bytes, len, out.data(), n);
+    return out;
+}
+
+// The entry's last-write time: its NTFS or Unix time field, else the MS-DOS
+// stamp read as local time of that date.
+uint64_t ZipEntryFileTime(const PulseUnzipEntry& e) {
+    if (e.filetime) return e.filetime;
+    const uint32_t d = e.dos_datetime >> 16, t = e.dos_datetime & 0xFFFFu;
+    SYSTEMTIME local{};
+    local.wYear = static_cast<WORD>(1980 + (d >> 9));
+    local.wMonth = static_cast<WORD>((d >> 5) & 15);
+    local.wDay = static_cast<WORD>(d & 31);
+    local.wHour = static_cast<WORD>(t >> 11);
+    local.wMinute = static_cast<WORD>((t >> 5) & 63);
+    local.wSecond = static_cast<WORD>((t & 31) * 2);
+    SYSTEMTIME utc{};
+    FILETIME ft{};
+    if (!local.wMonth || !local.wDay || !TzSpecificLocalTimeToSystemTime(nullptr, &local, &utc) ||
+        !SystemTimeToFileTime(&utc, &ft))
+        return 0;
+    return (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+}
+
+// UniqueFilePath that also keeps clear of the targets already planned (two
+// entries with one name, or names differing only in case).
+std::wstring UniquePlannedPath(const std::wstring& desired, std::unordered_set<std::wstring>& planned) {
+    const auto free = [&](const std::wstring& p) {
+        return planned.count(LowerCase(p)) == 0 && GetFileAttributesW(Win32Path(p).c_str()) == INVALID_FILE_ATTRIBUTES;
+    };
+    std::wstring path = desired;
+    if (!free(path)) {
+        const size_t slash = desired.find_last_of(L'\\');
+        const size_t dot = desired.rfind(L'.');
+        const bool has_ext = dot != std::wstring::npos && (slash == std::wstring::npos || dot > slash);
+        const std::wstring stem = has_ext ? desired.substr(0, dot) : desired;
+        const std::wstring ext = has_ext ? desired.substr(dot) : std::wstring();
+        for (int n = 2; n < 10000; ++n) {
+            path = stem + L" (" + std::to_wstring(n) + L")" + ext;
+            if (free(path)) break;
+        }
+    }
+    planned.insert(LowerCase(path));
+    return path;
+}
+
+// ExtractArchive for a ZIP the Rust reader takes whole; nullopt hands it to
+// libarchive (not a ZIP, or an entry it leaves to others). Same rules as the
+// libarchive path: sanitized names, no symlinks, never overwrite, the file
+// and byte caps - checked against the listing before anything is written.
+std::optional<ArchiveExtractResult> ExtractZipWithRust(const std::wstring& archive_path, const std::wstring& dest_folder,
+                                                       const std::unordered_set<std::wstring>& filter,
+                                                       const std::atomic<bool>& cancelled) {
+    PulseUnzip* zip = nullptr;
+    if (pulse_unzip_open(Win32Path(archive_path).c_str(), &zip) != 0 || !zip) return std::nullopt;
+    struct Closer { PulseUnzip* z; ~Closer() { pulse_unzip_close(z); } } closer{zip};
+
+    ArchiveExtractResult out;
+    struct Plan {
+        size_t entry = 0;
+        std::wstring rel;
+        bool dir = false;
+        uint64_t filetime = 0;
+    };
+    std::vector<Plan> plans;
+    size_t files = 0;
+    uint64_t bytes = 0;
+    const size_t count = pulse_unzip_count(zip);
+    for (size_t i = 0; i < count; ++i) {
+        PulseUnzipEntry e{};
+        if (pulse_unzip_entry(zip, i, &e) != 0) return std::nullopt;
+        const std::wstring raw = ZipEntryName(e);
+        if (!filter.empty() && filter.count(LowerCase(NormalizeSlashPath(raw))) == 0) continue;
+        std::wstring rel;
+        if (!SanitizeArchiveRelativePath(raw, rel)) {
+            ++out.skipped_unsafe;
+            continue;
+        }
+        // Symlinks and devices (the Unix mode of Unix-made entries) are skipped.
+        if ((e.made_by >> 8) == 3) {
+            const unsigned type = (e.external_attrs >> 16) & 0170000u;
+            if (type != 0 && type != 0100000u && type != 0040000u) {
+                ++out.skipped_unsafe;
+                continue;
+            }
+        }
+        const bool dir = (e.flags & PULSE_UNZIP_DIR) != 0;
+        if (!dir) {
+            if (!(e.flags & PULSE_UNZIP_SUPPORTED)) return std::nullopt;  // encrypted, bzip2, LZMA ...
+            if (++files > kMaxExtractFiles) {
+                out.error_code = "too_many_files";
+                out.error_message = "Archive exceeds the 10,000-file extraction safety limit.";
+                return out;
+            }
+            bytes += e.size;
+            if (bytes > kMaxExtractBytes) {
+                out.error_code = "size_limit";
+                out.error_message = "Archive exceeds the 4 GiB extraction safety limit.";
+                return out;
+            }
+        }
+        plans.push_back({i, std::move(rel), dir, dir ? 0 : ZipEntryFileTime(e)});
+    }
+
+    std::wstring dest = dest_folder;
+    while (dest.size() > 3 && (dest.back() == L'\\' || dest.back() == L'/')) dest.pop_back();
+    EnsureDirectories(dest);
+    const std::wstring root = dest.back() == L'\\' ? dest : dest + L"\\";
+    std::unordered_set<std::wstring> made, planned, seen_top;
+    const auto ensure = [&](const std::wstring& dir) {
+        if (made.insert(LowerCase(dir)).second) EnsureDirectories(dir);
+    };
+    std::vector<std::wstring> targets;
+    std::vector<PulseUnzipJob> jobs;
+    targets.reserve(plans.size());
+    jobs.reserve(plans.size());
+    for (const Plan& p : plans) {
+        const std::wstring base = root + p.rel;
+        const size_t first_sep = p.rel.find(L'\\');
+        std::wstring top = first_sep == std::wstring::npos ? p.rel : p.rel.substr(0, first_sep);
+        if (p.dir) {
+            ensure(base);
+            ++out.extracted_dirs;
+        } else {
+            if (const size_t parent = base.find_last_of(L'\\'); parent != std::wstring::npos) ensure(base.substr(0, parent));
+            targets.push_back(UniquePlannedPath(base, planned));
+            // A top-level file may have been renamed "(2)": report what was made.
+            if (first_sep == std::wstring::npos) top = targets.back().substr(targets.back().find_last_of(L'\\') + 1);
+            jobs.push_back({p.entry, nullptr, p.filetime});
+        }
+        if (seen_top.insert(LowerCase(top)).second) out.top_level_created.push_back(top);
+    }
+    std::vector<std::wstring> win32(targets.size());
+    for (size_t j = 0; j < jobs.size(); ++j) {
+        win32[j] = Win32Path(targets[j]);
+        jobs[j].target = win32[j].c_str();
+    }
+    if (cancelled.load()) {
+        out.error_code = "cancelled";
+        out.error_message = "Extraction cancelled.";
+        return out;
+    }
+    PulseUnzipOutcome o{};
+    pulse_unzip_extract(zip, jobs.data(), jobs.size(), UnzipThreads(), &cancelled, nullptr, &o);
+    out.extracted_files = static_cast<size_t>(o.files);
+    out.extracted_bytes = o.bytes;
+    if (o.status == 0) {
+        out.ok = true;
+        return out;
+    }
+    switch (o.kind) {
+    case PULSE_UNZIP_FAIL_CANCELLED:
+        out.error_code = "cancelled";
+        out.error_message = "Extraction cancelled.";
+        break;
+    case PULSE_UNZIP_FAIL_WRITE:
+        if (o.status == ERROR_FILE_EXISTS || o.status == ERROR_ACCESS_DENIED || o.status == ERROR_PATH_NOT_FOUND) {
+            out.error_code = "write_failed";
+            out.error_message = "Could not create extracted file on disk.";
+        } else {
+            out.error_code = "disk_write_failed";
+            out.error_message = "Failed writing extracted bytes to disk.";
+        }
+        break;
+    case PULSE_UNZIP_FAIL_READ:
+        out.error_code = "read_failed";
+        out.error_message = "Failed while reading archive entry.";
+        break;
+    default:
+        out.error_code = "decompress_failed";
+        out.error_message = "Failed to decompress entry.";
+        break;
+    }
+    return out;
+}
+
+} // namespace
+#endif
+
 ArchiveInspectResult InspectArchive(const std::wstring& archive_path, size_t max_entries,
                                     const std::atomic<bool>& cancelled) {
     ArchiveInspectResult out;
@@ -305,12 +530,6 @@ ArchiveExtractResult ExtractArchive(const std::wstring& archive_path, const std:
                                     const std::vector<std::wstring>& selected_entries,
                                     const std::atomic<bool>& cancelled) {
     ArchiveExtractResult out;
-    const ReaderApi& api = Api();
-    if (!api.ready) {
-        out.error_code = "unavailable";
-        out.error_message = "System archiveint.dll is not available on this Windows version.";
-        return out;
-    }
     if (dest_folder.empty()) {
         out.error_code = "invalid_dest";
         out.error_message = "Destination folder is required.";
@@ -321,6 +540,17 @@ ArchiveExtractResult ExtractArchive(const std::wstring& archive_path, const std:
     for (const std::wstring& sel : selected_entries) {
         const std::wstring norm = LowerCase(NormalizeSlashPath(sel));
         if (!norm.empty()) filter.insert(norm);
+    }
+#if PULSE_HAS_RUST_ARCHIVE
+    if (RustUnzipWanted()) {
+        if (auto rust = ExtractZipWithRust(archive_path, dest_folder, filter, cancelled)) return std::move(*rust);
+    }
+#endif
+    const ReaderApi& api = Api();
+    if (!api.ready) {
+        out.error_code = "unavailable";
+        out.error_message = "System archiveint.dll is not available on this Windows version.";
+        return out;
     }
 
     archive* a = api.read_new();

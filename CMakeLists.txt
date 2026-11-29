@@ -3847,4 +3847,11 @@ if(TARGET pulse_native)
     target_compile_options(pulse_zip_bench PRIVATE /W4 /permissive- /utf-8)
     target_link_libraries(pulse_zip_bench PRIVATE pulse_archive)
     add_dependencies(pulse_zip_bench pulse_native_cargo)
+    # pulse_unzip_bench <zip> <out_dir> <rounds>: 解压 (ExtractArchive) with
+    # libarchive and the Rust reader, leaving both trees for a comparison.
+    add_executable(pulse_unzip_bench src/bench/unzip_bench.cpp src/app/ai_archive_tools.cpp src/app/ai_tools_fs.cpp
+        src/app/zip_compress.cpp src/common/json_value.cpp)
+    target_compile_options(pulse_unzip_bench PRIVATE /W4 /permissive- /utf-8)
+    target_link_libraries(pulse_unzip_bench PRIVATE pulse_archive shell32 ole32 uuid version advapi32)
+    add_dependencies(pulse_unzip_bench pulse_native_cargo)
 endif()

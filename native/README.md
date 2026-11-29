@@ -23,14 +23,18 @@ Rules:
 - Few dependencies; each one named in the crate's description of why.
 - Code that parses untrusted file formats (archives, images, documents) goes
   in a helper process rather than in `pulse.exe`. Writing an archive from the
-  user's own files parses nothing and runs in `pulse.exe`.
+  user's own files parses nothing and runs in `pulse.exe`. The ZIP reader
+  (`unzip.rs`) is the one exception so far: it takes over from libarchive,
+  which already parsed in `pulse.exe`, and it is safe Rust
+  (`#![forbid(unsafe_code)]`) with every size in the archive checked before
+  use.
 - A component replaces a C++ path only with a benchmark that shows it is
   faster and gives the same result, and a run-time switch back.
 
 | Crate | Used by | What |
 |---|---|---|
 | `pulse_hash` | `src/app/ai_dup_scan.cpp` (查找重复文件, AI `file.find_duplicates`) | BLAKE3 digests of whole files and of their first 64 KB on a few reader threads (one on spinning or network disks) |
-| `pulse_archive` | `src/app/zip_compress.cpp` (压缩, the shelf's zip, AI `file.zip`) | ZIP writer: files cut into 1 MiB pieces deflated on every core (zlib-rs, pigz's sync-flush joins, each piece primed with the 32 KB before it), data that deflate cannot shrink stored, ZIP64 when needed |
+| `pulse_archive` | `src/app/zip_compress.cpp` (压缩, the shelf's zip, AI `file.zip`) | ZIP writer: files cut into 1 MiB pieces deflated on every core (zlib-rs, pigz's sync-flush joins, each piece primed with the 32 KB before it), data that deflate cannot shrink stored, ZIP64 when needed. ZIP reader: `src/app/ai_archive_tools.cpp` (`ExtractArchive`, AI `extract_archive`): the central directory read once, stored and deflate members inflated on up to 8 workers straight into targets the C++ side named and created new; CRC and listed size enforced |
 
 Checks: `cargo test --release --workspace` in `native/`.
 
@@ -41,3 +45,8 @@ Checks: `cargo test --release --workspace` in `native/`.
   writer and the Rust engine, alternating; `python scripts/verify_zip.py
   <zip> <source>...` checks an archive against the sources byte for byte.
   `PULSE_ZIP_ENGINE=cpp` switches Pulse back to libarchive.
+- `pulse_unzip_bench <zip> <out_dir> <rounds>` extracts with libarchive and
+  the Rust reader, alternating, into `<out_dir>\cpp` and `<out_dir>\rust`;
+  compare the two trees (names, bytes, times). `PULSE_UNZIP_ENGINE=cpp`
+  switches extraction back to libarchive, `PULSE_UNZIP_THREADS` sets the
+  workers.

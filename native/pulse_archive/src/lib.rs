@@ -7,16 +7,21 @@
 //! scheme: every piece but the last ends on a sync flush, so the pieces join
 //! into one valid deflate stream, and each is primed with the 32 KiB before it
 //! so the ratio barely moves). The calling thread writes the pieces in order.
+//!
+//! Second: extracting ZIP archives the same way round (unzip.rs): one pass
+//! over the central directory, then members inflated by workers in parallel,
+//! each straight into the target path the caller chose.
 
+mod unzip;
 mod zip;
 
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 
 pub use zip::{Entry, Options, Outcome};
 
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 
 pub(crate) const ERROR_CANCELLED: u32 = 1223;
 pub(crate) const ERROR_INTERNAL_ERROR: u32 = 1359;
@@ -128,6 +133,144 @@ pub unsafe extern "C" fn pulse_zip_create(
         *slot = o;
     }
     status
+}
+
+#[repr(C)]
+pub struct PulseUnzipEntry {
+    pub name: *const u8,
+    pub name_len: u32,
+    pub flags: u32,
+    pub method: u16,
+    pub made_by: u16,
+    pub dos_datetime: u32,
+    pub external_attrs: u32,
+    pub reserved: u32,
+    pub filetime: u64,
+    pub size: u64,
+    pub compressed: u64,
+}
+
+#[repr(C)]
+pub struct PulseUnzipJob {
+    pub entry: usize,
+    pub target: *const u16,
+    pub filetime: u64,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct PulseUnzipOutcome {
+    pub status: u32,
+    pub failed_job: u32,
+    pub kind: u32,
+    pub reserved: u32,
+    pub bytes: u64,
+    pub files: u64,
+}
+
+/// Opaque to C: the parsed central directory.
+pub struct PulseUnzip(unzip::Archive);
+
+/// # Safety
+/// `path` is a NUL-terminated UTF-16 path; `out` is valid for one write.
+#[no_mangle]
+pub unsafe extern "C" fn pulse_unzip_open(path: *const u16, out: *mut *mut PulseUnzip) -> u32 {
+    if out.is_null() {
+        return ERROR_INTERNAL_ERROR;
+    }
+    *out = std::ptr::null_mut();
+    let Some(path) = wide(path) else { return ERROR_INTERNAL_ERROR };
+    match catch_unwind(AssertUnwindSafe(|| unzip::Archive::open(path))) {
+        Ok(Ok(archive)) => {
+            *out = Box::into_raw(Box::new(PulseUnzip(archive)));
+            0
+        }
+        Ok(Err(code)) => code,
+        Err(_) => ERROR_INTERNAL_ERROR,
+    }
+}
+
+/// # Safety
+/// `archive` is null or from `pulse_unzip_open` and not yet closed.
+#[no_mangle]
+pub unsafe extern "C" fn pulse_unzip_count(archive: *const PulseUnzip) -> usize {
+    archive.as_ref().map_or(0, |a| a.0.members.len())
+}
+
+/// The entry's fields; `name` stays valid until `pulse_unzip_close`.
+///
+/// # Safety
+/// `archive` as for `pulse_unzip_count`; `out` is valid for one write.
+#[no_mangle]
+pub unsafe extern "C" fn pulse_unzip_entry(archive: *const PulseUnzip, index: usize, out: *mut PulseUnzipEntry) -> u32 {
+    let (Some(a), Some(out)) = (archive.as_ref(), out.as_mut()) else { return ERROR_INTERNAL_ERROR };
+    let Some(m) = a.0.members.get(index) else { return 87 }; // ERROR_INVALID_PARAMETER
+    *out = PulseUnzipEntry {
+        name: m.name.as_ptr(),
+        name_len: m.name.len() as u32,
+        flags: m.flags,
+        method: m.method,
+        made_by: m.made_by,
+        dos_datetime: m.dos,
+        external_attrs: m.external,
+        reserved: 0,
+        filetime: m.filetime,
+        size: m.size,
+        compressed: m.compressed,
+    };
+    0
+}
+
+/// Extracts each job's entry (a supported file entry) into its target,
+/// created new (never replacing anything), on up to `threads` workers.
+/// `done` (a std::atomic<uint64_t>*, may be null) counts bytes written.
+/// Stops at the first failure; the failed target is deleted, finished ones
+/// stay. Returns outcome->status.
+///
+/// # Safety
+/// `archive` as for `pulse_unzip_count`; `jobs` points to `count` jobs whose
+/// targets are NUL-terminated UTF-16 paths; `cancel` is null or a live
+/// std::atomic<bool>; `outcome` is null or valid for one write.
+#[no_mangle]
+pub unsafe extern "C" fn pulse_unzip_extract(
+    archive: *const PulseUnzip,
+    jobs: *const PulseUnzipJob,
+    count: usize,
+    threads: u32,
+    cancel: *const AtomicBool,
+    done: *const AtomicU64,
+    outcome: *mut PulseUnzipOutcome,
+) -> u32 {
+    let result = catch_unwind(AssertUnwindSafe(|| -> PulseUnzipOutcome {
+        let fail = |status| PulseUnzipOutcome { status, failed_job: NO_ENTRY, ..Default::default() };
+        let Some(a) = archive.as_ref() else { return fail(ERROR_INTERNAL_ERROR) };
+        if jobs.is_null() && count != 0 {
+            return fail(ERROR_INTERNAL_ERROR);
+        }
+        let raw = if count == 0 { &[][..] } else { std::slice::from_raw_parts(jobs, count) };
+        let mut list = Vec::with_capacity(count);
+        for j in raw {
+            let Some(target) = wide(j.target) else { return fail(ERROR_INTERNAL_ERROR) };
+            list.push(unzip::Job { member: j.entry, target: target.to_vec(), filetime: j.filetime });
+        }
+        let o = a.0.extract(&list, threads, cancel.as_ref(), done.as_ref());
+        PulseUnzipOutcome { status: o.status, failed_job: o.failed_job, kind: o.kind, reserved: 0, bytes: o.bytes, files: o.files }
+    }));
+    let o = result.unwrap_or(PulseUnzipOutcome { status: ERROR_INTERNAL_ERROR, failed_job: NO_ENTRY, ..Default::default() });
+    let status = o.status;
+    if let Some(slot) = outcome.as_mut() {
+        *slot = o;
+    }
+    status
+}
+
+/// # Safety
+/// `archive` is null or from `pulse_unzip_open`, closed once.
+#[no_mangle]
+pub unsafe extern "C" fn pulse_unzip_close(archive: *mut PulseUnzip) {
+    if !archive.is_null() {
+        drop(Box::from_raw(archive));
+    }
 }
 
 #[no_mangle]

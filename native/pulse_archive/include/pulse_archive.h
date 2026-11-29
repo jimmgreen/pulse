@@ -1,5 +1,6 @@
 // pulse_archive.h - the C ABI of native/pulse_archive (Rust): Pulse's archive
-// engine. Built and linked only when CMake finds cargo
+// engine, writing ZIP archives (pulse_zip_*) and extracting them
+// (pulse_unzip_*). Built and linked only when CMake finds cargo
 // (PULSE_HAS_RUST_ARCHIVE=1); every caller keeps a C++ path without it.
 #pragma once
 
@@ -48,6 +49,74 @@ typedef void (*PulseZipProgress)(void* context, uint64_t done, uint64_t total);
 uint32_t pulse_zip_create(const wchar_t* out_path, const PulseZipEntry* entries, size_t count,
                           const PulseZipOptions* options, const void* cancel,
                           PulseZipProgress progress, void* context, PulseZipOutcome* outcome);
+
+// ---- Reading ZIP archives -------------------------------------------------
+// The central directory is read once by pulse_unzip_open; the caller lists
+// the entries, sanitizes their names and picks every target path (nothing in
+// an archive name ever reaches the file system here), then
+// pulse_unzip_extract inflates the chosen entries on several workers.
+// Stored and deflate entries without encryption are supported
+// (PULSE_UNZIP_SUPPORTED); everything else is left to another reader.
+
+typedef struct PulseUnzip PulseUnzip;
+
+enum {
+    PULSE_UNZIP_DIR = 1,        // a folder entry
+    PULSE_UNZIP_UTF8 = 2,       // the name is UTF-8 (flag bit 11 or the Info-ZIP Unicode path field)
+    PULSE_UNZIP_ENCRYPTED = 4,
+    PULSE_UNZIP_SUPPORTED = 8,  // stored or deflate, not encrypted
+};
+
+typedef struct PulseUnzipEntry {
+    const uint8_t* name;      // raw bytes as stored (not NUL-terminated); valid until pulse_unzip_close
+    uint32_t name_len;
+    uint32_t flags;           // PULSE_UNZIP_*
+    uint16_t method;          // 0 stored, 8 deflate, ...
+    uint16_t made_by;         // high byte: host system (0 MS-DOS, 3 Unix, 10 NTFS ...)
+    uint32_t dos_datetime;    // (date << 16) | time, local time
+    uint32_t external_attrs;  // Unix mode in the high 16 bits when made_by >> 8 == 3
+    uint32_t reserved;
+    uint64_t filetime;        // last write (FILETIME ticks) from the NTFS / Unix time extras; 0: use dos_datetime
+    uint64_t size;            // uncompressed, as listed; extraction never writes more
+    uint64_t compressed;
+} PulseUnzipEntry;
+
+typedef struct PulseUnzipJob {
+    size_t entry;             // index of a supported file entry
+    const wchar_t* target;    // full path to create (CREATE_NEW: never replaces), NUL-terminated
+    uint64_t filetime;        // last-write time to set, FILETIME ticks; 0: leave it
+} PulseUnzipJob;
+
+enum {
+    PULSE_UNZIP_FAIL_NONE = 0,
+    PULSE_UNZIP_FAIL_READ = 1,         // reading the archive
+    PULSE_UNZIP_FAIL_WRITE = 2,        // creating or writing a target
+    PULSE_UNZIP_FAIL_DATA = 3,         // damaged data, CRC or size mismatch
+    PULSE_UNZIP_FAIL_CANCELLED = 4,
+    PULSE_UNZIP_FAIL_UNSUPPORTED = 5,  // a job named an unsupported or folder entry
+};
+
+typedef struct PulseUnzipOutcome {
+    uint32_t status;          // 0, a Win32 error code (13: damaged data, 1223: cancelled)
+    uint32_t failed_job;      // index into the jobs; 0xFFFFFFFF: none
+    uint32_t kind;            // PULSE_UNZIP_FAIL_*
+    uint32_t reserved;
+    uint64_t bytes;           // bytes written by finished jobs
+    uint64_t files;           // finished jobs
+} PulseUnzipOutcome;
+
+// 0 and *archive set, or a Win32 error code: 13 when it is not a ZIP (or a
+// damaged one), 50 for split archives.
+uint32_t pulse_unzip_open(const wchar_t* path, PulseUnzip** archive);
+size_t pulse_unzip_count(const PulseUnzip* archive);
+uint32_t pulse_unzip_entry(const PulseUnzip* archive, size_t index, PulseUnzipEntry* entry);
+// Extracts every job on up to `threads` workers (largest first); `cancel` is
+// a const std::atomic<bool>* and `done` a std::atomic<uint64_t>* of bytes
+// written, both may be null. Stops at the first failure: that job's target is
+// deleted, finished ones stay. Returns outcome->status.
+uint32_t pulse_unzip_extract(const PulseUnzip* archive, const PulseUnzipJob* jobs, size_t count, uint32_t threads,
+                             const void* cancel, void* done, PulseUnzipOutcome* outcome);
+void pulse_unzip_close(PulseUnzip* archive);
 
 // Bumped whenever a struct or a function above changes.
 uint32_t pulse_archive_abi_version(void);

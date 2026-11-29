@@ -1,0 +1,512 @@
+//! The ZIP reader: the central directory once, then members inflated by
+//! workers in parallel, each straight into its target file.
+//!
+//! Everything read from the archive is untrusted: every offset and size is
+//! checked against the file, a member never writes more than its listed size
+//! (no zip bombs past what the caller accepted), and its CRC must match.
+//! Member names are handed out as raw bytes; the caller sanitizes them and
+//! chooses every target path.
+
+#![forbid(unsafe_code)]
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, ErrorKind, Write};
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::fs::{FileExt, OpenOptionsExt};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crc32fast::Hasher;
+use flate2::{Decompress, FlushDecompress, Status};
+
+use crate::{ERROR_CANCELLED, ERROR_INTERNAL_ERROR};
+
+const FILE_SHARE_READ: u32 = 0x1;
+const FILE_SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
+/// ERROR_INVALID_DATA: not a ZIP, or a damaged one.
+pub const ERROR_INVALID_DATA: u32 = 13;
+/// ERROR_NOT_SUPPORTED: a method or encryption this reader leaves to others.
+pub const ERROR_NOT_SUPPORTED: u32 = 50;
+const MAX_CENTRAL_DIRECTORY: u64 = 512 << 20;
+const MAX_ENTRIES: u64 = 4_000_000;
+const IO_CHUNK: usize = 1 << 20;
+const MAX_THREADS: u32 = 64;
+/// 100 ns ticks from 1601 to 1970.
+const EPOCH_TICKS: u64 = 116_444_736_000_000_000;
+
+pub const FLAG_DIR: u32 = 1;
+pub const FLAG_UTF8: u32 = 2;
+pub const FLAG_ENCRYPTED: u32 = 4;
+pub const FLAG_SUPPORTED: u32 = 8;
+
+pub const KIND_NONE: u32 = 0;
+pub const KIND_READ: u32 = 1;
+pub const KIND_WRITE: u32 = 2;
+pub const KIND_DATA: u32 = 3;
+pub const KIND_CANCELLED: u32 = 4;
+pub const KIND_UNSUPPORTED: u32 = 5;
+
+pub struct Member {
+    pub name: Vec<u8>,
+    pub flags: u32,
+    pub method: u16,
+    pub made_by: u16,
+    pub dos: u32,
+    pub external: u32,
+    /// FILETIME ticks from the NTFS or Unix-time extra field; 0: none.
+    pub filetime: u64,
+    pub crc: u32,
+    pub size: u64,
+    pub compressed: u64,
+    offset: u64,
+}
+
+pub struct Archive {
+    path: Vec<u16>,
+    len: u64,
+    pub members: Vec<Member>,
+}
+
+pub struct Job {
+    pub member: usize,
+    pub target: Vec<u16>,
+    /// FILETIME ticks for the last-write time; 0 leaves the file's own.
+    pub filetime: u64,
+}
+
+#[derive(Default, Debug)]
+pub struct Outcome {
+    pub status: u32,
+    pub failed_job: u32,
+    pub kind: u32,
+    pub bytes: u64,
+    pub files: u64,
+}
+
+fn u16_at(b: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes([b[at], b[at + 1]])
+}
+fn u32_at(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+}
+fn u64_at(b: &[u8], at: usize) -> u64 {
+    let mut x = [0u8; 8];
+    x.copy_from_slice(&b[at..at + 8]);
+    u64::from_le_bytes(x)
+}
+
+fn os_error(error: &io::Error) -> u32 {
+    error.raw_os_error().map(|code| code as u32).unwrap_or(ERROR_INTERNAL_ERROR)
+}
+
+fn read_exact_at(file: &File, buf: &mut [u8], mut offset: u64) -> io::Result<()> {
+    let mut got = 0;
+    while got < buf.len() {
+        match file.seek_read(&mut buf[got..], offset) {
+            Ok(0) => return Err(io::Error::from(ErrorKind::UnexpectedEof)),
+            Ok(n) => {
+                got += n;
+                offset += n as u64;
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn open_archive(path: &[u16]) -> io::Result<File> {
+    OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(std::ffi::OsString::from_wide(path))
+}
+
+fn bad() -> u32 {
+    ERROR_INVALID_DATA
+}
+
+/// The extra fields of one central-directory record.
+fn apply_extra(m: &mut Member, extra: &[u8], raw_name: &[u8], need_size: bool, need_comp: bool, need_off: bool) -> Result<(), u32> {
+    let mut at = 0usize;
+    while at + 4 <= extra.len() {
+        let id = u16_at(extra, at);
+        let len = u16_at(extra, at + 2) as usize;
+        let body = at + 4;
+        if body + len > extra.len() {
+            break; // a truncated trailing field: ignore it, as other readers do
+        }
+        let f = &extra[body..body + len];
+        match id {
+            0x0001 => {
+                let mut p = 0usize;
+                let mut take = |want: bool| -> Result<Option<u64>, u32> {
+                    if !want {
+                        return Ok(None);
+                    }
+                    if p + 8 > f.len() {
+                        return Err(bad());
+                    }
+                    let v = u64_at(f, p);
+                    p += 8;
+                    Ok(Some(v))
+                };
+                if let Some(v) = take(need_size)? {
+                    m.size = v;
+                }
+                if let Some(v) = take(need_comp)? {
+                    m.compressed = v;
+                }
+                if let Some(v) = take(need_off)? {
+                    m.offset = v;
+                }
+            }
+            0x000a if f.len() >= 4 + 4 + 24 => {
+                // NTFS: reserved, then tag 1 (size 24): mtime, atime, ctime.
+                let mut p = 4;
+                while p + 4 <= f.len() {
+                    let tag = u16_at(f, p);
+                    let size = u16_at(f, p + 2) as usize;
+                    if tag == 1 && size >= 24 && p + 4 + 24 <= f.len() {
+                        let t = u64_at(f, p + 4);
+                        if t != 0 {
+                            m.filetime = t;
+                        }
+                    }
+                    p += 4 + size;
+                }
+            }
+            0x5455 if f.len() >= 5 && f[0] & 1 != 0 && m.filetime == 0 => {
+                let unix = u32_at(f, 1) as i32 as i64;
+                if unix > 0 {
+                    m.filetime = unix as u64 * 10_000_000 + EPOCH_TICKS;
+                }
+            }
+            0x7075 if f.len() > 5 && f[0] == 1 => {
+                // Info-ZIP Unicode path: valid while the CRC of the plain name matches.
+                if u32_at(f, 1) == crc32fast::hash(raw_name) && std::str::from_utf8(&f[5..]).is_ok() {
+                    m.name = f[5..].to_vec();
+                    m.flags |= FLAG_UTF8;
+                }
+            }
+            _ => {}
+        }
+        at = body + len;
+    }
+    Ok(())
+}
+
+impl Archive {
+    pub fn open(path: &[u16]) -> Result<Archive, u32> {
+        let file = open_archive(path).map_err(|e| os_error(&e))?;
+        let len = file.metadata().map_err(|e| os_error(&e))?.len();
+        if len < 22 {
+            return Err(bad());
+        }
+        // End record: in the last 64 KiB + 22 bytes (the comment's room).
+        let tail_len = len.min(65_535 + 22) as usize;
+        let mut tail = vec![0u8; tail_len];
+        read_exact_at(&file, &mut tail, len - tail_len as u64).map_err(|e| os_error(&e))?;
+        let end = (0..=tail_len - 22).rev().find(|&i| u32_at(&tail, i) == 0x0605_4b50).ok_or_else(bad)?;
+        let end_at = len - (tail_len - end) as u64;
+        let mut count = u16_at(&tail, end + 10) as u64;
+        let mut cd_size = u32_at(&tail, end + 12) as u64;
+        let mut cd_offset = u32_at(&tail, end + 16) as u64;
+        if u16_at(&tail, end + 4) != 0 || u16_at(&tail, end + 6) != 0 {
+            return Err(ERROR_NOT_SUPPORTED); // split / spanned archives
+        }
+        if count == 0xFFFF || cd_size == 0xFFFF_FFFF || cd_offset == 0xFFFF_FFFF {
+            if end_at < 20 {
+                return Err(bad());
+            }
+            let mut loc = [0u8; 20];
+            read_exact_at(&file, &mut loc, end_at - 20).map_err(|e| os_error(&e))?;
+            if u32_at(&loc, 0) == 0x0706_4b50 {
+                let e64 = u64_at(&loc, 8);
+                if e64 + 56 > len {
+                    return Err(bad());
+                }
+                let mut rec = [0u8; 56];
+                read_exact_at(&file, &mut rec, e64).map_err(|e| os_error(&e))?;
+                if u32_at(&rec, 0) != 0x0606_4b50 {
+                    return Err(bad());
+                }
+                count = u64_at(&rec, 32);
+                cd_size = u64_at(&rec, 40);
+                cd_offset = u64_at(&rec, 48);
+            }
+        }
+        if count > MAX_ENTRIES || cd_size > MAX_CENTRAL_DIRECTORY || cd_offset.checked_add(cd_size).map_or(true, |e| e > len) {
+            return Err(bad());
+        }
+        let mut cd = vec![0u8; cd_size as usize];
+        read_exact_at(&file, &mut cd, cd_offset).map_err(|e| os_error(&e))?;
+        let mut members = Vec::with_capacity(count as usize);
+        let mut at = 0usize;
+        for _ in 0..count {
+            if at + 46 > cd.len() || u32_at(&cd, at) != 0x0201_4b50 {
+                return Err(bad());
+            }
+            let made_by = u16_at(&cd, at + 4);
+            let gp = u16_at(&cd, at + 8);
+            let method = u16_at(&cd, at + 10);
+            let dos = (u16_at(&cd, at + 14) as u32) << 16 | u16_at(&cd, at + 12) as u32;
+            let crc = u32_at(&cd, at + 16);
+            let comp32 = u32_at(&cd, at + 20);
+            let size32 = u32_at(&cd, at + 24);
+            let nlen = u16_at(&cd, at + 28) as usize;
+            let xlen = u16_at(&cd, at + 30) as usize;
+            let clen = u16_at(&cd, at + 32) as usize;
+            let external = u32_at(&cd, at + 38);
+            let off32 = u32_at(&cd, at + 42);
+            let next = at + 46 + nlen + xlen + clen;
+            if next > cd.len() {
+                return Err(bad());
+            }
+            let raw_name = &cd[at + 46..at + 46 + nlen];
+            let mut m = Member {
+                name: raw_name.to_vec(),
+                flags: 0,
+                method,
+                made_by,
+                dos,
+                external,
+                filetime: 0,
+                crc,
+                size: size32 as u64,
+                compressed: comp32 as u64,
+                offset: off32 as u64,
+            };
+            if gp & (1 << 11) != 0 {
+                m.flags |= FLAG_UTF8;
+            }
+            apply_extra(
+                &mut m,
+                &cd[at + 46 + nlen..at + 46 + nlen + xlen],
+                raw_name,
+                size32 == u32::MAX,
+                comp32 == u32::MAX,
+                off32 == u32::MAX,
+            )?;
+            let unix_mode = if made_by >> 8 == 3 { external >> 16 } else { 0 };
+            let ends_slash = matches!(m.name.last(), Some(b'/') | Some(b'\\'));
+            if ends_slash || external & 0x10 != 0 || unix_mode & 0o170000 == 0o040000 {
+                m.flags |= FLAG_DIR;
+            }
+            if gp & 1 != 0 {
+                m.flags |= FLAG_ENCRYPTED;
+            } else if method == 0 || method == 8 {
+                m.flags |= FLAG_SUPPORTED;
+            }
+            members.push(m);
+            at = next;
+        }
+        Ok(Archive { path: path.to_vec(), len, members })
+    }
+
+    pub fn extract(
+        &self,
+        jobs: &[Job],
+        threads: u32,
+        cancel: Option<&AtomicBool>,
+        done: Option<&AtomicU64>,
+    ) -> Outcome {
+        for (i, j) in jobs.iter().enumerate() {
+            let ok = self.members.get(j.member).is_some_and(|m| m.flags & FLAG_SUPPORTED != 0 && m.flags & FLAG_DIR == 0);
+            if !ok {
+                return Outcome { status: ERROR_NOT_SUPPORTED, failed_job: i as u32, kind: KIND_UNSUPPORTED, ..Default::default() };
+            }
+        }
+        // Largest first, so one big member does not start last and run alone.
+        let mut order: Vec<usize> = (0..jobs.len()).collect();
+        order.sort_by_key(|&i| std::cmp::Reverse(self.members[jobs[i].member].compressed));
+        let next = AtomicUsize::new(0);
+        let stop = AtomicBool::new(false);
+        let failure: Mutex<Option<(u32, u32, u32)>> = Mutex::new(None);
+        let bytes = AtomicU64::new(0);
+        let files = AtomicU64::new(0);
+        let workers = (threads.clamp(1, MAX_THREADS) as usize).min(jobs.len().max(1));
+        let cancelled = || cancel.is_some_and(|c| c.load(Ordering::Relaxed));
+        let work = || {
+            let source = match open_archive(&self.path) {
+                Ok(f) => f,
+                Err(e) => {
+                    stop.store(true, Ordering::Relaxed);
+                    failure.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert((os_error(&e), 0, KIND_READ));
+                    return;
+                }
+            };
+            let mut inflater = Decompress::new(false);
+            // 1 MiB writes: 64 KiB made big members 40% slower, 256 KiB the
+            // incompressible ones 13% (measured on 8 and 20 workers).
+            let mut input = vec![0u8; IO_CHUNK / 4];
+            let mut output = vec![0u8; IO_CHUNK];
+            loop {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                let k = next.fetch_add(1, Ordering::Relaxed);
+                if k >= order.len() {
+                    return;
+                }
+                let index = order[k];
+                let job = &jobs[index];
+                let result = if cancelled() {
+                    Err((ERROR_CANCELLED, KIND_CANCELLED))
+                } else {
+                    catch_unwind(AssertUnwindSafe(|| {
+                        self.extract_one(&source, job, &mut inflater, &mut input, &mut output, &stop, cancel, done)
+                    }))
+                    .unwrap_or(Err((ERROR_INTERNAL_ERROR, KIND_DATA)))
+                };
+                match result {
+                    Ok(n) => {
+                        bytes.fetch_add(n, Ordering::Relaxed);
+                        files.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err((status, kind)) => {
+                        stop.store(true, Ordering::Relaxed);
+                        let mut f = failure.lock().unwrap_or_else(|p| p.into_inner());
+                        // Another worker's own failure stopped this one: keep the first.
+                        if f.is_none() && kind != KIND_CANCELLED || f.is_none() && cancelled() {
+                            *f = Some((status, index as u32, kind));
+                        }
+                        return;
+                    }
+                }
+            }
+        };
+        if workers <= 1 {
+            work();
+        } else {
+            std::thread::scope(|s| {
+                for _ in 0..workers {
+                    s.spawn(&work);
+                }
+            });
+        }
+        let failure = failure.into_inner().unwrap_or_else(|p| p.into_inner());
+        let (status, failed_job, kind) = match failure {
+            Some(f) => f,
+            None if cancelled() => (ERROR_CANCELLED, u32::MAX, KIND_CANCELLED),
+            None => (0, u32::MAX, KIND_NONE),
+        };
+        Outcome { status, failed_job, kind, bytes: bytes.into_inner(), files: files.into_inner() }
+    }
+
+    /// One member into its target; Ok(bytes written). On failure the target
+    /// is deleted.
+    #[allow(clippy::too_many_arguments)]
+    fn extract_one(
+        &self,
+        source: &File,
+        job: &Job,
+        inflater: &mut Decompress,
+        input: &mut [u8],
+        output: &mut [u8],
+        stop: &AtomicBool,
+        cancel: Option<&AtomicBool>,
+        done: Option<&AtomicU64>,
+    ) -> Result<u64, (u32, u32)> {
+        let m = &self.members[job.member];
+        let read_err = |e: io::Error| (os_error(&e), KIND_READ);
+        let mut local = [0u8; 30];
+        if m.offset.checked_add(30).map_or(true, |e| e > self.len) {
+            return Err((bad(), KIND_DATA));
+        }
+        read_exact_at(source, &mut local, m.offset).map_err(read_err)?;
+        if u32_at(&local, 0) != 0x0403_4b50 {
+            return Err((bad(), KIND_DATA));
+        }
+        let data_at = m.offset + 30 + u16_at(&local, 26) as u64 + u16_at(&local, 28) as u64;
+        if data_at.checked_add(m.compressed).map_or(true, |e| e > self.len) {
+            return Err((bad(), KIND_DATA));
+        }
+        if m.method == 0 && m.compressed != m.size {
+            return Err((bad(), KIND_DATA));
+        }
+        let target = std::ffi::OsString::from_wide(&job.target);
+        let mut out = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(FILE_SHARE_ALL & !0x2)
+            .open(&target)
+            .map_err(|e| (os_error(&e), KIND_WRITE))?;
+        let result = (|| -> Result<u64, (u32, u32)> {
+            let mut crc = Hasher::new();
+            let mut written = 0u64;
+            let interrupted = || stop.load(Ordering::Relaxed) || cancel.is_some_and(|c| c.load(Ordering::Relaxed));
+            let mut emit = |out: &mut File, data: &[u8], written: &mut u64| -> Result<(), (u32, u32)> {
+                crc.update(data);
+                out.write_all(data).map_err(|e| (os_error(&e), KIND_WRITE))?;
+                *written += data.len() as u64;
+                if let Some(d) = done {
+                    d.fetch_add(data.len() as u64, Ordering::Relaxed);
+                }
+                Ok(())
+            };
+            if m.method == 0 {
+                let mut pos = 0u64;
+                while pos < m.size {
+                    if interrupted() {
+                        return Err((ERROR_CANCELLED, KIND_CANCELLED));
+                    }
+                    let n = (m.size - pos).min(output.len() as u64) as usize;
+                    read_exact_at(source, &mut output[..n], data_at + pos).map_err(read_err)?;
+                    emit(&mut out, &output[..n], &mut written)?;
+                    pos += n as u64;
+                }
+            } else {
+                inflater.reset(false);
+                let mut fed = 0u64; // compressed bytes read
+                let mut have = 0usize; // unread bytes at the front of `input`
+                let mut start = 0usize;
+                loop {
+                    if interrupted() {
+                        return Err((ERROR_CANCELLED, KIND_CANCELLED));
+                    }
+                    if have == 0 && fed < m.compressed {
+                        let n = (m.compressed - fed).min(input.len() as u64) as usize;
+                        read_exact_at(source, &mut input[..n], data_at + fed).map_err(read_err)?;
+                        fed += n as u64;
+                        have = n;
+                        start = 0;
+                    }
+                    let before_in = inflater.total_in();
+                    let before_out = inflater.total_out();
+                    let flush = if fed == m.compressed { FlushDecompress::Finish } else { FlushDecompress::None };
+                    let status = inflater
+                        .decompress(&input[start..start + have], output, flush)
+                        .map_err(|_| (bad(), KIND_DATA))?;
+                    let used = (inflater.total_in() - before_in) as usize;
+                    let made = (inflater.total_out() - before_out) as usize;
+                    start += used;
+                    have -= used;
+                    if written + made as u64 > m.size {
+                        return Err((bad(), KIND_DATA)); // more than listed: refuse
+                    }
+                    emit(&mut out, &output[..made], &mut written)?;
+                    match status {
+                        Status::StreamEnd => break,
+                        _ if used == 0 && made == 0 && have == 0 && fed == m.compressed => {
+                            return Err((bad(), KIND_DATA)); // truncated stream
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if written != m.size || crc.finalize() != m.crc {
+                return Err((bad(), KIND_DATA));
+            }
+            if job.filetime > EPOCH_TICKS {
+                let t: SystemTime = UNIX_EPOCH + Duration::from_nanos((job.filetime - EPOCH_TICKS).saturating_mul(100));
+                let _ = out.set_modified(t);
+            }
+            Ok(written)
+        })();
+        drop(out);
+        if result.is_err() {
+            let _ = std::fs::remove_file(&target);
+        }
+        result
+    }
+}

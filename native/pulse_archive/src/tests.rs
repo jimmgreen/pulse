@@ -294,3 +294,215 @@ fn layout_matches_the_header() {
     assert_eq!(std::mem::size_of::<PulseZipOutcome>(), 32);
     assert_eq!(std::mem::offset_of!(PulseZipOutcome, bytes_in), 8);
 }
+
+// ---- unzip ----------------------------------------------------------------
+
+struct Opened(*mut PulseUnzip);
+impl Drop for Opened {
+    fn drop(&mut self) {
+        unsafe { pulse_unzip_close(self.0) }
+    }
+}
+
+fn open_zip(p: &Path) -> Result<Opened, u32> {
+    let w = wide(p);
+    let mut h = std::ptr::null_mut();
+    let rc = unsafe { pulse_unzip_open(w.as_ptr(), &mut h) };
+    if rc == 0 {
+        Ok(Opened(h))
+    } else {
+        Err(rc)
+    }
+}
+
+fn entries(h: &Opened) -> Vec<(String, PulseUnzipEntry)> {
+    let n = unsafe { pulse_unzip_count(h.0) };
+    (0..n)
+        .map(|i| {
+            let mut e: PulseUnzipEntry = unsafe { std::mem::zeroed() };
+            assert_eq!(unsafe { pulse_unzip_entry(h.0, i, &mut e) }, 0);
+            let name = unsafe { std::slice::from_raw_parts(e.name, e.name_len as usize) };
+            (String::from_utf8_lossy(name).into_owned(), e)
+        })
+        .collect()
+}
+
+/// Every file entry into `dir`, flat (names made safe by replacing '/').
+fn unzip_all(h: &Opened, dir: &Path, threads: u32, cancel: Option<&AtomicBool>) -> (PulseUnzipOutcome, Vec<(String, PathBuf)>) {
+    std::fs::create_dir_all(dir).unwrap();
+    let list = entries(h);
+    let mut targets = Vec::new();
+    let mut wides = Vec::new();
+    for (i, (name, e)) in list.iter().enumerate() {
+        if e.flags & 1 != 0 {
+            continue;
+        }
+        let p = dir.join(name.replace('/', "__"));
+        wides.push((i, wide(&p)));
+        targets.push((name.clone(), p));
+    }
+    let jobs: Vec<PulseUnzipJob> =
+        wides.iter().map(|(i, w)| PulseUnzipJob { entry: *i, target: w.as_ptr(), filetime: 0 }).collect();
+    let mut o = PulseUnzipOutcome::default();
+    unsafe {
+        pulse_unzip_extract(
+            h.0,
+            jobs.as_ptr(),
+            jobs.len(),
+            threads,
+            cancel.map_or(std::ptr::null(), |c| c as *const AtomicBool),
+            std::ptr::null(),
+            &mut o,
+        );
+    }
+    (o, targets)
+}
+
+fn kinds_fixture(d: &Path) -> (Vec<Src>, Vec<(String, Vec<u8>)>) {
+    let mut mixed = noise(3 << 20, 9);
+    mixed.extend_from_slice(&text(2 << 20));
+    let cases: Vec<(String, Vec<u8>)> = vec![
+        ("empty.txt".into(), Vec::new()),
+        ("small.txt".into(), text(1000)),
+        ("big_text.log".into(), text((9 << 20) + 777)),
+        ("noise.bin".into(), noise(3 << 20, 4)),
+        ("mixed.bin".into(), mixed),
+        ("中文 名字.txt".into(), text(40_000)),
+    ];
+    let mut items = vec![Src { path: vec![0], name: wide_str("f"), size: 0, dir: true }];
+    for (name, bytes) in &cases {
+        let p = fixture(d, name, bytes);
+        items.push(src_file(&p, &format!("f/{name}")));
+    }
+    (items, cases)
+}
+
+#[test]
+fn unzip_round_trips_our_archives() {
+    let d = dir("unzip_rt");
+    let (items, cases) = kinds_fixture(&d);
+    let zip = d.join("rt.zip");
+    assert_eq!(run(&zip, &items, 8, false, None).status, 0);
+    let h = open_zip(&zip).unwrap();
+    let list = entries(&h);
+    assert_eq!(list.len(), items.len());
+    assert_eq!(list[0].0, "f/");
+    assert_ne!(list[0].1.flags & 1, 0);
+    let chinese = list.iter().find(|(n, _)| n.contains("中文")).unwrap();
+    assert_ne!(chinese.1.flags & 2, 0, "UTF-8 flag");
+    assert!(list[1..].iter().all(|(_, e)| e.flags & 8 != 0 && e.filetime != 0));
+    for threads in [1, 3, 16] {
+        let out = d.join(format!("x{threads}"));
+        let (o, targets) = unzip_all(&h, &out, threads, None);
+        assert_eq!((o.status, o.kind), (0, 0));
+        assert_eq!(o.files, cases.len() as u64);
+        for ((name, path), (_, bytes)) in targets.iter().zip(&cases) {
+            assert!(std::fs::read(path).unwrap() == *bytes, "{name}");
+        }
+        // CREATE_NEW: a second run into the same folder replaces nothing.
+        let (o2, _) = unzip_all(&h, &out, threads, None);
+        assert_eq!((o2.status, o2.kind), (80, 2)); // ERROR_FILE_EXISTS, write
+        assert!(std::fs::read(&targets[2].1).unwrap() == cases[2].1);
+    }
+}
+
+#[test]
+fn unzip_refuses_damage_lies_and_strangers() {
+    let d = dir("unzip_bad");
+    let (items, _) = kinds_fixture(&d);
+    let zip = d.join("good.zip");
+    assert_eq!(run(&zip, &items, 4, false, None).status, 0);
+    let good = std::fs::read(&zip).unwrap();
+    let h = open_zip(&zip).unwrap();
+    let list = entries(&h);
+    let big = list.iter().position(|(n, _)| n.ends_with("big_text.log")).unwrap();
+    let offset_of = |name: &str| {
+        // local header of `name`: search its bytes after a local signature
+        let pat = name.as_bytes();
+        (30..good.len() - pat.len()).find(|&i| &good[i..i + pat.len()] == pat && u32_at(&good, i - 30) == 0x0403_4b50).unwrap()
+    };
+    // 1. a flipped byte in the middle of that member's deflate data (its
+    // compressed size from the listing: 9 MB of text deflates to far less)
+    let mut flipped = good.clone();
+    let name_at = offset_of("f/big_text.log");
+    let local = name_at - 30;
+    let data_at = local + 30 + u16_at(&good, local + 26) as usize + u16_at(&good, local + 28) as usize;
+    let compressed = list[big].1.compressed as usize;
+    assert!(compressed > 64, "member too small to damage");
+    flipped[data_at + compressed / 2] ^= 0x55;
+    let p1 = d.join("flipped.zip");
+    std::fs::write(&p1, &flipped).unwrap();
+    let h1 = open_zip(&p1).unwrap();
+    let (o, targets) = unzip_all(&h1, &d.join("o1"), 4, None);
+    assert_eq!((o.status, o.kind), (13, 3));
+    let bad_target = &targets.iter().find(|(n, _)| n.ends_with("big_text.log")).unwrap().1;
+    assert!(!bad_target.exists(), "a damaged member leaves no file");
+    // 2. the central directory says the member is smaller than it inflates to
+    let mut lie = good.clone();
+    let cd = {
+        let end = (0..=lie.len() - 22).rev().find(|&i| u32_at(&lie, i) == 0x0605_4b50).unwrap();
+        u32_at(&lie, end + 16) as usize
+    };
+    let mut at = cd;
+    for i in 0..list.len() {
+        if i == big {
+            let size_at = at + 24;
+            let real = u32_at(&lie, size_at);
+            lie[size_at..size_at + 4].copy_from_slice(&(real / 2).to_le_bytes());
+        }
+        at += 46 + u16_at(&lie, at + 28) as usize + u16_at(&lie, at + 30) as usize + u16_at(&lie, at + 32) as usize;
+    }
+    let p2 = d.join("lie.zip");
+    std::fs::write(&p2, &lie).unwrap();
+    let (o, _) = unzip_all(&open_zip(&p2).unwrap(), &d.join("o2"), 4, None);
+    assert_eq!((o.status, o.kind), (13, 3));
+    // 3. cut short, and not a zip at all
+    let p3 = d.join("short.zip");
+    std::fs::write(&p3, &good[..good.len() / 2]).unwrap();
+    assert_eq!(open_zip(&p3).err(), Some(13));
+    let p4 = d.join("text.zip");
+    std::fs::write(&p4, text(5000)).unwrap();
+    assert_eq!(open_zip(&p4).err(), Some(13));
+    // 4. a method it does not do (12: bzip2) is not supported, not attempted
+    let mut bz = good.clone();
+    let mut at = cd;
+    for i in 0..list.len() {
+        if i == big {
+            bz[at + 10..at + 12].copy_from_slice(&12u16.to_le_bytes());
+        }
+        at += 46 + u16_at(&bz, at + 28) as usize + u16_at(&bz, at + 30) as usize + u16_at(&bz, at + 32) as usize;
+    }
+    let p5 = d.join("bz.zip");
+    std::fs::write(&p5, &bz).unwrap();
+    let h5 = open_zip(&p5).unwrap();
+    assert_eq!(entries(&h5)[big].1.flags & 8, 0);
+    let (o, _) = unzip_all(&h5, &d.join("o5"), 4, None);
+    assert_eq!((o.status, o.kind, o.files), (50, 5, 0));
+    // 5. cancelled before it starts
+    let cancel = AtomicBool::new(true);
+    let (o, _) = unzip_all(&h, &d.join("o6"), 4, Some(&cancel));
+    assert_eq!((o.status, o.kind), (ERROR_CANCELLED, 4));
+}
+
+#[test]
+fn unzip_reads_zip64_end_records() {
+    let d = dir("unzip64");
+    let names: Vec<Vec<u16>> = (0..70_000).map(|i| wide_str(&format!("d{i}"))).collect();
+    let items: Vec<Src> = names.iter().map(|n| Src { path: vec![0], name: n.clone(), size: 0, dir: true }).collect();
+    let zip = d.join("many.zip");
+    assert_eq!(run(&zip, &items, 4, false, None).status, 0);
+    let h = open_zip(&zip).unwrap();
+    let list = entries(&h);
+    assert_eq!(list.len(), 70_000);
+    assert_eq!(list[69_999].0, "d69999/");
+}
+
+#[test]
+fn unzip_layout_matches_the_header() {
+    assert_eq!(std::mem::size_of::<PulseUnzipEntry>(), 56);
+    assert_eq!(std::mem::offset_of!(PulseUnzipEntry, method), 16);
+    assert_eq!(std::mem::offset_of!(PulseUnzipEntry, filetime), 32);
+    assert_eq!(std::mem::offset_of!(PulseUnzipEntry, compressed), 48);
+    assert_eq!(std::mem::size_of::<PulseUnzipJob>(), 24);
+    assert_eq!(std::mem::size_of::<PulseUnzipOutcome>(), 32);
+}
