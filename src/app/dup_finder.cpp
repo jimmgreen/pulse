@@ -756,8 +756,9 @@ bool ResultJson(uint32_t id, json::Value& out) {
     out.set("groups", std::move(list));
     if (groups > 50) out.set("groups_listed", static_cast<uint64_t>(50));
     out.set("tab_opened", x->show);
-    out.set("note", "Compared on this PC byte by byte; no file contents were sent anywhere. Only the user moves the "
-                    "extra copies to the Recycle Bin, from the tab's button (it asks every time).");
+    out.set("note", "Compared on this PC by content (size, the first 64 KB, then the whole file); no file contents "
+                    "were sent anywhere. Each extra copy is checked byte by byte again before it moves. Only the user "
+                    "moves the extra copies to the Recycle Bin, from the tab's button (it asks every time).");
     return true;
 }
 

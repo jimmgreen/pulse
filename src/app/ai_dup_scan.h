@@ -2,8 +2,10 @@
 
 // find_duplicates (second batch, flow E): files with the same content in the
 // folders the user named. Everything is compared on this machine: sizes,
-// then the first 64 KB, then the whole file byte by byte. The model only
-// sees paths, names and dates; Pulse picks the copy each group keeps.
+// then the first 64 KB, then the whole file: BLAKE3 digests read once per
+// file by native/pulse_hash (Rust) when it is built, else byte by byte.
+// The model only sees paths, names and dates; Pulse picks the copy each
+// group keeps. Moving a copy away re-checks it byte by byte (DupStillSame).
 
 #include <windows.h>
 
@@ -80,6 +82,7 @@ struct DupScan {
     uint32_t ms[3]{};                          // per stage
     bool truncated = false;                    // stopped at the file cap
     uint64_t online_skipped = 0;               // cloud placeholders left alone (reading would download them)
+    uint32_t hash_workers = 0;                 // BLAKE3 readers used; 0: compared byte by byte
 };
 
 void FindDuplicates(DupScan& scan, uint64_t min_bytes, DupProgress& progress,

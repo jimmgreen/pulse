@@ -1,0 +1,4 @@
+# pulse.exe links the static CRT (/MT); the Rust library has to match it.
+# Cargo reads this file from the working directory, so CMake runs cargo here.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -582,6 +582,40 @@ function(pulse_collect_app_state_sources out_var)
 endfunction()
 
 # ---- Pulse.exe: main UI process ----
+# Rust components (native/): optional. Without cargo every caller keeps its
+# C++ path; with it, cargo builds the static libraries in this build tree and
+# the targets that link them get PULSE_HAS_RUST_<NAME>=1.
+option(PULSE_RUST "Build the Rust components in native/ (needs cargo)" ON)
+if(PULSE_RUST AND MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    find_program(PULSE_CARGO cargo HINTS "$ENV{CARGO_HOME}/bin" "$ENV{USERPROFILE}/.cargo/bin")
+    if(PULSE_CARGO)
+        set(_pulse_hash_dir "${CMAKE_CURRENT_SOURCE_DIR}/native/pulse_hash")
+        set(_pulse_rust_target "${CMAKE_CURRENT_BINARY_DIR}/rust-target")
+        set(_pulse_hash_lib "${_pulse_rust_target}/release/pulse_hash.lib")
+        file(GLOB _pulse_hash_srcs CONFIGURE_DEPENDS "${_pulse_hash_dir}/src/*.rs")
+        # cargo reads .cargo/config.toml (static CRT, like pulse.exe) from the
+        # working directory, so it runs in the crate.
+        add_custom_command(OUTPUT "${_pulse_hash_lib}"
+            COMMAND "${PULSE_CARGO}" build --release --locked --lib --target-dir "${_pulse_rust_target}"
+            WORKING_DIRECTORY "${_pulse_hash_dir}"
+            DEPENDS ${_pulse_hash_srcs} "${_pulse_hash_dir}/Cargo.toml" "${_pulse_hash_dir}/Cargo.lock"
+                    "${_pulse_hash_dir}/.cargo/config.toml"
+            COMMENT "cargo build native/pulse_hash"
+            VERBATIM)
+        add_custom_target(pulse_hash_cargo DEPENDS "${_pulse_hash_lib}")
+        add_library(pulse_hash STATIC IMPORTED GLOBAL)
+        # Link line from `cargo rustc -- --print native-static-libs`.
+        set_target_properties(pulse_hash PROPERTIES
+            IMPORTED_LOCATION "${_pulse_hash_lib}"
+            INTERFACE_INCLUDE_DIRECTORIES "${_pulse_hash_dir}/include"
+            INTERFACE_COMPILE_DEFINITIONS "PULSE_HAS_RUST_HASH=1"
+            INTERFACE_LINK_LIBRARIES "kernel32;ntdll;userenv;ws2_32;dbghelp")
+        message(STATUS "Rust components: ${PULSE_CARGO}")
+    else()
+        message(STATUS "Rust components: cargo not found; C++ fallbacks")
+    endif()
+endif()
+
 file(GLOB_RECURSE PULSE_APP_SOURCES CONFIGURE_DEPENDS
     src/app/*.cpp src/ui/*.cpp src/fs/*.cpp src/ops/*.cpp src/ipc/*.cpp src/index/*.cpp)
 list(FILTER PULSE_APP_SOURCES EXCLUDE REGEX "index_host\\.cpp$")
@@ -765,6 +799,10 @@ target_link_options(pulse PRIVATE /MAP)
     target_link_libraries(pulse PRIVATE propsys oleaut32)  # shell_window_registry.cpp
     target_link_libraries(pulse PRIVATE cfgmgr32)  # device_shell.cpp: portable device presence
     target_link_libraries(pulse PRIVATE winhttp crypt32 secur32 ws2_32)
+    if(TARGET pulse_hash)
+        target_link_libraries(pulse PRIVATE pulse_hash)  # ai_dup_scan.cpp: BLAKE3 compare
+        add_dependencies(pulse pulse_hash_cargo)
+    endif()
     # System DLLs the first frame never calls: delay-loading them takes them
     # and their own imports out of the loader's work at every cold start.
     target_link_libraries(pulse PRIVATE delayimp)
@@ -3753,3 +3791,11 @@ add_executable(pulse_picker_details_tree_test EXCLUDE_FROM_ALL
     src/bench/picker_details_tree_test.cpp src/ui/folder_picker_model.cpp)
 
 include(cmake/CalcSearchTests.cmake)
+
+# pulse_dup_scan_bench <folder>: the duplicate finder's compare with the
+# byte-by-byte C++ engine and the Rust BLAKE3 one; checks both find the same.
+if(TARGET pulse_hash)
+    add_executable(pulse_dup_scan_bench src/bench/dup_scan_bench.cpp src/app/ai_dup_scan.cpp)
+    target_link_libraries(pulse_dup_scan_bench PRIVATE pulse_hash shell32 ole32)
+    add_dependencies(pulse_dup_scan_bench pulse_hash_cargo)
+endif()

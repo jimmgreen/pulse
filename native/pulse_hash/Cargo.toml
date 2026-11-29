@@ -1,0 +1,18 @@
+[package]
+name = "pulse_hash"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "BLAKE3 file digests for Pulse's duplicate finder (C ABI, linked into pulse.exe)"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+blake3 = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+debug = false
