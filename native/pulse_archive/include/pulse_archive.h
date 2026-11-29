@@ -111,11 +111,11 @@ uint32_t pulse_unzip_open(const wchar_t* path, PulseUnzip** archive);
 size_t pulse_unzip_count(const PulseUnzip* archive);
 uint32_t pulse_unzip_entry(const PulseUnzip* archive, size_t index, PulseUnzipEntry* entry);
 // Extracts every job on up to `threads` workers (largest first); `cancel` is
-// a const std::atomic<bool>* and `done` a std::atomic<uint64_t>* of bytes
-// written, both may be null. Stops at the first failure: that job's target is
+// a const std::atomic<bool>*, `progress` two std::atomic<uint64_t> (bytes
+// written, files finished) to poll meanwhile; both may be null. Stops at the first failure: that job's target is
 // deleted, finished ones stay. Returns outcome->status.
 uint32_t pulse_unzip_extract(const PulseUnzip* archive, const PulseUnzipJob* jobs, size_t count, uint32_t threads,
-                             const void* cancel, void* done, PulseUnzipOutcome* outcome);
+                             const void* cancel, void* progress, PulseUnzipOutcome* outcome);
 void pulse_unzip_close(PulseUnzip* archive);
 
 // Bumped whenever a struct or a function above changes.

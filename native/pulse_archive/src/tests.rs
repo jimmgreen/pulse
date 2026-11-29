@@ -344,6 +344,7 @@ fn unzip_all(h: &Opened, dir: &Path, threads: u32, cancel: Option<&AtomicBool>) 
     let jobs: Vec<PulseUnzipJob> =
         wides.iter().map(|(i, w)| PulseUnzipJob { entry: *i, target: w.as_ptr(), filetime: 0 }).collect();
     let mut o = PulseUnzipOutcome::default();
+    let progress = unzip::Progress::default();
     unsafe {
         pulse_unzip_extract(
             h.0,
@@ -351,10 +352,12 @@ fn unzip_all(h: &Opened, dir: &Path, threads: u32, cancel: Option<&AtomicBool>) 
             jobs.len(),
             threads,
             cancel.map_or(std::ptr::null(), |c| c as *const AtomicBool),
-            std::ptr::null(),
+            &progress,
             &mut o,
         );
     }
+    assert_eq!(progress.files.load(std::sync::atomic::Ordering::Relaxed), o.files);
+    assert_eq!(progress.bytes.load(std::sync::atomic::Ordering::Relaxed) >= o.bytes, true);
     (o, targets)
 }
 

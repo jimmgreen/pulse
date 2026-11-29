@@ -17,11 +17,11 @@ mod zip;
 
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::AtomicBool;
 
 pub use zip::{Entry, Options, Outcome};
 
-pub const ABI_VERSION: u32 = 3;
+pub const ABI_VERSION: u32 = 4;
 
 pub(crate) const ERROR_CANCELLED: u32 = 1223;
 pub(crate) const ERROR_INTERNAL_ERROR: u32 = 1359;
@@ -223,7 +223,8 @@ pub unsafe extern "C" fn pulse_unzip_entry(archive: *const PulseUnzip, index: us
 
 /// Extracts each job's entry (a supported file entry) into its target,
 /// created new (never replacing anything), on up to `threads` workers.
-/// `done` (a std::atomic<uint64_t>*, may be null) counts bytes written.
+/// `progress` (two std::atomic<uint64_t>: bytes written, files finished;
+/// may be null) can be polled meanwhile.
 /// Stops at the first failure; the failed target is deleted, finished ones
 /// stay. Returns outcome->status.
 ///
@@ -238,7 +239,7 @@ pub unsafe extern "C" fn pulse_unzip_extract(
     count: usize,
     threads: u32,
     cancel: *const AtomicBool,
-    done: *const AtomicU64,
+    progress: *const unzip::Progress,
     outcome: *mut PulseUnzipOutcome,
 ) -> u32 {
     let result = catch_unwind(AssertUnwindSafe(|| -> PulseUnzipOutcome {
@@ -253,7 +254,7 @@ pub unsafe extern "C" fn pulse_unzip_extract(
             let Some(target) = wide(j.target) else { return fail(ERROR_INTERNAL_ERROR) };
             list.push(unzip::Job { member: j.entry, target: target.to_vec(), filetime: j.filetime });
         }
-        let o = a.0.extract(&list, threads, cancel.as_ref(), done.as_ref());
+        let o = a.0.extract(&list, threads, cancel.as_ref(), progress.as_ref());
         PulseUnzipOutcome { status: o.status, failed_job: o.failed_job, kind: o.kind, reserved: 0, bytes: o.bytes, files: o.files }
     }));
     let o = result.unwrap_or(PulseUnzipOutcome { status: ERROR_INTERNAL_ERROR, failed_job: NO_ENTRY, ..Default::default() });

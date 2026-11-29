@@ -5,13 +5,23 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <cwctype>
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <stdexcept>
+#include <thread>
+#include <unordered_set>
+
+#if PULSE_HAS_RUST_ARCHIVE
+#include "pulse_archive.h"
+#endif
 
 namespace engine {
 namespace {
@@ -1366,9 +1376,316 @@ struct Selection {
     std::wstring base;
 };
 
+#if PULSE_HAS_RUST_ARCHIVE
+// ---- ZIP through native/pulse_archive -------------------------------------
+// Extracting a ZIP whose members are all stored or deflate and unencrypted
+// goes to the Rust reader: members inflated on several cores, each straight
+// into its file. Names, times, attributes, links, budgets and errors follow
+// what 7-Zip does below; anything else - other formats, passwords, other
+// methods, test runs - is 7-Zip's, and so is any archive the reader finds
+// damaged or cannot write (the folder is cleared and 7-Zip starts over, so
+// its verdict and messages stand). PULSE_UNZIP_ENGINE=7z turns the reader off.
+static_assert(sizeof(PulseUnzipEntry) == 56 && sizeof(PulseUnzipJob) == 24 && sizeof(PulseUnzipOutcome) == 32,
+              "shared with native/pulse_archive");
+
+struct UnzipProgress {
+    std::atomic<uint64_t> bytes{0}, files{0};
+};
+static_assert(sizeof(UnzipProgress) == 16 && sizeof(std::atomic<bool>) == 1, "read by native/pulse_archive");
+
+bool RustUnzipWanted() {
+    wchar_t value[16]{};
+    const DWORD n = GetEnvironmentVariableW(L"PULSE_UNZIP_ENGINE", value, ARRAYSIZE(value));
+    return !(n && n < ARRAYSIZE(value) && (_wcsicmp(value, L"7z") == 0 || _wcsicmp(value, L"7zip") == 0));
+}
+
+// PULSE_UNZIP_TRACE=1: one line on stderr per archive saying which engine
+// extracted it (benchmarks and tests check that the reader really ran).
+void UnzipTrace(const char* what) {
+    static const bool on = [] {
+        wchar_t value[4]{};
+        return GetEnvironmentVariableW(L"PULSE_UNZIP_TRACE", value, ARRAYSIZE(value)) == 1 && value[0] == L'1';
+    }();
+    if (on) { std::fputs(what, stderr); std::fputc('\n', stderr); std::fflush(stderr); }
+}
+
+uint32_t UnzipThreads() {
+    wchar_t value[8]{};
+    const DWORD n = GetEnvironmentVariableW(L"PULSE_UNZIP_THREADS", value, ARRAYSIZE(value));
+    if (n && n < ARRAYSIZE(value) && _wtoi(value) >= 1 && _wtoi(value) <= 64) return static_cast<uint32_t>(_wtoi(value));
+    // Eight workers were as fast as twenty on an SSD with half the memory.
+    const unsigned cores = std::thread::hardware_concurrency();
+    return std::clamp(cores ? cores : 4u, 1u, 8u);
+}
+
+// 7-Zip's reading of a ZIP name: UTF-8 when flagged (or from the Info-ZIP
+// Unicode path field); from Unix hosts UTF-8; otherwise the OEM code page for
+// FAT, Unix and NTFS hosts and the ANSI one for the rest. One difference on
+// purpose: a Unix-made name that is not valid UTF-8 (GBK from an old Linux
+// box) is read in the OEM code page, where 7-Zip escapes each odd byte into
+// an unreadable private-use character.
+std::wstring ZipName(const PulseUnzipEntry& e) {
+    if (!e.name_len) return {};
+    const char* bytes = reinterpret_cast<const char*>(e.name);
+    const int len = static_cast<int>(e.name_len);
+    const auto decode = [&](UINT cp, DWORD flags) {
+        const int n = MultiByteToWideChar(cp, flags, bytes, len, nullptr, 0);
+        std::wstring out(n > 0 ? static_cast<size_t>(n) : 0, L'\0');
+        if (n > 0) MultiByteToWideChar(cp, flags, bytes, len, out.data(), n);
+        return out;
+    };
+    if (e.flags & PULSE_UNZIP_UTF8) return decode(CP_UTF8, 0);
+    const unsigned host = e.made_by >> 8;
+    if (host == 3) {
+        auto utf8 = decode(CP_UTF8, MB_ERR_INVALID_CHARS);
+        if (!utf8.empty()) return utf8;
+    }
+    return decode(host == 0 || host == 3 || host == 11 ? CP_OEMCP : CP_ACP, 0);
+}
+
+// 7-Zip's CItem::IsDir: a trailing '/', a trailing '\\' on an empty entry
+// from a Windows-like host, or the folder bit of the host's attributes.
+bool ZipIsDir(const PulseUnzipEntry& e) {
+    if (!e.name_len) return false;
+    const unsigned host = e.made_by >> 8;
+    const uint8_t last = e.name[e.name_len - 1];
+    if (last == '/') return true;
+    if (last == '\\' && e.size == 0 && e.compressed == 0 && (host == 0 || host == 6 || host == 11 || host == 14)) return true;
+    if (host == 0 || host == 6 || host == 11 || host == 14) return (e.external_attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    if (host == 3) return ((e.external_attrs >> 16) & 0170000) == 0040000;
+    return false;
+}
+
+// 7-Zip's kpidAttrib for a ZIP entry: DOS attributes from FAT/NTFS hosts,
+// the Unix mode (high half, with 0x8000) from Unix ones.
+uint32_t ZipAttributes(const PulseUnzipEntry& e) {
+    const unsigned host = e.made_by >> 8;
+    uint32_t attributes = 0;
+    if (host == 0 || host == 11) attributes = e.external_attrs;
+    else if (host == 3) attributes = (e.external_attrs & 0xFFFF0000u) | 0x8000u;
+    if (ZipIsDir(e)) attributes |= FILE_ATTRIBUTE_DIRECTORY;
+    return attributes;
+}
+
+// The NTFS or Unix time field, else the MS-DOS stamp taken as local time as
+// 7-Zip takes it (LocalFileTimeToFileTime: today's offset).
+uint64_t ZipModified(const PulseUnzipEntry& e) {
+    if (e.filetime) return e.filetime;
+    FILETIME local{}, utc{};
+    if (!DosDateTimeToFileTime(static_cast<WORD>(e.dos_datetime >> 16), static_cast<WORD>(e.dos_datetime & 0xFFFF), &local) ||
+        !LocalFileTimeToFileTime(&local, &utc))
+        return 0;
+    return (static_cast<uint64_t>(utc.dwHighDateTime) << 32) | utc.dwLowDateTime;
+}
+
+std::optional<ExtractResult> ExtractZipRust(const std::wstring& path, const std::wstring& destination,
+                                            const Selection* selection, const Cancelled& cancelled,
+                                            const Report& report, const Budget& budget) {
+    if (pulse_archive_abi_version() != 4) return std::nullopt;
+    PulseUnzip* zip = nullptr;
+    if (pulse_unzip_open(LongPath(path).c_str(), &zip) != 0 || !zip) return std::nullopt;
+    struct Closer { PulseUnzip* z; ~Closer() { pulse_unzip_close(z); } } closer{zip};
+
+    ExtractResult result;
+    const auto limit = [&](LimitReason reason) {
+        BudgetTracker tracker(budget);
+        tracker.Trip(reason);
+        result.status = Status::LimitReached;
+        result.error = tracker.ErrorMessage();
+        return result;
+    };
+    const size_t count = pulse_unzip_count(zip);
+    if (count > budget.max_entries) return limit(LimitReason::Entries);
+    struct Planned {
+        size_t index;
+        Entry entry;
+    };
+    std::vector<Planned> plan;
+    uint64_t total = 0, path_bytes = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (IsCancelled(cancelled)) { result.status = Status::Cancelled; result.error = StatusText(result.status); return result; }
+        PulseUnzipEntry raw{};
+        if (pulse_unzip_entry(zip, i, &raw) != 0) return std::nullopt;
+        Entry entry;
+        entry.path = ZipName(raw);
+        if (entry.path.empty()) return std::nullopt;  // undecodable: 7-Zip's call
+        // 7-Zip keeps a backslash in a Unix-made name as a character (a stand-in for it).
+        if ((raw.made_by >> 8) == 3 && entry.path.find(L'\\') != std::wstring::npos) return std::nullopt;
+        std::replace(entry.path.begin(), entry.path.end(), L'/', L'\\');
+        entry.path = DropDotComponents(entry.path);
+        if (entry.path.empty()) continue;  // "./": the root itself
+        entry.dir = ZipIsDir(raw);
+        // The reader refuses to write what it takes for a folder; where it
+        // and 7-Zip disagree (odd hosts and attributes) 7-Zip extracts.
+        if (entry.dir != ((raw.flags & PULSE_UNZIP_DIR) != 0)) return std::nullopt;
+        entry.size = raw.size;
+        entry.packed = raw.compressed;
+        entry.modified = ZipModified(raw);
+        const uint32_t attributes = ZipAttributes(raw);
+        entry.attributes = attributes & 0xFFFF;
+        entry.encrypted = (raw.flags & PULSE_UNZIP_ENCRYPTED) != 0;
+        entry.link = ((attributes & 0x8000) && ((attributes >> 16) & 0170000) == 0120000) ||
+                     (attributes & FILE_ATTRIBUTE_REPARSE_POINT);
+        if (selection) {
+            const bool picked = std::any_of(selection->entries.begin(), selection->entries.end(),
+                [&](const std::wstring& item) { return UnderOrSame(entry.path, item); });
+            const auto& base = selection->base;
+            if (!picked || !UnderOrSame(entry.path, base) || (!base.empty() && entry.path.size() <= base.size())) continue;
+            if (!base.empty()) entry.path.erase(0, base.size() + 1);
+        }
+        path_bytes = SaturatingAdd(path_bytes, static_cast<uint64_t>(entry.path.size()) * sizeof(wchar_t));
+        if (path_bytes > budget.max_path_bytes) return limit(LimitReason::Paths);
+        if (entry.link) { ++result.skipped_links; continue; }
+        if (!SafeRelativePath(entry.path)) {
+            result.status = Status::InvalidArchive;
+            result.error = "The archive contains an unsafe path: " + Narrow(entry.path);
+            return result;
+        }
+        if (!entry.dir) {
+            if (!(raw.flags & PULSE_UNZIP_SUPPORTED)) return std::nullopt;  // password, bzip2, LZMA ...: 7-Zip
+            if (entry.size > budget.max_single_bytes) return limit(LimitReason::Size);
+            total = SaturatingAdd(total, entry.size);
+            if (total > budget.max_total_bytes) return limit(LimitReason::Size);
+        }
+        plan.push_back({i, std::move(entry)});
+    }
+    std::error_code ec;
+    if (!fs::is_directory(destination, ec) || !fs::is_empty(destination, ec)) {
+        result.status = Status::InvalidInput;
+        result.error = "Destination must be an existing empty folder";
+        return result;
+    }
+    {
+        BudgetTracker tracker(budget);
+        if (!tracker.CheckDisk(destination, total, true)) {
+            result.status = Status::LimitReached;
+            result.error = tracker.ErrorMessage();
+            return result;
+        }
+    }
+
+    // From here on files are written: whatever goes wrong leaves the folder
+    // empty again for 7-Zip.
+    try {
+        const fs::path root(destination);
+        std::unordered_set<std::wstring> made;
+        const auto make_dirs = [&](const fs::path& dir) {
+            if (!made.insert(Lower(dir.wstring())).second) return true;
+            std::error_code mk;
+            fs::create_directories(LongPath(dir.wstring()), mk);
+            return !mk || fs::is_directory(LongPath(dir.wstring()));
+        };
+        struct DirTime { fs::path path; FILETIME time; };
+        std::vector<DirTime> dir_times;
+        std::vector<std::wstring> targets;
+        std::vector<PulseUnzipJob> jobs;
+        std::vector<uint32_t> keep;  // attributes to set once a file is written
+        Progress progress;
+        progress.total_bytes = total;
+        for (const Planned& p : plan) {
+            const fs::path target = root / p.entry.path;
+            if (p.entry.dir) {
+                if (!make_dirs(target)) {
+                    ClearDirectoryContents(destination);
+                    return std::nullopt;
+                }
+                if (p.entry.modified)
+                    dir_times.push_back({target, {static_cast<DWORD>(p.entry.modified), static_cast<DWORD>(p.entry.modified >> 32)}});
+                continue;
+            }
+            if (!make_dirs(archive_paths::Parent(target))) {
+                ClearDirectoryContents(destination);
+                return std::nullopt;
+            }
+            targets.push_back(LongPath(target.wstring()));
+            jobs.push_back({p.index, nullptr, p.entry.modified});
+            keep.push_back(p.entry.attributes &
+                           (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_ARCHIVE));
+        }
+        for (size_t j = 0; j < jobs.size(); ++j) jobs[j].target = targets[j].c_str();
+        progress.total_items = plan.size();
+
+        // The workers run on their own thread; this one reports progress and
+        // passes cancellation on.
+        std::atomic<bool> stop{false};
+        UnzipProgress live;
+        PulseUnzipOutcome outcome{};
+        std::mutex lock;
+        std::condition_variable finished_cv;
+        bool finished = false;
+        struct Joiner {
+            std::thread t;
+            std::atomic<bool>& stop;
+            ~Joiner() { if (t.joinable()) { stop.store(true); t.join(); } }
+        } runner{{}, stop};
+        runner.t = std::thread([&] {
+            pulse_unzip_extract(zip, jobs.data(), jobs.size(), UnzipThreads(), &stop, &live, &outcome);
+            std::lock_guard guard(lock);
+            finished = true;
+            finished_cv.notify_all();
+        });
+        const uint64_t dirs = plan.size() - jobs.size();
+        // Cancellation is looked at every 25 ms, progress reported every 100.
+        for (unsigned tick = 0;; ++tick) {
+            if (tick % 4 == 0) {
+                progress.completed_bytes = std::min(live.bytes.load(std::memory_order_relaxed), total);
+                progress.completed_items = dirs + live.files.load(std::memory_order_relaxed);
+                try { if (report) report(progress); } catch (...) {}
+            }
+            if (IsCancelled(cancelled)) stop.store(true);
+            std::unique_lock guard(lock);
+            if (finished_cv.wait_for(guard, std::chrono::milliseconds(25), [&] { return finished; })) break;
+        }
+        runner.t.join();
+        if (outcome.status != 0) {
+            ClearDirectoryContents(destination);
+            if (outcome.kind == PULSE_UNZIP_FAIL_CANCELLED || IsCancelled(cancelled)) {
+                result.status = Status::Cancelled;
+                result.error = "Cancelled";
+                return result;
+            }
+            // Damaged, a name taken twice, a disk that fills up: 7-Zip starts
+            // over in the emptied folder, so its result and message stand.
+            return std::nullopt;
+        }
+        for (size_t j = 0; j < jobs.size(); ++j)
+            if (keep[j]) SetFileAttributesW(targets[j].c_str(), keep[j]);
+        for (auto it = dir_times.rbegin(); it != dir_times.rend(); ++it) {
+            HANDLE dir = CreateFileW(LongPath(it->path.wstring()).c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                     nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+            if (dir != INVALID_HANDLE_VALUE) { SetFileTime(dir, nullptr, nullptr, &it->time); CloseHandle(dir); }
+        }
+        progress.completed_bytes = total;
+        progress.completed_items = progress.total_items;
+        try { if (report) report(progress); } catch (...) {}
+        result.files = outcome.files;
+        result.bytes = outcome.bytes;
+        result.status = Status::Ok;
+        return result;
+    } catch (...) {
+        ClearDirectoryContents(destination);
+        return std::nullopt;
+    }
+}
+#endif
+
 ExtractResult ExtractFiltered(const std::wstring& path, const std::wstring& destination, bool test_only,
                               const Selection* selection, const Cancelled& cancelled, const Report& report,
                               const AskPassword& ask, const Budget& budget) {
+#if PULSE_HAS_RUST_ARCHIVE
+    if (!test_only && budget.max_duration_ms == 0 && RustUnzipWanted()) {
+        try {
+            if (auto rust = ExtractZipRust(path, destination, selection, cancelled, report, budget)) {
+                UnzipTrace("unzip: rust");
+                return std::move(*rust);
+            }
+        } catch (...) {
+            // Before anything was written (afterwards ExtractZipRust empties the
+            // folder itself): 7-Zip below takes the archive.
+        }
+        UnzipTrace("unzip: 7-zip");
+    }
+#endif
     ExtractResult result;
     if (!dyn::IsLoaded()) {
         result.status = Status::IoError;

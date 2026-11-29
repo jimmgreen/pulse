@@ -41,6 +41,15 @@ pub const FLAG_UTF8: u32 = 2;
 pub const FLAG_ENCRYPTED: u32 = 4;
 pub const FLAG_SUPPORTED: u32 = 8;
 
+/// Live counters a caller may poll while `extract` runs (C: two
+/// std::atomic<uint64_t>).
+#[repr(C)]
+#[derive(Default)]
+pub struct Progress {
+    pub bytes: AtomicU64,
+    pub files: AtomicU64,
+}
+
 pub const KIND_NONE: u32 = 0;
 pub const KIND_READ: u32 = 1;
 pub const KIND_WRITE: u32 = 2;
@@ -308,7 +317,7 @@ impl Archive {
         jobs: &[Job],
         threads: u32,
         cancel: Option<&AtomicBool>,
-        done: Option<&AtomicU64>,
+        progress: Option<&Progress>,
     ) -> Outcome {
         for (i, j) in jobs.iter().enumerate() {
             let ok = self.members.get(j.member).is_some_and(|m| m.flags & FLAG_SUPPORTED != 0 && m.flags & FLAG_DIR == 0);
@@ -354,7 +363,7 @@ impl Archive {
                     Err((ERROR_CANCELLED, KIND_CANCELLED))
                 } else {
                     catch_unwind(AssertUnwindSafe(|| {
-                        self.extract_one(&source, job, &mut inflater, &mut input, &mut output, &stop, cancel, done)
+                        self.extract_one(&source, job, &mut inflater, &mut input, &mut output, &stop, cancel, progress.map(|p| &p.bytes))
                     }))
                     .unwrap_or(Err((ERROR_INTERNAL_ERROR, KIND_DATA)))
                 };
@@ -362,6 +371,9 @@ impl Archive {
                     Ok(n) => {
                         bytes.fetch_add(n, Ordering::Relaxed);
                         files.fetch_add(1, Ordering::Relaxed);
+                        if let Some(p) = progress {
+                            p.files.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
                     Err((status, kind)) => {
                         stop.store(true, Ordering::Relaxed);
