@@ -1,0 +1,868 @@
+// ui_details_panel.cpp — Details panel draw and content height.
+#include "ui_renderer.h"
+#include "../fs/cloud_state.h"
+#include "preview_footer_layout.h"
+#include "ui_renderer_internal.h"
+#include "../common/localization.h"
+#include "tab_shape.h"
+#include "bloom_accent_picker.h"
+#include "typography.h"
+#include "../app/resource.h"
+#include "../app/places.h"
+#include "../common/text_format.h"
+#include <windowsx.h>
+#include <d2d1effects.h>
+#include <shlwapi.h>
+#include <algorithm>
+#include <cmath>
+#include <cwchar>
+#include <cwctype>
+#include <string_view>
+#include <unordered_map>
+
+namespace pulse::ui {
+
+namespace {
+// Details motion (animation phase 7b, pulse_motion_v2): when the selection
+// moves to another item, the name, buttons and properties are revealed top
+// to bottom - a soft edge sweeps down the panel while the content rises
+// 6 dip - so the panel reads as new instead of flickering in place. Held
+// arrow keys (changes under 160 ms apart) just swap. The pinned preview well
+// above (it may hold a preview-handler window) does not move. State per
+// renderer lives here; frames come from the renderer's frame pump
+// (RequestMotionFrame), asked for only during the sweep.
+constexpr float kDetailsSweepMs = 260.0f, kDetailsSweepBandDip = 56.0f, kDetailsRiseDip = 6.0f;
+constexpr uint64_t kDetailsRapidMs = 160;
+
+struct DetailsMotion {
+    std::wstring path;
+    bool seen = false;
+    uint64_t last_change = 0;  // NowMs of the last selection change
+    uint64_t sweep_at = 0;     // 0: no sweep running
+    bool animations = true;
+    uint64_t animations_checked = 0;
+};
+
+DetailsMotion& DetailsMotionFor(const void* renderer) {
+    static std::unordered_map<const void*, DetailsMotion> motions;
+    return motions[renderer];
+}
+}  // namespace
+
+D2D1_RECT_F MainRenderer::DetailsPanelRect(float w, float h) const {
+    if (DetailsPanelWidth(w) <= 0.0f) return D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
+    const float pw = EmbeddedPickerLayout() ? std::max(0.0f, DetailsPanelWidth(w) - margin_) : details_width_ * scale_;
+    const float top = title_bar_height_ + toolbar_height_ + margin_;
+    const float bottom = h - status_height_ - margin_;
+    return D2D1::RectF(w - margin_ - pw, top, w - margin_, bottom);
+}
+void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F& rect,
+                                    const Theme& theme) {
+    details_preview_bounds_ = {};
+    const D2D1_RECT_F panel = DetailsPanelRect(rect.right, rect.bottom);
+    if (panel.right - panel.left <= 1.0f || !compositor_ || !compositor_->Dc()) return;
+    ID2D1DeviceContext* dc = compositor_->Dc();
+    const float s = scale_;
+    const DetailsPanelView& d = vm.details;
+    // Preview off => zero-height well: the panel starts at the name row.
+    const float previewH = d.preview_enabled
+        ? DetailsPreviewHeight(panel, s, d.preview_expansion, d) : 0.0f;
+    DetailsHitRects hit;
+    LayoutDetailsPanel(panel, s, d, compositor_->DwriteFactory(),
+                       compositor_->SmallFormat(), compositor_, previewH, hit, EmbeddedPickerLayout() && d.preview_only);
+
+    DetailsMotion& dm = DetailsMotionFor(this);
+    if (motion_now_ - dm.animations_checked > 2000 || !dm.animations_checked) {
+        dm.animations_checked = motion_now_ ? motion_now_ : 1;
+        dm.animations = motion::SystemAnimationsEnabled();
+    }
+    if (d.has_selection && (!dm.seen || d.path != dm.path)) {
+        const bool rapid = dm.last_change && motion_now_ - dm.last_change < kDetailsRapidMs;
+        dm.sweep_at = dm.seen && !rapid && dm.animations && !IsHighContrast() ? motion_now_ : 0;
+        dm.seen = true;
+        dm.path = d.path;
+        dm.last_change = motion_now_;
+    } else if (!d.has_selection && dm.seen) {
+        dm.path.clear();
+        dm.sweep_at = 0;
+    }
+    // The inspector stays an independent right-hand card, with its own scroll
+    // and splitter. File-pane opacity must not fade these controls.
+    const float cardRadius = theme.radius_control * s;
+    // Share the sidebar sheet so both sides retain the same transparency.
+    MakeBrush(dc, theme.stroke_card, brStrokeCard_);
+    dc->DrawRoundedRectangle(D2D1::RoundedRect(
+        D2D1::RectF(panel.left + 0.5f * s, panel.top + 0.5f * s,
+                    panel.right - 0.5f * s, panel.bottom - 0.5f * s),
+        cardRadius, cardRadius), brStrokeCard_.get(), 1.0f * s);
+
+    fluent::SplitterSpec resizeSplitter;
+    resizeSplitter.bounds = D2D1::RectF(panel.left - 4.0f * s, panel.top,
+                                        panel.left + 4.0f * s, panel.bottom);
+    resizeSplitter.vertical = true;
+    resizeSplitter.state.hovered =
+        vm.hover_region == static_cast<int>(HitTestResult::DetailsResize);
+    resizeSplitter.state.pressed = vm.details_resize_pressed;
+    painter_.DrawSplitter(resizeSplitter);
+
+    auto text = [&](const std::wstring& str, const D2D1_RECT_F& rc,
+                    IDWriteTextFormat* fmt, const D2D1_COLOR_F& color,
+                    bool right = false) {
+        MakeBrush(dc, color, brText_);
+        if (!fmt) return;
+        const auto old = fmt->GetTextAlignment();
+        fmt->SetTextAlignment(right ? DWRITE_TEXT_ALIGNMENT_TRAILING
+                                    : DWRITE_TEXT_ALIGNMENT_LEADING);
+        DrawTextRect(dc, fmt, brText_.get(), str, rc.left, rc.top,
+                     rc.right - rc.left, rc.bottom - rc.top);
+        fmt->SetTextAlignment(old);
+    };
+    auto section = [&](const wchar_t* label, float y, int id) {
+        const bool hovered = IsHovered(vm, HitTestResult::DetailsSection, id);
+        if (hovered) {
+            MakeBrush(dc, theme.fill_hover, brFillHover_);
+            FillRoundedRect(dc, brFillHover_.get(), panel.left + 6.0f * s, y,
+                            panel.right - panel.left - 12.0f * s, 28.0f * s, 6.0f * s);
+        }
+        // Vector chevron: icon fonts on some machines lack the right-chevron glyph.
+        const bool collapsed = (d.collapsed_mask >> id) & 1u;
+        MakeBrush(dc, theme.text_secondary, brText_);
+        const float cx = panel.left + 17.0f * s;
+        const float cy = y + 14.0f * s;
+        const float t = 1.3f * s;
+        if (collapsed) {
+            dc->DrawLine(D2D1::Point2F(cx - 2.0f * s, cy - 4.0f * s),
+                         D2D1::Point2F(cx + 2.0f * s, cy), brText_.get(), t);
+            dc->DrawLine(D2D1::Point2F(cx + 2.0f * s, cy),
+                         D2D1::Point2F(cx - 2.0f * s, cy + 4.0f * s), brText_.get(), t);
+        } else {
+            dc->DrawLine(D2D1::Point2F(cx - 4.0f * s, cy - 2.0f * s),
+                         D2D1::Point2F(cx, cy + 2.0f * s), brText_.get(), t);
+            dc->DrawLine(D2D1::Point2F(cx, cy + 2.0f * s),
+                         D2D1::Point2F(cx + 4.0f * s, cy - 2.0f * s), brText_.get(), t);
+        }
+        text(label, D2D1::RectF(panel.left + 28.0f * s, y + 4.0f * s,
+                                panel.right - 12.0f * s, y + 24.0f * s),
+             compositor_->SmallFormat(), theme.accent);
+    };
+    auto centeredText = [&](const std::wstring& str, const D2D1_RECT_F& rc,
+                            IDWriteTextFormat* fmt, const D2D1_COLOR_F& color) {
+        if (!fmt) return;
+        MakeBrush(dc, color, brText_);
+        const auto oldAlignment = fmt->GetTextAlignment();
+        fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        DrawTextRect(dc, fmt, brText_.get(), str, rc.left, rc.top,
+                     rc.right - rc.left, rc.bottom - rc.top);
+        fmt->SetTextAlignment(oldAlignment);
+    };
+    auto ghostButton = [&](const D2D1_RECT_F& rc, const wchar_t* glyph,
+                           const std::wstring& label, bool hovered) {
+        if (hovered) {
+            MakeBrush(dc, theme.fill_hover, brFillHover_);
+            FillRoundedRect(dc, brFillHover_.get(), rc.left, rc.top,
+                            rc.right - rc.left, rc.bottom - rc.top, 6.0f * s);
+        }
+        MakeBrush(dc, theme.stroke_card, brStrokeCard_);
+        dc->DrawRoundedRectangle(D2D1::RoundedRect(rc, 6.0f * s, 6.0f * s),
+                                 brStrokeCard_.get(), 1.0f);
+        if (glyph) DrawIconText(rc.left + 6.0f * s, rc.top, 20.0f * s,
+                                rc.bottom - rc.top, glyph, L"?", theme.text_secondary, 0.72f);
+        text(label, D2D1::RectF(rc.left + 28.0f * s, rc.top, rc.right - 4.0f * s, rc.bottom),
+             compositor_->SmallFormat(), theme.text);
+    };
+
+    if (EmbeddedPickerLayout() && d.preview_only && d.picker_save_mode) {
+        const auto layout = LayoutPickerSavePreview(panel, s, d.picker_save_to_tray);
+        details_preview_bounds_ = {};
+        dc->PushAxisAlignedClip(panel, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        const auto draw_text = [&](const std::wstring& value, D2D1_RECT_F bounds, IDWriteTextFormat* fmt, const D2D1_COLOR_F& color) {
+            if (!fmt || bounds.right <= bounds.left || bounds.bottom <= bounds.top || value.empty()) return;
+            MakeBrush(dc, color, brText_);
+            DrawTextEndEllipsis(compositor_, fmt, brText_.get(), value,
+                bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top);
+        };
+        const auto draw_kv = [&](const D2D1_RECT_F& row, l10n::StringId key_id, const std::wstring& val, const D2D1_COLOR_F& val_color) {
+            if (row.right <= row.left || row.bottom <= row.top) return;
+            const std::wstring key = l10n::Get(key_id);
+            const float kw = std::min((row.right - row.left) * 0.44f,
+                MeasureLayoutText(compositor_, compositor_->DwriteFactory(), compositor_->SmallFormat(), key) + 8.0f * s);
+            draw_text(key, {row.left, row.top, row.left + kw, row.bottom}, compositor_->SmallFormat(), theme.text_secondary);
+            draw_text(val, {row.left + kw, row.top, row.right, row.bottom}, compositor_->SmallFormat(), val_color);
+        };
+        const bool hc = IsHighContrast();
+        const D2D1_COLOR_F ok_ink = hc ? theme.text : (vm.dark ? HexColor(0x6CCB5F) : HexColor(0x0F7B0F));
+        const D2D1_COLOR_F warn_ink = hc ? theme.text : (vm.dark ? HexColor(0xFCE100) : HexColor(0x9D5D00));
+        const D2D1_COLOR_F ok_bg = hc ? theme.bg : (vm.dark ? WithAlpha(HexColor(0x6CCB5F), 0.14f) : WithAlpha(HexColor(0x0F7B0F), 0.10f));
+        const D2D1_COLOR_F warn_bg = hc ? theme.bg : (vm.dark ? WithAlpha(HexColor(0xFCE100), 0.14f) : WithAlpha(HexColor(0x9D5D00), 0.11f));
+
+        if (d.picker_save_to_tray) {
+            draw_text(l10n::Get(l10n::StringId::PickerSaveToTrayHeading), layout.heading, compositor_->HeaderFormat(), theme.text);
+            std::wstring loc_val = l10n::Get(l10n::StringId::PickerSaveToTrayLocationVal);
+            if (const auto pos = loc_val.find(L"{path}"); pos != std::wstring::npos)
+                loc_val.replace(pos, 6, d.save_folder_text.empty() ? L"Pulse\\shelf" : d.save_folder_text);
+            draw_kv(layout.kv_rows[0], l10n::StringId::Location, loc_val, theme.text);
+            std::wstring count_val = l10n::Get(l10n::StringId::PickerSaveToTrayInTrayValue);
+            if (const auto pos = count_val.find(L"{count}"); pos != std::wstring::npos)
+                count_val.replace(pos, 7, std::to_wstring(d.save_tray_count));
+            draw_kv(layout.kv_rows[1], l10n::StringId::PickerSaveToTrayInTrayLabel, count_val, theme.text);
+            draw_kv(layout.kv_rows[2], l10n::StringId::PickerSaveDestDisk, d.save_disk_text, theme.text);
+            if (layout.banner.right > layout.banner.left) {
+                painter_.FillRoundedRect(layout.banner, 6.0f * s, warn_bg);
+                painter_.StrokeRoundedRect(layout.banner, 6.0f * s, WithAlpha(warn_ink, hc ? 1.0f : 0.35f), std::max(1.0f, s));
+                painter_.DrawWrappedCaption(l10n::Get(l10n::StringId::PickerSaveToTrayTempHint),
+                    D2D1::Point2F(layout.banner.left + 8.0f * s, layout.banner.top + 6.0f * s),
+                    std::max(1.0f, layout.banner.right - layout.banner.left - 16.0f * s), warn_ink);
+            }
+            if (layout.divider.right > layout.divider.left) {
+                MakeBrush(dc, theme.stroke_divider, brStrokeDivider_);
+                dc->FillRectangle(layout.divider, brStrokeDivider_.get());
+            }
+            draw_text(l10n::Get(l10n::StringId::PickerSaveToTrayLaterTitle), layout.subheading, compositor_->SmallFormat(), theme.text_secondary);
+            static constexpr l10n::StringId kBullets[3] = {
+                l10n::StringId::PickerSaveToTrayLater1,
+                l10n::StringId::PickerSaveToTrayLater2,
+                l10n::StringId::PickerSaveToTrayLater3
+            };
+            float by = layout.subheading.bottom + 6.0f * s;
+            const float bw = std::max(1.0f, layout.subheading.right - layout.subheading.left);
+            const float b_limit = panel.bottom - 10.0f * s;
+            for (size_t i = 0; i < 3; ++i) {
+                const std::wstring btext = l10n::Get(kBullets[i]);
+                const float bh = std::max(18.0f * s, painter_.MeasureWrappedCaptionHeight(btext, bw));
+                if (by + bh > b_limit) break;
+                painter_.DrawWrappedCaption(btext, D2D1::Point2F(layout.subheading.left, by), bw, theme.text_secondary);
+                by += bh + 6.0f * s;
+            }
+        } else {
+            draw_text(l10n::Get(l10n::StringId::PickerSaveHereHeading), layout.heading, compositor_->HeaderFormat(), theme.text);
+            draw_kv(layout.kv_rows[0], l10n::StringId::PickerSaveDestFolder, d.save_folder_text, theme.text);
+            draw_kv(layout.kv_rows[1], l10n::StringId::PickerSameNameSeries, d.save_series_text, theme.text);
+            draw_kv(layout.kv_rows[2], l10n::StringId::PickerSaveDestDisk, d.save_disk_text, theme.text);
+            draw_kv(layout.kv_rows[3], l10n::StringId::PickerSaveDestPerm, d.save_perm_text, d.save_perm_ok ? ok_ink : warn_ink);
+            draw_kv(layout.kv_rows[4], l10n::StringId::PickerSaveDestSync, d.save_sync_text, theme.text_secondary);
+            if (layout.banner.right > layout.banner.left && !d.save_banner_text.empty()) {
+                const D2D1_COLOR_F b_ink = d.save_clash ? warn_ink : ok_ink;
+                const D2D1_COLOR_F b_bg = d.save_clash ? warn_bg : ok_bg;
+                painter_.FillRoundedRect(layout.banner, 6.0f * s, b_bg);
+                painter_.StrokeRoundedRect(layout.banner, 6.0f * s, WithAlpha(b_ink, hc ? 1.0f : 0.35f), std::max(1.0f, s));
+                painter_.DrawWrappedCaption(d.save_banner_text,
+                    D2D1::Point2F(layout.banner.left + 8.0f * s, layout.banner.top + 6.0f * s),
+                    std::max(1.0f, layout.banner.right - layout.banner.left - 16.0f * s), b_ink);
+            }
+            if (layout.divider.right > layout.divider.left) {
+                MakeBrush(dc, theme.stroke_divider, brStrokeDivider_);
+                dc->FillRectangle(layout.divider, brStrokeDivider_.get());
+            }
+            draw_text(l10n::Get(l10n::StringId::PickerSaveAfterHeading), layout.subheading, compositor_->SmallFormat(), theme.text_secondary);
+            const auto draw_after = [&](const D2D1_RECT_F& row, l10n::StringId label, bool checked, HitTestResult::Region region) {
+                if (row.right <= row.left || row.bottom <= row.top) return;
+                fluent::ControlState st{};
+                st.enabled = d.save_after_available;
+                st.checked = checked;
+                st.hovered = st.enabled && IsHovered(vm, region);
+                painter_.DrawCheckBox(row, l10n::Get(label), st);
+            };
+            draw_after(layout.after_show, l10n::StringId::PickerSaveAfterShowShort, d.save_after_show, HitTestResult::DetailsSaveAfterShow);
+            draw_after(layout.after_copy, l10n::StringId::PickerSaveAfterCopyShort, d.save_after_copy, HitTestResult::DetailsSaveAfterCopy);
+        }
+        dc->PopAxisAlignedClip();
+        return;
+    }
+
+    if (!d.has_selection) {
+        const D2D1_RECT_F content = D2D1::RectF(
+            panel.left + 16.0f * s, panel.top + 16.0f * s,
+            panel.right - 16.0f * s, panel.bottom - 16.0f * s);
+        const float availableWidth = std::max(0.0f, content.right - content.left);
+        const float artWidth = std::min(180.0f * s, availableWidth);
+        const float artHeight = artWidth * 240.0f / 320.0f;
+        const float titleHeight = 24.0f * s;
+        const float gap = 2.0f * s;
+        const float totalHeight = artHeight + gap + titleHeight;
+        const float top = content.top + std::max(
+            0.0f, ((content.bottom - content.top) - totalHeight) * 0.5f);
+        const D2D1_RECT_F art = D2D1::RectF(
+            (content.left + content.right - artWidth) * 0.5f, top,
+            (content.left + content.right + artWidth) * 0.5f, top + artHeight);
+        const float svgOpacity = 1.0f;
+        if (!DrawNoSelectionSvg(art, svgOpacity)) {
+            fluent::EmptyStateSpec empty;
+            empty.bounds = content;
+            empty.glyph = kIconFile;
+            empty.title = pulse::l10n::Get(pulse::l10n::StringId::DetailsNoSelection);
+            painter_.DrawEmptyState(empty);
+            return;
+        }
+        centeredText(pulse::l10n::Get(pulse::l10n::StringId::DetailsNoSelection),
+            D2D1::RectF(content.left, art.bottom + gap,
+                        content.right, art.bottom + gap + titleHeight),
+            compositor_->HeaderFormat(), theme.text_secondary);
+        return;
+    }
+
+    if (EmbeddedPickerLayout() && d.preview_only) {
+        const auto layout = LayoutPickerPreview(panel, s, previewH, d.picker_archive);
+        details_preview_bounds_ = layout.preview;
+        dc->PushAxisAlignedClip(panel, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        const auto line = [&](const std::wstring& value, D2D1_RECT_F bounds, const D2D1_COLOR_F& color) {
+            if (bounds.right <= bounds.left || bounds.bottom <= bounds.top || value.empty()) return;
+            MakeBrush(dc, color, brText_);
+            DrawTextEndEllipsis(compositor_, compositor_->SmallFormat(), brText_.get(), value,
+                bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top);
+        };
+        line(d.name, layout.name, theme.text);
+        auto subtitle = d.subtitle_text.empty() ? FormatListType(d.name, d.is_dir) : d.subtitle_text;
+        if (!d.is_dir) subtitle += L" \u00B7 " + format::ByteSize(d.size_value);
+        line(subtitle, layout.subtitle, theme.text_secondary);
+        if (d.modified_value) {
+            const FILETIME time{static_cast<DWORD>(d.modified_value), static_cast<DWORD>(d.modified_value >> 32)};
+            line(l10n::Get(l10n::StringId::Modified) + L" " + format::LocalFileTime(time), layout.modified, theme.text_secondary);
+        }
+        line(path::FriendlyPathText(d.path), layout.location, theme.text_secondary);
+        const auto action = [&](D2D1_RECT_F bounds, l10n::StringId label, HitTestResult::Region region) {
+            if (bounds.right <= bounds.left || bounds.bottom <= bounds.top) return;
+            fluent::ControlState state;
+            state.hovered = IsHovered(vm, region);
+            painter_.DrawButton({bounds, {}, {}, fluent::ButtonKind::Standard, state});
+            bounds.left += 8.0f * s; bounds.right -= 8.0f * s;
+            line(l10n::Get(label), bounds, theme.text);
+        };
+        if (d.picker_archive)
+            action(layout.enter_archive, l10n::StringId::PickerEnterArchive, HitTestResult::DetailsOpen);
+        action(layout.copy_path, l10n::StringId::CopyPath, HitTestResult::DetailsCopyPath);
+        action(layout.reveal, l10n::StringId::AiAsstShowInPulse, HitTestResult::DetailsNewTab);
+        if (layout.footer_hint.right > layout.footer_hint.left) {
+            float hx = layout.footer_hint.left;
+            const float hy = layout.footer_hint.top;
+            const float hh = layout.footer_hint.bottom - hy;
+            const auto draw_kbd_hint = [&](const std::wstring& key, const std::wstring& desc) {
+                const float kw = std::max(22.0f * s, painter_.MeasureBadgeWidth(key));
+                if (hx + kw > layout.footer_hint.right) return;
+                painter_.DrawBadge({{hx, hy + 1.0f * s, hx + kw, hy + hh - 1.0f * s}, key, fluent::BadgeKind::Keycap});
+                hx += kw + 4.0f * s;
+                const float dw = MeasureLayoutText(compositor_, compositor_->DwriteFactory(), compositor_->SmallFormat(), desc);
+                if (hx < layout.footer_hint.right) {
+                    line(desc, {hx, hy, std::min(layout.footer_hint.right, hx + dw + 2.0f * s), layout.footer_hint.bottom}, theme.text_secondary);
+                    hx += dw + 10.0f * s;
+                }
+            };
+            draw_kbd_hint(l10n::Get(l10n::StringId::PickerPreviewSpaceKey), l10n::Get(l10n::StringId::PickerPreviewSpaceHint));
+            draw_kbd_hint(L"Ctrl C", l10n::Get(l10n::StringId::CopyPath));
+        }
+        dc->PopAxisAlignedClip();
+        return;
+    }
+
+    const float pad = 12.0f * s;
+    dc->PushAxisAlignedClip(panel, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    const float previewTop = panel.top + pad;
+    float y = previewTop;
+
+    // Content and playback are rendered by the same embedded host as Space.
+    // This renderer owns only the panel layout and metadata beneath it.
+    if (d.preview_enabled && previewH > 0.0f) {
+        const auto preview = D2D1::RectF(panel.left + pad, previewTop,
+            panel.right - pad, previewTop + previewH);
+        if (d.multi_count <= 1) {
+            details_preview_bounds_ = D2D1::RectF(preview.left + 2.0f * s,
+                preview.top + 2.0f * s, preview.right - 2.0f * s, preview.bottom - 2.0f * s);
+            if (!d.is_dir) {
+                std::vector<PreviewProperty> ignored;
+                details_cache_.Properties(d.path, d.attrs, d.view_generation,
+                    d.modified_value, d.size_value, ignored);
+            }
+        } else {
+            wchar_t count[64]{};
+            swprintf_s(count, l10n::Get(l10n::StringId::ItemsCountFormat).c_str(), d.multi_count);
+            centeredText(count, preview, compositor_->SmallFormat(), theme.text_secondary);
+        }
+    }
+    const auto toggle = hit.preview_toggle;
+    if (IsHovered(vm, HitTestResult::DetailsPreviewToggle)) {
+        MakeBrush(dc, theme.fill_hover, brFillHover_);
+        FillRoundedRect(dc, brFillHover_.get(), toggle.left, toggle.top,
+            toggle.right - toggle.left, toggle.bottom - toggle.top, 4.0f * s);
+    }
+    MakeBrush(dc, theme.stroke_card, brStrokeCard_);
+    dc->DrawLine(D2D1::Point2F(toggle.left, toggle.top),
+                 D2D1::Point2F(toggle.right, toggle.top), brStrokeCard_.get(), 1.0f);
+    MakeBrush(dc, theme.text_secondary, brText_);
+    const auto footer = MakePreviewFooterLayout(toggle, s);
+    const float cx = footer.chevron.x;
+    const float cy = footer.chevron.y;
+    const float direction = d.preview_only ? -1.0f : 1.0f;
+    dc->DrawLine(D2D1::Point2F(cx - 4 * s, cy - direction * 2 * s),
+        D2D1::Point2F(cx, cy + direction * 2 * s), brText_.get(), 1.4f * s);
+    dc->DrawLine(D2D1::Point2F(cx, cy + direction * 2 * s),
+        D2D1::Point2F(cx + 4 * s, cy - direction * 2 * s), brText_.get(), 1.4f * s);
+    if (d.preview_only) {
+        const std::wstring caption_alias = d.path.empty() ? std::wstring()
+                                                          : app::AliasStore::Instance().Shown(d.path);
+        DrawTextEndEllipsis(compositor_, compositor_->SmallFormat(),
+            brText_.get(), caption_alias.empty() ? d.name : caption_alias, footer.caption.left, footer.caption.top,
+            footer.caption.right - footer.caption.left, footer.caption.bottom - footer.caption.top);
+    }
+    if (d.preview_only) { dc->PopAxisAlignedClip(); return; }
+    y = previewTop + DetailsPreviewBand(previewH, s) - d.scroll_y * s;
+    const D2D1_RECT_F restClip = D2D1::RectF(
+        panel.left, hit.preview_toggle.bottom,
+        panel.right, panel.bottom);
+    dc->PushAxisAlignedClip(restClip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    // The reveal: an opacity mask whose soft edge sweeps down, and a rise.
+    bool sweeping = false;
+    D2D1_MATRIX_3X2_F sweep_saved{};
+    if (dm.sweep_at) {
+        const float t = static_cast<float>(motion_now_ - dm.sweep_at) / kDetailsSweepMs;
+        if (t >= 1.0f) {
+            dm.sweep_at = 0;
+        } else {
+            const float p = std::clamp(t, 0.0f, 1.0f);
+            const float e = 1.0f - (1.0f - p) * (1.0f - p) * (1.0f - p);
+            const float band = kDetailsSweepBandDip * s;
+            const float edge = restClip.top - band + e * (restClip.bottom - restClip.top + 2.0f * band);
+            const D2D1_GRADIENT_STOP stops[2] = {{0.0f, D2D1::ColorF(0, 0, 0, 1.0f)},
+                                                 {1.0f, D2D1::ColorF(0, 0, 0, 0.0f)}};
+            ComPtr<ID2D1GradientStopCollection> collection;
+            ComPtr<ID2D1LinearGradientBrush> mask;
+            if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 2, &collection)) &&
+                SUCCEEDED(dc->CreateLinearGradientBrush(
+                    D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, edge - band), D2D1::Point2F(0.0f, edge)),
+                    collection.get(), &mask))) {
+                dc->PushLayer(D2D1::LayerParameters1(restClip, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                                     D2D1::IdentityMatrix(), 1.0f, mask.get()),
+                              nullptr);
+                dc->GetTransform(&sweep_saved);
+                dc->SetTransform(sweep_saved * D2D1::Matrix3x2F::Translation(0.0f, kDetailsRiseDip * s * (1.0f - e)));
+                sweeping = true;
+            }
+            RequestMotionFrame();
+        }
+    }
+
+    // Name + star + rename pencil + subtitle.
+    {
+        if (d.multi_count <= 1) {
+            const bool starHot = IsHovered(vm, HitTestResult::DetailsStar);
+            const bool renHot = IsHovered(vm, HitTestResult::DetailsRename);
+            if (starHot || d.starred) {
+                MakeBrush(dc, d.starred ? WithAlpha(theme.accent, starHot ? 0.28f : 0.18f)
+                                        : theme.fill_hover, brFillHover_);
+                FillRoundedRect(dc, brFillHover_.get(), hit.star.left, hit.star.top,
+                                22.0f * s, 22.0f * s, 5.0f * s);
+            }
+            if (renHot) {
+                MakeBrush(dc, theme.fill_hover, brFillHover_);
+                FillRoundedRect(dc, brFillHover_.get(), hit.rename.left, hit.rename.top,
+                                22.0f * s, 22.0f * s, 5.0f * s);
+            }
+            // Preview on/off: accent-tinted while on, plain while off. Lives on
+            // the name row so it is reachable with the well collapsed.
+            if (hit.preview_enable.right > hit.preview_enable.left) {
+                const bool prevHot = IsHovered(vm, HitTestResult::DetailsPreviewEnable);
+                if (prevHot || d.preview_enabled) {
+                    MakeBrush(dc, d.preview_enabled
+                        ? WithAlpha(theme.accent, prevHot ? 0.28f : 0.18f) : theme.fill_hover,
+                        brFillHover_);
+                    FillRoundedRect(dc, brFillHover_.get(), hit.preview_enable.left,
+                                    hit.preview_enable.top, 22.0f * s, 22.0f * s, 5.0f * s);
+                }
+                DrawIconText(hit.preview_enable.left, hit.preview_enable.top, 22.0f * s,
+                             22.0f * s, L"\xE890", L"eye",
+                             d.preview_enabled ? theme.accent : theme.text_secondary, 0.72f);
+            }
+            DrawIconText(hit.star.left, hit.star.top, 22.0f * s, 22.0f * s,
+                         d.starred ? L"\xE735" : L"\xE734", L"*",
+                         d.starred ? theme.accent : theme.text_secondary, 1.0f);
+            DrawIconText(hit.rename.left, hit.rename.top, 22.0f * s, 22.0f * s,
+                         L"\xE8AC", L"ren", theme.text_secondary, 0.72f);
+        }
+        // 别名: the panel names the item the way the list does.
+        const std::wstring alias = d.multi_count <= 1 && !d.path.empty()
+            ? app::AliasStore::Instance().Shown(d.path) : std::wstring();
+        std::wstring shown = alias.empty() ? d.name : alias;
+        if (d.multi_count > 1) {
+            wchar_t selected[64]{};
+            swprintf_s(selected,
+                pulse::l10n::Get(pulse::l10n::StringId::SelectedCountFormat).c_str(),
+                d.multi_count);
+            shown = selected;
+        }
+        const float nameRight = d.multi_count <= 1
+            ? hit.preview_enable.left - 4.0f * s : panel.right - pad;
+        text(shown, D2D1::RectF(panel.left + pad, y, nameRight,
+                                y + 22.0f * s),
+             compositor_->HeaderFormat(), theme.text);
+        std::wstring subtitle = d.subtitle_text;
+        if (subtitle.empty())
+            subtitle = d.type_text.empty() ? FormatListType(d.name, d.is_dir) : d.type_text;
+        // 别名 + 原名: the real name leads the line under the alias.
+        if (!alias.empty() && app::AliasStore::Instance().Display() == app::AliasDisplay::Both)
+            subtitle = subtitle.empty() ? d.name : d.name + L" \u00B7 " + subtitle;
+        if (!subtitle.empty())
+            text(subtitle, D2D1::RectF(panel.left + pad, y + 22.0f * s,
+                                       panel.right - pad, y + 38.0f * s),
+                 compositor_->SmallFormat(), theme.text_secondary);
+    }
+    y += 22.0f * s + 16.0f * s + 8.0f * s;
+
+    // Button row: 打开 / 在新标签打开 / 复制路径 / 更多 (icon over label).
+    if (d.multi_count <= 1) {
+        auto rowButton = [&](const D2D1_RECT_F& rc, const wchar_t* glyph,
+                             const wchar_t* fallback, const wchar_t* label, bool hovered,
+                             bool primary, int64_t copied_ms = -1) {
+            if (primary) {
+                MakeBrush(dc, hovered ? theme.accent_hover : theme.accent, brAccent_);
+                FillRoundedRect(dc, brAccent_.get(), rc.left, rc.top, rc.right - rc.left,
+                                rc.bottom - rc.top, 6.0f * s);
+            } else {
+                if (hovered) {
+                    MakeBrush(dc, theme.fill_hover, brFillHover_);
+                    FillRoundedRect(dc, brFillHover_.get(), rc.left, rc.top,
+                                    rc.right - rc.left, rc.bottom - rc.top, 6.0f * s);
+                }
+                MakeBrush(dc, theme.stroke_card, brStrokeCard_);
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(rc, 6.0f * s, 6.0f * s),
+                                         brStrokeCard_.get(), 1.0f);
+            }
+            const D2D1_COLOR_F fg = primary ? theme.accent_text : theme.text;
+            if (copied_ms >= 0) {
+                // Copy confirmation: the icon pops into a check mark in place.
+                const float pop = motion::SystemAnimationsEnabled()
+                    ? motion::EaseOutBack(static_cast<float>(copied_ms) /
+                                          static_cast<float>(motion::CopyFeedback::kPopMs))
+                    : 1.0f;
+                const float cx = (rc.left + rc.right) * 0.5f;
+                const float cy = rc.top + 11.0f * s;
+                const float half = 9.0f * s;
+                D2D1_MATRIX_3X2_F saved{};
+                dc->GetTransform(&saved);
+                dc->SetTransform(D2D1::Matrix3x2F::Scale(std::max(0.05f, pop), std::max(0.05f, pop),
+                                                         D2D1::Point2F(cx, cy)) * saved);
+                (void)half;
+                DrawIconText(rc.left, rc.top + 3.0f * s, rc.right - rc.left, 16.0f * s,
+                             L"\xE73E", L"\x2713", theme.accent, 1.0f);
+                dc->SetTransform(saved);
+            } else {
+                DrawIconText(rc.left, rc.top + 3.0f * s, rc.right - rc.left, 16.0f * s,
+                             glyph, fallback, primary ? theme.accent_text
+                                                      : theme.text_secondary, 1.0f);
+            }
+            IDWriteTextFormat* fmt = compositor_->SmallFormat();
+            if (!fmt) return;
+            // Draw through a private text layout so the shared format is never
+            // mutated; narrow cells ellipsize (hover tooltip keeps full text).
+            const float textW = rc.right - rc.left - 4.0f * s;
+            const float textH = rc.bottom - rc.top - 22.0f * s;
+            ComPtr<IDWriteTextLayout> tl;
+            if (compositor_->DwriteFactory() &&
+                SUCCEEDED(compositor_->DwriteFactory()->CreateTextLayout(
+                    label, static_cast<UINT32>(wcslen(label)), fmt,
+                    textW, textH, &tl)) && tl.get()) {
+                tl->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                tl->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                const DWRITE_TRIMMING trim{ DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0 };
+                tl->SetTrimming(&trim, nullptr);
+                MakeBrush(dc, fg, brText_);
+                compositor_->DrawTextLayout(D2D1::Point2F(rc.left + 2.0f * s, rc.top + 21.0f * s),
+                                   tl.get(), brText_.get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        };
+        rowButton(hit.open, L"\xE8B7", L"O", pulse::l10n::Get(kDetailsButtonLabels[0]).c_str(),
+                  IsHovered(vm, HitTestResult::DetailsOpen), true);
+        rowButton(hit.new_tab, L"\xE8A7", L"\x2197", pulse::l10n::Get(kDetailsButtonLabels[1]).c_str(),
+                  IsHovered(vm, HitTestResult::DetailsNewTab), false);
+        const int64_t copied_ms = copy_feedback_.Elapsed(
+            static_cast<int>(HitTestResult::DetailsCopyPath), 0, GetTickCount64());
+        rowButton(hit.copy_path, L"\xE8C8", L"C",
+                  copied_ms >= 0 ? pulse::l10n::Get(pulse::l10n::StringId::CopiedShort).c_str()
+                                 : pulse::l10n::Get(kDetailsButtonLabels[2]).c_str(),
+                  IsHovered(vm, HitTestResult::DetailsCopyPath), false, copied_ms);
+        rowButton(hit.more, L"\xE712", L"...", pulse::l10n::Get(kDetailsButtonLabels[3]).c_str(),
+                  IsHovered(vm, HitTestResult::DetailsMore), false);
+        y += 40.0f * s + 4.0f * s;
+    }
+
+    auto infoRow = [&](const wchar_t* label, const std::wstring& value, float& iy) {
+        text(label, D2D1::RectF(panel.left + pad, iy, panel.left + pad + 96.0f * s,
+                                iy + 18.0f * s),
+             compositor_->SmallFormat(), theme.text_secondary);
+        text(value, D2D1::RectF(panel.left + pad + 100.0f * s, iy, panel.right - pad,
+                                iy + 18.0f * s),
+             compositor_->SmallFormat(), theme.text);
+        iy += 18.0f * s;
+    };
+
+    if (d.multi_count > 1) {
+        text(pulse::l10n::Get(pulse::l10n::StringId::Information),
+             D2D1::RectF(panel.left + 12.0f * s, y, panel.right - 12.0f * s,
+                                          y + 20.0f * s),
+             compositor_->SmallFormat(), theme.accent);
+        float iy = y + 20.0f * s;
+        infoRow(pulse::l10n::Get(pulse::l10n::StringId::Location).c_str(), d.location_text, iy);
+        infoRow(pulse::l10n::Get(pulse::l10n::StringId::KnownSize).c_str(), d.size_text, iy);
+        y = iy + 8.0f * s;
+    }
+
+    if (d.multi_count <= 1) {
+        for (const auto& def : kDetailsSections) {
+            if (def.id == 5 && d.git_branch_text.empty()) continue;   // not in a repository
+            // Section separator (matches the 8 DIP gap in LayoutDetailsPanel).
+            y += 8.0f * s;
+            MakeBrush(dc, theme.stroke_card, brStrokeCard_);
+            FillRect(dc, brStrokeCard_.get(), panel.left + pad, y - 4.5f * s,
+                     panel.right - panel.left - pad * 2.0f, 1.0f);
+            section(pulse::l10n::Get(def.label).c_str(), y, def.id);
+            y += 28.0f * s;
+            if ((d.collapsed_mask >> def.id) & 1u) { y += 6.0f * s; continue; }
+            switch (def.id) {
+            case 0: { // 基本信息
+                float iy = y;
+                infoRow(pulse::l10n::Get(pulse::l10n::StringId::Location).c_str(), d.location_text, iy);
+                infoRow(pulse::l10n::Get(pulse::l10n::StringId::ColumnType).c_str(), !d.type_text.empty()
+                            ? d.type_text : FormatListType(d.name, d.is_dir), iy);
+                infoRow(pulse::l10n::Get(pulse::l10n::StringId::ColumnSize).c_str(),
+                        d.size_pending ? pulse::l10n::Get(pulse::l10n::StringId::Calculating)
+                                                : d.size_text, iy);
+                if (d.is_dir) infoRow(pulse::l10n::Get(pulse::l10n::StringId::Contains).c_str(), d.contains_text, iy);
+                infoRow(pulse::l10n::Get(pulse::l10n::StringId::Created).c_str(), d.created_text, iy);
+                infoRow(pulse::l10n::Get(pulse::l10n::StringId::ModifiedTime).c_str(), d.modified_text, iy);
+                infoRow(pulse::l10n::Get(pulse::l10n::StringId::LastAccessed).c_str(), d.accessed_text, iy);
+                for (const auto& property : d.preview_properties)
+                    infoRow(pulse::l10n::ServiceText(property.label).c_str(), property.value, iy);
+                y = iy + 8.0f * s;
+                break;
+            }
+            case 1: { // 属性: writable checkboxes + 高级… on one row
+                fluent::ControlState roState;
+                roState.checked = (d.attrs & FILE_ATTRIBUTE_READONLY) != 0;
+                roState.hovered = IsHovered(vm, HitTestResult::DetailsAttrToggle, 0);
+                painter_.DrawCheckBox(hit.attr_readonly,
+                    pulse::l10n::Get(pulse::l10n::StringId::ReadOnly), roState);
+                fluent::ControlState hidState;
+                hidState.checked = (d.attrs & FILE_ATTRIBUTE_HIDDEN) != 0;
+                hidState.hovered = IsHovered(vm, HitTestResult::DetailsAttrToggle, 1);
+                painter_.DrawCheckBox(hit.attr_hidden,
+                    pulse::l10n::Get(pulse::l10n::StringId::Hidden), hidState);
+                {
+                    const bool hot = IsHovered(vm, HitTestResult::DetailsAttrToggle, 2);
+                    const auto& rc = hit.attr_advanced;
+                    if (hot) {
+                        MakeBrush(dc, theme.fill_hover, brFillHover_);
+                        FillRoundedRect(dc, brFillHover_.get(), rc.left, rc.top,
+                                        rc.right - rc.left, rc.bottom - rc.top, 6.0f * s);
+                    }
+                    MakeBrush(dc, theme.stroke_card, brStrokeCard_);
+                    dc->DrawRoundedRectangle(D2D1::RoundedRect(rc, 6.0f * s, 6.0f * s),
+                                             brStrokeCard_.get(), 1.0f);
+                    IDWriteTextFormat* fmt = compositor_->SmallFormat();
+                    if (fmt) {
+                        const auto old = fmt->GetTextAlignment();
+                        fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                        MakeBrush(dc, theme.text, brText_);
+                        DrawTextRect(dc, fmt, brText_.get(),
+                                     pulse::l10n::Get(pulse::l10n::StringId::Advanced),
+                                     rc.left, rc.top, rc.right - rc.left,
+                                     rc.bottom - rc.top);
+                        fmt->SetTextAlignment(old);
+                    }
+                }
+                y += 24.0f * s + 8.0f * s;
+                break;
+            }
+            case 2: { // 标签: 添加标签 row + preset chips (toggle on click)
+                ghostButton(hit.tag_add, kIconAdd,
+                            pulse::l10n::Get(pulse::l10n::StringId::AddTag),
+                            IsHovered(vm, HitTestResult::DetailsTagAdd));
+                for (size_t i = 0; i < hit.preset_chips.size(); ++i) {
+                    const auto& rc = hit.preset_chips[i];
+                    const auto& chip = d.preset_tags[i];
+                    const bool hot = IsHovered(vm, HitTestResult::DetailsPresetTag,
+                                               chip.tag_index);
+                    D2D1_COLOR_F fill = chip.color;
+                    fill.a *= chip.assigned ? (hot ? 0.34f : 0.24f)
+                                            : (hot ? 0.10f : 0.05f);
+                    MakeBrush(dc, fill, brFillHover_);
+                    FillRoundedRect(dc, brFillHover_.get(), rc.left, rc.top,
+                                    rc.right - rc.left, rc.bottom - rc.top, 11.0f * s);
+                    D2D1_COLOR_F border = chip.color;
+                    border.a *= chip.assigned ? 0.55f : 0.22f;
+                    MakeBrush(dc, border, brStrokeCard_);
+                    dc->DrawRoundedRectangle(D2D1::RoundedRect(rc, 11.0f * s, 11.0f * s),
+                                             brStrokeCard_.get(), 1.0f);
+                    MakeBrush(dc, chip.color, brTagDot_);
+                    dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(rc.left + 11.0f * s,
+                        (rc.top + rc.bottom) * 0.5f), 3.5f * s, 3.5f * s), brTagDot_.get());
+                    const D2D1_COLOR_F saved_bg = text_background_;
+                    text_background_ = BlendOver(fill, theme.bg);
+                    text(chip.name, D2D1::RectF(rc.left + 19.0f * s, rc.top,
+                                                rc.right - 4.0f * s, rc.bottom),
+                         compositor_->SmallFormat(),
+                         chip.assigned ? theme.text : theme.text_secondary);
+                    text_background_ = saved_bg;
+                }
+                y = hit.preset_chips.empty() ? (y + 26.0f * s + 6.0f * s + 8.0f * s)
+                    : (hit.preset_chips.back().bottom + 8.0f * s);
+                break;
+            }
+            case 3: { // 安全
+                float iy = y;
+                infoRow(pulse::l10n::Get(pulse::l10n::StringId::Owner).c_str(),
+                        d.owner_text.empty() ? pulse::l10n::Get(pulse::l10n::StringId::LoadingEllipsis)
+                                             : d.owner_text, iy);
+                {
+                    const bool hot = IsHovered(vm, HitTestResult::DetailsSecurityChange);
+                    text(pulse::l10n::Get(pulse::l10n::StringId::Change),
+                         D2D1::RectF(hit.security_change.left, y,
+                                     hit.security_change.right, y + 18.0f * s),
+                         compositor_->SmallFormat(),
+                         hot ? theme.accent_hover : theme.accent, true);
+                }
+                infoRow(pulse::l10n::Get(pulse::l10n::StringId::Permissions).c_str(),
+                        d.permissions_text.empty() ? pulse::l10n::Get(pulse::l10n::StringId::LoadingEllipsis)
+                                                   : d.permissions_text, iy);
+                y = iy + 8.0f * s;
+                break;
+            }
+            case 4: { // 其他
+                float iy = y;
+                infoRow(pulse::l10n::Get(pulse::l10n::StringId::Drive).c_str(),
+                        d.drive_text.empty() ? pulse::l10n::Get(pulse::l10n::StringId::LoadingEllipsis)
+                                             : d.drive_text, iy);
+                infoRow(pulse::l10n::Get(pulse::l10n::StringId::FileSystem).c_str(),
+                        d.fs_text.empty() ? pulse::l10n::Get(pulse::l10n::StringId::LoadingEllipsis)
+                                          : d.fs_text, iy);
+                infoRow(pulse::l10n::Get(pulse::l10n::StringId::FreeSpace).c_str(),
+                        d.free_space_text.empty() ? pulse::l10n::Get(pulse::l10n::StringId::LoadingEllipsis)
+                                                  : d.free_space_text, iy);
+                y = iy + 8.0f * s;
+                break;
+            }
+            case 5: { // Git
+                using Sid = pulse::l10n::StringId;
+                const bool plain = d.git_plain_terms;
+                float iy = y;
+                infoRow(pulse::l10n::Get(Sid::GitScBranch).c_str(), d.git_branch_text, iy);
+                const float state_y = iy;
+                infoRow(pulse::l10n::Get(Sid::ColumnStatus).c_str(), std::wstring(), iy);
+                std::wstring state_str = d.git_state_text;
+                if (!d.is_dir && d.git_summary_ready && (d.git_added > 0 || d.git_deleted > 0)) {
+                    state_str += L"  (+" + std::to_wstring(d.git_added) + L" \u2212" + std::to_wstring(d.git_deleted) + L")";
+                }
+                text(state_str, D2D1::RectF(panel.left + pad + 100.0f * s, state_y,
+                                            panel.right - pad, state_y + 18.0f * s),
+                     compositor_->SmallFormat(),
+                     d.git_mark != GitMark::None ? GitMarkColor(d.git_mark, vm.dark) : theme.text);
+
+                const std::wstring open_lbl = (!d.is_dir && d.git_mark != GitMark::None)
+                    ? pulse::l10n::Get(plain ? Sid::GitViewChangesPlain : Sid::GitViewChangesGit)
+                    : pulse::l10n::Get(Sid::GitScMenu);
+                ghostButton(hit.git_open, L"\xF003", open_lbl, IsHovered(vm, HitTestResult::DetailsGitOpen));
+                y = hit.git_open.bottom + 6.0f * s;
+
+                if (hit.git_stage.right > hit.git_stage.left) {
+                    const bool currently_staged = d.git_staged && !d.git_unstaged;
+                    const Sid stg_id = currently_staged
+                        ? (plain ? Sid::GitStagedOnePlain : Sid::GitScUnstage)
+                        : (plain ? Sid::GitStageOnePlain : Sid::GitScStage);
+                    ghostButton(hit.git_stage, currently_staged ? L"\xE73E" : L"\xE710",
+                                pulse::l10n::Get(stg_id), IsHovered(vm, HitTestResult::DetailsGitStage));
+                    if (hit.git_discard.right > hit.git_discard.left) {
+                        const Sid dsc_id = d.git_untracked
+                            ? (plain ? Sid::GitDeleteUntrackedPlain : Sid::GitDeleteUntrackedGit)
+                            : (plain ? Sid::GitDiscardPlain : Sid::GitScDiscard);
+                        ghostButton(hit.git_discard, L"\xE7A7", pulse::l10n::Get(dsc_id),
+                                    IsHovered(vm, HitTestResult::DetailsGitDiscard));
+                    }
+                    y += 26.0f * s + 8.0f * s;
+                }
+
+                if (!d.git_preview_lines.empty()) {
+                    const size_t nlines = (std::min<size_t>)(6, d.git_preview_lines.size());
+                    const float box_h = 10.0f * s + static_cast<float>(nlines) * 16.0f * s;
+                    const D2D1_RECT_F box = D2D1::RectF(panel.left + pad, y, panel.right - pad, y + box_h);
+                    painter_.FillRoundedRect(box, 6.0f * s, theme.surface_card);
+                    painter_.StrokeRoundedRect(box, 6.0f * s, theme.stroke_card, 1.0f);
+                    const D2D1_COLOR_F add_bg = vm.dark ? D2D1::ColorF(0x3DD68C, 0.14f) : D2D1::ColorF(0x1F9D55, 0.10f);
+                    const D2D1_COLOR_F del_bg = vm.dark ? D2D1::ColorF(0xFF6369, 0.14f) : D2D1::ColorF(0xE5484D, 0.09f);
+                    const D2D1_COLOR_F add_fg = vm.dark ? D2D1::ColorF(0x3DD68C) : D2D1::ColorF(0x1A7F37);
+                    const D2D1_COLOR_F del_fg = vm.dark ? D2D1::ColorF(0xFF6369) : D2D1::ColorF(0xB42318);
+                    for (size_t i = 0; i < nlines; ++i) {
+                        const auto& ln = d.git_preview_lines[i];
+                        const float ly = box.top + 5.0f * s + static_cast<float>(i) * 16.0f * s;
+                        const D2D1_RECT_F lrc = D2D1::RectF(box.left + 4.0f * s, ly, box.right - 4.0f * s, ly + 16.0f * s);
+                        if (ln.sign == L'+') {
+                            MakeBrush(dc, add_bg, brFillHover_);
+                            dc->FillRectangle(lrc, brFillHover_.get());
+                        } else if (ln.sign == L'-') {
+                            MakeBrush(dc, del_bg, brFillHover_);
+                            dc->FillRectangle(lrc, brFillHover_.get());
+                        }
+                        const std::wstring row_txt = std::wstring(1, ln.sign) + L" " + ln.text;
+                        text(row_txt, D2D1::RectF(lrc.left + 4.0f * s, lrc.top, lrc.right - 4.0f * s, lrc.bottom),
+                             compositor_->SmallFormat(),
+                             ln.sign == L'+' ? add_fg : ln.sign == L'-' ? del_fg : theme.text_secondary);
+                    }
+                    y += box_h + 8.0f * s;
+                }
+
+                if (!d.git_history.empty()) {
+                    text(pulse::l10n::Get(plain ? Sid::GitFileHistoryPlain : Sid::GitFileHistoryGit),
+                         D2D1::RectF(panel.left + pad, y, hit.git_history.left - 4.0f * s, y + 20.0f * s),
+                         compositor_->SmallFormat(), theme.text_secondary);
+                    {
+                        const bool hot = IsHovered(vm, HitTestResult::DetailsGitHistory);
+                        const std::wstring exp_lbl = pulse::l10n::Get(plain ? Sid::GitExpandAllPlain : Sid::GitExpandAllGit);
+                        std::wstring rendered_exp = exp_lbl;
+                        if (const size_t at = rendered_exp.find(L"{n}"); at != std::wstring::npos) {
+                            rendered_exp.replace(at, 3, std::to_wstring(d.git_history.size()));
+                        }
+                        text(rendered_exp, hit.git_history, compositor_->SmallFormat(),
+                             hot ? theme.accent_hover : theme.accent, true);
+                    }
+                    y += 22.0f * s;
+                    const size_t hn = (std::min<size_t>)(3, d.git_history.size());
+                    const std::wstring rst_lbl = pulse::l10n::Get(
+                        plain ? Sid::GitHistRestoreFilePlain : Sid::GitHistRestoreFileGit);
+                    for (size_t i = 0; i < hn; ++i) {
+                        const auto& h = d.git_history[i];
+                        text(h.subject,
+                             D2D1::RectF(panel.left + pad, y, panel.right - pad, y + 18.0f * s),
+                             compositor_->SmallFormat(), theme.text);
+                        const std::wstring sub = (h.author.empty() ? h.hash.substr(0, 7) : h.author) +
+                                                 (h.time_text.empty() ? L"" : L" · " + h.time_text);
+                        text(sub,
+                             D2D1::RectF(panel.left + pad, y + 16.0f * s, hit.git_hist_restore[i].left - 6.0f * s, y + 34.0f * s),
+                             compositor_->SmallFormat(), theme.text_secondary);
+                        const bool hot_r = IsHovered(vm, HitTestResult::DetailsGitRestore, static_cast<int>(i));
+                        text(rst_lbl, hit.git_hist_restore[i], compositor_->SmallFormat(),
+                             hot_r ? theme.accent_hover : theme.accent, true);
+                        y += 38.0f * s;
+                    }
+                }
+                y += 2.0f * s;
+                break;
+            }
+            default: break;
+            }
+        }
+    }
+    if (sweeping) {
+        dc->SetTransform(sweep_saved);
+        dc->PopLayer();
+    }
+    dc->PopAxisAlignedClip();
+    dc->PopAxisAlignedClip();
+}
+
+float MainRenderer::DetailsContentHeightDip(const WindowViewModel& vm, float w, float h) {
+    const D2D1_RECT_F panel = DetailsPanelRect(w, h);
+    if (panel.right - panel.left <= 1.0f) return 0.0f;
+    DetailsHitRects hit;
+    LayoutDetailsPanel(panel, scale_, vm.details,
+                       compositor_ ? compositor_->DwriteFactory() : nullptr,
+                       compositor_ ? compositor_->SmallFormat() : nullptr,
+                       compositor_, DetailsPreviewHeight(panel, scale_, vm.details.preview_expansion, vm.details), hit);
+    return hit.content_height_dip;
+}
+
+} // namespace pulse::ui
