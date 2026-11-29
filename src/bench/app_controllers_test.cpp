@@ -828,6 +828,21 @@ bool test_toolbar_scripts()
         loaded.toolbar_apps == std::vector<std::wstring>{L"C:\\Tools\\viewer.exe"} &&
         loaded.m_toolbar_scripts.empty());
 
+    const auto single_slots = toolbar_app_slots(prefs.toolbar_apps, prefs.m_toolbar_scripts);
+    passed &= Report("a single pinned script keeps its own toolbar slot",
+        single_slots.size() == 2 && single_slots[0].m_app_index == 0 &&
+        single_slots[1].m_app_index == 1 && !single_slots[1].m_script_group);
+
+    const ToolbarScript batch_script{L"C:\\Scripts\\other.cmd", L"Other", {}};
+    const std::vector<std::wstring> mixed_pins{
+        L"C:\\Tools\\viewer.exe", script.m_path, L"C:\\Tools\\editor.exe",
+        batch_script.m_path, L"C:\\Tools\\terminal.exe"};
+    const auto grouped_slots = toolbar_app_slots(mixed_pins, {batch_script, script});
+    passed &= Report("multiple scripts share the first script slot without shifting app targets",
+        grouped_slots.size() == 4 && grouped_slots[0].m_app_index == 0 &&
+        grouped_slots[1].m_app_index == 1 && grouped_slots[1].m_script_group &&
+        grouped_slots[2].m_app_index == 2 && grouped_slots[3].m_app_index == 4);
+
     const auto powershell = toolbar_script_launch(script);
     wchar_t system[MAX_PATH]{};
     const UINT system_length = GetSystemDirectoryW(system, MAX_PATH);

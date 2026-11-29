@@ -4906,15 +4906,23 @@ std::vector<ui::FluentMenuItem> BuildToolbarMoreItems(AppState& s) {
     }
     // Pinned apps without room, after the commands (the toolbar order).
     const auto apps=ToolbarAppPins(s);
-    for (size_t i=0;i<apps.size();++i) {
-        const size_t slot=pins.size()+i;
-        if (slot<layout.pins.size() && layout.pins[slot].right>layout.pins[slot].left) continue;
+    for(size_t i = 0; i < apps.size(); ++i)
+    {
+        const size_t slot = pins.size() + i;
+        if(slot < layout.pins.size() && layout.pins[slot].right > layout.pins[slot].left) continue;
+        const auto& pin = apps[i];
         ui::FluentMenuItem item;
-        item.command=app::CmdToolbarAppBase+static_cast<int>(i);
-        item.text=apps[i].name;
-        item.icon=apps[i].icon;
-        // Like the dimmed toolbar icon: still starts the program (RunToolbarApp
-        // then passes none of the selected items).
+        item.text = pin.name;
+        if(pin.m_is_script) item.glyph = ui::command_icons::kGlyphScript;
+        if(pin.m_script_group)
+        {
+            item.children = toolbar_script_menu_items(s);
+        }
+        else
+        {
+            item.command = app::CmdToolbarAppBase + static_cast<int>(pin.m_app_index);
+            item.icon = pin.icon;
+        }
         items.push_back(std::move(item));
     }
     // 网络位置: the page's own actions lead,
@@ -5037,9 +5045,18 @@ void ShowToolbarViewMenu(AppState& s, ui::HitTestResult::Region region, POINT sc
     }
 }
 
-void ShowToolbarAppPinMenu(AppState& s, size_t app, POINT screen) {
+void ShowToolbarAppPinMenu(AppState& s, size_t slot, POINT screen)
+{
+    const auto slots = toolbar_app_slots(s);
+    if(slot >= slots.size()) return;
+    if(slots[slot].m_script_group)
+    {
+        ShowToolbarCustomize(s, 2);
+        return;
+    }
+    const size_t app = slots[slot].m_app_index;
     auto& apps = s.appPrefs.toolbar_apps;
-    if (!EnsureMenu(s) || app >= apps.size()) return;
+    if(!EnsureMenu(s)) return;
     constexpr int kAddSeparator = 35001, kRemoveSeparator = 35002, kUnpin = 35003;
     auto& breaks = s.appPrefs.toolbar_app_breaks;
     const std::wstring path = apps[app];
@@ -5119,11 +5136,22 @@ void PushToolbarPinDrag(AppState& s) {
         }
     } else if (!g_toolbar_link_app.empty()) {
         const auto& apps = s.appPrefs.toolbar_apps;
-        for (size_t j = 0; j < apps.size() && j < app::kMaxToolbarApps; ++j)
-            if (_wcsicmp(apps[j].c_str(), g_toolbar_link_app.c_str()) == 0) {
-                state.linked = static_cast<int>(ToolbarPinActions(s).size() + j);
-                break;
-            }
+        const auto linked_app = std::find_if(apps.begin(), apps.end(), [](const std::wstring& path)
+        {
+            return _wcsicmp(path.c_str(), g_toolbar_link_app.c_str()) == 0;
+        });
+        if(linked_app != apps.end())
+        {
+            const size_t app_index = static_cast<size_t>(linked_app - apps.begin());
+            const bool script = app::find_toolbar_script(s.appPrefs.m_toolbar_scripts, *linked_app) != nullptr;
+            const auto slots = toolbar_app_slots(s);
+            const auto slot = std::find_if(slots.begin(), slots.end(), [&](const app::ToolbarAppSlot& entry)
+            {
+                return entry.m_app_index == app_index || (script && entry.m_script_group);
+            });
+            if(slot != slots.end())
+                state.linked = static_cast<int>(ToolbarPinActions(s).size() + (slot - slots.begin()));
+        }
     }
     ui::SetToolbarPinDrag(&s.renderer, state);
     InvalidateRect(s.hwnd, nullptr, FALSE);
@@ -5226,14 +5254,43 @@ std::vector<ui::SelectionChipAction> ToolbarPinActions(AppState& s) {
     return out;
 }
 
-void RunToolbarAction(AppState& s, bool pin, int index) {
+static void show_toolbar_script_dropdown(AppState& s, size_t pin_index)
+{
+    if(!EnsureMenu(s)) return;
+
+    const float width = static_cast<float>(s.compositor.Width());
+    const auto layout = s.renderer.ToolbarLayoutAt(width, s.renderer.NewButtonWidthPx(s.renderer.ToolbarCompact(width)),
+                                                  s.pane ? s.pane->filter_expand : 0.0f);
+    if(pin_index >= layout.pins.size()) return;
+    const auto& pin = layout.pins[pin_index];
+    if(pin.right <= pin.left) return;
+
+    POINT top_left{static_cast<LONG>(pin.left), static_cast<LONG>(pin.top)};
+    POINT bottom_right{static_cast<LONG>(pin.right), static_cast<LONG>(pin.bottom)};
+    ClientToScreen(s.hwnd, &top_left);
+    ClientToScreen(s.hwnd, &bottom_right);
+    ClearToolbarMenuTooltip(s);
+    s.menu->SetDropdownRect({top_left.x, top_left.y, bottom_right.x, bottom_right.y});
+    const int command = s.menu->TrackPopup({top_left.x, bottom_right.y}, toolbar_script_menu_items(s));
+    RunToolbarAppMenuCommand(s, command, true);
+}
+
+void RunToolbarAction(AppState& s, bool pin, int index)
+{
     if (!pin) {
         RunToolbarSelectionAction(s, index);
         return;
     }
     const auto pins = ToolbarPinActions(s);
-    if (index >= static_cast<int>(pins.size())) {   // pinned apps follow the commands
-        RunToolbarApp(s, static_cast<size_t>(index - static_cast<int>(pins.size())), true);
+    if(index >= static_cast<int>(pins.size()))
+    {
+        const auto slots = toolbar_app_slots(s);
+        const size_t slot = static_cast<size_t>(index) - pins.size();
+        if(slot >= slots.size()) return;
+        if(slots[slot].m_script_group)
+            show_toolbar_script_dropdown(s, static_cast<size_t>(index));
+        else
+            RunToolbarApp(s, slots[slot].m_app_index, true);
         return;
     }
     if (index < 0) return;
@@ -5711,7 +5768,8 @@ void MoveToolbarPinDrag(AppState& s, POINT pt) {
     const int tools = static_cast<int>(std::min<size_t>(app::ToolbarToolsOnly(s.appPrefs.toolbar_tools).size(),
                                                         ui::kToolbarCommandPins));
     const int pins = static_cast<int>(ToolbarPinActions(s).size());
-    const int apps = static_cast<int>(std::min<size_t>(s.appPrefs.toolbar_apps.size(), app::kMaxToolbarApps));
+    const auto app_slots = toolbar_app_slots(s);
+    const int apps = static_cast<int>(app_slots.size());
     const bool is_tool = d.index < tools;
     const bool is_app = d.index >= pins && d.index < pins + apps;
     if (!is_tool && !is_app) return;   // the preview pin
@@ -5719,6 +5777,7 @@ void MoveToolbarPinDrag(AppState& s, POINT pt) {
         if (std::hypot(dx, dy) < 6.0f * s.scale) return;
         d.active = true;
     }
+    if(is_app && app_slots[static_cast<size_t>(d.index - pins)].m_script_group) return;
     const auto layout = CurrentToolbarLayout(s);
     D2D1_RECT_F home = layout.pins[static_cast<size_t>(d.index)];
     if (home.right <= home.left) home = layout.create;
@@ -5780,7 +5839,12 @@ void MoveToolbarPinDrag(AppState& s, POINT pt) {
         };
         if (is_tool) s.appPrefs.toolbar_tools = app::MoveToolbarTool(s.appPrefs.toolbar_tools,
                                                                      static_cast<size_t>(d.index), static_cast<size_t>(best));
-        else move(s.appPrefs.toolbar_apps, d.index - pins, best - pins);
+        else
+        {
+            move(s.appPrefs.toolbar_apps,
+                 static_cast<int>(app_slots[static_cast<size_t>(d.index - pins)].m_app_index),
+                 static_cast<int>(app_slots[static_cast<size_t>(best - pins)].m_app_index));
+        }
         d.index = best;
         d.moved = true;
     }
@@ -5820,9 +5884,16 @@ void EndToolbarPinDrag(AppState& s, bool cancel) {
             NoteUnpinned(s, s.appPrefs.toolbar_tools, removed);
             s.appPrefs.toolbar_tools = std::move(removed);
             changed = true;
-        } else if (d.index >= pins && d.index - pins < static_cast<int>(s.appPrefs.toolbar_apps.size())) {
-            s.appPrefs.toolbar_apps.erase(s.appPrefs.toolbar_apps.begin() + (d.index - pins));
-            changed = true;
+        } else if(d.index >= pins)
+        {
+            const auto slots = toolbar_app_slots(s);
+            const size_t slot = static_cast<size_t>(d.index - pins);
+            if(slot < slots.size() && !slots[slot].m_script_group)
+            {
+                s.appPrefs.toolbar_apps.erase(s.appPrefs.toolbar_apps.begin() +
+                    static_cast<std::ptrdiff_t>(slots[slot].m_app_index));
+                changed = true;
+            }
         }
     }
     if (d.active && !d.out && !d.separator && !cancel && d.view < 0 &&

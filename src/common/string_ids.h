@@ -6690,5 +6690,6 @@
 #define IDS_TOOLBAR_SCRIPT_ARGUMENTS                                                     8071
 #define IDS_TOOLBAR_SCRIPT_NEEDS_FOLDER                                                  8072
 #define IDS_TOOLBAR_SCRIPT_NEEDS_DRIVE                                                   8073
+#define IDS_TOOLBAR_SCRIPTS                                                              8074
 
 #endif  // PULSE_STRING_IDS_H

@@ -11,6 +11,7 @@
 #include "../ui/form_dialog.h"
 
 #include "../common/localization.h"
+#include "../ui/command_icons.h"
 #include "../ui/toolbar_pin_drag.h"
 #include "../ui/drag_drop.h"
 #include "../ui/fluent_menu.h"
@@ -261,7 +262,6 @@ bool configure_toolbar_script(AppState& s, HWND owner, ui::ToolbarPickerTile& ro
     row.label = std::move(name);
     row.m_script_arguments = std::move(arguments);
     row.m_is_script = true;
-    row.icon = app::DescribeToolbarAppNow(row.value).icon;
     row.caption = row.value;
     return true;
 }
@@ -307,18 +307,55 @@ std::wstring TypesCaption(const std::wstring& exe, const std::vector<std::wstrin
 
 }  // namespace
 
-std::vector<ui::WindowViewModel::ToolbarAppPin> ToolbarAppPins(AppState& s) {
-    std::vector<ui::WindowViewModel::ToolbarAppPin> out;
+std::vector<app::ToolbarAppSlot> toolbar_app_slots(const AppState& s)
+{
     const auto& apps = s.appPrefs.toolbar_apps;
-    if (apps.empty()) return out;
-    const ItemTypes types = s.toolbarDropMode ? TypesOfPaths(s.toolbarDropSources) : TypesOfSelection(s);
-    for (size_t i = 0; i < apps.size() && i < app::kMaxToolbarApps; ++i) {
-        const app::ToolbarAppInfo info = AppAt(s, i);
-        ui::WindowViewModel::ToolbarAppPin pin;
+    return app::toolbar_app_slots(std::span(apps).first(std::min(apps.size(), app::kMaxToolbarApps)),
+                                  s.appPrefs.m_toolbar_scripts);
+}
+
+std::vector<ui::FluentMenuItem> toolbar_script_menu_items(const AppState& s)
+{
+    std::vector<ui::FluentMenuItem> items;
+    const auto& apps = s.appPrefs.toolbar_apps;
+    for(size_t i = 0; i < apps.size() && i < app::kMaxToolbarApps; ++i)
+    {
         const auto* script = pinned_script(s, i);
-        pin.name = script ? script->m_name : info.name;
-        pin.icon = info.icon;
-        if(!script && types.total > 0) pin.fit = static_cast<int>(CountFit(s, info.exe, types).Fit());
+        if(!script) continue;
+
+        ui::FluentMenuItem item;
+        item.command = app::CmdToolbarAppBase + static_cast<int>(i);
+        item.text = script->m_name;
+        item.tooltip = script->m_path;
+        item.glyph = ui::command_icons::kGlyphScript;
+        items.push_back(std::move(item));
+    }
+    return items;
+}
+
+std::vector<ui::WindowViewModel::ToolbarAppPin> ToolbarAppPins(AppState& s)
+{
+    std::vector<ui::WindowViewModel::ToolbarAppPin> out;
+    const auto slots = toolbar_app_slots(s);
+    if(slots.empty()) return out;
+    const ItemTypes types = s.toolbarDropMode ? TypesOfPaths(s.toolbarDropSources) : TypesOfSelection(s);
+    for(const auto& slot : slots)
+    {
+        ui::WindowViewModel::ToolbarAppPin pin;
+        pin.m_app_index = slot.m_app_index;
+        pin.m_script_group = slot.m_script_group;
+        if(const auto* script = pinned_script(s, slot.m_app_index))
+        {
+            pin.name = slot.m_script_group ? Text(l10n::StringId::ToolbarScripts) : script->m_name;
+            pin.m_is_script = true;
+        }
+        else
+        {
+            const app::ToolbarAppInfo info = AppAt(s, slot.m_app_index);
+            pin.name = info.name;
+            pin.icon = info.icon;
+            if(types.total > 0) pin.fit = static_cast<int>(CountFit(s, info.exe, types).Fit());
+        }
         out.push_back(std::move(pin));
     }
     return out;
@@ -330,15 +367,19 @@ void OpenWithToolbarApp(AppState& s, size_t app, const std::vector<std::wstring>
     Start(s, LaunchTarget(info), ItemsFor(info.exe, items, all));
 }
 
-void DropOnToolbarApp(AppState& s, size_t app, const std::vector<std::wstring>& items, bool all) {
-    if(app >= s.appPrefs.toolbar_apps.size() || pinned_script(s, app)) return;
+void DropOnToolbarApp(AppState& s, size_t slot, const std::vector<std::wstring>& items, bool all)
+{
+    const auto slots = toolbar_app_slots(s);
+    if(slot >= slots.size()) return;
+    const size_t app = slots[slot].m_app_index;
+    if(pinned_script(s, app)) return;
     const app::ToolbarAppInfo info = AppNow(s, app);
     std::vector<std::wstring> handed = ItemsFor(info.exe, items, all);
     const size_t count = handed.size();
     Start(s, LaunchTarget(info), handed);
     // As in the prototype: the icon gulps the drop, then a note says what
     // went where.
-    ui::GulpToolbarApp(&s.renderer, static_cast<int>(app));
+    ui::GulpToolbarApp(&s.renderer, static_cast<int>(slot));
     if (count > 0 && s.hwnd)
         s.notification_toast.ShowSnack(s.hwnd, ui::SnackIcon::Window,
             Fill(Fill(Text(l10n::StringId::ToolbarAppOpened), L"{app}", info.name), L"{n}", std::to_wstring(count)),
@@ -372,8 +413,12 @@ bool PinToolbarApp(AppState& s, const std::wstring& path) {
     return true;
 }
 
-std::wstring ToolbarAppTooltip(AppState& s, size_t app) {
-    if (app >= s.appPrefs.toolbar_apps.size()) return {};
+std::wstring ToolbarAppTooltip(AppState& s, size_t slot)
+{
+    const auto slots = toolbar_app_slots(s);
+    if(slot >= slots.size()) return {};
+    if(slots[slot].m_script_group) return Text(l10n::StringId::ToolbarScripts);
+    const size_t app = slots[slot].m_app_index;
     if(const auto* script = pinned_script(s, app)) return script->m_name + L"\n" + script->m_path;
     const app::ToolbarAppInfo info = AppAt(s, app);
     const ItemTypes types = TypesOfSelection(s);
@@ -438,11 +483,14 @@ bool ResolveToolbarAppDrop(AppState& s, const ui::WindowViewModel& vm, const ui:
     }
     const int from = static_cast<int>(vm.toolbar_pins.size());
     if (hit.region != ui::HitTestResult::ToolbarPin || hit.index < from) return false;
-    const size_t app = static_cast<size_t>(hit.index - from);
-    if (app >= vm.toolbar_apps.size() || app >= s.appPrefs.toolbar_apps.size()) return false;
+    const size_t slot = static_cast<size_t>(hit.index - from);
+    if(slot >= vm.toolbar_apps.size()) return false;
+    const auto& pin = vm.toolbar_apps[slot];
+    const size_t app = pin.m_app_index;
+    if(app >= s.appPrefs.toolbar_apps.size()) return false;
     s.springRow = -1;
     effect = DROPEFFECT_NONE;
-    if(pinned_script(s, app))
+    if(pin.m_is_script)
     {
         InvalidateRect(s.hwnd, nullptr, FALSE);
         return true;
@@ -456,7 +504,7 @@ bool ResolveToolbarAppDrop(AppState& s, const ui::WindowViewModel& vm, const ui:
     const bool shift = (key_state & MK_SHIFT) != 0;
     const FitCount c = CountFit(s, info.exe, TypesOfPaths(sources));
     const app::AppFit fit = c.Fit();
-    s.dropToolbarApp = static_cast<int>(app);
+    s.dropToolbarApp = static_cast<int>(slot);
     if (fit == app::AppFit::None && !shift) {
         // Outline stays off: nothing would open. Shift forces it.
         s.dropToolbarApp = -1;
@@ -544,18 +592,27 @@ void FillToolbarAppRows(AppState& s, ui::ToolbarCustomizeSpec& spec) {
     spec.max_apps = app::kMaxToolbarApps;
     const std::vector<std::wstring> folder_types = FolderTypes(s, 12);
     std::vector<std::wstring> exclude = s.appPrefs.toolbar_apps;
-    for (size_t i = 0; i < s.appPrefs.toolbar_apps.size(); ++i) {
-        const app::ToolbarAppInfo info = AppNow(s, i);
+    for(size_t i = 0; i < s.appPrefs.toolbar_apps.size(); ++i)
+    {
         ui::ToolbarCustomizeRow row;
-        row.value = info.path;
-        const auto* script = pinned_script(s, i);
-        row.label = script ? script->m_name : info.name;
-        row.icon = info.icon;
-        row.caption = script ? script->m_path : TypesCaption(info.exe, folder_types);
-        row.m_is_script = script != nullptr;
-        if(script) row.m_script_arguments = script->m_arguments;
+        if(const auto* script = pinned_script(s, i))
+        {
+            row.value = s.appPrefs.toolbar_apps[i];
+            row.label = script->m_name;
+            row.caption = script->m_path;
+            row.m_is_script = true;
+            row.m_script_arguments = script->m_arguments;
+        }
+        else
+        {
+            const app::ToolbarAppInfo info = AppNow(s, i);
+            row.value = info.path;
+            row.label = info.name;
+            row.icon = info.icon;
+            row.caption = TypesCaption(info.exe, folder_types);
+            if(!info.exe.empty()) exclude.push_back(info.exe);
+        }
         row.checked = true;
-        if(!script && !info.exe.empty()) exclude.push_back(info.exe);
         spec.apps.push_back(std::move(row));
     }
     // Two unpinned programs this folder's files open with (此文件夹常用).

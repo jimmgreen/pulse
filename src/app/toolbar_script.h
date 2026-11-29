@@ -3,6 +3,7 @@
 #include "../common/command_line.h"
 #include "../common/path_utils.h"
 #include <cwchar>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -41,6 +42,34 @@ inline const ToolbarScript* find_toolbar_script(const std::vector<ToolbarScript>
         if(_wcsicmp(script.m_path.c_str(), path.c_str()) == 0) return &script;
     }
     return nullptr;
+}
+
+struct ToolbarAppSlot
+{
+    size_t m_app_index;
+    bool m_script_group = false;
+};
+
+inline std::vector<ToolbarAppSlot> toolbar_app_slots(std::span<const std::wstring> apps,
+                                                    const std::vector<ToolbarScript>& scripts)
+{
+    std::vector<ToolbarAppSlot> slots;
+    slots.reserve(apps.size());
+    size_t first_script_slot = static_cast<size_t>(-1);
+    for(size_t i = 0; i < apps.size(); ++i)
+    {
+        if(find_toolbar_script(scripts, apps[i]))
+        {
+            if(first_script_slot < slots.size())
+            {
+                slots[first_script_slot].m_script_group = true;
+                continue;
+            }
+            first_script_slot = slots.size();
+        }
+        slots.push_back({i});
+    }
+    return slots;
 }
 
 struct ToolbarScriptLaunch

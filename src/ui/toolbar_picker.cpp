@@ -1,6 +1,7 @@
 #include "../common/windows_compat.h"
 #include "toolbar_picker.h"
 
+#include "command_icons.h"
 #include "fluent_components.h"
 #include "typography.h"
 #include "ui_compositor.h"
@@ -1236,7 +1237,11 @@ private:
         } else if (page == kApps) {
             const float half = S(13.0f);
             const float cx = std::round((r.left + r.right) * 0.5f), cy = std::round(art_cy);
-            if (ID2D1Bitmap* bitmap = icons_.For(dc, t->icon))
+            if(t->m_is_script)
+            {
+                Glyph(command_icons::kGlyphScript, D2D1::Point2F(cx, cy), S(22.0f), Alpha(pal.sub, alpha * dim));
+            }
+            else if (ID2D1Bitmap* bitmap = icons_.For(dc, t->icon))
                 dc->DrawBitmap(bitmap, D2D1::RectF(cx - half, cy - half, cx + half, cy + half), alpha * dim,
                                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
             else

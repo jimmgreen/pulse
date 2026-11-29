@@ -6680,6 +6680,7 @@ enum class StringId : UINT {
     ToolbarScriptArguments = IDS_TOOLBAR_SCRIPT_ARGUMENTS,
     ToolbarScriptNeedsFolder = IDS_TOOLBAR_SCRIPT_NEEDS_FOLDER,
     ToolbarScriptNeedsDrive = IDS_TOOLBAR_SCRIPT_NEEDS_DRIVE,
+    ToolbarScripts = IDS_TOOLBAR_SCRIPTS,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

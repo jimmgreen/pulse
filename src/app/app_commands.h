@@ -5,7 +5,7 @@
 #include <optional>
 
 namespace pulse::ui { struct ToolbarCustomizeSpec; struct ToolbarPickerTile; struct FluentMenuItem; }
-namespace pulse::app { struct SelectionCaps; struct DriveVerbResult; }
+namespace pulse::app { struct SelectionCaps; struct DriveVerbResult; struct ToolbarAppSlot; }
 
 namespace pulse {
 bool EnsureMenu(AppState& s);
@@ -189,6 +189,8 @@ void EndToolbarPinDrag(AppState& s, bool cancel);
 // Toolbar entries in pin order, with their fit against the selection (or the
 // dragged items in drop mode).
 std::vector<ui::WindowViewModel::ToolbarAppPin> ToolbarAppPins(AppState& s);
+std::vector<app::ToolbarAppSlot> toolbar_app_slots(const AppState& s);
+std::vector<ui::FluentMenuItem> toolbar_script_menu_items(const AppState& s);
 // The toolbar and its overflow can also launch script pins in the active folder.
 void RunToolbarApp(AppState& s, size_t app, bool from_toolbar = false);
 // Its display name ("" past the last pin): the assistant's toolbar.open_with.

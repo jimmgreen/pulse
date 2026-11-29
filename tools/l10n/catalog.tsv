@@ -6692,8 +6692,9 @@ QuickPreviewUnavailable	IDS_QUICK_PREVIEW_UNAVAILABLE	8065	无法预览此文件
 QuickPreviewUnavailableHint	IDS_QUICK_PREVIEW_UNAVAILABLE_HINT	8066	按 Enter 用默认应用打开	Press Enter to open it in its default app	按 Enter 用預設應用程式開啟
 ToolbarAddScript	IDS_TOOLBAR_ADD_SCRIPT	8067	添加脚本…	Add a script…	新增指令碼…
 ToolbarScriptFilter	IDS_TOOLBAR_SCRIPT_FILTER	8068	脚本文件	Script files	指令碼檔案
-ToolbarScriptFolder	IDS_TOOLBAR_SCRIPT_FOLDER	8069	点击工具栏按钮时，脚本在当前窗格的目录中运行。	Click the toolbar button to run the script in the active pane’s folder.	按一下工具列按鈕時，指令碼會在目前窗格的資料夾中執行。
+ToolbarScriptFolder	IDS_TOOLBAR_SCRIPT_FOLDER	8069	从工具栏运行脚本时，会使用当前窗格的目录。	Scripts run from the toolbar use the active pane’s folder.	從工具列執行指令碼時，會使用目前窗格的資料夾。
 ToolbarScriptName	IDS_TOOLBAR_SCRIPT_NAME	8070	按钮名称	Button name	按鈕名稱
 ToolbarScriptArguments	IDS_TOOLBAR_SCRIPT_ARGUMENTS	8071	参数（可选）	Arguments (optional)	引數（選用）
 ToolbarScriptNeedsFolder	IDS_TOOLBAR_SCRIPT_NEEDS_FOLDER	8072	请先打开要运行脚本的文件夹。	Open a folder to run the script.	請先開啟要執行指令碼的資料夾。
 ToolbarScriptNeedsDrive	IDS_TOOLBAR_SCRIPT_NEEDS_DRIVE	8073	请从本地或已映射到盘符的文件夹运行批处理脚本。	Run batch scripts from a folder on a local or mapped drive.	請從本機或已對應磁碟機代號的資料夾執行批次指令碼。
+ToolbarScripts	IDS_TOOLBAR_SCRIPTS	8074	脚本	Scripts	指令碼

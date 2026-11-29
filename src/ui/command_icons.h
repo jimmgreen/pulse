@@ -63,6 +63,7 @@ enum class Icon {
     ViewXL, ViewLarge, ViewSmall, ViewTiles, ViewContent, SysMenu, Plug, WinArrange, ExtractSel,
     // Title bar (title_bar_icons.html): the button group and the caption buttons on one grid and one weight.
     TitleSettings, TitleTheme, TitleThemeDark, CapMinimize, CapMaximize, CapRestore, CapClose,
+    Script,
     Count
 };
 
@@ -118,6 +119,7 @@ inline constexpr const wchar_t* kGlyphCapMinimize = L"\xF5E1";     // caption bu
 inline constexpr const wchar_t* kGlyphCapMaximize = L"\xF5E2";
 inline constexpr const wchar_t* kGlyphCapRestore = L"\xF5E3";
 inline constexpr const wchar_t* kGlyphCapClose = L"\xF5E4";
+inline constexpr const wchar_t* kGlyphScript = L"\xF5E5";
 
 inline constexpr bool IsPinned(Icon icon) noexcept {
     return icon >= Icon::PinFavorites && icon <= Icon::PinToolbar;
@@ -257,6 +259,7 @@ inline Icon FromGlyph(std::wstring_view glyph) noexcept {
     case L'\xF5E2': return Icon::CapMaximize;
     case L'\xF5E3': return Icon::CapRestore;
     case L'\xF5E4': return Icon::CapClose;
+    case L'\xF5E5': return Icon::Script;
     case L'\xF168': return Icon::GroupBy;
     case L'\xE8F1': return Icon::FolderList;
     case L'\xE777': return Icon::Reset;
@@ -525,6 +528,11 @@ inline ID2D1PathGeometry* BuildGeometry(ID2D1Factory* factory, Icon icon) noexce
         begin(4,15); to(4,18.5f); curve(4,19.6f,4.9f,20.5f,6,20.5f);
         to(18,20.5f); curve(19.1f,20.5f,20,19.6f,20,18.5f); to(20,15); end(); break;
     case Icon::File: document(); line(8,14,16,14); line(8,17,13,17); break;
+    case Icon::Script:
+        document();
+        path({{10,12},{8,14.5f},{10,17}});
+        path({{14,12},{16,14.5f},{14,17}});
+        break;
     case Icon::OpenExternal:
         begin(10,4.5f); to(5.5f,4.5f); curve(4.4f,4.5f,3.5f,5.4f,3.5f,6.5f);
         to(3.5f,18.5f); curve(3.5f,19.6f,4.4f,20.5f,5.5f,20.5f);
