@@ -71,6 +71,10 @@ struct AppPrefs {
     // Grid thumbnails: default-program badge, plus playing time on videos.
     bool list_thumbnail_badges = true;
     bool folder_card_style = false;   // icon grids: folders as cards (cover picture or tint)
+    int folder_card_preset = 0;       // 卡片封面: 0 mix, 1..7 silver champagne violet crimson jade mist plum
+    bool folder_card_photos = true;   // a folder's first picture is its cover
+    bool folder_card_tags = true;     // tagged folders take their first tag's colour
+    bool folder_card_fan = true;      // pages fan out of a hovered card
     bool media_columns = true;          // 媒体文件夹使用专用列 (media_columns_ui.h)
     // 修改时间提示 (ui/mtime_hint.h): 0 off, 1 dots, 2 bars, 3 text only.
     int list_mtime_hint = 1;

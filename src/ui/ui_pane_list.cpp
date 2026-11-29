@@ -16,6 +16,7 @@
 #include "toolbar_layout.h"
 #include "../app/resource.h"
 #include "../app/places.h"
+#include "../app/folder_look.h"
 #include "../app/search_query.h"
 #include "../common/text_format.h"
 #include "../common/preview_extensions.h"
@@ -33,6 +34,7 @@
 #include <d2d1effects.h>
 #include <shlwapi.h>
 #include <shlobj.h>
+#include <wincodec.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -2527,34 +2529,115 @@ void MainRenderer::DrawEmptyFolderIcon(float x, float y, float size, const Theme
 }
 
 namespace {
-// Known folders get their own card color. The shell is asked once where they
-// really live (redirected or not); a draw is then six length checks.
-enum class FolderCardKind { Amber, Documents, Downloads, Pictures, Music, Videos, Desktop };
-FolderCardKind KnownFolderCardKind(const std::wstring& path) {
-    struct Known { std::wstring path; FolderCardKind kind = FolderCardKind::Amber; };
-    static const std::array<Known, 6> known = [] {
-        const std::pair<const KNOWNFOLDERID*, FolderCardKind> ids[] = {
-            {&FOLDERID_Documents, FolderCardKind::Documents}, {&FOLDERID_Downloads, FolderCardKind::Downloads},
-            {&FOLDERID_Pictures, FolderCardKind::Pictures}, {&FOLDERID_Music, FolderCardKind::Music},
-            {&FOLDERID_Videos, FolderCardKind::Videos}, {&FOLDERID_Desktop, FolderCardKind::Desktop}};
-        std::array<Known, 6> out{};
-        for (size_t i = 0; i < out.size(); ++i) {
-            PWSTR found = nullptr;
-            if (SUCCEEDED(SHGetKnownFolderPath(*ids[i].first, KF_FLAG_DONT_VERIFY, nullptr, &found)) && found)
-                out[i] = {found, ids[i].second};
-            CoTaskMemFree(found);
-        }
-        return out;
-    }();
-    std::wstring_view p(path);
-    while (p.size() > 3 && (p.back() == L'\\' || p.back() == L'/')) p.remove_suffix(1);
-    for (const auto& k : known)
-        if (!k.path.empty() && k.path.size() == p.size() && _wcsnicmp(k.path.c_str(), p.data(), p.size()) == 0)
-            return k.kind;
-    return FolderCardKind::Amber;
+// Folder card textures (assets/folder-cards, IDR_FOLDER_CARD_SILVER + index):
+// silver, champagne, violet, crimson, jade, mist, plum, and the empty folder's
+// grey mist. The swatch stands in when a resource is missing (test hosts).
+constexpr int kFolderCardTextureCount = 8;
+constexpr uint32_t kFolderCardSwatch[kFolderCardTextureCount] = {
+    0xC3C8D0, 0xD6C3A0, 0x6E4FA8, 0xA21E14, 0x2F5A3C, 0xB8C6E3, 0x4A2F3E, 0xD5D9E0};
+constexpr int kFolderCardTint = 0x1000000;  // cover code flag: silver silk recoloured, low 24 bits RGB
+uint32_t FolderCardSeed(const std::wstring& path) {
+    uint32_t h = 2166136261u;
+    for (const wchar_t c : path) {
+        h ^= static_cast<uint32_t>(std::towlower(c));
+        h *= 16777619u;
+    }
+    return h ^ (h >> 15);
 }
-D2D1_COLOR_F FolderCardMix(const D2D1_COLOR_F& a, const D2D1_COLOR_F& b, float t) {
-    return D2D1::ColorF(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t);
+uint32_t FolderCardRgb(const D2D1_COLOR_F& c) {
+    const auto b = [](float v) { return static_cast<uint32_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+    return (b(c.r) << 16) | (b(c.g) << 8) | b(c.b);
+}
+bool DecodeFolderCardTexture(int index, std::vector<uint32_t>& pixels, UINT& width, UINT& height) {
+    const HMODULE module = GetModuleHandleW(nullptr);
+    const HRSRC resource = FindResourceW(module, MAKEINTRESOURCEW(IDR_FOLDER_CARD_SILVER + index), RT_RCDATA);
+    if (!resource) return false;
+    const HGLOBAL loaded = LoadResource(module, resource);
+    const DWORD bytes = SizeofResource(module, resource);
+    const void* data = loaded ? LockResource(loaded) : nullptr;
+    if (!data || !bytes) return false;
+    ComPtr<IWICImagingFactory> wic;
+    ComPtr<IWICStream> stream;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICFormatConverter> converter;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
+        FAILED(wic->CreateStream(&stream)) ||
+        FAILED(stream->InitializeFromMemory(static_cast<BYTE*>(const_cast<void*>(data)), bytes)) ||
+        FAILED(wic->CreateDecoderFromStream(stream.get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) ||
+        FAILED(decoder->GetFrame(0, &frame)) || FAILED(wic->CreateFormatConverter(&converter)) ||
+        FAILED(converter->Initialize(frame.get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr,
+                                     0.0, WICBitmapPaletteTypeCustom)) ||
+        FAILED(converter->GetSize(&width, &height)) || width < 16 || height < 16)
+        return false;
+    pixels.resize(size_t(width) * height);
+    return SUCCEEDED(converter->CopyPixels(nullptr, width * 4, width * height * 4,
+                                           reinterpret_cast<BYTE*>(pixels.data())));
+}
+// The silver silk is (light x 201 + highlight): keep its light, change its colour.
+std::vector<uint32_t> TintFolderCardSilk(const std::vector<uint32_t>& silver, uint32_t rgb) {
+    const float tr = ((rgb >> 16) & 0xFF) * 0.82f + 30.0f, tg = ((rgb >> 8) & 0xFF) * 0.82f + 30.0f,
+                tb = (rgb & 0xFF) * 0.82f + 30.0f;
+    std::vector<uint32_t> out(silver.size());
+    for (size_t i = 0; i < silver.size(); ++i) {
+        const uint32_t p = silver[i];
+        const float avg = static_cast<float>(((p >> 16) & 0xFF) + ((p >> 8) & 0xFF) + (p & 0xFF)) / 3.0f;
+        const float lit = std::min(avg / 201.0f, 1.0f), spec = std::max(0.0f, avg - 201.0f);
+        const auto c = [&](float base) { return static_cast<uint32_t>(std::clamp(base * lit + spec, 0.0f, 255.0f)); };
+        out[i] = 0xFF000000u | (c(tr) << 16) | (c(tg) << 8) | c(tb);
+    }
+    return out;
+}
+std::vector<uint32_t> HalveFolderCardPixels(const std::vector<uint32_t>& in, UINT w, UINT h) {
+    const UINT ow = std::max(1u, w / 2), oh = std::max(1u, h / 2);
+    std::vector<uint32_t> out(size_t(ow) * oh);
+    for (UINT y = 0; y < oh; ++y)
+        for (UINT x = 0; x < ow; ++x) {
+            const uint32_t q[4] = {in[size_t(2 * y) * w + 2 * x], in[size_t(2 * y) * w + 2 * x + 1],
+                                   in[size_t(2 * y + 1) * w + 2 * x], in[size_t(2 * y + 1) * w + 2 * x + 1]};
+            uint32_t v = 0;
+            for (int s = 0; s < 32; s += 8)
+                v |= (((q[0] >> s & 0xFF) + (q[1] >> s & 0xFF) + (q[2] >> s & 0xFF) + (q[3] >> s & 0xFF) + 2) / 4) << s;
+            out[size_t(y) * ow + x] = v;
+        }
+    return out;
+}
+// The frosted flap: the cover averaged down to mw x mh and box-blurred twice;
+// drawn stretched (linear) under the glass it reads as a soft blur.
+std::vector<uint32_t> FolderCardMini(const std::vector<uint32_t>& in, UINT w, UINT h, UINT mw, UINT mh) {
+    std::vector<float> acc(size_t(mw) * mh * 3, 0.0f), count(size_t(mw) * mh, 0.0f);
+    for (UINT y = 0; y < h; ++y)
+        for (UINT x = 0; x < w; ++x) {
+            const size_t m = size_t(y * mh / h) * mw + x * mw / w;
+            const uint32_t p = in[size_t(y) * w + x];
+            acc[m * 3] += static_cast<float>(p >> 16 & 0xFF);
+            acc[m * 3 + 1] += static_cast<float>(p >> 8 & 0xFF);
+            acc[m * 3 + 2] += static_cast<float>(p & 0xFF);
+            count[m] += 1.0f;
+        }
+    for (size_t m = 0; m < count.size(); ++m)
+        for (int c = 0; c < 3; ++c) acc[m * 3 + c] /= std::max(1.0f, count[m]);
+    for (int pass = 0; pass < 2; ++pass) {
+        std::vector<float> next(acc.size());
+        for (int y = 0; y < static_cast<int>(mh); ++y)
+            for (int x = 0; x < static_cast<int>(mw); ++x)
+                for (int c = 0; c < 3; ++c) {
+                    float s = 0.0f;
+                    for (int dy = -1; dy <= 1; ++dy)
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            const int sx = std::clamp(x + dx, 0, static_cast<int>(mw) - 1);
+                            const int sy = std::clamp(y + dy, 0, static_cast<int>(mh) - 1);
+                            s += acc[(size_t(sy) * mw + sx) * 3 + c];
+                        }
+                    next[(size_t(y) * mw + x) * 3 + c] = s / 9.0f;
+                }
+        acc.swap(next);
+    }
+    std::vector<uint32_t> out(size_t(mw) * mh);
+    for (size_t m = 0; m < out.size(); ++m)
+        out[m] = 0xFF000000u | (static_cast<uint32_t>(acc[m * 3]) << 16) | (static_cast<uint32_t>(acc[m * 3 + 1]) << 8) |
+                 static_cast<uint32_t>(acc[m * 3 + 2]);
+    return out;
 }
 }  // namespace
 
@@ -2594,110 +2677,340 @@ float MainRenderer::FolderCardLift(const std::wstring& path, bool hovered) {
     return t;
 }
 
-void MainRenderer::DrawFolderCard(ID2D1DeviceContext* dc, const D2D1_RECT_F& dest, const ListEntryView& entry,
-                                  float opacity, bool empty, bool align_bottom, D2D1_RECT_F* artwork) {
-    const float side = std::min(dest.right - dest.left, dest.bottom - dest.top);
-    if (!dc || side <= 1.0f || opacity <= 0.0f) return;
+bool MainRenderer::BuildFolderCardSkin(ID2D1DeviceContext* dc, std::vector<uint32_t> pixels, UINT w, UINT h,
+                                       FolderCardSkin& skin) {
+    if (!dc || pixels.size() != size_t(w) * h || w < 16 || h < 16) return false;
+    // Glass tone: how light the lower part (behind the flap) is.
+    double sum = 0.0;
+    size_t samples = 0;
+    for (UINT y = h * 35 / 100; y < h; y += 3)
+        for (UINT x = 0; x < w; x += 3) {
+            const uint32_t p = pixels[size_t(y) * w + x];
+            sum += 0.2126 * (p >> 16 & 0xFF) + 0.7152 * (p >> 8 & 0xFF) + 0.0722 * (p & 0xFF);
+            ++samples;
+        }
+    skin.lum = samples ? static_cast<float>(sum / samples / 255.0) : 0.5f;
+    const auto props = D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    const auto upload = [&](const std::vector<uint32_t>& px, UINT pw, UINT ph, ComPtr<ID2D1Bitmap>& out) {
+        return SUCCEEDED(dc->CreateBitmap(D2D1::SizeU(pw, ph), px.data(), pw * 4, &props, &out)) && out.get();
+    };
+    if (!upload(FolderCardMini(pixels, w, h, 48, 38), 48, 38, skin.mini)) return false;
+    // Three levels (1, 1/2, 1/4): a card samples the one nearest its size.
+    for (int level = 0; level < 3; ++level) {
+        if (!upload(pixels, w, h, skin.cover[level])) return false;
+        if (level < 2) {
+            pixels = HalveFolderCardPixels(pixels, w, h);
+            w = std::max(1u, w / 2);
+            h = std::max(1u, h / 2);
+        }
+    }
+    return true;
+}
+
+const MainRenderer::FolderCardSkin* MainRenderer::FolderCardSkinFor(ID2D1DeviceContext* dc, int cover) {
+    if (cover & kFolderCardTint) {
+        const uint32_t rgb = static_cast<uint32_t>(cover) & 0xFFFFFFu;
+        if (const auto it = folder_card_tints_.find(rgb); it != folder_card_tints_.end())
+            return it->second.cover[0].get() ? &it->second : nullptr;
+        if (!folder_card_silver_tried_) {
+            folder_card_silver_tried_ = true;
+            if (!DecodeFolderCardTexture(0, folder_card_silver_, folder_card_silver_w_, folder_card_silver_h_))
+                folder_card_silver_.clear();
+        }
+        if (folder_card_tints_.size() >= 24) folder_card_tints_.clear();
+        auto& skin = folder_card_tints_[rgb];
+        if (folder_card_silver_.empty() ||
+            !BuildFolderCardSkin(dc, TintFolderCardSilk(folder_card_silver_, rgb), folder_card_silver_w_,
+                                 folder_card_silver_h_, skin))
+            return nullptr;
+        return &skin;
+    }
+    if (cover < 0 || cover >= kFolderCardTextureCount) return nullptr;
+    auto& skin = folder_card_skins_[cover];
+    if (!skin.tried) {
+        skin.tried = true;
+        std::vector<uint32_t> pixels;
+        UINT w = 0, h = 0;
+        if (DecodeFolderCardTexture(cover, pixels, w, h)) BuildFolderCardSkin(dc, std::move(pixels), w, h, skin);
+    }
+    return skin.cover[0].get() && skin.mini.get() ? &skin : nullptr;
+}
+
+int MainRenderer::FolderCardCoverFor(const ListEntryView& entry, bool empty, uint32_t seed, bool* want_photo) const {
+    if (want_photo) *want_photo = false;
+    const int own = app::FolderLookStore::Instance().Find(entry.path);
+    if (own >= app::kFolderLookTextureFirst && own <= app::kFolderLookTextureLast) return own - 1;
+    if (own >= app::kFolderLookColorFirst && own < app::kFolderLookColorFirst + app::kFolderLookColorCount)
+        return kFolderCardTint | static_cast<int>(app::kFolderLookColors[own - app::kFolderLookColorFirst]);
+    if (empty) return 7;
+    if (want_photo) *want_photo = folder_card_photos_;
+    if (folder_card_tags_ && entry.tag_dot_count > 0)
+        return kFolderCardTint | static_cast<int>(FolderCardRgb(entry.tag_dots[0]));
+    if (folder_card_preset_ >= 1 && folder_card_preset_ <= 7) return folder_card_preset_ - 1;
+    static constexpr int kMix[] = {0, 2, 1, 3, 4, 5};  // 混搭: silver violet champagne crimson jade mist
+    return kMix[(seed >> 20) % 6];
+}
+
+bool MainRenderer::EnsureFolderCardResources(ID2D1DeviceContext* dc) {
     if (folder_card_dc_ != dc) {
-        folder_card_geometry_.reset();
+        folder_card_back_.reset();
+        folder_card_front_.reset();
         brFolderCard_.reset();
+        for (auto& skin : folder_card_skins_) {
+            for (auto& level : skin.cover) level.reset();
+            skin.mini.reset();
+            skin.tried = false;
+        }
+        folder_card_tints_.clear();
+        for (int i = 0; i < 2; ++i) {
+            folder_card_veil_[i].reset();
+            folder_card_rim_[i].reset();
+            folder_card_spec_[i].reset();
+            folder_card_shadow_[i].reset();
+        }
+        folder_card_sheen_.reset();
         folder_card_dc_ = dc;
     }
-    if (!folder_card_geometry_.get()) {
-        ComPtr<ID2D1Factory> factory;
-        dc->GetFactory(&factory);
+    if (folder_card_back_.get() && folder_card_sheen_.get()) return true;
+    ComPtr<ID2D1Factory> factory;
+    dc->GetFactory(&factory);
+    if (!factory.get()) return false;
+    // The card in its own 240 x 192 units (the Fold glass card): the back's
+    // tab rises on the right, the front flap steps down to the right.
+    const auto path = [&](bool front, ComPtr<ID2D1PathGeometry>& out) {
         ComPtr<ID2D1PathGeometry> geometry;
         ComPtr<ID2D1GeometrySink> sink;
-        if (!factory.get() || FAILED(factory->CreatePathGeometry(&geometry)) || FAILED(geometry->Open(&sink)))
-            return;
-        const auto arc = [&](D2D1_POINT_2F to, float r) {
-            sink->AddArc(D2D1::ArcSegment(to, D2D1::SizeF(r, r), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+        if (FAILED(factory->CreatePathGeometry(&geometry)) || FAILED(geometry->Open(&sink))) return false;
+        const auto arc = [&](D2D1_POINT_2F to) {
+            sink->AddArc(D2D1::ArcSegment(to, D2D1::SizeF(14.0f, 14.0f), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE,
                                           D2D1_ARC_SIZE_SMALL));
         };
-        // folder_thumbnail.cpp CardBackPath, in the same 256-unit box.
-        sink->BeginFigure({8.0f, 60.0f}, D2D1_FIGURE_BEGIN_FILLED);
-        arc({16.0f, 52.0f}, 8.0f);
-        sink->AddLine({84.0f, 52.0f});
-        sink->AddBezier(D2D1::BezierSegment({90.0f, 52.0f}, {93.0f, 54.0f}, {96.0f, 57.0f}));
-        sink->AddLine({101.0f, 62.0f});
-        sink->AddBezier(D2D1::BezierSegment({103.0f, 63.5f}, {105.0f, 64.0f}, {108.0f, 64.0f}));
-        sink->AddLine({236.0f, 64.0f});
-        arc({248.0f, 76.0f}, 12.0f);
-        sink->AddLine({248.0f, 232.0f});
-        arc({236.0f, 244.0f}, 12.0f);
-        sink->AddLine({20.0f, 244.0f});
-        arc({8.0f, 232.0f}, 12.0f);
+        const float a = front ? 58.0f : 26.0f;
+        sink->BeginFigure({0.0f, a + 14.0f}, D2D1_FIGURE_BEGIN_FILLED);
+        arc({14.0f, a});
+        if (front) {
+            sink->AddLine({96.0f, 58.0f});
+            sink->AddBezier(D2D1::BezierSegment({106.0f, 58.0f}, {108.0f, 60.0f}, {112.0f, 66.0f}));
+            sink->AddBezier(D2D1::BezierSegment({116.0f, 74.0f}, {120.0f, 78.0f}, {130.0f, 78.0f}));
+            sink->AddLine({226.0f, 78.0f});
+            arc({240.0f, 92.0f});
+        } else {
+            sink->AddLine({92.0f, 26.0f});
+            sink->AddBezier(D2D1::BezierSegment({102.0f, 26.0f}, {104.0f, 24.0f}, {108.0f, 18.0f}));
+            sink->AddBezier(D2D1::BezierSegment({112.0f, 10.0f}, {116.0f, 6.0f}, {126.0f, 6.0f}));
+            sink->AddLine({226.0f, 6.0f});
+            arc({240.0f, 20.0f});
+        }
+        sink->AddLine({240.0f, 178.0f});
+        arc({226.0f, 192.0f});
+        sink->AddLine({14.0f, 192.0f});
+        arc({0.0f, 178.0f});
         sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-        if (FAILED(sink->Close())) return;
-        folder_card_geometry_ = std::move(geometry);
-    }
-    const bool dark = folder_card_dark_;
-    D2D1_COLOR_F back, front;
-    if (empty) {  // DrawEmptyFolderIcon's slate
-        back = D2D1::ColorF(dark ? 0x5F6E88 : 0x7F8DA6);
-        front = D2D1::ColorF(dark ? 0x8090AB : 0xA3AFC3);
-    } else if (entry.tag_dot_count > 0) {
-        const D2D1_COLOR_F tag = entry.tag_dots[0];
-        back = FolderCardMix(tag, D2D1::ColorF(0.0f, 0.0f, 0.0f), 0.18f);
-        front = FolderCardMix(tag, D2D1::ColorF(1.0f, 1.0f, 1.0f), dark ? 0.12f : 0.30f);
-    } else {
-        static constexpr uint32_t kLight[][2] = {{0xE5A12A, 0xFFC94D}, {0x2E9A72, 0x5EC79E}, {0x2D7CD6, 0x62A8F0},
-            {0x8760D0, 0xAF8FEA}, {0xD5548A, 0xF08AB1}, {0xDC5F45, 0xF4957A}, {0x55708F, 0x89A2C0}};
-        static constexpr uint32_t kDark[][2] = {{0xB9821F, 0xE0AA3E}, {0x23785A, 0x3FA37E}, {0x245FA6, 0x4386D0},
-            {0x674A9F, 0x8C6FC9}, {0xA6416B, 0xC8648F}, {0xAC4A36, 0xD06F57}, {0x435870, 0x6A84A2}};
-        const auto& c = (dark ? kDark : kLight)[static_cast<int>(KnownFolderCardKind(entry.path))];
-        back = D2D1::ColorF(c[0]);
-        front = D2D1::ColorF(c[1]);
-    }
+        if (FAILED(sink->Close())) return false;
+        out = std::move(geometry);
+        return true;
+    };
+    if (!path(false, folder_card_back_) || !path(true, folder_card_front_)) return false;
+    const auto stops = [&](std::initializer_list<D2D1_GRADIENT_STOP> list, ComPtr<ID2D1GradientStopCollection>& out) {
+        return SUCCEEDED(dc->CreateGradientStopCollection(list.begin(), static_cast<UINT32>(list.size()), &out));
+    };
+    const auto white = [](float a) { return D2D1::ColorF(1.0f, 1.0f, 1.0f, a); };
+    const auto black = [](float a) { return D2D1::ColorF(0.0f, 0.0f, 0.0f, a); };
+    const auto linear = [&](std::initializer_list<D2D1_GRADIENT_STOP> list, float y0, float y1,
+                            ComPtr<ID2D1LinearGradientBrush>& out) {
+        ComPtr<ID2D1GradientStopCollection> collection;
+        if (stops(list, collection))
+            dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({0.0f, y0}, {0.0f, y1}),
+                                          collection.get(), &out);
+    };
+    const auto radial = [&](std::initializer_list<D2D1_GRADIENT_STOP> list, D2D1_POINT_2F center, float rx, float ry,
+                            ComPtr<ID2D1RadialGradientBrush>& out) {
+        ComPtr<ID2D1GradientStopCollection> collection;
+        if (stops(list, collection))
+            dc->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties(center, {0.0f, 0.0f}, rx, ry),
+                                          collection.get(), &out);
+    };
+    // [0] light glass over a light cover, [1] smoked glass over a dark one.
+    linear({D2D1::GradientStop(0.0f, white(0.33f)), D2D1::GradientStop(1.0f, white(0.55f))}, 0.0f, 192.0f,
+           folder_card_veil_[0]);
+    linear({D2D1::GradientStop(0.0f, D2D1::ColorF(0.07f, 0.063f, 0.078f, 0.16f)),
+            D2D1::GradientStop(1.0f, D2D1::ColorF(0.047f, 0.039f, 0.055f, 0.42f))}, 0.0f, 192.0f, folder_card_veil_[1]);
+    linear({D2D1::GradientStop(0.0f, white(0.95f)), D2D1::GradientStop(0.35f, white(0.35f)),
+            D2D1::GradientStop(1.0f, white(0.5f))}, 58.0f, 192.0f, folder_card_rim_[0]);
+    linear({D2D1::GradientStop(0.0f, white(0.55f)), D2D1::GradientStop(0.35f, white(0.12f)),
+            D2D1::GradientStop(1.0f, white(0.08f))}, 58.0f, 192.0f, folder_card_rim_[1]);
+    radial({D2D1::GradientStop(0.0f, white(0.55f)), D2D1::GradientStop(1.0f, white(0.0f))}, {120.0f, 52.0f}, 180.0f,
+           105.0f, folder_card_spec_[0]);
+    radial({D2D1::GradientStop(0.0f, white(0.32f)), D2D1::GradientStop(1.0f, white(0.0f))}, {120.0f, 52.0f}, 180.0f,
+           105.0f, folder_card_spec_[1]);
+    radial({D2D1::GradientStop(0.0f, black(0.22f)), D2D1::GradientStop(1.0f, black(0.0f))}, {120.0f, 190.0f}, 112.0f,
+           14.0f, folder_card_shadow_[0]);
+    radial({D2D1::GradientStop(0.0f, black(0.42f)), D2D1::GradientStop(1.0f, black(0.0f))}, {120.0f, 190.0f}, 112.0f,
+           14.0f, folder_card_shadow_[1]);
+    linear({D2D1::GradientStop(0.0f, white(0.16f)), D2D1::GradientStop(0.5f, black(0.0f)),
+            D2D1::GradientStop(1.0f, black(0.22f))}, 0.0f, 192.0f, folder_card_sheen_);
+    for (int i = 0; i < 2; ++i)
+        if (!folder_card_veil_[i].get() || !folder_card_rim_[i].get() || !folder_card_spec_[i].get() ||
+            !folder_card_shadow_[i].get())
+            folder_card_sheen_.reset();
+    return folder_card_sheen_.get() != nullptr;
+}
+
+void MainRenderer::DrawFolderCard(ID2D1DeviceContext* dc, const D2D1_RECT_F& dest, int cover, uint32_t seed,
+                                  ID2D1Bitmap* photo, float opacity, bool empty, bool align_bottom,
+                                  D2D1_RECT_F* artwork) {
+    const float side = std::min(dest.right - dest.left, dest.bottom - dest.top);
+    if (!dc || side <= 1.0f || opacity <= 0.0f || !EnsureFolderCardResources(dc)) return;
     const float x0 = dest.left + (dest.right - dest.left - side) * 0.5f;
     const float y0 = align_bottom ? dest.bottom - side : dest.top + (dest.bottom - dest.top - side) * 0.5f;
     const float k = side / 256.0f;
+    // The card fills x 8..248, y 52..244 of the 256-unit tile box.
     if (artwork) *artwork = D2D1::RectF(x0 + 8.0f * k, y0 + 52.0f * k, x0 + 248.0f * k, y0 + 244.0f * k);
+    const FolderCardSkin* skin = photo ? nullptr : FolderCardSkinFor(dc, cover);
+    const uint32_t swatch = (cover & kFolderCardTint) ? (static_cast<uint32_t>(cover) & 0xFFFFFFu)
+                                                       : kFolderCardSwatch[std::clamp(cover, 0, kFolderCardTextureCount - 1)];
+    const float swatch_lum = (0.2126f * (swatch >> 16 & 0xFF) + 0.7152f * (swatch >> 8 & 0xFF) + 0.0722f * (swatch & 0xFF)) / 255.0f;
+    const int tone = (photo ? 0.6f : skin ? skin->lum : swatch_lum) > 0.5f ? 0 : 1;
     D2D1_MATRIX_3X2_F previous;
     dc->GetTransform(&previous);
     const D2D1_MATRIX_3X2_F box = D2D1::Matrix3x2F::Scale(k, k) * D2D1::Matrix3x2F::Translation(x0, y0) * previous;
+    const float t = folder_card_lift_;
+    const D2D1_MATRIX_3X2_F ground = D2D1::Matrix3x2F::Translation(8.0f, 52.0f) * box;
+    const D2D1_MATRIX_3X2_F card = D2D1::Matrix3x2F::Translation(8.0f, 52.0f - 6.0f * t) * box;
     dc->SetTransform(box);
     // One layer keeps overlapping parts from showing through while faded.
     const bool layered = opacity < 0.999f;
     if (layered)
-        dc->PushLayer(D2D1::LayerParameters1(D2D1::RectF(0.0f, 40.0f, 256.0f, 256.0f), nullptr,
+        dc->PushLayer(D2D1::LayerParameters1(D2D1::RectF(0.0f, 0.0f, 256.0f, 256.0f), nullptr,
                                              D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), opacity,
                                              nullptr, D2D1_LAYER_OPTIONS1_NONE), nullptr);
-    const auto brush = [&](const D2D1_COLOR_F& color) {
+    const auto solid = [&](const D2D1_COLOR_F& color) {
         MakeBrush(dc, color, brFolderCard_);
         return brFolderCard_.get();
     };
-    // Hover: the card lifts off its shadow and its paper rises (FolderCardLift).
-    const float rise = folder_card_lift_;
-    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(10.0f, 66.0f + 4.0f * rise, 246.0f, 247.0f), 12.0f, 12.0f),
-                             brush(D2D1::ColorF(0.0f, 0.0f, 0.0f, (dark ? 0.30f : 0.10f) * (1.0f + 0.5f * rise))));
-    const D2D1_MATRIX_3X2_F card = D2D1::Matrix3x2F::Translation(0.0f, -7.0f * rise) * box;
+    // Ground shadow: stays put, widens and fades as the card lifts.
+    dc->SetTransform(ground);
+    auto* shadow = folder_card_shadow_[tone].get();
+    const float rx = 112.0f * (1.0f + 0.04f * t), ry = 14.0f * (1.0f + 0.1f * t);
+    shadow->SetRadiusX(rx);
+    shadow->SetRadiusY(ry);
+    shadow->SetOpacity(std::clamp(1.0f - 0.45f * t, 0.3f, 1.0f));
+    dc->FillEllipse(D2D1::Ellipse({120.0f, 190.0f}, rx, ry), shadow);
     dc->SetTransform(card);
-    dc->FillGeometry(folder_card_geometry_.get(), brush(back));
-    if (!empty) {
-        const D2D1_COLOR_F paper = D2D1::ColorF(dark ? 0xE9EBEF : 0xFFFFFF);
-        const D2D1_COLOR_F rule = D2D1::ColorF(dark ? 0xC9CDD4 : 0xDDE1E6);
-        const auto sheet = [&](D2D1_RECT_F r, float angle) {
-            r.top -= 14.0f * rise;
-            r.bottom -= 14.0f * rise;
-            angle *= 1.0f + 0.6f * rise;
-            dc->SetTransform(D2D1::Matrix3x2F::Rotation(angle, D2D1::Point2F((r.left + r.right) * 0.5f, r.bottom)) * card);
-            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(r.left, r.top + 2.0f, r.right, r.bottom + 2.0f),
-                                                       7.0f, 7.0f), brush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.12f)));
-            dc->FillRoundedRectangle(D2D1::RoundedRect(r, 7.0f, 7.0f), brush(paper));
-            dc->FillRectangle(D2D1::RectF(r.left + 12.0f, r.top + 14.0f, r.right - 12.0f, r.top + 18.0f), brush(rule));
-            dc->FillRectangle(D2D1::RectF(r.left + 12.0f, r.top + 25.0f, r.right - 34.0f, r.top + 29.0f), brush(rule));
-        };
-        sheet(D2D1::RectF(30.0f, 84.0f, 150.0f, 150.0f), -5.0f);
-        sheet(D2D1::RectF(104.0f, 76.0f, 228.0f, 150.0f), 4.0f);
+    // Cover (back) and its blurred mini (front flap), both as clamped bitmap brushes.
+    ComPtr<ID2D1BitmapBrush1> back_brush, front_brush;
+    const auto bitmap_brush = [&](ID2D1Bitmap* bitmap, const D2D1_MATRIX_3X2_F& m, ComPtr<ID2D1BitmapBrush1>& out) {
+        const auto props = D2D1::BitmapBrushProperties1(D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_CLAMP,
+                                                        D2D1_INTERPOLATION_MODE_LINEAR);
+        if (bitmap && SUCCEEDED(dc->CreateBitmapBrush(bitmap, &props, nullptr, &out)) && out.get()) out->SetTransform(m);
+    };
+    if (photo) {
+        // folder_thumbnail.cpp RenderCard: cover in the top 4/5, the flap's
+        // blurred copy in the left quarter below it.
+        const auto size = photo->GetPixelSize();
+        const float w = static_cast<float>(std::max(1u, size.width)), h = static_cast<float>(std::max(1u, size.height));
+        const float cover_h = h * 0.8f, mini_top = cover_h + std::max(1.0f, h / 128.0f), mini_w = w * 0.25f;
+        bitmap_brush(photo, D2D1::Matrix3x2F::Scale(240.0f / w, 192.0f / cover_h), back_brush);
+        bitmap_brush(photo, D2D1::Matrix3x2F::Translation(0.0f, -mini_top) *
+                                D2D1::Matrix3x2F::Scale(252.0f / mini_w, 202.0f / std::max(1.0f, h - mini_top)) *
+                                D2D1::Matrix3x2F::Translation(-6.0f, -5.0f),
+                     front_brush);
+    } else if (skin) {
+        // Each folder shows its own crop of the texture (and maybe its mirror image).
+        const float card_px = 240.0f * k;
+        int level = 0;
+        while (level < 2 && skin->cover[level + 1].get() &&
+               static_cast<float>(skin->cover[level + 1]->GetPixelSize().width) * 0.84f >= card_px * 1.05f)
+            ++level;
+        ID2D1Bitmap* bitmap = skin->cover[level].get();
+        const auto size = bitmap->GetPixelSize();
+        const float w = static_cast<float>(size.width), h = static_cast<float>(size.height);
+        const float cw = w * 0.84f, ch = std::min(h, cw / 1.25f);
+        const float ox = (w - cw) * static_cast<float>(seed & 0xFF) / 255.0f;
+        const float oy = (h - ch) * static_cast<float>((seed >> 8) & 0xFF) / 255.0f;
+        D2D1_MATRIX_3X2_F m = D2D1::Matrix3x2F::Translation(-ox, -oy) * D2D1::Matrix3x2F::Scale(240.0f / cw, 192.0f / ch);
+        if (seed & 0x10000) m = m * D2D1::Matrix3x2F::Scale(D2D1::SizeF(-1.0f, 1.0f), D2D1::Point2F(120.0f, 96.0f));
+        bitmap_brush(bitmap, m, back_brush);
+        const auto mini = skin->mini->GetPixelSize();
+        bitmap_brush(skin->mini.get(),
+                     D2D1::Matrix3x2F::Scale(w / static_cast<float>(mini.width), h / static_cast<float>(mini.height)) * m,
+                     front_brush);
+    }
+    if (back_brush.get()) dc->FillGeometry(folder_card_back_.get(), back_brush.get());
+    else dc->FillGeometry(folder_card_back_.get(), solid(D2D1::ColorF(swatch)));
+    dc->FillGeometry(folder_card_back_.get(), folder_card_sheen_.get());
+    dc->DrawGeometry(folder_card_back_.get(), solid(D2D1::ColorF(1.0f, 1.0f, 1.0f, tone == 0 ? 0.6f : 0.22f)), 0.8f);
+    // Hover: up to four pages fan out of the pocket, behind the flap.
+    if (!empty && folder_card_fan_ && t > 0.002f && side >= 48.0f) {
+        struct Fan { float dx, dy, angle; };
+        static constexpr Fan kFan[4] = {{-30.0f, -108.0f, -9.0f}, {-10.0f, -124.0f, -3.0f},
+                                        {10.0f, -120.0f, 3.5f}, {30.0f, -104.0f, 9.0f}};
+        for (int i = 0; i < 4; ++i) {
+            const bool dark_page = ((seed >> 5) + static_cast<uint32_t>(i)) % 2 == 0;
+            dc->SetTransform(D2D1::Matrix3x2F::Translation(45.0f + 4.0f * i, 86.0f + 2.0f * i) *
+                             D2D1::Matrix3x2F::Rotation(kFan[i].angle * t, D2D1::Point2F(120.0f, 190.0f)) *
+                             D2D1::Matrix3x2F::Translation(kFan[i].dx * t, kFan[i].dy * t) * card);
+            const auto page = D2D1::RoundedRect(D2D1::RectF(0.0f, 0.0f, 150.0f, 100.0f), 8.0f, 8.0f);
+            dc->FillRoundedRectangle(page, solid(D2D1::ColorF(dark_page ? 0x1C1C1F : 0xFAFAFA)));
+            dc->DrawRoundedRectangle(page, solid(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.18f)), 0.6f);
+            const D2D1_COLOR_F ink = dark_page ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f) : D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f);
+            const auto bar = [&](float l, float tp, float r, float b, float a) {
+                D2D1_COLOR_F c = ink;
+                c.a = a;
+                dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(l, tp, r, b), (b - tp) * 0.5f, (b - tp) * 0.5f),
+                                         solid(c));
+            };
+            const float title = 46.0f + static_cast<float>((seed >> (i * 3)) & 15) * 2.0f;
+            bar(10.0f, 7.0f, 10.0f + title, 12.0f, 0.7f);  // file name
+            bar(124.0f, 8.0f, 140.0f, 11.5f, 0.35f);       // its type
+            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(2.0f, 18.0f, 148.0f, 98.0f), 6.0f, 6.0f),
+                                     solid(dark_page ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.05f) : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.035f)));
+            bar(10.0f, 30.0f, 106.0f, 34.0f, 0.22f);
+            bar(10.0f, 40.0f, 130.0f, 44.0f, 0.14f);
+            bar(10.0f, 50.0f, 80.0f, 54.0f, 0.14f);
+        }
         dc->SetTransform(card);
     }
-    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(8.0f, 115.0f, 248.0f, 244.0f), 12.0f, 12.0f),
-                             brush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.08f)));
-    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(8.0f, 118.0f, 248.0f, 244.0f), 12.0f, 12.0f), brush(front));
-    dc->DrawLine({20.0f, 119.6f}, {236.0f, 119.6f}, brush(D2D1::ColorF(1.0f, 1.0f, 1.0f, dark ? 0.28f : 0.55f)), 1.6f);
+    // Frosted front flap: a soft edge above it, the blurred cover, the glass
+    // veil, a specular glow that brightens on hover, and a lit rim.
+    dc->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, -2.5f) * card);
+    dc->FillGeometry(folder_card_front_.get(), solid(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.14f)));
+    dc->SetTransform(card);
+    if (front_brush.get()) dc->FillGeometry(folder_card_front_.get(), front_brush.get());
+    else {
+        const D2D1_COLOR_F c = D2D1::ColorF(swatch);
+        dc->FillGeometry(folder_card_front_.get(), solid(D2D1::ColorF(c.r + (1.0f - c.r) * 0.2f, c.g + (1.0f - c.g) * 0.2f,
+                                                                       c.b + (1.0f - c.b) * 0.2f)));
+    }
+    dc->FillGeometry(folder_card_front_.get(), folder_card_veil_[tone].get());
+    folder_card_spec_[tone]->SetOpacity(0.55f + 0.45f * std::clamp(t, 0.0f, 1.0f));
+    dc->FillGeometry(folder_card_front_.get(), folder_card_spec_[tone].get());
+    dc->DrawGeometry(folder_card_front_.get(), folder_card_rim_[tone].get(), 1.3f);
+    dc->SetTransform(box);
     if (layered) dc->PopLayer();
     dc->SetTransform(previous);
+}
+
+// Settings 卡片封面 tiles: the real card at tile size; 混搭 shows three.
+void MainRenderer::DrawFolderCardTile(ID2D1DeviceContext* dc, const D2D1_RECT_F& r, int preset) {
+    const float saved_lift = folder_card_lift_;
+    folder_card_lift_ = 0.0f;
+    const float cx = (r.left + r.right) * 0.5f, cy = (r.top + r.bottom) * 0.5f;
+    const float width = std::min((r.right - r.left) * 0.8f, (r.bottom - r.top) * 0.8f * 1.25f);
+    const auto one = [&](float x, float y, float w, int cover, uint32_t seed) {
+        const float side = w * 256.0f / 240.0f;
+        const float left = x - side * 0.5f, top = y - side * (148.0f / 256.0f);  // card centre: 52 + 96
+        DrawFolderCard(dc, D2D1::RectF(left, top, left + side, top + side), cover, seed, nullptr, 1.0f, true, false,
+                       nullptr);
+    };
+    if (preset <= 0) {
+        one(cx - width * 0.17f, cy - width * 0.08f, width * 0.66f, 2, 0x3412u);
+        one(cx + width * 0.17f, cy - width * 0.04f, width * 0.66f, 0, 0x8051u);
+        one(cx, cy + width * 0.07f, width * 0.66f, 3, 0x2266u);
+    } else {
+        one(cx, cy, width, std::min(preset, 7) - 1, 0x4040u);
+    }
+    folder_card_lift_ = saved_lift;
 }
 
 PreviewDrawResult MainRenderer::DrawEntryThumbnail(ID2D1DeviceContext* dc,
@@ -2721,40 +3034,17 @@ PreviewDrawResult MainRenderer::DrawEntryThumbnail(ID2D1DeviceContext* dc,
         const uint32_t folder_pixels = edge <= 64.0f ? 64 : edge <= 128.0f ? 128 :
                                        edge <= 256.0f ? 256 : 512;
         if (card) {
-            // The cover once the host has baked it; until then, and for folders
-            // without a picture, the tinted card (never the shell icon, so a
-            // tile does not change shape when its cover arrives).
-            // Hover lifts the baked card by the same 7/256 as the tinted one,
-            // over a shadow that stays put; the artwork rect does not move.
-            const float side = std::min(dest.right - dest.left, dest.bottom - dest.top);
-            const float up = folder_card_lift_ * side * (7.0f / 256.0f);
-            D2D1_MATRIX_3X2_F before;
-            dc->GetTransform(&before);
-            const auto lifted = [&] {
-                if (up <= 0.0f) return;
-                const float x0 = dest.left + (dest.right - dest.left - side) * 0.5f;
-                const float y0 = align_bottom ? dest.bottom - side : dest.top + (dest.bottom - dest.top - side) * 0.5f;
-                const float u = side / 256.0f;
-                MakeBrush(dc, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.16f * folder_card_lift_ * opacity), brFolderCard_);
-                dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x0 + 12.0f * u, y0 + 72.0f * u, x0 + 244.0f * u,
-                    y0 + 247.0f * u), 12.0f * u, 12.0f * u), brFolderCard_.get());
-                dc->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, -up) * before);
-            };
-            // The shadow goes under the bitmap, so it follows the last frame's
-            // result (the lift starts at 0, before the shadow could show).
-            FolderCardHover* hov = up <= 0.0f ? nullptr
-                : folder_card_hover_[0].path == entry.path ? &folder_card_hover_[0]
-                : folder_card_hover_[1].path == entry.path ? &folder_card_hover_[1] : nullptr;
-            if (hov && hov->cover) lifted();
-            else if (up > 0.0f) dc->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, -up) * before);
-            const bool drew = folder_thumbnails_enabled_ && !entry.cloud_recall &&
+            // Glass card: the folder's own look, else its first picture once
+            // the host has scaled it, else its tag or the chosen texture. Never
+            // the shell icon, so a tile keeps its shape while a cover arrives.
+            const uint32_t seed = FolderCardSeed(entry.path);
+            bool want_photo = false;
+            const int cover = FolderCardCoverFor(entry, false, seed, &want_photo);
+            ComPtr<ID2D1Bitmap> photo;
+            if (want_photo && !entry.cloud_recall)
                 folder_thumbnail_cache_.Draw(dc, dest, entry.path, entry.attrs, folder_pixels, generation,
-                    entry.modified_value, entry.size_value, opacity, align_bottom, artwork, false, true) ==
-                    PreviewDrawResult::Bitmap;
-            dc->SetTransform(before);
-            if (hov) hov->cover = drew;
-            if (drew) return PreviewDrawResult::Bitmap;
-            DrawFolderCard(dc, dest, entry, opacity, false, align_bottom, artwork);
+                    entry.modified_value, entry.size_value, opacity, align_bottom, nullptr, false, true, &photo);
+            DrawFolderCard(dc, dest, cover, seed, photo.get(), opacity, false, align_bottom, artwork);
             return PreviewDrawResult::Bitmap;
         }
         return folder_thumbnail_cache_.Draw(dc, dest, entry.path, entry.attrs, folder_pixels,
@@ -6831,7 +7121,9 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                 folder_card_lift_ = folder_card_style_ && iconGrid && e.is_dir && !e.record_only && !IsHighContrast()
                     ? FolderCardLift(e.path, hover) : 0.0f;
                 if (empty_folder && iconGrid && folder_card_style_ && !IsHighContrast()) {
-                    DrawFolderCard(dc, thumbRect, e, hidden_alpha * icon_fade, true, true, &artwork);
+                    const uint32_t seed = FolderCardSeed(e.path);
+                    DrawFolderCard(dc, thumbRect, FolderCardCoverFor(e, true, seed, nullptr), seed, nullptr,
+                                   hidden_alpha * icon_fade, true, true, &artwork);
                     artwork_hit_valid = true;
                 } else if (empty_folder) {
                     // Both forms put their ink at x 1/12..11/12, y 1/6..5/6: rest it

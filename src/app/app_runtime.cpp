@@ -3051,6 +3051,10 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     vm.settings_list_selection_outline = s.appPrefs.list_selection_outline;
     vm.settings_list_thumbnail_badges = s.appPrefs.list_thumbnail_badges;
     vm.settings_folder_card_style = s.appPrefs.folder_card_style;
+    vm.settings_folder_card_preset = s.appPrefs.folder_card_preset;
+    vm.settings_folder_card_photos = s.appPrefs.folder_card_photos;
+    vm.settings_folder_card_tags = s.appPrefs.folder_card_tags;
+    vm.settings_folder_card_fan = s.appPrefs.folder_card_fan;
     vm.settings_media_columns = s.appPrefs.media_columns;
     vm.settings_mtime = app::MtimeHintFromPrefs(s.appPrefs);
     vm.settings_mtime.tree = s.appPrefs.list_mtime_tree;   // the switch shows the pref itself
@@ -3988,6 +3992,7 @@ std::wstring TooltipForHover(AppState& s) {
             ? I::TooltipClearBackground : I::TooltipChooseBackground);
     case R::SettingsDensity: return text(I::SettingsRowHeight);
     case R::SettingsFolderSort: return text(I::SettingsFolderSort);
+    case R::SettingsFolderLook: return text(I::FolderCardLook);
     case R::SettingsStartupOpen: return text(I::SettingsStartupOpen);
     case R::SettingsNotifyIcon: return text(I::SettingsNotifyIcon);
     case R::SettingsNewTabOpen: return text(I::SettingsNewTabOpen);

@@ -331,6 +331,20 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         l.list_style_row[0]=row(64);   // smart date
         for(int i=2;i<8;++i) l.list_style_row[i]=row(64);
         {
+            // 卡片封面 under 卡片式文件夹: the eight textures as tiles below the title.
+            const float inner=right-left-child_inset-32*scale;
+            const int cols=inner>=8*76*scale ? 8 : 4;
+            const float tw=(std::min)(96*scale,inner/cols), th=tw*0.8f+22*scale;
+            const int rows=8/cols;
+            l.folder_look_row=row(60.0f+rows*(th+6*scale)/scale+8.0f,true);
+            for(int i=0;i<8;++i) {
+                const float tx=l.folder_look_row.left+16*scale+(i%cols)*tw;
+                const float ty=l.folder_look_row.top+58*scale+(i/cols)*(th+6*scale);
+                l.folder_look_tile[i]=D2D1::RectF(tx+3*scale,ty,tx+tw-3*scale,ty+th);
+            }
+        }
+        for(int i=8;i<11;++i) l.list_style_row[i]=row(64,true);
+        {
             // 缩略图缓存: title, description, then the usage bar; the button
             // is as wide as its longest label so it does not jump.
             l.thumb_cache_row=row(narrow ? 108.0f : 88.0f);

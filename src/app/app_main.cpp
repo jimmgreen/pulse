@@ -1,4 +1,5 @@
 #include "picker_saved_followup.h"
+#include "folder_look.h"
 #include "../common/picker_save_request.h"
 #include "win_e_fast_entry.h"
 #include "native_explorer.h"
@@ -1763,8 +1764,10 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             s->savedSearches.Load();
             SyncSavedSearchSidebar(*s);
             s->places.Load();
-            if (!s->isolatedTest || s->isolatedTestPersist)
+            if (!s->isolatedTest || s->isolatedTestPersist) {
                 app::AliasStore::Instance().Load(app::GetPulseDataDir() + L"\\aliases.json");
+                app::FolderLookStore::Instance().Load(app::GetPulseDataDir() + L"\\folder_looks.json");
+            }
             app::AliasStore::PinyinHook() = [](std::wstring_view name, std::wstring_view query) {
                 return index::PinyinEligible(query) && static_cast<bool>(index::FindPinyinMatch(name, query));
             };
@@ -1893,6 +1896,8 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             s->ctxMenuPrefs.BuiltinOrder(app::BuiltinMenuSurface::RowButtons)));
         s->renderer.SetThumbnailBadges(s->appPrefs.list_thumbnail_badges);
         s->renderer.SetFolderCardStyle(s->appPrefs.folder_card_style);
+        s->renderer.SetFolderCardLook(s->appPrefs.folder_card_preset, s->appPrefs.folder_card_photos,
+            s->appPrefs.folder_card_tags, s->appPrefs.folder_card_fan);
         app::InstallMediaColumns();
         app::SetMediaColumnsEnabled(s->appPrefs.media_columns);
         app::InstallExtensionColumns();
@@ -3636,6 +3641,8 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
                                            i < completed.destinations.size(); ++i) {
                             // 别名 follow renames, drags, cut-paste and their undo.
                             app::AliasStore::Instance().Move(completed.sources[i],
+                                                             completed.destinations[i]);
+                            app::FolderLookStore::Instance().Move(completed.sources[i],
                                                              completed.destinations[i]);
                             FollowMovedFolder(*s, completed.sources[i], completed.destinations[i]);
                             // Only the items that really moved / were renamed:

@@ -183,6 +183,7 @@ enum MenuCmd : int {
     CmdAiOrganizeHere = 5201,
     CmdDupKeepThis = 5202,               // 重复文件 tab row: 只保留这份
     CmdDupReapplyRules = 5203,           // 重复文件 tab row: 按规则重新标
+    CmdFolderLookBase = 5210,            // 文件夹外观 ▸ (folder cards): + FolderLookStore value (0..16); +19 colour strip
     CmdShellStaticBase = 6000,
     CmdShellComBase = 8000,
     CmdShellComLast = CmdShellComBase + 0x7FFF, // live and predicted Shell menu IDs

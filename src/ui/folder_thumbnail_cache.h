@@ -33,7 +33,8 @@ public:
     PreviewDrawResult Draw(ID2D1DeviceContext* dc, const D2D1_RECT_F& dest,
         const std::wstring& path, DWORD attrs, uint32_t pixel_size, uint64_t generation,
         uint64_t modified, uint64_t size, float opacity, bool align_bottom,
-        D2D1_RECT_F* artwork, bool single = false, bool card = false);
+        D2D1_RECT_F* artwork, bool single = false, bool card = false,
+        ID2D1Bitmap** card_bitmap = nullptr);  // card: the bitmap (AddRef'd), not drawn
 private:
     friend struct FolderThumbnailCacheTestAccess;
     struct Visible {

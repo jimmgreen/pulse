@@ -471,90 +471,48 @@ bool Render(std::vector<Picture>& pictures, UINT cap, bool single, std::vector<u
     Gdiplus::Pen outline(Gdiplus::Color(46,150,90,0),1.0f); g.DrawPath(&outline,&front);
     g.Flush(Gdiplus::FlushIntentionSync); return g.GetLastStatus() == Gdiplus::Ok;
 }
-// Folder card style: the first picture fills a tabbed card and shows through a
-// frosted front leaf. Everything is baked here, off the UI thread and into the
-// same disk cache, so the list draws one bitmap per card. Both fills go through
-// 1:1 texture brushes, so the outline stays antialiased (GDI+ clips do not).
-// The 256-unit geometry matches MainRenderer::DrawFolderCard.
-void CardBackPath(Gdiplus::GraphicsPath& p) {
-    p.AddArc(8.0f, 52.0f, 16.0f, 16.0f, 180.0f, 90.0f);
-    p.AddLine(16.0f, 52.0f, 84.0f, 52.0f);
-    p.AddBezier(84.0f, 52.0f, 90.0f, 52.0f, 93.0f, 54.0f, 96.0f, 57.0f);
-    p.AddLine(96.0f, 57.0f, 101.0f, 62.0f);
-    p.AddBezier(101.0f, 62.0f, 103.0f, 63.5f, 105.0f, 64.0f, 108.0f, 64.0f);
-    p.AddLine(108.0f, 64.0f, 236.0f, 64.0f);
-    p.AddArc(224.0f, 64.0f, 24.0f, 24.0f, 270.0f, 90.0f);
-    p.AddLine(248.0f, 76.0f, 248.0f, 232.0f);
-    p.AddArc(224.0f, 220.0f, 24.0f, 24.0f, 0.0f, 90.0f);
-    p.AddLine(236.0f, 244.0f, 20.0f, 244.0f);
-    p.AddArc(8.0f, 220.0f, 24.0f, 24.0f, 90.0f, 90.0f);
-    p.CloseFigure();
-}
+// Folder card style: the first picture, cropped to the card (5:4), fills the
+// top four fifths; below it, in the left quarter, a blurred copy for the
+// frosted flap. MainRenderer::DrawFolderCard builds the glass card from the
+// two (bitmap brushes, no live blur). The gap rows repeat the cover's last
+// row, so sampling at the card's bottom edge never bleeds.
 bool RenderCard(Picture& pic, UINT cap, std::vector<uint8_t>& out) {
-    if (pic.data.empty() || !pic.width || !pic.height || !EnsureGdiPlusStarted()) return false;
-    constexpr float L = 8.0f, T = 52.0f, R = 248.0f, B = 244.0f, kLeaf = 118.0f;
-    const float k = static_cast<float>(cap) / 256.0f;
-    const INT tw = std::max(1, static_cast<INT>(std::ceil((R - L) * k)));
-    const INT th = std::max(1, static_cast<INT>(std::ceil((B - T) * k)));
+    if (pic.data.empty() || !pic.width || !pic.height || cap < 32 || !EnsureGdiPlusStarted()) return false;
+    const INT side = static_cast<INT>(cap);
+    const INT cover_h = (side * 4 + 2) / 5, mini_top = cover_h + 2;
+    const INT mini_w = std::max<INT>(8, side / 4), mini_h = side - mini_top;
     Gdiplus::Bitmap image(static_cast<INT>(pic.width), static_cast<INT>(pic.height),
         static_cast<INT>(pic.width * 4), PixelFormat32bppPARGB, pic.data.data());
     const float pw = static_cast<float>(pic.width), ph = static_cast<float>(pic.height);
-    const float fit = std::max((R - L) / pw, (B - T) / ph);
-    const float sw = (R - L) / fit, sh = (B - T) / fit, sx = (pw - sw) / 2, sy = (ph - sh) / 2;
-    Gdiplus::Bitmap cover(tw, th, PixelFormat32bppPARGB), frost(tw, th, PixelFormat32bppPARGB);
+    const float fit = std::max(static_cast<float>(side) / pw, static_cast<float>(cover_h) / ph);
+    const float sw = static_cast<float>(side) / fit, sh = static_cast<float>(cover_h) / fit;
+    const float sx = (pw - sw) / 2, sy = (ph - sh) / 2;
+    out.assign(size_t(cap) * cap * 4, 0);
     {
-        Gdiplus::Graphics c(&cover);
-        c.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-        c.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
-        c.DrawImage(&image, Gdiplus::RectF(0.0f, 0.0f, static_cast<float>(tw), static_cast<float>(th)),
-            sx, sy, sw, sh, Gdiplus::UnitPixel);
-    }
-    {
+        Gdiplus::Bitmap bitmap(side, side, side * 4, PixelFormat32bppPARGB, out.data());
+        Gdiplus::Graphics g(&bitmap);
+        g.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+        Gdiplus::ImageAttributes wrap; wrap.SetWrapMode(Gdiplus::WrapModeTileFlipXY);
+        g.DrawImage(&image, Gdiplus::RectF(0.0f, 0.0f, static_cast<float>(side), static_cast<float>(cover_h)),
+            sx, sy, sw, sh, Gdiplus::UnitPixel, &wrap);
         // A free blur: the picture shrunk to 24x19, stretched back bilinearly.
         Gdiplus::Bitmap tiny(24, 19, PixelFormat32bppPARGB);
         {
             Gdiplus::Graphics t(&tiny);
             t.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
-            t.DrawImage(&image, Gdiplus::RectF(0.0f, 0.0f, 24.0f, 19.0f), sx, sy, sw, sh, Gdiplus::UnitPixel);
+            t.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+            t.DrawImage(&image, Gdiplus::RectF(0.0f, 0.0f, 24.0f, 19.0f), sx, sy, sw, sh, Gdiplus::UnitPixel, &wrap);
         }
-        Gdiplus::Graphics f(&frost);
-        f.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
-        f.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
-        Gdiplus::ImageAttributes wrap; wrap.SetWrapMode(Gdiplus::WrapModeTileFlipXY);
-        f.DrawImage(&tiny, Gdiplus::Rect(0, 0, tw, th), 0, 0, 24, 19, Gdiplus::UnitPixel, &wrap);
-        const float top = (kLeaf - T) * k;
-        Gdiplus::LinearGradientBrush milk(Gdiplus::PointF(0.0f, top - 1.0f), Gdiplus::PointF(0.0f, static_cast<float>(th) + 1.0f),
-            Gdiplus::Color(112, 255, 255, 255), Gdiplus::Color(158, 255, 255, 255));
-        f.FillRectangle(&milk, 0.0f, top, static_cast<float>(tw), static_cast<float>(th) - top);
+        g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
+        g.DrawImage(&tiny, Gdiplus::Rect(0, mini_top, mini_w, mini_h), 0, 0, 24, 19, Gdiplus::UnitPixel, &wrap);
+        g.Flush(Gdiplus::FlushIntentionSync);
+        if (g.GetLastStatus() != Gdiplus::Ok) return false;
     }
-    out.assign(size_t(cap) * cap * 4, 0);
-    Gdiplus::Bitmap bitmap(static_cast<INT>(cap), static_cast<INT>(cap), static_cast<INT>(cap * 4), PixelFormat32bppPARGB, out.data());
-    Gdiplus::Graphics g(&bitmap); g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    g.ScaleTransform(k, k);
-    Gdiplus::GraphicsPath ground; ground.AddEllipse(18.0f, 234.0f, 220.0f, 16.0f);
-    Gdiplus::PathGradientBrush ground_brush(&ground);
-    ground_brush.SetCenterColor(Gdiplus::Color(48, 0, 0, 0));
-    Gdiplus::Color ground_edge(0, 0, 0, 0); INT edge_count = 1;
-    ground_brush.SetSurroundColors(&ground_edge, &edge_count);
-    g.FillPath(&ground_brush, &ground);
-    const auto place = [&](Gdiplus::TextureBrush& brush) {
-        brush.ScaleTransform(1.0f / k, 1.0f / k);
-        brush.TranslateTransform(L, T, Gdiplus::MatrixOrderAppend);
-    };
-    Gdiplus::GraphicsPath back; CardBackPath(back);
-    Gdiplus::TextureBrush cover_brush(&cover, Gdiplus::WrapModeClamp); place(cover_brush);
-    g.FillPath(&cover_brush, &back);
-    // Lift the leaf off the picture (the band's straight ends lie on the card edges).
-    Gdiplus::LinearGradientBrush shade(Gdiplus::PointF(0.0f, 103.5f), Gdiplus::PointF(0.0f, kLeaf + 0.5f),
-        Gdiplus::Color(0, 0, 0, 0), Gdiplus::Color(52, 0, 0, 0));
-    g.FillRectangle(&shade, L, 104.0f, R - L, kLeaf - 104.0f);
-    Gdiplus::GraphicsPath leaf; Rounded(leaf, L, kLeaf, R - L, B - kLeaf, 12.0f);
-    Gdiplus::TextureBrush frost_brush(&frost, Gdiplus::WrapModeClamp); place(frost_brush);
-    g.FillPath(&frost_brush, &leaf);
-    Gdiplus::Pen lit(Gdiplus::Color(235, 255, 255, 255), 1.4f);
-    g.DrawLine(&lit, L + 10.0f, kLeaf + 1.0f, R - 10.0f, kLeaf + 1.0f);
-    Gdiplus::Pen rim(Gdiplus::Color(30, 0, 0, 0), 1.0f); g.DrawPath(&rim, &back);
-    g.Flush(Gdiplus::FlushIntentionSync); return g.GetLastStatus() == Gdiplus::Ok;
+    for (INT y = cover_h; y < mini_top; ++y)
+        std::copy_n(out.data() + size_t(cover_h - 1) * cap * 4, size_t(cap) * 4, out.data() + size_t(y) * cap * 4);
+    return true;
 }
 } // namespace
 
@@ -608,7 +566,7 @@ bool DecodeFolderThumbnail(const std::wstring& path, UINT pixels, std::vector<ui
     uint64_t key = HashText(1469598103934665603ull, path);
     key = HashBytes(key, &cap, sizeof(cap)); key = HashBytes(key, &single, sizeof(single));
     constexpr unsigned style = 6; key = HashBytes(key, &style, sizeof(style));
-    if (card) { constexpr unsigned card_style = 1; key = HashBytes(key, &card_style, sizeof(card_style)); }
+    if (card) { constexpr unsigned card_style = 2; key = HashBytes(key, &card_style, sizeof(card_style)); }
     uint64_t signature = HashBytes(key, &directory.ftLastWriteTime, sizeof(FILETIME));
     for (const auto& entry : entries) {
         signature = HashText(signature, entry.name);

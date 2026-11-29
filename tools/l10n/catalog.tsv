@@ -2918,7 +2918,25 @@ SettingsNetworkRecentDesc	IDS_SETTINGS_NETWORK_RECENT_DESC	4118	保留最近打�
 SettingsRecentItems	IDS_SETTINGS_RECENT_ITEMS	8035	记录最近使用的文件和文件夹	Record recently used files and folders	記錄最近使用的檔案和資料夾
 SettingsRecentItemsDesc	IDS_SETTINGS_RECENT_ITEMS_DESC	8036	关闭后不再记录新项目；已有项目会保留，直到手动清除。	Turning this off stops new records; existing items remain until manually cleared.	關閉後不再記錄新項目；現有項目會保留，直到手動清除。
 FolderCardStyle	IDS_FOLDER_CARD_STYLE	8037	卡片式文件夹	Folder cards	卡片式資料夾
-FolderCardStyleDesc	IDS_FOLDER_CARD_STYLE_DESC	8038	图标视图中文件夹显示为卡片：有图片时以第一张图片作封面，否则按文件夹类型或标签着色。	In icon views, folders appear as cards: the first picture inside becomes the cover, otherwise the card takes the folder's kind or tag color.	圖示檢視中資料夾顯示為卡片：有圖片時以第一張圖片作封面，否則依資料夾類型或標籤著色。
+FolderCardStyleDesc	IDS_FOLDER_CARD_STYLE_DESC	8038	图标视图中文件夹显示为玻璃质感卡片：封面来自文件夹里的图片、标签颜色或下面选择的质感。	In icon views, folders appear as glass cards: the cover comes from a picture inside, a tag color, or the texture chosen below.	圖示檢視中資料夾顯示為玻璃質感卡片：封面來自資料夾裡的圖片、標籤顏色或下面選擇的質感。
+FolderCardLook	IDS_FOLDER_CARD_LOOK	8039	卡片封面	Card cover	卡片封面
+FolderCardLookDesc	IDS_FOLDER_CARD_LOOK_DESC	8040	没有图片和标签颜色的文件夹使用这里的质感；右键文件夹可单独设置外观	Folders without a picture or tag color use this texture; right-click a folder to give it its own look	沒有圖片和標籤顏色的資料夾使用這裡的質感；右鍵資料夾可單獨設定外觀
+FolderCardMix	IDS_FOLDER_CARD_MIX	8041	混搭	Mix	混搭
+FolderCardSilver	IDS_FOLDER_CARD_SILVER	8042	银丝	Silver	銀絲
+FolderCardChampagne	IDS_FOLDER_CARD_CHAMPAGNE	8043	香槟	Champagne	香檳
+FolderCardViolet	IDS_FOLDER_CARD_VIOLET	8044	紫铜	Violet	紫銅
+FolderCardCrimson	IDS_FOLDER_CARD_CRIMSON	8045	绯红	Crimson	緋紅
+FolderCardJade	IDS_FOLDER_CARD_JADE	8046	墨绿金	Jade	墨綠金
+FolderCardMist	IDS_FOLDER_CARD_MIST	8047	雾蓝	Mist	霧藍
+FolderCardPlum	IDS_FOLDER_CARD_PLUM	8048	暗夜	Plum	暗夜
+FolderCardPhotos	IDS_FOLDER_CARD_PHOTOS	8049	用图片作封面	Pictures as covers	用圖片作封面
+FolderCardPhotosDesc	IDS_FOLDER_CARD_PHOTOS_DESC	8050	文件夹里有图片时，以第一张图片作封面	A folder with pictures uses the first one as its cover	資料夾裡有圖片時，以第一張圖片作封面
+FolderCardTags	IDS_FOLDER_CARD_TAGS	8051	按标签着色	Color by tag	依標籤著色
+FolderCardTagsDesc	IDS_FOLDER_CARD_TAGS_DESC	8052	带标签的文件夹使用第一个标签的颜色	Tagged folders take the color of their first tag	有標籤的資料夾使用第一個標籤的顏色
+FolderCardFan	IDS_FOLDER_CARD_FAN	8053	悬停展开	Fan out on hover	停留時展開
+FolderCardFanDesc	IDS_FOLDER_CARD_FAN_DESC	8054	鼠标停留在卡片上时，纸张从卡片里展开	Pointing at a card fans its pages out	滑鼠停留在卡片上時，紙張從卡片裡展開
+FolderLookMenu	IDS_FOLDER_LOOK_MENU	8055	文件夹外观	Folder look	資料夾外觀
+FolderLookDefault	IDS_FOLDER_LOOK_DEFAULT	8056	跟随设置	Follow Settings	跟隨設定
 SettingsHiddenSharesDesc	IDS_SETTINGS_HIDDEN_SHARES_DESC	4119	列出以 $ 结尾的共享（如 C$、ADMIN$），通常只有管理员会用到。	Lists shares ending in $ (like C$ and ADMIN$). Usually only administrators need them.	列出以 $ 結尾的共用（如 C$、ADMIN$），通常只有系統管理員會用到。
 SettingsLanCache	IDS_SETTINGS_LAN_CACHE	4120	发现结果保留	Keep found devices	探索結果保留
 SettingsLanCacheDesc	IDS_SETTINGS_LAN_CACHE_DESC	4121	期间回到「网络位置」直接显示上次结果；随时可按 F5 重新发现。	Until then, Network locations shows the last results. Press F5 to look again.	期間回到「網路位置」直接顯示上次結果；隨時可按 F5 重新探索。

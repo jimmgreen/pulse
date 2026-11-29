@@ -851,6 +851,12 @@ void SettingsController::RowHeight(int index) {
         SaveAndApply(SettingsEffect::RowHeight);
 }
 
+void SettingsController::FolderCardPreset(int index) {
+    if (index < 0 || index > 7 || prefs_->folder_card_preset == index) return;
+    prefs_->folder_card_preset = index;
+    SaveAndApply(SettingsEffect::ListStyle);
+}
+
 void SettingsController::FolderSort(int index) {
     static constexpr int values[] = {0, 1, 2};
     if (prefs_ && SelectValue(index, values, prefs_->folder_sort_mode))
@@ -1460,6 +1466,15 @@ void SettingsController::ToggleUi(int index) {
         SaveAndApply(SettingsEffect::ListStyle);
     } else if (index == 87) {
         prefs_->folder_card_style = !prefs_->folder_card_style;
+        SaveAndApply(SettingsEffect::ListStyle);
+    } else if (index == 88) {
+        prefs_->folder_card_photos = !prefs_->folder_card_photos;
+        SaveAndApply(SettingsEffect::ListStyle);
+    } else if (index == 89) {
+        prefs_->folder_card_tags = !prefs_->folder_card_tags;
+        SaveAndApply(SettingsEffect::ListStyle);
+    } else if (index == 90) {
+        prefs_->folder_card_fan = !prefs_->folder_card_fan;
         SaveAndApply(SettingsEffect::ListStyle);
     } else if (index == 80) {
         prefs_->media_columns = !prefs_->media_columns;

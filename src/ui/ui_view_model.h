@@ -1584,6 +1584,10 @@ struct WindowViewModel {
     bool settings_list_selection_outline = false;
     bool settings_list_thumbnail_badges = true;
     bool settings_folder_card_style = false;
+    int settings_folder_card_preset = 0;
+    bool settings_folder_card_photos = true;
+    bool settings_folder_card_tags = true;
+    bool settings_folder_card_fan = true;
     bool settings_media_columns = true;
     // 缩略图缓存 row: 0 counting, 1 ready, 2 clearing, 3 cleared, 4 no cache
     // folder (SettingsController::ThumbCacheState).
@@ -1907,6 +1911,7 @@ struct HitTestResult {
         SettingsMtimeRange,
         SettingsMtimePalette,
         SettingsFolderSort,
+        SettingsFolderLook,
         SettingsStartupOpen,
         SettingsNotifyIcon,
         SettingsTabActiveStyle, SettingsTabLayout, SettingsTabRows,

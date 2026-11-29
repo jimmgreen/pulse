@@ -66,6 +66,7 @@ inline bool IsReleaseButton(const ui::HitTestResult& hit) {
     case H::SettingsSearchClear:
     case H::SettingsDisclosure:
     case H::SettingsTheme:
+    case H::SettingsFolderLook:
     case H::SettingsDropdown:
     case H::SettingsContentAction:
     case H::AddressSearchClear:

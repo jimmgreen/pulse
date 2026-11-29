@@ -1172,6 +1172,32 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         toggle(lay.list_style_row[5],I::ListThumbnailBadges,I::ListThumbnailBadgesDesc,L"\xE8B9",vm.settings_list_thumbnail_badges,34);
         toggle(lay.list_style_row[6],I::MediaColumnsTitle,I::MediaColumnsDesc,L"\xE714",vm.settings_media_columns,80);
         toggle(lay.list_style_row[7],I::FolderCardStyle,I::FolderCardStyleDesc,L"\xE8B7",vm.settings_folder_card_style,87);
+        {
+            // 卡片封面 and the card options: faded and inert while 卡片式文件夹 is off.
+            const bool dim=dim_begin(!vm.settings_folder_card_style);
+            const auto& look=lay.folder_look_row;
+            if(look.bottom>look.top) {
+                label(D2D1::RectF(look.left,look.top,look.right,look.top+60*scale_),l10n::Get(I::FolderCardLook),
+                    l10n::Get(I::FolderCardLookDesc),L"\xE790",look.right-16*scale_);
+                const I names[]={I::FolderCardMix,I::FolderCardSilver,I::FolderCardChampagne,I::FolderCardViolet,
+                    I::FolderCardCrimson,I::FolderCardJade,I::FolderCardMist,I::FolderCardPlum};
+                for(int i=0;i<8;++i) {
+                    const auto r=lay.folder_look_tile[i];auto preview=r;preview.bottom-=22*scale_;
+                    const bool selected=vm.settings_folder_card_preset==i;
+                    MakeBrush(dc,WithAlpha(theme.text,vm.dark ? 0.05f : 0.035f),brFillHover_);
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(preview,6*scale_,6*scale_),brFillHover_.get());
+                    DrawFolderCardTile(dc,preview,i);
+                    MakeBrush(dc,selected ? theme.accent : IsHovered(vm,H::SettingsFolderLook,i) ? theme.text_secondary : theme.stroke_card,brStrokeCard_);
+                    dc->DrawRoundedRectangle(D2D1::RoundedRect(preview,6*scale_,6*scale_),brStrokeCard_.get(),selected ? 2*scale_ : 1);
+                    painter_.DrawText(l10n::Get(names[i]),D2D1::RectF(r.left,preview.bottom+3*scale_,r.right,r.bottom),
+                        compositor_->SmallFormat(),selected ? theme.accent : theme.text,fluent::HorizontalAlignment::Center);
+                }
+            }
+            toggle(lay.list_style_row[8],I::FolderCardPhotos,I::FolderCardPhotosDesc,L"\xEB9F",vm.settings_folder_card_photos,88);
+            toggle(lay.list_style_row[9],I::FolderCardTags,I::FolderCardTagsDesc,L"\xE8EC",vm.settings_folder_card_tags,89);
+            toggle(lay.list_style_row[10],I::FolderCardFan,I::FolderCardFanDesc,L"\xE8A9",vm.settings_folder_card_fan,90);
+            dim_end(dim);
+        }
         if(lay.thumb_cache_row.bottom>lay.thumb_cache_row.top) {
             // 缩略图缓存: usage bar against the 512 MB budget, then 清除缓存.
             const auto& r=lay.thumb_cache_row;

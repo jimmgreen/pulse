@@ -725,6 +725,14 @@ if(PULSE_APP_SOURCES)
     pulse_embed_release_notes(pulse)
     set_property(SOURCE src/app/pulse.rc APPEND PROPERTY OBJECT_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/global-search-logo.png"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/folder-cards/silver.jpg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/folder-cards/champagne.jpg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/folder-cards/violet.jpg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/folder-cards/crimson.jpg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/folder-cards/jade.jpg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/folder-cards/mist.jpg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/folder-cards/plum.jpg"
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/folder-cards/empty.jpg"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/app/pulse.ico"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/common/strings.rcinc"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/common/strings_zh_tw.rcinc"

@@ -106,8 +106,9 @@ int wmain(int argc, wchar_t** argv) {
     {
         const auto card=[&](const fs::path& folder){return pulse::preview::DecodeFolderThumbnail(folder.wstring(),256,pixels,w,h,stride,false,false,true);};
         Check(card(root/L"input")&&w==256&&h==256&&pixels.size()==256*256*4&&pixels!=prior,"card style renders a cover card");
-        Check(pixels.size()==256*256*4&&pixels[(20*256+128)*4+3]==0&&pixels[(150*256+128)*4+3]==255&&pixels[(90*256+128)*4+3]==255,
-              "card is clear above its tab and opaque on the cover and the leaf");
+        Check(pixels.size()==256*256*4&&pixels[(20*256+128)*4+3]==255&&pixels[(200*256+128)*4+3]==255&&
+              pixels[(206*256+128)*4+3]==255&&pixels[(230*256+20)*4+3]==255&&pixels[(230*256+200)*4+3]==0,
+              "card packs the cover above and its blurred flap below");
         Check(SavePng(root/L"card.png",pixels,256),"card fixture saved");
         fs::create_directories(root/L"texts"); { std::ofstream(root/L"texts"/L"notes.txt")<<"text"; }
         Check(!card(root/L"texts"),"card style without a picture leaves the tinted card to the UI");

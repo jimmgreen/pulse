@@ -1,4 +1,5 @@
 #include "../ui/settings_page_ids.h"
+#include "folder_look.h"
 #include "extensions/native/command_contributions.h"
 #include "shell_cache_readers.h"
 #include "window_management_ui.h"
@@ -1700,7 +1701,60 @@ std::optional<app::native_explorer::Request> NativeExplorerRequestForTab(const a
 }
 }
 
+// 文件夹外观 ▸ (folder card style): follow Settings, one of the seven
+// textures, or a colour. Values are FolderLookStore's; command = base + value.
+static ui::FluentMenuItem BuildFolderLookMenu(int current) {
+    using I = l10n::StringId;
+    ui::FluentMenuItem menu;
+    menu.text = l10n::Get(I::FolderLookMenu);
+    menu.glyph = L"\xE790";  // color
+    const auto row = [&](int value, I name) {
+        ui::FluentMenuItem item;
+        item.command = app::CmdFolderLookBase + value;
+        item.text = l10n::Get(name);
+        item.radio_group = true;
+        item.radio = current == value;
+        return item;
+    };
+    menu.children.push_back(row(0, I::FolderLookDefault));
+    menu.children.back().separator_after = true;
+    static constexpr I kNames[] = {I::FolderCardSilver, I::FolderCardChampagne, I::FolderCardViolet, I::FolderCardCrimson,
+                                   I::FolderCardJade, I::FolderCardMist, I::FolderCardPlum};
+    static constexpr uint32_t kSwatch[] = {0xC3C8D0, 0xD6C3A0, 0x6E4FA8, 0xA21E14, 0x2F5A3C, 0xB8C6E3, 0x4A2F3E};
+    for (int i = 0; i < 7; ++i) {
+        auto item = row(app::kFolderLookTextureFirst + i, kNames[i]);
+        item.has_swatch = true;
+        item.swatch_color = ui::HexColor(kSwatch[i]);
+        menu.children.push_back(std::move(item));
+    }
+    menu.children.back().separator_after = true;
+    ui::FluentMenuItem colors;
+    colors.command = app::CmdFolderLookBase + 19;
+    for (int i = 0; i < app::kFolderLookColorCount; ++i) {
+        ui::FluentMenuSwatch swatch;
+        swatch.command = app::CmdFolderLookBase + app::kFolderLookColorFirst + i;
+        swatch.color = ui::HexColor(app::kFolderLookColors[i]);
+        swatch.checked = current == app::kFolderLookColorFirst + i;
+        colors.quick_swatches.push_back(std::move(swatch));
+    }
+    menu.children.push_back(std::move(colors));
+    return menu;
+}
+
+static void SetFolderLookOfSelection(AppState& s, int look) {
+    const app::Tab* tab = ActiveTab(s);
+    if (!tab || tab->SelectedCount() != 1) return;
+    const auto picked = tab->SelectedIndices();
+    if (picked.empty()) return;
+    const std::wstring folder = EntryFullPath(*tab, picked[0]);
+    if (!folder.empty() && app::FolderLookStore::Instance().Set(folder, look)) InvalidateRect(s.hwnd, nullptr, FALSE);
+}
+
 void DispatchMenuCommand(AppState& s, int cmd) {
+    if (cmd >= app::CmdFolderLookBase && cmd < app::CmdFolderLookBase + 19) {
+        SetFolderLookOfSelection(s, cmd - app::CmdFolderLookBase);
+        return;
+    }
     if (cmd == 35004) { RestoreToolbarDrag(s); return; }
     if (cmd == 35010) { ShowSortDropdown(s); return; }
     if (cmd == 35011) { ShowFilterEditor(s); return; }
@@ -2425,6 +2479,21 @@ std::vector<ui::FluentMenuItem> BuildFinderItemMenu(
         auto at = std::find_if(items.begin(), items.end(),
             [](const ui::FluentMenuItem& item) { return item.command == app::CmdCopyPath; });
         items.insert(at == items.end() ? items.end() : std::next(at), std::move(alias));
+    }
+    // 文件夹外观: one folder's own card cover, while folder cards are on (after 设置别名).
+    if (s.appPrefs.folder_card_style && tab && tab->SelectedCount() == 1 && !fs::IsVirtualPath(tab->current_path) &&
+        !IsRecycleTab(tab)) {
+        const auto picked = tab->SelectedIndices();
+        if (!picked.empty() && picked[0] >= 0 && picked[0] < static_cast<int>(tab->EntryCount()) &&
+            tab->EntryAt(static_cast<size_t>(picked[0])).is_dir) {
+            const std::wstring folder = EntryFullPath(*tab, picked[0]);
+            if (!folder.empty()) {
+                auto at = std::find_if(items.begin(), items.end(),
+                    [](const ui::FluentMenuItem& item) { return item.command == app::CmdSetAlias; });
+                items.insert(at == items.end() ? items.end() : std::next(at),
+                             BuildFolderLookMenu(app::FolderLookStore::Instance().Find(folder)));
+            }
+        }
     }
     // 加入暂存区: stage without the clipboard (after 复制路径 / 设置别名).
     if (tab && tab->SelectedCount() > 0 && !IsRecycleTab(tab) && SelectionCapsOf(s).copy) {
@@ -6729,6 +6798,8 @@ void ApplySettingsEffects(AppState& s, app::SettingsEffect effects) {
             s.ctxMenuPrefs.BuiltinOrder(app::BuiltinMenuSurface::RowButtons)));
         s.renderer.SetThumbnailBadges(s.appPrefs.list_thumbnail_badges);
         s.renderer.SetFolderCardStyle(s.appPrefs.folder_card_style);
+        s.renderer.SetFolderCardLook(s.appPrefs.folder_card_preset, s.appPrefs.folder_card_photos,
+            s.appPrefs.folder_card_tags, s.appPrefs.folder_card_fan);
         app::SetMediaColumnsEnabled(s.appPrefs.media_columns);
         app::SetExtensionColumnPrefs(s.appPrefs.extension_columns_hidden, s.appPrefs.extension_column_widths);
     }
