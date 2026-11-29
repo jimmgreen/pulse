@@ -444,6 +444,20 @@ void CheckSaveDraft(Compositor& compositor, const std::wstring& output) {
             }
             if (variant == 3 || variant == 4 || variant == 6)
                 c.options = {{501, L"UTF-8", false, false, true, true, L"编码"}};
+            if (variant == 2 && width >= 1120.0f) {
+                // Two long names and a short type note: the names take the
+                // empty row instead of being cut at 240 DIP.
+                auto wide = c;
+                wide.format_note = L"[\u6587\u4EF6](*.zip); \u00B7 .zip";
+                const std::wstring name = L"\u5DE5\u7A0B\u9879\u76EE\u8D44\u6599\u6C47\u603B\u6E05\u5355\uFF08\u53D8\u66F4\u540E\uFF09_v2.zip \u00B7 \u7248\u672C +1";
+                wide.save_suggestions = {{kPickSaveSuggestionBase, name}, {kPickSaveSuggestionBase + 1, name}};
+                const auto wl = LayoutPickerChrome(width * scale, 640 * scale, wide, painter, scale);
+                const float full = painter.MeasureButtonWidth(name) + 12.0f * scale;
+                for (const auto& r : wl.suggestion_items)
+                    Check(r.right - r.left + 0.5f >= full && Inside(r, wl.suggestions), "long suggestions use the free row for their full name", scale, variant);
+                Check(visible(wl.format_note) && !Overlaps(wl.format_note, wl.suggestion_items[1]) &&
+                    std::abs(wl.format_note.right - wl.suggestions.right) < 0.5f, "short type note keeps the right end of the row", scale, variant);
+            }
             const auto l = LayoutPickerChrome(width * scale, 640 * scale, c, painter, scale);
             const auto client = D2D1::RectF(0, 0, width * scale, 640 * scale);
             Check(Inside(l.footer, client) && std::abs(l.footer.bottom - l.footer.top - scale *

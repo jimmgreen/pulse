@@ -731,15 +731,47 @@ FolderPickerChromeLayout LayoutPickerChrome(float width, float height,
         l.suggestion_items.resize(chrome.save_suggestions.size());
         const float more_w = painter.MeasureButtonWidth(l10n::Get(l10n::StringId::More), {}, true);
         const float suggestions_right = right;
+        const float gap = Dip(scale, 6.0f);
+        // The explanation's own width (it used to reserve a fixed 360 DIP and
+        // leave most of it empty while the names beside it were cut).
+        const float note_natural = chrome.format_note.empty() ? 0.0f :
+            std::min(Dip(scale, 360.0f), CaptionWidth(painter, scale, chrome.format_note) + Dip(scale, 6.0f));
+        std::vector<float> natural(chrome.save_suggestions.size());
         float x = l.filename.left;
         for (size_t i = 0; i < chrome.save_suggestions.size(); ++i) {
-            const float suggestion_width = std::min(Dip(scale, 240.0f), painter.MeasureButtonWidth(chrome.save_suggestions[i].text) + Dip(scale, 12.0f));
+            natural[i] = painter.MeasureButtonWidth(chrome.save_suggestions[i].text) + Dip(scale, 12.0f);
+            const float suggestion_width = std::min(Dip(scale, 240.0f), natural[i]);
             const float reserve = i + 1 < chrome.save_suggestions.size() ? more_w + Dip(scale, 6.0f) : 0;
             if (x + suggestion_width + reserve > suggestions_right) {
                 l.suggestions_more = D2D1::RectF(x, y, std::min(suggestions_right, x + more_w), l.suggestions.bottom); break;
             }
             l.suggestion_items[i] = D2D1::RectF(x, y, x + suggestion_width, l.suggestions.bottom);
-            x += suggestion_width + Dip(scale, 6.0f);
+            x += suggestion_width + gap;
+        }
+        // Every name fits at its 240 DIP cap: the rest of the row goes back to
+        // the cut names (even shares, none past its full text) so a long name
+        // is not cut beside empty space. The explanation keeps its own width up
+        // to 160 DIP; past that the names come first and its tooltip has the rest.
+        if (!chrome.save_suggestions.empty() && !(l.suggestions_more.right > l.suggestions_more.left)) {
+            std::vector<float> widths(natural.size());
+            for (size_t i = 0; i < widths.size(); ++i) widths[i] = l.suggestion_items[i].right - l.suggestion_items[i].left;
+            float spare = suggestions_right - (x - gap) - (note_natural > 0.0f ? std::min(note_natural, Dip(scale, 160.0f)) + Dip(scale, 12.0f) : 0.0f);
+            for (int round = 0; round < 8 && spare > 0.5f; ++round) {
+                size_t wanting = 0;
+                for (size_t i = 0; i < widths.size(); ++i) if (widths[i] + 0.5f < natural[i]) ++wanting;
+                if (!wanting) break;
+                const float share = spare / static_cast<float>(wanting);
+                for (size_t i = 0; i < widths.size(); ++i) {
+                    if (widths[i] + 0.5f >= natural[i]) continue;
+                    const float add = std::min(share, natural[i] - widths[i]);
+                    widths[i] += add; spare -= add;
+                }
+            }
+            x = l.filename.left;
+            for (size_t i = 0; i < widths.size(); ++i) {
+                l.suggestion_items[i] = D2D1::RectF(x, y, x + widths[i], l.suggestions.bottom);
+                x += widths[i] + gap;
+            }
         }
         // Use spare space, not a reserved quota: adding a quiet explanation must
         // not hide naming actions that already fit. The type tooltip keeps it complete.
@@ -747,7 +779,7 @@ FolderPickerChromeLayout LayoutPickerChrome(float width, float height,
             (l.suggestions_more.right > l.suggestions_more.left ? l.suggestions_more.right : x) + Dip(scale, 12.0f);
         const float note_width = right - note_left;
         if (!chrome.format_note.empty() && note_width >= Dip(scale, 120.0f))
-            l.format_note = D2D1::RectF(std::max(note_left, right - Dip(scale, 360.0f)), y, right, y + Dip(scale, 30.0f));
+            l.format_note = D2D1::RectF(std::max(note_left, right - std::max(note_natural, Dip(scale, 120.0f))), y, right, y + Dip(scale, 30.0f));
     }
     return l;
 }
