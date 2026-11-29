@@ -135,6 +135,37 @@ void MainRenderer::SetCompositor(Compositor* comp) {
     app_icon_dc_ = nullptr;
     ai_panel_.ReleaseDeviceResources();
     ReleaseAiIcons();
+    // The rest drawn from the old device goes too: after a device loss the
+    // recovered window must not keep the old device (~40 MB) alive.
+    brBg_.reset(); brText_.reset(); brTextSecondary_.reset(); brTextDisabled_.reset();
+    brFillHover_.reset(); brFillPressed_.reset(); brFillSelected_.reset(); brFillInput_.reset();
+    brNameExt_.reset(); brStrokeCard_.reset(); brStrokeDivider_.reset(); brAccent_.reset();
+    brAccentHover_.reset(); brAccentText_.reset(); brTagDot_.reset(); brDanger_.reset();
+    brDangerHover_.reset(); brCapacityInk_.reset(); brCapacityStrong_.reset(); brScrollbar_.reset();
+    brIconFolder_.reset(); brIconFile_.reset(); brIconTone_.reset(); brEmptyFolder_.reset();
+    brFpsBg_.reset(); brFpsText_.reset(); brFolderCard_.reset();
+    for (auto& skin : folder_card_skins_) {
+        for (auto& level : skin.cover) level.reset();
+        skin.mini.reset();
+        skin.tried = false;
+    }
+    folder_card_tints_.clear();
+    for (int i = 0; i < 2; ++i) {
+        folder_card_veil_[i].reset();
+        folder_card_rim_[i].reset();
+        folder_card_spec_[i].reset();
+        folder_card_shadow_[i].reset();
+    }
+    folder_card_sheen_.reset();
+    folder_card_glass_built_ = -1;
+    folder_card_dc_ = nullptr;
+    empty_folder_dc_ = nullptr;
+    logo_bitmap_.reset();
+    logo_dc_ = nullptr;
+    hover_frame_bitmap_.reset();
+    hover_frame_device_.reset();
+    wall_gradient_.reset();
+    wall_gradient_device_.reset();
     compositor_ = comp;
     material_.SetCompositor(comp);
     painter_.SetCompositor(comp);

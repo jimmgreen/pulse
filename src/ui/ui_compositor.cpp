@@ -55,7 +55,11 @@ struct SharedGraphics {
 thread_local SharedGraphics* t_shared_graphics = nullptr;
 
 HRESULT CreateD3DDevice(ComPtr<ID3D11Device>& device) {
-    UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    // Pulse submits little work per frame, all from its UI threads. The
+    // driver's own threading buys nothing for that and costs ~24 threads and
+    // 10 MB of heaps on NVIDIA drivers, so it stays off.
+    UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT |
+                 D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
 #ifdef _DEBUG
     flags |= D3D11_CREATE_DEVICE_DEBUG;
 #endif

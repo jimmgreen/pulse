@@ -3736,6 +3736,20 @@ void GlobalSearchWindow::Prewarm(uint32_t delay_ms, std::function<void()> prepar
     impl_->SchedulePrewarm(delay_ms, std::move(prepare));
 }
 void GlobalSearchWindow::Shutdown() { impl_.reset(); }
+bool GlobalSearchWindow::ReleaseWhenIdle(uint64_t idle_ms) {
+    // Not built yet, still warming up, or shown: nothing to release.
+    if (!impl_ || !impl_->hwnd || impl_->prewarm_timer || IsWindowVisible(impl_->hwnd) ||
+        impl_->activation.Visibility() != app::SearchVisibility::Hidden) {
+        hidden_since_ = 0;
+        return false;
+    }
+    const uint64_t now = GetTickCount64();
+    if (!hidden_since_) hidden_since_ = now;
+    if (idle_ms && now - hidden_since_ < idle_ms) return false;
+    impl_.reset();
+    hidden_since_ = 0;
+    return true;
+}
 app::SearchVisibility GlobalSearchWindow::Visibility() const {
     return impl_ ? impl_->activation.Visibility() : app::SearchVisibility::Hidden;
 }

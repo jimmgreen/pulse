@@ -1363,6 +1363,10 @@ static void NoteUiActivity(AppState& s, HWND hwnd, bool visible) {
     SyncUiTimerRate(s, hwnd, visible);
 }
 
+// A search window not summoned for a few minutes gives back its window,
+// graphics and agents (~10 MB, 10 threads); the next summon builds it again.
+constexpr uint64_t kSearchIdleReleaseMs = 3ull * 60ull * 1000ull;
+
 static void MaintainTrayHibernation(AppState& s) {
     if (HiddenFrameBaselineForTest() || s.isolatedTest) return;
     bool any_visible = s.globalSearchWindow.Visible() || HasVisiblePinnedPreview(s.core);
@@ -1373,6 +1377,7 @@ static void MaintainTrayHibernation(AppState& s) {
     });
 
     const ULONGLONG now = GetTickCount64();
+    s.globalSearchWindow.ReleaseWhenIdle(kSearchIdleReleaseMs);
     if (!any_visible) {
         if (s.core.all_windows_hidden_since_tick == 0) {
             s.core.all_windows_hidden_since_tick = now;
