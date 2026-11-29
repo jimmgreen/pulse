@@ -39,7 +39,7 @@ set(PULSE_PICKER_INPROCESS_SOURCES
     src/ui/typography.cpp
     src/ui/ui_compositor.cpp
     src/ui/window_helpers.cpp
-    src/ui/window_material.cpp
+    ${PULSE_WINDOW_MATERIAL_SOURCES}
     src/ui/ui_pane_zoom_motion.cpp
     src/ui/ui_renderer.cpp
     src/ui/ui_column_strip.cpp

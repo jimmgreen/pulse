@@ -13,7 +13,7 @@ foreach(animation_dialog_variant IN ITEMS baseline modified rollback)
     add_executable(${animation_dialog_target} EXCLUDE_FROM_ALL
         src/bench/animation_dialog_test.cpp src/bench/child_edit_test.rc
         src/ui/typography.cpp src/ui/ui_compositor.cpp src/ui/edit_host.cpp src/ui/fluent_components.cpp
-        ${animation_menu_source} src/ui/native_menu_surface.cpp src/ui/tab_shape.cpp src/ui/window_material.cpp
+        ${animation_menu_source} src/ui/native_menu_surface.cpp src/ui/tab_shape.cpp ${PULSE_WINDOW_MATERIAL_SOURCES}
         src/ui/store_icons.cpp src/ui/product_tiles.cpp)
     if(animation_dialog_variant STREQUAL "rollback")
         target_include_directories(${animation_dialog_target} BEFORE PRIVATE "${CMAKE_SOURCE_DIR}/bench_data/animation-refine-20261124/original/src/ui")
