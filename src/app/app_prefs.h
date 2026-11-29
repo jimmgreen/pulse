@@ -223,6 +223,7 @@ struct AppPrefs {
     int preview_volume_percent = 100;
     bool preview_muted = false;
     bool preview_immersive = true;   // Quick Look photo viewer for pictures / videos
+    bool preview_filmstrip_collapsed = false;   // photo viewer: filmstrip folded to a handle (H)
     bool change_tracking_enabled = false;
     int change_tracking_days = 7;
     // system / zh-CN / en-US

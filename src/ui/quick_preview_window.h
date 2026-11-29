@@ -584,6 +584,8 @@ private:
     void PostGalleryJump(int row);
     void SetGalleryFilter(int filter);
     void ToggleImmersive();
+    void ToggleFilmstrip();
+    void DrawFilmstripHandle(ID2D1DeviceContext* dc, float alpha);
     void DrawImmersiveBackdrop(ID2D1DeviceContext* dc);
     D2D1_RECT_F BeginImmersivePicture(ID2D1DeviceContext* dc, const D2D1_RECT_F& draw, bool allowed);
     void EndImmersivePicture(ID2D1DeviceContext* dc);
@@ -612,6 +614,9 @@ private:
     D2D1_RECT_F gallery_filter_pill_{};
     D2D1_RECT_F gallery_edges_[2]{};
     D2D1_RECT_F gallery_panel_{};
+    D2D1_RECT_F gallery_fold_btn_{};   // the panel's ⌄ (collapse)
+    D2D1_RECT_F gallery_handle_{};     // the collapsed filmstrip's handle
+    bool gallery_inside_ = false;      // the pointer was over the window at the last tick
     struct GalleryTile { D2D1_RECT_F rect{}; int row = -1; };
     std::vector<GalleryTile> gallery_tiles_;
     float gallery_scroll_ = 0.0f;

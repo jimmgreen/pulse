@@ -6640,6 +6640,7 @@ enum class StringId : UINT {
     QuickLookFilterPhotos = IDS_QUICK_LOOK_FILTER_PHOTOS,
     QuickLookFilterVideos = IDS_QUICK_LOOK_FILTER_VIDEOS,
     QuickLookImmersive = IDS_QUICK_LOOK_IMMERSIVE,
+    QuickLookCollapseFilmstrip = IDS_QUICK_LOOK_COLLAPSE_FILMSTRIP,
     DockStackRemove = IDS_DOCK_STACK_REMOVE,
     DesktopGroupLock = IDS_DESKTOP_GROUP_LOCK,
     DesktopGroupLockedHint = IDS_DESKTOP_GROUP_LOCKED_HINT,

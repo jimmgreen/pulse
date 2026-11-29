@@ -6658,6 +6658,7 @@ BEGIN
     IDS_FOLDER_CARD_GLASS_CLEAR "通透"
     IDS_FOLDER_CARD_GLASS_STANDARD "标准"
     IDS_FOLDER_CARD_GLASS_FROST "浓雾"
+    IDS_QUICK_LOOK_COLLAPSE_FILMSTRIP "收起胶片栏"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13315,6 +13316,7 @@ BEGIN
     IDS_FOLDER_CARD_GLASS_CLEAR "Clear"
     IDS_FOLDER_CARD_GLASS_STANDARD "Standard"
     IDS_FOLDER_CARD_GLASS_FROST "Frosted"
+    IDS_QUICK_LOOK_COLLAPSE_FILMSTRIP "Collapse filmstrip"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

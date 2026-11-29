@@ -6650,6 +6650,7 @@
 #define IDS_QUICK_LOOK_FILTER_PHOTOS                                                     7995
 #define IDS_QUICK_LOOK_FILTER_VIDEOS                                                     7996
 #define IDS_QUICK_LOOK_IMMERSIVE                                                         7997
+#define IDS_QUICK_LOOK_COLLAPSE_FILMSTRIP                                                8062
 #define IDS_DOCK_STACK_REMOVE                                                            7993
 #define IDS_DESKTOP_GROUP_LOCK                                                           8008
 #define IDS_DESKTOP_GROUP_LOCKED_HINT                                                    8009

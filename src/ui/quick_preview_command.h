@@ -88,12 +88,14 @@ struct QuickPreviewOptions {
     int volume_percent = 100;
     bool muted = false;
     bool immersive = true;          // pictures / videos in the photo viewer layout
+    bool filmstrip_collapsed = false;   // photo viewer: filmstrip folded to a handle
     bool operator==(const QuickPreviewOptions& other) const {
         return size_mode == other.size_mode && remember_size == other.remember_size &&
                EqualRect(&remembered, &other.remembered) && space_closes == other.space_closes &&
                loop == other.loop && key_hint_left == other.key_hint_left &&
                prefer_system == other.prefer_system && volume_percent == other.volume_percent &&
-               muted == other.muted && immersive == other.immersive;
+               muted == other.muted && immersive == other.immersive &&
+               filmstrip_collapsed == other.filmstrip_collapsed;
     }
 };
 

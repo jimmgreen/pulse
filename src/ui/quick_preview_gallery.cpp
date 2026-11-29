@@ -10,8 +10,10 @@
 //
 // The filter (全部 / 图片 / 视频) drives the filmstrip and ←/→ alike. The arrows
 // and the filmstrip fade after the pointer rests for 2.5 s; any movement brings
-// them back. While a video plays the filmstrip folds away so it never sits
-// over the transport bar. Embedded previews keep the classic layout, and ⋯
+// them back; leaving the window hides them at once, and they stay while the
+// pointer is near the bottom edge. While a video plays the filmstrip folds away
+// so it never sits over the transport bar. Its ⌄ (or H) folds it to a thin
+// handle for good, giving the picture the room (options_.filmstrip_collapsed). Embedded previews keep the classic layout, and ⋯
 // switches back to it (QuickPreviewOptions::immersive, saved by the app).
 #include "quick_preview_window.h"
 #include "FluentTokens.h"
@@ -37,6 +39,7 @@ constexpr float kPanelInfo = 18.0f;
 constexpr float kPanelGap = 7.0f;
 constexpr float kPanelPadBottom = 10.0f;
 constexpr float kPanelBottom = 14.0f;     // panel to the window's bottom edge
+constexpr float kHandleBand = 16.0f;      // collapsed: the handle's strip under the picture
 constexpr float kPanelAbove = 10.0f;      // picture to the panel
 constexpr float kPanelMinWidth = 520.0f;
 constexpr float kPanelMaxWidth = 1180.0f;
@@ -61,6 +64,8 @@ constexpr uint64_t kJumpPatienceMs = 1500;
 constexpr int kHitPrev = 1;
 constexpr int kHitNext = 2;
 constexpr int kHitPanel = 3;
+constexpr int kHitFold = 4;      // the panel's ⌄
+constexpr int kHitHandle = 5;    // the collapsed filmstrip's handle
 constexpr int kHitFilter = 10;   // + visible segment
 constexpr int kHitTile = 100;    // + view row
 
@@ -236,6 +241,16 @@ void QuickPreviewWindow::ToggleImmersive() {
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
+void QuickPreviewWindow::ToggleFilmstrip() {
+    if (!Immersive()) return;
+    options_.filmstrip_collapsed = !options_.filmstrip_collapsed;
+    ReportOptions();
+    gallery_hover_ = 0;
+    gallery_activity_ = GetTickCount64();
+    StartGalleryTimer(kAnimMs);
+    InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
 // ---- Geometry ---------------------------------------------------------------
 
 float QuickPreviewWindow::GalleryPanelHeight() const noexcept {
@@ -250,7 +265,9 @@ bool QuickPreviewWindow::GalleryStripWanted() const noexcept {
 float QuickPreviewWindow::GalleryReserve() const noexcept {
     if (!Immersive() || fullscreen_) return 0.0f;
     if (!GalleryStripWanted()) return std::round(12.0f * scale_);
-    return std::round((GalleryPanelHeight() + (kPanelBottom + kPanelAbove) * scale_) * gallery_open_);
+    const float full = std::round((GalleryPanelHeight() + (kPanelBottom + kPanelAbove) * scale_) * gallery_open_);
+    // Collapsed, only the handle's thin strip stays under the picture.
+    return options_.filmstrip_collapsed ? (std::max)(std::round(kHandleBand * scale_), full) : full;
 }
 
 float QuickPreviewWindow::ImmersiveSide() const noexcept {
@@ -536,6 +553,7 @@ void QuickPreviewWindow::DrawImmersiveChrome(ID2D1DeviceContext* dc) {
     gallery_tiles_.clear();
     gallery_edges_[0] = gallery_edges_[1] = D2D1_RECT_F{};
     gallery_panel_ = D2D1_RECT_F{};
+    gallery_fold_btn_ = gallery_handle_ = D2D1_RECT_F{};
     if (!dc || !Immersive()) return;
     if (!gallery_timer_ms_) StartGalleryTimer(kPollMs);
     const float alpha = gallery_alpha_;
@@ -571,6 +589,32 @@ void QuickPreviewWindow::DrawImmersiveChrome(ID2D1DeviceContext* dc) {
         }
     }
     if (GalleryStripWanted() && gallery_open_ > 0.01f) DrawGalleryPanel(dc, alpha * gallery_open_);
+    // (Not over a full-screen video, where the transport bar has the bottom edge.)
+    if (GalleryStripWanted() && options_.filmstrip_collapsed && !(fullscreen_ && media_kind_ == 2))
+        DrawFilmstripHandle(dc, alpha * (1.0f - gallery_open_));
+}
+
+// The collapsed filmstrip: a short pill at the bottom edge; a click brings the
+// filmstrip back.
+void QuickPreviewWindow::DrawFilmstripHandle(ID2D1DeviceContext* dc, float alpha) {
+    if (alpha <= 0.01f) return;
+    const float s = scale_;
+    const float width = static_cast<float>(compositor_.Width()) - InfoDrawerWidth();
+    const float height = static_cast<float>(compositor_.Height());
+    const float cx = std::round(width * 0.5f);
+    const float cy = std::round(height - kHandleBand * 0.5f * s);
+    gallery_handle_ = D2D1::RectF(cx - 44.0f * s, height - (kHandleBand + 6.0f) * s, cx + 44.0f * s, height);
+    const bool hot = gallery_hover_ == kHitHandle;
+    const float half_w = (hot ? 26.0f : 20.0f) * s;
+    const float half_h = (hot ? 2.5f : 2.0f) * s;
+    ComPtr<ID2D1SolidColorBrush> brush;
+    dc->CreateSolidColorBrush(Black(0.30f * alpha), &brush);
+    if (!brush.get()) return;
+    const D2D1_RECT_F pill = D2D1::RectF(cx - half_w, cy - half_h, cx + half_w, cy + half_h);
+    // A dark rim keeps it visible over bright pictures in full screen.
+    dc->FillRoundedRectangle(D2D1::RoundedRect(Inflate(pill, 1.0f * s), half_h + s, half_h + s), brush.get());
+    brush->SetColor(White((hot ? 0.88f : 0.46f) * alpha));
+    dc->FillRoundedRectangle(D2D1::RoundedRect(pill, half_h, half_h), brush.get());
 }
 
 void QuickPreviewWindow::DrawGalleryPanel(ID2D1DeviceContext* dc, float alpha) {
@@ -595,6 +639,21 @@ void QuickPreviewWindow::DrawGalleryPanel(ID2D1DeviceContext* dc, float alpha) {
     dc->DrawLine(D2D1::Point2F(panel.left + radius, panel.top + 1.5f), D2D1::Point2F(panel.right - radius, panel.top + 1.5f),
                  brush.get(), 1.0f);
 
+    // ⌄ at the top-right corner folds the filmstrip away (H does the same).
+    const float fold = std::round(22.0f * s);
+    gallery_fold_btn_ = D2D1::RectF(panel.right - std::round(8.0f * s) - fold, panel.top + std::round(5.0f * s),
+                                    panel.right - std::round(8.0f * s), panel.top + std::round(5.0f * s) + fold);
+    {
+        const bool hot = gallery_hover_ == kHitFold;
+        if (hot) {
+            brush->SetColor(White(0.13f * alpha));
+            dc->FillRoundedRectangle(D2D1::RoundedRect(gallery_fold_btn_, 6.0f * s, 6.0f * s), brush.get());
+        }
+        brush->SetColor(White((hot ? 0.96f : 0.58f) * alpha));
+        if (!command_icons::DrawGlyph(dc, brush.get(), L"\xE70D", gallery_fold_btn_, 10.0f * s))
+            DrawLegacyIcon(dc, compositor_.DwriteFactory(), L"\xE70D", gallery_fold_btn_, brush.get());
+    }
+
     IDWriteTextFormat* fmt_small = compositor_.SmallFormat();
     const auto text = [&](const std::wstring& value, IDWriteTextFormat* format, const D2D1_RECT_F& rect,
                           const D2D1_COLOR_F& color, DWRITE_TEXT_ALIGNMENT align, bool bold = false) {
@@ -610,6 +669,7 @@ void QuickPreviewWindow::DrawGalleryPanel(ID2D1DeviceContext* dc, float alpha) {
     // Info line: "name  W × H" on the left, "size · RAW · DNG" on the right.
     const D2D1_RECT_F info = D2D1::RectF(panel.left + kPanelPadX * s, panel.top + kPanelPadTop * s,
                                          panel.right - kPanelPadX * s, panel.top + (kPanelPadTop + kPanelInfo) * s);
+    const float facts_right = (std::min)(info.right, gallery_fold_btn_.left - 6.0f * s);
     uint32_t pw = 0, ph = 0;
     if (media_kind_ == 2 && video_.active()) {
         const auto state = video_.Snapshot();
@@ -631,10 +691,10 @@ void QuickPreviewWindow::DrawGalleryPanel(ID2D1DeviceContext* dc, float alpha) {
     if (RawFile(item_.path)) add(L"RAW");
     add(UpperExtension(item_.path));
     const float facts_w = (std::min)((info.right - info.left) * 0.45f, UiTextWidth(facts, fmt_small));
-    text(facts, fmt_small, D2D1::RectF(info.right - facts_w, info.top, info.right, info.bottom), White(0.60f * alpha),
+    text(facts, fmt_small, D2D1::RectF(facts_right - facts_w, info.top, facts_right, info.bottom), White(0.60f * alpha),
          DWRITE_TEXT_ALIGNMENT_TRAILING);
     const float dims_w = dims.empty() ? 0.0f : UiTextWidth(dims, fmt_small);
-    const float name_room = (std::max)(0.0f, info.right - facts_w - 16.0f * s - info.left - (dims_w ? dims_w + 10.0f * s : 0.0f));
+    const float name_room = (std::max)(0.0f, facts_right - facts_w - 16.0f * s - info.left - (dims_w ? dims_w + 10.0f * s : 0.0f));
     // The name is semibold: a little wider than the regular measure.
     const float name_w = (std::min)(name_room, std::ceil(UiTextWidth(item_.name, fmt_small) * 1.07f + 2.0f * s));
     text(item_.name, fmt_small, D2D1::RectF(info.left, info.top, info.left + name_w, info.bottom), White(0.96f * alpha),
@@ -801,7 +861,9 @@ int QuickPreviewWindow::GalleryHit(POINT client) const noexcept {
     if (gallery_alpha_ <= 0.02f) return 0;
     if (GalleryInside(gallery_edges_[0], client)) return kHitPrev;
     if (GalleryInside(gallery_edges_[1], client)) return kHitNext;
+    if (GalleryInside(gallery_handle_, client)) return kHitHandle;
     if (!GalleryInside(gallery_panel_, client)) return 0;
+    if (GalleryInside(gallery_fold_btn_, client)) return kHitFold;
     for (const GalleryTile& tile : gallery_tiles_)
         if (GalleryInside(tile.rect, client)) return kHitTile + tile.row;
     return kHitPanel;
@@ -814,6 +876,8 @@ bool QuickPreviewWindow::GalleryMouseDown(POINT client) {
     if (GetFocus() != hwnd_) SetFocus(hwnd_);
     if (hit == kHitPrev || hit == kHitNext) {
         PostNavigate(hit == kHitPrev ? -1 : 1);
+    } else if (hit == kHitFold || hit == kHitHandle) {
+        ToggleFilmstrip();
     } else if (hit >= kHitFilter && hit < kHitFilter + 3) {
         SetGalleryFilter(gallery_filter_ids_[hit - kHitFilter]);
     } else if (hit >= kHitTile) {
@@ -878,23 +942,41 @@ void QuickPreviewWindow::TickGallery() {
     // The pointer is polled as well: over a video it belongs to the player's window.
     POINT cursor{};
     RECT window{};
-    if (GetCursorPos(&cursor) && GetWindowRect(hwnd_, &window) && PtInRect(&window, cursor) &&
-        (cursor.x != gallery_pointer_.x || cursor.y != gallery_pointer_.y)) {
+    const bool polled = GetCursorPos(&cursor) && GetWindowRect(hwnd_, &window);
+    const bool inside = polled && PtInRect(&window, cursor);
+    if (inside && (cursor.x != gallery_pointer_.x || cursor.y != gallery_pointer_.y)) {
         if (gallery_pointer_.x != 0 || gallery_pointer_.y != 0) gallery_activity_ = now;
         gallery_pointer_ = cursor;
+    }
+    // Leaving the window hides the chrome at once rather than after the idle
+    // wait (keys still bring it back). Only a real exit counts: a viewer opened
+    // from the keyboard with the pointer elsewhere still shows it first.
+    if (polled && gallery_inside_ && !inside && now - gallery_activity_ < kIdleMs) gallery_activity_ = now - kIdleMs;
+    if (polled) gallery_inside_ = inside;
+    // Near the bottom edge (over the filmstrip's band, or the handle's) it stays.
+    bool near_bottom = false;
+    if (inside && GalleryStripWanted() && (options_.filmstrip_collapsed || gallery_open_ > 0.5f)) {
+        POINT client = cursor;
+        ScreenToClient(hwnd_, &client);
+        const float band = options_.filmstrip_collapsed
+            ? 44.0f * scale_
+            : GalleryPanelHeight() + (kPanelBottom + kPanelAbove + 12.0f) * scale_;
+        const float height = static_cast<float>(compositor_.Height());
+        near_bottom = static_cast<float>(client.y) >= height - band && static_cast<float>(client.y) < height &&
+                      client.x >= 0 && static_cast<float>(client.x) < static_cast<float>(compositor_.Width()) - InfoDrawerWidth();
     }
     bool changed = false;
     bool animating = false;
     // Arrows and filmstrip: shown while the pointer moves or rests on them.
-    const bool held = gallery_hover_ != 0 || GetCapture() == hwnd_;
+    const bool held = GetCapture() == hwnd_ || (inside && (gallery_hover_ != 0 || near_bottom));
     const float alpha_target = held || now - gallery_activity_ < kIdleMs ? 1.0f : 0.0f;
     if (gallery_alpha_ != alpha_target) {
         gallery_alpha_ = Approach(gallery_alpha_, alpha_target, dt / (alpha_target > gallery_alpha_ ? 150.0f : 280.0f));
         changed = animating = true;
     }
-    // A playing video folds the filmstrip away.
+    // A playing video folds the filmstrip away; so does collapsing it.
     const bool playing = media_kind_ == 2 && video_.active() && video_.Snapshot().playing;
-    const float open_target = playing ? 0.0f : 1.0f;
+    const float open_target = playing || options_.filmstrip_collapsed ? 0.0f : 1.0f;
     if (gallery_open_ != open_target) {
         gallery_open_ = Approach(gallery_open_, open_target, dt / 200.0f);
         changed = animating = true;

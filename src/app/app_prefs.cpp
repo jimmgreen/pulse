@@ -159,6 +159,7 @@ void AppPrefs::ResetToDefaults() {
     preview_volume_percent = 100;
     preview_muted = false;
     preview_immersive = true;
+    preview_filmstrip_collapsed = false;
     change_tracking_enabled = false;
     change_tracking_days = 7;
     theme_mode = -1;
@@ -454,6 +455,8 @@ std::wstring AppPrefs::ToJson() const {
     out += preview_muted ? L"true" : L"false";
     out += L",\n  \"preview_immersive\":";
     out += preview_immersive ? L"true" : L"false";
+    out += L",\n  \"preview_filmstrip_collapsed\":";
+    out += preview_filmstrip_collapsed ? L"true" : L"false";
     out += L",\n  \"change_tracking_enabled\":";
     out += change_tracking_enabled ? L"true" : L"false";
     out += L",\n  \"change_tracking_days\":";
@@ -825,6 +828,7 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     preview_volume_percent = std::clamp(pulse::json::ExtractInt(json, L"preview_volume_percent", 100), 0, 100);
     preview_muted = pulse::json::ExtractBool(json, L"preview_muted", false);
     preview_immersive = pulse::json::ExtractBool(json, L"preview_immersive", true);
+    preview_filmstrip_collapsed = pulse::json::ExtractBool(json, L"preview_filmstrip_collapsed", false);
     change_tracking_enabled = pulse::json::ExtractBool(json, L"change_tracking_enabled", false);
     change_tracking_days = pulse::json::ExtractInt(json, L"change_tracking_days", 7);
     if (change_tracking_days != 1 && change_tracking_days != 3 && change_tracking_days != 7)

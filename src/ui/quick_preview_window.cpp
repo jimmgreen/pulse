@@ -121,6 +121,7 @@ enum {
     kViewCmdSecond,
     kWindowCmdAlwaysOnTop = 50,
     kWindowCmdImmersive = 51,
+    kWindowCmdFilmstrip = 52,
     kSizeCmdFirst = 60,  // + PreviewSizeMode: the header's window size menu
     kSizeCmdRemember = 70,
     kArchiveSortFirst = 80,  // + ArchivePreview::SortKey
@@ -2105,6 +2106,16 @@ void QuickPreviewWindow::ShowContextMenu(POINT screen) {
             immersive.toggle = true;
             immersive.checked = options_.immersive;
             items.push_back(std::move(immersive));
+            if (Immersive() && GalleryStripWanted()) {
+                FluentMenuItem strip;
+                strip.command = kWindowCmdFilmstrip;
+                strip.text = pulse::l10n::Get(StringId::QuickLookCollapseFilmstrip);
+                strip.glyph = L"\xE70D";
+                strip.shortcut = L"H";
+                strip.toggle = true;
+                strip.checked = options_.filmstrip_collapsed;
+                items.push_back(std::move(strip));
+            }
         }
     }
     if (items.empty()) return;
@@ -2115,6 +2126,7 @@ void QuickPreviewWindow::ShowContextMenu(POINT screen) {
     }
     else if (cmd == kWindowCmdAlwaysOnTop) ToggleAlwaysOnTop();
     else if (cmd == kWindowCmdImmersive) ToggleImmersive();
+    else if (cmd == kWindowCmdFilmstrip) ToggleFilmstrip();
     else if (cmd == kTextCmdCopy) CopyTextSelection(true);
     else if (cmd == kArchiveCmdCopyPath) pulse::ops::WriteClipboardText(archive_path);
     else if (cmd == kTextCmdSelectAll) SelectAllText();
@@ -4327,6 +4339,12 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         }
         if (!embedded_ && !find_open_ && !ctrl && !shift && !(GetKeyState(VK_MENU) & 0x8000) && wparam == 'T') {
             if (!repeat) ToggleAlwaysOnTop();
+            return 0;
+        }
+        if (!find_open_ && !ctrl && !shift && !(GetKeyState(VK_MENU) & 0x8000) && wparam == 'H' &&
+            Immersive() && GalleryStripWanted()) {
+            // Fold the photo viewer's filmstrip to a handle, or bring it back (remembered).
+            if (!repeat) ToggleFilmstrip();
             return 0;
         }
         if (!find_open_ && HasPlayback() && !ctrl) {

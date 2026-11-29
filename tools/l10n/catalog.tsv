@@ -6657,6 +6657,7 @@ QuickLookFilterAll	IDS_QUICK_LOOK_FILTER_ALL	7994	全部	All	全部
 QuickLookFilterPhotos	IDS_QUICK_LOOK_FILTER_PHOTOS	7995	图片	Photos	圖片
 QuickLookFilterVideos	IDS_QUICK_LOOK_FILTER_VIDEOS	7996	视频	Videos	影片
 QuickLookImmersive	IDS_QUICK_LOOK_IMMERSIVE	7997	沉浸式看图	Photo viewer layout	沉浸式看圖
+QuickLookCollapseFilmstrip	IDS_QUICK_LOOK_COLLAPSE_FILMSTRIP	8062	收起胶片栏	Collapse filmstrip	收起膠片列
 DockStackRemove	IDS_DOCK_STACK_REMOVE	7993	从程序坞移除	Remove from Dock	從程式塢移除
 DesktopGroupLock	IDS_DESKTOP_GROUP_LOCK	8008	锁定分组	Lock group	鎖定群組
 DesktopGroupLockedHint	IDS_DESKTOP_GROUP_LOCKED_HINT	8009	分组已锁定，解锁后才能移动或调整大小	This group is locked. Unlock it to move or resize it.	群組已鎖定，解鎖後才能移動或調整大小
