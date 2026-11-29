@@ -42,6 +42,7 @@
 #include "global_search_controller.h"
 #include "selection_caps.h"
 #include "app_input.h"
+#include "app_input_internal.h"
 #include "virtual_drop.h"
 #include "app_sidebar_refresh.h"
 #include "app_hover.h"
@@ -113,10 +114,12 @@ namespace {
 bool SidebarClickOpensNewTab(const AppState& s) {
     return s.appPrefs.sidebar_new_tab || (GetKeyState(VK_CONTROL) & 0x8000) != 0;
 }
+}  // namespace
 void OpenSidebarPath(AppState& s, const std::wstring& path) {
     if (!path.empty() && !IsVerticalTabPath(path) && SidebarClickOpensNewTab(s)) OpenFolderTab(s, path);
     else NavigateTo(s, path);
 }
+namespace {
 // Target cells already match hit geometry during view feedback. Input ends
 // only the contained artwork settle; it never reinterprets a travelling row.
 void FinishContentMotionForInput(AppState* state) {
@@ -447,7 +450,7 @@ static void NewFolderOrConnect(AppState& s) {
 }
 // Settings toggles that belong to the network page (40-42, 46) are handled
 // by app_network_page; the rest by the settings controller.
-static void ToggleSetting(AppState& s, int index) {
+void ToggleSetting(AppState& s, int index) {
     if (s.settings.page() == 12 && HandleNetworkSettingToggle(s, index)) return;
     s.settings.ToggleUi(index);
 }
@@ -505,1221 +508,6 @@ bool UpdateSplitterDrag(AppState& s, int mx, int my) {
     s.hoverControlIndex = s.splitterDragIndex;
     return true;
 }
-// 滚动到最后一项之后: the panes a drag scrolled remember where it found them;
-// once it moves on without dropping there, they glide back.
-static void ForgetDropScroll(app::Tab& tab) {
-    tab.drop_scroll_home = -1.0f;
-    tab.drop_scroll_home_path.clear();
-    tab.drop_scroll_returning = false;
-}
-
-static void ReturnDropScroll(AppState& s, const app::Tab* keep) {
-    bool started = false;
-    ForEachPane(s, [&](app::Pane& pane) {
-        app::Tab* tab = pane.ActiveTab();
-        if (!tab || tab == keep || tab->drop_scroll_home < 0.0f || tab->drop_scroll_returning) return;
-        // It went into another folder meanwhile (spring-open): nothing to return to.
-        if (tab->current_path != tab->drop_scroll_home_path) { ForgetDropScroll(*tab); return; }
-        tab->drop_scroll_returning = true;
-        started = true;
-    });
-    if (!started) return;
-    if (!s.dropScrollReturning) s.dropScrollReturnLast = std::chrono::steady_clock::now();
-    s.dropScrollReturning = true;
-    if (s.framePump.Running()) s.framePump.Arm();
-    if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
-}
-
-void ReturnDropScrolls(AppState& s) { ReturnDropScroll(s, nullptr); }
-
-bool TickDropScrollReturn(AppState& s) {
-    if (!s.dropScrollReturning) return false;
-    const auto now = std::chrono::steady_clock::now();
-    const double elapsed = std::clamp(
-        std::chrono::duration<double, std::milli>(now - s.dropScrollReturnLast).count(), 0.0, 50.0);
-    s.dropScrollReturnLast = now;
-    // The same response as wheel scrolling (UpdateSmoothScroll).
-    const float response = ui::motion::SystemAnimationsEnabled()
-        ? 1.0f - static_cast<float>(std::exp(-elapsed / AppState::kScrollResponseMs)) : 1.0f;
-    bool moving = false;
-    bool focused_done = false;
-    ForEachPane(s, [&](app::Pane& pane) {
-        app::Tab* tab = pane.ActiveTab();
-        if (!tab || !tab->drop_scroll_returning) return;
-        if (tab->current_path != tab->drop_scroll_home_path) { ForgetDropScroll(*tab); return; }
-        const float remaining = tab->drop_scroll_home - tab->scroll_y;
-        if (std::abs(remaining) <= 0.35f || response >= 1.0f) {
-            tab->scroll_y = tab->drop_scroll_home;
-            ForgetDropScroll(*tab);
-            if (&pane == s.pane) focused_done = true;
-        } else {
-            tab->scroll_y += remaining * response;
-            moving = true;
-        }
-        if (&pane == s.pane) {
-            CancelScrollAnimation(s);
-            s.scrollTargetY = tab->scroll_y;
-        }
-    });
-    s.dropScrollReturning = moving;
-    // Back home: the list may have shrunk meanwhile.
-    if (focused_done) ClampScroll(s);
-    if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
-    return true;
-}
-
-// A drop keeps the place of the pane it lands in; the others glide back.
-static void SettleDropScroll(AppState& s, POINT point) {
-    app::Tab* keep = nullptr;
-    const auto vm = BuildVm(s, false);
-    const auto bounds = D2D1::RectF(0, 0, static_cast<float>(s.compositor.Width()),
-                                  static_cast<float>(s.compositor.Height()));
-    const auto hit = s.renderer.HitTest(vm, bounds, static_cast<float>(point.x),
-                                      static_cast<float>(point.y));
-    if (hit.pane_index >= 0 && hit.pane_index < static_cast<int>(vm.pane_slots.size())) {
-        if (app::Pane* pane = PaneAtSlot(s, hit.pane_index)) keep = pane->ActiveTab();
-    }
-    if (keep) ForgetDropScroll(*keep);
-    ReturnDropScroll(s, keep);
-}
-
-bool TickDropEdgeScroll(AppState& s, POINT point) {
-    const auto vm = BuildVm(s, false);
-    const auto bounds = D2D1::RectF(0, 0, static_cast<float>(s.compositor.Width()),
-                                  static_cast<float>(s.compositor.Height()));
-    const auto hit = s.renderer.HitTest(vm, bounds, static_cast<float>(point.x),
-                                      static_cast<float>(point.y));
-    const int index = hit.pane_index;
-    const bool on_pane = index >= 0 && index < static_cast<int>(vm.pane_slots.size());
-    app::Pane* pane = on_pane ? PaneAtSlot(s, index) : nullptr;
-    app::Tab* tab = pane ? pane->ActiveTab() : nullptr;
-    // Panes this drag scrolled and has left go back to where it found them.
-    ReturnDropScroll(s, tab);
-    if (!tab) return false;
-    const auto& slot = vm.pane_slots[static_cast<size_t>(index)];
-    auto list = s.renderer.PaneListRect(slot.pane, slot.rect);
-    list.top = s.renderer.StickyTreeRows(slot.pane, list).Bottom();
-    if (point.x < list.left || point.x >= list.right ||
-        point.y < list.top || point.y >= list.bottom) return false;
-    // List mode flows into horizontal columns; all other lists scroll vertically.
-    const bool horizontal = slot.pane.view_mode == ui::ViewMode::List;
-    const float start = horizontal ? list.left : list.top;
-    const float end = horizontal ? list.right : list.bottom;
-    const float position = static_cast<float>(horizontal ? point.x : point.y);
-    const float edge = std::min(32.0f * s.scale, (end - start) * 0.25f);
-    if (edge <= 0.0f) return false;
-    float penetration = 0.0f;
-    if (position < start + edge) penetration = -(start + edge - position) / edge;
-    else if (position > end - edge) penetration = (position - end + edge) / edge;
-    if (penetration == 0.0f) return false;
-    // 滚动到最后一项之后: past the last row the blank room below it opens up.
-    const float maximum = horizontal ? s.renderer.MaxScrollXForPane(slot.pane, slot.rect)
-                                     : s.renderer.MaxScrollForPane(slot.pane, slot.rect) +
-                                       s.renderer.ScrollPastEndForPane(slot.pane, slot.rect);
-    float& offset = horizontal ? tab->scroll_x : tab->scroll_y;
-    const float step = std::copysign((4.0f + 20.0f * std::abs(penetration)) * s.scale, penetration);
-    const float next = std::clamp(offset + step, 0.0f, maximum);
-    if (next == offset) return false;
-    if (pane == s.pane) CancelScrollAnimation(s);
-    if (!horizontal && s.appPrefs.list_scroll_past_end) {
-        if (tab->drop_scroll_home < 0.0f) {
-            tab->drop_scroll_home = offset;
-            tab->drop_scroll_home_path = tab->current_path;
-        }
-        tab->drop_scroll_returning = false;  // back over it: it scrolls again
-    }
-    offset = next;
-    if (pane == s.pane) {
-        s.scrollTargetX = tab->scroll_x;
-        s.scrollTargetY = tab->scroll_y;
-        MaybePrefetchSearchPage(s);
-    }
-    // A moving row must not spring-open underneath a stationary pointer.
-    s.springRow = -1;
-    s.springStart = 0;
-    InvalidateRect(s.hwnd, nullptr, FALSE);
-    return true;
-}
-
-static std::unordered_map<std::wstring, DWORD> g_drag_attr_cache;
-
-// Resolves directory/existence attributes for a dragged source without spamming
-// GetFileAttributesW on every DragOver pixel over mechanical HDDs. Checks open
-// Pulse window snapshots in memory first, then falls back to a per-drag cache.
-static DWORD DragSourceAttrs(AppState& s, const std::wstring& path) {
-    if (path.empty()) return INVALID_FILE_ATTRIBUTES;
-    const std::wstring key = path::FoldedKey(path);
-    if (const auto it = g_drag_attr_cache.find(key); it != g_drag_attr_cache.end())
-        return it->second;
-    DWORD found = INVALID_FILE_ATTRIBUTES;
-    bool hit = false;
-    app::ForEachWindowSharingCore(s, [&](AppState& window) {
-        if (hit) return;
-        ForEachPane(window, [&](app::Pane& pane) {
-            if (hit) return;
-            const app::Tab* tab = pane.ActiveTab();
-            if (!tab || !tab->snapshot || fs::IsVirtualPath(tab->current_path)) return;
-            const size_t slash = path.find_last_of(L"\\/");
-            if (slash == std::wstring::npos) return;
-            const std::wstring parent = fs::NormalizePath(path.substr(0, slash + 1));
-            if (_wcsicmp(parent.c_str(), tab->current_path.c_str()) != 0) return;
-            const std::wstring_view name(path.data() + slash + 1, path.size() - slash - 1);
-            for (const auto& entry : *tab->snapshot) {
-                if (entry.name.size() == name.size() &&
-                    _wcsnicmp(entry.name.data(), name.data(), name.size()) == 0) {
-                    found = entry.attrs ? entry.attrs
-                        : (entry.is_dir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL);
-                    hit = true;
-                    return;
-                }
-            }
-        });
-    });
-    if (!hit) found = GetFileAttributesW(path.c_str());
-    g_drag_attr_cache.emplace(key, found);
-    return found;
-}
-
-void ClearDropFeedback(AppState& s) {
-    g_drag_attr_cache.clear();
-    if (s.renderer.SidebarUndocked() && !s.renderer.SidebarPeekPinned()) CloseSidebarPeek(s);
-    HoverPaneLayoutControls(s, ui::HitTestResult{});
-    ui::SetDragVisualFeedback({});
-    s.dropLaunchProgram.clear();
-    s.dropLaunchShortcut.clear();
-    s.toolbarDropMode = false;
-    s.toolbarDropSources.clear();
-    s.toolbarDropProgram.clear();
-    s.dropToolbarApp = -1;
-    s.dropToolbarForce = false;
-    s.dropToolbarPin = false;
-    s.dropRow = -1;
-    s.dropPaneIndex = -1;
-    s.dropHeader = false;
-    s.dropParent = false;
-    s.dropBreadcrumb = -1;
-    s.dropSidebar = -1;
-    s.dropTray = false;
-    s.dragFilesOver = false;
-    s.dropTrayMove = false;
-    s.dropQuickAccess = false;
-    AiAssistantDragLeave(s);
-    s.dropFavorite = -1;
-    s.dropFavoriteAdd = false;
-    SetFavoritesBarDropGroup({});
-    s.dropBadge.clear();
-    s.dropBadgeMove = false;
-    s.dropDestDir.clear();
-    s.springRow = -1;
-    s.springStart = 0;
-    s.springTab = -1;
-    s.springTabStart = 0;
-    InvalidateRect(s.hwnd, nullptr, FALSE);
-}
-
-std::wstring BaseName(const std::wstring& path) {
-    std::wstring_view v = path;
-    if (v.size() > 1 && v.back() == L'\\') v.remove_suffix(1);
-    auto pos = v.find_last_of(L"\\/");
-    return std::wstring(pos != std::wstring::npos ? v.substr(pos + 1) : v);
-}
-
-bool PointOnPaneHeader(const AppState& s, const ui::WindowViewModel& vm,
-                              int pane_index, float x, float y) {
-    D2D1_RECT_F rc{};
-    if (pane_index >= 0 && pane_index < static_cast<int>(vm.pane_slots.size())) {
-        rc = vm.pane_slots[static_cast<size_t>(pane_index)].rect;
-    } else if (vm.pane_slots.empty() && pane_index == 0) {
-        rc = s.renderer.ContentRect(static_cast<float>(s.compositor.Width()),
-                                    static_cast<float>(s.compositor.Height()));
-    } else {
-        return false;
-    }
-    const float header = s.renderer.PaneHeaderHeight();
-    return x >= rc.left && x < rc.right && y >= rc.top && y < rc.top + header;
-}
-
-// Folder path, or a .lnk that DropExecute will resolve. No COM on drag-over.
-std::wstring HeaderDropHint(AppState& s, const std::vector<std::wstring>& sources) {
-    for (const auto& source : sources) {
-        const DWORD attrs = DragSourceAttrs(s, source);
-        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY))
-            return source;
-    }
-    for (const auto& source : sources) {
-        if (ui::LooksLikeFolderShortcut(source)) return source;
-    }
-    return {};
-}
-
-std::wstring ResolveHeaderDropFolder(const std::vector<std::wstring>& sources) {
-    std::wstring folder = ui::FirstDroppableFolder(sources);
-    if (!folder.empty()) return fs::NormalizePath(folder);
-    for (const auto& source : sources) {
-        if (!ui::LooksLikeFolderShortcut(source)) continue;
-        fs::DirEntry entry;
-        if (app::ResolveLink(source, entry) && entry.link_target_is_dir &&
-            !entry.link_target.empty())
-            return fs::NormalizePath(entry.link_target);
-    }
-    return {};
-}
-
-// The program a file row hands dropped items to: an .exe/.com/.bat/.cmd, or a
-// shortcut to one, as in Explorer. Shortcut targets were resolved by the
-// listing worker, so DragOver reads only the snapshot.
-static std::wstring DropLaunchProgramAt(const app::Tab& tab, int index) {
-    const auto& entry = tab.EntryAt(index);
-    if (entry.is_dir || entry.change_record_only || !entry.recycle_path.empty()) return {};
-    if (ui::LooksLikeFolderShortcut(entry.name)) {
-        return !entry.link_target.empty() && !entry.link_target_is_dir &&
-                ui::IsDropLaunchProgram(entry.link_target)
-            ? entry.link_target : std::wstring();
-    }
-    std::wstring full = EntryFullPath(tab, index);
-    return ui::IsDropLaunchProgram(full) ? full : std::wstring();
-}
-
-// Resolves the drop target under pt (client coords), updates feedback state,
-// and returns the DROPEFFECT_* to report back. Also drives the 800ms
-// spring-loaded folder enter and Esc-back.
-static DWORD FolderDropEffect(DWORD key_state, const std::vector<std::wstring>& sources,
-                              const std::wstring& dest, DWORD allowed, DWORD preferred_effect);
-
-// The phone folder Pulse's own drag-out started in (StartDragOut): its rows
-// released over that same folder are not a target, as in Explorer.
-static std::wstring g_drag_device_dir;
-
-// A phone folder that takes a drop: the shell copies into it (MTP), run in
-// the host by DropExecute. False for a phone's root, a read-only storage, an
-// iPhone and folders whose shell item is not known yet.
-static bool DeviceDropFolder(const std::wstring& dest) {
-    if (!fs::IsDevicePath(dest)) return false;
-    const auto& devices = app::DeviceRegistry::Instance();
-    return devices.FolderWritable(dest) && !devices.FolderShellId(dest).empty();
-}
-
-// Drag of a phone's items (shell item ids, no CF_HDROP): only the shell can
-// read them, so they land in a folder and nowhere else.
-static bool ShellItemDrag(const std::vector<std::wstring>& sources) {
-    return !sources.empty() && ui::IsShellItemId(sources.front());
-}
-
-// Drops the target ResolveDropTargetImpl picked; the toolbar keeps its mode.
-static DWORD RejectDropTarget(AppState& s) {
-    s.dropRow = -1;
-    s.dropPaneIndex = -1;
-    s.dropHeader = false;
-    s.dropParent = false;
-    s.dropBreadcrumb = -1;
-    s.dropSidebar = -1;
-    s.dropTray = false;
-    s.dropQuickAccess = false;
-    s.dropFavorite = -1;
-    s.dropFavoriteAdd = false;
-    SetFavoritesBarDropGroup({});
-    s.dropToolbarApp = -1;
-    s.dropToolbarPin = false;
-    s.dropDestDir.clear();
-    s.dropLaunchProgram.clear();
-    s.dropLaunchShortcut.clear();
-    s.dropBadge = l10n::Get(l10n::StringId::DragHintNoTarget);
-    s.dropBadgeMove = false;
-    InvalidateRect(s.hwnd, nullptr, FALSE);
-    return DROPEFFECT_NONE;
-}
-
-static DWORD ResolveDropTargetImpl(AppState& s, const std::vector<std::wstring>& sources,
-                                   POINT pt, DWORD key_state, DWORD allowed,
-                                   DWORD preferred_effect);
-
-DWORD ResolveDropTarget(AppState& s, const std::vector<std::wstring>& sources,
-                        POINT pt, DWORD key_state, DWORD allowed,
-                        DWORD preferred_effect) {
-    struct FeedbackOnReturn {
-        const AppState& state;
-        ~FeedbackOnReturn() { ui::SetDragVisualFeedback(state.dropBadge); }
-    } feedback{s};
-    const DWORD effect = ResolveDropTargetImpl(s, sources, pt, key_state, allowed, preferred_effect);
-    if (effect == DROPEFFECT_NONE) return effect;
-    if (!g_drag_device_dir.empty() && _wcsicmp(g_drag_device_dir.c_str(), s.dropDestDir.c_str()) == 0)
-        return RejectDropTarget(s);
-    if (!ShellItemDrag(sources)) return effect;
-    // A phone's items: copied or moved into a folder by the shell, never
-    // staged, starred, pinned, tagged, opened with an app or as a pane title.
-    const bool folder = !s.dropDestDir.empty() && !s.dropTray && !s.dropQuickAccess &&
-        !s.dropFavoriteAdd && FavoritesBarDropGroup().empty() && !s.dropHeader &&
-        s.dropLaunchProgram.empty() && s.dropToolbarApp < 0 && !s.dropToolbarPin &&
-        (!fs::IsVirtualPath(s.dropDestDir) || DeviceDropFolder(s.dropDestDir) || IsVfsFolder(s.dropDestDir));
-    if (!folder || (effect != DROPEFFECT_COPY && effect != DROPEFFECT_MOVE)) return RejectDropTarget(s);
-    return effect;
-}
-
-DWORD ResolveVirtualFileDrop(AppState& s, const std::vector<std::wstring>& names, POINT pt, DWORD keys, DWORD allowed) {
-    if (names.empty() || !(allowed & DROPEFFECT_COPY)) return RejectDropTarget(s);
-    const DWORD effect = ResolveDropTarget(s, names, pt, keys, DROPEFFECT_COPY, DROPEFFECT_COPY);
-    // A virtual file has no filesystem source path to pin, stage, open, tag,
-    // or move. Only the physical folder picked by the normal hit test can take it.
-    if (effect != DROPEFFECT_COPY || s.dropDestDir.empty() || fs::IsVirtualPath(s.dropDestDir) ||
-        s.dropTray || s.dropQuickAccess || s.dropFavoriteAdd || !FavoritesBarDropGroup().empty() ||
-        s.dropHeader || !s.dropLaunchProgram.empty() || s.dropToolbarApp >= 0 || s.dropToolbarPin) {
-        const DWORD rejected = RejectDropTarget(s);
-        ui::SetDragVisualFeedback(s.dropBadge);
-        return rejected;
-    }
-    return DROPEFFECT_COPY;
-}
-
-DWORD ExecuteVirtualFileDrop(AppState& s, const std::vector<std::wstring>& names, std::vector<FILEDESCRIPTORW> files,
-                             IDataObject* data, POINT pt, DWORD keys, DWORD allowed) {
-    if (!data || ResolveVirtualFileDrop(s, names, pt, keys, allowed) != DROPEFFECT_COPY) return DROPEFFECT_NONE;
-    std::wstring destination = s.dropDestDir;
-    s.springEntered = false;
-    return ops::QueueVirtualFileDrop(std::move(destination), data, std::move(files)) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
-}
-
-static DWORD ResolveDropTargetImpl(AppState& s, const std::vector<std::wstring>& sources,
-                                   POINT pt, DWORD key_state, DWORD allowed,
-                                   DWORD preferred_effect) {
-    s.dropRow = -1;
-    s.dropPaneIndex = -1;
-    s.dropHeader = false;
-    s.dropParent = false;
-    s.dropBreadcrumb = -1;
-    s.dropSidebar = -1;
-    s.dropTray = false;
-    s.dropQuickAccess = false;
-    s.dropFavorite = -1;
-    s.dropFavoriteAdd = false;
-    SetFavoritesBarDropGroup({});
-    s.dropDestDir.clear();
-    s.dropLaunchProgram.clear();
-    s.dropLaunchShortcut.clear();
-    s.dropBadge = l10n::Get(l10n::StringId::DragHintReleaseCancel);
-    s.dropBadgeMove = false;
-    s.dropBadgeX = float(pt.x);
-    s.dropBadgeY = float(pt.y);
-    // Files from outside (or another pane) are over the window: the shelf
-    // opens its 复制暂存 / 移动暂存 halves. Shift picks the move half anywhere.
-    const bool shift = (key_state & MK_SHIFT) != 0;
-    if (!s.trayDragOut && !sources.empty() && !ShellItemDrag(sources)) {
-        if (!s.dragFilesOver) InvalidateRect(s.hwnd, nullptr, FALSE);
-        s.dragFilesOver = true;
-        s.dropTrayMove = shift && (allowed & DROPEFFECT_MOVE) != 0;
-    }
-    if (sources.empty() || !(allowed & (DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK)))
-        return DROPEFFECT_NONE;
-
-    if (!ShellItemDrag(sources) && AiAssistantDragOver(s, sources, pt)) {
-        s.dropBadge = l10n::Get(l10n::StringId::AiAsstAttachDropBadge);
-        s.dropBadgeMove = false;
-        return DROPEFFECT_COPY;
-    }
-    AiAssistantDragLeave(s);
-    DragSidebarPeek(s, pt);
-
-    // The toolbar holds the pinned apps while files are dragged over the
-    // window; the layout (and so the hit test) depends on it.
-    UpdateToolbarDropMode(s, sources);
-    ui::WindowViewModel vm = BuildVm(s);
-    D2D1_RECT_F rect = D2D1::RectF(0, 0, (float)s.compositor.Width(), (float)s.compositor.Height());
-    ui::HitTestResult hit = s.renderer.HitTest(vm, rect, (float)pt.x, (float)pt.y);
-    HoverPaneLayoutControls(s, hit, true);
-    const std::wstring layout_drop_path = PaneLayoutDropPath(s, hit);
-    const bool layout_drop = hit.region == ui::HitTestResult::PaneLayoutCell || hit.region == ui::HitTestResult::PaneLayoutPeek;
-    // Near either end of a long path in the 地址栏: page it that way.
-    if ((hit.region == ui::HitTestResult::AddressBar || hit.region == ui::HitTestResult::BreadcrumbSegment) &&
-        s.renderer.DragScrollBreadcrumb(vm, rect.right, (float)pt.x)) {
-        InvalidateRect(s.hwnd, nullptr, FALSE);
-        hit = s.renderer.HitTest(vm, rect, (float)pt.x, (float)pt.y);
-    }
-    if ((hit.region == ui::HitTestResult::SidebarWorkspaceAction || hit.region == ui::HitTestResult::SidebarItemExpand) &&
-        WorkspaceIndexFromPath(hit.path) >= 0) hit.region = ui::HitTestResult::SidebarItem;
-    DWORD toolbar_effect = DROPEFFECT_NONE;
-    if (ResolveToolbarAppDrop(s, vm, hit, sources, pt, key_state, allowed, toolbar_effect)) {
-        s.springRow = -1;
-        return toolbar_effect;
-    }
-
-    // Resting on a tab of the strip opens it (M6e); the tab takes the drop
-    // into the folder it shows.
-    const bool on_strip_tab = hit.region == ui::HitTestResult::Tab && hit.index >= 0 &&
-                              hit.index < static_cast<int>(s.window_tabs.items.size());
-    if (app::AdvanceTabSpring(s.springTab, s.springTabStart, on_strip_tab ? hit.index : -1, s.window_tabs.active,
-                              GetTickCount64()))
-        SwitchTab(s, static_cast<size_t>(hit.index));
-
-    app::Pane* hitPane = PaneAtSlot(s, hit.pane_index);
-    app::Tab* tab = hitPane ? hitPane->ActiveTab() : ActiveTab(s);
-    if (!tab) return DROPEFFECT_NONE;
-
-    const auto& drop_pane = hit.pane_index >= 0 && hit.pane_index < static_cast<int>(vm.pane_slots.size())
-        ? vm.pane_slots[static_cast<size_t>(hit.pane_index)].pane : vm.pane;
-    const bool tree_row_hit = drop_pane.tree && (hit.region == ui::HitTestResult::Row ||
-        hit.region == ui::HitTestResult::RowCheck || hit.region == ui::HitTestResult::TreeSticky);
-    if (tree_row_hit) {
-        const int view = hit.region == ui::HitTestResult::TreeSticky ? hit.index : drop_pane.ViewIndex(hit.index);
-        const int folder = ui::DetailsTreeDropFolderRow(*drop_pane.tree, view);
-        if (folder >= 0) {
-            hit.region = ui::HitTestResult::Row;
-            hit.index = drop_pane.SourceIndex(folder);
-        } else if (hit.region == ui::HitTestResult::TreeSticky) return RejectDropTarget(s);
-    }
-
-    std::wstring destName;
-    const bool file_row = hit.region == ui::HitTestResult::Row && hit.index >= 0 &&
-        tab->snapshot && hit.index < (int)tab->EntryCount() && !tab->EntryAt(hit.index).is_dir;
-    // A program opens the items only when they land on its icon or name;
-    // the rest of its row takes them into the folder, like blank space.
-    const std::wstring launch_program = file_row && hit.on_name ? DropLaunchProgramAt(*tab, hit.index)
-                                                                : std::wstring();
-    if (layout_drop) {
-        if (layout_drop_path.empty() || fs::IsVirtualPath(layout_drop_path)) return RejectDropTarget(s);
-        s.springRow = -1;
-        s.dropDestDir = layout_drop_path;
-        s.dropPaneIndex = -1;
-        destName = BaseName(layout_drop_path);
-    } else if (hit.region == ui::HitTestResult::ColumnStripRow ||
-               hit.region == ui::HitTestResult::ColumnStripBlank) {
-        // A Miller column has its own listing. Its row numbers are unrelated
-        // to the active folder, and its background denotes its own directory.
-        const auto& strip = drop_pane.column_strip;
-        const ui::ColumnStripColumnView* column = nullptr;
-        if (hit.sub_index == ui::kColumnStripChildId && strip.has_child)
-            column = &strip.child;
-        else if (hit.sub_index >= 0 && static_cast<size_t>(hit.sub_index) < strip.ancestors.size())
-            column = &strip.ancestors[static_cast<size_t>(hit.sub_index)];
-        if (!strip.Active() || tab->net_readonly || !column || column->error || column->path.empty())
-            return RejectDropTarget(s);
-        s.dropDestDir = column->path;
-        if (hit.region == ui::HitTestResult::ColumnStripRow) {
-            if (!column->snapshot || !column->rows || hit.index < 0 ||
-                static_cast<size_t>(hit.index) >= column->rows->size()) return RejectDropTarget(s);
-            const int source = (*column->rows)[static_cast<size_t>(hit.index)];
-            if (source < 0 || static_cast<size_t>(source) >= column->snapshot->size())
-                return RejectDropTarget(s);
-            const auto& entry = (*column->snapshot)[static_cast<size_t>(source)];
-            if (entry.change_record_only || !entry.recycle_path.empty()) return RejectDropTarget(s);
-            if (entry.is_dir) {
-                if (!entry.full_path.empty()) {
-                    s.dropDestDir = entry.full_path;
-                } else {
-                    if (s.dropDestDir.back() != L'\\' && s.dropDestDir.back() != L'/') s.dropDestDir += L'\\';
-                    s.dropDestDir += entry.name;
-                }
-            }
-        }
-        if (fs::IsVirtualPath(s.dropDestDir) && !IsVfsFolder(s.dropDestDir)) return RejectDropTarget(s);
-        s.springRow = -1;
-        destName = BaseName(s.dropDestDir);
-        if (destName.empty()) destName = s.dropDestDir;
-    } else if (hit.region == ui::HitTestResult::Row && hit.index >= 0 &&
-        tab->snapshot && hit.index < (int)tab->EntryCount() &&
-        tab->EntryAt(hit.index).is_dir) {
-        if (tab->EntryAt(hit.index).change_record_only ||
-            !tab->EntryAt(hit.index).recycle_path.empty()) return DROPEFFECT_NONE;
-        std::wstring full = EntryFullPath(*tab, hit.index);
-        if (full.empty()) return DROPEFFECT_NONE;
-        // The dragged folder's own row neither accepts the drop nor
-        // spring-opens: pausing on it right after the drag starts is common.
-        if (ui::DropIntoOwnFolder(sources, full)) {
-            s.springRow = -1;
-            s.dropBadge = l10n::Get(l10n::StringId::DragDropIntoSelf);
-            InvalidateRect(s.hwnd, nullptr, FALSE);
-            return DROPEFFECT_NONE;
-        }
-        s.dropDestDir = full;
-        s.dropRow = hit.index;
-        s.dropPaneIndex = hit.pane_index;
-        destName = tab->EntryAt(hit.index).name;
-
-        // Spring-loaded: hover 800ms on a folder row enters it (ui.md §7.8).
-        if (s.springRow != hit.index) {
-            s.springRow = hit.index;
-            s.springStart = GetTickCount64();
-        } else if (GetTickCount64() - s.springStart >= 800) {
-            if (tree_row_hit && ExpandDetailsTreeDropFolder(s, *tab, full)) {
-                s.springStart = GetTickCount64();
-            } else {
-                s.springEntered = true;
-                s.springRow = -1;
-                if (hitPane && hitPane != s.pane) FocusPane(s, hitPane);
-                NavigateTo(s, full);
-                return DROPEFFECT_NONE;
-            }
-        }
-    } else if (!launch_program.empty()) {
-        // Items dropped on a program open with it ("用 X 打开"); nothing is
-        // copied or moved, so the source never deletes on a COPY result.
-        s.springRow = -1;
-        const DWORD effect = (allowed & DROPEFFECT_COPY) ? DROPEFFECT_COPY
-            : (allowed & DROPEFFECT_LINK) ? DROPEFFECT_LINK : DROPEFFECT_NONE;
-        // A program is not handed itself (its row or its shortcut's target).
-        if (effect == DROPEFFECT_NONE || ui::DropIntoOwnFolder(sources, launch_program) ||
-            ui::DropIntoOwnFolder(sources, EntryFullPath(*tab, hit.index))) {
-            InvalidateRect(s.hwnd, nullptr, FALSE);
-            return DROPEFFECT_NONE;
-        }
-        s.dropLaunchProgram = launch_program;
-        s.dropLaunchShortcut = ui::LooksLikeFolderShortcut(tab->EntryAt(hit.index).name)
-            ? EntryFullPath(*tab, hit.index) : std::wstring();
-        s.dropRow = hit.index;
-        s.dropPaneIndex = hit.pane_index;
-        s.dropBadge = std::wstring(l10n::Get(l10n::StringId::OpenWith).c_str()) +
-            fs::StripLnkSuffix(tab->EntryAt(hit.index).name) + l10n::Get(l10n::StringId::Text2758).c_str();
-        s.dropBadgeX = (float)pt.x;
-        s.dropBadgeY = (float)pt.y;
-        InvalidateRect(s.hwnd, nullptr, FALSE);
-        return effect;
-    } else if (on_strip_tab) {
-        s.springRow = -1;
-        const app::Tab* view = s.window_tabs.items[static_cast<size_t>(hit.index)]->ActiveFolder();
-        if (view && !view->current_path.empty() && !fs::IsVirtualPath(view->current_path)) {
-            s.dropDestDir = view->current_path;
-            destName = BaseName(view->current_path);
-        }
-    } else if (((hit.region == ui::HitTestResult::FavoritesBarItem ||
-                 hit.region == ui::HitTestResult::FavoritesBarChevron) && hit.index < 0) ||
-               ((hit.region == ui::HitTestResult::SidebarItem ||
-                 hit.region == ui::HitTestResult::SidebarItemExpand) && hit.path == app::MakeStarredPath())) {
-        // Both favorites entry points add references; neither moves source files.
-        s.springRow = -1;
-        s.dropFavoriteAdd = true;
-        s.dropBadge = l10n::Get(l10n::StringId::FavoritesBarDropAdd).c_str();
-        s.dropBadgeX = (float)pt.x;
-        s.dropBadgeY = (float)pt.y;
-        InvalidateRect(s.hwnd, nullptr, FALSE);
-        if (allowed & DROPEFFECT_LINK) return DROPEFFECT_LINK;
-        if (allowed & DROPEFFECT_COPY) return DROPEFFECT_COPY;
-        return DROPEFFECT_NONE;
-    } else if (hit.region == ui::HitTestResult::FavoritesBarItem ||
-               hit.region == ui::HitTestResult::FavoritesBarChevron) {
-        // A group takes folders: they get starred into it (files cannot join
-        // a group, and a menu cannot open during the drag).
-        if (const std::wstring group = FavoritesBarGroupAt(s, hit); !group.empty()) {
-            s.springRow = -1;
-            const app::StarredGroup* info = s.places.FindStarredGroup(group);
-            bool any_folder = false;
-            for (const auto& source : sources) {
-                const DWORD attrs = DragSourceAttrs(s, source);
-                any_folder = any_folder || (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY));
-            }
-            s.dropBadgeX = (float)pt.x;
-            s.dropBadgeY = (float)pt.y;
-            if (!any_folder || !info) {
-                s.dropBadge = l10n::Get(l10n::StringId::FavoritesBarNotFolder).c_str();
-                InvalidateRect(s.hwnd, nullptr, FALSE);
-                return DROPEFFECT_NONE;
-            }
-            SetFavoritesBarDropGroup(group);
-            s.dropFavorite = hit.index;
-            wchar_t badge[256]{};
-            swprintf_s(badge, l10n::Get(l10n::StringId::FavoritesBarDropGroupFormat).c_str(), info->name.c_str());
-            s.dropBadge = badge;
-            InvalidateRect(s.hwnd, nullptr, FALSE);
-            if (allowed & DROPEFFECT_LINK) return DROPEFFECT_LINK;
-            if (allowed & DROPEFFECT_COPY) return DROPEFFECT_COPY;
-            return DROPEFFECT_NONE;
-        }
-        // A favorite folder takes the drop like a breadcrumb; a file does not.
-        bool offline = false;
-        const std::wstring folder = FavoritesBarDropFolder(s, hit, &offline);
-        // Spring-loaded like a folder row (ui.md §7.8): resting 800ms on it
-        // opens it here, Esc goes back. springRow holds bar entries below -1.
-        const int spring_key = -2 - hit.index;
-        if (folder.empty() || ui::DropIntoOwnFolder(sources, folder)) {
-            s.springRow = -1;
-        } else if (s.springRow != spring_key) {
-            s.springRow = spring_key;
-            s.springStart = GetTickCount64();
-        } else if (GetTickCount64() - s.springStart >= 800) {
-            s.springEntered = true;
-            s.springRow = -1;
-            NavigateTo(s, folder);
-            return DROPEFFECT_NONE;
-        }
-        if (folder.empty()) {
-            s.dropBadge = l10n::Get(offline ? l10n::StringId::FavoritesBarUnreachable
-                                            : l10n::StringId::FavoritesBarNotFolder).c_str();
-            s.dropBadgeX = (float)pt.x;
-            s.dropBadgeY = (float)pt.y;
-            InvalidateRect(s.hwnd, nullptr, FALSE);
-            return DROPEFFECT_NONE;
-        }
-        s.dropDestDir = folder;
-        s.dropFavorite = hit.index;
-        destName = BaseName(folder);
-    } else if (hit.region == ui::HitTestResult::DropParent || hit.region == ui::HitTestResult::NavUp) {
-        if (tab->current_path.empty() || fs::IsVirtualPath(tab->current_path)) return DROPEFFECT_NONE;
-        const std::wstring parent = fs::ParentPath(tab->current_path);
-        if (parent.empty() || parent == tab->current_path || fs::IsVirtualPath(parent)) return DROPEFFECT_NONE;
-        s.dropDestDir = parent;
-        s.dropParent = true;
-        s.dropPaneIndex = hit.pane_index;
-        destName = BaseName(parent);
-        constexpr int parent_key = -1000000;
-        if (s.springRow != parent_key) {
-            s.springRow = parent_key;
-            s.springStart = GetTickCount64();
-        } else if (GetTickCount64() - s.springStart >= 800) {
-            s.springEntered = true;
-            s.springRow = -1;
-            if (hitPane && hitPane != s.pane) FocusPane(s, hitPane);
-            NavigateTo(s, parent);
-            return DROPEFFECT_NONE;
-        }
-    } else if (hit.region == ui::HitTestResult::BreadcrumbSegment && !hit.path.empty()) {
-        s.dropDestDir = hit.path;
-        s.dropBreadcrumb = hit.index;
-        destName = BaseName(hit.path);
-        s.springRow = -1;
-    } else if ((hit.region == ui::HitTestResult::SidebarHeader ||
-                hit.region == ui::HitTestResult::SidebarHeaderAction) &&
-               hit.index >= 0 && hit.index < static_cast<int>(vm.sidebar.size()) &&
-               vm.sidebar[static_cast<size_t>(hit.index)].add_action ==
-                   ui::SidebarAddAction::AddQuickAccess) {
-        // Folders dropped on the Quick access header (or its +) get pinned,
-        // as in Explorer. Pinned rows themselves stay move/copy targets.
-        s.springRow = -1;
-        if (HeaderDropHint(s, sources).empty()) {
-            InvalidateRect(s.hwnd, nullptr, FALSE);
-            return DROPEFFECT_NONE;
-        }
-        s.dropQuickAccess = true;
-        s.dropBadge = l10n::Get(l10n::StringId::PinQuickAccess).c_str();
-        s.dropBadgeX = (float)pt.x;
-        s.dropBadgeY = (float)pt.y;
-        InvalidateRect(s.hwnd, nullptr, FALSE);
-        if (allowed & DROPEFFECT_LINK) return DROPEFFECT_LINK;
-        if (allowed & DROPEFFECT_COPY) return DROPEFFECT_COPY;
-        return DROPEFFECT_NONE;
-    } else if (hit.region == ui::HitTestResult::SidebarItem && !hit.path.empty()) {
-        if (hit.path.starts_with(L"pulse:tag:")) {
-            if (!(allowed & DROPEFFECT_COPY)) return DROPEFFECT_NONE;
-            s.dropDestDir = hit.path;
-            s.dropSidebar = hit.index;
-            destName.clear();
-            s.springRow = -1;
-            s.dropBadge = l10n::Get(l10n::StringId::DropTag).c_str();
-            s.dropBadgeX = (float)pt.x;
-            s.dropBadgeY = (float)pt.y;
-            InvalidateRect(s.hwnd, nullptr, FALSE);
-            return DROPEFFECT_COPY;
-        }
-        if (hit.path.starts_with(L"pulse:workspace:")) {
-            std::wstring kind, rest;
-            app::ParsePulsePath(hit.path, &kind, &rest);
-            int wi = _wtoi(rest.c_str());
-            if (wi >= 0 && wi < static_cast<int>(s.places.workspaces.size()))
-                s.dropDestDir = s.places.workspaces[static_cast<size_t>(wi)].root;
-            else
-                s.dropDestDir.clear();
-        } else if (hit.path.starts_with(L"pulse:")) {
-            s.dropDestDir.clear();
-        } else {
-            s.dropDestDir = hit.path;
-        }
-        s.dropSidebar = hit.index;
-        destName = BaseName(s.dropDestDir.empty() ? hit.path : s.dropDestDir);
-        const int sidebar_key = -2000000 - hit.index;
-        if (s.dropDestDir.empty() || ui::DropIntoOwnFolder(sources, s.dropDestDir)) s.springRow = -1;
-        else if (s.springRow != sidebar_key) {
-            s.springRow = sidebar_key;
-            s.springStart = GetTickCount64();
-        } else if (GetTickCount64() - s.springStart >= 800) {
-            s.springEntered = true;
-            s.springRow = -1;
-            NavigateTo(s, s.dropDestDir);
-            return DROPEFFECT_NONE;
-        }
-    } else if (hit.pane_index >= 0 &&
-               PointOnPaneHeader(s, vm, hit.pane_index,
-                                 static_cast<float>(pt.x), static_cast<float>(pt.y))) {
-        // The title is the same transfer destination as this pane's background.
-        // Folder sources must not turn a mixed transfer into navigation.
-        s.dropDestDir = tab->current_path;
-        s.dropPaneIndex = hit.pane_index;
-        destName = BaseName(tab->current_path);
-        s.springRow = -1;
-    } else if (hit.pane_index >= 0 ||
-               hit.region == ui::HitTestResult::Row ||
-               hit.region == ui::HitTestResult::Pane ||
-               hit.region == ui::HitTestResult::PaneHeader ||
-               hit.region == ui::HitTestResult::ColumnHeader ||
-               hit.region == ui::HitTestResult::FilterBox ||
-               (hit.region == ui::HitTestResult::Scrollbar && hit.sub_index != 3)) {
-        s.dropDestDir = tab->current_path;
-        s.dropPaneIndex = hit.pane_index;
-        destName = BaseName(tab->current_path);
-        s.springRow = -1;
-    }
-    // Tray zone: bottom card of the sidebar = staging, not a move.
-    D2D1_RECT_F sb = s.renderer.SidebarRect(rect.right, rect.bottom);
-    if (s.dropDestDir.empty() && pt.x < sb.right && !s.trayDragOut && !FloatingShelfDragActive(s)) {
-        ui::WindowViewModel trayVm = BuildVm(s);
-        D2D1_RECT_F trayRc = s.renderer.StagingTrayRect(trayVm, rect.right, rect.bottom);
-        if (pt.x >= trayRc.left && pt.x < trayRc.right &&
-            pt.y >= trayRc.top && pt.y < trayRc.bottom) {
-            if (!(allowed & DROPEFFECT_COPY)) return DROPEFFECT_NONE;
-            s.dropTray = true;
-            s.springRow = -1;
-            // Left half stages a copy batch, right half a move batch; Shift
-            // flips the half under the cursor. The source is never touched
-            // here, so the OLE effect stays COPY.
-            const bool right_half = pt.x >= (trayRc.left + trayRc.right) * 0.5f;
-            const bool stage_move = (right_half != shift) && (allowed & DROPEFFECT_MOVE) != 0;
-            s.dropTrayMove = stage_move;
-            s.dropBadge = l10n::Get(stage_move ? l10n::StringId::TrayGhostMove
-                                               : l10n::StringId::TrayGhostCopy).c_str();
-            s.dropBadgeMove = stage_move;
-            s.dropBadgeX = (float)pt.x;
-            s.dropBadgeY = (float)pt.y;
-            InvalidateRect(s.hwnd, nullptr, FALSE);
-            return DROPEFFECT_COPY; // staging never moves the source
-        }
-    }
-    if (s.dropDestDir.empty()) {
-        if (!hit.path.empty() && fs::IsVirtualPath(hit.path))
-            s.dropBadge = l10n::Get(l10n::StringId::DragHintNoTarget);
-        InvalidateRect(s.hwnd, nullptr, FALSE);
-        return DROPEFFECT_NONE;
-    }
-    // A combined tag view takes a drop as its 且 tags (none: no drop).
-    if (s.dropDestDir.starts_with(L"pulse:tags:")) {
-        if (!(allowed & DROPEFFECT_COPY) || !TagViewDropTags(s, s.dropDestDir, nullptr))
-            return RejectDropTarget(s);
-        s.dropBadge = l10n::Get(l10n::StringId::DropTag).c_str();
-        s.dropBadgeX = (float)pt.x;
-        s.dropBadgeY = (float)pt.y;
-        InvalidateRect(s.hwnd, nullptr, FALSE);
-        return DROPEFFECT_COPY;
-    }
-    // A view with no folder behind it (search results, Recent, This PC, the
-    // Recycle Bin) takes nothing: show "no drop" rather than a copy badge for
-    // a drop that DropExecute refuses. Tag views take tags; a writable phone
-    // folder takes files through the shell.
-    if (IsVfsFolder(s.dropDestDir)) {
-        // Into an archive (7z / zip / tar): the files are added, always as a
-        // copy. Other formats, phone items and archive rows take nothing.
-        if (!VfsWritable(s.dropDestDir) || ShellItemDrag(sources) || !(allowed & DROPEFFECT_COPY) ||
-            std::any_of(sources.begin(), sources.end(), [](const std::wstring& p) { return IsVfsFolder(p); }))
-            return RejectDropTarget(s);
-        wchar_t badge[2048]{};
-        swprintf_s(badge, l10n::Get(l10n::StringId::DragHintCopyFormat).c_str(), destName.c_str());
-        s.dropBadge = badge;
-        s.dropBadgeMove = false;
-        s.dropBadgeX = (float)pt.x;
-        s.dropBadgeY = (float)pt.y;
-        InvalidateRect(s.hwnd, nullptr, FALSE);
-        return DROPEFFECT_COPY;
-    }
-    if (fs::IsVirtualPath(s.dropDestDir) && !s.dropDestDir.starts_with(L"pulse:tag:") &&
-        !DeviceDropFolder(s.dropDestDir)) {
-        return RejectDropTarget(s);
-    }
-    // A folder released on its own row (or into its own subtree) is not a
-    // target: Explorer shows "no drop" there, and the move would fail.
-    if (!s.dropDestDir.starts_with(L"pulse:") && ui::DropIntoOwnFolder(sources, s.dropDestDir)) {
-        s.dropRow = -1;
-        s.dropPaneIndex = -1;
-        s.dropBreadcrumb = -1;
-        s.dropSidebar = -1;
-        s.dropFavorite = -1;
-        s.dropDestDir.clear();
-        s.dropBadge = l10n::Get(l10n::StringId::DragDropIntoSelf);
-        InvalidateRect(s.hwnd, nullptr, FALSE);
-        return DROPEFFECT_NONE;
-    }
-
-    const bool already_here = !ShellItemDrag(sources) && std::all_of(sources.begin(), sources.end(), [&](const auto& source) {
-        return _wcsicmp(path::StripExtendedPathPrefix(fs::ParentPath(source)).c_str(),
-            path::StripExtendedPathPrefix(s.dropDestDir).c_str()) == 0;
-    });
-    DWORD effect = layout_drop ? ((key_state & MK_SHIFT) ? DROPEFFECT_MOVE : DROPEFFECT_COPY) & allowed
-        : FolderDropEffect(key_state, sources, s.dropDestDir, allowed, preferred_effect);
-    if (already_here && effect == DROPEFFECT_MOVE) {
-        wchar_t badge[1024]{};
-        swprintf_s(badge, l10n::Get(l10n::StringId::DragDropAlreadyHereFormat).c_str(), destName.c_str());
-        s.dropBadge = badge;
-        InvalidateRect(s.hwnd, nullptr, FALSE);
-        return DROPEFFECT_NONE;
-    }
-    if (effect == DROPEFFECT_NONE) return RejectDropTarget(s);
-    if (effect == DROPEFFECT_LINK) {
-        s.dropBadge = l10n::Get(l10n::StringId::DropLink) + L"「" + destName + L"」";
-    } else {
-        wchar_t badge[2048]{};
-        swprintf_s(badge, l10n::Get(effect == DROPEFFECT_MOVE ? l10n::StringId::DragHintMoveFormat :
-            l10n::StringId::DragHintCopyFormat).c_str(), destName.c_str());
-        s.dropBadge = badge;
-        const auto source_volume = ui::VolumeRoot(sources.front());
-        const auto target_volume = ui::VolumeRoot(s.dropDestDir);
-        const bool cross_volume = !source_volume.empty() && !target_volume.empty() &&
-            _wcsicmp(source_volume.c_str(), target_volume.c_str()) != 0;
-        if (effect == DROPEFFECT_MOVE)
-            s.dropBadge += std::wstring(1, L'\t') + l10n::Get(l10n::StringId::DragHintCtrlCopy);
-        else if (cross_volume)
-            s.dropBadge += std::wstring(1, L'\t') + l10n::Get(l10n::StringId::DragHintCrossVolume);
-    }
-    s.dropBadgeMove = effect == DROPEFFECT_MOVE;
-    s.dropBadgeX = (float)pt.x;
-    s.dropBadgeY = (float)pt.y;
-    InvalidateRect(s.hwnd, nullptr, FALSE);
-    return effect;
-}
-
-// Pulse's own drag-out is running (StartDragOut): its sources are never an
-// archive manager's temporary extraction (#55).
-static bool g_internal_drag = false;
-
-// Alt-drop (or Ctrl+Shift, Explorer's keys): a shortcut to each item in
-// `dest`, named "<name> - 快捷方式.lnk" and numbered when that is taken;
-// nothing is copied or moved. True when at least one was created.
-static bool CreateDropShortcuts(AppState& s, const std::vector<std::wstring>& sources,
-                                const std::wstring& dest) {
-    const std::wstring dir = path::StripExtendedPathPrefix(fs::NormalizePath(dest));
-    size_t created = 0, failed = 0;
-    for (const auto& source : sources) {
-        if (source.empty() || fs::IsVirtualPath(source)) continue;
-        const std::wstring target = path::StripExtendedPathPrefix(fs::NormalizePath(source));
-        std::wstring name = fs::StripLnkSuffix(BaseName(target));
-        if (name.empty() && target.size() >= 2 && target[1] == L':') name = target.substr(0, 1);
-        if (name.empty()) { ++failed; continue; }
-        wchar_t base[MAX_PATH]{};
-        swprintf_s(base, l10n::Get(l10n::StringId::ShortcutNameFormat).c_str(), name.c_str());
-        std::wstring file = dir + L"\\" + base + L".lnk";
-        for (int n = 2; GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES && n < 1000; ++n)
-            file = dir + L"\\" + base + L" (" + std::to_wstring(n) + L").lnk";
-        IShellLinkW* link = nullptr;
-        bool ok = SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
-                                             IID_PPV_ARGS(&link)));
-        if (ok) {
-            ok = SUCCEEDED(link->SetPath(target.c_str()));
-            const DWORD attrs = GetFileAttributesW(target.c_str());
-            if (ok && attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY))
-                link->SetWorkingDirectory(fs::ParentPath(target).c_str());
-            IPersistFile* persist = nullptr;
-            ok = ok && SUCCEEDED(link->QueryInterface(IID_PPV_ARGS(&persist)));
-            ok = ok && SUCCEEDED(persist->Save(file.c_str(), TRUE));
-            if (persist) persist->Release();
-            link->Release();
-        }
-        ok ? ++created : ++failed;
-    }
-    if (failed && s.hwnd)
-        s.notification_toast.ShowError(s.hwnd, l10n::Get(l10n::StringId::CannotCreateShortcut),
-                                       l10n::Get(l10n::StringId::OperationFailedMessage));
-    return created > 0;
-}
-
-// The effect of a drop into a folder: Alt or Ctrl+Shift links (shortcuts in
-// the folder) when the source allows it, otherwise Ctrl copies, Shift moves.
-static DWORD FolderDropEffect(DWORD key_state, const std::vector<std::wstring>& sources,
-                              const std::wstring& dest, DWORD allowed, DWORD preferred_effect) {
-    const bool link = (key_state & MK_ALT) != 0 ||
-        ((key_state & MK_CONTROL) != 0 && (key_state & MK_SHIFT) != 0);
-    if (link && (allowed & DROPEFFECT_LINK) && !dest.empty() && !fs::IsVirtualPath(dest) &&
-        !ShellItemDrag(sources))
-        return DROPEFFECT_LINK;
-    return ui::ComputeDropEffect(key_state, sources.front(), dest,
-                                 allowed & (DROPEFFECT_COPY | DROPEFFECT_MOVE), preferred_effect);
-}
-
-DWORD DropExecute(AppState& s, const std::vector<std::wstring>& sources,
-                         POINT pt, DWORD key_state, DWORD allowed,
-                         DWORD preferred_effect) {
-    SettleDropScroll(s, pt);
-    // Resolve once more for the final position.
-    // Tray drag-out is copy-only: the staged originals stay where they are.
-    if (s.trayDragOut) allowed &= DROPEFFECT_COPY;
-    if (!ShellItemDrag(sources) && AiAssistantDrop(s, sources, pt)) {
-        ClearDropFeedback(s);
-        return DROPEFFECT_COPY;
-    }
-    DWORD effect = ResolveDropTarget(s, sources, pt, key_state, allowed, preferred_effect);
-    std::wstring dest = s.dropDestDir;
-    const std::wstring launch_program = s.dropLaunchProgram;
-    const std::wstring launch_shortcut = s.dropLaunchShortcut;
-    bool tray = s.dropTray;
-    const bool tray_move = s.dropTrayMove;
-    const int drop_pane = s.dropPaneIndex;
-    const bool pin_quick_access = s.dropQuickAccess;
-    const bool add_favorite = s.dropFavoriteAdd;
-    const std::wstring add_group = FavoritesBarDropGroup();
-    const int toolbar_app = s.dropToolbarApp;
-    const bool toolbar_pin = s.dropToolbarPin;
-    const std::wstring toolbar_program = s.toolbarDropProgram;
-    ClearDropFeedback(s);
-    s.springEntered = false;
-    if (effect == DROPEFFECT_NONE || !(effect & allowed)) return DROPEFFECT_NONE;
-
-    if (toolbar_pin) {
-        // A program dropped on the label joins the pinned apps; a shortcut
-        // only when it starts a program.
-        const app::ToolbarAppInfo info = app::DescribeToolbarAppNow(toolbar_program);
-        if (info.exe.empty() || !ui::IsDropLaunchProgram(info.exe)) return DROPEFFECT_NONE;
-        PinToolbarApp(s, toolbar_program);
-        return effect;   // nothing is copied; the source keeps its file
-    }
-    if (toolbar_app >= 0) {
-        // Shift hands over every item, also types the app does not list.
-        DropOnToolbarApp(s, static_cast<size_t>(toolbar_app), sources, (key_state & MK_SHIFT) != 0);
-        return effect;
-    }
-
-    if (!launch_program.empty() && !launch_shortcut.empty()) {
-        // Dropped on a program's shortcut: started as the shortcut would be,
-        // its own arguments before the items (read on the ops open thread).
-        s.ops.OpenShortcutProgram(launch_shortcut, launch_program, ui::DropLaunchArguments(sources));
-        return effect;
-    }
-    if (!launch_program.empty()) {
-        // Launched on the ops open thread, in the program's own folder.
-        std::wstring folder = fs::ParentPath(fs::NormalizePath(launch_program));
-        s.ops.OpenProgramIn(launch_program, folder, ui::DropLaunchArguments(sources));
-        return effect;
-    }
-
-    if (!add_group.empty()) {
-        // Dropped on a 收藏栏 group: its folders are starred into it (a starred
-        // one moves there).
-        bool changed = false;
-        for (const auto& source : sources) {
-            const DWORD attrs = GetFileAttributesW(source.c_str());
-            if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) continue;
-            if (!s.places.IsStarred(source)) ToggleStarred(s, source, app::PlaceItemKind::Folder);
-            changed = s.places.SetStarredItemGroup(source, add_group) || changed;
-        }
-        if (changed) RefreshStarredViews(s);
-        InvalidateRect(s.hwnd, nullptr, FALSE);
-        return changed ? effect : DROPEFFECT_NONE;  // nothing is copied
-    }
-    if (add_favorite) {
-        // Dropped on the 收藏栏's empty part: starred (already starred stays).
-        bool added = false;
-        for (const auto& source : sources) {
-            const DWORD attrs = GetFileAttributesW(source.c_str());
-            if (attrs == INVALID_FILE_ATTRIBUTES || s.places.IsStarred(source)) continue;
-            ToggleStarred(s, source, (attrs & FILE_ATTRIBUTE_DIRECTORY) ? app::PlaceItemKind::Folder
-                                                                        : app::PlaceItemKind::File);
-            added = true;
-        }
-        InvalidateRect(s.hwnd, nullptr, FALSE);
-        return added ? effect : DROPEFFECT_NONE;  // nothing is copied; the source keeps its files
-    }
-
-    if (pin_quick_access) {
-        std::vector<std::wstring> folders;
-        for (const auto& source : sources) {
-            const DWORD attrs = GetFileAttributesW(source.c_str());
-            if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
-                folders.push_back(fs::NormalizePath(source));
-            } else if (ui::LooksLikeFolderShortcut(source)) {
-                std::wstring target = ResolveHeaderDropFolder({source});
-                if (!target.empty()) folders.push_back(std::move(target));
-            }
-        }
-        if (folders.empty()) return DROPEFFECT_NONE;
-        s.places.SetQuickAccessPinned(folders, true);
-        InvalidateRect(s.hwnd, nullptr, FALSE);
-        return effect;  // nothing is copied; the source keeps its files
-    }
-
-    if (tray) {
-        // Staging leaves the clipboard alone; the half sets the release mode.
-        StagePaths(s, sources, tray_move);
-        return DROPEFFECT_COPY;
-    }
-    if (dest.starts_with(L"pulse:tags:")) {
-        std::vector<std::wstring> tag_ids;
-        if (!TagViewDropTags(s, dest, &tag_ids)) return DROPEFFECT_NONE;
-        ApplyDropTags(s, tag_ids, sources);
-        return DROPEFFECT_COPY;
-    }
-    if (dest.starts_with(L"pulse:tag:")) {
-        std::wstring kind, rest;
-        app::ParsePulsePath(dest, &kind, &rest);
-        const int ti = s.places.FindTagIndex(s.places.ResolveTagRef(rest));
-        if (ti >= 0) ApplyDropTags(s, {s.places.tags[static_cast<size_t>(ti)].id}, sources);
-        return DROPEFFECT_COPY;
-    }
-    if (effect == DROPEFFECT_LINK && !dest.empty() && !fs::IsVirtualPath(dest) && (allowed & DROPEFFECT_LINK)) {
-        // Alt / Ctrl+Shift: shortcuts in dest; the source keeps its items.
-        if (!CreateDropShortcuts(s, sources, dest)) return DROPEFFECT_NONE;
-        InvalidateRect(s.hwnd, nullptr, FALSE);
-        return DROPEFFECT_LINK;
-    }
-    const bool device_dest = DeviceDropFolder(dest);
-    if ((device_dest || ShellItemDrag(sources)) && (effect == DROPEFFECT_COPY || effect == DROPEFFECT_MOVE) &&
-        (effect & allowed)) {
-        // Into a phone, or a phone's items into a folder: a Pulse task run by
-        // Explorer's engine (WPD), with Pulse's progress and conflict dialog.
-        // The source never deletes: a move is reported as optimized (the
-        // task moves the items itself).
-        if (!device_dest && (dest.empty() || fs::IsVirtualPath(dest))) return DROPEFFECT_NONE;
-        if (ui::DropIntoOwnFolder(sources, dest)) return DROPEFFECT_NONE;
-        uint64_t task = 0;
-        if (!SubmitDeviceTransfer(s, sources, dest, effect == DROPEFFECT_MOVE, &task)) {
-            // Foreign shell items (not a phone's): the folder's own drop target.
-            if (!device_dest) return DROPEFFECT_NONE;
-            std::vector<std::wstring> items;
-            items.reserve(sources.size() + 1);
-            items.push_back(app::DeviceRegistry::Instance().FolderShellId(dest));
-            for (const auto& source : sources) items.push_back(ClipboardPath(source));
-            if (!s.ops.RunShellVerb(std::move(items), effect == DROPEFFECT_MOVE ? L"drop:move" : L"drop:copy",
-                                    true, s.hwnd))
-                return DROPEFFECT_NONE;
-            return effect;
-        }
-        if (!device_dest) ArmArrivalSelection(s, nullptr, task, 0);
-        return effect;
-    }
-    if (IsVfsFolder(dest))
-        return (effect & DROPEFFECT_COPY) && VfsDropInto(s, sources, dest) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
-    if (dest.empty() || fs::IsVirtualPath(dest) || !(effect & allowed) ||
-        (effect != DROPEFFECT_COPY && effect != DROPEFFECT_MOVE)) return DROPEFFECT_NONE;
-    if (FloatingShelfDragActive(s))
-        return ReleaseFloatingShelfDrop(s, dest) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
-    if (ui::DropIntoOwnFolder(sources, dest)) return DROPEFFECT_NONE;
-
-    // Archive managers (7-Zip, WinRAR, Bandizip) drag out of a temporary
-    // folder that they delete as soon as the drop returns, while conflicts are
-    // resolved later (#55). Such items are copied unless the user or the
-    // source asks for a move, and staged before this returns.
-    const std::wstring temp_dir =
-        g_internal_drag || s.trayDragOut ? std::wstring() : app::TempDirectory();
-    const std::wstring stage_root = app::DropStageRoot();
-    const bool from_temp = !temp_dir.empty() && !sources.empty() &&
-        std::all_of(sources.begin(), sources.end(), [&](const std::wstring& p) {
-            return app::IsTemporaryDropSource(p, temp_dir, stage_root);
-        });
-    if (from_temp && effect == DROPEFFECT_MOVE && (allowed & DROPEFFECT_COPY) &&
-        (key_state & MK_SHIFT) == 0 && preferred_effect != DROPEFFECT_MOVE)
-        effect = DROPEFFECT_COPY;
-    bool submitted = false;
-    uint64_t drop_task = 0;
-    auto submit = [&](const std::vector<std::wstring>& prepared) {
-        ops::OpRequest req;
-        req.type = (effect == DROPEFFECT_MOVE) ? ops::OpType::Move : ops::OpType::Copy;
-        req.dest_dir = fs::NormalizePath(dest);
-        for (const auto& p : prepared) req.sources.push_back(fs::NormalizePath(p));
-        submitted = SubmitWithConflictResolution(s, std::move(req), &drop_task);
-    };
-    if (!temp_dir.empty() && effect == DROPEFFECT_COPY) {
-        const auto result = app::SubmitStagedDrop(sources, temp_dir, stage_root, submit);
-        if (result.error) {
-            wchar_t error[128]{};
-            swprintf_s(error, l10n::Get(l10n::StringId::ErrorCodeFormat).c_str(), result.error);
-            s.notification_toast.Show(s.hwnd, l10n::Get(l10n::StringId::OpCopyFailed),
-                result.source + L"\n" + error, false);
-            s.notification_toast.SetKind(ui::fluent::InfoBarKind::Error);
-            return DROPEFFECT_NONE;
-        }
-    } else submit(sources);
-    if (!submitted) return DROPEFFECT_NONE;
-    if (s.trayDragOut) RememberTrayDest(s, dest);
-    // Dropped into the folder a pane shows: the new rows get selected there.
-    {
-        const app::Pane* pane = PaneAtSlot(s, drop_pane);
-        if (!pane) pane = s.pane;
-        const app::Tab* tab = pane ? pane->ActiveTab() : nullptr;
-        if (tab && _wcsicmp(fs::NormalizePath(tab->current_path).c_str(), fs::NormalizePath(dest).c_str()) == 0)
-            ArmArrivalSelection(s, pane, drop_task, 0);
-    }
-    // Dropped into the list that shows `dest` (not onto a folder row): the
-    // drag's cards wait and land on the new rows once they appear.
-    if (g_internal_drag && ui::motion::SystemAnimationsEnabled()) {
-        const app::Pane* pane = PaneAtSlot(s, drop_pane);
-        const app::Tab* tab = pane ? pane->ActiveTab() : ActiveTab(s);
-        if (tab && _wcsicmp(fs::NormalizePath(tab->current_path).c_str(), fs::NormalizePath(dest).c_str()) == 0) {
-            s.dragLanding = {};
-            s.dragLanding.dir = tab->current_path;
-            s.dragLanding.pane = pane ? pane : s.pane;
-            for (const auto& p : sources) {
-                std::wstring leaf = p;
-                while (leaf.size() > 3 && (leaf.back() == L'\\' || leaf.back() == L'/')) leaf.pop_back();
-                const size_t slash = leaf.find_last_of(L"\\/");
-                s.dragLanding.names.push_back(slash == std::wstring::npos ? leaf : leaf.substr(slash + 1));
-            }
-            s.dragLanding.since = ui::motion::NowMs();
-            ui::ExpectDragLanding();
-        }
-    }
-    return effect;
-}
-
-// Starts the modal OLE drag-out for the selected entries.
-void StartDragOut(AppState& s) {
-    if(DeferContentSelection(s,[](AppState& v){if(GetKeyState(VK_LBUTTON)&0x8000) StartDragOut(v);})) return;
-    app::Tab* tab = ActiveTab(s);
-    if (!tab || !tab->snapshot || IsRecycleTab(tab)) return;
-    const app::SelectionCaps caps = app::ComputeSelectionCaps(*tab, &s.places);
-    if (!caps.copy && !caps.cut) return;
-    const bool device = IsDeviceTab(tab);
-    // A phone's rows drag their shell items (Explorer's MTP data object), so
-    // the desktop, Explorer and Pulse's own panes all copy them over WPD.
-    // Archive rows are extracted to a staging folder first; those files drag.
-    const bool archive = caps.kind == app::SelectionKind::Vfs;
-    std::vector<std::wstring> paths = archive ? VfsStageSelectionForDrag(s, *tab)
-                                    : device  ? SelectedShellIds(*tab)
-                                              : SelectedFullPaths(*tab);
-    if (paths.empty()) return;
-    if (!device)
-        for (auto& path : paths) path = ClipboardPath(path);
-
-    s.listSelection.ClearDeferred();
-    CancelScrollAnimation(s); // DoDragDrop's modal loop coexists with on-demand render
-    g_internal_drag = true;
-    if (device) g_drag_device_dir = tab->current_path;
-    // A phone's read-only storage (or its root) gives a copy only.
-    const DWORD allowed = archive || (device && !caps.cut) ? DROPEFFECT_COPY : DROPEFFECT_COPY | DROPEFFECT_MOVE;
-    const std::wstring source_path = tab->current_path;
-    SetPaneLayoutDragSource(s.pane);
-    app::SetInternalFileDragActive(!device);
-    DWORD effect = ui::DoFileDragDrop(paths, allowed, {}, source_path, s.darkMode);
-    app::SetInternalFileDragActive(false);
-    SetPaneLayoutDragSource(nullptr);
-    if (effect == DROPEFFECT_NONE && s.springEntered) {
-        s.dragReturnPath = source_path;
-        s.dragReturnPaths = paths;
-        wchar_t text[1024]{};
-        swprintf_s(text, l10n::Get(l10n::StringId::DragDropCancelledFormat).c_str(), BaseName(source_path).c_str());
-        s.notification_toast.ShowSnack(s.hwnd, ui::SnackIcon::Undo, text, {},
-            {{l10n::Get(l10n::StringId::DragDropReturn), WM_DRAG_RETURN, 0}}, {}, 4500);
-    }
-    g_internal_drag = false;
-    g_drag_device_dir.clear();
-    s.springEntered = false;
-    ClearDropFeedback(s);
-    if (effect == DROPEFFECT_MOVE) {
-        // The target took the file; refresh the listing.
-        s.store.MarkDirty(tab->current_path);
-        RefreshActiveTab(s, RefreshReason::OperationCompleted);
-    }
-    InvalidateRect(s.hwnd, nullptr, FALSE);
-}
-
-// Drags every staged item that still exists out of the tray (other apps,
-// panes, sidebar folders). Always a copy, so the tray keeps its items.
-// `only` limits the drag to those item ids (open view rows).
-static void StartTrayDragOut(AppState& s, const std::vector<uint64_t>* only = nullptr) {
-    std::vector<std::wstring> paths;
-    for (const auto& batch : s.tray.batches())
-        for (const auto& item : batch.items) {
-            if (only && std::find(only->begin(), only->end(), item.id) == only->end()) continue;
-            if (item.exists)
-                paths.push_back(ClipboardPath(item.path));
-        }
-    if (paths.empty()) return;
-    CancelScrollAnimation(s);
-    s.trayDragOut = true;
-    ui::DoFileDragDrop(paths, DROPEFFECT_COPY, [&s] { return s.springEntered; }, {}, s.darkMode);
-    s.trayDragOut = false;
-    s.springEntered = false;
-    ClearDropFeedback(s);
-    InvalidateRect(s.hwnd, nullptr, FALSE);
-}
-
 // Open view row click: toggle the check of the staged item shown at path.
 static void ToggleTrayOpenCheck(AppState& s, const std::wstring& path) {
     if (path.empty()) return;
@@ -3972,8 +2760,7 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
-        // Tag rows that are not places, and the tag view condition bar (kept
-        // out of the click chain below, which is at MSVC's nesting limit).
+        // Tag rows that are not places, and the tag view condition bar.
         if (hit.region == ui::HitTestResult::SidebarItem && app::IsTagGroupPath(hit.path)) {
             // A tag group header only folds; 未分组 (no id) does nothing.
             ToggleTagGroupRow(*s, hit.path);
@@ -4001,8 +2788,7 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
             HandleTagQueryRefine(*s, hit.index, (GetKeyState(VK_SHIFT) & 0x8000) != 0);
             return 0;
         }
-        // Git (git_ui.cpp): the status-bar chip and the details panel button,
-        // outside the chain below too (C1061).
+        // Git (git_ui.cpp): the status-bar chip and the details panel button.
         if (hit.region == ui::HitTestResult::StatusBarGit) {
             POINT pt{mx, my};
             ClientToScreen(hwnd, &pt);
@@ -4037,14 +2823,18 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
             if (const app::Tab* git_tab = ActiveTab(*s)) GitDetailsRestoreCommit(*s, git_tab->git_root, s->detailsSelPath, hit.index);
             return 0;
         }
-        if (hit.region == ui::HitTestResult::StatusBarAi) {   // outside the chain below: C1061
+        if (hit.region == ui::HitTestResult::StatusBarAi) {
             pulse::AiChipClicked(*s);
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
+        // From here on every press is its own `if` that returns once handled.
+        // Keep it that way: as one else-if chain it hit MSVC's block nesting
+        // limit (C1061). Whole areas live in app_input_press.cpp.
         if (hit.region == ui::HitTestResult::DetailsPreview) {
             return 0;
-        } else if (hit.region == ui::HitTestResult::ColumnDivider) {
+        }
+        if (hit.region == ui::HitTestResult::ColumnDivider) {
             if (s->renameIndex >= 0) HideRenameOverlay(*s, true);
             s->columnResizing = true;
             if (auto* resizePane = PaneAtSlot(*s, hit.pane_index)) {
@@ -4077,7 +2867,8 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
             SetCapture(hwnd);
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
-        } else if (hit.region == ui::HitTestResult::Splitter) {
+        }
+        if (hit.region == ui::HitTestResult::Splitter) {
             if (hit.index >= ui::kSplitterSwapIndex) {
                 SwapSplitPanes(*s);
                 return 0;
@@ -4093,7 +2884,9 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
             }
             SetCapture(hwnd);
             InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::Scrollbar) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::Scrollbar) {
             D2D1_RECT_F track{}, thumb{};
             float maxScroll = 0.0f;
             app::Tab* tab = ActiveTab(*s);
@@ -4138,7 +2931,9 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
             } else {
                 s->scrollbarSettings = false;
             }
-        } else if (hit.region == ui::HitTestResult::Row && hit.index >= 0) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::Row && hit.index >= 0) {
             // Details tree: chevrons (Alt: with subfolders), "more" buttons, placeholders.
             if (HandleDetailsTreeMouseDown(*s, vm, hit, mx, my, (GetKeyState(VK_MENU) & 0x8000) != 0)) {
                 InvalidateRect(hwnd, nullptr, FALSE);
@@ -4173,7 +2968,9 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
             // Potential drag-out start; resolved by movement in WM_MOUSEMOVE.
             SetCapture(hwnd);
             InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::TabGroup) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::TabGroup) {
             // Group chip (Chromium behavior): press arms a whole-group drag;
             // a plain release toggles collapse; right-click opens the editor.
             if (hit.index >= 0 && hit.index < static_cast<int>(vm.tab_groups.size()) &&
@@ -4195,7 +2992,9 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
                     SetCapture(hwnd);
                 }
             }
-        } else if (hit.region == ui::HitTestResult::Tab && hit.index >= 0) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::Tab && hit.index >= 0) {
             pulse::ArmTabDoubleClick(*s, static_cast<size_t>(hit.index));
             SwitchTab(*s, hit.index);
             s->tabDragPending = true;
@@ -4204,7 +3003,9 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
             s->tabDragIndex = hit.index;
             s->tabDragStartPt = POINT{ mx, my };
             SetCapture(hwnd);
-        } else if (hit.region == ui::HitTestResult::TabClose && hit.index >= 0) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::TabClose && hit.index >= 0) {
             s->renderer.FreezeTabWidths(BuildVm(*s, false), static_cast<float>(s->compositor.Width()));
             CloseLayoutTab(*s, static_cast<size_t>(hit.index));
             // The next tab can move under a stationary pointer. Recompute its
@@ -4212,8 +3013,9 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
             if (IsWindow(hwnd) && GetAppState(hwnd) == s)
                 HandleMouseMove(s, hwnd, WM_MOUSEMOVE, 0, lParam);
             InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::TabNew || hit.region == ui::HitTestResult::TabScroll) {
-            // Shares a branch: this else-if chain is at the compiler's nesting limit.
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::TabNew || hit.region == ui::HitTestResult::TabScroll) {
             if (hit.region == ui::HitTestResult::TabNew) {
                 OpenNewTab(*s);
             } else if (hit.index == 0) {
@@ -4227,201 +3029,47 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
                 s->renderer.ScrollTabStripPage(BuildVm(*s, false), static_cast<float>(s->compositor.Width()), hit.index);
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
-        } else if (hit.region == ui::HitTestResult::ThemeToggle || hit.region == ui::HitTestResult::TitleLayoutButton ||
-                   hit.region == ui::HitTestResult::TitleAiButton || hit.region == ui::HitTestResult::TitleTrayButton) {
-            // One branch for the title buttons: this chain is at the compiler's nesting limit.
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::ThemeToggle || hit.region == ui::HitTestResult::TitleLayoutButton ||
+            hit.region == ui::HitTestResult::TitleAiButton || hit.region == ui::HitTestResult::TitleTrayButton) {
             if (hit.region == ui::HitTestResult::ThemeToggle) ToggleTheme(*s);
             else PressTitleButton(*s, hit.region);
-        } else if (hit.region == ui::HitTestResult::WindowManageButton) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::WindowManageButton) {
             POINT pt{mx - static_cast<LONG>(16.0f * s->scale), static_cast<LONG>(s->renderer.TitleBarHeight())};
             ClientToScreen(hwnd, &pt);
             ShowWindowManagementMenu(*s, pt);
-        } else if (hit.region == ui::HitTestResult::SettingsButton) {
-            // The button is settings' tab: it opens where you left off and
-            // closes again on a second click.
-            if (IsSettingsTab(ActiveTab(*s))) CloseSettings(*s);
-            else OpenSettingsTab(*s, s->settings.page());
-        } else if (hit.region == ui::HitTestResult::SettingsNav ||
-                   hit.region == ui::HitTestResult::SettingsCtxPivot) {
-            OpenSettingsTab(*s, hit.index);
-        } else if (HandleSettingsControl(*s, hit)) {
-        } else if (hit.region == ui::HitTestResult::SettingsToggle) {
-            // Search master switch: asks before turning off, so it is handled here.
-            if (hit.index == 38) ToggleSearchSwitch(*s);
-            else if (hit.index == 39) {
-                // 别名旁显示小图标: kept with the aliases (aliases.json), not app prefs.
-                auto& aliases = app::AliasStore::Instance();
-                aliases.SetShowMark(!aliases.ShowMark());
-            } else ToggleSetting(*s, hit.index);
-            InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::SettingsAccent) {
-            s->bloom_accent.SetPressed(hit.index);
-            SetCapture(hwnd);
-            InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::SettingsEffect) {
-            if (hit.index >= 0 && hit.index < ui::kWindowEffectCount)
-                s->settings.WindowEffect(
-                    ui::WindowEffectId(static_cast<ui::WindowEffect>(hit.index)));
-            InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::SettingsFolderSort ||
-                   hit.region == ui::HitTestResult::SettingsFolderLook ||
-                   hit.region == ui::HitTestResult::SettingsMtimeStyle ||
-                   hit.region == ui::HitTestResult::SettingsMtimeRange ||
-                   hit.region == ui::HitTestResult::SettingsMtimePalette ||
-                   hit.region == ui::HitTestResult::SettingsClickMode ||
-                   hit.region == ui::HitTestResult::SettingsNameBand ||
-                   hit.region == ui::HitTestResult::SettingsUiFontSize ||
-                   hit.region == ui::HitTestResult::SettingsNotifyIcon ||
-                   hit.region == ui::HitTestResult::SettingsBlankClick ||
-                   hit.region == ui::HitTestResult::SettingsHomeFolder ||
-                   hit.region == ui::HitTestResult::SettingsLanCache ||
-                   hit.region == ui::HitTestResult::SettingsThumbCache) {
-            // One branch on purpose: this else-if chain sits at MSVC's block
-            // nesting limit (C1061), so new settings must not lengthen it.
-            switch (hit.region) {
-            case ui::HitTestResult::SettingsUiFontSize: s->settings.UiFontSize(hit.index); break;
-            case ui::HitTestResult::SettingsNotifyIcon: s->settings.NotifyIcon(hit.index); break;
-            case ui::HitTestResult::SettingsBlankClick: s->settings.BlankClick(hit.index); break;
-            case ui::HitTestResult::SettingsHomeFolder: s->settings.HomeFolder(hit.index); break;
-            case ui::HitTestResult::SettingsLanCache: SetLanCacheMode(*s, hit.index); break;
-            case ui::HitTestResult::SettingsThumbCache: s->settings.ClearThumbCache(); break;
-            case ui::HitTestResult::SettingsMtimeStyle: s->settings.MtimeStyle(hit.index); break;
-            case ui::HitTestResult::SettingsMtimeRange: s->settings.MtimeRange(hit.index); break;
-            case ui::HitTestResult::SettingsMtimePalette: s->settings.MtimePalette(hit.index); break;
-            case ui::HitTestResult::SettingsClickMode: s->settings.ClickMode(hit.index); break;
-            case ui::HitTestResult::SettingsNameBand: s->settings.ClickMode(2 + hit.index); break;
-            case ui::HitTestResult::SettingsFolderLook: s->settings.FolderCardPreset(hit.index); break;
-            default: s->settings.FolderSort(hit.index); break;
-            }
-            InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::SettingsTrayIcon || hit.region == ui::HitTestResult::SettingsDoubleCtrlGap ||
-                   hit.region == ui::HitTestResult::SettingsShelfSensitivity ||
-                   hit.region == ui::HitTestResult::SettingsShelfPosition) {
-            // 暂存区: 晃动灵敏度 / 浮动架出现在 were hit-tested and drawn but never applied.
-            if (hit.region == ui::HitTestResult::SettingsTrayIcon) s->settings.TrayIconSize(hit.index);
-            else if (hit.region == ui::HitTestResult::SettingsShelfSensitivity) s->settings.ShelfShakeSensitivity(hit.index);
-            else if (hit.region == ui::HitTestResult::SettingsShelfPosition) s->settings.ShelfSummonPosition(hit.index);
-            else s->settings.DoubleCtrlGap(hit.index);
-            InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::SettingsWallpaperLook ||
-                   hit.region == ui::HitTestResult::SettingsWallpaperBlur ||
-                   hit.region == ui::HitTestResult::SettingsFrameLook ||
-                   hit.region == ui::HitTestResult::SettingsFolderGlass ||
-                   hit.region == ui::HitTestResult::SettingsAccentSlider) {
-            const int which = hit.region == ui::HitTestResult::SettingsWallpaperLook ? 0
-                : hit.region == ui::HitTestResult::SettingsWallpaperBlur ? 1
-                : hit.region == ui::HitTestResult::SettingsFrameLook ? 5
-                : hit.region == ui::HitTestResult::SettingsFolderGlass ? 6 : 2 + std::clamp(hit.sub_index, 0, 2);
-            s->settings.BeginSlider(which);
-            s->settings.SliderValue(which, hit.index);
-            SetCapture(hwnd);
-            InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::SettingsLanguage) {
-            static constexpr const wchar_t* languages[] = {L"system", L"zh-CN", L"zh-TW", L"en-US"};
-            if (hit.index >= 0 && hit.index < static_cast<int>(std::size(languages)))
-                s->settings.Language(languages[hit.index]);
-        } else if (hit.region == ui::HitTestResult::SettingsWallpaper) {
-            s->settings.Wallpaper(hit.index);
-            InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::SettingsIndexVolume) {
-            s->settings.ToggleVolume(hit.index);
-            InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::SettingsIndexAction) {
-            s->settings.IndexAction(hit.index);
-            InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::SettingsIndexExcludeAction) {
-            if (hit.index == 0) s->settings.AddExclude();
-            else s->settings.SystemExclusionAction(hit.index);
-            InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::SettingsIndexExcludeRemove) {
-            s->settings.RemoveExclude(hit.index);
-            InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::SettingsNetworkAction) {
-            s->settings.NetworkAction(hit.index);
-            InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::SettingsNetworkRemove) {
-            s->settings.RemoveNetwork(hit.index);
-            InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::SettingsRestore) {
-            s->ctxMenuPrefs.ResetToDefaults();
-            s->ctxMenuPrefs.Save();
-            s->renderer.SetRowActions(app::RowActionMask(s->ctxMenuPrefs.builtin_hidden));
-            InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::SettingsDiagnosticsAction) {
-            s->settings.DiagnosticsAction(hit.index);
-            InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::SettingsUpdateAction) {
-            if (hit.index == 0) CheckForUpdates(*s);
-            else if (hit.index == 1) InstallUpdate(*s);
-        } else if (hit.region == ui::HitTestResult::SettingsDupScope) {
-            if (!s->duplicateScan.scanning && hit.index >= 0 && hit.index <= 2) {
-                s->duplicateScan.scope = static_cast<app::DuplicateScanScope>(hit.index);
-                s->duplicateScan.minimum_file_bytes =
-                    app::DuplicateScanSession::DefaultMinimumBytes(s->duplicateScan.scope);
-                PersistDuplicateScanPrefs(*s);
-                InvalidateRect(hwnd, nullptr, FALSE);
-            }
-        } else if (hit.region == ui::HitTestResult::SettingsDupDrive) {
-            if (!s->duplicateScan.scanning && hit.index >= 0) {
-                int n = 0;
-                for (const auto& volume : s->dup_volume_cache) {
-                    if (volume.mount_point.empty()) continue;
-                    if (n == hit.index) {
-                        s->duplicateScan.drive_root =
-                            app::DuplicateScanSession::NormalizeDriveRoot(volume.mount_point);
-                        PersistDuplicateScanPrefs(*s);
-                        InvalidateRect(hwnd, nullptr, FALSE);
-                        break;
-                    }
-                    ++n;
-                }
-            }
-        } else if (hit.region == ui::HitTestResult::SettingsDupBrowse) {
-            if (!s->duplicateScan.scanning) {
-                std::wstring path;
-                if (PickFolder(*s, path, l10n::Get(l10n::StringId::DupFolderPlaceholder).c_str(), L"duplicates")) {
-                    s->duplicateScan.folder_path = std::move(path);
-                    PersistDuplicateScanPrefs(*s);
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                }
-            }
-        } else if (hit.region == ui::HitTestResult::SettingsDupMinSize) {
-            static constexpr uint64_t kBytes[] = {1024ull, 1024ull * 1024ull, 10ull * 1024ull * 1024ull};
-            if (!s->duplicateScan.scanning && hit.index >= 0 && hit.index < 3) {
-                s->duplicateScan.minimum_file_bytes = kBytes[hit.index];
-                InvalidateRect(hwnd, nullptr, FALSE);
-            }
-        } else if (hit.region == ui::HitTestResult::SettingsDupScan) {
-            StartDuplicateScan(*s);
-        } else if (hit.region == ui::HitTestResult::SettingsDupCancel) {
-            CancelDuplicateScan(*s);
-        } else if (hit.region == ui::HitTestResult::SettingsDupKeep) {
-            if (!s->duplicateScan.scanning)
-                s->duplicateScan.SetKeep(static_cast<size_t>(hit.index),
-                                         static_cast<size_t>(hit.sub_index));
-            InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::SettingsDupOpen) {
-            OpenDuplicateLocation(*s, static_cast<size_t>(hit.index),
-                                  static_cast<size_t>(hit.sub_index));
-        } else if (hit.region == ui::HitTestResult::SettingsDupGroupDelete) {
-            RecycleDuplicateGroup(*s, static_cast<size_t>(hit.index));
-        } else if (hit.region == ui::HitTestResult::SettingsDupDeleteAll) {
-            RecycleAllDuplicateExtras(*s);
-        } else if (hit.region == ui::HitTestResult::NavBack) {
+            return 0;
+        }
+        if (PressSettingsPage(s, hwnd, hit)) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::NavBack) {
             GoBack(*s);
-        } else if (hit.region == ui::HitTestResult::NavForward) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::NavForward) {
             GoForward(*s);
-        } else if (hit.region == ui::HitTestResult::NavUp) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::NavUp) {
             GoUp(*s);
-        } else if (hit.region == ui::HitTestResult::NavRefresh) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::NavRefresh) {
             RefreshActiveTab(*s);
-        } else if (hit.region == ui::HitTestResult::NewButton ||
-                   hit.region == ui::HitTestResult::NewButtonArrow) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::NewButton ||
+            hit.region == ui::HitTestResult::NewButtonArrow) {
             // Split New button: main part creates a folder (inline rename), chevron opens the menu.
-            // One branch on purpose: this else-if chain is at MSVC's nesting limit (C1061).
             PressNewButton(*s, hit.region == ui::HitTestResult::NewButtonArrow);
-        } else if (hit.region == ui::HitTestResult::BreadcrumbSegment ||
-                   hit.region == ui::HitTestResult::BreadcrumbArrow) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::BreadcrumbSegment ||
+            hit.region == ui::HitTestResult::BreadcrumbArrow) {
             if (hit.region == ui::HitTestResult::BreadcrumbArrow) {
                 POINT anchor{static_cast<LONG>(hit.control_bounds.left), static_cast<LONG>(hit.control_bounds.bottom)};
                 ClientToScreen(hwnd, &anchor);
@@ -4437,74 +3085,41 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
                      hit.path == ClipboardPath(active->current_path)) ShowAddressEditor(*s);
             // Empty path is the This PC segment; NavigateTo handles it.
             else NavigateTo(*s, hit.path);
-        } else if (hit.region == ui::HitTestResult::Copy ||
-                   hit.region == ui::HitTestResult::ToolbarSelAction ||
-                   hit.region == ui::HitTestResult::ToolbarPin) {
-            // One branch on purpose: this else-if chain is at MSVC's nesting limit (C1061).
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::Copy ||
+            hit.region == ui::HitTestResult::ToolbarSelAction ||
+            hit.region == ui::HitTestResult::ToolbarPin) {
             if (hit.region == ui::HitTestResult::Copy) DispatchMenuCommand(*s, app::CmdCopy);
             else RunToolbarAction(*s, hit.region == ui::HitTestResult::ToolbarPin, hit.index);
-        } else if (hit.region == ui::HitTestResult::Cut) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::Cut) {
             DispatchMenuCommand(*s, app::CmdCut);
-        } else if (hit.region == ui::HitTestResult::Paste) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::Paste) {
             DispatchMenuCommand(*s, app::CmdPaste);
-        } else if (hit.region == ui::HitTestResult::Rename) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::Rename) {
             RenameSelected(*s);
-        } else if (hit.region == ui::HitTestResult::Delete) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::Delete) {
             DeleteSelected(*s, (GetKeyState(VK_SHIFT) & 0x8000) != 0);
-        } else if (hit.region == ui::HitTestResult::GroupHeader ||
-                   hit.region == ui::HitTestResult::GroupSelect) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::GroupHeader ||
+            hit.region == ui::HitTestResult::GroupSelect) {
             ClickGroupHeader(*s, hit.pane_index, hit.index,
                              hit.region == ui::HitTestResult::GroupSelect);
-        } else if (hit.region == ui::HitTestResult::TrayCompare) {
-            if (hit.index == 0) TrayToggleCompare(*s);
-            else if (hit.index == 2) TrayOpenTextDiff(*s);
-            else TrayStartContentCompare(*s);
-        } else if (hit.region == ui::HitTestResult::TrayStale) {
-            if (hit.index == 0) TrayFindStale(*s);
-            else TrayRemoveStale(*s);
-        } else if (hit.region == ui::HitTestResult::TrayDest) {
-            // Recent destination chip: copy the whole tray there; Shift moves.
-            SendTrayToDest(*s, hit.path, (GetKeyState(VK_SHIFT) & 0x8000) != 0);
-        } else if (hit.region == ui::HitTestResult::TrayRelease) {
-            ReleaseTrayBatch(*s, (size_t)hit.index);
-        } else if (hit.region == ui::HitTestResult::CompareDiffToggle) {
-            ToggleCompareDiffOnly(*s);
-        } else if (hit.region == ui::HitTestResult::CompareExit) {
-            SetFolderCompare(*s, false);
-        } else if (hit.region == ui::HitTestResult::TrayIntent) {
-            const auto& batches = s->tray.batches();
-            if (hit.index >= 0 && hit.index < static_cast<int>(batches.size())) {
-                const bool to_move = !batches[(size_t)hit.index].move_intent;
-                s->tray.SetMoveIntent((size_t)hit.index, to_move);
-                InvalidateRect(hwnd, nullptr, FALSE);
-            }
-        } else if (hit.region == ui::HitTestResult::TrayClose) {
-            s->tray.RemoveBatch((size_t)hit.index);
-            InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::TrayItemRemove) {
-            // Dismiss: the card tumbles off in a puff of smoke.
-            const auto& batches = s->tray.batches();
-            if (hit.index >= 0 && hit.index < static_cast<int>(batches.size()) &&
-                hit.sub_index >= 0 &&
-                hit.sub_index < static_cast<int>(batches[(size_t)hit.index].items.size())) {
-                MarkTrayExit(*s, { batches[(size_t)hit.index].items[(size_t)hit.sub_index].path },
-                             false);
-                SpawnTrayPuffs(*s);
-            }
-            s->tray.RemoveItem((size_t)hit.index, (size_t)hit.sub_index);
-            InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::TrayClear) {
-            // Clear: the visible cards tumble off one after another.
-            std::vector<std::wstring> all;
-            for (const auto& b : s->tray.batches())
-                for (const auto& item : b.items) all.push_back(item.path);
-            if (!all.empty()) {
-                MarkTrayExit(*s, all, true);
-                SpawnTrayPuffs(*s);
-            }
-            s->tray.Clear();
-            InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::RowFolderSize && hit.index >= 0) {
+            return 0;
+        }
+        if (PressTrayStrip(s, hwnd, hit)) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::RowFolderSize && hit.index >= 0) {
             const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
             if (app::Tab* tab = ActiveTab(*s)) {
@@ -4534,7 +3149,9 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
             }
-        } else if (hit.region == ui::HitTestResult::RowStar && hit.index >= 0 && !hit.path.empty()) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::RowStar && hit.index >= 0 && !hit.path.empty()) {
             auto* pane = hit.pane_index >= 0 ? PaneAtSlot(*s, hit.pane_index) : s->pane;
             auto* tab = pane ? pane->ActiveTab() : nullptr;
             if (tab && tab->snapshot && hit.index < static_cast<int>(tab->EntryCount()) &&
@@ -4544,222 +3161,167 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
                 s->hoverPaneIndex = hit.pane_index;
                 ToggleStarred(*s, hit.path, entry.is_dir ? app::PlaceItemKind::Folder : app::PlaceItemKind::File);
             }
-        } else if (hit.region == ui::HitTestResult::RowNewTab && hit.index >= 0) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::RowNewTab && hit.index >= 0) {
             if (app::Tab* tab = ActiveTab(*s)) {
                 const std::wstring p = EntryFullPath(*tab, hit.index);
                 if (!p.empty()) OpenFolderTab(*s, p);
             }
-        } else if (hit.region == ui::HitTestResult::RowMore && hit.index >= 0) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::RowMore && hit.index >= 0) {
             if (app::Tab* tab = ActiveTab(*s)) {
                 if (!tab->IsSelected(hit.index)) tab->SelectOnly(hit.index);
                 POINT point{ mx, my };
                 ClientToScreen(hwnd, &point);
                 ShowItemContextMenu(*s, point);
             }
-        } else if (hit.region == ui::HitTestResult::TeachPrimary) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::TeachPrimary) {
             HandleTeachButton(*s, 0);
-        } else if (hit.region == ui::HitTestResult::TeachDismiss) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::TeachDismiss) {
             HandleTeachButton(*s, 1);
-        } else if (hit.region == ui::HitTestResult::TeachNever) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::TeachNever) {
             HandleTeachButton(*s, 2);
-        } else if (hit.region == ui::HitTestResult::TeachBubble) {
-        } else if (hit.region == ui::HitTestResult::FilterEmptyAction) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::TeachBubble) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::FilterEmptyAction) {
             if (hit.index == 0) SearchFilterInSubfolders(*s);
             else ClearPaneFilter(*s);
             InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::SearchEmptyAction) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::SearchEmptyAction) {
             if (!hit.path.empty()) NavigateTo(*s, app::MakeSearchPath(hit.path));
-        } else if (hit.region == ui::HitTestResult::PaneEmptyNewFolder) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::PaneEmptyNewFolder) {
             CreateNewItem(*s, true);
-        } else if (hit.region == ui::HitTestResult::DetailsOpen) {
-            OpenSelected(*s);
-        } else if (hit.region == ui::HitTestResult::DetailsStar) {
-            const std::wstring p = SelectedFullPath(*s);
-            if (!p.empty()) ToggleStarred(*s, p, vm.details.is_dir
-                ? app::PlaceItemKind::Folder : app::PlaceItemKind::File);
-        } else if (hit.region == ui::HitTestResult::DetailsMore) {
-            if (EnsureMenu(*s)) {
-                std::vector<ui::FluentMenuItem> items;
-                ui::FluentMenuItem terminal;
-                terminal.command = app::CmdOpenTerminal;
-                terminal.text = l10n::Get(l10n::StringId::OpenInTerminal);
-                terminal.glyph = L"\xE756";
-                items.push_back(std::move(terminal));
-                if (vm.details.is_dir) {
-                    ui::FluentMenuItem size;
-                    size.command = app::CmdDetailsComputeSize;
-                    size.text = l10n::Get(l10n::StringId::ComputeSize);
-                    size.glyph = L"\xE8EF";
-                    items.push_back(std::move(size));
-                }
-                ui::FluentMenuItem props;
-                props.command = app::CmdProperties;
-                props.text = l10n::Get(l10n::StringId::Properties);
-                props.glyph = L"\xE946";
-                props.separator_after = true;
-                items.push_back(std::move(props));
-                ui::FluentMenuItem shell;
-                shell.command = app::CmdDetailsShellMenu;
-                shell.text = l10n::Get(l10n::StringId::SystemMenu);
-                shell.glyph = L"\xE712";
-                items.push_back(std::move(shell));
-                POINT point{ mx, my };
-                ClientToScreen(hwnd, &point);
-                const int cmd = s->menu->TrackPopup(point, std::move(items));
-                if (cmd == app::CmdOpenTerminal) {
-                    std::wstring p = vm.details.path;
-                    if (!p.empty() && !vm.details.is_dir) p = fs::ParentPath(p);
-                    if (!p.empty()) s->ops.OpenTerminal(ClipboardPath(p));
-                } else if (cmd == app::CmdDetailsComputeSize) {
-                    if (!vm.details.path.empty()) StartDetailsSizeWalk(*s, vm.details.path);
-                    InvalidateRect(hwnd, nullptr, FALSE);
-                } else if (cmd == app::CmdProperties) {
-                    DispatchMenuCommand(*s, app::CmdProperties);
-                } else if (cmd == app::CmdDetailsShellMenu) {
-                    ShowItemContextMenu(*s, point);
-                }
-            }
-        } else if (hit.region == ui::HitTestResult::DetailsNewTab) {
-            if (!vm.details.path.empty()) {
-                const std::wstring target = vm.details.path;
-                if (vm.details.is_dir) {
-                    OpenFolderTab(*s, target);
-                } else {
-                    OpenFolderTab(*s, fs::ParentPath(target));
-                    if (app::Tab* tab = ActiveTab(*s)) {
-                        std::wstring leaf = target;
-                        if (leaf.starts_with(L"\\\\?\\UNC\\")) leaf = L"\\\\" + leaf.substr(8);
-                        else if (leaf.starts_with(L"\\\\?\\")) leaf = leaf.substr(4);
-                        const auto slash = leaf.find_last_of(L"\\/");
-                        if (slash != std::wstring::npos) leaf = leaf.substr(slash + 1);
-                        SelectNameInTab(*s, *tab, leaf);
-                    }
-                }
-            }
-        } else if (hit.region == ui::HitTestResult::DetailsCopyPath) {
-            if (!vm.details.path.empty()) {
-                ops::WriteClipboardText(ClipboardPath(vm.details.path));
-                s->renderer.NotifyCopied(static_cast<int>(ui::HitTestResult::DetailsCopyPath), 0);
-                InvalidateRect(hwnd, nullptr, FALSE);
-            }
-        } else if (hit.region == ui::HitTestResult::DetailsSection) {
-            if (hit.index >= 0 && hit.index < 32) {
-                s->detailsCollapsedMask ^= (1u << hit.index);
-                InvalidateRect(hwnd, nullptr, FALSE);
-            }
-        } else if (hit.region == ui::HitTestResult::DetailsAttrToggle) {
-            if (hit.index == 2) {
-                DispatchMenuCommand(*s, app::CmdProperties);
-            } else if (!vm.details.path.empty() &&
-                       (hit.index == 0 || hit.index == 1)) {
-                const DWORD flag = hit.index == 0 ? FILE_ATTRIBUTE_READONLY
-                                                  : FILE_ATTRIBUTE_HIDDEN;
-                DWORD attrs = GetFileAttributesW(vm.details.path.c_str());
-                DWORD error = ERROR_SUCCESS;
-                if (attrs == INVALID_FILE_ATTRIBUTES) {
-                    error = GetLastError();
-                } else {
-                    attrs = (attrs ^ flag) & ~FILE_ATTRIBUTE_NORMAL;
-                    if (SetFileAttributesW(vm.details.path.c_str(), attrs ? attrs : FILE_ATTRIBUTE_NORMAL))
-                        RefreshActiveTab(*s, RefreshReason::FileChange);
-                    else
-                        error = GetLastError();
-                }
-                if (error == ERROR_ACCESS_DENIED || error == ERROR_PRIVILEGE_NOT_HELD)
-                    s->ops.ShowProperties(vm.details.path);
-            }
-        } else if (hit.region == ui::HitTestResult::DetailsSecurityChange) {
-            DispatchMenuCommand(*s, app::CmdProperties);
-        } else if (hit.region == ui::HitTestResult::DetailsRename) {
-            RenameSelected(*s);
-        } else if (hit.region == ui::HitTestResult::DetailsTagAdd) {
-            POINT point{ mx, my };
-            ClientToScreen(hwnd, &point);
-            ShowTagPicker(*s, point);
-        } else if (hit.region == ui::HitTestResult::DetailsPresetTag) {
-            if (hit.index >= 0 && hit.index < static_cast<int>(s->places.tags.size()) &&
-                !vm.details.path.empty()) {
-                const bool assigned = s->places.PathHasTag(vm.details.path, hit.index);
-                std::vector<app::TagAdsUpdate> ads_updates;
-                s->places.SetTaggedBatch(hit.index, { vm.details.path }, !assigned,
-                                         &ads_updates);
-                QueueTagAds(*s, std::move(ads_updates));
-                InvalidateRect(hwnd, nullptr, FALSE);
-            }
-        } else if (hit.region == ui::HitTestResult::SplitButton) {
+            return 0;
+        }
+        if (PressDetailsPanel(s, hwnd, hit, vm, mx, my)) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::SplitButton) {
             ShowSplitDropdown(*s);
-        } else if (hit.region == ui::HitTestResult::DetailsToggle) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::DetailsToggle) {
             s->showDetailsPanel = !s->showDetailsPanel;
             s->renderer.SetDetailsPanelVisible(s->showDetailsPanel, true);
             InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::PaneMediumIcons ||
-                   hit.region == ui::HitTestResult::PaneWall ||
-                   hit.region == ui::HitTestResult::PaneSizeSlider ||
-                   hit.region == ui::HitTestResult::PaneSizeButton) {
-            // One branch (this chain is at MSVC's nesting limit, see Sort/Group).
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::PaneMediumIcons ||
+            hit.region == ui::HitTestResult::PaneWall ||
+            hit.region == ui::HitTestResult::PaneSizeSlider ||
+            hit.region == ui::HitTestResult::PaneSizeButton) {
             // Icons / photo wall buttons: the size used last in this tab (Medium
             // at first), as a grid or as a photo wall.
             if (hit.region == ui::HitTestResult::PaneMediumIcons || hit.region == ui::HitTestResult::PaneWall)
                 ShowIconWall(*s, hit.region == ui::HitTestResult::PaneWall);
             else PressPaneSize(*s, hwnd, hit, mx);
-        } else if (hit.region == ui::HitTestResult::PaneDetails) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::PaneDetails) {
             SetViewMode(*s, ui::ViewMode::Details);
-        } else if (hit.region == ui::HitTestResult::ToolbarSort ||
-                   hit.region == ui::HitTestResult::ToolbarGroup ||
-                   hit.region == ui::HitTestResult::ToolbarGroupClear) {
-            // One branch for the Sort/Group pair: this else-if chain sits at
-            // MSVC's nesting limit (C1061).
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::ToolbarSort ||
+            hit.region == ui::HitTestResult::ToolbarGroup ||
+            hit.region == ui::HitTestResult::ToolbarGroupClear) {
             if (hit.region == ui::HitTestResult::ToolbarSort) ShowSortDropdown(*s);
             else if (hit.region == ui::HitTestResult::ToolbarGroup) ShowGroupDropdown(*s);
             else SetGroupBy(*s, 0);
-        } else if (hit.region == ui::HitTestResult::ToolbarMore) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::ToolbarMore) {
             ShowToolbarMore(*s);
-        } else if (hit.region == ui::HitTestResult::PaneViewButton) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::PaneViewButton) {
             ShowViewDropdown(*s, hit.pane_index);
-        } else if (hit.region == ui::HitTestResult::FilterBox) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::FilterBox) {
             ShowFilterEditor(*s);
-        } else if (hit.region == ui::HitTestResult::FilterClear) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::FilterClear) {
             ClearPaneFilter(*s);
-        } else if (hit.region == ui::HitTestResult::AddressSearch) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::AddressSearch) {
             ShowAddressSearch(*s);
-        } else if (hit.region == ui::HitTestResult::AddressSearchScope) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::AddressSearchScope) {
             if (!s->addressSearching) ShowAddressSearch(*s);
             ShowAddressSearchScope(*s);
-        } else if (hit.region == ui::HitTestResult::AddressSearchMode ||
-                   hit.region == ui::HitTestResult::AddressSearchContent) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::AddressSearchMode ||
+            hit.region == ui::HitTestResult::AddressSearchContent) {
             // The mode chip toggles; the dedicated content target (if any) forces content.
             if (!s->addressSearching) ShowAddressSearch(*s);
             SwitchAddressSearchMode(*s, hit.region == ui::HitTestResult::AddressSearchContent ||
                                         !s->addressSearchContent);
-        } else if (hit.region == ui::HitTestResult::AddressSearchOptions) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::AddressSearchOptions) {
             if (!s->addressSearching) ShowAddressSearch(*s);
             ShowSearchOptions(*s);
-        } else if (hit.region == ui::HitTestResult::ContentIndexManage) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::ContentIndexManage) {
             ShowSearchOptions(*s, true);
-        } else if (hit.region == ui::HitTestResult::NetworkIndexAdd) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::NetworkIndexAdd) {
             app::Pane* pane = PaneAtSlot(*s, hit.index);
             if (app::Tab* tab = pane ? pane->ActiveTab() : nullptr) AddLiveNetworkRoot(*s, *tab);
-        } else if (hit.region == ui::HitTestResult::SettingsContentIndex) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::SettingsContentIndex) {
             ShowSearchOptions(*s);
-        } else if (hit.region == ui::HitTestResult::AddressSearchClear) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::AddressSearchClear) {
             if (!s->addressSearching) ShowAddressSearch(*s);
             SetWindowTextW(s->hwndAddressEdit, L"");
             SetForegroundWindow(GetAncestor(s->hwndAddressEdit, GA_ROOT));
             SetFocus(s->hwndAddressEdit);
 
-        } else if (hit.region == ui::HitTestResult::AddressSearchClose) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::AddressSearchClose) {
             ExitAddressSearch(*s);
-        } else if (hit.region == ui::HitTestResult::AddressSearchInput) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::AddressSearchInput) {
             // A results page shows the query without a live editor: open it at the click.
             if (!s->addressSearching) BeginSearchEditAt(*s, mx, my);
             else SetFocus(s->hwndAddressEdit);
-        } else if (hit.region == ui::HitTestResult::AddressBar) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::AddressBar) {
             if (s->addressSearching) {
                 SetForegroundWindow(GetAncestor(s->hwndAddressEdit, GA_ROOT));
                 SetFocus(s->hwndAddressEdit);
             }
             else ShowOmnibar(*s, OmnibarMode::Path);
-        } else if (hit.region == ui::HitTestResult::SearchFilter) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::SearchFilter) {
             POINT corners[] = {
                 {static_cast<LONG>(std::lround(hit.control_bounds.left)),
                  static_cast<LONG>(std::lround(hit.control_bounds.top))},
@@ -4768,7 +3330,9 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
             MapWindowPoints(hwnd, nullptr, corners, 2);
             ShowSearchFilterMenu(*s, hit.index,
                 {corners[0].x, corners[0].y, corners[1].x, corners[1].y});
-        } else if (hit.region == ui::HitTestResult::RecentFilter) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::RecentFilter) {
             if (app::Tab* tab = ActiveTab(*s)) {
                 const int filter = std::clamp(hit.index, 0, 2);
                 if (tab->recent_filter != filter) {
@@ -4777,165 +3341,32 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
             }
-        } else if (hit.region == ui::HitTestResult::RecentClear) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::RecentClear) {
             if (ConfirmClearRecent(*s) && s->places.ClearRecent()) {
                 RefreshRecentViews(*s);
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
-        } else if (hit.region == ui::HitTestResult::ColumnHeader) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::ColumnHeader) {
             // Reorderable columns sort on release unless dragged (column_header_drag.h).
             if (!BeginColumnHeaderPress(*s, vm, hit, mx, my) &&
                 hit.sub_index != static_cast<int>(ui::MainRenderer::ColumnKind::Status) &&
                 !ui::MainRenderer::IsExtensionColumnValue(hit.sub_index))
                 SortBy(*s, hit.column);
-        } else if (HandleVerticalTabPress(*s, hit)) {
-            // Tab rows, the tabs header and the sidebar toggle.
-        } else if (hit.region == ui::HitTestResult::SidebarHeaderAction) {
-            if (hit.sidebar_action == ui::SidebarAddAction::SaveWorkspace) {
-                SaveCurrentWorkspace(*s);
-            } else if (hit.sidebar_action == ui::SidebarAddAction::AddNetwork) {
-                RunConnectServerDialog(*s);  // 连接服务器
-            } else if (hit.sidebar_action == ui::SidebarAddAction::CreateTag) {
-                POINT point{ mx, my };
-                ClientToScreen(hwnd, &point);
-                ShowCreateTagPicker(*s, point);
-            } else if (hit.sidebar_action == ui::SidebarAddAction::AddQuickAccess) {
-                POINT point{ mx, my };
-                ClientToScreen(hwnd, &point);
-                ShowQuickAccessAddMenu(*s, point);
-            }
-        } else if (hit.region == ui::HitTestResult::SidebarHeader) {
-            // Arm the header drag; a release without movement still folds the
-            // section, which keeps the header behaving like a plain toggle.
-            if (hit.index >= 0 && hit.index < static_cast<int>(vm.sidebar.size())) {
-                s->groupDragPending = true;
-                s->groupDragActive = false;
-                s->groupDragId = vm.sidebar[static_cast<size_t>(hit.index)].id;
-                // #80: the This PC title opens This PC (the empty path) on a
-                // plain click; the chevron and the rest of the header fold.
-                s->groupDragNavigate = hit.sub_index == 1 &&
-                    vm.sidebar[static_cast<size_t>(hit.index)].navigable;
-                s->groupDragPath = s->groupDragNavigate
-                    ? vm.sidebar[static_cast<size_t>(hit.index)].navigation_path : std::wstring{};
-                s->groupDragStartPt = POINT{ mx, my };
-                s->groupDragToIndex = -1;
-                s->groupGapVisible = false;
-                s->groupGapLineY = 0.0f;
-                SetCapture(hwnd);
-            }
-        } else if (hit.region == ui::HitTestResult::SidebarItemAction) {
-            std::wstring kind, rest;
-            if (app::ParsePulsePath(hit.path, &kind, &rest) && kind == L"workspace")
-                s->places.UnpinWorkspace(_wtoi(rest.c_str()));
-            InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::SidebarItemExpand) {
-            const int workspace = WorkspaceIndexFromPath(hit.path);
-            if (workspace >= 0 && workspace < static_cast<int>(s->places.workspaces.size())) {
-                auto& item = s->places.workspaces[static_cast<size_t>(workspace)];
-                item.expanded = !item.expanded;
-                s->places.Save();
-                InvalidateRect(hwnd, nullptr, FALSE);
-            } else if (hit.path == app::MakeStarredPath()) {
-                s->starredExpanded = !s->starredExpanded;
-                InvalidateRect(hwnd, nullptr, FALSE);
-            } else if (app::IsTagGroupPath(hit.path)) {
-                ToggleTagGroupRow(*s, hit.path);
-            }
-        } else if (hit.region == ui::HitTestResult::SidebarItem) {
-            // A section whose rows are the section itself (the starred root, the
-            // OneDrive accounts) has no header to grab: dragging a row moves the
-            // whole section, and a plain click still navigates on release.
-            const bool headerless_row =
-                hit.sidebar_section == static_cast<int>(app::SidebarSectionId::Cloud) ||
-                (hit.sidebar_section == static_cast<int>(app::SidebarSectionId::Starred) &&
-                 hit.path == app::MakeStarredPath());
-            const app::StarredItem* starred = s->places.FindStarred(hit.path);
-            const bool in_starred =
-                hit.sidebar_section == static_cast<int>(app::SidebarSectionId::Starred);
-            if (in_starred && starred && starred->kind == app::PlaceItemKind::File) {
-                OpenPath(*s, hit.path);
-                return 0;
-            }
-            if (headerless_row) {
-                s->groupDragPending = true;
-                s->groupDragActive = false;
-                s->groupDragId = hit.sidebar_section;
-                s->groupDragPath = hit.path;
-                s->groupDragStartPt = POINT{ mx, my };
-                s->groupDragToIndex = -1;
-                s->groupGapVisible = false;
-                s->groupGapLineY = 0.0f;
-                SetCapture(hwnd);
-            } else if (in_starred && starred) {
-                // Defer opening until release. Folder shortcuts can reorder or
-                // be pinned; file shortcuts have no Quick access drop action.
-                s->starDragPending = true;
-                s->starDragActive = false;
-                s->starDragStartPt = POINT{ mx, my };
-                s->starDragPath = hit.path;
-                s->starDragGroup.clear();
-                const auto folders = s->places.StarredFolderPaths();
-                const auto found = std::find_if(folders.begin(), folders.end(), [&](const auto& p) {
-                    return _wcsicmp(p.c_str(), hit.path.c_str()) == 0;
-                });
-                s->starDragTarget = found == folders.end()
-                    ? 0 : static_cast<size_t>(found - folders.begin());
-                SetCapture(hwnd);
-            } else if (std::wstring qa_row_key = QuickAccessRowKey(*s, vm, hit.sidebar_section,
-                                                                   hit.sidebar_item);
-                       !qa_row_key.empty()) {
-                // Quick-access rows (built-in links and pins) reorder inside the
-                // section; navigation waits for the release so a press can
-                // become a drag.
-                s->pinDragPending = true;
-                s->pinDragActive = false;
-                s->pinDragStartPt = POINT{ mx, my };
-                s->pinDragPath = hit.path;
-                s->pinDragKey = std::move(qa_row_key);
-                s->pinDragRun = hit.index;
-                s->pinDragToIndex = -1;
-                s->pinGapVisible = false;
-                s->pinGapLineY = 0.0f;
-                SetCapture(hwnd);
-            } else if (IsSidebarTagPath(hit.path)) {
-                // Tags defer navigation to release too: a press may become the
-                // same reorder drag as the quick-access rows above.
-                s->pinDragPending = true;
-                s->pinDragActive = false;
-                s->pinDragStartPt = POINT{ mx, my };
-                s->pinDragPath = hit.path;
-                s->pinDragKey.clear();
-                s->pinDragRun = hit.index;
-                s->pinDragToIndex = -1;
-                s->pinGapVisible = false;
-                s->pinGapLineY = 0.0f;
-                SetCapture(hwnd);
-            } else if (const auto* row = WorkspacePaneRow(vm, hit)) {
-                ResetSidebarPinDrag(*s);
-                s->workspacePaneDragParent = row->workspace_parent_index;
-                s->workspacePaneDragFrom = row->workspace_child_number - 1;
-                s->pinDragPending = true;
-                s->pinDragStartPt = POINT{mx, my};
-                s->pinDragPath = hit.path;
-                s->pinDragRun = hit.index;
-                SetCapture(hwnd);
-            } else if (hit.path.starts_with(L"pulse:workspace:")) {
-                s->pinDragPending = true;
-                s->pinDragActive = false;
-                s->pinDragStartPt = POINT{mx, my};
-                s->pinDragPath = hit.path;
-                s->pinDragKey.clear();
-                s->pinDragRun = hit.index;
-                s->pinDragToIndex = -1;
-                s->pinGapVisible = false;
-                SetCapture(hwnd);
-            } else if (!hit.path.empty()) {
-                OpenSidebarPath(*s, hit.path);  // 磁盘 / 网络位置 / 云盘 / 已保存的搜索
-            }
-        } else if (hit.region == ui::HitTestResult::StatusBarCancelSearch) {
+            return 0;
+        }
+        if (PressSidebar(s, hwnd, hit, vm, mx, my)) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::StatusBarCancelSearch) {
             if (auto* tab = ActiveTab(*s)) CancelActiveContentSearch(*s, *tab);
             InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::StatusHintAction) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::StatusHintAction) {
             // Re-derived at click time, so the action always matches the current state.
             switch (CurrentStatusHintAction(*s)) {
             case StatusHintAction::Tray: StageSelection(*s); break;
@@ -4950,14 +3381,20 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
             default: break;
             }
             InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::StatusBarTask) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::StatusBarTask) {
             HandleOperationStatusAction(*s, hit.sub_index);
             InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (hit.region == ui::HitTestResult::StatusBar) {
+            return 0;
+        }
+        if (hit.region == ui::HitTestResult::StatusBar) {
             // Left/right status text is not a transfer control.
-        } else if (!IsSettingsTab(ActiveTab(*s)) &&
-                   (hit.region == ui::HitTestResult::Pane ||
-                   (PointInList(*s, mx, my) && hit.region == ui::HitTestResult::None))) {
+            return 0;
+        }
+        if (!IsSettingsTab(ActiveTab(*s)) &&
+            (hit.region == ui::HitTestResult::Pane ||
+            (PointInList(*s, mx, my) && hit.region == ui::HitTestResult::None))) {
             app::Tab* tab = ActiveTab(*s);
             const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
