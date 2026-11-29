@@ -101,8 +101,37 @@ GIF/TIFF/DIB row copies.
 - `content_index.cpp`: the final flush tests `ok` before it looks at the
   moved-from batch. (bugprone-use-after-move; harmless before)
 
+### clang-tidy (src/app and src/ui: 613 files)
+
+Run with the check set above: 119 findings after path normalization (headers
+reached through `..\` paths count once). Four more check families were all
+deliberate and are now off: integer-division (23) and float-loop-counter (13)
+in pixel layout code, casting-through-void and bitwise-pointer-cast (14) on
+GetProcAddress results.
+
+Of the rest, three were real and are fixed (second commit):
+
+- `fluent_menu.cpp`: `field.placeholder = FilterPlaceholder();` pointed the
+  text field's `std::wstring_view` at a temporary string that was destroyed
+  before `DrawTextField` read it (use after free; the filter placeholder could
+  draw garbage). (bugprone-dangling-handle)
+- `ui_settings_core.cpp`: the same with the double-click interval button
+  (`cond ? std::to_wstring(ms) + L" ms" : l10n::Get(...)` makes a temporary).
+  (bugprone-dangling-handle)
+- `context_menu_controller.cpp`: the start-query diagnostic logged
+  `paths.size()` after `paths` was moved, so the selection count was always 0.
+  (use-after-move)
+
+Two ternaries with identical branches were simplified. The remaining ~60
+(misplaced-widening-cast on small bounded values, dead stores, analyzer paths
+through lambdas, `UndoJsonFragment`'s deliberate copy-assignment,
+KUSER_SHARED_DATA reads in `os_version.h`) are reviewed false positives.
+
+`src/ui/fluent_components.cpp` did not finish: the static analyzer ran for
+more than 45 minutes on it and was stopped. `run_clang_tidy.ps1` now stops a
+file after `-FileTimeoutSec` (default 1800) and logs it as TIMEOUT.
+
 ## Next
 
-- Run clang-tidy over `src/app` and `src/ui` (about 600 files, roughly two
-  hours with 8 jobs).
-- Keep the current `.clang-tidy` set at zero new findings in the parsing code.
+- Keep the current `.clang-tidy` set at zero new findings; re-run the parsing
+  folders after changes there (about 25 minutes).

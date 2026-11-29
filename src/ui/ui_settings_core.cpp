@@ -1144,7 +1144,9 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 label(r,l10n::Get(I::SettingsDoubleClickInterval),l10n::Get(I::SettingsDoubleClickIntervalDesc),L"\xE917",c.left<r.left+100*scale_ ? r.right-16*scale_ : c.left-12*scale_);
                 fluent::ButtonSpec control{};
                 control.bounds=c; control.drop_down=true;
-                control.text=vm.settings_double_click_interval_ms ? std::to_wstring(vm.settings_double_click_interval_ms)+L" ms" : l10n::Get(I::DoubleClickSystem);
+                // ButtonSpec::text is a view: keep the string alive until DrawButton.
+                const std::wstring interval_text=vm.settings_double_click_interval_ms ? std::to_wstring(vm.settings_double_click_interval_ms)+L" ms" : l10n::Get(I::DoubleClickSystem);
+                control.text=interval_text;
                 control.state.hovered=IsHovered(vm,H::SettingsDropdown,13);
                 painter_.DrawButton(control);
             }

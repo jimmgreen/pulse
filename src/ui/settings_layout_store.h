@@ -611,7 +611,7 @@ float LayoutSettingsStore(SettingsLayout& l, const WindowViewModel& vm, float s,
         pack.summary = c.summary; pack.meta = c.version; pack.button = c.button;
         if (!info.secondary.empty()) {
             const float sw = width(info.secondary);
-            const float right_edge = store_view::Has(pack.button) ? pack.button.left - 8*s : c.version.right + 4*s + (store_view::Has(c.button) ? 0.0f : 0.0f);
+            const float right_edge = store_view::Has(pack.button) ? pack.button.left - 8*s : c.version.right + 4*s;
             const float edge = store_view::Has(pack.button) ? right_edge : c.bounds.right - 16*s;
             pack.secondary = D2D1::RectF(edge - sw, c.version.top, edge, c.version.bottom);
             pack.meta.right = (std::max)(pack.meta.left, pack.secondary.left - 8*s);

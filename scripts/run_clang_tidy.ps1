@@ -8,6 +8,7 @@ param(
     [string]$Filter = '[\\/]src[\\/]',
     [string]$Exclude = '[\\/](bench|third_party)[\\/]',
     [int]$Jobs = [Math]::Max(2, [Environment]::ProcessorCount / 2),
+    [int]$FileTimeoutSec = 1800,
     [string]$LogDir = "",
     [string]$ClangTidy = ""
 )
@@ -37,12 +38,18 @@ while ($queue.Count -gt 0 -or $running.Count -gt 0) {
         $psi.RedirectStandardOutput = $true
         $psi.RedirectStandardError = $true
         $p = [System.Diagnostics.Process]::Start($psi)
-        $running += [pscustomobject]@{ P = $p; Log = "$log.txt"; Out = $p.StandardOutput.ReadToEndAsync(); Err = $p.StandardError.ReadToEndAsync() }
+        $running += [pscustomobject]@{ P = $p; Log = "$log.txt"; File = $file; Started = (Get-Date); Out = $p.StandardOutput.ReadToEndAsync(); Err = $p.StandardError.ReadToEndAsync() }
     }
     Start-Sleep -Milliseconds 200
     $still = @()
     foreach ($r in $running) {
         if ($r.P.HasExited) { Set-Content -Path $r.Log -Value ($r.Out.Result + $r.Err.Result) -Encoding UTF8 }
+        elseif (((Get-Date) - $r.Started).TotalSeconds -gt $FileTimeoutSec) {
+            # The static analyzer can run for hours on a few huge files.
+            try { $r.P.Kill() } catch {}
+            Set-Content -Path $r.Log -Value "TIMEOUT after $FileTimeoutSec s: $($r.File)" -Encoding UTF8
+            Write-Host "timeout: $($r.File)"
+        }
         else { $still += $r }
     }
     $running = $still
@@ -53,7 +60,8 @@ $byCheck = @{}
 foreach ($log in Get-ChildItem $LogDir -Filter *.txt) {
     foreach ($line in Get-Content $log.FullName) {
         if ($line -match '^(.*?):(\d+):\d+: (warning|error): (.*) \[([\w\.\-,]+)\]$') {
-            $key = "$($Matches[1])|$($Matches[2])|$($Matches[5])"
+            $path = [System.IO.Path]::GetFullPath($Matches[1]).ToLowerInvariant()
+            $key = "$path|$($Matches[2])|$($Matches[5])"
             if ($seen.ContainsKey($key)) { continue }
             $seen[$key] = $line
             $byCheck[$Matches[5]] = 1 + [int]$byCheck[$Matches[5]]

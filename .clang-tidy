@@ -13,10 +13,13 @@
 #   handoff), invalid-enum-default-initialization (`{}` on Win32 enums),
 #   signed-char-misuse (PackBits counts), not-null-terminated-result (sized
 #   copies), bool-pointer-implicit-conversion (optional out-parameters),
-#   unchecked-string-to-number-conversion (atof on validated text).
+#   unchecked-string-to-number-conversion (atof on validated text),
+#   integer-division and float-loop-counter (pixel layout math in src/ui),
+#   casting-through-void and bitwise-pointer-cast (GetProcAddress results).
 #
-# Baseline on src/index, preview_host, fs, common and ipc (2026-11-26): 16
-# findings, all reviewed false positives; see docs/static-analysis-2026-11-26.md.
+# Baselines (2026-11-26), all reviewed: src/index, preview_host, fs, common
+# and ipc 16 findings; src/app and src/ui about 60. See
+# docs/static-analysis-2026-11-26.md.
 Checks: >
   -*,
   bugprone-*,
@@ -44,10 +47,14 @@ Checks: >
   -bugprone-not-null-terminated-result,
   -bugprone-bool-pointer-implicit-conversion,
   -bugprone-unchecked-string-to-number-conversion,
+  -bugprone-integer-division,
+  -bugprone-float-loop-counter,
+  -bugprone-casting-through-void,
+  -bugprone-bitwise-pointer-cast,
   clang-analyzer-*,
   -clang-analyzer-optin.*,
   -clang-analyzer-cplusplus.NewDeleteLeaks,
-  cert-flp30-c,
+  -clang-analyzer-security.FloatLoopCounter,
   misc-redundant-expression,
   misc-misleading-identifier,
   misc-throw-by-value-catch-by-reference,
