@@ -109,9 +109,20 @@ namespace pulse {
 namespace {
 // A click on a sidebar row opens it in a new tab when Ctrl is held or
 // 设置 > 标签页与窗口 > 侧栏单击在新标签页中打开 is on; otherwise the current
-// tab follows it. OpenFolderTab reuses a tab already on that location.
+// tab follows it. The dependent multi-pane switch replaces the focused pane
+// instead. OpenFolderTab reuses a tab already on that location.
 bool SidebarClickOpensNewTab(const AppState& s) {
-    return s.appPrefs.sidebar_new_tab || (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    // Ctrl (and the middle button) always open a new tab, in every section.
+    if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) return true;
+    if (!s.appPrefs.sidebar_new_tab) return false;
+    // Sub-setting: with two or more visible panes, replace the focused pane
+    // instead of opening a tab. NavigateTo() targets ActiveTab (the focused
+    // pane), so the other panes keep their locations.
+    if (s.appPrefs.sidebar_new_tab_multipane) {
+        const app::LayoutTab* layout = LiveLayout(s);
+        if (layout && layout->VisiblePanes().size() >= 2) return false;
+    }
+    return true;
 }
 void OpenSidebarPath(AppState& s, const std::wstring& path) {
     if (!path.empty() && !IsVerticalTabPath(path) && SidebarClickOpensNewTab(s)) OpenFolderTab(s, path);

@@ -2721,6 +2721,24 @@ int wmain(int argc, wchar_t** argv) {
     parsed_prefs.sidebar_new_tab = true;
     parsed_prefs.ResetToDefaults();
     passed &= Report("reset turns the sidebar new-tab setting off", !parsed_prefs.sidebar_new_tab);
+    passed &= Report("multi-pane sidebar override has localized text",
+        !pulse::l10n::Get(pulse::l10n::StringId::SettingsSidebarNewTabMultipane).empty() &&
+        !pulse::l10n::Get(pulse::l10n::StringId::SettingsSidebarNewTabMultipaneDesc).empty());
+    passed &= Report("multi-pane sidebar override is off by default", !prefs.sidebar_new_tab_multipane);
+    settings_ui.ToggleUi(92);
+    passed &= Report("inactive parent switch keeps the sub-setting off", !prefs.sidebar_new_tab_multipane);
+    settings_ui.ToggleUi(85);
+    settings_ui.ToggleUi(92);
+    passed &= Report("multi-pane sidebar override enables and persists",
+        prefs.sidebar_new_tab_multipane && parsed_prefs.FromJson(prefs.ToJson()) &&
+        parsed_prefs.sidebar_new_tab_multipane);
+    settings_ui.ToggleUi(92);
+    settings_ui.ToggleUi(85);
+    parsed_prefs.sidebar_new_tab_multipane = true;
+    passed &= Report("older preferences keep multi-pane sidebar override off",
+        parsed_prefs.FromJson(L"{}") && !parsed_prefs.sidebar_new_tab_multipane);
+    parsed_prefs.ResetToDefaults();
+    passed &= Report("reset turns the multi-pane sidebar override off", !parsed_prefs.sidebar_new_tab_multipane);
     passed &= Report("recent recording is on by default", prefs.recent_items_enabled);
     settings_ui.ToggleUi(86);
     passed &= Report("recent recording switch turns off and persists without touching apps-first",
