@@ -70,6 +70,8 @@ struct AppPrefs {
     bool list_selection_outline = false; // accent outline around selected items (#78)
     // Grid thumbnails: default-program badge, plus playing time on videos.
     bool list_thumbnail_badges = true;
+    // 双栏时把两个窗格显示为顶部标签，点击标签切换焦点（opt-in）。
+    bool dual_pane_tabs = false;
     bool folder_card_style = false;   // icon grids: folders as cards (cover picture or tint)
     int folder_card_preset = 0;       // 卡片封面: 0 mix, 1..7 silver champagne violet crimson jade mist plum
     bool folder_card_photos = true;   // a folder's first picture is its cover

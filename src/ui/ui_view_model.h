@@ -78,6 +78,10 @@ struct TabView {
     bool pinned = false;    // narrow icon-only slot, left cluster, no close
     float flash = 0.0f;     // 0..1 attention pulse: reopened folder already had this tab
     uintptr_t id = 0;       // stable identity (app::LayoutTab*): tab motion only
+    int pane_index = -1;    // >= 0: a dual-pane stand-in, not a window layout tab
+    bool dual_pane = false; // layout with exactly two panes, drawn as one tab with two sub-tabs
+    int focused_pane = -1;  // 0/1: the focused pane inside a dual_pane tab
+    std::wstring pane_titles[2];
 };
 
 // A named, colored tab group shown as a chip at the start of its run.
@@ -1604,6 +1608,7 @@ struct WindowViewModel {
     bool settings_hover_select = false;
     bool settings_item_checkboxes = false;
     bool settings_vertical_tabs = false;
+    bool settings_dual_pane_tabs = false;   // two panes as two top tabs
     bool settings_tray_hide_empty = false;
     bool settings_shelf_shake = true;
     int settings_shelf_sensitivity = 1;  // 0 low, 1 med, 2 high
@@ -1781,6 +1786,7 @@ struct HitTestResult {
         None,
         Tab,
         TabClose,
+        TabPane,            // a sub-tab inside a dual-pane layout tab: index = tab, pane_index = 0/1
         TabNew,
         TabGroup,
         ThemeToggle,

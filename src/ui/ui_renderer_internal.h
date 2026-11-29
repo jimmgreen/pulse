@@ -3133,6 +3133,7 @@ struct SettingsLayout {
     D2D1_RECT_F external_open_card{};
     D2D1_RECT_F external_open_row[3]{};
     D2D1_RECT_F close_last_tab_row{};
+    D2D1_RECT_F dual_pane_tabs_row{};
     D2D1_RECT_F close_tab_double_click_row{};
     D2D1_RECT_F sidebar_new_tab_row{};
     D2D1_RECT_F confirm_delete_row{};
@@ -3510,10 +3511,38 @@ bool IsHovered(const WindowViewModel& vm, HitTestResult::Region region, int inde
         (sub_index < 0 || vm.hover_sub_index == sub_index);
 }
 
+// A dual-pane layout tab is one tab whose face carries two smaller labels.
+// Both the renderer and the hit test use these rects so the clickable area
+// always matches what is painted.
+struct DualPaneSubTabs {
+    D2D1_RECT_F sub[2];
+    D2D1_RECT_F close;
+};
+inline DualPaneSubTabs DualPaneSubTabRects(const D2D1_RECT_F& tab, float scale, bool show_close) {
+    const float pad = 4.0f * scale;
+    const float gap = 3.0f * scale;
+    const float close_w = show_close ? (kTabClosePadDip + kTabCloseSizeDip + 2.0f) * scale : pad;
+    const float w = std::max(0.0f, (tab.right - tab.left - 2.0f * pad - gap - close_w) * 0.5f);
+    const float top = tab.top + 5.0f * scale;
+    const float bottom = tab.bottom - 5.0f * scale;
+    DualPaneSubTabs out;
+    for (int p = 0; p < 2; ++p) {
+        const float x = tab.left + pad + static_cast<float>(p) * (w + gap);
+        out.sub[p] = D2D1::RectF(x, top, x + w, bottom);
+    }
+    const float sz = kTabCloseSizeDip * scale;
+    out.close = D2D1::RectF(tab.right - kTabClosePadDip * scale - sz,
+                            tab.top + (tab.bottom - tab.top - sz) * 0.5f,
+                            tab.right - kTabClosePadDip * scale,
+                            tab.top + (tab.bottom - tab.top - sz) * 0.5f + sz);
+    return out;
+}
+
 bool TabCloseVisible(const WindowViewModel& vm, int index, float tab_w, float scale) {
     if (index >= 0 && index < static_cast<int>(vm.tabs.size()) &&
-        vm.tabs[static_cast<size_t>(index)].pinned)
-        return false; // Chrome: pinned tabs have no close affordance
+        vm.tabs[static_cast<size_t>(index)].pinned ||
+        vm.tabs[static_cast<size_t>(index)].pane_index >= 0)
+        return false; // pinned tabs and pane stand-ins have no close affordance
     if (tab_w >= kTabCloseAlwaysW * scale) return true;
     if (index >= 0 && index < static_cast<int>(vm.tabs.size()) && vm.tabs[static_cast<size_t>(index)].active)
         return true;

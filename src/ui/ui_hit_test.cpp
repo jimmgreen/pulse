@@ -240,6 +240,18 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
             const bool icon_only = static_cast<size_t>(i) < strip.icon_only.size() && strip.icon_only[static_cast<size_t>(i)];
             const bool show_close = !icon_only && TabCloseVisible(vm, i, tabW, scale_);
             const float close_hit = (kTabClosePadDip + kTabCloseSizeDip) * scale_;
+            if (vm.tabs[static_cast<size_t>(i)].dual_pane &&
+                !(show_close && x >= tabLeft + tabW - close_hit)) {
+                const D2D1_RECT_F tabRc = D2D1::RectF(tabLeft, strip.ItemRect(vm, static_cast<size_t>(i)).top,
+                                                      tabLeft + tabW, strip.ItemRect(vm, static_cast<size_t>(i)).bottom);
+                const DualPaneSubTabs parts = DualPaneSubTabRects(tabRc, scale_, show_close);
+                for (int p = 0; p < 2; ++p)
+                    if (ContainsPt(parts.sub[p], x, y)) {
+                        r.region = HitTestResult::TabPane;
+                        r.pane_index = p;
+                        return true;
+                    }
+            }
             r.region = show_close && x >= tabLeft + tabW - close_hit
                 ? HitTestResult::TabClose : HitTestResult::Tab;
             return true;
@@ -679,6 +691,9 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 }
                 if (ContainsPt(lay.vertical_tabs_row, x, y)) {
                     r.region = HitTestResult::SettingsToggle; r.index = 23; return r;
+                }
+                if (ContainsPt(lay.dual_pane_tabs_row, x, y)) {
+                    r.region = HitTestResult::SettingsToggle; r.index = 91; return r;
                 }
                 if (ContainsPt(lay.tray_hide_row, x, y)) {
                     r.region = HitTestResult::SettingsToggle; r.index = 37; return r;

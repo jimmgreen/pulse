@@ -3262,6 +3262,21 @@ int wmain(int argc, wchar_t** argv) {
             on.menu_acrylic && kept_off && old_file_on);
     }
 
+    {
+        // 双栏标签: opt-in and persisted; old files keep the window-tab strip.
+        pulse::app::AppPrefs fresh;
+        fresh.persist = false;
+        pulse::app::AppPrefs on;
+        on.persist = false;
+        on.dual_pane_tabs = true;
+        pulse::app::AppPrefs reloaded;
+        reloaded.persist = false;
+        const bool kept = reloaded.FromJson(on.ToJson()) && reloaded.dual_pane_tabs;
+        const bool old_file_off = reloaded.FromJson(L"{}") && !reloaded.dual_pane_tabs;
+        passed &= Report("dual-pane tabs: off by default, saved when on", !fresh.dual_pane_tabs &&
+            kept && old_file_off);
+    }
+
     std::printf("\n== app controller tests: %s ==\n", passed ? "PASS" : "FAIL");
     return passed ? 0 : 1;
 }

@@ -1563,6 +1563,7 @@ float MainRenderer::SettingsDestinationOffset(const WindowViewModel& vm, int set
     case I::SettingsScrollPastEnd: target=l.scroll_past_end_row;break;
     case I::ThumbCache: target=l.thumb_cache_row;break;
     case I::SettingsVerticalTabs: target=l.vertical_tabs_row;break;
+    case I::SettingsDualPaneTabs: target=l.dual_pane_tabs_row;break;
     case I::TrayHideWhenEmpty: target=l.tray_hide_row;break;
     case I::SettingsLanDiscovery: target=l.lan_discovery_row;break;
     case I::SettingsLanCache: target=l.lan_cache_card;break;

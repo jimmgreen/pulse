@@ -149,6 +149,8 @@ void CloseSettings(AppState& s);
 void CloseLayoutTab(AppState& s, size_t idx);
 void CloseActiveTab(AppState& s);
 void SwitchTab(AppState& s, size_t idx);
+// In dual-pane-tab mode indices 0/1 are panes, not window layout tabs.
+void SelectWindowTabPane(AppState& s, size_t idx, int pane);
 bool ActivateExistingFolderTab(AppState& s, const std::wstring& path);
 // Whether a visible pane of one of the window's tabs shows `path` (what
 // ActivateExistingFolderTab would bring forward).

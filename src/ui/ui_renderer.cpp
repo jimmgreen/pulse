@@ -2510,7 +2510,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
             MakeBrush(dc, line, brAccent_);
             FillChromeTabAccent(dc, brAccent_.get(), tabRc, shape, 2.0f * scale_);
         }
-        if (active && part != 2) {
+        if (active && part != 2 && !vm.tabs[i].dual_pane) {
             // .tab.on::after: 18x3 DIP, 2 DIP above the bottom, under the
             // icon (centered on icon-only tabs).
             const bool icon_tab = (i < strip.icon_only.size() && strip.icon_only[i]) || (pinned && !vm.show_pinned_tab_names);
@@ -2527,6 +2527,56 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                 FillRoundedRect(dc, brAccent_.get(), std::round(bar_x), std::round(tabRc.bottom - 5.0f * scale_), bar_w, 3.0f * scale_, 1.5f * scale_);
         }
         if (part == 1) return;
+        if (vm.tabs[i].dual_pane) {
+            // Two sub-tabs on one plate: the focused pane gets a filled,
+            // underlined chip; both names stay readable on inactive tabs.
+            const bool dual_close = TabCloseVisible(vm, static_cast<int>(i), tabW, scale_);
+            const DualPaneSubTabs parts = DualPaneSubTabRects(tabRc, scale_, dual_close);
+            const float subH = parts.sub[0].bottom - parts.sub[0].top;
+            for (int p = 0; p < 2; ++p) {
+                const bool hot = vm.tabs[i].focused_pane == p;
+                const bool hotTab = hot && active;
+                if (hot) {
+                    const D2D1_COLOR_F tint = hotTab ? active_tint : theme.text_secondary;
+                    const float a = vm.dark ? (hotTab ? 0.30f : 0.14f)
+                                            : (hotTab ? 0.16f : 0.07f);
+                    MakeBrush(dc, WithAlpha(tint, a), brFillHover_);
+                    FillRoundedRect(dc, brFillHover_.get(), parts.sub[p].left, parts.sub[p].top,
+                                    parts.sub[p].right - parts.sub[p].left, subH, 4.0f * scale_);
+                }
+                DrawIconText(parts.sub[p].left + 2.0f * scale_, parts.sub[p].top,
+                    14.0f * scale_, subH, kIconFolder, L"[]",
+                    hot ? theme.icon_folder : theme.text_secondary, 0.85f);
+                MakeBrush(dc, hot && active ? theme.text : theme.text_secondary, brText_);
+                const float textX = parts.sub[p].left + 17.0f * scale_;
+                const float textW = std::max(0.0f, parts.sub[p].right - textX - 3.0f * scale_);
+                const auto measure = [&](const std::wstring& s) {
+                    return MeasureTextWidth(compositor_->DwriteFactory(), compositor_->SmallFormat(), s);
+                };
+                DrawTabTitleFaded(compositor_, compositor_->SmallFormat(), brText_.get(),
+                    FitEndEllipsis(vm.tabs[i].pane_titles[p], textW, measure),
+                    textX, parts.sub[p].top, textW, subH, scale_);
+                if (hotTab) {
+                    MakeBrush(dc, (!vm.window_active || IsHighContrast()) ? theme.text_disabled : theme.accent,
+                              brAccent_);
+                    const float barW = std::max(0.0f,
+                        (parts.sub[p].right - parts.sub[p].left) - 12.0f * scale_);
+                    FillRoundedRect(dc, brAccent_.get(), parts.sub[p].left + 6.0f * scale_,
+                        parts.sub[p].bottom - 3.0f * scale_, barW, 3.0f * scale_, 1.5f * scale_);
+                }
+            }
+            if (dual_close) {
+                const D2D1_RECT_F c = parts.close;
+                if (IsHovered(vm, HitTestResult::TabClose, static_cast<int>(i))) {
+                    MakeBrush(dc, theme.fill_hover, brFillPressed_);
+                    FillRoundedRect(dc, brFillPressed_.get(), c.left, c.top,
+                                    c.right - c.left, c.bottom - c.top, r);
+                }
+                DrawIconText(c.left, c.top, c.right - c.left, c.bottom - c.top,
+                    kIconCloseSmall, L"x", theme.text_secondary, 0.62f);
+            }
+            return;
+        }
         if ((i < strip.icon_only.size() && strip.icon_only[i]) || (pinned && !vm.show_pinned_tab_names)) {
             // Chrome pinned tab: centered icon, no title, no close button
             // (the tooltip names it).
