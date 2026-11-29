@@ -35,6 +35,16 @@
 
 namespace pulse::ui {
 
+// Layout of the context menu's edit-action strip. None keeps the compact
+// icon-only strip; Labelled draws each button as a glyph with its name
+// underneath in one narrow, fixed-width tile.
+enum class SwatchButtonStyle : unsigned char { None = 0, Labelled = 1 };
+
+// Trim a labelled tile's name to `max_dip` at `font_dip`, with an ellipsis. The
+// settings preview draws the same strip as the live menu, so it trims the same
+// way instead of letting a long name run into the next button.
+std::wstring FitTileLabel(const std::wstring& text, float max_dip, float font_dip);
+
 struct FluentMenuSwatch {
     int command = 0;
     D2D1_COLOR_F color{};
@@ -45,6 +55,9 @@ struct FluentMenuSwatch {
     std::wstring glyph;
     wchar_t mnemonic = 0;          // keyboard access key (case-insensitive), 0 = none
     std::wstring label;
+    // Action strip: draw the glyph with `label` beneath it, Explorer command
+    // bar style. The tile is a fixed 46 DIP, so a long name is ellipsized.
+    SwatchButtonStyle button_style = SwatchButtonStyle::None;
     fluent::MenuPictogram pictogram = fluent::MenuPictogram::None;
     bool custom_color = false;   // color-wheel dot that opens a custom picker
 };

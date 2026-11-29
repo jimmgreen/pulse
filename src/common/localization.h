@@ -6643,6 +6643,8 @@ enum class StringId : UINT {
     DockSpringDropped = IDS_DOCK_SPRING_DROPPED,
     SettingsSidebarNewTab = IDS_SETTINGS_SIDEBAR_NEW_TAB,
     SettingsSidebarNewTabDesc = IDS_SETTINGS_SIDEBAR_NEW_TAB_DESC,
+    SettingsContextActionLabels = IDS_SETTINGS_CONTEXT_ACTION_LABELS,
+    SettingsContextActionLabelsDesc = IDS_SETTINGS_CONTEXT_ACTION_LABELS_DESC,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

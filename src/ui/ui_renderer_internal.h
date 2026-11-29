@@ -2756,6 +2756,13 @@ inline app::BuiltinMenuSurface PulseMenuSurface(const WindowViewModel& vm) {
 // Preview metrics (DIP), shared by layout and drawing.
 inline constexpr float kPulsePreviewTitle = 24.0f, kPulsePreviewRow = 34.0f,
     kPulsePreviewSwatches = 34.0f, kPulsePreviewSeparator = 9.0f, kPulsePreviewPad = 5.0f;
+// The action strip grows to the live menu's labelled row when the names are on
+// (fluent_menu's 62 DIP row), so the preview keeps the real proportions.
+inline constexpr float kPulsePreviewStripLabels = 62.0f;
+inline float PulsePreviewRowHeight(const WindowViewModel& vm, const app::BuiltinMenuRow& row) {
+    return row.fixed == app::BuiltinFixedRow::Strip && vm.settings_context_icon_labels
+        ? kPulsePreviewStripLabels : kPulsePreviewRow;
+}
 // Hint line under the preview box ("drag to reorder").
 inline constexpr float kPulsePreviewHint = 26.0f;
 // Switch rows of the Pulse menu card (系统右键菜单 rows are kSysCtxRowDip).
@@ -2774,7 +2781,7 @@ inline float PulseMenuPreviewHeight(const WindowViewModel& vm, float scale) {
     if (vm.settings_context_tab == 2) return (kPulsePreviewTitle + 56.0f + kPulsePreviewHint) * scale;
     float h = 2 * kPulsePreviewPad;
     for (const auto& r : app::BuiltinMenuVisibleRows(PulseMenuSurface(vm), vm.settings_builtin_hidden, PulseMenuOrder(vm))) {
-        h += kPulsePreviewRow;
+        h += PulsePreviewRowHeight(vm, r.row);
         if (r.row.item == app::BuiltinMenuItem::Tags) h += kPulsePreviewSwatches;
         if (r.separator_after) h += kPulsePreviewSeparator;
     }
@@ -2821,7 +2828,7 @@ inline std::vector<PulsePreviewRow> LayoutPulsePreviewRows(const WindowViewModel
     float y = box.top + kPulsePreviewPad * s;
     const float x0 = box.left + 6 * s, x1 = box.right - 6 * s;
     for (const auto& v : app::BuiltinMenuVisibleRows(PulseMenuSurface(vm), vm.settings_builtin_hidden, order)) {
-        const float h = (kPulsePreviewRow + (v.row.item == app::BuiltinMenuItem::Tags ? kPulsePreviewSwatches : 0.0f)) * s;
+        const float h = (PulsePreviewRowHeight(vm, v.row) + (v.row.item == app::BuiltinMenuItem::Tags ? kPulsePreviewSwatches : 0.0f)) * s;
         out.push_back({ v.row, D2D1::RectF(x0, y, x1, y + h), v.separator_after });
         y += h;
         if (v.separator_after) y += kPulsePreviewSeparator * s;
@@ -2897,6 +2904,9 @@ struct SettingsLayout {
     // The left card's last row, under pulse_group[1]: where the entries of
     // Windows and other software went (opens page 6).
     D2D1_RECT_F context_system_hint{};
+    // The switch at the right end of the fixed 剪切 / 复制 / 删除 / 重命名 row:
+    // 操作按钮显示文字 lives on that row instead of on a settings row of its own.
+    D2D1_RECT_F context_labels_toggle{};
     D2D1_RECT_F duplicate_options{};
     D2D1_RECT_F section[8]{}, group[8]{}, footer{};
     // General pages (IsGeneralSettingsPage): the title of each section[i], the

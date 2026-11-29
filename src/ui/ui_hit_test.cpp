@@ -384,6 +384,10 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
             if (ContainsPt(lay.context_system_hint, x, y)) {
                 r.region = HitTestResult::SettingsNav; r.index = 6; return r;
             }
+            // 操作按钮显示文字: the switch on the fixed edit-button row.
+            if (ContainsPt(lay.context_labels_toggle, x, y)) {
+                r.region = HitTestResult::SettingsToggle; r.index = 69; return r;
+            }
             for(int i=0;i<4;++i) if(ContainsPt(lay.disclosure[i],x,y)) {
                 r.region=HitTestResult::SettingsDisclosure;r.index=i;return r;
             }

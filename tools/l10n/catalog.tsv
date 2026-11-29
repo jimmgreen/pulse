@@ -6660,3 +6660,5 @@ DockSpringCopyFormat	IDS_DOCK_SPRING_COPY_FORMAT	8031	复制到「%s」	Copy to 
 DockSpringDropped	IDS_DOCK_SPRING_DROPPED	8032	已放入「%s」	Moved to %s	已放入「%s」
 SettingsSidebarNewTab	IDS_SETTINGS_SIDEBAR_NEW_TAB	8033	侧栏单击在新标签页中打开	Open sidebar items in a new tab	側欄按一下在新分頁中開啟
 SettingsSidebarNewTabDesc	IDS_SETTINGS_SIDEBAR_NEW_TAB_DESC	8034	收藏、快速访问、磁盘、网络等侧栏项目都新开标签页，已打开的位置直接切换过去	Starred, Quick access, drives, network and other sidebar items open in a new tab; a location that is already open is switched to	收藏、快速存取、磁碟、網路等側欄項目都新開分頁，已開啟的位置直接切換過去
+SettingsContextActionLabels	IDS_SETTINGS_CONTEXT_ACTION_LABELS	8037	显示文字	Show labels	
+SettingsContextActionLabelsDesc	IDS_SETTINGS_CONTEXT_ACTION_LABELS_DESC	8038	在剪切、复制、删除、重命名四个按钮的图标下方显示名称	Show the name under the Cut, Copy, Delete and Rename buttons	

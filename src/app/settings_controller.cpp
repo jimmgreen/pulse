@@ -1491,6 +1491,10 @@ void SettingsController::ToggleUi(int index) {
     } else if (index == 85) {
         prefs_->sidebar_new_tab = !prefs_->sidebar_new_tab;
         SaveAndApply(SettingsEffect::None);
+    } else if (index == 69) {
+        // 操作按钮显示文字: the switch on the fixed edit-button row.
+        prefs_->context_menu_icon_labels = !prefs_->context_menu_icon_labels;
+        SaveAndApply(SettingsEffect::None);
     } else if (index == 32) {
         prefs_->confirm_recycle_delete = !prefs_->confirm_recycle_delete;
         SaveAndApply(SettingsEffect::None);
