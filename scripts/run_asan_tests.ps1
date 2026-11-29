@@ -4,6 +4,8 @@
 # Run it from a vcvars prompt so clang_rt.asan_dynamic-x86_64.dll is on PATH,
 # at normal integrity: tests with temp-folder fixtures fail at Low integrity
 # (e.g. a build directory under a Low-labelled folder) with or without ASan.
+# Some pulse_*_test targets are probes that need a file argument and exit 2
+# without one (folder_grid_name, xls/office_native_view); leave them out.
 param(
     [Parameter(Mandatory = $true)][string]$BuildDir,
     [string[]]$Tests = @(),
@@ -18,6 +20,9 @@ $Tests = @($Tests | ForEach-Object { $_ -split "," } | Where-Object { $_ })
 if ($Tests.Count -eq 0) {
     $Tests = Get-ChildItem $BuildDir -Filter "pulse_*_test.exe" | ForEach-Object { $_.BaseName }
 }
+# Most tests put their fixtures under bench_data\ next to the executables and
+# throw (abort, 0xC0000409) when it is missing.
+New-Item -ItemType Directory -Force -Path (Join-Path $BuildDir "bench_data") | Out-Null
 if (-not $env:ASAN_OPTIONS) { $env:ASAN_OPTIONS = "halt_on_error=1:print_summary=1" }
 $results = @()
 foreach ($name in $Tests) {
