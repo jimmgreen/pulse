@@ -1087,6 +1087,14 @@ void SettingsController::TrayIconSize(int index) {
         SaveAndApply(SettingsEffect::TrayDeckIcon);
 }
 
+void SettingsController::FileTransferEngine(int index) {
+    if (!prefs_ || (index != 0 && index != 1)) return;
+    const bool explorer = index == 1;
+    if (prefs_->explorer_file_operations == explorer) return;
+    prefs_->explorer_file_operations = explorer;
+    SaveAndApply(SettingsEffect::FileTransferEngine);
+}
+
 void SettingsController::ShelfShakeSensitivity(int index) {
     static constexpr int values[] = {0, 1, 2};
     if (prefs_ && SelectValue(index, values, prefs_->shelf_shake_sensitivity))

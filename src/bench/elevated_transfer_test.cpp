@@ -115,6 +115,79 @@ int wmain() {
               "keep-both requests collision rename");
         check((ShellTransferFlags(ShellCollisionPolicy::Replace) & FOF_NOCONFIRMATION) != 0,
               "explicit replace preserves request policy");
+        const DWORD interactive_flags = ShellTransferFlags(ShellCollisionPolicy::System, true);
+        check((interactive_flags & (FOF_SILENT | FOF_NOERRORUI)) == 0,
+              "interactive explorer flags allow native shell progress and error UI");
+        check((interactive_flags & FOF_ALLOWUNDO) != 0 &&
+              (interactive_flags & FOFX_SHOWELEVATIONPROMPT) != 0,
+              "interactive explorer flags preserve undo and UAC prompt");
+
+        const auto interactive_src_dir = root / L"interactive_folder";
+        const auto interactive_dst_dir = root / L"interactive_dest";
+        std::filesystem::create_directories(interactive_src_dir / L"nested");
+        std::filesystem::create_directories(interactive_dst_dir);
+        {
+            std::ofstream out(interactive_src_dir / L"nested" / L"item.txt", std::ios::binary);
+            out << "explorer folder copy";
+        }
+        const auto folder_copy = TransferWithShell(
+            {interactive_src_dir.wstring()},
+            interactive_dst_dir.wstring(),
+            false,
+            nullptr,
+            cancel,
+            ShellCollisionPolicy::System,
+            {},
+            true);
+        std::string copied_text;
+        {
+            std::ifstream in(interactive_dst_dir / L"interactive_folder" / L"nested" / L"item.txt", std::ios::binary);
+            copied_text.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        }
+        check(folder_copy.hr == S_OK && folder_copy.mutated && folder_copy.ui_shown &&
+              copied_text == "explorer folder copy",
+              "interactive explorer copy copies folders recursively without silent flag");
+
+        const auto rename_src = root / L"rename_src.txt";
+        {
+            std::ofstream out(rename_src, std::ios::binary);
+            out << "explorer rename move";
+        }
+        const auto rename_move = TransferWithShell(
+            {rename_src.wstring()},
+            interactive_dst_dir.wstring(),
+            true,
+            nullptr,
+            cancel,
+            ShellCollisionPolicy::System,
+            {},
+            true,
+            L"renamed_dest.txt");
+        std::string renamed_text;
+        {
+            std::ifstream in(interactive_dst_dir / L"renamed_dest.txt", std::ios::binary);
+            renamed_text.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        }
+        check(rename_move.hr == S_OK && rename_move.mutated && rename_move.ui_shown &&
+              !std::filesystem::exists(rename_src) &&
+              renamed_text == "explorer rename move",
+              "interactive explorer move supports target filename rename");
+
+        const auto same_keep = TransferWithShell(
+            {(interactive_dst_dir / L"renamed_dest.txt").wstring()},
+            interactive_dst_dir.wstring(),
+            false,
+            nullptr,
+            cancel,
+            ShellCollisionPolicy::KeepBoth,
+            {},
+            true);
+        check(same_keep.hr == S_OK && same_keep.mutated && same_keep.ui_shown &&
+              same_keep.destinations.size() == 1 &&
+              std::filesystem::exists(same_keep.destinations.front()) &&
+              std::filesystem::path(same_keep.destinations.front()).filename() != L"renamed_dest.txt",
+              "interactive explorer same-folder keep-both copy creates renamed copy");
+
         std::filesystem::remove_all(root);
     } catch (const std::exception& error) {
         std::cerr << "[FAIL] " << error.what() << '\n';

@@ -3099,6 +3099,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     vm.settings_close_tab_double_click = s.appPrefs.close_tab_on_double_click;
     vm.settings_sidebar_new_tab = s.appPrefs.sidebar_new_tab;
     vm.settings_confirm_delete = s.appPrefs.confirm_recycle_delete;
+    vm.settings_explorer_file_ops = s.appPrefs.explorer_file_operations;
     vm.settings_home_folder = s.appPrefs.home_folder;
     vm.settings_text_render = s.appPrefs.text_render;
     vm.settings_ui_font_scale = s.appPrefs.ui_font_scale;

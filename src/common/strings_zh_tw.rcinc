@@ -6661,4 +6661,10 @@ BEGIN
     IDS_OPEN_FAILED_ACCESS_DENIED_NOTE "Windows 拒絕啟動它的預設應用程式。可以換一個應用程式開啟；如果 Pulse 是以受限權限啟動的，請用一般方式重新啟動 Pulse 後再試。"
     IDS_QUICK_PREVIEW_UNAVAILABLE "無法預覽此檔案"
     IDS_QUICK_PREVIEW_UNAVAILABLE_HINT "按 Enter 用預設應用程式開啟"
+    IDS_SETTINGS_SEC_COPY_MOVE "複製與移動"
+    IDS_SEC_DESC_COPY_MOVE "選擇由 Pulse 內建工具還是系統檔案總管執行複製與移動。"
+    IDS_SETTINGS_FILE_OPS_ENGINE "複製與移動方式"
+    IDS_SETTINGS_FILE_OPS_ENGINE_DESC "複製、剪下貼上和拖放使用的檔案操作工具，立即生效"
+    IDS_FILE_OPS_ENGINE_BUILT_IN "Pulse 內建"
+    IDS_FILE_OPS_ENGINE_EXPLORER "檔案總管"
 END

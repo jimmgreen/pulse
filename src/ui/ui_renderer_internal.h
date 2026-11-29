@@ -3136,6 +3136,7 @@ struct SettingsLayout {
     D2D1_RECT_F close_tab_double_click_row{};
     D2D1_RECT_F sidebar_new_tab_row{};
     D2D1_RECT_F confirm_delete_row{};
+    D2D1_RECT_F file_ops_engine_card{}, file_ops_engine_row[2]{};
     D2D1_RECT_F start_in_tray_row{};
     D2D1_RECT_F text_render_card{};
     D2D1_RECT_F text_render_row[3]{};

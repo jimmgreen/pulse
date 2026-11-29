@@ -2775,10 +2775,33 @@ int wmain(int argc, wchar_t** argv) {
     parsed_prefs.confirm_recycle_delete = true;
     passed &= Report("legacy preferences do not ask before deleting",
         parsed_prefs.FromJson(L"{}") && !parsed_prefs.confirm_recycle_delete);
+    passed &= Report("explorer file operations default to built-in engine",
+        !prefs.explorer_file_operations);
+    last_effect = SettingsEffect::None;
+    const int effects_before_engine = applied_effects;
+    settings_ui.FileTransferEngine(1);
+    passed &= Report("FileTransferEngine(1) enables Explorer engine, persists, and emits FileTransferEngine effect",
+        prefs.explorer_file_operations && applied_effects == effects_before_engine + 1 &&
+        HasEffect(last_effect, SettingsEffect::FileTransferEngine) &&
+        parsed_prefs.FromJson(prefs.ToJson()) && parsed_prefs.explorer_file_operations);
+    settings_ui.FileTransferEngine(1);
+    passed &= Report("FileTransferEngine no-op when value unchanged",
+        applied_effects == effects_before_engine + 1);
+    settings_ui.FileTransferEngine(0);
+    passed &= Report("FileTransferEngine(0) restores built-in engine",
+        !prefs.explorer_file_operations && applied_effects == effects_before_engine + 2 &&
+        HasEffect(last_effect, SettingsEffect::FileTransferEngine) &&
+        parsed_prefs.FromJson(prefs.ToJson()) && !parsed_prefs.explorer_file_operations);
+    parsed_prefs.explorer_file_operations = true;
+    passed &= Report("legacy preferences default to built-in file operations engine",
+        parsed_prefs.FromJson(L"{}") && !parsed_prefs.explorer_file_operations);
     parsed_prefs.confirm_recycle_delete = true;
+    parsed_prefs.explorer_file_operations = true;
     parsed_prefs.ResetToDefaults();
     passed &= Report("reset does not ask before deleting",
         !parsed_prefs.confirm_recycle_delete);
+    passed &= Report("reset restores built-in file operations engine",
+        !parsed_prefs.explorer_file_operations);
     passed &= Report("outline selected items setting has localized text",
         !pulse::l10n::Get(pulse::l10n::StringId::ListSelectionOutline).empty() &&
         !pulse::l10n::Get(pulse::l10n::StringId::ListSelectionOutlineDesc).empty() &&

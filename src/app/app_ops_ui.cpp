@@ -1735,7 +1735,7 @@ void NoteOperationFinishedFailure(AppState& s, const ops::FinishedTask& finished
         return;
     }
     const auto status = finished.final_status ? finished.final_status : s.ops.QueryTask(finished.task_id);
-    if (!status || status->active || status->phase != ops::OpPhase::Failed ||
+    if (!status || status->active || status->phase != ops::OpPhase::Failed || status->shell_ui ||
         s.ops.Status().task_id == finished.task_id || s.operationFailureNotified.contains(finished.task_id) ||
         s.operationDismissedTaskId == finished.task_id || s.lockPromptTaskId == finished.task_id) return;
     if (status->last_error == l10n::Get(l10n::StringId::Canceled) ||
@@ -1945,7 +1945,7 @@ void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
         // above progress, and the delay restarts after it so the window does not pop up in the
         // short gap between two prompts.
         if (!IsWindowEnabled(s.hwnd)) s.operationAutoShowFrom = now;
-        if (!quick_type && !s.operationAutoShown && !nearly_done &&
+        if (!quick_type && !status.shell_ui && !s.operationAutoShown && !nearly_done &&
             status.phase != ops::OpPhase::WaitingForConflict &&
             now - s.operationAutoShowFrom >= delay) {
             s.operationAutoShown = true;
@@ -2006,6 +2006,10 @@ void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
             }
             RememberOperationFailure(s, status.task_id);
             s.notification_toast.ShowError(s.hwnd, title, std::move(message));
+            return;
+        }
+        if (status.shell_ui) {
+            HideOperationWindow(s);
             return;
         }
         if (!OperationWindowVisible(s)) ShowOperationWindow(s, status, true);

@@ -6673,6 +6673,12 @@ enum class StringId : UINT {
     OpenFailedAccessDeniedNote = IDS_OPEN_FAILED_ACCESS_DENIED_NOTE,
     QuickPreviewUnavailable = IDS_QUICK_PREVIEW_UNAVAILABLE,
     QuickPreviewUnavailableHint = IDS_QUICK_PREVIEW_UNAVAILABLE_HINT,
+    SettingsSecCopyMove = IDS_SETTINGS_SEC_COPY_MOVE,
+    SecDescCopyMove = IDS_SEC_DESC_COPY_MOVE,
+    SettingsFileOpsEngine = IDS_SETTINGS_FILE_OPS_ENGINE,
+    SettingsFileOpsEngineDesc = IDS_SETTINGS_FILE_OPS_ENGINE_DESC,
+    FileOpsEngineBuiltIn = IDS_FILE_OPS_ENGINE_BUILT_IN,
+    FileOpsEngineExplorer = IDS_FILE_OPS_ENGINE_EXPLORER,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;
