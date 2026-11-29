@@ -1,0 +1,56 @@
+# clang-tidy for Pulse: bug-finding checks only, no style. Run it with
+# scripts/run_clang_tidy.ps1 (it needs a compile_commands.json and a vcvars
+# environment).
+#
+# Turned off because nearly every hit in Pulse is deliberate:
+#   exception-escape (noexcept functions that only allocate), empty-catch,
+#   cert-err33-c (snprintf/fclose results), suspicious-stringview-data-usage
+#   (data() passed with an explicit length), incorrect-roundings (+0.5 on
+#   sizes that are never negative), multi-level-implicit-pointer-conversion
+#   (memcpy of pointer arrays), inc-dec-in-conditions, throwing-static-
+#   initialization, sizeof-container (SSO checks), suspicious-string-compare
+#   (`!_wcsicmp(...)`), unused-return-value (unique_ptr::release after a
+#   handoff), invalid-enum-default-initialization (`{}` on Win32 enums),
+#   signed-char-misuse (PackBits counts), not-null-terminated-result (sized
+#   copies), bool-pointer-implicit-conversion (optional out-parameters),
+#   unchecked-string-to-number-conversion (atof on validated text).
+#
+# Baseline on src/index, preview_host, fs, common and ipc (2026-11-26): 16
+# findings, all reviewed false positives; see docs/static-analysis-2026-11-26.md.
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-narrowing-conversions,
+  -bugprone-implicit-widening-of-multiplication-result,
+  -bugprone-branch-clone,
+  -bugprone-switch-missing-default-case,
+  -bugprone-unchecked-optional-access,
+  -bugprone-reserved-identifier,
+  -bugprone-macro-parentheses,
+  -bugprone-assignment-in-if-condition,
+  -bugprone-exception-escape,
+  -bugprone-empty-catch,
+  -bugprone-suspicious-stringview-data-usage,
+  -bugprone-incorrect-roundings,
+  -bugprone-multi-level-implicit-pointer-conversion,
+  -bugprone-inc-dec-in-conditions,
+  -bugprone-throwing-static-initialization,
+  -bugprone-sizeof-container,
+  -bugprone-suspicious-string-compare,
+  -bugprone-unused-return-value,
+  -bugprone-invalid-enum-default-initialization,
+  -bugprone-signed-char-misuse,
+  -bugprone-not-null-terminated-result,
+  -bugprone-bool-pointer-implicit-conversion,
+  -bugprone-unchecked-string-to-number-conversion,
+  clang-analyzer-*,
+  -clang-analyzer-optin.*,
+  -clang-analyzer-cplusplus.NewDeleteLeaks,
+  cert-flp30-c,
+  misc-redundant-expression,
+  misc-misleading-identifier,
+  misc-throw-by-value-catch-by-reference,
+  performance-move-const-arg
+HeaderFilterRegex: '.*[\\/]src[\\/].*'
+WarningsAsErrors: ''

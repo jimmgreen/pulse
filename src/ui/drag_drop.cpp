@@ -135,7 +135,9 @@ void WriteDwordFormat(IDataObject* obj, CLIPFORMAT format, DWORD value) {
     medium.tymed = TYMED_HGLOBAL;
     medium.hGlobal = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DWORD));
     if (!medium.hGlobal) return;
-    *static_cast<DWORD*>(GlobalLock(medium.hGlobal)) = value;
+    auto* slot = static_cast<DWORD*>(GlobalLock(medium.hGlobal));
+    if (!slot) { GlobalFree(medium.hGlobal); return; }
+    *slot = value;
     GlobalUnlock(medium.hGlobal);
     if (FAILED(obj->SetData(&fmt, &medium, TRUE))) ReleaseStgMedium(&medium);
 }
@@ -463,6 +465,7 @@ HGLOBAL FileDataObject::RenderHDrop() const {
     HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
     if (!h) return nullptr;
     auto* df = static_cast<DROPFILES*>(GlobalLock(h));
+    if (!df) { GlobalFree(h); return nullptr; }
     df->pFiles = sizeof(DROPFILES);
     df->fWide = TRUE;
     wchar_t* dst = reinterpret_cast<wchar_t*>(reinterpret_cast<uint8_t*>(df) + sizeof(DROPFILES));
@@ -477,7 +480,9 @@ HGLOBAL FileDataObject::RenderHDrop() const {
 HGLOBAL FileDataObject::RenderDword(DWORD v) const {
     HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DWORD));
     if (!h) return nullptr;
-    *static_cast<DWORD*>(GlobalLock(h)) = v;
+    auto* slot = static_cast<DWORD*>(GlobalLock(h));
+    if (!slot) { GlobalFree(h); return nullptr; }
+    *slot = v;
     GlobalUnlock(h);
     return h;
 }
@@ -488,7 +493,9 @@ HGLOBAL FileDataObject::RenderFileNameW() const {
     const SIZE_T bytes = (w.size() + 1) * sizeof(wchar_t);
     HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
     if (!h) return nullptr;
-    std::memcpy(GlobalLock(h), w.c_str(), bytes);
+    void* dst = GlobalLock(h);
+    if (!dst) { GlobalFree(h); return nullptr; }
+    std::memcpy(dst, w.c_str(), bytes);
     GlobalUnlock(h);
     return h;
 }
@@ -555,6 +562,12 @@ HGLOBAL FileDataObject::RenderShellIdList() const {
         return nullptr;
     }
     auto* base = static_cast<BYTE*>(GlobalLock(h));
+    if (!base) {
+        GlobalFree(h);
+        if (parent) CoTaskMemFree(parent);
+        for (auto* p : pidls) CoTaskMemFree(p);
+        return nullptr;
+    }
     auto* ida = reinterpret_cast<CIDA*>(base);
     ida->cidl = cidl;
     UINT offset = header;

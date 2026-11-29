@@ -444,7 +444,7 @@ bool IsNativeFileDialogWindow(HWND hwnd) noexcept {
             p.has_modern_view = true;
             return FALSE;
         }
-        if (std::wcscmp(name, L"SysTreeView32") == 0 && (id == 0x3741 || id == 100 || id == 0x0064)) {
+        if (std::wcscmp(name, L"SysTreeView32") == 0 && (id == 0x3741 || id == 100)) {
             p.has_browse_tree = true;
         }
         if (id == IDOK) p.has_ok_button = true;

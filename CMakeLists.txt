@@ -37,6 +37,15 @@ if(PULSE_ASAN)
     add_compile_definitions(_DISABLE_VECTOR_ANNOTATION _DISABLE_STRING_ANNOTATION)
 endif()
 
+# MSVC code analysis (C6xxx/C26xxx warnings), also in a build directory of
+# its own; scripts/summarize_msvc_warnings.py counts them from the build log.
+# Third-party and SDK headers (angle-bracket includes) are not analyzed.
+option(PULSE_ANALYZE "Build with MSVC /analyze (slow; reports only)" OFF)
+if(PULSE_ANALYZE)
+    add_compile_options(/analyze /analyze:external- /external:anglebrackets /external:W0)
+endif()
+
+
 # Expose optional SDK COM interfaces; runtime calls are capability-checked.
 add_compile_definitions(UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0603 WINVER=0x0603 _WIN32_IE=0x0A00 NTDDI_VERSION=NTDDI_WIN10_NI)
 
