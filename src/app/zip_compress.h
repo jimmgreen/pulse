@@ -1,9 +1,11 @@
 // zip_compress.h - 压缩: the selection into one .zip next to it.
 //
-// Written through the system's libarchive (archiveint.dll, Windows 10 1803+,
-// loaded from System32 only), deflate, UTF-8 names with the language flag so
-// any unzip shows Chinese names right. Extraction is left to the archiver the
-// user has installed.
+// Deflate, UTF-8 names with the language flag so any unzip shows Chinese
+// names right. Written by the Rust engine (native/pulse_archive: files cut
+// into pieces deflated on every core, already-compressed data stored) when
+// the build has it, else - or with PULSE_ZIP_ENGINE=cpp - through the
+// system's libarchive (archiveint.dll, Windows 10 1803+, loaded from System32
+// only), one thread. Extraction is left to the archiver the user has installed.
 #pragma once
 #include <atomic>
 #include <cstdint>
@@ -16,12 +18,13 @@ namespace pulse::app {
 struct ZipCompressResult {
     bool ok = false;
     bool cancelled = false;
-    std::wstring error;      // libarchive's or the system's message
+    std::wstring error;      // the engine's or the system's message
     uint64_t files = 0;
     uint64_t bytes = 0;      // uncompressed bytes read
 };
 
-// True when archiveint.dll and its writer exports are there.
+// True with the Rust engine, or when archiveint.dll and its writer exports
+// are there.
 bool ZipCompressAvailable();
 
 // The archive's path for `sources` (full paths, one parent): a single item

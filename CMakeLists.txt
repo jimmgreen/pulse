@@ -612,27 +612,38 @@ option(PULSE_RUST "Build the Rust components in native/ (needs cargo)" ON)
 if(PULSE_RUST AND MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
     find_program(PULSE_CARGO cargo HINTS "$ENV{CARGO_HOME}/bin" "$ENV{USERPROFILE}/.cargo/bin")
     if(PULSE_CARGO)
-        set(_pulse_hash_dir "${CMAKE_CURRENT_SOURCE_DIR}/native/pulse_hash")
+        # One workspace (native/Cargo.toml) and one static library for all
+        # crates (pulse_native): two Rust static libraries in one link would
+        # each carry the Rust standard library. cargo reads
+        # native/.cargo/config.toml (static CRT, like pulse.exe) from the
+        # working directory, so it runs there.
+        set(_pulse_native_dir "${CMAKE_CURRENT_SOURCE_DIR}/native")
         set(_pulse_rust_target "${CMAKE_CURRENT_BINARY_DIR}/rust-target")
-        set(_pulse_hash_lib "${_pulse_rust_target}/release/pulse_hash.lib")
-        file(GLOB _pulse_hash_srcs CONFIGURE_DEPENDS "${_pulse_hash_dir}/src/*.rs")
-        # cargo reads .cargo/config.toml (static CRT, like pulse.exe) from the
-        # working directory, so it runs in the crate.
-        add_custom_command(OUTPUT "${_pulse_hash_lib}"
-            COMMAND "${PULSE_CARGO}" build --release --locked --lib --target-dir "${_pulse_rust_target}"
-            WORKING_DIRECTORY "${_pulse_hash_dir}"
-            DEPENDS ${_pulse_hash_srcs} "${_pulse_hash_dir}/Cargo.toml" "${_pulse_hash_dir}/Cargo.lock"
-                    "${_pulse_hash_dir}/.cargo/config.toml"
-            COMMENT "cargo build native/pulse_hash"
+        set(_pulse_native_lib "${_pulse_rust_target}/release/pulse_native.lib")
+        file(GLOB _pulse_rust_srcs CONFIGURE_DEPENDS "${_pulse_native_dir}/*/src/*.rs" "${_pulse_native_dir}/*/Cargo.toml")
+        add_custom_command(OUTPUT "${_pulse_native_lib}"
+            COMMAND "${PULSE_CARGO}" build --release --locked -p pulse_native --target-dir "${_pulse_rust_target}"
+            WORKING_DIRECTORY "${_pulse_native_dir}"
+            DEPENDS ${_pulse_rust_srcs} "${_pulse_native_dir}/Cargo.toml" "${_pulse_native_dir}/Cargo.lock"
+                    "${_pulse_native_dir}/.cargo/config.toml"
+            COMMENT "cargo build native/"
             VERBATIM)
-        add_custom_target(pulse_hash_cargo DEPENDS "${_pulse_hash_lib}")
-        add_library(pulse_hash STATIC IMPORTED GLOBAL)
+        add_custom_target(pulse_native_cargo DEPENDS "${_pulse_native_lib}")
+        add_library(pulse_native STATIC IMPORTED GLOBAL)
         # Link line from `cargo rustc -- --print native-static-libs`.
-        set_target_properties(pulse_hash PROPERTIES
-            IMPORTED_LOCATION "${_pulse_hash_lib}"
-            INTERFACE_INCLUDE_DIRECTORIES "${_pulse_hash_dir}/include"
-            INTERFACE_COMPILE_DEFINITIONS "PULSE_HAS_RUST_HASH=1"
+        set_target_properties(pulse_native PROPERTIES
+            IMPORTED_LOCATION "${_pulse_native_lib}"
             INTERFACE_LINK_LIBRARIES "kernel32;ntdll;userenv;ws2_32;dbghelp")
+        # Per crate: its header and PULSE_HAS_RUST_<NAME>=1. A target that links
+        # one also needs add_dependencies(<target> pulse_native_cargo).
+        foreach(_crate hash archive)
+            string(TOUPPER "${_crate}" _crate_upper)
+            add_library(pulse_${_crate} INTERFACE IMPORTED GLOBAL)
+            set_target_properties(pulse_${_crate} PROPERTIES
+                INTERFACE_INCLUDE_DIRECTORIES "${_pulse_native_dir}/pulse_${_crate}/include"
+                INTERFACE_COMPILE_DEFINITIONS "PULSE_HAS_RUST_${_crate_upper}=1"
+                INTERFACE_LINK_LIBRARIES pulse_native)
+        endforeach()
         message(STATUS "Rust components: ${PULSE_CARGO}")
     else()
         message(STATUS "Rust components: cargo not found; C++ fallbacks")
@@ -822,9 +833,10 @@ target_link_options(pulse PRIVATE /MAP)
     target_link_libraries(pulse PRIVATE propsys oleaut32)  # shell_window_registry.cpp
     target_link_libraries(pulse PRIVATE cfgmgr32)  # device_shell.cpp: portable device presence
     target_link_libraries(pulse PRIVATE winhttp crypt32 secur32 ws2_32)
-    if(TARGET pulse_hash)
-        target_link_libraries(pulse PRIVATE pulse_hash)  # ai_dup_scan.cpp: BLAKE3 compare
-        add_dependencies(pulse pulse_hash_cargo)
+    if(TARGET pulse_native)
+        target_link_libraries(pulse PRIVATE pulse_hash)     # ai_dup_scan.cpp: BLAKE3 compare
+        target_link_libraries(pulse PRIVATE pulse_archive)  # zip_compress.cpp: parallel deflate
+        add_dependencies(pulse pulse_native_cargo)
     endif()
     # System DLLs the first frame never calls: delay-loading them takes them
     # and their own imports out of the loader's work at every cold start.
@@ -1622,6 +1634,10 @@ add_executable(pulse_ai_archive_compare_test src/bench/ai_archive_compare_test.c
     src/app/ai_tools_fs.cpp src/app/zip_compress.cpp src/common/json_value.cpp)
 target_compile_options(pulse_ai_archive_compare_test PRIVATE /W4 /permissive- /utf-8)
 target_link_libraries(pulse_ai_archive_compare_test PRIVATE shell32 ole32 uuid version advapi32)
+if(TARGET pulse_native)  # its zip round trips run the Rust writer
+    target_link_libraries(pulse_ai_archive_compare_test PRIVATE pulse_archive)
+    add_dependencies(pulse_ai_archive_compare_test pulse_native_cargo)
+endif()
 # Batch 7: Anthropic /v1/messages + Prompt Caching, workflows store, ai.json mcp_servers, live stdio MCP client.
 add_executable(pulse_ai_batch7_test src/bench/ai_batch7_test.cpp src/app/ai_model_stream.cpp
     src/app/ai_workflow_store.cpp src/app/ai_mcp_client.cpp src/app/ai_settings.cpp src/common/json_value.cpp)
@@ -1675,6 +1691,10 @@ add_executable(pulse_ai_tools_test src/bench/ai_tools_test.cpp src/app/ai_tools_
     src/common/json_value.cpp)
 target_include_directories(pulse_ai_tools_test PRIVATE "${CMAKE_BINARY_DIR}/generated")
 target_link_libraries(pulse_ai_tools_test PRIVATE shell32 ole32 uuid version)
+if(TARGET pulse_native)
+    target_link_libraries(pulse_ai_tools_test PRIVATE pulse_archive)
+    add_dependencies(pulse_ai_tools_test pulse_native_cargo)
+endif()
 
 add_executable(pulse_office_ooxml_test src/bench/office_ooxml_test.cpp src/index/office_ooxml.cpp)
 target_include_directories(pulse_office_ooxml_test PRIVATE src)
@@ -3817,8 +3837,14 @@ include(cmake/CalcSearchTests.cmake)
 
 # pulse_dup_scan_bench <folder>: the duplicate finder's compare with the
 # byte-by-byte C++ engine and the Rust BLAKE3 one; checks both find the same.
-if(TARGET pulse_hash)
+if(TARGET pulse_native)
     add_executable(pulse_dup_scan_bench src/bench/dup_scan_bench.cpp src/app/ai_dup_scan.cpp)
     target_link_libraries(pulse_dup_scan_bench PRIVATE pulse_hash shell32 ole32)
-    add_dependencies(pulse_dup_scan_bench pulse_hash_cargo)
+    add_dependencies(pulse_dup_scan_bench pulse_native_cargo)
+    # pulse_zip_bench <out_dir> <rounds> <source>...: 压缩 with libarchive's
+    # writer and the Rust engine; scripts/verify_zip.py checks what they wrote.
+    add_executable(pulse_zip_bench src/bench/zip_bench.cpp src/app/zip_compress.cpp)
+    target_compile_options(pulse_zip_bench PRIVATE /W4 /permissive- /utf-8)
+    target_link_libraries(pulse_zip_bench PRIVATE pulse_archive)
+    add_dependencies(pulse_zip_bench pulse_native_cargo)
 endif()

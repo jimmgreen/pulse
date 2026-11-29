@@ -6,13 +6,8 @@ publish = false
 description = "BLAKE3 file digests for Pulse's duplicate finder (C ABI, linked into pulse.exe)"
 
 [lib]
-crate-type = ["staticlib", "rlib"]
+crate-type = ["rlib"]
 
 [dependencies]
 blake3 = "1"
 
-[profile.release]
-opt-level = 3
-lto = "thin"
-codegen-units = 1
-debug = false
