@@ -3890,6 +3890,17 @@ void NewBackgroundTab(AppState& s, const std::wstring& path) {
     InvalidateRect(s.hwnd, nullptr, FALSE);
 }
 
+// A page restored to where it was left: the window may have grown since, so
+// the offset is kept inside the page.
+static void ClampSettingsScroll(AppState& s) {
+    if (s.settings.scroll() <= 0.0f || !IsSettingsTab(ActiveTab(s))) return;
+    const auto vm = BuildVm(s, false);
+    const float w = static_cast<float>(s.compositor.Width());
+    const float h = static_cast<float>(s.compositor.Height());
+    if (w <= 0.0f || h <= 0.0f) return;
+    s.settings.SetScroll(s.settings.scroll(), s.renderer.SettingsMaxScroll(vm, w, h));
+}
+
 void OpenSettingsTab(AppState& s, int page) {
     if (!IsSettingsTab(ActiveTab(s))) s.settings.set_return_tab(s.window_tabs.Active());
     s.settings.SelectPage(page);
@@ -3913,6 +3924,7 @@ void OpenSettingsTab(AppState& s, int page) {
         s.settings.SelectPage(page);
         if (page == 1) s.index.RefreshVolumesAsync();
     if (page == 5) ui::DetectPreviewCodecs(true, s.hwnd);
+        ClampSettingsScroll(s);
         InvalidateRect(s.hwnd, nullptr, FALSE);
         return;
     }
@@ -3920,6 +3932,7 @@ void OpenSettingsTab(AppState& s, int page) {
     ApplyLayoutPreset(s, app::LayoutPreset::Single);
     if (app::Tab* tab = ActiveTab(s))
         tab->virtual_title = l10n::Get(l10n::StringId::Settings);
+    ClampSettingsScroll(s);
 }
 void CloseSettings(AppState& s) {
     if (!IsSettingsTab(ActiveTab(s))) return;

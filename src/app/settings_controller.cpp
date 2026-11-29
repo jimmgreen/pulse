@@ -163,8 +163,13 @@ const wchar_t* SettingsController::PageName(int page) noexcept {
 
 void SettingsController::SelectPage(int page) noexcept {
     CancelGlobalSearchHotkeyCapture();
-    page_ = std::clamp(page, 0, ui::kSettingsPageUiLayout);
-    scroll_ = 0.0f;
+    // Each page comes back where it was left: closing settings (its button,
+    // Ctrl+,) or visiting another page no longer jumps back to the top.
+    const int next = std::clamp(page, 0, ui::kSettingsPageUiLayout);
+    constexpr int kPages = static_cast<int>(sizeof(page_scroll_) / sizeof(page_scroll_[0]));
+    if (page_ >= 0 && page_ < kPages) page_scroll_[page_] = scroll_;
+    if (next != page_) scroll_ = next < kPages ? page_scroll_[next] : 0.0f;
+    page_ = next;
     packs_checked_ = 0;  // re-read the packs when their page opens
 }
 

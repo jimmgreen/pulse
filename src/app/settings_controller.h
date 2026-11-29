@@ -380,6 +380,7 @@ private:
     std::wstring global_search_error_;
     int page_ = 0;
     float scroll_ = 0.0f;
+    float page_scroll_[32]{};   // where each page was left (this session)
     PackState packs_;
     uint64_t packs_checked_ = 0;
     uint64_t offer_checked_ = 0;
