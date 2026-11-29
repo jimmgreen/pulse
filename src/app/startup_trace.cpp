@@ -66,8 +66,6 @@ int g_state = 0;  // 0 unknown, 1 enabled, -1 disabled; set on the UI thread
 // bytes (and marks the working set and thread count), ticks every 10 s and
 // the trace is written after 90 s, so memory can be pinned to a phase.
 bool g_memory = false;
-constexpr UINT_PTR kTickTimerId = 0x50545254;  // 'PTRT'
-int g_ticks = 0;
 ULONGLONG g_created = 0;
 DWORD g_main_thread = 0;
 struct CounterEntry { const char* label; double value; };
@@ -136,6 +134,8 @@ VOID CALLBACK OnDllNotification(ULONG reason, const DllNotificationData* data, P
     }
 }
 
+DWORD WINAPI MemoryTicker(LPVOID);
+
 bool Enabled() noexcept {
     if (g_state != 0) return g_state > 0;
     wchar_t value[4]{};
@@ -160,14 +160,15 @@ bool Enabled() noexcept {
         PVOID cookie = nullptr;
         if (reg) reg(0, OnDllNotification, nullptr, &cookie);  // kept for the process lifetime
     }
+    if (g_memory)
+        if (const HANDLE ticker = CreateThread(nullptr, 64 * 1024, MemoryTicker, nullptr,
+                                               STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr))
+            CloseHandle(ticker);
     return true;
 }
 
-void Flush() noexcept {
-    AcquireSRWLockExclusive(&g_lock);
-    struct Unlock { ~Unlock() { ReleaseSRWLockExclusive(&g_lock); } } unlock;
-    if (g_flushed) return;
-    g_flushed = true;
+// Caller holds g_lock. Memory mode rewrites the file on every tick.
+void WriteTrace() noexcept {
     wchar_t path[MAX_PATH]{};
     const DWORD n = GetTempPathW(MAX_PATH, path);
     if (n == 0 || n > MAX_PATH - 32) return;
@@ -180,7 +181,7 @@ void Flush() noexcept {
         const MarkEntry& m = g_marks[i];
         const bool other = m.thread != g_main_thread;
         if (g_memory)
-            fwprintf(f, L"%9.2f  priv %7.1f MB  ws %7.1f MB  thr %3d  ", m.ms, m.private_mb, m.working_mb, m.threads);
+            fwprintf(f, L"priv %7.1f  ws %7.1f  thr %3d  ", m.private_mb, m.working_mb, m.threads);
         if (m.occurrence > 1)
             fwprintf(f, L"%9.2f  +%8.2f  %hs#%d%ls\n", m.ms, m.ms - prev, m.label, m.occurrence,
                      other ? L"  [worker]" : L"");
@@ -208,20 +209,34 @@ void Flush() noexcept {
     fclose(f);
 }
 
-VOID CALLBACK OnFlushTimer(HWND hwnd, UINT, UINT_PTR id, DWORD) {
-    KillTimer(hwnd, id);
-    KillTimer(hwnd, kTickTimerId);
-    Flush();
+void Flush() noexcept {
+    AcquireSRWLockExclusive(&g_lock);
+    if (!g_flushed) {
+        g_flushed = true;
+        WriteTrace();
+    }
+    ReleaseSRWLockExclusive(&g_lock);
 }
 
-VOID CALLBACK OnTickTimer(HWND hwnd, UINT, UINT_PTR id, DWORD) {
-    static const char* const kLabels[] = {"idle_10s", "idle_20s", "idle_30s", "idle_40s", "idle_50s",
-                                          "idle_60s", "idle_70s", "idle_80s"};
-    if (g_ticks >= static_cast<int>(ARRAYSIZE(kLabels))) {
-        KillTimer(hwnd, id);
-        return;
+// Memory mode samples from its own thread, so a stalled or skipped UI timer
+// cannot lose the trace: a mark every 10 s for two minutes, each one written.
+DWORD WINAPI MemoryTicker(LPVOID) {
+    static const char* const kLabels[] = {"t_010s", "t_020s", "t_030s", "t_040s", "t_050s", "t_060s",
+                                          "t_070s", "t_080s", "t_090s", "t_100s", "t_110s", "t_120s"};
+    for (const char* label : kLabels) {
+        Sleep(10000);
+        Mark(label);
+        AcquireSRWLockExclusive(&g_lock);
+        if (!g_flushed) WriteTrace();
+        ReleaseSRWLockExclusive(&g_lock);
     }
-    Mark(kLabels[g_ticks++]);
+    Flush();
+    return 0;
+}
+
+VOID CALLBACK OnFlushTimer(HWND hwnd, UINT, UINT_PTR id, DWORD) {
+    KillTimer(hwnd, id);
+    Flush();
 }
 
 // Earliest point the CRT reaches in this image: the gap from process creation
@@ -270,9 +285,9 @@ void Counter(const char* label, double value) noexcept {
 
 void ScheduleFlush(HWND hwnd, UINT delay_ms) noexcept {
     if (!Enabled() || g_flushed) return;
-    if (g_memory && hwnd) {
-        delay_ms = 90000;
-        SetTimer(hwnd, kTickTimerId, 10000, OnTickTimer);
+    if (g_memory) {
+        Mark("schedule_flush");
+        return;  // MemoryTicker writes and finally flushes
     }
     if (!hwnd || !SetTimer(hwnd, kFlushTimerId, delay_ms, OnFlushTimer)) Flush();
 }
