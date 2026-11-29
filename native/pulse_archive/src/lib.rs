@@ -16,7 +16,7 @@ use std::sync::atomic::AtomicBool;
 
 pub use zip::{Entry, Options, Outcome};
 
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
 
 pub(crate) const ERROR_CANCELLED: u32 = 1223;
 pub(crate) const ERROR_INTERNAL_ERROR: u32 = 1359;
@@ -37,7 +37,7 @@ pub struct PulseZipOptions {
     pub threads: u32,
     pub level: u32,
     pub serial_reads: u32,
-    pub reserved: u32,
+    pub memory_mib: u32,
 }
 
 #[repr(C)]
@@ -96,7 +96,12 @@ pub unsafe extern "C" fn pulse_zip_create(
             list.push(Entry::new(path, name, e.size, e.unix_mtime, e.dos_datetime, e.is_dir != 0));
         }
         let opts = match options.as_ref() {
-            Some(o) => Options { threads: o.threads, level: o.level, serial_reads: o.serial_reads != 0 },
+            Some(o) => Options {
+                threads: o.threads,
+                level: o.level,
+                serial_reads: o.serial_reads != 0,
+                memory_mib: o.memory_mib,
+            },
             None => Options::default(),
         };
         let mut report = |done: u64, total: u64| {

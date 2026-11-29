@@ -24,7 +24,7 @@ typedef struct PulseZipOptions {
     uint32_t threads;       // compressing workers, 1..64
     uint32_t level;         // deflate level 1..9 (6: zlib's and libarchive's default)
     uint32_t serial_reads;  // 1: one read at a time (spinning or network disks); compression stays parallel
-    uint32_t reserved;      // 0
+    uint32_t memory_mib;    // bytes of pieces in flight (read, deflated, not yet written); 0: automatic
 } PulseZipOptions;
 
 typedef struct PulseZipOutcome {

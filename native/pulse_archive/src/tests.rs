@@ -154,6 +154,17 @@ fn src_file(p: &Path, name: &str) -> Src {
 }
 
 fn run(out: &Path, items: &[Src], threads: u32, serial: bool, cancel: Option<&AtomicBool>) -> PulseZipOutcome {
+    run_with(out, items, threads, serial, cancel, 0)
+}
+
+fn run_with(
+    out: &Path,
+    items: &[Src],
+    threads: u32,
+    serial: bool,
+    cancel: Option<&AtomicBool>,
+    memory_mib: u32,
+) -> PulseZipOutcome {
     let entries: Vec<PulseZipEntry> = items
         .iter()
         .map(|s| PulseZipEntry {
@@ -165,7 +176,7 @@ fn run(out: &Path, items: &[Src], threads: u32, serial: bool, cancel: Option<&At
             is_dir: s.dir as u32,
         })
         .collect();
-    let opts = PulseZipOptions { threads, level: 6, serial_reads: serial as u32, reserved: 0 };
+    let opts = PulseZipOptions { threads, level: 6, serial_reads: serial as u32, memory_mib };
     let mut outcome = PulseZipOutcome::default();
     let target = wide(out);
     unsafe {
@@ -203,9 +214,10 @@ fn round_trip_every_kind_of_entry() {
         let p = fixture(&d, name, bytes);
         items.push(src_file(&p, &format!("folder/{name}")));
     }
-    for (threads, serial) in [(8, false), (1, false), (6, true)] {
-        let out = d.join(format!("out_{threads}_{serial}.zip"));
-        let o = run(&out, &items, threads, serial, None);
+    // (workers, serial reads, memory budget in MiB; 1 = one piece at a time)
+    for (threads, serial, memory) in [(8, false, 0), (1, false, 0), (6, true, 0), (8, false, 1), (4, false, 3)] {
+        let out = d.join(format!("out_{threads}_{serial}_{memory}.zip"));
+        let o = run_with(&out, &items, threads, serial, None, memory);
         assert_eq!(o.status, 0, "{o:?}", o = (o.status, o.failed_entry));
         assert_eq!(o.files, cases.len() as u64);
         assert_eq!(o.bytes_out, std::fs::metadata(&out).unwrap().len());

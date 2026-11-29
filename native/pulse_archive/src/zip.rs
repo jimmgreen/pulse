@@ -28,6 +28,12 @@ const PRIME: u64 = 32 * 1024;
 /// Entries larger than this reserve the ZIP64 sizes in their local header.
 const ZIP64_LOCAL_ABOVE: u64 = 0xF000_0000;
 const MAX_THREADS: u32 = 64;
+/// Automatic budget for pieces in flight: AUTO_MEMORY_PER_WORKER per worker,
+/// within AUTO_MEMORY_MIN..AUTO_MEMORY_MAX. Pieces wait in memory only until
+/// the writer reaches them, so a few per worker keep every core busy.
+const AUTO_MEMORY_PER_WORKER: u64 = PIECE;
+const AUTO_MEMORY_MIN: u64 = 8 * PIECE;
+const AUTO_MEMORY_MAX: u64 = 16 * PIECE;
 
 const SIG_LOCAL: u32 = 0x0403_4b50;
 const SIG_CENTRAL: u32 = 0x0201_4b50;
@@ -81,12 +87,14 @@ pub struct Options {
     pub threads: u32,
     pub level: u32,
     pub serial_reads: bool,
+    /// Budget for pieces in flight; 0: automatic.
+    pub memory_mib: u32,
 }
 
 impl Default for Options {
     fn default() -> Options {
         let cores = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(4);
-        Options { threads: cores, level: 6, serial_reads: false }
+        Options { threads: cores, level: 6, serial_reads: false, memory_mib: 0 }
     }
 }
 
@@ -119,6 +127,8 @@ struct Piece {
 struct Shared {
     next: usize,
     written: usize,
+    /// Bytes of the pieces handed out and not yet written.
+    inflight: u64,
     abort: bool,
     done: BTreeMap<usize, Result<Piece, u32>>,
 }
@@ -193,6 +203,9 @@ fn deflate(z: &mut Compress, dictionary: &[u8], data: &[u8], last: bool) -> Resu
             }
         }
     }
+    // The piece waits for the writer at its real size, not at the room it
+    // was given (text deflates to a fifth).
+    out.shrink_to_fit();
     Ok(out)
 }
 
@@ -554,11 +567,15 @@ pub fn create(
     let modes: Vec<AtomicU8> = entries.iter().map(|_| AtomicU8::new(MODE_UNKNOWN)).collect();
     let threads = opts.threads.clamp(1, MAX_THREADS) as usize;
     let workers = threads.min(tasks.len().max(1));
-    let window = workers * 4 + 4;
+    let budget = if opts.memory_mib > 0 {
+        opts.memory_mib as u64 * PIECE
+    } else {
+        (workers as u64 * AUTO_MEMORY_PER_WORKER).clamp(AUTO_MEMORY_MIN, AUTO_MEMORY_MAX)
+    };
     let level = Compression::new(opts.level.clamp(1, 9));
     let serial_lock = Mutex::new(());
     let serial = if opts.serial_reads { Some(&serial_lock) } else { None };
-    let shared = Mutex::new(Shared { next: 0, written: 0, abort: false, done: BTreeMap::new() });
+    let shared = Mutex::new(Shared { next: 0, written: 0, inflight: 0, abort: false, done: BTreeMap::new() });
     let space = Condvar::new();
     let ready = Condvar::new();
 
@@ -580,7 +597,10 @@ pub fn create(
                     if s.abort || s.next >= tasks.len() {
                         return;
                     }
-                    if s.next < s.written + window {
+                    // Always the writer's next piece, else what fits the budget.
+                    let len = tasks[s.next].len.max(1);
+                    if s.next == s.written || s.inflight + len <= budget {
+                        s.inflight += len;
                         break;
                     }
                     s = space.wait(s).unwrap_or_else(|p| p.into_inner());
@@ -627,6 +647,7 @@ pub fn create(
             {
                 let mut s = lock(&shared);
                 s.written = t + 1;
+                s.inflight -= task.len.max(1);
                 if step.is_err() {
                     s.abort = true;
                 }

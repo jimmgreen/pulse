@@ -2,9 +2,12 @@
 // libarchive's writer (PULSE_ZIP_ENGINE=cpp) and the Rust engine
 // (native/pulse_archive), alternating, `rounds` times each. Leaves
 // <out_dir>\bench_cpp.zip and bench_rust.zip for a reader to check.
+// PULSE_ZIP_BENCH_ONLY=cpp|rust runs one engine and prints the process's
+// peak memory, for comparing what each needs.
 #include "../app/zip_compress.h"
 
 #include <windows.h>
+#include <psapi.h>
 
 #include <algorithm>
 #include <atomic>
@@ -67,6 +70,24 @@ int wmain(int argc, wchar_t** argv) {
     const std::wstring dir = argv[1];
     const int rounds = std::max(1, _wtoi(argv[2]));
     std::vector<std::wstring> sources(argv + 3, argv + argc);
+    wchar_t only[8]{};
+    const DWORD only_len = GetEnvironmentVariableW(L"PULSE_ZIP_BENCH_ONLY", only, ARRAYSIZE(only));
+    if (only_len && only_len < ARRAYSIZE(only)) {
+        const bool use_rust = _wcsicmp(only, L"rust") == 0;
+        Run run;
+        std::vector<double> times;
+        for (int i = 0; i < rounds; ++i) {
+            if (!Once(sources, dir + (use_rust ? L"\\bench_rust.zip" : L"\\bench_cpp.zip"), use_rust, run)) return 1;
+            times.push_back(run.ms);
+        }
+        PROCESS_MEMORY_COUNTERS_EX pmc{};
+        pmc.cb = sizeof(pmc);
+        GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc));
+        wprintf(L"ONLY %ls median=%.0fms peak_working_set=%.1fMB peak_private=%.1fMB private_after=%.1fMB\n",
+                use_rust ? L"rust" : L"cpp", Median(times), pmc.PeakWorkingSetSize / 1048576.0,
+                pmc.PeakPagefileUsage / 1048576.0, pmc.PrivateUsage / 1048576.0);
+        return 0;
+    }
     std::vector<double> cpp, rust;
     Run a, b;
     for (int i = 0; i < rounds; ++i) {
