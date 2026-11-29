@@ -489,6 +489,8 @@ struct AppState : AppCoreOwner {
     bool tabDragPending = false;
     bool tabDragging = false;
     int tabDragIndex = -1;               // window_tabs.items index of the dragged tab
+    bool tabSwitchOnRelease = false;     // defer SwitchTab until WM_LBUTTONUP
+    int tabSwitchIndex = -1;             // tab to activate on release
     POINT tabDragStartPt{};
     // A press on the header of one of several panes (M6d): dragged far
     // enough, that pane leaves the split as a window (TryDetachDraggedPane).

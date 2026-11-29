@@ -1130,6 +1130,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         toggle(lay.pinned_names_row,I::PinnedNames,I::PinnedNamesDesc,L"\xE718",vm.show_pinned_tab_names,6);
         toggle(lay.close_tab_double_click_row,I::SettingsCloseTabDoubleClick,I::SettingsCloseTabDoubleClickDesc,L"\xEA39",vm.settings_close_tab_double_click,35);
         toggle(lay.sidebar_new_tab_row,I::SettingsSidebarNewTab,I::SettingsSidebarNewTabDesc,L"\xE8A7",vm.settings_sidebar_new_tab,85);
+        toggle(lay.tab_switch_on_release_row,I::SettingsTabSwitchOnRelease,I::SettingsTabSwitchOnReleaseDesc,L"\xE8A0",vm.settings_tab_switch_on_release,94);
         toggle(lay.close_last_tab_row,I::SettingsCloseLastTab,I::SettingsCloseLastTabDesc,L"\xE89F",vm.settings_close_last_tab,26);
         }
         if(page==9) {
