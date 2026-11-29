@@ -436,6 +436,7 @@ inline constexpr MenuCmdLink kMenuCmdLinks[] = {
     {CmdAiOrganizeHere, {"assistant.organize_here"}},
     {CmdDupKeepThis, {"file.find_duplicates"}},
     {CmdDupReapplyRules, {"file.find_duplicates"}},
+    {CmdFolderLookBase, {"", "folder look presets: each value sets a folder card style"}},
     {CmdShellStaticBase, {"shell.run_verb"}},
     {CmdShellComBase, {"shell.run_verb"}},
     {CmdShellComLast, {"shell.run_verb"}},
