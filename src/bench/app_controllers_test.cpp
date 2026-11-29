@@ -2721,6 +2721,27 @@ int wmain(int argc, wchar_t** argv) {
     parsed_prefs.sidebar_new_tab = true;
     parsed_prefs.ResetToDefaults();
     passed &= Report("reset turns the sidebar new-tab setting off", !parsed_prefs.sidebar_new_tab);
+    passed &= Report("context action labels have localized text",
+        pulse::l10n::Get(pulse::l10n::StringId::SettingsContextActionLabels) == L"\u663e\u793a\u6587\u5b57" &&
+        !pulse::l10n::Get(pulse::l10n::StringId::SettingsContextActionLabelsDesc).empty());
+    passed &= Report("context menu buttons stay icon-only by default", !prefs.context_menu_icon_labels);
+    settings_ui.ToggleUi(69);
+    passed &= Report("context action labels turn on and persist",
+        prefs.context_menu_icon_labels && parsed_prefs.FromJson(prefs.ToJson()) &&
+        parsed_prefs.context_menu_icon_labels);
+    settings_ui.ToggleUi(69);
+    passed &= Report("context action labels turn off and persist",
+        !prefs.context_menu_icon_labels && parsed_prefs.FromJson(prefs.ToJson()) &&
+        !parsed_prefs.context_menu_icon_labels);
+    passed &= Report("older preferences keep the icon-only strip",
+        parsed_prefs.FromJson(L"{}") && !parsed_prefs.context_menu_icon_labels);
+    passed &= Report("the withdrawn three-way style migrates to the labelled strip",
+        parsed_prefs.FromJson(L"{\"context_menu_icon_style\":2}") && parsed_prefs.context_menu_icon_labels);
+    passed &= Report("the earlier large-icon switch migrates to the labelled strip",
+        parsed_prefs.FromJson(L"{\"context_menu_large_icons\":true}") && parsed_prefs.context_menu_icon_labels);
+    parsed_prefs.context_menu_icon_labels = true;
+    parsed_prefs.ResetToDefaults();
+    passed &= Report("reset turns context action labels off", !parsed_prefs.context_menu_icon_labels);
     passed &= Report("recent recording is on by default", prefs.recent_items_enabled);
     settings_ui.ToggleUi(86);
     passed &= Report("recent recording switch turns off and persists without touching apps-first",

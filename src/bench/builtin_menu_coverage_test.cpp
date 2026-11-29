@@ -2,6 +2,7 @@
 #include "../app/git_ui.h"
 #include "../app/app_model.h"
 #include "../index/index_query.h"
+#include "../common/localization.h"
 #include <cstdlib>
 #include <algorithm>
 #include <cstdio>
@@ -67,6 +68,7 @@ ui::FluentMenuItem GitFlyoutBranchGlyph() {
 }
 }
 int main(int argc, char** argv) {
+    pulse::l10n::Initialize(GetModuleHandleW(nullptr), L"zh-CN");
     int failures = 0, checks = 0;
     const auto check = [&](bool value, const char* label) {
         ++checks; failures += !value; std::printf("[%s] %s\n", value ? "PASS" : "FAIL", label);
@@ -255,6 +257,20 @@ int main(int argc, char** argv) {
     check(rows.size() == 2 && Has(rows, CmdOpen) && Has(rows, CmdCut) && Has(rows, CmdCopy) &&
         Has(rows, CmdDelete) && Has(rows, CmdRename) && rows[1].quick_swatches.size() == 4 && WellFormed(rows),
         "all optional rows can be hidden while Open and four fixed edit buttons remain");
+    {
+        const auto compact = BuildItemMenu(false, L"", true);
+        const auto labelled = BuildItemMenu(false, L"", true, false, ui::SwatchButtonStyle::Labelled);
+        const auto& plain_strip = compact[1].quick_swatches;
+        const auto& named_strip = labelled[1].quick_swatches;
+        const bool named = named_strip.size() == 4 && !named_strip[0].label.empty() &&
+            !named_strip[1].label.empty() && !named_strip[2].label.empty() && !named_strip[3].label.empty();
+        check(!plain_strip.empty() && plain_strip[0].label.empty() &&
+              plain_strip[0].button_style == ui::SwatchButtonStyle::None &&
+              named_strip.size() == 4 && named_strip[0].button_style == ui::SwatchButtonStyle::Labelled &&
+              named && named_strip[0].command == CmdCut && named_strip[3].command == CmdRename &&
+              WellFormed(labelled),
+              "labelled strip names all four buttons without changing their commands");
+    }
     rows = {Row(CmdOpen), Row(CmdCut), Row(CmdCopy), Row(CmdDelete), Row(CmdRename)};
     ApplyBuiltinMenuPrefs(rows, prefs); check(rows.size() == 5, "fixed commands also survive as standalone rows");
     prefs.builtin_hidden = 0;

@@ -344,6 +344,12 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
                 const auto row_rc=D2D1::RectF(list_left+6*scale,ly,list_right-6*scale,ly+kPulseMenuRowDip*scale);
                 if(row.fixed!=app::BuiltinFixedRow::None) {
                     l.pulse_fixed[row.fixed==app::BuiltinFixedRow::Open ? 0 : 1]=row_rc;
+                    if(row.fixed==app::BuiltinFixedRow::Strip) {
+                        // 操作按钮显示文字 sits at the end of this very row.
+                        const float mid=(row_rc.top+row_rc.bottom)*0.5f;
+                        l.context_labels_toggle=D2D1::RectF(row_rc.right-56*scale,mid-11*scale,
+                                                            row_rc.right-12*scale,mid+11*scale);
+                    }
                 } else {
                     const size_t i=vm.settings_builtin_first+static_cast<size_t>(row.item);
                     if(i<l.context_rows.size()) l.context_rows[i]=row_rc;

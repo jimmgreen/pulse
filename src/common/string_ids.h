@@ -6653,5 +6653,7 @@
 #define IDS_DOCK_SPRING_DROPPED                                                          8032
 #define IDS_SETTINGS_SIDEBAR_NEW_TAB                                                     8033
 #define IDS_SETTINGS_SIDEBAR_NEW_TAB_DESC                                                8034
+#define IDS_SETTINGS_CONTEXT_ACTION_LABELS                                               8037
+#define IDS_SETTINGS_CONTEXT_ACTION_LABELS_DESC                                          8038
 
 #endif  // PULSE_STRING_IDS_H

@@ -6633,6 +6633,8 @@ BEGIN
     IDS_SETTINGS_SIDEBAR_NEW_TAB_DESC "收藏、快速访问、磁盘、网络等侧栏项目都新开标签页，已打开的位置直接切换过去"
     IDS_SETTINGS_RECENT_ITEMS "记录最近使用的文件和文件夹"
     IDS_SETTINGS_RECENT_ITEMS_DESC "关闭后不再记录新项目；已有项目会保留，直到手动清除。"
+    IDS_SETTINGS_CONTEXT_ACTION_LABELS "显示文字"
+    IDS_SETTINGS_CONTEXT_ACTION_LABELS_DESC "在剪切、复制、删除、重命名四个按钮的图标下方显示名称"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13265,6 +13267,8 @@ BEGIN
     IDS_SETTINGS_SIDEBAR_NEW_TAB_DESC "Starred, Quick access, drives, network and other sidebar items open in a new tab; a location that is already open is switched to"
     IDS_SETTINGS_RECENT_ITEMS "Record recently used files and folders"
     IDS_SETTINGS_RECENT_ITEMS_DESC "Turning this off stops new records; existing items remain until manually cleared."
+    IDS_SETTINGS_CONTEXT_ACTION_LABELS "Show labels"
+    IDS_SETTINGS_CONTEXT_ACTION_LABELS_DESC "Show the name under the Cut, Copy, Delete and Rename buttons"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

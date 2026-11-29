@@ -1,8 +1,10 @@
 #include "ui_renderer.h"
 #include "ui_renderer_internal.h"
+#include "fluent_menu.h"
 
 #include "../app/keymap.h"
 #include <algorithm>
+#include <iterator>
 #include <string>
 #include <utility>
 
@@ -190,11 +192,30 @@ void MainRenderer::DrawSettingsPulseMenu(const WindowViewModel& vm,const D2D1_RE
         // Right side: the switch, or 始终显示 for the rows that never hide.
         float badge_right=r.right-12*s;
         if(hit<0) {
-            const auto note=l10n::Get(I::ContextAlwaysShown);
-            const float w=CellTextWidth(note,true);
-            painter_.DrawText(note,D2D1::RectF(badge_right-w-2*s,r.top,badge_right+2*s,r.bottom),compositor_->SmallFormat(),theme.text_secondary);
-            DrawIconText(badge_right-w-20*s,mid-8*s,16*s,16*s,L"\xE72E",L"",theme.text_secondary,0.7f);
-            badge_right-=w+30*s;
+            if(row.fixed==app::BuiltinFixedRow::Strip) {
+                // 操作按钮显示文字: this row is the four buttons, so the switch
+                // belongs on it rather than on a separate settings row.
+                const auto sw=l.context_labels_toggle;
+                if(sw.right>sw.left) {
+                    const bool sw_hot=hot_hit(69);
+                    fluent::ControlState state{};state.checked=vm.settings_context_icon_labels;state.hovered=sw_hot;
+                    painter_.DrawSwitch(sw,L"",state);
+                    badge_right=sw.left-8*s;
+                    const auto note=l10n::Get(I::SettingsContextActionLabels);
+                    const float w=CellTextWidth(note,true);
+                    if(badge_right-w>r.left+170*s) {  // the row title keeps priority
+                        painter_.DrawText(note,D2D1::RectF(badge_right-w-2*s,r.top,badge_right+2*s,r.bottom),
+                                          compositor_->SmallFormat(),theme.text_secondary);
+                        badge_right-=w+6*s;
+                    }
+                }
+            } else {
+                const auto note=l10n::Get(I::ContextAlwaysShown);
+                const float w=CellTextWidth(note,true);
+                painter_.DrawText(note,D2D1::RectF(badge_right-w-2*s,r.top,badge_right+2*s,r.bottom),compositor_->SmallFormat(),theme.text_secondary);
+                DrawIconText(badge_right-w-20*s,mid-8*s,16*s,16*s,L"\xE72E",L"",theme.text_secondary,0.7f);
+                badge_right-=w+30*s;
+            }
         } else {
             fluent::ControlState state{};state.checked=on;state.hovered=hot;
             const auto sw=D2D1::RectF(badge_right-44*s,mid-11*s,badge_right,mid+11*s);
@@ -315,8 +336,24 @@ void MainRenderer::DrawSettingsPulseMenu(const WindowViewModel& vm,const D2D1_RE
         const auto r=D2D1::RectF(rect.left,y,rect.right,y+kPulsePreviewRow*s);
         if(row.fixed==app::BuiltinFixedRow::Strip) {
             static constexpr const wchar_t* kStrip[]={L"\xE8C6",L"\xE8C8",L"\xE74D",L"\xE8AC"};
-            float sx=r.left+28*s;
-            for(const auto* g:kStrip) {DrawIconText(sx,r.top+9*s,16*s,16*s,g,L"",theme.text,0.8f);sx+=44*s;}
+            if(!vm.settings_context_icon_labels) {
+                float sx=r.left+28*s;
+                for(const auto* g:kStrip) {DrawIconText(sx,r.top+9*s,16*s,16*s,g,L"",theme.text,0.8f);sx+=44*s;}
+                return;
+            }
+            // 操作按钮显示文字: the same narrow tile the menu draws, so ticking
+            // the switch shows the taller row and the names right here.
+            static constexpr l10n::StringId kNames[]={I::Cut,I::Copy,I::Delete,I::Rename};
+            const float spacing=52*s,half=23*s,cy=(r.top+r.bottom)*0.5f;
+            float cx=(r.left+r.right)*0.5f-spacing*1.5f;
+            for(size_t k=0;k<std::size(kStrip);++k) {
+                const auto tile=D2D1::RectF(cx-half,cy-28*s,cx+half,cy+28*s);
+                DrawIconText(tile.left+13*s,tile.top+5*s,20*s,22*s,kStrip[k],L"",theme.text,0.8f);
+                painter_.DrawText(FitTileLabel(l10n::Get(kNames[k]),44.0f,12.0f),
+                                  D2D1::RectF(tile.left+1*s,tile.top+31*s,tile.right-1*s,tile.bottom-1*s),
+                                  compositor_->SmallFormat(),theme.text,fluent::HorizontalAlignment::Center);
+                cx+=spacing;
+            }
             return;
         }
         if(row.glyph) DrawIconText(r.left+10*s,r.top+9*s,16*s,16*s,row.glyph,L"",theme.text,0.8f);

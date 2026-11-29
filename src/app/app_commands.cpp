@@ -2158,13 +2158,15 @@ void AdaptItemMenu(AppState& s, std::vector<ui::FluentMenuItem>& items, const ap
     if (TerminalTarget(s).empty()) EraseCommand(items, app::CmdOpenTerminal);
     if (!CanPinNetwork(s)) EraseCommand(items, app::CmdPinNetwork);
     if (caps.kind == app::SelectionKind::Files) {
-        // Several files: the strip's 重命名 opens the batch rename dialog, so
-        // the button says so instead of promising a single in-place edit.
+        // Several files: the strip's 重命名 opens the batch rename dialog. Say so
+        // on the button, unless it is drawn with a name underneath: a fixed
+        // 46 DIP tile cannot hold 批量重命名, and 重命名 still leads there.
         const app::Tab* tab = ActiveTab(s);
         if (tab && tab->SelectedCount() >= 2) {
             for (auto& item : items)
                 for (auto& button : item.quick_swatches)
-                    if (button.command == app::CmdRename && !button.label.empty())
+                    if (button.command == app::CmdRename && !button.label.empty() &&
+                        button.button_style == ui::SwatchButtonStyle::None)
                         button.label = l10n::Get(l10n::StringId::BatchRename);
         }
         return;
@@ -2350,7 +2352,9 @@ std::vector<ui::FluentMenuItem> BuildFinderItemMenu(
         }
     }
     const bool native_explorer = NativeExplorerRequestForTab(ActiveTab(s), app::CmdOpenNativeExplorer).has_value();
-    std::vector<ui::FluentMenuItem> items = app::BuildItemMenu(can_undo, undo_label, folder, native_explorer);
+    std::vector<ui::FluentMenuItem> items = app::BuildItemMenu(can_undo, undo_label, folder, native_explorer,
+        s.appPrefs.context_menu_icon_labels ? ui::SwatchButtonStyle::Labelled
+                                            : ui::SwatchButtonStyle::None);
     if (const auto* tab = ActiveTab(s))
         app::AppendRecentChangesCommand(items, app::RecentChangesMenuPath(*tab, false));
     ApplyWorkspacePinLabel(items, s);
