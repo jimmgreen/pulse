@@ -446,16 +446,6 @@ void Arm(AppState& s) {
     ClearDwell(s);
     if (!HoverPreviewOn(s) || s.hoverRow < 0 || card.wait_move) return;
     if (s.hoverRow == card.quiet_row && s.hoverPaneIndex == card.quiet_pane) return;
-    // 悬停展开: a folder card fans its pages out instead of opening a card.
-    if (s.appPrefs.folder_card_style && s.appPrefs.folder_card_fan) {
-        app::Tab* over = TabAtSlot(s, s.hoverPaneIndex);
-        if (over && over->snapshot && !over->loading && s.hoverRow < static_cast<int>(over->EntryCount()) &&
-            (over->view_mode == ui::ViewMode::MediumIcons || over->view_mode == ui::ViewMode::LargeIcons ||
-             over->view_mode == ui::ViewMode::ExtraLargeIcons)) {
-            const fs::DirEntry folder = over->EntryAt(static_cast<size_t>(s.hoverRow));
-            if (folder.is_dir && folder.drive_type == 0 && !folder.change_record_only) return;
-        }
-    }
     card.quiet_row = card.quiet_pane = -1;
     const ULONGLONG now = GetTickCount64();
     const bool browsing = card.hidden_at != 0 && now - card.hidden_at < 450;

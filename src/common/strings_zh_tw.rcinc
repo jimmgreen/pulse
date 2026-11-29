@@ -6648,7 +6648,7 @@ BEGIN
     IDS_FOLDER_CARD_TAGS "依標籤著色"
     IDS_FOLDER_CARD_TAGS_DESC "有標籤的資料夾使用第一個標籤的顏色"
     IDS_FOLDER_CARD_FAN "停留時展開"
-    IDS_FOLDER_CARD_FAN_DESC "滑鼠停留時紙張從卡片裡展開，資料夾不再彈出停留預覽卡片"
+    IDS_FOLDER_CARD_FAN_DESC "滑鼠停留在卡片上時，紙張從卡片裡展開"
     IDS_FOLDER_LOOK_MENU "資料夾外觀"
     IDS_FOLDER_LOOK_DEFAULT "跟隨設定"
     IDS_FOLDER_CARD_GLASS "玻璃"

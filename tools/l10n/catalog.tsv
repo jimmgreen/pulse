@@ -2934,7 +2934,7 @@ FolderCardPhotosDesc	IDS_FOLDER_CARD_PHOTOS_DESC	8050	文件夹里有图片时�
 FolderCardTags	IDS_FOLDER_CARD_TAGS	8051	按标签着色	Color by tag	依標籤著色
 FolderCardTagsDesc	IDS_FOLDER_CARD_TAGS_DESC	8052	带标签的文件夹使用第一个标签的颜色	Tagged folders take the color of their first tag	有標籤的資料夾使用第一個標籤的顏色
 FolderCardFan	IDS_FOLDER_CARD_FAN	8053	悬停展开	Fan out on hover	停留時展開
-FolderCardFanDesc	IDS_FOLDER_CARD_FAN_DESC	8054	鼠标停留时纸张从卡片里展开，文件夹不再弹出悬停预览卡片	Pointing at a card fans its pages out; folders no longer open a hover preview	滑鼠停留時紙張從卡片裡展開，資料夾不再彈出停留預覽卡片
+FolderCardFanDesc	IDS_FOLDER_CARD_FAN_DESC	8054	鼠标停留在卡片上时，纸张从卡片里展开	Pointing at a card fans its pages out	滑鼠停留在卡片上時，紙張從卡片裡展開
 FolderCardGlass	IDS_FOLDER_CARD_GLASS	8057	玻璃	Glass	玻璃
 FolderCardGlassDesc	IDS_FOLDER_CARD_GLASS_DESC	8058	卡片前片的磨砂程度	How frosted the front of the card is	卡片前片的磨砂程度
 FolderCardGlassClear	IDS_FOLDER_CARD_GLASS_CLEAR	8059	通透	Clear	通透
