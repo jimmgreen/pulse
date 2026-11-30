@@ -4344,7 +4344,7 @@ BEGIN
     IDS_LOCK_CLOSE_LEAD "在下面的程式裡關閉它，"
     IDS_LOCK_CLOSE_END "會自動繼續。"
     IDS_LOCK_WAITING "正在等待檔案釋放…"
-    IDS_LOCK_RETRY_NOW "立即重試"
+    IDS_LOCK_RELEASE_NOW "立即釋放"
     IDS_OP_AUTH_TITLE_COPY "複製到這裡需要系統管理員權限"
     IDS_OP_AUTH_TITLE_MOVE "移動到這裡需要系統管理員權限"
     IDS_OP_AUTH_TITLE_DELETE "刪除這些項目需要系統管理員權限"
@@ -6663,4 +6663,5 @@ BEGIN
     IDS_QUICK_PREVIEW_UNAVAILABLE_HINT "按 Enter 用預設應用程式開啟"
     IDS_STORE_SWITCH_TO_STORE_BUILD "換成商店版"
     IDS_STORE_INSTALL_STORE_BUILD "安裝商店版"
+    IDS_EXTERNAL_OPEN_ACTIVATE "僅叫出"
 END
