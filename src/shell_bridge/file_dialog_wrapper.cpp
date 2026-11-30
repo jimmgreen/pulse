@@ -222,8 +222,11 @@ public:
             return FAILED(hr) ? hr : provider->QueryService(service, iid, output);
         }
         // The hidden native dialog has no live selection while Pulse owns the UI.
+        // Open dialogs must answer this too: QQ 9.9 reads a Send File selection
+        // through SID_STopLevelBrowser -> IShellBrowser -> active view -> Items,
+        // never through GetResults, so a refused browser leaves it with nothing.
         if (service == SID_STopLevelBrowser && (iid == IID_IShellBrowser || iid == IID_IUnknown) &&
-            ResultOperation() == wire::Operation::PickFolder) {
+            factory_ == DialogFactory::Open) {
             auto* browser = new (std::nothrow) detail::FileDialogShellBrowser(
                 event_owner_, show_sequence_,
                 [](IFileDialog* owner, uint64_t sequence) noexcept {
@@ -297,6 +300,7 @@ public:
             count = --references_;
             if (!count) event_owner_->dialog = nullptr;
         }
+
         if (!count) delete this;
         return count;
     }
@@ -1698,21 +1702,25 @@ private:
         } catch (const std::bad_alloc&) { return E_OUTOFMEMORY; } catch (...) { return E_FAIL; }
     }
     HRESULT ReadBrowserSelection(BOOL none_implies_folder, IShellItemArray** items) noexcept {
+        const wire::Operation operation = ResultOperation();
         if (!inprocess_) return items_ ? items_.CopyTo(items) : CO_E_OBJNOTCONNECTED;
         FileDialogInprocessSnapshot snapshot;
         HRESULT hr = inprocess_->Read(snapshot);
         if (FAILED(hr)) return hr;
         if (!snapshot.selections.empty())
-            return CreatePickerShellItemArray(wire::Operation::PickFolder, snapshot.selections,
+            return CreatePickerShellItemArray(operation, snapshot.selections,
                                               items, allow_missing_result_, result_native_options_);
         // At confirmation, Pulse has a concrete folder even without a selected row.
         // Give the caller's retained shell view the same candidate as GetSelectedItems.
         if (inprocess_->InFileOk() && !inprocess_->Closed() &&
             (snapshot.flags & PULSE_PICKER_UI_V2_STATE_CANDIDATE_READY) && !snapshot.candidates.empty()) {
             return DiagnosticResult("picker-browser-selection-confirmed-current",
-                CreatePickerShellItemArray(wire::Operation::PickFolder, snapshot.candidates,
+                CreatePickerShellItemArray(operation, snapshot.candidates,
                                            items, allow_missing_result_, result_native_options_));
         }
+        // Only a folder dialog falls back to the browsed directory; an empty file
+        // selection stays empty.
+        if (operation != wire::Operation::PickFolder) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
         // Outside confirmation, a missing row is still an empty selection.
         if (!none_implies_folder || snapshot.folder.empty()) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
         ComPtr<IShellItem> folder;
