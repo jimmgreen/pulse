@@ -2006,6 +2006,7 @@ void ClearTextWidthCache() {
         scratch = d;
         scratch.preview_enabled = false;
         scratch.preview_only = false;
+        scratch.strip_layout = true;
         return scratch;
     }
 
@@ -2015,8 +2016,9 @@ void ClearTextWidthCache() {
                             float preview_h, DetailsHitRects& out, bool picker_preview = false) {
         const float s = scale;
         const float pad = 12.0f * s;
-        const float x = panel.left + pad;
-        const float w = panel.right - panel.left - pad * 2.0f;
+        // x / w are the current column; the bottom strip moves them per section.
+        float x = panel.left + pad;
+        float w = panel.right - panel.left - pad * 2.0f;
         out = DetailsHitRects{};
         if (picker_preview && d.picker_save_mode) {
             const auto layout = LayoutPickerSavePreview(panel, scale, d.picker_save_to_tray);
@@ -2050,6 +2052,163 @@ void ClearTextWidthCache() {
             return;
         }
         float y = previewBottom + 32.0f * s - d.scroll_y * s;
+        // One section's rows from (x, y) in a column w wide; advances y.
+        const auto layoutSection = [&](int section_id) {
+            switch (section_id) {
+            case 0: { // 基本信息
+                const int rows = (d.is_dir ? 7 : 6) +
+                                 static_cast<int>(d.preview_properties.size());
+                y += static_cast<float>(rows) * 18.0f * s + 8.0f * s;
+                break;
+            }
+            case 1: { // 属性: 只读 / 隐藏 checkboxes + 高级… on one row
+                const float advW = 64.0f * s, attrRowH = 24.0f * s, g = 8.0f * s;
+                const float cbW = (w - advW - g * 2.0f) / 2.0f;
+                out.attr_readonly = D2D1::RectF(x, y, x + cbW, y + attrRowH);
+                out.attr_hidden = D2D1::RectF(x + cbW + g, y,
+                                              x + cbW + g + cbW, y + attrRowH);
+                out.attr_advanced = D2D1::RectF(x + w - advW, y, x + w, y + attrRowH);
+                y += attrRowH + 8.0f * s;
+                break;
+            }
+            case 2: { // 标签: 添加标签 row + preset chip grid (wraps)
+                out.tag_add = D2D1::RectF(x, y, x + w, y + 26.0f * s);
+                y += 26.0f * s + 6.0f * s;
+                float cx = x;
+                const float chipH = 22.0f * s;
+                bool any = false;
+                for (const auto& chip : d.preset_tags) {
+                    const float tw = std::min(72.0f * s,
+                        MeasureLayoutText(compositor, dwrite, small_fmt, chip.name));
+                    const float cw = tw + 24.0f * s;
+                    if (cx + cw > x + w) {
+                        cx = x;
+                        y += chipH + 6.0f * s; // next row
+                    }
+                    out.preset_chips.push_back(D2D1::RectF(cx, y, cx + cw,
+                                                           y + chipH));
+                    out.preset_ids.push_back(chip.tag_index);
+                    cx += cw + 8.0f * s;
+                    any = true;
+                }
+                if (any) y += chipH;
+                y += 8.0f * s;
+                break;
+            }
+            case 3: // 安全: 所有者(+更改) / 权限
+                out.security_change = D2D1::RectF(x + w - 48.0f * s, y, x + w,
+                                                  y + 18.0f * s);
+                y += 2.0f * 18.0f * s + 8.0f * s;
+                break;
+            case 4: // 其他: 驱动器/文件系统/可用空间
+                y += 3.0f * 18.0f * s + 8.0f * s;
+                break;
+            case 5: { // Git: branch/status, actions, mini-diff preview, recent history
+                y += 2.0f * 18.0f * s + 4.0f * s;
+                out.git_open = D2D1::RectF(x, y, x + w, y + 26.0f * s);
+                y = out.git_open.bottom + 6.0f * s;
+                if (!d.is_dir && d.git_mark != GitMark::None && d.git_summary_ready) {
+                    const bool has_discard = d.git_unstaged || d.git_untracked;
+                    if (has_discard) {
+                        const float btn_gap = 6.0f * s;
+                        const float sw = (w - btn_gap) * 0.54f;
+                        out.git_stage = D2D1::RectF(x, y, x + sw, y + 26.0f * s);
+                        out.git_discard = D2D1::RectF(out.git_stage.right + btn_gap, y, x + w, y + 26.0f * s);
+                    } else {
+                        out.git_stage = D2D1::RectF(x, y, x + w, y + 26.0f * s);
+                        out.git_discard = {};
+                    }
+                    y += 26.0f * s + 8.0f * s;
+                }
+                if (!d.git_preview_lines.empty()) {
+                    const size_t nlines = (std::min<size_t>)(6, d.git_preview_lines.size());
+                    y += 10.0f * s + static_cast<float>(nlines) * 16.0f * s + 8.0f * s;
+                }
+                if (!d.git_history.empty()) {
+                    out.git_history = D2D1::RectF(x + w - 76.0f * s, y, x + w, y + 20.0f * s);
+                    y += 22.0f * s;
+                    const size_t hn = (std::min<size_t>)(3, d.git_history.size());
+                    for (size_t i = 0; i < hn; ++i) {
+                        out.git_hist_restore[i] = D2D1::RectF(x + w - 76.0f * s, y + 16.0f * s, x + w, y + 34.0f * s);
+                        y += 38.0f * s;
+                    }
+                }
+                y += 2.0f * s;
+                break;
+            }
+            default: break;
+            }
+        };
+        if (d.strip_layout) {
+            // 详情在底部: a fixed header band (name on the left, 打开 / 新标签页 /
+            // 复制路径 / 更多 then 预览 / 星标 / 重命名 on the right) over the
+            // sections as columns, each placed in the shortest column so far.
+            const float stripX = x, stripW = w;
+            const float top = panel.top + pad;
+            const float headH = 40.0f * s;
+            if (d.multi_count <= 1) {
+                const float icon = 22.0f * s, iy = top + (headH - icon) * 0.5f;
+                out.rename = D2D1::RectF(x + w - icon, iy, x + w, iy + icon);
+                out.star = D2D1::RectF(out.rename.left - 4.0f * s - icon, iy, out.rename.left - 4.0f * s, iy + icon);
+                out.preview_enable = D2D1::RectF(out.star.left - 4.0f * s - icon, iy,
+                                                 out.star.left - 4.0f * s, iy + icon);
+                const float btnH = 30.0f * s, by = top + (headH - btnH) * 0.5f, gap = 6.0f * s;
+                float bw[4] = { 0.0f, 0.0f, 0.0f, btnH };   // 更多 is a square icon button
+                for (int i = 0; i < 3; ++i) {
+                    const float label = dwrite && small_fmt
+                        ? MeasureLayoutText(compositor, dwrite, small_fmt, pulse::l10n::Get(kDetailsButtonLabels[i]))
+                        : 56.0f * s;
+                    bw[i] = label + 40.0f * s;   // 12 + 16 icon + 6 ... label ... 12
+                }
+                const float right = out.preview_enable.left - 12.0f * s;
+                const float minName = 160.0f * s;
+                const auto total = [&] { return bw[0] + bw[1] + bw[2] + bw[3] + 3.0f * gap; };
+                // Too narrow for the name: 新标签页 and 复制路径 go icon-only, then 打开.
+                if (right - x - total() < minName) bw[1] = bw[2] = btnH;
+                if (right - x - total() < minName) bw[0] = btnH;
+                D2D1_RECT_F* cells[4] = { &out.open, &out.new_tab, &out.copy_path, &out.more };
+                float bx = right - total();
+                for (int i = 0; i < 4; ++i) {
+                    *cells[i] = D2D1::RectF(bx, by, bx + bw[i], by + btnH);
+                    bx += bw[i] + gap;
+                }
+            }
+            out.strip_divider_y = top + headH + 10.0f * s;
+            const float bodyTop = out.strip_divider_y + 12.0f * s - d.scroll_y * s;
+            int sections = 0;
+            for (const auto& def : kDetailsSections)
+                if (def.id != 5 || !d.git_branch_text.empty()) ++sections;
+            constexpr int kMaxColumns = 4;
+            const float colGap = 28.0f * s, colMin = 220.0f * s;
+            const int cols = d.multi_count > 1 ? 1 : std::clamp(
+                static_cast<int>((stripW + colGap) / (colMin + colGap)), 1, std::min(sections, kMaxColumns));
+            const float colW = (stripW - colGap * static_cast<float>(cols - 1)) / static_cast<float>(cols);
+            float colBottom[kMaxColumns] = { bodyTop, bodyTop, bodyTop, bodyTop };
+            if (d.multi_count <= 1) {
+                for (const auto& def : kDetailsSections) {
+                    if (def.id == 5 && d.git_branch_text.empty()) continue;
+                    int col = 0;
+                    for (int k = 1; k < cols; ++k)
+                        if (colBottom[k] < colBottom[col] - 0.5f) col = k;
+                    x = stripX + static_cast<float>(col) * (colW + colGap);
+                    w = colW;
+                    const float sectionTop = colBottom[col];
+                    y = sectionTop + 24.0f * s;   // caption
+                    layoutSection(def.id);
+                    out.strip_sections.push_back(D2D1::RectF(x, sectionTop, x + w, y));
+                    out.strip_section_ids.push_back(def.id);
+                    colBottom[col] = y + 10.0f * s;
+                }
+                x = stripX;
+                w = stripW;
+            } else {
+                colBottom[0] += 24.0f * s + 2.0f * 18.0f * s + 8.0f * s;   // 信息: 位置 / 已知大小
+            }
+            float bottomMost = bodyTop;
+            for (int k = 0; k < cols; ++k) bottomMost = std::max(bottomMost, colBottom[k]);
+            out.content_height_dip = (bottomMost + d.scroll_y * s - panel.top) / s;
+            return;
+        }
         if (d.multi_count <= 1) {
             // Name row: star then rename pencil on the right edge.
             out.rename = D2D1::RectF(panel.right - pad - 22.0f * s, y,
@@ -2103,90 +2262,7 @@ void ClearTextWidthCache() {
                 out.section_ids.push_back(def.id);
                 y += 28.0f * s;
                 if ((d.collapsed_mask >> def.id) & 1u) { y += 6.0f * s; continue; }
-                switch (def.id) {
-                case 0: { // 基本信息
-                    const int rows = (d.is_dir ? 7 : 6) +
-                                     static_cast<int>(d.preview_properties.size());
-                    y += static_cast<float>(rows) * 18.0f * s + 8.0f * s;
-                    break;
-                }
-                case 1: { // 属性: 只读 / 隐藏 checkboxes + 高级… on one row
-                    const float advW = 64.0f * s, attrRowH = 24.0f * s, g = 8.0f * s;
-                    const float cbW = (w - advW - g * 2.0f) / 2.0f;
-                    out.attr_readonly = D2D1::RectF(x, y, x + cbW, y + attrRowH);
-                    out.attr_hidden = D2D1::RectF(x + cbW + g, y,
-                                                  x + cbW + g + cbW, y + attrRowH);
-                    out.attr_advanced = D2D1::RectF(x + w - advW, y, x + w, y + attrRowH);
-                    y += attrRowH + 8.0f * s;
-                    break;
-                }
-                case 2: { // 标签: 添加标签 row + preset chip grid (wraps)
-                    out.tag_add = D2D1::RectF(x, y, x + w, y + 26.0f * s);
-                    y += 26.0f * s + 6.0f * s;
-                    float cx = x;
-                    const float chipH = 22.0f * s;
-                    bool any = false;
-                    for (const auto& chip : d.preset_tags) {
-                        const float tw = std::min(72.0f * s,
-                            MeasureLayoutText(compositor, dwrite, small_fmt, chip.name));
-                        const float cw = tw + 24.0f * s;
-                        if (cx + cw > panel.right - pad) {
-                            cx = x;
-                            y += chipH + 6.0f * s; // next row
-                        }
-                        out.preset_chips.push_back(D2D1::RectF(cx, y, cx + cw,
-                                                               y + chipH));
-                        out.preset_ids.push_back(chip.tag_index);
-                        cx += cw + 8.0f * s;
-                        any = true;
-                    }
-                    if (any) y += chipH;
-                    y += 8.0f * s;
-                    break;
-                }
-                case 3: // 安全: 所有者(+更改) / 权限
-                    out.security_change = D2D1::RectF(x + w - 48.0f * s, y, x + w,
-                                                      y + 18.0f * s);
-                    y += 2.0f * 18.0f * s + 8.0f * s;
-                    break;
-                case 4: // 其他: 驱动器/文件系统/可用空间
-                    y += 3.0f * 18.0f * s + 8.0f * s;
-                    break;
-                case 5: { // Git: branch/status, actions, mini-diff preview, recent history
-                    y += 2.0f * 18.0f * s + 4.0f * s;
-                    out.git_open = D2D1::RectF(x, y, x + w, y + 26.0f * s);
-                    y = out.git_open.bottom + 6.0f * s;
-                    if (!d.is_dir && d.git_mark != GitMark::None && d.git_summary_ready) {
-                        const bool has_discard = d.git_unstaged || d.git_untracked;
-                        if (has_discard) {
-                            const float btn_gap = 6.0f * s;
-                            const float sw = (w - btn_gap) * 0.54f;
-                            out.git_stage = D2D1::RectF(x, y, x + sw, y + 26.0f * s);
-                            out.git_discard = D2D1::RectF(out.git_stage.right + btn_gap, y, x + w, y + 26.0f * s);
-                        } else {
-                            out.git_stage = D2D1::RectF(x, y, x + w, y + 26.0f * s);
-                            out.git_discard = {};
-                        }
-                        y += 26.0f * s + 8.0f * s;
-                    }
-                    if (!d.git_preview_lines.empty()) {
-                        const size_t nlines = (std::min<size_t>)(6, d.git_preview_lines.size());
-                        y += 10.0f * s + static_cast<float>(nlines) * 16.0f * s + 8.0f * s;
-                    }
-                    if (!d.git_history.empty()) {
-                        out.git_history = D2D1::RectF(x + w - 76.0f * s, y, x + w, y + 20.0f * s);
-                        y += 22.0f * s;
-                        const size_t hn = (std::min<size_t>)(3, d.git_history.size());
-                        for (size_t i = 0; i < hn; ++i) {
-                            out.git_hist_restore[i] = D2D1::RectF(x + w - 76.0f * s, y + 16.0f * s, x + w, y + 34.0f * s);
-                            y += 38.0f * s;
-                        }
-                    }
-                    y += 2.0f * s;
-                    break;
-                }
-                default: break;
-                }
+                layoutSection(def.id);
             }
         } else {
             // Multi-selection: preview + summary only.

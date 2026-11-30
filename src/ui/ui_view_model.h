@@ -880,6 +880,7 @@ struct DetailsPanelView {
     uint64_t view_generation = 1;
     float scroll_y = 0.0f;
     bool preview_only = false;
+    bool strip_layout = false;   // 详情在底部: header band over columns (set by DetailsInfoView)
     bool preview_enabled = true;    // off: no preview request, placeholder only
     float preview_expansion = 0.0f;
     uint32_t collapsed_mask = 0;    // bit per section: 0基本信息 1属性 2标签 3安全 4其他 5Git
@@ -953,6 +954,11 @@ struct DetailsHitRects {
     std::vector<int> preset_ids;    // tag_index per chip
     std::vector<D2D1_RECT_F> section_headers;
     std::vector<int> section_ids;   // bit index into collapsed_mask
+    // 详情在底部: each section's box (caption top to content bottom) in its
+    // column, and the header divider's y; empty when docked right.
+    std::vector<D2D1_RECT_F> strip_sections;
+    std::vector<int> strip_section_ids;
+    float strip_divider_y = 0.0f;
     float content_height_dip = 0.0f; // unclipped content height for wheel clamp
 };
 

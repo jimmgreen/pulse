@@ -9743,6 +9743,45 @@ void TestDetailsPreviewInteraction() {
         const auto no_well = renderer.DetailsSplitOf(card, dock_view);
         Check(no_well.well.right <= no_well.well.left && no_well.info.left == card.left,
             L"details dock: with the preview off the info column takes the whole card");
+        // The bottom strip is laid out for its shape: one header row (name on
+        // the left; 打开 … 更多, then 预览 / 星标 / 重命名 on the right) and the
+        // sections side by side in columns, not the right-hand stack squeezed in.
+        {
+            ui::WindowViewModel strip_vm;
+            strip_vm.details_visible = true;
+            strip_vm.details.has_selection = true;
+            strip_vm.details.preview_enabled = true;
+            strip_vm.details.multi_count = 1;
+            strip_vm.details.name = L"report.md";
+            const auto strip_cols = renderer.DetailsSplitOf(card, strip_vm.details);
+            using HR = ui::HitTestResult;
+            const HR::Region strip_order[7] = {HR::DetailsOpen, HR::DetailsNewTab, HR::DetailsCopyPath,
+                HR::DetailsMore, HR::DetailsPreviewEnable, HR::DetailsStar, HR::DetailsRename};
+            float strip_first[7] = {-1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f};
+            for (float sx = strip_cols.info.left; sx < card.right; sx += 1.0f) {
+                const auto strip_region = renderer.HitTest(strip_vm, window, sx, card.top + 32.0f).region;
+                for (int k = 0; k < 7; ++k)
+                    if (strip_region == strip_order[k] && strip_first[k] < 0.0f) strip_first[k] = sx;
+            }
+            bool strip_ordered = strip_first[0] > strip_cols.info.left + 180.0f;
+            for (int k = 1; k < 7; ++k) strip_ordered = strip_ordered && strip_first[k] > strip_first[k - 1];
+            Check(strip_ordered, L"details strip: the actions share the name's row, right of the name");
+            float tag_x = -1.0f, tag_y = -1.0f, attr_x = -1.0f, attr_y = -1.0f;
+            for (float sy = card.top + 60.0f; sy < card.bottom && (tag_x < 0.0f || attr_x < 0.0f); sy += 2.0f) {
+                for (float sx = strip_cols.info.left; sx < card.right; sx += 4.0f) {
+                    const auto strip_hit = renderer.HitTest(strip_vm, window, sx, sy);
+                    if (strip_hit.region == HR::DetailsTagAdd && tag_x < 0.0f) { tag_x = sx; tag_y = sy; }
+                    if (strip_hit.region == HR::DetailsAttrToggle && attr_x < 0.0f) { attr_x = sx; attr_y = sy; }
+                }
+            }
+            Check(tag_x > 0.0f && attr_x > 0.0f && std::abs(tag_x - attr_x) > 200.0f && std::abs(tag_y - attr_y) < 4.0f,
+                L"details strip: the sections stand side by side in columns");
+            float collapse_hits = 0.0f;
+            for (float sy = card.top + 60.0f; sy < card.bottom; sy += 4.0f)
+                for (float sx = strip_cols.info.left; sx < card.right; sx += 8.0f)
+                    if (renderer.HitTest(strip_vm, window, sx, sy).region == HR::DetailsSection) collapse_hits += 1.0f;
+            Check(collapse_hits == 0.0f, L"details strip: column captions are labels, not fold toggles");
+        }
         renderer.SetEmbedded(0.0f, 0.0f);
         Check(!renderer.DetailsAtBottom(), L"details dock: embedded hosts keep the right-hand panel");
     }
