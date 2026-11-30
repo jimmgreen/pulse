@@ -879,3 +879,11 @@ R41 Excel 用户验收更新：用户针对打开及再次打开取消的测试�
 - 商店目录缓存此前只在 `PackageStoreRoot()` 为空且未加载任何扩展时才回退到用户目录；一旦有扩展按 manifest/开发者目录加载，缓存路径为空，页面只能在线或失败，一次网络失败就长期显示「商店目录加载失败」。
 - 修复：缓存路径改为按用户解析（有商店根时仍是兄弟文件），并对缓存读取使用读写删除共享，避免另一个 Pulse 窗口原子替换缓存时读到共享冲突；目录鉴权、锚点回滚与过期语义不变。
 - 验证：`pulse_extension_catalog_client_test` 47/0、`pulse_extension_catalog_service_test` 49/0；`pulse_package` 构建通过。线上目录直连抓取、签名与发布者指纹校验通过，故该次失败不是目录内容或验签问题。
+
+### QQ 9.9 发送文件：结果走壳浏览器而非 GetResults
+
+- 实测日志 `dialog_auto-20976.jsonl`（旧版）与 `dialog_auto-48496.jsonl`（诊断版）显示：QQ 在 Show 返回 `S_OK` 之后**从不调用** `GetResults`/`GetResult`/`GetSelectedItems`/`GetFileName`，只在 `Release` 之间调用 `ClearClientData`；因此此前修 `ClearClientData` 的 E_FAIL 并不能让它拿到文件。
+- 对照原生窗口（同一包装层、`Show` 委派原生）确认 QQ 的取件路径：`OnFolderChange` 里 `QueryInterface(IServiceProvider)` → `QueryService(SID_StopLevelBrowser, IID_IShellBrowser)` → 之后 `QueryActiveShellView` → `IFolderView::Items(SVGIO_SELECTION)`/`GetSelection`。日志中两条 GUID 已核对：`4C96BE40-915C-11CF-99D3-00AA004AE837` 与 `000214E2-0000-0000-C000-000000000046`。
+- 缺陷：包装层只在 `ResultOperation() == PickFolder`（`FOS_PICKFOLDERS`）时提供该浏览器；QQ 的发送文件是普通 Open（`options=0x1A48`），`QueryService` 落到 `E_NOINTERFACE`，调用方手里没有浏览器，确认后无处取文件，表现为“窗口正常关闭、发送框为空、不报错”。
+- 修复：`QueryService(SID_StopLevelBrowser, IShellBrowser)` 对所有 `DialogFactory::Open` 都提供 Pulse 的只读壳浏览器；`ReadBrowserSelection` 按 `ResultOperation()` 构造结果（原先硬编码 `PickFolder`，文件会被当作目录拒绝），且只有文件夹对话框才回退到浏览目录。Show 结束后浏览器直接返回已接受的结果项。
+- 验证：修复后日志出现 `picker-shell-browser-service hr=0`、`QueryActiveShellView hr=0`、`GetSelection hr=0`，随后 `terminal_status=accepted`，用户确认 QQ 发送成功。回归 `pulse_file_dialog_inprocess_wrapper_test` 新增 4 项（浏览器服务、活动视图、`Items(SVGIO_SELECTION)` 返回 2 个选中文件、`GetSelection(TRUE)` 不把目录当结果）全部通过，1322 项/3 项既有失败；`pulse_file_dialog_deferred_history_test --folder-clear-client` 44/0。

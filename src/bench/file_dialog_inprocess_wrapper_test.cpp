@@ -1195,6 +1195,26 @@ void OpenTrace(const std::wstring& folder, unsigned variant = 0) {
     Check(open->GetResults(&after_clear) == S_OK && after_clear &&
         after_clear->GetCount(&after_clear_count) == S_OK && after_clear_count == 2,
         "accepted Open results survive ClearClientData");
+    // QQ reads a Send File selection through the shell browser service, never through
+    // GetResults: the accepted files must be reachable on that same native path.
+    ComPtr<IServiceProvider> dialog_services;
+    ComPtr<IShellBrowser> shell_browser;
+    ComPtr<IShellView> shell_browser_view;
+    ComPtr<IFolderView2> shell_folder_view;
+    Check(open.As(&dialog_services) == S_OK && dialog_services &&
+        dialog_services->QueryService(SID_STopLevelBrowser, IID_PPV_ARGS(&shell_browser)) == S_OK && shell_browser,
+        "accepted Open exposes the top-level shell browser");
+    Check(shell_browser && shell_browser->QueryActiveShellView(&shell_browser_view) == S_OK && shell_browser_view &&
+        shell_browser_view.As(&shell_folder_view) == S_OK && shell_folder_view,
+        "accepted Open browser view exposes IFolderView2");
+    ComPtr<IShellItemArray> browsed_selection; DWORD browsed_count = 0;
+    Check(shell_folder_view && shell_folder_view->Items(SVGIO_SELECTION, IID_PPV_ARGS(&browsed_selection)) == S_OK &&
+        browsed_selection && browsed_selection->GetCount(&browsed_count) == S_OK && browsed_count == 2,
+        "accepted Open selection is readable through the shell browser");
+    ComPtr<IShellItemArray> browsed_fallback;
+    Check(shell_folder_view && shell_folder_view->GetSelection(TRUE, &browsed_fallback) == S_OK && browsed_fallback &&
+        browsed_fallback->GetCount(&browsed_count) == S_OK && browsed_count == 2,
+        "file selection never reports the browsed folder as a result");
     Check(std::filesystem::current_path() == cwd_before, "COM Open preserves caller CWD with or without explicit NOCHANGEDIR");
     open->Unadvise(sink_state.cookie); open.Reset(); custom.Reset(); sink.Reset();
     Check(DeleteFileW(state.second.c_str()) != FALSE, "delete only second owned fixture");
