@@ -767,6 +767,7 @@ void FillPaneSlots(AppState& s, ui::WindowViewModel& vm) {
                     h.present = true;
                     h.name = vm.native_settings_title;
                     h.tab = focused.mode;
+                    h.scroll = extensions::native::FocusedSettingsHeaderScroll(s.hwnd);
                     h.has_menu_tab = focused.has_menu;
                     h.active_plugin_tab = focused.active_plugin_tab;
                     h.status_kind = focused.status_kind;

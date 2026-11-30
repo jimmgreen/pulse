@@ -921,13 +921,14 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 if (ContainsPt(lay.update_auto_row, x, y)) {
                     r.region = HitTestResult::SettingsToggle; r.index = 31; return r;
                 }
-            } else if (vm.settings_page == kSettingsPageNativeExtensions && lay.native_head.on &&
+            } else if (vm.settings_page == kSettingsPageNativeExtensions && lay.native_head.on && y >= lay.content.top &&
                        (ContainsPt(lay.native_head.enable, x, y) || ContainsPt(lay.native_head.enable_label, x, y) ||
                         ContainsPt(lay.native_head.more, x, y))) {
                 r.region = HitTestResult::SettingsPackAction;
                 r.index = static_cast<int>(ContainsPt(lay.native_head.more, x, y) ? PackAction::StoreDetailMore : PackAction::StoreDetailEnable);
                 return r;
             } else if (vm.settings_page == kSettingsPageNativeExtensions && lay.native_head.on) {
+                if (y < lay.content.top) return r;
                 for (int i = 0; i < lay.native_head.tab_count && i < SettingsLayout::DetailHeader::kMaxTabs; ++i) {
                     if (ContainsPt(lay.native_head.tabs[i], x, y)) {
                         r.region = HitTestResult::SettingsPackAction;

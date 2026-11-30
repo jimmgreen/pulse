@@ -73,6 +73,23 @@ LRESULT BorderlessHitTest(HWND hwnd, LPARAM lparam, float title_height,
     return HTCLIENT;
 }
 
+bool InRootResizeBorder(HWND child, LPARAM lparam) {
+    const HWND root = GetAncestor(child, GA_ROOT);
+    if (!root || root == child || IsZoomed(root) || IsIconic(root)) return false;
+    if (GetWindowThreadProcessId(root, nullptr) != GetCurrentThreadId()) return false;
+    const POINT point{ GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
+    RECT window{};
+    if (!GetWindowRect(root, &window) || !PtInRect(&window, point)) return false;
+    // Only near the edge: the root's own hit test can be costly (its title bar).
+    const UINT dpi = pulse::compat::WindowDpi(root);
+    const int band = 2 * (pulse::compat::SystemMetricsForDpi(SM_CXSIZEFRAME, dpi) +
+                          pulse::compat::SystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)) + 4;
+    if (point.x - window.left >= band && window.right - point.x > band &&
+        point.y - window.top >= band && window.bottom - point.y > band) return false;
+    const LRESULT hit = SendMessageW(root, WM_NCHITTEST, 0, lparam);
+    return hit >= HTLEFT && hit <= HTBOTTOMRIGHT;
+}
+
 // ---- Windows 10: corners and shadow of our own ------------------------------
 // Windows 10 neither rounds a window nor gives a borderless one a rounded
 // shadow. The dialogs clip their card to 8 px corners (BeginSurface, the

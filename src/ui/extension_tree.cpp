@@ -16,6 +16,7 @@
 #include "fluent_menu.h"
 #include "typography.h"
 #include "ui_motion.h"
+#include "window_helpers.h"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -46,6 +47,23 @@ std::string ReadText(HWND window) {
     return result;
 }
 } // namespace
+namespace {
+std::map<HWND, ExtensionTreeScrollChain>& ScrollChains() {
+    static std::map<HWND, ExtensionTreeScrollChain> chains;
+    return chains;
+}
+const ExtensionTreeScrollChain* ScrollChainFor(HWND tree) {
+    if (!tree) return nullptr;
+    const auto& chains = ScrollChains();
+    if (chains.empty()) return nullptr;
+    const auto it = chains.find(GetAncestor(tree, GA_ROOT));
+    return it == chains.end() || !it->second ? nullptr : &it->second;
+}
+}
+void SetExtensionTreeScrollChain(HWND root, ExtensionTreeScrollChain chain) {
+    if (chain) ScrollChains()[root] = std::move(chain);
+    else ScrollChains().erase(root);
+}
 struct ExtensionTreeView::Impl {
     enum class LayoutKind { Full, Scroll, Refresh };
     struct Item {
@@ -896,6 +914,9 @@ struct ExtensionTreeView::Impl {
             if (message == WM_LBUTTONDOWN || message == WM_KILLFOCUS || message == WM_KEYDOWN)
                 InvalidateRect(self->host, nullptr, FALSE);
         }
+        // At the window's edge the top-level window resizes, even over a control.
+        if (message == WM_NCHITTEST && InRootResizeBorder(window, lparam))
+            return HTTRANSPARENT;
         // Native tabs hit-test their own label widths, not our equal-width painted segments.
         if (message == WM_NCHITTEST && item &&
             (item->node->type == UiNodeType::Tabs || item->node->type == UiNodeType::Segmented))
@@ -1272,6 +1293,8 @@ struct ExtensionTreeView::Impl {
         }
         if (!self)
             return DefWindowProcW(window, message, wparam, lparam);
+        if (message == WM_NCHITTEST && InRootResizeBorder(window, lparam))
+            return HTTRANSPARENT;
         auto lifetime = self->owner->impl_;
         if (message == WM_NCDESTROY) {
             app::PartialDamageMap().erase(window);
@@ -1426,7 +1449,7 @@ struct ExtensionTreeView::Impl {
             }
             self->scroll_point = point;
             const float delta = static_cast<float>(-GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA * 48;
-            if (!motion::SystemAnimationsEnabled()) {
+            if (!motion::SystemAnimationsEnabled() || self->ChainWouldTake(delta)) {
                 self->scroll_pump.Disarm();
                 const float pending = self->scroll_remaining;
                 self->scroll_remaining = 0;
@@ -1731,10 +1754,29 @@ struct ExtensionTreeView::Impl {
             for (const auto &child : node.children)
                 Build(child);
     }
+    // Down: the chain (a header above this page) takes its share first; up: the page goes back to
+    // its top first and the chain takes the rest. Returns what the page itself scrolls.
+    float ChainScroll(float delta) {
+        const auto* chain = ScrollChainFor(host);
+        if (!chain || delta == 0.0f) return delta;
+        if (delta > 0.0f) return delta - (*chain)(host, delta, true);
+        const float own = (std::max)(delta, -outer_scroll_position);
+        if (delta - own < 0.0f) (*chain)(host, delta - own, true);
+        return own;
+    }
+    // Whether the chain would take part of this wheel step (then it applies at once, unanimated:
+    // the page's resize under the moving header would cut a smooth scroll short).
+    bool ChainWouldTake(float delta) const {
+        const auto* chain = ScrollChainFor(host);
+        if (!chain || delta == 0.0f) return false;
+        if (delta > 0.0f) return (*chain)(host, delta, false) > 0.0f;
+        return static_cast<float>(scroll) + delta < 0.0f && (*chain)(host, delta, false) < 0.0f;
+    }
     void ApplyScrollDelta(float delta) {
         if (!layout.ScrollAt(static_cast<float>(scroll_point.x), static_cast<float>(scroll_point.y), delta)) {
             RECT client{};
             GetClientRect(host, &client);
+            delta = ChainScroll(delta);
             outer_scroll_position = std::clamp(outer_scroll_position + delta, 0.0f,
                 static_cast<float>(std::max(0, total - static_cast<int>(client.bottom))));
             scroll = static_cast<int>(std::lround(outer_scroll_position));
@@ -1797,6 +1839,20 @@ struct ExtensionTreeView::Impl {
                 : typography::MeasureAdvance(compositor.DwriteFactory(),
                                              painter.RampFormat(fluent::Painter::TextRamp::Body), text);
             return advance + (16.0f + (node.glyph.empty() ? 0.0f : 22.0f) + (node.separator ? 18.0f : 0.0f) + 4.0f) * scale;
+        };
+        options.min_content_width = [&](const UiNode &node) {
+            if (!ready || node.type != UiNodeType::Segmented || node.options.empty())
+                return 0.0f;
+            // Equal cells, each wide enough for the longest label in the chosen (semibold) or plain
+            // face, plus DrawTrackSegment's 6 px insets and some air: a max_width never cuts a label.
+            float widest = 0.0f;
+            for (const auto &option : node.options) {
+                const auto text = Wide(option);
+                if (text.empty()) continue;
+                for (const auto ramp : {fluent::Painter::TextRamp::Section, fluent::Painter::TextRamp::Body})
+                    widest = (std::max)(widest, typography::MeasureAdvance(compositor.DwriteFactory(), painter.RampFormat(ramp), text));
+            }
+            return widest <= 0.0f ? 0.0f : (widest + 24.0f * scale) * static_cast<float>(node.options.size());
         };
         options.chip_width = [&](const UiNode &node) {
             if (!ready) return 0.0f;

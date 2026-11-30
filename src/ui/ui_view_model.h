@@ -1529,6 +1529,7 @@ struct WindowViewModel {
         int active_plugin_tab = 0;
         uint32_t status_kind = 0;
         std::wstring status_text;
+        float scroll = 0.0f;  // px the header has scrolled away with the page under it
     } native_settings_header;
     bool settings_store_installed = false; // browse wins; both false select legacy packs management
     ExtensionStoreView settings_store_view;

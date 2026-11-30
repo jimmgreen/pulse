@@ -456,7 +456,7 @@ struct ExtensionPanel::Impl {
         switch (message) {
         case WM_NCCALCSIZE: return 0;
         case WM_NCHITTEST: {
-            if (docked) return HTCLIENT;
+            if (docked) return InRootResizeBorder(window, lparam) ? HTTRANSPARENT : HTCLIENT;
             const auto hit = BorderlessHitTest(window, lparam, 22.0f * scale, CloseRect());
             return hit >= HTLEFT && hit <= HTBOTTOMRIGHT ? HTCLIENT : hit;
         }

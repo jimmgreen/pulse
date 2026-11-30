@@ -49,9 +49,9 @@ void Distribute(std::vector<float> &sizes, const std::vector<float> &limits, con
     }
 }
 } // namespace
-float ExtensionTreeLayout::ConstrainWidth(const UiNode &node, float width) const {
+float ExtensionTreeLayout::ConstrainWidth(const UiNode &node, float width, float floor) const {
     width = std::max(1.0f, width);
-    return node.max_width ? std::min(width, node.max_width * scale_) : width;
+    return node.max_width ? std::min(width, std::max(node.max_width * scale_, floor)) : width;
 }
 float ExtensionTreeLayout::ConstrainHeight(const UiNode &node, float height) const {
     height = std::max(node.min_height * scale_, height);
@@ -153,7 +153,7 @@ ExtensionTreeLayout::Flow ExtensionTreeLayout::ChildFlow(const UiNode &node, flo
 float ExtensionTreeLayout::Measure(const UiNode &node, float width, const ExtensionLayoutCallbacks &callbacks) const {
     if (!callbacks.visible(node))
         return 0;
-    width = ConstrainWidth(node, width);
+    width = ConstrainWidth(node, width, callbacks.min_content_width ? callbacks.min_content_width(node) : 0.0f);
     if (!Container(node.type)) {
         float extra = callbacks.feedback_height ? callbacks.feedback_height(node, width) : 0;
         float natural = std::max(0.0f, callbacks.measure(node, width) - extra);
@@ -173,7 +173,8 @@ float ExtensionTreeLayout::Measure(const UiNode &node, float width, const Extens
         size_t vis_count = 0;
         for (size_t i = 0; i < node.children.size(); ++i) vis_count += ChildVisible(node, i, callbacks) ? 1 : 0;
         const float controls_w = ExtensionSettingsRowInlineWidths(node, inner_w, row_gap, scale_,
-            [&](size_t i) { return ChildVisible(node, i, callbacks); }, child_widths);
+            [&](size_t i) { return ChildVisible(node, i, callbacks); }, child_widths,
+            [&](const UiNode &child) { return callbacks.min_content_width ? callbacks.min_content_width(child) : 0.0f; });
         if (controls_w > 0.0f) {
             const float left_w = std::max(1.0f, inner_w - controls_w - 16.0f * scale_);
             float row_h = callbacks.measure(node, left_w);
@@ -287,7 +288,7 @@ float ExtensionTreeLayout::Place(const UiNode &node, float x, float y, float wid
                                  const ExtensionLayoutCallbacks &callbacks, bool root, float allocated_height) {
     visible = visible && callbacks.visible(node);
     enabled = enabled && callbacks.enabled(node);
-    width = ConstrainWidth(node, width);
+    width = ConstrainWidth(node, width, callbacks.min_content_width ? callbacks.min_content_width(node) : 0.0f);
     const float gap = node.gap * scale_;
     if (!Container(node.type)) {
         float extra = callbacks.feedback_height ? callbacks.feedback_height(node, width) : 0;
@@ -332,7 +333,8 @@ float ExtensionTreeLayout::Place(const UiNode &node, float x, float y, float wid
         size_t vis_count = 0;
         for (size_t i = 0; i < node.children.size(); ++i) vis_count += ChildVisible(node, i, callbacks) ? 1 : 0;
         const float controls_w = ExtensionSettingsRowInlineWidths(node, inner_w, gap, scale_,
-            [&](size_t i) { return ChildVisible(node, i, callbacks); }, child_widths);
+            [&](size_t i) { return ChildVisible(node, i, callbacks); }, child_widths,
+            [&](const UiNode &child) { return callbacks.min_content_width ? callbacks.min_content_width(child) : 0.0f; });
         float total_h = 0.0f;
         if (controls_w > 0.0f) {
             const float left_w = std::max(1.0f, inner_w - controls_w - 16.0f * scale_);
