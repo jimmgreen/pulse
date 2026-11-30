@@ -1,7 +1,7 @@
 #pragma once
 // 界面 quick panel (ui_modes_mockup flyout()): the three starting points with
 // mini previews, display toggles and the sidebar / commands / address /
-// density / details-pane segments. Borderless popup hosted like GitBranchPopup (Compositor +
+// panes / details-pane / density segments. Borderless popup hosted like GitBranchPopup (Compositor +
 // fluent::Painter). It only draws a LayoutPanelState and reports clicks; the
 // host changes the preferences and calls Update() with the new state.
 #include "fluent_components.h"
@@ -19,8 +19,11 @@ enum class LayoutPanelToggle : int {
 inline constexpr int kLayoutPanelToggleCount = static_cast<int>(LayoutPanelToggle::Count);
 
 // Sidebar: 0 left, 1 right (both docked), 2 floating, 3 hidden.
-// DetailsDock: 0 right, 1 under the file list.
-enum class LayoutPanelSegment : int { Sidebar, Commands, Address, Density, DetailsDock, Count };
+// DetailsDock: 0 off, 1 right, 2 under the file list.
+// Panes (the window's split): 0 single, 1 side by side, 2 stacked; -1 for
+// another layout (three, four, a custom split), which selects no option.
+// The panel lists them in its own order (layout_panel.cpp kRowOrder).
+enum class LayoutPanelSegment : int { Sidebar, Commands, Address, Density, DetailsDock, Panes, Count };
 inline constexpr int kLayoutPanelSegmentCount = static_cast<int>(LayoutPanelSegment::Count);
 inline constexpr int kLayoutPanelMaxOptions = 4;  // options in the widest row
 

@@ -6616,5 +6616,10 @@
 #define IDS_DOCK_STACK_REMOVE                                                            7993
 #define IDS_UIL_EXT_DOCK                                                                 8015
 #define IDS_UIL_EXT_DOCK_DESC                                                            8016
+#define IDS_LAYOUT_ROW_PANES                                                             8017
+#define IDS_LAYOUT_SEG_SINGLE                                                            8018
+#define IDS_LAYOUT_SEG_SIDE_BY_SIDE                                                      8019
+#define IDS_LAYOUT_SEG_STACKED                                                           8020
+#define IDS_LAYOUT_SEG_OFF                                                               8021
 
 #endif  // PULSE_STRING_IDS_H

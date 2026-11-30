@@ -6630,3 +6630,8 @@ UilDetailsDockDesc	IDS_UIL_DETAILS_DOCK_DESC	8013	放在文件列表右侧，或
 UilSegBottom	IDS_UIL_SEG_BOTTOM	8014	底部	Bottom	底部
 UilExtDock	IDS_UIL_EXT_DOCK	8015	扩展面板位置	Extension panel position	擴充面板位置
 UilExtDockDesc	IDS_UIL_EXT_DOCK_DESC	8016	停靠的扩展面板放在窗格右侧，或窗格下方	Docked extension panels sit right of the panes, or under them	停靠的擴充面板放在窗格右側，或窗格下方
+LayoutRowPanes	IDS_LAYOUT_ROW_PANES	8017	窗格	Panes	窗格
+LayoutSegSingle	IDS_LAYOUT_SEG_SINGLE	8018	单个	Single	單個
+LayoutSegSideBySide	IDS_LAYOUT_SEG_SIDE_BY_SIDE	8019	左右	Side by side	左右
+LayoutSegStacked	IDS_LAYOUT_SEG_STACKED	8020	上下	Stacked	上下
+LayoutSegOff	IDS_LAYOUT_SEG_OFF	8021	关	Off	關

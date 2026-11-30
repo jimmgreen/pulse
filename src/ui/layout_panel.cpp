@@ -59,17 +59,23 @@ D2D1_COLOR_F LpLerp(D2D1_COLOR_F a, D2D1_COLOR_F b, float t) {
     return D2D1_COLOR_F{a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t};
 }
 
-constexpr int kSegmentOptions[kLayoutPanelSegmentCount] = {4, 3, 2, 3, 2};
+constexpr int kSegmentOptions[kLayoutPanelSegmentCount] = {4, 3, 2, 3, 3, 3};
 constexpr Sid kSegmentLabels[kLayoutPanelSegmentCount] = {
     Sid::LayoutRowSidebar, Sid::LayoutRowCommands, Sid::LayoutRowAddress, Sid::LayoutRowDensity,
-    Sid::LayoutTglDetails};
+    Sid::LayoutTglDetails, Sid::LayoutRowPanes};
+// Top to bottom: where things sit (sidebar, commands, address, panes,
+// details), then the row density.
+constexpr LayoutPanelSegment kRowOrder[kLayoutPanelSegmentCount] = {
+    LayoutPanelSegment::Sidebar, LayoutPanelSegment::Commands, LayoutPanelSegment::Address,
+    LayoutPanelSegment::Panes, LayoutPanelSegment::DetailsDock, LayoutPanelSegment::Density};
 // Slots past kSegmentOptions[row] are never read; they repeat the last option.
 constexpr Sid kSegmentText[kLayoutPanelSegmentCount][kLayoutPanelMaxOptions] = {
     {Sid::UilSegLeft, Sid::UilSegRight, Sid::LayoutSegFloating, Sid::LayoutSegHidden},
     {Sid::LayoutSegFullCommands, Sid::LayoutSegInlineCommands, Sid::LayoutSegCollapsed, Sid::LayoutSegCollapsed},
     {Sid::LayoutSegOwnRow, Sid::LayoutSegInTitle, Sid::LayoutSegInTitle, Sid::LayoutSegInTitle},
     {Sid::LayoutSegCompact, Sid::LayoutSegStandard, Sid::LayoutSegRoomy, Sid::LayoutSegRoomy},
-    {Sid::UilSegRight, Sid::UilSegBottom, Sid::UilSegBottom, Sid::UilSegBottom}};
+    {Sid::LayoutSegOff, Sid::UilSegRight, Sid::UilSegBottom, Sid::UilSegBottom},
+    {Sid::LayoutSegSingle, Sid::LayoutSegSideBySide, Sid::LayoutSegStacked, Sid::LayoutSegStacked}};
 struct ToggleDef { const wchar_t* glyph; Sid label; };
 constexpr ToggleDef kToggles[kLayoutPanelToggleCount] = {
     // One shape per meaning (command_icons kGlyph*): TabStrip, StatusBar, Tray,
@@ -283,7 +289,8 @@ void LayoutPanel::Layout() {
     }
     y += (2 * kToggleDip + kToggleGapDip) * s;
     // Segment rows: options right-aligned, each 11 px padding around its text.
-    for (int r = 0; r < kLayoutPanelSegmentCount; ++r) {
+    for (const LayoutPanelSegment row : kRowOrder) {
+        const int r = static_cast<int>(row);
         const float top = y + 10.0f * s, bottom = top + 26.0f * s;
         segment_y_[static_cast<size_t>(r)] = top;
         float widths[kLayoutPanelMaxOptions]{};

@@ -6603,6 +6603,11 @@ BEGIN
     IDS_UIL_SEG_BOTTOM "底部"
     IDS_UIL_EXT_DOCK "扩展面板位置"
     IDS_UIL_EXT_DOCK_DESC "停靠的扩展面板放在窗格右侧，或窗格下方"
+    IDS_LAYOUT_ROW_PANES "窗格"
+    IDS_LAYOUT_SEG_SINGLE "单个"
+    IDS_LAYOUT_SEG_SIDE_BY_SIDE "左右"
+    IDS_LAYOUT_SEG_STACKED "上下"
+    IDS_LAYOUT_SEG_OFF "关"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13205,6 +13210,11 @@ BEGIN
     IDS_UIL_SEG_BOTTOM "Bottom"
     IDS_UIL_EXT_DOCK "Extension panel position"
     IDS_UIL_EXT_DOCK_DESC "Docked extension panels sit right of the panes, or under them"
+    IDS_LAYOUT_ROW_PANES "Panes"
+    IDS_LAYOUT_SEG_SINGLE "Single"
+    IDS_LAYOUT_SEG_SIDE_BY_SIDE "Side by side"
+    IDS_LAYOUT_SEG_STACKED "Stacked"
+    IDS_LAYOUT_SEG_OFF "Off"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

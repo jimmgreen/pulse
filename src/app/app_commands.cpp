@@ -6835,7 +6835,12 @@ ui::LayoutPanelState LayoutPanelStateOf(const AppState& s) {
     st.segments[static_cast<size_t>(G::Commands)] = std::clamp(p.ui_command_mode, 0, 2);
     st.segments[static_cast<size_t>(G::Address)] = p.ui_address_in_title ? 1 : 0;
     st.segments[static_cast<size_t>(G::Density)] = app::DensityOfRowHeight(p.row_height);
-    st.segments[static_cast<size_t>(G::DetailsDock)] = std::clamp(p.ui_details_dock, 0, 1);
+    st.segments[static_cast<size_t>(G::DetailsDock)] = s.showDetailsPanel ? std::clamp(p.ui_details_dock, 0, 1) + 1 : 0;
+    // The window's own split; three or four panes and custom splits select nothing.
+    const app::LayoutTab* live = LiveLayout(s);
+    const app::LayoutPreset preset = live ? live->layout : app::LayoutPreset::Single;
+    st.segments[static_cast<size_t>(G::Panes)] = preset == app::LayoutPreset::Single ? 0
+        : preset == app::LayoutPreset::TwoVertical ? 1 : preset == app::LayoutPreset::TwoHorizontal ? 2 : -1;
     return st;
 }
 
@@ -6901,17 +6906,35 @@ void SetLayoutSegment(AppState& s, ui::LayoutPanelSegment segment, int value) {
         effect = app::SettingsEffect::RowHeight;
         break;
     case G::DetailsDock: {
-        // Picking a place for the pane asks to see it there.
-        value = std::clamp(value, 0, 1);
+        // 关 hides the pane (its place is kept); picking a place asks to see it there.
+        value = std::clamp(value, 0, 2);
+        if (value == 0) {
+            if (!s.showDetailsPanel) return;
+            s.showDetailsPanel = false;
+            s.renderer.SetDetailsPanelVisible(false, true);
+            break;
+        }
+        const int dock = value - 1;
         const bool show = !s.showDetailsPanel;
-        if (p.ui_details_dock == value && !show) return;
-        if (p.ui_details_dock != value) s.detailsScroll = 0;
-        p.ui_details_dock = value;
+        if (p.ui_details_dock == dock && !show) return;
+        if (p.ui_details_dock != dock) s.detailsScroll = 0;
+        p.ui_details_dock = dock;
         if (show) {
             s.showDetailsPanel = true;
             s.renderer.SetDetailsPanelVisible(true, true);
         }
         break;
+    }
+    case G::Panes: {
+        // The window's layout, as the split menu's presets: no preference to save.
+        static constexpr app::LayoutPreset kPanes[] = {
+            app::LayoutPreset::Single, app::LayoutPreset::TwoVertical, app::LayoutPreset::TwoHorizontal};
+        const app::LayoutPreset preset = kPanes[std::clamp(value, 0, 2)];
+        if (LayoutOf(s) == preset) return;
+        ApplyLayoutPreset(s, preset);
+        if (s.layoutPanel && s.layoutPanel->IsOpen())
+            s.layoutPanel->Update(LayoutPanelStateOf(s), s.darkMode, s.accentColor);
+        return;
     }
     case G::Count: return;
     }

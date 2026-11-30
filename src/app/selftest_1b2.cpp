@@ -9805,7 +9805,7 @@ void TestDetailsPreviewInteraction() {
         using LpSeg = ui::LayoutPanelSegment;
         const auto lp_seg = [&](LpSeg g) { return LayoutPanelStateFor(*lp_state).segments[static_cast<size_t>(g)]; };
         Check(lp_seg(LpSeg::Sidebar) == 0 && lp_seg(LpSeg::DetailsDock) == 0,
-            L"layout panel: a docked left sidebar and a right-hand pane read as the first options");
+            L"layout panel: a docked left sidebar and a hidden pane read as 左侧 and 关");
         ChooseLayoutPanelSegment(*lp_state, LpSeg::Sidebar, 1);
         Check(lp_prefs.ui_sidebar_mode == 0 && lp_prefs.ui_sidebar_side == 1 && lp_seg(LpSeg::Sidebar) == 1,
             L"layout panel: 右侧 docks the sidebar on the right");
@@ -9824,12 +9824,39 @@ void TestDetailsPreviewInteraction() {
         ChooseLayoutPanelSegment(*lp_state, LpSeg::Sidebar, 0);
         Check(lp_prefs.ui_sidebar_mode == 0 && lp_prefs.ui_sidebar_side == 0 && lp_seg(LpSeg::Sidebar) == 0,
             L"layout panel: 左侧 docks the sidebar on the left again");
-        ChooseLayoutPanelSegment(*lp_state, LpSeg::DetailsDock, 1);
-        Check(lp_prefs.ui_details_dock == 1 && lp_state->showDetailsPanel && lp_seg(LpSeg::DetailsDock) == 1,
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::DetailsDock, 2);
+        Check(lp_prefs.ui_details_dock == 1 && lp_state->showDetailsPanel && lp_seg(LpSeg::DetailsDock) == 2,
             L"layout panel: 底部 docks the pane under the list and shows it");
         ChooseLayoutPanelSegment(*lp_state, LpSeg::DetailsDock, 0);
-        Check(lp_prefs.ui_details_dock == 0 && lp_state->showDetailsPanel && lp_seg(LpSeg::DetailsDock) == 0,
-            L"layout panel: 右侧 puts the pane back on the right");
+        Check(lp_prefs.ui_details_dock == 1 && !lp_state->showDetailsPanel && lp_seg(LpSeg::DetailsDock) == 0,
+            L"layout panel: 关 hides the pane and keeps its place");
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::DetailsDock, 1);
+        Check(lp_prefs.ui_details_dock == 0 && lp_state->showDetailsPanel && lp_seg(LpSeg::DetailsDock) == 1,
+            L"layout panel: 右侧 puts the pane back on the right and shows it");
+        // 窗格: the window's split, the second pane already owned so no folder loads.
+        lp_state->pane = lp_state->window_tabs.NewTab(L"C:\\PulseLpPanes\\A").FocusedPane();
+        if (app::LayoutTab* lp_layout = lp_state->window_tabs.Active(); lp_layout && lp_state->pane) {
+            auto lp_other = std::make_unique<app::Pane>();
+            lp_other->focused = false;
+            lp_other->NewTab(L"C:\\PulseLpPanes\\B");
+            lp_layout->panes.push_back(std::move(lp_other));
+            Check(lp_seg(LpSeg::Panes) == 0, L"layout panel: one pane reads as 单个");
+            ChooseLayoutPanelSegment(*lp_state, LpSeg::Panes, 2);
+            Check(lp_layout->layout == app::LayoutPreset::TwoHorizontal && lp_layout->VisiblePanes().size() == 2 &&
+                  lp_seg(LpSeg::Panes) == 2, L"layout panel: 上下 stacks two panes");
+            ChooseLayoutPanelSegment(*lp_state, LpSeg::Panes, 1);
+            Check(lp_layout->layout == app::LayoutPreset::TwoVertical && lp_seg(LpSeg::Panes) == 1,
+                  L"layout panel: 左右 puts them side by side");
+            ChooseLayoutPanelSegment(*lp_state, LpSeg::Panes, 0);
+            Check(lp_layout->layout == app::LayoutPreset::Single && lp_layout->VisiblePanes().size() == 1 &&
+                  lp_layout->panes.size() == 2 && lp_seg(LpSeg::Panes) == 0,
+                  L"layout panel: 单个 shows one pane and keeps the other for later");
+            lp_layout->layout = app::LayoutPreset::FourGrid;
+            Check(lp_seg(LpSeg::Panes) == -1, L"layout panel: four panes select no 窗格 option");
+            lp_layout->layout = app::LayoutPreset::Single;
+        } else {
+            Check(false, L"layout panel: the panes fixture has a layout tab");
+        }
         HandleUiLayoutSetting(*lp_state, 15);
         Check(lp_prefs.ui_command_mode == 2 && lp_prefs.ui_details_dock == 0 && lp_prefs.ui_sidebar_mode == 0,
             L"layout panel: the settings page's 命令栏 row still reaches the commands only");
