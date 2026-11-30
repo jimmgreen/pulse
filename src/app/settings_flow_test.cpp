@@ -110,11 +110,12 @@ int RunDialogManagementUiTest(pulse::AppState& s,const wchar_t* output) {
                     bounds&=B(r.left>=bar.left && r.right<=bar.right && r.top>=bar.top && r.bottom<=bar.bottom &&
                         (inline_retry ? bar.top+32*scale+msg_h<=bar.bottom-10*scale+0.5f : bar.top+32*scale+msg_h<=r.top+0.5f),10);
                 }
-                bounds&=B(l.dialog_api_test_button.right>l.dialog_api_test_button.left &&
-                    l.dialog_api_test_button.top>=l.dialog_api_test_row.top && l.dialog_api_test_button.bottom<=l.dialog_api_test_row.bottom &&
-                    l.dialog_api_test_row.bottom<=l.dialog_history_heading.top,2);
-                bounds&=B(l.dialog_feedback_button.right>l.dialog_feedback_button.left && l.dialog_feedback_button.top>=l.dialog_feedback_row.top &&
-                    l.dialog_feedback_button.bottom<=l.dialog_feedback_row.bottom && l.dialog_feedback_row.bottom<=l.dialog_api_test_row.top,3);
+                // The test panel entry is gone; the feedback row only stays to finish a recording in progress.
+                bounds&=B(l.dialog_api_test_button.right<=l.dialog_api_test_button.left && l.dialog_api_test_row.bottom<=l.dialog_api_test_row.top,2);
+                bounds&=B(vm.settings_dialog_feedback_recording
+                    ? (l.dialog_feedback_button.right>l.dialog_feedback_button.left && l.dialog_feedback_button.top>=l.dialog_feedback_row.top &&
+                       l.dialog_feedback_button.bottom<=l.dialog_feedback_row.bottom && l.dialog_feedback_row.bottom<=l.dialog_history_heading.top)
+                    : l.dialog_feedback_row.bottom<=l.dialog_feedback_row.top,3);
                 for(int j=0;j<2;++j) {
                     const auto r=j ? l.dialog_jump_auto_row : l.dialog_jump_row;
                     bounds&=B(r.right>r.left && r.left>=l.content.left && r.right<=l.content.right,4);

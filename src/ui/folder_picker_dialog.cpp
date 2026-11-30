@@ -238,8 +238,8 @@ std::vector<PickerPlace> KnownPlaces() {
     const Known known[] = {
         {&FOLDERID_Desktop, l10n::StringId::Desktop, L"\xE7F4"},
         {&FOLDERID_Downloads, l10n::StringId::Downloads, L"\xE896"},
-        {&FOLDERID_Documents, l10n::StringId::PickerDocuments, L"\xE8B7"},
-        {&FOLDERID_Pictures, l10n::StringId::PickerPictures, L"\xE8B7"},
+        {&FOLDERID_Documents, l10n::StringId::PickerDocuments, L"\xE7C3"},
+        {&FOLDERID_Pictures, l10n::StringId::PickerPictures, L"\xE91B"},
         {&FOLDERID_Profile, l10n::StringId::PickerHome, L"\xE8B7"},
     };
     std::vector<PickerPlace> places;
@@ -256,13 +256,31 @@ std::vector<PickerPlace> StandardPlaces() {
     const Known known[] = {
         {&FOLDERID_Desktop, l10n::StringId::Desktop, L"\xE7F4"},
         {&FOLDERID_Downloads, l10n::StringId::Downloads, L"\xE896"},
-        {&FOLDERID_Documents, l10n::StringId::PickerDocuments, L"\xE8A5"},
-        {&FOLDERID_Pictures, l10n::StringId::PickerPictures, L"\xEB9F"},
+        {&FOLDERID_Documents, l10n::StringId::PickerDocuments, L"\xE7C3"},
+        {&FOLDERID_Pictures, l10n::StringId::PickerPictures, L"\xE91B"},
     };
     std::vector<PickerPlace> places;
     for (const Known& k : known) {
         std::wstring path = known_folders::CurrentPath(*k.id);
         if (!path.empty()) places.push_back({l10n::Get(k.label), std::move(path), k.glyph});
+    }
+    return places;
+}
+
+// The main window's quick-access icons (BuildBuiltinQuickAccess in app_model.cpp),
+// so pinned library folders such as 音乐/视频 keep the same color icons here
+// instead of a plain folder. Glyphs map to Fluent SVGs (FluentSvgIdForGlyph).
+std::vector<PickerPlace> QuickAccessIconPlaces() {
+    struct Known { const KNOWNFOLDERID* id; const wchar_t* glyph; };
+    const Known known[] = {
+        {&FOLDERID_Desktop, L"\xE7F4"}, {&FOLDERID_Downloads, L"\xE896"},
+        {&FOLDERID_Documents, L"\xE7C3"}, {&FOLDERID_Pictures, L"\xE91B"},
+        {&FOLDERID_Music, L"\xE8D6"}, {&FOLDERID_Videos, L"\xE714"},
+    };
+    std::vector<PickerPlace> places;
+    for (const Known& k : known) {
+        std::wstring path = known_folders::CurrentPath(*k.id);
+        if (!path.empty()) places.push_back({std::wstring(), std::move(path), k.glyph});
     }
     return places;
 }
@@ -319,6 +337,13 @@ std::vector<SidebarItem> ReadSidebarDrives() {
 // "\\server\share" reads better whole than as just "share".
 bool IsShareRootName(const std::wstring& path) {
     return path.rfind(L"\\\\", 0) == 0 && PickerParent(path).empty();
+}
+
+// "\\server" lists its shares but is not itself a folder a caller can receive.
+bool IsNetworkServerRoot(std::wstring_view path) {
+    if (path.size() < 3 || !path.starts_with(L"\\\\") || path[2] == L'?' || path[2] == L'.') return false;
+    while (path.size() > 2 && path.back() == L'\\') path.remove_suffix(1);
+    return path.size() > 2 && path.find(L'\\', 2) == std::wstring_view::npos;
 }
 
 std::wstring ErrorText(DWORD error, const std::wstring& path) {
@@ -1324,8 +1349,10 @@ private:
         chosen_.clear();
         if (!validating_ && !waiting_ && !no_embedded_folder && HasRequiredInteraction()) {
             if (!filename_text_.empty()) chosen_ = filename_text_;
-            else if (mode_ == PickerMode::Folder && error_.empty())
+            else if (mode_ == PickerMode::Folder && error_.empty()) {
                 chosen_ = PickerChosenPath(mode_, current_, SelectedEntry());
+                if (IsNetworkServerRoot(chosen_)) chosen_.clear();
+            }
         }
         RefreshSaveDraft();
     }
@@ -1451,7 +1478,9 @@ private:
             const auto name = TreeSelectionName(entry);
             text += total > 1 ? L"\"" + name + L"\"" : name;
         }
-        if (mode_ != PickerMode::Save || !text.empty()) { SetFilename(std::move(text)); filename_from_selection_ = true; }
+        // Mark the source first: SetFilename publishes SelectionChanged, and a
+        // caller may echo the name from that callback (FilenameEchoesSelection).
+        if (mode_ != PickerMode::Save || !text.empty()) { filename_from_selection_ = true; SetFilename(std::move(text)); }
     }
 
     void Select(int index, bool extend = false, bool toggle = false, bool focus_only = false,
@@ -2621,6 +2650,7 @@ private:
         }
         places_.insert(places_.end(), spec_.bottom_places.begin(), spec_.bottom_places.end());
         standard_places_ = StandardPlaces();
+        quick_access_icons_ = QuickAccessIconPlaces();
         fallback_ = known_folders::CurrentPath(mode_ == PickerMode::Image ? FOLDERID_Pictures : FOLDERID_Desktop);
     }
     std::wstring TrayToken(uint64_t id) const {
@@ -3052,6 +3082,8 @@ private:
             const auto add = [&](PickerPlace place) {
                 if (place.path.empty() || std::any_of(pc.items.begin(), pc.items.end(),
                     [&](const auto& item) { return SamePickerPath(item.path, place.path); })) return;
+                for (const auto& known : quick_access_icons_)
+                    if (SamePickerPath(known.path, place.path)) place.glyph = known.glyph;
                 for (const auto& known : standard_places_)
                     if (SamePickerPath(known.path, place.path)) { place.glyph = known.glyph; if (place.label.empty()) place.label = known.label; }
                 if (place.label.empty()) place.label = PickerLeafName(place.path);
@@ -4706,6 +4738,18 @@ private:
         }
         Relayout(); ScrollCustom(0); Invalidate(); return S_OK;
     }
+    // One selected file whose name the caller echoes through SetFileName.
+    // Typed names would drop the selection and append the first filter's
+    // extension (Excel: "photo" -> "photo.emf" not found).
+    bool FilenameEchoesSelection(const std::wstring& text) const {
+        if ((mode_ != PickerMode::File && mode_ != PickerMode::Image) || !filename_from_selection_ ||
+            !basket_.empty() || selected_set_.size() != 1) return false;
+        const int index = *selected_set_.begin();
+        if (index < 0 || static_cast<size_t>(index) >= entries_.size() || TreePlaceholder(index)) return false;
+        const auto& entry = entries_[static_cast<size_t>(index)];
+        if (entry.kind != PickerEntryKind::File && entry.kind != PickerEntryKind::Image) return false;
+        return PickerFilenameEchoesSelection(text, TreeSelectionName(entry), entry.path);
+    }
     HRESULT UpdateText(uint32_t kind, const std::wstring& text) {
         if (done_) return HRESULT_FROM_WIN32(ERROR_INVALID_STATE);
         if (kind < PULSE_PICKER_UI_V2_TEXT_TITLE || kind > PULSE_PICKER_UI_V2_TEXT_DEFAULT_EXTENSION) return E_INVALIDARG;
@@ -4721,6 +4765,15 @@ private:
             chrome_.primary_text = normal_primary_text_ = copied; spec_.ok_button_label = std::move(copied); spec_.has_ok_button_label = true;
         } else if (kind == PULSE_PICKER_UI_V2_TEXT_FILENAME_LABEL) {
             chrome_.filename_label = copied; spec_.file_name_label = std::move(copied); spec_.has_file_name_label = true;
+        } else if (kind == PULSE_PICKER_UI_V2_TEXT_FILENAME && FilenameEchoesSelection(copied)) {
+            // Same candidate as before: keep the selection, validation and
+            // snapshot generation, so a FileOk handler's echo cannot cancel OK.
+            filename_text_ = std::move(copied);
+            if (embedded_state_.generation) embedded_state_.filename = filename_text_;
+            setting_edits_ = true;
+            if (filename_edit_) SetWindowTextW(filename_edit_, filename_text_.c_str());
+            setting_edits_ = false;
+            UpdateChosen();
         } else {
             ++generation_; validating_ = false;
             ClearEmbeddedCandidate();
@@ -8767,6 +8820,7 @@ private:
     uint64_t tree_serial_ = 0, tree_active_ = 0;
     std::vector<PickerPlace> places_;
     std::vector<PickerPlace> standard_places_;     // 此电脑's everyday folders (RefreshKnownPlaces)
+    std::vector<PickerPlace> quick_access_icons_;  // main-window icons of pinned known folders
     std::vector<SidebarItem> drives_;
     bool collapsed_[9] = {};
     std::unordered_set<std::wstring> folded_favorite_groups_;

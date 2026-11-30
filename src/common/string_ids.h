@@ -5854,6 +5854,16 @@
 #define IDS_DIALOG_RECORD_STATUS_PAUSED                                                  7196
 #define IDS_DIALOG_PAUSED_REASON                                                         7197
 #define IDS_DIALOG_PAUSED_NEXT                                                           7198
+#define IDS_DIALOG_EXCLUSIONS_TITLE                                                      8069
+#define IDS_DIALOG_EXCLUSIONS_DESC                                                       8070
+#define IDS_DIALOG_EXCLUSIONS_ADD                                                        8071
+#define IDS_DIALOG_EXCLUSIONS_PICK_TITLE                                                 8072
+#define IDS_DIALOG_EXCLUSIONS_FILTER                                                     8073
+#define IDS_DIALOG_EXCLUSION_STATUS                                                      8074
+#define IDS_DIALOG_EXCLUSIONS_ADDED                                                      8075
+#define IDS_DIALOG_EXCLUSIONS_REMOVED                                                    8076
+#define IDS_DIALOG_EXCLUSIONS_EXISTS                                                     8077
+#define IDS_DIALOG_EXCLUSIONS_SAVE_FAILED                                                8078
 #define IDS_GIT_SC_TITLE                                                                 7200
 #define IDS_GIT_SC_MENU                                                                  7201
 #define IDS_GIT_SC_MESSAGE_CUE                                                           7202

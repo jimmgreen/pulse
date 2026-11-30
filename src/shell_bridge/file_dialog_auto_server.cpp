@@ -23,6 +23,7 @@
 #include "../common/dialog_auto_registration.h"
 #include "../common/json_value.h"
 #include "../common/runtime_log.h"
+#include "../common/takeover_exclusions.h"
 #include "../common/dialog_admin_trust.h"
 #include <atomic>
 #include <shellapi.h>
@@ -882,10 +883,27 @@ public:
     }
 };
 }
+namespace {
+// Programs on the 不接管 list (Settings) and security software keep the Windows
+// dialog: hand back comdlg32's own class object before Pulse initializes anything.
+bool ProcessExcludedFromTakeover() noexcept {
+    try {
+        std::wstring image(32768, L'\0');
+        const DWORD n = GetModuleFileNameW(nullptr, image.data(), static_cast<DWORD>(image.size()));
+        if (!n || n >= image.size()) return false;
+        image.resize(n);
+        if (pulse::takeover_exclusions::IsBuiltInSecuritySoftware(image)) return true;
+        std::vector<pulse::takeover_exclusions::Entry> list;
+        (void)pulse::takeover_exclusions::Load(pulse::takeover_exclusions::ListPath(), list);
+        return pulse::takeover_exclusions::Contains(list, image);
+    } catch (...) { return false; }
+}
+}
 extern "C" HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID iid, void** output) {
     if (!output) return E_POINTER;
     *output = nullptr;
     if (clsid != CLSID_FileOpenDialog && clsid != CLSID_FileSaveDialog) return CLASS_E_CLASSNOTAVAILABLE;
+    if (ProcessExcludedFromTakeover()) return Native(clsid, CLSCTX_INPROC_SERVER, nullptr, iid, output);
     try {
         Initialize();
         if (iid != IID_IUnknown && iid != IID_IClassFactory) return Native(clsid, CLSCTX_INPROC_SERVER, nullptr, iid, output);

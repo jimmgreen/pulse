@@ -2955,6 +2955,8 @@ struct SettingsLayout {
     std::vector<D2D1_RECT_F> dialog_history_delete_buttons;  // one per row; empty for rows that cannot be deleted
     D2D1_RECT_F dialog_clear_button{};
     D2D1_RECT_F dialog_api_test_row{}, dialog_api_test_button{};
+    D2D1_RECT_F dialog_exclusions_row{}, dialog_exclusions_add_button{};           // 不接管的软件 heading + 添加软件
+    std::vector<D2D1_RECT_F> dialog_exclusion_rows, dialog_exclusion_remove_buttons;  // one per listed program
     D2D1_RECT_F dialog_feedback_row{}, dialog_feedback_button{};
     D2D1_RECT_F dialog_history_heading{}, dialog_history_note{};
     D2D1_RECT_F integration_card{}, integration_status{}, integration_summary{}, integration_hint{};

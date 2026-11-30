@@ -1,0 +1,78 @@
+import os, json, time, hashlib
+from pathlib import Path
+import FreeCAD as App, FreeCADGui as Gui
+from PySide import QtCore, QtWidgets
+R=Path(os.environ['MATRIX_OWN_CAD']); RT=os.environ['MATRIX_RUNTIME']
+if (R/'fixture-owned').read_text(encoding='ascii')!='owned FreeCAD fixture': raise RuntimeError('Not a diagnostic fixture')
+log=R/'events.ndjson'; seed=R/'source.FCStd'; dest=R/'copy verified.FCStd'; active_clock=0
+def say(**x):
+    with log.open('a', encoding='utf-8') as out:out.write(json.dumps(x,ensure_ascii=True)+'\n')
+def mark(s):
+    global active_clock
+    active_clock=time.monotonic();(R/'phase').write_text(s,encoding='ascii');say(phase=s)
+def exact(doc,p):
+    return (doc is not None and Path(doc.FileName).resolve()==p.resolve() and doc.getObject('MatrixBox') is not None and
+            abs(doc.getObject('MatrixBox').Length.Value-17.5)<.0001)
+def stop():
+    try:
+        for n in list(App.listDocuments()):App.closeDocument(n)
+        Gui.getMainWindow().close()
+    except Exception:pass
+
+def done():
+    (R/'done').write_text('1');QtCore.QTimer.singleShot(200,stop)
+def guarded(f):
+    def wrapped():
+        try:f()
+        except Exception as e:say(error=str(e)[:200]);done()
+    return wrapped
+
+def start():
+    global api, before_hash
+    location=Path(App.getUserAppDataDir()).resolve()
+    if R.resolve() not in location.parents and location!=R.resolve():raise ValueError('Refuse normal FreeCAD user settings')
+    cfg=location/'PulsePicker'/'picker.json';cfg.parent.mkdir(parents=True,exist_ok=True);cfg.write_text(json.dumps({'runtime':RT}),encoding='utf-8')
+    import pulse_picker_freecad as api
+    wb=Gui.listWorkbenches();registered=('PulsePickerWorkbench' in wb and 'PulsePicker_Open' in Gui.listCommands() and 'PulsePicker_SaveAs' in Gui.listCommands() and Path(api.__file__).resolve().parent==(location/'Mod'/'PulsePicker').resolve())
+    say(check='workbench-discovery',passed=registered)
+    if not registered:raise ValueError('Workbench or commands were not auto-discovered')
+    Gui.activateWorkbench('PulsePickerWorkbench');d=App.newDocument('MatrixSeed');b=d.addObject('Part::Box','MatrixBox');b.Length=17.5;d.recompute();d.saveAs(str(seed));App.closeDocument(d.Name)
+    say(version=App.Version()[:3],seed=seed.exists(),user_isolated=True)
+    step(0)
+
+def step(i):
+    global before_hash
+    labels=['adapter-open','adapter-save','adapter-cancel-open','adapter-cancel-save'];cmd=['PulsePicker_Open','PulsePicker_SaveAs','PulsePicker_Open','PulsePicker_SaveAs'][i]
+    if i==2:before_hash=hashlib.sha256(dest.read_bytes()).hexdigest()
+    mark(labels[i]);Gui.runCommand(cmd,0)
+    def poll():
+        if api._active is not None:
+            if time.monotonic()-active_clock>16:api._active.closeWriteChannel();raise TimeoutError(labels[i])
+            QtCore.QTimer.singleShot(80,guarded(poll));return
+        d=App.ActiveDocument
+        if i==0:ok=exact(d,seed)
+        elif i==1:
+            ok=exact(d,dest) and dest.is_file()
+            if ok:
+                App.closeDocument(d.Name);d=App.openDocument(str(dest));ok=exact(d,dest)
+        else:ok=exact(d,dest) and len(App.listDocuments())==1 and hashlib.sha256(dest.read_bytes()).hexdigest()==before_hash
+        say(check=labels[i],passed=ok)
+        if not ok:done();return
+        if i<3:QtCore.QTimer.singleShot(400,guarded(lambda:step(i+1)))
+        else:QtCore.QTimer.singleShot(300,guarded(original))
+    QtCore.QTimer.singleShot(150,guarded(poll))
+
+def original():
+    for n in list(App.listDocuments()):App.closeDocument(n)
+    mark('original-open');begin=time.monotonic()
+    clock=QtCore.QTimer(Gui.getMainWindow());clock.setInterval(150)
+    def inspect():
+        for widget in QtWidgets.QApplication.topLevelWidgets():
+            if isinstance(widget,QtWidgets.QFileDialog) and widget.isVisible():
+                # A visible Qt filename field differentiates the actual widget UI from a native helper.
+                edit=widget.findChild(QtWidgets.QLineEdit,'fileNameEdit')
+                if edit is not None and edit.isVisible() and time.monotonic()-begin>.6:
+                    clock.stop();say(originalSurface='qt-file-widget');widget.selectFile(str(seed));widget.accept();return
+                if time.monotonic()-begin>12:clock.stop();widget.reject();return
+    clock.timeout.connect(inspect);clock.start();Gui.runCommand('Std_Open',0);clock.stop();clock.deleteLater();say(check='original-open',passed=exact(App.ActiveDocument,seed));done()
+QtCore.QTimer.singleShot(600,guarded(start))

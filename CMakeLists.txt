@@ -3546,6 +3546,12 @@ add_executable(pulse_dir_notify_async_test src/bench/dir_notify_async_test.cpp
 target_link_libraries(pulse_dir_notify_async_test PRIVATE pulse_localization shell32 shlwapi netapi32 ole32 uuid)
 
 # Exercise deferred COM provider history without depending on HKCU permissions.
+get_target_property(_family_host_sources pulse_file_dialog_inprocess_wrapper_test SOURCES)
+list(REMOVE_ITEM _family_host_sources src/bench/file_dialog_inprocess_wrapper_test.cpp)
+add_executable(pulse_file_dialog_family_host_test EXCLUDE_FROM_ALL src/bench/file_dialog_family_host_test.cpp ${_family_host_sources})
+get_target_property(_family_host_libs pulse_file_dialog_inprocess_wrapper_test LINK_LIBRARIES)
+target_link_libraries(pulse_file_dialog_family_host_test PRIVATE ${_family_host_libs})
+
 get_target_property(_deferred_history_sources pulse_file_dialog_inprocess_wrapper_test SOURCES)
 list(REMOVE_ITEM _deferred_history_sources src/shell_bridge/file_dialog_client_state.cpp)
 add_executable(pulse_file_dialog_deferred_history_test EXCLUDE_FROM_ALL

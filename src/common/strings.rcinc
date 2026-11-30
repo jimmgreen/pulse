@@ -6665,6 +6665,16 @@ BEGIN
     IDS_QUICK_PREVIEW_UNAVAILABLE_HINT "按 Enter 用默认应用打开"
     IDS_STORE_SWITCH_TO_STORE_BUILD "换成商店版"
     IDS_STORE_INSTALL_STORE_BUILD "安装商店版"
+    IDS_DIALOG_EXCLUSIONS_TITLE "不接管的软件"
+    IDS_DIALOG_EXCLUSIONS_DESC "这些软件始终使用系统对话框，Pulse 不会加载到它们里面。杀毒、终端防护等安全软件默认不接管。添加或移除后，重新打开该软件生效。"
+    IDS_DIALOG_EXCLUSIONS_ADD "添加软件"
+    IDS_DIALOG_EXCLUSIONS_PICK_TITLE "选择不接管的软件"
+    IDS_DIALOG_EXCLUSIONS_FILTER "程序"
+    IDS_DIALOG_EXCLUSION_STATUS "不接管"
+    IDS_DIALOG_EXCLUSIONS_ADDED "已添加「{name}」。如果它正在运行，请重新打开它。"
+    IDS_DIALOG_EXCLUSIONS_REMOVED "已移除「{name}」，下次打开它时会重新使用 Pulse。"
+    IDS_DIALOG_EXCLUSIONS_EXISTS "「{name}」已在列表中。"
+    IDS_DIALOG_EXCLUSIONS_SAVE_FAILED "未能保存不接管的软件列表"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13329,6 +13339,16 @@ BEGIN
     IDS_QUICK_PREVIEW_UNAVAILABLE_HINT "Press Enter to open it in its default app"
     IDS_STORE_SWITCH_TO_STORE_BUILD "Switch to store build"
     IDS_STORE_INSTALL_STORE_BUILD "Install store build"
+    IDS_DIALOG_EXCLUSIONS_TITLE "Programs Pulse leaves alone"
+    IDS_DIALOG_EXCLUSIONS_DESC "These programs always use the Windows dialogs and Pulse never loads into them. Antivirus and other security software is left alone by default. Reopen a program after adding or removing it."
+    IDS_DIALOG_EXCLUSIONS_ADD "Add program"
+    IDS_DIALOG_EXCLUSIONS_PICK_TITLE "Choose a program for Pulse to leave alone"
+    IDS_DIALOG_EXCLUSIONS_FILTER "Programs"
+    IDS_DIALOG_EXCLUSION_STATUS "Left alone"
+    IDS_DIALOG_EXCLUSIONS_ADDED "Added {name}. If it is running, reopen it."
+    IDS_DIALOG_EXCLUSIONS_REMOVED "Removed {name}. Pulse will be used the next time you open it."
+    IDS_DIALOG_EXCLUSIONS_EXISTS "{name} is already in the list."
+    IDS_DIALOG_EXCLUSIONS_SAVE_FAILED "Could not save the list of programs to leave alone"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

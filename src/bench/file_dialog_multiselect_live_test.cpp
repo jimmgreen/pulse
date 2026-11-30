@@ -252,8 +252,11 @@ int wmain(int argc,wchar_t** argv) {
     const bool question_list = argc == 4 && wcscmp(argv[3], L"--question-list") == 0;
     const bool question_typed = argc == 4 && wcscmp(argv[3], L"--question-typed") == 0;
     const bool question = question_list || question_typed;
-    const bool project = project_list || project_typed || question;
-    typed |= project_typed || question_typed;
+    const bool family_list = argc == 4 && wcscmp(argv[3], L"--family-list") == 0;
+    const bool family_typed = argc == 4 && wcscmp(argv[3], L"--family-typed") == 0;
+    const bool family = family_list || family_typed;
+    const bool project = project_list || project_typed || question || family;
+    typed |= project_typed || question_typed || family_typed;
     filter_step=argc==4 && wcscmp(argv[3],L"--ae-filter-step")==0;
     ae_cleanup=filter_step || (argc==4 && wcscmp(argv[3],L"--ae-cleanup")==0);
     typed |= ae_cleanup;
@@ -262,7 +265,7 @@ int wmain(int argc,wchar_t** argv) {
         std::wstring_view(argv[3])==L"--marquee-shift" || std::wstring_view(argv[3])==L"--marquee-cancel" ||
         std::wstring_view(argv[3])==L"--marquee-capture" || std::wstring_view(argv[3])==L"--marquee-scroll"))marquee_mode=argv[3];
     if(argc==4 && !typed && !deselect && !selection_cycle && !project && marquee_mode.empty())return 2;
-    expected_count=question_list?5:project_list?3:(project_typed||question_typed)?2:selection_cycle?1:marquee_mode==L"--marquee-scroll"?40:deselect?8:marquee_mode==L"--marquee-ctrl"?6:
+    expected_count=family_list?4:question_list?5:project_list?3:(project_typed||question_typed||family_typed)?2:selection_cycle?1:marquee_mode==L"--marquee-scroll"?40:deselect?8:marquee_mode==L"--marquee-ctrl"?6:
         (marquee_mode==L"--marquee" || marquee_mode==L"--marquee-shift")?4:10;
     std::setvbuf(stdout,nullptr,_IONBF,0);
     const std::filesystem::path root(argv[2]);
@@ -287,6 +290,17 @@ int wmain(int argc,wchar_t** argv) {
                 expected={(files/L"probe.bin").wstring(),(files/L"explicit.dat").wstring()};
             } else {
                 for (const auto* name : {L"frame-12.png",L"Makefile",L"Makefile1",L"report.tx",L"report.txt"})
+                    expected.push_back((files/name).wstring());
+            }
+        } else if (family) {
+            for (const auto* name : {L"Makefile", L"makefile.Debug", L"MAKEFILE-release", L"probe.cmake",
+                    L"NotMakefile", L"probe.bin", L"explicit.dat"})
+                std::ofstream(files/name, std::ios::binary).put('x');
+            if (family_typed) {
+                names = L"\"probe\" \"explicit.dat\"";
+                expected = {(files/L"probe.cmake").wstring(), (files/L"explicit.dat").wstring()};
+            } else {
+                for (const auto* name : {L"Makefile", L"MAKEFILE-release", L"makefile.Debug", L"probe.cmake"})
                     expected.push_back((files/name).wstring());
             }
         } else if (project) {
@@ -341,7 +355,7 @@ int wmain(int argc,wchar_t** argv) {
                 FOS_ALLOWMULTISELECT|FOS_FORCEFILESYSTEM|FOS_FILEMUSTEXIST|FOS_PATHMUSTEXIST|FOS_NOCHANGEDIR|FOS_DONTADDTORECENT);
             if(SUCCEEDED(hr))hr=dialog->SetFolder(folder.Get());
             if (SUCCEEDED(hr) && project) {
-                const COMDLG_FILTERSPEC spec{L"Project and reports", question ? L"Makefile?;*.tx?;frame-??.png" : L"Makefile;report-*.csv;CMakeLists.txt"};
+                const COMDLG_FILTERSPEC spec{L"Project and reports", family ? L"Makefile*; *.cmake" : question ? L"Makefile?;*.tx?;frame-??.png" : L"Makefile;report-*.csv;CMakeLists.txt"};
                 hr = dialog->SetFileTypes(1, &spec);
                 if (SUCCEEDED(hr)) hr = dialog->SetDefaultExtension(L"bin");
             }

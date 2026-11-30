@@ -770,13 +770,12 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 painter_.DrawWrappedCaption(l10n::Get(desc),D2D1::Point2F(row.left+54*scale_,row.top+35*scale_),right-row.left-54*scale_,theme.text_secondary);
             };
             const bool feedback_recording=vm.settings_dialog_feedback_recording;
-            action_label(lay.dialog_feedback_row,lay.dialog_feedback_button,I::DialogFeedbackTitle,
-                feedback_recording ? I::DialogFeedbackRecording : I::DialogFeedbackDesc,L"\xE8F2");
-            button(lay.dialog_feedback_button,l10n::Get(feedback_recording ? I::DialogFeedbackFinish : I::DialogFeedbackStart),
-                H::SettingsDialogManagement,18,true,available && !vm.settings_dialog_api_test_running);
-            action_label(lay.dialog_api_test_row,lay.dialog_api_test_button,I::DialogApiTestTitle,I::DialogApiTestDesc,L"\xE9D9");
-            button(lay.dialog_api_test_button,l10n::Get(I::DialogApiTestLaunch),H::SettingsDialogManagement,17,false,
-                available && !vm.settings_dialog_api_test_running && !feedback_recording);
+            if(lay.dialog_feedback_row.bottom>lay.dialog_feedback_row.top) {
+                action_label(lay.dialog_feedback_row,lay.dialog_feedback_button,I::DialogFeedbackTitle,
+                    feedback_recording ? I::DialogFeedbackRecording : I::DialogFeedbackDesc,L"\xE8F2");
+                button(lay.dialog_feedback_button,l10n::Get(feedback_recording ? I::DialogFeedbackFinish : I::DialogFeedbackStart),
+                    H::SettingsDialogManagement,18,true,available && !vm.settings_dialog_api_test_running);
+            }
             const bool clear_shown=lay.dialog_clear_button.right>lay.dialog_clear_button.left;
             action_label(lay.dialog_history_heading,clear_shown && lay.dialog_clear_button.left<lay.dialog_refresh_button.left ? lay.dialog_clear_button : lay.dialog_refresh_button,
                 I::DialogHistoryTitle,I::DialogHistoryDesc,L"\xE9D9");
@@ -800,8 +799,8 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             const D2D1_COLOR_F success=dark_theme ? HexColor(0x5FD4A0) : HexColor(0x0F7B4F);
             const auto measure_text=[&](std::wstring_view text){return typography::MeasureLine(compositor_,compositor_->TextFormat(),text);};
             const auto measure_small=[&](std::wstring_view text){return typography::MeasureLine(compositor_,compositor_->SmallFormat(),text);};
-            for(size_t i=0;i<lay.dialog_history_rows.size() && i<vm.settings_dialog_records.size();++i) {
-                const auto row=lay.dialog_history_rows[i];const auto& record=vm.settings_dialog_records[i];
+            // One record row: shared by the history and the 不接管的软件 list.
+            const auto draw_record=[&](const D2D1_RECT_F row,const auto& record,const D2D1_RECT_F remove,int hover_index) {
                 divider(D2D1::RectF(row.left,row.top,row.right,row.top));
                 const float top=row.top+R::kPad*scale_;
                 // Program icon: drawn 1:1 when the worker extracted it at this size.
@@ -816,10 +815,9 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                         theme.text_secondary,1.3f);
                 }
                 // Delete (or, for a paused program, retry): a subtle button at the far right of the name line.
-                const auto remove=i<lay.dialog_history_delete_buttons.size() ? lay.dialog_history_delete_buttons[i] : D2D1_RECT_F{};
                 const bool removable=remove.right>remove.left;
                 if(removable) {
-                    const bool hovered=available && IsHovered(vm,H::SettingsDialogManagement,100+static_cast<int>(i));
+                    const bool hovered=available && IsHovered(vm,H::SettingsDialogManagement,hover_index);
                     if(hovered) painter_.FillRoundedRect(remove,4*scale_,theme.fill_hover);
                     const float cx=(remove.left+remove.right)*0.5f,cy=(remove.top+remove.bottom)*0.5f,half=8*scale_;
                     DrawStoreIcon(compositor_->Dc(),record.retry ? StoreIcon::Refresh : StoreIcon::Trash,D2D1::RectF(cx-half,cy-half,cx+half,cy+half),
@@ -865,7 +863,16 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                     painter_.DrawWrappedCaption(record.later,D2D1::Point2F(text_left+R::kLaterIcon*scale_,note_top),
                         R::LaterTextWidth(row.right-row.left,scale_),success);
                 }
-            }
+            };
+            for(size_t i=0;i<lay.dialog_history_rows.size() && i<vm.settings_dialog_records.size();++i)
+                draw_record(lay.dialog_history_rows[i],vm.settings_dialog_records[i],
+                    i<lay.dialog_history_delete_buttons.size() ? lay.dialog_history_delete_buttons[i] : D2D1_RECT_F{},100+static_cast<int>(i));
+            // 不接管的软件: 添加软件 (19), then each program with its remove button (200+i).
+            action_label(lay.dialog_exclusions_row,lay.dialog_exclusions_add_button,I::DialogExclusionsTitle,I::DialogExclusionsDesc,L"\xEA18");
+            button(lay.dialog_exclusions_add_button,l10n::Get(I::DialogExclusionsAdd),H::SettingsDialogManagement,19,false,available);
+            for(size_t i=0;i<lay.dialog_exclusion_rows.size() && i<vm.settings_dialog_exclusions.size();++i)
+                draw_record(lay.dialog_exclusion_rows[i],vm.settings_dialog_exclusions[i],
+                    i<lay.dialog_exclusion_remove_buttons.size() ? lay.dialog_exclusion_remove_buttons[i] : D2D1_RECT_F{},200+static_cast<int>(i));
             action_label(lay.dialog_application_row,lay.dialog_export_button,I::StartupDiagnostics,I::StartupDiagnosticsDesc,L"\xE8A5");
             button(lay.dialog_export_button,l10n::Get(I::StartupDiagnosticsExport),H::SettingsDialogManagement,12,false,available);
             toggle(lay.dialog_jump_row,I::DialogJumpBar,I::DialogJumpBarDesc,L"\xE8E5",vm.settings_dialog_jump_bar,41);

@@ -273,11 +273,15 @@ SaveTargetResult ResolveSaveTarget(const SaveTargetRequest& request) {
 
 bool NormalizeLocalSaveDirectory(std::wstring_view path, std::wstring& normalized) {
     picker_user_storage::Path parsed;
-    if (path.size() >= 32760 || !ValidText(path) || !picker_user_storage::Parse(path, parsed) || parsed.unc)
+    // Drive folders and "\\server\share\..." network folders; never a bare server.
+    if (path.size() >= 32760 || !ValidText(path) || !picker_user_storage::Parse(path, parsed))
         return false;
     // Do not change extended-path semantics when the picker removes the prefix.
     const std::wstring_view value(parsed.value);
-    for (size_t start = parsed.root_length; start < value.size();) {
+    // A share root ("\\server\share") ends before its separator; a drive root after it.
+    size_t first = parsed.root_length;
+    if (first < value.size() && value[first] == L'\\') ++first;
+    for (size_t start = first; start < value.size();) {
         const auto end = value.find(L'\\', start);
         const auto part = value.substr(start, end - start);
         if (part.empty() || part.back() == L'.' || part.back() == L' ' || Reserved(part))

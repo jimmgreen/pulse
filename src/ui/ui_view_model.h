@@ -1671,6 +1671,8 @@ struct WindowViewModel {
         bool retry = false;         // a paused program: the row button resumes automatic takeover
     };
     std::vector<DialogTakeoverRow> settings_dialog_records;
+    // 不接管的软件: the user's list, one row each; the row button removes it.
+    std::vector<DialogTakeoverRow> settings_dialog_exclusions;
     std::wstring settings_dialog_history_note;
     std::vector<DialogManagedSessionView> settings_dialog_sessions;
     bool settings_integration_enabled = false;

@@ -5861,6 +5861,16 @@ DialogRecordGroupPaused	IDS_DIALOG_RECORD_GROUP_PAUSED	7195	暂时改用系统�
 DialogRecordStatusPaused	IDS_DIALOG_RECORD_STATUS_PAUSED	7196	已暂停	Paused	已暫停
 DialogPausedReason	IDS_DIALOG_PAUSED_REASON	7197	这个软件连续 {count} 次没能用上 Pulse，已暂时改用系统对话框，{days} 天后自动再试。	Pulse didn't work in this app {count} times in a row, so it's using the Windows dialog for now and will try again in {days} days.	這個軟體連續 {count} 次沒能用上 Pulse，已暫時改用系統對話方塊，{days} 天後自動再試。
 DialogPausedNext	IDS_DIALOG_PAUSED_NEXT	7198	如果软件已经更新或问题已解决，点右边的重试按钮，下次打开它时会重新使用 Pulse。	If the app has been updated or the problem is fixed, select the retry button on the right; Pulse will be used the next time you open it.	如果軟體已經更新或問題已解決，點右邊的重試按鈕，下次開啟它時會重新使用 Pulse。
+DialogExclusionsTitle	IDS_DIALOG_EXCLUSIONS_TITLE	8069	不接管的软件	Programs Pulse leaves alone	不接管的軟體
+DialogExclusionsDesc	IDS_DIALOG_EXCLUSIONS_DESC	8070	这些软件始终使用系统对话框，Pulse 不会加载到它们里面。杀毒、终端防护等安全软件默认不接管。添加或移除后，重新打开该软件生效。	These programs always use the Windows dialogs and Pulse never loads into them. Antivirus and other security software is left alone by default. Reopen a program after adding or removing it.	這些軟體始終使用系統對話方塊，Pulse 不會載入到它們裡面。防毒、端點防護等安全軟體預設不接管。新增或移除後，重新開啟該軟體生效。
+DialogExclusionsAdd	IDS_DIALOG_EXCLUSIONS_ADD	8071	添加软件	Add program	新增軟體
+DialogExclusionsPickTitle	IDS_DIALOG_EXCLUSIONS_PICK_TITLE	8072	选择不接管的软件	Choose a program for Pulse to leave alone	選擇不接管的軟體
+DialogExclusionsFilter	IDS_DIALOG_EXCLUSIONS_FILTER	8073	程序	Programs	程式
+DialogExclusionStatus	IDS_DIALOG_EXCLUSION_STATUS	8074	不接管	Left alone	不接管
+DialogExclusionsAdded	IDS_DIALOG_EXCLUSIONS_ADDED	8075	已添加「{name}」。如果它正在运行，请重新打开它。	Added {name}. If it is running, reopen it.	已新增「{name}」。如果它正在執行，請重新開啟它。
+DialogExclusionsRemoved	IDS_DIALOG_EXCLUSIONS_REMOVED	8076	已移除「{name}」，下次打开它时会重新使用 Pulse。	Removed {name}. Pulse will be used the next time you open it.	已移除「{name}」，下次開啟它時會重新使用 Pulse。
+DialogExclusionsExists	IDS_DIALOG_EXCLUSIONS_EXISTS	8077	「{name}」已在列表中。	{name} is already in the list.	「{name}」已在清單中。
+DialogExclusionsSaveFailed	IDS_DIALOG_EXCLUSIONS_SAVE_FAILED	8078	未能保存不接管的软件列表	Could not save the list of programs to leave alone	無法儲存不接管的軟體清單
 GitScTitle	IDS_GIT_SC_TITLE	7200	源代码管理	Source Control	原始檔控制
 GitScMenu	IDS_GIT_SC_MENU	7201	源代码管理…	Source Control…	原始檔控制…
 GitScMessageCue	IDS_GIT_SC_MESSAGE_CUE	7202	提交消息（Ctrl+Enter 提交到 {branch}）	Message (Ctrl+Enter to commit on {branch})	提交訊息（Ctrl+Enter 提交到 {branch}）

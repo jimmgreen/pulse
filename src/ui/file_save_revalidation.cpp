@@ -30,10 +30,21 @@ DWORD Query(const std::wstring& path, Metadata& metadata, bool* absent = nullptr
     if (!GetFileInformationByHandleEx(handle.value, FileBasicInfo, &basic, sizeof(basic))) return GetLastError();
     if (basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) return ERROR_NOT_SUPPORTED;
     FILE_ID_INFO identity{};
-    if (!GetFileInformationByHandleEx(handle.value, FileIdInfo, &identity, sizeof(identity))) return GetLastError();
+    metadata.identity = {};
+    if (GetFileInformationByHandleEx(handle.value, FileIdInfo, &identity, sizeof(identity))) {
+        metadata.identity.volume = identity.VolumeSerialNumber;
+        std::copy_n(identity.FileId.Identifier, metadata.identity.file.size(), metadata.identity.file.begin());
+    } else {
+        // FAT/exFAT removable media have no 128-bit file ids; use the legacy volume serial and file index.
+        const DWORD error = GetLastError();
+        BY_HANDLE_FILE_INFORMATION legacy{};
+        if ((error != ERROR_INVALID_PARAMETER && error != ERROR_NOT_SUPPORTED && error != ERROR_INVALID_FUNCTION) ||
+            !GetFileInformationByHandle(handle.value, &legacy)) return error;
+        metadata.identity.volume = legacy.dwVolumeSerialNumber;
+        const ULONGLONG index = (static_cast<ULONGLONG>(legacy.nFileIndexHigh) << 32) | legacy.nFileIndexLow;
+        std::copy_n(reinterpret_cast<const BYTE*>(&index), sizeof(index), metadata.identity.file.begin());
+    }
     metadata.attributes = basic.FileAttributes;
-    metadata.identity.volume = identity.VolumeSerialNumber;
-    std::copy_n(identity.FileId.Identifier, metadata.identity.file.size(), metadata.identity.file.begin());
     metadata.identity.creation_time = basic.CreationTime.QuadPart;
     return ERROR_SUCCESS;
 }

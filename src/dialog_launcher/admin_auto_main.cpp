@@ -124,6 +124,7 @@ int RunMain(int argc, wchar_t** argv) {
             std::printf("admin_auto stage=%s pid=%lu error=%lu entries=%lu\n", event.stage, event.pid, event.error, event.entries);
             std::fflush(stdout);
         };
+        options.data_dir = data;
         result = admin::Run(options);
     }
     runtime_log::Event(user_adaptive ? "user_auto_exit" : "admin_auto_exit",

@@ -414,7 +414,8 @@ template<class O> bool Run(O* input, bool save, const LegacyDialogFactory& creat
         if (IsLegacyWildcardMask(initial)) {
             if (filter_strings.empty()) {
                 const std::u16string_view pattern_u16(reinterpret_cast<const char16_t*>(initial.data()), initial.size());
-                const bool promotable = save ? IsSimpleSaveWildcard(initial) : picker_filter::OpenPattern(pattern_u16);
+                const bool promotable = save ? IsSimpleSaveWildcard(initial) :
+                    picker_filter::OpenPattern(pattern_u16, picker_filter::OpenMaskContext::LegacyInitialName);
                 if (promotable) {
                     filter_strings.push_back(!orphan_filter_label.empty() ? orphan_filter_label : initial);
                     filter_strings.push_back(initial);

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <cwchar>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -142,6 +143,29 @@ inline bool ReadIdentity(HWND window, const std::wstring& desktop, Identity& out
 }
 inline bool SameIdentity(const Identity& a, const Identity& b) noexcept {
     return a.window == b.window && a.created == b.created && a.pid == b.pid && a.tid == b.tid;
+}
+// Observers only ever query top-level Explorer frames. An unreadable class is
+// still a pre-existing window, so it is recorded rather than silently skipped.
+inline bool NotExplorerFrame(HWND window) noexcept {
+    wchar_t name[32]{};
+    if (!GetClassNameW(window, name, ARRAYSIZE(name))) return false;
+    return wcscmp(name, L"CabinetWClass") != 0 && wcscmp(name, L"ExploreWClass") != 0;
+}
+struct Snapshot { Slot& slot; const std::wstring& desktop; DWORD error = 0; bool explorer_only = false; };
+inline BOOL CALLBACK SnapshotWindow(HWND window, LPARAM context) noexcept {
+    auto& e = *reinterpret_cast<Snapshot*>(context);
+    if (e.explorer_only && NotExplorerFrame(window)) return TRUE;
+    if (e.slot.before_count == kBefore) { e.error = ERROR_BUFFER_OVERFLOW; return FALSE; }
+    Identity identity;
+    // Conservatively record even inaccessible existing handles; later
+    // matching excludes them by HWND, rather than treating them as new.
+    if (!ReadIdentity(window, e.desktop, identity)) identity.window = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(window));
+    e.slot.before[e.slot.before_count++] = identity; return TRUE;
+}
+inline BOOL EnumerateSnapshot(Snapshot& e, bool explorer_only) noexcept {
+    e.slot.before_count = 0; e.error = 0; e.explorer_only = explorer_only;
+    SetLastError(ERROR_SUCCESS);
+    return EnumDesktopWindows(GetThreadDesktop(GetCurrentThreadId()), SnapshotWindow, reinterpret_cast<LPARAM>(&e));
 }
 inline std::wstring_view Text(const uint16_t* value, uint32_t length) noexcept {
     return {reinterpret_cast<const wchar_t*>(value), length};
@@ -345,22 +369,18 @@ public:
             staged->folder_length = static_cast<uint32_t>(folder.size()); staged->selection_length = static_cast<uint32_t>(request.selection.size());
             std::memcpy(staged->folder, folder.c_str(), (folder.size() + 1) * sizeof(wchar_t));
             std::memcpy(staged->selection, request.selection.c_str(), (request.selection.size() + 1) * sizeof(wchar_t));
-            struct Enumeration { detail::Slot& slot; const std::wstring& desktop; DWORD error = 0; } enumeration{*staged, channel_->desktop};
-            SetLastError(ERROR_SUCCESS);
-            const BOOL enumerated = EnumDesktopWindows(GetThreadDesktop(GetCurrentThreadId()), [](HWND window, LPARAM context) -> BOOL {
-                auto& e = *reinterpret_cast<Enumeration*>(context);
-                if (e.slot.before_count == detail::kBefore) { e.error = ERROR_BUFFER_OVERFLOW; return FALSE; }
-                detail::Identity identity;
-                // Conservatively record even inaccessible existing handles; later
-                // matching excludes them by HWND, rather than treating them as new.
-                if (!detail::ReadIdentity(window, e.desktop, identity)) identity.window = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(window));
-                e.slot.before[e.slot.before_count++] = identity; return TRUE;
-            }, reinterpret_cast<LPARAM>(&enumeration));
+            detail::Snapshot enumeration{*staged, channel_->desktop};
+            BOOL enumerated = detail::EnumerateSnapshot(enumeration, false);
+            // A busy desktop (field report: 54 Explorer processes) can exceed the
+            // fixed ABI snapshot. Observers only query Explorer frames, so a
+            // complete snapshot of those frames keeps the same exclusion contract
+            // instead of degrading every new Explorer window to Unavailable.
+            if (!enumerated && enumeration.error == ERROR_BUFFER_OVERFLOW) enumerated = detail::EnumerateSnapshot(enumeration, true);
             // Win32 returns FALSE/ERROR_SUCCESS for a genuinely empty desktop.
             // No callback ran and no failure was reported: that is an empty,
             // complete prelaunch snapshot, not an inability to publish.
             if (!enumerated && (enumeration.error || staged->before_count || GetLastError()))
-                return Failure(enumeration.error ? enumeration.error : (GetLastError() ? GetLastError() : ERROR_GEN_FAILURE), request.ttl_ms);
+                return Failure(enumeration.error ? enumeration.error : (GetLastError() ? GetLastError() : ERROR_GEN_FAILURE), request.ttl_ms, staged.get());
             detail::Lock lock(*channel_); if (lock.error) { channel_->Emergency(lock.error, request.ttl_ms); return {lock.error, {}}; }
             const auto error = channel_->Validate(); if (error) return {error, {}};
             channel_->Expire();
@@ -382,13 +402,15 @@ public:
     DWORD OpenForTest(std::wstring_view name) noexcept { return name.empty() ? ERROR_INVALID_NAME : detail::Connect(channel_, false, name); }
 #endif
 private:
-    Publication Failure(DWORD error, DWORD ttl) noexcept {
+    Publication Failure(DWORD error, DWORD ttl, const detail::Slot* partial = nullptr) noexcept {
         // Best effort only when the existing channel can still be locked and
         // validated. A disconnected/poisoned IPC channel remains an explicit
         // error: callers must still perform their native operation once.
+        // A partial snapshot holds only windows that existed before launch, so
+        // overload keeps those recorded windows ordinary instead of all-new.
         if (channel_) {
             detail::Lock lock(*channel_);
-            if (!lock.error && !channel_->Validate()) channel_->Degrade(error, ttl, nullptr);
+            if (!lock.error && !channel_->Validate()) channel_->Degrade(error, ttl, partial);
             else if (lock.error) channel_->Emergency(error, ttl);
         }
         return {error, {}};

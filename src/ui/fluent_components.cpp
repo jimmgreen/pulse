@@ -2071,14 +2071,41 @@ void Painter::DrawSidebarItem(const SidebarItemSpec& spec) {
     } else if (spec.detail.empty()) {
         draw_label(content);
     } else {
-        const float detail_width = MeasureTextWidth(compositor_->DwriteFactory(),
-                                                    CaptionFormat(), spec.detail) + Px(8.0f);
-        DrawText(spec.text,
-                 D2D1::RectF(content.left, content.top, content.right - detail_width,
-                            content.bottom),
-                 NavFormat(), foreground);
-        draw_trailing(spec.detail, D2D1::RectF(content.right - detail_width, content.top,
-                                               content.right, content.bottom));
+        // The name comes first. The trailing detail (a count, or the parent folder that tells two
+        // same-named rows apart) takes what is left and ends in "…"; it never pushes the name out
+        // or spills past the icon.
+        const auto fit = [&](std::wstring_view text, IDWriteTextFormat* format, const D2D1_RECT_F& bounds,
+                             const D2D1_COLOR_F& color) {
+            if (bounds.right - bounds.left < 1.0f) return;
+            const auto snapped = typography::SnapVerticalBounds(bounds);
+            if (auto* layout = CachedEllipsisLayout(compositor_->DwriteFactory(), format,
+                    std::wstring(text), Width(snapped), Height(snapped))) {
+                DrawLayoutText(compositor_, dc_, high_contrast_, D2D1::Point2F(snapped.left, snapped.top),
+                               layout, ScratchBrush(color), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                return;
+            }
+            DrawText(text, bounds, format, color);
+        };
+        const float avail = (std::max)(0.0f, Width(content));
+        const float gap = Px(8.0f);
+        const float name_width = MeasureTextWidth(compositor_->DwriteFactory(), NavFormat(), spec.text) + Px(1.0f);
+        const float detail_full = MeasureTextWidth(compositor_->DwriteFactory(), CaptionFormat(), spec.detail) + Px(1.0f);
+        float detail_width = detail_full;
+        if (name_width + gap + detail_full > avail) {
+            // Short names leave the rest to the detail; long names still keep it readable (up to 40%).
+            detail_width = (std::max)(avail - name_width - gap, (std::min)(detail_full, avail * 0.4f));
+            detail_width = std::clamp(detail_width, 0.0f, detail_full);
+            if (detail_width < Px(28.0f)) detail_width = 0.0f;
+        }
+        const float name_right = detail_width > 0.0f ? content.right - detail_width - gap : content.right;
+        fit(spec.text, NavFormat(), D2D1::RectF(content.left, content.top, name_right, content.bottom), foreground);
+        if (detail_width >= detail_full) {
+            draw_trailing(spec.detail, D2D1::RectF(content.right - detail_width, content.top,
+                                                   content.right, content.bottom));
+        } else if (detail_width > 0.0f) {
+            fit(spec.detail, CaptionFormat(), D2D1::RectF(content.right - detail_width, content.top,
+                                                          content.right, content.bottom), theme_->text_secondary);
+        }
     }
 }
 

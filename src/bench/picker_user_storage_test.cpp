@@ -67,13 +67,13 @@ int wmain(int argc, wchar_t** argv) {
                 check(api.ValidateConfig(session, &config) == S_OK, "Folder UNC syntax admitted without network I/O");
                 config.access_policy = PULSE_PICKER_UI_V2_ACCESS_LOCAL_SAVE_V1;
                 config.save_options = PULSE_PICKER_UI_V2_SAVE_OVERWRITE_PROMPT;
-                check(api.ValidateConfig(session, &config) == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED), "Save UNC remains rejected before Show");
+                check(api.ValidateConfig(session, &config) == S_OK, "Save UNC folder admitted without network I/O");
                 const std::wstring local = L"C:\\", label = L"Share";
                 config.initial_folder = {local.data(), static_cast<uint32_t>(local.size())};
                 PulsePickerUiV2Place place{}; place.size = sizeof(place);
                 place.label = {label.data(), static_cast<uint32_t>(label.size())}; place.path = {folder.data(), static_cast<uint32_t>(folder.size())};
                 config.places = &place; config.place_count = 1;
-                check(api.ValidateConfig(session, &config) == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED), "Save UNC places remain rejected before Show");
+                check(api.ValidateConfig(session, &config) == S_OK, "Save UNC places admitted");
                 check(api.Shutdown(session) == S_OK, "shutdown real config validator");
             }
         }

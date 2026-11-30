@@ -132,8 +132,8 @@ int main(int argc, char** argv) {
     wchar_t wide[MAX_PATH] = L"unchanged"; char ansi[MAX_PATH] = "unchanged";
     BROWSEINFOW w{}; w.ulFlags = BIF_RETURNONLYFSDIRS; w.pszDisplayName = wide; w.iImage = -99; w.lpszTitle = L"Browse fixture";
     BROWSEINFOA a{}; a.ulFlags = w.ulFlags; a.pszDisplayName = ansi; a.iImage = -99; a.lpszTitle = "Browse fixture";
-    const std::array<UINT, 3> modes{BIF_RETURNONLYFSDIRS, BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
-        BIF_RETURNONLYFSDIRS | BIF_USENEWUI};
+    const std::array<UINT, 4> modes{BIF_RETURNONLYFSDIRS, BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
+        BIF_RETURNONLYFSDIRS | BIF_USENEWUI, BIF_RETURNONLYFSDIRS | BIF_EDITBOX};
     SHFILEINFOW expected{};
     if (!SHGetFileInfoW(fixture.c_str(), 0, &expected, sizeof(expected), SHGFI_DISPLAYNAME | SHGFI_SYSICONINDEX | SHGFI_SMALLICON)) return 2;
     std::string expected_ansi;
@@ -226,8 +226,8 @@ int main(int argc, char** argv) {
                 Check(!SHBrowseForFolderA(&a) && std::string(ansi) == "unchanged" && a.iImage == -99, "public A cancellation preserves output fields");
             }
             Check(native_calls == 0 && native_show == 0, "acceptance and cancellation never launch a second native dialog");
-            if (ui) Check(ui_ready == 12, "twelve public calls display the real Pulse folder picker");
-            else Check(bridge_calls == 12, "twelve public calls use the controlled folder bridge");
+            if (ui) Check(ui_ready == 16, "sixteen public calls display the real Pulse folder picker");
+            else Check(bridge_calls == 16, "sixteen public calls use the controlled folder bridge");
             w.ulFlags |= BIF_VALIDATE; a.ulFlags = w.ulFlags;
             w.lpfn = Callback; a.lpfn = Callback;
             SHBrowseForFolderW(&w); SHBrowseForFolderA(&a);

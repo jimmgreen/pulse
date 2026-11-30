@@ -1167,7 +1167,15 @@ void OpenTrace(const std::wstring& folder, unsigned variant = 0) {
     if (state.client_places) {
         const auto remembered = services.client_state->Read(client);
         Check(state.cancel_before_accept ? !remembered : remembered == folder, "accepted folder persisted while cancellation does not write client state");
-        Check(RegDeleteTreeW(HKEY_CURRENT_USER, state_root.c_str()) == ERROR_SUCCESS || state.cancel_before_accept, "remove isolated client state fixture");
+        // QQ (multi-file Open, options 0x1A48) calls ClearClientData right after
+        // Show and stops before GetResults when it fails. The native mirror never
+        // ran Show, so only Pulse's own history decides the result.
+        const HRESULT cleared = open->ClearClientData();
+        std::printf("OPEN_CLEAR hr=0x%08lX cancel=%d\n", static_cast<unsigned long>(cleared), state.cancel_before_accept ? 1 : 0);
+        Check(cleared == S_OK && !services.client_state->Read(client),
+            "ClearClientData after a Pulse-shown Open succeeds and clears Pulse history");
+        const LSTATUS removed = RegDeleteTreeW(HKEY_CURRENT_USER, state_root.c_str());
+        Check(removed == ERROR_SUCCESS || removed == ERROR_FILE_NOT_FOUND, "remove isolated client state fixture");
     }
     if (state.cancel_before_accept) Check(shown == HRESULT_FROM_WIN32(ERROR_CANCELLED) && native_calls == 0, "cancel caller-validation dialog without native replay");
     else if ((variant >= 1 && variant <= 3) || variant == 6 || variant == 7) {
@@ -1185,6 +1193,26 @@ void OpenTrace(const std::wstring& folder, unsigned variant = 0) {
     Check(custom->GetSelectedControlItem(1, &selected) == S_OK && selected == 5, "selected item persists in native mirror after Show");
     if (results) { ComPtr<IShellItem> second; PWSTR actual = nullptr; results->GetItemAt(1, &second); if (second) second->GetDisplayName(SIGDN_FILESYSPATH, &actual);
         Check(actual && state.second == actual, "second result exact identity path preserved"); CoTaskMemFree(actual); }
+    // QQ reads a Send File selection through the shell browser service, never through
+    // GetResults: the accepted files must be reachable on that same native path.
+    ComPtr<IServiceProvider> dialog_services;
+    ComPtr<IShellBrowser> shell_browser;
+    ComPtr<IShellView> shell_browser_view;
+    ComPtr<IFolderView2> shell_folder_view;
+    Check(open.As(&dialog_services) == S_OK && dialog_services &&
+        dialog_services->QueryService(SID_STopLevelBrowser, IID_PPV_ARGS(&shell_browser)) == S_OK && shell_browser,
+        "accepted Open exposes the top-level shell browser");
+    Check(shell_browser && shell_browser->QueryActiveShellView(&shell_browser_view) == S_OK && shell_browser_view &&
+        shell_browser_view.As(&shell_folder_view) == S_OK && shell_folder_view,
+        "accepted Open browser view exposes IFolderView2");
+    ComPtr<IShellItemArray> browsed_selection; DWORD browsed_count = 0;
+    Check(shell_folder_view && shell_folder_view->Items(SVGIO_SELECTION, IID_PPV_ARGS(&browsed_selection)) == S_OK &&
+        browsed_selection && browsed_selection->GetCount(&browsed_count) == S_OK && browsed_count == 2,
+        "accepted Open selection is readable through the shell browser");
+    ComPtr<IShellItemArray> browsed_fallback;
+    Check(shell_folder_view && shell_folder_view->GetSelection(TRUE, &browsed_fallback) == S_OK && browsed_fallback &&
+        browsed_fallback->GetCount(&browsed_count) == S_OK && browsed_count == 2,
+        "file selection never reports the browsed folder as a result");
     }
     Check(std::filesystem::current_path() == cwd_before, "COM Open preserves caller CWD with or without explicit NOCHANGEDIR");
     open->Unadvise(sink_state.cookie); open.Reset(); custom.Reset(); sink.Reset();
@@ -1817,6 +1845,61 @@ void ProminentGroup(const std::wstring& folder) {
         Check(open->Show(nullptr)==HRESULT_FROM_WIN32(ERROR_CANCELLED)&&native_calls==(variant?1u:0u)&&state.shown==(variant?0u:1u),"prominence needs provider capability and preserves prior unsupported gate");
     }
 }
+// The exported Save trace includes the setters and one subscription, but not
+// the visual-group cursor. Vary that cursor without changing the save policy.
+void SaveVisualGroupTrace(const std::wstring& folder) {
+    enum class Layout { Plain, Closed, OpenEmpty, OpenChild, Denied, InvalidNested };
+    for (auto layout : {Layout::Plain, Layout::Closed, Layout::OpenEmpty, Layout::OpenChild,
+                        Layout::Denied, Layout::InvalidNested}) {
+        const bool child = layout != Layout::Plain && layout != Layout::OpenEmpty;
+        const bool expected_ui = layout != Layout::Denied && layout != Layout::InvalidNested;
+        Script state; script = &state; state.folder = folder; state.file = folder + L"\\not-written.magics";
+        state.real_world_save = true; state.cancel_before_accept = true; state.custom = child;
+        auto provider = std::make_shared<FileDialogInprocessProvider>();
+        provider->module_lifetime = std::make_shared<int>(1); provider->allow_unverified_proof = true;
+        auto& api = provider->api; api.size = sizeof(api); api.version = 2;
+        api.implemented_features = PULSE_PICKER_UI_V2_FEATURE_SAVE_NATIVE_DEFAULTS;
+        api.Initialize = Initialize; api.ValidateConfig = Validate; api.Show = Show; api.Query = Query;
+        api.GetWindow = Window; api.Close = Close; api.Shutdown = Shutdown; api.UpdateControl = UpdateControl;
+        FileDialogBridgeServices services; services.inprocess_provider = provider;
+        services.save_access_policy = AccessPolicy::LocalSaveV1;
+        unsigned validations = 0, native_calls = 0;
+        services.validation_verified = [&](const ContractDecision& decision) {
+            ++validations;
+            return layout != Layout::Denied && RuntimeLocalSaveContractCertified(decision);
+        };
+        services.show_native = [&](IFileDialog*, HWND) { ++native_calls; return HRESULT_FROM_WIN32(ERROR_CANCELLED); };
+        ComPtr<IFileSaveDialog> save;
+        if (CreateIsolatedDialog(DialogFactory::Save, services, IID_PPV_ARGS(&save)) == S_OK && save) {
+            ComPtr<IFileDialogCustomize> custom; ComPtr<IShellItem> initial;
+            if (save.As(&custom) != S_OK || !custom ||
+                SHCreateItemFromParsingName(folder.c_str(), nullptr, IID_PPV_ARGS(&initial)) != S_OK || !initial) {
+                Check(false, "obtain Save controls and isolated fixture folder"); continue;
+            }
+            const COMDLG_FILTERSPEC filters[] = {{L"Project",L"*.magics"},{L"Sample",L"*.sample"},
+                {L"STL",L"*.stl"},{L"Example",L"*.examplex"}};
+            Check(save->SetDefaultExtension(L"magics") == S_OK && save->SetFileTypes(4, filters) == S_OK &&
+                save->SetFileTypeIndex(1) == S_OK && save->SetFileName(L"") == S_OK &&
+                save->SetFolder(initial.Get()) == S_OK && save->SetOptions(FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM) == S_OK,
+                "Save trace: default extension, four filters, empty draft, folder and options 0x42");
+            if (layout != Layout::Plain) Check(custom->StartVisualGroup(71, L"Options") == S_OK, "start native visual group");
+            if (child) Check(custom->AddPushButton(72, L"Action") == S_OK, "attach child with native parent");
+            if (layout == Layout::Closed) Check(custom->EndVisualGroup() == S_OK, "close group before Show");
+            if (layout == Layout::InvalidNested) Check(FAILED(custom->StartVisualGroup(73, L"Invalid")), "native rejects nested group");
+            SinkState observer; ComPtr<IFileDialogEvents> sink; sink.Attach(new Sink(observer));
+            Check(save->Advise(sink.Get(), &observer.cookie) == S_OK, "retain file dialog events subscription");
+            const auto hr = save->Show(nullptr);
+            std::printf("SAVE_GROUP layout=%u native=%u picker=%u validations=%u\n",
+                static_cast<unsigned>(layout), native_calls, state.shown, validations);
+            Check(hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) && state.shown == (expected_ui ? 1u : 0u) &&
+                native_calls == (expected_ui ? 0u : 1u) && ((validations != 0) == (layout != Layout::InvalidNested)),
+                "representable Save layout selects picker once; policy refusal and invalid nesting stay native");
+            if (layout == Layout::OpenEmpty || layout == Layout::OpenChild)
+                Check(custom->EndVisualGroup() == S_OK, "Show does not synthesize EndVisualGroup for the caller");
+            Check(save->Unadvise(observer.cookie) == S_OK, "release caller subscription normally");
+        } else Check(false, "create isolated Save dialog");
+    }
+}
 void RealWorldCompatRegression(const std::wstring& folder) {
     // 1. Illustrator Save pattern: optional absent-control SetCheckButtonState + SetControlState
     //    returning E_INVALIDARG, plus Save without FOS_OVERWRITEPROMPT (0x8848).
@@ -2168,7 +2251,8 @@ int wmain(int argc, wchar_t** argv) {
     const bool real_values = argc == 3 && std::wstring_view(argv[1]) == L"--value-controls-real-config";
     const bool large_combo = (argc == 2 || argc == 3) && std::wstring_view(argv[1]) == L"--large-combo-contract";
     const bool ae_filters = argc == 3 && std::wstring_view(argv[1]) == L"--ae-filter-contract";
-    if (real_metadata || real_values || real_default || real_separators || real_cancel || (large_combo && argc == 3) || ae_filters) {
+    const bool save_group = (argc == 2 || argc == 3) && std::wstring_view(argv[1]) == L"--save-visual-group";
+    if (real_metadata || real_values || real_default || real_separators || real_cancel || (large_combo && argc == 3) || ae_filters || (save_group && argc == 3)) {
         HMODULE module = std::filesystem::path(argv[2]).is_absolute() ? LoadLibraryExW(argv[2], nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32) : nullptr;
         using GetApi = HRESULT (WINAPI*)(uint32_t, uint32_t, PulsePickerUiV2Api*);
         const auto get = module ? reinterpret_cast<GetApi>(GetProcAddress(module, "PulsePickerUiGetApiV2")) : nullptr;
@@ -2196,6 +2280,7 @@ int wmain(int argc, wchar_t** argv) {
     else if (argc == 2 && std::wstring_view(argv[1]) == L"--prominent-controls") { ProminentControls(root.wstring()); }
     else if (argc == 2 && std::wstring_view(argv[1]) == L"--save-no-test-create") { SaveNoTestCreate(root.wstring()); }
     else if (argc == 2 && std::wstring_view(argv[1]) == L"--prominent-group") { ProminentGroup(root.wstring()); }
+    else if (save_group) { SaveVisualGroupTrace(root.wstring()); }
     else if (argc == 2 && std::wstring_view(argv[1]) == L"--real-world-compat") { RealWorldCompatRegression(root.wstring()); }
     else if (argc == 2 && std::wstring_view(argv[1]) == L"--open-missing") { OpenMissing(root.wstring()); }
     else if (argc == 2 && std::wstring_view(argv[1]) == L"--pre-ui-fallback") { PreUiFallback(root.wstring()); }

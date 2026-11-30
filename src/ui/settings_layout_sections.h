@@ -603,9 +603,20 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
             control=D2D1::RectF(bx,by,(std::min)(right-20*scale,bx+bw),by+32*scale);
             return r;
         };
-        l.dialog_feedback_row=action_row(vm.settings_dialog_feedback_recording ? I::DialogFeedbackRecording : I::DialogFeedbackDesc,
-            vm.settings_dialog_feedback_recording ? I::DialogFeedbackFinish : I::DialogFeedbackStart,l.dialog_feedback_button);
-        l.dialog_api_test_row=action_row(I::DialogApiTestDesc,I::DialogApiTestLaunch,l.dialog_api_test_button);
+        // 「某个软件没用上 Pulse？」和「测试对话框」入口已移除；只有正在记录时保留一行，用来结束记录。
+        if(vm.settings_dialog_feedback_recording)
+            l.dialog_feedback_row=action_row(I::DialogFeedbackRecording,I::DialogFeedbackFinish,l.dialog_feedback_button);
+        // 不接管的软件: the heading with 添加软件, then one row per program with a remove button.
+        l.dialog_exclusions_row=action_row(I::DialogExclusionsDesc,I::DialogExclusionsAdd,l.dialog_exclusions_add_button);
+        for(const auto& record:vm.settings_dialog_exclusions) {
+            const float height=painter ? dialog_records::RowHeight(*painter,record,right-left,scale)/scale
+                : dialog_records::kPad*2+dialog_records::kHead;
+            l.dialog_exclusion_rows.push_back(row(height));
+            const auto placed=l.dialog_exclusion_rows.back();
+            const float top=placed.top+(dialog_records::kPad+(dialog_records::kTitleH-28.0f)*0.5f)*scale;
+            l.dialog_exclusion_remove_buttons.push_back(
+                D2D1::RectF(placed.right-(dialog_records::kSide+28.0f)*scale,top,placed.right-dialog_records::kSide*scale,top+28*scale));
+        }
         const bool removable_records=std::any_of(vm.settings_dialog_records.begin(),vm.settings_dialog_records.end(),[](const auto& record){return record.removable;});
         const float clear_w=removable_records ? button_w(I::DialogHistoryClear,90) : 0.0f;
         l.dialog_history_heading=action_row(I::DialogHistoryDesc,I::DialogHistoryRefresh,l.dialog_refresh_button,clear_w>0 ? clear_w+8*scale : 0.0f);

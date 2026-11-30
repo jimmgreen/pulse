@@ -750,7 +750,7 @@ static bool FromThumbnailProvider(IShellItem* item, UINT pixels, HBITMAP& bitmap
 
 static bool FromThumbnailCache(IShellItem* item, UINT pixels, bool cache_only,
                                ComPtr<ISharedBitmap>& shared_out, HBITMAP& bitmap,
-                               WTS_ALPHATYPE& alpha) {
+                               WTS_ALPHATYPE& alpha, WTS_CACHEFLAGS* quality = nullptr) {
     shared_out.Reset();
     bitmap = nullptr;
     alpha = WTSAT_UNKNOWN;
@@ -766,16 +766,20 @@ static bool FromThumbnailCache(IShellItem* item, UINT pixels, bool cache_only,
     HBITMAP shared_bitmap = nullptr;
     if (FAILED(shared->GetSharedBitmap(&shared_bitmap)) || !shared_bitmap) return false;
     if (FAILED(shared->GetFormat(&alpha))) alpha = WTSAT_UNKNOWN;
+    if (quality) *quality = cacheFlags;
     shared_out = std::move(shared);
     bitmap = shared_bitmap;
     return true;
 }
 
-// cache_only: answer from Explorer's thumbnail cache or not at all - never
+enum class ShellThumbnailMode { Standard, CacheOnly, SelectedFile };
+
+// CacheOnly: answer from Explorer's thumbnail cache or not at all - never
 // runs a provider, so it cannot stall the host.
 static bool MakeShellThumbnail(const std::wstring& path, DWORD attrs, UINT pixels,
                                std::vector<uint8_t>& out, UINT& width, UINT& height,
-                               UINT& stride, bool cache_only = false) {
+                               UINT& stride, ShellThumbnailMode mode = ShellThumbnailMode::Standard) {
+    const bool cache_only = mode == ShellThumbnailMode::CacheOnly;
     // A cloud placeholder may still have a picture in Explorer's thumbnail
     // cache (made before it was freed, or put there by the sync engine).
     // Asking the cache reads no content; any provider would make the sync
@@ -800,12 +804,13 @@ static bool MakeShellThumbnail(const std::wstring& path, DWORD attrs, UINT pixel
     }
 
     ComPtr<ISharedBitmap> cached_shared;
-    if (!FromThumbnailCache(item.Get(), pixels, true, cached_shared, bitmap, alpha) || !bitmap)
-        bitmap = nullptr;
-    if (cache_only) {
-        if (!bitmap) return false;
-        return HbitmapToBgra(bitmap, false, out, width, height, stride, alpha);
-    }
+    WTS_CACHEFLAGS quality{};
+    if (FromThumbnailCache(item.Get(), pixels, true, cached_shared, bitmap, alpha, &quality) && bitmap)
+        return preview::CopyCachedShellPreview(bitmap, alpha, quality, pixels, mode == ShellThumbnailMode::SelectedFile,
+            [&](UINT edge, HBITMAP& fresh, WTS_ALPHATYPE& label) { return FromThumbnailProvider(item.Get(), edge, fresh, label); },
+            out, width, height, stride);
+    bitmap = nullptr;
+    if (cache_only) return false;
     bool own_bitmap = false;
     if (!bitmap && FromThumbnailProvider(item.Get(), pixels, bitmap, alpha))
         own_bitmap = true;
@@ -840,14 +845,13 @@ static DecodeStep MadeBitmap(DecodeResult& r) {
     return DecodeStep::Made;
 }
 
-static bool ShellThumbnailInto(const DecodeRequest& q, DecodeResult& r) {
-    return MakeShellThumbnail(q.path, q.request.attrs, q.cap, r.pixels, r.width, r.height,
-                              r.stride);
+static bool ShellThumbnailInto(const DecodeRequest& q, DecodeResult& r,
+                               ShellThumbnailMode mode = ShellThumbnailMode::Standard) {
+    return MakeShellThumbnail(q.path, q.request.attrs, q.cap, r.pixels, r.width, r.height, r.stride, mode);
 }
 
 static bool CachedShellThumbnailInto(const DecodeRequest& q, DecodeResult& r) {
-    return MakeShellThumbnail(q.path, q.request.attrs, q.cap, r.pixels, r.width, r.height,
-                              r.stride, true);
+    return ShellThumbnailInto(q, r, ShellThumbnailMode::CacheOnly);
 }
 
 static void ClearBitmap(DecodeResult& r) {
@@ -2431,7 +2435,8 @@ static bool AcceptsShellHandler(const DecodeRequest& q) {
     return !IsKnownText(q.extension) && !q.offline && HasShellThumbnailHandler(q.extension);
 }
 static DecodeStep RunShellHandler(const DecodeRequest& q, DecodeResult& r) {
-    if (ShellThumbnailInto(q, r)) return MadeBitmap(r);
+    const auto mode = q.grid ? ShellThumbnailMode::Standard : ShellThumbnailMode::SelectedFile;
+    if (ShellThumbnailInto(q, r, mode)) return MadeBitmap(r);
     // Handler present but it declined this file: keep the old view.
     if (TextOrHexInto(q, r)) return DecodeStep::Made;
     r.error = L"content-read-failed";

@@ -646,6 +646,9 @@ struct TransferEntry {
     bool source_removed = false;
     bool destination_written = false;  // independent of move/source-deletion success
     bool deferred = false;  // a large file moved behind the small ones
+    // A subfolder the scan could not list (a denied or vanished subtree): the
+    // copy reports it as a failed item and goes on, like any other item.
+    DWORD scan_error = ERROR_SUCCESS;
     uint64_t bytes = 0;
     DWORD attributes = FILE_ATTRIBUTE_NORMAL;
     FILETIME created{};
@@ -5018,12 +5021,14 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id) {
                 HANDLE find = INVALID_HANDLE_VALUE;
                 std::wstring source;
                 std::wstring destination;
+                size_t entry = std::wstring::npos;  // its TransferEntry; npos for the root
             };
             std::vector<OpenFolder> folders;
             WIN32_FIND_DATAW pending_find{};
             bool has_pending_find = false;
             const auto open_folder = [&](const std::wstring& folder_source,
-                                         const std::wstring& folder_destination, bool is_root) {
+                                         const std::wstring& folder_destination, bool is_root,
+                                         size_t folder_entry = std::wstring::npos) {
                 WIN32_FIND_DATAW data{};
                 const std::wstring pattern = JoinPath(LongPathForApi(folder_source), L"*");
                 HANDLE find = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &data,
@@ -5031,13 +5036,21 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id) {
                 if (find == INVALID_HANDLE_VALUE) {
                     const DWORD code = GetLastError();
                     if (code == ERROR_FILE_NOT_FOUND || code == ERROR_NO_MORE_FILES) return true;  // empty
+                    // A subfolder that cannot be listed (access denied, removed
+                    // meanwhile) fails as one item instead of the whole task, as
+                    // Explorer skips it; only the selected folder itself, or an
+                    // error about the volume, still stops the scan.
+                    if (!is_root && folder_entry < entries.size() && !IsStopTransferError(HRESULT_FROM_WIN32(code))) {
+                        entries[folder_entry].scan_error = code;
+                        return true;
+                    }
                     failure_hr = HRESULT_FROM_WIN32(code);
                     failure = (is_root ? l10n::Get(l10n::StringId::CouldNotReadTheSourceFolder).c_str()
                                        : l10n::Get(l10n::StringId::CouldNotScanTheSourceFolder).c_str()) +
                         folder_source + L" | " + Win32Message(code);
                     return false;
                 }
-                folders.push_back({find, folder_source, folder_destination});
+                folders.push_back({find, folder_source, folder_destination, folder_entry});
                 // The first result is consumed by the loop below.
                 pending_find = data;
                 has_pending_find = true;
@@ -5053,6 +5066,15 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id) {
                 } else if (!FindNextFileW(folders.back().find, &data)) {
                     const DWORD code = GetLastError();
                     FindClose(folders.back().find);
+                    const size_t folder_entry = folders.back().entry;
+                    if (code != ERROR_NO_MORE_FILES && folder_entry < entries.size() &&
+                        !IsStopTransferError(HRESULT_FROM_WIN32(code))) {
+                        // Listing broke off inside a subfolder: that folder fails
+                        // as one item (with what was listed of it), the rest goes on.
+                        entries[folder_entry].scan_error = code;
+                        folders.pop_back();
+                        continue;
+                    }
                     if (code != ERROR_NO_MORE_FILES) {
                         failure_hr = HRESULT_FROM_WIN32(code);
                         failure = l10n::Get(l10n::StringId::CouldNotScanTheSourceFolder).c_str() +
@@ -5084,7 +5106,7 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id) {
                 entries.push_back(std::move(child));
                 if (descend) {
                     const TransferEntry& folder = entries.back();
-                    scan_ok = open_folder(folder.source, folder.destination, false);
+                    scan_ok = open_folder(folder.source, folder.destination, false, entries.size() - 1);
                 }
             }
             for (auto& folder : folders) FindClose(folder.find);
@@ -5893,6 +5915,14 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id) {
         if (transfer_cancel_.load()) { cancelled = true; break; }
         if (skipped_prefixes.Covers(entry.source)) {
             mark_skipped(entry);
+            continue;
+        }
+        if (entry.scan_error != ERROR_SUCCESS) {
+            // Not created at the target: a copy would look complete while
+            // missing what the folder holds. A move keeps the source folder.
+            const HRESULT hr = HRESULT_FROM_WIN32(entry.scan_error);
+            if (!item_failed(entry, hr, FailureReason(l10n::Get(l10n::StringId::CouldNotScanTheSourceFolder).c_str(),
+                                                      TransferFailureText(hr)), entry.source)) break;
             continue;
         }
         const std::wstring parent_dir = ParentOf(entry.destination);

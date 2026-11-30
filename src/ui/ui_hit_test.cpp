@@ -437,11 +437,14 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 if(vm.settings_page==11) {
                     for(int i=0;i<3;++i) if(ContainsPt(lay.startup_overview[i],x,y)) {r.region=HitTestResult::SettingsDialogManagement;r.index=20+i;return r;}
                     if(vm.settings_dialog_available && !vm.settings_dialog_busy && !vm.settings_integration_restore_busy) {
-                        if(!vm.settings_dialog_api_test_running && ContainsPt(lay.dialog_feedback_button,x,y)) {r.region=HitTestResult::SettingsDialogManagement;r.index=18;return r;}
-                        if(!vm.settings_dialog_api_test_running && !vm.settings_dialog_feedback_recording && ContainsPt(lay.dialog_api_test_button,x,y)) {r.region=HitTestResult::SettingsDialogManagement;r.index=17;return r;}
+                        if(!vm.settings_dialog_api_test_running && lay.dialog_feedback_button.right>lay.dialog_feedback_button.left && ContainsPt(lay.dialog_feedback_button,x,y)) {r.region=HitTestResult::SettingsDialogManagement;r.index=18;return r;}
+                        if(!vm.settings_dialog_api_test_running && !vm.settings_dialog_feedback_recording && lay.dialog_api_test_button.right>lay.dialog_api_test_button.left && ContainsPt(lay.dialog_api_test_button,x,y)) {r.region=HitTestResult::SettingsDialogManagement;r.index=17;return r;}
                         if(ContainsPt(lay.dialog_clear_button,x,y)) {r.region=HitTestResult::SettingsDialogManagement;r.index=16;return r;}
                         for(size_t i=0;i<lay.dialog_history_delete_buttons.size() && i<12;++i)
                             if(ContainsPt(lay.dialog_history_delete_buttons[i],x,y)) {r.region=HitTestResult::SettingsDialogManagement;r.index=100+static_cast<int>(i);return r;}
+                        if(ContainsPt(lay.dialog_exclusions_add_button,x,y)) {r.region=HitTestResult::SettingsDialogManagement;r.index=19;return r;}
+                        for(size_t i=0;i<lay.dialog_exclusion_remove_buttons.size() && i<128;++i)
+                            if(ContainsPt(lay.dialog_exclusion_remove_buttons[i],x,y)) {r.region=HitTestResult::SettingsDialogManagement;r.index=200+static_cast<int>(i);return r;}
                     }
                     const D2D1_RECT_F controls[]={lay.dialog_toggle_row,lay.dialog_retry_button,lay.dialog_export_button,lay.dialog_scope_button,lay.startup_restore_button,lay.dialog_refresh_button};
                     const int dialog_actions[]={10,11,12,13,15,4};

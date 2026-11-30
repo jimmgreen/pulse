@@ -218,8 +218,9 @@ bool ParseCsv(std::wstring_view text, wchar_t delimiter, std::vector<Row>& rows,
         capped = false;
     };
     auto end_row = [&] {
+        // A quoted empty field is a record; only skip physically empty lines.
+        const bool blank = row.empty() && !cell_started;
         end_cell();
-        const bool blank = row.size() == 1 && row[0].empty();
         if (!blank) {
             columns = (std::max)(columns, row.size());
             rows.push_back(std::move(row));
