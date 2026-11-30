@@ -9798,6 +9798,62 @@ void TestDetailsPreviewInteraction() {
         if (lp_owner) DestroyWindow(lp_owner);
     }
 
+    // A right-hand sidebar folded into its rail keeps its cells at the window's
+    // right edge (they used to be laid out from x = 0 and clipped away).
+    {
+        ui::MainRenderer rail_renderer;
+        rail_renderer.SetScale(1.0f);
+        ui::MainRenderer::UiChromeFlags rail_chrome;
+        rail_chrome.sidebar_side = 1;
+        rail_renderer.SetUiChrome(rail_chrome);
+        ui::WindowViewModel rail_vm;
+        ui::SidebarGroup rail_group;
+        rail_group.header = L"Rail fixture";
+        for (int i = 0; i < 3; ++i) {
+            ui::SidebarItem rail_item;
+            rail_item.label = L"Item";
+            rail_item.path = L"rail:" + std::to_wstring(i);
+            rail_group.items.push_back(std::move(rail_item));
+        }
+        rail_vm.sidebar.push_back(std::move(rail_group));
+        constexpr float kRailW = 860.0f, kRailH = 700.0f;
+        const auto rail_rect = rail_renderer.SidebarRect(kRailW, kRailH);
+        const auto rail_bounds = D2D1::RectF(0, 0, kRailW, kRailH);
+        bool right_hit = false, left_hit = false;
+        for (float y = rail_rect.top; y < rail_rect.bottom; y += 2.0f) {
+            const auto at_right = rail_renderer.HitTest(rail_vm, rail_bounds, kRailW - 24.0f, y);
+            const auto at_left = rail_renderer.HitTest(rail_vm, rail_bounds, 24.0f, y);
+            right_hit = right_hit || (at_right.region == ui::HitTestResult::SidebarItem && at_right.path == L"rail:0");
+            left_hit = left_hit || at_left.region == ui::HitTestResult::SidebarItem;
+        }
+        Check(std::abs(rail_rect.left - (kRailW - ui::kSidebarRailWidthDip)) < 0.5f && right_hit && !left_hit,
+            L"sidebar side: a right-hand rail puts its cells at the right edge");
+    }
+
+    // The extension dock stands beside the pane column, so a bottom details
+    // card (which spans that column) never runs under it, on either side.
+    {
+        ui::MainRenderer xd_renderer;
+        xd_renderer.SetScale(1.0f);
+        xd_renderer.SetDetailsPanelVisible(true);
+        xd_renderer.SetDetailsPanelHeight(240.0f);
+        xd_renderer.SetExtensionDockVisible(true);
+        for (int xd_side = 0; xd_side < 2; ++xd_side) {
+            ui::MainRenderer::UiChromeFlags xd_chrome;
+            xd_chrome.details_dock = 1;
+            xd_chrome.sidebar_side = xd_side;
+            xd_renderer.SetUiChrome(xd_chrome);
+            const auto xd_dock = xd_renderer.ExtensionDockRect(1600.0f, 900.0f);
+            const auto xd_card = xd_renderer.DetailsPanelRect(1600.0f, 900.0f);
+            const auto xd_list = xd_renderer.ContentRect(1600.0f, 900.0f);
+            Check(xd_dock.right > xd_dock.left && xd_card.right > xd_card.left &&
+                  xd_card.right <= xd_dock.left && xd_list.right <= xd_dock.left &&
+                  std::abs(xd_card.right - xd_list.right) < 0.5f && xd_dock.bottom >= xd_card.bottom - 0.5f,
+                xd_side ? L"details dock: with a right sidebar the extension dock stays beside the bottom card"
+                        : L"details dock: the extension dock stays beside the bottom card");
+        }
+    }
+
     // The preview on/off chip lives on the name row (left of the star), so it is
     // still reachable once the well collapses; switching it off must remove the
     // well's hit area entirely.

@@ -1672,11 +1672,13 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         details_preview_bounds_ = {};
         DrawSettings(vm, rect, theme);
         if (ai_panel_.Visible()) {
-            // Docked: the column at the left edge, Settings moved right of it
-            // (vm.settings_inset_left); floating: over Settings as elsewhere.
+            // Docked: the column at the sidebar's edge, Settings moved beside it
+            // (vm.settings_inset_left / _right); floating: over Settings as elsewhere.
             const float dock = AiDockWidth(rect.right);
+            // Settings has no sidebar of its own, so the side comes with the inset.
+            const float dock_left = vm.settings_inset_right > 0.0f ? rect.right - dock : rect.left;
             ai_panel_.Draw(compositor_, vm.ai_panel, theme,
-                           D2D1::RectF(rect.left, title_bar_height_, rect.left + dock, rect.bottom - status_height_),
+                           D2D1::RectF(dock_left, title_bar_height_, dock_left + dock, rect.bottom - status_height_),
                            AiPanelView::DockTargetWidth(rect.right, kSidebarRailWidthDip * scale_, scale_),
                            AiFloatingArea(rect.right, rect.bottom), scale_, motion_now_);
         }
@@ -2269,7 +2271,9 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
         dc->DrawRoundedRectangle(D2D1::RoundedRect(frame, 2.75f * scale_, 2.75f * scale_),
                                  brTextSecondary_.get(), stroke);
         const bool expanded = !(user_sidebar_collapsed_ || SidebarAutoCollapsed(right)) || SidebarPeekVisible(right);
-        const float divider = frame.left + (expanded ? 5.0f : 3.75f) * scale_;
+        // The glyph's column stands on the side the sidebar docks to.
+        const float column = (expanded ? 5.0f : 3.75f) * scale_;
+        const float divider = SidebarOnRight() ? frame.right - column : frame.left + column;
         const float inset = expanded ? 0.0f : 3.25f * scale_;
         dc->DrawLine({divider, frame.top + inset}, {divider, frame.bottom - inset},
                      brTextSecondary_.get(), stroke);

@@ -313,7 +313,10 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
     // the easing width, so labels slide rather than re-wrap every frame. The
     // rail pass lays out at the rail width, exactly as the settled rail does.
     const bool folding = collapse_anim_ && rect.right / scale_ >= kSidebarRailWindowDip;
-    if (folding && rail_pass)
+    // A right-hand sidebar folds into a rail at the window's right edge.
+    if (folding && rail_pass && SidebarOnRight())
+        sb.left = sb.right - kSidebarRailWidthDip * scale_;
+    else if (folding && rail_pass)
         sb.right = sb.left + kSidebarRailWidthDip * scale_;
     else if (folding)
         sb.right = (std::max)(sb.right, sb.left + SidebarFullWidth(rect.right));
@@ -373,7 +376,8 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
         // Each row (and section title) glides toward the rail cell it becomes:
         // its icon centre meets the rail icon centre by the end of the glide.
         D2D1_RECT_F rail_sb = sb_clip;
-        rail_sb.right = rail_sb.left + kSidebarRailWidthDip * scale_;
+        if (SidebarOnRight()) rail_sb.left = rail_sb.right - kSidebarRailWidthDip * scale_;
+        else rail_sb.right = rail_sb.left + kSidebarRailWidthDip * scale_;
         std::vector<SidebarSlot> rail;
         LayoutSidebar(vm, rail_sb, scale_, rail);
         const auto is_row = [](const SidebarSlot& slot) {

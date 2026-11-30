@@ -53,7 +53,7 @@ void LayoutSettingsSearch(AppState& s) {
     if (!IsWindowVisible(s.hwndSettingsSearchEdit)) return;
     auto vm = BuildVm(s, false);
     const float left = vm.settings_inset_left;
-    const float width = static_cast<float>(s.compositor.Width()) - left;
+    const float width = static_cast<float>(s.compositor.Width()) - left - vm.settings_inset_right;
     const float nav = (width < 760*s.scale ? 260.0f : width < 1000*s.scale ? 200.0f : 220.0f)*s.scale;
     EnsureEditVisuals(s);
     SendMessageW(s.hwndSettingsSearchEdit, WM_SETFONT, reinterpret_cast<WPARAM>(s.editFont), FALSE);

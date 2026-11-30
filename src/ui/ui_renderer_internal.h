@@ -777,6 +777,8 @@ void ClearTextWidthCache() {
         m.available_width = sb.right - sb.left - 2.0f * m.pad;
 
         if (compact) {
+            // Cells are placed from sb's own edges: a right-hand rail sits at
+            // the window's right edge, not at x = 0.
             const float rowH = 38.0f * scale;
             const bool tray_gone = vm.tray_deck.hidden || (vm.tray_deck.hide_empty && vm.tray_deck.height_dip < 20.0f);
             const float trayH = tray_gone ? 0.0f : 44.0f * scale;
@@ -799,7 +801,7 @@ void ClearTextWidthCache() {
                     y += gap;
                     SidebarSlot slot;
                     slot.kind = SidebarSlot::Rail;
-                    slot.rc = D2D1::RectF(4.0f * scale, y, width - 4.0f * scale, y + headH);
+                    slot.rc = D2D1::RectF(sb.left + 4.0f * scale, y, sb.right - 4.0f * scale, y + headH);
                     slot.group = g;
                     slot.item = -1;
                     slot.sub = 0;
@@ -815,7 +817,7 @@ void ClearTextWidthCache() {
                         if (y + foldH > sb.bottom - trayH) break;
                         SidebarSlot fold = slot;
                         fold.sub = 1;
-                        fold.rc = D2D1::RectF(4.0f * scale, y, width - 4.0f * scale, y + foldH);
+                        fold.rc = D2D1::RectF(sb.left + 4.0f * scale, y, sb.right - 4.0f * scale, y + foldH);
                         fold.run = run++;
                         out.push_back(fold);
                         y += foldH;
@@ -837,7 +839,7 @@ void ClearTextWidthCache() {
                             } else if (y + 26.0f * scale <= sb.bottom - trayH) {
                                 SidebarSlot more;
                                 more.kind = SidebarSlot::RailMore;
-                                more.rc = D2D1::RectF(4.0f * scale, y, width - 4.0f * scale,
+                                more.rc = D2D1::RectF(sb.left + 4.0f * scale, y, sb.right - 4.0f * scale,
                                                       y + 26.0f * scale);
                                 more.group = g;
                                 more.batch = rest;
@@ -849,7 +851,7 @@ void ClearTextWidthCache() {
                     SidebarSlot slot;
                     slot.kind = group.items[i].is_drive ? SidebarSlot::Drive
                               : group.items[i].is_tag ? SidebarSlot::Tag : SidebarSlot::Item;
-                    slot.rc = D2D1::RectF(4.0f * scale, y, width - 4.0f * scale, y + itemH);
+                    slot.rc = D2D1::RectF(sb.left + 4.0f * scale, y, sb.right - 4.0f * scale, y + itemH);
                     slot.group = g;
                     slot.item = i;
                     slot.run = run++;
@@ -859,8 +861,8 @@ void ClearTextWidthCache() {
             }
             SidebarSlot tray;
             tray.kind = SidebarSlot::TrayPanel;
-            tray.rc = D2D1::RectF(4.0f * scale, sb.bottom - trayH,
-                                  width - 4.0f * scale, sb.bottom - 4.0f * scale);
+            tray.rc = D2D1::RectF(sb.left + 4.0f * scale, sb.bottom - trayH,
+                                  sb.right - 4.0f * scale, sb.bottom - 4.0f * scale);
             if (!tray_gone) out.push_back(tray);
             return;
         }
