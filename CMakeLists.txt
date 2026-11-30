@@ -304,6 +304,9 @@ target_link_libraries(pulse_duplicate_scan_test PRIVATE ole32)
 
 add_executable(pulse_drag_drop_test src/bench/drag_drop_test_main.cpp)
 target_link_libraries(pulse_drag_drop_test PRIVATE ole32 shell32 uuid user32)
+add_executable(pulse_bandizip_fast_drop_test
+    src/bench/bandizip_fast_drop_test.cpp
+    src/ops/bandizip_fast_drop.cpp)
 add_executable(pulse_picker_places_policy_test src/bench/picker_places_policy_test.cpp src/ui/drag_drop.cpp src/ui/folder_picker_model.cpp)
 target_link_libraries(pulse_picker_places_policy_test PRIVATE pulse_localization ole32 shell32 uuid user32)
 

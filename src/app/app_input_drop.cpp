@@ -58,6 +58,7 @@
 #include "../ui/toolbar_picker.h"
 #include "../ui/drag_drop.h"
 #include "../ops/virtual_file_drop.h"
+#include "../ops/bandizip_fast_drop.h"
 #include "../ui/file_operation_dialog.h"
 #include "../ui/batch_rename_dialog.h"
 #include "../ui/quick_preview_window.h"
@@ -481,6 +482,30 @@ DWORD ExecuteVirtualFileDrop(AppState& s, const std::vector<std::wstring>& names
     std::wstring destination = s.dropDestDir;
     s.springEntered = false;
     return ops::QueueVirtualFileDrop(std::move(destination), data, std::move(files)) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+}
+
+DWORD ResolveBandizipFastDrop(AppState& s, POINT pt, DWORD keys, DWORD allowed) {
+    if (!(allowed & DROPEFFECT_COPY)) return RejectDropTarget(s);
+    const std::vector<std::wstring> source{ L"pulse-bandizip-fast-drop" };
+    const DWORD effect = ResolveDropTarget(s, source, pt, keys, DROPEFFECT_COPY, DROPEFFECT_COPY);
+    const DWORD destination_attributes = s.dropDestDir.empty()
+        ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(s.dropDestDir.c_str());
+    if (effect != DROPEFFECT_COPY || destination_attributes == INVALID_FILE_ATTRIBUTES ||
+        !(destination_attributes & FILE_ATTRIBUTE_DIRECTORY) || fs::IsVirtualPath(s.dropDestDir) ||
+        s.dropTray || s.dropQuickAccess || s.dropFavoriteAdd || !FavoritesBarDropGroup().empty() ||
+        s.dropHeader || !s.dropLaunchProgram.empty() || s.dropToolbarApp >= 0 || s.dropToolbarPin) {
+        const DWORD rejected = RejectDropTarget(s);
+        ui::SetDragVisualFeedback(s.dropBadge);
+        return rejected;
+    }
+    return DROPEFFECT_COPY;
+}
+
+DWORD ExecuteBandizipFastDrop(AppState& s, IDataObject* data, POINT pt, DWORD keys, DWORD allowed) {
+    if (!data || ResolveBandizipFastDrop(s, pt, keys, allowed) != DROPEFFECT_COPY) return DROPEFFECT_NONE;
+    std::wstring destination = s.dropDestDir;
+    s.springEntered = false;
+    return ops::WriteBandizipDropTarget(std::move(destination)) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
 }
 
 static DWORD ResolveDropTargetImpl(AppState& s, const std::vector<std::wstring>& sources,
