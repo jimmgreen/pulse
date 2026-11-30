@@ -75,6 +75,7 @@ constexpr SettingDestination destinations[]={
     {I::LayoutTglTabs,ui::kSettingsPageUiLayout,0},{I::LayoutRowAddress,ui::kSettingsPageUiLayout,0},{I::LayoutRowCommands,ui::kSettingsPageUiLayout,0},
     {I::UilToolbarLabels,ui::kSettingsPageUiLayout,0},{I::LayoutTglStatus,ui::kSettingsPageUiLayout,0},{I::UilView,ui::kSettingsPageUiLayout,0},
     {I::UilSecTitle,ui::kSettingsPageUiLayout,0},
+    {I::UilSizeSidebar,ui::kSettingsPageUiLayout,0},{I::UilSizeSearch,ui::kSettingsPageUiLayout,0},
     // 9 文件列表
     {I::SettingsDoubleClickInterval,9,0},{I::SettingsClickOpen,9,0},{I::SettingsItemCheckboxes,9,0},{I::SettingsBlankClickBack,9,0},
     {I::SettingsShowHidden,9,0},{I::SettingsShowProtected,9,0},{I::SettingsFolderSort,9,0},

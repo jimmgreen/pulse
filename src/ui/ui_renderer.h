@@ -317,6 +317,9 @@ public:
                                          int action_count) const;
     // 0 = default width; otherwise the minimum search field width in DIP.
     void SetSearchBarMinWidth(float dip) { search_min_dip_ = dip; }
+    // 尺寸 › 搜索框宽度: 0 = automatic (a share of the row), else DIP.
+    void SetSearchBarWidth(float dip) { search_pref_dip_ = (std::max)(0.0f, dip); }
+    float SearchBarWidth() const { return search_pref_dip_; }
     void SetNavigationForward(bool enabled) { navigation_can_forward_ = enabled; }
     // Search master switch off: no search field in the toolbar.
     void SetSearchHidden(bool hidden) { search_hidden_ = hidden; }
@@ -1378,6 +1381,7 @@ private:
     bool vertical_tabs_ = false;
     UiChromeFlags ui_chrome_{};
     float search_min_dip_ = 0.0f;
+    float search_pref_dip_ = 0.0f;
     bool navigation_can_forward_ = false;
     mutable float title_brand_width_ = 0.0f;
     mutable bool title_brand_name_ = true;

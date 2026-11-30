@@ -47,6 +47,7 @@ bool UilGroupLook(l10n::StringId title, bool dark, D2D1_COLOR_F accent, D2D1_COL
     case I::UilSecCompare: hue = hex(0x6A4FD6, 0xAE9BFF); code = static_cast<wchar_t>(0x100 + static_cast<int>(command_icons::Icon::Compare)); return true;
     case I::UilSecWindow: hue = hex(0x6A4FD6, 0xAE9BFF); code = static_cast<wchar_t>(0x100 + static_cast<int>(command_icons::Icon::WindowParts)); return true;
     case I::UilSecList: hue = hex(0x18874F, 0x5ED29B); code = static_cast<wchar_t>(0x100 + static_cast<int>(command_icons::Icon::FileList)); return true;
+    case I::UilSecSize: hue = hex(0x0E7C86, 0x4FC8D2); code = static_cast<wchar_t>(0x100 + static_cast<int>(command_icons::Icon::Sliders)); return true;
     case I::UilSecToolbar: hue = hex(0xC2560F, 0xFF9B5E); code = static_cast<wchar_t>(UilIcon::Cmdbar); return true;
     case I::UilSecTitle: hue = hex(0xC7860A, 0xF3B744); code = static_cast<wchar_t>(0x100 + static_cast<int>(command_icons::Icon::TitleButtons)); return true;
     case I::UilSecProfile: hue = hex(0xC7860A, 0xF3B744); code = static_cast<wchar_t>(0x100 + static_cast<int>(command_icons::Icon::User)); return true;
@@ -225,15 +226,19 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
     };
     // Continuous slider in the segment cells: accent fill, Fluent thumb, preset
     // ticks labelled with the former level names, value at the right.
+    // min_value shifts the track's left end (尺寸 sizes); value_text replaces the
+    // number at the right (自动).
     auto slider=[&](D2D1_RECT_F card,D2D1_RECT_F const* cells,int value,int max_value,const int* ticks,const I* tick_labels,
-                    H::Region hit,I title,I desc,const wchar_t* unit,const wchar_t* icon) {
+                    H::Region hit,I title,I desc,const wchar_t* unit,const wchar_t* icon,int min_value=0,
+                    const wchar_t* value_text=nullptr,float value_w=50.0f) {
         if(card.bottom<=card.top) return;
         const bool stacked=cells[0].left<card.left+100*scale_;
         label(card,l10n::Get(title),l10n::Get(desc),icon,stacked ? card.right-16*scale_ : cells[0].left-12*scale_);
-        const auto g=SettingsSlider(cells,scale_);
+        const auto g=SettingsSlider(cells,scale_,value_w);
         const bool hot=vm.hover_region==static_cast<int>(hit);
         const float span=(std::max)(1.0f,g.right-g.left);
-        const auto x_of=[&](int v){return g.left+span*std::clamp(static_cast<float>(v)/static_cast<float>(max_value),0.0f,1.0f);};
+        const float range=static_cast<float>((std::max)(1,max_value-min_value));
+        const auto x_of=[&](int v){return g.left+span*std::clamp(static_cast<float>(v-min_value)/range,0.0f,1.0f);};
         const float x=x_of(value);
         const float th=4*scale_;
         MakeBrush(dc,WithAlpha(theme.text,0.16f),brFillHover_);
@@ -244,15 +249,16 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             if(ticks[i]<0) continue;
             const float tx=x_of(ticks[i]);
             MakeBrush(dc,WithAlpha(theme.text_secondary,value==ticks[i] ? 0.9f : 0.55f),brTextSecondary_);
-            if(ticks[i]>0) dc->FillRectangle(D2D1::RectF(tx-0.5f*scale_,g.cy+5*scale_,tx+0.5f*scale_,g.cy+8*scale_),brTextSecondary_.get());
+            const bool at_start=ticks[i]<=min_value;
+            if(!at_start) dc->FillRectangle(D2D1::RectF(tx-0.5f*scale_,g.cy+5*scale_,tx+0.5f*scale_,g.cy+8*scale_),brTextSecondary_.get());
             // The ends align to the track's ends; the others centre on their tick.
             const bool at_end=ticks[i]>=max_value;
-            const auto lr=ticks[i]==0 ? D2D1::RectF(g.left-9*scale_,g.cy+8*scale_,g.left+60*scale_,g.cy+22*scale_)
+            const auto lr=at_start ? D2D1::RectF(g.left-9*scale_,g.cy+8*scale_,g.left+60*scale_,g.cy+22*scale_)
                          : at_end ? D2D1::RectF(g.right-60*scale_,g.cy+8*scale_,g.right+9*scale_,g.cy+22*scale_)
                                   : D2D1::RectF(tx-34*scale_,g.cy+8*scale_,tx+34*scale_,g.cy+22*scale_);
             painter_.DrawText(l10n::Get(tick_labels[i]),lr,compositor_->SmallFormat(),
                 value==ticks[i] ? theme.text : theme.text_secondary,
-                ticks[i]==0 ? fluent::HorizontalAlignment::Left : at_end ? fluent::HorizontalAlignment::Right
+                at_start ? fluent::HorizontalAlignment::Left : at_end ? fluent::HorizontalAlignment::Right
                                                                     : fluent::HorizontalAlignment::Center);
         }
         MakeBrush(dc,WithAlpha(theme.surface_card,1.0f),brFillInput_);
@@ -262,7 +268,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x,g.cy),outer,outer),brStrokeCard_.get(),1);
         const float inner=(hot ? 6.0f : 5.0f)*scale_;
         dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x,g.cy),inner,inner),brAccent_.get());
-        painter_.DrawText(std::to_wstring(value)+unit,D2D1::RectF(g.right+10*scale_,g.cy-10*scale_,cells[2].right,g.cy+10*scale_),
+        painter_.DrawText(value_text ? std::wstring(value_text) : std::to_wstring(value)+unit,D2D1::RectF(g.right+10*scale_,g.cy-10*scale_,cells[2].right,g.cy+10*scale_),
             compositor_->TextFormat(),theme.text,fluent::HorizontalAlignment::Right);
     };
     if(IsGeneralSettingsPage(vm.settings_page)) {
@@ -1401,6 +1407,28 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             segmented(lay.uil_seg_card[3],lay.uil_seg[3],kDensityLabels,kValues,seg[3],H::SettingsUiDensity,I::LayoutRowDensity,I::UilDensityDesc,3,UilG(CI::Compact));  // as 文件列表's 行高
             toggle(lay.uil_toggle_row[5],I::LayoutTglZebra,I::UilZebraDesc,UilG(CI::Zebra),on[5],305);  // as 文件列表's 斑马纹
             toggle(lay.uil_toggle_row[7],I::UilExtTitle,I::UilExtDesc,UilG(CI::FileExt),on[7],307);
+            // 尺寸: three sliders; 紧凑 / 标准 / 宽松 mark the row heights the 行距 row picks.
+            {
+                const I size_ticks[3][3]={{I::LayoutSegCompact,I::LayoutSegStandard,I::LayoutSegRoomy},
+                                          {I::LayoutSegCompact,I::LayoutSegStandard,I::LayoutSegRoomy},
+                                          {I::TextRenderAuto,I::LayoutSegStandard,I::LayoutSegRoomy}};
+                const int size_at[3][3]={{ui::kUiMetricMin[0],224,ui::kUiMetricMax[0]},{28,34,40},
+                                         {ui::kUiMetricMin[2],240,ui::kUiMetricMax[2]}};
+                const int size_value[3]={vm.settings_uil_sidebar_w,vm.settings_row_height,
+                                         vm.settings_uil_search_w>0 ? vm.settings_uil_search_w : ui::kUiMetricMin[2]};
+                static constexpr H::Region kSizeHits[3]={H::SettingsUiSidebarWidth,H::SettingsUiRowHeight,H::SettingsUiSearchWidth};
+                static constexpr I kSizeTitles[3]={I::UilSizeSidebar,I::SettingsRowHeight,I::UilSizeSearch};
+                static constexpr I kSizeDescs[3]={I::UilSizeSidebarDesc,I::UilSizeRowDesc,I::UilSizeSearchDesc};
+                const UilGlyph size_icons[3]={UilG(CI::Sidebar),UilG(CI::Compact),UilG(CI::Search)};
+                const std::wstring auto_text=l10n::Get(I::TextRenderAuto);
+                for(int k=0;k<3;++k) {
+                    const bool size_dim=dim_begin(k==0 && seg[0]==2);  // 侧边栏 隐藏
+                    slider(lay.uil_size_card[k],lay.uil_size_row[k],size_value[k],ui::kUiMetricMax[k],size_at[k],size_ticks[k],kSizeHits[k],
+                           kSizeTitles[k],kSizeDescs[k],L" px",size_icons[k],ui::kUiMetricMin[k],
+                           k==2 && vm.settings_uil_search_w<=0 ? auto_text.c_str() : nullptr,kUiMetricValueW);
+                    dim_end(size_dim);
+                }
+            }
             // 三套有什么不同: the current starting point's column tinted in the accent.
             if(lay.uil_cmp_card.bottom>lay.uil_cmp_card.top) {
                 const auto& X=lay.uil_cmp_x; const auto& Y=lay.uil_cmp_y;

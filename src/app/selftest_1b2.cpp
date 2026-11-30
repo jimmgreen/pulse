@@ -27,6 +27,7 @@
 #include "app_sidebar_refresh.h"
 #include "../ui/address_search_layout.h"
 #include "../ui/layer_alphas.h"
+#include "../ui/settings_page_ids.h"
 #include "../ui/details_tree_rows.h"
 #include "search_query.h"
 #include "../common/localization.h"
@@ -9925,6 +9926,55 @@ void TestDetailsPreviewInteraction() {
         Check(!cb_renderer.CommandRowAtBottom() && cb_renderer.CommandToolbarRect(1600.0f).bottom <= 0.0f &&
               cb_renderer.PaneColumnRect(1600.0f, 900.0f).bottom > cb_band.top,
             L"command row: collapsed, a bottom place leaves the panes down to the status bar");
+    }
+
+    // 界面布局 › 尺寸: the sliders snap to whole steps, the search slider's left
+    // end is 自动, and a chosen search width holds on a full row.
+    {
+        Check(ui::SnapUiMetric(0, 163) == 164 && ui::SnapUiMetric(0, 10) == 160 && ui::SnapUiMetric(0, 999) == 420 &&
+              ui::SnapUiMetric(1, 25) == 26 && ui::SnapUiMetric(1, 34) == 34 && ui::SnapUiMetric(2, 134) == 0 &&
+              ui::SnapUiMetric(2, 136) == 140 && ui::SnapUiMetric(2, 999) == 360,
+            L"sizes: sidebar 4, row 2 and search 10 DIP steps; the search slider's left end is automatic");
+        ui::MainRenderer sz_renderer;
+        sz_renderer.SetScale(1.0f);
+        const float sz_new = sz_renderer.NewButtonWidthPx(false);
+        const auto sz_auto = sz_renderer.ToolbarLayoutAt(1600.0f, sz_new).search;
+        sz_renderer.SetSearchBarWidth(200.0f);
+        const auto sz_fixed = sz_renderer.ToolbarLayoutAt(1600.0f, sz_new).search;
+        sz_renderer.SetSearchBarWidth(360.0f);
+        const auto sz_compact = sz_renderer.ToolbarLayoutAt(700.0f, sz_new).search;
+        Check(sz_auto.right - sz_auto.left > 300.0f && std::abs(sz_fixed.right - sz_fixed.left - 200.0f) < 0.5f &&
+              std::abs(sz_fixed.right - sz_auto.right) < 0.5f && sz_compact.right - sz_compact.left <= 260.5f,
+            L"sizes: a 200 DIP search box holds on a full row, a compact row keeps its 260 DIP cap");
+        // The settings page's sliders answer along their whole track.
+        ui::WindowViewModel sz_vm;
+        sz_vm.settings_open = true;
+        sz_vm.settings_page = ui::kSettingsPageUiLayout;
+        const auto sz_rect = D2D1::RectF(0.0f, 0.0f, 1400.0f, 7000.0f);
+        static constexpr ui::HitTestResult::Region kSzRegions[3] = {ui::HitTestResult::SettingsUiSidebarWidth,
+            ui::HitTestResult::SettingsUiRowHeight, ui::HitTestResult::SettingsUiSearchWidth};
+        float sz_y[3] = {-1.0f, -1.0f, -1.0f};
+        for (float y = 0.0f; y < 7000.0f; y += 8.0f) {
+            for (const float sz_x : {700.0f, 900.0f, 1100.0f, 1250.0f}) {
+                const auto sz_hit = sz_renderer.HitTest(sz_vm, sz_rect, sz_x, y);
+                for (int k = 0; k < 3; ++k)
+                    if (sz_hit.region == kSzRegions[k] && sz_y[k] < 0.0f) sz_y[k] = y;
+            }
+        }
+        bool sz_ends = sz_y[0] >= 0.0f && sz_y[1] > sz_y[0] && sz_y[2] > sz_y[1];
+        for (int k = 0; k < 3 && sz_ends; ++k) {
+            int lo = 1 << 20, hi = -1;
+            bool agree = true;
+            for (float x = 0.0f; x < 1400.0f; x += 2.0f) {
+                const auto sz_hit = sz_renderer.HitTest(sz_vm, sz_rect, x, sz_y[k] + 6.0f);
+                if (sz_hit.region != kSzRegions[k]) continue;
+                lo = (std::min)(lo, sz_hit.index);
+                hi = (std::max)(hi, sz_hit.index);
+                agree = agree && sz_renderer.SettingsSliderValueAt(sz_vm, sz_rect, 6 + k, x) == sz_hit.index;
+            }
+            sz_ends = agree && lo == ui::kUiMetricMin[k] && hi == ui::kUiMetricMax[k];
+        }
+        Check(sz_ends, L"sizes: the three sliders sit in order and run from their minimum to their maximum");
     }
 
     // A right-hand sidebar folded into its rail keeps its cells at the window's

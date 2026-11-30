@@ -179,6 +179,7 @@ void AppPrefs::ResetToDefaults() {
     frame_transparency = 10;
     row_height = 34;
     sidebar_width = 224;
+    ui_search_width = 0;
     address_search_current = false;
     address_search_content = false;
     content_scope = 0;
@@ -469,6 +470,7 @@ std::wstring AppPrefs::ToJson() const {
     out += L"\",\n  \"row_height\":";
     out += std::to_wstring(row_height);
     out += L",\n  \"sidebar_width\":" + std::to_wstring(sidebar_width);
+    out += L",\n  \"ui_search_width\":" + std::to_wstring(ui_search_width);
     out += L",\n  \"address_search_current\":" + std::to_wstring(address_search_current);
     out += L",\n  \"address_search_content\":" + std::to_wstring(address_search_content);
     out += L",\n  \"content_scope\":" + std::to_wstring(content_scope);
@@ -836,6 +838,8 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     background_image = pulse::json::ExtractString(json, L"background_image");
     row_height = pulse::json::ExtractInt(json, L"row_height", 34);
     sidebar_width = pulse::json::ExtractInt(json, L"sidebar_width", 224);
+    ui_search_width = pulse::json::ExtractInt(json, L"ui_search_width", 0);
+    if (ui_search_width != 0) ui_search_width = ui::SnapUiMetric(2, ui_search_width);
     // The stored value is the user's intent; the window caps it while drawing.
     if (sidebar_width < static_cast<int>(ui::kSidebarMinWidthDip) ||
         sidebar_width > static_cast<int>(ui::kPanelWidthMaxDip)) sidebar_width = 224;

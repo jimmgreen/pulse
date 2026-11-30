@@ -1577,6 +1577,8 @@ struct WindowViewModel {
     int settings_uil_details = 0;                    // 详情窗格位置: 0 right, 1 bottom
     int settings_uil_ext_dock = 0;                   // 扩展面板位置: 0 right, 1 bottom
     int settings_uil_cmd_dock = 0;                   // 命令栏位置: 0 top, 1 bottom
+    int settings_uil_sidebar_w = 224;                // 尺寸: sidebar width (DIP)
+    int settings_uil_search_w = 0;                   // 尺寸: search box width, 0 = 自动
     std::vector<std::pair<int, bool>> settings_uil_title;  // title buttons: kind (-1 divider), shown
     bool settings_uil_title_default = true;
     bool settings_uil_title_warn = false;            // 设置 and 界面 both hidden
@@ -1926,6 +1928,9 @@ struct HitTestResult {
         SettingsUiDetails,  // 详情窗格位置: 0 右侧, 1 底部
         SettingsUiExtDock,  // 扩展面板位置: 0 右侧, 1 底部
         SettingsUiCmdDock,  // 命令栏位置: 0 顶部, 1 底部
+        SettingsUiSidebarWidth,  // 尺寸 sliders; index = value under the pointer
+        SettingsUiRowHeight,
+        SettingsUiSearchWidth,
         SettingsNewTabOpen,
         SettingsOpenPulseIcon,
         SettingsNewWindowShows,

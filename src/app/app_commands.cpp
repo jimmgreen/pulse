@@ -6695,6 +6695,10 @@ void ApplySettingsEffects(AppState& s, app::SettingsEffect effects) {
         if (s.menu)
             s.menu->SetRowHeightDip(static_cast<float>(app::MenuRowHeightDip(row_height)));
     }
+    if (app::HasEffect(effects, app::SettingsEffect::LayoutMetrics)) {
+        s.renderer.SetSidebarWidthDip(static_cast<float>(s.appPrefs.sidebar_width));
+        s.renderer.SetSearchBarWidth(static_cast<float>(s.appPrefs.ui_search_width));
+    }
     if (app::HasEffect(effects, app::SettingsEffect::ListStyle)) {
         ui::SetHideKnownExtensions(!s.appPrefs.show_file_extensions);
         s.renderer.SetListStyle(s.appPrefs.list_smart_date, s.appPrefs.list_zebra_rows,
@@ -7251,6 +7255,8 @@ void FillUiLayoutSettingsVm(const AppState& s, ui::WindowViewModel& vm) {
     for (int i = 1; i < 4; ++i) vm.settings_uil_seg[static_cast<size_t>(i)] = st.segments[static_cast<size_t>(i)];
     vm.settings_uil_seg[1] = std::clamp(p.ui_command_mode, 0, 2);  // the panel's row folds in the place
     vm.settings_uil_cmd_dock = std::clamp(p.ui_command_dock, 0, 1);
+    vm.settings_uil_sidebar_w = p.sidebar_width;
+    vm.settings_uil_search_w = p.ui_search_width;
     vm.settings_uil_seg[4] = p.folder_views.Default() == ui::ViewMode::Details ? 0 : 1;
     vm.settings_uil_side = std::clamp(p.ui_sidebar_side, 0, 1);
     vm.settings_uil_details = std::clamp(p.ui_details_dock, 0, 1);

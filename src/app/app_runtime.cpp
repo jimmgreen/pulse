@@ -696,6 +696,9 @@ void FillPaneSlots(AppState& s, ui::WindowViewModel& vm) {
             vm.settings_open = true;
             vm.settings_page = app::SettingsController::PageFromName(rest);
             vm.settings_scroll = s.settings.scroll();
+            wchar_t shot_scroll[16]{};
+            if (s.shot.active && GetEnvironmentVariableW(L"PULSE_SHOT_SETTINGS_SCROLL", shot_scroll, 16) > 0)
+                vm.settings_scroll = static_cast<float>(_wtof(shot_scroll));
             vm.settings_launch_on_startup = s.appPrefs.launch_on_startup;
             vm.settings_start_in_tray = s.appPrefs.start_in_tray;
             vm.settings_keep_running = s.appPrefs.keep_running_on_close;

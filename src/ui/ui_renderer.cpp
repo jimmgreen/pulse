@@ -448,7 +448,7 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
         const float tail = divider + create_width + gap + button + gap + button;
         const ToolbarLayout row = MakeToolbarLayout(w - tail, scale_, title_bar_height_, margin_, create_width, left, 0.0f,
                                                     search_hidden_ ? -1.0f : search_min_dip_, 0, 0, 0, 0, 0, {},
-                                                    navigation_can_forward_);
+                                                    navigation_can_forward_, search_pref_dip_);
         ToolbarLayout out;
         out.navigation = row.navigation;
         out.address = row.address;
@@ -494,7 +494,7 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
     if (!TitleAddress()) {
         auto out = MakeToolbarLayout(w, scale_, title_bar_height_, margin_, create_width, left, filter_expand,
                                      search_hidden_ ? -1.0f : search_min_dip_, group_width, sort_width, filter_width, pin_count_,
-                                     selection_span, pins, navigation_can_forward_);
+                                     selection_span, pins, navigation_can_forward_, search_pref_dip_);
         command_to_bottom(out, title_bar_height_);
         if (!embedded_ && !TabStripShown()) {
             const float top = (title_bar_height_ - 32.0f * scale_) * 0.5f;
@@ -526,7 +526,7 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
     const float row_left = BrandAligned() ? TitleSidebarWidth(w) : std::max(title_brand_width_, 78.0f * scale_);
     const ToolbarLayout row = MakeToolbarLayout(chrome.windows_left - 4.0f * scale_, scale_, row_top,
                                                 margin_, create_width, row_left, 0.0f, search_hidden_ ? -1.0f : search_min_dip_,
-                                                0, 0, 0, 0, 0, {}, navigation_can_forward_);
+                                                0, 0, 0, 0, 0, {}, navigation_can_forward_, search_pref_dip_);
     out.navigation = row.navigation;
     out.address = row.address;
     out.search = row.search;

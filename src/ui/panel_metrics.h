@@ -30,6 +30,19 @@ inline constexpr float kExtensionDockHeightDip = 260.0f;
 // Sanity bound for stored preferences; the window decides the effective limit.
 inline constexpr float kPanelWidthMaxDip = 4000.0f;
 
+// 设置 › 界面布局 › 尺寸: 0 侧边栏宽度, 1 列表行高, 2 搜索框宽度 (DIP). The search
+// slider's left end means 自动 (stored as 0: the field follows the window).
+inline constexpr int kUiMetricMin[3] = {160, 24, 130};
+inline constexpr int kUiMetricMax[3] = {420, 48, 360};
+inline constexpr int kUiMetricStep[3] = {4, 2, 10};
+inline int SnapUiMetric(int k, int value) noexcept {
+    k = std::clamp(k, 0, 2);
+    const int lo = kUiMetricMin[k], step = kUiMetricStep[k];
+    value = std::clamp(value, lo, kUiMetricMax[k]);
+    value = (std::min)(kUiMetricMax[k], lo + (value - lo + step / 2) / step * step);
+    return k == 2 && value <= lo ? 0 : value;
+}
+
 // Below these window widths the sidebar folds into its rail and the details panel
 // gives way entirely.
 inline constexpr float kSidebarRailWindowDip = 900.0f;

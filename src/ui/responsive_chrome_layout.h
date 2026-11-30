@@ -13,7 +13,7 @@ struct ResponsiveNavigation {
     int breadcrumb_limit = 99;
 };
 inline ResponsiveNavigation MakeResponsiveNavigation(float width, float left, float top,
-    float margin, float scale, bool can_forward, float search_min_dip) {
+    float margin, float scale, bool can_forward, float search_min_dip, float search_pref_dip = 0.0f) {
     ResponsiveNavigation out;
     const float available = (width - left) / scale;
     out.tier = available >= 760 ? NavigationTier::Full : available >= 600 ? NavigationTier::Compact :
@@ -43,6 +43,13 @@ inline ResponsiveNavigation MakeResponsiveNavigation(float width, float left, fl
         float search_width = out.tier == NavigationTier::Narrow ? 112 * scale :
             out.tier == NavigationTier::Compact ? std::clamp(available * 0.27f, 180.0f, 260.0f) * scale :
             std::clamp(available * 0.27f, 140.0f, 360.0f) * scale;
+        // 尺寸 › 搜索框宽度: the chosen width on a full row; a compact row keeps
+        // its 260 DIP cap and a narrow one never grows.
+        if (search_pref_dip > 0) {
+            const float pref = search_pref_dip * scale;
+            search_width = out.tier == NavigationTier::Narrow ? (std::min)(search_width, pref) :
+                out.tier == NavigationTier::Compact ? (std::min)(pref, 260.0f * scale) : pref;
+        }
         if (search_min_dip > 0)
             search_width = (std::max)(search_width, (std::min)(search_min_dip * scale,
                 right - field_left - 120 * scale - margin - (out.refresh_inside ? 0 : step)));

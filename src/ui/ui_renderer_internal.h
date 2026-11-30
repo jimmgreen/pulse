@@ -126,10 +126,11 @@ void ClearTextWidthCache() {
     constexpr int kWallpaperBlurMax = 40;
     constexpr int kFrameTransparencyMax = 100;
     // Settings slider track inside the three segment cells the layout reserves;
-    // the right 50 DIPs hold the value label.
+    // the right 50 DIPs hold the value label (界面布局 › 尺寸: kUiMetricValueW, room for "300 px").
+    constexpr float kUiMetricValueW = 64.0f;
     struct SettingsSliderGeom { float left = 0.0f, right = 0.0f, cy = 0.0f; };
-    inline SettingsSliderGeom SettingsSlider(const D2D1_RECT_F* cells, float scale) noexcept {
-        return {cells[0].left + 9.0f * scale, cells[2].right - 50.0f * scale,
+    inline SettingsSliderGeom SettingsSlider(const D2D1_RECT_F* cells, float scale, float value_w = 50.0f) noexcept {
+        return {cells[0].left + 9.0f * scale, cells[2].right - value_w * scale,
                 (cells[0].top + cells[0].bottom) * 0.5f - 5.0f * scale};
     }
     inline int SettingsSliderValue(const SettingsSliderGeom& g, float x, int max_value) noexcept {
@@ -3032,6 +3033,7 @@ struct SettingsLayout {
     D2D1_RECT_F uil_details_card{}, uil_details[2]{};  // 详情窗格位置
     D2D1_RECT_F uil_ext_card{}, uil_ext[2]{};          // 扩展面板位置
     D2D1_RECT_F uil_cmd_card{}, uil_cmd[2]{};          // 命令栏位置
+    D2D1_RECT_F uil_size_card[3]{}, uil_size_row[3][3]{};  // 尺寸: sidebar, row, search sliders
     D2D1_RECT_F uil_tablayout_card{}, uil_tablayout[4]{}, uil_tabrows_card{}, uil_tabrows[3]{};
     D2D1_RECT_F uil_cmp_card{}; float uil_cmp_y[13]{}; float uil_cmp_x[5]{};   // 三套对比: row tops, column edges
     D2D1_RECT_F uil_tbc_row{}, uil_tbc_button{}, uil_tbc_toggle[3]{};

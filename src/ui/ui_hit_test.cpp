@@ -87,6 +87,12 @@ int MainRenderer::SettingsSliderValueAt(const WindowViewModel& vm, const D2D1_RE
     if (which >= 2 && which <= 4)
         return SettingsSliderValue(SettingsSlider(lay.accent_slider_cells[which - 2], scale_), x, which == 2 ? 360 : 100);
     if (which == 5) return SettingsSliderValue(SettingsSlider(lay.frame_look_row, scale_), x, kFrameTransparencyMax);
+    // 6..8 界面布局 › 尺寸: sidebar width, row height, search box width.
+    if (which >= 6 && which <= 8) {
+        const int k = which - 6;
+        return kUiMetricMin[k] + SettingsSliderValue(SettingsSlider(lay.uil_size_row[k], scale_, kUiMetricValueW), x,
+                                                     kUiMetricMax[k] - kUiMetricMin[k]);
+    }
     return which == 0
         ? SettingsSliderValue(SettingsSlider(lay.wallpaper_look_row, scale_), x, kPanelTransparencyMax)
         : SettingsSliderValue(SettingsSlider(lay.wallpaper_blur_row, scale_), x, kWallpaperBlurMax);
@@ -357,6 +363,19 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                     if(tabs_on && ContainsPt(lay.uil_tablayout[v],x,y)) {r.region=HitTestResult::SettingsUiTabLayout;r.index=v;return r;}
                 for(int v=0;v<3;++v) {
                     if(tabs_on && vm.tab_layout!=0 && ContainsPt(lay.uil_tabrows[v],x,y)) {r.region=HitTestResult::SettingsTabRows;r.index=v;return r;}
+                }
+                // 尺寸 sliders: index carries the value under the pointer.
+                static constexpr HitTestResult::Region kSizeRegions[]={HitTestResult::SettingsUiSidebarWidth,
+                    HitTestResult::SettingsUiRowHeight,HitTestResult::SettingsUiSearchWidth};
+                for(int k=0;k<3;++k) {
+                    const D2D1_RECT_F* cells=lay.uil_size_row[k];
+                    if(cells[0].right<=cells[0].left || (k==0 && vm.settings_uil_seg[0]==2)) continue;
+                    const auto zone=D2D1::RectF(cells[0].left-12*scale_,cells[0].top-8*scale_,cells[2].right,cells[2].bottom+8*scale_);
+                    if(ContainsPt(zone,x,y)) {
+                        r.region=kSizeRegions[k];
+                        r.index=kUiMetricMin[k]+SettingsSliderValue(SettingsSlider(cells,scale_,kUiMetricValueW),x,kUiMetricMax[k]-kUiMetricMin[k]);
+                        return r;
+                    }
                 }
                 if(ContainsPt(lay.uil_tbc_button,x,y)) {r.region=HitTestResult::SettingsUiLayout;r.index=5;return r;}
                 for(int i=0;i<3;++i) if(ContainsPt(lay.uil_tbc_toggle[i],x,y)) {r.region=HitTestResult::SettingsToggle;r.index=310+i;return r;}

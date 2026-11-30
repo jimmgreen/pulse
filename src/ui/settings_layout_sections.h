@@ -740,6 +740,9 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         l.uil_seg_card[3]=row(seg_h); fitted_segments(l.uil_seg_card[3],l.uil_seg[3],{I::LayoutSegCompact,I::LayoutSegStandard,I::LayoutSegRoomy});
         l.uil_toggle_row[5]=row(64);        // 斑马纹
         l.uil_toggle_row[7]=row(64);        // 扩展名
+        // 尺寸: 侧边栏宽度, 列表行高, 搜索框宽度 sliders (concept v5's 尺寸 group).
+        section(I::UilSecSize);
+        for(int k=0;k<3;++k) { l.uil_size_card[k]=row(seg_h); segments(l.uil_size_card[k],l.uil_size_row[k],3,282); }
         // 命令栏按钮: the customize picker, then 排序 / 筛选 / 分组.
         section(I::UilSecToolbar);
         {

@@ -6625,5 +6625,11 @@
 #define IDS_LAYOUT_SEG_INLINE                                                            8023
 #define IDS_UIL_COMMAND_DOCK                                                             8024
 #define IDS_UIL_COMMAND_DOCK_DESC                                                        8025
+#define IDS_UIL_SEC_SIZE                                                                 8026
+#define IDS_UIL_SIZE_SIDEBAR                                                             8027
+#define IDS_UIL_SIZE_SIDEBAR_DESC                                                        8028
+#define IDS_UIL_SIZE_ROW_DESC                                                            8029
+#define IDS_UIL_SIZE_SEARCH                                                              8030
+#define IDS_UIL_SIZE_SEARCH_DESC                                                         8031
 
 #endif  // PULSE_STRING_IDS_H

@@ -663,6 +663,17 @@ int main(int argc, char** argv) {
                   "UILAYOUT-28 an out-of-range command row place clamps");
             pulse::app::ApplyUiPreset(cmd, L"pro");
             Check(cmd.ui_command_dock == 0, "UILAYOUT-29 a preset puts the command row back at the top");
+            AppPrefs size;
+            AppPrefs size_again;
+            Check(size.ui_search_width == 0 && size.FromJson(L"{}") && size.ui_search_width == 0,
+                  "UILAYOUT-30 the search box width is automatic in fresh and old profiles");
+            size.ui_search_width = 200;
+            Check(size_again.FromJson(size.ToJson()) && size_again.ui_search_width == 200 &&
+                  pulse::app::UiLayoutDiff(size).empty(),
+                  "UILAYOUT-31 a chosen search box width round trips and is not a layout option");
+            Check(size_again.FromJson(LR"({"ui_search_width":999})") && size_again.ui_search_width == 360 &&
+                  size_again.FromJson(LR"({"ui_search_width":133})") && size_again.ui_search_width == 0,
+                  "UILAYOUT-32 an out-of-range search box width clamps; below the narrowest it is automatic");
         }
         // #58-7b: picture folders without a saved view open in Large icons.
         using pulse::app::IsPictureName;

@@ -6612,6 +6612,12 @@ BEGIN
     IDS_LAYOUT_SEG_INLINE "并入"
     IDS_UIL_COMMAND_DOCK "命令栏位置"
     IDS_UIL_COMMAND_DOCK_DESC "完整命令栏放在地址栏下方，或窗口底部、状态栏上方"
+    IDS_UIL_SEC_SIZE "尺寸"
+    IDS_UIL_SIZE_SIDEBAR "侧边栏宽度"
+    IDS_UIL_SIZE_SIDEBAR_DESC "侧边栏展开时的宽度；也可以直接拖动它的边缘"
+    IDS_UIL_SIZE_ROW_DESC "每行文件的高度；紧凑、标准、宽松是行距的三档"
+    IDS_UIL_SIZE_SEARCH "搜索框宽度"
+    IDS_UIL_SIZE_SEARCH_DESC "拉到最左为自动，随窗口宽度变化；窗口较窄时会自动收窄"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13223,6 +13229,12 @@ BEGIN
     IDS_LAYOUT_SEG_INLINE "Inline"
     IDS_UIL_COMMAND_DOCK "Command bar position"
     IDS_UIL_COMMAND_DOCK_DESC "Put the full command bar under the address bar, or at the bottom of the window above the status bar"
+    IDS_UIL_SEC_SIZE "Sizes"
+    IDS_UIL_SIZE_SIDEBAR "Sidebar width"
+    IDS_UIL_SIZE_SIDEBAR_DESC "How wide the open sidebar is; you can also drag its edge"
+    IDS_UIL_SIZE_ROW_DESC "The height of each file row; Compact, Standard and Roomy are the density stops"
+    IDS_UIL_SIZE_SEARCH "Search box width"
+    IDS_UIL_SIZE_SEARCH_DESC "All the way left is automatic and follows the window; a narrow window still shrinks it"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

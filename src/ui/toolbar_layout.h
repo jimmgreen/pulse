@@ -57,10 +57,11 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
                                       float group_width = 0.0f, float sort_width = 0.0f,
                                       float filter_width = 0.0f, int pin_count = 0,
                                       float selection_span = 0.0f, const ToolbarPinOptions& pin_options = {},
-                                      bool can_forward = true) {
+                                      bool can_forward = true, float search_pref_dip = 0.0f) {
     ToolbarLayout out;
     const float available = width - left;
-    const auto navigation = MakeResponsiveNavigation(width, left, top, margin, scale, can_forward, search_min_dip);
+    const auto navigation = MakeResponsiveNavigation(width, left, top, margin, scale, can_forward, search_min_dip,
+                                                     search_pref_dip);
     out.navigation = navigation.navigation;
     out.address = navigation.address;
     out.search = navigation.search;

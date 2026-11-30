@@ -17,6 +17,7 @@
 #include "update_transport.h"
 #include "../ui/quick_preview_command.h"
 #include "../ui/settings_page_ids.h"
+#include "../ui/panel_metrics.h"
 
 #include <shellapi.h>
 #include <algorithm>
@@ -1118,6 +1119,17 @@ bool SettingsController::SliderValue(int which, int value) {
             for (int level : {0, 10, 50, 100}) if (std::abs(value - level) <= 2) value = level;
         if (prefs_->frame_transparency == value) return false;
         prefs_->frame_transparency = value;
+        return true;
+    }
+    if (which >= 6 && which <= 8) {
+        // 尺寸: whole steps (4 / 2 / 10 DIP); the search slider's left end is 自动.
+        if (!prefs_) return false;
+        const int k = which - 6;
+        value = ui::SnapUiMetric(k, value);
+        int& target = k == 0 ? prefs_->sidebar_width : k == 1 ? prefs_->row_height : prefs_->ui_search_width;
+        if (target == value) return false;
+        target = value;
+        Apply(k == 1 ? SettingsEffect::RowHeight : SettingsEffect::LayoutMetrics);
         return true;
     }
     if (!prefs_ || which < 0 || which > 1) return false;

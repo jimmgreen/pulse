@@ -6610,4 +6610,10 @@ BEGIN
     IDS_LAYOUT_SEG_INLINE "併入"
     IDS_UIL_COMMAND_DOCK "命令列位置"
     IDS_UIL_COMMAND_DOCK_DESC "完整命令列放在網址列下方，或視窗底部、狀態列上方"
+    IDS_UIL_SEC_SIZE "尺寸"
+    IDS_UIL_SIZE_SIDEBAR "側邊欄寬度"
+    IDS_UIL_SIZE_SIDEBAR_DESC "側邊欄展開時的寬度；也可以直接拖曳它的邊緣"
+    IDS_UIL_SIZE_ROW_DESC "每列檔案的高度；緊湊、標準、寬鬆是行距的三檔"
+    IDS_UIL_SIZE_SEARCH "搜尋框寬度"
+    IDS_UIL_SIZE_SEARCH_DESC "拉到最左為自動，隨視窗寬度變化；視窗較窄時會自動收窄"
 END
