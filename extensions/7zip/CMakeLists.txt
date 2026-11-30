@@ -22,10 +22,12 @@ target_compile_options(pulse_7zip_engine PRIVATE /W4 /permissive- /utf-8)
 target_compile_definitions(pulse_7zip_engine PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_link_libraries(pulse_7zip_engine PUBLIC uuid bcrypt)
 
-# ZIP extraction through native/pulse_archive (Rust; see native/README.md)
-# when cargo is there: members inflated on several cores inside the worker.
-# Without it, or with PULSE_UNZIP_ENGINE=7z at run time, 7-Zip extracts.
-option(PULSE_7ZIP_RUST "Extract ZIP archives with native/pulse_archive (needs cargo)" ON)
+# native/pulse_archive (Rust; see native/README.md) when cargo is there:
+# ZIP and tar / tar.gz both ways, the parallel file writer under 7-Zip's own
+# extraction, and checksums, inside the worker. Without it 7-Zip (and the C++
+# checksum loop) does everything; at run time PULSE_UNZIP_ENGINE=7z,
+# PULSE_ZIP_ENGINE=7z, PULSE_7Z_SINK=0 and PULSE_HASH_ENGINE=cpp turn parts off.
+option(PULSE_7ZIP_RUST "Archive work through native/pulse_archive (needs cargo)" ON)
 if(PULSE_7ZIP_RUST)
     find_program(PULSE_CARGO cargo HINTS "$ENV{CARGO_HOME}/bin" "$ENV{USERPROFILE}/.cargo/bin")
 endif()
@@ -48,7 +50,7 @@ if(PULSE_7ZIP_RUST AND PULSE_CARGO)
     target_include_directories(pulse_7zip_engine PRIVATE "${_native_dir}/pulse_archive/include")
     target_compile_definitions(pulse_7zip_engine PRIVATE PULSE_HAS_RUST_ARCHIVE=1)
     target_link_libraries(pulse_7zip_engine PUBLIC "${_native_lib}" kernel32 ntdll userenv ws2_32 dbghelp)
-    message(STATUS "7-Zip extension: ZIP extraction through native/pulse_archive (${PULSE_CARGO})")
+    message(STATUS "7-Zip extension: native/pulse_archive for zip, tar, writes and checksums (${PULSE_CARGO})")
 else()
     message(STATUS "7-Zip extension: 7-Zip extracts every format (no cargo)")
 endif()
@@ -128,6 +130,11 @@ if(PULSE_7ZIP_TESTS)
     add_executable(pulse_7zip_unzip_parity_test unzip_parity_test.cpp worker.manifest)
     target_compile_options(pulse_7zip_unzip_parity_test PRIVATE /W4 /permissive- /utf-8)
     target_link_libraries(pulse_7zip_unzip_parity_test PRIVATE pulse_7zip_engine)
+    # pulse_7zip_tar_parity_test <cases> <code_tar> <code_tgz> <big_tgz> <code_dir> <big_file> <scratch>:
+    # tar / tar.gz both ways and checksums, 7-Zip (and the C++ loop) against native/pulse_archive.
+    add_executable(pulse_7zip_tar_parity_test tar_parity_test.cpp worker.manifest)
+    target_compile_options(pulse_7zip_tar_parity_test PRIVATE /W4 /permissive- /utf-8)
+    target_link_libraries(pulse_7zip_tar_parity_test PRIVATE pulse_7zip_engine)
     add_executable(pulse_7zip_root_path_test root_path_test.cpp)
     target_compile_features(pulse_7zip_root_path_test PRIVATE cxx_std_20)
     target_compile_options(pulse_7zip_root_path_test PRIVATE /W4 /permissive- /utf-8)

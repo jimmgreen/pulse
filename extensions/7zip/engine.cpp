@@ -860,6 +860,78 @@ public:
     }
 };
 
+#if PULSE_HAS_RUST_ARCHIVE
+uint32_t UnzipThreads();
+
+// A small file 7-Zip decodes is collected here and, once 7-Zip calls it good,
+// handed to the parallel writer of native/pulse_archive (pulse_sink_*): the
+// create / write / stamp / close of each file - most of the time 7-Zip spends
+// on a tree of small files, with the virus scanner looking at every close -
+// runs on several threads while 7-Zip decodes on. One that grows past
+// kSpillBytes (an entry whose size was not known) goes to its file directly.
+class BufferOut final : public ISequentialOutStream, public RefCounted<BufferOut> {
+    const Cancelled& cancelled_;
+    BudgetTracker& tracker_;
+    std::wstring volume_dir_;
+    uint64_t& written_;
+    uint64_t single_written_ = 0;
+    std::wstring target_;
+public:
+    static constexpr size_t kSpillBytes = 8u << 20;
+    std::vector<uint8_t> data;
+    HANDLE file = INVALID_HANDLE_VALUE;  // spilled
+    BufferOut(const Cancelled& cancelled, BudgetTracker& tracker, std::wstring volume_dir, uint64_t& written, std::wstring target)
+        : cancelled_(cancelled), tracker_(tracker), volume_dir_(std::move(volume_dir)), written_(written), target_(std::move(target)) {}
+    ~BufferOut() override { Close(); }
+    void Close() noexcept { if (file != INVALID_HANDLE_VALUE) { CloseHandle(file); file = INVALID_HANDLE_VALUE; } }
+    const std::wstring& Target() const { return target_; }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) noexcept override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (id != IID_IUnknown && id != kIID_SequentialOut) return E_NOINTERFACE;
+        *out = static_cast<ISequentialOutStream*>(this); AddRef(); return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() noexcept override { return DoAddRef(); }
+    ULONG STDMETHODCALLTYPE Release() noexcept override { return DoRelease(); }
+    HRESULT STDMETHODCALLTYPE Write(const void* bytes, UInt32 size, UInt32* written) noexcept override {
+        if (written) *written = 0;
+        if (IsCancelled(cancelled_)) return E_ABORT;
+        if (size == 0) return tracker_.CheckTime() ? S_OK : E_ABORT;
+        const uint64_t next_single = SaturatingAdd(single_written_, size);
+        if (!tracker_.Charge(volume_dir_, next_single, size, false)) return E_ABORT;
+        try {
+            if (file == INVALID_HANDLE_VALUE && data.size() + size > kSpillBytes) {
+                file = CreateFileW(target_.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                   FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+                if (file == INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32(GetLastError());
+                DWORD done = 0;
+                if (!data.empty() && (!WriteFile(file, data.data(), static_cast<DWORD>(data.size()), &done, nullptr) || done != data.size()))
+                    return HRESULT_FROM_WIN32(GetLastError());
+                std::vector<uint8_t>().swap(data);
+            }
+            if (file != INVALID_HANDLE_VALUE) {
+                DWORD done = 0;
+                if (!WriteFile(file, bytes, size, &done, nullptr) || done != size) return HRESULT_FROM_WIN32(GetLastError());
+            } else {
+                const auto* p = static_cast<const uint8_t*>(bytes);
+                data.insert(data.end(), p, p + size);
+            }
+        } catch (...) { return E_OUTOFMEMORY; }
+        single_written_ = next_single;
+        written_ = SaturatingAdd(written_, size);
+        if (written) *written = size;
+        return S_OK;
+    }
+};
+
+// PULSE_7Z_SINK=0: every file written on 7-Zip's thread, as before.
+bool SinkWanted() {
+    wchar_t value[8]{};
+    const DWORD n = GetEnvironmentVariableW(L"PULSE_7Z_SINK", value, ARRAYSIZE(value));
+    return !(n && n < ARRAYSIZE(value) && value[0] == L'0');
+}
+#endif
+
 class Extraction final : public IArchiveExtractCallback, public ICryptoGetTextPassword, public RefCounted<Extraction> {
     fs::path root_, current_file_;
     const std::vector<Entry>& entries_;
@@ -876,6 +948,26 @@ class Extraction final : public IArchiveExtractCallback, public ICryptoGetTextPa
     uint64_t written_ = 0;
     struct DirTime { fs::path path; FILETIME time; };
     std::vector<DirTime> dirs_;
+#if PULSE_HAS_RUST_ARCHIVE
+    static constexpr uint64_t kSinkMaxBytes = 1u << 20;  // larger files: written directly
+    PulseSink* sink_ = nullptr;
+    std::unique_ptr<BufferOut, ComRelease<BufferOut>> buffer_;
+    uint64_t handed_files_ = 0, handed_bytes_ = 0;  // given to the writer, counted in files / written_
+    // Every file path taken so far (lower case): a name that comes again, or a
+    // folder over a file, fails here at once as CREATE_NEW and
+    // create_directories fail when each file is written in turn - and not by
+    // which writer thread happens to come first.
+    std::unordered_set<std::wstring> taken_;
+    bool Clashes(const fs::path& path, bool as_file) {
+        if (!sink_) return false;
+        const std::wstring full = Lower(path.wstring());
+        if (as_file && taken_.count(full)) return true;
+        const size_t root = Lower(root_.wstring()).size();
+        for (size_t at = full.find(L'\\', root + 1); at != std::wstring::npos; at = full.find(L'\\', at + 1))
+            if (taken_.count(full.substr(0, at))) return true;
+        return !as_file && taken_.count(full) != 0;
+    }
+#endif
     void Notify() { try { if (report_) report_(progress_); } catch (...) {} }
     bool MakeDirs(const fs::path& path) {
         std::error_code ec;
@@ -893,9 +985,38 @@ public:
           report_(report), password_(password), tracker_(tracker), outer_written_(outer_written) {
         progress_.total_bytes = total;
         progress_.total_items = items;
+#if PULSE_HAS_RUST_ARCHIVE
+        if (!test_ && pulse_archive_abi_version() >= 6 && SinkWanted()) sink_ = pulse_sink_open(UnzipThreads(), 64);
+#endif
     }
+    ~Extraction() override { FinishWrites(true); }
     uint64_t Written() const { return written_; }
+    // Waits for the files handed to the parallel writer (`drop`: discards the
+    // queued ones); a file it could not write fails the extraction as one
+    // 7-Zip's thread could not.
+    void FinishWrites(bool drop) noexcept {
+#if PULSE_HAS_RUST_ARCHIVE
+        if (!sink_) return;
+        if (drop) pulse_sink_stop(sink_);
+        PulseSinkOutcome outcome{};
+        if (pulse_sink_close(sink_, &outcome) != 0 && !drop) failed = true;
+        sink_ = nullptr;
+        // Count what reached the disk, as when each file is written in turn.
+        if (outcome.files < handed_files_) files -= std::min(files, handed_files_ - outcome.files);
+        if (outcome.bytes < handed_bytes_) written_ -= std::min(written_, handed_bytes_ - outcome.bytes);
+#else
+        (void)drop;
+#endif
+    }
     void CleanupIncomplete() noexcept {
+#if PULSE_HAS_RUST_ARCHIVE
+        if (buffer_) {
+            const bool spilled = buffer_->file != INVALID_HANDLE_VALUE;
+            buffer_->Close();
+            if (spilled) DeleteFileW(buffer_->Target().c_str());
+            buffer_.reset();
+        }
+#endif
         if (out_) {
             out_->Close();
             out_.reset();
@@ -951,6 +1072,10 @@ public:
             if (test_) return S_OK;
             if (!tracker_.CheckDisk(root_.wstring(), 0, false)) return E_ABORT;
             const fs::path path = root_ / entry.path;
+#if PULSE_HAS_RUST_ARCHIVE
+            if (Clashes(path, !entry.dir)) { failed = true; return E_FAIL; }
+            if (sink_ && !entry.dir) taken_.insert(Lower(path.wstring()));
+#endif
             if (entry.dir) {
                 if (!MakeDirs(path)) { failed = true; return E_FAIL; }
                 if (entry.modified) {
@@ -960,6 +1085,16 @@ public:
                 return S_OK;
             }
             if (!MakeDirs(archive_paths::Parent(path))) { failed = true; return E_FAIL; }
+#if PULSE_HAS_RUST_ARCHIVE
+            if (sink_ && entry.size <= kSinkMaxBytes) {
+                if (pulse_sink_status(sink_) != 0) { failed = true; return E_FAIL; }
+                buffer_.reset(new BufferOut(cancelled_, tracker_, root_.wstring(), written_, LongPath(path.wstring())));
+                buffer_->AddRef();
+                buffer_->data.reserve(static_cast<size_t>(entry.size));
+                *out = buffer_.get();
+                return S_OK;
+            }
+#endif
             HANDLE file = CreateFileW(LongPath(path.wstring()).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                                       FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
             if (file == INVALID_HANDLE_VALUE) { failed = true; return HRESULT_FROM_WIN32(GetLastError()); }
@@ -976,6 +1111,32 @@ public:
     HRESULT STDMETHODCALLTYPE SetOperationResult(Int32 result) noexcept override {
         const bool tracked = current_ < entries_.size() && wanted_[current_];
         const auto& entry = tracked ? entries_[current_] : Entry{};
+#if PULSE_HAS_RUST_ARCHIVE
+        if (buffer_) {
+            const bool ok = result == kOpOk && !tracker_.Exceeded() && !IsCancelled(cancelled_);
+            const DWORD keep = entry.attributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_ARCHIVE);
+            if (buffer_->file != INVALID_HANDLE_VALUE) {  // spilled: finished here, as below
+                if (ok && entry.modified) {
+                    FILETIME time{static_cast<DWORD>(entry.modified), static_cast<DWORD>(entry.modified >> 32)};
+                    SetFileTime(buffer_->file, nullptr, nullptr, &time);
+                }
+                buffer_->Close();
+                if (!ok) DeleteFileW(buffer_->Target().c_str());
+                else if (keep) SetFileAttributesW(buffer_->Target().c_str(), keep);
+            } else if (ok) {
+                if (pulse_sink_write(sink_, current_, buffer_->Target().c_str(), buffer_->data.data(), buffer_->data.size(),
+                                     entry.modified, keep) != 0) {
+                    written_ -= std::min<uint64_t>(written_, buffer_->data.size());
+                    failed = true;
+                    buffer_.reset();
+                    return E_FAIL;
+                }
+                if (tracked && !entry.dir) ++handed_files_;
+                handed_bytes_ += buffer_->data.size();
+            }
+            buffer_.reset();
+        }
+#endif
         if (out_) {
             const bool ok = result == kOpOk && !tracker_.Exceeded() && !IsCancelled(cancelled_);
             if (ok && entry.modified && out_->Handle() != INVALID_HANDLE_VALUE) {
@@ -1668,6 +1829,220 @@ std::optional<ExtractResult> ExtractZipRust(const std::wstring& path, const std:
         return std::nullopt;
     }
 }
+
+// ---- tar and tar.gz through native/pulse_archive ---------------------------
+// A .tar, or a .tgz / .tar.gz that 7-Zip would open through its gzip wrapper
+// into the tar inside, goes to the Rust reader: one pass over the archive
+// (inflated on the way, no temporary .tar), files written by several threads.
+// The reader shows each entry here first and this side decides as 7-Zip's
+// extraction does: links skipped and counted, folders made here, names, times
+// and selection as ReadEntry and ExtractFiltered take them (tar items carry no
+// Windows attributes). Whatever is not plainly fine - a name that is not
+// UTF-8, an unsafe path, a budget reached, an odd entry type, damage, a
+// failed write - stops the reader, empties the folder and leaves the archive
+// to 7-Zip, so its verdict and messages stand. PULSE_UNZIP_ENGINE=7z turns it
+// off with the ZIP reader.
+static_assert(sizeof(PulseTarEntry) == 64 && sizeof(PulseTarAction) == 24 && sizeof(PulseTarOutcome) == 40,
+              "shared with native/pulse_archive");
+
+struct TarProgress {
+    std::atomic<uint64_t> input{0}, bytes{0}, files{0};
+};
+static_assert(sizeof(TarProgress) == 24, "read by native/pulse_archive");
+
+// Whether 7-Zip would extract `path` as a tar: by name a .tar holding a tar
+// (not gzip data), or a gzip file whose one item, named in the gzip header
+// or after the file (".tgz" adding ".tar"), is a .tar it opens when wrappers
+// are expanded. Returns false for everything else.
+bool RustTarCandidate(const std::wstring& path, const Budget& budget) {
+    const auto name = fs::path(path).filename().wstring();
+    const auto ext = Extension(name);
+    if (ext != L"tar" && ext != L"tgz" && ext != L"gz") return false;
+    HANDLE file = CreateFileW(LongPath(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    uint8_t head[1024]{};
+    DWORD got = 0;
+    const BOOL read = ReadFile(file, head, sizeof(head), &got, nullptr);
+    CloseHandle(file);
+    if (!read || got < 18) return false;
+    const bool gzip = head[0] == 0x1F && head[1] == 0x8B && head[2] == 8;
+    if (ext == L"tar") return !gzip && got >= 512;
+    if (!gzip || !budget.expand_wrappers) return false;
+    // RFC 1952: FEXTRA, then FNAME (Latin-1 by the RFC, read by 7-Zip in the ANSI code page).
+    const uint8_t flags = head[3];
+    if (flags & 0xE0) return false;
+    size_t at = 10;
+    if (flags & 4) {
+        if (at + 2 > got) return false;
+        at += 2 + (head[at] | head[at + 1] << 8);
+    }
+    std::wstring inner;
+    if (flags & 8) {
+        size_t end = at;
+        while (end < got && head[end]) ++end;
+        if (end >= got) return false;  // a name too long to look at: 7-Zip's
+        const int len = static_cast<int>(end - at);
+        const int n = len ? MultiByteToWideChar(CP_ACP, 0, reinterpret_cast<const char*>(head + at), len, nullptr, 0) : 0;
+        inner.assign(n > 0 ? static_cast<size_t>(n) : 0, L'\0');
+        if (n > 0) MultiByteToWideChar(CP_ACP, 0, reinterpret_cast<const char*>(head + at), len, inner.data(), n);
+    }
+    if (inner.empty()) {
+        inner = fs::path(path).stem().wstring();
+        if (ext == L"tgz") inner += L".tar";
+    }
+    return Extension(inner) == L"tar" && SafeRelativePath(inner) && inner.find_first_of(L"\\/") == std::wstring::npos;
+}
+
+struct TarPlan {
+    fs::path root;
+    const Selection* selection;
+    const Budget& budget;
+    ExtractResult& result;
+    std::unordered_set<std::wstring> made;
+    struct DirTime { fs::path path; FILETIME time; };
+    std::vector<DirTime> dir_times;
+    std::wstring target;  // the file being handed over; lives until the next entry
+    uint64_t entries = 0, path_bytes = 0, total = 0;
+    bool MakeDirs(const fs::path& dir) {
+        if (!made.insert(Lower(dir.wstring())).second) return true;
+        std::error_code mk;
+        fs::create_directories(LongPath(dir.wstring()), mk);
+        return !mk || fs::is_directory(LongPath(dir.wstring()));
+    }
+};
+
+constexpr uint32_t kTarHandOver = 0x20000001;  // stop status: 7-Zip takes the archive
+
+uint32_t TarVisit(void* raw, const PulseTarEntry* e, PulseTarAction* action) noexcept {
+    auto& plan = *static_cast<TarPlan*>(raw);
+    const auto hand_over = [&] { action->stop_status = kTarHandOver; return static_cast<uint32_t>(PULSE_TAR_STOP); };
+    try {
+        if (++plan.entries > plan.budget.max_entries) return hand_over();
+        // 7-Zip reads tar names as UTF-8 only when every name in the archive is.
+        if (!e->name_len) return hand_over();
+        const char* bytes = reinterpret_cast<const char*>(e->name);
+        const int len = static_cast<int>(e->name_len);
+        const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes, len, nullptr, 0);
+        if (n <= 0) return hand_over();
+        std::wstring path(static_cast<size_t>(n), L'\0');
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes, len, path.data(), n);
+        if (path.find(L'\\') != std::wstring::npos || path.find(L'\0') != std::wstring::npos) return hand_over();
+        std::replace(path.begin(), path.end(), L'/', L'\\');
+        path = DropDotComponents(path);
+        if (path.empty()) return PULSE_TAR_SKIP;  // "./": the root itself
+        const bool dir = (e->flags & PULSE_TAR_DIR) != 0;
+        const bool link = e->typeflag == '1' || e->typeflag == '2';
+        if (!link && e->typeflag != '0' && e->typeflag != 0 && e->typeflag != '7' && e->typeflag != '5') return hand_over();
+        if (const Selection* selection = plan.selection) {
+            const bool picked = std::any_of(selection->entries.begin(), selection->entries.end(),
+                [&](const std::wstring& item) { return UnderOrSame(path, item); });
+            const auto& base = selection->base;
+            if (!picked || !UnderOrSame(path, base) || (!base.empty() && path.size() <= base.size())) return PULSE_TAR_SKIP;
+            if (!base.empty()) path.erase(0, base.size() + 1);
+        }
+        plan.path_bytes = SaturatingAdd(plan.path_bytes, static_cast<uint64_t>(path.size()) * sizeof(wchar_t));
+        if (plan.path_bytes > plan.budget.max_path_bytes) return hand_over();
+        if (link) { ++plan.result.skipped_links; return PULSE_TAR_SKIP; }
+        if (!SafeRelativePath(path)) return hand_over();
+        const fs::path target = plan.root / path;
+        // 7-Zip stamps every entry with its header time, 0 (1970) included.
+        uint64_t filetime = 0;
+        if (e->mtime > -11644473600ll && e->mtime < 900000000000ll)
+            filetime = static_cast<uint64_t>(e->mtime + 11644473600ll) * 10000000ull + e->mtime_ns / 100;
+        if (dir) {
+            if (!plan.MakeDirs(target)) return hand_over();
+            if (filetime) plan.dir_times.push_back({target, {static_cast<DWORD>(filetime), static_cast<DWORD>(filetime >> 32)}});
+            return PULSE_TAR_SKIP;
+        }
+        if (e->size > plan.budget.max_single_bytes) return hand_over();
+        plan.total = SaturatingAdd(plan.total, e->size);
+        if (plan.total > plan.budget.max_total_bytes) return hand_over();
+        if (!plan.MakeDirs(archive_paths::Parent(target))) return hand_over();
+        plan.target = LongPath(target.wstring());
+        action->target = plan.target.c_str();
+        action->filetime = filetime;
+        action->attributes = 0;
+        return PULSE_TAR_WRITE;
+    } catch (...) {
+        return hand_over();
+    }
+}
+
+std::optional<ExtractResult> ExtractTarRust(const std::wstring& path, const std::wstring& destination,
+                                            const Selection* selection, const Cancelled& cancelled,
+                                            const Report& report, const Budget& budget) {
+    if (pulse_archive_abi_version() < 6) return std::nullopt;
+    std::error_code ec;
+    if (!fs::is_directory(destination, ec) || !fs::is_empty(destination, ec)) return std::nullopt;
+    {
+        BudgetTracker tracker(budget);
+        if (!tracker.CheckDisk(destination, 0, true)) return std::nullopt;
+    }
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(LongPath(path).c_str(), GetFileExInfoStandard, &data)) return std::nullopt;
+    const uint64_t archive_size = (uint64_t(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+
+    ExtractResult result;
+    TarPlan plan{fs::path(destination), selection, budget, result};
+    // The reader runs on its own thread (entries come to TarVisit there); this
+    // one reports progress and passes cancellation on.
+    std::atomic<bool> stop{false};
+    TarProgress live;
+    PulseTarOutcome outcome{};
+    std::mutex lock;
+    std::condition_variable finished_cv;
+    bool finished = false;
+    {
+        struct Joiner {
+            std::thread t;
+            std::atomic<bool>& stop;
+            ~Joiner() { if (t.joinable()) { stop.store(true); t.join(); } }
+        } runner{{}, stop};
+        const std::wstring long_path = LongPath(path);
+        runner.t = std::thread([&] {
+            pulse_tar_extract(long_path.c_str(), UnzipThreads(), &stop, &live, TarVisit, &plan, &outcome);
+            std::lock_guard guard(lock);
+            finished = true;
+            finished_cv.notify_all();
+        });
+        Progress progress;
+        progress.total_bytes = archive_size;
+        for (unsigned tick = 0;; ++tick) {
+            if (tick % 4 == 0) {
+                progress.completed_bytes = std::min(live.input.load(std::memory_order_relaxed), archive_size);
+                progress.completed_items = progress.total_items = live.files.load(std::memory_order_relaxed);
+                try { if (report) report(progress); } catch (...) {}
+            }
+            if (IsCancelled(cancelled)) stop.store(true);
+            std::unique_lock guard(lock);
+            if (finished_cv.wait_for(guard, std::chrono::milliseconds(25), [&] { return finished; })) break;
+        }
+        runner.t.join();
+    }
+    if (outcome.status != 0) {
+        ClearDirectoryContents(destination);
+        if (outcome.kind == PULSE_TAR_FAIL_CANCELLED || IsCancelled(cancelled)) {
+            ExtractResult cancelled_result;
+            cancelled_result.status = Status::Cancelled;
+            cancelled_result.error = "Cancelled";
+            return cancelled_result;
+        }
+        return std::nullopt;  // damaged, unsupported, a refusal or a failed write: 7-Zip starts over
+    }
+    for (auto it = plan.dir_times.rbegin(); it != plan.dir_times.rend(); ++it) {
+        HANDLE dir = CreateFileW(LongPath(it->path.wstring()).c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if (dir != INVALID_HANDLE_VALUE) { SetFileTime(dir, nullptr, nullptr, &it->time); CloseHandle(dir); }
+    }
+    Progress done;
+    done.total_bytes = done.completed_bytes = archive_size;
+    done.total_items = done.completed_items = outcome.files;
+    try { if (report) report(done); } catch (...) {}
+    result.files = outcome.files;
+    result.bytes = outcome.bytes;
+    result.status = Status::Ok;
+    return result;
+}
 #endif
 
 ExtractResult ExtractFiltered(const std::wstring& path, const std::wstring& destination, bool test_only,
@@ -1675,16 +2050,23 @@ ExtractResult ExtractFiltered(const std::wstring& path, const std::wstring& dest
                               const AskPassword& ask, const Budget& budget) {
 #if PULSE_HAS_RUST_ARCHIVE
     if (!test_only && budget.max_duration_ms == 0 && RustUnzipWanted()) {
+        bool tar = false;
         try {
-            if (auto rust = ExtractZipRust(path, destination, selection, cancelled, report, budget)) {
+            tar = RustTarCandidate(path, budget);
+            if (tar) {
+                if (auto rust = ExtractTarRust(path, destination, selection, cancelled, report, budget)) {
+                    UnzipTrace("untar: rust");
+                    return std::move(*rust);
+                }
+            } else if (auto rust = ExtractZipRust(path, destination, selection, cancelled, report, budget)) {
                 UnzipTrace("unzip: rust");
                 return std::move(*rust);
             }
         } catch (...) {
-            // Before anything was written (afterwards ExtractZipRust empties the
-            // folder itself): 7-Zip below takes the archive.
+            // Before anything was written (afterwards the Rust paths empty the
+            // folder themselves): 7-Zip below takes the archive.
         }
-        UnzipTrace("unzip: 7-zip");
+        UnzipTrace(tar ? "untar: 7-zip" : "unzip: 7-zip");
     }
 #endif
     ExtractResult result;
@@ -1790,6 +2172,7 @@ ExtractResult ExtractFiltered(const std::wstring& path, const std::wstring& dest
         const HRESULT extracted = indices.empty() ? S_OK
             : opened.archive->Extract(indices.data(), static_cast<UInt32>(indices.size()), test_only ? 1 : 0, callback.get());
         callback->CleanupIncomplete();
+        callback->FinishWrites(IsCancelled(cancelled) || password.refused || tracker.Exceeded() || extracted == E_ABORT);
         if (password.refused) {
             callback.reset();
             if (!test_only) ClearDirectoryContents(destination);
@@ -2260,9 +2643,14 @@ bool SerialReads(const std::vector<Item>& items) {
 
 // Writes `items` to `target` (which must not exist, as 7-Zip's CREATE_NEW
 // requires): the Rust engine writes a hidden temporary beside it that then
-// takes the name without replacing anything.
+// takes the name without replacing anything. `tar`: a .tar (level 0) or a
+// .tar.gz instead of a ZIP. The tar is GNU style as 7-Zip writes it (UTF-8
+// names, long-name records); the gzip is one member deflated in pieces on
+// every core (pigz's way) where 7-Zip writes a temporary .tar first and then
+// deflates it on one core.
 Status WriteZipRust(const std::vector<Item>& items, uint64_t total, unsigned level, const std::wstring& target,
-                    std::vector<std::wstring>& outputs, std::string& error, const Cancelled& cancelled, const Report& report) {
+                    std::vector<std::wstring>& outputs, std::string& error, const Cancelled& cancelled, const Report& report,
+                    bool tar = false) {
     if (GetFileAttributesW(LongPath(target).c_str()) != INVALID_FILE_ATTRIBUTES) { error = "cannot create the archive file"; return Status::IoError; }
     const std::wstring temp = target + L".pulse-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".tmp";
     std::vector<std::wstring> paths(items.size()), names(items.size());
@@ -2312,7 +2700,15 @@ Status WriteZipRust(const std::vector<Item>& items, uint64_t total, unsigned lev
         try { if (c.report) c.report(c.progress); } catch (...) {}
     };
     PulseZipOutcome outcome{};
-    pulse_zip_create(LongPath(temp).c_str(), entries.data(), entries.size(), &options, &context.stop, on_progress, &context, &outcome);
+    if (tar) {
+        PulseTarOptions tar_options{};
+        tar_options.threads = options.threads;
+        tar_options.level = level ? options.level : 0;
+        tar_options.serial_reads = options.serial_reads;
+        pulse_tar_create(LongPath(temp).c_str(), entries.data(), entries.size(), &tar_options, &context.stop, on_progress, &context, &outcome);
+    } else {
+        pulse_zip_create(LongPath(temp).c_str(), entries.data(), entries.size(), &options, &context.stop, on_progress, &context, &outcome);
+    }
     if (outcome.status != 0 || IsCancelled(cancelled)) {
         SetFileAttributesW(LongPath(temp).c_str(), FILE_ATTRIBUTE_NORMAL);
         DeleteFileW(LongPath(temp).c_str());
@@ -2399,13 +2795,23 @@ CreateResult Create(const std::vector<std::wstring>& sources, const std::wstring
 #if PULSE_HAS_RUST_ARCHIVE
         const bool rust_zip = options.format == Format::Zip && options.password.empty() && options.volume_size == 0 &&
                               options.level > 0 && pulse_archive_abi_version() >= 5 && RustZipWanted();
+        // .tar and .tar.gz (no volumes) the same way; level 0 of a .tar.gz is
+        // 7-Zip's fastest gzip, as below.
+        const bool rust_tar = (options.format == Format::Tar || options.format == Format::TarGz) && options.password.empty() &&
+                              options.volume_size == 0 && pulse_archive_abi_version() >= 6 && RustZipWanted();
 #else
-        const bool rust_zip = false;
+        const bool rust_zip = false, rust_tar = false;
 #endif
         if (rust_zip) {
 #if PULSE_HAS_RUST_ARCHIVE
             status = WriteZipRust(items, total, options.level, target.wstring(), result.outputs, result.error, cancelled, report);
             UnzipTrace("zip: rust");
+#endif
+        } else if (rust_tar) {
+#if PULSE_HAS_RUST_ARCHIVE
+            const unsigned tar_level = options.format == Format::Tar ? 0u : options.level ? options.level : 1u;
+            status = WriteZipRust(items, total, tar_level, target.wstring(), result.outputs, result.error, cancelled, report, true);
+            UnzipTrace(options.format == Format::Tar ? "tar: rust" : "tgz: rust");
 #endif
         } else if (!tarred) {
             status = Write(options.format == Format::Zip ? L"zip" : options.format == Format::Tar ? L"tar" : L"7z", items, total,
@@ -2457,15 +2863,121 @@ CreateResult Create(const std::vector<std::wstring>& sources, const std::wstring
     return result;
 }
 
+#if PULSE_HAS_RUST_ARCHIVE
+namespace {
+// ---- checksums through native/pulse_archive -------------------------------
+// CRC32 (PCLMULQDQ), SHA-1 and SHA-256 by the Rust engine: the three digests
+// of a big file on three threads, several files at once on SSDs. Same values,
+// same per-file messages as the loop below, which PULSE_HASH_ENGINE=7z (or an
+// older engine) keeps.
+static_assert(sizeof(PulseChecksumItem) == 80, "shared with native/pulse_archive");
+
+bool RustHashWanted() {
+    wchar_t value[16]{};
+    const DWORD n = GetEnvironmentVariableW(L"PULSE_HASH_ENGINE", value, ARRAYSIZE(value));
+    return !(n && n < ARRAYSIZE(value) && (_wcsicmp(value, L"7z") == 0 || _wcsicmp(value, L"7zip") == 0 ||
+                                           _wcsicmp(value, L"cpp") == 0));
+}
+
+std::vector<HashResult> HashRust(const std::vector<std::wstring>& files, std::vector<char> folder, uint64_t total,
+                                 const Cancelled& cancelled, const Report& report) {
+    std::vector<std::wstring> paths(files.size());
+    std::vector<PulseChecksumItem> items;
+    std::vector<size_t> slot(files.size(), SIZE_MAX);
+    std::vector<Item> sources;
+    for (size_t i = 0; i < files.size(); ++i) {
+        if (folder[i]) continue;  // CreateFileW refuses a folder: "cannot open", as below
+        paths[i] = LongPath(files[i]);
+        slot[i] = items.size();
+        PulseChecksumItem item{};
+        item.path = paths[i].c_str();
+        items.push_back(item);
+        Item source;
+        source.path = files[i];
+        sources.push_back(std::move(source));
+    }
+    const unsigned cores = std::thread::hardware_concurrency();
+    const uint32_t threads = SerialReads(sources) ? 1u : std::clamp(cores ? cores : 4u, 1u, 8u);
+    std::atomic<bool> stop{false};
+    std::atomic<uint64_t> done{0};
+    std::mutex lock;
+    std::condition_variable finished_cv;
+    bool finished = false;
+    {
+        struct Joiner {
+            std::thread t;
+            std::atomic<bool>& stop;
+            ~Joiner() { if (t.joinable()) { stop.store(true); t.join(); } }
+        } runner{{}, stop};
+        runner.t = std::thread([&] {
+            pulse_checksum_files(items.data(), items.size(), threads, &stop, &done);
+            std::lock_guard guard(lock);
+            finished = true;
+            finished_cv.notify_all();
+        });
+        Progress progress;
+        progress.total_items = files.size();
+        progress.total_bytes = total;
+        for (unsigned tick = 0;; ++tick) {
+            if (tick % 4 == 0 && report) {
+                progress.completed_bytes = std::min(done.load(std::memory_order_relaxed), total);
+                try { report(progress); } catch (...) {}
+            }
+            if (IsCancelled(cancelled)) stop.store(true);
+            std::unique_lock guard(lock);
+            if (finished_cv.wait_for(guard, std::chrono::milliseconds(25), [&] { return finished; })) break;
+        }
+        runner.t.join();
+    }
+    std::vector<HashResult> results;
+    results.reserve(files.size());
+    for (size_t i = 0; i < files.size(); ++i) {
+        HashResult result;
+        result.path = files[i];
+        if (slot[i] == SIZE_MAX) {
+            result.error = "cannot open";
+        } else {
+            const PulseChecksumItem& item = items[slot[i]];
+            if (item.status == PULSE_CHECKSUM_CANCELLED) return results;  // as below: the finished ones
+            result.size = item.size;
+            if (item.status == PULSE_CHECKSUM_OPEN) result.error = "cannot open";
+            else if (item.status != PULSE_CHECKSUM_OK) result.error = "read failed";
+            else {
+                char text[9];
+                sprintf_s(text, "%08x", item.crc32);
+                result.crc32 = text;
+                result.sha1 = Hex(item.sha1, sizeof(item.sha1));
+                result.sha256 = Hex(item.sha256, sizeof(item.sha256));
+            }
+        }
+        results.push_back(std::move(result));
+    }
+    Progress progress;
+    progress.total_items = progress.completed_items = files.size();
+    progress.total_bytes = progress.completed_bytes = total;
+    try { if (report) report(progress); } catch (...) {}
+    return results;
+}
+} // namespace
+#endif
+
 std::vector<HashResult> Hash(const std::vector<std::wstring>& files, const Cancelled& cancelled, const Report& report) {
     std::vector<HashResult> results;
     Progress progress;
     progress.total_items = files.size();
-    for (const auto& file : files) {
+    std::vector<char> folder(files.size(), 0);
+    for (size_t i = 0; i < files.size(); ++i) {
         WIN32_FILE_ATTRIBUTE_DATA data{};
-        if (GetFileAttributesExW(LongPath(file).c_str(), GetFileExInfoStandard, &data) && !(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
-            progress.total_bytes += (uint64_t(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+        if (!GetFileAttributesExW(LongPath(files[i]).c_str(), GetFileExInfoStandard, &data)) continue;
+        if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) folder[i] = 1;
+        else progress.total_bytes += (uint64_t(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
     }
+#if PULSE_HAS_RUST_ARCHIVE
+    if (pulse_archive_abi_version() >= 6 && RustHashWanted()) {
+        UnzipTrace("hash: rust");
+        return HashRust(files, std::move(folder), progress.total_bytes, cancelled, report);
+    }
+#endif
     std::vector<uint8_t> buffer(1u << 20);
     for (const auto& file : files) {
         HashResult item;

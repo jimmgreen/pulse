@@ -151,11 +151,11 @@ fn lock(m: &Mutex<Shared>) -> std::sync::MutexGuard<'_, Shared> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-fn os_error(error: &io::Error) -> u32 {
+pub(crate) fn os_error(error: &io::Error) -> u32 {
     error.raw_os_error().map(|code| code as u32).unwrap_or(ERROR_INTERNAL_ERROR)
 }
 
-fn read_at(file: &File, buf: &mut [u8], mut offset: u64) -> io::Result<usize> {
+pub(crate) fn read_at(file: &File, buf: &mut [u8], mut offset: u64) -> io::Result<usize> {
     let mut got = 0;
     while got < buf.len() {
         match file.seek_read(&mut buf[got..], offset) {
@@ -171,7 +171,7 @@ fn read_at(file: &File, buf: &mut [u8], mut offset: u64) -> io::Result<usize> {
     Ok(got)
 }
 
-fn open_source(path: &OsString) -> io::Result<File> {
+pub(crate) fn open_source(path: &OsString) -> io::Result<File> {
     OpenOptions::new().read(true).share_mode(FILE_SHARE_ALL).open(path)
 }
 
@@ -191,7 +191,7 @@ fn read_piece(entry: &Entry, task: &Task, serial: Option<&Mutex<()>>) -> Result<
 }
 
 /// Raw deflate of `data`; ends on a sync flush unless `last`.
-fn deflate(z: &mut Compress, dictionary: &[u8], data: &[u8], last: bool) -> Result<Vec<u8>, u32> {
+pub(crate) fn deflate(z: &mut Compress, dictionary: &[u8], data: &[u8], last: bool) -> Result<Vec<u8>, u32> {
     z.reset();
     if !dictionary.is_empty() {
         z.set_dictionary(dictionary).map_err(|_| ERROR_INTERNAL_ERROR)?;

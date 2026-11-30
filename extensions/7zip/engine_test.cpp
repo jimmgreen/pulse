@@ -270,9 +270,24 @@ static int Run() {
         auto cross_layer = engine::DefaultExtractBudget();
         cross_layer.min_free_disk_bytes = 0;
         cross_layer.max_total_bytes = 300 * 1024;
+        // 7-Zip writes the inner tar to a temporary file first and charges both layers.
+        SetEnvironmentVariableW(L"PULSE_UNZIP_ENGINE", L"7z");
         const auto cross_hit = engine::Extract(tgz_path, dest.wstring(), false, never, quiet, {}, cross_layer);
+        SetEnvironmentVariableW(L"PULSE_UNZIP_ENGINE", nullptr);
         Check(cross_hit.status == engine::Status::LimitReached && fs::is_empty(dest) && fs::is_empty(root / L"tmp"),
               "Extract shares max_total_bytes across outer wrapper temp and final files");
+        // The tar reader of native/pulse_archive (when built in) streams through the
+        // gzip with no temporary tar: only the final files count, and are still capped.
+        dest = Fresh(root, L"xbudget-stream");
+        const auto streamed = engine::Extract(tgz_path, dest.wstring(), false, never, quiet, {}, cross_layer);
+        Check(streamed.status == engine::Status::Ok || streamed.status == engine::Status::LimitReached,
+              "a tar.gz within max_total_bytes for its final files extracts (streamed) or stops (7-Zip's layers)");
+        dest = Fresh(root, L"xbudget-final");
+        auto final_cap = cross_layer;
+        final_cap.max_total_bytes = 150 * 1024;
+        const auto final_hit = engine::Extract(tgz_path, dest.wstring(), false, never, quiet, {}, final_cap);
+        Check(final_hit.status == engine::Status::LimitReached && fs::is_empty(dest) && fs::is_empty(root / L"tmp"),
+              "Extract stops a tar.gz whose final files exceed max_total_bytes and cleans partial output");
 
         dest = Fresh(root, L"xbudget-single");
         auto small_single = engine::DefaultExtractBudget();

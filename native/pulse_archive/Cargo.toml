@@ -3,7 +3,7 @@ name = "pulse_archive"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Pulse's archive engine: parallel ZIP writing (C ABI, linked into pulse.exe)"
+description = "Pulse's archive engine: parallel ZIP and tar both ways, checksums (C ABI)"
 
 [lib]
 crate-type = ["rlib"]
@@ -13,4 +13,7 @@ crate-type = ["rlib"]
 # keeps set_dictionary for the chunk priming.
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 crc32fast = "1.4"
+# The checksum command: SHA-NI on CPUs that have it (detected at run time).
+sha1 = "0.10"
+sha2 = "0.10"
 
