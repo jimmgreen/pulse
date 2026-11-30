@@ -49,12 +49,17 @@ struct SharedGraphics {
     ComPtr<IDXGIDevice1> dxgi;
     ComPtr<ID2D1Factory1> factory;
     ComPtr<ID2D1Device> d2d;
+    ComPtr<IDCompositionDevice> dcomp;
     unsigned users = 0;
 };
 thread_local SharedGraphics* t_shared_graphics = nullptr;
 
 HRESULT CreateD3DDevice(ComPtr<ID3D11Device>& device) {
-    UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    // Pulse submits little work per frame, all from its UI threads. The
+    // driver's own threading buys nothing for that and costs ~24 threads and
+    // 10 MB of heaps on NVIDIA drivers, so it stays off.
+    UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT |
+                 D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
 #ifdef _DEBUG
     flags |= D3D11_CREATE_DEVICE_DEBUG;
 #endif
@@ -157,13 +162,7 @@ bool Compositor::Init(HWND hwnd) {
 void Compositor::Shutdown() {
     t_compositors.erase(std::remove(t_compositors.begin(), t_compositors.end(), this), t_compositors.end());
     if (!dc_.get() && !d3dDevice_.get()) return; // already shut down
-    SharedGraphics* shared = t_shared_graphics;
-    if (shared && d3dDevice_.get() && d3dDevice_.get() == shared->d3d.get() &&
-        --shared->users == 0) {
-        // Last window on this thread: the device goes away with it.
-        t_shared_graphics = nullptr;
-        delete shared;
-    }
+    ReleaseSharedThreadDevices(d3dDevice_.get());
     if (lumaText_) lumaText_->Shutdown();
     frameCopy_.reset();
     held_.reset();
@@ -189,11 +188,13 @@ void Compositor::Shutdown() {
     smallFormat_.reset();
     headerFormat_.reset();
     tabFormat_.reset();
+    tabActiveFormat_.reset();
     addressFormat_.reset();
     iconFormat_.reset();
     transparentComposition_ = false;
     hwnd_ = nullptr;
     device_lost_ = false;
+    hibernated_ = false;
 }
 
 void Compositor::PrefetchSharedDevice() {
@@ -221,6 +222,74 @@ void Compositor::PrefetchSharedDevice() {
     } catch (...) {
         std::lock_guard<std::mutex> lock(prefetch.mutex);
         prefetch.done = true;  // InitD3D creates the device itself
+    }
+}
+
+bool Compositor::AcquireSharedThreadDevices(SharedThreadDevices& out) {
+    out = {};
+    SharedGraphics* shared = t_shared_graphics;
+    if (shared && shared->d3d->GetDeviceRemovedReason() != S_OK) {
+        t_shared_graphics = nullptr;
+        delete shared;
+        shared = nullptr;
+    }
+    if (!shared) {
+        auto created = std::make_unique<SharedGraphics>();
+        created->d3d = TakePrefetchedDevice();
+        if (created->d3d.get() && created->d3d->GetDeviceRemovedReason() != S_OK) created->d3d.reset();
+        if (!created->d3d.get() && FAILED(CreateD3DDevice(created->d3d))) return false;
+        if (FAILED(created->d3d->QueryInterface(&created->dxgi))) return false;
+        // Latency 2 allows a secondary tool/progress swap chain on the same UI
+        // thread to submit without forcing mid-scene D3D11 stalls on the main window.
+        created->dxgi->SetMaximumFrameLatency(2);
+
+        D2D1_FACTORY_OPTIONS opts{};
+#ifdef _DEBUG
+        opts.debugLevel = D2D1_DEBUG_LEVEL_INFORMATION;
+#endif
+        if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1),
+                &opts, reinterpret_cast<void**>(&created->factory)))) {
+            return false;
+        }
+        if (FAILED(created->factory->CreateDevice(created->dxgi.get(), &created->d2d))) return false;
+        shared = created.release();
+        t_shared_graphics = shared;
+    }
+    if (!shared->dcomp.get()) {
+        DCompositionCreateDevice(shared->dxgi.get(), __uuidof(IDCompositionDevice),
+            reinterpret_cast<void**>(&shared->dcomp));
+    }
+    ++shared->users;
+    out.d3d = shared->d3d.get();
+    out.dxgi = shared->dxgi.get();
+    out.d2d_factory = shared->factory.get();
+    out.d2d = shared->d2d.get();
+    out.dcomp = shared->dcomp.get();
+    return true;
+}
+
+HRESULT Compositor::CreateCompositionOnlyDevice(IDCompositionDevice** out) noexcept {
+    if (!out) return E_POINTER;
+    *out = nullptr;
+    using CreateDevice2Fn = HRESULT(WINAPI*)(IUnknown*, REFIID, void**);
+    static const auto create2 = []() noexcept -> CreateDevice2Fn {
+        HMODULE mod = GetModuleHandleW(L"dcomp.dll");
+        if (!mod) mod = LoadLibraryExW(L"dcomp.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        return mod ? reinterpret_cast<CreateDevice2Fn>(
+            reinterpret_cast<void*>(GetProcAddress(mod, "DCompositionCreateDevice2"))) : nullptr;
+    }();
+    if (create2) {
+        const HRESULT hr2 = create2(nullptr, __uuidof(IDCompositionDevice), reinterpret_cast<void**>(out));
+        if (SUCCEEDED(hr2) && *out) return hr2;
+    }
+    return DCompositionCreateDevice(nullptr, __uuidof(IDCompositionDevice), reinterpret_cast<void**>(out));
+}
+
+void Compositor::ReleaseSharedThreadDevices(ID3D11Device* d3d) noexcept {
+    SharedGraphics* shared = t_shared_graphics;
+    if (shared && d3d && d3d == shared->d3d.get() && --shared->users == 0) {
+        t_shared_graphics = nullptr;
+        delete shared;
     }
 }
 
@@ -263,6 +332,10 @@ bool Compositor::InitD3D() {
         if (!CheckGraphics(hr, L"D2D CreateDevice")) return false;
         shared = created.release();
         t_shared_graphics = shared;
+    }
+    if (!shared->dcomp.get()) {
+        DCompositionCreateDevice(shared->dxgi.get(), __uuidof(IDCompositionDevice),
+            reinterpret_cast<void**>(&shared->dcomp));
     }
     // Init without Shutdown keeps its existing share of the device.
     if (d3dDevice_.get() != shared->d3d.get()) ++shared->users;
@@ -422,6 +495,16 @@ bool Compositor::CreateSwapChain() {
 
     HRESULT hr = DCompositionCreateDevice(dxgiDevice_.get(), __uuidof(IDCompositionDevice),
         reinterpret_cast<void**>(&compositionDevice_));
+    if (FAILED(hr)) {
+        // A shared thread IDXGIDevice may already be bound to another IDCompositionDevice
+        // (e.g. DesktopRenderer's virtual surface); a composition-only device accepts
+        // CreateSwapChainForComposition swap chains without owning a rendering device.
+        hr = CreateCompositionOnlyDevice(&compositionDevice_);
+    }
+    if (FAILED(hr) && t_shared_graphics && t_shared_graphics->dcomp.get()) {
+        AssignRef(compositionDevice_, t_shared_graphics->dcomp.get());
+        hr = S_OK;
+    }
     if (SUCCEEDED(hr)) {
         hr = factory->CreateSwapChainForComposition(
             d3dDevice_.get(), &desc, nullptr, &swapChain_);
@@ -468,7 +551,11 @@ bool Compositor::PartialRedrawEnabled() {
 }
 
 void Compositor::ResizeSwapChain() {
-    if (!swapChain_.get() || width_ <= 0 || height_ <= 0) return;
+    ResizeSwapChainTo(width_, height_);
+}
+
+bool Compositor::ResizeSwapChainTo(int width, int height) {
+    if (!swapChain_.get() || width <= 0 || height <= 0) return false;
     full_next_ = true;
     frameCopy_.reset();
     held_.reset();
@@ -487,12 +574,12 @@ void Compositor::ResizeSwapChain() {
     // size is already recorded, so nothing would ask for it again and every
     // frame would draw into no target (a white window after the monitor it
     // was on went away).
-    HRESULT hr = swapChain_->ResizeBuffers(0, (UINT)width_, (UINT)height_,
+    HRESULT hr = swapChain_->ResizeBuffers(0, static_cast<UINT>(width), static_cast<UINT>(height),
         DXGI_FORMAT_UNKNOWN, 0);
     if (FAILED(hr)) {
         CheckGraphics(hr, L"ResizeBuffers");
         NotifyDeviceLost(hr);
-        return;
+        return false;
     }
 
     ComPtr<IDXGISurface> surface;
@@ -500,7 +587,7 @@ void Compositor::ResizeSwapChain() {
     if (FAILED(hr)) {
         CheckGraphics(hr, L"SwapChain GetBuffer");
         NotifyDeviceLost(hr);
-        return;
+        return false;
     }
     // Layout, hit-testing, and text formats already apply the window scale.
     // Keep the D2D target at 96 DPI so per-monitor scaling happens exactly once.
@@ -515,15 +602,56 @@ void Compositor::ResizeSwapChain() {
     if (FAILED(hr)) {
         CheckGraphics(hr, L"CreateBitmapFromDxgiSurface");
         NotifyDeviceLost(hr);
-        return;
+        return false;
     }
     dc_->SetTarget(targetBitmap_.get());
+    return true;
 }
 
 void Compositor::Resize(int width, int height) {
     width_ = width;
     height_ = height;
+    if (width > 0 && height > 0) hibernated_ = false;
     if (swapChain_.get()) ResizeSwapChain();
+}
+
+void Compositor::HibernateHiddenSurface() noexcept {
+    if (lumaText_) lumaText_->TrimCaches();
+    frameCopy_.reset();
+    held_.reset();
+    if (!hwnd_ || IsWindowVisible(hwnd_) || !swapChain_.get() || !dc_.get()) return;
+    if (!hibernated_ && (width_ > 1 || height_ > 1)) {
+        if (ResizeSwapChainTo(1, 1)) {
+            hibernated_ = true;
+        }
+    }
+    full_next_ = true;
+}
+
+void Compositor::EnsureAwake() noexcept {
+    if (!hibernated_) return;
+    hibernated_ = false;
+    if (swapChain_.get() && width_ > 0 && height_ > 0) {
+        ResizeSwapChainTo(width_, height_);
+    }
+    full_next_ = true;
+}
+
+void Compositor::TrimThreadGraphicsForBackground() noexcept {
+    for (Compositor* comp : t_compositors) {
+        if (comp) comp->HibernateHiddenSurface();
+    }
+    if (t_shared_graphics) {
+        if (t_shared_graphics->d2d.get()) {
+            t_shared_graphics->d2d->ClearResources(0);
+        }
+        ComPtr<IDXGIDevice3> dxgi3;
+        if (t_shared_graphics->dxgi.get() &&
+            SUCCEEDED(t_shared_graphics->dxgi->QueryInterface(IID_PPV_ARGS(&dxgi3))) &&
+            dxgi3.get()) {
+            dxgi3->Trim();
+        }
+    }
 }
 
 bool Compositor::UpdateTextRenderingParams(HMONITOR monitor) {
@@ -621,7 +749,7 @@ bool Compositor::FrameCopyEnabled() noexcept {
     return g_frame_copy_enabled.load(std::memory_order_relaxed);
 }
 
-void Compositor::CopyFrame() {
+void Compositor::CopyFrame(const RECT* dirty) {
     if (!FrameCopyEnabled() || !dc_.get() || !targetBitmap_.get()) {
         frameCopy_.reset();
         return;
@@ -635,9 +763,21 @@ void Compositor::CopyFrame() {
         const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
             targetBitmap_->GetPixelFormat(), 96.0f, 96.0f);
         if (FAILED(dc_->CreateBitmap(size, nullptr, 0, &props, &frameCopy_))) return;
+        dirty = nullptr;
     }
-    // GPU to GPU; the frame's drawing has already ended.
-    if (FAILED(frameCopy_->CopyFromBitmap(nullptr, targetBitmap_.get(), nullptr)))
+    // Present1 repairs pixels outside the dirty region during presentation.
+    // A pre-Present whole-buffer copy can therefore contain stale pixels.
+    // Preserve our coherent snapshot outside the region actually redrawn.
+    D2D1_RECT_U source{};
+    D2D1_POINT_2U destination{};
+    if (dirty) {
+        source = D2D1::RectU(static_cast<UINT32>(std::max<LONG>(0, dirty->left)),
+            static_cast<UINT32>(std::max<LONG>(0, dirty->top)),
+            std::min<UINT32>(size.width, static_cast<UINT32>(std::max<LONG>(0, dirty->right))),
+            std::min<UINT32>(size.height, static_cast<UINT32>(std::max<LONG>(0, dirty->bottom))));
+        destination = D2D1::Point2U(source.left, source.top);
+    }
+    if (FAILED(frameCopy_->CopyFromBitmap(dirty ? &destination : nullptr, targetBitmap_.get(), dirty ? &source : nullptr)))
         frameCopy_.reset();
     else
         ++frameCopySerial_;
@@ -698,10 +838,12 @@ HRESULT Compositor::Present(const RECT* dirty) {
     if (inject_failure) return E_FAIL;
 #endif
     if (device_lost_) return DXGI_ERROR_DEVICE_REMOVED;
+    EnsureAwake();
+    const bool partial = dirty && CanPresentPartial();
     if (hwnd_) UpdateTextRenderingParams(
         MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST));
     PULSE_PICKER_TRACE_POINT("copy-frame-before");
-    CopyFrame();
+    CopyFrame(partial ? dirty : nullptr);
     PULSE_PICKER_TRACE_POINT("copy-frame-after");
     if (captureNext_) {
         captureNext_ = false;
@@ -716,17 +858,17 @@ HRESULT Compositor::Present(const RECT* dirty) {
     }
     HRESULT hr = E_UNEXPECTED;
     if (swapChain_.get()) {
-        if (dirty && CanPresentPartial()) {
+        if (partial) {
             DXGI_PRESENT_PARAMETERS params{};
             RECT rect = *dirty;
             params.DirtyRectsCount = 1;
             params.pDirtyRects = &rect;
             PULSE_PICKER_TRACE_POINT("swapchain-present-partial-before");
-            hr = swapChain_->Present1(1, 0, &params);
+            hr = swapChain_->Present1(sync_interval_, 0, &params);
             PULSE_PICKER_TRACE_POINT("swapchain-present-partial-after");
         } else {
             PULSE_PICKER_TRACE_POINT("swapchain-present-before");
-            hr = swapChain_->Present(1, 0);
+            hr = swapChain_->Present(sync_interval_, 0);
             PULSE_PICKER_TRACE_POINT("swapchain-present-after");
         }
     }
@@ -768,6 +910,7 @@ bool Compositor::Recover() {
 }
 
 bool Compositor::SaveSnapshot(const wchar_t* path) {
+    EnsureAwake();
     if (!dc_.get() || !targetBitmap_.get()) return false;
     // Present rotates flip-model buffers. A pre-Present frame copy identifies
     // the frame actually drawn, rather than the next writable back buffer.
@@ -830,13 +973,14 @@ void Compositor::RecreateTextFormats(float scale) {
     // A new compositor owns no old formats: its first initialization must
     // not discard the other windows' already measured text.
     if (TextOptimizationBaselineForTest() || textFormat_.get() || fileNameFormat_.get() || smallFormat_.get() ||
-        headerFormat_.get() || tabFormat_.get() || addressFormat_.get() || iconFormat_.get())
+        headerFormat_.get() || tabFormat_.get() || tabActiveFormat_.get() || addressFormat_.get() || iconFormat_.get())
         typography::InvalidateMeasurements();
     textFormat_.reset();
     fileNameFormat_.reset();
     smallFormat_.reset();
     headerFormat_.reset();
     tabFormat_.reset();
+    tabActiveFormat_.reset();
     addressFormat_.reset();
     iconFormat_.reset();
     CreateFormat(dwriteFactory_.get(), 14.0f * scale, DWRITE_FONT_WEIGHT_NORMAL,
@@ -855,6 +999,12 @@ void Compositor::RecreateTextFormats(float scale) {
     if (tabFormat_.get()) {
         tabFormat_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         tabFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    }
+    CreateFormat(dwriteFactory_.get(), 13.0f * scale, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        typography::FontRole::Text, tabActiveFormat_);
+    if (tabActiveFormat_.get()) {
+        tabActiveFormat_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        tabActiveFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     }
     CreateFormat(dwriteFactory_.get(), 14.0f * scale, DWRITE_FONT_WEIGHT_NORMAL,
         typography::FontRole::Text, addressFormat_);

@@ -41,7 +41,10 @@ struct FfmpegMediaInfo {
 };
 
 // Backend-only, bounded/cancellable capability probe, cached by executable identity.
-bool FfmpegSubtitleFilters(const std::wstring& ffmpeg, const std::atomic<bool>* stop = nullptr);
+// cached_only: answers from the cache at once (known = false when it has no
+// answer yet) and works a missing one out on a background thread.
+bool FfmpegSubtitleFilters(const std::wstring& ffmpeg, const std::atomic<bool>* stop = nullptr,
+                           bool cached_only = false, bool* known = nullptr);
 bool ParseFfmpegSubtitleFilters(std::string_view output);
 
 // Runs "ffmpeg -i" once (at most 8 s). False when ffmpeg cannot read the file.

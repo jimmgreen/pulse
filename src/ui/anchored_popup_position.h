@@ -3,9 +3,12 @@
 #include <algorithm>
 
 namespace pulse::ui {
+// align_right: the card's right edge lines up with the anchor's (a "..."
+// button at the right end of a header), above or below it.
 inline RECT AnchoredPopupPosition(RECT anchor, RECT work, int width, int height,
-                                  int shadow, int gap, bool above) {
-    int x = above ? anchor.left + (anchor.right - anchor.left - width) / 2 : anchor.left - shadow;
+                                  int shadow, int gap, bool above, bool align_right = false) {
+    int x = align_right ? anchor.right + shadow - width
+          : above ? anchor.left + (anchor.right - anchor.left - width) / 2 : anchor.left - shadow;
     const int upper = anchor.top - gap + shadow - height;
     const int lower = anchor.bottom + gap - shadow;
     int y = above ? upper : lower;
