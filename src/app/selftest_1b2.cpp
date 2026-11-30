@@ -9645,6 +9645,46 @@ void TestDetailsPreviewInteraction() {
         }
     }
 
+    // 侧边栏位置 右侧: the sidebar column mirrors onto the right edge; panes and
+    // details keep their widths and move left of it. Left stays the default.
+    {
+        ui::MainRenderer renderer;
+        renderer.SetScale(1.0f);
+        renderer.SetDetailsPanelVisible(true);
+        renderer.SetDetailsPanelWidth(320.0f);
+        renderer.SetSidebarWidthDip(224.0f);
+        constexpr float kW = 1600.0f, kH = 900.0f;
+        const auto left_sb = renderer.SidebarRect(kW, kH);
+        const auto left_content = renderer.ContentRect(kW, kH);
+        const auto left_details = renderer.DetailsPanelRect(kW, kH);
+        Check(!renderer.SidebarOnRight() && left_sb.left == 0.0f && std::abs(left_sb.right - 224.0f) < 0.5f,
+            L"sidebar side: the sidebar starts on the left");
+        ui::MainRenderer::UiChromeFlags chrome;
+        chrome.sidebar_side = 1;
+        renderer.SetUiChrome(chrome);
+        const auto sb = renderer.SidebarRect(kW, kH);
+        const auto content = renderer.ContentRect(kW, kH);
+        const auto details = renderer.DetailsPanelRect(kW, kH);
+        Check(renderer.SidebarOnRight() && std::abs(sb.right - kW) < 0.5f && std::abs(sb.left - (kW - 224.0f)) < 0.5f &&
+              sb.top == left_sb.top && sb.bottom == left_sb.bottom,
+            L"sidebar side: right mirrors the column onto the right edge");
+        Check(std::abs(content.left - renderer.Margin()) < 0.5f && content.right <= details.left + 0.5f &&
+              std::abs(details.right - (sb.left - renderer.Margin())) < 0.5f,
+            L"sidebar side: panes from the left margin, details just left of the sidebar");
+        Check(std::abs((content.right - content.left) - (left_content.right - left_content.left)) < 0.5f &&
+              std::abs((details.right - details.left) - (left_details.right - left_details.left)) < 0.5f,
+            L"sidebar side: the list and details keep their widths on either side");
+        const auto rail = renderer.SidebarRect(880.0f, kH);
+        Check(std::abs(rail.right - 880.0f) < 0.5f && std::abs(rail.right - rail.left - ui::kSidebarRailWidthDip) < 0.5f,
+            L"sidebar side: a narrow window folds the sidebar into a rail on the right edge");
+        renderer.SetVerticalTabs(true);
+        Check(!renderer.BrandAligned(), L"sidebar side: the title brand does not line up with a right sidebar");
+        renderer.SetVerticalTabs(false);
+        renderer.SetEmbedded(0.0f, 0.0f);
+        Check(!renderer.SidebarOnRight() && renderer.SidebarRect(kW, kH).left == 0.0f,
+            L"sidebar side: embedded hosts keep the sidebar on the left");
+    }
+
     // The preview on/off chip lives on the name row (left of the star), so it is
     // still reachable once the well collapses; switching it off must remove the
     // well's hit area entirely.
@@ -9741,6 +9781,14 @@ int RunSelfTest1B2() {
         const bool passed = RunScrollHoverTaskbarTest();
         if (g_log) { fclose(g_log); g_log = nullptr; }
         return passed ? 0 : 1;
+    }
+    if (GetEnvironmentVariableW(L"PULSE_SELFTEST_CASE", test_case, ARRAYSIZE(test_case)) &&
+        wcscmp(test_case, L"details-panels") == 0) {
+        // Window layout geometry only: details panel, pane widths, sidebar side.
+        TestDetailsPreviewInteraction();
+        LogLine(L"\n== details-panels: %d passed, %d failed ==\n", g_pass, g_fail);
+        if (g_log) { fclose(g_log); g_log = nullptr; }
+        return g_fail ? 1 : 0;
     }
     if (GetEnvironmentVariableW(L"PULSE_SELFTEST_CASE", test_case, ARRAYSIZE(test_case)) &&
         wcscmp(test_case, L"keymap") == 0) {

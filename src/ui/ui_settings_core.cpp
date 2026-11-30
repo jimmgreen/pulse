@@ -1359,6 +1359,12 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             static constexpr I kTabRowsLabels[]={I::TabRowsTwo,I::TabRowsThree,I::TabRowsFour};
             static constexpr int kRowValues[]={2,3,4};
             segmented(lay.uil_seg_card[0],lay.uil_seg[0],kSidebarLabels,kValues,seg[0],H::SettingsUiSidebar,I::LayoutRowSidebar,I::UilSidebarDesc,3,UilG(CI::Sidebar));
+            {
+                static constexpr I kSideLabels[]={I::UilSegLeft,I::UilSegRight};
+                const bool side_dim=dim_begin(seg[0]==2);  // a hidden sidebar has no side
+                segmented(lay.uil_side_card,lay.uil_side,kSideLabels,kValues,vm.settings_uil_side,H::SettingsUiSide,I::UilSidebarSide,I::UilSidebarSideDesc,2,UilG(CI::Sidebar));
+                dim_end(side_dim);
+            }
             const bool lite_dim=dim_begin(seg[0]==2);
             segmented(lay.uil_lite_card,lay.uil_lite,kLiteLabels,kValues,on[1] ? 0 : 1,H::SettingsUiLite,I::UilSidebarContent,I::UilSidebarContentDesc,2,UilG(CI::Star));
             dim_end(lite_dim);

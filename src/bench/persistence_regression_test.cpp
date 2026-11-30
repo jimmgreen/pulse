@@ -605,6 +605,21 @@ int main(int argc, char** argv) {
                   "UILAYOUT-10 visible title buttons skip hidden ones and stray dividers");
             Check(pulse::app::FormatTitleButtons(pulse::app::ParseTitleButtons(L"win,layout,settings,|,theme,-ai")) ==
                   L"win,layout,settings,|,theme,-ai", "UILAYOUT-11 the pro title buttons are already normal");
+            // 侧边栏位置: left by default, a layout option like the others.
+            AppPrefs side;
+            Check(side.ui_sidebar_side == 0 && side.FromJson(L"{}") && side.ui_sidebar_side == 0,
+                  "UILAYOUT-12 the sidebar stays on the left in fresh and old profiles");
+            side.ui_sidebar_side = 1;
+            Check(pulse::app::UiLayoutDiff(side) == std::vector<UiLayoutKey>{UiLayoutKey::SidebarSide},
+                  "UILAYOUT-13 a right-side sidebar reads as one changed option");
+            AppPrefs side_again;
+            Check(side_again.FromJson(side.ToJson()) && side_again.ui_sidebar_side == 1,
+                  "UILAYOUT-14 the sidebar side round trips through app.json");
+            Check(side_again.FromJson(LR"({"ui_sidebar_side":5})") && side_again.ui_sidebar_side == 1 &&
+                  side_again.FromJson(LR"({"ui_sidebar_side":-3})") && side_again.ui_sidebar_side == 0,
+                  "UILAYOUT-15 an out-of-range sidebar side clamps");
+            pulse::app::ApplyUiPreset(side, L"pro");
+            Check(side.ui_sidebar_side == 0, "UILAYOUT-16 picking a preset puts the sidebar back on the left");
         }
         // #58-7b: picture folders without a saved view open in Large icons.
         using pulse::app::IsPictureName;

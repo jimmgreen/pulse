@@ -192,8 +192,10 @@ D2D1_RECT_F MainRenderer::SidebarRect(float w, float h) const {
         ? (NavigationHeightDip() + embedded_picker_strip_dip_) * scale_
         : (FullWidthRows() ? toolbar_height_ : 0.0f) + margin_);
     float bottom = h - status_height_ - margin_;
-    const float right = SidebarPeekVisible(w) ? SidebarFullWidth(w) : SidebarOwnWidth(w);
-    return D2D1::RectF(0.0f, top, right, bottom);
+    const float width = SidebarPeekVisible(w) ? SidebarFullWidth(w) : SidebarOwnWidth(w);
+    // 侧边栏位置 右侧: the same column mirrored onto the right edge.
+    if (SidebarOnRight()) return D2D1::RectF(w - width, top, w, bottom);
+    return D2D1::RectF(0.0f, top, width, bottom);
 }
 
 void MainRenderer::SidebarGroupBands(const WindowViewModel& vm, float w, float h,
@@ -234,8 +236,11 @@ void MainRenderer::DrawSidebarPeek(const WindowViewModel& vm, const D2D1_RECT_F&
     // The right edge is the sidebar's own: the overlay scrollbar (2 DIP in from
     // sb.right) then hugs the card edge, and clicks close the peek exactly
     // outside what is painted.
-    const D2D1_RECT_F card = D2D1::RectF(gap, sb.top - 2.0f * scale_, sb.right,
-                                         (std::max)(sb.bottom, sb.top));
+    // Mirrored for a right-side sidebar: the gap is on the window's right edge
+    // and the card's inner (left) edge is the sidebar's own.
+    const D2D1_RECT_F card = SidebarOnRight()
+        ? D2D1::RectF(sb.left, sb.top - 2.0f * scale_, rect.right - gap, (std::max)(sb.bottom, sb.top))
+        : D2D1::RectF(gap, sb.top - 2.0f * scale_, sb.right, (std::max)(sb.bottom, sb.top));
     // Soft Gaussian elevation, lighter than a menu: the card is wide and tall,
     // so the mockup's 40 px key shadow read as a heavy smudge along the list.
     if (!IsHighContrast()) {
@@ -265,7 +270,8 @@ void MainRenderer::DrawSidebarEdgeHint(const D2D1_RECT_F& rect, const Theme& the
     color.a *= sidebar_edge_hot_ ? 0.6f : 0.28f;
     MakeBrush(dc, color, brFillHover_);
     // Inside the window's 4 DIP margin, so it never lands on the pane's border.
-    FillRoundedRect(dc, brFillHover_.get(), 1.0f * scale_, mid - height * 0.5f, 3.0f * scale_, height, 1.5f * scale_);
+    const float x = SidebarOnRight() ? rect.right - 4.0f * scale_ : 1.0f * scale_;  // the sidebar's edge
+    FillRoundedRect(dc, brFillHover_.get(), x, mid - height * 0.5f, 3.0f * scale_, height, 1.5f * scale_);
 }
 
 namespace {
@@ -310,7 +316,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
     if (folding && rail_pass)
         sb.right = sb.left + kSidebarRailWidthDip * scale_;
     else if (folding)
-        sb.right = (std::max)(sb.right, SidebarFullWidth(rect.right));
+        sb.right = (std::max)(sb.right, sb.left + SidebarFullWidth(rect.right));
     const float w = sb.right - sb.left;
 
     // Partially visible scrolled rows must not paint over the toolbar or status bar.
@@ -1666,7 +1672,9 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
         if (motion_now_ - sm.workspace_preview_start < 500) {
             RequestMotionFrame();
         }
-        sm.workspace_preview_anchor = D2D1::RectF(sb.right, preview_slot->rc.top, sb.right, sb.bottom);
+        // The card opens toward the panes: right of a left sidebar, left of a right one.
+        const float edge = SidebarOnRight() ? sb_clip.left : sb.right;
+        sm.workspace_preview_anchor = D2D1::RectF(edge, preview_slot->rc.top, edge, sb.bottom);
     }
 
 
@@ -1676,7 +1684,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
         painter_.DrawScrollbar(favorites.bar);
         dc->PopAxisAlignedClip();
     }
-    painter_.DrawScrollbar(SidebarScrollbarSpec(vm, sb, scale_));
+    painter_.DrawScrollbar(SidebarScrollbarSpec(vm, sb, scale_, SidebarOnRight()));
     if (label_layer) dc->PopLayer();
     dc->PopAxisAlignedClip();
 }
@@ -1688,8 +1696,12 @@ void MainRenderer::DrawWorkspacePreview(const WindowViewModel& vm, const D2D1_RE
     for (const auto& group : vm.sidebar) for (const auto& item : group.items)
         if (item.workspace_index >= 0 && item.path == sm.workspace_preview_path) entry = &item;
     if (!entry) return;
-    const float left = sm.workspace_preview_anchor.left + 8.0f * scale_;
-    const float right = (std::min)(rect.right - 8.0f * scale_, left + 280.0f * scale_);
+    float left = sm.workspace_preview_anchor.left + 8.0f * scale_;
+    float right = (std::min)(rect.right - 8.0f * scale_, left + 280.0f * scale_);
+    if (SidebarOnRight()) {
+        right = sm.workspace_preview_anchor.left - 8.0f * scale_;
+        left = (std::max)(rect.left + 8.0f * scale_, right - 280.0f * scale_);
+    }
     if (right - left < 120.0f * scale_) return;
     const float height = 210.0f * scale_;
     const float top = (std::max)(rect.top + 8.0f * scale_, (std::min)(sm.workspace_preview_anchor.top, rect.bottom - height - 8.0f * scale_));
@@ -2253,14 +2265,14 @@ void MainRenderer::DrawTrayDeck(const WindowViewModel& vm, const D2D1_RECT_F& pa
 float MainRenderer::SidebarMaxScroll(const WindowViewModel& vm, float window_w,
                                      float window_h) const {
     const D2D1_RECT_F sb = SidebarRect(window_w, window_h);
-    const auto bar = SidebarScrollbarSpec(vm, sb, scale_);
+    const auto bar = SidebarScrollbarSpec(vm, sb, scale_, SidebarOnRight());
     return bar.enabled ? std::max(0.0f, bar.content_extent - bar.viewport_extent) : 0.0f;
 }
 
 bool MainRenderer::SidebarScrollbarGeometry(const WindowViewModel& vm, float window_w,
                                             float window_h, D2D1_RECT_F& track,
                                             D2D1_RECT_F& thumb, float& max_scroll) const {
-    const auto bar = SidebarScrollbarSpec(vm, SidebarRect(window_w, window_h), scale_);
+    const auto bar = SidebarScrollbarSpec(vm, SidebarRect(window_w, window_h), scale_, SidebarOnRight());
     track = bar.viewport;
     thumb = fluent::ScrollbarThumbRect(bar, scale_);
     max_scroll = bar.enabled ? std::max(0.0f, bar.content_extent - bar.viewport_extent) : 0.0f;

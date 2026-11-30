@@ -6594,6 +6594,10 @@ BEGIN
     IDS_QUICK_LOOK_FILTER_PHOTOS "图片"
     IDS_QUICK_LOOK_FILTER_VIDEOS "视频"
     IDS_QUICK_LOOK_IMMERSIVE "沉浸式看图"
+    IDS_UIL_SIDEBAR_SIDE "侧边栏位置"
+    IDS_UIL_SIDEBAR_SIDE_DESC "放在窗口左侧或右侧；文件列表和详情窗格随之让到另一边"
+    IDS_UIL_SEG_LEFT "左侧"
+    IDS_UIL_SEG_RIGHT "右侧"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13187,6 +13191,10 @@ BEGIN
     IDS_QUICK_LOOK_FILTER_PHOTOS "Photos"
     IDS_QUICK_LOOK_FILTER_VIDEOS "Videos"
     IDS_QUICK_LOOK_IMMERSIVE "Photo viewer layout"
+    IDS_UIL_SIDEBAR_SIDE "Sidebar position"
+    IDS_UIL_SIDEBAR_SIDE_DESC "Dock the sidebar on the left or right edge; the files and details move to the other side"
+    IDS_UIL_SEG_LEFT "Left"
+    IDS_UIL_SEG_RIGHT "Right"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

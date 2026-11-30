@@ -6621,3 +6621,7 @@ QuickLookFilterPhotos	IDS_QUICK_LOOK_FILTER_PHOTOS	7995	图片	Photos	圖片
 QuickLookFilterVideos	IDS_QUICK_LOOK_FILTER_VIDEOS	7996	视频	Videos	影片
 QuickLookImmersive	IDS_QUICK_LOOK_IMMERSIVE	7997	沉浸式看图	Photo viewer layout	沉浸式看圖
 DockStackRemove	IDS_DOCK_STACK_REMOVE	7993	从程序坞移除	Remove from Dock	從程式塢移除
+UilSidebarSide	IDS_UIL_SIDEBAR_SIDE	8008	侧边栏位置	Sidebar position	側邊欄位置
+UilSidebarSideDesc	IDS_UIL_SIDEBAR_SIDE_DESC	8009	放在窗口左侧或右侧；文件列表和详情窗格随之让到另一边	Dock the sidebar on the left or right edge; the files and details move to the other side	放在視窗左側或右側；檔案清單和詳細資料窗格隨之讓到另一邊
+UilSegLeft	IDS_UIL_SEG_LEFT	8010	左侧	Left	左側
+UilSegRight	IDS_UIL_SEG_RIGHT	8011	右侧	Right	右側

@@ -245,9 +245,11 @@ float MainRenderer::AiDockWidth(float window_width) const {
 }
 
 D2D1_RECT_F MainRenderer::AiColumnRect(float w, float h) const {
-    const float left = SidebarOwnWidth(w);
+    // Beside the sidebar on the panes' side: right of a left sidebar, left of a right one.
+    const float own = SidebarOwnWidth(w), dock = AiDockWidth(w);
+    const float left = SidebarOnRight() ? w - own - dock : own;
     const float top = title_bar_height_ + (FullWidthRows() && !embedded_ ? toolbar_height_ : 0.0f);
-    return D2D1::RectF(left, top, left + AiDockWidth(w), h - status_height_);
+    return D2D1::RectF(left, top, left + dock, h - status_height_);
 }
 
 D2D1_RECT_F MainRenderer::AiFloatingArea(float w, float h) const {
@@ -314,16 +316,16 @@ float MainRenderer::DetailsMaxWidthDip(float window_w) const {
 }
 
 D2D1_RECT_F MainRenderer::ContentRect(float w, float h) const {
-    float left = EffectiveSidebarWidth(w) + margin_;
+    float left = SidebarLeadingInset(w) + margin_;
     float top = title_bar_height_ + toolbar_height_ + margin_;
     float bottom = h - status_height_ - margin_;
-    float right = w - margin_ - DetailsPanelWidth(w);
+    float right = w - margin_ - SidebarTrailingInset(w) - DetailsPanelWidth(w);
     if (extension_dock_visible_ && right - left >= 688.0f * scale_) right -= 328.0f * scale_;
     return D2D1::RectF(left, top, right, bottom);
 }
 D2D1_RECT_F MainRenderer::ExtensionDockRect(float w, float h) const {
-    const float right = w - margin_ - DetailsPanelWidth(w);
-    const float left = EffectiveSidebarWidth(w) + margin_;
+    const float right = w - margin_ - SidebarTrailingInset(w) - DetailsPanelWidth(w);
+    const float left = SidebarLeadingInset(w) + margin_;
     if (right - left < 688.0f * scale_) return {};
     return {right - 320.0f * scale_, title_bar_height_ + toolbar_height_ + margin_,
         right, h - status_height_ - margin_};

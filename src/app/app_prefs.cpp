@@ -156,6 +156,7 @@ void AppPrefs::ResetToDefaults() {
     theme_mode = -1;
     ui_mode = L"pro";
     ui_sidebar_mode = 0;
+    ui_sidebar_side = 0;
     ui_sidebar_lite = false;
     ui_show_tabs = true;
     ui_address_in_title = false;
@@ -438,6 +439,7 @@ std::wstring AppPrefs::ToJson() const {
     out += std::to_wstring(theme_mode);
     out += L",\n  \"ui_mode\":\"" + ui_mode + L"\"";  // always one of three plain ids
     out += L",\n  \"ui_sidebar\":" + std::to_wstring(ui_sidebar_mode);
+    out += L",\n  \"ui_sidebar_side\":" + std::to_wstring(ui_sidebar_side);
     out += L",\n  \"ui_sidebar_lite\":" + std::wstring(ui_sidebar_lite ? L"true" : L"false");
     out += L",\n  \"ui_tabs\":" + std::wstring(ui_show_tabs ? L"true" : L"false");
     out += L",\n  \"ui_address_in_title\":" + std::wstring(ui_address_in_title ? L"true" : L"false");
@@ -800,6 +802,7 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     ui_mode = pulse::json::ExtractString(json, L"ui_mode", L"pro");
     if (ui_mode != L"zen" && ui_mode != L"standard" && ui_mode != L"pro") ui_mode = L"pro";
     ui_sidebar_mode = std::clamp(pulse::json::ExtractInt(json, L"ui_sidebar", 0), 0, 2);
+    ui_sidebar_side = std::clamp(pulse::json::ExtractInt(json, L"ui_sidebar_side", 0), 0, 1);
     ui_sidebar_lite = pulse::json::ExtractBool(json, L"ui_sidebar_lite", false);
     ui_show_tabs = pulse::json::ExtractBool(json, L"ui_tabs", true);
     ui_address_in_title = pulse::json::ExtractBool(json, L"ui_address_in_title", false);

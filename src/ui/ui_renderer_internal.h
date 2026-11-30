@@ -744,15 +744,17 @@ void ClearTextWidthCache() {
         return height + m.pad;
     }
 
+    // on_right (侧边栏位置 右侧): the bar hugs the sidebar's inner (left) edge;
+    // at the outer edge it would sit under the window's resize border.
     fluent::ScrollbarSpec SidebarScrollbarSpec(const WindowViewModel& vm,
-                                               const D2D1_RECT_F& sb, float scale) {
+                                               const D2D1_RECT_F& sb, float scale, bool on_right = false) {
         SidebarMetrics m = MakeSidebarMetrics(scale);
         m.available_width = sb.right - sb.left - 2.0f * m.pad;
         const float tray_height = std::min(ExpandedTrayHeight(vm, m), TrayHeightCap(vm, sb, scale));
         const float bottom = std::max(sb.top, sb.bottom - tray_height - 2.0f * TrayGap(tray_height, m));
         fluent::ScrollbarSpec bar;
-        bar.viewport = D2D1::RectF(sb.right - 12.0f * scale, sb.top,
-                                   sb.right - 2.0f * scale, bottom);
+        bar.viewport = on_right ? D2D1::RectF(sb.left + 2.0f * scale, sb.top, sb.left + 12.0f * scale, bottom)
+                                : D2D1::RectF(sb.right - 12.0f * scale, sb.top, sb.right - 2.0f * scale, bottom);
         bar.viewport_extent = bottom - sb.top;
         bar.content_extent = SidebarContentHeight(vm, m, bar.viewport_extent);
         bar.offset = std::clamp(vm.sidebar_scroll, 0.0f,
@@ -2936,6 +2938,7 @@ struct SettingsLayout {
     int uil_tb_count = 0;
     D2D1_RECT_F uil_back{};                                   // 回到文件夹看效果
     D2D1_RECT_F uil_lite_card{}, uil_lite[2]{}, uil_tray_card{}, uil_tray[2]{}, uil_labels_card{}, uil_labels[2]{};
+    D2D1_RECT_F uil_side_card{}, uil_side[2]{};  // 侧边栏位置
     D2D1_RECT_F uil_tablayout_card{}, uil_tablayout[4]{}, uil_tabrows_card{}, uil_tabrows[3]{};
     D2D1_RECT_F uil_cmp_card{}; float uil_cmp_y[13]{}; float uil_cmp_x[5]{};   // 三套对比: row tops, column edges
     D2D1_RECT_F uil_tbc_row{}, uil_tbc_button{}, uil_tbc_toggle[3]{};

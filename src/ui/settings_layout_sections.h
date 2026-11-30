@@ -720,6 +720,7 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         }
         section(I::UilSecWindow);
         l.uil_seg_card[0]=row(seg_h); fitted_segments(l.uil_seg_card[0],l.uil_seg[0],{I::LayoutSegDocked,I::LayoutSegFloating,I::LayoutSegHidden});
+        l.uil_side_card=row(seg_h,true); fitted_segments(l.uil_side_card,l.uil_side,{I::UilSegLeft,I::UilSegRight});
         l.uil_lite_card=row(seg_h,true); fitted_segments(l.uil_lite_card,l.uil_lite,{I::UilSegLite,I::UilSegFull});
         l.uil_tray_card=row(seg_h,true); fitted_segments(l.uil_tray_card,l.uil_tray,{I::UilSegTrayAlways,I::UilSegTrayOnUse});
         l.uil_toggle_row[0]=row(64);        // 标签页

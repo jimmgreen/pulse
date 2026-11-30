@@ -1567,6 +1567,7 @@ struct WindowViewModel {
     std::vector<int> settings_uil_diff;              // l10n::StringId of each changed option
     std::array<bool, 9> settings_uil_toggle{};       // LayoutPanelToggle order, then 按钮文字
     std::array<int, 5> settings_uil_seg{};           // sidebar, commands, address, density, view
+    int settings_uil_side = 0;                       // 侧边栏位置: 0 left, 1 right
     std::vector<std::pair<int, bool>> settings_uil_title;  // title buttons: kind (-1 divider), shown
     bool settings_uil_title_default = true;
     bool settings_uil_title_warn = false;            // 设置 and 界面 both hidden
@@ -1911,6 +1912,7 @@ struct HitTestResult {
         // buttons, 100+row*4+{0 show, 1 up, 2 down, 3 remove}; one region per segment row.
         SettingsUiLayout, SettingsUiSidebar, SettingsUiCommands, SettingsUiAddress, SettingsUiDensity, SettingsUiView,
         SettingsUiLite, SettingsUiTray, SettingsUiLabels, SettingsUiTabLayout,  // 侧边栏内容, 暂存入口, 按钮文字 segments
+        SettingsUiSide,  // 侧边栏位置: 0 左侧, 1 右侧
         SettingsNewTabOpen,
         SettingsOpenPulseIcon,
         SettingsNewWindowShows,

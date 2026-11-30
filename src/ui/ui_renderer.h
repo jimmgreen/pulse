@@ -155,6 +155,7 @@ public:
         bool toolbar_labels = true;     // New / Sort / Filter / Group keep their text
         bool status_bar = true;
         int sidebar_mode = 0;
+        int sidebar_side = 0;           // 侧边栏位置: 0 left, 1 right
         bool selection_float = false;   // no command row: the selection chip floats over the list
         // The title button group, left to right (app::kTitleButtonIds order:
         // 0 win, 1 layout, 2 settings, 3 theme, 4 ai; -1 a divider).
@@ -191,8 +192,21 @@ public:
     bool InlineCommands() const { return !embedded_ && !ui_chrome_.command_row && ui_chrome_.inline_commands && !TitleAddress(); }
     // 侧边栏 浮起 / 隐藏: no docked column; the full sidebar only as the peek overlay.
     bool SidebarUndocked() const { return !embedded_ && ui_chrome_.sidebar_mode != 0; }
-    // The title brand lines up with a docked sidebar (vertical tabs).
-    bool BrandAligned() const { return vertical_tabs_ && !SidebarUndocked(); }
+    // 侧边栏位置 右侧: the sidebar column (and the docked assistant beside it)
+    // sits at the window's right edge; panes, extension dock and details move
+    // left of it. Every sidebar rect is derived from SidebarRect, so callers
+    // test both edges instead of assuming left = 0.
+    bool SidebarOnRight() const { return !embedded_ && ui_chrome_.sidebar_side == 1; }
+    // What the sidebar column takes from the left / right edge of the window.
+    float SidebarLeadingInset(float window_width) const {
+        return SidebarOnRight() ? 0.0f : EffectiveSidebarWidth(window_width);
+    }
+    float SidebarTrailingInset(float window_width) const {
+        return SidebarOnRight() ? EffectiveSidebarWidth(window_width) : 0.0f;
+    }
+    // The title brand lines up with a docked sidebar (vertical tabs); a sidebar
+    // on the right leaves the brand at its own width.
+    bool BrandAligned() const { return vertical_tabs_ && !SidebarUndocked() && !SidebarOnRight(); }
     bool StatusBarShown() const { return embedded_ || ui_chrome_.status_bar; }
     float StatusHeightDip() const { return embedded_ ? embedded_bottom_dip_ : ui_chrome_.status_bar ? 28.0f : 0.0f; }
     // 收藏栏: one more row under the command row (never in embedded hosts).

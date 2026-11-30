@@ -38,6 +38,7 @@ bool AtSidebar(AppState& s, POINT point) {
     if (s.renderer.SidebarRailVisible(width) && !s.renderer.SidebarPeekVisible(width)) return false;
     // The sidebar (docked or its overlay) starts under the title and address rows.
     const D2D1_RECT_F sidebar = s.renderer.SidebarRect(width, static_cast<float>(client.bottom));
+    client.left = static_cast<LONG>(sidebar.left);
     client.right = static_cast<LONG>(sidebar.right);
     client.top = static_cast<LONG>(sidebar.top);
     return PtInRect(&client, point) != FALSE;

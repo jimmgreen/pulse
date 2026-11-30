@@ -343,6 +343,7 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 if(ContainsPt(lay.uil_back,x,y)) {r.region=HitTestResult::SettingsUiLayout;r.index=4;return r;}
                 for(int i=0;i<3;++i) if(ContainsPt(lay.uil_card[i],x,y)) {r.region=HitTestResult::SettingsUiLayout;r.index=i;return r;}
                 for(int v=0;v<2;++v) {
+                    if(vm.settings_uil_seg[0]!=2 && ContainsPt(lay.uil_side[v],x,y)) {r.region=HitTestResult::SettingsUiSide;r.index=v;return r;}
                     if(vm.settings_uil_seg[0]!=2 && ContainsPt(lay.uil_lite[v],x,y)) {r.region=HitTestResult::SettingsUiLite;r.index=v;return r;}
                     if(ContainsPt(lay.uil_tray[v],x,y)) {r.region=HitTestResult::SettingsUiTray;r.index=v;return r;}
                     if(vm.settings_uil_seg[1]==0 && ContainsPt(lay.uil_labels[v],x,y)) {r.region=HitTestResult::SettingsUiLabels;r.index=v;return r;}
@@ -1104,7 +1105,7 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
     bool inPeek = false;
     if (SidebarPeekVisible(rect.right)) {
         const D2D1_RECT_F peek = SidebarRect(rect.right, rect.bottom);
-        inPeek = x < peek.right && y >= peek.top && y < peek.bottom;
+        inPeek = x >= peek.left && x < peek.right && y >= peek.top && y < peek.bottom;
     }
     // Status bar off: the floating task pill (DrawFloatingTaskPill).
     if (!embedded_ && !StatusBarShown() && !inPeek && ContainsPt(task_pill_rect_, x, y)) {

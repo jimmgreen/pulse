@@ -224,6 +224,7 @@ struct AppPrefs {
     // Window-structure options of the layouts (ui_layout.h); defaults are the
     // 工作台 values, i.e. Pulse as it was before the modes.
     int ui_sidebar_mode = 0;          // 0 docked, 1 floating (edge hover), 2 hidden
+    int ui_sidebar_side = 0;          // 侧边栏位置: 0 left, 1 right (the panes and details move left of it)
     bool ui_sidebar_lite = false;     // only quick access, starred, cloud and drives
     bool ui_show_tabs = true;         // off: the title shows the current tab and a tab list
     bool ui_address_in_title = false; // the address row moves into the title bar

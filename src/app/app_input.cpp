@@ -1245,7 +1245,7 @@ static DWORD ResolveDropTargetImpl(AppState& s, const std::vector<std::wstring>&
     }
     // Tray zone: bottom card of the sidebar = staging, not a move.
     D2D1_RECT_F sb = s.renderer.SidebarRect(rect.right, rect.bottom);
-    if (s.dropDestDir.empty() && pt.x < sb.right && !s.trayDragOut && !FloatingShelfDragActive(s)) {
+    if (s.dropDestDir.empty() && pt.x >= sb.left && pt.x < sb.right && !s.trayDragOut && !FloatingShelfDragActive(s)) {
         ui::WindowViewModel trayVm = BuildVm(s);
         D2D1_RECT_F trayRc = s.renderer.StagingTrayRect(trayVm, rect.right, rect.bottom);
         if (pt.x >= trayRc.left && pt.x < trayRc.right &&
@@ -2703,7 +2703,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 const float h = static_cast<float>(crc.bottom);
                 const D2D1_RECT_F sb = s->renderer.SidebarRect(w, h);
                 const D2D1_RECT_F trayRc = s->renderer.StagingTrayRect(BuildVm(*s), w, h);
-                if (static_cast<float>(mx) >= sb.right ||
+                if (static_cast<float>(mx) < sb.left || static_cast<float>(mx) >= sb.right ||
                     static_cast<float>(my) < trayRc.top - 16.0f * s->scale) {
                     ReleaseTrayDrag(*s, false);
                     if (GetCapture() == hwnd) ReleaseCapture();
@@ -2767,8 +2767,9 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 s->detailsPanelResizing = false;
                 if (GetCapture() == hwnd) ReleaseCapture();
             } else {
-                const float width = (static_cast<float>(s->compositor.Width())
-                    - s->renderer.Margin() - static_cast<float>(mx)) / s->scale;
+                const float window_w = static_cast<float>(s->compositor.Width());
+                const float width = (window_w - s->renderer.Margin() -
+                    s->renderer.SidebarTrailingInset(window_w) - static_cast<float>(mx)) / s->scale;
                 // Explorer-style limit: the window decides how far the splitter goes.
                 const float max_width = s->renderer.DetailsMaxWidthDip(
                     static_cast<float>(s->compositor.Width()));

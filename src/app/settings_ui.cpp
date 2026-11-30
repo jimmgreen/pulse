@@ -515,6 +515,7 @@ bool HandleSettingsControl(AppState& s,const H& hit) {
     case H::SettingsUiDensity: HandleUiLayoutSetting(s,19+hit.index);break;
     case H::SettingsUiView: HandleUiLayoutSetting(s,22+hit.index);break;
     case H::SettingsUiLite: HandleUiLayoutSetting(s,30+hit.index);break;
+    case H::SettingsUiSide: HandleUiLayoutSetting(s,40+hit.index);break;
     case H::SettingsUiTabLayout: HandleUiLayoutSetting(s,36+hit.index);break;
     case H::SettingsUiTray: HandleUiLayoutSetting(s,32+hit.index);break;
     case H::SettingsUiLabels: HandleUiLayoutSetting(s,34+hit.index);break;
