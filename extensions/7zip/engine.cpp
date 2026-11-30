@@ -2187,14 +2187,13 @@ ExtractResult ExtractEntry(const std::wstring& archive_path, const std::wstring&
 #if PULSE_HAS_RUST_ARCHIVE
 namespace {
 // ---- ZIP writing through native/pulse_archive -----------------------------
-// A ZIP without password or volumes at level 1-5 (fastest ... normal) is
-// written by the Rust engine: files cut into 1 MiB pieces deflated on every
-// core (7-Zip's zip writer deflates one file per thread). Store (level 0),
-// maximum and ultra (7-Zip's multi-pass deflate makes smaller files than
-// zlib's best, and that is what those levels are chosen for), passwords,
-// volumes and read-only, hidden or system files (the Rust writer keeps only
-// the directory bit) stay with 7-Zip, and so does everything when
-// PULSE_ZIP_ENGINE=7z.
+// A ZIP without password or volumes at level 1-9 is written by the Rust
+// engine: files cut into 1 MiB pieces deflated on every core (7-Zip's zip
+// writer deflates one file per thread). At maximum and ultra 7-Zip's
+// multi-pass deflate makes files about 3 % smaller, at 13-27x the time;
+// speed wins. Store (level 0), passwords, volumes and read-only, hidden or
+// system files (the Rust writer keeps only the directory bit) stay with
+// 7-Zip, and so does everything when PULSE_ZIP_ENGINE=7z.
 static_assert(sizeof(PulseZipEntry) == 40 && sizeof(PulseZipOutcome) == 32, "shared with native/pulse_archive");
 
 bool RustZipWanted() {
@@ -2210,12 +2209,13 @@ bool PlainAttributes(const std::vector<Item>& items) {
 
 // 7-Zip's levels on zlib's 1-9. 7-Zip's zip writer makes the same file at
 // fastest and fast; zlib's 3 comes within 2 % of it (zlib's 1 is 30 % larger
-// on source code for 20 % less time). Normal is zlib's default 6.
+// on source code for 20 % less time). Normal is zlib's default 6, maximum
+// and ultra its best.
 uint32_t RustZipLevel(unsigned level) {
     wchar_t value[8]{};  // PULSE_ZIP_LEVEL=1..9 overrides, for benchmarks
     const DWORD n = GetEnvironmentVariableW(L"PULSE_ZIP_LEVEL", value, ARRAYSIZE(value));
     if (n && n < ARRAYSIZE(value) && _wtoi(value) >= 1 && _wtoi(value) <= 9) return static_cast<uint32_t>(_wtoi(value));
-    return level <= 3 ? 3u : 6u;
+    return level <= 3 ? 3u : level <= 5 ? 6u : 9u;
 }
 
 // ZIP's MS-DOS stamp: local time of that date, 1980-01-01 at the earliest.
@@ -2400,7 +2400,7 @@ CreateResult Create(const std::vector<std::wstring>& sources, const std::wstring
         Status status;
 #if PULSE_HAS_RUST_ARCHIVE
         const bool rust_zip = options.format == Format::Zip && options.password.empty() && options.volume_size == 0 &&
-                              options.level > 0 && options.level <= 5 && PlainAttributes(items) && RustZipWanted();
+                              options.level > 0 && PlainAttributes(items) && RustZipWanted();
 #else
         const bool rust_zip = false;
 #endif

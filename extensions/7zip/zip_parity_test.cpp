@@ -300,6 +300,11 @@ int wmain(int argc, wchar_t** argv) {
         engine::CreateOptions o = zip; o.level = level;
         Case(level == 1 ? "odd tree fastest" : "odd tree fast", {odd.wstring()}, scratch, o, true, odd);
     }
+    for (unsigned level : {7u, 9u}) {
+        engine::CreateOptions o = zip; o.level = level;
+        Case(level == 7 ? "code tree maximum" : "code tree ultra", {code.wstring()}, scratch, o, true, code);
+        Case(level == 7 ? "odd tree maximum" : "odd tree ultra", {odd.wstring()}, scratch, o, true, odd);
+    }
     Case("big files", {big.wstring()}, scratch, zip, true, big);
     Case("file + folder", {(odd / L"empty.txt").wstring(), (odd / L"中文 名字").wstring(), (odd / L"random.bin").wstring()}, scratch, zip, true);
     Case("one empty file", {(odd / L"empty.txt").wstring()}, scratch, zip, true);
@@ -309,10 +314,6 @@ int wmain(int argc, wchar_t** argv) {
     {
         engine::CreateOptions o = zip; o.level = 0;
         Case("store (level 0)", {odd.wstring()}, scratch, o, false);
-        o.level = 7;
-        Case("maximum (level 7)", {odd.wstring()}, scratch, o, false);
-        o.level = 9;
-        Case("ultra (level 9)", {odd.wstring()}, scratch, o, false);
         o = zip; o.password = L"pw";
         Case("password", {(odd / L"中文 名字").wstring()}, scratch, o, false);
         o = zip; o.volume_size = 4 << 20;
