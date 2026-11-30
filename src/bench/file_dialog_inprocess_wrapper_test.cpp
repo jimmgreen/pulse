@@ -1186,6 +1186,15 @@ void OpenTrace(const std::wstring& folder, unsigned variant = 0) {
     if (results) { ComPtr<IShellItem> second; PWSTR actual = nullptr; results->GetItemAt(1, &second); if (second) second->GetDisplayName(SIGDN_FILESYSPATH, &actual);
         Check(actual && state.second == actual, "second result exact identity path preserved"); CoTaskMemFree(actual); }
     }
+    // QQ 9.9 Send File calls ClearClientData immediately after an accepted Open and
+    // drops the result when it fails: the native mirror never ran Show, so this must
+    // answer from the history Pulse owns and leave the accepted items readable.
+    if (state.client_places) Check(services.client_state->Read(client) == folder, "accepted Open owns the remembered folder");
+    Check(open->ClearClientData() == S_OK, "ClearClientData succeeds after an accepted Pulse Open");
+    ComPtr<IShellItemArray> after_clear; DWORD after_clear_count = 0;
+    Check(open->GetResults(&after_clear) == S_OK && after_clear &&
+        after_clear->GetCount(&after_clear_count) == S_OK && after_clear_count == 2,
+        "accepted Open results survive ClearClientData");
     Check(std::filesystem::current_path() == cwd_before, "COM Open preserves caller CWD with or without explicit NOCHANGEDIR");
     open->Unadvise(sink_state.cookie); open.Reset(); custom.Reset(); sink.Reset();
     Check(DeleteFileW(state.second.c_str()) != FALSE, "delete only second owned fixture");

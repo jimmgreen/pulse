@@ -1145,13 +1145,19 @@ public:
     }
     HRESULT STDMETHODCALLTYPE ClearClientData() override {
         if (const auto hr = Mutable(); FAILED(hr)) return hr;
-        if (!showing_ && inprocess_used_ && bridge_result_ && item_ && result_count_ &&
-            (result_native_options_ & FOS_PICKFOLDERS) && client_state_ && client_guid_) {
-            // Pulse displayed this folder dialog and owns its history. The native
-            // mirror never ran Show; clearing it can fail and abort the caller
-            // before it reads the already accepted result.
-            const HRESULT cleared = client_state_->Clear(*client_guid_) ? S_OK : E_FAIL;
-            return DiagnosticResult("clear-client-data-bridge", cleared);
+        if (!showing_ && bridge_result_) {
+            // Pulse displayed this dialog, so the mirrored native object never ran
+            // Show and holds no history of its own: ClearClientData on it fails and
+            // a caller that treats that failure as fatal abandons the result it
+            // already has (QQ 9.9 Send File: accepted Open, then E_FAIL here, then
+            // no GetResults and no message). Every shape Pulse hosts - Open files,
+            // folders and Save - owns the caller's remembered folder in the client
+            // state written under SetClientGuid, so clear exactly that and report
+            // the native contract's success for the request.
+            const bool owned = client_state_ && client_guid_;
+            const bool cleared = !owned || client_state_->Clear(*client_guid_);
+            return DiagnosticResult(owned ? "clear-client-data-pulse" : "clear-client-data-pulse-unowned",
+                cleared ? S_OK : E_FAIL);
         }
         const HRESULT hr = native_->ClearClientData();
         if (!CanCaptureInprocess() || hr != S_OK || !client_state_ || !client_guid_)

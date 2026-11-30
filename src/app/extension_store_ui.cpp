@@ -36,6 +36,22 @@ using Id = l10n::StringId;
 namespace store = extensions::store;
 using Phase = store::InstallServicePhase;
 std::wstring Text(Id id) { return l10n::Get(id); }
+// The catalog cache is per user, not per install root. Resolving it only when the
+// store root is known made every other startup (packages loaded from a manifest or
+// a developer folder) network-only, so one transient failure showed the permanent
+// StoreFailed card even though a verified catalog was already on disk.
+std::filesystem::path UserPulseDirectory() {
+    wchar_t base[32768]{};
+    const auto count = GetEnvironmentVariableW(L"LOCALAPPDATA", base, 32768);
+    if (!count || count >= 32768) return {};
+    return std::filesystem::path(base) / L"Pulse";
+}
+std::filesystem::path CatalogCachePath(const std::filesystem::path& root, bool persist) {
+    if (!root.empty()) return root.parent_path() / L"extension-catalog.cache";
+    if (!persist) return {};
+    const auto data = UserPulseDirectory();
+    return data.empty() ? std::filesystem::path{} : data / L"extension-catalog.cache";
+}
 std::wstring Localized(const store::LocalizedText& value) {
     const auto language = l10n::effective_language();
     const auto& selected = language == l10n::Language::EnUS ? value.en : language == l10n::Language::ZhTW ? value.tw : value.zh;
@@ -104,16 +120,15 @@ public:
     explicit ExtensionStoreController(bool persist) {
         root = extensions::PackageStoreRoot();
         if (root.empty() && persist && extensions::PackageCount() == 0) {
-            wchar_t base[32768]{};
-            const auto count = GetEnvironmentVariableW(L"LOCALAPPDATA", base, 32768);
-            if (count && count < 32768) root = std::filesystem::path(base) / L"Pulse" / L"extensions";
+            const auto data = UserPulseDirectory();
+            if (!data.empty()) root = data / L"extensions";
         }
         if (!root.empty() && !root.is_absolute()) root.clear();
         if (!root.empty()) {
-            cache = root.parent_path() / L"extension-catalog.cache";
             installer = std::make_unique<store::InstallService>(store::InstallServiceConfig{root, PULSE_VERSION_STRING_A, PULSE_SDK_PREVIEW});
             management = std::make_unique<ExtensionManagementUi>(root);
         }
+        cache = CatalogCachePath(root, persist);
         catalog.Refresh(cache);
     }
     void Stop() { dialog.Destroy(); catalog.Stop(); if (installer) installer->Stop(); if (management) management->Stop(); }

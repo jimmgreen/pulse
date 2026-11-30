@@ -866,3 +866,16 @@ Excel R41原生筛选对照：前三阶段使用同一原生Open，调用方默�
 已从无 Excel 进程状态启动独立 Pulse-Excel-R41.xlsx，control root=bench_data/compat-excel-r41。实际 Excel 打开及取消待用户验收；R40 保存显示正常的用户反馈仍保留，未推定实际文件写出成功。
 
 R41 Excel 用户验收更新：用户针对打开及再次打开取消的测试请求回复‘可以了’，本轮打开回退问题确认解决。保存保留此前正常反馈；未额外核验实际文件内容和保存写出。
+
+### R42：QQ 发送文件接受后被调用方丢弃（ClearClientData）
+
+- 实测日志 `dialog_auto-20976.jsonl`（QQ 9.9.19，dialog 8）：`inprocess-api-show-return hr=0 status=1 flags=1`、`dialog_show_terminal terminal_status=accepted`，随后 `setter seq=8 method=ClearClientData hr=0x80004005`，这之后调用方不再调用 `GetResults`。即 Pulse 已返回选中文件，QQ 在清理调用失败后丢弃了结果，外观正是「窗口正常关闭、发送框没有文件、也不报错」。
+- 原因：包装层只把 `FOS_PICKFOLDERS` 的已接受结果改走 Pulse 自己的 client state；普通 Open（QQ 为 `options=0x1A48` 单选、`*.*`、调用 SetClientGuid）落到原生镜像对象的 `ClearClientData`，而该镜像从未 Show，必然失败。
+- 修复：只要本次 Show 由 Pulse 呈现（`bridge_result_`），`ClearClientData` 不再调用原生镜像，改为清除 Pulse 在 SetClientGuid 下记录的目录（未绑定 GUID 时视为无历史）并返回 `S_OK`；已接受的结果保持可读。
+- 回归：`pulse_file_dialog_inprocess_wrapper_test` 新增「接受后 ClearClientData 成功且结果仍可读」，1318 项、3 项既有失败（not-ready/throw 原生回退，基线同样失败）；`pulse_file_dialog_deferred_history_test --folder-clear-client` 44/0。QQ 实机复测待用户执行。
+
+### 扩展商店目录缓存路径与并发读取
+
+- 商店目录缓存此前只在 `PackageStoreRoot()` 为空且未加载任何扩展时才回退到用户目录；一旦有扩展按 manifest/开发者目录加载，缓存路径为空，页面只能在线或失败，一次网络失败就长期显示「商店目录加载失败」。
+- 修复：缓存路径改为按用户解析（有商店根时仍是兄弟文件），并对缓存读取使用读写删除共享，避免另一个 Pulse 窗口原子替换缓存时读到共享冲突；目录鉴权、锚点回滚与过期语义不变。
+- 验证：`pulse_extension_catalog_client_test` 47/0、`pulse_extension_catalog_service_test` 49/0；`pulse_package` 构建通过。线上目录直连抓取、签名与发布者指纹校验通过，故该次失败不是目录内容或验签问题。
