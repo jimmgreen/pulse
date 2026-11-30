@@ -34,4 +34,8 @@ std::vector<std::wstring> PackageSettingsExtraTabTitles(HWND owner, size_t packa
 // The header's tabs: 0 常用设置, 1 右键菜单.
 void SetFocusedSettingsMode(HWND owner, int mode);
 void SetFocusedSettingsPluginTab(HWND owner, int tab_index);
+// How far (px) the package header above the page has scrolled away with the page.
+float FocusedSettingsHeaderScroll(HWND owner);
+// The wheel over that header scrolls the page (and the header with it); false when no page takes it.
+bool ForwardSettingsHeaderWheel(HWND owner, WPARAM wparam, float scale);
 }

@@ -40,6 +40,8 @@
 #include "host/group_interaction.h"
 #include "host/preview_request.h"
 #include "host/hover_preview_session.h"
+#include "host/file_clipboard.h"
+#include "host/window_restore.h"
 #include "../../../src/common/localization.h"
 #include "../../../src/common/config_json.h"
 #include "host/model/drag_damage.h"
@@ -229,7 +231,10 @@ std::string LoadTextFile(const std::wstring& file_path) {
 }
 
 bool CopyWideTextToClipboard(HWND owner, const std::wstring& text) noexcept {
-    if (!OpenClipboard(owner)) return false;
+    // Clipboard listeners (history, managers) open it right after every change: wait them out.
+    bool opened = false;
+    for (int attempt = 0; attempt < 20 && !(opened = OpenClipboard(owner) != FALSE); ++attempt) Sleep(5);
+    if (!opened) return false;
     EmptyClipboard();
     const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
     HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
@@ -3084,12 +3089,8 @@ private:
     static bool ActivateWindowReliably(HWND target) noexcept {
         if (!target || !IsWindow(target)) return false;
         const bool hung = IsHungAppWindow(target) != FALSE;
-        if (IsIconic(target)) {
-            ShowWindowAsync(target, SW_RESTORE);
-            if (!hung && IsIconic(target)) {
-                PostMessageW(target, WM_SYSCOMMAND, SC_RESTORE, 0);
-            }
-        }
+        // Exactly one restore request: a second one un-maximizes a window the first just maximized again.
+        pulse::desktop::RestoreMinimizedWindow(target);
         if (hung) return true;
         DWORD target_pid = 0;
         const DWORD target_tid = GetWindowThreadProcessId(target, &target_pid);
@@ -6471,6 +6472,18 @@ private:
         return out;
     }
 
+    // 复制 / 剪切 of desktop items: the files themselves, pasteable in Explorer and other apps.
+    void CopyItemsToClipboard(HWND owner, const std::vector<std::wstring>& paths, bool cut) {
+        if (paths.empty()) return;
+        if (!pulse::desktop::WriteFilesToClipboard(owner, paths, cut)) {
+            ShowUndoToast(L"无法写入剪贴板，请稍后再试");
+            return;
+        }
+        std::wstring text = cut ? L"已剪切" : L"已复制";
+        text += paths.size() == 1 ? L"到剪贴板" : L" " + std::to_wstring(paths.size()) + L" 项到剪贴板";
+        ShowUndoToast(text);
+    }
+
     void ExecuteContextMenuCommand(const std::string& cmd, const overlays::ContextMenuSpec& spec) {
         std::vector<std::wstring> target_paths;
         if (!interaction_.selected_paths.empty() &&
@@ -6998,14 +7011,16 @@ private:
             AllowSetForegroundWindow(ASFW_ANY);
             pipe_.Send(ipc::MessageType::OpenInPulseReq, ++next_req_id_,
                        "{\"mode\":\"reveal\",\"path\":" + ipc::JsonQuoteWide(spec.target_path) + "}");
-        } else if ((cmd == "copy-path" || cmd == "copy-item" || cmd == "cut-item") && !target_paths.empty()) {
+        } else if ((cmd == "copy-item" || cmd == "cut-item") && !target_paths.empty()) {
+            CopyItemsToClipboard(mount_.Hwnd(), target_paths, cmd == "cut-item");
+        } else if (cmd == "copy-path" && !target_paths.empty()) {
             std::wstring joined;
             for (size_t i = 0; i < target_paths.size(); ++i) {
                 if (i > 0) joined += L"\r\n";
                 joined += target_paths[i];
             }
             CopyWideTextToClipboard(mount_.Hwnd(), joined);
-            ShowUndoToast(cmd == "copy-path" ? L"已复制路径到剪贴板" : L"已复制到剪贴板");
+            ShowUndoToast(L"已复制路径到剪贴板");
         } else if (cmd == "properties" && !spec.target_path.empty()) {
             SHELLEXECUTEINFOW sei{};
             sei.cbSize = sizeof(sei);
@@ -8546,61 +8561,40 @@ private:
                 bool folder = false;
                 bool action = false;
                 ListTileRowAt(tile, tr, x, y, &path, &folder, &action);
-                if (folder || action) path.clear();
+                if (action) path.clear(); // folders preview as Pulse's folder listing, like files
                 const int app = AppCellAt(tile, tr, x, y);
-                if (app >= 0) {
-                    const auto& item = state_.items[AppsInTile()[static_cast<size_t>(app)]];
-                    if (!item.is_folder) path = item.path;
-                }
+                if (app >= 0) path = state_.items[AppsInTile()[static_cast<size_t>(app)]].path;
                 break;
             }
         }
         if (!tile_hit) {
-            if (const auto hit = HitTestItem(x, y, &rect)) {
-                if (!state_.items[*hit].is_folder) path = state_.items[*hit].path;
-            }
+            if (const auto hit = HitTestItem(x, y, &rect)) path = state_.items[*hit].path;
         }
         const POINT tl = mount_.ClientDipToScreenPx({rect.x, rect.y});
         const POINT br = mount_.ClientDipToScreenPx({rect.right(), rect.bottom()});
         SendHoverPreview(hover_preview_.Update(path, tl.x, tl.y, br.x - tl.x, br.y - tl.y));
     }
 
+    // Files and folders both open in Pulse's full preview; a folder shows as Pulse's folder listing.
     void OpenQuickLookForPath(const std::wstring& path) {
-        const auto item = std::find_if(state_.items.begin(), state_.items.end(),
-            [&](const auto& entry) { return entry.path == path; });
-        if (item == state_.items.end() || !item->is_folder) {
-            RECT anchor{};
-            const auto cell = FindItemCellRect(path);
-            if (cell) {
-                const auto tl = mount_.ClientDipToScreenPx({cell->x, cell->y});
-                const auto br = mount_.ClientDipToScreenPx({cell->right(), cell->bottom()});
-                anchor = {tl.x, tl.y, br.x, br.y};
-            }
-            const auto request = pulse::desktop::PulseFilePreviewRequest(path, cell ? &anchor : nullptr);
-            if (request.empty()) return;
-            CancelHoverPreview();
-            interaction_.focused_path = path;
-            if (overlays_.ActiveKind() == overlays::OverlayKind::QuickLook) overlays_.Dismiss();
-            SyncOverlayInteractionFlags();
+        RECT anchor{};
+        const auto cell = FindItemCellRect(path);
+        if (cell) {
+            const auto tl = mount_.ClientDipToScreenPx({cell->x, cell->y});
+            const auto br = mount_.ClientDipToScreenPx({cell->right(), cell->bottom()});
+            anchor = {tl.x, tl.y, br.x, br.y};
+        }
+        const auto request = pulse::desktop::PulseFilePreviewRequest(path, cell ? &anchor : nullptr);
+        if (request.empty()) return;
+        CancelHoverPreview();
+        interaction_.focused_path = path;
+        if (overlays_.ActiveKind() == overlays::OverlayKind::QuickLook) overlays_.Dismiss();
+        SyncOverlayInteractionFlags();
 #ifdef PULSE_DESKTOP_PREVIEW_TEST
-            test_preview_request_ = request;
+        test_preview_request_ = request;
 #else
-            pipe_.Send(ipc::MessageType::OpenInPulseReq, ++next_req_id_, request);
+        pipe_.Send(ipc::MessageType::OpenInPulseReq, ++next_req_id_, request);
 #endif
-            return;
-        }
-        // Folder listings retain the desktop overlay; files use Pulse's full engine.
-        for (const auto& it : state_.items) {
-            if (it.path == path) {
-                interaction_.focused_path = path;
-                overlays_.SetAppearance(state_.settings.dark_mode, EffectiveAccentArgb());
-                overlays_.OpenQuickLook(PrimaryWorkAreaScreen(), it, nullptr);
-                SyncOverlayInteractionFlags();
-                pipe_.Send(ipc::MessageType::PreviewReq, ++next_req_id_,
-                           "{\"path\":" + ipc::JsonQuoteWide(path) + "}");
-                break;
-            }
-        }
     }
 
     void CycleQuickLook(int delta) {
@@ -11337,6 +11331,9 @@ private:
                 }
                 CopyWideTextToClipboard(hwnd, joined);
                 ShowUndoToast(L"已复制路径到剪贴板");
+            } else if (ctrl && !shift && (wp == 'C' || wp == 'X') && !interaction_.selected_paths.empty()) {
+                const std::vector<std::wstring> paths(interaction_.selected_paths.begin(), interaction_.selected_paths.end());
+                CopyItemsToClipboard(hwnd, paths, wp == 'X');
             } else if (ctrl && shift && wp == 'A') {
                 OpenAiOrganizeDrawer();
             } else if (ctrl && wp == 'F') {
@@ -11719,6 +11716,17 @@ int main() {
         return RunRenderSnapshotsMode(snapshots_dir);
     }
 
+    // The desktop is one per session (desktop_takeover::kHostSingletonMutexName). A host the plugin restarts
+    // waits for the one it replaced to finish exiting; any other live host keeps the desktop.
+    HANDLE desktop_owner = CreateMutexW(nullptr, FALSE, desktop_takeover::kHostSingletonMutexName);
+    if (desktop_owner) {
+        const DWORD wait = WaitForSingleObject(desktop_owner, 5000);
+        if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) {
+            CloseHandle(desktop_owner);
+            return static_cast<int>(desktop_takeover::kHostExitDesktopOwned);
+        }
+    }
+
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     int code = 0;
     {
@@ -11726,5 +11734,9 @@ int main() {
         code = session.Run();
     }
     CoUninitialize();
+    if (desktop_owner) {
+        ReleaseMutex(desktop_owner);
+        CloseHandle(desktop_owner);
+    }
     return code;
 }

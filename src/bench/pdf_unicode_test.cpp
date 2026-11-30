@@ -69,8 +69,11 @@ int main() {
     std::wstring body;
     check(SUCCEEDED(extract({"00010002000300040005"}, body)), "mixed Unicode PDF extraction succeeds");
     check(body.find(L"A\u4e2d\U00020000\U0001f600B") != std::wstring::npos, "BMP supplementary CJK emoji sequence preserved");
-    check(SUCCEEDED(extract({"00010002000300040005", "0003"}, body)) &&
-        body.find(L"B\n\U00020000") != std::wstring::npos,
+    // PDFium 155 returns no text for a page holding one lone CID 2, 3 or 4
+    // glyph in this font (two or more extract fine), so the supplementary-only
+    // page carries two characters.
+    check(SUCCEEDED(extract({"00010002000300040005", "00040003"}, body)) &&
+        body.find(L"B\n\U0001f600\U00020000") != std::wstring::npos,
         "mixed first page and supplementary-only next page retain their boundary");
     DocumentLiteralMatch literal(L"\u4e2d\U00020000\U0001f600", true);
     check(literal.Found(body), "literal spanning BMP and supplementary characters matches");

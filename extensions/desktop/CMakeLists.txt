@@ -570,6 +570,13 @@ target_compile_definitions(pulse_desktop_preview_host_test PRIVATE UNICODE _UNIC
 target_include_directories(pulse_desktop_preview_host_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${PULSE_SDK_INCLUDE}")
 target_link_libraries(pulse_desktop_preview_host_test PRIVATE pulse_desktop_mount_gfx pulse_desktop_model pulse_desktop_ipc winhttp iphlpapi pdh)
 
+add_executable(pulse_desktop_shell_actions_test tests/shell_actions_test.cpp)
+target_compile_features(pulse_desktop_shell_actions_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_shell_actions_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_shell_actions_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_shell_actions_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+target_link_libraries(pulse_desktop_shell_actions_test PRIVATE shell32 user32)
+
 add_executable(pulse_desktop_preview_dispatch_test tests/preview_dispatch_test.cpp)
 target_compile_features(pulse_desktop_preview_dispatch_test PRIVATE cxx_std_20)
 target_compile_options(pulse_desktop_preview_dispatch_test PRIVATE /W4 /permissive- /utf-8)

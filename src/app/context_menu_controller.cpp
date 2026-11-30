@@ -462,7 +462,7 @@ void ContextMenuController::StartQuery(
     names_ = CtxNamesFor(paths_, background_);
     context_diagnostics::Batch diagnostic(L"start-query");
     diagnostic.Number(L"token", token);
-    diagnostic.Number(L"selection-count", paths.size());
+    diagnostic.Number(L"selection-count", paths_.size());
     token_ = token;
     query_cache_generation_ = cache_generation_;
     com_ready_ = false;

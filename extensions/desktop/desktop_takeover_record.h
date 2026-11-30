@@ -18,6 +18,15 @@ inline constexpr wchar_t kDefaultRecordKey[] = L"Software\\Pulse\\DesktopTakeove
 
 inline constexpr UINT kCmdToggleDesktopIcons = 0x7402;
 
+// One desktop surface per Windows session. A second host (a second Pulse running beside the first, or a
+// second plugin instance) would mount a second surface over the first: both keep "directly above the
+// desktop" every 300 ms and swap places, each host takes the other's surface for a live wallpaper and
+// refracts it, and the widgets under liquid glass flicker for as long as both run.
+inline constexpr wchar_t kHostSingletonMutexName[] = L"Local\\Pulse.DesktopHost.Surface";
+// Exit code of a host that found the desktop already taken by another live host: not a crash, so the
+// plugin neither restarts it nor touches the other host's icon takeover.
+inline constexpr DWORD kHostExitDesktopOwned = 0x50440001u;
+
 struct TakeoverState {
     bool active = false;
     bool hid_icons = false;  // the host turned "Show desktop icons" off and owes turning it back on

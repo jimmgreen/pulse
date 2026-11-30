@@ -3,6 +3,7 @@
 #include "../app/app_navigation.h"
 #include "../app/app_runtime.h"
 #include "../app/tab_detach.h"
+#include "../app/tab_shortcuts.h"
 #include "../app/window_factory.h"
 #include "../app/global_search_controller.h"
 #include "../ui/ui_renderer.h"
@@ -284,18 +285,18 @@ int RunAnimationIntegrationProbe(AppState& s, const std::wstring& report_path) {
     Check(SetWindowSubclass(s.hwnd,ObserveMruRoute,0xa11,reinterpret_cast<DWORD_PTR>(&s))!=FALSE,"read-only production MRU message observer installed");
     std::fprintf(report,"[MRU_PRECONDITION] focus=%p main=%p ctrl=%d\n",static_cast<void*>(GetFocus()),static_cast<void*>(s.hwnd),(GetKeyState(VK_CONTROL)&0x8000)!=0);
     // The production WndProc, not TabMruView::Show, owns the shortcut and release.
+    // Ctrl+Tab goes straight to the next tab in strip order (wrapping), Ctrl+Shift+Tab back; no popup.
+    const auto next_tab=app::TabShortcutTarget(s.window_tabs,false);
     keys.Set(true); SendMessageW(s.hwnd,WM_KEYDOWN,VK_TAB,1); Pump(40);
-    Check(s.tabMru.IsOpen(),"WM_KEYDOWN Ctrl+Tab opens actual MRU overlay");
-    Check(s.tabMru.IsOpen()&&s.tabMru.shown[static_cast<size_t>(s.tabMru.selected)]==tab_b,"MRU begins at previously active tab B");
-    Capture(s,out/L"mru-actual-dpi.png");
+    Check(!s.tabMru.IsOpen()&&next_tab&&s.window_tabs.active==*next_tab,"WM_KEYDOWN Ctrl+Tab switches to the next tab in strip order");
     keys.Set(); SendMessageW(s.hwnd,WM_KEYUP,VK_CONTROL,0); Pump(100);
-    Check(!s.tabMru.IsOpen()&&s.window_tabs.Active()==tab_b,"WM_KEYUP Ctrl commits MRU selection through production route");
-    keys.Set(true); SendMessageW(s.hwnd,WM_KEYDOWN,VK_TAB,1);
-    SendMessageW(s.hwnd,WM_KEYDOWN,VK_ESCAPE,1);keys.Set();Pump(50);
-    Check(!s.tabMru.IsOpen()&&s.window_tabs.Active()==tab_b,"Escape cancels MRU without changing active tab");
-    keys.Set(true,true); SendMessageW(s.hwnd,WM_KEYDOWN,VK_TAB,1);
-    Check(s.tabMru.IsOpen(),"Ctrl+Shift+Tab reverse route opens MRU");
-    SendMessageW(s.hwnd,WM_KEYDOWN,VK_ESCAPE,1);keys.Set();Pump(200);
+    Check(!s.tabMru.IsOpen()&&next_tab&&s.window_tabs.active==*next_tab,"WM_KEYUP Ctrl leaves the switched tab active");
+    const auto prev_tab=app::TabShortcutTarget(s.window_tabs,true);
+    keys.Set(true,true); SendMessageW(s.hwnd,WM_KEYDOWN,VK_TAB,1); Pump(40);
+    Check(!s.tabMru.IsOpen()&&prev_tab&&s.window_tabs.active==*prev_tab&&*prev_tab==index_c,"Ctrl+Shift+Tab goes back one tab in strip order");
+    keys.Set();Pump(50);
+    SwitchTab(s,index_b);Pump(200);
+    Check(s.window_tabs.Active()==tab_b,"tab B active again after the shortcut checks");
     RemoveWindowSubclass(s.hwnd,ObserveMruRoute,0xa11);
     // Native pointer-message reorder, preserving the identity of active content.
     auto from=TabPoint(s,static_cast<int>(index_a)); auto to=TabPoint(s,static_cast<int>(s.window_tabs.items.size()-1));

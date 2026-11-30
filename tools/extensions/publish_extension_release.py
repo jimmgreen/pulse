@@ -535,7 +535,7 @@ def _resolve_manifest_source(source_path):
 def _validate_manifest_for_packaging(manifest):
     if not isinstance(manifest, dict):
         _fail("invalid_manifest", "Manifest root must be a JSON object")
-    allowed_keys = {"apiVersion", "id", "name", "resources", "native", "contributes"}
+    allowed_keys = {"apiVersion", "id", "name", "resources", "native", "contributes", "showcase"}
     extra_keys = set(manifest.keys()) - allowed_keys
     if extra_keys:
         _fail("invalid_manifest", f"Manifest contains unsupported fields: {sorted(extra_keys)}")
@@ -551,7 +551,31 @@ def _validate_manifest_for_packaging(manifest):
     for res in resources:
         if not isinstance(res, str) or res not in ALLOWED_RESOURCES:
             _fail("invalid_manifest", f"Unknown manifest resource declaration: {res!r}")
+    if "showcase" in manifest and not isinstance(manifest["showcase"], dict):
+        _fail("invalid_manifest", "Manifest showcase must be a JSON object")
     return manifest
+
+
+def _stamp_manifest_version(manifest, version):
+    """Record the release version in the signed manifest (showcase.version).
+
+    The store compares it with the catalog when the installed revision is not a
+    listed release (a local or test build), so it can offer the newer release.
+    An authored showcase.version must already equal the packed version.
+    """
+    showcase = manifest.get("showcase")
+    if showcase is None:
+        manifest["showcase"] = {"version": version}
+        return True
+    if not isinstance(showcase, dict):
+        _fail("invalid_manifest", "Manifest showcase must be a JSON object")
+    authored = showcase.get("version")
+    if authored is None:
+        showcase["version"] = version
+        return True
+    if authored != version:
+        _fail("version_mismatch", f"showcase.version '{authored}' != '{version}'")
+    return False
 
 
 def pack_release(
@@ -596,6 +620,8 @@ def pack_release(
         authored_ver = manifest.pop("version")
         if authored_ver != version:
             _fail("version_mismatch", f"pulse.extension.json version '{authored_ver}' != '{version}'")
+        raw_manifest_input = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    if _stamp_manifest_version(manifest, version):
         raw_manifest_input = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
     if library_path is not None:

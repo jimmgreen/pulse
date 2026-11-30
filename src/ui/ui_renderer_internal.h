@@ -2981,6 +2981,7 @@ struct SettingsLayout {
     // 预览增强包 page (5), see LayoutSettingsPacks.
     D2D1_RECT_F pack_update_all{}, pack_manage{}, pack_native_settings{}, native_settings_content{};
     D2D1_RECT_F native_store_crumb{}; // page 15: "‹ 扩展商店" back to the store
+    float native_header_scroll_max = 0.0f; // page 15: how far the package header can scroll away
     struct DetailHeader { // Shared by store details and focused plugin pages.
         static constexpr int kMaxTabs = 10;
         bool on = false;

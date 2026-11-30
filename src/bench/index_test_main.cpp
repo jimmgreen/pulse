@@ -526,7 +526,9 @@ int wmain(int argc, wchar_t** argv) {
                   quoted_wild.groups[0][0].name_how == NameHow::Wildcard,
               L"query: quoted wildcard is a wildcard not an exact name");
     }
-    Check(QueryCanNarrow(L"p", L"pu") && QueryCanNarrow(L"pu", L"pul"),
+    // "pu" is pinyin-eligible (two Latin letters), and pinyin terms re-run.
+    Check(QueryCanNarrow(L"p", L"p1") && QueryCanNarrow(L"p1", L"p1u") &&
+              !QueryCanNarrow(L"p", L"pu"),
           L"query: incremental typing can narrow");
 
     const auto shard = MakeShardPaths(L"C:\\ProgramData\\Pulse\\Index\\Volumes",

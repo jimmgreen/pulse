@@ -28,6 +28,11 @@ struct ExtensionTreePaintStats {
     uint64_t partial_frames = 0;
     uint64_t drawn_items = 0;
 };
+// A tree inside `root` hands its outer scrolling to the chain first (down) or last (up): the
+// chain returns how much of `delta` (px) it takes, and only records it when `apply` is set.
+// The plugin settings page uses it so the package header above scrolls away with the page.
+using ExtensionTreeScrollChain = std::function<float(HWND tree, float delta, bool apply)>;
+void SetExtensionTreeScrollChain(HWND root, ExtensionTreeScrollChain chain);
 class ExtensionTreeView {
   public:
     ExtensionTreeView();

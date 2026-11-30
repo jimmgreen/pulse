@@ -26,6 +26,10 @@ VerifiedPackage Package(const Key& key, int count, const std::string& name) {
     Fixture fixture(key, count, Pe(), "test.archive", name); VerifiedPackage out; std::string error;
     if (!Verify(fixture, out, error)) throw std::runtime_error(error); return out;
 }
+VerifiedPackage VersionedPackage(const Key& key, const std::string& name, const std::string& version) {
+    Fixture fixture(key, 1, Pe(), "test.archive", name, version); VerifiedPackage out; std::string error;
+    if (!Verify(fixture, out, error)) throw std::runtime_error(error); return out;
+}
 VerifiedPackage CustomPackage(const Key& key, int count, std::string dll, const std::string& id, const std::string& name) {
     Fixture fixture(key, count, std::move(dll), id, name); VerifiedPackage out; std::string error;
     if (!Verify(fixture, out, error)) throw std::runtime_error(error); return out;
@@ -55,6 +59,13 @@ int wmain() {
         Check(!ReadInstalledStore(L"relative", snapshot, error), "relative root rejected", error);
         const auto root = Root(L"native"); Install(root, native);
         Check(ReadInstalledStore(root, snapshot, error) && !snapshot.missing && snapshot.entries.size() == 1 && !snapshot.entries[0].enabled && snapshot.entries[0].native_code && snapshot.entries[0].publisher_id == key.publisher.id && snapshot.entries[0].error.empty(), "disabled registry record displayed with verified metadata", error);
+        Check(snapshot.entries[0].version.empty(), "a manifest without showcase.version reports no package version", error);
+        {
+            const auto versioned_root = Root(L"versioned"); Install(versioned_root, VersionedPackage(key, "Versioned", "1.0.23-dev.1"));
+            Check(ReadInstalledStore(versioned_root, snapshot, error) && snapshot.entries.size() == 1 && snapshot.entries[0].error.empty() &&
+                  snapshot.entries[0].version == "1.0.23-dev.1", "signed showcase.version is reported as the package version", error);
+        }
+        Check(ReadInstalledStore(root, snapshot, error) && snapshot.entries.size() == 1, "native snapshot reread", error);
         const auto dll = root / L"binaries" / (native.Declaration().native->sha256 + ".dll");
         fs::rename(dll, dll.wstring() + L".held");
         Check(ReadInstalledStore(root, snapshot, error) && snapshot.entries[0].error.empty(), "snapshot does not read large payload", error);

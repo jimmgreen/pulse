@@ -6663,12 +6663,14 @@ BEGIN
     IDS_OPEN_FAILED_ACCESS_DENIED_NOTE "Windows 拒绝启动它的默认应用。可以换一个应用打开；如果 Pulse 是以受限权限启动的，请用普通方式重新启动 Pulse 后再试。"
     IDS_QUICK_PREVIEW_UNAVAILABLE "无法预览此文件"
     IDS_QUICK_PREVIEW_UNAVAILABLE_HINT "按 Enter 用默认应用打开"
-    IDS_SETTINGS_SEC_COPY_MOVE "复制与移动"
-    IDS_SEC_DESC_COPY_MOVE "选择由 Pulse 内置工具还是系统资源管理器执行复制与移动。"
+    IDS_STORE_SWITCH_TO_STORE_BUILD "换成商店版"
+    IDS_STORE_INSTALL_STORE_BUILD "安装商店版"
     IDS_SETTINGS_FILE_OPS_ENGINE "复制与移动方式"
     IDS_SETTINGS_FILE_OPS_ENGINE_DESC "复制、剪切粘贴和拖放使用的文件操作工具，立即生效"
     IDS_FILE_OPS_ENGINE_BUILT_IN "Pulse 内置"
     IDS_FILE_OPS_ENGINE_EXPLORER "资源管理器"
+    IDS_SETTINGS_SEC_COPY_MOVE "复制与移动"
+    IDS_SEC_DESC_COPY_MOVE "选择由 Pulse 内置工具还是系统资源管理器执行复制与移动。"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13331,12 +13333,14 @@ BEGIN
     IDS_OPEN_FAILED_ACCESS_DENIED_NOTE "Windows refused to start its default app. Open it with another app, or, if Pulse was started with restricted rights, restart Pulse normally and try again."
     IDS_QUICK_PREVIEW_UNAVAILABLE "Can't preview this file"
     IDS_QUICK_PREVIEW_UNAVAILABLE_HINT "Press Enter to open it in its default app"
-    IDS_SETTINGS_SEC_COPY_MOVE "Copying and moving"
-    IDS_SEC_DESC_COPY_MOVE "Choose whether Pulse or File Explorer handles copying and moving."
+    IDS_STORE_SWITCH_TO_STORE_BUILD "Switch to store build"
+    IDS_STORE_INSTALL_STORE_BUILD "Install store build"
     IDS_SETTINGS_FILE_OPS_ENGINE "Copy and move with"
     IDS_SETTINGS_FILE_OPS_ENGINE_DESC "Tool used for copy, cut-paste, and drag-and-drop"
     IDS_FILE_OPS_ENGINE_BUILT_IN "Pulse"
     IDS_FILE_OPS_ENGINE_EXPLORER "File Explorer"
+    IDS_SETTINGS_SEC_COPY_MOVE "Copying and moving"
+    IDS_SEC_DESC_COPY_MOVE "Choose whether Pulse or File Explorer handles copying and moving."
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

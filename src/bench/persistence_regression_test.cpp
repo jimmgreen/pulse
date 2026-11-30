@@ -513,7 +513,8 @@ int main(int argc, char** argv) {
         Check(sorts.FindFolderMode(L"c:\\work") == 2 && sorts.FindFolderMode(L"D:\\Media") == 1 &&
               !sorts.FindFolderMode(L"C:\\Other") && !sorts.FindFolderMode(L"C:\\Work\\Sub"),
               "FOLDERS-02 only that folder (any case, trailing slash); others use the settings default");
-        Check(!sorts.SetFolderMode(L"pulse:recent", 2) && !sorts.SetFolderMode(L"", 1) &&
+        // The empty path is This PC, which keeps a mode of its own.
+        Check(!sorts.SetFolderMode(L"pulse:recent", 2) &&
               !sorts.SetFolderMode(L"C:\\Work", 3) && !sorts.SetFolderMode(L"C:\\Work", -1) &&
               sorts.FindFolderMode(L"C:\\Work") == 2, "FOLDERS-03 virtual views and bad modes are not stored");
         sorts.Set(L"C:\\Work", { pulse::ui::SortColumn::Mtime, pulse::ui::SortDirection::Desc });

@@ -145,9 +145,10 @@ public:
     ~DesktopPluginInstance() { Destroy(); }
 
     PulseStatus RegisterEntryHooks() {
-        // Recover any orphaned desktop icon takeover left by a previous killed host session.
+        // Recover any orphaned desktop icon takeover left by a previous killed host session (only when that
+        // host is gone: a host of another running Pulse still owns the icons).
         if (!IsHeadlessTestMode()) {
-            RecoverOrphanedTakeoverDynamic(false);
+            RecoverOrphanedTakeoverDynamic(true);
         }
 
         if (host_.query_interface(host_.context, Sv(PULSE_DISPATCH_INTERFACE),
@@ -662,9 +663,16 @@ private:
         }
         StopHostProcess(false);
 
-        // Immediately ensure native desktop icons are visible if host crashed!
+        if (exit_code == desktop_takeover::kHostExitDesktopOwned) {
+            // Another live host (e.g. a second Pulse) already shows the desktop: never mount a second surface
+            // over it, and leave its icon takeover alone.
+            settings_page_.SetStatusText("另一个 Pulse 正在显示桌面整理，这里不再重复接管桌面");
+            return;
+        }
+
+        // Immediately ensure native desktop icons are visible if host crashed (the record names a dead host).
         if (!IsHeadlessTestMode()) {
-            RecoverOrphanedTakeoverDynamic(false);
+            RecoverOrphanedTakeoverDynamic(true);
         }
 
         if (exit_code == 0 || !settings_page_.Prefs().enabled) {

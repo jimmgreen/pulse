@@ -1459,6 +1459,11 @@ D2D1_RECT_F MainRenderer::NativeSettingsRect(float window_w, float window_h, con
     return MakeSettingsLayout(vm, D2D1::RectF(0, 0, window_w, window_h), scale_,
         title_bar_height_, status_height_, &painter_).native_settings_content;
 }
+float MainRenderer::NativeSettingsHeaderScrollMax(float window_w, float window_h, const WindowViewModel& vm) const {
+    if (vm.settings_page != kSettingsPageNativeExtensions || !vm.settings_search_query.empty()) return 0.0f;
+    return MakeSettingsLayout(vm, D2D1::RectF(0, 0, window_w, window_h), scale_,
+        title_bar_height_, status_height_, &painter_).native_header_scroll_max;
+}
 
 D2D1_RECT_F MainRenderer::SettingsDropdownBounds(const WindowViewModel& vm, int index, float window_w, float window_h) const {
     const auto l=MakeSettingsLayout(vm,D2D1::RectF(0,0,window_w,window_h),scale_,title_bar_height_,status_height_,&painter_);

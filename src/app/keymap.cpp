@@ -62,7 +62,7 @@ constexpr KeyActionInfo kActions[] = {
     {X::AdvancedSearch, "AdvancedSearch", G::Search, N::Normal, L"高级搜索", L"Advanced search", D(K(C | S, 'F')), 0, 0, 0, false},
     {X::NewTab, "NewTab", G::Tabs, N::Normal, L"新建标签页", L"New tab", D(K(C, 'T')), 0, 0, 0, false},
     {X::CloseTab, "CloseTab", G::Tabs, N::Normal, L"关闭标签页", L"Close tab", D(K(C, 'W')), 0, 0, 0, false},
-    {X::NextTab, "NextTab", G::Tabs, N::Normal, L"最近使用的标签", L"Recent tabs", D(K(C, VK_TAB)), 0, 0, 0, true},
+    {X::NextTab, "NextTab", G::Tabs, N::Normal, L"下一个标签页", L"Next tab", D(K(C, VK_TAB)), 0, 0, 0, true},
     {X::TabNumber, "TabNumber", G::Tabs, N::Range, L"转到第 N 个标签页", L"Go to tab N", D(), C, 1, 9, false},
     {X::Layout, "Layout", G::Tabs, N::Range, L"分栏布局", L"Pane layout", D(), static_cast<uint8_t>(C | A), 1, 4, false},
     {X::ViewMode, "ViewMode", G::Tabs, N::Range, L"视图模式", L"View mode", D(), static_cast<uint8_t>(C | S), 1, 8, false},

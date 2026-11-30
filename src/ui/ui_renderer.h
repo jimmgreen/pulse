@@ -990,6 +990,7 @@ public:
     // Settings > 快捷键: how far to scroll so the open popover is in view (0: it is).
     float SettingsShortcutsRevealDelta(const WindowViewModel& vm, float window_w, float window_h) const;
     D2D1_RECT_F NativeSettingsRect(float window_w, float window_h, const WindowViewModel& vm) const;
+    float NativeSettingsHeaderScrollMax(float window_w, float window_h, const WindowViewModel& vm) const;
     // The layers this window paints over its backdrop below the title bar, as one straight-alpha colour.
     // DWM leaves a docked child window's area out of this window's composition, so an embedded child
     // paints the same wash itself to sit on the page instead of on bare Mica.

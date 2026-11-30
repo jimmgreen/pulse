@@ -662,6 +662,7 @@ bool ReadInstalledStore(const fs::path& root, InstalledSnapshot& out, std::strin
                     const auto metadata = VerifyStoredPrivate(session, item, row.revision, true, false);
                     row.publisher_id = metadata.publisher; row.resources = metadata.manifest.resources;
                     row.native_code = metadata.manifest.native.has_value();
+                    if (metadata.manifest.showcase) row.version = metadata.manifest.showcase->version;
                 } catch (const std::exception& e) { row.error = e.what(); }
                 snapshot.entries.push_back(std::move(row));
             }

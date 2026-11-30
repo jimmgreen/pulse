@@ -77,6 +77,7 @@ struct InstalledExtensionItem {
     // >= 0: a developer folder row (devmode registry index), not a store registry entry.
     // Its 更多 menu offers 重新加载 / 移除 / 打开文件夹; it has no enable switch.
     int development_index = -1;
+    std::wstring package_version; // the signed manifest's own version (showcase.version); empty if it has none
 };
 struct ExtensionStoreView {
     enum class State { Idle, Loading, Failed, Offline, Online };

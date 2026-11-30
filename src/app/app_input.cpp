@@ -1,4 +1,5 @@
 #include "../ui/settings_page_ids.h"
+#include "extensions/native/settings_pages_host.h"
 #include "extensions/native/command_contributions.h"
 #include "pane_layout_controls.h"
 #include "../ui/view_zoom.h"
@@ -4529,6 +4530,10 @@ LRESULT HandleMouseWheel(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         if (IsSettingsTab(ActiveTab(*s))) {
             const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
             ui::WindowViewModel svm = BuildVm(*s);
+            // A package's settings page: its header scrolls with the page, so the wheel over it scrolls the page.
+            if (svm.settings_page == ui::kSettingsPageNativeExtensions && svm.native_settings_header.present &&
+                extensions::native::ForwardSettingsHeaderWheel(hwnd, wParam, s->scale))
+                return 0;
             const float max_scroll = s->renderer.SettingsMaxScroll(
                 svm, static_cast<float>(s->compositor.Width()),
                 static_cast<float>(s->compositor.Height()));
@@ -4815,8 +4820,9 @@ LRESULT HandleKeyDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             app::ExplorerShortcut(static_cast<UINT>(wParam), ctrl, shift, alt);
 
         if (app::IsTabShortcut(static_cast<UINT>(wParam), ctrl, shift, alt)) {
-            // Ctrl+Tab: recent tabs (step 7); strip order when there is no other recent tab.
-            if (!HandleTabMruKey(*s, shift)) switchToTab(app::TabShortcutTarget(s->window_tabs, shift));
+            // Ctrl+Tab: the next tab to the right in strip order (wrapping to the first),
+            // Ctrl+Shift+Tab the one to the left. Straight there, no recent-tabs popup.
+            switchToTab(app::TabShortcutTarget(s->window_tabs, shift));
         } else if (explorer.action != app::ExplorerKeyAction::None) {
             using A = app::ExplorerKeyAction;
             switch (explorer.action) {

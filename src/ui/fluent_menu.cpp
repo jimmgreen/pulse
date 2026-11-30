@@ -1232,7 +1232,8 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
             fluent::TextFieldSpec field;
             field.bounds = D2D1::RectF(card.left + 8.0f * scale_, card.top + 6.0f * scale_,
                                        card.right - 8.0f * scale_, card.top + (float)header - 4.0f * scale_);
-            field.placeholder = FilterPlaceholder();
+            const std::wstring placeholder = FilterPlaceholder();  // the spec holds a view
+            field.placeholder = placeholder;
             field.text = filter_query_;
             field.leading_glyph = L"\xE721";
             field.state.focused = true;

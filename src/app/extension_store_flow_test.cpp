@@ -5,6 +5,7 @@
 #include "extensions/native/command_contributions.h"
 #include "extensions/native/session.h"
 #include "extensions/native/settings_pages_adapter.h"
+#include "extensions/native/settings_pages_host.h"
 #include "extensions/runtime.h"
 #include "extension_store_ui.h"
 #include "seven_zip_store_probe.h"
@@ -229,6 +230,13 @@ int RunExtensionStoreFlowTest(pulse::AppState& s, const wchar_t* output_dir) {
         // opened exactly as a click on 7-Zip's store card does.
         const int item = plugin_state(read()).item;
         action(A::StoreItemDetailBase, item);
+        if (s.settings.page() != 8) {
+            // Installed with a settings page: the card opens that page on its first tab (常用设置);
+            // its 概览 tab leads on to the generic detail page.
+            check(extensions::native::FocusedSettings(s.hwnd).active_plugin_tab == 0 &&
+                  extensions::native::FocusedSettings(s.hwnd).mode == 0, "7-Zip store card opens its settings on 常用设置");
+            action(A::NativeTabBase, 2);
+        }
         check(read().detail && read().detail_item == item, "7-Zip store card opens its generic detail page");
         for (int tab : {0, 1}) {
             action(A::StoreDetailTabBase, tab);

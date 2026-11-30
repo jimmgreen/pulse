@@ -6683,11 +6683,13 @@
 #define IDS_OPEN_FAILED_ACCESS_DENIED_NOTE                                               8064
 #define IDS_QUICK_PREVIEW_UNAVAILABLE                                                    8065
 #define IDS_QUICK_PREVIEW_UNAVAILABLE_HINT                                               8066
-#define IDS_SETTINGS_SEC_COPY_MOVE                                                       8067
-#define IDS_SEC_DESC_COPY_MOVE                                                           8068
+#define IDS_STORE_SWITCH_TO_STORE_BUILD                                                  8067
+#define IDS_STORE_INSTALL_STORE_BUILD                                                    8068
 #define IDS_SETTINGS_FILE_OPS_ENGINE                                                     8069
 #define IDS_SETTINGS_FILE_OPS_ENGINE_DESC                                                8070
 #define IDS_FILE_OPS_ENGINE_BUILT_IN                                                     8071
 #define IDS_FILE_OPS_ENGINE_EXPLORER                                                     8072
+#define IDS_SETTINGS_SEC_COPY_MOVE                                                       8073
+#define IDS_SEC_DESC_COPY_MOVE                                                           8074
 
 #endif  // PULSE_STRING_IDS_H
