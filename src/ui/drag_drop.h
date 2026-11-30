@@ -59,6 +59,7 @@ std::wstring DropLaunchArguments(const std::vector<std::wstring>& sources);
 // IDataObject inspection (drop-in side).
 // ---------------------------------------------------------------------------
 bool ExtractHDropPaths(IDataObject* obj, std::vector<std::wstring>& out);
+bool ExtractHDropPaths(IDataObject* obj, std::vector<std::wstring>& out, bool* empty_hdrop);
 // Items with no filesystem path (a phone's files): their "::{CLSID}\..."
 // parsing names, only when every item is one. False for anything else.
 bool ExtractShellItemIds(IDataObject* obj, std::vector<std::wstring>& out);
@@ -203,6 +204,10 @@ struct DropTargetCallbacks {
                         DWORD key_state, DWORD allowed)> virtual_drag_over;
     std::function<DWORD(const std::vector<std::wstring>& names, std::vector<FILEDESCRIPTORW> files,
                         IDataObject* data, POINT pt, DWORD key_state, DWORD allowed)> virtual_drop;
+    // Bandizip Fast Drag and Drop publishes an empty CF_HDROP and reads its
+    // destination from a named shared mapping after Drop returns.
+    std::function<DWORD(POINT pt, DWORD key_state, DWORD allowed)> fast_drop_drag_over;
+    std::function<DWORD(IDataObject* data, POINT pt, DWORD key_state, DWORD allowed)> fast_drop;
 };
 
 class WindowDropTarget final : public IDropTarget {
@@ -234,6 +239,7 @@ private:
     DWORD keys_ = 0;
     bool scrolling_ = false;
     bool virtual_files_ = false;
+    bool fast_drop_ = false;
 
     LONG ref_ = 1;
     HWND hwnd_ = nullptr;

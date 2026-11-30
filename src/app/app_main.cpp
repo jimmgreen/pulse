@@ -2148,6 +2148,14 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
                 return st ? ExecuteVirtualFileDrop(*st, names, std::move(files), data, pt, keys, allowed)
                           : DROPEFFECT_NONE;
             };
+            dcb.fast_drop_drag_over = [hwnd](POINT pt, DWORD keys, DWORD allowed) {
+                auto* st = GetAppState(hwnd);
+                return st ? ResolveBandizipFastDrop(*st, pt, keys, allowed) : DROPEFFECT_NONE;
+            };
+            dcb.fast_drop = [hwnd](IDataObject* data, POINT pt, DWORD keys, DWORD allowed) {
+                auto* st = GetAppState(hwnd);
+                return st ? ExecuteBandizipFastDrop(*st, data, pt, keys, allowed) : DROPEFFECT_NONE;
+            };
             s->dropTarget = new ui::WindowDropTarget(hwnd, std::move(dcb));
             // Registered from WM_REGISTER_DROP_TARGET, after the first frame:
             // the process's first RegisterDragDrop goes through RPCSS and the
