@@ -2,6 +2,7 @@
 #include "engine.h"
 #include "sevenzip_com.h"
 #include <bcrypt.h>
+#include <winioctl.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -2183,6 +2184,159 @@ ExtractResult ExtractEntry(const std::wstring& archive_path, const std::wstring&
     return result;
 }
 
+#if PULSE_HAS_RUST_ARCHIVE
+namespace {
+// ---- ZIP writing through native/pulse_archive -----------------------------
+// A ZIP without password or volumes at level 1-5 (fastest ... normal) is
+// written by the Rust engine: files cut into 1 MiB pieces deflated on every
+// core (7-Zip's zip writer deflates one file per thread). Store (level 0),
+// maximum and ultra (7-Zip's multi-pass deflate makes smaller files than
+// zlib's best, and that is what those levels are chosen for), passwords,
+// volumes and read-only, hidden or system files (the Rust writer keeps only
+// the directory bit) stay with 7-Zip, and so does everything when
+// PULSE_ZIP_ENGINE=7z.
+static_assert(sizeof(PulseZipEntry) == 40 && sizeof(PulseZipOutcome) == 32, "shared with native/pulse_archive");
+
+bool RustZipWanted() {
+    wchar_t value[16]{};
+    const DWORD n = GetEnvironmentVariableW(L"PULSE_ZIP_ENGINE", value, ARRAYSIZE(value));
+    return !(n && n < ARRAYSIZE(value) && (_wcsicmp(value, L"7z") == 0 || _wcsicmp(value, L"7zip") == 0));
+}
+
+bool PlainAttributes(const std::vector<Item>& items) {
+    constexpr DWORD kKept = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
+    return std::none_of(items.begin(), items.end(), [](const Item& item) { return (item.attributes & kKept) != 0; });
+}
+
+// 7-Zip's levels on zlib's 1-9. 7-Zip's zip writer makes the same file at
+// fastest and fast; zlib's 3 comes within 2 % of it (zlib's 1 is 30 % larger
+// on source code for 20 % less time). Normal is zlib's default 6.
+uint32_t RustZipLevel(unsigned level) {
+    wchar_t value[8]{};  // PULSE_ZIP_LEVEL=1..9 overrides, for benchmarks
+    const DWORD n = GetEnvironmentVariableW(L"PULSE_ZIP_LEVEL", value, ARRAYSIZE(value));
+    if (n && n < ARRAYSIZE(value) && _wtoi(value) >= 1 && _wtoi(value) <= 9) return static_cast<uint32_t>(_wtoi(value));
+    return level <= 3 ? 3u : 6u;
+}
+
+// ZIP's MS-DOS stamp: local time of that date, 1980-01-01 at the earliest.
+uint32_t DosDateTime(const FILETIME& utc) {
+    SYSTEMTIME u{}, t{};
+    if (!FileTimeToSystemTime(&utc, &u) || !SystemTimeToTzSpecificLocalTime(nullptr, &u, &t) || t.wYear < 1980)
+        return (0u << 9 | 1u << 5 | 1u) << 16;
+    if (t.wYear > 2107) return (127u << 9 | 12u << 5 | 31u) << 16 | (23u << 11 | 59u << 5 | 29u);
+    const uint32_t date = static_cast<uint32_t>((t.wYear - 1980) << 9 | t.wMonth << 5 | t.wDay);
+    const uint32_t time = static_cast<uint32_t>(t.wHour << 11 | t.wMinute << 5 | t.wSecond / 2);
+    return date << 16 | time;
+}
+
+int64_t UnixSeconds(const FILETIME& utc) {
+    const uint64_t t = (static_cast<uint64_t>(utc.dwHighDateTime) << 32) | utc.dwLowDateTime;
+    if (t <= 116444736000000000ull) return -1;
+    return static_cast<int64_t>((t - 116444736000000000ull) / 10000000ull);
+}
+
+// One read at a time when a source is on a spinning, removable or network
+// disk, or one that does not say (parallel reads there only seek); the
+// deflating stays parallel.
+bool SerialReads(const std::vector<Item>& items) {
+    std::set<wchar_t> seen;
+    for (const Item& item : items) {
+        const std::wstring& p = item.path;
+        if (p.size() < 3 || p[1] != L':' || !iswalpha(p[0])) return true;  // UNC and the like
+        const wchar_t letter = static_cast<wchar_t>(towupper(p[0]));
+        if (!seen.insert(letter).second) continue;
+        const wchar_t root[] = {letter, L':', L'\\', 0};
+        if (GetDriveTypeW(root) != DRIVE_FIXED) return true;
+        const wchar_t device[] = {L'\\', L'\\', L'.', L'\\', letter, L':', 0};
+        HANDLE volume = CreateFileW(device, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (volume == INVALID_HANDLE_VALUE) return true;
+        STORAGE_PROPERTY_QUERY query{};
+        query.PropertyId = StorageDeviceSeekPenaltyProperty;
+        query.QueryType = PropertyStandardQuery;
+        DEVICE_SEEK_PENALTY_DESCRIPTOR penalty{};
+        DWORD got = 0;
+        const BOOL ok = DeviceIoControl(volume, IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query), &penalty, sizeof(penalty), &got, nullptr);
+        CloseHandle(volume);
+        if (!ok || got < sizeof(penalty) || penalty.IncursSeekPenalty) return true;
+    }
+    return false;
+}
+
+// Writes `items` to `target` (which must not exist, as 7-Zip's CREATE_NEW
+// requires): the Rust engine writes a hidden temporary beside it that then
+// takes the name without replacing anything.
+Status WriteZipRust(const std::vector<Item>& items, uint64_t total, unsigned level, const std::wstring& target,
+                    std::vector<std::wstring>& outputs, std::string& error, const Cancelled& cancelled, const Report& report) {
+    if (GetFileAttributesW(LongPath(target).c_str()) != INVALID_FILE_ATTRIBUTES) { error = "cannot create the archive file"; return Status::IoError; }
+    const std::wstring temp = target + L".pulse-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".tmp";
+    std::vector<std::wstring> paths(items.size()), names(items.size());
+    std::vector<PulseZipEntry> entries(items.size());
+    for (size_t i = 0; i < items.size(); ++i) {
+        const Item& item = items[i];
+        if (!item.dir) paths[i] = LongPath(item.path);
+        names[i] = item.name;
+        std::replace(names[i].begin(), names[i].end(), L'\\', L'/');
+        PulseZipEntry& e = entries[i];
+        e.path = item.dir ? nullptr : paths[i].c_str();
+        e.name = names[i].c_str();
+        e.size = item.size;
+        e.unix_mtime = UnixSeconds(item.modified);
+        e.dos_datetime = DosDateTime(item.modified);
+        e.is_dir = item.dir ? 1u : 0u;
+    }
+    PulseZipOptions options{};
+    const unsigned cores = std::thread::hardware_concurrency();
+    options.threads = std::clamp(cores ? cores : 4u, 1u, 32u);
+    wchar_t threads[8]{};  // PULSE_ZIP_THREADS: workers, for benchmarks
+    const DWORD threads_len = GetEnvironmentVariableW(L"PULSE_ZIP_THREADS", threads, ARRAYSIZE(threads));
+    if (threads_len && threads_len < ARRAYSIZE(threads) && _wtoi(threads) >= 1 && _wtoi(threads) <= 64)
+        options.threads = static_cast<uint32_t>(_wtoi(threads));
+    options.level = RustZipLevel(level);
+    options.serial_reads = SerialReads(items) ? 1u : 0u;
+    // Progress comes back on this thread after every piece written; it also
+    // passes cancellation on.
+    struct Context {
+        const Cancelled& cancelled;
+        const Report& report;
+        std::atomic<bool> stop{false};
+        Progress progress;
+        ULONGLONG last = 0;
+    } context{cancelled, report};
+    context.progress.total_bytes = total;
+    context.progress.total_items = items.size();
+    const auto on_progress = [](void* raw, uint64_t done, uint64_t) {
+        auto& c = *static_cast<Context*>(raw);
+        if (IsCancelled(c.cancelled)) c.stop.store(true);
+        const ULONGLONG now = GetTickCount64();
+        if (now - c.last < 50 && done < c.progress.total_bytes) return;
+        c.last = now;
+        c.progress.completed_bytes = std::min(done, c.progress.total_bytes);
+        try { if (c.report) c.report(c.progress); } catch (...) {}
+    };
+    PulseZipOutcome outcome{};
+    pulse_zip_create(LongPath(temp).c_str(), entries.data(), entries.size(), &options, &context.stop, on_progress, &context, &outcome);
+    if (outcome.status != 0 || IsCancelled(cancelled)) {
+        SetFileAttributesW(LongPath(temp).c_str(), FILE_ATTRIBUTE_NORMAL);
+        DeleteFileW(LongPath(temp).c_str());
+        if (outcome.status == ERROR_CANCELLED || IsCancelled(cancelled)) return Status::Cancelled;
+        error = outcome.failed_entry < items.size() ? "cannot read " + Narrow(items[outcome.failed_entry].path) : "writing the archive failed";
+        return Status::IoError;
+    }
+    SetFileAttributesW(LongPath(temp).c_str(), FILE_ATTRIBUTE_NORMAL);
+    if (!MoveFileExW(LongPath(temp).c_str(), LongPath(target).c_str(), 0)) {
+        DeleteFileW(LongPath(temp).c_str());
+        error = "cannot create the archive file";
+        return Status::IoError;
+    }
+    outputs.push_back(target);
+    context.progress.completed_bytes = total;
+    context.progress.completed_items = items.size();
+    try { if (report) report(context.progress); } catch (...) {}
+    return Status::Ok;
+}
+} // namespace
+#endif
+
 std::wstring FormatExtension(Format format) {
     switch (format) {
     case Format::Zip: return L".zip";
@@ -2244,7 +2398,18 @@ CreateResult Create(const std::vector<std::wstring>& sources, const std::wstring
             break;
         }
         Status status;
-        if (!tarred) {
+#if PULSE_HAS_RUST_ARCHIVE
+        const bool rust_zip = options.format == Format::Zip && options.password.empty() && options.volume_size == 0 &&
+                              options.level > 0 && options.level <= 5 && PlainAttributes(items) && RustZipWanted();
+#else
+        const bool rust_zip = false;
+#endif
+        if (rust_zip) {
+#if PULSE_HAS_RUST_ARCHIVE
+            status = WriteZipRust(items, total, options.level, target.wstring(), result.outputs, result.error, cancelled, report);
+            UnzipTrace("zip: rust");
+#endif
+        } else if (!tarred) {
             status = Write(options.format == Format::Zip ? L"zip" : options.format == Format::Tar ? L"tar" : L"7z", items, total,
                            std::move(props), password, target.wstring(), options.volume_size, result.outputs, result.error, cancelled, report);
         } else {
