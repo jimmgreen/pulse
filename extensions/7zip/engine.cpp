@@ -924,12 +924,6 @@ public:
     }
 };
 
-// PULSE_7Z_SINK=0: every file written on 7-Zip's thread, as before.
-bool SinkWanted() {
-    wchar_t value[8]{};
-    const DWORD n = GetEnvironmentVariableW(L"PULSE_7Z_SINK", value, ARRAYSIZE(value));
-    return !(n && n < ARRAYSIZE(value) && value[0] == L'0');
-}
 #endif
 
 class Extraction final : public IArchiveExtractCallback, public ICryptoGetTextPassword, public RefCounted<Extraction> {
@@ -986,7 +980,7 @@ public:
         progress_.total_bytes = total;
         progress_.total_items = items;
 #if PULSE_HAS_RUST_ARCHIVE
-        if (!test_ && pulse_archive_abi_version() >= 6 && SinkWanted()) sink_ = pulse_sink_open(UnzipThreads(), 64);
+        if (!test_ && pulse_archive_abi_version() >= 6) sink_ = pulse_sink_open(UnzipThreads(), 64);
 #endif
     }
     ~Extraction() override { FinishWrites(true); }
@@ -1546,7 +1540,7 @@ struct Selection {
 // what 7-Zip does below; anything else - other formats, passwords, other
 // methods, test runs - is 7-Zip's, and so is any archive the reader finds
 // damaged or cannot write (the folder is cleared and 7-Zip starts over, so
-// its verdict and messages stand). PULSE_UNZIP_ENGINE=7z turns the reader off.
+// its verdict and messages stand).
 static_assert(sizeof(PulseUnzipEntry) == 56 && sizeof(PulseUnzipJob) == 24 && sizeof(PulseUnzipOutcome) == 32,
               "shared with native/pulse_archive");
 
@@ -1555,26 +1549,7 @@ struct UnzipProgress {
 };
 static_assert(sizeof(UnzipProgress) == 16 && sizeof(std::atomic<bool>) == 1, "read by native/pulse_archive");
 
-bool RustUnzipWanted() {
-    wchar_t value[16]{};
-    const DWORD n = GetEnvironmentVariableW(L"PULSE_UNZIP_ENGINE", value, ARRAYSIZE(value));
-    return !(n && n < ARRAYSIZE(value) && (_wcsicmp(value, L"7z") == 0 || _wcsicmp(value, L"7zip") == 0));
-}
-
-// PULSE_UNZIP_TRACE=1: one line on stderr per archive saying which engine
-// extracted it (benchmarks and tests check that the reader really ran).
-void UnzipTrace(const char* what) {
-    static const bool on = [] {
-        wchar_t value[4]{};
-        return GetEnvironmentVariableW(L"PULSE_UNZIP_TRACE", value, ARRAYSIZE(value)) == 1 && value[0] == L'1';
-    }();
-    if (on) { std::fputs(what, stderr); std::fputc('\n', stderr); std::fflush(stderr); }
-}
-
 uint32_t UnzipThreads() {
-    wchar_t value[8]{};
-    const DWORD n = GetEnvironmentVariableW(L"PULSE_UNZIP_THREADS", value, ARRAYSIZE(value));
-    if (n && n < ARRAYSIZE(value) && _wtoi(value) >= 1 && _wtoi(value) <= 64) return static_cast<uint32_t>(_wtoi(value));
     // Eight workers were as fast as twenty on an SSD with half the memory.
     const unsigned cores = std::thread::hardware_concurrency();
     return std::clamp(cores ? cores : 4u, 1u, 8u);
@@ -1840,8 +1815,7 @@ std::optional<ExtractResult> ExtractZipRust(const std::wstring& path, const std:
 // Windows attributes). Whatever is not plainly fine - a name that is not
 // UTF-8, an unsafe path, a budget reached, an odd entry type, damage, a
 // failed write - stops the reader, empties the folder and leaves the archive
-// to 7-Zip, so its verdict and messages stand. PULSE_UNZIP_ENGINE=7z turns it
-// off with the ZIP reader.
+// to 7-Zip, so its verdict and messages stand.
 static_assert(sizeof(PulseTarEntry) == 64 && sizeof(PulseTarAction) == 24 && sizeof(PulseTarOutcome) == 40,
               "shared with native/pulse_archive");
 
@@ -2049,24 +2023,17 @@ ExtractResult ExtractFiltered(const std::wstring& path, const std::wstring& dest
                               const Selection* selection, const Cancelled& cancelled, const Report& report,
                               const AskPassword& ask, const Budget& budget) {
 #if PULSE_HAS_RUST_ARCHIVE
-    if (!test_only && budget.max_duration_ms == 0 && RustUnzipWanted()) {
-        bool tar = false;
+    if (!test_only && budget.max_duration_ms == 0) {
         try {
-            tar = RustTarCandidate(path, budget);
-            if (tar) {
-                if (auto rust = ExtractTarRust(path, destination, selection, cancelled, report, budget)) {
-                    UnzipTrace("untar: rust");
-                    return std::move(*rust);
-                }
+            if (RustTarCandidate(path, budget)) {
+                if (auto rust = ExtractTarRust(path, destination, selection, cancelled, report, budget)) return std::move(*rust);
             } else if (auto rust = ExtractZipRust(path, destination, selection, cancelled, report, budget)) {
-                UnzipTrace("unzip: rust");
                 return std::move(*rust);
             }
         } catch (...) {
             // Before anything was written (afterwards the Rust paths empty the
             // folder themselves): 7-Zip below takes the archive.
         }
-        UnzipTrace(tar ? "untar: 7-zip" : "unzip: 7-zip");
     }
 #endif
     ExtractResult result;
@@ -2576,24 +2543,14 @@ namespace {
 // multi-pass deflate makes files about 3 % smaller, at 13-27x the time;
 // speed wins. Entries that are read-only, hidden or system carry their
 // Windows attributes MS-DOS host style, as 7-Zip writes them; the rest a
-// Unix mode. Store (level 0), passwords and volumes stay with 7-Zip, and so
-// does everything when PULSE_ZIP_ENGINE=7z.
+// Unix mode. Store (level 0), passwords and volumes stay with 7-Zip.
 static_assert(sizeof(PulseZipEntry) == 40 && sizeof(PulseZipOutcome) == 32, "shared with native/pulse_archive");
-
-bool RustZipWanted() {
-    wchar_t value[16]{};
-    const DWORD n = GetEnvironmentVariableW(L"PULSE_ZIP_ENGINE", value, ARRAYSIZE(value));
-    return !(n && n < ARRAYSIZE(value) && (_wcsicmp(value, L"7z") == 0 || _wcsicmp(value, L"7zip") == 0));
-}
 
 // 7-Zip's levels on zlib's 1-9. 7-Zip's zip writer makes the same file at
 // fastest and fast; zlib's 3 comes within 2 % of it (zlib's 1 is 30 % larger
 // on source code for 20 % less time). Normal is zlib's default 6, maximum
 // and ultra its best.
 uint32_t RustZipLevel(unsigned level) {
-    wchar_t value[8]{};  // PULSE_ZIP_LEVEL=1..9 overrides, for benchmarks
-    const DWORD n = GetEnvironmentVariableW(L"PULSE_ZIP_LEVEL", value, ARRAYSIZE(value));
-    if (n && n < ARRAYSIZE(value) && _wtoi(value) >= 1 && _wtoi(value) <= 9) return static_cast<uint32_t>(_wtoi(value));
     return level <= 3 ? 3u : level <= 5 ? 6u : 9u;
 }
 
@@ -2673,10 +2630,6 @@ Status WriteZipRust(const std::vector<Item>& items, uint64_t total, unsigned lev
     PulseZipOptions options{};
     const unsigned cores = std::thread::hardware_concurrency();
     options.threads = std::clamp(cores ? cores : 4u, 1u, 32u);
-    wchar_t threads[8]{};  // PULSE_ZIP_THREADS: workers, for benchmarks
-    const DWORD threads_len = GetEnvironmentVariableW(L"PULSE_ZIP_THREADS", threads, ARRAYSIZE(threads));
-    if (threads_len && threads_len < ARRAYSIZE(threads) && _wtoi(threads) >= 1 && _wtoi(threads) <= 64)
-        options.threads = static_cast<uint32_t>(_wtoi(threads));
     options.level = RustZipLevel(level);
     options.serial_reads = SerialReads(items) ? 1u : 0u;
     // Progress comes back on this thread after every piece written; it also
@@ -2794,24 +2747,22 @@ CreateResult Create(const std::vector<std::wstring>& sources, const std::wstring
         Status status;
 #if PULSE_HAS_RUST_ARCHIVE
         const bool rust_zip = options.format == Format::Zip && options.password.empty() && options.volume_size == 0 &&
-                              options.level > 0 && pulse_archive_abi_version() >= 5 && RustZipWanted();
+                              options.level > 0 && pulse_archive_abi_version() >= 5;
         // .tar and .tar.gz (no volumes) the same way; level 0 of a .tar.gz is
         // 7-Zip's fastest gzip, as below.
         const bool rust_tar = (options.format == Format::Tar || options.format == Format::TarGz) && options.password.empty() &&
-                              options.volume_size == 0 && pulse_archive_abi_version() >= 6 && RustZipWanted();
+                              options.volume_size == 0 && pulse_archive_abi_version() >= 6;
 #else
         const bool rust_zip = false, rust_tar = false;
 #endif
         if (rust_zip) {
 #if PULSE_HAS_RUST_ARCHIVE
             status = WriteZipRust(items, total, options.level, target.wstring(), result.outputs, result.error, cancelled, report);
-            UnzipTrace("zip: rust");
 #endif
         } else if (rust_tar) {
 #if PULSE_HAS_RUST_ARCHIVE
             const unsigned tar_level = options.format == Format::Tar ? 0u : options.level ? options.level : 1u;
             status = WriteZipRust(items, total, tar_level, target.wstring(), result.outputs, result.error, cancelled, report, true);
-            UnzipTrace(options.format == Format::Tar ? "tar: rust" : "tgz: rust");
 #endif
         } else if (!tarred) {
             status = Write(options.format == Format::Zip ? L"zip" : options.format == Format::Tar ? L"tar" : L"7z", items, total,
@@ -2868,16 +2819,8 @@ namespace {
 // ---- checksums through native/pulse_archive -------------------------------
 // CRC32 (PCLMULQDQ), SHA-1 and SHA-256 by the Rust engine: the three digests
 // of a big file on three threads, several files at once on SSDs. Same values,
-// same per-file messages as the loop below, which PULSE_HASH_ENGINE=7z (or an
-// older engine) keeps.
+// same per-file messages as the loop below, which an older engine keeps.
 static_assert(sizeof(PulseChecksumItem) == 80, "shared with native/pulse_archive");
-
-bool RustHashWanted() {
-    wchar_t value[16]{};
-    const DWORD n = GetEnvironmentVariableW(L"PULSE_HASH_ENGINE", value, ARRAYSIZE(value));
-    return !(n && n < ARRAYSIZE(value) && (_wcsicmp(value, L"7z") == 0 || _wcsicmp(value, L"7zip") == 0 ||
-                                           _wcsicmp(value, L"cpp") == 0));
-}
 
 std::vector<HashResult> HashRust(const std::vector<std::wstring>& files, std::vector<char> folder, uint64_t total,
                                  const Cancelled& cancelled, const Report& report) {
@@ -2973,8 +2916,7 @@ std::vector<HashResult> Hash(const std::vector<std::wstring>& files, const Cance
         else progress.total_bytes += (uint64_t(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
     }
 #if PULSE_HAS_RUST_ARCHIVE
-    if (pulse_archive_abi_version() >= 6 && RustHashWanted()) {
-        UnzipTrace("hash: rust");
+    if (pulse_archive_abi_version() >= 6) {
         return HashRust(files, std::move(folder), progress.total_bytes, cancelled, report);
     }
 #endif

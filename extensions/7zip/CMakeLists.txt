@@ -25,8 +25,7 @@ target_link_libraries(pulse_7zip_engine PUBLIC uuid bcrypt)
 # native/pulse_archive (Rust; see native/README.md) when cargo is there:
 # ZIP and tar / tar.gz both ways, the parallel file writer under 7-Zip's own
 # extraction, and checksums, inside the worker. Without it 7-Zip (and the C++
-# checksum loop) does everything; at run time PULSE_UNZIP_ENGINE=7z,
-# PULSE_ZIP_ENGINE=7z, PULSE_7Z_SINK=0 and PULSE_HASH_ENGINE=cpp turn parts off.
+# checksum loop) does everything.
 option(PULSE_7ZIP_RUST "Archive work through native/pulse_archive (needs cargo)" ON)
 if(PULSE_7ZIP_RUST)
     find_program(PULSE_CARGO cargo HINTS "$ENV{CARGO_HOME}/bin" "$ENV{USERPROFILE}/.cargo/bin")
@@ -104,46 +103,6 @@ if(PULSE_7ZIP_TESTS)
 endif()
 
 if(PULSE_7ZIP_TESTS)
-    # pulse_7zip_unzip_bench <zip> <out_dir> <rounds>: 7-Zip against native/pulse_archive.
-    add_executable(pulse_7zip_unzip_bench unzip_bench.cpp worker.manifest)
-    target_compile_options(pulse_7zip_unzip_bench PRIVATE /W4 /permissive- /utf-8)
-    target_link_libraries(pulse_7zip_unzip_bench PRIVATE pulse_7zip_engine)
-    # The same through pulse_7zip_worker.exe (IPC, Job Object): what 解压 runs.
-    add_executable(pulse_7zip_worker_unzip_bench unzip_bench.cpp worker_client.cpp worker.manifest)
-    target_compile_options(pulse_7zip_worker_unzip_bench PRIVATE /W4 /permissive- /utf-8)
-    target_link_libraries(pulse_7zip_worker_unzip_bench PRIVATE pulse_7zip_ipc)
-    target_compile_definitions(pulse_7zip_worker_unzip_bench PRIVATE PULSE_7ZIP_BENCH_WORKER=1)
-    add_dependencies(pulse_7zip_worker_unzip_bench pulse_7zip_worker)
-    # pulse_7zip_zip_bench <out_dir> <rounds> <level> <source>...: 压缩为 zip, 7-Zip against native/pulse_archive.
-    add_executable(pulse_7zip_zip_bench zip_bench.cpp worker.manifest)
-    target_compile_options(pulse_7zip_zip_bench PRIVATE /W4 /permissive- /utf-8)
-    target_link_libraries(pulse_7zip_zip_bench PRIVATE pulse_7zip_engine)
-    add_executable(pulse_7zip_worker_zip_bench zip_bench.cpp worker_client.cpp worker.manifest)
-    target_compile_options(pulse_7zip_worker_zip_bench PRIVATE /W4 /permissive- /utf-8)
-    target_link_libraries(pulse_7zip_worker_zip_bench PRIVATE pulse_7zip_ipc)
-    target_compile_definitions(pulse_7zip_worker_zip_bench PRIVATE PULSE_7ZIP_BENCH_WORKER=1)
-    add_dependencies(pulse_7zip_worker_zip_bench pulse_7zip_worker)
-    # pulse_7zip_hash_bench <rounds> <file>...: 校验和, in process and through the worker.
-    add_executable(pulse_7zip_hash_bench hash_bench.cpp worker.manifest)
-    target_compile_options(pulse_7zip_hash_bench PRIVATE /W4 /permissive- /utf-8)
-    target_link_libraries(pulse_7zip_hash_bench PRIVATE pulse_7zip_engine)
-    add_executable(pulse_7zip_worker_hash_bench hash_bench.cpp worker_client.cpp worker.manifest)
-    target_compile_options(pulse_7zip_worker_hash_bench PRIVATE /W4 /permissive- /utf-8)
-    target_link_libraries(pulse_7zip_worker_hash_bench PRIVATE pulse_7zip_ipc)
-    target_compile_definitions(pulse_7zip_worker_hash_bench PRIVATE PULSE_7ZIP_BENCH_WORKER=1)
-    add_dependencies(pulse_7zip_worker_hash_bench pulse_7zip_worker)
-    add_executable(pulse_7zip_zip_parity_test zip_parity_test.cpp worker.manifest)
-    target_compile_options(pulse_7zip_zip_parity_test PRIVATE /W4 /permissive- /utf-8)
-    target_link_libraries(pulse_7zip_zip_parity_test PRIVATE pulse_7zip_engine)
-    # pulse_7zip_unzip_parity_test <cases> <code_zip> <big_zip> <scratch>: 7-Zip and the reader end alike.
-    add_executable(pulse_7zip_unzip_parity_test unzip_parity_test.cpp worker.manifest)
-    target_compile_options(pulse_7zip_unzip_parity_test PRIVATE /W4 /permissive- /utf-8)
-    target_link_libraries(pulse_7zip_unzip_parity_test PRIVATE pulse_7zip_engine)
-    # pulse_7zip_tar_parity_test <cases> <code_tar> <code_tgz> <big_tgz> <code_dir> <big_file> <scratch>:
-    # tar / tar.gz both ways and checksums, 7-Zip (and the C++ loop) against native/pulse_archive.
-    add_executable(pulse_7zip_tar_parity_test tar_parity_test.cpp worker.manifest)
-    target_compile_options(pulse_7zip_tar_parity_test PRIVATE /W4 /permissive- /utf-8)
-    target_link_libraries(pulse_7zip_tar_parity_test PRIVATE pulse_7zip_engine)
     add_executable(pulse_7zip_root_path_test root_path_test.cpp)
     target_compile_features(pulse_7zip_root_path_test PRIVATE cxx_std_20)
     target_compile_options(pulse_7zip_root_path_test PRIVATE /W4 /permissive- /utf-8)

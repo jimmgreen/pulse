@@ -270,10 +270,11 @@ static int Run() {
         auto cross_layer = engine::DefaultExtractBudget();
         cross_layer.min_free_disk_bytes = 0;
         cross_layer.max_total_bytes = 300 * 1024;
-        // 7-Zip writes the inner tar to a temporary file first and charges both layers.
-        SetEnvironmentVariableW(L"PULSE_UNZIP_ENGINE", L"7z");
-        const auto cross_hit = engine::Extract(tgz_path, dest.wstring(), false, never, quiet, {}, cross_layer);
-        SetEnvironmentVariableW(L"PULSE_UNZIP_ENGINE", nullptr);
+        // 7-Zip writes the inner tar to a temporary file first and charges both layers;
+        // a time budget keeps the archive with 7-Zip.
+        auto seven_zip = cross_layer;
+        seven_zip.max_duration_ms = 10 * 60 * 1000;
+        const auto cross_hit = engine::Extract(tgz_path, dest.wstring(), false, never, quiet, {}, seven_zip);
         Check(cross_hit.status == engine::Status::LimitReached && fs::is_empty(dest) && fs::is_empty(root / L"tmp"),
               "Extract shares max_total_bytes across outer wrapper temp and final files");
         // The tar reader of native/pulse_archive (when built in) streams through the

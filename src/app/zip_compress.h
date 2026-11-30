@@ -3,8 +3,7 @@
 // Deflate, UTF-8 names with the language flag so any unzip shows Chinese
 // names right. Written by the Rust engine (native/pulse_archive: files cut
 // into pieces deflated on every core, already-compressed data stored) when
-// the build has it, else - or with PULSE_ZIP_ENGINE=cpp - through the
-// system's libarchive (archiveint.dll, Windows 10 1803+, loaded from System32
+// the build has it, else through the system's libarchive (archiveint.dll, Windows 10 1803+, loaded from System32
 // only), one thread. Extraction is left to the archiver the user has installed.
 #pragma once
 #include <atomic>

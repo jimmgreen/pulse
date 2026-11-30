@@ -199,8 +199,7 @@ int main() {
               "Selective extract skips unselected entries");
     }
 
-    // 2b. Hostile and odd entries: the same answers from either engine
-    // (PULSE_UNZIP_ENGINE=cpp runs this whole test on libarchive).
+    // 2b. Hostile and odd entries.
     {
         const fs::path odd_zip = root / L"odd.zip";
         const std::vector<RawEntry> odd = {

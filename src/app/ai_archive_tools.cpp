@@ -240,19 +240,9 @@ static_assert(sizeof(std::atomic<bool>) == 1 && sizeof(std::atomic<uint64_t>) ==
               "pulse_archive reads the flags as one byte and a u64");
 
 // ZIP goes through the Rust reader (native/pulse_archive: members inflated on
-// every core) unless PULSE_UNZIP_ENGINE=cpp, which keeps libarchive
-// (benchmarks, a way back). Anything it does not read - other formats,
-// encryption, methods besides stored and deflate - still goes to libarchive.
-bool RustUnzipWanted() {
-    wchar_t value[16]{};
-    const DWORD n = GetEnvironmentVariableW(L"PULSE_UNZIP_ENGINE", value, ARRAYSIZE(value));
-    return !(n && n < ARRAYSIZE(value) && _wcsicmp(value, L"cpp") == 0);
-}
-
+// every core). Anything it does not read - other formats, encryption,
+// methods besides stored and deflate - still goes to libarchive.
 uint32_t UnzipThreads() {
-    wchar_t value[8]{};  // PULSE_UNZIP_THREADS: for benchmarks
-    const DWORD n = GetEnvironmentVariableW(L"PULSE_UNZIP_THREADS", value, ARRAYSIZE(value));
-    if (n && n < ARRAYSIZE(value) && _wtoi(value) >= 1 && _wtoi(value) <= 64) return static_cast<uint32_t>(_wtoi(value));
     // Eight workers extracted as fast as twenty on an SSD (small and big
     // members alike) with half the memory: past that, file creation and the
     // disk set the pace, not inflate.
@@ -542,9 +532,7 @@ ArchiveExtractResult ExtractArchive(const std::wstring& archive_path, const std:
         if (!norm.empty()) filter.insert(norm);
     }
 #if PULSE_HAS_RUST_ARCHIVE
-    if (RustUnzipWanted()) {
-        if (auto rust = ExtractZipWithRust(archive_path, dest_folder, filter, cancelled)) return std::move(*rust);
-    }
+    if (auto rust = ExtractZipWithRust(archive_path, dest_folder, filter, cancelled)) return std::move(*rust);
 #endif
     const ReaderApi& api = Api();
     if (!api.ready) {

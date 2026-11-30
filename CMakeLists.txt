@@ -3841,17 +3841,4 @@ if(TARGET pulse_native)
     add_executable(pulse_dup_scan_bench src/bench/dup_scan_bench.cpp src/app/ai_dup_scan.cpp)
     target_link_libraries(pulse_dup_scan_bench PRIVATE pulse_hash shell32 ole32)
     add_dependencies(pulse_dup_scan_bench pulse_native_cargo)
-    # pulse_zip_bench <out_dir> <rounds> <source>...: 压缩 with libarchive's
-    # writer and the Rust engine; scripts/verify_zip.py checks what they wrote.
-    add_executable(pulse_zip_bench src/bench/zip_bench.cpp src/app/zip_compress.cpp)
-    target_compile_options(pulse_zip_bench PRIVATE /W4 /permissive- /utf-8)
-    target_link_libraries(pulse_zip_bench PRIVATE pulse_archive)
-    add_dependencies(pulse_zip_bench pulse_native_cargo)
-    # pulse_unzip_bench <zip> <out_dir> <rounds>: 解压 (ExtractArchive) with
-    # libarchive and the Rust reader, leaving both trees for a comparison.
-    add_executable(pulse_unzip_bench src/bench/unzip_bench.cpp src/app/ai_archive_tools.cpp src/app/ai_tools_fs.cpp
-        src/app/zip_compress.cpp src/common/json_value.cpp)
-    target_compile_options(pulse_unzip_bench PRIVATE /W4 /permissive- /utf-8)
-    target_link_libraries(pulse_unzip_bench PRIVATE pulse_archive shell32 ole32 uuid version advapi32)
-    add_dependencies(pulse_unzip_bench pulse_native_cargo)
 endif()

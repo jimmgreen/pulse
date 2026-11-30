@@ -174,14 +174,6 @@ static_assert(sizeof(PulseZipOutcome) == 32, "PulseZipOutcome is shared with nat
 // Deflate level of the Rust engine (zlib-rs).
 constexpr uint32_t kRustZipLevel = 6;
 
-// The Rust engine (native/pulse_archive) unless PULSE_ZIP_ENGINE=cpp, which
-// keeps libarchive's writer (benchmarks, a way back).
-bool RustZipWanted() {
-    wchar_t value[16]{};
-    const DWORD n = GetEnvironmentVariableW(L"PULSE_ZIP_ENGINE", value, ARRAYSIZE(value));
-    return !(n && n < ARRAYSIZE(value) && _wcsicmp(value, L"cpp") == 0);
-}
-
 // ZIP's MS-DOS stamp: local time of that date (its own daylight saving rule,
 // as libarchive's localtime gives it), 1980-01-01 at the earliest.
 uint32_t DosDateTime(const FILETIME& utc) {
@@ -238,19 +230,7 @@ bool WriteWithRust(const std::vector<Item>& items, const std::vector<std::wstrin
     PulseZipOptions options{};
     options.threads = std::clamp(cores ? cores : 4u, 1u, 32u);
     options.level = kRustZipLevel;
-    wchar_t level[8]{};  // PULSE_ZIP_LEVEL=1..9: for benchmarks
-    const DWORD level_len = GetEnvironmentVariableW(L"PULSE_ZIP_LEVEL", level, ARRAYSIZE(level));
-    if (level_len && level_len < ARRAYSIZE(level) && _wtoi(level) >= 1 && _wtoi(level) <= 9)
-        options.level = static_cast<uint32_t>(_wtoi(level));
-    wchar_t memory[8]{};  // PULSE_ZIP_MEMORY_MB: the engine's piece budget, for benchmarks
-    const DWORD memory_len = GetEnvironmentVariableW(L"PULSE_ZIP_MEMORY_MB", memory, ARRAYSIZE(memory));
-    if (memory_len && memory_len < ARRAYSIZE(memory) && _wtoi(memory) >= 1 && _wtoi(memory) <= 1024)
-        options.memory_mib = static_cast<uint32_t>(_wtoi(memory));
     options.serial_reads = SerialReads(sources) ? 1u : 0u;
-    wchar_t threads[8]{};  // PULSE_ZIP_THREADS: workers, for benchmarks
-    const DWORD threads_len = GetEnvironmentVariableW(L"PULSE_ZIP_THREADS", threads, ARRAYSIZE(threads));
-    if (threads_len && threads_len < ARRAYSIZE(threads) && _wtoi(threads) >= 1 && _wtoi(threads) <= 64)
-        options.threads = static_cast<uint32_t>(_wtoi(threads));
     PulseZipOutcome outcome{};
     pulse_zip_create(LongPath(temp).c_str(), entries.data(), entries.size(), &options, cancel,
                      progress ? &ReportProgress : nullptr,
@@ -266,16 +246,15 @@ bool WriteWithRust(const std::vector<Item>& items, const std::vector<std::wstrin
     result.error = outcome.failed_entry < items.size() ? items[outcome.failed_entry].name + L": " + message : message;
     return false;
 }
+constexpr bool kRustZip = true;
 #else
-bool RustZipWanted() {
-    return false;
-}
+constexpr bool kRustZip = false;
 #endif
 
 } // namespace
 
 bool ZipCompressAvailable() {
-    return RustZipWanted() || Api().ready;
+    return kRustZip || Api().ready;
 }
 
 std::wstring ZipPathFor(const std::vector<std::wstring>& sources, const std::wstring& dir) {
@@ -304,7 +283,7 @@ ZipCompressResult CompressToZip(const std::vector<std::wstring>& sources, const 
                                 const std::function<void(uint64_t, uint64_t)>& progress,
                                 const std::vector<std::wstring>* names) {
     ZipCompressResult result;
-    const bool rust = RustZipWanted();
+    const bool rust = kRustZip;
     const WriterApi& api = Api();
     if (!rust && !api.ready) {
         result.error = L"archiveint.dll";

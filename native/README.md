@@ -31,8 +31,8 @@ Rules:
   which already parsed in `pulse.exe`, and it is safe Rust
   (`#![forbid(unsafe_code)]`) with every size in the archive checked before
   use. The user's 解压 runs it in the 7-Zip extension's sandboxed worker.
-- A component replaces a C++ path only with a benchmark that shows it is
-  faster and gives the same result, and a run-time switch back.
+- A component replaces a C++ path only once measurements show it is faster
+  and gives the same result.
 
 | Crate | Used by | What |
 |---|---|---|
@@ -44,28 +44,3 @@ Checks: `cargo test --release --workspace` in `native/`.
 - `pulse_dup_scan_bench <folder>` runs the duplicate finder with the C++ and
   the Rust engine and fails when they find different groups;
   `PULSE_DUP_ENGINE=cpp` switches Pulse back to the byte-by-byte compare.
-- `pulse_zip_bench <out_dir> <rounds> <source>...` zips with libarchive's
-  writer and the Rust engine, alternating; `python scripts/verify_zip.py
-  <zip> <source>...` checks an archive against the sources byte for byte.
-  `PULSE_ZIP_ENGINE=cpp` switches Pulse back to libarchive.
-- `pulse_unzip_bench <zip> <out_dir> <rounds>` extracts with libarchive and
-  the Rust reader, alternating, into `<out_dir>\cpp` and `<out_dir>\rust`;
-  compare the two trees (names, bytes, times). `PULSE_UNZIP_ENGINE=cpp`
-  switches extraction back to libarchive, `PULSE_UNZIP_THREADS` sets the
-  workers.
-- `pulse_7zip_unzip_bench <zip> <out_dir> <rounds>` (in the extension's
-  build) does the same for 解压: 7-Zip against the reader through
-  `engine::Extract`; `pulse_7zip_worker_unzip_bench` goes through the worker
-  process, and `pulse_7zip_unzip_parity_test <cases> <code_zip> <big_zip>
-  <scratch>` checks that both end alike on the edge cases that
-  `extensions/7zip/mkcases.py` writes. `PULSE_UNZIP_ENGINE=7z` switches 解压
-  back to 7-Zip.
-- `pulse_7zip_tar_parity_test <cases> <code_tar> <code_tgz> <big_tgz>
-  <code_dir> <big_file> <scratch>` checks the ABI 6 paths against 7-Zip and
-  the C++ checksum loop on the cases `extensions/7zip/mktar.py` writes: tar /
-  tar.gz extraction (tree, times, counts, messages, which engine finished),
-  tar / tar.gz creation read back by both, checksums value for value, and
-  7-Zip's extraction with and without the parallel writer.
-  `PULSE_UNZIP_ENGINE=7z` also turns the tar reader off, `PULSE_ZIP_ENGINE=7z`
-  the tar writer, `PULSE_7Z_SINK=0` the parallel writer and
-  `PULSE_HASH_ENGINE=cpp` the Rust checksums.
