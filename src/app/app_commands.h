@@ -5,7 +5,7 @@
 #include <optional>
 
 namespace pulse::ui { struct ToolbarCustomizeSpec; struct ToolbarPickerTile; struct FluentMenuItem;
-                      struct LayoutPanelState; enum class LayoutPanelSegment : int; }
+                      struct LayoutPanelState; enum class LayoutPanelSegment : int; enum class LayoutPart : int; }
 namespace pulse::app { struct SelectionCaps; struct DriveVerbResult; }
 
 namespace pulse {
@@ -314,6 +314,18 @@ void SwitchUiMode(AppState& s, int mode);
 // one of its segment rows (values as ui::LayoutPanelSegment documents).
 ui::LayoutPanelState LayoutPanelStateFor(const AppState& s);
 void ChooseLayoutPanelSegment(AppState& s, ui::LayoutPanelSegment segment, int value);
+// 编辑布局 sheet (concept v5): opened from the 界面 panel's 编辑布局…, kept over
+// the side away from the sidebar; PlaceLayoutSheet follows the window.
+void ToggleLayoutSheet(AppState& s);
+void PlaceLayoutSheet(AppState& s);
+RECT LayoutSheetBounds(const AppState& s);  // client px
+// The panel and the sheet show the current options (after any change).
+void RefreshLayoutSurfaces(AppState& s);
+// 尺寸: 0 侧边栏宽度, 1 列表行高, 2 搜索框宽度 — snapped, live in every
+// window, saved when `done`.
+void SetLayoutSize(AppState& s, int metric, int value, bool done);
+// 隐藏的区块: put a switched-off part back where it was.
+void RestoreLayoutPart(AppState& s, ui::LayoutPart part);
 // 设置 › 界面布局: a click (index as HitTestResult::SettingsUiLayout, segment
 // rows 10 + row*3 + value, toggles 300+), and the page's view-model fields.
 void HandleUiLayoutSetting(AppState& s, int index);

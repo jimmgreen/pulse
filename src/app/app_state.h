@@ -835,6 +835,7 @@ struct AppState : AppCoreOwner {
     std::unique_ptr<ui::GitWindow> gitWindow;     // Source Control window (git_ui.cpp)
     std::unique_ptr<ui::GitBranchPopup> gitBranchPopup; // Shared Branch & Sync popover (git_ui.cpp)
     std::unique_ptr<ui::LayoutPanel> layoutPanel;      // 界面 quick panel (app_commands.cpp)
+    std::unique_ptr<ui::LayoutPanel> layoutSheet;      // 编辑布局 sheet (the same class, sheet mode)
     // One-time teaching bubbles (tips_seen bits in appPrefs).
     int teachTip = -1;                 // visible tip, -1 = none
     int teachCandidate = -1;           // trigger currently holding

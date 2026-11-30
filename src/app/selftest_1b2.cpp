@@ -9889,6 +9889,58 @@ void TestDetailsPreviewInteraction() {
         if (lp_owner) DestroyWindow(lp_owner);
     }
 
+    // 编辑布局 sheet: the parts it offers to put back, the sizes it sets and
+    // the side it opens on.
+    {
+        auto es_state = std::make_unique<AppState>();
+        es_state->places.persist = false;
+        es_state->appPrefs.persist = false;
+        es_state->isolatedTest = true;
+        es_state->scale = 1.0f;
+        HWND es_owner = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1200, 800, nullptr, nullptr,
+                                        GetModuleHandleW(nullptr), nullptr);
+        es_state->hwnd = es_owner;
+        es_state->showDetailsPanel = true;
+        app::AppPrefs& es_prefs = es_state->appPrefs;
+        std::array<ui::LayoutPart, ui::kLayoutPartCount> es_parts{};
+        Check(ui::LayoutHiddenParts(LayoutPanelStateFor(*es_state), es_parts) == 0,
+            L"edit layout: with every part shown nothing waits to be put back");
+        es_prefs.ui_sidebar_mode = 2;
+        es_prefs.ui_sidebar_side = 1;
+        es_prefs.ui_status_bar = false;
+        es_prefs.ui_command_mode = 2;
+        es_prefs.ui_command_dock = 1;
+        const int es_n = ui::LayoutHiddenParts(LayoutPanelStateFor(*es_state), es_parts);
+        Check(es_n == 3 && es_parts[0] == ui::LayoutPart::Sidebar && es_parts[1] == ui::LayoutPart::Commands &&
+              es_parts[2] == ui::LayoutPart::StatusBar,
+            L"edit layout: a hidden sidebar, collapsed commands and no status bar are offered, in window order");
+        RestoreLayoutPart(*es_state, ui::LayoutPart::Sidebar);
+        RestoreLayoutPart(*es_state, ui::LayoutPart::Commands);
+        RestoreLayoutPart(*es_state, ui::LayoutPart::StatusBar);
+        Check(es_prefs.ui_sidebar_mode == 0 && es_prefs.ui_sidebar_side == 1 && es_prefs.ui_command_mode == 0 &&
+              es_prefs.ui_command_dock == 1 && es_prefs.ui_status_bar &&
+              ui::LayoutHiddenParts(LayoutPanelStateFor(*es_state), es_parts) == 0,
+            L"edit layout: put back, the sidebar docks on its side and the command row returns to its place");
+        SetLayoutSize(*es_state, 0, 301, false);
+        SetLayoutSize(*es_state, 1, 47, true);
+        SetLayoutSize(*es_state, 2, 203, true);
+        const bool es_search_set = es_prefs.ui_search_width == 200 && es_state->renderer.SearchBarWidth() == 200.0f;
+        SetLayoutSize(*es_state, 2, 133, true);
+        const ui::LayoutPanelState es_st = LayoutPanelStateFor(*es_state);
+        Check(es_prefs.sidebar_width == 300 && es_prefs.row_height == 48 && es_search_set && es_prefs.ui_search_width == 0 &&
+              es_state->renderer.SearchBarWidth() == 0.0f && es_st.sizes[0] == 300 && es_st.sizes[1] == 48 && es_st.sizes[2] == 0,
+            L"edit layout: the sliders snap, reach the renderer and read back; the search slider's left end is automatic");
+        es_prefs.ui_sidebar_side = 0;
+        const RECT es_right = LayoutSheetBounds(*es_state);
+        es_prefs.ui_sidebar_side = 1;
+        const RECT es_left = LayoutSheetBounds(*es_state);
+        Check(es_right.right == 1192 && es_right.right - es_right.left == 330 && es_left.left == 8 &&
+              es_left.right - es_left.left == 330 && es_right.top >= 8 && es_right.bottom == 792 && es_left.top == es_right.top,
+            L"edit layout: the sheet is 330 wide on the side away from the sidebar, 8 from the window's edges");
+        es_state->hwnd = nullptr;
+        if (es_owner) DestroyWindow(es_owner);
+    }
+
     // 命令栏位置 底部: the full command row is a band above the status bar; the
     // sidebar, panes and details end above it and its buttons answer there.
     {

@@ -33,7 +33,23 @@ struct LayoutPanelState {
     std::array<bool, kLayoutPanelToggleCount> toggles{};
     std::array<int, kLayoutPanelSegmentCount> segments{};  // selected option per row
     std::array<uint8_t, kLayoutPanelSegmentCount> disabled{};  // bit k: option k greyed out and inert
+    // 编辑布局 sheet: 侧边栏宽度, 列表行高, 搜索框宽度 (DIP; the last 0 = 自动).
+    std::array<int, 3> sizes{224, 34, 0};
 };
+
+// 编辑布局 › 隐藏的区块: the window parts that are switched off, each put back
+// with one click (the host restores it where it was).
+enum class LayoutPart : int { Sidebar, Tabs, Commands, Details, StatusBar, Count };
+inline constexpr int kLayoutPartCount = static_cast<int>(LayoutPart::Count);
+inline int LayoutHiddenParts(const LayoutPanelState& st, std::array<LayoutPart, kLayoutPartCount>& out) {
+    int n = 0;
+    if (st.segments[static_cast<size_t>(LayoutPanelSegment::Sidebar)] == 3) out[static_cast<size_t>(n++)] = LayoutPart::Sidebar;
+    if (!st.toggles[static_cast<size_t>(LayoutPanelToggle::Tabs)]) out[static_cast<size_t>(n++)] = LayoutPart::Tabs;
+    if (st.segments[static_cast<size_t>(LayoutPanelSegment::Commands)] == 3) out[static_cast<size_t>(n++)] = LayoutPart::Commands;
+    if (st.segments[static_cast<size_t>(LayoutPanelSegment::DetailsDock)] == 0) out[static_cast<size_t>(n++)] = LayoutPart::Details;
+    if (!st.toggles[static_cast<size_t>(LayoutPanelToggle::StatusBar)]) out[static_cast<size_t>(n++)] = LayoutPart::StatusBar;
+    return n;
+}
 
 struct LayoutPanelCallbacks {
     std::function<void(int mode)> on_preset;          // a card, 恢复, Alt+Shift+1..3
@@ -41,6 +57,11 @@ struct LayoutPanelCallbacks {
     std::function<void(LayoutPanelSegment, int value)> on_segment;
     std::function<void()> on_more_settings;           // 更多界面设置 (the panel is closed first)
     std::function<void()> on_closed;
+    std::function<void()> on_edit;                    // 编辑布局… (the panel is closed first)
+    // Sheet only: a 尺寸 slider moved (done on release, when the host saves),
+    // and a hidden part put back.
+    std::function<void(int metric, int value, bool done)> on_size;
+    std::function<void(LayoutPart)> on_restore;
 };
 
 // A starting point's miniature window (installer MiniPreview); its height is
@@ -59,6 +80,14 @@ public:
     void Show(HWND owner, POINT anchor, bool dark, D2D1_COLOR_F accent,
               const LayoutPanelState& state, LayoutPanelCallbacks callbacks);
     void Update(const LayoutPanelState& state, bool dark, D2D1_COLOR_F accent);
+    // 编辑布局 (concept v5 esheet): the same rows as a tall sheet that stays
+    // open over one side of the window without taking the focus, with the
+    // 尺寸 sliders and the hidden parts. `bounds` is the card in screen px;
+    // the host moves it with the window (MoveSheet).
+    void ShowSheet(HWND owner, const RECT& bounds, bool dark, D2D1_COLOR_F accent,
+                   const LayoutPanelState& state, LayoutPanelCallbacks callbacks);
+    void MoveSheet(const RECT& bounds);
+    bool IsSheet() const noexcept { return sheet_; }
     void Hide();
     bool IsOpen() const noexcept;
     // When the panel last closed: a click on the 界面 button that closed it
@@ -68,7 +97,7 @@ public:
     bool SaveSnapshot(const wchar_t* path);
 
 private:
-    enum class HitKind : uint8_t { None, Restore, Preset, Toggle, Segment, MoreSettings };
+    enum class HitKind : uint8_t { None, Restore, Preset, Toggle, Segment, MoreSettings, Edit, Done, Size, Part };
     struct Hit {
         HitKind kind = HitKind::None;
         int index = -1;
@@ -80,6 +109,13 @@ private:
     LRESULT HandleMessage(UINT message, WPARAM wparam, LPARAM lparam);
     bool EnsureWindow(HWND owner);
     void PositionPanel();
+    void SyncScale();
+    void LayoutSheet();
+    void RenderSheet(ID2D1DeviceContext* dc, const Theme& theme, const std::function<void(std::wstring_view, const D2D1_RECT_F&,
+                     IDWriteTextFormat*, const D2D1_COLOR_F&, DWRITE_TEXT_ALIGNMENT)>& text_at);
+    Hit HitTestSheet(float x, float y) const;
+    int SizeValueAt(int metric, float x) const;
+    void EndSizeDrag();
     void ApplyTheme();
     Theme CurrentTheme() const;
     void RecreateFormats();
@@ -124,6 +160,22 @@ private:
     float section_y_ = 0.0f;
     float footer_y_ = 0.0f;
     D2D1_RECT_F more_rc_{};
+    D2D1_RECT_F edit_rc_{};
+
+    // 编辑布局 sheet.
+    bool sheet_ = false;
+    RECT sheet_bounds_{};
+    float scroll_ = 0.0f;
+    float content_h_ = 0.0f;
+    D2D1_RECT_F body_rc_{}, done_rc_{};
+    std::array<float, 4> sheet_section_y_{};  // 位置, 尺寸, 显示, 隐藏的区块
+    float sheet_hint_y_ = 0.0f;
+    std::array<D2D1_RECT_F, 3> size_rc_{};  // slider tracks (the hit zone is taller)
+    std::array<D2D1_RECT_F, kLayoutPartCount> part_rc_{};
+    std::array<LayoutPart, kLayoutPartCount> parts_{};
+    int part_count_ = 0;
+    int drag_size_ = -1;
+    int drag_value_ = 0;
 
     Hit hover_{};
     Hit pressed_{};

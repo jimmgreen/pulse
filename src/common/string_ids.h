@@ -6631,5 +6631,12 @@
 #define IDS_UIL_SIZE_ROW_DESC                                                            8029
 #define IDS_UIL_SIZE_SEARCH                                                              8030
 #define IDS_UIL_SIZE_SEARCH_DESC                                                         8031
+#define IDS_UIL_EDIT_LAYOUT                                                              8032
+#define IDS_UIL_EDIT_LAYOUT_BTN                                                          8033
+#define IDS_UIL_SHEET_HINT                                                               8034
+#define IDS_UIL_SHEET_HIDDEN                                                             8035
+#define IDS_UIL_SHEET_HIDDEN_HINT                                                        8036
+#define IDS_UIL_SHEET_HIDDEN_NONE                                                        8037
+#define IDS_UIL_PART_COMMANDS                                                            8038
 
 #endif  // PULSE_STRING_IDS_H

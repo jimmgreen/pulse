@@ -6616,4 +6616,11 @@ BEGIN
     IDS_UIL_SIZE_ROW_DESC "每列檔案的高度；緊湊、標準、寬鬆是行距的三檔"
     IDS_UIL_SIZE_SEARCH "搜尋框寬度"
     IDS_UIL_SIZE_SEARCH_DESC "拉到最左為自動，隨視窗寬度變化；視窗較窄時會自動收窄"
+    IDS_UIL_EDIT_LAYOUT "編輯配置"
+    IDS_UIL_EDIT_LAYOUT_BTN "編輯配置…"
+    IDS_UIL_SHEET_HINT "改動立即生效，所有視窗一起變"
+    IDS_UIL_SHEET_HIDDEN "隱藏的區塊"
+    IDS_UIL_SHEET_HIDDEN_HINT "點一下放回視窗"
+    IDS_UIL_SHEET_HIDDEN_NONE "所有區塊都在視窗裡"
+    IDS_UIL_PART_COMMANDS "命令列"
 END

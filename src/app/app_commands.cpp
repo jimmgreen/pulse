@@ -6699,6 +6699,8 @@ void ApplySettingsEffects(AppState& s, app::SettingsEffect effects) {
         s.renderer.SetSidebarWidthDip(static_cast<float>(s.appPrefs.sidebar_width));
         s.renderer.SetSearchBarWidth(static_cast<float>(s.appPrefs.ui_search_width));
     }
+    if (app::HasEffect(effects, app::SettingsEffect::LayoutMetrics) || app::HasEffect(effects, app::SettingsEffect::RowHeight))
+        RefreshLayoutSurfaces(s);
     if (app::HasEffect(effects, app::SettingsEffect::ListStyle)) {
         ui::SetHideKnownExtensions(!s.appPrefs.show_file_extensions);
         s.renderer.SetListStyle(s.appPrefs.list_smart_date, s.appPrefs.list_zebra_rows,
@@ -6832,6 +6834,7 @@ ui::LayoutPanelState LayoutPanelStateOf(const AppState& s) {
     set(T::Zebra, p.list_zebra_rows);
     set(T::SelectionFloat, p.ui_selection_float);
     set(T::Extensions, p.show_file_extensions);
+    st.sizes = {p.sidebar_width, p.row_height, p.ui_search_width};
     using G = ui::LayoutPanelSegment;
     // Docked splits into left / right; floating and hidden follow.
     const int sidebar_mode = std::clamp(p.ui_sidebar_mode, 0, 2);
@@ -6859,8 +6862,7 @@ ui::LayoutPanelState LayoutPanelStateOf(const AppState& s) {
 void CommitUiLayout(AppState& s, app::SettingsEffect effects) {
     if (!s.isolatedTest) s.appPrefs.Save();
     app::ForEachWindowSharingCore(s, [&](AppState& window) { ApplySettingsEffects(window, effects); });
-    if (s.layoutPanel && s.layoutPanel->IsOpen())
-        s.layoutPanel->Update(LayoutPanelStateOf(s), s.darkMode, s.accentColor);
+    RefreshLayoutSurfaces(s);
 }
 
 void FlipLayoutToggle(AppState& s, ui::LayoutPanelToggle toggle) {
@@ -6959,8 +6961,7 @@ void SetLayoutSegment(AppState& s, ui::LayoutPanelSegment segment, int value) {
         const app::LayoutPreset preset = kPanes[std::clamp(value, 0, 2)];
         if (LayoutOf(s) == preset) return;
         ApplyLayoutPreset(s, preset);
-        if (s.layoutPanel && s.layoutPanel->IsOpen())
-            s.layoutPanel->Update(LayoutPanelStateOf(s), s.darkMode, s.accentColor);
+        RefreshLayoutSurfaces(s);
         return;
     }
     case G::Count: return;
@@ -7324,7 +7325,97 @@ void ToggleLayoutPanel(AppState& s, const POINT* anchor) {
     cb.on_segment = [&s](ui::LayoutPanelSegment g, int v) { SetLayoutSegment(s, g, v); };
     cb.on_more_settings = [&s] { OpenSettingsTab(s, ui::kSettingsPageUiLayout); };
     cb.on_closed = [hwnd = s.hwnd] { if (IsWindow(hwnd)) InvalidateRect(hwnd, nullptr, FALSE); };
+    cb.on_edit = [&s] { if (!s.layoutSheet || !s.layoutSheet->IsOpen()) ToggleLayoutSheet(s); };
     s.layoutPanel->Show(s.hwnd, at, s.darkMode, s.accentColor, LayoutPanelStateOf(s), std::move(cb));
+}
+
+// ---- 编辑布局 sheet ----
+RECT LayoutSheetBounds(const AppState& s) {
+    RECT client{};
+    if (s.hwnd) GetClientRect(s.hwnd, &client);
+    const float sc = s.scale > 0.0f ? s.scale : 1.0f;
+    const LONG gap = static_cast<LONG>(std::lround(8.0f * sc));
+    const LONG width = (std::min)(static_cast<LONG>(std::lround(330.0f * sc)), (std::max)(1L, client.right - 2 * gap));
+    const LONG top = static_cast<LONG>(std::lround(s.renderer.TitleBarHeight())) + gap;
+    const LONG bottom = (std::max)(top + static_cast<LONG>(std::lround(160.0f * sc)), client.bottom - gap);
+    // v5 .esheet: on the side away from the sidebar, so the sidebar stays in view.
+    const bool on_left = s.appPrefs.ui_sidebar_side == 1;
+    const LONG left = on_left ? client.left + gap : client.right - gap - width;
+    return RECT{left, top, left + width, bottom};
+}
+
+static RECT LayoutSheetScreenBounds(const AppState& s) {
+    RECT rc = LayoutSheetBounds(s);
+    POINT a{rc.left, rc.top}, b{rc.right, rc.bottom};
+    ClientToScreen(s.hwnd, &a);
+    ClientToScreen(s.hwnd, &b);
+    return RECT{a.x, a.y, b.x, b.y};
+}
+
+void PlaceLayoutSheet(AppState& s) {
+    if (!s.layoutSheet || !s.layoutSheet->IsOpen() || !s.hwnd || IsIconic(s.hwnd)) return;
+    s.layoutSheet->MoveSheet(LayoutSheetScreenBounds(s));
+}
+
+void RefreshLayoutSurfaces(AppState& s) {
+    const bool panel = s.layoutPanel && s.layoutPanel->IsOpen();
+    const bool sheet = s.layoutSheet && s.layoutSheet->IsOpen();
+    if (!panel && !sheet) return;
+    const ui::LayoutPanelState st = LayoutPanelStateOf(s);
+    if (panel) s.layoutPanel->Update(st, s.darkMode, s.accentColor);
+    if (sheet) {
+        s.layoutSheet->Update(st, s.darkMode, s.accentColor);
+        PlaceLayoutSheet(s);  // the sidebar may have changed sides
+    }
+}
+
+void SetLayoutSize(AppState& s, int metric, int value, bool done) {
+    app::AppPrefs& p = s.appPrefs;
+    const int k = std::clamp(metric, 0, 2);
+    value = ui::SnapUiMetric(k, value);
+    int& target = k == 0 ? p.sidebar_width : k == 1 ? p.row_height : p.ui_search_width;
+    if (target != value) {
+        target = value;
+        const app::SettingsEffect effect = k == 1 ? app::SettingsEffect::RowHeight : app::SettingsEffect::LayoutMetrics;
+        app::ForEachWindowSharingCore(s, [&](AppState& window) {
+            ApplySettingsEffects(window, effect);
+            InvalidateRect(window.hwnd, nullptr, FALSE);
+        });
+        RefreshLayoutSurfaces(s);
+    }
+    if (done && !s.isolatedTest) p.Save();
+}
+
+void RestoreLayoutPart(AppState& s, ui::LayoutPart part) {
+    const app::AppPrefs& p = s.appPrefs;
+    using G = ui::LayoutPanelSegment;
+    using T = ui::LayoutPanelToggle;
+    switch (part) {
+    case ui::LayoutPart::Sidebar: SetLayoutSegment(s, G::Sidebar, std::clamp(p.ui_sidebar_side, 0, 1)); break;
+    case ui::LayoutPart::Tabs: if (!p.ui_show_tabs) FlipLayoutToggle(s, T::Tabs); break;
+    case ui::LayoutPart::Commands: SetLayoutSegment(s, G::Commands, std::clamp(p.ui_command_dock, 0, 1)); break;
+    case ui::LayoutPart::Details: SetLayoutSegment(s, G::DetailsDock, std::clamp(p.ui_details_dock, 0, 1) + 1); break;
+    case ui::LayoutPart::StatusBar: if (!p.ui_status_bar) FlipLayoutToggle(s, T::StatusBar); break;
+    case ui::LayoutPart::Count: break;
+    }
+}
+
+void ToggleLayoutSheet(AppState& s) {
+    if (!s.layoutSheet) s.layoutSheet = std::make_unique<ui::LayoutPanel>();
+    if (s.layoutSheet->IsOpen()) {
+        s.layoutSheet->Hide();
+        return;
+    }
+    if (s.layoutPanel && s.layoutPanel->IsOpen()) s.layoutPanel->Hide();
+    ui::LayoutPanelCallbacks cb;
+    cb.on_preset = [&s](int mode) { SwitchUiMode(s, mode); RefreshLayoutSurfaces(s); };
+    cb.on_toggle = [&s](ui::LayoutPanelToggle t) { FlipLayoutToggle(s, t); };
+    cb.on_segment = [&s](ui::LayoutPanelSegment g, int v) { SetLayoutSegment(s, g, v); };
+    cb.on_size = [&s](int metric, int value, bool done) { SetLayoutSize(s, metric, value, done); };
+    cb.on_restore = [&s](ui::LayoutPart part) { RestoreLayoutPart(s, part); };
+    cb.on_closed = [hwnd = s.hwnd] { if (IsWindow(hwnd)) InvalidateRect(hwnd, nullptr, FALSE); };
+    s.layoutSheet->ShowSheet(s.hwnd, LayoutSheetScreenBounds(s), s.darkMode, s.accentColor, LayoutPanelStateOf(s),
+                             std::move(cb));
 }
 
 } // namespace pulse

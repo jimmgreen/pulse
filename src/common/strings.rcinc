@@ -6618,6 +6618,13 @@ BEGIN
     IDS_UIL_SIZE_ROW_DESC "每行文件的高度；紧凑、标准、宽松是行距的三档"
     IDS_UIL_SIZE_SEARCH "搜索框宽度"
     IDS_UIL_SIZE_SEARCH_DESC "拉到最左为自动，随窗口宽度变化；窗口较窄时会自动收窄"
+    IDS_UIL_EDIT_LAYOUT "编辑布局"
+    IDS_UIL_EDIT_LAYOUT_BTN "编辑布局…"
+    IDS_UIL_SHEET_HINT "改动立即生效，所有窗口一起变"
+    IDS_UIL_SHEET_HIDDEN "隐藏的区块"
+    IDS_UIL_SHEET_HIDDEN_HINT "点一下放回窗口"
+    IDS_UIL_SHEET_HIDDEN_NONE "所有区块都在窗口里"
+    IDS_UIL_PART_COMMANDS "命令栏"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13235,6 +13242,13 @@ BEGIN
     IDS_UIL_SIZE_ROW_DESC "The height of each file row; Compact, Standard and Roomy are the density stops"
     IDS_UIL_SIZE_SEARCH "Search box width"
     IDS_UIL_SIZE_SEARCH_DESC "All the way left is automatic and follows the window; a narrow window still shrinks it"
+    IDS_UIL_EDIT_LAYOUT "Edit layout"
+    IDS_UIL_EDIT_LAYOUT_BTN "Edit layout…"
+    IDS_UIL_SHEET_HINT "Changes apply at once, in every window"
+    IDS_UIL_SHEET_HIDDEN "Hidden parts"
+    IDS_UIL_SHEET_HIDDEN_HINT "Click to put back"
+    IDS_UIL_SHEET_HIDDEN_NONE "Every part is in the window"
+    IDS_UIL_PART_COMMANDS "Command bar"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

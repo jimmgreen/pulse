@@ -6645,3 +6645,10 @@ UilSizeSidebarDesc	IDS_UIL_SIZE_SIDEBAR_DESC	8028	侧边栏展开时的宽度；
 UilSizeRowDesc	IDS_UIL_SIZE_ROW_DESC	8029	每行文件的高度；紧凑、标准、宽松是行距的三档	The height of each file row; Compact, Standard and Roomy are the density stops	每列檔案的高度；緊湊、標準、寬鬆是行距的三檔
 UilSizeSearch	IDS_UIL_SIZE_SEARCH	8030	搜索框宽度	Search box width	搜尋框寬度
 UilSizeSearchDesc	IDS_UIL_SIZE_SEARCH_DESC	8031	拉到最左为自动，随窗口宽度变化；窗口较窄时会自动收窄	All the way left is automatic and follows the window; a narrow window still shrinks it	拉到最左為自動，隨視窗寬度變化；視窗較窄時會自動收窄
+UilEditLayout	IDS_UIL_EDIT_LAYOUT	8032	编辑布局	Edit layout	編輯配置
+UilEditLayoutBtn	IDS_UIL_EDIT_LAYOUT_BTN	8033	编辑布局…	Edit layout…	編輯配置…
+UilSheetHint	IDS_UIL_SHEET_HINT	8034	改动立即生效，所有窗口一起变	Changes apply at once, in every window	改動立即生效，所有視窗一起變
+UilSheetHidden	IDS_UIL_SHEET_HIDDEN	8035	隐藏的区块	Hidden parts	隱藏的區塊
+UilSheetHiddenHint	IDS_UIL_SHEET_HIDDEN_HINT	8036	点一下放回窗口	Click to put back	點一下放回視窗
+UilSheetHiddenNone	IDS_UIL_SHEET_HIDDEN_NONE	8037	所有区块都在窗口里	Every part is in the window	所有區塊都在視窗裡
+UilPartCommands	IDS_UIL_PART_COMMANDS	8038	命令栏	Command bar	命令列

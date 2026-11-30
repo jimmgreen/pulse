@@ -2566,6 +2566,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         if (s) {
             s->compositor.UpdateTextRenderingParams(
                 MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
+            PlaceLayoutSheet(*s);  // 编辑布局 follows the window
         }
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
@@ -2584,6 +2585,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             if (s->filterEditing && !s->filterFocusPending) LayoutFilterEditor(*s);
             if (!s->tagRenameId.empty()) LayoutTagRenameOverlay(*s);
         if (!s->workspaceRenameRoot.empty()) LayoutWorkspaceRenameOverlay(*s);
+            if (wParam != SIZE_MINIMIZED) PlaceLayoutSheet(*s);
             ClampScroll(*s);
             InvalidateRect(hwnd, nullptr, FALSE);
         }
@@ -4605,6 +4607,35 @@ static void SaveShotLayoutPanel(AppState& state) {
     if (state.layoutPanel) state.layoutPanel->Hide();
 }
 
+// Verification hook: PULSE_SHOT_LAYOUT_SHEET=<png> opens the 编辑布局 sheet after
+// the window shot and writes the sheet there (its card at LayoutSheetBounds,
+// PULSE_SHOT_LAYOUT_SHEET_SCROLL=<px> wheels its body down first).
+static void SaveShotLayoutSheet(AppState& state) {
+    wchar_t path[MAX_PATH]{};
+    if (!GetEnvironmentVariableW(L"PULSE_SHOT_LAYOUT_SHEET", path, ARRAYSIZE(path))) return;
+    ToggleLayoutSheet(state);
+    wchar_t scroll[16]{};
+    if (state.layoutSheet && GetEnvironmentVariableW(L"PULSE_SHOT_LAYOUT_SHEET_SCROLL", scroll, ARRAYSIZE(scroll))) {
+        const int px = _wtoi(scroll);
+        if (HWND sheet = FindWindowExW(nullptr, nullptr, L"PulseLayoutPanel", nullptr)) {
+            for (HWND w = sheet; w; w = FindWindowExW(nullptr, w, L"PulseLayoutPanel", nullptr))
+                if (IsWindowVisible(w) && GetWindow(w, GW_OWNER) == state.hwnd)
+                    for (int i = 0; i < px / 48; ++i) SendMessageW(w, WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-WHEEL_DELTA)), 0);
+        }
+    }
+    MSG msg{};
+    for (int i = 0; i < 10; ++i) {
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        Sleep(30);
+    }
+    const bool saved = state.layoutSheet && state.layoutSheet->SaveSnapshot(path);
+    if (!saved) DeleteFileW(path);
+    if (state.layoutSheet) state.layoutSheet->Hide();
+}
+
 // No C++ objects with destructors here: SEH (__try/__except) forbids unwinding.
 // Verification hook for --shot-tray: PULSE_SHOT_TRAY_ACTION=<action>:<ms>.
 static void ApplyShotTrayAction(AppState& state) {
@@ -4811,6 +4842,7 @@ int ShotModeMain(AppState& state, HWND hwnd) {
         Render(state);
         ok = state.compositor.SaveSnapshot(state.shot.output.c_str());
         if (ok) SaveShotLayoutPanel(state);  // separate frame, as ApplyShotTrayAction
+        if (ok) SaveShotLayoutSheet(state);
     } __except (pulse::crash::ReportFatal(GetExceptionInformation(), "shot")) {
         return 2;
     }
