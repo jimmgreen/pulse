@@ -5,7 +5,7 @@
 #include <optional>
 
 namespace pulse::ui { struct ToolbarCustomizeSpec; struct ToolbarPickerTile; struct FluentMenuItem; }
-namespace pulse::app { struct SelectionCaps; struct DriveVerbResult; }
+namespace pulse::app { struct SelectionCaps; struct DriveVerbResult; struct ToolbarAppSlot; }
 
 namespace pulse {
 bool EnsureMenu(AppState& s);
@@ -189,8 +189,10 @@ void EndToolbarPinDrag(AppState& s, bool cancel);
 // Toolbar entries in pin order, with their fit against the selection (or the
 // dragged items in drop mode).
 std::vector<ui::WindowViewModel::ToolbarAppPin> ToolbarAppPins(AppState& s);
-// Click: opens the selected items the app takes, or just starts it.
-void RunToolbarApp(AppState& s, size_t app);
+std::vector<app::ToolbarAppSlot> toolbar_app_slots(const AppState& s);
+std::vector<ui::FluentMenuItem> toolbar_script_menu_items(const AppState& s);
+// The toolbar and its overflow can also launch script pins in the active folder.
+void RunToolbarApp(AppState& s, size_t app, bool from_toolbar = false);
 // Its display name ("" past the last pin): the assistant's toolbar.open_with.
 std::wstring ToolbarAppName(AppState& s, size_t app);
 // Opens `items` with pinned app `app`: only the types it opens unless `all`.
@@ -210,13 +212,13 @@ bool ResolveToolbarAppDrop(AppState& s, const ui::WindowViewModel& vm, const ui:
 // Selection chip ⋯: 用 <pinned app> 打开 rows and a 固定到工具栏 ▸ flyout of
 // suggested apps; RunToolbarAppMenuCommand handles their ids.
 std::vector<ui::FluentMenuItem> ToolbarAppMenuItems(AppState& s);
-bool RunToolbarAppMenuCommand(AppState& s, int command);
-// The 自定义工具栏 sheet's 固定的软件 section: pinned apps, two suggestions
-// for this folder and 添加软件…; Apply returns true when the pins changed.
+bool RunToolbarAppMenuCommand(AppState& s, int command, bool from_toolbar = false);
+// The toolbar picker's app and script pins, plus suggested apps for this folder.
+// Apply returns true when pins or script settings changed.
 void FillToolbarAppRows(AppState& s, ui::ToolbarCustomizeSpec& spec);
 bool ApplyToolbarAppRows(AppState& s, const std::vector<ui::ToolbarPickerTile>& apps);
-// Pulse's file picker for a program (.exe or shortcut), opening in the Start menu.
-bool PickToolbarAppFile(AppState& s, HWND owner, std::wstring& path);
+// Pick a program or script with the corresponding file filters.
+bool PickToolbarAppFile(AppState& s, HWND owner, std::wstring& path, bool script = false);
 void ShowOmnibar(AppState& s, OmnibarMode mode);
 // 管理别名: list, open and remove aliases; export / import them.
 void ShowAliasManager(AppState& s);

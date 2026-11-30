@@ -809,6 +809,56 @@ bool TestClosedWindowStack() {
     return passed;
 }
 
+bool test_toolbar_scripts()
+{
+    using namespace pulse::app;
+    AppPrefs prefs;
+    const ToolbarScript script{L"C:\\Script Folder\\build.PS1", L"Build \"debug\"", L"-Mode \"fast build\""};
+    prefs.toolbar_apps = {L"C:\\Tools\\viewer.exe", script.m_path};
+    prefs.m_toolbar_scripts = {script, {L"C:\\Scripts\\unpinned.cmd", L"Unpinned", {}}};
+
+    AppPrefs loaded;
+    bool passed = Report("toolbar scripts and mixed pin order survive preferences round trip",
+        loaded.FromJson(prefs.ToJson()) && loaded.toolbar_apps == prefs.toolbar_apps &&
+        loaded.m_toolbar_scripts == std::vector<ToolbarScript>{script});
+    passed &= Report("toolbar script lookup matches Windows path casing",
+        find_toolbar_script(loaded.m_toolbar_scripts, L"c:\\script folder\\build.ps1") != nullptr);
+    passed &= Report("legacy app pins load without synthesizing scripts",
+        loaded.FromJson(LR"({"toolbar_apps":["C:\\Tools\\viewer.exe"]})") &&
+        loaded.toolbar_apps == std::vector<std::wstring>{L"C:\\Tools\\viewer.exe"} &&
+        loaded.m_toolbar_scripts.empty());
+
+    const auto single_slots = toolbar_app_slots(prefs.toolbar_apps, prefs.m_toolbar_scripts);
+    passed &= Report("a single pinned script keeps its own toolbar slot",
+        single_slots.size() == 2 && single_slots[0].m_app_index == 0 &&
+        single_slots[1].m_app_index == 1 && !single_slots[1].m_script_group);
+
+    const ToolbarScript batch_script{L"C:\\Scripts\\other.cmd", L"Other", {}};
+    const std::vector<std::wstring> mixed_pins{
+        L"C:\\Tools\\viewer.exe", script.m_path, L"C:\\Tools\\editor.exe",
+        batch_script.m_path, L"C:\\Tools\\terminal.exe"};
+    const auto grouped_slots = toolbar_app_slots(mixed_pins, {batch_script, script});
+    passed &= Report("multiple scripts share the first script slot without shifting app targets",
+        grouped_slots.size() == 4 && grouped_slots[0].m_app_index == 0 &&
+        grouped_slots[1].m_app_index == 1 && grouped_slots[1].m_script_group &&
+        grouped_slots[2].m_app_index == 2 && grouped_slots[3].m_app_index == 4);
+
+    const auto powershell = toolbar_script_launch(script);
+    wchar_t system[MAX_PATH]{};
+    const UINT system_length = GetSystemDirectoryW(system, MAX_PATH);
+    passed &= Report("PowerShell uses the system executable and preserves quoted paths and arguments",
+        system_length > 0 && system_length < MAX_PATH &&
+        powershell.m_program == std::wstring(system, system_length) + L"\\WindowsPowerShell\\v1.0\\powershell.exe" &&
+        powershell.m_arguments == L"-NoProfile -File \"C:\\Script Folder\\build.PS1\" -Mode \"fast build\"");
+    const auto batch = toolbar_script_launch({L"C:\\Script Folder\\build.CMD", L"Build", L"\"one two\""});
+    passed &= Report("batch scripts use their native shell association with the configured arguments",
+        batch.m_program == L"C:\\Script Folder\\build.CMD" && batch.m_arguments == L"\"one two\"" &&
+        toolbar_script_kind(L"build.bat") == ToolbarScriptKind::Batch);
+    passed &= Report("other file types cannot use the script launcher",
+        toolbar_script_launch({L"C:\\Script Folder\\build.exe", L"Build", {}}).m_program.empty());
+    return passed;
+}
+
 bool TestAddressBarCommands() {
     using pulse::app::AddressBarProgram;
     using pulse::app::ParseAddressBarCommand;
@@ -1823,6 +1873,7 @@ bool TestCompatibleFolderUpgrade() {
 }
 
 int wmain(int argc, wchar_t** argv) {
+    if(argc == 2 && std::wstring_view(argv[1]) == L"--toolbar-scripts") return test_toolbar_scripts() ? 0 : 1;
     if (argc == 2 && std::wstring_view(argv[1]) == L"--pack-auto-update") {
         pulse::l10n::Initialize(GetModuleHandleW(nullptr), L"zh-CN");
         return TestPackAutoUpdate() ? 0 : 1;
@@ -3243,6 +3294,7 @@ int wmain(int argc, wchar_t** argv) {
     passed &= TestThisPc();
     passed &= TestLastIconView();
     passed &= TestToolbarApps();
+    passed &= test_toolbar_scripts();
     passed &= TestPackAutoUpdate();
     passed &= Report("menu row height sits 4 DIP under list density (28/34/40 -> 26/30/36, clamped)",
         pulse::app::MenuRowHeightDip(28) == 26 && pulse::app::MenuRowHeightDip(34) == 30 &&

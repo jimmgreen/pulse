@@ -24,7 +24,9 @@ struct ToolbarPickerTile {
     std::wstring keywords;       // tools: extra search words (shortcut, stable id)
     common::MenuIconRef icon;    // apps: the program icon (instead of glyph)
     std::wstring badge;          // an accent note under the name (apps: 此文件夹常用; selection: 多选时)
-    std::wstring value;          // apps: the program path, returned untouched
+    std::wstring value;          // apps: the program or script path
+    std::wstring m_script_arguments;
+    bool m_is_script = false;
     int section = 0;             // tools: index into ToolbarCustomizeSpec::sections
     int tool = -1;               // selection: the same command on the tools page (pins index)
     bool checked = false;        // on the toolbar
@@ -59,11 +61,13 @@ struct ToolbarCustomizeSpec {
     // Apps page (FillToolbarAppRows): pinned apps (checked), then suggestions.
     std::wstring add_app_text;   // 添加软件…
     std::wstring add_app_caption;
+    std::wstring m_add_script_text;
     std::vector<ToolbarPickerTile> apps;
     size_t max_apps = 8;
     // 添加软件…: picks a program (owner = the popover). True fills `row`, which is
     // appended checked unless a row with the same value exists (that one is checked).
     std::function<bool(HWND owner, ToolbarPickerTile& row)> add_app;
+    std::function<bool(HWND owner, ToolbarPickerTile& row)> m_add_script;
     // Reading the app rows takes a while (file types, suggestions), so the
     // popover can fill them later: when the apps page is first needed, or
     // once the opening animation has settled. apps_pinned stands in for the

@@ -4249,7 +4249,8 @@ LRESULT HandleRButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         if (hit.region == ui::HitTestResult::ToolbarPin && hit.index >= 0 && !ui::ToolbarPickerOpen() &&
             !s->toolbarDropMode) {
             const int pins = static_cast<int>(ToolbarPinActions(*s).size());
-            if (hit.index >= pins && hit.index - pins < static_cast<int>(s->appPrefs.toolbar_apps.size())) {
+            if(hit.index >= pins && static_cast<size_t>(hit.index - pins) < toolbar_app_slots(*s).size())
+            {
                 ShowToolbarAppPinMenu(*s, static_cast<size_t>(hit.index - pins), sp);
                 return 0;
             }

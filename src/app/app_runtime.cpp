@@ -3867,9 +3867,9 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     uint64_t separators = app::ToolbarSeparatorMask(s.appPrefs.toolbar_tools);
     // The apps' own separators (bit: before the app after the marked one).
     const size_t app_from = vm.toolbar_pins.size();
-    for (size_t k = 0; k + 1 < vm.toolbar_apps.size() && k < s.appPrefs.toolbar_apps.size(); ++k)
-        if (app_from + k + 1 < 64 &&
-            app::ToolbarAppBreakAfter(s.appPrefs.toolbar_app_breaks, s.appPrefs.toolbar_apps[k]))
+    for(size_t k = 0; k + 1 < vm.toolbar_apps.size(); ++k)
+        if(app_from + k + 1 < 64 && app::ToolbarAppBreakAfter(s.appPrefs.toolbar_app_breaks,
+                                                           s.appPrefs.toolbar_apps[vm.toolbar_apps[k].m_app_index]))
             separators |= uint64_t{1} << (app_from + k + 1);
     s.renderer.SetToolbarSeparators(drop_mode ? 0 : separators);
     s.renderer.SetToolbarRightFrom(drop_mode ? -1 : app::ToolbarRightFrom(s.appPrefs.toolbar_tools));

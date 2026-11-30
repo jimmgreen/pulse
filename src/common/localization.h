@@ -6673,6 +6673,14 @@ enum class StringId : UINT {
     OpenFailedAccessDeniedNote = IDS_OPEN_FAILED_ACCESS_DENIED_NOTE,
     QuickPreviewUnavailable = IDS_QUICK_PREVIEW_UNAVAILABLE,
     QuickPreviewUnavailableHint = IDS_QUICK_PREVIEW_UNAVAILABLE_HINT,
+    ToolbarAddScript = IDS_TOOLBAR_ADD_SCRIPT,
+    ToolbarScriptFilter = IDS_TOOLBAR_SCRIPT_FILTER,
+    ToolbarScriptFolder = IDS_TOOLBAR_SCRIPT_FOLDER,
+    ToolbarScriptName = IDS_TOOLBAR_SCRIPT_NAME,
+    ToolbarScriptArguments = IDS_TOOLBAR_SCRIPT_ARGUMENTS,
+    ToolbarScriptNeedsFolder = IDS_TOOLBAR_SCRIPT_NEEDS_FOLDER,
+    ToolbarScriptNeedsDrive = IDS_TOOLBAR_SCRIPT_NEEDS_DRIVE,
+    ToolbarScripts = IDS_TOOLBAR_SCRIPTS,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

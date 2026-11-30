@@ -317,7 +317,8 @@ void MainRenderer::DrawToolbarApps(const WindowViewModel& vm, const ToolbarLayou
             const float x=slot.left-6.5f*scale_;
             FillRect(dc,brStrokeDivider_.get(),x,slot.top+9*scale_,scale_,14*scale_);
         }
-        PinMotion& pm=tm.pins.Touch(L"a"+app.name,false,motion_frame_,motion_now_,tm.animations);
+        const std::wstring motion_key = app.m_script_group ? L"scripts" : L"a" + app.name;
+        PinMotion& pm=tm.pins.Touch(motion_key,false,motion_frame_,motion_now_,tm.animations);
         const ToolbarPinDragState& drag=PinDragFor(this);
         const bool dragged=drag.index==static_cast<int>(from+i);
         const D2D1_RECT_F b=tm.pins.Place(pm,slot,static_cast<int>(from+i),drag,motion_now_,tm.animations);
@@ -342,7 +343,18 @@ void MainRenderer::DrawToolbarApps(const WindowViewModel& vm, const ToolbarLayou
         float opacity=app.fit==3 && !(target && vm.toolbar_drop_force) ? 0.35f : 1.0f;
         if (dragged && drag.out) opacity*=0.35f;
         const AroundCentre gulp(dc,D2D1::Point2F(cx,cy),gulp_app==static_cast<int>(i) ? gulp_scale : 1.0f);
-        if (ID2D1Bitmap* bitmap=AppIconBitmap(app.icon)) {
+        if(app.m_is_script)
+        {
+            const float script_x = cx - (app.m_script_group ? 12.0f : 8.0f) * scale_;
+            DrawIconText(script_x, b.top, 16.0f * scale_, b.bottom - b.top,
+                         command_icons::kGlyphScript, L"", theme.text_secondary);
+            if(app.m_script_group)
+            {
+                DrawIconText(cx + 4.0f * scale_, b.top, 9.0f * scale_, b.bottom - b.top,
+                             L"\xE70D", L"", theme.text_secondary, kIconSmall);
+            }
+        }
+        else if (ID2D1Bitmap* bitmap=AppIconBitmap(app.icon)) {
             dc->DrawBitmap(bitmap,D2D1::RectF(cx-half,cy-half,cx+half,cy+half),opacity,
                 D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
         } else {

@@ -6661,4 +6661,12 @@ BEGIN
     IDS_OPEN_FAILED_ACCESS_DENIED_NOTE "Windows 拒絕啟動它的預設應用程式。可以換一個應用程式開啟；如果 Pulse 是以受限權限啟動的，請用一般方式重新啟動 Pulse 後再試。"
     IDS_QUICK_PREVIEW_UNAVAILABLE "無法預覽此檔案"
     IDS_QUICK_PREVIEW_UNAVAILABLE_HINT "按 Enter 用預設應用程式開啟"
+    IDS_TOOLBAR_ADD_SCRIPT "新增指令碼…"
+    IDS_TOOLBAR_SCRIPT_FILTER "指令碼檔案"
+    IDS_TOOLBAR_SCRIPT_FOLDER "從工具列執行指令碼時，會使用目前窗格的資料夾。"
+    IDS_TOOLBAR_SCRIPT_NAME "按鈕名稱"
+    IDS_TOOLBAR_SCRIPT_ARGUMENTS "引數（選用）"
+    IDS_TOOLBAR_SCRIPT_NEEDS_FOLDER "請先開啟要執行指令碼的資料夾。"
+    IDS_TOOLBAR_SCRIPT_NEEDS_DRIVE "請從本機或已對應磁碟機代號的資料夾執行批次指令碼。"
+    IDS_TOOLBAR_SCRIPTS "指令碼"
 END

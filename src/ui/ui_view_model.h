@@ -1294,6 +1294,9 @@ struct WindowViewModel {
         // Against the selection, or the dragged items in drop mode:
         // 0 neutral, 1 opens all, 2 some, 3 none (app::AppFit).
         int fit = 0;
+        size_t m_app_index = 0;
+        bool m_is_script = false;
+        bool m_script_group = false;
     };
     std::vector<ToolbarAppPin> toolbar_apps;
     // A file drag is over the window: the selection chip and the pinned
