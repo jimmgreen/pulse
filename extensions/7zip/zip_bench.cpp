@@ -26,8 +26,15 @@ bool Once(const std::vector<std::wstring>& sources, const std::wstring& dir, uns
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     std::filesystem::create_directories(dir, ec);
+    // PULSE_ZIP_BENCH_FORMAT=tar|tgz: 压缩为 tar / tar.gz instead (same file name, for the callers).
     engine::CreateOptions options;
     options.format = engine::Format::Zip;
+    wchar_t format[8]{};
+    const DWORD format_len = GetEnvironmentVariableW(L"PULSE_ZIP_BENCH_FORMAT", format, ARRAYSIZE(format));
+    if (format_len && format_len < ARRAYSIZE(format)) {
+        if (_wcsicmp(format, L"tar") == 0) options.format = engine::Format::Tar;
+        else if (_wcsicmp(format, L"tgz") == 0) options.format = engine::Format::TarGz;
+    }
     options.level = level;
     const auto t0 = std::chrono::steady_clock::now();
     const auto r = engine::Create(sources, dir, L"bench.zip", options, [] { return false; }, nullptr);
