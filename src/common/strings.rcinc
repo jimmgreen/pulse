@@ -6675,6 +6675,11 @@ BEGIN
     IDS_DIALOG_EXCLUSIONS_REMOVED "已移除「{name}」，下次打开它时会重新使用 Pulse。"
     IDS_DIALOG_EXCLUSIONS_EXISTS "「{name}」已在列表中。"
     IDS_DIALOG_EXCLUSIONS_SAVE_FAILED "未能保存不接管的软件列表"
+    IDS_SETTINGS_CONTEXT_LARGE_ICONS "图标样式"
+    IDS_SETTINGS_CONTEXT_LARGE_ICONS_DESC "右键菜单顶部剪切、复制、删除、重命名按钮：原本、宽版或窄版"
+    IDS_SETTINGS_CONTEXT_ICON_ORIGINAL "原本"
+    IDS_SETTINGS_CONTEXT_ICON_WIDE "宽版"
+    IDS_SETTINGS_CONTEXT_ICON_NARROW "窄版"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13349,6 +13354,11 @@ BEGIN
     IDS_DIALOG_EXCLUSIONS_REMOVED "Removed {name}. Pulse will be used the next time you open it."
     IDS_DIALOG_EXCLUSIONS_EXISTS "{name} is already in the list."
     IDS_DIALOG_EXCLUSIONS_SAVE_FAILED "Could not save the list of programs to leave alone"
+    IDS_SETTINGS_CONTEXT_LARGE_ICONS "Icon style"
+    IDS_SETTINGS_CONTEXT_LARGE_ICONS_DESC "Cut, Copy, Delete and Rename buttons in the context menu: original, wide or narrow"
+    IDS_SETTINGS_CONTEXT_ICON_ORIGINAL "Original"
+    IDS_SETTINGS_CONTEXT_ICON_WIDE "Wide"
+    IDS_SETTINGS_CONTEXT_ICON_NARROW "Narrow"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

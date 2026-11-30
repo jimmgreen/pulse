@@ -6695,5 +6695,10 @@
 #define IDS_QUICK_PREVIEW_UNAVAILABLE_HINT                                               8066
 #define IDS_STORE_SWITCH_TO_STORE_BUILD                                                  8067
 #define IDS_STORE_INSTALL_STORE_BUILD                                                    8068
+#define IDS_SETTINGS_CONTEXT_LARGE_ICONS                                                 8079
+#define IDS_SETTINGS_CONTEXT_LARGE_ICONS_DESC                                            8080
+#define IDS_SETTINGS_CONTEXT_ICON_ORIGINAL                                               8081
+#define IDS_SETTINGS_CONTEXT_ICON_WIDE                                                   8082
+#define IDS_SETTINGS_CONTEXT_ICON_NARROW                                                 8083
 
 #endif  // PULSE_STRING_IDS_H
