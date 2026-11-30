@@ -201,11 +201,28 @@ constexpr int kPathEditId = 101;
 constexpr int kFilenameEditId = 102;
 constexpr int kSearchEditId = 103;
 constexpr UINT kSpinnerDelayMs = 150;
-constexpr float kDefaultWidth = 1000.0f;
-constexpr float kDefaultHeight = 640.0f;
+// 1334 x 1000 DIP: 2001 x 1500 px at 150% on a 4K display, where the previous
+// 1000 x 640 DIP default (1500 x 960 px) read as a small window.
+constexpr float kDefaultWidth = 1334.0f;
+constexpr float kDefaultHeight = 1000.0f;
 constexpr float kMinWidth = 640.0f;
 constexpr float kMinHeight = 420.0f;
 constexpr float kSidebarDip = 208.0f;
+
+// Default pixel size for the monitor the dialog opens on. Placement clamps the
+// position but not the size, so a screen whose work area is smaller than the DIP
+// default (a 1366x768 laptop, or a 4K at 200%) gets the work area instead of a
+// frame hanging past its edges.
+SIZE DefaultPickerWindowSize(HWND owner, float scale) {
+    SIZE size{ static_cast<LONG>(kDefaultWidth * scale), static_cast<LONG>(kDefaultHeight * scale) };
+    MONITORINFO monitor{ sizeof(monitor) };
+    const HMONITOR target = MonitorFromWindow(owner ? owner : GetDesktopWindow(), MONITOR_DEFAULTTONEAREST);
+    if (GetMonitorInfoW(target, &monitor)) {
+        size.cx = (std::min)(size.cx, monitor.rcWork.right - monitor.rcWork.left);
+        size.cy = (std::min)(size.cy, monitor.rcWork.bottom - monitor.rcWork.top);
+    }
+    return size;
+}
 
 // Sidebar sections. The ids only have to be distinct; they follow
 // app::SidebarSectionId so the shared renderer sees familiar values.
@@ -504,12 +521,11 @@ public:
         PickerProofPhase("create-window-before");
         // Born on the owner's monitor: CW_USEDEFAULT lands on the primary one and
         // the move to a screen of another scale rescaled the size (WM_DPICHANGED).
-        const POINT origin = OwnedWindowOrigin(owner_, static_cast<int>(kDefaultWidth * scale_),
-                                               static_cast<int>(kDefaultHeight * scale_));
+        const SIZE initial_size = DefaultPickerWindowSize(owner_, scale_);
+        const POINT origin = OwnedWindowOrigin(owner_, initial_size.cx, initial_size.cy);
         hwnd_ = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, kPickerClass, chrome_.title.c_str(),
             WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX,
-            origin.x, origin.y,
-            static_cast<int>(kDefaultWidth * scale_), static_cast<int>(kDefaultHeight * scale_),
+            origin.x, origin.y, initial_size.cx, initial_size.cy,
             owner_, nullptr, wc.hInstance, this);
         PickerProofPhase("create-window-after");
         if (!hwnd_) {
@@ -520,8 +536,8 @@ public:
         }
         // WM_CREATE read the DPI of the monitor the window landed on, which
         // can differ from the owner's guess above.
-        CenterOwnedWindow(hwnd_, owner_, static_cast<int>(kDefaultWidth * scale_),
-                          static_cast<int>(kDefaultHeight * scale_));
+        const SIZE default_size = DefaultPickerWindowSize(owner_, scale_);
+        CenterOwnedWindow(hwnd_, owner_, default_size.cx, default_size.cy);
         if (persist_layout_) picker_layout::RestorePlacement(hwnd_,owner_,layout_settings_);
         loader_ = std::make_unique<PickerLoader>(hwnd_, kListingMessage, kValidationMessage,
             spec_.on_dialog_event ? kFolderCommitMessage : 0, kSaveDirectoriesMessage, spec_.enable_save_followup);

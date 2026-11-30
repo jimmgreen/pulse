@@ -119,6 +119,16 @@ int wmain(int argc, wchar_t** argv) {
         check(geometry.has_placement && RestorePlacement(window,nullptr,geometry),"restore offscreen placement");
         RECT rect{}; GetWindowRect(window,&rect); MONITORINFO info{sizeof(info)}; GetMonitorInfoW(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),&info);
         check(rect.left>=info.rcWork.left && rect.top>=info.rcWork.top && rect.right<=info.rcWork.right && rect.bottom<=info.rcWork.bottom,"placement clamped to workarea");
+        // A placement saved at the previous default size was never resized by the
+        // user, so the changed default wins and only the position is restored.
+        State legacy; CapturePlacement(window,legacy);
+        legacy.width=1000.0f; legacy.height=640.0f; legacy.x=40.0f; legacy.y=30.0f;
+        check(SetWindowPos(window,nullptr,100,100,900,700,SWP_NOZORDER|SWP_NOACTIVATE)!=FALSE,"resize fixture window");
+        check(RestorePlacement(window,nullptr,legacy),"restore a placement saved at the old default size");
+        GetWindowRect(window,&rect);
+        const LONG legacy_w=std::min<LONG>(900,info.rcWork.right-info.rcWork.left);
+        const LONG legacy_h=std::min<LONG>(700,info.rcWork.bottom-info.rcWork.top);
+        check(rect.right-rect.left==legacy_w && rect.bottom-rect.top==legacy_h,"old default size keeps the current size");
         DestroyWindow(window);
     }
     RegDeleteTreeW(HKEY_CURRENT_USER,root.c_str());
