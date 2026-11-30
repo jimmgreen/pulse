@@ -11716,6 +11716,17 @@ int main() {
         return RunRenderSnapshotsMode(snapshots_dir);
     }
 
+    // The desktop is one per session (desktop_takeover::kHostSingletonMutexName). A host the plugin restarts
+    // waits for the one it replaced to finish exiting; any other live host keeps the desktop.
+    HANDLE desktop_owner = CreateMutexW(nullptr, FALSE, desktop_takeover::kHostSingletonMutexName);
+    if (desktop_owner) {
+        const DWORD wait = WaitForSingleObject(desktop_owner, 5000);
+        if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) {
+            CloseHandle(desktop_owner);
+            return static_cast<int>(desktop_takeover::kHostExitDesktopOwned);
+        }
+    }
+
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     int code = 0;
     {
@@ -11723,5 +11734,9 @@ int main() {
         code = session.Run();
     }
     CoUninitialize();
+    if (desktop_owner) {
+        ReleaseMutex(desktop_owner);
+        CloseHandle(desktop_owner);
+    }
     return code;
 }

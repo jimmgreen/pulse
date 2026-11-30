@@ -33,7 +33,7 @@ namespace {
 using Microsoft::WRL::ComPtr;
 namespace fs = std::filesystem;
 
-constexpr wchar_t kMountWindowClass[] = L"PulseDesktopSurfaceWindow";
+constexpr const wchar_t* kMountWindowClass = kSurfaceWindowClass;
 constexpr UINT_PTR kTimerKeepAboveHost = 0x5D01;
 
 int64_t NowUnixMs() noexcept {
