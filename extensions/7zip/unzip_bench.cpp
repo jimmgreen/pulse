@@ -5,6 +5,10 @@
 // PULSE_UNZIP_BENCH_ONLY=7z|rust runs one engine and prints peak memory.
 // Clearing the previous output is not timed.
 #include "engine.h"
+#if PULSE_7ZIP_BENCH_WORKER
+#include "worker_client.h"
+#include <memory>
+#endif
 
 #include <windows.h>
 #include <psapi.h>
@@ -55,6 +59,14 @@ double Median(std::vector<double> v) {
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
+#if PULSE_7ZIP_BENCH_WORKER
+    // PULSE_7ZIP_WORKER_EXE: run an installed package's worker instead of the one beside this file.
+    std::unique_ptr<worker_client::ScopedWorkerExecutable> scoped;
+    if (wchar_t exe[1024]{}; GetEnvironmentVariableW(L"PULSE_7ZIP_WORKER_EXE", exe, ARRAYSIZE(exe)) - 1 < ARRAYSIZE(exe) - 1) {
+        scoped = std::make_unique<worker_client::ScopedWorkerExecutable>(exe);
+        fwprintf(stderr, L"worker: %ls\n", exe);
+    }
+#endif
     if (argc < 4) {
         fwprintf(stderr, L"usage: pulse_7zip_unzip_bench <zip> <out_dir> <rounds>\n");
         return 2;
