@@ -1372,6 +1372,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             {
                 static constexpr I kDetailsDockLabels[]={I::UilSegRight,I::UilSegBottom};
                 segmented(lay.uil_details_card,lay.uil_details,kDetailsDockLabels,kValues,vm.settings_uil_details,H::SettingsUiDetails,I::UilDetailsDock,I::UilDetailsDockDesc,2,UilG(CI::Panel));
+                segmented(lay.uil_ext_card,lay.uil_ext,kDetailsDockLabels,kValues,vm.settings_uil_ext_dock,H::SettingsUiExtDock,I::UilExtDock,I::UilExtDockDesc,2,UilG(CI::Puzzle));
             }
             toggle(lay.uil_toggle_row[0],I::LayoutTglTabs,I::UilTabsDesc,UilG(CI::TabStrip),on[0],300);  // as the 界面 panel; Tabs is 排列方式's
             {

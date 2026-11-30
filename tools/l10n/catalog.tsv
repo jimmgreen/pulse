@@ -6628,3 +6628,5 @@ UilSegRight	IDS_UIL_SEG_RIGHT	8011	右侧	Right	右側
 UilDetailsDock	IDS_UIL_DETAILS_DOCK	8012	详情窗格位置	Details pane position	詳細資料窗格位置
 UilDetailsDockDesc	IDS_UIL_DETAILS_DOCK_DESC	8013	放在文件列表右侧，或列表下方：预览在左、信息在右	Beside the file list, or under it with the preview on the left and the info on the right	放在檔案清單右側，或清單下方：預覽在左、資訊在右
 UilSegBottom	IDS_UIL_SEG_BOTTOM	8014	底部	Bottom	底部
+UilExtDock	IDS_UIL_EXT_DOCK	8015	扩展面板位置	Extension panel position	擴充面板位置
+UilExtDockDesc	IDS_UIL_EXT_DOCK_DESC	8016	停靠的扩展面板放在窗格右侧，或窗格下方	Docked extension panels sit right of the panes, or under them	停靠的擴充面板放在窗格右側，或窗格下方

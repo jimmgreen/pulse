@@ -6601,6 +6601,8 @@ BEGIN
     IDS_UIL_DETAILS_DOCK "详情窗格位置"
     IDS_UIL_DETAILS_DOCK_DESC "放在文件列表右侧，或列表下方：预览在左、信息在右"
     IDS_UIL_SEG_BOTTOM "底部"
+    IDS_UIL_EXT_DOCK "扩展面板位置"
+    IDS_UIL_EXT_DOCK_DESC "停靠的扩展面板放在窗格右侧，或窗格下方"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13201,6 +13203,8 @@ BEGIN
     IDS_UIL_DETAILS_DOCK "Details pane position"
     IDS_UIL_DETAILS_DOCK_DESC "Beside the file list, or under it with the preview on the left and the info on the right"
     IDS_UIL_SEG_BOTTOM "Bottom"
+    IDS_UIL_EXT_DOCK "Extension panel position"
+    IDS_UIL_EXT_DOCK_DESC "Docked extension panels sit right of the panes, or under them"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

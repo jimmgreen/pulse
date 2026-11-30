@@ -9852,6 +9852,42 @@ void TestDetailsPreviewInteraction() {
                 xd_side ? L"details dock: with a right sidebar the extension dock stays beside the bottom card"
                         : L"details dock: the extension dock stays beside the bottom card");
         }
+        // 扩展面板位置 底部: a band under the panes, with the list above it and a
+        // bottom details card stacked between the two.
+        for (int xb_details = 0; xb_details < 2; ++xb_details) {
+            ui::MainRenderer::UiChromeFlags xb_chrome;
+            xb_chrome.details_dock = xb_details;
+            xb_chrome.extension_dock = 1;
+            xd_renderer.SetUiChrome(xb_chrome);
+            const auto xb_dock = xd_renderer.ExtensionDockRect(1600.0f, 900.0f);
+            const auto xb_column = xd_renderer.PaneColumnRect(1600.0f, 900.0f);
+            const auto xb_list = xd_renderer.ContentRect(1600.0f, 900.0f);
+            const auto xb_card = xd_renderer.DetailsPanelRect(1600.0f, 900.0f);
+            const bool xb_band = std::abs(xb_dock.bottom - xb_dock.top - ui::kExtensionDockHeightDip) < 0.5f &&
+                std::abs(xb_dock.left - xb_column.left) < 0.5f && std::abs(xb_dock.right - xb_column.right) < 0.5f &&
+                xb_column.bottom <= xb_dock.top && xb_list.bottom <= xb_dock.top;
+            const bool xb_stack = xb_details == 0
+                ? xb_card.right <= 1600.0f && xb_card.left >= xb_dock.right   // right card beside both
+                : xb_card.top >= xb_list.bottom - 0.5f && xb_card.bottom <= xb_dock.top + 0.5f;
+            Check(xb_band && xb_stack && xb_list.bottom - xb_list.top >= ui::kListMinHeightDip,
+                xb_details ? L"extension dock: at the bottom it sits under the bottom details card"
+                           : L"extension dock: at the bottom it spans the list column, the details card stays right");
+        }
+        {
+            ui::MainRenderer::UiChromeFlags xb_chrome;
+            xb_chrome.extension_dock = 1;
+            xd_renderer.SetUiChrome(xb_chrome);
+            // 900 - title/toolbar/status leave too little room for the list plus the band.
+            const auto xb_short = xd_renderer.ExtensionDockRect(1600.0f, 420.0f);
+            const auto xb_short_list = xd_renderer.ContentRect(1600.0f, 420.0f);
+            const auto xb_tall_list = xd_renderer.ContentRect(1600.0f, 900.0f);
+            xd_renderer.SetExtensionDockVisible(false);
+            const auto xb_free_list = xd_renderer.ContentRect(1600.0f, 900.0f);
+            xd_renderer.SetExtensionDockVisible(true);
+            Check(xb_short.right <= xb_short.left && xb_short_list.bottom > 300.0f &&
+                  std::abs(xb_tall_list.right - xb_free_list.right) < 0.5f && xb_tall_list.bottom < xb_free_list.bottom,
+                L"extension dock: at the bottom it gives way in a short window and never narrows the list");
+        }
     }
 
     // The preview on/off chip lives on the name row (left of the star), so it is

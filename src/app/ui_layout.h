@@ -17,6 +17,7 @@ enum class UiLayoutKey : int {
     Sidebar,        // 侧边栏: 0 固定, 1 浮起, 2 隐藏
     SidebarSide,    // 侧边栏位置: 0 左侧, 1 右侧
     DetailsDock,    // 详情窗格位置: 0 右侧, 1 底部
+    ExtensionDock,  // 扩展面板位置: 0 右侧, 1 底部
     SidebarLite,    // 侧边栏内容: 精简
     Tabs,           // 标签页
     AddressInTitle, // 地址栏位置: 并入标题栏
@@ -43,6 +44,7 @@ struct UiLayout {
     int sidebar_mode = 0;
     int sidebar_side = 0;
     int details_dock = 0;
+    int extension_dock = 0;
     bool sidebar_lite = false;
     bool show_tabs = true;
     bool address_in_title = false;
@@ -95,6 +97,7 @@ inline UiLayout CurrentUiLayout(const AppPrefs& p) {
     l.sidebar_mode = p.ui_sidebar_mode;
     l.sidebar_side = p.ui_sidebar_side;
     l.details_dock = p.ui_details_dock;
+    l.extension_dock = p.ui_extension_dock;
     l.sidebar_lite = p.ui_sidebar_lite;
     l.show_tabs = p.ui_show_tabs;
     l.address_in_title = p.ui_address_in_title;
@@ -118,6 +121,7 @@ inline bool UiLayoutKeyDiffers(const UiLayout& a, const UiLayout& b, UiLayoutKey
         case UiLayoutKey::Sidebar: return a.sidebar_mode != b.sidebar_mode;
         case UiLayoutKey::SidebarSide: return a.sidebar_side != b.sidebar_side;
         case UiLayoutKey::DetailsDock: return a.details_dock != b.details_dock;
+        case UiLayoutKey::ExtensionDock: return a.extension_dock != b.extension_dock;
         case UiLayoutKey::SidebarLite: return a.sidebar_lite != b.sidebar_lite;
         case UiLayoutKey::Tabs: return a.show_tabs != b.show_tabs;
         case UiLayoutKey::AddressInTitle: return a.address_in_title != b.address_in_title;
@@ -161,6 +165,7 @@ inline void ApplyUiLayout(AppPrefs& p, const UiLayout& l, bool all_folders = fal
     p.ui_sidebar_mode = std::clamp(l.sidebar_mode, 0, 2);
     p.ui_sidebar_side = std::clamp(l.sidebar_side, 0, 1);
     p.ui_details_dock = std::clamp(l.details_dock, 0, 1);
+    p.ui_extension_dock = std::clamp(l.extension_dock, 0, 1);
     p.ui_sidebar_lite = l.sidebar_lite;
     p.ui_show_tabs = l.show_tabs;
     p.ui_address_in_title = l.address_in_title;

@@ -157,6 +157,7 @@ public:
         int sidebar_mode = 0;
         int sidebar_side = 0;           // 侧边栏位置: 0 left, 1 right
         int details_dock = 0;           // 详情窗格位置: 0 right, 1 bottom
+        int extension_dock = 0;         // 扩展面板位置: 0 right, 1 bottom
         bool selection_float = false;   // no command row: the selection chip floats over the list
         // The title button group, left to right (app::kTitleButtonIds order:
         // 0 win, 1 layout, 2 settings, 3 theme, 4 ai; -1 a divider).
@@ -209,6 +210,9 @@ public:
     // (preview well on its left, metadata on its right) instead of standing at
     // the right edge. Embedded hosts (the picker) keep their right-hand preview.
     bool DetailsAtBottom() const { return !embedded_ && ui_chrome_.details_dock == 1; }
+    // 扩展面板位置 底部: the extension dock is a band under the pane column
+    // (under a bottom details card too) instead of a column right of it.
+    bool ExtensionDockAtBottom() const { return !embedded_ && ui_chrome_.extension_dock == 1; }
     // The title brand lines up with a docked sidebar (vertical tabs); a sidebar
     // on the right leaves the brand at its own width.
     bool BrandAligned() const { return vertical_tabs_ && !SidebarUndocked() && !SidebarOnRight(); }
@@ -445,6 +449,8 @@ public:
 
     D2D1_RECT_F ContentRect(float w, float h) const;
     void SetExtensionDockVisible(bool visible) { extension_dock_visible_ = visible; }
+    // Where an extension panel docks (empty when the window cannot fit it
+    // beside or under a list of minimum size; the panel then floats).
     D2D1_RECT_F ExtensionDockRect(float w, float h) const;
     D2D1_RECT_F PaneListRect(const D2D1_RECT_F& pane_bounds, float extra_top = 0.0f,
                              ViewMode mode = ViewMode::Details) const;

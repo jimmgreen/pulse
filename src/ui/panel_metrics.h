@@ -23,6 +23,10 @@ inline constexpr float kDetailsMinWidthDip = 300.0f;
 inline constexpr float kDetailsMinHeightDip = 140.0f;
 inline constexpr float kDetailsDefaultHeightDip = 240.0f;
 inline constexpr float kListMinHeightDip = 160.0f;
+// 扩展面板 (PULSE_UI_MOUNT_SIDEBAR): a 320 DIP column beside the panes, or
+// with 扩展面板位置 底部 a band this tall under them.
+inline constexpr float kExtensionDockWidthDip = 320.0f;
+inline constexpr float kExtensionDockHeightDip = 260.0f;
 // Sanity bound for stored preferences; the window decides the effective limit.
 inline constexpr float kPanelWidthMaxDip = 4000.0f;
 

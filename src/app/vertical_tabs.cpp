@@ -52,6 +52,7 @@ void ApplyVerticalTabs(AppState& s, ui::WindowViewModel& vm) {
         chrome.sidebar_mode = std::clamp(s.appPrefs.ui_sidebar_mode, 0, 2);
         chrome.sidebar_side = std::clamp(s.appPrefs.ui_sidebar_side, 0, 1);
         chrome.details_dock = std::clamp(s.appPrefs.ui_details_dock, 0, 1);
+        chrome.extension_dock = std::clamp(s.appPrefs.ui_extension_dock, 0, 1);
         chrome.selection_float = s.appPrefs.ui_selection_float;
     }
     // 标题栏按钮 (everywhere, settings included).

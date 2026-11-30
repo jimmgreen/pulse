@@ -639,6 +639,18 @@ int main(int argc, char** argv) {
             pulse::app::ApplyUiPreset(dock, L"pro");
             Check(dock.ui_details_dock == 0 && dock.details_bottom_height == 320,
                   "UILAYOUT-21 a preset puts the details pane back on the right and keeps the dragged height");
+            AppPrefs ext;
+            Check(ext.ui_extension_dock == 0 && ext.FromJson(L"{}") && ext.ui_extension_dock == 0,
+                  "UILAYOUT-22 the extension panel stays on the right in fresh and old profiles");
+            ext.ui_extension_dock = 1;
+            AppPrefs ext_again;
+            Check(pulse::app::UiLayoutDiff(ext) == std::vector<UiLayoutKey>{UiLayoutKey::ExtensionDock} &&
+                  ext_again.FromJson(ext.ToJson()) && ext_again.ui_extension_dock == 1,
+                  "UILAYOUT-23 a bottom extension dock is one changed option and round trips");
+            Check(ext_again.FromJson(LR"({"ui_extension_dock":9})") && ext_again.ui_extension_dock == 1,
+                  "UILAYOUT-24 an out-of-range extension dock clamps");
+            pulse::app::ApplyUiPreset(ext, L"pro");
+            Check(ext.ui_extension_dock == 0, "UILAYOUT-25 a preset puts the extension panel back on the right");
         }
         // #58-7b: picture folders without a saved view open in Large icons.
         using pulse::app::IsPictureName;

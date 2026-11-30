@@ -323,7 +323,14 @@ D2D1_RECT_F MainRenderer::PaneColumnRect(float w, float h) const {
     float top = title_bar_height_ + toolbar_height_ + margin_;
     float bottom = h - status_height_ - margin_;
     float right = w - margin_ - SidebarTrailingInset(w) - DetailsPanelWidth(w);
-    if (extension_dock_visible_ && right - left >= 688.0f * scale_) right -= 328.0f * scale_;
+    if (extension_dock_visible_) {
+        const D2D1_RECT_F dock = ExtensionDockRect(w, h);
+        if (dock.right > dock.left) {
+            // 8 DIP between the panes and the dock, as before.
+            if (ExtensionDockAtBottom()) bottom = dock.top - 2.0f * margin_;
+            else right = dock.left - 2.0f * margin_;
+        }
+    }
     return D2D1::RectF(left, top, right, bottom);
 }
 D2D1_RECT_F MainRenderer::ContentRect(float w, float h) const {
@@ -349,9 +356,17 @@ float MainRenderer::DetailsPanelHeight(float window_w, float window_h) const {
 D2D1_RECT_F MainRenderer::ExtensionDockRect(float w, float h) const {
     const float right = w - margin_ - SidebarTrailingInset(w) - DetailsPanelWidth(w);
     const float left = SidebarLeadingInset(w) + margin_;
+    const float top = title_bar_height_ + toolbar_height_ + margin_;
+    const float bottom = h - status_height_ - margin_;
+    if (ExtensionDockAtBottom()) {
+        // Under the panes: the list keeps kListMinHeightDip above the band.
+        const float band = kExtensionDockHeightDip * scale_;
+        if (right - left < kExtensionDockWidthDip * scale_ ||
+            bottom - top - band - margin_ < kListMinHeightDip * scale_) return {};
+        return {left, bottom - band, right, bottom};
+    }
     if (right - left < 688.0f * scale_) return {};
-    return {right - 320.0f * scale_, title_bar_height_ + toolbar_height_ + margin_,
-        right, h - status_height_ - margin_};
+    return {right - kExtensionDockWidthDip * scale_, top, right, bottom};
 }
 D2D1_RECT_F MainRenderer::TitleBarRect(float w) const {
     return D2D1::RectF(0, 0, w, title_bar_height_);

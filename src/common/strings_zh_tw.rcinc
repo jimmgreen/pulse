@@ -6599,4 +6599,6 @@ BEGIN
     IDS_UIL_DETAILS_DOCK "詳細資料窗格位置"
     IDS_UIL_DETAILS_DOCK_DESC "放在檔案清單右側，或清單下方：預覽在左、資訊在右"
     IDS_UIL_SEG_BOTTOM "底部"
+    IDS_UIL_EXT_DOCK "擴充面板位置"
+    IDS_UIL_EXT_DOCK_DESC "停靠的擴充面板放在窗格右側，或窗格下方"
 END
