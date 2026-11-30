@@ -2766,6 +2766,18 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             if ((GetKeyState(VK_LBUTTON) & 0x8000) == 0) {
                 s->detailsPanelResizing = false;
                 if (GetCapture() == hwnd) ReleaseCapture();
+                if (s->renderer.DetailsAtBottom()) s->appPrefs.Save();
+            } else if (s->renderer.DetailsAtBottom()) {
+                // Bottom dock: its bottom edge stays put, the top edge follows
+                // the pointer; the list keeps its minimum height.
+                const float window_w = static_cast<float>(s->compositor.Width());
+                const float window_h = static_cast<float>(s->compositor.Height());
+                const D2D1_RECT_F card = s->renderer.DetailsPanelRect(window_w, window_h);
+                const float height = std::clamp((card.bottom - static_cast<float>(my)) / s->scale,
+                    ui::kDetailsMinHeightDip, (std::max)(ui::kDetailsMinHeightDip, s->renderer.DetailsMaxHeightDip(window_w, window_h)));
+                s->appPrefs.details_bottom_height = static_cast<int>(std::lround(height));
+                s->renderer.SetDetailsPanelHeight(static_cast<float>(s->appPrefs.details_bottom_height));
+                InvalidateRect(hwnd, nullptr, FALSE);
             } else {
                 const float window_w = static_cast<float>(s->compositor.Width());
                 const float width = (window_w - s->renderer.Margin() -

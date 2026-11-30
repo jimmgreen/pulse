@@ -9685,6 +9685,68 @@ void TestDetailsPreviewInteraction() {
             L"sidebar side: embedded hosts keep the sidebar on the left");
     }
 
+    // 详情窗格位置 底部: the card spans the pane column under the list (well
+    // left, info right); the list keeps its minimum height, the splitter is the
+    // card's top edge. Right stays the default.
+    {
+        ui::MainRenderer renderer;
+        renderer.SetScale(1.0f);
+        renderer.SetDetailsPanelVisible(true);
+        renderer.SetDetailsPanelWidth(320.0f);
+        renderer.SetSidebarWidthDip(224.0f);
+        constexpr float kW = 1600.0f, kH = 900.0f;
+        const auto right_content = renderer.ContentRect(kW, kH);
+        Check(!renderer.DetailsAtBottom() && renderer.DetailsPanelHeight(kW, kH) == 0.0f,
+            L"details dock: the details pane starts on the right");
+        ui::MainRenderer::UiChromeFlags chrome;
+        chrome.details_dock = 1;
+        renderer.SetUiChrome(chrome);
+        renderer.SetDetailsPanelHeight(240.0f);
+        const auto content = renderer.ContentRect(kW, kH);
+        const auto card = renderer.DetailsPanelRect(kW, kH);
+        Check(renderer.DetailsAtBottom() && renderer.DetailsPanelWidth(kW) == 0.0f &&
+              std::abs(content.right - (right_content.right + 320.0f + renderer.Margin())) < 0.5f,
+            L"details dock: at the bottom the list gets the panel's width back");
+        Check(std::abs(card.left - content.left) < 0.5f && std::abs(card.right - content.right) < 0.5f &&
+              std::abs(card.bottom - right_content.bottom) < 0.5f && std::abs(card.bottom - card.top - 240.0f) < 0.5f &&
+              std::abs(card.top - content.bottom - renderer.Margin()) < 0.5f,
+            L"details dock: the card spans the pane column under the list, one margin below it");
+        renderer.SetDetailsPanelHeight(2000.0f);
+        const auto tall = renderer.DetailsPanelRect(kW, kH);
+        const auto squeezed = renderer.ContentRect(kW, kH);
+        Check(std::abs(squeezed.bottom - squeezed.top - ui::kListMinHeightDip) < 0.5f && tall.top > squeezed.bottom,
+            L"details dock: a tall dock stops where the list keeps its minimum height");
+        Check(renderer.DetailsPanelHeight(kW, 300.0f) == 0.0f && renderer.DetailsPanelRect(kW, 300.0f).right == 0.0f,
+            L"details dock: a window too short for the dock hides it");
+        renderer.SetDetailsPanelHeight(240.0f);
+        const auto window = D2D1::RectF(0, 0, kW, kH);
+        ui::WindowViewModel vm;
+        vm.details_visible = true;
+        Check(renderer.HitTest(vm, window, (card.left + card.right) * 0.5f, card.top + 1.0f).region ==
+                  ui::HitTestResult::DetailsResize &&
+              renderer.HitTest(vm, window, card.left + 1.0f, card.top + 60.0f).region != ui::HitTestResult::DetailsResize,
+            L"details dock: the splitter is the card's top edge");
+        decltype(ui::WindowViewModel::details) dock_view;
+        dock_view.has_selection = true;
+        dock_view.preview_enabled = true;
+        const auto cols = renderer.DetailsSplitOf(card, dock_view);
+        Check(cols.well.right > cols.well.left && std::abs(cols.well.left - (card.left + 12.0f)) < 0.5f &&
+              cols.info.left > cols.well.right && std::abs(cols.info.right - card.right) < 0.5f &&
+              cols.info.right - cols.info.left >= 280.0f,
+            L"details dock: the preview well sits on the left, the info column on the right");
+        vm.details = dock_view;
+        vm.details.multi_count = 1;
+        Check(renderer.HitTest(vm, window, (cols.well.left + cols.well.right) * 0.5f,
+                               (cols.well.top + cols.well.bottom) * 0.5f).region == ui::HitTestResult::DetailsPreview,
+            L"details dock: the well is the preview's hit area");
+        dock_view.preview_enabled = false;
+        const auto no_well = renderer.DetailsSplitOf(card, dock_view);
+        Check(no_well.well.right <= no_well.well.left && no_well.info.left == card.left,
+            L"details dock: with the preview off the info column takes the whole card");
+        renderer.SetEmbedded(0.0f, 0.0f);
+        Check(!renderer.DetailsAtBottom(), L"details dock: embedded hosts keep the right-hand panel");
+    }
+
     // The preview on/off chip lives on the name row (left of the star), so it is
     // still reachable once the well collapses; switching it off must remove the
     // well's hit area entirely.

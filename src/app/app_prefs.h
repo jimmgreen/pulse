@@ -225,6 +225,8 @@ struct AppPrefs {
     // 工作台 values, i.e. Pulse as it was before the modes.
     int ui_sidebar_mode = 0;          // 0 docked, 1 floating (edge hover), 2 hidden
     int ui_sidebar_side = 0;          // 侧边栏位置: 0 left, 1 right (the panes and details move left of it)
+    int ui_details_dock = 0;          // 详情窗格位置: 0 right, 1 bottom (preview left, info right)
+    int details_bottom_height = 240;  // the bottom dock's height (DIP), dragged at its top edge
     bool ui_sidebar_lite = false;     // only quick access, starred, cloud and drives
     bool ui_show_tabs = true;         // off: the title shows the current tab and a tab list
     bool ui_address_in_title = false; // the address row moves into the title bar

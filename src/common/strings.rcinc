@@ -6598,6 +6598,9 @@ BEGIN
     IDS_UIL_SIDEBAR_SIDE_DESC "放在窗口左侧或右侧；文件列表和详情窗格随之让到另一边"
     IDS_UIL_SEG_LEFT "左侧"
     IDS_UIL_SEG_RIGHT "右侧"
+    IDS_UIL_DETAILS_DOCK "详情窗格位置"
+    IDS_UIL_DETAILS_DOCK_DESC "放在文件列表右侧，或列表下方：预览在左、信息在右"
+    IDS_UIL_SEG_BOTTOM "底部"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13195,6 +13198,9 @@ BEGIN
     IDS_UIL_SIDEBAR_SIDE_DESC "Dock the sidebar on the left or right edge; the files and details move to the other side"
     IDS_UIL_SEG_LEFT "Left"
     IDS_UIL_SEG_RIGHT "Right"
+    IDS_UIL_DETAILS_DOCK "Details pane position"
+    IDS_UIL_DETAILS_DOCK_DESC "Beside the file list, or under it with the preview on the left and the info on the right"
+    IDS_UIL_SEG_BOTTOM "Bottom"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

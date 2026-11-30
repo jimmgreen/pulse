@@ -284,7 +284,8 @@ void MainRenderer::ApplySidebarCollapse(bool animate) {
 
 float MainRenderer::SidebarFullWidth(float window_width) const {
     const float window_dip = window_width / scale_;
-    const bool details_open = details_visible_ && window_dip >= DetailsVisibleWindowDip(EmbeddedPickerLayout(), embedded_picker_preview_forced_, embedded_picker_preview_min_dip_);
+    const bool details_open = details_visible_ && !DetailsAtBottom() &&
+        window_dip >= DetailsVisibleWindowDip(EmbeddedPickerLayout(), embedded_picker_preview_forced_, embedded_picker_preview_min_dip_);
     const float max_dip = MaxSidebarWidthDip(window_dip, details_width_, details_open,
                                              2.0f * margin_ / scale_);
     return (std::min)(sidebar_width_dip_, max_dip) * scale_;
@@ -293,6 +294,7 @@ float MainRenderer::SidebarFullWidth(float window_width) const {
 // The preferred width is only capped while drawing, so narrowing the window pushes
 // the panel back temporarily and widening it restores what the user dragged.
 float MainRenderer::DetailsPanelWidth(float window_w) const {
+    if (DetailsAtBottom()) return 0.0f;  // the bottom dock takes height instead
     const float window_dip = window_w / scale_;
     if (window_dip < DetailsVisibleWindowDip(EmbeddedPickerLayout(), embedded_picker_preview_forced_, embedded_picker_preview_min_dip_)) return 0.0f;
     const float open = details_anim_ ? details_value_ : (details_visible_ ? 1.0f : 0.0f);
@@ -305,7 +307,8 @@ float MainRenderer::DetailsPanelWidth(float window_w) const {
 
 float MainRenderer::SidebarMaxWidthDip(float window_w) const {
     const float window_dip = window_w / scale_;
-    const bool details_open = details_visible_ && window_dip >= DetailsVisibleWindowDip(EmbeddedPickerLayout(), embedded_picker_preview_forced_, embedded_picker_preview_min_dip_);
+    const bool details_open = details_visible_ && !DetailsAtBottom() &&
+        window_dip >= DetailsVisibleWindowDip(EmbeddedPickerLayout(), embedded_picker_preview_forced_, embedded_picker_preview_min_dip_);
     return MaxSidebarWidthDip(window_dip, details_width_, details_open, 2.0f * margin_ / scale_);
 }
 
@@ -315,13 +318,33 @@ float MainRenderer::DetailsMaxWidthDip(float window_w) const {
                               (window_dip < kSidebarRailWindowDip || sidebar_collapsed_), 2.0f * margin_ / scale_);
 }
 
-D2D1_RECT_F MainRenderer::ContentRect(float w, float h) const {
+D2D1_RECT_F MainRenderer::PaneColumnRect(float w, float h) const {
     float left = SidebarLeadingInset(w) + margin_;
     float top = title_bar_height_ + toolbar_height_ + margin_;
     float bottom = h - status_height_ - margin_;
     float right = w - margin_ - SidebarTrailingInset(w) - DetailsPanelWidth(w);
     if (extension_dock_visible_ && right - left >= 688.0f * scale_) right -= 328.0f * scale_;
     return D2D1::RectF(left, top, right, bottom);
+}
+D2D1_RECT_F MainRenderer::ContentRect(float w, float h) const {
+    D2D1_RECT_F rc = PaneColumnRect(w, h);
+    rc.bottom -= DetailsPanelHeight(w, h);
+    return rc;
+}
+// 详情在底部: the dock is as tall as the user dragged it, capped so the list
+// keeps kListMinHeightDip; a column that cannot fit the minimum hides it, the
+// way a narrow window hides the right-hand panel.
+float MainRenderer::DetailsMaxHeightDip(float window_w, float window_h) const {
+    const D2D1_RECT_F column = PaneColumnRect(window_w, window_h);
+    return MaxDetailsHeightDip((column.bottom - column.top) / scale_, margin_ / scale_);
+}
+float MainRenderer::DetailsPanelHeight(float window_w, float window_h) const {
+    if (!DetailsAtBottom()) return 0.0f;
+    const float open = details_anim_ ? details_value_ : (details_visible_ ? 1.0f : 0.0f);
+    if (open <= 0.0f) return 0.0f;
+    const float max_dip = DetailsMaxHeightDip(window_w, window_h);
+    if (max_dip < kDetailsMinHeightDip) return 0.0f;
+    return std::round(((std::min)(details_height_, max_dip) * scale_ + margin_) * open);
 }
 D2D1_RECT_F MainRenderer::ExtensionDockRect(float w, float h) const {
     const float right = w - margin_ - SidebarTrailingInset(w) - DetailsPanelWidth(w);

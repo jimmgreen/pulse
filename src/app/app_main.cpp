@@ -3212,7 +3212,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             return TRUE;
         }
         if (s->detailsPanelResizing || hit.region == ui::HitTestResult::DetailsResize) {
-            SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
+            SetCursor(LoadCursorW(nullptr, s->renderer.DetailsAtBottom() ? IDC_SIZENS : IDC_SIZEWE));
             return TRUE;
         }
         if (s->columnResizing || hit.region == ui::HitTestResult::ColumnDivider ||

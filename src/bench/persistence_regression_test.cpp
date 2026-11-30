@@ -620,6 +620,25 @@ int main(int argc, char** argv) {
                   "UILAYOUT-15 an out-of-range sidebar side clamps");
             pulse::app::ApplyUiPreset(side, L"pro");
             Check(side.ui_sidebar_side == 0, "UILAYOUT-16 picking a preset puts the sidebar back on the left");
+            // 详情窗格位置: right by default; the bottom dock's dragged height is not a layout option.
+            AppPrefs dock;
+            Check(dock.ui_details_dock == 0 && dock.details_bottom_height == 240 && dock.FromJson(L"{}") &&
+                  dock.ui_details_dock == 0 && dock.details_bottom_height == 240,
+                  "UILAYOUT-17 the details pane stays on the right in fresh and old profiles");
+            dock.ui_details_dock = 1;
+            dock.details_bottom_height = 320;
+            Check(pulse::app::UiLayoutDiff(dock) == std::vector<UiLayoutKey>{UiLayoutKey::DetailsDock},
+                  "UILAYOUT-18 a bottom details dock reads as one changed option, its height as none");
+            AppPrefs dock_again;
+            Check(dock_again.FromJson(dock.ToJson()) && dock_again.ui_details_dock == 1 &&
+                  dock_again.details_bottom_height == 320,
+                  "UILAYOUT-19 the details dock and its height round trip through app.json");
+            Check(dock_again.FromJson(LR"({"ui_details_dock":7,"details_bottom_height":20})") &&
+                  dock_again.ui_details_dock == 1 && dock_again.details_bottom_height == 140,
+                  "UILAYOUT-20 an out-of-range details dock and height clamp");
+            pulse::app::ApplyUiPreset(dock, L"pro");
+            Check(dock.ui_details_dock == 0 && dock.details_bottom_height == 320,
+                  "UILAYOUT-21 a preset puts the details pane back on the right and keeps the dragged height");
         }
         // #58-7b: picture folders without a saved view open in Large icons.
         using pulse::app::IsPictureName;

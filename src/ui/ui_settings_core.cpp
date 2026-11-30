@@ -1369,6 +1369,10 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             segmented(lay.uil_lite_card,lay.uil_lite,kLiteLabels,kValues,on[1] ? 0 : 1,H::SettingsUiLite,I::UilSidebarContent,I::UilSidebarContentDesc,2,UilG(CI::Star));
             dim_end(lite_dim);
             segmented(lay.uil_tray_card,lay.uil_tray,kTrayLabels,kValues,on[4] ? 0 : 1,H::SettingsUiTray,I::UilTrayEntry,I::UilTrayEntryDesc,2,UilG(CI::Tray));
+            {
+                static constexpr I kDetailsDockLabels[]={I::UilSegRight,I::UilSegBottom};
+                segmented(lay.uil_details_card,lay.uil_details,kDetailsDockLabels,kValues,vm.settings_uil_details,H::SettingsUiDetails,I::UilDetailsDock,I::UilDetailsDockDesc,2,UilG(CI::Panel));
+            }
             toggle(lay.uil_toggle_row[0],I::LayoutTglTabs,I::UilTabsDesc,UilG(CI::TabStrip),on[0],300);  // as the 界面 panel; Tabs is 排列方式's
             {
                 const bool tabs_dim=dim_begin(!on[0] || vm.settings_vertical_tabs);

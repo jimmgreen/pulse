@@ -156,6 +156,7 @@ public:
         bool status_bar = true;
         int sidebar_mode = 0;
         int sidebar_side = 0;           // 侧边栏位置: 0 left, 1 right
+        int details_dock = 0;           // 详情窗格位置: 0 right, 1 bottom
         bool selection_float = false;   // no command row: the selection chip floats over the list
         // The title button group, left to right (app::kTitleButtonIds order:
         // 0 win, 1 layout, 2 settings, 3 theme, 4 ai; -1 a divider).
@@ -204,6 +205,10 @@ public:
     float SidebarTrailingInset(float window_width) const {
         return SidebarOnRight() ? EffectiveSidebarWidth(window_width) : 0.0f;
     }
+    // 详情窗格位置 底部: the details card spans the pane column under the list
+    // (preview well on its left, metadata on its right) instead of standing at
+    // the right edge. Embedded hosts (the picker) keep their right-hand preview.
+    bool DetailsAtBottom() const { return !embedded_ && ui_chrome_.details_dock == 1; }
     // The title brand lines up with a docked sidebar (vertical tabs); a sidebar
     // on the right leaves the brand at its own width.
     bool BrandAligned() const { return vertical_tabs_ && !SidebarUndocked() && !SidebarOnRight(); }
@@ -409,6 +414,13 @@ public:
     void SetEmbeddedPickerPreviewMinDip(float min_dip) { embedded_picker_preview_min_dip_ = min_dip; }
     // Preferred width, capped by the window so the file list keeps a usable width.
     float DetailsPanelWidth(float window_w) const;
+    // What the bottom dock takes from the pane column (card + gap); 0 while the
+    // panel is off, docked right, or the column is too short for it.
+    float DetailsPanelHeight(float window_w, float window_h) const;
+    void SetDetailsPanelHeight(float height_dip) {
+        details_height_ = std::clamp(height_dip, kDetailsMinHeightDip, kPanelWidthMaxDip);
+    }
+    float DetailsMaxHeightDip(float window_w, float window_h) const;
     void SetDetailsPanelWidth(float width_dip) {
         details_width_ = std::clamp(width_dip, EmbeddedPickerLayout() ? 236.0f : kDetailsMinWidthDip, kPanelWidthMaxDip);
     }
@@ -423,6 +435,13 @@ public:
         return details_cache_.CachedProperties(path, modified, size, properties);
     }
     D2D1_RECT_F DetailsPanelRect(float w, float h) const;
+    // Inside the details card: the metadata column, which lays out as the
+    // right-hand panel does with the well off, and (docked at the bottom with a
+    // preview) the well on its left. Docked right the whole card is the column.
+    struct DetailsSplit { D2D1_RECT_F info{}; D2D1_RECT_F well{}; };
+    DetailsSplit DetailsSplitOf(const D2D1_RECT_F& card, const DetailsPanelView& d) const;
+    // The panes' column before the bottom details dock takes its share.
+    D2D1_RECT_F PaneColumnRect(float w, float h) const;
 
     D2D1_RECT_F ContentRect(float w, float h) const;
     void SetExtensionDockVisible(bool visible) { extension_dock_visible_ = visible; }
@@ -1677,6 +1696,7 @@ private:
     float details_from_ = 0.0f;
     uint64_t details_anim_start_ = 0;
     float details_width_ = 340.0f;
+    float details_height_ = kDetailsDefaultHeightDip;  // bottom dock (DIP)
     bool extension_dock_visible_ = false;
     D2D1_RECT_F details_preview_bounds_{};
 

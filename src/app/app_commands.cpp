@@ -7001,6 +7001,7 @@ std::wstring BuildUiProfile(const app::AppPrefs& p) {
     o += L",\n  \"base\": \"" + p.ui_mode + L"\"";
     o += L",\n  \"ui_sidebar\": " + std::to_wstring(p.ui_sidebar_mode);
     o += L",\n  \"ui_sidebar_side\": " + std::to_wstring(p.ui_sidebar_side);
+    o += L",\n  \"ui_details_dock\": " + std::to_wstring(p.ui_details_dock);
     o += L",\n  \"ui_sidebar_lite\": " + b(p.ui_sidebar_lite);
     o += L",\n  \"tray_hide_when_empty\": " + b(p.tray_hide_when_empty);
     o += L",\n  \"ui_tabs\": " + b(p.ui_show_tabs);
@@ -7050,6 +7051,7 @@ void ImportUiProfile(AppState& s) {
     p.ui_mode = base;
     p.ui_sidebar_mode = std::clamp(J::ExtractInt(text, L"ui_sidebar", p.ui_sidebar_mode), 0, 2);
     p.ui_sidebar_side = std::clamp(J::ExtractInt(text, L"ui_sidebar_side", p.ui_sidebar_side), 0, 1);
+    p.ui_details_dock = std::clamp(J::ExtractInt(text, L"ui_details_dock", p.ui_details_dock), 0, 1);
     p.ui_sidebar_lite = J::ExtractBool(text, L"ui_sidebar_lite", p.ui_sidebar_lite);
     p.tray_hide_when_empty = J::ExtractBool(text, L"tray_hide_when_empty", p.tray_hide_when_empty);
     p.ui_show_tabs = J::ExtractBool(text, L"ui_tabs", p.ui_show_tabs);
@@ -7092,6 +7094,13 @@ void HandleUiLayoutSetting(AppState& s, int index) {
         if (s.appPrefs.ui_sidebar_side == index - 40) return;
         s.appPrefs.ui_sidebar_side = index - 40;
         app::ForEachWindowSharingCore(s, [](AppState& window) { CloseSidebarPeek(window); });
+        CommitUiLayout(s, app::SettingsEffect::None);
+        return;
+    }
+    if (index == 42 || index == 43) {                            // 详情窗格位置: 右侧 / 底部
+        if (s.appPrefs.ui_details_dock == index - 42) return;
+        s.appPrefs.ui_details_dock = index - 42;
+        s.detailsScroll = 0;  // the column's layout changes under the scroll
         CommitUiLayout(s, app::SettingsEffect::None);
         return;
     }
@@ -7143,8 +7152,9 @@ void FillUiLayoutSettingsVm(const AppState& s, ui::WindowViewModel& vm) {
     for (int i = 0; i < ui::kLayoutPanelSegmentCount; ++i) vm.settings_uil_seg[static_cast<size_t>(i)] = st.segments[static_cast<size_t>(i)];
     vm.settings_uil_seg[4] = p.folder_views.Default() == ui::ViewMode::Details ? 0 : 1;
     vm.settings_uil_side = std::clamp(p.ui_sidebar_side, 0, 1);
+    vm.settings_uil_details = std::clamp(p.ui_details_dock, 0, 1);
     using I = l10n::StringId;
-    static constexpr I kKeyNames[] = {I::LayoutRowSidebar, I::UilSidebarSide, I::LayoutTglLite, I::LayoutTglTabs, I::LayoutRowAddress,
+    static constexpr I kKeyNames[] = {I::LayoutRowSidebar, I::UilSidebarSide, I::UilDetailsDock, I::LayoutTglLite, I::LayoutTglTabs, I::LayoutRowAddress,
         I::LayoutRowCommands, I::UilToolbarLabels, I::LayoutTglStatus, I::LayoutTglTray, I::LayoutTglSelection,
         I::LayoutRowDensity, I::UilView, I::LayoutTglZebra, I::UilMinimalColumns, I::ListThumbnailBadges,
         I::UilRounded, I::UilSecTitle};

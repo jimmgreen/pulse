@@ -19,6 +19,10 @@ inline constexpr float kListMinWidthDip = 112.0f;
 inline constexpr float kSidebarMinWidthDip = 160.0f;
 inline constexpr float kSidebarRailWidthDip = 48.0f;
 inline constexpr float kDetailsMinWidthDip = 300.0f;
+// 详情窗格位置 底部: the dock's height, and the list height it always leaves.
+inline constexpr float kDetailsMinHeightDip = 140.0f;
+inline constexpr float kDetailsDefaultHeightDip = 240.0f;
+inline constexpr float kListMinHeightDip = 160.0f;
 // Sanity bound for stored preferences; the window decides the effective limit.
 inline constexpr float kPanelWidthMaxDip = 4000.0f;
 
@@ -54,6 +58,13 @@ inline float MaxDetailsWidthDip(float window_dip, float sidebar_dip, bool sideba
     const float reserved = (sidebar_railed ? kSidebarRailWidthDip : sidebar_dip)
         + chrome_dip + kListMinWidthDip;
     return (std::max)(kDetailsMinWidthDip, window_dip - reserved);
+}
+
+// Tallest the bottom details dock may become in a pane column this tall: the
+// column minus the gap above the dock and the file-list minimum. Below
+// kDetailsMinHeightDip the column is too short and the dock gives way.
+inline float MaxDetailsHeightDip(float column_dip, float gap_dip) {
+    return column_dip - gap_dip - kListMinHeightDip;
 }
 
 } // namespace pulse::ui

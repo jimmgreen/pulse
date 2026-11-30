@@ -1995,6 +1995,18 @@ void ClearTextWidthCache() {
         return typography::MeasureLine(compositor, format, text);
     }
 
+    // 详情在底部: the metadata column beside the well lays out as the panel
+    // does with the well off (no fold bar, no preview-only state). Returns d
+    // itself when docked right.
+    const DetailsPanelView& DetailsInfoView(const DetailsPanelView& d, bool bottom,
+                                            DetailsPanelView& scratch) {
+        if (!bottom) return d;
+        scratch = d;
+        scratch.preview_enabled = false;
+        scratch.preview_only = false;
+        return scratch;
+    }
+
     void LayoutDetailsPanel(const D2D1_RECT_F& panel, float scale,
                             const DetailsPanelView& d, IDWriteFactory2* dwrite,
                             IDWriteTextFormat* small_fmt, Compositor* compositor,
@@ -2939,6 +2951,7 @@ struct SettingsLayout {
     D2D1_RECT_F uil_back{};                                   // 回到文件夹看效果
     D2D1_RECT_F uil_lite_card{}, uil_lite[2]{}, uil_tray_card{}, uil_tray[2]{}, uil_labels_card{}, uil_labels[2]{};
     D2D1_RECT_F uil_side_card{}, uil_side[2]{};  // 侧边栏位置
+    D2D1_RECT_F uil_details_card{}, uil_details[2]{};  // 详情窗格位置
     D2D1_RECT_F uil_tablayout_card{}, uil_tablayout[4]{}, uil_tabrows_card{}, uil_tabrows[3]{};
     D2D1_RECT_F uil_cmp_card{}; float uil_cmp_y[13]{}; float uil_cmp_x[5]{};   // 三套对比: row tops, column edges
     D2D1_RECT_F uil_tbc_row{}, uil_tbc_button{}, uil_tbc_toggle[3]{};

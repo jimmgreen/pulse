@@ -50,6 +50,14 @@ DetailsMotion& DetailsMotionFor(const void* renderer) {
 }  // namespace
 
 D2D1_RECT_F MainRenderer::DetailsPanelRect(float w, float h) const {
+    if (DetailsAtBottom()) {
+        // Full height while it opens (as the right-hand card keeps its width);
+        // the list above gives way through ContentRect.
+        if (DetailsPanelHeight(w, h) <= 0.0f) return D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
+        const D2D1_RECT_F column = PaneColumnRect(w, h);
+        const float ph = (std::min)(details_height_, DetailsMaxHeightDip(w, h)) * scale_;
+        return D2D1::RectF(column.left, column.bottom - ph, column.right, column.bottom);
+    }
     if (DetailsPanelWidth(w) <= 0.0f) return D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
     const float pw = EmbeddedPickerLayout() ? std::max(0.0f, DetailsPanelWidth(w) - margin_) : details_width_ * scale_;
     const float top = title_bar_height_ + toolbar_height_ + margin_;
@@ -57,14 +65,36 @@ D2D1_RECT_F MainRenderer::DetailsPanelRect(float w, float h) const {
     const float right = w - margin_ - SidebarTrailingInset(w);  // left of a right-side sidebar
     return D2D1::RectF(right - pw, top, right, bottom);
 }
+MainRenderer::DetailsSplit MainRenderer::DetailsSplitOf(const D2D1_RECT_F& card,
+                                                            const DetailsPanelView& d) const {
+    DetailsSplit c;
+    c.info = card;
+    if (!DetailsAtBottom() || !d.preview_enabled || !d.has_selection) return c;
+    const float s = scale_, pad = 12.0f * s;
+    // A landscape well (16:10 of the card's inner height) that leaves the
+    // metadata column at least 280 DIP; too little room and there is no well.
+    const float h = card.bottom - card.top - 2.0f * pad;
+    const float width = (std::min)(h * 1.6f, card.right - card.left - 2.0f * pad - 280.0f * s);
+    if (h <= 0.0f || width < 96.0f * s) return c;
+    c.well = D2D1::RectF(card.left + pad, card.top + pad, card.left + pad + width, card.bottom - pad);
+    c.info.left = c.well.right + 0.5f * pad;  // the divider; the column pads its own text
+    return c;
+}
+
 void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                                     const Theme& theme) {
     details_preview_bounds_ = {};
-    const D2D1_RECT_F panel = DetailsPanelRect(rect.right, rect.bottom);
-    if (panel.right - panel.left <= 1.0f || !compositor_ || !compositor_->Dc()) return;
+    const D2D1_RECT_F card = DetailsPanelRect(rect.right, rect.bottom);
+    if (card.right - card.left <= 1.0f || !compositor_ || !compositor_->Dc()) return;
     ID2D1DeviceContext* dc = compositor_->Dc();
     const float s = scale_;
-    const DetailsPanelView& d = vm.details;
+    // Docked at the bottom, everything below draws into the metadata column
+    // right of the well, laid out as with the well off.
+    const bool bottom = DetailsAtBottom();
+    DetailsPanelView info_view;
+    const DetailsPanelView& d = DetailsInfoView(vm.details, bottom, info_view);
+    const DetailsSplit columns = DetailsSplitOf(card, vm.details);
+    const D2D1_RECT_F panel = columns.info;
     // Preview off => zero-height well: the panel starts at the name row.
     const float previewH = d.preview_enabled
         ? DetailsPreviewHeight(panel, s, d.preview_expansion, d) : 0.0f;
@@ -93,14 +123,16 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
     // Share the sidebar sheet so both sides retain the same transparency.
     MakeBrush(dc, theme.stroke_card, brStrokeCard_);
     dc->DrawRoundedRectangle(D2D1::RoundedRect(
-        D2D1::RectF(panel.left + 0.5f * s, panel.top + 0.5f * s,
-                    panel.right - 0.5f * s, panel.bottom - 0.5f * s),
+        D2D1::RectF(card.left + 0.5f * s, card.top + 0.5f * s,
+                    card.right - 0.5f * s, card.bottom - 0.5f * s),
         cardRadius, cardRadius), brStrokeCard_.get(), 1.0f * s);
 
+    // The splitter runs along the edge that faces the list: left, or top.
     fluent::SplitterSpec resizeSplitter;
-    resizeSplitter.bounds = D2D1::RectF(panel.left - 4.0f * s, panel.top,
-                                        panel.left + 4.0f * s, panel.bottom);
-    resizeSplitter.vertical = true;
+    resizeSplitter.bounds = bottom
+        ? D2D1::RectF(card.left, card.top - 4.0f * s, card.right, card.top + 4.0f * s)
+        : D2D1::RectF(card.left - 4.0f * s, card.top, card.left + 4.0f * s, card.bottom);
+    resizeSplitter.vertical = !bottom;
     resizeSplitter.state.hovered =
         vm.hover_region == static_cast<int>(HitTestResult::DetailsResize);
     resizeSplitter.state.pressed = vm.details_resize_pressed;
@@ -355,6 +387,27 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
     }
 
     const float pad = 12.0f * s;
+    // Bottom dock: the well on the left is the same embedded host as the
+    // right-hand panel's (details_preview_bounds_), a divider before the column.
+    if (columns.well.right > columns.well.left) {
+        const D2D1_RECT_F well = columns.well;
+        if (vm.details.multi_count <= 1) {
+            details_preview_bounds_ = D2D1::RectF(well.left + 2.0f * s, well.top + 2.0f * s,
+                                                  well.right - 2.0f * s, well.bottom - 2.0f * s);
+            if (!vm.details.is_dir) {
+                std::vector<PreviewProperty> ignored;
+                details_cache_.Properties(vm.details.path, vm.details.attrs, vm.details.view_generation,
+                    vm.details.modified_value, vm.details.size_value, ignored);
+            }
+        } else {
+            wchar_t count[64]{};
+            swprintf_s(count, l10n::Get(l10n::StringId::ItemsCountFormat).c_str(), vm.details.multi_count);
+            centeredText(count, well, compositor_->SmallFormat(), theme.text_secondary);
+        }
+        MakeBrush(dc, theme.stroke_card, brStrokeCard_);
+        dc->DrawLine(D2D1::Point2F(panel.left, well.top), D2D1::Point2F(panel.left, well.bottom),
+                     brStrokeCard_.get(), 1.0f);
+    }
     dc->PushAxisAlignedClip(panel, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     const float previewTop = panel.top + pad;
     float y = previewTop;
@@ -460,8 +513,8 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
             // the name row so it is reachable with the well collapsed.
             if (hit.preview_enable.right > hit.preview_enable.left) {
                 const bool prevHot = IsHovered(vm, HitTestResult::DetailsPreviewEnable);
-                if (prevHot || d.preview_enabled) {
-                    MakeBrush(dc, d.preview_enabled
+                if (prevHot || vm.details.preview_enabled) {
+                    MakeBrush(dc, vm.details.preview_enabled
                         ? WithAlpha(theme.accent, prevHot ? 0.28f : 0.18f) : theme.fill_hover,
                         brFillHover_);
                     FillRoundedRect(dc, brFillHover_.get(), hit.preview_enable.left,
@@ -469,7 +522,7 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
                 }
                 DrawIconText(hit.preview_enable.left, hit.preview_enable.top, 22.0f * s,
                              22.0f * s, L"\xE890", L"eye",
-                             d.preview_enabled ? theme.accent : theme.text_secondary, 0.72f);
+                             vm.details.preview_enabled ? theme.accent : theme.text_secondary, 0.72f);
             }
             DrawIconText(hit.star.left, hit.star.top, 22.0f * s, 22.0f * s,
                          d.starred ? L"\xE735" : L"\xE734", L"*",
@@ -856,13 +909,17 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
 }
 
 float MainRenderer::DetailsContentHeightDip(const WindowViewModel& vm, float w, float h) {
-    const D2D1_RECT_F panel = DetailsPanelRect(w, h);
-    if (panel.right - panel.left <= 1.0f) return 0.0f;
+    const D2D1_RECT_F card = DetailsPanelRect(w, h);
+    if (card.right - card.left <= 1.0f) return 0.0f;
+    const bool bottom = DetailsAtBottom();
+    DetailsPanelView info_view;
+    const DetailsPanelView& d = DetailsInfoView(vm.details, bottom, info_view);
+    const D2D1_RECT_F panel = DetailsSplitOf(card, vm.details).info;
     DetailsHitRects hit;
-    LayoutDetailsPanel(panel, scale_, vm.details,
+    LayoutDetailsPanel(panel, scale_, d,
                        compositor_ ? compositor_->DwriteFactory() : nullptr,
                        compositor_ ? compositor_->SmallFormat() : nullptr,
-                       compositor_, DetailsPreviewHeight(panel, scale_, vm.details.preview_expansion, vm.details), hit);
+                       compositor_, bottom ? 0.0f : DetailsPreviewHeight(panel, scale_, d.preview_expansion, d), hit);
     return hit.content_height_dip;
 }
 

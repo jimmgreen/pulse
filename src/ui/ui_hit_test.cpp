@@ -346,6 +346,7 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                     if(vm.settings_uil_seg[0]!=2 && ContainsPt(lay.uil_side[v],x,y)) {r.region=HitTestResult::SettingsUiSide;r.index=v;return r;}
                     if(vm.settings_uil_seg[0]!=2 && ContainsPt(lay.uil_lite[v],x,y)) {r.region=HitTestResult::SettingsUiLite;r.index=v;return r;}
                     if(ContainsPt(lay.uil_tray[v],x,y)) {r.region=HitTestResult::SettingsUiTray;r.index=v;return r;}
+                    if(ContainsPt(lay.uil_details[v],x,y)) {r.region=HitTestResult::SettingsUiDetails;r.index=v;return r;}
                     if(vm.settings_uil_seg[1]==0 && ContainsPt(lay.uil_labels[v],x,y)) {r.region=HitTestResult::SettingsUiLabels;r.index=v;return r;}
                 }
                 const bool tabs_on=vm.settings_uil_toggle[0] && !vm.settings_vertical_tabs;
@@ -1611,18 +1612,28 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
     // Details panel (right edge): its interactive rects come from the same
     // layout the draw path uses.
     if (vm.details_visible) {
-        const D2D1_RECT_F panel = DetailsPanelRect(rect.right, rect.bottom);
-        if (panel.right > panel.left && std::abs(x - panel.left) <= 4.0f * scale_ &&
-            y >= panel.top && y < panel.bottom) {
+        // Docked at the bottom: the splitter is the top edge, the well sits
+        // left of the metadata column.
+        const D2D1_RECT_F card = DetailsPanelRect(rect.right, rect.bottom);
+        const bool bottom = DetailsAtBottom();
+        const bool on_splitter = bottom
+            ? std::abs(y - card.top) <= 4.0f * scale_ && x >= card.left && x < card.right
+            : std::abs(x - card.left) <= 4.0f * scale_ && y >= card.top && y < card.bottom;
+        if (card.right > card.left && on_splitter) {
             r.region = HitTestResult::DetailsResize;
             return r;
         }
-        if (panel.right > panel.left && x >= panel.left && x < panel.right &&
-            y >= panel.top && y < panel.bottom) {
+        if (card.right > card.left && x >= card.left && x < card.right &&
+            y >= card.top && y < card.bottom) {
+            DetailsPanelView info_view;
+            const DetailsPanelView& dv = DetailsInfoView(vm.details, bottom, info_view);
+            const DetailsSplit columns = DetailsSplitOf(card, vm.details);
+            if (ContainsPt(columns.well, x, y)) { r.region = HitTestResult::DetailsPreview; return r; }
+            const D2D1_RECT_F panel = columns.info;
             DetailsHitRects hitRects;
-            const float previewH = vm.details.preview_enabled
-                ? DetailsPreviewHeight(panel, scale_, vm.details.preview_expansion, vm.details) : 0.0f;
-            LayoutDetailsPanel(panel, scale_, vm.details,
+            const float previewH = dv.preview_enabled
+                ? DetailsPreviewHeight(panel, scale_, dv.preview_expansion, dv) : 0.0f;
+            LayoutDetailsPanel(panel, scale_, dv,
                                compositor_ ? compositor_->DwriteFactory() : nullptr,
                                compositor_ ? compositor_->SmallFormat() : nullptr,
                                compositor_, previewH, hitRects, EmbeddedPickerLayout() && vm.details.preview_only);
@@ -1642,7 +1653,7 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 else if (ContainsPt(hitRects.new_tab, x, y)) r.region = HitTestResult::DetailsNewTab;
                 return r;
             }
-            if (vm.details.preview_only && vm.details.preview_enabled) return r;
+            if (dv.preview_only && dv.preview_enabled) return r;
             if (ContainsPt(hitRects.rename, x, y)) { r.region = HitTestResult::DetailsRename; return r; }
             if (ContainsPt(hitRects.open, x, y)) { r.region = HitTestResult::DetailsOpen; return r; }
             if (ContainsPt(hitRects.star, x, y)) { r.region = HitTestResult::DetailsStar; return r; }
