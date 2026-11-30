@@ -753,6 +753,11 @@ if(PULSE_APP_SOURCES)
         string(REPLACE "/Ob2" "" CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
         target_compile_options(pulse PRIVATE $<$<CONFIG:Release>:/Os /Oi- /Ob1 /Gw>)
     endif()
+    # Issue #835: the CRT fatal-error path recursed 231 frames of 4288 bytes and
+    # hit the 1 MB default stack; the report then runs MiniDumpWriteDump on that
+    # same exhausted stack. A larger stack only defers the recursion, not fixes
+    # it, but it keeps the reporter on its feet until the recursion is fixed.
+    target_link_options(pulse PRIVATE /STACK:4194304)
     # Header parsing is most of pulse.exe's compile time: app-layer sources
     # re-parse app_state.h (~60 project headers), the rest the SDK and STL.
     # Two PCHs cover both groups. The grouping only affects speed: a source

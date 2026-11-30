@@ -23,6 +23,10 @@ constexpr size_t kBreadcrumbCount = 64;
 constexpr size_t kMaxEvents = 10;
 constexpr uint64_t kMaxDiagnosticBytes = 200ull * 1024ull * 1024ull;
 constexpr uint64_t kSafeModeWindow100ns = 10ull * 60ull * 10000000ull;
+// __chkstk steps one page at a time and faults on the first uncommitted page
+// below the committed limit, so a stack probe lands within a few pages of
+// NT_TIB::StackLimit rather than below it.
+constexpr uintptr_t kStackProbeWindow = 0x4000;
 
 struct Breadcrumb {
     std::atomic<uint64_t> sequence{0};
@@ -55,6 +59,10 @@ std::array<Breadcrumb, kBreadcrumbCount> g_breadcrumbs;
 std::atomic<uint64_t> g_breadcrumb_sequence{0};
 std::atomic<long> g_report_active{0};
 std::atomic<long> g_event_counter{0};
+// Latched by the vectored filter before the unhandled filter runs: the
+// faulting record is gone by the time the report is written.
+std::atomic<long> g_stack_exhausted{0};
+PVOID g_stack_probe_filter = nullptr;
 ULONGLONG g_started_tick = 0;
 DWORD g_os_major = 0;
 DWORD g_os_minor = 0;
@@ -361,7 +369,8 @@ bool WriteDump(const std::wstring& stem, EXCEPTION_POINTERS* exception) noexcept
 
 void WriteJson(const std::wstring& stem, EXCEPTION_POINTERS* exception,
                const char* context, bool recoverable, bool dump_written,
-               const char* extension, const char* call_clue) noexcept {
+               const char* extension, const char* call_clue,
+               bool stack_exhausted) noexcept {
     const std::wstring path = JoinPath(g_diagnostics_root, stem + L".json");
     HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
                               CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -382,6 +391,7 @@ void WriteJson(const std::wstring& stem, EXCEPTION_POINTERS* exception,
         "  \"context\":\"%s\",\n  \"recoverable\":%s,\n  \"dump_written\":%s,\n"
         "  \"uptime_ms\":%llu,\n  \"os\":\"%lu.%lu.%lu\",\n  \"extension\":\"%s\",\n"
         "  \"extension_call_clue\":\"%s\",\n"
+        "  \"stack_exhaustion\":%s,\n"
         "  \"breadcrumbs\":[",
         stem.c_str(), now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute,
         now.wSecond, now.wMilliseconds, PULSE_VERSION_STRING, PULSE_BUILD_ID,
@@ -389,7 +399,7 @@ void WriteJson(const std::wstring& stem, EXCEPTION_POINTERS* exception,
         address, context ? context : "unknown", recoverable ? "true" : "false",
         dump_written ? "true" : "false", GetTickCount64() - g_started_tick,
         g_os_major, g_os_minor, g_os_build, extension ? extension : "",
-        call_clue ? call_clue : "");
+        call_clue ? call_clue : "", stack_exhausted ? "true" : "false");
     const uint64_t newest = g_breadcrumb_sequence.load(std::memory_order_acquire);
     const uint64_t first = newest > kBreadcrumbCount ? newest - kBreadcrumbCount + 1 : 1;
     bool emitted = false;
@@ -447,15 +457,41 @@ LONG WriteReport(EXCEPTION_POINTERS* exception, const char* context,
         if (recoverable) g_report_active.store(0, std::memory_order_release);
         return EXCEPTION_EXECUTE_HANDLER;
     }
+    const bool stack_exhausted = g_stack_exhausted.load(std::memory_order_acquire) != 0;
     const bool dump_written = WriteDump(stem, exception);
-    WriteJson(stem, exception, context, recoverable, dump_written, extension, call_clue);
-    if (!dump_written) WriteFallback(stem, code, address, context, call_clue);
+    WriteJson(stem, exception, context, recoverable, dump_written, extension, call_clue,
+              stack_exhausted);
+    if (!dump_written)
+        WriteFallback(stem, code, address, stack_exhausted ? "stack-exhaustion" : context, call_clue);
     if (lease != INVALID_HANDLE_VALUE) CloseHandle(lease);
     if (recoverable) {
         g_report_active.store(0, std::memory_order_release);
         RequestMaintenance();
     }
     return EXCEPTION_EXECUTE_HANDLER;
+}
+
+// Stack exhaustion reaches the unhandled filter as an access violation from
+// __chkstk probing past the committed limit, never as EXCEPTION_STACK_OVERFLOW.
+// Telling the two apart here keeps the report honest: a fault at the stack
+// limit is a runaway frame, not a wild pointer at that address.
+bool IsStackLimitFault(const EXCEPTION_RECORD& record) noexcept {
+    if (record.ExceptionCode != EXCEPTION_ACCESS_VIOLATION || record.NumberParameters < 2)
+        return false;
+    const NT_TIB* const tib = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
+    const uintptr_t limit = reinterpret_cast<uintptr_t>(tib->StackLimit);
+    const uintptr_t touched = static_cast<uintptr_t>(record.ExceptionInformation[1]);
+    if (limit == 0) return false;
+    const uintptr_t lower = limit > kStackProbeWindow ? limit - kStackProbeWindow : 0;
+    const uintptr_t upper = limit > UINTPTR_MAX - kStackProbeWindow
+        ? UINTPTR_MAX : limit + kStackProbeWindow;
+    return touched >= lower && touched < upper;
+}
+
+LONG CALLBACK StackProbeFilter(EXCEPTION_POINTERS* info) noexcept {
+    if (info && info->ExceptionRecord && IsStackLimitFault(*info->ExceptionRecord))
+        g_stack_exhausted.store(1, std::memory_order_release);
+    return EXCEPTION_CONTINUE_SEARCH;
 }
 
 LONG WINAPI TopLevelFilter(EXCEPTION_POINTERS* exception) noexcept {
@@ -492,6 +528,9 @@ bool Initialize(const Config& config) noexcept {
     if (rotation_pending) RequestMaintenance();
     g_safe_mode = DetectCrashLoop();
     g_previous_filter = SetUnhandledExceptionFilter(TopLevelFilter);
+    // Ahead of every other filter: the faulting record is inspected before SEH
+    // walks an exhausted stack into the CRT fatal path that re-enters itself.
+    g_stack_probe_filter = AddVectoredExceptionHandler(1, StackProbeFilter);
     std::set_terminate([] { ReportTerminate(); });
     g_initialized = true;
     return true;
@@ -504,6 +543,10 @@ void Shutdown() noexcept {
     ReleaseSRWLockExclusive(&g_maintenance_lock);
     diagnostics::runtime::Shutdown();
     if (!g_initialized) return;
+    if (g_stack_probe_filter) {
+        RemoveVectoredExceptionHandler(g_stack_probe_filter);
+        g_stack_probe_filter = nullptr;
+    }
     SetUnhandledExceptionFilter(g_previous_filter);
     g_initialized = false;
 }
