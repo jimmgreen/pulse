@@ -13,6 +13,6 @@ be used to re-create the RAR compression algorithm.
 The extension's own code (pulse_7zip.dll and pulse_7zip_worker.exe) is part of Pulse:
 https://github.com/jimmgreen/pulse/tree/main/extensions/7zip
 
-pulse_7zip_worker.exe also contains Pulse's ZIP reader (native/pulse_archive,
-Rust) built with these crates: flate2, crc32fast and cfg-if (MIT or
+pulse_7zip_worker.exe also contains Pulse's ZIP reader and writer
+(native/pulse_archive, Rust) built with these crates: flate2, crc32fast and cfg-if (MIT or
 Apache-2.0) and zlib-rs (zlib license).
