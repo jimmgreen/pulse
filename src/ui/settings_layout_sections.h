@@ -1236,9 +1236,11 @@ inline const std::wstring& State(const ExtensionStoreView& view) {
     using I = l10n::StringId;
     switch (view.state) {
     case ExtensionStoreView::State::Loading: return l10n::Get(I::StoreLoading);
+    case ExtensionStoreView::State::Online:
+    case ExtensionStoreView::State::Offline:
+        if (view.catalog_refreshing) return l10n::Get(I::StoreCatalogChecking);
+        return l10n::Get(view.state == ExtensionStoreView::State::Online ? I::StoreOnline : I::StoreOffline);
     case ExtensionStoreView::State::Failed: return l10n::Get(I::StoreFailed);
-    case ExtensionStoreView::State::Offline: return l10n::Get(I::StoreOffline);
-    case ExtensionStoreView::State::Online: return l10n::Get(I::StoreOnline);
     default: return l10n::Get(I::StoreIdle);
     }
 }
@@ -1381,6 +1383,8 @@ inline int HitTestSettingsStore(const SettingsLayout& l, const WindowViewModel& 
     const auto& view=vm.settings_store_view;
     if (ContainsPt(l.store_restart_button,x,y))
         return store_text::CanRestart(view) ? static_cast<int>(PackAction::StoreRestartNow) : -1;
+    if (ContainsPt(l.store_notice_button,x,y))
+        return store_text::CanRefresh(view) ? static_cast<int>(PackAction::StoreNoticeRefresh) : -1;
     if (l.ext_detail.on) {
         const auto& d = l.ext_detail;
         const int detail_index = store_view::ActiveDetailItem(view);

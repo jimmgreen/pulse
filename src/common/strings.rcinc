@@ -6682,6 +6682,16 @@ BEGIN
     IDS_SETTINGS_CONTEXT_ICON_NARROW "窄版"
     IDS_SETTINGS_DIM_INACTIVE_PANES "分屏时淡化非活动窗格"
     IDS_SETTINGS_DIM_INACTIVE_PANES_DESC "多窗格时，没有焦点的窗格图标和文字变淡，突出当前窗格；关闭后每个窗格都正常显示"
+    IDS_STORE_CATALOG_CHECKING "正在检查目录更新…"
+    IDS_STORE_CATALOG_UPDATING "正在连接商店并更新目录…"
+    IDS_STORE_CATALOG_UNREACHABLE "暂时无法连接商店，当前显示的是 {age}更新的目录。"
+    IDS_STORE_CATALOG_AGE_UNDER_HOUR "不到 1 小时前"
+    IDS_STORE_CATALOG_AGE_HOUR "1 小时前"
+    IDS_STORE_CATALOG_AGE_HOURS "{n} 小时前"
+    IDS_STORE_CATALOG_AGE_DAYS "{n} 天前"
+    IDS_STORE_CATALOG_RETRY_SECONDS "将在 {n} 秒后自动重试。"
+    IDS_STORE_CATALOG_RETRY_MINUTES "将在 {n} 分钟后自动重试。"
+    IDS_STORE_CATALOG_RETRY_SOON "即将自动重试…"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13363,6 +13373,16 @@ BEGIN
     IDS_SETTINGS_CONTEXT_ICON_NARROW "Narrow"
     IDS_SETTINGS_DIM_INACTIVE_PANES "Dim inactive panes"
     IDS_SETTINGS_DIM_INACTIVE_PANES_DESC "With several panes, panes without focus show faded icons and text so the active one stands out; turn off to show every pane normally"
+    IDS_STORE_CATALOG_CHECKING "Checking for updates…"
+    IDS_STORE_CATALOG_UPDATING "Connecting to the store to update the catalog…"
+    IDS_STORE_CATALOG_UNREACHABLE "Can't reach the store right now. Showing the catalog updated {age}."
+    IDS_STORE_CATALOG_AGE_UNDER_HOUR "less than an hour ago"
+    IDS_STORE_CATALOG_AGE_HOUR "an hour ago"
+    IDS_STORE_CATALOG_AGE_HOURS "{n} hours ago"
+    IDS_STORE_CATALOG_AGE_DAYS "{n} days ago"
+    IDS_STORE_CATALOG_RETRY_SECONDS "Retrying automatically in {n} s."
+    IDS_STORE_CATALOG_RETRY_MINUTES "Retrying automatically in {n} min."
+    IDS_STORE_CATALOG_RETRY_SOON "Retrying shortly…"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

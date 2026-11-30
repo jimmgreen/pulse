@@ -89,6 +89,8 @@ struct ExtensionStoreView {
     bool pending_restart = false;
     bool developer_mode = false; // the saved setting (takes effect after a restart)
     bool busy = false; // Shows StoreCancel; app decides whether cancellation is available.
+    bool catalog_refreshing = false; // a background catalog check runs while a catalog is shown
+    bool notice_refresh = false;     // the notice carries its own 刷新 (PackAction::StoreNoticeRefresh)
     std::vector<ExtensionStoreItem> items;
     std::vector<InstalledExtensionItem> installed;
     bool installed_loading = false;

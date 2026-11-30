@@ -362,6 +362,8 @@ struct AppState : AppCoreOwner {
     uint64_t store_manage_view_generation = 0, store_manage_ui_token = 0;
     uint64_t store_view_generation = 0;
     uint64_t store_ui_token = 0;
+    bool store_catalog_visible = false; // the store page was on screen at the last UI tick
+    uint64_t store_retry_shown = 0;     // the catalog retry countdown last painted
     // Store browse filters and the 7-Zip detail page (ExtensionStoreView mirrors them).
     int store_category = 0;
     std::wstring store_search;

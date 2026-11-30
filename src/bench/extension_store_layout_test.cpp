@@ -221,6 +221,24 @@ int main(int argc, char** argv) {
                 Check(Apart(l.store_restart,l.store_notice) && l.store_manage.top>(std::max)(l.store_restart.bottom,l.store_notice.bottom),"notice restart and management surfaces remain separated in each state");
                 Check((Hit(l,vm,l.store_refresh)==static_cast<int>(PackAction::StoreRefresh))==(state!=S::Loading),"refresh disabled while loading only");
             }
+            {
+                // The catalog notice carries its own 刷新, beside the message or below it when narrow.
+                auto& sv=vm.settings_store_view;
+                sv.state=S::Offline;
+                sv.notice=L"Can't reach the store right now. Showing the catalog updated 3 days ago.\nRetrying automatically in 25 s.";
+                sv.notice_refresh=true;
+                auto l=layout();
+                const auto b=l.store_notice_button, bar=l.store_notice_surface;
+                Check(Has(b) && b.left>=bar.left && b.right<=bar.right && b.top>=bar.top && b.bottom<=bar.bottom,"catalog notice refresh sits inside its banner");
+                Check(Apart(b,l.store_notice),"catalog notice refresh never covers the message");
+                Check(Hit(l,vm,b)==static_cast<int>(PackAction::StoreNoticeRefresh),"catalog notice refresh is reachable");
+                Check(Apart(l.store_restart,l.store_notice_surface) && l.store_restart.top>=bar.bottom,"restart message stays below the catalog notice");
+                sv.busy=true; l=layout();
+                Check(Hit(l,vm,l.store_notice_button)<0,"catalog notice refresh is disabled while busy");
+                sv.busy=false; sv.notice_refresh=false; l=layout();
+                Check(!Has(l.store_notice_button),"notices without an action have no button");
+                sv.state=S::Online;
+            }
             vm.settings_store_view.busy=true;
             vm.settings_store_view.items={
                 {L"A real item",L"A long summary provided by the application.",L"Publisher",L"1.0",L"Ready",L"Install",true},

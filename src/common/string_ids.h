@@ -6691,6 +6691,16 @@
 #define IDS_SETTINGS_SIDEBAR_NEW_TAB_DESC                                                8034
 #define IDS_SETTINGS_DIM_INACTIVE_PANES                                                  8084
 #define IDS_SETTINGS_DIM_INACTIVE_PANES_DESC                                             8085
+#define IDS_STORE_CATALOG_CHECKING                                                       8086
+#define IDS_STORE_CATALOG_UPDATING                                                       8087
+#define IDS_STORE_CATALOG_UNREACHABLE                                                    8088
+#define IDS_STORE_CATALOG_AGE_UNDER_HOUR                                                 8089
+#define IDS_STORE_CATALOG_AGE_HOUR                                                       8090
+#define IDS_STORE_CATALOG_AGE_HOURS                                                      8091
+#define IDS_STORE_CATALOG_AGE_DAYS                                                       8092
+#define IDS_STORE_CATALOG_RETRY_SECONDS                                                  8093
+#define IDS_STORE_CATALOG_RETRY_MINUTES                                                  8094
+#define IDS_STORE_CATALOG_RETRY_SOON                                                     8095
 #define IDS_OPEN_FAILED_OPEN_WITH                                                        8063
 #define IDS_OPEN_FAILED_ACCESS_DENIED_NOTE                                               8064
 #define IDS_QUICK_PREVIEW_UNAVAILABLE                                                    8065

@@ -3029,7 +3029,7 @@ struct SettingsLayout {
     DetailHeader native_head;
     D2D1_RECT_F page_heading{};
     D2D1_RECT_F store_tabs[3]{}, store_refresh{}, store_install_file{}, store_developer{}, store_cancel{}, store_state{},
-        store_trust{}, store_notice{}, store_restart{}, store_restart_button{}, store_notice_surface{}, store_restart_surface{},
+        store_trust{}, store_notice{}, store_restart{}, store_restart_button{}, store_notice_button{}, store_notice_surface{}, store_restart_surface{},
         store_manage{}, store_section{}, store_empty{},
         store_community_section{};
     struct StoreCard {

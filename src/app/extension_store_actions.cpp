@@ -95,6 +95,7 @@ bool ExtensionStoreDetailAction(AppState& s, int action) {
     if (range(Action::StoreChipBase, 5)) {
         s.store_category = action - Value(Action::StoreChipBase); s.settings.SetScroll(0, 0);
     } else if (action == Value(Action::StoreRetry)) return ExtensionStoreAction(s, Value(Action::StoreRefresh));
+    else if (action == Value(Action::StoreNoticeRefresh)) return ExtensionStoreAction(s, Value(Action::StoreRefresh));
     else if (action == Value(Action::StoreSources)) return ExtensionStoreAction(s, Value(Action::StoreManage));
     else if (action == Value(Action::StoreDetailBack)) { s.store_detail = false; s.store_detail_id.clear(); s.settings.SetScroll(0, 0); }
     else if (range(Action::StoreDetailTabBase, 4)) { s.store_detail_tab = action - Value(Action::StoreDetailTabBase); s.settings.SetScroll(0, 0); }

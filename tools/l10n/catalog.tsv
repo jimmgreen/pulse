@@ -6698,6 +6698,16 @@ SettingsSidebarNewTab	IDS_SETTINGS_SIDEBAR_NEW_TAB	8033	侧栏单击在新标签
 SettingsSidebarNewTabDesc	IDS_SETTINGS_SIDEBAR_NEW_TAB_DESC	8034	收藏、快速访问、磁盘、网络等侧栏项目都新开标签页，已打开的位置直接切换过去	Starred, Quick access, drives, network and other sidebar items open in a new tab; a location that is already open is switched to	收藏、快速存取、磁碟、網路等側欄項目都新開分頁，已開啟的位置直接切換過去
 SettingsDimInactivePanes	IDS_SETTINGS_DIM_INACTIVE_PANES	8084	分屏时淡化非活动窗格	Dim inactive panes	分割畫面時淡化非作用中窗格
 SettingsDimInactivePanesDesc	IDS_SETTINGS_DIM_INACTIVE_PANES_DESC	8085	多窗格时，没有焦点的窗格图标和文字变淡，突出当前窗格；关闭后每个窗格都正常显示	With several panes, panes without focus show faded icons and text so the active one stands out; turn off to show every pane normally	多窗格時，沒有焦點的窗格圖示和文字變淡，突顯目前窗格；關閉後每個窗格都正常顯示
+StoreCatalogChecking	IDS_STORE_CATALOG_CHECKING	8086	正在检查目录更新…	Checking for updates…	正在檢查目錄更新…
+StoreCatalogUpdating	IDS_STORE_CATALOG_UPDATING	8087	正在连接商店并更新目录…	Connecting to the store to update the catalog…	正在連線商店並更新目錄…
+StoreCatalogUnreachable	IDS_STORE_CATALOG_UNREACHABLE	8088	暂时无法连接商店，当前显示的是 {age}更新的目录。	Can't reach the store right now. Showing the catalog updated {age}.	暫時無法連線商店，目前顯示的是 {age}更新的目錄。
+StoreCatalogAgeUnderHour	IDS_STORE_CATALOG_AGE_UNDER_HOUR	8089	不到 1 小时前	less than an hour ago	不到 1 小時前
+StoreCatalogAgeHour	IDS_STORE_CATALOG_AGE_HOUR	8090	1 小时前	an hour ago	1 小時前
+StoreCatalogAgeHours	IDS_STORE_CATALOG_AGE_HOURS	8091	{n} 小时前	{n} hours ago	{n} 小時前
+StoreCatalogAgeDays	IDS_STORE_CATALOG_AGE_DAYS	8092	{n} 天前	{n} days ago	{n} 天前
+StoreCatalogRetrySeconds	IDS_STORE_CATALOG_RETRY_SECONDS	8093	将在 {n} 秒后自动重试。	Retrying automatically in {n} s.	將在 {n} 秒後自動重試。
+StoreCatalogRetryMinutes	IDS_STORE_CATALOG_RETRY_MINUTES	8094	将在 {n} 分钟后自动重试。	Retrying automatically in {n} min.	將在 {n} 分鐘後自動重試。
+StoreCatalogRetrySoon	IDS_STORE_CATALOG_RETRY_SOON	8095	即将自动重试…	Retrying shortly…	即將自動重試…
 OpenFailedOpenWith	IDS_OPEN_FAILED_OPEN_WITH	8063	用其他应用打开…	Open with another app…	用其他應用程式開啟…
 OpenFailedAccessDeniedNote	IDS_OPEN_FAILED_ACCESS_DENIED_NOTE	8064	Windows 拒绝启动它的默认应用。可以换一个应用打开；如果 Pulse 是以受限权限启动的，请用普通方式重新启动 Pulse 后再试。	Windows refused to start its default app. Open it with another app, or, if Pulse was started with restricted rights, restart Pulse normally and try again.	Windows 拒絕啟動它的預設應用程式。可以換一個應用程式開啟；如果 Pulse 是以受限權限啟動的，請用一般方式重新啟動 Pulse 後再試。
 QuickPreviewUnavailable	IDS_QUICK_PREVIEW_UNAVAILABLE	8065	无法预览此文件	Can't preview this file	無法預覽此檔案

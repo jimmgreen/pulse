@@ -1203,6 +1203,7 @@ enum class PackAction : int {
     // Store browse extras and the generic store detail page (settings_layout_store.h).
     StoreChipBase = 70000,          // + chip 0..4
     StoreRetry = 70010, StoreSources = 70011,
+    StoreNoticeRefresh = 70012,     // the catalog notice's inline 刷新
     StoreDetailBack = 70030, StoreDetailTabBase = 70031,   // + tab 0..3
     StoreDetailEnable = 70040, StoreDetailMore = 70041,
     StoreDetailInstall = 70042, StoreDetailOpenSettings = 70043, StoreDetailOpenMenu = 70044,
