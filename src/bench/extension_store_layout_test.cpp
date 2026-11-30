@@ -95,14 +95,56 @@ int main(int argc, char** argv) {
         return failures ? 1 : 0;
     }
     if (argc == 2 && std::strcmp(argv[1], "--update-actions") == 0) {
-        for (bool available : {false, true}) for (int revision : {0, 1, 2}) {
+        using Sid = l10n::StringId;
+        for (bool available : {false, true}) for (int revision : {1, 2}) {
             ExtensionStoreItem item;
             item.action_enabled = available; item.version = L"catalog"; item.size = L"1 MB";
-            app::ApplyInstalledStoreItem(item, revision != 0, revision == 2, L"local");
-            Check(item.button_label == l10n::Get(revision == 1 ? l10n::StringId::StoreUpdateItem : l10n::StringId::Installed),
-                  "installed label reflects local/current/older revision");
+            app::ApplyInstalledStoreItem(item, true, revision == 2, L"1.0.0", L"1.0.0", L"1.0.1");
+            Check(item.button_label == l10n::Get(revision == 1 ? Sid::StoreUpdateItem : Sid::Installed),
+                  "listed revision: newest is installed, older offers update");
             Check(item.action_enabled == (available && revision == 1), "only available older revisions allow update");
-            Check(revision != 0 || (item.version == L"local" && item.size.empty()), "local build keeps its identity");
+            Check(item.version == L"catalog" && item.size == L"1 MB", "listed revision shows the catalog release");
+        }
+        Check(!l10n::Get(Sid::StoreSwitchToStoreBuild).empty() && !l10n::Get(Sid::StoreInstallStoreBuild).empty() &&
+              l10n::Get(Sid::StoreSwitchToStoreBuild) != l10n::Get(Sid::StoreInstallStoreBuild) &&
+              l10n::Get(Sid::StoreSwitchToStoreBuild) != l10n::Get(Sid::StoreUpdateItem) &&
+              l10n::Get(Sid::StoreInstallStoreBuild) != l10n::Get(Sid::Installed), "store button labels are real and distinct");
+        // Unlisted revisions (local/test builds) are decided by their signed manifest version.
+        struct Case { const wchar_t* local; const wchar_t* catalog; Sid label; bool action; };
+        const Case unlisted[] = {
+            {L"", L"1.0.22", Sid::StoreInstallStoreBuild, true},         // no recorded version
+            {L"not-a-version", L"1.0.22", Sid::StoreInstallStoreBuild, true},
+            {L"1.0.21", L"1.0.22", Sid::StoreUpdateItem, true},           // older
+            {L"1.0.9", L"1.0.10", Sid::StoreUpdateItem, true},            // numeric, not text, order
+            {L"1.0.22-dev.3", L"1.0.22", Sid::StoreUpdateItem, true},     // test build of the release
+            {L"1.0.22", L"1.0.22", Sid::StoreSwitchToStoreBuild, true},   // same version, other bytes
+            {L"1.0.22+local", L"1.0.22", Sid::StoreSwitchToStoreBuild, true},
+            {L"1.0.23-dev.1", L"1.0.22", Sid::Installed, false},          // newer test build: no downgrade
+            {L"1.1.0", L"1.0.22", Sid::Installed, false},
+        };
+        for (bool available : {false, true}) for (const auto& c : unlisted) {
+            ExtensionStoreItem item;
+            item.action_enabled = available; item.version = L"catalog"; item.size = L"1 MB";
+            app::ApplyInstalledStoreItem(item, false, false, L"local", c.local, c.catalog);
+            Check(item.button_label == l10n::Get(c.label), "unlisted revision label follows its manifest version");
+            Check(item.action_enabled == (available && c.action), "unlisted revision action only when offered and available");
+            Check(item.version == L"local", "local build keeps its identity");
+            Check(item.size.empty() == !c.action, "size shown only when something is downloaded");
+        }
+        struct Order { const wchar_t* a; const wchar_t* b; int order; };
+        const Order orders[] = {
+            {L"1.0.10", L"1.0.9", 1}, {L"1.0", L"1.0.0", 0}, {L"2.0.0", L"10.0.0", -1},
+            {L"1.0.0-dev", L"1.0.0", -1}, {L"1.0.0-alpha", L"1.0.0-alpha.1", -1}, {L"1.0.0-alpha.1", L"1.0.0-alpha.beta", -1},
+            {L"1.0.0-beta.2", L"1.0.0-beta.11", -1}, {L"1.0.0-rc.1", L"1.0.0-beta.11", 1}, {L"1.0.0+a", L"1.0.0+b", 0},
+        };
+        for (const auto& o : orders) {
+            int order = 7, reverse = 7;
+            Check(app::CompareStoreVersions(o.a, o.b, order) && order == o.order, "version order");
+            Check(app::CompareStoreVersions(o.b, o.a, reverse) && reverse == -o.order, "version order is antisymmetric");
+        }
+        for (const wchar_t* bad : {L"", L"1.", L".1", L"1..0", L"1.0.0-", L"1.0.0-a..b", L"1.0.0-a_b", L"v1.0", L"1.2.3.4.5"}) {
+            int order = 7;
+            Check(!app::CompareStoreVersions(bad, L"1.0.0", order) && order == 7, "malformed versions do not compare");
         }
         for (float scale : {1.0f, 1.5f}) for (float width : {360.0f, 1080.0f}) {
             WindowViewModel vm; vm.settings_page = 8; vm.settings_store_browse = true;

@@ -517,6 +517,31 @@ class PublishExtensionReleaseTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "signature_invalid")
         self.assertEqual(package_store.listing(other_store)["packages"], [])
 
+    def test_pack_release_records_version_in_signed_manifest(self):
+        src_dir, dll_path = self._create_extension_source("versioned-src", ext_id="org.pulse.versioned", title="Versioned")
+        packed = rel.pack_release(src_dir, "1.2.3", self.official_key["privateKey"], self.root / "versioned-art",
+                                  library_path=dll_path)
+        snapshot = native_archive.parse(Path(packed["archivePath"]).read_bytes())
+        manifest = json.loads(snapshot.manifest_bytes)
+        self.assertEqual(manifest["showcase"], {"version": "1.2.3"})
+        self.assertEqual(hashlib.sha256(snapshot.manifest_bytes).hexdigest(), packed["entry"]["manifestSha256"])
+
+        # An authored showcase keeps its fields; a matching version is accepted as is.
+        authored = src_dir / "manifest.json"
+        source = json.loads(authored.read_text(encoding="utf-8"))
+        source["showcase"] = {"version": "1.2.4", "license": "MIT"}
+        authored.write_text(json.dumps(source, indent=2) + "\n", encoding="utf-8")
+        packed = rel.pack_release(src_dir, "1.2.4", self.official_key["privateKey"], self.root / "versioned-art-2",
+                                  library_path=dll_path)
+        manifest = json.loads(native_archive.parse(Path(packed["archivePath"]).read_bytes()).manifest_bytes)
+        self.assertEqual(manifest["showcase"], {"version": "1.2.4", "license": "MIT"})
+
+        # A different authored version is a packaging mistake, not something to overwrite.
+        with self.assertRaises(rel.ReleasePipelineError) as ctx:
+            rel.pack_release(src_dir, "1.2.5", self.official_key["privateKey"], self.root / "versioned-art-3",
+                             library_path=dll_path)
+        self.assertIn("version_mismatch", str(ctx.exception))
+
     def test_sdk_bundle_compiled_lifecycle_helper_in_isolated_temp_dir(self):
         sdk_zip = self.root / "Pulse-NativeSDK-test-windows-x64.zip"
         bundle_native_sdk.bundle(sdk_zip)

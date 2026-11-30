@@ -399,8 +399,10 @@ void FillExtensionStoreView(AppState& s, ui::WindowViewModel& vm) {
         view.notice_kind = Notice::Warning;
     }
     // Match immutable manifest identity, never assume the latest release is installed. A package the
-    // catalog does not list (installed from a file) has no version of its own: it says so, with its revision.
-    const auto local_build = [](const std::string& revision) {
+    // catalog does not list (a local or test build) names the version its signed manifest records,
+    // or, without one, its revision.
+    const auto local_build = [](const std::string& revision, const std::wstring& version) {
+        if (!version.empty()) return version + L" · " + Text(Id::StoreLocalBuild);
         return Text(Id::StoreLocalBuild) + L" · " + json::Wide(revision.substr(0, 7));
     };
     for (auto& installed : view.installed) {
@@ -411,7 +413,8 @@ void FillExtensionStoreView(AppState& s, ui::WindowViewModel& vm) {
                 if (installed.revision == release.manifest_sha256) { installed.version = json::Wide(release.version); listed = true; break; }
             break;
         }
-        if (!listed && !installed.revision.empty() && installed.version.empty()) installed.version = local_build(installed.revision);
+        if (!listed && !installed.revision.empty() && installed.version.empty())
+            installed.version = local_build(installed.revision, installed.package_version);
     }
     // One view item per catalog extension: the item index is the action index (StoreItemBase + i).
     if (catalog.result) for (const auto& extension : catalog.result->catalog.extensions) {
@@ -463,7 +466,8 @@ void FillExtensionStoreView(AppState& s, ui::WindowViewModel& vm) {
             const bool known_revision = std::any_of(extension.versions.begin(), extension.versions.end(),
                 [&](const auto& candidate) { return candidate.manifest_sha256 == installed.revision; });
             app::ApplyInstalledStoreItem(item, known_revision,
-                installed.revision == release.manifest_sha256, installed.version);
+                installed.revision == release.manifest_sha256, installed.version,
+                installed.package_version, json::Wide(release.version));
             break;
         }
         EnrichItemFromManifest(s, item);

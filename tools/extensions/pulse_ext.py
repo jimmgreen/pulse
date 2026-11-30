@@ -922,9 +922,17 @@ def install_archive(pulse, archive, store, accept_capabilities, signature_path=N
     )
 
 
-def author_native_manifest(pulse, manifest_path, library, output, files=()):
+# MAJOR.MINOR.PATCH with an optional prerelease tag for test builds ("1.0.23-dev.2"). The store
+# orders a prerelease below its release, so a test build is offered the release once it ships.
+PACKAGE_VERSION_RE = re.compile(r"^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})"
+                                r"(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$")
+
+
+def author_native_manifest(pulse, manifest_path, library, output, files=(), version=None):
     if os.path.lexists(output):
         raise Failure("destination_exists", "Manifest output already exists.", 2)
+    if version is not None and (len(version) > 64 or not PACKAGE_VERSION_RE.fullmatch(version)):
+        raise Failure("invalid_version", "Version must be MAJOR.MINOR.PATCH, optionally with a prerelease tag such as -dev.1.", 2)
     if library.parent != output.parent:
         raise Failure("native_library_location", "The output manifest must share its directory with the DLL.", 2)
     for ancestor in (library.parent, *library.parent.parents):
@@ -933,6 +941,12 @@ def author_native_manifest(pulse, manifest_path, library, output, files=()):
     data = package_store.read_bytes(library, package_store.MAX_NATIVE_BYTES)
     sha = package_store.validate_native_binary(data)
     manifest["native"] = {"version": 1, "architecture": "windows-x64", "library": library.name, "sha256": sha}
+    if version is not None:
+        # Signed with the manifest: the store compares it with the catalog for builds it does not list.
+        showcase = manifest.setdefault("showcase", {})
+        if not isinstance(showcase, dict):
+            raise Failure("invalid_manifest", "Manifest showcase must be a JSON object.", 2)
+        showcase["version"] = version
     if files:
         manifest["native"]["files"] = []
         for path in files:
@@ -1245,6 +1259,7 @@ def main(argv=None):
     native_manifest.add_argument("--library", required=True)
     native_manifest.add_argument("--output", required=True)
     native_manifest.add_argument("--file", action="append", default=[], help="Additional same-directory file; repeat for each dependency or resource")
+    native_manifest.add_argument("--version", help="Package version recorded as showcase.version, e.g. 1.0.23 or 1.0.23-dev.1 for a test build")
     install = commands.add_parser("install")
     install.add_argument("path")
     install.add_argument("--store")
@@ -1428,7 +1443,7 @@ def main(argv=None):
             )}
         elif command == "native-manifest":
             payload = {"nativeManifest": author_native_manifest(validation_host, Path(os.path.abspath(args.path)),
-                Path(os.path.abspath(args.library)), Path(os.path.abspath(args.output)), args.file)}
+                Path(os.path.abspath(args.library)), Path(os.path.abspath(args.output)), args.file, args.version)}
         elif command == "list":
             payload = {"registry": package_store.listing(Path(os.path.abspath(args.store)))}
         elif command == "gc":

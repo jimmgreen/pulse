@@ -6661,4 +6661,6 @@ BEGIN
     IDS_OPEN_FAILED_ACCESS_DENIED_NOTE "Windows 拒絕啟動它的預設應用程式。可以換一個應用程式開啟；如果 Pulse 是以受限權限啟動的，請用一般方式重新啟動 Pulse 後再試。"
     IDS_QUICK_PREVIEW_UNAVAILABLE "無法預覽此檔案"
     IDS_QUICK_PREVIEW_UNAVAILABLE_HINT "按 Enter 用預設應用程式開啟"
+    IDS_STORE_SWITCH_TO_STORE_BUILD "換成商店版"
+    IDS_STORE_INSTALL_STORE_BUILD "安裝商店版"
 END
