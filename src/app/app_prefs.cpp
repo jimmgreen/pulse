@@ -107,6 +107,7 @@ void AppPrefs::ResetToDefaults() {
     close_window_with_last_tab = true;
     close_tab_on_double_click = false;
     sidebar_new_tab = false;
+    sidebar_new_tab_multipane = false;
     confirm_recycle_delete = false;
     start_in_tray = false;
     lan_discovery = true;
@@ -366,6 +367,8 @@ std::wstring AppPrefs::ToJson() const {
     out += close_tab_on_double_click ? L"true" : L"false";
     out += L",\n  \"sidebar_new_tab\":";
     out += sidebar_new_tab ? L"true" : L"false";
+    out += L",\n  \"sidebar_new_tab_multipane\":";
+    out += sidebar_new_tab_multipane ? L"true" : L"false";
     out += L",\n  \"confirm_recycle_delete\":";
     out += confirm_recycle_delete ? L"true" : L"false";
     out += L",\n  \"start_in_tray\":";
@@ -764,6 +767,7 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     close_window_with_last_tab = pulse::json::ExtractBool(json, L"close_window_with_last_tab", false);
     close_tab_on_double_click = pulse::json::ExtractBool(json, L"close_tab_on_double_click", false);
     sidebar_new_tab = pulse::json::ExtractBool(json, L"sidebar_new_tab", false);
+    sidebar_new_tab_multipane = pulse::json::ExtractBool(json, L"sidebar_new_tab_multipane", false);
     confirm_recycle_delete = pulse::json::ExtractBool(json, L"confirm_recycle_delete", false);
     start_in_tray = pulse::json::ExtractBool(json, L"start_in_tray", false);
     lan_discovery = pulse::json::ExtractBool(json, L"lan_discovery", true);

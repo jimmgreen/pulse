@@ -726,6 +726,9 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 if (ContainsPt(lay.sidebar_new_tab_row, x, y)) {
                     r.region = HitTestResult::SettingsToggle; r.index = 85; return r;
                 }
+                if (vm.settings_sidebar_new_tab && ContainsPt(lay.sidebar_new_tab_multipane_row, x, y)) {
+                    r.region = HitTestResult::SettingsToggle; r.index = 92; return r;
+                }
                 if (ContainsPt(lay.confirm_delete_row, x, y)) {
                     r.region = HitTestResult::SettingsToggle; r.index = 32; return r;
                 }

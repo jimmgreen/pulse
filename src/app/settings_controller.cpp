@@ -1524,6 +1524,11 @@ void SettingsController::ToggleUi(int index) {
     } else if (index == 85) {
         prefs_->sidebar_new_tab = !prefs_->sidebar_new_tab;
         SaveAndApply(SettingsEffect::None);
+    } else if (index == 92) {
+        if (prefs_->sidebar_new_tab) {
+            prefs_->sidebar_new_tab_multipane = !prefs_->sidebar_new_tab_multipane;
+            SaveAndApply(SettingsEffect::None);
+        }
     } else if (index == 32) {
         prefs_->confirm_recycle_delete = !prefs_->confirm_recycle_delete;
         SaveAndApply(SettingsEffect::None);

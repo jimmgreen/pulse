@@ -1631,6 +1631,7 @@ struct WindowViewModel {
     bool settings_close_last_tab = false;
     bool settings_close_tab_double_click = false;
     bool settings_sidebar_new_tab = false;
+    bool settings_sidebar_new_tab_multipane = false;
     bool settings_confirm_delete = false;
     std::wstring settings_home_folder; // default location; empty = This PC
     int settings_text_render = 0; // 0 auto, 1 sharp, 2 smooth

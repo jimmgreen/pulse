@@ -190,6 +190,22 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         fluent::ControlState state{}; state.checked=on; state.hovered=IsHovered(vm,H::SettingsToggle,hit);
         painter_.DrawSwitch(D2D1::RectF(r.right-60*scale_,r.top+16*scale_,r.right-16*scale_,r.top+48*scale_),L"",state);
     };
+    // A dependent switch sits on the parent's tinted band with the shared
+    // guide line, so the pair reads as one sub-setting.
+    auto sub_toggle=[&](D2D1_RECT_F r,const std::wstring& title,const wchar_t* icon,bool on,bool enabled,int hit) {
+        if(r.bottom<=r.top) return;
+        const bool hot=enabled && IsHovered(vm,H::SettingsToggle,hit);
+        if(hot) {
+            MakeBrush(dc,theme.fill_hover,brFillHover_);
+            FillRoundedRect(dc,brFillHover_.get(),r.left+2*scale_,r.top+1*scale_,r.right-r.left-4*scale_,r.bottom-r.top-2*scale_,6*scale_);
+        }
+        const float cy=(r.top+r.bottom)*0.5f;
+        DrawIconText(r.left+18*scale_,cy-8*scale_,16*scale_,16*scale_,icon,L"",theme.text_secondary,0.85f);
+        painter_.DrawText(title,D2D1::RectF(r.left+42*scale_,cy-9*scale_,r.right-76*scale_,cy+9*scale_),
+            compositor_->SmallFormat(),theme.text_secondary);
+        fluent::ControlState state{}; state.checked=on; state.enabled=enabled; state.hovered=hot;
+        painter_.DrawSwitch(D2D1::RectF(r.right-62*scale_,r.top,r.right-16*scale_,r.bottom),L"",state);
+    };
     auto button=[&](D2D1_RECT_F r,const std::wstring& value,H::Region region,int index,bool primary=false,bool enabled=true,const wchar_t* glyph=L"") {
         if(r.bottom<=r.top) return;
         fluent::ControlState st{}; st.enabled=enabled; st.hovered=enabled && IsHovered(vm,region,index);
@@ -1130,6 +1146,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         toggle(lay.pinned_names_row,I::PinnedNames,I::PinnedNamesDesc,L"\xE718",vm.show_pinned_tab_names,6);
         toggle(lay.close_tab_double_click_row,I::SettingsCloseTabDoubleClick,I::SettingsCloseTabDoubleClickDesc,L"\xEA39",vm.settings_close_tab_double_click,35);
         toggle(lay.sidebar_new_tab_row,I::SettingsSidebarNewTab,I::SettingsSidebarNewTabDesc,L"\xE8A7",vm.settings_sidebar_new_tab,85);
+        sub_toggle(lay.sidebar_new_tab_multipane_row,l10n::Get(I::SettingsSidebarNewTabMultipane),L"\xE8A0",vm.settings_sidebar_new_tab_multipane,vm.settings_sidebar_new_tab,94);
         toggle(lay.close_last_tab_row,I::SettingsCloseLastTab,I::SettingsCloseLastTabDesc,L"\xE89F",vm.settings_close_last_tab,26);
         }
         if(page==9) {
