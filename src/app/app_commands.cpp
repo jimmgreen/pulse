@@ -6829,10 +6829,13 @@ ui::LayoutPanelState LayoutPanelStateOf(const AppState& s) {
     set(T::SelectionFloat, p.ui_selection_float);
     set(T::Extensions, p.show_file_extensions);
     using G = ui::LayoutPanelSegment;
-    st.segments[static_cast<size_t>(G::Sidebar)] = std::clamp(p.ui_sidebar_mode, 0, 2);
+    // Docked splits into left / right; floating and hidden follow.
+    const int sidebar_mode = std::clamp(p.ui_sidebar_mode, 0, 2);
+    st.segments[static_cast<size_t>(G::Sidebar)] = sidebar_mode == 0 ? std::clamp(p.ui_sidebar_side, 0, 1) : sidebar_mode + 1;
     st.segments[static_cast<size_t>(G::Commands)] = std::clamp(p.ui_command_mode, 0, 2);
     st.segments[static_cast<size_t>(G::Address)] = p.ui_address_in_title ? 1 : 0;
     st.segments[static_cast<size_t>(G::Density)] = app::DensityOfRowHeight(p.row_height);
+    st.segments[static_cast<size_t>(G::DetailsDock)] = std::clamp(p.ui_details_dock, 0, 1);
     return st;
 }
 
@@ -6866,22 +6869,50 @@ void FlipLayoutToggle(AppState& s, ui::LayoutPanelToggle toggle) {
     CommitUiLayout(s, effect);
 }
 
+// 设置 › 界面布局's 侧边栏 row: 固定 / 浮起 / 隐藏 (the side has its own row there).
+void SetSidebarMode(AppState& s, int mode) {
+    app::AppPrefs& p = s.appPrefs;
+    mode = std::clamp(mode, 0, 2);
+    if (p.ui_sidebar_mode == mode) return;
+    p.ui_sidebar_mode = mode;
+    app::ForEachWindowSharingCore(s, [](AppState& window) { CloseSidebarPeek(window); });
+    CommitUiLayout(s, app::SettingsEffect::None);
+}
+
 void SetLayoutSegment(AppState& s, ui::LayoutPanelSegment segment, int value) {
     app::AppPrefs& p = s.appPrefs;
     app::SettingsEffect effect = app::SettingsEffect::None;
     using G = ui::LayoutPanelSegment;
     switch (segment) {
-    case G::Sidebar:
-        if (p.ui_sidebar_mode == value) return;
-        p.ui_sidebar_mode = std::clamp(value, 0, 2);
+    case G::Sidebar: {  // 左侧 / 右侧 dock it on that side; 浮起 / 隐藏 keep the side
+        value = std::clamp(value, 0, 3);
+        const int mode = value <= 1 ? 0 : value - 1;
+        const int side = value <= 1 ? value : p.ui_sidebar_side;
+        if (p.ui_sidebar_mode == mode && p.ui_sidebar_side == side) return;
+        p.ui_sidebar_mode = mode;
+        p.ui_sidebar_side = side;
         app::ForEachWindowSharingCore(s, [](AppState& window) { CloseSidebarPeek(window); });
         break;
+    }
     case G::Commands: p.ui_command_mode = std::clamp(value, 0, 2); break;
     case G::Address: p.ui_address_in_title = value == 1; break;
     case G::Density:
         p.row_height = app::RowHeightOfDensity(value);
         effect = app::SettingsEffect::RowHeight;
         break;
+    case G::DetailsDock: {
+        // Picking a place for the pane asks to see it there.
+        value = std::clamp(value, 0, 1);
+        const bool show = !s.showDetailsPanel;
+        if (p.ui_details_dock == value && !show) return;
+        if (p.ui_details_dock != value) s.detailsScroll = 0;
+        p.ui_details_dock = value;
+        if (show) {
+            s.showDetailsPanel = true;
+            s.renderer.SetDetailsPanelVisible(true, true);
+        }
+        break;
+    }
     case G::Count: return;
     }
     CommitUiLayout(s, effect);
@@ -7124,9 +7155,10 @@ void HandleUiLayoutSetting(AppState& s, int index) {
     if (index == 63) { app::CopyTextToClipboard(s.hwnd, BuildUiProfile(s.appPrefs)); return; }
     if (index >= 0 && index <= 2) { SwitchUiMode(s, index); return; }
     if (index == 3) { SwitchUiMode(s, UiModeIndex(s.appPrefs)); return; }  // 恢复为「X」
-    if (index >= 10 && index < 25) {
+    if (index >= 10 && index < 25) {  // rows: 侧边栏, 命令栏, 地址栏, 行距, 默认视图
         const int row = (index - 10) / 3, value = (index - 10) % 3;
-        if (row < ui::kLayoutPanelSegmentCount) SetLayoutSegment(s, static_cast<ui::LayoutPanelSegment>(row), value);
+        if (row == 0) SetSidebarMode(s, value);
+        else if (row < 4) SetLayoutSegment(s, static_cast<ui::LayoutPanelSegment>(row), value);
         else SetDefaultView(s, value);
         return;
     }
@@ -7149,7 +7181,9 @@ void FillUiLayoutSettingsVm(const AppState& s, ui::WindowViewModel& vm) {
     vm.settings_uil_mode = st.mode;
     for (int i = 0; i < ui::kLayoutPanelToggleCount; ++i) vm.settings_uil_toggle[static_cast<size_t>(i)] = st.toggles[static_cast<size_t>(i)];
     vm.settings_uil_toggle[8] = p.ui_toolbar_labels;
-    for (int i = 0; i < ui::kLayoutPanelSegmentCount; ++i) vm.settings_uil_seg[static_cast<size_t>(i)] = st.segments[static_cast<size_t>(i)];
+    // The page's rows: 侧边栏 (固定 / 浮起 / 隐藏), 命令栏, 地址栏, 行距, 默认视图.
+    vm.settings_uil_seg[0] = std::clamp(p.ui_sidebar_mode, 0, 2);
+    for (int i = 1; i < 4; ++i) vm.settings_uil_seg[static_cast<size_t>(i)] = st.segments[static_cast<size_t>(i)];
     vm.settings_uil_seg[4] = p.folder_views.Default() == ui::ViewMode::Details ? 0 : 1;
     vm.settings_uil_side = std::clamp(p.ui_sidebar_side, 0, 1);
     vm.settings_uil_details = std::clamp(p.ui_details_dock, 0, 1);
@@ -7181,6 +7215,14 @@ void FillUiLayoutSettingsVm(const AppState& s, ui::WindowViewModel& vm) {
     vm.settings_uil_tb_shown = {p.toolbar_show_sort, p.toolbar_show_filter, p.toolbar_show_group};
     vm.settings_uil_show_profile = g_uil_show_profile;
     vm.settings_uil_profile = g_uil_show_profile ? BuildUiProfile(p) : std::wstring();
+}
+
+ui::LayoutPanelState LayoutPanelStateFor(const AppState& s) {
+    return LayoutPanelStateOf(s);
+}
+
+void ChooseLayoutPanelSegment(AppState& s, ui::LayoutPanelSegment segment, int value) {
+    SetLayoutSegment(s, segment, value);
 }
 
 void ToggleLayoutPanel(AppState& s, const POINT* anchor) {

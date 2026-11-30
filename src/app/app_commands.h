@@ -4,7 +4,8 @@
 #include "../ui/quick_preview_command.h"
 #include <optional>
 
-namespace pulse::ui { struct ToolbarCustomizeSpec; struct ToolbarPickerTile; struct FluentMenuItem; }
+namespace pulse::ui { struct ToolbarCustomizeSpec; struct ToolbarPickerTile; struct FluentMenuItem;
+                      struct LayoutPanelState; enum class LayoutPanelSegment : int; }
 namespace pulse::app { struct SelectionCaps; struct DriveVerbResult; }
 
 namespace pulse {
@@ -309,6 +310,10 @@ void ToggleLayoutPanel(AppState& s, const POINT* anchor = nullptr);
 // Starting point 0 专注 / 1 标准 / 2 工作台 (Alt+Shift+1..3, the panel's cards):
 // every layout option takes the preset, the view in all folders.
 void SwitchUiMode(AppState& s, int mode);
+// The 界面 panel's model: what it shows for the window's prefs, and a click on
+// one of its segment rows (values as ui::LayoutPanelSegment documents).
+ui::LayoutPanelState LayoutPanelStateFor(const AppState& s);
+void ChooseLayoutPanelSegment(AppState& s, ui::LayoutPanelSegment segment, int value);
 // 设置 › 界面布局: a click (index as HitTestResult::SettingsUiLayout, segment
 // rows 10 + row*3 + value, toggles 300+), and the page's view-model fields.
 void HandleUiLayoutSetting(AppState& s, int index);

@@ -59,14 +59,17 @@ D2D1_COLOR_F LpLerp(D2D1_COLOR_F a, D2D1_COLOR_F b, float t) {
     return D2D1_COLOR_F{a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t};
 }
 
-constexpr int kSegmentOptions[kLayoutPanelSegmentCount] = {3, 3, 2, 3};
+constexpr int kSegmentOptions[kLayoutPanelSegmentCount] = {4, 3, 2, 3, 2};
 constexpr Sid kSegmentLabels[kLayoutPanelSegmentCount] = {
-    Sid::LayoutRowSidebar, Sid::LayoutRowCommands, Sid::LayoutRowAddress, Sid::LayoutRowDensity};
-constexpr Sid kSegmentText[kLayoutPanelSegmentCount][3] = {
-    {Sid::LayoutSegDocked, Sid::LayoutSegFloating, Sid::LayoutSegHidden},
-    {Sid::LayoutSegFullCommands, Sid::LayoutSegInlineCommands, Sid::LayoutSegCollapsed},
-    {Sid::LayoutSegOwnRow, Sid::LayoutSegInTitle, Sid::LayoutSegOwnRow},
-    {Sid::LayoutSegCompact, Sid::LayoutSegStandard, Sid::LayoutSegRoomy}};
+    Sid::LayoutRowSidebar, Sid::LayoutRowCommands, Sid::LayoutRowAddress, Sid::LayoutRowDensity,
+    Sid::LayoutTglDetails};
+// Slots past kSegmentOptions[row] are never read; they repeat the last option.
+constexpr Sid kSegmentText[kLayoutPanelSegmentCount][kLayoutPanelMaxOptions] = {
+    {Sid::UilSegLeft, Sid::UilSegRight, Sid::LayoutSegFloating, Sid::LayoutSegHidden},
+    {Sid::LayoutSegFullCommands, Sid::LayoutSegInlineCommands, Sid::LayoutSegCollapsed, Sid::LayoutSegCollapsed},
+    {Sid::LayoutSegOwnRow, Sid::LayoutSegInTitle, Sid::LayoutSegInTitle, Sid::LayoutSegInTitle},
+    {Sid::LayoutSegCompact, Sid::LayoutSegStandard, Sid::LayoutSegRoomy, Sid::LayoutSegRoomy},
+    {Sid::UilSegRight, Sid::UilSegBottom, Sid::UilSegBottom, Sid::UilSegBottom}};
 struct ToggleDef { const wchar_t* glyph; Sid label; };
 constexpr ToggleDef kToggles[kLayoutPanelToggleCount] = {
     // One shape per meaning (command_icons kGlyph*): TabStrip, StatusBar, Tray,
@@ -283,7 +286,7 @@ void LayoutPanel::Layout() {
     for (int r = 0; r < kLayoutPanelSegmentCount; ++r) {
         const float top = y + 10.0f * s, bottom = top + 26.0f * s;
         segment_y_[static_cast<size_t>(r)] = top;
-        float widths[3]{};
+        float widths[kLayoutPanelMaxOptions]{};
         float total = 0.0f;
         for (int k = 0; k < kSegmentOptions[r]; ++k) {
             // The chosen label is drawn 13px semibold (Painter::SectionFormat).
@@ -291,7 +294,7 @@ void LayoutPanel::Layout() {
             total += widths[k];
         }
         float x = right - total;
-        for (int k = 0; k < 3; ++k) {
+        for (int k = 0; k < kLayoutPanelMaxOptions; ++k) {
             auto& rc = segment_rc_[static_cast<size_t>(r)][static_cast<size_t>(k)];
             if (k >= kSegmentOptions[r]) { rc = D2D1::RectF(); continue; }
             rc = D2D1::RectF(x, top, x + widths[k], bottom);
@@ -744,6 +747,12 @@ void LayoutPanel::Render() {
         compositor_.NotifyDeviceLost(hr);
     else
         compositor_.Present();
+}
+
+bool LayoutPanel::SaveSnapshot(const wchar_t* path) {
+    if (!IsOpen()) return false;
+    Render();
+    return compositor_.SaveSnapshot(path);
 }
 
 LayoutPanel::Hit LayoutPanel::HitTest(float x, float y) const {

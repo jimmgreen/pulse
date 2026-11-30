@@ -4585,6 +4585,25 @@ void StageTagShotStates(AppState& state) {
     }
 }
 
+// Verification hook: PULSE_SHOT_LAYOUT_PANEL=<png> opens the 界面 panel after
+// the window shot and writes the panel (its shadow border included) there.
+static void SaveShotLayoutPanel(AppState& state) {
+    wchar_t path[MAX_PATH]{};
+    if (!GetEnvironmentVariableW(L"PULSE_SHOT_LAYOUT_PANEL", path, ARRAYSIZE(path))) return;
+    ToggleLayoutPanel(state);
+    MSG msg{};
+    for (int i = 0; i < 10; ++i) {
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        Sleep(30);
+    }
+    const bool saved = state.layoutPanel && state.layoutPanel->SaveSnapshot(path);
+    if (!saved) DeleteFileW(path);
+    if (state.layoutPanel) state.layoutPanel->Hide();
+}
+
 // No C++ objects with destructors here: SEH (__try/__except) forbids unwinding.
 // Verification hook for --shot-tray: PULSE_SHOT_TRAY_ACTION=<action>:<ms>.
 static void ApplyShotTrayAction(AppState& state) {
@@ -4790,6 +4809,7 @@ int ShotModeMain(AppState& state, HWND hwnd) {
         }
         Render(state);
         ok = state.compositor.SaveSnapshot(state.shot.output.c_str());
+        if (ok) SaveShotLayoutPanel(state);  // separate frame, as ApplyShotTrayAction
     } __except (pulse::crash::ReportFatal(GetExceptionInformation(), "shot")) {
         return 2;
     }

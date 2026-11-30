@@ -9747,6 +9747,57 @@ void TestDetailsPreviewInteraction() {
         Check(!renderer.DetailsAtBottom(), L"details dock: embedded hosts keep the right-hand panel");
     }
 
+    // 界面 panel: the sidebar row splits 固定 into 左侧 / 右侧 and gains a
+    // details-pane row; 设置 › 界面布局 keeps its 固定 / 浮起 / 隐藏 row.
+    {
+        auto lp_state = std::make_unique<AppState>();
+        lp_state->places.persist = false;
+        lp_state->appPrefs.persist = false;
+        lp_state->isolatedTest = true;
+        HWND lp_owner = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr,
+                                        GetModuleHandleW(nullptr), nullptr);
+        lp_state->hwnd = lp_owner;
+        app::AppPrefs& lp_prefs = lp_state->appPrefs;
+        lp_prefs.ui_sidebar_mode = 0;
+        lp_prefs.ui_sidebar_side = 0;
+        lp_prefs.ui_details_dock = 0;
+        lp_prefs.ui_command_mode = 0;
+        lp_state->showDetailsPanel = false;
+        using LpSeg = ui::LayoutPanelSegment;
+        const auto lp_seg = [&](LpSeg g) { return LayoutPanelStateFor(*lp_state).segments[static_cast<size_t>(g)]; };
+        Check(lp_seg(LpSeg::Sidebar) == 0 && lp_seg(LpSeg::DetailsDock) == 0,
+            L"layout panel: a docked left sidebar and a right-hand pane read as the first options");
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::Sidebar, 1);
+        Check(lp_prefs.ui_sidebar_mode == 0 && lp_prefs.ui_sidebar_side == 1 && lp_seg(LpSeg::Sidebar) == 1,
+            L"layout panel: 右侧 docks the sidebar on the right");
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::Sidebar, 2);
+        Check(lp_prefs.ui_sidebar_mode == 1 && lp_prefs.ui_sidebar_side == 1 && lp_seg(LpSeg::Sidebar) == 2,
+            L"layout panel: 浮起 floats the sidebar and keeps its side");
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::Sidebar, 3);
+        Check(lp_prefs.ui_sidebar_mode == 2 && lp_prefs.ui_sidebar_side == 1 && lp_seg(LpSeg::Sidebar) == 3,
+            L"layout panel: 隐藏 hides the sidebar and keeps its side");
+        HandleUiLayoutSetting(*lp_state, 10);
+        Check(lp_prefs.ui_sidebar_mode == 0 && lp_prefs.ui_sidebar_side == 1 && lp_seg(LpSeg::Sidebar) == 1,
+            L"layout panel: the settings page's 固定 docks the sidebar on the side it had");
+        HandleUiLayoutSetting(*lp_state, 11);
+        Check(lp_prefs.ui_sidebar_mode == 1 && lp_prefs.ui_sidebar_side == 1,
+            L"layout panel: the settings page's sidebar row still sets the mode only");
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::Sidebar, 0);
+        Check(lp_prefs.ui_sidebar_mode == 0 && lp_prefs.ui_sidebar_side == 0 && lp_seg(LpSeg::Sidebar) == 0,
+            L"layout panel: 左侧 docks the sidebar on the left again");
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::DetailsDock, 1);
+        Check(lp_prefs.ui_details_dock == 1 && lp_state->showDetailsPanel && lp_seg(LpSeg::DetailsDock) == 1,
+            L"layout panel: 底部 docks the pane under the list and shows it");
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::DetailsDock, 0);
+        Check(lp_prefs.ui_details_dock == 0 && lp_state->showDetailsPanel && lp_seg(LpSeg::DetailsDock) == 0,
+            L"layout panel: 右侧 puts the pane back on the right");
+        HandleUiLayoutSetting(*lp_state, 15);
+        Check(lp_prefs.ui_command_mode == 2 && lp_prefs.ui_details_dock == 0 && lp_prefs.ui_sidebar_mode == 0,
+            L"layout panel: the settings page's 命令栏 row still reaches the commands only");
+        lp_state->hwnd = nullptr;
+        if (lp_owner) DestroyWindow(lp_owner);
+    }
+
     // The preview on/off chip lives on the name row (left of the star), so it is
     // still reachable once the well collapses; switching it off must remove the
     // well's hit area entirely.

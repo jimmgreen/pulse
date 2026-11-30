@@ -1,7 +1,7 @@
 #pragma once
 // 界面 quick panel (ui_modes_mockup flyout()): the three starting points with
 // mini previews, display toggles and the sidebar / commands / address /
-// density segments. Borderless popup hosted like GitBranchPopup (Compositor +
+// density / details-pane segments. Borderless popup hosted like GitBranchPopup (Compositor +
 // fluent::Painter). It only draws a LayoutPanelState and reports clicks; the
 // host changes the preferences and calls Update() with the new state.
 #include "fluent_components.h"
@@ -18,8 +18,11 @@ enum class LayoutPanelToggle : int {
 };
 inline constexpr int kLayoutPanelToggleCount = static_cast<int>(LayoutPanelToggle::Count);
 
-enum class LayoutPanelSegment : int { Sidebar, Commands, Address, Density, Count };
+// Sidebar: 0 left, 1 right (both docked), 2 floating, 3 hidden.
+// DetailsDock: 0 right, 1 under the file list.
+enum class LayoutPanelSegment : int { Sidebar, Commands, Address, Density, DetailsDock, Count };
 inline constexpr int kLayoutPanelSegmentCount = static_cast<int>(LayoutPanelSegment::Count);
+inline constexpr int kLayoutPanelMaxOptions = 4;  // options in the widest row
 
 struct LayoutPanelState {
     int mode = 2;                // starting point: 0 专注, 1 标准, 2 工作台
@@ -57,6 +60,8 @@ public:
     // When the panel last closed: a click on the 界面 button that closed it
     // by taking the activation must not open it again.
     ULONGLONG LastHideTick() const noexcept { return hide_tick_; }
+    // Draws the open panel and writes it to a PNG (--shot verification hook).
+    bool SaveSnapshot(const wchar_t* path);
 
 private:
     enum class HitKind : uint8_t { None, Restore, Preset, Toggle, Segment, MoreSettings };
@@ -110,7 +115,7 @@ private:
     D2D1_RECT_F restore_rc_{};
     std::array<D2D1_RECT_F, 3> preset_rc_{};
     std::array<D2D1_RECT_F, kLayoutPanelToggleCount> toggle_rc_{};
-    std::array<std::array<D2D1_RECT_F, 3>, kLayoutPanelSegmentCount> segment_rc_{};
+    std::array<std::array<D2D1_RECT_F, kLayoutPanelMaxOptions>, kLayoutPanelSegmentCount> segment_rc_{};
     std::array<float, kLayoutPanelSegmentCount> segment_y_{};
     float section_y_ = 0.0f;
     float footer_y_ = 0.0f;
