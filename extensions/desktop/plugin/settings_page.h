@@ -34,8 +34,8 @@ struct DesktopPrefs {
     uint8_t opacity_percent = 60;  // 0..100
     uint8_t glass_preset = 5;      // 0=ClearDroplet, 1=AppleRegular, 2=DeepPrism, 3=SatinGel, 4=Custom
     uint8_t glass_thickness = 20;  // 6..64 DIP meniscus bezel width
-    uint16_t glass_ior_x100 = 140; // 105..240 refractive index * 100
-    uint8_t glass_dispersion = 7;  // 0..35 chromatic dispersion gain
+    uint16_t glass_ior_x100 = 140; // 100..400 refractive index * 100
+    uint8_t glass_dispersion = 7;  // 0..50 chromatic dispersion gain
     uint8_t glass_glare = 90;      // 0..120 dual-lobe glare %
     int16_t glass_glare_angle = -45; // -180..180 glare azimuth deg
     uint8_t glass_frost = 4;       // 0..100 internal blur mix %

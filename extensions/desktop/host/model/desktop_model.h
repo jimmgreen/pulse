@@ -163,8 +163,8 @@ struct BeautifySettings {
     bool pause_on_fullscreen_or_battery = true;
     uint8_t glass_preset = 5;         // GlassPreset: 0=ClearDroplet, 1=AppleRegular, 2=DeepPrism, 3=SatinGel, 4=Custom
     uint8_t glass_thickness = 20;     // Refraction meniscus bezel thickness in DIP (6..64)
-    uint16_t glass_ior_x100 = 140;     // Index of refraction * 100 (105..240 -> 1.05..2.40)
-    uint8_t glass_dispersion = 7;     // Chromatic dispersion gain (0..35)
+    uint16_t glass_ior_x100 = 140;     // Index of refraction * 100 (100..400 -> 1.00..4.00)
+    uint8_t glass_dispersion = 7;     // Chromatic dispersion gain (0..50)
     uint8_t glass_glare = 90;         // Dual-lobe specular glare intensity percent (0..120)
     int16_t glass_glare_angle = -45;  // Primary glare azimuth in degrees (-180..180)
     uint8_t glass_frost = 4;          // Interior frosting mix percent (0..100)

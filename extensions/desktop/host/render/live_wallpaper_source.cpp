@@ -299,7 +299,10 @@ struct LiveWallpaperSource::Impl {
         black_probe_staging.Reset();
         owner_dc.Reset();
         owner_d3d.Reset();
-        sharp_w = sharp_h = frost_w = frost_h = surf_w = surf_h = 0;
+        // surf_w/surf_h are the capture geometry from SyncState, not GPU resources. Keep them:
+        // EnsureGpuTargets() calls this on first use, and zeroing them there dropped every later
+        // WGC frame as out of bounds until the next SyncState.
+        sharp_w = sharp_h = frost_w = frost_h = 0;
         frost_valid = false;
         avg_luminance = -1.0f;
     }
