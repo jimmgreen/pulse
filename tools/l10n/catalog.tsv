@@ -6690,3 +6690,5 @@ OpenFailedOpenWith	IDS_OPEN_FAILED_OPEN_WITH	8063	用其他应用打开…	Open 
 OpenFailedAccessDeniedNote	IDS_OPEN_FAILED_ACCESS_DENIED_NOTE	8064	Windows 拒绝启动它的默认应用。可以换一个应用打开；如果 Pulse 是以受限权限启动的，请用普通方式重新启动 Pulse 后再试。	Windows refused to start its default app. Open it with another app, or, if Pulse was started with restricted rights, restart Pulse normally and try again.	Windows 拒絕啟動它的預設應用程式。可以換一個應用程式開啟；如果 Pulse 是以受限權限啟動的，請用一般方式重新啟動 Pulse 後再試。
 QuickPreviewUnavailable	IDS_QUICK_PREVIEW_UNAVAILABLE	8065	无法预览此文件	Can't preview this file	無法預覽此檔案
 QuickPreviewUnavailableHint	IDS_QUICK_PREVIEW_UNAVAILABLE_HINT	8066	按 Enter 用默认应用打开	Press Enter to open it in its default app	按 Enter 用預設應用程式開啟
+SettingsTabSwitchOnRelease	IDS_SETTINGS_TAB_SWITCH_ON_RELEASE	8069	松开鼠标再切换标签	Switch tabs on mouse release	放開滑鼠再切換標籤
+SettingsTabSwitchOnReleaseDesc	IDS_SETTINGS_TAB_SWITCH_ON_RELEASE_DESC	8070	按住标签时保持当前页，松开鼠标才切换；按住期间按 Esc 可取消	Keep the current page while holding a tab; switch on release, or press Esc to cancel	按住標籤時保持目前頁，放開滑鼠才切換；按住期間按 Esc 可取消

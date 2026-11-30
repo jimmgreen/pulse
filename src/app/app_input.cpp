@@ -2996,7 +2996,9 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
         }
         if (hit.region == ui::HitTestResult::Tab && hit.index >= 0) {
             pulse::ArmTabDoubleClick(*s, static_cast<size_t>(hit.index));
-            SwitchTab(*s, hit.index);
+            s->tabSwitchOnRelease = s->appPrefs.tab_switch_on_release;
+            s->tabSwitchIndex = hit.index;
+            if (!s->tabSwitchOnRelease) SwitchTab(*s, hit.index);
             s->tabDragPending = true;
             s->tabDragging = false;
             s->tabDragFromChip = false;
@@ -3850,6 +3852,13 @@ LRESULT HandleLButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 return 0;
             }
             if (s->tabDragPending || s->tabDragging) {
+                if (s->tabSwitchOnRelease) {
+                    s->tabSwitchOnRelease = false;
+                    if (s->tabSwitchIndex >= 0 &&
+                        s->tabSwitchIndex < static_cast<int>(s->window_tabs.items.size()))
+                        SwitchTab(*s, s->tabSwitchIndex);
+                    s->tabSwitchIndex = -1;
+                }
                 const bool wasActive = s->tabDragging;
                 if (wasActive && s->pane && s->tabDragIndex >= 0 &&
                     s->tabDragIndex < static_cast<int>(s->window_tabs.items.size())) {
@@ -4710,6 +4719,19 @@ LRESULT HandleKeyDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
                                    (!s->pinDragKey.empty() && (s->pinDragPending || s->pinDragActive)))) {
             if (s->starDragPending || s->starDragActive) ResetSidebarStarDrag(*s);
             else ResetSidebarPinDrag(*s);
+            if (GetCapture() == hwnd) ReleaseCapture();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        if (wParam == VK_ESCAPE && s->tabSwitchOnRelease) {
+            // Cancel the whole press: no activation, no reorder, tab snaps back.
+            s->tabSwitchOnRelease = false;
+            s->tabSwitchIndex = -1;
+            s->tabDragPending = false;
+            s->tabDragging = false;
+            s->tabDragIndex = -1;
+            s->tabOrder.clear();
+            s->tabPressTab = nullptr;
             if (GetCapture() == hwnd) ReleaseCapture();
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;

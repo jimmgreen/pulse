@@ -1524,6 +1524,9 @@ void SettingsController::ToggleUi(int index) {
     } else if (index == 85) {
         prefs_->sidebar_new_tab = !prefs_->sidebar_new_tab;
         SaveAndApply(SettingsEffect::None);
+    } else if (index == 93) {
+        prefs_->tab_switch_on_release = !prefs_->tab_switch_on_release;
+        SaveAndApply(SettingsEffect::None);
     } else if (index == 32) {
         prefs_->confirm_recycle_delete = !prefs_->confirm_recycle_delete;
         SaveAndApply(SettingsEffect::None);

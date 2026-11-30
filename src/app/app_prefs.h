@@ -146,6 +146,9 @@ struct AppPrefs {
     // 工作区, 已保存的搜索) opens it in a new tab; a tab already on that
     // location is reused. Ctrl+click and the middle button always do.
     bool sidebar_new_tab = false;
+    // Switch tabs on mouse release: pressing a tab keeps the current page
+    // visible until the button is released; Esc during the press cancels it.
+    bool tab_switch_on_release = false;
     bool confirm_recycle_delete = false; // ask before Delete moves items to the Recycle Bin
     // Sign-in launches (Run value with --startup) stay hidden behind the tray icon.
     bool start_in_tray = false;
