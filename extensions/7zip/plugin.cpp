@@ -63,6 +63,7 @@ struct Plugin {
     std::optional<pulse::sdk::WorkbenchClient> workbench;
     pulse::sdk::WorkbenchClient::LocaleSubscription locale_sub;
     std::optional<PendingCommand> pending_command;
+    std::optional<std::wstring> pending_open;  // an archive opened before the settings loaded
     explicit Plugin(const PulseHostV1& value) : host(value) {}
 };
 
@@ -330,8 +331,17 @@ PulseStatus RegisterBrowseCommand(Plugin& plugin) {
         });
 }
 
-// What opening an archive runs: Pulse's own double-click on an archive nothing opens, and File
-// Explorer's once 接管压缩包 made it Pulse's (pulse:extract:, open_routing.cpp).
+// What opening an archive runs: Pulse's own double-click on an archive nothing opens, and any app's
+// once 接管压缩包 made it Pulse's (--ext-open ... archive-open, or legacy pulse:extract:). The id stays
+// extract-auto for the manifest handler and older hosts; it follows 双击压缩包时: 打开浏览 mounts the
+// archive in the current tab, 智能解压 extracts next to it. (在 Pulse 里打开 is the host's preview and
+// only reaches here from a stale association; browsing is the closest non-extracting answer.)
+void OpenArchiveOnDoubleClick(Plugin& plugin, const std::wstring& path) {
+    if (plugin.settings->OpenBehavior() != 0 && plugin.vfs.Available() && plugin.vfs.OpenArchive(path, false) == PULSE_OK) return;
+    // Opening an archive is independent of the menu's destination/mode preferences.
+    plugin.jobs->Extract(path, Utf8(archive_paths::Parent(fs::path(path)).wstring()), Jobs::ExtractMode::Smart);
+}
+
 bool WantsAutoExtract(const Plugin& plugin) {
     return plugin.settings->CommandShown(static_cast<int>(Command::Extract)) || plugin.settings->TakeOver();
 }
@@ -372,8 +382,13 @@ PulseStatus RegisterAutoExtract(Plugin& plugin) {
                 bool supported = false;
                 for (const auto* candidate : extensions) if (extension == candidate) supported = true;
                 if (!supported) return;
-                // Opening an unassociated archive is independent of the menu's destination/mode preferences.
-                self->jobs->Extract(path, Utf8(archive_paths::Parent(fs::path(path)).wstring()), Jobs::ExtractMode::Smart);
+                if (!self->settings->Ready()) {
+                    // A cold start from another app: never act on the defaults; run once the choice has loaded.
+                    if (!self->pending_open) self->pending_open = path;
+                    self->settings->EnsureLoaded();
+                    return;
+                }
+                OpenArchiveOnDoubleClick(*self, path);
             } catch (...) {}
         });
 }
@@ -404,6 +419,7 @@ void Refresh(Plugin& plugin) {
     if (changed) RegisterCommands(plugin);
     else if (plugin.auto_extract != WantsAutoExtract(plugin)) RegisterAutoExtract(plugin);
     if (pending) Run(plugin, pending->command, pending->paths);
+    if (auto open = std::exchange(plugin.pending_open, std::nullopt)) OpenArchiveOnDoubleClick(plugin, *open);
 }
 
 void OnLocaleChanged(Plugin& plugin, const PulseHostLocale& locale) {

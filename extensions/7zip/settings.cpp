@@ -106,7 +106,7 @@ struct Settings::State {
     std::map<std::string, std::string> values{{"mode", "0"}, {"location", "0"}, {"folder", ""}, {"format", "0"},
                                               {"level", "3"}, {"remember", "true"}, {"placement", "0"},
                                               {"commands", Hex2(kAllCommands)},
-                                              {"take", "false"}, {"dbl", "0"}, {"inc", Hex3(association::kAllGroups)},
+                                              {"take", "false"}, {"dbl", "2"}, {"inc", Hex3(association::kAllGroups)},
                                               {"icon", "0"}};
     bool loading = false, saving = false, loaded = false, dirty = false;
     pulse::sdk::Subscription browse, edits;
@@ -154,6 +154,11 @@ struct Settings::State {
         const auto& v = values.at("icon");
         return v.size() == 1 && v[0] >= '0' && v[0] < '0' + association::kIconStyleCount ? v[0] - '0' : association::kIconDocument;
     }
+    // 双击压缩包时: 0 智能解压, 1 在 Pulse 里打开 (preview), 2 打开浏览.
+    int OpenBehavior() const {
+        const auto& v = values.at("dbl");
+        return v.size() == 1 && v[0] >= '0' && v[0] <= '2' ? v[0] - '0' : 2;
+    }
     int Commands() const {
         const auto& hex = values.at("commands");
         return hex.size() == 2 && HexDigit(hex[0]) >= 0 && HexDigit(hex[1]) >= 0
@@ -167,7 +172,10 @@ struct Settings::State {
         if (!dispatch) return;
         StopWorker();
         const unsigned groups = Groups(), serial = ++job;
-        const bool extract = values.at("dbl") != "1", taking = Taking();
+        // Legacy launches: pulse:extract: hands the archive to the extension's open action
+        // (extract-auto), which itself follows 打开浏览 vs 智能解压; only preview is separate.
+        const int behavior = OpenBehavior();
+        const bool extract = behavior != 1, taking = Taking();
         const int icon_style = IconStyle();
         if (kind == Job::Apply || kind == Job::Remove) {
             busy = true;
@@ -176,7 +184,7 @@ struct Settings::State {
         }
 
         if (assoc_client && assoc_client->Available()) {
-            RunSdk(kind, watch, groups, extract, taking, icon_style, serial);
+            RunSdk(kind, watch, groups, behavior, taking, icon_style, serial);
             return;
         }
 
@@ -305,7 +313,7 @@ struct Settings::State {
         });
     }
 
-    void RunSdk(Job kind, bool watch, unsigned groups, bool extract, bool taking, int icon_style, unsigned serial) {
+    void RunSdk(Job kind, bool watch, unsigned groups, int behavior, bool taking, int icon_style, unsigned serial) {
         const unsigned active_groups = taking ? groups : 0u;
         if (kind == Job::Query) {
             QuerySdk(serial, Job::Query, true, active_groups, watch);
@@ -327,13 +335,17 @@ struct Settings::State {
         }
 
         const auto specs = association::AllExtensions();
-        const std::string verb = text::Get(extract ? T::CmdSmart : T::VerbPreview);
+        // Every app that opens a file through Windows (Explorer, chat apps, mail) runs this command, so it
+        // must carry the double-click choice: preview goes out as --ext-preview; 打开浏览 and 智能解压 both run
+        // the handler's extract-auto, which picks between them from the same saved choice.
+        const std::string verb = text::Get(behavior == 1 ? T::VerbPreview : behavior == 2 ? T::CmdBrowseArchive : T::CmdSmart);
+        const uint32_t action = behavior == 1 ? PULSE_ASSOC_ACTION_PREVIEW : PULSE_ASSOC_ACTION_COMMAND;
         std::vector<pulse::sdk::AssociationEntrySpec> entries;
         entries.reserve(specs.size());
         for (const auto& spec : specs) {
             if (((groups >> spec.group) & 1u) == 0u) continue;
             pulse::sdk::AssociationEntrySpec entry;
-            entry.action = PULSE_ASSOC_ACTION_COMMAND;
+            entry.action = action;
             entry.handler_id = kHandlerId;
             entry.extension = spec.extension;
             entry.display_name = spec.display_name;
@@ -421,7 +433,8 @@ struct Settings::State {
     // string and state here; the host only renders the SDK components (no 7-Zip-specific host code).
     void DeriveTake() {
         if (!page) return;
-        const bool taking = Taking(), extract = values.at("dbl") != "1";
+        const bool taking = Taking();
+        const int behavior = OpenBehavior();
         const unsigned groups = Groups();
         int ours = 0, asks = 0;
         std::string pending;  // the formats Windows still has to confirm, by name: "7Z、RAR、TAR"
@@ -431,7 +444,10 @@ struct Settings::State {
             const std::string who = Utf8(status.who).substr(0, 60);
             std::string line;
             switch (owner) {
-            case association::Owner::Pulse: line = text::Get(extract ? T::TakeStatusExtract : T::TakeStatusOpen); ++ours; break;
+            case association::Owner::Pulse:
+                line = text::Get(behavior == 0 ? T::TakeStatusExtract : behavior == 1 ? T::TakeStatusOpen : T::CmdBrowseArchive);
+                ++ours;
+                break;
             case association::Owner::Other: line = text::Format(T::TakeStatusOther, who); ++asks; break;
             case association::Owner::Free: line = text::Get(T::TakeStatusFree); ++asks; break;
             case association::Owner::Unknown: line = text::Get(T::TakeStatusUnknown); ++asks; break;
@@ -452,8 +468,7 @@ struct Settings::State {
         SetTake("editable", taking && !busy ? "true" : "false");
         SetTake("idle", busy ? "false" : "true");
         SetTake("askany", ask_any ? "true" : "false");
-        SetTake("dbl0", extract ? "true" : "false");
-        SetTake("dbl1", extract ? "false" : "true");
+        for (int i = 0; i <= 2; ++i) SetTake("dbl" + std::to_string(i), i == behavior ? "true" : "false");
         const int icon_style = IconStyle();
         for (int i = 0; i < association::kIconStyleCount; ++i) SetTake("icon" + std::to_string(i), i == icon_style ? "true" : "false");
         SetTake("icondesc", text::Get(taking ? T::IconDesc : T::IconOffHint));
@@ -491,7 +506,7 @@ struct Settings::State {
             const bool flag = value == "true";
             if (value != "true" && value != "false") continue;
             if (key == "take") take = flag;
-            else if ((key == "dbl0" || key == "dbl1") && flag) dbl.assign(1, key.back());
+            else if ((key == "dbl0" || key == "dbl1" || key == "dbl2") && flag) dbl.assign(1, key.back());
             // The icon style only changes with the takeover on (the cards are disabled otherwise).
             else if (key.size() == 5 && key.compare(0, 4, "icon") == 0 && flag && Taking() && key[4] >= '0' &&
                      key[4] < '0' + association::kIconStyleCount) icon.assign(1, key.back());
@@ -558,7 +573,7 @@ struct Settings::State {
             values["placement"] = prefs->submenu ? "1" : "0";
             values["commands"] = Hex2(static_cast<int>(prefs->commands));
             values["take"] = prefs->takeover ? "true" : "false";
-            values["dbl"] = prefs->preview_on_open ? "1" : "0";
+            values["dbl"] = std::to_string(prefs->open_behavior);
             values["inc"] = prefs->groups;
             values["icon"] = std::to_string(prefs->icon_style);
             values["folder"] = prefs->folder;
@@ -950,10 +965,13 @@ struct Settings::State {
             ModelNode(PULSE_UI_MODEL_DIVIDER, "dbl-divider"),
             ModelNode(PULSE_UI_MODEL_TEXT, "dbl-title").String(&N::text, text::Get(T::DblTitle)),
             caption("dbl-desc", text::Get(T::DblDesc)),
-            ModelNode(PULSE_UI_MODEL_GRID, "dbl-tiles").Int(&N::columns, 2).Int(&N::gap, 10).Children({
-                ModelNode::OptionCard("dbl0", text::Get(T::TakeStatusExtract), text::Get(T::ModeSmartDesc), "dbl0", "radio", "icon:extract")
+            ModelNode(PULSE_UI_MODEL_GRID, "dbl-tiles").Int(&N::columns, 3).Int(&N::gap, 10).Children({
+                ModelNode::OptionCard("dbl2", text::Get(T::CmdBrowseArchive), text::Get(T::DblBrowseDesc), "dbl2", "radio", "icon:folder",
+                                      text::Get(T::Recommended))
                     .String(&N::enabled_binding, "state.editable"),
-                ModelNode::OptionCard("dbl1", text::Get(T::DblOpen), text::Get(T::DblOpenDesc), "dbl1", "radio", "icon:folder")
+                ModelNode::OptionCard("dbl1", text::Get(T::DblOpen), text::Get(T::DblOpenDesc), "dbl1", "radio", "icon:archive")
+                    .String(&N::enabled_binding, "state.editable"),
+                ModelNode::OptionCard("dbl0", text::Get(T::TakeStatusExtract), text::Get(T::ModeSmartDesc), "dbl0", "radio", "icon:extract")
                     .String(&N::enabled_binding, "state.editable"),
             }),
         });
@@ -969,7 +987,8 @@ struct Settings::State {
     void AddTakeStates(pulse::sdk::ModelTree& tree) const {
         tree.State("take", Taking() ? "true" : "false").State("editable", "false").State("idle", "true")
             .State("askany", "false")
-            .State("dbl0", values.at("dbl") != "1" ? "true" : "false").State("dbl1", values.at("dbl") == "1" ? "true" : "false")
+            .State("dbl0", OpenBehavior() == 0 ? "true" : "false").State("dbl1", OpenBehavior() == 1 ? "true" : "false")
+            .State("dbl2", OpenBehavior() == 2 ? "true" : "false")
             .State("icon0", IconStyle() == 0 ? "true" : "false").State("icon1", IconStyle() == 1 ? "true" : "false")
             .State("icon2", IconStyle() == 2 ? "true" : "false").State("icondesc", text::Get(T::IconOffHint))
             .State("takehead", text::Get(T::TakeOffHint))
@@ -980,7 +999,7 @@ struct Settings::State {
     }
 
     static bool IsTakeKey(const std::string& key) {
-        return key == "take" || key == "dbl0" || key == "dbl1" ||
+        return key == "take" || key == "dbl0" || key == "dbl1" || key == "dbl2" ||
                (key.size() == 5 && key.compare(0, 4, "icon") == 0) ||
                (key.size() >= 4 && key.size() <= 5 && key.compare(0, 3, "inc") == 0);
     }
@@ -1084,3 +1103,4 @@ bool Settings::MenuSubmenu() const { return state_->values.at("placement") == "1
 // (the old "commands" bits stay stored only so the host can carry them over once).
 bool Settings::CommandShown(int index) const { return index >= 0 && index < kCommandCount; }
 bool Settings::TakeOver() const { return state_->Taking(); }
+int Settings::OpenBehavior() const { return state_->OpenBehavior(); }
