@@ -505,11 +505,21 @@ StoreChangeReview ChangeReview(Session& session, const Value& registry, const st
     review.previous_revision = entry->get_string("previousRevision");
     review.enabled = entry->get_bool("enabled");
     if (action == StoreChangeAction::Disable || action == StoreChangeAction::Uninstall) return review;
-    const auto policy_bytes = Read(session.root / L"signature-policy.json", kMaxStoreRegistryBytes, &session.pins);
-    review.policy_revision = PackageRevision(policy_bytes);
-    std::string policy_err;
-    const bool policy_allows_unsigned = VerifyPackageSignature({}, {}, policy_bytes, policy_err);
-    if (!policy_allows_unsigned && policy_err != "signature_required") Fail("invalid_signature_policy:" + policy_err);
+    const auto policy_path = session.root / L"signature-policy.json";
+    std::string policy_bytes;
+    bool policy_allows_unsigned = false;
+    // Local developer installs need not have a publisher policy yet. Absence
+    // is not an explicit unsigned policy: only developer mode can authorize
+    // unsigned targets in that case. Signed revisions still require the real
+    // policy in VerifyStoredPrivate. Keep absence distinct in the review.
+    if (Exists(policy_path)) {
+        policy_bytes = Read(policy_path, kMaxStoreRegistryBytes, &session.pins);
+        if (policy_bytes.empty()) Fail("invalid_signature_policy");
+        review.policy_revision = PackageRevision(policy_bytes);
+        std::string policy_err;
+        policy_allows_unsigned = VerifyPackageSignature({}, {}, policy_bytes, policy_err);
+        if (!policy_allows_unsigned && policy_err != "signature_required") Fail("invalid_signature_policy:" + policy_err);
+    }
     const bool allow_unsigned_enable = devmode::Enabled(session.root) || policy_allows_unsigned;
     // Rolling back leaves the active revision, so an unsigned developer build may be left
     // even with developer mode off; enabling or rolling back TO an unsigned revision needs
