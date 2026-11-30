@@ -90,13 +90,17 @@ public:
             // DONT_PROCESS_CHILDREN. Accept that precise status only with the
             // returned destination and independent evidence the source is gone.
             // USER_IGNORED, MERGE, PENDING and other success codes are not done.
-            if (move && hr == COPYENGINE_S_DONT_PROCESS_CHILDREN && created &&
+            if (hr == COPYENGINE_S_DONT_PROCESS_CHILDREN && created &&
                 !from.empty() && !to.empty() && !path::EqualInsensitive(from, to)) {
-                const DWORD source_attributes = GetFileAttributesW(from.c_str());
-                const DWORD source_error = source_attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
-                completed = source_attributes == INVALID_FILE_ATTRIBUTES &&
-                    (source_error == ERROR_FILE_NOT_FOUND || source_error == ERROR_PATH_NOT_FOUND) &&
-                    GetFileAttributesW(to.c_str()) != INVALID_FILE_ATTRIBUTES;
+                if (move) {
+                    const DWORD source_attributes = GetFileAttributesW(from.c_str());
+                    const DWORD source_error = source_attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
+                    completed = source_attributes == INVALID_FILE_ATTRIBUTES &&
+                        (source_error == ERROR_FILE_NOT_FOUND || source_error == ERROR_PATH_NOT_FOUND) &&
+                        GetFileAttributesW(to.c_str()) != INVALID_FILE_ATTRIBUTES;
+                } else {
+                    completed = GetFileAttributesW(to.c_str()) != INVALID_FILE_ATTRIBUTES;
+                }
             }
             if (completed) {
                 result_.mutated = true;
@@ -125,7 +129,10 @@ public:
     IFACEMETHODIMP PreDeleteItem(DWORD, IShellItem*) override { return CheckCancel(); }
     IFACEMETHODIMP PostDeleteItem(DWORD, IShellItem*, HRESULT, IShellItem*) override { return CheckCancel(); }
     IFACEMETHODIMP PreNewItem(DWORD, IShellItem*, LPCWSTR) override { return CheckCancel(); }
-    IFACEMETHODIMP PostNewItem(DWORD, IShellItem*, LPCWSTR, LPCWSTR, DWORD, HRESULT, IShellItem*) override { return CheckCancel(); }
+    IFACEMETHODIMP PostNewItem(DWORD, IShellItem*, LPCWSTR, LPCWSTR, DWORD, HRESULT hr, IShellItem* created) override {
+        if (SUCCEEDED(hr) && created) result_.mutated = true;
+        return CheckCancel();
+    }
     IFACEMETHODIMP UpdateProgress(UINT total, UINT done) override {
         try { if (progress_) progress_(current_, total ? static_cast<float>(100.0 * done / total) : -1.0f); }
         catch (...) { return E_FAIL; }
@@ -145,8 +152,18 @@ private:
     std::vector<PendingItem> pending_;
 };
 }
-DWORD ShellTransferFlags(ShellCollisionPolicy policy) {
-    DWORD flags = FOF_SILENT | FOF_NOCONFIRMMKDIR | FOFX_SHOWELEVATIONPROMPT;
+DWORD ShellTransferFlags(ShellCollisionPolicy policy, bool interactive) {
+    DWORD flags = FOF_NOCONFIRMMKDIR | FOFX_SHOWELEVATIONPROMPT;
+    if (interactive) {
+#ifndef FOFX_ADDUNDORECORD
+        constexpr DWORD kAddUndoRecord = 0x20000000;
+#else
+        constexpr DWORD kAddUndoRecord = FOFX_ADDUNDORECORD;
+#endif
+        flags |= FOF_ALLOWUNDO | kAddUndoRecord;
+    } else {
+        flags |= FOF_SILENT;
+    }
     if (policy == ShellCollisionPolicy::Replace) flags |= FOF_NOCONFIRMATION;
     if (policy == ShellCollisionPolicy::KeepBoth) flags |= FOF_RENAMEONCOLLISION;
     return flags;
@@ -210,16 +227,19 @@ bool NeedsShellTransfer(const std::vector<std::wstring>& sources,
 }
 ShellTransferResult TransferWithShell(const std::vector<std::wstring>& sources,
     const std::wstring& destination, bool move, HWND owner, std::atomic<bool>& cancel,
-    ShellCollisionPolicy policy, ShellTransferProgress progress) {
+    ShellCollisionPolicy policy, ShellTransferProgress progress, bool interactive,
+    const std::wstring& target_name) {
     ShellTransferResult result;
     if (cancel.load()) { result.hr = kCancelled; result.cancelled = true; return result; }
     if (sources.empty()) return result;
     result.undo_safe = policy != ShellCollisionPolicy::Replace;
+    const bool single_rename = sources.size() == 1 && !target_name.empty();
     for (const auto& source : sources) {
         const DWORD attributes = GetFileAttributesW(source.c_str());
         if (attributes == INVALID_FILE_ATTRIBUTES ||
             (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) result.undo_safe = false;
-        const auto target = std::filesystem::path(destination) / std::filesystem::path(source).filename();
+        const auto target = std::filesystem::path(destination) /
+            (single_rename ? std::filesystem::path(target_name) : std::filesystem::path(source).filename());
         const DWORD existing = GetFileAttributesW(target.c_str());
         const DWORD error = existing == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
         if (existing != INVALID_FILE_ATTRIBUTES ||
@@ -230,7 +250,7 @@ ShellTransferResult TransferWithShell(const std::vector<std::wstring>& sources,
     if (FAILED(result.hr)) return result;
     result.hr = operation->SetOwnerWindow(owner);
     if (FAILED(result.hr)) return result;
-    result.hr = operation->SetOperationFlags(ShellTransferFlags(policy));
+    result.hr = operation->SetOperationFlags(ShellTransferFlags(policy, interactive));
     if (FAILED(result.hr)) return result;
     ComPtr<IShellItem> folder;
     result.hr = SHCreateItemFromParsingName(path::StripExtendedPathPrefix(destination).c_str(), nullptr, IID_PPV_ARGS(&folder));
@@ -247,11 +267,13 @@ ShellTransferResult TransferWithShell(const std::vector<std::wstring>& sources,
         ComPtr<IShellItem> item;
         result.hr = SHCreateItemFromParsingName(path::StripExtendedPathPrefix(source).c_str(), nullptr, IID_PPV_ARGS(&item));
         if (FAILED(result.hr)) break;
-        result.hr = move ? operation->MoveItem(item.Get(), folder.Get(), nullptr, nullptr)
-                         : operation->CopyItem(item.Get(), folder.Get(), nullptr, nullptr);
+        const wchar_t* new_name = single_rename ? target_name.c_str() : nullptr;
+        result.hr = move ? operation->MoveItem(item.Get(), folder.Get(), new_name, nullptr)
+                         : operation->CopyItem(item.Get(), folder.Get(), new_name, nullptr);
         if (FAILED(result.hr)) break;
     }
     if (SUCCEEDED(result.hr)) {
+        if (interactive) result.ui_shown = true;
         const HRESULT performed = operation->PerformOperations();
         if (FAILED(performed) && SUCCEEDED(result.hr)) result.hr = performed;
         BOOL aborted = FALSE;
@@ -260,7 +282,8 @@ ShellTransferResult TransferWithShell(const std::vector<std::wstring>& sources,
         result.cancelled = aborted != FALSE;
     }
     operation->Unadvise(cookie);
-    result.cancelled = result.cancelled || cancel.load() || result.hr == kCancelled || result.hr == E_ABORT;
+    result.cancelled = result.cancelled || cancel.load() || result.hr == kCancelled || result.hr == E_ABORT ||
+        result.hr == COPYENGINE_E_USER_CANCELLED;
     if (result.cancelled && SUCCEEDED(result.hr)) result.hr = kCancelled;
     return result;
 }

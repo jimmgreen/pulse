@@ -94,6 +94,7 @@ inline SettingsSectionInfo SectionInfo(l10n::StringId title) {
     case I::SettingsSecStartupTray: return {I::SecDescStartupTray, StoreIcon::Power};
     case I::SettingsSecExplorer: return {I::SecDescExplorer, StoreIcon::Path};
     case I::StartupRestoreSection: return {I::SecDescRestore, StoreIcon::Undo};
+    case I::SettingsSecCopyMove: return {I::SecDescCopyMove, StoreIcon::Copy};
     case I::SettingsSecDelete: return {I::SecDescDelete, StoreIcon::Trash};
     case I::SettingsSecStaging: return {I::SecDescStaging, StoreIcon::Box};
     case I::SettingsSecChanges: return {I::SecDescChanges, StoreIcon::Lines};
@@ -795,6 +796,9 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
             }
         }
     } else {
+        section(I::SettingsSecCopyMove);
+        l.file_ops_engine_card=row(seg_h); fitted_segments(l.file_ops_engine_card,l.file_ops_engine_row,{I::FileOpsEngineBuiltIn,I::FileOpsEngineExplorer});
+
         section(I::SettingsSecDelete);
         l.confirm_delete_row=row(64);
 

@@ -6692,3 +6692,9 @@ QuickPreviewUnavailable	IDS_QUICK_PREVIEW_UNAVAILABLE	8065	无法预览此文件
 QuickPreviewUnavailableHint	IDS_QUICK_PREVIEW_UNAVAILABLE_HINT	8066	按 Enter 用默认应用打开	Press Enter to open it in its default app	按 Enter 用預設應用程式開啟
 StoreSwitchToStoreBuild	IDS_STORE_SWITCH_TO_STORE_BUILD	8067	换成商店版	Switch to store build	換成商店版
 StoreInstallStoreBuild	IDS_STORE_INSTALL_STORE_BUILD	8068	安装商店版	Install store build	安裝商店版
+SettingsFileOpsEngine	IDS_SETTINGS_FILE_OPS_ENGINE	8069	复制与移动方式	Copy and move with	
+SettingsFileOpsEngineDesc	IDS_SETTINGS_FILE_OPS_ENGINE_DESC	8070	复制、剪切粘贴和拖放使用的文件操作工具，立即生效	Tool used for copy, cut-paste, and drag-and-drop	
+FileOpsEngineBuiltIn	IDS_FILE_OPS_ENGINE_BUILT_IN	8071	Pulse 内置	Pulse	
+FileOpsEngineExplorer	IDS_FILE_OPS_ENGINE_EXPLORER	8072	资源管理器	File Explorer	
+SettingsSecCopyMove	IDS_SETTINGS_SEC_COPY_MOVE	8073	复制与移动	Copying and moving	
+SecDescCopyMove	IDS_SEC_DESC_COPY_MOVE	8074	选择由 Pulse 内置工具还是系统资源管理器执行复制与移动。	Choose whether Pulse or File Explorer handles copying and moving.	

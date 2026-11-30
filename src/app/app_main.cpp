@@ -2048,6 +2048,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             if (!s->isolatedTest && !data_dir.empty())
                 s->ops.SetJournalPath(data_dir + L"\\operations.json");
             s->ops.SetVerifyCopies(s->appPrefs.verify_copies);
+            s->ops.SetExplorerTransfers(s->appPrefs.explorer_file_operations);
             // Shell dialogs (打开方式…/属性) must be owned by the Pulse window.
             s->ops.SetUiWindow(hwnd);
             s->ops.Start([notify = ServiceWindow(*s), gate = s->core.ops_notify_gate] {

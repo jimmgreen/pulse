@@ -16,6 +16,7 @@ struct ShellTransferResult {
     // True only for ordinary file transfers to previously absent destinations;
     // folder merges, replacement, reparse points and uncertain probes disable it.
     bool undo_safe = false;
+    bool ui_shown = false;
     std::vector<std::wstring> sources;
     std::vector<std::wstring> destinations;
 };
@@ -31,7 +32,8 @@ bool NeedsShellTransfer(const std::vector<std::wstring>& sources,
 ShellTransferResult TransferWithShell(const std::vector<std::wstring>& sources,
     const std::wstring& destination, bool move, HWND owner, std::atomic<bool>& cancel,
     ShellCollisionPolicy policy = ShellCollisionPolicy::System,
-    ShellTransferProgress progress = {});
+    ShellTransferProgress progress = {}, bool interactive = false,
+    const std::wstring& target_name = {});
 // Exposed for a noninteractive regression check of collision policy.
-DWORD ShellTransferFlags(ShellCollisionPolicy policy);
+DWORD ShellTransferFlags(ShellCollisionPolicy policy, bool interactive = false);
 } // namespace pulse::ops

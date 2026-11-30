@@ -4568,6 +4568,13 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id) {
         RunShellTransfer(req, task_id);
         return;
     }
+#ifndef PULSE_ELEVATED_HOST
+    if (explorer_transfers_.load() && !req.is_undo && !req.generated_output &&
+        !req.generated_directory_replay && req.close_first.empty() && !req.lock_retry) {
+        RunExplorerTransfer(req, task_id);
+        return;
+    }
+#endif
     struct TimingReport {
         uint64_t task;
         uint64_t conflict_count_probes = 0;

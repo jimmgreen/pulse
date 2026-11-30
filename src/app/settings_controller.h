@@ -42,6 +42,7 @@ enum class SettingsEffect : uint32_t {
     MenuMaterial = 1u << 14,
     SearchSwitch = 1u << 15,
     ShelfWatcher = 1u << 16,
+    FileTransferEngine = 1u << 17,
 };
 
 constexpr SettingsEffect operator|(SettingsEffect left, SettingsEffect right) noexcept {
@@ -290,6 +291,7 @@ public:
     void TextRendering(int index);
     void UiFontSize(int index);   // 0 small 90%, 1 default 100%, 2 large 112%, 3 larger 125%
     void TrayIconSize(int index);
+    void FileTransferEngine(int index);
     void ShelfShakeSensitivity(int index);
     void ShelfSummonPosition(int index);
     void DoubleCtrlGap(int index);   // 连按间隔: 200 / 300 / 400 ms

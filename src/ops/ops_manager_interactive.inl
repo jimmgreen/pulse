@@ -794,6 +794,7 @@ void OpsManager::InteractiveThread() {
             auto& executor = *lanes_[free_lane].executor;
             executor.SetUiWindow(UiWindow());
             executor.SetVerifyCopies(VerifyCopies());
+            executor.SetExplorerTransfers(ExplorerTransfers());
             {
                 std::lock_guard child_lock(executor.mutex_);
                 executor.next_seq_ = candidate.seq + 1;
