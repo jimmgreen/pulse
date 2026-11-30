@@ -249,11 +249,11 @@ D2D1_RECT_F MainRenderer::AiColumnRect(float w, float h) const {
     const float own = SidebarOwnWidth(w), dock = AiDockWidth(w);
     const float left = SidebarOnRight() ? w - own - dock : own;
     const float top = title_bar_height_ + (FullWidthRows() && !embedded_ ? toolbar_height_ : 0.0f);
-    return D2D1::RectF(left, top, left + dock, h - status_height_);
+    return D2D1::RectF(left, top, left + dock, h - BottomChromeHeight());
 }
 
 D2D1_RECT_F MainRenderer::AiFloatingArea(float w, float h) const {
-    return D2D1::RectF(0.0f, title_bar_height_, w, h - status_height_);
+    return D2D1::RectF(0.0f, title_bar_height_, w, h - BottomChromeHeight());
 }
 
 void MainRenderer::SetAiPanel(bool open, AiPanelMode mode, bool animate) {
@@ -321,7 +321,7 @@ float MainRenderer::DetailsMaxWidthDip(float window_w) const {
 D2D1_RECT_F MainRenderer::PaneColumnRect(float w, float h) const {
     float left = SidebarLeadingInset(w) + margin_;
     float top = title_bar_height_ + toolbar_height_ + margin_;
-    float bottom = h - status_height_ - margin_;
+    float bottom = h - BottomChromeHeight() - margin_;
     float right = w - margin_ - SidebarTrailingInset(w) - DetailsPanelWidth(w);
     if (extension_dock_visible_) {
         const D2D1_RECT_F dock = ExtensionDockRect(w, h);
@@ -357,7 +357,7 @@ D2D1_RECT_F MainRenderer::ExtensionDockRect(float w, float h) const {
     const float right = w - margin_ - SidebarTrailingInset(w) - DetailsPanelWidth(w);
     const float left = SidebarLeadingInset(w) + margin_;
     const float top = title_bar_height_ + toolbar_height_ + margin_;
-    const float bottom = h - status_height_ - margin_;
+    const float bottom = h - BottomChromeHeight() - margin_;
     if (ExtensionDockAtBottom()) {
         // Under the panes: the list keeps kListMinHeightDip above the band.
         const float band = kExtensionDockHeightDip * scale_;
@@ -474,10 +474,28 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
         }
         return out;
     }
+    // 命令栏 底部: the command row is laid out where it would be (44 DIP under
+    // `row_top`), then its controls move down into the band above the status bar.
+    const auto command_to_bottom = [&](ToolbarLayout& out, float row_top) {
+        if (!CommandRowAtBottom()) return;
+        const float dy = CommandToolbarRect(w).top - (row_top + 44.0f * scale_);
+        const auto move = [dy](D2D1_RECT_F& r) {
+            if (r.right > r.left || r.bottom > r.top) { r.top += dy; r.bottom += dy; }
+        };
+        move(out.create);
+        move(out.sort);
+        move(out.filter);
+        move(out.overflow);
+        move(out.group);
+        move(out.pin_label);
+        for (auto& r : out.commands) move(r);
+        for (auto& r : out.pins) move(r);
+    };
     if (!TitleAddress()) {
         auto out = MakeToolbarLayout(w, scale_, title_bar_height_, margin_, create_width, left, filter_expand,
                                      search_hidden_ ? -1.0f : search_min_dip_, group_width, sort_width, filter_width, pin_count_,
                                      selection_span, pins, navigation_can_forward_);
+        command_to_bottom(out, title_bar_height_);
         if (!embedded_ && !TabStripShown()) {
             const float top = (title_bar_height_ - 32.0f * scale_) * 0.5f;
             const float x = std::max(title_brand_width_, 78.0f * scale_);
@@ -524,6 +542,7 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
     out.navigation_tier = row.navigation_tier;
     out.refresh_inside = row.refresh_inside;
     out.merged_search = row.merged_search;
+    command_to_bottom(out, title_bar_height_ - 46.0f * scale_);
     return out;
 }
 
@@ -667,6 +686,10 @@ D2D1_RECT_F MainRenderer::ToolbarRect(float w) const {
 
 D2D1_RECT_F MainRenderer::CommandToolbarRect(float w) const {
     if (embedded_ || !ui_chrome_.command_row) return {};
+    if (CommandRowAtBottom()) {
+        const float bottom = frame_height_ - status_height_;
+        return D2D1::RectF(ToolbarLeft(w), bottom - 44.0f * scale_, w, bottom);
+    }
     const float top = title_bar_height_ + (TitleAddress() ? 0.0f : 44.0f * scale_);
     return D2D1::RectF(ToolbarLeft(w), top, w, top + 44.0f * scale_);
 }
@@ -1525,6 +1548,7 @@ bool MainRenderer::HoverMotionDamage(D2D1_RECT_F* out) const {
 
 void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                           const Theme& base_theme) {
+    frame_height_ = rect.bottom;
     Theme theme = base_theme;
     if (vm.button_pressed) theme.fill_hover = theme.fill_pressed;
     if (rounded_corners_) {

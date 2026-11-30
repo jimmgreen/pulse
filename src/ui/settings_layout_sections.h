@@ -730,6 +730,7 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         l.uil_tabrows_card=row(seg_h,true); fitted_segments(l.uil_tabrows_card,l.uil_tabrows,{I::TabRowsTwo,I::TabRowsThree,I::TabRowsFour});
         l.uil_seg_card[2]=row(seg_h); fitted_segments(l.uil_seg_card[2],l.uil_seg[2],{I::LayoutSegOwnRow,I::LayoutSegInTitle});
         l.uil_seg_card[1]=row(seg_h); fitted_segments(l.uil_seg_card[1],l.uil_seg[1],{I::LayoutSegFullCommands,I::LayoutSegInlineCommands,I::LayoutSegCollapsed});
+        l.uil_cmd_card=row(seg_h,true); fitted_segments(l.uil_cmd_card,l.uil_cmd,{I::LayoutSegTop,I::UilSegBottom});
         l.uil_labels_card=row(seg_h,true); fitted_segments(l.uil_labels_card,l.uil_labels,{I::UilSegShowText,I::UilSegIconOnly});
         l.uil_toggle_row[6]=row(64);        // 选中时的快捷操作
         l.uil_toggle_row[2]=row(64);        // 详情窗格

@@ -32,6 +32,7 @@ struct LayoutPanelState {
     int changed = 0;             // options that differ from the mode's preset
     std::array<bool, kLayoutPanelToggleCount> toggles{};
     std::array<int, kLayoutPanelSegmentCount> segments{};  // selected option per row
+    std::array<uint8_t, kLayoutPanelSegmentCount> disabled{};  // bit k: option k greyed out and inert
 };
 
 struct LayoutPanelCallbacks {

@@ -6618,6 +6618,10 @@ enum class StringId : UINT {
     LayoutSegSideBySide = IDS_LAYOUT_SEG_SIDE_BY_SIDE,
     LayoutSegStacked = IDS_LAYOUT_SEG_STACKED,
     LayoutSegOff = IDS_LAYOUT_SEG_OFF,
+    LayoutSegTop = IDS_LAYOUT_SEG_TOP,
+    LayoutSegInline = IDS_LAYOUT_SEG_INLINE,
+    UilCommandDock = IDS_UIL_COMMAND_DOCK,
+    UilCommandDockDesc = IDS_UIL_COMMAND_DOCK_DESC,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

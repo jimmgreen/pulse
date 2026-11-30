@@ -9857,11 +9857,74 @@ void TestDetailsPreviewInteraction() {
         } else {
             Check(false, L"layout panel: the panes fixture has a layout tab");
         }
+        // 命令栏: 顶部 / 底部 / 并入 / 收起; the place survives 并入 and 收起.
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::Commands, 1);
+        Check(lp_prefs.ui_command_mode == 0 && lp_prefs.ui_command_dock == 1 && lp_seg(LpSeg::Commands) == 1,
+            L"layout panel: 底部 moves the full command row to the bottom");
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::Commands, 2);
+        Check(lp_prefs.ui_command_mode == 1 && lp_prefs.ui_command_dock == 1 && lp_seg(LpSeg::Commands) == 2,
+            L"layout panel: 并入 folds the commands into the address row and keeps the place");
+        lp_prefs.ui_address_in_title = true;
+        lp_prefs.ui_show_tabs = false;
+        const ui::LayoutPanelState lp_title = LayoutPanelStateFor(*lp_state);
+        Check(lp_title.segments[static_cast<size_t>(LpSeg::Commands)] == 3 &&
+              lp_title.disabled[static_cast<size_t>(LpSeg::Commands)] == (1u << 2),
+            L"layout panel: with the address in the title bar 并入 is greyed out and the row reads 收起");
+        lp_prefs.ui_address_in_title = false;
+        lp_prefs.ui_show_tabs = true;
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::Commands, 0);
+        Check(lp_prefs.ui_command_mode == 0 && lp_prefs.ui_command_dock == 0 && lp_seg(LpSeg::Commands) == 0 &&
+              LayoutPanelStateFor(*lp_state).disabled[static_cast<size_t>(LpSeg::Commands)] == 0,
+            L"layout panel: 顶部 puts the full row back under the address row");
+        HandleUiLayoutSetting(*lp_state, 47);
+        Check(lp_prefs.ui_command_dock == 1 && lp_prefs.ui_command_mode == 0,
+            L"layout panel: the settings page's 命令栏位置 底部 sets the place only");
+        HandleUiLayoutSetting(*lp_state, 46);
         HandleUiLayoutSetting(*lp_state, 15);
-        Check(lp_prefs.ui_command_mode == 2 && lp_prefs.ui_details_dock == 0 && lp_prefs.ui_sidebar_mode == 0,
+        Check(lp_prefs.ui_command_mode == 2 && lp_prefs.ui_details_dock == 0 && lp_prefs.ui_sidebar_mode == 0 &&
+              lp_prefs.ui_command_dock == 0,
             L"layout panel: the settings page's 命令栏 row still reaches the commands only");
         lp_state->hwnd = nullptr;
         if (lp_owner) DestroyWindow(lp_owner);
+    }
+
+    // 命令栏位置 底部: the full command row is a band above the status bar; the
+    // sidebar, panes and details end above it and its buttons answer there.
+    {
+        ui::MainRenderer cb_renderer;
+        cb_renderer.SetScale(1.0f);
+        cb_renderer.SetDetailsPanelVisible(true);
+        ui::MainRenderer::UiChromeFlags cb_chrome;
+        cb_chrome.command_dock = 1;
+        cb_renderer.SetUiChrome(cb_chrome);
+        const D2D1_RECT_F cb_window = D2D1::RectF(0.0f, 0.0f, 1600.0f, 900.0f);
+        ui::WindowViewModel cb_vm;
+        (void)cb_renderer.HitTest(cb_vm, cb_window, 1.0f, 1.0f);  // notes the window height
+        const auto cb_band = cb_renderer.CommandToolbarRect(1600.0f);
+        const float cb_status = 900.0f - cb_renderer.StatusHeightDip();
+        const auto cb_bar = cb_renderer.ToolbarLayoutAt(1600.0f, cb_renderer.NewButtonWidthPx(false));
+        const auto cb_column = cb_renderer.PaneColumnRect(1600.0f, 900.0f);
+        const auto cb_sidebar = cb_renderer.SidebarRect(1600.0f, 900.0f);
+        const auto cb_details = cb_renderer.DetailsPanelRect(1600.0f, 900.0f);
+        Check(cb_renderer.CommandRowAtBottom() && std::abs(cb_band.bottom - cb_status) < 0.5f &&
+              std::abs(cb_band.bottom - cb_band.top - 44.0f) < 0.5f && cb_renderer.ToolbarHeightDip() == 44.0f,
+            L"command row: at the bottom it is a 44 DIP band on the status bar and the address row stays on top");
+        Check(cb_bar.create.right > cb_bar.create.left && cb_bar.create.top >= cb_band.top &&
+              cb_bar.create.bottom <= cb_band.bottom && cb_bar.address.bottom <= cb_renderer.TitleBarHeight() + 44.0f,
+            L"command row: New moves into the bottom band, the address stays at the top");
+        Check(cb_column.bottom <= cb_band.top && cb_sidebar.bottom <= cb_band.top && cb_details.right > cb_details.left &&
+              cb_details.bottom <= cb_band.top && cb_column.top <= cb_renderer.TitleBarHeight() + 52.0f,
+            L"command row: the panes, sidebar and details end above the bottom band and start under the address row");
+        const float cb_x = (cb_bar.create.left + cb_bar.create.right) * 0.5f;
+        const float cb_y = (cb_bar.create.top + cb_bar.create.bottom) * 0.5f;
+        const auto cb_hit = cb_renderer.HitTest(cb_vm, cb_window, cb_x, cb_y).region;
+        Check(cb_hit == ui::HitTestResult::NewButton || cb_hit == ui::HitTestResult::NewButtonArrow,
+            L"command row: New answers clicks in the bottom band");
+        cb_chrome.command_row = false;  // 收起 keeps the place but shows no band
+        cb_renderer.SetUiChrome(cb_chrome);
+        Check(!cb_renderer.CommandRowAtBottom() && cb_renderer.CommandToolbarRect(1600.0f).bottom <= 0.0f &&
+              cb_renderer.PaneColumnRect(1600.0f, 900.0f).bottom > cb_band.top,
+            L"command row: collapsed, a bottom place leaves the panes down to the status bar");
     }
 
     // A right-hand sidebar folded into its rail keeps its cells at the window's

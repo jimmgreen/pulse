@@ -61,7 +61,7 @@ D2D1_RECT_F MainRenderer::DetailsPanelRect(float w, float h) const {
     if (DetailsPanelWidth(w) <= 0.0f) return D2D1::RectF(0.0f, 0.0f, 0.0f, 0.0f);
     const float pw = EmbeddedPickerLayout() ? std::max(0.0f, DetailsPanelWidth(w) - margin_) : details_width_ * scale_;
     const float top = title_bar_height_ + toolbar_height_ + margin_;
-    const float bottom = h - status_height_ - margin_;
+    const float bottom = h - BottomChromeHeight() - margin_;
     const float right = w - margin_ - SidebarTrailingInset(w);  // left of a right-side sidebar
     return D2D1::RectF(right - pw, top, right, bottom);
 }

@@ -737,7 +737,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     MakeBrush(dc,theme.stroke_divider,brStrokeDivider_);
     // Under the address row, or under the command row when the address row
     // moved into the title bar (nothing to separate when both are gone).
-    if (embedded_ || !TitleAddress() || ui_chrome_.command_row)
+    if (embedded_ || !TitleAddress() || (ui_chrome_.command_row && !CommandRowAtBottom()))
         FillRect(dc,brStrokeDivider_.get(),left+margin_,title_bar_height_+NavigationHeightDip()*scale_,rect.right-left-2*margin_,scale_);
     // Embedded hosts (the file picker) keep the address row only; 命令行 off
     // (界面布局) drops the command row.

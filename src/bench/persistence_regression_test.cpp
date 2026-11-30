@@ -651,6 +651,18 @@ int main(int argc, char** argv) {
                   "UILAYOUT-24 an out-of-range extension dock clamps");
             pulse::app::ApplyUiPreset(ext, L"pro");
             Check(ext.ui_extension_dock == 0, "UILAYOUT-25 a preset puts the extension panel back on the right");
+            AppPrefs cmd;
+            Check(cmd.ui_command_dock == 0 && cmd.FromJson(L"{}") && cmd.ui_command_dock == 0,
+                  "UILAYOUT-26 the command row stays under the address row in fresh and old profiles");
+            cmd.ui_command_dock = 1;
+            AppPrefs cmd_again;
+            Check(pulse::app::UiLayoutDiff(cmd) == std::vector<UiLayoutKey>{UiLayoutKey::CommandDock} &&
+                  cmd_again.FromJson(cmd.ToJson()) && cmd_again.ui_command_dock == 1 && cmd_again.ui_command_mode == 0,
+                  "UILAYOUT-27 a bottom command row is one changed option and round trips");
+            Check(cmd_again.FromJson(LR"({"ui_command_dock":7})") && cmd_again.ui_command_dock == 1,
+                  "UILAYOUT-28 an out-of-range command row place clamps");
+            pulse::app::ApplyUiPreset(cmd, L"pro");
+            Check(cmd.ui_command_dock == 0, "UILAYOUT-29 a preset puts the command row back at the top");
         }
         // #58-7b: picture folders without a saved view open in Large icons.
         using pulse::app::IsPictureName;

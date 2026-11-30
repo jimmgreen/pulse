@@ -102,6 +102,7 @@ float MainRenderer::AssistantThinkPositionAt(const WindowViewModel& vm, const D2
 }
 
 HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F& rect, float x, float y) const {
+    frame_height_ = rect.bottom;
     HitTestResult r;
     if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) return r;
     // Embedded hosts own the title strip and footer controls.
@@ -348,6 +349,7 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                     if(ContainsPt(lay.uil_tray[v],x,y)) {r.region=HitTestResult::SettingsUiTray;r.index=v;return r;}
                     if(ContainsPt(lay.uil_details[v],x,y)) {r.region=HitTestResult::SettingsUiDetails;r.index=v;return r;}
                     if(ContainsPt(lay.uil_ext[v],x,y)) {r.region=HitTestResult::SettingsUiExtDock;r.index=v;return r;}
+                    if(vm.settings_uil_seg[1]==0 && ContainsPt(lay.uil_cmd[v],x,y)) {r.region=HitTestResult::SettingsUiCmdDock;r.index=v;return r;}
                     if(vm.settings_uil_seg[1]==0 && ContainsPt(lay.uil_labels[v],x,y)) {r.region=HitTestResult::SettingsUiLabels;r.index=v;return r;}
                 }
                 const bool tabs_on=vm.settings_uil_toggle[0] && !vm.settings_vertical_tabs;
@@ -1163,8 +1165,9 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
         }
         return r;
     }
-    if (!inPeek && x >= ToolbarLeft(rect.right) && y < title_bar_height_ +
-        (embedded_ ? NavigationHeightDip() * scale_ : toolbar_height_)) {
+    const D2D1_RECT_F bottomCommands = CommandRowAtBottom() ? CommandToolbarRect(rect.right) : D2D1_RECT_F{};
+    if (!inPeek && x >= ToolbarLeft(rect.right) && (y < title_bar_height_ +
+        (embedded_ ? NavigationHeightDip() * scale_ : toolbar_height_) || ContainsPt(bottomCommands, x, y))) {
         const auto toolbar = ToolbarLayoutAt(rect.right,
             NewButtonWidthPx(rect.right-ToolbarLeft(rect.right) < 600 * scale_), vm.pane.filter_expand);
         const HitTestResult::Region nav[] = {HitTestResult::NavBack, HitTestResult::NavForward,

@@ -6621,5 +6621,9 @@
 #define IDS_LAYOUT_SEG_SIDE_BY_SIDE                                                      8019
 #define IDS_LAYOUT_SEG_STACKED                                                           8020
 #define IDS_LAYOUT_SEG_OFF                                                               8021
+#define IDS_LAYOUT_SEG_TOP                                                               8022
+#define IDS_LAYOUT_SEG_INLINE                                                            8023
+#define IDS_UIL_COMMAND_DOCK                                                             8024
+#define IDS_UIL_COMMAND_DOCK_DESC                                                        8025
 
 #endif  // PULSE_STRING_IDS_H

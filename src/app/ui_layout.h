@@ -22,6 +22,7 @@ enum class UiLayoutKey : int {
     Tabs,           // 标签页
     AddressInTitle, // 地址栏位置: 并入标题栏
     Commands,       // 命令: 0 完整命令栏, 1 并入地址栏, 2 收起
+    CommandDock,    // 命令栏位置: 0 顶部, 1 底部
     ToolbarLabels,  // 按钮文字
     StatusBar,      // 状态栏
     Tray,           // 常驻暂存入口
@@ -49,6 +50,7 @@ struct UiLayout {
     bool show_tabs = true;
     bool address_in_title = false;
     int command_mode = 0;
+    int command_dock = 0;
     bool toolbar_labels = true;
     bool status_bar = true;
     bool tray_pinned = true;
@@ -102,6 +104,7 @@ inline UiLayout CurrentUiLayout(const AppPrefs& p) {
     l.show_tabs = p.ui_show_tabs;
     l.address_in_title = p.ui_address_in_title;
     l.command_mode = p.ui_command_mode;
+    l.command_dock = p.ui_command_dock;
     l.toolbar_labels = p.ui_toolbar_labels;
     l.status_bar = p.ui_status_bar;
     l.tray_pinned = !p.tray_hide_when_empty;
@@ -126,6 +129,7 @@ inline bool UiLayoutKeyDiffers(const UiLayout& a, const UiLayout& b, UiLayoutKey
         case UiLayoutKey::Tabs: return a.show_tabs != b.show_tabs;
         case UiLayoutKey::AddressInTitle: return a.address_in_title != b.address_in_title;
         case UiLayoutKey::Commands: return a.command_mode != b.command_mode;
+        case UiLayoutKey::CommandDock: return a.command_dock != b.command_dock;
         case UiLayoutKey::ToolbarLabels: return a.toolbar_labels != b.toolbar_labels;
         case UiLayoutKey::StatusBar: return a.status_bar != b.status_bar;
         case UiLayoutKey::Tray: return a.tray_pinned != b.tray_pinned;
@@ -170,6 +174,7 @@ inline void ApplyUiLayout(AppPrefs& p, const UiLayout& l, bool all_folders = fal
     p.ui_show_tabs = l.show_tabs;
     p.ui_address_in_title = l.address_in_title;
     p.ui_command_mode = std::clamp(l.command_mode, 0, 2);
+    p.ui_command_dock = std::clamp(l.command_dock, 0, 1);
     p.ui_toolbar_labels = l.toolbar_labels;
     p.ui_status_bar = l.status_bar;
     p.tray_hide_when_empty = !l.tray_pinned;

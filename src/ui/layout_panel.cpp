@@ -59,7 +59,7 @@ D2D1_COLOR_F LpLerp(D2D1_COLOR_F a, D2D1_COLOR_F b, float t) {
     return D2D1_COLOR_F{a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t};
 }
 
-constexpr int kSegmentOptions[kLayoutPanelSegmentCount] = {4, 3, 2, 3, 3, 3};
+constexpr int kSegmentOptions[kLayoutPanelSegmentCount] = {4, 4, 2, 3, 3, 3};
 constexpr Sid kSegmentLabels[kLayoutPanelSegmentCount] = {
     Sid::LayoutRowSidebar, Sid::LayoutRowCommands, Sid::LayoutRowAddress, Sid::LayoutRowDensity,
     Sid::LayoutTglDetails, Sid::LayoutRowPanes};
@@ -71,7 +71,7 @@ constexpr LayoutPanelSegment kRowOrder[kLayoutPanelSegmentCount] = {
 // Slots past kSegmentOptions[row] are never read; they repeat the last option.
 constexpr Sid kSegmentText[kLayoutPanelSegmentCount][kLayoutPanelMaxOptions] = {
     {Sid::UilSegLeft, Sid::UilSegRight, Sid::LayoutSegFloating, Sid::LayoutSegHidden},
-    {Sid::LayoutSegFullCommands, Sid::LayoutSegInlineCommands, Sid::LayoutSegCollapsed, Sid::LayoutSegCollapsed},
+    {Sid::LayoutSegTop, Sid::UilSegBottom, Sid::LayoutSegInline, Sid::LayoutSegCollapsed},
     {Sid::LayoutSegOwnRow, Sid::LayoutSegInTitle, Sid::LayoutSegInTitle, Sid::LayoutSegInTitle},
     {Sid::LayoutSegCompact, Sid::LayoutSegStandard, Sid::LayoutSegRoomy, Sid::LayoutSegRoomy},
     {Sid::LayoutSegOff, Sid::UilSegRight, Sid::UilSegBottom, Sid::UilSegBottom},
@@ -718,8 +718,9 @@ void LayoutPanel::Render() {
             item.position = k == 0 ? fluent::SegmentPosition::First
                           : k == n - 1 ? fluent::SegmentPosition::Last : fluent::SegmentPosition::Middle;
             item.state.selected = state_.segments[static_cast<size_t>(r)] == k;
+            item.state.enabled = (state_.disabled[static_cast<size_t>(r)] & (1u << k)) == 0;
             item.state.checked = item.state.selected;
-            item.state.hovered = hover_.kind == HitKind::Segment && hover_.index == r && hover_.value == k;
+            item.state.hovered = item.state.enabled && hover_.kind == HitKind::Segment && hover_.index == r && hover_.value == k;
             item.state.pressed = item.state.hovered && pressed_ == hover_;
             painter_.DrawTrackSegment(item);
         }
@@ -771,7 +772,7 @@ LayoutPanel::Hit LayoutPanel::HitTest(float x, float y) const {
     for (int r = 0; r < kLayoutPanelSegmentCount; ++r)
         for (int k = 0; k < kSegmentOptions[r]; ++k)
             if (InsideRect(segment_rc_[static_cast<size_t>(r)][static_cast<size_t>(k)], x, y))
-                return {HitKind::Segment, r, k};
+                return (state_.disabled[static_cast<size_t>(r)] & (1u << k)) != 0 ? Hit{} : Hit{HitKind::Segment, r, k};
     if (InsideRect(more_rc_, x, y)) return {HitKind::MoreSettings, -1, -1};
     return {};
 }

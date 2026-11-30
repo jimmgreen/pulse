@@ -152,6 +152,7 @@ public:
         bool address_in_title = false;  // nav / address / search in the title bar
         bool command_row = true;        // the toolbar's command row
         bool inline_commands = false;   // no command row: New / Sort / More end the address row
+        int command_dock = 0;           // 命令栏位置: 0 under the address row, 1 above the status bar
         bool toolbar_labels = true;     // New / Sort / Filter / Group keep their text
         bool status_bar = true;
         int sidebar_mode = 0;
@@ -183,6 +184,12 @@ public:
     // The horizontal tab strip is drawn / hit-tested in the title bar.
     bool TabStripShown() const { return !TitleAddress() && (ui_chrome_.show_tabs || embedded_); }
     bool CommandRowShown() const { return !embedded_ && ui_chrome_.command_row; }
+    // 命令栏位置 底部: the command row is a full-width band above the status bar;
+    // the sidebar, panes, details and docks end above it (BottomChromeHeight).
+    bool CommandRowAtBottom() const { return CommandRowShown() && ui_chrome_.command_dock == 1; }
+    // What the window keeps under the sidebar and panes: the status bar, and a
+    // bottom command row. Settings pages draw no toolbar and use status_height_.
+    float BottomChromeHeight() const { return status_height_ + (CommandRowAtBottom() ? 44.0f * scale_ : 0.0f); }
     bool SelectionChipFloats() const { return !embedded_ && !CommandRowShown() && ui_chrome_.selection_float; }
     // The floating selection chip (empty unless SelectionChipFloats and something is selected).
     ToolbarSelectionChip FloatingSelectionChip(float w, float h, int selected, int action_count) const;
@@ -243,7 +250,7 @@ public:
     float ToolbarHeightDip() const {
         // Address row (44, unless it moved into the title bar) + command row (44).
         return (embedded_ ? NavigationHeightDip()
-                          : (TitleAddress() ? 0.0f : 44.0f) + (ui_chrome_.command_row ? 44.0f : 0.0f)) +
+                          : (TitleAddress() ? 0.0f : 44.0f) + (ui_chrome_.command_row && ui_chrome_.command_dock != 1 ? 44.0f : 0.0f)) +
                (favorites_bar_ ? kFavoritesBarHeightDip : 0.0f) +
                (embedded_ ? embedded_band_dip_ : 0.0f);
     }
@@ -1363,6 +1370,9 @@ private:
     float title_bar_height_ = kTitleBarHeight;
     float toolbar_height_ = 88.0f;
     float status_height_ = 28.0f;
+    // The window height of the last Render / HitTest: a bottom command row is
+    // placed from it (ToolbarLayoutAt and CommandToolbarRect take only a width).
+    mutable float frame_height_ = 0.0f;
     float sidebar_width_ = 224.0f;
     float sidebar_width_dip_ = 224.0f;
     bool vertical_tabs_ = false;

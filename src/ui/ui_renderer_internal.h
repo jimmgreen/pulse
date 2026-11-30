@@ -3031,6 +3031,7 @@ struct SettingsLayout {
     D2D1_RECT_F uil_side_card{}, uil_side[2]{};  // 侧边栏位置
     D2D1_RECT_F uil_details_card{}, uil_details[2]{};  // 详情窗格位置
     D2D1_RECT_F uil_ext_card{}, uil_ext[2]{};          // 扩展面板位置
+    D2D1_RECT_F uil_cmd_card{}, uil_cmd[2]{};          // 命令栏位置
     D2D1_RECT_F uil_tablayout_card{}, uil_tablayout[4]{}, uil_tabrows_card{}, uil_tabrows[3]{};
     D2D1_RECT_F uil_cmp_card{}; float uil_cmp_y[13]{}; float uil_cmp_x[5]{};   // 三套对比: row tops, column edges
     D2D1_RECT_F uil_tbc_row{}, uil_tbc_button{}, uil_tbc_toggle[3]{};

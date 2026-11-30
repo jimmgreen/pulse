@@ -6832,7 +6832,13 @@ ui::LayoutPanelState LayoutPanelStateOf(const AppState& s) {
     // Docked splits into left / right; floating and hidden follow.
     const int sidebar_mode = std::clamp(p.ui_sidebar_mode, 0, 2);
     st.segments[static_cast<size_t>(G::Sidebar)] = sidebar_mode == 0 ? std::clamp(p.ui_sidebar_side, 0, 1) : sidebar_mode + 1;
-    st.segments[static_cast<size_t>(G::Commands)] = std::clamp(p.ui_command_mode, 0, 2);
+    // 顶部 / 底部 / 并入 / 收起. 并入 needs the address row: with the address in
+    // the title bar it is greyed out and the row reads 收起, as the window shows.
+    const int command_mode = std::clamp(p.ui_command_mode, 0, 2);
+    const bool title_address = p.vertical_tabs || (p.ui_address_in_title && !p.ui_show_tabs);
+    st.segments[static_cast<size_t>(G::Commands)] = command_mode == 0 ? std::clamp(p.ui_command_dock, 0, 1)
+        : command_mode == 1 && !title_address ? 2 : 3;
+    if (title_address) st.disabled[static_cast<size_t>(G::Commands)] = 1u << 2;
     st.segments[static_cast<size_t>(G::Address)] = p.ui_address_in_title ? 1 : 0;
     st.segments[static_cast<size_t>(G::Density)] = app::DensityOfRowHeight(p.row_height);
     st.segments[static_cast<size_t>(G::DetailsDock)] = s.showDetailsPanel ? std::clamp(p.ui_details_dock, 0, 1) + 1 : 0;
@@ -6884,6 +6890,15 @@ void SetSidebarMode(AppState& s, int mode) {
     CommitUiLayout(s, app::SettingsEffect::None);
 }
 
+// 设置 › 界面布局's 命令栏 row: 完整 / 并入 / 收起 (the place has its own row there).
+void SetCommandMode(AppState& s, int mode) {
+    app::AppPrefs& p = s.appPrefs;
+    mode = std::clamp(mode, 0, 2);
+    if (p.ui_command_mode == mode) return;
+    p.ui_command_mode = mode;
+    CommitUiLayout(s, app::SettingsEffect::None);
+}
+
 void SetLayoutSegment(AppState& s, ui::LayoutPanelSegment segment, int value) {
     app::AppPrefs& p = s.appPrefs;
     app::SettingsEffect effect = app::SettingsEffect::None;
@@ -6899,7 +6914,15 @@ void SetLayoutSegment(AppState& s, ui::LayoutPanelSegment segment, int value) {
         app::ForEachWindowSharingCore(s, [](AppState& window) { CloseSidebarPeek(window); });
         break;
     }
-    case G::Commands: p.ui_command_mode = std::clamp(value, 0, 2); break;
+    case G::Commands: {  // 顶部 / 底部 show the full row there; 并入 / 收起 keep its place
+        value = std::clamp(value, 0, 3);
+        const int mode = value <= 1 ? 0 : value - 1;
+        const int dock = value <= 1 ? value : p.ui_command_dock;
+        if (p.ui_command_mode == mode && p.ui_command_dock == dock) return;
+        p.ui_command_mode = mode;
+        p.ui_command_dock = dock;
+        break;
+    }
     case G::Address: p.ui_address_in_title = value == 1; break;
     case G::Density:
         p.row_height = app::RowHeightOfDensity(value);
@@ -7065,6 +7088,7 @@ std::wstring BuildUiProfile(const app::AppPrefs& p) {
     o += L",\n  \"tab_overflow_list\": " + b(p.tab_overflow_list);
     o += L",\n  \"ui_address_in_title\": " + b(p.ui_address_in_title);
     o += L",\n  \"ui_commands\": " + std::to_wstring(p.ui_command_mode);
+    o += L",\n  \"ui_command_dock\": " + std::to_wstring(p.ui_command_dock);
     o += L",\n  \"ui_toolbar_labels\": " + b(p.ui_toolbar_labels);
     o += L",\n  \"ui_selection_float\": " + b(p.ui_selection_float);
     o += L",\n  \"ui_status_bar\": " + b(p.ui_status_bar);
@@ -7116,6 +7140,7 @@ void ImportUiProfile(AppState& s) {
     p.tab_overflow_list = J::ExtractBool(text, L"tab_overflow_list", p.tab_overflow_list);
     p.ui_address_in_title = J::ExtractBool(text, L"ui_address_in_title", p.ui_address_in_title);
     p.ui_command_mode = std::clamp(J::ExtractInt(text, L"ui_commands", p.ui_command_mode), 0, 2);
+    p.ui_command_dock = std::clamp(J::ExtractInt(text, L"ui_command_dock", p.ui_command_dock), 0, 1);
     p.ui_toolbar_labels = J::ExtractBool(text, L"ui_toolbar_labels", p.ui_toolbar_labels);
     p.ui_selection_float = J::ExtractBool(text, L"ui_selection_float", p.ui_selection_float);
     p.ui_status_bar = J::ExtractBool(text, L"ui_status_bar", p.ui_status_bar);
@@ -7160,6 +7185,12 @@ void HandleUiLayoutSetting(AppState& s, int index) {
         CommitUiLayout(s, app::SettingsEffect::None);
         return;
     }
+    if (index == 46 || index == 47) {                            // 命令栏位置: 顶部 / 底部
+        if (s.appPrefs.ui_command_dock == index - 46) return;
+        s.appPrefs.ui_command_dock = index - 46;
+        CommitUiLayout(s, app::SettingsEffect::None);
+        return;
+    }
     if (index == 44 || index == 45) {                            // 扩展面板位置: 右侧 / 底部
         // A docked panel follows on the next session pump (SyncHost asks for
         // ExtensionDockRect again).
@@ -7191,6 +7222,7 @@ void HandleUiLayoutSetting(AppState& s, int index) {
     if (index >= 10 && index < 25) {  // rows: 侧边栏, 命令栏, 地址栏, 行距, 默认视图
         const int row = (index - 10) / 3, value = (index - 10) % 3;
         if (row == 0) SetSidebarMode(s, value);
+        else if (row == 1) SetCommandMode(s, value);
         else if (row < 4) SetLayoutSegment(s, static_cast<ui::LayoutPanelSegment>(row), value);
         else SetDefaultView(s, value);
         return;
@@ -7217,13 +7249,15 @@ void FillUiLayoutSettingsVm(const AppState& s, ui::WindowViewModel& vm) {
     // The page's rows: 侧边栏 (固定 / 浮起 / 隐藏), 命令栏, 地址栏, 行距, 默认视图.
     vm.settings_uil_seg[0] = std::clamp(p.ui_sidebar_mode, 0, 2);
     for (int i = 1; i < 4; ++i) vm.settings_uil_seg[static_cast<size_t>(i)] = st.segments[static_cast<size_t>(i)];
+    vm.settings_uil_seg[1] = std::clamp(p.ui_command_mode, 0, 2);  // the panel's row folds in the place
+    vm.settings_uil_cmd_dock = std::clamp(p.ui_command_dock, 0, 1);
     vm.settings_uil_seg[4] = p.folder_views.Default() == ui::ViewMode::Details ? 0 : 1;
     vm.settings_uil_side = std::clamp(p.ui_sidebar_side, 0, 1);
     vm.settings_uil_details = std::clamp(p.ui_details_dock, 0, 1);
     vm.settings_uil_ext_dock = std::clamp(p.ui_extension_dock, 0, 1);
     using I = l10n::StringId;
     static constexpr I kKeyNames[] = {I::LayoutRowSidebar, I::UilSidebarSide, I::UilDetailsDock, I::UilExtDock, I::LayoutTglLite, I::LayoutTglTabs, I::LayoutRowAddress,
-        I::LayoutRowCommands, I::UilToolbarLabels, I::LayoutTglStatus, I::LayoutTglTray, I::LayoutTglSelection,
+        I::LayoutRowCommands, I::UilCommandDock, I::UilToolbarLabels, I::LayoutTglStatus, I::LayoutTglTray, I::LayoutTglSelection,
         I::LayoutRowDensity, I::UilView, I::LayoutTglZebra, I::UilMinimalColumns, I::ListThumbnailBadges,
         I::UilRounded, I::UilSecTitle};
     static_assert(std::size(kKeyNames) == static_cast<size_t>(app::kUiLayoutKeyCount));

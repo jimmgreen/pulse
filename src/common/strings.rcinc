@@ -6608,6 +6608,10 @@ BEGIN
     IDS_LAYOUT_SEG_SIDE_BY_SIDE "左右"
     IDS_LAYOUT_SEG_STACKED "上下"
     IDS_LAYOUT_SEG_OFF "关"
+    IDS_LAYOUT_SEG_TOP "顶部"
+    IDS_LAYOUT_SEG_INLINE "并入"
+    IDS_UIL_COMMAND_DOCK "命令栏位置"
+    IDS_UIL_COMMAND_DOCK_DESC "完整命令栏放在地址栏下方，或窗口底部、状态栏上方"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13215,6 +13219,10 @@ BEGIN
     IDS_LAYOUT_SEG_SIDE_BY_SIDE "Side by side"
     IDS_LAYOUT_SEG_STACKED "Stacked"
     IDS_LAYOUT_SEG_OFF "Off"
+    IDS_LAYOUT_SEG_TOP "Top"
+    IDS_LAYOUT_SEG_INLINE "Inline"
+    IDS_UIL_COMMAND_DOCK "Command bar position"
+    IDS_UIL_COMMAND_DOCK_DESC "Put the full command bar under the address bar, or at the bottom of the window above the status bar"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

@@ -1576,6 +1576,7 @@ struct WindowViewModel {
     int settings_uil_side = 0;                       // 侧边栏位置: 0 left, 1 right
     int settings_uil_details = 0;                    // 详情窗格位置: 0 right, 1 bottom
     int settings_uil_ext_dock = 0;                   // 扩展面板位置: 0 right, 1 bottom
+    int settings_uil_cmd_dock = 0;                   // 命令栏位置: 0 top, 1 bottom
     std::vector<std::pair<int, bool>> settings_uil_title;  // title buttons: kind (-1 divider), shown
     bool settings_uil_title_default = true;
     bool settings_uil_title_warn = false;            // 设置 and 界面 both hidden
@@ -1924,6 +1925,7 @@ struct HitTestResult {
         SettingsUiSide,  // 侧边栏位置: 0 左侧, 1 右侧
         SettingsUiDetails,  // 详情窗格位置: 0 右侧, 1 底部
         SettingsUiExtDock,  // 扩展面板位置: 0 右侧, 1 底部
+        SettingsUiCmdDock,  // 命令栏位置: 0 顶部, 1 底部
         SettingsNewTabOpen,
         SettingsOpenPulseIcon,
         SettingsNewWindowShows,

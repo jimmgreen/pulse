@@ -47,6 +47,7 @@ void ApplyVerticalTabs(AppState& s, ui::WindowViewModel& vm) {
         chrome.address_in_title = s.appPrefs.ui_address_in_title;
         chrome.command_row = s.appPrefs.ui_command_mode == 0;
         chrome.inline_commands = s.appPrefs.ui_command_mode == 1;
+        chrome.command_dock = std::clamp(s.appPrefs.ui_command_dock, 0, 1);
         chrome.toolbar_labels = s.appPrefs.ui_toolbar_labels;
         chrome.status_bar = s.appPrefs.ui_status_bar;
         chrome.sidebar_mode = std::clamp(s.appPrefs.ui_sidebar_mode, 0, 2);

@@ -6635,3 +6635,7 @@ LayoutSegSingle	IDS_LAYOUT_SEG_SINGLE	8018	单个	Single	單個
 LayoutSegSideBySide	IDS_LAYOUT_SEG_SIDE_BY_SIDE	8019	左右	Side by side	左右
 LayoutSegStacked	IDS_LAYOUT_SEG_STACKED	8020	上下	Stacked	上下
 LayoutSegOff	IDS_LAYOUT_SEG_OFF	8021	关	Off	關
+LayoutSegTop	IDS_LAYOUT_SEG_TOP	8022	顶部	Top	頂部
+LayoutSegInline	IDS_LAYOUT_SEG_INLINE	8023	并入	Inline	併入
+UilCommandDock	IDS_UIL_COMMAND_DOCK	8024	命令栏位置	Command bar position	命令列位置
+UilCommandDockDesc	IDS_UIL_COMMAND_DOCK_DESC	8025	完整命令栏放在地址栏下方，或窗口底部、状态栏上方	Put the full command bar under the address bar, or at the bottom of the window above the status bar	完整命令列放在網址列下方，或視窗底部、狀態列上方

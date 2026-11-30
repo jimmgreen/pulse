@@ -1385,6 +1385,12 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             }
             segmented(lay.uil_seg_card[2],lay.uil_seg[2],kAddressLabels,kValues,seg[2],H::SettingsUiAddress,I::LayoutRowAddress,I::UilAddressDesc,2,UilG(UilIcon::Addr));
             segmented(lay.uil_seg_card[1],lay.uil_seg[1],kCommandLabels,kValues,seg[1],H::SettingsUiCommands,I::LayoutRowCommands,I::UilCommandsDesc,3,UilG(UilIcon::Cmdbar));
+            {
+                static constexpr I kCmdDockLabels[]={I::LayoutSegTop,I::UilSegBottom};
+                const bool dock_dim=dim_begin(seg[1]!=0);  // only the full row has a place
+                segmented(lay.uil_cmd_card,lay.uil_cmd,kCmdDockLabels,kValues,vm.settings_uil_cmd_dock,H::SettingsUiCmdDock,I::UilCommandDock,I::UilCommandDockDesc,2,UilG(UilIcon::Cmdbar));
+                dim_end(dock_dim);
+            }
             const bool labels_dim=dim_begin(seg[1]!=0);
             segmented(lay.uil_labels_card,lay.uil_labels,kTextLabels,kValues,on[8] ? 0 : 1,H::SettingsUiLabels,I::UilToolbarLabels,I::UilToolbarLabelsDesc,2,UilG(CI::TextName));
             dim_end(labels_dim);
