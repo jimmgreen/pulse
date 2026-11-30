@@ -1138,6 +1138,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         toggle(lay.close_tab_double_click_row,I::SettingsCloseTabDoubleClick,I::SettingsCloseTabDoubleClickDesc,L"\xEA39",vm.settings_close_tab_double_click,35);
         toggle(lay.sidebar_new_tab_row,I::SettingsSidebarNewTab,I::SettingsSidebarNewTabDesc,L"\xE8A7",vm.settings_sidebar_new_tab,85);
         toggle(lay.close_last_tab_row,I::SettingsCloseLastTab,I::SettingsCloseLastTabDesc,L"\xE89F",vm.settings_close_last_tab,26);
+        toggle(lay.dim_inactive_panes_row,I::SettingsDimInactivePanes,I::SettingsDimInactivePanesDesc,L"\xE7B3",vm.settings_dim_inactive_panes,93);
         }
         if(page==9) {
         const I density[]={I::SettingsDensityCompact,I::SettingsDensityStandard,I::SettingsDensityRoomy};const int heights[]={28,34,40};

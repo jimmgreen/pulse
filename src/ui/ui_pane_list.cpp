@@ -4300,11 +4300,11 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
     const bool pane_cut = pane_alpha_ >= 0.0f;
     const float card_top = split ? pane_rect.top : (std::min)(pane_rect.bottom, pane_rect.top + pane_header_height_);
     const D2D1_COLOR_F dim_card = MixColor(theme.surface_card, theme.bg, vm.dark ? 0.45f : 0.62f);
-    const D2D1_COLOR_F resolved_card_rgb = (multi_pane && !IsHighContrast())
+    const D2D1_COLOR_F resolved_card_rgb = (multi_pane && dim_inactive_panes_ && !IsHighContrast())
         ? MixColor(dim_card, theme.surface_card, focus_t)
         : theme.surface_card;
     D2D1_COLOR_F card_paint = pane_cut ? pane_color_ : WithAlpha(resolved_card_rgb, card_alpha_);
-    if (pane_cut && multi_pane && !IsHighContrast()) {
+    if (pane_cut && multi_pane && dim_inactive_panes_ && !IsHighContrast()) {
         const D2D1_COLOR_F dim_cut = MixColor(pane_color_, theme.bg, vm.dark ? 0.40f : 0.55f);
         card_paint = WithAlpha(MixColor(dim_cut, pane_color_, focus_t), pane_alpha_);
     }
@@ -4379,7 +4379,9 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
         if (!sizePopup) {
             const SplitPaneHeaderLayout hdr = LayoutSplitPaneHeader(
                 pane, bounds, textRight, pane_header_height_, focused || !multi_pane, scale_, compositor_);
-            DrawSplitHeaderFolderIcon(hdr.icon, focus_t, pane_theme);
+            // 分屏时淡化非活动窗格 off: the halo and bold title still mark the focused pane.
+            const float fade_t = dim_inactive_panes_ ? focus_t : 1.0f;
+            DrawSplitHeaderFolderIcon(hdr.icon, fade_t, pane_theme);
             if (!hdr.prefix.empty()) {
                 IDWriteTextFormat* pre_fmt = compositor_->FileNameFormat()
                     ? compositor_->FileNameFormat() : compositor_->SmallFormat();
@@ -4392,7 +4394,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
             IDWriteTextFormat* title_fmt = strong_title
                 ? (compositor_->TabActiveFormat() ? compositor_->TabActiveFormat() : compositor_->HeaderFormat())
                 : (compositor_->TabFormat() ? compositor_->TabFormat() : compositor_->TextFormat());
-            MakeBrush(dc, lerp_rgba(theme.text_secondary, theme.text, focus_t), brText_);
+            MakeBrush(dc, lerp_rgba(theme.text_secondary, theme.text, fade_t), brText_);
             DrawTextEndEllipsis(compositor_, title_fmt, brText_.get(), title,
                                 hdr.title_rect.left, hdr.title_rect.top,
                                 hdr.title_rect.right - hdr.title_rect.left, pane_header_height_);
@@ -4411,7 +4413,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
     }
 
     const float controlsOpacity = split
-        ? (multi_pane && !IsHighContrast() ? 0.45f + 0.55f * (std::max)(focus_t, hover_t) : 1.0f)
+        ? (multi_pane && dim_inactive_panes_ && !IsHighContrast() ? 0.45f + 0.55f * (std::max)(focus_t, hover_t) : 1.0f)
         : std::clamp(pane.header_controls_opacity, 0.0f, 1.0f);
     if (controlsOpacity > 0.0f) {
         const bool fading = controlsOpacity < 0.996f;
@@ -6496,7 +6498,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
     const auto [startIdx, endIdx] = layout.VisibleRange();
     const DetailsColumnLayout detailsColumns = AnimateColumns(DetailsColumns(viewport, vm), pane_index);
     const bool detailsView = vm.view_mode == ViewMode::Details;
-    const bool dim_pane = split_mode && !pane_focused && !IsHighContrast();
+    const bool dim_pane = split_mode && !pane_focused && dim_inactive_panes_ && !IsHighContrast();
     const float icon_sat = dim_pane ? 0.45f : 1.0f;
     const float icon_fade = dim_pane ? 0.80f : 1.0f;
     D2D1_COLOR_F zebraColor = theme.text;

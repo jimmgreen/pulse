@@ -107,6 +107,7 @@ void AppPrefs::ResetToDefaults() {
     close_window_with_last_tab = true;
     close_tab_on_double_click = false;
     sidebar_new_tab = false;
+    dim_inactive_panes = true;
     context_menu_icon_style = 0;
     confirm_recycle_delete = false;
     start_in_tray = false;
@@ -367,6 +368,8 @@ std::wstring AppPrefs::ToJson() const {
     out += close_tab_on_double_click ? L"true" : L"false";
     out += L",\n  \"sidebar_new_tab\":";
     out += sidebar_new_tab ? L"true" : L"false";
+    out += L",\n  \"dim_inactive_panes\":";
+    out += dim_inactive_panes ? L"true" : L"false";
     out += L",\n  \"context_menu_icon_style\":";
     out += std::to_wstring(context_menu_icon_style);
     out += L",\n  \"confirm_recycle_delete\":";
@@ -767,6 +770,7 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     close_window_with_last_tab = pulse::json::ExtractBool(json, L"close_window_with_last_tab", false);
     close_tab_on_double_click = pulse::json::ExtractBool(json, L"close_tab_on_double_click", false);
     sidebar_new_tab = pulse::json::ExtractBool(json, L"sidebar_new_tab", false);
+    dim_inactive_panes = pulse::json::ExtractBool(json, L"dim_inactive_panes", true);
     // Migrate the earlier boolean switch: it selected the wide layout.
     const int icon_style = pulse::json::ExtractInt(json, L"context_menu_icon_style", -1);
     if (icon_style >= 0 && icon_style <= 2)

@@ -6680,6 +6680,8 @@ BEGIN
     IDS_SETTINGS_CONTEXT_ICON_ORIGINAL "原本"
     IDS_SETTINGS_CONTEXT_ICON_WIDE "宽版"
     IDS_SETTINGS_CONTEXT_ICON_NARROW "窄版"
+    IDS_SETTINGS_DIM_INACTIVE_PANES "分屏时淡化非活动窗格"
+    IDS_SETTINGS_DIM_INACTIVE_PANES_DESC "多窗格时，没有焦点的窗格图标和文字变淡，突出当前窗格；关闭后每个窗格都正常显示"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13359,6 +13361,8 @@ BEGIN
     IDS_SETTINGS_CONTEXT_ICON_ORIGINAL "Original"
     IDS_SETTINGS_CONTEXT_ICON_WIDE "Wide"
     IDS_SETTINGS_CONTEXT_ICON_NARROW "Narrow"
+    IDS_SETTINGS_DIM_INACTIVE_PANES "Dim inactive panes"
+    IDS_SETTINGS_DIM_INACTIVE_PANES_DESC "With several panes, panes without focus show faded icons and text so the active one stands out; turn off to show every pane normally"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

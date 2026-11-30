@@ -1524,6 +1524,9 @@ void SettingsController::ToggleUi(int index) {
     } else if (index == 85) {
         prefs_->sidebar_new_tab = !prefs_->sidebar_new_tab;
         SaveAndApply(SettingsEffect::None);
+    } else if (index == 93) {  // 分屏时淡化非活动窗格
+        prefs_->dim_inactive_panes = !prefs_->dim_inactive_panes;
+        SaveAndApply(SettingsEffect::ListStyle);
     } else if (index == 69) {
         // 原本 -> 宽版 -> 窄版 -> 原本.
         prefs_->context_menu_icon_style = (prefs_->context_menu_icon_style + 1) % 3;

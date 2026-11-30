@@ -37,6 +37,7 @@
 #include "host/live/widget_data.h"
 #include "host/live/widget_live_extras.h"
 #include "host/model/desktop_model.h"
+#include "host/model/select_all_scope.h"
 #include "host/group_interaction.h"
 #include "host/preview_request.h"
 #include "host/hover_preview_session.h"
@@ -5040,6 +5041,22 @@ private:
         while (a < b && iswspace(s[a])) ++a;
         while (b > a && iswspace(s[b - 1])) --b;
         return s.substr(a, b - a);
+    }
+
+    // Ctrl+A stays inside one card (model::SelectAllScopeGroup): the card of the focused or a
+    // selected file, else the card under the pointer, else the loose desktop icons. Files of
+    // other cards and of the 应用 tile are left alone.
+    void SelectAllInScope() {
+        std::wstring anchor;
+        if (!interaction_.focused_path.empty() && interaction_.selected_paths.contains(interaction_.focused_path))
+            anchor = interaction_.focused_path;
+        else if (!interaction_.selected_paths.empty())
+            anchor = *interaction_.selected_paths.begin();
+        const std::string scope = model::SelectAllScopeGroup(state_, group_views_, anchor, GroupUnderCursor());
+        interaction_.selected_paths.clear();
+        for (const size_t index : model::SelectAllScopeItems(state_, group_views_, scope))
+            interaction_.selected_paths.insert(state_.items[index].path);
+        renderer_.InvalidateAll();
     }
 
     // Ctrl+F over a group card filters that group; anywhere else it opens quick search.
@@ -11343,13 +11360,7 @@ private:
                     OpenSearchOverlay(L"");
                 }
             } else if (ctrl && wp == 'A') {
-                interaction_.selected_paths.clear();
-                for (const auto& it : state_.items) {
-                    if (it.hidden_by_mapped_group) continue;
-                    if (!state_.settings.organize_enabled && !it.mapped_owner_group_id.empty()) continue;
-                    interaction_.selected_paths.insert(it.path);
-                }
-                renderer_.InvalidateAll();
+                SelectAllInScope();
             } else if (ctrl && wp == 'Z') {
                 CancelGroupDrag();
                 CancelTileDrag();

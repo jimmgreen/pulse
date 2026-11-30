@@ -146,6 +146,7 @@ struct AppPrefs {
     // 工作区, 已保存的搜索) opens it in a new tab; a tab already on that
     // location is reused. Ctrl+click and the middle button always do.
     bool sidebar_new_tab = false;
+    bool dim_inactive_panes = true;   // 分屏时淡化非活动窗格
     // Settings > 右键菜单: 0 original compact strip, 1 wide labelled buttons,
     // 2 narrow labelled buttons (three-way segmented choice).
     int context_menu_icon_style = 0;

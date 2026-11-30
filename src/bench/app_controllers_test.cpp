@@ -2721,6 +2721,22 @@ int wmain(int argc, wchar_t** argv) {
     parsed_prefs.sidebar_new_tab = true;
     parsed_prefs.ResetToDefaults();
     passed &= Report("reset turns the sidebar new-tab setting off", !parsed_prefs.sidebar_new_tab);
+    passed &= Report("dim-inactive-panes setting has localized text",
+        !pulse::l10n::Get(pulse::l10n::StringId::SettingsDimInactivePanes).empty() &&
+        !pulse::l10n::Get(pulse::l10n::StringId::SettingsDimInactivePanesDesc).empty());
+    passed &= Report("inactive panes are dimmed by default", prefs.dim_inactive_panes);
+    settings_ui.ToggleUi(93);
+    passed &= Report("dim-inactive-panes switch turns off and persists",
+        !prefs.dim_inactive_panes && parsed_prefs.FromJson(prefs.ToJson()) && !parsed_prefs.dim_inactive_panes);
+    settings_ui.ToggleUi(93);
+    passed &= Report("dim-inactive-panes switch turns back on and persists",
+        prefs.dim_inactive_panes && parsed_prefs.FromJson(prefs.ToJson()) && parsed_prefs.dim_inactive_panes);
+    parsed_prefs.dim_inactive_panes = false;
+    passed &= Report("older preferences keep inactive panes dimmed",
+        parsed_prefs.FromJson(L"{}") && parsed_prefs.dim_inactive_panes);
+    parsed_prefs.dim_inactive_panes = false;
+    parsed_prefs.ResetToDefaults();
+    passed &= Report("reset dims inactive panes again", parsed_prefs.dim_inactive_panes);
     passed &= Report("recent recording is on by default", prefs.recent_items_enabled);
     settings_ui.ToggleUi(86);
     passed &= Report("recent recording switch turns off and persists without touching apps-first",

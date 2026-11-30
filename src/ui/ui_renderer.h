@@ -684,6 +684,8 @@ public:
         list_tag_names_ = tag_names; list_selection_outline_ = selection_outline;
         auto_widths_scale_ = -1.0f;
     }
+    // 分屏时淡化非活动窗格 (Settings > 标签页): off draws every pane like the focused one.
+    void SetDimInactivePanes(bool on) { dim_inactive_panes_ = on; }
     bool ListSmartDate() const { return list_smart_date_; }
     // 滚动时固定上级 (Settings > 列表): details tree folders pinned over the list.
     void SetTreeSticky(bool on) { tree_sticky_ = on; }
@@ -1412,6 +1414,7 @@ private:
     bool list_smart_date_ = true, list_zebra_ = true, list_size_bar_ = false;
     bool list_tag_names_ = false;
     bool list_selection_outline_ = false;
+    bool dim_inactive_panes_ = true;
     bool tree_sticky_ = true;
     bool scroll_past_end_ = true;
     bool thumbnail_badges_ = true;

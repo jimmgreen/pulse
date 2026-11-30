@@ -125,6 +125,7 @@ const SetDef kSettingDefs[] = {
     SET_SW("double_click_closes_tab", SettingsCloseTabDoubleClick, 10, 0, 35, close_tab_on_double_click),
     SET_SW("sidebar_new_tab", SettingsSidebarNewTab, 10, 0, 85, sidebar_new_tab),
     SET_SW("close_window_with_last_tab", SettingsCloseLastTab, 10, 0, 26, close_window_with_last_tab),
+    SET_SW("dim_inactive_panes", SettingsDimInactivePanes, 10, 0, 93, dim_inactive_panes),
     // 启动与集成
     SET_SW("launch_at_signin", SettingsLaunch, 11, kSetSys, 1, launch_on_startup),
     SET_SW("start_in_tray", SettingsStartInTray, 11, 0, 27, start_in_tray),

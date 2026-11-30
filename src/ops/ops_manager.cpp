@@ -1295,7 +1295,10 @@ void OpsManager::Start(std::function<void()> notify, bool own_shell_client) {
         std::lock_guard<std::mutex> lock(open_mutex_);
         open_running_ = own_shell_client_;
     }
-    if (own_shell_client_) open_thread_ = std::thread([this] { OpenThread(); });
+    if (own_shell_client_) {
+        open_thread_ = std::thread([this] { OpenThread(false); });
+        program_thread_ = std::thread([this] { OpenThread(true); });
+    }
 #endif
 }
 
@@ -1324,6 +1327,7 @@ void OpsManager::Stop() {
     }
     open_cv_.notify_all();
     if (open_thread_.joinable()) open_thread_.join();
+    if (program_thread_.joinable()) program_thread_.join();
     {
         std::lock_guard lock(open_mutex_);
         archive_open_fallbacks_.clear();
@@ -3165,28 +3169,33 @@ void OpsManager::EnqueueOpen(QueueItem item, bool front) {
         if (!open_running_) return;
         item.seq = next_seq_++;
         item.enqueued_at = GetTickCount64();
-        if (front) open_queue_.push_front(std::move(item));
-        else open_queue_.push_back(std::move(item));
-        const auto& queued = front ? open_queue_.front() : open_queue_.back();
+        const bool program = item.open_verb.empty() && item.open_file.empty() && item.open_args.empty() &&
+            item.open_paths.empty() && IsProgramFile(item.open_path);
+        auto& queue = program ? program_queue_ : open_queue_;
+        if (front) queue.push_front(std::move(item));
+        else queue.push_back(std::move(item));
+        const auto& queued = front ? queue.front() : queue.back();
         diagnostics::runtime::Event("shell_open_queued", {{"task", queued.seq},
             {"default_verb", queued.open_verb.empty()}, {"explicit_app", !queued.open_file.empty()},
+            {"program_lane", program},
             {"path_chars", static_cast<uint64_t>(queued.open_path.size())},
-            {"queue_size", static_cast<uint64_t>(open_queue_.size())}});
+            {"queue_size", static_cast<uint64_t>(queue.size())}});
     }
     open_cv_.notify_all();
 }
 
-void OpsManager::OpenThread() {
+void OpsManager::OpenThread(bool program_lane) {
     const HRESULT com_hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    auto& queue = program_lane ? program_queue_ : open_queue_;
     for (;;) {
         QueueItem item;
         {
             std::unique_lock<std::mutex> lock(open_mutex_);
-            open_cv_.wait(lock, [this] { return !open_queue_.empty() || !open_running_; });
-            if (!open_running_ && open_queue_.empty()) break;
-            if (open_queue_.empty()) continue;
-            item = std::move(open_queue_.front());
-            open_queue_.pop_front();
+            open_cv_.wait(lock, [&] { return !queue.empty() || !open_running_; });
+            if (!open_running_ && queue.empty()) break;
+            if (queue.empty()) continue;
+            item = std::move(queue.front());
+            queue.pop_front();
         }
 
         // Dialogs and association errors belong to the Pulse window, the way
@@ -3351,6 +3360,9 @@ void OpsManager::OpenThread() {
                 continue;
             }
         }
+        // As Explorer does: the started program, or the running instance it hands
+        // off to, may take the foreground at once instead of flashing in the taskbar.
+        if (program_lane) AllowSetForegroundWindow(ASFW_ANY);
         const ULONGLONG prepared = GetTickCount64();
         const auto opened = LaunchImageOrShellItem(target, item.open_verb, item.open_args, item_dir,
             dialog_owner, !item.open_file.empty());

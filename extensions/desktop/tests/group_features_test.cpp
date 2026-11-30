@@ -1,6 +1,8 @@
 #include "host/model/group_tabs.h"
 #include "host/model/drag_damage.h"
 #include "host/group_interaction.h"
+#include "host/model/select_all_scope.h"
+#include <set>
 #include <cstdio>
 #include <unordered_map>
 using namespace pulse::desktop::model;
@@ -237,6 +239,23 @@ int main() {
               "hover shows a rolled-up card's contents without changing its saved state");
         hs.Reset();hs.Force("docs");
         check(hs.Expanded()=="docs"&&ComputeGroupViews(fs,0,nullptr,hs.Expanded())[0].temporarily_expanded,"筛选 opens a rolled-up card at once");
+    }
+    {   // Ctrl+A selects inside one card only.
+        DesktopModelState ss;
+        ss.settings.organize_enabled=true;
+        for(int i=0;i<2;++i){DesktopGroup g;g.id="s"+std::to_string(i);g.x=24+i*400;g.y=32;g.cols=3;g.visible_rows=3;g.rule.extensions={i==0?L".txt":L".png"};ss.groups.push_back(g);}
+        for(int i=0;i<9;++i){DesktopItem it;it.name=L"Sel"+std::to_wstring(i);it.path=L"C:\\fixture\\"+it.name;it.extension=i%3==0?L".txt":i%3==1?L".png":L".pdf";it.loose_pos={600+i*90,500};ss.items.push_back(it);}
+        ss.items[8].in_apps_tile=true;
+        const auto sv=ComputeGroupViews(ss,0);
+        const auto names=[&](const std::vector<size_t>& v){std::set<std::wstring> out;for(const size_t i:v)out.insert(ss.items[i].name);return out;};
+        check(names(SelectAllScopeItems(ss,sv,"s0"))==std::set<std::wstring>{L"Sel0",L"Sel3",L"Sel6"},"select all in a card takes only that card");
+        check(names(SelectAllScopeItems(ss,sv,"s1"))==std::set<std::wstring>{L"Sel1",L"Sel4",L"Sel7"},"select all in another card leaves the first alone");
+        check(names(SelectAllScopeItems(ss,sv,""))==std::set<std::wstring>{L"Sel2",L"Sel5"},"select all on the desktop takes loose icons but no card or apps tile");
+        check(SelectAllScopeGroup(ss,sv,L"c:\\FIXTURE\\sel3",{})=="s0","the focused file decides the card");
+        check(SelectAllScopeGroup(ss,sv,L"C:\\fixture\\Sel2","s1").empty(),"a selected loose file keeps select all on the desktop");
+        check(SelectAllScopeGroup(ss,sv,{},"s1")=="s1","without a selection the card under the pointer is used");
+        ss.settings.organize_enabled=false;
+        check(SelectAllScopeGroup(ss,sv,L"C:\\fixture\\Sel3","s0").empty()&&names(SelectAllScopeItems(ss,sv,"s0")).size()==8,"without organizing every desktop icon but the apps tile is selected");
     }
     return failures?1:0;
 }

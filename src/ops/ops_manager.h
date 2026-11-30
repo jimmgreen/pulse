@@ -765,7 +765,7 @@ private:
     };
     PrimaryTargetTreeState primary_target_tree_;
     void MenuThread();
-    void OpenThread();
+    void OpenThread(bool program_lane);
     // front = interactive dialog request (打开方式…, 属性): it jumps ahead of
     // queued opens so the dialog answers the click. Plain opens keep FIFO order.
     void EnqueueOpen(QueueItem item, bool front = false);
@@ -959,6 +959,11 @@ private:
     mutable std::mutex open_mutex_;
     std::condition_variable open_cv_;
     std::deque<QueueItem> open_queue_;
+    // 程序/快捷方式: a double-clicked .exe / .lnk (default action, nothing else)
+    // starts on its own STA, so it never waits behind a modal 打开方式 dialog, a
+    // slow DDE document handoff or an image open on the queue above.
+    std::thread program_thread_;
+    std::deque<QueueItem> program_queue_;   // guarded by open_mutex_
     std::atomic<bool> archive_open_fallback_enabled_{false};
     std::vector<std::wstring> custom_open_fallback_extensions_;
     std::vector<std::wstring> archive_open_fallbacks_;
