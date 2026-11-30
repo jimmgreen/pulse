@@ -232,7 +232,7 @@ bool WriteWithRust(const std::vector<Item>& items, const std::vector<std::wstrin
         e.size = item.size;
         e.unix_mtime = UnixSeconds(item.mtime);
         e.dos_datetime = DosDateTime(item.mtime);
-        e.is_dir = item.dir ? 1u : 0u;
+        e.flags = item.dir ? PULSE_ZIP_DIR : 0u;
     }
     const unsigned cores = std::thread::hardware_concurrency();
     PulseZipOptions options{};

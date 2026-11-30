@@ -46,6 +46,9 @@ const METHOD_DEFLATE: u16 = 8;
 /// Made by: Unix, spec 2.0, as libarchive writes it (mode bits in the
 /// external attributes; Explorer, 7-Zip and macOS all read that).
 const MADE_BY: u16 = (3 << 8) | 20;
+/// Made by: MS-DOS, spec 2.0; Windows attributes in the low byte, as 7-Zip
+/// writes on Windows, for entries that carry read-only / hidden / system.
+const MADE_BY_DOS: u16 = 20;
 
 const MODE_UNKNOWN: u8 = 0;
 const MODE_DEFLATE: u8 = 1;
@@ -58,10 +61,20 @@ pub struct Entry {
     unix_mtime: i64,
     dos: u32,
     dir: bool,
+    /// Windows attributes, written MS-DOS host style (as 7-Zip does).
+    dos_attrs: Option<u32>,
 }
 
 impl Entry {
-    pub fn new(path: Option<&[u16]>, name: &[u16], size: u64, unix_mtime: i64, dos: u32, dir: bool) -> Entry {
+    pub fn new(
+        path: Option<&[u16]>,
+        name: &[u16],
+        size: u64,
+        unix_mtime: i64,
+        dos: u32,
+        dir: bool,
+        dos_attrs: Option<u32>,
+    ) -> Entry {
         let mut text = String::from_utf16_lossy(name).replace('\\', "/");
         while text.starts_with('/') {
             text.remove(0);
@@ -79,6 +92,7 @@ impl Entry {
             unix_mtime,
             dos,
             dir,
+            dos_attrs,
         }
     }
 }
@@ -322,6 +336,16 @@ fn le64(v: &mut Vec<u8>, x: u64) {
     v.extend_from_slice(&x.to_le_bytes());
 }
 
+fn external_attrs(e: &Entry) -> u32 {
+    match e.dos_attrs {
+        Some(a) => (a & 0xFFFF) | if e.dir { 0x10 } else { 0 },
+        None => {
+            let mode: u32 = if e.dir { 0o040755 } else { 0o100644 };
+            (mode << 16) | if e.dir { 0x10 } else { 0x20 }
+        }
+    }
+}
+
 fn has_mtime(e: &Entry) -> bool {
     e.unix_mtime >= 0 && e.unix_mtime <= u32::MAX as i64
 }
@@ -375,7 +399,7 @@ fn central_header(e: &Entry, c: &Central) -> Vec<u8> {
     let z64 = (big_u as u16 + big_c as u16 + big_o as u16) * 8;
     let mut h = Vec::with_capacity(46 + e.name.len() + 9 + 28);
     le32(&mut h, SIG_CENTRAL);
-    le16(&mut h, MADE_BY);
+    le16(&mut h, if e.dos_attrs.is_some() { MADE_BY_DOS } else { MADE_BY });
     le16(&mut h, if z64 > 0 || c.zip64_local { 45 } else { 20 });
     le16(&mut h, flags(e));
     le16(&mut h, c.method);
@@ -389,8 +413,7 @@ fn central_header(e: &Entry, c: &Central) -> Vec<u8> {
     le16(&mut h, 0); // comment
     le16(&mut h, 0); // disk
     le16(&mut h, 0); // internal attributes
-    let mode: u32 = if e.dir { 0o040755 } else { 0o100644 };
-    le32(&mut h, (mode << 16) | if e.dir { 0x10 } else { 0x20 });
+    le32(&mut h, external_attrs(e));
     le32(&mut h, if big_o { u32::MAX } else { c.offset as u32 });
     h.extend_from_slice(&e.name);
     if has_mtime(e) {

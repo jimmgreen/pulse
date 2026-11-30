@@ -18,8 +18,17 @@ typedef struct PulseZipEntry {
     uint64_t size;          // bytes to store (the listing's size; never more is read)
     int64_t unix_mtime;     // seconds since 1970 (UTC); < 0 leaves the extended timestamp out
     uint32_t dos_datetime;  // (date << 16) | time, local time, as ZIP headers carry it
-    uint32_t is_dir;        // 1: a folder entry
+    uint32_t flags;         // PULSE_ZIP_DIR | PULSE_ZIP_DOS_ATTRS | (Windows attributes << 16)
 } PulseZipEntry;
+
+enum {
+    PULSE_ZIP_DIR = 1,        // a folder entry
+    // Written as 7-Zip writes on Windows: host MS-DOS, the Windows attributes
+    // (read-only, hidden, system, archive ...) from the high 16 bits of
+    // `flags` as the external attributes. Without it: host Unix, mode 0644 or
+    // 0755 (folders), as libarchive writes. ABI 5.
+    PULSE_ZIP_DOS_ATTRS = 2,
+};
 
 typedef struct PulseZipOptions {
     uint32_t threads;       // compressing workers, 1..64

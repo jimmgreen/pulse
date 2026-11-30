@@ -21,7 +21,7 @@ use std::sync::atomic::AtomicBool;
 
 pub use zip::{Entry, Options, Outcome};
 
-pub const ABI_VERSION: u32 = 4;
+pub const ABI_VERSION: u32 = 5;
 
 pub(crate) const ERROR_CANCELLED: u32 = 1223;
 pub(crate) const ERROR_INTERNAL_ERROR: u32 = 1359;
@@ -34,8 +34,11 @@ pub struct PulseZipEntry {
     pub size: u64,
     pub unix_mtime: i64,
     pub dos_datetime: u32,
-    pub is_dir: u32,
+    pub flags: u32,
 }
+
+pub const PULSE_ZIP_DIR: u32 = 1;
+pub const PULSE_ZIP_DOS_ATTRS: u32 = 2;
 
 #[repr(C)]
 pub struct PulseZipOptions {
@@ -94,11 +97,13 @@ pub unsafe extern "C" fn pulse_zip_create(
         let mut list = Vec::with_capacity(count);
         for e in raw {
             let Some(name) = wide(e.name) else { return fail(ERROR_INTERNAL_ERROR) };
-            let path = if e.is_dir != 0 { None } else { wide(e.path) };
-            if e.is_dir == 0 && path.is_none() {
+            let is_dir = e.flags & PULSE_ZIP_DIR != 0;
+            let path = if is_dir { None } else { wide(e.path) };
+            if !is_dir && path.is_none() {
                 return fail(ERROR_INTERNAL_ERROR);
             }
-            list.push(Entry::new(path, name, e.size, e.unix_mtime, e.dos_datetime, e.is_dir != 0));
+            let dos_attrs = (e.flags & PULSE_ZIP_DOS_ATTRS != 0).then_some(e.flags >> 16);
+            list.push(Entry::new(path, name, e.size, e.unix_mtime, e.dos_datetime, is_dir, dos_attrs));
         }
         let opts = match options.as_ref() {
             Some(o) => Options {

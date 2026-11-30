@@ -173,7 +173,7 @@ fn run_with(
             size: s.size,
             unix_mtime: 1_700_000_000,
             dos_datetime: (((2023 - 1980) << 9 | 11 << 5 | 14) << 16) | (22 << 11 | 13 << 5),
-            is_dir: s.dir as u32,
+            flags: s.dir as u32,
         })
         .collect();
     let opts = PulseZipOptions { threads, level: 6, serial_reads: serial as u32, memory_mib };
@@ -282,6 +282,52 @@ fn missing_file_names_its_entry_and_cancel_stops() {
     let o = run(&d.join("c.zip"), &[src_file(&good, "a.txt")], 2, false, Some(&cancel));
     assert_eq!(o.status, ERROR_CANCELLED);
     cancel.store(false, Ordering::Relaxed);
+}
+
+#[test]
+fn dos_attributes_ride_in_the_central_directory() {
+    let d = dir("dos_attrs");
+    let ro = fixture(&d, "ro.txt", b"read only");
+    let hid = fixture(&d, "hidden.txt", &text(200_000));
+    let plain = fixture(&d, "plain.txt", b"plain");
+    let names: Vec<Vec<u16>> = ["h/", "h/ro.txt", "h/hidden.txt", "h/plain.txt"].iter().map(|n| wide_str(n)).collect();
+    let paths = [wide(&ro), wide(&hid), wide(&plain)];
+    let mk = |i: usize, path: *const u16, size: u64, flags: u32| PulseZipEntry {
+        path,
+        name: names[i].as_ptr(),
+        size,
+        unix_mtime: 1_700_000_000,
+        dos_datetime: (((2023 - 1980) << 9 | 11 << 5 | 14) << 16),
+        flags,
+    };
+    let list = [
+        mk(0, std::ptr::null(), 0, PULSE_ZIP_DIR | PULSE_ZIP_DOS_ATTRS | (0x12 << 16)), // hidden folder
+        mk(1, paths[0].as_ptr(), 9, PULSE_ZIP_DOS_ATTRS | (0x21 << 16)),               // read-only, archive
+        mk(2, paths[1].as_ptr(), 200_000, PULSE_ZIP_DOS_ATTRS | (0x2022 << 16)),       // hidden, archive, not indexed
+        mk(3, paths[2].as_ptr(), 5, 0),
+    ];
+    let zip = d.join("attrs.zip");
+    let target = wide(&zip);
+    let opts = PulseZipOptions { threads: 4, level: 6, serial_reads: 0, memory_mib: 0 };
+    let mut outcome = PulseZipOutcome::default();
+    unsafe {
+        pulse_zip_create(target.as_ptr(), list.as_ptr(), list.len(), &opts, std::ptr::null(), None, std::ptr::null_mut(), &mut outcome);
+    }
+    assert_eq!(outcome.status, 0);
+    let h = open_zip(&zip).unwrap();
+    let got: Vec<(String, u16, u32)> = entries(&h).into_iter().map(|(n, e)| (n, e.made_by >> 8, e.external_attrs)).collect();
+    assert_eq!(
+        got,
+        vec![
+            ("h/".to_string(), 0, 0x12),
+            ("h/ro.txt".to_string(), 0, 0x21),
+            ("h/hidden.txt".to_string(), 0, 0x2022),
+            ("h/plain.txt".to_string(), 3, (0o100644 << 16) | 0x20),
+        ]
+    );
+    let (o, targets) = unzip_all(&h, &d.join("x"), 4, None);
+    assert_eq!(o.status, 0);
+    assert_eq!(std::fs::read(&targets[1].1).unwrap(), text(200_000));
 }
 
 #[test]

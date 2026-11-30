@@ -36,6 +36,7 @@ int g_rust_cases = 0;
 struct Node {
     bool dir = false;
     uint64_t size = 0, hash = 0, mtime = 0;
+    DWORD attributes = 0;  // read-only, hidden, system
 };
 
 uint64_t Fnv(const fs::path& file) {
@@ -62,6 +63,7 @@ std::map<std::wstring, Node> Tree(const fs::path& root) {
         n.dir = it->is_directory();
         WIN32_FILE_ATTRIBUTE_DATA data{};
         GetFileAttributesExW(it->path().c_str(), GetFileExInfoStandard, &data);
+        n.attributes = data.dwFileAttributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
         if (!n.dir) {
             n.size = it->file_size();
             n.hash = Fnv(it->path());
@@ -96,6 +98,10 @@ std::string TreeDiff(const std::map<std::wstring, Node>& a, const std::map<std::
         if (it == b.end()) return std::string("only in ") + an + ": " + Narrow(k);
         const Node& y = it->second;
         if (x.dir != y.dir || x.size != y.size || x.hash != y.hash) return "content differs: " + Narrow(k);
+        // Folders: the extension's extraction (7-Zip's or the reader's) sets
+        // no folder attributes, whoever wrote the archive.
+        if (!x.dir && x.attributes != y.attributes)
+            return "attributes differ: " + Narrow(k) + " " + std::to_string(x.attributes) + "/" + std::to_string(y.attributes);
         const uint64_t dt = x.mtime > y.mtime ? x.mtime - y.mtime : y.mtime - x.mtime;
         if (dt > 20000000ull) return "file time differs: " + Narrow(k) + " by " + std::to_string(dt / 10000) + " ms";
     }
@@ -325,11 +331,18 @@ int wmain(int argc, wchar_t** argv) {
         Write(attrs / L"plain.txt", "plain");
         Write(attrs / L"hidden.txt", "hidden");
         Write(attrs / L"readonly.txt", "readonly");
+        Write(attrs / L"system.txt", "system");
+        Write(attrs / L"hidden dir" / L"inside.txt", std::string(300000, 'h'));
+        Write(attrs / L"ro hidden.txt", "both");
         SetFileAttributesW(Long(attrs / L"hidden.txt").c_str(), FILE_ATTRIBUTE_HIDDEN);
         SetFileAttributesW(Long(attrs / L"readonly.txt").c_str(), FILE_ATTRIBUTE_READONLY);
-        Case("hidden/read-only inside", {attrs.wstring()}, scratch, zip, false);
-        SetFileAttributesW(Long(attrs / L"hidden.txt").c_str(), FILE_ATTRIBUTE_NORMAL);
-        SetFileAttributesW(Long(attrs / L"readonly.txt").c_str(), FILE_ATTRIBUTE_NORMAL);
+        SetFileAttributesW(Long(attrs / L"system.txt").c_str(), FILE_ATTRIBUTE_SYSTEM);
+        SetFileAttributesW(Long(attrs / L"hidden dir").c_str(), FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_DIRECTORY);
+        SetFileAttributesW(Long(attrs / L"ro hidden.txt").c_str(), FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN);
+        Case("read-only/hidden/system", {attrs.wstring()}, scratch, zip, true, attrs);
+        Case("hidden file picked alone", {(attrs / L"ro hidden.txt").wstring()}, scratch, zip, true);
+        for (const auto* name : {L"hidden.txt", L"readonly.txt", L"system.txt", L"hidden dir", L"ro hidden.txt"})
+            SetFileAttributesW(Long(attrs / name).c_str(), FILE_ATTRIBUTE_NORMAL);
     }
     {
         SetEnvironmentVariableW(L"PULSE_ZIP_ENGINE", L"7z");

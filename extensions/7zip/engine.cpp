@@ -1482,7 +1482,7 @@ uint64_t ZipModified(const PulseUnzipEntry& e) {
 std::optional<ExtractResult> ExtractZipRust(const std::wstring& path, const std::wstring& destination,
                                             const Selection* selection, const Cancelled& cancelled,
                                             const Report& report, const Budget& budget) {
-    if (pulse_archive_abi_version() != 4) return std::nullopt;
+    if (pulse_archive_abi_version() < 4) return std::nullopt;
     PulseUnzip* zip = nullptr;
     if (pulse_unzip_open(LongPath(path).c_str(), &zip) != 0 || !zip) return std::nullopt;
     struct Closer { PulseUnzip* z; ~Closer() { pulse_unzip_close(z); } } closer{zip};
@@ -2191,20 +2191,16 @@ namespace {
 // engine: files cut into 1 MiB pieces deflated on every core (7-Zip's zip
 // writer deflates one file per thread). At maximum and ultra 7-Zip's
 // multi-pass deflate makes files about 3 % smaller, at 13-27x the time;
-// speed wins. Store (level 0), passwords, volumes and read-only, hidden or
-// system files (the Rust writer keeps only the directory bit) stay with
-// 7-Zip, and so does everything when PULSE_ZIP_ENGINE=7z.
+// speed wins. Entries that are read-only, hidden or system carry their
+// Windows attributes MS-DOS host style, as 7-Zip writes them; the rest a
+// Unix mode. Store (level 0), passwords and volumes stay with 7-Zip, and so
+// does everything when PULSE_ZIP_ENGINE=7z.
 static_assert(sizeof(PulseZipEntry) == 40 && sizeof(PulseZipOutcome) == 32, "shared with native/pulse_archive");
 
 bool RustZipWanted() {
     wchar_t value[16]{};
     const DWORD n = GetEnvironmentVariableW(L"PULSE_ZIP_ENGINE", value, ARRAYSIZE(value));
     return !(n && n < ARRAYSIZE(value) && (_wcsicmp(value, L"7z") == 0 || _wcsicmp(value, L"7zip") == 0));
-}
-
-bool PlainAttributes(const std::vector<Item>& items) {
-    constexpr DWORD kKept = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
-    return std::none_of(items.begin(), items.end(), [](const Item& item) { return (item.attributes & kKept) != 0; });
 }
 
 // 7-Zip's levels on zlib's 1-9. 7-Zip's zip writer makes the same file at
@@ -2282,7 +2278,9 @@ Status WriteZipRust(const std::vector<Item>& items, uint64_t total, unsigned lev
         e.size = item.size;
         e.unix_mtime = UnixSeconds(item.modified);
         e.dos_datetime = DosDateTime(item.modified);
-        e.is_dir = item.dir ? 1u : 0u;
+        e.flags = item.dir ? PULSE_ZIP_DIR : 0u;
+        constexpr DWORD kKept = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
+        if (item.attributes & kKept) e.flags |= PULSE_ZIP_DOS_ATTRS | ((item.attributes & 0xFFFFu) << 16);
     }
     PulseZipOptions options{};
     const unsigned cores = std::thread::hardware_concurrency();
@@ -2400,7 +2398,7 @@ CreateResult Create(const std::vector<std::wstring>& sources, const std::wstring
         Status status;
 #if PULSE_HAS_RUST_ARCHIVE
         const bool rust_zip = options.format == Format::Zip && options.password.empty() && options.volume_size == 0 &&
-                              options.level > 0 && PlainAttributes(items) && RustZipWanted();
+                              options.level > 0 && pulse_archive_abi_version() >= 5 && RustZipWanted();
 #else
         const bool rust_zip = false;
 #endif
