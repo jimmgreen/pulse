@@ -1232,6 +1232,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
         const auto& item = vm.sidebar[slot.group].items[slot.item];
         if (item.workspace_empty && !compact) {
             painter_.StrokeRoundedRect(slot.rc, 8.0f * scale_, theme.stroke_card);
+            if (slot.rc.bottom - slot.rc.top >= 60.0f * scale_)   // the compact card has no room for it
             painter_.DrawWrappedCaption(item.label,
                 D2D1::Point2F(slot.rc.left + 12.0f * scale_, slot.rc.top + 10.0f * scale_),
                 (std::max)(1.0f, slot.rc.right - slot.rc.left - 24.0f * scale_), theme.text_secondary);

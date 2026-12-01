@@ -9610,6 +9610,17 @@ void TestDetailsPreviewInteraction() {
                         }
                     Check(open_rows >= 39 && open_bottom < panel.bottom - 4 * scale,
                         L"preview layout: a document's preview leaves the name and the whole 打开 row in view");
+                    // A one-time tip sits over the list, never over the details panel.
+                    vm.teach.visible = true;
+                    int tip_on_details = 0;
+                    for (float y = panel.top; y < panel.bottom; y += 4 * scale)
+                        for (float x = panel.left; x < panel.right; x += 8 * scale)
+                            if (renderer.HitTest(vm, window, x, y).region == ui::HitTestResult::TeachBubble) ++tip_on_details;
+                    const auto list = renderer.ContentRect(window.right, window.bottom);
+                    Check(tip_on_details == 0 && renderer.HitTest(vm, window, list.right - 120 * scale,
+                              list.bottom - 100 * scale).region == ui::HitTestResult::TeachBubble,
+                        L"teach tip: sits in the file list's corner and leaves the details panel alone");
+                    vm.teach.visible = false;
                     vm.details.path.clear();
                 }
             }

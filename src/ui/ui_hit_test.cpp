@@ -162,7 +162,7 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
         }
     }
     if (vm.teach.visible) {
-        const TeachBubbleLayout t = MakeTeachBubbleLayout(rect, status_height_, scale_);
+        const TeachBubbleLayout t = TeachBubbleIn(rect, ContentRect(rect.right, rect.bottom), status_height_, scale_);
         if (t.card.right - t.card.left >= 200.0f * scale_ && ContainsPt(t.card, x, y)) {
             r.region = ContainsPt(t.primary, x, y) ? HitTestResult::TeachPrimary
                      : ContainsPt(t.close, x, y) ? HitTestResult::TeachDismiss

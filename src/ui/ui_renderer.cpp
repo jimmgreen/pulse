@@ -3163,7 +3163,7 @@ void MainRenderer::DrawTeachBubble(const WindowViewModel& vm, const D2D1_RECT_F&
                                    const Theme& theme) {
     ID2D1DeviceContext* dc = compositor_->Dc();
     if (!dc) return;
-    const TeachBubbleLayout t = MakeTeachBubbleLayout(rect, status_height_, scale_);
+    const TeachBubbleLayout t = TeachBubbleIn(rect, ContentRect(rect.right, rect.bottom), status_height_, scale_);
     if (t.card.right - t.card.left < 200.0f * scale_) return;
     const float r = 8.0f * scale_;
     MakeBrush(dc, theme.surface_flyout, brFillHover_);

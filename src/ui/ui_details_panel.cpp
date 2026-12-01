@@ -472,6 +472,24 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
         panel.left, hit.preview_toggle.bottom,
         panel.right, panel.bottom);
     dc->PushAxisAlignedClip(restClip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    // More below the card's edge: the last 20 DIP fade out, so a cut row reads
+    // as scrolled rather than clipped flush against the border.
+    ComPtr<ID2D1LinearGradientBrush> edge_fade;
+    if (panel.top + (hit.content_height_dip - d.scroll_y) * s > panel.bottom + 1.0f * s) {
+        const D2D1_GRADIENT_STOP fade_stops[2] = {{0.0f, D2D1::ColorF(0, 0, 0, 1.0f)},
+                                                  {1.0f, D2D1::ColorF(0, 0, 0, 0.0f)}};
+        ComPtr<ID2D1GradientStopCollection> fade_set;
+        if (FAILED(dc->CreateGradientStopCollection(fade_stops, 2, &fade_set)) || !fade_set.get() ||
+            FAILED(dc->CreateLinearGradientBrush(
+                D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, panel.bottom - 20.0f * s),
+                                                    D2D1::Point2F(0.0f, panel.bottom)),
+                fade_set.get(), &edge_fade)))
+            edge_fade.reset();
+        if (edge_fade.get())
+            dc->PushLayer(D2D1::LayerParameters1(restClip, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                                 D2D1::IdentityMatrix(), 1.0f, edge_fade.get()),
+                          nullptr);
+    }
     // The reveal: an opacity mask whose soft edge sweeps down, and a rise.
     bool sweeping = false;
     D2D1_MATRIX_3X2_F sweep_saved{};
@@ -971,6 +989,7 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
         dc->SetTransform(sweep_saved);
         dc->PopLayer();
     }
+    if (edge_fade.get()) dc->PopLayer();
     dc->PopAxisAlignedClip();
     dc->PopAxisAlignedClip();
 }

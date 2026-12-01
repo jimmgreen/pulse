@@ -575,7 +575,10 @@ void ClearTextWidthCache() {
         return D2D1::RectF(row.left+inset,row.top+46.0f*scale,row.right-4.0f*scale,row.top+74.0f*scale);
     }
 
+    constexpr float kWorkspaceHintCompactDip = 40.0f;
     D2D1_RECT_F WorkspaceActionRect(const D2D1_RECT_F& row, float scale, int action) {
+        if (action == 4 && row.bottom - row.top < 60.0f * scale)   // compact card: the button alone
+            return D2D1::RectF(row.left + 8.0f * scale, row.top + 6.0f * scale, row.right - 8.0f * scale, row.bottom - 6.0f * scale);
         if (action == 4) return D2D1::RectF(row.left + 8.0f * scale, row.top + 68.0f * scale, row.right - 8.0f * scale, row.top + 96.0f * scale);
         if (action >= 2) {
             const auto drift=WorkspaceDriftRect(row,scale);
@@ -591,6 +594,16 @@ void ClearTextWidthCache() {
         return D2D1::RectF((std::max)(row.left, right - 24.0f * scale),
                           row.top + 10.0f * scale, (std::max)(row.left, right),
                           row.top + 34.0f * scale);
+    }
+
+    // One-time tips sit in the file list's bottom-right corner, so they never
+    // cover the details panel, a right-hand sidebar or the 暂存区; a list too
+    // small for the card falls back to the window corner.
+    TeachBubbleLayout TeachBubbleIn(const D2D1_RECT_F& window, const D2D1_RECT_F& list, float status_h, float scale) {
+        const TeachBubbleLayout in_list = MakeTeachBubbleLayout(list, 0.0f, scale);
+        if (in_list.card.right - in_list.card.left >= 200.0f * scale && list.bottom - list.top >= 190.0f * scale)
+            return in_list;
+        return MakeTeachBubbleLayout(window, status_h, scale);
     }
 
     float SidebarItemHeight(const SidebarItem& item, const SidebarMetrics& m) {
@@ -958,14 +971,25 @@ void ClearTextWidthCache() {
                 slot.kind = item.is_drive ? SidebarSlot::Drive
                           : item.is_tag ? SidebarSlot::Tag : SidebarSlot::Item;
                 const int depth = item.indent + (has_header ? 1 : 0);
-                slot.rc = D2D1::RectF(innerL + depth * 16.0f * scale, y, innerR, y + h);
+                // The empty 工作区 card would run under the 暂存区 tray: keep just
+                // its button, so nothing is cut (WorkspaceActionRect follows);
+                // with no room even for that it waits until the list scrolls
+                // (the header's + does the same thing).
+                const float h_row = item.workspace_empty && y + h > contentBottom
+                    ? kWorkspaceHintCompactDip * scale : h;
+                if (item.workspace_empty && y + h_row > contentBottom) {
+                    ++run;
+                    y += h_row + m.itemGap;
+                    continue;
+                }
+                slot.rc = D2D1::RectF(innerL + depth * 16.0f * scale, y, innerR, y + h_row);
                 slot.group = g;
                 slot.item = i;
                 slot.run = run++;
                 slot.content_bottom = contentBottom;
                 if (slot.rc.bottom > sb.top && slot.rc.top < contentBottom)
                     out.push_back(slot);
-                y += h + m.itemGap;
+                y += h_row + m.itemGap;
             }
             y += m.groupGap - m.itemGap;
             if (group.tabs_section) y += kSidebarTabsDividerGapDip * scale;
