@@ -6675,3 +6675,4 @@ UilStHideBar	IDS_UIL_ST_HIDE_BAR	8058	隐藏状态栏	Hide status bar	隱藏狀�
 UilExportPack	IDS_UIL_EXPORT_PACK	8059	导出为主题包	Export as theme pack	匯出為主題包
 UilExportPackFail	IDS_UIL_EXPORT_PACK_FAIL	8060	无法在这个文件夹里写入主题包，请换一个位置。	Couldn't write the theme pack in this folder. Choose another place.	無法在這個資料夾裡寫入主題包，請換一個位置。
 UilPackName	IDS_UIL_PACK_NAME	8061	我的布局	My layout	我的版面
+UilSidebarFullDesc	IDS_UIL_SIDEBAR_FULL_DESC	8062	侧边栏占满窗口高度，地址栏和命令栏排在它旁边	The sidebar runs the full window height; the address and command rows sit beside it	側邊欄佔滿視窗高度，位址列和命令列排在它旁邊

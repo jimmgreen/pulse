@@ -351,6 +351,7 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 for(int i=0;i<3;++i) if(ContainsPt(lay.uil_card[i],x,y)) {r.region=HitTestResult::SettingsUiLayout;r.index=i;return r;}
                 for(int v=0;v<2;++v) {
                     if(vm.settings_uil_seg[0]!=2 && ContainsPt(lay.uil_side[v],x,y)) {r.region=HitTestResult::SettingsUiSide;r.index=v;return r;}
+                    if(vm.settings_uil_seg[0]==0 && ContainsPt(lay.uil_full[v],x,y)) {r.region=HitTestResult::SettingsUiFull;r.index=v;return r;}
                     if(vm.settings_uil_seg[0]!=2 && ContainsPt(lay.uil_lite[v],x,y)) {r.region=HitTestResult::SettingsUiLite;r.index=v;return r;}
                     if(ContainsPt(lay.uil_tray[v],x,y)) {r.region=HitTestResult::SettingsUiTray;r.index=v;return r;}
                     if(ContainsPt(lay.uil_details[v],x,y)) {r.region=HitTestResult::SettingsUiDetails;r.index=v;return r;}

@@ -1580,6 +1580,7 @@ struct WindowViewModel {
     std::array<bool, 9> settings_uil_toggle{};       // LayoutPanelToggle order, then 按钮文字
     std::array<int, 5> settings_uil_seg{};           // sidebar, commands, address, density, view
     int settings_uil_side = 0;                       // 侧边栏位置: 0 left, 1 right
+    int settings_uil_full = 0;                       // 侧边栏通顶: 0 off, 1 on
     int settings_uil_details = 0;                    // 详情窗格位置: 0 right, 1 bottom
     int settings_uil_ext_dock = 0;                   // 扩展面板位置: 0 right, 1 bottom
     int settings_uil_cmd_dock = 0;                   // 命令栏位置: 0 top, 1 bottom
@@ -1934,6 +1935,7 @@ struct HitTestResult {
         SettingsUiDetails,  // 详情窗格位置: 0 右侧, 1 底部
         SettingsUiExtDock,  // 扩展面板位置: 0 右侧, 1 底部
         SettingsUiCmdDock,  // 命令栏位置: 0 顶部, 1 底部
+        SettingsUiFull,  // 侧边栏通顶: 0 关, 1 开
         SettingsUiSidebarWidth,  // 尺寸 sliders; index = value under the pointer
         SettingsUiRowHeight,
         SettingsUiSearchWidth,

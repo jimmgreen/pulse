@@ -1370,6 +1370,10 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 const bool side_dim=dim_begin(seg[0]==2);  // a hidden sidebar has no side
                 segmented(lay.uil_side_card,lay.uil_side,kSideLabels,kValues,vm.settings_uil_side,H::SettingsUiSide,I::UilSidebarSide,I::UilSidebarSideDesc,2,UilG(CI::Sidebar));
                 dim_end(side_dim);
+                static constexpr I kFullLabels[]={I::LayoutSegOff,I::SetupOn};
+                const bool full_dim=dim_begin(seg[0]!=0);  // only a docked sidebar runs the full height
+                segmented(lay.uil_full_card,lay.uil_full,kFullLabels,kValues,vm.settings_uil_full,H::SettingsUiFull,I::UilSidebarFull,I::UilSidebarFullDesc,2,UilG(CI::Sidebar));
+                dim_end(full_dim);
             }
             const bool lite_dim=dim_begin(seg[0]==2);
             segmented(lay.uil_lite_card,lay.uil_lite,kLiteLabels,kValues,on[1] ? 0 : 1,H::SettingsUiLite,I::UilSidebarContent,I::UilSidebarContentDesc,2,UilG(CI::Star));

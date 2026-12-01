@@ -3064,6 +3064,7 @@ struct SettingsLayout {
     D2D1_RECT_F uil_back{};                                   // 回到文件夹看效果
     D2D1_RECT_F uil_lite_card{}, uil_lite[2]{}, uil_tray_card{}, uil_tray[2]{}, uil_labels_card{}, uil_labels[2]{};
     D2D1_RECT_F uil_side_card{}, uil_side[2]{};  // 侧边栏位置
+    D2D1_RECT_F uil_full_card{}, uil_full[2]{};  // 侧边栏通顶
     D2D1_RECT_F uil_details_card{}, uil_details[2]{};  // 详情窗格位置
     D2D1_RECT_F uil_ext_card{}, uil_ext[2]{};          // 扩展面板位置
     D2D1_RECT_F uil_cmd_card{}, uil_cmd[2]{};          // 命令栏位置

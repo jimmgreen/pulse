@@ -6658,6 +6658,7 @@ enum class StringId : UINT {
     UilExportPack = IDS_UIL_EXPORT_PACK,
     UilExportPackFail = IDS_UIL_EXPORT_PACK_FAIL,
     UilPackName = IDS_UIL_PACK_NAME,
+    UilSidebarFullDesc = IDS_UIL_SIDEBAR_FULL_DESC,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

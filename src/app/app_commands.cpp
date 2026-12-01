@@ -7310,6 +7310,10 @@ void HandleUiLayoutSetting(AppState& s, int index) {
         CommitUiLayout(s, app::SettingsEffect::None);
         return;
     }
+    if (index == 48 || index == 49) {                            // 侧边栏通顶: 关 / 开 (as 编辑布局's row)
+        SetLayoutSegment(s, ui::LayoutPanelSegment::SidebarFull, index - 48);
+        return;
+    }
     if (index == 40 || index == 41) {                            // 侧边栏位置: 左侧 / 右侧
         if (s.appPrefs.ui_sidebar_side == index - 40) return;
         s.appPrefs.ui_sidebar_side = index - 40;
@@ -7390,6 +7394,7 @@ void FillUiLayoutSettingsVm(const AppState& s, ui::WindowViewModel& vm) {
     for (int i = 1; i < 4; ++i) vm.settings_uil_seg[static_cast<size_t>(i)] = st.segments[static_cast<size_t>(i)];
     vm.settings_uil_seg[1] = std::clamp(p.ui_command_mode, 0, 2);  // the panel's row folds in the place
     vm.settings_uil_cmd_dock = std::clamp(p.ui_command_dock, 0, 1);
+    vm.settings_uil_full = p.ui_sidebar_full ? 1 : 0;
     vm.settings_uil_sidebar_w = p.sidebar_width;
     vm.settings_uil_search_w = p.ui_search_width;
     vm.settings_uil_seg[4] = p.folder_views.Default() == ui::ViewMode::Details ? 0 : 1;

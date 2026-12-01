@@ -6661,5 +6661,6 @@
 #define IDS_UIL_EXPORT_PACK                                                              8059
 #define IDS_UIL_EXPORT_PACK_FAIL                                                         8060
 #define IDS_UIL_PACK_NAME                                                                8061
+#define IDS_UIL_SIDEBAR_FULL_DESC                                                        8062
 
 #endif  // PULSE_STRING_IDS_H
