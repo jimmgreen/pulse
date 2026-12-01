@@ -6662,3 +6662,6 @@ UilSizeSpacing	IDS_UIL_SIZE_SPACING	8045	间距	Spacing	間距
 UilSizeBar	IDS_UIL_SIZE_BAR	8046	工具栏行高	Toolbar row height	工具列高度
 UilSheetTitlesHint	IDS_UIL_SHEET_TITLES_HINT	8047	点按放回标题栏	Click to put back	點按放回標題列
 UilSheetTitlesNone	IDS_UIL_SHEET_TITLES_NONE	8048	所有按钮都在标题栏上	All buttons are on the title bar	所有按鈕都在標題列上
+UilSheetSections	IDS_UIL_SHEET_SECTIONS	8049	侧边栏分组	Sidebar groups	側邊欄分組
+UilSheetSectionsHint	IDS_UIL_SHEET_SECTIONS_HINT	8050	点按放回侧边栏	Click to put back	點按放回側邊欄
+UilSheetSectionsNone	IDS_UIL_SHEET_SECTIONS_NONE	8051	所有分组都在侧边栏里	All groups are in the sidebar	所有分組都在側邊欄裡

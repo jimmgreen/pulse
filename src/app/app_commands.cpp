@@ -6879,6 +6879,22 @@ ui::LayoutPanelState LayoutPanelStateOf(const AppState& s) {
             if (b.id == app::kTitleButtonIds[k])
                 st.spare_titles.push_back({static_cast<int>(k), std::wstring(kTitleGlyphs[k]), std::wstring(l10n::Get(kTitleNames[k]))});
     }
+    // 侧边栏分组: the hidden groups, in the sidebar's display order. 收藏夹 is not
+    // hidden while the favorites bar shows it, so it is left out then.
+    static constexpr const wchar_t* kSectionGlyphs[] = {L"\xE8A9", L"\xE718", L"\xE721", L"\xEDA2",
+                                                        L"\xE8EC", L"\xE968", L"\xE753", L"\xE734"};
+    static constexpr l10n::StringId kSectionNames[] = {
+        l10n::StringId::SidebarWorkspaces, l10n::StringId::SidebarQuickAccess, l10n::StringId::SidebarSavedSearches,
+        l10n::StringId::SidebarDrives, l10n::StringId::SidebarTags, l10n::StringId::SidebarNetworkLocations,
+        l10n::StringId::SidebarCloudDrives, l10n::StringId::StarredItems};
+    static_assert(std::size(kSectionGlyphs) == static_cast<size_t>(app::kSidebarSectionCount) &&
+                  std::size(kSectionNames) == static_cast<size_t>(app::kSidebarSectionCount));
+    for (const int id : app::NormalizeSidebarOrder(s.sidebarOrder)) {
+        if (id < 0 || id >= app::kSidebarSectionCount || ((s.sidebarHiddenMask >> id) & 1u) == 0) continue;
+        if (id == static_cast<int>(app::SidebarSectionId::Starred) && FavoritesBarShown(s)) continue;
+        const size_t k = static_cast<size_t>(id);
+        st.spare_sections.push_back({id, std::wstring(kSectionGlyphs[k]), std::wstring(l10n::Get(kSectionNames[k]))});
+    }
     if (sidebar_mode != 0) st.disabled[static_cast<size_t>(G::SidebarFull)] = 0b11;  // only a docked sidebar
     st.segments[static_cast<size_t>(G::Favorites)] = p.favorites_bar ? 1 : 0;
     return st;
@@ -7472,6 +7488,13 @@ void ShowLayoutTitleButton(AppState& s, int kind) {
     app::ForEachWindowSharingCore(s, [](AppState& window) { InvalidateRect(window.hwnd, nullptr, FALSE); });
 }
 
+void ShowLayoutSidebarSection(AppState& s, int section) {
+    if (section < 0 || section >= app::kSidebarSectionCount || ((s.sidebarHiddenMask >> section) & 1u) == 0) return;
+    ToggleSidebarSection(s, section);  // the mask is per id, so it comes back in its place
+    InvalidateRect(s.hwnd, nullptr, FALSE);
+    RefreshLayoutSurfaces(s);
+}
+
 void ToggleLayoutSheet(AppState& s) {
     if (!s.layoutSheet) s.layoutSheet = std::make_unique<ui::LayoutPanel>();
     if (s.layoutSheet->IsOpen()) {
@@ -7488,6 +7511,7 @@ void ToggleLayoutSheet(AppState& s) {
     cb.on_pin_tool = [&s](int tool) { PinLayoutTool(s, tool); };
     cb.on_all_tools = [&s] { ShowToolbarCustomize(s, 0); };
     cb.on_show_title = [&s](int kind) { ShowLayoutTitleButton(s, kind); };
+    cb.on_show_section = [&s](int section) { ShowLayoutSidebarSection(s, section); };
     cb.on_closed = [hwnd = s.hwnd] { if (IsWindow(hwnd)) InvalidateRect(hwnd, nullptr, FALSE); };
     s.layoutSheet->ShowSheet(s.hwnd, LayoutSheetScreenBounds(s), s.darkMode, s.accentColor, LayoutPanelStateOf(s),
                              std::move(cb));

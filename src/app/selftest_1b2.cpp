@@ -10014,6 +10014,26 @@ void TestDetailsPreviewInteraction() {
               es_tt2.spare_titles.size() == 1 && es_tt2.spare_titles[0].id == 4,
             L"edit layout: 标题栏按钮 lists the hidden buttons in order, a click shows one again in its place");
         es_prefs.ui_title_buttons = es_titles_saved;
+        const uint32_t es_hidden_saved = es_state->sidebarHiddenMask;
+        const std::vector<int> es_order_saved = es_state->sidebarOrder;
+        es_state->sidebarOrder = DefaultSidebarOrder();
+        es_state->sidebarHiddenMask = (1u << static_cast<int>(SidebarSectionId::Tags)) |
+                                      (1u << static_cast<int>(SidebarSectionId::Workspaces));
+        const ui::LayoutPanelState es_sg = LayoutPanelStateFor(*es_state);
+        std::vector<int> es_sg_want;  // hidden ids, in display order
+        for (const int id : NormalizeSidebarOrder(es_state->sidebarOrder))
+            if ((es_state->sidebarHiddenMask >> id) & 1u) es_sg_want.push_back(id);
+        const int es_sg_first = es_sg_want.empty() ? -1 : es_sg_want[0];
+        const bool es_sg_two = es_sg_want.size() == 2 && es_sg.spare_sections.size() == 2 &&
+                               es_sg.spare_sections[0].id == es_sg_first &&
+                               !es_sg.spare_sections[0].label.empty() && !es_sg.spare_sections[1].glyph.empty();
+        ShowLayoutSidebarSection(*es_state, static_cast<int>(SidebarSectionId::Tags));
+        const ui::LayoutPanelState es_sg2 = LayoutPanelStateFor(*es_state);
+        Check(es_sg_two && es_state->sidebarHiddenMask == (1u << static_cast<int>(SidebarSectionId::Workspaces)) &&
+              es_sg2.spare_sections.size() == 1 && es_state->sidebarOrder == DefaultSidebarOrder(),
+            L"edit layout: 侧边栏分组 lists the hidden groups in sidebar order, a click shows one again in its place");
+        es_state->sidebarHiddenMask = es_hidden_saved;
+        es_state->sidebarOrder = es_order_saved;
         es_prefs.ui_sidebar_side = 0;
         const RECT es_right = LayoutSheetBounds(*es_state);
         es_prefs.ui_sidebar_side = 1;

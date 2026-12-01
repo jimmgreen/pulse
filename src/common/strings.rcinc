@@ -6635,6 +6635,9 @@ BEGIN
     IDS_UIL_SIZE_BAR "工具栏行高"
     IDS_UIL_SHEET_TITLES_HINT "点按放回标题栏"
     IDS_UIL_SHEET_TITLES_NONE "所有按钮都在标题栏上"
+    IDS_UIL_SHEET_SECTIONS "侧边栏分组"
+    IDS_UIL_SHEET_SECTIONS_HINT "点按放回侧边栏"
+    IDS_UIL_SHEET_SECTIONS_NONE "所有分组都在侧边栏里"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13269,6 +13272,9 @@ BEGIN
     IDS_UIL_SIZE_BAR "Toolbar row height"
     IDS_UIL_SHEET_TITLES_HINT "Click to put back"
     IDS_UIL_SHEET_TITLES_NONE "All buttons are on the title bar"
+    IDS_UIL_SHEET_SECTIONS "Sidebar groups"
+    IDS_UIL_SHEET_SECTIONS_HINT "Click to put back"
+    IDS_UIL_SHEET_SECTIONS_NONE "All groups are in the sidebar"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

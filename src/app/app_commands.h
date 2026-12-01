@@ -330,6 +330,8 @@ void RestoreLayoutPart(AppState& s, ui::LayoutPart part);
 void PinLayoutTool(AppState& s, int tool);
 // 标题栏按钮: a hidden title bar button (app::kTitleButtonIds index) shown again in its place.
 void ShowLayoutTitleButton(AppState& s, int kind);
+// 侧边栏分组: a hidden sidebar group (app::SidebarSectionId) shown again in its place.
+void ShowLayoutSidebarSection(AppState& s, int section);
 // 设置 › 界面布局: a click (index as HitTestResult::SettingsUiLayout, segment
 // rows 10 + row*3 + value, toggles 300+), and the page's view-model fields.
 void HandleUiLayoutSetting(AppState& s, int index);
