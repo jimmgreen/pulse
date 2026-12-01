@@ -1763,7 +1763,13 @@ void ClearTextWidthCache() {
         const float content = media ? std::clamp(w*9.0f/16.0f, 150.0f*scale, 300.0f*scale)
             : document ? std::clamp(w*1.15f, 280.0f*scale, 400.0f*scale)
             : std::clamp(h, 220.0f*scale, 360.0f*scale);
-        const float normal = std::min(available, content + (media ? 88.0f : 26.0f)*scale);
+        float normal = std::min(available, content + (media ? 88.0f : 26.0f)*scale);
+        // Under the band the name and type (and, for one item, the 打开 / 新标签页 /
+        // 复制路径 / 更多 row) stay in view: 12 top + 32 fold band + 46 name + 44
+        // buttons + 8 (LayoutDetailsPanel). A short panel keeps a 160 DIP preview
+        // and scrolls the rest; an expanded preview still takes the whole panel.
+        const float below = (details.multi_count <= 1 ? 142.0f : 98.0f) * scale;
+        normal = std::max(std::min(normal, panel.bottom - panel.top - below), std::min(normal, 160.0f * scale));
         return normal + (available - normal) * std::clamp(expansion, 0.0f, 1.0f);
     }
     float DetailsPreviewBand(float preview_h, float scale) {

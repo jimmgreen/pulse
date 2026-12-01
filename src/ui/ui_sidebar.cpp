@@ -371,7 +371,40 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
         if (slot.content_bottom > 0.0f) { content_bottom = slot.content_bottom; break; }
     const bool content_clip = !compact && !folding && content_bottom > sb_clip.top && content_bottom < sb_clip.bottom;
     const D2D1_RECT_F content_rc = D2D1::RectF(sb_clip.left, sb_clip.top, sb_clip.right, content_bottom);
-    if (content_clip) dc->PushAxisAlignedClip(content_rc, D2D1_ANTIALIAS_MODE_ALIASED);
+    // A row cut by that edge fades out over the last 20 DIP, so it reads as
+    // going on under the tray rather than a box clipped flush against its card.
+    ComPtr<ID2D1LinearGradientBrush> content_fade;
+    bool content_cut = false;
+    if (content_clip)
+        for (const auto& slot : slots)
+            if (slot.kind != SidebarSlot::TrayPanel && slot.rc.top < content_bottom && slot.rc.bottom > content_bottom + 0.5f) {
+                content_cut = true;
+                break;
+            }
+    if (content_cut) {
+        const D2D1_GRADIENT_STOP stops[] = {{0.0f, D2D1::ColorF(0, 0, 0, 1.0f)}, {1.0f, D2D1::ColorF(0, 0, 0, 0.0f)}};
+        ComPtr<ID2D1GradientStopCollection> stop_set;
+        if (FAILED(dc->CreateGradientStopCollection(stops, 2, &stop_set)) || !stop_set.get() ||
+            FAILED(dc->CreateLinearGradientBrush(
+                D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, content_bottom - 20.0f * scale_),
+                                                    D2D1::Point2F(0.0f, content_bottom)),
+                stop_set.get(), &content_fade)))
+            content_fade.reset();
+    }
+    const auto push_content = [&] {
+        if (!content_clip) return;
+        dc->PushAxisAlignedClip(content_rc, D2D1_ANTIALIAS_MODE_ALIASED);
+        if (content_fade.get())
+            dc->PushLayer(D2D1::LayerParameters1(content_rc, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                                 D2D1::IdentityMatrix(), 1.0f, content_fade.get()),
+                          nullptr);
+    };
+    const auto pop_content = [&] {
+        if (!content_clip) return;
+        if (content_fade.get()) dc->PopLayer();
+        dc->PopAxisAlignedClip();
+    };
+    push_content();
     if (folding && !rail_pass && !compact && glide > 0.0f) {
         // Each row (and section title) glides toward the rail cell it becomes:
         // its icon centre meets the rail icon centre by the end of the glide.
@@ -1188,9 +1221,9 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
         }
         if (slot.kind == SidebarSlot::TrayPanel) {
             // Shelf redesign: strip / drop / shelf.
-            if (content_clip) dc->PopAxisAlignedClip();
+            pop_content();
             DrawTrayShelf(vm, slot.rc, theme);
-            if (content_clip) dc->PushAxisAlignedClip(content_rc, D2D1_ANTIALIAS_MODE_ALIASED);
+            push_content();
             continue;
         }
         if (slot.kind == SidebarSlot::TrayRelease) continue;
@@ -1682,7 +1715,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
     }
 
 
-    if (content_clip) dc->PopAxisAlignedClip();
+    pop_content();
     if (favorites.bar.enabled && favorites.clip.bottom > favorites.clip.top) {
         dc->PushAxisAlignedClip(favorites.clip, D2D1_ANTIALIAS_MODE_ALIASED);
         painter_.DrawScrollbar(favorites.bar);

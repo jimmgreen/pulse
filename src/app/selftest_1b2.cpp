@@ -9596,6 +9596,22 @@ void TestDetailsPreviewInteraction() {
                 Check(renderer.HitTest(vm, window, cx, panel.bottom - 14 * scale).region !=
                     ui::HitTestResult::DetailsPreviewToggle,
                     L"preview layout: empty selection does not expose an inactive fold control");
+                if (height >= 720.0f) {
+                    // A document's preview leaves its name and the 打开 row in view.
+                    vm.details.has_selection = true;
+                    vm.details.path = L"C:\\docs\\AGENTS.md";
+                    vm.details.scroll_y = 0;
+                    int open_rows = 0;
+                    float open_bottom = 0.0f;
+                    for (float y = panel.top; y < panel.bottom; y += scale)
+                        if (renderer.HitTest(vm, window, panel.left + 32 * scale, y).region == ui::HitTestResult::DetailsOpen) {
+                            ++open_rows;
+                            open_bottom = y;
+                        }
+                    Check(open_rows >= 39 && open_bottom < panel.bottom - 4 * scale,
+                        L"preview layout: a document's preview leaves the name and the whole 打开 row in view");
+                    vm.details.path.clear();
+                }
             }
         }
     }
