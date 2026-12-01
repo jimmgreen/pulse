@@ -1,6 +1,7 @@
 #include "../ui/settings_page_ids.h"
 #include "extensions/native/command_contributions.h"
 #include "pane_layout_controls.h"
+#include "pane_layout.h"
 #include "../ui/view_zoom.h"
 #include "../ui/details_tree_drop.h"
 #include "file_click_controller.h"
@@ -467,13 +468,13 @@ bool UpdateSplitterDrag(AppState& s, int mx, int my) {
     }
     app::SplitContainer* node = s.splitterNodes[static_cast<size_t>(s.splitterDragIndex)];
     if (!node) return true;
-    app::ApplySplitRatio(*node, s.splitterParentBounds, 8.0f * s.scale,
+    app::ApplySplitRatio(*node, s.splitterParentBounds, app::SplitGapPx(s.scale),
                          static_cast<float>(mx), static_cast<float>(my));
     // Motion 4b: the divider holds at thirds and the middle within 12 px,
     // unless the panes' minimum sizes keep it from getting there.
     s.splitterSnap = 0.0f;
     {
-        const float gap = 8.0f * s.scale;
+        const float gap = app::SplitGapPx(s.scale);
         const D2D1_RECT_F& b = s.splitterParentBounds;
         const bool vertical = node->orientation == app::SplitOrientation::Vertical;
         const float span = (vertical ? b.right - b.left : b.bottom - b.top) - gap;

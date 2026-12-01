@@ -6,6 +6,7 @@
 #include "../ui/view_zoom.h"
 #include "extensions/native/package_commands.h"
 #include "drive_eject_ui.h"
+#include "pane_layout.h"
 #include "../fs/drive_kind.h"
 #include "group_selection_plan.h"
 #include "quick_preview_navigation.h"
@@ -6699,6 +6700,7 @@ void ApplySettingsEffects(AppState& s, app::SettingsEffect effects) {
         s.renderer.SetSidebarWidthDip(static_cast<float>(s.appPrefs.sidebar_width));
         s.renderer.SetSearchBarWidth(static_cast<float>(s.appPrefs.ui_search_width));
         s.renderer.SetPaneGapDip(static_cast<float>(s.appPrefs.ui_spacing));
+        app::SetSplitGapFromSpacing(s.appPrefs.ui_spacing);
         s.renderer.SetBarHeightDip(static_cast<float>(s.appPrefs.ui_bar_height));
     }
     if (app::HasEffect(effects, app::SettingsEffect::LayoutMetrics) || app::HasEffect(effects, app::SettingsEffect::RowHeight))

@@ -32,6 +32,7 @@
 #include "search_query.h"
 #include "../common/localization.h"
 #include "app_model.h"
+#include "pane_layout.h"
 #include "app_commands.h"
 #include "app_worker.h"
 #include "entry_sort.h"
@@ -5500,6 +5501,29 @@ void TestSplitLayout() {
     LayoutSplitTree(*restored, bounds, 8.0f, laid);
     Check(laid.size() == 2 && laid[0].second.right < 300.0f,
           L"layout: apply saved split ratio");
+    {
+        // 间距 drives the split gap (2x, at least 2 DIP); the smallest pane stays put.
+        auto gapped = MakePresetTree(LayoutPreset::TwoVertical, two);
+        float gaps[3]{}, smallest[3]{};
+        const int spacings[3] = {0, 4, 8};
+        for (int k = 0; k < 3; ++k) {
+            SetSplitGapFromSpacing(spacings[k]);
+            laid.clear();
+            LayoutWindowPanes(*gapped, bounds, 1.5f, laid);
+            gaps[k] = laid.size() == 2 ? laid[1].second.left - laid[0].second.right : -1.0f;
+            ApplySplitRatio(*gapped, bounds, SplitGapPx(1.5f), 1.0f, 400.0f);
+            laid.clear();
+            LayoutWindowPanes(*gapped, bounds, 1.5f, laid);
+            smallest[k] = laid.size() == 2 ? laid[0].second.right - laid[0].second.left : -1.0f;
+            gapped->ratio = 0.5f;
+        }
+        SetSplitGapFromSpacing(4);
+        Check(std::abs(gaps[0] - 3.0f) < .01f && std::abs(gaps[1] - 12.0f) < .01f && std::abs(gaps[2] - 24.0f) < .01f,
+              L"layout: the split gap follows 间距 (2x, at least 2 DIP)");
+        Check(std::abs(smallest[0] - smallest[1]) < 1.0f && std::abs(smallest[1] - smallest[2]) < 1.0f &&
+              std::abs(smallest[1] - 240.0f) < 1.0f,
+              L"layout: the smallest split pane stays 160 DIP whatever the gap");
+    }
 
     std::vector<Pane*> four{ &a, &b, &c, &d };
     auto grid = MakePresetTree(LayoutPreset::FourGrid, four);
@@ -10420,6 +10444,7 @@ int RunSelfTest1B2() {
         wcscmp(test_case, L"details-panels") == 0) {
         // Window layout geometry only: details panel, pane widths, sidebar side.
         TestDetailsPreviewInteraction();
+        TestSplitLayout();
         LogLine(L"\n== details-panels: %d passed, %d failed ==\n", g_pass, g_fail);
         if (g_log) { fclose(g_log); g_log = nullptr; }
         return g_fail ? 1 : 0;
