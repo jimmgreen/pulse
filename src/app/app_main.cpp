@@ -1901,6 +1901,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         s->renderer.SetRowActions(app::RowActionMask(s->ctxMenuPrefs.builtin_hidden,
             s->ctxMenuPrefs.BuiltinOrder(app::BuiltinMenuSurface::RowButtons)));
         s->renderer.SetThumbnailBadges(s->appPrefs.list_thumbnail_badges);
+    s->renderer.SetFolderCoverFull(s->appPrefs.folder_cover_full);
         s->renderer.SetFolderCardStyle(s->appPrefs.folder_card_style);
         s->renderer.SetFolderCardLook(s->appPrefs.folder_card_preset, s->appPrefs.folder_card_photos,
             s->appPrefs.folder_card_tags, s->appPrefs.folder_card_fan,

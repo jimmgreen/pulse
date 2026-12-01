@@ -6665,6 +6665,7 @@ BEGIN
     IDS_QUICK_PREVIEW_UNAVAILABLE_HINT "按 Enter 用默认应用打开"
     IDS_STORE_SWITCH_TO_STORE_BUILD "换成商店版"
     IDS_STORE_INSTALL_STORE_BUILD "安装商店版"
+    IDS_LIST_FOLDER_COVER_FULL "文件夹封面铺满"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13329,6 +13330,7 @@ BEGIN
     IDS_QUICK_PREVIEW_UNAVAILABLE_HINT "Press Enter to open it in its default app"
     IDS_STORE_SWITCH_TO_STORE_BUILD "Switch to store build"
     IDS_STORE_INSTALL_STORE_BUILD "Install store build"
+    IDS_LIST_FOLDER_COVER_FULL "Folder shows its own cover art"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.
