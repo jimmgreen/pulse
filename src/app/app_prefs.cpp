@@ -182,6 +182,7 @@ void AppPrefs::ResetToDefaults() {
     sidebar_width = 224;
     ui_search_width = 0;
     ui_spacing = ui::kUiSpacingDefault;
+    ui_bar_height = ui::kUiBarHeightDefault;
     address_search_current = false;
     address_search_content = false;
     content_scope = 0;
@@ -476,6 +477,7 @@ std::wstring AppPrefs::ToJson() const {
     out += L",\n  \"sidebar_width\":" + std::to_wstring(sidebar_width);
     out += L",\n  \"ui_search_width\":" + std::to_wstring(ui_search_width);
     out += L",\n  \"ui_spacing\":" + std::to_wstring(ui_spacing);
+    out += L",\n  \"ui_bar_height\":" + std::to_wstring(ui_bar_height);
     out += L",\n  \"address_search_current\":" + std::to_wstring(address_search_current);
     out += L",\n  \"address_search_content\":" + std::to_wstring(address_search_content);
     out += L",\n  \"content_scope\":" + std::to_wstring(content_scope);
@@ -849,6 +851,7 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     ui_search_width = pulse::json::ExtractInt(json, L"ui_search_width", 0);
     if (ui_search_width != 0) ui_search_width = ui::SnapUiMetric(2, ui_search_width);
     ui_spacing = ui::SnapUiMetric(4, pulse::json::ExtractInt(json, L"ui_spacing", ui::kUiSpacingDefault));
+    ui_bar_height = ui::SnapUiMetric(5, pulse::json::ExtractInt(json, L"ui_bar_height", ui::kUiBarHeightDefault));
     // The stored value is the user's intent; the window caps it while drawing.
     if (sidebar_width < static_cast<int>(ui::kSidebarMinWidthDip) ||
         sidebar_width > static_cast<int>(ui::kPanelWidthMaxDip)) sidebar_width = 224;

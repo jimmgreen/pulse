@@ -258,6 +258,7 @@ struct AppPrefs {
     int sidebar_width = 224; // DIPs
     int ui_search_width = 0; // 搜索框宽度 in DIPs (140..360); 0 = 自动, follows the window
     int ui_spacing = 4; // 间距: the gap around and between the panes, DIPs (0..8)
+    int ui_bar_height = 44; // 工具栏行高: the address and command rows, DIPs (36..52)
     bool address_search_current = false;
     bool address_search_content = false;
     // Unscoped content searches (content_scope_mode.h): 0 not chosen yet, which

@@ -6659,3 +6659,4 @@ UilSheetToolsHint	IDS_UIL_SHEET_TOOLS_HINT	8042	点按放到命令栏	Click to a
 UilSheetToolsNone	IDS_UIL_SHEET_TOOLS_NONE	8043	都已在命令栏上	All are on the bar	都已在命令列上
 UilSizeRadius	IDS_UIL_SIZE_RADIUS	8044	圆角	Corners	圓角
 UilSizeSpacing	IDS_UIL_SIZE_SPACING	8045	间距	Spacing	間距
+UilSizeBar	IDS_UIL_SIZE_BAR	8046	工具栏行高	Toolbar row height	工具列高度

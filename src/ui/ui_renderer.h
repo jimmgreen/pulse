@@ -190,7 +190,7 @@ public:
     bool CommandRowAtBottom() const { return CommandRowShown() && ui_chrome_.command_dock == 1; }
     // What the window keeps under the sidebar and panes: the status bar, and a
     // bottom command row. Settings pages draw no toolbar and use status_height_.
-    float BottomChromeHeight() const { return status_height_ + (CommandRowAtBottom() ? 44.0f * scale_ : 0.0f); }
+    float BottomChromeHeight() const { return status_height_ + (CommandRowAtBottom() ? bar_dip_ * scale_ : 0.0f); }
     bool SelectionChipFloats() const { return !embedded_ && !CommandRowShown() && ui_chrome_.selection_float; }
     // The floating selection chip (empty unless SelectionChipFloats and something is selected).
     ToolbarSelectionChip FloatingSelectionChip(float w, float h, int selected, int action_count) const;
@@ -239,7 +239,15 @@ public:
         return D2D1::RectF(a.right - 32 * scale_, a.top + 4 * scale_, a.right - 4 * scale_, a.bottom - 4 * scale_);
     }
     FavoritesBarLayout FavoritesBarLayoutAt(const WindowViewModel& vm, float window_width) const;
-    float NavigationHeightDip() const { return EmbeddedPickerLayout() ? 46.0f : 44.0f; }
+    float NavigationHeightDip() const { return EmbeddedPickerLayout() ? 46.0f : embedded_ ? 44.0f : bar_dip_; }
+    // 工具栏行高 (ui_bar_height): the address and command rows, 36..52 DIP.
+    void SetBarHeightDip(float dip) {
+        dip = std::clamp(dip, 36.0f, 52.0f);
+        if (bar_dip_ == dip) return;
+        bar_dip_ = dip;
+        SetScale(scale_);
+    }
+    float BarHeightDip() const { return embedded_ ? 44.0f : bar_dip_; }
     bool EmbeddedPickerLayout() const { return embedded_ && embedded_picker_layout_; }
     // 侧边栏通顶: a docked sidebar (and the assistant docked beside it) runs
     // from the title bar down; the address, command and favorites rows, and a
@@ -257,9 +265,9 @@ public:
     // New / Sort / Filter fold to icons (narrow toolbar, or 按钮文字 off).
     bool ToolbarCompact(float width) const { return !ui_chrome_.toolbar_labels || ToolbarSpan(width) < 600.0f * scale_; }
     float ToolbarHeightDip() const {
-        // Address row (44, unless it moved into the title bar) + command row (44).
+        // Address row (工具栏行高, unless it moved into the title bar) + command row.
         return (embedded_ ? NavigationHeightDip()
-                          : (TitleAddress() ? 0.0f : 44.0f) + (ui_chrome_.command_row && ui_chrome_.command_dock != 1 ? 44.0f : 0.0f)) +
+                          : (TitleAddress() ? 0.0f : bar_dip_) + (ui_chrome_.command_row && ui_chrome_.command_dock != 1 ? bar_dip_ : 0.0f)) +
                (favorites_bar_ ? kFavoritesBarHeightDip : 0.0f) +
                (embedded_ ? embedded_band_dip_ : 0.0f);
     }
@@ -1398,6 +1406,7 @@ private:
     UiChromeFlags ui_chrome_{};
     float search_min_dip_ = 0.0f;
     float search_pref_dip_ = 0.0f;
+    float bar_dip_ = 44.0f;  // 工具栏行高
     bool navigation_can_forward_ = false;
     mutable float title_brand_width_ = 0.0f;
     mutable bool title_brand_name_ = true;

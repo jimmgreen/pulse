@@ -101,7 +101,9 @@ constexpr ToggleDef kToggles[kLayoutPanelToggleCount] = {
 constexpr Sid kModeNames[3] = {Sid::SetupModeZen, Sid::SetupModeStandard, Sid::SetupModePro};
 constexpr const wchar_t* kModeKeys[3] = {L"Alt\u21E71", L"Alt\u21E72", L"Alt\u21E73"};
 constexpr Sid kSizeNames[kUiMetricCount] = {Sid::UilSizeSidebar, Sid::SettingsRowHeight, Sid::UilSizeSearch,
-                                            Sid::UilSizeRadius, Sid::UilSizeSpacing};
+                                            Sid::UilSizeRadius, Sid::UilSizeSpacing, Sid::UilSizeBar};
+// The sheet's order (the mockup's): 侧边栏宽度, 工具栏行高, 列表行高, 搜索框宽度, 圆角, 间距.
+constexpr int kSheetSizeOrder[kUiMetricCount] = {0, 5, 1, 2, 3, 4};
 constexpr Sid kPartNames[kLayoutPartCount] = {
     Sid::LayoutRowSidebar, Sid::LayoutTglTabs, Sid::UilPartCommands, Sid::LayoutTglDetails, Sid::LayoutTglStatus};
 
@@ -437,7 +439,7 @@ void LayoutPanel::LayoutSheet() {
     // 尺寸: label and value on one line, the track under them.
     sheet_section_y_[1] = y;
     y += kSectionDip * s;
-    for (int k = 0; k < kUiMetricCount; ++k) {
+    for (const int k : kSheetSizeOrder) {
         size_rc_[static_cast<size_t>(k)] = D2D1::RectF(left + 9.0f * s, y + 28.0f * s, right - 9.0f * s, y + 44.0f * s);
         y += kSheetSliderDip * s;
     }

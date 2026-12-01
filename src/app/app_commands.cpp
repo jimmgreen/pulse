@@ -6699,6 +6699,7 @@ void ApplySettingsEffects(AppState& s, app::SettingsEffect effects) {
         s.renderer.SetSidebarWidthDip(static_cast<float>(s.appPrefs.sidebar_width));
         s.renderer.SetSearchBarWidth(static_cast<float>(s.appPrefs.ui_search_width));
         s.renderer.SetPaneGapDip(static_cast<float>(s.appPrefs.ui_spacing));
+        s.renderer.SetBarHeightDip(static_cast<float>(s.appPrefs.ui_bar_height));
     }
     if (app::HasEffect(effects, app::SettingsEffect::LayoutMetrics) || app::HasEffect(effects, app::SettingsEffect::RowHeight))
         RefreshLayoutSurfaces(s);
@@ -6835,7 +6836,7 @@ ui::LayoutPanelState LayoutPanelStateOf(const AppState& s) {
     set(T::Zebra, p.list_zebra_rows);
     set(T::SelectionFloat, p.ui_selection_float);
     set(T::Extensions, p.show_file_extensions);
-    st.sizes = {p.sidebar_width, p.row_height, p.ui_search_width, p.ui_radius, p.ui_spacing};
+    st.sizes = {p.sidebar_width, p.row_height, p.ui_search_width, p.ui_radius, p.ui_spacing, p.ui_bar_height};
     using G = ui::LayoutPanelSegment;
     // Docked splits into left / right; floating and hidden follow.
     const int sidebar_mode = std::clamp(p.ui_sidebar_mode, 0, 2);
@@ -7408,7 +7409,7 @@ void SetLayoutSize(AppState& s, int metric, int value, bool done) {
     const int k = std::clamp(metric, 0, ui::kUiMetricCount - 1);
     value = ui::SnapUiMetric(k, value);
     int* const targets[ui::kUiMetricCount] = {&p.sidebar_width, &p.row_height, &p.ui_search_width, &p.ui_radius,
-                                              &p.ui_spacing};
+                                              &p.ui_spacing, &p.ui_bar_height};
     int& target = *targets[k];
     if (target != value) {
         target = value;

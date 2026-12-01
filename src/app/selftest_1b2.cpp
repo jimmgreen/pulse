@@ -9983,6 +9983,26 @@ void TestDetailsPreviewInteraction() {
             L"edit layout: 圆角 snaps to +8 and 间距 to 2, the panes move out by the gap they lost");
         SetLayoutSize(*es_state, 3, 0, true);
         SetLayoutSize(*es_state, 4, 4, true);
+        // 工具栏行高: both rows follow, the controls stay centred and shrink to bar - 8.
+        auto& es_r = es_state->renderer;
+        const auto es_bar_check = [&](float bar_dip) {
+            const float sc = es_r.Scale();
+            const D2D1_RECT_F band = es_r.CommandToolbarRect(1200.0f);
+            const auto lay = es_r.ToolbarLayoutAt(1200.0f, es_r.NewButtonWidthPx(false));
+            const float ch = (std::min)(32.0f, bar_dip - 8.0f) * sc;
+            return std::abs(es_r.BarHeightDip() - bar_dip) < 0.01f && std::abs(band.bottom - band.top - bar_dip * sc) < 0.5f &&
+                   std::abs(lay.create.bottom - lay.create.top - ch) < 0.5f &&
+                   std::abs((lay.create.top + lay.create.bottom) - (band.top + band.bottom)) < 1.0f &&
+                   (lay.search.right <= lay.search.left ||
+                    (lay.search.bottom <= band.top + 0.5f && lay.search.top >= band.top - bar_dip * sc - 0.5f));
+        };
+        SetLayoutSize(*es_state, 5, 37, true);
+        const bool es_bar36 = es_prefs.ui_bar_height == 36 && es_bar_check(36.0f);
+        SetLayoutSize(*es_state, 5, 52, true);
+        const bool es_bar52 = es_prefs.ui_bar_height == 52 && es_bar_check(52.0f);
+        SetLayoutSize(*es_state, 5, 44, true);
+        Check(es_bar36 && es_bar52 && es_bar_check(44.0f) && LayoutPanelStateFor(*es_state).sizes[5] == 44,
+            L"edit layout: 工具栏行高 36..52 sizes both rows, the controls stay centred and shrink to the row");
         es_prefs.ui_sidebar_side = 0;
         const RECT es_right = LayoutSheetBounds(*es_state);
         es_prefs.ui_sidebar_side = 1;

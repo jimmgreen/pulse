@@ -46,7 +46,7 @@ struct LayoutPanelState {
     std::array<int, kLayoutPanelSegmentCount> segments{};  // selected option per row
     std::array<uint8_t, kLayoutPanelSegmentCount> disabled{};  // bit k: option k greyed out and inert
     // 编辑布局 sheet: 侧边栏宽度, 列表行高, 搜索框宽度 (DIP; the last 0 = 自动).
-    std::array<int, kUiMetricCount> sizes{224, 34, 0, 0, kUiSpacingDefault};
+    std::array<int, kUiMetricCount> sizes{224, 34, 0, 0, kUiSpacingDefault, kUiBarHeightDefault};
     // 编辑布局 › 命令按钮: the first commands not on the command row (actions
     // before switches) and how many more 自定义… holds.
     std::vector<LayoutPanelTool> spare_tools;

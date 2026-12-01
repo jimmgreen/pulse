@@ -707,6 +707,16 @@ int main(int argc, char** argv) {
                   shape_again.ui_spacing == 0 && shape_again.FromJson(LR"({"ui_radius":5,"ui_spacing":5})") &&
                   shape_again.ui_radius == 4 && shape_again.ui_spacing == 6,
                   "UILAYOUT-38 out-of-range corners and gaps clamp and snap to their steps");
+            // 工具栏行高.
+            AppPrefs bar;
+            AppPrefs bar_again;
+            Check(bar.ui_bar_height == 44 && bar.FromJson(L"{}") && bar.ui_bar_height == 44,
+                  "UILAYOUT-39 the toolbar rows are 44 DIP in fresh and old profiles");
+            bar.ui_bar_height = 36;
+            Check(bar_again.FromJson(bar.ToJson()) && bar_again.ui_bar_height == 36 && pulse::app::UiLayoutDiff(bar).empty() &&
+                  bar_again.FromJson(LR"({"ui_bar_height":99})") && bar_again.ui_bar_height == 52 &&
+                  bar_again.FromJson(LR"({"ui_bar_height":47})") && bar_again.ui_bar_height == 48,
+                  "UILAYOUT-40 a toolbar row height round trips, is not a layout option, clamps and snaps");
         }
         // #58-7b: picture folders without a saved view open in Large icons.
         using pulse::app::IsPictureName;
