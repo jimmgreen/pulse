@@ -326,6 +326,8 @@ void RefreshLayoutSurfaces(AppState& s);
 void SetLayoutSize(AppState& s, int metric, int value, bool done);
 // 隐藏的区块: put a switched-off part back where it was.
 void RestoreLayoutPart(AppState& s, ui::LayoutPart part);
+// 命令按钮: a command (app::kToolbarToolIds index) put at the end of the command row.
+void PinLayoutTool(AppState& s, int tool);
 // 设置 › 界面布局: a click (index as HitTestResult::SettingsUiLayout, segment
 // rows 10 + row*3 + value, toggles 300+), and the page's view-model fields.
 void HandleUiLayoutSetting(AppState& s, int index);

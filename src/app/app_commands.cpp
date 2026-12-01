@@ -6856,6 +6856,14 @@ ui::LayoutPanelState LayoutPanelStateOf(const AppState& s) {
         : preset == app::LayoutPreset::TwoVertical ? 1 : preset == app::LayoutPreset::TwoHorizontal ? 2 : -1;
     st.segments[static_cast<size_t>(G::ExtDock)] = std::clamp(p.ui_extension_dock, 0, 1);
     st.segments[static_cast<size_t>(G::SidebarFull)] = p.ui_sidebar_full ? 1 : 0;
+    // 命令按钮: the commands not on the command row, actions before switches.
+    constexpr size_t kSpareToolsShown = 11;
+    for (const bool toggles : {false, true})
+        for (size_t i = 0; i < std::size(kToolbarTools); ++i) {
+            if (kToolbarTools[i].toggle != toggles || ToolbarToolPinned(s, app::kToolbarToolIds[i])) continue;
+            if (st.spare_tools.size() >= kSpareToolsShown) { ++st.spare_more; continue; }
+            st.spare_tools.push_back({static_cast<int>(i), kToolbarTools[i].glyph, WithoutEllipsis(std::wstring(l10n::Get(kToolbarTools[i].label)))});
+        }
     if (sidebar_mode != 0) st.disabled[static_cast<size_t>(G::SidebarFull)] = 0b11;  // only a docked sidebar
     st.segments[static_cast<size_t>(G::Favorites)] = p.favorites_bar ? 1 : 0;
     return st;
@@ -7420,6 +7428,16 @@ void RestoreLayoutPart(AppState& s, ui::LayoutPart part) {
     }
 }
 
+void PinLayoutTool(AppState& s, int tool) {
+    if (tool < 0 || static_cast<size_t>(tool) >= app::kToolbarToolCount) return;
+    const std::wstring id(app::kToolbarToolIds[static_cast<size_t>(tool)]);
+    if (ToolbarToolPinned(s, id)) return;
+    s.appPrefs.toolbar_tools.push_back(id);  // at the end of the row, as 自定义工具栏 adds one
+    if (!s.isolatedTest) s.appPrefs.Save();
+    app::ForEachWindowSharingCore(s, [](AppState& window) { InvalidateRect(window.hwnd, nullptr, FALSE); });
+    RefreshLayoutSurfaces(s);
+}
+
 void ToggleLayoutSheet(AppState& s) {
     if (!s.layoutSheet) s.layoutSheet = std::make_unique<ui::LayoutPanel>();
     if (s.layoutSheet->IsOpen()) {
@@ -7433,6 +7451,8 @@ void ToggleLayoutSheet(AppState& s) {
     cb.on_segment = [&s](ui::LayoutPanelSegment g, int v) { SetLayoutSegment(s, g, v); };
     cb.on_size = [&s](int metric, int value, bool done) { SetLayoutSize(s, metric, value, done); };
     cb.on_restore = [&s](ui::LayoutPart part) { RestoreLayoutPart(s, part); };
+    cb.on_pin_tool = [&s](int tool) { PinLayoutTool(s, tool); };
+    cb.on_all_tools = [&s] { ShowToolbarCustomize(s, 0); };
     cb.on_closed = [hwnd = s.hwnd] { if (IsWindow(hwnd)) InvalidateRect(hwnd, nullptr, FALSE); };
     s.layoutSheet->ShowSheet(s.hwnd, LayoutSheetScreenBounds(s), s.darkMode, s.accentColor, LayoutPanelStateOf(s),
                              std::move(cb));

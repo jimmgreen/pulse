@@ -6654,3 +6654,6 @@ UilSheetHiddenNone	IDS_UIL_SHEET_HIDDEN_NONE	8037	所有区块都在窗口里	Ev
 UilPartCommands	IDS_UIL_PART_COMMANDS	8038	命令栏	Command bar	命令列
 UilSheetExtDock	IDS_UIL_SHEET_EXT_DOCK	8039	扩展面板	Extension panel	擴充面板
 UilSidebarFull	IDS_UIL_SIDEBAR_FULL	8040	侧边栏通顶	Full-height sidebar	側邊欄通頂
+UilSheetTools	IDS_UIL_SHEET_TOOLS	8041	命令按钮	Command buttons	命令按鈕
+UilSheetToolsHint	IDS_UIL_SHEET_TOOLS_HINT	8042	点按放到命令栏	Click to add to the bar	點按放到命令列
+UilSheetToolsNone	IDS_UIL_SHEET_TOOLS_NONE	8043	都已在命令栏上	All are on the bar	都已在命令列上

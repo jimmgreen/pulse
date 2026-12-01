@@ -463,6 +463,22 @@ void LayoutPanel::LayoutSheet() {
         rc = D2D1::RectF(cx, y, cx + cw, y + kSheetPartDip * s);
         cx += cw + 6.0f * s;
     }
+    y += kSheetPartDip * s;
+    // 命令按钮 (v5 备用区 · 命令按钮): the commands not on the command row as
+    // chips, then 自定义… for the rest; a click puts one at the row's end.
+    sheet_section_y_[4] = y;
+    y += kSectionDip * s;
+    cx = left;
+    const auto flow = [&](float cw) {
+        if (cx > left && cx + cw > right) { cx = left; y += kSheetPartDip * s + 6.0f * s; }
+        const D2D1_RECT_F rc = D2D1::RectF(cx, y, (std::min)(cx + cw, right), y + kSheetPartDip * s);
+        cx += cw + 6.0f * s;
+        return rc;
+    };
+    tool_rc_.assign(state_.spare_tools.size(), D2D1::RectF());
+    for (size_t i = 0; i < state_.spare_tools.size(); ++i)
+        tool_rc_[i] = flow(std::ceil(Measure(state_.spare_tools[i].label, caption_.get())) + 42.0f * s);
+    all_tools_rc_ = flow(std::ceil(Measure(l10n::Get(Sid::UilTbcOpen), caption_.get())) + 42.0f * s);
     y += kSheetPartDip * s + 16.0f * s;
     content_h_ = y + scroll_ - body_top;
     const float max_scroll = (std::max)(0.0f, content_h_ - (footer_y_ - body_top));
@@ -1007,6 +1023,12 @@ void LayoutPanel::OnClick(const Hit& hit) {
     case HitKind::Part:
         if (callbacks_.on_restore) callbacks_.on_restore(static_cast<LayoutPart>(hit.index));
         break;
+    case HitKind::Tool:
+        if (callbacks_.on_pin_tool) callbacks_.on_pin_tool(hit.index);
+        break;
+    case HitKind::AllTools:
+        if (callbacks_.on_all_tools) callbacks_.on_all_tools();
+        break;
     case HitKind::Size:  // handled as a drag
         break;
     case HitKind::None:
@@ -1222,14 +1244,19 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
     text_at(l10n::Get(Sid::UilSheetHint), D2D1::RectF(left, sheet_hint_y_, right, sheet_hint_y_ + 18.0f * s), caption_.get(),
             LpAlpha(theme.text_secondary, .85f), lead);
     // Section titles (v5 .esheet h6), with a hint at the right for 隐藏的区块.
-    static constexpr Sid kSections[4] = {Sid::Location, Sid::UilSecSize, Sid::LayoutPanelShow, Sid::UilSheetHidden};
-    for (int i = 0; i < 4; ++i) {
+    static constexpr Sid kSections[5] = {Sid::Location, Sid::UilSecSize, Sid::LayoutPanelShow, Sid::UilSheetHidden,
+                                         Sid::UilSheetTools};
+    for (int i = 0; i < 5; ++i) {
         const float top = sheet_section_y_[static_cast<size_t>(i)] + 14.0f * s;
         text_at(l10n::Get(kSections[i]), D2D1::RectF(left, top, right, top + 16.0f * s), caption_bold_.get(),
                 theme.text_secondary, lead);
         if (i == 3 && part_count_ > 0)
             text_at(l10n::Get(Sid::UilSheetHiddenHint), D2D1::RectF(left, top, right, top + 16.0f * s), small_.get(),
                     LpAlpha(theme.text_secondary, .75f), DWRITE_TEXT_ALIGNMENT_TRAILING);
+        if (i == 4)
+            text_at(l10n::Get(state_.spare_tools.empty() ? Sid::UilSheetToolsNone : Sid::UilSheetToolsHint),
+                    D2D1::RectF(left, top, right, top + 16.0f * s), small_.get(), LpAlpha(theme.text_secondary, .75f),
+                    DWRITE_TEXT_ALIGNMENT_TRAILING);
     }
     // 位置 rows.
     for (const LayoutPanelSegment row : kSheetRows) {
@@ -1314,6 +1341,20 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
         text_at(l10n::Get(kPartNames[static_cast<int>(parts_[static_cast<size_t>(i)])]),
                 D2D1::RectF(rc.left + 28.0f * s, rc.top, rc.right - 8.0f * s, rc.bottom), caption_.get(), fg, lead);
     }
+    // 命令按钮: each command's own glyph; 自定义… with the More dots, quieter.
+    const auto tool_chip = [&](const D2D1_RECT_F& rc, std::wstring_view glyph, std::wstring_view label, bool hot, bool quiet) {
+        const float radius = (rc.bottom - rc.top) / 2;
+        fill(rc, hot ? sel : quiet ? LpAlpha(track, 0.0f) : track, radius);
+        inset_ring(rc, hot ? LpAlpha(theme.accent, .45f) : track_edge, radius, line_w);
+        const D2D1_COLOR_F fg = hot ? accent_fg : quiet ? theme.text_secondary : theme.text;
+        painter_.DrawGlyph(std::wstring(glyph).c_str(),
+                           D2D1::RectF(rc.left + 9.0f * s, rc.top + 6.0f * s, rc.left + 25.0f * s, rc.bottom - 6.0f * s), fg);
+        text_at(label, D2D1::RectF(rc.left + 30.0f * s, rc.top, rc.right - 8.0f * s, rc.bottom), caption_.get(), fg, lead);
+    };
+    for (size_t i = 0; i < state_.spare_tools.size() && i < tool_rc_.size(); ++i)
+        tool_chip(tool_rc_[i], state_.spare_tools[i].glyph, state_.spare_tools[i].label,
+                  hover_.kind == HitKind::Tool && hover_.index == state_.spare_tools[i].id, false);
+    tool_chip(all_tools_rc_, L"\xE712", l10n::Get(Sid::UilTbcOpen), hover_.kind == HitKind::AllTools, true);
     dc->PopAxisAlignedClip();
     // A thin scroll thumb when the body is taller than the sheet.
     const float view_h = body_rc_.bottom - body_rc_.top;
@@ -1375,6 +1416,9 @@ LayoutPanel::Hit LayoutPanel::HitTestSheet(float x, float y) const {
     for (int i = 0; i < part_count_; ++i)
         if (InsideRect(part_rc_[static_cast<size_t>(i)], x, y))
             return {HitKind::Part, static_cast<int>(parts_[static_cast<size_t>(i)]), -1};
+    for (size_t i = 0; i < state_.spare_tools.size() && i < tool_rc_.size(); ++i)
+        if (InsideRect(tool_rc_[i], x, y)) return {HitKind::Tool, state_.spare_tools[i].id, -1};
+    if (InsideRect(all_tools_rc_, x, y)) return {HitKind::AllTools, -1, -1};
     return {};
 }
 

@@ -10,6 +10,7 @@
 #include <array>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace pulse::ui {
 
@@ -30,6 +31,13 @@ enum class LayoutPanelSegment : int { Sidebar, Commands, Address, Density, Detai
 inline constexpr int kLayoutPanelSegmentCount = static_cast<int>(LayoutPanelSegment::Count);
 inline constexpr int kLayoutPanelMaxOptions = 4;  // options in the widest row
 
+// 编辑布局 › 命令按钮: a command that is not on the command row.
+struct LayoutPanelTool {
+    int id = -1;          // app::kToolbarToolIds index
+    std::wstring glyph;
+    std::wstring label;
+};
+
 struct LayoutPanelState {
     int mode = 2;                // starting point: 0 专注, 1 标准, 2 工作台
     int changed = 0;             // options that differ from the mode's preset
@@ -38,6 +46,10 @@ struct LayoutPanelState {
     std::array<uint8_t, kLayoutPanelSegmentCount> disabled{};  // bit k: option k greyed out and inert
     // 编辑布局 sheet: 侧边栏宽度, 列表行高, 搜索框宽度 (DIP; the last 0 = 自动).
     std::array<int, 3> sizes{224, 34, 0};
+    // 编辑布局 › 命令按钮: the first commands not on the command row (actions
+    // before switches) and how many more 自定义… holds.
+    std::vector<LayoutPanelTool> spare_tools;
+    int spare_more = 0;
 };
 
 // 编辑布局 › 隐藏的区块: the window parts that are switched off, each put back
@@ -65,6 +77,10 @@ struct LayoutPanelCallbacks {
     // and a hidden part put back.
     std::function<void(int metric, int value, bool done)> on_size;
     std::function<void(LayoutPart)> on_restore;
+    // Sheet only: 命令按钮 — a command put at the end of the command row, and
+    // 自定义… (the toolbar's customize window).
+    std::function<void(int tool)> on_pin_tool;
+    std::function<void()> on_all_tools;
 };
 
 // A starting point's miniature window (installer MiniPreview); its height is
@@ -100,7 +116,7 @@ public:
     bool SaveSnapshot(const wchar_t* path);
 
 private:
-    enum class HitKind : uint8_t { None, Restore, Preset, Toggle, Segment, MoreSettings, Edit, Done, Size, Part };
+    enum class HitKind : uint8_t { None, Restore, Preset, Toggle, Segment, MoreSettings, Edit, Done, Size, Part, Tool, AllTools };
     struct Hit {
         HitKind kind = HitKind::None;
         int index = -1;
@@ -171,12 +187,14 @@ private:
     float scroll_ = 0.0f;
     float content_h_ = 0.0f;
     D2D1_RECT_F body_rc_{}, done_rc_{};
-    std::array<float, 4> sheet_section_y_{};  // 位置, 尺寸, 显示, 隐藏的区块
+    std::array<float, 5> sheet_section_y_{};  // 位置, 尺寸, 显示, 隐藏的区块, 命令按钮
     float sheet_hint_y_ = 0.0f;
     std::array<D2D1_RECT_F, 3> size_rc_{};  // slider tracks (the hit zone is taller)
     std::array<D2D1_RECT_F, kLayoutPartCount> part_rc_{};
     std::array<LayoutPart, kLayoutPartCount> parts_{};
     int part_count_ = 0;
+    std::vector<D2D1_RECT_F> tool_rc_;  // state_.spare_tools order
+    D2D1_RECT_F all_tools_rc_{};
     int drag_size_ = -1;
     int drag_value_ = 0;
 

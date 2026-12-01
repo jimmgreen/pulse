@@ -9857,6 +9857,23 @@ void TestDetailsPreviewInteraction() {
         ChooseLayoutPanelSegment(*lp_state, LpSeg::SidebarFull, 0);
         Check(lp_full_on && lp_full_grey && !lp_prefs.ui_sidebar_full && lp_seg(LpSeg::SidebarFull) == 0,
             L"edit layout: 侧边栏通顶 turns on and off, and greys out while the sidebar is not docked");
+        const auto lp_tools_saved = lp_prefs.toolbar_tools;
+        lp_prefs.toolbar_tools.clear();
+        const ui::LayoutPanelState lp_spare = LayoutPanelStateFor(*lp_state);
+        const bool lp_spare_all = lp_spare.spare_tools.size() == 11 &&
+            static_cast<size_t>(lp_spare.spare_more) + lp_spare.spare_tools.size() == app::kToolbarToolCount &&
+            !lp_spare.spare_tools.front().label.empty() && !lp_spare.spare_tools.front().glyph.empty();
+        const int lp_first = lp_spare.spare_tools.empty() ? -1 : lp_spare.spare_tools.front().id;
+        PinLayoutTool(*lp_state, lp_first);
+        PinLayoutTool(*lp_state, lp_first);
+        const ui::LayoutPanelState lp_spare2 = LayoutPanelStateFor(*lp_state);
+        bool lp_spare_gone = lp_first >= 0;
+        for (const auto& t : lp_spare2.spare_tools) lp_spare_gone = lp_spare_gone && t.id != lp_first;
+        Check(lp_spare_all && lp_spare_gone && lp_prefs.toolbar_tools.size() == 1 &&
+              lp_prefs.toolbar_tools.back() == app::kToolbarToolIds[static_cast<size_t>(lp_first)] &&
+              static_cast<size_t>(lp_spare2.spare_more) + lp_spare2.spare_tools.size() == app::kToolbarToolCount - 1,
+            L"edit layout: 命令按钮 lists 11 commands not on the row, a click puts one at its end once");
+        lp_prefs.toolbar_tools = lp_tools_saved;
         // 窗格: the window's split, the second pane already owned so no folder loads.
         lp_state->pane = lp_state->window_tabs.NewTab(L"C:\\PulseLpPanes\\A").FocusedPane();
         if (app::LayoutTab* lp_layout = lp_state->window_tabs.Active(); lp_layout && lp_state->pane) {
