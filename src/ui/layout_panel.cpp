@@ -482,6 +482,14 @@ void LayoutPanel::LayoutSheet() {
     for (size_t i = 0; i < state_.spare_tools.size(); ++i)
         tool_rc_[i] = flow(std::ceil(Measure(state_.spare_tools[i].label, caption_.get())) + 42.0f * s);
     all_tools_rc_ = flow(std::ceil(Measure(l10n::Get(Sid::UilTbcOpen), caption_.get())) + 42.0f * s);
+    y += kSheetPartDip * s;
+    // 标题栏按钮 (v5 备用区 · 标题栏按钮): the hidden ones; a click shows one again.
+    sheet_section_y_[5] = y;
+    y += kSectionDip * s;
+    cx = left;
+    title_rc_.assign(state_.spare_titles.size(), D2D1::RectF());
+    for (size_t i = 0; i < state_.spare_titles.size(); ++i)
+        title_rc_[i] = flow(std::ceil(Measure(state_.spare_titles[i].label, caption_.get())) + 42.0f * s);
     y += kSheetPartDip * s + 16.0f * s;
     content_h_ = y + scroll_ - body_top;
     const float max_scroll = (std::max)(0.0f, content_h_ - (footer_y_ - body_top));
@@ -1032,6 +1040,9 @@ void LayoutPanel::OnClick(const Hit& hit) {
     case HitKind::AllTools:
         if (callbacks_.on_all_tools) callbacks_.on_all_tools();
         break;
+    case HitKind::Title:
+        if (callbacks_.on_show_title) callbacks_.on_show_title(hit.index);
+        break;
     case HitKind::Size:  // handled as a drag
         break;
     case HitKind::None:
@@ -1247,9 +1258,9 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
     text_at(l10n::Get(Sid::UilSheetHint), D2D1::RectF(left, sheet_hint_y_, right, sheet_hint_y_ + 18.0f * s), caption_.get(),
             LpAlpha(theme.text_secondary, .85f), lead);
     // Section titles (v5 .esheet h6), with a hint at the right for 隐藏的区块.
-    static constexpr Sid kSections[5] = {Sid::Location, Sid::UilSecSize, Sid::LayoutPanelShow, Sid::UilSheetHidden,
-                                         Sid::UilSheetTools};
-    for (int i = 0; i < 5; ++i) {
+    static constexpr Sid kSections[6] = {Sid::Location, Sid::UilSecSize, Sid::LayoutPanelShow, Sid::UilSheetHidden,
+                                         Sid::UilSheetTools, Sid::UilSecTitle};
+    for (int i = 0; i < 6; ++i) {
         const float top = sheet_section_y_[static_cast<size_t>(i)] + 14.0f * s;
         text_at(l10n::Get(kSections[i]), D2D1::RectF(left, top, right, top + 16.0f * s), caption_bold_.get(),
                 theme.text_secondary, lead);
@@ -1260,6 +1271,9 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
             text_at(l10n::Get(state_.spare_tools.empty() ? Sid::UilSheetToolsNone : Sid::UilSheetToolsHint),
                     D2D1::RectF(left, top, right, top + 16.0f * s), small_.get(), LpAlpha(theme.text_secondary, .75f),
                     DWRITE_TEXT_ALIGNMENT_TRAILING);
+        if (i == 5 && !state_.spare_titles.empty())
+            text_at(l10n::Get(Sid::UilSheetTitlesHint), D2D1::RectF(left, top, right, top + 16.0f * s), small_.get(),
+                    LpAlpha(theme.text_secondary, .75f), DWRITE_TEXT_ALIGNMENT_TRAILING);
     }
     // 位置 rows.
     for (const LayoutPanelSegment row : kSheetRows) {
@@ -1361,6 +1375,15 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
         tool_chip(tool_rc_[i], state_.spare_tools[i].glyph, state_.spare_tools[i].label,
                   hover_.kind == HitKind::Tool && hover_.index == state_.spare_tools[i].id, false);
     tool_chip(all_tools_rc_, L"\xE712", l10n::Get(Sid::UilTbcOpen), hover_.kind == HitKind::AllTools, true);
+    // 标题栏按钮: chips with the title bar's own glyphs, or a quiet line.
+    if (state_.spare_titles.empty()) {
+        const float top = sheet_section_y_[5] + kSectionDip * s;
+        text_at(l10n::Get(Sid::UilSheetTitlesNone), D2D1::RectF(left, top, right, top + kSheetPartDip * s), caption_.get(),
+                LpAlpha(theme.text_secondary, .75f), lead);
+    }
+    for (size_t i = 0; i < state_.spare_titles.size() && i < title_rc_.size(); ++i)
+        tool_chip(title_rc_[i], state_.spare_titles[i].glyph, state_.spare_titles[i].label,
+                  hover_.kind == HitKind::Title && hover_.index == state_.spare_titles[i].id, false);
     dc->PopAxisAlignedClip();
     // A thin scroll thumb when the body is taller than the sheet.
     const float view_h = body_rc_.bottom - body_rc_.top;
@@ -1425,6 +1448,8 @@ LayoutPanel::Hit LayoutPanel::HitTestSheet(float x, float y) const {
     for (size_t i = 0; i < state_.spare_tools.size() && i < tool_rc_.size(); ++i)
         if (InsideRect(tool_rc_[i], x, y)) return {HitKind::Tool, state_.spare_tools[i].id, -1};
     if (InsideRect(all_tools_rc_, x, y)) return {HitKind::AllTools, -1, -1};
+    for (size_t i = 0; i < state_.spare_titles.size() && i < title_rc_.size(); ++i)
+        if (InsideRect(title_rc_[i], x, y)) return {HitKind::Title, state_.spare_titles[i].id, -1};
     return {};
 }
 

@@ -10003,6 +10003,17 @@ void TestDetailsPreviewInteraction() {
         SetLayoutSize(*es_state, 5, 44, true);
         Check(es_bar36 && es_bar52 && es_bar_check(44.0f) && LayoutPanelStateFor(*es_state).sizes[5] == 44,
             L"edit layout: 工具栏行高 36..52 sizes both rows, the controls stay centred and shrink to the row");
+        const std::wstring es_titles_saved = es_prefs.ui_title_buttons;
+        es_prefs.ui_title_buttons = L"win,layout,settings,|,-theme,-ai";
+        const ui::LayoutPanelState es_tt = LayoutPanelStateFor(*es_state);
+        const bool es_tt_two = es_tt.spare_titles.size() == 2 && es_tt.spare_titles[0].id == 3 &&
+                               es_tt.spare_titles[1].id == 4 && !es_tt.spare_titles[0].label.empty();
+        ShowLayoutTitleButton(*es_state, 3);
+        const ui::LayoutPanelState es_tt2 = LayoutPanelStateFor(*es_state);
+        Check(es_tt_two && es_prefs.ui_title_buttons == L"win,layout,settings,|,theme,-ai" &&
+              es_tt2.spare_titles.size() == 1 && es_tt2.spare_titles[0].id == 4,
+            L"edit layout: 标题栏按钮 lists the hidden buttons in order, a click shows one again in its place");
+        es_prefs.ui_title_buttons = es_titles_saved;
         es_prefs.ui_sidebar_side = 0;
         const RECT es_right = LayoutSheetBounds(*es_state);
         es_prefs.ui_sidebar_side = 1;

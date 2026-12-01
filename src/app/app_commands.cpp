@@ -6866,6 +6866,19 @@ ui::LayoutPanelState LayoutPanelStateOf(const AppState& s) {
             if (st.spare_tools.size() >= kSpareToolsShown) { ++st.spare_more; continue; }
             st.spare_tools.push_back({static_cast<int>(i), kToolbarTools[i].glyph, WithoutEllipsis(std::wstring(l10n::Get(kToolbarTools[i].label)))});
         }
+    // 标题栏按钮: the hidden ones, in their saved order, with the title bar's glyphs.
+    static constexpr const wchar_t* kTitleGlyphs[] = {ui::command_icons::kGlyphWinSwitch, ui::command_icons::kGlyphUiLayout,
+                                                      L"\xE713", L"\xE793", L"\xE99A"};
+    static constexpr l10n::StringId kTitleNames[] = {l10n::StringId::WindowManage, l10n::StringId::TitleBtnLayout,
+                                                     l10n::StringId::Settings, l10n::StringId::TooltipToggleTheme,
+                                                     l10n::StringId::AiAsstTitle};
+    static_assert(std::size(kTitleGlyphs) == app::kTitleButtonIds.size() && std::size(kTitleNames) == app::kTitleButtonIds.size());
+    for (const auto& b : app::ParseTitleButtons(p.ui_title_buttons)) {
+        if (b.Divider() || b.shown) continue;
+        for (size_t k = 0; k < app::kTitleButtonIds.size(); ++k)
+            if (b.id == app::kTitleButtonIds[k])
+                st.spare_titles.push_back({static_cast<int>(k), std::wstring(kTitleGlyphs[k]), std::wstring(l10n::Get(kTitleNames[k]))});
+    }
     if (sidebar_mode != 0) st.disabled[static_cast<size_t>(G::SidebarFull)] = 0b11;  // only a docked sidebar
     st.segments[static_cast<size_t>(G::Favorites)] = p.favorites_bar ? 1 : 0;
     return st;
@@ -7447,6 +7460,18 @@ void PinLayoutTool(AppState& s, int tool) {
     RefreshLayoutSurfaces(s);
 }
 
+void ShowLayoutTitleButton(AppState& s, int kind) {
+    if (kind < 0 || static_cast<size_t>(kind) >= app::kTitleButtonIds.size()) return;
+    auto buttons = app::ParseTitleButtons(s.appPrefs.ui_title_buttons);
+    bool changed = false;
+    for (auto& b : buttons)
+        if (b.id == app::kTitleButtonIds[static_cast<size_t>(kind)] && !b.shown) b.shown = changed = true;
+    if (!changed) return;
+    s.appPrefs.ui_title_buttons = app::FormatTitleButtons(buttons);  // in its saved place
+    CommitUiLayout(s, app::SettingsEffect::None);
+    app::ForEachWindowSharingCore(s, [](AppState& window) { InvalidateRect(window.hwnd, nullptr, FALSE); });
+}
+
 void ToggleLayoutSheet(AppState& s) {
     if (!s.layoutSheet) s.layoutSheet = std::make_unique<ui::LayoutPanel>();
     if (s.layoutSheet->IsOpen()) {
@@ -7462,6 +7487,7 @@ void ToggleLayoutSheet(AppState& s) {
     cb.on_restore = [&s](ui::LayoutPart part) { RestoreLayoutPart(s, part); };
     cb.on_pin_tool = [&s](int tool) { PinLayoutTool(s, tool); };
     cb.on_all_tools = [&s] { ShowToolbarCustomize(s, 0); };
+    cb.on_show_title = [&s](int kind) { ShowLayoutTitleButton(s, kind); };
     cb.on_closed = [hwnd = s.hwnd] { if (IsWindow(hwnd)) InvalidateRect(hwnd, nullptr, FALSE); };
     s.layoutSheet->ShowSheet(s.hwnd, LayoutSheetScreenBounds(s), s.darkMode, s.accentColor, LayoutPanelStateOf(s),
                              std::move(cb));

@@ -328,6 +328,8 @@ void SetLayoutSize(AppState& s, int metric, int value, bool done);
 void RestoreLayoutPart(AppState& s, ui::LayoutPart part);
 // 命令按钮: a command (app::kToolbarToolIds index) put at the end of the command row.
 void PinLayoutTool(AppState& s, int tool);
+// 标题栏按钮: a hidden title bar button (app::kTitleButtonIds index) shown again in its place.
+void ShowLayoutTitleButton(AppState& s, int kind);
 // 设置 › 界面布局: a click (index as HitTestResult::SettingsUiLayout, segment
 // rows 10 + row*3 + value, toggles 300+), and the page's view-model fields.
 void HandleUiLayoutSetting(AppState& s, int index);

@@ -6633,6 +6633,8 @@ BEGIN
     IDS_UIL_SIZE_RADIUS "圆角"
     IDS_UIL_SIZE_SPACING "间距"
     IDS_UIL_SIZE_BAR "工具栏行高"
+    IDS_UIL_SHEET_TITLES_HINT "点按放回标题栏"
+    IDS_UIL_SHEET_TITLES_NONE "所有按钮都在标题栏上"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13265,6 +13267,8 @@ BEGIN
     IDS_UIL_SIZE_RADIUS "Corners"
     IDS_UIL_SIZE_SPACING "Spacing"
     IDS_UIL_SIZE_BAR "Toolbar row height"
+    IDS_UIL_SHEET_TITLES_HINT "Click to put back"
+    IDS_UIL_SHEET_TITLES_NONE "All buttons are on the title bar"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.
