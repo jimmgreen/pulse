@@ -418,6 +418,11 @@ void LayoutPanel::LayoutSheet() {
     restore_rc_ = state_.changed > 0
         ? D2D1::RectF(done_rc_.left - 8.0f * s - restore_w, done_rc_.top, done_rc_.left - 8.0f * s, done_rc_.bottom)
         : D2D1::RectF();
+    // 导出为主题包 sits at the footer's left (v5 .es-foot), while it fits.
+    const float export_w = (std::max)(96.0f * s, painter_.MeasureButtonWidth(l10n::Get(Sid::UilExportPack)));
+    const float export_right = (state_.changed > 0 ? restore_rc_.left : done_rc_.left) - 8.0f * s;
+    export_rc_ = left + export_w <= export_right
+        ? D2D1::RectF(left, done_rc_.top, left + export_w, done_rc_.bottom) : D2D1::RectF();
     edit_rc_ = more_rc_ = D2D1::RectF();
     // Body: scrolls between the header and the footer.
     const float body_top = card.top + kSheetHeaderDip * s;
@@ -1065,6 +1070,9 @@ void LayoutPanel::OnClick(const Hit& hit) {
     case HitKind::Status:
         if (callbacks_.on_show_status) callbacks_.on_show_status(hit.index);
         break;
+    case HitKind::ExportPack:
+        if (callbacks_.on_export_pack) callbacks_.on_export_pack();
+        break;
     case HitKind::Size:  // handled as a drag
         break;
     case HitKind::None:
@@ -1459,6 +1467,15 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
             restore.state.pressed = restore.state.hovered && pressed_.kind == HitKind::Restore;
             painter_.DrawButton(restore);
         }
+        if (export_rc_.right > export_rc_.left) {
+            fluent::ButtonSpec pack{};
+            pack.bounds = export_rc_;
+            const std::wstring pack_text = l10n::Get(Sid::UilExportPack);
+            pack.text = pack_text;
+            pack.state.hovered = hover_.kind == HitKind::ExportPack;
+            pack.state.pressed = pack.state.hovered && pressed_.kind == HitKind::ExportPack;
+            painter_.DrawButton(pack);
+        }
         fluent::ButtonSpec done{};
         done.bounds = done_rc_;
         const std::wstring done_text = l10n::Get(Sid::ToolbarDone);
@@ -1473,6 +1490,7 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
 LayoutPanel::Hit LayoutPanel::HitTestSheet(float x, float y) const {
     if (InsideRect(done_rc_, x, y)) return {HitKind::Done, -1, -1};
     if (state_.changed > 0 && InsideRect(restore_rc_, x, y)) return {HitKind::Restore, state_.mode, -1};
+    if (export_rc_.right > export_rc_.left && InsideRect(export_rc_, x, y)) return {HitKind::ExportPack, -1, -1};
     if (!InsideRect(body_rc_, x, y)) return {};
     for (const LayoutPanelSegment row : kSheetRows) {
         const int r = static_cast<int>(row);

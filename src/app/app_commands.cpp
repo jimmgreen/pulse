@@ -7197,10 +7197,57 @@ void ExportUiProfile(AppState& s) {
     if (!pulse::WriteUtf8FileAtomic(file, BuildUiProfile(s.appPrefs) + L"\n")) MessageBeep(MB_ICONWARNING);
 }
 
+// 编辑布局 › 导出为主题包 (concept v5): a declarative pack folder — no code —
+// with manifest.json (contributes.layouts) and layouts/main.json, which is
+// the 界面方案 profile; 导入 reads either file. Opens the folder when done.
+std::wstring BuildUiPackManifest(const std::wstring& id, const std::wstring& name) {
+    std::wstring o = L"{\n  \"apiVersion\": 1";
+    o += L",\n  \"id\": \"" + id + L"\"";
+    o += L",\n  \"name\": \"" + name + L"\"";
+    o += L",\n  \"showcase\": { \"version\": \"1.0.0\", \"category\": \"layout\" }";
+    o += L",\n  \"contributes\": {\n    \"layouts\": [\n      { \"id\": \"main\", \"name\": \"" + name +
+         L"\", \"path\": \"layouts/main.json\" }\n    ]\n  }\n}\n";
+    return o;
+}
+
+void ExportUiPack(AppState& s) {
+    std::wstring parent;
+    if (!PickFolder(s, parent, l10n::Get(l10n::StringId::UilExportPack).c_str(), L"theme_pack") || parent.empty()) return;
+    SYSTEMTIME t{};
+    GetLocalTime(&t);
+    wchar_t stamp[32]{};
+    swprintf_s(stamp, L"%04u%02u%02u-%02u%02u", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute);
+    const std::wstring name = l10n::Get(l10n::StringId::UilPackName);
+    if (!parent.empty() && parent.back() != L'\\') parent += L'\\';
+    std::wstring folder = parent + name;
+    for (int n = 2; GetFileAttributesW(folder.c_str()) != INVALID_FILE_ATTRIBUTES && n < 100; ++n)
+        folder = parent + name + L" (" + std::to_wstring(n) + L")";
+    const bool ok = CreateDirectoryW(folder.c_str(), nullptr) &&
+        CreateDirectoryW((folder + L"\\layouts").c_str(), nullptr) &&
+        pulse::WriteUtf8FileAtomic(folder + L"\\layouts\\main.json", BuildUiProfile(s.appPrefs) + L"\n") &&
+        pulse::WriteUtf8FileAtomic(folder + L"\\manifest.json",
+                                   BuildUiPackManifest(std::wstring(L"user.layout-") + stamp, name));
+    if (!ok) {
+        MessageBoxW(s.hwnd, l10n::Get(l10n::StringId::UilExportPackFail).c_str(), L"Pulse", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    NavigateTo(s, folder);
+}
+
 void ImportUiProfile(AppState& s) {
     std::wstring file, text;
     if (!PickJsonFile(s.hwnd, false, nullptr, file)) return;
     namespace J = pulse::json;
+    // A theme pack's manifest.json: follow its layout (inside the pack only).
+    if (pulse::ReadUtf8File(file, text) && text.find(L"\"pulseUiProfile\"") == std::wstring::npos &&
+        text.find(L"\"layouts\"") != std::wstring::npos) {
+        std::wstring rel = J::ExtractString(text, L"path", L"");
+        std::replace(rel.begin(), rel.end(), L'/', L'\\');
+        const auto slash = file.find_last_of(L"\\/");
+        if (!rel.empty() && rel.find(L"..") == std::wstring::npos && rel.find(L':') == std::wstring::npos &&
+            rel[0] != L'\\' && slash != std::wstring::npos)
+            file = file.substr(0, slash + 1) + rel;
+    }
     const std::wstring base = pulse::ReadUtf8File(file, text) && text.find(L"\"pulseUiProfile\"") != std::wstring::npos
         ? J::ExtractString(text, L"base", L"") : L"";
     if (base != L"zen" && base != L"standard" && base != L"pro") {
@@ -7579,6 +7626,7 @@ void ToggleLayoutSheet(AppState& s) {
     cb.on_show_title = [&s](int kind) { ShowLayoutTitleButton(s, kind); };
     cb.on_show_section = [&s](int section) { ShowLayoutSidebarSection(s, section); };
     cb.on_show_status = [&s](int item) { ShowLayoutStatusItem(s, item); };
+    cb.on_export_pack = [&s] { ExportUiPack(s); };
     cb.on_closed = [hwnd = s.hwnd] { if (IsWindow(hwnd)) InvalidateRect(hwnd, nullptr, FALSE); };
     s.layoutSheet->ShowSheet(s.hwnd, LayoutSheetScreenBounds(s), s.darkMode, s.accentColor, LayoutPanelStateOf(s),
                              std::move(cb));

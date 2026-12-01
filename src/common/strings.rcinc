@@ -6645,6 +6645,9 @@ BEGIN
     IDS_UIL_SHEET_STATUS_HINT "点按放回状态栏"
     IDS_UIL_SHEET_STATUS_NONE "所有项目都在状态栏上"
     IDS_UIL_ST_HIDE_BAR "隐藏状态栏"
+    IDS_UIL_EXPORT_PACK "导出为主题包"
+    IDS_UIL_EXPORT_PACK_FAIL "无法在这个文件夹里写入主题包，请换一个位置。"
+    IDS_UIL_PACK_NAME "我的布局"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13289,6 +13292,9 @@ BEGIN
     IDS_UIL_SHEET_STATUS_HINT "Click to put back"
     IDS_UIL_SHEET_STATUS_NONE "All items are on the status bar"
     IDS_UIL_ST_HIDE_BAR "Hide status bar"
+    IDS_UIL_EXPORT_PACK "Export as theme pack"
+    IDS_UIL_EXPORT_PACK_FAIL "Couldn't write the theme pack in this folder. Choose another place."
+    IDS_UIL_PACK_NAME "My layout"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

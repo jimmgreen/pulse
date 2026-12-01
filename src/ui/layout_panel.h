@@ -94,6 +94,8 @@ struct LayoutPanelCallbacks {
     std::function<void(int section)> on_show_section;
     // Sheet only: 状态栏 — a switched-off status bar item shown again.
     std::function<void(int item)> on_show_status;
+    // Sheet only: 导出为主题包 — the current layout as a declarative pack.
+    std::function<void()> on_export_pack;
 };
 
 // A starting point's miniature window (installer MiniPreview); its height is
@@ -129,7 +131,7 @@ public:
     bool SaveSnapshot(const wchar_t* path);
 
 private:
-    enum class HitKind : uint8_t { None, Restore, Preset, Toggle, Segment, MoreSettings, Edit, Done, Size, Part, Tool, AllTools, Title, Section, Status };
+    enum class HitKind : uint8_t { None, Restore, Preset, Toggle, Segment, MoreSettings, Edit, Done, Size, Part, Tool, AllTools, Title, Section, Status, ExportPack };
     struct Hit {
         HitKind kind = HitKind::None;
         int index = -1;
@@ -193,6 +195,7 @@ private:
     float footer_y_ = 0.0f;
     D2D1_RECT_F more_rc_{};
     D2D1_RECT_F edit_rc_{};
+    D2D1_RECT_F export_rc_{};   // sheet footer: 导出为主题包
 
     // 编辑布局 sheet.
     bool sheet_ = false;

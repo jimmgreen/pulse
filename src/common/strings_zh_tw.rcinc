@@ -6643,4 +6643,7 @@ BEGIN
     IDS_UIL_SHEET_STATUS_HINT "點按放回狀態列"
     IDS_UIL_SHEET_STATUS_NONE "所有項目都在狀態列上"
     IDS_UIL_ST_HIDE_BAR "隱藏狀態列"
+    IDS_UIL_EXPORT_PACK "匯出為主題包"
+    IDS_UIL_EXPORT_PACK_FAIL "無法在這個資料夾裡寫入主題包，請換一個位置。"
+    IDS_UIL_PACK_NAME "我的版面"
 END

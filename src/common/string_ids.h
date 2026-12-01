@@ -6658,5 +6658,8 @@
 #define IDS_UIL_SHEET_STATUS_HINT                                                        8056
 #define IDS_UIL_SHEET_STATUS_NONE                                                        8057
 #define IDS_UIL_ST_HIDE_BAR                                                              8058
+#define IDS_UIL_EXPORT_PACK                                                              8059
+#define IDS_UIL_EXPORT_PACK_FAIL                                                         8060
+#define IDS_UIL_PACK_NAME                                                                8061
 
 #endif  // PULSE_STRING_IDS_H
