@@ -1240,7 +1240,8 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             sm.star_dest = slot.rc;
             sm.star_dest_epoch = sm.count_epoch;
         }
-        if (!item.path.empty() && slot.kind != SidebarSlot::Drive && !item.tab_row) {
+        // Folder-tree rows carry no count, so they keep no roll state either.
+        if (!item.path.empty() && slot.kind != SidebarSlot::Drive && !item.tab_row && !item.tree_child) {
             std::wstring now_count;
             if (item.path == L"pulse:recycle") now_count = item.detail;
             else if (item.show_count || item.count > 0) now_count = std::to_wstring((std::min)(item.count, 99));
@@ -1328,6 +1329,37 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             state.hovered = false;
             state.pressed = false;
         }
+        // The row's expand chevron: hover plate, then the glyph turning
+        // (Snappy) instead of swapping. Folder rows and drive rows share it.
+        const auto draw_chevron = [&](const D2D1_RECT_F& expand_rc) {
+            const bool expand_hot = IsHovered(vm, HitTestResult::SidebarItemExpand, slot.run);
+            if (expand_hot) {
+                MakeBrush(dc, theme.fill_hover, brFillHover_);
+                FillRoundedRect(dc, brFillHover_.get(), expand_rc.left, expand_rc.top,
+                    expand_rc.right - expand_rc.left, expand_rc.bottom - expand_rc.top,
+                    4.0f * scale_);
+            }
+            // The chevron turns (Snappy) instead of swapping glyphs.
+            const float angle = IsHighContrast() ? (item.expanded ? 90.0f : 0.0f)
+                : ChevronAngle(sm, std::to_wstring(slot.group) + L"|" + item.path, item.expanded,
+                               motion_now_, sidebar_moving);
+            if (angle <= 0.01f || angle >= 89.99f) {
+                DrawIconText(expand_rc.left, expand_rc.top,
+                    expand_rc.right - expand_rc.left, expand_rc.bottom - expand_rc.top,
+                    item.expanded ? kIconChevronDown : kIconChevronRight,
+                    item.expanded ? L"v" : L">", theme.text_secondary, 0.68f);
+            } else {
+                D2D1_MATRIX_3X2_F saved{};
+                dc->GetTransform(&saved);
+                const D2D1_POINT_2F center = D2D1::Point2F((expand_rc.left + expand_rc.right) * 0.5f,
+                                                           (expand_rc.top + expand_rc.bottom) * 0.5f);
+                dc->SetTransform(D2D1::Matrix3x2F::Rotation(angle, center) * saved);
+                DrawIconText(expand_rc.left, expand_rc.top,
+                    expand_rc.right - expand_rc.left, expand_rc.bottom - expand_rc.top,
+                    kIconChevronRight, L">", theme.text_secondary, 0.68f);
+                dc->SetTransform(saved);
+            }
+        };
         if (slot.kind == SidebarSlot::Drive) {
             fluent::DriveSidebarItemSpec drive;
             drive.bounds = slot.rc;
@@ -1340,6 +1372,10 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             drive.state = state;
             drive.drop_target = slot.run == vm.sidebar_drop_index;
             drive.icon_color = item.icon_color;
+            // A drive opens as a folder tree too: its texts stop short of the chevron.
+            const auto drive_expand_rc = SidebarExpandRect(slot.rc, scale_);
+            if (item.expandable)
+                drive.trailing_reserve = (std::max)(0.0f, (slot.rc.right - drive_expand_rc.left) - 8.0f * scale_);
             const int drive_svg = FluentSvgIdForGlyph(item.icon_glyph);
             drive.skip_glyph = !IsHighContrast() && drive_svg != 0 && EnsureFluentSvg(drive_svg, true);
             painter_.DrawDriveSidebarItem(drive);
@@ -1347,6 +1383,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                 DrawFluentSvg(drive_svg, painter_.DriveSidebarItemIconRect(slot.rc),
                               1.0f, nullptr, true);
             }
+            if (item.expandable) draw_chevron(drive_expand_rc);
         } else {
             const bool heldPin = static_cast<int>(paint_k) == pin_slot;
             if (heldPin) {
@@ -1600,33 +1637,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                                  command_icons::kGlyphTopBar, L"", switch_hot ? theme.accent : theme.text_secondary,
                                  0.68f);
                 }
-                const bool expand_hot = IsHovered(vm, HitTestResult::SidebarItemExpand, slot.run);
-                if (expand_hot) {
-                    MakeBrush(dc, theme.fill_hover, brFillHover_);
-                    FillRoundedRect(dc, brFillHover_.get(), expand_rc.left, expand_rc.top,
-                        expand_rc.right - expand_rc.left, expand_rc.bottom - expand_rc.top,
-                        4.0f * scale_);
-                }
-                // The chevron turns (Snappy) instead of swapping glyphs.
-                const float angle = IsHighContrast() ? (item.expanded ? 90.0f : 0.0f)
-                    : ChevronAngle(sm, std::to_wstring(slot.group) + L"|" + item.path, item.expanded,
-                                   motion_now_, sidebar_moving);
-                if (angle <= 0.01f || angle >= 89.99f) {
-                    DrawIconText(expand_rc.left, expand_rc.top,
-                        expand_rc.right - expand_rc.left, expand_rc.bottom - expand_rc.top,
-                        item.expanded ? kIconChevronDown : kIconChevronRight,
-                        item.expanded ? L"v" : L">", theme.text_secondary, 0.68f);
-                } else {
-                    D2D1_MATRIX_3X2_F saved{};
-                    dc->GetTransform(&saved);
-                    const D2D1_POINT_2F center = D2D1::Point2F((expand_rc.left + expand_rc.right) * 0.5f,
-                                                               (expand_rc.top + expand_rc.bottom) * 0.5f);
-                    dc->SetTransform(D2D1::Matrix3x2F::Rotation(angle, center) * saved);
-                    DrawIconText(expand_rc.left, expand_rc.top,
-                        expand_rc.right - expand_rc.left, expand_rc.bottom - expand_rc.top,
-                        kIconChevronRight, L">", theme.text_secondary, 0.68f);
-                    dc->SetTransform(saved);
-                }
+                draw_chevron(expand_rc);
             }
         }
     }

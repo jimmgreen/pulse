@@ -3094,7 +3094,7 @@ void Painter::DrawDriveSidebarItem(const DriveSidebarItemSpec& spec) {
                                                         : theme_->text_disabled;
     auto content = spec.bounds;
     content.left += Px(10.0f);
-    content.right -= Px(10.0f);
+    content.right -= Px(10.0f) + (std::max)(0.0f, spec.trailing_reserve);
     content.top += Px(6.0f);
     content.bottom -= Px(8.0f);
     const float icon_slot = Px(16.0f);

@@ -387,6 +387,9 @@ struct DriveSidebarItemSpec {
     bool skip_glyph = false;
     D2D1_COLOR_F icon_color{};
     D2D1_COLOR_F bar_color{};
+    // Device pixels kept free at the right for a control drawn over the row
+    // (the sidebar's folder-tree chevron); the hover plate still spans it.
+    float trailing_reserve = 0.0f;
 };
 
 struct PaneHeaderSpec {

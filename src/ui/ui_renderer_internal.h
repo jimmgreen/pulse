@@ -821,7 +821,9 @@ void ClearTextWidthCache() {
                     }
                 }
                 for (int i = 0; i < static_cast<int>(group.items.size()); ++i) {
-                    if (group.items[i].starred_child) continue;
+                    // The rail shows each place once: no favorites' children
+                    // and no folder-tree rows.
+                    if (group.items[i].starred_child || group.items[i].tree_child) continue;
                     // Tags are a colored dot each, so their rail rows are shorter.
                     const float itemH = group.items[i].is_tag ? 32.0f * scale : rowH;
                     if (y + itemH > sb.bottom - trayH) {

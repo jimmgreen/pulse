@@ -39,6 +39,7 @@
 #include "shell_window_sync.h"
 #include "app_column_view.h"
 #include "app_details_tree.h"
+#include "sidebar_tree.h"
 #include "listing_selection_restore.h"
 #include "arrival_select.h"
 #include "content_navigation.h"
@@ -1881,6 +1882,7 @@ static bool ApplyWorkerResultToWindow(AppState& s, app::WorkResult& res, bool ag
     if (Panes(s).empty()) return false;
     NoteColumnStripResult(s, res);
     NoteDetailsTreeResult(s, res, again);
+    NoteSidebarTreeResult(s, res, again);
     if (res.error) {
         bool awaited = false;
         ForEachPane(s, [&](app::Pane& pane) {

@@ -128,6 +128,8 @@ std::vector<std::wstring> QuickAccessGroupRowKeys(const AppState& s, const ui::S
     std::vector<std::wstring> out(group.items.size());
     size_t next = 0;
     for (size_t i = 0; i < group.items.size() && next < keys.size(); ++i) {
+        // A subfolder the folder tree shows may share a later pin's path.
+        if (group.items[i].tree_child) continue;
         if (_wcsicmp(group.items[i].path.c_str(), QuickAccessKeyPath(s, keys[next]).c_str()) != 0)
             continue;
         out[i] = keys[next++];
