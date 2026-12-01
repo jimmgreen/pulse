@@ -227,8 +227,9 @@ void DrawShortcutHelp(Compositor& compositor, bool dark, D2D1_COLOR_F accent,
     brush->SetColor(close_hover ? HexColor(0xFFFFFF) : ink);
     ComPtr<ID2D1StrokeStyle> close_stroke;
     command_icons::CreateStrokeStyle(dc, &close_stroke);
-    const auto close_icon = command_icons::CenteredBounds(l.close, 16.0f * 0.66f * scale);
-    if (!command_icons::Draw(dc, brush.get(), close_stroke.get(), command_icons::Icon::Close, close_icon)) {
+    // The main title bar's close shape, in its 18 DIP caption icon box.
+    const auto close_icon = command_icons::CenteredBounds(l.close, 18.0f * scale);
+    if (!command_icons::Draw(dc, brush.get(), close_stroke.get(), command_icons::Icon::CapClose, close_icon)) {
         const float cx=(l.close.left+l.close.right)/2, cy=(l.close.top+l.close.bottom)/2;
         dc->DrawLine({cx-5*scale,cy-5*scale},{cx+5*scale,cy+5*scale},brush.get(),1.5f*scale);
         dc->DrawLine({cx+5*scale,cy-5*scale},{cx-5*scale,cy+5*scale},brush.get(),1.5f*scale);

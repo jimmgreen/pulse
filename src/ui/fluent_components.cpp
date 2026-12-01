@@ -1476,11 +1476,14 @@ void Painter::DrawTitleBarButton(const D2D1_RECT_F& bounds, TitleBarButtonRole r
                 fill = state.pressed ? theme_->fill_pressed : theme_->fill_hover;
                 foreground = theme_->accent_text;
             } else {
-                fill = state.pressed ? HexColor(0xB32719) : theme_->danger;
+                // As the main title bar's close (ui_renderer.cpp).
+                fill = state.pressed ? theme_->danger_hover : theme_->danger;
                 foreground = HexColor(0xFFFFFF);
             }
         } else {
-            fill = state.pressed ? theme_->fill_pressed : theme_->fill_hover;
+            // Minimize and maximize keep the hover fill while pressed, as in
+            // the main title bar; custom buttons show the press.
+            fill = state.pressed && role == TitleBarButtonRole::Custom ? theme_->fill_pressed : theme_->fill_hover;
             if (high_contrast_) foreground = theme_->accent_text;
         }
     } else if (state.enabled && state.checked) {
@@ -1490,6 +1493,21 @@ void Painter::DrawTitleBarButton(const D2D1_RECT_F& bounds, TitleBarButtonRole r
     }
     if (draw_fill) {
         dc_->FillRectangle(bounds, ScratchBrush(fill));
+    }
+
+    // Caption buttons draw as the main title bar's: its Cap shapes in the
+    // shared 18 DIP icon box, at the icon grid's own weight.
+    auto caption = command_icons::Icon::None;
+    if (role == TitleBarButtonRole::Minimize) caption = command_icons::Icon::CapMinimize;
+    if (role == TitleBarButtonRole::Maximize) caption = command_icons::Icon::CapMaximize;
+    if (role == TitleBarButtonRole::Restore) caption = command_icons::Icon::CapRestore;
+    if (role == TitleBarButtonRole::Close) caption = command_icons::Icon::CapClose;
+    if (caption != command_icons::Icon::None) {
+        EnsureStrokeStyle();
+        if (command_icons::Draw(dc_, ScratchBrush(foreground), round_stroke_.get(), caption,
+                                command_icons::CenteredBounds(bounds, Px(18.0f)))) {
+            return;
+        }
     }
 
     std::wstring_view glyph = custom_glyph;

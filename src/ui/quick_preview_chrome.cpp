@@ -39,6 +39,7 @@ constexpr float kTitleMin = 96.0f;    // narrower title areas fold the next leve
 constexpr float kMetaMin = 200.0f;    // the meta line needs this much
 constexpr float kOpenTextMax = 190.0f;
 constexpr float kGlyphSize = 16.0f * 0.66f;
+constexpr float kCaptionIcon = 18.0f;  // the main title bar's caption icon box
 constexpr wchar_t kPrevGlyph[] = L"\xE72B";
 constexpr wchar_t kNextGlyph[] = L"\xE72A";
 constexpr wchar_t kMoreGlyph[] = L"\xE712";
@@ -703,7 +704,11 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
     ComPtr<ID2D1SolidColorBrush> close_ink;
     CreateUiBrush(dc, close_hover_ ? (p.high_contrast ? p.on_hover : HexColor(0xFFFFFF)) : p.ink,
                               &close_ink);
-    if (close_ink.get() && !command_icons::DrawGlyph(dc, close_ink.get(), kCloseGlyph, header_.close, glyph_size))
+    // The main title bar's close shape, in its 18 DIP caption icon box.
+    ComPtr<ID2D1StrokeStyle> close_stroke;
+    command_icons::CreateStrokeStyle(dc, &close_stroke);
+    if (close_ink.get() && !command_icons::Draw(dc, close_ink.get(), close_stroke.get(), command_icons::Icon::CapClose,
+                                                command_icons::CenteredBounds(header_.close, kCaptionIcon * s)))
         DrawLegacyIcon(dc, compositor_.DwriteFactory(), kCloseGlyph, header_.close, close_ink.get());
 }
 
