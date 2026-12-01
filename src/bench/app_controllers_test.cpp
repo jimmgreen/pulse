@@ -597,6 +597,25 @@ bool TestShortcutKeymap() {
     auto chord = [](const wchar_t* text) { KeyChord c{}; k::ParseChord(text, c); return c; };
     bool passed = true;
     k::Keymap fresh;
+    passed &= Report("keymap: close others default and stable prefs ID",
+        fresh.Find(chord(L"Ctrl+Alt+W")).action == KeyAction::CloseOtherTabs &&
+        k::ActionFromId("CloseOtherTabs") == KeyAction::CloseOtherTabs);
+    auto close_custom = k::Keymap::FromPrefs({L"CloseOtherTabs=Ctrl+Alt+F8"});
+    const auto close_route = close_custom.Translate(chord(L"Ctrl+Alt+F8"));
+    passed &= Report("keymap: close others rebinding disables old chord and survives prefs",
+        close_route.kind == k::Keymap::Translation::Rewrite && close_route.target == chord(L"Ctrl+Alt+W") &&
+        close_custom.Translate(chord(L"Ctrl+Alt+W")).kind == k::Keymap::Translation::Swallow &&
+        k::Keymap::FromPrefs(close_custom.ToPrefs()).Bindings(KeyAction::CloseOtherTabs) == close_custom.Bindings(KeyAction::CloseOtherTabs));
+    const auto saved_map = k::ActiveKeymap();
+    k::SetActiveKeymap(close_custom);
+    passed &= Report("keymap: close others menu caption follows custom binding",
+        k::ShownShortcut(L"Ctrl+Alt+W") == k::ChordDisplay(chord(L"Ctrl+Alt+F8")));
+    close_custom.SetBindings(KeyAction::CloseOtherTabs, {});
+    k::SetActiveKeymap(close_custom);
+    passed &= Report("keymap: disabled close others loses its caption and handler",
+        k::ShownShortcut(L"Ctrl+Alt+W").empty() &&
+        close_custom.Translate(chord(L"Ctrl+Alt+W")).kind == k::Keymap::Translation::Swallow);
+    k::SetActiveKeymap(saved_map);
     bool layouts_keep_keys = true;
     for (uint16_t digit = '1'; digit <= '4'; ++digit) {
         const KeyChord key{k::kKeyCtrl | k::kKeyAlt, digit};
@@ -652,10 +671,15 @@ bool TestShortcutKeymap() {
     k::ShortcutSettings settings;
     settings.SetEnvForTesting(env);
     const auto view = settings.View();
+    bool close_others_visible = false;
     bool copy_clear = false;
     for (const auto& group : view->groups)
         for (const auto& row : group.rows)
             if (row.action == static_cast<int>(KeyAction::Copy)) copy_clear = row.level == 0;
+    for (const auto& group : view->groups)
+        for (const auto& row : group.rows)
+            if (row.action == static_cast<int>(KeyAction::CloseOtherTabs)) close_others_visible = true;
+    passed &= Report("shortcuts view: close others is configurable", close_others_visible);
     passed &= Report("shortcuts view: Copy has no false red mark or conflict badge",
         copy_clear && view->red == 0 && settings.IssueCount() == 0);
     settings.Click(pulse::ui::kScTester);
@@ -664,6 +688,60 @@ bool TestShortcutKeymap() {
     passed &= Report("shortcuts tester: received Ctrl+C reports Copy without an occupied warning",
         tested->pop.kind == pulse::ui::ShortcutPopView::Tester && tested->pop.level == 0 &&
         tested->pop.detail.empty() && tested->pop.verdict.find(k::ActionName(KeyAction::Copy)) != std::wstring::npos);
+    return passed;
+}
+
+bool TestDoubleClickPrefs() {
+    namespace a = pulse::app;
+    a::AppPrefs prefs;
+    prefs.persist = false;
+    bool passed = Report("double-click prefs: new preferences follow system", prefs.double_click_interval_ms == 0);
+    prefs.double_click_interval_ms = 500;
+    passed &= Report("double-click prefs: legacy preferences follow system",
+        prefs.FromJson(L"{}") && prefs.double_click_interval_ms == 0);
+    bool roundtrip = true;
+    for (int value : {0, 200, 500, 1000}) {
+        prefs.double_click_interval_ms = value;
+        a::AppPrefs loaded;
+        loaded.persist = false;
+        roundtrip &= loaded.FromJson(prefs.ToJson()) && loaded.double_click_interval_ms == value;
+    }
+    passed &= Report("double-click prefs: system and supported values survive serialization", roundtrip);
+    bool clamped = true;
+    for (int value : {-100, 1, 199, 1001, 100000}) {
+        const int expected = value < 200 ? 200 : 1000;
+        const auto json = L"{\"double_click_interval_ms\":" + std::to_wstring(value) + L"}";
+        clamped &= prefs.FromJson(json) && prefs.double_click_interval_ms == expected;
+        prefs.double_click_interval_ms = value;
+        a::AppPrefs loaded;
+        loaded.persist = false;
+        clamped &= loaded.FromJson(prefs.ToJson()) && loaded.double_click_interval_ms == expected;
+    }
+    passed &= Report("double-click prefs: loading and saving clamp invalid nonzero values", clamped);
+    prefs.double_click_interval_ms = 0;
+    a::ContextMenuPrefs context;
+    context.persist = false;
+    pulse::index::IndexClient index;
+    pulse::index::NetworkAgentClient network;
+    a::SettingsController settings;
+    a::SettingsEffect effect = a::SettingsEffect::None;
+    int notifications = 0;
+    a::SettingsController::UiCallbacks callbacks;
+    callbacks.apply_effects = [&](a::SettingsEffect value) { effect = value; ++notifications; };
+    settings.BindUi(prefs, context, index, network, std::move(callbacks));
+    settings.DoubleClickInterval(500);
+    passed &= Report("double-click settings: update notifies list style",
+        prefs.double_click_interval_ms == 500 && notifications == 1 && a::HasEffect(effect, a::SettingsEffect::ListStyle));
+    settings.DoubleClickInterval(500);
+    passed &= Report("double-click settings: unchanged value does not notify", notifications == 1);
+    settings.DoubleClickInterval(-1);
+    const bool low_clamped = prefs.double_click_interval_ms == 200 && notifications == 2;
+    settings.DoubleClickInterval(1001);
+    passed &= Report("double-click settings: updates clamp to supported bounds",
+        low_clamped && prefs.double_click_interval_ms == 1000 && notifications == 3);
+    settings.DoubleClickInterval(0);
+    passed &= Report("double-click settings: zero restores system setting",
+        prefs.double_click_interval_ms == 0 && notifications == 4);
     return passed;
 }
 
@@ -1826,6 +1904,7 @@ int wmain(int argc, wchar_t** argv) {
         return ok ? 0 : 1;
     }
 
+    if (argc == 2 && std::wstring(argv[1]) == L"--doubleclick-prefs") return TestDoubleClickPrefs() ? 0 : 1;
     if (argc == 2 && std::wstring(argv[1]) == L"--shortcut-keymap") return TestShortcutKeymap() ? 0 : 1;
     if (argc == 2 && std::wstring(argv[1]) == L"--view-hit-bounds") return TestViewHitBounds() ? 0 : 1;
     if (argc == 2 && std::wstring(argv[1]) == L"--com-menu-identity") return TestComMenuIdentity() ? 0 : 1;
@@ -2087,6 +2166,14 @@ int wmain(int argc, wchar_t** argv) {
         ok &= Report("arrange minimized has independent toggle", prefs.arrange_include_minimized && !prefs.media_columns);
         settings.ToggleUi(80);
         ok &= Report("media columns can be enabled again", prefs.media_columns && prefs.arrange_include_minimized);
+        ok &= Report("scroll past end defaults to on", prefs.list_scroll_past_end);
+        effect = pulse::app::SettingsEffect::None;
+        settings.ToggleUi(84);
+        ok &= Report("scroll past end has its own toggle", !prefs.list_scroll_past_end && prefs.media_columns &&
+            prefs.arrange_include_minimized && prefs.list_tree_sticky &&
+            pulse::app::HasEffect(effect, pulse::app::SettingsEffect::ListStyle));
+        settings.ToggleUi(84);
+        ok &= Report("scroll past end can be enabled again", prefs.list_scroll_past_end);
         return ok ? 0 : 1;
     }
     if (argc == 2 && std::wstring(argv[1]) == L"--global-search") {
@@ -2112,20 +2199,41 @@ int wmain(int argc, wchar_t** argv) {
         ok &= Report("Escape cancels shortcut capture", !settings.global_search_hotkey_capturing() && prefs.global_search_key == VK_SPACE);
         settings.BeginGlobalSearchHotkeyCapture();
         effect = pulse::app::SettingsEffect::None;
-        settings.CaptureGlobalSearchHotkey('K', MOD_CONTROL | MOD_SHIFT);
-        ok &= Report("shortcut capture saves and applies combination", !settings.global_search_hotkey_capturing() && prefs.global_search_key == 'K' && prefs.global_search_modifiers == (MOD_CONTROL | MOD_SHIFT) && pulse::app::HasEffect(effect, pulse::app::SettingsEffect::GlobalSearch));
+        settings.CaptureGlobalSearchHotkey('C', MOD_CONTROL);
+        ok &= Report("search recorder rejects in-app conflicts without changing the binding",
+            settings.global_search_hotkey_capturing() && !settings.global_search_error().empty() &&
+            prefs.global_search_key == VK_SPACE && effect == pulse::app::SettingsEffect::None);
+        settings.CaptureGlobalSearchHotkey('L', MOD_WIN);
+        ok &= Report("search recorder reports Windows reserved combinations",
+            settings.global_search_hotkey_capturing() && !settings.global_search_error().empty() &&
+            prefs.global_search_key == VK_SPACE);
+        UINT taken_key = VK_F13;
+        const UINT taken_modifiers = MOD_CONTROL | MOD_ALT | MOD_SHIFT;
+        for (; taken_key <= VK_F24; ++taken_key)
+            if (RegisterHotKey(nullptr, 0x5C20, taken_modifiers, taken_key)) break;
+        ok &= Report("isolated conflict fixture reserves a shortcut", taken_key <= VK_F24);
+        if (taken_key <= VK_F24) {
+            settings.CaptureGlobalSearchHotkey(taken_key, taken_modifiers);
+            ok &= Report("search recorder reports occupied OS hotkeys before saving",
+                settings.global_search_hotkey_capturing() && !settings.global_search_error().empty() &&
+                prefs.global_search_key == VK_SPACE && effect == pulse::app::SettingsEffect::None);
+            UnregisterHotKey(nullptr, 0x5C20);
+        }
+        settings.CaptureGlobalSearchHotkey(taken_key, taken_modifiers);
+        ok &= Report("released shortcut saves and applies combination", !settings.global_search_hotkey_capturing() && prefs.global_search_key == taken_key && prefs.global_search_modifiers == taken_modifiers && pulse::app::HasEffect(effect, pulse::app::SettingsEffect::GlobalSearch));
         pulse::app::AppPrefs loaded;
         loaded.persist = false;
         loaded.FromJson(prefs.ToJson());
-        ok &= Report("global search preferences round trip", loaded.global_search_enabled && loaded.global_search_key == 'K' && loaded.global_search_modifiers == (MOD_CONTROL | MOD_SHIFT));
+        ok &= Report("global search preferences round trip", loaded.global_search_enabled && loaded.global_search_key == taken_key && loaded.global_search_modifiers == taken_modifiers);
         loaded.FromJson(L"{}");
         ok &= Report("older preferences retain safe defaults", !loaded.global_search_enabled && loaded.global_search_key == VK_SPACE && loaded.global_search_modifiers == MOD_ALT);
         prefs.persist = true; // This executable's data-directory stub is empty, so Save fails without touching disk.
         effect = pulse::app::SettingsEffect::None;
         settings.BeginGlobalSearchHotkeyCapture();
         settings.CaptureGlobalSearchHotkey('L', MOD_ALT);
-        ok &= Report("failed shortcut save rolls back and leaves registration unchanged", prefs.global_search_key == 'K' &&
-            prefs.global_search_modifiers == (MOD_CONTROL | MOD_SHIFT) && effect == pulse::app::SettingsEffect::None && settings.global_search_hotkey_capturing());
+        ok &= Report("failed shortcut save rolls back and leaves registration unchanged", prefs.global_search_key == taken_key &&
+            prefs.global_search_modifiers == taken_modifiers && effect == pulse::app::SettingsEffect::None && settings.global_search_hotkey_capturing() &&
+            settings.global_search_error() == pulse::l10n::Get(pulse::l10n::StringId::GlobalSearchSaveFailed));
         settings.ToggleUi(15);
         ok &= Report("failed toggle save rolls back without registration", prefs.global_search_enabled && effect == pulse::app::SettingsEffect::None);
         prefs.persist = false;
@@ -2597,6 +2705,58 @@ int wmain(int argc, wchar_t** argv) {
     parsed_prefs.ResetToDefaults();
     passed &= Report("reset turns double-click tab close off",
         !parsed_prefs.close_tab_on_double_click);
+    passed &= Report("sidebar new-tab setting has localized text",
+        !pulse::l10n::Get(pulse::l10n::StringId::SettingsSidebarNewTab).empty() &&
+        !pulse::l10n::Get(pulse::l10n::StringId::SettingsSidebarNewTabDesc).empty());
+    passed &= Report("sidebar clicks follow the current tab by default", !prefs.sidebar_new_tab);
+    settings_ui.ToggleUi(85);
+    passed &= Report("sidebar new-tab setting enables and persists",
+        prefs.sidebar_new_tab && parsed_prefs.FromJson(prefs.ToJson()) && parsed_prefs.sidebar_new_tab);
+    settings_ui.ToggleUi(85);
+    passed &= Report("sidebar new-tab setting disables and persists",
+        !prefs.sidebar_new_tab && parsed_prefs.FromJson(prefs.ToJson()) && !parsed_prefs.sidebar_new_tab);
+    parsed_prefs.sidebar_new_tab = true;
+    passed &= Report("older preferences keep sidebar clicks in the current tab",
+        parsed_prefs.FromJson(L"{}") && !parsed_prefs.sidebar_new_tab);
+    parsed_prefs.sidebar_new_tab = true;
+    parsed_prefs.ResetToDefaults();
+    passed &= Report("reset turns the sidebar new-tab setting off", !parsed_prefs.sidebar_new_tab);
+    passed &= Report("recent recording is on by default", prefs.recent_items_enabled);
+    settings_ui.ToggleUi(86);
+    passed &= Report("recent recording switch turns off and persists without touching apps-first",
+        !prefs.recent_items_enabled && parsed_prefs.FromJson(prefs.ToJson()) && !parsed_prefs.recent_items_enabled);
+    settings_ui.ToggleUi(86);
+    passed &= Report("recent recording switch turns back on", prefs.recent_items_enabled);
+    parsed_prefs.recent_items_enabled = false;
+    passed &= Report("older preferences keep recording recent items",
+        parsed_prefs.FromJson(L"{}") && parsed_prefs.recent_items_enabled);
+    passed &= Report("folder cards are off by default", !prefs.folder_card_style);
+    settings_ui.ToggleUi(87);
+    passed &= Report("folder card switch turns on and persists",
+        prefs.folder_card_style && parsed_prefs.FromJson(prefs.ToJson()) && parsed_prefs.folder_card_style);
+    settings_ui.ToggleUi(87);
+    passed &= Report("folder card switch turns back off", !prefs.folder_card_style);
+    passed &= Report("folder card options start on, mixed",
+        prefs.folder_card_photos && prefs.folder_card_tags && prefs.folder_card_fan && prefs.folder_card_preset == 0);
+    settings_ui.ToggleUi(90);
+    passed &= Report("hover fan switch persists",
+        !prefs.folder_card_fan && parsed_prefs.FromJson(prefs.ToJson()) && !parsed_prefs.folder_card_fan);
+    settings_ui.ToggleUi(90);
+    settings_ui.FolderCardPreset(3);
+    passed &= Report("card cover choice persists",
+        prefs.folder_card_preset == 3 && parsed_prefs.FromJson(prefs.ToJson()) && parsed_prefs.folder_card_preset == 3);
+    settings_ui.FolderCardPreset(9);
+    passed &= Report("card cover ignores unknown choices", prefs.folder_card_preset == 3);
+    settings_ui.FolderCardPreset(0);
+    passed &= Report("card glass starts at standard", prefs.folder_card_glass == 55);
+    settings_ui.SliderValue(6, 30);
+    settings_ui.EndSlider();
+    passed &= Report("card glass persists",
+        prefs.folder_card_glass == 30 && parsed_prefs.FromJson(prefs.ToJson()) && parsed_prefs.folder_card_glass == 30);
+    settings_ui.SliderValue(6, 55);
+    parsed_prefs.folder_card_style = true;
+    passed &= Report("older preferences keep shell folder icons",
+        parsed_prefs.FromJson(L"{}") && !parsed_prefs.folder_card_style);
     passed &= Report("confirm before deleting setting has localized text",
         !pulse::l10n::Get(pulse::l10n::StringId::SettingsConfirmDelete).empty() &&
         !pulse::l10n::Get(pulse::l10n::StringId::SettingsConfirmDeleteDesc).empty() &&

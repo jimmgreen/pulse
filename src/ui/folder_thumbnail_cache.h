@@ -17,10 +17,12 @@ public:
     void SetDeviceContext(ID2D1DeviceContext* dc) { cache_.SetDeviceContext(dc); }
     void SetNotifyWindow(HWND hwnd) { cache_.SetNotifyWindow(hwnd); }
     void AddNotifyWindow(HWND hwnd) { cache_.AddNotifyWindow(hwnd); }
-    void RemoveNotifyWindow(HWND hwnd) { cache_.RemoveNotifyWindow(hwnd); }
+    void RemoveNotifyWindow(HWND hwnd);
     void Reset();
     void Refresh();
-    void BeginFrame();
+    void TrimForBackground(size_t max_bytes);
+    size_t TrimInactiveWorkingSet();
+    void BeginFrame(HWND owner = nullptr, bool full = true);
     void ShareUploadBudget(ThumbnailCache& other) { cache_.ShareUploadBudget(other); }
     bool TakeUploadFrameRequest() {
         const bool compact = cache_.folder_revisit_->TakeUploadFrameRequest();
@@ -31,7 +33,8 @@ public:
     PreviewDrawResult Draw(ID2D1DeviceContext* dc, const D2D1_RECT_F& dest,
         const std::wstring& path, DWORD attrs, uint32_t pixel_size, uint64_t generation,
         uint64_t modified, uint64_t size, float opacity, bool align_bottom,
-        D2D1_RECT_F* artwork, bool single = false);
+        D2D1_RECT_F* artwork, bool single = false, bool card = false,
+        ID2D1Bitmap** card_bitmap = nullptr);  // card: the bitmap (AddRef'd), not drawn
 private:
     friend struct FolderThumbnailCacheTestAccess;
     struct Visible {
@@ -43,10 +46,14 @@ private:
         bool admitted = false;
         bool blocked = false;
         size_t estimate = 0;
+        HWND generation_owner = nullptr;
     };
     static constexpr uint64_t kSettleMs = 80;
     bool visibility_changed_ = false;
+    void RetireInvisibleLocked();
     ThumbnailCache cache_;
     std::unordered_map<std::wstring, Visible> visible_;
+    std::unordered_map<HWND, std::unordered_set<std::wstring>> owner_visible_;
+    HWND frame_owner_ = nullptr;
 };
 } // namespace pulse::ui

@@ -1427,7 +1427,7 @@ bool ContentIndex::SearchCached(const ContentSearchRequest& r, const std::atomic
         workers.reset();
         if (progress.truncated) ok = true;
         if (!candidates.p || (rc != SQLITE_ROW && rc != SQLITE_DONE && !cancel.load())) { progress.error = ERROR_DATABASE_FAILURE; ok = false; }
-        if (!batch.empty() && ok) ok = callback(progress, std::move(batch));
+        if (ok && !batch.empty()) ok = callback(progress, std::move(batch));
         LARGE_INTEGER frequency{}; QueryPerformanceFrequency(&frequency);
         TraceSearch("content_candidate_us", static_cast<uint64_t>(candidate_ticks * 1000000 / frequency.QuadPart));
         TraceSearch("content_fetch_us", static_cast<uint64_t>(fetch_ticks * 1000000 / frequency.QuadPart));

@@ -62,11 +62,21 @@ public:
     // waveform).
     static bool Supports(const std::wstring& path);
     static bool IsAudio(const std::wstring& path);
+    // Background first start of the FFmpeg pack (caches its subtitle support).
+    static void WarmPack();
+    // Backend policy (pure; unit tested). True when the FFmpeg pack, if installed,
+    // should play the file before Media Foundation is tried.
+    static bool PackFirst(const std::wstring& ext, bool missing_decoder, bool subtype_known, const GUID& video_subtype);
+    // True when a Media Foundation attempt should be retried through the pack: an
+    // explicit backend switch, or a failure before playback ever started.
+    static bool FallBackToPack(bool switch_backend, bool ready, bool started, HRESULT hr);
     // card: the hover preview card's silent loop. Starts muted, lets the
     // pointer through to the owner, and decodes FFmpeg frames at card size.
     // Four process-wide workers include retired decoders. At capacity Open
     // reports ERROR_BUSY; selecting/opening again retries after a worker exits.
-    void Open(HWND owner, const std::wstring& path, bool card = false);
+    // autoplay is applied before decoding starts, including backend fallback.
+    void Open(HWND owner, const std::wstring& path, bool card = false, bool autoplay = true,
+              float volume = 1.0f, bool muted = false);
     void Reset();
     std::vector<std::shared_future<void>> SuspendVolume(const std::wstring& root);
     // corner_radius > 0 clips the video window to a rounded rectangle.

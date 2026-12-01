@@ -115,9 +115,10 @@ int wmain(int argc, wchar_t** argv) {
     const bool unsupported_audio_only = argc == 3 && wcscmp(argv[2], L"--unsupported-audio-only") == 0;
     const bool cadence_only = argc == 3 && wcscmp(argv[2], L"--cadence-only") == 0;
     const bool open_only = argc == 3 && wcscmp(argv[2], L"--open-only") == 0;
+    const bool audio_prefs_only = argc == 3 && wcscmp(argv[2], L"--audio-preferences-only") == 0;
     const bool end_seek_only = argc == 3 && wcscmp(argv[2], L"--end-seek-only") == 0;
     using namespace pulse::ui::playback;
-    if (!cadence_only && !open_only && !end_seek_only && !unsupported_audio_only && !tracks_only) {
+    if (!cadence_only && !open_only && !audio_prefs_only && !end_seek_only && !unsupported_audio_only && !tracks_only) {
         Check(FrameAt(0, 20) == 0 && FrameAt(1, 20) == 19, "GIF seek endpoints are valid frame indices");
         Check(FrameAt(.5, 11) == 5, "GIF seek maps progress to frame");
         Check(FrameAt(-1, 10) == 0 && FrameAt(2, 10) == 9, "GIF seek clamps beyond track");
@@ -128,15 +129,49 @@ int wmain(int argc, wchar_t** argv) {
         Check(Fraction(-1, 0, 100) == 0 && Fraction(120, 0, 100) == 1, "drag clamps outside window");
         Check(Fraction(50, 0, 100) == .5 && Fraction(1, 1, 1) == 0, "DPI-independent fraction and zero width");
         Check(VideoPreview::Supports(L"test.MP4") && !VideoPreview::Supports(L"test.gif"), "video selection preserves GIF path");
+        {
+            const GUID av1{0x31305641, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}};
+            const GUID h264{0x34363248, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}};
+            Check(VideoPreview::PackFirst(L".mp4", false, true, av1) && VideoPreview::PackFirst(L".mkv", false, true, av1),
+                  "AV1 video goes to the FFmpeg pack first");
+            Check(!VideoPreview::PackFirst(L".mp4", false, true, h264) && !VideoPreview::PackFirst(L".mp4", false, false, av1),
+                  "H.264 and unprobed video stay on Media Foundation");
+            Check(VideoPreview::PackFirst(L".mpg", false, false, GUID{}) && VideoPreview::PackFirst(L".mp4", true, true, h264),
+                  "MPEG program streams and missing decoders keep preferring the pack");
+            Check(VideoPreview::FallBackToPack(false, true, false, E_NOTIMPL), "failure after open but before playback falls back");
+            Check(VideoPreview::FallBackToPack(false, false, false, E_FAIL), "failure before open falls back");
+            Check(!VideoPreview::FallBackToPack(false, true, true, E_FAIL), "failure after playback started stays on Media Foundation");
+            Check(!VideoPreview::FallBackToPack(false, true, false, S_OK) && VideoPreview::FallBackToPack(true, true, true, S_OK),
+                  "clean close stays; explicit backend switch always falls back");
+        }
     }
     if (argc == 2 && wcscmp(argv[1], L"--timeline-only") == 0) return failures ? 1 : 0;
-    if (argc != 2 && !cadence_only && !open_only && !end_seek_only && !unsupported_audio_only && !tracks_only) { std::puts("Video runtime tests require an isolated fixture path"); return 2; }
+    if (argc != 2 && !cadence_only && !open_only && !audio_prefs_only && !end_seek_only && !unsupported_audio_only && !tracks_only) { std::puts("Video runtime tests require an isolated fixture path"); return 2; }
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     HWND window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC",
         L"Pulse playback regression fixture", WS_OVERLAPPEDWINDOW,
         80, 80, 480, 320, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     ShowWindow(window, SW_SHOWNOACTIVATE);
     VideoPreview video;
+    if (audio_prefs_only) {
+        video.Open(window, argv[1], false, true, 0.37f, true);
+        const auto start = video.Snapshot();
+        Check(std::fabs(start.volume - 0.37f) < .001f && start.muted,
+            "player starts with the remembered volume and mute");
+        Check(Until([&] { const auto s = video.Snapshot(); return s.ready || FAILED(s.error); }),
+            "remembered-audio fixture finishes opening");
+        const auto ready = video.Snapshot();
+        Check(ready.ready && SUCCEEDED(ready.error) && std::fabs(ready.volume - 0.37f) < .001f && ready.muted,
+            "production media worker retains the requested audio settings");
+        video.Open(window, argv[1], false, false, 0.0f, false);
+        const auto reopened = video.Snapshot();
+        Check(reopened.volume == 0.0f && !reopened.muted,
+            "reopened preview applies zero gain without inheriting mute");
+        video.Reset();
+        DestroyWindow(window);
+        CoUninitialize();
+        return failures ? 1 : 0;
+    }
     video.Open(window, argv[1]);
     video.Layout(RECT{0, 0, 460, 260}, true);
     HWND child = GetWindow(window, GW_CHILD);

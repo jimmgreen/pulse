@@ -135,7 +135,8 @@ int SettingsController::PageFromName(std::wstring_view name) noexcept {
     if (name == L"tabs") return 10;
     if (name == L"system") return 11;
     if (name == L"file-ops") return 12;
-    if (name == L"native-extensions") return ui::kSettingsPageNativeExtensions;
+    if (name == L"layout") return ui::kSettingsPageUiLayout;
+    if (name == L"native-extensions" || name.starts_with(L"native-extensions/")) return ui::kSettingsPageNativeExtensions;
     if (name == L"assistant") return ui::kSettingsPageAssistant;
     return 0;
 }
@@ -154,6 +155,7 @@ const wchar_t* SettingsController::PageName(int page) noexcept {
     if (page == 10) return L"tabs";
     if (page == 11) return L"system";
     if (page == 12) return L"file-ops";
+    if (page == ui::kSettingsPageUiLayout) return L"layout";
     if (page == ui::kSettingsPageAssistant) return L"assistant";
     if (page == ui::kSettingsPageNativeExtensions) return L"native-extensions";
     return L"general";
@@ -161,8 +163,13 @@ const wchar_t* SettingsController::PageName(int page) noexcept {
 
 void SettingsController::SelectPage(int page) noexcept {
     CancelGlobalSearchHotkeyCapture();
-    page_ = std::clamp(page, 0, ui::kSettingsPageNativeExtensions);
-    scroll_ = 0.0f;
+    // Each page comes back where it was left: closing settings (its button,
+    // Ctrl+,) or visiting another page no longer jumps back to the top.
+    const int next = std::clamp(page, 0, ui::kSettingsPageUiLayout);
+    constexpr int kPages = static_cast<int>(sizeof(page_scroll_) / sizeof(page_scroll_[0]));
+    if (page_ >= 0 && page_ < kPages) page_scroll_[page_] = scroll_;
+    if (next != page_) scroll_ = next < kPages ? page_scroll_[next] : 0.0f;
+    page_ = next;
     packs_checked_ = 0;  // re-read the packs when their page opens
 }
 
@@ -849,6 +856,12 @@ void SettingsController::RowHeight(int index) {
         SaveAndApply(SettingsEffect::RowHeight);
 }
 
+void SettingsController::FolderCardPreset(int index) {
+    if (index < 0 || index > 7 || prefs_->folder_card_preset == index) return;
+    prefs_->folder_card_preset = index;
+    SaveAndApply(SettingsEffect::ListStyle);
+}
+
 void SettingsController::FolderSort(int index) {
     static constexpr int values[] = {0, 1, 2};
     if (prefs_ && SelectValue(index, values, prefs_->folder_sort_mode))
@@ -871,6 +884,14 @@ void SettingsController::MtimePalette(int index) {
     static constexpr int values[] = {0, 1, 2, 3, 4, 5};
     if (prefs_ && SelectValue(index, values, prefs_->list_mtime_palette))
         SaveAndApply(SettingsEffect::ListStyle);
+}
+
+void SettingsController::DoubleClickInterval(int milliseconds) {
+    if (!prefs_) return;
+    const int next = NormalizeDoubleClickInterval(milliseconds);
+    if (prefs_->double_click_interval_ms == next) return;
+    prefs_->double_click_interval_ms = next;
+    SaveAndApply(SettingsEffect::ListStyle);
 }
 
 void SettingsController::ClickMode(int index) {
@@ -897,6 +918,14 @@ void SettingsController::DetailsColumnOrder(const ui::DetailsColumnOrder& order)
     const ui::DetailsColumnOrder next = ui::NormalizeDetailsColumnOrder(order);
     if (!prefs_ || prefs_->details_column_order == next) return;
     prefs_->details_column_order = next;
+    SaveAndApply(SettingsEffect::ListStyle);
+}
+
+void SettingsController::ExtensionColumns(const std::vector<std::wstring>& hidden,
+                                          const std::vector<std::wstring>& widths) {
+    if (!prefs_ || (prefs_->extension_columns_hidden == hidden && prefs_->extension_column_widths == widths)) return;
+    prefs_->extension_columns_hidden = hidden;
+    prefs_->extension_column_widths = widths;
     SaveAndApply(SettingsEffect::ListStyle);
 }
 
@@ -1058,6 +1087,18 @@ void SettingsController::TrayIconSize(int index) {
         SaveAndApply(SettingsEffect::TrayDeckIcon);
 }
 
+void SettingsController::ShelfShakeSensitivity(int index) {
+    static constexpr int values[] = {0, 1, 2};
+    if (prefs_ && SelectValue(index, values, prefs_->shelf_shake_sensitivity))
+        SaveAndApply(SettingsEffect::ShelfWatcher);
+}
+
+void SettingsController::ShelfSummonPosition(int index) {
+    static constexpr int values[] = {0, 1, 2};
+    if (prefs_ && SelectValue(index, values, prefs_->shelf_summon_pos))
+        SaveAndApply(SettingsEffect::None);
+}
+
 void SettingsController::DoubleCtrlGap(int index) {
     static constexpr int values[] = {200, 300, 400};
     if (prefs_ && SelectValue(index, values, prefs_->global_search_double_ctrl_ms))
@@ -1088,6 +1129,16 @@ bool SettingsController::SliderValue(int which, int value) {
             for (int level : {0, 10, 50, 100}) if (std::abs(value - level) <= 2) value = level;
         if (prefs_->frame_transparency == value) return false;
         prefs_->frame_transparency = value;
+        return true;
+    }
+    if (which == 6) {
+        // 卡片式文件夹 › 玻璃: live on the cards; snaps to 标准 (55) unless Shift is held.
+        if (!prefs_) return false;
+        value = std::clamp(value, 0, 100);
+        if (GetKeyState(VK_SHIFT) >= 0 && std::abs(value - 55) <= 2) value = 55;
+        if (prefs_->folder_card_glass == value) return false;
+        prefs_->folder_card_glass = value;
+        Apply(SettingsEffect::ListStyle);
         return true;
     }
     if (!prefs_ || which < 0 || which > 1) return false;
@@ -1179,6 +1230,27 @@ bool SettingsController::CaptureGlobalSearchHotkey(uint32_t key, uint32_t modifi
     }
     const auto previous_modifiers = prefs_->global_search_modifiers;
     const auto previous_key = prefs_->global_search_key;
+    Keymap keymap = Keymap::FromPrefs(prefs_->shortcuts);
+    keymap.SetGlobalHotkey({static_cast<uint8_t>(previous_modifiers), static_cast<uint16_t>(previous_key)},
+                          prefs_->global_search_enabled);
+    const KeyChord chord{static_cast<uint8_t>(modifiers), static_cast<uint16_t>(key)};
+    const auto verdict = CheckChord(keymap, KeyAction::GlobalSearch, chord, {});
+    if (verdict.issue == ChordIssue::Duplicate || verdict.issue == ChordIssue::DuplicateFixed) {
+        global_search_error_ = FormatChord(chord) + l10n::Get(l10n::StringId::IsUsedBy) +
+            L" \u201C" + ActionName(verdict.other.action) + L"\u201D " + l10n::Get(l10n::StringId::Text2927);
+        return true;
+    }
+    if (verdict.level == ChordLevel::Block) {
+        global_search_error_ = verdict.issue == ChordIssue::Reserved
+            ? FormatChord(chord) + l10n::Get(l10n::StringId::IsReservedByWindows)
+            : l10n::Get(l10n::StringId::ASystemWideHotkeyNeedsCtrlAltOrWin);
+        return true;
+    }
+    const bool current = prefs_->global_search_enabled && modifiers == previous_modifiers && key == previous_key;
+    if (!current && !ProbeTakenChords({chord}).empty()) {
+        global_search_error_ = l10n::Get(l10n::StringId::GlobalSearchConflict);
+        return true;
+    }
     prefs_->global_search_modifiers = modifiers;
     prefs_->global_search_key = key;
     if (!prefs_->Save()) {
@@ -1326,6 +1398,11 @@ void SettingsController::IntegrationAction(int index) {
 void SettingsController::ToggleUi(int index) {
     if (!prefs_ || !context_) return;
     if (index == 81) { ArrangeMinimized(prefs_->arrange_include_minimized ? 0 : 1); return; }
+    if (index == 84) {  // 滚动到最后一项之后
+        prefs_->list_scroll_past_end = !prefs_->list_scroll_past_end;
+        SaveAndApply(SettingsEffect::ListStyle);
+        return;
+    }
     // 修改时间提示 switches and sync status, kept out of the chain below.
     // 77, 78: 鼠标与选择 hover selection and item check boxes; 79: 滚动时固定上级.
     if (index >= 70 && index <= 79) {
@@ -1387,6 +1464,9 @@ void SettingsController::ToggleUi(int index) {
     } else if (index == 18) {
         prefs_->list_zebra_rows = !prefs_->list_zebra_rows;
         SaveAndApply(SettingsEffect::ListStyle);
+    } else if (index == 86) {
+        prefs_->recent_items_enabled = !prefs_->recent_items_enabled;
+        SaveAndApply(SettingsEffect::None);
     } else if (index == 19) {
         prefs_->list_size_bar = !prefs_->list_size_bar;
         SaveAndApply(SettingsEffect::ListStyle);
@@ -1398,6 +1478,18 @@ void SettingsController::ToggleUi(int index) {
         SaveAndApply(SettingsEffect::ListStyle);
     } else if (index == 34) {
         prefs_->list_thumbnail_badges = !prefs_->list_thumbnail_badges;
+        SaveAndApply(SettingsEffect::ListStyle);
+    } else if (index == 87) {
+        prefs_->folder_card_style = !prefs_->folder_card_style;
+        SaveAndApply(SettingsEffect::ListStyle);
+    } else if (index == 88) {
+        prefs_->folder_card_photos = !prefs_->folder_card_photos;
+        SaveAndApply(SettingsEffect::ListStyle);
+    } else if (index == 89) {
+        prefs_->folder_card_tags = !prefs_->folder_card_tags;
+        SaveAndApply(SettingsEffect::ListStyle);
+    } else if (index == 90) {
+        prefs_->folder_card_fan = !prefs_->folder_card_fan;
         SaveAndApply(SettingsEffect::ListStyle);
     } else if (index == 80) {
         prefs_->media_columns = !prefs_->media_columns;
@@ -1411,6 +1503,12 @@ void SettingsController::ToggleUi(int index) {
     } else if (index == 37) {
         prefs_->tray_hide_when_empty = !prefs_->tray_hide_when_empty;
         SaveAndApply(SettingsEffect::None);
+    } else if (index == 82) {
+        prefs_->shelf_shake_enabled = !prefs_->shelf_shake_enabled;
+        SaveAndApply(SettingsEffect::ShelfWatcher);
+    } else if (index == 83) {
+        prefs_->shelf_auto_hide = !prefs_->shelf_auto_hide;
+        SaveAndApply(SettingsEffect::None);
     } else if (index == 24) {
         prefs_->show_hints = !prefs_->show_hints;
         SaveAndApply(SettingsEffect::None);
@@ -1422,6 +1520,9 @@ void SettingsController::ToggleUi(int index) {
         SaveAndApply(SettingsEffect::None);
     } else if (index == 35) {
         prefs_->close_tab_on_double_click = !prefs_->close_tab_on_double_click;
+        SaveAndApply(SettingsEffect::None);
+    } else if (index == 85) {
+        prefs_->sidebar_new_tab = !prefs_->sidebar_new_tab;
         SaveAndApply(SettingsEffect::None);
     } else if (index == 32) {
         prefs_->confirm_recycle_delete = !prefs_->confirm_recycle_delete;
@@ -1438,11 +1539,17 @@ void SettingsController::ToggleUi(int index) {
     } else if (index == 43) {
         prefs_->global_search_apps = !prefs_->global_search_apps;
         SaveAndApply(SettingsEffect::GlobalSearch);
+    } else if (index == 47) {
+        prefs_->global_search_apps_first = !prefs_->global_search_apps_first;
+        SaveAndApply(SettingsEffect::GlobalSearch);
     } else if (index == 42) {
         prefs_->dialog_jump_auto = !prefs_->dialog_jump_auto;
         SaveAndApply(SettingsEffect::GlobalSearch);
     } else if (index == 44) {
         prefs_->jump_history = !prefs_->jump_history;
+        SaveAndApply(SettingsEffect::GlobalSearch);
+    } else if (index == 45) {
+        prefs_->dialog_adaptive_legacy = !prefs_->dialog_adaptive_legacy;
         SaveAndApply(SettingsEffect::GlobalSearch);
     } else if (index == 15) {
         prefs_->global_search_enabled = !prefs_->global_search_enabled;
@@ -1482,10 +1589,14 @@ void SettingsController::ToggleUi(int index) {
         context_->Save();
     } else if (index >= 100) {
         const size_t item = static_cast<size_t>(index - 100);
-        if (item >= context_->seen.size()) {
+        // BuildVm excludes observed tree nodes; preserve the legacy row and
+        // builtin indices even when discovering children appends to seen.
+        const size_t legacy_count = static_cast<size_t>(std::count_if(context_->seen.begin(), context_->seen.end(),
+            [](const auto& seen) { return !seen.tree_node; }));
+        if (item >= legacy_count) {
             // Rows after the seen catalog are Pulse's own commands, in
             // BuiltinMenuItem order (app_runtime builds them the same way).
-            const size_t builtin = item - context_->seen.size();
+            const size_t builtin = item - legacy_count;
             if (builtin >= static_cast<size_t>(kBuiltinMenuItemCount)) return;
             const auto which = static_cast<BuiltinMenuItem>(builtin);
             context_->SetBuiltinVisible(which, !context_->BuiltinVisible(which));
@@ -1495,7 +1606,15 @@ void SettingsController::ToggleUi(int index) {
                 Apply(SettingsEffect::ListStyle);
             return;
         }
-        const auto& seen = context_->seen[item];
+        auto selected = context_->seen.begin();
+        size_t remaining = item;
+        for (; selected != context_->seen.end(); ++selected) {
+            if (selected->tree_node) continue;
+            if (remaining == 0) break;
+            --remaining;
+        }
+        if (selected == context_->seen.end()) return;
+        const auto& seen = *selected;
         // RowEnabled (#77): a slow-disabled handler shows as off, so one
         // toggle re-enables it and clears the timeout skip via SetItemEnabled.
         const bool enabled = context_->RowEnabled(seen.key, seen.category, seen.from_com);

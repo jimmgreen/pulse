@@ -1,15 +1,22 @@
 // find_duplicates: the local three-stage compare and the keep rules.
 #include "ai_dup_scan.h"
 
+#include "../fs/drive_kind.h"
+#if PULSE_HAS_RUST_HASH
+#include "pulse_hash.h"
+#endif
+
 #include <shlobj.h>
 #include <knownfolders.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstring>
 #include <cwctype>
 #include <map>
 #include <memory>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -356,6 +363,209 @@ void PickKeeper(DupGroup& g, size_t file) {
     g.why = DupWhy::Picked;
 }
 
+namespace {
+
+// A cluster of files with the same bytes becomes a group with its keep rules.
+void AddGroup(DupScan& scan, const std::vector<Seen>& all, const std::vector<size_t>& cl,
+              const std::vector<std::wstring>& messy_l) {
+    if (cl.size() < 2) return;
+    DupGroup g;
+    for (size_t i : cl) {
+        DupFile f;
+        f.path = all[i].path;
+        f.bytes = all[i].bytes;
+        f.mtime = all[i].mtime;
+        f.root = all[i].root;
+        // Loose: right in Downloads / Desktop; their subfolders (下载\工作\2026 Q3)
+        // were made by someone sorting (task 46 rule ①).
+        const std::wstring parent_l = Lower(Parent(f.path));
+        bool loose = false;
+        for (const auto& m : messy_l)
+            if (parent_l == m) loose = true;
+        f.organized = !loose && _wcsicmp(Parent(f.path).c_str(), scan.roots[f.root].path.c_str()) != 0;
+        f.clean = CleanName(f.path);
+        g.files.push_back(std::move(f));
+    }
+    std::sort(g.files.begin(), g.files.end(),
+              [](const DupFile& a, const DupFile& b) { return _wcsicmp(a.path.c_str(), b.path.c_str()) < 0; });
+    ApplyKeepRules(g, false);
+    scan.dup_files += g.files.size();
+    scan.groups.push_back(std::move(g));
+}
+
+// Stages 2 and 3 byte by byte: the head's FNV, then each file against every
+// cluster's first file (no Rust library, PULSE_DUP_ENGINE=cpp, or it failed).
+void CompareBytes(DupScan& scan, const std::vector<Seen>& all, const std::vector<std::vector<size_t>>& buckets,
+                  const std::vector<std::wstring>& messy_l, DupProgress& progress, const std::atomic<bool>& cancel) {
+    using clock = std::chrono::steady_clock;
+    progress.stage.store(1);
+    progress.done.store(0);
+    progress.todo.store(scan.size_matches);
+    auto t0 = clock::now();
+    std::vector<std::vector<size_t>> heads;
+    for (const auto& bucket : buckets) {
+        std::unordered_map<uint64_t, std::vector<size_t>> by_head;
+        for (size_t i : bucket) {
+            if (cancel.load()) return;
+            uint64_t h = 0;
+            if (HeadHash(all[i].path, all[i].bytes, h)) by_head[h].push_back(i);
+            progress.done.fetch_add(1);
+        }
+        for (auto& [h, list] : by_head)
+            if (list.size() >= 2) {
+                scan.head_matches += list.size();
+                heads.push_back(std::move(list));
+            }
+    }
+    scan.ms[1] = MsSince(t0);
+
+    progress.stage.store(2);
+    progress.done.store(0);
+    progress.todo.store(scan.head_matches);
+    t0 = clock::now();
+    for (const auto& list : heads) {
+        std::vector<std::vector<size_t>> clusters;
+        for (size_t i : list) {
+            if (cancel.load()) return;
+            bool placed = false;
+            for (auto& cl : clusters)
+                if (SameBytes(all[cl[0]].path, all[i].path, cancel, scan.read_bytes)) {
+                    cl.push_back(i);
+                    placed = true;
+                    break;
+                }
+            if (!placed) clusters.push_back({i});
+            progress.done.fetch_add(1);
+        }
+        for (const auto& cl : clusters) AddGroup(scan, all, cl, messy_l);
+    }
+    scan.ms[2] = MsSince(t0);
+}
+
+#if PULSE_HAS_RUST_HASH
+static_assert(sizeof(std::atomic<bool>) == 1 && std::atomic<bool>::is_always_lock_free,
+              "pulse_hash reads the cancel flag as one byte");
+static_assert(sizeof(std::atomic<uint64_t>) == 8 && std::atomic<uint64_t>::is_always_lock_free,
+              "pulse_hash bumps the progress counter as a u64");
+static_assert(sizeof(PulseHashItem) == 64, "PulseHashItem is shared with native/pulse_hash");
+
+using Digest = std::array<uint8_t, 32>;
+
+Digest DigestOf(const PulseHashItem& item) {
+    Digest d;
+    std::memcpy(d.data(), item.digest, d.size());
+    return d;
+}
+
+// PULSE_DUP_ENGINE=cpp keeps the byte-by-byte compare (benchmarks, a way back).
+bool RustHashWanted() {
+    wchar_t value[16]{};
+    const DWORD n = GetEnvironmentVariableW(L"PULSE_DUP_ENGINE", value, ARRAYSIZE(value));
+    return !(n && n < ARRAYSIZE(value) && _wcsicmp(value, L"cpp") == 0);
+}
+
+// Readers at once: one when a folder is on a spinning, network or unknown disk
+// (parallel reads there only seek), else half the cores, 2 to 8.
+uint32_t HashWorkers(const std::vector<DupRoot>& roots) {
+    for (const DupRoot& r : roots)
+        if (!pulse::fs::DriveLetterOf(r.path) || pulse::fs::IsRemoteLikeDrive(r.path) ||
+            pulse::fs::ProbeSeekPenalty(r.path) != pulse::fs::SeekPenalty::Solid)
+            return 1;
+    const unsigned cores = std::thread::hardware_concurrency();
+    return std::clamp(cores ? cores / 2 : 2u, 2u, 8u);
+}
+
+// Paths for the items (kept alive by `paths`).
+void FillItems(const std::vector<Seen>& all, const std::vector<size_t>& files, bool head,
+               std::vector<std::wstring>& paths, std::vector<PulseHashItem>& items) {
+    paths.assign(files.size(), std::wstring());
+    items.assign(files.size(), PulseHashItem{});
+    for (size_t k = 0; k < files.size(); ++k) {
+        const Seen& f = all[files[k]];
+        paths[k] = f.path.size() >= 3 && f.path[1] == L':' ? L"\\\\?\\" + f.path : f.path;
+        items[k].path = paths[k].c_str();
+        items[k].limit = head ? (std::min)(f.bytes, kHead) : 0;
+    }
+}
+
+// Stages 2 and 3 with BLAKE3 digests (native/pulse_hash): every file is read
+// once, front to back, on `workers` readers, and a file no longer than the
+// head is already whole after stage 2. False when the library itself failed
+// (the caller compares byte by byte instead).
+bool CompareDigests(DupScan& scan, const std::vector<Seen>& all, const std::vector<std::vector<size_t>>& buckets,
+                    const std::vector<std::wstring>& messy_l, uint32_t workers, DupProgress& progress,
+                    const std::atomic<bool>& cancel) {
+    using clock = std::chrono::steady_clock;
+    progress.stage.store(1);
+    progress.done.store(0);
+    progress.todo.store(scan.size_matches);
+    auto t0 = clock::now();
+    std::vector<size_t> order;
+    for (const auto& bucket : buckets) order.insert(order.end(), bucket.begin(), bucket.end());
+    std::vector<std::wstring> paths;
+    std::vector<PulseHashItem> items;
+    FillItems(all, order, true, paths, items);
+    if (!items.empty() && pulse_hash_files(items.data(), items.size(), workers, &cancel, &progress.done) != 0)
+        return false;
+    if (cancel.load()) return true;
+    std::unordered_map<size_t, Digest> whole;   // files the head already covers
+    std::vector<std::vector<size_t>> heads;
+    size_t k = 0;
+    for (const auto& bucket : buckets) {
+        std::map<Digest, std::vector<size_t>> by_head;
+        for (size_t i : bucket) {
+            const PulseHashItem& item = items[k++];
+            if (item.status != 0) continue;   // gone, locked or shorter now
+            const Digest d = DigestOf(item);
+            by_head[d].push_back(i);
+            if (all[i].bytes <= kHead) whole[i] = d;
+        }
+        for (auto& [d, list] : by_head)
+            if (list.size() >= 2) {
+                scan.head_matches += list.size();
+                heads.push_back(std::move(list));
+            }
+    }
+    scan.ms[1] = MsSince(t0);
+
+    progress.stage.store(2);
+    progress.todo.store(scan.head_matches);
+    t0 = clock::now();
+    std::vector<size_t> need;
+    for (const auto& list : heads)
+        for (size_t i : list)
+            if (all[i].bytes > kHead) need.push_back(i);
+    progress.done.store(scan.head_matches - need.size());
+    FillItems(all, need, false, paths, items);
+    if (!items.empty() && pulse_hash_files(items.data(), items.size(), workers, &cancel, &progress.done) != 0)
+        return false;
+    if (cancel.load()) return true;
+    std::unordered_map<size_t, size_t> slot;
+    for (k = 0; k < need.size(); ++k) {
+        slot[need[k]] = k;
+        scan.read_bytes += items[k].read;
+    }
+    for (const auto& list : heads) {
+        // Ordered by digest: the same folder gives the same groups every run.
+        std::map<Digest, std::vector<size_t>> by_digest;
+        for (size_t i : list) {
+            if (all[i].bytes <= kHead) {
+                by_digest[whole[i]].push_back(i);
+                continue;
+            }
+            const PulseHashItem& item = items[slot[i]];
+            if (item.status != 0 || item.read != all[i].bytes) continue;   // gone, locked or resized
+            by_digest[DigestOf(item)].push_back(i);
+        }
+        for (const auto& [d, cl] : by_digest) AddGroup(scan, all, cl, messy_l);
+    }
+    scan.ms[2] = MsSince(t0);
+    return true;
+}
+#endif
+
+}  // namespace
+
 void FindDuplicates(DupScan& scan, uint64_t min_bytes, DupProgress& progress, const std::atomic<bool>& cancel) {
     using clock = std::chrono::steady_clock;
     // Stage 1: every file, bucketed by size.
@@ -377,82 +587,28 @@ void FindDuplicates(DupScan& scan, uint64_t min_bytes, DupProgress& progress, co
     scan.ms[0] = MsSince(t0);
     if (cancel.load()) return;
 
-    // Stage 2: the first 64 KB.
-    progress.stage.store(1);
-    progress.done.store(0);
-    progress.todo.store(scan.size_matches);
-    t0 = clock::now();
-    std::vector<std::vector<size_t>> heads;
-    for (const auto& bucket : buckets) {
-        std::unordered_map<uint64_t, std::vector<size_t>> by_head;
-        for (size_t i : bucket) {
-            if (cancel.load()) return;
-            uint64_t h = 0;
-            if (HeadHash(all[i].path, all[i].bytes, h)) by_head[h].push_back(i);
-            progress.done.fetch_add(1);
-        }
-        for (auto& [h, list] : by_head)
-            if (list.size() >= 2) {
-                scan.head_matches += list.size();
-                heads.push_back(std::move(list));
-            }
-    }
-    scan.ms[1] = MsSince(t0);
-
-    // Stage 3: whole files, byte by byte against each cluster's first file.
-    progress.stage.store(2);
-    progress.done.store(0);
-    progress.todo.store(scan.head_matches);
-    t0 = clock::now();
     const std::vector<std::wstring> messy = MessyFolders();
     std::vector<std::wstring> messy_l;
     for (const auto& m : messy) messy_l.push_back(Lower(m));
-    for (const auto& list : heads) {
-        std::vector<std::vector<size_t>> clusters;
-        for (size_t i : list) {
-            if (cancel.load()) return;
-            bool placed = false;
-            for (auto& cl : clusters)
-                if (SameBytes(all[cl[0]].path, all[i].path, cancel, scan.read_bytes)) {
-                    cl.push_back(i);
-                    placed = true;
-                    break;
-                }
-            if (!placed) clusters.push_back({i});
-            progress.done.fetch_add(1);
-        }
-        for (const auto& cl : clusters) {
-            if (cl.size() < 2) continue;
-            DupGroup g;
-            for (size_t i : cl) {
-                DupFile f;
-                f.path = all[i].path;
-                f.bytes = all[i].bytes;
-                f.mtime = all[i].mtime;
-                f.root = all[i].root;
-                // Loose: right in Downloads / Desktop; their subfolders (下载\工作\2026 Q3)
-                // were made by someone sorting (task 46 rule ①).
-                const std::wstring parent_l = Lower(Parent(f.path));
-                bool loose = false;
-                for (const auto& m : messy_l)
-                    if (parent_l == m) loose = true;
-                f.organized = !loose && _wcsicmp(Parent(f.path).c_str(), scan.roots[f.root].path.c_str()) != 0;
-                f.clean = CleanName(f.path);
-                g.files.push_back(std::move(f));
-            }
-            std::sort(g.files.begin(), g.files.end(),
-                      [](const DupFile& a, const DupFile& b) { return _wcsicmp(a.path.c_str(), b.path.c_str()) < 0; });
-            ApplyKeepRules(g, false);
-            scan.dup_files += g.files.size();
-            scan.groups.push_back(std::move(g));
+    bool compared = false;
+#if PULSE_HAS_RUST_HASH
+    if (RustHashWanted()) {
+        scan.hash_workers = HashWorkers(scan.roots);
+        compared = CompareDigests(scan, all, buckets, messy_l, scan.hash_workers, progress, cancel);
+        if (!compared) {
+            scan.hash_workers = 0;
+            scan.head_matches = scan.read_bytes = scan.dup_files = 0;
+            scan.groups.clear();
         }
     }
+#endif
+    if (!compared) CompareBytes(scan, all, buckets, messy_l, progress, cancel);
+    if (cancel.load()) return;
     std::stable_sort(scan.groups.begin(), scan.groups.end(), [](const DupGroup& a, const DupGroup& b) {
         const uint64_t wa = a.files.empty() ? 0 : a.files[0].bytes * (a.files.size() - 1);
         const uint64_t wb = b.files.empty() ? 0 : b.files[0].bytes * (b.files.size() - 1);
         return wa > wb;
     });
-    scan.ms[2] = MsSince(t0);
     progress.stage.store(3);
 }
 

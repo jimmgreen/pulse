@@ -84,12 +84,14 @@ constexpr KeyActionInfo kActions[] = {
     {X::AiAssistant, "AiAssistant", G::Windows, N::Normal, L"Pulse 助手", L"Pulse Assistant", D(K(C, 'J')), 0, 0, 0, false},
     {X::AiHistory, "AiHistory", G::Windows, N::Normal, L"Pulse 助手历史对话", L"Pulse Assistant chat history", D(K(C, 'H')), 0, 0, 0, false},
     {X::ShortcutHelp, "ShortcutHelp", G::Windows, N::Normal, L"键盘快捷键", L"Keyboard shortcuts", D(K(C, VK_OEM_2)), 0, 0, 0, false},
+    {X::OpenSettings, "OpenSettings", G::Windows, N::Normal, L"打开设置", L"Open settings", D(K(C, VK_OEM_COMMA)), 0, 0, 0, false},
     {X::ArrangeSideBySide, "ArrangeSideBySide", G::Windows, N::Normal, L"", L"", D(), 0, 0, 0, false},
     {X::ArrangeStacked, "ArrangeStacked", G::Windows, N::Normal, L"", L"", D(), 0, 0, 0, false},
     {X::ArrangeColumns, "ArrangeColumns", G::Windows, N::Normal, L"", L"", D(), 0, 0, 0, false},
     {X::ArrangeTile, "ArrangeTile", G::Windows, N::Normal, L"", L"", D(), 0, 0, 0, false},
     {X::ArrangeMain, "ArrangeMain", G::Windows, N::Normal, L"", L"", D(), 0, 0, 0, false},
     {X::ArrangeCascade, "ArrangeCascade", G::Windows, N::Normal, L"", L"", D(), 0, 0, 0, false},
+    {X::CloseOtherTabs, "CloseOtherTabs", G::Tabs, N::Normal, L"", L"", D(K(C | A, 'W')), 0, 0, 0, false},
 };
 static_assert(std::size(kActions) == static_cast<size_t>(kKeyActionCount));
 
@@ -161,6 +163,8 @@ const KeyActionInfo& ActionInfo(KeyAction action) noexcept {
 const wchar_t* ActionName(KeyAction action) {
     const auto& info = ActionInfo(action);
     switch (info.action) {
+    case KeyAction::CloseOtherTabs: return l10n::Get(l10n::StringId::TabCloseOthers).c_str();
+    case KeyAction::OpenSettings: return l10n::Get(l10n::StringId::ActOpenSettings).c_str();
     case KeyAction::ArrangeSideBySide: return l10n::Get(l10n::StringId::ArrangeSideBySide).c_str();
     case KeyAction::ArrangeStacked: return l10n::Get(l10n::StringId::ArrangeStacked).c_str();
     case KeyAction::ArrangeColumns: return l10n::Get(l10n::StringId::ArrangeColumns).c_str();

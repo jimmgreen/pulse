@@ -95,11 +95,13 @@ inline std::string Pe() {
 }
 struct Fixture {
     std::string manifest, signature; Extension extension; Release release; Publisher publisher; std::vector<ZipFile> files;
-    Fixture(const Key& key, int count = 0, std::string dll = Pe(), std::string id = "test.archive", std::string name = "安全包 測試") : publisher(key.publisher) {
+    Fixture(const Key& key, int count = 0, std::string dll = Pe(), std::string id = "test.archive", std::string name = "安全包 測試",
+            std::string version = {}) : publisher(key.publisher) {
         extension.id = std::move(id); extension.publisher = publisher.id;
         extension.name = {"测试", "Test", "測試"};
         Value m = Value::Object(); m.set("apiVersion", 1); m.set("id", extension.id); m.set("name", std::move(name));
         Value resources = Value::Array(); resources.push("settings.own"); m.set("resources", resources); release.resources = {"settings.own"};
+        if (!version.empty()) { Value showcase = Value::Object(); showcase.set("version", std::move(version)); m.set("showcase", showcase); }
         Value metadata = Value::Object(); metadata.set("format", "pulse-extension-local"); metadata.set("formatVersion", count ? 2 : 1);
         metadata.set("apiVersion", 1); metadata.set("id", extension.id);
         if (count) {
