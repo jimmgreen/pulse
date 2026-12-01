@@ -394,10 +394,16 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
         });
     };
     const std::wstring helper_relative = dialog_version.app_runtime.relative_directory + L"\\pulse_explorer_bridge.exe";
-    const bool strict_bridge_payload = dialog_version.app_runtime.versioned && supplied(helper_relative);
+    const bool has_bridge_stage = std::any_of(files.begin(), files.end(), IsDialogBridgeStageFile);
+    const bool has_app_helper = dialog_version.app_runtime.versioned && supplied(helper_relative);
+    const bool strict_bridge_payload = has_bridge_stage && has_app_helper;
     const bool helper32_payload = supplied(L"DialogBridgeStage\\pulse_explorer_bridge32.exe");
     const bool core32_payload = supplied(L"DialogBridgeStage\\PulseDialogCore32.dll");
     const bool main_helper64 = dialog_version.app_runtime.machine == IMAGE_FILE_MACHINE_AMD64;
+    if (has_app_helper && !ExplorerHelperMachine(tx.StagingDir() + L"\\" + helper_relative,
+            static_cast<WORD>(dialog_version.app_runtime.machine))) {
+        tx.Abort(); return Fail(kExitPrepareFailed, L"Explorer bridge helper architecture does not match application payload.");
+    }
     if (helper32_payload && (!strict_bridge_payload || !main_helper64)) {
         tx.Abort(); return Fail(kExitPrepareFailed, L"Explorer bridge sidecar has no matching x64 application payload.");
     }
@@ -582,14 +588,11 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
                 admin_auto_start = false;
                 Log(L"Admin auto task skipped (unsupported root): enabled=" + std::to_wstring(enabled) +
                     L" hr=" + std::to_wstring(static_cast<unsigned long>(root_check)));
-            } else {
-                // Registered here, inside the rollback; started after the commit. The
-                // helper's first step reads the dialog registration, whose mutex this
-                // transaction holds until it finishes: starting it here deadlocks
-                // until the 15 s readiness wait fails the install.
-                admin_auto_start = enabled;
+            } else if (enabled) {
+                // Registered only when dialog takeover is actually enabled by the user.
+                admin_auto_start = true;
                 const auto configured = dialog_admin_auto::Configure(app, false);
-                Log(L"Admin auto task: enabled=" + std::to_wstring(enabled) + L" hr=" +
+                Log(L"Admin auto task: enabled=1 hr=" +
                     std::to_wstring(static_cast<unsigned long>(configured.error)) + L" rollback=" +
                     std::to_wstring(static_cast<unsigned long>(configured.rollback_error)) +
                     L" ready=" + std::to_wstring(configured.running));
@@ -597,24 +600,38 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
                     admin_auto_start = false;
                     Log(L"Admin auto task registration unavailable; continuing install.");
                 }
+            } else {
+                admin_auto_start = false;
+                dialog_admin_auto::Remove(app);
             }
         }
         return true;
     })) return Fail(kExitFatalInstall, error);
-    // Provision the decoupled protected bridge tree under C:\Program Files\Common Files\Pulse\DialogBridge
-    // directly from staging BEFORE tx.Finish() deletes .pulse-staging, so C:\Program Files\Pulse stays clean.
+    // Only provision or refresh Common Files\Pulse\DialogBridge when the user has
+    // explicitly enabled file dialog takeover. Fresh installs and upgrades with
+    // takeover off keep zero service/DLL injection footprint and clean up remnants.
     BridgeStageResult bridge_res{};
     bool strict_bridge_failed = false;
+    bool dialog_takeover_enabled = false;
     if (real) {
+        for (const auto architecture : {dialog_auto::Architecture::X64, dialog_auto::Architecture::X86}) {
+            const auto status = dialog_auto::Inspect(architecture);
+            if (status.error == ERROR_SUCCESS && status.enabled && !status.conflict) {
+                dialog_takeover_enabled = true;
+                break;
+            }
+        }
         const std::wstring staged_bridge = tx.StagingDir() + L"\\DialogBridgeStage";
-        if (GetFileAttributesW(staged_bridge.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        if (!dialog_takeover_enabled) {
+            const DWORD cleaned = DisableAndRemoveDialogBridge(previous ? previous->dir : app);
+            Log(L"Dialog takeover is off; skipped DialogBridge provisioning (cleanup err=" +
+                std::to_wstring(cleaned) + L").");
+        } else if (GetFileAttributesW(staged_bridge.c_str()) != INVALID_FILE_ATTRIBUTES) {
             BridgeStageRequest bridge_req;
             bridge_req.app_dir = app;
             bridge_req.stage_source_dir = staged_bridge;
             bridge_req.host_exe = InstalledRuntimeFile(app, L"pulse.exe");
             if (strict_bridge_payload) {
-                // Bind only this payload's immutable runtime, never a previous
-                // install or the helper digest from the active pointer.
                 if (main_helper64) bridge_req.explorer_bridge_source_x64 = app + L"\\" + helper_relative;
                 else bridge_req.explorer_bridge_source_x86 = app + L"\\" + helper_relative;
                 if (helper32_payload) bridge_req.explorer_bridge_source_x86 = staged_bridge + L"\\pulse_explorer_bridge32.exe";
@@ -634,11 +651,30 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
                 L" helper32=" + std::to_wstring(bridge_res.explorer_bridge32_staged ? 1 : 0) +
                 L" strict_payload=" + std::to_wstring(strict_bridge_payload ? 1 : 0) +
                 L" broker_running=" + std::to_wstring(bridge_res.service_running ? 1 : 0));
+            strict_bridge_failed = strict_bridge_payload && (bridge_res.error != ERROR_SUCCESS ||
+                (main_helper64 ? !bridge_res.explorer_bridge64_staged : !bridge_res.explorer_bridge32_staged) ||
+                (helper32_payload && !bridge_res.explorer_bridge32_staged));
+        } else if (has_app_helper) {
+            // Takeover is enabled and this installer omits DialogBridgeStage (on-demand pack):
+            // refresh host_exe / install_root / pulse_explorer_bridge.exe on an existing CommonBridge.
+            const std::wstring common_root = dialog_bridge_paths::CommonDialogBridgeRoot();
+            dialog_bridge_paths::ActiveBridgePointer prev_ptr{};
+            if (!common_root.empty() &&
+                dialog_bridge_paths::ReadActiveBridgePointer(common_root, prev_ptr) == ERROR_SUCCESS &&
+                !prev_ptr.disabled && !prev_ptr.core_dir_x64.empty()) {
+                BridgeStageRequest refresh_req{};
+                refresh_req.core_only = true;
+                refresh_req.allow_host_update = true;
+                refresh_req.app_dir = app;
+                refresh_req.host_exe = InstalledRuntimeFile(app, L"pulse.exe");
+                if (main_helper64) refresh_req.explorer_bridge_source_x64 = app + L"\\" + helper_relative;
+                else refresh_req.explorer_bridge_source_x86 = app + L"\\" + helper_relative;
+                refresh_req.harden_dacl = true;
+                bridge_res = ProvisionDialogBridge(refresh_req);
+                Log(L"DialogBridge upgrade host/helper refresh: err=" + std::to_wstring(bridge_res.error) +
+                    L" gen=" + std::to_wstring(bridge_res.generation));
+            }
         }
-        strict_bridge_failed = strict_bridge_payload && (bridge_res.error != ERROR_SUCCESS ||
-            (main_helper64 ? !bridge_res.explorer_bridge64_staged : !bridge_res.explorer_bridge32_staged) ||
-            (helper32_payload && !bridge_res.explorer_bridge32_staged));
-        if (!strict_bridge_payload) Log(L"Legacy helper-free payload: strict Explorer routing was not provisioned.");
     }
     tx.Finish();
     // Rebind active HKCU dialog registrations from any legacy DialogBridge\<hash>\ version

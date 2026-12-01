@@ -8,7 +8,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$PackDir,
     [string]$BuildDir,
-    [ValidateSet('content', 'ai')]
+    [ValidateSet('content', 'ai', 'dialog')]
     [string]$Key = 'content'
 )
 
@@ -16,8 +16,8 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 . "$PSScriptRoot/release_payload.ps1"
 $version = (Get-Content -LiteralPath (Join-Path $repo 'version.txt') -TotalCount 1).Trim()
-$label = if ($Key -eq 'ai') { 'AI pack' } else { 'Content pack' }
-$executables = if ($Key -eq 'ai') { $PulseAiPackExecutables } else { $PulseContentPackExecutables }
+$label = if ($Key -eq 'dialog') { 'Dialog pack' } elseif ($Key -eq 'ai') { 'AI pack' } else { 'Content pack' }
+$executables = if ($Key -eq 'dialog') { $PulseDialogPackExecutables } elseif ($Key -eq 'ai') { $PulseAiPackExecutables } else { $PulseContentPackExecutables }
 $manifestPath = Join-Path $PackDir "$Key-pack-assets.json"
 if (-not (Test-Path -LiteralPath $manifestPath)) { throw "Missing $label manifest: $manifestPath" }
 $pack = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json

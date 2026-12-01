@@ -55,7 +55,6 @@ DEFAULT_LAYOUT = [
     ("{build}/pulse_shell.exe", "pulse_shell.exe"),
     ("{build}/pulse_start_pin.dll", "pulse_start_pin.dll"),
     ("{build}/pulse_integration.exe", "pulse_integration.exe"),
-    ("{build}/PulseDialogAdminAuto.exe", "PulseDialogAdminAuto.exe"),
     ("{build}/lumatext.dll", "lumatext.dll"),
     ("{build}/pdfium.dll", "pdfium.dll"),
     ("{build}/licenses/PDFium/*", "licenses/PDFium/"),
@@ -335,6 +334,10 @@ def main() -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--channel", choices=sorted(CHANNELS), default="windows",
                     help="release channel: windows (10/11) or win81")
+    ap.add_argument("--include-dialog-bridge", action="store_true",
+                    help="bundle DialogBridgeStage inside setup (default: off, downloaded on demand)")
+    ap.add_argument("--legacy-dialog-bundle", action="store_true",
+                    help="bundle legacy per-install DialogBridge closure")
     args = ap.parse_args()
 
     root = Path(args.root).resolve()
@@ -350,13 +353,12 @@ def main() -> int:
         dialog_x86 = root / dialog_x86
     with tempfile.TemporaryDirectory(prefix="pulse-dialog-") as staging:
         bundle = Path(staging) / "installed"
-        dialog_stage = collect_dialog_bridge_stage(actual_build, dialog_x86)
-        if has_decoupled_dialog_bridge_stage(dialog_stage):
-            # Clean AppRuntime-only layout + Common Files Stub+Core stage; retires
-            # legacy per-install C:\Program Files\Pulse\DialogBridge\<hash>\ bundles.
+        dialog_stage = collect_dialog_bridge_stage(actual_build, dialog_x86) if args.include_dialog_bridge else []
+        if not args.legacy_dialog_bundle:
+            # Clean AppRuntime-only layout; dialog takeover binaries are excluded from
+            # the default installer to avoid AV false positives and fetched via dialog-pack on demand.
             package_app_runtime_only(root, actual_build, bundle, args.version + "-compact1", items)
         else:
-            # Fallback for builds without decoupled Stub+Core+Broker binaries.
             package_installed_dual(root, actual_build, bundle, args.version + "-compact1", items, dialog_x86,
                                   split_app_runtime=True)
         items = [(f, f.relative_to(bundle).as_posix())

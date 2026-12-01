@@ -10,5 +10,9 @@ $PulseContentPackExecutables = @('Pulse.Content.exe', 'Pulse.Document.exe')
 # The AI enhancement pack (the MCP server AI apps connect to), released the same
 # way: the pulse_ai_pack target writes <build>/ai-pack, key "ai".
 $PulseAiPackExecutables = @('Pulse.AI.exe')
-$PulsePackExecutables = $PulseContentPackExecutables + $PulseAiPackExecutables
+# On-demand dialog takeover pack (excluded from PulseSetup to avoid AV false positives):
+# the pulse_dialog_pack target writes <build>/dialog-pack, key "dialog".
+$PulseDialogPackExecutables = @('PulseDialogStub64.dll', 'PulseDialogCore64.dll', 'PulseDialogBroker.exe',
+    'PulseDialogOverlay.exe', 'PulseDialogAdminAuto.exe')
+$PulsePackExecutables = $PulseContentPackExecutables + $PulseAiPackExecutables + $PulseDialogPackExecutables
 $PulseSignedExecutables = @($PulsePackExecutables + $PulseReleaseExecutables | Select-Object -Unique)

@@ -21,7 +21,10 @@
 #include "setup_ui.h"
 #include "setup_uninstall.h"
 #include "setup_desktop_launch.h"
+#include "setup_dialog_bridge.h"
 #include "setup_dialog_versions.h"
+#include "../common/dialog_admin_auto_task.h"
+#include "../common/dialog_bridge_paths.h"
 #include "../common/os_version.h"
 
 using namespace pulse::setup;
@@ -235,6 +238,58 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (o.cleanup_versions) {
         if (!EqualsNoCase(self_name, L"uninstall.exe")) return kExitPrepareFailed;
         return RunVersionCleanup(o, self);
+    }
+    if (o.provision_dialog_bridge || o.disable_dialog_bridge) {
+        if (!o.test && !IsProcessElevated()) {
+            if (o.elevated_child) return kExitCancelledBefore;
+            std::wstring unused_dir;
+            bool unused_launch = false;
+            return RunElevated(o, self, unused_dir, unused_launch);
+        }
+        const std::wstring app = !o.dir.empty() ? NormalizeDir(ExpandEnv(o.dir)) : ParentDir(self);
+        const bool valid_app = IsPulseInstallDir(app) || FileExists(app + L"\\pulse.exe");
+        if (!valid_app) {
+            Log(L"Dialog bridge maintenance rejected invalid app dir: " + app);
+            return kExitPrepareFailed;
+        }
+        if (o.disable_dialog_bridge) {
+            if (SUCCEEDED(pulse::dialog_admin_auto::ValidateInstalledRoot(app, false))) {
+                pulse::dialog_admin_auto::Remove(app);
+            }
+            const DWORD err = DisableAndRemoveDialogBridge(app);
+            Log(L"DisableAndRemoveDialogBridge: err=" + std::to_wstring(err));
+            return err == ERROR_SUCCESS ? kExitOk : kExitFailed;
+        }
+        if (o.stage_dir.empty() ||
+            !FileExists(o.stage_dir + L"\\" + pulse::dialog_bridge_paths::kStubDllName64) ||
+            !FileExists(o.stage_dir + L"\\" + pulse::dialog_bridge_paths::kCoreDllName64) ||
+            !FileExists(o.stage_dir + L"\\" + pulse::dialog_bridge_paths::kBrokerExeName)) {
+            Log(L"ProvisionDialogBridge missing required stage files in: " + o.stage_dir);
+            return kExitPrepareFailed;
+        }
+        BridgeStageRequest req{};
+        req.app_dir = app;
+        req.stage_source_dir = o.stage_dir;
+        const std::wstring runtime_pulse = InstalledRuntimeFile(app, L"pulse.exe");
+        req.host_exe = !runtime_pulse.empty() ? runtime_pulse : (app + L"\\pulse.exe");
+        req.core_source_x64 = o.stage_dir + L"\\" + pulse::dialog_bridge_paths::kCoreDllName64;
+        if (!o.explorer_bridge.empty() && FileExists(o.explorer_bridge)) {
+            req.explorer_bridge_source_x64 = o.explorer_bridge;
+        } else {
+            const std::wstring runtime_helper = InstalledRuntimeFile(app, L"pulse_explorer_bridge.exe");
+            if (!runtime_helper.empty() && FileExists(runtime_helper)) {
+                req.explorer_bridge_source_x64 = runtime_helper;
+            }
+        }
+        req.harden_dacl = !o.test;
+        req.configure_service = !o.test;
+        req.start_service = !o.test;
+        req.register_hklm_com = false;
+        const BridgeStageResult res = ProvisionDialogBridge(req);
+        Log(L"On-demand ProvisionDialogBridge: err=" + std::to_wstring(res.error) +
+            L" gen=" + std::to_wstring(res.generation) +
+            L" running=" + std::to_wstring(res.service_running ? 1 : 0));
+        return res.error == ERROR_SUCCESS ? kExitOk : kExitFatalInstall;
     }
     if (o.uninstall || EqualsNoCase(self_name, L"uninstall.exe")) return RunUninstaller(o, self);
 

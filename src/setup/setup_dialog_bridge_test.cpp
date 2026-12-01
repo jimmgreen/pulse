@@ -197,5 +197,54 @@ int wmain(int argc, wchar_t** argv) {
           after_failure.generation == helper_pointer_v2.generation,
           "existing immutable helper mismatch is rejected rather than replaced or activated");
 
+    // Restore clean helper_v2 file, then verify core_only + allow_host_update across an app upgrade.
+    WriteBytes(fs::path(helper_pointer_v2.core_dir_x64) / paths::kExplorerBridgeExeName, "EXPLORER_HELPER_V2");
+    WriteBytes(helper, "EXPLORER_HELPER_V3");
+    setup::BridgeStageRequest host_refresh{};
+    host_refresh.core_only = true;
+    host_refresh.allow_host_update = true;
+    host_refresh.harden_dacl = false;
+    host_refresh.bridge_root_override = bridge_root.wstring();
+    host_refresh.app_dir = (fixture.dir / L"app_v2").wstring();
+    host_refresh.host_exe = (fixture.dir / L"app_v2" / L"pulse.exe").wstring();
+    host_refresh.explorer_bridge_source_x64 = helper.wstring();
+    const auto refreshed = setup::ProvisionDialogBridge(host_refresh);
+    paths::ActiveBridgePointer refreshed_ptr{};
+    check(refreshed.error == ERROR_SUCCESS &&
+          paths::ReadActiveBridgePointer(bridge_root.wstring(), refreshed_ptr) == ERROR_SUCCESS &&
+          !refreshed_ptr.disabled &&
+          refreshed_ptr.install_root == host_refresh.app_dir &&
+          refreshed_ptr.host_exe == host_refresh.host_exe,
+          "allow_host_update refreshes install_root and host_exe when stage is omitted");
+
+    // DisableAndRemoveDialogBridge cleans unlocked files and removes empty bridge root; locked file leaves disabled=true.
+    {
+        const fs::path keep_locked = bridge_root / paths::kStubDllName64;
+        HANDLE lock_stub = CreateFileW(keep_locked.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        const DWORD dis_err = setup::DisableAndRemoveDialogBridge(host_refresh.app_dir, bridge_root.wstring());
+        paths::ActiveBridgePointer disabled_ptr{};
+        check(dis_err == ERROR_SUCCESS &&
+              paths::ReadActiveBridgePointer(bridge_root.wstring(), disabled_ptr) == ERROR_SUCCESS &&
+              disabled_ptr.disabled,
+              "DisableAndRemoveDialogBridge publishes disabled=true while Stub DLL is held open");
+        if (lock_stub != INVALID_HANDLE_VALUE) CloseHandle(lock_stub);
+
+        // Re-provisioning clears disabled flag.
+        setup::BridgeStageRequest reenable = req3;
+        reenable.app_dir = host_refresh.app_dir;
+        reenable.host_exe = host_refresh.host_exe;
+        const auto r_re = setup::ProvisionDialogBridge(reenable);
+        paths::ActiveBridgePointer re_ptr{};
+        check(r_re.error == ERROR_SUCCESS &&
+              paths::ReadActiveBridgePointer(bridge_root.wstring(), re_ptr) == ERROR_SUCCESS &&
+              !re_ptr.disabled,
+              "re-provisioning after disable clears disabled flag");
+
+        // Full unlocked removal deletes the entire bridge root cleanly.
+        const DWORD full_rm = setup::DisableAndRemoveDialogBridge(host_refresh.app_dir, bridge_root.wstring());
+        check(full_rm == ERROR_SUCCESS && !fs::exists(bridge_root),
+              "DisableAndRemoveDialogBridge removes bridge root when no files are locked");
+    }
+
     return failures ? 1 : 0;
 }

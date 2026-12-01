@@ -323,8 +323,9 @@ BridgeStageResult ProvisionDialogBridge(const BridgeStageRequest& request) noexc
         // Preserve previous active pointer to advance generation monotonically and retain previous Core dir.
         paths::ActiveBridgePointer prev{};
         const DWORD previous_error = paths::ReadActiveBridgePointer(out.bridge_root, prev);
-        if (request.core_only && (previous_error || prev.install_root != request.app_dir ||
-            prev.host_exe != request.host_exe || prev.generation == UINT64_MAX)) {
+        if (request.core_only && (previous_error || prev.disabled ||
+            (!request.allow_host_update && (prev.install_root != request.app_dir || prev.host_exe != request.host_exe)) ||
+            prev.generation == UINT64_MAX)) {
             out.error = previous_error ? previous_error : ERROR_INVALID_DATA;
             return out;
         }
@@ -362,7 +363,7 @@ BridgeStageResult ProvisionDialogBridge(const BridgeStageRequest& request) noexc
         paths::ActiveBridgePointer next{};
         next.schema = 1;
         next.generation = prev.generation + 1;
-        next.disabled = prev.disabled;
+        next.disabled = request.core_only ? prev.disabled : false;
         next.install_root = request.app_dir;
         next.host_exe = !request.host_exe.empty() ? request.host_exe
                         : (!request.app_dir.empty() ? request.app_dir + L"\\pulse.exe" : L"");
@@ -473,6 +474,93 @@ BridgeStageResult ProvisionDialogBridge(const BridgeStageRequest& request) noexc
     } catch (...) {
         out.error = ERROR_GEN_FAILURE;
         return out;
+    }
+}
+
+DWORD DisableAndRemoveDialogBridge(const std::wstring& app_dir_filter,
+                                   const std::wstring& bridge_root_override) noexcept {
+    try {
+        const std::wstring root = paths::CommonDialogBridgeRoot(bridge_root_override);
+        if (root.empty()) return ERROR_SUCCESS;
+
+        if (!app_dir_filter.empty()) {
+            paths::ActiveBridgePointer ptr{};
+            if (paths::ReadActiveBridgePointer(root, ptr) == ERROR_SUCCESS &&
+                !ptr.install_root.empty() &&
+                CompareStringOrdinal(ptr.install_root.c_str(), -1, app_dir_filter.c_str(), -1, TRUE) != CSTR_EQUAL) {
+                return ERROR_SUCCESS;
+            }
+        }
+
+        if (bridge_root_override.empty()) {
+            dialog_com_hklm::RestoreBackup(false);
+            dialog_com_hklm::RestoreBackup(true);
+            StopService(kDialogBrokerServiceName, 15000);
+            DeleteOwnedService(kDialogBrokerServiceName, root);
+        }
+
+        std::error_code ec;
+        if (!fs::exists(root, ec)) return ERROR_SUCCESS;
+
+        // Publish disabled pointer before unlinking files so any loaded Stub immediately stands down.
+        {
+            const std::string disabled_json = "{\"schema\":1,\"disabled\":true}\n";
+            const std::wstring tmp = root + L"\\" + paths::kActivePointerFile + L".disable.tmp";
+            const std::wstring dst = root + L"\\" + paths::kActivePointerFile;
+            HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (h != INVALID_HANDLE_VALUE) {
+                DWORD written = 0;
+                const bool ok = WriteFile(h, disabled_json.data(), static_cast<DWORD>(disabled_json.size()), &written, nullptr) &&
+                                written == disabled_json.size();
+                FlushFileBuffers(h);
+                CloseHandle(h);
+                if (!ok || !MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                    DeleteFileW(tmp.c_str());
+                }
+            }
+        }
+
+        // Best-effort removal of unlocked binaries and versioned subdirectories (no reboot rename queue).
+        std::vector<fs::path> dirs;
+        for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+             !ec && it != end; it.increment(ec)) {
+            const fs::path p = it->path();
+            if (it->is_directory(ec)) {
+                dirs.push_back(p);
+            } else {
+                if (_wcsicmp(p.filename().c_str(), paths::kActivePointerFile) == 0) continue;
+                SetFileAttributesW(p.c_str(), FILE_ATTRIBUTE_NORMAL);
+                DeleteFileW(p.c_str());
+            }
+        }
+        std::sort(dirs.begin(), dirs.end(), [](const fs::path& a, const fs::path& b) {
+            return a.native().size() > b.native().size();
+        });
+        for (const auto& d : dirs) {
+            RemoveDirectoryW(d.c_str());
+        }
+        // If every binary is gone, remove active-bridge.json and the empty root too.
+        bool any_remaining = false;
+        ec.clear();
+        for (const auto& entry : fs::directory_iterator(root, ec)) {
+            if (_wcsicmp(entry.path().filename().c_str(), paths::kActivePointerFile) != 0) {
+                any_remaining = true;
+                break;
+            }
+        }
+        if (!any_remaining) {
+            const std::wstring ptr_file = root + L"\\" + paths::kActivePointerFile;
+            SetFileAttributesW(ptr_file.c_str(), FILE_ATTRIBUTE_NORMAL);
+            DeleteFileW(ptr_file.c_str());
+            RemoveDirectoryW(root.c_str());
+            const fs::path parent = fs::path(root).parent_path();
+            if (_wcsicmp(parent.filename().c_str(), L"Pulse") == 0) {
+                RemoveDirectoryW(parent.c_str());
+            }
+        }
+        return ERROR_SUCCESS;
+    } catch (...) {
+        return ERROR_GEN_FAILURE;
     }
 }
 

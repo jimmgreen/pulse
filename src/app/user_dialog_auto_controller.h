@@ -25,6 +25,7 @@ private:
     void StartRepair(const std::wstring& install_root);
 
     HANDLE stop_event_ = nullptr;
+    HANDLE child_process_ = nullptr;
     std::thread worker_;
     // Signaled when the rebind finished; the adaptive worker waits for it so its
     // registration check sees the current bundle.

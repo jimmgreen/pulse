@@ -51,8 +51,8 @@ $testNames = @('pulse_rename_ops_test', 'pulse_child_edit_test', 'pulse_localiza
     'pulse_change_tracking_memory_test', 'pulse_change_feed_memory_test', 'pulse_usn_packet_queue_test',
     'pulse_content_progress_ui_test', 'pulse_operation_presentation_test', 'pulse_column_strip_test', 'pulse_entry_sort_key_test',
     'pulse_file_lock_test', 'pulse_dialogs_test',
-    # AI enhancement pack: catalog/install, JSON, broker, tools, MCP over real pipes.
-    'pulse_ai_pack_test', 'pulse_ai_json_test', 'pulse_ai_broker_test', 'pulse_ai_tools_test', 'pulse_ai_mcp_test')
+    # AI & Dialog enhancement packs: catalog/install, JSON, broker, tools, MCP over real pipes.
+    'pulse_ai_pack_test', 'pulse_dialog_pack_test', 'pulse_ai_json_test', 'pulse_ai_broker_test', 'pulse_ai_tools_test', 'pulse_ai_mcp_test')
 $testTargets = (@('pulse', 'pulse_index_engine_test', 'pulse_index_host_stress',
     'pulse_preview_test', 'pulse_preview_handler_probe', 'pulse_playback_controls_test', 'pulse_ops_test') + $testNames) -join ' '
 $testConfiguration = '-DPULSE_WITH_SELFTEST=ON -DPULSE_BUILD_PROGRESS_UI_TESTS=ON'
@@ -186,6 +186,12 @@ $aiPack = Join-Path $build 'ai-pack'
 $aiDist = Join-Path $repo "dist/ai-pack-$Channel"
 New-Item -ItemType Directory -Path $aiDist -Force | Out-Null
 Copy-Item -Path (Join-Path $aiPack '*') -Destination $aiDist -Force
+# On-demand dialog takeover pack assets of this channel.
+$dialogPack = Join-Path $build 'dialog-pack'
+& (Join-Path $repo 'scripts/check_content_pack.ps1') -Key dialog -PackDir $dialogPack -BuildDir $build
+$dialogDist = Join-Path $repo "dist/dialog-pack-$Channel"
+New-Item -ItemType Directory -Path $dialogDist -Force | Out-Null
+Copy-Item -Path (Join-Path $dialogPack '*') -Destination $dialogDist -Force
 $licenses = Join-Path $build 'licenses/LumaText'
 New-Item -ItemType Directory -Path $licenses -Force | Out-Null
 Copy-Item -Path (Join-Path $sdkRoot 'share/LumaText/licenses/*') -Destination $licenses -Force

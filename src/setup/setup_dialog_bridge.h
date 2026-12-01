@@ -15,6 +15,7 @@ struct BridgeStageRequest {
     std::wstring core_source_x64;
     std::wstring core_source_x86;
     bool core_only = false;            // Explicit sources only; no fixed components, service, COM or cleanup.
+    bool allow_host_update = false;    // Allow core_only update to refresh host_exe/install_root across upgrades.
     std::wstring bridge_root_override; // Empty => C:\Program Files\Common Files\Pulse\DialogBridge.
     bool harden_dacl = true;
     bool configure_service = true;
@@ -50,5 +51,10 @@ BridgeStageResult ProvisionDialogBridge(const BridgeStageRequest& request) noexc
 // Installs or updates and optionally starts the PulseDialogBroker SYSTEM service pointing to `broker_exe`.
 DWORD InstallOrUpdateDialogBrokerService(const std::wstring& broker_exe, bool start_now,
                                          bool& running_out) noexcept;
+
+// Marks active-bridge.json disabled, restores HKLM COM backups, stops and deletes
+// PulseDialogBroker service, and removes unlocked files under Common Files\Pulse\DialogBridge.
+DWORD DisableAndRemoveDialogBridge(const std::wstring& app_dir_filter = {},
+                                   const std::wstring& bridge_root_override = {}) noexcept;
 
 } // namespace pulse::setup

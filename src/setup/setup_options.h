@@ -43,6 +43,10 @@ struct Options {
     bool test = false;             // /PULSETEST
     bool elevated_child = false;   // internal: /PULSE-ELEVATED
     bool cleanup_versions = false; // internal: /CLEANUPVERSIONS, run by the elevated dialog helper
+    bool provision_dialog_bridge = false; // internal: /PROVISION-DIALOG-BRIDGE
+    bool disable_dialog_bridge = false;   // internal: /DISABLE-DIALOG-BRIDGE
+    std::wstring stage_dir;        // internal: /STAGEDIR (verified dialog pack directory)
+    std::wstring explorer_bridge;  // internal: /EXPLORERBRIDGE (optional explicit helper path)
     std::wstring dir;              // /DIR
     std::wstring log;              // /LOG[=file]; empty value means default path
     bool log_requested = false;

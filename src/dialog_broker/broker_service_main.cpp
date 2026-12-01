@@ -10,6 +10,7 @@
 #include "../shell_bridge/dialog_core_abi.h"
 
 #include <windows.h>
+#include <sddl.h>
 #include <shlobj.h>
 #include <array>
 #include <atomic>
@@ -152,8 +153,65 @@ DWORD WINAPI ServiceCtrlHandler(DWORD control, DWORD, void*, void*) noexcept {
     }
 }
 
+bool ProcessUserHasPulseTakeoverEnabled(DWORD pid) noexcept {
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) return false;
+    HANDLE token = nullptr;
+    const bool tok_ok = OpenProcessToken(proc, TOKEN_QUERY, &token) != FALSE;
+    CloseHandle(proc);
+    if (!tok_ok || !token) return false;
+
+    BYTE user_buf[256]{};
+    DWORD len = 0;
+    const bool info_ok = GetTokenInformation(token, TokenUser, user_buf, sizeof(user_buf), &len) != FALSE;
+    CloseHandle(token);
+    if (!info_ok) return false;
+
+    LPWSTR sid_str = nullptr;
+    if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(user_buf)->User.Sid, &sid_str) || !sid_str) {
+        return false;
+    }
+    const std::wstring sid(sid_str);
+    LocalFree(sid_str);
+    if (sid.empty()) return false;
+
+    static constexpr wchar_t kSubkey[] =
+        L"\\Software\\Classes\\CLSID\\{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}\\InprocServer32";
+    const std::wstring full_subkey = sid + kSubkey;
+    auto contains_ci = [](const std::wstring& hay, const wchar_t* needle) noexcept {
+        const size_t nlen = wcslen(needle);
+        if (hay.size() < nlen) return false;
+        for (size_t i = 0; i + nlen <= hay.size(); ++i) {
+            if (CompareStringOrdinal(hay.data() + i, static_cast<int>(nlen),
+                                     needle, static_cast<int>(nlen), TRUE) == CSTR_EQUAL) {
+                return true;
+            }
+        }
+        return false;
+    };
+    for (REGSAM view : {static_cast<REGSAM>(KEY_WOW64_64KEY), static_cast<REGSAM>(KEY_WOW64_32KEY)}) {
+        HKEY key = nullptr;
+        if (RegOpenKeyExW(HKEY_USERS, full_subkey.c_str(), 0, KEY_QUERY_VALUE | view, &key) != ERROR_SUCCESS) {
+            continue;
+        }
+        wchar_t val[2048]{};
+        DWORD bytes = sizeof(val) - sizeof(wchar_t);
+        DWORD type = 0;
+        const LONG rc = RegQueryValueExW(key, nullptr, nullptr, &type, reinterpret_cast<BYTE*>(val), &bytes);
+        RegCloseKey(key);
+        if (rc == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ)) {
+            const std::wstring text(val);
+            if (contains_ci(text, L"PulseDialogStub") || contains_ci(text, L"PulseDialogAuto")) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 struct BrokerRuntime {
     std::wstring bridge_root;
+    bool require_user_opt_in = true;
     std::wstring etw_session_name;
     state_ns::StatePublisher publisher;
     broker::EtwProcessWatcher etw;
@@ -193,7 +251,8 @@ struct BrokerRuntime {
         paths::ActiveBridgePointer ptr{};
         state_ns::StateSnapshot snap{};
         snap.bridge_root = bridge_root;
-        if (paths::ReadActiveBridgePointer(bridge_root, ptr) == ERROR_SUCCESS) {
+        if (paths::ReadActiveBridgePointer(bridge_root, ptr) == ERROR_SUCCESS &&
+            !ptr.disabled && (!ptr.core_dir_x64.empty() || !ptr.core_dir_x86.empty())) {
             snap.flags = state_ns::kFlagGlobalEnabled | state_ns::kFlagSinkHooksEnabled |
                          state_ns::kFlagWinRtEnabled | state_ns::kFlagDirectRevealEnabled |
                          state_ns::kFlagOverlayEnabled;
@@ -514,6 +573,13 @@ struct BrokerRuntime {
             return;
         }
         if (stop_evt && WaitForSingleObject(stop_evt, 0) == WAIT_OBJECT_0) {
+            MarkTrackedResult(cand.pid, creation_time, false);
+            return;
+        }
+        // Never inject into processes belonging to a user who has not explicitly
+        // enabled Pulse file dialog takeover in HKCU. Leave unsettled so enabling
+        // takeover later can still attach on a subsequent scan.
+        if (require_user_opt_in && !ProcessUserHasPulseTakeoverEnabled(cand.pid)) {
             MarkTrackedResult(cand.pid, creation_time, false);
             return;
         }
@@ -952,6 +1018,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         SetConsoleCtrlHandler(&ConsoleCtrlHandler, TRUE);
         BrokerRuntime runtime;
+        runtime.require_user_opt_in = !opts.console_mode;
         const int rc = runtime.RunLoop(g_stop_event, opts);
         if (g_stop_event) CloseHandle(g_stop_event);
         return rc;

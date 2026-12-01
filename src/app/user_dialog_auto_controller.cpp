@@ -1,11 +1,10 @@
 #include "user_dialog_auto_controller.h"
-#include "../common/dialog_admin_auto_task.h"
+#include "dialog_pack.h"
 #include "../common/dialog_admin_trust.h"
 #include "../common/dialog_auto_repair.h"
 #include "../common/dialog_bridge_paths.h"
 #include "../common/dialog_bundle.h"
 #include "../common/runtime_log.h"
-#include "../dialog_launcher/user_auto_attach.h"
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
@@ -53,6 +52,7 @@ void RepairRegistration(const std::wstring& install_root) {
         pulse::dialog_bridge_paths::ActiveBridgePointer ptr;
         if (!common_root.empty() &&
             pulse::dialog_bridge_paths::ReadActiveBridgePointer(common_root, ptr) == ERROR_SUCCESS &&
+            !ptr.disabled &&
             !ptr.install_root.empty() &&
             CompareStringOrdinal(NormalizeDir(ptr.install_root).c_str(), -1,
                                  NormalizeDir(install_root).c_str(), -1, TRUE) == CSTR_EQUAL) {
@@ -80,15 +80,10 @@ void RepairRegistration(const std::wstring& install_root) {
         }
     }
     const auto result = auto_reg::RebindStaleRegistration(install_root, installed);
-    // The logon-started administrator helper exits while the registration names
-    // another version; restart the existing task now that it names this one.
-    HRESULT admin_restart = S_FALSE;
-    if (legacy_layout && result.rebound && !result.error) admin_restart = pulse::dialog_admin_auto::StartExisting(install_root);
     if (result.rebound || result.error || x64_error || x86_error)
         pulse::diagnostics::runtime::Event("dialog_auto_rebind",
             {{"rebound", result.rebound}, {"error", result.error}, {"rollback_error", result.rollback_error},
-             {"x64_bundle_error", x64_error}, {"x86_bundle_error", x86_error},
-             {"admin_restart", static_cast<uint32_t>(admin_restart)}},
+             {"x64_bundle_error", x64_error}, {"x86_bundle_error", x86_error}},
             result.error ? pulse::diagnostics::runtime::Level::Warning : pulse::diagnostics::runtime::Level::Info);
 }
 
@@ -149,19 +144,37 @@ void UserDialogAutoController::Update(bool enabled, const std::wstring& data_dir
                 return;
             }
         }
-        pulse::dialog_launcher::user_auto::Options opts;
-        opts.installed_root = install_root;
-        opts.data_dir = data_dir;
-        opts.stop = stop;
-        opts.log = [](const pulse::dialog_launcher::user_auto::Event& ev) {
-            const std::wstring stage(ev.stage, ev.stage + std::strlen(ev.stage));
-            pulse::diagnostics::runtime::TextEvent(
-                "user_dialog_auto",
-                {{"stage", stage}, {"app_basename", ev.app_basename}},
-                {{"pid", ev.pid}, {"error", ev.error}, {"entries", ev.entries}, {"match_mask", ev.match_mask}},
-                ev.error ? pulse::diagnostics::runtime::Level::Warning : pulse::diagnostics::runtime::Level::Info);
+        std::wstring helper = install_root + L"\\PulseDialogAdminAuto.exe";
+        if (GetFileAttributesW(helper.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            helper = LocateDialogPackFile(L"PulseDialogAdminAuto.exe");
+        }
+        if (helper.empty() || GetFileAttributesW(helper.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            running_.store(false, std::memory_order_release);
+            return;
+        }
+        auto quote = [](const std::wstring& s) {
+            std::wstring q = L"\"";
+            for (wchar_t c : s) q += c;
+            q += L"\"";
+            return q;
         };
-        (void)pulse::dialog_launcher::user_auto::Run(opts);
+        std::wstring cmd = quote(helper) + L" --user-adaptive --installed-root " + quote(install_root) +
+                           L" --data-dir " + quote(data_dir) +
+                           L" --parent-pid " + std::to_wstring(GetCurrentProcessId());
+        STARTUPINFOW si{sizeof(si)};
+        PROCESS_INFORMATION pi{};
+        if (CreateProcessW(helper.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+                           CREATE_NO_WINDOW, nullptr, install_root.c_str(), &si, &pi)) {
+            CloseHandle(pi.hThread);
+            child_process_ = pi.hProcess;
+            HANDLE waits[]{stop, pi.hProcess};
+            if (WaitForMultipleObjects(2, waits, FALSE, INFINITE) == WAIT_OBJECT_0) {
+                TerminateProcess(pi.hProcess, 0);
+                WaitForSingleObject(pi.hProcess, 3000);
+            }
+            CloseHandle(pi.hProcess);
+            child_process_ = nullptr;
+        }
         running_.store(false, std::memory_order_release);
     });
 }
