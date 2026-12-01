@@ -6685,5 +6685,6 @@
 #define IDS_QUICK_PREVIEW_UNAVAILABLE_HINT                                               8066
 #define IDS_STORE_SWITCH_TO_STORE_BUILD                                                  8067
 #define IDS_STORE_INSTALL_STORE_BUILD                                                    8068
+#define IDS_LIST_FOLDER_COVER_FULL                                                       8069
 
 #endif  // PULSE_STRING_IDS_H
