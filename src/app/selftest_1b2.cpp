@@ -9834,6 +9834,20 @@ void TestDetailsPreviewInteraction() {
         ChooseLayoutPanelSegment(*lp_state, LpSeg::DetailsDock, 1);
         Check(lp_prefs.ui_details_dock == 0 && lp_state->showDetailsPanel && lp_seg(LpSeg::DetailsDock) == 1,
             L"layout panel: 右侧 puts the pane back on the right and shows it");
+        lp_prefs.ui_extension_dock = 0;
+        lp_prefs.favorites_bar = false;
+        const bool lp_sheet_read = lp_seg(LpSeg::ExtDock) == 0 && lp_seg(LpSeg::Favorites) == 0;
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::ExtDock, 1);
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::Favorites, 1);
+        const bool lp_sheet_set = lp_prefs.ui_extension_dock == 1 && lp_prefs.favorites_bar &&
+                                  lp_seg(LpSeg::ExtDock) == 1 && lp_seg(LpSeg::Favorites) == 1;
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::Favorites, 1);
+        const bool lp_sheet_same = lp_prefs.favorites_bar;
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::ExtDock, 0);
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::Favorites, 0);
+        Check(lp_sheet_read && lp_sheet_set && lp_sheet_same && lp_prefs.ui_extension_dock == 0 && !lp_prefs.favorites_bar &&
+              lp_seg(LpSeg::ExtDock) == 0 && lp_seg(LpSeg::Favorites) == 0,
+            L"edit layout: 扩展面板 右侧/底部 and 收藏栏 关/显示 set and read back; choosing the shown option again keeps it");
         // 窗格: the window's split, the second pane already owned so no folder loads.
         lp_state->pane = lp_state->window_tabs.NewTab(L"C:\\PulseLpPanes\\A").FocusedPane();
         if (app::LayoutTab* lp_layout = lp_state->window_tabs.Active(); lp_layout && lp_state->pane) {

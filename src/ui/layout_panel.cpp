@@ -39,7 +39,8 @@ constexpr float kSheetPartDip = 28.0f;
 // Top to bottom as v5's 位置 group; 行距 is the 列表行高 slider there.
 constexpr LayoutPanelSegment kSheetRows[] = {
     LayoutPanelSegment::Sidebar, LayoutPanelSegment::Address, LayoutPanelSegment::Commands,
-    LayoutPanelSegment::Panes, LayoutPanelSegment::DetailsDock};
+    LayoutPanelSegment::Panes, LayoutPanelSegment::DetailsDock, LayoutPanelSegment::ExtDock,
+    LayoutPanelSegment::Favorites};
 
 using Sid = pulse::l10n::StringId;
 
@@ -69,13 +70,13 @@ D2D1_COLOR_F LpLerp(D2D1_COLOR_F a, D2D1_COLOR_F b, float t) {
     return D2D1_COLOR_F{a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t};
 }
 
-constexpr int kSegmentOptions[kLayoutPanelSegmentCount] = {4, 4, 2, 3, 3, 3};
+constexpr int kSegmentOptions[kLayoutPanelSegmentCount] = {4, 4, 2, 3, 3, 3, 2, 2};
 constexpr Sid kSegmentLabels[kLayoutPanelSegmentCount] = {
     Sid::LayoutRowSidebar, Sid::LayoutRowCommands, Sid::LayoutRowAddress, Sid::LayoutRowDensity,
-    Sid::LayoutTglDetails, Sid::LayoutRowPanes};
+    Sid::LayoutTglDetails, Sid::LayoutRowPanes, Sid::UilSheetExtDock, Sid::FavoritesBar};
 // Top to bottom: where things sit (sidebar, commands, address, panes,
-// details), then the row density.
-constexpr LayoutPanelSegment kRowOrder[kLayoutPanelSegmentCount] = {
+// details), then the row density. 扩展面板 and 收藏栏 are the sheet's only.
+constexpr LayoutPanelSegment kRowOrder[] = {
     LayoutPanelSegment::Sidebar, LayoutPanelSegment::Commands, LayoutPanelSegment::Address,
     LayoutPanelSegment::Panes, LayoutPanelSegment::DetailsDock, LayoutPanelSegment::Density};
 // Slots past kSegmentOptions[row] are never read; they repeat the last option.
@@ -85,7 +86,9 @@ constexpr Sid kSegmentText[kLayoutPanelSegmentCount][kLayoutPanelMaxOptions] = {
     {Sid::LayoutSegOwnRow, Sid::LayoutSegInTitle, Sid::LayoutSegInTitle, Sid::LayoutSegInTitle},
     {Sid::LayoutSegCompact, Sid::LayoutSegStandard, Sid::LayoutSegRoomy, Sid::LayoutSegRoomy},
     {Sid::LayoutSegOff, Sid::UilSegRight, Sid::UilSegBottom, Sid::UilSegBottom},
-    {Sid::LayoutSegSingle, Sid::LayoutSegSideBySide, Sid::LayoutSegStacked, Sid::LayoutSegStacked}};
+    {Sid::LayoutSegSingle, Sid::LayoutSegSideBySide, Sid::LayoutSegStacked, Sid::LayoutSegStacked},
+    {Sid::UilSegRight, Sid::UilSegBottom, Sid::UilSegBottom, Sid::UilSegBottom},
+    {Sid::LayoutSegOff, Sid::LayoutPanelShow, Sid::LayoutPanelShow, Sid::LayoutPanelShow}};
 struct ToggleDef { const wchar_t* glyph; Sid label; };
 constexpr ToggleDef kToggles[kLayoutPanelToggleCount] = {
     // One shape per meaning (command_icons kGlyph*): TabStrip, StatusBar, Tray,
@@ -123,7 +126,7 @@ float LayoutPanel::PanelHeightDip() const {
     const float mini_h = (card_w - 12.0f) * 10.0f / 16.0f;
     const float card_h = 6.0f + mini_h + 7.0f + kCardLabelDip + 8.0f;
     return kPadDip + kHeaderDip + 12.0f + card_h + kSectionDip + 2 * kToggleDip + kToggleGapDip +
-           kLayoutPanelSegmentCount * kRowDip + 14.0f + kFooterDip;
+           static_cast<float>(std::size(kRowOrder)) * kRowDip + 14.0f + kFooterDip;
 }
 
 bool LayoutPanel::EnsureWindow(HWND owner) {
@@ -883,7 +886,8 @@ void LayoutPanel::Render() {
     }
 
     // Segment rows.
-    for (int r = 0; r < kLayoutPanelSegmentCount; ++r) {
+    for (const LayoutPanelSegment seg_row : kRowOrder) {
+        const int r = static_cast<int>(seg_row);
         const float top = segment_y_[static_cast<size_t>(r)];
         const auto& rcs = segment_rc_[static_cast<size_t>(r)];
         text_at(l10n::Get(kSegmentLabels[r]), D2D1::RectF(cl + pad, top, rcs[0].left - 8.0f * s, top + 26.0f * s),
@@ -963,8 +967,8 @@ LayoutPanel::Hit LayoutPanel::HitTest(float x, float y) const {
         if (InsideRect(preset_rc_[static_cast<size_t>(i)], x, y)) return {HitKind::Preset, i, -1};
     for (int i = 0; i < kLayoutPanelToggleCount; ++i)
         if (InsideRect(toggle_rc_[static_cast<size_t>(i)], x, y)) return {HitKind::Toggle, i, -1};
-    for (int r = 0; r < kLayoutPanelSegmentCount; ++r)
-        for (int k = 0; k < kSegmentOptions[r]; ++k)
+    for (const LayoutPanelSegment seg_row : kRowOrder)
+        for (int k = 0, r = static_cast<int>(seg_row); k < kSegmentOptions[r]; ++k)
             if (InsideRect(segment_rc_[static_cast<size_t>(r)][static_cast<size_t>(k)], x, y))
                 return (state_.disabled[static_cast<size_t>(r)] & (1u << k)) != 0 ? Hit{} : Hit{HitKind::Segment, r, k};
     if (InsideRect(more_rc_, x, y)) return {HitKind::MoreSettings, -1, -1};

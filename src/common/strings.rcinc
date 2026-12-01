@@ -6625,6 +6625,7 @@ BEGIN
     IDS_UIL_SHEET_HIDDEN_HINT "点一下放回窗口"
     IDS_UIL_SHEET_HIDDEN_NONE "所有区块都在窗口里"
     IDS_UIL_PART_COMMANDS "命令栏"
+    IDS_UIL_SHEET_EXT_DOCK "扩展面板"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13249,6 +13250,7 @@ BEGIN
     IDS_UIL_SHEET_HIDDEN_HINT "Click to put back"
     IDS_UIL_SHEET_HIDDEN_NONE "Every part is in the window"
     IDS_UIL_PART_COMMANDS "Command bar"
+    IDS_UIL_SHEET_EXT_DOCK "Extension panel"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

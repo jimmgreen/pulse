@@ -6635,6 +6635,7 @@ enum class StringId : UINT {
     UilSheetHiddenHint = IDS_UIL_SHEET_HIDDEN_HINT,
     UilSheetHiddenNone = IDS_UIL_SHEET_HIDDEN_NONE,
     UilPartCommands = IDS_UIL_PART_COMMANDS,
+    UilSheetExtDock = IDS_UIL_SHEET_EXT_DOCK,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

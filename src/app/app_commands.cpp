@@ -6854,6 +6854,8 @@ ui::LayoutPanelState LayoutPanelStateOf(const AppState& s) {
     const app::LayoutPreset preset = live ? live->layout : app::LayoutPreset::Single;
     st.segments[static_cast<size_t>(G::Panes)] = preset == app::LayoutPreset::Single ? 0
         : preset == app::LayoutPreset::TwoVertical ? 1 : preset == app::LayoutPreset::TwoHorizontal ? 2 : -1;
+    st.segments[static_cast<size_t>(G::ExtDock)] = std::clamp(p.ui_extension_dock, 0, 1);
+    st.segments[static_cast<size_t>(G::Favorites)] = p.favorites_bar ? 1 : 0;
     return st;
 }
 
@@ -6964,6 +6966,16 @@ void SetLayoutSegment(AppState& s, ui::LayoutPanelSegment segment, int value) {
         RefreshLayoutSurfaces(s);
         return;
     }
+    case G::ExtDock:  // as 设置 › 界面布局 › 扩展面板位置; a docked panel follows on the next pump
+        value = std::clamp(value, 0, 1);
+        if (p.ui_extension_dock == value) return;
+        p.ui_extension_dock = value;
+        break;
+    case G::Favorites:  // the Ctrl+Shift+B switch (it saves and repaints)
+        if (p.favorites_bar == (value == 1)) return;
+        ToggleFavoritesBar(s);
+        RefreshLayoutSurfaces(s);
+        return;
     case G::Count: return;
     }
     CommitUiLayout(s, effect);
