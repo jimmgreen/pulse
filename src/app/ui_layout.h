@@ -33,7 +33,7 @@ enum class UiLayoutKey : int {
     Zebra,          // 斑马纹
     MinimalColumns, // 最简列 (名称 + 修改日期)
     Badges,         // 缩略图角标
-    Rounded,        // 大圆角
+    Rounded,        // 圆角 (ui_radius)
     TitleButtons,   // 标题栏按钮
     Count,
 };
@@ -62,7 +62,7 @@ struct UiLayout {
     bool zebra = true;
     bool minimal_columns = false;
     bool badges = true;
-    bool rounded = false;
+    int radius = 0;  // DIP added to the corner radii
     std::wstring title_buttons = L"win,layout,settings,|,theme,-ai";
 };
 
@@ -78,7 +78,7 @@ inline UiLayout UiPreset(std::wstring_view mode) {
         l.sidebar_mode = 1; l.sidebar_lite = true; l.show_tabs = false; l.address_in_title = true;
         l.command_mode = 2; l.toolbar_labels = false; l.status_bar = false; l.tray_pinned = false;
         l.selection_float = true; l.density = 2; l.view = ui::ViewMode::MediumIcons; l.zebra = false;
-        l.minimal_columns = true; l.badges = false; l.rounded = true;
+        l.minimal_columns = true; l.badges = false; l.radius = 4;
         l.title_buttons = L"layout,settings,-theme,-win,-ai";
     } else if (mode == L"standard") {
         l.sidebar_lite = true; l.command_mode = 1; l.status_bar = false; l.tray_pinned = false;
@@ -117,7 +117,7 @@ inline UiLayout CurrentUiLayout(const AppPrefs& p) {
     l.zebra = p.list_zebra_rows;
     l.minimal_columns = p.details_columns == kDetailsColumnsMinimal;
     l.badges = p.list_thumbnail_badges;
-    l.rounded = p.ui_rounded;
+    l.radius = p.ui_radius;
     l.title_buttons = NormalizeTitleButtons(p.ui_title_buttons);
     return l;
 }
@@ -143,7 +143,7 @@ inline bool UiLayoutKeyDiffers(const UiLayout& a, const UiLayout& b, UiLayoutKey
         case UiLayoutKey::Zebra: return a.zebra != b.zebra;
         case UiLayoutKey::MinimalColumns: return a.minimal_columns != b.minimal_columns;
         case UiLayoutKey::Badges: return a.badges != b.badges;
-        case UiLayoutKey::Rounded: return a.rounded != b.rounded;
+        case UiLayoutKey::Rounded: return a.radius != b.radius;
         case UiLayoutKey::TitleButtons: return a.title_buttons != b.title_buttons;
         case UiLayoutKey::Count: break;
     }
@@ -192,7 +192,7 @@ inline void ApplyUiLayout(AppPrefs& p, const UiLayout& l, bool all_folders = fal
     if (l.minimal_columns && !minimal) p.details_columns = kDetailsColumnsMinimal;
     else if (!l.minimal_columns && minimal) p.details_columns = ui::kDetailsColumnsDefault;
     p.list_thumbnail_badges = l.badges;
-    p.ui_rounded = l.rounded;
+    p.ui_radius = l.radius;
     p.ui_title_buttons = NormalizeTitleButtons(l.title_buttons);
 }
 

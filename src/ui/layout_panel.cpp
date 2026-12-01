@@ -100,7 +100,8 @@ constexpr ToggleDef kToggles[kLayoutPanelToggleCount] = {
     {L"\xF5CC", Sid::LayoutTglSelection}, {L"\xF5CE", Sid::LayoutTglExtensions}};
 constexpr Sid kModeNames[3] = {Sid::SetupModeZen, Sid::SetupModeStandard, Sid::SetupModePro};
 constexpr const wchar_t* kModeKeys[3] = {L"Alt\u21E71", L"Alt\u21E72", L"Alt\u21E73"};
-constexpr Sid kSizeNames[3] = {Sid::UilSizeSidebar, Sid::SettingsRowHeight, Sid::UilSizeSearch};
+constexpr Sid kSizeNames[kUiMetricCount] = {Sid::UilSizeSidebar, Sid::SettingsRowHeight, Sid::UilSizeSearch,
+                                            Sid::UilSizeRadius, Sid::UilSizeSpacing};
 constexpr Sid kPartNames[kLayoutPartCount] = {
     Sid::LayoutRowSidebar, Sid::LayoutTglTabs, Sid::UilPartCommands, Sid::LayoutTglDetails, Sid::LayoutTglStatus};
 
@@ -436,7 +437,7 @@ void LayoutPanel::LayoutSheet() {
     // 尺寸: label and value on one line, the track under them.
     sheet_section_y_[1] = y;
     y += kSectionDip * s;
-    for (int k = 0; k < 3; ++k) {
+    for (int k = 0; k < kUiMetricCount; ++k) {
         size_rc_[static_cast<size_t>(k)] = D2D1::RectF(left + 9.0f * s, y + 28.0f * s, right - 9.0f * s, y + 44.0f * s);
         y += kSheetSliderDip * s;
     }
@@ -489,7 +490,7 @@ void LayoutPanel::LayoutSheet() {
 }
 
 int LayoutPanel::SizeValueAt(int metric, float x) const {
-    const int k = std::clamp(metric, 0, 2);
+    const int k = std::clamp(metric, 0, kUiMetricCount - 1);
     const D2D1_RECT_F& g = size_rc_[static_cast<size_t>(k)];
     const float t = std::clamp((x - g.left) / (std::max)(1.0f, g.right - g.left), 0.0f, 1.0f);
     const int lo = kUiMetricMin[k], hi = kUiMetricMax[k];
@@ -1284,14 +1285,17 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
         }
     }
     // 尺寸 sliders: accent fill up to the thumb, the value (or 自动) at the right.
-    for (int k = 0; k < 3; ++k) {
+    for (int k = 0; k < kUiMetricCount; ++k) {
         const D2D1_RECT_F g = size_rc_[static_cast<size_t>(k)];
         const float top = g.top - 26.0f * s;
         const int stored = state_.sizes[static_cast<size_t>(k)];
         const int value = drag_size_ == k ? drag_value_ : stored;
         const bool automatic = k == 2 && value <= 0;
         text_at(l10n::Get(kSizeNames[k]), D2D1::RectF(left, top, right - 70.0f * s, top + 20.0f * s), body_.get(), theme.text, lead);
-        const std::wstring shown = automatic ? l10n::Get(Sid::TextRenderAuto) : std::to_wstring(value) + L" px";
+        // 圆角 reads as what it adds (标准 at 0), the others as their size.
+        const std::wstring shown = automatic ? std::wstring(l10n::Get(Sid::TextRenderAuto))
+                                 : k == 3 && value <= 0 ? std::wstring(l10n::Get(Sid::LayoutSegStandard))
+                                 : (k == 3 ? L"+" : L"") + std::to_wstring(value) + L" px";
         text_at(shown, D2D1::RectF(right - 90.0f * s, top, right, top + 20.0f * s), caption_.get(), theme.text_secondary,
                 DWRITE_TEXT_ALIGNMENT_TRAILING);
         const int lo = kUiMetricMin[k], hi = kUiMetricMax[k];
@@ -1406,7 +1410,7 @@ LayoutPanel::Hit LayoutPanel::HitTestSheet(float x, float y) const {
                 return (state_.disabled[static_cast<size_t>(r)] & (1u << k)) != 0 ? Hit{} : Hit{HitKind::Segment, r, k};
     }
     const float s = scale_;
-    for (int k = 0; k < 3; ++k) {
+    for (int k = 0; k < kUiMetricCount; ++k) {
         const D2D1_RECT_F& g = size_rc_[static_cast<size_t>(k)];
         if (InsideRect(D2D1::RectF(g.left - 10.0f * s, g.top - 6.0f * s, g.right + 10.0f * s, g.bottom + 6.0f * s), x, y))
             return {HitKind::Size, k, SizeValueAt(k, x)};

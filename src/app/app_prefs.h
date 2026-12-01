@@ -237,7 +237,9 @@ struct AppPrefs {
     bool ui_toolbar_labels = true;
     bool ui_status_bar = true;
     bool ui_selection_float = false;  // selection quick actions float at the bottom
-    bool ui_rounded = false;          // larger corner radius (专注)
+    // 圆角: DIP added to the corner radii (0, 4, 8, 12; 专注 4). Saved as ui_radius
+    // and, for an older Pulse, as ui_rounded (any extra = its larger corners).
+    int ui_radius = 0;
     std::wstring ui_title_buttons = L"win,layout,settings,|,theme,-ai"; // title_buttons.h
     std::wstring language = L"system";
     // none / acrylic-material / mica / mica-alt  (legacy dwm-blur → acrylic)
@@ -255,6 +257,7 @@ struct AppPrefs {
     int row_height = 34; // file-list row height in DIPs (24..48)
     int sidebar_width = 224; // DIPs
     int ui_search_width = 0; // 搜索框宽度 in DIPs (140..360); 0 = 自动, follows the window
+    int ui_spacing = 4; // 间距: the gap around and between the panes, DIPs (0..8)
     bool address_search_current = false;
     bool address_search_content = false;
     // Unscoped content searches (content_scope_mode.h): 0 not chosen yet, which

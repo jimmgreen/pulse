@@ -9970,6 +9970,19 @@ void TestDetailsPreviewInteraction() {
         Check(es_prefs.sidebar_width == 300 && es_prefs.row_height == 48 && es_search_set && es_prefs.ui_search_width == 0 &&
               es_state->renderer.SearchBarWidth() == 0.0f && es_st.sizes[0] == 300 && es_st.sizes[1] == 48 && es_st.sizes[2] == 0,
             L"edit layout: the sliders snap, reach the renderer and read back; the search slider's left end is automatic");
+        const D2D1_RECT_F es_col4 = es_state->renderer.PaneColumnRect(1200.0f, 800.0f);
+        SetLayoutSize(*es_state, 3, 7, true);
+        SetLayoutSize(*es_state, 4, 1, true);
+        const D2D1_RECT_F es_col0 = es_state->renderer.PaneColumnRect(1200.0f, 800.0f);
+        const ui::LayoutPanelState es_st2 = LayoutPanelStateFor(*es_state);
+        const float es_gap_scale = es_state->renderer.Scale();
+        Check(es_prefs.ui_radius == 8 && es_prefs.ui_spacing == 2 && es_st2.sizes[3] == 8 && es_st2.sizes[4] == 2 &&
+              std::abs(es_state->renderer.Margin() - 2.0f * es_gap_scale) < 0.01f &&
+              std::abs((es_col4.top - es_col0.top) - 2.0f * es_gap_scale) < 0.5f &&
+              std::abs((es_col0.bottom - es_col4.bottom) - 2.0f * es_gap_scale) < 0.5f,
+            L"edit layout: 圆角 snaps to +8 and 间距 to 2, the panes move out by the gap they lost");
+        SetLayoutSize(*es_state, 3, 0, true);
+        SetLayoutSize(*es_state, 4, 4, true);
         es_prefs.ui_sidebar_side = 0;
         const RECT es_right = LayoutSheetBounds(*es_state);
         es_prefs.ui_sidebar_side = 1;

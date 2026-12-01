@@ -6698,6 +6698,7 @@ void ApplySettingsEffects(AppState& s, app::SettingsEffect effects) {
     if (app::HasEffect(effects, app::SettingsEffect::LayoutMetrics)) {
         s.renderer.SetSidebarWidthDip(static_cast<float>(s.appPrefs.sidebar_width));
         s.renderer.SetSearchBarWidth(static_cast<float>(s.appPrefs.ui_search_width));
+        s.renderer.SetPaneGapDip(static_cast<float>(s.appPrefs.ui_spacing));
     }
     if (app::HasEffect(effects, app::SettingsEffect::LayoutMetrics) || app::HasEffect(effects, app::SettingsEffect::RowHeight))
         RefreshLayoutSurfaces(s);
@@ -6834,7 +6835,7 @@ ui::LayoutPanelState LayoutPanelStateOf(const AppState& s) {
     set(T::Zebra, p.list_zebra_rows);
     set(T::SelectionFloat, p.ui_selection_float);
     set(T::Extensions, p.show_file_extensions);
-    st.sizes = {p.sidebar_width, p.row_height, p.ui_search_width};
+    st.sizes = {p.sidebar_width, p.row_height, p.ui_search_width, p.ui_radius, p.ui_spacing};
     using G = ui::LayoutPanelSegment;
     // Docked splits into left / right; floating and hidden follow.
     const int sidebar_mode = std::clamp(p.ui_sidebar_mode, 0, 2);
@@ -7124,7 +7125,8 @@ std::wstring BuildUiProfile(const app::AppPrefs& p) {
     o += L",\n  \"ui_toolbar_labels\": " + b(p.ui_toolbar_labels);
     o += L",\n  \"ui_selection_float\": " + b(p.ui_selection_float);
     o += L",\n  \"ui_status_bar\": " + b(p.ui_status_bar);
-    o += L",\n  \"ui_rounded\": " + b(p.ui_rounded);
+    o += L",\n  \"ui_rounded\": " + b(p.ui_radius > 0);
+    o += L",\n  \"ui_radius\": " + std::to_wstring(p.ui_radius);
     o += L",\n  \"default_view\": \"" + std::wstring(p.folder_views.Default() == ui::ViewMode::Details ? L"details" : L"icons") + L"\"";
     o += L",\n  \"row_height\": " + std::to_wstring(p.row_height);
     o += L",\n  \"list_zebra_rows\": " + b(p.list_zebra_rows);
@@ -7177,7 +7179,11 @@ void ImportUiProfile(AppState& s) {
     p.ui_toolbar_labels = J::ExtractBool(text, L"ui_toolbar_labels", p.ui_toolbar_labels);
     p.ui_selection_float = J::ExtractBool(text, L"ui_selection_float", p.ui_selection_float);
     p.ui_status_bar = J::ExtractBool(text, L"ui_status_bar", p.ui_status_bar);
-    p.ui_rounded = J::ExtractBool(text, L"ui_rounded", p.ui_rounded);
+    // A pack from before ui_radius carries only ui_rounded (4 DIP).
+    if (text.find(L"\"ui_radius\"") != std::wstring_view::npos)
+        p.ui_radius = ui::SnapUiMetric(3, J::ExtractInt(text, L"ui_radius", p.ui_radius));
+    else if (text.find(L"\"ui_rounded\"") != std::wstring_view::npos)
+        p.ui_radius = J::ExtractBool(text, L"ui_rounded", p.ui_radius > 0) ? 4 : 0;
     p.row_height = std::clamp(J::ExtractInt(text, L"row_height", p.row_height), 20, 64);
     p.list_zebra_rows = J::ExtractBool(text, L"list_zebra_rows", p.list_zebra_rows);
     p.show_file_extensions = J::ExtractBool(text, L"show_file_extensions", p.show_file_extensions);
@@ -7294,7 +7300,7 @@ void FillUiLayoutSettingsVm(const AppState& s, ui::WindowViewModel& vm) {
     static constexpr I kKeyNames[] = {I::LayoutRowSidebar, I::UilSidebarSide, I::UilDetailsDock, I::UilExtDock, I::UilSidebarFull, I::LayoutTglLite, I::LayoutTglTabs, I::LayoutRowAddress,
         I::LayoutRowCommands, I::UilCommandDock, I::UilToolbarLabels, I::LayoutTglStatus, I::LayoutTglTray, I::LayoutTglSelection,
         I::LayoutRowDensity, I::UilView, I::LayoutTglZebra, I::UilMinimalColumns, I::ListThumbnailBadges,
-        I::UilRounded, I::UilSecTitle};
+        I::UilSizeRadius, I::UilSecTitle};
     static_assert(std::size(kKeyNames) == static_cast<size_t>(app::kUiLayoutKeyCount));
     vm.settings_uil_diff.clear();
     for (const auto key : app::UiLayoutDiff(p)) vm.settings_uil_diff.push_back(static_cast<int>(kKeyNames[static_cast<size_t>(key)]));
@@ -7399,9 +7405,11 @@ void RefreshLayoutSurfaces(AppState& s) {
 
 void SetLayoutSize(AppState& s, int metric, int value, bool done) {
     app::AppPrefs& p = s.appPrefs;
-    const int k = std::clamp(metric, 0, 2);
+    const int k = std::clamp(metric, 0, ui::kUiMetricCount - 1);
     value = ui::SnapUiMetric(k, value);
-    int& target = k == 0 ? p.sidebar_width : k == 1 ? p.row_height : p.ui_search_width;
+    int* const targets[ui::kUiMetricCount] = {&p.sidebar_width, &p.row_height, &p.ui_search_width, &p.ui_radius,
+                                              &p.ui_spacing};
+    int& target = *targets[k];
     if (target != value) {
         target = value;
         const app::SettingsEffect effect = k == 1 ? app::SettingsEffect::RowHeight : app::SettingsEffect::LayoutMetrics;

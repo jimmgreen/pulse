@@ -5,6 +5,7 @@
 // fluent::Painter). It only draws a LayoutPanelState and reports clicks; the
 // host changes the preferences and calls Update() with the new state.
 #include "fluent_components.h"
+#include "panel_metrics.h"
 #include "ui_compositor.h"
 
 #include <array>
@@ -45,7 +46,7 @@ struct LayoutPanelState {
     std::array<int, kLayoutPanelSegmentCount> segments{};  // selected option per row
     std::array<uint8_t, kLayoutPanelSegmentCount> disabled{};  // bit k: option k greyed out and inert
     // 编辑布局 sheet: 侧边栏宽度, 列表行高, 搜索框宽度 (DIP; the last 0 = 自动).
-    std::array<int, 3> sizes{224, 34, 0};
+    std::array<int, kUiMetricCount> sizes{224, 34, 0, 0, kUiSpacingDefault};
     // 编辑布局 › 命令按钮: the first commands not on the command row (actions
     // before switches) and how many more 自定义… holds.
     std::vector<LayoutPanelTool> spare_tools;
@@ -189,7 +190,7 @@ private:
     D2D1_RECT_F body_rc_{}, done_rc_{};
     std::array<float, 5> sheet_section_y_{};  // 位置, 尺寸, 显示, 隐藏的区块, 命令按钮
     float sheet_hint_y_ = 0.0f;
-    std::array<D2D1_RECT_F, 3> size_rc_{};  // slider tracks (the hit zone is taller)
+    std::array<D2D1_RECT_F, kUiMetricCount> size_rc_{};  // slider tracks (the hit zone is taller)
     std::array<D2D1_RECT_F, kLayoutPartCount> part_rc_{};
     std::array<LayoutPart, kLayoutPartCount> parts_{};
     int part_count_ = 0;

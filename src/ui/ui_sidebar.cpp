@@ -190,8 +190,8 @@ D2D1_RECT_F SidebarHoverPositionForTest(const MainRenderer* renderer) {
 D2D1_RECT_F MainRenderer::SidebarRect(float w, float h) const {
     float top = title_bar_height_ + (EmbeddedPickerLayout()
         ? (NavigationHeightDip() + embedded_picker_strip_dip_) * scale_
-        : (FullWidthRows() ? toolbar_height_ : 0.0f) + margin_);
-    float bottom = h - SidebarBottomChromeHeight() - margin_;
+        : (FullWidthRows() ? toolbar_height_ : 0.0f) + gap_);
+    float bottom = h - SidebarBottomChromeHeight() - gap_;
     const float width = SidebarPeekVisible(w) ? SidebarFullWidth(w) : SidebarOwnWidth(w);
     // 侧边栏位置 右侧: the same column mirrored onto the right edge.
     if (SidebarOnRight()) return D2D1::RectF(w - width, top, w, bottom);
@@ -230,9 +230,9 @@ void MainRenderer::DrawSidebarPeek(const WindowViewModel& vm, const D2D1_RECT_F&
     // Fixed rather than theme.radius_*: 更圆的角 enlarges those, the frame stays 8.
     constexpr float kWindowCornerDip = 8.0f;
     const float r = kWindowCornerDip * scale_;
-    // The same 4 DIP gap the window keeps around its panes; the card bottom
+    // The same gap the window keeps around its panes (间距); the card bottom
     // then meets the sidebar's own bottom, so no row paints past the card.
-    const float gap = margin_;
+    const float gap = gap_;
     // The right edge is the sidebar's own: the overlay scrollbar (2 DIP in from
     // sb.right) then hugs the card edge, and clicks close the peek exactly
     // outside what is painted.

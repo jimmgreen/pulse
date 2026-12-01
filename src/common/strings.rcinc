@@ -6630,6 +6630,8 @@ BEGIN
     IDS_UIL_SHEET_TOOLS "命令按钮"
     IDS_UIL_SHEET_TOOLS_HINT "点按放到命令栏"
     IDS_UIL_SHEET_TOOLS_NONE "都已在命令栏上"
+    IDS_UIL_SIZE_RADIUS "圆角"
+    IDS_UIL_SIZE_SPACING "间距"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13259,6 +13261,8 @@ BEGIN
     IDS_UIL_SHEET_TOOLS "Command buttons"
     IDS_UIL_SHEET_TOOLS_HINT "Click to add to the bar"
     IDS_UIL_SHEET_TOOLS_NONE "All are on the bar"
+    IDS_UIL_SIZE_RADIUS "Corners"
+    IDS_UIL_SIZE_SPACING "Spacing"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

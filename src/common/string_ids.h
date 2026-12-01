@@ -6643,5 +6643,7 @@
 #define IDS_UIL_SHEET_TOOLS                                                              8041
 #define IDS_UIL_SHEET_TOOLS_HINT                                                         8042
 #define IDS_UIL_SHEET_TOOLS_NONE                                                         8043
+#define IDS_UIL_SIZE_RADIUS                                                              8044
+#define IDS_UIL_SIZE_SPACING                                                             8045
 
 #endif  // PULSE_STRING_IDS_H

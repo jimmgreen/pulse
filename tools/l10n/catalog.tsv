@@ -6657,3 +6657,5 @@ UilSidebarFull	IDS_UIL_SIDEBAR_FULL	8040	侧边栏通顶	Full-height sidebar	側
 UilSheetTools	IDS_UIL_SHEET_TOOLS	8041	命令按钮	Command buttons	命令按鈕
 UilSheetToolsHint	IDS_UIL_SHEET_TOOLS_HINT	8042	点按放到命令栏	Click to add to the bar	點按放到命令列
 UilSheetToolsNone	IDS_UIL_SHEET_TOOLS_NONE	8043	都已在命令栏上	All are on the bar	都已在命令列上
+UilSizeRadius	IDS_UIL_SIZE_RADIUS	8044	圆角	Corners	圓角
+UilSizeSpacing	IDS_UIL_SIZE_SPACING	8045	间距	Spacing	間距

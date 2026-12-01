@@ -169,7 +169,7 @@ void AppPrefs::ResetToDefaults() {
     ui_toolbar_labels = true;
     ui_status_bar = true;
     ui_selection_float = false;
-    ui_rounded = false;
+    ui_radius = 0;
     ui_title_buttons = L"win,layout,settings,|,theme,-ai";
     language = L"system";
     window_effect = L"mica-alt";
@@ -181,6 +181,7 @@ void AppPrefs::ResetToDefaults() {
     row_height = 34;
     sidebar_width = 224;
     ui_search_width = 0;
+    ui_spacing = ui::kUiSpacingDefault;
     address_search_current = false;
     address_search_content = false;
     content_scope = 0;
@@ -458,7 +459,8 @@ std::wstring AppPrefs::ToJson() const {
     out += L",\n  \"ui_toolbar_labels\":" + std::wstring(ui_toolbar_labels ? L"true" : L"false");
     out += L",\n  \"ui_status_bar\":" + std::wstring(ui_status_bar ? L"true" : L"false");
     out += L",\n  \"ui_selection_float\":" + std::wstring(ui_selection_float ? L"true" : L"false");
-    out += L",\n  \"ui_rounded\":" + std::wstring(ui_rounded ? L"true" : L"false");
+    out += L",\n  \"ui_rounded\":" + std::wstring(ui_radius > 0 ? L"true" : L"false");
+    out += L",\n  \"ui_radius\":" + std::to_wstring(ui_radius);
     out += L",\n  \"ui_title_buttons\":\"" + NormalizeTitleButtons(ui_title_buttons) + L"\"";  // ids, commas, '-', '|' only
     out += L",\n  \"language\":\"";
     out += escaped_language;
@@ -473,6 +475,7 @@ std::wstring AppPrefs::ToJson() const {
     out += std::to_wstring(row_height);
     out += L",\n  \"sidebar_width\":" + std::to_wstring(sidebar_width);
     out += L",\n  \"ui_search_width\":" + std::to_wstring(ui_search_width);
+    out += L",\n  \"ui_spacing\":" + std::to_wstring(ui_spacing);
     out += L",\n  \"address_search_current\":" + std::to_wstring(address_search_current);
     out += L",\n  \"address_search_content\":" + std::to_wstring(address_search_content);
     out += L",\n  \"content_scope\":" + std::to_wstring(content_scope);
@@ -827,7 +830,9 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     ui_toolbar_labels = pulse::json::ExtractBool(json, L"ui_toolbar_labels", true);
     ui_status_bar = pulse::json::ExtractBool(json, L"ui_status_bar", true);
     ui_selection_float = pulse::json::ExtractBool(json, L"ui_selection_float", false);
-    ui_rounded = pulse::json::ExtractBool(json, L"ui_rounded", false);
+    // A profile from before ui_radius: its 大圆角 was 4 DIP.
+    ui_radius = ui::SnapUiMetric(3, pulse::json::ExtractInt(json, L"ui_radius",
+                                                         pulse::json::ExtractBool(json, L"ui_rounded", false) ? 4 : 0));
     ui_title_buttons = NormalizeTitleButtons(
         pulse::json::ExtractString(json, L"ui_title_buttons", L"win,layout,settings,|,theme,-ai"));
     language = pulse::json::ExtractString(json, L"language", L"system");
@@ -843,6 +848,7 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     sidebar_width = pulse::json::ExtractInt(json, L"sidebar_width", 224);
     ui_search_width = pulse::json::ExtractInt(json, L"ui_search_width", 0);
     if (ui_search_width != 0) ui_search_width = ui::SnapUiMetric(2, ui_search_width);
+    ui_spacing = ui::SnapUiMetric(4, pulse::json::ExtractInt(json, L"ui_spacing", ui::kUiSpacingDefault));
     // The stored value is the user's intent; the window caps it while drawing.
     if (sidebar_width < static_cast<int>(ui::kSidebarMinWidthDip) ||
         sidebar_width > static_cast<int>(ui::kPanelWidthMaxDip)) sidebar_width = 224;

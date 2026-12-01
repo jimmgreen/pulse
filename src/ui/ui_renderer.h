@@ -378,9 +378,15 @@ public:
     WindowSwitcherView& WindowSwitcher() { return window_switcher_; }
     // Ctrl+Tab recent tabs panel (app/window_switcher_ui.cpp, ui modes step 7).
     TabMruView& TabMru() { return tab_mru_; }
-    // 界面 > 圆角 (ui_rounded, on in 专注): controls, rows, flyouts and the
-    // window corners 4 DIP rounder, after the mockup's --r 8 -> 12.
-    void SetRoundedCorners(bool on) noexcept { rounded_corners_ = on; }
+    // 圆角 (ui_radius, 4 in 专注): controls, rows, flyouts and the window
+    // corners this many DIP rounder, as the mockup's --r-ctl 8 + radius.
+    void SetCornerRadiusDip(float dip) noexcept { corner_extra_dip_ = std::clamp(dip, 0.0f, 12.0f); }
+    // 间距 (ui_spacing): the gap around and between the panes, sidebar,
+    // details and extension panel (4 DIP by default; the mockup's --sp).
+    void SetPaneGapDip(float dip) noexcept {
+        gap_dip_ = std::clamp(dip, 0.0f, 8.0f);
+        gap_ = gap_dip_ * scale_;
+    }
     // Ctrl+Shift+O window overview, under the switcher (app/window_overview_ui.cpp, M7e).
     WindowOverviewView& WindowOverview() { return window_overview_; }
     float ToolbarGroupWidth(float w) const;
@@ -417,7 +423,8 @@ public:
     // Staging-tray deck icon edge preference (DIPs); single-item decks add 8.
     void SetTrayIconDip(float dip) { tray_icon_dip_ = std::clamp(dip, 32.0f, 64.0f); }
     float TrayIconDip() const { return tray_icon_dip_; }
-    float Margin() const { return margin_; }
+    // The gap around the panes (间距), as the layout and the splitters use it.
+    float Margin() const { return gap_; }
 
     // Right details panel: toggled from the view menu; ContentRect shrinks.
     // animate: the panel's width rides the smooth spring (motion v2 "layout").
@@ -1433,7 +1440,7 @@ private:
     WindowOverviewView window_overview_;
     WindowSwitcherView window_switcher_;
     TabMruView tab_mru_;
-    bool rounded_corners_ = false;
+    float corner_extra_dip_ = 0.0f;
     float collapse_value_ = 0.0f;  // 0 expanded .. 1 rail (frame-stable)
     float collapse_from_ = 0.0f;
     uint64_t collapse_start_ = 0;  // motion::NowMs()
@@ -1709,6 +1716,8 @@ private:
     mutable ComPtr<IDWriteTextFormat> sysctx_stat_format_;  // 概览 stat numbers: 22 px semibold
     mutable float sysctx_title_scale_ = 0.0f;
     float margin_ = 4.0f;
+    float gap_dip_ = 4.0f;  // 间距
+    float gap_ = 4.0f;
     float control_gap_ = 4.0f;
     D2D1_COLOR_F text_background_{};
     // Per-frame layer opacity (see ComputeLayerAlphas); 1 when opaque.

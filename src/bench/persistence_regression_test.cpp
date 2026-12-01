@@ -571,7 +571,7 @@ int main(int argc, char** argv) {
             Check(zen.ui_mode == L"zen" && zen.ui_sidebar_mode == 1 && zen.ui_sidebar_lite && !zen.ui_show_tabs &&
                   zen.ui_address_in_title && zen.ui_command_mode == 2 && !zen.ui_status_bar && zen.tray_hide_when_empty &&
                   zen.ui_selection_float && zen.row_height == 40 && !zen.list_zebra_rows && !zen.list_thumbnail_badges &&
-                  zen.ui_rounded && zen.details_columns == pulse::app::kDetailsColumnsMinimal,
+                  zen.ui_radius == 4 && zen.details_columns == pulse::app::kDetailsColumnsMinimal,
                   "UILAYOUT-02 zen preset writes the window structure, density, zebra, ref1 columns/badges/radius");
             Check(zen.folder_views.Default() == ui::ViewMode::MediumIcons && !zen.folder_views.Find(L"C:\\Photos"),
                   "UILAYOUT-03 a preset's view applies to all folders, remembered ones included");
@@ -691,6 +691,22 @@ int main(int argc, char** argv) {
             pulse::app::ApplyUiPreset(full, L"pro");
             Check(full_hidden_quiet && full_zen_quiet && !full.ui_sidebar_full,
                   "UILAYOUT-35 without a docked sidebar it is not counted; a preset puts the sidebar back under the rows");
+            // 圆角 and 间距 (编辑布局 › 尺寸).
+            AppPrefs shape;
+            AppPrefs shape_again;
+            Check(shape.ui_radius == 0 && shape.ui_spacing == 4 && shape.FromJson(L"{}") && shape.ui_radius == 0 &&
+                  shape.ui_spacing == 4 && shape_again.FromJson(LR"({"ui_rounded":true})") && shape_again.ui_radius == 4,
+                  "UILAYOUT-36 standard corners and a 4 DIP gap in fresh profiles; an old 大圆角 reads as +4");
+            shape.ui_radius = 8;
+            shape.ui_spacing = 0;
+            const bool shape_one = pulse::app::UiLayoutDiff(shape) == std::vector<UiLayoutKey>{UiLayoutKey::Rounded};
+            Check(shape_one && shape_again.FromJson(shape.ToJson()) && shape_again.ui_radius == 8 && shape_again.ui_spacing == 0 &&
+                  shape.ToJson().find(L"\"ui_rounded\":true") != std::wstring::npos,
+                  "UILAYOUT-37 corners are one changed option, the gap none; both round trip and an older Pulse sees 大圆角");
+            Check(shape_again.FromJson(LR"({"ui_radius":30,"ui_spacing":-3})") && shape_again.ui_radius == 12 &&
+                  shape_again.ui_spacing == 0 && shape_again.FromJson(LR"({"ui_radius":5,"ui_spacing":5})") &&
+                  shape_again.ui_radius == 4 && shape_again.ui_spacing == 6,
+                  "UILAYOUT-38 out-of-range corners and gaps clamp and snap to their steps");
         }
         // #58-7b: picture folders without a saved view open in Large icons.
         using pulse::app::IsPictureName;

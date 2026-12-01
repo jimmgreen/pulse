@@ -2921,7 +2921,8 @@ ui::TrayDeckView BuildFloatingShelfView(AppState& s, bool expanded) {
 
 ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     app::ObserveTabMru(s.tabMru, s.window_tabs);  // Ctrl+Tab order follows every activation
-    s.renderer.SetRoundedCorners(s.appPrefs.ui_rounded);
+    s.renderer.SetCornerRadiusDip(static_cast<float>(s.appPrefs.ui_radius));
+    s.renderer.SetPaneGapDip(static_cast<float>(s.appPrefs.ui_spacing));
     auto vm_phase_started = GetTickCount64();
     const auto vm_phase = [&](uint64_t phase) {
         const auto now = GetTickCount64();

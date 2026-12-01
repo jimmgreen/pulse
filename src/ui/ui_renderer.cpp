@@ -204,6 +204,7 @@ void MainRenderer::SetScale(float scale) {
     column_header_height_ = 32.0f * scale;
     row_height_ = row_height_dip_ * scale;
     margin_ = 4.0f * scale;
+    gap_ = gap_dip_ * scale;
     control_gap_ = 4.0f * scale;
     painter_.SetScale(scale);
     icon_cache_.SetScale(scale);
@@ -287,7 +288,7 @@ float MainRenderer::SidebarFullWidth(float window_width) const {
     const bool details_open = details_visible_ && !DetailsAtBottom() &&
         window_dip >= DetailsVisibleWindowDip(EmbeddedPickerLayout(), embedded_picker_preview_forced_, embedded_picker_preview_min_dip_);
     const float max_dip = MaxSidebarWidthDip(window_dip, details_width_, details_open,
-                                             2.0f * margin_ / scale_);
+                                             2.0f * gap_ / scale_);
     return (std::min)(sidebar_width_dip_, max_dip) * scale_;
 }
 
@@ -301,34 +302,34 @@ float MainRenderer::DetailsPanelWidth(float window_w) const {
     if (open <= 0.0f) return 0.0f;
     const float max_dip = MaxDetailsWidthDip(window_dip, sidebar_width_dip_,
                                              (window_dip < kSidebarRailWindowDip || sidebar_collapsed_),
-                                             2.0f * margin_ / scale_);
-    return std::round(((std::min)(details_width_, max_dip) * scale_ + margin_) * open);
+                                             2.0f * gap_ / scale_);
+    return std::round(((std::min)(details_width_, max_dip) * scale_ + gap_) * open);
 }
 
 float MainRenderer::SidebarMaxWidthDip(float window_w) const {
     const float window_dip = window_w / scale_;
     const bool details_open = details_visible_ && !DetailsAtBottom() &&
         window_dip >= DetailsVisibleWindowDip(EmbeddedPickerLayout(), embedded_picker_preview_forced_, embedded_picker_preview_min_dip_);
-    return MaxSidebarWidthDip(window_dip, details_width_, details_open, 2.0f * margin_ / scale_);
+    return MaxSidebarWidthDip(window_dip, details_width_, details_open, 2.0f * gap_ / scale_);
 }
 
 float MainRenderer::DetailsMaxWidthDip(float window_w) const {
     const float window_dip = window_w / scale_;
     return MaxDetailsWidthDip(window_dip, sidebar_width_dip_,
-                              (window_dip < kSidebarRailWindowDip || sidebar_collapsed_), 2.0f * margin_ / scale_);
+                              (window_dip < kSidebarRailWindowDip || sidebar_collapsed_), 2.0f * gap_ / scale_);
 }
 
 D2D1_RECT_F MainRenderer::PaneColumnRect(float w, float h) const {
-    float left = SidebarLeadingInset(w) + margin_;
-    float top = title_bar_height_ + toolbar_height_ + margin_;
-    float bottom = h - BottomChromeHeight() - margin_;
-    float right = w - margin_ - SidebarTrailingInset(w) - DetailsPanelWidth(w);
+    float left = SidebarLeadingInset(w) + gap_;
+    float top = title_bar_height_ + toolbar_height_ + gap_;
+    float bottom = h - BottomChromeHeight() - gap_;
+    float right = w - gap_ - SidebarTrailingInset(w) - DetailsPanelWidth(w);
     if (extension_dock_visible_) {
         const D2D1_RECT_F dock = ExtensionDockRect(w, h);
         if (dock.right > dock.left) {
-            // 8 DIP between the panes and the dock, as before.
-            if (ExtensionDockAtBottom()) bottom = dock.top - 2.0f * margin_;
-            else right = dock.left - 2.0f * margin_;
+            // Twice the 间距 gap between the panes and the dock (8 DIP by default).
+            if (ExtensionDockAtBottom()) bottom = dock.top - 2.0f * gap_;
+            else right = dock.left - 2.0f * gap_;
         }
     }
     return D2D1::RectF(left, top, right, bottom);
@@ -343,7 +344,7 @@ D2D1_RECT_F MainRenderer::ContentRect(float w, float h) const {
 // way a narrow window hides the right-hand panel.
 float MainRenderer::DetailsMaxHeightDip(float window_w, float window_h) const {
     const D2D1_RECT_F column = PaneColumnRect(window_w, window_h);
-    return MaxDetailsHeightDip((column.bottom - column.top) / scale_, margin_ / scale_);
+    return MaxDetailsHeightDip((column.bottom - column.top) / scale_, gap_ / scale_);
 }
 float MainRenderer::DetailsPanelHeight(float window_w, float window_h) const {
     if (!DetailsAtBottom()) return 0.0f;
@@ -351,18 +352,18 @@ float MainRenderer::DetailsPanelHeight(float window_w, float window_h) const {
     if (open <= 0.0f) return 0.0f;
     const float max_dip = DetailsMaxHeightDip(window_w, window_h);
     if (max_dip < kDetailsMinHeightDip) return 0.0f;
-    return std::round(((std::min)(details_height_, max_dip) * scale_ + margin_) * open);
+    return std::round(((std::min)(details_height_, max_dip) * scale_ + gap_) * open);
 }
 D2D1_RECT_F MainRenderer::ExtensionDockRect(float w, float h) const {
-    const float right = w - margin_ - SidebarTrailingInset(w) - DetailsPanelWidth(w);
-    const float left = SidebarLeadingInset(w) + margin_;
-    const float top = title_bar_height_ + toolbar_height_ + margin_;
-    const float bottom = h - BottomChromeHeight() - margin_;
+    const float right = w - gap_ - SidebarTrailingInset(w) - DetailsPanelWidth(w);
+    const float left = SidebarLeadingInset(w) + gap_;
+    const float top = title_bar_height_ + toolbar_height_ + gap_;
+    const float bottom = h - BottomChromeHeight() - gap_;
     if (ExtensionDockAtBottom()) {
         // Under the panes: the list keeps kListMinHeightDip above the band.
         const float band = kExtensionDockHeightDip * scale_;
         if (right - left < kExtensionDockWidthDip * scale_ ||
-            bottom - top - band - margin_ < kListMinHeightDip * scale_) return {};
+            bottom - top - band - gap_ < kListMinHeightDip * scale_) return {};
         return {left, bottom - band, right, bottom};
     }
     if (right - left < 688.0f * scale_) return {};
@@ -1551,10 +1552,10 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     frame_height_ = rect.bottom;
     Theme theme = base_theme;
     if (vm.button_pressed) theme.fill_hover = theme.fill_pressed;
-    if (rounded_corners_) {
-        theme.radius_control += 4.0f;
-        theme.radius_flyout += 4.0f;
-        theme.radius_window += 4.0f;
+    if (corner_extra_dip_ > 0.0f) {
+        theme.radius_control += corner_extra_dip_;
+        theme.radius_flyout += corner_extra_dip_;
+        theme.radius_window += corner_extra_dip_;
     }
     if (!compositor_ || !compositor_->Dc()) return;
     const auto perf_start = std::chrono::steady_clock::now();
