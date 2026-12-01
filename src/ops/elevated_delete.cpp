@@ -456,6 +456,41 @@ RecycleBinLimits ReadRecycleBinLimitsForRoot(const std::wstring& root) {
     return limits;
 }
 
+// The root of the volume `path` lives on (with its trailing backslash): the
+// mount point the file system reports, or, when that query fails on a drive
+// path, the drive's own root. A user-mode mount refuses GetVolumePathNameW
+// outright (ERROR_UNRECOGNIZED_VOLUME; ERROR_INVALID_NAME with the extended
+// prefix) while its drive root is still a valid DRIVE_FIXED mount, and such a
+// volume error must not become the delete's own failure: the caller's
+// drive-type check still sees what the mount is. False when the root is
+// unknown, `error` then says why.
+bool VolumeRootOf(const std::wstring& path, std::wstring& root, DWORD& error) {
+    error = 0;
+    DWORD query_error = 0;
+#ifdef PULSE_RECYCLE_POLICY_TEST
+    const bool forced_failure = force_volume_query_failure;
+    if (forced_failure) query_error = forced_volume_query_error;
+    if (!forced_failure)
+#endif
+    {
+        std::vector<wchar_t> volume(32768);
+        if (GetVolumePathNameW(LongPath(path).c_str(), volume.data(), static_cast<DWORD>(volume.size()))) {
+            root = path::StripExtendedPathPrefix(volume.data());
+            return true;
+        }
+        query_error = GetLastError();
+    }
+    const wchar_t letter = ::pulse::fs::DriveLetterOf(path);
+    if (!letter) {
+        error = query_error;
+        return false;
+    }
+#ifdef PULSE_RECYCLE_POLICY_TEST
+    volume_query_used_drive_root = true;
+#endif
+    root = std::wstring{letter, L':', L'\\'};
+    return true;
+}
 } // namespace
 
 RecycleBinLimits ReadRecycleBinLimits(const std::wstring& path, DWORD* volume_error) {
@@ -466,31 +501,39 @@ RecycleBinLimits ReadRecycleBinLimits(const std::wstring& path, DWORD* volume_er
         limits.disabled = true;
         return limits;
     }
-    std::vector<wchar_t> root(32768);
-    if (!GetVolumePathNameW(LongPath(path).c_str(), root.data(), static_cast<DWORD>(root.size()))) {
-        if (volume_error) *volume_error = GetLastError();
+    // A share and a user-mode (cloud) mount keep no Recycle Bin of their own:
+    // nothing to measure, and asking them for it can fail or block.
+    if (path::StripExtendedPathPrefix(path).starts_with(L"\\\\") || ::pulse::fs::IsRemoteLikeDrive(path))
+        return {};
+    std::wstring root;
+    DWORD error = 0;
+    if (!VolumeRootOf(path, root, error)) {
+        if (volume_error) *volume_error = error;
         return {};
     }
-    return ReadRecycleBinLimitsForRoot(root.data());
+    return ReadRecycleBinLimitsForRoot(root);
 }
 
 RecyclePolicy QueryRecyclePolicy(const std::wstring& path) {
     RecyclePolicy policy;
     if (path::StripExtendedPathPrefix(path).starts_with(L"\\\\")) return policy;
-    std::vector<wchar_t> root(32768);
-    if (!GetVolumePathNameW(LongPath(path).c_str(), root.data(), static_cast<DWORD>(root.size()))) {
-        policy.volume_error = GetLastError();
-        return policy;
-    }
-    if (GetDriveTypeW(root.data()) != DRIVE_FIXED) return policy;
     // A user-mode (cloud) mount reports DRIVE_FIXED but keeps no Recycle Bin of
     // its own: the Shell answers a recycle with "cancelled" and the item stays
     // put, so the delete looked like a failure. Treat it like a share so
-    // callers offer the permanent delete, as Explorer does.
+    // callers offer the permanent delete, as Explorer does. Asked before any
+    // volume query: such a mount does not answer that query at all, and the
+    // error used to be reported as the delete's own failure.
     if (::pulse::fs::IsRemoteLikeDrive(path)) return policy;
+    std::wstring root;
+    DWORD error = 0;
+    if (!VolumeRootOf(path, root, error)) {
+        policy.volume_error = error;
+        return policy;
+    }
+    if (GetDriveTypeW(root.c_str()) != DRIVE_FIXED) return policy;
     DWORD value = 0;
     if (PolicyDword(L"NoRecycleFiles", value) && value != 0) policy.limits.disabled = true;
-    else policy.limits = ReadRecycleBinLimitsForRoot(root.data());
+    else policy.limits = ReadRecycleBinLimitsForRoot(root);
     policy.available = !policy.limits.disabled;
     return policy;
 }

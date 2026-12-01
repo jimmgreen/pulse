@@ -2883,6 +2883,7 @@ add_executable(pulse_delete_preflight_test EXCLUDE_FROM_ALL
 target_link_libraries(pulse_delete_preflight_test PRIVATE ole32 shell32 uuid)
 
 add_executable(pulse_recycle_policy_test src/bench/recycle_policy_test.cpp src/ops/elevated_delete.cpp)
+target_compile_definitions(pulse_recycle_policy_test PRIVATE PULSE_RECYCLE_POLICY_TEST=1)
 target_link_libraries(pulse_recycle_policy_test PRIVATE ole32 shell32 uuid)
 
 get_target_property(delete_delivery_sources pulse_ops_bench SOURCES)
