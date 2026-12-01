@@ -1915,8 +1915,14 @@ void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
         return;
     }
 
-    if (status.task_id != 0 && status.task_id == s.operationDismissedTaskId &&
-        !s.operationPinnedByUser) {
+    // A dismissed card stays dismissed, including for the retries its own
+    // Retry button started: they report into that card's failed-items list, so
+    // a retry that fails again must not reopen the window the person closed.
+    const bool dismissed_failure = status.task_id != 0 &&
+        (status.task_id == s.operationDismissedTaskId ||
+         (s.operationDismissedTaskId != 0 && s.operationWindow &&
+          s.operationWindow->TracksRetry(status.task_id)));
+    if (dismissed_failure && !s.operationPinnedByUser) {
         HideOperationWindow(s);
         return;
     }

@@ -81,6 +81,40 @@ int main(int argc, char** argv) {
         check(!unc.available && !unc.volume_error, "UNC is refused without contacting network");
         const auto extended_unc = QueryRecyclePolicy(L"\\\\?\\UNC\\pulse-invalid-test-host\\share\\file");
         check(!extended_unc.available && !extended_unc.volume_error, "extended UNC is refused without contacting network");
+        // A user-mode (cloud / WinFsp) mount reports DRIVE_FIXED but keeps no
+        // Recycle Bin: the Shell answers a recycle with "cancelled" and the item
+        // stays put. The policy must refuse it so the caller offers the
+        // permanent delete instead of reporting a failed delete.
+        if (GetDriveTypeW(root.wstring().substr(0, 3).c_str()) == DRIVE_FIXED) {
+            const std::wstring drive = root.wstring().substr(0, 1);
+            SetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", root.wstring().c_str());
+            SetEnvironmentVariableW(L"PULSE_TEST_REMOTE_LIKE_DRIVES", drive.c_str());
+            const auto cloud = QueryRecyclePolicy(root.wstring());
+            SetEnvironmentVariableW(L"PULSE_TEST_REMOTE_LIKE_DRIVES", nullptr);
+            SetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", nullptr);
+            check(!cloud.available && !cloud.volume_error, "user-mode cloud mount has no recycle bin");
+            check(QueryRecyclePolicy(root.wstring()).available, "ordinary local drive keeps its recycle bin");
+        }
+        // A mount (rclone/WinFsp) refuses GetVolumePathNameW with an error of
+        // its own. It used to be reported as the delete's failure, which made
+        // a recycle task fail at its first stage and offered only a retry that
+        // failed the same way. The drive root answers instead, and a drive
+        // that is not a plain fixed disk is still refused as "no bin here".
+        if (GetDriveTypeW(root.wstring().substr(0, 3).c_str()) == DRIVE_FIXED) {
+            force_volume_query_failure = true;
+            volume_query_used_drive_root = false;
+            const auto failing_query = QueryRecyclePolicy(root.wstring());
+            const bool used_drive_root = volume_query_used_drive_root;
+            DWORD failing_error = 0;
+            const auto failing_limits = ReadRecycleBinLimits(root.wstring(), &failing_error);
+            force_volume_query_failure = false;
+            volume_query_used_drive_root = false;
+            check(used_drive_root && !failing_query.volume_error && !failing_error,
+                  "a volume query a mount refuses is not the delete's error");
+            check(failing_query.available && failing_query.limits.max_bytes == policy.limits.max_bytes &&
+                      failing_limits.max_bytes == legacy.max_bytes,
+                  "an unanswerable volume query falls back to the drive root");
+        }
         check(fs::file_size(root / L"sub" / L"file") == 8192, "policy checks preserve source");
         fs::remove_all(root);
     } catch (const std::exception& e) { std::printf("[FAIL] %s\n", e.what()); ++failed; }

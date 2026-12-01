@@ -18,6 +18,16 @@ enum class DeleteStage : uint32_t {
 };
 using DeleteStageObserver = std::function<void(DeleteStage, bool, HRESULT)>;
 
+#ifdef PULSE_RECYCLE_POLICY_TEST
+// Test seam for the volume lookup: a user-mode (WinFsp/rclone) mount answers
+// GetVolumePathNameW with ERROR_UNRECOGNIZED_VOLUME although its drive root is
+// a valid DRIVE_FIXED mount, which real fixtures cannot provide.
+inline bool force_volume_query_failure = false;
+inline DWORD forced_volume_query_error = ERROR_UNRECOGNIZED_VOLUME;
+// Set when such a failure was answered by the drive's own root instead.
+inline bool volume_query_used_drive_root = false;
+#endif
+
 struct DeleteHooks {
     native_recycle::ScanProgressFn on_scan;
     std::function<void(const native_recycle::RecycleMetrics&)> on_native_metrics;
@@ -27,8 +37,10 @@ struct DeleteHooks {
 // Permanent deletion uses IFileOperation. Neither requests elevation or Shell UI.
 // Only local fixed volumes have a Recycle Bin: on a share (\\server\share, a
 // mapped drive) or a removable drive a delete is permanent, which Explorer
-// confirms first. `volume_error`: the volume lookup failed (the path is not
-// judged; the delete itself reports why).
+// confirms first. `volume_error`: the volume lookup failed and the drive's own
+// root could not stand in for it (the path is not judged; the delete itself
+// reports why). A user-mode (cloud) mount answers the lookup with an error of
+// its own and is judged by its drive root instead, without a volume error.
 bool RecycleBinAvailable(const std::wstring& path, DWORD* volume_error = nullptr);
 
 // What the Recycle Bin of a path's volume will take. The Shell does not
