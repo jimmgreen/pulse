@@ -717,6 +717,21 @@ int main(int argc, char** argv) {
                   bar_again.FromJson(LR"({"ui_bar_height":99})") && bar_again.ui_bar_height == 52 &&
                   bar_again.FromJson(LR"({"ui_bar_height":47})") && bar_again.ui_bar_height == 48,
                   "UILAYOUT-40 a toolbar row height round trips, is not a layout option, clamps and snaps");
+            // 状态栏项目 (备用区 · 状态栏).
+            AppPrefs items;
+            AppPrefs items_again;
+            Check(items.ui_status_items == L"ai,count,git,sel,undo" && items.FromJson(L"{}") &&
+                  items.ui_status_items == L"ai,count,git,sel,undo" && pulse::app::UiLayoutDiff(items).empty(),
+                  "UILAYOUT-41 every status bar item is shown in fresh and old profiles");
+            items.ui_status_items = L"-git,ai,-undo";
+            const bool items_one = pulse::app::UiLayoutDiff(items) == std::vector<UiLayoutKey>{UiLayoutKey::StatusItems};
+            Check(items_one && items_again.FromJson(items.ToJson()) && items_again.ui_status_items == L"ai,count,-git,sel,-undo" &&
+                  items_again.FromJson(LR"({"ui_status_items":"bogus,-sel,-sel, count ,-ai"})") &&
+                  items_again.ui_status_items == L"-ai,count,git,-sel,undo",
+                  "UILAYOUT-42 hidden status items are one changed option and round trip in the bar's order; unknown ids go");
+            pulse::app::ApplyUiPreset(items, L"pro");
+            Check(items.ui_status_items == L"ai,count,git,sel,undo" && pulse::app::UiLayoutDiff(items).empty(),
+                  "UILAYOUT-43 a starting point shows every status bar item again");
         }
         // #58-7b: picture folders without a saved view open in Large icons.
         using pulse::app::IsPictureName;

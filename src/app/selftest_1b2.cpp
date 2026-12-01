@@ -10034,6 +10034,21 @@ void TestDetailsPreviewInteraction() {
             L"edit layout: 侧边栏分组 lists the hidden groups in sidebar order, a click shows one again in its place");
         es_state->sidebarHiddenMask = es_hidden_saved;
         es_state->sidebarOrder = es_order_saved;
+        const std::wstring es_status_saved = es_prefs.ui_status_items;
+        es_prefs.ui_status_items = L"ai,-count,git,-undo";  // sel not listed: shown
+        const ui::LayoutPanelState es_sti = LayoutPanelStateFor(*es_state);
+        const bool es_st_two = es_sti.spare_status.size() == 2 && es_sti.spare_status[0].id == 1 &&
+                               es_sti.spare_status[1].id == 4 && !es_sti.spare_status[0].label.empty() &&
+                               !es_sti.spare_status[1].glyph.empty();
+        ShowLayoutStatusItem(*es_state, 4);
+        ShowLayoutStatusItem(*es_state, 4);  // already shown: nothing changes
+        const bool es_st_back = es_prefs.ui_status_items == L"ai,-count,git,sel,undo" &&
+                                LayoutPanelStateFor(*es_state).spare_status.size() == 1;
+        ToggleStatusItem(*es_state, 0);
+        Check(es_st_two && es_st_back && es_prefs.ui_status_items == L"-ai,-count,git,sel,undo" &&
+              LayoutPanelStateFor(*es_state).changed > 0,
+            L"edit layout: 状态栏 lists the items switched off in the bar's order, a click shows one again; the menu toggles");
+        es_prefs.ui_status_items = es_status_saved;
         es_prefs.ui_sidebar_side = 0;
         const RECT es_right = LayoutSheetBounds(*es_state);
         es_prefs.ui_sidebar_side = 1;

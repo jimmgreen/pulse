@@ -6651,5 +6651,12 @@
 #define IDS_UIL_SHEET_SECTIONS                                                           8049
 #define IDS_UIL_SHEET_SECTIONS_HINT                                                      8050
 #define IDS_UIL_SHEET_SECTIONS_NONE                                                      8051
+#define IDS_UIL_STATUS_ITEMS                                                             8052
+#define IDS_UIL_ST_ITEM_COUNT                                                            8053
+#define IDS_UIL_ST_ITEM_GIT                                                              8054
+#define IDS_UIL_ST_ITEM_SEL                                                              8055
+#define IDS_UIL_SHEET_STATUS_HINT                                                        8056
+#define IDS_UIL_SHEET_STATUS_NONE                                                        8057
+#define IDS_UIL_ST_HIDE_BAR                                                              8058
 
 #endif  // PULSE_STRING_IDS_H

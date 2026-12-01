@@ -6638,6 +6638,13 @@ BEGIN
     IDS_UIL_SHEET_SECTIONS "侧边栏分组"
     IDS_UIL_SHEET_SECTIONS_HINT "点按放回侧边栏"
     IDS_UIL_SHEET_SECTIONS_NONE "所有分组都在侧边栏里"
+    IDS_UIL_STATUS_ITEMS "状态栏项目"
+    IDS_UIL_ST_ITEM_COUNT "项目数"
+    IDS_UIL_ST_ITEM_GIT "Git 分支"
+    IDS_UIL_ST_ITEM_SEL "选中数"
+    IDS_UIL_SHEET_STATUS_HINT "点按放回状态栏"
+    IDS_UIL_SHEET_STATUS_NONE "所有项目都在状态栏上"
+    IDS_UIL_ST_HIDE_BAR "隐藏状态栏"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13275,6 +13282,13 @@ BEGIN
     IDS_UIL_SHEET_SECTIONS "Sidebar groups"
     IDS_UIL_SHEET_SECTIONS_HINT "Click to put back"
     IDS_UIL_SHEET_SECTIONS_NONE "All groups are in the sidebar"
+    IDS_UIL_STATUS_ITEMS "Status bar items"
+    IDS_UIL_ST_ITEM_COUNT "Item count"
+    IDS_UIL_ST_ITEM_GIT "Git branch"
+    IDS_UIL_ST_ITEM_SEL "Selection"
+    IDS_UIL_SHEET_STATUS_HINT "Click to put back"
+    IDS_UIL_SHEET_STATUS_NONE "All items are on the status bar"
+    IDS_UIL_ST_HIDE_BAR "Hide status bar"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

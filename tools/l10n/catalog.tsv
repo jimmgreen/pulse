@@ -6665,3 +6665,10 @@ UilSheetTitlesNone	IDS_UIL_SHEET_TITLES_NONE	8048	所有按钮都在标题栏上
 UilSheetSections	IDS_UIL_SHEET_SECTIONS	8049	侧边栏分组	Sidebar groups	側邊欄分組
 UilSheetSectionsHint	IDS_UIL_SHEET_SECTIONS_HINT	8050	点按放回侧边栏	Click to put back	點按放回側邊欄
 UilSheetSectionsNone	IDS_UIL_SHEET_SECTIONS_NONE	8051	所有分组都在侧边栏里	All groups are in the sidebar	所有分組都在側邊欄裡
+UilStatusItems	IDS_UIL_STATUS_ITEMS	8052	状态栏项目	Status bar items	狀態列項目
+UilStItemCount	IDS_UIL_ST_ITEM_COUNT	8053	项目数	Item count	項目數
+UilStItemGit	IDS_UIL_ST_ITEM_GIT	8054	Git 分支	Git branch	Git 分支
+UilStItemSel	IDS_UIL_ST_ITEM_SEL	8055	选中数	Selection	選取數
+UilSheetStatusHint	IDS_UIL_SHEET_STATUS_HINT	8056	点按放回状态栏	Click to put back	點按放回狀態列
+UilSheetStatusNone	IDS_UIL_SHEET_STATUS_NONE	8057	所有项目都在状态栏上	All items are on the status bar	所有項目都在狀態列上
+UilStHideBar	IDS_UIL_ST_HIDE_BAR	8058	隐藏状态栏	Hide status bar	隱藏狀態列

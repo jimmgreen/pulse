@@ -5802,6 +5802,13 @@ LRESULT HandleRButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             AiChipContextMenu(*s, sp);
             return 0;
         }
+        // The rest of the status bar (not the task pill or plugin items): which items it shows.
+        if (hit.region == ui::HitTestResult::StatusBar || hit.region == ui::HitTestResult::StatusBarGit ||
+            hit.region == ui::HitTestResult::StatusUndo || hit.region == ui::HitTestResult::StatusRedo ||
+            hit.region == ui::HitTestResult::StatusUndoHistory) {
+            ShowStatusBarMenu(*s, sp);
+            return 0;
+        }
         if (hit.region == ui::HitTestResult::ToolbarSort ||
             hit.region == ui::HitTestResult::ToolbarGroup ||
             hit.region == ui::HitTestResult::ToolbarGroupClear ||

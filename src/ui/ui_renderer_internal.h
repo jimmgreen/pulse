@@ -2377,7 +2377,8 @@ StatusBarMetrics MakeStatusBarMetrics(const WindowViewModel& vm, const D2D1_RECT
     rect.right = std::max(rect.left, rect.right - PaneLayoutStripWidth(vm, full.right-full.left, scale, factory, small_format) -
         (vm.layout_controls.visible ? 12*scale : 0));
     m.content_left = m.pad;
-    if (vm.status.ai_state != StatusAiState::Hidden) {
+    const uint32_t hidden = vm.status.hidden_items;
+    if (vm.status.ai_state != StatusAiState::Hidden && !(hidden & kStatusHideAi)) {
         // Widths measured in the small face, scaled to the chip's 12.5 DIP.
         float k = 1.0f;
         if (small_format && small_format->GetFontSize() > 0.0f) k = 12.5f * scale / small_format->GetFontSize();
@@ -2456,12 +2457,14 @@ StatusBarMetrics MakeStatusBarMetrics(const WindowViewModel& vm, const D2D1_RECT
     const float gap = 14 * scale;
     const float left_limit = centered_progress ? m.task.left - gap :
         rect.right - m.pad - (has_task ? std::min(190.0f * scale, (rect.right - m.content_left) * 0.32f) : 0.0f);
-    const float history_reserve = centered_progress ? 0.0f : 120 * scale;
-    const float selection_width = MeasureTextWidth(factory, small_format, vm.status.selection_text);
+    const float history_reserve = centered_progress || (hidden & kStatusHideUndo) ? 0.0f : 120 * scale;
+    const float selection_width =
+        (hidden & kStatusHideSelection) ? 0.0f : MeasureTextWidth(factory, small_format, vm.status.selection_text);
     const float before_selection = left_limit - history_reserve -
         (selection_width > 0.0f ? selection_width + gap : 0.0f);
     float cursor = m.content_left;
-    if (!vm.status.active_pane_label.empty() && !vm.status.status_text.empty() && factory && small_format) {
+    if (!(hidden & kStatusHideCount) && !vm.status.active_pane_label.empty() && !vm.status.status_text.empty() &&
+        factory && small_format) {
         const std::wstring sep = L" \u00B7 ";
         const float who_w = MeasureTextWidth(factory, small_format, vm.status.active_pane_label);
         const float sep_w = MeasureTextWidth(factory, small_format, sep);
@@ -2477,9 +2480,10 @@ StatusBarMetrics MakeStatusBarMetrics(const WindowViewModel& vm, const D2D1_RECT
         out = D2D1::RectF(cursor, m.bar.top, cursor + width, m.bar.bottom);
         cursor += width + gap;
     };
-    column(m.status_label, MeasureTextWidth(factory, small_format, path::FriendlyPathText(vm.status.status_text)),
-           before_selection);
-    if (!vm.status.git_text.empty()) {
+    if (!(hidden & kStatusHideCount))
+        column(m.status_label, MeasureTextWidth(factory, small_format, path::FriendlyPathText(vm.status.status_text)),
+               before_selection);
+    if (!vm.status.git_text.empty() && !(hidden & kStatusHideGit)) {
         // A padded, clickable chip (git_ui.cpp: the branch / Source Control menu).
         const float chip_pad = 8 * scale;
         const float room = std::max(0.0f, before_selection - cursor);
@@ -2510,7 +2514,7 @@ StatusBarMetrics MakeStatusBarMetrics(const WindowViewModel& vm, const D2D1_RECT
     const float preferred = std::min(240.0f * scale,
         MeasureTextWidth(factory, small_format, vm.status.undo_label) + controls);
     const float available = std::max(0.0f, left_limit - cursor);
-    if (available >= controls + 24 * scale) {
+    if (!(hidden & kStatusHideUndo) && available >= controls + 24 * scale) {
         m.undo_chip = D2D1::RectF(cursor, (m.bar.top + m.bar.bottom) * 0.5f - 11 * scale, cursor + std::min(preferred, available), (m.bar.top + m.bar.bottom) * 0.5f + 11 * scale);
         m.undo_button = m.undo_chip; m.undo_button.right = cursor + 28 * scale;
         if (vm.status.can_redo) { m.redo_button = m.undo_chip; m.redo_button.left = m.redo_button.right - 28 * scale; }

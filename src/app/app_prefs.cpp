@@ -3,6 +3,7 @@
 // app_prefs.cpp — Persist general settings; sync 开机自启 with the Run key.
 #include "app_prefs.h"
 #include "ui_layout.h"
+#include "status_items.h"
 #include "blank_pane_click.h"
 #include "startup_launch.h"
 #include "default_file_manager.h"
@@ -171,6 +172,7 @@ void AppPrefs::ResetToDefaults() {
     ui_selection_float = false;
     ui_radius = 0;
     ui_title_buttons = L"win,layout,settings,|,theme,-ai";
+    ui_status_items = std::wstring(kStatusItemsDefault);
     language = L"system";
     window_effect = L"mica-alt";
     menu_acrylic = true;
@@ -463,6 +465,7 @@ std::wstring AppPrefs::ToJson() const {
     out += L",\n  \"ui_rounded\":" + std::wstring(ui_radius > 0 ? L"true" : L"false");
     out += L",\n  \"ui_radius\":" + std::to_wstring(ui_radius);
     out += L",\n  \"ui_title_buttons\":\"" + NormalizeTitleButtons(ui_title_buttons) + L"\"";  // ids, commas, '-', '|' only
+    out += L",\n  \"ui_status_items\":\"" + NormalizeStatusItems(ui_status_items) + L"\"";  // ids, commas, '-' only
     out += L",\n  \"language\":\"";
     out += escaped_language;
     out += L"\"";
@@ -837,6 +840,8 @@ bool AppPrefs::FromJson(const std::wstring& json) {
                                                          pulse::json::ExtractBool(json, L"ui_rounded", false) ? 4 : 0));
     ui_title_buttons = NormalizeTitleButtons(
         pulse::json::ExtractString(json, L"ui_title_buttons", L"win,layout,settings,|,theme,-ai"));
+    ui_status_items = NormalizeStatusItems(
+        pulse::json::ExtractString(json, L"ui_status_items", std::wstring(kStatusItemsDefault)));
     language = pulse::json::ExtractString(json, L"language", L"system");
     if (language != L"system" && language != L"zh-CN" && language != L"zh-TW" &&
         language != L"en-US")

@@ -1,3 +1,4 @@
+#include "status_items.h"
 #include "../common/runtime_log.h"
 #include "extensions/native/settings_pages_host.h"
 #include "extension_store_ui.h"
@@ -3138,6 +3139,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     }
     const auto& ops_snap = s.opsUiCache.snapshot;
     vm.status.can_undo = ops_snap.can_undo;
+    vm.status.hidden_items = app::StatusItemsHiddenMask(s.appPrefs.ui_status_items);  // 状态栏项目
     vm.status.extension_items.clear();
     for (const auto& item : ::pulse::extensions::statusbar::Registry::Instance().Visible()) {
         vm.status.extension_items.push_back(ui::StatusExtensionItemView{

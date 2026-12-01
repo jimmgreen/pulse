@@ -55,6 +55,8 @@ struct LayoutPanelState {
     std::vector<LayoutPanelTool> spare_titles;
     // 编辑布局 › 侧边栏分组: the hidden sidebar groups in display order (id = app::SidebarSectionId).
     std::vector<LayoutPanelTool> spare_sections;
+    // 编辑布局 › 状态栏: the built-in status bar items switched off (id = app::kStatusItemIds index).
+    std::vector<LayoutPanelTool> spare_status;
 };
 
 // 编辑布局 › 隐藏的区块: the window parts that are switched off, each put back
@@ -90,6 +92,8 @@ struct LayoutPanelCallbacks {
     std::function<void(int kind)> on_show_title;
     // Sheet only: 侧边栏分组 — a hidden sidebar group shown again, in its place.
     std::function<void(int section)> on_show_section;
+    // Sheet only: 状态栏 — a switched-off status bar item shown again.
+    std::function<void(int item)> on_show_status;
 };
 
 // A starting point's miniature window (installer MiniPreview); its height is
@@ -125,7 +129,7 @@ public:
     bool SaveSnapshot(const wchar_t* path);
 
 private:
-    enum class HitKind : uint8_t { None, Restore, Preset, Toggle, Segment, MoreSettings, Edit, Done, Size, Part, Tool, AllTools, Title, Section };
+    enum class HitKind : uint8_t { None, Restore, Preset, Toggle, Segment, MoreSettings, Edit, Done, Size, Part, Tool, AllTools, Title, Section, Status };
     struct Hit {
         HitKind kind = HitKind::None;
         int index = -1;
@@ -196,7 +200,7 @@ private:
     float scroll_ = 0.0f;
     float content_h_ = 0.0f;
     D2D1_RECT_F body_rc_{}, done_rc_{};
-    std::array<float, 7> sheet_section_y_{};  // 位置, 尺寸, 显示, 隐藏的区块, 命令按钮, 标题栏按钮, 侧边栏分组
+    std::array<float, 8> sheet_section_y_{};  // 位置, 尺寸, 显示, 隐藏的区块, 命令按钮, 标题栏按钮, 状态栏, 侧边栏分组
     float sheet_hint_y_ = 0.0f;
     std::array<D2D1_RECT_F, kUiMetricCount> size_rc_{};  // slider tracks (the hit zone is taller)
     std::array<D2D1_RECT_F, kLayoutPartCount> part_rc_{};
@@ -206,6 +210,7 @@ private:
     D2D1_RECT_F all_tools_rc_{};
     std::vector<D2D1_RECT_F> title_rc_;  // state_.spare_titles order
     std::vector<D2D1_RECT_F> section_rc_;  // state_.spare_sections order
+    std::vector<D2D1_RECT_F> status_rc_;   // state_.spare_status order
     int drag_size_ = -1;
     int drag_value_ = 0;
 

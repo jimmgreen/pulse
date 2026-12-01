@@ -332,6 +332,11 @@ void PinLayoutTool(AppState& s, int tool);
 void ShowLayoutTitleButton(AppState& s, int kind);
 // 侧边栏分组: a hidden sidebar group (app::SidebarSectionId) shown again in its place.
 void ShowLayoutSidebarSection(AppState& s, int section);
+// 状态栏项目 (app::kStatusItemIds index): switch one on or off; 编辑布局 › 状态栏
+// shows a switched-off one again; the status bar's right-click menu lists them.
+void ToggleStatusItem(AppState& s, int item);
+void ShowLayoutStatusItem(AppState& s, int item);
+void ShowStatusBarMenu(AppState& s, POINT screen_pt);
 // 设置 › 界面布局: a click (index as HitTestResult::SettingsUiLayout, segment
 // rows 10 + row*3 + value, toggles 300+), and the page's view-model fields.
 void HandleUiLayoutSetting(AppState& s, int index);

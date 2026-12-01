@@ -491,8 +491,16 @@ void LayoutPanel::LayoutSheet() {
     for (size_t i = 0; i < state_.spare_titles.size(); ++i)
         title_rc_[i] = flow(std::ceil(Measure(state_.spare_titles[i].label, caption_.get())) + 42.0f * s);
     y += kSheetPartDip * s;
-    // 侧边栏分组 (v5 备用区 · 侧边栏分组): the hidden groups; a click shows one again.
+    // 状态栏 (v5 备用区 · 状态栏): the items switched off; a click shows one again.
     sheet_section_y_[6] = y;
+    y += kSectionDip * s;
+    cx = left;
+    status_rc_.assign(state_.spare_status.size(), D2D1::RectF());
+    for (size_t i = 0; i < state_.spare_status.size(); ++i)
+        status_rc_[i] = flow(std::ceil(Measure(state_.spare_status[i].label, caption_.get())) + 42.0f * s);
+    y += kSheetPartDip * s;
+    // 侧边栏分组 (v5 备用区 · 侧边栏分组): the hidden groups; a click shows one again.
+    sheet_section_y_[7] = y;
     y += kSectionDip * s;
     cx = left;
     section_rc_.assign(state_.spare_sections.size(), D2D1::RectF());
@@ -1054,6 +1062,9 @@ void LayoutPanel::OnClick(const Hit& hit) {
     case HitKind::Section:
         if (callbacks_.on_show_section) callbacks_.on_show_section(hit.index);
         break;
+    case HitKind::Status:
+        if (callbacks_.on_show_status) callbacks_.on_show_status(hit.index);
+        break;
     case HitKind::Size:  // handled as a drag
         break;
     case HitKind::None:
@@ -1269,9 +1280,9 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
     text_at(l10n::Get(Sid::UilSheetHint), D2D1::RectF(left, sheet_hint_y_, right, sheet_hint_y_ + 18.0f * s), caption_.get(),
             LpAlpha(theme.text_secondary, .85f), lead);
     // Section titles (v5 .esheet h6), with a hint at the right for 隐藏的区块.
-    static constexpr Sid kSections[7] = {Sid::Location, Sid::UilSecSize, Sid::LayoutPanelShow, Sid::UilSheetHidden,
-                                         Sid::UilSheetTools, Sid::UilSecTitle, Sid::UilSheetSections};
-    for (int i = 0; i < 7; ++i) {
+    static constexpr Sid kSections[8] = {Sid::Location,     Sid::UilSecSize,  Sid::LayoutPanelShow, Sid::UilSheetHidden,
+                                         Sid::UilSheetTools, Sid::UilSecTitle, Sid::LayoutTglStatus, Sid::UilSheetSections};
+    for (int i = 0; i < 8; ++i) {
         const float top = sheet_section_y_[static_cast<size_t>(i)] + 14.0f * s;
         text_at(l10n::Get(kSections[i]), D2D1::RectF(left, top, right, top + 16.0f * s), caption_bold_.get(),
                 theme.text_secondary, lead);
@@ -1285,7 +1296,10 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
         if (i == 5 && !state_.spare_titles.empty())
             text_at(l10n::Get(Sid::UilSheetTitlesHint), D2D1::RectF(left, top, right, top + 16.0f * s), small_.get(),
                     LpAlpha(theme.text_secondary, .75f), DWRITE_TEXT_ALIGNMENT_TRAILING);
-        if (i == 6 && !state_.spare_sections.empty())
+        if (i == 6 && !state_.spare_status.empty())
+            text_at(l10n::Get(Sid::UilSheetStatusHint), D2D1::RectF(left, top, right, top + 16.0f * s), small_.get(),
+                    LpAlpha(theme.text_secondary, .75f), DWRITE_TEXT_ALIGNMENT_TRAILING);
+        if (i == 7 && !state_.spare_sections.empty())
             text_at(l10n::Get(Sid::UilSheetSectionsHint), D2D1::RectF(left, top, right, top + 16.0f * s), small_.get(),
                     LpAlpha(theme.text_secondary, .75f), DWRITE_TEXT_ALIGNMENT_TRAILING);
     }
@@ -1398,9 +1412,18 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
     for (size_t i = 0; i < state_.spare_titles.size() && i < title_rc_.size(); ++i)
         tool_chip(title_rc_[i], state_.spare_titles[i].glyph, state_.spare_titles[i].label,
                   hover_.kind == HitKind::Title && hover_.index == state_.spare_titles[i].id, false);
+    // 状态栏: chips with a glyph each, or a quiet line.
+    if (state_.spare_status.empty()) {
+        const float top = sheet_section_y_[6] + kSectionDip * s;
+        text_at(l10n::Get(Sid::UilSheetStatusNone), D2D1::RectF(left, top, right, top + kSheetPartDip * s),
+                caption_.get(), LpAlpha(theme.text_secondary, .75f), lead);
+    }
+    for (size_t i = 0; i < state_.spare_status.size() && i < status_rc_.size(); ++i)
+        tool_chip(status_rc_[i], state_.spare_status[i].glyph, state_.spare_status[i].label,
+                  hover_.kind == HitKind::Status && hover_.index == state_.spare_status[i].id, false);
     // 侧边栏分组: chips with each group's glyph, or a quiet line.
     if (state_.spare_sections.empty()) {
-        const float top = sheet_section_y_[6] + kSectionDip * s;
+        const float top = sheet_section_y_[7] + kSectionDip * s;
         text_at(l10n::Get(Sid::UilSheetSectionsNone), D2D1::RectF(left, top, right, top + kSheetPartDip * s),
                 caption_.get(), LpAlpha(theme.text_secondary, .75f), lead);
     }
@@ -1473,6 +1496,8 @@ LayoutPanel::Hit LayoutPanel::HitTestSheet(float x, float y) const {
     if (InsideRect(all_tools_rc_, x, y)) return {HitKind::AllTools, -1, -1};
     for (size_t i = 0; i < state_.spare_titles.size() && i < title_rc_.size(); ++i)
         if (InsideRect(title_rc_[i], x, y)) return {HitKind::Title, state_.spare_titles[i].id, -1};
+    for (size_t i = 0; i < state_.spare_status.size() && i < status_rc_.size(); ++i)
+        if (InsideRect(status_rc_[i], x, y)) return {HitKind::Status, state_.spare_status[i].id, -1};
     for (size_t i = 0; i < state_.spare_sections.size() && i < section_rc_.size(); ++i)
         if (InsideRect(section_rc_[i], x, y)) return {HitKind::Section, state_.spare_sections[i].id, -1};
     return {};

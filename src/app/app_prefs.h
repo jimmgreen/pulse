@@ -241,6 +241,7 @@ struct AppPrefs {
     // and, for an older Pulse, as ui_rounded (any extra = its larger corners).
     int ui_radius = 0;
     std::wstring ui_title_buttons = L"win,layout,settings,|,theme,-ai"; // title_buttons.h
+    std::wstring ui_status_items = L"ai,count,git,sel,undo"; // status_items.h
     std::wstring language = L"system";
     // none / acrylic-material / mica / mica-alt  (legacy dwm-blur → acrylic)
     std::wstring window_effect = L"mica-alt";

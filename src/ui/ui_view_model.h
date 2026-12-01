@@ -982,7 +982,13 @@ struct StatusExtensionItemView {
     uint64_t handle = 0;
 };
 
+// StatusBarView::hidden_items: built-in items the user switched off (the bits
+// of app/status_items.h, kStatusItemIds order).
+inline constexpr uint32_t kStatusHideAi = 1u << 0, kStatusHideCount = 1u << 1, kStatusHideGit = 1u << 2,
+                          kStatusHideSelection = 1u << 3, kStatusHideUndo = 1u << 4;
+
 struct StatusBarView {
+    uint32_t hidden_items = 0;  // kStatusHide* bits; the metrics give hidden items no room
     bool can_undo = false, can_redo = false, history_open = false;
     int history_offset = 0;
     std::wstring undo_label;

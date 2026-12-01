@@ -5,6 +5,7 @@
 #pragma once
 #include "app_prefs.h"
 #include "title_buttons.h"
+#include "status_items.h"
 #include "../ui/details_column_set.h"
 #include "../ui/view_layout.h"
 #include <string>
@@ -35,6 +36,7 @@ enum class UiLayoutKey : int {
     Badges,         // 缩略图角标
     Rounded,        // 圆角 (ui_radius)
     TitleButtons,   // 标题栏按钮
+    StatusItems,    // 状态栏项目 (which built-in items the bar shows)
     Count,
 };
 inline constexpr int kUiLayoutKeyCount = static_cast<int>(UiLayoutKey::Count);
@@ -64,6 +66,7 @@ struct UiLayout {
     bool badges = true;
     int radius = 0;  // DIP added to the corner radii
     std::wstring title_buttons = L"win,layout,settings,|,theme,-ai";
+    std::wstring status_items = std::wstring(kStatusItemsDefault);  // every preset shows them all
 };
 
 inline bool IsUiModeId(std::wstring_view mode) noexcept {
@@ -119,6 +122,7 @@ inline UiLayout CurrentUiLayout(const AppPrefs& p) {
     l.badges = p.list_thumbnail_badges;
     l.radius = p.ui_radius;
     l.title_buttons = NormalizeTitleButtons(p.ui_title_buttons);
+    l.status_items = NormalizeStatusItems(p.ui_status_items);
     return l;
 }
 
@@ -145,6 +149,7 @@ inline bool UiLayoutKeyDiffers(const UiLayout& a, const UiLayout& b, UiLayoutKey
         case UiLayoutKey::Badges: return a.badges != b.badges;
         case UiLayoutKey::Rounded: return a.radius != b.radius;
         case UiLayoutKey::TitleButtons: return a.title_buttons != b.title_buttons;
+        case UiLayoutKey::StatusItems: return a.status_items != b.status_items;
         case UiLayoutKey::Count: break;
     }
     return false;
@@ -194,6 +199,7 @@ inline void ApplyUiLayout(AppPrefs& p, const UiLayout& l, bool all_folders = fal
     p.list_thumbnail_badges = l.badges;
     p.ui_radius = l.radius;
     p.ui_title_buttons = NormalizeTitleButtons(l.title_buttons);
+    p.ui_status_items = NormalizeStatusItems(l.status_items);
 }
 
 // Picking a starting point (installer, 界面 flyout, settings, Alt+1..3):

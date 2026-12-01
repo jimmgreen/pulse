@@ -6821,6 +6821,21 @@ int UiModeIndex(const app::AppPrefs& p) {
     return p.ui_mode == L"zen" ? 0 : p.ui_mode == L"standard" ? 1 : 2;
 }
 
+// 状态栏项目 (status_items.h): the glyph and name of a built-in item, as the
+// status bar menu and 编辑布局 › 状态栏 show it.
+const wchar_t* StatusItemGlyph(int item) {
+    static constexpr const wchar_t* kGlyphs[] = {L"\xE99A", L"\xE8FD", L"\xF003", L"\xE8B3", L"\xE7A7"};
+    static_assert(std::size(kGlyphs) == app::kStatusItemIds.size());
+    return item >= 0 && item < static_cast<int>(std::size(kGlyphs)) ? kGlyphs[item] : L"";
+}
+
+std::wstring StatusItemName(int item) {
+    using I = l10n::StringId;
+    static constexpr I kNames[] = {I::AiAsstChipLabel, I::UilStItemCount, I::UilStItemGit, I::UilStItemSel, I::Undo};
+    static_assert(std::size(kNames) == app::kStatusItemIds.size());
+    return item >= 0 && item < static_cast<int>(std::size(kNames)) ? std::wstring(l10n::Get(kNames[item])) : std::wstring();
+}
+
 ui::LayoutPanelState LayoutPanelStateOf(const AppState& s) {
     const app::AppPrefs& p = s.appPrefs;
     ui::LayoutPanelState st;
@@ -6879,6 +6894,12 @@ ui::LayoutPanelState LayoutPanelStateOf(const AppState& s) {
             if (b.id == app::kTitleButtonIds[k])
                 st.spare_titles.push_back({static_cast<int>(k), std::wstring(kTitleGlyphs[k]), std::wstring(l10n::Get(kTitleNames[k]))});
     }
+    // 状态栏: the built-in items switched off, in the bar's order.
+    const uint32_t status_hidden = app::StatusItemsHiddenMask(p.ui_status_items);
+    for (size_t k = 0; k < app::kStatusItemIds.size(); ++k)
+        if ((status_hidden >> k) & 1u)
+            st.spare_status.push_back({static_cast<int>(k), std::wstring(StatusItemGlyph(static_cast<int>(k))),
+                                       StatusItemName(static_cast<int>(k))});
     // 侧边栏分组: the hidden groups, in the sidebar's display order. 收藏夹 is not
     // hidden while the favorites bar shows it, so it is left out then.
     static constexpr const wchar_t* kSectionGlyphs[] = {L"\xE8A9", L"\xE718", L"\xE721", L"\xEDA2",
@@ -7165,6 +7186,7 @@ std::wstring BuildUiProfile(const app::AppPrefs& p) {
     o += L",\n  \"toolbar_show_filter\": " + b(p.toolbar_show_filter);
     o += L",\n  \"toolbar_show_group\": " + b(p.toolbar_show_group);
     o += L",\n  \"ui_title_buttons\": \"" + app::NormalizeTitleButtons(p.ui_title_buttons) + L"\"";
+    o += L",\n  \"ui_status_items\": \"" + app::NormalizeStatusItems(p.ui_status_items) + L"\"";
     o += L"\n}";
     return o;
 }
@@ -7221,6 +7243,7 @@ void ImportUiProfile(AppState& s) {
     p.toolbar_show_filter = J::ExtractBool(text, L"toolbar_show_filter", p.toolbar_show_filter);
     p.toolbar_show_group = J::ExtractBool(text, L"toolbar_show_group", p.toolbar_show_group);
     p.ui_title_buttons = app::NormalizeTitleButtons(J::ExtractString(text, L"ui_title_buttons", p.ui_title_buttons));
+    p.ui_status_items = app::NormalizeStatusItems(J::ExtractString(text, L"ui_status_items", p.ui_status_items));
     CommitUiLayout(s, static_cast<app::SettingsEffect>(static_cast<uint32_t>(app::SettingsEffect::ListStyle) |
                                                        static_cast<uint32_t>(app::SettingsEffect::RowHeight)));
     const std::wstring view = J::ExtractString(text, L"default_view", L"");
@@ -7330,7 +7353,7 @@ void FillUiLayoutSettingsVm(const AppState& s, ui::WindowViewModel& vm) {
     static constexpr I kKeyNames[] = {I::LayoutRowSidebar, I::UilSidebarSide, I::UilDetailsDock, I::UilExtDock, I::UilSidebarFull, I::LayoutTglLite, I::LayoutTglTabs, I::LayoutRowAddress,
         I::LayoutRowCommands, I::UilCommandDock, I::UilToolbarLabels, I::LayoutTglStatus, I::LayoutTglTray, I::LayoutTglSelection,
         I::LayoutRowDensity, I::UilView, I::LayoutTglZebra, I::UilMinimalColumns, I::ListThumbnailBadges,
-        I::UilSizeRadius, I::UilSecTitle};
+        I::UilSizeRadius, I::UilSecTitle, I::UilStatusItems};
     static_assert(std::size(kKeyNames) == static_cast<size_t>(app::kUiLayoutKeyCount));
     vm.settings_uil_diff.clear();
     for (const auto key : app::UiLayoutDiff(p)) vm.settings_uil_diff.push_back(static_cast<int>(kKeyNames[static_cast<size_t>(key)]));
@@ -7495,6 +7518,49 @@ void ShowLayoutSidebarSection(AppState& s, int section) {
     RefreshLayoutSurfaces(s);
 }
 
+void ToggleStatusItem(AppState& s, int item) {
+    if (item < 0 || static_cast<size_t>(item) >= app::kStatusItemIds.size()) return;
+    s.appPrefs.ui_status_items =
+        app::FormatStatusItems(app::StatusItemsHiddenMask(s.appPrefs.ui_status_items) ^ (1u << item));
+    CommitUiLayout(s, app::SettingsEffect::None);
+    app::ForEachWindowSharingCore(s, [](AppState& window) { InvalidateRect(window.hwnd, nullptr, FALSE); });
+}
+
+void ShowLayoutStatusItem(AppState& s, int item) {
+    if (item < 0 || static_cast<size_t>(item) >= app::kStatusItemIds.size()) return;
+    if (((app::StatusItemsHiddenMask(s.appPrefs.ui_status_items) >> item) & 1u) == 0) return;
+    ToggleStatusItem(s, item);
+}
+
+void ShowStatusBarMenu(AppState& s, POINT screen_pt) {
+    if (!EnsureMenu(s)) return;
+    constexpr int kItemBase = 1, kHideBar = 100;
+    const uint32_t hidden = app::StatusItemsHiddenMask(s.appPrefs.ui_status_items);
+    std::vector<ui::FluentMenuItem> items;
+    for (size_t k = 0; k < app::kStatusItemIds.size(); ++k) {
+        ui::FluentMenuItem item;
+        item.command = kItemBase + static_cast<int>(k);
+        item.text = StatusItemName(static_cast<int>(k));
+        item.checked = ((hidden >> k) & 1u) == 0;
+        if (item.checked) item.glyph = L"\xE73E";  // TrackPopup paints a check as a glyph
+        items.push_back(std::move(item));
+    }
+    items.back().separator_after = true;
+    ui::FluentMenuItem hide;
+    hide.command = kHideBar;
+    hide.text = l10n::Get(l10n::StringId::UilStHideBar);
+    items.push_back(std::move(hide));
+    s.tooltipText.clear();
+    s.hoverSince = 0;
+    s.hoverRegion = 0;
+    s.menu->SetTheme(s.darkMode, s.accentColor);
+    const int cmd = s.menu->TrackPopup(screen_pt, std::move(items));
+    if (cmd >= kItemBase && cmd < kItemBase + static_cast<int>(app::kStatusItemIds.size()))
+        ToggleStatusItem(s, cmd - kItemBase);
+    else if (cmd == kHideBar && s.appPrefs.ui_status_bar)
+        FlipLayoutToggle(s, ui::LayoutPanelToggle::StatusBar);
+}
+
 void ToggleLayoutSheet(AppState& s) {
     if (!s.layoutSheet) s.layoutSheet = std::make_unique<ui::LayoutPanel>();
     if (s.layoutSheet->IsOpen()) {
@@ -7512,6 +7578,7 @@ void ToggleLayoutSheet(AppState& s) {
     cb.on_all_tools = [&s] { ShowToolbarCustomize(s, 0); };
     cb.on_show_title = [&s](int kind) { ShowLayoutTitleButton(s, kind); };
     cb.on_show_section = [&s](int section) { ShowLayoutSidebarSection(s, section); };
+    cb.on_show_status = [&s](int item) { ShowLayoutStatusItem(s, item); };
     cb.on_closed = [hwnd = s.hwnd] { if (IsWindow(hwnd)) InvalidateRect(hwnd, nullptr, FALSE); };
     s.layoutSheet->ShowSheet(s.hwnd, LayoutSheetScreenBounds(s), s.darkMode, s.accentColor, LayoutPanelStateOf(s),
                              std::move(cb));
