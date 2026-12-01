@@ -1150,7 +1150,7 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
         }
     }
     // 收藏栏: the row under the command row; its empty part still belongs to it.
-    if (favorites_bar_ && !inPeek && x >= ToolbarLeft(rect.right) &&
+    if (favorites_bar_ && !inPeek && x >= ToolbarLeft(rect.right) && x < ToolbarRight(rect.right) &&
         y >= title_bar_height_ + toolbar_height_ - kFavoritesBarHeightDip * scale_ &&
         y < title_bar_height_ + toolbar_height_) {
         const FavoritesBarLayout bar = FavoritesBarLayoutAt(vm, rect.right);
@@ -1185,10 +1185,14 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
         return r;
     }
     const D2D1_RECT_F bottomCommands = CommandRowAtBottom() ? CommandToolbarRect(rect.right) : D2D1_RECT_F{};
-    if (!inPeek && x >= ToolbarLeft(rect.right) && (y < title_bar_height_ +
+    // Beside a full-height sidebar the rows stop at its edge; the title bar
+    // (an address row moved there) still runs the full width.
+    const bool toolbarColumn = (!embedded_ && y < title_bar_height_) ||
+        (x >= ToolbarLeft(rect.right) && x < ToolbarRight(rect.right));
+    if (!inPeek && toolbarColumn && (y < title_bar_height_ +
         (embedded_ ? NavigationHeightDip() * scale_ : toolbar_height_) || ContainsPt(bottomCommands, x, y))) {
         const auto toolbar = ToolbarLayoutAt(rect.right,
-            NewButtonWidthPx(rect.right-ToolbarLeft(rect.right) < 600 * scale_), vm.pane.filter_expand);
+            NewButtonWidthPx(ToolbarSpan(rect.right) < 600 * scale_), vm.pane.filter_expand);
         const HitTestResult::Region nav[] = {HitTestResult::NavBack, HitTestResult::NavForward,
             HitTestResult::NavUp, HitTestResult::NavRefresh};
         const bool searchOverlay=vm.address_searching && toolbar.merged_search;

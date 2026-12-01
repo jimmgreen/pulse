@@ -6653,3 +6653,4 @@ UilSheetHiddenHint	IDS_UIL_SHEET_HIDDEN_HINT	8036	点一下放回窗口	Click to
 UilSheetHiddenNone	IDS_UIL_SHEET_HIDDEN_NONE	8037	所有区块都在窗口里	Every part is in the window	所有區塊都在視窗裡
 UilPartCommands	IDS_UIL_PART_COMMANDS	8038	命令栏	Command bar	命令列
 UilSheetExtDock	IDS_UIL_SHEET_EXT_DOCK	8039	扩展面板	Extension panel	擴充面板
+UilSidebarFull	IDS_UIL_SIDEBAR_FULL	8040	侧边栏通顶	Full-height sidebar	側邊欄通頂

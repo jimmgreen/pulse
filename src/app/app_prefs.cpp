@@ -157,6 +157,7 @@ void AppPrefs::ResetToDefaults() {
     ui_mode = L"pro";
     ui_sidebar_mode = 0;
     ui_sidebar_side = 0;
+    ui_sidebar_full = false;
     ui_details_dock = 0;
     details_bottom_height = 240;
     ui_extension_dock = 0;
@@ -445,6 +446,7 @@ std::wstring AppPrefs::ToJson() const {
     out += L",\n  \"ui_mode\":\"" + ui_mode + L"\"";  // always one of three plain ids
     out += L",\n  \"ui_sidebar\":" + std::to_wstring(ui_sidebar_mode);
     out += L",\n  \"ui_sidebar_side\":" + std::to_wstring(ui_sidebar_side);
+    out += L",\n  \"ui_sidebar_full\":" + std::wstring(ui_sidebar_full ? L"true" : L"false");
     out += L",\n  \"ui_details_dock\":" + std::to_wstring(ui_details_dock);
     out += L",\n  \"details_bottom_height\":" + std::to_wstring(details_bottom_height);
     out += L",\n  \"ui_extension_dock\":" + std::to_wstring(ui_extension_dock);
@@ -813,6 +815,7 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     if (ui_mode != L"zen" && ui_mode != L"standard" && ui_mode != L"pro") ui_mode = L"pro";
     ui_sidebar_mode = std::clamp(pulse::json::ExtractInt(json, L"ui_sidebar", 0), 0, 2);
     ui_sidebar_side = std::clamp(pulse::json::ExtractInt(json, L"ui_sidebar_side", 0), 0, 1);
+    ui_sidebar_full = pulse::json::ExtractBool(json, L"ui_sidebar_full", false);
     ui_details_dock = std::clamp(pulse::json::ExtractInt(json, L"ui_details_dock", 0), 0, 1);
     details_bottom_height = std::clamp(pulse::json::ExtractInt(json, L"details_bottom_height", 240), 140, 4000);
     ui_extension_dock = std::clamp(pulse::json::ExtractInt(json, L"ui_extension_dock", 0), 0, 1);

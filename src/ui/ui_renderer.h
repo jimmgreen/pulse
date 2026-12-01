@@ -157,6 +157,7 @@ public:
         bool status_bar = true;
         int sidebar_mode = 0;
         int sidebar_side = 0;           // 侧边栏位置: 0 left, 1 right
+        bool sidebar_full = false;      // 侧边栏通顶: a docked sidebar runs up to the title bar
         int details_dock = 0;           // 详情窗格位置: 0 right, 1 bottom
         int extension_dock = 0;         // 扩展面板位置: 0 right, 1 bottom
         bool selection_float = false;   // no command row: the selection chip floats over the list
@@ -240,13 +241,21 @@ public:
     FavoritesBarLayout FavoritesBarLayoutAt(const WindowViewModel& vm, float window_width) const;
     float NavigationHeightDip() const { return EmbeddedPickerLayout() ? 46.0f : 44.0f; }
     bool EmbeddedPickerLayout() const { return embedded_ && embedded_picker_layout_; }
+    // 侧边栏通顶: a docked sidebar (and the assistant docked beside it) runs
+    // from the title bar down; the address, command and favorites rows, and a
+    // bottom command row, stand over the panes only (concept v5 sidebar_full).
+    bool SidebarFullHeight() const { return !embedded_ && ui_chrome_.sidebar_full && ui_chrome_.sidebar_mode == 0; }
     // The main window's chrome rows run the full width, the sidebar below
-    // them (ui_modes_mockup); the picker does the same; other embedded hosts
-    // keep the rows right of their sidebar.
-    bool FullWidthRows() const { return !embedded_ || EmbeddedPickerLayout(); }
-    float ToolbarLeft(float width) const { return FullWidthRows() ? 0.0f : EffectiveSidebarWidth(width); }
+    // them (ui_modes_mockup); the picker does the same; other embedded hosts,
+    // and 侧边栏通顶, keep the rows beside the sidebar.
+    bool FullWidthRows() const { return (!embedded_ && !SidebarFullHeight()) || EmbeddedPickerLayout(); }
+    float ToolbarLeft(float width) const { return FullWidthRows() ? 0.0f : SidebarLeadingInset(width); }
+    float ToolbarRight(float width) const { return FullWidthRows() ? width : width - SidebarTrailingInset(width); }
+    float ToolbarSpan(float width) const { return ToolbarRight(width) - ToolbarLeft(width); }
+    // What a full-height sidebar keeps under it: only the status bar.
+    float SidebarBottomChromeHeight() const { return SidebarFullHeight() ? status_height_ : BottomChromeHeight(); }
     // New / Sort / Filter fold to icons (narrow toolbar, or 按钮文字 off).
-    bool ToolbarCompact(float width) const { return !ui_chrome_.toolbar_labels || width - ToolbarLeft(width) < 600.0f * scale_; }
+    bool ToolbarCompact(float width) const { return !ui_chrome_.toolbar_labels || ToolbarSpan(width) < 600.0f * scale_; }
     float ToolbarHeightDip() const {
         // Address row (44, unless it moved into the title bar) + command row (44).
         return (embedded_ ? NavigationHeightDip()

@@ -249,7 +249,7 @@ D2D1_RECT_F MainRenderer::AiColumnRect(float w, float h) const {
     const float own = SidebarOwnWidth(w), dock = AiDockWidth(w);
     const float left = SidebarOnRight() ? w - own - dock : own;
     const float top = title_bar_height_ + (FullWidthRows() && !embedded_ ? toolbar_height_ : 0.0f);
-    return D2D1::RectF(left, top, left + dock, h - BottomChromeHeight());
+    return D2D1::RectF(left, top, left + dock, h - SidebarBottomChromeHeight());
 }
 
 D2D1_RECT_F MainRenderer::AiFloatingArea(float w, float h) const {
@@ -404,7 +404,7 @@ float ToolbarCommandWidth(const fluent::Painter& painter, IDWriteTextFormat* for
 float MainRenderer::ToolbarGroupWidth(float w) const {
     if (toolbar_group_ < 0 || !toolbar_show_group_) return 0.0f;
     // Narrow windows: icon only, like Sort and Filter.
-    if (w - ToolbarLeft(w) < 700.0f * scale_) return 32.0f * scale_;
+    if (ToolbarSpan(w) < 700.0f * scale_) return 32.0f * scale_;
     if (!ui_chrome_.toolbar_labels && toolbar_group_ == 0) return 32.0f * scale_;
     if (toolbar_group_ > 0) {
         // Icon 30 + label + 6 + clear button 28 DIP, so the x sits next to the
@@ -421,7 +421,7 @@ float MainRenderer::ToolbarGroupWidth(float w) const {
 namespace { constexpr float kTabSwitcherDip = 60.0f; }  // .tsw: 8 + icon 16 + 4 + count + chevron 12 + 8
 
 ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float filter_expand) const {
-    const float left = ToolbarLeft(w);
+    const float left = ToolbarLeft(w), right = ToolbarRight(w);
     if (!embedded_ && create_width > 0.0f) create_width = NewButtonWidthPx(ToolbarCompact(w));
     const float group_width = ToolbarGroupWidth(w);
     IDWriteTextFormat* format = compositor_ ? compositor_->TextFormat() : nullptr;
@@ -446,7 +446,7 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
         // command row's other controls are not offered here.
         const float gap = 4.0f * scale_, button = 32.0f * scale_, divider = 9.0f * scale_;
         const float tail = divider + create_width + gap + button + gap + button;
-        const ToolbarLayout row = MakeToolbarLayout(w - tail, scale_, title_bar_height_, margin_, create_width, left, 0.0f,
+        const ToolbarLayout row = MakeToolbarLayout(right - tail, scale_, title_bar_height_, margin_, create_width, left, 0.0f,
                                                     search_hidden_ ? -1.0f : search_min_dip_, 0, 0, 0, 0, 0, {},
                                                     navigation_can_forward_, search_pref_dip_);
         ToolbarLayout out;
@@ -461,7 +461,7 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
         const float cy = row.search.bottom > row.search.top ? (row.search.top + row.search.bottom) * 0.5f
                                                             : title_bar_height_ + 22.0f * scale_;
         const float top = cy - 16.0f * scale_, bottom = cy + 16.0f * scale_;
-        float x = w - tail - margin_ + divider;
+        float x = right - tail - margin_ + divider;
         out.create = {x, top, x + create_width, bottom};
         x = out.create.right + gap;
         if (toolbar_show_sort_) out.sort = {x, top, x + button, bottom};
@@ -492,7 +492,7 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
         for (auto& r : out.pins) move(r);
     };
     if (!TitleAddress()) {
-        auto out = MakeToolbarLayout(w, scale_, title_bar_height_, margin_, create_width, left, filter_expand,
+        auto out = MakeToolbarLayout(right, scale_, title_bar_height_, margin_, create_width, left, filter_expand,
                                      search_hidden_ ? -1.0f : search_min_dip_, group_width, sort_width, filter_width, pin_count_,
                                      selection_span, pins, navigation_can_forward_, search_pref_dip_);
         command_to_bottom(out, title_bar_height_);
@@ -516,7 +516,7 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
     }
     // Command row directly under the title bar; address row centered in it,
     // stopping short of the settings button.
-    ToolbarLayout out = MakeToolbarLayout(w, scale_, title_bar_height_ - 46.0f * scale_, margin_,
+    ToolbarLayout out = MakeToolbarLayout(right, scale_, title_bar_height_ - 46.0f * scale_, margin_,
                                           create_width, left, filter_expand, 0.0f, group_width, sort_width,
                                           filter_width, pin_count_, selection_span, pins);
     const TitleChrome chrome = MakeTitleChrome(w, scale_, title_bar_height_, ui_chrome_.title_buttons);
@@ -681,17 +681,17 @@ MainRenderer::WindowIdentityGeometry MainRenderer::WindowIdentityLayout(const Wi
 }
 
 D2D1_RECT_F MainRenderer::ToolbarRect(float w) const {
-    return D2D1::RectF(ToolbarLeft(w), title_bar_height_, w, title_bar_height_ + toolbar_height_);
+    return D2D1::RectF(ToolbarLeft(w), title_bar_height_, ToolbarRight(w), title_bar_height_ + toolbar_height_);
 }
 
 D2D1_RECT_F MainRenderer::CommandToolbarRect(float w) const {
     if (embedded_ || !ui_chrome_.command_row) return {};
     if (CommandRowAtBottom()) {
         const float bottom = frame_height_ - status_height_;
-        return D2D1::RectF(ToolbarLeft(w), bottom - 44.0f * scale_, w, bottom);
+        return D2D1::RectF(ToolbarLeft(w), bottom - 44.0f * scale_, ToolbarRight(w), bottom);
     }
     const float top = title_bar_height_ + (TitleAddress() ? 0.0f : 44.0f * scale_);
-    return D2D1::RectF(ToolbarLeft(w), top, w, top + 44.0f * scale_);
+    return D2D1::RectF(ToolbarLeft(w), top, ToolbarRight(w), top + 44.0f * scale_);
 }
 
 D2D1_RECT_F MainRenderer::AddressBarRect(float w) const {

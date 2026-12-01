@@ -674,6 +674,23 @@ int main(int argc, char** argv) {
             Check(size_again.FromJson(LR"({"ui_search_width":999})") && size_again.ui_search_width == 360 &&
                   size_again.FromJson(LR"({"ui_search_width":133})") && size_again.ui_search_width == 0,
                   "UILAYOUT-32 an out-of-range search box width clamps; below the narrowest it is automatic");
+            // 侧边栏通顶: off by default, a layout option like the others.
+            AppPrefs full;
+            AppPrefs full_again;
+            Check(!full.ui_sidebar_full && full.FromJson(L"{}") && !full.ui_sidebar_full,
+                  "UILAYOUT-33 the sidebar sits under the rows in fresh and old profiles");
+            full.ui_sidebar_full = true;
+            Check(pulse::app::UiLayoutDiff(full) == std::vector<UiLayoutKey>{UiLayoutKey::SidebarFull} &&
+                  full_again.FromJson(full.ToJson()) && full_again.ui_sidebar_full,
+                  "UILAYOUT-34 a full-height sidebar is one changed option and round trips");
+            full.ui_sidebar_mode = 2;
+            const bool full_hidden_quiet = pulse::app::UiLayoutDiff(full) == std::vector<UiLayoutKey>{UiLayoutKey::Sidebar};
+            pulse::app::ApplyUiPreset(full, L"zen");
+            const bool full_zen_quiet = pulse::app::UiLayoutDiff(full).empty();
+            full.ui_sidebar_full = true;
+            pulse::app::ApplyUiPreset(full, L"pro");
+            Check(full_hidden_quiet && full_zen_quiet && !full.ui_sidebar_full,
+                  "UILAYOUT-35 without a docked sidebar it is not counted; a preset puts the sidebar back under the rows");
         }
         // #58-7b: picture folders without a saved view open in Large icons.
         using pulse::app::IsPictureName;

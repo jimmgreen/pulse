@@ -38,8 +38,8 @@ constexpr float kSheetSliderDip = 54.0f;
 constexpr float kSheetPartDip = 28.0f;
 // Top to bottom as v5's 位置 group; 行距 is the 列表行高 slider there.
 constexpr LayoutPanelSegment kSheetRows[] = {
-    LayoutPanelSegment::Sidebar, LayoutPanelSegment::Address, LayoutPanelSegment::Commands,
-    LayoutPanelSegment::Panes, LayoutPanelSegment::DetailsDock, LayoutPanelSegment::ExtDock,
+    LayoutPanelSegment::Sidebar, LayoutPanelSegment::SidebarFull, LayoutPanelSegment::Address,
+    LayoutPanelSegment::Commands, LayoutPanelSegment::Panes, LayoutPanelSegment::DetailsDock, LayoutPanelSegment::ExtDock,
     LayoutPanelSegment::Favorites};
 
 using Sid = pulse::l10n::StringId;
@@ -70,10 +70,10 @@ D2D1_COLOR_F LpLerp(D2D1_COLOR_F a, D2D1_COLOR_F b, float t) {
     return D2D1_COLOR_F{a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t};
 }
 
-constexpr int kSegmentOptions[kLayoutPanelSegmentCount] = {4, 4, 2, 3, 3, 3, 2, 2};
+constexpr int kSegmentOptions[kLayoutPanelSegmentCount] = {4, 4, 2, 3, 3, 3, 2, 2, 2};
 constexpr Sid kSegmentLabels[kLayoutPanelSegmentCount] = {
     Sid::LayoutRowSidebar, Sid::LayoutRowCommands, Sid::LayoutRowAddress, Sid::LayoutRowDensity,
-    Sid::LayoutTglDetails, Sid::LayoutRowPanes, Sid::UilSheetExtDock, Sid::FavoritesBar};
+    Sid::LayoutTglDetails, Sid::LayoutRowPanes, Sid::UilSheetExtDock, Sid::FavoritesBar, Sid::UilSidebarFull};
 // Top to bottom: where things sit (sidebar, commands, address, panes,
 // details), then the row density. 扩展面板 and 收藏栏 are the sheet's only.
 constexpr LayoutPanelSegment kRowOrder[] = {
@@ -88,7 +88,8 @@ constexpr Sid kSegmentText[kLayoutPanelSegmentCount][kLayoutPanelMaxOptions] = {
     {Sid::LayoutSegOff, Sid::UilSegRight, Sid::UilSegBottom, Sid::UilSegBottom},
     {Sid::LayoutSegSingle, Sid::LayoutSegSideBySide, Sid::LayoutSegStacked, Sid::LayoutSegStacked},
     {Sid::UilSegRight, Sid::UilSegBottom, Sid::UilSegBottom, Sid::UilSegBottom},
-    {Sid::LayoutSegOff, Sid::LayoutPanelShow, Sid::LayoutPanelShow, Sid::LayoutPanelShow}};
+    {Sid::LayoutSegOff, Sid::LayoutPanelShow, Sid::LayoutPanelShow, Sid::LayoutPanelShow},
+    {Sid::LayoutSegOff, Sid::SetupOn, Sid::SetupOn, Sid::SetupOn}};
 struct ToggleDef { const wchar_t* glyph; Sid label; };
 constexpr ToggleDef kToggles[kLayoutPanelToggleCount] = {
     // One shape per meaning (command_icons kGlyph*): TabStrip, StatusBar, Tray,

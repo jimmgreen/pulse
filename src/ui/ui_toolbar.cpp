@@ -239,7 +239,7 @@ std::wstring SelectionChipLabel(int count) {
 }
 float MainRenderer::SelectionChipLabelWidth(float width, int selected) const {
     // Narrow windows show the buttons only, as in the prototype.
-    if (selected <= 0 || width-ToolbarLeft(width) < 700*scale_ || !compositor_ || !compositor_->SmallFormat())
+    if (selected <= 0 || ToolbarSpan(width) < 700*scale_ || !compositor_ || !compositor_->SmallFormat())
         return 0.0f;
     return std::ceil(typography::MeasureLine(compositor_,compositor_->SmallFormat(),SelectionChipLabel(selected)));
 }
@@ -738,7 +738,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     // Under the address row, or under the command row when the address row
     // moved into the title bar (nothing to separate when both are gone).
     if (embedded_ || !TitleAddress() || (ui_chrome_.command_row && !CommandRowAtBottom()))
-        FillRect(dc,brStrokeDivider_.get(),left+margin_,title_bar_height_+NavigationHeightDip()*scale_,rect.right-left-2*margin_,scale_);
+        FillRect(dc,brStrokeDivider_.get(),left+margin_,title_bar_height_+NavigationHeightDip()*scale_,ToolbarSpan(rect.right)-2*margin_,scale_);
     // Embedded hosts (the file picker) keep the address row only; 命令行 off
     // (界面布局) drops the command row.
     if (embedded_ || (!ui_chrome_.command_row && !InlineCommands())) return;
@@ -1203,8 +1203,8 @@ FavoritesBarLayout MainRenderer::FavoritesBarLayoutAt(const WindowViewModel& vm,
     const float left=ToolbarLeft(w);
     const float bottom=title_bar_height_+toolbar_height_;
     const D2D1_RECT_F band=D2D1::RectF(left+margin_-10*scale_,bottom-kFavoritesBarHeightDip*scale_,
-                                       w-margin_+8*scale_,bottom);
-    const bool icon_only=vm.favorites_bar_icon_only || w-left < kFavoritesBarIconOnlyBelowDip*scale_;
+                                       ToolbarRight(w)-margin_+8*scale_,bottom);
+    const bool icon_only=vm.favorites_bar_icon_only || ToolbarSpan(w) < kFavoritesBarIconOnlyBelowDip*scale_;
     std::vector<float> widths;
     std::vector<bool> separators;
     widths.reserve(vm.favorites_bar.size());
@@ -1242,7 +1242,7 @@ void MainRenderer::DrawFavoritesBar(const WindowViewModel& vm, const D2D1_RECT_F
         // Nothing starred yet: say how to add something.
         const float x=ToolbarLeft(rect.right)+margin_;
         const float h=30*scale_;
-        const float text_right=lay.dock.right>lay.dock.left ? lay.dock.left-6*scale_ : rect.right-margin_;
+        const float text_right=lay.dock.right>lay.dock.left ? lay.dock.left-6*scale_ : ToolbarRight(rect.right)-margin_;
         DrawIconText(x,top,20*scale_,h,L"\xE734",L"",theme.text_secondary,kIconField);
         painter_.DrawText(vm.favorites_bar_hint,D2D1::RectF(x+26*scale_,top,text_right,top+h),
                           compositor_->SmallFormat(),theme.text_secondary);

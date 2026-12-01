@@ -225,6 +225,7 @@ struct AppPrefs {
     // 工作台 values, i.e. Pulse as it was before the modes.
     int ui_sidebar_mode = 0;          // 0 docked, 1 floating (edge hover), 2 hidden
     int ui_sidebar_side = 0;          // 侧边栏位置: 0 left, 1 right (the panes and details move left of it)
+    bool ui_sidebar_full = false;     // 侧边栏通顶: a docked sidebar runs up to the title bar, the rows beside it
     int ui_details_dock = 0;          // 详情窗格位置: 0 right, 1 bottom (preview left, info right)
     int details_bottom_height = 240;  // the bottom dock's height (DIP), dragged at its top edge
     int ui_extension_dock = 0;        // 扩展面板位置: 0 right of the panes, 1 under them

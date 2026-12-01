@@ -191,7 +191,7 @@ D2D1_RECT_F MainRenderer::SidebarRect(float w, float h) const {
     float top = title_bar_height_ + (EmbeddedPickerLayout()
         ? (NavigationHeightDip() + embedded_picker_strip_dip_) * scale_
         : (FullWidthRows() ? toolbar_height_ : 0.0f) + margin_);
-    float bottom = h - BottomChromeHeight() - margin_;
+    float bottom = h - SidebarBottomChromeHeight() - margin_;
     const float width = SidebarPeekVisible(w) ? SidebarFullWidth(w) : SidebarOwnWidth(w);
     // 侧边栏位置 右侧: the same column mirrored onto the right edge.
     if (SidebarOnRight()) return D2D1::RectF(w - width, top, w, bottom);

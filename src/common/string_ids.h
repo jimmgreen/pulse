@@ -6639,5 +6639,6 @@
 #define IDS_UIL_SHEET_HIDDEN_NONE                                                        8037
 #define IDS_UIL_PART_COMMANDS                                                            8038
 #define IDS_UIL_SHEET_EXT_DOCK                                                           8039
+#define IDS_UIL_SIDEBAR_FULL                                                             8040
 
 #endif  // PULSE_STRING_IDS_H

@@ -9848,6 +9848,15 @@ void TestDetailsPreviewInteraction() {
         Check(lp_sheet_read && lp_sheet_set && lp_sheet_same && lp_prefs.ui_extension_dock == 0 && !lp_prefs.favorites_bar &&
               lp_seg(LpSeg::ExtDock) == 0 && lp_seg(LpSeg::Favorites) == 0,
             L"edit layout: 扩展面板 右侧/底部 and 收藏栏 关/显示 set and read back; choosing the shown option again keeps it");
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::SidebarFull, 1);
+        const bool lp_full_on = lp_prefs.ui_sidebar_full && lp_seg(LpSeg::SidebarFull) == 1 &&
+                                LayoutPanelStateFor(*lp_state).disabled[static_cast<size_t>(LpSeg::SidebarFull)] == 0;
+        lp_prefs.ui_sidebar_mode = 1;
+        const bool lp_full_grey = LayoutPanelStateFor(*lp_state).disabled[static_cast<size_t>(LpSeg::SidebarFull)] == 0b11;
+        lp_prefs.ui_sidebar_mode = 0;
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::SidebarFull, 0);
+        Check(lp_full_on && lp_full_grey && !lp_prefs.ui_sidebar_full && lp_seg(LpSeg::SidebarFull) == 0,
+            L"edit layout: 侧边栏通顶 turns on and off, and greys out while the sidebar is not docked");
         // 窗格: the window's split, the second pane already owned so no folder loads.
         lp_state->pane = lp_state->window_tabs.NewTab(L"C:\\PulseLpPanes\\A").FocusedPane();
         if (app::LayoutTab* lp_layout = lp_state->window_tabs.Active(); lp_layout && lp_state->pane) {
@@ -9992,6 +10001,58 @@ void TestDetailsPreviewInteraction() {
         Check(!cb_renderer.CommandRowAtBottom() && cb_renderer.CommandToolbarRect(1600.0f).bottom <= 0.0f &&
               cb_renderer.PaneColumnRect(1600.0f, 900.0f).bottom > cb_band.top,
             L"command row: collapsed, a bottom place leaves the panes down to the status bar");
+    }
+
+    // 侧边栏通顶: a docked sidebar runs from the title bar down; the rows, the
+    // bottom command row and their clicks stay beside it, on either side.
+    {
+        ui::MainRenderer sf_renderer;
+        sf_renderer.SetScale(1.0f);
+        ui::MainRenderer::UiChromeFlags sf_chrome;
+        sf_renderer.SetUiChrome(sf_chrome);
+        const float sf_w = 1600.0f, sf_h = 900.0f;
+        const D2D1_RECT_F sf_window = D2D1::RectF(0.0f, 0.0f, sf_w, sf_h);
+        ui::WindowViewModel sf_vm;
+        const float sf_title = sf_renderer.TitleBarHeight();
+        const auto sf_normal = sf_renderer.SidebarRect(sf_w, sf_h);
+        const auto sf_normal_bar = sf_renderer.ToolbarRect(sf_w);
+        sf_chrome.sidebar_full = true;
+        sf_renderer.SetUiChrome(sf_chrome);
+        const auto sf_sb = sf_renderer.SidebarRect(sf_w, sf_h);
+        const auto sf_bar = sf_renderer.ToolbarRect(sf_w);
+        const auto sf_lay = sf_renderer.ToolbarLayoutAt(sf_w, sf_renderer.NewButtonWidthPx(false));
+        const auto sf_column = sf_renderer.PaneColumnRect(sf_w, sf_h);
+        Check(sf_normal.top >= sf_normal_bar.bottom && sf_normal_bar.left == 0.0f && sf_renderer.SidebarFullHeight() &&
+              sf_sb.top < sf_title + 20.0f && std::abs(sf_bar.left - sf_sb.right) < 0.5f && sf_bar.right == sf_w &&
+              sf_lay.navigation[0].left >= sf_sb.right && sf_lay.address.left >= sf_sb.right &&
+              sf_column.top >= sf_bar.bottom &&
+              sf_column.left >= sf_sb.right,
+            L"sidebar full height: on the left it starts under the title bar and the rows begin at its edge");
+        const float sf_nav_x = (sf_lay.navigation[0].left + sf_lay.navigation[0].right) * 0.5f;
+        const float sf_nav_y = (sf_lay.navigation[0].top + sf_lay.navigation[0].bottom) * 0.5f;
+        const auto sf_nav_hit = sf_renderer.HitTest(sf_vm, sf_window, sf_nav_x, sf_nav_y).region;
+        const auto sf_side_hit = sf_renderer.HitTest(sf_vm, sf_window, 40.0f, sf_nav_y).region;
+        Check(sf_nav_hit == ui::HitTestResult::NavBack && sf_side_hit != ui::HitTestResult::NavBack &&
+              sf_side_hit != ui::HitTestResult::NavForward && sf_side_hit != ui::HitTestResult::NavUp,
+            L"sidebar full height: Back answers beside the sidebar, the sidebar's top is not the toolbar");
+        sf_chrome.sidebar_side = 1;
+        sf_chrome.command_dock = 1;
+        sf_renderer.SetUiChrome(sf_chrome);
+        (void)sf_renderer.HitTest(sf_vm, sf_window, 1.0f, 1.0f);  // notes the window height
+        const auto sf_rsb = sf_renderer.SidebarRect(sf_w, sf_h);
+        const auto sf_rbar = sf_renderer.ToolbarRect(sf_w);
+        const auto sf_band = sf_renderer.CommandToolbarRect(sf_w);
+        const auto sf_rlay = sf_renderer.ToolbarLayoutAt(sf_w, sf_renderer.NewButtonWidthPx(false));
+        Check(sf_rsb.right == sf_w && sf_rsb.top < sf_title + 20.0f && sf_rbar.left == 0.0f &&
+              std::abs(sf_rbar.right - sf_rsb.left) < 0.5f && sf_rlay.search.right <= sf_rsb.left &&
+              std::abs(sf_band.right - sf_rsb.left) < 0.5f && sf_rsb.bottom > sf_band.top &&
+              sf_rsb.bottom <= sf_h - sf_renderer.StatusHeightDip(),
+            L"sidebar full height: on the right the rows and a bottom command row end at its edge, it runs past them");
+        sf_chrome.sidebar_mode = 1;  // 浮起: nothing docked, the rows run the full width again
+        sf_renderer.SetUiChrome(sf_chrome);
+        Check(!sf_renderer.SidebarFullHeight() && sf_renderer.ToolbarRect(sf_w).right == sf_w &&
+              sf_renderer.ToolbarRect(sf_w).left == 0.0f,
+            L"sidebar full height: a floating sidebar leaves the rows full width");
     }
 
     // 界面布局 › 尺寸: the sliders snap to whole steps, the search slider's left

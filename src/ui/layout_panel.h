@@ -23,9 +23,10 @@ inline constexpr int kLayoutPanelToggleCount = static_cast<int>(LayoutPanelToggl
 // Panes (the window's split): 0 single, 1 side by side, 2 stacked; -1 for
 // another layout (three, four, a custom split), which selects no option.
 // ExtDock (扩展面板): 0 right of the panes, 1 under them. Favorites (收藏栏):
-// 0 off, 1 shown. Those two are rows of the 编辑布局 sheet only.
+// 0 off, 1 shown. SidebarFull (侧边栏通顶): 0 off, 1 on. Those three are
+// rows of the 编辑布局 sheet only.
 // The panel lists them in its own order (layout_panel.cpp kRowOrder, kSheetRows).
-enum class LayoutPanelSegment : int { Sidebar, Commands, Address, Density, DetailsDock, Panes, ExtDock, Favorites, Count };
+enum class LayoutPanelSegment : int { Sidebar, Commands, Address, Density, DetailsDock, Panes, ExtDock, Favorites, SidebarFull, Count };
 inline constexpr int kLayoutPanelSegmentCount = static_cast<int>(LayoutPanelSegment::Count);
 inline constexpr int kLayoutPanelMaxOptions = 4;  // options in the widest row
 

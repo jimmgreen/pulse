@@ -6855,6 +6855,8 @@ ui::LayoutPanelState LayoutPanelStateOf(const AppState& s) {
     st.segments[static_cast<size_t>(G::Panes)] = preset == app::LayoutPreset::Single ? 0
         : preset == app::LayoutPreset::TwoVertical ? 1 : preset == app::LayoutPreset::TwoHorizontal ? 2 : -1;
     st.segments[static_cast<size_t>(G::ExtDock)] = std::clamp(p.ui_extension_dock, 0, 1);
+    st.segments[static_cast<size_t>(G::SidebarFull)] = p.ui_sidebar_full ? 1 : 0;
+    if (sidebar_mode != 0) st.disabled[static_cast<size_t>(G::SidebarFull)] = 0b11;  // only a docked sidebar
     st.segments[static_cast<size_t>(G::Favorites)] = p.favorites_bar ? 1 : 0;
     return st;
 }
@@ -6970,6 +6972,10 @@ void SetLayoutSegment(AppState& s, ui::LayoutPanelSegment segment, int value) {
         value = std::clamp(value, 0, 1);
         if (p.ui_extension_dock == value) return;
         p.ui_extension_dock = value;
+        break;
+    case G::SidebarFull:
+        if (p.ui_sidebar_full == (value == 1)) return;
+        p.ui_sidebar_full = value == 1;
         break;
     case G::Favorites:  // the Ctrl+Shift+B switch (it saves and repaints)
         if (p.favorites_bar == (value == 1)) return;
@@ -7095,6 +7101,7 @@ std::wstring BuildUiProfile(const app::AppPrefs& p) {
     o += L",\n  \"base\": \"" + p.ui_mode + L"\"";
     o += L",\n  \"ui_sidebar\": " + std::to_wstring(p.ui_sidebar_mode);
     o += L",\n  \"ui_sidebar_side\": " + std::to_wstring(p.ui_sidebar_side);
+    o += L",\n  \"ui_sidebar_full\": " + b(p.ui_sidebar_full);
     o += L",\n  \"ui_details_dock\": " + std::to_wstring(p.ui_details_dock);
     o += L",\n  \"ui_extension_dock\": " + std::to_wstring(p.ui_extension_dock);
     o += L",\n  \"ui_sidebar_lite\": " + b(p.ui_sidebar_lite);
@@ -7147,6 +7154,7 @@ void ImportUiProfile(AppState& s) {
     p.ui_mode = base;
     p.ui_sidebar_mode = std::clamp(J::ExtractInt(text, L"ui_sidebar", p.ui_sidebar_mode), 0, 2);
     p.ui_sidebar_side = std::clamp(J::ExtractInt(text, L"ui_sidebar_side", p.ui_sidebar_side), 0, 1);
+    p.ui_sidebar_full = J::ExtractBool(text, L"ui_sidebar_full", p.ui_sidebar_full);
     p.ui_details_dock = std::clamp(J::ExtractInt(text, L"ui_details_dock", p.ui_details_dock), 0, 1);
     p.ui_extension_dock = std::clamp(J::ExtractInt(text, L"ui_extension_dock", p.ui_extension_dock), 0, 1);
     p.ui_sidebar_lite = J::ExtractBool(text, L"ui_sidebar_lite", p.ui_sidebar_lite);
@@ -7275,7 +7283,7 @@ void FillUiLayoutSettingsVm(const AppState& s, ui::WindowViewModel& vm) {
     vm.settings_uil_details = std::clamp(p.ui_details_dock, 0, 1);
     vm.settings_uil_ext_dock = std::clamp(p.ui_extension_dock, 0, 1);
     using I = l10n::StringId;
-    static constexpr I kKeyNames[] = {I::LayoutRowSidebar, I::UilSidebarSide, I::UilDetailsDock, I::UilExtDock, I::LayoutTglLite, I::LayoutTglTabs, I::LayoutRowAddress,
+    static constexpr I kKeyNames[] = {I::LayoutRowSidebar, I::UilSidebarSide, I::UilDetailsDock, I::UilExtDock, I::UilSidebarFull, I::LayoutTglLite, I::LayoutTglTabs, I::LayoutRowAddress,
         I::LayoutRowCommands, I::UilCommandDock, I::UilToolbarLabels, I::LayoutTglStatus, I::LayoutTglTray, I::LayoutTglSelection,
         I::LayoutRowDensity, I::UilView, I::LayoutTglZebra, I::UilMinimalColumns, I::ListThumbnailBadges,
         I::UilRounded, I::UilSecTitle};
