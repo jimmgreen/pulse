@@ -817,6 +817,21 @@ public:
                 return HRESULT_FROM_WIN32(GetLastError());
             }
             const auto& request = bridge_request ? *bridge_request : *decision.request;
+            {
+                DWORD bridge_diag_pid = 0;
+                const DWORD bridge_diag_thread = owner ? GetWindowThreadProcessId(owner, &bridge_diag_pid) : 0;
+                const HWND bridge_diag_root = owner && IsWindow(owner) ? GetAncestor(owner, GA_ROOT) : nullptr;
+                char bridge_diag[256]{};
+                std::snprintf(bridge_diag, sizeof(bridge_diag),
+                    "bridge-owner provided=%u valid=%u samepid=%u samethread=%u enabled=%u visible=%u child=%u",
+                    owner ? 1u : 0u, owner && IsWindow(owner) ? 1u : 0u,
+                    owner && bridge_diag_pid == GetCurrentProcessId() ? 1u : 0u,
+                    owner && bridge_diag_thread == GetCurrentThreadId() ? 1u : 0u,
+                    owner && IsWindowEnabled(owner) ? 1u : 0u,
+                    bridge_diag_root && IsWindowVisible(bridge_diag_root) ? 1u : 0u,
+                    bridge_diag_root && bridge_diag_root != owner ? 1u : 0u);
+                ObserveNativeReason(bridge_diag);
+            }
             show_observation_.provider_started = true;
             wire::PickerClientOutcome outcome;
             if (services_.run_bridge) {

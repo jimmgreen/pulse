@@ -8,6 +8,8 @@
 #include "../common/dialog_bridge_paths.h"
 #include "picker_bridge_model.h"
 #include "../ipc/picker_transport.h"
+#include "../common/picker_owner_guard.h"
+#include "../common/runtime_log.h"
 
 #include <atomic>
 #include <thread>
@@ -112,18 +114,36 @@ int Serve(wire::Channel& channel, HANDLE parent_process, DWORD pid, uint64_t own
         return 3;
     }
     // The caller owns its own modality. This process never disables an alien HWND.
-    // The caller's window, verified to belong to the parent, only places the
-    // dialog: over that window, above it in z-order, with no taskbar button of
-    // its own. The caller's PickerOwnerGuard (which a second guard here could
-    // not share) keeps disabling it and cancels us if it goes away.
+    // The caller's window (or a caller-guarded third-process owner validated under
+    // the same identity/integrity policy as picker_remote_host) places the dialog:
+    // over that window, above it in z-order, with no taskbar button of its own,
+    // and receives foreground focus back before the dialog hides.
     HWND owner = reinterpret_cast<HWND>(static_cast<uintptr_t>(owner_value));
     DWORD owner_pid = 0;
-    if (owner && (!IsWindow(owner) || !GetWindowThreadProcessId(owner, &owner_pid) || owner_pid != static_cast<DWORD>(pid))) owner = nullptr;
+    if (owner) {
+        if (!IsWindow(owner) || !GetWindowThreadProcessId(owner, &owner_pid) || !owner_pid) {
+            owner = nullptr;
+        } else if (owner_pid != static_cast<DWORD>(pid)) {
+            const auto checked = ValidateRemotePickerOwner(owner, parent_process, true);
+            if (checked.error != ERROR_SUCCESS) owner = nullptr;
+        }
+    }
     spec.placement_owner = owner;
     if (WaitForSingleObject(parent_process, 0) != WAIT_TIMEOUT) return 4;
 
     picker_inprocess::AttachJumpContext(spec, pid);
     auto outcome = ui::ShowFilePickerDetailed(nullptr, spec, colors.dark, ui::HexColor(colors.accent_rgb));
+    {
+        DWORD fg_pid = 0;
+        const HWND fg = GetForegroundWindow();
+        if (fg) GetWindowThreadProcessId(fg, &fg_pid);
+        pulse::diagnostics::runtime::Event("picker_host_owner_closed", {
+            {"caller_pid", pid}, {"owner_provided", owner_value ? 1u : 0u},
+            {"owner_pid", owner_pid}, {"owner_accepted", owner ? 1u : 0u},
+            {"owner_visible", owner && IsWindowVisible(owner) ? 1u : 0u},
+            {"foreground_pid", fg_pid},
+            {"foreground_owner", owner && fg == owner ? 1u : 0u}});
+    }
     reader.Stop(); // All outstanding overlapped reads finish before response/write/destruction.
     wire::Message response;
     if (reader_error != ERROR_SUCCESS) {

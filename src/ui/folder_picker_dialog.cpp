@@ -417,6 +417,7 @@ public:
     bool Show(HWND owner, const FolderPickerSpec& spec, bool dark, D2D1_COLOR_F accent,
               FilePickerResult& out) {
         owner_ = owner;
+        previous_foreground_ = nullptr;
         if (!owner_ && spec.placement_owner && IsWindow(spec.placement_owner)) owner_ = spec.placement_owner;
         dark_ = dark;
         accent_ = accent;
@@ -582,6 +583,7 @@ public:
             return false;
         }
         initial_show_allowed_ = true;
+        previous_foreground_ = pulse::CapturePickerFallbackForeground(hwnd_);
         PickerProofPhase("show-window-before");
         ShowWindow(hwnd_, layout_settings_.maximized ? SW_SHOWMAXIMIZED : SW_SHOW);
         layout_shown_ = true;
@@ -2035,8 +2037,19 @@ private:
         if (hwnd && IsWindow(hwnd)) {
             CaptureLayoutForSave();
             if (GetCapture() == hwnd) ReleaseCapture();
-            if (spec_.owner_guard && spec_.owner_guard->Window()) spec_.owner_guard->RestoreBeforeDialogHide(hwnd);
-            else if (owner_) pulse::RestoreExternalPickerOwnerBeforeHide(hwnd, owner_);
+            if (spec_.owner_guard && spec_.owner_guard->Window()) {
+                spec_.owner_guard->RestoreBeforeDialogHide(hwnd);
+                if (previous_foreground_) {
+                    pulse::RestoreFallbackForegroundBeforeHide(hwnd, spec_.owner_guard->Window(), previous_foreground_);
+                }
+            } else if (owner_) {
+                pulse::RestoreExternalPickerOwnerBeforeHide(hwnd, owner_);
+                if (previous_foreground_) {
+                    pulse::RestoreFallbackForegroundBeforeHide(hwnd, owner_, previous_foreground_);
+                }
+            } else if (previous_foreground_) {
+                pulse::RestoreFallbackForegroundBeforeHide(hwnd, nullptr, previous_foreground_);
+            }
             if (IsWindow(hwnd)) {
                 PickerProofPhase("close-hide-before");
                 HideComposedDialog(hwnd); // Identity-bound guard restores modality before the popup disappears.
@@ -8696,6 +8709,7 @@ private:
     bool first_present_retrying_=false;
     HWND hwnd_ = nullptr;
     HWND owner_ = nullptr;
+    HWND previous_foreground_ = nullptr;
     HWND path_edit_ = nullptr;
     HWND filename_edit_ = nullptr;
     PickerLegacyChild legacy_child_;
