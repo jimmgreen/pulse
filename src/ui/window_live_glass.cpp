@@ -223,9 +223,10 @@ bool WindowLiveGlass::Apply(HWND hwnd, const WindowLiveGlassOptions& options, bo
         auto alpha = [](float f) { return static_cast<uint8_t>(std::clamp(f, 0.f, 1.f)*255.f+.5f); };
         bool shifted = false, chromatic = options.dispersion_px > .01f;
         try {
-            for (int band=0; band<3 && bevel>=3 && options.displacement_px>0; ++band) {
-                const float a = std::round(bevel*band/3), b = std::round(bevel*(band+1)/3), t = b-a;
-                const float strength = 1.f - (band+.5f)/3.f;
+            const int bands = std::clamp(static_cast<int>(std::ceil(bevel)), 1, 4);
+            for (int band=0; band<bands && bevel>=.5f && options.displacement_px>0; ++band) {
+                const float a = std::round(bevel*band/bands), b = std::round(bevel*(band+1)/bands), t = b-a;
+                const float strength = 1.f - (band+.5f)/bands;
                 auto strip = [&](float x,float y,float width,float height,float nx,float ny) {
                     float d = options.displacement_px*strength*strength;
                     auto shift = [&](float distance) {

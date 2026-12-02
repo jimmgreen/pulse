@@ -24,9 +24,9 @@ inline desktop::render::TileGlassConfig WindowTileGlassConfig(const WindowGlassS
     config.enable_drop_shadow = false;
     config.sharp_sampling = s.frost == 0 || (!s.custom && s.preset == 5);
     config.corner_radius_dip *= scale;
-    config.bezel_min_dip *= scale;
-    config.bezel_max_dip *= scale;
-    config.max_displacement_dip *= scale;
+    config.bezel_min_dip = std::min(4.f, config.bezel_min_dip) * scale;
+    config.bezel_max_dip = std::min(4.f, config.bezel_max_dip) * scale;
+    config.max_displacement_dip = std::min(4.f, config.max_displacement_dip) * scale;
     // Change only body tint, not global alpha: the refracted frame must
     // replace the underlying pixels even at opacity zero.
     const float opacity = static_cast<float>(s.opacity) / 100.f;

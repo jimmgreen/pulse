@@ -8,8 +8,8 @@
 namespace pulse::ui {
 inline WindowLiveGlassOptions LiveGlassOptions(const WindowGlassSettings& s, float scale) {
     WindowLiveGlassOptions o;
-    o.edge_px = s.thickness * scale;
-    o.displacement_px = static_cast<float>(s.thickness * (1.0 - 1.0 / s.ior)) * scale;
+    o.edge_px = std::min(4.f, s.thickness * .15f) * scale;
+    o.displacement_px = o.edge_px * static_cast<float>(1.0 - 1.0 / s.ior);
     const float opacity = s.opacity / 100.0f;
     o.tint_opacity = opacity * opacity;
     o.glare = s.glare * .002f;

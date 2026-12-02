@@ -61,7 +61,10 @@ int main() {
         if (FAILED(staging->Map(D2D1_MAP_OPTIONS_READ,&map))) return false;
         auto pixel=[&](int x){return map.bits[64*map.pitch+4*x];};
         center0=pixel(96);center1=pixel(97);edge_changes=0;
-        for(int x=10;x<30;++x) if(std::abs(int(pixel(x))-int(stripes[64*w+x+shift]&255))>24) ++edge_changes;
+        for(int x=8;x<12;++x) if(std::abs(int(pixel(x))-int(stripes[64*w+x+shift]&255))>24) ++edge_changes;
+        if (!legacy && opacity==0) for (int x=14;x<38;++x) {
+            if (std::abs(int(pixel(x))-int(stripes[64*w+x+shift]&255))>24) { staging->Unmap(); return false; }
+        }
         auto step=[&](int x){return map.bits[48*map.pitch+4*x];};
         step_contrast=step(118)-step(76);
         step_width=0;
@@ -81,7 +84,7 @@ int main() {
         before_contrast,before_width,after_contrast,after_width,step_contrast,step_width,old_card,clear_layers.card);
     if(after_contrast<245 || after_width>1 || step_contrast<235 || after_contrast<before_contrast+80) return 10;
     if(!draw(0,1,c,d,unused)||!draw(100,0,f,g,unused)) return 7;
-    std::printf("WARP native stripes: src=48,208 clear=%d,%d shifted=%d,%d opaque=%d,%d edge_changed=%d/20\n",a,b,c,d,f,g,e);
+    std::printf("WARP native stripes: src=48,208 clear=%d,%d shifted=%d,%d opaque=%d,%d rim_changed=%d/4\n",a,b,c,d,f,g,e);
     // A narrow external window covers only this physical-pixel rectangle. Exact
     // pixels in the magenta base must survive everywhere else, including its four edges.
     constexpr UINT cw=79,ch=52;
@@ -116,5 +119,5 @@ int main() {
     std::printf("partial GPU readback: preserved=%u changed_outside=%u aligned=%u wrong_inside=%u\n",
                 untouched,changed_outside,aligned,wrong_inside);
     if(changed_outside || wrong_inside || !untouched || !aligned) return 12;
-    return (b-a>145 && c-d>145 && std::abs(g-f)<8 && f-a>120 && e>=4)?0:1;
+    return (b-a>145 && c-d>145 && std::abs(g-f)<8 && f-a>120 && e>=1)?0:1;
 }
