@@ -1706,15 +1706,24 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             compositor_->GlassSourceDevice(), dc, kWindowUnderlayFrame,
             static_cast<unsigned>(vm.window_glass.rate), true, source_screen) : nullptr;
         POINT origin{};
+        bool native_optics=false;
         if (sharp && ClientToScreen(hwnd, &origin)) {
+            const auto clip=WindowRefractedUnderlay::Coverage(source_screen,origin,rect);
+            const bool full=clip.left==rect.left && clip.top==rect.top && clip.right==rect.right && clip.bottom==rect.bottom;
+            if (full) live_glass_->Detach(*compositor_);
+            else {
+                // Noncaptured pixels remain the live compositor backdrop, never a stretched edge texel.
+                backdrop_drawn=live_glass_->Update(*compositor_,vm.window_glass,scale_,vm.dark);
+                if (!backdrop_drawn) {
+                    MakeBrush(dc,theme.bg,brBg_);
+                    dc->FillRectangle(rect,brBg_.get());
+                }
+            }
             if (!underlay_pass_) underlay_pass_ = std::make_shared<WindowRefractedUnderlay>();
-            live_glass_->Detach(*compositor_);
-            backdrop_drawn = underlay_pass_->Draw(dc, sharp, source_screen, origin, rect,
-                scale_, vm.dark, vm.window_glass);
+            native_optics=underlay_pass_->Draw(dc,sharp,source_screen,origin,rect,scale_,vm.dark,vm.window_glass);
         }
-        if (!backdrop_drawn) underlay_pass_.reset(); // never report a rejected frame as native refraction
-        const bool native_optics = backdrop_drawn;
-        if (!backdrop_drawn) backdrop_drawn = live_glass_->Update(*compositor_, vm.window_glass, scale_, vm.dark);
+        if (!native_optics) underlay_pass_.reset();
+        backdrop_drawn=native_optics || backdrop_drawn || live_glass_->Update(*compositor_,vm.window_glass,scale_,vm.dark);
 #ifdef PULSE_WITH_SELFTEST
         if (GetEnvironmentVariableW(L"PULSE_TEST_GLASS_TRACE", nullptr, 0))
             fwprintf(stderr, L"glass-input=%ls settings=%d drawn=%d refracting=%d wallpaper_reads=0\n",
@@ -1759,8 +1768,15 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             (vm.window_effect == WindowEffect::None) ? std::wstring{} : vm.background_image);
     }
     PULSE_SCENE_MARK("scene_backdrop");
-    const LayerAlphas layers = ComputeLayerAlphas(image_mode, backdrop_drawn,
+    LayerAlphas layers = ComputeLayerAlphas(image_mode, backdrop_drawn,
         vm.backdrop_enabled, vm.dark, vm.wallpaper_look, vm.wallpaper_blur, vm.frame_transparency);
+#ifdef PULSE_WINDOW_GLASS
+    if (!embedded_ && backdrop_drawn && !battery_static && !IsHighContrast() &&
+        vm.window_effect == WindowEffect::LiquidGlass && vm.window_glass.preset == 5 &&
+        (!vm.window_glass.custom || vm.window_glass.frost == 0)) {
+        layers = ClearGlassFrameLayers(layers);
+    }
+#endif
     if (!backdrop_drawn && !vm.backdrop_enabled) {
         // Lower pane opacity must reveal the theme canvas when no material or
         // wallpaper exists, instead of exposing an unpainted transparent base.

@@ -149,7 +149,7 @@ IWICBitmapSource* ToDisplayPixels(IWICImagingFactory* wic, IWICBitmapFrameDecode
 DWORD BackdropTypeForEffect(WindowEffect effect) noexcept {
     switch (effect) {
     case WindowEffect::Acrylic: return DWMSBT_TRANSIENTWINDOW;
-    case WindowEffect::LiquidGlass:
+    case WindowEffect::LiquidGlass: return DWMSBT_NONE;
     case WindowEffect::Mica:    return DWMSBT_MAINWINDOW;
     case WindowEffect::MicaAlt: return DWMSBT_TABBEDWINDOW;
     default:                    return DWMSBT_NONE;
@@ -579,7 +579,7 @@ bool ApplyWindowEffect(HWND hwnd, WindowEffect effect, bool dark) noexcept {
 
     // Windows 11 system backdrops need a sheet-of-glass extension (-1); on Windows 10 a
     // 1 px bottom margin keeps DWM shadow & animations without extending a non-client top frame.
-    const MARGINS margins = win11_or_newer ? MARGINS{ -1 } : MARGINS{ 0, 0, 0, 1 };
+    const MARGINS margins = effect == WindowEffect::LiquidGlass ? MARGINS{} : win11_or_newer ? MARGINS{ -1 } : MARGINS{ 0, 0, 0, 1 };
     DwmExtendFrameIntoClientArea(hwnd, &margins);
     return WindowEffectUsesBackdrop(effect) && SUCCEEDED(hr);
 }

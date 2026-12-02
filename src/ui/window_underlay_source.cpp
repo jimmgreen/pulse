@@ -59,7 +59,7 @@ bool Eligible(HWND owner, Candidate& candidate) {
         DWORD cloak{};
         if (FAILED(DwmGetWindowAttribute(win,DWMWA_CLOAKED,&cloak,sizeof(cloak)))) return false;
         if (cloak) continue;
-        if (!below || !Contains(bounds,crop)) return false;
+        if (!below) return false;
         const LONG_PTR style=GetWindowLongPtrW(win,GWL_STYLE), ex=GetWindowLongPtrW(win,GWL_EXSTYLE);
         if ((style&WS_CHILD) || (ex&(WS_EX_TRANSPARENT|WS_EX_TOOLWINDOW|WS_EX_NOREDIRECTIONBITMAP))
                 || GetWindow(win,GW_OWNER) || win==GetShellWindow()) return false;
@@ -81,13 +81,14 @@ bool Eligible(HWND owner, Candidate& candidate) {
         OffsetRect(&client,src_origin.x,src_origin.y);
         // Stay inside the client (not an OS-owned rounded corner, shadow or nonclient border).
         InflateRect(&client,-8,-8);
-        if (!Contains(client,crop) || !Contains(frame,crop)) return false;
+        RECT in_client{}, safe{};
+        if (!IntersectRect(&in_client,&intersect,&client) || !IntersectRect(&safe,&in_client,&frame)) return false;
         HRGN region=CreateRectRgn(0,0,0,0);
         if (!region) return false;
         const int shape=GetWindowRgn(win,region);
         DeleteObject(region);
         if (shape!=ERROR) return false;
-        candidate={win,frame,crop,pid};
+        candidate={win,frame,safe,pid};
         return true;
     }
     return false;

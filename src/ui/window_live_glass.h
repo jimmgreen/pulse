@@ -18,6 +18,7 @@ public:
     bool Apply(HWND, const WindowLiveGlassOptions&, bool dark, IDXGISwapChain* foreground = nullptr) noexcept;
     void SetPointer(float client_x_px, float client_y_px) noexcept;
     void Reset() noexcept;
+    bool CenterSamplesBackdrop() const noexcept;
     bool Dispersing() const noexcept;
     bool Refracting() const noexcept;
 private:

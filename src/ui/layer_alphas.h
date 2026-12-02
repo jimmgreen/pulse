@@ -119,4 +119,13 @@ inline LayerAlphas ComputeLayerAlphas(bool image_mode, bool backdrop_drawn,
     return a;
 }
 
+// The sharp glass shader already applies the user-selected body tint. A second
+// full-sheet tint obscures the captured desktop even at glass opacity zero.
+// Transfer the removed frame coverage onto cards only, retaining their backing.
+inline LayerAlphas ClearGlassFrameLayers(LayerAlphas layers) noexcept {
+    layers.card = 1.0f - (1.0f - layers.title) * (1.0f - layers.sheet) * (1.0f - layers.card);
+    layers.title = layers.sheet = 0.0f;
+    return layers;
+}
+
 } // namespace pulse::ui

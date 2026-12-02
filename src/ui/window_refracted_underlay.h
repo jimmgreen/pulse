@@ -10,6 +10,13 @@ class WindowRefractedUnderlay {
     Microsoft::WRL::ComPtr<ID2D1DeviceContext> context_;
 
 public:
+    static D2D1_RECT_F Coverage(RECT source_screen, POINT origin, D2D1_RECT_F bounds) noexcept {
+        return {std::max(bounds.left, static_cast<float>(source_screen.left-origin.x)),
+                std::max(bounds.top, static_cast<float>(source_screen.top-origin.y)),
+                std::min(bounds.right, static_cast<float>(source_screen.right-origin.x)),
+                std::min(bounds.bottom, static_cast<float>(source_screen.bottom-origin.y))};
+    }
+
     void Reset() noexcept {
         renderer_.Reset();
         context_.Reset();
@@ -46,6 +53,13 @@ public:
             if (x >= 0 && x < width && y >= 0 && y < height) { lx = x / width; ly = y / height; }
         }
         const auto pixels = sharp->GetPixelSize();
+        const auto clip=Coverage(source_screen,client_origin,bounds);
+        if (clip.left>=clip.right || clip.top>=clip.bottom ||
+            pixels.width!=static_cast<UINT>(source_screen.right-source_screen.left) ||
+            pixels.height!=static_cast<UINT>(source_screen.bottom-source_screen.top)) return false;
+        // Keep the optical shape and source transform anchored to the whole window;
+        // clipping the output, not resizing the tile, preserves 1:1 source pixels.
+        dc->PushAxisAlignedClip(clip,D2D1_ANTIALIAS_MODE_ALIASED);
         renderer_.BeginFrame();
         const bool ok = renderer_.DrawTile(factory.Get(), dc, sharp, pixels.width, pixels.height,
             static_cast<UINT>(source_screen.right - source_screen.left),
@@ -53,6 +67,7 @@ public:
             static_cast<float>(client_origin.x - source_screen.left),
             static_cast<float>(client_origin.y - source_screen.top), 1.f, bounds, config, 1.f, true, lx, ly);
         renderer_.EndFrame();
+        dc->PopAxisAlignedClip();
         return ok;
     }
 };

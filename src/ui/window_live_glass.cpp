@@ -14,7 +14,7 @@
 #include <cmath>
 #include <array>
 #include <vector>
-#include <dxgi.h>
+#include <dxgi1_2.h>
 
 namespace pulse::ui {
 namespace {
@@ -128,6 +128,18 @@ WindowLiveGlass::~WindowLiveGlass() = default;
 void WindowLiveGlass::Reset() noexcept { impl_.reset(); }
 bool WindowLiveGlass::Refracting() const noexcept { return impl_ && impl_->refracting; }
 bool WindowLiveGlass::Dispersing() const noexcept { return impl_ && impl_->chromatic; }
+bool WindowLiveGlass::CenterSamplesBackdrop() const noexcept {
+    if (!impl_) return false;
+    try {
+        const float x=impl_->width*.5f, y=impl_->height*.5f;
+        for (const auto& v: impl_->target.Root().as<ContainerVisual>().Children()) {
+            if (v.Comment()!=L"BackdropSample") continue;
+            const auto o=v.Offset(); const auto size=v.Size();
+            if (x>=o.x && x<o.x+size.x && y>=o.y && y<o.y+size.y) return true;
+        }
+    } catch (...) { return true; }
+    return false;
+}
 void WindowLiveGlass::SetPointer(float x, float y) noexcept {
     if (!impl_ || impl_->highlights.empty()) return;
     try {
@@ -141,6 +153,21 @@ bool WindowLiveGlass::Apply(HWND hwnd, const WindowLiveGlassOptions& options, bo
         if (impl_ && (impl_->hwnd != hwnd || impl_->foreground != foreground)) Reset();
         RECT r{};
         if (!GetClientRect(hwnd, &r) || r.right <= 0 || r.bottom <= 0 || os::TrueWindowsBuild() < 22000) return false;
+        const bool clear_center = options.frost_px <= 0.0f;
+        if (clear_center) {
+            DWORD backdrop{};
+            const bool no_redirection=(GetWindowLongPtrW(hwnd,GWL_EXSTYLE)&WS_EX_NOREDIRECTIONBITMAP)!=0;
+            if (!no_redirection || FAILED(DwmGetWindowAttribute(hwnd,DWMWA_SYSTEMBACKDROP_TYPE,&backdrop,sizeof(backdrop))) ||
+                    backdrop!=DWMSBT_NONE) { Reset(); return false; }
+            if (foreground && (!impl_ || impl_->options.frost_px>0.0f)) {
+                winrt::com_ptr<IDXGISwapChain1> chain;
+                DXGI_SWAP_CHAIN_DESC1 desc{};
+                if (FAILED(foreground->QueryInterface(IID_PPV_ARGS(chain.put()))) ||
+                    FAILED(chain->GetDesc1(&desc)) || desc.AlphaMode!=DXGI_ALPHA_MODE_PREMULTIPLIED) {
+                    Reset(); return false;
+                }
+            }
+        }
         if (!impl_) {
             if (!EnsureQueue()) return false;
             auto p = std::make_unique<Impl>();
@@ -184,13 +211,13 @@ bool WindowLiveGlass::Apply(HWND hwnd, const WindowLiveGlassOptions& options, bo
             brush.SetSourceParameter(L"Behind",p.behind);
             return brush;
         };
-        if (options.frost_px > 0.0f) {
+        CompositionBrush center_brush{nullptr};
+        if (!clear_center) {
             auto blur = make<Shift>(Shift::Op::Blur, std::clamp(options.frost_px,.5f,30.f), 0.f,input);
-            rect(0,0,w,h,effect(blur));
-        } else {
-            rect(0,0,w,h,p.behind);
+            center_brush=effect(blur);
+            rect(0,0,w,h,center_brush).Comment(L"BackdropSample");
         }
-        const float bevel = std::clamp(options.edge_px, 0.f, std::min(w,h)*.5f);
+        const float bevel = std::clamp(options.edge_px, 0.f, std::max(0.f,std::min(w,h)*.5f-1.f));
         const float angle = options.angle_degrees * .0174532925f;
         const uint8_t tone = dark ? 20 : 245;
         auto alpha = [](float f) { return static_cast<uint8_t>(std::clamp(f, 0.f, 1.f)*255.f+.5f); };
@@ -222,7 +249,7 @@ bool WindowLiveGlass::Apply(HWND hwnd, const WindowLiveGlassOptions& options, bo
                         chromatic = false;
                         brush = effect(shift(d));
                     }
-                    rect(x,y,width,height,brush);
+                    if (auto sample=rect(x,y,width,height,brush)) sample.Comment(L"BackdropSample");
                     float shine = std::max(0.f, nx*std::cos(angle)+ny*std::sin(angle));
                     if ((shine>0 || options.pointer) && options.glare>0) {
                         auto v = rect(x,y,width,height,p.compositor.CreateColorBrush({alpha(strength*options.glare),255,255,255}));
@@ -238,9 +265,12 @@ bool WindowLiveGlass::Apply(HWND hwnd, const WindowLiveGlassOptions& options, bo
             }
         } catch (const hresult_error& e) {
             LogWindowMaterial("window glass affine effect unavailable hr=%08lX",static_cast<unsigned long>(e.code().value));
-            root.Children().RemoveAll(); rect(0,0,w,h,p.behind); shifted = false; highlights.clear();
+            root.Children().RemoveAll();
+            if (center_brush) rect(0,0,w,h,center_brush).Comment(L"BackdropSample");
+            shifted = false; highlights.clear();
         }
-        rect(0,0,w,h,p.compositor.CreateColorBrush({alpha(options.tint_opacity),tone,tone,tone}));
+        if (alpha(options.tint_opacity)>0)
+            rect(0,0,w,h,p.compositor.CreateColorBrush({alpha(options.tint_opacity),tone,tone,tone}));
         if (p.foreground_brush) rect(0,0,w,h,p.foreground_brush);
         p.target.Root(root);
         p.highlights = std::move(highlights);

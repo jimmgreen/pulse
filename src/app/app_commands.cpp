@@ -6346,8 +6346,8 @@ void ApplyAppWindowChrome(AppState& s) {
     // Any selected image takes over the window base: sampled as material for
     // Mica/Acrylic, drawn as-is when the effect is None.
     if (effect == ui::WindowEffect::LiquidGlass && !s.safeMode) {
-        // The live WUC tree owns the backdrop. Do not stack native Mica below it.
-        ui::ApplyWindowEffect(s.hwnd, ui::WindowEffect::None, s.darkMode);
+        // The live WUC tree owns both the backdrop and the client frame.
+        ui::ApplyWindowEffect(s.hwnd, effect, s.darkMode);
         s.backdropActive = true;
         return;
     }
