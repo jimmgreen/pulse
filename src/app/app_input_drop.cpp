@@ -540,6 +540,10 @@ static DWORD ResolveDropTargetImpl(AppState& s, const std::vector<std::wstring>&
     }
     if ((hit.region == ui::HitTestResult::SidebarWorkspaceAction || hit.region == ui::HitTestResult::SidebarItemExpand) &&
         WorkspaceIndexFromPath(hit.path) >= 0) hit.region = ui::HitTestResult::SidebarItem;
+    // A folder row's tree chevron is still that folder: dropping there moves
+    // or copies into it, as anywhere else on the row.
+    if (hit.region == ui::HitTestResult::SidebarItemExpand && !hit.path.empty() &&
+        !fs::IsVirtualPath(hit.path)) hit.region = ui::HitTestResult::SidebarItem;
     DWORD toolbar_effect = DROPEFFECT_NONE;
     if (ResolveToolbarAppDrop(s, vm, hit, sources, pt, key_state, allowed, toolbar_effect)) {
         s.springRow = -1;

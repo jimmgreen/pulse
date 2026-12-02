@@ -53,6 +53,7 @@
 #include "app_column_view.h"
 #include "column_header_drag.h"
 #include "app_details_tree.h"
+#include "sidebar_tree.h"
 #include "details_column_menu.h"
 #include "../ui/lumatext_renderer.h"
 #include "../ui/fluent_menu.h"
@@ -623,10 +624,20 @@ bool PressSidebar(AppState* s, HWND hwnd, const ui::HitTestResult& hit, const ui
             InvalidateRect(hwnd, nullptr, FALSE);
         } else if (app::IsTagGroupPath(hit.path)) {
             ToggleTagGroupRow(*s, hit.path);
+        } else {
+            ToggleSidebarFolderTree(*s, hit.sidebar_section, hit.path);  // folder tree
         }
         return true;
     }
     if (hit.region == ui::HitTestResult::SidebarItem) {
+        // Rows of the folder tree: a subfolder opens on press, like a drive
+        // row; loading / "show more" rows act on the tree. They never start
+        // the section's own reorder or section drag.
+        if (const ui::SidebarItem* tree_row = SidebarTreeRow(vm, hit)) {
+            if (!PressSidebarTreePlaceholder(*s, *tree_row) && !hit.path.empty())
+                OpenSidebarPath(*s, hit.path);
+            return true;
+        }
         // A section whose rows are the section itself (the starred root, the
         // OneDrive accounts) has no header to grab: dragging a row moves the
         // whole section, and a plain click still navigates on release.

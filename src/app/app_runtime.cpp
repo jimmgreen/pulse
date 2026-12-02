@@ -36,6 +36,7 @@
 #include "sync_status_ui.h"
 #include "mtime_hint_prefs.h"
 #include "app_details_tree.h"
+#include "sidebar_tree.h"
 #include "folder_sizes_ui.h"
 #include "update_status.h"
 #include "download_source_probe.h"
@@ -3004,6 +3005,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
         s.pane->focused, s.maximized, s.darkMode, &s.places, s.sidebarCollapsedMask,
         SidebarHiddenMaskWithBar(s), s.starredExpanded, &s.sidebarOrder,
         s.sidebarQuickAccessHiddenMask);
+    ApplySidebarFolderTree(s, vm);
     vm_phase(3);
     if (s.renameIndex >= 0 && s.hwndRenameEdit && IsWindowVisible(s.hwndRenameEdit)) {
         DWORD rename_from = 0, rename_to = 0;

@@ -54,6 +54,7 @@
 #include "search_history.h"
 #include "settings_controller.h"
 #include "sidebar_scrollbar_fade.h"
+#include "sidebar_tree_state.h"
 #include "single_instance_coordinator.h"
 #include "tray_controller.h"
 #include "global_search_hotkey.h"
@@ -304,6 +305,7 @@ struct AppState : AppCoreOwner {
     // Built-in quick-access links switched off in the section menu.
     uint32_t sidebarQuickAccessHiddenMask = app::kDefaultQuickAccessHiddenMask;
     bool starredExpanded = true;
+    app::SidebarTree sidebarTree;     // folder rows opened in the sidebar (sidebar_tree.h)
     float sidebarScroll = 0.0f;
     float sidebarFavoritesScroll = 0.0f;
     int settingsReleaseExpanded = 0;   // Settings > About release-note row that is open, -1 none

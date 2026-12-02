@@ -55,6 +55,7 @@ namespace pulse::app { bool RunMediaColumnResizeCapture(); }
 #include "tag_manager.h"
 #include "app_hover_preview.h"
 #include "app_details_tree.h"
+#include "sidebar_tree.h"
 #include "update_stage.h"
 #include "update_transport.h"
 #include "../common/preview_packs.h"
@@ -2535,6 +2536,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         if (s && LOWORD(wParam) != WA_INACTIVE) {
             s->core.windows.Touch(hwnd);
             PublishPickerPlaces(*s, true);
+            RevalidateSidebarFolderTree(*s);
             if (const auto* layout = s->window_tabs.Active()) {
                 const auto now = GetTickCount64();
                 bool queued = false;

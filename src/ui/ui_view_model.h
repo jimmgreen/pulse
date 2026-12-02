@@ -588,6 +588,12 @@ struct SidebarItem {
     bool removable = false;         // picker 常用: an × on hover (SidebarItemAction) in place of the badge
     bool detail_hint = false;       // picker: `detail` is a location hint shown after the name
     bool ellipsize = false;         // a long label ends in an ellipsis instead of clipping
+    // Sidebar folder tree (app/sidebar_tree.h): a row it inserted under an open
+    // folder. Placeholders (1 loading, 2 failed, 3 show more) have no path;
+    // tree_key names the open row they belong to.
+    bool tree_child = false;
+    uint8_t tree_placeholder = 0;
+    std::wstring tree_key;
 };
 
 enum class SidebarAddAction { None, CreateTag, AddNetwork, AddQuickAccess, NewTab, SaveWorkspace, PinToApp };

@@ -1590,6 +1590,9 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                         r.region = HitTestResult::SidebarItemExpand;
                         r.index = slot.run;
                         r.path = item.path;
+                        // The folder tree keys open rows by section.
+                        r.sidebar_section = vm.sidebar[slot.group].id;
+                        r.sidebar_item = slot.item;
                         return r;
                     }
                     r.path = item.path;
