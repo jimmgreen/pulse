@@ -634,7 +634,7 @@ if(PULSE_APP_SOURCES)
     include(cmake/PulseLiquidGlass.cmake)
     set_property(SOURCE src/ui/ui_renderer.cpp src/app/app_commands.cpp APPEND PROPERTY COMPILE_DEFINITIONS
         "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,pulse>:PULSE_WINDOW_GLASS=1>")
-    target_link_libraries(pulse PRIVATE pulse_liquid_glass windowsapp dxguid runtimeobject dwmapi)
+    target_link_libraries(pulse PRIVATE pulse_liquid_glass dxguid runtimeobject dwmapi)
     set_property(SOURCE src/ui/ui_renderer.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${PULSE_GLASS_DIR}")
     target_sources(pulse PRIVATE extensions/7zip/text.cpp)
     target_link_libraries(pulse PRIVATE pulse_picker_archive_client)
