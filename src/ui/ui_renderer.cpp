@@ -1588,6 +1588,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                           const Theme& base_theme) {
     frame_height_ = rect.bottom;
     Theme theme = base_theme;
+    const bool glass_text = !embedded_ && vm.window_effect == WindowEffect::LiquidGlass && !IsHighContrast();
     if (vm.button_pressed) theme.fill_hover = theme.fill_pressed;
     if (corner_extra_dip_ > 0.0f) {
         theme.radius_control += corner_extra_dip_;
@@ -1836,7 +1837,34 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         embedded_wash_ = a > 0.0f ? D2D1::ColorF(r / a, g / a, b / a, a) : D2D1::ColorF(0, 0.0f);
     }
 
-    if (!embedded_) DrawTitleBar(vm, rect, theme);
+    auto draw_chrome = [&](unsigned index,D2D1_RECT_F r,auto&& draw) {
+        if (!glass_text || !backdrop_drawn || r.right<=r.left || r.bottom<=r.top) { draw(theme); return; }
+        bool mixed=true, light=vm.dark;
+#ifdef PULSE_WINDOW_GLASS
+        POINT origin{};
+        if (realtime && underlay_pass_ && underlay_source_ && ClientToScreen(compositor_->Hwnd(),&origin)) {
+            RECT screen{LONG(r.left)+origin.x,LONG(r.top)+origin.y,LONG(r.right)+origin.x,LONG(r.bottom)+origin.y};
+            light=underlay_source_->LightInk(index,screen,vm.dark,mixed);
+        }
+#ifdef PULSE_WITH_SELFTEST
+        if (GetEnvironmentVariableW(L"PULSE_TEST_GLASS_TRACE",nullptr,0))
+            fwprintf(stderr,L"glass-ink region=%u light=%d mixed=%d\n",index,light,mixed);
+#endif
+#endif
+        Theme ink=light==vm.dark ? theme : MakeTheme(light,theme.accent);
+        ink.text=light ? D2D1::ColorF(0xffffff) : D2D1::ColorF(0x1b2028);
+        ink.text_secondary=light ? D2D1::ColorF(0xe6ebf1) : D2D1::ColorF(0x28333e);
+        auto support=D2D1::ColorF(light ? 0x0c1017 : 0xffffff, mixed ? .62f : .16f);
+        MakeBrush(dc,support,brBg_);
+        dc->FillRoundedRectangle(D2D1::RoundedRect(r,6.f*scale_,6.f*scale_),brBg_.get());
+        MakeBrush(dc,ink.text,brText_); MakeBrush(dc,ink.text_secondary,brTextSecondary_);
+        painter_.BeginFrame(ink,false);
+        draw(ink);
+        MakeBrush(dc,theme.text,brText_); MakeBrush(dc,theme.text_secondary,brTextSecondary_);
+        painter_.BeginFrame(theme,false);
+    };
+    if (!embedded_) draw_chrome(0,{rect.left,rect.top,rect.right,title_bar_height_},
+        [&](const Theme& t){DrawTitleBar(vm,rect,t);});
     PULSE_SCENE_MARK("scene_title");
     // Over a wallpaper or Mica the docked AI panel is a card like the pane.
     ai_panel_.SetGlass(!embedded_ && card_alpha_ < 0.999f && !IsHighContrast(), card_alpha_,
@@ -1861,11 +1889,11 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         }
         DrawStatusBar(vm, rect, theme);
     } else {
-        DrawToolbar(vm, rect, theme);
+        draw_chrome(1,ToolbarRect(rect.right),[&](const Theme& t){DrawToolbar(vm,rect,t);});
         PULSE_SCENE_MARK("scene_toolbar");
         if (favorites_bar_) DrawFavoritesBar(vm, rect, theme);
         const bool peek = SidebarPeekVisible(rect.right);
-        if (!peek && !SidebarUndocked()) DrawSidebar(vm, rect, theme);
+        if (!peek && !SidebarUndocked()) draw_chrome(2,SidebarRect(rect.right,rect.bottom),[&](const Theme& t){DrawSidebar(vm,rect,t);});
         PULSE_SCENE_MARK("scene_sidebar");
         const auto pane_start = std::chrono::steady_clock::now();
         const bool layoutPreview=PaneLayoutControlsVisible(vm, embedded_ || !StatusBarShown()) && vm.layout_controls.preview_preset>=0;
@@ -1889,7 +1917,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                                                         static_cast<int>(vm.selection_actions.size())), theme, true);
         if (peek) DrawSidebarPeek(vm, rect, theme);
         else if (SidebarUndocked() && ui_chrome_.sidebar_mode == 1) DrawSidebarEdgeHint(rect, theme);
-        if (!embedded_ && StatusBarShown()) DrawStatusBar(vm, rect, theme);
+        if (!embedded_ && StatusBarShown()) draw_chrome(3,{rect.left,rect.bottom-status_height_,rect.right,rect.bottom},[&](const Theme& t){DrawStatusBar(vm,rect,t);});
         else if (!embedded_) DrawFloatingTaskPill(vm, rect, theme);
         if (!peek) DrawTrayCompareCard(vm, theme);
         DrawWorkspacePreview(vm, rect, theme);

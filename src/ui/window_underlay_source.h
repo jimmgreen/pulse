@@ -14,6 +14,7 @@ public:
     // On hidden/minimized/detached transitions call Reset, even if no paint is scheduled.
     ID2D1Bitmap1* Update(HWND owner, ID3D11Device*, ID2D1DeviceContext*, UINT frame_msg,
         unsigned fps, bool visible_active, RECT& screen_rect) noexcept;
+    bool LightInk(unsigned region, RECT screen, bool theme_dark, bool& mixed) noexcept;
     bool PollChanged(HWND owner) noexcept;
     void Reset() noexcept;
 private:

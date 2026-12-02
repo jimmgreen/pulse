@@ -26,11 +26,12 @@ public:
                                       float(screen.right-origin.x), float(screen.bottom-origin.y));
         dc->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
         dc->DrawBitmap(source, dest, 1.f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+        bool painted = false;
         for (const auto& panel : panels)
             if (panel.right > panel.left && panel.bottom > panel.top)
-                Draw(dc, source, screen, origin, panel, scale, dark, settings);
+                painted |= Draw(dc, source, screen, origin, panel, scale, dark, settings);
         dc->PopAxisAlignedClip();
-        return true;
+        return painted;
     }
 
     void Reset() noexcept {

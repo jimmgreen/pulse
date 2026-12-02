@@ -13,6 +13,7 @@
 #include <windows.graphics.directx.direct3d11.interop.h>
 #include <atomic>
 #include <chrono>
+#include "../../extensions/desktop/host/render/text_contrast.h"
 
 namespace pulse::ui {
 namespace {
@@ -111,6 +112,12 @@ struct Signal {
 };
 }
 struct WindowUnderlaySource::Impl {
+    struct InkProbe {
+        ComPtr<ID3D11Texture2D> stage;
+        ULONGLONG tick{};
+        RECT area{};
+        bool pending{}, known{}, light{}, mixed{true};
+    } ink[4];
     Candidate candidate{};
     ComPtr<ID3D11Device> gpu;
     ComPtr<ID2D1DeviceContext> dc;
@@ -192,6 +199,52 @@ WindowUnderlaySource::WindowUnderlaySource()=default;
 WindowUnderlaySource::~WindowUnderlaySource()=default;
 void WindowUnderlaySource::Reset() noexcept {
     impl_.reset(); failed_window_=nullptr; retry_at_=0;
+}
+bool WindowUnderlaySource::LightInk(unsigned region, RECT screen, bool theme_dark, bool& mixed) noexcept {
+    mixed = true;
+    if (!impl_ || !impl_->valid || region >= 4) return theme_dark;
+    auto& p = *impl_;
+    RECT area{};
+    if (!IntersectRect(&area,&screen,&p.candidate.crop) || !EqualRect(&area,&screen)) return theme_dark;
+    OffsetRect(&area,-p.candidate.crop.left,-p.candidate.crop.top);
+    auto& q = p.ink[region];
+    if (!EqualRect(&q.area,&area)) { q = {}; q.area = area; }
+    if (!q.stage) {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width=16; desc.Height=desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
+        desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM; desc.Usage=D3D11_USAGE_STAGING;
+        desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        if (FAILED(p.gpu->CreateTexture2D(&desc,nullptr,&q.stage))) return theme_dark;
+    }
+    ComPtr<ID3D11DeviceContext> ctx;
+    p.gpu->GetImmediateContext(&ctx);
+    namespace tc = desktop::render::text_contrast;
+    if (q.pending) {
+        D3D11_MAPPED_SUBRESOURCE map{};
+        if (SUCCEEDED(ctx->Map(q.stage.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&map))) {
+            auto* bytes=static_cast<const BYTE*>(map.pData);
+            float sum=0, lo=1, hi=0;
+            for (unsigned i=0;i<16;++i) {
+                const auto* c=bytes+4*i;
+                const float v=tc::PerceivedLuma({c[2]/255.f,c[1]/255.f,c[0]/255.f});
+                sum+=v; lo=std::min(lo,v); hi=std::max(hi,v);
+            }
+            ctx->Unmap(q.stage.Get(),0);
+            q.light=tc::ResolveHysteresisLightInk(sum/16,q.known,q.light,theme_dark);
+            q.mixed=hi-lo>.32f; q.known=true; q.pending=false;
+        }
+    }
+    if (!q.pending && GetTickCount64()-q.tick>=250) {
+        for(unsigned i=0;i<16;++i) {
+            const UINT x=area.left+(2*(i%4)+1)*(area.right-area.left)/8;
+            const UINT y=area.top+(2*(i/4)+1)*(area.bottom-area.top)/8;
+            D3D11_BOX box{x,y,0,x+1,y+1,1};
+            ctx->CopySubresourceRegion(q.stage.Get(),0,i,0,0,p.crop_texture.Get(),0,&box);
+        }
+        q.pending=true; q.tick=GetTickCount64();
+    }
+    mixed=q.mixed;
+    return q.known ? q.light : theme_dark;
 }
 bool WindowUnderlaySource::PollChanged(HWND owner) noexcept {
     Candidate c{};
