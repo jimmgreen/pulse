@@ -2476,6 +2476,11 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
     case WM_DEVICECHANGE:
     case WM_QUERYENDSESSION:
     case WM_ENDSESSION: {
+        if (s && msg == WM_SETTINGCHANGE && wParam == SPI_SETDESKWALLPAPER &&
+            s->appPrefs.window_effect == L"liquid-glass" && s->appPrefs.background_image.empty()) {
+            s->renderer.InvalidateWallpaper();
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
         // Every top-level window receives these; the host handles them once
         // for all windows (HandleSystemBroadcast). Only without a host (tests,
         // probes) does the window handle them itself.
@@ -4771,6 +4776,9 @@ static void StageLinkPillShot(AppState& state) {
     }
 }
 
+#ifdef PULSE_WITH_SELFTEST
+#include "../bench/window_glass_shot.inc"
+#endif
 int ShotModeMain(AppState& state, HWND hwnd) {
     bool ok = false;
     __try {
@@ -4841,6 +4849,10 @@ int ShotModeMain(AppState& state, HWND hwnd) {
         }
         Render(state);
         ok = state.compositor.SaveSnapshot(state.shot.output.c_str());
+#ifdef PULSE_WITH_SELFTEST
+        if (ok && state.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_WINDOW_GLASS", nullptr, 0))
+            ok = RunWindowGlassShot(state, hwnd);
+#endif
         if (ok) SaveShotLayoutPanel(state);  // separate frame, as ApplyShotTrayAction
         if (ok) SaveShotLayoutSheet(state);
     } __except (pulse::crash::ReportFatal(GetExceptionInformation(), "shot")) {

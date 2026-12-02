@@ -788,7 +788,7 @@ void SettingsController::SaveAndApply(SettingsEffect effect) const {
 void SettingsController::WindowEffect(std::wstring_view effect_id) {
     if (!ui::WindowEffectSupported(ui::WindowEffectFromId(effect_id))) return;
     static constexpr std::wstring_view ids[] = {
-        L"none", L"acrylic-material", L"mica", L"mica-alt"
+        L"none", L"acrylic-material", L"mica", L"mica-alt", L"liquid-glass"
     };
     if (!prefs_ || prefs_->window_effect == effect_id ||
         std::find(std::begin(ids), std::end(ids), effect_id) == std::end(ids)) return;

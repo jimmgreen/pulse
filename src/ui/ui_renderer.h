@@ -28,6 +28,8 @@
 
 namespace pulse::ui {
 
+class WindowGlassPlate;
+
 class MainRenderer {
     friend struct TitleLayoutTestAccess;
     friend struct FilenameRenderTest;
@@ -982,7 +984,7 @@ public:
     bool SettleBreadcrumbScroll(uint64_t now_ms);
 
     void Render(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
-    void InvalidateWallpaper() { material_.Invalidate(); }
+    void InvalidateWallpaper() { material_.Invalidate(); glass_wallpaper_.reset(); }
 
     HitTestResult HitTest(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                           float x, float y) const;
@@ -1364,6 +1366,8 @@ private:
     ID2D1Bitmap* LogoBitmap();
 
     WindowMaterial material_;
+    std::shared_ptr<WindowGlassPlate> window_glass_;
+    std::optional<std::wstring> glass_wallpaper_;
     Compositor* compositor_ = nullptr;
     float expanded_overflow_px_ = 0.0f;
     int expanded_overflow_index_ = -1;

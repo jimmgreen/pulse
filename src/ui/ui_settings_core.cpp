@@ -453,7 +453,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             }
         }
         
-        const I effects[]={I::EffectNone,I::EffectAcrylic,I::EffectMica,I::EffectMicaAlt};
+        const I effects[]={I::EffectNone,I::EffectAcrylic,I::EffectMica,I::EffectMicaAlt, I::EffectLiquidGlass};
         const I languages[]={I::LanguageSystem,I::LanguageZhCN,I::LanguageZhTW,I::LanguageEnUS};
         const auto dropdown=[&](D2D1_RECT_F r,D2D1_RECT_F c,I title,I desc,const std::wstring& value,int id) {
             label(r,l10n::Get(title),l10n::Get(desc),id==0 ? L"\xE81E" : L"\xE775",c.left<r.left+100*scale_ ? r.right-16*scale_ : c.left-12*scale_);
@@ -469,7 +469,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             const bool enabled=WindowEffectSupported(static_cast<WindowEffect>(i));
             const bool selected=i==static_cast<int>(SupportedWindowEffect(vm.window_effect));
             const bool hovered=enabled && IsHovered(vm,H::SettingsEffect,i);
-            const float tint[]={0.0f,0.22f,0.065f,0.16f};
+            const float tint[]={0.0f,0.22f,0.065f,0.16f,0.12f};
             auto background=BlendOver(WithAlpha(theme.accent,tint[i]),theme.surface_title);
             if(!enabled) background=BlendOver(WithAlpha(theme.surface_sheet,0.6f),background);
             MakeBrush(dc,background,brFillHover_);

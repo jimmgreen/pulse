@@ -88,6 +88,11 @@ public:
     // a whole frame. Ignored unless CanPresentPartial().
     // Reports swap-chain/DirectComposition submission status; S_OK alone means
     // both succeeded. Existing callers may deliberately ignore the status.
+#ifdef PULSE_WITH_SELFTEST
+    HRESULT LastPresentCountForTest(UINT* count) const {
+        return swapChain_.get() ? swapChain_->GetLastPresentCount(count) : E_FAIL;
+    }
+#endif
     HRESULT Present(const RECT* dirty = nullptr);
     // Partial redraw (plans/Pulse_局部重绘方案.md): the swap chain keeps its
     // buffers (FLIP_SEQUENTIAL) and the last frame reached the screen whole,

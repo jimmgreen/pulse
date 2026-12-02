@@ -6649,6 +6649,7 @@ BEGIN
     IDS_UIL_EXPORT_PACK_FAIL "无法在这个文件夹里写入主题包，请换一个位置。"
     IDS_UIL_PACK_NAME "我的布局"
     IDS_UIL_SIDEBAR_FULL_DESC "侧边栏占满窗口高度，地址栏和命令栏排在它旁边"
+    IDS_EFFECT_LIQUID_GLASS "液态玻璃"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13297,6 +13298,7 @@ BEGIN
     IDS_UIL_EXPORT_PACK_FAIL "Couldn't write the theme pack in this folder. Choose another place."
     IDS_UIL_PACK_NAME "My layout"
     IDS_UIL_SIDEBAR_FULL_DESC "The sidebar runs the full window height; the address and command rows sit beside it"
+    IDS_EFFECT_LIQUID_GLASS "Liquid Glass"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

@@ -6647,4 +6647,5 @@ BEGIN
     IDS_UIL_EXPORT_PACK_FAIL "無法在這個資料夾裡寫入主題包，請換一個位置。"
     IDS_UIL_PACK_NAME "我的版面"
     IDS_UIL_SIDEBAR_FULL_DESC "側邊欄佔滿視窗高度，位址列和命令列排在它旁邊"
+    IDS_EFFECT_LIQUID_GLASS "液態玻璃"
 END

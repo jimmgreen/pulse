@@ -149,6 +149,7 @@ IWICBitmapSource* ToDisplayPixels(IWICImagingFactory* wic, IWICBitmapFrameDecode
 DWORD BackdropTypeForEffect(WindowEffect effect) noexcept {
     switch (effect) {
     case WindowEffect::Acrylic: return DWMSBT_TRANSIENTWINDOW;
+    case WindowEffect::LiquidGlass:
     case WindowEffect::Mica:    return DWMSBT_MAINWINDOW;
     case WindowEffect::MicaAlt: return DWMSBT_TABBEDWINDOW;
     default:                    return DWMSBT_NONE;
@@ -359,6 +360,7 @@ const wchar_t* WindowEffectId(WindowEffect effect) noexcept {
     switch (effect) {
     case WindowEffect::Acrylic: return L"acrylic-material";
     case WindowEffect::Mica:    return L"mica";
+    case WindowEffect::LiquidGlass: return L"liquid-glass";
     case WindowEffect::MicaAlt: return L"mica-alt";
     default:                    return L"none";
     }
@@ -368,6 +370,7 @@ const wchar_t* WindowEffectLabel(WindowEffect effect) noexcept {
     switch (effect) {
     case WindowEffect::Acrylic: return L"\u4e9a\u514b\u529b";
     case WindowEffect::Mica:    return L"Mica";
+    case WindowEffect::LiquidGlass: return L"Liquid Glass";
     case WindowEffect::MicaAlt: return L"Mica Alt";
     default:                    return L"\u65e0";
     }

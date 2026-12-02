@@ -1961,6 +1961,21 @@ int wmain(int argc, wchar_t** argv) {
             prefs.integration_folders && !prefs.integration_this_pc && !prefs.integration_win_e);
         return ok ? 0 : 1;
     }
+    if (argc == 2 && std::wstring(argv[1]) == L"--window-glass") {
+        using namespace pulse::app;
+        AppPrefs prefs;
+        prefs.persist = false;
+        ContextMenuPrefs context;
+        context.persist = false;
+        pulse::index::IndexClient index;
+        pulse::index::NetworkAgentClient network;
+        SettingsController settings;
+        settings.BindUi(prefs, context, index, network, {});
+        settings.WindowEffect(L"liquid-glass");
+        AppPrefs restored;
+        return Report("window glass persists through controller and JSON",
+            restored.FromJson(prefs.ToJson()) && restored.window_effect == L"liquid-glass") ? 0 : 1;
+    }
     if (argc == 2 && std::wstring(argv[1]) == L"--integration-settings") {
         using namespace pulse::app;
         AppPrefs prefs;

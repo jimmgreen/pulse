@@ -36,7 +36,7 @@ const SetDef kSettingDefs[] = {
      {{{"light", I::SettingsThemeLight, 1}, {"dark", I::SettingsThemeDark, 2}, {"system", I::SettingsThemeSystem, 0}}}},
     {"window_effect", I::SettingsWindowEffect, 0, 0, -1, SET_GET(ui::WindowEffectFromId(s.appPrefs.window_effect)),
      +[](AppState& s, int i) { s.settings.WindowEffect(ui::WindowEffectId(static_cast<ui::WindowEffect>(i))); },
-     {{{"none", I::EffectNone, 0}, {"acrylic", I::EffectAcrylic, 1}, {"mica", I::EffectMica, 2}, {"mica_alt", I::EffectMicaAlt, 3}}}},
+     {{{"none", I::EffectNone, 0}, {"acrylic", I::EffectAcrylic, 1}, {"mica", I::EffectMica, 2}, {"mica_alt", I::EffectMicaAlt, 3}, {"liquid-glass", I::EffectLiquidGlass, 4}}}},
     {"text_rendering", I::SettingsTextRender, 0, 0, -1, SET_GET(s.appPrefs.text_render),
      +[](AppState& s, int i) { s.settings.TextRendering(i); },
      {{{"auto", I::TextRenderAuto, 0}, {"sharp", I::TextRenderSharp, 1}, {"smooth", I::TextRenderSmooth, 2}}}},

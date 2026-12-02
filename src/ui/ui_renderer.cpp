@@ -1,3 +1,6 @@
+#ifdef PULSE_WINDOW_GLASS
+#include "window_glass_plate.h"
+#endif
 #include "tab_width_fit.h"
 #include "pane_header_icons.h"
 #include "tab_rows_layout.h"
@@ -136,6 +139,7 @@ void MainRenderer::SetCompositor(Compositor* comp) {
     ai_panel_.ReleaseDeviceResources();
     ReleaseAiIcons();
     compositor_ = comp;
+    window_glass_.reset();
     material_.SetCompositor(comp);
     painter_.SetCompositor(comp);
     if (!comp) {
@@ -1638,12 +1642,33 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     // stack over it with the opacities from ComputeLayerAlphas.
     const bool image_mode = vm.window_effect == WindowEffect::None &&
                             !vm.background_image.empty() && !IsHighContrast();
+    if (vm.window_effect != WindowEffect::LiquidGlass) window_glass_.reset();
     bool backdrop_drawn = false;
     if (embedded_) {
         // The host window owns the backdrop; only the shared sheet is tinted.
     } else if (image_mode) {
         backdrop_drawn = material_.DrawSourceCover(dc, rect, vm.background_image,
                                                    WallpaperBlurDip(vm.wallpaper_blur) * scale_);
+#ifdef PULSE_WINDOW_GLASS
+    } else if (vm.window_effect == WindowEffect::LiquidGlass && !IsHighContrast()) {
+        if (vm.background_image.empty() && !glass_wallpaper_) {
+            wchar_t path[MAX_PATH]{};
+            SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, path, 0);
+            glass_wallpaper_ = path;
+        }
+        const auto& path = vm.background_image.empty() ? *glass_wallpaper_ : vm.background_image;
+        auto* source = path.empty() ? nullptr : material_.SourceBitmap(path);
+        Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
+        if (source && SUCCEEDED(source->QueryInterface(IID_PPV_ARGS(bitmap.GetAddressOf())))) {
+            if (!window_glass_) window_glass_ = std::make_shared<WindowGlassPlate>();
+            backdrop_drawn = window_glass_->Draw(compositor_->Hwnd(), dc, bitmap.Get(), rect, scale_, vm.dark);
+        }
+#ifdef PULSE_WITH_SELFTEST
+        if (GetEnvironmentVariableW(L"PULSE_TEST_GLASS_TRACE", nullptr, 0))
+            fwprintf(stderr,L"glass settings=%d rect=%.0f,%.0f,%.0f,%.0f source=%d drawn=%d path=%ls\n",
+                vm.settings_open,rect.left,rect.top,rect.right,rect.bottom,source != nullptr,backdrop_drawn,path.c_str());
+#endif
+#endif
     } else {
         backdrop_drawn = material_.DrawBackdrop(
             dc, rect, vm.window_effect, vm.dark,
