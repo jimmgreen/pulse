@@ -903,6 +903,204 @@ int main(int argc, char** argv) {
         Check(FAILED(show_hr) && terminal.failure_phase == FileDialogShowFailurePhase::ShellItemMaterializeFailed,
               "bridge Open materialization failure reports ShellItemMaterializeFailed");
     }
+    {
+        // Qt QWindowsDialogThread regression: creator STA configures Open/Save dialog,
+        // a dedicated STA thread calls Show() and reads results, then creator STA reads
+        // results and reconfigures, while unrelated threads and setters remain rejected.
+        Counters counts; counts.result = wire::Status::Accepted; counts.paths = {U16(fixture)};
+        auto services = Services(counts, true);
+        services.prefer_bridge = true;
+        bool handoff_logged = false;
+        services.on_native_reason = [&](const char* reason, const IID*) {
+            if (reason && std::string_view(reason).starts_with("show-cross-thread-sta-handoff ")) handoff_logged = true;
+        };
+        auto dialog = Make(services, DialogFactory::Open);
+        Check(Configure(dialog.Get(), folder), "configure Open for cross-STA Show bridge test");
+        HRESULT pre_show_result_hr = S_OK;
+        HRESULT show_hr = E_FAIL;
+        HRESULT show_thread_result_hr = E_FAIL, show_thread_results_hr = E_FAIL, show_thread_folder_hr = E_FAIL;
+        HRESULT show_thread_name_hr = E_FAIL, show_thread_type_hr = E_FAIL, show_thread_options_hr = E_FAIL;
+        HRESULT show_thread_selection_hr = E_FAIL, show_thread_setter_after_hr = S_OK;
+        bool show_thread_path_match = false;
+        std::thread show_thread([&] {
+            if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return;
+            ComPtr<IShellItem> early_item;
+            pre_show_result_hr = dialog->GetResult(&early_item);
+            show_hr = dialog->Show(nullptr);
+            ComPtr<IShellItem> result_item, result_folder, current_sel;
+            show_thread_result_hr = dialog->GetResult(&result_item);
+            if (result_item) {
+                PWSTR path = nullptr;
+                if (SUCCEEDED(result_item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
+                    show_thread_path_match = CompareStringOrdinal(path, -1, fixture.c_str(), -1, TRUE) == CSTR_EQUAL;
+                    CoTaskMemFree(path);
+                }
+            }
+            ComPtr<IFileOpenDialog> open;
+            if (SUCCEEDED(dialog.As(&open))) {
+                ComPtr<IShellItemArray> items;
+                show_thread_results_hr = open->GetResults(&items);
+            }
+            show_thread_folder_hr = dialog->GetFolder(&result_folder);
+            PWSTR file_name = nullptr;
+            show_thread_name_hr = dialog->GetFileName(&file_name);
+            CoTaskMemFree(file_name);
+            UINT type_index = 0;
+            show_thread_type_hr = dialog->GetFileTypeIndex(&type_index);
+            FILEOPENDIALOGOPTIONS options = 0;
+            show_thread_options_hr = dialog->GetOptions(&options);
+            show_thread_selection_hr = dialog->GetCurrentSelection(&current_sel);
+            show_thread_setter_after_hr = dialog->SetFileName(L"after-show.txt");
+            CoUninitialize();
+        });
+        show_thread.join();
+        Check(pre_show_result_hr == RPC_E_WRONG_THREAD, "cross-STA GetResult before Show stays rejected");
+        Check(show_hr == S_OK && counts.bridge == 1 && counts.native == 0 && handoff_logged,
+              "cross-STA Show takes over Open bridge route without native fallback", show_hr);
+        Check(show_thread_result_hr == S_OK && show_thread_path_match &&
+              show_thread_results_hr == S_OK && show_thread_folder_hr == S_OK &&
+              show_thread_name_hr == S_OK && show_thread_type_hr == S_OK &&
+              show_thread_options_hr == S_OK && show_thread_selection_hr == S_OK,
+              "Show STA thread can read results immediately after cross-STA Show returns");
+        Check(show_thread_setter_after_hr == RPC_E_WRONG_THREAD,
+              "Show STA thread cannot call setters after Show restores affinity to creator STA");
+        ComPtr<IShellItem> creator_item, creator_folder;
+        PWSTR creator_path = nullptr;
+        const HRESULT creator_result_hr = dialog->GetResult(&creator_item);
+        const HRESULT creator_display_hr = (SUCCEEDED(creator_result_hr) && creator_item)
+            ? creator_item->GetDisplayName(SIGDN_FILESYSPATH, &creator_path) : E_FAIL;
+        const bool creator_path_match = SUCCEEDED(creator_display_hr) && creator_path &&
+            CompareStringOrdinal(creator_path, -1, fixture.c_str(), -1, TRUE) == CSTR_EQUAL;
+        CoTaskMemFree(creator_path);
+        const HRESULT creator_folder_hr = dialog->GetFolder(&creator_folder);
+        PWSTR creator_folder_path = nullptr;
+        const bool creator_folder_ok = SUCCEEDED(creator_folder_hr) && creator_folder &&
+            SUCCEEDED(creator_folder->GetDisplayName(SIGDN_FILESYSPATH, &creator_folder_path)) && creator_folder_path &&
+            CompareStringOrdinal(creator_folder_path, -1, folder.c_str(), -1, TRUE) == CSTR_EQUAL;
+        CoTaskMemFree(creator_folder_path);
+        Check(creator_path_match && creator_folder_ok && dialog->SetFileName(L"creator-reuse.txt") == S_OK,
+              "creator STA can read results and reconfigure after cross-STA Show", creator_display_hr);
+        HRESULT third_thread_result_hr = S_OK;
+        std::thread unrelated([&] {
+            if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) {
+                ComPtr<IShellItem> item;
+                third_thread_result_hr = dialog->GetResult(&item);
+                CoUninitialize();
+            }
+        });
+        unrelated.join();
+        Check(third_thread_result_hr == RPC_E_WRONG_THREAD,
+              "unrelated STA thread cannot read results after cross-STA Show");
+    }
+    {
+        // Cross-STA Save bridge route: Show on dedicated STA thread, read GetResult on Show and creator STA.
+        const auto save_target = folder / L"qt-cross-sta-save.txt";
+        Counters counts; counts.result = wire::Status::Accepted; counts.paths = {U16(save_target)};
+        auto services = Services(counts, true);
+        services.save_access_policy = AccessPolicy::LocalSaveV1;
+        services.prefer_bridge = true;
+        auto dialog = Make(services, DialogFactory::Save);
+        ComPtr<IShellItem> folder_item;
+        Check(SUCCEEDED(SHCreateItemFromParsingName(folder.c_str(), nullptr, IID_PPV_ARGS(&folder_item))) &&
+              SUCCEEDED(dialog->SetOptions(FOS_OVERWRITEPROMPT | FOS_NOREADONLYRETURN | FOS_FORCEFILESYSTEM |
+                                           FOS_NOCHANGEDIR | FOS_DONTADDTORECENT | FOS_NOTESTFILECREATE)) &&
+              SUCCEEDED(dialog->SetFolder(folder_item.Get())) &&
+              SUCCEEDED(dialog->SetFileName(L"qt-cross-sta-save.txt")),
+              "configure Save dialog for cross-STA bridge test");
+        HRESULT show_hr = E_FAIL, show_get_result_hr = E_FAIL;
+        bool show_path_match = false;
+        std::thread worker([&] {
+            if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return;
+            show_hr = dialog->Show(nullptr);
+            ComPtr<IShellItem> item;
+            show_get_result_hr = dialog->GetResult(&item);
+            if (item) {
+                PWSTR path = nullptr;
+                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
+                    show_path_match = CompareStringOrdinal(path, -1, save_target.c_str(), -1, TRUE) == CSTR_EQUAL;
+                    CoTaskMemFree(path);
+                }
+            }
+            CoUninitialize();
+        });
+        worker.join();
+        ComPtr<IShellItem> creator_item;
+        Check(show_hr == S_OK && counts.bridge == 1 && counts.native == 0 &&
+              show_get_result_hr == S_OK && show_path_match &&
+              dialog->GetResult(&creator_item) == S_OK && creator_item,
+              "cross-STA Save bridge Show succeeds and exposes result to Show and creator STA", show_hr);
+    }
+    {
+        // Non-STA threads (uninitialized COM or MTA) calling Show must still be rejected.
+        Counters counts; counts.result = wire::Status::Accepted; counts.paths = {U16(fixture)};
+        auto services = Services(counts, true);
+        auto dialog = Make(services, DialogFactory::Open);
+        Check(Configure(dialog.Get(), folder), "configure Open for non-STA Show rejection test");
+        HRESULT uninit_hr = S_OK, mta_hr = S_OK;
+        std::thread uninit_worker([&] { uninit_hr = dialog->Show(nullptr); });
+        uninit_worker.join();
+        std::thread mta_worker([&] {
+            if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {
+                mta_hr = dialog->Show(nullptr);
+                CoUninitialize();
+            }
+        });
+        mta_worker.join();
+        Check(uninit_hr == RPC_E_WRONG_THREAD && mta_hr == RPC_E_WRONG_THREAD &&
+              counts.bridge == 0 && counts.native == 0,
+              "uninitialized and MTA threads calling Show return RPC_E_WRONG_THREAD");
+    }
+    {
+        // Concurrent Show protection: while Thread B is inside Show, creator STA and another STA
+        // receive ERROR_BUSY on Show and RPC_E_WRONG_THREAD on setters/getters without corrupting session.
+        Counters counts; counts.result = wire::Status::Accepted; counts.paths = {U16(fixture)};
+        auto services = Services(counts, true);
+        HANDLE entered = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        HANDLE release = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        services.run_bridge = [&](const wire::Message& request, HWND, HANDLE) {
+            ++counts.bridge;
+            SetEvent(entered);
+            WaitForSingleObject(release, 5000);
+            wire::Response response;
+            response.operation = std::get<wire::Request>(request.body).operation;
+            response.status = wire::Status::Accepted;
+            response.paths = counts.paths;
+            return wire::Message{request.request_id, std::move(response)};
+        };
+        auto dialog = Make(services, DialogFactory::Open);
+        Check(Configure(dialog.Get(), folder), "configure Open for concurrent cross-STA Show mutex test");
+        HRESULT worker_show_hr = E_FAIL;
+        std::thread worker([&] {
+            if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return;
+            worker_show_hr = dialog->Show(nullptr);
+            CoUninitialize();
+        });
+        const bool synced = entered && WaitForSingleObject(entered, 5000) == WAIT_OBJECT_0;
+        const HRESULT creator_concurrent_show = dialog->Show(nullptr);
+        ComPtr<IShellItem> creator_concurrent_item;
+        const HRESULT creator_concurrent_get = dialog->GetResult(&creator_concurrent_item);
+        const HRESULT creator_concurrent_set = dialog->SetFileName(L"concurrent.txt");
+        HRESULT third_concurrent_show = S_OK;
+        std::thread third([&] {
+            if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) {
+                third_concurrent_show = dialog->Show(nullptr);
+                CoUninitialize();
+            }
+        });
+        third.join();
+        if (release) SetEvent(release);
+        worker.join();
+        if (entered) CloseHandle(entered);
+        if (release) CloseHandle(release);
+        ComPtr<IShellItem> final_item;
+        Check(synced && creator_concurrent_show == HRESULT_FROM_WIN32(ERROR_BUSY) &&
+              third_concurrent_show == HRESULT_FROM_WIN32(ERROR_BUSY) &&
+              creator_concurrent_get == RPC_E_WRONG_THREAD &&
+              creator_concurrent_set == RPC_E_WRONG_THREAD &&
+              worker_show_hr == S_OK && counts.bridge == 1 &&
+              dialog->GetResult(&final_item) == S_OK && final_item,
+              "concurrent cross-STA Show returns ERROR_BUSY and preserves active session");
+    }
     Check(DeleteFileW(fixture.c_str()) != FALSE && RemoveDirectoryW(folder.c_str()) != FALSE, "wrapper fixtures cleaned up");
     CoUninitialize();
     std::cout << "Checks: " << checks << ", failures: " << failures << '\n';

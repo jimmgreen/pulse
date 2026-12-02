@@ -1186,6 +1186,35 @@ void OpenTrace(const std::wstring& folder, unsigned variant = 0) {
     if (results) { ComPtr<IShellItem> second; PWSTR actual = nullptr; results->GetItemAt(1, &second); if (second) second->GetDisplayName(SIGDN_FILESYSPATH, &actual);
         Check(actual && state.second == actual, "second result exact identity path preserved"); CoTaskMemFree(actual); }
     }
+    // QQ 9.9 Send File calls ClearClientData immediately after an accepted Open and
+    // drops the result when it fails: the native mirror never ran Show, so this must
+    // answer from the history Pulse owns and leave the accepted items readable.
+    if (state.client_places) Check(services.client_state->Read(client) == folder, "accepted Open owns the remembered folder");
+    Check(open->ClearClientData() == S_OK, "ClearClientData succeeds after an accepted Pulse Open");
+    ComPtr<IShellItemArray> after_clear; DWORD after_clear_count = 0;
+    Check(open->GetResults(&after_clear) == S_OK && after_clear &&
+        after_clear->GetCount(&after_clear_count) == S_OK && after_clear_count == 2,
+        "accepted Open results survive ClearClientData");
+    // QQ reads a Send File selection through the shell browser service, never through
+    // GetResults: the accepted files must be reachable on that same native path.
+    ComPtr<IServiceProvider> dialog_services;
+    ComPtr<IShellBrowser> shell_browser;
+    ComPtr<IShellView> shell_browser_view;
+    ComPtr<IFolderView2> shell_folder_view;
+    Check(open.As(&dialog_services) == S_OK && dialog_services &&
+        dialog_services->QueryService(SID_STopLevelBrowser, IID_PPV_ARGS(&shell_browser)) == S_OK && shell_browser,
+        "accepted Open exposes the top-level shell browser");
+    Check(shell_browser && shell_browser->QueryActiveShellView(&shell_browser_view) == S_OK && shell_browser_view &&
+        shell_browser_view.As(&shell_folder_view) == S_OK && shell_folder_view,
+        "accepted Open browser view exposes IFolderView2");
+    ComPtr<IShellItemArray> browsed_selection; DWORD browsed_count = 0;
+    Check(shell_folder_view && shell_folder_view->Items(SVGIO_SELECTION, IID_PPV_ARGS(&browsed_selection)) == S_OK &&
+        browsed_selection && browsed_selection->GetCount(&browsed_count) == S_OK && browsed_count == 2,
+        "accepted Open selection is readable through the shell browser");
+    ComPtr<IShellItemArray> browsed_fallback;
+    Check(shell_folder_view && shell_folder_view->GetSelection(TRUE, &browsed_fallback) == S_OK && browsed_fallback &&
+        browsed_fallback->GetCount(&browsed_count) == S_OK && browsed_count == 2,
+        "file selection never reports the browsed folder as a result");
     Check(std::filesystem::current_path() == cwd_before, "COM Open preserves caller CWD with or without explicit NOCHANGEDIR");
     open->Unadvise(sink_state.cookie); open.Reset(); custom.Reset(); sink.Reset();
     Check(DeleteFileW(state.second.c_str()) != FALSE, "delete only second owned fixture");
@@ -2138,6 +2167,267 @@ void CancelLabelTrace(const std::wstring& folder) {
         }
     }
 }
+void CrossStaInprocessTrace(const std::wstring& folder) {
+    // Simulates Qt QWindowsDialogThread: creator STA (Thread A) creates, configures and Advises;
+    // Thread B (STA) calls Show(), receives callbacks, and reads results; Thread A reads results
+    // and reconfigures; Thread C (new STA) calls Show() again and rebinds load_inprocess_provider.
+    struct CrossStaSink final : IFileDialogEvents {
+        std::atomic<ULONG> refs{1};
+        DWORD expected_thread = 0;
+        std::wstring expected_path;
+        unsigned folder_changes = 0;
+        unsigned file_oks = 0;
+        bool callback_thread_ok = true;
+        bool callback_getters_ok = true;
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+            if (!out) return E_POINTER;
+            *out = (iid == IID_IUnknown || iid == IID_IFileDialogEvents) ? static_cast<IFileDialogEvents*>(this) : nullptr;
+            if (!*out) return E_NOINTERFACE;
+            AddRef();
+            return S_OK;
+        }
+        ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+        ULONG STDMETHODCALLTYPE Release() override { const auto n = --refs; if (!n) delete this; return n; }
+        HRESULT STDMETHODCALLTYPE OnFileOk(IFileDialog* dialog) override {
+            ++file_oks;
+            callback_thread_ok &= GetCurrentThreadId() == expected_thread;
+            ComPtr<IShellItem> cur_folder, result_item;
+            ComPtr<IFileOpenDialog> open;
+            ComPtr<IShellItemArray> selected_items, results;
+            ComPtr<IOleWindow> ole;
+            HWND window = nullptr;
+            PWSTR path = nullptr;
+            const bool ok = dialog &&
+                dialog->GetFolder(&cur_folder) == S_OK && cur_folder &&
+                dialog->GetResult(&result_item) == S_OK && result_item &&
+                result_item->GetDisplayName(SIGDN_FILESYSPATH, &path) == S_OK && path && expected_path == path &&
+                SUCCEEDED(dialog->QueryInterface(IID_PPV_ARGS(&open))) && open &&
+                open->GetSelectedItems(&selected_items) == S_OK && selected_items &&
+                open->GetResults(&results) == S_OK && results &&
+                SUCCEEDED(dialog->QueryInterface(IID_PPV_ARGS(&ole))) && ole &&
+                ole->GetWindow(&window) == S_OK && window == script->window;
+            CoTaskMemFree(path);
+            callback_getters_ok &= ok;
+            return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE OnFolderChanging(IFileDialog*, IShellItem*) override {
+            callback_thread_ok &= GetCurrentThreadId() == expected_thread;
+            return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE OnFolderChange(IFileDialog* dialog) override {
+            ++folder_changes;
+            callback_thread_ok &= GetCurrentThreadId() == expected_thread;
+            ComPtr<IShellItem> cur_folder;
+            callback_getters_ok &= dialog && dialog->GetFolder(&cur_folder) == S_OK && cur_folder;
+            return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE OnSelectionChange(IFileDialog*) override {
+            callback_thread_ok &= GetCurrentThreadId() == expected_thread;
+            return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE OnShareViolation(IFileDialog*, IShellItem*, FDE_SHAREVIOLATION_RESPONSE* r) override {
+            if (r) *r = FDESVR_DEFAULT;
+            return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE OnTypeChange(IFileDialog*) override {
+            callback_thread_ok &= GetCurrentThreadId() == expected_thread;
+            return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE OnOverwrite(IFileDialog*, IShellItem*, FDE_OVERWRITE_RESPONSE* r) override {
+            if (r) *r = FDEOR_DEFAULT;
+            return S_OK;
+        }
+    };
+    const std::wstring owned_file = folder + L"\\owned.txt";
+    {
+        Script state;
+        script = &state;
+        state.folder = folder;
+        state.file = owned_file;
+        std::atomic<unsigned> load_count{0};
+        std::atomic<DWORD> provider_bound_thread{0};
+        std::atomic<bool> lifecycle_thread_ok{true};
+        auto make_thread_checked_provider = [&]() {
+            const DWORD bound_tid = GetCurrentThreadId();
+            provider_bound_thread.store(bound_tid, std::memory_order_release);
+            ++load_count;
+            auto p = std::make_shared<FileDialogInprocessProvider>();
+            p->module_lifetime = std::make_shared<int>(1);
+            p->allow_unverified_proof = true;
+            auto& api = p->api;
+            api.size = sizeof(api);
+            api.version = 2;
+            api.implemented_features = PULSE_PICKER_UI_V2_FEATURE_CUSTOM_LABELS;
+            api.Initialize = [](const PulsePickerUiV2Initialize* init, PulsePickerUiV2Session* out) -> HRESULT {
+                return Initialize(init, out);
+            };
+            api.ValidateConfig = Validate;
+            api.Show = Show;
+            api.Query = Query;
+            api.GetWindow = Window;
+            api.Close = Close;
+            api.Shutdown = Shutdown;
+            return p;
+        };
+        FileDialogBridgeServices services;
+        services.access_policy = AccessPolicy::LocalOpenV1;
+        services.prefer_bridge = true;
+        services.validation_verified = RuntimeContractCertified;
+        unsigned native_calls = 0;
+        services.show_native = [&](IFileDialog*, HWND) { ++native_calls; return HRESULT_FROM_WIN32(ERROR_CANCELLED); };
+        services.load_inprocess_provider = [&]() { return make_thread_checked_provider(); };
+
+        ComPtr<IFileOpenDialog> dialog;
+        Check(CreateIsolatedDialog(DialogFactory::Open, services, IID_PPV_ARGS(&dialog)) == S_OK && dialog,
+              "create isolated Open dialog for cross-STA inprocess test");
+        ComPtr<IShellItem> initial;
+        Check(SHCreateItemFromParsingName(folder.c_str(), nullptr, IID_PPV_ARGS(&initial)) == S_OK && initial,
+              "resolve folder item for cross-STA inprocess test");
+        const COMDLG_FILTERSPEC filter{L"Text", L"*.txt"};
+        Check(dialog->SetTitle(L"Qt Cross-STA Open") == S_OK &&
+              dialog->SetOptions(DefaultDialogOptions(DialogFactory::Open) | FOS_FORCEFILESYSTEM | FOS_DONTADDTORECENT) == S_OK &&
+              dialog->SetFileTypes(1, &filter) == S_OK &&
+              dialog->SetFolder(initial.Get()) == S_OK,
+              "creator STA configures Open dialog for cross-STA inprocess test");
+        ComPtr<CrossStaSink> sink;
+        sink.Attach(new CrossStaSink());
+        sink->expected_path = owned_file;
+        DWORD cookie = 0;
+        Check(dialog->Advise(sink.Get(), &cookie) == S_OK && cookie != 0,
+              "creator STA Advises sink before cross-STA Show");
+
+        auto run_show_on_new_sta = [&](unsigned expected_loads, const char* phase_label) {
+            HRESULT show_hr = E_FAIL, results_hr = E_FAIL, folder_hr = E_FAIL, type_hr = E_FAIL, name_hr = E_FAIL;
+            bool path_ok = false;
+            DWORD worker_tid = 0;
+            std::thread worker([&] {
+                if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return;
+                worker_tid = GetCurrentThreadId();
+                sink->expected_thread = worker_tid;
+                show_action = [&] {
+                    lifecycle_thread_ok.store(
+                        lifecycle_thread_ok.load() && GetCurrentThreadId() == provider_bound_thread.load(std::memory_order_acquire),
+                        std::memory_order_release);
+                };
+                show_hr = dialog->Show(nullptr);
+                show_action = {};
+                ComPtr<IShellItemArray> items;
+                results_hr = dialog->GetResults(&items);
+                if (SUCCEEDED(results_hr) && items) {
+                    DWORD count = 0;
+                    ComPtr<IShellItem> first;
+                    PWSTR path = nullptr;
+                    if (items->GetCount(&count) == S_OK && count == 1 &&
+                        items->GetItemAt(0, &first) == S_OK && first &&
+                        first->GetDisplayName(SIGDN_FILESYSPATH, &path) == S_OK && path) {
+                        path_ok = (owned_file == path);
+                        CoTaskMemFree(path);
+                    }
+                }
+                ComPtr<IShellItem> out_folder;
+                folder_hr = dialog->GetFolder(&out_folder);
+                UINT idx = 0;
+                type_hr = dialog->GetFileTypeIndex(&idx);
+                PWSTR name = nullptr;
+                name_hr = dialog->GetFileName(&name);
+                CoTaskMemFree(name);
+                CoUninitialize();
+            });
+            worker.join();
+            Check(show_hr == S_OK && native_calls == 0 &&
+                  load_count.load() == expected_loads &&
+                  provider_bound_thread.load() == worker_tid &&
+                  lifecycle_thread_ok.load() &&
+                  results_hr == S_OK && path_ok && folder_hr == S_OK && type_hr == S_OK && name_hr == S_OK,
+                  phase_label);
+        };
+
+        auto read_creator_result_path = [&](std::wstring& out_path) {
+            ComPtr<IShellItemArray> creator_results;
+            ComPtr<IShellItem> first;
+            DWORD count = 0;
+            PWSTR path = nullptr;
+            const bool ok = dialog->GetResults(&creator_results) == S_OK && creator_results &&
+                creator_results->GetCount(&count) == S_OK && count == 1 &&
+                creator_results->GetItemAt(0, &first) == S_OK && first &&
+                first->GetDisplayName(SIGDN_FILESYSPATH, &path) == S_OK && path;
+            if (ok) out_path = path;
+            CoTaskMemFree(path);
+            return ok;
+        };
+
+        // First Show on Thread B
+        run_show_on_new_sta(1, "first cross-STA Show loads provider on Thread B, fires events, and exposes results");
+        Check(sink->folder_changes >= 1 && sink->file_oks == 1 && sink->callback_thread_ok && sink->callback_getters_ok,
+              "first cross-STA Show delivers callbacks on Thread B with working getters");
+        std::wstring creator_path_first;
+        Check(read_creator_result_path(creator_path_first) && creator_path_first == owned_file &&
+              dialog->SetFolder(initial.Get()) == S_OK,
+              "creator STA reads results and reconfigures folder after Thread B exits");
+
+        // Second Show on a brand-new STA Thread C: must rebind provider instead of reusing Thread B's provider
+        run_show_on_new_sta(2, "second cross-STA Show on Thread C rebinds load_inprocess_provider and succeeds");
+        Check(sink->folder_changes >= 2 && sink->file_oks == 2 && sink->callback_thread_ok && sink->callback_getters_ok,
+              "second cross-STA Show delivers callbacks on Thread C with working getters");
+        std::wstring creator_path_second;
+        Check(read_creator_result_path(creator_path_second) && creator_path_second == owned_file &&
+              dialog->Unadvise(cookie) == S_OK,
+              "creator STA reads second Show results and Unadvises cleanly");
+        Check(state.initialized == 2 && state.shown == 2 && state.stopped == 2,
+              "inprocess session initialized, shown, and shut down on each Show thread");
+    }
+    {
+        // Static inprocess_provider bound to creator STA without load_inprocess_provider
+        // must safely fall back to native when Show is invoked from a different STA thread.
+        Script state;
+        script = &state;
+        state.folder = folder;
+        state.file = owned_file;
+        auto provider = std::make_shared<FileDialogInprocessProvider>();
+        provider->module_lifetime = std::make_shared<int>(1);
+        provider->allow_unverified_proof = true;
+        auto& api = provider->api;
+        api.size = sizeof(api);
+        api.version = 2;
+        api.implemented_features = PULSE_PICKER_UI_V2_FEATURE_CUSTOM_LABELS;
+        api.Initialize = Initialize;
+        api.ValidateConfig = Validate;
+        api.Show = Show;
+        api.Query = Query;
+        api.GetWindow = Window;
+        api.Close = Close;
+        api.Shutdown = Shutdown;
+
+        FileDialogBridgeServices services;
+        services.access_policy = AccessPolicy::LocalOpenV1;
+        services.inprocess_provider = provider;
+        services.validation_verified = RuntimeContractCertified;
+        unsigned native_calls = 0;
+        services.show_native = [&](IFileDialog*, HWND) { ++native_calls; return HRESULT_FROM_WIN32(ERROR_CANCELLED); };
+        FileDialogShowObservation terminal;
+        services.observe_show = [&](bool begin, const FileDialogShowObservation& obs) { if (!begin) terminal = obs; };
+
+        ComPtr<IFileOpenDialog> dialog;
+        Check(CreateIsolatedDialog(DialogFactory::Open, services, IID_PPV_ARGS(&dialog)) == S_OK && dialog,
+              "create isolated Open dialog for static cross-STA fallback test");
+        ComPtr<IShellItem> initial;
+        Check(SHCreateItemFromParsingName(folder.c_str(), nullptr, IID_PPV_ARGS(&initial)) == S_OK &&
+              dialog->SetOptions(DefaultDialogOptions(DialogFactory::Open) | FOS_FORCEFILESYSTEM | FOS_DONTADDTORECENT) == S_OK &&
+              dialog->SetFolder(initial.Get()) == S_OK,
+              "configure Open dialog for static cross-STA fallback test");
+        HRESULT show_hr = S_OK;
+        std::thread worker([&] {
+            if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return;
+            show_hr = dialog->Show(nullptr);
+            CoUninitialize();
+        });
+        worker.join();
+        Check(show_hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) && native_calls == 1 &&
+              state.initialized == 0 && state.shown == 0 &&
+              terminal.native_fallback && terminal.fallback == FileDialogShowFallback::ProviderUnavailable,
+              "cross-STA Show with static provider and no loader safely falls back to native");
+    }
+}
 #include "file_dialog_metadata_live_test.inc"
 #include "file_dialog_navigation_root_contract_test.inc"
 #include "file_dialog_large_combo_contract_test.inc"
@@ -2223,8 +2513,9 @@ int wmain(int argc, wchar_t** argv) {
     else if (argc == 2 && std::wstring_view(argv[1]) == L"--client-places-contract") { OpenTrace(root.wstring(), 10); OpenTrace(root.wstring(), 11); }
     else if (argc == 2 && std::wstring_view(argv[1]) == L"--caller-validation-open-contract") { OpenTrace(root.wstring(), 9); }
     else if (argc == 2 && std::wstring_view(argv[1]) == L"--all-files-open-contract") { OpenTrace(root.wstring(), 8); }
+    else if (argc == 2 && std::wstring_view(argv[1]) == L"--cross-sta-inprocess") { CrossStaInprocessTrace(root.wstring()); }
     else if (argc == 2 && std::wstring_view(argv[1]) == L"--notepad-open-contract") { for (unsigned variant = 0; variant < 8; ++variant) OpenTrace(root.wstring(), variant); }
-    else { for (int mode = 0; mode < 51; ++mode) Case(root.wstring(), mode); OpenTrace(root.wstring()); ExportAsCustomizeTrace(root.wstring()); }
+    else { for (int mode = 0; mode < 51; ++mode) Case(root.wstring(), mode); OpenTrace(root.wstring()); ExportAsCustomizeTrace(root.wstring()); CrossStaInprocessTrace(root.wstring()); }
     Check(DeleteFileW(file.c_str()) != FALSE && RemoveDirectoryW(root.c_str()) != FALSE, "delete only owned fixture");
     CoUninitialize(); std::printf("Checks=%u failures=%u\n", checks, failures); return failures ? 1 : 0;
 }

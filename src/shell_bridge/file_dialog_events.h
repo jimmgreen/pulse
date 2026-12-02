@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include <shobjidl.h>
+#include <atomic>
 #include <memory>
 #include <mutex>
 
@@ -12,7 +13,7 @@ namespace pulse::shell_bridge::detail {
 struct FileDialogEventOwner {
     std::mutex mutex;
     IFileDialog* dialog = nullptr;
-    DWORD thread = GetCurrentThreadId();
+    std::atomic<DWORD> thread{GetCurrentThreadId()};
 };
 HRESULT CreateFileDialogEventProxy(std::shared_ptr<FileDialogEventOwner> owner,
                                   IFileDialogEvents* sink, IFileDialogEvents** output) noexcept;

@@ -80,7 +80,7 @@ private:
         AddRef();
         struct Hold { EventProxy* self; ~Hold() { self->Release(); } } hold{this};
         try {
-            if (GetCurrentThreadId() != owner_->thread) return RPC_E_WRONG_THREAD;
+            if (GetCurrentThreadId() != owner_->thread.load(std::memory_order_acquire)) return RPC_E_WRONG_THREAD;
             ComPtr<IFileDialog> owner;
             {
                 std::lock_guard lock(owner_->mutex);

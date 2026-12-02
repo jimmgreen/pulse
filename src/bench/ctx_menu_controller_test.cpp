@@ -1186,6 +1186,65 @@ int wmain(int argc, wchar_t** argv) {
               "MultiSelectModel=Single static verb remains visible on single selection");
     }
 
+    {
+        // Regression: clicking a cached COM item when pulse_shell never completes
+        // the query (e.g. host deadlocked) must abort the session so the host is
+        // recycled and the user sees a timeout error instead of silent failure.
+        using namespace pulse;
+        app::ContextMenuPrefs timeout_prefs;
+        timeout_prefs.persist = false;
+        uint32_t token = 400;
+        int invoked = 0;
+        uint32_t aborted_token = 0;
+        uint32_t closed_token = 0;
+        app::ContextMenuController controller;
+        app::ContextMenuController::ShellOperations ops;
+        ops.query = [&](auto, HWND, bool, bool, auto) { return ++token; };
+        ops.close = [&](uint32_t t) { closed_token = t; };
+        ops.invoke = [&](uint32_t, uint32_t, auto, auto) { ++invoked; };
+        ops.abort = [&](uint32_t t) { aborted_token = t; };
+        controller.SetShellOperations(std::move(ops));
+
+        // Seed cache for :folder with a NanaZip flyout.
+        const std::vector<ops::ShellMenuItem> nanazip_live = {
+            Row(0, L"{CAE3F1D4-7765-4D98-A060-52CD14D56EAB}", L"", L"NanaZip", true, false),
+            Row(30, L"{CAE3F1D4-7765-4D98-A060-52CD14D56EAB}", L"", L"Add to \"demo.zip\"", false, true),
+        };
+        controller.StartQuery(timeout_prefs, nullptr, { L"C:\\work\\demo" }, false,
+                              ipc::kFolderVerbKey, false, {}, {});
+        controller.CompleteComQuery(token, nanazip_live, 100, false);
+
+        // Next right-click: host never answers, wait_until_ready times out with com_ready == false.
+        for (const bool had_partial : { false, true }) {
+            invoked = 0;
+            aborted_token = 0;
+            closed_token = 0;
+            controller.StartQuery(timeout_prefs, nullptr, { L"C:\\work\\target" }, false,
+                                  ipc::kFolderVerbKey, false, {}, {});
+            const uint32_t expected_token = token;
+            if (had_partial) {
+                controller.CompleteComQuery(expected_token, {
+                    Row(0, L"{CAE3F1D4-7765-4D98-A060-52CD14D56EAB}", L"", L"NanaZip", true, false),
+                    Row(35, L"{CAE3F1D4-7765-4D98-A060-52CD14D56EAB}", L"", L"Add to \"target.zip\"", false, true),
+                }, 150, true);
+            }
+            const auto* add_zip = RowNamed(controller.com_items(), L"Add to \"target.zip\"");
+            const uint32_t clicked_id = add_zip ? add_zip->id : 0;
+            controller.OpenMenu({});
+            controller.CloseMenu();
+            int wait_calls = 0;
+            controller.ExecuteShellCommand(
+                static_cast<int>(app::CmdShellComBase + clicked_id),
+                [&] { ++wait_calls; }, {});
+            Check(clicked_id != 0 && wait_calls == 1 && aborted_token == expected_token &&
+                      invoked == 0 && closed_token != expected_token &&
+                      !controller.CompleteComQuery(expected_token, nanazip_live, 300, false).accepted,
+                  had_partial
+                      ? "timed-out COM query after partial aborts unresponsive host instead of invoking"
+                      : "timed-out cached COM query aborts unresponsive host instead of failing silently");
+        }
+    }
+
     std::printf("%s\n", failures ? "FAILED" : "ALL PASSED");
     return failures ? 1 : 0;
 }

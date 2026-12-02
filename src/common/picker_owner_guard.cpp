@@ -378,6 +378,51 @@ bool DialogIsForeground(HWND dialog, HWND& foreground) noexcept {
     }
     return was_foreground;
 }
+HWND ActivationTargetForOwner(HWND owner) noexcept {
+    if (!owner || !IsWindow(owner)) return nullptr;
+    HWND root = GetAncestor(owner, GA_ROOT);
+    return (root && IsWindow(root)) ? root : owner;
+}
+bool DialogMatchesOwner(HWND dialog, HWND owner, HWND activation_target) noexcept {
+    const HWND dialog_owner = GetWindow(dialog, GW_OWNER);
+    return dialog_owner == owner || (activation_target && dialog_owner == activation_target);
+}
+bool IsUsableForegroundTarget(HWND target) noexcept {
+    if (!target || !IsWindow(target) || !IsWindowVisible(target) || IsIconic(target)) return false;
+    if (HMODULE dwm = GetModuleHandleW(L"dwmapi.dll")) {
+        using DwmGetAttrFn = HRESULT(WINAPI*)(HWND, DWORD, PVOID, DWORD);
+        if (const auto get_attr = reinterpret_cast<DwmGetAttrFn>(GetProcAddress(dwm, "DwmGetWindowAttribute"))) {
+            DWORD cloaked = 0;
+            constexpr DWORD kDwmwaCloaked = 14;
+            if (SUCCEEDED(get_attr(target, kDwmwaCloaked, &cloaked, sizeof(cloaked))) && cloaked != 0) {
+                return false;
+            }
+        }
+    }
+    RECT rc{};
+    if (GetWindowRect(target, &rc) && (rc.right <= rc.left || rc.bottom <= rc.top)) {
+        return false;
+    }
+    return true;
+}
+HWND VisibleOwnerChainTarget(HWND start) noexcept {
+    HWND cur = start;
+    for (int depth = 0; depth < 16 && cur && IsWindow(cur); ++depth) {
+        HWND root = ActivationTargetForOwner(cur);
+        if (IsUsableForegroundTarget(root)) return root;
+        HWND next = GetWindow(root ? root : cur, GW_OWNER);
+        if (!next || next == cur || next == root) break;
+        cur = next;
+    }
+    return nullptr;
+}
+void AllowForegroundForTarget(HWND target) noexcept {
+    if (!target || !IsWindow(target)) return;
+    DWORD target_pid = 0;
+    if (GetWindowThreadProcessId(target, &target_pid) && target_pid && target_pid != GetCurrentProcessId()) {
+        AllowSetForegroundWindow(target_pid);
+    }
+}
 }
 // A separate process survives a crashing broker/remote host. Its main thread
 // watches cancellation while a worker may be blocked in foreign WM_ENABLE.
@@ -666,17 +711,25 @@ struct PickerOwnerGuard::Impl {
                 // Host verified dialog-was-foreground and granted AllowSetForegroundWindow
                 // before signaling PreHideEvent; activating here on the owner's thread
                 // makes the owner foreground BEFORE the host hides its popup.
-                SetForegroundWindow(window);
-                if (!external) SetActiveWindow(window);
+                HWND target = VisibleOwnerChainTarget(window);
+                if (!target) target = ActivationTargetForOwner(window);
+                if (target && IsUsableForegroundTarget(target)) {
+                    AllowForegroundForTarget(target);
+                    DWORD target_pid = 0;
+                    const DWORD target_thread = GetWindowThreadProcessId(target, &target_pid);
+                    SetForegroundWindow(target);
+                    if (target_thread == GetCurrentThreadId()) SetActiveWindow(target);
+                }
             }
         }
         if (pre_hide_done) SetEvent(pre_hide_done.Get());
     }
     void RestoreBeforeDialogHide(HWND dialog, bool assume_foreground = false) noexcept {
         if(error || !Alive() || !IsWindow(dialog)) return;
+        const HWND activation_target = ActivationTargetForOwner(window);
         DWORD dialog_pid=0;
         if(GetWindowThreadProcessId(dialog,&dialog_pid)!=GetCurrentThreadId() ||
-            dialog_pid!=GetCurrentProcessId() || GetWindow(dialog,GW_OWNER)!=window) return;
+            dialog_pid!=GetCurrentProcessId() || !DialogMatchesOwner(dialog, window, activation_target)) return;
         HWND foreground = nullptr;
         const bool was_foreground = assume_foreground || DialogIsForeground(dialog, foreground);
         // Restore an enabled activation target before hiding the active popup.
@@ -684,8 +737,9 @@ struct PickerOwnerGuard::Impl {
         diagnostics.restore_attempted = true;
         diagnostics.restore_owned_disable = changed || static_cast<bool>(cross_thread) || static_cast<bool>(foreign_lease);
         diagnostics.dialog_was_foreground = was_foreground;
-        if (was_foreground && external) {
-            AllowSetForegroundWindow(pid);
+        if (was_foreground) {
+            if (external) AllowSetForegroundWindow(pid);
+            if (activation_target && activation_target != window) AllowForegroundForTarget(activation_target);
         }
         if (foreign_lease) {
             foreign_restored.store(true, std::memory_order_release);
@@ -711,17 +765,22 @@ struct PickerOwnerGuard::Impl {
         // Native IFileDialog also activates an originally disabled same-thread
         // owner before hiding. Its caller retains responsibility for enabling it.
         if(was_foreground && Alive()) {
+            HWND target = VisibleOwnerChainTarget(window);
+            if (!target) target = (activation_target && IsWindow(activation_target)) ? activation_target : window;
             const HWND now=GetForegroundWindow();
-            if(now==foreground || now==dialog || now==window || IsChild(dialog,now)) {
+            if(now==foreground || now==dialog || now==window || now==activation_target || now==target || IsChild(dialog,now)) {
                 diagnostics.activation_attempted = true;
-                if (external) {
+                AllowForegroundForTarget(target);
+                DWORD target_pid = 0;
+                const DWORD target_thread = GetWindowThreadProcessId(target, &target_pid);
+                if (target_thread != GetCurrentThreadId()) {
                     // The foreground picker may hand activation back without
                     // changing caller-owned disabled state or attaching queues.
-                    if (now != window) SetForegroundWindow(window);
-                } else SetActiveWindow(window);
+                    if (now != target) SetForegroundWindow(target);
+                } else SetActiveWindow(target);
                 // Cross-thread foreground activation may complete asynchronously;
                 // this diagnostic is an immediate observation, not a failure verdict.
-                diagnostics.activation_succeeded = GetForegroundWindow() == window;
+                diagnostics.activation_succeeded = GetForegroundWindow() == target;
                 // Activation synchronously calls the host's WM_ACTIVATE and
                 // WM_SETFOCUS handlers. They own focus restoration (including
                 // choosing a child control or switching to another window).
@@ -765,22 +824,69 @@ HANDLE PickerOwnerGuard::PreHideEvent() const noexcept { return impl_->PreHideEv
 void PickerOwnerGuard::CompletePreHideRestore() noexcept { impl_->CompletePreHideRestore(); }
 void RestoreExternalPickerOwnerBeforeHide(HWND dialog, HWND owner) noexcept {
     if (!dialog || !owner || !IsWindow(dialog) || !IsWindow(owner)) return;
+    const HWND activation_target = ActivationTargetForOwner(owner);
     DWORD dialog_pid = 0;
     if (GetWindowThreadProcessId(dialog, &dialog_pid) != GetCurrentThreadId() ||
-        dialog_pid != GetCurrentProcessId() || GetWindow(dialog, GW_OWNER) != owner) return;
+        dialog_pid != GetCurrentProcessId() || !DialogMatchesOwner(dialog, owner, activation_target)) return;
     DWORD owner_pid = 0;
     if (!GetWindowThreadProcessId(owner, &owner_pid) || !owner_pid || owner_pid == GetCurrentProcessId()) return;
     HWND foreground = nullptr;
     if (!DialogIsForeground(dialog, foreground)) return;
     AllowSetForegroundWindow(owner_pid);
+    if (activation_target && activation_target != owner) AllowForegroundForTarget(activation_target);
     Handle proc(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, owner_pid));
     FILETIME creation{}, exit{}, kernel{}, user{};
     if (proc && GetProcessTimes(proc.Get(), &creation, &exit, &kernel, &user)) {
         (void)RequestCallerPreHideRestore(owner, owner_pid, creation);
     }
+    HWND target = VisibleOwnerChainTarget(owner);
+    if (!target) target = (activation_target && IsWindow(activation_target)) ? activation_target : owner;
     const HWND now = GetForegroundWindow();
-    if (IsWindow(owner) && (now == foreground || now == dialog || now == owner || IsChild(dialog, now))) {
-        if (now != owner) SetForegroundWindow(owner);
+    if (IsWindow(target) &&
+        (now == foreground || now == dialog || now == owner || now == activation_target || now == target || IsChild(dialog, now))) {
+        AllowForegroundForTarget(target);
+        if (now != target) SetForegroundWindow(target);
+    }
+}
+HWND CapturePickerFallbackForeground(HWND dialog) noexcept {
+    HWND fg = GetForegroundWindow();
+    if (!fg || fg == dialog || !IsWindow(fg)) return nullptr;
+    if (HWND root = GetAncestor(fg, GA_ROOT); root && IsWindow(root)) fg = root;
+    if (!fg || fg == dialog || !IsUsableForegroundTarget(fg)) return nullptr;
+    if (dialog && IsWindow(dialog)) {
+        if (IsChild(dialog, fg)) return nullptr;
+        for (HWND cur = fg; cur; cur = GetWindow(cur, GW_OWNER)) {
+            if (cur == dialog) return nullptr;
+        }
+    }
+    return fg;
+}
+void RestoreFallbackForegroundBeforeHide(HWND dialog, HWND owner, HWND fallback) noexcept {
+    if (!dialog || !fallback || !IsWindow(dialog) || !IsWindow(fallback) || fallback == dialog) return;
+    DWORD dialog_pid = 0;
+    if (GetWindowThreadProcessId(dialog, &dialog_pid) != GetCurrentThreadId() ||
+        dialog_pid != GetCurrentProcessId()) return;
+    const HWND fallback_target = ActivationTargetForOwner(fallback);
+    if (!fallback_target || fallback_target == dialog || !IsUsableForegroundTarget(fallback_target)) return;
+    const HWND owner_target = owner ? VisibleOwnerChainTarget(owner) : nullptr;
+    const HWND owner_root = owner ? ActivationTargetForOwner(owner) : nullptr;
+    const HWND now = GetForegroundWindow();
+    if (owner_target) {
+        if (now == owner_target || now == owner || (owner_root && now == owner_root)) return;
+        HWND dialog_fg = nullptr;
+        if (!DialogIsForeground(dialog, dialog_fg)) return;
+    } else {
+        HWND dialog_fg = nullptr;
+        const bool on_dialog = DialogIsForeground(dialog, dialog_fg);
+        const bool on_unusable_owner = owner && (now == owner || (owner_root && now == owner_root));
+        if (!on_dialog && !on_unusable_owner) return;
+    }
+    AllowForegroundForTarget(fallback_target);
+    DWORD target_pid = 0;
+    const DWORD target_thread = GetWindowThreadProcessId(fallback_target, &target_pid);
+    if (now != fallback_target) {
+        if (target_thread != GetCurrentThreadId()) SetForegroundWindow(fallback_target);
+        else SetActiveWindow(fallback_target);
     }
 }
 }
