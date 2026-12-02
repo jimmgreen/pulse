@@ -1682,6 +1682,16 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         battery_static = live_glass_->BatteryStatic(vm.window_glass.battery);
         realtime = vm.window_glass.rate != 0 && !battery_static;
     }
+    auto inset_panel = [&](D2D1_RECT_F r) {
+        const float inset = std::round(4.f * scale_);
+        return D2D1::RectF(r.left + inset, r.top + inset, r.right - inset, r.bottom - inset);
+    };
+    GlassPanelBounds panels{};
+    if (!embedded_ && vm.window_effect == WindowEffect::LiquidGlass) {
+        panels[0] = inset_panel(vm.settings_open ? D2D1::RectF(0, 0, rect.right, title_bar_height_) : ToolbarRect(rect.right));
+        if (!vm.settings_open && !SidebarUndocked() && !SidebarPeekVisible(rect.right))
+            panels[1] = inset_panel(SidebarRect(rect.right,rect.bottom));
+    }
     if (!realtime) {
         PauseWindowUnderlay(compositor_->Hwnd());
         if (live_glass_) live_glass_->Detach(*compositor_);
@@ -1720,7 +1730,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                 }
             }
             if (!underlay_pass_) underlay_pass_ = std::make_shared<WindowRefractedUnderlay>();
-            native_optics=underlay_pass_->Draw(dc,sharp,source_screen,origin,rect,scale_,vm.dark,vm.window_glass);
+            native_optics=underlay_pass_->DrawPanels(dc,sharp,source_screen,origin,rect,panels,scale_,vm.dark,vm.window_glass);
         }
         if (!native_optics) underlay_pass_.reset();
         backdrop_drawn=native_optics || backdrop_drawn || live_glass_->Update(*compositor_,vm.window_glass,scale_,vm.dark);
@@ -1754,7 +1764,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                 settings.dispersion = 0;
                 settings.frost = std::max(settings.frost, 58);
             }
-            backdrop_drawn = window_glass_->Draw(compositor_->Hwnd(), dc, bitmap.Get(), rect, scale_, vm.dark, settings);
+            backdrop_drawn = window_glass_->Draw(compositor_->Hwnd(), dc, bitmap.Get(), rect, panels, scale_, vm.dark, settings);
         }
 #ifdef PULSE_WITH_SELFTEST
         if (GetEnvironmentVariableW(L"PULSE_TEST_GLASS_TRACE", nullptr, 0))

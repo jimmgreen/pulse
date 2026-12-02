@@ -2,6 +2,7 @@
 #include "../ui/layer_alphas.h"
 #include <d3d11.h>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -50,8 +51,8 @@ int main() {
     auto draw=[&](int opacity, int shift, int& center0, int& center1, int& edge_changes) {
         s.opacity=opacity;
         dc->SetTarget(target.Get()); dc->BeginDraw(); dc->Clear(D2D1::ColorF(0,0.f));
-        bool ok=underlay.Draw(dc.Get(),source.Get(),{-100,0,-100+int(w),int(h)},{-100+shift,0},
-            {8,8,184,120},1,false,s);
+        bool ok=underlay.DrawPanels(dc.Get(),source.Get(),{-100,0,-100+int(w),int(h)},{-100+shift,0},
+            {0,0,192,128}, {{{8,8,184,120},{}}},1,false,s);
         const auto layers=legacy?base_layers:clear_layers;
         brush->SetOpacity(layers.title); dc->FillRectangle({8,8,184,120},brush.Get());
         brush->SetOpacity(layers.sheet); dc->FillRectangle({8,32,184,120},brush.Get());
@@ -62,8 +63,10 @@ int main() {
         auto pixel=[&](int x){return map.bits[64*map.pitch+4*x];};
         center0=pixel(96);center1=pixel(97);edge_changes=0;
         for(int x=8;x<12;++x) if(std::abs(int(pixel(x))-int(stripes[64*w+x+shift]&255))>24) ++edge_changes;
-        if (!legacy && opacity==0) for (int x=14;x<38;++x) {
-            if (std::abs(int(pixel(x))-int(stripes[64*w+x+shift]&255))>24) { staging->Unmap(); return false; }
+        if (!legacy && opacity==0) for (UINT y=0;y<h;++y) for (UINT x=0;x<w-shift;++x) {
+            if (x>=8 && x<184 && y>=8 && y<120) continue;
+            const auto* actual=map.bits+y*map.pitch+4*x;
+            if (std::memcmp(actual,&stripes[y*w+x+shift],4)!=0) { staging->Unmap(); return false; }
         }
         auto step=[&](int x){return map.bits[48*map.pitch+4*x];};
         step_contrast=step(118)-step(76);

@@ -1,8 +1,11 @@
 #pragma once
 #include "host/render/tile_liquid_glass.h"
 #include "window_glass_settings.h"
+#include <array>
 
 namespace pulse::ui {
+
+using GlassPanelBounds = std::array<D2D1_RECT_F, 2>;
 
 inline desktop::render::TileGlassConfig WindowTileGlassConfig(const WindowGlassSettings& settings,
                                                             float scale, bool dark) {
@@ -24,9 +27,9 @@ inline desktop::render::TileGlassConfig WindowTileGlassConfig(const WindowGlassS
     config.enable_drop_shadow = false;
     config.sharp_sampling = s.frost == 0 || (!s.custom && s.preset == 5);
     config.corner_radius_dip *= scale;
-    config.bezel_min_dip = std::min(4.f, config.bezel_min_dip) * scale;
-    config.bezel_max_dip = std::min(4.f, config.bezel_max_dip) * scale;
-    config.max_displacement_dip = std::min(4.f, config.max_displacement_dip) * scale;
+    config.bezel_min_dip = config.bezel_min_dip * scale;
+    config.bezel_max_dip = config.bezel_max_dip * scale;
+    config.max_displacement_dip = config.max_displacement_dip * scale;
     // Change only body tint, not global alpha: the refracted frame must
     // replace the underlying pixels even at opacity zero.
     const float opacity = static_cast<float>(s.opacity) / 100.f;

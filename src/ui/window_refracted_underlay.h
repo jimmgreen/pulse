@@ -17,6 +17,22 @@ public:
                 std::min(bounds.bottom, static_cast<float>(source_screen.bottom-origin.y))};
     }
 
+    bool DrawPanels(ID2D1DeviceContext* dc, ID2D1Bitmap1* source, RECT screen, POINT origin,
+                    D2D1_RECT_F window, const GlassPanelBounds& panels, float scale, bool dark,
+                    const WindowGlassSettings& settings) {
+        const auto clip = Coverage(screen, origin, window);
+        if (!source || clip.left >= clip.right || clip.top >= clip.bottom) return false;
+        const auto dest = D2D1::RectF(float(screen.left-origin.x), float(screen.top-origin.y),
+                                      float(screen.right-origin.x), float(screen.bottom-origin.y));
+        dc->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
+        dc->DrawBitmap(source, dest, 1.f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+        for (const auto& panel : panels)
+            if (panel.right > panel.left && panel.bottom > panel.top)
+                Draw(dc, source, screen, origin, panel, scale, dark, settings);
+        dc->PopAxisAlignedClip();
+        return true;
+    }
+
     void Reset() noexcept {
         renderer_.Reset();
         context_.Reset();

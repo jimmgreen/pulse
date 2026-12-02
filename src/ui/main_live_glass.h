@@ -8,7 +8,7 @@
 namespace pulse::ui {
 inline WindowLiveGlassOptions LiveGlassOptions(const WindowGlassSettings& s, float scale) {
     WindowLiveGlassOptions o;
-    o.edge_px = std::min(4.f, s.thickness * .15f) * scale;
+    o.edge_px = 0.f; // The compositor supplies a backdrop, not a window-shaped lens.
     o.displacement_px = o.edge_px * static_cast<float>(1.0 - 1.0 / s.ior);
     const float opacity = s.opacity / 100.0f;
     o.tint_opacity = opacity * opacity;

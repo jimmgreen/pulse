@@ -12,6 +12,7 @@ class WindowGlassPlate {
         ID2D1Bitmap1* bitmap;
         LONG x, y, w, h;
         UINT width, height;
+        std::array<float,8> panels;
         float scale;
         bool dark;
         WindowGlassSettings settings;
@@ -25,7 +26,7 @@ class WindowGlassPlate {
 
 public:
     bool Draw(HWND hwnd, ID2D1DeviceContext* dc, ID2D1Bitmap1* source,
-              const D2D1_RECT_F& rect, float scale, bool dark, const WindowGlassSettings& settings) {
+              const D2D1_RECT_F& rect, const GlassPanelBounds& panels, float scale, bool dark, const WindowGlassSettings& settings) {
         MONITORINFO monitor{};
         monitor.cbSize = sizeof(monitor);
         POINT origin{};
@@ -41,7 +42,9 @@ public:
         const LONG h = std::max(1L, std::lround(size.height * cover));
         const Key key{source, origin.x - m.left + (w - (m.right - m.left)) / 2,
             origin.y - m.top + (h - (m.bottom - m.top)) / 2, w, h,
-            static_cast<UINT>(std::ceil(rect.right)), static_cast<UINT>(std::ceil(rect.bottom)), scale, dark, settings};
+            static_cast<UINT>(std::ceil(rect.right)), static_cast<UINT>(std::ceil(rect.bottom)),
+            {panels[0].left, panels[0].top, panels[0].right, panels[0].bottom,
+             panels[1].left, panels[1].top, panels[1].right, panels[1].bottom}, scale, dark, settings};
         const bool stationary = key == last_;
         if (!stationary) {
             valid_ = false;
@@ -55,8 +58,12 @@ public:
             if (FAILED(base.As(&factory))) return false;
             const auto config = WindowTileGlassConfig(settings, scale, dark);
             renderer.BeginFrame();
-            const bool ok = renderer.DrawTile(factory.Get(), target, source, size.width, size.height,
-                w, h, static_cast<float>(key.x), static_cast<float>(key.y), 1.0f, rect, config);
+            const auto dest = D2D1::RectF(float(-key.x),float(-key.y),float(w-key.x),float(h-key.y));
+            target->DrawBitmap(source,dest);
+            bool ok = true;
+            for (const auto& panel : panels) if (panel.right > panel.left && panel.bottom > panel.top)
+                ok &= renderer.DrawTile(factory.Get(), target, source, size.width, size.height,
+                w, h, static_cast<float>(key.x), static_cast<float>(key.y), 1.0f, panel, config);
             renderer.EndFrame();
             return ok;
         };
