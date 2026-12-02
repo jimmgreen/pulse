@@ -107,6 +107,16 @@ foreach(_stage IN ITEMS vs ps)
 endforeach()
 add_custom_target(pulse_desktop_shaders DEPENDS "${PULSE_TILE_LIQUID_GLASS_SHADER_HEADER}" ${PULSE_MENU_FROST_SHADER_HEADERS})
 
+# Shared optical pass: window clients do not need the desktop host, video or Shell stack.
+add_library(pulse_liquid_glass STATIC
+    host/render/tile_liquid_glass.cpp
+    "${PULSE_TILE_LIQUID_GLASS_SHADER_HEADER}")
+target_compile_features(pulse_liquid_glass PUBLIC cxx_std_20)
+target_compile_options(pulse_liquid_glass PRIVATE /W4 /permissive- /utf-8)
+target_compile_definitions(pulse_liquid_glass PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_liquid_glass PUBLIC "${CMAKE_CURRENT_LIST_DIR}" PRIVATE "${PULSE_GENERATED_SHADER_DIR}")
+target_link_libraries(pulse_liquid_glass PUBLIC d2d1 dxguid)
+
 # Desktop mount, lossless Shell COM snapshot/restore, 1/4-res wallpaper blur pyramid,
 # D3D11/D2D/DComp renderer, on-demand overlays, and OLE IDropTarget/IDropSource.
 add_library(pulse_desktop_mount_gfx STATIC
@@ -118,7 +128,6 @@ add_library(pulse_desktop_mount_gfx STATIC
     host/render/desktop_renderer.cpp
     host/render/desktop_text_renderer.cpp
     host/render/host_backdrop_layer.cpp
-    host/render/tile_liquid_glass.cpp
     host/render/live_wallpaper_source.cpp
     host/video/wallpaper_policy.cpp
     host/video/video_prober.cpp
@@ -140,7 +149,6 @@ add_library(pulse_desktop_mount_gfx STATIC
     host/overlays/lunar_calendar.cpp
     host/overlays/desktop_shared_menu.cpp
     host/overlays/ole_drag_drop.cpp
-    "${PULSE_TILE_LIQUID_GLASS_SHADER_HEADER}"
 )
 add_dependencies(pulse_desktop_mount_gfx pulse_desktop_shaders)
 target_sources(pulse_desktop_mount_gfx INTERFACE "${CMAKE_CURRENT_LIST_DIR}/host/desktop_strings.rc")
@@ -150,6 +158,7 @@ target_compile_definitions(pulse_desktop_mount_gfx PUBLIC UNICODE _UNICODE NOMIN
 target_include_directories(pulse_desktop_mount_gfx PUBLIC "${CMAKE_CURRENT_LIST_DIR}" "${PULSE_SDK_INCLUDE}")
 target_include_directories(pulse_desktop_mount_gfx PRIVATE "${PULSE_GENERATED_SHADER_DIR}")
 target_link_libraries(pulse_desktop_mount_gfx PUBLIC
+    pulse_liquid_glass
     pulse_desktop_model
     pulse_desktop_ipc
     windowsapp
