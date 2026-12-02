@@ -1,3 +1,4 @@
+#include "../ui/window_underlay_messages.h"
 #include "picker_saved_followup.h"
 #include "../common/picker_save_request.h"
 #include "win_e_fast_entry.h"
@@ -2490,7 +2491,12 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         return msg == WM_QUERYENDSESSION ? TRUE : 0;
     }
 
+    case ui::kWindowUnderlayFrame:
+        if (s && IsWindowVisible(hwnd) && !IsIconic(hwnd) && s->appPrefs.window_effect == L"liquid-glass")
+            InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
     case WM_SHOWWINDOW:
+        if (s && !wParam) s->renderer.PauseWindowUnderlay(hwnd);
         // Sent before the window becomes visible; restore full rate right away.
         if (s && wParam && !IsIconic(hwnd)) {
             NoteUiActivity(*s, hwnd, true);
@@ -2577,6 +2583,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         return 0;
 
     case WM_SIZE: {
+        if (s && wParam == SIZE_MINIMIZED) s->renderer.PauseWindowUnderlay(hwnd);
         if (s) {
             if (wParam == SIZE_MINIMIZED) s->detailsPreview.Close();
             s->compositor.Resize(LOWORD(lParam), HIWORD(lParam));
@@ -2879,6 +2886,14 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
     }
 
     case WM_TIMER: {
+        if (wParam == ui::kWindowUnderlayPoll) {
+            if (!s || !IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+                if (s) s->renderer.PauseWindowUnderlay(hwnd);
+            } else if (s->renderer.WindowUnderlayChanged(hwnd)) {
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        }
         if (wParam == kTimerTaskPillDeadline) {
             KillTimer(hwnd, kTimerTaskPillDeadline);
             // Re-evaluate the current task on expiry; replacement tasks never
@@ -4286,6 +4301,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         if (s) UndoWorkspaceRemoval(*s);
         return 0;
     case WM_DESTROY: {
+        if (s) s->renderer.PauseWindowUnderlay(hwnd);
         ReleaseHangModalPausesForWindow(hwnd);
         extensions::native::StopPackageMonitoring(hwnd);
         extensions::native::ReleasePackageOwner(hwnd);

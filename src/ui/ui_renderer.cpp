@@ -1,6 +1,9 @@
 #ifdef PULSE_WINDOW_GLASS
 #include "window_glass_plate.h"
 #include "main_live_glass.h"
+#include "window_underlay_source.h"
+#include "window_refracted_underlay.h"
+#include "window_underlay_messages.h"
 #endif
 #include "tab_width_fit.h"
 #include "pane_header_icons.h"
@@ -113,6 +116,28 @@ MainRendererPtr MakeMainRenderer(RenderCaches& caches) {
     return MainRendererPtr(new MainRenderer(caches));
 }
 
+void MainRenderer::PauseWindowUnderlay(HWND hwnd) {
+#ifdef PULSE_WINDOW_GLASS
+    if (underlay_source_) {
+        KillTimer(hwnd, kWindowUnderlayPoll);
+        underlay_source_->Reset();
+        underlay_source_.reset();
+        underlay_pass_.reset();
+    }
+#else
+    (void)hwnd;
+#endif
+}
+
+bool MainRenderer::WindowUnderlayChanged(HWND hwnd) {
+#ifdef PULSE_WINDOW_GLASS
+    return underlay_source_ && underlay_source_->PollChanged(hwnd);
+#else
+    (void)hwnd;
+    return false;
+#endif
+}
+
 void MainRenderer::SetCompositor(Compositor* comp) {
     paneHeaderStroke_.reset();
     link_arrow_geometry_.reset();
@@ -140,6 +165,7 @@ void MainRenderer::SetCompositor(Compositor* comp) {
     ai_panel_.ReleaseDeviceResources();
     ReleaseAiIcons();
 #ifdef PULSE_WINDOW_GLASS
+    if (compositor_) PauseWindowUnderlay(compositor_->Hwnd());
     if (live_glass_ && compositor_) live_glass_->Detach(*compositor_);
     live_glass_.reset();
 #endif
@@ -1656,7 +1682,10 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         battery_static = live_glass_->BatteryStatic(vm.window_glass.battery);
         realtime = vm.window_glass.rate != 0 && !battery_static;
     }
-    if (!realtime && live_glass_) live_glass_->Detach(*compositor_);
+    if (!realtime) {
+        PauseWindowUnderlay(compositor_->Hwnd());
+        if (live_glass_) live_glass_->Detach(*compositor_);
+    }
 #endif
     if (embedded_) {
         // The host window owns the backdrop; only the shared sheet is tinted.
@@ -1665,12 +1694,34 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                                                    WallpaperBlurDip(vm.wallpaper_blur) * scale_);
 #ifdef PULSE_WINDOW_GLASS
     } else if (realtime) {
-        // Only foreground UI is drawn into the swap chain; the compositor samples below this HWND.
-        backdrop_drawn = live_glass_->Update(*compositor_, vm.window_glass, scale_, vm.dark);
+        window_glass_.reset();
+        const HWND hwnd = compositor_->Hwnd();
+        const bool visible = IsWindowVisible(hwnd) && !IsIconic(hwnd);
+        if (visible && !underlay_source_) {
+            underlay_source_ = std::make_shared<WindowUnderlaySource>();
+            SetTimer(hwnd, kWindowUnderlayPoll, 250, nullptr);
+        }
+        RECT source_screen{};
+        auto* sharp = visible && underlay_source_ ? underlay_source_->Update(hwnd,
+            compositor_->GlassSourceDevice(), dc, kWindowUnderlayFrame,
+            static_cast<unsigned>(vm.window_glass.rate), true, source_screen) : nullptr;
+        POINT origin{};
+        if (sharp && ClientToScreen(hwnd, &origin)) {
+            if (!underlay_pass_) underlay_pass_ = std::make_shared<WindowRefractedUnderlay>();
+            live_glass_->Detach(*compositor_);
+            backdrop_drawn = underlay_pass_->Draw(dc, sharp, source_screen, origin, rect,
+                scale_, vm.dark, vm.window_glass);
+        }
+        if (!backdrop_drawn) underlay_pass_.reset(); // never report a rejected frame as native refraction
+        const bool native_optics = backdrop_drawn;
+        if (!backdrop_drawn) backdrop_drawn = live_glass_->Update(*compositor_, vm.window_glass, scale_, vm.dark);
 #ifdef PULSE_WITH_SELFTEST
         if (GetEnvironmentVariableW(L"PULSE_TEST_GLASS_TRACE", nullptr, 0))
-            fwprintf(stderr, L"glass-input=HostBackdrop settings=%d tree=%d refracting=%d wallpaper_reads=0\n",
-                     vm.settings_open, backdrop_drawn, live_glass_->Refracting());
+            fwprintf(stderr, L"glass-input=%ls settings=%d drawn=%d refracting=%d wallpaper_reads=0\n",
+                     native_optics ? L"SharpWindow" : L"HostBackdrop", vm.settings_open, backdrop_drawn,
+                     native_optics || live_glass_->Refracting());
+#else
+        (void)native_optics;
 #endif
         if (!backdrop_drawn) {
             // Plain readable canvas, never a wallpaper masquerading as a live desktop sample.

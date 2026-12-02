@@ -6680,6 +6680,9 @@ BEGIN
     IDS_GLASS_SYNC "与桌面整理同步"
     IDS_GLASS_SYNC_DESC "当前桌面插件暂不支持参数同步"
     IDS_GLASS_ADVANCED "高级光学参数"
+    IDS_GLASS_SHARP_UNDERLAY "当前：下层窗口 · 原生透镜折射"
+    IDS_GLASS_SYSTEM_UNDERLAY "当前：系统背景 · 未取得下层窗口的清晰画面"
+    IDS_GLASS_WALLPAPER_SOURCE "当前：静态壁纸折射"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13359,6 +13362,9 @@ BEGIN
     IDS_GLASS_SYNC "Sync with Desktop Organizer"
     IDS_GLASS_SYNC_DESC "The current desktop plugin does not support syncing optics."
     IDS_GLASS_ADVANCED "Advanced optics"
+    IDS_GLASS_SHARP_UNDERLAY "Current: window underneath · native lens refraction"
+    IDS_GLASS_SYSTEM_UNDERLAY "Current: system backdrop · no sharp window frame available"
+    IDS_GLASS_WALLPAPER_SOURCE "Current: static wallpaper refraction"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

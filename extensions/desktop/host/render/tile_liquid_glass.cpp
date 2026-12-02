@@ -936,8 +936,8 @@ bool TileLiquidGlassRenderer::DrawTile(ID2D1Factory1* factory,
                                    cfg.bezel_min_dip * safe_scale,
                                    cfg.bezel_max_dip * safe_scale);
     const float dmax = std::min(H * 0.8f, cfg.max_displacement_dip * safe_scale) * (0.4f + 1.0f * k);
-    const float sigma = std::max(0.6f + 11.0f * std::clamp(cfg.frost_amount, 0.0f, 1.0f),
-                                 cfg.min_blur_dip) * safe_scale;
+    const float sigma = cfg.sharp_sampling ? 0.0f :
+        std::max(0.6f + 11.0f * std::clamp(cfg.frost_amount, 0.0f, 1.0f), cfg.min_blur_dip) * safe_scale;
     const float spread = (cfg.enable_chromatic_aberration && cfg.chromatic_spread > 0.001f)
         ? std::clamp(cfg.chromatic_spread, 0.0f, 0.5f) : 0.0f;
 

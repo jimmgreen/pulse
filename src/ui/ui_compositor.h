@@ -113,6 +113,7 @@ public:
     bool NeedsRecovery() const { return device_lost_; }
     bool SaveSnapshot(const wchar_t* path);
 
+    ID3D11Device* GlassSourceDevice() const noexcept { return d3dDevice_.get(); }
     ID2D1DeviceContext* Dc() const {
         const_cast<Compositor*>(this)->EnsureAwake();
         return dc_.get();

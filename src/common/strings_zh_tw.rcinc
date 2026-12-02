@@ -6678,4 +6678,7 @@ BEGIN
     IDS_GLASS_SYNC "與桌面整理同步"
     IDS_GLASS_SYNC_DESC "當前桌面外掛暫不支援引數同步"
     IDS_GLASS_ADVANCED "高階光學引數"
+    IDS_GLASS_SHARP_UNDERLAY "目前：下層視窗 · 原生透鏡折射"
+    IDS_GLASS_SYSTEM_UNDERLAY "目前：系統背景 · 未取得下層視窗的清晰畫面"
+    IDS_GLASS_WALLPAPER_SOURCE "目前：靜態桌布折射"
 END

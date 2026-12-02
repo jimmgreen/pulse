@@ -520,7 +520,11 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         if (vm.window_effect==WindowEffect::LiquidGlass) {
             const auto& g=vm.window_glass;
             const I styles[]={I::GlassDrop,I::GlassClassic,I::GlassMist,I::GlassPrism};
-            label(lay.glass_style,l10n::Get(I::GlassStyle),l10n::Get(g.custom ? I::GlassCustom : I::GlassStyleDesc),L"\xE81E",lay.glass_style.right-16*scale_);
+            const auto source_label = underlay_pass_ ? I::GlassSharpUnderlay :
+                (window_glass_ || !g.rate) ? I::GlassWallpaperSource : I::GlassSystemUnderlay;
+            const auto style_desc = g.custom ? l10n::Get(I::GlassCustom) + L" · " + l10n::Get(source_label)
+                                             : l10n::Get(source_label);
+            label(lay.glass_style,l10n::Get(I::GlassStyle),style_desc,L"\xE81E",lay.glass_style.right-16*scale_);
             for(int i=0;i<4;++i) {
                 const auto tile=lay.glass_preset[i];
                 auto preview=tile; preview.bottom-=22*scale_;

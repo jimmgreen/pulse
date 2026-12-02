@@ -6707,3 +6707,6 @@ GlassBatteryDesc	IDS_GLASS_BATTERY_DESC	8090	减少动态采样并加厚磨砂	R
 GlassSync	IDS_GLASS_SYNC	8091	与桌面整理同步	Sync with Desktop Organizer	與桌面整理同步
 GlassSyncDesc	IDS_GLASS_SYNC_DESC	8092	当前桌面插件暂不支持参数同步	The current desktop plugin does not support syncing optics.	當前桌面外掛暫不支援引數同步
 GlassAdvanced	IDS_GLASS_ADVANCED	8093	高级光学参数	Advanced optics	高階光學引數
+GlassSharpUnderlay	IDS_GLASS_SHARP_UNDERLAY	8094	当前：下层窗口 · 原生透镜折射	Current: window underneath · native lens refraction	目前：下層視窗 · 原生透鏡折射
+GlassSystemUnderlay	IDS_GLASS_SYSTEM_UNDERLAY	8095	当前：系统背景 · 未取得下层窗口的清晰画面	Current: system backdrop · no sharp window frame available	目前：系統背景 · 未取得下層視窗的清晰畫面
+GlassWallpaperSource	IDS_GLASS_WALLPAPER_SOURCE	8096	当前：静态壁纸折射	Current: static wallpaper refraction	目前：靜態桌布折射

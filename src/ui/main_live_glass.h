@@ -10,10 +10,11 @@ inline WindowLiveGlassOptions LiveGlassOptions(const WindowGlassSettings& s, flo
     WindowLiveGlassOptions o;
     o.edge_px = s.thickness * scale;
     o.displacement_px = static_cast<float>(s.thickness * (1.0 - 1.0 / s.ior)) * scale;
-    o.tint_opacity = s.opacity * .004f;
+    const float opacity = s.opacity / 100.0f;
+    o.tint_opacity = opacity * opacity;
     o.glare = s.glare * .002f;
     o.angle_degrees = static_cast<float>(s.angle);
-    o.frost_px = s.frost * .12f * scale;
+    o.frost_px = s.frost <= 4 ? 0.0f : (s.frost - 4) * .12f * scale;
     o.dispersion_px = s.dispersion * .15f * scale;
     o.pointer = s.pointer;
     return o;

@@ -632,6 +632,13 @@ list(APPEND PULSE_APP_SOURCES src/index/network_agent_client.cpp)
 if(PULSE_APP_SOURCES)
     add_executable(pulse WIN32 ${PULSE_APP_SOURCES})
     include(cmake/PulseLiquidGlass.cmake)
+    add_executable(pulse_window_refracted_underlay_test EXCLUDE_FROM_ALL
+        src/bench/window_refracted_underlay_test.cpp)
+    target_compile_features(pulse_window_refracted_underlay_test PRIVATE cxx_std_20)
+    target_compile_options(pulse_window_refracted_underlay_test PRIVATE /W4 /permissive- /utf-8)
+    target_compile_definitions(pulse_window_refracted_underlay_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_include_directories(pulse_window_refracted_underlay_test PRIVATE "${PULSE_GLASS_DIR}")
+    target_link_libraries(pulse_window_refracted_underlay_test PRIVATE pulse_liquid_glass d3d11 user32)
     set_property(SOURCE src/ui/ui_renderer.cpp src/app/app_commands.cpp APPEND PROPERTY COMPILE_DEFINITIONS
         "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,pulse>:PULSE_WINDOW_GLASS=1>")
     target_link_libraries(pulse PRIVATE pulse_liquid_glass dxguid runtimeobject dwmapi)

@@ -6700,5 +6700,8 @@
 #define IDS_GLASS_SYNC                                                                   8091
 #define IDS_GLASS_SYNC_DESC                                                              8092
 #define IDS_GLASS_ADVANCED                                                               8093
+#define IDS_GLASS_SHARP_UNDERLAY                                                         8094
+#define IDS_GLASS_SYSTEM_UNDERLAY                                                        8095
+#define IDS_GLASS_WALLPAPER_SOURCE                                                       8096
 
 #endif  // PULSE_STRING_IDS_H

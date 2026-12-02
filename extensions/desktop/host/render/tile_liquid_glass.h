@@ -164,6 +164,7 @@ struct TileGlassConfig {
     // Subtle Gaussian frost + Apple Vibrancy saturation boost
     float frost_amount = 0.08f;
     float min_blur_dip = 0.0f;
+    bool sharp_sampling = false; // Single native texel for crisp live underlays.
     float vibrancy = 1.92f;
 
     // Body tint, interior white veil, anti-banding monochrome dither noise

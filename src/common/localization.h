@@ -6690,6 +6690,9 @@ enum class StringId : UINT {
     GlassSync = IDS_GLASS_SYNC,
     GlassSyncDesc = IDS_GLASS_SYNC_DESC,
     GlassAdvanced = IDS_GLASS_ADVANCED,
+    GlassSharpUnderlay = IDS_GLASS_SHARP_UNDERLAY,
+    GlassSystemUnderlay = IDS_GLASS_SYSTEM_UNDERLAY,
+    GlassWallpaperSource = IDS_GLASS_WALLPAPER_SOURCE,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

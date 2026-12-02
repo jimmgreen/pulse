@@ -30,6 +30,8 @@ namespace pulse::ui {
 
 class WindowGlassPlate;
 class MainLiveGlass;
+class WindowUnderlaySource;
+class WindowRefractedUnderlay;
 
 class MainRenderer {
     friend struct TitleLayoutTestAccess;
@@ -985,6 +987,8 @@ public:
     bool SettleBreadcrumbScroll(uint64_t now_ms);
 
     void Render(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
+    void PauseWindowUnderlay(HWND hwnd);
+    bool WindowUnderlayChanged(HWND hwnd);
     void InvalidateWallpaper() { material_.Invalidate(); glass_wallpaper_.reset(); }
 
     HitTestResult HitTest(const WindowViewModel& vm, const D2D1_RECT_F& rect,
@@ -1369,6 +1373,8 @@ private:
     WindowMaterial material_;
     std::shared_ptr<WindowGlassPlate> window_glass_;
     std::shared_ptr<MainLiveGlass> live_glass_;
+    std::shared_ptr<WindowUnderlaySource> underlay_source_;
+    std::shared_ptr<WindowRefractedUnderlay> underlay_pass_;
     std::optional<std::wstring> glass_wallpaper_;
     Compositor* compositor_ = nullptr;
     float expanded_overflow_px_ = 0.0f;

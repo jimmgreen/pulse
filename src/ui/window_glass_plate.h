@@ -1,7 +1,6 @@
 #pragma once
 
-#include "host/render/tile_liquid_glass.h"
-#include "window_glass_settings.h"
+#include "window_tile_glass_config.h"
 
 namespace pulse::ui {
 
@@ -9,7 +8,6 @@ namespace pulse::ui {
 // A moving window draws directly; bake on the second stationary paint, not on every move.
 class WindowGlassPlate {
     using Renderer = desktop::render::TileLiquidGlassRenderer;
-    using Config = desktop::render::TileGlassConfig;
     struct Key {
         ID2D1Bitmap1* bitmap;
         LONG x, y, w, h;
@@ -55,26 +53,7 @@ public:
             Microsoft::WRL::ComPtr<ID2D1Factory1> factory;
             target->GetFactory(base.GetAddressOf());
             if (FAILED(base.As(&factory))) return false;
-            desktop::model::BeautifySettings optics{};
-            desktop::model::ApplyGlassPreset(static_cast<uint8_t>(settings.preset), optics);
-            optics.dark_mode = dark;
-            if (settings.custom) {
-                optics.glass_reference = false;
-                optics.glass_preset = 0;
-                optics.glass_thickness = static_cast<uint8_t>(settings.thickness);
-                optics.glass_ior_x100 = static_cast<uint16_t>(std::lround(settings.ior * 100));
-                optics.glass_dispersion = static_cast<uint8_t>(settings.dispersion);
-                optics.glass_glare = static_cast<uint8_t>(settings.glare);
-                optics.glass_glare_angle = static_cast<int16_t>(settings.angle);
-                optics.glass_frost = static_cast<uint8_t>(settings.frost);
-            }
-            Config config = desktop::render::MakeTileGlassConfig(optics, 8.0f);
-            config.tint.a *= settings.opacity / 60.0f;
-            config.corner_radius_dip *= scale;
-            config.bezel_min_dip *= scale;
-            config.bezel_max_dip *= scale;
-            config.max_displacement_dip *= scale;
-            config.enable_drop_shadow = false; // DWM already shadows the top-level HWND.
+            const auto config = WindowTileGlassConfig(settings, scale, dark);
             renderer.BeginFrame();
             const bool ok = renderer.DrawTile(factory.Get(), target, source, size.width, size.height,
                 w, h, static_cast<float>(key.x), static_cast<float>(key.y), 1.0f, rect, config);

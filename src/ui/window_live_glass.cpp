@@ -184,9 +184,11 @@ bool WindowLiveGlass::Apply(HWND hwnd, const WindowLiveGlassOptions& options, bo
             brush.SetSourceParameter(L"Behind",p.behind);
             return brush;
         };
-        {
+        if (options.frost_px > 0.0f) {
             auto blur = make<Shift>(Shift::Op::Blur, std::clamp(options.frost_px,.5f,30.f), 0.f,input);
             rect(0,0,w,h,effect(blur));
+        } else {
+            rect(0,0,w,h,p.behind);
         }
         const float bevel = std::clamp(options.edge_px, 0.f, std::min(w,h)*.5f);
         const float angle = options.angle_degrees * .0174532925f;
