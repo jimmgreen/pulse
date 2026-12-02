@@ -1824,6 +1824,7 @@ struct HandlerWorker {
     std::vector<uint32_t> wire_ids;
     std::vector<pulse::shell::SendToTarget> send_to;   // native 发送到 only
     bool wire_assigned = false;
+    bool invoked = false;
     HANDLE done_event = nullptr;
     HANDLE exit_event = nullptr;
     HANDLE thread = nullptr;
@@ -1978,32 +1979,41 @@ bool StartHandlerWorker(HandlerWorker& worker, const HandlerWorkerApi& api = {})
 // worker leaks with it, and the host recycles itself once idle (#65).
 constexpr DWORD kHandlerJoinMs = 2000;
 
-void JoinHandlerWorkers(std::vector<std::unique_ptr<HandlerWorker>>& workers) {
+bool JoinHandlerWorkers(std::vector<std::unique_ptr<HandlerWorker>>& workers,
+                        DWORD join_timeout_ms = kHandlerJoinMs,
+                        decltype(&HostLog) log = HostLog) {
     for (auto& w : workers)
         if (w && w->exit_event) SetEvent(w->exit_event);
-    // Handlers that never answered first. One that did may be running a
-    // command the user picked (a dialog, say): that one is waited for.
-    const ULONGLONG deadline = GetTickCount64() + kHandlerJoinMs;
+    // Every uninvoked worker gets a bounded wait: one stuck in QueryContextMenu
+    // can hold the loader lock and keep already-finished siblings from completing
+    // CoUninitialize / DLL_THREAD_DETACH. Abandoning them lets the session end
+    // and MaybeRecycleHost recycle the process. The one worker the user actually
+    // invoked may be running a dialog, so that one is waited for.
+    const ULONGLONG deadline = GetTickCount64() + join_timeout_ms;
     std::vector<HANDLE> abandoned;
     for (auto& w : workers) {
-        if (!w || !w->thread || !w->done_event ||
-            WaitForSingleObject(w->done_event, 0) == WAIT_OBJECT_0) continue;
+        if (!w || !w->thread || w->invoked) continue;
+        const bool answered = w->done_event &&
+            WaitForSingleObject(w->done_event, 0) == WAIT_OBJECT_0;
         const ULONGLONG now = GetTickCount64();
         const DWORD wait = now >= deadline ? 0 : static_cast<DWORD>(deadline - now);
         if (WaitForSingleObject(w->thread, wait) == WAIT_OBJECT_0) continue;
         wchar_t line[256];
-        swprintf_s(line, L"context menu handler never returned: %ls",
+        swprintf_s(line,
+                   answered ? L"context menu handler never exited: %ls"
+                            : L"context menu handler never returned: %ls",
                    w->desc.clsid_text.c_str());
-        HostLog(line);
+        if (log) log(line);
         abandoned.push_back(w->thread);
         (void)w.release(); // the thread still uses it, events included
     }
-    if (!abandoned.empty()) {
+    const bool had_abandoned = !abandoned.empty();
+    if (had_abandoned) {
         std::lock_guard<std::mutex> lock(g_ctx_mutex);
         g_abandoned_threads.insert(g_abandoned_threads.end(), abandoned.begin(), abandoned.end());
     }
     for (auto& w : workers)
-        if (w && w->thread) WaitForSingleObject(w->thread, INFINITE);
+        if (w && w->thread && w->invoked) WaitForSingleObject(w->thread, INFINITE);
     for (auto& w : workers) {
         if (!w) continue;
         if (w->done_event) CloseHandle(w->done_event);
@@ -2012,6 +2022,7 @@ void JoinHandlerWorkers(std::vector<std::unique_ptr<HandlerWorker>>& workers) {
         w->done_event = w->exit_event = w->thread = nullptr;
     }
     workers.clear();
+    return had_abandoned;
 }
 
 // The coordinator can be tested with one controlled worker, without loading
@@ -2413,8 +2424,10 @@ DWORD CtxSessionThreadImpl(LPVOID param, const CtxSessionApi& api = {}) {
             if (target && target->thread_id && live != 0 && raw_id != 0) {
                 inv->item_id = raw_id;
                 CtxInvokeMsg* raw = inv.release();
-                if (!PostThreadMessageW(target->thread_id, WM_CTX_INVOKE, 0,
-                                        reinterpret_cast<LPARAM>(raw))) {
+                if (PostThreadMessageW(target->thread_id, WM_CTX_INVOKE, 0,
+                                       reinterpret_cast<LPARAM>(raw))) {
+                    target->invoked = true;
+                } else {
                     std::unique_ptr<CtxInvokeMsg> back(raw);
                     SendDone(back->invoke_req_id, HRESULT_FROM_WIN32(GetLastError()),
                              false, L"context menu session not ready");
@@ -2467,10 +2480,12 @@ DWORD CtxSessionThreadImpl(LPVOID param, const CtxSessionApi& api = {}) {
         std::lock_guard<std::mutex> lock(g_ctx_mutex);
         g_ctx_sessions.erase(sid);
     }
-    JoinHandlerWorkers(workers);
+    const bool abandoned_any = JoinHandlerWorkers(workers, kHandlerJoinMs, api.log);
     if (fallback_hmenu) DestroyMenu(fallback_hmenu);
     if (fallback_menu) fallback_menu->Release();
-    CoUninitialize();
+    // Skip CoUninitialize when workers were abandoned: one may hold the loader
+    // or COM lock, and CtxSessionThreadEnded must still run to trigger recycling.
+    if (!abandoned_any) CoUninitialize();
     return 0;
 }
 

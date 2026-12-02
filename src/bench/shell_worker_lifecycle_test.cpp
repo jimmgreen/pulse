@@ -255,6 +255,96 @@ int RunSessionCloseTests() {
     for (int mode = 0; mode != 3; ++mode) RunNeighborCase(92001 + mode, mode);
     return failures ? 1 : 0;
 }
+
+struct ExitBlockContext {
+    HANDLE done_event = nullptr;
+    HANDLE release_exit = nullptr;
+};
+
+DWORD WINAPI StuckAfterDoneWorker(LPVOID param) {
+    auto* ctx = static_cast<ExitBlockContext*>(param);
+    if (ctx->done_event) SetEvent(ctx->done_event);
+    if (ctx->release_exit) WaitForSingleObject(ctx->release_exit, 10000);
+    return 0;
+}
+
+DWORD WINAPI DelayedInvokedWorker(LPVOID param) {
+    auto* w = static_cast<HandlerWorker*>(param);
+    if (w->done_event) SetEvent(w->done_event);
+    if (w->exit_event) WaitForSingleObject(w->exit_event, 5000);
+    Sleep(220);
+    return 0;
+}
+
+void RunBoundedJoinTests() {
+    // Regression: a worker that already finished QueryContextMenu (done_event
+    // signaled) can still block during exit when another handler deadlocked
+    // the loader lock. Uninvoked workers must be abandoned after the join
+    // timeout so CtxSessionThread can finish and MaybeRecycleHost can run.
+    {
+        auto worker = std::make_unique<HandlerWorker>();
+        worker->desc.clsid_text = L"{test-stuck-exit}";
+        worker->done_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        worker->exit_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        HANDLE release_exit = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        ExitBlockContext ctx{worker->done_event, release_exit};
+        worker->thread = CreateThread(nullptr, 0, StuckAfterDoneWorker, &ctx, 0, nullptr);
+        Check(worker->done_event && worker->exit_event && release_exit && worker->thread,
+              "bounded-join stuck-on-exit worker created");
+        Check(WaitForSingleObject(worker->done_event, 2000) == WAIT_OBJECT_0,
+              "bounded-join worker finishes query phase before exit stall");
+
+        HandlerWorker* raw = worker.get();
+        HANDLE stuck_thread = worker->thread;
+        std::vector<std::unique_ptr<HandlerWorker>> workers;
+        workers.push_back(std::move(worker));
+
+        const ULONGLONG t0 = GetTickCount64();
+        const bool abandoned = JoinHandlerWorkers(workers, 120, nullptr);
+        const ULONGLONG elapsed = GetTickCount64() - t0;
+        bool tracked = false;
+        {
+            std::lock_guard lock(g_ctx_mutex);
+            const auto it = std::find(g_abandoned_threads.begin(), g_abandoned_threads.end(), stuck_thread);
+            tracked = it != g_abandoned_threads.end();
+            if (tracked) g_abandoned_threads.erase(it);
+        }
+        Check(abandoned && tracked && workers.empty() && elapsed < 2000,
+              "finished uninvoked worker stuck on exit is abandoned within timeout instead of hanging forever");
+
+        SetEvent(release_exit);
+        Check(WaitForSingleObject(stuck_thread, 3000) == WAIT_OBJECT_0,
+              "abandoned test worker exits once unblocked");
+        CloseHandle(release_exit);
+        delete raw;
+    }
+
+    // Neighbor contract: the worker the user actually invoked may run a dialog
+    // longer than join_timeout_ms and must be waited for, not abandoned.
+    {
+        auto worker = std::make_unique<HandlerWorker>();
+        worker->desc.clsid_text = L"{test-invoked}";
+        worker->invoked = true;
+        worker->done_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        worker->exit_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        worker->thread = CreateThread(nullptr, 0, DelayedInvokedWorker, worker.get(), 0, nullptr);
+        Check(worker->done_event && worker->exit_event && worker->thread,
+              "bounded-join invoked worker created");
+        Check(WaitForSingleObject(worker->done_event, 2000) == WAIT_OBJECT_0,
+              "invoked worker ready before join");
+
+        std::vector<std::unique_ptr<HandlerWorker>> workers;
+        workers.push_back(std::move(worker));
+        const bool abandoned = JoinHandlerWorkers(workers, 60, nullptr);
+        bool none_abandoned = false;
+        {
+            std::lock_guard lock(g_ctx_mutex);
+            none_abandoned = g_abandoned_threads.empty();
+        }
+        Check(!abandoned && none_abandoned && workers.empty(),
+              "invoked worker is waited for past join_timeout_ms without being abandoned");
+    }
+}
 }
 
 int wmain(int argc, wchar_t** argv) {
@@ -279,6 +369,7 @@ int wmain(int argc, wchar_t** argv) {
     RunCase(2, false);
     RunCase(0, true);
     RunCase(0, false);
+    RunBoundedJoinTests();
     const bool have_after = GetProcessHandleCount(GetCurrentProcess(), &after) != FALSE;
     Check(have_before && have_after && after <= before,
           "M04-007 test-owned handle count returns to baseline after all cases");

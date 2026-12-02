@@ -2085,6 +2085,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
                     if (ShellVerbMayCreate(verb)) ArmArrivalSelection(app::CurrentWindow(*s), nullptr, 0, 8000);
                     s->ops.RunShellVerb(paths, verb, background, s->hwnd);
                 },
+                [s](uint32_t token) { s->ops.AbortShellMenu(token); },
             });
             // Explorer verbs arrive on the shell client's reader thread; hop to
             // the UI thread with an owned payload (freed by the WM handler).

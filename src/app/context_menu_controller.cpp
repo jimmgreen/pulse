@@ -689,13 +689,22 @@ bool ContextMenuController::ExecuteShellCommand(
         };
         if (!capture_snapshot(menu_com_items_))
             capture_snapshot(com_items_);
-        if (!com_ready_ && wait_until_ready) wait_until_ready();
-        const uint32_t live = has_snapshot ? ResolveLiveComId(snapshot, snap_parent) : 0;
-        // A recycled session-local ID cannot stand in for a missing action.
-        if (token_ && (live != 0 ||
-                       (!com_ready_ && (!snapshot.text.empty() || !snapshot.verb.empty())))) {
-            if (operations_.invoke) operations_.invoke(token_, live, snapshot.verb, snapshot.text);
+        const bool waited = !com_ready_ && static_cast<bool>(wait_until_ready);
+        if (waited) wait_until_ready();
+        if (token_ && waited && !com_ready_) {
+            // The shell host did not finish the query within the wait budget
+            // (e.g. deadlocked on a third-party extension). Abort the session
+            // so the host is restarted and the user gets a timeout error.
+            if (operations_.abort) operations_.abort(token_);
             token_ = 0;
+        } else {
+            const uint32_t live = has_snapshot ? ResolveLiveComId(snapshot, snap_parent) : 0;
+            // A recycled session-local ID cannot stand in for a missing action.
+            if (token_ && (live != 0 ||
+                           (!com_ready_ && (!snapshot.text.empty() || !snapshot.verb.empty())))) {
+                if (operations_.invoke) operations_.invoke(token_, live, snapshot.verb, snapshot.text);
+                token_ = 0;
+            }
         }
         Close();
         if (refresh_folder) refresh_folder();

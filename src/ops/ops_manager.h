@@ -552,6 +552,7 @@ public:
     void InvokeShellMenu(uint32_t token, uint32_t item_id,
                          std::wstring verb = {}, std::wstring text = {}); // host auto-closes after
     void CloseShellMenu(uint32_t token);                    // dismissed without invoke
+    void AbortShellMenu(uint32_t token);                    // timed out: recycle host & report error
     // True if a context-menu InvokeCommand finished since the last take
     // (UI uses this to refresh the folder the verb may have mutated).
     bool TakeCtxInvokeDone();
@@ -702,7 +703,7 @@ private:
                               std::vector<std::wstring> destinations);
 
     struct MenuJob {
-        enum class Kind { Query, Invoke, Close, Verb, Rename } kind = Kind::Query;
+        enum class Kind { Query, Invoke, Close, Abort, Verb, Rename } kind = Kind::Query;
         uint32_t token = 0;
         uint32_t item_id = 0;
         uint32_t owner_hwnd = 0;
