@@ -3781,11 +3781,6 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
         const D2D1_COLOR_F dim_cut = MixColor(pane_color_, theme.bg, vm.dark ? 0.40f : 0.55f);
         card_paint = WithAlpha(MixColor(dim_cut, pane_color_, focus_t), pane_alpha_);
     }
-    if (!split && !embedded_ && vm.window_effect == WindowEffect::LiquidGlass && !IsHighContrast()) {
-        // This title belongs to the file card, not to the glass toolbar above it.
-        MakeBrush(dc, WithAlpha(theme.surface_card, .78f), brFillHover_);
-        dc->FillRectangle({pane_rect.left,pane_rect.top,pane_rect.right,card_top},brFillHover_.get());
-    }
     MakeBrush(dc, card_paint, brFillHover_);
     if (pane_cut) dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
     FillRoundedRect(dc, brFillHover_.get(), pane_rect.left, card_top,
@@ -3880,12 +3875,15 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
     } else {
         const auto titleBadge = ChangeTitleRect(bounds, textRight, pane_header_height_, pane.title_change_badge, scale_, compositor_, pane.header_text);
         const float textWidth = (titleBadge.right > titleBadge.left ? titleBadge.left - 4 * scale_ : textRight) - textLeft;
-        MakeBrush(dc, theme.text, brText_);
+        const auto title_ink = !embedded_ && vm.window_effect == WindowEffect::LiquidGlass && !IsHighContrast()
+            ? GlassPaneTitleInk({textLeft,y,textLeft+textWidth,y+pane_header_height_},vm.dark,theme.text) : theme.text;
+        MakeBrush(dc, title_ink, brText_);
         if (!sizePopup) {
             DrawTextEndEllipsis(compositor_, compositor_->HeaderFormat(), brText_.get(), title,
                 textLeft, y, textWidth, pane_header_height_);
             DrawChangeBadge(compositor_, painter_, pane.title_change_badge, titleBadge, theme, scale_);
         }
+        MakeBrush(dc, theme.text, brText_);
     }
 
     const float controlsOpacity = split

@@ -1328,6 +1328,19 @@ void MainRenderer::DrawTextRect(ID2D1DeviceContext* dc, IDWriteTextFormat* fmt,
     }
     dc->DrawText(text.data(), (UINT32)text.size(), fmt, &rc, br, opts, DWRITE_MEASURING_MODE_NATURAL);
 }
+D2D1_COLOR_F MainRenderer::GlassPaneTitleInk(D2D1_RECT_F area, bool dark, D2D1_COLOR_F fallback) {
+#ifdef PULSE_WINDOW_GLASS
+    POINT origin{};
+    if (underlay_pass_ && underlay_source_ && ClientToScreen(compositor_->Hwnd(), &origin)) {
+        RECT screen{origin.x+LONG(area.left), origin.y+LONG(area.top), origin.x+LONG(area.right), origin.y+LONG(area.bottom)};
+        bool mixed{};
+        return underlay_source_->LightInk(4,screen,dark,mixed) ? D2D1::ColorF(0xffffff) : D2D1::ColorF(0x1b2028);
+    }
+#else
+    (void)area; (void)dark;
+#endif
+    return fallback;
+}
 void MainRenderer::UpdateBrushes(const Theme& theme) {
     ID2D1DeviceContext* dc = compositor_->Dc();
     MakeBrush(dc, theme.bg, brBg_);
@@ -1854,9 +1867,6 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         Theme ink=light==vm.dark ? theme : MakeTheme(light,theme.accent);
         ink.text=light ? D2D1::ColorF(0xffffff) : D2D1::ColorF(0x1b2028);
         ink.text_secondary=light ? D2D1::ColorF(0xe6ebf1) : D2D1::ColorF(0x28333e);
-        auto support=D2D1::ColorF(light ? 0x0c1017 : 0xffffff, mixed ? .62f : .16f);
-        MakeBrush(dc,support,brBg_);
-        dc->FillRoundedRectangle(D2D1::RoundedRect(r,6.f*scale_,6.f*scale_),brBg_.get());
         MakeBrush(dc,ink.text,brText_); MakeBrush(dc,ink.text_secondary,brTextSecondary_);
         painter_.BeginFrame(ink,false);
         draw(ink);

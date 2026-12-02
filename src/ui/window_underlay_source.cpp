@@ -117,7 +117,7 @@ struct WindowUnderlaySource::Impl {
         ULONGLONG tick{};
         RECT area{};
         bool pending{}, known{}, light{}, mixed{true};
-    } ink[4];
+    } ink[5];
     Candidate candidate{};
     ComPtr<ID3D11Device> gpu;
     ComPtr<ID2D1DeviceContext> dc;
@@ -202,7 +202,7 @@ void WindowUnderlaySource::Reset() noexcept {
 }
 bool WindowUnderlaySource::LightInk(unsigned region, RECT screen, bool theme_dark, bool& mixed) noexcept {
     mixed = true;
-    if (!impl_ || !impl_->valid || region >= 4) return theme_dark;
+    if (!impl_ || !impl_->valid || region >= 5) return theme_dark;
     auto& p = *impl_;
     RECT area{};
     if (!IntersectRect(&area,&screen,&p.candidate.crop) || !EqualRect(&area,&screen)) return theme_dark;

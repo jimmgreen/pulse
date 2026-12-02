@@ -523,6 +523,7 @@ public:
     // Icon size (DIP) under x on that slider; presets catch it nearby. 0 = no slider.
     float PaneSizeSliderValueAt(const PaneViewModel& vm, const D2D1_RECT_F& pane_bounds, float x) const;
     // Right end of the header title, left of the view controls.
+    D2D1_COLOR_F GlassPaneTitleInk(D2D1_RECT_F area, bool dark, D2D1_COLOR_F fallback);
     float PaneHeaderTitleRight(const PaneViewModel& vm, const D2D1_RECT_F& pane_bounds) const;
     // Column view geometry for a pane. When active, PaneBodyBounds replaces
     // the pane bounds for the regular list (header stays full width).
