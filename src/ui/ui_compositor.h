@@ -93,6 +93,9 @@ public:
         return swapChain_.get() ? swapChain_->GetLastPresentCount(count) : E_FAIL;
     }
 #endif
+    // Transfer the existing premultiplied chain to a WUC root in the same HWND slot.
+    IDXGISwapChain1* DetachForeground();
+    bool RestoreForeground();
     HRESULT Present(const RECT* dirty = nullptr);
     // Partial redraw (plans/Pulse_局部重绘方案.md): the swap chain keeps its
     // buffers (FLIP_SEQUENTIAL) and the last frame reached the screen whole,

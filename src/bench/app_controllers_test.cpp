@@ -1973,7 +1973,26 @@ int wmain(int argc, wchar_t** argv) {
         settings.BindUi(prefs, context, index, network, {});
         settings.WindowEffect(L"liquid-glass");
         AppPrefs restored;
-        return Report("window glass persists through controller and JSON",
+        prefs.window_glass.ApplyPreset(2);
+        auto& g = prefs.window_glass;
+        bool ok = Report("prism preset optics", g.thickness == 44 && g.ior == 1.88 &&
+            g.dispersion == 22 && g.glare == 108 && g.angle == -38 && g.frost == 0);
+        g.custom = true;
+        g.rate = 60;
+        g.opacity = 73;
+        g.ior = 1.736;
+        g.menus = g.pointer = g.battery = g.sync = false;
+        auto expected = g;
+        expected.ior = 1.74;
+        expected.opacity = 75;
+        ok &= Report("custom glass round trips at control precision",
+            restored.FromJson(prefs.ToJson()) && restored.window_glass == expected);
+        ok &= Report("glass JSON clamps invalid optics", restored.FromJson(
+            LR"({"window_glass_custom":true,"window_glass_thickness":-1,"window_glass_glare":121,"window_glass_ior100":999})") &&
+            restored.window_glass.thickness == 6 && restored.window_glass.glare == 120 && restored.window_glass.ior == 2.40);
+        ok &= Report("old preferences restore glass defaults", restored.FromJson(L"{}") &&
+            restored.window_glass == pulse::ui::WindowGlassSettings{});
+        return ok && Report("window glass persists through controller and JSON",
             restored.FromJson(prefs.ToJson()) && restored.window_effect == L"liquid-glass") ? 0 : 1;
     }
     if (argc == 2 && std::wstring(argv[1]) == L"--integration-settings") {

@@ -1,5 +1,6 @@
 #ifdef PULSE_WINDOW_GLASS
 #include "window_glass_plate.h"
+#include "main_live_glass.h"
 #endif
 #include "tab_width_fit.h"
 #include "pane_header_icons.h"
@@ -138,6 +139,10 @@ void MainRenderer::SetCompositor(Compositor* comp) {
     app_icon_dc_ = nullptr;
     ai_panel_.ReleaseDeviceResources();
     ReleaseAiIcons();
+#ifdef PULSE_WINDOW_GLASS
+    if (live_glass_ && compositor_) live_glass_->Detach(*compositor_);
+    live_glass_.reset();
+#endif
     compositor_ = comp;
     window_glass_.reset();
     material_.SetCompositor(comp);
@@ -1644,12 +1649,34 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                             !vm.background_image.empty() && !IsHighContrast();
     if (vm.window_effect != WindowEffect::LiquidGlass) window_glass_.reset();
     bool backdrop_drawn = false;
+#ifdef PULSE_WINDOW_GLASS
+    bool realtime = false, battery_static = false;
+    if (!embedded_ && vm.window_effect == WindowEffect::LiquidGlass && !IsHighContrast()) {
+        if (!live_glass_) live_glass_ = std::make_shared<MainLiveGlass>();
+        battery_static = live_glass_->BatteryStatic(vm.window_glass.battery);
+        realtime = vm.window_glass.rate != 0 && !battery_static;
+    }
+    if (!realtime && live_glass_) live_glass_->Detach(*compositor_);
+#endif
     if (embedded_) {
         // The host window owns the backdrop; only the shared sheet is tinted.
     } else if (image_mode) {
         backdrop_drawn = material_.DrawSourceCover(dc, rect, vm.background_image,
                                                    WallpaperBlurDip(vm.wallpaper_blur) * scale_);
 #ifdef PULSE_WINDOW_GLASS
+    } else if (realtime) {
+        // Only foreground UI is drawn into the swap chain; the compositor samples below this HWND.
+        backdrop_drawn = live_glass_->Update(*compositor_, vm.window_glass, scale_, vm.dark);
+#ifdef PULSE_WITH_SELFTEST
+        if (GetEnvironmentVariableW(L"PULSE_TEST_GLASS_TRACE", nullptr, 0))
+            fwprintf(stderr, L"glass-input=HostBackdrop settings=%d tree=%d refracting=%d wallpaper_reads=0\n",
+                     vm.settings_open, backdrop_drawn, live_glass_->Refracting());
+#endif
+        if (!backdrop_drawn) {
+            // Plain readable canvas, never a wallpaper masquerading as a live desktop sample.
+            MakeBrush(dc, theme.bg, brBg_);
+            dc->FillRectangle(rect, brBg_.get());
+        }
     } else if (vm.window_effect == WindowEffect::LiquidGlass && !IsHighContrast()) {
         if (vm.background_image.empty() && !glass_wallpaper_) {
             wchar_t path[MAX_PATH]{};
@@ -1661,7 +1688,13 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
         if (source && SUCCEEDED(source->QueryInterface(IID_PPV_ARGS(bitmap.GetAddressOf())))) {
             if (!window_glass_) window_glass_ = std::make_shared<WindowGlassPlate>();
-            backdrop_drawn = window_glass_->Draw(compositor_->Hwnd(), dc, bitmap.Get(), rect, scale_, vm.dark);
+            auto settings = vm.window_glass;
+            if (battery_static) {
+                settings.custom = true;
+                settings.dispersion = 0;
+                settings.frost = std::max(settings.frost, 58);
+            }
+            backdrop_drawn = window_glass_->Draw(compositor_->Hwnd(), dc, bitmap.Get(), rect, scale_, vm.dark, settings);
         }
 #ifdef PULSE_WITH_SELFTEST
         if (GetEnvironmentVariableW(L"PULSE_TEST_GLASS_TRACE", nullptr, 0))

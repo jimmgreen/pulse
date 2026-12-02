@@ -1,5 +1,6 @@
 // app_prefs.h — General app settings (startup, close-to-tray).
 #pragma once
+#include "../ui/window_glass_settings.h"
 #include "folder_view_prefs.h"
 #include "folder_sort_prefs.h"
 #include "entry_group.h"
@@ -244,6 +245,7 @@ struct AppPrefs {
     std::wstring ui_status_items = L"ai,count,git,sel,undo"; // status_items.h
     std::wstring language = L"system";
     // none / acrylic-material / mica / mica-alt  (legacy dwm-blur → acrylic)
+    ui::WindowGlassSettings window_glass;
     std::wstring window_effect = L"mica-alt";
     // Menus blur the window under them (WinUI in-app acrylic); see FluentMenu.
     bool menu_acrylic = true;

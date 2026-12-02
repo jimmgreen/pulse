@@ -210,7 +210,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
     auto segmented=[&](D2D1_RECT_F card,D2D1_RECT_F const* choices,const I* labels,const int* values,int current,H::Region hit,I title,I desc,int count=3,const wchar_t* icon=L"\xE8A4") {
         if(card.bottom<=card.top) return;
         const bool stacked=choices[0].left<card.left+100*scale_;
-        label(card,l10n::Get(title),title==desc ? L"" : l10n::Get(desc),icon,stacked ? card.right-16*scale_ : choices[0].left-12*scale_);
+        label(card,l10n::Get(title),title==desc ? L"" : l10n::Get(desc),icon,stacked ? card.right-16*scale_ : choices[0].left-12*scale_,title==I::GlassRate ? 53.0f : 21.0f);
         painter_.DrawSegmentedTrack(D2D1::RectF(choices[0].left,choices[0].top,choices[count-1].right,choices[count-1].bottom));
         for (int i = 0; i < count; ++i) {
             if (current != values[i]) continue;
@@ -219,7 +219,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         for(int i=0;i<count;++i) {
             fluent::SegmentedItemSpec item{};item.bounds=choices[i];item.text=l10n::Get(labels[i]);
             item.suppress_plate = current == values[i];
-            item.state.checked=current==values[i];item.state.hovered=IsHovered(vm,hit,i);
+            item.state.checked=current==values[i];item.state.hovered=IsHovered(vm,hit,hit==H::SettingsToggle ? values[i] : i);
             item.shared_track=true; item.position=i==0 ? fluent::SegmentPosition::First : i==count-1 ? fluent::SegmentPosition::Last : fluent::SegmentPosition::Middle;
             painter_.DrawSegmentedItem(item);
         }
@@ -230,12 +230,12 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
     // number at the right (自动).
     auto slider=[&](D2D1_RECT_F card,D2D1_RECT_F const* cells,int value,int max_value,const int* ticks,const I* tick_labels,
                     H::Region hit,I title,I desc,const wchar_t* unit,const wchar_t* icon,int min_value=0,
-                    const wchar_t* value_text=nullptr,float value_w=50.0f) {
+                    const wchar_t* value_text=nullptr,float value_w=50.0f,int hover_id=-1) {
         if(card.bottom<=card.top) return;
         const bool stacked=cells[0].left<card.left+100*scale_;
         label(card,l10n::Get(title),l10n::Get(desc),icon,stacked ? card.right-16*scale_ : cells[0].left-12*scale_);
         const auto g=SettingsSlider(cells,scale_,value_w);
-        const bool hot=vm.hover_region==static_cast<int>(hit);
+        const bool hot=IsHovered(vm,hit,hover_id);
         const float span=(std::max)(1.0f,g.right-g.left);
         const float range=static_cast<float>((std::max)(1,max_value-min_value));
         const auto x_of=[&](int v){return g.left+span*std::clamp(static_cast<float>(v-min_value)/range,0.0f,1.0f);};
@@ -516,6 +516,60 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             slider(lay.frame_look_card,lay.frame_look_row,vm.frame_transparency,kFrameTransparencyMax,frame_ticks,frames,H::SettingsFrameLook,
                    I::SettingsFrameLook,no_material ? I::SettingsFrameLookOff : I::SettingsFrameLookDesc,L"%",L"\xE90C");
             dim_end(frame_dim);
+        }
+        if (vm.window_effect==WindowEffect::LiquidGlass) {
+            const auto& g=vm.window_glass;
+            const I styles[]={I::GlassDrop,I::GlassClassic,I::GlassMist,I::GlassPrism};
+            label(lay.glass_style,l10n::Get(I::GlassStyle),l10n::Get(g.custom ? I::GlassCustom : I::GlassStyleDesc),L"\xE81E",lay.glass_style.right-16*scale_);
+            for(int i=0;i<4;++i) {
+                const auto tile=lay.glass_preset[i];
+                auto preview=tile; preview.bottom-=22*scale_;
+                const auto plate=D2D1::RoundedRect(preview,7*scale_,7*scale_);
+                const bool selected=!g.custom && g.preset==kGlassPresetIds[i];
+                const bool hovered=IsHovered(vm,H::SettingsToggle,kGlassPresetHit+i);
+                const float frost[]={0.08f,0.24f,0.58f,0.02f};
+                const float edge[]={0.58f,0.72f,0.38f,0.92f};
+                const auto back=BlendOver(WithAlpha(theme.accent,0.18f),theme.surface_card);
+                MakeBrush(dc,back,brFillInput_);
+                dc->FillRoundedRectangle(plate,brFillInput_.get());
+                dc->PushAxisAlignedClip(preview,D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                const auto mid=D2D1::Point2F((preview.left+preview.right)/2,(preview.top+preview.bottom)/2);
+                MakeBrush(dc,WithAlpha(theme.accent,0.5f),brAccent_);
+                dc->DrawLine(D2D1::Point2F(preview.left+4*scale_,preview.bottom-3*scale_),
+                    D2D1::Point2F(preview.right-4*scale_,preview.top+3*scale_),brAccent_.get(),7*scale_);
+                const float half=(preview.right-preview.left)*0.31f;
+                const auto pill=D2D1::RoundedRect(D2D1::RectF(mid.x-half,mid.y-15*scale_,mid.x+half,mid.y+15*scale_),15*scale_,15*scale_);
+                MakeBrush(dc,WithAlpha(theme.surface_card,0.25f+frost[i]),brFillInput_);
+                dc->FillRoundedRectangle(pill,brFillInput_.get());
+                MakeBrush(dc,WithAlpha(theme.text_secondary,edge[i]),brStrokeCard_);
+                dc->DrawRoundedRectangle(pill,brStrokeCard_.get(),(i==3 ? 3.0f : 1.5f)*scale_);
+                dc->PopAxisAlignedClip();
+                MakeBrush(dc,selected ? theme.accent : hovered ? theme.text_secondary : theme.stroke_card,brStrokeCard_);
+                dc->DrawRoundedRectangle(plate,brStrokeCard_.get(),(selected ? 2.0f : 1.0f)*scale_);
+                painter_.DrawText(l10n::Get(styles[i]),D2D1::RectF(tile.left,preview.bottom+2*scale_,tile.right,tile.bottom),
+                    compositor_->SmallFormat(),selected ? theme.accent : theme.text,fluent::HorizontalAlignment::Center);
+            }
+            const I rates[]={I::GlassStatic,I::Glass30,I::Glass60};
+            const int hits[]={kGlassRateHit,kGlassRateHit+1,kGlassRateHit+2};
+            segmented(lay.glass_rate,lay.glass_rates,rates,hits,kGlassRateHit+(g.rate==60 ? 2 : g.rate==30 ? 1 : 0),H::SettingsToggle,I::GlassRate,I::GlassRateDesc);
+            const I titles[]={I::GlassOpacity,I::GlassThickness,I::GlassIor,I::GlassDispersion,I::GlassGlare,I::GlassAngle,I::GlassFrost};
+            const int ticks[]={-1,-1,-1};
+            const wchar_t* units[]={L"%",L" DIP",L"",L"",L"%",L"\x00B0",L"%"};
+            for(int k=0;k<7;++k) {
+                const int v=GlassSliderValue(g,k);
+                wchar_t ior[12]{}; if(k==2) swprintf_s(ior,L"%.2f",g.ior);
+                slider(lay.glass_slider[k],lay.glass_cells[k],v,kGlassSliderMax[k],ticks,titles,H::SettingsToggle,
+                       titles[k],k ? I::GlassTuneDesc : I::GlassOpacityDesc,units[k],L"\xE9E9",kGlassSliderMin[k],k==2 ? ior : nullptr,65,kGlassSliderHit+k);
+            }
+            const I flags[]={I::GlassMenus,I::GlassPointer,I::GlassBattery,I::GlassSync};
+            const I desc[]={I::GlassMenusDesc,I::GlassPointerDesc,I::GlassBatteryDesc,I::GlassSyncDesc};
+            const bool checked[]={g.menus,g.pointer,g.battery};
+            for(int i=0;i<3;++i) toggle(lay.glass_switches[i],flags[i],desc[i],L"\xE713",checked[i],kGlassToggleHit+i);
+            const auto sync=lay.glass_switches[3];
+            label(sync,l10n::Get(flags[3]),l10n::Get(desc[3]),L"\xE895",sync.right-72*scale_,40.0f);
+            fluent::ControlState unavailable{}; unavailable.enabled=false;
+            painter_.DrawSwitch(D2D1::RectF(sync.right-60*scale_,sync.top+16*scale_,sync.right-16*scale_,sync.top+48*scale_),L"",unavailable);
+            disclosure(lay.glass_advanced,I::GlassAdvanced,I::GlassTuneDesc,L"\xE713",kGlassAdvancedBit,false);
         }
         toggle(lay.menu_acrylic_row,I::MenuAcrylic,I::MenuAcrylicDesc,L"\xE700",vm.settings_menu_acrylic,36);
         dropdown(lay.language_card,lay.language_choice,I::SettingsLanguage,I::SettingsLanguageDesc,l10n::Get(languages[vm.settings_language]),1);

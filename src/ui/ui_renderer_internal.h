@@ -1,3 +1,4 @@
+#include "window_glass_controls.h"
 #include "ellipsis_layout_cache.h"
 #include "pane_layout_strip.h"
 #include "picker_preview_layout.h"
@@ -3227,6 +3228,8 @@ struct SettingsLayout {
     D2D1_RECT_F accent_picker{};
     D2D1_RECT_F effect_card{};
     D2D1_RECT_F effect_row[kWindowEffectCount]{};
+    D2D1_RECT_F glass_style{}, glass_preset[4]{}, glass_rate{}, glass_rates[3]{}, glass_switches[4]{}, glass_advanced{};
+    D2D1_RECT_F glass_slider[7]{}, glass_cells[7][3]{};
     D2D1_RECT_F menu_acrylic_row{};
     D2D1_RECT_F density_card{};
     D2D1_RECT_F list_style_row[7]{};

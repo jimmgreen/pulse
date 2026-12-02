@@ -2900,7 +2900,7 @@ int FluentMenu::TrackPopup(POINT screen_pt, std::vector<FluentMenuItem> items,
     dragged_command_ = 0;
     HideSubWindow(); // stale flyout state from the previous invocation
     // Acrylic is baked from what the window shows now; never reuse a plate.
-    acrylic_active_ = AcrylicEnabled() && compositor_ && compositor_->FrameCopy() &&
+    acrylic_active_ = !solid_backdrop_ && AcrylicEnabled() && compositor_ && compositor_->FrameCopy() &&
                       SystemAllowsPopupAcrylic();
     surf_.plate.reset();
     sub_->surf.plate.reset();

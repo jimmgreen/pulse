@@ -1,3 +1,4 @@
+#include "../ui/window_glass_controls.h"
 #include "../ui/window_material.h"
 #include "../common/windows_compat.h"
 #include "../common/localization.h"
@@ -785,6 +786,18 @@ void SettingsController::SaveAndApply(SettingsEffect effect) const {
     Apply(effect);
 }
 
+void SettingsController::GlassChoice(int hit) {
+    if (!prefs_) return;
+    auto& g=prefs_->window_glass;
+    if(hit>=ui::kGlassPresetHit && hit<ui::kGlassRateHit) g.ApplyPreset(ui::kGlassPresetIds[hit-ui::kGlassPresetHit]);
+    else if(hit>=ui::kGlassRateHit && hit<ui::kGlassToggleHit) g.rate=ui::kGlassRates[hit-ui::kGlassRateHit];
+    else if(hit>=ui::kGlassToggleHit && hit<ui::kGlassToggleHit+3) {
+        bool* flags[]={&g.menus,&g.pointer,&g.battery};
+        auto& flag=*flags[hit-ui::kGlassToggleHit]; flag=!flag;
+    } else return;
+    SaveAndApply(SettingsEffect::WindowMaterial);
+}
+
 void SettingsController::WindowEffect(std::wstring_view effect_id) {
     if (!ui::WindowEffectSupported(ui::WindowEffectFromId(effect_id))) return;
     static constexpr std::wstring_view ids[] = {
@@ -1098,6 +1111,25 @@ void SettingsController::DoubleCtrlGap(int index) {
 // Both only change how the next frame is painted; the caller invalidates.
 // Values snap to the former preset levels unless Shift is held.
 bool SettingsController::SliderValue(int which, int value) {
+    if (which>=ui::kGlassSliderDrag && which<ui::kGlassSliderDrag+7) {
+        if(!prefs_) return false;
+        auto& g=prefs_->window_glass;
+        const int k=which-ui::kGlassSliderDrag;
+        value=std::clamp(value,ui::kGlassSliderMin[k],ui::kGlassSliderMax[k]);
+        if(k==0) value=(value+2)/5*5;
+        if(value==ui::GlassSliderValue(g,k)) return false;
+        switch(k) {
+        case 0:g.opacity=value;break;
+        case 1:g.thickness=value;break;
+        case 2:g.ior=value/100.0;break;
+        case 3:g.dispersion=value;break;
+        case 4:g.glare=value;break;
+        case 5:g.angle=value;break;
+        case 6:g.frost=value;break;
+        }
+        if(k) g.custom=true;
+        return true; // Model is sampled by the renderer; EndSlider persists the final value.
+    }
     if (prefs_ && which >= 2 && which <= 4) {
         // 主题色 › 自定义: live while dragging; EndSlider saves.
         int& target = custom_hsl_[which - 2];
@@ -1176,8 +1208,10 @@ void SettingsController::SetMenuOrder(const BuiltinMenuOrder& order) {
 
 void SettingsController::EndSlider() {
     if (slider_drag_ < 0) return;
+    const bool glass=slider_drag_>=ui::kGlassSliderDrag && slider_drag_<ui::kGlassSliderDrag+7;
     slider_drag_ = -1;
-    if (prefs_) prefs_->Save();
+    if (glass) SaveAndApply(SettingsEffect::WindowMaterial);
+    else if (prefs_) prefs_->Save();
 }
 
 void SettingsController::Language(std::wstring_view language_id) {

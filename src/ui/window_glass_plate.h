@@ -1,6 +1,7 @@
 #pragma once
 
 #include "host/render/tile_liquid_glass.h"
+#include "window_glass_settings.h"
 
 namespace pulse::ui {
 
@@ -15,6 +16,7 @@ class WindowGlassPlate {
         UINT width, height;
         float scale;
         bool dark;
+        WindowGlassSettings settings;
         bool operator==(const Key&) const = default;
     };
     Renderer live_, bake_;
@@ -25,7 +27,7 @@ class WindowGlassPlate {
 
 public:
     bool Draw(HWND hwnd, ID2D1DeviceContext* dc, ID2D1Bitmap1* source,
-              const D2D1_RECT_F& rect, float scale, bool dark) {
+              const D2D1_RECT_F& rect, float scale, bool dark, const WindowGlassSettings& settings) {
         MONITORINFO monitor{};
         monitor.cbSize = sizeof(monitor);
         POINT origin{};
@@ -41,7 +43,7 @@ public:
         const LONG h = std::max(1L, std::lround(size.height * cover));
         const Key key{source, origin.x - m.left + (w - (m.right - m.left)) / 2,
             origin.y - m.top + (h - (m.bottom - m.top)) / 2, w, h,
-            static_cast<UINT>(std::ceil(rect.right)), static_cast<UINT>(std::ceil(rect.bottom)), scale, dark};
+            static_cast<UINT>(std::ceil(rect.right)), static_cast<UINT>(std::ceil(rect.bottom)), scale, dark, settings};
         const bool stationary = key == last_;
         if (!stationary) {
             valid_ = false;
@@ -53,15 +55,21 @@ public:
             Microsoft::WRL::ComPtr<ID2D1Factory1> factory;
             target->GetFactory(base.GetAddressOf());
             if (FAILED(base.As(&factory))) return false;
-            const auto standard = [](bool dark_mode) {
-                desktop::model::BeautifySettings settings{};
-                desktop::model::ApplyGlassPreset(1, settings);
-                settings.dark_mode = dark_mode;
-                return desktop::render::MakeTileGlassConfig(settings, 8.0f);
-            };
-            static const Config light_config = standard(false);
-            static const Config dark_config = standard(true);
-            Config config = dark ? dark_config : light_config;
+            desktop::model::BeautifySettings optics{};
+            desktop::model::ApplyGlassPreset(static_cast<uint8_t>(settings.preset), optics);
+            optics.dark_mode = dark;
+            if (settings.custom) {
+                optics.glass_reference = false;
+                optics.glass_preset = 0;
+                optics.glass_thickness = static_cast<uint8_t>(settings.thickness);
+                optics.glass_ior_x100 = static_cast<uint16_t>(std::lround(settings.ior * 100));
+                optics.glass_dispersion = static_cast<uint8_t>(settings.dispersion);
+                optics.glass_glare = static_cast<uint8_t>(settings.glare);
+                optics.glass_glare_angle = static_cast<int16_t>(settings.angle);
+                optics.glass_frost = static_cast<uint8_t>(settings.frost);
+            }
+            Config config = desktop::render::MakeTileGlassConfig(optics, 8.0f);
+            config.tint.a *= settings.opacity / 60.0f;
             config.corner_radius_dip *= scale;
             config.bezel_min_dip *= scale;
             config.bezel_max_dip *= scale;

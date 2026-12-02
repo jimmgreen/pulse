@@ -251,6 +251,7 @@ public:
                 index::NetworkAgentClient& network, UiCallbacks callbacks);
     void ResetUi() noexcept;
     bool ui_bound() const noexcept { return prefs_ != nullptr; }
+    void GlassChoice(int hit);
     void WindowEffect(std::wstring_view effect_id);
     void AccentChoice(bool system_choice, uint32_t rgb);
     void RowHeight(int index);

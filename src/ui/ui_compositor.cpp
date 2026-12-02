@@ -823,6 +823,30 @@ Compositor* Compositor::FrameSourceUnder(HWND dialog, const RECT& area) {
     return nullptr;
 }
 
+IDXGISwapChain1* Compositor::DetachForeground() {
+    if (!transparentComposition_ || !compositionDevice_.get() || !compositionVisual_.get() ||
+        !compositionTarget_.get() || !swapChain_.get()) return nullptr;
+    if (FAILED(compositionTarget_->SetRoot(nullptr))) return nullptr;
+    compositionTarget_.reset();
+    compositionVisual_->SetContent(nullptr);
+    if (FAILED(compositionDevice_->Commit()) || FAILED(compositionDevice_->WaitForCommitCompletion())) {
+        RestoreForeground();
+        return nullptr;
+    }
+    full_next_ = true;
+    return swapChain_.get();
+}
+
+bool Compositor::RestoreForeground() {
+    if (!compositionDevice_.get() || !compositionVisual_.get() || !swapChain_.get()) return false;
+    if (!compositionTarget_.get() && FAILED(compositionDevice_->CreateTargetForHwnd(hwnd_,
+        composition_above_children_ ? TRUE : FALSE, &compositionTarget_))) return false;
+    full_next_ = true;
+    return SUCCEEDED(compositionVisual_->SetContent(swapChain_.get())) &&
+           SUCCEEDED(compositionTarget_->SetRoot(compositionVisual_.get())) &&
+           SUCCEEDED(compositionDevice_->Commit());
+}
+
 HRESULT Compositor::Present(const RECT* dirty) {
 #if defined(PULSE_PICKER_INPROCESS_PROOF)
     // Controlled proof only: the caller arms this after its second FileOk callback.

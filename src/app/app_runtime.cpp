@@ -3803,6 +3803,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     }
     FillChangePopover(s, vm);
     FillFolderSizes(s, vm);
+    vm.window_glass = s.appPrefs.window_glass;
     vm.window_effect = ui::WindowEffectFromId(s.appPrefs.window_effect);
     vm.background_image = s.appPrefs.background_image;
     vm.wallpaper_look = s.appPrefs.wallpaper_look;

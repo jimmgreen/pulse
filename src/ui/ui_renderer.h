@@ -29,6 +29,7 @@
 namespace pulse::ui {
 
 class WindowGlassPlate;
+class MainLiveGlass;
 
 class MainRenderer {
     friend struct TitleLayoutTestAccess;
@@ -1367,6 +1368,7 @@ private:
 
     WindowMaterial material_;
     std::shared_ptr<WindowGlassPlate> window_glass_;
+    std::shared_ptr<MainLiveGlass> live_glass_;
     std::optional<std::wstring> glass_wallpaper_;
     Compositor* compositor_ = nullptr;
     float expanded_overflow_px_ = 0.0f;

@@ -1,3 +1,7 @@
+#ifdef PULSE_WINDOW_GLASS
+#include "../ui/main_live_glass.h"
+#include "../ui/native_menu_surface.h"
+#endif
 #include "../ui/settings_page_ids.h"
 #include "extensions/native/command_contributions.h"
 #include "shell_cache_readers.h"
@@ -161,6 +165,24 @@ std::wstring TagLabel(l10n::StringId id, const std::wstring& name, size_t count 
 }
 } // namespace
 
+#ifdef PULSE_WINDOW_GLASS
+namespace {
+class MenuLiveGlass final : public ui::NativeMenuBackdrop {
+    ui::WindowLiveGlass glass_;
+    HWND hwnd_;
+    ui::WindowLiveGlassOptions options_;
+    bool dark_;
+public:
+    MenuLiveGlass(HWND hwnd, ui::WindowLiveGlassOptions options, bool dark)
+        : hwnd_(hwnd), options_(options), dark_(dark) {}
+    bool Update(UINT, UINT, float) noexcept override { return glass_.Apply(hwnd_, options_, dark_); }
+    bool PaintForeground(ID2D1DeviceContext*, const D2D1_RECT_F&, float, bool) noexcept override {
+        // The foreground bitmap is transparent here; rows and text paint over the live root.
+        return true;
+    }
+};
+}
+#endif
 bool EnsureMenu(AppState& s) {
     if (!s.menu) {
         s.menu = std::make_unique<ui::FluentMenu>();
@@ -169,6 +191,22 @@ bool EnsureMenu(AppState& s) {
             return false;
         }
     }
+#ifdef PULSE_WINDOW_GLASS
+    const bool liquid = !s.safeMode && s.appPrefs.window_effect == L"liquid-glass";
+    const bool live_menu = liquid && s.appPrefs.window_glass.menus && s.appPrefs.window_glass.rate &&
+                           !ui::IsHighContrast() && ui::SystemAllowsPopupAcrylic();
+    s.menu->SetSolidBackdrop(liquid && !live_menu);
+    if (live_menu) {
+        const auto options = ui::LiveGlassOptions(s.appPrefs.window_glass, s.scale);
+        s.menu->SetNativeAcrylic(true, [options, dark=s.darkMode](HWND hwnd) -> std::unique_ptr<ui::NativeMenuBackdrop> {
+            auto result = std::make_unique<MenuLiveGlass>(hwnd, options, dark);
+            if (!result->Update(0, 0, 0)) return {};
+            return result;
+        });
+    } else {
+        s.menu->SetNativeAcrylic(false);
+    }
+#endif
     s.menu->SetTheme(s.darkMode, s.accentColor);
     s.menu->SetRowHeightDip(static_cast<float>(app::MenuRowHeightDip(
         app::EffectiveRowHeightDip(s.appPrefs.row_height, s.appPrefs.ui_font_scale))));
@@ -6307,6 +6345,12 @@ void ApplyAppWindowChrome(AppState& s) {
     s.globalSearchWindow.SetAppearance(s.darkMode, effect, s.appPrefs.background_image, s.accentColor);
     // Any selected image takes over the window base: sampled as material for
     // Mica/Acrylic, drawn as-is when the effect is None.
+    if (effect == ui::WindowEffect::LiquidGlass && !s.safeMode) {
+        // The live WUC tree owns the backdrop. Do not stack native Mica below it.
+        ui::ApplyWindowEffect(s.hwnd, ui::WindowEffect::None, s.darkMode);
+        s.backdropActive = true;
+        return;
+    }
     const bool sample_image = !s.appPrefs.background_image.empty();
     if (sample_image) {
         ui::ApplyWindowEffect(s.hwnd, ui::WindowEffect::None, s.darkMode);
