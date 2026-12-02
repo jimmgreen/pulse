@@ -112,9 +112,11 @@ bool TreePath(const std::wstring& path) {
 
 // Rows the sidebar built that can open as a tree. Rows that already use the
 // chevron (a workspace, the favorites root, a group) keep it; a workspace's
-// numbered pane rows keep their own click.
+// numbered pane rows keep their own click; a starred file (built with the
+// "File" fallback, app_model.cpp) is no folder.
 bool TreeRoot(const ui::SidebarItem& item) {
     return !item.expandable && !item.tab_row && !item.is_tag && !item.workspace_empty &&
+           item.fallback_text != L"File" &&
            item.workspace_index < 0 && item.workspace_child_number <= 0 && TreePath(item.path);
 }
 
