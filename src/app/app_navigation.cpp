@@ -1785,6 +1785,9 @@ static void TraceArmEligibility(AppState& s, app::Tab& tab, const char* phase, u
     ExplorerTakeoverProbeNavigation(s, &tab, reason, gates);
 }
 static ListingRefresh ApplyWorkerResultData(AppCore& core, const app::WorkResult& res) {
+    // The sidebar tree's own reads: kept out of the store, which holds few
+    // folders and would drop one a pane comes back to.
+    if (TakeSidebarTreeRead(core, res.generation)) return {};
     if (res.error || res.authorized_listing) return {};
     ListingRefresh refresh;
     if (res.snapshot && !fs::IsVirtualPath(res.path)) {
@@ -2204,6 +2207,8 @@ void RefreshPath(AppState& s, const std::wstring& path, RefreshReason reason) {
 static void RefreshPathImpl(AppState& s, const std::wstring& path, RefreshReason reason, bool initial_arm) {
     const std::wstring normalized = fs::NormalizePath(path);
     if (!path.empty() && normalized.empty()) return;
+    // Open sidebar tree rows of this folder read it again (nothing watches them).
+    NoteSidebarTreeStale(s, normalized);
     std::vector<app::Tab*> tabs;
     ForEachPane(s, [&](app::Pane& pane) {
         app::Tab* tab = pane.ActiveTab();
@@ -2555,7 +2560,10 @@ static bool ApplyNotifiesToVisible(AppState& s, const std::wstring& path,
         any = true;
     });
     if (need_full) return false;
-    if (store_snap) s.store.Put(path, store_snap);
+    if (store_snap) {
+        s.store.Put(path, store_snap);
+        NoteSidebarTreeListing(s, path, store_snap);
+    }
     if (any) SyncQuickPreview(s);
     return any;
 }
