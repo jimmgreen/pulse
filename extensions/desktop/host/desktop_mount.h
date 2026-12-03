@@ -63,6 +63,7 @@ DesktopHierarchyInfo ProbeDesktopHierarchy() noexcept;
 std::vector<model::MonitorWorkArea> QueryMonitorWorkAreas();
 std::wstring DefaultSnapshotFilePath();
 std::wstring DefaultLayoutStateFilePath();
+void MountLog(const char* fmt, ...) noexcept;
 
 // Captures and restores Explorer desktop icon coordinates via CLSID_ShellWindows -> IFolderView2.
 bool CaptureNativeIconSnapshot(NativeIconSnapshot& out_snapshot, HRESULT* out_hr = nullptr);
@@ -148,7 +149,7 @@ public:
                MountHostCallbacks callbacks,
                const wchar_t* takeover_reg_key = desktop_takeover::kDefaultRecordKey);
 
-    void Unmount(bool restore_icon_positions) noexcept;
+    void Unmount(bool restore_icons) noexcept;
 
     HWND Hwnd() const noexcept { return hwnd_; }
     bool IsMounted() const noexcept { return mounted_; }

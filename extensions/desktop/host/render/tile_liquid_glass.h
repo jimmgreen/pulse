@@ -239,29 +239,6 @@ TileGlassConfig MakeTileGlassConfig(const model::BeautifySettings& settings,
                                     bool elevated_hover = false,
                                     bool energy_saver = false) noexcept;
 
-// Evaluates normalized convex superellipse bezel Snell refraction profile in [0, 1].
-// t = 0 at outer border (max bend), t = 1 at inner bezel edge (flat glass, 0 bend).
-float EvaluateTileSnellProfile(float t, float ior, float slope) noexcept;
-
-// Computes rounded-rectangle signed distance (negative inside) and outward unit normal.
-void TileRoundedRectSdfAndNormal(float px, float py, float hx, float hy, float r,
-                                 float& out_sdf, float& out_nx, float& out_ny) noexcept;
-
-// Computes background sampling padding margin in physical pixels.
-int ComputeTileGlassPaddingMargin(const TileGlassConfig& cfg, int w_px, int h_px, float dpi_scale) noexcept;
-
-// Draws dual-ring directional specular rim with optional cursor-tracking light origin (lx, ly in [0,1]).
-void DrawTileSpecularRim(ID2D1RenderTarget* rt,
-                         const D2D1_RECT_F& rect_dip,
-                         float corner_radius_dip,
-                         float stroke_width_dip,
-                         bool dark_appearance,
-                         float strength = 1.0f,
-                         bool clear_style = true,
-                         float specular_intensity = 0.85f,
-                         float light_norm_x = -1.0f,
-                         float light_norm_y = -1.0f);
-
 // Stateful GPU renderer for desktop tile Liquid Glass.
 // Executes exact macOS Tahoe optical pipeline via a single-pass custom HLSL D2D1 effect
 // (zero intermediate blur/displacement/composite surfaces, < 250 KB persistent atlas).
@@ -276,6 +253,7 @@ public:
     void EndFrame() noexcept;
     void Reset() noexcept;
     void TrimCaches() noexcept;
+    void TrimUnusedShadows() noexcept;
 
     size_t EffectSlotCount() const noexcept { return slots_.size(); }
     bool Unavailable() const noexcept { return unavailable_; }
@@ -331,6 +309,7 @@ private:
     };
     std::vector<ShadowEntry> shadow_cache_;
     uint64_t shadow_clock_ = 0;
+    uint64_t frame_start_shadow_clock_ = 0;
 };
 
 } // namespace pulse::desktop::render

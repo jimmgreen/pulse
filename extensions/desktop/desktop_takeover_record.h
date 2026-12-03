@@ -9,8 +9,10 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <sddl.h>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace desktop_takeover {
 
@@ -89,6 +91,57 @@ inline std::wstring ReadSz(HKEY root, const wchar_t* subkey, const wchar_t* name
     return buf;
 }
 
+inline std::wstring CurrentUserSidStringForTakeover() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return {};
+    DWORD needed = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &needed);
+    if (needed == 0) {
+        CloseHandle(token);
+        return {};
+    }
+    std::vector<BYTE> buffer(needed);
+    const BOOL ok = GetTokenInformation(token, TokenUser, buffer.data(), needed, &needed);
+    CloseHandle(token);
+    if (!ok) return {};
+    const auto* user = reinterpret_cast<const TOKEN_USER*>(buffer.data());
+    LPWSTR sid_str = nullptr;
+    if (!ConvertSidToStringSidW(user->User.Sid, &sid_str) || !sid_str) return {};
+    std::wstring out(sid_str);
+    LocalFree(sid_str);
+    return out;
+}
+
+inline bool IsNamedMutexHeldByOtherForTakeover(const std::wstring& mutex_name) noexcept {
+    if (mutex_name.empty()) return false;
+    HANDLE h = OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE, mutex_name.c_str());
+    if (!h) return false;
+    const DWORD wr = WaitForSingleObject(h, 0);
+    if (wr == WAIT_TIMEOUT) {
+        CloseHandle(h);
+        return true;
+    }
+    if (wr == WAIT_OBJECT_0 || wr == WAIT_ABANDONED) {
+        ReleaseMutex(h);
+    }
+    CloseHandle(h);
+    return false;
+}
+
+inline bool IsDefaultActiveHostMutexHeld() noexcept {
+    try {
+        const std::wstring sid = CurrentUserSidStringForTakeover();
+        if (sid.empty()) return false;
+        DWORD session_id = 0;
+        ProcessIdToSessionId(GetCurrentProcessId(), &session_id);
+        const std::wstring suffix = sid + L".S" + std::to_wstring(session_id);
+        if (IsNamedMutexHeldByOtherForTakeover(L"Local\\Pulse.DesktopHost.Active." + suffix)) return true;
+        return IsNamedMutexHeldByOtherForTakeover(L"Local\\Pulse.DesktopHost.TakeoverLock." + suffix);
+    } catch (...) {
+        return false;
+    }
+}
+
 } // namespace detail
 
 // Locates Explorer's native desktop SysListView32 across Win10, Win11 21H2-23H2
@@ -141,6 +194,33 @@ inline bool RecordActive(DWORD host_pid, bool hid_icons, const std::wstring& sna
     return ok;
 }
 
+// Records Active=1 and HostPid while preserving any existing HidIcons / ListViewHwnd recovery debt
+// (e.g., when SysListView32 was already hidden by a prior host during seamless single-instance handoff).
+inline bool RecordActivePreservingDebt(DWORD host_pid, const std::wstring& snapshot_path,
+                                       const wchar_t* reg_key = kDefaultRecordKey) noexcept {
+    const TakeoverState prev = ReadState(reg_key);
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, reg_key, 0, nullptr, 0, KEY_WRITE, nullptr, &key, nullptr) != ERROR_SUCCESS) {
+        return false;
+    }
+    const bool ok =
+        detail::WriteDword(key, L"Active", 1u) &&
+        detail::WriteDword(key, L"HidIcons", prev.hid_icons ? 1u : 0u) &&
+        detail::WriteQword(key, L"ListViewHwnd", prev.listview_hwnd) &&
+        detail::WriteDword(key, L"HostPid", host_pid) &&
+        RegSetValueExW(key, L"SnapshotPath", 0, REG_SZ,
+                       reinterpret_cast<const BYTE*>(snapshot_path.c_str()),
+                       static_cast<DWORD>((snapshot_path.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+    RegCloseKey(key);
+    return ok;
+}
+
+inline bool IsOwnedByProcess(const TakeoverState& st, DWORD pid,
+                             bool allow_zero_pid_if_active = false) noexcept {
+    if (st.host_pid == pid && pid != 0) return true;
+    return allow_zero_pid_if_active && st.host_pid == 0 && st.active;
+}
+
 inline void RecordIconsRestored(const wchar_t* reg_key = kDefaultRecordKey) noexcept {
     HKEY key = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, reg_key, 0, KEY_WRITE, &key) == ERROR_SUCCESS) {
@@ -185,6 +265,16 @@ inline void ClearActive(const wchar_t* reg_key = kDefaultRecordKey, bool remove_
         detail::WriteDword(key, L"CrashCount", 0u);
         RegCloseKey(key);
     }
+}
+
+inline bool ClearActiveIfOwned(DWORD owner_pid,
+                               const wchar_t* reg_key = kDefaultRecordKey,
+                               bool allow_zero_pid_if_active = false,
+                               bool remove_key = false) noexcept {
+    const TakeoverState st = ReadState(reg_key);
+    if (!IsOwnedByProcess(st, owner_pid, allow_zero_pid_if_active)) return false;
+    ClearActive(reg_key, remove_key);
+    return true;
 }
 
 // Explorer's "Show desktop icons" state, as SHGetSetSettings reports it (HideIcons).
@@ -243,6 +333,10 @@ inline bool RestoreDesktopIcons(const wchar_t* reg_key = kDefaultRecordKey) noex
 inline bool RecoverOrphanedTakeover(bool extension_enabled,
                                     const wchar_t* reg_key = kDefaultRecordKey,
                                     bool allow_live_desktop = true) noexcept {
+    if (allow_live_desktop && reg_key && wcscmp(reg_key, kDefaultRecordKey) == 0 &&
+        detail::IsDefaultActiveHostMutexHeld()) {
+        return false;
+    }
     const TakeoverState st = ReadState(reg_key);
     if (!st.active) return false;
     if (extension_enabled && detail::ProcessAlive(st.host_pid)) return false;

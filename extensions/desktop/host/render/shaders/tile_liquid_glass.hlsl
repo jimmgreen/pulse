@@ -44,52 +44,64 @@ float3 SampleFrost(float2 pos, float2 off, float4 uv1) {
 }
 
 float3 SampleFrosted9Tap(float2 pos, float2 off, float4 uv0, float4 uv1, float sigma, float frost_mix) {
-    float3 sharp_col = float3(0.0, 0.0, 0.0);
-    if (sigma <= 0.35) {
-        sharp_col = SampleSharp(pos, off, uv0);
+    float3 result = float3(0.0, 0.0, 0.0);
+    [branch]
+    if (frost_mix >= 0.998 && c_surface.w > 0.5) {
+        result = SampleFrost(pos, off, uv1);
     } else {
-        float step_px = clamp(sigma * 1.10, 0.6, 3.2);
-        const float ws = 0.23;
-        const float wc = 1.0 - 2.0 * ws;
-        const float w00 = wc * wc;
-        const float w10 = wc * ws;
-        const float w11 = ws * ws;
-        sharp_col =
-            SampleSharp(pos, off, uv0) * w00 +
-            (SampleSharp(pos, off + float2( step_px, 0.0), uv0) +
-             SampleSharp(pos, off + float2(-step_px, 0.0), uv0) +
-             SampleSharp(pos, off + float2(0.0,  step_px), uv0) +
-             SampleSharp(pos, off + float2(0.0, -step_px), uv0)) * w10 +
-            (SampleSharp(pos, off + float2( step_px,  step_px), uv0) +
-             SampleSharp(pos, off + float2(-step_px,  step_px), uv0) +
-             SampleSharp(pos, off + float2( step_px, -step_px), uv0) +
-             SampleSharp(pos, off + float2(-step_px, -step_px), uv0)) * w11;
-    }
-    float3 result = sharp_col;
-    if (frost_mix > 0.002 && c_surface.w > 0.5) {
-        float3 soft_col = SampleFrost(pos, off, uv1);
-        result = lerp(sharp_col, soft_col, frost_mix);
+        float3 sharp_col = float3(0.0, 0.0, 0.0);
+        if (sigma <= 0.35) {
+            sharp_col = SampleSharp(pos, off, uv0);
+        } else {
+            float step_px = clamp(sigma * 1.10, 0.6, 3.2);
+            const float ws = 0.23;
+            const float wc = 1.0 - 2.0 * ws;
+            const float w00 = wc * wc;
+            const float w10 = wc * ws;
+            const float w11 = ws * ws;
+            sharp_col =
+                SampleSharp(pos, off, uv0) * w00 +
+                (SampleSharp(pos, off + float2( step_px, 0.0), uv0) +
+                 SampleSharp(pos, off + float2(-step_px, 0.0), uv0) +
+                 SampleSharp(pos, off + float2(0.0,  step_px), uv0) +
+                 SampleSharp(pos, off + float2(0.0, -step_px), uv0)) * w10 +
+                (SampleSharp(pos, off + float2( step_px,  step_px), uv0) +
+                 SampleSharp(pos, off + float2(-step_px,  step_px), uv0) +
+                 SampleSharp(pos, off + float2( step_px, -step_px), uv0) +
+                 SampleSharp(pos, off + float2(-step_px, -step_px), uv0)) * w11;
+        }
+        result = sharp_col;
+        if (frost_mix > 0.002 && c_surface.w > 0.5) {
+            float3 soft_col = SampleFrost(pos, off, uv1);
+            result = lerp(sharp_col, soft_col, frost_mix);
+        }
     }
     return result;
 }
 
 float3 SampleBezel5Tap(float2 pos, float2 off, float4 uv0, float4 uv1, float sigma, float frost_mix) {
-    float3 sharp_col = float3(0.0, 0.0, 0.0);
-    if (sigma <= 0.45) {
-        sharp_col = SampleSharp(pos, off, uv0);
+    float3 result = float3(0.0, 0.0, 0.0);
+    [branch]
+    if (frost_mix >= 0.998 && c_surface.w > 0.5) {
+        result = SampleFrost(pos, off, uv1);
     } else {
-        float step_px = clamp(sigma * 1.05, 0.6, 3.0);
-        sharp_col =
-            SampleSharp(pos, off, uv0) * 0.36 +
-            (SampleSharp(pos, off + float2( step_px, 0.0), uv0) +
-             SampleSharp(pos, off + float2(-step_px, 0.0), uv0) +
-             SampleSharp(pos, off + float2(0.0,  step_px), uv0) +
-             SampleSharp(pos, off + float2(0.0, -step_px), uv0)) * 0.16;
-    }
-    float3 result = sharp_col;
-    if (frost_mix > 0.002 && c_surface.w > 0.5) {
-        float3 soft_col = SampleFrost(pos, off, uv1);
-        result = lerp(sharp_col, soft_col, frost_mix);
+        float3 sharp_col = float3(0.0, 0.0, 0.0);
+        if (sigma <= 0.45) {
+            sharp_col = SampleSharp(pos, off, uv0);
+        } else {
+            float step_px = clamp(sigma * 1.05, 0.6, 3.0);
+            sharp_col =
+                SampleSharp(pos, off, uv0) * 0.36 +
+                (SampleSharp(pos, off + float2( step_px, 0.0), uv0) +
+                 SampleSharp(pos, off + float2(-step_px, 0.0), uv0) +
+                 SampleSharp(pos, off + float2(0.0,  step_px), uv0) +
+                 SampleSharp(pos, off + float2(0.0, -step_px), uv0)) * 0.16;
+        }
+        result = sharp_col;
+        if (frost_mix > 0.002 && c_surface.w > 0.5) {
+            float3 soft_col = SampleFrost(pos, off, uv1);
+            result = lerp(sharp_col, soft_col, frost_mix);
+        }
     }
     return result;
 }
