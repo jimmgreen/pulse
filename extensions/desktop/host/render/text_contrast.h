@@ -87,14 +87,25 @@ inline float SolveGlassVeilAlpha(const Samples& samples, Srgb veil, uint32_t ink
         base[i] = {Unit(l + (c.r - l) * vib), Unit(l + (c.g - l) * vib), Unit(l + (c.b - l) * vib)};
     }
     const size_t rank = (count + 9) / 10 - 1;
+    const auto ink = FromArgb(ink_argb);
+    const float ink_alpha = static_cast<float>(ink_argb >> 24) / 255.0f;
+    const float opaque_ink_luma = ink_alpha == 1.0f ? RelativeLuminance(ink) : 0.0f;
     const auto passes = [&](float alpha) {
-        std::array<float, kMaxSamples> score{};
+        // The rank-th score meets the threshold iff at most rank scores miss it.
+        // Once either count is decisive the remaining samples cannot change the answer.
+        size_t hits_needed = count - rank;
+        size_t misses_needed = rank + 1;
         for (size_t i = 0; i < count; ++i) {
             const Srgb bg = SourceOver(base[i], veil, alpha);
-            score[i] = ContrastRatio(RelativeLuminance(bg), RelativeLuminance(SourceOver(bg, ink_argb)));
+            const float fg_luma = ink_alpha == 1.0f ? opaque_ink_luma :
+                RelativeLuminance(SourceOver(bg, ink, ink_alpha));
+            if (ContrastRatio(RelativeLuminance(bg), fg_luma) >= target) {
+                if (--hits_needed == 0) return true;
+            } else if (--misses_needed == 0) {
+                return false;
+            }
         }
-        std::nth_element(score.begin(), score.begin() + rank, score.begin() + count);
-        return score[rank] >= target;
+        return false;
     };
     if (passes(floor_alpha)) return floor_alpha;
     if (!passes(max_alpha)) return max_alpha;
