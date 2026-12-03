@@ -6,7 +6,9 @@
 #include <dwrite_3.h>
 
 #include <cstdint>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace pulse::ui { class Compositor; }
 
@@ -50,6 +52,25 @@ inline bool UseLumaTextForUi() noexcept { return CurrentTextRenderMode() == Text
 void SetUiFontScale(int percent) noexcept;
 int UiFontScalePercent() noexcept;
 float UiFontScale() noexcept;
+
+// Process-wide UI font family (Settings > Interface font). Empty keeps the
+// language default. Text and Display use the chosen family when DirectWrite
+// reports it as installed; Icon and Monospace never do. Callers recreate cached
+// formats after a change (Generation() moves when the family changes).
+void SetUiFontFamily(std::wstring family);
+std::wstring UiFontFamily();
+bool IsUiFontFamilyInstalled(IDWriteFactory2* factory, std::wstring_view family);
+
+// Installed UI-capable font families for the settings picker. The first entry
+// has an empty `family` and is displayed as "System default"; the rest carry
+// the family name in the system collection plus the name to show to the user.
+struct UiFontChoice {
+    std::wstring family;
+    std::wstring label;
+};
+const std::vector<UiFontChoice>& UiFontFamilies(IDWriteFactory2* factory);
+// Display name for `family`, or empty when it is not installed.
+std::wstring UiFontFamilyLabel(IDWriteFactory2* factory, std::wstring_view family);
 
 // Native EDIT controls hosted on Pulse surfaces (address bar and rename,
 // dialog fields, menu filters, Quick Look find) all use this font: the UI text

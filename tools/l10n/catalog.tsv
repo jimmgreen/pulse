@@ -5559,7 +5559,7 @@ SzTakeSummaryAsk	IDS_SZ_TAKE_SUMMARY_ASK	6855	已接管 {count} 种 · {name} �
 SzTakeSummaryDone	IDS_SZ_TAKE_SUMMARY_DONE	6856	已接管 {count} 种 · 全部完成	{count} taken over · all done	
 SecDescThemeColor	IDS_SEC_DESC_THEME_COLOR	6857	浅色深色、强调色和窗口材质。	Light or dark, the accent and the window material.	
 SecDescBackground	IDS_SEC_DESC_BACKGROUND	6858	背景图片和界面的透明程度。	A background picture and how see-through the interface is.	
-SecDescTextLanguage	IDS_SEC_DESC_TEXT_LANGUAGE	6859	界面语言、文字渲染和字号。	Interface language, text rendering and size.	
+SecDescTextLanguage	IDS_SEC_DESC_TEXT_LANGUAGE	6859	界面语言、文字渲染、字号和字体。	Interface language, text rendering, size and font.	介面語言、文字渲染、字號和字型。
 SecDescOpenSelect	IDS_SEC_DESC_OPEN_SELECT	6860	鼠标怎么打开文件，怎么选中多项。	How the mouse opens files and selects several.	
 SecDescVisibleItems	IDS_SEC_DESC_VISIBLE_ITEMS	6861	隐藏文件、系统文件和文件夹排在哪里。	Hidden and system files, and where folders go.	
 SecDescListLook	IDS_SEC_DESC_LIST_LOOK	6862	行高、斑马纹、日期写法和各种标记。	Row height, stripes, dates and marks.	
@@ -6692,3 +6692,9 @@ QuickPreviewUnavailable	IDS_QUICK_PREVIEW_UNAVAILABLE	8065	无法预览此文件
 QuickPreviewUnavailableHint	IDS_QUICK_PREVIEW_UNAVAILABLE_HINT	8066	按 Enter 用默认应用打开	Press Enter to open it in its default app	按 Enter 用預設應用程式開啟
 StoreSwitchToStoreBuild	IDS_STORE_SWITCH_TO_STORE_BUILD	8067	换成商店版	Switch to store build	換成商店版
 StoreInstallStoreBuild	IDS_STORE_INSTALL_STORE_BUILD	8068	安装商店版	Install store build	安裝商店版
+SettingsUiFontFamily	IDS_SETTINGS_UI_FONT_FAMILY	8069	界面字体	Interface font	介面字型
+SettingsUiFontFamilyDesc	IDS_SETTINGS_UI_FONT_FAMILY_DESC	8070	选择已安装字体，缺字时使用系统默认；立即生效	Font; missing text falls back. Applies now.	選擇已安裝字型，缺字時使用系統預設；立即生效
+UiFontSystemDefault	IDS_UI_FONT_SYSTEM_DEFAULT	8071	系统默认	System default	系統預設
+UiFontSearchPlaceholder	IDS_UI_FONT_SEARCH_PLACEHOLDER	8072	搜索字体	Search fonts	搜尋字型
+UiFontNoMatch	IDS_UI_FONT_NO_MATCH	8073	没有匹配的字体	No matching fonts	沒有符合的字型
+UiFontMissingDesc	IDS_UI_FONT_MISSING_DESC	8074	所选字体未安装，当前使用系统默认字体。	The selected font is not installed; the system default is in use.	所選字型未安裝，目前使用系統預設字型。

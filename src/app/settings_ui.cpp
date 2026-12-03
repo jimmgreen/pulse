@@ -24,9 +24,11 @@
 #include "ai_assistant_settings.h"
 #include "update_transport.h"
 #include "../ui/ui_renderer.h"
+#include "../ui/typography.h"
 #include <shellapi.h>
 #include <shlobj.h>
 #include <algorithm>
+#include <cwchar>
 #include <cwctype>
 #include <cmath>
 
@@ -63,12 +65,31 @@ int Dropdown(AppState& s, int index, std::vector<ui::FluentMenuItem> items) {
     return s.menu->TrackDropdown(
         {corners[0].x,corners[0].y,corners[1].x,corners[1].y},std::move(items));
 }
+// A settings dropdown with its own search field in the popup header. Unlike
+// the address bar's anchor field, the field and list must flip together when
+// the popup opens upward. Used for long lists such as installed fonts.
+int DropdownFiltered(AppState& s,int index,std::vector<ui::FluentMenuItem> items,
+                     ui::FluentMenu::FilterFn filter,I placeholder) {
+    if(!EnsureMenu(s)) return 0;
+    s.menu->SetTheme(s.darkMode,s.accentColor);
+    const auto r=s.renderer.SettingsDropdownBounds(BuildVm(s,false),index,
+        static_cast<float>(s.compositor.Width()),static_cast<float>(s.compositor.Height()));
+    POINT corners[]={{static_cast<LONG>(std::lround(r.left)),static_cast<LONG>(std::lround(r.top))},
+        {static_cast<LONG>(std::lround(r.right)),static_cast<LONG>(std::lround(r.bottom))}};
+    MapWindowPoints(s.hwnd,nullptr,corners,2);
+    s.menu->SetDropdownRect({corners[0].x,corners[0].y,corners[1].x,corners[1].y});
+    s.menu->SetFilterMinWidth((std::max)(static_cast<float>(r.right-r.left)/s.scale,200.0f));
+    s.menu->SetMaxVisibleRows(10);
+    s.menu->SetStableFilterHeight(true);
+    s.menu->SetFilterPlaceholder(l10n::Get(placeholder));
+    return s.menu->TrackPopup({corners[0].x,corners[1].y},std::move(items),std::move(filter));
+}
 struct SettingDestination { I title;int page;unsigned expanded; };
 constexpr SettingDestination destinations[]={
     // 0 外观
     {I::SettingsTheme,0,0},{I::SettingsThemeColor,0,0},{I::AccentCustomTitle,0,32},{I::SettingsWindowEffect,0,0},{I::SettingsFrameLook,0,0},{I::MenuAcrylic,0,0},
     {I::SettingsWallpaper,0,0},{I::SettingsWallpaperLook,0,0},{I::SettingsWallpaperBlur,0,0},
-    {I::SettingsLanguage,0,0},{I::SettingsTextRender,0,0},{I::SettingsUiFontSize,0,0},
+    {I::SettingsLanguage,0,0},{I::SettingsTextRender,0,0},{I::SettingsUiFontSize,0,0},{I::SettingsUiFontFamily,0,0},
     {I::NativeExtensionSettingsTitle,ui::kSettingsPageNativeExtensions,0},
     // 16 界面布局
     {I::SettingsPageUiLayout,ui::kSettingsPageUiLayout,0},{I::UilSecStart,ui::kSettingsPageUiLayout,0},{I::LayoutRowSidebar,ui::kSettingsPageUiLayout,0},
@@ -132,6 +153,7 @@ std::vector<ui::FluentMenuItem> FilterSettings(const std::wstring& query) {
         case I::SettingsLanguage: haystack += L" " + l10n::Get(I::SettingsLanguageDesc); break;
         case I::SettingsTextRender: haystack += L" " + l10n::Get(I::SettingsTextRenderDesc); break;
         case I::SettingsUiFontSize: haystack += L" " + l10n::Get(I::SettingsUiFontSizeDesc); break;
+        case I::SettingsUiFontFamily: haystack += L" " + l10n::Get(I::SettingsUiFontFamilyDesc); break;
         case I::SettingsClickOpen: haystack += L" " + l10n::Get(I::SettingsClickOpenDesc); break;
         case I::SettingsItemCheckboxes: haystack += L" " + l10n::Get(I::SettingsItemCheckboxesDesc); break;
         case I::SettingsDoubleClickInterval: haystack += L" " + l10n::Get(I::SettingsDoubleClickIntervalDesc); break;
@@ -754,6 +776,49 @@ bool HandleSettingsControl(AppState& s,const H& hit) {
                 item.enabled=ui::WindowEffectSupported(static_cast<ui::WindowEffect>(i));items.push_back(std::move(item));
             }
             int command=Dropdown(s,hit.index,std::move(items));if(command>=1 && command<=ui::kWindowEffectCount) s.settings.WindowEffect(ui::WindowEffectId(static_cast<ui::WindowEffect>(command-1)));
+        } else if(hit.index==7) {
+            const std::vector<ui::typography::UiFontChoice> families=
+                ui::typography::UiFontFamilies(s.compositor.DwriteFactory());
+            const std::wstring system_default=l10n::Get(I::UiFontSystemDefault);
+            const auto make_items=[&](const std::wstring& query) {
+                std::wstring needle=query;
+                std::transform(needle.begin(),needle.end(),needle.begin(),
+                    [](wchar_t c){ return static_cast<wchar_t>(towlower(c)); });
+                const auto matches=[&](const std::wstring& text) {
+                    if(needle.empty()) return true;
+                    std::wstring lower=text;
+                    std::transform(lower.begin(),lower.end(),lower.begin(),
+                        [](wchar_t c){ return static_cast<wchar_t>(towlower(c)); });
+                    return lower.find(needle)!=std::wstring::npos;
+                };
+                std::vector<ui::FluentMenuItem> items;
+                for(size_t i=0;i<families.size();++i) {
+                    const bool is_default=i==0;
+                    const std::wstring& label=is_default ? system_default : families[i].label;
+                    const std::wstring* family=is_default ? nullptr : &families[i].family;
+                    if(!matches(label) && (!family || !matches(*family)) &&
+                       !(is_default && (matches(L"system default") || matches(L"系统默认") ||
+                                        matches(L"default")))) continue;
+                    ui::FluentMenuItem item;
+                    item.command=static_cast<int>(i)+1;
+                    item.text=label;
+                    item.radio_group=true;
+                    item.radio=is_default ? s.appPrefs.ui_font_family.empty()
+                                          : _wcsicmp(s.appPrefs.ui_font_family.c_str(),family->c_str())==0;
+                    items.push_back(std::move(item));
+                }
+                if(items.empty()) {
+                    ui::FluentMenuItem none;
+                    none.text=l10n::Get(I::UiFontNoMatch);
+                    none.heading=true;
+                    none.enabled=false;
+                    items.push_back(std::move(none));
+                }
+                return items;
+            };
+            const int command=DropdownFiltered(s,hit.index,make_items(L""),make_items,I::UiFontSearchPlaceholder);
+            if(command>=1 && command<=static_cast<int>(families.size()))
+                s.settings.UiFontFamily(families[static_cast<size_t>(command-1)].family);
         } else {
             const I labels[]={I::LanguageSystem,I::LanguageZhCN,I::LanguageZhTW,I::LanguageEnUS};const wchar_t* ids[]={L"system",L"zh-CN",L"zh-TW",L"en-US"};
             constexpr int count=static_cast<int>(std::size(ids));

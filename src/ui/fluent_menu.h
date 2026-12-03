@@ -264,7 +264,7 @@ public:
     void SetHoverFirstOnOpen(bool hover_first) { hover_first_on_open_ = hover_first; }
     // Align the next TrackPopup to this screen rect (address bar). The filter
     // field covers the rect; results hang below. Cleared after the popup.
-    void SetAnchorRect(RECT screen_rc) { anchor_rect_ = screen_rc; anchor_to_rect_ = true; }
+    void SetAnchorRect(RECT screen_rc) { anchor_rect_ = screen_rc; anchor_to_rect_ = true; dropdown_ = false; }
     // Motion v2 "newmenu": the next popup grows out of this button (screen
     // px) - the container morphs from the button's pill, then rows fade in.
     void SetMorphFrom(RECT screen_rc) { morph_button_ = screen_rc; morph_next_ = true; }
@@ -272,7 +272,8 @@ public:
     // Cleared after use.
     // align_right lines the menu's right edge up with the control's.
     void SetDropdownRect(RECT screen_rc, bool prefer_above = false, bool align_right = false) {
-        dropdown_rect_ = screen_rc; dropdown_ = true; dropdown_above_ = prefer_above;
+        dropdown_rect_ = screen_rc; dropdown_ = true; anchor_to_rect_ = false;
+        dropdown_above_ = prefer_above;
         dropdown_right_ = align_right;
     }
     // Position the visible card at a screen point, excluding its transparent shadow.
@@ -286,6 +287,9 @@ public:
     // Limit the next popup's body to this many rows; wheel/keys reveal the rest.
     // Non-positive values preserve the ordinary unconstrained menu behavior.
     void SetMaxVisibleRows(int rows) { max_visible_rows_ = rows > 0 ? rows : 0; }
+    // Long filter lists: keep the popup body at its opening height while the
+    // query narrows, instead of resizing under the pointer on every keystroke.
+    void SetStableFilterHeight(bool stable) { stable_filter_height_ = stable; }
 
     // Borrow the search editor; show only results below its screen rect.
     void SetExternalFilterEdit(HWND edit) { external_edit_ = edit; }
@@ -469,6 +473,8 @@ private:
     int hover_row_ = -1;
     int hover_swatch_ = -1;
     int max_visible_rows_ = 0;
+    bool stable_filter_height_ = false;
+    float filter_body_floor_px_ = 0.0f;
     float scroll_y_ = 0.0f;
     float body_limit_px_ = 0.0f;
     bool overflow_ = false;

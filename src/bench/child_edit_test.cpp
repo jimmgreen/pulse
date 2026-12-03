@@ -2,11 +2,16 @@
 #include "../ui/FluentTokens.h"
 #include "../ui/ui_compositor.h"
 #include "../ui/typography.h"
+#include "../ui/icon_name_layout.h"
 #include "../ui/lumatext_renderer.h"
+#include "../common/localization.h"
 #include <cstdio>
 #include <string>
 #include <commctrl.h>
+#include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <cwctype>
 #include <iterator>
 #include <utility>
 
@@ -286,9 +291,146 @@ void CheckSelectionSync(pulse::ui::Compositor& compositor, HWND edit) {
     SetWindowPos(edit, nullptr, 0, 0, rect.right, rect.bottom, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     set_text(L"show 中文");
 }
+
+void CheckUiFontFamily(pulse::ui::Compositor& compositor) {
+    using namespace pulse::ui;
+    pulse::l10n::SetLanguage(L"zh-CN");
+    typography::SetUiFontScale(100);
+    typography::InvalidateCaches();
+    compositor.RecreateTextFormats(1.0f);
+
+    const auto& families = typography::UiFontFamilies(compositor.DwriteFactory());
+    bool unique = true, no_symbols = true;
+    std::wstring first_family;
+    for (size_t i = 1; i < families.size(); ++i) {
+        if (first_family.empty()) first_family = families[i].family;
+        std::wstring lower = families[i].family;
+        for (wchar_t& c : lower) c = static_cast<wchar_t>(std::towlower(c));
+        for (const wchar_t* marker : {L"wingdings", L"webdings", L"marlett", L"mdl2", L"icons", L"emoji"}) {
+            if (lower.find(marker) != std::wstring::npos) no_symbols = false;
+        }
+        for (size_t j = i + 1; j < families.size(); ++j) {
+            if (_wcsicmp(families[i].family.c_str(), families[j].family.c_str()) == 0) unique = false;
+        }
+    }
+    std::wprintf(L"[FONTS] count=%zu first=%s\n", families.size(),
+        first_family.empty() ? L"-" : first_family.c_str());
+    Check(families.size() > 10 && families.front().family.empty(),
+        "font picker lists installed families behind a system-default entry");
+    Check(unique, "font picker lists each family once");
+    Check(no_symbols, "font picker hides glyph and emoji families");
+
+    const std::wstring original = typography::UiFontFamily();
+    const std::uint64_t generation = typography::Generation();
+    IDWriteTextFormat* plain = nullptr;
+    typography::CreateTextFormat(compositor.DwriteFactory(), {typography::FontRole::Text, 14.0f}, &plain);
+    wchar_t plain_family[128]{};
+    if (plain) plain->GetFontFamilyName(plain_family, 128);
+    const float plain_advance = typography::MeasureAdvance(compositor.DwriteFactory(), plain, L"AVAVAVAV");
+    HFONT plain_edit = typography::CreateEditFont(1.0f);
+    LOGFONTW plain_edit_details{};
+    GetObjectW(plain_edit, sizeof(plain_edit_details), &plain_edit_details);
+    std::wprintf(L"[FONTS] default text=%s edit=%s\n", plain_family, plain_edit_details.lfFaceName);
+    Check(plain && plain_family[0] != 0 && std::wstring(plain_family) != L"Times New Roman",
+        "an empty setting keeps the language default family");
+
+    typography::SetUiFontFamily(L"Times New Roman");
+    Check(typography::Generation() > generation, "choosing a family bumps the format generation");
+    IDWriteTextFormat* custom = nullptr;
+    typography::CreateTextFormat(compositor.DwriteFactory(), {typography::FontRole::Text, 14.0f}, &custom);
+    wchar_t custom_family[128]{};
+    if (custom) custom->GetFontFamilyName(custom_family, 128);
+    const float custom_advance = typography::MeasureAdvance(compositor.DwriteFactory(), custom, L"AVAVAVAV");
+    std::wprintf(L"[FONTS] advance plain=%.3f custom=%.3f\n", plain_advance, custom_advance);
+    Check(custom && _wcsicmp(custom_family, L"Times New Roman") == 0,
+        "a chosen installed family reaches DirectWrite text");
+    Check(std::abs(custom_advance - plain_advance) > 0.5f,
+        "the chosen family changes measured advances");
+    HFONT edit_font = typography::CreateEditFont(1.0f);
+    LOGFONTW edit_details{};
+    Check(edit_font && GetObjectW(edit_font, sizeof(edit_details), &edit_details) == static_cast<int>(sizeof(edit_details)) &&
+        _wcsicmp(edit_details.lfFaceName, L"Times New Roman") == 0,
+        "native edit controls use the chosen family");
+    if (edit_font) DeleteObject(edit_font);
+
+    const std::wstring long_name =
+        L"2026年度结构设计施工图-地下车库-最终审核修改版本-第十二版-含变更说明.dwg";
+    const auto layout = [&](IDWriteTextFormat* format) {
+        return icon_name::LayoutIconName(&compositor, compositor.DwriteFactory(), format,
+            long_name, 150.0f, 2);
+    };
+    const auto fits = [&](const icon_name::IconNameLayout& truncated, IDWriteTextFormat* format) {
+        size_t start = 0;
+        const std::wstring& shown = truncated.shown;
+        while (start <= shown.size()) {
+            size_t end = shown.find(L'\u2028', start);
+            if (end == std::wstring::npos) end = shown.size();
+            if (end > start && typography::MeasureLine(&compositor, format,
+                    shown.substr(start, end - start)) > 150.0f + 0.5f) return false;
+            if (end == shown.size()) break;
+            start = end + 1;
+        }
+        return true;
+    };
+    const auto plain_layout = layout(compositor.FileNameFormat());
+    const auto custom_layout = layout(custom);
+    std::wprintf(L"[FONTS] long name plain=%zu custom=%zu truncated=%d/%d\n",
+        plain_layout.shown.size(), custom_layout.shown.size(),
+        plain_layout.truncated, custom_layout.truncated);
+    Check(plain_layout.truncated && custom_layout.truncated &&
+        fits(plain_layout, compositor.FileNameFormat()) && fits(custom_layout, custom),
+        "long filenames truncate to the widths of the family actually drawn");
+
+    typography::SetUiFontFamily(L"Pulse Missing Family 12345");
+    IDWriteTextFormat* missing = nullptr;
+    typography::CreateTextFormat(compositor.DwriteFactory(), {typography::FontRole::Text, 14.0f}, &missing);
+    wchar_t missing_family[128]{};
+    if (missing) missing->GetFontFamilyName(missing_family, 128);
+    Check(missing && _wcsicmp(missing_family, plain_family) == 0,
+        "an uninstalled family falls back to the original text family");
+    edit_font = typography::CreateEditFont(1.0f);
+    LOGFONTW missing_edit_details{};
+    if (edit_font) GetObjectW(edit_font, sizeof(missing_edit_details), &missing_edit_details);
+    std::wprintf(L"[FONTS] missing edit=%s plain=%s\n",
+        missing_edit_details.lfFaceName, plain_edit_details.lfFaceName);
+    Check(edit_font && _wcsicmp(missing_edit_details.lfFaceName, plain_edit_details.lfFaceName) == 0,
+        "native edits fall back with the same missing family");
+    if (edit_font) DeleteObject(edit_font);
+
+    if (!first_family.empty()) {
+        typography::SetUiFontFamily(first_family);
+        IDWriteTextFormat* applied = nullptr;
+        typography::CreateTextFormat(compositor.DwriteFactory(), {typography::FontRole::Text, 14.0f}, &applied);
+        wchar_t applied_family[128]{};
+        if (applied) applied->GetFontFamilyName(applied_family, 128);
+        Check(applied && _wcsicmp(applied_family, first_family.c_str()) == 0,
+            "an installed family is selectable by its registered name");
+        if (applied) applied->Release();
+    }
+
+    typography::SetUiFontFamily(original);
+    if (plain) plain->Release();
+    if (custom) custom->Release();
+    if (missing) missing->Release();
+    if (plain_edit) DeleteObject(plain_edit);
+}
 }
 int wmain(int argc, wchar_t** argv) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--ui-font-family") {
+        HWND host = CreateWindowW(L"STATIC", L"", WS_POPUP, -30000, -30000,
+            420, 220, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        pulse::ui::Compositor compositor;
+        Check(host && compositor.Init(host), "initialize the font-family test compositor");
+        if (host && compositor.DwriteFactory()) {
+            compositor.RecreateTextFormats(1.0f);
+            CheckUiFontFamily(compositor);
+        }
+        if (host) DestroyWindow(host);
+        CoUninitialize();
+        std::printf("FAILURES=%d\n", failures);
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::wstring_view(argv[1]) == L"--wrapped-selection") {
         HWND host = CreateWindowW(L"STATIC", L"", WS_POPUP, -30000, -30000,
             420, 220, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);

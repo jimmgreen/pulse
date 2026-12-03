@@ -1,6 +1,7 @@
 #include "../common/windows_compat.h"
 #include "ui_renderer.h"
 #include "ui_renderer_internal.h"
+#include "typography.h"
 #include "tab_shape.h"
 #include "window_helpers.h"
 #include "ai_panel_icons.h"
@@ -449,8 +450,8 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         
         const I effects[]={I::EffectNone,I::EffectAcrylic,I::EffectMica,I::EffectMicaAlt};
         const I languages[]={I::LanguageSystem,I::LanguageZhCN,I::LanguageZhTW,I::LanguageEnUS};
-        const auto dropdown=[&](D2D1_RECT_F r,D2D1_RECT_F c,I title,I desc,const std::wstring& value,int id) {
-            label(r,l10n::Get(title),l10n::Get(desc),id==0 ? L"\xE81E" : L"\xE775",c.left<r.left+100*scale_ ? r.right-16*scale_ : c.left-12*scale_);
+        const auto dropdown=[&](D2D1_RECT_F r,D2D1_RECT_F c,I title,I desc,const std::wstring& value,int id,const wchar_t* icon=nullptr) {
+            label(r,l10n::Get(title),l10n::Get(desc),icon ? icon : (id==0 ? L"\xE81E" : L"\xE775"),c.left<r.left+100*scale_ ? r.right-16*scale_ : c.left-12*scale_);
             fluent::ButtonSpec control{};
             control.bounds=c; control.text=value; control.drop_down=true;
             control.state.hovered=IsHovered(vm,H::SettingsDropdown,id);
@@ -517,6 +518,22 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         segmented(lay.text_render_card,lay.text_render_row,text_render,text_render_values,vm.settings_text_render,H::SettingsTextRender,I::SettingsTextRender,I::SettingsTextRenderDesc,3,L"\xE8D2");
         const I ui_font_size[]={I::UiFontSmall,I::UiFontDefault,I::UiFontLarge,I::UiFontLarger};const int ui_font_size_values[]={90,100,112,125};
         segmented(lay.ui_font_size_card,lay.ui_font_size_row,ui_font_size,ui_font_size_values,vm.settings_ui_font_scale,H::SettingsUiFontSize,I::SettingsUiFontSize,I::SettingsUiFontSizeDesc,4,L"\xE8E9");
+        {
+            std::wstring family=l10n::Get(I::UiFontSystemDefault);
+            I family_desc=I::SettingsUiFontFamilyDesc;
+            if(!vm.settings_ui_font_family.empty()) {
+                std::wstring family_label=typography::UiFontFamilyLabel(compositor_->DwriteFactory(),vm.settings_ui_font_family);
+                if(family_label.empty()) {
+                    // Still selected but no longer installed: show what is
+                    // stored and say the default face is drawing instead.
+                    family=vm.settings_ui_font_family;
+                    family_desc=I::UiFontMissingDesc;
+                } else {
+                    family=std::move(family_label);
+                }
+            }
+            dropdown(lay.ui_font_family_card,lay.ui_font_family_choice,I::SettingsUiFontFamily,family_desc,family,7,L"\xE8D2");
+        }
         if(lay.wallpaper_card.bottom>lay.wallpaper_card.top) {
         const auto& preview = lay.wallpaper_preview;
         MakeBrush(dc, theme.fill_hover, brFillHover_);

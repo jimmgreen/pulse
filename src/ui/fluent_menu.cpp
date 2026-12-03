@@ -840,8 +840,12 @@ LRESULT CALLBACK FluentMenu::MenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
 float FluentMenu::BodyHeightPx() const {
     if (overflow_) return body_limit_px_;
     if (max_visible_rows_ <= 0) return static_cast<float>(model_.HeightPx());
-    return std::min(body_limit_px_ > 0 ? body_limit_px_ : static_cast<float>(model_.HeightPx()),
+    const float desired = std::min(
+        body_limit_px_ > 0 ? body_limit_px_ : static_cast<float>(model_.HeightPx()),
         model_.RowTopPx(std::min(max_visible_rows_, model_.Count())) + 4.0f * scale_);
+    return stable_filter_height_ && filter_fn_
+        ? (std::max)(desired, filter_body_floor_px_)
+        : desired;
 }
 
 float FluentMenu::ViewportPx() const {
@@ -2910,6 +2914,7 @@ int FluentMenu::TrackPopup(POINT screen_pt, std::vector<FluentMenuItem> items,
     std::erase_if(icon_bitmaps_, [](const IconBitmap& entry) { return !entry.bitmap.get(); });
     filter_fn_ = std::move(filter);
     filter_query_ = initial_filter_text_;
+    filter_body_floor_px_ = 0.0f;
     filter_committed_ = false;
     filter_composing_ = false;
     forward_tab_key_ = false;
@@ -2952,6 +2957,8 @@ int FluentMenu::TrackPopup(POINT screen_pt, std::vector<FluentMenuItem> items,
     result_ = 0;
     animating_out_ = false;
     LayoutWindow(screen_pt);
+    if (stable_filter_height_ && filter_fn_ && max_visible_rows_ > 0)
+        filter_body_floor_px_ = BodyHeightPx();
     if (selected_row >= 0 && Scrollable()) {
         const float bottom = model_.RowTopPx(selected_row) + model_.RowHeightPx(selected_row);
         scroll_y_ = std::clamp(bottom - ViewportPx(), 0.0f, MaxScrollPx());
@@ -3060,6 +3067,8 @@ int FluentMenu::TrackPopup(POINT screen_pt, std::vector<FluentMenuItem> items,
     filter_min_width_ = 0.0f;
     empty_filter_keys_.clear();
     max_visible_rows_ = 0;
+    stable_filter_height_ = false;
+    filter_body_floor_px_ = 0.0f;
     scroll_y_ = 0.0f;
     overflow_ = false;
     bar_hot_ = false;

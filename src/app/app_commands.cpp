@@ -6786,6 +6786,15 @@ void ApplySettingsEffects(AppState& s, app::SettingsEffect effects) {
         s.renderer.InvalidateTypography();
         RefreshEditFonts(s);
     }
+    if (app::HasEffect(effects, app::SettingsEffect::UiFontFamily)) {
+        ui::typography::SetUiFontFamily(s.appPrefs.ui_font_family);
+        // Every format, measurement and fitted filename still describes the
+        // old face. Recreate before the next frame so truncation is measured
+        // with the widths that will actually be drawn.
+        s.compositor.RecreateTextFormats(s.scale);
+        s.renderer.InvalidateTypography();
+        RefreshEditFonts(s);
+    }
     if (app::HasEffect(effects, app::SettingsEffect::RowHeight) ||
         app::HasEffect(effects, app::SettingsEffect::UiFontSize)) {
         const int row_height = app::EffectiveRowHeightDip(s.appPrefs.row_height, s.appPrefs.ui_font_scale);
