@@ -35,6 +35,9 @@
 
 namespace pulse::ui {
 
+// Three layouts for the context menu's edit-action strip, in settings order.
+enum class SwatchButtonStyle : unsigned char { None = 0, Wide = 1, Narrow = 2 };
+
 struct FluentMenuSwatch {
     int command = 0;
     D2D1_COLOR_F color{};
@@ -45,6 +48,10 @@ struct FluentMenuSwatch {
     std::wstring glyph;
     wchar_t mnemonic = 0;          // keyboard access key (case-insensitive), 0 = none
     std::wstring label;
+    // Context menu's action strip: draw the glyph with `label` beneath it
+    // (File Explorer command-bar style) at one of two widths; None is the
+    // original compact icon-only strip.
+    SwatchButtonStyle button_style = SwatchButtonStyle::None;
     fluent::MenuPictogram pictogram = fluent::MenuPictogram::None;
     bool custom_color = false;   // color-wheel dot that opens a custom picker
 };
@@ -193,6 +200,8 @@ public:
     // owner: main window. compositor supplies the D2D device + DWrite factory
     // (drawing happens on the UI thread between its own BeginDraw/EndDraw).
     bool Create(HWND owner, Compositor* compositor, float scale);
+    void SetScale(float scale);
+    float Scale() const noexcept { return scale_; }
     void SetTheme(bool dark, D2D1_COLOR_F accent);
     void SetGlassSurface(bool enabled) { glass_surface_ = enabled; }
     void SetNativeAcrylic(bool enabled, NativeMenuSurface::BackdropFactory factory = {}) {
@@ -270,8 +279,10 @@ public:
     void SetMorphFrom(RECT screen_rc) { morph_button_ = screen_rc; morph_next_ = true; }
     // Align below its control, or centered above an icon; flip at screen edges.
     // Cleared after use.
-    void SetDropdownRect(RECT screen_rc, bool prefer_above = false) {
+    // align_right lines the menu's right edge up with the control's.
+    void SetDropdownRect(RECT screen_rc, bool prefer_above = false, bool align_right = false) {
         dropdown_rect_ = screen_rc; dropdown_ = true; dropdown_above_ = prefer_above;
+        dropdown_right_ = align_right;
     }
     // Position the visible card at a screen point, excluding its transparent shadow.
     static POINT CardOrigin(POINT point) { return {point.x - kShadowMargin, point.y - kShadowMargin}; }
@@ -368,6 +379,9 @@ private:
     void PresentSub(BYTE alpha);
     bool TickSubMotion();            // flyout fade/slide or glide; true while running
     void HideSubWindow();
+    HMONITOR TargetMonitor(POINT screen_pt) const noexcept;
+    void ApplyScale(float scale, UINT dpi);
+    void SyncScaleForMonitor(HMONITOR monitor);
     void LayoutWindow(POINT screen_pt);
     void RefreshFilter();
     int RunModalLoop();
@@ -414,6 +428,7 @@ private:
     Compositor* compositor_ = nullptr;
     fluent::Painter painter_;
     float scale_ = 1.0f;
+    UINT scale_dpi_ = 0; // owner/target monitor DPI when scale_ was last applied
     bool dark_ = false;
     D2D1_COLOR_F accent_{};
 
@@ -438,6 +453,7 @@ private:
     RECT dropdown_rect_{};
     bool dropdown_ = false;
     bool dropdown_above_ = false;
+    bool dropdown_right_ = false;
     POINT popup_pt_{};
     bool top_center_ = false;
     bool topmost_ = false;

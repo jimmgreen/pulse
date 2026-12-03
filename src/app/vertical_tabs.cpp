@@ -74,6 +74,10 @@ void ApplyVerticalTabs(AppState& s, ui::WindowViewModel& vm) {
         chrome.tray_open = StagingShelfVisible(s) || s.trayView.open;
     }
     s.renderer.SetUiChrome(chrome);
+    // Two bands: one pane, commands in the address row; split panes keep their titles.
+    // (BuildVm fills the pane slots after this, so ask the layout itself.)
+    const app::LayoutTab* live = LiveLayout(static_cast<const AppState&>(s));
+    s.renderer.SetPaneHeaderFolded(s.renderer.InlineCommands() && live && live->VisiblePanes().size() <= 1);
     s.renderer.SetDetailsPanelHeight(static_cast<float>(s.appPrefs.details_bottom_height));
     // 精简侧边栏: places, favorites, this PC, network (and the tabs group);
     // workspaces, saved searches and tags stay in the full sidebar.
@@ -83,6 +87,19 @@ void ApplyVerticalTabs(AppState& s, ui::WindowViewModel& vm) {
             if (!group.tabs_section && (id == app::SidebarSectionId::Workspaces ||
                 id == app::SidebarSectionId::SavedSearches || id == app::SidebarSectionId::Tags))
                 group.hidden = true;
+        }
+    }
+    // Two bands (v7): 此电脑 reads 位置, drives sit on one row each with a small
+    // usage bar, and the recycle bin's size moves to its tooltip.
+    if (!in_settings && s.renderer.InlineCommands()) {
+        const std::wstring recycle = app::MakeRecyclePath();
+        for (auto& group : vm.sidebar) {
+            if (!group.tabs_section && static_cast<app::SidebarSectionId>(group.id) == app::SidebarSectionId::Drives)
+                group.header = l10n::Get(l10n::StringId::Location);
+            for (auto& item : group.items) {
+                if (item.is_drive) item.drive_compact = true;
+                if (item.path == recycle) item.detail.clear();
+            }
         }
     }
     s.renderer.SetSidebarCollapsed(s.appPrefs.sidebar_collapsed);

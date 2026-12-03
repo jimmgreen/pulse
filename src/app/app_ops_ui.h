@@ -96,6 +96,9 @@ std::vector<ui::FluentMenuItem> BuildOperationHistoryMenu(AppState& s, const std
 void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog);
 void NoteOperationFinishedFailure(AppState& s, const ops::FinishedTask& finished);
 void DeferOperationAutoShow(AppState& s);
+// WM_OPEN_FAILED: what the open thread could not open, in a Pulse dialog
+// (a file whose default app failed also gets "open with another app").
+void ShowOpenFailures(AppState& s);
 // Makes `to` the window that shows file operations (multi-window M4c, plan
 // §8.1): ops notifications and shell dialogs go to it, and the progress
 // window's state moves along, shown there without focus if it was showing.

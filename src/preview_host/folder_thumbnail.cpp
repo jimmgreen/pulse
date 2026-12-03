@@ -2,6 +2,7 @@
 #include "shell_bitmap.h"
 #include "shared_image_file.h"
 #include "../common/fast_bmp_thumb.h"
+#include "../common/folder_card_pictures.h"
 #include "../fs/cloud_state.h"
 #include <objidl.h>
 #include <gdiplus.h>
@@ -105,15 +106,7 @@ std::wstring Extension(const std::wstring& path) {
     std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
     return ext;
 }
-bool InList(const std::wstring& ext, const wchar_t* list) {
-    return !ext.empty() && std::wstring(list).find(ext + L";") != std::wstring::npos;
-}
-int Rank(const std::wstring& name) {
-    const auto ext = Extension(name);
-    if (InList(ext, L".jpg;.jpeg;.png;.bmp;.gif;.webp;.tif;.tiff;.heic;.heif;.avif;.ico;")) return 0;
-    if (InList(ext, L".mp4;.mkv;.avi;.mov;.wmv;.webm;.m4v;.mpeg;.mpg;")) return 1;
-    return 2;
-}
+int Rank(const std::wstring& name) { return ::pulse::FolderCardPictureRank(name); }
 bool LocalFolder(std::wstring path, WIN32_FILE_ATTRIBUTE_DATA& info) {
     const std::wstring original = path;
     if (path.starts_with(L"\\\\?\\UNC\\")) return false;
@@ -471,10 +464,54 @@ bool Render(std::vector<Picture>& pictures, UINT cap, bool single, std::vector<u
     Gdiplus::Pen outline(Gdiplus::Color(46,150,90,0),1.0f); g.DrawPath(&outline,&front);
     g.Flush(Gdiplus::FlushIntentionSync); return g.GetLastStatus() == Gdiplus::Ok;
 }
+// Folder card style: the first picture, cropped to the card (5:4), fills the
+// top four fifths; below it, in the left quarter, a blurred copy for the
+// frosted flap. MainRenderer::DrawFolderCard builds the glass card from the
+// two (bitmap brushes, no live blur). The gap rows repeat the cover's last
+// row, so sampling at the card's bottom edge never bleeds.
+bool RenderCard(Picture& pic, UINT cap, std::vector<uint8_t>& out) {
+    if (pic.data.empty() || !pic.width || !pic.height || cap < 32 || !EnsureGdiPlusStarted()) return false;
+    const INT side = static_cast<INT>(cap);
+    const INT cover_h = (side * 4 + 2) / 5, mini_top = cover_h + 2;
+    const INT mini_w = std::max<INT>(8, side / 4), mini_h = side - mini_top;
+    Gdiplus::Bitmap image(static_cast<INT>(pic.width), static_cast<INT>(pic.height),
+        static_cast<INT>(pic.width * 4), PixelFormat32bppPARGB, pic.data.data());
+    const float pw = static_cast<float>(pic.width), ph = static_cast<float>(pic.height);
+    const float fit = std::max(static_cast<float>(side) / pw, static_cast<float>(cover_h) / ph);
+    const float sw = static_cast<float>(side) / fit, sh = static_cast<float>(cover_h) / fit;
+    const float sx = (pw - sw) / 2, sy = (ph - sh) / 2;
+    out.assign(size_t(cap) * cap * 4, 0);
+    {
+        Gdiplus::Bitmap bitmap(side, side, side * 4, PixelFormat32bppPARGB, out.data());
+        Gdiplus::Graphics g(&bitmap);
+        g.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+        Gdiplus::ImageAttributes wrap; wrap.SetWrapMode(Gdiplus::WrapModeTileFlipXY);
+        g.DrawImage(&image, Gdiplus::RectF(0.0f, 0.0f, static_cast<float>(side), static_cast<float>(cover_h)),
+            sx, sy, sw, sh, Gdiplus::UnitPixel, &wrap);
+        // A free blur: the picture shrunk to 24x19, stretched back bilinearly.
+        Gdiplus::Bitmap tiny(24, 19, PixelFormat32bppPARGB);
+        {
+            Gdiplus::Graphics t(&tiny);
+            t.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
+            t.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+            t.DrawImage(&image, Gdiplus::RectF(0.0f, 0.0f, 24.0f, 19.0f), sx, sy, sw, sh, Gdiplus::UnitPixel, &wrap);
+        }
+        g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBilinear);
+        g.DrawImage(&tiny, Gdiplus::Rect(0, mini_top, mini_w, mini_h), 0, 0, 24, 19, Gdiplus::UnitPixel, &wrap);
+        g.Flush(Gdiplus::FlushIntentionSync);
+        if (g.GetLastStatus() != Gdiplus::Ok) return false;
+    }
+    for (INT y = cover_h; y < mini_top; ++y)
+        std::copy_n(out.data() + size_t(cover_h - 1) * cap * 4, size_t(cap) * 4, out.data() + size_t(y) * cap * 4);
+    return true;
+}
 } // namespace
 
 bool DecodeFolderThumbnail(const std::wstring& path, UINT pixels, std::vector<uint8_t>& bgra,
-    UINT& width, UINT& height, UINT& stride, bool single, bool force_refresh) {
+    UINT& width, UINT& height, UINT& stride, bool single, bool force_refresh, bool card,
+    const std::wstring& cover) {
     SetLastError(ERROR_SUCCESS);
     bool timed_out = false;
     struct ResultError {
@@ -503,26 +540,44 @@ bool DecodeFolderThumbnail(const std::wstring& path, UINT pixels, std::vector<ui
         return GetTickCount64() >= deadline;
     };
     std::vector<Entry> entries;
-    FindHandle find{INVALID_HANDLE_VALUE};
-    WIN32_FIND_DATAW data{};
-    Trace("enumerate_begin");
-    find.value = FindFirstFileExW((fs::path(path)/L"*").c_str(), FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, 0);
-    if (find.value == INVALID_HANDLE_VALUE) return false;
-    unsigned visited = 0;
-    do {
-        if (++visited > 200) break;
-        if (Expired()) return Timeout();
-        if (data.dwFileAttributes & (kSkip | FILE_ATTRIBUTE_DIRECTORY)) continue;
+    // 封面图片: the picture the user chose is the only candidate (it may live
+    // anywhere local); a missing, hidden or non-picture file fails like an
+    // empty folder, and the UI draws its texture card.
+    std::wstring source = path;
+    if (card && !cover.empty()) {
+        const fs::path picture(cover);
+        WIN32_FILE_ATTRIBUTE_DATA parent{};
+        if (!LocalFolder(picture.parent_path().wstring(), parent)) return false;
+        WIN32_FIND_DATAW data{};
+        FindHandle one{FindFirstFileExW(picture.c_str(), FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, 0)};
+        if (one.value == INVALID_HANDLE_VALUE || (data.dwFileAttributes & (kSkip | FILE_ATTRIBUTE_DIRECTORY)) ||
+            Rank(data.cFileName) >= 2) return false;
         entries.push_back({data.cFileName, data, Rank(data.cFileName)});
-    } while (FindNextFileW(find.value, &data));
-    Trace("enumerate_end", entries.size());
-    std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
-        if (a.rank != b.rank) return a.rank < b.rank;
-        return CompareStringOrdinal(a.name.c_str(),-1,b.name.c_str(),-1,TRUE) == CSTR_LESS_THAN;
-    });
+        source = picture.parent_path().wstring();
+    } else {
+        FindHandle find{INVALID_HANDLE_VALUE};
+        WIN32_FIND_DATAW data{};
+        Trace("enumerate_begin");
+        find.value = FindFirstFileExW((fs::path(path)/L"*").c_str(), FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, 0);
+        if (find.value == INVALID_HANDLE_VALUE) return false;
+        unsigned visited = 0;
+        do {
+            if (++visited > 200) break;
+            if (Expired()) return Timeout();
+            if (data.dwFileAttributes & (kSkip | FILE_ATTRIBUTE_DIRECTORY)) continue;
+            entries.push_back({data.cFileName, data, Rank(data.cFileName)});
+        } while (FindNextFileW(find.value, &data));
+        Trace("enumerate_end", entries.size());
+        std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
+            if (a.rank != b.rank) return a.rank < b.rank;
+            return CompareStringOrdinal(a.name.c_str(),-1,b.name.c_str(),-1,TRUE) == CSTR_LESS_THAN;
+        });
+    }
     uint64_t key = HashText(1469598103934665603ull, path);
     key = HashBytes(key, &cap, sizeof(cap)); key = HashBytes(key, &single, sizeof(single));
     constexpr unsigned style = 6; key = HashBytes(key, &style, sizeof(style));
+    if (card) { constexpr unsigned card_style = 2; key = HashBytes(key, &card_style, sizeof(card_style)); }
+    if (card && !cover.empty()) key = HashText(key, cover);
     uint64_t signature = HashBytes(key, &directory.ftLastWriteTime, sizeof(FILETIME));
     for (const auto& entry : entries) {
         signature = HashText(signature, entry.name);
@@ -546,8 +601,8 @@ bool DecodeFolderThumbnail(const std::wstring& path, UINT pixels, std::vector<ui
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory)))) return false;
     Trace("wic_factory_end");
     std::vector<Picture> pictures;
-    const size_t count = single ? 1 : 3;
-    const UINT card_cap = std::clamp<UINT>((cap * (single ? 176u : 150u) + 255u) / 256u, 32u, cap);
+    const size_t count = single || card ? 1 : 3;
+    const UINT card_cap = card ? cap : std::clamp<UINT>((cap * (single ? 176u : 150u) + 255u) / 256u, 32u, cap);
     ComPtr<IThumbnailCache> thumb_cache;
     IThumbnailCache* raw_thumb_cache = nullptr;
     bool thumb_cache_attempted = false;
@@ -555,10 +610,11 @@ bool DecodeFolderThumbnail(const std::wstring& path, UINT pixels, std::vector<ui
     unsigned candidate_index = 0;
     for (const auto& entry : entries) {
         if (pictures.size() >= count) break;
+        if (card && entry.rank >= 2) break;  // a card shows a picture or nothing (sorted by rank)
         if (Expired()) return Timeout();
         Trace("candidate_begin", (uint64_t(candidate_index++) << 32) | static_cast<unsigned>(entry.rank));
         Picture picture;
-        const auto file = (fs::path(path)/entry.name).wstring();
+        const auto file = (fs::path(source)/entry.name).wstring();
         if (entry.rank < 2) {
             const std::wstring ext = Extension(entry.name);
             const bool fast_local_bmp = entry.rank == 0 && (ext == L".bmp" || ext == L".dib") &&
@@ -588,7 +644,8 @@ bool DecodeFolderThumbnail(const std::wstring& path, UINT pixels, std::vector<ui
         Trace("candidate_complete", pictures.size());
     }
     Trace("render_begin", pictures.size());
-    const bool made = !pictures.empty() && Render(pictures,cap,single,bgra);
+    const bool made = !pictures.empty() &&
+        (card ? RenderCard(pictures[0], cap, bgra) : Render(pictures,cap,single,bgra));
     Trace("render_end", made);
     if (!made) bgra.clear();
     if (!root.empty()) SaveCache(cache_file,signature,cap,bgra);

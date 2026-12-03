@@ -9,6 +9,7 @@
 #include <utility>
 #include <windows.h>
 #include "../ui_tree.h"
+#include "../../../ui/extension_dock_types.h"
 #include <optional>
 namespace pulse::extensions::native {
 class DiagnosticsSink;
@@ -19,6 +20,8 @@ class UiAdapter {
     UiAdapter(const UiAdapter &) = delete;
     UiAdapter &operator=(const UiAdapter &) = delete;
     void SetDiagnostics(std::shared_ptr<DiagnosticsSink> sink);
+    void SetPackageId(std::string package_id);
+    void SetTabIcon(uint32_t icon_id);
     PulseStatus QueryModel(uint32_t version, void *table, uint32_t size);
     PulseStatus QueryEvents(uint32_t version, void *table, uint32_t size);
     PulseStatus QueryData(uint32_t version, void *table, uint32_t size);
@@ -31,23 +34,49 @@ class UiAdapter {
             if (!IsWindow(owner)) return {};
             const float width = static_cast<float>(target->compositor.Width());
             const float height = static_cast<float>(target->compositor.Height());
-            const auto rect = placement == PULSE_UI_MOUNT_SIDEBAR
-                ? target->renderer.ExtensionDockRect(width, height) : target->renderer.ContentRect(width, height);
+            const auto dock_rect = [&](int dock_override) -> D2D1_RECT_F {
+                if constexpr (requires { target->renderer.ExtensionDockRectFor(width, height, dock_override); }) {
+                    return target->renderer.ExtensionDockRectFor(width, height, dock_override);
+                } else {
+                    (void)dock_override;
+                    return target->renderer.ExtensionDockRect(width, height);
+                }
+            };
+            D2D1_RECT_F rect{};
+            if (placement == PULSE_UI_MOUNT_SIDEBAR) {
+                rect = dock_rect(-1);
+            } else if (placement == PULSE_UI_MOUNT_SIDEBAR_RIGHT) {
+                rect = dock_rect(0);
+            } else if (placement == PULSE_UI_MOUNT_BOTTOM) {
+                rect = dock_rect(1);
+            } else {
+                rect = target->renderer.ContentRect(width, height);
+            }
             return {static_cast<LONG>(rect.left), static_cast<LONG>(rect.top),
                 static_cast<LONG>(rect.right), static_cast<LONG>(rect.bottom)};
         };
-        auto sidebar = [target = &host, owner, layout_changed = std::move(layout_changed)](bool visible) {
+        auto sidebar = [target = &host, owner, layout_changed = std::move(layout_changed)](bool visible, int dock_override) {
             if (!IsWindow(owner)) return;
-            target->renderer.SetExtensionDockVisible(visible);
+            if constexpr (requires { target->renderer.SetExtensionDockVisible(visible, dock_override); }) {
+                target->renderer.SetExtensionDockVisible(visible, dock_override);
+            } else {
+                (void)dock_override;
+                target->renderer.SetExtensionDockVisible(visible);
+            }
             if (layout_changed) layout_changed();
             InvalidateRect(owner, nullptr, FALSE);
         };
         SyncHostLayout(owner, host.darkMode, host.accentColor, host.scale, std::move(bounds), std::move(sidebar));
     }
     bool IsSidebar() const;
+    bool IsActiveDockTab() const;
+    bool ActivateInDock();
     bool IsWorkspace() const;
     static bool SidebarOccupied(HWND owner);
     static void SetLegacySidebar(HWND owner, bool occupied);
+    static ui::ExtensionDockView DockView(HWND owner);
+    static bool ActivateDockTab(HWND owner, size_t index);
+    static bool CloseDockTab(HWND owner, size_t index);
     bool Embed();
     bool ShowEmbedded(RECT bounds, bool dark, D2D1_COLOR_F accent, float scale, D2D1_COLOR_F wash = {0, 0, 0, 0});
     void HideEmbedded();
@@ -70,6 +99,6 @@ class UiAdapter {
     struct State;
     std::shared_ptr<State> state_;
     void SyncHostLayout(HWND owner, bool dark, D2D1_COLOR_F accent, float scale,
-                        std::function<RECT(uint32_t)> bounds, std::function<void(bool)> sidebar);
+                        std::function<RECT(uint32_t)> bounds, std::function<void(bool, int)> sidebar);
 };
 } // namespace pulse::extensions::native

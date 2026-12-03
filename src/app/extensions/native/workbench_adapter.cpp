@@ -8,6 +8,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <string_view>
 
 namespace pulse::extensions::native {
 namespace {
@@ -51,6 +52,37 @@ bool ValidAbsolutePath(const std::wstring& path) {
     };
     if (is_alpha(path[0]) && path[1] == L':' && is_sep(path[2])) return true;
     if (path.size() >= 5 && is_sep(path[0]) && is_sep(path[1]) && !is_sep(path[2])) return true;
+    return false;
+}
+
+bool ValidControlledVirtualUri(const std::wstring& path) {
+    if (path == L"pulse:this-pc") return true;
+    constexpr std::wstring_view kSettingsPrefix = L"pulse:settings:";
+    if (!path.starts_with(kSettingsPrefix)) return false;
+    const std::wstring_view page = std::wstring_view(path).substr(kSettingsPrefix.size());
+    static constexpr std::wstring_view kAllowedSettingsPages[] = {
+        L"general",
+        L"search",
+        L"layout",
+        L"appearance",
+        L"view",
+        L"preview",
+        L"shortcuts",
+        L"context-menu",
+        L"extensions",
+        L"about",
+    };
+    for (const auto allowed : kAllowedSettingsPages) {
+        if (page == allowed) return true;
+    }
+    return false;
+}
+
+bool ValidNavigationPathForMode(const std::wstring& path, uint32_t mode) {
+    if (ValidAbsolutePath(path)) return true;
+    if (mode == PULSE_NAVIGATE_CURRENT_TAB || mode == PULSE_NAVIGATE_NEW_TAB) {
+        return ValidControlledVirtualUri(path);
+    }
     return false;
 }
 
@@ -376,9 +408,9 @@ struct WorkbenchAdapter::State : std::enable_shared_from_this<State> {
             if (mode > PULSE_NAVIGATE_REVEAL_ITEM)
                 return self.Fail(PULSE_ERROR_ARGUMENT, "reveal_path", "", "mode", "unsupported navigation mode");
             std::wstring wide_path;
-            if (!ValidUtf8Wide(path, 32768, true, wide_path) || !ValidAbsolutePath(wide_path))
+            if (!ValidUtf8Wide(path, 32768, true, wide_path) || !ValidNavigationPathForMode(wide_path, mode))
                 return self.Fail(PULSE_ERROR_ARGUMENT, "reveal_path", "", "path",
-                                 "path must be a valid UTF-8 absolute drive or UNC path");
+                                 "path must be a valid UTF-8 absolute drive/UNC path or an allowed pulse: virtual URI (CURRENT_TAB/NEW_TAB only)");
             if (!self.backend.reveal_path)
                 return self.Fail(PULSE_ERROR_UNAVAILABLE, "reveal_path", "", "", "workbench navigation backend is unavailable");
             const PulseStatus status = self.backend.reveal_path(wide_path, mode);
@@ -450,9 +482,9 @@ struct WorkbenchAdapter::State : std::enable_shared_from_this<State> {
                 return self.Fail(PULSE_ERROR_ARGUMENT, "reveal_path_from_rect", "", "mode",
                                  "unsupported navigation mode");
             std::wstring wide_path;
-            if (!ValidUtf8Wide(path, 32768, true, wide_path) || !ValidAbsolutePath(wide_path))
+            if (!ValidUtf8Wide(path, 32768, true, wide_path) || !ValidNavigationPathForMode(wide_path, mode))
                 return self.Fail(PULSE_ERROR_ARGUMENT, "reveal_path_from_rect", "", "path",
-                                 "path must be a valid UTF-8 absolute drive or UNC path");
+                                 "path must be a valid UTF-8 absolute drive/UNC path or an allowed pulse: virtual URI (CURRENT_TAB/NEW_TAB only)");
             if (origin_rect && (origin_rect->width < 0 || origin_rect->height < 0))
                 return self.Fail(PULSE_ERROR_ARGUMENT, "reveal_path_from_rect", "", "origin_rect",
                                  "origin_rect width and height must be non-negative");

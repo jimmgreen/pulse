@@ -167,15 +167,25 @@ uint32_t PULSE_CALL BatchCancelled(void* context) {
 
 PulseStatus PULSE_CALL BatchSetText(void* context, uint32_t index, const PulseColumnValue* value) {
     auto* state = static_cast<BatchState*>(context);
-    if (!state || !value || value->size < sizeof(PulseColumnValue)) return PULSE_ERROR_ARGUMENT;
+    if (!state || !value || value->size < PULSE_COLUMN_VALUE_V1_SIZE) return PULSE_ERROR_ARGUMENT;
     if (state->kind != Kind::Column) return PULSE_ERROR_STATE;
     if (index >= state->cells.size() || state->cells[index]) return PULSE_ERROR_ARGUMENT;
     if (value->tone > PULSE_COLUMN_TONE_DANGER) return PULSE_ERROR_ARGUMENT;
     if (value->text.length && !value->text.data) return PULSE_ERROR_ARGUMENT;
+    const bool has_v2 = value->size >= PULSE_COLUMN_VALUE_V2_SIZE;
+    if (has_v2 && value->group_label.length && !value->group_label.data) return PULSE_ERROR_ARGUMENT;
     try {
         CellValue cell;
         if (!ValidText(View(value->text), kMaxTextBytes, cell.text)) return PULSE_ERROR_ARGUMENT;
         cell.tone = value->tone;
+        if (has_v2) {
+            cell.has_sort_number = value->has_sort_number != 0u;
+            cell.sort_number = cell.has_sort_number ? value->sort_number : 0;
+            if (value->group_label.length &&
+                !ValidText(View(value->group_label), kMaxTextBytes, cell.group_label)) {
+                return PULSE_ERROR_ARGUMENT;
+            }
+        }
         state->cells[index] = std::move(cell);
         return PULSE_OK;
     } catch (...) {
@@ -383,6 +393,102 @@ Lookup Registry::Cell(uint64_t handle, const Item& item, CellValue& out) {
 
 Lookup Registry::Badge(uint64_t handle, const Item& item, BadgeValue& out) {
     return LookupValue<BadgeValue>(handle, Kind::Badge, item, out);
+}
+
+bool Registry::TryGetCachedCell(uint64_t handle, const Item& item, CellValue& out) const {
+    const auto provider = Find(handle);
+    if (!provider || provider->info.kind != Kind::Column || item.path.empty()) return false;
+    if (!Applies(provider->info, item)) return false;
+    std::lock_guard lock(provider->mutex);
+    if (provider->removed) return false;
+    const auto it = provider->cache.find(item.path);
+    if (it == provider->cache.end()) return false;
+    if (it->second.size != item.size || it->second.mtime != item.mtime) return false;
+    out = it->second.cell;
+    return true;
+}
+
+void Registry::ReadCachedCells(uint64_t handle,
+                               const std::vector<Item>& items,
+                               std::vector<std::optional<CellValue>>& out) const {
+    out.assign(items.size(), std::nullopt);
+    const auto provider = Find(handle);
+    if (!provider || provider->info.kind != Kind::Column) return;
+    std::lock_guard lock(provider->mutex);
+    if (provider->removed || provider->cache.empty()) return;
+    for (size_t i = 0; i < items.size(); ++i) {
+        const Item& item = items[i];
+        if (item.path.empty() || !Applies(provider->info, item)) continue;
+        const auto it = provider->cache.find(item.path);
+        if (it == provider->cache.end()) continue;
+        if (it->second.size != item.size || it->second.mtime != item.mtime) continue;
+        out[i] = it->second.cell;
+    }
+}
+
+void Registry::ForEachCachedInFolder(
+    uint64_t handle,
+    std::wstring_view folder_prefix,
+    bool case_sensitive,
+    const std::function<void(std::wstring_view name,
+                             uint64_t mtime,
+                             uint64_t size,
+                             const CellValue& cell)>& fn) const {
+    if (!fn || folder_prefix.empty() || folder_prefix.size() > 32768u) return;
+    const auto provider = Find(handle);
+    if (!provider || provider->info.kind != Kind::Column) return;
+    std::lock_guard lock(provider->mutex);
+    if (provider->removed || provider->cache.empty()) return;
+    const int prefix_len = static_cast<int>(folder_prefix.size());
+    for (const auto& [path, cached] : provider->cache) {
+        if (path.size() <= folder_prefix.size()) continue;
+        const bool match = case_sensitive
+            ? std::wstring_view(path).starts_with(folder_prefix)
+            : (CompareStringOrdinal(path.data(), prefix_len, folder_prefix.data(), prefix_len, TRUE) == CSTR_EQUAL);
+        if (!match) continue;
+        const std::wstring_view leaf = std::wstring_view(path).substr(folder_prefix.size());
+        if (leaf.empty() || leaf.find_first_of(L"\\/") != std::wstring_view::npos) continue;
+        fn(leaf, cached.mtime, cached.size, cached.cell);
+    }
+}
+
+void Registry::PrefetchMissing(uint64_t handle, const std::vector<Item>& items) {
+    if (items.empty()) return;
+    const auto provider = Find(handle);
+    if (!provider || provider->info.kind != Kind::Column) return;
+    bool start = false;
+    {
+        std::lock_guard lock(provider->mutex);
+        if (provider->removed) return;
+        bool queued = false;
+        for (const Item& item : items) {
+            if (provider->queue.size() >= kMaxQueued) break;
+            if (item.path.empty() || !Applies(provider->info, item)) continue;
+            if (const auto it = provider->cache.find(item.path); it != provider->cache.end()) {
+                if (it->second.size == item.size && it->second.mtime == item.mtime) continue;
+            }
+            if (provider->waiting.contains(item.path)) continue;
+            // Push to front so on-screen rows (pushed to back) keep priority.
+            provider->queue.push_front(item);
+            provider->waiting.insert(item.path);
+            queued = true;
+        }
+        if (queued) {
+            if (!provider->worker) {
+                provider->worker = true;
+                start = true;
+            }
+            provider->cv.notify_one();
+        }
+    }
+    if (start) {
+        try {
+            std::thread(&Registry::Run, this, provider).detach();
+        } catch (...) {
+            std::lock_guard lock(provider->mutex);
+            provider->worker = false;
+        }
+    }
 }
 
 size_t Registry::Pending(uint64_t handle) const {

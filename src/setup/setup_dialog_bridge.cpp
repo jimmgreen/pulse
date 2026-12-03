@@ -244,7 +244,7 @@ DWORD InstallOrUpdateDialogBrokerService(const std::wstring& broker_exe, bool st
     } else {
         StopService(kDialogBrokerServiceName, 10000);
         if (!ChangeServiceConfigW(
-                svc.h, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL,
+                svc.h, SERVICE_WIN32_OWN_PROCESS, SERVICE_NO_CHANGE, SERVICE_ERROR_NORMAL,
                 bin_cmd.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr, L"Pulse Dialog Broker")) {
             return GetLastError();
         }
@@ -270,6 +270,8 @@ DWORD InstallOrUpdateDialogBrokerService(const std::wstring& broker_exe, bool st
     if (start_now) {
         if (!StartServiceW(svc.h, 0, nullptr)) {
             const DWORD err = GetLastError();
+            // A disabled service is an administrator opt-out, not a failed upgrade.
+            if (err == ERROR_SERVICE_DISABLED) return ERROR_SUCCESS;
             if (err != ERROR_SERVICE_ALREADY_RUNNING) return err;
         }
         SERVICE_STATUS_PROCESS status{};

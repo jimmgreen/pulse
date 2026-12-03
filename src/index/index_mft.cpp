@@ -6,6 +6,7 @@
 #include <limits>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace pulse::index {
@@ -15,7 +16,14 @@ constexpr uint32_t kAttrStdInfo = 0x10;
 constexpr uint32_t kAttrList = 0x20;
 constexpr uint32_t kAttrFileName = 0x30;
 constexpr uint32_t kAttrData = 0x80;
+constexpr uint32_t kAttrReparsePoint = 0xC0;
 constexpr uint32_t kAttrEnd = 0xFFFFFFFF;
+
+constexpr uint16_t kAttrFlagCompressed = 0x0001;
+constexpr uint16_t kAttrFlagSparse = 0x8000;
+constexpr uint32_t kReparseNameSurrogateBit = 0x20000000u;
+constexpr DWORD kFileAttrRecallOnOpen = 0x00040000u;
+constexpr DWORD kFileAttrRecallOnDataAccess = 0x00400000u;
 
 #pragma pack(push, 1)
 struct FileRecord {
@@ -57,6 +65,15 @@ struct AttrNonResident {
     uint64_t real_size;
     uint64_t initialized;
 };
+struct AttrListEntry {
+    uint32_t type;
+    uint16_t rec_len;
+    uint8_t name_len;
+    uint8_t name_off;
+    uint64_t start_vcn;
+    uint64_t file_ref;
+    uint16_t attr_id;
+};
 #pragma pack(pop)
 
 bool ReadAt(HANDLE h, uint64_t off, void* buf, DWORD len) {
@@ -91,6 +108,11 @@ struct Run {
     uint64_t lcn = 0;
     uint64_t clusters = 0;
     bool sparse = false;
+};
+
+struct DataExtent {
+    uint64_t start_vcn = 0;
+    std::vector<Run> runs;
 };
 
 bool DecodeRuns(const BYTE* p, const BYTE* end, std::vector<Run>& out) {
@@ -156,6 +178,55 @@ const BYTE* AttrValue(const BYTE* attr, uint32_t& len) {
     return attr + r->value_off;
 }
 
+struct DataSizes {
+    uint64_t logical = 0;
+    uint64_t allocated = 0;
+};
+
+// Extracts logical and physical allocated bytes from an unnamed $DATA attribute.
+// Only the VCN 0 segment carries valid stream sizes; non-zero VCN segments are
+// skipped so fragmented base/extension records never overwrite real_size with 0.
+bool ReadUnnamedDataSizes(const BYTE* attr, DataSizes& out) {
+    auto* a = reinterpret_cast<const AttrHeader*>(attr);
+    if (a->type != kAttrData || a->name_len != 0) return false;
+    if (a->non_resident) {
+        constexpr uint32_t kMinNonRes = sizeof(AttrHeader) + sizeof(AttrNonResident);
+        if (a->length < kMinNonRes) return false;
+        auto* nr = reinterpret_cast<const AttrNonResident*>(attr + sizeof(AttrHeader));
+        if (nr->start_vcn != 0) return false;
+        out.logical = nr->real_size;
+        out.allocated = nr->allocated;
+        // Compressed, sparse, and dehydrated cloud streams carry the actual
+        // physical allocated bytes (`TotalAllocated`) right after `initialized`
+        // when pairs_off leaves room for the 8-byte field.
+        const bool has_compressed_field =
+            ((a->flags & (kAttrFlagCompressed | kAttrFlagSparse)) != 0 || nr->compression != 0) &&
+            nr->pairs_off >= kMinNonRes + sizeof(uint64_t) &&
+            a->length >= kMinNonRes + sizeof(uint64_t);
+        if (has_compressed_field) {
+            uint64_t compressed_size = 0;
+            std::memcpy(&compressed_size, attr + kMinNonRes, sizeof(compressed_size));
+            out.allocated = compressed_size;
+        }
+        return true;
+    }
+    uint32_t vlen = 0;
+    if (!AttrValue(attr, vlen)) return false;
+    out.logical = vlen;
+    out.allocated = 0; // Resident data is stored inside the MFT record itself.
+    return true;
+}
+
+bool ReadReparseTag(const BYTE* attr, uint32_t& tag) {
+    auto* a = reinterpret_cast<const AttrHeader*>(attr);
+    if (a->type != kAttrReparsePoint || a->non_resident) return false;
+    uint32_t vlen = 0;
+    const BYTE* v = AttrValue(attr, vlen);
+    if (!v || vlen < sizeof(uint32_t)) return false;
+    std::memcpy(&tag, v, sizeof(tag));
+    return true;
+}
+
 // Large or heavily fragmented files keep their unnamed $DATA in an extension
 // record listed by $ATTRIBUTE_LIST. Their FILE_NAME size is only a creation-
 // time copy (often 0), so the base record is held until the extension's size
@@ -175,8 +246,9 @@ struct HeldFile {
     bool have_data = false;
 };
 struct ExtensionSizes {
-    std::unordered_map<uint64_t, uint64_t> data; // base FRN -> logical size
+    std::unordered_map<uint64_t, DataSizes> data; // base FRN -> logical + physical sizes
     std::unordered_map<uint64_t, std::vector<OwnedName>> names; // base FRN -> FILE_NAMEs
+    std::unordered_map<uint64_t, uint32_t> reparse_tags; // base FRN -> reparse tag
     std::vector<HeldFile> held;
 };
 
@@ -206,7 +278,10 @@ void SelectNames(MftFile& file, const NameView* names, size_t count, bool have_d
     file.parent = names[best].parent;
     file.name.assign(names[best].name);
     file.name_type = names[best].type;
-    if (!have_data) file.size = names[best].size;
+    if (!have_data) {
+        file.size = names[best].size;
+        file.allocated_size = file.is_cloud_placeholder ? 0 : names[best].size;
+    }
     file.links.clear();
     if (file.is_dir) return;
     for (size_t i = 0; i < count; ++i) {
@@ -234,42 +309,25 @@ bool ReadFileName(const BYTE* attr, NameView& out) {
     return true;
 }
 
-void CollectExtensionNames(const BYTE* rec, const FileRecord* hdr, ExtensionSizes& extensions) {
-    const BYTE* p = rec + hdr->attr_off;
-    const BYTE* end = rec + hdr->bytes_used;
-    while (static_cast<size_t>(end - p) >= sizeof(AttrHeader)) {
-        auto* a = reinterpret_cast<const AttrHeader*>(p);
-        if (a->type == kAttrEnd || a->length < sizeof(AttrHeader) || a->length > static_cast<size_t>(end - p)) break;
-        NameView view;
-        if (a->type == kAttrFileName && !a->non_resident && ReadFileName(p, view))
-            extensions.names[hdr->base].push_back(OwnedName{view.parent, std::wstring(view.name), view.size, view.type});
-        p += a->length;
-    }
-}
-
-bool UnnamedDataSize(const BYTE* rec, const FileRecord* hdr, uint64_t& size) {
+void CollectExtensionAttrs(const BYTE* rec, const FileRecord* hdr, ExtensionSizes& extensions) {
     const BYTE* p = rec + hdr->attr_off;
     const BYTE* end = rec + hdr->bytes_used;
     while (static_cast<size_t>(end - p) >= sizeof(AttrHeader)) {
         auto* a = reinterpret_cast<const AttrHeader*>(p);
         if (a->type == kAttrEnd || a->length < sizeof(AttrHeader) || a->length > static_cast<size_t>(end - p)) break;
         if (a->type == kAttrData && a->name_len == 0) {
-            if (a->non_resident) {
-                if (a->length < sizeof(AttrHeader) + sizeof(AttrNonResident)) return false;
-                auto* nr = reinterpret_cast<const AttrNonResident*>(p + sizeof(AttrHeader));
-                // Sizes are only valid in the segment that starts at VCN 0.
-                if (nr->start_vcn != 0) return false;
-                size = nr->real_size;
-                return true;
-            }
-            uint32_t vlen = 0;
-            if (!AttrValue(p, vlen)) return false;
-            size = vlen;
-            return true;
+            DataSizes sizes;
+            if (ReadUnnamedDataSizes(p, sizes)) extensions.data[hdr->base] = sizes;
+        } else if (a->type == kAttrFileName && !a->non_resident) {
+            NameView view;
+            if (ReadFileName(p, view))
+                extensions.names[hdr->base].push_back(OwnedName{view.parent, std::wstring(view.name), view.size, view.type});
+        } else if (a->type == kAttrReparsePoint && !a->non_resident) {
+            uint32_t tag = 0;
+            if (ReadReparseTag(p, tag)) extensions.reparse_tags[hdr->base] = tag;
         }
         p += a->length;
     }
-    return false;
 }
 
 bool ParseRecord(BYTE* rec, uint32_t rec_size, uint32_t sector, uint64_t index,
@@ -282,17 +340,15 @@ bool ParseRecord(BYTE* rec, uint32_t rec_size, uint32_t sector, uint64_t index,
     if (hdr->bytes_used > rec_size || hdr->attr_off < sizeof(FileRecord) ||
         hdr->attr_off > hdr->bytes_used)
         return true;
-    if (hdr->base != 0) {                   // extension record of a held base record
-        uint64_t size = 0;
-        if (extensions && UnnamedDataSize(rec, hdr, size)) extensions->data[hdr->base] = size;
-        if (extensions) CollectExtensionNames(rec, hdr, *extensions);
+    if (hdr->base != 0) { // extension record of a held base record
+        if (extensions) CollectExtensionAttrs(rec, hdr, *extensions);
         return true;
     }
 
     MftFile best;
     best.frn = (static_cast<uint64_t>(hdr->seq) << 48) | (index & 0xFFFFFFFFFFFFULL);
     best.is_dir = (hdr->flags & 2) != 0;
-    uint64_t data_size = 0;
+    DataSizes data_sizes{};
     bool have_data = false, have_list = false;
     thread_local std::vector<NameView> names;
     names.clear();
@@ -315,27 +371,33 @@ bool ParseRecord(BYTE* rec, uint32_t rec_size, uint32_t sector, uint64_t index,
                 uint32_t attrs = 0;
                 std::memcpy(&attrs, v + 32, 4);
                 if (attrs & FILE_ATTRIBUTE_DIRECTORY) best.is_dir = true;
+                if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) best.is_reparse = true;
+                if (attrs & (FILE_ATTRIBUTE_OFFLINE | kFileAttrRecallOnOpen | kFileAttrRecallOnDataAccess))
+                    best.is_cloud_placeholder = true;
             }
         } else if (a->type == kAttrFileName && !a->non_resident) {
             NameView view;
             if (ReadFileName(p, view)) names.push_back(view);
         } else if (a->type == kAttrData && unnamed) {
-            if (a->non_resident) {
-                if (a->length < sizeof(AttrHeader) + sizeof(AttrNonResident)) break;
-                auto* nr = reinterpret_cast<const AttrNonResident*>(p + sizeof(AttrHeader));
-                data_size = nr->real_size;
+            DataSizes parsed{};
+            if (ReadUnnamedDataSizes(p, parsed)) {
+                data_sizes = parsed;
                 have_data = true;
-            } else {
-                uint32_t vlen = 0;
-                AttrValue(p, vlen);
-                data_size = vlen;
-                have_data = true;
+            }
+        } else if (a->type == kAttrReparsePoint && !a->non_resident) {
+            uint32_t tag = 0;
+            if (ReadReparseTag(p, tag)) {
+                best.is_reparse = true;
+                best.is_name_surrogate = (tag & kReparseNameSurrogateBit) != 0;
             }
         }
         p += a->length;
         if (a->length == 0) break;
     }
-    if (have_data) best.size = data_size;
+    if (have_data) {
+        best.size = data_sizes.logical;
+        best.allocated_size = data_sizes.allocated;
+    }
     if (extensions && have_list) {
         HeldFile held;
         held.have_data = have_data;
@@ -351,17 +413,23 @@ bool ParseRecord(BYTE* rec, uint32_t rec_size, uint32_t sector, uint64_t index,
     return emit(std::move(best));
 }
 
-bool ParseMftRecord0Runs(BYTE* rec, uint32_t rec_size, uint32_t sector,
-                         std::vector<Run>& runs) {
+bool ExtractNonResDataExtent(const BYTE* rec, uint32_t rec_size, uint32_t sector,
+                             std::vector<DataExtent>& extents,
+                             std::vector<BYTE>* attr_list_bytes,
+                             const std::function<bool(uint64_t, void*, DWORD)>& read,
+                             uint32_t cluster) {
     if (rec_size < sizeof(FileRecord)) return false;
-    auto* hdr = reinterpret_cast<FileRecord*>(rec);
+    auto* hdr = reinterpret_cast<const FileRecord*>(rec);
     if (hdr->magic != 0x454C4946) return false;
-    if (!ApplyUsa(rec, rec_size, sector)) return false;
+    std::vector<BYTE> copy(rec, rec + rec_size);
+    if (!ApplyUsa(copy.data(), rec_size, sector)) return false;
+    hdr = reinterpret_cast<const FileRecord*>(copy.data());
     if (hdr->bytes_used > rec_size || hdr->attr_off < sizeof(FileRecord) ||
         hdr->attr_off > hdr->bytes_used)
         return false;
-    const BYTE* p = rec + hdr->attr_off;
-    const BYTE* end = rec + hdr->bytes_used;
+    bool found_data = false;
+    const BYTE* p = copy.data() + hdr->attr_off;
+    const BYTE* end = copy.data() + hdr->bytes_used;
     while (static_cast<size_t>(end - p) >= sizeof(AttrHeader)) {
         auto* a = reinterpret_cast<const AttrHeader*>(p);
         if (a->type == kAttrEnd || a->length < sizeof(AttrHeader)) break;
@@ -371,12 +439,150 @@ bool ParseMftRecord0Runs(BYTE* rec, uint32_t rec_size, uint32_t sector,
             auto* nr = reinterpret_cast<const AttrNonResident*>(p + sizeof(AttrHeader));
             const uint32_t min_pairs_off = sizeof(AttrHeader) + sizeof(AttrNonResident);
             if (nr->pairs_off < min_pairs_off || nr->pairs_off >= a->length) return false;
-            const BYTE* pairs = p + nr->pairs_off;
-            return DecodeRuns(pairs, p + a->length, runs);
+            DataExtent ext;
+            ext.start_vcn = nr->start_vcn;
+            if (!DecodeRuns(p + nr->pairs_off, p + a->length, ext.runs)) return false;
+            if (!ext.runs.empty()) {
+                extents.push_back(std::move(ext));
+                found_data = true;
+            }
+        } else if (attr_list_bytes && a->type == kAttrList) {
+            if (!a->non_resident) {
+                uint32_t vlen = 0;
+                const BYTE* v = AttrValue(p, vlen);
+                if (v && vlen) attr_list_bytes->assign(v, v + vlen);
+            } else if (a->length >= sizeof(AttrHeader) + sizeof(AttrNonResident)) {
+                auto* nr = reinterpret_cast<const AttrNonResident*>(p + sizeof(AttrHeader));
+                const uint32_t min_pairs_off = sizeof(AttrHeader) + sizeof(AttrNonResident);
+                constexpr uint64_t kMaxAttrListBytes = 1024ull * 1024ull;
+                if (nr->pairs_off >= min_pairs_off && nr->pairs_off < a->length &&
+                    nr->real_size > 0 && nr->real_size <= kMaxAttrListBytes) {
+                    std::vector<Run> list_runs;
+                    if (DecodeRuns(p + nr->pairs_off, p + a->length, list_runs)) {
+                        std::vector<BYTE> list_buf;
+                        list_buf.reserve(static_cast<size_t>(nr->real_size));
+                        for (const Run& r : list_runs) {
+                            uint64_t rbytes = 0, roff = 0;
+                            if (r.sparse || !CheckedMultiply(r.clusters, cluster, rbytes) ||
+                                !CheckedMultiply(r.lcn, cluster, roff)) {
+                                list_buf.clear();
+                                break;
+                            }
+                            const uint64_t need = (std::min)(rbytes, nr->real_size - list_buf.size());
+                            if (!need) break;
+                            // Non-resident read must align to sector/cluster size; read whole clusters then trim.
+                            const size_t read_bytes = static_cast<size_t>((need + cluster - 1) / cluster * cluster);
+                            std::vector<BYTE> tmp(read_bytes);
+                            if (read_bytes > static_cast<size_t>((std::numeric_limits<DWORD>::max)()) ||
+                                !read(roff, tmp.data(), static_cast<DWORD>(read_bytes))) {
+                                list_buf.clear();
+                                break;
+                            }
+                            list_buf.insert(list_buf.end(), tmp.begin(), tmp.begin() + static_cast<ptrdiff_t>(need));
+                        }
+                        if (list_buf.size() == nr->real_size) *attr_list_bytes = std::move(list_buf);
+                    }
+                }
+            }
         }
         p += a->length;
     }
+    return found_data || (attr_list_bytes && !attr_list_bytes->empty());
+}
+
+bool MapMftOffset(const std::vector<DataExtent>& extents, uint32_t cluster,
+                  uint64_t mft_byte_off, uint64_t& disk_off) {
+    const uint64_t target_vcn = mft_byte_off / cluster;
+    const uint64_t in_cluster = mft_byte_off % cluster;
+    for (const DataExtent& ext : extents) {
+        if (target_vcn < ext.start_vcn) continue;
+        uint64_t vcn = ext.start_vcn;
+        for (const Run& r : ext.runs) {
+            uint64_t next_vcn = 0;
+            if (!CheckedAdd(vcn, r.clusters, next_vcn)) return false;
+            if (target_vcn < next_vcn) {
+                if (r.sparse) return false;
+                uint64_t lcn_bytes = 0;
+                if (!CheckedMultiply(r.lcn + (target_vcn - vcn), cluster, lcn_bytes) ||
+                    !CheckedAdd(lcn_bytes, in_cluster, disk_off))
+                    return false;
+                return true;
+            }
+            vcn = next_vcn;
+        }
+    }
     return false;
+}
+
+bool ParseMftRecord0Runs(const BYTE* rec0, uint32_t rec_size, uint32_t sector, uint32_t cluster,
+                         const std::function<bool(uint64_t, void*, DWORD)>& read,
+                         std::vector<Run>& runs) {
+    std::vector<DataExtent> extents;
+    std::vector<BYTE> attr_list;
+    if (!ExtractNonResDataExtent(rec0, rec_size, sector, extents, &attr_list, read, cluster))
+        return false;
+
+    if (!attr_list.empty()) {
+        std::vector<uint64_t> ext_records;
+        std::unordered_set<uint64_t> seen_ext;
+        const BYTE* p = attr_list.data();
+        const BYTE* end = attr_list.data() + attr_list.size();
+        constexpr size_t kMaxMftExtRecords = 256;
+        while (static_cast<size_t>(end - p) >= sizeof(AttrListEntry)) {
+            auto* e = reinterpret_cast<const AttrListEntry*>(p);
+            if (e->rec_len < sizeof(AttrListEntry) || e->rec_len > static_cast<size_t>(end - p)) break;
+            if (e->type == kAttrData && e->name_len == 0) {
+                const uint64_t rec_index = e->file_ref & 0xFFFFFFFFFFFFULL;
+                if (rec_index != 0 && seen_ext.insert(rec_index).second) {
+                    if (ext_records.size() >= kMaxMftExtRecords) break;
+                    ext_records.push_back(rec_index);
+                }
+            }
+            p += e->rec_len;
+        }
+        // Iteratively resolve extension records in case a later extension record
+        // resides in a cluster run described by an earlier extension record.
+        std::vector<BYTE> ext_buf(rec_size);
+        std::vector<uint8_t> resolved(ext_records.size(), 0);
+        for (size_t pass = 0; pass < ext_records.size(); ++pass) {
+            bool progress = false;
+            for (size_t i = 0; i < ext_records.size(); ++i) {
+                if (resolved[i]) continue;
+                uint64_t mft_off = 0, disk_off = 0;
+                if (!CheckedMultiply(ext_records[i], rec_size, mft_off) ||
+                    !MapMftOffset(extents, cluster, mft_off, disk_off))
+                    continue;
+                if (!read(disk_off, ext_buf.data(), rec_size)) return false;
+                if (!ExtractNonResDataExtent(ext_buf.data(), rec_size, sector, extents, nullptr, read, cluster))
+                    return false;
+                resolved[i] = 1;
+                progress = true;
+            }
+            if (!progress) break;
+        }
+        for (uint8_t done : resolved)
+            if (!done) return false;
+    }
+
+    if (extents.empty()) return false;
+    std::sort(extents.begin(), extents.end(),
+              [](const DataExtent& a, const DataExtent& b) { return a.start_vcn < b.start_vcn; });
+    uint64_t expected_vcn = 0;
+    for (const DataExtent& ext : extents) {
+        if (ext.start_vcn < expected_vcn) continue;
+        if (ext.start_vcn > expected_vcn) {
+            Run gap;
+            gap.clusters = ext.start_vcn - expected_vcn;
+            gap.sparse = true;
+            runs.push_back(gap);
+            expected_vcn = ext.start_vcn;
+        }
+        for (const Run& r : ext.runs) {
+            runs.push_back(r);
+            if (!CheckedAdd(expected_vcn, r.clusters, expected_vcn)) return false;
+        }
+    }
+    return !runs.empty();
 }
 
 } // namespace
@@ -412,7 +618,7 @@ MftReadResult EnumerateMftRecordsResult(const NTFS_VOLUME_DATA_BUFFER& vd,
     if (!read(mft_off, rec0.data(), rec_size)) return MftReadResult::Failed;
 
     std::vector<Run> runs;
-    if (!ParseMftRecord0Runs(rec0.data(), rec_size, sector, runs) || runs.empty()) {
+    if (!ParseMftRecord0Runs(rec0.data(), rec_size, sector, cluster, read, runs) || runs.empty()) {
         // Contiguous fallback: treat the start LCN as a long run covering ValidDataLength.
         Run r;
         r.lcn = static_cast<uint64_t>(vd.MftStartLcn.QuadPart);
@@ -476,9 +682,14 @@ MftReadResult EnumerateMftRecordsResult(const NTFS_VOLUME_DATA_BUFFER& vd,
         MftFile& f = held.file;
         if (!held.have_data) {
             if (const auto found = extensions.data.find(f.frn); found != extensions.data.end()) {
-                f.size = found->second;
+                f.size = found->second.logical;
+                f.allocated_size = found->second.allocated;
                 held.have_data = true;
             }
+        }
+        if (const auto rtag = extensions.reparse_tags.find(f.frn); rtag != extensions.reparse_tags.end()) {
+            f.is_reparse = true;
+            f.is_name_surrogate = (rtag->second & kReparseNameSurrogateBit) != 0;
         }
         if (const auto found = extensions.names.find(f.frn); found != extensions.names.end())
             for (auto& name : found->second) held.names.push_back(std::move(name));
@@ -493,12 +704,10 @@ MftReadResult EnumerateMftRecordsResult(const NTFS_VOLUME_DATA_BUFFER& vd,
     return count > 0 ? MftReadResult::Complete : MftReadResult::Failed;
 }
 
-} // namespace pulse::index
-
-namespace pulse::index {
 bool EnumerateMftRecords(const NTFS_VOLUME_DATA_BUFFER& vd,
     const std::function<bool(uint64_t, void*, DWORD)>& read, std::atomic<bool>* running,
     const std::function<void(size_t)>& progress, const std::function<bool(MftFile&&)>& emit) {
     return EnumerateMftRecordsResult(vd, read, running, progress, emit) == MftReadResult::Complete;
 }
-}
+
+} // namespace pulse::index

@@ -2,6 +2,7 @@
 #include "content_search.h"
 #include "content_search_protocol.h"
 #include "content_instant_session.h"
+#include "content_session_office_cache.h"
 #include "../common/current_user_security.h"
 
 #include <windows.h>
@@ -226,20 +227,40 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
     ContentIndex index({}, mode);
     std::atomic<bool> stopping{false};
     HANDLE accept_thread = nullptr;
-    DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &accept_thread, THREAD_TERMINATE, FALSE, 0);
-    HANDLE monitor_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(),
+            &accept_thread, THREAD_TERMINATE, FALSE, 0)) {
+        const DWORD error = GetLastError();
+        CloseHandle(parent);
+        return static_cast<int>(error);
+    }
+    HANDLE shutdown_requested = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    HANDLE accept_finished = shutdown_requested ? CreateEventW(nullptr, TRUE, FALSE, nullptr) : nullptr;
+    if (!accept_finished) {
+        const DWORD error = GetLastError();
+        if (shutdown_requested) CloseHandle(shutdown_requested);
+        CloseHandle(accept_thread);
+        CloseHandle(parent);
+        return static_cast<int>(error);
+    }
     std::thread monitor([&] {
-        HANDLE events[]{parent, monitor_stop};
-        if (WaitForMultipleObjects(2, events, FALSE, INFINITE) == WAIT_OBJECT_0) {
-            stopping = true;
-            if (accept_thread) CancelSynchronousIo(accept_thread);
-        }
+        HANDLE events[]{parent, shutdown_requested, accept_finished};
+        const DWORD wake = WaitForMultipleObjects(3, events, FALSE, INFINITE);
+        if (wake != WAIT_OBJECT_0 && wake != WAIT_OBJECT_0 + 1) return;
+        stopping = true;
+        // Cancellation only affects an already-pending synchronous call. If stop
+        // arrived just before ConnectNamedPipe, retry until the accept loop exits.
+        do {
+            CancelSynchronousIo(accept_thread);
+        } while (WaitForSingleObject(accept_finished, 10) == WAIT_TIMEOUT);
     });
-    struct Handler { std::thread thread; std::shared_ptr<std::atomic<bool>> done; };
+    struct Handler { std::thread thread; std::shared_ptr<std::atomic<bool>> done, shutdown_reply; };
     std::vector<Handler> handlers;
     std::mutex sessions_mu;
     std::map<uint64_t, std::shared_ptr<std::atomic<bool>>> sessions;
     std::set<uint64_t> cancelled_generations;
+    // One bounded cache for the most recently searched tab, never one per handler.
+    uint64_t office_session = 0, office_generation = 0;
+    std::shared_ptr<ContentSessionOfficeCache> office_cache;
     const auto pipe_name = content::PipeName(token);
     while (!stopping.load()) {
         for (auto it = handlers.begin(); it != handlers.end();) {
@@ -252,7 +273,8 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
         if (!ConnectNamedPipe(pipe, nullptr) && GetLastError() != ERROR_PIPE_CONNECTED) { CloseHandle(pipe); if (stopping) break; continue; }
         if (stopping) { CloseHandle(pipe); break; }
         auto done = std::make_shared<std::atomic<bool>>(false);
-        handlers.push_back({std::thread([&, pipe, done] {
+        auto shutdown_reply = std::make_shared<std::atomic<bool>>(false);
+        handlers.push_back({std::thread([&, pipe, done, shutdown_reply] {
             ipc::MsgHeader header{};
             bool valid = ReadAll(pipe, &header, sizeof(header)) && header.magic == content::kMagic && header.payload_size <= content::kMaximumPayload;
             std::vector<uint8_t> payload(valid ? header.payload_size : 0);
@@ -262,7 +284,27 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
                 if (ParseRequest(payload, request) && request.mode == ContentSearchMode::Content) {
                     auto cancel = std::make_shared<std::atomic<bool>>(false);
                     request.subscribe = header.type == content::REQ_SUBSCRIBE;
-                    { std::lock_guard lock(sessions_mu); *cancel = cancelled_generations.contains(request.generation); sessions[request.generation] = cancel; }
+                    std::shared_ptr<ContentSessionOfficeCache> memo;
+                    {
+                        std::lock_guard lock(sessions_mu);
+                        *cancel = cancelled_generations.contains(request.generation);
+                        sessions[request.generation] = cancel;
+                        if (mode == ContentAgentMode::Instant && !*cancel && request.session_id) {
+                            if (office_session != request.session_id) {
+                                if (office_cache) office_cache->Retire();
+                                office_cache.reset();
+                                office_session = request.session_id;
+                                office_generation = 0;
+                            }
+                            if (!office_cache) {
+                                try { office_cache = std::make_shared<ContentSessionOfficeCache>(); }
+                                catch (const std::bad_alloc&) {} // optional; normal search still works
+                            }
+                            office_generation = (std::max)(office_generation, request.generation);
+                            if (office_cache) office_cache->BeginGeneration(request.generation);
+                            memo = office_cache;
+                        }
+                    }
                     do {
                         uint64_t revision = request.after_revision;
                         const auto send = [&](const auto& progress, auto hits) {
@@ -271,6 +313,7 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
                         };
                         if (mode == ContentAgentMode::Instant) {
                             ContentIndex query({}, ContentAgentMode::Instant);
+                            query.BindSessionOfficeCache(memo);
                             RunInstantContentSession(query, request, *cancel, send);
                             break;
                         }
@@ -288,11 +331,27 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
                 DWORD error = 0;
                 switch (header.type) {
                 case content::REQ_CONFIG: { ContentIndexConfig config; if (!content::GetConfig(reader, config) || !index.Configure(config)) error = ERROR_INVALID_PARAMETER; break; }
-                case content::REQ_CANCEL: { uint64_t generation = 0; if (reader.GetU64(generation)) { std::lock_guard lock(sessions_mu); cancelled_generations.insert(generation); if (cancelled_generations.size() > 256) cancelled_generations.erase(cancelled_generations.begin()); auto it = sessions.find(generation); if (it != sessions.end()) *it->second = true; } break; }
+                case content::REQ_CANCEL: {
+                    uint64_t generation = 0;
+                    if (!reader.GetU64(generation)) break;
+                    std::lock_guard lock(sessions_mu);
+                    cancelled_generations.insert(generation);
+                    if (cancelled_generations.size() > 256) cancelled_generations.erase(cancelled_generations.begin());
+                    const auto it = sessions.find(generation);
+                    if (it != sessions.end()) *it->second = true;
+                    // An explicit close (unlike an inter-generation cancel) carries a session.
+                    uint64_t closed = 0;
+                    if (reader.GetU64(closed) && closed && closed == office_session && generation >= office_generation) {
+                        if (office_cache) office_cache->Retire();
+                        office_cache.reset();
+                        office_session = office_generation = 0;
+                    }
+                    break;
+                }
                 case content::REQ_PAUSE: index.Pause(true); break;
                 case content::REQ_RESUME: index.Pause(false); break;
                 case content::REQ_REBUILD: index.Rebuild(); break;
-                case content::REQ_SHUTDOWN: stopping = true; if (accept_thread) CancelSynchronousIo(accept_thread); break;
+                case content::REQ_SHUTDOWN: *shutdown_reply = true; stopping = true; SetEvent(shutdown_requested); break;
                 case content::REQ_STATUS: break;
                 default: error = ERROR_INVALID_PARAMETER; break;
                 }
@@ -302,13 +361,32 @@ int RunPersistentContentAgent(const std::wstring& token, DWORD parent_pid, Conte
                 WriteAll(pipe, &response, sizeof(response)); WriteAll(pipe, writer.data().data(), static_cast<DWORD>(writer.data().size()));
             }
             FlushFileBuffers(pipe); DisconnectNamedPipe(pipe); CloseHandle(pipe); *done = true;
-        }), done});
+        }), done, shutdown_reply});
     }
+    SetEvent(accept_finished);
+    monitor.join();
     stopping = true;
     { std::lock_guard lock(sessions_mu); for (auto& entry : sessions) *entry.second = true; }
-    for (auto& handler : handlers) { CancelSynchronousIo(handler.thread.native_handle()); handler.thread.join(); }
-    SetEvent(monitor_stop); monitor.join();
-    CloseHandle(monitor_stop); CloseHandle(parent); if (accept_thread) CloseHandle(accept_thread);
+    // FlushFileBuffers on the shutdown pipe waits for the client to read
+    // the ACK. Cancelling it immediately can discard even a buffered header.
+    // Give only this handler a bounded drain interval with its parent alive.
+    const ULONGLONG drain_until = GetTickCount64() + 750;
+    for (;;) {
+        bool all_done = true;
+        const bool drain = GetTickCount64() < drain_until &&
+            WaitForSingleObject(parent, 0) == WAIT_TIMEOUT;
+        for (auto& handler : handlers) {
+            if (handler.done->load()) continue;
+            all_done = false;
+            if (!drain || !handler.shutdown_reply->load())
+                CancelSynchronousIo(handler.thread.native_handle());
+        }
+        if (all_done) break;
+        Sleep(5);
+    }
+    for (auto& handler : handlers) handler.thread.join();
+    CloseHandle(accept_finished); CloseHandle(shutdown_requested);
+    CloseHandle(parent); CloseHandle(accept_thread);
     return 0;
 }
 } // namespace pulse::index

@@ -164,11 +164,11 @@ bool FolderThumbnailCache::Tick(uint64_t now) {
 PreviewDrawResult FolderThumbnailCache::Draw(ID2D1DeviceContext* dc,
     const D2D1_RECT_F& dest, const std::wstring& path, DWORD attrs, uint32_t pixel_size,
     uint64_t generation, uint64_t modified, uint64_t size, float opacity,
-    bool align_bottom, D2D1_RECT_F* artwork, bool single) {
+    bool align_bottom, D2D1_RECT_F* artwork, bool single, bool card, ID2D1Bitmap** card_bitmap) {
     if (artwork) *artwork = dest;
     if (!dc || path.empty() || pixel_size < 24) return PreviewDrawResult::Failed;
     const auto now = GetTickCount64();
-    const std::wstring identity = path + (single ? L"\nfolder-single" : L"\nfolder-stack");
+    const std::wstring identity = path + (card ? L"\nfolder-card" : single ? L"\nfolder-single" : L"\nfolder-stack");
     const std::wstring key = cache_.Key(identity, pixel_size, modified, size);
     owner_visible_[frame_owner_].insert(key);
     auto [visible, inserted] = visible_.try_emplace(key, Visible{now, generation, true});
@@ -232,6 +232,7 @@ PreviewDrawResult FolderThumbnailCache::Draw(ID2D1DeviceContext* dc,
         request.timeout_ms = 1500;
         request.flags = ipc::kPreviewRequestFlagFolderThumbnail;
         if (single) request.flags |= ipc::kPreviewRequestFlagFolderSingle;
+        if (card) request.flags |= ipc::kPreviewRequestFlagFolderCard;
         if (visible->second.force) request.flags |= ipc::kPreviewRequestFlagFolderRefresh;
         cache_.folder_requests_[key] = request.id;
         cache_.pending_.insert(key);
@@ -275,6 +276,7 @@ PreviewDrawResult FolderThumbnailCache::Draw(ID2D1DeviceContext* dc,
         bitmap.p = item->bitmap.get();
         bitmap->AddRef();
         lock.unlock();
+        if (card_bitmap) { *card_bitmap = bitmap.p; bitmap.p = nullptr; return PreviewDrawResult::Bitmap; }
         dc->DrawBitmap(bitmap.get(), &fitted, std::clamp(opacity, 0.0f, 1.0f),
             D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
         return PreviewDrawResult::Bitmap;
@@ -289,6 +291,7 @@ PreviewDrawResult FolderThumbnailCache::Draw(ID2D1DeviceContext* dc,
         ComPtr<ID2D1Bitmap> bitmap;
         bitmap.p = compact.bitmap.get(); bitmap->AddRef();
         revisit_lock.unlock();
+        if (card_bitmap) { *card_bitmap = bitmap.p; bitmap.p = nullptr; return PreviewDrawResult::Bitmap; }
         dc->DrawBitmap(bitmap.get(), &fitted, std::clamp(opacity, 0.0f, 1.0f),
             D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
         return PreviewDrawResult::Bitmap;

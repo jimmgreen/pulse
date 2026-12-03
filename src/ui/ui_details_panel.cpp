@@ -99,7 +99,7 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
     const D2D1_RECT_F panel = columns.info;
     // Preview off => zero-height well: the panel starts at the name row.
     const float previewH = d.preview_enabled
-        ? DetailsPreviewHeight(panel, s, d.preview_expansion, d) : 0.0f;
+        ? DetailsPreviewHeight(panel, s, d.preview_expansion, d, InlineCommands()) : 0.0f;
     DetailsHitRects hit;
     LayoutDetailsPanel(panel, s, d, compositor_->DwriteFactory(),
                        compositor_->SmallFormat(), compositor_, previewH, hit, EmbeddedPickerLayout() && d.preview_only);
@@ -152,6 +152,15 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
                      rc.right - rc.left, rc.bottom - rc.top);
         fmt->SetTextAlignment(old);
     };
+    const auto isSectionCollapsed = [&](int id) -> bool {
+        if (IsDetailsExtensionSectionId(id)) {
+            for (const auto& sec : d.extension_sections) {
+                if (sec.section_id == id) return sec.collapsed;
+            }
+            return false;
+        }
+        return id >= 0 && id < 32 && (((d.collapsed_mask >> id) & 1u) != 0);
+    };
     auto section = [&](const wchar_t* label, float y, int id) {
         const bool hovered = IsHovered(vm, HitTestResult::DetailsSection, id);
         if (hovered) {
@@ -160,7 +169,7 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
                             panel.right - panel.left - 12.0f * s, 28.0f * s, 6.0f * s);
         }
         // Vector chevron: icon fonts on some machines lack the right-chevron glyph.
-        const bool collapsed = (d.collapsed_mask >> id) & 1u;
+        const bool collapsed = isSectionCollapsed(id);
         MakeBrush(dc, theme.text_secondary, brText_);
         const float cx = panel.left + 17.0f * s;
         const float cy = y + 14.0f * s;
@@ -941,6 +950,30 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
         default: break;
         }
     };
+    auto ensureDetailsMono = [&]() -> IDWriteTextFormat* {
+        if (!details_mono_format_.get() && compositor_->DwriteFactory()) {
+            typography::CreateTextFormat(
+                compositor_->DwriteFactory(), {typography::FontRole::Monospace, 11.5f * s}, &details_mono_format_);
+            if (details_mono_format_.get()) {
+                details_mono_format_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                details_mono_format_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            }
+        }
+        return details_mono_format_.get() ? details_mono_format_.get() : compositor_->SmallFormat();
+    };
+    const auto drawExtensionSection = [&](const DetailsExtensionSectionView& sec) {
+        float iy = y;
+        for (const auto& row : sec.rows) {
+            text(row.label, D2D1::RectF(secL, iy, secL + secKeyW, iy + 18.0f * s),
+                 compositor_->SmallFormat(), theme.text_secondary);
+            const D2D1_COLOR_F valColor = ExtensionToneInk(row.tone, theme, theme.text);
+            IDWriteTextFormat* valFmt = row.monospace ? ensureDetailsMono() : compositor_->SmallFormat();
+            text(row.value, D2D1::RectF(secL + secKeyW + 4.0f * s, iy, secR, iy + 18.0f * s),
+                 valFmt, valColor);
+            iy += 18.0f * s;
+        }
+        y = iy + 8.0f * s;
+    };
 
     if (d.multi_count <= 1 && d.strip_layout) {
         // Bottom strip: each section at the place LayoutDetailsPanel gave it,
@@ -962,6 +995,17 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
             secL = box.left;
             secR = box.right;
             secKeyW = std::min(76.0f * s, (box.right - box.left) * 0.34f);   // labels are short
+            if (IsDetailsExtensionSectionId(id)) {
+                for (const auto& sec : d.extension_sections) {
+                    if (sec.section_id != id) continue;
+                    text(sec.title, D2D1::RectF(secL, box.top, secR, box.top + 20.0f * s),
+                         compositor_->SmallFormat(), theme.accent);
+                    y = box.top + 24.0f * s;
+                    drawExtensionSection(sec);
+                    break;
+                }
+                continue;
+            }
             for (const auto& def : kDetailsSections) {
                 if (def.id != id) continue;
                 text(pulse::l10n::Get(def.label), D2D1::RectF(secL, box.top, secR, box.top + 20.0f * s),
@@ -982,6 +1026,17 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
             y += 28.0f * s;
             if ((d.collapsed_mask >> def.id) & 1u) { y += 6.0f * s; continue; }
             drawSection(def.id);
+        }
+        for (const auto& sec : d.extension_sections) {
+            if (sec.rows.empty()) continue;
+            y += 8.0f * s;
+            MakeBrush(dc, theme.stroke_card, brStrokeCard_);
+            FillRect(dc, brStrokeCard_.get(), panel.left + pad, y - 4.5f * s,
+                     panel.right - panel.left - pad * 2.0f, 1.0f);
+            section(sec.title.c_str(), y, sec.section_id);
+            y += 28.0f * s;
+            if (sec.collapsed) { y += 6.0f * s; continue; }
+            drawExtensionSection(sec);
         }
     }
     if (stripClip) dc->PopAxisAlignedClip();
@@ -1005,7 +1060,7 @@ float MainRenderer::DetailsContentHeightDip(const WindowViewModel& vm, float w, 
     LayoutDetailsPanel(panel, scale_, d,
                        compositor_ ? compositor_->DwriteFactory() : nullptr,
                        compositor_ ? compositor_->SmallFormat() : nullptr,
-                       compositor_, bottom ? 0.0f : DetailsPreviewHeight(panel, scale_, d.preview_expansion, d), hit);
+                       compositor_, bottom ? 0.0f : DetailsPreviewHeight(panel, scale_, d.preview_expansion, d, InlineCommands()), hit);
     return hit.content_height_dip;
 }
 

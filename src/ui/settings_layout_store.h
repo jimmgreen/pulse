@@ -222,13 +222,14 @@ inline void LayoutSearch(SettingsLayout& l,float s,float font,float& y) {
 
 inline void LayoutStatusBanner(D2D1_RECT_F& surface, D2D1_RECT_F& text, D2D1_RECT_F* restart,
     std::wstring_view message, float left, float right, float s, float font, float& y,
-    const fluent::Painter* painter) {
+    const fluent::Painter* painter, std::wstring_view action_label = {}) {
     if (message.empty() || right - left < 68*s) return;
     const float text_left = left + 36*s; // space for the standard InfoBar glyph
     const float text_right = right - 12*s;
     const float available = text_right - text_left;
     const float action_height = 32*s*font;
-    const auto& label = l10n::Get(l10n::StringId::StoreRestartNow);
+    const std::wstring_view label = action_label.empty()
+        ? std::wstring_view(l10n::Get(l10n::StringId::StoreRestartNow)) : action_label;
     const float action_width = restart ? (std::min)(available, painter ? painter->MeasureButtonWidth(label) : 144*s*font) : 0.0f;
     const bool inline_action = restart && available - action_width - 12*s >= 180*s;
     const float end = inline_action ? text_right - action_width - 12*s : text_right;
@@ -250,8 +251,11 @@ inline void LayoutStatusBanner(D2D1_RECT_F& surface, D2D1_RECT_F& text, D2D1_REC
 
 inline void LayoutStatusBanners(SettingsLayout& l, const ExtensionStoreView& view, bool browse, bool installed,
     bool package_needs_restart, float left, float right, float s, float font, float& y, const fluent::Painter* painter) {
-    LayoutStatusBanner(l.store_notice_surface, l.store_notice, nullptr, store_text::Notice(view, browse, installed).text,
-        left, right, s, font, y, painter);
+    // A catalog notice (cache shown, store unreachable) offers 刷新 inside the banner itself.
+    const bool notice_action = view.notice_refresh && !view.notice.empty();
+    LayoutStatusBanner(l.store_notice_surface, l.store_notice, notice_action ? &l.store_notice_button : nullptr,
+        store_text::Notice(view, browse, installed).text, left, right, s, font, y, painter,
+        l10n::Get(l10n::StringId::Refresh));
     if (view.pending_restart || package_needs_restart) {
         LayoutStatusBanner(l.store_restart_surface, l.store_restart, &l.store_restart_button,
             store_text::RestartNotice(view).text, left, right, s, font, y, painter);
@@ -611,7 +615,7 @@ float LayoutSettingsStore(SettingsLayout& l, const WindowViewModel& vm, float s,
         pack.summary = c.summary; pack.meta = c.version; pack.button = c.button;
         if (!info.secondary.empty()) {
             const float sw = width(info.secondary);
-            const float right_edge = store_view::Has(pack.button) ? pack.button.left - 8*s : c.version.right + 4*s + (store_view::Has(c.button) ? 0.0f : 0.0f);
+            const float right_edge = store_view::Has(pack.button) ? pack.button.left - 8*s : c.version.right + 4*s;
             const float edge = store_view::Has(pack.button) ? right_edge : c.bounds.right - 16*s;
             pack.secondary = D2D1::RectF(edge - sw, c.version.top, edge, c.version.bottom);
             pack.meta.right = (std::max)(pack.meta.left, pack.secondary.left - 8*s);

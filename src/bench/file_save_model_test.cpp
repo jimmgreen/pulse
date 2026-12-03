@@ -250,6 +250,22 @@ int main(int argc, char** argv) {
         std::printf("FAILURES=%d\n", failures);
         return failures ? 1 : 0;
     }
+    if (argc == 2 && std::string_view(argv[1]) == "--selection-echo") {
+        const auto echo = [](std::wstring_view text) {
+            return PickerFilenameEchoesSelection(text, L"muimg_645-0.webp", L"D:\\out.v1\\Tu-3\\muimg_645-0.webp");
+        };
+        Check(echo(L"muimg_645-0"), "Excel stem echo keeps the selected file");
+        Check(echo(L"MUIMG_645-0.WEBP"), "full leaf echo matches case insensitively");
+        Check(echo(L"D:\\out.v1\\Tu-3\\muimg_645-0.webp") && echo(L"D:\\out.v1\\Tu-3\\muimg_645-0"), "full path echo with or without extension");
+        for (const auto* text : {L"", L"muimg_645", L"muimg_645-0.emf", L"muimg_645-0.webp.emf", L"other", L"D:\\out", L"D:\\out.v1\\Tu-3\\muimg_645-0.png"})
+            Check(!echo(text), "different or partial name is a typed name");
+        Check(PickerFilenameEchoesSelection(L".hidden", L".hidden", L"C:\\a\\.hidden") &&
+            !PickerFilenameEchoesSelection(L"", L".hidden", L"C:\\a\\.hidden"), "leading-dot name has no stem");
+        Check(!PickerFilenameEchoesSelection(L"C:\\a", L"b", L"C:\\a.v1\\b"), "parent dot is not an extension");
+        Check(PickerFilenameEchoesSelection(L"sub\\pic", L"sub\\pic.png", L"C:\\a\\sub\\pic.png"), "tree-relative name echo");
+        std::printf("FAILURES=%d\n", failures);
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--path-targets") return PathTargetsTest();
     if (argc == 2 && std::string_view(argv[1]) == "--native-save-name-masks") {
         struct Case { const wchar_t* mask; const wchar_t* ext; const wchar_t* input; const wchar_t* expected; };
@@ -403,6 +419,14 @@ int main(int argc, char** argv) {
     request.directory = root.wstring();
     request.filename = L"child";
     Check(child_created && ValidateSaveTarget(request).state == S::TargetDirectory, "directory cannot be overwritten as file");
+    // Network folders: "\\server\share\..." is a save folder; a bare server is not.
+    std::wstring normalized;
+    Check(NormalizeLocalSaveDirectory(L"\\\\server\\share\\dir", normalized) && normalized == L"\\\\server\\share\\dir", "UNC save folder admitted");
+    Check(NormalizeLocalSaveDirectory(L"\\\\?\\UNC\\server\\share\\dir", normalized) && normalized == L"\\\\server\\share\\dir", "extended UNC save folder normalized");
+    Check(!NormalizeLocalSaveDirectory(L"\\\\server", normalized) && !NormalizeLocalSaveDirectory(L"\\\\server\\", normalized), "bare server is not a save folder");
+    Check(!NormalizeLocalSaveDirectory(L"\\\\.\\pipe\\x", normalized) && !NormalizeLocalSaveDirectory(L"\\\\server\\share\\a:b", normalized), "device and stream paths stay rejected");
+    SaveTargetRequest network; network.directory = L"\\\\server\\share\\dir"; network.filename = L"report.txt";
+    Check(static_cast<bool>(PrepareLocalSaveDraft(network)), "UNC save draft is ready for the picker");
     const bool cleaned = RemoveDirectoryW(child.c_str()) && DeleteFileW(existing.c_str()) && RemoveDirectoryW(root.c_str());
     Check(cleaned, "isolated fixtures removed");
     return failures ? 1 : 0;

@@ -103,6 +103,8 @@ std::atomic<FolderSortMode> g_folder_sort_mode{FolderSortMode::FoldersFirst};
 thread_local int t_folder_sort_mode = -1;
 std::atomic<MediaSortKeySource> g_media_sort_keys{nullptr};
 thread_local const std::wstring* t_media_sort_folder = nullptr;
+std::atomic<ExtensionSortKeySource> g_extension_sort_keys{nullptr};
+thread_local const std::wstring* t_extension_sort_folder = nullptr;
 
 } // namespace
 
@@ -139,6 +141,19 @@ ScopedMediaSortFolder::~ScopedMediaSortFolder() {
     t_media_sort_folder = previous_;
 }
 
+void SetExtensionSortKeySource(ExtensionSortKeySource source) noexcept {
+    g_extension_sort_keys.store(source, std::memory_order_release);
+}
+
+ScopedExtensionSortFolder::ScopedExtensionSortFolder(const std::wstring& folder) noexcept
+    : previous_(t_extension_sort_folder) {
+    t_extension_sort_folder = &folder;
+}
+
+ScopedExtensionSortFolder::~ScopedExtensionSortFolder() {
+    t_extension_sort_folder = previous_;
+}
+
 bool EntryLess(const fs::DirEntry& a, const fs::DirEntry& b,
                ui::SortColumn col, ui::SortDirection dir) {
     if (const EntryGrouping* grouping = CurrentEntryGrouping()) {
@@ -160,7 +175,8 @@ struct SizeKey {
 bool Less(const fs::DirEntry& a, const fs::DirEntry& b, ui::SortColumn col,
           ui::SortDirection dir, FolderSortMode folders, const SizeKey* ka, const SizeKey* kb,
           const std::string* na = nullptr, const std::string* nb = nullptr,
-          const MediaSortKey* ma = nullptr, const MediaSortKey* mb = nullptr) {
+          const MediaSortKey* ma = nullptr, const MediaSortKey* mb = nullptr,
+          const ExtensionSortKey* ea = nullptr, const ExtensionSortKey* eb = nullptr) {
     const bool a_folder = a.is_dir || (!a.link_target.empty() && a.link_target_is_dir);
     const bool b_folder = b.is_dir || (!b.link_target.empty() && b.link_target_is_dir);
     // Folder placement is independent of the sort direction.
@@ -190,12 +206,32 @@ bool Less(const fs::DirEntry& a, const fs::DirEntry& b, ui::SortColumn col,
         if (dir == ui::SortDirection::Desc) cmp = -cmp;
         return cmp < 0;
     }
-    if (col >= ui::SortColumn::MediaTaken) {
+    if (ui::IsMediaSortColumn(col)) {
         if (ma && mb) {
             if (ma->known != mb->known) return ma->known;
             if (ma->known) {
                 if (!ma->text.empty() || !mb->text.empty()) cmp = NameCompare(ma->text, mb->text);
                 if (cmp == 0) cmp = ma->number < mb->number ? -1 : ma->number > mb->number ? 1 : 0;
+            }
+        }
+        if (cmp == 0) cmp = ItemNameCompare(a, b, na, nb);
+        if (dir == ui::SortDirection::Desc) cmp = -cmp;
+        return cmp < 0;
+    }
+    if (ui::IsExtensionSortColumn(col)) {
+        if (ea && eb) {
+            if (ea->known != eb->known) return ea->known;
+            if (ea->known) {
+                if (ea->has_number != eb->has_number) {
+                    cmp = ea->has_number ? -1 : 1;
+                } else {
+                    if (ea->has_number) {
+                        cmp = ea->number < eb->number ? -1 : ea->number > eb->number ? 1 : 0;
+                    }
+                    if (cmp == 0 && (!ea->text.empty() || !eb->text.empty())) {
+                        cmp = NameCompare(ea->text, eb->text);
+                    }
+                }
             }
         }
         if (cmp == 0) cmp = ItemNameCompare(a, b, na, nb);
@@ -294,12 +330,20 @@ void SortRows(std::vector<fs::DirEntry>& entries, ui::SortColumn col, ui::SortDi
     }
     const bool keyed = !name_keys.empty();
     std::vector<MediaSortKey> media_keys;
-    if (col >= ui::SortColumn::MediaTaken && t_media_sort_folder) {
+    if (ui::IsMediaSortColumn(col) && t_media_sort_folder) {
         if (const MediaSortKeySource source = g_media_sort_keys.load(std::memory_order_acquire))
             source(*t_media_sort_folder, entries, col, media_keys);
         if (media_keys.size() != n) media_keys.clear();
     }
     const bool media = !media_keys.empty();
+    std::vector<ExtensionSortKey> ext_keys;
+    const std::wstring* ext_folder = t_extension_sort_folder ? t_extension_sort_folder : t_media_sort_folder;
+    if (ui::IsExtensionSortColumn(col) && ext_folder) {
+        if (const ExtensionSortKeySource source = g_extension_sort_keys.load(std::memory_order_acquire))
+            source(*ext_folder, entries, col, ext_keys);
+        if (ext_keys.size() != n) ext_keys.clear();
+    }
+    const bool ext = !ext_keys.empty();
     std::vector<size_t> order(n);
     std::iota(order.begin(), order.end(), size_t{0});
     const EntryGrouping* grouping = CurrentEntryGrouping();
@@ -327,7 +371,8 @@ void SortRows(std::vector<fs::DirEntry>& entries, ui::SortColumn col, ui::SortDi
         return Less(a, b, col, dir, mode,
                     sizes ? &size_keys[x] : nullptr, sizes ? &size_keys[y] : nullptr,
                     keyed ? &name_keys[x] : nullptr, keyed ? &name_keys[y] : nullptr,
-                    media ? &media_keys[x] : nullptr, media ? &media_keys[y] : nullptr);
+                    media ? &media_keys[x] : nullptr, media ? &media_keys[y] : nullptr,
+                    ext ? &ext_keys[x] : nullptr, ext ? &ext_keys[y] : nullptr);
     };
     keep = (std::min)(keep, n);
     if (keep < n) {

@@ -2,6 +2,7 @@
 #include "lumatext_renderer.h"
 #include "optional_lumatext.h"
 #include "typography.h"
+#include "tabular_digits.h"
 #include "edit_word_range.h"
 #include "file_name_breaks.h"
 
@@ -502,6 +503,11 @@ struct LumaTextRenderer::Impl {
         style.cascade = cascade.get();
         style.font_size = font_size;
         style.weight = key.weight;
+        static constexpr lt_open_type_feature digits{Tag('t', 'n', 'u', 'm'), 1};
+        if (typography::HasDecimalDigits(key.text)) {
+            style.features = &digits;
+            style.feature_count = 1;
+        }
         desc = LumaText::Descriptor<lt_text_layout_desc>();
         desc.text = key.text.data();
         desc.text_length = static_cast<std::uint32_t>(key.text.size());

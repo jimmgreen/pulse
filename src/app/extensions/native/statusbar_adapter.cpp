@@ -53,15 +53,18 @@ struct StatusBarAdapter::State : std::enable_shared_from_this<State> {
     std::shared_ptr<DiagnosticsSink> diagnostics;
     statusbar::Registry* registry = nullptr;
     uint64_t owner_key = 0;
+    uintptr_t window_key = 0;
     int callbacks = 0;
     bool closed = false;
     std::set<PulseStatusItemHandle> owned;
 
-    State(std::string pkg, std::function<bool()> live, std::shared_ptr<DiagnosticsSink> sink, statusbar::Registry* reg)
+    State(std::string pkg, std::function<bool()> live, std::shared_ptr<DiagnosticsSink> sink,
+          statusbar::Registry* reg, uintptr_t win_key)
         : package_id(std::move(pkg)),
           alive(std::move(live)),
           diagnostics(std::move(sink)),
-          registry(reg ? reg : &statusbar::Registry::Instance()) {
+          registry(reg ? reg : &statusbar::Registry::Instance()),
+          window_key(win_key) {
         static std::atomic<uint64_t> next_owner{1};
         owner_key = next_owner.fetch_add(1);
     }
@@ -136,13 +139,14 @@ struct StatusBarAdapter::State : std::enable_shared_from_this<State> {
             const std::string id(View(desc->id));
             if (!ValidId(id))
                 return self.Fail(PULSE_ERROR_ARGUMENT, "add_item", id, "id", "id must be 1..64 ASCII [A-Za-z0-9._-] bytes");
-            if (self.registry->HasId(self.package_id, id))
+            if (self.registry->HasId(self.window_key, self.package_id, id))
                 return self.Fail(PULSE_ERROR_STATE, "add_item", id, "id", "an item with this id is already registered");
-            if (self.registry->CountForPackage(self.package_id) >= kMaxItemsPerPackage)
+            if (self.registry->CountForPackage(self.window_key, self.package_id) >= kMaxItemsPerPackage)
                 return self.Fail(PULSE_ERROR_STATE, "add_item", id, "", "a package may add at most 2 status bar items");
             statusbar::Item item;
             item.handle = self.registry->NewHandle();
             item.owner = self.owner_key;
+            item.window_key = self.window_key;
             item.package_id = self.package_id;
             item.id = id;
             const PulseStatus checked = self.Fill("add_item", id, *desc, item);
@@ -190,8 +194,15 @@ struct StatusBarAdapter::State : std::enable_shared_from_this<State> {
 };
 
 StatusBarAdapter::StatusBarAdapter(std::string package_id, std::function<bool()> alive,
+                                   std::shared_ptr<DiagnosticsSink> diagnostics, statusbar::Registry* registry,
+                                   uintptr_t window_key)
+    : state_(std::make_shared<State>(std::move(package_id), std::move(alive), std::move(diagnostics),
+                                     registry, window_key)) {}
+
+StatusBarAdapter::StatusBarAdapter(HWND owner, std::string package_id, std::function<bool()> alive,
                                    std::shared_ptr<DiagnosticsSink> diagnostics, statusbar::Registry* registry)
-    : state_(std::make_shared<State>(std::move(package_id), std::move(alive), std::move(diagnostics), registry)) {}
+    : StatusBarAdapter(std::move(package_id), std::move(alive), std::move(diagnostics),
+                       registry, statusbar::WindowKeyFromHandle(owner)) {}
 
 StatusBarAdapter::~StatusBarAdapter() { Close(); }
 

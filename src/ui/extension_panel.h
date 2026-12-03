@@ -70,6 +70,14 @@ public:
     void Close();
     bool IsOpen() const;
     HWND Hwnd() const;
+    const std::wstring& Title() const;
+    bool IsVisible() const;
+    // Shows or hides a docked panel without destroying its HWND, control tree, or state.
+    void SetDockedVisible(bool visible);
+    // When hosted beneath a multi-panel dock Tab Strip (>=2 panels), suppresses duplicate
+    // inner title/close chrome while keeping the panel surface and Escape behavior.
+    void SetDockTabHosted(bool hosted);
+    bool IsDockTabHosted() const;
     HWND TreeNodeWindow(const std::string& id) const;
     std::optional<std::string> TreeStateValue(const std::string& key) const;
     uint64_t Instance() const;

@@ -1,5 +1,6 @@
 #pragma once
 #include <windows.h>
+#include "quick_preview_media_index.h"
 #include <atomic>
 #include <cstdint>
 #include <map>
@@ -9,6 +10,8 @@
 #include <string_view>
 #include <vector>
 #include "../common/preview_extensions.h"
+#include "../common/ffmpeg_tool.h"
+#include "../common/transport_preview.h"
 
 namespace pulse::ui {
 // 0 other, 1 picture (RAW and PSD included), 2 video: the kinds Quick Look's
@@ -27,15 +30,16 @@ inline int QuickPreviewMediaKind(std::wstring_view name) {
         buffer[n++] = c;
     }
     const std::wstring_view ext(buffer, n);
+    if (pulse::preview::IsAmbiguousTransportPath(ext)) return 0;
     using pulse::preview::PreviewFamily;
     if (pulse::preview::IsImageExtension(ext) || pulse::preview::IsFamilyExtension(PreviewFamily::Raw, ext) ||
         pulse::preview::IsFamilyExtension(PreviewFamily::Psd, ext))
         return 1;
-    return pulse::preview::IsVideoExtension(ext) ? 2 : 0;
+    return (pulse::preview::IsVideoExtension(ext) || pulse::ffmpeg::IsExtraGalleryVideo(ext)) ? 2 : 0;
 }
 
 // The listing around the previewed item, for the photo viewer's filmstrip and
-// its filtered prev / next. kinds has one QuickPreviewMediaKind per view row;
+// its filtered prev / next. media indexes the kinds of every view row;
 // entries describe rows [first, first + entries.size()).
 struct QuickPreviewGalleryEntry {
     std::wstring path;
@@ -43,8 +47,7 @@ struct QuickPreviewGalleryEntry {
     uint64_t modified = 0, size = 0;
 };
 struct QuickPreviewGallery {
-    std::vector<uint8_t> kinds;
-    int current = -1;   // view row of the previewed item
+    std::shared_ptr<const QuickPreviewMediaIndex> media;
     int first = 0;
     std::vector<QuickPreviewGalleryEntry> entries;
 };
@@ -59,6 +62,7 @@ struct QuickPreviewItem {
     int position = 0, count = 0;
     // Quick Look from a folder listing: the rows around it (null elsewhere).
     std::shared_ptr<const QuickPreviewGallery> gallery;
+    int gallery_row = -1;
 };
 
 enum class QuickPreviewAction : int {
@@ -88,12 +92,14 @@ struct QuickPreviewOptions {
     int volume_percent = 100;
     bool muted = false;
     bool immersive = true;          // pictures / videos in the photo viewer layout
+    bool filmstrip_collapsed = false;   // photo viewer: filmstrip folded to a handle
     bool operator==(const QuickPreviewOptions& other) const {
         return size_mode == other.size_mode && remember_size == other.remember_size &&
                EqualRect(&remembered, &other.remembered) && space_closes == other.space_closes &&
                loop == other.loop && key_hint_left == other.key_hint_left &&
                prefer_system == other.prefer_system && volume_percent == other.volume_percent &&
-               muted == other.muted && immersive == other.immersive;
+               muted == other.muted && immersive == other.immersive &&
+               filmstrip_collapsed == other.filmstrip_collapsed;
     }
 };
 

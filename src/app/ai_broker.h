@@ -26,11 +26,22 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <vector>
 
 namespace pulse::app::ai {
+
+inline constexpr char kListExtensionToolsBrokerMethod[] = "pulse._list_extension_tools";
+
+struct DynamicToolDescriptor {
+    std::string name;         // Normalized "ext__<sanitized_pkg>__<sanitized_id>"
+    std::string title;
+    std::string description;
+    json::Value input_schema; // Validated JSON Object Schema
+    bool read_only = false;   // Metadata hint only; V1 still enforces Confirm + External
+};
 
 struct ToolError {
     std::string code;          // see the plan's error table (user_denied, invalid_args, ...)
@@ -74,7 +85,14 @@ struct ToolSpec {
     // Create: checks the arguments before anyone is asked; false answers
     // `error` at once (nobody is asked about a call that cannot run).
     std::function<bool(const json::Value& args, ToolOutcome& error)> check;
+    // Explicit confirmation gate even when cls != Create (e.g. extension AI tools).
+    bool require_confirm = false;
+    // False forbids always-allow bypass (mandatory for V1 extension AI tools).
+    bool allow_always_rule = true;
 };
+
+using DynamicToolResolverFn = std::function<bool(std::string_view tool_name, ToolSpec& out_spec)>;
+using DynamicToolListFn = std::function<std::vector<DynamicToolDescriptor>()>;
 
 enum class Decision { Allow, Deny, Timeout };
 
@@ -135,6 +153,11 @@ public:
     // Before Start only.
     void Register(ToolSpec tool);
 
+    // Thread-safe dynamic routing for live extension AI tools ("ext__*").
+    // Safe to call before or after Start().
+    void SetDynamicToolResolver(DynamicToolResolverFn resolver, DynamicToolListFn list_fn = {});
+    std::vector<DynamicToolDescriptor> ListDynamicTools() const;
+
     // Creates the first pipe instance (fails with ERROR_ACCESS_DENIED or
     // ERROR_PIPE_BUSY when the name is taken) and starts listening.
     bool Start(DWORD& error);
@@ -163,6 +186,9 @@ private:
 
     BrokerOptions options_;
     std::unordered_map<std::string, ToolSpec> tools_;
+    mutable std::mutex dynamic_mu_;
+    DynamicToolResolverFn dynamic_resolver_;
+    DynamicToolListFn dynamic_list_;
     std::atomic<bool> running_{false};
     std::atomic<bool> stopping_{false};
     HANDLE stop_event_ = nullptr;

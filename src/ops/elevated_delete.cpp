@@ -1,4 +1,5 @@
 #include "elevated_delete.h"
+#include "interactive_links.h"
 #include "../common/path_utils.h"
 #include <shobjidl.h>
 #include <shlobj.h>
@@ -475,7 +476,9 @@ RecycleBinLimits ReadRecycleBinLimits(const std::wstring& path, DWORD* volume_er
 
 RecyclePolicy QueryRecyclePolicy(const std::wstring& path) {
     RecyclePolicy policy;
-    if (path::StripExtendedPathPrefix(path).starts_with(L"\\\\")) return policy;
+    // A local volume GUID path keeps its \\?\ prefix: query its actual volume,
+    // rather than classifying it as a share and offering permanent deletion.
+    if (!IsVolumeGuidPath(path) && path::StripExtendedPathPrefix(path).starts_with(L"\\\\")) return policy;
     std::vector<wchar_t> root(32768);
     if (!GetVolumePathNameW(LongPath(path).c_str(), root.data(), static_cast<DWORD>(root.size()))) {
         policy.volume_error = GetLastError();

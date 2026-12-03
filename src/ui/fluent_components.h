@@ -25,7 +25,19 @@ struct ControlState {
 };
 
 enum class HorizontalAlignment { Left, Center, Right };
-enum class ButtonKind { Standard, Primary, Danger, Transparent, Toggle, TransparentToggle };
+// AccentSubtle (concept v6 .newbtn): an accent tint with accent ink, no border.
+enum class ButtonKind { Standard, Primary, Danger, Transparent, Toggle, TransparentToggle, AccentSubtle };
+
+// v6 --accent-subtle: the tint (11.5% light / 20% dark; hover 17% / 28%) and
+// its ink, the accent darkened by 32% on light or lifted 45% toward white on dark.
+inline D2D1_COLOR_F AccentSubtleFill(D2D1_COLOR_F accent, bool dark, bool hovered, bool pressed) noexcept {
+    accent.a = dark ? (pressed ? 0.34f : hovered ? 0.28f : 0.20f) : (pressed ? 0.22f : hovered ? 0.17f : 0.115f);
+    return accent;
+}
+inline D2D1_COLOR_F AccentSubtleInk(D2D1_COLOR_F accent, bool dark) noexcept {
+    const auto lift = [dark](float v) { return dark ? v + (1.0f - v) * 0.45f : v * 0.68f; };
+    return D2D1::ColorF(lift(accent.r), lift(accent.g), lift(accent.b), 1.0f);
+}
 enum class TitleBarButtonRole { Custom, Minimize, Maximize, Restore, Close };
 enum class BadgeKind { Neutral, Accent, Success, Warning, Danger, Keycap };
 enum class SegmentPosition { Single, First, Middle, Last };
@@ -83,6 +95,11 @@ struct ButtonSpec {
     // Key that does the same (L"Enter", L"Esc"): a faint keycap after the
     // text, centred with it. MeasureButtonWidth takes the same text.
     std::wstring_view keycap;
+    // Optional text format (a popup's own type ramp); null = BodyFormat. The
+    // caller measures with the same format.
+    IDWriteTextFormat* text_format = nullptr;
+    // Secondary text colour (concept v6 .ffoot buttons: a quieter label).
+    bool quiet_text = false;
 };
 
 struct TextFieldSpec {
@@ -334,6 +351,11 @@ struct SegmentedItemSpec {
     SegmentPosition position = SegmentPosition::Single;
     bool shared_track = false;
     bool suppress_plate = false;
+    // Optional formats for the label (unselected / selected); null = Nav / Section.
+    IDWriteTextFormat* text_format = nullptr;
+    IDWriteTextFormat* selected_format = nullptr;
+    // The chosen option in the text colour rather than the accent (v6 .fseg).
+    bool neutral_selected = false;
 };
 
 struct BadgeSpec {
@@ -344,6 +366,7 @@ struct BadgeSpec {
     D2D1_COLOR_F custom_foreground{};
     bool use_custom_colors = false;
     bool dot = false;
+    float corner = -1.0f;  // px; < 0 = a pill
 };
 
 // Compact filled tag used for user-assigned labels (starred/quick-access
@@ -364,6 +387,7 @@ struct SidebarSectionHeaderSpec {
     // The caller already painted the embedded vector icon for `glyph`; the text
     // still leaves room for it.
     bool skip_glyph = false;
+    D2D1_COLOR_F icon_color{};  // a=0: the header's text colour
     // A trailing header button (e.g. '+' or pin) sits left of the chevron.
     bool has_trailing_action = false;
     ControlState state{};
@@ -700,10 +724,12 @@ private:
     IDWriteTextFormat* NavFormat() const noexcept;     // sidebar rows: 13px
     IDWriteTextFormat* SectionFormat() const noexcept; // sidebar group headers: 13px semibold
     IDWriteTextFormat* SmallIconFormat() const noexcept;
+    IDWriteTextFormat* IconFormat() const noexcept;        // standard Fluent glyphs: 16px
     IDWriteTextFormat* MenuChevronFormat() const noexcept; // submenu ">" : 12px
     IDWriteTextFormat* MenuIconFormat() const noexcept;    // menu row glyphs: 14px
     IDWriteTextFormat* MicroIconFormat() const noexcept;
     float Px(float dips) const noexcept;
+    float ControlCorner(const D2D1_RECT_F& bounds) const noexcept;
 
     Compositor* compositor_ = nullptr;
     ID2D1DeviceContext* dc_ = nullptr;
@@ -731,6 +757,7 @@ private:
     mutable float ramp_scale_ = 0.0f;
     mutable std::uint64_t ramp_generation_ = 0;
     ComPtr<IDWriteTextFormat> small_icon_format_;
+    ComPtr<IDWriteTextFormat> icon_format_;
     ComPtr<IDWriteTextFormat> menu_icon_format_;
     ComPtr<IDWriteTextFormat> micro_icon_format_;
     ComPtr<IDWriteInlineObject> ellipsis_sign_;

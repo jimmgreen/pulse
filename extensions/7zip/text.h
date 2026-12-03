@@ -38,7 +38,7 @@ enum class Id {
     TakeFailed, TypeArchive, TypeBundle, TypeCab, VerbPreview, AppDescription,
     CmdBrowseArchive, CmdBrowseDetail, TabGeneral, TabFormats, FormatsRwTitle, FormatsRoTitle,
     SidePreviewTitle, SidePreviewDetail, VfsUnavailable,
-    TakeSection, TakeTitle, TakeDesc, TakeBusy, TakeWinSettings, TakeConfirmEach, TakeAskSet, TakeAskChange, DblTitle, DblDesc, DblOpen, DblOpenDesc, TakeStatusExtract, TakeStatusOpen, TakeStatusOther, TakeStatusExcluded, TakeStatusExcludedWho, TakeStatusOff, TakeStatusOffWho, TakeStatusFree, TakeStatusUnknown, TakeOffHint, TakeSummaryAsk, TakeSummaryDone,
+    TakeSection, TakeTitle, TakeDesc, TakeBusy, TakeWinSettings, TakeConfirmEach, TakeAskSet, TakeAskChange, DblTitle, DblDesc, DblOpen, DblOpenDesc, DblBrowseDesc, TakeStatusExtract, TakeStatusOpen, TakeStatusOther, TakeStatusExcluded, TakeStatusExcludedWho, TakeStatusOff, TakeStatusOffWho, TakeStatusFree, TakeStatusUnknown, TakeOffHint, TakeSummaryAsk, TakeSummaryDone,
     Recommended, MenuDetailSmart, MenuDetailFolder, MenuDetailHere, MenuDetailFixed, MenuDetailQuick, MenuSettings, PreviewArchive, PreviewFile,
     IconSection, IconTitle, IconDesc, IconOffHint, IconDocument, IconDocumentDesc, IconFolder, IconFolderDesc, IconColor, IconColorDesc, ListSeparator,
 };

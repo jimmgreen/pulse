@@ -280,6 +280,52 @@ namespace {
 constexpr float kRailGlideEnd = 0.7f;
 }  // namespace
 
+namespace {
+// A row plate stays a rounded row, never a stadium, however round the theme
+// (Painter::DrawSidebarItem caps the same way).
+float SidebarRowCornerCap(const D2D1_RECT_F& rc) noexcept { return (rc.bottom - rc.top) * 0.375f; }
+
+// 主题包 sidebar (concept v6): line icons from the command set instead of the
+// colour Fluent pictures and shell icons, so the pane takes the pack's colours.
+bool ThemedSidebarIcons() noexcept { return !IsHighContrast() && ActiveThemePalette() != nullptr; }
+
+// The mockup's section shapes and colours (SECTIONS in the v6 concept).
+command_icons::Icon SectionIcon(int id) noexcept {
+    switch (id) {
+    case 0: return command_icons::Icon::Workspace;
+    case 1: return command_icons::Icon::Home;
+    case 2: return command_icons::Icon::Search;
+    case 3: return command_icons::Icon::Computer;
+    case 4: return command_icons::Icon::Tag;
+    case 5: return command_icons::Icon::Computer;
+    case 6: return command_icons::Icon::Cloud;
+    case 7: return command_icons::Icon::Star;
+    case 30: return command_icons::Icon::TabStrip;  // 竖排标签 (app::kVerticalTabsSectionId)
+    default: return command_icons::Icon::None;
+    }
+}
+
+D2D1_COLOR_F SectionTone(int id, const Theme& theme) noexcept {
+    switch (id) {
+    case 7: return HexColor(0xE8A317);           // 收藏夹
+    case 0: case 6: return HexColor(0x3D7FD9);   // 工作区, OneDrive
+    case 30: return theme.accent;                // 标签页, as the concept's side tabs
+    default: return HexColor(0x4F7AD8);
+    }
+}
+}  // namespace
+
+void MainRenderer::DrawThemedSidebarIcon(command_icons::Icon icon, const D2D1_RECT_F& rc,
+                                         const D2D1_COLOR_F& ink, const Theme& theme) {
+    auto* dc = compositor_ ? compositor_->Dc() : nullptr;
+    if (!dc || icon == command_icons::Icon::None) return;
+    MakeBrush(dc, ink, brThemedIcon_);
+    MakeBrush(dc, theme.accent, brThemedIconAccent_);
+    command_icons::DrawTwoTone(dc, brThemedIcon_.get(), brThemedIconAccent_.get(), paneHeaderStroke_.get(), icon,
+                               command_icons::CenteredBounds(rc, 16.0f * scale_), 1.0f,
+                               command_icons::kStroke * scale_);
+}
+
 void MainRenderer::DrawSidebar(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme) {
 #if defined(PULSE_PICKER_INPROCESS_PROOF) || defined(PULSE_WITH_TEST_HOOKS)
     if (notify_hwnd_) for (const auto* key : {L"Pulse.SidebarThumb.Ready", L"Pulse.SidebarThumb.Pending",
@@ -512,7 +558,8 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             sm.hover_target = slot.rc;
             sm.hover_rect = sm.hover.Update(context * 0x10000u + sm.hover_context, slot.run, slot.rc,
                                             motion_frame_, motion_now_, motion::spring::Plate);
-            sm.hover_radius = (compact ? theme.radius_control : theme.radius_flyout) * scale_;
+            sm.hover_radius = (std::min)((compact ? theme.radius_control : theme.radius_flyout) * scale_,
+                                         SidebarRowCornerCap(slot.rc));
             sm.hover_alpha = sm.animations ? (std::min)(1.0f, sm.hover_alpha + dt / kHoverFadeInMs) : 1.0f;
         } else {
             // Fading out where it was; kept in step so a pointer coming back
@@ -609,7 +656,8 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
         const D2D1_RECT_F trail = lead;
         const D2D1_RECT_F pill = StretchPill(lead, trail, scale_);
         if (sm.lead.Active(motion_now_)) sidebar_moving = true;
-        const float radius = (compact ? theme.radius_control : theme.radius_flyout) * scale_;
+        const float radius = (std::min)((compact ? theme.radius_control : theme.radius_flyout) * scale_,
+                                        SidebarRowCornerCap(slot.rc));
         // Same fills the static rows use (Painter::DrawSidebarItem / rail).
         D2D1_COLOR_F fill = theme.fill_selected;
         if (!compact) {
@@ -885,7 +933,14 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                 const D2D1_RECT_F rail_rc = D2D1::RectF(
                     slot.rc.left + rail_pad_x, slot.rc.top + rail_pad_y,
                     slot.rc.right - rail_pad_x, slot.rc.bottom - rail_pad_y);
-                if (IsHighContrast() || rail_svg == 0 || !DrawFluentSvg(rail_svg, rail_rc, 1.0f, nullptr, true)) {
+                if (group.extension_icon_id == 0 && ThemedSidebarIcons() &&
+                    SectionIcon(group.id) != command_icons::Icon::None) {
+                    // 主题包: the section's line icon in its tone, as the wide header draws it.
+                    DrawThemedSidebarIcon(SectionIcon(group.id), rail_rc, SectionTone(group.id, theme), theme);
+                } else if (group.extension_icon_id != 0) {
+                    const D2D1_COLOR_F ext_ink = ExtensionToneInk(group.extension_icon_tone, theme, theme.text_secondary);
+                    DrawExtensionIcon(dc, group.extension_icon_id, rail_rc, ext_ink, &theme, std::max(1.0f, 1.3f * scale_));
+                } else if (IsHighContrast() || rail_svg == 0 || !DrawFluentSvg(rail_svg, rail_rc, 1.0f, nullptr, true)) {
                     const std::wstring fallback = group.header.empty()
                         ? std::wstring(L"?") : group.header.substr(0, 1);
                     DrawIconText(slot.rc.left, slot.rc.top, slot.rc.right - slot.rc.left,
@@ -910,6 +965,8 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                     fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                     fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                     MakeBrush(dc, theme.accent_text, brText_);
+                    // 数量保持原来的居中格式和矩形，Auto 使用布局通道绘制。
+                    if (!DrawAutoTextLayout(compositor_, fmt, brText_.get(), num, b, D2D1_DRAW_TEXT_OPTIONS_NONE))
                     dc->DrawText(num, static_cast<UINT32>(wcslen(num)), fmt, b, brText_.get(),
                                  D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                     fmt->SetTextAlignment(oldAlign);
@@ -956,6 +1013,8 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                 MakeBrush(dc, theme.text_secondary, brText_);
                 if (IsHighContrast() || !compositor_->DrawLumaText(label, fmt, chip, theme.text_secondary,
                                                                    theme.bg, DWRITE_TEXT_ALIGNMENT_CENTER))
+                    // 文本通道拒绝时保留原居中格式和矩形，先尝试布局通道。
+                    if (!DrawAutoTextLayout(compositor_, fmt, brText_.get(), label, chip, D2D1_DRAW_TEXT_OPTIONS_NONE))
                     dc->DrawText(label, static_cast<UINT32>(wcslen(label)), fmt, chip, brText_.get(),
                                  D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                 fmt->SetTextAlignment(oldAlign);
@@ -995,7 +1054,21 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             const bool thumbnail = item.icon_thumbnail && !item.icon_path.empty() &&
                 !(item.icon_thumbnail_attrs & FILE_ATTRIBUTE_DIRECTORY);
             const bool bitmap = thumbnail && DrawSidebarContentThumbnail(thumbnail_cache_, dc, icon_rc, item, notify_hwnd_) == PreviewDrawResult::Bitmap;
-            if (!bitmap && (IsHighContrast() || svg_id == 0 ||
+            // 主题包: the rail takes the same line icons as the wide rows (not the colour pictures).
+            const command_icons::Icon themed_rail = ThemedSidebarIcons() && !item.is_tag && item.extension_icon_id == 0 &&
+                item.workspace_index < 0 && !item.icon_thumbnail
+                ? command_icons::FromGlyph(item.icon_glyph) : command_icons::Icon::None;
+            if (item.extension_icon_id != 0) {
+                const D2D1_COLOR_F ext_ink = ExtensionToneInk(item.extension_icon_tone, theme, iconColor);
+                DrawExtensionIcon(dc, item.extension_icon_id, icon_rc, ext_ink, &theme, std::max(1.0f, 1.3f * scale_));
+            } else if (!bitmap && themed_rail == command_icons::Icon::Folder && icon_theme_cache_.Covers(item.label, true) &&
+                       icon_theme_cache_.TryDraw(dc, command_icons::CenteredBounds(icon_rc, 16.0f * scale_), item.label, true,
+                                                 false, theme)) {
+            } else if (!bitmap && themed_rail != command_icons::Icon::None) {
+                const bool star = themed_rail == command_icons::Icon::StarFilled || themed_rail == command_icons::Icon::Star;
+                DrawThemedSidebarIcon(star ? command_icons::Icon::Star : themed_rail, icon_rc,
+                                      star ? SectionTone(7, theme) : theme.accent, theme);
+            } else if (!bitmap && (IsHighContrast() || svg_id == 0 ||
                 !DrawFluentSvg(svg_id, icon_rc, 1.0f, nullptr, true))) {
                 DrawIconText(slot.rc.left, slot.rc.top, slot.rc.right - slot.rc.left,
                     slot.rc.bottom - slot.rc.top, item.icon_glyph, item.fallback_text,
@@ -1026,6 +1099,8 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                 if (IsHighContrast() || !compositor_->DrawLumaText(std::wstring_view(num, 1), fmt, b,
                                                                    HexColor(0xFFFFFF), theme.bg,
                                                                    DWRITE_TEXT_ALIGNMENT_CENTER))
+                    // 序号继续使用原居中格式和矩形，文本通道拒绝后先绘制布局。
+                    if (!DrawAutoTextLayout(compositor_, fmt, brText_.get(), std::wstring_view(num, 1), b, D2D1_DRAW_TEXT_OPTIONS_NONE))
                     dc->DrawText(num, 1, fmt, b, brText_.get(), D2D1_DRAW_TEXT_OPTIONS_NONE,
                                  DWRITE_MEASURING_MODE_NATURAL);
                 fmt->SetTextAlignment(oldAlign);
@@ -1172,18 +1247,22 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                 workspace_header = vm.sidebar[slot.group].header + L"  " + std::to_wstring(count);
                 header.text = workspace_header;
             }
-            header.expanded = !vm.sidebar[slot.group].collapsed;
-            header.glyph = vm.sidebar[slot.group].icon_glyph;
-            header.has_trailing_action = vm.sidebar[slot.group].add_action != SidebarAddAction::None;
-            const int header_svg = FluentSvgIdForGlyph(header.glyph);
-            header.skip_glyph =
-                !IsHighContrast() && header_svg != 0 && EnsureFluentSvg(header_svg, true);
+            const SidebarGroup& group = vm.sidebar[slot.group];
+            header.expanded = !group.collapsed;
+            header.glyph = group.icon_glyph;
+            if (group.extension_icon_id != 0 && header.glyph.empty()) header.glyph = L" ";
+            header.has_trailing_action = group.add_action != SidebarAddAction::None;
+            const bool themed_header = ThemedSidebarIcons() && group.extension_icon_id == 0 &&
+                                       SectionIcon(group.id) != command_icons::Icon::None;
+            const int header_svg = group.extension_icon_id != 0 || themed_header ? 0 : FluentSvgIdForGlyph(header.glyph);
+            if (themed_header && header.glyph.empty()) header.glyph = L" ";
+            header.skip_glyph = group.extension_icon_id != 0 || themed_header ||
+                (!IsHighContrast() && header_svg != 0 && EnsureFluentSvg(header_svg, true));
             // The section being dragged stays lit for the whole gesture.
             const bool header_dragging = vm.sidebar_group_drag_id >= 0 &&
-                vm.sidebar[slot.group].id == vm.sidebar_group_drag_id;
+                group.id == vm.sidebar_group_drag_id;
             // #80: on a navigable section the title is a link and lights on
             // its own; the rest of the row keeps the fold hover.
-            const SidebarGroup& group = vm.sidebar[slot.group];
             const bool title_hot = group.navigable && !header_dragging &&
                 IsHovered(vm, HitTestResult::SidebarHeader, slot.group, 1);
             header.state.hovered = header_dragging ||
@@ -1191,11 +1270,22 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             if (title_hot) {
                 painter_.FillRoundedRect(
                     painter_.SidebarSectionHeaderTitleRect(slot.rc, group.header,
-                                                           !group.icon_glyph.empty()),
+                                                           !group.icon_glyph.empty() || group.extension_icon_id != 0),
                     6.0f * scale_, theme.fill_hover);
             }
             painter_.DrawSidebarSectionHeader(header);
-            if (header.skip_glyph) {
+            if (group.extension_icon_id != 0) {
+                const D2D1_RECT_F hr = painter_.SidebarSectionHeaderIconRect(slot.rc);
+                const float side = std::min(hr.right - hr.left, hr.bottom - hr.top);
+                const float cx = 0.5f * (hr.left + hr.right);
+                const float cy = 0.5f * (hr.top + hr.bottom);
+                const D2D1_RECT_F sq = D2D1::RectF(cx - side * 0.5f, cy - side * 0.5f, cx + side * 0.5f, cy + side * 0.5f);
+                const D2D1_COLOR_F ext_ink = ExtensionToneInk(group.extension_icon_tone, theme, theme.text_secondary);
+                DrawExtensionIcon(dc, group.extension_icon_id, sq, ext_ink, &theme, std::max(1.0f, 1.2f * scale_));
+            } else if (themed_header) {
+                DrawThemedSidebarIcon(SectionIcon(group.id), painter_.SidebarSectionHeaderIconRect(slot.rc),
+                                      SectionTone(group.id, theme), theme);
+            } else if (header.skip_glyph) {
                 DrawFluentSvg(header_svg, painter_.SidebarSectionHeaderIconRect(slot.rc),
                               1.0f, nullptr, true);
             }
@@ -1384,10 +1474,14 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             drive.state = state;
             drive.drop_target = slot.run == vm.sidebar_drop_index;
             drive.icon_color = item.icon_color;
-            const int drive_svg = FluentSvgIdForGlyph(item.icon_glyph);
-            drive.skip_glyph = !IsHighContrast() && drive_svg != 0 && EnsureFluentSvg(drive_svg, true);
+            const bool themed_drive = ThemedSidebarIcons();
+            const int drive_svg = themed_drive ? 0 : FluentSvgIdForGlyph(item.icon_glyph);
+            drive.skip_glyph = themed_drive || (!IsHighContrast() && drive_svg != 0 && EnsureFluentSvg(drive_svg, true));
             painter_.DrawDriveSidebarItem(drive);
-            if (drive.skip_glyph) {
+            if (themed_drive) {
+                DrawThemedSidebarIcon(command_icons::Icon::Drive, painter_.DriveSidebarItemIconRect(slot.rc),
+                                      theme.accent, theme);
+            } else if (drive.skip_glyph) {
                 DrawFluentSvg(drive_svg, painter_.DriveSidebarItemIconRect(slot.rc),
                               1.0f, nullptr, true);
             }
@@ -1409,7 +1503,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                     dc->GetTransform(&record_saved);
                     dc->SetTransform(D2D1::Matrix3x2F::Identity());
                     dc->SetTarget(card.get());
-                    MakeBrush(dc, vm.dark ? HexColor(0x303030) : HexColor(0xFFFFFF), brFillSelected_);
+                    MakeBrush(dc, ThemePackColorOr("surfaceCard", vm.dark, vm.dark ? HexColor(0x303030) : HexColor(0xFFFFFF)), brFillSelected_);
                     FillRoundedRect(dc, brFillSelected_.get(),
                         slot.rc.left + 1.0f, slot.rc.top + 1.0f,
                         slot.rc.right - slot.rc.left - 2.0f,
@@ -1448,6 +1542,11 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             row.badge_text = item.badge;
             row.badge_color = item.badge_color;
             row.custom_badge_color = !item.badge.empty() && item.badge_color.a > 0.0f;
+            if (item.extension_item_handle != 0 && !item.badge.empty() &&
+                item.extension_badge_tone != 0 && !IsHighContrast()) {
+                row.badge_color = ExtensionToneInk(item.extension_badge_tone, theme, theme.text_secondary);
+                row.custom_badge_color = true;
+            }
             row.state = state;
             row.badge_count = item.count;
             row.show_count = item.show_count;
@@ -1473,18 +1572,27 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             row.alias_mark = !item.path.empty() && !item.is_tag && !item.editing &&
                              !app::AliasStore::Instance().Empty() && app::AliasStore::Instance().ShowMark() &&
                              app::AliasStore::Instance().Shown(item.path) == item.label;
-            const int row_svg = item.is_tag ? 0 : FluentSvgIdForGlyph(item.icon_glyph);
+            // 主题包: the row's shape in the accent; a folder as the pack's file icon.
+            const command_icons::Icon themed_row = ThemedSidebarIcons() && !item.is_tag &&
+                item.extension_icon_id == 0 && item.workspace_index < 0 && !item.icon_thumbnail
+                ? command_icons::FromGlyph(item.icon_glyph) : command_icons::Icon::None;
+            const bool themed_folder = themed_row == command_icons::Icon::Folder &&
+                                       icon_theme_cache_.Covers(item.label, true);
+            const int row_svg = (item.is_tag || item.extension_icon_id != 0 || themed_row != command_icons::Icon::None)
+                ? 0 : FluentSvgIdForGlyph(item.icon_glyph);
             PULSE_SIDEBAR_MARK("sidebar_row_svg_begin");
-            row.skip_glyph = !IsHighContrast() && row_svg != 0 && EnsureFluentSvg(row_svg, true);
+            row.skip_glyph = item.extension_icon_id != 0 ||
+                (!IsHighContrast() && row_svg != 0 && EnsureFluentSvg(row_svg, true));
             PULSE_SIDEBAR_MARK("sidebar_row_svg_end");
             // 网盘 roots: the program's registered icon, as Explorer's navigation pane.
             const D2D1_RECT_F row_icon_rc = painter_.SidebarItemIconRect(slot.rc, item.status_dot);
             const bool row_thumbnail = item.icon_thumbnail && !item.icon_path.empty() &&
                 !item.is_tag && item.workspace_index < 0 && !(item.icon_thumbnail_attrs & FILE_ATTRIBUTE_DIRECTORY);
-            ID2D1Bitmap* row_shell_icon = item.icon_path.empty() || row_thumbnail || IsHighContrast() ? nullptr
+            ID2D1Bitmap* row_shell_icon = item.icon_path.empty() || row_thumbnail || IsHighContrast() ||
+                                          themed_row != command_icons::Icon::None ? nullptr
                 : icon_cache_.ExactBitmapFor(item.icon_path,
                       (std::max)(row_icon_rc.right - row_icon_rc.left, row_icon_rc.bottom - row_icon_rc.top));
-            if (row_shell_icon || row_thumbnail) row.skip_glyph = true;
+            if (row_shell_icon || row_thumbnail || themed_row != command_icons::Icon::None) row.skip_glyph = true;
             const bool unpin = item.workspace_index < 0 && SidebarItemHasUnpin(item);
             const auto unpin_rc = WorkspaceUnpinRect(slot.rc, scale_);
             const auto expand_rc = SidebarExpandRect(item.workspace_index >= 0 ? D2D1::RectF(slot.rc.left, slot.rc.top, slot.rc.right, slot.rc.top + 44.0f * scale_) : slot.rc, scale_);
@@ -1504,6 +1612,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                     right, slot.rc.bottom);
                 row.trailing_reserve += 24.0f * scale_;
             }
+            if (item.drive_compact) row.trailing_reserve += 52.0f * scale_;
             if (item.workspace_index >= 0) {
                 row.bounds.bottom = row.bounds.top + 44.0f * scale_;
                 row.trailing_reserve = 78.0f * scale_;
@@ -1514,6 +1623,20 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             PULSE_SIDEBAR_MARK("sidebar_row_text_begin");
             painter_.DrawSidebarItem(row);
             PULSE_SIDEBAR_MARK("sidebar_row_text_end");
+            if (item.drive_compact && item.total_bytes > 0) {
+                // v7 位置: a 44 x 4 DIP usage bar at the row's end; red once critically full.
+                const float cy = std::round((slot.rc.top + slot.rc.bottom) * 0.5f);
+                const D2D1_RECT_F track = D2D1::RectF(slot.rc.right - 52.0f * scale_, cy - 2.0f * scale_,
+                                                      slot.rc.right - 8.0f * scale_, cy + 2.0f * scale_);
+                painter_.FillRoundedRect(track, 2.0f * scale_,
+                    vm.dark ? D2D1_COLOR_F{1.0f, 1.0f, 1.0f, 0.14f} : D2D1_COLOR_F{0.0f, 0.0f, 0.0f, 0.10f});
+                const float ratio = std::clamp(item.used_ratio, 0.0f, 1.0f);
+                if (ratio > 0.0f) {
+                    D2D1_RECT_F used = track;
+                    used.right = (std::max)(track.left + 4.0f * scale_, track.left + (track.right - track.left) * ratio);
+                    painter_.FillRoundedRect(used, 2.0f * scale_, item.danger ? theme.danger : theme.text_secondary);
+                }
+            }
             if (item.workspace_index >= 0) {
                 const bool workspace_hot = row_hot || IsHovered(vm, HitTestResult::SidebarWorkspaceAction, slot.run);
                 const float text_right = (std::max)(slot.rc.left + 46.0f * scale_, slot.rc.right - (workspace_hot || !item.badge.empty() ? 80.0f : 30.0f) * scale_);
@@ -1574,7 +1697,14 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                     }
                 }
             }
-            if (row_thumbnail) {
+            if (item.extension_icon_id != 0 && item.workspace_index < 0) {
+                const float side = std::min(row_icon_rc.right - row_icon_rc.left, row_icon_rc.bottom - row_icon_rc.top);
+                const float cx = 0.5f * (row_icon_rc.left + row_icon_rc.right);
+                const float cy = 0.5f * (row_icon_rc.top + row_icon_rc.bottom);
+                const D2D1_RECT_F sq = D2D1::RectF(cx - side * 0.5f, cy - side * 0.5f, cx + side * 0.5f, cy + side * 0.5f);
+                const D2D1_COLOR_F ext_ink = ExtensionToneInk(item.extension_icon_tone, theme, theme.text);
+                DrawExtensionIcon(dc, item.extension_icon_id, sq, ext_ink, &theme, std::max(1.0f, 1.2f * scale_));
+            } else if (row_thumbnail) {
                 const auto result = DrawSidebarContentThumbnail(thumbnail_cache_, dc, row_icon_rc, item, notify_hwnd_);
                 if (result != PreviewDrawResult::Bitmap) {
                     if (!IsHighContrast() && row_svg && EnsureFluentSvg(row_svg, true))
@@ -1582,6 +1712,13 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                     else painter_.DrawGlyph(item.icon_glyph, row_icon_rc,
                         item.icon_color.a > 0.0f ? item.icon_color : theme.text_secondary);
                 }
+            } else if (themed_folder && icon_theme_cache_.TryDraw(dc, command_icons::CenteredBounds(row_icon_rc, 16.0f * scale_),
+                                                                  item.label, true, false, theme)) {
+            } else if (themed_row != command_icons::Icon::None) {
+                // One ink, as the mockup; 收藏夹 (its own row) keeps its section's gold outline star.
+                const bool star = themed_row == command_icons::Icon::StarFilled || themed_row == command_icons::Icon::Star;
+                DrawThemedSidebarIcon(star ? command_icons::Icon::Star : themed_row, row_icon_rc,
+                                      star ? SectionTone(7, theme) : theme.accent, theme);
             } else if (row_shell_icon) {
                 dc->DrawBitmap(row_shell_icon, &row_icon_rc, 1.0f,
                                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, nullptr, nullptr);
@@ -1652,8 +1789,11 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                         4.0f * scale_);
                 }
                 // The chevron turns (Snappy) instead of swapping glyphs.
+                const std::wstring chevron_key = item.extension_item_handle != 0
+                    ? (L"ext|" + std::to_wstring(item.extension_item_handle))
+                    : (std::to_wstring(slot.group) + L"|" + item.path);
                 const float angle = IsHighContrast() ? (item.expanded ? 90.0f : 0.0f)
-                    : ChevronAngle(sm, std::to_wstring(slot.group) + L"|" + item.path, item.expanded,
+                    : ChevronAngle(sm, chevron_key, item.expanded,
                                    motion_now_, sidebar_moving);
                 if (angle <= 0.01f || angle >= 89.99f) {
                     DrawIconText(expand_rc.left, expand_rc.top,

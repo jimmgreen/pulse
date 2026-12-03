@@ -46,6 +46,9 @@ struct ToolbarLayout {
     bool refresh_inside = false;
     bool merged_search = false;
     D2D1_RECT_F tab_list{};    // 标签页 off: the tab switcher in the title bar
+    // Two bands (commands in the address row, one pane): the pane header's
+    // details / icons segment and its view menu, folded into the address row.
+    D2D1_RECT_F view_details{}, view_icons{}, view_menu{};
 };
 
 inline float SelectionChipSpan(float scale, float label_width, int n);
@@ -242,6 +245,8 @@ struct SelectionChipAction {
     int command = 0;
     std::wstring glyph;
     std::wstring label;   // tooltip, with the shortcut
+    std::wstring name;    // the bare name: the two bands' floating chip shows it beside the icon
+    bool danger = false;  // 删除: the two bands' chip draws it in the danger colour
     bool enabled = true;
     bool checked = false; // toolbar toggle tools: the setting is on
     bool situational = false; // offered because of the moment (split, two folders, ...): accent underline

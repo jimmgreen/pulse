@@ -73,6 +73,8 @@ class BundleSdkTests(unittest.TestCase):
         for name in sdk.template_catalog.names():
             relative = 'examples/native/' + name + '/manifest.json'
             files[relative] = (sdk.ROOT / relative).read_bytes()
+        files.update(sdk.theme_examples(sdk.ROOT))
+        self.assertIn('examples/themes/abyss/manifest.json', files)
         sdk.portable_documents(files)
         self.assertTrue(files['sdk/native/README.md'])
         self.assertIn(b'](sdk/native/README.md)', files['README.md'])

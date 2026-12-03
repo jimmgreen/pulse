@@ -8,6 +8,8 @@
 #include "fluent_components.h"
 #include "release_note_view.h"
 #include "extension_store_view.h"
+#include "extension_decorator_types.h"
+#include "extension_dock_types.h"
 #include "sysctx_view.h"
 #include "shortcuts_view.h"
 #include "ai_settings_view.h"
@@ -62,9 +64,23 @@ int FluentSvgIdForGlyph(std::wstring_view glyph);
 
 // Values are persisted (folder sort prefs, session): append only.
 // Media*: 媒体文件夹专用列 (PaneViewModel::media_columns), read by app/media_props.
+// Extension0..3: extension columns (pulse.columns), session-only sort.
 enum class SortColumn { Name, Mtime, Type, Size, Path, Created, Accessed,
                         MediaTaken, MediaDims, MediaCamera, MediaTitle, MediaArtist, MediaAlbum,
-                        MediaDuration, MediaFps };
+                        MediaDuration, MediaFps,
+                        Extension0, Extension1, Extension2, Extension3 };
+constexpr bool IsMediaSortColumn(SortColumn col) noexcept {
+    return col >= SortColumn::MediaTaken && col <= SortColumn::MediaFps;
+}
+constexpr bool IsExtensionSortColumn(SortColumn col) noexcept {
+    return col >= SortColumn::Extension0 && col <= SortColumn::Extension3;
+}
+constexpr size_t ExtensionSortColumnIndex(SortColumn col) noexcept {
+    return static_cast<size_t>(col) - static_cast<size_t>(SortColumn::Extension0);
+}
+constexpr SortColumn ExtensionSortColumn(size_t index) noexcept {
+    return static_cast<SortColumn>(static_cast<size_t>(SortColumn::Extension0) + index);
+}
 enum class SortDirection { Asc, Desc };
 
 struct TabView {
@@ -320,6 +336,7 @@ struct PaneViewModel {
     std::vector<ExtensionColumnView> extension_columns;   // at most 4
     std::function<bool(int source, size_t column, std::wstring& text, uint32_t& tone)> extension_cell;
     std::function<bool(int source, uint32_t& icon, uint32_t& tone)> extension_badge;
+    std::function<bool(int source, ExtensionItemDecorationView& out)> extension_decoration;
     bool dup_chips = false;           // 重复文件 tab: 保留 / 多出 / 都留 as colored chips
     std::wstring dup_empty_title;     // 重复文件 tab with nothing left: its empty-state title
     // 重复文件 tab: the 路径 column names a folder under one of these roots
@@ -384,6 +401,8 @@ struct PaneViewModel {
         return it == onedrive_states->end() ? uint8_t{0} : it->second;
     }
     bool loading = false;
+    // Interaction lock for retained rows or an unverified empty content result.
+    // The tab's same-named field tracks only actual retained results.
     bool search_retaining_results = false;
     bool can_go_back = false;
     bool can_go_forward = false;
@@ -399,6 +418,8 @@ struct PaneViewModel {
     bool is_search = false;   // search results add a display-only 路径 column
     // Folder under a Cloud Files sync root: the Details view adds 状态.
     bool cloud_status_column = false;
+    // Inside a repository with changes: the two bands show the 状态 column as Git.
+    bool git_column = false;
     bool is_query_search = false;
     bool is_content_search = false;
     // Tag views (pulse:tag: / pulse:tags:): the condition bar and 细分 row.
@@ -462,6 +483,13 @@ struct PaneViewModel {
     int group_by = 0;
     std::shared_ptr<const ListGroups> groups;
     bool group_select = true;     // headers offer 选择本组 on hover (single-pick dialogs: no)
+    // Item check boxes: the rows that carry one (null: every entry row) and, for
+    // the header's select-all box, how many those are and how many are ticked
+    // (-1: EntryCount() / selected_count). Dialogs tick only what they return.
+    std::function<bool(int source)> row_checkable;
+    int checkable_count = -1;
+    int checked_count = -1;
+    bool RowCheckable(int source) const { return !row_checkable || row_checkable(source); }
     // Inline folder expansion (details view of a real folder): facts per
     // view row. filter_map then lists child rows after their folder, so it
     // is not sorted and ViewIndex uses tree->view_of_source instead.
@@ -480,6 +508,11 @@ struct PaneViewModel {
         if (all_selected) return true;
         if (index == selected_index) return true;
         return selected_indices && selected_indices->contains(index);
+    }
+
+    size_t SourceCount() const {
+        if (content_results) return content_results->Count();
+        return snapshot ? snapshot->size() : entries.size();
     }
 
     size_t EntryCount() const {
@@ -511,7 +544,9 @@ struct PaneViewModel {
     int ViewIndex(int source_index) const {
         if (source_index < 0) return -1;
         if (tree) return tree->ViewOf(source_index);
-        if (content_results || (!filter_map && filter_text.empty())) return source_index;
+        if (content_results || (!filter_map && filter_text.empty())) {
+            return static_cast<size_t>(source_index) < EntryCount() ? source_index : -1;
+        }
         if (!filter_map) return -1;
         const auto it = std::lower_bound(filter_map->begin(), filter_map->end(), source_index);
         return it != filter_map->end() && *it == source_index
@@ -569,6 +604,9 @@ struct SidebarItem {
     float used_ratio = 0.0f;       // For drives: 0..1.
     uint64_t free_bytes = ~uint64_t{0};  // For drives: bytes left (all ones = unknown).
     uint64_t total_bytes = 0;            // For drives: capacity (0 = unknown).
+    // Two bands (v7 位置): a drive on one ordinary row with a 44 DIP usage bar;
+    // free space moves to the tooltip.
+    bool drive_compact = false;
     int indent = 0;
     bool status_dot = false;
     D2D1_COLOR_F status_color = {};
@@ -588,6 +626,10 @@ struct SidebarItem {
     bool removable = false;         // picker 常用: an × on hover (SidebarItemAction) in place of the badge
     bool detail_hint = false;       // picker: `detail` is a location hint shown after the name
     bool ellipsize = false;         // a long label ends in an ellipsis instead of clipping
+    uint64_t extension_item_handle = 0;
+    uint32_t extension_icon_id = 0;
+    uint32_t extension_icon_tone = 0;
+    uint32_t extension_badge_tone = 0;
 };
 
 enum class SidebarAddAction { None, CreateTag, AddNetwork, AddQuickAccess, NewTab, SaveWorkspace, PinToApp };
@@ -613,6 +655,8 @@ struct SidebarGroup {
     std::wstring rail_header;
     bool drop_highlight = false;   // picker: dashed accent border around tray group during drag/shake
     bool pin_active = false;       // picker: current folder is already pinned to this app
+    uint32_t extension_icon_id = 0;
+    uint32_t extension_icon_tone = 0;
 };
 
 // Vertical span a section occupies in the laid-out sidebar (header top through
@@ -767,6 +811,8 @@ struct TrayDeckView {
     int release_mode = 0;            // 0=auto per item, 1=copy all, 2=move all
     int release_copy_count = 0;
     int release_move_count = 0;
+    int staged_move_count = 0;       // sidebar card: live items staged as move ("N 移动")
+    int snippet_count = 0;           // sidebar card: web snippets (" · 片段")
     std::wstring snippet_note;       // "其中 N 个网页内容会存成 .png / .txt"
     bool dragging_out = false;       // pile dimmed while dragging out
     bool floated = false;            // Floating Shelf window is shown
@@ -786,15 +832,17 @@ enum class TrayStage : int {
     Dock = 5,
 };
 
-// Panel height of each sidebar layer, DIPs (the drop layer never shrinks the panel).
+// Panel height of each sidebar layer, DIPs, 5 dip padding included (sidebar
+// v3: hint / floated strips 32, compact card 88, drop layer 56 + shelf chips
+// 26). The drop layer never shrinks the panel.
 inline float TrayShelfStageHeightDip(int stage, bool clip = false) {
     switch (static_cast<TrayStage>(stage)) {
-    case TrayStage::Drop: return 164.0f;
-    case TrayStage::Shelf: return clip ? 206.0f : 174.0f;
-    case TrayStage::Floated: return 68.0f;
-    case TrayStage::Dock: return 74.0f;
+    case TrayStage::Drop: return 92.0f;
+    case TrayStage::Shelf: return clip ? 128.0f : 98.0f;
+    case TrayStage::Floated: return 42.0f;
+    case TrayStage::Dock: return 42.0f;
     case TrayStage::Open: return 476.0f;
-    default: return clip ? 68.0f : 40.0f;
+    default: return 42.0f;
     }
 }
 
@@ -862,6 +910,7 @@ enum class TrayShelfHit : int {
     ItemRemove,      // circular × on grid cell / list row
     DropShelfChip,   // "或放进" shelf chip (sub_index: shelf index)
     DropNewShelf,    // "＋ 新架" chip in drop layer
+    Clear,           // ✕ on the compact sidebar card: clear (undoable)
 };
 
 // Right-side details panel for the current selection (ui.md §7.2 视图簇).
@@ -936,6 +985,7 @@ struct DetailsPanelView {
     std::wstring save_banner_text;
     int save_tray_count = 0;
     bool save_after_available = false, save_after_show = false, save_after_copy = false;
+    std::vector<DetailsExtensionSectionView> extension_sections;
 };
 
 // Interactive rects inside the details panel, shared by draw and hit-test.
@@ -1215,6 +1265,7 @@ enum class PackAction : int {
     // Store browse extras and the generic store detail page (settings_layout_store.h).
     StoreChipBase = 70000,          // + chip 0..4
     StoreRetry = 70010, StoreSources = 70011,
+    StoreNoticeRefresh = 70012,     // the catalog notice's inline 刷新
     StoreDetailBack = 70030, StoreDetailTabBase = 70031,   // + tab 0..3
     StoreDetailEnable = 70040, StoreDetailMore = 70041,
     StoreDetailInstall = 70042, StoreDetailOpenSettings = 70043, StoreDetailOpenMenu = 70044,
@@ -1263,6 +1314,7 @@ struct PaneLayoutControls {
     int preset = 0, zoom_index = -1, focus_index = 0, target_index = -1;
     int preview_preset = -1, peek_index = -1;
     bool compare = false, tray_open = false;
+    bool compact = false;   // two bands: always the collapsed strip (caret + current layout)
     std::vector<std::wstring> pane_names, pane_paths;
     std::vector<std::vector<std::wstring>> pane_previews;
     std::vector<std::vector<std::wstring>> pane_preview_sizes;
@@ -1357,6 +1409,7 @@ struct WindowViewModel {
     bool details_visible = false;   // right details panel toggle (view menu)
     int layout_preset = 0;          // app::LayoutPreset of the active tab (toolbar split icon)
     DetailsPanelView details;
+    ExtensionDockView extension_dock;
     StatusBarView status;
 
     // OLE drag feedback (1B-2). Indices follow HitTestResult indexing.
@@ -1417,6 +1470,7 @@ struct WindowViewModel {
     int wallpaper_look = 50; // interface transparency 0..90 (AppPrefs::wallpaper_look)
     int wallpaper_blur = 14; // wallpaper blur in DIPs 0..40
     int frame_transparency = 10; // 侧边栏与标题栏 0..100 (AppPrefs::frame_transparency)
+    uint64_t theme_material_generation = 0;
     bool safe_mode = false;
     bool address_editing = false;
     bool address_searching = false;
@@ -1541,6 +1595,7 @@ struct WindowViewModel {
         int active_plugin_tab = 0;
         uint32_t status_kind = 0;
         std::wstring status_text;
+        float scroll = 0.0f;  // px the header has scrolled away with the page under it
     } native_settings_header;
     bool settings_store_installed = false; // browse wins; both false select legacy packs management
     ExtensionStoreView settings_store_view;
@@ -1602,6 +1657,12 @@ struct WindowViewModel {
     bool settings_list_tag_names = false;
     bool settings_list_selection_outline = false;
     bool settings_list_thumbnail_badges = true;
+    bool settings_folder_card_style = false;
+    int settings_folder_card_preset = 0;
+    bool settings_folder_card_photos = true;
+    bool settings_folder_card_tags = true;
+    bool settings_folder_card_fan = true;
+    int settings_folder_card_glass = 55;
     bool settings_media_columns = true;
     // 缩略图缓存 row: 0 counting, 1 ready, 2 clearing, 3 cleared, 4 no cache
     // folder (SettingsController::ThumbCacheState).
@@ -1625,6 +1686,7 @@ struct WindowViewModel {
     // 文件操作 → 网络位置 (AppPrefs lan_discovery ...).
     bool settings_lan_discovery = true;
     bool settings_network_recent = true;
+    bool settings_recent_items_enabled = true;
     bool settings_hidden_shares = false;
     int settings_lan_cache_mode = 0;  // 0 10 min, 1 1 h, 2 this session
     bool settings_show_hints = true;
@@ -1642,6 +1704,9 @@ struct WindowViewModel {
     int settings_external_open = 0; // 0 smart, 1 tab, 2 new window (multi-window M7b)
     bool settings_close_last_tab = false;
     bool settings_close_tab_double_click = false;
+    bool settings_sidebar_new_tab = false;
+    bool settings_dim_inactive_panes = true;
+    int settings_context_icon_style = 0; // Settings > 右键菜单: 0 original, 1 wide, 2 narrow
     bool settings_confirm_delete = false;
     std::wstring settings_home_folder; // default location; empty = This PC
     int settings_text_render = 0; // 0 auto, 1 sharp, 2 smooth
@@ -1681,6 +1746,8 @@ struct WindowViewModel {
         bool retry = false;         // a paused program: the row button resumes automatic takeover
     };
     std::vector<DialogTakeoverRow> settings_dialog_records;
+    // 不接管的软件: the user's list, one row each; the row button removes it.
+    std::vector<DialogTakeoverRow> settings_dialog_exclusions;
     std::wstring settings_dialog_history_note;
     std::vector<DialogManagedSessionView> settings_dialog_sessions;
     bool settings_integration_enabled = false;
@@ -1705,6 +1772,8 @@ struct WindowViewModel {
     std::vector<std::wstring> settings_ai_marks;   // row titles marked 「助手刚改的」
     float settings_inset_left = 0.0f;   // the docked 助手 column left of Settings (pixels)
     float settings_inset_right = 0.0f;  // ... right of it, with 侧边栏位置 右侧
+    std::wstring settings_theme_pack_label;  // 主题包 dropdown: the active theme, or Pulse's colors
+    std::wstring settings_icon_theme_label;  // 图标主题 dropdown: the chosen icon theme, or system icons
     int settings_blank_click_action = 0;   // app/blank_pane_click.h
     int settings_preview_trigger = 0;      // app::kPreviewTrigger*
     int settings_hover_delay_ms = 500;     // 300 / 500 / 800
@@ -1924,6 +1993,8 @@ struct HitTestResult {
         SettingsMtimeRange,
         SettingsMtimePalette,
         SettingsFolderSort,
+        SettingsFolderLook,
+        SettingsFolderGlass,     // 卡片式文件夹 › 玻璃 slider; index = value
         SettingsStartupOpen,
         SettingsNotifyIcon,
         SettingsTabActiveStyle, SettingsTabLayout, SettingsTabRows,
@@ -2034,6 +2105,8 @@ struct HitTestResult {
         TitleAiButton,         // title button group: Pulse 助手
         TitleTrayButton,       // title button group: 暂存区 (no docked sidebar, tray not empty)
         StatusBarExtension,    // plugin status-bar item (pulse.statusbar): index = extension_items
+        ExtensionDockTab,      // multi-plugin extension dock tab strip: index = tab
+        ExtensionDockTabClose, // close button (×) on an extension dock tab: index = tab
     } region = None;
     SidebarAddAction sidebar_action = SidebarAddAction::None;
     int index = -1;          // tab/row/sidebar item/tray batch/tray item.
@@ -2043,6 +2116,7 @@ struct HitTestResult {
     // so dragging can tell a pinned row from a section's own row.
     int sidebar_section = -1;
     int sidebar_item = -1;
+    uint64_t extension_item_handle = 0;
     SortColumn column = SortColumn::Name;
     std::wstring path;
     // Name of the hovered sidebar row or section. The collapsed rail shows icons

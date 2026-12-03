@@ -1459,10 +1459,17 @@ D2D1_RECT_F MainRenderer::NativeSettingsRect(float window_w, float window_h, con
     return MakeSettingsLayout(vm, D2D1::RectF(0, 0, window_w, window_h), scale_,
         title_bar_height_, status_height_, &painter_).native_settings_content;
 }
+float MainRenderer::NativeSettingsHeaderScrollMax(float window_w, float window_h, const WindowViewModel& vm) const {
+    if (vm.settings_page != kSettingsPageNativeExtensions || !vm.settings_search_query.empty()) return 0.0f;
+    return MakeSettingsLayout(vm, D2D1::RectF(0, 0, window_w, window_h), scale_,
+        title_bar_height_, status_height_, &painter_).native_header_scroll_max;
+}
 
 D2D1_RECT_F MainRenderer::SettingsDropdownBounds(const WindowViewModel& vm, int index, float window_w, float window_h) const {
     const auto l=MakeSettingsLayout(vm,D2D1::RectF(0,0,window_w,window_h),scale_,title_bar_height_,status_height_,&painter_);
     if(index==13) return l.double_click_interval_choice;
+    if(index==14) return l.theme_pack_choice;
+    if(index==15) return l.icon_theme_choice;
     if(index>=10 && index<=12) return l.integration_choice[index-10];
     if(index==3) return l.assistant.model_choice;
     if(index==4) return l.assistant.voice_service;
@@ -1517,6 +1524,9 @@ float MainRenderer::SettingsDestinationOffset(const WindowViewModel& vm, int set
     case I::SettingsExternalOpen: target=l.external_open_card;break;
     case I::SettingsCloseLastTab: target=l.close_last_tab_row;break;
     case I::SettingsCloseTabDoubleClick: target=l.close_tab_double_click_row;break;
+    case I::SettingsSidebarNewTab: target=l.sidebar_new_tab_row;break;
+    case I::SettingsDimInactivePanes: target=l.dim_inactive_panes_row;break;
+    case I::SettingsContextLargeIcons: target=l.context_icon_style_row;break;
     case I::SettingsConfirmDelete: target=l.confirm_delete_row;break;
     case I::SettingsOpenFolders: target=l.integration_cover[0];break;
     case I::SettingsRowHeight: target=l.density_card;break;
@@ -1529,6 +1539,12 @@ float MainRenderer::SettingsDestinationOffset(const WindowViewModel& vm, int set
     case I::ListSelectionOutline: target=l.list_style_row[4];break;
     case I::ListThumbnailBadges: target=l.list_style_row[5];break;
     case I::MediaColumnsTitle: target=l.list_style_row[6];break;
+    case I::FolderCardStyle: target=l.list_style_row[7];break;
+    case I::FolderCardLook: target=l.folder_look_row;break;
+    case I::FolderCardPhotos: target=l.list_style_row[8];break;
+    case I::FolderCardGlass: target=l.folder_glass_card;break;
+    case I::FolderCardTags: target=l.list_style_row[9];break;
+    case I::FolderCardFan: target=l.list_style_row[10];break;
     case I::SettingsClickOpen: target=l.click_open_card;break;
     case I::SettingsItemCheckboxes: target=l.item_checkbox_row;break;
     case I::ListMtimeHint: target=l.mtime_style_card;break;
@@ -1560,6 +1576,7 @@ float MainRenderer::SettingsDestinationOffset(const WindowViewModel& vm, int set
     case I::SettingsLanDiscovery: target=l.lan_discovery_row;break;
     case I::SettingsLanCache: target=l.lan_cache_card;break;
     case I::SettingsNetworkRecent: target=l.network_recent_row;break;
+    case I::SettingsRecentItems: target=l.recent_items_row;break;
     case I::NetworkShowHiddenShares: target=l.hidden_shares_row;break;
     case I::SettingsClearNetwork: target=l.network_clear_row;break;
     case I::SettingsHints: target=l.hints_row;break;

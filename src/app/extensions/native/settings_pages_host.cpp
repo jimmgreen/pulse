@@ -6,6 +6,7 @@
 #include "../../app_runtime.h"
 #include "../../../common/localization.h"
 #include "../../../ui/extension_panel.h"
+#include "../../../ui/extension_tree.h"
 #include "../../../ui/ui_renderer.h"
 #include "../../../ui/settings_page_ids.h"
 #include "../../../ui/store_icons.h"
@@ -58,6 +59,11 @@ struct Host {
     bool menu_dirty = true;
     size_t menu_package = SIZE_MAX;
     bool visible = false, syncing = false;
+    // The package header above the page scrolls away with it, as on its store detail page:
+    // the page's own scrolling hands the first header_scroll_max pixels to the header.
+    float header_scroll = 0.0f, header_scroll_max = 0.0f;
+    RECT area{};
+    bool chain_registered = false;
 };
 auto& hosts = *new std::map<HWND, std::unique_ptr<Host>>;
 void HidePages(HWND owner) {
@@ -214,12 +220,34 @@ UiTree BuildContextMenuTree(AppState& owner, const Entry& entry) {
 }
 void CloseSettingsPagesHost(HWND owner) {
     HidePages(owner);
+    if (const auto found = hosts.find(owner); found != hosts.end() && found->second->chain_registered)
+        ui::SetExtensionTreeScrollChain(owner, nullptr);
     hosts.erase(owner);
+}
+float FocusedSettingsHeaderScroll(HWND owner) {
+    const auto found = hosts.find(owner);
+    return found == hosts.end() ? 0.0f : found->second->header_scroll;
+}
+bool ForwardSettingsHeaderWheel(HWND owner, WPARAM wparam, float scale) {
+    const auto found = hosts.find(owner);
+    if (found == hosts.end() || !found->second->visible || !found->second->focused) return false;
+    const RECT area = found->second->area;
+    if (area.right <= area.left || area.bottom <= area.top) return false;
+    // Inside the page's tree, in its left inset (ExtensionPanel::TreeBounds: 24 DIP, 12 DIP; the
+    // tree pads 8 px), so the wheel reaches the page itself rather than a nested scroll area.
+    POINT point{area.left + static_cast<LONG>(24.0f * scale) + 3, area.top + static_cast<LONG>(12.0f * scale) + 3};
+    if (point.x >= area.right || point.y >= area.bottom) return false;
+    ClientToScreen(owner, &point);
+    const HWND target = WindowFromPoint(point);
+    if (!target || target == owner || !IsChild(owner, target)) return false;
+    SendMessageW(target, WM_MOUSEWHEEL, wparam, MAKELPARAM(point.x, point.y));
+    return true;
 }
 void RequestSettingsPagesPackage(HWND owner, size_t package) {
     auto found = hosts.find(owner);
     if (found == hosts.end()) found = hosts.emplace(owner, std::make_unique<Host>()).first;
-    if (found->second->requested != package) found->second->requested_plugin_tab = 0;
+    // Opening a package's settings always starts on its first tab (常用设置).
+    found->second->requested_plugin_tab = 0;
     found->second->requested = package;
     found->second->requested_mode = 0;
 }
@@ -315,11 +343,35 @@ void SyncSettingsPagesHost(AppState& owner, const ui::WindowViewModel& vm) {
     if (found == hosts.end()) found = hosts.emplace(owner.hwnd, std::make_unique<Host>()).first;
     auto& host = *found->second;
     if (host.syncing) return;
+    if (!host.chain_registered) {
+        host.chain_registered = true;
+        const HWND window = owner.hwnd;
+        ui::SetExtensionTreeScrollChain(window, [window](HWND tree, float delta, bool apply) -> float {
+            const auto it = hosts.find(window);
+            if (it == hosts.end() || !IsWindow(tree)) return 0.0f;
+            auto& h = *it->second;
+            if (!h.visible || !h.focused || h.header_scroll_max <= 0.0f || !IsWindowVisible(tree)) return 0.0f;
+            // Only the trees of the page under the header (its main view or side preview).
+            RECT r{};
+            GetWindowRect(tree, &r);
+            MapWindowPoints(nullptr, window, reinterpret_cast<POINT*>(&r), 2);
+            if (r.left < h.area.left - 2 || r.right > h.area.right + 2 || r.top < h.area.top - 2 || r.bottom > h.area.bottom + 2)
+                return 0.0f;
+            const float next = (std::clamp)(h.header_scroll + delta, 0.0f, h.header_scroll_max);
+            const float taken = next - h.header_scroll;
+            if (apply && taken != 0.0f) {
+                h.header_scroll = next;
+                InvalidateRect(window, nullptr, FALSE);
+            }
+            return taken;
+        });
+    }
     host.syncing = true;
     struct Unlock { bool& value; ~Unlock() { value = false; } } unlock{host.syncing};
     const bool was_focused = host.focused;
     if (host.requested != SIZE_MAX) host.focused = true;
     if (!host.visible) {
+        host.header_scroll = 0.0f;
         PrepareCommandPackages(owner);
         for (size_t i = 0; i < PackageCount(); ++i) {
             const auto* manifest = PackageManifest(i);
@@ -332,6 +384,9 @@ void SyncSettingsPagesHost(AppState& owner, const ui::WindowViewModel& vm) {
     const auto area = owner.renderer.NativeSettingsRect(static_cast<float>(owner.compositor.Width()),
         static_cast<float>(owner.compositor.Height()), vm);
     RECT bounds{static_cast<LONG>(area.left), static_cast<LONG>(area.top), static_cast<LONG>(area.right), static_cast<LONG>(area.bottom)};
+    host.header_scroll_max = owner.renderer.NativeSettingsHeaderScrollMax(static_cast<float>(owner.compositor.Width()),
+        static_cast<float>(owner.compositor.Height()), vm);
+    if (host.header_scroll > host.header_scroll_max) host.header_scroll = host.header_scroll_max;
     if (bounds.right <= bounds.left || bounds.bottom <= bounds.top) {
         HidePages(owner.hwnd);
         if (host.selector.Hwnd()) ShowWindow(host.selector.Hwnd(), SW_HIDE);
@@ -361,6 +416,11 @@ void SyncSettingsPagesHost(AppState& owner, const ui::WindowViewModel& vm) {
     const size_t requested = std::exchange(host.requested, SIZE_MAX);
     const int req_mode = std::exchange(host.requested_mode, -1);
     const int req_plugin_tab = std::exchange(host.requested_plugin_tab, -1);
+    // Another package, tab or view starts at the top of the page, header included.
+    if ((requested != SIZE_MAX || req_mode >= 0 || req_plugin_tab >= 0) && host.header_scroll != 0.0f) {
+        host.header_scroll = 0.0f;
+        InvalidateRect(owner.hwnd, nullptr, FALSE);
+    }
     const auto prev_pkg_before = host.selected < host.entries.size() ? host.entries[host.selected].package : SIZE_MAX;
     if (requested != SIZE_MAX && requested != prev_pkg_before) {
         host.active_plugin_tab = 0;
@@ -550,6 +610,8 @@ void SyncSettingsPagesHost(AppState& owner, const ui::WindowViewModel& vm) {
         ShowWindow(host.menu_panel.Hwnd(), SW_HIDE);
     }
     host.visible = true;
+    // The page's area at the header's current scroll (screen-stable while the next frame moves it).
+    host.area = bounds;
 }
 #ifdef PULSE_WITH_SELFTEST
 bool ProbeSettingsPagesFocusRetention(AppState& owner, const ui::WindowViewModel& detail) {

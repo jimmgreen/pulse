@@ -190,6 +190,24 @@ int main(int argc, char** argv) {
         Diagnostic("after-shell-link-com");
         return FAILED(status) ? 1 : 0;
     }
+    if (argc == 3 && std::strcmp(argv[1], "--launcher-directory") == 0) {
+        const auto target = (std::filesystem::absolute(argv[2]) / L"\u4e0b\u8f7d\u6682\u5b58").wstring();
+        // Use the actual W dispatcher and fallback; intercept only the native launch.
+        SHELLEXECUTEINFOW info{sizeof(info)};
+        info.lpFile = target.c_str();
+        info.nShow = SW_SHOWNORMAL;
+        using namespace pulse::shell_bridge::runtime;
+        auto result = DispatchDirectShellExecuteExW(&info, Send, OpenFolder);
+        const bool plain = result == pulse::DirectRevealResult::Accepted && opened == 1 && opened_folder == target;
+        info.fMask = 0x80000000u;
+        result = DispatchDirectShellExecuteExW(&info, Send, OpenFolder);
+        const bool preserved = result == pulse::DirectRevealResult::Unsupported &&
+            FallbackShellExecuteExW(result, NativeExecuteEx, &info) && native == 1 &&
+            native_info == &info && native_file_w == target && native_w_input.fMask == info.fMask;
+        std::printf("plain_directory=%d native_target_preserved=%d\n", plain, preserved);
+        CoUninitialize();
+        return plain && preserved ? 0 : 1;
+    }
     unsigned failures = 0;
     const auto check = [&](bool ok, const char* text) { std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", text); if (!ok) { ++failures; Diagnostic(text); } };
     wchar_t directory[32768]{}; GetWindowsDirectoryW(directory, 32768);

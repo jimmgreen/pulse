@@ -209,7 +209,7 @@ int main(int argc, char** argv) {
     SetLanguage(L"zh-CN");
     passed &= Report("zh-CN quick access and compatibility resources",
         Get(StringId::PinQuickAccess) == L"固定到快速访问" &&
-        Get(StringId::UnpinQuickAccess) == L"从快速访问取消固定" &&
+        Get(StringId::UnpinQuickAccess) == L"取消固定" &&
         !Get(StringId::EffectUnavailable).empty());
     passed &= Report("zh-CN sorting commands", Get(StringId::SortBy) == L"排序方式" &&
         Get(StringId::SortAscending) == L"升序" && Get(StringId::SortDescending) == L"降序");

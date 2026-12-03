@@ -30,6 +30,12 @@ bool IsShellChromeClassName(const wchar_t* cls) noexcept {
     return cls && (wcscmp(cls, L"Shell_TrayWnd") == 0 || wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0);
 }
 
+// Any Pulse desktop surface (also one of another host process): capturing it would refract widgets
+// into widgets.
+bool IsPulseSurfaceClassName(const wchar_t* cls) noexcept {
+    return cls && wcscmp(cls, mount::kSurfaceWindowClass) == 0;
+}
+
 bool IsOverlayPassthroughWindow(HWND hwnd) noexcept {
     const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     return ((ex & WS_EX_TRANSPARENT) != 0) ||
@@ -168,7 +174,7 @@ LiveWallpaperDecision ProbeLiveWallpaperFromSystem(
             }
             wchar_t cls[64]{};
             if (GetClassNameW(w, cls, ARRAYSIZE(cls)) > 0 &&
-                (IsDesktopClassName(cls) || IsShellChromeClassName(cls))) {
+                (IsDesktopClassName(cls) || IsShellChromeClassName(cls) || IsPulseSurfaceClassName(cls))) {
                 continue;
             }
             if (IsOverlayPassthroughWindow(w)) continue;

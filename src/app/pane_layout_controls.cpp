@@ -1,4 +1,5 @@
 #include "pane_layout_controls.h"
+#include "../ui/ui_renderer.h"
 #include "app_internal.h"
 #include <algorithm>
 #include <shlwapi.h>
@@ -155,6 +156,7 @@ void FillPaneLayoutControls(AppState& state, ui::WindowViewModel& vm) {
     }
     if (!pending) KillTimer(state.hwnd, kPaneLayoutHoverTimer);
     out.preset = static_cast<int>(layout->layout);
+    out.compact = state.renderer.InlineCommands();
     out.compare = layout->compare;
     out.preview_preset = layout->layout_preview_preset;
     out.peek_index = layout->layout_peek_index;

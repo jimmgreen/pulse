@@ -15,6 +15,7 @@
 #include <chrono>
 #include <algorithm>
 #include <cwctype>
+#include <sddl.h>
 
 namespace {
 using namespace pulse;
@@ -165,6 +166,81 @@ int wmain(int argc, wchar_t** argv) {
     const auto base = std::filesystem::absolute(std::filesystem::path(L"bench_data") /
         (L"office-index-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64())));
     const auto root = base / L"files"; std::filesystem::create_directories(root);
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--cache-access") {
+        std::cout << std::unitbuf;
+        const auto file = root / L"access.docx";
+        const auto admission = base / L"document-slots";
+        std::filesystem::create_directories(admission);
+        Check(SetEnvironmentVariableW(L"PULSE_DOCUMENT_ADMISSION_DIR", admission.c_str()) != FALSE,
+            "isolate document admission slots");
+        Check(Word(file, "SecretAlpha"), "create real DOCX fixture");
+        {
+            index::ContentIndex db((base / L"cache.sqlite").wstring());
+            index::ContentIndexConfig config;
+            config.roots = {{root.wstring(), text::Encoding::Auto}};
+            const bool initialized = db.WaitUntilIdle(30000);
+            const bool configured = initialized && db.Configure(config);
+            const bool ready = configured && db.WaitUntilIdle(30000) && db.Status().indexed_files == 1;
+            Check(ready, "index fixture and finish extraction");
+            if (!ready) {
+                const auto status = db.Status();
+                std::cout << "setup initialized=" << initialized << " configured=" << configured
+                    << " files=" << status.indexed_files << " pending=" << status.pending_files
+                    << " indexing=" << status.indexing << " error=" << status.error << '\n';
+                return 2; // Retain the fixture; no permission assertion is meaningful without a cached row.
+            }
+            db.Pause(true);
+            auto count = [&](bool task, bool delta = false, std::wstring needle = L"SecretAlpha") {
+                index::ContentSearchRequest request; request.needle = std::move(needle);
+                request.root = root.wstring(); request.incremental = delta;
+                std::atomic<bool> cancel{false}; size_t hits = 0;
+                index::ContentSearchProgress final;
+                auto collect = [&](const auto& state, auto batch) {
+                    final = state;
+                    for (const auto& hit : batch) if (!hit.removed) ++hits;
+                    return true;
+                };
+                const bool ok = task ? db.SearchTask(request, cancel, collect) : db.Search(request, cancel, collect);
+                if (!ok || !final.done || final.error)
+                    std::cout << "query task=" << task << " delta=" << delta << " ok=" << ok
+                        << " done=" << final.done << " error=" << final.error << '\n';
+                Check(final.done && (final.error == ERROR_ACCESS_DENIED || final.error == ERROR_SHARING_VIOLATION ||
+                    (ok && !final.error)), "query finishes without an unrelated error");
+                return hits;
+            };
+            Check(count(false) == 1 && count(true) == 1, "unchanged Office body stays searchable on both paths");
+            HANDLE lock = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr, OPEN_EXISTING, 0, nullptr);
+            Check(lock != INVALID_HANDLE_VALUE, "retain attributes but deny new data-reader handles");
+            Check(count(false) == 0, "index suppresses cached snippet while file data is locked");
+            Check(count(true) == 0, "task suppresses cached snippet while file data is locked");
+            if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);
+            Check(count(false) == 1, "unlock restores the unchanged cached positive");
+            DWORD needed = 0;
+            GetFileSecurityW(file.c_str(), DACL_SECURITY_INFORMATION, nullptr, 0, &needed);
+            std::vector<BYTE> original(needed);
+            PSECURITY_DESCRIPTOR deny = nullptr;
+            const bool secured = needed && GetFileSecurityW(file.c_str(), DACL_SECURITY_INFORMATION,
+                original.data(), needed, &needed) && ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                L"D:P(D;;0x1;;;WD)(A;;FA;;;WD)", SDDL_REVISION_1, &deny, nullptr) &&
+                SetFileSecurityW(file.c_str(), DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, deny);
+            if (deny) LocalFree(deny);
+            Check(secured, "deny FILE_READ_DATA on the fixture only");
+            Check(count(false) == 0, "ACL revocation suppresses full cached snippet");
+            Check(count(false, true) == 0, "ACL revocation suppresses incremental cached snippet");
+            Check(count(true) == 0, "task does not return ACL-revoked body");
+            if (secured) Check(SetFileSecurityW(file.c_str(), DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION,
+                original.data()) != FALSE, "restore original fixture DACL");
+            Check(Word(file, "PublicBravo"), "rewrite DOCX with equal length marker while index paused");
+            Check(count(false) == 0, "stale version never returns the previous Office snippet");
+            Check(count(true, false, L"PublicBravo") == 1, "task searches changed Office body from live file");
+            Check(DeleteFileW(file.c_str()) && count(false) == 0, "deleted file never returns its cached snippet");
+        }
+        // The process-wide admission gate keeps slot handles until exit. Keep
+        // this private fixture just like the other Office index probes.
+        std::cout << "Fixture retained: " << base.string() << '\n';
+        CoUninitialize(); return failures ? 1 : 0;
+    }
     if (argc == 2 && std::wstring_view(argv[1]) == L"--early-match") {
         const std::wstring split=std::wstring(4093,L'x')+L"BoundaryNeedle"+std::wstring(4096,L'x');
         index::DocumentLiteralMatch incremental(L"boundaryneedle",false);

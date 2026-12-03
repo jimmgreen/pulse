@@ -31,6 +31,8 @@ private:
     std::shared_ptr<State> state_;
     unsigned revision_ = 0;
     size_t filter_index_ = static_cast<size_t>(-1);
+    std::wstring last_query_;                      // UI thread: Search's last answer
+    std::vector<ui::PickerJumpResult> last_results_;
 };
 std::vector<ui::PickerJumpResult> FilterJumpResults(std::vector<ui::PickerJumpResult> results,
     ui::PickerMode mode, const ui::PickerOptions& filter);

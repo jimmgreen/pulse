@@ -73,6 +73,23 @@ LRESULT BorderlessHitTest(HWND hwnd, LPARAM lparam, float title_height,
     return HTCLIENT;
 }
 
+bool InRootResizeBorder(HWND child, LPARAM lparam) {
+    const HWND root = GetAncestor(child, GA_ROOT);
+    if (!root || root == child || IsZoomed(root) || IsIconic(root)) return false;
+    if (GetWindowThreadProcessId(root, nullptr) != GetCurrentThreadId()) return false;
+    const POINT point{ GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
+    RECT window{};
+    if (!GetWindowRect(root, &window) || !PtInRect(&window, point)) return false;
+    // Only near the edge: the root's own hit test can be costly (its title bar).
+    const UINT dpi = pulse::compat::WindowDpi(root);
+    const int band = 2 * (pulse::compat::SystemMetricsForDpi(SM_CXSIZEFRAME, dpi) +
+                          pulse::compat::SystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)) + 4;
+    if (point.x - window.left >= band && window.right - point.x > band &&
+        point.y - window.top >= band && window.bottom - point.y > band) return false;
+    const LRESULT hit = SendMessageW(root, WM_NCHITTEST, 0, lparam);
+    return hit >= HTLEFT && hit <= HTBOTTOMRIGHT;
+}
+
 // ---- Windows 10: corners and shadow of our own ------------------------------
 // Windows 10 neither rounds a window nor gives a borderless one a rounded
 // shadow. The dialogs clip their card to 8 px corners (BeginSurface, the
@@ -448,8 +465,13 @@ D2D1_COLOR_F GlassCard(bool dark) {
 }
 
 D2D1_COLOR_F GlassSheet(bool dark) {
-    return dark ? D2D1::ColorF(24.0f / 255.0f, 26.0f / 255.0f, 25.0f / 255.0f, 0.55f)
-                : D2D1::ColorF(236.0f / 255.0f, 238.0f / 255.0f, 233.0f / 255.0f, 0.38f);
+    D2D1_COLOR_F sheet = dark ? D2D1::ColorF(24.0f / 255.0f, 26.0f / 255.0f, 25.0f / 255.0f, 0.55f)
+                              : D2D1::ColorF(236.0f / 255.0f, 238.0f / 255.0f, 233.0f / 255.0f, 0.38f);
+    // A theme pack's sheet colour, kept see-through so the backdrop still shows.
+    const float alpha = sheet.a;
+    sheet = ThemePackColorOr("surfaceSheet", dark, sheet);
+    sheet.a = alpha;
+    return sheet;
 }
 
 void ApplyGlass(Theme& theme, bool dark) {

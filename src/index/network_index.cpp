@@ -1972,7 +1972,11 @@ void LiveNetworkWalk(const Query& query, LiveNetworkMatches& out, std::mutex& ou
                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                     nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
                 if (dir_handle == INVALID_HANDLE_VALUE) {
-                    const DWORD error = GetLastError();
+                    // CreateFileW reports a missing folder as FILE_NOT_FOUND;
+                    // FindFirstFileExW("folder\\*") below says PATH_NOT_FOUND,
+                    // which is reported. Keep both routes the same.
+                    DWORD error = GetLastError();
+                    if (error == ERROR_FILE_NOT_FOUND) error = ERROR_PATH_NOT_FOUND;
                     if (error != ERROR_FILE_NOT_FOUND && error != ERROR_NO_MORE_FILES) {
                         std::lock_guard<std::mutex> lock(out_mutex);
                         if (!out.error) out.error = error ? error : ERROR_GEN_FAILURE;

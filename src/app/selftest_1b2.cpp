@@ -34,6 +34,12 @@
 #include "app_model.h"
 #include "pane_layout.h"
 #include "app_commands.h"
+#include "extensions/manifest.h"
+#include "theme_packs.h"
+#include "icon_themes.h"
+#include "extensions/runtime.h"
+#include "layout_sources.h"
+#include "../common/json_value.h"
 #include "app_worker.h"
 #include "entry_sort.h"
 #include "snapshot_patch.h"
@@ -3068,6 +3074,17 @@ void TestAppPrefsAndSettingsPath() {
           prefs.launch_on_startup && prefs.keep_running_on_close &&
           !prefs.open_folders_in_pulse,
           L"appprefs: parse json");
+    Check(prefs.recent_items_enabled, L"appprefs: recent recording defaults enabled for legacy preferences");
+    prefs.recent_items_enabled = false;
+    const std::wstring recent_json = prefs.ToJson();
+    AppPrefs recent_loaded;
+    recent_loaded.persist = false;
+    Check(recent_loaded.FromJson(recent_json) && !recent_loaded.recent_items_enabled,
+          L"appprefs: disabled recent recording survives JSON round-trip");
+    Check(recent_json.find(L"\"recent_items_enabled\":false") != std::wstring::npos,
+          L"appprefs: recent recording preference is serialized");
+    prefs.recent_items_enabled = true;
+
     Check(prefs.ApplyLaunchOnStartup(false) && !prefs.launch_on_startup,
           L"appprefs: persist=false toggle does not write Run key");
     Check(prefs.ApplyFolderOpen(true) && prefs.open_folders_in_pulse,
@@ -7021,7 +7038,34 @@ void TestQuickAccess() {
         menu.clear();
         AppendQuickAccessCommand(state, menu, {L"C:\\one", L"C:\\two"});
         Check(menu.size() == 1 && menu[0].command == CmdUnpinQuickAccess &&
-              menu[0].text == L"从快速访问取消固定", L"quick access: all pinned offers unpin");
+              menu[0].text == L"取消固定", L"quick access: all pinned offers unpin");
+        SidebarEntry downloads{};
+        downloads.builtin = static_cast<int>(BuiltinQuickAccess::Downloads);
+        downloads.path = L"C:\Downloads";
+        state.sidebar.quick_access.push_back(downloads);
+        const auto shown = [&] {
+            const auto keys = QuickAccessDisplayKeys(state.sidebar.quick_access, &state.places,
+                state.sidebarQuickAccessHiddenMask, false);
+            return std::count(keys.begin(), keys.end(), BuiltinQuickAccessKey(downloads.builtin));
+        };
+        const auto bit = 1u << downloads.builtin;
+        state.sidebarQuickAccessHiddenMask &= ~bit;
+        const std::vector<std::wstring> target{downloads.path};
+        menu.clear();
+        AppendQuickAccessCommand(state, menu, target);
+        Check(shown() == 1 && menu.size() == 1 && menu.front().command == CmdUnpinQuickAccess &&
+              menu.front().text == l10n::Get(l10n::StringId::UnpinQuickAccess),
+              L"quick access: visible builtin Downloads offers unpin without a custom pin");
+        state.places.SetQuickAccessPinned(target, true); // Duplicate left by an older version.
+        HandleQuickAccessCommand(state, CmdUnpinQuickAccess, target);
+        menu.clear();
+        AppendQuickAccessCommand(state, menu, target);
+        Check(shown() == 0 && (state.sidebarQuickAccessHiddenMask & bit) && !state.places.IsQuickAccessPinned(downloads.path) &&
+              menu.size() == 1 && menu.front().command == CmdPinQuickAccess,
+              L"quick access: unpin hides builtin and removes duplicate");
+        HandleQuickAccessCommand(state, CmdPinQuickAccess, target);
+        Check(shown() == 1 && !(state.sidebarQuickAccessHiddenMask & bit) && !state.places.IsQuickAccessPinned(downloads.path),
+              L"quick access: repin restores builtin without a duplicate");
         state.ctxMenuPrefs.SetItemEnabled(L"pulse:quick-access", false);
         menu.clear();
         AppendQuickAccessCommand(state, menu, {L"C:\\one"});
@@ -8625,9 +8669,11 @@ void TestTrayStack() {
         std::map<int, D2D1_RECT_F> zones;
         scan_shelf(vm, zones);
         Check(has_zone(zones, ui::TrayShelfHit::Fan) && has_zone(zones, ui::TrayShelfHit::Release) &&
-              has_zone(zones, ui::TrayShelfHit::ReleaseMenu) && has_zone(zones, ui::TrayShelfHit::Expand),
-              (L"tray shelf: fan, release split button and expand hit-test (zones" + zone_list(zones) + L")").c_str());
+              has_zone(zones, ui::TrayShelfHit::ReleaseMenu) && has_zone(zones, ui::TrayShelfHit::Expand) &&
+              has_zone(zones, ui::TrayShelfHit::Clear),
+              (L"tray shelf: stack, release split button, expand and clear hit-test (zones" + zone_list(zones) + L")").c_str());
         click_zone(zones, ui::TrayShelfHit::Expand);
+        // Sidebar v3: without a Floating Shelf (selftest instance) expand keeps the in-panel list.
         Check(state->trayView.open, L"tray shelf: expand opens the item list");
         TrayStackSettle(*state, 600);
         vm = BuildVm(*state, false);
@@ -10054,6 +10100,269 @@ void TestDetailsPreviewInteraction() {
         SetLayoutSize(*es_state, 5, 44, true);
         Check(es_bar36 && es_bar52 && es_bar_check(44.0f) && LayoutPanelStateFor(*es_state).sizes[5] == 44,
             L"edit layout: 工具栏行高 36..52 sizes both rows, the controls stay centred and shrink to the row");
+        // 导出为主题包: the pack's manifest passes the extension host's parser and
+        // brings back 尺寸, the command buttons and the hidden sidebar groups.
+        {
+            const auto saved_prefs = es_prefs;
+            const uint32_t saved_mask = es_state->sidebarHiddenMask;
+            es_prefs.ui_spacing = 8;
+            es_prefs.ui_bar_height = 36;
+            es_prefs.ui_search_width = 200;
+            es_prefs.sidebar_width = 300;
+            es_prefs.ui_sidebar_side = 1;
+            es_prefs.toolbar_tools = {L"copy", L"paste"};
+            es_prefs.vertical_tabs = true;
+            es_prefs.list_mtime_other_views = false;
+            es_state->sidebarHiddenMask = 1u << static_cast<int>(app::SidebarSectionId::Tags);
+            const std::wstring pack = BuildUiPackManifest(L"user.layout-test", L"我的布局", BuildUiProfile(*es_state));
+            const auto parsed = extensions::ParseManifest(pulse::json::Utf8(pack));
+            const bool pack_ok = parsed && parsed.manifest->layouts.size() == 1 &&
+                                 parsed.manifest->showcase && parsed.manifest->showcase->category == "layout";
+            es_prefs.ui_spacing = 4;
+            es_prefs.ui_bar_height = 44;
+            es_prefs.ui_search_width = 0;
+            es_prefs.sidebar_width = 224;
+            es_prefs.ui_sidebar_side = 0;
+            es_prefs.toolbar_tools = app::DefaultToolbarTools();
+            es_prefs.vertical_tabs = false;
+            es_prefs.list_mtime_other_views = true;
+            es_state->sidebarHiddenMask = 0;
+            const bool counts_tabs = pack_ok &&
+                UiProfileChangeCount(*es_state, pulse::json::Wide(parsed.manifest->layouts.front().profile)) >= 1;
+            if (pack_ok) ApplyUiProfile(*es_state, pulse::json::Wide(parsed.manifest->layouts.front().profile));
+            Check(pack_ok && es_prefs.ui_spacing == 8 && es_prefs.ui_bar_height == 36 && es_prefs.ui_search_width == 200 &&
+                  es_prefs.sidebar_width == 300 && es_prefs.ui_sidebar_side == 1 &&
+                  es_prefs.toolbar_tools == std::vector<std::wstring>{L"copy", L"paste"} &&
+                  es_state->sidebarHiddenMask == (1u << static_cast<int>(app::SidebarSectionId::Tags)) &&
+                  es_state->renderer.SearchBarWidth() == 200.0f && es_prefs.vertical_tabs && counts_tabs &&
+                  !es_prefs.list_mtime_other_views,
+                L"export pack: the manifest parses as a layout pack and its profile brings back sizes, commands, hidden groups, 竖排标签 and the marks on icons");
+            es_prefs = saved_prefs;
+            es_state->sidebarHiddenMask = saved_mask;
+            ApplySettingsEffects(*es_state, app::SettingsEffect::LayoutMetrics);
+        }
+        // A profile's panes and 收藏栏: exported, applied, and every change it
+        // counts named (the 应用主题包 dialog lists them); no "panes" leaves the split alone.
+        {
+            const auto saved_prefs = es_prefs;
+            const uint32_t saved_mask = es_state->sidebarHiddenMask;
+            const app::LayoutPreset saved_layout = LayoutOf(*es_state);
+            es_prefs.favorites_bar = true;
+            es_prefs.favorites_bar_icon_only = true;
+            ApplyLayoutPreset(*es_state, app::LayoutPreset::TwoVertical);
+            const std::wstring profile = BuildUiProfile(*es_state);
+            const bool exported = profile.find(L"\"panes\": \"two-vertical\"") != std::wstring::npos &&
+                                  profile.find(L"\"favorites_bar\": true") != std::wstring::npos;
+            const int exported_width = es_prefs.sidebar_width;
+            es_prefs.favorites_bar = false;
+            es_prefs.favorites_bar_icon_only = false;
+            es_prefs.sidebar_width = exported_width + 40;
+            ApplyLayoutPreset(*es_state, app::LayoutPreset::Single);
+            const auto names = UiProfileChangeNames(*es_state, profile);
+            const int count = UiProfileChangeCount(*es_state, profile);
+            const auto named = [&names](l10n::StringId id) {
+                return std::find(names.begin(), names.end(), l10n::Get(id)) != names.end();
+            };
+            const bool listed = count == static_cast<int>(names.size()) && named(l10n::StringId::LayoutRowPanes) &&
+                                named(l10n::StringId::FavoritesBar) && named(l10n::StringId::UilSizeSidebar);
+            ApplyUiProfile(*es_state, profile);
+            const bool applied = LayoutOf(*es_state) == app::LayoutPreset::TwoVertical && es_prefs.favorites_bar &&
+                                 es_prefs.favorites_bar_icon_only && es_prefs.sidebar_width == exported_width &&
+                                 UiProfileChangeCount(*es_state, profile) == 0;
+            ApplyUiProfile(*es_state, L"{\"pulseUiProfile\": 1, \"base\": \"" + es_prefs.ui_mode + L"\"}");
+            const bool kept = LayoutOf(*es_state) == app::LayoutPreset::TwoVertical &&
+                              !UiProfilePanes(L"{\"panes\": \"four\"}") && !UiProfilePanesName(app::LayoutPreset::FourGrid);
+            Check(exported && listed && applied && kept,
+                  L"layout profile: panes and 收藏栏 export and apply, each counted change is named, no panes key keeps the split");
+            ApplyLayoutPreset(*es_state, saved_layout);
+            es_prefs = saved_prefs;
+            es_state->sidebarHiddenMask = saved_mask;
+            es_state->renderer.SetFavoritesBar(es_prefs.favorites_bar && !es_state->renderer.Embedded());
+            ApplySettingsEffects(*es_state, app::SettingsEffect::LayoutMetrics);
+        }
+        // 主题包: the template lists every token of both looks and passes the
+        // host's parser; an active palette recolors MakeTheme for its own look
+        // only, sets the accent, and is what a new template starts from.
+        {
+            const auto tpl = extensions::ParseManifest(pulse::json::Utf8(BuildThemeTemplateManifest(L"user.theme-test", L"我的主题", 0x4A63D8)));
+            const bool tpl_ok = tpl && tpl.manifest->themes.size() == 1 &&
+                tpl.manifest->themes[0].light.size() == ui::kThemeTokenCount &&
+                tpl.manifest->themes[0].dark.size() == ui::kThemeTokenCount &&
+                tpl.manifest->themes[0].has_accent && tpl.manifest->themes[0].accent_rgb == 0x4A63D8 &&
+                tpl.manifest->showcase && tpl.manifest->showcase->category == "theme";
+            Check(tpl_ok, L"theme pack: the exported template is a valid theme pack with all tokens for light and dark");
+            // 主题包 cards and the settings menu: a package named like its theme in another language
+            // (Slate for 青灰 / Slate) adds nothing; a differently named package still shows.
+            {
+                extensions::ManifestThemeContribution named;
+                named.name = {"青灰", "Slate", ""};
+                InstalledTheme slate{L"com.example.graphite/graphite", L"青灰", L"Slate", 0, &named};
+                InstalledTheme nord{L"x.nord/nord", L"青灰", L"Nord Themes", 0, &named};
+                InstalledTheme unnamed{L"x.y/z", L"青灰", L"", 0, &named};
+                Check(PackageNameRepeatsTheme(slate) && !PackageNameRepeatsTheme(nord) && PackageNameRepeatsTheme(unnamed),
+                      L"theme pack: a package name that only repeats the theme's English name is left off the card");
+            }
+            const auto same = [](D2D1_COLOR_F a, D2D1_COLOR_F b) {
+                return std::abs(a.r - b.r) < 0.003f && std::abs(a.g - b.g) < 0.003f && std::abs(a.b - b.b) < 0.003f &&
+                       std::abs(a.a - b.a) < 0.003f;
+            };
+            const D2D1_COLOR_F tp_accent = ui::HexColor(0x0078D4);
+            const ui::Theme builtin_light = ui::MakeTheme(false, tp_accent), builtin_dark = ui::MakeTheme(true, tp_accent);
+            extensions::ManifestThemeContribution tp;
+            tp.has_accent = true;
+            tp.accent_rgb = 0x123456;
+            tp.light = {{static_cast<uint16_t>(ui::ThemeTokenIndex("background")), 0x112233FFu},
+                        {static_cast<uint16_t>(ui::ThemeTokenIndex("fillHover")), 0x44556680u}};
+            ui::SetActiveThemePalette(ThemePaletteFrom(tp, L"x.test/main"));
+            const ui::Theme themed_light = ui::MakeTheme(false, tp_accent), themed_dark = ui::MakeTheme(true, tp_accent);
+            const bool recolored = same(themed_light.bg, ui::HexColor(0x112233)) &&
+                same(themed_light.fill_hover, ui::HexColor(0x445566, 128.0f / 255.0f)) &&
+                same(themed_light.hover_bg, themed_light.fill_hover) &&
+                same(themed_light.text, builtin_light.text) && same(themed_dark.bg, builtin_dark.bg) &&
+                same(ResolveAccentColor(es_prefs, false), ui::HexColor(0x123456));
+            const std::wstring from_theme = BuildThemeTemplateManifest(L"user.theme-test", L"T", 0x123456);
+            const bool template_follows = from_theme.find(L"\"background\": \"#112233\"") != std::wstring::npos &&
+                                          from_theme.find(L"\"fillHover\": \"#44556680\"") != std::wstring::npos;
+            // 主题弹窗 › 微调: a picked accent beats the pack's; cleared, the pack's returns.
+            const std::wstring saved_tuned = es_prefs.ui_theme_accent;
+            es_prefs.ui_theme_accent = L"D13438";
+            const bool tuned_wins = same(ResolveAccentColor(es_prefs, false), ui::HexColor(0xD13438));
+            es_prefs.ui_theme_accent.clear();
+            const bool pack_back = same(ResolveAccentColor(es_prefs, false), ui::HexColor(0x123456));
+            es_prefs.ui_theme_accent = saved_tuned;
+            // Fixed-shade surfaces (preview chrome, menus, dialogs) take a token only when the pack sets it.
+            const D2D1_COLOR_F own_shade = ui::HexColor(0x151515);
+            const bool fixed_follow = same(ui::ThemePackColorOr("background", false, own_shade), ui::HexColor(0x112233)) &&
+                same(ui::ThemePackColorOr("surfaceFlyout", false, own_shade), own_shade) &&
+                same(ui::ThemePackColorOr("background", true, own_shade), own_shade) &&
+                ui::ThemePackSets("fillHover", false) && !ui::ThemePackSets("fillHover", true) &&
+                same(ui::ThemePackAccentOr(own_shade), ui::HexColor(0x123456));
+            ui::SetActiveThemePalette(nullptr);
+            Check(fixed_follow && same(ui::ThemePackColorOr("background", false, own_shade), own_shade) &&
+                      same(ui::ThemePackAccentOr(own_shade), own_shade),
+                L"theme pack: dialogs' own shades give way to a token the pack sets, and only for the look it sets");
+            Check(recolored && template_follows && same(ui::MakeTheme(false, tp_accent).bg, builtin_light.bg),
+                L"theme pack: a palette recolors its own look, sets the accent, seeds the template and clears back to Pulse's colors");
+            Check(tuned_wins && pack_back, L"theme pack: the flyout's tuned accent beats the pack's, and clearing it brings the pack's back");
+            // The flyout's cards preview a pack without making it active.
+            const auto preview = ThemePaletteFrom(tp, L"x.test/main");
+            Check(same(ui::MakeThemeWith(false, tp_accent, preview.get()).bg, ui::HexColor(0x112233)) &&
+                      same(ui::MakeTheme(false, tp_accent).bg, builtin_light.bg),
+                L"theme pack: MakeThemeWith previews a pack while Pulse's own colors stay active");
+            // appearance: the pack's look is where 微调 starts; a tuned choice wins; the
+            // template carries the look in effect and parses again.
+            {
+                const auto saved_look = es_prefs;
+                es_prefs.ui_contrast = es_prefs.ui_selection_style = es_prefs.ui_tab_style = -1;
+                es_prefs.ui_icon_two_tone = es_prefs.ui_icon_stroke = -1;
+                const ui::ThemeAppearance builtin = EffectiveThemeLook(es_prefs);
+                const bool standard = *builtin.contrast == 1 && *builtin.selection == 0 && *builtin.tabs == 0 &&
+                                      *builtin.icon_two_tone && *builtin.icon_stroke == 175;
+                extensions::ManifestThemeContribution looked = tp;
+                looked.appearance.contrast = 0;
+                looked.appearance.selection = 1;
+                looked.appearance.tabs = 2;
+                looked.appearance.icon_two_tone = false;
+                looked.appearance.icon_stroke = 200;
+                ui::SetActiveThemePalette(ThemePaletteFrom(looked, L"x.test/main"));
+                const ui::ThemeAppearance from_pack = EffectiveThemeLook(es_prefs);
+                const bool follows = *from_pack.contrast == 0 && *from_pack.selection == 1 && *from_pack.tabs == 2 &&
+                                     !*from_pack.icon_two_tone && *from_pack.icon_stroke == 200;
+                es_prefs.ui_tab_style = 1;
+                es_prefs.ui_icon_two_tone = 1;
+                const ui::ThemeAppearance tuned = EffectiveThemeLook(es_prefs);
+                const bool tuned_look = *tuned.tabs == 1 && *tuned.icon_two_tone && *tuned.selection == 1;
+                ui::SetLook(*tuned.contrast, *tuned.selection, *tuned.tabs, *tuned.icon_two_tone, *tuned.icon_stroke);
+                const auto exported = extensions::ParseManifest(pulse::json::Utf8(BuildThemeTemplateManifest(L"user.look-test", L"L", 0x123456)));
+                const bool carried = exported && exported.manifest->themes.size() == 1 &&
+                    exported.manifest->themes[0].appearance.tabs == 1 && exported.manifest->themes[0].appearance.selection == 1 &&
+                    exported.manifest->themes[0].appearance.contrast == 0 && exported.manifest->themes[0].appearance.icon_stroke == 200;
+                ui::SetLook(1, 0, 0, true, 175);
+                ui::SetActiveThemePalette(nullptr);
+                es_prefs = saved_look;
+                Check(standard && follows && tuned_look && carried,
+                      L"theme pack: appearance seeds 对比度/选中样式/标签页/图标, a 微调 choice wins, and the template carries the look");
+            }
+            // appearance.icons.tones: a pack colours each command category; 组合 › 命令图标
+            // can take them from Pulse instead, and the painter reads what SyncThemeLook set.
+            {
+                const auto saved_tones = es_prefs;
+                es_prefs.ui_icon_two_tone = es_prefs.ui_icon_stroke = -1;
+                es_prefs.ui_command_icons.clear();
+                extensions::ManifestThemeContribution toned = tp;
+                toned.appearance.icon_tones[1] = 0x5EA8FF;  // Tone::Nav
+                toned.appearance.icon_tones[5] = 0xFF7A85;  // Tone::Danger
+                ui::SetActiveThemePalette(ThemePaletteFrom(toned, L"x.test/main"));
+                const ui::ThemeAppearance with_tones = EffectiveThemeLook(es_prefs);
+                const bool pack_tones = with_tones.icon_tones[1] == 0x5EA8FF && with_tones.icon_tones[5] == 0xFF7A85 &&
+                                        with_tones.icon_tones[3] == -1;
+                ui::SetLookIconTones(with_tones.icon_tones);
+                const bool painted = ui::CurrentLookIconTone(1) == 0x5EA8FF && ui::CurrentLookIconTone(3) == -1;
+                es_prefs.ui_command_icons = L"pulse";
+                const bool own = EffectiveThemeLook(es_prefs).icon_tones[1] == -1;
+                ui::SetLookIconTones({-1, -1, -1, -1, -1, -1, -1, -1});
+                const bool cleared = ui::CurrentLookIconTone(1) == -1;
+                ui::SetActiveThemePalette(nullptr);
+                es_prefs = saved_tones;
+                Check(pack_tones && painted && own && cleared,
+                      L"theme pack: icons.tones colour the command categories, and 组合 › 命令图标 can pick Pulse's own");
+            }
+            // iconTheme: choosing the pack switches to its file icons, leaving it drops them,
+            // icons picked in 组合 since then stay. Needs --extension-dev bench_data/theme_icon_pack.
+            if (extensions::DevelopmentMode()) {
+                const std::wstring pack = L"com.example.theme-icon-test/main";
+                const std::wstring icons = L"com.example.theme-icon-test/files";
+                const auto saved_icons = es_prefs;
+                ChooseThemePack(*es_state, pack);
+                const bool chosen = es_prefs.ui_icon_theme == icons;
+                ChooseThemePack(*es_state, L"");
+                const bool dropped = es_prefs.ui_icon_theme.empty();
+                ChooseThemePack(*es_state, pack);
+                es_prefs.ui_icon_theme = L"com.example.other/icons";  // picked in 组合
+                ChooseThemePack(*es_state, L"");
+                const bool kept = es_prefs.ui_icon_theme == L"com.example.other/icons";
+                es_prefs = saved_icons;
+                SyncThemePack(*es_state);
+                SyncThemeLook(*es_state);
+                SyncIconThemePack(*es_state);
+                Check(chosen && dropped && kept,
+                      L"theme pack: its iconTheme comes with it and leaves with it, unless 组合 picked other icons");
+            }
+        }
+        // Concept v6 界面 panel: 存当前 makes 我的布局 1 the base; changes count
+        // from it, 恢复 goes back to it; a preset card is the base again after.
+        {
+            const auto saved_prefs = es_prefs;
+            SwitchUiMode(*es_state, 2);
+            SaveCurrentLayout(*es_state);
+            bool preset_base = true;
+            const std::wstring base = LayoutBaseLabel(*es_state, &preset_base);
+            const ui::LayoutPanelState after_save = LayoutPanelStateFor(*es_state);
+            const bool saved_ok = es_prefs.ui_saved_layouts.size() == 1 && es_prefs.ui_layout_source == L"saved:0" &&
+                !preset_base && base.find(L"1") != std::wstring::npos && after_save.changed == 0 &&
+                after_save.chips.size() == 1 && after_save.chips[0].saved && after_save.chips[0].selected && !after_save.base_preset;
+            ChooseLayoutPanelSegment(*es_state, ui::LayoutPanelSegment::Sidebar, 1);  // right
+            const ui::LayoutPanelState changed = LayoutPanelStateFor(*es_state);
+            RestoreLayoutBase(*es_state);
+            const ui::LayoutPanelState restored = LayoutPanelStateFor(*es_state);
+            SwitchUiMode(*es_state, 1);
+            const ui::LayoutPanelState preset_again = LayoutPanelStateFor(*es_state);
+            Check(saved_ok && changed.changed == 1 && !changed.chips[0].selected &&
+                  restored.changed == 0 && es_prefs.ui_sidebar_side == 0 && restored.chips[0].selected &&
+                  preset_again.base_preset && es_prefs.ui_layout_source.empty() && preset_again.changed == 0,
+                L"layout panel: 存当前 is the base, one change counts from it, 恢复 returns to it, a preset card resets the base");
+            // 密度: three sizes together; another mix selects none.
+            ChooseLayoutPanelSegment(*es_state, ui::LayoutPanelSegment::Density, 0);
+            const bool compact = es_prefs.ui_bar_height == 36 && es_prefs.row_height == 28 && es_prefs.ui_spacing == 2 &&
+                LayoutPanelStateFor(*es_state).segments[static_cast<size_t>(ui::LayoutPanelSegment::Density)] == 0;
+            SetLayoutSize(*es_state, 4, 8, true);
+            const bool mixed = LayoutPanelStateFor(*es_state).segments[static_cast<size_t>(ui::LayoutPanelSegment::Density)] == -1;
+            ChooseLayoutPanelSegment(*es_state, ui::LayoutPanelSegment::Density, 1);
+            Check(compact && mixed && es_prefs.ui_bar_height == 44 && es_prefs.row_height == 34 && es_prefs.ui_spacing == 4,
+                L"layout panel: 密度 sets the toolbar row, list row and gap together; a mix selects no option");
+            es_prefs = saved_prefs;
+            ApplySettingsEffects(*es_state, app::SettingsEffect::LayoutMetrics | app::SettingsEffect::RowHeight);
+        }
         const std::wstring es_titles_saved = es_prefs.ui_title_buttons;
         es_prefs.ui_title_buttons = L"win,layout,settings,|,-theme,-ai";
         const ui::LayoutPanelState es_tt = LayoutPanelStateFor(*es_state);
@@ -10143,11 +10452,93 @@ void TestDetailsPreviewInteraction() {
         const auto cb_hit = cb_renderer.HitTest(cb_vm, cb_window, cb_x, cb_y).region;
         Check(cb_hit == ui::HitTestResult::NewButton || cb_hit == ui::HitTestResult::NewButtonArrow,
             L"command row: New answers clicks in the bottom band");
+        // With the address row in the title bar the band is laid out from the
+        // title bar's row; at every 工具栏行高 its controls stay centred in it.
+        cb_chrome.address_in_title = true;
+        cb_chrome.show_tabs = false;
+        cb_renderer.SetUiChrome(cb_chrome);
+        bool cb_title_centred = cb_renderer.TitleAddress();
+        for (const float bar : {36.0f, 44.0f, 52.0f}) {
+            cb_renderer.SetBarHeightDip(bar);
+            const auto band = cb_renderer.CommandToolbarRect(1600.0f);
+            const auto lay = cb_renderer.ToolbarLayoutAt(1600.0f, cb_renderer.NewButtonWidthPx(false));
+            cb_title_centred = cb_title_centred && lay.create.right > lay.create.left &&
+                std::abs(band.bottom - cb_status) < 0.5f &&
+                std::abs((lay.create.top + lay.create.bottom) - (band.top + band.bottom)) < 1.0f &&
+                std::abs((lay.overflow.top + lay.overflow.bottom) - (band.top + band.bottom)) < 1.0f;
+        }
+        cb_renderer.SetBarHeightDip(44.0f);
+        cb_chrome.address_in_title = false;
+        cb_chrome.show_tabs = true;
+        cb_renderer.SetUiChrome(cb_chrome);
+        Check(cb_title_centred,
+            L"command row: with the address in the title bar the bottom band's controls stay centred at 36, 44 and 52 DIP");
         cb_chrome.command_row = false;  // 收起 keeps the place but shows no band
         cb_renderer.SetUiChrome(cb_chrome);
         Check(!cb_renderer.CommandRowAtBottom() && cb_renderer.CommandToolbarRect(1600.0f).bottom <= 0.0f &&
               cb_renderer.PaneColumnRect(1600.0f, 900.0f).bottom > cb_band.top,
             L"command row: collapsed, a bottom place leaves the panes down to the status bar");
+    }
+    // Two bands: commands in the address row and one pane fold the pane header;
+    // its view segment answers in the address row with the pane's own regions.
+    {
+        ui::MainRenderer tb_renderer;
+        tb_renderer.SetScale(1.0f);
+        ui::MainRenderer::UiChromeFlags tb_chrome;
+        tb_chrome.command_row = false;
+        tb_chrome.inline_commands = true;
+        tb_renderer.SetUiChrome(tb_chrome);
+        const D2D1_RECT_F tb_window = D2D1::RectF(0.0f, 0.0f, 1600.0f, 900.0f);
+        ui::WindowViewModel tb_vm;
+        const auto open_bar = tb_renderer.ToolbarLayoutAt(1600.0f, tb_renderer.NewButtonWidthPx(false));
+        const float open_header = tb_renderer.PaneHeaderHeight();
+        tb_renderer.SetPaneHeaderFolded(true);
+        const auto folded_bar = tb_renderer.ToolbarLayoutAt(1600.0f, tb_renderer.NewButtonWidthPx(false));
+        Check(tb_renderer.InlineCommands() && open_header == 40.0f && tb_renderer.PaneHeaderHeight() == 0.0f &&
+              open_bar.view_details.right <= open_bar.view_details.left && open_bar.sort.right > open_bar.sort.left &&
+              folded_bar.view_details.right > folded_bar.view_details.left,
+            L"two bands: folding takes the pane header's row away, and only folding adds details / icons beside Sort");
+        // v7 tool row: address | New v | [Details Icons Sort] | search | details pane; no paste, refresh or More.
+        const D2D1_RECT_F paste = folded_bar.commands[2], panel = folded_bar.commands[6];
+        Check(folded_bar.address.right <= folded_bar.create.left && paste.right <= paste.left &&
+              folded_bar.create.right <= folded_bar.view_details.left &&
+              folded_bar.view_details.left - folded_bar.create.right <= 16.0f &&
+              folded_bar.view_icons.left >= folded_bar.view_details.right &&
+              folded_bar.sort.left >= folded_bar.view_icons.right && folded_bar.search.left >= folded_bar.sort.right &&
+              folded_bar.search.right > folded_bar.search.left && panel.left >= folded_bar.search.right &&
+              panel.right <= 1600.0f && folded_bar.overflow.right <= folded_bar.overflow.left &&
+              folded_bar.navigation[3].right <= folded_bar.navigation[3].left,
+            L"two bands: New, the view group, then search and the details pane toggle at the right end; no Paste");
+        const auto centre = [](const D2D1_RECT_F& r) { return D2D1::Point2F((r.left + r.right) * 0.5f, (r.top + r.bottom) * 0.5f); };
+        const auto hit_at = [&](const D2D1_RECT_F& r) { const auto p = centre(r); return tb_renderer.HitTest(tb_vm, tb_window, p.x, p.y); };
+        const auto details_hit = hit_at(folded_bar.view_details), icons_hit = hit_at(folded_bar.view_icons);
+        Check(details_hit.region == ui::HitTestResult::PaneDetails && icons_hit.region == ui::HitTestResult::PaneMediumIcons &&
+              icons_hit.pane_index == 0 && hit_at(folded_bar.sort).region == ui::HitTestResult::ToolbarSort &&
+              hit_at(panel).region == ui::HitTestResult::DetailsToggle &&
+              hit_at(folded_bar.search).region == ui::HitTestResult::AddressSearch,
+            L"two bands: details, icons, sort, search and the details pane answer where they are drawn");
+        Check(tb_renderer.NewArrowSegment(folded_bar.create, false).left == folded_bar.create.left &&
+              tb_renderer.NewButtonLabel() == l10n::Get(l10n::StringId::New),
+            L"two bands: 新建 v is one button that opens the New menu");
+        // v7 Git column: the 状态 column carries Git only in the two bands; short forms per row.
+        {
+            ui::PaneViewModel repo;
+            const bool plain = !tb_renderer.StatusColumnFor(repo);
+            repo.git_column = true;
+            using GM = ui::GitMark;
+            Check(plain && tb_renderer.StatusColumnFor(repo) && tb_renderer.GitColumn(repo) &&
+                  ui::GitColumnText(GM::Modified, true, 99) == L"~99" &&
+                  ui::GitColumnText(GM::Added, true, 2) == L"+2" &&
+                  ui::GitColumnText(GM::Conflict, true, 2) == ui::GitMarkText(GM::Conflict) + L" 2" &&
+                  ui::GitColumnText(GM::Modified, false, 0) == ui::GitMarkText(GM::Modified) &&
+                  ui::GitColumnText(GM::None, true, 5).empty(),
+                L"two bands: a repository shows the Git column, as a dot and a short form (~99, +2, 冲突 2)");
+        }
+        tb_renderer.SetPaneHeaderFolded(false);
+        const auto unfolded = tb_renderer.ToolbarLayoutAt(1600.0f, tb_renderer.NewButtonWidthPx(false));
+        Check(tb_renderer.PaneHeaderHeight() == 40.0f && unfolded.view_details.right <= unfolded.view_details.left &&
+              unfolded.sort.right > unfolded.sort.left,
+            L"two bands: unfolding (a split) gives the header its row back; the row keeps Sort only");
     }
 
     // 侧边栏通顶: a docked sidebar runs from the title bar down; the rows, the
@@ -10244,7 +10635,7 @@ void TestDetailsPreviewInteraction() {
                 if (sz_hit.region != kSzRegions[k]) continue;
                 lo = (std::min)(lo, sz_hit.index);
                 hi = (std::max)(hi, sz_hit.index);
-                agree = agree && sz_renderer.SettingsSliderValueAt(sz_vm, sz_rect, 6 + k, x) == sz_hit.index;
+                agree = agree && sz_renderer.SettingsSliderValueAt(sz_vm, sz_rect, 7 + k, x) == sz_hit.index;
             }
             sz_ends = agree && lo == ui::kUiMetricMin[k] && hi == ui::kUiMetricMax[k];
         }

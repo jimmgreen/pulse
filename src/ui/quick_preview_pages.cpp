@@ -28,7 +28,7 @@ constexpr float kPageGap = 12.0f;
 constexpr float kMinZoom = 0.25f;
 constexpr float kMaxZoom = 5.0f;
 constexpr float kWheelStep = 100.0f;
-constexpr uint32_t kThumbPixels = 160;      // strip thumbnails and pending-page stand-ins
+constexpr uint32_t kThumbPixels = 160;      // strip thumbnails only
 constexpr uint32_t kMaxPagePixels = 3072;
 constexpr float kDefaultAspect = 1.41421356f;  // A4 portrait until page 1 reports its size
 
@@ -301,6 +301,8 @@ bool QuickPreviewWindow::PagesKey(WPARAM key) {
 }
 
 void QuickPreviewWindow::DrawPages(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* secondary_brush) {
+    displayed_page_ = UINT32_MAX;
+    displayed_page_w_ = displayed_page_h_ = 0;
     if (!dc || !pages_count_) return;
     if (page_aspect_.size() != pages_count_) page_aspect_.resize(pages_count_, 0.0f);
     const PagesLayout layout = ComputePagesLayout();
@@ -316,84 +318,23 @@ void QuickPreviewWindow::DrawPages(ID2D1DeviceContext* dc, ID2D1SolidColorBrush*
     dc->CreateSolidColorBrush(dark_ ? D2D1::ColorF(0x0F0F0F) : D2D1::ColorF(0xE6E6E6), &fill);
     if (!paper.get() || !shadow.get() || !accent.get() || !fill.get()) return;
 
-    auto draw_page = [&](uint32_t page, const D2D1_RECT_F& rect, uint32_t pixels) {
-        uint32_t count = 0, delay = 0, source_w = 0, source_h = 0;
-        PreviewDrawResult result = thumbnails_.Draw(dc, rect, item_.path, item_.attrs, pixels,
-            generation_, item_.modified, item_.size, 1.0f, nullptr, nullptr, nullptr, true,
-            nullptr, nullptr, nullptr, nullptr, nullptr, page, &count, &delay, nullptr,
-            nullptr, nullptr, &source_w, &source_h);
-        if (result == PreviewDrawResult::Bitmap && source_w && source_h)
-            page_aspect_[page] = static_cast<float>(source_h) / static_cast<float>(source_w);
-        if (result == PreviewDrawResult::Pending && pixels != kThumbPixels) {
-            // A blurry stand-in beats a blank page while the sharp one renders.
-            result = thumbnails_.Draw(dc, rect, item_.path, item_.attrs, kThumbPixels,
-                generation_, item_.modified, item_.size, 1.0f, nullptr, nullptr, nullptr, true,
-                nullptr, nullptr, nullptr, nullptr, nullptr, page);
+    std::vector<ThumbnailCache::PageRaster> wanted;
+    auto draw_page = [&](uint32_t page, const D2D1_RECT_F& rect, uint32_t pixels, bool current_body) {
+        wanted.emplace_back(page, pixels);
+        uint32_t w, h, source_w, source_h;
+        const auto result = thumbnails_.DrawDocumentPage(dc, rect, item_.path, item_.attrs, pixels,
+            generation_, item_.modified, item_.size, page, current_body, w, h, source_w, source_h);
+        if (result == PreviewDrawResult::Bitmap) {
+            if (source_w && source_h)
+                page_aspect_[page] = static_cast<float>(source_h) / static_cast<float>(source_w);
+            if (current_body) {
+                displayed_page_ = page;
+                displayed_page_w_ = w;
+                displayed_page_h_ = h;
+            }
         }
         return result;
     };
-
-    // --- Thumbnail strip (drawn first: host requests are served newest first,
-    // so the main pages queued afterwards render before the thumbnails). ---
-    if (layout.strip.right > layout.strip.left) {
-        dc->FillRectangle(layout.strip, fill.get());
-        const float pad = kStripPad * scale_;
-        const float thumb_w = (layout.strip.right - layout.strip.left) - pad * 2.0f;
-        const float label_h = kStripLabel * scale_;
-        const float step_gap = kStripGap * scale_;
-        const float strip_h = layout.strip.bottom - layout.strip.top;
-        float total = pad;
-        float current_top = 0.0f, current_bottom = 0.0f;
-        for (uint32_t i = 0; i < pages_count_; ++i) {
-            const float h = thumb_w * PageAspect(i) + label_h;
-            if (i == current) { current_top = total; current_bottom = total + h; }
-            total += h + step_gap;
-        }
-        total += pad - step_gap;
-        if (current != pages_follow_) {
-            pages_follow_ = current;
-            if (current_top - pad < pages_strip_scroll_)
-                pages_strip_scroll_ = current_top - pad;
-            else if (current_bottom + pad > pages_strip_scroll_ + strip_h)
-                pages_strip_scroll_ = current_bottom + pad - strip_h;
-        }
-        pages_strip_scroll_ = std::clamp(pages_strip_scroll_, 0.0f, (std::max)(0.0f, total - strip_h));
-        dc->PushAxisAlignedClip(layout.strip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        IDWriteTextFormat* small_format = compositor_.SmallFormat();
-        if (small_format) {
-            small_format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            small_format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        }
-        float y = layout.strip.top + pad - pages_strip_scroll_;
-        for (uint32_t i = 0; i < pages_count_ && y < layout.strip.bottom; ++i) {
-            const float h = thumb_w * PageAspect(i);
-            if (y + h + label_h >= layout.strip.top) {
-                const D2D1_RECT_F rect = D2D1::RectF(layout.strip.left + pad, y,
-                                                     layout.strip.left + pad + thumb_w, y + h);
-                dc->FillRectangle(rect, paper.get());
-                draw_page(i, rect, kThumbPixels);
-                if (i == current) {
-                    const float o = 2.5f * scale_;
-                    dc->DrawRectangle(D2D1::RectF(rect.left - o, rect.top - o,
-                                                  rect.right + o, rect.bottom + o),
-                                      accent.get(), 2.0f * scale_);
-                }
-                if (small_format) {
-                    wchar_t label[16];
-                    swprintf_s(label, L"%u", i + 1);
-                    dc->DrawTextW(label, static_cast<UINT32>(wcslen(label)), small_format,
-                        D2D1::RectF(rect.left, rect.bottom, rect.right, rect.bottom + label_h),
-                        i == current ? accent.get() : secondary_brush);
-                }
-            }
-            y += h + label_h + step_gap;
-        }
-        if (small_format) {
-            small_format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-            small_format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-        }
-        dc->PopAxisAlignedClip();
-    }
 
     // --- Pages: visible ones plus a prefetch band above and below. ---
     struct Slot { uint32_t page; D2D1_RECT_F rect; float distance; };
@@ -414,9 +355,12 @@ void QuickPreviewWindow::DrawPages(ID2D1DeviceContext* dc, ID2D1SolidColorBrush*
         }
         top += h + layout.gap;
     }
-    // Farthest first: the current page is queued last and so rendered first.
+    // Submit the actual current page before neighbors or any strip work.
     std::sort(slots.begin(), slots.end(),
-              [](const Slot& a, const Slot& b) { return a.distance > b.distance; });
+              [current](const Slot& a, const Slot& b) {
+                  if ((a.page == current) != (b.page == current)) return a.page == current;
+                  return a.distance < b.distance;
+              });
     dc->PushAxisAlignedClip(layout.view, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     IDWriteTextFormat* text_format = compositor_.TextFormat();
     for (const Slot& slot : slots) {
@@ -428,7 +372,7 @@ void QuickPreviewWindow::DrawPages(ID2D1DeviceContext* dc, ID2D1SolidColorBrush*
         const float edge = (std::max)(rect.right - rect.left, rect.bottom - rect.top);
         const uint32_t pixels = (std::min)(kMaxPagePixels,
             ipc::BucketPreviewPixelSize(static_cast<uint32_t>((std::max)(1.0f, edge))));
-        if (draw_page(slot.page, rect, pixels) != PreviewDrawResult::Bitmap && text_format) {
+        if (draw_page(slot.page, rect, pixels, slot.page == current) != PreviewDrawResult::Bitmap && text_format) {
             wchar_t label[16];
             swprintf_s(label, L"%u", slot.page + 1);
             text_format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -483,6 +427,68 @@ void QuickPreviewWindow::DrawPages(ID2D1DeviceContext* dc, ID2D1SolidColorBrush*
         AddFooterControl(kFooterZoomIn, L"+");
     }
     dc->PopAxisAlignedClip();
+
+    // Strip thumbnails never compete with the current page for the first request.
+    if (layout.strip.right > layout.strip.left) {
+        dc->FillRectangle(layout.strip, fill.get());
+        const float pad = kStripPad * scale_;
+        const float thumb_w = (layout.strip.right - layout.strip.left) - pad * 2.0f;
+        const float label_h = kStripLabel * scale_;
+        const float step_gap = kStripGap * scale_;
+        const float strip_h = layout.strip.bottom - layout.strip.top;
+        float total = pad;
+        float current_top = 0.0f, current_bottom = 0.0f;
+        for (uint32_t i = 0; i < pages_count_; ++i) {
+            const float h = thumb_w * PageAspect(i) + label_h;
+            if (i == current) { current_top = total; current_bottom = total + h; }
+            total += h + step_gap;
+        }
+        total += pad - step_gap;
+        if (current != pages_follow_) {
+            pages_follow_ = current;
+            if (current_top - pad < pages_strip_scroll_)
+                pages_strip_scroll_ = current_top - pad;
+            else if (current_bottom + pad > pages_strip_scroll_ + strip_h)
+                pages_strip_scroll_ = current_bottom + pad - strip_h;
+        }
+        pages_strip_scroll_ = std::clamp(pages_strip_scroll_, 0.0f, (std::max)(0.0f, total - strip_h));
+        dc->PushAxisAlignedClip(layout.strip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        IDWriteTextFormat* small_format = compositor_.SmallFormat();
+        if (small_format) {
+            small_format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            small_format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        }
+        float y = layout.strip.top + pad - pages_strip_scroll_;
+        for (uint32_t i = 0; i < pages_count_ && y < layout.strip.bottom; ++i) {
+            const float h = thumb_w * PageAspect(i);
+            if (y + h + label_h >= layout.strip.top) {
+                const D2D1_RECT_F rect = D2D1::RectF(layout.strip.left + pad, y,
+                                                     layout.strip.left + pad + thumb_w, y + h);
+                dc->FillRectangle(rect, paper.get());
+                draw_page(i, rect, kThumbPixels, false);
+                if (i == current) {
+                    const float o = 2.5f * scale_;
+                    dc->DrawRectangle(D2D1::RectF(rect.left - o, rect.top - o,
+                                                  rect.right + o, rect.bottom + o),
+                                      accent.get(), 2.0f * scale_);
+                }
+                if (small_format) {
+                    wchar_t label[16];
+                    swprintf_s(label, L"%u", i + 1);
+                    dc->DrawTextW(label, static_cast<UINT32>(wcslen(label)), small_format,
+                        D2D1::RectF(rect.left, rect.bottom, rect.right, rect.bottom + label_h),
+                        i == current ? accent.get() : secondary_brush);
+                }
+            }
+            y += h + label_h + step_gap;
+        }
+        if (small_format) {
+            small_format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            small_format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        }
+        dc->PopAxisAlignedClip();
+    }
+    thumbnails_.RetainDocumentPageRequests(wanted);
 }
 
 }  // namespace pulse::ui

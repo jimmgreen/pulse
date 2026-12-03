@@ -9,11 +9,16 @@
 #include "decode_budget.h"
 #include "../ipc/preview_protocol.h"
 #include "../common/preview_extensions.h"
+#include "../common/transport_preview.h"
 #include "../common/shell_id.h"
 #include "archive_listing.h"
+#include "archive_member.h"
 #include "content_sniff.h"
+#include "doc_payload.h"
 #include "docx_document.h"
+#include "email_document.h"
 #include "epub_document.h"
+#include "sqlite_document.h"
 #include "dwg_thumb.h"
 #include "folder_listing.h"
 #include "markdown_document.h"
@@ -36,6 +41,7 @@
 #include "pdf_raster.h"
 #include "preview_file_utils.h"
 #include "shared_image_file.h"
+#include "portable_raster.h"
 #include "psd_raster.h"
 #include "shell_bitmap.h"
 #include "svg_fallback.h"
@@ -68,6 +74,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 // Media Foundation's GUIDs only; its DLLs are loaded on first use (see Mf()).
@@ -290,6 +297,119 @@ std::wstring MakeHex(const std::vector<uint8_t>& bytes) {
     return out;
 }
 
+struct TextStreamStamp {
+    uint64_t size = 0;
+    uint64_t mtime = 0;
+    bool operator==(const TextStreamStamp& o) const noexcept { return size == o.size && mtime == o.mtime; }
+};
+
+bool GetTextStamp(const std::wstring& path, TextStreamStamp& stamp) {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return false;
+    stamp.size = (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+    stamp.mtime = (static_cast<uint64_t>(data.ftLastWriteTime.dwHighDateTime) << 32) |
+                  data.ftLastWriteTime.dwLowDateTime;
+    return true;
+}
+
+struct TextStreamSession {
+    std::wstring path;
+    TextStreamStamp stamp{};
+    ipc::PreviewTextEncoding encoding = ipc::PreviewTextEncoding::Utf8;
+    uint64_t next_offset = 0;
+    uint32_t next_chunk = 0;
+};
+TextStreamSession g_text_stream;
+TextStreamSession g_md_stream;
+
+size_t TrimIncompleteUtf8Tail(const uint8_t* raw, size_t len) {
+    if (len == 0) return 0;
+    size_t lead = len - 1;
+    while (lead > 0 && (raw[lead] & 0xC0u) == 0x80u) --lead;
+    const uint8_t c = raw[lead];
+    const size_t width = c >= 0xC2 && c <= 0xDF ? 2 :
+        c >= 0xE0 && c <= 0xEF ? 3 : c >= 0xF0 && c <= 0xF4 ? 4 : 1;
+    return (len - lead < width) ? lead : len;
+}
+
+bool ReadTextStreamSlice(const std::wstring& path, uint64_t offset, DWORD max_bytes,
+                         bool align_paragraph, ipc::PreviewTextEncoding encoding,
+                         std::wstring& text_out, uint64_t& next_offset_out,
+                         uint64_t& file_size_out, bool& eof_out) {
+    text_out.clear();
+    next_offset_out = offset;
+    file_size_out = 0;
+    eof_out = true;
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER sz{};
+    if (!GetFileSizeEx(file, &sz) || sz.QuadPart < 0) { CloseHandle(file); return false; }
+    file_size_out = static_cast<uint64_t>(sz.QuadPart);
+    if (offset >= file_size_out) { CloseHandle(file); return true; }
+    LARGE_INTEGER seek{};
+    seek.QuadPart = static_cast<LONGLONG>(offset);
+    if (!SetFilePointerEx(file, seek, nullptr, FILE_BEGIN)) { CloseHandle(file); return false; }
+    const DWORD want = static_cast<DWORD>((std::min<uint64_t>)(file_size_out - offset, max_bytes));
+    std::vector<uint8_t> raw(want);
+    DWORD got = 0;
+    const BOOL ok = ReadFile(file, raw.data(), want, &got, nullptr);
+    CloseHandle(file);
+    if (!ok) return false;
+    raw.resize(got);
+    eof_out = (offset + got) >= file_size_out;
+    size_t use = raw.size();
+    if (!eof_out && use > 0) {
+        if (align_paragraph && use > 256) {
+            // Prefer cutting at a blank line (\n\n or \r\n\r\n) so Markdown blocks stay intact.
+            size_t cut = 0;
+            for (size_t i = use - 1; i >= 2; --i) {
+                if (raw[i] == '\n' && (raw[i - 1] == '\n' || (raw[i - 1] == '\r' && i >= 2 && raw[i - 2] == '\n'))) {
+                    cut = i + 1;
+                    break;
+                }
+            }
+            if (cut >= use / 4) {
+                use = cut;
+            } else {
+                size_t nl = use;
+                while (nl > 0 && raw[nl - 1] != '\n') --nl;
+                if (nl >= use / 4) use = nl;
+            }
+        } else if (use > 64) {
+            size_t nl = use;
+            while (nl > 0 && raw[nl - 1] != '\n') --nl;
+            if (nl >= use / 2) use = nl;
+        }
+        if (encoding == ipc::PreviewTextEncoding::Utf8 || encoding == ipc::PreviewTextEncoding::Utf8Bom) {
+            use = TrimIncompleteUtf8Tail(raw.data(), use);
+        }
+    }
+    if (use == 0) { eof_out = true; return true; }
+    const UINT cp = encoding == ipc::PreviewTextEncoding::Ansi ? CP_ACP : CP_UTF8;
+    DWORD flags = cp == CP_UTF8 ? MB_ERR_INVALID_CHARS : 0;
+    int chars = MultiByteToWideChar(cp, flags, reinterpret_cast<const char*>(raw.data()),
+                                    static_cast<int>(use), nullptr, 0);
+    UINT actual_cp = cp;
+    if (chars <= 0 && cp == CP_UTF8) {
+        actual_cp = CP_ACP;
+        flags = 0;
+        chars = MultiByteToWideChar(actual_cp, flags, reinterpret_cast<const char*>(raw.data()),
+                                    static_cast<int>(use), nullptr, 0);
+    }
+    if (chars <= 0) return false;
+    text_out.resize(static_cast<size_t>(chars));
+    MultiByteToWideChar(actual_cp, flags, reinterpret_cast<const char*>(raw.data()),
+                        static_cast<int>(use), text_out.data(), chars);
+    for (wchar_t& c : text_out) {
+        if (c < 0x20 && c != L'\r' && c != L'\n' && c != L'\t') c = L'\xFFFD';
+    }
+    next_offset_out = offset + use;
+    eof_out = next_offset_out >= file_size_out;
+    return true;
+}
+
 bool MakeTextOrHex(const std::wstring& path, DWORD attrs, ipc::PreviewContentKind& kind,
                    std::wstring& text, uint32_t& bytes_read, bool& truncated,
                    ipc::PreviewTextEncoding* encoding = nullptr) {
@@ -310,9 +430,27 @@ bool MakeTextOrHex(const std::wstring& path, DWORD attrs, ipc::PreviewContentKin
         if (!ReadPrefix(path, 32u * 1024u, bytes, file_size)) return false;
     }
     truncated = file_size > bytes.size();
-    if (LooksBinary(bytes) || !DecodeText(bytes, text, truncated, encoding)) return false;
+    ipc::PreviewTextEncoding local_enc = ipc::PreviewTextEncoding::Utf8;
+    if (LooksBinary(bytes) || !DecodeText(bytes, text, truncated, &local_enc)) return false;
+    if (encoding) *encoding = local_enc;
     kind = ipc::PreviewContentKind::Text;
     bytes_read = static_cast<uint32_t>(bytes.size());
+    if (truncated && (local_enc == ipc::PreviewTextEncoding::Utf8 ||
+                      local_enc == ipc::PreviewTextEncoding::Utf8Bom ||
+                      local_enc == ipc::PreviewTextEncoding::Ansi)) {
+        // Record exact consumed byte offset so stream continuation appends seamlessly without gaps.
+        const UINT cp = local_enc == ipc::PreviewTextEncoding::Ansi ? CP_ACP : CP_UTF8;
+        const int consumed = text.empty() ? 0 :
+            WideCharToMultiByte(cp, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+        const uint64_t bom = local_enc == ipc::PreviewTextEncoding::Utf8Bom ? 3ull : 0ull;
+        if (consumed > 0) {
+            TextStreamStamp stamp{};
+            GetTextStamp(path, stamp);
+            g_text_stream = TextStreamSession{path, stamp, local_enc,
+                (std::min<uint64_t>)(file_size, bom + static_cast<uint64_t>(consumed)), 1};
+            bytes_read = static_cast<uint32_t>((std::min<uint64_t>)(g_text_stream.next_offset, 0xFFFFFFFFull));
+        }
+    }
     return true;
 }
 
@@ -749,7 +887,7 @@ static bool FromThumbnailProvider(IShellItem* item, UINT pixels, HBITMAP& bitmap
 
 static bool FromThumbnailCache(IShellItem* item, UINT pixels, bool cache_only,
                                ComPtr<ISharedBitmap>& shared_out, HBITMAP& bitmap,
-                               WTS_ALPHATYPE& alpha) {
+                               WTS_ALPHATYPE& alpha, WTS_CACHEFLAGS* quality = nullptr) {
     shared_out.Reset();
     bitmap = nullptr;
     alpha = WTSAT_UNKNOWN;
@@ -765,16 +903,20 @@ static bool FromThumbnailCache(IShellItem* item, UINT pixels, bool cache_only,
     HBITMAP shared_bitmap = nullptr;
     if (FAILED(shared->GetSharedBitmap(&shared_bitmap)) || !shared_bitmap) return false;
     if (FAILED(shared->GetFormat(&alpha))) alpha = WTSAT_UNKNOWN;
+    if (quality) *quality = cacheFlags;
     shared_out = std::move(shared);
     bitmap = shared_bitmap;
     return true;
 }
 
-// cache_only: answer from Explorer's thumbnail cache or not at all - never
+enum class ShellThumbnailMode { Standard, CacheOnly, SelectedFile };
+
+// CacheOnly: answer from Explorer's thumbnail cache or not at all - never
 // runs a provider, so it cannot stall the host.
 static bool MakeShellThumbnail(const std::wstring& path, DWORD attrs, UINT pixels,
                                std::vector<uint8_t>& out, UINT& width, UINT& height,
-                               UINT& stride, bool cache_only = false) {
+                               UINT& stride, ShellThumbnailMode mode = ShellThumbnailMode::Standard) {
+    const bool cache_only = mode == ShellThumbnailMode::CacheOnly;
     // A cloud placeholder may still have a picture in Explorer's thumbnail
     // cache (made before it was freed, or put there by the sync engine).
     // Asking the cache reads no content; any provider would make the sync
@@ -799,12 +941,13 @@ static bool MakeShellThumbnail(const std::wstring& path, DWORD attrs, UINT pixel
     }
 
     ComPtr<ISharedBitmap> cached_shared;
-    if (!FromThumbnailCache(item.Get(), pixels, true, cached_shared, bitmap, alpha) || !bitmap)
-        bitmap = nullptr;
-    if (cache_only) {
-        if (!bitmap) return false;
-        return HbitmapToBgra(bitmap, false, out, width, height, stride, alpha);
-    }
+    WTS_CACHEFLAGS quality{};
+    if (FromThumbnailCache(item.Get(), pixels, true, cached_shared, bitmap, alpha, &quality) && bitmap)
+        return preview::CopyCachedShellPreview(bitmap, alpha, quality, pixels, mode == ShellThumbnailMode::SelectedFile,
+            [&](UINT edge, HBITMAP& fresh, WTS_ALPHATYPE& label) { return FromThumbnailProvider(item.Get(), edge, fresh, label); },
+            out, width, height, stride);
+    bitmap = nullptr;
+    if (cache_only) return false;
     bool own_bitmap = false;
     if (!bitmap && FromThumbnailProvider(item.Get(), pixels, bitmap, alpha))
         own_bitmap = true;
@@ -839,14 +982,13 @@ static DecodeStep MadeBitmap(DecodeResult& r) {
     return DecodeStep::Made;
 }
 
-static bool ShellThumbnailInto(const DecodeRequest& q, DecodeResult& r) {
-    return MakeShellThumbnail(q.path, q.request.attrs, q.cap, r.pixels, r.width, r.height,
-                              r.stride);
+static bool ShellThumbnailInto(const DecodeRequest& q, DecodeResult& r,
+                               ShellThumbnailMode mode = ShellThumbnailMode::Standard) {
+    return MakeShellThumbnail(q.path, q.request.attrs, q.cap, r.pixels, r.width, r.height, r.stride, mode);
 }
 
 static bool CachedShellThumbnailInto(const DecodeRequest& q, DecodeResult& r) {
-    return MakeShellThumbnail(q.path, q.request.attrs, q.cap, r.pixels, r.width, r.height,
-                              r.stride, true);
+    return ShellThumbnailInto(q, r, ShellThumbnailMode::CacheOnly);
 }
 
 static void ClearBitmap(DecodeResult& r) {
@@ -1392,7 +1534,20 @@ static DecodeStep RunImage(const DecodeRequest& q, DecodeResult& r) {
     if (q.extension != L".gif") preview::ResetGifDecodeCache();
     uint32_t frame_count = 1, frame_delay = 0, loop_count = 0;
     const bool gif = q.extension == L".gif";
-    const UINT cap = ipc::ClampPreviewPixelSize(q.request.pixel_size, gif);
+    const UINT cap = ipc::ClampPreviewPixelSize(q.request.pixel_size, gif && (q.grid || (q.request.flags & ipc::kPreviewRequestFlagCard)));
+    const bool detail = !q.grid && !(q.request.flags & ipc::kPreviewRequestFlagCard) &&
+                        (q.request.flags & ipc::kPreviewRequestFlagPausedAnimation);
+    const UINT animation_cap = ipc::ClampPreviewPixelSize(q.request.pixel_size, !detail);
+    if (!q.offline && preview::IsFamilyExtension(preview::PreviewFamily::PortableRaster, q.extension)) {
+        if (preview::DecodePortableRaster(q.path, q.extension, cap, r.pixels, r.width, r.height, r.stride,
+                r.source_width, r.source_height)) return MadeBitmap(r);
+        // DPX and Targa have additional valid variants a registered codec may handle.
+        // For a rejected Netpbm/WBMP, do not let a lenient shell codec return misleading pixels.
+        if (q.extension != L".dpx" && q.extension != L".tga") {
+            r.error = L"image-decode-failed";
+            return DecodeStep::Failed;
+        }
+    }
     bool made = false;
     if (!q.offline && cap <= kHeifThumbnailEdge && IsHeifExtension(q.extension)) {
         // Grid thumbnails and the hover card's first picture: the embedded
@@ -1419,7 +1574,7 @@ static DecodeStep RunImage(const DecodeRequest& q, DecodeResult& r) {
         if (q.grid) preview::RequireDecodeMemory(192ull << 20);
         preview::GifFrame frame;
         made = q.grid ? preview::DecodeGifFirstFrameThumbnail(q.path, cap, frame) :
-            preview::DecodeGifCached(q.path, cap, q.request.frame_index, frame);
+            preview::DecodeGifCached(q.path, cap, q.request.frame_index, frame, animation_cap);
         if (made) {
             r.pixels = std::move(frame.pixels); r.width = frame.width; r.height = frame.height; r.stride = frame.stride;
             r.source_width = frame.source_width; r.source_height = frame.source_height;
@@ -1437,18 +1592,18 @@ static DecodeStep RunImage(const DecodeRequest& q, DecodeResult& r) {
                ImagePackAccelerateInto(q, cap, r)) {
         made = true;
     } else if (!q.offline && !q.grid && q.extension == L".webp" &&
-               DecodeWebpFrame(q.path, ipc::ClampPreviewPixelSize(q.request.pixel_size, true),
+               DecodeWebpFrame(q.path, animation_cap,
                                q.request.frame_index, r, frame_count, frame_delay, loop_count)) {
         made = true;
     } else if (!q.offline && !q.grid && IsOneOf(q.extension, {L".png", L".apng"}) &&
-               DecodeApngFrame(q.path, ipc::ClampPreviewPixelSize(q.request.pixel_size, true),
+               DecodeApngFrame(q.path, animation_cap,
                                q.request.frame_index, r, frame_count, frame_delay, loop_count)) {
         made = true;
     } else if (!q.offline && !q.grid && !(q.request.flags & ipc::kPreviewRequestFlagCard) &&
                q.extension == L".avif") {
         preview::AvifSequenceFrame frame;
         if (preview::MediaPackAvifFrame(q.path, ipc::ClampPreviewPixelSize(q.request.pixel_size, true),
-                                        q.request.frame_index, q.client_pipe, frame)) {
+                                        q.request.frame_index, q.client_pipe, frame, detail ? animation_cap : 0)) {
             auto& bitmap = frame.bitmap;
             r.pixels = std::move(bitmap.pixels);
             r.width = bitmap.width; r.height = bitmap.height; r.stride = bitmap.stride;
@@ -1456,6 +1611,8 @@ static DecodeStep RunImage(const DecodeRequest& q, DecodeResult& r) {
             frame_count = frame.count; frame_delay = frame.delay_ms;
             made = true;
         } else {
+            // Optional refinement must never publish the primary still in place of a timed frame.
+            if (detail) { r.error = L"image-paused-frame-unavailable"; return DecodeStep::Failed; }
             if (q.client_pipe && !PeekNamedPipe(q.client_pipe, nullptr, 0, nullptr, nullptr, nullptr))
                 return DecodeStep::Failed;
             made = DecodeImage(q.path, q.request.attrs, cap, r.pixels, r.width, r.height,
@@ -1559,6 +1716,10 @@ static DecodeStep RunImagePack(const DecodeRequest& q, DecodeResult& r) {
         ClearBitmap(r);
     }
     if (ImagePackInto(q, q.cap, r)) return MadeBitmap(r);
+    // Keep the existing installed pack's rendering. Basic QOI thumbnails can
+    // also be decoded when that optional process is absent or unavailable.
+    if (q.extension == L".qoi" && preview::DecodePortableRaster(q.path, q.extension, q.cap, r.pixels,
+            r.width, r.height, r.stride, r.source_width, r.source_height)) return MadeBitmap(r);
     if (q.extension == L".jxl" && HasShellThumbnailHandler(q.extension)) {
         preview::RequireUnknownImageMemory(q.path, q.cap);
         if (ShellThumbnailInto(q, r)) return MadeBitmap(r);
@@ -1602,8 +1763,9 @@ static DecodeStep RunVector(const DecodeRequest& q, DecodeResult& r) {
     return preview::ResolveSvgDecode(
         q, r,
         [](const DecodeRequest& req, DecodeResult& out) {
-            return preview::RasterizeSvgFile(req.path, req.cap, out.pixels, out.width, out.height,
-                                             out.stride, out.source_width, out.source_height, &out.error);
+            out.scalable_raster = preview::RasterizeSvgFile(req.path, req.cap, out.pixels, out.width,
+                out.height, out.stride, out.source_width, out.source_height, &out.error, !req.grid);
+            return out.scalable_raster;
         },
         [](const DecodeRequest& req, DecodeResult& out) {
             return ShellThumbnailInto(req, out);
@@ -1620,8 +1782,10 @@ static bool AcceptsMetaFile(const DecodeRequest& q) {
 }
 static DecodeStep RunMetaFile(const DecodeRequest& q, DecodeResult& r) {
     if (!q.offline && preview::RasterizeMetaFile(q.path, q.cap, r.pixels, r.width, r.height,
-            r.stride, r.source_width, r.source_height, &r.error))
+            r.stride, r.source_width, r.source_height, &r.error, !q.grid)) {
+        r.scalable_raster = true;
         return MadeBitmap(r);
+    }
     return DecodeStep::Failed;
 }
 
@@ -1641,6 +1805,7 @@ static DecodeStep RunPdf(const DecodeRequest& q, DecodeResult& r) {
         made = preview::RasterizePdfFile(q.path, q.cap, r.pixels, r.width, r.height, r.stride,
                                          r.source_width, r.source_height, &r.error,
                                          q.request.frame_index, &pages, q.grid);
+        r.scalable_raster = made;
         if (!made && r.error == L"pdf-thumbnail-budget") return DecodeStep::Failed;
         if (made && pages > 1) {
             r.frame_count = pages;
@@ -1669,7 +1834,18 @@ static bool AcceptsArchive(const DecodeRequest& q) {
     return !q.is_directory && preview::IsArchiveExtension(q.extension) &&
         (!q.offline || RequiresArchivePlugin(q));
 }
+// Grid tiles of ZIP / 7z / RAR and comic-book archives show a picture from
+// inside: a member named cover / folder / preview / thumb, else the first
+// picture. Without one the tile goes on exactly as before (contents tree, or
+// archive-plugin-required for 7z/RAR). Cloud placeholders are never read.
+static bool HasArchiveCover(const DecodeRequest& q) {
+    return q.grid && !q.offline &&
+        IsOneOf(q.extension, {L".zip", L".cbz", L".7z", L".cb7", L".rar", L".cbr"});
+}
 static DecodeStep RunArchive(const DecodeRequest& q, DecodeResult& r) {
+    if (HasArchiveCover(q) && preview::DecodeArchiveCoverThumbnail(q.path, q.cap, r.pixels, r.width,
+                                                                   r.height, r.stride, nullptr))
+        return MadeBitmap(r);
     if (RequiresArchivePlugin(q)) {
         r.error = L"archive-plugin-required";
         return DecodeStep::Failed;
@@ -1706,6 +1882,7 @@ static DecodeStep RunFont(const DecodeRequest& q, DecodeResult& r) {
     if (!preview::RasterizeFontFile(q.path, q.cap, r.pixels, r.width, r.height, r.stride,
                                     nullptr))
         return DecodeStep::Next;
+    r.scalable_raster = true;
     return MadeBitmap(r);
 }
 
@@ -2419,7 +2596,8 @@ static bool AcceptsShellHandler(const DecodeRequest& q) {
     return !IsKnownText(q.extension) && !q.offline && HasShellThumbnailHandler(q.extension);
 }
 static DecodeStep RunShellHandler(const DecodeRequest& q, DecodeResult& r) {
-    if (ShellThumbnailInto(q, r)) return MadeBitmap(r);
+    const auto mode = q.grid ? ShellThumbnailMode::Standard : ShellThumbnailMode::SelectedFile;
+    if (ShellThumbnailInto(q, r, mode)) return MadeBitmap(r);
     // Handler present but it declined this file: keep the old view.
     if (TextOrHexInto(q, r)) return DecodeStep::Made;
     r.error = L"content-read-failed";
@@ -2447,12 +2625,14 @@ static DecodeStep RunSniffed(const DecodeRequest& q, DecodeResult& r) {
         return DecodeStep::Failed;
     case preview::SniffedFormat::Font:
         made = preview::RasterizeFontFile(q.path, q.cap, r.pixels, r.width, r.height, r.stride, nullptr);
+        r.scalable_raster = made;
         break;
     case preview::SniffedFormat::Rtf:
         return RtfInto(q, r) ? DecodeStep::Made : DecodeStep::Next;
     case preview::SniffedFormat::Pdf:
         made = preview::RasterizePdfFile(q.path, q.cap, r.pixels, r.width, r.height, r.stride,
                                          r.source_width, r.source_height, &r.error, 0, nullptr, q.grid);
+        r.scalable_raster = made;
         if (!made && r.error == L"pdf-thumbnail-budget") return DecodeStep::Failed;
         break;
     case preview::SniffedFormat::Archive:
@@ -2491,6 +2671,51 @@ static bool AcceptsMarkdown(const DecodeRequest& q) {
            IsOneOf(q.extension, {L".md", L".markdown", L".mdown", L".mkd", L".mkdn"});
 }
 static DecodeStep RunMarkdown(const DecodeRequest& q, DecodeResult& r) {
+    TextStreamStamp stamp{};
+    // Large Markdown (>32 KB): stream the first 64 KB aligned on paragraph boundary
+    // so long docs open instantly and continue seamlessly on scroll without truncation.
+    if (GetTextStamp(q.path, stamp) && stamp.size > 32u * 1024u) {
+        std::vector<uint8_t> probe;
+        uint64_t fsz = 0;
+        if (ReadPrefix(q.path, 4096u, probe, fsz) && !LooksBinary(probe)) {
+            ipc::PreviewTextEncoding enc = ipc::PreviewTextEncoding::Utf8;
+            uint64_t start_off = 0;
+            if (probe.size() >= 3 && probe[0] == 0xEF && probe[1] == 0xBB && probe[2] == 0xBF) {
+                enc = ipc::PreviewTextEncoding::Utf8Bom;
+                start_off = 3;
+            } else if (preview::Utf32Bom(probe) == ipc::PreviewTextEncoding::Unknown &&
+                       !(probe.size() >= 2 && ((probe[0] == 0xFF && probe[1] == 0xFE) ||
+                                               (probe[0] == 0xFE && probe[1] == 0xFF)))) {
+                const size_t valid_len = TrimIncompleteUtf8Tail(probe.data(), probe.size());
+                if (valid_len > 0 && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                        reinterpret_cast<const char*>(probe.data()), static_cast<int>(valid_len), nullptr, 0) <= 0) {
+                    enc = ipc::PreviewTextEncoding::Ansi;
+                }
+            } else {
+                start_off = UINT64_MAX;  // UTF-16/UTF-32 falls through to standard decoder
+            }
+            if (start_off != UINT64_MAX) {
+                std::wstring chunk_text;
+                uint64_t next_off = 0, total_sz = 0;
+                bool eof = true;
+                if (ReadTextStreamSlice(q.path, start_off, 64u * 1024u, true, enc,
+                                        chunk_text, next_off, total_sz, eof)) {
+                    std::wstring payload;
+                    if (preview::MakeMarkdownDocument(chunk_text, payload)) {
+                        r.text = std::move(payload);
+                        r.kind = ipc::PreviewContentKind::Markdown;
+                        r.bytes_read = static_cast<uint32_t>((std::min<uint64_t>)(next_off, 0xFFFFFFFFull));
+                        r.truncated = !eof;
+                        r.text_encoding = enc;
+                        if (!eof) {
+                            g_md_stream = TextStreamSession{q.path, stamp, enc, next_off, 1};
+                        }
+                        return DecodeStep::Made;
+                    }
+                }
+            }
+        }
+    }
     if (!TextOrHexInto(q, r) || r.kind != ipc::PreviewContentKind::Text) return DecodeStep::Next;
     std::wstring payload;
     if (preview::MakeMarkdownDocument(r.text, payload)) {
@@ -2506,15 +2731,26 @@ static DecodeStep RunMarkdown(const DecodeRequest& q, DecodeResult& r) {
 static bool AcceptsTable(const DecodeRequest& q) {
     return !q.is_directory && !q.offline &&
            (q.request.flags & ipc::kPreviewRequestFlagRichText) != 0 &&
-           (q.extension == L".xls" || preview::IsTableExtension(q.extension) || preview::IsSpreadsheetExtension(q.extension));
+           (q.extension == L".xls" || q.extension == L".et" || preview::IsOdsExtension(q.extension) ||
+            preview::IsTableExtension(q.extension) || preview::IsSpreadsheetExtension(q.extension));
 }
 static DecodeStep RunTable(const DecodeRequest& q, DecodeResult& r) {
     std::wstring payload;
-    if (q.extension == L".xls" || preview::IsSpreadsheetExtension(q.extension)) {
+    if (q.extension == L".xls" || q.extension == L".et" || preview::IsOdsExtension(q.extension) ||
+        preview::IsSpreadsheetExtension(q.extension)) {
         uint32_t bytes = 0;
-        const bool loaded = q.extension == L".xls"
-            ? preview::MakeXlsTable(q.path, payload, bytes, q.request.frame_index)
-            : preview::MakeXlsxTable(q.path, payload, bytes, q.request.frame_index);
+        bool loaded = false;
+        if (preview::IsOdsExtension(q.extension)) {
+            loaded = preview::MakeOdsTable(q.path, payload, bytes, q.request.frame_index);
+        } else if (q.extension == L".xls") {
+            loaded = preview::MakeXlsTable(q.path, payload, bytes, q.request.frame_index);
+        } else if (q.extension == L".et") {
+            // WPS .et can be either BIFF compound file or OOXML zip.
+            loaded = preview::MakeXlsTable(q.path, payload, bytes, q.request.frame_index) ||
+                     preview::MakeXlsxTable(q.path, payload, bytes, q.request.frame_index);
+        } else {
+            loaded = preview::MakeXlsxTable(q.path, payload, bytes, q.request.frame_index);
+        }
         if (!loaded) {
             r.error = L"sheet-read-failed";
             return DecodeStep::Failed;
@@ -2591,11 +2827,14 @@ static DecodeStep RunNativeOffice(const DecodeRequest& q, DecodeResult& r) {
 static bool AcceptsDocx(const DecodeRequest& q) {
     return !q.is_directory && !q.offline &&
            (q.request.flags & ipc::kPreviewRequestFlagRichText) != 0 &&
-           preview::IsDocxExtension(q.extension);
+           (preview::IsDocxExtension(q.extension) || preview::IsOdtExtension(q.extension));
 }
 static DecodeStep RunDocx(const DecodeRequest& q, DecodeResult& r) {
     std::wstring payload;
-    if (!preview::MakeDocxDocument(q.path, payload, r.bytes_read, r.truncated)) {
+    const bool ok = preview::IsOdtExtension(q.extension)
+        ? preview::MakeOdtDocument(q.path, payload, r.bytes_read, r.truncated)
+        : preview::MakeDocxDocument(q.path, payload, r.bytes_read, r.truncated);
+    if (!ok) {
         r.error = L"docx-read-failed";
         return DecodeStep::Failed;
     }
@@ -2719,7 +2958,264 @@ static DecodeStep RunDeviceItem(const DecodeRequest& q, DecodeResult& r) {
     return MadeBitmap(r);
 }
 
+// Dynamically discovers system-installed WIC image decoders (e.g. JPEG XL, DDS,
+// third-party camera codecs) once per host process so newly installed codecs
+// work automatically without maintaining a static extension list.
+static bool IsDynamicWicExtension(std::wstring_view ext) {
+    if (ext.size() < 2 || ext[0] != L'.') return false;
+    static std::unordered_set<std::wstring> extensions;
+    static std::once_flag once;
+    std::call_once(once, [] {
+        IWICImagingFactory* factory = CachedWicFactory();
+        if (!factory) return;
+        ComPtr<IEnumUnknown> enumerator;
+        if (FAILED(factory->CreateComponentEnumerator(WICDecoder, WICComponentEnumerateDefault, &enumerator)) ||
+            !enumerator)
+            return;
+        ComPtr<IUnknown> unk;
+        ULONG fetched = 0;
+        while (enumerator->Next(1, &unk, &fetched) == S_OK && fetched == 1) {
+            ComPtr<IWICBitmapDecoderInfo> info;
+            if (SUCCEEDED(unk.As(&info)) && info) {
+                UINT chars = 0;
+                if (SUCCEEDED(info->GetFileExtensions(0, nullptr, &chars)) && chars > 1 && chars < 4096) {
+                    std::wstring list(chars, L'\0');
+                    if (SUCCEEDED(info->GetFileExtensions(chars, list.data(), &chars))) {
+                        size_t pos = 0;
+                        while (pos < list.size()) {
+                            size_t comma = list.find(L',', pos);
+                            if (comma == std::wstring::npos) comma = list.size();
+                            std::wstring item = list.substr(pos, comma - pos);
+                            while (!item.empty() && (item.back() == L'\0' || item.back() == L' ')) item.pop_back();
+                            size_t lead = 0;
+                            while (lead < item.size() && item[lead] == L' ') ++lead;
+                            if (lead > 0) item.erase(0, lead);
+                            if (item.size() >= 2 && item[0] == L'.') {
+                                for (wchar_t& c : item) {
+                                    if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c + (L'a' - L'A'));
+                                }
+                                extensions.insert(std::move(item));
+                            }
+                            pos = comma < list.size() ? comma + 1 : list.size();
+                        }
+                    }
+                }
+            }
+            unk.Reset();
+        }
+    });
+    return extensions.find(std::wstring(ext)) != extensions.end();
+}
+
+static bool AcceptsDynamicWicImage(const DecodeRequest& q) {
+    if (q.is_directory || q.offline || q.extension.empty()) return false;
+    if (IsDirectImage(q.extension) || preview::IsImagePackExtension(q.extension) ||
+        preview::IsFamilyExtension(preview::PreviewFamily::Raw, q.extension) ||
+        IsKnownText(q.extension) || IsKnownShellPreview(q.extension) ||
+        preview::IsNativeExtension(q.extension))
+        return false;
+    return IsDynamicWicExtension(q.extension);
+}
+
+static DecodeStep RunDynamicWicImage(const DecodeRequest& q, DecodeResult& r) {
+    const UINT cap = ipc::ClampPreviewPixelSize(q.request.pixel_size, false);
+    if (q.grid && ExplorerCachedInto(q, cap, r)) return MadeBitmap(r);
+    if (DecodeImage(q.path, q.request.attrs, cap, r.pixels, r.width, r.height, r.stride,
+                    r.source_width, r.source_height)) {
+        return MadeBitmap(r);
+    }
+    ClearBitmap(r);
+    return DecodeStep::Next;
+}
+
+static bool AcceptsSqlite(const DecodeRequest& q) {
+    return !q.is_directory && !q.offline &&
+           (q.request.flags & ipc::kPreviewRequestFlagRichText) != 0 &&
+           preview::IsSqliteExtension(q.extension);
+}
+
+static DecodeStep RunSqlite(const DecodeRequest& q, DecodeResult& r) {
+    std::wstring payload;
+    if (!preview::MakeSqliteTable(q.path, payload, r.bytes_read, r.truncated, q.request.frame_index))
+        return DecodeStep::Next;
+    r.text = std::move(payload);
+    r.kind = ipc::PreviewContentKind::Table;
+    return DecodeStep::Made;
+}
+
+static bool AcceptsEmail(const DecodeRequest& q) {
+    return !q.is_directory && !q.offline &&
+           (q.request.flags & ipc::kPreviewRequestFlagRichText) != 0 &&
+           preview::IsEmailExtension(q.extension);
+}
+
+static DecodeStep RunEmail(const DecodeRequest& q, DecodeResult& r) {
+    std::wstring payload;
+    if (!preview::MakeEmailDocument(q.path, payload, r.bytes_read, r.truncated))
+        return DecodeStep::Next;
+    r.text = std::move(payload);
+    r.kind = ipc::PreviewContentKind::Markdown;
+    return DecodeStep::Made;
+}
+
+// Progressive continuation chunks (kPreviewRequestFlagStreamChunk): serves
+// on-demand PPTX slide canvases, SQLite/CSV/XLSX row batches, DOCX/Markdown
+// continuation blocks, and unbounded plain-text/log chunks.
+static bool AcceptsStreamChunk(const DecodeRequest& q) {
+    return !q.is_directory && !q.offline &&
+           (q.request.flags & ipc::kPreviewRequestFlagStreamChunk) != 0;
+}
+
+static DecodeStep RunStreamChunk(const DecodeRequest& q, DecodeResult& r) {
+    const uint32_t token = q.request.frame_index;
+    // 1. PPTX on-demand single-slide visual canvas
+    if (preview::IsPresentationPreviewExtension(q.extension)) {
+        if (!preview::MakePresentationSlideCanvas(q.path, token, r.text)) {
+            r.error = L"slide-render-failed";
+            return DecodeStep::Failed;
+        }
+        r.kind = ipc::PreviewContentKind::Text;
+        return DecodeStep::Made;
+    }
+    // 2. SQLite continuation row batch
+    if (preview::IsSqliteExtension(q.extension)) {
+        const uint32_t sheet = ipc::UnpackStreamSheet(token);
+        const uint32_t chunk = ipc::UnpackStreamChunk(token);
+        if (!preview::MakeSqliteTableChunk(q.path, r.text, r.bytes_read, r.truncated, sheet, chunk)) {
+            r.error = L"sqlite-chunk-failed";
+            return DecodeStep::Failed;
+        }
+        r.kind = ipc::PreviewContentKind::Table;
+        return DecodeStep::Made;
+    }
+    // 3. XLSX streaming continuation row batch
+    if (preview::IsSpreadsheetExtension(q.extension)) {
+        const uint32_t sheet = ipc::UnpackStreamSheet(token);
+        const uint32_t chunk = ipc::UnpackStreamChunk(token);
+        if (!preview::MakeXlsxTableChunk(q.path, r.text, r.bytes_read, r.truncated, sheet, chunk)) {
+            r.error = L"xlsx-chunk-failed";
+            return DecodeStep::Failed;
+        }
+        r.kind = ipc::PreviewContentKind::Table;
+        return DecodeStep::Made;
+    }
+    // 4. CSV/TSV streaming continuation row batch
+    if (preview::IsTableExtension(q.extension)) {
+        const uint32_t chunk = ipc::UnpackStreamChunk(token);
+        if (!preview::MakeCsvTableChunk(q.path, q.extension, r.text, r.bytes_read, r.truncated, chunk)) {
+            r.error = L"csv-chunk-failed";
+            return DecodeStep::Failed;
+        }
+        r.kind = ipc::PreviewContentKind::Table;
+        return DecodeStep::Made;
+    }
+    // 5. DOCX streaming continuation block batch
+    if (preview::IsDocxExtension(q.extension)) {
+        if (!preview::MakeDocxDocumentChunk(q.path, r.text, r.bytes_read, r.truncated, token)) {
+            r.error = L"docx-chunk-failed";
+            return DecodeStep::Failed;
+        }
+        r.kind = ipc::PreviewContentKind::Markdown;
+        return DecodeStep::Made;
+    }
+    // 6. Markdown streaming continuation block batch
+    if (IsOneOf(q.extension, {L".md", L".markdown", L".mdown", L".mkd", L".mkdn"})) {
+        if (token == 0) return DecodeStep::Failed;
+        TextStreamStamp stamp{};
+        if (!GetTextStamp(q.path, stamp)) return DecodeStep::Failed;
+        if (g_md_stream.path != q.path || !(g_md_stream.stamp == stamp) || g_md_stream.next_chunk != token) {
+            DecodeResult boot;
+            if (RunMarkdown(q, boot) != DecodeStep::Made || g_md_stream.path != q.path ||
+                g_md_stream.next_chunk > token) {
+                return DecodeStep::Failed;
+            }
+            while (g_md_stream.next_chunk < token) {
+                std::wstring skip;
+                uint64_t next_off = 0, total_sz = 0;
+                bool eof = true;
+                if (!ReadTextStreamSlice(q.path, g_md_stream.next_offset, 128u * 1024u, true,
+                                         g_md_stream.encoding, skip, next_off, total_sz, eof))
+                    return DecodeStep::Failed;
+                g_md_stream.next_offset = next_off;
+                ++g_md_stream.next_chunk;
+                if (eof && g_md_stream.next_chunk < token) return DecodeStep::Failed;
+            }
+        }
+        std::wstring md_slice;
+        uint64_t next_off = 0, total_sz = 0;
+        bool eof = true;
+        if (!ReadTextStreamSlice(q.path, g_md_stream.next_offset, 128u * 1024u, true,
+                                 g_md_stream.encoding, md_slice, next_off, total_sz, eof))
+            return DecodeStep::Failed;
+        g_md_stream.next_offset = next_off;
+        ++g_md_stream.next_chunk;
+        std::wstring doc_payload;
+        if (!preview::MakeMarkdownDocument(md_slice, doc_payload)) return DecodeStep::Failed;
+        // Strip PULSEMD header and trailing S source record; emit pure incremental block/table records.
+        std::wstring body;
+        size_t pos = doc_payload.find(L'\n');
+        if (pos != std::wstring::npos) {
+            ++pos;
+            while (pos < doc_payload.size()) {
+                size_t end = doc_payload.find(L'\n', pos);
+                if (end == std::wstring::npos) end = doc_payload.size();
+                const std::wstring_view line(doc_payload.data() + pos, end - pos);
+                pos = end < doc_payload.size() ? end + 1 : doc_payload.size();
+                if (!line.empty() && (line[0] == L'B' || line[0] == L'T' || line[0] == L'R' || line[0] == L'E')) {
+                    body.append(line);
+                    body.push_back(L'\n');
+                }
+            }
+        }
+        r.truncated = !eof;
+        r.bytes_read = static_cast<uint32_t>((std::min<uint64_t>)(next_off, 0xFFFFFFFFull));
+        r.text_encoding = g_md_stream.encoding;
+        r.text = L"PULSEMDCHUNK\t1\nH\t" + std::to_wstring(token) + L"\t" + (eof ? L"0" : L"1") + L"\n" + body;
+        r.kind = ipc::PreviewContentKind::Markdown;
+        return DecodeStep::Made;
+    }
+    // 7. Plain text / code / log unbounded continuation chunk (128 KB per chunk)
+    if (token == 0) return DecodeStep::Failed;
+    TextStreamStamp stamp{};
+    if (!GetTextStamp(q.path, stamp)) return DecodeStep::Failed;
+    if (g_text_stream.path != q.path || !(g_text_stream.stamp == stamp) || g_text_stream.next_chunk != token) {
+        ipc::PreviewContentKind k{};
+        std::wstring boot_txt;
+        uint32_t br = 0;
+        bool tr = false;
+        if (!MakeTextOrHex(q.path, q.request.attrs, k, boot_txt, br, tr, nullptr) ||
+            k != ipc::PreviewContentKind::Text || g_text_stream.path != q.path ||
+            g_text_stream.next_chunk > token) {
+            return DecodeStep::Failed;
+        }
+        while (g_text_stream.next_chunk < token) {
+            std::wstring skip;
+            uint64_t next_off = 0, total_sz = 0;
+            bool eof = true;
+            if (!ReadTextStreamSlice(q.path, g_text_stream.next_offset, 128u * 1024u, false,
+                                     g_text_stream.encoding, skip, next_off, total_sz, eof))
+                return DecodeStep::Failed;
+            g_text_stream.next_offset = next_off;
+            ++g_text_stream.next_chunk;
+            if (eof && g_text_stream.next_chunk < token) return DecodeStep::Failed;
+        }
+    }
+    uint64_t next_off = 0, total_sz = 0;
+    bool eof = true;
+    if (!ReadTextStreamSlice(q.path, g_text_stream.next_offset, 128u * 1024u, false,
+                             g_text_stream.encoding, r.text, next_off, total_sz, eof))
+        return DecodeStep::Failed;
+    g_text_stream.next_offset = next_off;
+    ++g_text_stream.next_chunk;
+    r.truncated = !eof;
+    r.bytes_read = static_cast<uint32_t>((std::min<uint64_t>)(next_off, 0xFFFFFFFFull));
+    r.text_encoding = g_text_stream.encoding;
+    r.kind = ipc::PreviewContentKind::Text;
+    return DecodeStep::Made;
+}
+
 static const preview::DecoderEntry kDecoders[] = {
+    { "stream-chunk",    AcceptsStreamChunk,  RunStreamChunk },
     { "device",          AcceptsDeviceItem,   RunDeviceItem },
     { "cloud-cached",    AcceptsCloudCached,  RunCloudCached },
     { "folder",          AcceptsFolder,       RunFolder },
@@ -2727,17 +3223,20 @@ static const preview::DecoderEntry kDecoders[] = {
     { "image",           AcceptsImage,        RunImage },
     { "image-pack",      AcceptsImagePack,    RunImagePack },
     { "raw-pack",        AcceptsRawPack,      RunRawPack },
+    { "wic-dynamic",     AcceptsDynamicWicImage, RunDynamicWicImage },
     { "svg",             AcceptsVector,       RunVector },
     { "metafile",        AcceptsMetaFile,     RunMetaFile },
     { "pdf",             AcceptsPdf,          RunPdf },
     { "archive",         AcceptsArchive,      RunArchive },
     { "markdown",        AcceptsMarkdown,     RunMarkdown },
     { "table",           AcceptsTable,        RunTable },
+    { "sqlite",          AcceptsSqlite,       RunSqlite },
     { "notebook",        AcceptsNotebook,     RunNotebook },
     { "tree",            AcceptsTree,         RunTree },
     { "office-native",   AcceptsNativeOffice, RunNativeOffice },
     { "docx",            AcceptsDocx,         RunDocx },
     { "epub",            AcceptsEpub,         RunEpub },
+    { "email",           AcceptsEmail,        RunEmail },
     { "psd",             AcceptsPsd,          RunPsd },
     { "font",            AcceptsFont,         RunFont },
     { "rtf",             AcceptsRtf,          RunRtf },
@@ -2749,6 +3248,15 @@ static const preview::DecoderEntry kDecoders[] = {
     { "shell-thumbnail", AcceptsShellHandler, RunShellHandler },
     { "text-or-hex",     AcceptsAny,          RunTextOrHex },
 };
+
+bool pulse::preview::ConfirmTransportStream(const DecodeRequest& request) {
+    if (request.offline || request.is_directory || !IsAmbiguousTransportPath(request.extension)) return false;
+    std::vector<uint8_t> head;
+    uint64_t size = 0;
+    // Content only, on the bounded-lifetime host worker. Cover the three
+    // leading packets, with or without M2TS arrival timestamps.
+    return ReadPrefix(request.path, 3 * 192, head, size) && HasTransportPacketHeaders(head);
+}
 
 bool pulse::preview::DecodeContent(const DecodeRequest& request, DecodeResult& result) {
     // RunShortcut re-enters with the actual target path; using the link path would evict its animation every frame.

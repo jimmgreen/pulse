@@ -15,6 +15,9 @@ struct CommandPreferences {
     int mode = 0, location = 0, format = 0, level = 3;
     unsigned commands = kAllMenuCommands;
     bool remember = true, submenu = false, takeover = false, preview_on_open = false;
+    // 双击压缩包时 (v5+): 0 智能解压, 1 在 Pulse 里打开 (preview), 2 打开浏览 (browse inside, the default).
+    // Hosts before 1.0.63 read only 0/1; a 2 fails their parse and they fall back to preview, never extract.
+    int open_behavior = 2;
     int icon_style = 0;  // 接管压缩包 icons: 0 「文档」, 1 「拉链文件夹」, 2 「彩色文件」 (v6)
     std::string_view groups = "fff", folder;
 };
@@ -56,11 +59,12 @@ inline std::optional<CommandPreferences> ParseCommandPreferences(std::string_vie
         prefs.commands = static_cast<unsigned>(commands);
     }
     if (version >= 5) {
-        const int takeover = digit('1'), behavior = digit('1');
+        const int takeover = digit('1'), behavior = digit('2');
         prefs.groups = field();
         if (takeover < 0 || behavior < 0 || hex(prefs.groups, 3) < 0) return {};
         prefs.takeover = takeover != 0;
-        prefs.preview_on_open = behavior != 0;
+        prefs.open_behavior = behavior;
+        prefs.preview_on_open = behavior == 1;
     }
     if (version >= 6) {
         prefs.icon_style = digit('2');

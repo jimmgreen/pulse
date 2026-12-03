@@ -2199,20 +2199,41 @@ int wmain(int argc, wchar_t** argv) {
         ok &= Report("Escape cancels shortcut capture", !settings.global_search_hotkey_capturing() && prefs.global_search_key == VK_SPACE);
         settings.BeginGlobalSearchHotkeyCapture();
         effect = pulse::app::SettingsEffect::None;
-        settings.CaptureGlobalSearchHotkey('K', MOD_CONTROL | MOD_SHIFT);
-        ok &= Report("shortcut capture saves and applies combination", !settings.global_search_hotkey_capturing() && prefs.global_search_key == 'K' && prefs.global_search_modifiers == (MOD_CONTROL | MOD_SHIFT) && pulse::app::HasEffect(effect, pulse::app::SettingsEffect::GlobalSearch));
+        settings.CaptureGlobalSearchHotkey('C', MOD_CONTROL);
+        ok &= Report("search recorder rejects in-app conflicts without changing the binding",
+            settings.global_search_hotkey_capturing() && !settings.global_search_error().empty() &&
+            prefs.global_search_key == VK_SPACE && effect == pulse::app::SettingsEffect::None);
+        settings.CaptureGlobalSearchHotkey('L', MOD_WIN);
+        ok &= Report("search recorder reports Windows reserved combinations",
+            settings.global_search_hotkey_capturing() && !settings.global_search_error().empty() &&
+            prefs.global_search_key == VK_SPACE);
+        UINT taken_key = VK_F13;
+        const UINT taken_modifiers = MOD_CONTROL | MOD_ALT | MOD_SHIFT;
+        for (; taken_key <= VK_F24; ++taken_key)
+            if (RegisterHotKey(nullptr, 0x5C20, taken_modifiers, taken_key)) break;
+        ok &= Report("isolated conflict fixture reserves a shortcut", taken_key <= VK_F24);
+        if (taken_key <= VK_F24) {
+            settings.CaptureGlobalSearchHotkey(taken_key, taken_modifiers);
+            ok &= Report("search recorder reports occupied OS hotkeys before saving",
+                settings.global_search_hotkey_capturing() && !settings.global_search_error().empty() &&
+                prefs.global_search_key == VK_SPACE && effect == pulse::app::SettingsEffect::None);
+            UnregisterHotKey(nullptr, 0x5C20);
+        }
+        settings.CaptureGlobalSearchHotkey(taken_key, taken_modifiers);
+        ok &= Report("released shortcut saves and applies combination", !settings.global_search_hotkey_capturing() && prefs.global_search_key == taken_key && prefs.global_search_modifiers == taken_modifiers && pulse::app::HasEffect(effect, pulse::app::SettingsEffect::GlobalSearch));
         pulse::app::AppPrefs loaded;
         loaded.persist = false;
         loaded.FromJson(prefs.ToJson());
-        ok &= Report("global search preferences round trip", loaded.global_search_enabled && loaded.global_search_key == 'K' && loaded.global_search_modifiers == (MOD_CONTROL | MOD_SHIFT));
+        ok &= Report("global search preferences round trip", loaded.global_search_enabled && loaded.global_search_key == taken_key && loaded.global_search_modifiers == taken_modifiers);
         loaded.FromJson(L"{}");
         ok &= Report("older preferences retain safe defaults", !loaded.global_search_enabled && loaded.global_search_key == VK_SPACE && loaded.global_search_modifiers == MOD_ALT);
         prefs.persist = true; // This executable's data-directory stub is empty, so Save fails without touching disk.
         effect = pulse::app::SettingsEffect::None;
         settings.BeginGlobalSearchHotkeyCapture();
         settings.CaptureGlobalSearchHotkey('L', MOD_ALT);
-        ok &= Report("failed shortcut save rolls back and leaves registration unchanged", prefs.global_search_key == 'K' &&
-            prefs.global_search_modifiers == (MOD_CONTROL | MOD_SHIFT) && effect == pulse::app::SettingsEffect::None && settings.global_search_hotkey_capturing());
+        ok &= Report("failed shortcut save rolls back and leaves registration unchanged", prefs.global_search_key == taken_key &&
+            prefs.global_search_modifiers == taken_modifiers && effect == pulse::app::SettingsEffect::None && settings.global_search_hotkey_capturing() &&
+            settings.global_search_error() == pulse::l10n::Get(pulse::l10n::StringId::GlobalSearchSaveFailed));
         settings.ToggleUi(15);
         ok &= Report("failed toggle save rolls back without registration", prefs.global_search_enabled && effect == pulse::app::SettingsEffect::None);
         prefs.persist = false;
@@ -2684,6 +2705,102 @@ int wmain(int argc, wchar_t** argv) {
     parsed_prefs.ResetToDefaults();
     passed &= Report("reset turns double-click tab close off",
         !parsed_prefs.close_tab_on_double_click);
+    passed &= Report("sidebar new-tab setting has localized text",
+        !pulse::l10n::Get(pulse::l10n::StringId::SettingsSidebarNewTab).empty() &&
+        !pulse::l10n::Get(pulse::l10n::StringId::SettingsSidebarNewTabDesc).empty());
+    passed &= Report("sidebar clicks follow the current tab by default", !prefs.sidebar_new_tab);
+    settings_ui.ToggleUi(85);
+    passed &= Report("sidebar new-tab setting enables and persists",
+        prefs.sidebar_new_tab && parsed_prefs.FromJson(prefs.ToJson()) && parsed_prefs.sidebar_new_tab);
+    settings_ui.ToggleUi(85);
+    passed &= Report("sidebar new-tab setting disables and persists",
+        !prefs.sidebar_new_tab && parsed_prefs.FromJson(prefs.ToJson()) && !parsed_prefs.sidebar_new_tab);
+    parsed_prefs.sidebar_new_tab = true;
+    passed &= Report("older preferences keep sidebar clicks in the current tab",
+        parsed_prefs.FromJson(L"{}") && !parsed_prefs.sidebar_new_tab);
+    parsed_prefs.sidebar_new_tab = true;
+    parsed_prefs.ResetToDefaults();
+    passed &= Report("reset turns the sidebar new-tab setting off", !parsed_prefs.sidebar_new_tab);
+    passed &= Report("dim-inactive-panes setting has localized text",
+        !pulse::l10n::Get(pulse::l10n::StringId::SettingsDimInactivePanes).empty() &&
+        !pulse::l10n::Get(pulse::l10n::StringId::SettingsDimInactivePanesDesc).empty());
+    passed &= Report("inactive panes are dimmed by default", prefs.dim_inactive_panes);
+    settings_ui.ToggleUi(93);
+    passed &= Report("dim-inactive-panes switch turns off and persists",
+        !prefs.dim_inactive_panes && parsed_prefs.FromJson(prefs.ToJson()) && !parsed_prefs.dim_inactive_panes);
+    settings_ui.ToggleUi(93);
+    passed &= Report("dim-inactive-panes switch turns back on and persists",
+        prefs.dim_inactive_panes && parsed_prefs.FromJson(prefs.ToJson()) && parsed_prefs.dim_inactive_panes);
+    parsed_prefs.dim_inactive_panes = false;
+    passed &= Report("older preferences keep inactive panes dimmed",
+        parsed_prefs.FromJson(L"{}") && parsed_prefs.dim_inactive_panes);
+    parsed_prefs.dim_inactive_panes = false;
+    parsed_prefs.ResetToDefaults();
+    passed &= Report("reset dims inactive panes again", parsed_prefs.dim_inactive_panes);
+    passed &= Report("recent recording is on by default", prefs.recent_items_enabled);
+    settings_ui.ToggleUi(86);
+    passed &= Report("recent recording switch turns off and persists without touching apps-first",
+        !prefs.recent_items_enabled && parsed_prefs.FromJson(prefs.ToJson()) && !parsed_prefs.recent_items_enabled);
+    settings_ui.ToggleUi(86);
+    passed &= Report("recent recording switch turns back on", prefs.recent_items_enabled);
+    parsed_prefs.recent_items_enabled = false;
+    passed &= Report("older preferences keep recording recent items",
+        parsed_prefs.FromJson(L"{}") && parsed_prefs.recent_items_enabled);
+    passed &= Report("folder cards are off by default", !prefs.folder_card_style);
+    settings_ui.ToggleUi(87);
+    passed &= Report("folder card switch turns on and persists",
+        prefs.folder_card_style && parsed_prefs.FromJson(prefs.ToJson()) && parsed_prefs.folder_card_style);
+    settings_ui.ToggleUi(87);
+    passed &= Report("folder card switch turns back off", !prefs.folder_card_style);
+    passed &= Report("folder card options start on, mixed",
+        prefs.folder_card_photos && prefs.folder_card_tags && prefs.folder_card_fan && prefs.folder_card_preset == 0);
+    settings_ui.ToggleUi(90);
+    passed &= Report("hover fan switch persists",
+        !prefs.folder_card_fan && parsed_prefs.FromJson(prefs.ToJson()) && !parsed_prefs.folder_card_fan);
+    settings_ui.ToggleUi(90);
+    settings_ui.FolderCardPreset(3);
+    passed &= Report("card cover choice persists",
+        prefs.folder_card_preset == 3 && parsed_prefs.FromJson(prefs.ToJson()) && parsed_prefs.folder_card_preset == 3);
+    settings_ui.FolderCardPreset(9);
+    passed &= Report("card cover ignores unknown choices", prefs.folder_card_preset == 3);
+    settings_ui.FolderCardPreset(0);
+    passed &= Report("card glass starts at standard", prefs.folder_card_glass == 55);
+    settings_ui.SliderValue(6, 30);
+    settings_ui.EndSlider();
+    passed &= Report("card glass persists",
+        prefs.folder_card_glass == 30 && parsed_prefs.FromJson(prefs.ToJson()) && parsed_prefs.folder_card_glass == 30);
+    settings_ui.SliderValue(6, 55);
+    parsed_prefs.folder_card_style = true;
+    passed &= Report("older preferences keep shell folder icons",
+        parsed_prefs.FromJson(L"{}") && !parsed_prefs.folder_card_style);
+    passed &= Report("context menu icon style has localized text",
+        pulse::l10n::Get(pulse::l10n::StringId::SettingsContextLargeIcons) == L"\u56FE\u6807\u6837\u5F0F" &&
+        !pulse::l10n::Get(pulse::l10n::StringId::SettingsContextIconOriginal).empty() &&
+        !pulse::l10n::Get(pulse::l10n::StringId::SettingsContextIconWide).empty() &&
+        !pulse::l10n::Get(pulse::l10n::StringId::SettingsContextIconNarrow).empty());
+    passed &= Report("context menu icon style stays original by default",
+        prefs.context_menu_icon_style == 0);
+    settings_ui.ToggleUi(69);
+    passed &= Report("context menu icon style cycles to wide and persists",
+        prefs.context_menu_icon_style == 1 && parsed_prefs.FromJson(prefs.ToJson()) &&
+        parsed_prefs.context_menu_icon_style == 1);
+    settings_ui.ToggleUi(69);
+    passed &= Report("context menu icon style cycles to narrow and persists",
+        prefs.context_menu_icon_style == 2 && parsed_prefs.FromJson(prefs.ToJson()) &&
+        parsed_prefs.context_menu_icon_style == 2);
+    settings_ui.ToggleUi(69);
+    passed &= Report("context menu icon style cycles back to original",
+        prefs.context_menu_icon_style == 0 && parsed_prefs.FromJson(prefs.ToJson()) &&
+        parsed_prefs.context_menu_icon_style == 0);
+    passed &= Report("legacy wide-icon preference migrates to the wide style",
+        parsed_prefs.FromJson(L"{\"context_menu_large_icons\":true}") &&
+        parsed_prefs.context_menu_icon_style == 1);
+    passed &= Report("legacy preferences keep the original icon strip",
+        parsed_prefs.FromJson(L"{}") && parsed_prefs.context_menu_icon_style == 0);
+    parsed_prefs.context_menu_icon_style = 2;
+    parsed_prefs.ResetToDefaults();
+    passed &= Report("reset turns context menu icon style back to original",
+        parsed_prefs.context_menu_icon_style == 0);
     passed &= Report("confirm before deleting setting has localized text",
         !pulse::l10n::Get(pulse::l10n::StringId::SettingsConfirmDelete).empty() &&
         !pulse::l10n::Get(pulse::l10n::StringId::SettingsConfirmDeleteDesc).empty() &&

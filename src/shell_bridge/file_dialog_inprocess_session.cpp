@@ -39,6 +39,26 @@ bool Table(const PulsePickerUiV2Api& api) {
     return api.size == sizeof(api) && api.version == 2 && !api.reserved && api.Initialize && api.ValidateConfig &&
         api.Show && api.Query && api.GetWindow && api.Close && api.Shutdown;
 }
+std::string Utf8ForLog(std::wstring_view text, size_t max_chars = 512) {
+    if (text.empty()) return {};
+    const bool truncated = text.size() > max_chars;
+    const std::wstring_view slice = truncated ? text.substr(0, max_chars) : text;
+    std::wstring sanitized;
+    sanitized.reserve(slice.size());
+    for (wchar_t ch : slice) {
+        if (ch == L'\r') sanitized += L"\\r";
+        else if (ch == L'\n') sanitized += L"\\n";
+        else if (ch == L'\t') sanitized += L"\\t";
+        else if (ch < 32) sanitized += L'?';
+        else sanitized.push_back(ch);
+    }
+    if (truncated) sanitized += L"...";
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, sanitized.data(), static_cast<int>(sanitized.size()), nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) return {};
+    std::string utf8(static_cast<size_t>(needed), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, sanitized.data(), static_cast<int>(sanitized.size()), utf8.data(), needed, nullptr, nullptr);
+    return utf8;
+}
 }
 FileDialogInprocessSession::FileDialogInprocessSession(std::shared_ptr<const FileDialogInprocessProvider> provider, std::function<void(const char*)> diagnostic)
     : diagnostic_(std::move(diagnostic)), provider_(std::move(provider)) {}
@@ -236,12 +256,23 @@ HRESULT FileDialogInprocessSession::Prepare(const ContractDecision& decision, HW
         config_.label_flags, config_.open_options, config_.save_options, config_.native_options,
         provider_->api.implemented_features);
     Report(summary);
+    {
+        std::string values = "config-values folder=" + Utf8ForLog(folder_, 512) +
+            " filename=" + Utf8ForLog(filename_, 512) +
+            " ext=" + Utf8ForLog(extension_, 128) +
+            " title=" + Utf8ForLog(title_, 256) +
+            " places=" + std::to_string(config_.place_count) +
+            " controls=" + std::to_string(config_.control_count) +
+            " properties=" + std::to_string(config_.property_count) +
+            " filters=" + std::to_string(config_.filter_count) +
+            " max_control_items=" + std::to_string(provider_->max_control_items);
+        Report(values.c_str());
+    }
     const HRESULT validated = provider_->api.ValidateConfig(session_, &config_);
     if (FAILED(validated)) {
         // Read-only diagnostic probes. Never use a reduced config for Show.
         const auto report_probe = [&](const char* part, uint32_t index, const PulsePickerUiV2Config& probe) {
             const HRESULT probe_hr = provider_->api.ValidateConfig(session_, &probe);
-            // Probes below carry only the original v2 config, never an extension.
             char detail[176]{};
             std::snprintf(detail, sizeof(detail), "config-probe part=%s index=%u hr=0x%08lX controls=%u properties=%u filters=%u", part, index,
                 static_cast<unsigned long>(probe_hr), probe.control_count, probe.property_count, probe.filter_count);
@@ -250,13 +281,26 @@ HRESULT FileDialogInprocessSession::Prepare(const ContractDecision& decision, HW
         };
         auto base = config_;
         base.size = sizeof(base);
+        base.filename = {};
+        base.default_extension = {};
         base.controls = nullptr; base.control_count = 0;
         base.properties = nullptr; base.property_count = 0;
         base.places = nullptr; base.place_count = 0;
         base.filters = nullptr; base.filter_count = 0; base.filter_index = 0;
         base.label_flags = 0; base.title = {}; base.ok_button_label = {}; base.file_name_label = {};
         report_probe("base", 0, base);
-        auto probe = base; probe.label_flags = config_.label_flags & ~PULSE_PICKER_UI_V2_LABEL_CANCEL; probe.title = config_.title;
+        auto probe = base; probe.filename = config_.filename;
+        report_probe("filename", 0, probe);
+        probe = base; probe.default_extension = config_.default_extension;
+        report_probe("extension", 0, probe);
+        if (config_.size == sizeof(config_storage_)) {
+            auto extended = config_storage_;
+            extended.base.base = base;
+            extended.base.base.size = sizeof(extended);
+            extended.base.cancel_button_label = {};
+            report_probe("folder-policy", 0, extended.base.base);
+        }
+        probe = base; probe.label_flags = config_.label_flags & ~PULSE_PICKER_UI_V2_LABEL_CANCEL; probe.title = config_.title;
         probe.ok_button_label = config_.ok_button_label; probe.file_name_label = config_.file_name_label;
         report_probe("labels", 0, probe);
         probe = base; probe.filters = config_.filters; probe.filter_count = config_.filter_count; probe.filter_index = config_.filter_index;

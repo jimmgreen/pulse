@@ -44,6 +44,10 @@ struct AiToolsHost {
 // Before broker.Start. `broker` and everything in `host` outlive the broker's
 // calls (StopAiService stops the broker before Pulse tears them down).
 void RegisterAiTools(ToolBroker& broker, const AiToolsHost& host);
+// Attaches live dynamic routing for pulse.ai.tools V1 ("ext__*") onto `broker`.
+// Automatically invoked by RegisterAiTools; gated by mcp_allow["external"] and
+// always forces interactive confirmation with no always-allow bypass.
+void AttachExtensionAiTools(ToolBroker& broker, const AiToolsHost& host);
 
 // WM_INDEX_SEARCH, before the UI takes the result: true when request_id is an
 // AI search's (its tool takes the result), so the UI must ignore it.

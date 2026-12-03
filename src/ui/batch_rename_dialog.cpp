@@ -426,11 +426,7 @@ public:
         if (options_.proposed_names) {
             steps_.clear();
         } else if (options_.preset) {
-            rn::Preset p = *options_.preset;
-            for (auto& st : p.steps) {
-                st.pattern = UiTokens(st.pattern);
-                st.text = UiTokens(st.text);
-            }
+            rn::Preset p = UiTokenPreset(*options_.preset);
             ApplyPreset(p, false);
         } else {
             ApplyInitialPreset();
@@ -761,6 +757,15 @@ private:
                 s.replace(at, from.size(), to);
         }
         return s;
+    }
+
+    static rn::Preset UiTokenPreset(const rn::Preset& preset) {
+        rn::Preset normalized = preset;
+        for (auto& st : normalized.steps) {
+            st.pattern = UiTokens(st.pattern);
+            st.text = UiTokens(st.text);
+        }
+        return normalized;
     }
 
     void ShowAiError(const std::wstring& why) {
@@ -1147,7 +1152,7 @@ private:
     }
 
     rn::Preset LastPreset() const {
-        rn::Preset p = store_.last;
+        rn::Preset p = UiTokenPreset(store_.last);
         p.name = S(StringId::BrPresetLast);
         return p;
     }
@@ -1799,8 +1804,8 @@ private:
         Text(FmtS(StringId::BrSubtitle, folder_label_.c_str(), static_cast<int>(sources_.size())), Fmt::T13,
              R(x, y, X(360), X(kTitleH)), pal_.text3);
 
-        // Close.
-        const D2D1_RECT_F close = R(W_ - X(46), 0, X(46), X(kTitleH));
+        // Close: the dialogs' caption button, at the top of the taller header.
+        const D2D1_RECT_F close = R(W_ - X(kCaptionButtonWidth), 0, X(kCaptionButtonWidth), X(kDialogTitleBarHeight));
         fluent::ControlState close_state{};
         close_state.hovered = Hov({H::Close});
         close_state.pressed = press_ == Hit{H::Close} && Hov({H::Close});

@@ -20,11 +20,19 @@ public:
     HRESULT Create(HWND parent, ParentMessage message = {});
     bool Notify(UINT code);
     bool FileOk();
+    void SyncFilterIndex(UINT one_based_index) noexcept;
+    void SyncFileName(const wchar_t* text) noexcept;
+    bool SyncControlText(int control_id, const wchar_t* text) noexcept;
+    bool SyncHideControl(int control_id) noexcept;
     HWND Window() const noexcept { return child_; }
+    HWND ParentWindow() const noexcept { return parent_; }
+    bool OwnsParent() const noexcept { return owns_parent_; }
     bool IsAnsi() const noexcept { return ansi_; }
 private:
+    static INT_PTR CALLBACK ProxyParentDialogProc(HWND, UINT, WPARAM, LPARAM);
     static INT_PTR CALLBACK DialogProc(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK ParentProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+    void PopulateProxyControls(HWND host_parent) noexcept;
     ParentMessage parent_message_;
     std::vector<BYTE> template_;
     bool prepared_ = false;

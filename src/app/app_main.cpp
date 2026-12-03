@@ -1,5 +1,11 @@
+#include "theme_panel_host.h"
+#include "theme_pack_apply.h"
+#include "theme_packs.h"
+#include "../ui/confirm_dialog.h"
 #include "picker_saved_followup.h"
+#include "folder_look.h"
 #include "../common/picker_save_request.h"
+#include "../common/utf8_file.h"
 #include "win_e_fast_entry.h"
 #include "native_explorer.h"
 #include "ops_notify_dispatch.h"
@@ -36,6 +42,7 @@ namespace pulse::app { bool RunMediaColumnResizeCapture(); }
 #include "picker_places_commands.h"
 #include "../ui/thumbnail_retry_timer.h"
 #include "drive_eject_ui.h"
+#include "volume_change_event.h"
 #include "../fs/drive_kind.h"
 #include "app_diagnostics.h"
 #include "app_vfs_ops.h"
@@ -81,6 +88,7 @@ namespace pulse::app { bool RunMediaColumnResizeCapture(); }
 #include "../ui/file_operation_dialog.h"
 #include "../ui/batch_rename_dialog.h"
 #include "../ui/quick_preview_window.h"
+#include "../ui/video_preview.h"
 #include "app_sidebar_refresh.h"
 #include "virtual_drop.h"
 #include "cloud_sync_probe.h"
@@ -309,11 +317,15 @@ bool TestAiBroker() {
 #include <dbt.h> // WM_DEVICECHANGE / DEV_BROADCAST_HDR
 #include "../ui/device_crumbs.h"
 #include "extensions/statusbar_registry.h"
+#include "extensions/sidebar_registry.h"
+#include "extensions/native/dock_container.h"
+#include "extension_decorators_ui.h"
 #include "extensions/file_event_hub.h"
 
 using namespace pulse;
 namespace pulse {
 int RunRecycleSearchLiveTest(AppState&, const wchar_t*);
+int RunVolumeRemovalLiveTest(AppState&, const wchar_t*);
 void DispatchMenuCommand(AppState& s, int cmd); // app_commands.cpp (--menushot PULSE_TEST_MENU_RUN)
 constexpr UINT_PTR kTimerDeviceHelpTest = 0xD2B1;  // PULSE_TEST_DEVICE_HELP_MS (test instances)
 }
@@ -1249,7 +1261,7 @@ static void ExitPulse(AppState& s) {
     if (self && IsWindow(self)) DestroyWindow(self);
 }
 
-static LRESULT HandleSystemBroadcast(AppState& s, app::SystemBroadcast kind, WPARAM wParam) {
+static LRESULT HandleSystemBroadcast(AppState& s, app::SystemBroadcast kind, WPARAM wParam, LPARAM payload) {
     switch (kind) {
     case app::SystemBroadcast::Theme:
         {
@@ -1272,15 +1284,19 @@ static LRESULT HandleSystemBroadcast(AppState& s, app::SystemBroadcast kind, WPA
     case app::SystemBroadcast::KnownFolders:
         RequestSidebarRefresh(s, true);
         return 0;
-    case app::SystemBroadcast::Volumes:
-        app::InvalidateDriveEjectableCache();
-        fs::InvalidateDriveKindCache();
-        s.index.RefreshVolumesAsync();
-        // The sidebar model is built once, so rebuild it here instead of
-        // waiting for a language switch or a restart.
-        RefreshSidebarModel(s);
-        app::ForEachWindowSharingCore(s, [](AppState& window) { InvalidateRect(window.hwnd, nullptr, FALSE); });
-        return 0;
+    case app::SystemBroadcast::VolumeInventory:
+        RequestSidebarRefresh(s, true);
+        return TRUE;
+    case app::SystemBroadcast::Volumes: {
+        const DWORD letters = app::BroadcastVolumeLetters(payload);
+        if (wParam == DBT_DEVICEREMOVEPENDING || wParam == DBT_DEVICEQUERYREMOVEFAILED) {
+            HandleExternalDismount(s, letters, wParam == DBT_DEVICEREMOVEPENDING);
+            return TRUE;
+        }
+        ApplyVolumePresenceChange(s, wParam == DBT_DEVICEREMOVECOMPLETE ? letters : 0,
+                                 wParam == DBT_DEVICEARRIVAL ? letters : 0);
+        return TRUE;
+    }
     case app::SystemBroadcast::Devices:
         // Listed on the device thread after 500 ms of quiet (device_registry.h).
         app::DeviceRegistry::Instance().OnDevicesBroadcast();
@@ -1361,6 +1377,10 @@ static void NoteUiActivity(AppState& s, HWND hwnd, bool visible) {
     SyncUiTimerRate(s, hwnd, visible);
 }
 
+// A search window not summoned for a few minutes gives back its window,
+// graphics and agents (~10 MB, 10 threads); the next summon builds it again.
+constexpr uint64_t kSearchIdleReleaseMs = 3ull * 60ull * 1000ull;
+
 static void MaintainTrayHibernation(AppState& s) {
     if (HiddenFrameBaselineForTest() || s.isolatedTest) return;
     bool any_visible = s.globalSearchWindow.Visible() || HasVisiblePinnedPreview(s.core);
@@ -1371,6 +1391,7 @@ static void MaintainTrayHibernation(AppState& s) {
     });
 
     const ULONGLONG now = GetTickCount64();
+    s.globalSearchWindow.ReleaseWhenIdle(kSearchIdleReleaseMs);
     if (!any_visible) {
         if (s.core.all_windows_hidden_since_tick == 0) {
             s.core.all_windows_hidden_since_tick = now;
@@ -1506,8 +1527,8 @@ static bool RouteUserShortcut(AppState& s, HWND hwnd, UINT msg, WPARAM wParam, L
     g_shortcut_eat_char = false;
     if (g_shortcut_remap_depth > 0 || s.settings.global_search_hotkey_capturing()) return false;
     if (app::IsModifierKey(static_cast<UINT>(wParam))) return false;
-    const app::KeyRoute route = app::RouteKey(app::ActiveKeymap(),
-        app::CurrentChord(static_cast<UINT>(wParam)), lParam);
+    const app::KeyChord chord = app::CurrentChord(static_cast<UINT>(wParam));
+    const app::KeyRoute route = app::RouteKey(app::ActiveKeymap(), chord, lParam);
     if (route.action >= app::KeyAction::ArrangeSideBySide && route.action <= app::KeyAction::ArrangeCascade) {
         const int layout=static_cast<int>(route.action)-static_cast<int>(app::KeyAction::ArrangeSideBySide);
         ArrangeWindows(s,static_cast<app::WindowArrangeLayout>(layout));
@@ -1518,6 +1539,15 @@ static bool RouteUserShortcut(AppState& s, HWND hwnd, UINT msg, WPARAM wParam, L
     if (route.kind == app::KeyRoute::Pass) return false;
     g_shortcut_eat_char = true;
     if (route.kind == app::KeyRoute::Swallow) {
+        if (!s.addressEditing && !s.addressSearching && !s.filterEditing &&
+            s.renameIndex < 0 && s.tagRenameId.empty() &&
+            (GetFocus() == hwnd || GetFocus() == nullptr) &&
+            app::ActiveKeymap().Find(chord).is_extension()) {
+            if (extensions::native::HandleContributedShortcut(s, wParam)) {
+                ClampScroll(s);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+        }
         result = 0;
         return true;
     }
@@ -1671,6 +1701,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         pulse::app::startup_trace::Mark("wm_create");
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(s));
         s->hwnd = hwnd;
+        s->detailsPreview.NotifyEmbeddedOwnerActive(GetForegroundWindow() == hwnd);
         const HRESULT taskbar_identity = pulse::app_identity::SetWindow(hwnd, pulse::app_runtime_paths::StableEntryPath());
         pulse::diagnostics::runtime::Event("taskbar_identity", {{"hresult", static_cast<uint32_t>(taskbar_identity)}},
             FAILED(taskbar_identity) ? pulse::diagnostics::runtime::Level::Error : pulse::diagnostics::runtime::Level::Info);
@@ -1763,8 +1794,10 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             s->savedSearches.Load();
             SyncSavedSearchSidebar(*s);
             s->places.Load();
-            if (!s->isolatedTest || s->isolatedTestPersist)
+            if (!s->isolatedTest || s->isolatedTestPersist) {
                 app::AliasStore::Instance().Load(app::GetPulseDataDir() + L"\\aliases.json");
+                app::FolderLookStore::Instance().Load(app::GetPulseDataDir() + L"\\folder_looks.json");
+            }
             app::AliasStore::PinyinHook() = [](std::wstring_view name, std::wstring_view query) {
                 return index::PinyinEligible(query) && static_cast<bool>(index::FindPinyinMatch(name, query));
             };
@@ -1885,6 +1918,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         s->renderer.SetListStyle(s->appPrefs.list_smart_date, s->appPrefs.list_zebra_rows,
                                  s->appPrefs.list_size_bar, s->appPrefs.list_tag_name_color,
                                  s->appPrefs.list_selection_outline);
+        s->renderer.SetDimInactivePanes(s->appPrefs.dim_inactive_panes);
         s->renderer.SetTreeSticky(s->appPrefs.list_tree_sticky);
         s->renderer.SetScrollPastEnd(s->appPrefs.list_scroll_past_end);
         s->renderer.SetDetailsColumns(s->appPrefs.details_columns);
@@ -1892,6 +1926,10 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         s->renderer.SetRowActions(app::RowActionMask(s->ctxMenuPrefs.builtin_hidden,
             s->ctxMenuPrefs.BuiltinOrder(app::BuiltinMenuSurface::RowButtons)));
         s->renderer.SetThumbnailBadges(s->appPrefs.list_thumbnail_badges);
+        s->renderer.SetFolderCardStyle(s->appPrefs.folder_card_style);
+        s->renderer.SetFolderCardLook(s->appPrefs.folder_card_preset, s->appPrefs.folder_card_photos,
+            s->appPrefs.folder_card_tags, s->appPrefs.folder_card_fan,
+            s->appPrefs.folder_card_glass);
         app::InstallMediaColumns();
         app::SetMediaColumnsEnabled(s->appPrefs.media_columns);
         app::InstallExtensionColumns();
@@ -2130,11 +2168,23 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
                 auto* st = GetAppState(hwnd);
                 return st ? ResolveVirtualFileDrop(*st, names, pt, keys, allowed) : DROPEFFECT_NONE;
             };
-            dcb.virtual_drop = [hwnd](const std::vector<std::wstring>& names, std::vector<FILEDESCRIPTORW> files,
+            dcb.virtual_drop = [hwnd](const std::vector<std::wstring>& names, std::vector<VirtualDropItem> items,
                                      IDataObject* data, POINT pt, DWORD keys, DWORD allowed) {
                 auto* st = GetAppState(hwnd);
-                return st ? ExecuteVirtualFileDrop(*st, names, std::move(files), data, pt, keys, allowed)
+                return st ? ExecuteVirtualFileDrop(*st, names, std::move(items), data, pt, keys, allowed)
                           : DROPEFFECT_NONE;
+            };
+            dcb.bandizip_fast_drag_over = [hwnd](POINT pt, DWORD keys, DWORD allowed) {
+                auto* st = GetAppState(hwnd);
+                return st ? ResolveBandizipFastDrop(*st, pt, keys, allowed) : DROPEFFECT_NONE;
+            };
+            dcb.bandizip_fast_drop = [hwnd](POINT pt, DWORD keys, DWORD allowed) -> std::wstring {
+                auto* st = GetAppState(hwnd);
+                return st ? ExecuteBandizipFastDrop(*st, pt, keys, allowed) : std::wstring();
+            };
+            dcb.resolve_direct_drop_folder = [hwnd](POINT pt, DWORD keys, DWORD allowed) -> std::wstring {
+                auto* st = GetAppState(hwnd);
+                return st ? ResolveDirectDropFolder(*st, pt, keys, allowed) : std::wstring();
             };
             s->dropTarget = new ui::WindowDropTarget(hwnd, std::move(dcb));
             // Registered from WM_REGISTER_DROP_TARGET, after the first frame:
@@ -2450,6 +2500,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             SWP_NOZORDER | SWP_NOACTIVATE);
         s->compositor.RecreateTextFormats(s->scale);
         s->renderer.SetScale(s->scale);
+        if (s->menu) s->menu->SetScale(s->scale);
         if (s->editFont) {
             DeleteObject(s->editFont);
             s->editFont = nullptr;
@@ -2481,7 +2532,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         // probes) does the window handle them itself.
         const auto kind = app::ClassifySystemBroadcast(msg, wParam, lParam);
         if (s && kind != app::SystemBroadcast::None && ServiceWindow(*s) == hwnd)
-            return HandleSystemBroadcast(*s, kind, wParam);
+            return HandleSystemBroadcast(*s, kind, wParam, lParam);
         return msg == WM_QUERYENDSESSION ? TRUE : 0;
     }
 
@@ -2514,6 +2565,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         break;
 
     case WM_ACTIVATE:
+        if (s) s->detailsPreview.NotifyEmbeddedOwnerActive(LOWORD(wParam) != WA_INACTIVE);
         if (s && LOWORD(wParam) == WA_INACTIVE) {
             CancelButtonPress(*s);
             CancelFileClick(*s);
@@ -2564,11 +2616,14 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
 
     case WM_MOVE:
         if (s) {
-            s->compositor.UpdateTextRenderingParams(
-                MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
-            PlaceLayoutSheet(*s);  // 编辑布局 follows the window
+            // DWM moves the existing surface. Successful monitor changes
+            // invalidate in UpdateTextRenderingParams; a translation alone
+            // has not changed any client pixels. Keep the retry on failure.
+            if (!s->compositor.UpdateTextRenderingParams(
+                    MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)))
+                InvalidateRect(hwnd, nullptr, FALSE);
+            PlaceLayoutSheet(*s);
         }
-        InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
 
     case WM_SIZE: {
@@ -2725,6 +2780,9 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
     case WM_VFS_UNDO:
         if (s) HandleVfsUndo(*s);
         return 0;
+    case WM_THEME_TRIAL:
+        if (s) EndThemeTrial(*s, wParam != 0);
+        return 0;
 
     case WM_TRAY_UNDO:
     case WM_TRAY_OPEN_DEST:
@@ -2756,6 +2814,10 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
     case WM_ZIP_COMPRESS:
     case WM_ZIP_CANCEL:
         if (s) HandleZipMessage(*s, msg, wParam, lParam);
+        return 0;
+
+    case WM_OPEN_FAILED:
+        if (s) ShowOpenFailures(*s);
         return 0;
 
     case WM_OPEN_SESSION_WINDOWS:
@@ -2996,12 +3058,44 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             if (const uint64_t ext_columns = app::ExtensionColumnsRevision();
                 ext_columns != s->extensionColumnsRevision) {
                 s->extensionColumnsRevision = ext_columns;
+                s->extensionResortWaiting = true;
+                dirty = true;
+            }
+            if (s->extensionResortWaiting) s->extensionResortWaiting = ResortForExtensionColumns(*s);
+            // Extension VFS sidebar mounts changed.
+            if (const uint64_t ext_vfs = app::ExtensionVfsRevision();
+                ext_vfs != s->extensionVfsRevision) {
+                s->extensionVfsRevision = ext_vfs;
                 dirty = true;
             }
             // Plugin status-bar items (pulse.statusbar) were added, changed or removed.
             if (const uint64_t ext_status = ::pulse::extensions::statusbar::Registry::Instance().Revision();
                 ext_status != s->extensionStatusRevision) {
                 s->extensionStatusRevision = ext_status;
+                dirty = true;
+            }
+            // Extension item/details decorators (pulse.decorators) arrived or changed.
+            if (const uint64_t ext_deco = app::ExtensionDecoratorsRevision();
+                ext_deco != s->extensionDecoratorsRevision) {
+                s->extensionDecoratorsRevision = ext_deco;
+                dirty = true;
+            }
+            // Extension sidebar sections/items/badges (pulse.sidebar) changed.
+            if (const uint64_t ext_sidebar = ::pulse::extensions::sidebar::Registry::Instance().Revision();
+                ext_sidebar != s->extensionSidebarRevision) {
+                s->extensionSidebarRevision = ext_sidebar;
+                dirty = true;
+            }
+            // Multi-plugin extension dock tabs changed.
+            if (const uint64_t ext_dock = ::pulse::extensions::native::DockContainer::Instance().GlobalRevision();
+                ext_dock != s->extensionDockRevision) {
+                s->extensionDockRevision = ext_dock;
+                dirty = true;
+            }
+            // Icon theme async SVGs or active icon theme changed.
+            if (const uint64_t icon_theme_rev = s->core.render_caches.icon_themes.Revision();
+                icon_theme_rev != s->iconThemeRevision) {
+                s->iconThemeRevision = icon_theme_rev;
                 dirty = true;
             }
             // Sync states of on-screen cloud rows came back: repaint once.
@@ -3011,6 +3105,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
                 dirty = true;
             }
             const ULONGLONG now = GetTickCount64();
+            if (s->core.drive_eject) ExpireExternalDismounts(*s, now);
             TickUpdates(*s, now);
             TickQuickPreviewSelection(*s, now);
             SyncDetailsPreview(*s);
@@ -3245,7 +3340,10 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             hit.region == ui::HitTestResult::StatusHintAction ||
             hit.region == ui::HitTestResult::StatusBarGit ||
             (hit.region == ui::HitTestResult::StatusBarExtension &&
-             ::pulse::extensions::statusbar::Registry::Instance().VisibleClickable(hit.index)) ||
+             ::pulse::extensions::statusbar::Registry::Instance().VisibleClickable(
+                 ::pulse::extensions::statusbar::WindowKeyFromHandle(hwnd), hit.index)) ||
+            hit.region == ui::HitTestResult::ExtensionDockTab ||
+            hit.region == ui::HitTestResult::ExtensionDockTabClose ||
             hit.region == ui::HitTestResult::DetailsGitOpen ||
             hit.region == ui::HitTestResult::DetailsGitStage ||
             hit.region == ui::HitTestResult::DetailsGitDiscard ||
@@ -3555,6 +3653,8 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
                 if (!extensions::native::HandleArchiveOpenFallback(*s, path))
                     s->ops.OpenWith(path, false); // Missing/disabled plugin: normal Windows behavior, no loop.
             }
+            // A modal dialog here would hold the ops notification while it is up.
+            if (s->ops.HasOpenFailures()) PostMessageW(hwnd, WM_OPEN_FAILED, 0, 0);
             ops::OpStatus st = s->ops.Status();
             app::hang::SetOperationContext(st.task_id, static_cast<uint32_t>(st.phase),
                 st.completed_items, st.total_items);
@@ -3638,6 +3738,8 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
                                            i < completed.destinations.size(); ++i) {
                             // 别名 follow renames, drags, cut-paste and their undo.
                             app::AliasStore::Instance().Move(completed.sources[i],
+                                                             completed.destinations[i]);
+                            app::FolderLookStore::Instance().Move(completed.sources[i],
                                                              completed.destinations[i]);
                             FollowMovedFolder(*s, completed.sources[i], completed.destinations[i]);
                             // Only the items that really moved / were renamed:
@@ -3912,6 +4014,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             case 1:
                 s->quickPreview->Initialize(hwnd, WM_QUICK_PREVIEW_NAVIGATE,
                                             WM_QUICK_PREVIEW_OPEN, WM_QUICK_PREVIEW_COMMAND);
+                ui::VideoPreview::WarmPack();
                 pulse::app::startup_trace::Mark("deferred_quick_look");
                 break;
             default:
@@ -4102,6 +4205,12 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             if (s->pane) if (auto* tab = s->pane->ActiveTab()) ApplyArrivalSelection(*s, *s->pane, *tab, true);
         }
         return 0;
+    case kVirtualDropDoneMessage: {
+        auto* payload = reinterpret_cast<VirtualDropDonePayload*>(lParam);
+        if (s && payload) CompleteVirtualFileDrop(*s, payload->ok, payload->destination, payload->top_level);
+        delete payload;
+        return 0;
+    }
     case WM_SHOW_RELEASE_NOTES:
         if (s) ShowReleaseNotes(*s);
         return 0;
@@ -4495,8 +4604,14 @@ bool WaitForShotReady(AppState& s) {
                     if (shown->EntryAt(i).name != pick) continue;
                     shot_selected = true;
                     shown->SelectIndices({static_cast<int>(i)});
-                    s.showDetailsPanel = true;
-                    s.renderer.SetDetailsPanelVisible(true);
+                    // PULSE_TEST_SHOT_DETAILS=0 keeps the panel as the layout has it.
+                    wchar_t details[4]{};
+                    const bool open_details = GetEnvironmentVariableW(L"PULSE_TEST_SHOT_DETAILS", details, 4) == 0 ||
+                                              details[0] != L'0';
+                    if (open_details) {
+                        s.showDetailsPanel = true;
+                        s.renderer.SetDetailsPanelVisible(true);
+                    }
                     if (GetEnvironmentVariableW(L"PULSE_TEST_SHOT_DOWNLOAD", nullptr, 0) > 0) {
                         std::wstring full = shown->current_path;
                         if (!full.empty() && full.back() != L'\\') full += L'\\';
@@ -4605,6 +4720,42 @@ static void SaveShotLayoutPanel(AppState& state) {
     const bool saved = state.layoutPanel && state.layoutPanel->SaveSnapshot(path);
     if (!saved) DeleteFileW(path);
     if (state.layoutPanel) state.layoutPanel->Hide();
+}
+
+// Verification hook: PULSE_SHOT_THEME_APPLY=<png> opens 应用主题包 for the first
+// installed theme pack, writes the dialog there and cancels it.
+static void SaveShotThemeApply(AppState& state) {
+    wchar_t path[MAX_PATH]{};
+    if (!GetEnvironmentVariableW(L"PULSE_SHOT_THEME_APPLY", path, ARRAYSIZE(path))) return;
+    const auto themes = InstalledThemes();
+    if (themes.empty()) return;
+    const std::wstring out = path;
+    AskApplyThemePack(state, themes.front().key, [out](HWND dialog) {
+        if (!dialog) return;
+        if (!ui::SaveConfirmDialogFrame(dialog, out)) DeleteFileW(out.c_str());
+        PostMessageW(dialog, WM_CLOSE, 0, 0);
+    });
+}
+
+// Verification hook: PULSE_SHOT_THEME_PANEL=<png> opens the 主题 flyout
+// (PULSE_SHOT_THEME_PANEL_TAB=1: on 微调) and writes it there.
+static void SaveShotThemePanel(AppState& state) {
+    wchar_t path[MAX_PATH]{};
+    if (!GetEnvironmentVariableW(L"PULSE_SHOT_THEME_PANEL", path, ARRAYSIZE(path))) return;
+    wchar_t tab[8]{};
+    if (GetEnvironmentVariableW(L"PULSE_SHOT_THEME_PANEL_TAB", tab, ARRAYSIZE(tab))) state.themePanelTab = _wtoi(tab);
+    ToggleThemePanel(state);
+    MSG msg{};
+    for (int i = 0; i < 10; ++i) {
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        Sleep(30);
+    }
+    const bool saved = state.themePanel && state.themePanel->SaveSnapshot(path);
+    if (!saved) DeleteFileW(path);
+    if (state.themePanel) state.themePanel->Hide();
 }
 
 // Verification hook: PULSE_SHOT_LAYOUT_SHEET=<png> opens the 编辑布局 sheet after
@@ -4771,10 +4922,22 @@ static void StageLinkPillShot(AppState& state) {
     }
 }
 
+// Verification hook: PULSE_SHOT_UI_PROFILE=<json> applies a 界面方案 profile (a
+// layout pack's profile object) the way choosing the pack does, before the shot.
+static void StageShotUiProfile(AppState& state) {
+    wchar_t path[MAX_PATH]{};
+    if (!GetEnvironmentVariableW(L"PULSE_SHOT_UI_PROFILE", path, ARRAYSIZE(path))) return;
+    std::wstring text;
+    if (!pulse::ReadUtf8File(path, text) || text.empty()) return;
+    ApplyUiProfile(state, text);
+    WaitForShotReady(state);
+}
+
 int ShotModeMain(AppState& state, HWND hwnd) {
     bool ok = false;
     __try {
         WaitForShotReady(state);
+        StageShotUiProfile(state);
         StageTagShotStates(state);
         StageSplitShot(state);
         if (state.shot_details && state.pane && state.pane->ActiveTab() &&
@@ -4842,6 +5005,8 @@ int ShotModeMain(AppState& state, HWND hwnd) {
         Render(state);
         ok = state.compositor.SaveSnapshot(state.shot.output.c_str());
         if (ok) SaveShotLayoutPanel(state);  // separate frame, as ApplyShotTrayAction
+        if (ok) SaveShotThemePanel(state);
+        if (ok) SaveShotThemeApply(state);
         if (ok) SaveShotLayoutSheet(state);
     } __except (pulse::crash::ReportFatal(GetExceptionInformation(), "shot")) {
         return 2;
@@ -5137,6 +5302,7 @@ int RunUiModuleAuditTest();
 #if defined(PULSE_WITH_SELFTEST) || defined(PULSE_WITH_TEST_HOOKS)
 int RunQuickPreviewAuditTest();
 int RunQuickPreviewFramePerf();
+int RunThemeDialogsProbe();
 #endif
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
@@ -5242,6 +5408,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
         return RunQuickPreviewFramePerf();
     if (__argc == 2 && wcscmp(__wargv[1], L"--quick-preview-audit") == 0)
         return RunQuickPreviewAuditTest();
+    if (__argc == 2 && wcscmp(__wargv[1], L"--theme-dialogs-probe") == 0)
+        return RunThemeDialogsProbe();
 #endif
 #ifdef PULSE_WITH_SELFTEST
     if (__argc == 2 && wcscmp(__wargv[1], L"--ui-module-audit") == 0)
@@ -5836,7 +6004,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
             }
             if (const auto kind = app::ClassifySystemBroadcast(message, wParam, lParam);
                 kind != app::SystemBroadcast::None) {
-                if (target) return HandleSystemBroadcast(*target, kind, wParam);
+                if (target) return HandleSystemBroadcast(*target, kind, wParam, lParam);
                 return message == WM_QUERYENDSESSION ? TRUE : 0;
             }
             if (message != 0 && message == app::TrayController::TaskbarCreatedMessage()) {
@@ -6196,6 +6364,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
         DestroyWindow(hwnd); ReleaseWindowStatesAtExit(); OleUninitialize(); return result;
     }
 #ifdef PULSE_WITH_TEST_HOOKS
+    wchar_t volume_report[32768]{};
+    const DWORD volume_report_chars = GetEnvironmentVariableW(L"PULSE_TEST_VOLUME_REMOVAL", volume_report, ARRAYSIZE(volume_report));
+    if (state.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", nullptr, 0) &&
+        volume_report_chars && volume_report_chars < ARRAYSIZE(volume_report)) {
+        const int result = pulse::RunVolumeRemovalLiveTest(state, volume_report);
+        DestroyWindow(hwnd); ReleaseWindowStatesAtExit(); OleUninitialize(); return result;
+    }
     std::vector<wchar_t> recycle_search_report(32768);
     if (state.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_RECYCLE_SEARCH", recycle_search_report.data(), static_cast<DWORD>(recycle_search_report.size()))) {
         const int result = pulse::RunRecycleSearchLiveTest(state, recycle_search_report.data());
@@ -6493,6 +6668,16 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
         if (state.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_BUTTON_RELEASE", button_release_output.data(), static_cast<DWORD>(button_release_output.size()))) {
             extern int RunButtonReleaseTest(AppState&, const wchar_t*);
             const int result = RunButtonReleaseTest(state, button_release_output.data());
+            if (IsWindow(hwnd)) DestroyWindow(hwnd);
+            OleUninitialize(); return result;
+        }
+        std::vector<wchar_t> tray_sidebar_output(32768);
+        if (state.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", nullptr, 0) &&
+            GetEnvironmentVariableW(L"PULSE_TEST_TRAY_SIDEBAR", tray_sidebar_output.data(),
+                                    static_cast<DWORD>(tray_sidebar_output.size()))) {
+            extern int RunTraySidebarTest(AppState&, const wchar_t*);
+            WaitForShotReady(state);
+            const int result = RunTraySidebarTest(state, tray_sidebar_output.data());
             if (IsWindow(hwnd)) DestroyWindow(hwnd);
             OleUninitialize(); return result;
         }

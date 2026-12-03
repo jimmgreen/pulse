@@ -13,5 +13,5 @@ bool IsSvgSupportedForDirect2D(const std::vector<unsigned char>& bytes, std::wst
 // Native SVG rendering requires ID2D1DeviceContext5 (Windows 10 1703 or newer).
 bool RasterizeSvgFile(const std::wstring& path, UINT max_edge,
     std::vector<unsigned char>& pixels, UINT& width, UINT& height, UINT& stride,
-    UINT& source_width, UINT& source_height, std::wstring* error);
+    UINT& source_width, UINT& source_height, std::wstring* error, bool render_at_target = false);
 } // namespace pulse::preview

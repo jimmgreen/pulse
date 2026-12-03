@@ -1,6 +1,9 @@
 #include "dialog_auto_repair.h"
 #include "dialog_auto_ownership.h"
+#include <shlobj.h>
 #include <cwctype>
+#include <cstring>
+#include <string_view>
 
 namespace pulse::dialog_auto {
 namespace {
@@ -13,6 +16,29 @@ bool SamePath(const std::wstring& a, const std::wstring& b) {
 std::wstring Root(std::wstring root) {
     while (root.size() > 3 && root.back() == L'\\') root.pop_back();
     return root;
+}
+bool ContainsAscii(const std::string& haystack, std::string_view needle) noexcept {
+    return haystack.find(needle) != std::string::npos;
+}
+bool ContainsUtf16Le(const std::string& haystack, std::wstring_view needle) noexcept {
+    if (needle.empty()) return true;
+    const size_t bytes = needle.size() * sizeof(wchar_t);
+    if (haystack.size() < bytes) return false;
+    const auto* raw = reinterpret_cast<const char*>(needle.data());
+    return haystack.find(raw, 0, bytes) != std::string::npos;
+}
+std::wstring DefaultPackagesRoot() {
+    PWSTR local = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT, nullptr, &local)) || !local) return {};
+    std::wstring path(local);
+    CoTaskMemFree(local);
+    return Root(std::move(path)) + L"\\Packages";
+}
+bool IsNonReparseDirectory(const std::wstring& path) noexcept {
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES &&
+        (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+        (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
 }
 }
 
@@ -75,5 +101,63 @@ std::vector<std::wstring> RegisteredBundleDigests(const std::wstring& install_ro
     } catch (...) {
     }
     return digests;
+}
+
+PackageShadowScanResult DetectStalePackageDialogShadows(const std::wstring& packages_root) noexcept {
+    PackageShadowScanResult result;
+    try {
+        const std::wstring root = packages_root.empty() ? DefaultPackagesRoot() : Root(packages_root);
+        if (root.empty() || !IsNonReparseDirectory(root)) return result;
+
+        WIN32_FIND_DATAW entry{};
+        HANDLE search = FindFirstFileW((root + L"\\*").c_str(), &entry);
+        if (search == INVALID_HANDLE_VALUE) return result;
+        struct CloseSearch { HANDLE h; ~CloseSearch() { FindClose(h); } } guard{search};
+
+        constexpr LONGLONG kMaxHiveBytes = 4 * 1024 * 1024;
+        do {
+            if (!(entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+                (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+            if (wcscmp(entry.cFileName, L".") == 0 || wcscmp(entry.cFileName, L"..") == 0) continue;
+
+            const std::wstring pkg_dir = root + L"\\" + entry.cFileName;
+            const std::wstring helium_dir = pkg_dir + L"\\SystemAppData\\Helium";
+            if (!IsNonReparseDirectory(helium_dir)) continue;
+
+            const std::wstring hive_path = helium_dir + L"\\UserClasses.dat";
+            HANDLE file = CreateFileW(hive_path.c_str(), GENERIC_READ,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            if (file == INVALID_HANDLE_VALUE) {
+                const DWORD err = GetLastError();
+                if (err == ERROR_SHARING_VIOLATION || err == ERROR_ACCESS_DENIED) ++result.locked_hives;
+                continue;
+            }
+            struct CloseFile { HANDLE h; ~CloseFile() { CloseHandle(h); } } file_guard{file};
+            BY_HANDLE_FILE_INFORMATION info{};
+            LARGE_INTEGER size{};
+            if (!GetFileInformationByHandle(file, &info) || !GetFileSizeEx(file, &size) ||
+                (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+                size.QuadPart < 4096 || size.QuadPart > kMaxHiveBytes) continue;
+
+            ++result.packages_scanned;
+            std::string raw(static_cast<size_t>(size.QuadPart), '\0');
+            DWORD read = 0;
+            if (!ReadFile(file, raw.data(), static_cast<DWORD>(raw.size()), &read, nullptr) ||
+                read < 4096 || std::memcmp(raw.data(), "regf", 4) != 0) continue;
+            raw.resize(read);
+
+            const bool has_owner = ContainsAscii(raw, "PulseDialogAutoOwner") &&
+                ContainsUtf16Le(raw, L"Pulse.DialogAuto.v1");
+            const bool has_legacy_dll = ContainsUtf16Le(raw, L"PulseDialogAuto64.dll") ||
+                ContainsUtf16Le(raw, L"PulseDialogAuto32.dll");
+            if (has_owner && has_legacy_dll) {
+                ++result.stale_packages;
+                if (result.sample_package.empty()) result.sample_package = entry.cFileName;
+            }
+        } while (FindNextFileW(search, &entry));
+    } catch (...) {
+    }
+    return result;
 }
 }

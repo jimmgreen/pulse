@@ -218,28 +218,49 @@ void ContentSearchClient::Stop() {
     if (job_) { CloseHandle(job_); job_ = nullptr; }
     std::lock_guard lock(updates_mu_); updates_.clear();
 }
-void ContentSearchClient::Cancel(uint64_t session_id) {
-    {
-        std::lock_guard lock(state_mu_);
-        if (!session_id) { generation_ = 0; pending_.reset(); }
-        if (!session_id) current_sessions_.clear(); else current_sessions_.erase(session_id);
-        std::erase_if(pending_requests_, [&](const auto& r) { return !session_id || r.session_id == session_id; });
-        for (auto& [id, active] : active_queries_) {
-            if (session_id && active->session_id != session_id) continue;
-            SetEvent(active->cancel);
-            ipc::PayloadWriter writer; writer.PutU64(id);
+void ContentSearchClient::CancelLocked(uint64_t session_id, bool closing) {
+    if (closing && mode_ == ContentAgentMode::Instant) {
+        for (const auto& [session, gen] : current_sessions_) {
+            if (!session || (session_id && session != session_id)) continue;
+            ipc::PayloadWriter writer; writer.PutU64(gen); writer.PutU64(session);
             commands_.push_back({content::REQ_CANCEL, writer.data()});
         }
     }
+    if (!session_id) { generation_ = 0; pending_.reset(); }
+    std::erase_if(pending_requests_, [&](const auto& r) { return !session_id || r.session_id == session_id; });
+    for (auto& [id, active] : active_queries_) {
+        if (session_id && active->session_id != session_id) continue;
+        SetEvent(active->cancel);
+        auto current = current_sessions_.find(active->session_id);
+        if (closing && mode_ == ContentAgentMode::Instant && active->session_id &&
+            current != current_sessions_.end() && current->second == id) continue;
+        ipc::PayloadWriter writer; writer.PutU64(id);
+        commands_.push_back({content::REQ_CANCEL, writer.data()});
+    }
+    if (!session_id) current_sessions_.clear(); else current_sessions_.erase(session_id);
+}
+void ContentSearchClient::Cancel(uint64_t session_id) {
+    { std::lock_guard lock(state_mu_); CancelLocked(session_id); }
     { std::lock_guard lock(process_mu_); if (process_) TerminateProcess(process_, ERROR_CANCELLED); }
+    wake_.notify_all();
+}
+void ContentSearchClient::CancelIfCurrent(uint64_t session_id, uint64_t generation) {
+    {
+        std::lock_guard lock(state_mu_);
+        const auto it = current_sessions_.find(session_id);
+        if (it == current_sessions_.end() || it->second != generation) return;
+        CancelLocked(session_id);
+    }
     wake_.notify_all();
 }
 void ContentSearchClient::SearchAsync(ContentSearchRequest request) {
     if (!running_) return;
     Resume();
-    Cancel(request.session_id);
     {
         std::lock_guard lock(state_mu_);
+        // Replace generations atomically: the worker must never observe an
+        // empty session between two nonempty queries in the same tab.
+        CancelLocked(request.session_id, false);
         // Instant agents always produce an unordered task stream, including
         // saved searches whose caller did not explicitly request task_scan.
         if (persistent_enabled_ && mode_ == ContentAgentMode::Instant &&
@@ -297,7 +318,8 @@ bool ContentSearchClient::IsCurrent(uint64_t generation) {
     std::lock_guard lock(state_mu_);
     const auto found = active_queries_.find(generation);
     return found != active_queries_.end() ? WaitForSingleObject(found->second->cancel, 0) != WAIT_OBJECT_0
-        : generation != 0 && generation == generation_.load();
+        : generation != 0 && std::any_of(current_sessions_.begin(), current_sessions_.end(),
+            [generation](const auto& session) { return session.second == generation; });
 }
 bool ContentSearchClient::EnsurePersistent() {
     if (suspended_ || !running_) return false;

@@ -781,6 +781,52 @@ void TestModelVideoWallpaperPersistence() {
           "model persistence: legacy JSON without video_wallpaper deserializes safely");
 }
 
+// The primary work-area host must stay interactive only inside rcWork. The
+// taskbar gets a separate passive crop, even when no second display exists.
+void TestTaskbarVideoLayer() {
+    using pulse::desktop::model::MonitorWorkArea;
+    const int x = GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 128;
+    HWND host = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
+                                L"STATIC", L"", WS_POPUP, x, 0, 160, 90, nullptr, nullptr,
+                                GetModuleHandleW(nullptr), nullptr);
+    if (!host) { Check(false, "create isolated work-area host"); return; }
+    {
+        pulse::desktop::render::DesktopRenderer renderer;
+        const uint8_t pixel[] = {64, 128, 240, 255};
+        const bool ready = renderer.InitializeForHwnd(host, 160, 90, true, false) &&
+            renderer.SetVideoWallpaperFrozenBgra(pixel, 1, 1, 4, VideoFillMode::Fill);
+        Check(ready, "taskbar layer: bind real video composition content");
+        if (ready) {
+            MonitorWorkArea monitor{};
+            monitor.primary = true;
+            monitor.bounds = {x, 0, 160, 100};
+            monitor.work_area = {x, 0, 160, 90};
+            const auto sync = [&] { renderer.SyncSecondaryVideoMonitors({&monitor, 1}, host); };
+            const auto layer = []() -> HWND {
+                for (HWND w = FindWindowExW(nullptr, nullptr, L"PulseDesktopSecondaryVideoLayer", nullptr); w;
+                     w = FindWindowExW(nullptr, w, L"PulseDesktopSecondaryVideoLayer", nullptr)) {
+                    if (GetWindowThreadProcessId(w, nullptr) == GetCurrentThreadId()) return w;
+                }
+                return nullptr;
+            };
+            sync();
+            const HWND band = layer();
+            RECT rc{};
+            const RECT strip{x, 90, x + 160, 100};
+            Check(band && GetWindowRect(band, &rc) && EqualRect(&rc, &strip),
+                  "taskbar layer: single primary covers exactly the reserved pixels");
+            const RECT work{x, 0, x + 160, 90};
+            Check(GetWindowRect(host, &rc) && EqualRect(&rc, &work), "taskbar layer: icon workspace unchanged");
+            sync();
+            Check(band && band == layer(), "taskbar layer: unchanged display reuses its window");
+            monitor.work_area = monitor.bounds;
+            sync();
+            Check(!layer(), "taskbar layer: no reserved pixels leaves no passive window");
+        }
+    }
+    DestroyWindow(host);
+}
+
 void TestRendererVideoWallpaperAndGlassIntegration(const fs::path& snap_dir) {
     const fs::path clip = L"bench_data\\video-wallpaper-proto\\clips\\h264-1080p.mp4";
     if (!fs::exists(clip)) {
@@ -1248,6 +1294,12 @@ int wmain(int argc, wchar_t** argv) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 
+    if (argc == 2 && std::wcscmp(argv[1], L"--taskbar-video-layer") == 0) {
+        TestTaskbarVideoLayer();
+        CoUninitialize();
+        return g_failed == 0 ? 0 : 1;
+    }
+
     fs::path snap_dir;
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::wcscmp(argv[i], L"--render-drawer") == 0) {
@@ -1259,6 +1311,7 @@ int wmain(int argc, wchar_t** argv) {
     TestCacheAndEviction();
     TestPauseStateMachine();
     TestModelVideoWallpaperPersistence();
+    TestTaskbarVideoLayer();
     TestCrossDeviceDCompAndKeyedMutex();
     TestRealClipsHardwareProbeAndPipeline();
     TestRendererVideoWallpaperAndGlassIntegration(snap_dir);

@@ -3,6 +3,7 @@
 // ui_renderer.h — Full-window Fluent renderer (title bar, toolbar, sidebar, pane, tray).
 #pragma once
 #include "ui_view_model.h"
+#include "address_search_layout.h"
 #include "ui_compositor.h"
 #include "shell_icons.h"
 #include "open_with_icons.h"
@@ -25,6 +26,8 @@
 #include "window_overview_view.h"
 #include "window_switcher_view.h"
 #include "tab_mru_view.h"
+
+namespace pulse::ui::command_icons { enum class Icon; }
 
 namespace pulse::ui {
 
@@ -200,6 +203,20 @@ public:
     }
     // 并入地址栏: only while the address row has its own row.
     bool InlineCommands() const { return !embedded_ && !ui_chrome_.command_row && ui_chrome_.inline_commands && !TitleAddress(); }
+    // v7 Git column: in the two bands a repository's 状态 column carries the Git
+    // state (dot + short form) and the name loses its Git pill.
+    bool GitColumn(const PaneViewModel& vm) const { return vm.git_column && InlineCommands(); }
+    bool StatusColumnFor(const PaneViewModel& vm) const { return vm.cloud_status_column || GitColumn(vm); }
+    // Two bands: with the commands in the address row and a single pane the
+    // pane header has no row of its own (title and Git count are in the tab,
+    // address and status bar; its view controls move into the address row).
+    void SetPaneHeaderFolded(bool on) {
+        if (embedded_) on = false;
+        if (pane_header_folded_ == on) return;
+        pane_header_folded_ = on;
+        pane_header_height_ = (on ? 0.0f : 40.0f) * scale_;
+    }
+    bool PaneHeaderFolded() const { return pane_header_folded_; }
     // 侧边栏 浮起 / 隐藏: no docked column; the full sidebar only as the peek overlay.
     bool SidebarUndocked() const { return !embedded_ && ui_chrome_.sidebar_mode != 0; }
     // 侧边栏位置 右侧: the sidebar column (and the docked assistant beside it)
@@ -220,7 +237,14 @@ public:
     bool DetailsAtBottom() const { return !embedded_ && ui_chrome_.details_dock == 1; }
     // 扩展面板位置 底部: the extension dock is a band under the pane column
     // (under a bottom details card too) instead of a column right of it.
-    bool ExtensionDockAtBottom() const { return !embedded_ && ui_chrome_.extension_dock == 1; }
+    // dock_override: -1 follow ui_chrome_.extension_dock, 0 right, 1 bottom.
+    bool ExtensionDockAtBottomFor(int dock_override) const {
+        if (embedded_) return false;
+        const int effective = (dock_override == 0 || dock_override == 1)
+            ? dock_override : ui_chrome_.extension_dock;
+        return effective == 1;
+    }
+    bool ExtensionDockAtBottom() const { return ExtensionDockAtBottomFor(extension_dock_override_); }
     // The title brand lines up with a docked sidebar (vertical tabs); a sidebar
     // on the right leaves the brand at its own width.
     bool BrandAligned() const { return vertical_tabs_ && !SidebarUndocked() && !SidebarOnRight(); }
@@ -341,6 +365,12 @@ public:
     // Search master switch off: no search field in the toolbar.
     void SetSearchHidden(bool hidden) { search_hidden_ = hidden; }
     bool SearchHidden() const { return search_hidden_; }
+    // The picker's 搜索或跳转 box while active: the search field spans the address
+    // row (breadcrumb and refresh give way), as the HTML .srch.wide.
+    void SetSearchSpansAddress(bool on) { search_spans_address_ = on; }
+    // The active search field's parts; the picker's box has no mode or options
+    // chips, only its scope, the input and a trailing Esc keycap / clear button.
+    AddressSearchLayout AddressSearchLayoutFor(D2D1_RECT_F field) const;
     // Toolbar "Group" button: -1 hidden, 0 not grouped, 1..4 app::GroupBy value.
     void SetToolbarGroup(int group_by) { toolbar_group_ = group_by; }
     // 自定义工具栏 → 排序与筛选: which of 排序 / 筛选 / 分组 the toolbar shows
@@ -359,6 +389,8 @@ public:
         new_last_text_ = last_text;
         pin_count_ = pin_count;
     }
+    // The two bands' 新建 ▾ always opens the menu (v7); the command row keeps the choice.
+    int NewPrimary() const { return InlineCommands() ? 2 : new_primary_; }
     // Pinned apps: where they start among the pins, and drop mode with its label.
     void SetToolbarApps(int app_from, bool drop_mode, std::wstring drop_label) {
         pin_app_from_ = app_from;
@@ -372,9 +404,11 @@ public:
     void SetToolbarHiddenPins(uint64_t mask) { pin_hidden_ = mask; }
     float ToolbarPinLabelWidth() const;
     // Selection chip input for the toolbar layout (the row reserves its room).
-    void SetToolbarSelection(int selected, int action_count) {
+    // `names`: the actions' bare names, for the two bands' labelled floating chip.
+    void SetToolbarSelection(int selected, int action_count, std::vector<std::wstring> names = {}) {
         selection_count_ = selected;
         selection_actions_ = action_count;
+        selection_names_ = std::move(names);
     }
     float SelectionChipLabelWidth(float width, int selected) const;
     std::wstring NewButtonLabel() const;
@@ -482,9 +516,14 @@ public:
     D2D1_RECT_F PaneColumnRect(float w, float h) const;
 
     D2D1_RECT_F ContentRect(float w, float h) const;
-    void SetExtensionDockVisible(bool visible) { extension_dock_visible_ = visible; }
+    // dock_override: -1 follow user preference (ui_chrome_.extension_dock), 0 right, 1 bottom.
+    void SetExtensionDockVisible(bool visible, int dock_override = -1) {
+        extension_dock_visible_ = visible;
+        extension_dock_override_ = visible && (dock_override == 0 || dock_override == 1) ? dock_override : -1;
+    }
     // Where an extension panel docks (empty when the window cannot fit it
     // beside or under a list of minimum size; the panel then floats).
+    D2D1_RECT_F ExtensionDockRectFor(float w, float h, int dock_override = -1) const;
     D2D1_RECT_F ExtensionDockRect(float w, float h) const;
     D2D1_RECT_F PaneListRect(const D2D1_RECT_F& pane_bounds, float extra_top = 0.0f,
                              ViewMode mode = ViewMode::Details) const;
@@ -757,6 +796,8 @@ public:
         list_tag_names_ = tag_names; list_selection_outline_ = selection_outline;
         auto_widths_scale_ = -1.0f;
     }
+    // 分屏时淡化非活动窗格 (Settings > 标签页): off draws every pane like the focused one.
+    void SetDimInactivePanes(bool on) { dim_inactive_panes_ = on; }
     bool ListSmartDate() const { return list_smart_date_; }
     // 滚动时固定上级 (Settings > 列表): details tree folders pinned over the list.
     void SetTreeSticky(bool on) { tree_sticky_ = on; }
@@ -797,6 +838,13 @@ public:
     }
     // Grid thumbnails: default-program badge and video playing time.
     void SetThumbnailBadges(bool on) { thumbnail_badges_ = on; }
+    // Icon grids draw folders as cards (cover picture or tint); off = shell folder icons.
+    void SetFolderCardStyle(bool on) { folder_card_style_ = on; }
+    // 卡片封面 (0 mix, 1..7 a texture) and the card options under it.
+    void SetFolderCardLook(int preset, bool photos, bool tags, bool fan, int glass) {
+        folder_card_preset_ = preset; folder_card_photos_ = photos; folder_card_tags_ = tags; folder_card_fan_ = fan;
+        folder_card_glass_ = glass;
+    }
     // Default programs changed (SHCNE_ASSOCCHANGED).
     void InvalidateOpenWithIcons() {
         open_with_icons_.InvalidateAssociations();
@@ -1056,6 +1104,7 @@ public:
     // Settings > 快捷键: how far to scroll so the open popover is in view (0: it is).
     float SettingsShortcutsRevealDelta(const WindowViewModel& vm, float window_w, float window_h) const;
     D2D1_RECT_F NativeSettingsRect(float window_w, float window_h, const WindowViewModel& vm) const;
+    float NativeSettingsHeaderScrollMax(float window_w, float window_h, const WindowViewModel& vm) const;
     // The layers this window paints over its backdrop below the title bar, as one straight-alpha colour.
     // DWM leaves a docked child window's area out of this window's composition, so an embedded child
     // paints the same wash itself to sit on the page instead of on bare Mica.
@@ -1142,6 +1191,8 @@ private:
     void DrawFavoritesBar(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
     void DrawToolbarApps(const WindowViewModel& vm, const ToolbarLayout& layout, const Theme& theme);
     void DrawSidebar(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
+    // 主题包 sidebar: one command-set line icon in `ink` (two-tone parts in the accent).
+    void DrawThemedSidebarIcon(command_icons::Icon icon, const D2D1_RECT_F& rc, const D2D1_COLOR_F& ink, const Theme& theme);
     // One sidebar paint. While the sidebar folds, `glide` (0..1) moves each wide
     // row onto its rail cell and `rail_pass` paints the rail itself; `opacity`
     // crossfades the two so the icons land instead of jumping when it settles.
@@ -1152,6 +1203,7 @@ private:
     void DrawSplitterKnob(int index, const SplitterView& sp, bool hovered, bool pressed, bool dark,
                           const Theme& theme);
     void DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
+    void DrawExtensionDockTabStrip(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
     void DrawSinglePane(const WindowViewModel& vm, const PaneViewModel& pane,
                         const D2D1_RECT_F& bounds, int pane_index, bool focused, bool target,
                         const Theme& theme);
@@ -1282,6 +1334,24 @@ private:
     // the shell folder, no paper). Fills [x, x+size] like DrawFolderIcon.
     void DrawEmptyFolderIcon(float x, float y, float size, const Theme& theme,
                              float opacity = 1.0f);
+    // Folder card style: a glass card (the Fold look) in a 256-unit tile box.
+    // `cover` is a texture index (0..7) or kFolderCardTint | RGB; `photo`, when
+    // given, is the host's packed cover (folder_thumbnail.cpp RenderCard).
+    void DrawFolderCard(ID2D1DeviceContext* dc, const D2D1_RECT_F& dest, int cover, uint32_t seed,
+                        ID2D1Bitmap* photo, float opacity, bool empty, bool align_bottom, D2D1_RECT_F* artwork);
+    void DrawFolderCardTile(ID2D1DeviceContext* dc, const D2D1_RECT_F& r, int preset);
+    // The cover of a folder: its own look, empty, tag or Settings (want_photo:
+    // try its first picture first).
+    int FolderCardCoverFor(const ListEntryView& entry, bool empty, uint32_t seed, bool* want_photo) const;
+    struct FolderCardSkin { ComPtr<ID2D1Bitmap> cover[3], mini; float lum = 0.5f; bool tried = false; };
+    static bool BuildFolderCardSkin(ID2D1DeviceContext* dc, std::vector<uint32_t> pixels, UINT w, UINT h,
+                                    FolderCardSkin& skin);
+    const FolderCardSkin* FolderCardSkinFor(ID2D1DeviceContext* dc, int cover);
+    bool EnsureFolderCardResources(ID2D1DeviceContext* dc);
+    bool BuildFolderCardVeils(ID2D1DeviceContext* dc);  // the flap's glass, as 玻璃 sets it
+    // Hover spring of a folder card: only the hovered card and the one it
+    // left move, no work while nothing is hovered. 0 at rest, 1 lifted.
+    float FolderCardLift(const std::wstring& path, bool hovered);
     PreviewDrawResult DrawEntryThumbnail(ID2D1DeviceContext* dc, const D2D1_RECT_F& dest,
         const ListEntryView& entry, ViewMode mode, uint64_t generation, uint32_t pixels,
         float opacity, bool align_bottom, D2D1_RECT_F* artwork, uint32_t* duration = nullptr);
@@ -1291,7 +1361,8 @@ private:
     void DrawFileIcon(float x, float y, float size, const Theme& theme,
                       float opacity = 1.0f, float saturation = 1.0f);
     void DrawEntryIcon(const ListEntryView& entry, float x, float y, float size,
-                       const Theme& theme, float opacity = 1.0f, float saturation = 1.0f);
+                       const Theme& theme, float opacity = 1.0f, float saturation = 1.0f,
+                       bool is_open = false);
     void DrawLinkOverlay(float x, float y, float size, const Theme& theme, float opacity = 1.0f,
                          const std::wstring& label = {}, float expansion = 0.0f,
                          float right_limit = 0.0f, const D2D1_RECT_F* artwork = nullptr);
@@ -1308,8 +1379,11 @@ private:
     // icon on the artwork's top-right corner.
     void DrawExtensionBadge(const D2D1_RECT_F& artwork, uint32_t icon, uint32_t tone, const Theme& theme,
                             float opacity);
+    void DrawExtensionBadges(const D2D1_RECT_F& artwork, const ExtensionItemDecorationView& deco,
+                             const IconCornerOccupancy& occupied, const Theme& theme, float opacity);
     // Ink of an extension cell / badge tone (PULSE_COLUMN_TONE_*).
     D2D1_COLOR_F ExtensionToneInk(uint32_t tone, const Theme& theme, D2D1_COLOR_F normal) const;
+    D2D1_COLOR_F ExtensionDecoratorInk(uint32_t tone, uint32_t rgb, const Theme& theme, D2D1_COLOR_F normal) const;
     // Photo wall picture tile over its thumbnail: a hairline edge, the dark
     // fade its name sits on while hovered or selected, the selection ring.
     void DrawWallTileChrome(const D2D1_RECT_F& tile, bool hover, bool selected, const Theme& theme);
@@ -1373,6 +1447,7 @@ private:
     std::unique_ptr<RenderCaches> owned_caches_;
     RenderCaches& caches_;
     ShellIconCache& icon_cache_ = caches_.icons;
+    IconThemeCache& icon_theme_cache_ = caches_.icon_themes;
     ItemArtworkHitCache item_artwork_hits_;
     ItemArtworkHitCache row_star_hits_;
     OpenWithIconCache& open_with_icons_ = caches_.open_with_icons;
@@ -1405,6 +1480,7 @@ private:
     bool vertical_tabs_ = false;
     UiChromeFlags ui_chrome_{};
     float search_min_dip_ = 0.0f;
+    bool search_spans_address_ = false;
     float search_pref_dip_ = 0.0f;
     float bar_dip_ = 44.0f;  // 工具栏行高
     bool navigation_can_forward_ = false;
@@ -1436,6 +1512,7 @@ private:
     ID2D1Bitmap* AppIconBitmap(const common::MenuIconRef& pixels);
     int selection_count_ = 0;
     int selection_actions_ = 0;
+    std::vector<std::wstring> selection_names_;
     bool sidebar_collapsed_ = false;   // effective: the user's choice or the docked assistant
     bool user_sidebar_collapsed_ = false;
     bool ai_rail_ = false;             // docked Pulse 助手 holds the sidebar on its rail
@@ -1457,6 +1534,7 @@ private:
     mutable bool pane_close_visible_ = false;
     mutable bool pane_expand_visible_ = false;
     float pane_header_height_ = 40.0f;
+    bool pane_header_folded_ = false;
     float focused_banner_height_ = 0.0f;
     float column_header_height_ = 32.0f;
     float row_height_ = 34.0f;
@@ -1464,9 +1542,19 @@ private:
     bool list_smart_date_ = true, list_zebra_ = true, list_size_bar_ = false;
     bool list_tag_names_ = false;
     bool list_selection_outline_ = false;
+    bool dim_inactive_panes_ = true;
     bool tree_sticky_ = true;
     bool scroll_past_end_ = true;
     bool thumbnail_badges_ = true;
+    bool folder_card_style_ = false;
+    bool folder_card_dark_ = false;  // ink of the pane being drawn (DrawFolderCard)
+    int folder_card_preset_ = 0;
+    bool folder_card_photos_ = true, folder_card_tags_ = true, folder_card_fan_ = true;
+    int folder_card_glass_ = 55, folder_card_glass_built_ = -1;
+    uint32_t folder_card_tag_rgb_ = 0;  // the row being drawn: its first tag, kFolderCardTint | RGB (0 none)
+    float folder_card_lift_ = 0.0f;  // hover lift of the card being drawn, 0..1 (FolderCardLift)
+    struct FolderCardHover { std::wstring path; float t = 0.0f, v = 0.0f; uint64_t at = 0; bool cover = false; };
+    FolderCardHover folder_card_hover_[2];  // the hovered card, and the one settling back
     unsigned row_actions_ = 7u;
     uint32_t details_columns_ = kDetailsColumnsDefault;
     DetailsColumnOrder details_order_ = kDetailsColumnOrderDefault;
@@ -1745,6 +1833,7 @@ private:
     float details_width_ = 340.0f;
     float details_height_ = kDetailsDefaultHeightDip;  // bottom dock (DIP)
     bool extension_dock_visible_ = false;
+    int extension_dock_override_ = -1;  // -1 follow ui_chrome_.extension_dock, 0 right, 1 bottom
     D2D1_RECT_F details_preview_bounds_{};
 
     mutable ComPtr<ID2D1SolidColorBrush> brBg_;
@@ -1772,6 +1861,7 @@ private:
     mutable ComPtr<ID2D1StrokeStyle> dashStroke_;
     ComPtr<ID2D1StrokeStyle> roundCapStroke_;  // spring-load ring arc
     ComPtr<ID2D1StrokeStyle> paneHeaderStroke_;
+    ComPtr<ID2D1SolidColorBrush> brThemedIcon_, brThemedIconAccent_;
     // Toolbar icons (DrawToolbar / DrawFavoritesBar): one stroke in pixels
     // whatever the icon's size, bounds on whole pixels, and the box DrawIconText
     // scales from (20 DIP elsewhere). icon_stroke_px_ 0 = off.
@@ -1788,6 +1878,17 @@ private:
     ComPtr<ID2D1PathGeometry> play_triangle_geometry_;
     // Empty-folder icon: back/front in a 24-unit box, and a 96-unit large form.
     ComPtr<ID2D1PathGeometry> empty_folder_geometry_[4];
+    // Folder card resources, owned by folder_card_dc_ (card units 240 x 192).
+    ComPtr<ID2D1PathGeometry> folder_card_back_, folder_card_front_;
+    ComPtr<ID2D1SolidColorBrush> brFolderCard_;
+    ComPtr<ID2D1LinearGradientBrush> folder_card_veil_[2], folder_card_rim_[2], folder_card_sheen_;
+    ComPtr<ID2D1RadialGradientBrush> folder_card_spec_[2], folder_card_shadow_[2];
+    FolderCardSkin folder_card_skins_[8];
+    std::unordered_map<uint32_t, FolderCardSkin> folder_card_tints_;  // tag / chosen colours
+    std::vector<uint32_t> folder_card_silver_;  // CPU copy of the silver silk, recoloured for tints
+    UINT folder_card_silver_w_ = 0, folder_card_silver_h_ = 0;
+    bool folder_card_silver_tried_ = false;
+    ID2D1DeviceContext* folder_card_dc_ = nullptr;
     mutable ComPtr<ID2D1SolidColorBrush> brEmptyFolder_;
     ID2D1DeviceContext* empty_folder_dc_ = nullptr; // owner of the two above
     mutable ComPtr<ID2D1SolidColorBrush> brFpsBg_;
@@ -1795,6 +1896,7 @@ private:
 
     ComPtr<ID2D1Bitmap> logo_bitmap_;
     ComPtr<IDWriteTextFormat> preview_mono_format_;
+    ComPtr<IDWriteTextFormat> details_mono_format_;
     // The hover card's silent video (ui_hover_preview.cpp).
     // shared_ptr: created in ui_hover_preview.cpp, so targets that build the
     // renderer without the card never need the player.

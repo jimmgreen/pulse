@@ -320,7 +320,9 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
             l.pulse_group[1]=D2D1::RectF(left+6*scale,ny,left+nav_w-6*scale,ny+26*scale);
             ny+=26*scale;
             l.context_system_hint=D2D1::RectF(left+6*scale,ny,left+nav_w-6*scale,ny+32*scale);
-            ny+=32*scale+8*scale;
+            ny+=32*scale+4*scale;
+            l.context_icon_style_row=D2D1::RectF(left+6*scale,ny,left+nav_w-6*scale,ny+34*scale);
+            ny+=34*scale+8*scale;
             l.pulse_tabs=D2D1::RectF(left,top,left+nav_w,ny);
             // Middle card: head with 恢复默认, the preset chips, the rows.
             l.pulse_head=D2D1::RectF(list_left,top,list_right,top+48*scale);
@@ -554,8 +556,12 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
             const auto& h = vm.native_settings_header;
             auto& d = l.native_head;
             const float font = static_cast<float>(vm.settings_ui_font_scale) / 100;
+            // The docked panel insets its tree 24 DIP at the sides and 12 at the top (ExtensionPanel::TreeBounds):
+            // widen it by that so the plugin's cards line up with the header, as 7-Zip's do.
+            const float tree_x = 24.0f*scale, tree_y = 12.0f*scale;
+            auto layout_head = [&](float head_top) -> float {
             float hy = LayoutExtensionDetailHeader(d, h.enabled, h.official, h.version, h.summary,
-                left, right, l.content.top + 16.0f*scale, scale, font, painter, h.installed, h.action_label, h.status_text);
+                left, right, head_top, scale, font, painter, h.installed, h.action_label, h.status_text);
             l.native_store_crumb = d.crumb;
             {
                 using I = l10n::StringId;
@@ -588,10 +594,16 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
                 }
                 hy = LayoutExtensionDetailTabsCustom(d, titles, actions, count, left, right, hy, scale, font, painter);
             }
-            // The docked panel insets its tree 24 DIP at the sides and 12 at the top (ExtensionPanel::TreeBounds):
-            // widen it by that so the plugin's cards line up with the header, as 7-Zip's do.
-            const float tree_x = 24.0f*scale, tree_y = 12.0f*scale;
-            l.native_settings_content = D2D1::RectF(left - tree_x, (std::min)(bottom, hy - tree_y), right + tree_x, bottom);
+            return hy;
+            };
+            // The header scrolls away with the page, as on the store detail page (概览, 关于): the page's
+            // first header-height of scrolling moves the header up and the page into the freed space.
+            const float head_top = l.content.top + 16.0f*scale;
+            float hy = layout_head(head_top);
+            l.native_header_scroll_max = (std::max)(0.0f, (std::min)(bottom, hy - tree_y) - l.content.top);
+            const float head_scroll = (std::clamp)(h.scroll, 0.0f, l.native_header_scroll_max);
+            if (head_scroll > 0.0f) hy = layout_head(head_top - head_scroll);
+            l.native_settings_content = D2D1::RectF(left - tree_x, (std::max)(l.content.top, (std::min)(bottom, hy - tree_y)), right + tree_x, bottom);
             l.content_h = l.content.bottom - l.content.top;
             return l;
         }

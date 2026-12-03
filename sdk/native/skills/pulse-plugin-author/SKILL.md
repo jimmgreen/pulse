@@ -13,7 +13,9 @@ Use this workflow whenever asked to create, modify, build, test, package, or deb
    - Pick the closest template from the 11 packable templates in `examples/native/catalog.json`:
      - Default / most plugins (commands, dialogs, tasks, settings, i18n with `pulse/app.hpp` + `pulse/kit.hpp`): `quickstart`
      - 7-Zip-style form dialog with derived states: `archive-dialog`
-     - Extra Details columns / icon badges for files (`pulse.columns`): `file-columns`
+     - Extra Details columns / icon badges for files (`pulse.columns`) or deep row tints, inline pills, multi-corner badges, and details metadata cards (`pulse.decorators`): `file-columns` or `quickstart` + `App::Decorators()`
+     - Custom sidebar sections & 2-level trees (`pulse.sidebar`), coexisting docked panels (`pulse.ui.mount` up to 8 panels), controlled AI tools/context (`pulse.ai.tools`), or pre-popup dynamic context menu hooks (`pulse.commands` V3 `SetMenuProvider`): start from `quickstart` + `App::Sidebar()` / `App::AiTools()` / `App::SetMenuProvider(...)`
+     - Declarative icon packs (`contributes.iconThemes`) and theme wallpapers/materials (`contributes.themes[].{wallpaper, material}`): pure declarative `manifest.json` or combined with a native DLL
      - A small status-bar item (sync state, counter, quick toggle; `pulse.statusbar`): start from `quickstart` and call `AddStatusItem` (max 2 per package)
      - React to folder / selection changes or finished file operations (read-only): `quickstart` + `OnFolderChange` / `OnSelectionChange` / `OnFileOperation`
      - Preview pane content or grid thumbnails for a file type: `quickstart` + `AddPreview(".ext", fn, PULSE_PREVIEW_PROVIDER_THUMBNAIL)`

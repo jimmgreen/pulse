@@ -142,6 +142,7 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
     SetStatus([](OpStatus& status) { status.can_pause = false; });
     const bool permanent = req.type == OpType::RealDelete;
     std::vector<std::wstring> completed;
+    std::vector<std::wstring> recycle_payloads;
     std::unordered_set<std::wstring> completed_roots;
     completed.reserve(req.sources.size());
     size_t skipped = 0;
@@ -501,6 +502,14 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
             std::any_of(result.sources.begin(), result.sources.end(), [&](const auto& actual) {
                 return diagnostics::deletion::Key(actual) == diagnostics::deletion::Key(source);
             }), result.cancelled, result.mutated);
+        if (!permanent) {
+            // Some Shell/elevated backends return no receipt. Keep the positions
+            // aligned, so an unknown payload cannot be assigned to another source.
+            if (result.destinations.size() == result.sources.size())
+                recycle_payloads.insert(recycle_payloads.end(), result.destinations.begin(), result.destinations.end());
+            else
+                recycle_payloads.resize(recycle_payloads.size() + result.sources.size());
+        }
         completed.insert(completed.end(), result.sources.begin(), result.sources.end());
         child_base += root_children;
         if (permanent) completed_roots.insert(result.sources.begin(), result.sources.end());
@@ -581,7 +590,7 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
     if (!completed.empty()) {
         OpRequest finished = req;
         finished.sources = completed;
-        PushUndo(finished, task_id);
+        PushUndo(finished, task_id, permanent ? nullptr : &recycle_payloads);
     }
     const bool cancelled = transfer_cancel_.load();
     if (req.sources.size() > diagnostics::deletion::kItemLimit)

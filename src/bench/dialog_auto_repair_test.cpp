@@ -2,6 +2,7 @@
 #include "../common/dialog_auto_ownership.h"
 #include <array>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -135,6 +136,39 @@ int main() try {
         const auto again = RebindStaleRegistration(root.wstring(), stubs, fake.Api());
         Check(!again.error && again.rebound == 0 && again.skipped == 2,
             "Stub registrations are recognized as current and skipped on repeat rebind");
+    }
+    {
+        const fs::path pkg_root = base / (L"dialog-shadow-scan-" + std::to_wstring(GetCurrentProcessId()));
+        fs::remove_all(pkg_root, ec);
+        const fs::path clean_helium = pkg_root / L"CleanApp_12345" / L"SystemAppData" / L"Helium";
+        const fs::path stale_helium = pkg_root / L"StaleApp_67890" / L"SystemAppData" / L"Helium";
+        fs::create_directories(clean_helium);
+        fs::create_directories(stale_helium);
+
+        auto write_blob = [](const fs::path& p, const std::string& data) {
+            HANDLE h = CreateFileW(p.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+            if (h == INVALID_HANDLE_VALUE) return;
+            DWORD written = 0;
+            WriteFile(h, data.data(), static_cast<DWORD>(data.size()), &written, nullptr);
+            CloseHandle(h);
+        };
+        std::string clean(4096, '\0');
+        std::memcpy(clean.data(), "regf", 4);
+        write_blob(clean_helium / L"UserClasses.dat", clean);
+
+        std::string stale = clean;
+        const std::string owner_ascii = "PulseDialogAutoOwner";
+        const std::wstring token_w = L"Pulse.DialogAuto.v1";
+        const std::wstring dll_w = L"C:\\Program Files\\Pulse\\DialogBridge\\dead\\PulseDialogAuto64.dll";
+        stale.replace(256, owner_ascii.size(), owner_ascii);
+        stale.replace(512, token_w.size() * sizeof(wchar_t), reinterpret_cast<const char*>(token_w.data()), token_w.size() * sizeof(wchar_t));
+        stale.replace(1024, dll_w.size() * sizeof(wchar_t), reinterpret_cast<const char*>(dll_w.data()), dll_w.size() * sizeof(wchar_t));
+        write_blob(stale_helium / L"UserClasses.dat", stale);
+
+        const auto scan = DetectStalePackageDialogShadows(pkg_root.wstring());
+        Check(scan.packages_scanned == 2 && scan.stale_packages == 1 && scan.sample_package == L"StaleApp_67890",
+            "DetectStalePackageDialogShadows identifies MSIX UserClasses.dat with legacy PulseDialogAuto shadow");
+        fs::remove_all(pkg_root, ec);
     }
     fs::remove_all(root, ec); fs::remove_all(foreign, ec);
     std::printf("checks=%u failures=%u\n", checks, failures);

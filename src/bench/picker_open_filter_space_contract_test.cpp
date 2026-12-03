@@ -32,6 +32,19 @@ int main(){
     const auto question = Prepare(DialogFactory::Open,Calls(DialogFactory::Open,u"*.dwg; report*.d?f; *.d?f"));
     Check(question.request && std::get<wire::Request>(question.request->body).filters[0].pattern==u"*.dwg;report*.d?f;*.d?f",
         "Shell question-mark patterns keep their spelling after separator normalization");
+    const auto family = Prepare(DialogFactory::Open, Calls(DialogFactory::Open, u"Makefile*; *.cmake"));
+    const auto* family_request = family.request ? std::get_if<wire::Request>(&family.request->body) : nullptr;
+    Check(family.disposition == Disposition::Prepared && family_request && family_request->filters.size() == 1 &&
+        family_request->filters[0].pattern == u"Makefile*;*.cmake" &&
+        (family_request->options & wire::AdvisoryFileFilters), "project family is an advisory Open list, not match-all");
+    Check(pulse::picker_filter::FirstLiteralExtension(std::u16string_view(u"Makefile*;*.cmake")) == u"cmake" &&
+        pulse::picker_filter::FirstLiteralExtension(std::u16string_view(u"Makefile*")).empty(),
+        "dotless family contributes no automatic extension");
+    Check(!pulse::picker_filter::OpenPattern(std::u16string_view(u"Makefile*;*.cmake"),
+        pulse::picker_filter::OpenMaskContext::LegacyInitialName), "legacy initial filename promotion is a separate contract");
+    for (const auto* bad : {u"*Makefile", u"Ma*file", u"Make**", u"Mak?*", u"path/Makefile*", u"Makefile*:bad"})
+        Check(Prepare(DialogFactory::Open, Calls(DialogFactory::Open, bad)).reason == NativeReason::UnsupportedFilter,
+            "unverified dotless forms remain on the native route");
     const auto prefix = Prepare(DialogFactory::Open, Calls(DialogFactory::Open,u"*.dwg; report*.dxf"));
     Check(prefix.request && std::get<wire::Request>(prefix.request->body).filters[0].pattern == u"*.dwg;report*.dxf",
         "supported filename-prefix mixed list retains the native post-semicolon whitespace rule");

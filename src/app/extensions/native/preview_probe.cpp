@@ -4,6 +4,8 @@
 #include "../../../ui/quick_preview_window.h"
 #include "../../../ui/extension_panel.h"
 #include <filesystem>
+#include <atomic>
+#include <fstream>
 #include <functional>
 #include <cstring>
 #include <ostream>
@@ -39,6 +41,23 @@ struct NativePreviewProbe {
     static bool Bitmap(QuickPreviewWindow& view) {
         view.Render();
         return view.native_preview_.HasResult() && view.native_kind_ == QuickPreviewWindow::NativeKind::Bitmap && view.decoded_w_ == 64;
+    }
+    static uint32_t Width(QuickPreviewWindow& view) {
+        view.Render();
+        return view.native_kind_ == QuickPreviewWindow::NativeKind::Bitmap &&
+            view.native_preview_.HasResult() ? view.decoded_w_ : 0;
+    }
+    static void Zoom(QuickPreviewWindow& view) {
+        RECT bounds{}; GetClientRect(view.hwnd_, &bounds);
+        POINT at{bounds.right / 2, bounds.bottom / 2}; ClientToScreen(view.hwnd_, &at);
+        SendMessageW(view.hwnd_, WM_MOUSEWHEEL, MAKEWPARAM(0, 9 * WHEEL_DELTA), MAKELPARAM(at.x, at.y));
+    }
+    static bool PendingOther(QuickPreviewWindow& v, const QuickPreviewItem& item) {
+        uint32_t w = 0, h = 0; bool truncated = false;
+        preview::Integrity integrity{}; std::shared_ptr<const std::wstring> text;
+        const auto r = v.native_preview_.Draw(v.owner_, v.hwnd_, v.compositor_.Dc(), v.ContentRect(),
+            item.path, item.modified, item.size, 512, text, truncated, integrity, w, h, false, v.accent_, v.scale_);
+        return r == PreviewDrawResult::Pending && !w && !h && !v.native_preview_.HasResult();
     }
     static bool CaptureModel(QuickPreviewWindow& view, const std::filesystem::path& path) {
         return view.native_preview_.CaptureModel(path.c_str());
@@ -91,8 +110,83 @@ PulseStatus PULSE_CALL Bitmap(void*, const PulsePreviewRequest* request) {
     result.width = result.height = 64; result.stride = 256; result.pixels = pixels.data(); result.byte_count = static_cast<uint32_t>(pixels.size());
     return request->publish(request->context, &result);
 }
+struct BitmapGate {
+    std::atomic<bool> hold{false};
+    std::atomic<unsigned> edge{0}, calls{0};
+};
+PulseStatus PULSE_CALL CountedCover(void* raw, const PulsePreviewRequest* req) {
+    ++*static_cast<std::atomic<unsigned>*>(raw);
+    return Bitmap(nullptr, req);
+}
+PulseStatus PULSE_CALL ScaledBitmap(void* raw, const PulsePreviewRequest* req) {
+    auto& gate = *static_cast<BitmapGate*>(raw);
+    gate.edge.store(req->pixels); ++gate.calls;
+    const auto deadline = GetTickCount64() + 6000;
+    while (gate.hold.load() && !req->cancelled(req->context) && GetTickCount64() < deadline) Sleep(3);
+    const uint32_t w = req->pixels, h = (std::max)(1u, w / 4);
+    std::vector<uint8_t> pixels(static_cast<size_t>(w) * h * 4, 255);
+    for (size_t i = 0; i < pixels.size(); i += 4) {
+        const auto x = (i / 4) % w;
+        pixels[i] = pixels[i + 1] = pixels[i + 2] = (x * 128 / w) % 2 ? 255 : 0;
+    }
+    PulsePreviewResult r{}; r.size = sizeof(r); r.kind = PULSE_PREVIEW_BITMAP;
+    r.width = w; r.height = h; r.stride = w * 4; r.pixels = pixels.data(); r.byte_count = static_cast<uint32_t>(pixels.size());
+    return req->publish(req->context, &r);
+}
+bool BitmapClarity(AppState& owner, const std::filesystem::path& out, std::ostream& report) {
+    using Probe = ui::NativePreviewProbe;
+    bool pass = true;
+    auto check = [&](bool ok, const char* step) {
+        report << (ok ? "[PASS] " : "[FAIL] ") << step << std::endl; pass &= ok;
+    };
+    BitmapGate gate;
+    std::atomic<unsigned> covers{0};
+    PreviewsAdapter adapter(owner.hwnd, [] { return true; });
+    PulsePreviewV1 api{}; adapter.Query(1, &api, sizeof(api));
+    PulsePreviewProvider scalable{sizeof(scalable), View(".pulsescaled"), ScaledBitmap, &gate};
+    PulsePreviewProvider fixed{sizeof(fixed), View(".pulsefixed"), CountedCover, &covers};
+    PulsePreviewProviderId a{}, b{};
+    if (api.register_provider(api.context, &scalable, &a) != PULSE_OK ||
+        api.register_provider(api.context, &fixed, &b) != PULSE_OK) return false;
+    ui::QuickPreviewWindow v;
+    if (!v.InitializeEmbedded(owner.hwnd, 0, 0, 0)) return false;
+    for (auto name : {"a.pulsescaled", "b.pulsescaled", "cover.pulsefixed"}) std::ofstream(out / name) << name;
+    auto item = Item(out / "a.pulsescaled");
+    v.ShowEmbedded(item, RECT{12, 40, 352, 440}, false, false);
+    check(Wait([&] { return Probe::Width(v) > 0; }), "registered adaptive provider drew embedded bitmap");
+    const uint32_t first = Probe::Width(v);
+    gate.hold = true; Probe::Zoom(v);
+    bool blank = false;
+    const bool upgraded = Wait([&] { if (!Probe::Width(v)) blank = true; return gate.edge.load() > first; });
+    const uint32_t requested = gate.edge.load();
+    check(upgraded && !blank && Probe::Width(v) == first, "wheel queues larger provider request while old bitmap remains visible");
+    gate.hold = false;
+    check(upgraded && Wait([&] { return Probe::Width(v) == requested; }), "larger provider bitmap reaches real embedded compositor");
+    report << "initial=" << first << " requested=" << requested << " displayed=" << Probe::Width(v) << std::endl;
+    check(Probe::Capture(v, out / "zoom.png"), "capture final plugin bitmap");
+    gate.hold = true;
+    auto replacement = item; ++replacement.modified;
+    check(Probe::PendingOther(v, replacement), "pending new revision never draws old bitmap");
+    gate.hold = false;
+    check(Wait([&] { return Probe::Width(v) > 0; }), "original file ready before selection switch");
+    gate.hold = true;
+    check(Probe::PendingOther(v, Item(out / "b.pulsescaled")), "pending different file never draws old bitmap");
+    gate.hold = false;
+    const auto cover = Item(out / "cover.pulsefixed"); v.Update(cover);
+    check(Wait([&] { return Probe::Width(v) == 64; }), "fixed cover displays its 64 px source");
+    const auto cover_calls = covers.load();
+    Probe::Zoom(v);
+    const auto until = GetTickCount64() + 180;
+    Wait([&] { Probe::Width(v); return GetTickCount64() >= until; });
+    check(Probe::Width(v) == 64 && covers.load() == cover_calls, "fixed cover requests no higher tier after zoom");
+    v.Close(); adapter.Close();
+    check(Wait([&] { return !adapter.CallbackActive(); }), "all provider callbacks drain");
+    return pass;
+}
 }
 bool RunArchivePreviewProbe(AppState& owner, const std::wstring& directory, std::ostream& report) {
+    if (GetEnvironmentVariableW(L"PULSE_TEST_NATIVE_BITMAP_CLARITY", nullptr, 0))
+        return BitmapClarity(owner, directory, report);
     const std::filesystem::path output(directory), fixture = output.parent_path() / "fixture";
     if (!std::filesystem::exists(fixture / "sample.rar")) return true; // P1.2 command-only fixture.
     bool passed = true;

@@ -14,8 +14,11 @@
 #include "../common/transfer_scratch_name.h"
 #include "../common/module_location.h"
 #include "thumbnail_artwork_layout.h"
+#include "preview_resource_budget.h"
 #include "folder_thumbnail_resample.h"
+#include "../app/extensions/vfs_path.h"
 #include <algorithm>
+#include <optional>
 #include <cstring>
 #include <cwctype>
 #include <iterator>
@@ -68,8 +71,10 @@ bool UploadBitmap(ID2D1DeviceContext* dc, ComPtr<ID2D1Bitmap>& bitmap,
     return true;
 }
 
-// Set by DrawWallThumbnail around its Draw: DrawContained fills instead.
+// Set by DrawWallThumbnail around its Draw: DrawContained fills instead, and
+// t_drew_micro marks when TryDrawMicroThumb supplied the drawn pixels.
 thread_local bool t_cover_fill = false;
+thread_local bool t_drew_micro = false;
 
 D2D1_INTERPOLATION_MODE ThumbnailInterpolation(uint32_t w, uint32_t h, const D2D1_RECT_F& fitted) noexcept {
     if (w == 0 || h == 0) return D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
@@ -255,6 +260,59 @@ bool ThumbnailCache::Prefetch(const std::wstring& path, DWORD attrs, uint32_t pi
     return true;
 }
 
+bool ThumbnailCache::HasExactPicture(const std::wstring& path, uint32_t pixels, uint64_t modified, uint64_t size) {
+    const auto key = Key(path, pixels, modified, size);
+    std::lock_guard lock(mutex_);
+    const auto it = items_.find(key);
+    return it != items_.end() && !it->second.failed && it->second.bitmap.get() &&
+        it->second.integrity.state != preview::IntegrityState::Partial;
+}
+
+void ThumbnailCache::EnablePictureLookahead() {
+    std::lock_guard lock(mutex_);
+    if (!running_ && !visible_order_) { picture_lookahead_ = true; lane_count_ = 2; }
+}
+
+void ThumbnailCache::ClearPictureLookahead() {
+    std::lock_guard lock(mutex_);
+    lookahead_key_.clear();
+    std::erase_if(queue_, [](const Request& request) { return request.lookahead; });
+}
+
+void ThumbnailCache::SetPictureLookahead(const std::wstring& path, DWORD attrs, uint32_t pixels,
+                                         uint64_t generation, uint64_t modified, uint64_t size) {
+    if (VideoWorkerBudget().Active() || path.size() < 4 || !((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) ||
+        path[1] != L':' || path[2] != L'\\' || path.find(L':', 2) != path.npos ||
+        !size || size > (8u << 20) || pixels < 24 || pixels > 2048 ||
+        (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE)) ||
+        pulse::fs::IsCloudPlaceholder(attrs) || pulse::path::TransferScratchOwner(path)) return;
+    const auto ext = path.find_last_of(L'.');
+    if (ext == path.npos) return;
+    const auto* suffix = path.c_str() + ext;
+    if (_wcsicmp(suffix, L".jpg") && _wcsicmp(suffix, L".jpeg") &&
+        _wcsicmp(suffix, L".png") && _wcsicmp(suffix, L".bmp")) return;
+    const auto foreground = Key(path, pixels, modified, size);
+    const auto key = foreground + L":lookahead";
+    std::lock_guard lock(mutex_);
+    if (!picture_lookahead_ || lookahead_key_ == key || VolumeSuspendedLocked(path)) return;
+    std::erase_if(queue_, [](const Request& r) { return r.lookahead; });
+    lookahead_key_ = key;
+    if (items_.contains(foreground) || pending_.contains(foreground) ||
+        items_.size() >= max_items_ || cache_bytes_ >= budget_bytes_) return;
+    // A separate request key permits a foreground miss to start immediately even
+    // if a speculative read is in flight or its private host is unresponsive.
+    Request r;
+    r.lookahead = r.details = true;
+    r.id = next_id_++; r.generation = generation; r.epoch = epoch_.load(std::memory_order_relaxed);
+    r.path = path; r.key = key; r.identity = Key(path, 0, modified, size);
+    r.pixels = pixels; r.attrs = attrs; r.modified = modified; r.size = size;
+    r.kind = ipc::PreviewRequestKind::Content;
+    r.timeout_ms = ResponseTimeoutMs(path, r.kind, 0);
+    queue_.push_back(std::move(r));
+    StartWorkersLocked();
+    WakeAllLanesLocked();
+}
+
 void ThumbnailCache::Warm() {
     std::lock_guard lock(mutex_);
     if (!visible_order_ || running_) return;
@@ -323,12 +381,22 @@ void ThumbnailCache::EndInterestFrame() {
     std::lock_guard lock(mutex_);
     if (!interest_window_) return;
     auto& interest = interests_.at(interest_window_);
-    interest.committed.swap(interest.drawing);
-    interest.drawing.clear();
-    interest.visible.swap(interest.drawing_visible);
-    interest.drawing_visible.clear();
+    if (interest.full_frame) {
+        interest.committed.swap(interest.drawing);
+        interest.drawing.clear();
+        interest.visible.swap(interest.drawing_visible);
+        interest.drawing_visible.clear();
+    } else {
+        interest.committed.insert(interest.drawing.begin(), interest.drawing.end());
+        interest.drawing.clear();
+        interest.visible.insert(interest.drawing_visible.begin(), interest.drawing_visible.end());
+        interest.drawing_visible.clear();
+    }
+    const bool prune = interest.full_frame;
     interest.active = false;
+    interest.full_frame = true;
     interest_window_ = nullptr;
+    if (!prune) return;
     const auto prune_unwanted = [&](std::deque<Request>& q) {
         std::erase_if(q, [&](const Request& req) {
             if (!req.interest_tracked || WantedByWindowLocked(req.key)) return false;
@@ -343,15 +411,30 @@ void ThumbnailCache::EndInterestFrame() {
 void ThumbnailCache::NotifyResult(const Request& req) {
     std::lock_guard lock(mutex_);
     if (!req.interest_tracked) { repaint_.InvalidateAll(); return; }
-    for (const auto& [window, interest] : interests_)
-        if (interest.committed.contains(req.key) || (interest.active && interest.drawing.contains(req.key)))
-            InvalidateRect(window, nullptr, FALSE);
+    const bool grid_file = visible_order_ && !folder_thumbnail_ && !req.details && !req.document &&
+        req.frame_index == 0 && req.kind == ipc::PreviewRequestKind::Content &&
+        !(req.attrs & FILE_ATTRIBUTE_DIRECTORY);
+    for (const auto& [window, interest] : interests_) {
+        if (!interest.committed.contains(req.key) && !(interest.active && interest.drawing.contains(req.key)))
+            continue;
+        // Prefetch keeps off-screen results wanted, but it never draws them.
+        // While painting, Draw may have started a GPU upload before marking the
+        // key visible. Keep the normal repaint for this entire transition.
+        if (grid_file && !interest.active && !interest.visible.contains(req.key)) continue;
+        InvalidateRect(window, nullptr, FALSE);
+    }
 }
 
-void ThumbnailCache::AdvanceFrame(HWND window) {
+void ThumbnailCache::AdvanceFrame(HWND window, bool full) {
     std::lock_guard lock(mutex_);
     interest_window_ = window;
-    if (window) { auto& interest = interests_[window]; interest.active = true; interest.drawing.clear(); interest.drawing_visible.clear(); }
+    if (window) {
+        auto& interest = interests_[window];
+        interest.active = true;
+        interest.full_frame = full;
+        interest.drawing.clear();
+        interest.drawing_visible.clear();
+    }
     upload_elapsed_us_ = 0; upload_bytes_ = 0;
     if (shared_upload_budget_) { shared_upload_budget_->elapsed_us = 0; shared_upload_budget_->bytes = 0; }
     ++frame_;
@@ -412,13 +495,14 @@ bool ThumbnailCache::IsSlowRequest(const Request& request) noexcept {
         (request.kind == ipc::PreviewRequestKind::Content && request.timeout_ms > 2500);
 }
 
-bool ThumbnailCache::TakeRequestLocked(Request& out, bool& slow) {
+bool ThumbnailCache::TakeRequestLocked(Request& out, bool& slow, uint32_t lane) {
     if (queue_.empty()) return false;
     const uint32_t slow_cap = lane_count_ > 1 ? lane_count_ - 1 : 1;
     auto pick = queue_.end();
     std::pair<uint64_t, uint64_t> best{0, 0};
     for (auto it = queue_.begin(); it != queue_.end(); ++it) {
-        if (slow_in_flight_ >= slow_cap && IsSlowRequest(*it)) continue;
+        if (picture_lookahead_ && it->lookahead != (lane == 1)) continue;
+        if (!it->lookahead && slow_in_flight_ >= slow_cap && IsSlowRequest(*it)) continue;
         const bool refine = (it->flags & ipc::kPreviewRequestFlagPsdRefine) != 0;
         // One composite upgrade at a time leaves slow slots for new first-pass
         // requests on wider pools and avoids concurrent large-document I/O.
@@ -438,9 +522,9 @@ bool ThumbnailCache::TakeRequestLocked(Request& out, bool& slow) {
         }
     }
     if (pick == queue_.end()) return false;
-    slow = IsSlowRequest(*pick);
+    slow = !pick->lookahead && IsSlowRequest(*pick);
     // Drawn by a frame (prefetch ranks 0) and quick: worth a priority step.
-    pick->urgent = boost_hosts_ && !slow && (pick->details || best.first > 0);
+    pick->urgent = !pick->lookahead && boost_hosts_ && !slow && (pick->details || best.first > 0);
     if (slow) ++slow_in_flight_;
     if (pick->flags & ipc::kPreviewRequestFlagPsdRefine) ++psd_refinements_in_flight_;
     wanted_.erase(pick->key);
@@ -792,10 +876,12 @@ PreviewDrawResult ThumbnailCache::TryDrawMicroThumb(ID2D1DeviceContext* dc, cons
     }
     std::lock_guard atlas_lock(atlas_mutex_);
     if (!micro_atlas_) return PreviewDrawResult::Pending;
-    return micro_atlas_->Draw(dc, dev_gen, identity_hash, modified, size, dest, opacity, align_artwork_bottom,
-                              artwork_rect, decoded_width, decoded_height, source_width, source_height)
-        ? PreviewDrawResult::Bitmap
-        : PreviewDrawResult::Pending;
+    if (micro_atlas_->Draw(dc, dev_gen, identity_hash, modified, size, dest, opacity, align_artwork_bottom,
+                           artwork_rect, decoded_width, decoded_height, source_width, source_height)) {
+        t_drew_micro = true;
+        return PreviewDrawResult::Bitmap;
+    }
+    return PreviewDrawResult::Pending;
 }
 
 void ThumbnailCache::StoreWorker() {
@@ -966,7 +1052,13 @@ void ThumbnailCache::SetDeviceContext(ID2D1DeviceContext* dc) {
         if (!device_binding_.Bind(dc)) return;
         dc_ = device_binding_.Dc();
         new_gen = ++device_generation_;
-        for (auto& [_, item] : items_) item.bitmap.reset();
+        for (auto& [_, item] : items_) {
+            item.bitmap.reset();
+            if (item.upload_failed && item.retry_at && !item.failed) {
+                item.upload_failed = false;
+                item.retry_at = 0;
+            }
+        }
     }
     std::lock_guard atlas_lock(atlas_mutex_);
     if (micro_atlas_) micro_atlas_->SyncDevice(new_gen);
@@ -1062,7 +1154,7 @@ void ThumbnailCache::Reset() {
     wanted_.clear(); interests_.clear(); interest_window_ = nullptr; slow_in_flight_ = 0; psd_refinements_in_flight_ = 0;
     staged_micro_order_.clear(); staged_micros_.clear(); has_staged_micros_.store(false, std::memory_order_relaxed);
     still_by_identity_.clear(); transient_failures_.clear(); retry_interest_.clear();
-    cache_bytes_ = 0; device_binding_.Bind(nullptr); dc_ = nullptr; latest_details_identity_.clear();
+    cache_bytes_ = 0; device_binding_.Bind(nullptr); dc_ = nullptr; latest_details_identity_.clear(); lookahead_key_.clear();
     draw_retry_deadline_ = 0;
     epoch_.fetch_add(1, std::memory_order_relaxed);
 }
@@ -1168,7 +1260,7 @@ void ThumbnailCache::Evict() {
     still_by_identity_.clear(); transient_failures_.clear(); retry_interest_.clear();
     wanted_.clear(); interests_.clear(); interest_window_ = nullptr;
     cache_bytes_ = 0;
-    latest_details_identity_.clear();
+    latest_details_identity_.clear(); lookahead_key_.clear();
     draw_retry_deadline_ = 0;
 }
 
@@ -1212,7 +1304,7 @@ void ThumbnailCache::TrimToBytes(size_t max_bytes) {
         has_staged_micros_.store(false, std::memory_order_relaxed);
         still_by_identity_.clear();
         transient_failures_.clear();
-        latest_details_identity_.clear();
+        latest_details_identity_.clear(); lookahead_key_.clear();
         cache_bytes_ = 0;
     } else {
         for (auto& [key, item] : items_) {
@@ -1244,9 +1336,15 @@ size_t ThumbnailCache::TrimInactiveToSlack(size_t active_slack_bytes, size_t idl
     std::lock_guard lock(mutex_);
     size_t protected_bytes = 0;
     bool any_protected = false;
+    const auto active_stale = [&](const std::wstring& k, const Item& item) {
+        if (!item.bitmap.get() || item.animation_identity.empty() || item.last_stale_draw_frame == 0 ||
+            frame_ < item.last_stale_draw_frame || frame_ - item.last_stale_draw_frame > 2) return false;
+        const auto link = still_by_identity_.find(item.animation_identity);
+        return link != still_by_identity_.end() && link->second == k;
+    };
     for (const auto& [key, item] : items_) {
         if (item.upload_token != 0 || pending_.contains(key) || wanted_.contains(key) ||
-            WantedByWindowLocked(key)) {
+            WantedByWindowLocked(key) || active_stale(key, item)) {
             any_protected = true;
             protected_bytes += item.cost;
         }
@@ -1263,7 +1361,8 @@ size_t ThumbnailCache::TrimInactiveToSlack(size_t active_slack_bytes, size_t idl
             continue;
         }
         const bool keep_item = item_it->second.upload_token != 0 ||
-            pending_.contains(*it) || wanted_.contains(*it) || WantedByWindowLocked(*it);
+            pending_.contains(*it) || wanted_.contains(*it) || WantedByWindowLocked(*it) ||
+            active_stale(*it, item_it->second);
         if (keep_item) {
             ++it;
             continue;
@@ -1297,6 +1396,19 @@ bool ThumbnailCache::Palette(const std::wstring& path, uint32_t pixel_size, uint
     }
     if (it == items_.end() || it->second.failed || !it->second.palette.valid) return false;
     palette = it->second.palette;
+    return true;
+}
+
+bool ThumbnailCache::AmbientSample(const std::wstring& path, uint32_t pixel_size, uint64_t modified,
+                                  uint64_t size, PreviewAmbientSample& sample) {
+    std::lock_guard lock(mutex_);
+    auto it = items_.find(Key(path, pixel_size, modified, size));
+    if (it == items_.end() || it->second.failed || !it->second.ambient) {
+        const auto link = still_by_identity_.find(Key(path, 0, modified, size));
+        it = link == still_by_identity_.end() ? items_.end() : items_.find(link->second);
+    }
+    if (it == items_.end() || it->second.failed || !it->second.ambient) return false;
+    sample = *it->second.ambient;
     return true;
 }
 
@@ -1365,6 +1477,9 @@ void ThumbnailCache::PrepareBitmap(const std::wstring& key, bool budgeted) {
         if (uploaded && device_generation_ == device && epoch_.load(std::memory_order_relaxed) == epoch) {
             item.bitmap = std::move(bitmap);
             item.bitmap_dirty = false;
+            if (item.still_eligible && !item.animation_identity.empty()) {
+                still_by_identity_[item.animation_identity] = key;
+            }
             if (folder_thumbnail_) item.pixels = std::move(pixels);
         }
         else {
@@ -1387,6 +1502,7 @@ ThumbnailCache::Item* ThumbnailCache::StaleBitmap(const std::wstring& identity,
     }
     Item& item = it->second;
     if (!item.bitmap.get()) return nullptr;
+    item.last_stale_draw_frame = frame_;
     Touch(item);
     return &item;
 }
@@ -1494,7 +1610,11 @@ PreviewDrawResult ThumbnailCache::Draw(ID2D1DeviceContext* dc, const D2D1_RECT_F
                                        bool align_artwork_bottom, D2D1_RECT_F* artwork_rect,
                                        uint32_t* media_duration_ms, preview::Integrity* integrity,
                                        const std::shared_ptr<DocumentImageSession>& document,
-                                       std::shared_ptr<const std::wstring>* shared_text) {
+                                       std::shared_ptr<const std::wstring>* shared_text, bool* confirmed_transport,
+                                       bool paused_animation_detail, bool* scalable_raster) {
+    if (scalable_raster) *scalable_raster = false;
+    paused_animation_detail = paused_animation_detail && direct_preview && pixels > ipc::kPreviewGifMaxPixelSize;
+    if (confirmed_transport) *confirmed_transport = false;
     if (shared_text) shared_text->reset();
     if (integrity) { *integrity = {}; integrity->state = preview::IntegrityState::Loading; }
     if (artwork_rect) *artwork_rect = dest;
@@ -1507,7 +1627,8 @@ PreviewDrawResult ThumbnailCache::Draw(ID2D1DeviceContext* dc, const D2D1_RECT_F
     // the file's: once it is downloaded the attributes change and so does the
     // key, so the real preview is fetched instead of the cached refusal.
     if (pulse::fs::IsCloudPlaceholder(attrs)) document_key += L":cloud";
-    const std::wstring key = Key(path, pixels, modified, size, frame_index) + document_key;
+    std::wstring key = Key(path, pixels, modified, size, frame_index) + document_key;
+    if (paused_animation_detail) key += L":paused";
     PrepareBitmap(key, !direct_preview);
     if (!viewport && !(pan_x && pan_y) && frame_index == 0) {
         std::wstring stale_key;
@@ -1548,7 +1669,9 @@ PreviewDrawResult ThumbnailCache::Draw(ID2D1DeviceContext* dc, const D2D1_RECT_F
                 !psd_refine && !document && fast_scroll_glide_.load(std::memory_order_relaxed);
             if (gliding && (has_micro_ready || !disk_fast_lane)) return;
             for (auto old = queue_.begin(); old != queue_.end();) {
-                if (old->document && !old->document->active.load()) {
+                if ((old->document && !old->document->active.load()) ||
+                    ((old->flags & ipc::kPreviewRequestFlagPausedAnimation) &&
+                     old->identity == identity && old->key != key)) {
                     pending_.erase(old->key);
                     old = queue_.erase(old);
                 } else ++old;
@@ -1572,6 +1695,7 @@ PreviewDrawResult ThumbnailCache::Draw(ID2D1DeviceContext* dc, const D2D1_RECT_F
             request.pixels = pixels; request.attrs = attrs;
             request.kind = ipc::PreviewRequestKind::Content;
             if (psd_refine) request.flags |= ipc::kPreviewRequestFlagPsdRefine;
+            if (paused_animation_detail) request.flags |= ipc::kPreviewRequestFlagPausedAnimation;
             request.document = document;
             if (document) request.flags |= ipc::kPreviewRequestFlagDocumentImage;
             request.interest_tracked = interest_window_ && !direct_preview;
@@ -1601,6 +1725,8 @@ PreviewDrawResult ThumbnailCache::Draw(ID2D1DeviceContext* dc, const D2D1_RECT_F
         auto it = items_.find(key);
         if (it != items_.end()) {
             Item& item = it->second;
+            if (confirmed_transport) *confirmed_transport = item.confirmed_transport;
+            if (scalable_raster) *scalable_raster = item.scalable_raster;
             if (!direct_preview && item.needs_psd_refine) queue_request(true);
             const auto output_text = [&] {
                 // Promotion transfers the buffer once; holders survive cache eviction.
@@ -1695,6 +1821,7 @@ PreviewDrawResult ThumbnailCache::Draw(ID2D1DeviceContext* dc, const D2D1_RECT_F
                 if (!viewport && !(pan_x && pan_y) && frame_index == 0) {
                     if (Item* stale = StaleBitmap(identity, key)) {
                         if (media_duration_ms) *media_duration_ms = stale->duration_ms;
+                        if (scalable_raster) *scalable_raster = stale->scalable_raster;
                         if (decoded_width) *decoded_width = stale->w;
                         if (decoded_height) *decoded_height = stale->h;
                         if (source_width) *source_width = stale->source_width;
@@ -1719,6 +1846,7 @@ PreviewDrawResult ThumbnailCache::Draw(ID2D1DeviceContext* dc, const D2D1_RECT_F
         if (!viewport && !(pan_x && pan_y) && frame_index == 0) {
             if (Item* stale = StaleBitmap(identity, key)) {
                 if (media_duration_ms) *media_duration_ms = stale->duration_ms;
+                if (scalable_raster) *scalable_raster = stale->scalable_raster;
                 if (decoded_width) *decoded_width = stale->w;
                 if (decoded_height) *decoded_height = stale->h;
                 if (source_width) *source_width = stale->source_width;
@@ -1734,6 +1862,128 @@ PreviewDrawResult ThumbnailCache::Draw(ID2D1DeviceContext* dc, const D2D1_RECT_F
                                  artwork_rect, decoded_width, decoded_height, source_width, source_height);
     }
     return PreviewDrawResult::Pending;
+}
+
+PreviewDrawResult ThumbnailCache::DrawDocumentPage(ID2D1DeviceContext* dc, const D2D1_RECT_F& dest,
+    const std::wstring& path, DWORD attrs, uint32_t pixels, uint64_t generation,
+    uint64_t modified, uint64_t size, uint32_t page, bool current, uint32_t& width,
+    uint32_t& height, uint32_t& source_width, uint32_t& source_height) {
+    width = height = source_width = source_height = 0;
+    if (!dc || path.empty() || pixels < 24) return PreviewDrawResult::Failed;
+    const std::wstring suffix = pulse::fs::IsCloudPlaceholder(attrs) ? L":cloud" : L"";
+    const auto identity = Key(path, 0, modified, size) + suffix;
+    const auto target = Key(path, pixels, modified, size, page) + suffix;
+    std::unique_lock lock(mutex_);
+    if (VolumeSuspendedLocked(path)) return PreviewDrawResult::Failed;
+    SelectDetailsLocked(identity);
+    if (track_retry_interest_) retry_interest_.insert(target);
+
+    // Prefer the exact bucket. On resize, the sharpest resident copy of this
+    // page can fill a smaller target or stand in until a larger target arrives.
+    const auto exact = items_.find(target);
+    const auto matches_page = [&](const Item& item) {
+        return item.kind == ipc::PreviewContentKind::Bitmap && item.frame_count > 1 &&
+            !item.frame_delay_ms && item.frame_index == page && item.animation_identity == identity;
+    };
+    const auto now = GetTickCount64();
+    const auto wake_at = [&](uint64_t deadline) {
+        if (deadline != UINT64_MAX && (!draw_retry_deadline_ || deadline < draw_retry_deadline_))
+            draw_retry_deadline_ = deadline;
+    };
+    const auto ready = [&](const Item& item) {
+        if (item.failed || !matches_page(item)) return false;
+        if (item.upload_failed && !item.bitmap.get() && item.retry_at > now) {
+            wake_at(item.retry_at);
+            return false;
+        }
+        return item.bitmap.get() || !item.pixels.empty();
+    };
+    const auto best_alternate = [&](bool uploaded_only) {
+        auto best = items_.end();
+        for (auto it = items_.begin(); it != items_.end(); ++it) {
+            const auto& item = it->second;
+            if ((!uploaded_only || item.bitmap.get()) && ready(item) && (best == items_.end() ||
+                (std::max)(item.w, item.h) > (std::max)(best->second.w, best->second.h)))
+                best = it;
+        }
+        return best;
+    };
+    auto best = exact;
+    if (best == items_.end() || !ready(best->second)) best = best_alternate(false);
+    const bool lost_pixels = exact != items_.end() && matches_page(exact->second) &&
+        !exact->second.bitmap.get() && exact->second.pixels.empty() && !exact->second.upload_token;
+    const bool needs_target = (exact == items_.end() ||
+        (exact->second.failed ? exact->second.transient : lost_pixels)) &&
+        (best == items_.end() || (std::max)(best->second.w, best->second.h) < pixels);
+    if (needs_target) {
+        if (exact != items_.end() && exact->second.retry_at > GetTickCount64()) {
+            if (!draw_retry_deadline_ || exact->second.retry_at < draw_retry_deadline_)
+                draw_retry_deadline_ = exact->second.retry_at;
+        } else if (pending_.insert(target).second) {
+            Request request;
+            request.id = next_id_++; request.generation = generation;
+            request.pixels = pixels; request.attrs = attrs; request.frame_index = page;
+            request.details = true; request.epoch = epoch_.load(std::memory_order_relaxed);
+            request.timeout_ms = ResponseTimeoutMs(path, request.kind, 0);
+            request.path = path; request.key = target; request.identity = identity;
+            request.modified = modified; request.size = size;
+            if (current) queue_.push_front(std::move(request));
+            else queue_.push_back(std::move(request));
+            DropOverflowLocked();
+            StartWorkersLocked();
+            cv_.notify_all();
+        } else if (current) {
+            // A new current page may already be waiting as a neighbor.
+            auto it = std::find_if(queue_.begin(), queue_.end(), [&](const Request& r) { return r.key == target; });
+            if (it != queue_.end() && it != queue_.begin())
+                std::rotate(queue_.begin(), it, std::next(it));
+        }
+    }
+    const auto unavailable = [&]() {
+        const auto it = items_.find(target);
+        const bool terminal = it != items_.end() && (it->second.failed ? !it->second.transient :
+            (!matches_page(it->second) || (it->second.upload_failed && it->second.retry_at == UINT64_MAX)));
+        return terminal ? PreviewDrawResult::Failed : PreviewDrawResult::Pending;
+    };
+    if (best == items_.end()) return unavailable();
+    if (!best->second.bitmap.get() || best->second.bitmap_dirty) {
+        const auto key = best->first;
+        lock.unlock();
+        PrepareBitmap(key, false);
+        lock.lock();
+        best = items_.find(key);
+        if (best == items_.end() || !best->second.bitmap.get()) {
+            if (best != items_.end() && best->second.upload_failed) {
+                // One paced upload retry; a new device or decode permits another attempt.
+                auto& retry = best->second.retry_at;
+                retry = retry ? UINT64_MAX : GetTickCount64() + 250;
+                wake_at(retry);
+            }
+            best = best_alternate(true);
+            if (best == items_.end()) return unavailable();
+        } else {
+            best->second.retry_at = 0;
+        }
+    }
+    auto& item = best->second;
+    Touch(item);
+    DrawContained(dc, item.bitmap.get(), item.w, item.h, dest, 1.0f, item.artwork_bounds, false, nullptr);
+    width = item.w; height = item.h;
+    source_width = item.source_width; source_height = item.source_height;
+    return PreviewDrawResult::Bitmap;
+}
+
+void ThumbnailCache::RetainDocumentPageRequests(std::vector<PageRaster>& wanted) {
+    std::sort(wanted.begin(), wanted.end());
+    std::lock_guard lock(mutex_);
+    std::erase_if(queue_, [&](const Request& r) {
+        if (r.kind != ipc::PreviewRequestKind::Content || !r.details || r.lookahead ||
+            r.identity != latest_details_identity_ ||
+            std::binary_search(wanted.begin(), wanted.end(), PageRaster{r.frame_index, r.pixels}))
+            return false;
+        pending_.erase(r.key);
+        return true;
+    });
 }
 
 PreviewDrawResult ThumbnailCache::DrawCachedGridThumbnail(ID2D1DeviceContext* dc,
@@ -1783,14 +2033,19 @@ PreviewDrawResult ThumbnailCache::DrawWallThumbnail(ID2D1DeviceContext* dc,
     uint32_t* media_duration_ms) {
     uint32_t w = 0, h = 0, sw = 0, sh = 0;
     t_cover_fill = true;
+    t_drew_micro = false;
     const PreviewDrawResult result = Draw(dc, dest, path, attrs, pixel_size, generation, modified, size,
         opacity, nullptr, nullptr, nullptr, false, nullptr,
         nullptr, nullptr, nullptr, nullptr, 0, nullptr, nullptr, nullptr,
         &w, &h, &sw, &sh, nullptr, nullptr, false, nullptr, media_duration_ms);
+    const bool from_micro = t_drew_micro;
     t_cover_fill = false;
     if (aspect) {
-        const uint32_t aw = (sw > 0 && sh > 0) ? sw : w;
-        const uint32_t ah = (sw > 0 && sh > 0) ? sh : h;
+        // Avoid feeding quantized 64 px micro-thumb dimensions into WallAspects
+        // when original source dimensions are unavailable; wait for the real decode.
+        const bool have_source = sw > 0 && sh > 0;
+        const uint32_t aw = have_source ? sw : (!from_micro ? w : 0u);
+        const uint32_t ah = have_source ? sh : (!from_micro ? h : 0u);
         *aspect = result == PreviewDrawResult::Bitmap && aw > 0 && ah > 0
             ? static_cast<float>(aw) / static_cast<float>(ah) : 0.0f;
     }
@@ -1801,7 +2056,7 @@ void ThumbnailCache::SelectDetailsLocked(const std::wstring& identity) {
     if (identity == latest_details_identity_) return;
     latest_details_identity_ = identity;
     for (auto queued = queue_.begin(); queued != queue_.end();) {
-        if (queued->details) {
+        if (queued->details && !queued->lookahead) {
             pending_.erase(queued->key);
             queued = queue_.erase(queued);
         } else {
@@ -1852,6 +2107,66 @@ bool ThumbnailCache::CachedProperties(const std::wstring& path, uint64_t modifie
     Touch(it->second);
     properties = it->second.properties;
     return true;
+}
+
+ThumbnailCache::StreamChunkResult ThumbnailCache::FetchStreamChunk(
+    const std::wstring& path, DWORD attrs, uint64_t generation,
+    uint64_t modified, uint64_t size, uint32_t chunk_token) {
+    StreamChunkResult out;
+    if (path.empty() || pulse::path::TransferScratchOwner(path)) {
+        out.status = StreamChunkStatus::Failed;
+        return out;
+    }
+    const std::wstring identity = Key(path, 0, modified, size);
+    const std::wstring key = Key(path, 1024u, modified, size, chunk_token) + L":stream";
+    std::lock_guard lock(mutex_);
+    if (VolumeSuspendedLocked(path)) {
+        out.status = StreamChunkStatus::Failed;
+        return out;
+    }
+    SelectDetailsLocked(identity);
+    if (auto it = items_.find(key); it != items_.end()) {
+        Touch(it->second);
+        if (it->second.failed) {
+            if (!it->second.transient || GetTickCount64() < it->second.retry_at) {
+                out.status = StreamChunkStatus::Failed;
+                return out;
+            }
+        } else {
+            out.status = StreamChunkStatus::Ready;
+            if (!it->second.shared_text)
+                it->second.shared_text = std::make_shared<const std::wstring>(std::move(it->second.text));
+            out.text = it->second.shared_text;
+            out.truncated = it->second.truncated;
+            out.bytes_read = it->second.bytes_read;
+            out.text_encoding = it->second.text_encoding;
+            return out;
+        }
+    }
+    if (!pending_.contains(key) && queue_.size() < 128) {
+        pending_.insert(key);
+        Request request;
+        request.id = next_id_++;
+        request.generation = generation;
+        request.pixels = 1024u;
+        request.attrs = attrs;
+        request.kind = ipc::PreviewRequestKind::Content;
+        request.details = true;
+        request.frame_index = chunk_token;
+        request.flags = ipc::kPreviewRequestFlagRichText | ipc::kPreviewRequestFlagStreamChunk;
+        request.path = path;
+        request.key = key;
+        request.identity = identity;
+        request.modified = modified;
+        request.size = size;
+        request.timeout_ms = ResponseTimeoutMs(path, request.kind);
+        request.epoch = epoch_.load(std::memory_order_relaxed);
+        queue_.push_front(std::move(request));
+        StartWorkersLocked();
+        WakeAllLanesLocked();
+    }
+    out.status = StreamChunkStatus::Pending;
+    return out;
 }
 bool ThumbnailCache::CachedDimensions(const std::wstring& path, uint64_t modified, uint64_t size,
                                       uint32_t& width, uint32_t& height) {
@@ -1963,17 +2278,39 @@ void ThumbnailCache::RememberFolder(const Request& req, const Item& result, Item
     revisit.StoreResult(stored, std::move(compact));
 }
 
-bool ThumbnailCache::StoreResult(const Request& req, Item result) {
+bool ThumbnailCache::StoreResult(const Request& source, Item result) {
     Item compact;
     // Resample on the worker before taking the lock used by UI drawing.
-    if (folder_revisit_ && (req.flags & ipc::kPreviewRequestFlagFolderThumbnail) &&
+    if (folder_revisit_ && (source.flags & ipc::kPreviewRequestFlagFolderThumbnail) &&
         !result.failed && result.kind == ipc::PreviewContentKind::Bitmap &&
         (std::max)(result.w, result.h) > 128)
         CompactFolderPixels(result.pixels, result.w, result.h, result.stride,
             compact.pixels, compact.w, compact.h);
     std::lock_guard lock(mutex_);
+    std::optional<Request> promoted;
+    if (source.lookahead) {
+        if (source.key != lookahead_key_ || result.failed || result.transient ||
+            result.kind != ipc::PreviewContentKind::Bitmap || result.pixels.empty() ||
+            result.integrity.state == preview::IntegrityState::Partial) return false;
+        const auto key = Key(source.path, source.pixels, source.modified, source.size);
+        if (items_.contains(key) || pending_.contains(key)) return false;
+        promoted = source;
+        promoted->key = key;
+    }
+    const Request& req = promoted ? *promoted : source;
     // An old decode must not remove a replacement request queued after Evict().
     if (req.epoch != epoch_.load(std::memory_order_relaxed)) return false;
+    const bool grid_file = !req.details && req.kind == ipc::PreviewRequestKind::Content &&
+        !(req.attrs & FILE_ATTRIBUTE_DIRECTORY) && !(req.flags & ipc::kPreviewRequestFlagFolderThumbnail);
+    if (grid_file) {
+        // Two lanes can finish the same key out of order during an editor save.
+        // Reject the older completion before touching a newer request's pending/retry state.
+        const auto old = items_.find(req.key);
+        if (old != items_.end() && old->second.published_grid_request &&
+            static_cast<int32_t>(req.id - old->second.published_grid_request) < 0) return false;
+        if (!result.failed && result.kind == ipc::PreviewContentKind::Bitmap)
+            result.published_grid_request = req.id;
+    }
     if (const auto retained = items_.find(req.key); retained != items_.end() &&
         retained->second.renamed_before_request && req.id < retained->second.renamed_before_request) {
         pending_.erase(req.key);
@@ -2032,6 +2369,9 @@ bool ThumbnailCache::StoreResult(const Request& req, Item result) {
         RememberFolder(req, result, std::move(compact));
         result.transient = false;
         result.cost *= 2; // CPU pixels retained for device recovery plus GPU bitmap.
+    // A prediction may fill spare space, never evict a previously viewed frame.
+    if (req.lookahead && (items_.size() >= max_items_ ||
+        result.cost > budget_bytes_ - (std::min)(budget_bytes_, cache_bytes_))) return false;
     }
     pending_.erase(req.key);
     if (req.flags & ipc::kPreviewRequestFlagPsdRefine) {
@@ -2039,8 +2379,12 @@ bool ThumbnailCache::StoreResult(const Request& req, Item result) {
         if (result.failed || result.transient || result.kind != ipc::PreviewContentKind::Bitmap)
             return false;
     }
-    if (req.details && req.identity != latest_details_identity_) return false;
+    if (req.details && !req.lookahead && req.identity != latest_details_identity_) return false;
 
+    // A busy optional tool may miss its deadline. Keep the playback frame and use
+    // the existing bounded retry schedule, including for a nonzero paused frame.
+    if (result.failed && (req.flags & ipc::kPreviewRequestFlagPausedAnimation) &&
+        result.error == L"image-paused-frame-unavailable") result.transient = true;
     const bool resource_limited = result.error == L"gif-thumbnail-budget" || result.error == L"gif-memory-budget" || result.error == L"decode-memory-budget";
     if (result.failed && result.error == kRecordingWriteOpen) {
         // A recorder may hold the exact last size/mtime for a long time or on
@@ -2083,11 +2427,28 @@ bool ThumbnailCache::StoreResult(const Request& req, Item result) {
         if (!(req.flags & ipc::kPreviewRequestFlagFolderThumbnail)) transient_failures_.erase(req.key);
         // Paged documents (frame_count > 1, zero delay) keep page 1 as the
         // still, like a single-frame image.
-        if (!result.failed && result.kind == ipc::PreviewContentKind::Bitmap &&
+        const bool still_eligible = !result.failed && result.kind == ipc::PreviewContentKind::Bitmap &&
             ((!req.details && req.frame_index == 0) || result.frame_count <= 1 ||
              (result.frame_delay_ms == 0 && req.frame_index == 0)) &&
-            !req.identity.empty())
-            still_by_identity_[req.identity] = req.key;
+            !req.identity.empty();
+        result.still_eligible = still_eligible;
+        if (still_eligible) {
+            if (result.animation_identity.empty()) result.animation_identity = req.identity;
+            // Preserve an already-uploaded fallback bitmap while a different size
+            // waits for its GPU upload slot so StaleBitmap never drops to blank.
+            bool keep_uploaded_existing = false;
+            if (!result.bitmap.get()) {
+                if (const auto existing = still_by_identity_.find(req.identity);
+                    existing != still_by_identity_.end() && existing->second != req.key) {
+                    const auto prev_it = items_.find(existing->second);
+                    keep_uploaded_existing = prev_it != items_.end() && !prev_it->second.failed &&
+                        prev_it->second.bitmap.get() != nullptr;
+                }
+            }
+            if (!keep_uploaded_existing) {
+                still_by_identity_[req.identity] = req.key;
+            }
+        }
     }
 
     if (auto old = items_.find(req.key); old != items_.end()) {
@@ -2125,15 +2486,58 @@ bool ThumbnailCache::StoreResult(const Request& req, Item result) {
     lru_.push_back(req.key);
     result.lru_position = std::prev(lru_.end());
     items_.emplace(req.key, std::move(result));
+    const bool allow_visible_burst = !folder_thumbnail_ &&
+        !(req.flags & ipc::kPreviewRequestFlagFolderThumbnail);
+    const size_t hard_budget_bytes = (std::max)(budget_bytes_,
+        budget_bytes_ <= (std::numeric_limits<size_t>::max)() / 4 ? budget_bytes_ * 4 : budget_bytes_);
+    const size_t hard_max_items = (std::max)(max_items_,
+        max_items_ <= (std::numeric_limits<size_t>::max)() / 2 ? max_items_ * 2 : max_items_);
+    const auto is_active_stale = [&](const std::wstring& k, const Item& item) {
+        if (!item.bitmap.get() || item.animation_identity.empty()) return false;
+        const bool needed_now = item.animation_identity == req.identity ||
+            (item.last_stale_draw_frame != 0 && frame_ >= item.last_stale_draw_frame &&
+             frame_ - item.last_stale_draw_frame <= 2);
+        if (!needed_now) return false;
+        const auto link = still_by_identity_.find(item.animation_identity);
+        return link != still_by_identity_.end() && link->second == k;
+    };
+    const auto is_protected = [&](const std::wstring& k) {
+        const auto found = items_.find(k);
+        if (found != items_.end()) {
+            if (found->second.upload_token != 0) return true;
+            if (is_active_stale(k, found->second)) return true;
+        }
+        return pending_.contains(k) || WantedByWindowLocked(k);
+    };
     while (!lru_.empty() && (lru_.size() > max_items_ || cache_bytes_ > budget_bytes_)) {
-        auto victim = lru_.begin();
+        auto victim = lru_.end();
         if (req.flags & ipc::kPreviewRequestFlagFolderThumbnail) {
             // Negative entries must not evict useful folder artwork. This also
             // discards a new negative when all existing slots hold bitmaps.
-            const auto negative = std::find_if(lru_.begin(), lru_.end(), [&](const auto& key) {
+            victim = std::find_if(lru_.begin(), lru_.end(), [&](const auto& key) {
                 return items_.at(key).failed;
             });
-            if (negative != lru_.end()) victim = negative;
+            if (victim == lru_.end()) victim = lru_.begin();
+        } else if (allow_visible_burst) {
+            victim = std::find_if(lru_.begin(), lru_.end(), [&](const auto& key) {
+                return key != req.key && !is_protected(key);
+            });
+            if (victim == lru_.end() && !is_protected(req.key)) {
+                victim = std::find(lru_.begin(), lru_.end(), req.key);
+            }
+            if (victim == lru_.end()) {
+                // Keep the visible viewport working set resident (e.g. 4K Photo Wall
+                // at 512 px) so on-screen tiles never thrash, up to the hard ceiling.
+                if (cache_bytes_ <= hard_budget_bytes && lru_.size() <= hard_max_items) break;
+                victim = std::find_if(lru_.begin(), lru_.end(), [&](const auto& key) {
+                    if (key == req.key) return false;
+                    const auto found = items_.find(key);
+                    return found == items_.end() || found->second.upload_token == 0;
+                });
+                if (victim == lru_.end()) break;
+            }
+        } else {
+            victim = lru_.begin();
         }
         auto oldest = items_.find(*victim);
         cache_bytes_ -= oldest->second.cost;
@@ -2159,7 +2563,7 @@ bool ThumbnailCache::IsTransientResponse(bool transport_ok, const Request& reque
 bool ThumbnailCache::FolderRequestCurrent(const Request& request) {
     { std::lock_guard lock(mutex_);
       if (request.epoch != epoch_.load(std::memory_order_relaxed)) return false;
-      if (VolumeSuspendedLocked(request.path) ||
+      if ((request.lookahead && (request.key != lookahead_key_ || VideoWorkerBudget().Active())) || VolumeSuspendedLocked(request.path) ||
           (request.interest_tracked && !WantedByWindowLocked(request.key))) {
           pending_.erase(request.key); return false;
       } }
@@ -2218,12 +2622,12 @@ void ThumbnailCache::Worker(uint32_t lane) {
                 if (!running_ || release_lanes_[lane] || trim_children_seq_ != seen_trim_seq) return true;
                 // After idle, give the first request to the warm primary host.
                 // Spare hosts return only when there is concurrent work.
-                if (lane > 0 && !lane_child.hProcess) {
+                if (!picture_lookahead_ && lane > 0 && !lane_child.hProcess) {
                     if (queue_.empty() || !lane_busy_[0]) return false;
                     if (lane == 2 && (!lane_busy_[1] || (slow_in_flight_ == 0 && queue_.size() < 4))) return false;
                     if (lane >= 3 && (!lane_busy_[1] || !lane_busy_[2] || (slow_in_flight_ == 0 && queue_.size() < 8))) return false;
                 }
-                return TakeRequestLocked(req, slow);
+                return TakeRequestLocked(req, slow, lane);
             };
             if (lane_child.hProcess) {
                 const auto idle_limit = lane == 0 ? std::chrono::seconds(60) : std::chrono::seconds(12);
@@ -2289,6 +2693,13 @@ void ThumbnailCache::Worker(uint32_t lane) {
             }
         } slow_slot{this, slow, (req.flags & ipc::kPreviewRequestFlagPsdRefine) != 0, lane};
         if (!FolderRequestCurrent(req)) continue;
+        PreviewResourceBudget::Lease lookahead_slot;
+        if (req.lookahead) {
+            lookahead_slot = PictureLookaheadBudget().TryAcquire();
+            if (!lookahead_slot) continue;
+            const wchar_t drive[] = {req.path[0], L':', L'\\', 0};
+            if (GetDriveTypeW(drive) != DRIVE_FIXED) continue;
+        }
         const auto request_start = GetTickCount64();
         if (!(req.flags & ipc::kPreviewRequestFlagGrid)) diagnostics::runtime::TextEvent("preview_client_request",
             {{"extension", preview::DiagnosticExtension(req.path)}}, {
@@ -2388,7 +2799,8 @@ void ThumbnailCache::Worker(uint32_t lane) {
         }
         // Plugin thumbnails: a provider that opted in for this extension goes first;
         // when it has nothing usable the host makes the usual thumbnail below.
-        if (grid_file && !psd_refine && !req.path.starts_with(L"pulse:")) {
+        if (grid_file && !psd_refine &&
+            (!req.path.starts_with(L"pulse:") || extensions::vfs::IsVfsPath(req.path))) {
             std::shared_ptr<const PluginThumbnailProvider> plugin;
             {
                 std::lock_guard guard(g_plugin_thumbnail_mutex);
@@ -2503,17 +2915,19 @@ void ThumbnailCache::Worker(uint32_t lane) {
         wire.flags |= req.flags | extra_flags_.load(std::memory_order_relaxed) |
             ipc::kPreviewRequestFlagInlineBitmap;
         if (!req.details) wire.flags |= ipc::kPreviewRequestFlagGrid;
-        if (ipc::IsArchiveMemberPath(host_path)) wire.flags |= ipc::kPreviewRequestFlagArchiveMember;
+        // A folder card's "<folder>|<cover picture>" is not an archive member.
+        if (!(req.flags & ipc::kPreviewRequestFlagFolderThumbnail) && ipc::IsArchiveMemberPath(host_path))
+            wire.flags |= ipc::kPreviewRequestFlagArchiveMember;
         else if (req.details && quick_look_content_)
             wire.flags |= (req.attrs & FILE_ATTRIBUTE_DIRECTORY) ? ipc::kPreviewRequestFlagFolderListing
                                                                  : ipc::kPreviewRequestFlagRichText;
         preview::DecodeMemoryBudget::Lease decode_lease;
-        if ((wire.flags & ipc::kPreviewRequestFlagGrid) && !(wire.attrs & FILE_ATTRIBUTE_DIRECTORY) &&
+        if ((req.lookahead || (wire.flags & ipc::kPreviewRequestFlagGrid)) && !(wire.attrs & FILE_ATTRIBUTE_DIRECTORY) &&
             wire.kind == ipc::PreviewRequestKind::Content) {
             wire.magic = ipc::kPreviewBudgetRequestMagic;
             auto& budget = preview::SharedDecodeMemoryBudget();
             const uint64_t limit = budget.Limit();
-            if (limit >= (512ull << 20) && budget.Used() + (256ull << 20) <= limit &&
+            if (!req.lookahead && limit >= (512ull << 20) && budget.Used() + (256ull << 20) <= limit &&
                 _wcsicmp(std::wstring(extension).c_str(), L".gif") != 0 &&
                 _wcsicmp(std::wstring(extension).c_str(), L".tif") != 0 &&
                 _wcsicmp(std::wstring(extension).c_str(), L".tiff") != 0 &&
@@ -2550,7 +2964,7 @@ void ThumbnailCache::Worker(uint32_t lane) {
             if (!abandon_ms || req.kind != ipc::PreviewRequestKind::Content ||
                 GetTickCount64() - request_start < abandon_ms) return false;
             std::lock_guard lock(mutex_);
-            return !queue_.empty() && queue_.front().path != req.path;
+            return !queue_.empty() && !queue_.front().lookahead && queue_.front().path != req.path;
         };
         bool abandoned = false;
         bool demand_cancelled = false;
@@ -2608,8 +3022,15 @@ void ThumbnailCache::Worker(uint32_t lane) {
                 const bool upgrade = decode_lease.Bytes() != 0;
                 bool granted = false;
                 do {
+                    if (req.lookahead) {
+                        // The PNG row estimate already includes a 64 MiB ancillary allowance.
+                        // Do not bypass it or admit a prediction when other decoders need room.
+                        const bool png = extension.size() == 4 && !_wcsnicmp(extension.data(), L".png", 4);
+                        const uint64_t ceiling = (std::min)(budget.Limit() / 4, uint64_t(png ? 160 : 64) << 20);
+                        if ((incoming.flags & 1) || bytes > ceiling || budget.Used() > budget.Limit() / 2) break;
+                    }
                     granted = budget.Reserve(decode_lease, bytes, (incoming.flags & 1) != 0);
-                    if (granted || upgrade || budget_over_limit) break;
+                    if (granted || upgrade || budget_over_limit || req.lookahead) break;
                     if (!running_ || !FolderRequestCurrent(req)) {
                         demand_cancelled = abandoned = true; fail(13, ERROR_CANCELLED); ok = false; break;
                     }
@@ -2678,7 +3099,8 @@ void ThumbnailCache::Worker(uint32_t lane) {
             ok = read(mapping.data(), response.mapping_chars * sizeof(wchar_t)); }
         std::wstring previewText;
         if (ok && response.text_chars) {
-            const uint32_t limit = response.kind == ipc::PreviewContentKind::Table ||
+            const uint32_t limit = (req.flags & ipc::kPreviewRequestFlagStreamChunk) != 0 ||
+                                   response.kind == ipc::PreviewContentKind::Table ||
                                    response.kind == ipc::PreviewContentKind::Tree
                 ? ipc::kPreviewMaxTableChars
                 : response.kind == ipc::PreviewContentKind::Markdown
@@ -2778,6 +3200,8 @@ void ThumbnailCache::Worker(uint32_t lane) {
         }
         if (ok) {
             result.kind = response.kind;
+            result.confirmed_transport = (response.flags & ipc::kPreviewFlagTransportStream) != 0;
+            result.scalable_raster = (response.flags & ipc::kPreviewFlagScalableRaster) != 0;
             result.text = std::move(previewText);
             result.error = std::move(errorText);
             result.properties = std::move(properties);
@@ -2795,7 +3219,16 @@ void ThumbnailCache::Worker(uint32_t lane) {
             result.source_height = response.source_height;
             result.duration_ms = response.duration_ms;
         }
+        // Retain the tiny background before the main GPU upload releases the
+        // decoded pixels. Grid jobs and animated/paged frames do not need it.
+        if (ok && quick_look_content_ && req.details && !req.frame_index && !req.document &&
+            !fs::IsCloudPlaceholder(req.attrs) && !response.status && response.kind == ipc::PreviewContentKind::Bitmap &&
+            response.frame_count <= 1 && IsPictureCanvasPath(req.path)) {
+            auto sample = std::make_unique<PreviewAmbientSample>();
+            if (sample->Set(result.pixels, result.w, result.h, result.stride)) result.ambient = std::move(sample);
+        }
         result.cost = result.text.size() * sizeof(wchar_t)
+            + (result.ambient ? sizeof(PreviewAmbientSample) : 0)
             + result.error.size() * sizeof(wchar_t)
             + static_cast<size_t>(response.stride) * response.height;
         for (const auto& property : result.properties)
@@ -2812,7 +3245,7 @@ void ThumbnailCache::Worker(uint32_t lane) {
             result.integrity.state = preview::IntegrityState::Failed;
             result.integrity.reason = preview::IntegrityReason::Unavailable;
         }
-        if (!psd_refine && ok && result.error == L"decode-memory-budget" && !budget_over_limit && req.budget_deferrals < 32 &&
+        if (!req.lookahead && !psd_refine && ok && result.error == L"decode-memory-budget" && !budget_over_limit && req.budget_deferrals < 32 &&
             running_ && FolderRequestCurrent(req)) {
             decode_lease.Reset();
             ++req.budget_deferrals;

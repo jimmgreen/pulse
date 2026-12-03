@@ -35,6 +35,8 @@ std::string PackagePublisherId(size_t package);
 std::wstring PackagePublishTrustKey(size_t package);
 // Immutable startup path, paired with the native digest in PackageManifest.
 std::wstring PackageNativePath(size_t package);
+// Immutable startup asset root directory for declarative/hybrid package assets (empty if none).
+std::wstring PackageDirectory(size_t package);
 bool PackageEnabled(size_t package);
 void SetPackageEnabled(size_t package, bool enabled);
 uint64_t PackageGeneration(size_t package);

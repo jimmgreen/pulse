@@ -5,7 +5,9 @@
 // the DLLs already loaded by then, every DLL
 // loaded later and the window messages that took 2 ms or more, and writes them to
 // %TEMP%\pulse_startup_trace.txt. Without the variable each call is one
-// predictable branch.
+// predictable branch. PULSE_STARTUP_TRACE=2 adds memory: private bytes,
+// working set and threads at each mark, private bytes at each DLL load, a
+// mark every 10 s, and the trace is written 90 s after the deferred startup.
 
 #include <windows.h>
 

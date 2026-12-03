@@ -169,6 +169,26 @@ struct FluentMenuTestPeer {
         auto warm = Hold(menu.IconBitmapFor(retry, dc));
         check(Popup(menu, retry) && menu.IconBitmapFor(retry, dc) == warm.get(),
             "second actual popup and submenu reuse retained bitmap and dispatch correct command");
+        // Dual-monitor DPI adaptation via SetScale: updates menu/painter scale, invalidates
+        // cached uploads only when scale actually changes, and rescales model layout proportionally.
+        menu.SetScale(1.0f);
+        auto icon_1x = Hold(menu.IconBitmapFor(retry, dc));
+        menu.SetScale(1.0f);
+        check(menu.IconBitmapFor(retry, dc) == icon_1x.get() && std::abs(menu.Scale() - 1.0f) < 0.001f,
+            "identical SetScale preserves warm icon cache");
+        menu.model_.SetItems({{1, L"Copy"}, {2, L"Rename"}, {3, L"Properties"}});
+        menu.model_.Layout(compositor.DwriteFactory(), menu.Scale());
+        const int width_1x = menu.model_.WidthPx();
+        const int height_1x = menu.model_.HeightPx();
+        menu.SetScale(1.5f);
+        auto* icon_15x = menu.IconBitmapFor(retry, dc);
+        menu.model_.Layout(compositor.DwriteFactory(), menu.Scale());
+        const int width_15x = menu.model_.WidthPx();
+        const int height_15x = menu.model_.HeightPx();
+        check(std::abs(menu.Scale() - 1.5f) < 0.001f && icon_15x && icon_15x != icon_1x.get() &&
+            width_15x > width_1x && height_15x > height_1x,
+            "SetScale rescales cached FluentMenu layout and invalidates icon uploads across DPI changes");
+        menu.SetScale(1.0f);
         std::printf("RESULT failures=%d\n", failures);
         return failures;
     }

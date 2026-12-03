@@ -9,6 +9,8 @@
 #include "../common/dialog_admin_trust.h"
 #include "../common/process_token_restriction.h"
 #include "../common/runtime_log.h"
+#include "../common/takeover_exclusions.h"
+#include <mutex>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <tlhelp32.h>
@@ -74,6 +76,12 @@ struct Handle {
     explicit operator bool() const noexcept { return value && value != INVALID_HANDLE_VALUE; }
 };
 DWORD Last() noexcept { const DWORD error = GetLastError(); return error ? error : ERROR_GEN_FAILURE; }
+// Security software and the user's 不接管 list (Settings): never bootstrapped.
+bool TakeoverExcluded(const std::wstring& image) noexcept {
+    static std::mutex lock;
+    static takeover_exclusions::Watcher watcher(takeover_exclusions::ListPath());
+    try { std::lock_guard<std::mutex> hold(lock); return watcher.Excludes(image); } catch (...) { return true; }
+}
 void Log(const char* stage, DWORD pid, DWORD error) noexcept {
     diagnostics::runtime::Event(stage, {{"target_pid", pid}, {"error", error}});
 }
@@ -499,6 +507,10 @@ DWORD WINAPI Worker(void* context) noexcept {
                         if (miss != general_misses.end() && (miss->second.attempts >= 3 || scan_now < miss->second.retry_at)) continue;
                     }
                     const auto path = Image(probe.value);
+                    if (!path.empty() && TakeoverExcluded(path)) {
+                        attempted[identity] = 6;
+                        continue;
+                    }
                     if (named_target) {
                         if (!direct_reveal_bootstrap_detail::AllowedImage(path)) {
                             attempted[identity] = 6;

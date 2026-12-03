@@ -37,6 +37,8 @@
 #include "../tag_view.h"
 #include "../vertical_tabs.h"
 #include "../window_overview_ui.h"
+#include "../extensions/runtime.h"
+#include "../extensions/native/command_contributions.h"
 #include "../../common/localization.h"
 #include "../../fs/bitlocker_volume.h"
 #include "../../fs/cloud_state.h"
@@ -44,8 +46,10 @@
 #include "../../ui/command_icons.h"
 #include "../../ui/ui_renderer.h"
 
+#include <deque>
 #include <iterator>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 
 namespace pulse::app::actions {
@@ -995,6 +999,65 @@ ActionView SettingView(AppState& s, const SetDef& d, int index) {
     return v;
 }
 
+// Stable UI-thread index table for native extension commands so ActionView::id
+// never dangles and session MRU indices remain stable across selection changes.
+struct ExtActionSlot {
+    std::string identity;
+    std::unordered_map<HWND, int> window_tokens;
+};
+
+std::deque<ExtActionSlot>& ExtActionSlots() {
+    static std::deque<ExtActionSlot> slots;
+    return slots;
+}
+
+std::unordered_map<std::string, int>& ExtActionSlotMap() {
+    static std::unordered_map<std::string, int> by_identity;
+    return by_identity;
+}
+
+std::string WideToUtf8(std::wstring_view text) {
+    if (text.empty()) return {};
+    const int count = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                                          nullptr, 0, nullptr, nullptr);
+    if (count <= 0) return {};
+    std::string out(static_cast<size_t>(count), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                        out.data(), count, nullptr, nullptr);
+    return out;
+}
+
+std::wstring Utf8ToWide(std::string_view text) {
+    if (text.empty()) return {};
+    const int count = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                                          nullptr, 0);
+    if (count <= 0) return {};
+    std::wstring out(static_cast<size_t>(count), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                        out.data(), count);
+    return out;
+}
+
+std::wstring ExtensionDomainForIdentity(std::string_view identity) {
+    std::string_view pkg;
+    if (identity.starts_with("native:")) {
+        const std::string_view rest = identity.substr(7);
+        const size_t colon = rest.find(':');
+        if (colon != std::string_view::npos && colon > 0) pkg = rest.substr(0, colon);
+    }
+    if (!pkg.empty()) {
+        for (size_t i = 0; i < extensions::PackageCount(); ++i) {
+            const auto* manifest = extensions::PackageManifest(i);
+            if (manifest && manifest->id == pkg) {
+                if (!manifest->name.empty()) return Utf8ToWide(manifest->name);
+                break;
+            }
+        }
+        return Utf8ToWide(pkg);
+    }
+    return Text(I::PreviewPacks);
+}
+
 } // namespace
 
 std::vector<ActionView> ListActions(AppState& s) {
@@ -1029,8 +1092,49 @@ std::vector<ActionView> ListActions(AppState& s) {
     return out;
 }
 
+void AppendExtensionActions(AppState& s, std::vector<ActionView>& views) {
+    auto& slots = ExtActionSlots();
+    auto& by_id = ExtActionSlotMap();
+    const auto rows = extensions::native::CommandRows(s);
+    views.reserve(views.size() + rows.size());
+    for (const auto& row : rows) {
+        if (row.command == 0 || row.text.empty()) continue;
+        std::string identity = WideToUtf8(row.tooltip);
+        if (identity.empty()) identity = "native:ext:" + std::to_string(row.command);
+        int slot_index = -1;
+        if (const auto it = by_id.find(identity); it != by_id.end()) {
+            slot_index = it->second;
+        } else {
+            if (slots.size() >= static_cast<size_t>(kExtActionMax)) continue;
+            slot_index = static_cast<int>(slots.size());
+            slots.push_back(ExtActionSlot{identity, {}});
+            by_id.emplace(slots.back().identity, slot_index);
+        }
+        auto& slot = slots[static_cast<size_t>(slot_index)];
+        slot.window_tokens[s.hwnd] = row.command;
+        ActionView v;
+        v.index = kExtActionBase + slot_index;
+        v.id = slot.identity;
+        v.title = row.text;
+        v.domain = ExtensionDomainForIdentity(slot.identity);
+        v.glyph = L"\xEA86";
+        v.shortcut = row.shortcut;
+        v.enabled = row.enabled;
+        v.palette = true;
+        views.push_back(std::move(v));
+    }
+}
+
 bool RunAction(AppState& s, int index, int choice) {
     if (index < 0) return false;
+    if (index >= kExtActionBase) {
+        const size_t slot = static_cast<size_t>(index - kExtActionBase);
+        auto& slots = ExtActionSlots();
+        if (slot >= slots.size()) return false;
+        const auto it = slots[slot].window_tokens.find(s.hwnd);
+        if (it == slots[slot].window_tokens.end() || it->second == 0) return false;
+        return extensions::native::HandleContributedCommand(s, it->second);
+    }
     if (index >= kDefCount) {
         const auto settings = SettingDefs();
         const size_t at = static_cast<size_t>(index - kDefCount);

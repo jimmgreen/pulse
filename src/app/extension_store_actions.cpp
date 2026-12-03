@@ -57,7 +57,13 @@ bool ExtensionStoreDetailAction(AppState& s, int action) {
     }
     if (action >= Value(Action::StoreItemDetailBase) && action < Value(Action::StoreItemDetailBase) + 10000) {
         const size_t idx = static_cast<size_t>(action - Value(Action::StoreItemDetailBase));
-        if (idx < view.items.size()) {
+        if (idx < view.items.size() && view.items[idx].installed && view.items[idx].settings_package >= 0) {
+            // Installed with a settings page: open that page on its first tab (常用设置), not 概览.
+            extensions::native::RequestSettingsPagesPackage(s.hwnd, static_cast<size_t>(view.items[idx].settings_package));
+            extensions::native::SetFocusedSettingsPluginTab(s.hwnd, 0);
+            OpenSettingsTab(s, ui::kSettingsPageNativeExtensions);
+            InvalidateRect(s.hwnd, nullptr, FALSE);
+        } else if (idx < view.items.size()) {
             s.store_detail = true;
             s.store_detail_id = view.items[idx].id;
             s.store_detail_tab = 0;
@@ -89,6 +95,7 @@ bool ExtensionStoreDetailAction(AppState& s, int action) {
     if (range(Action::StoreChipBase, 5)) {
         s.store_category = action - Value(Action::StoreChipBase); s.settings.SetScroll(0, 0);
     } else if (action == Value(Action::StoreRetry)) return ExtensionStoreAction(s, Value(Action::StoreRefresh));
+    else if (action == Value(Action::StoreNoticeRefresh)) return ExtensionStoreAction(s, Value(Action::StoreRefresh));
     else if (action == Value(Action::StoreSources)) return ExtensionStoreAction(s, Value(Action::StoreManage));
     else if (action == Value(Action::StoreDetailBack)) { s.store_detail = false; s.store_detail_id.clear(); s.settings.SetScroll(0, 0); }
     else if (range(Action::StoreDetailTabBase, 4)) { s.store_detail_tab = action - Value(Action::StoreDetailTabBase); s.settings.SetScroll(0, 0); }

@@ -20,13 +20,16 @@ inline constexpr uint32_t kSinkShell32DirectReveal    = 0x00000020u; // shell32!
 inline constexpr uint32_t kSinkCombaseWinRtFactory    = 0x00000040u; // combase!RoGetActivationFactory
 inline constexpr uint32_t kSinkCombaseWinRtActivate   = 0x00000080u; // combase!RoActivateInstance
 inline constexpr uint32_t kSinkKernel32CreateProcessW = 0x00000100u; // kernel32!CreateProcessW
+inline constexpr uint32_t kSinkCombaseCoCreate        = 0x00000200u; // combase!CoCreateInstance / CoCreateInstanceEx / CoGetClassObject
 
 inline constexpr uint32_t kSinkGroupComDlgAll =
     kSinkComDlgClassObject | kSinkComDlgOpenSaveW | kSinkComDlgOpenSaveA | kSinkComDlgExtendedError;
 inline constexpr uint32_t kSinkGroupShell32All =
     kSinkShell32Browse | kSinkShell32DirectReveal;
-inline constexpr uint32_t kSinkGroupCombaseAll =
+inline constexpr uint32_t kSinkGroupCombaseWinRt =
     kSinkCombaseWinRtFactory | kSinkCombaseWinRtActivate;
+inline constexpr uint32_t kSinkGroupCombaseAll =
+    kSinkGroupCombaseWinRt | kSinkCombaseCoCreate;
 inline constexpr uint32_t kSinkGroupAll =
     kSinkGroupComDlgAll | kSinkGroupShell32All | kSinkGroupCombaseAll | kSinkKernel32CreateProcessW;
 
@@ -46,6 +49,9 @@ using ShellExecuteExAFn = BOOL (WINAPI*)(SHELLEXECUTEINFOA*);
 using CreateProcessWFn = decltype(&::CreateProcessW);
 using RoGetActivationFactoryFn = HRESULT (WINAPI*)(HSTRING, REFIID, void**);
 using RoActivateInstanceFn = HRESULT (WINAPI*)(HSTRING, IInspectable**);
+using CoCreateInstanceFn = HRESULT (WINAPI*)(REFCLSID, LPUNKNOWN, DWORD, REFIID, LPVOID*);
+using CoCreateInstanceExFn = HRESULT (WINAPI*)(REFCLSID, IUnknown*, DWORD, COSERVERINFO*, DWORD, MULTI_QI*);
+using CoGetClassObjectFn = HRESULT (WINAPI*)(REFCLSID, DWORD, LPVOID, REFIID, LPVOID*);
 
 // Callbacks supplied by the active Core runtime. Any null callback falls straight
 // through to the original system-DLL trampoline.
@@ -81,6 +87,13 @@ struct SinkCallbacks {
                           RoGetActivationFactoryFn original)> on_ro_get_activation_factory;
     std::function<HRESULT(HSTRING class_id, IInspectable** instance,
                           RoActivateInstanceFn original)> on_ro_activate_instance;
+
+    std::function<HRESULT(REFCLSID clsid, LPUNKNOWN outer, DWORD context, REFIID iid, LPVOID* out,
+                          CoCreateInstanceFn original)> on_co_create_instance;
+    std::function<HRESULT(REFCLSID clsid, IUnknown* outer, DWORD context, COSERVERINFO* server,
+                          DWORD count, MULTI_QI* results, CoCreateInstanceExFn original)> on_co_create_instance_ex;
+    std::function<HRESULT(REFCLSID clsid, DWORD context, LPVOID server, REFIID iid, LPVOID* out,
+                          CoGetClassObjectFn original)> on_co_get_class_object;
 };
 
 struct InstallOptions {
@@ -120,6 +133,17 @@ public:
     ~ScopedWinRtActivationBypass() noexcept;
     ScopedWinRtActivationBypass(const ScopedWinRtActivationBypass&) = delete;
     ScopedWinRtActivationBypass& operator=(const ScopedWinRtActivationBypass&) = delete;
+    static bool Active() noexcept;
+};
+
+// Thread-local guard preventing CoCreateInstance -> internal CoCreateInstanceEx /
+// CoGetClassObject reentrancy on the same thread.
+class ScopedComActivationBypass {
+public:
+    ScopedComActivationBypass() noexcept;
+    ~ScopedComActivationBypass() noexcept;
+    ScopedComActivationBypass(const ScopedComActivationBypass&) = delete;
+    ScopedComActivationBypass& operator=(const ScopedComActivationBypass&) = delete;
     static bool Active() noexcept;
 };
 

@@ -5,6 +5,7 @@
 #include "toolbar_pin_drag.h"
 #include "toolbar_picker.h"
 #include "command_icons.h"
+#include "theme_look.h"
 #include <algorithm>
 #include <unordered_map>
 
@@ -369,7 +370,45 @@ ToolbarSelectionChip MainRenderer::FloatingSelectionChip(float w, float h, int s
     ToolbarLayout l;
     l.create={0.0f,cy-16*scale_,0.0f,cy+16*scale_};
     l.overflow={room+23*scale_,l.create.top,room+23*scale_,l.create.bottom};   // limit: chip right <= 13 + room
-    ToolbarSelectionChip out=MakeToolbarSelectionChip(l,scale_,SelectionChipLabelWidth(w,selected),action_count);
+    ToolbarSelectionChip out;
+    if (InlineCommands()) {
+        // Two bands (v7 选中浮条): the count, each action as icon + name (9 + 16 + 6 + name + 9 DIP,
+        // 2 DIP apart), a divider, then more and clear; no 固定到 (it is in more). Narrow
+        // windows drop names from the end, then actions.
+        IDWriteFactory2* factory=compositor_ ? compositor_->DwriteFactory() : nullptr;
+        IDWriteTextFormat* format=compositor_ ? compositor_->SmallFormat() : nullptr;
+        const float label=SelectionChipLabelWidth(w,selected);
+        int count=std::clamp(action_count,0,kSelChipMaxActions);
+        std::array<float,kSelChipMaxActions> widths{};
+        for (int i=0;i<count;++i) {
+            const std::wstring name=static_cast<size_t>(i) < selection_names_.size() ? selection_names_[static_cast<size_t>(i)] : std::wstring();
+            const float text=factory && format && !name.empty() ? std::ceil(MeasureTextWidth(factory,format,name)) : 0.0f;
+            widths[static_cast<size_t>(i)]=text > 0.0f ? 40.0f*scale_+text : 32.0f*scale_;
+        }
+        const auto total=[&](int n) {
+            float t=8.0f*scale_+label+8.0f*scale_;
+            for (int i=0;i<n;++i) t+=widths[static_cast<size_t>(i)]+2.0f*scale_;
+            return t+(n > 0 ? 9.0f*scale_ : 0.0f)+2.0f*32.0f*scale_+2.0f*scale_;
+        };
+        for (int i=count-1;i>=0 && total(count) > room;--i) widths[static_cast<size_t>(i)]=32.0f*scale_;
+        while (count > 0 && total(count) > room) --count;
+        if (total(count) > room) return out;
+        const float chip_w=total(count);
+        const float left=std::round((content.left+content.right-chip_w)*0.5f);
+        out.chip={left,cy-17*scale_,left+chip_w,cy+17*scale_};
+        out.label={left+8*scale_,out.chip.top,left+8*scale_+label,out.chip.bottom};
+        float x=out.label.right+8*scale_;
+        for (int i=0;i<count;++i) {
+            out.buttons[static_cast<size_t>(i)]={x,out.chip.top,x+widths[static_cast<size_t>(i)],out.chip.bottom};
+            x+=widths[static_cast<size_t>(i)]+2*scale_;
+        }
+        if (count > 0) x+=7*scale_;
+        out.buttons[static_cast<size_t>(kSelChipMore)]={x,out.chip.top+1*scale_,x+32*scale_,out.chip.bottom-1*scale_};
+        x+=34*scale_;
+        out.buttons[static_cast<size_t>(kSelChipClear)]={x,out.chip.top+1*scale_,x+32*scale_,out.chip.bottom-1*scale_};
+        return out;
+    }
+    out=MakeToolbarSelectionChip(l,scale_,SelectionChipLabelWidth(w,selected),action_count);
     if (out.chip.right <= out.chip.left) return out;
     const float dx=(content.left+content.right)*0.5f-(out.chip.left+out.chip.right)*0.5f;
     const auto shift=[dx](D2D1_RECT_F& r) { if (r.right > r.left) { r.left+=dx; r.right+=dx; } };
@@ -401,6 +440,9 @@ D2D1_COLOR_F MainRenderer::PrepareIconTones(const Theme& theme, bool dark) {
     set(Tone::Danger,HexColor(dark ? 0xFF8B85 : 0xC42B1C));
     set(Tone::View,HexColor(dark ? 0xAE9BFF : 0x6A4FD6));
     set(Tone::Place,HexColor(dark ? 0xF3B744 : 0xC7860A));
+    // A theme pack's icons.tones (组合 › 命令图标) replace the categories it names.
+    for (size_t tone=static_cast<size_t>(Tone::Nav); tone<static_cast<size_t>(Tone::Count); ++tone)
+        if (const int32_t rgb=CurrentLookIconTone(tone); rgb>=0) icon_tone_colors_[tone]=HexColor(static_cast<uint32_t>(rgb));
     return ink;
 }
 
@@ -713,11 +755,15 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             const D2D1_RECT_F fb = AddressFavoritesRect(rect.right);
             if (IsHovered(vm, HitTestResult::AddressFavorites))
                 painter_.FillRoundedRect(fb, theme.radius_control * scale_, theme.fill_hover);
-            DrawIconText(fb.left + 2 * scale_, fb.top, 16 * scale_, fb.bottom - fb.top,
+            // Two bands (v7): the star alone, centred; a click stars the folder.
+            const bool star_only = InlineCommands();
+            DrawIconText(star_only ? fb.left : fb.left + 2 * scale_, fb.top,
+                         star_only ? fb.right - fb.left : 16 * scale_, fb.bottom - fb.top,
                          vm.favorites_here ? L"\xE735" : L"\xE734", L"",
                          vm.favorites_here ? theme.accent : theme.text_secondary, kIconField);
-            DrawIconText(fb.left + 15 * scale_, fb.top, 12 * scale_, fb.bottom - fb.top, L"\xE70D", L"",
-                         theme.text_secondary, kIconSmall);
+            if (!star_only)
+                DrawIconText(fb.left + 15 * scale_, fb.top, 12 * scale_, fb.bottom - fb.top, L"\xE70D", L"",
+                             theme.text_secondary, kIconSmall);
         }
         dc->PopAxisAlignedClip();
     }
@@ -742,10 +788,52 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     // Embedded hosts (the file picker) keep the address row only; 命令行 off
     // (界面布局) drops the command row.
     if (embedded_ || (!ui_chrome_.command_row && !InlineCommands())) return;
-    if (InlineCommands() && layout.create.right > layout.create.left) {
-        // .vd: the divider between the search field and the commands.
-        FillRect(dc,brStrokeDivider_.get(),layout.create.left-5*scale_,layout.create.top+6*scale_,scale_,
-                 layout.create.bottom-layout.create.top-12*scale_);
+    if (InlineCommands()) {
+        // v7 tool row (two bands): New, a divider, the view group, the details pane toggle.
+        const float r=theme.radius_control*scale_;
+        const D2D1_RECT_F panel=layout.commands[6];
+        // The view group: a groove; the current view sits on a card-coloured plate.
+        const bool view_pair=layout.view_details.right > layout.view_details.left;
+        const bool sort_shown=layout.sort.right > layout.sort.left;
+        if (view_pair || sort_shown) {
+            const float pad=2.0f*scale_;
+            const D2D1_RECT_F& first=view_pair ? layout.view_details : layout.sort;
+            const float last=sort_shown ? layout.sort.right : layout.view_icons.right;
+            const D2D1_RECT_F groove=D2D1::RectF(first.left-pad,first.top-pad,last+pad,first.bottom+pad);
+            FillRect(dc,brStrokeDivider_.get(),(layout.create.right+groove.left)*0.5f,groove.top+6*scale_,scale_,
+                     groove.bottom-groove.top-12*scale_);
+            MakeBrush(dc,theme.fill_input,brFillHover_);
+            FillRoundedRect(dc,brFillHover_.get(),groove.left,groove.top,groove.right-groove.left,groove.bottom-groove.top,r);
+            const bool details=vm.pane.view_mode==ViewMode::Details;
+            const bool icons=IsZoomIconMode(vm.pane.view_mode);
+            const float inner=(std::max)(r-pad*0.5f,2.0f*scale_);
+            const auto segment=[&](const D2D1_RECT_F& rc, HitTestResult::Region region, bool on) {
+                if (rc.right <= rc.left) return;
+                if (on) {
+                    painter_.FillRoundedRect(rc,inner,theme.surface_card);
+                    painter_.StrokeRoundedRect(rc,inner,theme.stroke_card,scale_);
+                } else if (IsHovered(vm,region)) {
+                    painter_.FillRoundedRect(rc,inner,theme.fill_hover);
+                }
+            };
+            segment(layout.view_details,HitTestResult::PaneDetails,details);
+            segment(layout.view_icons,HitTestResult::PaneMediumIcons,icons);
+            segment(layout.sort,HitTestResult::ToolbarSort,false);
+            if (view_pair) {
+                DrawPaneHeaderIcon(layout.view_details,PaneHeaderIcon::View,theme.text);
+                DrawPaneHeaderIcon(layout.view_icons,PaneHeaderIcon::MediumIcons,theme.text);
+            }
+            if (sort_shown)
+                DrawIconText(layout.sort.left,layout.sort.top,layout.sort.right-layout.sort.left,
+                             layout.sort.bottom-layout.sort.top,L"\xE8CB",L"",theme.text,0.85f);
+        }
+        if (panel.right > panel.left) {
+            // 详情窗格: accent-tinted while open, like the mockup's toggle.
+            const bool hot=IsHovered(vm,HitTestResult::DetailsToggle);
+            const D2D1_COLOR_F bg=vm.details_visible ? WithAlpha(theme.accent,hot ? 0.22f : 0.14f)
+                                                     : hot ? theme.fill_hover : kTransparent;
+            DrawButton(panel,theme,bg,L"\xE8A0",L"",vm.details_visible ? theme.accent : ink,true,true);
+        }
     }
     // The command row's plate: the file and pane commands, overflow, pinned
     // commands and apps, Sort / Filter / Group.
@@ -784,14 +872,16 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     // (same width: the label is no wider than 新建文件夹 in any language).
     const bool connect=vm.pane.connect_server;
     // A phone folder takes 新建文件夹 but no text document (CreateDeviceFolder).
-    const bool text_primary=new_primary_==1 && new_last_text_;
+    const bool text_primary=NewPrimary()==1 && new_last_text_;
     const bool primary_enabled=connect || (text_primary ? vm.pane.can_create : vm.pane.can_create_folder);
     const std::wstring label=connect ? pulse::l10n::Get(pulse::l10n::StringId::ConnectServer) : NewButtonLabel();
     const std::wstring primary_glyph=connect ? std::wstring(L"\xE968") : std::wstring(NewButtonGlyph());
     const D2D1_RECT_F newArrow=NewArrowSegment(layout.create,compact);
     fluent::ButtonSpec create;
     create.bounds=layout.create; create.text=compact ? std::wstring_view{} : std::wstring_view{label};
-    create.glyph=primary_glyph.c_str(); create.kind=fluent::ButtonKind::Primary;
+    // Concept v6 .newbtn: accent tint and accent ink, the label 13 semibold.
+    create.glyph=primary_glyph.c_str(); create.kind=fluent::ButtonKind::AccentSubtle;
+    create.text_format=compositor_->TabActiveFormat();
     create.drop_down=true;
     // This PC, Pulse views: nothing can be created there.
     create.state.enabled=primary_enabled;
@@ -808,16 +898,16 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
         dc->PopAxisAlignedClip();
     }
     {
-        // The painter's primary-button glyph colour, in its glyph slot.
-        const D2D1_COLOR_F primary_ink=IsHighContrast() ? (primary_enabled ? theme.accent_text : theme.text_disabled)
-            : !primary_enabled ? D2D1::ColorF(1.0f,1.0f,1.0f,vm.dark ? 0.43f : 0.90f)
-            : vm.dark ? D2D1::ColorF(0.0f,0.0f,0.0f,1.0f) : D2D1::ColorF(1.0f,1.0f,1.0f,1.0f);
+        // The painter's accent-subtle ink, in its glyph slot.
+        const D2D1_COLOR_F primary_ink=IsHighContrast() ? (primary_enabled ? theme.text : theme.text_disabled)
+            : !primary_enabled ? theme.text_disabled : fluent::AccentSubtleInk(theme.accent,vm.dark);
         DrawIconText(layout.create.left+8*scale_,layout.create.top,20*scale_,layout.create.bottom-layout.create.top,
                      primary_glyph.c_str(),L"",primary_ink);
     }
     if (newArrow.right > newArrow.left && newArrow.left > layout.create.left) {
-        auto divider=theme.accent_text;
-        divider.a*=0.35f;
+        // .newbtn .arr::before: the ink at 30%.
+        auto divider=IsHighContrast() ? theme.text : fluent::AccentSubtleInk(theme.accent,vm.dark);
+        divider.a*=0.3f;
         ComPtr<ID2D1SolidColorBrush> divider_brush;
         dc->CreateSolidColorBrush(divider,&divider_brush);
         if (divider_brush.get()) FillRect(dc,divider_brush.get(),newArrow.left-0.5f*scale_,newArrow.top+7*scale_,
@@ -1044,7 +1134,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     // in step with its open/close fade.
     const float picker_open=group_wheel_.OpenAmount();
     const bool sort_picker=group_wheel_.IsSortPicker();
-    if (layout.sort.right > layout.sort.left)
+    if (layout.sort.right > layout.sort.left && !InlineCommands())
         command(layout.sort,L"\xE8CB",l10n::StringId::ToolbarSort,HitTestResult::ToolbarSort,true,
             sort_picker ? picker_open : 0.0f);
     if (layout.filter.right <= layout.filter.left) {
@@ -1113,20 +1203,24 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
     ID2D1DeviceContext* dc=compositor_->Dc();
     if (sel.chip.right <= sel.chip.left) return;
     // Floating: the capsule plate the snack notifications and the dragged tab
-    // use (snack_style), with 8 DIP corners and half its key shadow.
+    // use (snack_style), with the theme's flyout corner (a pill at most) and
+    // half its key shadow.
     SnackPalette pal=MakeSnackPalette(theme,IsHighContrast());
     pal.shadow_key.a*=0.5f;
     pal.shadow_ambient.a*=0.7f;
     struct TextBackground { D2D1_COLOR_F& ref; D2D1_COLOR_F saved; ~TextBackground() { ref=saved; } }
         text_bg{text_background_,text_background_};
     if (floating) {
-        DrawSnackPlate(dc,FloatingSelectionCard(sel.chip),8*scale_,pal,scale_,IsHighContrast());
+        const D2D1_RECT_F card=FloatingSelectionCard(sel.chip);
+        DrawSnackPlate(dc,card,(std::min)(theme.radius_flyout*scale_,(card.bottom-card.top)*0.5f),pal,scale_,
+                       IsHighContrast());
         text_background_=pal.plate;
     } else {
         FillRect(dc,brStrokeDivider_.get(),sel.chip.left-7*scale_,sel.chip.top+7*scale_,scale_,18*scale_);
         D2D1_COLOR_F fill=theme.accent;
         fill.a*=0.10f;
-        painter_.FillRoundedRect(sel.chip,7*scale_,fill);
+        const float chip_r=(std::min)(theme.radius_control*scale_,(sel.chip.bottom-sel.chip.top)*0.5f);
+        painter_.FillRoundedRect(sel.chip,chip_r,fill);
         D2D1_COLOR_F edge=theme.accent;
         edge.a*=0.28f;
         ComPtr<ID2D1SolidColorBrush> edge_brush;
@@ -1134,7 +1228,7 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
         if (edge_brush.get()) {
             const float h=0.5f*scale_;
             dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(sel.chip.left+h,sel.chip.top+h,
-                sel.chip.right-h,sel.chip.bottom-h),7*scale_,7*scale_),edge_brush.get(),scale_);
+                sel.chip.right-h,sel.chip.bottom-h),chip_r,chip_r),edge_brush.get(),scale_);
         }
     }
     {
@@ -1159,8 +1253,23 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
                 : i==kSelChipPin ? std::wstring(L"\xE718")
                 : i==kSelChipClear ? std::wstring(kIconCloseSmall)
                 : action ? vm.selection_actions[static_cast<size_t>(i)].glyph : std::wstring();
-            DrawButton(b,theme,IsHovered(vm,HitTestResult::ToolbarSelAction,i) ? hot : kTransparent,
-                glyph,L"",floating ? pal.text : theme.accent,true,true,i==kSelChipClear ? kIconSmall : 1.0f);
+            const std::wstring name=action && floating && InlineCommands() && b.right-b.left > 33*scale_
+                ? vm.selection_actions[static_cast<size_t>(i)].name : std::wstring();
+            if (!name.empty()) {
+                // Two bands (v7): icon and name; 删除 in the danger colour.
+                const bool danger=vm.selection_actions[static_cast<size_t>(i)].danger;
+                const D2D1_COLOR_F tone=danger ? theme.danger : pal.text;
+                if (IsHovered(vm,HitTestResult::ToolbarSelAction,i))
+                    painter_.FillRoundedRect(D2D1::RectF(b.left,b.top+1*scale_,b.right,b.bottom-1*scale_),6*scale_,hot);
+                DrawIconText(b.left+7*scale_,b.top,20*scale_,b.bottom-b.top,glyph.c_str(),L"",tone);
+                painter_.DrawText(name,D2D1::RectF(b.left+31*scale_,b.top,b.right-6*scale_,b.bottom),
+                                  compositor_->SmallFormat(),tone);
+            } else {
+                const bool danger=action && floating && vm.selection_actions[static_cast<size_t>(i)].danger;
+                DrawButton(b,theme,IsHovered(vm,HitTestResult::ToolbarSelAction,i) ? hot : kTransparent,
+                    glyph,L"",danger ? theme.danger : floating ? pal.text : theme.accent,true,true,
+                    i==kSelChipClear ? kIconSmall : 1.0f);
+            }
             if (action && vm.selection_actions[static_cast<size_t>(i)].situational) {
                 // Offered because of the moment: an accent underline.
                 const float cx=(b.left+b.right)*0.5f;
@@ -1299,8 +1408,10 @@ void MainRenderer::DrawFavoritesBar(const WindowViewModel& vm, const D2D1_RECT_F
             if (ring.get()) dc->DrawRoundedRectangle(D2D1::RoundedRect(b,radius,radius),ring.get(),2*scale_);
         }
         if (vm.favorites_bar_focus==static_cast<int>(i)) draw_focus(b);
-        // The sidebar's starred folder colour; files in the secondary text.
-        D2D1_COLOR_F icon=f.folder ? HexColor(0xFBBF24) : theme.text_secondary;
+        // The sidebar's starred folder colour, or a theme pack's place tone; files in the secondary text.
+        const int32_t place_rgb=CurrentLookIconTone(static_cast<size_t>(command_icons::Tone::Place));
+        D2D1_COLOR_F icon=!f.folder ? theme.text_secondary
+                        : HexColor(place_rgb>=0 ? static_cast<uint32_t>(place_rgb) : 0xFBBF24u);
         D2D1_COLOR_F ink=theme.text;
         icon.a*=fade;
         ink.a*=fade;

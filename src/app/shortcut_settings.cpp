@@ -77,6 +77,45 @@ void ShortcutSettings::SetEnvForTesting(ShortcutEnv env) {
     dirty_ = true;
 }
 
+void ShortcutSettings::SetExtensionShortcutsForTesting(std::vector<ExtensionShortcutInfo> entries) {
+    if (entries.size() > kMaxExtActions) entries.resize(kMaxExtActions);
+    test_ext_entries_ = std::move(entries);
+    dirty_ = true;
+}
+
+std::vector<ExtensionShortcutInfo> ShortcutSettings::LoadExtensionShortcuts() const {
+    if (test_ext_entries_) return *test_ext_entries_;
+    HWND owner = nullptr;
+    {
+        std::lock_guard lock(mutex_);
+        owner = notify_;
+    }
+    auto entries = RegisteredExtensionShortcuts(owner);
+    if (entries.size() > kMaxExtActions) entries.resize(kMaxExtActions);
+    return entries;
+}
+
+const ExtensionShortcutInfo* ShortcutSettings::FindExtEntry(std::string_view key) const {
+    for (const auto& entry : ext_entries_) {
+        if (entry.key == key) return &entry;
+    }
+    return nullptr;
+}
+
+int ShortcutSettings::ExtActionIndex(std::string_view key) const {
+    for (size_t i = 0; i < ext_entries_.size(); ++i) {
+        if (ext_entries_[i].key == key) return kExtActionBase + static_cast<int>(i);
+    }
+    return -1;
+}
+
+const ShortcutSettings::ExtBindingIssue* ShortcutSettings::IssueForExt(std::string_view key, KeyChord chord) const {
+    for (const auto& issue : ext_issues_) {
+        if (issue.key == key && issue.chord == chord) return &issue;
+    }
+    return nullptr;
+}
+
 void ShortcutSettings::Sync(const std::vector<std::wstring>& lines, KeyChord global, bool global_enabled) {
     if (synced_ && lines == synced_lines_ && global == synced_global_ && global_enabled == synced_global_enabled_) return;
     synced_ = true;
@@ -167,14 +206,23 @@ std::vector<KeyChord> ShortcutSettings::DisplayChords(KeyAction action) const {
 
 int ShortcutSettings::IssueCount() {
     View();
-    return static_cast<int>(issues_.size());
+    return static_cast<int>(issues_.size() + ext_issues_.size());
 }
 
 std::shared_ptr<const ui::ShortcutsView> ShortcutSettings::View() {
     TakeProbeResult();
     if (view_probing_ != probing_.load()) dirty_ = true;
+    const ULONGLONG now = GetTickCount64();
+    if (!dirty_ && view_ && !test_ext_entries_ && (now - ext_refresh_tick_ >= 500)) {
+        ext_refresh_tick_ = now;
+        auto latest = LoadExtensionShortcuts();
+        if (latest != ext_entries_) {
+            ext_entries_ = std::move(latest);
+            dirty_ = true;
+        }
+    }
     // An open popover replaces the toast (the toast would cover the popover's buttons).
-    if (!toast_.empty() && (GetTickCount64() >= toast_until_ || pop_ != ui::ShortcutPopView::None)) {
+    if (!toast_.empty() && (now >= toast_until_ || pop_ != ui::ShortcutPopView::None)) {
         toast_.clear();
         dirty_ = true;
     }
@@ -185,8 +233,11 @@ std::shared_ptr<const ui::ShortcutsView> ShortcutSettings::View() {
 void ShortcutSettings::Rebuild() {
     dirty_ = false;
     view_probing_ = probing_.load();
+    ext_entries_ = LoadExtensionShortcuts();
+    ext_refresh_tick_ = GetTickCount64();
     auto v = std::make_shared<ui::ShortcutsView>();
     issues_ = CollectIssues(map_, env_);
+    ext_issues_.clear();
     v->probing = view_probing_;
     v->ime_installed = env_.chinese_ime;
     v->filter = filter_;
@@ -259,10 +310,92 @@ void ShortcutSettings::Rebuild() {
         }
         if (!gv.rows.empty()) v->groups.push_back(std::move(gv));
     }
+    // Registered extension command shortcuts, grouped by package display name.
+    std::vector<std::wstring> ext_group_order;
+    std::vector<ui::ShortcutGroupView> ext_groups;
+    const std::wstring default_ext_group = l10n::Get(l10n::StringId::PreviewPacks).c_str();
+    for (size_t i = 0; i < ext_entries_.size(); ++i) {
+        const auto& ext = ext_entries_[i];
+        const int action_id = kExtActionBase + static_cast<int>(i);
+        const KeyChord current = map_.EffectiveExtensionChord(ext.key, ext.default_chord);
+        ui::ShortcutRowView row;
+        row.action = action_id;
+        row.name = ext.title;
+        row.modified = !map_.IsExtensionDefault(ext.key, ext.default_chord);
+        row.can_add = current.empty();
+        if (!current.empty()) {
+            ui::ShortcutBindingView b;
+            b.caps = ChordCaps(current);
+            const Keymap::Owner conflict = map_.Find(current, KeyAction::Count, ext.key);
+            if (conflict.found()) {
+                ext_issues_.push_back({ext.key, action_id, ext.title, current, ChordIssue::Duplicate, ChordLevel::Warn});
+                b.level = Level(ChordLevel::Warn);
+                b.tip = IssueShort(ChordIssue::Duplicate);
+            } else if (env_.ImeApplies(current)) {
+                ext_issues_.push_back({ext.key, action_id, ext.title, current, ChordIssue::Ime, ChordLevel::Warn});
+                b.level = Level(ChordLevel::Warn);
+                b.tip = IssueShort(ChordIssue::Ime);
+            }
+            row.level = b.level;
+            row.bindings.push_back(std::move(b));
+        }
+        if (!find_chord_.empty()) {
+            row.found = (!current.empty() && current == find_chord_) ||
+                        (find_owner.is_extension() && find_owner.ext_key == ext.key);
+        }
+        ++v->counts[0];
+        if (row.level >= 2) ++v->counts[1];
+        if (row.modified) ++v->counts[2];
+        if (filter_ == 1 && row.level < 2) continue;
+        if (filter_ == 2 && !row.modified) continue;
+        if (!find_chord_.empty() && !row.found) continue;
+        const std::wstring group_title = ext.group.empty() ? default_ext_group : ext.group;
+        if (!needle.empty()) {
+            const std::wstring wide_id(ext.identity.begin(), ext.identity.end());
+            bool match = Lower(row.name).find(needle) != std::wstring::npos ||
+                         Lower(group_title).find(needle) != std::wstring::npos ||
+                         Lower(wide_id).find(needle) != std::wstring::npos;
+            if (!current.empty()) {
+                match = match || Lower(ChordDisplay(current)).find(needle) != std::wstring::npos ||
+                        Lower(FormatChord(current)).find(needle) != std::wstring::npos;
+            }
+            if (!match) continue;
+        }
+        size_t g_idx = ext_group_order.size();
+        for (size_t g = 0; g < ext_group_order.size(); ++g) {
+            if (ext_group_order[g] == group_title) {
+                g_idx = g;
+                break;
+            }
+        }
+        if (g_idx == ext_group_order.size()) {
+            ext_group_order.push_back(group_title);
+            ui::ShortcutGroupView gv;
+            gv.title = group_title;
+            ext_groups.push_back(std::move(gv));
+        }
+        auto& gv = ext_groups[g_idx];
+        if (row.level >= 2) {
+            ++gv.issues;
+            gv.level = (std::max)(gv.level, row.level);
+        }
+        gv.rows.push_back(std::move(row));
+    }
+    for (auto& gv : ext_groups) {
+        if (!gv.rows.empty()) v->groups.push_back(std::move(gv));
+    }
     for (const auto& issue : issues_) {
         ui::ShortcutChipView chip;
         chip.action = static_cast<int>(issue.action);
         chip.text = std::wstring(ActionName(issue.action)) + L" · " + ChordDisplay(issue.chord);
+        chip.level = Level(issue.level);
+        (issue.level == ChordLevel::Block ? v->red : v->amber) += 1;
+        v->chips.push_back(std::move(chip));
+    }
+    for (const auto& issue : ext_issues_) {
+        ui::ShortcutChipView chip;
+        chip.action = issue.action;
+        chip.text = issue.title + L" · " + ChordDisplay(issue.chord);
         chip.level = Level(issue.level);
         (issue.level == ChordLevel::Block ? v->red : v->amber) += 1;
         v->chips.push_back(std::move(chip));
@@ -314,7 +447,7 @@ void ShortcutSettings::BuildPop(ui::ShortcutPopView& p) {
         const std::wstring keys = ChordDisplay(test_chord_);
         const Keymap::Owner owner = map_.Find(test_chord_);
         if (owner.found()) {
-            std::wstring name = ActionName(owner.action);
+            std::wstring name = owner.display_name();
             if (owner.digit >= 0) name += L" " + std::to_wstring(owner.digit);
             p.verdict = l10n::Get(l10n::StringId::Got).c_str() + keys + L" → " + Quote(name);
             if (env_.ImeApplies(test_chord_)) {
@@ -334,6 +467,117 @@ void ShortcutSettings::BuildPop(ui::ShortcutPopView& p) {
             p.verdict = l10n::Get(l10n::StringId::NoActionUses).c_str() + keys;
             p.detail = l10n::Get(l10n::StringId::YouCanAssignItToAnyAction).c_str();
         }
+        return;
+    }
+    if (!pop_ext_key_.empty()) {
+        const ExtensionShortcutInfo* ext = FindExtEntry(pop_ext_key_);
+        const int action_id = ExtActionIndex(pop_ext_key_);
+        if (!ext || action_id < 0) {
+            p.kind = P::None;
+            return;
+        }
+        const KeyChord current = map_.EffectiveExtensionChord(ext->key, ext->default_chord);
+        p.action = action_id;
+        p.slot = pop_slot_;
+        p.title = ext->title;
+        p.can_reset = !map_.IsExtensionDefault(ext->key, ext->default_chord);
+        auto suggest_ext = [&]() {
+            pop_suggestions_ = SuggestExtensionChords(map_, ext->key, current, ext->default_chord, env_, 3);
+            for (const KeyChord chord : pop_suggestions_) p.suggestions.push_back(ChordDisplay(chord));
+        };
+        if (pop_ == P::Info) {
+            const ExtBindingIssue* issue = IssueForExt(ext->key, current);
+            p.subtitle = l10n::Get(l10n::StringId::CurrentKey).c_str() + ChordDisplay(current);
+            p.can_record = true;
+            p.level = issue ? Level(issue->level) : 0;
+            if (issue && issue->issue == ChordIssue::Ime) {
+                const wchar_t* use = ImeConflictName(current);
+                p.verdict = std::wstring(l10n::Get(l10n::StringId::MicrosoftPinyinUsesItFor).c_str()) + Quote(use ? use : L"");
+                p.detail = l10n::Get(l10n::StringId::WhileTheChineseIMEIsOnItTakesThisKeyFirstSwitchTheIMEHotkeyO).c_str();
+                p.steps = {l10n::Get(l10n::StringId::OpenSettingsTimeLanguageLanguageRegion).c_str(),
+                           l10n::Get(l10n::StringId::ChineseSimplifiedLanguageOptionsMicrosoftPinyinKeys).c_str(),
+                           std::wstring(l10n::Get(l10n::StringId::UnderHotkeysSwitchOff).c_str()) + Quote(use ? use : L"")};
+                p.can_ignore = true;
+            } else if (issue && issue->issue == ChordIssue::Duplicate) {
+                const Keymap::Owner other = map_.Find(current, KeyAction::Count, ext->key);
+                p.verdict = l10n::Get(l10n::StringId::AssignedTo).c_str() +
+                            Quote(other.found() ? other.display_name() : L"");
+                p.detail = IssueShort(ChordIssue::Duplicate);
+            } else {
+                p.verdict = l10n::Get(l10n::StringId::ThisKeyWorks).c_str();
+            }
+            suggest_ext();
+            return;
+        }
+        p.subtitle = l10n::Get(l10n::StringId::HoldModifiersThenPressALetterDigitOrFunctionKeyEnterSavesEsc).c_str();
+        p.waiting = rec_chord_.empty();
+        p.save_label = l10n::Get(l10n::StringId::Save).c_str();
+        p.can_remove = !current.empty();
+        if (p.waiting) {
+            if (rec_held_) p.caps = ChordCaps(KeyChord{rec_held_, 0});
+            return;
+        }
+        p.caps = ChordCaps(rec_chord_);
+        const ChordVerdict verdict = CheckExtensionChord(map_, ext->key, current, rec_chord_, env_);
+        const bool same = verdict.issue == ChordIssue::Same || (!current.empty() && rec_chord_ == current);
+        p.level = Level(verdict.level);
+        const std::wstring keys = ChordDisplay(rec_chord_);
+        switch (same ? ChordIssue::Same : verdict.issue) {
+        case ChordIssue::None:
+            p.verdict = keys + l10n::Get(l10n::StringId::IsFree).c_str();
+            p.detail = l10n::Get(l10n::StringId::ReadyToSave).c_str();
+            break;
+        case ChordIssue::TextEdit:
+            p.verdict = keys + l10n::Get(l10n::StringId::IsFreeTextBoxesKeepIt).c_str();
+            p.detail = l10n::Get(l10n::StringId::WhileTheAddressBarOrAFilterBoxHasFocusTheKeyEditsTextFirst).c_str();
+            break;
+        case ChordIssue::Ime: {
+            const wchar_t* use = ImeConflictName(rec_chord_);
+            p.verdict = std::wstring(l10n::Get(l10n::StringId::MicrosoftPinyinUsesItFor).c_str()) + Quote(use ? use : L"");
+            p.detail = l10n::Get(l10n::StringId::YouCanSaveItButTheIMEMayTakeItFirst).c_str();
+            break;
+        }
+        case ChordIssue::Duplicate: {
+            const std::wstring other = verdict.other.display_name();
+            const bool keeps_others = !verdict.other.is_extension() && map_.Bindings(verdict.other.action).size() > 1;
+            p.verdict = l10n::Get(l10n::StringId::AssignedTo).c_str() + Quote(other);
+            p.detail = keeps_others
+                ? l10n::Get(l10n::StringId::AfterReplacing).c_str() + Quote(other) + l10n::Get(l10n::StringId::KeepsItsOtherKeys).c_str()
+                : l10n::Get(l10n::StringId::AfterReplacing).c_str() + Quote(other) + l10n::Get(l10n::StringId::HasNoKey).c_str();
+            p.save_label = l10n::Get(l10n::StringId::ReplaceAndSave).c_str();
+            break;
+        }
+        case ChordIssue::DuplicateFixed:
+            p.verdict = keys + l10n::Get(l10n::StringId::IsUsedBy).c_str() +
+                        Quote(verdict.other.found() ? verdict.other.display_name() : L"") + l10n::Get(l10n::StringId::Text2927).c_str();
+            p.detail = !verdict.other.is_extension() && verdict.other.action == KeyAction::GlobalSearch
+                ? l10n::Get(l10n::StringId::ItIsTheSystemWideHotkeyAndCannotBeShared).c_str()
+                : l10n::Get(l10n::StringId::ThatIsAFixedKeyOrANumberedGroupItCannotBeReplaced).c_str();
+            break;
+        case ChordIssue::Reserved: {
+            const wchar_t* use = ReservedName(rec_chord_);
+            p.verdict = keys + l10n::Get(l10n::StringId::IsReservedByWindows).c_str();
+            p.detail = std::wstring(l10n::Get(l10n::StringId::WindowsUsesItFor).c_str()) + Quote(use ? use : L"");
+            break;
+        }
+        case ChordIssue::PlainKey:
+            p.verdict = l10n::Get(l10n::StringId::ASingleLetterOrDigitCannotBeAShortcut).c_str();
+            p.detail = l10n::Get(l10n::StringId::TheyJumpToFileNamesAddCtrlOrAlt).c_str();
+            break;
+        case ChordIssue::WinKey:
+            p.verdict = l10n::Get(l10n::StringId::InAppShortcutsCannotUseWin).c_str();
+            p.detail = l10n::Get(l10n::StringId::WindowsHandlesWinCombinationsTheSystemWideHotkeyCanUseThem).c_str();
+            break;
+        case ChordIssue::Same:
+            p.level = 1;
+            p.verdict = l10n::Get(l10n::StringId::AlreadyThisActionSKey).c_str();
+            p.detail = l10n::Get(l10n::StringId::NothingToChange).c_str();
+            break;
+        default:
+            break;
+        }
+        p.can_save = !same && verdict.can_save();
+        if (verdict.level >= ChordLevel::Warn && !same) suggest_ext();
         return;
     }
     const auto& info = ActionInfo(pop_action_);
@@ -368,7 +612,7 @@ void ShortcutSettings::BuildPop(ui::ShortcutPopView& p) {
                 if (d.level < ChordLevel::Warn || listed >= 2) continue;
                 if (listed++) p.detail += l10n::Get(l10n::StringId::Text2855).c_str();
                 p.detail += ChordDisplay(d.chord) + l10n::Get(l10n::StringId::Text2903).c_str() +
-                            (d.other.found() ? Quote(ActionName(d.other.action)) : IssueShort(d.issue));
+                            (d.other.found() ? Quote(d.other.display_name()) : IssueShort(d.issue));
             }
             break;
         }
@@ -437,9 +681,10 @@ void ShortcutSettings::BuildPop(ui::ShortcutPopView& p) {
         break;
     }
     case ChordIssue::Duplicate: {
-        const std::wstring other = ActionName(verdict.other.action);
+        const std::wstring other = verdict.other.display_name();
+        const bool keeps_others = !verdict.other.is_extension() && map_.Bindings(verdict.other.action).size() > 1;
         p.verdict = l10n::Get(l10n::StringId::AssignedTo).c_str() + Quote(other);
-        p.detail = map_.Bindings(verdict.other.action).size() > 1
+        p.detail = keeps_others
             ? l10n::Get(l10n::StringId::AfterReplacing).c_str() + Quote(other) + l10n::Get(l10n::StringId::KeepsItsOtherKeys).c_str()
             : l10n::Get(l10n::StringId::AfterReplacing).c_str() + Quote(other) + l10n::Get(l10n::StringId::HasNoKey).c_str();
         p.save_label = l10n::Get(l10n::StringId::ReplaceAndSave).c_str();
@@ -447,8 +692,8 @@ void ShortcutSettings::BuildPop(ui::ShortcutPopView& p) {
     }
     case ChordIssue::DuplicateFixed:
         p.verdict = keys + l10n::Get(l10n::StringId::IsUsedBy).c_str() +
-                    Quote(verdict.other.found() ? ActionName(verdict.other.action) : L"") + l10n::Get(l10n::StringId::Text2927).c_str();
-        p.detail = verdict.other.action == KeyAction::GlobalSearch
+                    Quote(verdict.other.found() ? verdict.other.display_name() : L"") + l10n::Get(l10n::StringId::Text2927).c_str();
+        p.detail = !verdict.other.is_extension() && verdict.other.action == KeyAction::GlobalSearch
             ? l10n::Get(l10n::StringId::ItIsTheSystemWideHotkeyAndCannotBeShared).c_str()
             : l10n::Get(l10n::StringId::ThatIsAFixedKeyOrANumberedGroupItCannotBeReplaced).c_str();
         break;
@@ -496,6 +741,7 @@ void ShortcutSettings::BuildPop(ui::ShortcutPopView& p) {
 void ShortcutSettings::ClosePop() {
     pop_ = ui::ShortcutPopView::None;
     pop_action_ = KeyAction::Count;
+    pop_ext_key_.clear();
     pop_slot_ = -1;
     rec_chord_ = {};
     rec_held_ = 0;
@@ -530,6 +776,35 @@ void ShortcutSettings::OpenRange(KeyAction action) {
     pop_ = ui::ShortcutPopView::Range;
     pop_action_ = action;
     range_mods_ = map_.RangeMods(action);
+}
+
+void ShortcutSettings::OpenExtRecord(std::string key, int slot) {
+    ClosePop();
+    pop_ = ui::ShortcutPopView::Record;
+    pop_ext_key_ = std::move(key);
+    pop_slot_ = slot;
+}
+
+void ShortcutSettings::OpenExtInfo(std::string key, int slot) {
+    ClosePop();
+    pop_ = ui::ShortcutPopView::Info;
+    pop_ext_key_ = std::move(key);
+    pop_slot_ = slot;
+}
+
+void ShortcutSettings::OpenExtRow(int ext_index, int slot) {
+    if (ext_index < 0 || static_cast<size_t>(ext_index) >= ext_entries_.size()) return;
+    const auto& ext = ext_entries_[static_cast<size_t>(ext_index)];
+    const KeyChord current = map_.EffectiveExtensionChord(ext.key, ext.default_chord);
+    if (slot == 3) {
+        OpenExtRecord(ext.key, 0);
+        return;
+    }
+    if (!current.empty() && IssueForExt(ext.key, current)) {
+        OpenExtInfo(ext.key, 0);
+        return;
+    }
+    OpenExtRecord(ext.key, current.empty() ? -1 : 0);
 }
 
 void ShortcutSettings::OpenRow(KeyAction action, int slot) {
@@ -587,10 +862,16 @@ void ShortcutSettings::ApplyChord(KeyAction action, int slot, KeyChord chord, co
         global_changed_ = true;
     } else {
         if (verdict.issue == ChordIssue::Duplicate && verdict.other.found()) {
-            auto other = map_.Bindings(verdict.other.action);
-            other.erase(std::remove(other.begin(), other.end(), chord), other.end());
-            map_.SetBindings(verdict.other.action, std::move(other));
-            toast += l10n::Get(l10n::StringId::Text2942).c_str() + Quote(ActionName(verdict.other.action)) +
+            if (verdict.other.is_extension()) {
+                const auto* other_ext = FindExtEntry(verdict.other.ext_key);
+                if (other_ext && other_ext->default_chord.empty()) map_.ResetExtensionOverride(verdict.other.ext_key);
+                else map_.SetExtensionOverride(verdict.other.ext_key, KeyChord{});
+            } else {
+                auto other = map_.Bindings(verdict.other.action);
+                other.erase(std::remove(other.begin(), other.end(), chord), other.end());
+                map_.SetBindings(verdict.other.action, std::move(other));
+            }
+            toast += l10n::Get(l10n::StringId::Text2942).c_str() + Quote(verdict.other.display_name()) +
                      l10n::Get(l10n::StringId::NoLongerUsesIt).c_str();
         }
         auto bindings = map_.Bindings(action);
@@ -602,8 +883,40 @@ void ShortcutSettings::ApplyChord(KeyAction action, int slot, KeyChord chord, co
     Changed(std::move(toast));
 }
 
+void ShortcutSettings::ApplyExtChord(const ExtensionShortcutInfo& ext, KeyChord chord, const ChordVerdict& verdict) {
+    Remember();
+    std::wstring toast = Quote(ext.title) + l10n::Get(l10n::StringId::IsNow).c_str() + ChordDisplay(chord);
+    if (verdict.issue == ChordIssue::Duplicate && verdict.other.found()) {
+        if (verdict.other.is_extension()) {
+            const auto* other_ext = FindExtEntry(verdict.other.ext_key);
+            if (other_ext && other_ext->default_chord.empty()) map_.ResetExtensionOverride(verdict.other.ext_key);
+            else map_.SetExtensionOverride(verdict.other.ext_key, KeyChord{});
+        } else {
+            auto other = map_.Bindings(verdict.other.action);
+            other.erase(std::remove(other.begin(), other.end(), chord), other.end());
+            map_.SetBindings(verdict.other.action, std::move(other));
+        }
+        toast += l10n::Get(l10n::StringId::Text2942).c_str() + Quote(verdict.other.display_name()) +
+                 l10n::Get(l10n::StringId::NoLongerUsesIt).c_str();
+    }
+    if (chord == ext.default_chord) map_.ResetExtensionOverride(ext.key);
+    else map_.SetExtensionOverride(ext.key, chord);
+    ClosePop();
+    Changed(std::move(toast));
+}
+
 void ShortcutSettings::SaveRecord() {
     if (pop_ != ui::ShortcutPopView::Record || rec_chord_.empty()) return;
+    if (!pop_ext_key_.empty()) {
+        const auto* ext = FindExtEntry(pop_ext_key_);
+        if (!ext) return;
+        const KeyChord current = map_.EffectiveExtensionChord(ext->key, ext->default_chord);
+        const ChordVerdict verdict = CheckExtensionChord(map_, ext->key, current, rec_chord_, env_);
+        const bool same = verdict.issue == ChordIssue::Same || (!current.empty() && rec_chord_ == current);
+        if (same || !verdict.can_save()) return;
+        ApplyExtChord(*ext, rec_chord_, verdict);
+        return;
+    }
     const ChordVerdict verdict = RecordVerdict();
     const auto chords = DisplayChords(pop_action_);
     const bool same = verdict.issue == ChordIssue::Same ||
@@ -713,7 +1026,8 @@ void ShortcutSettings::PasteFromClipboard() {
             known += has_global ? 1 : 0;
             continue;
         }
-        if (ActionFromId(id) != KeyAction::Count || line.rfind(kImeIgnoredId, 0) == 0) {
+        if (ActionFromId(id) != KeyAction::Count || line.rfind(kImeIgnoredId, 0) == 0 ||
+            !NormalizeExtensionShortcutKey(id).empty()) {
             ++known;
             lines.push_back(std::move(line));
         }
@@ -765,11 +1079,15 @@ void ShortcutSettings::Click(int index) {
     dirty_ = true;
     if (index >= ui::kScKeyBase) {
         const int action = (index - ui::kScKeyBase) / 4;
-        if (action < kKeyActionCount) OpenRow(static_cast<KeyAction>(action), (index - ui::kScKeyBase) % 4);
+        const int slot = (index - ui::kScKeyBase) % 4;
+        if (action < kKeyActionCount) OpenRow(static_cast<KeyAction>(action), slot);
+        else if (action >= kExtActionBase) OpenExtRow(action - kExtActionBase, slot);
         return;
     }
     if (index >= ui::kScRowBase) {
-        if (index - ui::kScRowBase < kKeyActionCount) OpenRow(static_cast<KeyAction>(index - ui::kScRowBase), -1);
+        const int action = index - ui::kScRowBase;
+        if (action < kKeyActionCount) OpenRow(static_cast<KeyAction>(action), -1);
+        else if (action >= kExtActionBase) OpenExtRow(action - kExtActionBase, -1);
         return;
     }
     if (index >= ui::kScMoreBase && index < ui::kScMoreBase + static_cast<int>(ui::kScMoreCount)) {
@@ -781,8 +1099,18 @@ void ShortcutSettings::Click(int index) {
     }
     if (index >= ui::kScPopSuggestBase && index < ui::kScPopSuggestBase + 10) {
         const size_t i = static_cast<size_t>(index - ui::kScPopSuggestBase);
-        if (i >= pop_suggestions_.size() || pop_action_ == KeyAction::Count) return;
+        if (i >= pop_suggestions_.size()) return;
         const KeyChord chord = pop_suggestions_[i];
+        if (!pop_ext_key_.empty()) {
+            const auto* ext = FindExtEntry(pop_ext_key_);
+            if (!ext) return;
+            const KeyChord current = map_.EffectiveExtensionChord(ext->key, ext->default_chord);
+            const ChordVerdict verdict = CheckExtensionChord(map_, ext->key, current, chord, env_);
+            if (!verdict.can_save()) return;
+            ApplyExtChord(*ext, chord, verdict);
+            return;
+        }
+        if (pop_action_ == KeyAction::Count) return;
         const ChordVerdict verdict = CheckChord(map_, pop_action_, chord, env_);
         if (!verdict.can_save()) return;
         const int count = static_cast<int>(DisplayChords(pop_action_).size());
@@ -796,12 +1124,18 @@ void ShortcutSettings::Click(int index) {
     }
     if (index >= ui::kScChipBase && index < ui::kScPopClose) {
         const size_t i = static_cast<size_t>(index - ui::kScChipBase);
-        if (i >= issues_.size()) return;
-        const BindingIssue issue = issues_[i];
-        if (ActionInfo(issue.action).kind == KeyKind::Range) { OpenRange(issue.action); return; }
-        const auto chords = DisplayChords(issue.action);
-        const auto it = std::find(chords.begin(), chords.end(), issue.chord);
-        OpenInfo(issue.action, it == chords.end() ? 0 : static_cast<int>(it - chords.begin()));
+        if (i < issues_.size()) {
+            const BindingIssue issue = issues_[i];
+            if (ActionInfo(issue.action).kind == KeyKind::Range) { OpenRange(issue.action); return; }
+            const auto chords = DisplayChords(issue.action);
+            const auto it = std::find(chords.begin(), chords.end(), issue.chord);
+            OpenInfo(issue.action, it == chords.end() ? 0 : static_cast<int>(it - chords.begin()));
+            return;
+        }
+        const size_t ext_i = i - issues_.size();
+        if (ext_i < ext_issues_.size()) {
+            OpenExtInfo(ext_issues_[ext_i].key, 0);
+        }
         return;
     }
     if (index >= ui::kScFilterBase && index < ui::kScFilterBase + 3) {
@@ -849,6 +1183,19 @@ void ShortcutSettings::Click(int index) {
         else SaveRecord();
         break;
     case ui::kScPopRemove: {
+        if (!pop_ext_key_.empty()) {
+            const auto* ext = FindExtEntry(pop_ext_key_);
+            if (!ext) break;
+            const KeyChord removed = map_.EffectiveExtensionChord(ext->key, ext->default_chord);
+            if (removed.empty()) break;
+            Remember();
+            const std::wstring title = ext->title;
+            if (ext->default_chord.empty()) map_.ResetExtensionOverride(ext->key);
+            else map_.SetExtensionOverride(ext->key, KeyChord{});
+            ClosePop();
+            Changed(Quote(title) + l10n::Get(l10n::StringId::NoLongerUses).c_str() + ChordDisplay(removed));
+            break;
+        }
         const auto action = pop_action_;
         if (action == KeyAction::Count || ActionInfo(action).kind != KeyKind::Normal) break;
         auto bindings = map_.Bindings(action);
@@ -862,6 +1209,16 @@ void ShortcutSettings::Click(int index) {
         break;
     }
     case ui::kScPopReset: {
+        if (!pop_ext_key_.empty()) {
+            const auto* ext = FindExtEntry(pop_ext_key_);
+            if (!ext || map_.IsExtensionDefault(ext->key, ext->default_chord)) break;
+            Remember();
+            const std::wstring title = ext->title;
+            map_.ResetExtensionOverride(ext->key);
+            ClosePop();
+            Changed(Quote(title) + l10n::Get(l10n::StringId::IsBackToItsDefault).c_str());
+            break;
+        }
         const auto action = pop_action_;
         if (action == KeyAction::Count || map_.IsDefault(action)) break;
         Remember();
@@ -871,6 +1228,19 @@ void ShortcutSettings::Click(int index) {
         break;
     }
     case ui::kScPopIgnore: {
+        if (!pop_ext_key_.empty()) {
+            const auto* ext = FindExtEntry(pop_ext_key_);
+            if (!ext) break;
+            const KeyChord chord = map_.EffectiveExtensionChord(ext->key, ext->default_chord);
+            if (chord.empty()) break;
+            const bool taken = env_.IsTaken(chord);
+            Remember();
+            if (!Contains(env_.ime_ignored, chord)) env_.ime_ignored.push_back(chord);
+            ClosePop();
+            Changed(ChordDisplay(chord) + l10n::Get(taken ? l10n::StringId::NoMoreConflictWarnings
+                                                          : l10n::StringId::NoMoreIMEWarnings).c_str());
+            break;
+        }
         const auto chords = DisplayChords(pop_action_);
         if (pop_slot_ < 0 || pop_slot_ >= static_cast<int>(chords.size())) break;
         const KeyChord chord = chords[static_cast<size_t>(pop_slot_)];
@@ -883,6 +1253,12 @@ void ShortcutSettings::Click(int index) {
         break;
     }
     case ui::kScPopRecord: {
+        if (!pop_ext_key_.empty()) {
+            std::string key = pop_ext_key_;
+            const int slot = pop_slot_;
+            OpenExtRecord(std::move(key), slot);
+            break;
+        }
         if (pop_action_ == KeyAction::Count) break;
         const auto action = pop_action_;
         const int slot = pop_slot_;
@@ -913,7 +1289,8 @@ void ShortcutSettings::FeedChord(KeyChord chord) {
     rec_chord_ = chord;
     // One RegisterHotKey for the new chord: cheap enough on the UI thread.
     const bool ours = map_.GlobalHotkeyEnabled() && chord == map_.GlobalHotkey();
-    if (ActionInfo(pop_action_).kind == KeyKind::Global && !ours && !env_.IsTaken(chord) && (chord.mods & (kKeyCtrl | kKeyAlt | kKeyWin))) {
+    if (pop_action_ != KeyAction::Count && ActionInfo(pop_action_).kind == KeyKind::Global &&
+        !ours && !env_.IsTaken(chord) && (chord.mods & (kKeyCtrl | kKeyAlt | kKeyWin))) {
         if (!ProbeTakenChords({chord}).empty()) env_.taken.push_back(chord);
     }
 }

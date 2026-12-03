@@ -23,6 +23,7 @@
 #include <shlobj.h>
 #include <winioctl.h>
 #include <psapi.h>
+#include <sddl.h>
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -701,6 +702,60 @@ int RunItemFailureRunTests() {
     Check(held_st.phase == ops::OpPhase::Failed && held_st.failed_items == 80 && held_st.failures.size() == 80 &&
               free_copied == 10,
           L"copy: 80 held files in a row are listed and the task goes on to the rest");
+
+    // A subfolder the user may not list (an ACL-protected test fixture inside
+    // a project being moved to another drive): the scan used to stop the whole
+    // task with "could not scan the source folder". It is one failed item now;
+    // everything else is copied and a move keeps that folder at its source.
+    const std::wstring denied_src = root + L"\\denied_tree";
+    const std::wstring locked = denied_src + L"\\locked";
+    MakeDir(denied_src);
+    MakeDir(locked);
+    MakeDir(denied_src + L"\\open");
+    MakeFile(locked + L"\\secret.txt", payload, sizeof(payload) - 1);
+    MakeFile(denied_src + L"\\open\\a.txt", payload, sizeof(payload) - 1);
+    MakeFile(denied_src + L"\\top.txt", payload, sizeof(payload) - 1);
+    const auto set_dacl = [](const std::wstring& path, const wchar_t* sddl) {
+        PSECURITY_DESCRIPTOR descriptor = nullptr;
+        const bool ok = ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &descriptor, nullptr) &&
+                        SetFileSecurityW(path.c_str(), DACL_SECURITY_INFORMATION, descriptor);
+        if (descriptor) LocalFree(descriptor);
+        return ok;
+    };
+    // Everyone may open the folder but not list it; the owner can still reset it.
+    const bool denied_set = set_dacl(locked, L"D:P(D;;0x1;;;WD)(A;OICI;FA;;;WD)");
+    WIN32_FIND_DATAW probe{};
+    const HANDLE probe_find = FindFirstFileW((locked + L"\\*").c_str(), &probe);
+    const DWORD probe_error = probe_find == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+    if (probe_find != INVALID_HANDLE_VALUE) FindClose(probe_find);
+    Check(denied_set && probe_error == ERROR_ACCESS_DENIED, L"denied subfolder fixture refuses listing");
+
+    const std::wstring denied_copy = root + L"\\denied_copy";
+    MakeDir(denied_copy);
+    auto denied_copy_st = RunOp(SimpleOp(ops::OpType::Copy, {denied_src.c_str()}, denied_copy.c_str()));
+    wprintf(L"[INFO] denied copy: phase=%d failed=%llu listed=%zu error=%s first=%s | %s\n",
+            static_cast<int>(denied_copy_st.phase), denied_copy_st.failed_items, denied_copy_st.failures.size(),
+            denied_copy_st.last_error.c_str(),
+            denied_copy_st.failures.empty() ? L"" : denied_copy_st.failures.front().source.c_str(),
+            denied_copy_st.failures.empty() ? L"" : denied_copy_st.failures.front().reason.c_str());
+    Check(denied_copy_st.phase == ops::OpPhase::Failed && denied_copy_st.failed_items == 1 &&
+              denied_copy_st.failures.size() == 1 && denied_copy_st.failures.front().source == locked &&
+              Exists(denied_copy + L"\\denied_tree\\top.txt") && Exists(denied_copy + L"\\denied_tree\\open\\a.txt") &&
+              !Exists(denied_copy + L"\\denied_tree\\locked"),
+          L"copy: an unlistable subfolder fails as one item and the rest is copied");
+
+    // Into an existing folder of that name, so the move goes file by file.
+    const std::wstring denied_move = root + L"\\denied_move";
+    MakeDir(denied_move);
+    MakeDir(denied_move + L"\\denied_tree");
+    auto denied_move_st = RunOp(SimpleOp(ops::OpType::Move, {denied_src.c_str()}, denied_move.c_str()));
+    wprintf(L"[INFO] denied move: phase=%d failed=%llu listed=%zu error=%s\n", static_cast<int>(denied_move_st.phase),
+            denied_move_st.failed_items, denied_move_st.failures.size(), denied_move_st.last_error.c_str());
+    Check(denied_move_st.phase == ops::OpPhase::Failed && denied_move_st.failed_items == 1 &&
+              Exists(denied_move + L"\\denied_tree\\top.txt") && Exists(denied_move + L"\\denied_tree\\open\\a.txt") &&
+              !Exists(denied_src + L"\\top.txt") && Exists(locked) && !Exists(denied_move + L"\\denied_tree\\locked"),
+          L"move: an unlistable subfolder stays at its source and the rest is moved");
+    set_dacl(locked, L"D:(A;OICI;FA;;;WD)");
 
     g_ops.Stop();
     std::filesystem::remove_all(api(root), error);

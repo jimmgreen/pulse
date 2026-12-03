@@ -63,10 +63,10 @@ std::wstring Text(const Value& value) {
     return text;
 }
 
-bool Read(const std::wstring& key, const std::wstring& name, Value& value) {
+bool Read(const std::wstring& key, const std::wstring& name, Value& value, HKEY root = HKEY_CURRENT_USER) {
     value = {};
     HKEY handle = nullptr;
-    LONG status = RegOpenKeyExW(HKEY_CURRENT_USER, key.c_str(), 0, KEY_QUERY_VALUE, &handle);
+    LONG status = RegOpenKeyExW(root, key.c_str(), 0, KEY_QUERY_VALUE, &handle);
     if (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND) return true;
     if (status != ERROR_SUCCESS) { Fail(ShellIntegrationFailureKind::ReadError, key, name, status); return false; }
     DWORD size = 0;
@@ -176,7 +176,15 @@ std::vector<Binding> Bindings(const std::wstring& group, const std::wstring& exe
     std::wstring shell, verb, line;
     const std::wstring prefix = L"\"" + exe + L"\" " +
         (legacy_command ? std::wstring() : std::wstring(shell_open_entry::kArgument) + L" ");
-    if (group == L"WinE") {
+    if (group == L"DriveExplore") {
+        // Explicit ShellExecute("explore", drive) otherwise inherits Folder's
+        // Explorer delegate. Keep a separate ownership anchor and snapshot;
+        // v1 Drive snapshots and in-flight upgrade journals have four fields.
+        const std::wstring explore = L"Software\\Classes\\Drive\\shell\\explore";
+        const auto command = explore + L"\\command";
+        return {{command, L"", String(prefix + L"\"%1\"")}, {command, L"DelegateExecute", String(L"")},
+                {explore, L"ProgrammaticAccessOnly", String(L"")}}; // no additional context-menu item
+    } else if (group == L"WinE") {
         shell = L"Software\\Classes\\CLSID\\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\\shell";
         verb = shell + L"\\opennewwindow";
         line = prefix + (legacy_command ? L"--win-e" : L"pulse:win-e");
@@ -203,9 +211,9 @@ std::vector<Binding> Bindings(const std::wstring& group, const std::wstring& exe
 }
 
 std::vector<std::wstring> Groups(ShellIntegrationKind kind) {
-    if (kind == ShellIntegrationKind::Folders) return {L"Directory", L"Drive"};
+    if (kind == ShellIntegrationKind::Folders) return {L"Directory", L"Drive", L"DriveExplore"};
     if (kind == ShellIntegrationKind::Directory) return {L"Directory"};
-    if (kind == ShellIntegrationKind::Drive) return {L"Drive"};
+    if (kind == ShellIntegrationKind::Drive) return {L"Drive", L"DriveExplore"};
     if (kind == ShellIntegrationKind::RecycleBin) return {L"RecycleBin"};
     return {kind == ShellIntegrationKind::WinE ? L"WinE" : L"ThisPc"};
 }
@@ -444,10 +452,11 @@ void RollbackUpgrade(const std::wstring& group, const UpgradeJournal& journal) {
         WriteDurable(key, L"UpgradeJournal", Value{});
 }
 
-bool ApplyGroup(const std::wstring& group, const std::wstring& exe, bool on) {
+bool ApplyGroup(const std::wstring& group, const std::wstring& exe, bool on, bool require_absent = false) {
     const auto journal_key = std::wstring(kBackupRoot) + group;
     Value pending_journal;
     if (!Read(journal_key, L"UpgradeJournal", pending_journal)) return false;
+    if (require_absent && pending_journal.exists) return false;
     if (pending_journal.exists) {
         UpgradeJournal journal;
         if (!DecodeUpgrade(pending_journal, Bindings(group, exe).size(), journal) ||
@@ -469,9 +478,15 @@ bool ApplyGroup(const std::wstring& group, const std::wstring& exe, bool on) {
     const std::wstring backup_key = std::wstring(kBackupRoot) + group;
     Value stored;
     if (!Read(backup_key, L"Snapshot", stored)) return false;
+    if (require_absent && (stored.exists || std::any_of(current.begin(), current.end(),
+            [](const Value& value) { return value.exists; }))) return false;
     Snapshot previous;
     const bool valid = Decode(stored, bindings.size(), previous);
-    const bool command_ours = ShellCommandTargetsExecutable(Text(current[0]), exe);
+    // DriveExplore did not exist in pre-snapshot releases. A user-authored
+    // verb can launch this same binary with different arguments.
+    if (group == L"DriveExplore" && !valid && !on) return !stored.exists;
+    const bool command_ours = (group != L"DriveExplore" || valid) &&
+        ShellCommandTargetsExecutable(Text(current[0]), exe);
     // The snapshot proves Pulse wrote the command in place, possibly another
     // copy of it (an older install folder, a portable or development build):
     // turning off or uninstalling this copy gives that back too, and turning on
@@ -570,6 +585,40 @@ bool ApplyGroup(const std::wstring& group, const std::wstring& exe, bool on) {
     return ok;
 }
 
+bool GroupActive(const std::wstring& group, const std::wstring& exe) {
+    const auto bindings = Bindings(group, exe);
+    for (size_t i = 0; i < bindings.size(); ++i) {
+        const auto& binding = bindings[i];
+        Value actual;
+        if (!Read(binding.key, binding.name, actual)) return false;
+        if (!SameValue(actual, binding.desired) &&
+            (i != 0 || !SameValue(actual, Bindings(group, exe, true).front().desired))) return false;
+    }
+    return !DefaultOpenVerbHidden(group);
+}
+
+bool KeyAbsent(HKEY root, const std::wstring& path) {
+    HKEY key = nullptr;
+    const LONG status = RegOpenKeyExW(root, path.c_str(), 0, KEY_QUERY_VALUE, &key);
+    if (key) RegCloseKey(key);
+    return status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND;
+}
+
+bool MachineFolderExploreIsStock(const std::wstring& verb) {
+    if (KeyAbsent(HKEY_LOCAL_MACHINE, verb)) return true;
+    // Only shadow the built-in Explorer delegate, not an application that
+    // registered a machine-wide inherited explore handler.
+    Value value;
+    for (const auto* name : {L"ExplorerCommandHandler", L"DelegateExecute", L"SubCommands", L"ExtendedSubCommandsKey"})
+        if (!Read(verb, name, value, HKEY_LOCAL_MACHINE) || value.exists) return false;
+    if (!KeyAbsent(HKEY_LOCAL_MACHINE, verb + L"\\DropTarget") ||
+        !KeyAbsent(HKEY_LOCAL_MACHINE, verb + L"\\ddeexec")) return false;
+    const auto command = verb + L"\\command";
+    return Read(command, L"", value, HKEY_LOCAL_MACHINE) && !value.exists &&
+        Read(command, L"DelegateExecute", value, HKEY_LOCAL_MACHINE) &&
+        CompareStringOrdinal(Text(value).c_str(), -1, L"{11dbb47c-a525-400b-9e80-a54615a090c0}", -1, TRUE) == CSTR_EQUAL;
+}
+
 } // namespace
 
 bool ShellCommandTargetsExecutable(const std::wstring& command, const std::wstring& exe) {
@@ -606,7 +655,7 @@ std::wstring ShellIntegrationCommandExecutable(ShellIntegrationKind kind) {
     return command.substr(start, end - start);
 }
 
-bool ApplyShellIntegration(ShellIntegrationKind kind, const std::wstring& exe, bool on) {
+bool ApplyShellIntegration(ShellIntegrationKind kind, const std::wstring& exe, bool on, bool compatibility_upgrade) {
     t_failure = {};
     if (exe.empty()) { t_failure.kind = ShellIntegrationFailureKind::Unknown; return false; }
     // Do not record damaged legacy overrides as the next "original" state.
@@ -621,6 +670,16 @@ bool ApplyShellIntegration(ShellIntegrationKind kind, const std::wstring& exe, b
     } recording;
     bool ok = true;
     for (const auto& group : Groups(kind)) {
+        if (group == L"DriveExplore" && on) {
+            if (!ok) continue;
+            if (compatibility_upgrade) {
+                bool changed = false;
+                ok = MigrateDriveExplore(exe, true, changed) && GroupActive(group, exe);
+                if (!ok) Fail(ShellIntegrationFailureKind::ChangedByOther, Bindings(group, exe).front().key);
+                continue;
+            }
+        }
+        if (compatibility_upgrade && on && GroupActive(group, exe)) continue;
         const bool applied = ApplyGroup(group, exe, on) && (!on || UnhideDefaultOpenVerb(group));
         if (!applied && t_failure.kind == ShellIntegrationFailureKind::None) {
             t_failure.kind = ShellIntegrationFailureKind::Unknown;
@@ -659,19 +718,25 @@ bool MigrateLegacyWinECommand(const std::wstring& exe) {
     return ApplyShellIntegration(ShellIntegrationKind::WinE, exe, true);
 }
 
+bool MigrateDriveExplore(const std::wstring& exe, bool folder_scope, bool& changed) {
+    changed = false;
+    if (exe.empty()) return false;
+    if (!folder_scope || !GroupActive(L"Drive", exe)) return true;
+    // This is a capability added to an already active Drive registration, not
+    // permission to repair drift or replace an existing verb on startup.
+    const std::wstring verb = L"Software\\Classes\\Drive\\shell\\explore";
+    const std::wstring inherited = L"Software\\Classes\\Folder\\shell\\explore";
+    if (!KeyAbsent(HKEY_CURRENT_USER, std::wstring(kBackupRoot) + L"DriveExplore") ||
+        !KeyAbsent(HKEY_CURRENT_USER, verb) || !KeyAbsent(HKEY_LOCAL_MACHINE, verb) ||
+        !KeyAbsent(HKEY_CURRENT_USER, inherited) || !MachineFolderExploreIsStock(inherited)) return true;
+    changed = ApplyGroup(L"DriveExplore", exe, true, true);
+    return changed;
+}
+
 bool ReadShellIntegration(ShellIntegrationKind kind, const std::wstring& exe) {
     if (exe.empty()) return false;
-    for (const auto& group : Groups(kind)) {
-        const auto bindings = Bindings(group, exe);
-        for (size_t i = 0; i < bindings.size(); ++i) {
-            const auto& binding = bindings[i];
-            Value actual;
-            if (!Read(binding.key, binding.name, actual)) return false;
-            if (!SameValue(actual, binding.desired) &&
-                (i != 0 || !SameValue(actual, Bindings(group, exe, true).front().desired))) return false;
-        }
-        if (DefaultOpenVerbHidden(group)) return false;
-    }
+    for (const auto& group : Groups(kind))
+        if (!GroupActive(group, exe)) return false;
     return true;
 }
 
@@ -686,7 +751,7 @@ bool HasShellIntegrationOwnership(ShellIntegrationKind kind, const std::wstring&
         const auto& binding = bindings.front();
         Value actual;
         if (!Read(binding.key, binding.name, actual)) continue;
-        if (ShellCommandTargetsExecutable(Text(actual), exe)) return true;
+        if (group != L"DriveExplore" && ShellCommandTargetsExecutable(Text(actual), exe)) return true;
         Value stored;
         Snapshot snapshot;
         const bool proven = Read(std::wstring(kBackupRoot) + group, L"Snapshot", stored) &&
@@ -783,6 +848,7 @@ bool PrepareShellIntegrationUpgrade(ShellIntegrationKind kind, const std::wstrin
         const std::wstring key = std::wstring(kBackupRoot) + group;
         Value stored;
         if (!Read(key, L"Snapshot", stored)) { ok = false; continue; }
+        if (group == L"DriveExplore" && !stored.exists) continue;
         Snapshot snapshot;
         const bool valid = Decode(stored, bindings.size(), snapshot);
         if (stored.exists && (!valid || !SameValue(current[0], snapshot.written[0]))) { ok = false; continue; }
@@ -833,6 +899,10 @@ bool UpgradeShellIntegration(ShellIntegrationKind kind, const std::wstring& prev
         if (!readable) { ok = false; continue; }
         Value stored;
         if (!Read(backup_key, L"Snapshot", stored)) { ok = false; continue; }
+        // Older installers only captured Drive/open. Never manufacture explore
+        // ownership during a move. The new profile's startup migration adds it
+        // after checking configured scope and foreign verb overrides.
+        if (group == L"DriveExplore" && !stored.exists) continue;
         Snapshot snapshot;
         const bool valid = Decode(stored, old.size(), snapshot);
         if (stored.exists && !valid) { ok = false; continue; }

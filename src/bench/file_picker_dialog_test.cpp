@@ -5,6 +5,7 @@
 #include "../ui/folder_picker_dialog.h"
 #include "picker_interaction_test_api.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -188,12 +189,13 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
     const bool blank_click = argc == 2 && std::wstring_view(argv[1]) == L"--blank-click";
     const bool create_selection = argc == 2 && std::wstring_view(argv[1]) == L"--create-selection";
     const bool input_surfaces = argc == 2 && std::wstring_view(argv[1]) == L"--input-surfaces";
-    if (!create_selection && !blank_click && !mockup_panels && !owner_focus && !save && !outcomes && !input_surfaces && (argc != 2 || std::wstring_view(argv[1]) != L"--interaction")) {
-        std::puts("Use --interaction, --input-surfaces, --outcomes or --owner-focus for scoped file picker regression cases.");
+    const bool checkboxes = argc == 2 && std::wstring_view(argv[1]) == L"--checkboxes";
+    if (!checkboxes && !create_selection && !blank_click && !mockup_panels && !owner_focus && !save && !outcomes && !input_surfaces && (argc != 2 || std::wstring_view(argv[1]) != L"--interaction")) {
+        std::puts("Use --interaction, --input-surfaces, --checkboxes, --outcomes or --owner-focus for scoped file picker regression cases.");
         return 2;
     }
     // Surface regression runs without activating any window on the user's desktop.
-    if ((owner_focus && !owner_focus_interactive) || create_selection || blank_click || input_surfaces || outcomes || (save && !save_interactive)) {
+    if ((owner_focus && !owner_focus_interactive) || checkboxes || create_selection || blank_click || input_surfaces || outcomes || (save && !save_interactive)) {
         const auto name = L"PulsePickerInputs_" + std::to_wstring(GetCurrentProcessId());
         HDESK desktop = CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
         if (!desktop || !SetThreadDesktop(desktop)) return 3;
@@ -300,6 +302,293 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
                 });
                 check("open/save creation finishes without accepting or navigating into the result",
                     outcome.driven && outcome.status == FilePickerStatus::Cancelled);
+            }
+            CoUninitialize();
+            return failures ? 1 : 0;
+        }
+        if (checkboxes) {
+            // Item check boxes in the real multi-select Open and Browse pickers:
+            // only returnable rows carry one, each toggles its own row (tree
+            // children included), the header box selects/clears them, and the
+            // ticked rows are what the dialog returns.
+            wchar_t snapshot_base[32768]{};
+            const bool snapshots = GetEnvironmentVariableW(L"PULSE_PICKER_TEST_SNAPSHOT", snapshot_base, 32768) != 0;
+            const auto root = fixture.root / L"checks";
+            for (const auto* dir : {L"FolderA\\Sub", L"FolderB", L"FolderC"}) std::filesystem::create_directories(root / dir);
+            for (const auto* name : {L"f1.txt", L"f2.txt", L"f3.txt", L"FolderA\\a1.txt", L"FolderA\\a2.txt", L"FolderA\\Sub\\s1.txt"})
+                std::ofstream(root / name) << "x";
+            for (const auto mode : {PickerMode::File, PickerMode::Folder}) {
+                const bool browse = mode == PickerMode::Folder;
+                const wchar_t* tag = browse ? L"browse" : L"open";
+                std::printf("[CHECKBOXES] %ls\n", tag);
+                FolderPickerSpec spec; spec.mode = mode; spec.initial_path = root.wstring();
+                spec.persist_layout = false; spec.allow_multiselect = true;
+                const std::vector<std::filesystem::path> top = browse
+                    ? std::vector<std::filesystem::path>{root / L"FolderA", root / L"FolderB", root / L"FolderC"}
+                    : std::vector<std::filesystem::path>{root / L"f1.txt", root / L"f2.txt", root / L"f3.txt"};
+                const std::vector<std::filesystem::path> tree_range = browse
+                    ? std::vector<std::filesystem::path>{root / L"FolderA" / L"Sub", root / L"FolderB", root / L"FolderC"}
+                    : std::vector<std::filesystem::path>{root / L"FolderA" / L"a1.txt", root / L"FolderA" / L"a2.txt", root / L"f1.txt", root / L"f2.txt"};
+                const std::vector<std::filesystem::path> expected = browse
+                    ? std::vector<std::filesystem::path>{root / L"FolderA" / L"Sub", root / L"FolderB"}
+                    : std::vector<std::filesystem::path>{root / L"FolderA" / L"a1.txt", root / L"f2.txt"};
+                const std::filesystem::path non_returnable = browse ? (root / L"f1.txt") : (root / L"FolderA");
+                const auto outcome = Run(spec, [&](HWND hwnd, const std::atomic<bool>& done) {
+                    PickerInteractionTest query;
+                    const auto read = [&] {
+                        query = {}; query.inspect_checks = true;
+                        return Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&query)) && query.ready;
+                    };
+                    if (!Until(read, done)) return false;
+                    PickerViewSwitchTest request; request.begin = true; request.mode = static_cast<int>(ViewMode::Details);
+                    if (!Send(hwnd, kPickerViewSwitchTestMessage, 0, reinterpret_cast<LPARAM>(&request)) || !Until(read, done)) return false;
+                    const auto find = [&](const std::filesystem::path& path) {
+                        for (size_t i = 0; i < query.row_paths.size(); ++i)
+                            if (SamePickerPath(query.row_paths[i], path.wstring())) return static_cast<int>(i);
+                        return -1;
+                    };
+                    const auto selected_are = [&](const std::vector<std::filesystem::path>& paths) {
+                        if (query.selected_paths.size() != paths.size()) return false;
+                        for (const auto& path : paths)
+                            if (std::none_of(query.selected_paths.begin(), query.selected_paths.end(),
+                                    [&](const std::wstring& item) { return SamePickerPath(item, path.wstring()); })) return false;
+                        return true;
+                    };
+                    const auto dump = [&](const wchar_t* step) {
+                        std::printf("[DIAG] %ls %ls header=%ld,%ld checkable=%d checked=%d tags=%d gutter=%.1f hover=%d/%d chosen=%ls\n",
+                            tag, step, query.header_check.x, query.header_check.y, query.checkable_count,
+                            query.checked_count, query.selected_tag_count, query.check_gutter_dip,
+                            query.hover_row, query.hover_pane, query.chosen.c_str());
+                        for (size_t i = 0; i < query.row_paths.size(); ++i)
+                            std::printf("[DIAG]   %zu %ls folder=%d depth=%d box=%ld,%ld owner=%d\n", i,
+                                std::filesystem::path(query.row_paths[i]).filename().c_str(), query.row_folders[i] ? 1 : 0,
+                                query.row_depths[i], query.row_checks[i].x, query.row_checks[i].y, query.row_check_owners[i]);
+                        for (const auto& path : query.selected_paths) std::printf("[DIAG]   selected %ls\n", path.c_str());
+                        std::fflush(stdout);
+                    };
+                    const auto snapshot = [&](const wchar_t* step) {
+                        if (!snapshots) return;
+                        const auto path = std::wstring(snapshot_base) + L"-" + tag + L"-" + step + L".png";
+                        SetPropW(hwnd, L"Pulse.PickerTestSnapshot", const_cast<wchar_t*>(path.c_str()));
+                        Send(hwnd, WM_PAINT);
+                        RemovePropW(hwnd, L"Pulse.PickerTestSnapshot");
+                        check("check box visual capture exists", std::filesystem::exists(path));
+                    };
+                    // Boxes sit on returnable rows only and each toggles the row it is drawn on.
+                    const auto boxes_match_rows = [&] {
+                        bool ok = !query.row_paths.empty();
+                        for (size_t i = 0; i < query.row_paths.size(); ++i) {
+                            const bool want = query.row_depths[i] >= 0 && (browse ? query.row_folders[i] : !query.row_folders[i]);
+                            const bool has = query.row_check_owners[i] >= 0;
+                            if (want != has || (has && query.row_check_owners[i] != static_cast<int>(i))) ok = false;
+                        }
+                        return ok;
+                    };
+                    const auto click = [&](POINT at, bool shift) {
+                        PickerInteractionTest press; press.command = 42; press.item = at; press.shift = shift;
+                        return Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&press));
+                    };
+                    const auto hover = [&](POINT at) {
+                        query = {}; query.command = 43; query.item = at; query.inspect_checks = true;
+                        return Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&query)) && query.ready;
+                    };
+                    const auto tick = [&](const std::filesystem::path& path, bool shift) {
+                        const int row = find(path);
+                        return row >= 0 && query.row_checks[static_cast<size_t>(row)].x >= 0 &&
+                            click(query.row_checks[static_cast<size_t>(row)], shift);
+                    };
+                    const auto expect = [&](const char* name, const std::vector<std::filesystem::path>& paths) {
+                        const bool pass = Until([&] { return read() && selected_are(paths) &&
+                            query.checked_count == static_cast<int>(paths.size()); }, done);
+                        check(name, pass);
+                        if (!pass) dump(L"failure");
+                        return pass;
+                    };
+                    dump(L"initial");
+                    check("only returnable rows carry a check box, each on its own row", boxes_match_rows());
+                    check("header select-all box is present", query.header_check.x >= 0 &&
+                        query.checkable_count == static_cast<int>(top.size()));
+                    if (query.header_check.x < 0) return false;
+                    // Hovering a row check box keeps that row hovered; hovering the header check box lights pane 0.
+                    const int first_row = find(top.front());
+                    const POINT first_box = first_row >= 0 ? query.row_checks[static_cast<size_t>(first_row)] : POINT{-1, -1};
+                    const POINT header_box = query.header_check;
+                    if (first_row < 0 || !hover(first_box)) return false;
+                    check("hovering RowCheck keeps row hovered", query.hover_row == first_row);
+                    if (!hover(header_box)) return false;
+                    check("hovering HeaderCheck sets hover_pane to pane 0", query.hover_pane == 0);
+                    if (!click(query.header_check, false) || !expect("header box ticks every returnable row", top)) return false;
+                    check("select-all shows footer selection tags and count",
+                        query.selected_tag_count == static_cast<int>(top.size()) &&
+                        query.primary_text.find(L"(" + std::to_wstring(top.size()) + L")") != std::wstring::npos);
+                    if (!click(query.header_check, false) || !expect("header box again clears them", {})) return false;
+                    if (browse) {
+                        check("browse uncheck-all reverts chosen to current directory",
+                            SamePickerPath(query.chosen, root.wstring()) && query.selected_tag_count == 0);
+                    }
+                    // Ctrl+A selects all returnable rows in both Open and Browse.
+                    PickerInteractionTest select_all; select_all.key = 'A'; select_all.ctrl = true;
+                    if (!Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&select_all)) ||
+                        !expect("Ctrl+A ticks every returnable row", top)) return false;
+                    if (!click(query.header_check, false) || !expect("header box clears Ctrl+A selection", {})) return false;
+                    // In Open mode, clicking a non-returnable row body then ticking a check box drops the non-returnable row.
+                    const int non_ret_row = find(non_returnable);
+                    if (non_ret_row >= 0) {
+                        if (!click(query.row_bodies[static_cast<size_t>(non_ret_row)], false) ||
+                            !Until([&] { return read() && selected_are({non_returnable}); }, done)) {
+                            check("clicking non-returnable row selects it", false); dump(L"non-ret-failure"); return false;
+                        }
+                        if (!tick(top.front(), false) || !expect("ticking a row box drops prior non-returnable selection", {top.front()})) return false;
+                    } else {
+                        if (!tick(top.front(), false) || !expect("first row box ticks that row", {top.front()})) return false;
+                    }
+                    if (!tick(top.back(), false) || !expect("second row box adds without Ctrl", {top.front(), top.back()})) return false;
+                    check("two checked rows show two footer tags and (2) on primary button",
+                        query.selected_tag_count == 2 && query.primary_text.find(L"(2)") != std::wstring::npos);
+                    snapshot(L"two");
+                    if (!click(query.header_check, false) || !expect("partial header box completes the selection", top)) return false;
+                    if (!click(query.header_check, false) || !expect("header box clears the completed selection", {})) return false;
+                    if (!tick(top.front(), false) || !tick(top.back(), true) ||
+                        !expect("Shift box range ticks returnable rows only", top)) return false;
+                    if (!click(query.header_check, false) || !expect("header box clears the range", {})) return false;
+                    // Icon grid must not accept hidden check-box clicks when unhovered/unselected,
+                    // and must reveal and keep the box hovered once the tile is hovered.
+                    if (!browse) {
+                        PickerViewSwitchTest icons; icons.begin = true; icons.mode = static_cast<int>(ViewMode::MediumIcons);
+                        if (!Send(hwnd, kPickerViewSwitchTestMessage, 0, reinterpret_cast<LPARAM>(&icons)) || !Until(read, done)) return false;
+                        if (query.blank_ready) hover(query.blank);
+                        const int icon_row = find(top.front());
+                        check("icon grid hides RowCheck hit-test on unselected unhovered tile",
+                            icon_row >= 0 && query.row_check_owners[static_cast<size_t>(icon_row)] < 0);
+                        if (icon_row >= 0 && hover(query.row_bodies[static_cast<size_t>(icon_row)])) {
+                            const bool revealed = query.hover_row == icon_row &&
+                                query.row_check_owners[static_cast<size_t>(icon_row)] == icon_row;
+                            check("icon grid reveals RowCheck when tile is hovered", revealed);
+                            if (revealed && hover(query.row_checks[static_cast<size_t>(icon_row)])) {
+                                check("icon grid keeps tile hovered when moving onto RowCheck", query.hover_row == icon_row);
+                            }
+                        }
+                        if (!Send(hwnd, kPickerViewSwitchTestMessage, 0, reinterpret_cast<LPARAM>(&request)) || !Until(read, done)) return false;
+                        check("switching view mode after clearing checks keeps selection empty",
+                            query.checked_count == 0 && query.selected_paths.empty());
+                    }
+                    PickerInteractionTest toggle; toggle.command = 41; toggle.tree_toggle = (root / L"FolderA").wstring();
+                    if (!Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&toggle)) ||
+                        !Until([&] { return read() && query.tree_ready && find(expected.front()) >= 0; }, done)) {
+                        check("FolderA expands inline", false); dump(L"tree-failure"); return false;
+                    }
+                    dump(L"tree");
+                    check("expanded tree: boxes on returnable child rows, each on its own row", boxes_match_rows());
+                    // Shift-ticking across expanded tree children and top-level siblings skips non-returnable rows.
+                    if (!tick(tree_range.front(), false) || !tick(tree_range.back(), true) ||
+                        !expect("expanded tree Shift box range skips non-returnable rows", tree_range)) return false;
+                    // Clear all via header box (complete then clear if partial).
+                    if (!click(query.header_check, false) || !read()) return false;
+                    if (query.checked_count > 0 && (!click(query.header_check, false) || !expect("header box clears expanded tree selection", {}))) return false;
+                    if (!tick(expected.front(), false) || !tick(expected.back(), false) ||
+                        !expect("tree child and top-level boxes tick exactly those rows", expected)) return false;
+                    snapshot(L"tree");
+                    const POINT primary{(query.primary.left + query.primary.right) / 2, (query.primary.top + query.primary.bottom) / 2};
+                    const LPARAM at = MAKELPARAM(primary.x, primary.y);
+                    return Send(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, at) && Send(hwnd, WM_LBUTTONUP, 0, at);
+                });
+                bool returned = outcome.driven && outcome.picked && outcome.result.paths.size() == expected.size();
+                for (const auto& path : expected)
+                    if (std::none_of(outcome.result.paths.begin(), outcome.result.paths.end(),
+                            [&](const std::wstring& item) { return SamePickerPath(item, path.wstring()); })) returned = false;
+                for (const auto& path : outcome.result.paths) std::printf("[DIAG] %ls returned %ls\n", tag, path.c_str());
+                std::printf("[DIAG] %ls driven=%d status=%d error=%lu\n", tag, outcome.driven ? 1 : 0,
+                    static_cast<int>(outcome.status), outcome.error);
+                check("dialog returns exactly the ticked rows", returned);
+            }
+            // Sub-case 1: folder-only directory in multi-select Open omits both header box and 24-DIP gutter.
+            {
+                const auto folders_only = fixture.root / L"checks_folders_only";
+                std::filesystem::create_directories(folders_only / L"Dir1");
+                std::filesystem::create_directories(folders_only / L"Dir2");
+                FolderPickerSpec spec; spec.mode = PickerMode::File; spec.initial_path = folders_only.wstring();
+                spec.persist_layout = false; spec.allow_multiselect = true;
+                const auto outcome = Run(spec, [&](HWND hwnd, const std::atomic<bool>& done) {
+                    PickerInteractionTest query;
+                    const auto read = [&] {
+                        query = {}; query.inspect_checks = true;
+                        return Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&query)) && query.ready;
+                    };
+                    if (!Until(read, done)) return false;
+                    PickerViewSwitchTest request; request.begin = true; request.mode = static_cast<int>(ViewMode::Details);
+                    if (!Send(hwnd, kPickerViewSwitchTestMessage, 0, reinterpret_cast<LPARAM>(&request)) || !Until(read, done)) return false;
+                    check("folder-only Open picker has zero checkable rows, no header box, and zero check gutter",
+                        query.checkable_count == 0 && query.header_check.x < 0 && query.check_gutter_dip == 0.0f);
+                    if (snapshots) {
+                        const auto path = std::wstring(snapshot_base) + L"-open-folders-only.png";
+                        SetPropW(hwnd, L"Pulse.PickerTestSnapshot", const_cast<wchar_t*>(path.c_str()));
+                        Send(hwnd, WM_PAINT);
+                        RemovePropW(hwnd, L"Pulse.PickerTestSnapshot");
+                    }
+                    return PostMessageW(hwnd, WM_CLOSE, 0, 0) != FALSE;
+                });
+                check("folder-only Open picker closes cleanly", outcome.driven && outcome.status == FilePickerStatus::Cancelled);
+            }
+            // Sub-case 2: 1 folder + 1 file in Open multi-select — click folder, Ctrl+A, Enter returns the file.
+            {
+                const auto one_each = fixture.root / L"checks_one_each";
+                std::filesystem::create_directories(one_each / L"Dir1");
+                std::ofstream(one_each / L"only.txt") << "x";
+                FolderPickerSpec spec; spec.mode = PickerMode::File; spec.initial_path = one_each.wstring();
+                spec.persist_layout = false; spec.allow_multiselect = true;
+                const auto outcome = Run(spec, [&](HWND hwnd, const std::atomic<bool>& done) {
+                    PickerInteractionTest query;
+                    const auto read = [&] {
+                        query = {}; query.inspect_checks = true;
+                        return Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&query)) && query.ready;
+                    };
+                    if (!Until(read, done)) return false;
+                    PickerViewSwitchTest request; request.begin = true; request.mode = static_cast<int>(ViewMode::Details);
+                    if (!Send(hwnd, kPickerViewSwitchTestMessage, 0, reinterpret_cast<LPARAM>(&request)) || !Until(read, done)) return false;
+                    int dir_row = -1;
+                    for (size_t i = 0; i < query.row_paths.size(); ++i)
+                        if (SamePickerPath(query.row_paths[i], (one_each / L"Dir1").wstring())) dir_row = static_cast<int>(i);
+                    if (dir_row < 0) return false;
+                    PickerInteractionTest click_dir; click_dir.command = 42; click_dir.item = query.row_bodies[static_cast<size_t>(dir_row)];
+                    if (!Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&click_dir)) || !Until(read, done)) return false;
+                    PickerInteractionTest select_all; select_all.key = 'A'; select_all.ctrl = true;
+                    if (!Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&select_all)) ||
+                        !Until([&] { return read() && query.selected_paths.size() == 1 &&
+                            SamePickerPath(query.selected_paths[0], (one_each / L"only.txt").wstring()); }, done)) return false;
+                    PickerInteractionTest enter; enter.key = VK_RETURN;
+                    return Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&enter));
+                });
+                check("1-folder + 1-file Ctrl+A then Enter returns the file instead of opening the folder",
+                    HasPaths(outcome, {(one_each / L"only.txt").wstring()}));
+            }
+            // Sub-case 3: Browse multi-select — tick FolderA then untick it, click Primary returns root (not FolderA).
+            {
+                FolderPickerSpec spec; spec.mode = PickerMode::Folder; spec.initial_path = root.wstring();
+                spec.persist_layout = false; spec.allow_multiselect = true;
+                const auto outcome = Run(spec, [&](HWND hwnd, const std::atomic<bool>& done) {
+                    PickerInteractionTest query;
+                    const auto read = [&] {
+                        query = {}; query.inspect_checks = true;
+                        return Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&query)) && query.ready;
+                    };
+                    if (!Until(read, done)) return false;
+                    PickerViewSwitchTest request; request.begin = true; request.mode = static_cast<int>(ViewMode::Details);
+                    if (!Send(hwnd, kPickerViewSwitchTestMessage, 0, reinterpret_cast<LPARAM>(&request)) || !Until(read, done)) return false;
+                    int fa = -1;
+                    for (size_t i = 0; i < query.row_paths.size(); ++i)
+                        if (SamePickerPath(query.row_paths[i], (root / L"FolderA").wstring())) fa = static_cast<int>(i);
+                    if (fa < 0 || query.row_checks[static_cast<size_t>(fa)].x < 0) return false;
+                    PickerInteractionTest press; press.command = 42; press.item = query.row_checks[static_cast<size_t>(fa)];
+                    if (!Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&press)) ||
+                        !Until([&] { return read() && query.checked_count == 1; }, done)) return false;
+                    if (!Send(hwnd, kPickerInteractionTestMessage, 0, reinterpret_cast<LPARAM>(&press)) ||
+                        !Until([&] { return read() && query.checked_count == 0; }, done)) return false;
+                    const POINT primary{(query.primary.left + query.primary.right) / 2, (query.primary.top + query.primary.bottom) / 2};
+                    const LPARAM at = MAKELPARAM(primary.x, primary.y);
+                    return Send(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, at) && Send(hwnd, WM_LBUTTONUP, 0, at);
+                });
+                check("browse untick-all then confirm returns current directory, not unchecked folder",
+                    HasPaths(outcome, {root.wstring()}));
             }
             CoUninitialize();
             return failures ? 1 : 0;

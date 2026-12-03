@@ -52,6 +52,17 @@ DWORD ListingError(const std::wstring& path, DWORD enumeration_error) {
     return enumeration_error ? enumeration_error : ERROR_READ_FAULT;
 }
 
+// "\\server", "\\server\" or "\\?\UNC\server": one host's share list. Listing
+// enumerates the shares like the main window; nothing at this level is a
+// file-system object, so selections there still fail validation.
+bool IsServerRoot(std::wstring_view path) {
+    if (path.size() > 8 && _wcsnicmp(path.data(), L"\\\\?\\UNC\\", 8) == 0) path.remove_prefix(8);
+    else if (path.starts_with(L"\\\\")) path.remove_prefix(2);
+    else return false;
+    if (!path.empty() && path.back() == L'\\') path.remove_suffix(1);
+    return !path.empty() && path.front() != L'.' && path.find_first_of(L"\\/:*?\"<>|") == path.npos;
+}
+
 // Probe only directory admission, on the existing worker. Enumeration and
 // access validation retain their original paths and cancellation generation.
 DWORD ProbeFolder(const std::wstring& path, const std::function<bool()>& cancelled, const PickerOptions& options) {
@@ -72,6 +83,7 @@ DWORD ProbeFolder(const std::wstring& path, const std::function<bool()>& cancell
         if (cancelled()) return ERROR_CANCELLED;
         return FAILED(hr) ? picker_shell::Error(hr) : (attributes & SFGAO_FOLDER) ? ERROR_SUCCESS : ERROR_DIRECTORY;
     }
+    if (IsServerRoot(path)) return ERROR_SUCCESS;
     picker_user_storage::Path storage;
     if (!picker_user_storage::Parse(path, storage)) return ERROR_NOT_SUPPORTED;
     const DWORD admission = picker_user_storage::CheckAncestors(storage, false,

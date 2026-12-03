@@ -1,5 +1,6 @@
 #include "dialog_adaptive_attach.h"
 #include "json_value.h"
+#include "takeover_exclusions.h"
 #include <tlhelp32.h>
 #include <algorithm>
 #include <array>
@@ -323,6 +324,8 @@ bool IsExcludedExecutable(const std::wstring& image_path,
         // rejected at token-binding time, while system/runtime/shell packages stay excluded.
         if (IsExcludedWindowsAppsPackage(image_path)) return true;
         if (ContainsCaseInsensitive(image_path, L"\\Windows Defender\\")) return true;
+        // Antivirus / endpoint protection: never attached, scanned or opened for writing.
+        if (takeover_exclusions::IsBuiltInSecuritySoftware(image_path)) return true;
 
         const auto name = BasenameLower(image_path);
         static constexpr std::wstring_view kExactExcluded[] = {
@@ -444,7 +447,7 @@ bool IsNativeFileDialogWindow(HWND hwnd) noexcept {
             p.has_modern_view = true;
             return FALSE;
         }
-        if (std::wcscmp(name, L"SysTreeView32") == 0 && (id == 0x3741 || id == 100 || id == 0x0064)) {
+        if (std::wcscmp(name, L"SysTreeView32") == 0 && (id == 0x3741 || id == 100)) {
             p.has_browse_tree = true;
         }
         if (id == IDOK) p.has_ok_button = true;
@@ -514,6 +517,54 @@ std::string ComputeBinaryFingerprintV2(const std::wstring& image_path) noexcept 
                             static_cast<unsigned long long>(file_version),
                             static_cast<unsigned long long>(product_version));
                         return buf;
+                    }
+                }
+                // String fallback for zero fixed versions (packers, Go/Rust, etc.):
+                // ProductName/CompanyName/FileDescription/FileVersion strings are stable
+                // across same-version patches, unlike size+mtime. Only used when fixed
+                // versions are 0, so existing v2 keys for versioned binaries are unchanged.
+                {
+                    WORD* trans = nullptr;
+                    UINT trans_len = 0;
+                    if (VerQueryValueW(data.data(), L"\\VarFileInfo\\Translation", reinterpret_cast<void**>(&trans), &trans_len) &&
+                        trans && trans_len >= sizeof(WORD)) {
+                        const WORD lang = trans[0];
+                        const WORD cp = trans_len >= 4 ? trans[1] : 0x04b0;
+                        auto query = [&](const wchar_t* name) -> std::wstring {
+                            wchar_t sub[160]{};
+                            swprintf_s(sub, L"\\StringFileInfo\\%04x%04x\\%s", lang, cp, name);
+                            LPVOID val = nullptr;
+                            UINT val_len = 0;
+                            if (!VerQueryValueW(data.data(), sub, &val, &val_len) || !val || !val_len) return std::wstring{};
+                            const wchar_t* text = static_cast<const wchar_t*>(val);
+                            size_t max_chars = val_len / sizeof(wchar_t);
+                            if (max_chars > 512) max_chars = 512;
+                            size_t len = 0;
+                            while (len < max_chars && text[len]) ++len;
+                            std::wstring out(text, len);
+                            const size_t b = out.find_first_not_of(L" \t\r\n");
+                            const size_t e = out.find_last_not_of(L" \t\r\n");
+                            if (b == std::wstring::npos) return std::wstring{};
+                            return out.substr(b, e - b + 1);
+                        };
+                        std::wstring combined;
+                        for (const wchar_t* name : {L"ProductName", L"CompanyName", L"FileDescription", L"FileVersion"}) {
+                            std::wstring s = query(name);
+                            if (!s.empty()) {
+                                for (auto& ch : s) {
+                                    if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+                                }
+                                if (!combined.empty()) combined += L"|";
+                                combined += s;
+                            }
+                        }
+                        if (!combined.empty()) {
+                            char buf[80]{};
+                            std::snprintf(buf, sizeof(buf), "v2s-%016llx-%016llx",
+                                static_cast<unsigned long long>(LowerPathHash(image_path)),
+                                static_cast<unsigned long long>(Fnv1a64(combined)));
+                            return buf;
+                        }
                     }
                 }
             }

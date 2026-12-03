@@ -1802,7 +1802,7 @@ void TestLiquidGlassMaterialPersistenceAndDowngrade() {
     CHECK(downgraded.settings.default_material == CardMaterial::Acrylic);
     CHECK(downgraded.settings.glass_dispersion == 20);
     CHECK(downgraded.settings.glass_live_rate == 2);
-    CHECK(downgraded.settings.glass_ior_x100 == 240);
+    CHECK(downgraded.settings.glass_ior_x100 == 400);
     CHECK(downgraded.settings.glass_glare_angle == -180);
     CHECK(downgraded.groups.size() == 1 && downgraded.groups[0].material == CardMaterial::FollowHost);
     CHECK(downgraded.tiles.size() == 1 && downgraded.tiles[0].material == CardMaterial::FollowHost);
@@ -1811,7 +1811,7 @@ void TestLiquidGlassMaterialPersistenceAndDowngrade() {
         "{\"schema_version\":3,\"settings\":{\"glass_disp_gain\":99}}";
     DesktopModelState clamped{};
     CHECK(DeserializeModelStateJson(overrange_gain_json, clamped));
-    CHECK(clamped.settings.glass_dispersion == 35);
+    CHECK(clamped.settings.glass_dispersion == 50);
 }
 
 } // namespace

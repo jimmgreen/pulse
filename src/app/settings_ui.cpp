@@ -23,6 +23,9 @@
 #include "download_source_probe.h"
 #include "ai_assistant_settings.h"
 #include "update_transport.h"
+#include "theme_packs.h"
+#include "theme_pack_apply.h"
+#include "icon_themes.h"
 #include "../ui/ui_renderer.h"
 #include <shellapi.h>
 #include <shlobj.h>
@@ -66,7 +69,7 @@ int Dropdown(AppState& s, int index, std::vector<ui::FluentMenuItem> items) {
 struct SettingDestination { I title;int page;unsigned expanded; };
 constexpr SettingDestination destinations[]={
     // 0 外观
-    {I::SettingsTheme,0,0},{I::SettingsThemeColor,0,0},{I::AccentCustomTitle,0,32},{I::SettingsWindowEffect,0,0},{I::SettingsFrameLook,0,0},{I::MenuAcrylic,0,0},
+    {I::SettingsTheme,0,0},{I::SettingsThemePack,0,0},{I::SettingsIconTheme,0,0},{I::SettingsThemeColor,0,0},{I::AccentCustomTitle,0,32},{I::SettingsWindowEffect,0,0},{I::SettingsFrameLook,0,0},{I::MenuAcrylic,0,0},
     {I::SettingsWallpaper,0,0},{I::SettingsWallpaperLook,0,0},{I::SettingsWallpaperBlur,0,0},
     {I::SettingsLanguage,0,0},{I::SettingsTextRender,0,0},{I::SettingsUiFontSize,0,0},
     {I::NativeExtensionSettingsTitle,ui::kSettingsPageNativeExtensions,0},
@@ -80,7 +83,7 @@ constexpr SettingDestination destinations[]={
     {I::SettingsDoubleClickInterval,9,0},{I::SettingsClickOpen,9,0},{I::SettingsItemCheckboxes,9,0},{I::SettingsBlankClickBack,9,0},
     {I::SettingsShowHidden,9,0},{I::SettingsShowProtected,9,0},{I::SettingsFolderSort,9,0},
     {I::SettingsRowHeight,9,0},{I::ListZebraRows,9,0},{I::ListSmartDate,9,0},{I::ListSizeBar,9,0},{I::ListTagNameColor,9,0},
-    {I::ListSelectionOutline,9,0},{I::ListThumbnailBadges,9,0},{I::MediaColumnsTitle,9,0},{I::ThumbCache,9,0},{I::AliasMark,9,0},{I::SettingsTreeSticky,9,0},{I::SettingsScrollPastEnd,9,0},
+    {I::ListSelectionOutline,9,0},{I::ListThumbnailBadges,9,0},{I::MediaColumnsTitle,9,0},{I::FolderCardStyle,9,0},{I::FolderCardLook,9,0},{I::FolderCardPhotos,9,0},{I::FolderCardGlass,9,0},{I::FolderCardTags,9,0},{I::FolderCardFan,9,0},{I::ThumbCache,9,0},{I::AliasMark,9,0},{I::SettingsTreeSticky,9,0},{I::SettingsScrollPastEnd,9,0},
     {I::ListMtimeHint,9,0},{I::ListMtimeRange,9,0},{I::ListMtimePalette,9,0},{I::SyncOneDrive,9,0},{I::SyncSvn,9,0},
     // 10 标签页与窗口
     {I::SettingsOpenPulseIcon,10,0},
@@ -89,17 +92,17 @@ constexpr SettingDestination destinations[]={
     {I::SettingsArrangeGap,10,0},
     {I::SettingsTabActiveStyle,10,0},{I::SettingsTabLayout,10,0},{I::SettingsTabRows,10,0},
     {I::SettingsHomeFolder,10,0},{I::SettingsStartupOpen,10,0},{I::SettingsNewTabOpen,10,0},{I::SettingsExternalOpen,10,0},
-    {I::SettingsVerticalTabs,10,0},{I::PinnedNames,10,0},{I::SettingsCloseTabDoubleClick,10,0},{I::SettingsCloseLastTab,10,0},
+    {I::SettingsVerticalTabs,10,0},{I::PinnedNames,10,0},{I::SettingsCloseTabDoubleClick,10,0},{I::SettingsSidebarNewTab,10,0},{I::SettingsCloseLastTab,10,0},{I::SettingsDimInactivePanes,10,0},
     // 11 启动与集成
     {I::StartupDialogsTitle,11,0},{I::SettingsIntegration,11,0},{I::SettingsDefaultManager,11,0},{I::SettingsOpenFolders,11,0},{I::SettingsWinE,11,0},{I::SettingsThisPc,11,0},
     {I::SettingsRecycleBin,11,0},{I::SettingsExplorerWindows,11,0},
     {I::SettingsLaunch,11,0},{I::SettingsStartInTray,11,0},{I::SettingsKeepRunning,11,0},{I::SettingsNotifyIcon,11,0},{I::SettingsShellTags,11,0},
     // 12 文件操作
     {I::SettingsConfirmDelete,12,0},{I::SettingsShelfShake,12,0},{I::SettingsShelfSensitivity,12,0},{I::SettingsShelfPosition,12,0},{I::SettingsShelfAutoHide,12,0},{I::SettingsTrayIcon,12,0},{I::TrayHideWhenEmpty,12,0},
-    {I::SettingsLanDiscovery,12,0},{I::SettingsLanCache,12,0},{I::SettingsNetworkRecent,12,0},{I::NetworkShowHiddenShares,12,0},
+    {I::SettingsLanDiscovery,12,0},{I::SettingsLanCache,12,0},{I::SettingsNetworkRecent,12,0},{I::SettingsRecentItems,12,0},{I::NetworkShowHiddenShares,12,0},
     {I::SettingsClearNetwork,12,0},{I::SettingsChangeTracking,12,0},
     {I::GlobalSearch,1,0},{I::GlobalSearchHotkey,1,0},{I::GlobalSearchDoubleCtrl,1,0},{I::GlobalSearchDoubleCtrlGap,1,0},{I::GlobalSearchApps,1,0},{I::GlobalSearchAppsFirst,1,0},{I::DialogJumpBar,11,0},{I::DialogJumpAuto,11,0},{I::SearchPinyin,1,0},{I::JumpHistory,1,0},{I::ContentIndexManage,1,0},{I::IndexLocation,1,2},{I::LocalDrives,1,2},
-    {I::Exclusions,1,2},{I::ServerFolders,1,2},{I::SettingsContextMenu,2,0},{I::SettingsDuplicates,4,0},{I::QuickPreview,5,4},{I::PreviewPacks,8,0},{I::DownloadSourceTitle,8,0},
+    {I::Exclusions,1,2},{I::ServerFolders,1,2},{I::SettingsContextMenu,2,0},{I::SettingsContextLargeIcons,2,0},{I::SettingsDuplicates,4,0},{I::QuickPreview,5,4},{I::PreviewPacks,8,0},{I::DownloadSourceTitle,8,0},
     {I::SettingsAboutDiagnostics,3,0},{I::SettingsShowPerformance,3,0},{I::SettingsHints,3,0},{I::SettingsHintsReset,3,0},{I::SettingsTransfer,3,0},{I::SettingsAutoUpdate,3,0},
 };
 std::vector<ui::FluentMenuItem> FilterSettings(const std::wstring& query) {
@@ -124,6 +127,8 @@ std::vector<ui::FluentMenuItem> FilterSettings(const std::wstring& query) {
         switch (destinations[i].title) {
         case I::SettingsTheme: haystack += L" " + l10n::Get(I::SettingsThemeDesc); break;
         case I::SettingsThemeColor: haystack += L" " + l10n::Get(I::SettingsThemeColorDesc); break;
+        case I::SettingsThemePack: haystack += L" " + l10n::Get(I::SettingsThemePackDesc); break;
+        case I::SettingsIconTheme: haystack += L" " + l10n::Get(I::SettingsIconThemeDesc); break;
         case I::SettingsWindowEffect: haystack += L" " + l10n::Get(I::SettingsWindowEffectDesc); break;
         case I::SettingsFrameLook: haystack += L" " + l10n::Get(I::SettingsFrameLookDesc); break;
         case I::MenuAcrylic: haystack += L" " + l10n::Get(I::MenuAcrylicDesc); break;
@@ -147,6 +152,17 @@ std::vector<ui::FluentMenuItem> FilterSettings(const std::wstring& query) {
         case I::ListTagNameColor: haystack += L" " + l10n::Get(I::ListTagNameColorDesc); break;
         case I::ListSelectionOutline: haystack += L" " + l10n::Get(I::ListSelectionOutlineDesc); break;
         case I::ListThumbnailBadges: haystack += L" " + l10n::Get(I::ListThumbnailBadgesDesc); break;
+        case I::FolderCardStyle: haystack += L" " + l10n::Get(I::FolderCardStyleDesc); break;
+        case I::FolderCardLook:
+            haystack += L" " + l10n::Get(I::FolderCardLookDesc);
+            for (const I name : {I::FolderCardMix, I::FolderCardSilver, I::FolderCardChampagne, I::FolderCardViolet,
+                                 I::FolderCardCrimson, I::FolderCardJade, I::FolderCardMist, I::FolderCardPlum})
+                haystack += L" " + l10n::Get(name);
+            break;
+        case I::FolderCardPhotos: haystack += L" " + l10n::Get(I::FolderCardPhotosDesc); break;
+        case I::FolderCardTags: haystack += L" " + l10n::Get(I::FolderCardTagsDesc); break;
+        case I::FolderCardFan: haystack += L" " + l10n::Get(I::FolderCardFanDesc); break;
+        case I::FolderCardGlass: haystack += L" " + l10n::Get(I::FolderCardGlassDesc); break;
         case I::ThumbCache: haystack += L" " + l10n::Get(I::ThumbCacheDesc); break;
         case I::AliasMark: haystack += L" " + l10n::Get(I::AliasMarkDesc); break;
         case I::SettingsTreeSticky: haystack += L" " + l10n::Get(I::SettingsTreeStickyDesc); break;
@@ -169,6 +185,9 @@ std::vector<ui::FluentMenuItem> FilterSettings(const std::wstring& query) {
         case I::SettingsVerticalTabs: haystack += L" " + l10n::Get(I::SettingsVerticalTabsDesc); break;
         case I::PinnedNames: haystack += L" " + l10n::Get(I::PinnedNamesDesc); break;
         case I::SettingsCloseTabDoubleClick: haystack += L" " + l10n::Get(I::SettingsCloseTabDoubleClickDesc); break;
+        case I::SettingsSidebarNewTab: haystack += L" " + l10n::Get(I::SettingsSidebarNewTabDesc); break;
+        case I::SettingsDimInactivePanes: haystack += L" " + l10n::Get(I::SettingsDimInactivePanesDesc); break;
+        case I::SettingsContextLargeIcons: haystack += L" " + l10n::Get(I::SettingsContextLargeIconsDesc); break;
         case I::SettingsCloseLastTab: haystack += L" " + l10n::Get(I::SettingsCloseLastTabDesc); break;
         case I::SettingsDefaultManager: haystack += L" " + l10n::Get(I::SettingsDefaultManagerDesc); break;
         case I::SettingsOpenFolders: haystack += L" " + l10n::Get(I::SettingsOpenFoldersDesc); break;
@@ -191,6 +210,7 @@ std::vector<ui::FluentMenuItem> FilterSettings(const std::wstring& query) {
         case I::SettingsLanDiscovery: haystack += L" " + l10n::Get(I::SettingsLanDiscoveryDesc); break;
         case I::SettingsLanCache: haystack += L" " + l10n::Get(I::SettingsLanCacheDesc); break;
         case I::SettingsNetworkRecent: haystack += L" " + l10n::Get(I::SettingsNetworkRecentDesc); break;
+        case I::SettingsRecentItems: haystack += L" " + l10n::Get(I::SettingsRecentItemsDesc); break;
         case I::SettingsClearNetwork: haystack += L" " + l10n::Get(I::SettingsClearNetworkDesc); break;
         case I::SettingsChangeTracking: haystack += L" " + l10n::Get(I::SettingsChangeTrackingDesc); break;
         case I::GlobalSearch: haystack += L" " + l10n::Get(I::GlobalSearchDesc); break;
@@ -716,7 +736,38 @@ bool HandleSettingsControl(AppState& s,const H& hit) {
     case H::SettingsTheme: SetThemeMode(s,hit.index);break;
     case H::SettingsDropdown: {
         std::vector<ui::FluentMenuItem> items;
-        if(hit.index==13) {
+        if(hit.index==15) {
+            // 图标主题: system icons, then each installed icon theme.
+            const auto themes=InstalledIconThemes();
+            const std::wstring active=s.appPrefs.ui_icon_theme;
+            items.push_back(Item(1,I::IconThemeBuiltin,active.empty()));
+            for(size_t i=0;i<themes.size();++i) {
+                ui::FluentMenuItem item;item.command=static_cast<int>(i)+2;item.checked=themes[i].key==active;
+                item.text=themes[i].name==themes[i].package_name ? themes[i].name : themes[i].name+L"  ·  "+themes[i].package_name;
+                items.push_back(std::move(item));
+            }
+            if(themes.empty()) {auto none=Item(1000,I::IconThemeNoneInstalled);none.enabled=false;items.push_back(std::move(none));}
+            const int command=Dropdown(s,hit.index,std::move(items));
+            if(command==1) ChooseIconThemePack(s,L"");
+            else if(command>=2 && command<static_cast<int>(themes.size())+2) ChooseIconThemePack(s,themes[static_cast<size_t>(command-2)].key);
+        } else if(hit.index==14) {
+            // 主题包: Pulse's colors, each installed theme, then the developer's starting point.
+            const auto themes=InstalledThemes();
+            const std::wstring active=s.appPrefs.ui_theme;
+            items.push_back(Item(1,I::ThemePackBuiltin,active.empty()));
+            for(size_t i=0;i<themes.size();++i) {
+                ui::FluentMenuItem item;item.command=static_cast<int>(i)+2;item.checked=themes[i].key==active;
+                item.text=PackageNameRepeatsTheme(themes[i]) ? themes[i].name : themes[i].name+L"  ·  "+themes[i].package_name;
+                items.push_back(std::move(item));
+            }
+            if(themes.empty()) {auto none=Item(1000,I::ThemePackNoneInstalled);none.enabled=false;items.push_back(std::move(none));}
+            items.back().separator_after=true;
+            items.push_back(Item(1001,I::ThemePackExport));
+            const int command=Dropdown(s,hit.index,std::move(items));
+            if(command==1) ChooseThemePack(s,L"");
+            else if(command>=2 && command<static_cast<int>(themes.size())+2) AskApplyThemePack(s,themes[static_cast<size_t>(command-2)].key);
+            else if(command==1001) ExportThemeTemplate(s);
+        } else if(hit.index==13) {
             constexpr int values[] = {0,200,300,400,500,600,700,800,900,1000};
             for (int i=0;i<static_cast<int>(std::size(values));++i) {
                 auto item=Item(i+1,I::DoubleClickSystem,s.appPrefs.double_click_interval_ms==values[i]);

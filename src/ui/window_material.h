@@ -67,6 +67,9 @@ public:
         float tint_opacity, ID2D1Image** output) noexcept;
     void SetCompositor(Compositor* compositor);
     void Invalidate();
+    // Invalidates cached wallpaper/material resources only when the active theme
+    // pack generation changes (e.g. theme switch or developer hot reload).
+    void InvalidateForGeneration(uint64_t generation);
 
     ID2D1Bitmap* SourceBitmap(const std::wstring& path);
     // blur_px > 0 paints a Gaussian-blurred cover baked once per path/size/radius.
@@ -77,6 +80,13 @@ public:
     // (no path, None, high contrast, or decode failure) so the caller can use DWM.
     bool DrawBackdrop(ID2D1DeviceContext* dc, const D2D1_RECT_F& dest,
                       WindowEffect effect, bool dark, const std::wstring& path);
+
+    // Draws either blurred wallpaper cover (None + image) or sampled material
+    // using an effective material configuration (user prefs overlaid with any
+    // active theme pack recipe) through the existing async WIC DecodeWorker.
+    bool DrawEffectiveBackdrop(ID2D1DeviceContext* dc, const D2D1_RECT_F& dest,
+                               const EffectiveMaterialConfig& config, bool dark,
+                               float blur_px, bool high_contrast);
 
 #ifdef PULSE_WINDOW_MATERIAL_TESTING
     void SetDecodeDelayForTesting(DWORD delay_ms);
@@ -134,6 +144,7 @@ private:
     int blurred_w_ = 0;
     int blurred_h_ = 0;
     ID2D1DeviceContext* blurred_dc_ = nullptr;
+    uint64_t material_generation_ = 0;
 };
 
 } // namespace pulse::ui

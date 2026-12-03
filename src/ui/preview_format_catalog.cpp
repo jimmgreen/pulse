@@ -55,6 +55,7 @@ std::vector<PreviewFormatGroup> BuildGroups() {
 
     std::vector<std::wstring> images;
     AppendTable(images, f::kImage);
+    AppendTable(images, f::kPortableRaster);
     AppendTable(images, f::kVector);
     AppendTable(images, f::kPsd);
     AppendTable(images, f::kMetaFile);

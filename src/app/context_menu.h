@@ -183,6 +183,9 @@ enum MenuCmd : int {
     CmdAiOrganizeHere = 5201,
     CmdDupKeepThis = 5202,               // 重复文件 tab row: 只保留这份
     CmdDupReapplyRules = 5203,           // 重复文件 tab row: 按规则重新标
+    CmdFolderLookBase = 5210,            // 文件夹外观 ▸ (folder cards): + FolderLookStore value (0..16); +19 colour strip
+    CmdFolderCoverPick = 5230,           // 文件夹外观 ▸ 选择封面图片…
+    CmdFolderCoverFromPicture = 5231,    // a picture's 设为文件夹封面 (the folder it is in)
     CmdShellStaticBase = 6000,
     CmdShellComBase = 8000,
     CmdShellComLast = CmdShellComBase + 0x7FFF, // live and predicted Shell menu IDs
@@ -233,7 +236,8 @@ inline wchar_t BuiltinMenuMnemonic(int command) {
 // rename) + built-in verbs + undo. Explorer rows are appended afterwards via
 // AppendShellSection (they grow the menu downward so open rows never move).
 std::vector<ui::FluentMenuItem> BuildItemMenu(bool can_undo, const std::wstring& undo_label,
-                                              bool folder = false, bool native_explorer = false);
+                                              bool folder = false, bool native_explorer = false,
+                                              ui::SwatchButtonStyle button_style = ui::SwatchButtonStyle::None);
 
 // Pure request selection shared by menu visibility and dispatch. Multiple selected
 // items are intentionally unsupported; background ignores the selection entirely.

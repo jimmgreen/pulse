@@ -23,5 +23,23 @@ struct PickerInteractionTest {
     HWND rename_edit = nullptr;
     RECT card{}, footer{}, cancel{}, primary{};
     std::wstring cancel_text;
+    // Item check boxes (file_picker_dialog_test --checkboxes). Command 41
+    // toggles the details-tree folder `tree_toggle`; command 42 clicks `item`
+    // with `ctrl`/`shift` held; command 43 moves the pointer to `item`. With
+    // `inspect_checks`, per entry: path, folder, tree depth (-1: placeholder
+    // row), the centre of the box the production hit test finds on that row,
+    // the entry it toggles (-1: no box), and the row body point.
+    std::wstring tree_toggle;
+    bool inspect_checks = false, tree_ready = false;
+    std::vector<std::wstring> row_paths;
+    std::vector<int> row_depths, row_check_owners;
+    std::vector<bool> row_folders;
+    std::vector<POINT> row_checks, row_bodies;
+    POINT header_check{-1, -1};
+    int checkable_count = -1, checked_count = -1;
+    int hover_row = -1, hover_pane = -1, hover_region = 0;
+    int selected_tag_count = 0;
+    float check_gutter_dip = 0.0f;
+    std::wstring chosen, primary_text;
 };
 }

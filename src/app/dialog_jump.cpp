@@ -43,7 +43,7 @@ constexpr UINT kMsgIndexStatus = WM_APP + 3;
 constexpr UINT kMsgIndexResult = WM_APP + 4;
 constexpr UINT kMsgStop = WM_APP + 5;
 constexpr UINT_PTR kTimerAddress = 2, kTimerSearch = 3, kTimerProbe = 4, kTimerAnim = 5, kTimerGiveUp = 6, kTimerAuto = 7,
-                   kTimerClassicFolder = 8;
+                   kTimerClassicFolder = 8, kTimerForeground = 9;
 constexpr int kHotkeyId = 0x5054;
 // Window properties follow the HWND's lifetime, unlike a process-local HWND set.
 // A destroyed/reused handle must get a fresh automatic-navigation opportunity.
@@ -688,6 +688,7 @@ struct DialogJump::Impl {
     bool hotkey = false;
     DialogInfo dlg;
     HWND probe_target = nullptr;
+    HWND observed_foreground = nullptr;
     int probe_tries = 0;
     DialogJumpContext ctx;
     // Frequent places: ctx.folders from `history_from` on came from the jump
@@ -846,6 +847,8 @@ void DialogJump::Impl::Run() {
                                       0, WINEVENT_OUTOFCONTEXT);
     bar_window = bar.hwnd;
     ready = true;
+    // Recover a missed out-of-context activation without probing unchanged windows.
+    SetCoalescableTimer(bar.hwnd, kTimerForeground, 750, nullptr, 150);
     Evaluate(GetForegroundWindow());
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -853,6 +856,7 @@ void DialogJump::Impl::Run() {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    KillTimer(bar.hwnd, kTimerForeground);
     Detach();
     if (foreground_hook) UnhookWinEvent(foreground_hook);
     index_client.Stop();
@@ -880,9 +884,10 @@ void DialogJump::Impl::Run() {
     t_impl = nullptr;
 }
 
-void CALLBACK DialogJump::Impl::OnForeground(HWINEVENTHOOK, DWORD, HWND hwnd, LONG id_object, LONG id_child, DWORD,
+void CALLBACK DialogJump::Impl::OnForeground(HWINEVENTHOOK, DWORD, HWND, LONG id_object, LONG id_child, DWORD,
                                              DWORD) {
-    if (t_impl && id_object == OBJID_WINDOW && id_child == CHILDID_SELF) t_impl->Evaluate(hwnd);
+    // An out-of-context notification names the window at queue time, not delivery time.
+    if (t_impl && id_object == OBJID_WINDOW && id_child == CHILDID_SELF) t_impl->Evaluate(GetForegroundWindow());
 }
 
 void CALLBACK DialogJump::Impl::OnDialogEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG id_object, LONG id_child,
@@ -915,6 +920,7 @@ void DialogJump::Impl::SetBarNoActivate(bool no_activate) {
 
 void DialogJump::Impl::Evaluate(HWND foreground) {
     if (!foreground) return;
+    observed_foreground = foreground;
     if (OwnWindow(foreground)) return;
     if (dlg.dialog && foreground == dlg.dialog) {
         if (!IsWindowVisible(bar.hwnd)) Attach(dlg);
@@ -2130,7 +2136,11 @@ LRESULT DialogJump::Impl::HandleBar(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == kHotkeyId && !ctx.current.empty()) Navigate(ctx.current, true);
         return 0;
     case WM_TIMER:
-        if (wp == kTimerAnim) {
+        if (wp == kTimerForeground) {
+            const HWND foreground = GetForegroundWindow();
+            if (foreground && (foreground != observed_foreground ||
+                (foreground == dlg.dialog && !IsWindowVisible(bar.hwnd)))) Evaluate(foreground);
+        } else if (wp == kTimerAnim) {
             const float t = std::min(1.0f, static_cast<float>(GetTickCount64() - anim_start) / 150.0f);
             const float eased = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
             query_width = query_from + (query_to - query_from) * eased;

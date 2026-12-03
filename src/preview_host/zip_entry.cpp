@@ -196,4 +196,63 @@ bool ReadZipEntryPrefix(const std::wstring& path, std::string_view name, size_t 
     return ReadMember(path, name, max_bytes, true, data, truncated, error);
 }
 
+ZipEntryStream::~ZipEntryStream() { Close(); }
+
+ZipEntryStream::ZipEntryStream(ZipEntryStream&& other) noexcept : handle_(other.handle_) {
+    other.handle_ = nullptr;
+}
+
+ZipEntryStream& ZipEntryStream::operator=(ZipEntryStream&& other) noexcept {
+    if (this != &other) {
+        Close();
+        handle_ = other.handle_;
+        other.handle_ = nullptr;
+    }
+    return *this;
+}
+
+void ZipEntryStream::Close() noexcept {
+    if (handle_) {
+        ZipApi& api = Api();
+        if (api.read_free) api.read_free(static_cast<archive*>(handle_));
+        handle_ = nullptr;
+    }
+}
+
+bool ZipEntryStream::Open(const std::wstring& path, std::string_view entry_name) {
+    Close();
+    ZipApi& api = Api();
+    if (!api.ready) return false;
+    archive* a = api.read_new();
+    if (!a) return false;
+    api.support_format_zip_seekable(a);
+    if (api.open_filename_w(a, path.c_str(), 64 * 1024) != kArchiveOk) {
+        api.read_free(a);
+        return false;
+    }
+    for (;;) {
+        archive_entry* entry = nullptr;
+        const int r = api.next_header(a, &entry);
+        if (r == kArchiveEof || r < kArchiveWarn || !entry) {
+            api.read_free(a);
+            return false;
+        }
+        if (SameName(EntryName(api, entry), entry_name)) {
+            handle_ = a;
+            return true;
+        }
+    }
+}
+
+bool ZipEntryStream::Read(void* buffer, size_t capacity, size_t& bytes_read) {
+    bytes_read = 0;
+    if (!handle_ || !buffer || capacity == 0) return false;
+    ZipApi& api = Api();
+    if (!api.read_data) return false;
+    const int64_t n = api.read_data(static_cast<archive*>(handle_), buffer, capacity);
+    if (n < 0) return false;
+    bytes_read = static_cast<size_t>(n);
+    return true;
+}
+
 } // namespace pulse::preview

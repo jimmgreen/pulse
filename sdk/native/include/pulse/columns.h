@@ -1,6 +1,7 @@
 #ifndef PULSE_NATIVE_COLUMNS_H
 #define PULSE_NATIVE_COLUMNS_H
 #include "abi.h"
+#include <stddef.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -47,7 +48,14 @@ typedef struct PulseColumnValue {
     uint32_t size; /* sizeof(PulseColumnValue) */
     uint32_t tone; /* PULSE_COLUMN_TONE_* */
     PulseStringView text; /* UTF-8, 0..256 bytes, no control characters; empty = blank cell */
+    /* ---- appended; read only when size >= PULSE_COLUMN_VALUE_V2_SIZE ---- */
+    uint32_t has_sort_number; /* Non-zero: sort numerically by sort_number before text */
+    uint32_t reserved;        /* Reserved for future flags; set to 0 */
+    int64_t sort_number;      /* Signed numeric sort key when has_sort_number != 0 */
+    PulseStringView group_label; /* Optional UTF-8, 0..256 bytes, no control characters; empty falls back to text */
 } PulseColumnValue;
+#define PULSE_COLUMN_VALUE_V1_SIZE ((uint32_t)offsetof(PulseColumnValue, has_sort_number))
+#define PULSE_COLUMN_VALUE_V2_SIZE ((uint32_t)sizeof(PulseColumnValue))
 
 /* Badge drawn on one item's icon. */
 typedef struct PulseBadgeValue {
@@ -99,16 +107,17 @@ typedef struct PulseBadgeDesc {
     void* user;
 } PulseBadgeDesc;
 
-/* Extra Details columns and icon badges for local folders.
+/* Extra Details columns and icon badges for local and VFS folders.
    All functions run on the owner UI thread. Up to 4 columns and 4 badge providers per
    package; the user can hide each one from the column header menu. Cells and badges are
-   asked for lazily, for the rows on screen, in batches of up to 64 items. Columns are
-   display-only (no sorting). invalidate with an empty path drops every cached value of
-   the provider; with a path, that item's value. unregister returns once a query call
-   already running for the provider has returned (it reads is_cancelled != 0 meanwhile),
-   so its user data may be freed right after; a query must therefore never wait for the
-   UI thread. Closing the session unregisters everything and waits for running query
-   calls before the DLL unloads. */
+   asked for lazily, for the rows on screen, in batches of up to 64 items. Columns support
+   asynchronous sorting and grouping from cached cell values (using optional sort_number
+   and group_label when size >= PULSE_COLUMN_VALUE_V2_SIZE, else text). invalidate with
+   an empty path drops every cached value of the provider; with a path, that item's value.
+   unregister returns once a query call already running for the provider has returned (it
+   reads is_cancelled != 0 meanwhile), so its user data may be freed right after; a query
+   must therefore never wait for the UI thread. Closing the session unregisters everything
+   and waits for running query calls before the DLL unloads. */
 typedef struct PulseColumnsV1 {
     uint32_t size, version;
     void* context;

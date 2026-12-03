@@ -301,6 +301,51 @@ int wmain(int argc, wchar_t** argv) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     int failures = 0;
     auto check = [&](bool ok, const char* text) { printf("[%s] %s\n", ok ? "PASS" : "FAIL", text); failures += !ok; return ok; };
+    // Use real, differently coloured GDI bitmaps; neither Explorer's cache nor
+    // a third-party file/handler is needed for a deterministic quality comparison.
+    const auto test_shell_quality = [&] {
+        const auto bitmap = [](UINT edge, unsigned char blue) -> HBITMAP {
+            BITMAPINFO info{}; auto& h = info.bmiHeader; h.biSize = sizeof(h);
+            h.biWidth = static_cast<LONG>(edge); h.biHeight = -static_cast<LONG>(edge / 2);
+            h.biPlanes = 1; h.biBitCount = 32; h.biCompression = BI_RGB;
+            void* bits = nullptr;
+            HBITMAP image = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+            if (image && bits) {
+                auto* px = static_cast<unsigned char*>(bits);
+                for (size_t i = 0; i < static_cast<size_t>(edge) * (edge / 2) * 4; i += 4) {
+                    px[i] = blue; px[i + 1] = px[i + 2] = 0; px[i + 3] = 255;
+                }
+            }
+            return image;
+        };
+        const auto low = static_cast<WTS_CACHEFLAGS>(WTS_LOWQUALITY | WTS_CACHED);
+        const auto run = [&](bool detail, WTS_CACHEFLAGS flags, UINT available, UINT calls_expected,
+                             UINT expected_edge, bool fresh, const char* label, UINT cached_edge = 64) {
+            const auto cache = bitmap(cached_edge, 0x16); UINT calls = 0, w = 0, h = 0, stride = 0;
+            std::vector<uint8_t> pixels;
+            const auto extract = [&](UINT edge, HBITMAP& image, WTS_ALPHATYPE& alpha) {
+                ++calls; if (edge != 512 || !available) return false;
+                image = bitmap(available, 0xaf); alpha = WTSAT_RGB; return image != nullptr;
+            };
+            const bool ok = cache && CopyCachedShellPreview(cache, WTSAT_RGB, flags, 512, detail, extract, pixels, w, h, stride);
+            check(ok && w == expected_edge && h == expected_edge / 2 && stride == w * 4 && !pixels.empty() &&
+                pixels[0] == (fresh ? 0xaf : 0x16) && calls == calls_expected, label);
+            if (cache) DeleteObject(cache);
+        };
+        run(true, low, 512, 1, 512, true, "low-quality cache upgrades to requested 512px provider image");
+        run(true, low, 192, 1, 192, true, "partial resolution improvement beats the cached 64px image");
+        run(true, low, 32, 1, 64, false, "smaller provider result does not replace a better cache entry");
+        run(true, low, 64, 1, 64, false, "identical low resolution keeps cached pixels");
+        run(true, low, 0, 1, 64, false, "unavailable provider preserves cached image");
+        run(true, low, 512, 1, 512, true, "target-sized fresh pixels replace a scaled LOWQUALITY entry", 512);
+        run(true, low, 512, 1, 768, false, "a smaller target-sized bitmap does not displace a larger cache entry", 768);
+        run(true, WTS_CACHED, 512, 0, 64, false, "cache not marked low quality does not call provider");
+        run(false, low, 512, 0, 64, false, "grid and cache-only hits never run provider");
+    };
+    if (argc == 1) test_shell_quality();
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--shell-thumbnail-quality") {
+        test_shell_quality(); CoUninitialize(); return failures ? 1 : 0;
+    }
     const auto parent = fs::absolute(L"bench_data"); fs::create_directories(parent);
     const auto root = parent / (L"preview-data-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
     if (!fs::create_directory(root)) return 1;
@@ -629,6 +674,12 @@ int wmain(int argc, wchar_t** argv) {
     std::wstring payload; bool truncated = false; pulse::ipc::PreviewTextEncoding encoding{};
     check(MakeCsvTable(csv.wstring(), L".csv", payload, bytes, truncated, encoding) && truncated,
         "CSV source-view character cap also reports incomplete content");
+    const auto empty_csv = root / L"quoted-empty.csv";
+    const std::string empty_records = "name\r\n\"\"\r\n\r\nAda\r\n\"\"";
+    check(Write(empty_csv, Bytes(empty_records.begin(), empty_records.end())) &&
+        MakeCsvTable(empty_csv.wstring(), L".csv", payload, bytes, truncated, encoding) && !truncated &&
+        payload.find(L"\nR\tname\nR\t\nR\tAda\nR\t\nX\t") != std::wstring::npos,
+        "CSV keeps quoted empty records, including at EOF, but skips blank lines");
     std::error_code error;
     if (root.parent_path() == parent && root.filename().wstring().starts_with(L"preview-data-"))
         fs::remove_all(root, error);

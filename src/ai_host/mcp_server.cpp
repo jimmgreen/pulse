@@ -4,12 +4,16 @@
 #include "../common/json_value.h"
 #include "../common/mcp_update_gate.h"
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <list>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
+#include <vector>
 
 namespace pulse::ai_host {
 namespace {
@@ -332,6 +336,29 @@ private:
             Respond(id, json::Value::Object(), modern);
         } else if (method == "tools/list") {
             json::Value result = ToolsList();
+            const auto dynamic_tools = FetchDynamicTools();
+            if (!dynamic_tools.empty()) {
+                json::Value merged = json::Value::Array();
+                if (const json::Value* built_in = result.find("tools"); built_in && built_in->is_array()) {
+                    for (const json::Value& item : built_in->items()) merged.push(item);
+                }
+                for (const DynamicToolInfo& dyn : dynamic_tools) {
+                    json::Value annotations = json::Value::Object();
+                    annotations.set("title", dyn.title);
+                    annotations.set("readOnlyHint", dyn.read_only);
+                    annotations.set("destructiveHint", !dyn.read_only);
+                    annotations.set("idempotentHint", false);
+                    annotations.set("openWorldHint", true);
+                    json::Value entry = json::Value::Object();
+                    entry.set("name", dyn.name);
+                    entry.set("title", dyn.title);
+                    entry.set("description", dyn.description);
+                    entry.set("inputSchema", dyn.input_schema);
+                    entry.set("annotations", std::move(annotations));
+                    merged.push(std::move(entry));
+                }
+                result.set("tools", std::move(merged));
+            }
             if (modern) {
                 result.set("ttlMs", 3600000);
                 result.set("cacheScope", "private");
@@ -344,10 +371,91 @@ private:
         }
     }
 
+    struct DynamicToolInfo {
+        std::string name;
+        std::string title;
+        std::string description;
+        json::Value input_schema;
+        bool read_only = false;
+    };
+
+    std::vector<DynamicToolInfo> FetchDynamicTools() {
+        if (options_.pipe_name.empty()) return {};
+        std::atomic<bool> cancel{false};
+        std::mutex done_mu;
+        std::condition_variable done_cv;
+        bool done = false;
+        std::thread watchdog([&] {
+            std::unique_lock lock(done_mu);
+            if (!done_cv.wait_for(lock, std::chrono::milliseconds(1500), [&] { return done; })) {
+                cancel.store(true, std::memory_order_release);
+            }
+        });
+        const BrokerReply reply = broker_.Call("pulse._list_extension_tools", json::Value::Object(), cancel, {});
+        {
+            std::lock_guard lock(done_mu);
+            done = true;
+        }
+        done_cv.notify_all();
+        if (watchdog.joinable()) watchdog.join();
+
+        std::vector<DynamicToolInfo> out;
+        if (reply.ok && reply.data.is_object()) {
+            if (const json::Value* arr = reply.data.find("tools"); arr && arr->is_array()) {
+                for (const json::Value& item : arr->items()) {
+                    if (!item.is_object()) continue;
+                    const std::string name = item.get_string("name");
+                    if (name.rfind("ext__", 0) != 0) continue;
+                    const std::string desc = item.get_string("description");
+                    const json::Value* schema = item.find("inputSchema");
+                    if (desc.empty() || !schema || !schema->is_object() ||
+                        schema->get_string("type") != "object") {
+                        continue;
+                    }
+                    DynamicToolInfo info;
+                    info.name = name;
+                    info.title = item.get_string("title");
+                    if (info.title.empty()) info.title = name;
+                    info.description = desc;
+                    info.input_schema = *schema;
+                    info.read_only = item.get_bool("read_only", false);
+                    out.push_back(std::move(info));
+                }
+            }
+        }
+        {
+            std::lock_guard lock(dynamic_mu_);
+            dynamic_tools_.clear();
+            for (const auto& t : out) dynamic_tools_[t.name] = t;
+        }
+        return out;
+    }
+
     void CallTool(const json::Value& id, const json::Value& params, const json::Value* meta, bool modern) {
         const std::string name = params.get_string("name");
         const ToolDef* tool = FindTool(name);
-        if (!tool) {
+        DynamicToolInfo dynamic_tool;
+        bool is_dynamic = false;
+        if (!tool && name.rfind("ext__", 0) == 0) {
+            {
+                std::lock_guard lock(dynamic_mu_);
+                const auto it = dynamic_tools_.find(name);
+                if (it != dynamic_tools_.end()) {
+                    dynamic_tool = it->second;
+                    is_dynamic = true;
+                }
+            }
+            if (!is_dynamic) {
+                (void)FetchDynamicTools();
+                std::lock_guard lock(dynamic_mu_);
+                const auto it = dynamic_tools_.find(name);
+                if (it != dynamic_tools_.end()) {
+                    dynamic_tool = it->second;
+                    is_dynamic = true;
+                }
+            }
+        }
+        if (!tool && !is_dynamic) {
             RespondError(id, kInvalidParams, "Unknown tool: " + name.substr(0, 64));
             return;
         }
@@ -357,7 +465,17 @@ private:
             RespondError(id, kInvalidParams, "arguments must be an object");
             return;
         }
-        const std::string reason = ValidateArguments(*tool, args);
+        std::string reason;
+        if (tool) {
+            reason = ValidateArguments(*tool, args);
+        } else if (const json::Value* req = dynamic_tool.input_schema.find("required"); req && req->is_array()) {
+            for (const json::Value& key : req->items()) {
+                if (key.is_string() && !args.find(key.as_string())) {
+                    reason = "\"" + key.as_string() + "\" is required";
+                    break;
+                }
+            }
+        }
         if (!reason.empty()) {
             Respond(id, ToolError("invalid_args", reason, false), modern);
             return;
@@ -386,7 +504,8 @@ private:
             }
             calls_.push_back(call);
         }
-        call->thread = std::thread([this, call, broker_tool = tool->broker_name(), args = std::move(args),
+        std::string broker_tool_name = tool ? tool->broker_name() : dynamic_tool.name;
+        call->thread = std::thread([this, call, broker_tool = std::move(broker_tool_name), args = std::move(args),
                                     token = std::move(token), modern] {
             auto waiting = [&] {
                 if (token.is_null() || call->cancelled) return;
@@ -436,6 +555,8 @@ private:
     std::atomic<bool> output_broken_{false};
     std::mutex calls_mu_;
     std::list<std::shared_ptr<Call>> calls_;
+    std::mutex dynamic_mu_;
+    std::unordered_map<std::string, DynamicToolInfo> dynamic_tools_;
     bool client_named_ = false;
 };
 

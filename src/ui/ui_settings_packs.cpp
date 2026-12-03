@@ -194,7 +194,8 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
                 fluent::ButtonKind::Standard,store_text::CanInstallFromFile(view));
             caption(l10n::Get(view.installed_loading ? I::StoreInstalledLoading : I::StoreInstalledFailed),
                 lay.store_state,view.installed_loading ? theme.text_secondary : painter_.StatusToneColor(fluent::InfoBarKind::Error));
-            store_notify::DrawStatusBanners(painter_, lay, view, theme, false, true, hovered(PackAction::StoreRestartNow));
+            store_notify::DrawStatusBanners(painter_, lay, view, theme, false, true, hovered(PackAction::StoreRestartNow),
+                hovered(PackAction::StoreNoticeRefresh));
             caption(l10n::Get(I::StoreInstalledEmpty),lay.store_empty,theme.text_secondary);
             for (size_t i=0;i<lay.installed_items.size() && i<view.installed.size();++i) {
                 const auto& c=lay.installed_items[i]; const auto& item=view.installed[i];
@@ -264,7 +265,7 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
             return;
         }
         store_notify::DrawStatusBanners(painter_, lay, vm.settings_store_view, theme,
-            false, false, hovered(PackAction::StoreRestartNow));
+            false, false, hovered(PackAction::StoreRestartNow), hovered(PackAction::StoreNoticeRefresh));
     }
 
     if (vm.settings_page != 8) {

@@ -4,6 +4,7 @@
 // without one.
 #include "../ui/ffmpeg_playback.h"
 #include "../ui/audio_waveform.h"
+#include "../common/preview_file_release.h"
 #include <tlhelp32.h>
 #include <algorithm>
 #include <atomic>
@@ -411,7 +412,171 @@ void TrackIntegration(const std::wstring& media, bool limited = false) {
     Check(ChildProcesses() == before, "track switching leaves no decoder process");
 }
 
+void StartupClock(const std::wstring& path, bool audio, bool video) {
+    const std::wstring exe = Env(L"PULSE_TEST_FFMPEG");
+    FfmpegMediaInfo info;
+    Check(ProbeFfmpegMedia(exe, path, info) && info.audio == audio && info.video == video,
+          "real clip has the expected streams");
+    FfmpegPlayback player(exe, path, info);
+    player.SetVolume(0, true); // Exercise the real output clock without disturbing desktop audio.
+    constexpr int64_t target = 5'000'000;
+    Check(player.Start(target, 1.0f, {320, 240}, true), "start playing after a seek");
+    Check(!audio || player.audio_open(), "waveOut actually opened for the audio fixture");
+    Sleep(400); // Startup latency must not consume frames before the first Pump.
+    const int64_t before = player.Position();
+    if (video) {
+        Check(before == target, "clock held before first video handoff");
+        player.SetPlaying(false);
+        player.SetPlaying(true);
+        Sleep(100);
+        Check(player.Position() == target, "early resume cannot bypass the first-frame gate");
+        auto first = FirstFrame(player);
+        Check(first && first->time == target && first->pixels.size() == 320u * 240 * 4, "first frame at seek target");
+        auto next = FirstFrame(player);
+        Check(next && next->time == target + 333333, "second source frame is not skipped at startup");
+    } else {
+        Check(before > target, "audio-only playback advances without a video pump");
+    }
+    const int frames = PumpFor(player, 400);
+    const auto after = player.Position();
+    Check(after > target && (!video || frames >= 5) && !player.Failed(), "clock and playback advance after startup");
+    player.SetPlaying(false);
+    const auto paused = player.Position();
+    Sleep(80);
+    Check(player.Position() == paused, "pause holds after startup");
+    if (video) {
+        Check(player.Start(0, 1.0f, {320, 240}, false), "restart paused");
+        auto first = FirstFrame(player);
+        Sleep(100);
+        Check(first && !player.Pump() && player.Position() == 0, "first paused frame does not start playback");
+        player.SetPlaying(true);
+        Check(PumpFor(player, 300) >= 4 && player.Position() > 0, "resume after paused first frame");
+    }
+    if (audio && video) {
+        // This fixture has two seconds of video and four seconds of audio.
+        constexpr int64_t tail = 30'000'000;
+        Check(player.Start(tail, 1.0f, {320, 240}, true), "seek past video into audio tail");
+        const int tail_frames = PumpFor(player, 700);
+        Check(tail_frames == 0 && player.Position() > tail && !player.Failed(),
+              "a clean video EOF with no frame releases the remaining audio");
+    }
+    std::printf("startup audio=%d video=%d wave=%d before=%lld after=%lld frames=%d\n",
+                audio, video, player.audio_open(), static_cast<long long>(before),
+                static_cast<long long>(after), frames);
+}
+
 int wmain(int argc, wchar_t** argv) {
+    // The first fixture has two tracks and at least 2s of video; the second
+    // has fewer than six 40ms PCM buffers and more than a second of video.
+    if (argc == 4 && wcscmp(argv[1], L"--pcm-clock") == 0) {
+        const auto exe = Env(L"PULSE_TEST_FFMPEG");
+        FfmpegMediaInfo tracks, tail;
+        if (!ProbeFfmpegMedia(exe, argv[2], tracks) || !tracks.video || tracks.duration < 20000000 ||
+            tracks.audio_tracks.size() < 2 || !ProbeFfmpegMedia(exe, argv[3], tail) || !tail.audio || !tail.video)
+            return 2;
+        {
+            FfmpegPlayback player(exe, argv[2], tracks);
+            player.SetVolume(0, true);
+            for (int n = 0; n < 4; ++n) {
+                const bool back = (n % 2) != 0;
+                const int64_t origin = back ? 2000000 : 10000000;
+                Check(player.SelectTracks(n % 2, -1) &&
+                      player.Start(origin, back ? 2.f : .5f, {320, 240}, false) && player.audio_open(),
+                      "fresh wave device for seek, rate and selected track");
+                const auto frame = FirstFrame(player);
+                Check(frame && frame->time == origin && player.Position() == origin,
+                      "reset PCM completions do not advance the next generation");
+                player.SetPlaying(true);
+                const auto until = GetTickCount64() + 2000;
+                while (player.Position() <= origin + 500000 && GetTickCount64() < until) PumpFor(player, 10);
+                Check(player.Position() > origin + 500000, "selected PCM timeline advances");
+                player.SetPlaying(false);
+                const auto held = player.Position();
+                PumpFor(player, 100);
+                Check(player.Position() == held, "pause does not interpolate across the hold");
+            }
+        }
+        {
+            FfmpegPlayback player(exe, argv[3], tail);
+            player.SetVolume(0, true);
+            Check(player.Start(0, 1, {160, 120}, true) && player.audio_open(), "short audio stream opens");
+            const auto until = GetTickCount64() + 5000;
+            std::shared_ptr<const FfmpegFrame> last;
+            while (!player.Ended() && GetTickCount64() < until) PumpFor(player, 10, &last);
+            Check(player.Ended() && !player.Failed() && last && last->time >= 9000000,
+                  "last partial PCM buffer drains and longer video reaches EOF");
+        }
+        std::printf("PCM clock: %d passed, %d failed\n", g_passed, g_failed);
+        return g_failed ? 1 : 0;
+    }
+    if (argc == 2 && wcscmp(argv[1], L"--file-mutation") == 0) {
+        wchar_t temp[MAX_PATH]{}, file[MAX_PATH]{}, other[MAX_PATH]{};
+        if (!GetTempPathW(MAX_PATH, temp) || !GetTempFileNameW(temp, L"pvr", 0, file)) return 2;
+        if (!GetTempFileNameW(temp, L"pvr", 0, other)) { DeleteFileW(file); return 2; }
+        HANDLE input = CreateFileW(file, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        std::promise<void> released, untouched;
+        bool stopped = false, wrong = false;
+        auto active = preview_file::Register(file, [&] {
+            stopped = true;
+            if (input != INVALID_HANDLE_VALUE) { CloseHandle(input); input = INVALID_HANDLE_VALUE; }
+            released.set_value();
+        }, released.get_future().share());
+        auto peer = preview_file::Register(other, [&] { wrong = true; untouched.set_value(); }, untouched.get_future().share());
+        Check(!preview_file::ForMutation(other) && !wrong, "unlocked input is not interrupted");
+        std::wstring alias = file;
+        CharUpperBuffW(alias.data(), static_cast<DWORD>(alias.size()));
+        auto guarded = preview_file::ForMutation(alias);
+        Check(guarded && !preview_file::Register(alias, [] {}, {}), "verified case alias is fenced");
+        Check(guarded && stopped && !wrong, "exact delete-sharing conflict releases only its registered reader");
+        Check(!preview_file::Register(file, [] {}, {}), "same-path reopen does not race the mutation");
+        guarded.reset();
+        Check(!!preview_file::Register(file, [] {}, {}), "explicit reopen admitted after commit");
+        if (input != INVALID_HANDLE_VALUE) CloseHandle(input);
+        DeleteFileW(file); DeleteFileW(other);
+        std::printf("file mutation: %d passed, %d failed\n", g_passed, g_failed);
+        return g_failed != 0;
+    }
+    if (argc == 3 && (wcscmp(argv[1], L"--drag-release") == 0 || wcscmp(argv[1], L"--drag-captions") == 0)) {
+        const bool captions = wcscmp(argv[1], L"--drag-captions") == 0;
+        const std::wstring exe = Env(L"PULSE_TEST_FFMPEG");
+        FfmpegMediaInfo info;
+        if (captions) Check(FfmpegSubtitleFilters(exe), "real pack has subtitle rendering filters");
+        Check(ProbeFfmpegMedia(exe, argv[2], info) && info.audio_tracks.size() >= 2 && info.video,
+              "real drag fixture has video and a second audio track");
+        FfmpegPlayback player(exe, argv[2], info);
+        player.SetVolume(0, true);
+        Check(player.SelectTracks(1, -1), "second audio track selected before drag");
+        constexpr int64_t target = 5'000'000;
+        std::shared_ptr<const FfmpegFrame> bare;
+        if (captions) {
+            Check(player.Start(target, 1, {320, 240}, false), "unsubtitled reference starts");
+            bare = FirstFrame(player);
+            Check(bare && player.SelectTracks(1, 0), "enable embedded caption with second audio");
+        }
+        Check(player.Start(target, 1, {320, 240}, false, true) && !player.audio_open(),
+              "intermediate drag starts without waveOut");
+        const auto interim = FirstFrame(player);
+        Check(interim && interim->time == target, "intermediate drag decodes exact target");
+        if (captions) Check(interim && bare && interim->pixels != bare->pixels, "drag visibly retains selected caption");
+        Check(!player.Step() && player.Position() == target, "intermediate playback has one paused frame");
+        Check(player.Start(target, 1, {320, 240}, false) && player.audio_open(),
+              "release restores real audio output");
+        const auto exact = FirstFrame(player);
+        Check(exact && interim && exact->time == target && exact->pixels == interim->pixels,
+              "interim and release pictures match pixel for pixel");
+        player.SetPlaying(true);
+        Check(PumpFor(player, 500) > 0 && player.Position() > target && !player.Failed(),
+              "audio and video resume after exact release");
+        std::printf("drag release: %d passed, %d failed\n", g_passed, g_failed);
+        return g_failed ? 1 : 0;
+    }
+    if (argc == 5 && wcscmp(argv[1], L"--startup-clock") == 0) {
+        StartupClock(argv[2], true, true);
+        StartupClock(argv[3], false, true);
+        StartupClock(argv[4], true, false);
+        std::printf("startup clock: %d passed, %d failed\n", g_passed, g_failed);
+        return g_failed ? 1 : 0;
+    }
     if (argc == 3 && wcscmp(argv[1], L"--slow-cadence") == 0) {
         const std::wstring exe = Env(L"PULSE_TEST_FFMPEG");
         FfmpegMediaInfo info;

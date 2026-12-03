@@ -87,9 +87,10 @@ int MainRenderer::SettingsSliderValueAt(const WindowViewModel& vm, const D2D1_RE
     if (which >= 2 && which <= 4)
         return SettingsSliderValue(SettingsSlider(lay.accent_slider_cells[which - 2], scale_), x, which == 2 ? 360 : 100);
     if (which == 5) return SettingsSliderValue(SettingsSlider(lay.frame_look_row, scale_), x, kFrameTransparencyMax);
-    // 6..8 界面布局 › 尺寸: sidebar width, row height, search box width.
-    if (which >= 6 && which <= 8) {
-        const int k = which - 6;
+    if (which == 6) return SettingsSliderValue(SettingsSlider(lay.folder_glass_row, scale_), x, 100);
+    // 7..9 界面布局 › 尺寸: sidebar width, row height, search box width.
+    if (which >= 7 && which <= 9) {
+        const int k = which - 7;
         return kUiMetricMin[k] + SettingsSliderValue(SettingsSlider(lay.uil_size_row[k], scale_, kUiMetricValueW), x,
                                                      kUiMetricMax[k] - kUiMetricMin[k]);
     }
@@ -409,6 +410,9 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
             if (ContainsPt(lay.context_system_hint, x, y)) {
                 r.region = HitTestResult::SettingsNav; r.index = 6; return r;
             }
+            if (ContainsPt(lay.context_icon_style_row, x, y)) {
+                r.region = HitTestResult::SettingsToggle; r.index = 69; return r;
+            }
             for(int i=0;i<4;++i) if(ContainsPt(lay.disclosure[i],x,y)) {
                 r.region=HitTestResult::SettingsDisclosure;r.index=i;return r;
             }
@@ -418,13 +422,25 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
             for(int i=0;i<3;++i) if(ContainsPt(lay.theme_tile[i],x,y)) {
                 const int values[]={1,2,0};r.region=HitTestResult::SettingsTheme;r.index=values[i];return r;
             }
+            if(ContainsPt(lay.theme_pack_choice,x,y)) {r.region=HitTestResult::SettingsDropdown;r.index=14;return r;}
+            if(ContainsPt(lay.icon_theme_choice,x,y)) {r.region=HitTestResult::SettingsDropdown;r.index=15;return r;}
             if(ContainsPt(lay.effect_choice,x,y) || ContainsPt(lay.language_choice,x,y)) {
                 r.region=HitTestResult::SettingsDropdown;r.index=ContainsPt(lay.effect_choice,x,y) ? 0 : 1;return r;
             }
             if(ContainsPt(lay.performance_row,x,y)) {r.region=HitTestResult::SettingsToggle;r.index=4;return r;}
             if(ContainsPt(lay.menu_acrylic_row,x,y)) {r.region=HitTestResult::SettingsToggle;r.index=36;return r;}
-            for(int list_row=0;list_row<7;++list_row)
-                if(ContainsPt(lay.list_style_row[list_row],x,y)) {r.region=HitTestResult::SettingsToggle;r.index=list_row<3 ? 17+list_row : (list_row==3 ? 22 : list_row==4 ? 33 : list_row==5 ? 34 : 80);return r;}
+            if(vm.settings_folder_card_style)
+                for(int i=0;i<8;++i) if(ContainsPt(lay.folder_look_tile[i],x,y)) {r.region=HitTestResult::SettingsFolderLook;r.index=i;return r;}
+            if(vm.settings_folder_card_style && lay.folder_glass_card.bottom>lay.folder_glass_card.top) {
+                const auto& cells=lay.folder_glass_row;
+                if(ContainsPt(D2D1::RectF(cells[0].left-12.0f*scale_,cells[0].top-8.0f*scale_,cells[2].right,cells[2].bottom+8.0f*scale_),x,y)) {
+                    r.region=HitTestResult::SettingsFolderGlass;
+                    r.index=SettingsSliderValue(SettingsSlider(lay.folder_glass_row,scale_),x,100);
+                    return r;
+                }
+            }
+            for(int list_row=0;list_row<11;++list_row)
+                if((list_row<8 || vm.settings_folder_card_style) && ContainsPt(lay.list_style_row[list_row],x,y)) {r.region=HitTestResult::SettingsToggle;r.index=list_row<3 ? 17+list_row : (list_row==3 ? 22 : list_row==4 ? 33 : list_row==5 ? 34 : list_row==6 ? 80 : list_row==7 ? 87 : 80+list_row);return r;}
             if(ContainsPt(lay.double_click_interval_choice,x,y)) {
                 r.region=HitTestResult::SettingsDropdown;r.index=13;return r;
             }
@@ -451,11 +467,14 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 if(vm.settings_page==11) {
                     for(int i=0;i<3;++i) if(ContainsPt(lay.startup_overview[i],x,y)) {r.region=HitTestResult::SettingsDialogManagement;r.index=20+i;return r;}
                     if(vm.settings_dialog_available && !vm.settings_dialog_busy && !vm.settings_integration_restore_busy) {
-                        if(!vm.settings_dialog_api_test_running && ContainsPt(lay.dialog_feedback_button,x,y)) {r.region=HitTestResult::SettingsDialogManagement;r.index=18;return r;}
-                        if(!vm.settings_dialog_api_test_running && !vm.settings_dialog_feedback_recording && ContainsPt(lay.dialog_api_test_button,x,y)) {r.region=HitTestResult::SettingsDialogManagement;r.index=17;return r;}
+                        if(!vm.settings_dialog_api_test_running && lay.dialog_feedback_button.right>lay.dialog_feedback_button.left && ContainsPt(lay.dialog_feedback_button,x,y)) {r.region=HitTestResult::SettingsDialogManagement;r.index=18;return r;}
+                        if(!vm.settings_dialog_api_test_running && !vm.settings_dialog_feedback_recording && lay.dialog_api_test_button.right>lay.dialog_api_test_button.left && ContainsPt(lay.dialog_api_test_button,x,y)) {r.region=HitTestResult::SettingsDialogManagement;r.index=17;return r;}
                         if(ContainsPt(lay.dialog_clear_button,x,y)) {r.region=HitTestResult::SettingsDialogManagement;r.index=16;return r;}
                         for(size_t i=0;i<lay.dialog_history_delete_buttons.size() && i<12;++i)
                             if(ContainsPt(lay.dialog_history_delete_buttons[i],x,y)) {r.region=HitTestResult::SettingsDialogManagement;r.index=100+static_cast<int>(i);return r;}
+                        if(ContainsPt(lay.dialog_exclusions_add_button,x,y)) {r.region=HitTestResult::SettingsDialogManagement;r.index=19;return r;}
+                        for(size_t i=0;i<lay.dialog_exclusion_remove_buttons.size() && i<128;++i)
+                            if(ContainsPt(lay.dialog_exclusion_remove_buttons[i],x,y)) {r.region=HitTestResult::SettingsDialogManagement;r.index=200+static_cast<int>(i);return r;}
                     }
                     const D2D1_RECT_F controls[]={lay.dialog_toggle_row,lay.dialog_retry_button,lay.dialog_export_button,lay.dialog_scope_button,lay.startup_restore_button,lay.dialog_refresh_button};
                     const int dialog_actions[]={10,11,12,13,15,4};
@@ -718,6 +737,9 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 if (ContainsPt(lay.change_tracking_row, x, y)) {
                     r.region = HitTestResult::SettingsToggle; r.index = 8; return r;
                 }
+                if (ContainsPt(lay.recent_items_row, x, y)) {
+                    r.region = HitTestResult::SettingsToggle; r.index = 86; return r;
+                }
                 for (int i = 0; i < 3; ++i) if (vm.settings_change_tracking && ContainsPt(lay.change_days[i], x, y)) {
                     r.region = HitTestResult::SettingsChangeDays; r.index = i; return r;
                 }
@@ -733,6 +755,12 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 }
                 if (ContainsPt(lay.close_tab_double_click_row, x, y)) {
                     r.region = HitTestResult::SettingsToggle; r.index = 35; return r;
+                }
+                if (ContainsPt(lay.sidebar_new_tab_row, x, y)) {
+                    r.region = HitTestResult::SettingsToggle; r.index = 85; return r;
+                }
+                if (ContainsPt(lay.dim_inactive_panes_row, x, y)) {
+                    r.region = HitTestResult::SettingsToggle; r.index = 93; return r;
                 }
                 if (ContainsPt(lay.confirm_delete_row, x, y)) {
                     r.region = HitTestResult::SettingsToggle; r.index = 32; return r;
@@ -929,13 +957,14 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 if (ContainsPt(lay.update_auto_row, x, y)) {
                     r.region = HitTestResult::SettingsToggle; r.index = 31; return r;
                 }
-            } else if (vm.settings_page == kSettingsPageNativeExtensions && lay.native_head.on &&
+            } else if (vm.settings_page == kSettingsPageNativeExtensions && lay.native_head.on && y >= lay.content.top &&
                        (ContainsPt(lay.native_head.enable, x, y) || ContainsPt(lay.native_head.enable_label, x, y) ||
                         ContainsPt(lay.native_head.more, x, y))) {
                 r.region = HitTestResult::SettingsPackAction;
                 r.index = static_cast<int>(ContainsPt(lay.native_head.more, x, y) ? PackAction::StoreDetailMore : PackAction::StoreDetailEnable);
                 return r;
             } else if (vm.settings_page == kSettingsPageNativeExtensions && lay.native_head.on) {
+                if (y < lay.content.top) return r;
                 for (int i = 0; i < lay.native_head.tab_count && i < SettingsLayout::DetailHeader::kMaxTabs; ++i) {
                     if (ContainsPt(lay.native_head.tabs[i], x, y)) {
                         r.region = HitTestResult::SettingsPackAction;
@@ -1204,7 +1233,7 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
         if (ContainsPt(searchBounds,x,y)) {
             r.region = HitTestResult::AddressSearch;
             if (vm.address_searching) {
-                const auto layout = LayoutAddressSearch(searchBounds,scale_);
+                const auto layout = AddressSearchLayoutFor(searchBounds);
                 r.region = HitTestResult::AddressSearchInput;
                 if (ContainsPt(layout.scope,x,y)) r.region=HitTestResult::AddressSearchScope;
                 else if (ContainsPt(layout.name,x,y)) r.region=HitTestResult::AddressSearchMode;
@@ -1255,6 +1284,15 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 }
             }
             return r;
+        }
+        {
+            // The folded pane header's view segment (two bands): the pane's own regions, pane 0.
+            const D2D1_RECT_F view_rects[] = {toolbar.view_details, toolbar.view_icons, toolbar.view_menu};
+            const HitTestResult::Region view_regions[] = {HitTestResult::PaneDetails, HitTestResult::PaneMediumIcons,
+                                                          HitTestResult::PaneViewButton};
+            for (int i = 0; i < 3; ++i) if (view_rects[i].right > view_rects[i].left && ContainsPt(view_rects[i], x, y)) {
+                r.region = view_regions[i]; r.index = 0; r.pane_index = 0; return r;
+            }
         }
         if (toolbar.sort.right>toolbar.sort.left && ContainsPt(toolbar.sort,x,y)) {r.region=HitTestResult::ToolbarSort; return r;}
         if (toolbar.group.right>toolbar.group.left && ContainsPt(toolbar.group,x,y)) {
@@ -1375,7 +1413,7 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 if (r.region == HitTestResult::SidebarHeader && group.navigable) {
                     // #80: sub_index 1 = the title link; the rest folds.
                     const D2D1_RECT_F title = painter_.SidebarSectionHeaderTitleRect(
-                        slot.rc, group.header, !group.icon_glyph.empty());
+                        slot.rc, group.header, !group.icon_glyph.empty() || group.extension_icon_id != 0);
                     if (ContainsPt(title, x, y)) r.sub_index = 1;
                 }
                 return r;
@@ -1396,23 +1434,29 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 };
                 switch (static_cast<TrayStage>(deck.stage)) {
                 case TrayStage::Strip:
-                    r.index = static_cast<int>(TrayShelfHit::Strip);
+                    // Sidebar v3 hint strip (or the Ctrl+C 收入 offer inside it).
                     if (deck.clip_count > 0 && zone(g.strip_clip, TrayShelfHit::Clip)) break;
-                    if (!deck.active_shelf_name.empty()) {
-                        if (deck.clip_count == 0 && zone(g.shelf_popout, TrayShelfHit::Popout,
-                                                       pulse::l10n::Get(StringId::ShelfPopoutTip))) break;
-                        zone(g.shelf_switch, TrayShelfHit::ShelfSwitch, pulse::l10n::Get(StringId::ShelfTearTip));
-                    }
+                    zone(g.strip_box, TrayShelfHit::Strip);
                     break;
                 case TrayStage::Floated:
-                    r.index = static_cast<int>(TrayShelfHit::Dock);
-                    r.label = pulse::l10n::Get(StringId::ShelfDockTip);
+                    // The whole "正在桌面上浮动" strip docks the shelf back.
+                    zone(g.strip_box, TrayShelfHit::Dock, pulse::l10n::Get(StringId::ShelfDockTip));
                     break;
                 case TrayStage::Dock:
                     break;
-                case TrayStage::Drop:
+                case TrayStage::Drop: {
+                    bool chip = false;
+                    for (size_t ci = 0; ci < g.drop_chips.size() && !chip; ++ci) {
+                        const int target = g.drop_chip_target[ci];
+                        if (zone(g.drop_chips[ci], target == 2 ? TrayShelfHit::DropNewShelf : TrayShelfHit::DropShelfChip)) {
+                            r.sub_index = target;
+                            chip = true;
+                        }
+                    }
+                    if (chip) break;
                     if (!zone(g.half[1], TrayShelfHit::DropMove)) zone(g.half[0], TrayShelfHit::DropCopy);
                     break;
+                }
                 case TrayStage::Open: {
                     const TrayOpenGeom og = TrayOpenGeometry(deck, slot.rc, scale_,
                         [this](const std::wstring& t, bool compact_text) { return ShelfMeasure(t, compact_text); });
@@ -1446,34 +1490,15 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                     break;
                 }
                 case TrayStage::Shelf: {
-                    if (!deck.active_shelf_name.empty()) {
-                        if (zone(g.shelf_popout, TrayShelfHit::Popout, pulse::l10n::Get(StringId::ShelfPopoutTip))) break;
-                        if (zone(g.shelf_switch, TrayShelfHit::ShelfSwitch, pulse::l10n::Get(StringId::ShelfTearTip))) break;
-                    }
+                    // Sidebar v3 compact card: stack, expand / tear off (shown
+                    // on hover), ✕ clear, release + ▾. Nothing else.
                     if (deck.clip_count > 0 && zone(g.clip_row, TrayShelfHit::Clip)) break;
-                    if (zone(g.fan, TrayShelfHit::Fan, pulse::l10n::Get(StringId::TrayFanTip))) break;
-                    if (g.has_expand && zone(g.expand, TrayShelfHit::Expand, pulse::l10n::Get(StringId::TrayExpandTip))) break;
-                    if (zone(g.more, TrayShelfHit::More, pulse::l10n::Get(StringId::More))) break;
+                    if (zone(g.fan, TrayShelfHit::Fan, pulse::l10n::Get(StringId::ShelfPileTip))) break;
+                    if (zone(g.clear, TrayShelfHit::Clear, pulse::l10n::Get(StringId::TrayClearTip))) break;
+                    if (zone(g.popout, TrayShelfHit::Popout, pulse::l10n::Get(StringId::ShelfPopoutTip))) break;
+                    if (zone(g.expand, TrayShelfHit::Expand, pulse::l10n::Get(StringId::TrayExpandTip))) break;
                     if (zone(g.dd, TrayShelfHit::ReleaseMenu)) break;
-                    if (zone(g.go, TrayShelfHit::Release)) break;
-                    if (zone(g.zip, TrayShelfHit::Zip, pulse::l10n::Get(StringId::TrayMenuZip))) break;
-                    if (zone(g.rename, TrayShelfHit::Rename, pulse::l10n::Get(StringId::TrayMenuRename))) break;
-                    if (zone(g.pick, TrayShelfHit::Pick, pulse::l10n::Get(StringId::TrayPickFolder))) break;
-                    for (size_t ci = 0; ci < g.chips.size(); ++ci) {
-                        const int d = g.chip_dest[ci];
-                        const TrayDestView& dest = deck.dests[static_cast<size_t>(d)];
-                        std::wstring tip = pulse::l10n::Get(deck.move_mode ? StringId::TrayChipTipMove
-                                                                           : StringId::TrayChipTipCopy);
-                        if (size_t at = tip.find(L"{n}"); at != std::wstring::npos)
-                            tip.replace(at, 3, std::to_wstring(std::max(0, deck.total_count - deck.stale_count)));
-                        if (size_t at = tip.find(L"{name}"); at != std::wstring::npos)
-                            tip.replace(at, 6, dest.path);
-                        if (zone(g.chips[ci], TrayShelfHit::Chip, std::move(tip))) {
-                            r.sub_index = d;
-                            r.path = dest.path;
-                            break;
-                        }
-                    }
+                    zone(g.go, TrayShelfHit::Release);
                     break;
                 }
                 }
@@ -1602,9 +1627,13 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                         r.region = HitTestResult::SidebarItemExpand;
                         r.index = slot.run;
                         r.path = item.path;
+                        r.sidebar_section = vm.sidebar[slot.group].id;
+                        r.sidebar_item = slot.item;
+                        r.extension_item_handle = item.extension_item_handle;
                         return r;
                     }
                     r.path = item.path;
+                    r.extension_item_handle = item.extension_item_handle;
                 }
                 r.region = HitTestResult::SidebarItem;
                 r.index = slot.run;
@@ -1660,7 +1689,7 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
             const D2D1_RECT_F panel = columns.info;
             DetailsHitRects hitRects;
             const float previewH = dv.preview_enabled
-                ? DetailsPreviewHeight(panel, scale_, dv.preview_expansion, dv) : 0.0f;
+                ? DetailsPreviewHeight(panel, scale_, dv.preview_expansion, dv, InlineCommands()) : 0.0f;
             LayoutDetailsPanel(panel, scale_, dv,
                                compositor_ ? compositor_->DwriteFactory() : nullptr,
                                compositor_ ? compositor_->SmallFormat() : nullptr,
@@ -1719,6 +1748,27 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 }
             }
             return r; // panel surface swallows the click
+        }
+    }
+
+    // Multi-plugin extension dock Tab Strip (>= 2 docked panels).
+    if (vm.extension_dock.Visible() && vm.extension_dock.ShowTabStrip()) {
+        const D2D1_RECT_F dock = ExtensionDockRectFor(rect.right, rect.bottom, vm.extension_dock.dock_override);
+        if (dock.right > dock.left && dock.bottom > dock.top) {
+            const auto geom = ComputeExtensionDockGeometry(
+                ExtensionDockRectF{dock.left, dock.top, dock.right, dock.bottom},
+                vm.extension_dock.tabs.size(), scale_);
+            bool is_close = false;
+            const int tab_idx = HitTestExtensionDockTabStrip(geom, x, y, &is_close);
+            if (tab_idx >= 0) {
+                r.region = is_close ? HitTestResult::ExtensionDockTabClose : HitTestResult::ExtensionDockTab;
+                r.index = tab_idx;
+                if (static_cast<size_t>(tab_idx) < vm.extension_dock.tabs.size()) {
+                    r.label = vm.extension_dock.tabs[static_cast<size_t>(tab_idx)].title;
+                }
+                return r;
+            }
+            if (geom.strip.Contains(x, y)) return r;
         }
     }
 
@@ -1963,7 +2013,7 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 return out;
             }
             const DetailsColumnLayout columns = DetailsColumns(paneRc, paneVm);
-            if (CheckGutterDip(paneVm) > 0.0f && paneVm.EntryCount() > 0) {
+            if (CheckGutterDip(paneVm) > 0.0f && paneVm.EntryCount() > 0 && paneVm.checkable_count != 0) {
                 const D2D1_RECT_F box = HeaderCheckRect(columns.left, columnTop);
                 if (x >= box.left - 3.0f * scale_ && x < box.right + 3.0f * scale_) {
                     out.region = HitTestResult::HeaderCheck;
@@ -2003,9 +2053,11 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 if (!columns.reorderable) out.region = HitTestResult::Pane;
                 break;
             case ColumnKind::Total: out.region = HitTestResult::Pane; break;  // This PC: display-only
-            // Extension columns: display-only, but the header menu still opens on them.
+            // Extension columns: sortable and header menu opens on them.
             case ColumnKind::Extension0: case ColumnKind::Extension1:
-            case ColumnKind::Extension2: case ColumnKind::Extension3: out.column = SortColumn::Name; break;
+            case ColumnKind::Extension2: case ColumnKind::Extension3:
+                out.column = ExtensionSortColumn(ExtensionColumnIndex(columns.kinds[static_cast<size_t>(col)]));
+                break;
             default: out.column = MediaSortColumn(columns.kinds[static_cast<size_t>(col)]); break;
             }
             return out;
@@ -2126,7 +2178,12 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                         if (const float lead = DetailsLeadDip(paneVm, viewRow); lead > 0.0f)
                             nameRc.left = std::min(nameRc.right, nameRc.left + std::round(lead * scale_));
                         const D2D1_RECT_F cell = layout.ItemRect(viewRow);
-                        if (const D2D1_RECT_F box = ItemCheckRect(paneVm, cell, layout.IconRect(viewRow).left);
+                        const int checkedOrSelected = paneVm.checked_count >= 0 ? paneVm.checked_count : paneVm.selected_count;
+                        const bool checkVisible = paneVm.view_mode == ViewMode::Details ||
+                            paneVm.hover_index == idx || paneVm.IsRowSelected(idx) || checkedOrSelected >= 2;
+                        if (const D2D1_RECT_F box = (checkVisible && paneVm.RowCheckable(idx))
+                                ? ItemCheckRect(paneVm, cell, layout.IconRect(viewRow).left)
+                                : D2D1_RECT_F{};
                             box.right > box.left && x >= box.left - 3.0f * scale_ && x < box.right + 3.0f * scale_ &&
                             y >= box.top - 3.0f * scale_ && y < box.bottom + 3.0f * scale_) {
                             out.region = HitTestResult::RowCheck;
@@ -2190,7 +2247,7 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                             ? std::min(108.0f * scale_, painter_.MeasureTagWidth(entry.badge))
                             : staged_pill ? std::min(108.0f * scale_, painter_.MeasureTagWidth(
                                 pulse::l10n::Get(pulse::l10n::StringId::TrayStagedBadge)))
-                            : paneVm.view_mode == ViewMode::Details && !gitBadgeText.empty()
+                            : paneVm.view_mode == ViewMode::Details && !gitBadgeText.empty() && !GitColumn(paneVm)
                             ? std::min(120.0f * scale_, painter_.MeasureTagWidth(gitBadgeText))
                             : 0.0f;
                         const bool rowSnippet = !entry.snippet.empty();

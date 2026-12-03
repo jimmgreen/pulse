@@ -14,7 +14,7 @@ int wmain(int argc, wchar_t** argv) {
     for (auto kind : {model::TileKind::Downloads, model::TileKind::Recent}) {
         const auto titled = render::DesktopRenderer::ListRowRect(kind, card, 0, true);
         const auto hidden = render::DesktopRenderer::ListRowRect(kind, card, 0, false);
-        check(hidden.top == 42 && titled.top - hidden.top == 34, "hidden header gives 34 DIP back to first row");
+        check(hidden.top == 42 && titled.top - hidden.top == 26, "hidden header gives 26 DIP back to first row");
         check(hidden.bottom - hidden.top == titled.bottom - titled.top, "row hit box preserves height");
     }
     model::DesktopTile tray{}; tray.size = {2, 2}; tray.look.show_title = false;

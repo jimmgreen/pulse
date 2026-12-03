@@ -1358,7 +1358,7 @@ GroupTabLayout ComputeGroupTabLayout(const model::GroupComputedView& view) {
     const int count = static_cast<int>(view.tab_group_ids.size());
     const int active = std::clamp(view.active_tab_index, 0, count - 1);
     int left = view.frame.x + 8;
-    const int right = view.frame.right() - 68;
+    const int right = view.frame.right() - GroupHeaderActionsWidth(view.frame.w);   // 「+」, 折叠 and 更多
     int available = right - left;
     if (available <= 0) return result;
     const bool overflow = count > available / 58;
@@ -1412,7 +1412,7 @@ GroupHeaderHitZone DesktopRenderer::HitTestGroupCard(const model::DesktopGroup& 
     }
     if (!frame.contains(px, py)) return GroupHeaderHitZone::None;
 
-    if (!effective_collapsed && px >= frame.right() - 16 && py >= frame.bottom() - 16) {
+    if (!effective_collapsed && !group.locked && px >= frame.right() - 16 && py >= frame.bottom() - 16) {
         return GroupHeaderHitZone::ResizeGrip;
     }
     if (!effective_collapsed) {
@@ -1445,6 +1445,10 @@ GroupHeaderHitZone DesktopRenderer::HitTestGroupCard(const model::DesktopGroup& 
         if (px >= frame.right() - 62 && px < frame.right() - 36) {
             return GroupHeaderHitZone::CollapseChevron;
         }
+        if (GroupHeaderHasNewButton(frame.w) && px >= frame.right() - 90 && px < frame.right() - 64 &&
+            py >= frame.y + 6 && py < frame.y + 32) {
+            return GroupHeaderHitZone::NewGroup;
+        }
     }
 
     if (view.tab_group_ids.size() > 1) {
@@ -1455,7 +1459,8 @@ GroupHeaderHitZone DesktopRenderer::HitTestGroupCard(const model::DesktopGroup& 
         return GroupHeaderHitZone::None;
     }
 
-    const float chip_right = static_cast<float>(frame.right() - (frame.w >= 260 ? 68 : (show_right_btns ? 68 : 12)));
+    const float chip_right = static_cast<float>(
+        frame.right() - (frame.w >= 260 || show_right_btns ? GroupHeaderActionsWidth(frame.w) : 12));
     if (IsInstallerGroup(group) && !effective_collapsed && cleanable_installer_bytes > 0 && frame.w >= 260) {
         const std::wstring chip_txt = L"可清理 " + FormatBytesCompact(cleanable_installer_bytes);
         const float chip_w = MeasureSingleLineWidth(chip_txt, fmt_pill_.Get(), 200.0f) + 28.0f;
@@ -1931,6 +1936,21 @@ void ApplyVideoVisualTransformForBounds(IDCompositionVisual* bg_visual,
     }
 }
 
+// The interactive layer stays in its normal desktop z band. Show passive
+// slices directly above Explorer, never briefly above the taskbar, and don't
+// send an already correctly placed (possibly hidden) window behind Explorer.
+void PlaceVideoSlice(HWND window, HWND desktop, bool show) noexcept {
+    UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    if (show) flags |= SWP_SHOWWINDOW;
+    HWND after = HWND_BOTTOM;
+    if (desktop && IsWindow(desktop)) {
+        const HWND previous = GetWindow(desktop, GW_HWNDPREV);
+        if (previous == window) flags |= SWP_NOZORDER;
+        else after = previous ? previous : HWND_TOP;
+    }
+    SetWindowPos(window, after, 0, 0, 0, 0, flags);
+}
+
 LRESULT CALLBACK SecondaryVideoWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) noexcept {
     if (msg == WM_NCHITTEST) return HTTRANSPARENT;
     if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
@@ -2079,9 +2099,9 @@ void DesktopRenderer::ApplyVideoVisualTransform() noexcept {
     for (auto& sec : secondary_video_monitors_) {
         ApplyVideoVisualTransformForBounds(
             sec.bg_visual.Get(), sec.video_visual.Get(), video_black_surface_.Get(),
-            video_source_w_, video_source_h_, sec.monitor_px, sec.work_px,
-            static_cast<uint32_t>(std::max(1, sec.work_px.w)),
-            static_cast<uint32_t>(std::max(1, sec.work_px.h)), video_fill_mode_);
+            video_source_w_, video_source_h_, sec.monitor_px, sec.surface_px,
+            static_cast<uint32_t>(std::max(1, sec.surface_px.w)),
+            static_cast<uint32_t>(std::max(1, sec.surface_px.h)), video_fill_mode_);
     }
 }
 
@@ -2258,7 +2278,31 @@ void DesktopRenderer::DestroySecondaryVideoMonitors() noexcept {
 
 void DesktopRenderer::SyncSecondaryVideoMonitors(std::span<const model::MonitorWorkArea> monitors_px,
                                                  HWND explorer_layer_host) noexcept {
-    if (!video_wallpaper_active_ || !dcomp_device_ || monitors_px.size() <= 1) {
+    // Keep the interactive desktop inside rcWork. Its video is already scaled
+    // to rcMonitor, so passive visuals can show the missing slices of that
+    // same frame without a fullscreen input window or a second decoder.
+    struct VideoSlice { model::RectI monitor, surface; };
+    std::vector<VideoSlice> extras;
+    if (video_wallpaper_active_ && dcomp_device_) {
+        for (const auto& m : monitors_px) {
+            const auto& mon = m.bounds;
+            if (mon.empty() || m.work_area.empty()) continue;
+            const int left = std::max(mon.x, m.work_area.x);
+            const int top = std::max(mon.y, m.work_area.y);
+            const int right = std::min(mon.right(), m.work_area.right());
+            const int bottom = std::min(mon.bottom(), m.work_area.bottom());
+            if (left >= right || top >= bottom) continue;
+            const auto add = [&](int x, int y, int w, int h) {
+                if (w > 0 && h > 0) extras.push_back({mon, {x, y, w, h}});
+            };
+            if (!m.primary) add(left, top, right - left, bottom - top);
+            add(mon.x, mon.y, mon.w, top - mon.y);
+            add(mon.x, bottom, mon.w, mon.bottom() - bottom);
+            add(mon.x, top, left - mon.x, bottom - top);
+            add(right, top, mon.right() - right, bottom - top);
+        }
+    }
+    if (extras.empty()) {
         if (!secondary_video_monitors_.empty()) {
             DestroySecondaryVideoMonitors();
             if (dcomp_device_) dcomp_device_->Commit();
@@ -2266,35 +2310,17 @@ void DesktopRenderer::SyncSecondaryVideoMonitors(std::span<const model::MonitorW
         return;
     }
 
-    std::vector<model::MonitorWorkArea> extras;
-    for (const auto& m : monitors_px) {
-        if (!m.primary && !m.work_area.empty()) {
-            extras.push_back(m);
-        }
-    }
-    if (extras.empty()) {
-        DestroySecondaryVideoMonitors();
-        dcomp_device_->Commit();
-        return;
-    }
-
     bool layout_matches = (extras.size() == secondary_video_monitors_.size());
     for (size_t i = 0; layout_matches && i < extras.size(); ++i) {
-        if (!(secondary_video_monitors_[i].monitor_px == extras[i].bounds) ||
-            !(secondary_video_monitors_[i].work_px == extras[i].work_area) ||
+        if (!(secondary_video_monitors_[i].monitor_px == extras[i].monitor) ||
+            !(secondary_video_monitors_[i].surface_px == extras[i].surface) ||
             !secondary_video_monitors_[i].hwnd || !IsWindow(secondary_video_monitors_[i].hwnd)) {
             layout_matches = false;
         }
     }
     if (layout_matches) {
         for (auto& sec : secondary_video_monitors_) {
-            if (explorer_layer_host && IsWindow(explorer_layer_host)) {
-                HWND above = GetWindow(explorer_layer_host, GW_HWNDPREV);
-                if (above != sec.hwnd) {
-                    SetWindowPos(sec.hwnd, above ? above : HWND_BOTTOM, 0, 0, 0, 0,
-                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-                }
-            }
+            PlaceVideoSlice(sec.hwnd, explorer_layer_host, false);
         }
         return;
     }
@@ -2317,7 +2343,7 @@ void DesktopRenderer::SyncSecondaryVideoMonitors(std::span<const model::MonitorW
                             : static_cast<IUnknown*>(video_static_surface_.Get());
 
     for (const auto& m : extras) {
-        const model::RectI wrc = m.work_area;
+        const model::RectI wrc = m.surface;
         HWND hw = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP,
             L"PulseDesktopSecondaryVideoLayer", L"", WS_POPUP,
@@ -2327,8 +2353,8 @@ void DesktopRenderer::SyncSecondaryVideoMonitors(std::span<const model::MonitorW
 
         SecondaryVideoMonitor sec{};
         sec.hwnd = hw;
-        sec.monitor_px = m.bounds;
-        sec.work_px = wrc;
+        sec.monitor_px = m.monitor;
+        sec.surface_px = wrc;
 
         if (SUCCEEDED(dcomp_device_->CreateTargetForHwnd(hw, TRUE, &sec.target)) &&
             SUCCEEDED(dcomp_device_->CreateVisual(&sec.root_visual)) &&
@@ -2337,15 +2363,11 @@ void DesktopRenderer::SyncSecondaryVideoMonitors(std::span<const model::MonitorW
             SUCCEEDED(sec.root_visual->AddVisual(sec.bg_visual.Get(), FALSE, nullptr)) &&
             SUCCEEDED(sec.root_visual->AddVisual(sec.video_visual.Get(), TRUE, sec.bg_visual.Get())) &&
             SUCCEEDED(sec.target->SetRoot(sec.root_visual.Get()))) {
-            if (content) sec.video_visual->SetContent(content);
-            ShowWindow(hw, SW_SHOWNOACTIVATE);
-            HWND insert_after = HWND_BOTTOM;
-            if (explorer_layer_host && IsWindow(explorer_layer_host)) {
-                HWND above = GetWindow(explorer_layer_host, GW_HWNDPREV);
-                if (above && above != hw) insert_after = above;
+            if (content && FAILED(sec.video_visual->SetContent(content))) {
+                DestroyWindow(hw);
+                continue;
             }
-            SetWindowPos(hw, insert_after, wrc.x, wrc.y, wrc.w, wrc.h,
-                         SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            PlaceVideoSlice(hw, explorer_layer_host, true);
             secondary_video_monitors_.push_back(std::move(sec));
         } else {
             DestroyWindow(hw);
@@ -2564,7 +2586,7 @@ std::vector<RECT> DesktopRenderer::CollectOccupiedRects(const model::DesktopMode
             }
         }
     }
-    if (state.settings.tiles_enabled && state.settings.organize_enabled && !interaction.side_drawer_open) {
+    if (state.settings.tiles_enabled && !interaction.side_drawer_open) {
         const model::RectI wa_fallback = !state.monitors.empty()
             ? state.monitors.front().work_area
             : model::RectI{0, 0, static_cast<int>(width_ / dip_scale_), static_cast<int>(height_ / dip_scale_)};
@@ -2626,6 +2648,9 @@ std::vector<RECT> DesktopRenderer::CollectOccupiedRects(const model::DesktopMode
     }
     if (interaction.drop_hint_visible && !interaction.drop_hint_label.empty()) {
         out.push_back(DipRectToPx(model::RectI{interaction.drop_hint_pos.x + 16, interaction.drop_hint_pos.y + 18, 400, 30}, kShadow));
+    }
+    if (interaction.dragging_items && !interaction.drop_insert_caret.empty()) {
+        out.push_back(DipRectToPx(interaction.drop_insert_caret, 6));
     }
     const bool banner = !interaction.banner_suppressed &&
                         (focus_scene || present_scene || state.settings.icons_hidden);
@@ -3008,7 +3033,7 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
                 pending_glass_cards_.push_back(std::move(pc));
             }
         }
-        if (state.settings.tiles_enabled && state.settings.organize_enabled && !interaction.side_drawer_open) {
+        if (state.settings.tiles_enabled && !interaction.side_drawer_open) {
             for (const auto& tile : state.tiles) {
                 if (ResolveTileMaterial(tile.material, state.settings, interaction) != model::CardMaterial::LiquidGlass) {
                     continue;
@@ -3123,7 +3148,7 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
                     }
                 }
             }
-            if (!dock_occluded && state.settings.tiles_enabled && state.settings.organize_enabled) {
+            if (!dock_occluded && state.settings.tiles_enabled) {
                 for (const auto& tile : state.tiles) {
                     model::RectI tr = ComputeTileRectInline(tile_board_rect, tile);
                     if (auto it = interaction.tile_anim_positions.find(tile.id);
@@ -3260,7 +3285,7 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
                         need_acrylic_full = true;
                     }
                 }
-                if (!need_acrylic_full && state.settings.tiles_enabled && state.settings.organize_enabled) {
+                if (!need_acrylic_full && state.settings.tiles_enabled) {
                     for (const auto& t : state.tiles) {
                         if (ResolveTileMaterial(t.material, state.settings, interaction) == model::CardMaterial::Acrylic) {
                             need_acrylic_full = true;
@@ -3481,7 +3506,6 @@ bool DesktopRenderer::RenderTilePixels(const model::DesktopTile& tile, const mod
     model::DesktopModelState one;
     one.settings = state.settings;
     one.settings.icons_hidden = true;
-    one.settings.organize_enabled = true;   // the scene draws tiles only while 桌面整理 is on
     one.settings.tiles_enabled = true;
     one.todos = state.todos;
     model::DesktopTile t = tile;
@@ -3752,7 +3776,7 @@ void DesktopRenderer::DrawScene(const model::DesktopModelState& state,
     }
 
     // 2. Live Tiles (full-desktop free placement + resize; edit mode header anchored top-right)
-    if (state.settings.tiles_enabled && state.settings.organize_enabled && !interaction.side_drawer_open) {
+    if (state.settings.tiles_enabled && !interaction.side_drawer_open) {
         const model::RectI wa = !state.monitors.empty()
             ? state.monitors.front().work_area
             : model::RectI{0, 0, static_cast<int>(width_ / dip_scale_), static_cast<int>(height_ / dip_scale_)};
@@ -3968,6 +3992,27 @@ void DesktopRenderer::DrawScene(const model::DesktopModelState& state,
         const D2D1_RECT_F mr = ToRectF(interaction.marquee_rect);
         d2d_dc_->FillRoundedRectangle(D2D1::RoundedRect(mr, 4.0f, 4.0f), Brush(accent, 0.18f));
         d2d_dc_->DrawRoundedRectangle(D2D1::RoundedRect(mr, 4.0f, 4.0f), Brush(accent, 0.85f), 1.4f);
+    }
+
+    // 3b. Insert caret: where the dragged files will land between a group's icons
+    if (interaction.dragging_items && !interaction.drop_insert_caret.empty()) {
+        const uint32_t accent = ResolveAccentArgb(0, state.settings, interaction);
+        const auto& c = interaction.drop_insert_caret;
+        const D2D1_RECT_F cr = ToRectF(c);
+        const float rad = static_cast<float>(std::min(c.w, c.h)) * 0.5f;
+        d2d_dc_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cr.left - 2.0f, cr.top - 2.0f, cr.right + 2.0f, cr.bottom + 2.0f),
+                                                        rad + 2.0f, rad + 2.0f),
+                                      Brush(state.settings.dark_mode ? 0x66000000u : 0x8CFFFFFFu));
+        d2d_dc_->FillRoundedRectangle(D2D1::RoundedRect(cr, rad, rad), Brush(accent));
+        // End dots, like the insertion line in Explorer / Finder lists
+        const bool vertical = c.h > c.w;
+        const float dot = 3.5f;
+        const D2D1_POINT_2F a0 = vertical ? D2D1::Point2F((cr.left + cr.right) * 0.5f, cr.top)
+                                          : D2D1::Point2F(cr.left, (cr.top + cr.bottom) * 0.5f);
+        const D2D1_POINT_2F a1 = vertical ? D2D1::Point2F((cr.left + cr.right) * 0.5f, cr.bottom)
+                                          : D2D1::Point2F(cr.right, (cr.top + cr.bottom) * 0.5f);
+        d2d_dc_->FillEllipse(D2D1::Ellipse(a0, dot, dot), Brush(accent));
+        d2d_dc_->FillEllipse(D2D1::Ellipse(a1, dot, dot), Brush(accent));
     }
 
     // 4. Multi-select item drag ghost (.dghost) with top-right count badge
@@ -4430,22 +4475,60 @@ void DesktopRenderer::DrawGroupCard(const model::DesktopGroup& group,
                           D2D1::RectF(title_x, rc.top, title_x + title_w + 4.0f, hdr_bottom),
                           Brush(text_pri));
 
-        wchar_t count_buf[24]{};
-        std::swprintf(count_buf, ARRAYSIZE(count_buf), L"%zu", view.total_item_count);
-        const float count_txt_w = MeasureSingleLineWidth(count_buf, fmt_pill_.Get(), 60.0f);
+        // 筛选: the pill reads "matches/all" in the accent tint, followed by a funnel and the keyword.
+        const bool filtered = !group.filter_text.empty();
+        wchar_t count_buf[48]{};
+        if (filtered) {
+            std::swprintf(count_buf, ARRAYSIZE(count_buf), L"%zu/%zu", view.total_item_count, view.unfiltered_item_count);
+        } else {
+            std::swprintf(count_buf, ARRAYSIZE(count_buf), L"%zu", view.total_item_count);
+        }
+        const float count_txt_w = MeasureSingleLineWidth(count_buf, fmt_pill_.Get(), 80.0f);
         const float count_pill_w = std::max(18.0f, count_txt_w + 10.0f);
         const float count_x = title_x + title_w + 7.0f;
         const D2D1_RECT_F count_rc = D2D1::RectF(count_x, rc.top + 10.0f, count_x + count_pill_w, rc.top + 28.0f);
         d2d_dc_->FillRoundedRectangle(D2D1::RoundedRect(count_rc, 9.0f, 9.0f),
-                                      Brush(dark ? 0x1AFFFFFFu : 0x12000000u));
+                                      filtered ? Brush(accent_fg, 0.22f) : Brush(dark ? 0x1AFFFFFFu : 0x12000000u));
         DrawWidgetText(count_buf, static_cast<UINT32>(std::wcslen(count_buf)), fmt_pill_.Get(),
-                          count_rc, Brush(text_sec));
+                          count_rc, Brush(filtered ? text_pri : text_sec));
+        float after_count = count_rc.right;
+        if (group.locked) {   // 锁定分组: a small padlock after the count
+            const wchar_t lock_glyph[2] = {L'\xE72E', 0};
+            DrawGlyph(d2d_dc_.Get(), lock_glyph, 1, fmt_fluent_12_.Get(),
+                      D2D1::RectF(count_rc.right + 4.0f, rc.top, count_rc.right + 20.0f, hdr_bottom),
+                      Brush(text_sec, 0.85f));
+            after_count = count_rc.right + 20.0f;
+        }
+        const float filter_room = rc.right - static_cast<float>(GroupHeaderActionsWidth(actual_frame.w)) - after_count - 24.0f;
+        if (filtered && filter_room > 24.0f) {
+            const wchar_t funnel[2] = {L'\xE71C', 0};
+            DrawGlyph(d2d_dc_.Get(), funnel, 1, fmt_fluent_12_.Get(),
+                      D2D1::RectF(after_count + 4.0f, rc.top, after_count + 20.0f, hdr_bottom), Brush(accent_fg));
+            const float kw_w = std::min(filter_room - 20.0f,
+                                        MeasureSingleLineWidth(group.filter_text, fmt_pill_.Get(), filter_room));
+            if (kw_w > 8.0f) {
+                DrawWidgetText(group.filter_text.c_str(), static_cast<UINT32>(group.filter_text.size()), fmt_pill_.Get(),
+                               D2D1::RectF(after_count + 22.0f, rc.top + 10.0f, after_count + 26.0f + kw_w, rc.top + 28.0f),
+                               Brush(text_sec));
+            }
+        }
 
     }
 
     // 2. Header Right: Action buttons (on hover or collapsed) + CleanChip / RuleChip
     const bool show_right_btns = group_hovered || effective_collapsed;
     if (show_right_btns) {
+        // 新建分组 (+): an empty group right beside this one, its name ready to type
+        if (GroupHeaderHasNewButton(actual_frame.w)) {
+            const D2D1_RECT_F add_rc = D2D1::RectF(rc.right - 90.0f, rc.top + 6.0f, rc.right - 64.0f, rc.top + 32.0f);
+            if (interaction.hovered_group_zone == GroupHeaderHitZone::NewGroup && group_hovered) {
+                d2d_dc_->FillRoundedRectangle(D2D1::RoundedRect(add_rc, 7.0f, 7.0f),
+                                              Brush(dark ? 0x1EFFFFFFu : 0x12000000u));
+            }
+            const wchar_t add_glyph[2] = {L'\xE710', 0};
+            DrawGlyph(d2d_dc_.Get(), add_glyph, 1, fmt_fluent_12_.Get(), add_rc, Brush(text_sec));
+        }
+
         // Collapse / Expand button (.gh .gb)
         const D2D1_RECT_F chev_rc = D2D1::RectF(rc.right - 62.0f, rc.top + 6.0f, rc.right - 36.0f, rc.top + 32.0f);
         if (interaction.hovered_group_zone == GroupHeaderHitZone::CollapseChevron && group_hovered) {
@@ -4466,7 +4549,8 @@ void DesktopRenderer::DrawGroupCard(const model::DesktopGroup& group,
     }
 
     if (!stacked) {
-        const float chip_right = rc.right - (actual_frame.w >= 260 ? 68.0f : (show_right_btns ? 68.0f : 12.0f));
+        const float chip_right = rc.right - static_cast<float>(
+            actual_frame.w >= 260 || show_right_btns ? GroupHeaderActionsWidth(actual_frame.w) : 12);
         if (installer_cleanable && actual_frame.w >= 260) {
             const std::wstring chip_txt = L"可清理 " + FormatBytesCompact(interaction.cleanable_installer_bytes);
             const float txt_w = MeasureSingleLineWidth(chip_txt, fmt_pill_.Get(), 200.0f);
@@ -4549,7 +4633,9 @@ void DesktopRenderer::DrawGroupCard(const model::DesktopGroup& group,
 
         if (view.total_item_count == 0) {
             const wchar_t* empty_msg = L"把文件拖到这里";
-            if (!group.mapped_folder_path.empty()) {
+            if (!group.filter_text.empty()) {
+                empty_msg = l10n::Get(l10n::StringId::DesktopGroupFilterNoMatch).c_str();
+            } else if (!group.mapped_folder_path.empty()) {
                 const DWORD attrs = GetFileAttributesW(group.mapped_folder_path.c_str());
                 empty_msg = (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0)
                                 ? L"关联的文件夹不存在或已移动"

@@ -916,6 +916,8 @@ void DesktopOverlayController::Dismiss() noexcept {
     }
     DestroyHostedPopupEdit();
     edit_on_commit_ = {};
+    edit_on_change_ = {};
+    edit_on_cancel_ = {};
     edit_allow_empty_ = false;
     edit_multiline_ = false;
     rename_stem_len_ = -1;
@@ -1188,9 +1190,12 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
                                              settings.icon_size == model::DesktopIconSize::Medium));
             vw.submenu_rows.push_back(mk_row("view-size:0", 0, L"小图标", {}, true,
                                              settings.icon_size == model::DesktopIconSize::Small));
-            vw.submenu_rows.push_back(mk_row("toggle-organize", 0, L"显示桌面分组", {}, false,
+            // The same choice as the top of the settings page: 整理 + 小组件, or only the 小组件.
+            vw.submenu_rows.push_back(mk_row("view-mode-organize", 0, L"整理 + 小组件", {}, false,
                                              settings.organize_enabled));
-            vw.submenu_rows.push_back(mk_row("toggle-tiles", 0, L"显示磁贴面板", {}, false,
+            vw.submenu_rows.push_back(mk_row("view-mode-widgets", 0, L"只显示小组件", {}, true,
+                                             !settings.organize_enabled));
+            vw.submenu_rows.push_back(mk_row("toggle-tiles", 0, L"显示小组件", {}, false,
                                              settings.tiles_enabled));
             vw.submenu_rows.push_back(mk_row("toggle-dock", 0, L"显示液态玻璃程序坞", {}, false,
                                              settings.dock_enabled));
@@ -1214,7 +1219,9 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
                                              settings.loose_sort_by == model::GroupSortBy::Manual));
             menu_rows_.push_back(std::move(sr));
         }
-        menu_rows_.push_back(mk_row("refresh", L'\xE72C', L"刷新", L"F5", true));
+        menu_rows_.push_back(mk_row("refresh", L'\xE72C', L"刷新", L"F5"));
+        // Always here, top level: the fold setting leaves 新建分组 alone (DesktopMenuPolicy::Managed).
+        menu_rows_.push_back(mk_row("new-group", L'\xE8F4', L"新建分组", L"Ctrl+Shift+G", true));
 
         if (menu_spec_.ai_organize_enabled) {
             MenuRow ai_row = mk_row("ai-organize", L'\xF5C2', L"AI 智能收纳…", L"Ctrl+Shift+A");
@@ -1229,7 +1236,6 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
             }
             menu_rows_.push_back(mk_row("health-check", L'\xE7EF', L"桌面体检", std::move(h_badge)));
         }
-        menu_rows_.push_back(mk_row("new-group", L'\xE8F4', L"新建分组"));
         menu_rows_.push_back(mk_row("new-mapped-group", L'\xE8B7', L"从文件夹创建分组…"));
         {
             MenuRow at = mk_row("sub:add-tile", L'\xE710', L"添加小组件");
@@ -1269,6 +1275,26 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
                                L"Ctrl+Z", true);
             u.enabled = !menu_spec_.undo_label.empty();
             menu_rows_.push_back(std::move(u));
+        }
+        {
+            // 布局快照: save the layout now, or put a saved one back (it can be undone).
+            MenuRow ls = mk_row("sub:layout-snap", L'\xE81C', l10n::Get(l10n::StringId::LayoutSnapshots));
+            ls.submenu_rows.push_back(mk_row("layout-snap-save", L'\xE74E',
+                                             l10n::Get(l10n::StringId::LayoutSnapshotSave), {}, true));
+            for (const auto& [file, label] : menu_spec_.layout_snapshots) {
+                std::string id = "layout-snap-restore:";
+                for (const wchar_t ch : file) id.push_back(static_cast<char>(ch < 0x80 ? ch : '?'));
+                ls.submenu_rows.push_back(mk_row(std::move(id), 0, label));
+            }
+            if (menu_spec_.layout_snapshots.empty()) {
+                MenuRow none = mk_row("layout-snap-none", 0, l10n::Get(l10n::StringId::LayoutSnapshotNone));
+                none.enabled = false;
+                ls.submenu_rows.push_back(std::move(none));
+            }
+            ls.submenu_rows.back().separator_after = true;
+            ls.submenu_rows.push_back(mk_row("layout-snap-folder", L'\xE838',
+                                             l10n::Get(l10n::StringId::LayoutSnapshotOpenFolder)));
+            menu_rows_.push_back(std::move(ls));
         }
 
         menu_rows_.push_back(mk_row("open-search", L'\xE721', L"搜索桌面和 Pulse", L"Ctrl+F"));
@@ -1310,6 +1336,10 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
             menu_rows_.push_back(mk_row("group-detach-tab", L'\xE8A7', l10n::Get(l10n::StringId::DesktopGroupDetachTab)));
         }
         menu_rows_.push_back(mk_row("rename-group", L'\xE8AC', L"重命名分组", L"F2"));
+        menu_rows_.push_back(mk_row("group-filter", L'\xE71C', l10n::Get(l10n::StringId::DesktopGroupFilter), L"Ctrl+F"));
+        if (menu_spec_.group_filtered) {
+            menu_rows_.push_back(mk_row("group-filter-clear", L'\xE894', l10n::Get(l10n::StringId::DesktopGroupFilterClear)));
+        }
         if (menu_spec_.group_mapped_folder_path.empty()) {
             menu_rows_.push_back(mk_row("edit-rule", L'\xE71C', L"整理规则…"));
         }
@@ -1339,6 +1369,7 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
                                                  std::to_wstring(c) + L" 列", {}, false,
                                                  menu_spec_.group_cols == c));
             }
+            gc.enabled = !menu_spec_.group_locked;   // a locked card keeps its size
             menu_rows_.push_back(std::move(gc));
         }
         {
@@ -1361,6 +1392,8 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
                                     menu_spec_.group_collapsed ? L"展开分组" : L"卷起分组", L"双击标题"));
         menu_rows_.push_back(mk_row("toggle-focus", L'\xE7C4', L"在专注场景中保持展开", {},
                                     false, menu_spec_.group_focus_visible));
+        menu_rows_.push_back(mk_row("toggle-lock", L'\xE72E', l10n::Get(l10n::StringId::DesktopGroupLock), {},
+                                    false, menu_spec_.group_locked));
         menu_rows_.push_back(mk_row("map-real-folder", L'\xE8B7',
                                     menu_spec_.group_mapped_folder_path.empty()
                                         ? L"对应到真实文件夹…"
@@ -1485,6 +1518,9 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
             sub.submenu_rows.push_back(mk_row(settings.dock_apps_stack ? "dock-apps-stack:0" : "dock-apps-stack:1", 0,
                                               std::wstring(l10n::Get(l10n::StringId::DockStackShowApps)), {}, false,
                                               settings.dock_apps_stack));
+            sub.submenu_rows.push_back(mk_row(settings.dock_window_preview ? "dock-preview:0" : "dock-preview:1", 0,
+                                              std::wstring(l10n::Get(l10n::StringId::DockPreviewSetting)), {}, false,
+                                              settings.dock_window_preview));
             sub.submenu_rows.push_back(mk_row("dock-sys-toggle", 0, L"显示系统状态与托盘区", {}, true,
                                               settings.dock_system_area));
             sub.submenu_rows.push_back(mk_row("dock-pos:0", 0, L"停靠在屏幕底部", {}, false,
@@ -2631,8 +2667,11 @@ bool DesktopOverlayController::BeginInlineRename(
     const std::wstring& initial_text, bool multiline,
     std::function<void(const std::wstring& committed_text)> on_commit,
     int select_end_char,
-    bool allow_empty) {
+    bool allow_empty,
+    const std::wstring& cue) {
     CancelInlineRename(false);
+    edit_on_change_ = {};
+    edit_on_cancel_ = {};
     if (!parent_hwnd || !IsWindow(parent_hwnd) || target_rect.empty()) return false;
 
     const int len = static_cast<int>(initial_text.size());
@@ -2676,7 +2715,7 @@ bool DesktopOverlayController::BeginInlineRename(
 
     if (!AttachHostedPopupEdit(
             D2D1::RectF(8.0f, 2.0f, static_cast<float>(sw) - 8.0f, static_cast<float>(sh) - 2.0f),
-            initial_text, L"", multiline, true, 0, sel_end, 255)) {
+            initial_text, cue, multiline, true, 0, sel_end, 255)) {
         Dismiss();
         return false;
     }
@@ -2684,10 +2723,20 @@ bool DesktopOverlayController::BeginInlineRename(
     return true;
 }
 
+void DesktopOverlayController::SetInlineEditLiveHandlers(std::function<void(const std::wstring&)> on_change,
+                                                         std::function<void()> on_cancel) {
+    if (active_kind_ != OverlayKind::InlineRename) return;
+    edit_on_change_ = std::move(on_change);
+    edit_on_cancel_ = std::move(on_cancel);
+}
+
 void DesktopOverlayController::CancelInlineRename(bool commit) noexcept {
     const bool is_drawer_edit = (active_kind_ == OverlayKind::AiOrganizeDrawer && popup_edit_hwnd_ != nullptr);
     const bool is_desktop_rename = (active_kind_ == OverlayKind::InlineRename);
     if (!is_drawer_edit && !is_desktop_rename) return;
+    edit_on_change_ = {};
+    auto on_cancel = std::move(edit_on_cancel_);
+    edit_on_cancel_ = {};
 
     const std::wstring text = commit ? ReadHostedPopupEditText() : std::wstring{};
     auto cb = std::move(edit_on_commit_);
@@ -2710,6 +2759,8 @@ void DesktopOverlayController::CancelInlineRename(bool commit) noexcept {
 
     if (commit && cb && (allow_empty || !text.empty())) {
         cb(text);
+    } else if (!commit && on_cancel) {
+        on_cancel();
     }
 }
 

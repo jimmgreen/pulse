@@ -48,7 +48,8 @@ template<class Input> bool Run(Input* input, const BrowseFolderFactory& create,
         (input->pszDisplayName ? 4u : 0u) | (input->lpszTitle ? 8u : 0u) |
         (input->lpfn ? 16u : 0u) | (input->lParam ? 32u : 0u);
     constexpr UINT supported = BIF_RETURNONLYFSDIRS | BIF_USENEWUI | BIF_NONEWFOLDERBUTTON |
-        BIF_STATUSTEXT | BIF_DONTGOBELOWDOMAIN | BIF_RETURNFSANCESTORS | BIF_NOTRANSLATETARGETS | BIF_UAHINT;
+        BIF_STATUSTEXT | BIF_DONTGOBELOWDOMAIN | BIF_RETURNFSANCESTORS | BIF_NOTRANSLATETARGETS | BIF_UAHINT |
+        BIF_EDITBOX; // Pulse picker always provides a filename/path edit; BIF_EDITBOX only asks for it.
     const bool fs_or_modern = input->ulFlags == 0 || (input->ulFlags & (BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE)) != 0;
     if (!fs_or_modern || (input->ulFlags & ~supported) ||
         ((input->ulFlags & BIF_NONEWFOLDERBUTTON) && !(input->ulFlags & BIF_NEWDIALOGSTYLE)) ||

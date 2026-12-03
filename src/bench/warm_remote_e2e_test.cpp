@@ -45,8 +45,15 @@ HRESULT ExerciseV2HandshakeAndValidate(const std::shared_ptr<const shell::FileDi
     cfg.version = PULSE_PICKER_UI_V2_VERSION;
     cfg.required_capabilities = 0;
     cfg.access_policy = PULSE_PICKER_UI_V2_ACCESS_LOCAL_OPEN_V1;
+    cfg.open_options = PULSE_PICKER_UI_V2_OPEN_ALLOW_MULTI_SELECT | PULSE_PICKER_UI_V2_OPEN_USE_DEFAULT_EXTENSION;
+    cfg.native_options = 0x20001A40u;
     cfg.initial_folder = {valid_folder.c_str(), static_cast<uint32_t>(valid_folder.size())};
-    const HRESULT val_hr = provider->api.ValidateConfig(session, &cfg);
+    HRESULT val_hr = provider->api.ValidateConfig(session, &cfg);
+    if (SUCCEEDED(val_hr)) {
+        const std::wstring autocad_path = L"D:\\work\\projects\\2026\\floor-plan-v2-sample.dwg";
+        cfg.filename = {autocad_path.c_str(), static_cast<uint32_t>(autocad_path.size())};
+        val_hr = provider->api.ValidateConfig(session, &cfg);
+    }
     const HRESULT shut_hr = provider->api.Shutdown(session);
     if (FAILED(val_hr) || FAILED(shut_hr)) {
         std::printf("[DIAG] %s ValidateConfig=0x%08lX Shutdown=0x%08lX\n",

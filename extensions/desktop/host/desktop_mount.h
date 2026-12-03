@@ -22,6 +22,9 @@
 
 namespace pulse::desktop::mount {
 
+// Window class of the desktop surface (the layer kept above Explorer's desktop host).
+inline constexpr wchar_t kSurfaceWindowClass[] = L"PulseDesktopSurfaceWindow";
+
 enum class DesktopHierarchyMode : uint8_t {
     NotFound = 0,
     ClassicWorkerW = 1,

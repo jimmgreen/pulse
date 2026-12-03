@@ -19,7 +19,7 @@ constexpr float kPad = 24.0f;
 // The same modal as the file-operation
 // dialogs. Headline at 18, the message under it, items in a bordered list of
 // 34-DIP rows, then a 64-DIP footer band with the buttons on the right.
-constexpr float kTitleBar = 40.0f;
+constexpr float kTitleBar = kDialogTitleBarHeight;
 constexpr float kRowH = 34.0f;
 constexpr float kButtonMinW = 80.0f;
 constexpr float kButtonGap = 8.0f;
@@ -242,7 +242,7 @@ ConfirmDialogLayout LayoutConfirmDialog(const ConfirmDialogSpec& spec,
     const float text_w = width - text_x - pad;
 
     l.title_bar = Dip(scale, kTitleBar);
-    l.close = D2D1::RectF(width - Dip(scale, 46.0f), 0.0f, width, Dip(scale, 36.0f));
+    l.close = D2D1::RectF(width - Dip(scale, kCaptionButtonWidth), 0.0f, width, l.title_bar);
     l.icon = D2D1::RectF(0, 0, 0, 0);
     // The headline keeps clear of the close button.
     float y = Dip(scale, 18.0f);

@@ -55,7 +55,11 @@ struct SharedGraphics {
 thread_local SharedGraphics* t_shared_graphics = nullptr;
 
 HRESULT CreateD3DDevice(ComPtr<ID3D11Device>& device) {
-    UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    // Pulse submits little work per frame, all from its UI threads. The
+    // driver's own threading buys nothing for that and costs ~24 threads and
+    // 10 MB of heaps on NVIDIA drivers, so it stays off.
+    UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT |
+                 D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
 #ifdef _DEBUG
     flags |= D3D11_CREATE_DEVICE_DEBUG;
 #endif
@@ -823,6 +827,24 @@ Compositor* Compositor::FrameSourceUnder(HWND dialog, const RECT& area) {
     return nullptr;
 }
 
+namespace {
+std::mutex& FrameDumpLock() { static std::mutex lock; return lock; }
+std::wstring& FrameDumpTagStore() { static std::wstring tag; return tag; }
+const std::wstring& FrameDumpDir() {
+    static const std::wstring dir = [] {
+        wchar_t buffer[MAX_PATH]{};
+        const DWORD n = GetEnvironmentVariableW(L"PULSE_TEST_FRAME_DUMP", buffer, MAX_PATH);
+        return n > 0 && n < MAX_PATH ? std::wstring(buffer, n) : std::wstring();
+    }();
+    return dir;
+}
+}  // namespace
+
+void Compositor::SetFrameDumpTag(const std::wstring& tag) {
+    std::lock_guard<std::mutex> guard(FrameDumpLock());
+    FrameDumpTagStore() = tag;
+}
+
 HRESULT Compositor::Present(const RECT* dirty) {
 #if defined(PULSE_PICKER_INPROCESS_PROOF)
     // Controlled proof only: the caller arms this after its second FileOk callback.
@@ -850,6 +872,18 @@ HRESULT Compositor::Present(const RECT* dirty) {
             if (SUCCEEDED(dc_->CreateBitmap(targetBitmap_->GetPixelSize(), nullptr, 0, &props, &held_)) &&
                 FAILED(held_->CopyFromBitmap(nullptr, targetBitmap_.get(), nullptr)))
                 held_.reset();
+        }
+    }
+    if (!FrameDumpDir().empty() && hwnd_) {
+        std::wstring tag;
+        {
+            std::lock_guard<std::mutex> guard(FrameDumpLock());
+            tag = FrameDumpTagStore();
+        }
+        if (!tag.empty()) {
+            wchar_t window_class[64]{};
+            GetClassNameW(hwnd_, window_class, ARRAYSIZE(window_class));
+            SaveSnapshot((FrameDumpDir() + L"\\" + tag + L"-" + window_class + L".png").c_str());
         }
     }
     HRESULT hr = E_UNEXPECTED;

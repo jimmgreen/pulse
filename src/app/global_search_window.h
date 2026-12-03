@@ -86,6 +86,9 @@ public:
     // `prepare` runs first, on the UI thread (context and appearance).
     void Prewarm(uint32_t delay_ms, std::function<void()> prepare);
     void Shutdown();
+    // Destroys the window, its graphics and its search agents once it has
+    // stayed hidden for idle_ms (0: now). The next Show builds it again.
+    bool ReleaseWhenIdle(uint64_t idle_ms);
     bool Visible() const;
     app::SearchVisibility Visibility() const;
     // Diagnostic readback only: requires an already captured submitted frame.
@@ -94,5 +97,6 @@ private:
     friend struct GlobalSearchWindowTestPeer;
     struct Impl;
     std::unique_ptr<Impl> impl_;
+    uint64_t hidden_since_ = 0;
 };
 }

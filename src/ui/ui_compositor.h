@@ -104,6 +104,9 @@ public:
     bool Recover();
     bool NeedsRecovery() const { return device_lost_; }
     bool SaveSnapshot(const wchar_t* path);
+    // Test hook: with PULSE_TEST_FRAME_DUMP naming a folder and a tag set, every
+    // Present also saves its frame as <folder>\<tag>-<window class>.png (last frame wins).
+    static void SetFrameDumpTag(const std::wstring& tag);
 
     ID2D1DeviceContext* Dc() const {
         const_cast<Compositor*>(this)->EnsureAwake();

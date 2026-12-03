@@ -17,6 +17,9 @@ struct ExtensionLayoutCallbacks {
     // Optional label width in pixels of a badge: a horizontal stack made only of badges wraps
     // like a line of text (as many per row as fit) instead of splitting into equal cells.
     std::function<float(const extensions::UiNode &)> chip_width;
+    // Optional least width in pixels a control needs to show its labels (segmented controls):
+    // its max_width yields to it, so a label is never cut while the row has room.
+    std::function<float(const extensions::UiNode &)> min_content_width;
 };
 class ExtensionTreeLayout {
   public:
@@ -59,7 +62,7 @@ class ExtensionTreeLayout {
             return row_end.empty() ? column == columns : row_end[index] != 0;
         }
     };
-    float ConstrainWidth(const extensions::UiNode &node, float width) const;
+    float ConstrainWidth(const extensions::UiNode &node, float width, float floor = 0.0f) const;
     float ConstrainHeight(const extensions::UiNode &node, float height) const;
     bool ChildVisible(const extensions::UiNode &node, size_t index, const ExtensionLayoutCallbacks &callbacks) const;
     Flow ChildFlow(const extensions::UiNode &node, float width, const ExtensionLayoutCallbacks &callbacks) const;

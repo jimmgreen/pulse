@@ -1,6 +1,6 @@
 add_executable(pulse_native_ui_performance_test
     src/bench/native_sdk/ui_performance_test.cpp
-    src/app/extensions/native/ui_adapter.cpp src/app/extensions/native/ui_data_adapter.cpp src/app/extensions/native/ui_model.cpp
+    src/app/extensions/native/ui_adapter.cpp src/app/extensions/native/dock_container.cpp src/app/extensions/native/ui_data_adapter.cpp src/app/extensions/native/ui_model.cpp
     src/app/extensions/native/dispatch_adapter.cpp
     ${PULSE_EXTENSION_PANEL_RENDER_SOURCES}
     src/app/extensions/ui_tree.cpp src/common/json_value.cpp)

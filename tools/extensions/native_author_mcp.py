@@ -17,6 +17,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import msvc_env
+import native_strings
 import offline_manifest
 import project_creator
 import pulse_ext
@@ -717,6 +718,16 @@ class Author:
                 project = self.inside(arguments['project'])
                 if not (project / 'CMakeLists.txt').is_file():
                     raise AuthorError('project requires CMakeLists.txt')
+                strings_report = None
+                strings_source = project / native_strings.SOURCE_NAME
+                if strings_source.is_file():
+                    rel_project = project.relative_to(self.workspace).as_posix()
+                    self.inside(rel_project + '/' + native_strings.SOURCE_NAME, exists=True)
+                    self.inside(rel_project + '/' + native_strings.OUTPUT_NAME, exists=False)
+                    try:
+                        strings_report = native_strings.sync(project)
+                    except native_strings.StringsError as error:
+                        raise AuthorError(f'invalid_strings: {error}') from error
                 config = arguments.get('config', 'Release')
                 build_subdir = 'build' if config == 'Release' else ('build-' + config.lower())
                 build = self.inside(str(project.relative_to(self.workspace)) + '/' + build_subdir, exists=False)
@@ -743,6 +754,7 @@ class Author:
                     project=str(project),
                     build=str(build),
                     config=config,
+                    strings=strings_report,
                     libraries=libraries,
                     executables=executables,
                     symbols=symbols,

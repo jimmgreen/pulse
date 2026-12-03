@@ -4,6 +4,7 @@
 #include <memory>
 
 namespace pulse::index {
+class ContentSessionOfficeCache;
 enum class ContentAgentMode { Instant, LegacyWriter, Observer };
 struct ContentIndexRoot {
     std::wstring path;
@@ -53,6 +54,8 @@ public:
     explicit ContentIndex(std::wstring database_path = {}, bool read_only = false);
     ContentIndex(std::wstring database_path, ContentAgentMode mode);
     ~ContentIndex();
+    // Bind only on the instant agent's per-request index, before running any search.
+    void BindSessionOfficeCache(std::shared_ptr<ContentSessionOfficeCache> cache);
     ContentIndex(const ContentIndex&) = delete;
     ContentIndex& operator=(const ContentIndex&) = delete;
     bool Configure(const ContentIndexConfig& config);

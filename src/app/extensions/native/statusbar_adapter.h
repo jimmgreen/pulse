@@ -18,6 +18,12 @@ public:
     StatusBarAdapter(std::string package_id,
                      std::function<bool()> alive,
                      std::shared_ptr<DiagnosticsSink> diagnostics = nullptr,
+                     statusbar::Registry* registry = &statusbar::Registry::Instance(),
+                     uintptr_t window_key = 0);
+    StatusBarAdapter(HWND owner,
+                     std::string package_id,
+                     std::function<bool()> alive,
+                     std::shared_ptr<DiagnosticsSink> diagnostics = nullptr,
                      statusbar::Registry* registry = &statusbar::Registry::Instance());
     ~StatusBarAdapter();
     StatusBarAdapter(const StatusBarAdapter&) = delete;

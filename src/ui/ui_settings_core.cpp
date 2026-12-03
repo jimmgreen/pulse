@@ -456,12 +456,14 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         const I effects[]={I::EffectNone,I::EffectAcrylic,I::EffectMica,I::EffectMicaAlt};
         const I languages[]={I::LanguageSystem,I::LanguageZhCN,I::LanguageZhTW,I::LanguageEnUS};
         const auto dropdown=[&](D2D1_RECT_F r,D2D1_RECT_F c,I title,I desc,const std::wstring& value,int id) {
-            label(r,l10n::Get(title),l10n::Get(desc),id==0 ? L"\xE81E" : L"\xE775",c.left<r.left+100*scale_ ? r.right-16*scale_ : c.left-12*scale_);
+            label(r,l10n::Get(title),l10n::Get(desc),id==0 ? L"\xE81E" : id==14 ? L"\xE7B8" : id==15 ? L"\xE8B7" : L"\xE775",c.left<r.left+100*scale_ ? r.right-16*scale_ : c.left-12*scale_);
             fluent::ButtonSpec control{};
             control.bounds=c; control.text=value; control.drop_down=true;
             control.state.hovered=IsHovered(vm,H::SettingsDropdown,id);
             painter_.DrawButton(control);
         };
+        dropdown(lay.theme_pack_card,lay.theme_pack_choice,I::SettingsThemePack,I::SettingsThemePackDesc,vm.settings_theme_pack_label,14);
+        dropdown(lay.icon_theme_card,lay.icon_theme_choice,I::SettingsIconTheme,I::SettingsIconThemeDesc,vm.settings_icon_theme_label,15);
         label(lay.effect_card,l10n::Get(I::SettingsWindowEffect),l10n::Get(WindowEffectSupported(WindowEffect::Mica) ? I::SettingsWindowEffectDesc : I::EffectUnavailable),L"\xE81E",lay.effect_card.right-16*scale_);
         for(int i=0;i<kWindowEffectCount;++i) {
             const auto r=lay.effect_row[i];
@@ -776,13 +778,12 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 painter_.DrawWrappedCaption(l10n::Get(desc),D2D1::Point2F(row.left+54*scale_,row.top+35*scale_),right-row.left-54*scale_,theme.text_secondary);
             };
             const bool feedback_recording=vm.settings_dialog_feedback_recording;
-            action_label(lay.dialog_feedback_row,lay.dialog_feedback_button,I::DialogFeedbackTitle,
-                feedback_recording ? I::DialogFeedbackRecording : I::DialogFeedbackDesc,L"\xE8F2");
-            button(lay.dialog_feedback_button,l10n::Get(feedback_recording ? I::DialogFeedbackFinish : I::DialogFeedbackStart),
-                H::SettingsDialogManagement,18,true,available && !vm.settings_dialog_api_test_running);
-            action_label(lay.dialog_api_test_row,lay.dialog_api_test_button,I::DialogApiTestTitle,I::DialogApiTestDesc,L"\xE9D9");
-            button(lay.dialog_api_test_button,l10n::Get(I::DialogApiTestLaunch),H::SettingsDialogManagement,17,false,
-                available && !vm.settings_dialog_api_test_running && !feedback_recording);
+            if(lay.dialog_feedback_row.bottom>lay.dialog_feedback_row.top) {
+                action_label(lay.dialog_feedback_row,lay.dialog_feedback_button,I::DialogFeedbackTitle,
+                    feedback_recording ? I::DialogFeedbackRecording : I::DialogFeedbackDesc,L"\xE8F2");
+                button(lay.dialog_feedback_button,l10n::Get(feedback_recording ? I::DialogFeedbackFinish : I::DialogFeedbackStart),
+                    H::SettingsDialogManagement,18,true,available && !vm.settings_dialog_api_test_running);
+            }
             const bool clear_shown=lay.dialog_clear_button.right>lay.dialog_clear_button.left;
             action_label(lay.dialog_history_heading,clear_shown && lay.dialog_clear_button.left<lay.dialog_refresh_button.left ? lay.dialog_clear_button : lay.dialog_refresh_button,
                 I::DialogHistoryTitle,I::DialogHistoryDesc,L"\xE9D9");
@@ -806,8 +807,8 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             const D2D1_COLOR_F success=dark_theme ? HexColor(0x5FD4A0) : HexColor(0x0F7B4F);
             const auto measure_text=[&](std::wstring_view text){return typography::MeasureLine(compositor_,compositor_->TextFormat(),text);};
             const auto measure_small=[&](std::wstring_view text){return typography::MeasureLine(compositor_,compositor_->SmallFormat(),text);};
-            for(size_t i=0;i<lay.dialog_history_rows.size() && i<vm.settings_dialog_records.size();++i) {
-                const auto row=lay.dialog_history_rows[i];const auto& record=vm.settings_dialog_records[i];
+            // One record row: shared by the history and the 不接管的软件 list.
+            const auto draw_record=[&](const D2D1_RECT_F row,const auto& record,const D2D1_RECT_F remove,int hover_index) {
                 divider(D2D1::RectF(row.left,row.top,row.right,row.top));
                 const float top=row.top+R::kPad*scale_;
                 // Program icon: drawn 1:1 when the worker extracted it at this size.
@@ -822,10 +823,9 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                         theme.text_secondary,1.3f);
                 }
                 // Delete (or, for a paused program, retry): a subtle button at the far right of the name line.
-                const auto remove=i<lay.dialog_history_delete_buttons.size() ? lay.dialog_history_delete_buttons[i] : D2D1_RECT_F{};
                 const bool removable=remove.right>remove.left;
                 if(removable) {
-                    const bool hovered=available && IsHovered(vm,H::SettingsDialogManagement,100+static_cast<int>(i));
+                    const bool hovered=available && IsHovered(vm,H::SettingsDialogManagement,hover_index);
                     if(hovered) painter_.FillRoundedRect(remove,4*scale_,theme.fill_hover);
                     const float cx=(remove.left+remove.right)*0.5f,cy=(remove.top+remove.bottom)*0.5f,half=8*scale_;
                     DrawStoreIcon(compositor_->Dc(),record.retry ? StoreIcon::Refresh : StoreIcon::Trash,D2D1::RectF(cx-half,cy-half,cx+half,cy+half),
@@ -871,7 +871,16 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                     painter_.DrawWrappedCaption(record.later,D2D1::Point2F(text_left+R::kLaterIcon*scale_,note_top),
                         R::LaterTextWidth(row.right-row.left,scale_),success);
                 }
-            }
+            };
+            for(size_t i=0;i<lay.dialog_history_rows.size() && i<vm.settings_dialog_records.size();++i)
+                draw_record(lay.dialog_history_rows[i],vm.settings_dialog_records[i],
+                    i<lay.dialog_history_delete_buttons.size() ? lay.dialog_history_delete_buttons[i] : D2D1_RECT_F{},100+static_cast<int>(i));
+            // 不接管的软件: 添加软件 (19), then each program with its remove button (200+i).
+            action_label(lay.dialog_exclusions_row,lay.dialog_exclusions_add_button,I::DialogExclusionsTitle,I::DialogExclusionsDesc,L"\xEA18");
+            button(lay.dialog_exclusions_add_button,l10n::Get(I::DialogExclusionsAdd),H::SettingsDialogManagement,19,false,available);
+            for(size_t i=0;i<lay.dialog_exclusion_rows.size() && i<vm.settings_dialog_exclusions.size();++i)
+                draw_record(lay.dialog_exclusion_rows[i],vm.settings_dialog_exclusions[i],
+                    i<lay.dialog_exclusion_remove_buttons.size() ? lay.dialog_exclusion_remove_buttons[i] : D2D1_RECT_F{},200+static_cast<int>(i));
             action_label(lay.dialog_application_row,lay.dialog_export_button,I::StartupDiagnostics,I::StartupDiagnosticsDesc,L"\xE8A5");
             button(lay.dialog_export_button,l10n::Get(I::StartupDiagnosticsExport),H::SettingsDialogManagement,12,false,available);
             toggle(lay.dialog_jump_row,I::DialogJumpBar,I::DialogJumpBarDesc,L"\xE8E5",vm.settings_dialog_jump_bar,41);
@@ -942,7 +951,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             const float s=scale_;
             const auto ill=D2D1::RectF(r.left+9*s,r.top+9*s,r.right-9*s,r.top+67*s);
             const float strip_bottom=std::round(ill.top+31*s);
-            const auto strip_fill=vm.dark ? HexColor(0x1A1A1A) : HexColor(0xF1F3EE);
+            const auto strip_fill=ThemePackColorOr("surfaceTitle",vm.dark,vm.dark ? HexColor(0x1A1A1A) : HexColor(0xF1F3EE));
             const auto sheet_fill=theme.surface_sheet;
             painter_.FillRoundedRect(ill,6*s,strip_fill);
             painter_.FillRoundedRect(D2D1::RectF(ill.left,strip_bottom,ill.right,ill.bottom),5*s,sheet_fill);
@@ -1062,8 +1071,8 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             // underline real tabs have; faint rows of files under it.
             const auto ill=D2D1::RectF(r.left+9*scale_,r.top+9*scale_,r.right-9*scale_,r.top+63*scale_);
             const float s=scale_;
-            const auto strip_fill=vm.dark ? HexColor(0x1C1C1C) : HexColor(0xE9EDE6);
-            const auto content_fill=vm.dark ? HexColor(0x2B2B2B) : HexColor(0xFFFFFF);
+            const auto strip_fill=ThemePackColorOr("tabBackground",vm.dark,vm.dark ? HexColor(0x1C1C1C) : HexColor(0xE9EDE6));
+            const auto content_fill=ThemePackColorOr("surfaceCard",vm.dark,vm.dark ? HexColor(0x2B2B2B) : HexColor(0xFFFFFF));
             const auto tab_fill=WithAlpha(theme.text,vm.dark ? 0.07f : 0.06f);
             const auto ink=enabled ? theme.text_secondary : theme.text_disabled;
             const auto accent=enabled ? preview_accent : theme.text_disabled;
@@ -1135,7 +1144,9 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         toggle(lay.vertical_tabs_row,I::SettingsVerticalTabs,I::SettingsVerticalTabsDesc,L"\xE8A0",vm.settings_vertical_tabs,23);
         toggle(lay.pinned_names_row,I::PinnedNames,I::PinnedNamesDesc,L"\xE718",vm.show_pinned_tab_names,6);
         toggle(lay.close_tab_double_click_row,I::SettingsCloseTabDoubleClick,I::SettingsCloseTabDoubleClickDesc,L"\xEA39",vm.settings_close_tab_double_click,35);
+        toggle(lay.sidebar_new_tab_row,I::SettingsSidebarNewTab,I::SettingsSidebarNewTabDesc,L"\xE8A7",vm.settings_sidebar_new_tab,85);
         toggle(lay.close_last_tab_row,I::SettingsCloseLastTab,I::SettingsCloseLastTabDesc,L"\xE89F",vm.settings_close_last_tab,26);
+        toggle(lay.dim_inactive_panes_row,I::SettingsDimInactivePanes,I::SettingsDimInactivePanesDesc,L"\xE7B3",vm.settings_dim_inactive_panes,93);
         }
         if(page==9) {
         const I density[]={I::SettingsDensityCompact,I::SettingsDensityStandard,I::SettingsDensityRoomy};const int heights[]={28,34,40};
@@ -1149,7 +1160,9 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 label(r,l10n::Get(I::SettingsDoubleClickInterval),l10n::Get(I::SettingsDoubleClickIntervalDesc),L"\xE917",c.left<r.left+100*scale_ ? r.right-16*scale_ : c.left-12*scale_);
                 fluent::ButtonSpec control{};
                 control.bounds=c; control.drop_down=true;
-                control.text=vm.settings_double_click_interval_ms ? std::to_wstring(vm.settings_double_click_interval_ms)+L" ms" : l10n::Get(I::DoubleClickSystem);
+                // ButtonSpec::text is a view: keep the string alive until DrawButton.
+                const std::wstring interval_text=vm.settings_double_click_interval_ms ? std::to_wstring(vm.settings_double_click_interval_ms)+L" ms" : l10n::Get(I::DoubleClickSystem);
+                control.text=interval_text;
                 control.state.hovered=IsHovered(vm,H::SettingsDropdown,13);
                 painter_.DrawButton(control);
             }
@@ -1176,6 +1189,39 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         toggle(lay.list_style_row[4],I::ListSelectionOutline,I::ListSelectionOutlineDesc,L"\xE8B3",vm.settings_list_selection_outline,33);
         toggle(lay.list_style_row[5],I::ListThumbnailBadges,I::ListThumbnailBadgesDesc,L"\xE8B9",vm.settings_list_thumbnail_badges,34);
         toggle(lay.list_style_row[6],I::MediaColumnsTitle,I::MediaColumnsDesc,L"\xE714",vm.settings_media_columns,80);
+        toggle(lay.list_style_row[7],I::FolderCardStyle,I::FolderCardStyleDesc,L"\xE8B7",vm.settings_folder_card_style,87);
+        {
+            // 卡片封面 and the card options: faded and inert while 卡片式文件夹 is off.
+            const bool dim=dim_begin(!vm.settings_folder_card_style);
+            const auto& look=lay.folder_look_row;
+            if(look.bottom>look.top) {
+                label(D2D1::RectF(look.left,look.top,look.right,look.top+60*scale_),l10n::Get(I::FolderCardLook),
+                    l10n::Get(I::FolderCardLookDesc),L"\xE790",look.right-16*scale_);
+                const I names[]={I::FolderCardMix,I::FolderCardSilver,I::FolderCardChampagne,I::FolderCardViolet,
+                    I::FolderCardCrimson,I::FolderCardJade,I::FolderCardMist,I::FolderCardPlum};
+                for(int i=0;i<8;++i) {
+                    const auto r=lay.folder_look_tile[i];auto preview=r;preview.bottom-=22*scale_;
+                    const bool selected=vm.settings_folder_card_preset==i;
+                    MakeBrush(dc,WithAlpha(theme.text,vm.dark ? 0.05f : 0.035f),brFillHover_);
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(preview,6*scale_,6*scale_),brFillHover_.get());
+                    DrawFolderCardTile(dc,preview,i);
+                    MakeBrush(dc,selected ? theme.accent : IsHovered(vm,H::SettingsFolderLook,i) ? theme.text_secondary : theme.stroke_card,brStrokeCard_);
+                    dc->DrawRoundedRectangle(D2D1::RoundedRect(preview,6*scale_,6*scale_),brStrokeCard_.get(),selected ? 2*scale_ : 1);
+                    painter_.DrawText(l10n::Get(names[i]),D2D1::RectF(r.left,preview.bottom+3*scale_,r.right,r.bottom),
+                        compositor_->SmallFormat(),selected ? theme.accent : theme.text,fluent::HorizontalAlignment::Center);
+                }
+            }
+            {
+                const I glass_names[]={I::FolderCardGlassClear,I::FolderCardGlassStandard,I::FolderCardGlassFrost};
+                const int glass_ticks[]={0,55,100};
+                slider(lay.folder_glass_card,lay.folder_glass_row,vm.settings_folder_card_glass,100,glass_ticks,glass_names,
+                       H::SettingsFolderGlass,I::FolderCardGlass,I::FolderCardGlassDesc,L"%",L"\xE9CA");
+            }
+            toggle(lay.list_style_row[8],I::FolderCardPhotos,I::FolderCardPhotosDesc,L"\xEB9F",vm.settings_folder_card_photos,88);
+            toggle(lay.list_style_row[9],I::FolderCardTags,I::FolderCardTagsDesc,L"\xE8EC",vm.settings_folder_card_tags,89);
+            toggle(lay.list_style_row[10],I::FolderCardFan,I::FolderCardFanDesc,L"\xE8A9",vm.settings_folder_card_fan,90);
+            dim_end(dim);
+        }
         if(lay.thumb_cache_row.bottom>lay.thumb_cache_row.top) {
             // 缩略图缓存: usage bar against the 512 MB budget, then 清除缓存.
             const auto& r=lay.thumb_cache_row;
@@ -1596,6 +1642,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             segmented(lay.change_days_row,lay.change_days,days,day_values,vm.settings_change_days,H::SettingsChangeDays,I::SettingsChangeDays,I::SettingsChangeDaysDesc,3,L"\xE9D5");
             dim_end(dim);
         }
+        toggle(lay.recent_items_row,I::SettingsRecentItems,I::SettingsRecentItemsDesc,L"\xE8A5",vm.settings_recent_items_enabled,86);
         // 网络位置.
         toggle(lay.lan_discovery_row,I::SettingsLanDiscovery,I::SettingsLanDiscoveryDesc,L"\xE701",vm.settings_lan_discovery,40);
         {

@@ -135,6 +135,37 @@ void MainRenderer::SetCompositor(Compositor* comp) {
     app_icon_dc_ = nullptr;
     ai_panel_.ReleaseDeviceResources();
     ReleaseAiIcons();
+    // The rest drawn from the old device goes too: after a device loss the
+    // recovered window must not keep the old device (~40 MB) alive.
+    brBg_.reset(); brText_.reset(); brTextSecondary_.reset(); brTextDisabled_.reset();
+    brFillHover_.reset(); brFillPressed_.reset(); brFillSelected_.reset(); brFillInput_.reset();
+    brNameExt_.reset(); brStrokeCard_.reset(); brStrokeDivider_.reset(); brAccent_.reset();
+    brAccentHover_.reset(); brAccentText_.reset(); brTagDot_.reset(); brDanger_.reset();
+    brDangerHover_.reset(); brCapacityInk_.reset(); brCapacityStrong_.reset(); brScrollbar_.reset();
+    brIconFolder_.reset(); brIconFile_.reset(); brIconTone_.reset(); brEmptyFolder_.reset();
+    brFpsBg_.reset(); brFpsText_.reset(); brFolderCard_.reset();
+    for (auto& skin : folder_card_skins_) {
+        for (auto& level : skin.cover) level.reset();
+        skin.mini.reset();
+        skin.tried = false;
+    }
+    folder_card_tints_.clear();
+    for (int i = 0; i < 2; ++i) {
+        folder_card_veil_[i].reset();
+        folder_card_rim_[i].reset();
+        folder_card_spec_[i].reset();
+        folder_card_shadow_[i].reset();
+    }
+    folder_card_sheen_.reset();
+    folder_card_glass_built_ = -1;
+    folder_card_dc_ = nullptr;
+    empty_folder_dc_ = nullptr;
+    logo_bitmap_.reset();
+    logo_dc_ = nullptr;
+    hover_frame_bitmap_.reset();
+    hover_frame_device_.reset();
+    wall_gradient_.reset();
+    wall_gradient_device_.reset();
     compositor_ = comp;
     material_.SetCompositor(comp);
     painter_.SetCompositor(comp);
@@ -142,9 +173,11 @@ void MainRenderer::SetCompositor(Compositor* comp) {
         // Closing one window must not empty the caches the others draw from.
         if (owned_caches_) ResetRenderCaches(*owned_caches_);
         preview_mono_format_.reset();
+        details_mono_format_.reset();
     }
     else {
         icon_cache_.SetDeviceContext(comp->Dc());
+        icon_theme_cache_.SetDeviceContext(comp->Dc());
         open_with_icons_.SetDeviceContext(comp->Dc());
         thumbnail_cache_.SetDeviceContext(comp->Dc());
         folder_thumbnail_cache_.SetDeviceContext(comp->Dc());
@@ -163,6 +196,7 @@ void MainRenderer::InvalidateTypography() {
     auto_widths_scale_ = -1.0f;
     sized_icon_formats_.clear();
     preview_mono_format_.reset();
+    details_mono_format_.reset();
     painter_.InvalidateTypography();
 }
 void MainRenderer::SetIconNotifyWindow(HWND hwnd) {
@@ -171,6 +205,7 @@ void MainRenderer::SetIconNotifyWindow(HWND hwnd) {
     if (notify_hwnd_ && notify_hwnd_ != hwnd) {
         ReleaseWallViews();
         icon_cache_.RemoveNotifyWindow(notify_hwnd_);
+        icon_theme_cache_.RemoveNotifyWindow(notify_hwnd_);
         open_with_icons_.RemoveNotifyWindow(notify_hwnd_);
         thumbnail_cache_.RemoveNotifyWindow(notify_hwnd_);
         folder_thumbnail_cache_.RemoveNotifyWindow(notify_hwnd_);
@@ -180,6 +215,7 @@ void MainRenderer::SetIconNotifyWindow(HWND hwnd) {
     notify_hwnd_ = hwnd;
     if (hwnd) {
         icon_cache_.AddNotifyWindow(hwnd);
+        icon_theme_cache_.AddNotifyWindow(hwnd);
         open_with_icons_.AddNotifyWindow(hwnd);
         thumbnail_cache_.AddNotifyWindow(hwnd);
         folder_thumbnail_cache_.AddNotifyWindow(hwnd);
@@ -192,6 +228,7 @@ void MainRenderer::SetScale(float scale) {
     if (scale_ != scale) {
         tray_shadows_.clear();
         preview_mono_format_.reset();
+        details_mono_format_.reset();
         sized_icon_formats_.clear();
         ClearTextWidthCache();
     }
@@ -200,7 +237,7 @@ void MainRenderer::SetScale(float scale) {
     toolbar_height_ = ToolbarHeightDip() * scale;
     status_height_ = StatusHeightDip() * scale;
     sidebar_width_ = sidebar_width_dip_ * scale;
-    pane_header_height_ = 40.0f * scale;
+    pane_header_height_ = (pane_header_folded_ ? 0.0f : 40.0f) * scale;
     column_header_height_ = 32.0f * scale;
     row_height_ = row_height_dip_ * scale;
     margin_ = 4.0f * scale;
@@ -354,20 +391,101 @@ float MainRenderer::DetailsPanelHeight(float window_w, float window_h) const {
     if (max_dip < kDetailsMinHeightDip) return 0.0f;
     return std::round(((std::min)(details_height_, max_dip) * scale_ + gap_) * open);
 }
-D2D1_RECT_F MainRenderer::ExtensionDockRect(float w, float h) const {
+D2D1_RECT_F MainRenderer::ExtensionDockRectFor(float w, float h, int dock_override) const {
     const float right = w - gap_ - SidebarTrailingInset(w) - DetailsPanelWidth(w);
     const float left = SidebarLeadingInset(w) + gap_;
     const float top = title_bar_height_ + toolbar_height_ + gap_;
     const float bottom = h - BottomChromeHeight() - gap_;
-    if (ExtensionDockAtBottom()) {
+    if (ExtensionDockAtBottomFor(dock_override)) {
         // Under the panes: the list keeps kListMinHeightDip above the band.
         const float band = kExtensionDockHeightDip * scale_;
         if (right - left < kExtensionDockWidthDip * scale_ ||
-            bottom - top - band - gap_ < kListMinHeightDip * scale_) return {};
+            bottom - top - band - 2.0f * gap_ < kListMinHeightDip * scale_) return {};  // PaneColumnRect's gap
         return {left, bottom - band, right, bottom};
     }
     if (right - left < 688.0f * scale_) return {};
     return {right - kExtensionDockWidthDip * scale_, top, right, bottom};
+}
+D2D1_RECT_F MainRenderer::ExtensionDockRect(float w, float h) const {
+    return ExtensionDockRectFor(w, h, extension_dock_override_);
+}
+void MainRenderer::DrawExtensionDockTabStrip(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme) {
+    if (!compositor_ || !compositor_->Dc() || !vm.extension_dock.ShowTabStrip()) return;
+    const D2D1_RECT_F dock = ExtensionDockRectFor(rect.right, rect.bottom, vm.extension_dock.dock_override);
+    if (dock.right <= dock.left || dock.bottom <= dock.top) return;
+    const auto geom = ComputeExtensionDockGeometry(
+        ExtensionDockRectF{dock.left, dock.top, dock.right, dock.bottom},
+        vm.extension_dock.tabs.size(), scale_);
+    if (geom.strip.Empty()) return;
+
+    ID2D1DeviceContext* dc = compositor_->Dc();
+    const D2D1_RECT_F strip_rc = D2D1::RectF(geom.strip.left, geom.strip.top, geom.strip.right, geom.strip.bottom);
+    const float radius = theme.radius_control * scale_;
+    MakeBrush(dc, theme.surface_card, brBg_);
+    dc->FillRoundedRectangle(D2D1::RoundedRect(strip_rc, radius, radius), brBg_.get());
+    MakeBrush(dc, theme.stroke_card, brStrokeCard_);
+    dc->DrawLine(D2D1::Point2F(strip_rc.left, strip_rc.bottom - 0.5f),
+                 D2D1::Point2F(strip_rc.right, strip_rc.bottom - 0.5f),
+                 brStrokeCard_.get(), 1.0f);
+
+    const float tab_radius = std::max(4.0f * scale_, (theme.radius_control - 2.0f) * scale_);
+    const size_t count = std::min(vm.extension_dock.tabs.size(), geom.tabs.size());
+    for (size_t i = 0; i < count; ++i) {
+        const auto& tab = vm.extension_dock.tabs[i];
+        const auto& tr = geom.tabs[i];
+        if (tr.tab.Empty()) continue;
+        const D2D1_RECT_F tab_rc = D2D1::RectF(tr.tab.left, tr.tab.top, tr.tab.right, tr.tab.bottom);
+        const bool active = tab.active || static_cast<int>(i) == vm.extension_dock.active_index;
+        const bool close_hot = IsHovered(vm, HitTestResult::ExtensionDockTabClose, static_cast<int>(i));
+        const bool tab_hot = close_hot || IsHovered(vm, HitTestResult::ExtensionDockTab, static_cast<int>(i));
+        if (active) {
+            painter_.FillRoundedRect(tab_rc, tab_radius, theme.fill_selected);
+            if (!IsHighContrast()) {
+                const float ind_h = 2.0f * scale_;
+                const float ind_inset = 6.0f * scale_;
+                if (tab_rc.right - tab_rc.left > ind_inset * 2.0f + 4.0f * scale_) {
+                    MakeBrush(dc, theme.accent, brAccent_);
+                    FillRoundedRect(dc, brAccent_.get(), tab_rc.left + ind_inset,
+                                    tab_rc.bottom - ind_h,
+                                    tab_rc.right - tab_rc.left - ind_inset * 2.0f,
+                                    ind_h, ind_h * 0.5f);
+                }
+            } else {
+                painter_.StrokeRoundedRect(tab_rc, tab_radius, theme.accent, 1.5f * scale_);
+            }
+        } else if (tab_hot) {
+            painter_.FillRoundedRect(tab_rc, tab_radius, theme.fill_hover);
+        }
+
+        const D2D1_COLOR_F fg = active ? theme.text : theme.text_secondary;
+        float text_left = tab_rc.left + 8.0f * scale_;
+        const float text_right = !tr.close.Empty()
+            ? tr.close.left - 4.0f * scale_
+            : tab_rc.right - 6.0f * scale_;
+        if (tab.icon_id != 0 && text_right - text_left > 20.0f * scale_) {
+            const float icon_sz = 14.0f * scale_;
+            const float icon_y = 0.5f * (tab_rc.top + tab_rc.bottom - icon_sz);
+            DrawExtensionIcon(dc, tab.icon_id,
+                              D2D1::RectF(text_left, icon_y, text_left + icon_sz, icon_y + icon_sz),
+                              active ? theme.accent : fg, &theme, std::max(1.0f, 1.2f * scale_));
+            text_left += icon_sz + 5.0f * scale_;
+        }
+        if (text_right > text_left + 4.0f * scale_ && !tab.title.empty()) {
+            MakeBrush(dc, fg, brText_);
+            DrawTextEndEllipsis(compositor_, compositor_->SmallFormat(), brText_.get(),
+                                tab.title, text_left, tab_rc.top,
+                                text_right - text_left, tab_rc.bottom - tab_rc.top);
+        }
+        if (!tr.close.Empty()) {
+            const D2D1_RECT_F close_rc = D2D1::RectF(tr.close.left, tr.close.top, tr.close.right, tr.close.bottom);
+            if (close_hot) {
+                painter_.FillRoundedRect(close_rc, 4.0f * scale_, theme.fill_hover);
+            }
+            DrawIconText(close_rc.left, close_rc.top, close_rc.right - close_rc.left,
+                         close_rc.bottom - close_rc.top, kIconCloseSmall, L"x",
+                         close_hot ? theme.text : theme.text_secondary, 0.58f);
+        }
+    }
 }
 D2D1_RECT_F MainRenderer::TitleBarRect(float w) const {
     return D2D1::RectF(0, 0, w, title_bar_height_);
@@ -423,7 +541,9 @@ namespace { constexpr float kTabSwitcherDip = 60.0f; }  // .tsw: 8 + icon 16 + 4
 
 ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float filter_expand) const {
     const float left = ToolbarLeft(w), right = ToolbarRight(w);
-    if (!embedded_ && create_width > 0.0f) create_width = NewButtonWidthPx(ToolbarCompact(w));
+    // With the commands in the address row New's width also shortens the address
+    // bar, so callers that pass 0 (★⌄, breadcrumbs) must see the same bar.
+    if (!embedded_ && (create_width > 0.0f || InlineCommands())) create_width = NewButtonWidthPx(ToolbarCompact(w));
     const float group_width = ToolbarGroupWidth(w);
     IDWriteTextFormat* format = compositor_ ? compositor_->TextFormat() : nullptr;
     // Hidden ones pass -1 (MakeToolbarLayout); an opening filter shows anyway.
@@ -443,32 +563,63 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
     pins.hidden = pins.drop_mode ? 0 : pin_hidden_;
     pins.label_width = pins.drop_mode ? ToolbarPinLabelWidth() : 0.0f;
     if (InlineCommands()) {
-        // The address row, shortened by | New v, Sort, More at its end; the
-        // command row's other controls are not offered here.
+        // v7 tool row: <- -> ^ | address (star inside) | New v | [Details Icons Sort] | search | details pane.
+        // Paste stays on Ctrl+V and the context menus, not the row.
+        // Refresh lives on F5 and the address bar's menu; Sort, Group and Filter share the last
+        // segment's menu. Split panes keep their own view buttons, so only Sort joins the row then.
         const float gap = 4.0f * scale_, button = 32.0f * scale_, divider = 9.0f * scale_;
-        const float tail = divider + create_width + gap + button + gap + button;
-        const ToolbarLayout row = MakeToolbarLayout(right - tail, scale_, title_bar_height_, margin_, create_width, left, 0.0f,
-                                                    search_hidden_ ? -1.0f : search_min_dip_, 0, 0, 0, 0, 0, {},
-                                                    navigation_can_forward_, search_pref_dip_, BarHeightDip());
+        const float seg_button = 30.0f * scale_, seg_pad = 2.0f * scale_;
+        const int segments = pane_header_folded_ ? 3 : 1;
+        const float view_group = 2.0f * seg_pad + static_cast<float>(segments) * seg_button;
+        const float row_left = left + margin_, row_right = right - margin_;
+        const float span_dip = (row_right - row_left) / scale_;
+        float search_w = 0.0f;
+        if (!search_hidden_) {
+            search_w = span_dip < 640.0f ? button
+                : (search_pref_dip_ > 0.0f ? search_pref_dip_ : std::clamp(span_dip * 0.2f, 160.0f, 248.0f)) * scale_;
+        }
+        const float fixed = create_width + divider + view_group + 6.0f * scale_ +
+                            (search_w > 0.0f ? search_w + gap : 0.0f) + button;
+        const ResponsiveNavigation nav = MakeResponsiveNavigation(right, left, title_bar_height_, margin_, scale_,
+                                                                  navigation_can_forward_, -1.0f, 0.0f, BarHeightDip());
+        const float nav_right = nav.address.left;
+        if (search_w > 0.0f && search_min_dip_ > 0.0f) {
+            // An active search borrows from the address bar, leaving it 120 DIP.
+            const float room = row_right - nav_right - (fixed - search_w) - 120.0f * scale_;
+            search_w = (std::max)(search_w, (std::min)(search_min_dip_ * scale_, room));
+        }
         ToolbarLayout out;
-        out.navigation = row.navigation;
-        out.address = row.address;
-        out.search = row.search;
-        out.address_text = row.address_text;
-        out.navigation_tier = row.navigation_tier;
-        out.refresh_inside = row.refresh_inside;
-        out.merged_search = row.merged_search;
+        out.navigation = nav.navigation;
+        out.navigation[3] = {};
+        out.navigation_tier = nav.tier;
         out.narrow = true;
-        const float cy = row.search.bottom > row.search.top ? (row.search.top + row.search.bottom) * 0.5f
-                                                            : title_bar_height_ + BarHeightDip() * 0.5f * scale_;
+        const float field_top = nav.address.top, field_bottom = nav.address.bottom;
+        const float cy = (field_top + field_bottom) * 0.5f;
         const float half = (std::min)(16.0f, BarHeightDip() * 0.5f - 4.0f) * scale_;
         const float top = cy - half, bottom = cy + half;
-        float x = right - tail - margin_ + divider;
-        out.create = {x, top, x + create_width, bottom};
-        x = out.create.right + gap;
-        if (toolbar_show_sort_) out.sort = {x, top, x + button, bottom};
-        x += button + gap;
-        out.overflow = {x, top, x + button, bottom};
+        float x = row_right;
+        out.commands[6] = {x - button, top, x, bottom};                       // details pane
+        x = out.commands[6].left - gap;
+        if (search_w > 0.0f) {
+            out.search = {x - search_w, field_top, x, field_bottom};
+            x = out.search.left;
+        } else {
+            out.search = {x, field_top, x, field_bottom};
+        }
+        x -= 6.0f * scale_;
+        const float group_left = x - view_group;
+        float sx = group_left + seg_pad;
+        if (pane_header_folded_) {
+            out.view_details = {sx, top + seg_pad, sx + seg_button, bottom - seg_pad};
+            out.view_icons = {sx + seg_button, top + seg_pad, sx + 2.0f * seg_button, bottom - seg_pad};
+            sx += 2.0f * seg_button;
+        }
+        if (toolbar_show_sort_) out.sort = {sx, top + seg_pad, sx + seg_button, bottom - seg_pad};
+        x = group_left - divider;
+        out.create = {x - create_width, top, x, bottom};
+        const float address_right = (std::max)(nav_right, out.create.left - 6.0f * scale_);
+        out.address = {nav_right, field_top, address_right, field_bottom};
+        out.address_text = out.address;
         if (!embedded_ && !TabStripShown()) {
             const float t = (title_bar_height_ - 32.0f * scale_) * 0.5f;
             const float bx = std::max(title_brand_width_, 78.0f * scale_);
@@ -513,13 +664,23 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
                 nav.top += scale_;
                 nav.bottom += scale_;
             }
+            if (search_spans_address_ && !search_hidden_) {
+                // 搜索或跳转 active: the field grows left over the breadcrumb and
+                // refresh (HTML .srch.wide); the toolbar draws it as the merged overlay.
+                out.search.left = (std::min)(out.search.left, out.address.left);
+                out.search.top = out.address.top;
+                out.search.bottom = out.address.bottom;
+                out.navigation[3] = {};
+                out.merged_search = true;
+            }
         }
         return out;
     }
     // Command row directly under the title bar; address row centered in it,
     // stopping short of the settings button.
     // (2 DIP above centre, as before: the row starts 2 DIP into the title bar.)
-    ToolbarLayout out = MakeToolbarLayout(right, scale_, title_bar_height_ - (BarHeightDip() + 2.0f) * scale_, margin_,
+    const float command_row_top = title_bar_height_ - (BarHeightDip() + 2.0f) * scale_;
+    ToolbarLayout out = MakeToolbarLayout(right, scale_, command_row_top, margin_,
                                           create_width, left, filter_expand, 0.0f, group_width, sort_width,
                                           filter_width, pin_count_, selection_span, pins, true, 0.0f, BarHeightDip());
     const TitleChrome chrome = MakeTitleChrome(w, scale_, title_bar_height_, ui_chrome_.title_buttons);
@@ -545,7 +706,7 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
     out.navigation_tier = row.navigation_tier;
     out.refresh_inside = row.refresh_inside;
     out.merged_search = row.merged_search;
-    command_to_bottom(out, title_bar_height_ - 46.0f * scale_);
+    command_to_bottom(out, command_row_top);  // the row was laid out from there
     return out;
 }
 
@@ -716,7 +877,7 @@ D2D1_RECT_F MainRenderer::NewArrowRect(float w) const {
 // centred on the chevron that Painter::DrawButton places 8 DIP from the edge.
 D2D1_RECT_F MainRenderer::NewArrowSegment(const D2D1_RECT_F& create, bool compact) const {
     if (create.right <= create.left) return create;
-    if (new_primary_ == 2) return create;   // menu-only New: the whole button opens the menu
+    if (NewPrimary() == 2) return create;   // menu-only New: the whole button opens the menu
     const float arrow = (compact ? 28.0f : 32.0f) * scale_;
     return D2D1::RectF(std::max(create.left, create.right - arrow), create.top, create.right, create.bottom);
 }
@@ -725,16 +886,21 @@ float MainRenderer::NewButtonWidthPx(bool compact) const {
     // measuring. The full button labels the folder action and adds a gap so the
     // label never runs into the segment divider.
     if (compact || !ui_chrome_.toolbar_labels) return (kCommandIconButtonDip + 28.0f) * scale_;
-    return painter_.MeasureButtonWidth(NewButtonLabel(), NewButtonGlyph(), true) + 12.0f * scale_;
+    // .newbtn: 8 + icon 18 + 7 + label (13 semibold) + 10, then the 28 DIP chevron segment.
+    IDWriteTextFormat* const label = compositor_ ? compositor_->TabActiveFormat() : nullptr;
+    if (!label) return painter_.MeasureButtonWidth(NewButtonLabel(), NewButtonGlyph(), true) + 12.0f * scale_;
+    // Menu-only 新建 ▾ (v7): no segment divider, so the chevron follows the label.
+    const float tail = NewPrimary() == 2 ? 58.0f : 75.0f;
+    return std::ceil(typography::MeasureLine(compositor_, label, NewButtonLabel())) + tail * scale_;
 }
 std::wstring MainRenderer::NewButtonLabel() const {
-    if (new_primary_ == 2) return pulse::l10n::Get(pulse::l10n::StringId::New);
-    if (new_primary_ == 1 && new_last_text_) return pulse::l10n::Get(pulse::l10n::StringId::NewTextDocument);
+    if (NewPrimary() == 2) return pulse::l10n::Get(pulse::l10n::StringId::New);
+    if (NewPrimary() == 1 && new_last_text_) return pulse::l10n::Get(pulse::l10n::StringId::NewTextDocument);
     return pulse::l10n::Get(pulse::l10n::StringId::NewFolder);
 }
 const wchar_t* MainRenderer::NewButtonGlyph() const {
-    if (new_primary_ == 2) return L"\xE710";                       // Add
-    if (new_primary_ == 1 && new_last_text_) return L"\xE8A5";     // Document
+    if (NewPrimary() == 2) return L"\xE710";                       // Add
+    if (NewPrimary() == 1 && new_last_text_) return L"\xE8A5";     // Document
     return kNewFolderGlyph;
 }
 
@@ -962,7 +1128,7 @@ void MainRenderer::DrawAddressSuggestions(const WindowViewModel& vm, const D2D1_
     const size_t count = vm.address_suggestions.size();
     const D2D1_RECT_F card = AddressSuggestionsRect(rect.right - rect.left, count);
     const SnackPalette pal = MakeSnackPalette(theme, IsHighContrast());
-    DrawSnackPlate(dc, card, 8.0f * scale_, pal, scale_, IsHighContrast());
+    DrawSnackPlate(dc, card, theme.radius_flyout * scale_, pal, scale_, IsHighContrast());  // a flyout's corner
     const D2D1_COLOR_F saved_bg = text_background_;
     text_background_ = pal.plate;
     IDWriteTextFormat* fmt = compositor_->TextFormat();
@@ -1050,7 +1216,7 @@ void MainRenderer::DrawFilterTagSuggestions(const WindowViewModel& vm, const D2D
     const size_t count = vm.filter_tag_suggestions.size();
     const D2D1_RECT_F card = FilterTagSuggestionsRect(vm.filter_tag_anchor, rect.right - rect.left, count);
     const SnackPalette pal = MakeSnackPalette(theme, IsHighContrast());
-    DrawSnackPlate(dc, card, 8.0f * scale_, pal, scale_, IsHighContrast());
+    DrawSnackPlate(dc, card, theme.radius_flyout * scale_, pal, scale_, IsHighContrast());  // a flyout's corner
     const D2D1_COLOR_F saved_bg = text_background_;
     text_background_ = pal.plate;
     IDWriteTextFormat* fmt = compositor_->TextFormat();
@@ -1291,6 +1457,9 @@ void MainRenderer::DrawTextRect(ID2D1DeviceContext* dc, IDWriteTextFormat* fmt,
             text, fmt, rc, br->GetColor(), text_background_, fmt->GetTextAlignment())) {
         return;
     }
+    // 保留矩形、格式和绘制选项，让文本通道拒绝后仍使用布局通道。
+    if (compositor_ && dc == compositor_->Dc() &&
+        DrawAutoTextLayout(compositor_, fmt, br, text, rc, opts)) return;
     dc->DrawText(text.data(), (UINT32)text.size(), fmt, &rc, br, opts, DWRITE_MEASURING_MODE_NATURAL);
 }
 void MainRenderer::UpdateBrushes(const Theme& theme) {
@@ -1567,7 +1736,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     asst_drawn_ = false;   // DrawSettingsAssistant sets it again
     last_frame_overlay_ = OverlayUp(vm);
     painted_selections_ = FrameSelections(vm);
-    thumbnail_cache_.AdvanceFrame(notify_hwnd_);
+    thumbnail_cache_.AdvanceFrame(notify_hwnd_, !frame_partial_);
     folder_thumbnail_cache_.BeginFrame(notify_hwnd_, !frame_partial_);
     struct FolderFrameScope {
         FolderThumbnailCache& cache;
@@ -1627,12 +1796,14 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     }
     ID2D1DeviceContext* dc = compositor_->Dc();
     icon_cache_.SetDeviceContext(compositor_->Dc());
+    icon_theme_cache_.SetDeviceContext(compositor_->Dc());
     open_with_icons_.SetDeviceContext(compositor_->Dc());
     UpdateBrushes(theme);
     text_background_ = theme.bg;
     painter_.BeginFrame(theme, IsHighContrast());
     PULSE_SCENE_MARK("scene_resources");
 
+    material_.InvalidateForGeneration(vm.theme_material_generation);
     // None effect + selected image: the (optionally blurred) wallpaper covers
     // the window base; the title scrim, one shared sheet and the pane cards
     // stack over it with the opacities from ComputeLayerAlphas.
@@ -1744,6 +1915,9 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         PULSE_SCENE_MARK("scene_panes");
         if (vm.details_visible) DrawDetailsPanel(vm, rect, theme);
         else details_preview_bounds_ = {};
+        if (vm.extension_dock.Visible() && vm.extension_dock.ShowTabStrip()) {
+            DrawExtensionDockTabStrip(vm, rect, theme);
+        }
         if (ai_panel_.Visible()) {
             ai_panel_.Draw(compositor_, vm.ai_panel, theme, AiColumnRect(rect.right, rect.bottom),
                            AiPanelView::DockTargetWidth(rect.right, kSidebarRailWidthDip * scale_, scale_),
@@ -1995,7 +2169,13 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             const bool restore_hot=vm.hover_region==HitTestResult::PaneLayoutRestore;
             if(restore_hot)painter_.FillRoundedRect(restore,5*scale_,theme.fill_hover);
             glyph(command_icons::Icon::PaneRestore,restore,restore_hot?theme.text:theme.text_secondary);
-        } else if(strip.right-strip.left<100*scale_) {
+        } else if(c.compact) {
+            // Two bands (v7): the current layout's icon and name; hovering opens the row as a tray.
+            if(vm.hover_region==HitTestResult::PaneLayoutTray&&!c.tray_open)painter_.FillRoundedRect(strip,6*scale_,theme.fill_hover);
+            const auto icon=D2D1::RectF(strip.left+6*scale_,strip.top,strip.left+26*scale_,strip.bottom);
+            pictogram(c.preset,icon,theme.text_secondary);
+            text(PaneLayoutName(c.preset),{icon.right+4*scale_,strip.top,strip.right-4*scale_,strip.bottom},theme.text_secondary);
+        } else if(PaneLayoutCollapsed(vm,strip,scale_)) {
             // .strip-collapsed: a small caret, then the current layout as an
             // .sbtn.on; hovering opens the full row as a tray.
             const float cy=(strip.top+strip.bottom)*.5f;
@@ -2426,145 +2606,202 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
             return brush;
         };
         const D2D1_COLOR_F active_tint = vm.tabs[i].color_rgb ? HexColor(vm.tabs[i].color_rgb) : theme.accent;
-        if (part == 2) {
-            // Content over a plate drawn elsewhere.
-        } else if (raised) {
-            D2D1_RECT_F shadow = tabRc;
-            shadow.left += 1.0f * scale_;
-            shadow.top += 2.0f * scale_;
-            shadow.right -= 1.0f * scale_;
-            shadow.bottom += 1.0f * scale_;
-            MakeBrush(dc, D2D1::ColorF(0.0f, 0.0f, 0.0f, vm.dark ? 0.09f : 0.07f), brFillPressed_);
-            FillChromeTab(dc, brFillPressed_.get(), shadow, shape);
-            MakeBrush(dc, WithAlpha(theme.surface_sheet, sheet_alpha_), brFillSelected_);
-            FillChromeTab(dc, brFillSelected_.get(), tabRc, shape);
-        } else if (active) {
-            if (!strip.item_rects.empty() && !connect) {
-                MakeBrush(dc,WithAlpha(HexColor(0x000000),0.08f),brFillPressed_);
-                const auto shadow=D2D1::RectF(tabRc.left,tabRc.top+2*scale_,tabRc.right,tabRc.bottom+2*scale_);
-                FillChromeTab(dc,brFillPressed_.get(),shadow,shape);
-            }
-            if (connect && !IsHighContrast() && !style_b) {
-                // tab_active_mockup C: a soft halo lifts the tab off the title
-                // bar. Stacked widenings stand in for a blur; the bottom stays
-                // on the sheet edge, so the toolbar row below is never darkened.
-                for (int k = 3; k >= 1; --k) {
-                    const float grow = static_cast<float>(k) * scale_;
-                    ChromeTabShape halo = shape;
-                    halo.top_radius += grow;
-                    MakeBrush(dc, vm.dark ? WithAlpha(HexColor(0x000000), 0.12f)
-                                          : WithAlpha(HexColor(0x303B50), 0.03f), brFillPressed_);
-                    FillChromeTab(dc, brFillPressed_.get(),
-                                  D2D1::RectF(tabRc.left - grow, tabRc.top - grow, tabRc.right + grow, tabRc.bottom), halo);
+        // 主题弹窗 › 微调 › 标签页 (theme_look.h): 卡片 is the joined tab below;
+        // 下划线 leaves the active tab open with an accent line along its foot;
+        // 胶囊 floats every tab as a 30 DIP pill, the active one a raised card.
+        const float r = shape.top_radius;
+        const LookTabs tab_look = IsHighContrast() ? LookTabs::Card : CurrentLookTabs();
+        if (tab_look != LookTabs::Card) {
+            if (part != 2) {
+                const D2D1_COLOR_F line_ink = (!vm.window_active) ? theme.text_disabled
+                    : vm.tabs[i].color_rgb ? HexColor(vm.tabs[i].color_rgb)
+                    : vm.dark ? MixColor(theme.accent, HexColor(0xFFFFFF), 0.22f) : theme.accent;
+                if (tab_look == LookTabs::Pill) {
+                    const float ph = std::max(0.0f, std::min(30.0f * scale_, tabH - 4.0f * scale_));
+                    const float py = std::round(tabY + (tabH - ph) * 0.5f);
+                    const D2D1_RECT_F pill = D2D1::RectF(left + scale_, py, left + tabW - scale_, py + ph);
+                    const auto rr = D2D1::RoundedRect(pill, ph * 0.5f, ph * 0.5f);
+                    if (active || raised) {
+                        MakeBrush(dc, WithAlpha(HexColor(0x000000), vm.dark ? 0.22f : 0.07f), brFillPressed_);
+                        dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pill.left, pill.top + scale_, pill.right, pill.bottom + scale_),
+                                                                   ph * 0.5f, ph * 0.5f), brFillPressed_.get());
+                        MakeBrush(dc, theme.surface_card, brFillSelected_);
+                        dc->FillRoundedRectangle(rr, brFillSelected_.get());
+                        MakeBrush(dc, theme.stroke_card, brStrokeCard_);
+                        dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pill.left + 0.5f * scale_, pill.top + 0.5f * scale_,
+                                                                               pill.right - 0.5f * scale_, pill.bottom - 0.5f * scale_),
+                                                                   ph * 0.5f, ph * 0.5f), brStrokeCard_.get(), scale_);
+                    } else if (hovered || vm.tabs[i].color_rgb) {
+                        D2D1_COLOR_F tint = vm.tabs[i].color_rgb ? HexColor(vm.tabs[i].color_rgb) : theme.fill_hover;
+                        if (vm.tabs[i].color_rgb) tint.a *= hovered ? 0.16f : 0.10f;
+                        MakeBrush(dc, tint, brFillHover_);
+                        dc->FillRoundedRectangle(rr, brFillHover_.get());
+                    }
+                } else {
+                    const float foot = std::round(connect ? title_bar_height_ : tabY + tabH);
+                    if (!active && (hovered || vm.tabs[i].color_rgb)) {
+                        D2D1_COLOR_F tint = vm.tabs[i].color_rgb ? HexColor(vm.tabs[i].color_rgb) : theme.fill_hover;
+                        if (vm.tabs[i].color_rgb) tint.a *= hovered ? 0.16f : 0.10f;
+                        MakeBrush(dc, tint, brFillHover_);
+                        const D2D1_RECT_F plate = D2D1::RectF(left + 2.0f * scale_, tabY + 4.0f * scale_,
+                                                              left + tabW - 2.0f * scale_, tabY + tabH - 4.0f * scale_);
+                        dc->FillRoundedRectangle(D2D1::RoundedRect(plate, 6.0f * scale_, 6.0f * scale_), brFillHover_.get());
+                    }
+                    if (active || raised) {
+                        const float lw = std::max(0.0f, tabW - 20.0f * scale_);
+                        MakeBrush(dc, line_ink, brAccent_);
+                        if (lw > 0.0f)
+                            FillRoundedRect(dc, brAccent_.get(), std::round(left + 10.0f * scale_), foot - 2.0f * scale_,
+                                            lw, 2.0f * scale_, 1.0f * scale_);
+                    }
+                }
+                if (vm.tabs[i].flash > 0.0f) {
+                    MakeBrush(dc, WithAlpha(theme.accent, (vm.dark ? 0.34f : 0.26f) * vm.tabs[i].flash), brFillHover_);
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(left + scale_, tabY + 3.0f * scale_,
+                                                                           left + tabW - scale_, tabY + tabH - 3.0f * scale_),
+                                                               6.0f * scale_, 6.0f * scale_), brFillHover_.get());
                 }
             }
-            // pane_layout_mockup .tab.on: the sheet itself in both themes, so
-            // the tab runs into the content below with no seam (a white plate
-            // stood out against the light sheet). A tab floating in an upper
-            // row is not joined to the sheet and reads as a card instead.
-            MakeBrush(dc, connect ? WithAlpha(theme.surface_sheet, sheet_alpha_) : theme.surface_card, brFillSelected_);
-            FillChromeTab(dc, brFillSelected_.get(), tabRc, shape);
         } else {
-            // Grouped tabs get a tinted body; ungrouped keep the stock look.
-            const bool has_color = vm.tabs[i].color_rgb != 0;
-            if (has_color) {
-                D2D1_COLOR_F tint = HexColor(vm.tabs[i].color_rgb);
-                tint.a *= hovered ? 0.16f : 0.10f;
-                MakeBrush(dc, tint, brFillHover_);
+            if (part == 2) {
+                // Content over a plate drawn elsewhere.
+            } else if (raised) {
+                D2D1_RECT_F shadow = tabRc;
+                shadow.left += 1.0f * scale_;
+                shadow.top += 2.0f * scale_;
+                shadow.right -= 1.0f * scale_;
+                shadow.bottom += 1.0f * scale_;
+                MakeBrush(dc, D2D1::ColorF(0.0f, 0.0f, 0.0f, vm.dark ? 0.09f : 0.07f), brFillPressed_);
+                FillChromeTab(dc, brFillPressed_.get(), shadow, shape);
+                MakeBrush(dc, WithAlpha(theme.surface_sheet, sheet_alpha_), brFillSelected_);
+                FillChromeTab(dc, brFillSelected_.get(), tabRc, shape);
+            } else if (active) {
+                if (!strip.item_rects.empty() && !connect) {
+                    MakeBrush(dc,WithAlpha(HexColor(0x000000),0.08f),brFillPressed_);
+                    const auto shadow=D2D1::RectF(tabRc.left,tabRc.top+2*scale_,tabRc.right,tabRc.bottom+2*scale_);
+                    FillChromeTab(dc,brFillPressed_.get(),shadow,shape);
+                }
+                if (connect && !IsHighContrast() && !style_b) {
+                    // tab_active_mockup C: a soft halo lifts the tab off the title
+                    // bar. Stacked widenings stand in for a blur; the bottom stays
+                    // on the sheet edge, so the toolbar row below is never darkened.
+                    for (int k = 3; k >= 1; --k) {
+                        const float grow = static_cast<float>(k) * scale_;
+                        ChromeTabShape halo = shape;
+                        halo.top_radius += grow;
+                        MakeBrush(dc, vm.dark ? WithAlpha(HexColor(0x000000), 0.12f)
+                                              : WithAlpha(HexColor(0x303B50), 0.03f), brFillPressed_);
+                        FillChromeTab(dc, brFillPressed_.get(),
+                                      D2D1::RectF(tabRc.left - grow, tabRc.top - grow, tabRc.right + grow, tabRc.bottom), halo);
+                    }
+                }
+                // pane_layout_mockup .tab.on: the sheet itself in both themes, so
+                // the tab runs into the content below with no seam (a white plate
+                // stood out against the light sheet). A tab floating in an upper
+                // row is not joined to the sheet and reads as a card instead.
+                MakeBrush(dc, connect ? WithAlpha(theme.surface_sheet, sheet_alpha_) : theme.surface_card, brFillSelected_);
+                FillChromeTab(dc, brFillSelected_.get(), tabRc, shape);
             } else {
-                MakeBrush(dc, hovered ? theme.fill_hover : kTransparent, brFillHover_);
+                // Grouped tabs get a tinted body; ungrouped keep the stock look.
+                const bool has_color = vm.tabs[i].color_rgb != 0;
+                if (has_color) {
+                    D2D1_COLOR_F tint = HexColor(vm.tabs[i].color_rgb);
+                    tint.a *= hovered ? 0.16f : 0.10f;
+                    MakeBrush(dc, tint, brFillHover_);
+                } else {
+                    MakeBrush(dc, hovered ? theme.fill_hover : kTransparent, brFillHover_);
+                }
+                FillChromeTab(dc, brFillHover_.get(), tabRc, shape);
             }
-            FillChromeTab(dc, brFillHover_.get(), tabRc, shape);
-        }
-        if (active && !strip.item_rects.empty() && !connect && part != 2) {
-            if (style_b && !IsHighContrast() && vm.window_active) {
-                const D2D1_GRADIENT_STOP stops[] = {{0.0f, WithAlpha(active_tint, vm.dark ? 0.30f : 0.24f)},
-                                                    {1.0f, WithAlpha(active_tint, 0.0f)}};
-                if (auto wash = vertical(stops, 2); wash.get()) FillChromeTab(dc, wash.get(), tabRc, shape);
-            }
-            MakeBrush(dc, (style_b && !IsHighContrast() && vm.window_active) ? WithAlpha(active_tint, 0.45f) : theme.stroke_card, brStrokeCard_);
-            dc->DrawRoundedRectangle(D2D1::RoundedRect(tabRc, 8 * scale_, 8 * scale_), brStrokeCard_.get(), scale_);
-        }
-        if ((active || raised) && connect && part != 2 && !IsHighContrast()) {
-            const float edge_w = (std::max)(1.0f, std::round(scale_));
-            if (active && !raised && style_b) {
-                // tab_active_mockup B: full-height accent gradient fill fading into the
-                // sheet below, plus a fading accent border (neutral on unfocused windows).
-                if (vm.window_active) {
+            if (active && !strip.item_rects.empty() && !connect && part != 2) {
+                if (style_b && !IsHighContrast() && vm.window_active) {
                     const D2D1_GRADIENT_STOP stops[] = {{0.0f, WithAlpha(active_tint, vm.dark ? 0.30f : 0.24f)},
                                                         {1.0f, WithAlpha(active_tint, 0.0f)}};
                     if (auto wash = vertical(stops, 2); wash.get()) FillChromeTab(dc, wash.get(), tabRc, shape);
-                    const D2D1_GRADIENT_STOP edge_stops[] = {{0.0f, WithAlpha(active_tint, 0.55f)},
-                                                             {0.55f, WithAlpha(active_tint, 0.40f)},
-                                                             {0.95f, WithAlpha(active_tint, 0.0f)}};
-                    if (auto fade = vertical(edge_stops, 3); fade.get())
-                        StrokeChromeTabEdge(dc, fade.get(), tabRc, shape, edge_w);
+                }
+                MakeBrush(dc, (style_b && !IsHighContrast() && vm.window_active) ? WithAlpha(active_tint, 0.45f) : theme.stroke_card, brStrokeCard_);
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(tabRc, 8 * scale_, 8 * scale_), brStrokeCard_.get(), scale_);
+            }
+            if ((active || raised) && connect && part != 2 && !IsHighContrast()) {
+                const float edge_w = (std::max)(1.0f, std::round(scale_));
+                if (active && !raised && style_b) {
+                    // tab_active_mockup B: full-height accent gradient fill fading into the
+                    // sheet below, plus a fading accent border (neutral on unfocused windows).
+                    if (vm.window_active) {
+                        const D2D1_GRADIENT_STOP stops[] = {{0.0f, WithAlpha(active_tint, vm.dark ? 0.30f : 0.24f)},
+                                                            {1.0f, WithAlpha(active_tint, 0.0f)}};
+                        if (auto wash = vertical(stops, 2); wash.get()) FillChromeTab(dc, wash.get(), tabRc, shape);
+                        const D2D1_GRADIENT_STOP edge_stops[] = {{0.0f, WithAlpha(active_tint, 0.55f)},
+                                                                 {0.55f, WithAlpha(active_tint, 0.40f)},
+                                                                 {0.95f, WithAlpha(active_tint, 0.0f)}};
+                        if (auto fade = vertical(edge_stops, 3); fade.get())
+                            StrokeChromeTabEdge(dc, fade.get(), tabRc, shape, edge_w);
+                    } else {
+                        const D2D1_COLOR_F edge = vm.dark ? HexColor(0xFFFFFF) : HexColor(0x303B50);
+                        const float edge_a = vm.dark ? 0.11f : 0.13f;
+                        const D2D1_GRADIENT_STOP edge_stops[] = {{0.0f, WithAlpha(edge, edge_a)},
+                                                                 {0.60f, WithAlpha(edge, edge_a)},
+                                                                 {0.95f, WithAlpha(edge, 0.0f)}};
+                        if (auto fade = vertical(edge_stops, 3); fade.get())
+                            StrokeChromeTabEdge(dc, fade.get(), tabRc, shape, edge_w);
+                    }
                 } else {
+                    // The sheet-coloured tab is only a shade off the title bar (dark:
+                    // #202020 on #1A1A1A), so a hairline traces it from shoulder to
+                    // shoulder: lit on dark, a soft slate line on light.
+                    if (vm.dark) {
+                        // A faint top light that is gone by the bottom, so the tab
+                        // lifts off the title bar and still meets the sheet with no seam.
+                        const D2D1_GRADIENT_STOP stops[] = {{0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.05f)},
+                                                            {0.9f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)}};
+                        if (auto light = vertical(stops, 2); light.get()) FillChromeTab(dc, light.get(), tabRc, shape);
+                    }
+                    if (active && vm.window_active) {
+                        // A light accent wash across the top 60% (group color in a group).
+                        const D2D1_GRADIENT_STOP stops[] = {{0.0f, WithAlpha(active_tint, vm.dark ? 0.14f : 0.10f)},
+                                                            {0.6f, WithAlpha(active_tint, 0.0f)}};
+                        if (auto wash = vertical(stops, 2); wash.get()) FillChromeTab(dc, wash.get(), tabRc, shape);
+                    }
+                    // The edge fades out over the lower part, so the shoulders melt
+                    // into the sheet instead of ending on the address bar's row.
                     const D2D1_COLOR_F edge = vm.dark ? HexColor(0xFFFFFF) : HexColor(0x303B50);
-                    const float edge_a = vm.dark ? 0.11f : 0.13f;
+                    const float edge_a = vm.dark ? 0.13f : 0.16f;
                     const D2D1_GRADIENT_STOP edge_stops[] = {{0.0f, WithAlpha(edge, edge_a)},
-                                                             {0.60f, WithAlpha(edge, edge_a)},
+                                                             {0.55f, WithAlpha(edge, edge_a * 0.85f)},
                                                              {0.95f, WithAlpha(edge, 0.0f)}};
                     if (auto fade = vertical(edge_stops, 3); fade.get())
                         StrokeChromeTabEdge(dc, fade.get(), tabRc, shape, edge_w);
                 }
-            } else {
-                // The sheet-coloured tab is only a shade off the title bar (dark:
-                // #202020 on #1A1A1A), so a hairline traces it from shoulder to
-                // shoulder: lit on dark, a soft slate line on light.
-                if (vm.dark) {
-                    // A faint top light that is gone by the bottom, so the tab
-                    // lifts off the title bar and still meets the sheet with no seam.
-                    const D2D1_GRADIENT_STOP stops[] = {{0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.05f)},
-                                                        {0.9f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)}};
-                    if (auto light = vertical(stops, 2); light.get()) FillChromeTab(dc, light.get(), tabRc, shape);
-                }
-                if (active && vm.window_active) {
-                    // A light accent wash across the top 60% (group color in a group).
-                    const D2D1_GRADIENT_STOP stops[] = {{0.0f, WithAlpha(active_tint, vm.dark ? 0.14f : 0.10f)},
-                                                        {0.6f, WithAlpha(active_tint, 0.0f)}};
-                    if (auto wash = vertical(stops, 2); wash.get()) FillChromeTab(dc, wash.get(), tabRc, shape);
-                }
-                // The edge fades out over the lower part, so the shoulders melt
-                // into the sheet instead of ending on the address bar's row.
-                const D2D1_COLOR_F edge = vm.dark ? HexColor(0xFFFFFF) : HexColor(0x303B50);
-                const float edge_a = vm.dark ? 0.13f : 0.16f;
-                const D2D1_GRADIENT_STOP edge_stops[] = {{0.0f, WithAlpha(edge, edge_a)},
-                                                         {0.55f, WithAlpha(edge, edge_a * 0.85f)},
-                                                         {0.95f, WithAlpha(edge, 0.0f)}};
-                if (auto fade = vertical(edge_stops, 3); fade.get())
-                    StrokeChromeTabEdge(dc, fade.get(), tabRc, shape, edge_w);
             }
-        }
-        if (vm.tabs[i].flash > 0.0f && part != 2) {
-            MakeBrush(dc, WithAlpha(theme.accent, (vm.dark ? 0.34f : 0.26f) * vm.tabs[i].flash), brFillHover_);
-            FillChromeTab(dc, brFillHover_.get(), tabRc, shape);
-        }
-        // Grouped tabs draw the same top strip as the ungrouped active tab,
-        // just in their group color instead of the accent.
-        const float r = shape.top_radius;
-        const bool has_color = vm.tabs[i].color_rgb != 0;
-        if (has_color && part != 2) {
-            D2D1_COLOR_F line = HexColor(vm.tabs[i].color_rgb);
-            if (!active) line.a *= 0.55f;
-            MakeBrush(dc, line, brAccent_);
-            FillChromeTabAccent(dc, brAccent_.get(), tabRc, shape, 2.0f * scale_);
-        }
-        if (active && part != 2) {
-            // .tab.on::after: 18x3 DIP, 2 DIP above the bottom, under the
-            // icon (centered on icon-only tabs).
-            const bool icon_tab = (i < strip.icon_only.size() && strip.icon_only[i]) || (pinned && !vm.show_pinned_tab_names);
-            const float bar_w = std::max(0.0f, std::min(18.0f * scale_, tabW - 12.0f * scale_));
-            const float bar_x = icon_tab ? tabRc.left + (tabW - bar_w) * 0.5f
-                : tabRc.left + (6.0f + (vm.tabs[i].marker_rgb != 0 ? 12.0f : 0.0f)) * scale_;
-            // On dark the accent is lifted a little so the bar reads against
-            // the near-black sheet as clearly as it does on light.
-            const D2D1_COLOR_F bar = (!vm.window_active && !IsHighContrast()) ? theme.text_disabled
-                : vm.tabs[i].color_rgb ? HexColor(vm.tabs[i].color_rgb)
-                : vm.dark && !IsHighContrast() ? MixColor(theme.accent, HexColor(0xFFFFFF), 0.22f) : theme.accent;
-            MakeBrush(dc, bar, brAccent_);
-            if (bar_w > 0.0f)
-                FillRoundedRect(dc, brAccent_.get(), std::round(bar_x), std::round(tabRc.bottom - 5.0f * scale_), bar_w, 3.0f * scale_, 1.5f * scale_);
+            if (vm.tabs[i].flash > 0.0f && part != 2) {
+                MakeBrush(dc, WithAlpha(theme.accent, (vm.dark ? 0.34f : 0.26f) * vm.tabs[i].flash), brFillHover_);
+                FillChromeTab(dc, brFillHover_.get(), tabRc, shape);
+            }
+            // Grouped tabs draw the same top strip as the ungrouped active tab,
+            // just in their group color instead of the accent.
+            const bool has_color = vm.tabs[i].color_rgb != 0;
+            if (has_color && part != 2) {
+                D2D1_COLOR_F line = HexColor(vm.tabs[i].color_rgb);
+                if (!active) line.a *= 0.55f;
+                MakeBrush(dc, line, brAccent_);
+                FillChromeTabAccent(dc, brAccent_.get(), tabRc, shape, 2.0f * scale_);
+            }
+            if (active && part != 2) {
+                // .tab.on::after: 18x3 DIP, 2 DIP above the bottom, under the
+                // icon (centered on icon-only tabs).
+                const bool icon_tab = (i < strip.icon_only.size() && strip.icon_only[i]) || (pinned && !vm.show_pinned_tab_names);
+                const float bar_w = std::max(0.0f, std::min(18.0f * scale_, tabW - 12.0f * scale_));
+                const float bar_x = icon_tab ? tabRc.left + (tabW - bar_w) * 0.5f
+                    : tabRc.left + (6.0f + (vm.tabs[i].marker_rgb != 0 ? 12.0f : 0.0f)) * scale_;
+                // On dark the accent is lifted a little so the bar reads against
+                // the near-black sheet as clearly as it does on light.
+                const D2D1_COLOR_F bar = (!vm.window_active && !IsHighContrast()) ? theme.text_disabled
+                    : vm.tabs[i].color_rgb ? HexColor(vm.tabs[i].color_rgb)
+                    : vm.dark && !IsHighContrast() ? MixColor(theme.accent, HexColor(0xFFFFFF), 0.22f) : theme.accent;
+                MakeBrush(dc, bar, brAccent_);
+                if (bar_w > 0.0f)
+                    FillRoundedRect(dc, brAccent_.get(), std::round(bar_x), std::round(tabRc.bottom - 5.0f * scale_), bar_w, 3.0f * scale_, 1.5f * scale_);
+            }
         }
         if (part == 1) return;
         if ((i < strip.icon_only.size() && strip.icon_only[i]) || (pinned && !vm.show_pinned_tab_names)) {
@@ -2870,7 +3107,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                 vm.tab_drag_x - 4.0f * scale_ * e, tabY + tabH * 0.5f + dy,
                 vm.tab_drag_x + tw + 150.0f * scale_ * e, tabY + tabH + dy + 84.0f * scale_ * e);
             const float r = 8.0f * scale_;
-            D2D1_COLOR_F fill = vm.dark ? HexColor(0x2B2B2B) : HexColor(0xFFFFFF);
+            D2D1_COLOR_F fill = ThemePackColorOr("surfaceFlyout", vm.dark, vm.dark ? HexColor(0x2B2B2B) : HexColor(0xFFFFFF));
             fill.a = 0.92f * e;
             MakeBrush(dc, D2D1::ColorF(0, 0, 0, (vm.dark ? 0.30f : 0.14f) * e), brFillHover_);
             dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(body.left, body.top + 3.0f * scale_,
@@ -3049,7 +3286,8 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
     if (!IsHighContrast()) {
         MakeBrush(dc, WithAlpha(theme.text, vm.dark ? 0.06f : 0.045f), brFillHover_);
         FillRoundedRect(dc, brFillHover_.get(), chrome.group_left, groupTop,
-                        chrome.group_right - chrome.group_left, groupBottom - groupTop, 8.0f * scale_);
+                        chrome.group_right - chrome.group_left, groupBottom - groupTop,
+                        (std::min)((theme.radius_control + 2.0f) * scale_, groupHalf));  // mockup tb-group
     }
     MakeBrush(dc, IsHighContrast() ? theme.stroke_divider : WithAlpha(theme.text, 0.12f), brStrokeDivider_);
     for (int i = 0; i < chrome.divider_count; ++i)

@@ -20,9 +20,27 @@ struct ShelfColors {
     D2D1_COLOR_F chip, chip_hot, ib_hot, kbd, sel, sel_strong;
     D2D1_COLOR_F half_edge, ck_edge, rm_bg, paper, div;
     D2D1_COLOR_F acc, acc2, move, move_soft, warn, ok, danger, on_acc, folder;
+    bool dark = false, hc = false;
 };
 
 ShelfColors MakeShelfColors(bool dark, bool hc, const Theme& theme);
+
+// Accent family of the release buttons (sidebar card and Floating Shelf).
+// The second tone is the accent turned 24 degrees in OKLCH at the same
+// lightness (+0.03); warm accents turn towards magenta so it never reads as
+// the amber 同名 pill. Grey accents come back unchanged.
+D2D1_COLOR_F ShelfAccentAlt(const D2D1_COLOR_F& acc);
+// `c` with its OKLab lightness clamped into [min_l, max_l], hue kept and
+// chroma pulled back into sRGB: labels stay legible on any accent.
+D2D1_COLOR_F ShelfClampLightness(const D2D1_COLOR_F& c, float min_l, float max_l);
+// Gradient tones of a release button: copy leans on the accent, move on the
+// turned tone; a mixed batch splits at its copy share (s0..s1). mode_t eases
+// a single-kind batch between the two.
+struct ShelfReleaseTones {
+    D2D1_COLOR_F a{}, b{};
+    float s0 = 0.0f, s1 = 1.0f;
+};
+ShelfReleaseTones ShelfReleaseToneFor(const D2D1_COLOR_F& acc, int copy_count, int move_count, float mode_t);
 
 enum class ShelfGlyph : uint8_t {
     Tray, Chev, Up, Down, Pin, More, Dock, Popout,
@@ -58,8 +76,8 @@ void DrawShelfMeta(Compositor* comp, ID2D1SolidColorBrush* br,
                    const D2D1_RECT_F& meta_rc, float scale, bool stale_hot,
                    D2D1_RECT_F* out_stale_remove = nullptr);
 
-// Release split button (solid blue, solid orange, or proportional blue->orange
-// gradient) + "N 同名" amber pill + optional snippet materialization note.
+// Release split button (two accent tones, slightly translucent; a mixed batch
+// splits at its copy share) + "N 同名" amber pill + optional snippet note.
 void DrawShelfReleaseButton(ID2D1DeviceContext* dc, Compositor* comp,
                             ID2D1SolidColorBrush* br,
                             IDWriteTextFormat* btn_fmt, IDWriteTextFormat* badge_fmt,

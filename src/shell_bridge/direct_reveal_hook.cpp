@@ -8,6 +8,7 @@
 #include <tlhelp32.h>
 #include <wrl/client.h>
 #include <atomic>
+#include <cstring>
 #include <mutex>
 #include <vector>
 #include <string_view>
@@ -288,6 +289,7 @@ pulse::DirectRevealResult SendAction(DirectShellAction action, const std::wstrin
     return result == pulse::DirectRevealResult::NotHandled ? pulse::DirectRevealResult::Rejected : result;
 }
 
+decltype(&CreateProcessA) original_create_process_a = &CreateProcessA;
 decltype(&CreateProcessW) original_create_process = &CreateProcessW;
 decltype(&SHOpenFolderAndSelectItems) original = &SHOpenFolderAndSelectItems;
 decltype(&ShellExecuteExW) original_execute_ex = &ShellExecuteExW;
@@ -315,6 +317,82 @@ BOOL WINAPI CreateExplorerProcess(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES
             env, cwd, startup, pi, result)) return result;
     SetLastError(incoming);
     return explorer_process::FallbackCreateProcess(original_create_process, app, cmd, pa, ta, inherit, flags, env, cwd, startup, pi);
+}
+
+// A caller can supply the image as the first command token. Only use the Windows
+// directory copy if none of the earlier CreateProcess search locations shadow it.
+bool UnambiguousBareExplorer(std::wstring_view command, std::wstring& image) {
+    const auto end = command.find_first_of(L" \t");
+    auto token = command.substr(0, end);
+    StripMatchingQuotes(token);
+    if (CompareStringOrdinal(token.data(), static_cast<int>(token.size()), L"explorer.exe", -1, TRUE) != CSTR_EQUAL)
+        return false;
+    image = SystemExplorerPath();
+    if (image.empty() || GetFileAttributesW(image.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+    wchar_t buffer[32768];
+    const auto clear = [&](std::wstring directory) {
+        if (directory.empty()) return false;
+        if (directory.back() != L'\\') directory += L'\\';
+        directory += L"explorer.exe";
+        if (!_wcsicmp(directory.c_str(), image.c_str())) return true;
+        if (GetFileAttributesW(directory.c_str()) != INVALID_FILE_ATTRIBUTES) return false;
+        const DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+    };
+    auto n = GetModuleFileNameW(nullptr, buffer, ARRAYSIZE(buffer));
+    if (!n || n >= ARRAYSIZE(buffer)) return false;
+    const auto slash = std::wstring_view(buffer, n).rfind(L'\\');
+    if (slash == std::wstring_view::npos || !clear(std::wstring(buffer, slash))) return false;
+    n = GetCurrentDirectoryW(ARRAYSIZE(buffer), buffer);
+    if (!n || n >= ARRAYSIZE(buffer) || !clear(buffer)) return false;
+    n = GetSystemDirectoryW(buffer, ARRAYSIZE(buffer));
+    return n && n < ARRAYSIZE(buffer) && clear(buffer) &&
+        clear(image.substr(0, image.rfind(L'\\')) + L"\\System");
+}
+
+bool HasAnsiSelectOperand(const char* command) noexcept {
+    for (; command && *command; ++command) {
+        if (*command == '/' && !_strnicmp(command, "/select,", 8)) return true;
+    }
+    return false;
+}
+
+BOOL WINAPI CreateExplorerProcessA(LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
+    BOOL inherit, DWORD flags, LPVOID env, LPCSTR cwd, LPSTARTUPINFOA startup, LPPROCESS_INFORMATION pi) {
+    const DWORD incoming = GetLastError();
+    // A and W have different startup string contracts. Leave nonstandard
+    // desktops, titles, reserved data and extended startup structures native.
+    if (!g_entering_direct_shell && ProcessRouteEnabled() && startup && startup->cb == sizeof(*startup) &&
+        !startup->lpReserved && !startup->lpDesktop && !startup->lpTitle && cmd &&
+        !(flags & ~(CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT)) &&
+        HasAnsiSelectOperand(cmd)) {
+        try {
+            std::wstring image, command, directory;
+            const auto convert = [](LPCSTR source, std::wstring& out) {
+                if (!source) return true;
+                const int len = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, source, -1, nullptr, 0);
+                if (!len) return false;
+                out.resize(len);
+                if (!MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, source, -1, out.data(), len)) return false;
+                out.pop_back();
+                return true;
+            };
+            if (convert(app, image) && convert(cmd, command) && convert(cwd, directory)) {
+                if (!app && !UnambiguousBareExplorer(command, image)) image.clear();
+                STARTUPINFOW wide{};
+                static_assert(sizeof(wide) == sizeof(*startup));
+                std::memcpy(&wide, startup, sizeof(wide)); // All three string pointers are null.
+                BOOL result = FALSE;
+                SetLastError(incoming);
+                if (explorer_process::TryRoute(original_create_process, image.empty() ? nullptr : image.c_str(),
+                    command.data(), pa, ta, inherit, flags, env, cwd ? directory.c_str() : nullptr,
+                    &wide, pi, result)) return result;
+            }
+        } catch (...) { /* Preserve the original ANSI call on allocation failure. */ }
+    }
+    ReentrancyGuard guard;
+    SetLastError(incoming);
+    return original_create_process_a(app, cmd, pa, ta, inherit, flags, env, cwd, startup, pi);
 }
 
 HRESULT WINAPI Reveal(PCIDLIST_ABSOLUTE folder, UINT count, PCUITEMID_CHILD_ARRAY children, DWORD flags) {
@@ -606,6 +684,9 @@ bool NativeBrowseExArguments(pulse::DirectRevealResult result, const SHELLEXECUT
     if (!info || info->cbSize != sizeof(*info)) return false;
     // These masks override lpFile or its class. Keeping their native contract is
     // incompatible with targeting a different image, even for a filesystem PIDL.
+    // Only rewrite contracts we understand; opaque flags can bind caller state
+    // to the original target. NOCLOSEPROCESS is handled by copying hProcess back.
+    if (info->fMask & ~(kSafeExecuteExMask | SEE_MASK_NOCLOSEPROCESS)) return false;
     if (info->fMask & (SEE_MASK_IDLIST | SEE_MASK_CLASSNAME | SEE_MASK_CLASSKEY)) return false;
     try {
         std::wstring expanded;
@@ -923,6 +1004,7 @@ LONG InstallDirectRevealHook(HMODULE owner, DirectRevealGate gate, DirectRevealO
         if (status == NO_ERROR) { diagnostic->stage = 10; status = DetourAttach(reinterpret_cast<PVOID*>(&original_execute_ex_a), reinterpret_cast<PVOID>(&ExecuteExA)); }
         if (status == NO_ERROR) { diagnostic->stage = 11; status = DetourAttach(reinterpret_cast<PVOID*>(&original_execute_a), reinterpret_cast<PVOID>(&ExecuteA)); }
         if (status == NO_ERROR) { diagnostic->stage = 13; status = DetourAttach(reinterpret_cast<PVOID*>(&original_create_process), reinterpret_cast<PVOID>(&CreateExplorerProcess)); }
+        if (status == NO_ERROR) { diagnostic->stage = 14; status = DetourAttach(reinterpret_cast<PVOID*>(&original_create_process_a), reinterpret_cast<PVOID>(&CreateExplorerProcessA)); }
         if (status == NO_ERROR) { diagnostic->stage = 12; status = DetourTransactionCommit(); }
         else DetourTransactionAbort();
         if (status == NO_ERROR) { installed_flag.store(true, std::memory_order_release); enabled.store(gate, std::memory_order_release); }

@@ -362,6 +362,8 @@ struct AppState : AppCoreOwner {
     uint64_t store_manage_view_generation = 0, store_manage_ui_token = 0;
     uint64_t store_view_generation = 0;
     uint64_t store_ui_token = 0;
+    bool store_catalog_visible = false; // the store page was on screen at the last UI tick
+    uint64_t store_retry_shown = 0;     // the catalog retry countdown last painted
     // Store browse filters and the 7-Zip detail page (ExtensionStoreView mirrors them).
     int store_category = 0;
     std::wstring store_search;
@@ -621,6 +623,13 @@ struct AppState : AppCoreOwner {
     uint64_t mediaPropsRevision = 0;  // media::Revision this window has painted
     bool mediaResortWaiting = false;  // a media-column re-sort is waiting (ResortForMediaProps)
     uint64_t extensionColumnsRevision = 0;  // pulse.columns values / providers this window has painted
+    bool extensionResortWaiting = false;    // an extension-column re-sort is waiting (ResortForExtensionColumns)
+    uint64_t extensionDecoratorsRevision = 0; // pulse.decorators item/details values this window has painted
+    uint64_t extensionSidebarRevision = 0;  // pulse.sidebar custom sections/items this window has painted
+    uint64_t extensionDockRevision = 0;     // multi-plugin DockContainer tabs this window has painted
+    uint64_t iconThemeRevision = 0;         // contributes.iconThemes async SVG loads this window has painted
+    std::unordered_set<std::wstring> detailsExtensionCollapsed; // "<package>/<id>" keys collapsed in details panel
+    uint64_t extensionVfsRevision = 0;      // pulse.vfs mounts this window has painted
     uint64_t extensionStatusRevision = 0;   // pulse.statusbar items this window has painted
     uint64_t cloudSyncRevision = 0;  // CloudSyncProbe answers this window has painted  // tag catalog revision last published for grouping
     float addressSearchAnimation = 0.0f;
@@ -836,6 +845,8 @@ struct AppState : AppCoreOwner {
     std::unique_ptr<ui::GitBranchPopup> gitBranchPopup; // Shared Branch & Sync popover (git_ui.cpp)
     std::unique_ptr<ui::LayoutPanel> layoutPanel;      // 界面 quick panel (app_commands.cpp)
     std::unique_ptr<ui::LayoutPanel> layoutSheet;      // 编辑布局 sheet (the same class, sheet mode)
+    std::unique_ptr<ui::LayoutPanel> themePanel;       // 主题 flyout (the same class, theme mode; theme_panel_host.h)
+    int themePanelTab = 0;                             // its tab: 0 主题包, 1 微调
     // One-time teaching bubbles (tips_seen bits in appPrefs).
     int teachTip = -1;                 // visible tip, -1 = none
     int teachCandidate = -1;           // trigger currently holding
@@ -1013,6 +1024,7 @@ struct AppState : AppCoreOwner {
     bool trayMoveMode = false;       // tray-wide release mode; staging as move sets it
     bool dragFilesOver = false;      // an OLE file drag is over this window (drop layer)
     bool dropTrayMove = false;       // drop layer: the 移动暂存 half is active
+    int dropTrayShelf = 0;           // drop layer chip under the cursor: 0 none, 2 ＋ 新架, >=10 shelf index
     struct TrayReleaseNote {
         uint64_t copy_task = 0;
         uint64_t move_task = 0;

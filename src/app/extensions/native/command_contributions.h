@@ -15,6 +15,7 @@ std::vector<ui::FluentMenuItem> CommandRows(AppState&, std::wstring_view query =
 std::vector<ui::FluentMenuItem> ContextMenuCommandRows(AppState&,
     bool* waiting_for_seven_zip = nullptr, std::string_view only_package = {}, bool any_selection = false);
 bool HandleContributedCommand(AppState&, int);
+bool HandleDynamicMenuCommand(AppState&, int);
 // Shell-open worker confirmed no archive application; use the original path, not the current selection.
 bool HandleArchiveOpenFallback(AppState&, const std::wstring& path);
 // Opens the archive at `path` with pulse.7zip's VFS without showing it (Quick

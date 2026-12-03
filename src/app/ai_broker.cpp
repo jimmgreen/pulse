@@ -54,6 +54,26 @@ void ToolBroker::Register(ToolSpec tool) {
     tools_[std::move(name)] = std::move(tool);
 }
 
+void ToolBroker::SetDynamicToolResolver(DynamicToolResolverFn resolver, DynamicToolListFn list_fn) {
+    std::lock_guard lock(dynamic_mu_);
+    dynamic_resolver_ = std::move(resolver);
+    dynamic_list_ = std::move(list_fn);
+}
+
+std::vector<DynamicToolDescriptor> ToolBroker::ListDynamicTools() const {
+    DynamicToolListFn list_fn;
+    {
+        std::lock_guard lock(dynamic_mu_);
+        list_fn = dynamic_list_;
+    }
+    if (!list_fn) return {};
+    try {
+        return list_fn();
+    } catch (...) {
+        return {};
+    }
+}
+
 bool ToolBroker::Start(DWORD& error) {
     error = ERROR_SUCCESS;
     if (running_) return true;
@@ -318,25 +338,76 @@ void ToolBroker::Emit(const Connection& c, BrokerEventKind kind, const std::stri
 }
 
 void ToolBroker::RunCall(std::shared_ptr<Connection> c, std::shared_ptr<Call> call) {
+    if (call->tool == kListExtensionToolsBrokerMethod) {
+        json::Value list = json::Value::Array();
+        for (const DynamicToolDescriptor& item : ListDynamicTools()) {
+            if (item.name.rfind("ext__", 0) != 0) continue;
+            json::Value entry = json::Value::Object();
+            entry.set("name", item.name);
+            entry.set("title", item.title.empty() ? item.name : item.title);
+            entry.set("description", item.description);
+            entry.set("inputSchema", item.input_schema.is_object() ? item.input_schema : json::Value::Object());
+            entry.set("read_only", item.read_only);
+            list.push(std::move(entry));
+        }
+        json::Value data = json::Value::Object();
+        data.set("tools", std::move(list));
+        Send(*c, proto::MakeResult(call->id, std::move(data)));
+        call->answered = true;
+        call->done = true;
+        return;
+    }
+
     const uint64_t started = UnixMillisecondsNow();
     ToolOutcome outcome;
     bool answered_early = false;
     Emit(*c, BrokerEventKind::CallStarted, call->tool, call->id);
+
+    const ToolSpec* spec_ptr = nullptr;
+    ToolSpec dynamic_spec;
     const auto found = tools_.find(call->tool);
-    if (found == tools_.end()) {
+    if (found != tools_.end()) {
+        spec_ptr = &found->second;
+    } else if (call->tool.rfind("ext__", 0) == 0) {
+        DynamicToolResolverFn resolver;
+        {
+            std::lock_guard lock(dynamic_mu_);
+            resolver = dynamic_resolver_;
+        }
+        bool resolved = false;
+        if (resolver) {
+            try {
+                resolved = resolver(call->tool, dynamic_spec);
+            } catch (...) {
+                resolved = false;
+            }
+        }
+        if (resolved && dynamic_spec.run) {
+            // Defense-in-depth: V1 extension AI tools always require confirmation
+            // and never permit always-allow bypass.
+            if (dynamic_spec.name.empty()) dynamic_spec.name = call->tool;
+            dynamic_spec.require_confirm = true;
+            dynamic_spec.allow_always_rule = false;
+            spec_ptr = &dynamic_spec;
+        }
+    }
+
+    if (!spec_ptr) {
         outcome = ToolOutcome::Fail("unsupported", "Pulse has no tool by this name.");
     } else {
-        const ToolSpec& spec = found->second;
+        const ToolSpec& spec = *spec_ptr;
+        const bool needs_confirm = spec.cls == PermissionClass::Create || spec.require_confirm;
         bool allowed = true;
         if (spec.cls == PermissionClass::Change) {
             outcome = ToolOutcome::Fail("access_denied", "Changing files this way is not available.");
             allowed = false;
-        } else if (spec.cls == PermissionClass::Create && spec.check && !spec.check(call->args, outcome)) {
+        } else if (needs_confirm && spec.check && !spec.check(call->args, outcome)) {
             if (outcome.ok) outcome = ToolOutcome::Fail("invalid_args", "The arguments are not valid.");
             allowed = false;
-        } else if (spec.cls == PermissionClass::Create) {
+        } else if (needs_confirm) {
             const std::wstring folder = spec.target_folder ? spec.target_folder(call->args) : std::wstring{};
-            const bool rule = options_.always_allowed && !folder.empty() &&
+            const bool rule = spec.cls == PermissionClass::Create && spec.allow_always_rule &&
+                              options_.always_allowed && !folder.empty() &&
                               options_.always_allowed(c->client, spec.name, folder);
             if (!rule) {
                 Decision decision = Decision::Deny;
