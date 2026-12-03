@@ -93,6 +93,7 @@ constexpr UINT_PTR kFindEditCaretTimer = 71;
 constexpr UINT_PTR kZoomCloseTimer = 72;
 constexpr UINT_PTR kNavSlideTimer = 74;  // short tonal transition between items
 constexpr UINT_PTR kSizeProbeTimer = 76;
+constexpr UINT_PTR kArchiveStageTimer = 78;
 constexpr UINT kOpenConfirmedTransport = WM_APP + 0x39a;
 constexpr UINT_PTR kFitTimer = 75;       // 适应内容 once the first frame tells the size
 constexpr double kZoomOpenSeconds = 0.22;
@@ -228,11 +229,11 @@ std::vector<std::wstring> ArchiveMembers(const ArchivePreview& view, uint64_t& b
 }
 } // namespace
 
-std::vector<std::wstring> StageArchiveSelection(HWND owner, const std::wstring& archive, const ArchivePreview& view) {
+std::shared_ptr<ArchiveDragStage> StageArchiveSelection(HWND owner, const std::wstring& archive, const ArchivePreview& view) {
     if (!owner || !g_archive_bridge.stage || archive.empty() || view.IsFolderListing()) return {};
     uint64_t bytes = 0;
     const auto paths = ArchiveMembers(view, bytes);
-    return paths.empty() ? std::vector<std::wstring>{} : g_archive_bridge.stage(owner, archive, paths, bytes);
+    return paths.empty() ? nullptr : g_archive_bridge.stage(owner, archive, paths, bytes);
 }
 
 void RunArchiveSelectionAction(HWND owner, const std::wstring& archive, const ArchivePreview& view,
@@ -250,7 +251,8 @@ void RunArchiveSelectionAction(HWND owner, const std::wstring& archive, const Ar
     if (!owner || !g_archive_bridge.export_members || archive.empty()) return;
     uint64_t bytes = 0;
     const auto paths = ArchiveMembers(view, bytes);
-    if (!paths.empty()) g_archive_bridge.export_members(owner, archive, paths, bytes, action == ArchiveSelectionAction::ExtractTo);
+    const auto archive_path = archive; // the destination picker runs a nested message loop
+    if (!paths.empty()) g_archive_bridge.export_members(owner, archive_path, paths, bytes, action == ArchiveSelectionAction::ExtractTo);
 }
 
 void QuickPreviewWindow::ReloadEverywhere(const std::wstring& path) {
@@ -322,7 +324,10 @@ void QuickPreviewWindow::AfterArchiveClick() {
         return;
     }
     archive_press_ = command_message_ && g_archive_bridge.stage && archive_.CanDragSelection();
-    if (archive_press_) GetCursorPos(&archive_press_at_);
+    if (archive_press_) {
+        GetCursorPos(&archive_press_at_);
+        SetCapture(hwnd_); // receive the threshold move even when it crosses the preview edge
+    }
 }
 
 // Dragging an entry out of the archive extracts it (the app stages it first,
@@ -331,12 +336,40 @@ void QuickPreviewWindow::StartArchiveDragOut() {
     archive_press_ = false;
     if (!command_message_ || !archive_.CanDragSelection()) return;
     archive_.CancelPress();
+    CancelArchiveDrag();
     const uint64_t generation = generation_;
-    const std::wstring archive = item_.path;
-    std::vector<std::wstring> paths = StageArchiveSelection(message_owner_, archive, archive_);
-    if (paths.empty() || generation != generation_ || !hwnd_ || (GetKeyState(VK_LBUTTON) & 0x8000) == 0) return;
+    const auto archive = item_.path;
+    auto stage = StageArchiveSelection(message_owner_, archive, archive_);
+    if (!stage) return;
+    if (!hwnd_ || !visible() || generation != generation_) { stage->cancelled.store(true); return; }
+    archive_stage_ = std::move(stage);
+    SetCapture(hwnd_);
+    if (!SetTimer(hwnd_, kArchiveStageTimer, 20, nullptr)) CancelArchiveDrag();
+}
+
+void QuickPreviewWindow::CancelArchiveDrag() {
+    if (!archive_stage_) return;
+    archive_stage_->cancelled.store(true);
+    archive_stage_.reset();
+    KillTimer(hwnd_, kArchiveStageTimer);
+    if (GetCapture() == hwnd_) ReleaseCapture();
+}
+
+void QuickPreviewWindow::PollArchiveDrag() {
+    if (!archive_stage_) return;
+    if (!(GetAsyncKeyState(VK_LBUTTON) & 0x8000) || (GetAsyncKeyState(VK_ESCAPE) & 0x8000)) {
+        CancelArchiveDrag();
+        return;
+    }
+    if (!archive_stage_->ready.load()) return;
+    auto stage = std::move(archive_stage_);
+    auto paths = std::move(stage->paths);
+    KillTimer(hwnd_, kArchiveStageTimer);
+    if (GetCapture() == hwnd_) ReleaseCapture();
+    if (paths.empty()) return;
     archive_dragging_ = true;
-    DoFileDragDrop(paths, DROPEFFECT_COPY, {}, std::wstring{}, dark_);
+    if (DoFileDragDrop(paths, DROPEFFECT_COPY, {}, std::wstring{}, dark_) != DROPEFFECT_NONE)
+        stage->discard = {}; // the target may consume its CF_HDROP paths asynchronously
     archive_dragging_ = false;
     if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
 }
@@ -634,6 +667,7 @@ void QuickPreviewWindow::Show(const QuickPreviewItem& item, bool dark, WindowEff
         DeleteObject(find_edit_brush_);
         find_edit_brush_ = nullptr;
     }
+    CancelArchiveDrag();
     ++generation_;
     size_probe_.Cancel();
     probe_w_ = probe_h_ = 0;
@@ -812,6 +846,7 @@ void QuickPreviewWindow::Update(const QuickPreviewItem& item) {
     }
     title_ = PreviewTitle(item_);
     RefreshItemFacts();
+    CancelArchiveDrag();
     ++generation_;
     size_probe_.Cancel();
     probe_w_ = probe_h_ = 0;
@@ -849,6 +884,7 @@ void QuickPreviewWindow::SetStarred(bool starred) {
 }
 
 void QuickPreviewWindow::Close() {
+    CancelArchiveDrag();
     if (embedded_ && !embedded_open_) return;
     embedded_open_ = false;
     if (!hwnd_ || closing_) return;
@@ -2076,6 +2112,10 @@ LRESULT CALLBACK QuickPreviewWindow::FindEditProc(HWND hwnd, UINT message, WPARA
             self->CloseFind();
             return 0;
         }
+        if (wparam == 'A' && (GetKeyState(VK_CONTROL) & 0x8000)) {
+            SendMessageW(hwnd, EM_SETSEL, 0, -1);
+            return 0;
+        }
         if (wparam == VK_RETURN || wparam == VK_F3) {
             const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
             self->FindNext(shift ? -1 : 1);
@@ -2084,7 +2124,7 @@ LRESULT CALLBACK QuickPreviewWindow::FindEditProc(HWND hwnd, UINT message, WPARA
         if (luma) return self->ForwardFindEditKeepLuma(hwnd, message, wparam, lparam);
         break;
     case WM_CHAR:
-        if (wparam == VK_RETURN || wparam == VK_ESCAPE) return 0;
+        if (wparam == VK_RETURN || wparam == VK_ESCAPE || (wparam == 1 && (GetKeyState(VK_CONTROL) & 0x8000))) return 0;
         if (luma) {
             const LRESULT result = self->ForwardFindEditKeepLuma(hwnd, message, wparam, lparam);
             self->SyncFindFromEdit();
@@ -4385,6 +4425,7 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         panning_ = false;
         selecting_ = false;
         if (native_kind_ == NativeKind::Archive) {
+            CancelArchiveDrag();
             // A pressed folder opens / toggles now that no drag started.
             archive_press_ = false;
             POINT up{};
@@ -4493,6 +4534,7 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         return 0;
     }
     case WM_TIMER:
+        if (wparam == kArchiveStageTimer) { PollArchiveDrag(); return 0; }
         if (wparam == kGalleryTimer) {
             TickGallery();
             return 0;
@@ -4662,6 +4704,7 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         }
         return 0;
     case WM_KEYDOWN: {
+        if (archive_stage_ && wparam == VK_ESCAPE) { CancelArchiveDrag(); return 0; }
         if (native_kind_ == NativeKind::Archive && !archive_.IsFolderListing() && !find_open_ &&
             !footer_focus_ && !(GetKeyState(VK_MENU) & 0x8000)) {
             const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
@@ -4957,6 +5000,7 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         Close();
         return 0;
     case WM_DESTROY:
+        CancelArchiveDrag();
         std::erase(g_live_previews, this);
         if (archive_drop_) {
             RevokeDragDrop(hwnd_);

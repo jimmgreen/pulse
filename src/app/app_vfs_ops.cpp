@@ -1,6 +1,7 @@
 // app_vfs_ops.cpp - see app_vfs_ops.h.
 #include "app_vfs_ops.h"
 #include "preview_archive_batch.h"
+#include "preview_archive_stage.h"
 #include "app_internal.h"
 #include "app_runtime.h"
 #include "app_messages.h"
@@ -59,32 +60,10 @@ std::wstring VfsParentOf(const std::wstring& vfs_path) {
     return parent ? *parent : VfsMountRoot(vfs_path);
 }
 
-// %TEMP%\Pulse\vfs_cache\<pid>_x<seq>: where items wait on their way out.
-std::wstring VfsStagingDir() {
-    static std::atomic<uint64_t> seq{1};
-    wchar_t temp[MAX_PATH + 2]{};
-    const DWORD n = GetTempPathW(static_cast<DWORD>(std::size(temp)), temp);
-    if (n == 0 || n >= std::size(temp)) return {};
-    std::filesystem::path dir(std::wstring_view(temp, n));
-    dir /= L"Pulse";
-    dir /= L"vfs_cache";
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
-    if (ec) return {};
-    for (unsigned attempt = 0; attempt < 128; ++attempt) {
-        const auto fresh = dir / (std::to_wstring(GetCurrentProcessId()) + L"_x" + std::to_wstring(seq.fetch_add(1)));
-        if (std::filesystem::create_directory(fresh, ec)) return fresh.wstring();
-        if (ec) return {};
-    }
-    return {};
-}
-
-std::vector<std::wstring> VfsStagedChildren(const std::wstring& dir) {
-    std::vector<std::wstring> out;
-    std::error_code ec;
-    for (const auto& item : std::filesystem::directory_iterator(dir, ec)) out.push_back(item.path().wstring());
-    return out;
-}
+using app::archive_stage::VfsStagingDir;
+using app::archive_stage::VfsStagedChildren;
+using app::archive_stage::DiscardStage;
+using app::archive_stage::QueueDiscardStage;
 
 // A provider without extract_items (an older plugin): file by file, folders
 // walked through their listings. Slower, same result.
@@ -260,8 +239,11 @@ void VfsRunExtract(AppState& s, std::vector<std::wstring> paths, VfsOpKind kind,
     const HWND owner = s.hwnd;
     std::thread([owner, ops, task, paths = std::move(paths), members = std::move(preview_members), result = std::move(result)]() mutable {
         vfs::VfsOperationHooks hooks = VfsTaskHooks(ops, task);
-        result->status = members.empty() ? VfsExtract(paths, result->staging_dir, hooks) :
-            ExtractPreviewMembers(paths.front(), members, result->staging_dir, hooks);
+        try {
+            result->status = members.empty() ? VfsExtract(paths, result->staging_dir, hooks) :
+                ExtractPreviewMembers(paths.front(), members, result->staging_dir, hooks);
+        } catch (...) { result->status = PULSE_ERROR_STATE; }
+        if (result->status != PULSE_OK) DiscardStage(result->staging_dir);
         result->cancelled = result->status != PULSE_OK && ops->ExternalTaskCancelled(task);
         result->message = hooks.message;
         VfsFinishTask(ops, task, result->status, result->cancelled, result->message);
@@ -362,14 +344,13 @@ void VfsWatchLoop() {
 
 // Extracts vfs `paths` into a fresh staging folder while the mouse button is
 // still down (a drag waits for it); Esc cancels. The staged items, or empty.
-std::vector<std::wstring> VfsStagePaths(AppState& s, const std::vector<std::wstring>& paths,
-                                        const std::vector<std::wstring>& members = {}) {
+std::vector<std::wstring> VfsStagePaths(AppState& s, const std::vector<std::wstring>& paths) {
     const std::wstring dir = VfsStagingDir();
     if (dir.empty() || paths.empty()) return {};
     HCURSOR old = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
     vfs::VfsOperationHooks hooks;
     hooks.is_cancelled = [] { return (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0; };
-    const PulseStatus st = members.empty() ? VfsExtract(paths, dir, hooks) : ExtractPreviewMembers(paths.front(), members, dir, hooks);
+    const PulseStatus st = VfsExtract(paths, dir, hooks);
     SetCursor(old);
     if (st != PULSE_OK) {
         if (!hooks.is_cancelled())
@@ -418,10 +399,14 @@ std::wstring VfsMemberPath(const std::wstring& root, const std::wstring& member)
     return path;
 }
 
-std::vector<std::wstring> PreviewStage(HWND owner, const std::wstring& archive,
+AppState* ArchiveOwner(HWND owner) {
+    const auto hwnd = app::archive_stage::FindOwner(owner, app::SingleInstanceCoordinator::WindowClassName());
+    return hwnd ? GetAppState(hwnd) : nullptr;
+}
+
+std::shared_ptr<ui::ArchiveDragStage> PreviewStage(HWND owner, const std::wstring& archive,
                                        const std::vector<std::wstring>& members, uint64_t bytes) {
-    AppState* s = GetAppState(owner);
-    if (!s) s = GetAppState(GetAncestor(owner, GA_ROOT));
+    AppState* s = ArchiveOwner(owner);
     if (!s || members.empty()) return {};
     if (bytes > kVfsDragLimitBytes) {
         VfsNotice(*s, l10n::Get(I::VfsDragTooLarge));
@@ -429,13 +414,36 @@ std::vector<std::wstring> PreviewStage(HWND owner, const std::wstring& archive,
     }
     const std::wstring root = VfsPreviewMount(*s, archive);
     if (root.empty()) return {};
-    return VfsStagePaths(*s, {root}, members);
+    const auto stage = std::make_shared<ui::ArchiveDragStage>();
+    const HWND receiver = s->hwnd;
+    if (!s->worker.EnqueueIo([stage, root, members, receiver] {
+        try {
+            if (stage->cancelled.load()) { stage->ready.store(true); return; }
+            vfs::VfsOperationHooks hooks;
+            hooks.is_cancelled = [stage] { return stage->cancelled.load(); };
+            auto dir = VfsStagingDir();
+            if (!dir.empty()) stage->discard = [dir]() mutable { QueueDiscardStage(std::move(dir)); };
+            const auto status = dir.empty() ? PulseStatus(PULSE_ERROR_STATE) : ExtractPreviewMembers(root, members, dir, hooks);
+            if (!stage->cancelled.load()) {
+                if (status == PULSE_OK) stage->paths = VfsStagedChildren(dir);
+                else {
+                    auto result = std::make_unique<VfsOpResult>();
+                    result->kind = VfsOpKind::Copy;
+                    result->archive_name = VfsArchiveName(root);
+                    result->status = status;
+                    result->message = std::move(hooks.message);
+                    VfsPost(receiver, std::move(result));
+                }
+            }
+        } catch (...) { stage->paths.clear(); }
+        stage->ready.store(true);
+    })) return {};
+    return stage;
 }
 
 void PreviewExport(HWND owner, const std::wstring& archive, const std::vector<std::wstring>& members,
                    uint64_t bytes, bool extract_to) {
-    AppState* s = GetAppState(owner);
-    if (!s) s = GetAppState(GetAncestor(owner, GA_ROOT));
+    AppState* s = ArchiveOwner(owner);
     if (!s || members.empty()) return;
     if (!extract_to && bytes > kVfsDragLimitBytes) {
         VfsNotice(*s, l10n::Get(I::VfsDragTooLarge));
@@ -449,8 +457,7 @@ void PreviewExport(HWND owner, const std::wstring& archive, const std::vector<st
 
 bool PreviewAdd(HWND owner, const std::wstring& archive, const std::wstring& dir,
                 const std::vector<std::wstring>& files) {
-    AppState* s = GetAppState(owner);
-    if (!s) s = GetAppState(GetAncestor(owner, GA_ROOT));
+    AppState* s = ArchiveOwner(owner);
     if (!s) return false;
     std::vector<std::wstring> sources;
     for (const std::wstring& f : files)

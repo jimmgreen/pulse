@@ -21,6 +21,7 @@
 #include "shell_icons.h"
 #include "drag_drop.h"
 
+#include <atomic>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -32,11 +33,17 @@ namespace pulse::ui {
 
 // What an archive preview asks of the app (app_vfs_ops.cpp). owner is the
 // window's message owner. stage extracts archive members ("dir\\file") to a
-// staging folder while the button is held and returns the staged paths (empty:
-// cancelled or refused, the app says why); add puts files into the archive
+// staging folder on a worker while the button is held. Its ticket owns unpublished
+// files until OLE accepts the drag. add puts files into the archive
 // folder dir ("" = root) and is true when the change started.
+struct ArchiveDragStage {
+    std::atomic<bool> cancelled{false}, ready{false};
+    std::vector<std::wstring> paths; // worker writes before publishing ready
+    std::function<void()> discard;
+    ~ArchiveDragStage() { if (discard) discard(); }
+};
 struct QuickPreviewArchiveBridge {
-    std::vector<std::wstring> (*stage)(HWND owner, const std::wstring& archive,
+    std::shared_ptr<ArchiveDragStage> (*stage)(HWND owner, const std::wstring& archive,
                                        const std::vector<std::wstring>& members, uint64_t bytes) = nullptr;
     void (*export_members)(HWND owner, const std::wstring& archive, const std::vector<std::wstring>& members,
                            uint64_t bytes, bool extract_to) = nullptr;
@@ -46,7 +53,7 @@ struct QuickPreviewArchiveBridge {
 enum class ArchiveSelectionAction { Copy, CopyPath, ExtractTo };
 void RunArchiveSelectionAction(HWND owner, const std::wstring& archive, const ArchivePreview& view,
                                ArchiveSelectionAction action);
-std::vector<std::wstring> StageArchiveSelection(HWND owner, const std::wstring& archive, const ArchivePreview& view);
+std::shared_ptr<ArchiveDragStage> StageArchiveSelection(HWND owner, const std::wstring& archive, const ArchivePreview& view);
 void SetQuickPreviewArchiveBridge(const QuickPreviewArchiveBridge& bridge);
 
 class QuickPreviewWindow {
@@ -339,6 +346,8 @@ private:
     void ShowArchiveSortMenu(const D2D1_RECT_F& anchor);
     void AfterArchiveClick();
     void StartArchiveDragOut();
+    void PollArchiveDrag();
+    void CancelArchiveDrag();
     void UpdateArchiveDropTarget();
     DWORD ArchiveDragOver(const std::vector<std::wstring>& sources, POINT pt, DWORD allowed);
     void ChooseSizeMode(int mode);           // menu / Ctrl+1..3: also the new default
@@ -671,6 +680,7 @@ private:
     std::unique_ptr<ShellIconCache> archive_icons_;  // the main list's type icons, for archive tiles
     bool archive_press_ = false;     // left button went down on an archive entry
     POINT archive_press_at_{};
+    std::shared_ptr<ArchiveDragStage> archive_stage_;
     bool archive_dragging_ = false;  // our own drag-out is running
     WindowDropTarget* archive_drop_ = nullptr;  // registered while an archive is shown
     bool archive_drop_tried_ = false;
