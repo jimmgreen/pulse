@@ -4435,7 +4435,7 @@ private:
 #ifdef PULSE_DESKTOP_PERSISTENCE_TEST
         std::string saved = test_model_input_;
 #else
-        const std::string saved = LoadTextFile(LayoutStatePath());
+        std::string saved = LoadTextFile(LayoutStatePath());
 #endif
         bool parsed = !saved.empty() && model::DeserializeModelStateJson(saved, state_);
         if (!saved.empty() && !parsed) {
@@ -7768,7 +7768,9 @@ private:
                     PushUndo(L"恢复磁贴默认");
                     t.look = {};
                     t.material = model::CardMaterial::FollowHost;
-                } else if (cmd == "todo-add") {
+                }
+                // Widget commands are disjoint from tile appearance commands above.
+                if (cmd == "todo-add") {
                     std::wstring lines;
                     for (const auto& td : state_.todos) lines += td.text + L"\n";
                     OpenTileTextEditor(t, "@todos", lines);
