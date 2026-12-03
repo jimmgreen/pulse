@@ -6339,6 +6339,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
             const int result = WaitForShotReady(state) ? RunLayoutShortcutTest(state, layout_shortcut_output.data()) : 4;
             DestroyWindow(hwnd); OleUninitialize(); return result;
         }
+        if (state.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", nullptr, 0) &&
+            GetEnvironmentVariableW(L"PULSE_TEST_TAB_NAVIGATION_SHORTCUTS", layout_shortcut_output.data(),
+                static_cast<DWORD>(layout_shortcut_output.size()))) {
+            extern int RunTabNavigationShortcutTest(AppState&, const wchar_t*);
+            const int result = WaitForShotReady(state) ?
+                RunTabNavigationShortcutTest(state, layout_shortcut_output.data()) : 4;
+            DestroyWindow(hwnd); OleUninitialize(); return result;
+        }
         std::wstring toolbar_interaction_output(32768, L'\0');
         if (state.isolatedTest && (GetEnvironmentVariableW(L"PULSE_TEST_TOOLBAR_INTERACTION_ONLY", nullptr, 0) ||
             GetEnvironmentVariableW(L"PULSE_TEST_SIDEBAR_NARROW_ONLY", nullptr, 0)) &&
