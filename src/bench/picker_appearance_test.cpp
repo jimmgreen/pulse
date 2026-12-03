@@ -29,17 +29,23 @@ int main() {
     {
         PickerAppearanceSnapshot session; session.theme_mode = 2; session.language = L"en";
         PickerAppearanceReadResult latest; latest.status = PickerAppearanceReadStatus::Loaded;
-        ParsePickerAppearanceJson(LR"({"show_hidden_files":true,"show_protected_os_files":true,"show_file_extensions":false,"sort_default_column":5})", latest.snapshot);
-        RefreshPickerListPreferences(session, latest);
+        ParsePickerAppearanceJson(LR"({"show_hidden_files":true,"show_protected_os_files":true,"show_file_extensions":false,"sort_default_column":5,"ui_font_family":"XHei"})", latest.snapshot);
+        RefreshPickerShowPreferences(session, latest);
         Check(session.show_hidden_files && session.show_protected_os_files && !session.show_file_extensions &&
             session.list_order && session.list_order->Resolve(L"C:\\fixture").column == 5, "reused session refreshes current visibility and sort preferences");
         Check(session.theme_mode == 2 && session.language == L"en", "list refresh preserves initialized theme and language");
-        latest = {}; RefreshPickerListPreferences(session, latest);
+        Check(session.ui_font_family == L"XHei", "reused dialog reads the changed interface font");
+        latest = {}; RefreshPickerShowPreferences(session, latest);
         Check(session.show_hidden_files && !session.show_file_extensions && session.list_order,
             "temporary unreadable preferences retain the last valid listing settings");
-        latest.status = PickerAppearanceReadStatus::Missing; RefreshPickerListPreferences(session, latest);
+        Check(session.ui_font_family == L"XHei", "temporarily unreadable settings retain the interface font");
+        latest.status = PickerAppearanceReadStatus::Missing; RefreshPickerShowPreferences(session, latest);
         Check(!session.show_hidden_files && !session.show_protected_os_files && session.show_file_extensions && !session.list_order,
             "removed preferences restore list defaults without changing session theme");
+        Check(session.ui_font_family.empty(), "removed settings restore the default font");
+        AppPrefs prefs;
+        prefs.ui_font_family = L"XHei";
+        Check(PickerAppearanceFromPrefs(prefs).ui_font_family == L"XHei", "main settings carry the selected font into picker appearance");
     }
     PickerAppearanceSnapshot value;
     Check(ParsePickerAppearanceJson(L"{}", value) && value.ui_font_scale == 100 && value.text_render == 0 &&

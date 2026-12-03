@@ -19,6 +19,7 @@ struct PickerAppearanceSnapshot {
     bool accent_follow_system = false;
     std::wstring language = L"system";
     int ui_font_scale = 100;
+    std::wstring ui_font_family;
     int text_render = 0; // 0 Luma Auto, 1 DirectWrite Sharp, 2 Smooth
     int row_height = 34;
     bool selection_outline = false;
@@ -55,9 +56,9 @@ bool ParsePickerAppearanceJson(const std::wstring& json, PickerAppearanceSnapsho
 // registry integration, persistence or logging. No AppPrefs::Load call.
 PickerAppearanceReadResult ReadPickerAppearanceFileReadOnly(const std::wstring& path) noexcept;
 PickerAppearanceReadResult ReadUserPickerAppearanceReadOnly() noexcept;
-// Refresh list-only settings between Show calls; preserve session theme/language
+// Refresh list settings and the font family between Show calls; preserve session theme/language
 // and last-known preferences if a concurrent save is temporarily unreadable.
-void RefreshPickerListPreferences(PickerAppearanceSnapshot& session, const PickerAppearanceReadResult& latest) noexcept;
+void RefreshPickerShowPreferences(PickerAppearanceSnapshot& session, const PickerAppearanceReadResult& latest);
 // Main windows may supply their legacy-session dark value. Standalone surfaces
 // lacking a session follow system when theme_mode is legacy, without reading MRU.
 PickerAppearanceColors ResolvePickerAppearanceColors(const PickerAppearanceSnapshot& snapshot,
