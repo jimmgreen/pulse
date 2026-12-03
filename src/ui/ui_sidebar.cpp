@@ -7,6 +7,7 @@
 #define PULSE_SIDEBAR_MARK(label) ((void)0)
 #endif
 #include "ui_renderer_internal.h"
+#include "thumbnail_artwork_layout.h"
 #include "high_contrast_state.h"
 #include "snack_style.h"
 #include "../common/localization.h"
@@ -1439,7 +1440,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                 !item.is_tag && item.workspace_index < 0 && !(item.icon_thumbnail_attrs & FILE_ATTRIBUTE_DIRECTORY);
             ID2D1Bitmap* row_shell_icon = item.icon_path.empty() || row_thumbnail || IsHighContrast() ? nullptr
                 : icon_cache_.ExactBitmapFor(item.icon_path,
-                      (std::max)(row_icon_rc.right - row_icon_rc.left, row_icon_rc.bottom - row_icon_rc.top));
+                      (std::min)(row_icon_rc.right - row_icon_rc.left, row_icon_rc.bottom - row_icon_rc.top));
             if (row_shell_icon || row_thumbnail) row.skip_glyph = true;
             const bool unpin = item.workspace_index < 0 && SidebarItemHasUnpin(item);
             const auto unpin_rc = WorkspaceUnpinRect(slot.rc, scale_);
@@ -1539,7 +1540,9 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                         item.icon_color.a > 0.0f ? item.icon_color : theme.text_secondary);
                 }
             } else if (row_shell_icon) {
-                dc->DrawBitmap(row_shell_icon, &row_icon_rc, 1.0f,
+                const auto size = row_shell_icon->GetPixelSize();
+                const auto fitted = ContainedThumbnailRect(row_icon_rc, size.width, size.height, {}, false);
+                dc->DrawBitmap(row_shell_icon, &fitted, 1.0f,
                                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, nullptr, nullptr);
             } else if (row.skip_glyph && item.workspace_index < 0) {
                 DrawFluentSvg(row_svg, row_icon_rc, 1.0f, nullptr, true);
