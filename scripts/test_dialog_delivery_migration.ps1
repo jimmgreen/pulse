@@ -5,12 +5,15 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath("$PSScriptRoot\..")
 $bench = [IO.Path]::Combine($repo, 'bench_data')
-$scratch = [IO.Path]::Combine($bench, 'rebind-fixture-' + [Guid]::NewGuid().ToString('N'))
+# Keep manifest descendants within MAX_PATH for the non-long-path-aware test process.
+$scratch = [IO.Path]::Combine($bench, 'rb-' + [Guid]::NewGuid().ToString('N').Substring(0, 12))
 $source = (Resolve-Path -LiteralPath $DeliveryRoot).Path
 $digest = '1cf6021fb89bdc29c9230c4dd9ebcf1180deedab06a90bad5cbea4da433f5e83'
 $tree = Join-Path $scratch 'Pulse\DialogBridge'
 function TestRoot([string]$id) { Join-Path $tree ("1.0.60-delivery-" + ($id * 32)) }
 $junction = TestRoot '3'
+[IO.Directory]::CreateDirectory($bench) | Out-Null
+New-Item -ItemType Directory -Path $scratch -ErrorAction Stop | Out-Null
 Push-Location $repo
 try {
     foreach ($id in '1','2','4') {
