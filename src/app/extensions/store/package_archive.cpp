@@ -1,5 +1,6 @@
 #include "package_archive.h"
 #include "../package_revision.h"
+#include "../package_store.h"
 #include "../package_signature.h"
 #include "../native_image_verify.h"
 #include "../../../common/json_value.h"
@@ -57,7 +58,7 @@ bool Extras(std::string_view s) {
     return true;
 }
 struct Member { std::string name; uint32_t crc, compressed, size, offset; uint16_t flags, method; };
-bool Directory(std::string_view s, std::vector<Member>& members) {
+bool Directory(std::string_view s, std::vector<Member>& members, bool catalog_visual = false) {
     if (s.size() < 22 || U32(s, 0) != 0x04034b50) return false;
     const size_t low = s.size() > 65557 ? s.size() - 65557 : 0;
     size_t end = s.size() - 22;
@@ -67,8 +68,8 @@ bool Directory(std::string_view s, std::vector<Member>& members) {
         --end;
     }
     const size_t count = U16(s, end + 10), size = U32(s, end + 12), offset = U32(s, end + 16);
-    if (U16(s, end + 4) || U16(s, end + 6) || count < 2 || count > 66 ||
-        U16(s, end + 8) != count || size > 16384 || offset > end || size != end - offset ||
+    if (U16(s, end + 4) || U16(s, end + 6) || count < 2 || count > (catalog_visual ? kMaxVisualAssetFiles + 2 : 66) ||
+        U16(s, end + 8) != count || size > (catalog_visual ? 262144u : 16384u) || offset > end || size != end - offset ||
         U16(s, end + 20) != s.size() - end - 22) return false;
     size_t p = offset;
     std::set<std::string> seen;
@@ -79,15 +80,21 @@ bool Directory(std::string_view s, std::vector<Member>& members) {
         if (46 + n + x + c > end - p) return false;
         Member m{std::string(s.substr(p + 46, n)), U32(s, p + 16), U32(s, p + 20), U32(s, p + 24), U32(s, p + 42), U16(s, p + 8), U16(s, p + 10)};
         const auto attr = U32(s, p + 38), kind = (attr >> 16) & 0170000;
-        if (!SafeName(m.name) || !seen.insert(Lower(m.name)).second || U16(s, p + 34) ||
+        const bool visual = catalog_visual && IsSafePackageAssetRelPath(m.name, kAllVisualAssetExtensions);
+        const bool metadata = m.name == "manifest.json" || m.name == "package.json";
+        if ((catalog_visual ? (!metadata && !visual) : !SafeName(m.name)) || !seen.insert(Lower(m.name)).second || U16(s, p + 34) ||
             (attr & 0x10) || (kind != 0 && kind != 0100000) || (m.flags & ~uint16_t{0x080e}) ||
             (m.method != 0 && m.method != 8) || (m.method == 0 && (m.flags & 6)) ||
             m.size == UINT32_MAX || m.compressed > kArchive || m.offset >= offset ||
             !Extras(s.substr(p + 46 + n, x))) return false;
-        const size_t limit = m.name == "manifest.json" ? kMaxManifestBytes : m.name == "package.json" ? 16384 : kFile;
+        const size_t visual_limit = IsSafePackageAssetRelPath(m.name, kIconAssetExtensions)
+            ? kMaxIconAssetBytes : kMaxWallpaperAssetBytes;
+        const size_t limit = m.name == "manifest.json" ? kMaxManifestBytes
+            : m.name == "package.json" ? (catalog_visual ? kMaxStoreRegistryBytes : 16384)
+            : catalog_visual ? visual_limit : kFile;
         if (m.size > limit) return false;
         if (m.name != "manifest.json" && m.name != "package.json") total += m.size;
-        if (total > kTotal) return false;
+        if (total > (catalog_visual ? kMaxTotalVisualAssetsBytes : kTotal)) return false;
         members.push_back(std::move(m));
         p += 46 + n + x + c;
     }
@@ -214,10 +221,8 @@ bool IntegerTokens(std::string_view s) {
     }
     return true;
 }
-// Manifest integers follow the strict IntegerTokens rule except the documented
-// floating-point icon geometry fields (contributes.icons[].viewBox and
-// contributes.icons[].layers[].{strokeWidth, opacity}), which ParseManifest parses
-// and validates directly with std::isfinite + bounds checks.
+// Accept fractional literals only for documented visual geometry fields;
+// ParseManifest separately validates their bounds and types.
 bool ManifestNumberTokens(std::string_view s) {
     struct Container {
         char type;
@@ -273,7 +278,10 @@ bool ManifestNumberTokens(std::string_view s) {
             const bool float_allowed = !stack.empty() && stack.back().type == '{' &&
                 stack.back().after_colon &&
                 (stack.back().key == "viewBox" || stack.back().key == "strokeWidth" ||
-                 stack.back().key == "opacity");
+                 stack.back().key == "opacity" || stack.back().key == "ior" || stack.back().key == "stroke" ||
+                 stack.back().key == "radiusWindow" || stack.back().key == "radiusControl" ||
+                 stack.back().key == "radiusFlyout" || stack.back().key == "focusRing" ||
+                 stack.back().key == "scrollbarWidth");
             bool has_float_marker = false;
             while (i + 1 < s.size()) {
                 const char next = s[i + 1];
@@ -650,7 +658,11 @@ bool VerifyCatalogPackage(std::string_view archive_bytes, std::string_view signa
     if (PackageRevision(archive_bytes) != release.package.sha256 || PackageRevision(signature) != release.signature.sha256) return fail("package_asset_hash_mismatch");
     if (extension.publisher != publisher.id) return fail("package_publisher_mismatch");
     std::vector<Member> members;
-    if (!Directory(archive_bytes, members)) return fail("invalid_bounded_zip_directory");
+    const bool classic_directory = Directory(archive_bytes, members);
+    if (!classic_directory) {
+        members.clear();
+        if (!Directory(archive_bytes, members, true)) return fail("invalid_bounded_zip_directory");
+    }
     std::map<std::string, std::string> files;
     if (!Decode(archive_bytes, members, cancelled, files, error)) return false;
     const auto manifest_entry = files.find("manifest.json"), metadata_entry = files.find("package.json");
@@ -671,13 +683,36 @@ bool VerifyCatalogPackage(std::string_view archive_bytes, std::string_view signa
     if (!VerifyPackageSignature(manifest_bytes, signature, json::Serialize(policy), error)) return false;
     json::Value metadata, root;
     const auto& metadata_bytes = metadata_entry->second;
-    if (!IntegerTokens(metadata_bytes) || !json::Parse(metadata_bytes, metadata, nullptr, {16384, 8}) ||
+    if (!IntegerTokens(metadata_bytes) || !json::Parse(metadata_bytes, metadata, nullptr, {kMaxStoreRegistryBytes, 8}) ||
         !json::Parse(manifest_bytes, root, nullptr, {kMaxManifestBytes, 40})) return fail("invalid_package_metadata");
     json::Value expected = json::Value::Object();
     expected.set("format", "pulse-extension-local"); expected.set("formatVersion", manifest.native ? 2 : 1);
     expected.set("apiVersion", manifest.api_version); expected.set("id", manifest.id); expected.set("manifestSha256", revision);
     std::vector<NativeFile> wanted;
-    if (manifest.native) {
+    const auto refs = CollectManifestAssetRefs(manifest);
+    if (refs.empty() && !classic_directory) return fail("invalid_bounded_zip_directory");
+    // V3 assets are authenticated by the signed catalog's whole-archive digest.
+    // A detached manifest signature alone does not bind these hashes: keep the
+    // local archive path separate, and reject mixed native/visual packages.
+    if (!refs.empty()) {
+        if (manifest.native || refs.size() > kMaxVisualAssetFiles) return fail("unsupported_visual_package");
+        expected.set("formatVersion", 3);
+        auto assets = json::Value::Array();
+        size_t total = 0;
+        for (const auto& ref : refs) {
+            const auto it = files.find(ref.path);
+            const size_t limit = ref.is_icon ? kMaxIconAssetBytes : kMaxWallpaperAssetBytes;
+            if (it == files.end() || it->second.empty() || it->second.size() > limit ||
+                it->second.size() > kMaxTotalVisualAssetsBytes - total) return fail("invalid_visual_asset");
+            total += it->second.size();
+            const auto sha = PackageRevision(it->second);
+            auto item = json::Value::Object();
+            item.set("path", ref.path); item.set("sha256", sha);
+            assets.push(std::move(item));
+            wanted.push_back({ref.path, sha});
+        }
+        expected.set("assets", std::move(assets));
+    } else if (manifest.native) {
         const auto& native = *manifest.native;
         wanted.push_back({native.library, native.sha256});
         wanted.insert(wanted.end(), native.files.begin(), native.files.end());

@@ -25,6 +25,34 @@ int main(int argc, char** argv) {
             auto z = MakeZip(f.files); f.Assets(z.bytes);
             Check("DEFLATE multi-stream-loop payload", verify(f, z.bytes) && out.Files()[0].bytes.size() > 1024 * 1024, error);
         }
+        {
+            Fixture f(key);
+            const std::string icon = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+            Value manifest, meta;
+            Require(pulse::json::Parse(f.manifest, manifest) && pulse::json::Parse(f.files[1].bytes, meta));
+            Value contributions;
+            Require(pulse::json::Parse(R"({"iconThemes":[{"id":"line","name":{"zh":"线","en":"Line"},"defaultFile":"icons/file.svg"}]})", contributions));
+            manifest.set("contributes", contributions);
+            f.files[0].bytes = f.manifest = pulse::json::Serialize(manifest);
+            f.signature = key.Sign(f.manifest);
+            meta.set("manifestSha256", f.release.manifest_sha256 = PackageRevision(f.manifest));
+            meta.set("formatVersion", 3);
+            Value entry = Value::Object(), assets = Value::Array();
+            entry.set("path", "icons/file.svg"); entry.set("sha256", PackageRevision(icon)); assets.push(entry);
+            meta.set("assets", assets);
+            f.files[1].bytes = pulse::json::Serialize(meta);
+            f.files.push_back({"icons/file.svg", icon});
+            Check("valid catalog-bound v3 SVG", Verify(f, out, error) && out.Files().size() == 1, error);
+            const auto bad = [&](const char* label, const std::function<void(std::vector<ZipFile>&)>& mutate) {
+                auto files = f.files; mutate(files);
+                const auto bytes = MakeZip(files).bytes; f.Assets(bytes);
+                Check(label, !verify(f, bytes) && !error.empty(), error);
+            };
+            bad("v3 asset SHA mismatch despite matching archive digest", [](auto& files) { files.back().bytes += ' '; });
+            bad("v3 declared asset missing", [](auto& files) { files.pop_back(); });
+            bad("v3 undeclared asset", [&](auto& files) { files.push_back({"icons/extra.svg", icon}); });
+            bad("v3 visual per-file size cap", [](auto& files) { files.back().bytes.resize(128 * 1024 + 1, ' '); });
+        }
         const auto sentinel = out.Revision();
         auto reject = [&](const char* label, Fixture f, Zip z, const std::function<void(Fixture&, Zip&)>& mutate, bool assets = true) {
             mutate(f, z); if (assets) f.Assets(z.bytes);

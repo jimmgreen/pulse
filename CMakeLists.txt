@@ -3398,6 +3398,15 @@ add_executable(pulse_extension_package_archive_test
 target_compile_options(pulse_extension_package_archive_test PRIVATE /W4 /WX /permissive- /utf-8)
 target_link_libraries(pulse_extension_package_archive_test PRIVATE bcrypt)
 
+add_executable(pulse_extension_visual_store_probe
+    src/bench/extension_visual_store_probe.cpp src/app/extensions/store/catalog.cpp src/app/extensions/store/catalog_client.cpp
+    src/app/extensions/store/package_download.cpp src/app/extensions/store/install_transaction.cpp
+    src/app/extensions/package_store.cpp src/app/update_transport.cpp
+    ${PULSE_EXTENSION_PACKAGE_ARCHIVE_TEST_SOURCES})
+target_include_directories(pulse_extension_visual_store_probe PRIVATE "${CMAKE_BINARY_DIR}/generated")
+target_compile_options(pulse_extension_visual_store_probe PRIVATE /W4 /WX /permissive- /utf-8)
+target_link_libraries(pulse_extension_visual_store_probe PRIVATE bcrypt winhttp)
+
 add_executable(pulse_extension_install_transaction_test
     src/bench/extension_install_transaction_test.cpp src/app/extensions/store/install_transaction.cpp
     src/app/extensions/package_store.cpp ${PULSE_EXTENSION_PACKAGE_ARCHIVE_TEST_SOURCES})

@@ -380,6 +380,80 @@ void Payload(Session& session, const VerifiedPackage& package, const std::atomic
     for (const auto& item : fs::directory_iterator(target))
         if (!expected.contains(json::Utf8(item.path().filename().wstring()))) Fail("immutable_revision_extra_member");
 }
+// Only the authenticated catalog archive path supplies declarative payload bytes.
+// Pin every parent before using a child path. Activation is the final registry
+// rename; a cancelled installation can only leave an inactive immutable revision.
+void VisualPayload(Session& session, const std::string& revision, const Manifest& manifest,
+    const VerifiedPackage* incoming, const std::atomic<bool>& cancelled) {
+    const auto refs = CollectManifestAssetRefs(manifest);
+    if (refs.empty()) return;
+    if (refs.size() > kMaxVisualAssetFiles) Fail("invalid_visual_asset_count");
+    const auto packages = session.root / L"packages", root = packages / revision;
+    std::set<fs::path> directories;
+    auto pin_dir = [&](const fs::path& dir) {
+        if (!directories.insert(dir).second) return;
+        if (incoming && !CreateDirectoryW(dir.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)
+            Io("store_create_visual_directory");
+        session.pins.push_back(Open(dir, true, FILE_READ_ATTRIBUTES, FILE_SHARE_READ));
+    };
+    pin_dir(packages);
+    pin_dir(root);
+    std::map<fs::path, std::set<fs::path>> children;
+    auto hashes = Value::Array();
+    size_t total = 0;
+    for (const auto& ref : refs) {
+        CheckCancel(cancelled);
+        const auto rel = detail::PathFromUtf8(ref.path);
+        auto parent = root;
+        for (const auto& segment : rel.parent_path()) {
+            children[parent].insert(segment);
+            parent /= segment;
+            pin_dir(parent);
+        }
+        children[parent].insert(rel.filename());
+        const auto target = parent / rel.filename();
+        const auto limit = ref.is_icon ? kMaxIconAssetBytes : kMaxWallpaperAssetBytes;
+        std::string digest;
+        if (incoming) {
+            const auto& files = incoming->Files();
+            const auto it = std::find_if(files.begin(), files.end(), [&](const auto& f) { return f.name == ref.path; });
+            if (it == files.end()) Fail("invalid_verified_payload");
+            ImmutableFile(session, target, it->bytes, cancelled, true, true);
+            digest = PackageRevision(it->bytes);
+        } else {
+            const auto bytes = ReadPublished(target, limit, cancelled, &session.pins);
+            if (bytes.empty() || bytes.size() > kMaxTotalVisualAssetsBytes - total) Fail("invalid_visual_asset");
+            total += bytes.size();
+            digest = PackageRevision(bytes);
+        }
+        auto hash = Value::Object(); hash.set("path", ref.path); hash.set("sha256", digest); hashes.push(std::move(hash));
+    }
+    for (const auto& [dir, expected] : children)
+        for (const auto& entry : fs::directory_iterator(dir))
+            if (!expected.contains(entry.path().filename())) Fail("immutable_revision_extra_member");
+
+    const auto path = session.root / L"versions" / (revision + ".assets.json");
+    auto metadata = Value::Object();
+    metadata.set("formatVersion", 1); metadata.set("manifestSha256", revision); metadata.set("assets", hashes);
+    if (incoming && !Exists(path)) {
+        ImmutableFile(session, path, json::Serialize(metadata), cancelled);
+    } else {
+        Value stored;
+        if (!json::Parse(Read(path, kMaxStoreRegistryBytes, &session.pins), stored, nullptr, {kMaxStoreRegistryBytes, 6}) ||
+            !Fields(stored, {"formatVersion", "manifestSha256", "assets"}) || stored.get_string("manifestSha256") != revision ||
+            !stored.find("formatVersion") || stored.find("formatVersion")->as_number() != 1.0 ||
+            !stored.find("assets") || !stored.find("assets")->is_array() || stored.find("assets")->size() != refs.size())
+            Fail("visual_hash_manifest_mismatch");
+        std::map<std::string, std::string> expected;
+        for (const auto& item : hashes.items()) expected.emplace(item.get_string("path"), item.get_string("sha256"));
+        for (const auto& item : stored.find("assets")->items()) {
+            const auto it = expected.find(item.get_string("path"));
+            if (!Fields(item, {"path", "sha256"}) || it == expected.end() || it->second != item.get_string("sha256"))
+                Fail("visual_asset_hash_mismatch");
+            expected.erase(it);
+        }
+    }
+}
 InstallResult Commit(Session& session, const VerifiedPackage& package, const InstallReview& authorized,
     const InstallConsent& consent, const std::atomic<bool>& cancelled, const std::function<void()>& hook,
     std::string_view rotation = {}) {
@@ -412,6 +486,11 @@ InstallResult Commit(Session& session, const VerifiedPackage& package, const Ins
     ImmutableFile(session, session.root / L"versions" / (review.revision + ".sig.json"), package.SignatureBytes(), cancelled);
     if (review.publisher_rotated && !resolved_rotation.empty()) {
         ImmutableFile(session, session.root / L"versions" / (review.revision + ".rotation.json"), resolved_rotation, cancelled);
+    }
+    if (!package.Declaration().native && !CollectManifestAssetRefs(package.Declaration()).empty()) {
+        if (Exists(session.root / L"versions" / (review.revision + ".assets.json")))
+            VisualPayload(session, review.revision, package.Declaration(), nullptr, cancelled);
+        VisualPayload(session, review.revision, package.Declaration(), &package, cancelled);
     }
     InstallResult result;
     result.id = review.id; result.revision = review.revision;
@@ -485,6 +564,10 @@ StoredPrivate VerifyStoredPrivate(Session& session, const Value& entry, const st
             for (const auto& file : fs::directory_iterator(parent))
                 if (!expected.contains(json::Utf8(file.path().filename().wstring()))) Fail("immutable_revision_extra_member");
         }
+    }
+    if (payload && !parsed.manifest->native) {
+        const std::atomic<bool> not_cancelled{false};
+        VisualPayload(session, revision, *parsed.manifest, nullptr, not_cancelled);
     }
     return {*parsed.manifest, signed_by.get_string("publisher")};
 }
@@ -748,7 +831,7 @@ bool MarkGroupForDelete(std::vector<GcFileHandle>& handles, uint64_t& bytes_out,
     return true;
 }
 bool ParseVersionArtifact(std::string_view name, std::string& sha) {
-    for (std::string_view suffix : {std::string_view(".rotation.json"), std::string_view(".sig.json"), std::string_view(".json")}) {
+    for (std::string_view suffix : {std::string_view(".assets.json"), std::string_view(".rotation.json"), std::string_view(".sig.json"), std::string_view(".json")}) {
         if (name.size() == 64 + suffix.size() && name.substr(64) == suffix) {
             std::string candidate(name.substr(0, 64));
             if (Hash(candidate)) { sha = std::move(candidate); return true; }
@@ -794,8 +877,11 @@ bool GcInstalledStore(const fs::path& root, StoreGcResult& out, std::string& err
                 }
             }
         }
+        // Only descend into directories described by a valid orphan visual manifest.
+        // Other (including foreign/reparse) subdirectories retain the old skip behavior.
+        std::map<std::string, std::vector<ManifestAssetRef>> orphan_assets;
+        std::map<std::string, std::vector<fs::path>> version_groups;
         if (versions_exists) {
-            std::map<std::string, std::vector<fs::path>> version_groups;
             for (const auto& entry : fs::directory_iterator(versions_dir)) {
                 std::string sha;
                 const auto name = json::Utf8(entry.path().filename().wstring());
@@ -804,28 +890,17 @@ bool GcInstalledStore(const fs::path& root, StoreGcResult& out, std::string& err
                 }
             }
             for (auto& [sha, paths] : version_groups) {
-                (void)sha;
-                std::sort(paths.begin(), paths.end());
-                std::vector<GcFileHandle> handles;
-                bool locked = false;
-                bool skip_group = false;
-                for (const auto& p : paths) {
-                    GcFileHandle item;
-                    const auto status = OpenExclusiveRegularForDelete(p, item);
-                    if (status == GcOpenStatus::Opened) handles.push_back(std::move(item));
-                    else if (status == GcOpenStatus::Locked) { locked = true; break; }
-                    else if (status == GcOpenStatus::SkipNonRegular) { skip_group = true; break; }
+                const auto manifest_path = versions_dir / (sha + ".json");
+                if (Exists(manifest_path)) {
+                    try {
+                        const auto bytes = Read(manifest_path, kMaxManifestBytes);
+                        const auto parsed = ParseManifest(bytes);
+                        if (parsed && !parsed.manifest->native && PackageRevision(bytes) == sha) {
+                            auto refs = CollectManifestAssetRefs(*parsed.manifest);
+                            if (!refs.empty() && refs.size() <= kMaxVisualAssetFiles) orphan_assets.emplace(sha, std::move(refs));
+                        }
+                    } catch (const std::exception&) { /* unreadable metadata never authorizes descent */ }
                 }
-                if (locked) { ++result.skipped_locked; continue; }
-                if (skip_group || handles.empty()) continue;
-                uint64_t group_bytes = 0;
-                if (!MarkGroupForDelete(handles, group_bytes, locked)) {
-                    if (locked) ++result.skipped_locked;
-                    continue;
-                }
-                handles.clear();
-                ++result.removed_versions;
-                result.reclaimed_bytes += group_bytes;
             }
         }
         const auto binaries_dir = session.root / L"binaries";
@@ -885,7 +960,35 @@ bool GcInstalledStore(const fs::path& root, StoreGcResult& out, std::string& err
                     continue;
                 }
                 std::vector<fs::path> member_paths;
-                for (const auto& member : fs::directory_iterator(pkg_dir)) member_paths.push_back(member.path());
+                std::vector<Handle> child_dirs;
+                const auto visual = orphan_assets.find(json::Utf8(pkg_dir.filename().wstring()));
+                if (visual != orphan_assets.end()) {
+                    std::set<fs::path> allowed_dirs, allowed_files;
+                    for (const auto& ref : visual->second) {
+                        const auto file = pkg_dir / detail::PathFromUtf8(ref.path);
+                        allowed_files.insert(file);
+                        for (auto dir = file.parent_path(); dir != pkg_dir; dir = dir.parent_path())
+                            allowed_dirs.insert(dir);
+                    }
+                    // Open parents before children; keep handles against rename until
+                    // all files have been removed. Never follow an indirection.
+                    bool valid = true;
+                    std::vector<fs::path> queue{pkg_dir};
+                    for (size_t i = 0; valid && i < queue.size(); ++i) {
+                        for (const auto& child : fs::directory_iterator(queue[i])) {
+                            if (allowed_files.contains(child.path())) { member_paths.push_back(child.path()); continue; }
+                            if (!allowed_dirs.contains(child.path())) { valid = false; break; }
+                            try {
+                                auto h = Open(child.path(), true, FILE_READ_ATTRIBUTES | DELETE, FILE_SHARE_READ);
+                                child_dirs.push_back(std::move(*h));
+                                queue.push_back(child.path());
+                            } catch (const std::exception&) { valid = false; break; }
+                        }
+                    }
+                    if (!valid) { ++result.skipped_locked; continue; }
+                } else {
+                    for (const auto& member : fs::directory_iterator(pkg_dir)) member_paths.push_back(member.path());
+                }
                 std::sort(member_paths.begin(), member_paths.end());
                 std::vector<GcFileHandle> handles;
                 bool locked = false;
@@ -906,6 +1009,14 @@ bool GcInstalledStore(const fs::path& root, StoreGcResult& out, std::string& err
                 }
                 handles.clear();
                 FILE_DISPOSITION_INFO mark_dir{TRUE};
+                while (!child_dirs.empty()) {
+                    if (!SetFileInformationByHandle(child_dirs.back().value, FileDispositionInfo, &mark_dir, sizeof(mark_dir))) {
+                        skip_pkg = true;
+                        break;
+                    }
+                    child_dirs.pop_back();
+                }
+                if (skip_pkg) { ++result.skipped_locked; result.reclaimed_bytes += pkg_bytes; continue; }
                 if (!SetFileInformationByHandle(dir_handle.value, FileDispositionInfo, &mark_dir, sizeof(mark_dir))) {
                     const DWORD code = GetLastError();
                     CloseHandle(dir_handle.value);
@@ -927,6 +1038,31 @@ bool GcInstalledStore(const fs::path& root, StoreGcResult& out, std::string& err
                 ++result.removed_packages;
                 result.reclaimed_bytes += pkg_bytes;
             }
+        }
+        for (auto& [sha, paths] : version_groups) {
+            // Keep the manifest available for a later exact-tree sweep when locked.
+            if (orphan_assets.contains(sha) && Exists(session.root / L"packages" / sha)) continue;
+            std::sort(paths.begin(), paths.end());
+            std::vector<GcFileHandle> handles;
+            bool locked = false;
+            bool skip_group = false;
+            for (const auto& p : paths) {
+                GcFileHandle item;
+                const auto status = OpenExclusiveRegularForDelete(p, item);
+                if (status == GcOpenStatus::Opened) handles.push_back(std::move(item));
+                else if (status == GcOpenStatus::Locked) { locked = true; break; }
+                else if (status == GcOpenStatus::SkipNonRegular) { skip_group = true; break; }
+            }
+            if (locked) { ++result.skipped_locked; continue; }
+            if (skip_group || handles.empty()) continue;
+            uint64_t group_bytes = 0;
+            if (!MarkGroupForDelete(handles, group_bytes, locked)) {
+                if (locked) ++result.skipped_locked;
+                continue;
+            }
+            handles.clear();
+            ++result.removed_versions;
+            result.reclaimed_bytes += group_bytes;
         }
         out = result;
         return true;
