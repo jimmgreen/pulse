@@ -1,5 +1,6 @@
 #include "delete_departure.h"
 #include "tree_transfer_destination.h"
+#include "clipboard_copy_stage.h"
 #include "delete_preflight.h"
 // app_ops_ui.cpp — extracted from app_main.cpp.
 #include "app_internal.h"
@@ -379,6 +380,7 @@ struct FileClipboardPaste {
     std::wstring folder;
     app::TreeTransferDestinations targets;
     ops::ClipboardData files;
+    app::ClipboardCopyStage stage;
     ops::ClipboardFileRead result = ops::ClipboardFileRead::Busy;
 };
 
@@ -389,12 +391,13 @@ void CALLBACK ReadFileClipboardPaste(PTP_CALLBACK_INSTANCE, void* context) noexc
     auto& request = **owned;
     try {
         while (!request.cancelled.load() && GetTickCount64() < request.deadline) {
-            request.result = ops::TryReadClipboardFiles(request.files, request.sequence);
+            request.result = app::ReadAndPrepareClipboardCopy(request.sequence, request.cancelled, request.files, request.stage);
             if (request.result != ops::ClipboardFileRead::Busy) break;
             Sleep(20);
         }
     } catch (...) {
-        request.result = ops::ClipboardFileRead::Missing;
+        request.result = ops::ClipboardFileRead::Ready;
+        request.stage.error = ERROR_NOT_ENOUGH_MEMORY;
     }
     request.done.store(true, std::memory_order_release);
     // WM_TIMER is only generated when no paint is pending, and a running file
@@ -492,13 +495,29 @@ void PollFileClipboardPaste(AppState& s) {
         return;
     }
     if (GetClipboardSequenceNumber() != request->files.sequence) return;
+    if (const DWORD code = request->stage.error) {
+        if (code == ERROR_CANCELLED) return;
+        wchar_t error[128]{};
+        swprintf_s(error, l10n::Get(l10n::StringId::ErrorCodeFormat).c_str(), code);
+        s.notification_toast.Show(s.hwnd, l10n::Get(l10n::StringId::OpCopyFailed),
+                                  request->stage.failed_source + L"\n" + error, false);
+        s.notification_toast.SetKind(ui::fluent::InfoBarKind::Error);
+        return;
+    }
     std::vector<std::wstring> sources;
     for (const auto& path : request->files.paths) sources.push_back(fs::NormalizePath(path));
     bool moved = false;
     const HWND hwnd = s.hwnd;
     const auto paste_targets = app::ResolveClipboardTransferDestinations(request->folder, sources, targets);
-    if (SubmitTreeTransfer(s, sources, paste_targets, request->files.cut, nullptr, &moved) && moved) {
-        if (auto* live = GetAppState(hwnd); live == &s) TrackCutClipboard(*live, request->files);
+    // A private stage must not change destination/descendant safety semantics.
+    if (!request->stage.paths.empty() &&
+        app::PlanTreeTransfer(sources, paste_targets, false, true, 0).invalid_target.empty()) {
+        sources.clear();
+        for (const auto& path : request->stage.paths) sources.push_back(fs::NormalizePath(path));
+    }
+    if (SubmitTreeTransfer(s, sources, paste_targets, request->files.cut, nullptr, &moved)) {
+        request->stage.Submitted(); // The queue may not open these paths until much later.
+        if (auto* live = GetAppState(hwnd); moved && live == &s) TrackCutClipboard(*live, request->files);
     }
 }
 
@@ -1235,8 +1254,10 @@ bool EnsureOperationWindow(AppState& s) {
     };
     operation_callbacks.dismiss_task = [hwnd](uint64_t task) {
         if (AppState* state = GetAppState(hwnd)) {
-            state->operationHistoryTaskId = 0;
-            state->operationDismissedTaskId = task;
+            const auto history_task = std::exchange(state->operationHistoryTaskId, 0);
+            // Closing an older history card must not un-dismiss the latest failure.
+            if (!history_task || task == state->operationUiTaskId || task == state->ops.Status().task_id)
+                state->operationDismissedTaskId = task;
             state->operationPinnedByUser = false;
             // Closing a picked task's card: the card belongs to the presented
             // task again, which was already shown, so it does not pop up anew.
@@ -1901,6 +1922,14 @@ void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
         return;
     }
 
+    // A retry has its own worker task ID, but the X closes the original
+    // failed-items board. Its retry updates must not reopen that same board.
+    const uint64_t card_task = tracked_retry ? s.operationWindow->FailureBoardTaskId() : status.task_id;
+    if (card_task != 0 && card_task == s.operationDismissedTaskId && !s.operationPinnedByUser) {
+        HideOperationWindow(s);
+        return;
+    }
+
     // Failed on an item other processes hold: name them and offer the retry
     // instead of the plain failure window (the token guards modal re-entry).
     const bool locked_failure = !status.active && status.phase == ops::OpPhase::Failed
@@ -1912,12 +1941,6 @@ void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
         s.operationPinnedByUser = false;
         HideOperationWindow(s);
         PromptLockedItem(s, status);
-        return;
-    }
-
-    if (status.task_id != 0 && status.task_id == s.operationDismissedTaskId &&
-        !s.operationPinnedByUser) {
-        HideOperationWindow(s);
         return;
     }
 

@@ -1,4 +1,5 @@
 #include "../ui/typography.h"
+#include "../ui/ellipsis_layout_cache.h"
 #include "../ui/fluent_components.h"
 #include "../ui/fluent_menu.h"
 #include "../ui/edit_host.h"
@@ -221,6 +222,7 @@ float DirectAdvance(IDWriteFactory2* factory, IDWriteTextFormat* format, const s
     IDWriteTextLayout* layout = nullptr;
     if (FAILED(factory->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format, 10000, 100, &layout)))
         return std::numeric_limits<float>::quiet_NaN();
+    pulse::ui::typography::ApplyTabularDigits(factory, layout, text);
     layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     DWRITE_TEXT_METRICS metrics{}; DWRITE_OVERHANG_METRICS overhang{};
     const HRESULT hr = layout->GetMetrics(&metrics);
@@ -325,6 +327,43 @@ int wmain(int argc, wchar_t** argv) {
         menu.SetFilterPlaceholder(group);
         Check(edit && FluentMenuTestPeer::EnsureHiddenFilter(menu) == edit && cue(edit) == group,
               "reused edit displays tab group name cue again");
+        return failures ? 1 : 0;
+    }
+    if (argc == 2 && std::wstring(argv[1]) == L"--file-digits") {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        const HWND owner = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"", WS_POPUP,
+            -30000, -30000, 480, 100, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        {
+            Compositor compositor;
+            if (!owner || !compositor.Init(owner)) return 2;
+            pulse::l10n::SetLanguage(L"zh-CN");
+            for (float scale : {1.0f, 1.5f}) {
+                compositor.RecreateTextFormats(scale);
+                auto* format = compositor.FileNameFormat();
+                for (const std::wstring sample : {L"文件-000.txt", L"2026-00-00 00:00"}) {
+                    float reference_dw = 0, reference_luma = 0;
+                    bool dw_ok = true, luma_ok = true;
+                    for (int digit = 0; digit <= 9; ++digit) {
+                        auto s = sample;
+                        for (auto& ch : s) if (ch == L'0') ch = static_cast<wchar_t>(L'0' + digit);
+                        auto* layout = CachedEllipsisLayout(compositor.DwriteFactory(), format, s, 460, 80);
+                        DWRITE_TEXT_METRICS metrics{};
+                        float luma = 0;
+                        if (!layout || FAILED(layout->GetMetrics(&metrics)) ||
+                            !compositor.MeasureLumaText(s, format, luma)) return 2;
+                        if (digit == 0) { reference_dw = metrics.width; reference_luma = luma; }
+                        if (digit < 2) printf("scale=%.1f digit=%d DirectWrite=%.3f LumaText=%.3f\n",
+                            scale, digit, metrics.width, luma);
+                        dw_ok &= std::abs(reference_dw - metrics.width) < 0.01f;
+                        luma_ok &= std::abs(reference_luma - luma) < 0.01f;
+                    }
+                    Check(dw_ok, "DirectWrite: digits 0-9 take equal space in file names and dates");
+                    Check(luma_ok, "LumaText: digits 0-9 take equal space in file names and dates");
+                }
+            }
+        }
+        DestroyWindow(owner);
+        CoUninitialize();
         return failures ? 1 : 0;
     }
     if (argc == 2 && std::wstring(argv[1]) == L"--advance-cache") return AdvanceCacheRegression();

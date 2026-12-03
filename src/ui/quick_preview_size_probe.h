@@ -2,6 +2,7 @@
 #include "quick_preview_sizing.h"
 #include "preview_resource_budget.h"
 #include <condition_variable>
+#include <cwchar>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -96,7 +97,10 @@ private:
         DWORD read = 0;
         const BOOL ok = ReadFile(file, head, sizeof(head), &read, nullptr);
         CloseHandle(file);
-        if (ok) ProbeImageSize(head, read, result.width, result.height);
+        if (!ok) return;
+        const auto* ext = std::wcsrchr(result.path.c_str(), L'.');
+        const bool tiff = ext && (_wcsicmp(ext, L".tif") == 0 || _wcsicmp(ext, L".tiff") == 0);
+        ProbeImageSize(head, read, result.width, result.height, tiff);
     }
     Probe probe_;
     std::shared_ptr<State> state_;

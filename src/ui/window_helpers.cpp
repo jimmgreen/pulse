@@ -465,8 +465,13 @@ D2D1_COLOR_F GlassCard(bool dark) {
 }
 
 D2D1_COLOR_F GlassSheet(bool dark) {
-    return dark ? D2D1::ColorF(24.0f / 255.0f, 26.0f / 255.0f, 25.0f / 255.0f, 0.55f)
-                : D2D1::ColorF(236.0f / 255.0f, 238.0f / 255.0f, 233.0f / 255.0f, 0.38f);
+    D2D1_COLOR_F sheet = dark ? D2D1::ColorF(24.0f / 255.0f, 26.0f / 255.0f, 25.0f / 255.0f, 0.55f)
+                              : D2D1::ColorF(236.0f / 255.0f, 238.0f / 255.0f, 233.0f / 255.0f, 0.38f);
+    // A theme pack's sheet colour, kept see-through so the backdrop still shows.
+    const float alpha = sheet.a;
+    sheet = ThemePackColorOr("surfaceSheet", dark, sheet);
+    sheet.a = alpha;
+    return sheet;
 }
 
 void ApplyGlass(Theme& theme, bool dark) {

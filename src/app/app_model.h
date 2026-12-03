@@ -812,7 +812,7 @@ struct SidebarModel {
     std::vector<SidebarEntry> devices; // phones after the drives (SyncDeviceSidebar)
 };
 
-SidebarModel BuildSidebarModel(const fs::RecycleBinInfo* recycle = nullptr);
+SidebarModel BuildSidebarModel(const fs::RecycleBinInfo* recycle = nullptr, DWORD* optical_slots = nullptr);
 std::vector<SidebarEntry> BuildBuiltinQuickAccess(const fs::RecycleBinInfo* recycle);
 // Blocking volume queries: call only on a background worker.
 void RefreshSidebarDriveCapacity(std::vector<SidebarEntry>& drives);
@@ -828,7 +828,8 @@ ui::WindowViewModel BuildWindowViewModel(const Pane& pane,
                                          uint32_t sidebar_hidden_mask = 0,
                                          bool starred_expanded = true,
                                          const std::vector<int>* sidebar_order = nullptr,
-                                         uint32_t quick_access_hidden_mask = 0);
+                                         uint32_t quick_access_hidden_mask = 0,
+                                         uintptr_t window_key = 0);
 // Keys of the built-in links in quick_access (the sidebar's default order).
 std::vector<std::wstring> BuiltinQuickAccessDefaultKeys(const std::vector<SidebarEntry>& quick_access);
 // Quick-access rows in display order: built-in links and pinned folders, in the

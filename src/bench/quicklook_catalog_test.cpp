@@ -102,7 +102,7 @@ void TestCatalog() {
     const auto append = [&](const auto& table) {
         for (const auto extension : table) expected.emplace(extension.substr(1));
     };
-    append(f::kImage); append(f::kVector); append(f::kPsd); append(f::kMetaFile);
+    append(f::kPortableRaster); append(f::kImage); append(f::kVector); append(f::kPsd); append(f::kMetaFile);
     append(imgpack::kExtensions); append(f::kRaw); append(f::kPdfRaster);
     append(f::kText); append(f::kVideo); append(f::kAudio);
     append(ffmpeg::kVideoExtensions); append(ffmpeg::kAudioExtensions);

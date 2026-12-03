@@ -520,183 +520,9 @@ TileGlassConfig MakeTileGlassConfig(const model::BeautifySettings& settings,
     return cfg;
 }
 
-void TileRoundedRectSdfAndNormal(float px, float py, float hx, float hy, float r,
-                                 float& out_sdf, float& out_nx, float& out_ny) noexcept {
-    const float ax = std::fabs(px);
-    const float ay = std::fabs(py);
-    const float qx = ax - (hx - r);
-    const float qy = ay - (hy - r);
-    float sdf = 0.0f, nx = 0.0f, ny = 0.0f;
-    if (qx > 0.0f && qy > 0.0f) {
-        const float len = std::sqrt(qx * qx + qy * qy);
-        sdf = len - r;
-        nx = len > 1e-6f ? (qx / len) : 0.70710678f;
-        ny = len > 1e-6f ? (qy / len) : 0.70710678f;
-    } else if (qx > qy) {
-        sdf = qx - r;
-        nx = 1.0f;
-        ny = 0.0f;
-    } else {
-        sdf = qy - r;
-        nx = 0.0f;
-        ny = 1.0f;
-    }
-    if (px < 0.0f) nx = -nx;
-    if (py < 0.0f) ny = -ny;
-    out_sdf = sdf;
-    out_nx = nx;
-    out_ny = ny;
-}
-
-float EvaluateTileSnellProfile(float t, float ior, float slope) noexcept {
-    struct CachedLut {
-        float ior = -1.0f;
-        float slope = -1.0f;
-        float values[257]{};
-    };
-    thread_local CachedLut lut;
-
-    const float safe_ior = std::max(1.01f, ior);
-    const float safe_slope = std::max(0.1f, slope);
-
-    if (std::fabs(lut.ior - safe_ior) > 1e-4f || std::fabs(lut.slope - safe_slope) > 1e-4f) {
-        float max_val = 0.0f;
-        for (int i = 0; i <= 256; ++i) {
-            const float x = std::max(static_cast<float>(i) / 256.0f, 1e-4f);
-            const float u = 1.0f - x;
-            const float u3 = u * u * u;
-            const float u4 = u3 * u;
-            // Derivative of convex superellipse height h(x) = (1 - (1 - x)^4)^(1/4)
-            const float dh = u3 / std::pow(std::max(1e-6f, 1.0f - u4), 0.75f) * safe_slope;
-            const float theta_in = std::atan(dh);
-            const float sin_out = std::clamp(std::sin(theta_in) / safe_ior, -0.9999f, 0.9999f);
-            const float theta_out = std::asin(sin_out);
-            lut.values[i] = std::tan(theta_in - theta_out);
-            max_val = std::max(max_val, lut.values[i]);
-        }
-        if (max_val > 1e-6f) {
-            for (float& v : lut.values) v /= max_val;
-        }
-        lut.ior = safe_ior;
-        lut.slope = safe_slope;
-    }
-
-    const float f = std::clamp(t, 0.0f, 1.0f) * 256.0f;
-    const int idx = std::min(255, static_cast<int>(f));
-    const float frac = f - static_cast<float>(idx);
-    return lut.values[idx] + (lut.values[idx + 1] - lut.values[idx]) * frac;
-}
-
-int ComputeTileGlassPaddingMargin(const TileGlassConfig& cfg, int w_px, int h_px, float dpi_scale) noexcept {
-    const float H = static_cast<float>(std::min(w_px, h_px));
-    const float k = std::clamp(cfg.refraction_strength, 0.0f, 1.0f);
-    const float dmax = std::min(H * 0.8f, cfg.max_displacement_dip * dpi_scale) * (0.4f + 1.0f * k);
-    const float sigma = std::max(0.6f + 11.0f * std::clamp(cfg.frost_amount, 0.0f, 1.0f), cfg.min_blur_dip) * dpi_scale;
-    const int max_cap = static_cast<int>(std::ceil(64.0f * std::max(1.0f, dpi_scale)));
-    return std::clamp(static_cast<int>(std::ceil(3.0f * sigma + dmax + 4.0f)), 8, max_cap);
-}
-
-void DrawTileSpecularRim(ID2D1RenderTarget* rt,
-                         const D2D1_RECT_F& r,
-                         float rad,
-                         float px,
-                         bool dark,
-                         float strength,
-                         bool clear_style,
-                         float spec,
-                         float lx,
-                         float ly) {
-    if (!rt || strength <= 0.001f || (r.right - r.left) < 4.0f || (r.bottom - r.top) < 4.0f) return;
-
-    if (!clear_style) {
-        ComPtr<ID2D1SolidColorBrush> dark_line;
-        const float dark_alpha = (dark ? 0.30f : 0.10f) * strength;
-        if (SUCCEEDED(rt->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, dark_alpha), &dark_line)) && dark_line) {
-            const float inset = 0.5f * px;
-            const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
-                D2D1::RectF(r.left + inset, r.top + inset, r.right - inset, r.bottom - inset),
-                std::max(0.0f, rad - inset), std::max(0.0f, rad - inset));
-            rt->DrawRoundedRectangle(rr, dark_line.Get(), px);
-        }
-    }
-
-    const float w = r.right - r.left;
-    const float h = r.bottom - r.top;
-    const float span = std::min(w, h) * 0.50f + std::max(w, h) * 0.18f;
-    const float gain = (dark ? 0.75f : 0.95f) * strength;
-    const float diag = span * 0.70710678f;
-
-    auto make_corner_gradient = [&](float x0, float y0, float x1, float y1, float alpha) -> ComPtr<ID2D1LinearGradientBrush> {
-        const D2D1_GRADIENT_STOP stops[3] = {
-            {0.00f, D2D1::ColorF(1.0f, 1.0f, 1.0f, alpha)},
-            {0.45f, D2D1::ColorF(1.0f, 1.0f, 1.0f, alpha * 0.28f)},
-            {1.00f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)},
-        };
-        ComPtr<ID2D1GradientStopCollection> sc;
-        if (FAILED(rt->CreateGradientStopCollection(stops, 3, &sc)) || !sc) return nullptr;
-        ComPtr<ID2D1LinearGradientBrush> brush;
-        rt->CreateLinearGradientBrush(
-            D2D1::LinearGradientBrushProperties(D2D1::Point2F(x0, y0), D2D1::Point2F(x1, y1)),
-            sc.Get(), &brush);
-        return brush;
-    };
-
-    float kx = r.left;
-    float ky = r.top;
-    float ux = 0.70710678f;
-    float uy = 0.70710678f;
-    if (lx >= 0.0f && ly >= 0.0f) {
-        const float cx = (r.left + r.right) * 0.5f;
-        const float cy = (r.top + r.bottom) * 0.5f;
-        const float vx = (lx - 0.5f) * w;
-        const float vy = (ly - 0.5f) * h;
-        const float len = std::sqrt(vx * vx + vy * vy);
-        if (len > 0.5f) {
-            ux = -vx / len;
-            uy = -vy / len;
-        }
-        kx = cx - ux * (w * 0.5f);
-        ky = cy - uy * (h * 0.5f);
-    }
-
-    ComPtr<ID2D1LinearGradientBrush> key_light;
-    ComPtr<ID2D1LinearGradientBrush> fill_light;
-    if (spec > 0.001f) {
-        key_light = make_corner_gradient(kx, ky, kx + ux * diag, ky + uy * diag, 0.42f * gain * spec);
-        const float bx = (r.left + r.right) - kx;
-        const float by = (r.top + r.bottom) - ky;
-        fill_light = make_corner_gradient(bx, by, bx - ux * diag, by - uy * diag, 0.20f * gain * spec);
-    }
-
-    for (int ring = 0; ring < 2; ++ring) {
-        const float inset = (1.0f + static_cast<float>(ring)) * px;
-        const float ring_opacity = (ring == 0) ? 0.85f : 0.10f;
-        const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
-            D2D1::RectF(r.left + inset, r.top + inset, r.right - inset, r.bottom - inset),
-            std::max(0.0f, rad - inset), std::max(0.0f, rad - inset));
-        if (key_light) {
-            key_light->SetOpacity(ring_opacity);
-            rt->DrawRoundedRectangle(rr, key_light.Get(), px);
-        }
-        if (fill_light) {
-            fill_light->SetOpacity(ring_opacity);
-            rt->DrawRoundedRectangle(rr, fill_light.Get(), px);
-        }
-    }
-
-    ComPtr<ID2D1SolidColorBrush> ambient;
-    const float amb_alpha = (clear_style ? (dark ? 0.24f : 0.42f) : (dark ? 0.16f : 0.22f)) * strength;
-    if (SUCCEEDED(rt->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, amb_alpha), &ambient)) && ambient) {
-        const float inset = 1.0f * px;
-        const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
-            D2D1::RectF(r.left + inset, r.top + inset, r.right - inset, r.bottom - inset),
-            std::max(0.0f, rad - inset), std::max(0.0f, rad - inset));
-        rt->DrawRoundedRectangle(rr, ambient.Get(), px);
-    }
-}
-
 void TileLiquidGlassRenderer::BeginFrame() noexcept {
     next_slot_ = 0;
+    frame_start_shadow_clock_ = shadow_clock_;
 }
 
 void TileLiquidGlassRenderer::EndFrame() noexcept {
@@ -707,6 +533,8 @@ void TileLiquidGlassRenderer::Reset() noexcept {
     slots_.clear();
     next_slot_ = 0;
     shadow_cache_.clear();
+    shadow_clock_ = 0;
+    frame_start_shadow_clock_ = 0;
     bound_dc_ = nullptr;
     unavailable_ = false;
 }
@@ -715,6 +543,19 @@ void TileLiquidGlassRenderer::TrimCaches() noexcept {
     slots_.clear();
     next_slot_ = 0;
     shadow_cache_.clear();
+    frame_start_shadow_clock_ = shadow_clock_;
+}
+
+void TileLiquidGlassRenderer::TrimUnusedShadows() noexcept {
+    if (shadow_cache_.empty()) return;
+    const uint64_t keep_after = frame_start_shadow_clock_;
+    shadow_cache_.erase(
+        std::remove_if(shadow_cache_.begin(), shadow_cache_.end(),
+                       [keep_after](const ShadowEntry& e) { return e.last_use <= keep_after; }),
+        shadow_cache_.end());
+    if (shadow_cache_.empty()) {
+        shadow_cache_.shrink_to_fit();
+    }
 }
 
 void TileLiquidGlassRenderer::BindContext(ID2D1DeviceContext* dc) noexcept {
@@ -936,8 +777,8 @@ bool TileLiquidGlassRenderer::DrawTile(ID2D1Factory1* factory,
                                    cfg.bezel_min_dip * safe_scale,
                                    cfg.bezel_max_dip * safe_scale);
     const float dmax = std::min(H * 0.8f, cfg.max_displacement_dip * safe_scale) * (0.4f + 1.0f * k);
-    const float sigma = std::max(0.6f + 11.0f * std::clamp(cfg.frost_amount, 0.0f, 1.0f),
-                                 cfg.min_blur_dip) * safe_scale;
+    const float sigma = cfg.sharp_sampling ? 0.0f :
+        std::max(0.6f + 11.0f * std::clamp(cfg.frost_amount, 0.0f, 1.0f), cfg.min_blur_dip) * safe_scale;
     const float spread = (cfg.enable_chromatic_aberration && cfg.chromatic_spread > 0.001f)
         ? std::clamp(cfg.chromatic_spread, 0.0f, 0.5f) : 0.0f;
 

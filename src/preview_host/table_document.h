@@ -12,6 +12,11 @@
 //       starts with "\B" is bold (XLSX styles).
 //   F\t<row>\t<column>\t<ARGB> optional solid cell fill, zero-based indices;
 //       eight hexadecimal digits, separate from cell text. Older readers ignore it.
+//   K\t<row>\t<column>\t<ARGB> optional explicit cell text color (XLSX font color).
+//   A\t<row>\t<column>\t<1|2|3> optional cell horizontal alignment (1=left, 2=center, 3=right).
+//   M\t<r0>\t<c0>\t<r1>\t<c1>  optional merged cell range, zero-based inclusive.
+//   C\t<column>\t<tenths>       optional Excel column width in tenths of a character.
+//   Z\t<frozen_rows>\t<frozen_cols> optional frozen pane split count.
 //   X\t<source>            CSV only: the decoded text for the source view.
 //   W\t<total>\t<read>\t<selected> XLSX: total sheets, read parts (0/1), and
 //       the requested zero-based workbook sheet index.
@@ -37,11 +42,22 @@ bool ReadTextFile(const std::wstring& path, size_t max_bytes, std::wstring& text
 
 bool IsTableExtension(std::wstring_view extension);
 bool IsSpreadsheetExtension(std::wstring_view extension);  // .xlsx / .xlsm
+bool IsOdsExtension(std::wstring_view extension);        // .ods
 
 bool MakeCsvTable(const std::wstring& path, std::wstring_view extension, std::wstring& payload,
                   uint32_t& bytes_read, bool& truncated, ipc::PreviewTextEncoding& encoding);
+// Streams continuation row batch `chunk_index` (>= 1) for a large CSV/TSV file,
+// emitting `PULSETBLCHUNK\t1` without imposing the initial row/size cap.
+bool MakeCsvTableChunk(const std::wstring& path, std::wstring_view extension, std::wstring& payload,
+                       uint32_t& bytes_read, bool& truncated, uint32_t chunk_index);
 // Needs the system libarchive (archiveint.dll, Windows 10 1803+) via ReadZipEntry.
 bool MakeXlsxTable(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,
                    uint32_t sheet_index = 0);
+// Streams continuation row batch `chunk_index` (>= 1) of `sheet_index` from an
+// active streaming XLSX session, emitting `PULSETBLCHUNK\t1`.
+bool MakeXlsxTableChunk(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,
+                        bool& truncated, uint32_t sheet_index, uint32_t chunk_index);
+bool MakeOdsTable(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,
+                  uint32_t sheet_index = 0);
 
 }  // namespace pulse::preview

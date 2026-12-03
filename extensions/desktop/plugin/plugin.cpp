@@ -23,6 +23,7 @@
 #include <pulse/workbench.h>
 
 #include "desktop_takeover_record.h"
+#include "host/host_single_instance.h"
 #include "ipc/assistant_availability.h"
 #include "ipc/desktop_ipc.h"
 #include "plugin/settings_page.h"
@@ -76,12 +77,17 @@ std::wstring ResolveSiblingExecutablePath(const wchar_t* exe_name) {
     return dir;
 }
 
-// Turns Explorer's desktop icons back on after a host that hid them is gone. The plugin keeps zero static
-// USER32.dll imports, so the host executable does the window work: `pulse_desktop_host.exe --restore-icons`.
+// Turns Explorer's desktop icons back on, and brings back a taskbar hidden for the Dock, after the host that
+// took them is gone. The plugin keeps zero static USER32.dll imports, so the host executable does the window
+// work: `pulse_desktop_host.exe --restore-icons`.
 bool RecoverOrphanedTakeoverDynamic(bool extension_enabled) noexcept {
+    // Never restore native desktop icons behind another live replacement host's back.
+    if (host::IsActiveDesktopHostRunning()) return false;
+
     const desktop_takeover::TakeoverState st = desktop_takeover::ReadState();
-    if (!st.active) return false;
-    if (extension_enabled && desktop_takeover::detail::ProcessAlive(st.host_pid)) return false;
+    const bool taskbar_orphaned = desktop_takeover::TaskbarRecordOrphaned(desktop_takeover::ReadTaskbarRecord());
+    if (!st.active && !taskbar_orphaned) return false;
+    if (!taskbar_orphaned && extension_enabled && desktop_takeover::detail::ProcessAlive(st.host_pid)) return false;
 
     bool spawned = false;
     const std::wstring host_exe = ResolveSiblingExecutablePath(L"pulse_desktop_host.exe");
@@ -670,12 +676,17 @@ private:
             return;
         }
 
+        // Taken over by a newer host (single instance): it owns the desktop now; no restart.
+        if (exit_code == 0) {
+            return;
+        }
+
         // Immediately ensure native desktop icons are visible if host crashed (the record names a dead host).
         if (!IsHeadlessTestMode()) {
             RecoverOrphanedTakeoverDynamic(true);
         }
 
-        if (exit_code == 0 || !settings_page_.Prefs().enabled) {
+        if (!settings_page_.Prefs().enabled) {
             return;
         }
 

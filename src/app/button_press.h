@@ -1,6 +1,7 @@
 // Release-to-activate state for non-drag controls in the main window.
 #pragma once
 #include "../ui/ui_view_model.h"
+#include "../ui/window_glass_controls.h"
 #include "../ui/ai_settings_view.h"
 #include "../ui/sysctx_view.h"
 
@@ -9,7 +10,9 @@ inline bool IsReleaseButton(const ui::HitTestResult& hit) {
     using H = ui::HitTestResult;
     switch (hit.region) {
     case H::SettingsToggle:
-        return hit.index < ui::kSettingsMenuFixedHit;
+        // Glass optical sliders capture on press; unlike switches, their sub-index changes while dragging.
+        return hit.index < ui::kSettingsMenuFixedHit &&
+               !(hit.index >= ui::kGlassSliderHit && hit.index < ui::kGlassSliderHit + 7);
     case H::SettingsUiLayout:
         // 标题栏按钮 rows (100 + row*4 + 1) arm a drag on press; the rest click on release.
         return hit.index < 100 || hit.index >= 100 + 4 * 12 || (hit.index - 100) % 4 != 1;
@@ -152,6 +155,11 @@ inline bool IsReleaseButton(const ui::HitTestResult& hit) {
     case H::SettingsUiDensity:
     case H::SettingsUiView:
     case H::SettingsUiLite:
+    case H::SettingsUiSide:
+    case H::SettingsUiDetails:
+    case H::SettingsUiExtDock:
+    case H::SettingsUiCmdDock:
+    case H::SettingsUiFull:
     case H::SettingsUiTray:
     case H::SettingsUiLabels:
     case H::SettingsNewTabOpen:

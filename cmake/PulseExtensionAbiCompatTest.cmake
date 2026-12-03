@@ -31,6 +31,7 @@ add_executable(pulse_extension_abi_compat_test EXCLUDE_FROM_ALL
     "${PULSE_COMPAT_ROOT}/src/app/extensions/native/tasks_adapter.cpp"
     "${PULSE_COMPAT_ROOT}/src/app/extensions/native/worker_budget.cpp"
     "${PULSE_COMPAT_ROOT}/src/app/extensions/native/commands_adapter.cpp"
+    "${PULSE_COMPAT_ROOT}/src/app/extensions/native/context_menu_hook.cpp"
     "${PULSE_COMPAT_ROOT}/src/app/extensions/authorization.cpp")
 target_include_directories(pulse_extension_abi_compat_test PRIVATE
     "${PULSE_COMPAT_ROOT}/sdk/native/include")

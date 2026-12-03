@@ -168,6 +168,7 @@ struct Picture { std::wstring path, alt; };
 struct Para {
     std::vector<Piece> pieces;
     std::vector<Picture> pictures;
+    std::vector<std::vector<Piece>> callouts;  // paragraphs inside embedded text boxes (w:txbxContent)
     std::wstring style;
     int outline = 0;
     int num_id = -1, ilvl = -1;
@@ -190,7 +191,11 @@ public:
                 Emit(p);
             } else if (n == L"tbl") {
                 ParseTable();
-            } else if (n == L"sectPr" || n == L"txbxContent" || n == L"Fallback" || n == L"del" ||
+            } else if (n == L"txbxContent") {
+                Para box;
+                ParseTextBox(box);
+                Emit(box);
+            } else if (n == L"sectPr" || n == L"Fallback" || n == L"del" ||
                        n == L"moveFrom") {
                 x_.SkipElement();
             }
@@ -305,7 +310,27 @@ private:
         }
     }
 
-    // Pictures (a:blip / v:imagedata); text boxes inside are skipped.
+    // Text boxes inside shapes/drawings: capture their paragraphs as callout
+    // quotes so callouts, cover boxes and diagrams do not silently disappear.
+    void ParseTextBox(Para& owner) {
+        if (x_.self_closing()) return;
+        for (XmlPull::Kind k; (k = x_.Next()) != XmlPull::Eof;) {
+            const std::wstring& n = x_.name();
+            if (k == XmlPull::Close && n == L"txbxContent") return;
+            if (k != XmlPull::Open) continue;
+            if (n == L"p") {
+                Para inner;
+                ParseParagraph(inner);
+                if (inner.size()) owner.callouts.push_back(std::move(inner.pieces));
+                for (auto& pic : inner.pictures) owner.pictures.push_back(std::move(pic));
+                for (auto& sub : inner.callouts) owner.callouts.push_back(std::move(sub));
+            } else if (n == L"Fallback" || n == L"del" || n == L"moveFrom") {
+                x_.SkipElement();
+            }
+        }
+    }
+
+    // Pictures (a:blip / v:imagedata) and embedded shape text boxes (w:txbxContent).
     void ParseDrawing(Para& p, const std::wstring& element) {
         if (x_.self_closing()) return;
         std::wstring alt;
@@ -313,7 +338,8 @@ private:
             const std::wstring& n = x_.name();
             if (k == XmlPull::Close && n == element) return;
             if (k != XmlPull::Open) continue;
-            if (n == L"txbxContent" || n == L"Fallback") x_.SkipElement();
+            if (n == L"Fallback") x_.SkipElement();
+            else if (n == L"txbxContent") ParseTextBox(p);
             else if (n == L"docPr") alt = x_.Attr(L"descr");
             else if (n == L"blip") AddPicture(p, x_.QAttr(L"r:embed").empty() ? x_.Attr(L"embed") : x_.QAttr(L"r:embed"), alt);
             else if (n == L"imagedata") AddPicture(p, x_.QAttr(L"r:id").empty() ? x_.Attr(L"id") : x_.QAttr(L"r:id"), alt);
@@ -334,6 +360,8 @@ private:
                 ParseParagraphProperties(p);
             } else if (n == L"r") {
                 if (!x_.self_closing()) ParseRun(p);
+            } else if (n == L"txbxContent") {
+                ParseTextBox(p);
             } else if (n == L"hyperlink") {
                 const std::wstring id = x_.QAttr(L"r:id").empty() ? x_.Attr(L"id") : x_.QAttr(L"r:id");
                 const auto& rels = Relationships();
@@ -346,10 +374,10 @@ private:
                         link_ = it->second.target;
                 }
                 if (x_.self_closing()) link_.clear();
-            } else if (n == L"del" || n == L"moveFrom" || n == L"txbxContent" || n == L"Fallback") {
+            } else if (n == L"del" || n == L"moveFrom" || n == L"Fallback") {
                 x_.SkipElement();
             }
-            // ins, smartTag, sdt, sdtContent, fldSimple, customXml: their runs follow.
+            // ins, smartTag, sdt, sdtContent, fldSimple, customXml, oMath: their runs follow.
         }
     }
 
@@ -404,10 +432,17 @@ private:
             out_.End();
         }
         for (const auto& picture : p.pictures) out_.Image(picture.path, picture.alt, quote, indent);
+        for (const auto& callout : p.callouts) {
+            Count(callout);
+            out_.Begin(L'p', {}, (std::max)(1, quote), indent);
+            for (const auto& piece : callout) out_.Text(piece.text, piece.flags, piece.target);
+            out_.End();
+        }
     }
 
     void ParseTable() {
         std::vector<std::vector<Cell>> rows;
+        std::vector<Picture> table_pictures;
         bool header_look = false, header_row = false;
         int nested = 0;
         std::vector<Cell>* row = nullptr;
@@ -461,12 +496,19 @@ private:
             } else if (n == L"p") {
                 Para p;
                 ParseParagraph(p);
+                for (auto& pic : p.pictures) table_pictures.push_back(std::move(pic));
                 if (!cell) continue;
                 Count(p.pieces);
-                if (!p.size()) continue;
-                if (!cell->pieces.empty()) cell->pieces.push_back({nested ? L" " : L"\n", 0, {}});
-                for (auto& piece : p.pieces) cell->pieces.push_back(std::move(piece));
-            } else if (n == L"txbxContent" || n == L"Fallback" || n == L"del") {
+                if (p.size()) {
+                    if (!cell->pieces.empty()) cell->pieces.push_back({nested ? L" " : L"\n", 0, {}});
+                    for (auto& piece : p.pieces) cell->pieces.push_back(std::move(piece));
+                }
+                for (auto& callout : p.callouts) {
+                    Count(callout);
+                    if (!cell->pieces.empty()) cell->pieces.push_back({L"\n", 0, {}});
+                    for (auto& piece : callout) cell->pieces.push_back(std::move(piece));
+                }
+            } else if (n == L"Fallback" || n == L"del") {
                 x_.SkipElement();
             }
         }
@@ -490,6 +532,7 @@ private:
             }
         }
         out_.TableEnd();
+        for (const auto& pic : table_pictures) out_.Image(pic.path, pic.alt, 0, 0);
     }
 
     const std::wstring& path_;
@@ -528,6 +571,220 @@ bool IsDocxExtension(std::wstring_view extension) {
     return e == L".docx" || e == L".docm" || e == L".dotx" || e == L".dotm";
 }
 
+bool IsOdtExtension(std::wstring_view extension) {
+    std::wstring e(extension);
+    for (auto& c : e) c = static_cast<wchar_t>(std::towlower(c));
+    return e == L".odt";
+}
+
+bool MakeOdtDocument(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,
+                     bool& truncated) {
+    payload.clear();
+    bytes_read = 0;
+    truncated = false;
+    const std::wstring xml = ReadXmlPart(path, L"content.xml");
+    if (xml.empty() || xml.find(L"document-content") == std::wstring::npos) return false;
+    std::error_code ec;
+    const auto fsize = std::filesystem::file_size(std::filesystem::path(path), ec);
+    bytes_read = ec ? 0u : static_cast<uint32_t>((std::min)(static_cast<std::uintmax_t>(fsize), std::uintmax_t{0xFFFFFFFFu}));
+
+    DocPayload out(ipc::kPreviewMaxTableChars - 256);
+    PreviewImageCache images;
+    XmlPull x(xml, false);
+    size_t words = 0;
+    bool in_body = false, in_text_block = false;
+    int list_depth = 0;
+    int heading_level = 0;
+    std::wstring current;
+    bool in_table = false, in_row = false, in_cell = false;
+    std::vector<std::vector<std::wstring>> table_rows;
+    std::vector<Picture> pictures;
+
+    auto flush_text_block = [&] {
+        if (!in_text_block) return;
+        in_text_block = false;
+        if (in_cell && !table_rows.empty() && !table_rows.back().empty()) {
+            if (!current.empty()) {
+                if (!table_rows.back().back().empty()) table_rows.back().back() += L'\n';
+                table_rows.back().back() += current;
+                words += CountWords(current);
+            }
+        } else {
+            if (!current.empty()) {
+                words += CountWords(current);
+                if (heading_level > 0) {
+                    out.Begin(L'h', std::to_wstring(heading_level));
+                } else if (list_depth > 0) {
+                    out.Begin(L'p', {}, 0, (std::min)(list_depth, 6), L"u");
+                } else {
+                    out.Begin(L'p');
+                }
+                out.Text(current);
+                out.End();
+            }
+            for (const auto& pic : pictures) out.Image(pic.path, pic.alt, 0, 0);
+            pictures.clear();
+        }
+        current.clear();
+        heading_level = 0;
+    };
+
+    for (XmlPull::Kind k; !out.full() && (k = x.Next()) != XmlPull::Eof;) {
+        const std::wstring& n = x.name();
+        if (k == XmlPull::Open) {
+            if (n == L"text" && !in_body) {
+                in_body = true;
+            } else if (!in_body) {
+                continue;
+            } else if (n == L"list") {
+                if (!x.self_closing()) ++list_depth;
+            } else if (n == L"h" || n == L"p") {
+                if (!x.self_closing()) {
+                    in_text_block = true;
+                    current.clear();
+                    heading_level = n == L"h" ? (std::clamp)(ToInt(x.Attr(L"outline-level"), 1), 1, 6) : 0;
+                }
+            } else if (in_text_block && n == L"s") {
+                const int c = (std::clamp)(ToInt(x.Attr(L"c"), 1), 1, 32);
+                current.append(static_cast<size_t>(c), L' ');
+            } else if (in_text_block && n == L"tab") {
+                current += L'\t';
+            } else if (in_text_block && n == L"line-break") {
+                current += L'\n';
+            } else if (n == L"image") {
+                const std::wstring href = x.Attr(L"href");
+                if (!href.empty() && href.find(L"://") == std::wstring::npos) {
+                    std::vector<unsigned char> bytes;
+                    if (ReadZipEntry(path, ToUtf8(ResolvePartName(L"", href)), 24u * 1024u * 1024u, bytes, nullptr)) {
+                        const size_t dot = href.find_last_of(L'.');
+                        const std::wstring ext = dot == std::wstring::npos ? L".png" : href.substr(dot);
+                        const std::wstring file = images.Store(bytes, ext);
+                        if (!file.empty()) pictures.push_back({file, {}});
+                    }
+                }
+            } else if (n == L"table" && !in_table) {
+                in_table = !x.self_closing();
+                table_rows.clear();
+            } else if (in_table && n == L"table-row") {
+                in_row = !x.self_closing();
+                if (in_row) table_rows.emplace_back();
+            } else if (in_row && n == L"table-cell") {
+                in_cell = !x.self_closing();
+                if (table_rows.back().size() < kMaxColumns) table_rows.back().emplace_back();
+            }
+        } else if (k == XmlPull::Close) {
+            if (!in_body) continue;
+            if (n == L"text") {
+                in_body = false;
+            } else if (n == L"list" && list_depth > 0) {
+                --list_depth;
+            } else if (n == L"h" || n == L"p") {
+                flush_text_block();
+            } else if (n == L"table-cell") {
+                in_cell = false;
+            } else if (n == L"table-row") {
+                in_row = false;
+            } else if (n == L"table" && in_table) {
+                in_table = false;
+                size_t cols = 0;
+                for (const auto& r : table_rows) cols = (std::max)(cols, r.size());
+                cols = (std::min)(cols, kMaxColumns);
+                if (cols && !out.full()) {
+                    out.TableBegin(cols);
+                    for (size_t r = 0; r < table_rows.size() && !out.full(); ++r) {
+                        out.TableRow();
+                        for (size_t c = 0; c < cols; ++c) {
+                            out.Begin(L't', L"", 0, 0, r == 0 && table_rows.size() > 1 ? L"h" : L"");
+                            if (c < table_rows[r].size()) out.Text(table_rows[r][c]);
+                            out.End(true);
+                        }
+                    }
+                    out.TableEnd();
+                }
+                for (const auto& pic : pictures) out.Image(pic.path, pic.alt, 0, 0);
+                pictures.clear();
+                table_rows.clear();
+            }
+        } else if (k == XmlPull::Text && in_text_block) {
+            current += x.text();
+        }
+    }
+    truncated = out.full();
+    if (out.blocks() == 0 && !truncated) return false;
+    out.str() += L"M\todt\t" + std::to_wstring(words) + L'\n';
+    payload.swap(out.str());
+    return true;
+}
+
+namespace {
+
+constexpr size_t kDocxStreamThresholdBlocks = 300;
+constexpr size_t kDocxStreamFirstBlocks = 250;
+constexpr size_t kDocxStreamNextBlocks = 300;
+
+struct DocxFileStamp {
+    uint64_t size = 0;
+    uint64_t mtime = 0;
+    bool operator==(const DocxFileStamp& o) const noexcept { return size == o.size && mtime == o.mtime; }
+};
+
+bool GetDocxStamp(const std::wstring& path, DocxFileStamp& stamp) {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return false;
+    stamp.size = (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+    stamp.mtime = (static_cast<uint64_t>(data.ftLastWriteTime.dwHighDateTime) << 32) |
+                  data.ftLastWriteTime.dwLowDateTime;
+    return true;
+}
+
+struct DocxStreamSession {
+    std::wstring path;
+    DocxFileStamp stamp{};
+    uint32_t file_bytes = 0;
+    std::vector<std::wstring> chunks;  // chunk[0] = chunk_index 1, chunk[1] = chunk_index 2, ...
+};
+DocxStreamSession g_docx_stream;
+
+void SplitDocxIntoChunks(const std::wstring& full_payload, const std::wstring& fact_line,
+                         std::wstring& first_out, std::vector<std::wstring>& tail_chunks) {
+    first_out.clear();
+    tail_chunks.clear();
+    size_t pos = 0;
+    const size_t first_nl = full_payload.find(L'\n');
+    if (first_nl == std::wstring::npos) {
+        first_out = full_payload + fact_line;
+        return;
+    }
+    first_out.assign(full_payload.data(), first_nl + 1);
+    pos = first_nl + 1;
+    std::wstring* target = &first_out;
+    size_t block_count = 0;
+    size_t limit = kDocxStreamFirstBlocks;
+    bool in_table = false;
+    while (pos < full_payload.size()) {
+        size_t end = full_payload.find(L'\n', pos);
+        if (end == std::wstring::npos) end = full_payload.size();
+        const std::wstring_view line(full_payload.data() + pos, end - pos);
+        pos = end < full_payload.size() ? end + 1 : full_payload.size();
+        if (line.empty()) continue;
+        if (line[0] == L'T') in_table = true;
+        else if (line[0] == L'E') in_table = false;
+        target->append(line);
+        target->push_back(L'\n');
+        if (line[0] == L'B' && !in_table) ++block_count;
+        else if (line[0] == L'E') ++block_count;
+        if (!in_table && block_count >= limit && pos < full_payload.size()) {
+            tail_chunks.emplace_back();
+            target = &tail_chunks.back();
+            block_count = 0;
+            limit = kDocxStreamNextBlocks;
+        }
+    }
+    first_out += fact_line;
+}
+
+}  // namespace
+
 bool MakeDocxDocument(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,
                       bool& truncated) {
     const std::wstring document = ReadXmlPart(path, L"word/document.xml");
@@ -538,11 +795,49 @@ bool MakeDocxDocument(const std::wstring& path, std::wstring& payload, uint32_t&
     DocPayload out(ipc::kPreviewMaxTableChars - 256);
     Converter converter(path, document, out);
     converter.Run();
-    truncated = out.full();
-    if (out.blocks() == 0 && !truncated) return false;  // nothing we can show
-    // Facts go in after the budget check: they are tiny.
-    out.str() += L"M\tdocx\t" + std::to_wstring(converter.words()) + L'\n';
+    const bool payload_full = out.full();
+    if (out.blocks() == 0 && !payload_full) return false;  // nothing we can show
+    const std::wstring fact_line = L"M\tdocx\t" + std::to_wstring(converter.words()) + L'\n';
+    if (out.blocks() > kDocxStreamThresholdBlocks) {
+        DocxStreamSession session;
+        session.path = path;
+        GetDocxStamp(path, session.stamp);
+        session.file_bytes = bytes_read;
+        SplitDocxIntoChunks(out.str(), fact_line, payload, session.chunks);
+        if (!session.chunks.empty()) {
+            g_docx_stream = std::move(session);
+            truncated = true;
+            return true;
+        }
+    }
+    truncated = payload_full;
+    out.str() += fact_line;
     payload.swap(out.str());
+    return true;
+}
+
+bool MakeDocxDocumentChunk(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,
+                           bool& truncated, uint32_t chunk_index) {
+    payload.clear();
+    bytes_read = 0;
+    truncated = false;
+    if (chunk_index == 0) return false;
+    DocxFileStamp stamp{};
+    if (!GetDocxStamp(path, stamp)) return false;
+    if (g_docx_stream.path != path || !(g_docx_stream.stamp == stamp) || g_docx_stream.chunks.empty()) {
+        std::wstring ignored;
+        uint32_t b = 0;
+        bool tr = false;
+        if (!MakeDocxDocument(path, ignored, b, tr)) return false;
+        if (g_docx_stream.path != path || g_docx_stream.chunks.empty()) return false;
+    }
+    const size_t idx = static_cast<size_t>(chunk_index - 1);
+    if (idx >= g_docx_stream.chunks.size()) return false;
+    const bool has_more = (idx + 1) < g_docx_stream.chunks.size();
+    bytes_read = g_docx_stream.file_bytes;
+    truncated = has_more;
+    payload = L"PULSEMDCHUNK\t1\nH\t" + std::to_wstring(chunk_index) + L"\t" + (has_more ? L"1" : L"0") + L"\n";
+    payload += g_docx_stream.chunks[idx];
     return true;
 }
 

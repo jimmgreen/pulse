@@ -33,6 +33,7 @@ public:
     bool InstantMode() const { return mode_ != ContentAgentMode::LegacyWriter; }
     void SearchAsync(ContentSearchRequest request);
     void Cancel(uint64_t session_id = 0);
+    void CancelIfCurrent(uint64_t session_id, uint64_t generation);
     bool TakeUpdate(ContentSearchUpdate& update);
     uint64_t CurrentGeneration() const { return generation_.load(); }
     void Configure(const ContentIndexConfig& config);
@@ -45,6 +46,7 @@ private:
     friend struct ContentRefreshTestPeer;
     struct Command { uint32_t type; std::vector<uint8_t> payload; };
     void Worker();
+    void CancelLocked(uint64_t session_id, bool closing = true);
     void EnsureWorker();
     struct ActiveQuery {
         uint64_t session_id = 0, generation = 0;

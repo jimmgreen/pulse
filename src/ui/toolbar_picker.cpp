@@ -220,11 +220,18 @@ public:
     HWND Probe(const wchar_t* keyword, POINT* center, const wchar_t* snapshot) {
         if (snapshot) { Render(); if (!compositor_.SaveSnapshot(snapshot)) return nullptr; }
         if (keyword && center) {
-            for (size_t i = 0; i < spec_->pins.size(); ++i) {
-                if (spec_->pins[i].keywords != keyword) continue;
-                const auto r = TileRect(kTools, i);
+            if (page_ != kTools && page_ != kSel) return nullptr;
+            const auto& tiles = Tiles(page_);
+            for (size_t i = 0; i < tiles.size(); ++i) {
+                const std::wstring_view keys = tiles[i].keywords;
+                if (keys != keyword && keys.substr(0, keys.find(L' ')) != keyword) continue;
+                auto r = TileRect(page_, i);
+                if (r.bottom > GridRect().bottom || r.top < GridRect().top) {
+                    scroll_ = std::clamp(scroll_ + r.top - GridRect().top, 0.0f, MaxScroll());
+                    r = TileRect(page_, i);
+                }
                 *center = POINT{static_cast<LONG>((r.left+r.right)/2), static_cast<LONG>((r.top+r.bottom)/2)};
-                return page_ == kTools && Inside(GridRect(), static_cast<float>(center->x), static_cast<float>(center->y)) ? hwnd_ : nullptr;
+                return Inside(GridRect(), static_cast<float>(center->x), static_cast<float>(center->y)) ? hwnd_ : nullptr;
             }
             return nullptr;
         }
@@ -1002,7 +1009,7 @@ private:
         p.accent = theme.accent;
         p.accent_text = theme.accent_text;
         p.acc_line = Alpha(theme.accent, dark_ ? 0.6f : 0.45f);
-        p.plate = dark_ ? HexColor(0x3A3E46) : HexColor(0xFFFFFF);
+        p.plate = ThemePackColorOr("surfaceCard", dark_, dark_ ? HexColor(0x3A3E46) : HexColor(0xFFFFFF));
         if (IsHighContrast()) {
             p.tile = p.tile_off = Alpha(theme.bg, 1.0f);
             p.dash = p.line2 = theme.text;

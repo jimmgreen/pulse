@@ -137,6 +137,7 @@ struct DockPrefs {
     bool magnification = true;      // 悬停放大
     uint16_t max_scale_x100 = 152;  // 100..195 (132 / 152 / 178)
     bool system_area = true;        // 显示系统状态与托盘区 (.dk-sys)
+    bool hide_taskbar = true;       // 程序坞开启时隐藏 Windows 任务栏（贴边也不弹出），退出或异常结束时恢复
     bool operator==(const DockPrefs&) const noexcept = default;
 };
 
@@ -150,6 +151,7 @@ inline std::wstring EncodeDockPrefs(const DockPrefs& d) {
         d.magnification ? 1u : 0u,
         std::clamp<uint16_t>(d.max_scale_x100, 100, 195),
         d.system_area ? 1u : 0u,
+        d.hide_taskbar ? 1u : 0u,
     };
     std::wstring out = L"d1;";
     for (size_t i = 0; i < std::size(nums); ++i) {
@@ -184,6 +186,7 @@ inline bool DecodeDockPrefs(std::wstring_view s, DockPrefs& d) {
     q.magnification = num(5, 0, 1, q.magnification) != 0;
     q.max_scale_x100 = static_cast<uint16_t>(num(6, 100, 195, q.max_scale_x100));
     q.system_area = num(7, 0, 1, q.system_area) != 0;
+    q.hide_taskbar = num(8, 0, 1, q.hide_taskbar) != 0;  // absent in older encodings: keeps d's value (default on)
     d = q;
     return true;
 }

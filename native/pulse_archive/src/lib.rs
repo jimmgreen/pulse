@@ -31,7 +31,7 @@ use std::sync::atomic::AtomicBool;
 
 pub use zip::{Entry, Options, Outcome};
 
-pub const ABI_VERSION: u32 = 6;
+pub const ABI_VERSION: u32 = 7;
 
 pub(crate) const ERROR_CANCELLED: u32 = 1223;
 pub(crate) const ERROR_INTERNAL_ERROR: u32 = 1359;
@@ -220,9 +220,14 @@ pub unsafe extern "C" fn pulse_unzip_count(archive: *const PulseUnzip) -> usize 
 pub unsafe extern "C" fn pulse_unzip_entry(archive: *const PulseUnzip, index: usize, out: *mut PulseUnzipEntry) -> u32 {
     let (Some(a), Some(out)) = (archive.as_ref(), out.as_mut()) else { return ERROR_INTERNAL_ERROR };
     let Some(m) = a.0.members.get(index) else { return 87 }; // ERROR_INVALID_PARAMETER
-    *out = PulseUnzipEntry {
-        name: m.name.as_ptr(),
-        name_len: m.name.len() as u32,
+    *out = unzip_entry(&m.name, &m.fields);
+    0
+}
+
+fn unzip_entry(name: &[u8], m: &unzip::MemberFields) -> PulseUnzipEntry {
+    PulseUnzipEntry {
+        name: name.as_ptr(),
+        name_len: name.len() as u32,
         flags: m.flags,
         method: m.method,
         made_by: m.made_by,
@@ -232,8 +237,56 @@ pub unsafe extern "C" fn pulse_unzip_entry(archive: *const PulseUnzip, index: us
         filetime: m.filetime,
         size: m.size,
         compressed: m.compressed,
-    };
-    0
+    }
+}
+
+pub const PULSE_UNZIP_VISIT_OK: u32 = 0;
+pub const PULSE_UNZIP_VISIT_MORE: u32 = 1;
+pub const PULSE_UNZIP_VISIT_STOP: u32 = 2;
+pub type PulseUnzipVisit = Option<unsafe extern "C" fn(*mut c_void, *const PulseUnzipEntry) -> u32>;
+
+/// Visits complete records from a caller-owned central-directory window.
+///
+/// # Safety
+/// `data` is readable for `length` bytes (null permitted for zero length).
+/// `consumed` points to writable, distinct storage. The synchronous callback
+/// must not unwind, mutate the input or retain the entry or its name.
+#[no_mangle]
+pub unsafe extern "C" fn pulse_unzip_visit_central(
+    data: *const u8,
+    length: usize,
+    max_entries: usize,
+    visit: PulseUnzipVisit,
+    context: *mut c_void,
+    consumed: *mut usize,
+) -> u32 {
+    let Some(consumed) = consumed.as_mut() else { return 87 };
+    *consumed = 0;
+    let Some(visit) = visit else { return 87 };
+    if length > isize::MAX as usize || (data.is_null() && length != 0) {
+        return 87;
+    }
+    let data = if length == 0 { &[][..] } else { std::slice::from_raw_parts(data, length) };
+    catch_unwind(AssertUnwindSafe(|| {
+        for _ in 0..max_entries {
+            if *consumed == length {
+                return PULSE_UNZIP_VISIT_OK;
+            }
+            match unzip::central_record(&data[*consumed..]) {
+                Ok(Some((entry, used))) => {
+                    let fields = unzip_entry(entry.name, &entry.fields);
+                    let keep_going = visit(context, &fields);
+                    *consumed += used;
+                    if keep_going == 0 {
+                        return PULSE_UNZIP_VISIT_STOP;
+                    }
+                }
+                Ok(None) => return PULSE_UNZIP_VISIT_MORE,
+                Err(code) => return code,
+            }
+        }
+        PULSE_UNZIP_VISIT_STOP
+    })).unwrap_or(ERROR_INTERNAL_ERROR)
 }
 
 /// Extracts each job's entry (a supported file entry) into its target,

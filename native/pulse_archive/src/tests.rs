@@ -547,6 +547,74 @@ fn unzip_reads_zip64_end_records() {
 }
 
 #[test]
+fn unzip_visit_central_windows_and_stops() {
+    fn record(name: &[u8], extra: &[u8], comment: usize) -> Vec<u8> {
+        let mut r = vec![0; 46];
+        r[..4].copy_from_slice(b"PK\x01\x02");
+        r[28..30].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        r[30..32].copy_from_slice(&(extra.len() as u16).to_le_bytes());
+        r[32..34].copy_from_slice(&(comment as u16).to_le_bytes());
+        r.extend_from_slice(name);
+        r.extend_from_slice(extra);
+        r.resize(r.len() + comment, 0);
+        r
+    }
+    type Visited = Vec<(Vec<u8>, usize, u32, u64)>;
+    struct State {
+        stop: usize,
+        seen: Visited,
+    }
+    unsafe extern "C" fn collect(ctx: *mut c_void, entry: *const PulseUnzipEntry) -> u32 {
+        let state = &mut *ctx.cast::<State>();
+        let e = &*entry;
+        let name = std::slice::from_raw_parts(e.name, e.name_len as usize);
+        state.seen.push((name.to_vec(), e.name as usize, e.flags, e.size));
+        (state.seen.len() != state.stop) as u32
+    }
+    let run = |data: &[u8], max: usize, stop| {
+        let mut state = State { stop, seen: Vec::new() };
+        let mut used = usize::MAX;
+        let status = unsafe { pulse_unzip_visit_central(data.as_ptr(), data.len(), max, Some(collect),
+            (&mut state as *mut State).cast(), &mut used) };
+        (status, used, state.seen)
+    };
+    let raw = b"legacy";
+    let unicode = "資料/".as_bytes();
+    let mut extra = vec![0x75, 0x70, (5 + unicode.len()) as u8, 0, 1];
+    extra.extend_from_slice(&crc32fast::hash(raw).to_le_bytes());
+    extra.extend_from_slice(unicode);
+    extra.extend_from_slice(&[1, 0, 8, 0]);
+    extra.extend_from_slice(&0x1_0000_0042u64.to_le_bytes());
+    let mut a = record(raw, &extra, 0);
+    a[24..28].fill(0xff);
+    let b = record(b"b", &[], 65535);
+    let mut both = [a.as_slice(), &b].concat();
+    let (status, used, seen) = run(&both, 3, 0);
+    assert_eq!((status, used, seen.len()), (PULSE_UNZIP_VISIT_OK, both.len(), 2));
+    assert_eq!(seen[0], (unicode.to_vec(), both.as_ptr() as usize + 46 + raw.len() + 9,
+        unzip::FLAG_DIR | unzip::FLAG_SUPPORTED | unzip::FLAG_UTF8, 0x1_0000_0042));
+    assert_eq!(seen[1].0, b"b");
+    for tail in [1, 4, 45, 46, b.len() - 1] {
+        let (status, used, seen) = run(&both[..a.len() + tail], 3, 0);
+        assert_eq!((status, used, seen.len()), (PULSE_UNZIP_VISIT_MORE, a.len(), 1));
+    }
+    for (limit, stop, n, bytes) in [(0, 0, 0, 0), (1, 0, 1, a.len()), (3, 1, 1, a.len()), (2, 0, 2, both.len())] {
+        let (status, used, seen) = run(&both, limit, stop);
+        assert_eq!((status, used, seen.len()), (PULSE_UNZIP_VISIT_STOP, bytes, n));
+    }
+    both[a.len()] = b'X';
+    let (status, used, seen) = run(&both, 3, 0);
+    assert_eq!((status, used, seen.len()), (unzip::ERROR_INVALID_DATA, a.len(), 1));
+    // Truncated required ZIP64 value in an otherwise complete extra field.
+    let mut broken = record(b"x", &[1, 0, 1, 0, 42], 0);
+    broken[24..28].fill(0xff);
+    assert_eq!(run(&broken, 1, 0), (unzip::ERROR_INVALID_DATA, 0, Vec::new()));
+    a[46 + raw.len() + 5] ^= 1; // corrupt Unicode path CRC: fall back to original
+    assert_eq!(run(&a, 2, 0).2[0].0, raw);
+    assert_eq!(run(&[], 1, 0), (PULSE_UNZIP_VISIT_OK, 0, Vec::new()));
+}
+
+#[test]
 fn unzip_layout_matches_the_header() {
     assert_eq!(std::mem::size_of::<PulseUnzipEntry>(), 56);
     assert_eq!(std::mem::offset_of!(PulseUnzipEntry, method), 16);

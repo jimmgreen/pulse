@@ -78,7 +78,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
             ? ipc::kPreviewPreGrantedBudgetBytes : 0;
         preview::DecodeBudgetSession budget_session{pipe, req.request_id, req.generation, pregranted};
         preview::DecodeBudgetScope budget_scope(req.magic == ipc::kPreviewBudgetRequestMagic &&
-            (req.flags & ipc::kPreviewRequestFlagGrid) ? &budget_session : nullptr);
+            req.kind == ipc::PreviewRequestKind::Content ? &budget_session : nullptr);
         const auto request_started = GetTickCount64();
         const auto path_id = preview::DiagnosticPathId(path);
         if (!(req.flags & ipc::kPreviewRequestFlagGrid)) diagnostics::runtime::TextEvent("preview_host_request",
@@ -131,12 +131,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
             made = true;
         } else if ((req.flags & ipc::kPreviewRequestFlagFolderThumbnail) != 0) {
             SetLastError(ERROR_SUCCESS);
+            // A card with a chosen cover comes as "<folder>|<picture>" ('|' never occurs in a path).
+            const bool card = (req.flags & ipc::kPreviewRequestFlagFolderCard) != 0;
+            const size_t bar = card ? path.find(ipc::kPreviewArchiveMemberSeparator) : std::wstring::npos;
+            const std::wstring folder = bar == std::wstring::npos ? path : path.substr(0, bar);
+            const std::wstring cover = bar == std::wstring::npos ? std::wstring{} : path.substr(bar + 1);
             if ((req.attrs & FILE_ATTRIBUTE_DIRECTORY) && !IsOfflinePlaceholder(req.attrs))
-                made = preview::DecodeFolderThumbnail(path, std::clamp(req.pixel_size, 32u, 512u),
+                made = preview::DecodeFolderThumbnail(folder, std::clamp(req.pixel_size, 32u, 512u),
                     pixels, w, h, stride,
                     (req.flags & ipc::kPreviewRequestFlagFolderSingle) != 0,
-                    (req.flags & ipc::kPreviewRequestFlagFolderRefresh) != 0,
-                    (req.flags & ipc::kPreviewRequestFlagFolderCard) != 0);
+                    (req.flags & ipc::kPreviewRequestFlagFolderRefresh) != 0, card, cover);
             response.kind = made ? ipc::PreviewContentKind::Bitmap : ipc::PreviewContentKind::Unsupported;
             response.status = made ? 0 : GetLastError() == ERROR_TIMEOUT ? ERROR_TIMEOUT : 1;
         } else if ((req.flags & ipc::kPreviewRequestFlagArchiveMember) != 0) {
@@ -166,6 +170,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
                     {"elapsed_ms", GetTickCount64() - decode_started},
                     {"request", req.request_id}, {"generation", req.generation}, {"pixels", cap}},
                     diagnostics::runtime::Level::Warning);
+            // Content evidence is independent of poster/codec availability and
+            // travels even with a Hex/Unsupported result; leave user text alone.
+            if (preview::ConfirmTransportStream(decode)) response.flags |= ipc::kPreviewFlagTransportStream;
             response.integrity = preview::DescribeIntegrity(result, made);
             if (!decode.grid) diagnostics::runtime::Event("preview_decode_integrity", {
                 {"request", req.request_id}, {"generation", req.generation},
@@ -199,6 +206,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
             response.text_chars = static_cast<uint32_t>(previewText.size());
             response.error_chars = static_cast<uint32_t>(errorText.size());
             response.bytes_read = bytesRead;
+            if (result.scalable_raster) response.flags |= ipc::kPreviewFlagScalableRaster;
             if (result.embedded_psd) response.flags |= ipc::kPreviewFlagEmbeddedPsd;
             if (truncated) response.flags |= ipc::kPreviewFlagTruncated;
             // Grid thumbnails mark videos with their playing time.

@@ -21,14 +21,15 @@ public:
     ~GifDecoder();
     GifDecoder(const GifDecoder&) = delete;
     GifDecoder& operator=(const GifDecoder&) = delete;
-    bool Decode(const std::wstring& path, UINT edge, uint32_t index, GifFrame& result, HANDLE cancel = nullptr, bool first_frame_only = false);
+    bool Decode(const std::wstring& path, UINT edge, uint32_t index, GifFrame& result, HANDLE cancel = nullptr, bool first_frame_only = false,
+                UINT animation_edge = UINT_MAX);
     void Reset();
     GifStats Stats() const;
 private:
     struct State;
     std::unique_ptr<State> state_;
 };
-bool DecodeGifCached(const std::wstring& path, UINT edge, uint32_t index, GifFrame& result);
+bool DecodeGifCached(const std::wstring& path, UINT edge, uint32_t index, GifFrame& result, UINT animation_edge);
 bool DecodeGifFirstFrameThumbnail(const std::wstring& path, UINT edge, GifFrame& result);
 void ResetGifDecodeCache();
 }

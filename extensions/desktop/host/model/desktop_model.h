@@ -182,6 +182,7 @@ struct BeautifySettings {
     uint8_t dock_minimize_effect = 1; // 0=Off, 1=Genie (curved funnel), 2=Scale (spring scale & slide)
     uint8_t dock_position = 0;        // 0=Bottom, 1=Left, 2=Right
     bool dock_system_area = true;     // Show unified .dk-sys tray & system status capsule on Dock
+    bool dock_hide_taskbar = true;    // While the Dock is on, the Windows taskbar is hidden (no edge reveal)
     // Dock stacks (叠放): how a Dock folder opens when clicked, and its order.
     uint8_t dock_stack_view = 0;      // 0=Automatic, 1=Fan, 2=Grid, 3=List (overlays::DockStackView)
     uint8_t dock_stack_sort = 0;      // 0=Date created, 1=Name, 2=Date modified, 3=Kind
@@ -205,6 +206,7 @@ inline DockPrefs ExtractDockPrefs(const BeautifySettings& s) noexcept {
     d.magnification = s.dock_magnification;
     d.max_scale_x100 = std::clamp<uint16_t>(s.dock_max_scale_x100, 100, 195);
     d.system_area = s.dock_system_area;
+    d.hide_taskbar = s.dock_hide_taskbar;
     return d;
 }
 
@@ -217,6 +219,7 @@ inline void ApplyDockPrefs(const DockPrefs& d, BeautifySettings& s) noexcept {
     s.dock_magnification = d.magnification;
     s.dock_max_scale_x100 = std::clamp<uint16_t>(d.max_scale_x100, 100, 195);
     s.dock_system_area = d.system_area;
+    s.dock_hide_taskbar = d.hide_taskbar;
 }
 
 inline uint8_t GlassPresetToModeIndex(uint8_t preset) noexcept {

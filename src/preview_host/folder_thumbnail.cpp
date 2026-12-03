@@ -2,6 +2,7 @@
 #include "shell_bitmap.h"
 #include "shared_image_file.h"
 #include "../common/fast_bmp_thumb.h"
+#include "../common/folder_card_pictures.h"
 #include "../fs/cloud_state.h"
 #include <objidl.h>
 #include <gdiplus.h>
@@ -105,15 +106,7 @@ std::wstring Extension(const std::wstring& path) {
     std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
     return ext;
 }
-bool InList(const std::wstring& ext, const wchar_t* list) {
-    return !ext.empty() && std::wstring(list).find(ext + L";") != std::wstring::npos;
-}
-int Rank(const std::wstring& name) {
-    const auto ext = Extension(name);
-    if (InList(ext, L".jpg;.jpeg;.png;.bmp;.gif;.webp;.tif;.tiff;.heic;.heif;.avif;.ico;")) return 0;
-    if (InList(ext, L".mp4;.mkv;.avi;.mov;.wmv;.webm;.m4v;.mpeg;.mpg;")) return 1;
-    return 2;
-}
+int Rank(const std::wstring& name) { return ::pulse::FolderCardPictureRank(name); }
 bool LocalFolder(std::wstring path, WIN32_FILE_ATTRIBUTE_DATA& info) {
     const std::wstring original = path;
     if (path.starts_with(L"\\\\?\\UNC\\")) return false;
@@ -517,7 +510,8 @@ bool RenderCard(Picture& pic, UINT cap, std::vector<uint8_t>& out) {
 } // namespace
 
 bool DecodeFolderThumbnail(const std::wstring& path, UINT pixels, std::vector<uint8_t>& bgra,
-    UINT& width, UINT& height, UINT& stride, bool single, bool force_refresh, bool card) {
+    UINT& width, UINT& height, UINT& stride, bool single, bool force_refresh, bool card,
+    const std::wstring& cover) {
     SetLastError(ERROR_SUCCESS);
     bool timed_out = false;
     struct ResultError {
@@ -546,27 +540,44 @@ bool DecodeFolderThumbnail(const std::wstring& path, UINT pixels, std::vector<ui
         return GetTickCount64() >= deadline;
     };
     std::vector<Entry> entries;
-    FindHandle find{INVALID_HANDLE_VALUE};
-    WIN32_FIND_DATAW data{};
-    Trace("enumerate_begin");
-    find.value = FindFirstFileExW((fs::path(path)/L"*").c_str(), FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, 0);
-    if (find.value == INVALID_HANDLE_VALUE) return false;
-    unsigned visited = 0;
-    do {
-        if (++visited > 200) break;
-        if (Expired()) return Timeout();
-        if (data.dwFileAttributes & (kSkip | FILE_ATTRIBUTE_DIRECTORY)) continue;
+    // 封面图片: the picture the user chose is the only candidate (it may live
+    // anywhere local); a missing, hidden or non-picture file fails like an
+    // empty folder, and the UI draws its texture card.
+    std::wstring source = path;
+    if (card && !cover.empty()) {
+        const fs::path picture(cover);
+        WIN32_FILE_ATTRIBUTE_DATA parent{};
+        if (!LocalFolder(picture.parent_path().wstring(), parent)) return false;
+        WIN32_FIND_DATAW data{};
+        FindHandle one{FindFirstFileExW(picture.c_str(), FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, 0)};
+        if (one.value == INVALID_HANDLE_VALUE || (data.dwFileAttributes & (kSkip | FILE_ATTRIBUTE_DIRECTORY)) ||
+            Rank(data.cFileName) >= 2) return false;
         entries.push_back({data.cFileName, data, Rank(data.cFileName)});
-    } while (FindNextFileW(find.value, &data));
-    Trace("enumerate_end", entries.size());
-    std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
-        if (a.rank != b.rank) return a.rank < b.rank;
-        return CompareStringOrdinal(a.name.c_str(),-1,b.name.c_str(),-1,TRUE) == CSTR_LESS_THAN;
-    });
+        source = picture.parent_path().wstring();
+    } else {
+        FindHandle find{INVALID_HANDLE_VALUE};
+        WIN32_FIND_DATAW data{};
+        Trace("enumerate_begin");
+        find.value = FindFirstFileExW((fs::path(path)/L"*").c_str(), FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, 0);
+        if (find.value == INVALID_HANDLE_VALUE) return false;
+        unsigned visited = 0;
+        do {
+            if (++visited > 200) break;
+            if (Expired()) return Timeout();
+            if (data.dwFileAttributes & (kSkip | FILE_ATTRIBUTE_DIRECTORY)) continue;
+            entries.push_back({data.cFileName, data, Rank(data.cFileName)});
+        } while (FindNextFileW(find.value, &data));
+        Trace("enumerate_end", entries.size());
+        std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
+            if (a.rank != b.rank) return a.rank < b.rank;
+            return CompareStringOrdinal(a.name.c_str(),-1,b.name.c_str(),-1,TRUE) == CSTR_LESS_THAN;
+        });
+    }
     uint64_t key = HashText(1469598103934665603ull, path);
     key = HashBytes(key, &cap, sizeof(cap)); key = HashBytes(key, &single, sizeof(single));
     constexpr unsigned style = 6; key = HashBytes(key, &style, sizeof(style));
     if (card) { constexpr unsigned card_style = 2; key = HashBytes(key, &card_style, sizeof(card_style)); }
+    if (card && !cover.empty()) key = HashText(key, cover);
     uint64_t signature = HashBytes(key, &directory.ftLastWriteTime, sizeof(FILETIME));
     for (const auto& entry : entries) {
         signature = HashText(signature, entry.name);
@@ -603,7 +614,7 @@ bool DecodeFolderThumbnail(const std::wstring& path, UINT pixels, std::vector<ui
         if (Expired()) return Timeout();
         Trace("candidate_begin", (uint64_t(candidate_index++) << 32) | static_cast<unsigned>(entry.rank));
         Picture picture;
-        const auto file = (fs::path(path)/entry.name).wstring();
+        const auto file = (fs::path(source)/entry.name).wstring();
         if (entry.rank < 2) {
             const std::wstring ext = Extension(entry.name);
             const bool fast_local_bmp = entry.rank == 0 && (ext == L".bmp" || ext == L".dib") &&

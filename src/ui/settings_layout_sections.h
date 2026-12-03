@@ -233,6 +233,9 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         const float tile_left=narrow ? left+16*scale : right-16*scale-3*tw;
         for(int i=0;i<3;++i) l.theme_tile[i]=D2D1::RectF(tile_left+i*tw+4*scale,
             l.theme_row.bottom-90*scale,tile_left+(i+1)*tw-4*scale,l.theme_row.bottom-12*scale);
+        // 主题包: installed theme packs (theme_packs.h), between the look and the accent.
+        l.theme_pack_card=row(seg_h); l.theme_pack_choice=choice(l.theme_pack_card,176);
+        l.icon_theme_card=row(seg_h); l.icon_theme_choice=choice(l.icon_theme_card,176);  // 图标主题 (icon_themes.h)
         l.accent_card=row(96);
         const float picker=kBloomPickerDip*scale;
         l.accent_picker=D2D1::RectF(right-16*scale-picker,l.accent_card.top+(96*scale-picker)/2,
@@ -253,17 +256,47 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
             }
         }
         // The tiles reuse SettingsEffect's existing hit regions and controller.
-        const int effect_columns = right-left < 440*scale ? 2 : 4;
-        const int effect_rows = kWindowEffectCount/effect_columns;
+        const int effect_columns = right-left < 440*scale ? 2 : right-left < 610*scale ? 3 : 5;
+        const int effect_rows = (kWindowEffectCount + effect_columns - 1) / effect_columns;
         const float effect_top = 66.0f;
-        l.effect_card=row(effect_top+82.0f*effect_rows+12.0f);
+        const float effect_tile_h = 94.0f;
+        const float effect_row_pitch = 102.0f;
+        l.effect_card=row(effect_top+effect_row_pitch*effect_rows+10.0f);
         l.effect_choice = {};
-        const float effect_gap=8*scale;
+        const float effect_gap=10*scale;
         const float effect_width=(right-left-32*scale-effect_gap*(effect_columns-1))/effect_columns;
         for(int i=0;i<kWindowEffectCount;++i) {
             const float tile_x=left+16*scale+(i%effect_columns)*(effect_width+effect_gap);
-            const float tile_y=l.effect_card.top+effect_top*scale+(i/effect_columns)*82*scale;
-            l.effect_row[i]=D2D1::RectF(tile_x,tile_y,tile_x+effect_width,tile_y+74*scale);
+            const float tile_y=l.effect_card.top+effect_top*scale+(i/effect_columns)*effect_row_pitch*scale;
+            l.effect_row[i]=D2D1::RectF(tile_x,tile_y,tile_x+effect_width,tile_y+effect_tile_h*scale);
+        }
+        if (vm.window_effect == WindowEffect::LiquidGlass) {
+            const int cols = right-left < 540*scale ? 2 : 4;
+            const int rows = (4 + cols - 1) / cols;
+            const float style_top = 62.0f;
+            const float style_tile_h = 100.0f;
+            const float style_row_pitch = 108.0f;
+            l.glass_style = row(style_top + rows*style_row_pitch + 6.0f, true);
+            const float style_gap = 10.0f*scale;
+            const float w = (l.glass_style.right-l.glass_style.left-32*scale-style_gap*(cols-1))/cols;
+            for (int i=0; i<4; ++i) {
+                const float x=l.glass_style.left+16*scale+(i%cols)*(w+style_gap);
+                const float top=l.glass_style.top+(style_top+(i/cols)*style_row_pitch)*scale;
+                l.glass_preset[i]=D2D1::RectF(x,top,x+w,top+style_tile_h*scale);
+            }
+            auto glass_slider=[&](int k) {
+                l.glass_slider[k]=row(seg_h,true);
+                segments(l.glass_slider[k],l.glass_cells[k],3,narrow ? 300.0f : 270.0f);
+            };
+            l.glass_rate=row(137,true);
+            const float rate_width=(std::min)(270*scale,l.glass_rate.right-l.glass_rate.left-32*scale);
+            for(int i=0;i<3;++i) l.glass_rates[i]=D2D1::RectF(l.glass_rate.left+16*scale+i*rate_width/3,
+                l.glass_rate.bottom-44*scale,l.glass_rate.left+16*scale+(i+1)*rate_width/3,l.glass_rate.bottom-12*scale);
+            glass_slider(0);
+            for(int i=0;i<4;++i) l.glass_switches[i]=row(i==3 ? 80.0f : 64.0f,true);
+            l.glass_advanced=row(64,true);
+            if (vm.settings_expanded & (1u<<kGlassAdvancedBit))
+                for (int k=1;k<7;++k) glass_slider(k);
         }
         l.frame_look_card=row(seg_h,true); segments(l.frame_look_card,l.frame_look_row,3,282);
         l.menu_acrylic_row=row(64);
@@ -748,13 +781,18 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         }
         section(I::UilSecWindow);
         l.uil_seg_card[0]=row(seg_h); fitted_segments(l.uil_seg_card[0],l.uil_seg[0],{I::LayoutSegDocked,I::LayoutSegFloating,I::LayoutSegHidden});
+        l.uil_side_card=row(seg_h,true); fitted_segments(l.uil_side_card,l.uil_side,{I::UilSegLeft,I::UilSegRight});
+        l.uil_full_card=row(seg_h,true); fitted_segments(l.uil_full_card,l.uil_full,{I::LayoutSegOff,I::SetupOn});
         l.uil_lite_card=row(seg_h,true); fitted_segments(l.uil_lite_card,l.uil_lite,{I::UilSegLite,I::UilSegFull});
         l.uil_tray_card=row(seg_h,true); fitted_segments(l.uil_tray_card,l.uil_tray,{I::UilSegTrayAlways,I::UilSegTrayOnUse});
+        l.uil_details_card=row(seg_h,true); fitted_segments(l.uil_details_card,l.uil_details,{I::UilSegRight,I::UilSegBottom});
+        l.uil_ext_card=row(seg_h,true); fitted_segments(l.uil_ext_card,l.uil_ext,{I::UilSegRight,I::UilSegBottom});
         l.uil_toggle_row[0]=row(64);        // 标签页
         l.uil_tablayout_card=row(seg_h,true); fitted_segments(l.uil_tablayout_card,l.uil_tablayout,{I::UilTabList,I::TabLayoutScroll,I::UilTabGrid,I::UilTabFit});
         l.uil_tabrows_card=row(seg_h,true); fitted_segments(l.uil_tabrows_card,l.uil_tabrows,{I::TabRowsTwo,I::TabRowsThree,I::TabRowsFour});
         l.uil_seg_card[2]=row(seg_h); fitted_segments(l.uil_seg_card[2],l.uil_seg[2],{I::LayoutSegOwnRow,I::LayoutSegInTitle});
         l.uil_seg_card[1]=row(seg_h); fitted_segments(l.uil_seg_card[1],l.uil_seg[1],{I::LayoutSegFullCommands,I::LayoutSegInlineCommands,I::LayoutSegCollapsed});
+        l.uil_cmd_card=row(seg_h,true); fitted_segments(l.uil_cmd_card,l.uil_cmd,{I::LayoutSegTop,I::UilSegBottom});
         l.uil_labels_card=row(seg_h,true); fitted_segments(l.uil_labels_card,l.uil_labels,{I::UilSegShowText,I::UilSegIconOnly});
         l.uil_toggle_row[6]=row(64);        // 选中时的快捷操作
         l.uil_toggle_row[2]=row(64);        // 详情窗格
@@ -764,6 +802,9 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         l.uil_seg_card[3]=row(seg_h); fitted_segments(l.uil_seg_card[3],l.uil_seg[3],{I::LayoutSegCompact,I::LayoutSegStandard,I::LayoutSegRoomy});
         l.uil_toggle_row[5]=row(64);        // 斑马纹
         l.uil_toggle_row[7]=row(64);        // 扩展名
+        // 尺寸: 侧边栏宽度, 列表行高, 搜索框宽度 sliders (concept v5's 尺寸 group).
+        section(I::UilSecSize);
+        for(int k=0;k<3;++k) { l.uil_size_card[k]=row(seg_h); segments(l.uil_size_card[k],l.uil_size_row[k],3,282); }
         // 命令栏按钮: the customize picker, then 排序 / 筛选 / 分组.
         section(I::UilSecToolbar);
         {

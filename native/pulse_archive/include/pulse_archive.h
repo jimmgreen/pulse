@@ -92,6 +92,22 @@ typedef struct PulseUnzipEntry {
     uint64_t compressed;
 } PulseUnzipEntry;
 
+// ABI 7: visit a caller-owned window of central-directory bytes. Each entry
+// and its name are borrowed for that synchronous callback only. Return nonzero
+// to continue or zero to stop; never throw across the callback boundary.
+typedef uint32_t (*PulseUnzipVisit)(void* context, const PulseUnzipEntry* entry);
+enum {
+    PULSE_UNZIP_VISIT_OK = 0,      // exact end of the supplied window
+    PULSE_UNZIP_VISIT_MORE = 1,    // retry unconsumed tail with more bytes
+    PULSE_UNZIP_VISIT_STOP = 2,    // max_entries reached or callback stopped
+    PULSE_UNZIP_VISIT_INVALID = 13 // malformed record; do not retry that tail
+};
+// No I/O or retained state. *consumed counts complete records' bytes on
+// every result, including the record that stopped the callback. STOP takes
+// precedence over OK. Invalid arguments return 87; internal errors 1359.
+uint32_t pulse_unzip_visit_central(const uint8_t* data, size_t length, size_t max_entries,
+                                  PulseUnzipVisit visit, void* context, size_t* consumed);
+
 typedef struct PulseUnzipJob {
     size_t entry;             // index of a supported file entry
     const wchar_t* target;    // full path to create (CREATE_NEW: never replaces), NUL-terminated

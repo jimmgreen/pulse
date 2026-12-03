@@ -75,12 +75,17 @@
 #include "ui_motion.h"
 #include "window_helpers.h"
 #include "layer_alphas.h"
+#include "../common/archiver_temp.h"
 #include "../common/display_path.h"
 #include "../common/localization.h"
 #include "../common/text_format.h"
+#include "../common/virtual_drop_item.h"
 #include "../app/details_column_menu.h"
+#include "../app/drop_staging.h"
 #include "../app/frame_pump.h"
+#include "bandizip_fast_drop.h"
 #include "../ops/clipboard.h"
+#include "../ops/virtual_file_drop.h"
 
 #include <commctrl.h>
 #include <shellapi.h>
@@ -90,6 +95,7 @@
 #include <dwmapi.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #if defined(PULSE_PICKER_INPROCESS_PROOF)
 #include <cstdio>
@@ -174,6 +180,7 @@ constexpr DWORD kInitialFolderTimeoutMs = 5000;
 constexpr UINT_PTR kSharedPlacesTimer = 0x504c;
 constexpr UINT_PTR kSaveDraftTimer = 0x5051;
 constexpr UINT_PTR kImageDimensionsTimer = 0x5052;
+constexpr UINT_PTR kBandizipReloadTimer = 0x5054;
 constexpr UINT_PTR kJumpContextTimer = 0x504d;
 constexpr UINT kCustomUpdateMessage = WM_APP + 5;
 constexpr UINT kTextUpdateMessage = WM_APP + 11;
@@ -182,12 +189,14 @@ constexpr UINT kNavigationRootMessage = WM_APP + 13;
 constexpr UINT kNavigationRootListingMessage = WM_APP + 14;
 constexpr UINT kGitRootMessage = WM_APP + 15;
 constexpr UINT kTreeListingMessage = WM_APP + 16;
+constexpr UINT kVirtualDropReloadMessage = WM_APP + 17;
 constexpr int kLegacyChildFocus = -100;
 constexpr int kCustomFocusBase = 1000;
 // Open filter bar chips beside the type chips (kPickContextFilterBase + type).
 constexpr int kPickFilterMore = 544;
 constexpr int kPickTimeMenu = 545;      // time menu (includes only-new in open modes)
 constexpr int kPickCompactFilters = 546;
+constexpr int kPickSearchFilter = 547;  // 匹配“jg” n ×: the box's name filter on this list
 constexpr int kPickCategoryBase = 550;  // + category (0 all .. kPickerCategoryCount - 1)
 constexpr int kCustomEditBase = 2000;
 constexpr size_t PULSE_CUSTOM_EDIT_MAX = 32767;
@@ -215,7 +224,75 @@ constexpr int kGroupPickerTray = 50;
 constexpr int kGroupAppCommon = 2;      // 「{程序} 常用」 (kPickerAppCommonSection)
 constexpr int kGroupProgramPlaces = 6;  // 程序提供的位置
 constexpr int kGroupHiddenNotice = 60;  // header-less: 已隐藏 N 组 · 显示
+// The sections a header drag can move, in their built-in order, top to bottom.
+// The hidden-groups notice stays last; anything else keeps its built-in place.
+constexpr int kReorderableGroups[] = {kGroupAppCommon, kGroupPickerTray, kPickerFavoritesSection,
+                                      kPickerWorkspacesSection, kPickerNetworksSection, kGroupProgramPlaces, kGroupDrives};
 constexpr UINT_PTR kCommonForgetTimer = 0x5053;
+
+std::wstring ToPickerExtendedPath(const std::wstring& path) {
+    if (path.starts_with(L"\\\\?\\")) return path;
+    if (path.starts_with(L"\\\\")) return L"\\\\?\\UNC\\" + path.substr(2);
+    return L"\\\\?\\" + path;
+}
+
+// Creates a unique "%TEMP%\PulseDrop\<pid>-<seq>-<tick>-v\Virtual" staging dir
+// compatible with app::SweepDropStages' "<pid>-" cleanup naming convention.
+std::wstring CreateVirtualPickerStageDir() {
+    const std::wstring stage_root = app::DropStageRoot();
+    if (stage_root.empty()) return {};
+    const std::wstring ext_root = ToPickerExtendedPath(stage_root);
+    if (!CreateDirectoryW(ext_root.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) {
+        return {};
+    }
+    static std::atomic<unsigned> seq{0};
+    const DWORD pid = GetCurrentProcessId();
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const std::wstring session = stage_root + L"\\" + std::to_wstring(pid) + L"-" +
+            std::to_wstring(++seq) + L"-" + std::to_wstring(GetTickCount64()) + L"-v";
+        const std::wstring ext_session = ToPickerExtendedPath(session);
+        if (!CreateDirectoryW(ext_session.c_str(), nullptr)) {
+            if (GetLastError() == ERROR_ALREADY_EXISTS) continue;
+            return {};
+        }
+        const std::wstring leaf = session + L"\\Virtual";
+        const std::wstring ext_leaf = ToPickerExtendedPath(leaf);
+        if (CreateDirectoryW(ext_leaf.c_str(), nullptr)) return leaf;
+        RemoveDirectoryW(ext_session.c_str());
+        return {};
+    }
+    return {};
+}
+
+void RemoveVirtualPickerStageSession(const std::wstring& stage_leaf_dir) {
+    if (stage_leaf_dir.empty()) return;
+    std::error_code ec;
+    const auto session = std::filesystem::path(stage_leaf_dir).parent_path();
+    if (!session.empty()) std::filesystem::remove_all(session, ec);
+}
+
+size_t CountUniqueVirtualTopLevel(const std::vector<std::wstring>& names) {
+    std::unordered_set<std::wstring> tops;
+    tops.reserve(names.size());
+    for (const auto& name : names) {
+        const size_t sep = name.find_first_of(L"\\/");
+        const std::wstring_view top = (sep == std::wstring::npos)
+            ? std::wstring_view(name) : std::wstring_view(name.data(), sep);
+        if (!top.empty()) tops.insert(FoldVirtualPathKey(top));
+    }
+    return tops.size();
+}
+
+bool IsExistingPickerDirectoryOnDisk(const std::wstring& path) {
+    if (path.empty()) return false;
+    std::wstring probe = path;
+    if (!probe.starts_with(L"\\\\?\\")) {
+        if (probe.starts_with(L"\\\\")) probe = L"\\\\?\\UNC\\" + probe.substr(2);
+        else probe = L"\\\\?\\" + probe;
+    }
+    const DWORD attrs = GetFileAttributesW(probe.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
 constexpr DWORD kCommonUndoMs = 5000;
 constexpr wchar_t kCommonUndoToken[] = L"pulse:common-undo";
 constexpr wchar_t kShowHiddenGroupsToken[] = L"pulse:show-hidden-groups";
@@ -425,6 +502,7 @@ public:
     bool Show(HWND owner, const FolderPickerSpec& spec, bool dark, D2D1_COLOR_F accent,
               FilePickerResult& out) {
         owner_ = owner;
+        previous_foreground_ = nullptr;
         if (!owner_ && spec.placement_owner && IsWindow(spec.placement_owner)) owner_ = spec.placement_owner;
         dark_ = dark;
         accent_ = accent;
@@ -489,6 +567,8 @@ public:
             try { picker_flags_ = saved_flags_ = picker_layout::LoadFlags(static_cast<int>(mode_)); } catch (...) { }
             try { app_pinned_places_ = picker_layout::LoadAppPinned(); } catch (...) { }
         }
+        // The section order is one for every program (a UI test keeps its own copy).
+        if (spec.persist_layout) { try { group_order_ = picker_layout::LoadGroupOrder(); } catch (...) { } }
         original_file_path_ = spec.original_file_path;
         if (original_file_path_.empty() && mode_ == PickerMode::Save && !spec.filename.empty() && IsPickerDiskPath(spec.filename)) {
             original_file_path_ = spec.filename;
@@ -591,6 +671,7 @@ public:
             return false;
         }
         initial_show_allowed_ = true;
+        previous_foreground_ = pulse::CapturePickerFallbackForeground(hwnd_);
         PickerProofPhase("show-window-before");
         ShowWindow(hwnd_, layout_settings_.maximized ? SW_SHOWMAXIMIZED : SW_SHOW);
         layout_shown_ = true;
@@ -819,6 +900,7 @@ private:
                   bool verified = false) {
         if (!WithinLegacyRoot(path)) return;
         jump_save_generation_ = 0;
+        jump_open_generation_ = 0;
         if (external_navigation_) return;
         if (push_history && !initial_load_) user_interacted_ = true;
         create_consent_paths_.clear();
@@ -847,8 +929,10 @@ private:
         }
         if (moved) KeepSelectionInBasket();
         if (push_history && moved) history_.Navigate(current_);
-        if (moved && searching_) {
+        if (moved && (searching_ || !search_text_.empty() || !options_.search.empty())) {
             // A search belongs to the folder it was started in.
+            KillTimer(hwnd_, kSearchTimer);
+            options_.search_match = {};
             searching_ = false;
             search_text_.clear();
             options_.search.clear();
@@ -888,7 +972,9 @@ private:
         waiting_ = true;
         loading_ = false;
         select_after_ = std::move(select_after);
-        EndAddressEdit(false);
+        // A reload under the box (the typed-name filter, F5, a change on disk) keeps it
+        // open; the listing then refreshes the panel.
+        if (moved) EndAddressEdit(false);
         UpdateChosen();
         BindListOrder(path, moved);
         if (loader_) loader_->Load(++generation_, path, mode_, options_);
@@ -919,7 +1005,7 @@ private:
     }
 
     void Reload() {
-        const std::wstring keep = SelectedEntry() ? SelectedEntry()->path : std::wstring();
+        const std::wstring keep = selected_set_.contains(selected_) && SelectedEntry() ? SelectedEntry()->path : std::wstring();
         const float scroll = scroll_, scroll_x = scroll_x_;
         Navigate(current_, false, keep, current_verified_);
         scroll_ = scroll; scroll_x_ = scroll_x;
@@ -1077,6 +1163,16 @@ private:
                 external_navigation_queue_.empty() && filename_text_ == jump_save_filename_)
                 SubmitSelection();
         }
+        if (jump_open_generation_ == listing->generation) {
+            jump_open_generation_ = 0;
+            const auto wanted = std::exchange(jump_open_path_, {});
+            if (!done_ && !waiting_ && !validating_ && current_verified_ && generation_ == listing->generation &&
+                pending_navigation_.empty() && external_navigation_queue_.empty() && basket_.empty() &&
+                selected_set_.size() == 1 && selected_ >= 0 && static_cast<size_t>(selected_) < entries_.size() &&
+                SamePickerPath(entries_[static_cast<size_t>(selected_)].path, wanted))
+                SubmitSelection();
+        }
+        if (address_editing_ && jump_.open) UpdateJump();  // a typed folder path lists this folder now
         Invalidate();
     }
 
@@ -1350,7 +1446,8 @@ private:
         if (!validating_ && !waiting_ && !no_embedded_folder && HasRequiredInteraction()) {
             if (!filename_text_.empty()) chosen_ = filename_text_;
             else if (mode_ == PickerMode::Folder && error_.empty()) {
-                chosen_ = PickerChosenPath(mode_, current_, SelectedEntry());
+                const PickerEntry* active = selected_set_.contains(selected_) ? SelectedEntry() : nullptr;
+                chosen_ = PickerChosenPath(mode_, current_, active);
                 if (IsNetworkServerRoot(chosen_)) chosen_.clear();
             }
         }
@@ -1460,7 +1557,17 @@ private:
     void SyncSelectedNames() {
         std::erase_if(selected_set_, [&](int i) { return TreePlaceholder(i); });
         RememberFilePicks();
-        std::vector<int> picked(selected_set_.begin(), selected_set_.end());
+        std::vector<int> picked;
+        picked.reserve(selected_set_.size());
+        for (int i : selected_set_) {
+            if (i < 0 || i >= static_cast<int>(entries_.size())) continue;
+            const PickerEntry& entry = entries_[static_cast<size_t>(i)];
+            const bool folder = entry.kind == PickerEntryKind::Folder || entry.kind == PickerEntryKind::Drive;
+            // Only returnable rows go into the name field: folders in Browse,
+            // non-folders in Open/Save.
+            if (mode_ == PickerMode::Folder ? !folder : folder) continue;
+            picked.push_back(i);
+        }
         std::sort(picked.begin(), picked.end());
         std::wstring text;
         // Files kept from other folders go first, as full paths.
@@ -1470,10 +1577,7 @@ private:
             text += total > 1 ? L"\"" + item.path + L"\"" : item.path;
         }
         for (int i : picked) {
-            if (i < 0 || i >= static_cast<int>(entries_.size())) continue;
             const PickerEntry& entry = entries_[static_cast<size_t>(i)];
-            // Folders are opened, not returned: they do not go into the name.
-            if (mode_ != PickerMode::Folder && (entry.kind == PickerEntryKind::Folder || entry.kind == PickerEntryKind::Drive)) continue;
             if (!text.empty()) text += L" ";
             const auto name = TreeSelectionName(entry);
             text += total > 1 ? L"\"" + name + L"\"" : name;
@@ -1521,7 +1625,7 @@ private:
         selected_set_.clear();
         last_file_picks_.clear();
         anchor_ = -1;
-        if (mode_ != PickerMode::Folder && mode_ != PickerMode::Save) SetFilename(L"");
+        if (mode_ != PickerMode::Save && (mode_ != PickerMode::Folder || filename_from_selection_)) SetFilename(L"");
         UpdateChosen();
         Invalidate();
     }
@@ -1653,6 +1757,7 @@ private:
                 const auto& entry = entries_[static_cast<size_t>(index)];
                 if (entry.kind == PickerEntryKind::Folder || entry.kind == PickerEntryKind::Drive) names.push_back(entry.path);
             }
+            if (names.empty() && !chosen_.empty()) names.push_back(chosen_);
         } else if ((mode_ == PickerMode::File || mode_ == PickerMode::Image) && filename_from_selection_ && (!selected_set_.empty() || !basket_.empty())) {
             for (const auto& item : basket_) names.push_back(item.path);
             std::vector<int> picked(selected_set_.begin(), selected_set_.end());
@@ -2048,8 +2153,19 @@ private:
         if (hwnd && IsWindow(hwnd)) {
             CaptureLayoutForSave();
             if (GetCapture() == hwnd) ReleaseCapture();
-            if (spec_.owner_guard && spec_.owner_guard->Window()) spec_.owner_guard->RestoreBeforeDialogHide(hwnd);
-            else if (owner_) pulse::RestoreExternalPickerOwnerBeforeHide(hwnd, owner_);
+            if (spec_.owner_guard && spec_.owner_guard->Window()) {
+                spec_.owner_guard->RestoreBeforeDialogHide(hwnd);
+                if (previous_foreground_) {
+                    pulse::RestoreFallbackForegroundBeforeHide(hwnd, spec_.owner_guard->Window(), previous_foreground_);
+                }
+            } else if (owner_) {
+                pulse::RestoreExternalPickerOwnerBeforeHide(hwnd, owner_);
+                if (previous_foreground_) {
+                    pulse::RestoreFallbackForegroundBeforeHide(hwnd, owner_, previous_foreground_);
+                }
+            } else if (previous_foreground_) {
+                pulse::RestoreFallbackForegroundBeforeHide(hwnd, nullptr, previous_foreground_);
+            }
             if (IsWindow(hwnd)) {
                 PickerProofPhase("close-hide-before");
                 HideComposedDialog(hwnd); // Identity-bound guard restores modality before the popup disappears.
@@ -2066,6 +2182,7 @@ private:
         queued_use_files_.clear();
         operation_session_.Cancel();
         CancelPlacesDrag();
+        CancelGroupDrag();
         EndMarquee(false);
         if (!hwnd_) return;
         PersistCapturedLayout();
@@ -2077,6 +2194,11 @@ private:
         KillTimer(hwnd_, kJumpContextTimer);
         KillTimer(hwnd_, kSaveDraftTimer);
         KillTimer(hwnd_, kImageDimensionsTimer);
+        KillTimer(hwnd_, kBandizipReloadTimer);
+        bandizip_reload_pending_ = false;
+        bandizip_reload_dir_.clear();
+        virtual_reload_dir_.clear();
+        if (virtual_drop_alive_) virtual_drop_alive_->store(false, std::memory_order_release);
         // Stop the loader first: after this no listing can be posted, so the
         // ones already queued are all that must be freed.
         PickerProofPhase("close-loader-before");
@@ -2181,6 +2303,129 @@ private:
         if (captured && hwnd_ && GetCapture() == hwnd_) ReleaseCapture();
     }
 
+    // ---- Sidebar section order (drag a section title up or down) ----------
+    static bool ReorderableGroup(int id) {
+        return std::find(std::begin(kReorderableGroups), std::end(kReorderableGroups), id) != std::end(kReorderableGroups);
+    }
+    // The saved order with every movable section in it: one the saved order
+    // predates goes right below its built-in neighbour above.
+    std::vector<int> EffectiveGroupOrder() const {
+        std::vector<int> order;
+        for (int id : group_order_)
+            if (ReorderableGroup(id) && std::find(order.begin(), order.end(), id) == order.end()) order.push_back(id);
+        for (size_t i = 0; i < std::size(kReorderableGroups); ++i) {
+            const int id = kReorderableGroups[i];
+            if (std::find(order.begin(), order.end(), id) != order.end()) continue;
+            auto at = order.begin();
+            for (size_t j = i; j-- > 0;) {
+                const auto above = std::find(order.begin(), order.end(), kReorderableGroups[j]);
+                if (above != order.end()) { at = above + 1; break; }
+            }
+            order.insert(at, id);
+        }
+        return order;
+    }
+    void ApplyGroupOrder() {
+        if (group_order_.empty()) return;
+        const auto order = EffectiveGroupOrder();
+        const auto rank = [&](int id) {
+            const auto it = std::find(order.begin(), order.end(), id);
+            return it == order.end() ? static_cast<int>(order.size()) : static_cast<int>(it - order.begin());
+        };
+        std::stable_sort(vm_.sidebar.begin(), vm_.sidebar.end(),
+            [&](const SidebarGroup& a, const SidebarGroup& b) { return rank(a.id) < rank(b.id); });
+    }
+    // Press on a section title: armed, not yet a drag. A release without
+    // movement is the plain click it always was (fold, or open This PC).
+    bool BeginGroupDrag(const HitTestResult& hit, float x, float y) {
+        if (hit.region != HitTestResult::SidebarHeader || navigation_root_.Active() ||
+            hit.index < 0 || hit.index >= static_cast<int>(vm_.sidebar.size())) return false;
+        const int id = vm_.sidebar[static_cast<size_t>(hit.index)].id;
+        if (!ReorderableGroup(id)) return false;
+        CancelGroupDrag();
+        group_drag_.pending = true;
+        group_drag_.id = id;
+        group_drag_.hit = hit;
+        group_drag_.x = x; group_drag_.y = y;
+        group_drag_.start = POINT{static_cast<LONG>(x), static_cast<LONG>(y)};
+        SetCapture(hwnd_);
+        return true;
+    }
+    void MoveGroupDrag(POINT point, DWORD keys) {
+        auto& drag = group_drag_;
+        if (!(keys & MK_LBUTTON)) { CancelGroupDrag(); Invalidate(); return; }
+        if (drag.pending && std::abs(point.y - drag.start.y) >= (std::max)(GetSystemMetrics(SM_CYDRAG), static_cast<int>(4 * scale_))) {
+            drag.pending = false;
+            drag.active = true;
+            DismissHover();
+        }
+        if (!drag.active) return;
+        // Insertion slot among the sections, with the line drawn for it.
+        // Sections not on screen (empty, hidden) keep their place in the order.
+        std::vector<SidebarGroupBand> bands;
+        renderer_.SidebarGroupBands(vm_, RendererWidth(), Height(), bands);
+        std::vector<int> rest;
+        for (int id : EffectiveGroupOrder()) if (id != drag.id) rest.push_back(id);
+        const float cursor = static_cast<float>(point.y);
+        int insert_at = static_cast<int>(rest.size());
+        float line_y = 0.0f;
+        for (const auto& band : bands) {
+            if (band.group < 0 || band.group >= static_cast<int>(vm_.sidebar.size())) continue;
+            const int id = vm_.sidebar[static_cast<size_t>(band.group)].id;
+            if (id == drag.id) continue;
+            const auto it = std::find(rest.begin(), rest.end(), id);
+            if (it == rest.end()) continue;
+            if (cursor < (band.top + band.bottom) * 0.5f) {
+                insert_at = static_cast<int>(it - rest.begin());
+                line_y = band.top;
+                break;
+            }
+        }
+        if (line_y <= 0.0f) {
+            for (auto band = bands.rbegin(); band != bands.rend(); ++band) {
+                if (band->group < 0 || band->group >= static_cast<int>(vm_.sidebar.size()) ||
+                    !ReorderableGroup(vm_.sidebar[static_cast<size_t>(band->group)].id)) continue;
+                line_y = band->bottom;
+                break;
+            }
+        }
+        drag.to = insert_at;
+        drag.gap_y = line_y;
+        vm_.sidebar_group_drag_id = drag.id;
+        vm_.sidebar_group_gap_line_y = line_y;
+        SetCursor(LoadCursorW(nullptr, IDC_SIZENS));
+        Invalidate();
+    }
+    void FinishGroupDrag(POINT point, DWORD keys) {
+        if (group_drag_.active) MoveGroupDrag(point, keys | MK_LBUTTON);
+        const auto drag = std::exchange(group_drag_, {});
+        vm_.sidebar_group_drag_id = -1;
+        vm_.sidebar_group_gap_line_y = 0.0f;
+        if (GetCapture() == hwnd_) ReleaseCapture();
+        if (drag.pending) {
+            PressMain(drag.hit, drag.x, drag.y, false);
+            if (!done_) Invalidate();
+            return;
+        }
+        if (!drag.active || drag.to < 0) { Invalidate(); return; }
+        const auto before = EffectiveGroupOrder();
+        std::vector<int> order;
+        for (int id : before) if (id != drag.id) order.push_back(id);
+        order.insert(order.begin() + (std::min)(static_cast<size_t>(drag.to), order.size()), drag.id);
+        if (order == before) { Invalidate(); return; }
+        group_order_ = std::move(order);
+        // Shared by every program and mode: the same sections in the same place.
+        if (spec_.persist_layout) { try { picker_layout::SaveGroupOrder(group_order_); } catch (...) { } }
+        Relayout(); Invalidate();
+    }
+    void CancelGroupDrag() {
+        const bool captured = group_drag_.pending || group_drag_.active;
+        group_drag_ = {};
+        vm_.sidebar_group_drag_id = -1;
+        vm_.sidebar_group_gap_line_y = 0.0f;
+        if (captured && hwnd_ && GetCapture() == hwnd_) ReleaseCapture();
+    }
+
     bool IncomingFilesReady() const {
         return !done_ && !waiting_ && !validating_ && !operating_ && !queued_drop_ && queued_use_files_.empty();
     }
@@ -2191,9 +2436,26 @@ private:
             ContainsRect(renderer_.PaneListRect(vm_.pane, PaneBounds()), static_cast<float>(point.x), static_cast<float>(point.y));
     }
 
-    bool CanUseIncoming(const std::vector<std::wstring>& paths) const {
-        return IncomingFilesReady() && PickerCanUseIncomingFiles(paths, mode_, options_, allow_multiselect_) &&
+    bool CanUseIncoming(const std::vector<std::wstring>& paths, bool allow_placeholder = false) const {
+        return IncomingFilesReady() &&
+            PickerCanUseIncomingFiles(paths, mode_, options_, allow_multiselect_, allow_placeholder) &&
             std::all_of(paths.begin(), paths.end(), [this](const auto& path) { return WithinLegacyRoot(path); });
+    }
+
+    bool CanUseVirtualIncoming(const std::vector<std::wstring>& names) const {
+        if (!IncomingFilesReady() || (mode_ != PickerMode::File && mode_ != PickerMode::Image) ||
+            names.empty() || names.size() > 64 || (!allow_multiselect_ && names.size() != 1)) {
+            return false;
+        }
+        if (spec_.legacy_browse && navigation_root_.Active()) {
+            const std::wstring stage_root = app::DropStageRoot();
+            if (stage_root.empty() || !WithinLegacyRoot(stage_root)) return false;
+        }
+        for (const auto& name : names) {
+            if (name.empty() || name.find_first_of(L"\\/") != std::wstring::npos) return false;
+            if (!PickerMatchesFilter(name, mode_, options_)) return false;
+        }
+        return true;
     }
 
     void SyncPulseSelection() {
@@ -2281,11 +2543,24 @@ private:
     }
 
     PickerPlacesDrop ResolveFilesystemDrop(const std::vector<std::wstring>& sources, POINT point,
-                                          DWORD keys, DWORD allowed, DWORD preferred = 0, bool explicit_transfer = false) {
-        if (InArchive() || !IncomingFilesReady() || sources.empty() ||
-            std::any_of(sources.begin(), sources.end(), [](const auto& source) {
-                return !IsPickerDiskPath(source);
-            })) return {};
+                                          DWORD keys, DWORD allowed, DWORD preferred = 0,
+                                          bool explicit_transfer = false, bool allow_placeholder = false) {
+        if (InArchive() || !IncomingFilesReady() || sources.empty()) return {};
+        const std::wstring raw_temp_dir = ole_drag_out_ ? std::wstring() : common::RawTempDirectory();
+        const std::wstring temp_dir = ole_drag_out_ ? std::wstring() : app::TempDirectory();
+        const std::wstring stage_root = ole_drag_out_ ? std::wstring() : app::DropStageRoot();
+        bool has_placeholder = false;
+        bool has_external_temp = false;
+        for (const auto& source : sources) {
+            const bool bare = allow_placeholder && common::IsBarePlaceholderFilename(source);
+            const bool sz_pre = !ole_drag_out_ &&
+                common::Is7ZipPrePlaceholderDir(source, temp_dir, raw_temp_dir);
+            if (bare || sz_pre) has_placeholder = true;
+            if (!ole_drag_out_ && common::IsExternalTempPath(source, temp_dir, raw_temp_dir, stage_root)) {
+                has_external_temp = true;
+            }
+            if (!IsPickerDiskPath(source) && !bare) return {};
+        }
         const auto hit = HitAt(static_cast<float>(point.x), static_cast<float>(point.y));
         PickerPlacesDrop target;
         if (hit.main.region == HitTestResult::Row && hit.main.index >= 0 &&
@@ -2303,17 +2578,20 @@ private:
             for (const auto& source : sources) items.push_back({source, 1, {}});
             target = ResolvePickerPlacesDrop(vm_, pulse_places_, hit.main, items, keys);
             // External sources have no trusted folder kind; never guess that
-            // metadata or perform filesystem reads on OLE's DragOver thread.
-            if (target.favorite) return {};
+            // metadata or perform filesystem reads on OLE's DragOver thread,
+            // and never allow temp/placeholder sources to pin or favorite.
+            if (target.favorite || target.pin) return {};
         }
         if (target.destination.empty() || !IsPickerDiskPath(target.destination) ||
             DropIntoOwnFolder(sources, target.destination)) return {};
         // A folder row is the explicit copy/move destination. Copy unless Shift
         // requests a move, independent of whether source and target share a drive.
-        const DWORD transfer_keys = (keys & MK_SHIFT) ? keys : keys | MK_CONTROL;
-        if (!(allowed & ((keys & MK_SHIFT) ? DROPEFFECT_MOVE : DROPEFFECT_COPY))) return {};
+        const bool shift_move = (keys & MK_SHIFT) != 0 && !has_placeholder;
+        const DWORD transfer_keys = shift_move ? keys : (keys | MK_CONTROL);
+        if (!(allowed & (shift_move ? DROPEFFECT_MOVE : DROPEFFECT_COPY))) return {};
+        const DWORD effective_preferred = (has_external_temp || has_placeholder) ? DROPEFFECT_COPY : preferred;
         target.effect = ComputeDropEffect(transfer_keys, sources.front(), target.destination,
-                                         allowed & (DROPEFFECT_COPY | DROPEFFECT_MOVE), preferred);
+                                         allowed & (DROPEFFECT_COPY | DROPEFFECT_MOVE), effective_preferred);
         if (target.effect == DROPEFFECT_MOVE && std::all_of(sources.begin(), sources.end(),
             [&](const auto& source) { return SamePickerPath(PickerParent(source), target.destination); })) return {};
         return target;
@@ -2334,6 +2612,78 @@ private:
         Invalidate();
     }
 
+    std::wstring ResolvePhysicalDropFolder(POINT point, bool allow_current_for_file_mode) {
+        if (InArchive() || !IncomingFilesReady()) return {};
+        const bool allow_current = allow_current_for_file_mode ||
+            (mode_ != PickerMode::File && mode_ != PickerMode::Image);
+        const auto hit = HitAt(static_cast<float>(point.x), static_cast<float>(point.y));
+        std::wstring dest;
+        if (hit.main.region == HitTestResult::Row && hit.main.index >= 0 &&
+            hit.main.index < static_cast<int>(entries_.size())) {
+            const auto& entry = entries_[hit.main.index];
+            if (entry.kind == PickerEntryKind::Folder || entry.kind == PickerEntryKind::Drive)
+                dest = entry.path;
+            else if (allow_current && hit.chrome == kPickNone && current_verified_ &&
+                     !picker_shell::IsParsingName(current_))
+                dest = current_;
+        } else if (allow_current && hit.chrome == kPickNone &&
+                   (hit.main.region == HitTestResult::Pane || hit.main.region == HitTestResult::None) &&
+                   ContainsRect(renderer_.PaneListRect(vm_.pane, PaneBounds()),
+                                static_cast<float>(point.x), static_cast<float>(point.y)) &&
+                   current_verified_ && !picker_shell::IsParsingName(current_)) {
+            dest = current_;
+        } else if (hit.main.region == HitTestResult::BreadcrumbSegment &&
+                   !hit.main.path.empty() && !picker_shell::IsParsingName(hit.main.path)) {
+            dest = hit.main.path;
+        } else if (hit.main.region == HitTestResult::SidebarItem ||
+                   hit.main.region == HitTestResult::SidebarItemExpand) {
+            const bool tray_item = hit.main.sidebar_section == kPickerTraySection ||
+                hit.main.path.starts_with(kPickerTrayTokenPrefix);
+            const bool common_pin_item = hit.main.sidebar_section == kPickerAppCommonSection &&
+                std::any_of(vm_.sidebar.begin(), vm_.sidebar.end(), [](const SidebarGroup& g) {
+                    return g.id == kPickerAppCommonSection && g.add_action == SidebarAddAction::PinToApp;
+                });
+            const bool fav_group = hit.main.path.starts_with(kPickerGroupPrefix);
+            if (!tray_item && !common_pin_item && !fav_group &&
+                !picker_shell::IsParsingName(hit.main.path) && IsPickerDiskPath(hit.main.path)) {
+                bool starred_file = false;
+                for (const auto& favorite : pulse_places_.starred_items) {
+                    if (SamePickerPath(favorite.path, hit.main.path) && favorite.kind != 2) {
+                        starred_file = true;
+                        break;
+                    }
+                }
+                if (!starred_file) dest = hit.main.path;
+            }
+        }
+        if (dest.empty() || !IsPickerDiskPath(dest) || picker_shell::IsParsingName(dest)) return {};
+        return dest;
+    }
+
+    std::wstring ResolveBandizipFastDestination(POINT point) {
+        const std::wstring dest = ResolvePhysicalDropFolder(point, true);
+        return dest.empty() ? std::wstring() : NormalizeBandizipDropPath(dest);
+    }
+
+    void ScheduleExternalExtractReload(const std::wstring& dir) {
+        if (dir.empty()) return;
+        bandizip_reload_pending_ = true;
+        bandizip_reload_dir_ = dir;
+        if (hwnd_) SetTimer(hwnd_, kBandizipReloadTimer, 600, nullptr);
+    }
+
+    void ConsumeBandizipReload(bool from_timer) {
+        if (!bandizip_reload_pending_) return;
+        if (hwnd_) KillTimer(hwnd_, kBandizipReloadTimer);
+        const bool same_dir = !done_ && !InArchive() && !current_.empty() &&
+            SamePickerPath(current_, bandizip_reload_dir_);
+        if (!from_timer || !same_dir || (hwnd_ && GetActiveWindow() == hwnd_)) {
+            bandizip_reload_pending_ = false;
+            bandizip_reload_dir_.clear();
+        }
+        if (same_dir && !waiting_ && !operating_) Reload();
+    }
+
     void RegisterPickerDrop() {
         DropTargetCallbacks callbacks;
         callbacks.drag_over = [this](const auto& sources, POINT point, DWORD keys, DWORD allowed, DWORD preferred) {
@@ -2345,7 +2695,7 @@ private:
                 tray_collapsed_ = false;
                 SyncVm();
             }
-            if (DropOnListBlank(point) && CanUseIncoming(sources) && PickerUseFilesEffect(allowed)) {
+            if (DropOnListBlank(point) && CanUseIncoming(sources, true) && PickerUseFilesEffect(allowed)) {
                 incoming_dropzone_sources_ = sources;
                 const DWORD effect = PickerUseFilesEffect(allowed);
                 vm_.sidebar_drop_index = -1;
@@ -2371,7 +2721,7 @@ private:
                 SetDragVisualFeedback(vm_.drag_badge); Invalidate();
                 return effect;
             }
-            const auto target = ResolveFilesystemDrop(sources, point, keys, allowed, preferred, right_file_drag_);
+            const auto target = ResolveFilesystemDrop(sources, point, keys, allowed, preferred, right_file_drag_, true);
             ShowFilesystemDrop(target, point);
             return target.effect;
         };
@@ -2392,17 +2742,42 @@ private:
             const auto place_target = ResolvePickerPlacesDrop(vm_, pulse_places_, hit.main, tray_items, keys);
             tray_drop_armed_ = false;
             shake_detector_.Reset();
-            auto target = ResolveFilesystemDrop(sources, point, keys, allowed, preferred, right);
-            bool use = open && DropOnListBlank(point) && CanUseIncoming(sources) && PickerUseFilesEffect(allowed);
+            auto target = ResolveFilesystemDrop(sources, point, keys, allowed, preferred, right, false);
+            bool use = open && DropOnListBlank(point) && CanUseIncoming(sources, false) && PickerUseFilesEffect(allowed);
             vm_.drag_badge.clear(); vm_.sidebar_drop_index = -1; Invalidate();
             SetDragVisualFeedback({});
+            const std::wstring raw_temp_dir = ole_drag_out_ ? std::wstring() : common::RawTempDirectory();
+            const std::wstring temp_dir = ole_drag_out_ ? std::wstring() : app::TempDirectory();
+            const std::wstring stage_root = ole_drag_out_ ? std::wstring() : app::DropStageRoot();
+            const bool all_external_temp = !ole_drag_out_ &&
+                common::AreAllExternalTempPaths(sources, temp_dir, raw_temp_dir, stage_root);
+            const bool all_archiver_temp = !ole_drag_out_ &&
+                common::AreAllArchiverTempPaths(sources, raw_temp_dir, stage_root);
+            if (all_external_temp && common::AllPathsMissingOnDisk(sources)) {
+                return DWORD{DROPEFFECT_NONE};
+            }
+            auto stage_temp_sources = [&](std::vector<std::wstring>& list) -> bool {
+                if (ole_drag_out_ || stage_root.empty()) return true;
+                const bool has_external_temp = std::any_of(list.begin(), list.end(), [&](const std::wstring& p) {
+                    return common::IsExternalTempPath(p, temp_dir, raw_temp_dir, stage_root);
+                });
+                if (!has_external_temp) return true;
+                std::vector<std::wstring> staged;
+                const std::wstring effective_temp = common::EffectiveTempRootForStage(list, temp_dir, stage_root);
+                const auto res = app::StageDropSources(list, effective_temp, stage_root, staged);
+                if (res.error) return false;
+                if (!staged.empty()) list = std::move(staged);
+                return true;
+            };
             if (!right && place_target.tray) {
                 if (place_target.effect == DROPEFFECT_NONE) {
                     chrome_.notice = l10n::Get(l10n::StringId::PickerTrayStageUnavailable);
                     Invalidate();
                     return DWORD{DROPEFFECT_NONE};
                 }
-                const bool okay = StagePathsToTray(sources);
+                std::vector<std::wstring> prepared = sources;
+                if (!stage_temp_sources(prepared)) return DWORD{DROPEFFECT_NONE};
+                const bool okay = StagePathsToTray(prepared);
                 if (!okay) chrome_.notice = l10n::Get(l10n::StringId::PickerTrayStageUnavailable);
                 Invalidate();
                 return okay ? ((allowed & DROPEFFECT_LINK) ? DWORD{DROPEFFECT_LINK} : DWORD{DROPEFFECT_COPY}) : DWORD{DROPEFFECT_NONE};
@@ -2411,9 +2786,9 @@ private:
                 const auto generation = generation_;
                 std::vector<FluentMenuItem> items;
                 FluentMenuItem item; item.command = 1; item.text = l10n::Get(l10n::StringId::PickerUseIncomingFiles);
-                item.enabled = CanUseIncoming(sources) && PickerUseFilesEffect(allowed); items.push_back(item);
-                const auto copy = ResolveFilesystemDrop(sources, point, MK_CONTROL, allowed, preferred, true);
-                const auto move = ResolveFilesystemDrop(sources, point, MK_SHIFT, allowed, preferred, true);
+                item.enabled = CanUseIncoming(sources, false) && PickerUseFilesEffect(allowed); items.push_back(item);
+                const auto copy = ResolveFilesystemDrop(sources, point, MK_CONTROL, allowed, preferred, true, false);
+                const auto move = ResolveFilesystemDrop(sources, point, MK_SHIFT, allowed, preferred, true, false);
                 item.command = 2; item.text = l10n::Get(l10n::StringId::DropCopy) + PickerLeafName(copy.destination);
                 item.enabled = copy.effect == DROPEFFECT_COPY; items.push_back(item);
                 item.command = 3; item.text = l10n::Get(l10n::StringId::DropMove) + PickerLeafName(move.destination);
@@ -2427,15 +2802,21 @@ private:
                 if (chosen == 3) target = move;
             }
             if (use) {
-                if (!CanUseIncoming(sources) || !PickerUseFilesEffect(allowed)) return DWORD{DROPEFFECT_NONE};
-                queued_use_files_ = sources;
+                if (!CanUseIncoming(sources, false) || !PickerUseFilesEffect(allowed)) return DWORD{DROPEFFECT_NONE};
+                std::vector<std::wstring> prepared = sources;
+                if (!stage_temp_sources(prepared)) return DWORD{DROPEFFECT_NONE};
+                queued_use_files_ = std::move(prepared);
                 if (!PostMessageW(hwnd_, kPickerDropMessage, 0, 0)) { queued_use_files_.clear(); return DWORD{DROPEFFECT_NONE}; }
                 return PickerUseFilesEffect(allowed);
             }
             if (target.effect == DROPEFFECT_NONE) return DWORD{DROPEFFECT_NONE};
+            std::vector<std::wstring> prepared = sources;
+            if ((target.effect == DROPEFFECT_COPY || all_archiver_temp) && !stage_temp_sources(prepared)) {
+                return DWORD{DROPEFFECT_NONE};
+            }
             ops::OpRequest request;
             request.type = target.effect == DROPEFFECT_MOVE ? ops::OpType::Move : ops::OpType::Copy;
-            request.sources = sources;
+            request.sources = std::move(prepared);
             request.dest_dir = target.destination;
             queued_drop_ = std::make_unique<ops::OpRequest>(std::move(request));
             if (!PostMessageW(hwnd_, kPickerDropMessage, 0, 0)) {
@@ -2443,6 +2824,186 @@ private:
                 return DWORD{DROPEFFECT_NONE};
             }
             return target.effect;
+        };
+        callbacks.virtual_drag_over = [this](const std::vector<std::wstring>& names, POINT point,
+                                             DWORD keys, DWORD allowed) -> DWORD {
+            if (!(allowed & DROPEFFECT_COPY) || names.empty() || InArchive() || !IncomingFilesReady()) {
+                vm_.drag_badge.clear();
+                vm_.sidebar_drop_index = -1;
+                SetDragVisualFeedback({});
+                Invalidate();
+                return DROPEFFECT_NONE;
+            }
+            if ((mode_ == PickerMode::File || mode_ == PickerMode::Image) &&
+                shake_detector_.Feed(point.x, scale_, GetTickCount64())) {
+                tray_drop_armed_ = true;
+                tray_collapsed_ = false;
+                SyncVm();
+            }
+            if (DropOnListBlank(point) && CanUseVirtualIncoming(names)) {
+                incoming_dropzone_sources_ = names;
+                vm_.sidebar_drop_index = -1;
+                vm_.drag_badge = l10n::Get(l10n::StringId::PickerUseIncomingFiles);
+                vm_.drag_badge_x = static_cast<float>(point.x);
+                vm_.drag_badge_y = static_cast<float>(point.y);
+                vm_.drag_badge_move = false;
+                SetDragVisualFeedback(vm_.drag_badge);
+                Invalidate();
+                return DROPEFFECT_COPY;
+            }
+            incoming_dropzone_sources_.clear();
+            const auto hit = HitAt(static_cast<float>(point.x), static_cast<float>(point.y));
+            const size_t top_count = CountUniqueVirtualTopLevel(names);
+            if (top_count > 0) {
+                const size_t probe_count = (std::min)(top_count, picker_places::kMaxStageTrayItems + 1);
+                std::vector<picker_places::StarredItem> probe(probe_count, {L"virtual", 1, {}});
+                const auto place_target = ResolvePickerPlacesDrop(vm_, pulse_places_, hit.main, probe, keys);
+                if (place_target.tray) {
+                    const DWORD effect = place_target.effect != DROPEFFECT_NONE ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+                    vm_.sidebar_drop_index = effect != DROPEFFECT_NONE && hit.main.region == HitTestResult::SidebarItem
+                        ? hit.main.index : -1;
+                    vm_.drag_badge = effect != DROPEFFECT_NONE
+                        ? l10n::Get(l10n::StringId::PickerTrayDropBadge) : std::wstring();
+                    vm_.drag_badge_x = static_cast<float>(point.x);
+                    vm_.drag_badge_y = static_cast<float>(point.y);
+                    vm_.drag_badge_move = false;
+                    SetDragVisualFeedback(vm_.drag_badge);
+                    Invalidate();
+                    return effect;
+                }
+            }
+            const std::wstring dest = ResolvePhysicalDropFolder(point, false);
+            if (dest.empty()) {
+                vm_.drag_badge.clear();
+                vm_.sidebar_drop_index = -1;
+                SetDragVisualFeedback({});
+                Invalidate();
+                return DROPEFFECT_NONE;
+            }
+            PickerPlacesDrop target;
+            target.destination = dest;
+            target.effect = DROPEFFECT_COPY;
+            ShowFilesystemDrop(target, point);
+            return DROPEFFECT_COPY;
+        };
+        callbacks.virtual_drop = [this](const std::vector<std::wstring>& names,
+                                        std::vector<VirtualDropItem> items, IDataObject* data,
+                                        POINT point, DWORD keys, DWORD allowed) -> DWORD {
+            incoming_dropzone_sources_.clear();
+            tray_drop_armed_ = false;
+            shake_detector_.Reset();
+            vm_.drag_badge.clear();
+            vm_.sidebar_drop_index = -1;
+            SetDragVisualFeedback({});
+            Invalidate();
+            if (!(allowed & DROPEFFECT_COPY) || !data || items.empty() || InArchive() || !IncomingFilesReady()) {
+                return DROPEFFECT_NONE;
+            }
+            if (DropOnListBlank(point) && CanUseVirtualIncoming(names) &&
+                std::none_of(items.begin(), items.end(), [](const VirtualDropItem& it) { return it.is_dir; })) {
+                const std::wstring stage_dir = CreateVirtualPickerStageDir();
+                if (stage_dir.empty()) return DROPEFFECT_NONE;
+                std::vector<std::wstring> created;
+                if (!ops::ExtractVirtualFileDropSync(data, std::move(items), stage_dir, &created) ||
+                    created.empty() || !CanUseIncoming(created, false)) {
+                    RemoveVirtualPickerStageSession(stage_dir);
+                    return DROPEFFECT_NONE;
+                }
+                queued_use_files_ = std::move(created);
+                if (!PostMessageW(hwnd_, kPickerDropMessage, 0, 0)) {
+                    queued_use_files_.clear();
+                    RemoveVirtualPickerStageSession(stage_dir);
+                    return DROPEFFECT_NONE;
+                }
+                return DROPEFFECT_COPY;
+            }
+            const auto hit = HitAt(static_cast<float>(point.x), static_cast<float>(point.y));
+            const size_t top_count = CountUniqueVirtualTopLevel(names);
+            if (top_count > 0) {
+                const size_t probe_count = (std::min)(top_count, picker_places::kMaxStageTrayItems + 1);
+                std::vector<picker_places::StarredItem> probe(probe_count, {L"virtual", 1, {}});
+                const auto place_target = ResolvePickerPlacesDrop(vm_, pulse_places_, hit.main, probe, keys);
+                if (place_target.tray) {
+                    if (place_target.effect == DROPEFFECT_NONE) {
+                        chrome_.notice = l10n::Get(l10n::StringId::PickerTrayStageUnavailable);
+                        Invalidate();
+                        return DROPEFFECT_NONE;
+                    }
+                    const std::wstring stage_dir = CreateVirtualPickerStageDir();
+                    if (stage_dir.empty()) return DROPEFFECT_NONE;
+                    std::vector<std::wstring> created;
+                    if (!ops::ExtractVirtualFileDropSync(data, std::move(items), stage_dir, &created) ||
+                        created.empty()) {
+                        RemoveVirtualPickerStageSession(stage_dir);
+                        return DROPEFFECT_NONE;
+                    }
+                    const bool okay = StagePathsToTray(created);
+                    if (!okay) {
+                        RemoveVirtualPickerStageSession(stage_dir);
+                        chrome_.notice = l10n::Get(l10n::StringId::PickerTrayStageUnavailable);
+                    }
+                    Invalidate();
+                    return okay ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+                }
+            }
+            const std::wstring dest = ResolvePhysicalDropFolder(point, false);
+            if (dest.empty() || !IsExistingPickerDirectoryOnDisk(dest)) return DROPEFFECT_NONE;
+            const bool reload_current = !current_.empty() && SamePickerPath(current_, dest);
+            if (reload_current) virtual_reload_dir_ = current_;
+            const HWND target_hwnd = hwnd_;
+            const auto alive = virtual_drop_alive_;
+            const bool queued = ops::QueueVirtualFileDrop(
+                dest, data, std::move(items),
+                [target_hwnd, alive, reload_current](bool ok, std::vector<std::wstring>) {
+                    if (ok && reload_current && alive &&
+                        alive->load(std::memory_order_acquire) && target_hwnd) {
+                        PostMessageW(target_hwnd, kVirtualDropReloadMessage, 0, 0);
+                    }
+                });
+            if (!queued && reload_current) virtual_reload_dir_.clear();
+            return queued ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+        };
+        callbacks.bandizip_fast_drag_over = [this](POINT point, DWORD, DWORD allowed) -> DWORD {
+            if (!(allowed & DROPEFFECT_COPY)) return DROPEFFECT_NONE;
+            const std::wstring dest = ResolveBandizipFastDestination(point);
+            if (dest.empty()) {
+                vm_.drag_badge.clear();
+                vm_.sidebar_drop_index = -1;
+                SetDragVisualFeedback({});
+                Invalidate();
+                return DROPEFFECT_NONE;
+            }
+            PickerPlacesDrop target;
+            target.destination = dest;
+            target.effect = DROPEFFECT_COPY;
+            ShowFilesystemDrop(target, point);
+            return DROPEFFECT_COPY;
+        };
+        callbacks.bandizip_fast_drop = [this](POINT point, DWORD, DWORD allowed) -> std::wstring {
+            vm_.drag_badge.clear();
+            vm_.sidebar_drop_index = -1;
+            SetDragVisualFeedback({});
+            Invalidate();
+            if (!(allowed & DROPEFFECT_COPY)) return {};
+            const std::wstring dest = ResolveBandizipFastDestination(point);
+            if (dest.empty() || !IsExistingPickerDirectoryOnDisk(dest)) return {};
+            if (!current_.empty() && SamePickerPath(current_, dest)) {
+                ScheduleExternalExtractReload(current_);
+            }
+            return dest;
+        };
+        callbacks.resolve_direct_drop_folder = [this](POINT point, DWORD keys, DWORD allowed) -> std::wstring {
+            if (!(allowed & DROPEFFECT_COPY) || right_file_drag_ || (keys & MK_RBUTTON)) return {};
+            if ((mode_ == PickerMode::File || mode_ == PickerMode::Image) && DropOnListBlank(point)) return {};
+            const std::wstring dest = ResolvePhysicalDropFolder(point, false);
+            if (dest.empty()) return {};
+            const std::wstring normalized = NormalizeSevenZipTargetDir(dest);
+            if (normalized.empty()) return {};
+            if (!current_.empty() && SamePickerPath(current_, dest) &&
+                (keys & (MK_LBUTTON | MK_RBUTTON)) == 0) {
+                ScheduleExternalExtractReload(current_);
+            }
+            return normalized;
         };
         ole_drop_.Register(hwnd_, std::move(callbacks));
     }
@@ -3114,6 +3675,7 @@ private:
             }
         }
         vm_.sidebar.push_back(std::move(pc));
+        ApplyGroupOrder();
         FilterPickerHiddenPlaces(vm_, HiddenPlacesOnly());
         int hidden_groups = 0;
         for (auto& group : vm_.sidebar) {
@@ -3216,6 +3778,8 @@ private:
         chrome_.tray_remove_text = l10n::Get(l10n::StringId::PickerTrayRemoveAfterOpen);
         vm_.dark = dark_;
         vm_.focused = GetForegroundWindow() == hwnd_;
+        vm_.sidebar_group_drag_id = group_drag_.active ? group_drag_.id : -1;
+        vm_.sidebar_group_gap_line_y = group_drag_.active ? group_drag_.gap_y : 0.0f;
         vm_.can_go_back = history_.CanGoBack();
         vm_.can_go_forward = history_.CanGoForward();
         vm_.tray_deck.hidden = true;
@@ -3339,16 +3903,24 @@ private:
         // Paint for the material DWM actually gave the window (see ApplyBackdrop).
         vm_.window_effect = !backdrop_enabled_ ? WindowEffect::None : IsAcrylicBackdrop(hwnd_) ? WindowEffect::Acrylic :
             spec_.window_effect == WindowEffect::Mica ? WindowEffect::Mica : WindowEffect::MicaAlt;
-        vm_.address_searching = searching_;
-        vm_.address_editing = searching_ ? true : address_editing_;
+        // 搜索或跳转: one box. Idle it is the search field right of the breadcrumb;
+        // active (Ctrl+K/F/E/L, a click) it spans the address row with the folder as
+        // its scope chip, and the hosted path edit takes the input.
+        const bool unified_box = searching_ || address_editing_;
+        renderer_.SetSearchSpansAddress(unified_box);
+        vm_.address_searching = unified_box;
+        vm_.address_editing = unified_box;
         vm_.address_search_current = true;
         vm_.address_search_content = false;
-        vm_.address_search_text = search_text_;
-        vm_.address_search_placeholder = current_.empty() || picker_shell::IsParsingName(current_)
-            ? l10n::Get(l10n::StringId::Search)
-            : FillPickerText(l10n::Get(l10n::StringId::PickerSearchFolder), PickerLeafName(current_));
-        vm_.address_search_has_text = !search_text_.empty();
-        vm_.address_search_scope_label = l10n::Get(l10n::StringId::ThisFolder).c_str();
+        vm_.address_search_text = address_editing_ && path_edit_ ? ReadEdit(path_edit_) : search_text_;
+        vm_.address_search_placeholder = l10n::Get(l10n::StringId::PickerSearchOrJump);
+        vm_.address_search_has_text = !vm_.address_search_text.empty();
+        {
+            std::wstring scope = current_.empty() ? l10n::Get(l10n::StringId::ThisPc)
+                : picker_shell::IsParsingName(current_) ? std::wstring() : PickerLeafName(current_);
+            if (scope.empty()) scope = l10n::Get(l10n::StringId::ThisFolder);
+            vm_.address_search_scope_label = scope.c_str();
+        }
         BuildSidebar();
 
         PaneViewModel& pane = vm_.pane;
@@ -3425,6 +3997,17 @@ private:
         pane.marquee_rect = marquee_.active ? marquee_.Rect(scroll_, renderer_.PaneListRect(pane, PaneBounds()), ScrollX()) : D2D1_RECT_F{};
         pane.selected_indices = &selected_set_;
         pane.selected_count = static_cast<int>(selected_set_.size());
+        pane.row_checkable = nullptr;
+        pane.checkable_count = pane.checked_count = -1;
+        if (allow_multiselect_) {
+            pane.row_checkable = [this](int source) { return RowCheckable(source); };
+            pane.checkable_count = pane.checked_count = 0;
+            for (int i = 0; i < static_cast<int>(entries_.size()); ++i) {
+                if (!RowCheckable(i)) continue;
+                ++pane.checkable_count;
+                if (selected_set_.contains(i)) ++pane.checked_count;
+            }
+        }
         pane.rename_index = rename_path_.empty() ? -1 : rename_index_;
         pane.rename_text = rename_edit_ && !rename_path_.empty() ? ReadEdit(rename_edit_) : std::wstring();
         pane.view_mode = view_mode_;
@@ -3442,8 +4025,9 @@ private:
         pane.banner_kind = error_.empty() ? 0 : 3;
         pane.banner_title.clear();
         pane.banner_message = error_;
-        pane.hover_index = vm_.hover_region == static_cast<int>(HitTestResult::Row)
-                               ? vm_.hover_control_index : -1;
+        const bool row_hover = vm_.hover_region == static_cast<int>(HitTestResult::Row) ||
+                               vm_.hover_region == static_cast<int>(HitTestResult::RowCheck);
+        pane.hover_index = row_hover ? vm_.hover_control_index : -1;
         vm_.breadcrumb_hover = vm_.hover_region == static_cast<int>(HitTestResult::BreadcrumbSegment)
                                    ? vm_.hover_control_index : -1;
 
@@ -3470,11 +4054,9 @@ private:
                 selection_tag_indices_.push_back(-1 - static_cast<int>(k));  // negative: a basket file
             }
             std::vector<int> sorted(selected_set_.begin(), selected_set_.end()); std::sort(sorted.begin(), sorted.end());
-            for (int index : sorted) if (index >= 0 && index < static_cast<int>(entries_.size())) {
+            for (int index : sorted) if (RowCheckable(index)) {
                 const auto& entry = entries_[static_cast<size_t>(index)];
-                if (entry.kind != PickerEntryKind::Folder && entry.kind != PickerEntryKind::Drive) {
-                    append_selection(entry.name, entry.path); selection_tag_indices_.push_back(index);
-                }
+                append_selection(entry.name, entry.path); selection_tag_indices_.push_back(index);
             }
         }
         chrome_.primary_enabled = legacy_browse_ok_ && !new_folder_draft_ && !chrome_.overwrite_pending && !waiting_ && !validating_ && !chosen_.empty() && !save_name_invalid_ && !chrome_.live_conflict;
@@ -3773,6 +4355,8 @@ private:
     }
     void CreateEdits() {
         path_edit_ = MakeEdit(kPathEditId, L"");
+        if (path_edit_) SendMessageW(path_edit_, EM_SETCUEBANNER, TRUE,
+            reinterpret_cast<LPARAM>(l10n::Get(l10n::StringId::PickerSearchOrJumpHint).c_str()));
         {
             filename_edit_ = MakeEdit(kFilenameEditId, filename_text_.c_str());
             if (filename_edit_) SendMessageW(filename_edit_, EM_SETCUEBANNER, TRUE,
@@ -3939,7 +4523,10 @@ private:
     void PlaceEdits() {
         if (!compositor_.Dc()) return;
         const float w = RendererWidth();
-        PlaceOneEdit(path_edit_, renderer_.AddressBarRect(w), address_editing_ && !searching_);
+        // The box's input slot: right of the scope chip, left of the Esc / clear slot.
+        renderer_.SetSearchSpansAddress(address_editing_ || searching_);
+        PlaceOneEdit(path_edit_, renderer_.AddressSearchLayoutFor(renderer_.SearchBarRect(w)).input,
+                     address_editing_ && !searching_, 0.0f);
         PlaceOneEdit(search_edit_, LayoutAddressSearch(renderer_.SearchBarRect(w), scale_).input,
                      searching_, 0.0f);
         PlaceOneEdit(filename_edit_, chrome_layout_.filename, chrome_.selected_names.empty());
@@ -3955,16 +4542,30 @@ private:
             PlaceOneEdit(custom_edits_[i],rect,(state&2)!=0 && rect.top>=panel.top && rect.bottom<=panel.bottom);
         }
     }
-    void BeginAddressEdit() {
+    // Ctrl+L / F4 / Alt+D: the box with this folder's path and a trailing separator,
+    // all selected (HTML: Ctrl+L fills in the path), so typing replaces it and
+    // End + a name goes below it.
+    std::wstring AddressEditText() const {
+        std::wstring text = DisplayPath(current_);
+        if (!current_.empty() && !InArchive() && !picker_shell::IsParsingName(current_) &&
+            !text.empty() && text.back() != L'\\' && text.back() != L'/')
+            text += L'\\';
+        return text;
+    }
+    void BeginAddressEdit() { BeginAddressEdit(AddressEditText()); }
+    // 搜索或跳转: one box over the breadcrumb for typed paths, places everywhere
+    // and this folder's names.
+    void BeginAddressEdit(const std::wstring& text) {
         if (!path_edit_) return;
         if (searching_) ExitSearch();
         address_editing_ = true;
         setting_edits_ = true;
-        SetWindowTextW(path_edit_, DisplayPath(current_).c_str());
+        SetWindowTextW(path_edit_, text.c_str());
         setting_edits_ = false;
         PlaceEdits();
         SetFocus(path_edit_);
         SendMessageW(path_edit_, EM_SETSEL, 0, -1);
+        UpdateJump();  // the places to go to, before anything is typed
         Invalidate();
     }
 
@@ -4002,18 +4603,53 @@ private:
         Invalidate();
     }
 
+    // Ctrl+K / F / E and the search box open the same box as Ctrl+L, empty or with
+    // the name filter already applied: typing finds places everywhere and filters
+    // this folder's list at the same time (HTML 统一“搜索或跳转”).
     void BeginSearch() {
-        if (!search_edit_) return;
-        EndAddressEdit(false);
-        searching_ = true;
-        PlaceEdits();
-        SetFocus(search_edit_);
-        SendMessageW(search_edit_, EM_SETSEL, 0, -1);
-        Invalidate();
+        BeginAddressEdit(search_text_);
+    }
+
+    // The list follows a typed name (the toolbar search box shows it, with ✕); a
+    // typed location or an emptied box lifts the filter again.
+    void SyncJumpFilter(const std::wstring& text) {
+        if (text == search_text_) return;
+        search_text_ = text;
+        setting_edits_ = true;
+        if (search_edit_) SetWindowTextW(search_edit_, text.c_str());
+        setting_edits_ = false;
+        // WM_TIMER is not generated while paint stays pending (a focused painted edit);
+        // the due time lets paint or any other tick apply it.
+        search_due_ = GetTickCount64() + 180;
+        SetTimer(hwnd_, kSearchTimer, 180, nullptr);
+    }
+
+    // A row picked in the panel acts now: a filter still waiting for its debounce
+    // would reload the list under the navigation or new folder it starts.
+    void CancelPendingNameFilter() {
+        KillTimer(hwnd_, kSearchTimer);
+        search_due_ = 0;
+        if (options_.search == search_text_) return;
+        search_text_ = options_.search;
+        setting_edits_ = true;
+        if (search_edit_) SetWindowTextW(search_edit_, search_text_.c_str());
+        setting_edits_ = false;
+    }
+
+    void ClearNameFilter() {
+        KillTimer(hwnd_, kSearchTimer);
+        search_text_.clear();
+        setting_edits_ = true;
+        if (search_edit_) SetWindowTextW(search_edit_, L"");
+        setting_edits_ = false;
+        if (options_.search.empty()) return;
+        options_.search.clear();
+        options_.search_match = {};
+        Reload();
     }
 
     void ExitSearch() {
-        if (!searching_) return;
+        if (!searching_ && search_text_.empty() && options_.search.empty()) return;
         KillTimer(hwnd_, kSearchTimer);
         searching_ = false;
         search_text_.clear();
@@ -4024,6 +4660,7 @@ private:
         FocusList();
         if (!options_.search.empty()) {
             options_.search.clear();
+            options_.search_match = {};
             Reload();
         }
         Invalidate();
@@ -4031,8 +4668,15 @@ private:
 
     void ApplySearchNow() {
         KillTimer(hwnd_, kSearchTimer);
+        search_due_ = 0;
         if (options_.search == search_text_) return;
         options_.search = search_text_;
+        options_.search_match = {};
+        // The list keeps what the jump panel calls a match, pinyin initials included.
+        if (!search_text_.empty())
+            options_.search_match = [query = search_text_, pinyin = JumpPinyin()](std::wstring_view name) {
+                return app::JumpMatchRank(name, query, pinyin) >= 0;
+            };
         Reload();
     }
 
@@ -4132,6 +4776,13 @@ private:
                 if (wparam == VK_RETURN || wparam == VK_ESCAPE) { self->EndRename(wparam == VK_RETURN); return 0; }
             }
             self->DismissHover();
+            if (hwnd == self->path_edit_ && wparam == VK_ESCAPE && self->address_editing_) {
+                // HTML: Esc clears the box first (the panel and the name filter follow
+                // EN_CHANGE), then leaves it for the breadcrumb.
+                if (GetWindowTextLengthW(hwnd) > 0) SetWindowTextW(hwnd, L"");
+                else self->EndAddressEdit(true);
+                return 0;
+            }
             if (hwnd == self->path_edit_ && self->JumpKey(wparam)) return 0;
             if (self->HandleViewKey(wparam)) return 0;
             if (wparam == VK_RETURN) {
@@ -4817,18 +5468,42 @@ private:
         Invalidate();
     }
     // ---- jump panel (HTML 输入跳转) --------------------------------------------
+    // The panel opens with the address row: untouched text lists the places worth
+    // going to, a typed folder path lists what that folder holds, and any other
+    // text finds places by name (pinyin, path fragments), best match first.
     static bool JumpLooksLikePath(const std::wstring& text) {
         return text.find_first_of(L"\\/:") != std::wstring::npos || (!text.empty() && (text[0] == L'%' || text[0] == L'.'));
+    }
+    // A location rather than a name: "D:\…", "\\server\…", "%USERPROFILE%\…", ".\…".
+    // "项目\jg" stays a name query; its head is matched against parent folders.
+    static bool JumpTypedLocation(const std::wstring& text) {
+        if (text.size() >= 2 && text[1] == L':' && IsCharAlphaW(text[0])) return true;
+        return text.rfind(L"\\\\", 0) == 0 || (!text.empty() && (text[0] == L'%' || text[0] == L'.'));
     }
     static bool JumpMatches(std::wstring hay, std::wstring query) {
         CharLowerBuffW(hay.data(), static_cast<DWORD>(hay.size()));
         CharLowerBuffW(query.data(), static_cast<DWORD>(query.size()));
         return hay.find(query) != std::wstring::npos;
     }
+    bool JumpPinyin() const { return pulse_places_.jump_policy_available && pulse_places_.pinyin; }
     bool JumpMatchesFolder(const std::wstring& name, const std::wstring& path, const std::wstring& query) const {
         if (JumpMatches(name, query) || JumpMatches(path, query)) return true;
-        return pulse_places_.jump_policy_available && pulse_places_.pinyin &&
-            !app::RankJumpFolders({{path, name}}, query, true, 1).empty();
+        return app::JumpMatchRank(path, query, JumpPinyin(), name) >= 0;
+    }
+    bool JumpForgotten(const std::wstring& path) const {
+        if (!common_forget_.path.empty() && SamePickerPath(common_forget_.path, path)) return true;
+        return std::any_of(common_forgotten_.begin(), common_forgotten_.end(), [&](const auto& gone) { return SamePickerPath(gone, path); });
+    }
+    // Only this program's own history can be forgotten; open tabs and pins are not ours to drop.
+    bool JumpForgettable(const std::wstring& path) const {
+        if (!spec_.forget_recent_place || path.empty()) return false;
+        if (!spec_.last_location.path.empty() && SamePickerPath(spec_.last_location.path, path)) return true;
+        return std::any_of(spec_.app_recent_places.begin(), spec_.app_recent_places.end(),
+            [&](const auto& place) { return SamePickerPath(place.path, path); });
+    }
+    std::wstring JumpPulseCurrent() const {
+        picker_user_storage::Path parsed;
+        return picker_user_storage::Parse(pulse_places_.current, parsed) ? parsed.value : std::wstring();
     }
     void CloseJump() {
         if (!jump_.open) return;
@@ -4837,18 +5512,26 @@ private:
         Invalidate();
     }
     void UpdateJump() {
-        const std::wstring query = path_edit_ ? ReadEdit(path_edit_) : std::wstring();
-        const bool keep_selection = query == jump_.query && jump_.selected >= 0 && static_cast<size_t>(jump_.selected) < jump_.rows.size();
+        const std::wstring text = path_edit_ ? ReadEdit(path_edit_) : std::wstring();
+        const bool same_text = text == jump_text_;
+        const bool keep_selection = same_text && jump_.selected >= 0 && static_cast<size_t>(jump_.selected) < jump_.rows.size();
+        const bool keep_unselected = same_text && jump_.open && jump_.selected < 0;
         const auto selected_path = keep_selection ? jump_.rows[static_cast<size_t>(jump_.selected)].path : std::wstring();
-        jump_.rows.clear(); jump_.selected = 0; jump_.hover = -1; jump_.query = query;
-        jump_.open = address_editing_ && !query.empty() && !JumpLooksLikePath(query);
+        jump_text_ = text;
+        jump_.rows.clear(); jump_.selected = 0; jump_.hover = -1; jump_.forget_hover = -1; jump_.query.clear();
+        jump_create_name_.clear();
+        jump_.open = address_editing_;
         if (!jump_.open) { Invalidate(); return; }
+        const bool starter = text.empty() || text == DisplayPath(current_) || text == AddressEditText();
+        const bool location = !starter && JumpTypedLocation(text);
         using I = l10n::StringId;
         jump_.titles[kJumpOpen] = l10n::Get(I::PickerOpenFolders);
         jump_.titles[kJumpRecent] = spec_.host_app_name.empty() ? l10n::Get(I::Recent)
             : FillPickerText(l10n::Get(I::PickerJumpRecent), spec_.host_app_name);
         jump_.titles[kJumpFavorite] = l10n::Get(I::StarredItems);
         jump_.titles[kJumpEverywhere] = l10n::Get(spec_.jump_index_status == 1 ? I::PickerJumpUserIndex : I::PickerJumpEverywhere);
+        jump_.titles[kJumpBest] = l10n::Get(I::GlobalSearchBestMatch);
+        jump_.titles[kJumpDirect] = l10n::Get(I::PickerJumpDirectPath);
         jump_.empty_text = l10n::Get(I::PickerJumpNoMatch);
         jump_.hints[0] = l10n::Get(I::PickerJumpHintPick);
         jump_.hints[1] = l10n::Get(I::PickerJumpHintEnter);
@@ -4856,63 +5539,309 @@ private:
         jump_.hints[3] = mode_ == PickerMode::Save ? l10n::Get(I::PickerJumpHintSaveHere) : std::wstring();
         jump_.hints[4] = l10n::Get(I::PickerJumpHintBack);
         jump_.foot_note = l10n::Get(I::PickerJumpNote);
+        jump_.action_folder = l10n::Get(I::DialogJumpGoHere);
+        jump_.action_file = mode_ == PickerMode::File || mode_ == PickerMode::Image
+            ? l10n::Get(I::DialogJumpFillOpen) : l10n::Get(I::DialogJumpGoHere);
+        for (auto& detail : jump_.group_details) detail.clear();
+        jump_.index_notice.clear(); jump_.index_action_text.clear();
+        const auto add = [this](PickerJumpRow row) {
+            if (row.path.empty() || JumpForgotten(row.path)) return;
+            for (const auto& shown : jump_.rows) if (SamePickerPath(shown.path, row.path)) return;
+            if (row.group != kJumpCreate) row.forgettable = JumpForgettable(row.path);
+            jump_.rows.push_back(std::move(row));
+        };
+        const auto pulse_current = JumpPulseCurrent();
         const auto open_folders = OpenFolders();
-        for (size_t i = 0; i < open_folders.size(); ++i) {
+        const auto open_row = [&](size_t i) {
             const auto& folder = open_folders[i];
-            const auto name = FolderLabel(folder);
-            if (!JumpMatchesFolder(name, folder.path, query)) continue;
             PickerJumpRow row;
-            row.group = kJumpOpen; row.name = name; row.path = folder.path; row.window = folder.explorer;
+            row.group = kJumpOpen; row.name = FolderLabel(folder); row.path = folder.path; row.window = folder.explorer;
             row.note = l10n::Get(folder.explorer ? I::PickerExplorerSource : I::PickerJumpPulseTab);
             if (i < 9) row.key = L"Alt+" + std::to_wstring(i + 1);
-            jump_.rows.push_back(std::move(row));
-        }
-        if (!spec_.last_location.path.empty()) {
-            const auto name = FolderLabel(spec_.last_location);
-            if (JumpMatchesFolder(name, spec_.last_location.path, query))
-                jump_.rows.push_back({kJumpRecent, name, spec_.last_location.path, spec_.last_location_source});
-        }
-        if (spec_.jump_search) {
-            std::vector<PickerJumpResult> found;
-            try { found = spec_.jump_search(query); } catch (...) { found.clear(); }
-            for (auto& result : found) {
-                if (result.path.empty()) continue;
-                PickerJumpRow row;
-                row.group = std::clamp(result.group, static_cast<int>(kJumpRecent), static_cast<int>(kJumpEverywhere));
-                row.name = result.name.empty() ? PickerLeafName(result.path) : result.name;
-                row.path = std::move(result.path); row.note = std::move(result.note); row.file = result.file;
-                jump_.rows.push_back(std::move(row));
+            if (!pulse_current.empty() && SamePickerPath(folder.path, pulse_current)) {
+                row.note = l10n::Get(I::DialogJumpChipCurrent); row.key = L"Ctrl+G";
             }
-            std::stable_sort(jump_.rows.begin(), jump_.rows.end(), [](const PickerJumpRow& a, const PickerJumpRow& b) { return a.group < b.group; });
+            return row;
+        };
+        const auto recent_detail = [this](const std::wstring& path) {
+            if (!spec_.last_location.path.empty() && SamePickerPath(spec_.last_location.path, path)) return spec_.last_location_source;
+            for (const auto& place : spec_.app_recent_places) if (SamePickerPath(place.path, path)) return place.detail;
+            return std::wstring();
+        };
+        bool pending = false;
+        if (starter) {
+            // Nothing typed yet: Pulse's current folder (Ctrl+G), the open folders, this
+            // program's places and Quick access. Nothing is preselected, so Enter still
+            // submits the address text exactly as before.
+            if (!pulse_current.empty() && std::none_of(open_folders.begin(), open_folders.end(),
+                    [&](const auto& folder) { return SamePickerPath(folder.path, pulse_current); })) {
+                PickerJumpRow row;
+                row.group = kJumpOpen; row.name = PickerLeafName(pulse_current); row.path = pulse_current;
+                row.note = l10n::Get(I::DialogJumpChipCurrent); row.key = L"Ctrl+G";
+                add(std::move(row));
+            }
+            for (size_t i = 0; i < open_folders.size(); ++i) add(open_row(i));
+            for (const auto& common : CommonRows()) {
+                PickerJumpRow row;
+                row.group = kJumpRecent; row.path = common.path;
+                row.name = common.label.empty() ? PickerLeafName(common.path) : common.label;
+                row.note = recent_detail(common.path);
+                if (row.note.empty()) row.note = common.hint;
+                add(std::move(row));
+            }
+            size_t pinned = 0;
+            for (const auto& entry : pulse_places_.folders) {
+                if (!entry.pinned || pinned >= 6) continue;
+                picker_user_storage::Path parsed;
+                if (!picker_user_storage::Parse(entry.path, parsed)) continue;
+                PickerJumpRow row;
+                row.group = kJumpFavorite; row.path = parsed.value;
+                row.name = entry.label.empty() ? PickerLeafName(parsed.value) : entry.label;
+                add(std::move(row)); ++pinned;
+            }
+            jump_.selected = -1;
+            if (text.empty()) SyncJumpFilter({});  // emptied: the whole folder again
+        } else if (location) {
+            SyncJumpFilter({});
+            // A full path or %ENV% (HTML 直接路径): pinned first and preselected. Enter
+            // still submits the typed text through the address row's own validation.
+            if (text[0] != L'.') {
+                std::wstring direct = text;
+                if (text.find(L'%') != std::wstring::npos) {
+                    wchar_t expanded[MAX_PATH * 2]{};
+                    const DWORD length = ExpandEnvironmentStringsW(text.c_str(), expanded, static_cast<DWORD>(std::size(expanded)));
+                    direct = length > 0 && length <= std::size(expanded) ? std::wstring(expanded) : std::wstring();
+                }
+                const bool drive = direct.size() >= 3 && direct[1] == L':' && IsCharAlphaW(direct[0]) && (direct[2] == L'\\' || direct[2] == L'/');
+                if (drive || (direct.size() > 2 && direct.rfind(L"\\\\", 0) == 0)) {
+                    PickerJumpRow row;
+                    row.group = kJumpDirect; row.path = direct;
+                    row.name = PickerLeafName(direct);
+                    if (row.name.empty()) row.name = direct;
+                    if (direct != text) row.note = text;
+                    add(std::move(row));
+                }
+            }
+            // A typed folder: list what it holds. Only the folder already listed in the
+            // dialog is read (no disk work here); Tab goes into a folder and lists it.
+            const auto cut = text.find_last_of(L"\\/");
+            std::wstring head = cut == std::wstring::npos ? std::wstring() : text.substr(0, cut);
+            const std::wstring tail = cut == std::wstring::npos ? text : text.substr(cut + 1);
+            if (head.size() == 2 && head[1] == L':') head += L'\\';
+            if (!head.empty() && head[0] == L'%') {
+                wchar_t expanded[MAX_PATH * 2]{};
+                const DWORD length = ExpandEnvironmentStringsW(head.c_str(), expanded, static_cast<DWORD>(std::size(expanded)));
+                if (length > 0 && length <= std::size(expanded)) head = expanded;
+            }
+            jump_.query = tail;
+            const bool here = !head.empty() && !current_.empty() && (SamePickerPath(head, current_) || head == DisplayPath(current_));
+            if (here) {
+                jump_.titles[kJumpEverywhere] = PickerLeafName(current_);
+                if (waiting_) pending = true;
+                std::vector<app::JumpCandidate> candidates;
+                std::vector<size_t> source;
+                for (size_t i = 0; i < entries_.size() && !waiting_; ++i) {
+                    const auto& entry = entries_[i];
+                    const bool folder = entry.kind == PickerEntryKind::Folder || entry.kind == PickerEntryKind::Drive;
+                    const bool file = entry.kind == PickerEntryKind::File || entry.kind == PickerEntryKind::Image;
+                    if (!folder && (!file || mode_ == PickerMode::Folder)) continue;
+                    candidates.push_back({entry.path, entry.name});
+                    source.push_back(i);
+                }
+                std::vector<size_t> picked;
+                if (tail.empty()) for (size_t i = 0; i < candidates.size() && i < 40; ++i) picked.push_back(i);
+                else picked = app::RankJumpFolders(candidates, tail, JumpPinyin(), 40);
+                bool exact = false;
+                for (size_t at : picked) {
+                    const auto& entry = entries_[source[at]];
+                    PickerJumpRow row;
+                    row.group = kJumpEverywhere; row.name = entry.name; row.path = entry.path;
+                    row.file = !(entry.kind == PickerEntryKind::Folder || entry.kind == PickerEntryKind::Drive);
+                    if (!tail.empty() && _wcsicmp(entry.name.c_str(), tail.c_str()) == 0) exact = true;
+                    add(std::move(row));
+                }
+                if (!tail.empty() && !exact && tail.find_first_of(L"\\/") == std::wstring::npos &&
+                    !picker_navigation::IsComputerPath(current_)) {
+                    PickerJumpRow create;
+                    create.group = kJumpCreate;
+                    create.name = FillPickerText(FillFolderText(l10n::Get(I::PickerJumpCreate), PickerLeafName(current_)), tail);
+                    create.path = current_ + (current_.back() == L'\\' ? L"" : L"\\") + tail;
+                    create.key = L"Ctrl+Shift+Enter";
+                    jump_create_name_ = tail;
+                    jump_.rows.push_back(std::move(create));
+                }
+            } else if (!head.empty()) {
+                // Another folder: the places Pulse already knows inside it.
+                auto prefix = head;
+                if (prefix.back() != L'\\') prefix += L'\\';
+                const auto inside = [&](const std::wstring& path, const std::wstring& name) {
+                    return path.size() > prefix.size() && _wcsnicmp(path.c_str(), prefix.c_str(), prefix.size()) == 0 &&
+                        (tail.empty() || app::JumpMatchRank(path, tail, JumpPinyin(), name) >= 0);
+                };
+                for (size_t i = 0; i < open_folders.size(); ++i)
+                    if (inside(open_folders[i].path, FolderLabel(open_folders[i]))) add(open_row(i));
+                for (const auto& common : CommonRows()) {
+                    const auto name = common.label.empty() ? PickerLeafName(common.path) : common.label;
+                    if (!inside(common.path, name)) continue;
+                    PickerJumpRow row;
+                    row.group = kJumpRecent; row.name = name; row.path = common.path; row.note = recent_detail(common.path);
+                    add(std::move(row));
+                }
+                for (const auto& entry : pulse_places_.folders) {
+                    if (!entry.pinned) continue;
+                    picker_user_storage::Path parsed;
+                    if (!picker_user_storage::Parse(entry.path, parsed)) continue;
+                    const auto name = entry.label.empty() ? PickerLeafName(parsed.value) : entry.label;
+                    if (!inside(parsed.value, name)) continue;
+                    PickerJumpRow row;
+                    row.group = kJumpFavorite; row.name = name; row.path = parsed.value;
+                    add(std::move(row));
+                }
+            }
+            // Enter goes to the typed path; arrows pick a row.
+            jump_.selected = !jump_.rows.empty() && jump_.rows.front().group == kJumpDirect ? 0 : -1;
+        } else {
+            jump_.query = text;
+            const bool name_only = text.find_first_of(L"\\/") == std::wstring::npos;
+            SyncJumpFilter(name_only ? text : std::wstring());
+            const auto join = [](std::wstring note, const std::wstring& source) {
+                if (source.empty()) return note;
+                return note.empty() ? source : note + L" · " + source;
+            };
+            for (size_t i = 0; i < open_folders.size(); ++i) {
+                const auto row = open_row(i);
+                if (JumpMatchesFolder(row.name, row.path, text)) add(row);
+            }
+            if (!spec_.last_location.path.empty()) {
+                const auto name = FolderLabel(spec_.last_location);
+                if (JumpMatchesFolder(name, spec_.last_location.path, text))
+                    add({kJumpRecent, name, spec_.last_location.path, spec_.last_location_source});
+            }
+            if (spec_.jump_search) {
+                std::vector<PickerJumpResult> found;
+                try { found = spec_.jump_search(text); } catch (...) { found.clear(); }
+                const bool complete = spec_.jump_search_complete && spec_.jump_search_query == text;
+                pending = !complete;
+                if (found.empty() && !complete) {
+                    // The worker has not answered this text yet: keep the previous answer's
+                    // rows that still match instead of blinking the panel empty.
+                    for (const auto& previous : jump_found_) {
+                        const auto name = previous.name.empty() ? PickerLeafName(previous.path) : previous.name;
+                        if (JumpMatchesFolder(name, previous.path, text)) found.push_back(previous);
+                    }
+                } else {
+                    jump_found_ = found;
+                }
+                for (auto& result : found) {
+                    if (result.path.empty()) continue;
+                    PickerJumpRow row;
+                    row.group = std::clamp(result.group, static_cast<int>(kJumpRecent), static_cast<int>(kJumpEverywhere));
+                    row.name = result.name.empty() ? PickerLeafName(result.path) : result.name;
+                    row.path = std::move(result.path); row.note = std::move(result.note); row.file = result.file;
+                    // The source moves into the note: the caption now says why it matched.
+                    if (row.group == kJumpRecent && row.note.empty()) row.note = join(recent_detail(row.path), jump_.titles[kJumpRecent]);
+                    else if (row.group == kJumpFavorite) row.note = join(row.note, jump_.titles[kJumpFavorite]);
+                    add(std::move(row));
+                }
+            }
+            // 统一排名, as the jump bar: the closest name first whatever its source, ties
+            // in the order read (open, this program's most used, favorites, Pulse's
+            // recent). The index answers later and only appends, so the row picked
+            // with the arrows never moves under the pointer.
+            std::vector<std::pair<int, PickerJumpRow>> ranked, here;
+            std::vector<PickerJumpRow> indexed;
+            for (auto& row : jump_.rows) {
+                if (row.group == kJumpEverywhere) { indexed.push_back(std::move(row)); continue; }
+                int rank = app::JumpMatchRank(row.path, text, JumpPinyin(), row.name);
+                if (rank < 0) rank = JumpMatches(row.name, text) ? 3 : 7;
+                row.group = rank <= 3 ? kJumpName : rank <= 6 ? kJumpPinyin : kJumpPath;
+                ranked.push_back({rank, std::move(row)});
+            }
+            std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            // This folder's own names, from the listing already in memory (the list
+            // below is filtered by the same rule).
+            bool exact = false;
+            if (name_only && !current_.empty() && !waiting_) {
+                std::vector<app::JumpCandidate> candidates;
+                std::vector<size_t> source;
+                for (size_t i = 0; i < entries_.size(); ++i) {
+                    const auto& entry = entries_[i];
+                    const bool folder = entry.kind == PickerEntryKind::Folder || entry.kind == PickerEntryKind::Drive;
+                    const bool file = entry.kind == PickerEntryKind::File || entry.kind == PickerEntryKind::Image;
+                    if (!folder && (!file || mode_ == PickerMode::Folder)) continue;
+                    candidates.push_back({entry.path, entry.name});
+                    source.push_back(i);
+                }
+                for (size_t at : app::RankJumpFolders(candidates, text, JumpPinyin(), 8)) {
+                    const auto& entry = entries_[source[at]];
+                    if (_wcsicmp(entry.name.c_str(), text.c_str()) == 0) exact = true;
+                    if (std::any_of(ranked.begin(), ranked.end(), [&](const auto& known) { return SamePickerPath(known.second.path, entry.path); }))
+                        continue;
+                    PickerJumpRow row;
+                    row.group = kJumpHere; row.name = entry.name; row.path = entry.path;
+                    row.file = !(entry.kind == PickerEntryKind::Folder || entry.kind == PickerEntryKind::Drive);
+                    here.push_back({app::JumpMatchRank(entry.path, text, JumpPinyin(), entry.name), std::move(row)});
+                }
+            }
+            jump_.titles[kJumpName] = l10n::Get(I::PickerJumpMatchName);
+            jump_.titles[kJumpPinyin] = l10n::Get(I::PickerJumpMatchPinyin);
+            jump_.titles[kJumpPath] = l10n::Get(I::PickerJumpMatchPath);
+            jump_.titles[kJumpHere] = FillPickerText(l10n::Get(I::PickerJumpHere), PickerLeafName(current_));
+            // 最佳匹配: the closest known place or name here, so Enter takes it.
+            int best_rank = ranked.empty() ? 100 : ranked.front().first;
+            const bool best_here = !here.empty() && here.front().first >= 0 && here.front().first < best_rank;
+            if (best_here) best_rank = here.front().first;
+            const bool lifted = ranked.size() + here.size() >= 2 && best_rank <= 6;
+            jump_.rows.clear();
+            if (lifted) {
+                auto& best = best_here ? here.front().second : ranked.front().second;
+                best.group = kJumpBest;
+                jump_.rows.push_back(std::move(best));
+            }
+            for (size_t i = 0; i < ranked.size(); ++i)
+                if (!lifted || best_here || i != 0) jump_.rows.push_back(std::move(ranked[i].second));
+            for (size_t i = 0; i < here.size(); ++i)
+                if (!lifted || !best_here || i != 0) jump_.rows.push_back(std::move(here[i].second));
+            for (auto& row : indexed) jump_.rows.push_back(std::move(row));
+            if (!exact && name_only && !current_.empty() && !picker_navigation::IsComputerPath(current_)) {
+                PickerJumpRow create;
+                create.group = kJumpCreate;
+                create.name = FillPickerText(FillFolderText(l10n::Get(I::PickerJumpCreate), PickerLeafName(current_)), text);
+                create.path = current_ + (current_.back() == L'\\' ? L"" : L"\\") + text;
+                create.key = L"Ctrl+Shift+Enter";
+                jump_create_name_ = text;
+                jump_.rows.push_back(std::move(create));
+            }
+            // Enter takes the first row, never the 新建 row on its own (Ctrl+Shift+Enter does).
+            jump_.selected = !jump_.rows.empty() && jump_.rows.front().group != kJumpCreate ? 0 : -1;
         }
-        if (!current_.empty() && !picker_navigation::IsComputerPath(current_)) {
-            PickerJumpRow create;
-            create.group = kJumpCreate;
-            create.name = FillPickerText(FillFolderText(l10n::Get(I::PickerJumpCreate), PickerLeafName(current_)), query);
-            create.path = current_ + (current_.back() == L'\\' ? L"" : L"\\") + query;
-            create.key = L"Ctrl+Shift+Enter";
-            jump_.rows.push_back(std::move(create));
-        }
-        for (auto& detail : jump_.group_details) detail.clear();
         for (int group = 0; group < kJumpCreate; ++group) {
+            if (group == kJumpBest) continue;
             size_t count = 0;
             for (const auto& row : jump_.rows) if (row.group == group) ++count;
             if (count) jump_.group_details[group] = std::to_wstring(count);
         }
-        if (spec_.jump_search_complete && spec_.jump_search_query == query) {
+        if (!starter && !location && spec_.jump_search_complete && spec_.jump_search_query == text) {
             size_t count = 0;
             for (const auto& row : jump_.rows) if (row.group == kJumpEverywhere) ++count;
-            auto text = l10n::Get(I::PickerSearchResultSummary);
-            auto at = text.find(L"{count}");
-            if (at != text.npos) text.replace(at, 7, std::to_wstring(count));
-            at = text.find(L"{ms}");
-            if (at != text.npos) text.replace(at, 4, std::to_wstring(spec_.jump_search_elapsed_ms));
-            jump_.group_details[kJumpEverywhere] = std::move(text);
+            auto summary = l10n::Get(I::PickerSearchResultSummary);
+            auto at = summary.find(L"{count}");
+            if (at != summary.npos) summary.replace(at, 7, std::to_wstring(count));
+            at = summary.find(L"{ms}");
+            if (at != summary.npos) summary.replace(at, 4, std::to_wstring(spec_.jump_search_elapsed_ms));
+            jump_.group_details[kJumpEverywhere] = std::move(summary);
+        } else if (pending) {
+            jump_.group_details[kJumpEverywhere] = l10n::Get(I::DialogJumpSearching);
+            jump_.empty_text = l10n::Get(I::DialogJumpSearching);
         }
-        jump_.index_notice = spec_.jump_index_status == 1 ? l10n::Get(I::PickerJumpUserIndex) : std::wstring();
-        jump_.index_action_text = spec_.jump_index_status == 1 ? l10n::Get(I::PickerIndexLearn) : std::wstring();
+        if (!starter && !location) {
+            jump_.index_notice = spec_.jump_index_status == 1 ? l10n::Get(I::PickerJumpUserIndex) : std::wstring();
+            jump_.index_action_text = spec_.jump_index_status == 1 ? l10n::Get(I::PickerIndexLearn) : std::wstring();
+        }
+        if (keep_unselected) jump_.selected = -1;
         if (keep_selection) for (size_t i = 0; i < jump_.rows.size(); ++i)
             if (SamePickerPath(jump_.rows[i].path, selected_path)) { jump_.selected = static_cast<int>(i); break; }
+        if (jump_.selected >= static_cast<int>(jump_.rows.size())) jump_.selected = jump_.rows.empty() ? -1 : 0;
         Invalidate();
     }
     static std::wstring FillFolderText(std::wstring text, const std::wstring& folder) {
@@ -4920,25 +5849,79 @@ private:
         if (at != std::wstring::npos) text.replace(at, 8, folder);
         return text;
     }
-    void ActivateJumpRow(int index, bool save_here) {
+    // Drops one of this program's places from its history, like the sidebar's 移除.
+    void ForgetJumpRow(int index) {
+        if (index < 0 || static_cast<size_t>(index) >= jump_.rows.size()) return;
+        const auto& row = jump_.rows[static_cast<size_t>(index)];
+        if (!row.forgettable || !spec_.forget_recent_place) return;
+        const auto path = row.path;
+        try {
+            common_forgotten_.push_back(path);
+            std::erase_if(spec_.app_recent_places, [&](const auto& place) { return SamePickerPath(place.path, path); });
+            if (SamePickerPath(spec_.last_location.path, path)) { spec_.last_location = {}; spec_.last_location_source.clear(); }
+            spec_.forget_recent_place(path);
+        } catch (...) {}
+        std::erase_if(jump_found_, [&](const auto& result) { return SamePickerPath(result.path, path); });
+        SyncJumpStrip();
+        Relayout();
+        UpdateJump();
+        if (!jump_.rows.empty() && index < static_cast<int>(jump_.rows.size()) && jump_.rows[static_cast<size_t>(index)].group != kJumpCreate)
+            jump_.selected = index;
+        else if (!jump_.rows.empty() && jump_.selected >= 0)
+            jump_.selected = std::min(index, static_cast<int>(jump_.rows.size()) - 1);
+        Invalidate();
+    }
+    // Tab on a folder: go there and keep typing below it ("D:\项目\" lists 项目).
+    void ExpandJumpRow(const std::wstring& folder) {
+        if (folder.empty() || !path_edit_) return;
+        if (!SamePickerPath(folder, current_)) {
+            Navigate(folder, true);
+            if (!SamePickerPath(current_, folder)) return;  // refused: outside the root, or the host vetoed
+        }
+        BeginAddressEdit();
+        auto text = DisplayPath(current_);
+        if (!text.empty() && text.back() != L'\\') text += L'\\';
+        setting_edits_ = true;
+        SetWindowTextW(path_edit_, text.c_str());
+        setting_edits_ = false;
+        SendMessageW(path_edit_, EM_SETSEL, text.size(), text.size());
+        UpdateJump();
+    }
+    void ActivateJumpRow(int index, bool ctrl) {
         if (index < 0 || static_cast<size_t>(index) >= jump_.rows.size()) return;
         const PickerJumpRow row = jump_.rows[static_cast<size_t>(index)];
-        const auto query = jump_.query;
+        const auto create_name = jump_create_name_;
+        CancelPendingNameFilter();
+        if (row.group == kJumpDirect) { SubmitPath(); return; }
         CloseJump();
         EndAddressEdit(true);
         if (row.group == kJumpCreate) {
-            NewNamedFolder(query);
+            if (!create_name.empty()) NewNamedFolder(create_name);
             return;
+        }
+        if (row.file && !current_.empty() && SamePickerPath(PickerParent(row.path), current_)) {
+            // A file in this folder (在 … 中): pick it in the list; Enter fills and opens
+            // it like a file result elsewhere, Ctrl+Enter only selects it.
+            for (size_t i = 0; i < entries_.size(); ++i) if (SamePickerPath(entries_[i].path, row.path)) {
+                FocusList(); Select(static_cast<int>(i), false, false);
+                if (!ctrl && (mode_ == PickerMode::File || mode_ == PickerMode::Image)) OpenEntry(static_cast<int>(i));
+                return;
+            }
         }
         const auto destination = row.file ? PickerParent(row.path) : row.path;
         if (destination.empty()) return;
         const auto before = generation_;
         Navigate(destination, true, row.file ? row.path : std::wstring());
-        if (save_here && mode_ == PickerMode::Save && !row.file && waiting_ &&
-            generation_ != before && SamePickerPath(current_, destination)) {
+        const bool moved = waiting_ && generation_ != before && SamePickerPath(current_, destination);
+        if (ctrl && mode_ == PickerMode::Save && !row.file && moved) {
             // Resume through the normal save validator only after this listing commits.
             jump_save_generation_ = generation_;
             jump_save_filename_ = filename_text_;
+        } else if (!ctrl && row.file && moved && (mode_ == PickerMode::File || mode_ == PickerMode::Image)) {
+            // 填入并打开: once the folder lists with exactly this file selected, open it
+            // through the normal validation and FileOk path. Ctrl+Enter only selects it.
+            jump_open_generation_ = generation_;
+            jump_open_path_ = row.path;
         }
     }
     // Keys while the address row edits with the panel open; true when handled.
@@ -4946,11 +5929,19 @@ private:
         if (!jump_.open) return false;
         const int count = static_cast<int>(jump_.rows.size());
         if (key == VK_DOWN || key == VK_UP) {
-            if (count) jump_.selected = (jump_.selected + (key == VK_DOWN ? 1 : count - 1)) % count;
+            if (count) {
+                if (jump_.selected < 0) jump_.selected = key == VK_DOWN ? 0 : count - 1;
+                else jump_.selected = (jump_.selected + (key == VK_DOWN ? 1 : count - 1)) % count;
+            }
             Invalidate();
             return true;
         }
         if (key == VK_ESCAPE) { CloseJump(); return true; }
+        if (key == VK_DELETE && KeyDown(VK_SHIFT) && jump_.selected >= 0 && jump_.selected < count &&
+            jump_.rows[static_cast<size_t>(jump_.selected)].forgettable) {
+            ForgetJumpRow(jump_.selected);
+            return true;
+        }
         if (key == VK_RETURN) {
             const bool ctrl = KeyDown(VK_CONTROL), shift = KeyDown(VK_SHIFT);
             int index = jump_.selected;
@@ -4958,15 +5949,27 @@ private:
                 index = -1;
                 for (int i = 0; i < count; ++i) if (jump_.rows[static_cast<size_t>(i)].group == kJumpCreate) index = i;
             }
+            if (index < 0) {
+                // A plain name nothing answers: keep the list filtered and go to it, as the
+                // search box did. Paths (anything with a separator) still submit as typed.
+                if (!jump_.query.empty() && jump_text_.find_first_of(L"\\/") == std::wstring::npos && !JumpTypedLocation(jump_text_)) {
+                    EndAddressEdit(true);
+                    ApplySearchNow();
+                    return true;
+                }
+                return false;  // nothing picked: the address row submits its text
+            }
+            // The direct-path row is the typed text itself: the address row submits it as before.
+            if (jump_.rows[static_cast<size_t>(index)].group == kJumpDirect) return false;
             ActivateJumpRow(index, ctrl && !shift);
             return true;
         }
-        if (key == VK_TAB && count && jump_.selected < count && jump_.rows[static_cast<size_t>(jump_.selected)].group != kJumpCreate) {
-            // Complete to the full path; the panel closes because a path is not a name.
-            auto path = jump_.rows[static_cast<size_t>(jump_.selected)].path;
-            if (!jump_.rows[static_cast<size_t>(jump_.selected)].file && !path.empty() && path.back() != L'\\') path += L'\\';
-            SetWindowTextW(path_edit_, path.c_str());
-            SendMessageW(path_edit_, EM_SETSEL, path.size(), path.size());
+        const int pick = jump_.selected >= 0 ? jump_.selected : 0;
+        if (key == VK_TAB && !KeyDown(VK_SHIFT) && pick < count && jump_.rows[static_cast<size_t>(pick)].group != kJumpCreate) {
+            const auto& row = jump_.rows[static_cast<size_t>(pick)];
+            if (!row.file) { ExpandJumpRow(row.path); return true; }
+            SetWindowTextW(path_edit_, row.path.c_str());
+            SendMessageW(path_edit_, EM_SETSEL, row.path.size(), row.path.size());
             return true;
         }
         return false;
@@ -5070,6 +6073,17 @@ private:
             chrome_.context_filters.push_back(std::move(chip));
         } else if (mode_ == PickerMode::File || mode_ == PickerMode::Image) {
             BuildFilterBar();
+        }
+        if (!options_.search.empty()) {
+            // HTML 工具栏 胶囊: the list is filtered by the box's name; × lifts it.
+            PickerOptionChip chip;
+            chip.id = kPickSearchFilter;
+            chip.text = FillPickerText(l10n::Get(l10n::StringId::PickerSearchMatchChip), options_.search);
+            chip.checked = true;
+            chip.count = static_cast<int>(entries_.size());
+            chip.dismiss = true;
+            chip.gap_before = true;
+            chrome_.context_filters.push_back(std::move(chip));
         }
         chrome_.filter_tools_visible = true;
         chrome_.sort_synced = !order_overrides_.contains(ListOrderKey(current_)) && static_cast<bool>(spec_.folder_order);
@@ -5544,8 +6558,10 @@ private:
         DrawPaintedEdits();
         PULSE_PICKER_TRACE_POINT("painted-edits-after");
         if (jump_.open) {
-            jump_.hover = chrome_.hover >= kPickJumpRowBase ? chrome_.hover - kPickJumpRowBase : -1;
-            jump_layout_ = LayoutPickerJump(jump_, renderer_.AddressBarRect(Width()), Width(),
+            jump_.hover = chrome_.hover >= kPickJumpRowBase && chrome_.hover < kPickJumpRowEnd ? chrome_.hover - kPickJumpRowBase
+                : chrome_.hover >= kPickJumpForgetBase && chrome_.hover < kPickJumpForgetEnd ? chrome_.hover - kPickJumpForgetBase : -1;
+            jump_.forget_hover = chrome_.hover >= kPickJumpForgetBase && chrome_.hover < kPickJumpForgetEnd ? chrome_.hover - kPickJumpForgetBase : -1;
+            jump_layout_ = LayoutPickerJump(jump_, address_editing_ ? renderer_.SearchBarRect(Width()) : renderer_.AddressBarRect(Width()), Width(),
                                             chrome_layout_.footer.top - 8.0f * scale_, scale_);
             DrawPickerJump(compositor_, painter_, theme, jump_, jump_layout_, hc);
         } else jump_layout_ = {};
@@ -5637,6 +6653,8 @@ private:
     Hit HitAt(float x, float y) {
         Hit hit;
         if (jump_.open) {
+            const int forget = HitTestPickerJumpForget(jump_.rows, jump_layout_, x, y);
+            if (forget >= 0 && forget < kPickJumpForgetEnd - kPickJumpForgetBase) { hit.chrome = kPickJumpForgetBase + forget; return hit; }
             const int row = HitTestPickerJump(jump_layout_, x, y);
             if (row >= 0) { hit.chrome = kPickJumpRowBase + row; return hit; }
             if (row == kPickerJumpIndexInfoHit) { hit.chrome = kPickJumpIndexInfo; return hit; }
@@ -5725,11 +6743,13 @@ private:
         const int region = static_cast<int>(hit.main.region);
         const bool changed = chrome_.hover != hit.chrome || custom_hover_sub_ != hit.custom_sub ||
                              vm_.hover_region != region ||
+                             vm_.hover_pane_index != hit.main.pane_index ||
                              vm_.hover_control_index != hit.main.index ||
                              vm_.hover_sub_index != hit.main.sub_index;
         chrome_.hover = hit.chrome;
         custom_hover_sub_ = hit.custom_sub;
         vm_.hover_region = region;
+        vm_.hover_pane_index = hit.main.pane_index;
         vm_.hover_control_index = hit.main.index;
         vm_.hover_sub_index = hit.main.sub_index;
         if (hit.main.region == HitTestResult::Row && hit.main.index >= 0 &&
@@ -5875,6 +6895,8 @@ private:
         }
         marquee_.hits.clear();
         renderer_.ItemsInRectInPane(vm_.pane, PaneBounds(), marquee_.Rect(scroll_, list, ScrollX()), marquee_.hits);
+        if (allow_multiselect_)
+            std::erase_if(marquee_.hits, [&](int i) { return !RowCheckable(i); });
         if (marquee_.Apply(selected_set_, static_cast<int>(entries_.size())) || first) {
             user_interacted_ = true;
             selected_ = selected_set_.empty() ? -1 : *std::min_element(selected_set_.begin(), selected_set_.end());
@@ -6218,8 +7240,22 @@ private:
         if (group.count <= 0) return;
         focus_ = kPickList;
         SetFocus(hwnd_);
-        Select(group.first, false, false);
-        if (group.count > 1) Select(group.first + group.count - 1, true, false);
+        if (validating_) { ++generation_; validating_ = false; }
+        editing_selection_names_ = false;
+        const int end = (std::min)(group.first + group.count, static_cast<int>(entries_.size()));
+        std::vector<int> group_rows;
+        for (int i = (std::max)(0, group.first); i < end; ++i)
+            if (RowCheckable(i)) group_rows.push_back(i);
+        if (group_rows.empty()) return;
+        user_interacted_ = true;
+        selected_set_.clear();
+        for (int i : group_rows) selected_set_.insert(i);
+        anchor_ = group_rows.front();
+        selected_ = group_rows.back();
+        EnsureVisible(selected_);
+        chrome_.notice.clear();
+        SyncSelectedNames();
+        UpdateChosen();
         Invalidate();
     }
 
@@ -6834,8 +7870,8 @@ private:
     }
 
     void ShowSearchSetting(HitTestResult::Region region) {
-        if (!searching_) BeginSearch();
-        const auto layout = LayoutAddressSearch(renderer_.SearchBarRect(RendererWidth()), scale_);
+        if (!searching_ && !address_editing_) BeginSearch();
+        const auto layout = renderer_.AddressSearchLayoutFor(renderer_.SearchBarRect(RendererWidth()));
         const bool scope = region == HitTestResult::AddressSearchScope;
         const bool mode = region == HitTestResult::AddressSearchMode || region == HitTestResult::AddressSearchContent;
         std::vector<FluentMenuItem> items;
@@ -7052,6 +8088,7 @@ private:
         test_last_activate_ = id;
 #endif
         if (id == kPickMoreOptions) { ShowMoreOptions(); return; }
+        if (id == kPickSearchFilter) { CancelPendingNameFilter(); ClearNameFilter(); return; }
         if (id >= kPickContextFilterBase && id < kPickContextFilterBase + 64) {
             if (!chrome_.overwrite_pending) ApplyFilter(static_cast<size_t>(id - kPickContextFilterBase));
             return;
@@ -7136,6 +8173,7 @@ private:
                 if (*it >= 0 && static_cast<size_t>(*it) < entries_.size() && SamePickerPath(entries_[*it].path, path)) it = selected_set_.erase(it);
                 else ++it;
             }
+            if (!selected_set_.contains(anchor_)) anchor_ = selected_set_.empty() ? -1 : *std::min_element(selected_set_.begin(), selected_set_.end());
             editing_selection_names_ = false; SyncSelectedNames(); Relayout(); Invalidate(); return;
         }
         if (id >= kPickRemoveSelectionBase && id < kCustomFocusBase) {
@@ -7145,7 +8183,10 @@ private:
                 if (tagged < 0) {
                     const auto k = static_cast<size_t>(-1 - tagged);
                     if (k < basket_.size()) basket_.erase(basket_.begin() + static_cast<std::ptrdiff_t>(k));
-                } else selected_set_.erase(tagged);
+                } else {
+                    selected_set_.erase(tagged);
+                    if (anchor_ == tagged) anchor_ = selected_set_.empty() ? -1 : *std::min_element(selected_set_.begin(), selected_set_.end());
+                }
                 editing_selection_names_ = false;
                 SyncSelectedNames(); Relayout(); Invalidate();
             }
@@ -7258,20 +8299,93 @@ private:
 
     void EnterOnList() {
         if (selected_set_.size() > 1) { SubmitSelection(); return; }
-        if (SelectedEntry()) OpenEntry(selected_);
-        else if (!chosen_.empty()) SubmitSelection();
+        if (selected_set_.size() == 1) {
+            const int only = *selected_set_.begin();
+            if (only >= 0 && static_cast<size_t>(only) < entries_.size() && !TreePlaceholder(only)) {
+                OpenEntry(only);
+                return;
+            }
+        }
+        if (!chosen_.empty()) SubmitSelection();
+    }
+
+    // Rows a multi-select dialog can return: files (Open) or folders (Browse).
+    // Only these carry an item check box; the rest are opened, not picked.
+    bool RowCheckable(int index) const {
+        if (index < 0 || static_cast<size_t>(index) >= entries_.size() || TreePlaceholder(index)) return false;
+        const auto kind = entries_[static_cast<size_t>(index)].kind;
+        const bool folder = kind == PickerEntryKind::Folder || kind == PickerEntryKind::Drive;
+        return mode_ == PickerMode::Folder ? folder : (mode_ != PickerMode::Save && !folder);
     }
 
     void SelectAll() {
         if (!allow_multiselect_) return;
         user_interacted_ = true;
+        editing_selection_names_ = false;
         if (validating_) { ++generation_; validating_ = false; }
         selected_set_.clear();
-        for (int i = 0; i < static_cast<int>(entries_.size()); ++i) {
-            const auto kind = entries_[static_cast<size_t>(i)].kind;
-            if (!TreePlaceholder(i) && (kind == PickerEntryKind::Image || kind == PickerEntryKind::File)) selected_set_.insert(i);
+        int first_checkable = -1;
+        for (int i = 0; i < static_cast<int>(entries_.size()); ++i)
+            if (RowCheckable(i)) {
+                selected_set_.insert(i);
+                if (first_checkable < 0) first_checkable = i;
+            }
+        if (first_checkable >= 0) {
+            if (!selected_set_.contains(selected_)) selected_ = first_checkable;
+            anchor_ = first_checkable;
+        } else {
+            selected_ = anchor_ = -1;
         }
         SyncSelectedNames();
+        UpdateChosen();
+        Invalidate();
+    }
+
+    // A row's check box: toggles that row alone; Shift ticks the range from the
+    // anchor, skipping rows that cannot be returned (folders in Open, files in Browse).
+    void ToggleRowCheck(int index, bool extend) {
+        if (!allow_multiselect_ || !RowCheckable(index)) return;
+        if (validating_) { ++generation_; validating_ = false; }
+        editing_selection_names_ = false;
+        user_interacted_ = true;
+        selected_ = index;
+        std::erase_if(selected_set_, [&](int i) { return !RowCheckable(i); });
+        if (extend) {
+            const int anchor = (anchor_ >= 0 && RowCheckable(anchor_)) ? anchor_ : index;
+            anchor_ = anchor;
+            for (int i = (std::min)(anchor, index); i <= (std::max)(anchor, index); ++i)
+                if (RowCheckable(i)) selected_set_.insert(i);
+        } else {
+            if (!selected_set_.erase(index)) {
+                selected_set_.insert(index);
+                anchor_ = index;
+            } else if (anchor_ == index) {
+                anchor_ = -1;
+            }
+        }
+        SyncSelectedNames();
+        EnsureVisible(index);
+        chrome_.notice.clear();
+        UpdateChosen();
+        Invalidate();
+    }
+
+    // The header's select-all box: ticks every returnable row, or clears them
+    // when all are ticked already.
+    void ToggleAllChecks() {
+        if (!allow_multiselect_) return;
+        int total = 0, checked = 0;
+        for (int i = 0; i < static_cast<int>(entries_.size()); ++i)
+            if (RowCheckable(i)) { ++total; if (selected_set_.contains(i)) ++checked; }
+        if (!total) return;
+        if (checked < total) { SelectAll(); return; }
+        user_interacted_ = true;
+        editing_selection_names_ = false;
+        if (validating_) { ++generation_; validating_ = false; }
+        selected_set_.clear();
+        anchor_ = -1;
+        SyncSelectedNames();
+        UpdateChosen();
         Invalidate();
     }
 
@@ -7481,6 +8595,8 @@ private:
         }
         case R::AddressSearch:
         case R::AddressSearchInput:
+            // Already open: a click beside the text keeps what is typed.
+            if (address_editing_ && path_edit_) { SetFocus(path_edit_); return; }
             BeginSearch();
             return;
         case R::AddressSearchScope:
@@ -7490,14 +8606,26 @@ private:
             ShowSearchSetting(hit.region);
             return;
         case R::AddressSearchClear:
-            if (search_edit_) SetWindowTextW(search_edit_, L"");
+            ClearNameFilter();
             BeginSearch();
             return;
-        case R::AddressSearchClose: ExitSearch(); return;
+        case R::AddressSearchClose:
+            // The Esc keycap of the open box: back to the breadcrumb.
+            if (address_editing_) { EndAddressEdit(true); return; }
+            ExitSearch();
+            return;
         case R::RowCheck:
-            if (allow_multiselect_ && hit.index >= 0) {
+            if (allow_multiselect_ && RowCheckable(hit.index)) {
                 focus_ = kPickList; SetFocus(hwnd_);
-                Select(hit.index, KeyDown(VK_SHIFT), true);
+                if (address_editing_) EndAddressEdit(false);
+                ToggleRowCheck(hit.index, KeyDown(VK_SHIFT));
+            }
+            return;
+        case R::HeaderCheck:
+            if (allow_multiselect_) {
+                focus_ = kPickList; SetFocus(hwnd_);
+                if (address_editing_) EndAddressEdit(false);
+                ToggleAllChecks();
             }
             return;
         case R::Row:
@@ -7713,6 +8841,50 @@ private:
                     return std::vector<PickerJumpResult>{{path, L"fixture-result", {}, 3, file}};
                 };
             }
+            if (request->set_jump_fixture) {
+                picker_places::Snapshot fixture = pulse_places_;
+                fixture.shared_available = true; fixture.jump_policy_available = true; fixture.pinyin = true;
+                fixture.index = false; fixture.folders.clear(); fixture.current.clear();
+                spec_.read_shared_places = [fixture] { return fixture; };
+                pulse_places_ = fixture;
+                spec_.poll_jump_context = {};
+                spec_.open_folders.clear(); spec_.app_recent_places.clear();
+                spec_.last_location = {}; spec_.last_location_source.clear();
+                const std::wstring query = request->jump_fixture_query ? request->jump_fixture_query : L"";
+                const std::wstring result = request->jump_fixture_result ? request->jump_fixture_result : L"";
+                spec_.jump_search = [query, result](const std::wstring& typed) {
+                    if (result.empty() || typed != query) return std::vector<PickerJumpResult>{};
+                    return std::vector<PickerJumpResult>{{result, {}, {}, 3, false}};
+                };
+                spec_.jump_search_query = query; spec_.jump_search_complete = true;
+                SyncJumpStrip(); Relayout(); Invalidate();
+            }
+            const bool inspect_jump_request = request->inspect_jump;
+            const auto fill_jump_inspection = [&](PickerJumpUiTest* out) {
+                const auto kind = [](int group) {
+                    switch (group) {
+                    case kJumpBest: return 0; case kJumpName: return 1; case kJumpPinyin: return 2; case kJumpPath: return 3;
+                    case kJumpHere: return 4; case kJumpEverywhere: return 5; case kJumpCreate: return 6;
+                    case kJumpOpen: return 7; case kJumpRecent: return 8; case kJumpDirect: return 10; default: return 9;
+                    }
+                };
+                out->jump_open = jump_.open; out->address_editing = address_editing_;
+                out->address_focused = path_edit_ && GetFocus() == path_edit_;
+                out->jump_selected = jump_.selected;
+                out->jump_row_count = static_cast<unsigned>(std::min<size_t>(jump_.rows.size(), 32));
+                for (unsigned i = 0; i < out->jump_row_count; ++i) {
+                    out->jump_kinds[i] = kind(jump_.rows[i].group);
+                    wcsncpy_s(out->jump_paths[i], jump_.rows[i].path.c_str(), _TRUNCATE);
+                    wcsncpy_s(out->jump_notes[i], jump_.rows[i].note.c_str(), _TRUNCATE);
+                }
+                const auto typed = path_edit_ ? ReadEdit(path_edit_) : std::wstring();
+                wcsncpy_s(out->address_text, typed.c_str(), _TRUNCATE);
+                wcsncpy_s(out->list_search, options_.search.c_str(), _TRUNCATE);
+                wcsncpy_s(out->search_box_text, search_text_.c_str(), _TRUNCATE);
+                out->list_count = waiting_ ? UINT_MAX : static_cast<unsigned>(entries_.size());
+                for (size_t i = 0; i < std::min<size_t>(entries_.size(), 32); ++i)
+                    wcsncpy_s(out->list_names[i], entries_[i].name.c_str(), _TRUNCATE);
+            };
             if (request->inspect_hover) {
                 // Observe the production hit/hover path atomically: a synthetic
                 // WM_MOUSEMOVE must not depend on the user's physical cursor position.
@@ -7922,6 +9094,29 @@ private:
                 result.format_indices[i] = static_cast<int>(chrome_.formats[i].filter);
                 if (i < chrome_layout_.format_segments.size()) result.formats[i] = rect(chrome_layout_.format_segments[i]);
             }
+            {
+                // Each shown section and a point in the middle of its title, for header drags.
+                std::vector<SidebarGroupBand> bands;
+                renderer_.SidebarGroupBands(vm_, RendererWidth(), Height(), bands);
+                const auto side = renderer_.SidebarRect(RendererWidth(), Height());
+                const float hx = side.left + (side.right - side.left) * 0.35f;
+                result.sidebar_group_count = 0;
+                result.group_drag_state = group_drag_.active ? 2 : group_drag_.pending ? 1 : 0;
+                for (const auto& band : bands) {
+                    if (result.sidebar_group_count >= 16 || band.group < 0 || band.group >= static_cast<int>(vm_.sidebar.size())) continue;
+                    const unsigned n = result.sidebar_group_count++;
+                    result.sidebar_group_ids[n] = vm_.sidebar[static_cast<size_t>(band.group)].id;
+                    result.sidebar_headers[n] = POINT{-1, -1};
+                    float first = -1.0f, last = -1.0f;
+                    for (float hy = band.top; hy < band.bottom && hy < band.top + 60.0f * scale_; hy += 1.0f) {
+                        const auto probe = HitAt(hx, hy);
+                        const bool header = probe.main.region == HitTestResult::SidebarHeader && probe.main.index == band.group;
+                        if (header) { if (first < 0.0f) first = hy; last = hy; }
+                        else if (first >= 0.0f) break;
+                    }
+                    if (first >= 0.0f) result.sidebar_headers[n] = POINT{std::lround(hx), std::lround((first + last) * 0.5f)};
+                }
+            }
             result.context_filter_count = static_cast<unsigned>(std::min<size_t>(2, chrome_layout_.context_filters.size()));
             for (unsigned i = 0; i < result.context_filter_count; ++i)
                 result.context_filters[i] = rect(chrome_layout_.context_filters[i]);
@@ -7952,6 +9147,7 @@ private:
                         break;
                     }
                 }
+            if (inspect_jump_request) fill_jump_inspection(&result);
             *request = result; return TRUE;
         }
 #endif
@@ -7967,6 +9163,14 @@ private:
             }
             auto request = std::move(queued_drop_);
             if (request && !done_) ExecuteOperation(std::move(*request));
+            return 0;
+        }
+        case kVirtualDropReloadMessage: {
+            if (!done_ && !InArchive() && !waiting_ && !operating_ &&
+                !virtual_reload_dir_.empty() && SamePickerPath(current_, virtual_reload_dir_)) {
+                virtual_reload_dir_.clear();
+                Reload();
+            }
             return 0;
         }
 #ifdef PULSE_WITH_TEST_HOOKS
@@ -8128,6 +9332,7 @@ private:
         }
         case WM_ACTIVATE:
             if (LOWORD(wparam) == WA_INACTIVE) DismissHover();
+            else if (bandizip_reload_pending_) ConsumeBandizipReload(false);
             Invalidate();
             break;
         case WM_CTLCOLOREDIT: {
@@ -8178,6 +9383,28 @@ private:
                 ApplyFilter(static_cast<size_t>(request->command - kPickContextFilterBase));
             request->filter_index = options_.filter_index;
             request->filter_label = chrome_.filter_text;
+            if (request->command == 41)
+                for (size_t i = 0; i < entries_.size(); ++i)
+                    if (!TreePlaceholder(static_cast<int>(i)) && SamePickerPath(entries_[i].path, request->tree_toggle)) {
+                        ToggleTree(static_cast<int>(i));
+                        break;
+                    }
+            if (request->command == 42) {
+                BYTE before[256]{}; GetKeyboardState(before);
+                BYTE keys[256]{};
+                keys[VK_CONTROL] = request->ctrl ? 0x80 : 0;
+                keys[VK_SHIFT] = request->shift ? 0x80 : 0;
+                SetKeyboardState(keys);
+                const LPARAM at = MAKELPARAM(request->item.x, request->item.y);
+                const WPARAM held = (request->shift ? MK_SHIFT : 0) | (request->ctrl ? MK_CONTROL : 0);
+                SendMessageW(hwnd_, WM_LBUTTONDOWN, held | MK_LBUTTON, at);
+                SendMessageW(hwnd_, WM_LBUTTONUP, held, at);
+                SetKeyboardState(before);
+                if (done_) return TRUE;
+            }
+            if (request->command == 43) {
+                SendMessageW(hwnd_, WM_MOUSEMOVE, 0, MAKELPARAM(request->item.x, request->item.y));
+            }
             if (request->key) {
                 BYTE before[256]{}; GetKeyboardState(before);
                 BYTE keys[256]{};
@@ -8187,6 +9414,7 @@ private:
                 HWND target = request->edit_id ? GetDlgItem(hwnd_, request->edit_id) : hwnd_;
                 SendMessageW(target, WM_KEYDOWN, request->key, 0);
                 SetKeyboardState(before);
+                if (done_) return TRUE;
             }
             SyncVm();
             request->ready = !waiting_ && !entries_.empty();
@@ -8219,6 +9447,77 @@ private:
                 request->item = {static_cast<LONG>(rect.left + 40 * scale_), static_cast<LONG>((rect.top + rect.bottom) / 2)};
                 request->screen_item = request->item; ClientToScreen(hwnd_, &request->screen_item);
                 break;
+            }
+            request->tree_ready = tree_rows_ && !waiting_ && !tree_active_ && tree_pending_.empty();
+            request->checkable_count = vm_.pane.checkable_count;
+            request->checked_count = vm_.pane.checked_count;
+            request->hover_row = vm_.pane.hover_index;
+            request->hover_pane = vm_.hover_pane_index;
+            request->hover_region = vm_.hover_region;
+            request->selected_tag_count = static_cast<int>(chrome_.selected_names.size());
+            request->check_gutter_dip = renderer_.CheckGutterDip(vm_.pane);
+            request->chosen = chosen_;
+            request->primary_text = chrome_.primary_text;
+            if (request->inspect_checks) {
+                // The boxes as the production hit test resolves them: one scan
+                // line through each row, then the box's extent around the hit.
+                const auto list = renderer_.PaneListRect(vm_.pane, PaneBounds());
+                const auto centre_of = [&](float x, float y, HitTestResult::Region region, int index) {
+                    float right = x, bottom = y, top = y;
+                    for (; right + 1 < list.right; right += 1) {
+                        const auto next = renderer_.HitTest(vm_, RendererRect(), right + 1, y);
+                        if (next.region != region || next.index != index) break;
+                    }
+                    const float mid = std::round((x + right) * 0.5f);
+                    for (; bottom + 1 < list.bottom; bottom += 1) {
+                        const auto next = renderer_.HitTest(vm_, RendererRect(), mid, bottom + 1);
+                        if (next.region != region || next.index != index) break;
+                    }
+                    for (; top - 1 > 0; top -= 1) {
+                        const auto next = renderer_.HitTest(vm_, RendererRect(), mid, top - 1);
+                        if (next.region != region || next.index != index) break;
+                    }
+                    return POINT{static_cast<LONG>(mid), static_cast<LONG>(std::round((top + bottom) * 0.5f))};
+                };
+                request->row_paths.clear(); request->row_depths.clear(); request->row_folders.clear();
+                request->row_checks.clear(); request->row_check_owners.clear(); request->row_bodies.clear();
+                for (size_t i = 0; i < entries_.size(); ++i) {
+                    const auto* tree_row = tree_rows_ ? tree_rows_->At(static_cast<int>(i)) : nullptr;
+                    request->row_paths.push_back(entries_[i].path);
+                    request->row_folders.push_back(entries_[i].kind == PickerEntryKind::Folder || entries_[i].kind == PickerEntryKind::Drive);
+                    request->row_depths.push_back(!tree_row ? 0 : tree_row->kind == TreeRowKind::Entry ? static_cast<int>(tree_row->depth) : -1);
+                    POINT centre{-1, -1};
+                    int owner = -1;
+                    const auto row = renderer_.ItemRectInPane(vm_.pane, PaneBounds(), static_cast<int>(i));
+                    const float y = std::round((row.top + row.bottom) * 0.5f);
+                    const float body_x = view_mode_ == ViewMode::Details
+                        ? std::min(list.right - 20 * scale_, row.left + 120 * scale_)
+                        : std::round((row.left + row.right) * 0.5f);
+                    request->row_bodies.push_back({static_cast<LONG>(body_x), static_cast<LONG>(y)});
+                    const float check_y = view_mode_ == ViewMode::Details ? y : std::round(row.top + 14 * scale_);
+                    const float scan_left = view_mode_ == ViewMode::Details ? list.left : row.left;
+                    const float scan_right = view_mode_ == ViewMode::Details
+                        ? std::min(list.right, list.left + 80 * scale_)
+                        : std::min(row.right, row.left + 40 * scale_);
+                    if (check_y > list.top && check_y < list.bottom)
+                        for (float x = scan_left; x < scan_right; x += 1) {
+                            const auto hit = renderer_.HitTest(vm_, RendererRect(), x, check_y);
+                            if (hit.region != HitTestResult::RowCheck) continue;
+                            centre = centre_of(x, check_y, HitTestResult::RowCheck, hit.index);
+                            owner = hit.index;
+                            break;
+                        }
+                    request->row_checks.push_back(centre);
+                    request->row_check_owners.push_back(owner);
+                }
+                request->header_check = {-1, -1};
+                for (float y = PaneBounds().top; y < list.top + 2 && request->header_check.x < 0; y += 1)
+                    for (float x = list.left; x < std::min(list.right, list.left + 60 * scale_); x += 1) {
+                        const auto hit = renderer_.HitTest(vm_, RendererRect(), x, y);
+                        if (hit.region != HitTestResult::HeaderCheck) continue;
+                        request->header_check = centre_of(x, y, HitTestResult::HeaderCheck, hit.index);
+                        break;
+                    }
             }
             const auto card = renderer_.HoverCardRect();
             request->card = {static_cast<LONG>(card.left), static_cast<LONG>(card.top), static_cast<LONG>(card.right), static_cast<LONG>(card.bottom)};
@@ -8260,6 +9559,8 @@ private:
             hover_preview_.Receive(PickerLoader::Take(lparam));
             Invalidate(); return 0;
         case WM_TIMER:
+            if (search_due_ && wparam != kSearchTimer && GetTickCount64() >= search_due_) ApplySearchNow();
+            if (wparam == kBandizipReloadTimer) { ConsumeBandizipReload(true); return 0; }
             if (wparam == kImageDimensionsTimer) { if (image_dimensions_.Changed()) Invalidate(); return 0; }
             if (wparam == kHoverTimer) { HoverTick(); return 0; }
             if (wparam == kCommonForgetTimer) { CommitCommonForget(); Relayout(); Invalidate(); return 0; }
@@ -8293,6 +9594,9 @@ private:
         case WM_MOUSEMOVE: {
             blank_click_.Move(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam),
                 GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG));
+            if (group_drag_.pending || group_drag_.active) {
+                MoveGroupDrag(POINT{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)}, static_cast<DWORD>(wparam)); return 0;
+            }
             if (places_drag_.pending || places_drag_.active) {
                 MovePlacesDrag(POINT{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)}, static_cast<DWORD>(wparam)); return 0;
             }
@@ -8445,7 +9749,8 @@ private:
             const Hit& hit = blank_hit;
             chrome_.show_focus = false;
             if (hit.chrome == kPickJumpPanel) return 0;
-            if (jump_.open && hit.chrome >= kPickJumpRowBase && hit.chrome < kPickJumpRowEnd) { ActivateJumpRow(hit.chrome - kPickJumpRowBase, false); return 0; }
+            if (jump_.open && hit.chrome >= kPickJumpForgetBase && hit.chrome < kPickJumpForgetEnd) { ForgetJumpRow(hit.chrome - kPickJumpForgetBase); return 0; }
+            if (jump_.open && hit.chrome >= kPickJumpRowBase && hit.chrome < kPickJumpRowEnd) { ActivateJumpRow(hit.chrome - kPickJumpRowBase, KeyDown(VK_CONTROL)); return 0; }
             CloseJump();
             if (hit.chrome == kPickFilename) { FocusFilename(); return 0; }
             if (hit.chrome != kPickNone) {
@@ -8476,6 +9781,7 @@ private:
                 BeginPlacesDrag(hit.main.index, POINT{static_cast<LONG>(x), static_cast<LONG>(y)});
                 return 0;
             }
+            if (message == WM_LBUTTONDOWN && BeginGroupDrag(hit.main, x, y)) return 0;
             PressMain(hit.main, x, y, message == WM_LBUTTONDBLCLK);
             if (blank_press && !done_) { blank_capture_ = true; SetCapture(hwnd_); }
             if (!done_) Invalidate();
@@ -8498,6 +9804,9 @@ private:
             blank_release.drag_width = GetSystemMetrics(SM_CXDRAG);
             blank_release.drag_height = GetSystemMetrics(SM_CYDRAG);
             const bool blank_double = blank_click_.Release(blank_release, generation_, release_x, release_y);
+            if (group_drag_.pending || group_drag_.active) {
+                FinishGroupDrag(POINT{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)}, static_cast<DWORD>(wparam)); return 0;
+            }
             if (places_drag_.pending || places_drag_.active) {
                 FinishPlacesDrag(POINT{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)}, static_cast<DWORD>(wparam)); return 0;
             }
@@ -8618,12 +9927,14 @@ private:
             CancelBlankClick();
             DismissHover();
             CancelPlacesDrag();
+            CancelGroupDrag();
             EndMarquee(true);
             break;
         case WM_CAPTURECHANGED:
             blank_capture_ = false;
             blank_click_.CancelPress();
             CancelPlacesDrag();
+            CancelGroupDrag();
             EndMarquee(true);
             sidebar_resizing_=false; column_resizing_=-1;
             dragging_scrollbar_ = false;
@@ -8635,6 +9946,9 @@ private:
         case WM_KEYDOWN:
             if (wparam == VK_ESCAPE && (places_drag_.pending || places_drag_.active)) {
                 CancelPlacesDrag(); Invalidate(); return 0;
+            }
+            if (wparam == VK_ESCAPE && group_drag_.active) {
+                CancelGroupDrag(); Invalidate(); return 0;
             }
             if (HandleKey(wparam)) return 0;
             break;
@@ -8686,6 +10000,12 @@ private:
             Cancel();
             return 0;
         case WM_PAINT: {
+            // While an edit repaints continuously no WM_TIMER is generated; a posted
+            // tick outranks paint, so the typed-name filter still follows the box.
+            if (search_due_ && GetTickCount64() >= search_due_) {
+                search_due_ = 0;
+                PostMessageW(hwnd_, WM_TIMER, kSearchTimer, 0);
+            }
             if (!initial_show_allowed_) { ValidateRect(hwnd_, nullptr); return 0; }
             PAINTSTRUCT paint{};
             BeginPaint(hwnd_, &paint);
@@ -8705,6 +10025,11 @@ private:
             SaveLayout();
             menu_.Dismiss();
             KillTimer(hwnd_, kMotionTimer);
+            KillTimer(hwnd_, kBandizipReloadTimer);
+            bandizip_reload_pending_ = false;
+            bandizip_reload_dir_.clear();
+            virtual_reload_dir_.clear();
+            if (virtual_drop_alive_) virtual_drop_alive_->store(false, std::memory_order_release);
             renderer_.SetIconNotifyWindow(nullptr);
             for (HWND edit : AllEdits()) {
                 if (edit) { RemoveWindowSubclass(edit, EditProc, 1); DestroyWindow(edit); }
@@ -8733,6 +10058,7 @@ private:
     bool first_present_retrying_=false;
     HWND hwnd_ = nullptr;
     HWND owner_ = nullptr;
+    HWND previous_foreground_ = nullptr;
     HWND path_edit_ = nullptr;
     HWND filename_edit_ = nullptr;
     PickerLegacyChild legacy_child_;
@@ -8826,10 +10152,23 @@ private:
     std::unordered_set<std::wstring> folded_favorite_groups_;
     std::future<picker_places::Snapshot> saved_places_;
     PickerPlacesDrag places_drag_;
+    // A section title pressed (pending) or being dragged to a new place.
+    struct GroupDrag {
+        bool pending = false, active = false;
+        int id = -1, to = -1;
+        POINT start{};
+        float x = 0.0f, y = 0.0f, gap_y = 0.0f;
+        HitTestResult hit;
+    } group_drag_;
+    std::vector<int> group_order_;  // section ids top to bottom (picker_layout::LoadGroupOrder); empty: built-in
     PickerOleDrop ole_drop_;
     std::unique_ptr<ops::OpRequest> queued_drop_;
     std::vector<std::wstring> queued_use_files_;
     bool right_file_drag_ = false;
+    bool bandizip_reload_pending_ = false;
+    std::wstring bandizip_reload_dir_;
+    std::wstring virtual_reload_dir_;
+    std::shared_ptr<std::atomic<bool>> virtual_drop_alive_ = std::make_shared<std::atomic<bool>>(true);
     std::vector<picker_places::SelectedItem> validation_selection_items_;
     bool validation_incoming_files_ = false, validation_add_selection_ = false;
     bool ole_drag_out_ = false;
@@ -8867,6 +10206,7 @@ private:
     std::wstring chosen_;
     std::wstring filename_text_;
     std::wstring search_text_;
+    ULONGLONG search_due_ = 0;  // debounced name filter; any timer tick past it applies it
     std::wstring fallback_;
     std::wstring select_after_;
     std::vector<std::wstring> select_after_paths_;
@@ -8943,6 +10283,11 @@ private:
 #endif
     uint64_t jump_save_generation_ = 0;
     std::wstring jump_save_filename_;
+    uint64_t jump_open_generation_ = 0;   // 填入并打开: open this file once its folder lists
+    std::wstring jump_open_path_;
+    std::wstring jump_text_;              // address text the panel was built for
+    std::wstring jump_create_name_;       // the create row's folder name
+    std::vector<PickerJumpResult> jump_found_; // last answer, kept while the next query runs
     ULONGLONG typeahead_time_ = 0;
     std::wstring typeahead_;
     size_t mode_index_ = 0;

@@ -1,5 +1,6 @@
 // app_prefs.h — General app settings (startup, close-to-tray).
 #pragma once
+#include "../ui/window_glass_settings.h"
 #include "folder_view_prefs.h"
 #include "folder_sort_prefs.h"
 #include "entry_group.h"
@@ -84,6 +85,8 @@ struct AppPrefs {
     bool list_mtime_fade = true;
     bool list_mtime_tree = true;      // folders follow change tracking's newest change inside
     bool list_mtime_other_views = true;
+    // 图标视图: a folder's size (or —, not counted yet) on the line under its name.
+    bool list_icon_folder_size = true;
     bool list_mtime_bold = true;
     bool list_mtime_flash = true;
     // 鼠标与选择: single-click opens items (0 = double-click), the name band
@@ -102,7 +105,9 @@ struct AppPrefs {
     int tab_max_rows = 3;
     bool tab_overflow_list = false;   // with tab_layout 0: 收进列表 — one row, the rest in the 「⧉ N」 list
     bool vertical_tabs = false;       // tabs as the first sidebar section
-    bool tray_hide_when_empty = false; // staging tray folds away while empty (drags still show it)
+    // Staging tray folds away while empty (drags still show it). Sidebar v3:
+    // hidden for new profiles; an app.json without the key keeps the old strip.
+    bool tray_hide_when_empty = true;
     // Floating staging shelf (Dropshelf fusion):
     bool shelf_shake_enabled = true;   // shake mouse while dragging to summon shelf
     int shelf_shake_sensitivity = 1;   // 0 low, 1 medium, 2 high
@@ -240,17 +245,54 @@ struct AppPrefs {
     // Window-structure options of the layouts (ui_layout.h); defaults are the
     // 工作台 values, i.e. Pulse as it was before the modes.
     int ui_sidebar_mode = 0;          // 0 docked, 1 floating (edge hover), 2 hidden
+    int ui_sidebar_side = 0;          // 侧边栏位置: 0 left, 1 right (the panes and details move left of it)
+    bool ui_sidebar_full = false;     // 侧边栏通顶: a docked sidebar runs up to the title bar, the rows beside it
+    int ui_details_dock = 0;          // 详情窗格位置: 0 right, 1 bottom (preview left, info right)
+    int details_bottom_height = 240;  // the bottom dock's height (DIP), dragged at its top edge
+    int ui_extension_dock = 0;        // 扩展面板位置: 0 right of the panes, 1 under them
     bool ui_sidebar_lite = false;     // only quick access, starred, cloud and drives
     bool ui_show_tabs = true;         // off: the title shows the current tab and a tab list
     bool ui_address_in_title = false; // the address row moves into the title bar
     int ui_command_mode = 0;          // 0 full command row, 1 a few commands in the address row, 2 none
+    int ui_command_dock = 0;          // 命令栏位置 (full row only): 0 under the address row, 1 above the status bar
     bool ui_toolbar_labels = true;
     bool ui_status_bar = true;
     bool ui_selection_float = false;  // selection quick actions float at the bottom
-    bool ui_rounded = false;          // larger corner radius (专注)
+    // 圆角: DIP added to the corner radii (0, 4, 8, 12; 专注 4). Saved as ui_radius
+    // and, for an older Pulse, as ui_rounded (any extra = its larger corners).
+    int ui_radius = 0;
     std::wstring ui_title_buttons = L"win,layout,settings,|,theme,-ai"; // title_buttons.h
+    std::wstring ui_status_items = L"ai,count,git,sel,undo"; // status_items.h
+    // 主题包: the chosen theme as "package.id/theme.id" (manifest contributes.themes);
+    // empty for Pulse's own colors. A theme whose package is gone or disabled is ignored.
+    std::wstring ui_theme;
+    // 主题弹窗 › 微调 › 强调色 over a theme pack's own accent ("RRGGBB", empty = the
+    // pack's). Cleared when another theme is chosen.
+    std::wstring ui_theme_accent;
+    // 图标主题包: the chosen icon theme as "package.id/icon-theme.id" (manifest contributes.iconThemes);
+    // empty for system/Pulse default icons.
+    std::wstring ui_icon_theme;
+    // 主题弹窗 › 组合 › 命令图标: whose command icons (双色 / 线宽 / 分类色) are drawn —
+    // "" the colours' pack, "pulse" Pulse's own, else a theme key "package/theme".
+    std::wstring ui_command_icons;
+    // 主题弹窗 › 微调 (theme_look.h): 对比度 0 柔和 / 1 标准 / 2 高; 选中样式 0 色条 /
+    // 1 填充 / 2 描边; 标签页 0 卡片 / 1 下划线 / 2 胶囊; 图标 1 双色 / 0 单色 and the
+    // line width in hundredths of a DIP (125..225, step 25). -1 everywhere = the theme
+    // pack's appearance, else Pulse's standard look; choosing a pack resets them.
+    int ui_contrast = -1;
+    int ui_selection_style = -1;
+    int ui_tab_style = -1;
+    int ui_icon_two_tone = -1;
+    int ui_icon_stroke = -1;
+    // What the layout is based on beside a starting point (layout_sources.h):
+    // "" = ui_mode's preset, "pack:<package>/<layout>" a theme pack's layout,
+    // "saved:<n>" one of ui_saved_layouts. 恢复 and "改了 n 项" measure from it.
+    std::wstring ui_layout_source;
+    // 存当前: saved layouts, each a 界面方案 profile with a "name" (at most 8).
+    std::vector<std::wstring> ui_saved_layouts;
     std::wstring language = L"system";
     // none / acrylic-material / mica / mica-alt  (legacy dwm-blur → acrylic)
+    ui::WindowGlassSettings window_glass;
     std::wstring window_effect = L"mica-alt";
     // Menus blur the window under them (WinUI in-app acrylic); see FluentMenu.
     bool menu_acrylic = true;
@@ -264,6 +306,9 @@ struct AppPrefs {
     int frame_transparency = 10;
     int row_height = 34; // file-list row height in DIPs (24..48)
     int sidebar_width = 224; // DIPs
+    int ui_search_width = 0; // 搜索框宽度 in DIPs (140..360); 0 = 自动, follows the window
+    int ui_spacing = 4; // 间距: the gap around and between the panes, DIPs (0..8)
+    int ui_bar_height = 44; // 工具栏行高: the address and command rows, DIPs (36..52)
     bool address_search_current = false;
     bool address_search_content = false;
     // Unscoped content searches (content_scope_mode.h): 0 not chosen yet, which
@@ -342,6 +387,9 @@ struct AppPrefs {
     // [features] global_search and [ui] mode / theme / accent. Missing keys keep defaults.
     // Returns whether [ui] named a layout (the caller then applies its preset).
     bool ApplySetupDefaults(const std::wstring& ini_path);
+    // A profile with no app.json: the installer's layout preset, else 标准 (the two bands).
+    // An empty path means there is no installer ini to read.
+    void ApplyFirstRunLayout(const std::wstring& ini_path);
     bool Save() const;
     bool SaveAsync() const;
     std::wstring ToJson() const;
@@ -362,7 +410,7 @@ struct AppPrefs {
 
     // HKCU Directory/Drive open verbs; call after Load() and on toggle.
     bool ReadFolderOpen() const;
-    bool ApplyFolderOpen(bool on);
+    bool ApplyFolderOpen(bool on, bool compatibility_upgrade = false);
 
     // HKCU "File Explorer" launch verb used by Win+E and the taskbar Explorer
     // pin ({52205fd8-...}\shell\opennewwindow). Original values are kept by

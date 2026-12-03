@@ -165,16 +165,25 @@ bool FavoritesBarDropArea(const ui::HitTestResult& hit) {
            hit.region == ui::HitTestResult::FavoritesBarMore;
 }
 
-bool CanPinDraggedFavorite(const AppState& s, const std::wstring& path) {
-    if (s.places.IsQuickAccessPinned(path)) return false;
+uint32_t BuiltinFolderMask(const AppState& s, const std::wstring& path) {
+    if (path.empty()) return 0;
     const auto normalized = fs::NormalizePath(path);
-    // An already-visible built-in folder is also a quick-access shortcut.
-    return std::none_of(s.sidebar.quick_access.begin(), s.sidebar.quick_access.end(),
-        [&](const app::SidebarEntry& entry) {
-            return app::IsBuiltinQuickAccessFolder(entry.builtin) &&
-                   !(s.sidebarQuickAccessHiddenMask & (1u << entry.builtin)) &&
-                   _wcsicmp(fs::NormalizePath(entry.path).c_str(), normalized.c_str()) == 0;
-        });
+    uint32_t mask = 0;
+    for (const auto& entry : s.sidebar.quick_access) {
+        if (app::IsBuiltinQuickAccessFolder(entry.builtin) && !entry.path.empty() &&
+            _wcsicmp(fs::NormalizePath(entry.path).c_str(), normalized.c_str()) == 0)
+            mask |= 1u << entry.builtin;
+    }
+    return mask;
+}
+
+bool QuickAccessPinned(const AppState& s, const std::wstring& path) {
+    return s.places.IsQuickAccessPinned(path) ||
+           (BuiltinFolderMask(s, path) & ~s.sidebarQuickAccessHiddenMask) != 0;
+}
+
+bool CanPinDraggedFavorite(const AppState& s, const std::wstring& path) {
+    return !QuickAccessPinned(s, path);
 }
 
 struct ShortcutCrossDrop {
@@ -282,7 +291,7 @@ void AppendQuickAccessCommand(AppState& s, std::vector<ui::FluentMenuItem>& item
                               const std::vector<std::wstring>& paths) {
     if (paths.empty()) return;
     const bool all_pinned = std::all_of(paths.begin(), paths.end(),
-        [&](const auto& path) { return s.places.IsQuickAccessPinned(path); });
+        [&](const auto& path) { return QuickAccessPinned(s, path); });
     const std::wstring key = L"pulse:quick-access";
     if (s.ctxMenuPrefs.RecordSeen(key, l10n::Get(l10n::StringId::PinQuickAccess),
                                 false, ipc::CtxMenuCategory::Software, false))
@@ -303,8 +312,21 @@ void AppendQuickAccessCommand(AppState& s, std::vector<ui::FluentMenuItem>& item
 bool HandleQuickAccessCommand(AppState& s, int command,
                               const std::vector<std::wstring>& paths) {
     if (command != app::CmdPinQuickAccess && command != app::CmdUnpinQuickAccess) return false;
-    s.places.SetQuickAccessPinned(paths, command == app::CmdPinQuickAccess);
-    InvalidateRect(s.hwnd, nullptr, FALSE);
+    const bool pin = command == app::CmdPinQuickAccess;
+    std::vector<std::wstring> custom, duplicates;
+    for (const auto& path : paths) {
+        const auto mask = BuiltinFolderMask(s, path);
+        if (!mask) {
+            custom.push_back(path);
+        } else {
+            if (pin) s.sidebarQuickAccessHiddenMask &= ~mask;
+            else s.sidebarQuickAccessHiddenMask |= mask;
+            if (s.places.IsQuickAccessPinned(path)) duplicates.push_back(path);
+        }
+    }
+    if (!duplicates.empty()) s.places.SetQuickAccessPinned(duplicates, false);
+    if (!custom.empty()) s.places.SetQuickAccessPinned(custom, pin);
+    if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
     return true;
 }
 
@@ -347,7 +369,7 @@ void ShowQuickAccessAddMenu(AppState& s, POINT point) {
     current.command = kAddCurrent;
     current.text = l10n::Get(l10n::StringId::QuickAccessAddCurrent);
     current.glyph = L"\xE8B7";
-    current.enabled = !here.empty() && !s.places.IsQuickAccessPinned(here);
+    current.enabled = !here.empty() && !QuickAccessPinned(s, here);
     if (!here.empty()) {
         const size_t slash = here.find_last_of(L"\\/", here.size() >= 2 ? here.size() - 2 : 0);
         current.shortcut = here.size() > 3 && slash != std::wstring::npos
@@ -375,14 +397,14 @@ void ShowQuickAccessAddMenu(AppState& s, POINT point) {
         return;
     }
     if (command == kAddCurrent && !here.empty()) {
-        s.places.SetQuickAccessPinned({here}, true);
+        HandleQuickAccessCommand(s, app::CmdPinQuickAccess, {here});
     } else if (command == kChoose) {
         std::wstring picked;
         if (!PickFolder(s, picked,
                         l10n::Get(l10n::StringId::QuickAccessChooseFolder).c_str(), L"quick_access") ||
             picked.empty())
             return;
-        s.places.SetQuickAccessPinned({picked}, true);
+        HandleQuickAccessCommand(s, app::CmdPinQuickAccess, {picked});
     } else {
         return;
     }

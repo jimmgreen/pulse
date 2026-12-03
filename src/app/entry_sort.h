@@ -94,4 +94,34 @@ private:
     const std::wstring* previous_;
 };
 
+// Extension columns (pulse.columns): SortColumn::Extension0..3 orders by cached
+// values read off the UI thread. extension_columns_ui.cpp registers where they
+// come from; without a source (tests) or a sort folder scope, and in EntryLess,
+// such sorts fall back to names. Rows whose value is unknown follow in either
+// direction.
+struct ExtensionSortKey {
+    bool known = false;
+    bool has_number = false;
+    int64_t number = 0;   // compared first when has_number is true
+    std::wstring text;    // then this (digits-as-numbers)
+};
+using ExtensionSortKeySource = void (*)(const std::wstring& folder,
+                                        const std::vector<fs::DirEntry>& entries,
+                                        ui::SortColumn column,
+                                        std::vector<ExtensionSortKey>& keys);
+void SetExtensionSortKeySource(ExtensionSortKeySource source) noexcept;
+// The folder SortEntries' rows on this thread live in, for an extension column
+// sort. Falls back to ScopedMediaSortFolder when unset. Nestable; restores prior.
+class ScopedExtensionSortFolder {
+public:
+    explicit ScopedExtensionSortFolder(const std::wstring& folder) noexcept;
+    explicit ScopedExtensionSortFolder(std::wstring&&) = delete;
+    ~ScopedExtensionSortFolder();
+    ScopedExtensionSortFolder(const ScopedExtensionSortFolder&) = delete;
+    ScopedExtensionSortFolder& operator=(const ScopedExtensionSortFolder&) = delete;
+
+private:
+    const std::wstring* previous_;
+};
+
 } // namespace pulse::app

@@ -605,7 +605,7 @@ void Wizard::MiniPreview(const D2D1_RECT_F& box, UiMode mode, bool dark, uint32_
     struct Cfg { bool sidebar, peek, lite, tabs, merge, toolbar, inline_cmd, status, tray, icons, roomy; };
     static const Cfg kCfg[] = {
         {false, true, true, false, true, false, false, false, false, true, true},     // zen
-        {true, false, true, true, false, false, true, false, false, false, false},    // standard
+        {true, false, true, true, false, false, true, true, false, false, false},     // standard
         {true, false, false, true, false, true, false, true, true, false, false},     // pro
     };
     const Cfg& c = kCfg[static_cast<int>(mode)];

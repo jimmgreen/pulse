@@ -176,7 +176,8 @@ struct UndoJsonFragment {
 
 struct UndoEntry {
     bool generated_output = false;
-    std::map<std::wstring, std::wstring> generated_recycle_payloads;
+    // Exact payload returned when this step recycled a source; never pick between versions by date.
+    std::map<std::wstring, std::wstring> recycle_payloads;
     std::vector<std::pair<std::wstring, std::wstring>> generated_backups;
     std::vector<std::wstring> generated_directories;
     std::vector<GeneratedDirectoryReceipt> generated_directory_receipts;

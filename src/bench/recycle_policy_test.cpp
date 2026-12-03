@@ -1,4 +1,5 @@
 #include "../ops/elevated_delete.h"
+#include "../ops/interactive_links.h"
 #include <filesystem>
 #include <fstream>
 #include <cstdio>
@@ -81,6 +82,26 @@ int main(int argc, char** argv) {
         check(!unc.available && !unc.volume_error, "UNC is refused without contacting network");
         const auto extended_unc = QueryRecyclePolicy(L"\\\\?\\UNC\\pulse-invalid-test-host\\share\\file");
         check(!extended_unc.available && !extended_unc.volume_error, "extended UNC is refused without contacting network");
+        const auto file = root / L"sub" / L"file";
+        if (GetDriveTypeW(file.root_path().c_str()) == DRIVE_FIXED) {
+            const auto alias = ResolveInteractiveLink(file.wstring());
+            const auto plain = QueryRecyclePolicy(file.wstring());
+            const auto guid = QueryRecyclePolicy(alias);
+            check(!alias.empty() && fs::equivalent(file, alias) && !plain.volume_error && !guid.volume_error &&
+                      plain.available == guid.available && plain.limits.disabled == guid.limits.disabled &&
+                      plain.limits.max_bytes == guid.limits.max_bytes,
+                  "the same local file has the same recycle policy by drive letter and volume GUID");
+        }
+        const DWORD drives = GetLogicalDrives();
+        if (drives) {
+            for (int letter = 25; letter >= 0; --letter) {
+                if (drives & (1u << letter)) continue;
+                const std::wstring missing = std::wstring(1, static_cast<wchar_t>(L'A' + letter)) + L":\\PulseMissing\\file";
+                const auto absent = QueryRecyclePolicy(missing);
+                check(!absent.available && absent.volume_error, "an unavailable drive is an error, not permission for permanent delete");
+                break;
+            }
+        }
         check(fs::file_size(root / L"sub" / L"file") == 8192, "policy checks preserve source");
         fs::remove_all(root);
     } catch (const std::exception& e) { std::printf("[FAIL] %s\n", e.what()); ++failed; }

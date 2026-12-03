@@ -602,6 +602,13 @@ bool HandleFavoritesBarPress(AppState& s, const ui::HitTestResult& hit) {
         return true;
     }
     if (hit.region == ui::HitTestResult::AddressFavorites) {
+        const app::Tab* tab = ActiveTab(s);
+        if (s.renderer.InlineCommands() && tab && !tab->current_path.empty() && !fs::IsVirtualPath(tab->current_path)) {
+            // Two bands (v7): ☆ stars this folder; the list is in the sidebar and on right-click.
+            ToggleStarred(s, tab->current_path, app::PlaceItemKind::Folder);
+            InvalidateRect(s.hwnd, nullptr, FALSE);
+            return true;
+        }
         ShowFavoritesDropdown(s, BelowControl(s, hit));
         return true;
     }

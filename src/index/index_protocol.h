@@ -13,6 +13,7 @@ inline constexpr wchar_t kMutexName[] = L"Local\\Pulse.Index.Singleton";
 inline constexpr size_t kIndexMaxRequestPayload = 256 * 1024;
 inline constexpr size_t kIndexMaxPayload = 48 * 1024 * 1024;
 inline constexpr uint32_t kVolumePauseCapability = 0x56504c31; // optional status extension: VPL1
+// kFolderSizeV2Capability (0x46535632, 'FSV2') is defined in folder_size_protocol.h.
 
 enum IndexMsg : uint32_t {
     REQ_IDX_STATUS = 1,

@@ -80,6 +80,24 @@ Palette MakePalette(bool dark, const D2D1_COLOR_F& accent) {
         p.fold_hover = D2D1::ColorF(0x000000, 0.07f);
     }
     p.select = D2D1::ColorF(accent.r, accent.g, accent.b, dark ? 0.26f : 0.18f);
+    // A theme pack's surfaces and status colours; the line tints follow them.
+    p.panel = ThemePackColorOr("surfaceSheet", dark, p.panel);
+    p.body = ThemePackColorOr("surfaceCard", dark, p.body);
+    const auto tint = [](D2D1_COLOR_F c, float a) { c.a = a; return c; };
+    if (ThemePackSets("success", dark)) {
+        p.add_fg = ThemePackColorOr("success", dark, p.add_fg);
+        p.add_bg = tint(p.add_fg, p.add_bg.a);
+        p.add_hi = tint(p.add_fg, p.add_hi.a);
+    }
+    if (ThemePackSets("danger", dark)) {
+        p.del_fg = ThemePackColorOr("danger", dark, p.del_fg);
+        p.del_bg = tint(p.del_fg, p.del_bg.a);
+        p.del_hi = tint(p.del_fg, p.del_hi.a);
+    }
+    if (ThemePackSets("warning", dark)) {
+        p.mod_fg = p.bar = ThemePackColorOr("warning", dark, p.mod_fg);
+        p.mod_bg = tint(p.mod_fg, p.mod_bg.a);
+    }
     return p;
 }
 

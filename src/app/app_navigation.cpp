@@ -1,4 +1,6 @@
 #include "thumbnail_rename.h"
+#include "volume_removal_ui.h"
+#include "../fs/drive_presence.h"
 #include "extensions/vfs_path.h"
 #include "extensions/vfs_registry.h"
 #include "app_vfs_ops.h"
@@ -1429,9 +1431,15 @@ void LoadVirtualView(AppState& s, app::Tab& tab, const std::wstring& path, PathL
         return;
     } else if (kind == L"recent") {
         tab.virtual_title = l10n::Get(l10n::StringId::Recent);
-        tab.loading = true;
         tab.view_mode = ui::ViewMode::Details;
-        tab.SetSnapshot(nullptr);
+        const bool same_view = tab.snapshot && _wcsicmp(tab.snapshot_path.c_str(), path.c_str()) == 0;
+        if (same_view) {
+            app::CapturePendingListingSelection(tab);
+        } else {
+            if (ActiveTab(s) == &tab && s.renameIndex >= 0) HideRenameOverlay(s, false);
+            tab.SetSnapshot(nullptr);
+        }
+        tab.loading = !same_view;
         const auto filter = static_cast<app::RecentFilter>(
             std::clamp(tab.recent_filter, 0, 2));
         const auto recent = s.places.RecentItems(filter);
@@ -1449,17 +1457,27 @@ void LoadVirtualView(AppState& s, app::Tab& tab, const std::wstring& path, PathL
         return;
     } else if (kind == L"device") {
         // A phone folder: listed on the device thread (WorkerPool -> DeviceRegistry).
+        // Keep the existing snapshot across same-folder refreshes (such as the
+        // delayed SHChangeNotify after New Folder) so inline rename stays intact.
         tab.virtual_title = DeviceViewTitle(path);
-        tab.loading = true;
-        tab.SetSnapshot(nullptr);
-        tab.banner_title.clear();
-        tab.banner_message.clear();
+        const bool same_view = tab.snapshot && tab.banner_title.empty() &&
+            _wcsicmp(tab.snapshot_path.c_str(), path.c_str()) == 0;
+        if (same_view) {
+            app::CapturePendingListingSelection(tab);
+        } else {
+            if (ActiveTab(s) == &tab && s.renameIndex >= 0) HideRenameOverlay(s, false);
+            tab.SetSnapshot(nullptr);
+            tab.banner_title.clear();
+            tab.banner_message.clear();
+        }
+        tab.loading = !same_view;
         tab.pending_generation = s.worker.Refresh(
             path, tab.sort_column, tab.sort_direction, tab.EffectiveGroup(), nullptr, tab.EffectiveFolderSort());
         return;
     } else if (kind == L"vfs") {
         const auto parsed = pulse::extensions::vfs::ParseVfsPath(path);
         if (!parsed) {
+            if (ActiveTab(s) == &tab && s.renameIndex >= 0) HideRenameOverlay(s, false);
             tab.virtual_title = L"VFS";
             tab.loading = false;
             tab.SetSnapshot(std::make_shared<std::vector<fs::DirEntry>>());
@@ -1468,10 +1486,17 @@ void LoadVirtualView(AppState& s, app::Tab& tab, const std::wstring& path, PathL
             return;
         }
         tab.virtual_title = VfsViewTitle(*parsed);
-        tab.loading = true;
-        tab.SetSnapshot(nullptr);
-        tab.banner_title.clear();
-        tab.banner_message.clear();
+        const bool same_view = tab.snapshot && tab.banner_title.empty() &&
+            _wcsicmp(tab.snapshot_path.c_str(), path.c_str()) == 0;
+        if (same_view) {
+            app::CapturePendingListingSelection(tab);
+        } else {
+            if (ActiveTab(s) == &tab && s.renameIndex >= 0) HideRenameOverlay(s, false);
+            tab.SetSnapshot(nullptr);
+            tab.banner_title.clear();
+            tab.banner_message.clear();
+        }
+        tab.loading = !same_view;
         tab.pending_generation = s.worker.Refresh(
             path,
             tab.sort_column,
@@ -1507,17 +1532,21 @@ void LoadVirtualView(AppState& s, app::Tab& tab, const std::wstring& path, PathL
         return;
     } else if (kind == L"recycle") {
         tab.virtual_title = l10n::Get(l10n::StringId::RecycleBin);
-        tab.loading = true;
         tab.view_mode = ui::ViewMode::Details;
-        if (tab.snapshot_path != path) {
+        const bool same_view = tab.snapshot && _wcsicmp(tab.snapshot_path.c_str(), path.c_str()) == 0;
+        if (!same_view) {
+            if (ActiveTab(s) == &tab && s.renameIndex >= 0) HideRenameOverlay(s, false);
             // Entering the Recycle Bin: the most recently deleted first, folders
             // and files in one order (an entry's mtime is its deletion time).
             // A sort chosen here holds while the tab stays (refreshes).
             tab.sort_column = ui::SortColumn::Mtime;
             tab.sort_direction = ui::SortDirection::Desc;
             tab.folder_sort = static_cast<int>(app::FolderSortMode::Mixed);
+            tab.SetSnapshot(nullptr);
+        } else {
+            app::CapturePendingListingSelection(tab);
         }
-        tab.SetSnapshot(nullptr);
+        tab.loading = !same_view;
         tab.banner_title = l10n::Get(l10n::StringId::RecycleBin);
         tab.banner_message = RecycleOccupancyText(s.recycle_info);
         tab.pending_generation = s.worker.Refresh(
@@ -1561,6 +1590,20 @@ static bool NormalizeNavigationTarget(AppState& s, app::Tab& tab,
     tab.banner_message = l10n::Get(l10n::StringId::DirectoryUnavailable);
     InvalidateRect(s.hwnd, nullptr, FALSE);
     return false;
+}
+
+// A cached This PC listing (including one queued before DBT_DEVICEREMOVECOMPLETE)
+// must not reintroduce a removed drive. Keep devices and shell launchers intact.
+static fs::SnapshotPtr WithoutRemovedDriveRows(fs::SnapshotPtr rows, DWORD mask) {
+    if (!mask || !rows) return rows;
+    const auto removed = [mask](const fs::DirEntry& item) {
+        return (fs::DriveLetterBit(item.full_path) & mask) != 0;
+    };
+    if (std::none_of(rows->begin(), rows->end(), removed)) return rows;
+    auto filtered = std::make_shared<std::vector<fs::DirEntry>>();
+    filtered->reserve(rows->size());
+    std::remove_copy_if(rows->begin(), rows->end(), std::back_inserter(*filtered), removed);
+    return filtered;
 }
 
 void StartLoadingPath(AppState& s, app::Tab& tab, const std::wstring& path, PathLoadReason reason) {
@@ -1609,7 +1652,12 @@ void StartLoadingPath(AppState& s, app::Tab& tab, const std::wstring& path, Path
     tab.search_total = 0;
     tab.search_next_offset = 0;
     tab.pending_search_offset = 0;
-    if (tab.search_session_id) s.contentSearch.Cancel(tab.search_session_id);
+    std::wstring target_kind;
+    const auto previous_content = tab.search_live_generation;
+    const bool handing_off = previous_content && reason != PathLoadReason::History &&
+        reason != PathLoadReason::RestoreSession && app::ParsePulsePath(normalized, &target_kind, nullptr) &&
+        target_kind == L"search";
+    if (tab.search_session_id && !handing_off) s.contentSearch.Cancel(tab.search_session_id);
     tab.search_live_generation = 0;
     tab.search_loading_more = false;
     tab.content_subscription_error = ERROR_SUCCESS;
@@ -1627,6 +1675,10 @@ void StartLoadingPath(AppState& s, app::Tab& tab, const std::wstring& path, Path
     }
     if (fs::IsVirtualPath(normalized)) {
         LoadVirtualView(s, tab, normalized, reason);
+        // SearchAsync cancels the old generation as it installs the new one.
+        // If this navigation didn't submit one (empty, name-only, missing pack),
+        // the previous subscription still needs to be cancelled now.
+        if (handing_off) s.contentSearch.CancelIfCurrent(tab.search_session_id, previous_content);
         return;
     }
     tab.virtual_title.clear();
@@ -1677,11 +1729,12 @@ void StartLoadingPath(AppState& s, app::Tab& tab, const std::wstring& path, Path
     tab.refresh_keeps_order = false;
     tab.order_held = false;
     tab.held_renames.clear();
+    const bool focused = s.pane && s.pane->ActiveTab() == &tab;
     if (tab.snapshot_path != normalized) {
+        if (focused && s.renameIndex >= 0) HideRenameOverlay(s, false);
         tab.SetSnapshot(nullptr);
         tab.applied_generation = 0;
     }
-    const bool focused = s.pane && s.pane->ActiveTab() == &tab;
     if (focused) {
         s.scrollTargetY = 0.0f;
         s.scrollAnimating = false;
@@ -1720,6 +1773,7 @@ void StartLoadingPath(AppState& s, app::Tab& tab, const std::wstring& path, Path
     if (from_net)
         snap = fs::LoadNetSnapshot(normalized, &disk_ts);
 
+    if (normalized.empty()) snap = WithoutRemovedDriveRows(std::move(snap), fs::RemovedDriveLetters());
     if (snap) {
         tab.SetSnapshot(snap);
         tab.loading = false;
@@ -1913,6 +1967,9 @@ static bool ApplyWorkerResultToWindow(AppState& s, app::WorkResult& res, bool ag
                 tab->banner_title = l10n::Get(title);
                 tab->banner_message = l10n::Get(message);
                 if (!tab->snapshot) tab->SetSnapshot(std::make_shared<std::vector<fs::DirEntry>>());
+                if (&pane == s.pane && s.renameIndex >= 0 &&
+                    s.renameIndex >= static_cast<int>(tab->EntryCount()))
+                    HideRenameOverlay(s, false);
             } else if (res.bitlocker_locked) {
                 tab->banner_title = l10n::Get(l10n::StringId::DriveLockedTitle);
                 tab->banner_message = l10n::Get(l10n::StringId::DriveLockedMessage);
@@ -2032,6 +2089,9 @@ static bool ApplyWorkerResultToWindow(AppState& s, app::WorkResult& res, bool ag
             }
             const bool createdRename = createRename.has_value();
             bool startedRename = false;
+            if (focusedTab && s.renameIndex >= 0 && !tab->snapshot) {
+                HideRenameOverlay(s, false);
+            }
             if (focusedTab && (createdRename || !renameTarget.empty()) && tab->snapshot) {
                 for (int i = 0; i < static_cast<int>(tab->EntryCount()); ++i) {
                     const auto& entry = tab->EntryAt(i);
@@ -2101,6 +2161,15 @@ static bool ApplyWorkerResultToWindow(AppState& s, app::WorkResult& res, bool ag
 }
 
 void ApplyWorkerResult(AppState& s, app::WorkResult& res) {
+    if (s.store.IsRemovedVolumeResult(res.path, res.generation)) return;
+    if (fs::DriveLetterBit(res.path) & fs::RemovedDriveLetters()) {
+        // A reconnect may lag the UI event. Do not cache old files or launch
+        // an unlock prompt if somebody follows an old bookmark meanwhile.
+        res.snapshot.reset();
+        res.bitlocker_locked = false;
+        res.error = true;
+        res.listing_error = ERROR_NOT_READY;
+    }
     // A listing may be on screen in any window: update the shared data once,
     // then let every window that shares the core pick it up.
     bool has_panes = false;
@@ -2113,6 +2182,8 @@ void ApplyWorkerResult(AppState& s, app::WorkResult& res) {
                 TraceArmEligibility(window, *tab, "arm-before-shared-data", res.generation, false, 0);
         });
     });
+    if (res.path.empty())
+        res.snapshot = WithoutRemovedDriveRows(std::move(res.snapshot), fs::RemovedDriveLetters());
     const auto refresh = ApplyWorkerResultData(s.core, res);
     app::ForEachWindowSharingCore(s, [&](AppState& window) {
         ForEachPane(window, [&](app::Pane& pane) {
@@ -2351,6 +2422,58 @@ void FollowMovedFolder(AppState& s, const std::wstring& from, const std::wstring
     if (moved_any) SyncVisibleWatches(s);
 }
 
+void HandleRemovedVolumeTabs(AppState& s, DWORD removed_mask) {
+    if (!removed_mask) return;
+    s.store.DiscardVolumeSnapshots(removed_mask, s.worker.LastIssuedGeneration());
+    bool changed = false;
+    ForEachPane(s, [&](app::Pane& pane) {
+        auto& tab = pane.view;
+        if ((fs::DriveLetterBit(tab.current_path) & removed_mask) != 0) {
+            if (&tab == ActiveTab(s)) {
+                CancelFileClick(s);
+                s.detailsPreview.Close();
+                if (s.renameIndex >= 0) HideRenameOverlay(s, false);
+                if (s.addressEditing) {
+                    s.addressLiveDue = s.addressHistoryDue = 0;
+                    HideAddressEditor(s, false);
+                }
+            }
+            // Forced relocation is not a Back destination. Leave history alone;
+            // bump the view identity for delayed editor, notify and reveal work.
+            ++tab.view_generation;
+            tab.filter_text.clear();
+            tab.virtual_header_note.clear();
+            tab.tree.reset();
+            tab.column_strip = {};
+            tab.SetSnapshot(nullptr);
+            StartLoadingPath(s, tab, L"");
+            changed = true;
+        }
+        if (!tab.current_path.empty()) return;
+        auto kept = WithoutRemovedDriveRows(tab.snapshot, removed_mask);
+        if (kept == tab.snapshot) return;
+        // A vanished row must not transfer selection to the drive below it.
+        std::vector<int> selected;
+        int focus = -1, next = 0;
+        for (size_t i = 0; i < tab.snapshot->size(); ++i) {
+            if (fs::DriveLetterBit((*tab.snapshot)[i].full_path) & removed_mask) continue;
+            if (tab.IsSelected(static_cast<int>(i))) {
+                selected.push_back(next);
+                if (tab.selected_index == static_cast<int>(i)) focus = next;
+            }
+            ++next;
+        }
+        tab.SetSnapshot(std::move(kept));
+        tab.SelectIndices(selected);
+        if (focus >= 0) tab.selected_index = tab.selection_anchor = focus;
+        changed = true;
+    });
+    if (changed) {
+        SyncTaskbarWindowTitle(s);
+        InvalidateRect(s.hwnd, nullptr, FALSE);
+    }
+}
+
 void ApplyBitLockerUnlock(AppState& s, const std::wstring& root, bool unlocked) {
     std::vector<std::wstring> paths;
     ForEachPane(s, [&](app::Pane& pane) {
@@ -2488,7 +2611,8 @@ static bool ApplyNotifiesToVisible(AppState& s, const std::wstring& path,
              (prepared && std::any_of(prepared->metadata.begin(), prepared->metadata.end(),
                  [&](const auto& item) { return item.second && is_folder(*item.second); })));
         if (tab->sort_column >= ui::SortColumn::MediaTaken ||
-            app::IsMediaGroup(app::GroupByFromInt(tab->EffectiveGroup())) || size_uses_folder_totals) {
+            app::IsMediaGroup(app::GroupByFromInt(tab->EffectiveGroup())) ||
+            app::IsExtensionGroup(app::GroupByFromInt(tab->EffectiveGroup())) || size_uses_folder_totals) {
             need_full = true;
             return;
         }
@@ -3433,10 +3557,12 @@ void SetGroupBy(AppState& s, int group_by) {
     // The recycle bin groups by deleted date (mtime) or original folder.
     const bool multi = pulse_view && (kind == L"search" || kind == L"saved-search" ||
                                       app::IsTagViewKind(kind) || kind == L"recycle");
-    if (!recent && !multi && (tab->current_path.empty() || fs::IsVirtualPath(tab->current_path))) return;
+    const bool vfs_folder = pulse::extensions::vfs::IsVfsPath(tab->current_path);
+    if (!recent && !multi && !vfs_folder && (tab->current_path.empty() || fs::IsVirtualPath(tab->current_path))) return;
     const app::GroupBy by = app::GroupByFromInt(group_by);
     // Tag groups need one parent folder; Recent keeps its opened-time order.
-    if ((recent || multi) && (by == app::GroupBy::Tag || app::IsMediaGroup(by))) return;
+    if ((recent || multi) && (by == app::GroupBy::Tag || app::IsMediaGroup(by) || app::IsExtensionGroup(by))) return;
+    if (vfs_folder && (by == app::GroupBy::Tag || app::IsMediaGroup(by))) return;
     if (!multi && by == app::GroupBy::Location) return;
     SyncTagGroups(s);
     if (s.appPrefs.folder_groups.Set(tab->current_path, by)) s.appPrefs.Save();

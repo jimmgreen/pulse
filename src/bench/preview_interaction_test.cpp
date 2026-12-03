@@ -309,13 +309,71 @@ void Headers(Canvas& c, float scale, bool dark) {
     const auto after = draw(true);
     Check(!before.empty() && before != after, "far header search is highlighted after horizontal Reveal");
 }
+void StreamingViews(Canvas& c, float scale, bool dark) {
+    const auto rect = D2D1::RectF(0, 0, 600 * scale, 300 * scale);
+    const auto theme = pulse::ui::MakeTheme(dark, pulse::ui::HexColor(0x0078d4));
+    {
+        pulse::ui::TableView view;
+        Check(view.SetPayload(L"PULSETBL\t1\nS\txlsx\tData\t2\t2\t1\t\t1\nR\tColA\tColB\nR\tRow1\t10\nW\t1\t1\t0\n"),
+              "TableView loads truncated initial sheet");
+        c.Begin(dark);
+        view.Draw(c.dc.Get(), c.factory.Get(), rect, theme, dark, scale, D2D1::ColorF(0xffffff), {});
+        c.End();
+        uint32_t s = 99, ch = 99;
+        Check(view.NeedsStreamChunk(s, ch) && s == 0 && ch == 1,
+              "TableView requests stream chunk 1 when scrolled near bottom of truncated sheet");
+        Check(view.AppendChunkPayload(L"PULSETBLCHUNK\t1\nH\t0\t1\t2\t2\t0\nR\tRow2\t20\nR\tRow3\t30\n"),
+              "TableView appends PULSETBLCHUNK seamlessly");
+        const auto row3_pos = view.PlainText().find(L"Row3\t30");
+        Check(row3_pos != std::wstring::npos && !view.NeedsStreamChunk(s, ch),
+              "TableView updates PlainText and clears stream truncation at EOF");
+        if (row3_pos != std::wstring::npos) {
+            view.Reveal(static_cast<uint32_t>(row3_pos));
+            c.Begin(dark);
+            view.Draw(c.dc.Get(), c.factory.Get(), rect, theme, dark, scale, D2D1::ColorF(0xffffff),
+                      std::vector<pulse::ui::TableView::Highlight>{{static_cast<uint32_t>(row3_pos), 4, true}});
+            c.End();
+        }
+    }
+    {
+        pulse::ui::MarkdownView view;
+        const std::wstring slides =
+            L"PULSEMD\t1\nM\tpptx\t0\nP\t1\nB\tp\t\t0\t0\t\tS1\t\nP\t2\nD\t1\nB\tp\t\t0\t0\t\tS2\t\n";
+        Check(view.SetPayload(slides, L"C:\\deck.pptx"), "MarkdownView loads deferred PPTX payload");
+        int need = -1;
+        Check(view.NeedsSectionCanvas(need) && need == 1,
+              "MarkdownView prefetches next deferred slide canvas from slide 0");
+        Check(view.ApplySectionCanvas(1, L"C:\\tmp\\slide2.png"),
+              "MarkdownView applies deferred slide canvas to section 1");
+        Check(!view.NeedsSectionCanvas(need), "MarkdownView clears deferred flag after ApplySectionCanvas");
+        Check(view.ShowSection(1) && view.CurrentSectionHasContent(),
+              "Deferred slide canvas becomes live content on section switch");
+    }
+    {
+        pulse::ui::MarkdownView view;
+        Check(view.SetPayload(L"PULSEMD\t1\nB\tp\t\t0\t0\t\tFirstChunk\t\n", L"C:\\long.md"),
+              "MarkdownView loads truncated document");
+        view.SetStreamTruncated(true);
+        c.Begin(dark);
+        view.Draw(c.dc.Get(), c.factory.Get(), rect, theme, dark, scale, nullptr, 1, 0, 0, {});
+        c.End();
+        uint32_t ch = 0;
+        Check(view.NeedsStreamChunk(ch) && ch == 1,
+              "MarkdownView requests PULSEMDCHUNK when near end of truncated doc");
+        Check(view.AppendChunkPayload(L"PULSEMDCHUNK\t1\nH\t1\t0\nB\tp\t\t0\t0\t\tAppendedChunk\t\n"),
+              "MarkdownView appends PULSEMDCHUNK cleanly");
+        Check(!view.IsStreamTruncated() && view.PlainText().find(L"AppendedChunk") != std::wstring::npos,
+              "MarkdownView clears truncation and updates PlainText on final chunk");
+    }
+}
 }
 int wmain(int argc, wchar_t** argv) {
     const bool markdown = argc < 2 || std::wstring_view(argv[1]) == L"--markdown";
     const bool scrollbars = argc < 2 || std::wstring_view(argv[1]) == L"--markdown-scrollbars";
     const bool headers = argc < 2 || std::wstring_view(argv[1]) == L"--headers";
     const bool tabs = argc < 2 || std::wstring_view(argv[1]) == L"--sheet-tabs";
-    if (!markdown && !scrollbars && !headers && !tabs) return 2;
+    const bool streaming = argc < 2 || std::wstring_view(argv[1]) == L"--streaming";
+    if (!markdown && !scrollbars && !headers && !tabs && !streaming) return 2;
     const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     std::filesystem::create_directories(L"bench_data");
     for (float scale : {1.0f, 1.5f, 2.0f}) {
@@ -328,6 +386,7 @@ int wmain(int argc, wchar_t** argv) {
             if (scrollbars) MarkdownScrollbars(canvas, scale, dark);
             if (headers) Headers(canvas, scale, dark);
             if (tabs) SheetTabs(canvas, scale, dark);
+            if (streaming) StreamingViews(canvas, scale, dark);
         }
     }
     if (SUCCEEDED(com)) CoUninitialize();

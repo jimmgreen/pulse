@@ -14,11 +14,18 @@
 namespace pulse::preview {
 
 bool IsDocxExtension(std::wstring_view extension);
+bool IsOdtExtension(std::wstring_view extension);
 
 // False when the package has no readable main document (other decoders,
 // e.g. the shell preview handler, get the file).
 bool MakeDocxDocument(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,
                       bool& truncated);
+// Streams continuation block batch `chunk_index` (>= 1) for a large DOCX document,
+// emitting `PULSEMDCHUNK\t1` incremental records.
+bool MakeDocxDocumentChunk(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,
+                           bool& truncated, uint32_t chunk_index);
+bool MakeOdtDocument(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,
+                     bool& truncated);
 
 // Words as a reader counts them: every CJK character is one, other text by
 // runs of letters and digits.

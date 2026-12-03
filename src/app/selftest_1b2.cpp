@@ -27,11 +27,19 @@
 #include "app_sidebar_refresh.h"
 #include "../ui/address_search_layout.h"
 #include "../ui/layer_alphas.h"
+#include "../ui/settings_page_ids.h"
 #include "../ui/details_tree_rows.h"
 #include "search_query.h"
 #include "../common/localization.h"
 #include "app_model.h"
+#include "pane_layout.h"
 #include "app_commands.h"
+#include "extensions/manifest.h"
+#include "theme_packs.h"
+#include "icon_themes.h"
+#include "extensions/runtime.h"
+#include "layout_sources.h"
+#include "../common/json_value.h"
 #include "app_worker.h"
 #include "entry_sort.h"
 #include "snapshot_patch.h"
@@ -5510,6 +5518,29 @@ void TestSplitLayout() {
     LayoutSplitTree(*restored, bounds, 8.0f, laid);
     Check(laid.size() == 2 && laid[0].second.right < 300.0f,
           L"layout: apply saved split ratio");
+    {
+        // 间距 drives the split gap (2x, at least 2 DIP); the smallest pane stays put.
+        auto gapped = MakePresetTree(LayoutPreset::TwoVertical, two);
+        float gaps[3]{}, smallest[3]{};
+        const int spacings[3] = {0, 4, 8};
+        for (int k = 0; k < 3; ++k) {
+            SetSplitGapFromSpacing(spacings[k]);
+            laid.clear();
+            LayoutWindowPanes(*gapped, bounds, 1.5f, laid);
+            gaps[k] = laid.size() == 2 ? laid[1].second.left - laid[0].second.right : -1.0f;
+            ApplySplitRatio(*gapped, bounds, SplitGapPx(1.5f), 1.0f, 400.0f);
+            laid.clear();
+            LayoutWindowPanes(*gapped, bounds, 1.5f, laid);
+            smallest[k] = laid.size() == 2 ? laid[0].second.right - laid[0].second.left : -1.0f;
+            gapped->ratio = 0.5f;
+        }
+        SetSplitGapFromSpacing(4);
+        Check(std::abs(gaps[0] - 3.0f) < .01f && std::abs(gaps[1] - 12.0f) < .01f && std::abs(gaps[2] - 24.0f) < .01f,
+              L"layout: the split gap follows 间距 (2x, at least 2 DIP)");
+        Check(std::abs(smallest[0] - smallest[1]) < 1.0f && std::abs(smallest[1] - smallest[2]) < 1.0f &&
+              std::abs(smallest[1] - 240.0f) < 1.0f,
+              L"layout: the smallest split pane stays 160 DIP whatever the gap");
+    }
 
     std::vector<Pane*> four{ &a, &b, &c, &d };
     auto grid = MakePresetTree(LayoutPreset::FourGrid, four);
@@ -7007,7 +7038,34 @@ void TestQuickAccess() {
         menu.clear();
         AppendQuickAccessCommand(state, menu, {L"C:\\one", L"C:\\two"});
         Check(menu.size() == 1 && menu[0].command == CmdUnpinQuickAccess &&
-              menu[0].text == L"从快速访问取消固定", L"quick access: all pinned offers unpin");
+              menu[0].text == L"取消固定", L"quick access: all pinned offers unpin");
+        SidebarEntry downloads{};
+        downloads.builtin = static_cast<int>(BuiltinQuickAccess::Downloads);
+        downloads.path = L"C:\Downloads";
+        state.sidebar.quick_access.push_back(downloads);
+        const auto shown = [&] {
+            const auto keys = QuickAccessDisplayKeys(state.sidebar.quick_access, &state.places,
+                state.sidebarQuickAccessHiddenMask, false);
+            return std::count(keys.begin(), keys.end(), BuiltinQuickAccessKey(downloads.builtin));
+        };
+        const auto bit = 1u << downloads.builtin;
+        state.sidebarQuickAccessHiddenMask &= ~bit;
+        const std::vector<std::wstring> target{downloads.path};
+        menu.clear();
+        AppendQuickAccessCommand(state, menu, target);
+        Check(shown() == 1 && menu.size() == 1 && menu.front().command == CmdUnpinQuickAccess &&
+              menu.front().text == l10n::Get(l10n::StringId::UnpinQuickAccess),
+              L"quick access: visible builtin Downloads offers unpin without a custom pin");
+        state.places.SetQuickAccessPinned(target, true); // Duplicate left by an older version.
+        HandleQuickAccessCommand(state, CmdUnpinQuickAccess, target);
+        menu.clear();
+        AppendQuickAccessCommand(state, menu, target);
+        Check(shown() == 0 && (state.sidebarQuickAccessHiddenMask & bit) && !state.places.IsQuickAccessPinned(downloads.path) &&
+              menu.size() == 1 && menu.front().command == CmdPinQuickAccess,
+              L"quick access: unpin hides builtin and removes duplicate");
+        HandleQuickAccessCommand(state, CmdPinQuickAccess, target);
+        Check(shown() == 1 && !(state.sidebarQuickAccessHiddenMask & bit) && !state.places.IsQuickAccessPinned(downloads.path),
+              L"quick access: repin restores builtin without a duplicate");
         state.ctxMenuPrefs.SetItemEnabled(L"pulse:quick-access", false);
         menu.clear();
         AppendQuickAccessCommand(state, menu, {L"C:\\one"});
@@ -8611,9 +8669,11 @@ void TestTrayStack() {
         std::map<int, D2D1_RECT_F> zones;
         scan_shelf(vm, zones);
         Check(has_zone(zones, ui::TrayShelfHit::Fan) && has_zone(zones, ui::TrayShelfHit::Release) &&
-              has_zone(zones, ui::TrayShelfHit::ReleaseMenu) && has_zone(zones, ui::TrayShelfHit::Expand),
-              (L"tray shelf: fan, release split button and expand hit-test (zones" + zone_list(zones) + L")").c_str());
+              has_zone(zones, ui::TrayShelfHit::ReleaseMenu) && has_zone(zones, ui::TrayShelfHit::Expand) &&
+              has_zone(zones, ui::TrayShelfHit::Clear),
+              (L"tray shelf: stack, release split button, expand and clear hit-test (zones" + zone_list(zones) + L")").c_str());
         click_zone(zones, ui::TrayShelfHit::Expand);
+        // Sidebar v3: without a Floating Shelf (selftest instance) expand keeps the in-panel list.
         Check(state->trayView.open, L"tray shelf: expand opens the item list");
         TrayStackSettle(*state, 600);
         vm = BuildVm(*state, false);
@@ -9606,6 +9666,33 @@ void TestDetailsPreviewInteraction() {
                 Check(renderer.HitTest(vm, window, cx, panel.bottom - 14 * scale).region !=
                     ui::HitTestResult::DetailsPreviewToggle,
                     L"preview layout: empty selection does not expose an inactive fold control");
+                if (height >= 720.0f) {
+                    // A document's preview leaves its name and the 打开 row in view.
+                    vm.details.has_selection = true;
+                    vm.details.path = L"C:\\docs\\AGENTS.md";
+                    vm.details.scroll_y = 0;
+                    int open_rows = 0;
+                    float open_bottom = 0.0f;
+                    for (float y = panel.top; y < panel.bottom; y += scale)
+                        if (renderer.HitTest(vm, window, panel.left + 32 * scale, y).region == ui::HitTestResult::DetailsOpen) {
+                            ++open_rows;
+                            open_bottom = y;
+                        }
+                    Check(open_rows >= 39 && open_bottom < panel.bottom - 4 * scale,
+                        L"preview layout: a document's preview leaves the name and the whole 打开 row in view");
+                    // A one-time tip sits over the list, never over the details panel.
+                    vm.teach.visible = true;
+                    int tip_on_details = 0;
+                    for (float y = panel.top; y < panel.bottom; y += 4 * scale)
+                        for (float x = panel.left; x < panel.right; x += 8 * scale)
+                            if (renderer.HitTest(vm, window, x, y).region == ui::HitTestResult::TeachBubble) ++tip_on_details;
+                    const auto list = renderer.ContentRect(window.right, window.bottom);
+                    Check(tip_on_details == 0 && renderer.HitTest(vm, window, list.right - 120 * scale,
+                              list.bottom - 100 * scale).region == ui::HitTestResult::TeachBubble,
+                        L"teach tip: sits in the file list's corner and leaves the details panel alone");
+                    vm.teach.visible = false;
+                    vm.details.path.clear();
+                }
             }
         }
     }
@@ -9653,6 +9740,997 @@ void TestDetailsPreviewInteraction() {
                 L"panels: capped sidebar width is converted from DIPs to pixels");
             Check(std::abs(scaled.EffectiveSidebarWidth(880.0f * scale) - ui::kSidebarRailWidthDip * scale) < 0.5f,
                 L"panels: collapsed sidebar rail scales exactly once");
+        }
+    }
+
+    // 侧边栏位置 右侧: the sidebar column mirrors onto the right edge; panes and
+    // details keep their widths and move left of it. Left stays the default.
+    {
+        ui::MainRenderer renderer;
+        renderer.SetScale(1.0f);
+        renderer.SetDetailsPanelVisible(true);
+        renderer.SetDetailsPanelWidth(320.0f);
+        renderer.SetSidebarWidthDip(224.0f);
+        constexpr float kW = 1600.0f, kH = 900.0f;
+        const auto left_sb = renderer.SidebarRect(kW, kH);
+        const auto left_content = renderer.ContentRect(kW, kH);
+        const auto left_details = renderer.DetailsPanelRect(kW, kH);
+        Check(!renderer.SidebarOnRight() && left_sb.left == 0.0f && std::abs(left_sb.right - 224.0f) < 0.5f,
+            L"sidebar side: the sidebar starts on the left");
+        ui::MainRenderer::UiChromeFlags chrome;
+        chrome.sidebar_side = 1;
+        renderer.SetUiChrome(chrome);
+        const auto sb = renderer.SidebarRect(kW, kH);
+        const auto content = renderer.ContentRect(kW, kH);
+        const auto details = renderer.DetailsPanelRect(kW, kH);
+        Check(renderer.SidebarOnRight() && std::abs(sb.right - kW) < 0.5f && std::abs(sb.left - (kW - 224.0f)) < 0.5f &&
+              sb.top == left_sb.top && sb.bottom == left_sb.bottom,
+            L"sidebar side: right mirrors the column onto the right edge");
+        Check(std::abs(content.left - renderer.Margin()) < 0.5f && content.right <= details.left + 0.5f &&
+              std::abs(details.right - (sb.left - renderer.Margin())) < 0.5f,
+            L"sidebar side: panes from the left margin, details just left of the sidebar");
+        Check(std::abs((content.right - content.left) - (left_content.right - left_content.left)) < 0.5f &&
+              std::abs((details.right - details.left) - (left_details.right - left_details.left)) < 0.5f,
+            L"sidebar side: the list and details keep their widths on either side");
+        const auto rail = renderer.SidebarRect(880.0f, kH);
+        Check(std::abs(rail.right - 880.0f) < 0.5f && std::abs(rail.right - rail.left - ui::kSidebarRailWidthDip) < 0.5f,
+            L"sidebar side: a narrow window folds the sidebar into a rail on the right edge");
+        renderer.SetVerticalTabs(true);
+        Check(!renderer.BrandAligned(), L"sidebar side: the title brand does not line up with a right sidebar");
+        renderer.SetVerticalTabs(false);
+        renderer.SetEmbedded(0.0f, 0.0f);
+        Check(!renderer.SidebarOnRight() && renderer.SidebarRect(kW, kH).left == 0.0f,
+            L"sidebar side: embedded hosts keep the sidebar on the left");
+    }
+
+    // 详情窗格位置 底部: the card spans the pane column under the list (well
+    // left, info right); the list keeps its minimum height, the splitter is the
+    // card's top edge. Right stays the default.
+    {
+        ui::MainRenderer renderer;
+        renderer.SetScale(1.0f);
+        renderer.SetDetailsPanelVisible(true);
+        renderer.SetDetailsPanelWidth(320.0f);
+        renderer.SetSidebarWidthDip(224.0f);
+        constexpr float kW = 1600.0f, kH = 900.0f;
+        const auto right_content = renderer.ContentRect(kW, kH);
+        Check(!renderer.DetailsAtBottom() && renderer.DetailsPanelHeight(kW, kH) == 0.0f,
+            L"details dock: the details pane starts on the right");
+        ui::MainRenderer::UiChromeFlags chrome;
+        chrome.details_dock = 1;
+        renderer.SetUiChrome(chrome);
+        renderer.SetDetailsPanelHeight(240.0f);
+        const auto content = renderer.ContentRect(kW, kH);
+        const auto card = renderer.DetailsPanelRect(kW, kH);
+        Check(renderer.DetailsAtBottom() && renderer.DetailsPanelWidth(kW) == 0.0f &&
+              std::abs(content.right - (right_content.right + 320.0f + renderer.Margin())) < 0.5f,
+            L"details dock: at the bottom the list gets the panel's width back");
+        Check(std::abs(card.left - content.left) < 0.5f && std::abs(card.right - content.right) < 0.5f &&
+              std::abs(card.bottom - right_content.bottom) < 0.5f && std::abs(card.bottom - card.top - 240.0f) < 0.5f &&
+              std::abs(card.top - content.bottom - renderer.Margin()) < 0.5f,
+            L"details dock: the card spans the pane column under the list, one margin below it");
+        renderer.SetDetailsPanelHeight(2000.0f);
+        const auto tall = renderer.DetailsPanelRect(kW, kH);
+        const auto squeezed = renderer.ContentRect(kW, kH);
+        Check(std::abs(squeezed.bottom - squeezed.top - ui::kListMinHeightDip) < 0.5f && tall.top > squeezed.bottom,
+            L"details dock: a tall dock stops where the list keeps its minimum height");
+        Check(renderer.DetailsPanelHeight(kW, 300.0f) == 0.0f && renderer.DetailsPanelRect(kW, 300.0f).right == 0.0f,
+            L"details dock: a window too short for the dock hides it");
+        renderer.SetDetailsPanelHeight(240.0f);
+        const auto window = D2D1::RectF(0, 0, kW, kH);
+        ui::WindowViewModel vm;
+        vm.details_visible = true;
+        Check(renderer.HitTest(vm, window, (card.left + card.right) * 0.5f, card.top + 1.0f).region ==
+                  ui::HitTestResult::DetailsResize &&
+              renderer.HitTest(vm, window, card.left + 1.0f, card.top + 60.0f).region != ui::HitTestResult::DetailsResize,
+            L"details dock: the splitter is the card's top edge");
+        decltype(ui::WindowViewModel::details) dock_view;
+        dock_view.has_selection = true;
+        dock_view.preview_enabled = true;
+        const auto cols = renderer.DetailsSplitOf(card, dock_view);
+        Check(cols.well.right > cols.well.left && std::abs(cols.well.left - (card.left + 12.0f)) < 0.5f &&
+              cols.info.left > cols.well.right && std::abs(cols.info.right - card.right) < 0.5f &&
+              cols.info.right - cols.info.left >= 280.0f,
+            L"details dock: the preview well sits on the left, the info column on the right");
+        vm.details = dock_view;
+        vm.details.multi_count = 1;
+        Check(renderer.HitTest(vm, window, (cols.well.left + cols.well.right) * 0.5f,
+                               (cols.well.top + cols.well.bottom) * 0.5f).region == ui::HitTestResult::DetailsPreview,
+            L"details dock: the well is the preview's hit area");
+        dock_view.preview_enabled = false;
+        const auto no_well = renderer.DetailsSplitOf(card, dock_view);
+        Check(no_well.well.right <= no_well.well.left && no_well.info.left == card.left,
+            L"details dock: with the preview off the info column takes the whole card");
+        // The bottom strip is laid out for its shape: one header row (name on
+        // the left; 打开 … 更多, then 预览 / 星标 / 重命名 on the right) and the
+        // sections side by side in columns, not the right-hand stack squeezed in.
+        {
+            ui::WindowViewModel strip_vm;
+            strip_vm.details_visible = true;
+            strip_vm.details.has_selection = true;
+            strip_vm.details.preview_enabled = true;
+            strip_vm.details.multi_count = 1;
+            strip_vm.details.name = L"report.md";
+            const auto strip_cols = renderer.DetailsSplitOf(card, strip_vm.details);
+            using HR = ui::HitTestResult;
+            const HR::Region strip_order[7] = {HR::DetailsOpen, HR::DetailsNewTab, HR::DetailsCopyPath,
+                HR::DetailsMore, HR::DetailsPreviewEnable, HR::DetailsStar, HR::DetailsRename};
+            float strip_first[7] = {-1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f};
+            for (float sx = strip_cols.info.left; sx < card.right; sx += 1.0f) {
+                const auto strip_region = renderer.HitTest(strip_vm, window, sx, card.top + 32.0f).region;
+                for (int k = 0; k < 7; ++k)
+                    if (strip_region == strip_order[k] && strip_first[k] < 0.0f) strip_first[k] = sx;
+            }
+            bool strip_ordered = strip_first[0] > strip_cols.info.left + 180.0f;
+            for (int k = 1; k < 7; ++k) strip_ordered = strip_ordered && strip_first[k] > strip_first[k - 1];
+            Check(strip_ordered, L"details strip: the actions share the name's row, right of the name");
+            float tag_x = -1.0f, tag_y = -1.0f, attr_x = -1.0f, attr_y = -1.0f;
+            for (float sy = card.top + 60.0f; sy < card.bottom && (tag_x < 0.0f || attr_x < 0.0f); sy += 2.0f) {
+                for (float sx = strip_cols.info.left; sx < card.right; sx += 4.0f) {
+                    const auto strip_hit = renderer.HitTest(strip_vm, window, sx, sy);
+                    if (strip_hit.region == HR::DetailsTagAdd && tag_x < 0.0f) { tag_x = sx; tag_y = sy; }
+                    if (strip_hit.region == HR::DetailsAttrToggle && attr_x < 0.0f) { attr_x = sx; attr_y = sy; }
+                }
+            }
+            Check(tag_x > 0.0f && attr_x > 0.0f && std::abs(tag_x - attr_x) > 200.0f && std::abs(tag_y - attr_y) < 4.0f,
+                L"details strip: the sections stand side by side in columns");
+            float collapse_hits = 0.0f;
+            for (float sy = card.top + 60.0f; sy < card.bottom; sy += 4.0f)
+                for (float sx = strip_cols.info.left; sx < card.right; sx += 8.0f)
+                    if (renderer.HitTest(strip_vm, window, sx, sy).region == HR::DetailsSection) collapse_hits += 1.0f;
+            Check(collapse_hits == 0.0f, L"details strip: column captions are labels, not fold toggles");
+        }
+        renderer.SetEmbedded(0.0f, 0.0f);
+        Check(!renderer.DetailsAtBottom(), L"details dock: embedded hosts keep the right-hand panel");
+    }
+
+    // 界面 panel: the sidebar row splits 固定 into 左侧 / 右侧 and gains a
+    // details-pane row; 设置 › 界面布局 keeps its 固定 / 浮起 / 隐藏 row.
+    {
+        auto lp_state = std::make_unique<AppState>();
+        lp_state->places.persist = false;
+        lp_state->appPrefs.persist = false;
+        lp_state->isolatedTest = true;
+        HWND lp_owner = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr,
+                                        GetModuleHandleW(nullptr), nullptr);
+        lp_state->hwnd = lp_owner;
+        app::AppPrefs& lp_prefs = lp_state->appPrefs;
+        lp_prefs.ui_sidebar_mode = 0;
+        lp_prefs.ui_sidebar_side = 0;
+        lp_prefs.ui_details_dock = 0;
+        lp_prefs.ui_command_mode = 0;
+        lp_state->showDetailsPanel = false;
+        using LpSeg = ui::LayoutPanelSegment;
+        const auto lp_seg = [&](LpSeg g) { return LayoutPanelStateFor(*lp_state).segments[static_cast<size_t>(g)]; };
+        Check(lp_seg(LpSeg::Sidebar) == 0 && lp_seg(LpSeg::DetailsDock) == 0,
+            L"layout panel: a docked left sidebar and a hidden pane read as 左侧 and 关");
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::Sidebar, 1);
+        Check(lp_prefs.ui_sidebar_mode == 0 && lp_prefs.ui_sidebar_side == 1 && lp_seg(LpSeg::Sidebar) == 1,
+            L"layout panel: 右侧 docks the sidebar on the right");
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::Sidebar, 2);
+        Check(lp_prefs.ui_sidebar_mode == 1 && lp_prefs.ui_sidebar_side == 1 && lp_seg(LpSeg::Sidebar) == 2,
+            L"layout panel: 浮起 floats the sidebar and keeps its side");
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::Sidebar, 3);
+        Check(lp_prefs.ui_sidebar_mode == 2 && lp_prefs.ui_sidebar_side == 1 && lp_seg(LpSeg::Sidebar) == 3,
+            L"layout panel: 隐藏 hides the sidebar and keeps its side");
+        HandleUiLayoutSetting(*lp_state, 10);
+        Check(lp_prefs.ui_sidebar_mode == 0 && lp_prefs.ui_sidebar_side == 1 && lp_seg(LpSeg::Sidebar) == 1,
+            L"layout panel: the settings page's 固定 docks the sidebar on the side it had");
+        HandleUiLayoutSetting(*lp_state, 11);
+        Check(lp_prefs.ui_sidebar_mode == 1 && lp_prefs.ui_sidebar_side == 1,
+            L"layout panel: the settings page's sidebar row still sets the mode only");
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::Sidebar, 0);
+        Check(lp_prefs.ui_sidebar_mode == 0 && lp_prefs.ui_sidebar_side == 0 && lp_seg(LpSeg::Sidebar) == 0,
+            L"layout panel: 左侧 docks the sidebar on the left again");
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::DetailsDock, 2);
+        Check(lp_prefs.ui_details_dock == 1 && lp_state->showDetailsPanel && lp_seg(LpSeg::DetailsDock) == 2,
+            L"layout panel: 底部 docks the pane under the list and shows it");
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::DetailsDock, 0);
+        Check(lp_prefs.ui_details_dock == 1 && !lp_state->showDetailsPanel && lp_seg(LpSeg::DetailsDock) == 0,
+            L"layout panel: 关 hides the pane and keeps its place");
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::DetailsDock, 1);
+        Check(lp_prefs.ui_details_dock == 0 && lp_state->showDetailsPanel && lp_seg(LpSeg::DetailsDock) == 1,
+            L"layout panel: 右侧 puts the pane back on the right and shows it");
+        lp_prefs.ui_extension_dock = 0;
+        lp_prefs.favorites_bar = false;
+        const bool lp_sheet_read = lp_seg(LpSeg::ExtDock) == 0 && lp_seg(LpSeg::Favorites) == 0;
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::ExtDock, 1);
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::Favorites, 1);
+        const bool lp_sheet_set = lp_prefs.ui_extension_dock == 1 && lp_prefs.favorites_bar &&
+                                  lp_seg(LpSeg::ExtDock) == 1 && lp_seg(LpSeg::Favorites) == 1;
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::Favorites, 1);
+        const bool lp_sheet_same = lp_prefs.favorites_bar;
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::ExtDock, 0);
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::Favorites, 0);
+        Check(lp_sheet_read && lp_sheet_set && lp_sheet_same && lp_prefs.ui_extension_dock == 0 && !lp_prefs.favorites_bar &&
+              lp_seg(LpSeg::ExtDock) == 0 && lp_seg(LpSeg::Favorites) == 0,
+            L"edit layout: 扩展面板 右侧/底部 and 收藏栏 关/显示 set and read back; choosing the shown option again keeps it");
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::SidebarFull, 1);
+        const bool lp_full_on = lp_prefs.ui_sidebar_full && lp_seg(LpSeg::SidebarFull) == 1 &&
+                                LayoutPanelStateFor(*lp_state).disabled[static_cast<size_t>(LpSeg::SidebarFull)] == 0;
+        lp_prefs.ui_sidebar_mode = 1;
+        const bool lp_full_grey = LayoutPanelStateFor(*lp_state).disabled[static_cast<size_t>(LpSeg::SidebarFull)] == 0b11;
+        lp_prefs.ui_sidebar_mode = 0;
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::SidebarFull, 0);
+        Check(lp_full_on && lp_full_grey && !lp_prefs.ui_sidebar_full && lp_seg(LpSeg::SidebarFull) == 0,
+            L"edit layout: 侧边栏通顶 turns on and off, and greys out while the sidebar is not docked");
+        const auto lp_tools_saved = lp_prefs.toolbar_tools;
+        lp_prefs.toolbar_tools.clear();
+        const ui::LayoutPanelState lp_spare = LayoutPanelStateFor(*lp_state);
+        const bool lp_spare_all = lp_spare.spare_tools.size() == 11 &&
+            static_cast<size_t>(lp_spare.spare_more) + lp_spare.spare_tools.size() == app::kToolbarToolCount &&
+            !lp_spare.spare_tools.front().label.empty() && !lp_spare.spare_tools.front().glyph.empty();
+        const int lp_first = lp_spare.spare_tools.empty() ? -1 : lp_spare.spare_tools.front().id;
+        PinLayoutTool(*lp_state, lp_first);
+        PinLayoutTool(*lp_state, lp_first);
+        const ui::LayoutPanelState lp_spare2 = LayoutPanelStateFor(*lp_state);
+        bool lp_spare_gone = lp_first >= 0;
+        for (const auto& t : lp_spare2.spare_tools) lp_spare_gone = lp_spare_gone && t.id != lp_first;
+        Check(lp_spare_all && lp_spare_gone && lp_prefs.toolbar_tools.size() == 1 &&
+              lp_prefs.toolbar_tools.back() == app::kToolbarToolIds[static_cast<size_t>(lp_first)] &&
+              static_cast<size_t>(lp_spare2.spare_more) + lp_spare2.spare_tools.size() == app::kToolbarToolCount - 1,
+            L"edit layout: 命令按钮 lists 11 commands not on the row, a click puts one at its end once");
+        lp_prefs.toolbar_tools = lp_tools_saved;
+        // 窗格: the window's split, the second pane already owned so no folder loads.
+        lp_state->pane = lp_state->window_tabs.NewTab(L"C:\\PulseLpPanes\\A").FocusedPane();
+        if (app::LayoutTab* lp_layout = lp_state->window_tabs.Active(); lp_layout && lp_state->pane) {
+            auto lp_other = std::make_unique<app::Pane>();
+            lp_other->focused = false;
+            lp_other->NewTab(L"C:\\PulseLpPanes\\B");
+            lp_layout->panes.push_back(std::move(lp_other));
+            Check(lp_seg(LpSeg::Panes) == 0, L"layout panel: one pane reads as 单个");
+            ChooseLayoutPanelSegment(*lp_state, LpSeg::Panes, 2);
+            Check(lp_layout->layout == app::LayoutPreset::TwoHorizontal && lp_layout->VisiblePanes().size() == 2 &&
+                  lp_seg(LpSeg::Panes) == 2, L"layout panel: 上下 stacks two panes");
+            ChooseLayoutPanelSegment(*lp_state, LpSeg::Panes, 1);
+            Check(lp_layout->layout == app::LayoutPreset::TwoVertical && lp_seg(LpSeg::Panes) == 1,
+                  L"layout panel: 左右 puts them side by side");
+            ChooseLayoutPanelSegment(*lp_state, LpSeg::Panes, 0);
+            Check(lp_layout->layout == app::LayoutPreset::Single && lp_layout->VisiblePanes().size() == 1 &&
+                  lp_layout->panes.size() == 2 && lp_seg(LpSeg::Panes) == 0,
+                  L"layout panel: 单个 shows one pane and keeps the other for later");
+            lp_layout->layout = app::LayoutPreset::FourGrid;
+            Check(lp_seg(LpSeg::Panes) == -1, L"layout panel: four panes select no 窗格 option");
+            lp_layout->layout = app::LayoutPreset::Single;
+        } else {
+            Check(false, L"layout panel: the panes fixture has a layout tab");
+        }
+        // 命令栏: 顶部 / 底部 / 并入 / 收起; the place survives 并入 and 收起.
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::Commands, 1);
+        Check(lp_prefs.ui_command_mode == 0 && lp_prefs.ui_command_dock == 1 && lp_seg(LpSeg::Commands) == 1,
+            L"layout panel: 底部 moves the full command row to the bottom");
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::Commands, 2);
+        Check(lp_prefs.ui_command_mode == 1 && lp_prefs.ui_command_dock == 1 && lp_seg(LpSeg::Commands) == 2,
+            L"layout panel: 并入 folds the commands into the address row and keeps the place");
+        lp_prefs.ui_address_in_title = true;
+        lp_prefs.ui_show_tabs = false;
+        const ui::LayoutPanelState lp_title = LayoutPanelStateFor(*lp_state);
+        Check(lp_title.segments[static_cast<size_t>(LpSeg::Commands)] == 3 &&
+              lp_title.disabled[static_cast<size_t>(LpSeg::Commands)] == (1u << 2),
+            L"layout panel: with the address in the title bar 并入 is greyed out and the row reads 收起");
+        lp_prefs.ui_address_in_title = false;
+        lp_prefs.ui_show_tabs = true;
+        ChooseLayoutPanelSegment(*lp_state, LpSeg::Commands, 0);
+        Check(lp_prefs.ui_command_mode == 0 && lp_prefs.ui_command_dock == 0 && lp_seg(LpSeg::Commands) == 0 &&
+              LayoutPanelStateFor(*lp_state).disabled[static_cast<size_t>(LpSeg::Commands)] == 0,
+            L"layout panel: 顶部 puts the full row back under the address row");
+        HandleUiLayoutSetting(*lp_state, 47);
+        Check(lp_prefs.ui_command_dock == 1 && lp_prefs.ui_command_mode == 0,
+            L"layout panel: the settings page's 命令栏位置 底部 sets the place only");
+        HandleUiLayoutSetting(*lp_state, 46);
+        HandleUiLayoutSetting(*lp_state, 15);
+        Check(lp_prefs.ui_command_mode == 2 && lp_prefs.ui_details_dock == 0 && lp_prefs.ui_sidebar_mode == 0 &&
+              lp_prefs.ui_command_dock == 0,
+            L"layout panel: the settings page's 命令栏 row still reaches the commands only");
+        lp_state->hwnd = nullptr;
+        if (lp_owner) DestroyWindow(lp_owner);
+    }
+
+    // 编辑布局 sheet: the parts it offers to put back, the sizes it sets and
+    // the side it opens on.
+    {
+        auto es_state = std::make_unique<AppState>();
+        es_state->places.persist = false;
+        es_state->appPrefs.persist = false;
+        es_state->isolatedTest = true;
+        es_state->scale = 1.0f;
+        HWND es_owner = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1200, 800, nullptr, nullptr,
+                                        GetModuleHandleW(nullptr), nullptr);
+        es_state->hwnd = es_owner;
+        es_state->showDetailsPanel = true;
+        app::AppPrefs& es_prefs = es_state->appPrefs;
+        std::array<ui::LayoutPart, ui::kLayoutPartCount> es_parts{};
+        Check(ui::LayoutHiddenParts(LayoutPanelStateFor(*es_state), es_parts) == 0,
+            L"edit layout: with every part shown nothing waits to be put back");
+        es_prefs.ui_sidebar_mode = 2;
+        es_prefs.ui_sidebar_side = 1;
+        es_prefs.ui_status_bar = false;
+        es_prefs.ui_command_mode = 2;
+        es_prefs.ui_command_dock = 1;
+        const int es_n = ui::LayoutHiddenParts(LayoutPanelStateFor(*es_state), es_parts);
+        Check(es_n == 3 && es_parts[0] == ui::LayoutPart::Sidebar && es_parts[1] == ui::LayoutPart::Commands &&
+              es_parts[2] == ui::LayoutPart::StatusBar,
+            L"edit layout: a hidden sidebar, collapsed commands and no status bar are offered, in window order");
+        RestoreLayoutPart(*es_state, ui::LayoutPart::Sidebar);
+        RestoreLayoutPart(*es_state, ui::LayoutPart::Commands);
+        RestoreLayoutPart(*es_state, ui::LayoutPart::StatusBar);
+        Check(es_prefs.ui_sidebar_mode == 0 && es_prefs.ui_sidebar_side == 1 && es_prefs.ui_command_mode == 0 &&
+              es_prefs.ui_command_dock == 1 && es_prefs.ui_status_bar &&
+              ui::LayoutHiddenParts(LayoutPanelStateFor(*es_state), es_parts) == 0,
+            L"edit layout: put back, the sidebar docks on its side and the command row returns to its place");
+        SetLayoutSize(*es_state, 0, 301, false);
+        SetLayoutSize(*es_state, 1, 47, true);
+        SetLayoutSize(*es_state, 2, 203, true);
+        const bool es_search_set = es_prefs.ui_search_width == 200 && es_state->renderer.SearchBarWidth() == 200.0f;
+        SetLayoutSize(*es_state, 2, 133, true);
+        const ui::LayoutPanelState es_st = LayoutPanelStateFor(*es_state);
+        Check(es_prefs.sidebar_width == 300 && es_prefs.row_height == 48 && es_search_set && es_prefs.ui_search_width == 0 &&
+              es_state->renderer.SearchBarWidth() == 0.0f && es_st.sizes[0] == 300 && es_st.sizes[1] == 48 && es_st.sizes[2] == 0,
+            L"edit layout: the sliders snap, reach the renderer and read back; the search slider's left end is automatic");
+        const D2D1_RECT_F es_col4 = es_state->renderer.PaneColumnRect(1200.0f, 800.0f);
+        SetLayoutSize(*es_state, 3, 7, true);
+        SetLayoutSize(*es_state, 4, 1, true);
+        const D2D1_RECT_F es_col0 = es_state->renderer.PaneColumnRect(1200.0f, 800.0f);
+        const ui::LayoutPanelState es_st2 = LayoutPanelStateFor(*es_state);
+        const float es_gap_scale = es_state->renderer.Scale();
+        Check(es_prefs.ui_radius == 8 && es_prefs.ui_spacing == 2 && es_st2.sizes[3] == 8 && es_st2.sizes[4] == 2 &&
+              std::abs(es_state->renderer.Margin() - 2.0f * es_gap_scale) < 0.01f &&
+              std::abs((es_col4.top - es_col0.top) - 2.0f * es_gap_scale) < 0.5f &&
+              std::abs((es_col0.bottom - es_col4.bottom) - 2.0f * es_gap_scale) < 0.5f,
+            L"edit layout: 圆角 snaps to +8 and 间距 to 2, the panes move out by the gap they lost");
+        SetLayoutSize(*es_state, 3, 0, true);
+        SetLayoutSize(*es_state, 4, 4, true);
+        // 工具栏行高: both rows follow, the controls stay centred and shrink to bar - 8.
+        auto& es_r = es_state->renderer;
+        const auto es_bar_check = [&](float bar_dip) {
+            const float sc = es_r.Scale();
+            const D2D1_RECT_F band = es_r.CommandToolbarRect(1200.0f);
+            const auto lay = es_r.ToolbarLayoutAt(1200.0f, es_r.NewButtonWidthPx(false));
+            const float ch = (std::min)(32.0f, bar_dip - 8.0f) * sc;
+            return std::abs(es_r.BarHeightDip() - bar_dip) < 0.01f && std::abs(band.bottom - band.top - bar_dip * sc) < 0.5f &&
+                   std::abs(lay.create.bottom - lay.create.top - ch) < 0.5f &&
+                   std::abs((lay.create.top + lay.create.bottom) - (band.top + band.bottom)) < 1.0f &&
+                   (lay.search.right <= lay.search.left ||
+                    (lay.search.bottom <= band.top + 0.5f && lay.search.top >= band.top - bar_dip * sc - 0.5f));
+        };
+        SetLayoutSize(*es_state, 5, 37, true);
+        const bool es_bar36 = es_prefs.ui_bar_height == 36 && es_bar_check(36.0f);
+        SetLayoutSize(*es_state, 5, 52, true);
+        const bool es_bar52 = es_prefs.ui_bar_height == 52 && es_bar_check(52.0f);
+        SetLayoutSize(*es_state, 5, 44, true);
+        Check(es_bar36 && es_bar52 && es_bar_check(44.0f) && LayoutPanelStateFor(*es_state).sizes[5] == 44,
+            L"edit layout: 工具栏行高 36..52 sizes both rows, the controls stay centred and shrink to the row");
+        // 导出为主题包: the pack's manifest passes the extension host's parser and
+        // brings back 尺寸, the command buttons and the hidden sidebar groups.
+        {
+            const auto saved_prefs = es_prefs;
+            const uint32_t saved_mask = es_state->sidebarHiddenMask;
+            es_prefs.ui_spacing = 8;
+            es_prefs.ui_bar_height = 36;
+            es_prefs.ui_search_width = 200;
+            es_prefs.sidebar_width = 300;
+            es_prefs.ui_sidebar_side = 1;
+            es_prefs.toolbar_tools = {L"copy", L"paste"};
+            es_prefs.vertical_tabs = true;
+            es_prefs.list_mtime_other_views = false;
+            es_state->sidebarHiddenMask = 1u << static_cast<int>(app::SidebarSectionId::Tags);
+            const std::wstring pack = BuildUiPackManifest(L"user.layout-test", L"我的布局", BuildUiProfile(*es_state));
+            const auto parsed = extensions::ParseManifest(pulse::json::Utf8(pack));
+            const bool pack_ok = parsed && parsed.manifest->layouts.size() == 1 &&
+                                 parsed.manifest->showcase && parsed.manifest->showcase->category == "layout";
+            es_prefs.ui_spacing = 4;
+            es_prefs.ui_bar_height = 44;
+            es_prefs.ui_search_width = 0;
+            es_prefs.sidebar_width = 224;
+            es_prefs.ui_sidebar_side = 0;
+            es_prefs.toolbar_tools = app::DefaultToolbarTools();
+            es_prefs.vertical_tabs = false;
+            es_prefs.list_mtime_other_views = true;
+            es_state->sidebarHiddenMask = 0;
+            const bool counts_tabs = pack_ok &&
+                UiProfileChangeCount(*es_state, pulse::json::Wide(parsed.manifest->layouts.front().profile)) >= 1;
+            if (pack_ok) ApplyUiProfile(*es_state, pulse::json::Wide(parsed.manifest->layouts.front().profile));
+            Check(pack_ok && es_prefs.ui_spacing == 8 && es_prefs.ui_bar_height == 36 && es_prefs.ui_search_width == 200 &&
+                  es_prefs.sidebar_width == 300 && es_prefs.ui_sidebar_side == 1 &&
+                  es_prefs.toolbar_tools == std::vector<std::wstring>{L"copy", L"paste"} &&
+                  es_state->sidebarHiddenMask == (1u << static_cast<int>(app::SidebarSectionId::Tags)) &&
+                  es_state->renderer.SearchBarWidth() == 200.0f && es_prefs.vertical_tabs && counts_tabs &&
+                  !es_prefs.list_mtime_other_views,
+                L"export pack: the manifest parses as a layout pack and its profile brings back sizes, commands, hidden groups, 竖排标签 and the marks on icons");
+            es_prefs = saved_prefs;
+            es_state->sidebarHiddenMask = saved_mask;
+            ApplySettingsEffects(*es_state, app::SettingsEffect::LayoutMetrics);
+        }
+        // A profile's panes and 收藏栏: exported, applied, and every change it
+        // counts named (the 应用主题包 dialog lists them); no "panes" leaves the split alone.
+        {
+            const auto saved_prefs = es_prefs;
+            const uint32_t saved_mask = es_state->sidebarHiddenMask;
+            const app::LayoutPreset saved_layout = LayoutOf(*es_state);
+            es_prefs.favorites_bar = true;
+            es_prefs.favorites_bar_icon_only = true;
+            ApplyLayoutPreset(*es_state, app::LayoutPreset::TwoVertical);
+            const std::wstring profile = BuildUiProfile(*es_state);
+            const bool exported = profile.find(L"\"panes\": \"two-vertical\"") != std::wstring::npos &&
+                                  profile.find(L"\"favorites_bar\": true") != std::wstring::npos;
+            const int exported_width = es_prefs.sidebar_width;
+            es_prefs.favorites_bar = false;
+            es_prefs.favorites_bar_icon_only = false;
+            es_prefs.sidebar_width = exported_width + 40;
+            ApplyLayoutPreset(*es_state, app::LayoutPreset::Single);
+            const auto names = UiProfileChangeNames(*es_state, profile);
+            const int count = UiProfileChangeCount(*es_state, profile);
+            const auto named = [&names](l10n::StringId id) {
+                return std::find(names.begin(), names.end(), l10n::Get(id)) != names.end();
+            };
+            const bool listed = count == static_cast<int>(names.size()) && named(l10n::StringId::LayoutRowPanes) &&
+                                named(l10n::StringId::FavoritesBar) && named(l10n::StringId::UilSizeSidebar);
+            ApplyUiProfile(*es_state, profile);
+            const bool applied = LayoutOf(*es_state) == app::LayoutPreset::TwoVertical && es_prefs.favorites_bar &&
+                                 es_prefs.favorites_bar_icon_only && es_prefs.sidebar_width == exported_width &&
+                                 UiProfileChangeCount(*es_state, profile) == 0;
+            ApplyUiProfile(*es_state, L"{\"pulseUiProfile\": 1, \"base\": \"" + es_prefs.ui_mode + L"\"}");
+            const bool kept = LayoutOf(*es_state) == app::LayoutPreset::TwoVertical &&
+                              !UiProfilePanes(L"{\"panes\": \"four\"}") && !UiProfilePanesName(app::LayoutPreset::FourGrid);
+            Check(exported && listed && applied && kept,
+                  L"layout profile: panes and 收藏栏 export and apply, each counted change is named, no panes key keeps the split");
+            ApplyLayoutPreset(*es_state, saved_layout);
+            es_prefs = saved_prefs;
+            es_state->sidebarHiddenMask = saved_mask;
+            es_state->renderer.SetFavoritesBar(es_prefs.favorites_bar && !es_state->renderer.Embedded());
+            ApplySettingsEffects(*es_state, app::SettingsEffect::LayoutMetrics);
+        }
+        // 主题包: the template lists every token of both looks and passes the
+        // host's parser; an active palette recolors MakeTheme for its own look
+        // only, sets the accent, and is what a new template starts from.
+        {
+            const auto tpl = extensions::ParseManifest(pulse::json::Utf8(BuildThemeTemplateManifest(L"user.theme-test", L"我的主题", 0x4A63D8)));
+            const bool tpl_ok = tpl && tpl.manifest->themes.size() == 1 &&
+                tpl.manifest->themes[0].light.size() == ui::kThemeTokenCount &&
+                tpl.manifest->themes[0].dark.size() == ui::kThemeTokenCount &&
+                tpl.manifest->themes[0].has_accent && tpl.manifest->themes[0].accent_rgb == 0x4A63D8 &&
+                tpl.manifest->showcase && tpl.manifest->showcase->category == "theme";
+            Check(tpl_ok, L"theme pack: the exported template is a valid theme pack with all tokens for light and dark");
+            // 主题包 cards and the settings menu: a package named like its theme in another language
+            // (Slate for 青灰 / Slate) adds nothing; a differently named package still shows.
+            {
+                extensions::ManifestThemeContribution named;
+                named.name = {"青灰", "Slate", ""};
+                InstalledTheme slate{L"com.example.graphite/graphite", L"青灰", L"Slate", 0, &named};
+                InstalledTheme nord{L"x.nord/nord", L"青灰", L"Nord Themes", 0, &named};
+                InstalledTheme unnamed{L"x.y/z", L"青灰", L"", 0, &named};
+                Check(PackageNameRepeatsTheme(slate) && !PackageNameRepeatsTheme(nord) && PackageNameRepeatsTheme(unnamed),
+                      L"theme pack: a package name that only repeats the theme's English name is left off the card");
+            }
+            const auto same = [](D2D1_COLOR_F a, D2D1_COLOR_F b) {
+                return std::abs(a.r - b.r) < 0.003f && std::abs(a.g - b.g) < 0.003f && std::abs(a.b - b.b) < 0.003f &&
+                       std::abs(a.a - b.a) < 0.003f;
+            };
+            const D2D1_COLOR_F tp_accent = ui::HexColor(0x0078D4);
+            const ui::Theme builtin_light = ui::MakeTheme(false, tp_accent), builtin_dark = ui::MakeTheme(true, tp_accent);
+            extensions::ManifestThemeContribution tp;
+            tp.has_accent = true;
+            tp.accent_rgb = 0x123456;
+            tp.light = {{static_cast<uint16_t>(ui::ThemeTokenIndex("background")), 0x112233FFu},
+                        {static_cast<uint16_t>(ui::ThemeTokenIndex("fillHover")), 0x44556680u}};
+            ui::SetActiveThemePalette(ThemePaletteFrom(tp, L"x.test/main"));
+            const ui::Theme themed_light = ui::MakeTheme(false, tp_accent), themed_dark = ui::MakeTheme(true, tp_accent);
+            const bool recolored = same(themed_light.bg, ui::HexColor(0x112233)) &&
+                same(themed_light.fill_hover, ui::HexColor(0x445566, 128.0f / 255.0f)) &&
+                same(themed_light.hover_bg, themed_light.fill_hover) &&
+                same(themed_light.text, builtin_light.text) && same(themed_dark.bg, builtin_dark.bg) &&
+                same(ResolveAccentColor(es_prefs, false), ui::HexColor(0x123456));
+            const std::wstring from_theme = BuildThemeTemplateManifest(L"user.theme-test", L"T", 0x123456);
+            const bool template_follows = from_theme.find(L"\"background\": \"#112233\"") != std::wstring::npos &&
+                                          from_theme.find(L"\"fillHover\": \"#44556680\"") != std::wstring::npos;
+            // 主题弹窗 › 微调: a picked accent beats the pack's; cleared, the pack's returns.
+            const std::wstring saved_tuned = es_prefs.ui_theme_accent;
+            es_prefs.ui_theme_accent = L"D13438";
+            const bool tuned_wins = same(ResolveAccentColor(es_prefs, false), ui::HexColor(0xD13438));
+            es_prefs.ui_theme_accent.clear();
+            const bool pack_back = same(ResolveAccentColor(es_prefs, false), ui::HexColor(0x123456));
+            es_prefs.ui_theme_accent = saved_tuned;
+            // Fixed-shade surfaces (preview chrome, menus, dialogs) take a token only when the pack sets it.
+            const D2D1_COLOR_F own_shade = ui::HexColor(0x151515);
+            const bool fixed_follow = same(ui::ThemePackColorOr("background", false, own_shade), ui::HexColor(0x112233)) &&
+                same(ui::ThemePackColorOr("surfaceFlyout", false, own_shade), own_shade) &&
+                same(ui::ThemePackColorOr("background", true, own_shade), own_shade) &&
+                ui::ThemePackSets("fillHover", false) && !ui::ThemePackSets("fillHover", true) &&
+                same(ui::ThemePackAccentOr(own_shade), ui::HexColor(0x123456));
+            ui::SetActiveThemePalette(nullptr);
+            Check(fixed_follow && same(ui::ThemePackColorOr("background", false, own_shade), own_shade) &&
+                      same(ui::ThemePackAccentOr(own_shade), own_shade),
+                L"theme pack: dialogs' own shades give way to a token the pack sets, and only for the look it sets");
+            Check(recolored && template_follows && same(ui::MakeTheme(false, tp_accent).bg, builtin_light.bg),
+                L"theme pack: a palette recolors its own look, sets the accent, seeds the template and clears back to Pulse's colors");
+            Check(tuned_wins && pack_back, L"theme pack: the flyout's tuned accent beats the pack's, and clearing it brings the pack's back");
+            // The flyout's cards preview a pack without making it active.
+            const auto preview = ThemePaletteFrom(tp, L"x.test/main");
+            Check(same(ui::MakeThemeWith(false, tp_accent, preview.get()).bg, ui::HexColor(0x112233)) &&
+                      same(ui::MakeTheme(false, tp_accent).bg, builtin_light.bg),
+                L"theme pack: MakeThemeWith previews a pack while Pulse's own colors stay active");
+            // appearance: the pack's look is where 微调 starts; a tuned choice wins; the
+            // template carries the look in effect and parses again.
+            {
+                const auto saved_look = es_prefs;
+                es_prefs.ui_contrast = es_prefs.ui_selection_style = es_prefs.ui_tab_style = -1;
+                es_prefs.ui_icon_two_tone = es_prefs.ui_icon_stroke = -1;
+                const ui::ThemeAppearance builtin = EffectiveThemeLook(es_prefs);
+                const bool standard = *builtin.contrast == 1 && *builtin.selection == 0 && *builtin.tabs == 0 &&
+                                      *builtin.icon_two_tone && *builtin.icon_stroke == 175;
+                extensions::ManifestThemeContribution looked = tp;
+                looked.appearance.contrast = 0;
+                looked.appearance.selection = 1;
+                looked.appearance.tabs = 2;
+                looked.appearance.icon_two_tone = false;
+                looked.appearance.icon_stroke = 200;
+                ui::SetActiveThemePalette(ThemePaletteFrom(looked, L"x.test/main"));
+                const ui::ThemeAppearance from_pack = EffectiveThemeLook(es_prefs);
+                const bool follows = *from_pack.contrast == 0 && *from_pack.selection == 1 && *from_pack.tabs == 2 &&
+                                     !*from_pack.icon_two_tone && *from_pack.icon_stroke == 200;
+                es_prefs.ui_tab_style = 1;
+                es_prefs.ui_icon_two_tone = 1;
+                const ui::ThemeAppearance tuned = EffectiveThemeLook(es_prefs);
+                const bool tuned_look = *tuned.tabs == 1 && *tuned.icon_two_tone && *tuned.selection == 1;
+                ui::SetLook(*tuned.contrast, *tuned.selection, *tuned.tabs, *tuned.icon_two_tone, *tuned.icon_stroke);
+                const auto exported = extensions::ParseManifest(pulse::json::Utf8(BuildThemeTemplateManifest(L"user.look-test", L"L", 0x123456)));
+                const bool carried = exported && exported.manifest->themes.size() == 1 &&
+                    exported.manifest->themes[0].appearance.tabs == 1 && exported.manifest->themes[0].appearance.selection == 1 &&
+                    exported.manifest->themes[0].appearance.contrast == 0 && exported.manifest->themes[0].appearance.icon_stroke == 200;
+                ui::SetLook(1, 0, 0, true, 175);
+                ui::SetActiveThemePalette(nullptr);
+                es_prefs = saved_look;
+                Check(standard && follows && tuned_look && carried,
+                      L"theme pack: appearance seeds 对比度/选中样式/标签页/图标, a 微调 choice wins, and the template carries the look");
+            }
+            // appearance.icons.tones: a pack colours each command category; 组合 › 命令图标
+            // can take them from Pulse instead, and the painter reads what SyncThemeLook set.
+            {
+                const auto saved_tones = es_prefs;
+                es_prefs.ui_icon_two_tone = es_prefs.ui_icon_stroke = -1;
+                es_prefs.ui_command_icons.clear();
+                extensions::ManifestThemeContribution toned = tp;
+                toned.appearance.icon_tones[1] = 0x5EA8FF;  // Tone::Nav
+                toned.appearance.icon_tones[5] = 0xFF7A85;  // Tone::Danger
+                ui::SetActiveThemePalette(ThemePaletteFrom(toned, L"x.test/main"));
+                const ui::ThemeAppearance with_tones = EffectiveThemeLook(es_prefs);
+                const bool pack_tones = with_tones.icon_tones[1] == 0x5EA8FF && with_tones.icon_tones[5] == 0xFF7A85 &&
+                                        with_tones.icon_tones[3] == -1;
+                ui::SetLookIconTones(with_tones.icon_tones);
+                const bool painted = ui::CurrentLookIconTone(1) == 0x5EA8FF && ui::CurrentLookIconTone(3) == -1;
+                es_prefs.ui_command_icons = L"pulse";
+                const bool own = EffectiveThemeLook(es_prefs).icon_tones[1] == -1;
+                ui::SetLookIconTones({-1, -1, -1, -1, -1, -1, -1, -1});
+                const bool cleared = ui::CurrentLookIconTone(1) == -1;
+                ui::SetActiveThemePalette(nullptr);
+                es_prefs = saved_tones;
+                Check(pack_tones && painted && own && cleared,
+                      L"theme pack: icons.tones colour the command categories, and 组合 › 命令图标 can pick Pulse's own");
+            }
+            // iconTheme: choosing the pack switches to its file icons, leaving it drops them,
+            // icons picked in 组合 since then stay. Needs --extension-dev bench_data/theme_icon_pack.
+            if (extensions::DevelopmentMode()) {
+                const std::wstring pack = L"com.example.theme-icon-test/main";
+                const std::wstring icons = L"com.example.theme-icon-test/files";
+                const auto saved_icons = es_prefs;
+                ChooseThemePack(*es_state, pack);
+                const bool chosen = es_prefs.ui_icon_theme == icons;
+                ChooseThemePack(*es_state, L"");
+                const bool dropped = es_prefs.ui_icon_theme.empty();
+                ChooseThemePack(*es_state, pack);
+                es_prefs.ui_icon_theme = L"com.example.other/icons";  // picked in 组合
+                ChooseThemePack(*es_state, L"");
+                const bool kept = es_prefs.ui_icon_theme == L"com.example.other/icons";
+                es_prefs = saved_icons;
+                SyncThemePack(*es_state);
+                SyncThemeLook(*es_state);
+                SyncIconThemePack(*es_state);
+                Check(chosen && dropped && kept,
+                      L"theme pack: its iconTheme comes with it and leaves with it, unless 组合 picked other icons");
+            }
+        }
+        // Concept v6 界面 panel: 存当前 makes 我的布局 1 the base; changes count
+        // from it, 恢复 goes back to it; a preset card is the base again after.
+        {
+            const auto saved_prefs = es_prefs;
+            SwitchUiMode(*es_state, 2);
+            SaveCurrentLayout(*es_state);
+            bool preset_base = true;
+            const std::wstring base = LayoutBaseLabel(*es_state, &preset_base);
+            const ui::LayoutPanelState after_save = LayoutPanelStateFor(*es_state);
+            const bool saved_ok = es_prefs.ui_saved_layouts.size() == 1 && es_prefs.ui_layout_source == L"saved:0" &&
+                !preset_base && base.find(L"1") != std::wstring::npos && after_save.changed == 0 &&
+                after_save.chips.size() == 1 && after_save.chips[0].saved && after_save.chips[0].selected && !after_save.base_preset;
+            ChooseLayoutPanelSegment(*es_state, ui::LayoutPanelSegment::Sidebar, 1);  // right
+            const ui::LayoutPanelState changed = LayoutPanelStateFor(*es_state);
+            RestoreLayoutBase(*es_state);
+            const ui::LayoutPanelState restored = LayoutPanelStateFor(*es_state);
+            SwitchUiMode(*es_state, 1);
+            const ui::LayoutPanelState preset_again = LayoutPanelStateFor(*es_state);
+            Check(saved_ok && changed.changed == 1 && !changed.chips[0].selected &&
+                  restored.changed == 0 && es_prefs.ui_sidebar_side == 0 && restored.chips[0].selected &&
+                  preset_again.base_preset && es_prefs.ui_layout_source.empty() && preset_again.changed == 0,
+                L"layout panel: 存当前 is the base, one change counts from it, 恢复 returns to it, a preset card resets the base");
+            // 密度: three sizes together; another mix selects none.
+            ChooseLayoutPanelSegment(*es_state, ui::LayoutPanelSegment::Density, 0);
+            const bool compact = es_prefs.ui_bar_height == 36 && es_prefs.row_height == 28 && es_prefs.ui_spacing == 2 &&
+                LayoutPanelStateFor(*es_state).segments[static_cast<size_t>(ui::LayoutPanelSegment::Density)] == 0;
+            SetLayoutSize(*es_state, 4, 8, true);
+            const bool mixed = LayoutPanelStateFor(*es_state).segments[static_cast<size_t>(ui::LayoutPanelSegment::Density)] == -1;
+            ChooseLayoutPanelSegment(*es_state, ui::LayoutPanelSegment::Density, 1);
+            Check(compact && mixed && es_prefs.ui_bar_height == 44 && es_prefs.row_height == 34 && es_prefs.ui_spacing == 4,
+                L"layout panel: 密度 sets the toolbar row, list row and gap together; a mix selects no option");
+            es_prefs = saved_prefs;
+            ApplySettingsEffects(*es_state, app::SettingsEffect::LayoutMetrics | app::SettingsEffect::RowHeight);
+        }
+        const std::wstring es_titles_saved = es_prefs.ui_title_buttons;
+        es_prefs.ui_title_buttons = L"win,layout,settings,|,-theme,-ai";
+        const ui::LayoutPanelState es_tt = LayoutPanelStateFor(*es_state);
+        const bool es_tt_two = es_tt.spare_titles.size() == 2 && es_tt.spare_titles[0].id == 3 &&
+                               es_tt.spare_titles[1].id == 4 && !es_tt.spare_titles[0].label.empty();
+        ShowLayoutTitleButton(*es_state, 3);
+        const ui::LayoutPanelState es_tt2 = LayoutPanelStateFor(*es_state);
+        Check(es_tt_two && es_prefs.ui_title_buttons == L"win,layout,settings,|,theme,-ai" &&
+              es_tt2.spare_titles.size() == 1 && es_tt2.spare_titles[0].id == 4,
+            L"edit layout: 标题栏按钮 lists the hidden buttons in order, a click shows one again in its place");
+        es_prefs.ui_title_buttons = es_titles_saved;
+        const uint32_t es_hidden_saved = es_state->sidebarHiddenMask;
+        const std::vector<int> es_order_saved = es_state->sidebarOrder;
+        es_state->sidebarOrder = DefaultSidebarOrder();
+        es_state->sidebarHiddenMask = (1u << static_cast<int>(SidebarSectionId::Tags)) |
+                                      (1u << static_cast<int>(SidebarSectionId::Workspaces));
+        const ui::LayoutPanelState es_sg = LayoutPanelStateFor(*es_state);
+        std::vector<int> es_sg_want;  // hidden ids, in display order
+        for (const int id : NormalizeSidebarOrder(es_state->sidebarOrder))
+            if ((es_state->sidebarHiddenMask >> id) & 1u) es_sg_want.push_back(id);
+        const int es_sg_first = es_sg_want.empty() ? -1 : es_sg_want[0];
+        const bool es_sg_two = es_sg_want.size() == 2 && es_sg.spare_sections.size() == 2 &&
+                               es_sg.spare_sections[0].id == es_sg_first &&
+                               !es_sg.spare_sections[0].label.empty() && !es_sg.spare_sections[1].glyph.empty();
+        ShowLayoutSidebarSection(*es_state, static_cast<int>(SidebarSectionId::Tags));
+        const ui::LayoutPanelState es_sg2 = LayoutPanelStateFor(*es_state);
+        Check(es_sg_two && es_state->sidebarHiddenMask == (1u << static_cast<int>(SidebarSectionId::Workspaces)) &&
+              es_sg2.spare_sections.size() == 1 && es_state->sidebarOrder == DefaultSidebarOrder(),
+            L"edit layout: 侧边栏分组 lists the hidden groups in sidebar order, a click shows one again in its place");
+        es_state->sidebarHiddenMask = es_hidden_saved;
+        es_state->sidebarOrder = es_order_saved;
+        const std::wstring es_status_saved = es_prefs.ui_status_items;
+        es_prefs.ui_status_items = L"ai,-count,git,-undo";  // sel not listed: shown
+        const ui::LayoutPanelState es_sti = LayoutPanelStateFor(*es_state);
+        const bool es_st_two = es_sti.spare_status.size() == 2 && es_sti.spare_status[0].id == 1 &&
+                               es_sti.spare_status[1].id == 4 && !es_sti.spare_status[0].label.empty() &&
+                               !es_sti.spare_status[1].glyph.empty();
+        ShowLayoutStatusItem(*es_state, 4);
+        ShowLayoutStatusItem(*es_state, 4);  // already shown: nothing changes
+        const bool es_st_back = es_prefs.ui_status_items == L"ai,-count,git,sel,undo" &&
+                                LayoutPanelStateFor(*es_state).spare_status.size() == 1;
+        ToggleStatusItem(*es_state, 0);
+        Check(es_st_two && es_st_back && es_prefs.ui_status_items == L"-ai,-count,git,sel,undo" &&
+              LayoutPanelStateFor(*es_state).changed > 0,
+            L"edit layout: 状态栏 lists the items switched off in the bar's order, a click shows one again; the menu toggles");
+        es_prefs.ui_status_items = es_status_saved;
+        es_prefs.ui_sidebar_side = 0;
+        const RECT es_right = LayoutSheetBounds(*es_state);
+        es_prefs.ui_sidebar_side = 1;
+        const RECT es_left = LayoutSheetBounds(*es_state);
+        Check(es_right.right == 1192 && es_right.right - es_right.left == 330 && es_left.left == 8 &&
+              es_left.right - es_left.left == 330 && es_right.top >= 8 && es_right.bottom == 792 && es_left.top == es_right.top,
+            L"edit layout: the sheet is 330 wide on the side away from the sidebar, 8 from the window's edges");
+        es_state->hwnd = nullptr;
+        if (es_owner) DestroyWindow(es_owner);
+    }
+
+    // 命令栏位置 底部: the full command row is a band above the status bar; the
+    // sidebar, panes and details end above it and its buttons answer there.
+    {
+        ui::MainRenderer cb_renderer;
+        cb_renderer.SetScale(1.0f);
+        cb_renderer.SetDetailsPanelVisible(true);
+        ui::MainRenderer::UiChromeFlags cb_chrome;
+        cb_chrome.command_dock = 1;
+        cb_renderer.SetUiChrome(cb_chrome);
+        const D2D1_RECT_F cb_window = D2D1::RectF(0.0f, 0.0f, 1600.0f, 900.0f);
+        ui::WindowViewModel cb_vm;
+        (void)cb_renderer.HitTest(cb_vm, cb_window, 1.0f, 1.0f);  // notes the window height
+        const auto cb_band = cb_renderer.CommandToolbarRect(1600.0f);
+        const float cb_status = 900.0f - cb_renderer.StatusHeightDip();
+        const auto cb_bar = cb_renderer.ToolbarLayoutAt(1600.0f, cb_renderer.NewButtonWidthPx(false));
+        const auto cb_column = cb_renderer.PaneColumnRect(1600.0f, 900.0f);
+        const auto cb_sidebar = cb_renderer.SidebarRect(1600.0f, 900.0f);
+        const auto cb_details = cb_renderer.DetailsPanelRect(1600.0f, 900.0f);
+        Check(cb_renderer.CommandRowAtBottom() && std::abs(cb_band.bottom - cb_status) < 0.5f &&
+              std::abs(cb_band.bottom - cb_band.top - 44.0f) < 0.5f && cb_renderer.ToolbarHeightDip() == 44.0f,
+            L"command row: at the bottom it is a 44 DIP band on the status bar and the address row stays on top");
+        Check(cb_bar.create.right > cb_bar.create.left && cb_bar.create.top >= cb_band.top &&
+              cb_bar.create.bottom <= cb_band.bottom && cb_bar.address.bottom <= cb_renderer.TitleBarHeight() + 44.0f,
+            L"command row: New moves into the bottom band, the address stays at the top");
+        Check(cb_column.bottom <= cb_band.top && cb_sidebar.bottom <= cb_band.top && cb_details.right > cb_details.left &&
+              cb_details.bottom <= cb_band.top && cb_column.top <= cb_renderer.TitleBarHeight() + 52.0f,
+            L"command row: the panes, sidebar and details end above the bottom band and start under the address row");
+        const float cb_x = (cb_bar.create.left + cb_bar.create.right) * 0.5f;
+        const float cb_y = (cb_bar.create.top + cb_bar.create.bottom) * 0.5f;
+        const auto cb_hit = cb_renderer.HitTest(cb_vm, cb_window, cb_x, cb_y).region;
+        Check(cb_hit == ui::HitTestResult::NewButton || cb_hit == ui::HitTestResult::NewButtonArrow,
+            L"command row: New answers clicks in the bottom band");
+        // With the address row in the title bar the band is laid out from the
+        // title bar's row; at every 工具栏行高 its controls stay centred in it.
+        cb_chrome.address_in_title = true;
+        cb_chrome.show_tabs = false;
+        cb_renderer.SetUiChrome(cb_chrome);
+        bool cb_title_centred = cb_renderer.TitleAddress();
+        for (const float bar : {36.0f, 44.0f, 52.0f}) {
+            cb_renderer.SetBarHeightDip(bar);
+            const auto band = cb_renderer.CommandToolbarRect(1600.0f);
+            const auto lay = cb_renderer.ToolbarLayoutAt(1600.0f, cb_renderer.NewButtonWidthPx(false));
+            cb_title_centred = cb_title_centred && lay.create.right > lay.create.left &&
+                std::abs(band.bottom - cb_status) < 0.5f &&
+                std::abs((lay.create.top + lay.create.bottom) - (band.top + band.bottom)) < 1.0f &&
+                std::abs((lay.overflow.top + lay.overflow.bottom) - (band.top + band.bottom)) < 1.0f;
+        }
+        cb_renderer.SetBarHeightDip(44.0f);
+        cb_chrome.address_in_title = false;
+        cb_chrome.show_tabs = true;
+        cb_renderer.SetUiChrome(cb_chrome);
+        Check(cb_title_centred,
+            L"command row: with the address in the title bar the bottom band's controls stay centred at 36, 44 and 52 DIP");
+        cb_chrome.command_row = false;  // 收起 keeps the place but shows no band
+        cb_renderer.SetUiChrome(cb_chrome);
+        Check(!cb_renderer.CommandRowAtBottom() && cb_renderer.CommandToolbarRect(1600.0f).bottom <= 0.0f &&
+              cb_renderer.PaneColumnRect(1600.0f, 900.0f).bottom > cb_band.top,
+            L"command row: collapsed, a bottom place leaves the panes down to the status bar");
+    }
+    // Two bands: commands in the address row and one pane fold the pane header;
+    // its view segment answers in the address row with the pane's own regions.
+    {
+        ui::MainRenderer tb_renderer;
+        tb_renderer.SetScale(1.0f);
+        ui::MainRenderer::UiChromeFlags tb_chrome;
+        tb_chrome.command_row = false;
+        tb_chrome.inline_commands = true;
+        tb_renderer.SetUiChrome(tb_chrome);
+        const D2D1_RECT_F tb_window = D2D1::RectF(0.0f, 0.0f, 1600.0f, 900.0f);
+        ui::WindowViewModel tb_vm;
+        const auto open_bar = tb_renderer.ToolbarLayoutAt(1600.0f, tb_renderer.NewButtonWidthPx(false));
+        const float open_header = tb_renderer.PaneHeaderHeight();
+        tb_renderer.SetPaneHeaderFolded(true);
+        const auto folded_bar = tb_renderer.ToolbarLayoutAt(1600.0f, tb_renderer.NewButtonWidthPx(false));
+        Check(tb_renderer.InlineCommands() && open_header == 40.0f && tb_renderer.PaneHeaderHeight() == 0.0f &&
+              open_bar.view_details.right <= open_bar.view_details.left && open_bar.sort.right > open_bar.sort.left &&
+              folded_bar.view_details.right > folded_bar.view_details.left,
+            L"two bands: folding takes the pane header's row away, and only folding adds details / icons beside Sort");
+        // v7 tool row: address | New v | [Details Icons Sort] | search | details pane; no paste, refresh or More.
+        const D2D1_RECT_F paste = folded_bar.commands[2], panel = folded_bar.commands[6];
+        Check(folded_bar.address.right <= folded_bar.create.left && paste.right <= paste.left &&
+              folded_bar.create.right <= folded_bar.view_details.left &&
+              folded_bar.view_details.left - folded_bar.create.right <= 16.0f &&
+              folded_bar.view_icons.left >= folded_bar.view_details.right &&
+              folded_bar.sort.left >= folded_bar.view_icons.right && folded_bar.search.left >= folded_bar.sort.right &&
+              folded_bar.search.right > folded_bar.search.left && panel.left >= folded_bar.search.right &&
+              panel.right <= 1600.0f && folded_bar.overflow.right <= folded_bar.overflow.left &&
+              folded_bar.navigation[3].right <= folded_bar.navigation[3].left,
+            L"two bands: New, the view group, then search and the details pane toggle at the right end; no Paste");
+        const auto centre = [](const D2D1_RECT_F& r) { return D2D1::Point2F((r.left + r.right) * 0.5f, (r.top + r.bottom) * 0.5f); };
+        const auto hit_at = [&](const D2D1_RECT_F& r) { const auto p = centre(r); return tb_renderer.HitTest(tb_vm, tb_window, p.x, p.y); };
+        const auto details_hit = hit_at(folded_bar.view_details), icons_hit = hit_at(folded_bar.view_icons);
+        Check(details_hit.region == ui::HitTestResult::PaneDetails && icons_hit.region == ui::HitTestResult::PaneMediumIcons &&
+              icons_hit.pane_index == 0 && hit_at(folded_bar.sort).region == ui::HitTestResult::ToolbarSort &&
+              hit_at(panel).region == ui::HitTestResult::DetailsToggle &&
+              hit_at(folded_bar.search).region == ui::HitTestResult::AddressSearch,
+            L"two bands: details, icons, sort, search and the details pane answer where they are drawn");
+        Check(tb_renderer.NewArrowSegment(folded_bar.create, false).left == folded_bar.create.left &&
+              tb_renderer.NewButtonLabel() == l10n::Get(l10n::StringId::New),
+            L"two bands: 新建 v is one button that opens the New menu");
+        // v7 Git column: the 状态 column carries Git only in the two bands; short forms per row.
+        {
+            ui::PaneViewModel repo;
+            const bool plain = !tb_renderer.StatusColumnFor(repo);
+            repo.git_column = true;
+            using GM = ui::GitMark;
+            Check(plain && tb_renderer.StatusColumnFor(repo) && tb_renderer.GitColumn(repo) &&
+                  ui::GitColumnText(GM::Modified, true, 99) == L"~99" &&
+                  ui::GitColumnText(GM::Added, true, 2) == L"+2" &&
+                  ui::GitColumnText(GM::Conflict, true, 2) == ui::GitMarkText(GM::Conflict) + L" 2" &&
+                  ui::GitColumnText(GM::Modified, false, 0) == ui::GitMarkText(GM::Modified) &&
+                  ui::GitColumnText(GM::None, true, 5).empty(),
+                L"two bands: a repository shows the Git column, as a dot and a short form (~99, +2, 冲突 2)");
+        }
+        tb_renderer.SetPaneHeaderFolded(false);
+        const auto unfolded = tb_renderer.ToolbarLayoutAt(1600.0f, tb_renderer.NewButtonWidthPx(false));
+        Check(tb_renderer.PaneHeaderHeight() == 40.0f && unfolded.view_details.right <= unfolded.view_details.left &&
+              unfolded.sort.right > unfolded.sort.left,
+            L"two bands: unfolding (a split) gives the header its row back; the row keeps Sort only");
+    }
+
+    // 侧边栏通顶: a docked sidebar runs from the title bar down; the rows, the
+    // bottom command row and their clicks stay beside it, on either side.
+    {
+        ui::MainRenderer sf_renderer;
+        sf_renderer.SetScale(1.0f);
+        ui::MainRenderer::UiChromeFlags sf_chrome;
+        sf_renderer.SetUiChrome(sf_chrome);
+        const float sf_w = 1600.0f, sf_h = 900.0f;
+        const D2D1_RECT_F sf_window = D2D1::RectF(0.0f, 0.0f, sf_w, sf_h);
+        ui::WindowViewModel sf_vm;
+        const float sf_title = sf_renderer.TitleBarHeight();
+        const auto sf_normal = sf_renderer.SidebarRect(sf_w, sf_h);
+        const auto sf_normal_bar = sf_renderer.ToolbarRect(sf_w);
+        sf_chrome.sidebar_full = true;
+        sf_renderer.SetUiChrome(sf_chrome);
+        const auto sf_sb = sf_renderer.SidebarRect(sf_w, sf_h);
+        const auto sf_bar = sf_renderer.ToolbarRect(sf_w);
+        const auto sf_lay = sf_renderer.ToolbarLayoutAt(sf_w, sf_renderer.NewButtonWidthPx(false));
+        const auto sf_column = sf_renderer.PaneColumnRect(sf_w, sf_h);
+        Check(sf_normal.top >= sf_normal_bar.bottom && sf_normal_bar.left == 0.0f && sf_renderer.SidebarFullHeight() &&
+              sf_sb.top < sf_title + 20.0f && std::abs(sf_bar.left - sf_sb.right) < 0.5f && sf_bar.right == sf_w &&
+              sf_lay.navigation[0].left >= sf_sb.right && sf_lay.address.left >= sf_sb.right &&
+              sf_column.top >= sf_bar.bottom &&
+              sf_column.left >= sf_sb.right,
+            L"sidebar full height: on the left it starts under the title bar and the rows begin at its edge");
+        const float sf_nav_x = (sf_lay.navigation[0].left + sf_lay.navigation[0].right) * 0.5f;
+        const float sf_nav_y = (sf_lay.navigation[0].top + sf_lay.navigation[0].bottom) * 0.5f;
+        const auto sf_nav_hit = sf_renderer.HitTest(sf_vm, sf_window, sf_nav_x, sf_nav_y).region;
+        const auto sf_side_hit = sf_renderer.HitTest(sf_vm, sf_window, 40.0f, sf_nav_y).region;
+        Check(sf_nav_hit == ui::HitTestResult::NavBack && sf_side_hit != ui::HitTestResult::NavBack &&
+              sf_side_hit != ui::HitTestResult::NavForward && sf_side_hit != ui::HitTestResult::NavUp,
+            L"sidebar full height: Back answers beside the sidebar, the sidebar's top is not the toolbar");
+        sf_chrome.sidebar_side = 1;
+        sf_chrome.command_dock = 1;
+        sf_renderer.SetUiChrome(sf_chrome);
+        (void)sf_renderer.HitTest(sf_vm, sf_window, 1.0f, 1.0f);  // notes the window height
+        const auto sf_rsb = sf_renderer.SidebarRect(sf_w, sf_h);
+        const auto sf_rbar = sf_renderer.ToolbarRect(sf_w);
+        const auto sf_band = sf_renderer.CommandToolbarRect(sf_w);
+        const auto sf_rlay = sf_renderer.ToolbarLayoutAt(sf_w, sf_renderer.NewButtonWidthPx(false));
+        Check(sf_rsb.right == sf_w && sf_rsb.top < sf_title + 20.0f && sf_rbar.left == 0.0f &&
+              std::abs(sf_rbar.right - sf_rsb.left) < 0.5f && sf_rlay.search.right <= sf_rsb.left &&
+              std::abs(sf_band.right - sf_rsb.left) < 0.5f && sf_rsb.bottom > sf_band.top &&
+              sf_rsb.bottom <= sf_h - sf_renderer.StatusHeightDip(),
+            L"sidebar full height: on the right the rows and a bottom command row end at its edge, it runs past them");
+        sf_chrome.sidebar_mode = 1;  // 浮起: nothing docked, the rows run the full width again
+        sf_renderer.SetUiChrome(sf_chrome);
+        Check(!sf_renderer.SidebarFullHeight() && sf_renderer.ToolbarRect(sf_w).right == sf_w &&
+              sf_renderer.ToolbarRect(sf_w).left == 0.0f,
+            L"sidebar full height: a floating sidebar leaves the rows full width");
+    }
+
+    // 界面布局 › 尺寸: the sliders snap to whole steps, the search slider's left
+    // end is 自动, and a chosen search width holds on a full row.
+    {
+        Check(ui::SnapUiMetric(0, 163) == 164 && ui::SnapUiMetric(0, 10) == 160 && ui::SnapUiMetric(0, 999) == 420 &&
+              ui::SnapUiMetric(1, 25) == 26 && ui::SnapUiMetric(1, 34) == 34 && ui::SnapUiMetric(2, 134) == 0 &&
+              ui::SnapUiMetric(2, 136) == 140 && ui::SnapUiMetric(2, 999) == 360,
+            L"sizes: sidebar 4, row 2 and search 10 DIP steps; the search slider's left end is automatic");
+        ui::MainRenderer sz_renderer;
+        sz_renderer.SetScale(1.0f);
+        const float sz_new = sz_renderer.NewButtonWidthPx(false);
+        const auto sz_auto = sz_renderer.ToolbarLayoutAt(1600.0f, sz_new).search;
+        sz_renderer.SetSearchBarWidth(200.0f);
+        const auto sz_fixed = sz_renderer.ToolbarLayoutAt(1600.0f, sz_new).search;
+        sz_renderer.SetSearchBarWidth(360.0f);
+        const auto sz_compact = sz_renderer.ToolbarLayoutAt(700.0f, sz_new).search;
+        Check(sz_auto.right - sz_auto.left > 300.0f && std::abs(sz_fixed.right - sz_fixed.left - 200.0f) < 0.5f &&
+              std::abs(sz_fixed.right - sz_auto.right) < 0.5f && sz_compact.right - sz_compact.left <= 260.5f,
+            L"sizes: a 200 DIP search box holds on a full row, a compact row keeps its 260 DIP cap");
+        // The settings page's sliders answer along their whole track.
+        ui::WindowViewModel sz_vm;
+        sz_vm.settings_open = true;
+        sz_vm.settings_page = ui::kSettingsPageUiLayout;
+        const auto sz_rect = D2D1::RectF(0.0f, 0.0f, 1400.0f, 7000.0f);
+        static constexpr ui::HitTestResult::Region kSzRegions[3] = {ui::HitTestResult::SettingsUiSidebarWidth,
+            ui::HitTestResult::SettingsUiRowHeight, ui::HitTestResult::SettingsUiSearchWidth};
+        float sz_y[3] = {-1.0f, -1.0f, -1.0f};
+        for (float y = 0.0f; y < 7000.0f; y += 8.0f) {
+            for (const float sz_x : {700.0f, 900.0f, 1100.0f, 1250.0f}) {
+                const auto sz_hit = sz_renderer.HitTest(sz_vm, sz_rect, sz_x, y);
+                for (int k = 0; k < 3; ++k)
+                    if (sz_hit.region == kSzRegions[k] && sz_y[k] < 0.0f) sz_y[k] = y;
+            }
+        }
+        bool sz_ends = sz_y[0] >= 0.0f && sz_y[1] > sz_y[0] && sz_y[2] > sz_y[1];
+        for (int k = 0; k < 3 && sz_ends; ++k) {
+            int lo = 1 << 20, hi = -1;
+            bool agree = true;
+            for (float x = 0.0f; x < 1400.0f; x += 2.0f) {
+                const auto sz_hit = sz_renderer.HitTest(sz_vm, sz_rect, x, sz_y[k] + 6.0f);
+                if (sz_hit.region != kSzRegions[k]) continue;
+                lo = (std::min)(lo, sz_hit.index);
+                hi = (std::max)(hi, sz_hit.index);
+                agree = agree && sz_renderer.SettingsSliderValueAt(sz_vm, sz_rect, 7 + k, x) == sz_hit.index;
+            }
+            sz_ends = agree && lo == ui::kUiMetricMin[k] && hi == ui::kUiMetricMax[k];
+        }
+        Check(sz_ends, L"sizes: the three sliders sit in order and run from their minimum to their maximum");
+    }
+
+    // A right-hand sidebar folded into its rail keeps its cells at the window's
+    // right edge (they used to be laid out from x = 0 and clipped away).
+    {
+        ui::MainRenderer rail_renderer;
+        rail_renderer.SetScale(1.0f);
+        ui::MainRenderer::UiChromeFlags rail_chrome;
+        rail_chrome.sidebar_side = 1;
+        rail_renderer.SetUiChrome(rail_chrome);
+        ui::WindowViewModel rail_vm;
+        ui::SidebarGroup rail_group;
+        rail_group.header = L"Rail fixture";
+        for (int i = 0; i < 3; ++i) {
+            ui::SidebarItem rail_item;
+            rail_item.label = L"Item";
+            rail_item.path = L"rail:" + std::to_wstring(i);
+            rail_group.items.push_back(std::move(rail_item));
+        }
+        rail_vm.sidebar.push_back(std::move(rail_group));
+        constexpr float kRailW = 860.0f, kRailH = 700.0f;
+        const auto rail_rect = rail_renderer.SidebarRect(kRailW, kRailH);
+        const auto rail_bounds = D2D1::RectF(0, 0, kRailW, kRailH);
+        bool right_hit = false, left_hit = false;
+        for (float y = rail_rect.top; y < rail_rect.bottom; y += 2.0f) {
+            const auto at_right = rail_renderer.HitTest(rail_vm, rail_bounds, kRailW - 24.0f, y);
+            const auto at_left = rail_renderer.HitTest(rail_vm, rail_bounds, 24.0f, y);
+            right_hit = right_hit || (at_right.region == ui::HitTestResult::SidebarItem && at_right.path == L"rail:0");
+            left_hit = left_hit || at_left.region == ui::HitTestResult::SidebarItem;
+        }
+        Check(std::abs(rail_rect.left - (kRailW - ui::kSidebarRailWidthDip)) < 0.5f && right_hit && !left_hit,
+            L"sidebar side: a right-hand rail puts its cells at the right edge");
+    }
+
+    // The extension dock stands beside the pane column, so a bottom details
+    // card (which spans that column) never runs under it, on either side.
+    {
+        ui::MainRenderer xd_renderer;
+        xd_renderer.SetScale(1.0f);
+        xd_renderer.SetDetailsPanelVisible(true);
+        xd_renderer.SetDetailsPanelHeight(240.0f);
+        xd_renderer.SetExtensionDockVisible(true);
+        for (int xd_side = 0; xd_side < 2; ++xd_side) {
+            ui::MainRenderer::UiChromeFlags xd_chrome;
+            xd_chrome.details_dock = 1;
+            xd_chrome.sidebar_side = xd_side;
+            xd_renderer.SetUiChrome(xd_chrome);
+            const auto xd_dock = xd_renderer.ExtensionDockRect(1600.0f, 900.0f);
+            const auto xd_card = xd_renderer.DetailsPanelRect(1600.0f, 900.0f);
+            const auto xd_list = xd_renderer.ContentRect(1600.0f, 900.0f);
+            Check(xd_dock.right > xd_dock.left && xd_card.right > xd_card.left &&
+                  xd_card.right <= xd_dock.left && xd_list.right <= xd_dock.left &&
+                  std::abs(xd_card.right - xd_list.right) < 0.5f && xd_dock.bottom >= xd_card.bottom - 0.5f,
+                xd_side ? L"details dock: with a right sidebar the extension dock stays beside the bottom card"
+                        : L"details dock: the extension dock stays beside the bottom card");
+        }
+        // 扩展面板位置 底部: a band under the panes, with the list above it and a
+        // bottom details card stacked between the two.
+        for (int xb_details = 0; xb_details < 2; ++xb_details) {
+            ui::MainRenderer::UiChromeFlags xb_chrome;
+            xb_chrome.details_dock = xb_details;
+            xb_chrome.extension_dock = 1;
+            xd_renderer.SetUiChrome(xb_chrome);
+            const auto xb_dock = xd_renderer.ExtensionDockRect(1600.0f, 900.0f);
+            const auto xb_column = xd_renderer.PaneColumnRect(1600.0f, 900.0f);
+            const auto xb_list = xd_renderer.ContentRect(1600.0f, 900.0f);
+            const auto xb_card = xd_renderer.DetailsPanelRect(1600.0f, 900.0f);
+            const bool xb_band = std::abs(xb_dock.bottom - xb_dock.top - ui::kExtensionDockHeightDip) < 0.5f &&
+                std::abs(xb_dock.left - xb_column.left) < 0.5f && std::abs(xb_dock.right - xb_column.right) < 0.5f &&
+                xb_column.bottom <= xb_dock.top && xb_list.bottom <= xb_dock.top;
+            const bool xb_stack = xb_details == 0
+                ? xb_card.right <= 1600.0f && xb_card.left >= xb_dock.right   // right card beside both
+                : xb_card.top >= xb_list.bottom - 0.5f && xb_card.bottom <= xb_dock.top + 0.5f;
+            Check(xb_band && xb_stack && xb_list.bottom - xb_list.top >= ui::kListMinHeightDip,
+                xb_details ? L"extension dock: at the bottom it sits under the bottom details card"
+                           : L"extension dock: at the bottom it spans the list column, the details card stays right");
+        }
+        {
+            ui::MainRenderer::UiChromeFlags xb_chrome;
+            xb_chrome.extension_dock = 1;
+            xd_renderer.SetUiChrome(xb_chrome);
+            // 900 - title/toolbar/status leave too little room for the list plus the band.
+            const auto xb_short = xd_renderer.ExtensionDockRect(1600.0f, 420.0f);
+            const auto xb_short_list = xd_renderer.ContentRect(1600.0f, 420.0f);
+            const auto xb_tall_list = xd_renderer.ContentRect(1600.0f, 900.0f);
+            xd_renderer.SetExtensionDockVisible(false);
+            const auto xb_free_list = xd_renderer.ContentRect(1600.0f, 900.0f);
+            xd_renderer.SetExtensionDockVisible(true);
+            Check(xb_short.right <= xb_short.left && xb_short_list.bottom > 300.0f &&
+                  std::abs(xb_tall_list.right - xb_free_list.right) < 0.5f && xb_tall_list.bottom < xb_free_list.bottom,
+                L"extension dock: at the bottom it gives way in a short window and never narrows the list");
         }
     }
 
@@ -9752,6 +10830,15 @@ int RunSelfTest1B2() {
         const bool passed = RunScrollHoverTaskbarTest();
         if (g_log) { fclose(g_log); g_log = nullptr; }
         return passed ? 0 : 1;
+    }
+    if (GetEnvironmentVariableW(L"PULSE_SELFTEST_CASE", test_case, ARRAYSIZE(test_case)) &&
+        wcscmp(test_case, L"details-panels") == 0) {
+        // Window layout geometry only: details panel, pane widths, sidebar side.
+        TestDetailsPreviewInteraction();
+        TestSplitLayout();
+        LogLine(L"\n== details-panels: %d passed, %d failed ==\n", g_pass, g_fail);
+        if (g_log) { fclose(g_log); g_log = nullptr; }
+        return g_fail ? 1 : 0;
     }
     if (GetEnvironmentVariableW(L"PULSE_SELFTEST_CASE", test_case, ARRAYSIZE(test_case)) &&
         wcscmp(test_case, L"keymap") == 0) {

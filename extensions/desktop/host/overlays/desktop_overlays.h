@@ -20,6 +20,7 @@
 #include "host/live/dock_system_provider.h"
 #include "host/model/desktop_model.h"
 #include "host/overlays/desktop_menu_policy.h"
+#include "host/overlays/dock_app_drawer.h"
 #include "host/overlays/ole_drag_drop.h"
 #include "host/render/desktop_renderer.h"
 #include "host/video/video_wallpaper_types.h"
@@ -54,6 +55,7 @@ enum class OverlayKind : uint8_t {
     WidgetDetail = 13,    // the card a 天气 / 日历 / 系统 tile opens (widget_detail.cpp)
     DockSystemPanel = 14, // frosted glass panel for Dock .dk-sys (dock_system_panel.cpp)
     DockVolumeOsd = 15,   // 1.2s auto-dismiss floating Volume OSD pill on Dock wheel scroll
+    DockAppDrawer = 16,   // Android-style categorized Applications Drawer (dock_app_drawer.cpp)
 };
 
 enum class DockPanelKind : uint8_t {
@@ -258,6 +260,15 @@ struct OverlayCallbacks {
     std::function<void(const std::string& action_id)> on_dock_panel_action;
     std::function<void(int new_volume_pct, bool dragging)> on_dock_volume_changed;
 
+    // Dock Applications Drawer callbacks (dock_app_drawer.cpp)
+    std::function<void(const model::AppDrawerRawItem& app, bool run_as_admin)> on_app_drawer_launch;
+    std::function<void(const model::AppDrawerRawItem& app)> on_app_drawer_open_location;
+    std::function<void(const model::AppDrawerRawItem& app)> on_app_drawer_properties;
+    std::function<bool(const model::AppDrawerRawItem& app)> on_app_drawer_is_pinned_to_dock;
+    std::function<void(const model::AppDrawerRawItem& app, bool pin)> on_app_drawer_toggle_dock_pin;
+    std::function<void(const model::AppDrawerState& state)> on_app_drawer_state_changed;
+    std::function<void()> on_app_drawer_request_refresh;
+
     // Video live wallpaper actions from the redesigned tabbed BeautifyDrawer
     std::function<void(const std::wstring& video_path)> on_set_video_wallpaper;
     std::function<void()> on_pick_video_wallpaper;
@@ -459,11 +470,28 @@ public:
         return active_kind_ == OverlayKind::DockSystemPanel ? dock_panel_tray_index_ : -1;
     }
 
+    // 7. Dock Applications Drawer (dock_app_drawer.cpp)
+    void SetAppDrawerScanner(AppDrawerScanner* scanner) noexcept;
+    void SetAppDrawerState(const model::AppDrawerState& state);
+    const model::AppDrawerState& CurrentAppDrawerState() const noexcept;
+    void SetAppDrawerApps(std::vector<model::AppDrawerRawItem> apps, bool scanning = false);
+    bool OpenDockAppDrawer(const RECT& work_area,
+                           const RECT& anchor_screen_rc,
+                           uint8_t dock_position);
+    bool WasAppDrawerRecentlyDismissed(uint64_t within_ms = 350) const noexcept;
+    bool SaveAppDrawerSnapshot(const wchar_t* path,
+                               const AppDrawerSnapshotOptions& opts,
+                               const std::vector<model::AppDrawerRawItem>& apps,
+                               const model::AppDrawerState& state,
+                               const std::unordered_map<std::wstring, DecodedAppIcon>* synthetic_icons = nullptr);
+    int TrackOverlayFluentMenu(POINT screen_pt, std::vector<ui::FluentMenuItem> items);
+
 private:
     friend struct DesktopMenuPolicyTestPeer;
     friend struct DesktopBeautifyTestPeer;
     friend struct DesktopWidgetTextTestPeer;
     friend struct DesktopGroupMenuTestPeer;
+    friend struct DesktopAppDrawerUiTestPeer;
     struct MenuRow {
         std::string command_id;
         wchar_t icon_glyph = 0;
@@ -778,6 +806,40 @@ private:
     bool HandleDockPanelAction(const std::string& act);
     void DrawDockSystemPanel(ID2D1DeviceContext* dc, float ox, float oy);
     void DrawDockVolumeOsd(ID2D1DeviceContext* dc, float ox, float oy);
+
+    // Dock Applications Drawer state & helpers (dock_app_drawer.cpp)
+    AppDrawerRuntimeState app_drawer_{};
+    void EnsureAppDrawerTextFormats();
+    void RefreshAppDrawerQuery(bool reset_scroll = false, bool keep_selection = false);
+    void RecomputeAppDrawerLayout();
+    void AttachAppDrawerEditToSearch();
+    void BeginAppDrawerInlineCategoryEdit(AppDrawerInlineMode mode,
+                                          const std::string& target_cat_id = {},
+                                          const std::wstring& pending_move_app_id = {});
+    void CommitAppDrawerInlineCategoryEdit();
+    void CancelAppDrawerInlineCategoryEdit();
+    void DrawDockAppDrawer(ID2D1DeviceContext* dc, float ox, float oy);
+    void HandleAppDrawerMouseMove(int card_x, int card_y);
+    void HandleAppDrawerLeftDown(int card_x, int card_y);
+    void HandleAppDrawerLeftUp();
+    void HandleAppDrawerRightClick(int card_x, int card_y);
+    void HandleAppDrawerContextMenuKey();
+    void HandleAppDrawerMouseWheel(int delta, bool horizontal, int card_x, int card_y);
+    bool HandleAppDrawerKeyDown(WPARAM vk, bool from_edit);
+    void HandleAppDrawerChar(wchar_t ch);
+    void SyncAppDrawerEditChanged(const std::wstring& current);
+    void DrainAppDrawerReadyIcons();
+    void QueueVisibleAppDrawerIcons();
+    ID2D1Bitmap* GetOrUploadAppDrawerIcon(ID2D1DeviceContext* dc, const std::wstring& app_id);
+    void ExecuteAppDrawerMenuCommand(int cmd, const model::AppDrawerItem* item,
+                                     const std::vector<std::string>& move_cat_ids,
+                                     const std::string& cat_id);
+    void LaunchAppDrawerItem(const model::AppDrawerItem& item, bool run_as_admin);
+    void EnsureAppDrawerSelectedVisible();
+    void EnsureAppDrawerCategoryVisible(std::string_view cat_id);
+    void NotifyAppDrawerStateChanged();
+    void CopyTextToClipboard(const std::wstring& text);
+    void SetAppDrawerStatusNotice(const std::wstring& text, uint64_t duration_ms = 2200);
 
     // Pulse hosted child EDIT (EditHost + LumaTextRenderer + FluentMenu context menu)
     HWND popup_edit_hwnd_ = nullptr;

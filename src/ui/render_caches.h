@@ -8,6 +8,7 @@
 // picker, tests) owns its own.
 #pragma once
 #include "folder_thumbnail_cache.h"
+#include "icon_theme_cache.h"
 #include "open_with_icons.h"
 #include "shell_icons.h"
 #include "thumbnail_cache.h"
@@ -21,6 +22,7 @@ struct RenderCaches {
     RenderCaches& operator=(const RenderCaches&) = delete;
 
     ShellIconCache icons;
+    IconThemeCache icon_themes;
     OpenWithIconCache open_with_icons;
     // Grid/list thumbnails and the details-pane preview decode through
     // separate hosts and budgets: a 2048 px selection preview (up to 16 MB)
@@ -40,6 +42,7 @@ struct RenderCaches {
 // owns its caches resets them when it detaches.
 inline void ResetRenderCaches(RenderCaches& caches) {
     caches.icons.Reset();
+    caches.icon_themes.Reset();
     caches.open_with_icons.Reset();
     caches.thumbnails.Reset();
     caches.folder_thumbnails.Reset();

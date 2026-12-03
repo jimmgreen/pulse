@@ -26,4 +26,16 @@ RebindResult RebindStaleRegistration(const std::wstring& install_root,
 // under install_root: COM loads those DLLs, so version cleanup must keep them.
 std::vector<std::wstring> RegisteredBundleDigests(const std::wstring& install_root,
     const RegistrationApi& api = {}) noexcept;
+
+struct PackageShadowScanResult {
+    unsigned packages_scanned = 0;
+    unsigned stale_packages = 0;
+    unsigned locked_hives = 0;
+    std::wstring sample_package;
+};
+// Read-only scan of %LOCALAPPDATA%\Packages\*\SystemAppData\Helium\UserClasses.dat
+// for legacy per-package virtualized Pulse CLSID shadows (v1.6 differencing hives
+// cannot be edited via RegLoadAppKeyW; runtime CoCreateInstance hooks bypass them).
+PackageShadowScanResult DetectStalePackageDialogShadows(
+    const std::wstring& packages_root = {}) noexcept;
 }

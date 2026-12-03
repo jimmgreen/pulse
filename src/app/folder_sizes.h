@@ -68,7 +68,7 @@ public:
     FolderSizes& operator=(const FolderSizes&) = delete;
     void SetCachePath(std::function<std::wstring()> path);
     void SetIndexEnabled(bool enabled);
-    // How much an automatic walk may do before it waits for a click (tests;
+    // How much an automatic walk may do at normal pace (tests;
     // 0 keeps the default of 3,000,000 entries / 60 s of walking).
     void SetAutomaticBudget(uint64_t entries, uint64_t active_ms);
     // Work between the worker's short pauses (default 48 ms). Tests that must

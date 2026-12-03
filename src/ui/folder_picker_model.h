@@ -43,6 +43,9 @@ struct PickerOptions {
     bool show_hidden = false;
     bool show_protected_os_files = false;
     std::wstring search;
+    // Worker thread, when set: decides whether a name matches `search` instead of
+    // the plain substring test (the picker's jump panel rule, pinyin included).
+    std::function<bool(std::wstring_view name)> search_match;
     PickerSort sort = PickerSort::Name;
     bool descending = false;
     // Worker-side ordering with the main window's comparator (rows indexed by

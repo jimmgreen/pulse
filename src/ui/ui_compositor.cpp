@@ -639,7 +639,8 @@ void Compositor::EnsureAwake() noexcept {
 
 void Compositor::TrimThreadGraphicsForBackground() noexcept {
     for (Compositor* comp : t_compositors) {
-        if (comp) comp->HibernateHiddenSurface();
+        if (comp && (!comp->hwnd_ || !IsWindowVisible(comp->hwnd_) || IsIconic(comp->hwnd_)))
+            comp->HibernateHiddenSurface();
     }
     if (t_shared_graphics) {
         if (t_shared_graphics->d2d.get()) {
@@ -749,8 +750,14 @@ bool Compositor::FrameCopyEnabled() noexcept {
     return g_frame_copy_enabled.load(std::memory_order_relaxed);
 }
 
+void Compositor::SetFrameCopySuppressed(bool suppressed) noexcept {
+    if (frame_copy_suppressed_ == suppressed) return;
+    frame_copy_suppressed_ = suppressed;
+    if (suppressed) frameCopy_.reset();
+}
+
 void Compositor::CopyFrame(const RECT* dirty) {
-    if (!FrameCopyEnabled() || !dc_.get() || !targetBitmap_.get()) {
+    if (!FrameCopyEnabled() || frame_copy_suppressed_ || !dc_.get() || !targetBitmap_.get()) {
         frameCopy_.reset();
         return;
     }
@@ -827,7 +834,49 @@ Compositor* Compositor::FrameSourceUnder(HWND dialog, const RECT& area) {
     return nullptr;
 }
 
-HRESULT Compositor::Present(const RECT* dirty) {
+namespace {
+std::mutex& FrameDumpLock() { static std::mutex lock; return lock; }
+std::wstring& FrameDumpTagStore() { static std::wstring tag; return tag; }
+const std::wstring& FrameDumpDir() {
+    static const std::wstring dir = [] {
+        wchar_t buffer[MAX_PATH]{};
+        const DWORD n = GetEnvironmentVariableW(L"PULSE_TEST_FRAME_DUMP", buffer, MAX_PATH);
+        return n > 0 && n < MAX_PATH ? std::wstring(buffer, n) : std::wstring();
+    }();
+    return dir;
+}
+}  // namespace
+
+void Compositor::SetFrameDumpTag(const std::wstring& tag) {
+    std::lock_guard<std::mutex> guard(FrameDumpLock());
+    FrameDumpTagStore() = tag;
+}
+
+IDXGISwapChain1* Compositor::DetachForeground() {
+    if (!transparentComposition_ || !compositionDevice_.get() || !compositionVisual_.get() ||
+        !compositionTarget_.get() || !swapChain_.get()) return nullptr;
+    if (FAILED(compositionTarget_->SetRoot(nullptr))) return nullptr;
+    compositionTarget_.reset();
+    compositionVisual_->SetContent(nullptr);
+    if (FAILED(compositionDevice_->Commit()) || FAILED(compositionDevice_->WaitForCommitCompletion())) {
+        RestoreForeground();
+        return nullptr;
+    }
+    full_next_ = true;
+    return swapChain_.get();
+}
+
+bool Compositor::RestoreForeground() {
+    if (!compositionDevice_.get() || !compositionVisual_.get() || !swapChain_.get()) return false;
+    if (!compositionTarget_.get() && FAILED(compositionDevice_->CreateTargetForHwnd(hwnd_,
+        composition_above_children_ ? TRUE : FALSE, &compositionTarget_))) return false;
+    full_next_ = true;
+    return SUCCEEDED(compositionVisual_->SetContent(swapChain_.get())) &&
+           SUCCEEDED(compositionTarget_->SetRoot(compositionVisual_.get())) &&
+           SUCCEEDED(compositionDevice_->Commit());
+}
+
+HRESULT Compositor::Present(const RECT* dirty, bool skip_frame_copy) {
 #if defined(PULSE_PICKER_INPROCESS_PROOF)
     // Controlled proof only: the caller arms this after its second FileOk callback.
     const DWORD previous_error = GetLastError();
@@ -843,7 +892,13 @@ HRESULT Compositor::Present(const RECT* dirty) {
     if (hwnd_) UpdateTextRenderingParams(
         MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST));
     PULSE_PICKER_TRACE_POINT("copy-frame-before");
-    CopyFrame(partial ? dirty : nullptr);
+    const bool keep_existing_copy = skip_frame_copy && FrameCopyEnabled() && !frame_copy_suppressed_ &&
+        frameCopy_.get() && targetBitmap_.get() &&
+        frameCopy_->GetPixelSize().width == targetBitmap_->GetPixelSize().width &&
+        frameCopy_->GetPixelSize().height == targetBitmap_->GetPixelSize().height;
+    if (!keep_existing_copy) {
+        CopyFrame(partial ? dirty : nullptr);
+    }
     PULSE_PICKER_TRACE_POINT("copy-frame-after");
     if (captureNext_) {
         captureNext_ = false;
@@ -854,6 +909,18 @@ HRESULT Compositor::Present(const RECT* dirty) {
             if (SUCCEEDED(dc_->CreateBitmap(targetBitmap_->GetPixelSize(), nullptr, 0, &props, &held_)) &&
                 FAILED(held_->CopyFromBitmap(nullptr, targetBitmap_.get(), nullptr)))
                 held_.reset();
+        }
+    }
+    if (!FrameDumpDir().empty() && hwnd_) {
+        std::wstring tag;
+        {
+            std::lock_guard<std::mutex> guard(FrameDumpLock());
+            tag = FrameDumpTagStore();
+        }
+        if (!tag.empty()) {
+            wchar_t window_class[64]{};
+            GetClassNameW(hwnd_, window_class, ARRAYSIZE(window_class));
+            SaveSnapshot((FrameDumpDir() + L"\\" + tag + L"-" + window_class + L".png").c_str());
         }
     }
     HRESULT hr = E_UNEXPECTED;

@@ -200,8 +200,11 @@ public:
     // owner: main window. compositor supplies the D2D device + DWrite factory
     // (drawing happens on the UI thread between its own BeginDraw/EndDraw).
     bool Create(HWND owner, Compositor* compositor, float scale);
+    void SetScale(float scale);
+    float Scale() const noexcept { return scale_; }
     void SetTheme(bool dark, D2D1_COLOR_F accent);
     void SetGlassSurface(bool enabled) { glass_surface_ = enabled; }
+    void SetSolidBackdrop(bool solid) noexcept { solid_backdrop_ = solid; }
     void SetNativeAcrylic(bool enabled, NativeMenuSurface::BackdropFactory factory = {}) {
         native_acrylic_requested_ = enabled;
         native_backdrop_factory_ = std::move(factory);
@@ -377,6 +380,9 @@ private:
     void PresentSub(BYTE alpha);
     bool TickSubMotion();            // flyout fade/slide or glide; true while running
     void HideSubWindow();
+    HMONITOR TargetMonitor(POINT screen_pt) const noexcept;
+    void ApplyScale(float scale, UINT dpi);
+    void SyncScaleForMonitor(HMONITOR monitor);
     void LayoutWindow(POINT screen_pt);
     void RefreshFilter();
     int RunModalLoop();
@@ -423,6 +429,7 @@ private:
     Compositor* compositor_ = nullptr;
     fluent::Painter painter_;
     float scale_ = 1.0f;
+    UINT scale_dpi_ = 0; // owner/target monitor DPI when scale_ was last applied
     bool dark_ = false;
     D2D1_COLOR_F accent_{};
 
@@ -459,6 +466,7 @@ private:
     float corner_radius_dip_ = 0.0f;
     float plate_radius_dip_ = 5.0f;
     float plate_inset_dip_ = 6.0f;
+    bool solid_backdrop_ = false;
     NativeMenuSurface::BackdropFactory native_backdrop_factory_;
     bool native_acrylic_requested_ = false;
     bool native_acrylic_active_ = false;

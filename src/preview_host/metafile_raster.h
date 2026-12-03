@@ -17,6 +17,6 @@ bool RasterizeMetaFile(const std::wstring& path, UINT max_edge,
                        std::vector<unsigned char>& pixels,
                        UINT& width, UINT& height, UINT& stride,
                        UINT& source_width, UINT& source_height,
-                       std::wstring* error);
+                       std::wstring* error, bool render_at_target = false);
 
 } // namespace pulse::preview

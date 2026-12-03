@@ -628,6 +628,60 @@ struct DesktopGroupHostTestPeer {
                                                                    pv_work, 1.0f, 0);
             check(pv_many.shown < 12 && pv_many.shown >= 4 && pv_many.panel.left >= 0 && pv_many.panel.right <= 1280,
                   "many windows shrink to fit the screen and the rest is left out");
+            // A minimised window's card shows the frame the host captured before it went down, in its shape;
+            // the host is asked only for minimised windows.
+            {
+                const HINSTANCE pv_inst = GetModuleHandleW(nullptr);
+                HWND pv_min = CreateWindowExW(0, L"STATIC", L"pv-min", WS_OVERLAPPEDWINDOW, 0, 0, 400, 300,
+                                              nullptr, nullptr, pv_inst, nullptr);
+                HWND pv_live = CreateWindowExW(0, L"STATIC", L"pv-live", WS_OVERLAPPEDWINDOW, 0, 0, 400, 300,
+                                               nullptr, nullptr, pv_inst, nullptr);
+                ShowWindow(pv_min, SW_SHOWMINNOACTIVE);
+                int pv_asked = 0;
+                overlays::DockWindowPreview pv_box;
+                overlays::DockWindowPreviewRequest pv_rq;
+                pv_rq.key = L"pv";
+                pv_rq.windows = {pv_min, pv_live};
+                pv_rq.icon_screen = RECT{600, 670, 648, 718};
+                pv_rq.work_screen = pv_work;
+                pv_rq.headless = true;
+                pv_rq.snapshot_fn = [&](HWND h, overlays::DockPreviewImage& out) {
+                    ++pv_asked;
+                    out.width = 300;
+                    out.height = 200;
+                    out.bgra.assign(300u * 200u, 0xFF336699u);
+                    return h == pv_min;
+                };
+                const bool pv_ok = pv_box.Show(pv_rq);
+                const RECT pv_t = pv_ok ? pv_box.Layout().thumbs[0] : RECT{};
+                const float pv_aspect = static_cast<float>(pv_t.right - pv_t.left) /
+                                        static_cast<float>(std::max<LONG>(1, pv_t.bottom - pv_t.top));
+                check(pv_ok && IsIconic(pv_min) && pv_box.ShowsSnapshot(0) && !pv_box.ShowsSnapshot(1) && pv_asked == 1 &&
+                          std::fabs(pv_aspect - 1.5f) < 0.08f,
+                      "a minimised window's card shows the frame captured before it went down, in its shape");
+                pv_box.Close();
+                check(!pv_box.ShowsSnapshot(0), "closing the previews lets the captured frames go");
+                DestroyWindow(pv_min);
+                DestroyWindow(pv_live);
+            }
+            // 神奇效果 follows frameless app windows too (QQ, WeChat draw their own title bars), not tool windows.
+            {
+                const HINSTANCE gc_inst = GetModuleHandleW(nullptr);
+                HWND gc_frameless = CreateWindowExW(0, L"STATIC", L"frameless", WS_POPUP | WS_MINIMIZEBOX, 0, 0, 300, 200,
+                                                    nullptr, nullptr, gc_inst, nullptr);
+                HWND gc_caption = CreateWindowExW(0, L"STATIC", L"caption", WS_OVERLAPPEDWINDOW, 0, 0, 300, 200,
+                                                  nullptr, nullptr, gc_inst, nullptr);
+                HWND gc_tool = CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"tool", WS_OVERLAPPEDWINDOW, 0, 0, 300, 200,
+                                               nullptr, nullptr, gc_inst, nullptr);
+                HWND gc_bare = CreateWindowExW(0, L"STATIC", L"bare", WS_POPUP, 0, 0, 300, 200, nullptr, nullptr, gc_inst, nullptr);
+                check(host.IsGenieCandidateWindow(gc_frameless) && host.IsGenieCandidateWindow(gc_caption) &&
+                          !host.IsGenieCandidateWindow(gc_tool) && !host.IsGenieCandidateWindow(gc_bare),
+                      "神奇效果 takes captioned and frameless app windows, never tool windows or bare popups");
+                DestroyWindow(gc_frameless);
+                DestroyWindow(gc_caption);
+                DestroyWindow(gc_tool);
+                DestroyWindow(gc_bare);
+            }
             host.dock_preview_.Close();
             host.dock_preview_hover_.Reset();
             host.dock_bar_pointer_inside_ = false; host.dock_bar_hovered_idx_ = -1;

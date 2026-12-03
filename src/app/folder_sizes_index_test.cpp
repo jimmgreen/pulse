@@ -127,38 +127,53 @@ bool RunFolderSizeIndexClientTest(const std::filesystem::path& fixture, std::ofs
         FolderSizes sizes;
         gate.Hold(sizes);
         bool estimated = false, invalid_estimate = false;
-        sizes.Sync({{estimate_root.wstring()}}, {});
-        const auto deadline = GetTickCount64() + 10000;
-        while (GetTickCount64() < deadline) {
+        const auto first = GetTickCount64();
+        sizes.Sync({{estimate_root.wstring(), true, false}}, {});
+        check(wait([&] {
             const auto value = sizes.Get(estimate_root.wstring());
-            if (value.state == FolderSizeState::Indexed) {
-                estimated = true;
-                invalid_estimate |= value.bytes != 800 || value.source != FolderSizeSource::Index || value.verified;
-                gate.Release();
-            }
-            if (value.state == FolderSizeState::Ready) break;
-            Sleep(1);
-        }
+            estimated = value.state == FolderSizeState::Indexed;
+            if (estimated)
+                invalid_estimate = value.bytes != 800 || value.source != FolderSizeSource::Index || value.verified;
+            return estimated;
+        }) && !invalid_estimate, "offscreen sort receives the unverified index estimate");
+        log << "[TIMING] first_estimate_ms=" << GetTickCount64() - first << std::endl;
         gate.Release();
-        check(estimated && !invalid_estimate, "observed index total is published as an unverified index value");
-        Sleep(1500);
+        sizes.Sync({{estimate_root.wstring()}}, {});
+        Sleep(60);
+        sizes.Sync({{estimate_root.wstring(), true, false}}, {});
+        Sleep(1100);
         check(sizes.Get(estimate_root.wstring()).state == FolderSizeState::Indexed &&
-              sizes.Get(estimate_root.wstring()).bytes == 800 && sizes.ReadStats().jobs_started == 0,
-              "a current index total is not rescanned automatically");
-        sizes.Calculate(estimate_root.wstring());
-        check(wait([&] { return sizes.Get(estimate_root.wstring()).state == FolderSizeState::Ready; }) &&
-              sizes.Get(estimate_root.wstring()).bytes == 64 * 32 * 13 &&
-              sizes.Get(estimate_root.wstring()).source == FolderSizeSource::Scan,
-              "clicking an index total replaces it with a complete scan");
+              sizes.ReadStats().jobs_started == 0,
+              "a transient visible estimate does not start walking after it scrolls away");
+        const auto start = GetTickCount64();
+        sizes.Sync({{estimate_root.wstring()}}, {});
+        for (int i = 0; i < 5; ++i) {
+            sizes.Sync({{estimate_root.wstring()}, {i % 2 ? nested : empty, false}}, {});
+            Sleep(80);
+        }
+        const auto exact = [&] {
+            const auto v = sizes.Get(estimate_root.wstring());
+            return v.state == FolderSizeState::Ready && v.bytes == 64 * 32 * 13 &&
+                   v.source == FolderSizeSource::Scan && !v.partial;
+        };
+        check(wait(exact) && sizes.ReadStats().jobs_completed == 1,
+              "stable visible estimate becomes the exact logical size without a click");
+        log << "[TIMING] visible_to_exact_ms=" << GetTickCount64() - start
+            << " exact=" << exact() << std::endl;
+        const auto hot = sizes.ReadStats();
+        sizes.Sync({}, {}); sizes.Sync({{estimate_root.wstring()}}, {}); Sleep(1100);
+        check(exact() && hot.jobs_started == sizes.ReadStats().jobs_started &&
+              hot.entries_scanned == sizes.ReadStats().entries_scanned,
+              "hot return immediately retains exact bytes with no new enumeration");
         sizes.Stop();
     }
     {
         check(wait([&] { return pipe.listening.load(); }), "exact-total fixture pipe is listening before client starts");
         FolderSizes sizes;
-        sizes.Sync({{nested}, {empty}}, {});
+        sizes.Sync({{nested, true, false}, {empty, true, false}}, {});
         check(wait([&] { return sizes.Get(nested).state == FolderSizeState::Indexed; }) && sizes.Get(nested).bytes == 800 &&
             sizes.Get(nested).source == FolderSizeSource::Index,
-            "visible folder shows the service total");
+            "sort-only folder shows the service total");
         check(wait([&] { return sizes.Get(empty).state == FolderSizeState::Indexed; }) &&
             sizes.Get(empty).has_value && sizes.Get(empty).bytes == 0,
             "batched requests preserve an indexed empty folder as known zero");
@@ -167,6 +182,11 @@ bool RunFolderSizeIndexClientTest(const std::filesystem::path& fixture, std::ofs
         check(wait([&] { return sizes.Get(nested).bytes == 1200; }) &&
             sizes.Get(nested).source == FolderSizeSource::Index && sizes.ReadStats().jobs_started == 0,
             "changes follow updated service totals without automatic rescans");
+        const auto manual_before = sizes.ReadStats();
+        sizes.Calculate(empty);
+        check(wait([&] { return sizes.Get(empty).source == FolderSizeSource::Scan; }) &&
+              sizes.Get(empty).bytes == 0 && sizes.ReadStats().jobs_completed > manual_before.jobs_completed,
+              "explicit click verifies an indexed zero without waiting for visible dwell");
         pipe.available = false;
         sizes.Invalidate(nested);
         check(wait([&] { return sizes.Get(nested).state == FolderSizeState::Ready; }) && sizes.Get(nested).bytes == 13567,
@@ -177,7 +197,7 @@ bool RunFolderSizeIndexClientTest(const std::filesystem::path& fixture, std::ofs
             "index recovery does not replace a completed exact scan");
         sizes.Calculate(nested);
         check(wait([&] { return sizes.Get(nested).state == FolderSizeState::Ready; }) && sizes.Get(nested).bytes == 13567,
-            "clicking estimate requests exact statistics instead of accepting index exclusions");
+            "manual refresh retains the correct exact total");
         Sleep(1100);
         check(sizes.Get(nested).state == FolderSizeState::Ready && sizes.Get(nested).bytes == 13567,
             "later service polls cannot overwrite manually verified totals");
@@ -192,13 +212,13 @@ bool RunFolderSizeIndexClientTest(const std::filesystem::path& fixture, std::ofs
             const auto path = fixture / (L"batch-" + std::to_wstring(i));
             std::filesystem::create_directories(path);
             std::ofstream(path / L"one.bin", std::ios::binary) << 'x';
-            visible.push_back({path.wstring()});
+            visible.push_back({path.wstring(), true, false});
         }
         sizes.Sync(visible, {});
         check(wait([&] {
             for (const auto& row : visible) if (sizes.Get(row.path).state != FolderSizeState::Indexed || sizes.Get(row.path).bytes != 1200) return false;
             return true;
-        }) && sizes.ReadStats().jobs_started == 0, "visible folders beyond one IPC batch all receive service totals without scans");
+        }) && sizes.ReadStats().jobs_started == 0, "offscreen sort rows beyond one IPC batch all receive service totals without scans");
         pipe.available = false;
         sizes.Invalidate(visible.front().path);
         check(wait([&] { return sizes.Get(visible.front().path).state == FolderSizeState::Ready &&

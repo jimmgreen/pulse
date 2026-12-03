@@ -209,6 +209,7 @@ PulseStatus VfsRegistry::RegisterMount(VfsMountRegistration reg, PulseVfsMountHa
     out_handle = rec->handle;
     by_key_.emplace(key, rec->handle);
     by_handle_.emplace(rec->handle, std::move(rec));
+    revision_.fetch_add(1, std::memory_order_acq_rel);
     return PULSE_OK;
 }
 
@@ -221,6 +222,7 @@ bool VfsRegistry::UnregisterMount(PulseVfsMountHandle handle) {
         rec = std::move(it->second);
         by_handle_.erase(it);
         by_key_.erase({rec->package_id, rec->mount_id});
+        revision_.fetch_add(1, std::memory_order_acq_rel);
     }
     if (rec) {
         std::lock_guard lock(rec->state_mutex);

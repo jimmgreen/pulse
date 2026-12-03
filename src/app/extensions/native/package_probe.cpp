@@ -43,11 +43,16 @@ std::wstring Text(HWND window) {
 bool RunPackageProbe(AppState& owner, const std::wstring& directory) {
     wchar_t profile[32768]{};
     const auto length = GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", profile, 32768);
-    if (!owner.isolatedTest || !PackageStoreMode() || !length || length >= 32768) return false;
+    const bool bitmap_only = GetEnvironmentVariableW(L"PULSE_TEST_NATIVE_BITMAP_CLARITY", nullptr, 0) != 0;
+    if (!owner.isolatedTest || (!bitmap_only && !PackageStoreMode()) || !length || length >= 32768) return false;
     const std::filesystem::path output(directory);
     const auto relative = output.lexically_normal().lexically_relative(std::filesystem::path(profile).lexically_normal());
     if (relative.empty() || relative.is_absolute() || *relative.begin() == L".." || relative == L".") return false;
     std::filesystem::create_directories(output);
+    if (bitmap_only) {
+        std::ofstream report(output / "report.txt");
+        return RunArchivePreviewProbe(owner, directory, report);
+    }
     if (PackageCount() == 1 && PackageManifest(0)->id == "independent.number-lens")
         return RunAuthorProbe(owner, directory);
     if (PackageCount() == 1 && PackageManifest(0)->id == "sample.native-archive") {

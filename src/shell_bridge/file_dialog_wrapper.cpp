@@ -28,6 +28,26 @@ namespace pulse::shell_bridge {
 namespace {
 namespace wire = ipc::picker;
 using Microsoft::WRL::ComPtr;
+std::string Utf8ForLog(std::u16string_view text, size_t max_chars = 512) {
+    if (text.empty()) return {};
+    const bool truncated = text.size() > max_chars;
+    const std::u16string_view slice = truncated ? text.substr(0, max_chars) : text;
+    std::wstring sanitized;
+    sanitized.reserve(slice.size());
+    for (char16_t ch : slice) {
+        if (ch == u'\r') sanitized += L"\\r";
+        else if (ch == u'\n') sanitized += L"\\n";
+        else if (ch == u'\t') sanitized += L"\\t";
+        else if (ch < 32) sanitized += L'?';
+        else sanitized.push_back(static_cast<wchar_t>(ch));
+    }
+    if (truncated) sanitized += L"...";
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, sanitized.data(), static_cast<int>(sanitized.size()), nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) return {};
+    std::string utf8(static_cast<size_t>(needed), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, sanitized.data(), static_cast<int>(sanitized.size()), utf8.data(), needed, nullptr, nullptr);
+    return utf8;
+}
 // The pulse.exe host's pre-UI local-save check (picker_host_mode.cpp), run by
 // the caller so a target the host would decline never crosses the pipe.
 bool BridgeAcceptsLocalSaveDraft(const wire::Request& body) {
@@ -600,6 +620,15 @@ public:
                     shown_ = true;
                     return ShowNative(owner, FileDialogShowFallback::InitialFolderUnavailable);
                 }
+                try {
+                    std::string resolved_detail = "resolved-initial folder=" +
+                        (context.resolved_initial_directory ? Utf8ForLog(*context.resolved_initial_directory, 512) : std::string{}) +
+                        " filename=" +
+                        (context.resolved_filename ? Utf8ForLog(*context.resolved_filename, 512) : std::string{}) +
+                        " save_as_filename=" +
+                        (context.resolved_save_as_filename ? Utf8ForLog(*context.resolved_save_as_filename, 512) : std::string{});
+                    ObserveNativeReason(resolved_detail.c_str());
+                } catch (...) {}
                 decision = PrepareFileDialogContract(factory_, calls_, id, policy, context);
             }
             show_observation_.contract_reason = decision.reason;
@@ -612,6 +641,21 @@ public:
                     static_cast<unsigned>(call.setting), decision.call_index, call.text.size(),
                     FileDialogParameterShape(call.text));
                 ObserveNativeReason(detail);
+            }
+            if (decision.disposition != Disposition::Prepared) {
+                try {
+                    std::string reject_detail = "contract-reject-detail reason=" +
+                        std::to_string(static_cast<unsigned>(decision.reason)) +
+                        " call=" + std::to_string(decision.call_index);
+                    if (decision.call_index < calls_.size()) {
+                        const auto& call = calls_[decision.call_index];
+                        reject_detail += " method=";
+                        reject_detail += SettingName(call.setting);
+                        reject_detail += " text=";
+                        reject_detail += Utf8ForLog(call.text, 512);
+                    }
+                    ObserveNativeReason(reject_detail.c_str());
+                } catch (...) {}
             }
             if (services_.observe_contract) {
                 try { services_.observe_contract(decision, native_only_, shown_, subscriptions_.size()); }
@@ -768,6 +812,21 @@ public:
                 return HRESULT_FROM_WIN32(GetLastError());
             }
             const auto& request = bridge_request ? *bridge_request : *decision.request;
+            {
+                DWORD bridge_diag_pid = 0;
+                const DWORD bridge_diag_thread = owner ? GetWindowThreadProcessId(owner, &bridge_diag_pid) : 0;
+                const HWND bridge_diag_root = owner && IsWindow(owner) ? GetAncestor(owner, GA_ROOT) : nullptr;
+                char bridge_diag[256]{};
+                std::snprintf(bridge_diag, sizeof(bridge_diag),
+                    "bridge-owner provided=%u valid=%u samepid=%u samethread=%u enabled=%u visible=%u child=%u",
+                    owner ? 1u : 0u, owner && IsWindow(owner) ? 1u : 0u,
+                    owner && bridge_diag_pid == GetCurrentProcessId() ? 1u : 0u,
+                    owner && bridge_diag_thread == GetCurrentThreadId() ? 1u : 0u,
+                    owner && IsWindowEnabled(owner) ? 1u : 0u,
+                    bridge_diag_root && IsWindowVisible(bridge_diag_root) ? 1u : 0u,
+                    bridge_diag_root && bridge_diag_root != owner ? 1u : 0u);
+                ObserveNativeReason(bridge_diag);
+            }
             show_observation_.provider_started = true;
             wire::PickerClientOutcome outcome;
             if (services_.run_bridge) {
@@ -2184,6 +2243,17 @@ private:
         std::snprintf(detail, sizeof(detail), "setter seq=%zu method=%s hr=0x%08lX value=%lu",
             calls_.size(), SettingName(call.setting), static_cast<unsigned long>(call.native_result), static_cast<unsigned long>(call.value));
         ObserveNativeReason(detail);
+        try {
+            if (call.setting == Setting::FileName || call.setting == Setting::Title ||
+                call.setting == Setting::DefaultExtension || call.setting == Setting::OkButtonLabel ||
+                call.setting == Setting::FileNameLabel || call.setting == Setting::CancelButtonLabel ||
+                call.setting == Setting::Folder) {
+                std::string text_detail = "setter-text seq=" + std::to_string(calls_.size()) +
+                    " method=" + SettingName(call.setting) +
+                    " value=" + Utf8ForLog(call.text, 512);
+                ObserveNativeReason(text_detail.c_str());
+            }
+        } catch (...) {}
         if (call.setting == Setting::FileTypes) {
             for (size_t i = 0; i < call.filters.size(); ++i) {
                 const auto& pattern = call.filters[i].pattern;
@@ -2205,6 +2275,13 @@ private:
                 std::snprintf(detail, sizeof(detail), "filter-shape seq=%zu index=%zu extension_stars=%u questions=%u forbidden=%u",
                     calls_.size(), i, extension_stars, questions, invalid);
                 ObserveNativeReason(detail);
+                try {
+                    std::string filter_detail = "filter-text seq=" + std::to_string(calls_.size()) +
+                        " index=" + std::to_string(i) +
+                        " label=" + Utf8ForLog(call.filters[i].label, 256) +
+                        " pattern=" + Utf8ForLog(pattern, 256);
+                    ObserveNativeReason(filter_detail.c_str());
+                } catch (...) {}
             }
         }
         if (call.setting != Setting::DefaultExtension) return;

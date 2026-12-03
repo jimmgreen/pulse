@@ -1,0 +1,20 @@
+{
+  "apiVersion": 1,
+  "id": "com.example.line-icons",
+  "name": "Line Icons",
+  "showcase": {
+    "version": "1.0.0",
+    "category": "theme",
+    "summary": { "zh": "线性风格的文件夹和文档图标", "en": "Line-style folder and document icons" }
+  },
+  "contributes": {
+    "iconThemes": [{
+      "id": "line",
+      "name": { "zh": "线性图标", "en": "Line icons" },
+      "base": "fallback",
+      "defaultFolder": "icons/folder.svg",
+      "defaultFile": "icons/file.svg",
+      "fileExtensions": { ".zip": "icon:archive", ".7z": "icon:archive" }
+    }]
+  }
+}

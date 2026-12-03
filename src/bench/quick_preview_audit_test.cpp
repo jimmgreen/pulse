@@ -4,6 +4,8 @@
 #include "../ui/text_contrast_scope.h"
 #include "../ui/typography.h"
 #include "../ui/ui_renderer.h"
+#include "../app/extensions/manifest.h"
+#include "../app/theme_packs.h"
 #include <objbase.h>
 #include <commctrl.h>
 #include <algorithm>
@@ -421,6 +423,23 @@ struct QuickPreviewAuditTest {
                     q.sel_anchor_ = 400; q.sel_focus_ = 1800; snapshot(L"text_selection");
                     q.sel_anchor_ = q.sel_focus_ = 0;
                     q.dark_ = true; snapshot(L"text_dark"); q.dark_ = false;
+                    // PULSE_TEST_THEME_PACK=<manifest.json>: the same frames with that pack's first theme active.
+                    wchar_t pack_path[32768]{};
+                    if (GetEnvironmentVariableW(L"PULSE_TEST_THEME_PACK", pack_path, ARRAYSIZE(pack_path))) {
+                        std::ifstream pack_file(std::filesystem::path(pack_path), std::ios::binary);
+                        const std::string pack_text((std::istreambuf_iterator<char>(pack_file)), std::istreambuf_iterator<char>());
+                        const auto pack = extensions::ParseManifest(pack_text);
+                        ok &= Check(pack && !pack.manifest->themes.empty(), "theme pack manifest parses");
+                        if (pack && !pack.manifest->themes.empty()) {
+                            SetActiveThemePalette(pulse::ThemePaletteFrom(pack.manifest->themes.front(), L"audit/pack"));
+                            const D2D1_COLOR_F saved_accent = q.accent_;
+                            q.accent_ = ThemePackAccentOr(q.accent_);
+                            q.dark_ = true; snapshot(L"text_dark_pack");
+                            q.OpenFind(); q.find_query_ = L"Unicode"; q.UpdateFindMatches();
+                            snapshot(L"text_find_pack"); q.CloseFind(); q.dark_ = false; q.accent_ = saved_accent;
+                            SetActiveThemePalette(nullptr);
+                        }
+                    }
                     q.OpenFind(); q.find_query_ = L"Unicode"; q.UpdateFindMatches();
                     snapshot(L"text_find"); q.CloseFind();
                     const float original_scale = q.scale_;

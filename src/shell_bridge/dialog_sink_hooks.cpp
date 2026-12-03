@@ -30,6 +30,7 @@ using LdrUnregisterDllNotificationFn = LONG (NTAPI*)(void* cookie);
 
 thread_local uint32_t tls_comdlg_bypass_depth = 0;
 thread_local uint32_t tls_winrt_bypass_depth = 0;
+thread_local uint32_t tls_com_activation_bypass_depth = 0;
 
 SRWLOCK g_hook_lock = SRWLOCK_INIT;
 SRWLOCK g_cb_lock = SRWLOCK_INIT;
@@ -70,6 +71,9 @@ ShellExecuteExAFn g_orig_shell_execute_ex_a = nullptr;
 CreateProcessWFn g_orig_create_process_w = nullptr;
 RoGetActivationFactoryFn g_orig_ro_factory = nullptr;
 RoActivateInstanceFn g_orig_ro_activate = nullptr;
+CoCreateInstanceFn g_orig_co_create_instance = nullptr;
+CoCreateInstanceExFn g_orig_co_create_instance_ex = nullptr;
+CoGetClassObjectFn g_orig_co_get_class_object = nullptr;
 
 std::shared_ptr<const SinkCallbacks> LoadCallbacks() noexcept {
     AcquireSRWLockShared(&g_cb_lock);
@@ -256,6 +260,61 @@ HRESULT WINAPI HookRoActivateInstance(HSTRING class_id, IInspectable** instance)
     }
 }
 
+HRESULT WINAPI HookCoCreateInstance(REFCLSID clsid, LPUNKNOWN outer, DWORD context, REFIID iid, LPVOID* out) {
+    const auto orig = g_orig_co_create_instance;
+    if (!orig) return E_FAIL;
+    if (tls_com_activation_bypass_depth != 0 ||
+        (clsid != CLSID_FileOpenDialog && clsid != CLSID_FileSaveDialog)) {
+        return orig(clsid, outer, context, iid, out);
+    }
+    const auto cb = LoadCallbacks();
+    if (!cb || !cb->on_co_create_instance) return orig(clsid, outer, context, iid, out);
+    try {
+        ScopedComActivationBypass bypass;
+        return cb->on_co_create_instance(clsid, outer, context, iid, out, orig);
+    } catch (...) {
+        ScopedComActivationBypass bypass;
+        return orig(clsid, outer, context, iid, out);
+    }
+}
+
+HRESULT WINAPI HookCoCreateInstanceEx(REFCLSID clsid, IUnknown* outer, DWORD context, COSERVERINFO* server,
+                                      DWORD count, MULTI_QI* results) {
+    const auto orig = g_orig_co_create_instance_ex;
+    if (!orig) return E_FAIL;
+    if (tls_com_activation_bypass_depth != 0 ||
+        (clsid != CLSID_FileOpenDialog && clsid != CLSID_FileSaveDialog)) {
+        return orig(clsid, outer, context, server, count, results);
+    }
+    const auto cb = LoadCallbacks();
+    if (!cb || !cb->on_co_create_instance_ex) return orig(clsid, outer, context, server, count, results);
+    try {
+        ScopedComActivationBypass bypass;
+        return cb->on_co_create_instance_ex(clsid, outer, context, server, count, results, orig);
+    } catch (...) {
+        ScopedComActivationBypass bypass;
+        return orig(clsid, outer, context, server, count, results);
+    }
+}
+
+HRESULT WINAPI HookCoGetClassObject(REFCLSID clsid, DWORD context, LPVOID server, REFIID iid, LPVOID* out) {
+    const auto orig = g_orig_co_get_class_object;
+    if (!orig) return CLASS_E_CLASSNOTAVAILABLE;
+    if (tls_com_activation_bypass_depth != 0 ||
+        (clsid != CLSID_FileOpenDialog && clsid != CLSID_FileSaveDialog)) {
+        return orig(clsid, context, server, iid, out);
+    }
+    const auto cb = LoadCallbacks();
+    if (!cb || !cb->on_co_get_class_object) return orig(clsid, context, server, iid, out);
+    try {
+        ScopedComActivationBypass bypass;
+        return cb->on_co_get_class_object(clsid, context, server, iid, out, orig);
+    } catch (...) {
+        ScopedComActivationBypass bypass;
+        return orig(clsid, context, server, iid, out);
+    }
+}
+
 // Helper to retain a module reference outside of g_hook_lock if currently loaded.
 HMODULE RetainLoadedModule(const wchar_t* name) noexcept {
     HMODULE mod = nullptr;
@@ -407,6 +466,12 @@ InstallStatus AttachLoadedSinksLockedOuter(bool preload_comdlg32 = false) noexce
                     if (TryAttachExport(g_mod_combase, "RoActivateInstance", g_orig_ro_activate, &HookRoActivateInstance, added_count))
                         added_bits |= kSinkCombaseWinRtActivate;
                 }
+                if ((want & kSinkCombaseCoCreate) && !(active & kSinkCombaseCoCreate)) {
+                    const bool ok_ci = TryAttachExport(g_mod_combase, "CoCreateInstance", g_orig_co_create_instance, &HookCoCreateInstance, added_count);
+                    const bool ok_ex = TryAttachExport(g_mod_combase, "CoCreateInstanceEx", g_orig_co_create_instance_ex, &HookCoCreateInstanceEx, added_count);
+                    const bool ok_gco = TryAttachExport(g_mod_combase, "CoGetClassObject", g_orig_co_get_class_object, &HookCoGetClassObject, added_count);
+                    if (ok_ci || ok_ex || ok_gco) added_bits |= kSinkCombaseCoCreate;
+                }
             }
 
             if (added_count > 0) {
@@ -432,6 +497,11 @@ InstallStatus AttachLoadedSinksLockedOuter(bool preload_comdlg32 = false) noexce
                     if (added_bits & kSinkKernel32CreateProcessW) g_orig_create_process_w = nullptr;
                     if (added_bits & kSinkCombaseWinRtFactory) g_orig_ro_factory = nullptr;
                     if (added_bits & kSinkCombaseWinRtActivate) g_orig_ro_activate = nullptr;
+                    if (added_bits & kSinkCombaseCoCreate) {
+                        g_orig_co_create_instance = nullptr;
+                        g_orig_co_create_instance_ex = nullptr;
+                        g_orig_co_get_class_object = nullptr;
+                    }
                     status.error = static_cast<DWORD>(tx);
                 }
             } else {
@@ -494,6 +564,10 @@ bool ScopedNativeComDlgBypass::Active() noexcept { return tls_comdlg_bypass_dept
 ScopedWinRtActivationBypass::ScopedWinRtActivationBypass() noexcept { ++tls_winrt_bypass_depth; }
 ScopedWinRtActivationBypass::~ScopedWinRtActivationBypass() noexcept { if (tls_winrt_bypass_depth > 0) --tls_winrt_bypass_depth; }
 bool ScopedWinRtActivationBypass::Active() noexcept { return tls_winrt_bypass_depth != 0; }
+
+ScopedComActivationBypass::ScopedComActivationBypass() noexcept { ++tls_com_activation_bypass_depth; }
+ScopedComActivationBypass::~ScopedComActivationBypass() noexcept { if (tls_com_activation_bypass_depth > 0) --tls_com_activation_bypass_depth; }
+bool ScopedComActivationBypass::Active() noexcept { return tls_com_activation_bypass_depth != 0; }
 
 InstallStatus Install(SinkCallbacks callbacks, const InstallOptions& options) noexcept {
     InstallStatus status{};
@@ -635,6 +709,9 @@ DWORD Uninstall() noexcept {
             TryDetachSlot(g_orig_create_process_w, &HookCreateProcessW);
             TryDetachSlot(g_orig_ro_factory, &HookRoGetActivationFactory);
             TryDetachSlot(g_orig_ro_activate, &HookRoActivateInstance);
+            TryDetachSlot(g_orig_co_create_instance, &HookCoCreateInstance);
+            TryDetachSlot(g_orig_co_create_instance_ex, &HookCoCreateInstanceEx);
+            TryDetachSlot(g_orig_co_get_class_object, &HookCoGetClassObject);
 
             tx = DetourTransactionCommit();
             if (tx == NO_ERROR) {
@@ -654,6 +731,9 @@ DWORD Uninstall() noexcept {
                 g_orig_create_process_w = nullptr;
                 g_orig_ro_factory = nullptr;
                 g_orig_ro_activate = nullptr;
+                g_orig_co_create_instance = nullptr;
+                g_orig_co_create_instance_ex = nullptr;
+                g_orig_co_get_class_object = nullptr;
                 g_active_mask.store(0, std::memory_order_release);
                 g_hooked_count.store(0, std::memory_order_release);
             } else {

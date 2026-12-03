@@ -4,7 +4,8 @@
 #include "../ui/quick_preview_command.h"
 #include <optional>
 
-namespace pulse::ui { struct ToolbarCustomizeSpec; struct ToolbarPickerTile; struct FluentMenuItem; }
+namespace pulse::ui { struct ToolbarCustomizeSpec; struct ToolbarPickerTile; struct FluentMenuItem;
+                      struct LayoutPanelState; enum class LayoutPanelSegment : int; enum class LayoutPart : int; }
 namespace pulse::app { struct SelectionCaps; struct DriveVerbResult; }
 
 namespace pulse {
@@ -309,6 +310,54 @@ void ToggleLayoutPanel(AppState& s, const POINT* anchor = nullptr);
 // Starting point 0 专注 / 1 标准 / 2 工作台 (Alt+Shift+1..3, the panel's cards):
 // every layout option takes the preset, the view in all folders.
 void SwitchUiMode(AppState& s, int mode);
+// The 界面 panel's model: what it shows for the window's prefs, and a click on
+// one of its segment rows (values as ui::LayoutPanelSegment documents).
+ui::LayoutPanelState LayoutPanelStateFor(const AppState& s);
+void ChooseLayoutPanelSegment(AppState& s, ui::LayoutPanelSegment segment, int value);
+// 编辑布局 sheet (concept v5): opened from the 界面 panel's 编辑布局…, kept over
+// the side away from the sidebar; PlaceLayoutSheet follows the window.
+void ToggleLayoutSheet(AppState& s);
+void PlaceLayoutSheet(AppState& s);
+RECT LayoutSheetBounds(const AppState& s);  // client px
+// The panel and the sheet show the current options (after any change).
+void RefreshLayoutSurfaces(AppState& s);
+// 尺寸: 0 侧边栏宽度, 1 列表行高, 2 搜索框宽度 — snapped, live in every
+// window, saved when `done`.
+void SetLayoutSize(AppState& s, int metric, int value, bool done);
+// 隐藏的区块: put a switched-off part back where it was.
+void RestoreLayoutPart(AppState& s, ui::LayoutPart part);
+// 命令按钮: a command (app::kToolbarToolIds index) put at the end of the command row.
+void PinLayoutTool(AppState& s, int tool);
+// 标题栏按钮: a hidden title bar button (app::kTitleButtonIds index) shown again in its place.
+void ShowLayoutTitleButton(AppState& s, int kind);
+// 侧边栏分组: a hidden sidebar group (app::SidebarSectionId) shown again in its place.
+void ShowLayoutSidebarSection(AppState& s, int section);
+// 状态栏项目 (app::kStatusItemIds index): switch one on or off; 编辑布局 › 状态栏
+// shows a switched-off one again; the status bar's right-click menu lists them.
+void ToggleStatusItem(AppState& s, int item);
+void ShowLayoutStatusItem(AppState& s, int item);
+void ShowStatusBarMenu(AppState& s, POINT screen_pt);
+// 界面方案 profiles and layout packs (concept v5): the window's profile as
+// JSON (layout options, 尺寸, command buttons, hidden sidebar groups); a
+// declarative pack manifest carrying one; the starting point a profile names
+// (empty when the text is not a profile); and applying one to every window.
+std::wstring BuildUiProfile(const AppState& s);
+std::wstring BuildUiPackManifest(const std::wstring& id, const std::wstring& name, const std::wstring& profile);
+std::wstring UiProfileBase(const std::wstring& text);
+std::wstring UiPackLayoutFile(const std::wstring& manifest_file, const std::wstring& manifest);
+void ApplyUiProfile(AppState& s, const std::wstring& text);
+// The profile's values read into `p` / `sidebar_hidden` without touching any
+// window (false when the text is not a profile), and how many settings
+// applying it would change (layout options, 尺寸, buttons, hidden groups).
+bool ReadUiProfileInto(app::AppPrefs& p, uint32_t& sidebar_hidden, const std::wstring& text);
+int UiProfileChangeCount(const AppState& s, const std::wstring& text);
+// The names of the settings a profile changes, one per UiProfileChangeCount
+// (as 设置 › 界面布局 and 编辑布局 name them).
+std::vector<std::wstring> UiProfileChangeNames(const AppState& s, const std::wstring& text);
+// A profile's "panes" (single / two-vertical / two-horizontal): the split it
+// sets, and the name a preset is exported as (null for three, four or free).
+std::optional<app::LayoutPreset> UiProfilePanes(const std::wstring& text);
+const wchar_t* UiProfilePanesName(app::LayoutPreset preset);
 // 设置 › 界面布局: a click (index as HitTestResult::SettingsUiLayout, segment
 // rows 10 + row*3 + value, toggles 300+), and the page's view-model fields.
 void HandleUiLayoutSetting(AppState& s, int index);

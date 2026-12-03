@@ -66,15 +66,16 @@ int wmain() {
     int failed = 0;
     auto check = [&](const char* name, const std::vector<XmlPart>& parts,
                      const std::vector<std::wstring>& contains, const std::vector<std::wstring>& absent,
-                     bool success = true) {
+                     bool success = true, std::wstring_view needle = {}, bool exhaustive_search = false, bool inspect_end = false) {
         const auto path = directory / (std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(failed) + L".zip");
         const HRESULT created = Package(path, parts);
         std::wstring output = L"previous output";
         pulse::index::DocumentReadMetrics metrics;
         metrics.filter_us = 123; // The OOXML call must clear stale data from a previous document.
-        const HRESULT hr = SUCCEEDED(created) ? pulse::index::ExtractOfficeOpenXml(path.native(), output, {}, false, &metrics) : created;
+        bool complete = true; // Failed or early-stopped extraction must clear a stale proof.
+        const HRESULT hr = SUCCEEDED(created) ? pulse::index::ExtractOfficeOpenXml(path.native(), output, needle, false, &metrics, &complete, inspect_end) : created;
         bool pass = SUCCEEDED(created) && (success ? SUCCEEDED(hr) : FAILED(hr) && output.empty());
-        pass = pass && metrics.filter_us == 0;
+        pass = pass && metrics.filter_us == 0 && complete == (success && (needle.empty() || exhaustive_search));
         if (success) pass = pass && metrics.stream_reads > 0 && metrics.stream_bytes > 0 &&
             metrics.parts_inclusive_us >= metrics.stream_read_us;
         for (const auto& text : contains) pass = pass && output.find(text) != std::wstring::npos;
@@ -90,6 +91,73 @@ int wmain() {
         {L"/word/header1.xml", kHeader, "<w:hdr xmlns:w=\"" + std::string(kWordNs) + "\"><w:p><w:r><w:t>页眉文字</w:t></w:r></w:p></w:hdr>"},
         {L"/word/styles.xml", L"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml", "<ignored>STYLE_SECRET</ignored>"}
     }, {L"中文检索\n表格内容", L"页眉文字"}, {L"HIDDEN_FIELD", L"STYLE_SECRET"});
+
+    auto run = [](const std::string& text) { return "<w:r><w:t>" + text + "</w:t></w:r>"; };
+    check("task match spans Word runs and retains the rest of the same paragraph", {
+        {L"/word/document.xml", kWord, Word("<w:p>" + run("首行") + "</w:p><w:p>" +
+            run("第2行 Ma") + "<w:bookmarkStart/>" + run("tCh") + run(" 尾部文字") + "</w:p><w:p>" +
+            run("UNRELATED_PARAGRAPH") + "</w:p>")}
+    }, {L"首行\n第2行 MatCh 尾部文字"}, {L"UNRELATED_PARAGRAPH"}, true, L"match");
+
+    check("unmatched foreground needle exhausts main and header", {
+        {L"/word/document.xml", kWord, Word("<w:p>" + run("main") + "</w:p>")},
+        {L"/word/header1.xml", kHeader, "<w:hdr xmlns:w=\"" + std::string(kWordNs) +
+            "\"><w:p>" + run("header") + "</w:p></w:hdr>"}
+    }, {L"main", L"header"}, {L"missing"}, true, L"missing", true);
+
+    check("buffer-only proof of the final Word paragraph", {
+        {L"/word/document.xml", kWord, Word("<w:p>" + run("positive") + "</w:p>")}
+    }, {L"positive"}, {}, true, L"pos", true, true);
+    check("buffer-only proof rejects another paragraph and preserves snippet", {
+        {L"/word/document.xml", kWord, Word("<w:p>" + run("positive") + "</w:p><w:p>" + run("later") + "</w:p>")}
+    }, {L"positive"}, {L"later"}, true, L"pos", false, true);
+    check("buffer-only proof never visits another part", {
+        {L"/word/document.xml", kWord, Word("<w:p>" + run("positive") + "</w:p>")},
+        {L"/word/header1.xml", kHeader, "<w:hdr xmlns:w=\"" + std::string(kWordNs) + "\"><w:p>" + run("later") + "</w:p></w:hdr>"}
+    }, {L"positive"}, {L"later"}, true, L"pos", false, true);
+    check("malformed trailing XML preserves the original success without proof", {
+        {L"/word/document.xml", kWord, Word("<w:p>" + run("positive") + "</w:p>") + "<"}
+    }, {L"positive"}, {}, true, L"pos", false, true);
+    check("closing-node budget preserves the original partial result", {
+        {L"/word/document.xml", kWord, Word("<w:sdt><w:sdt><w:sdt><w:sdt><w:sdt><w:sdt><w:sdt><w:sdt><w:p>" +
+            run("positive") + "</w:p></w:sdt></w:sdt></w:sdt></w:sdt></w:sdt></w:sdt></w:sdt></w:sdt>")}
+    }, {L"positive"}, {}, true, L"pos", false, true);
+
+    // A clipped 240-unit window starts 80 units before this match and needs
+    // its right-hand context from *later* runs. Do not extract the whole line.
+    check("task match includes full display window without reading the long tail", {
+        {L"/word/document.xml", kWord, Word("<w:p>" + run(std::string(300, 'a')) +
+            run("match") + run(std::string(154, 'b')) + run("CD") +
+            run("UNNEEDED_LONG_TAIL") + "</w:p>")}
+    }, {std::wstring(80, L'a') + L"match" + std::wstring(154, L'b') + L"C"}, {L"UNNEEDED_LONG_TAIL"}, true, L"match");
+
+    check("task match in last paragraph with empty runs and literal break", {
+        {L"/word/document.xml", kWord, Word("<w:p>" + run("first") + "<w:r><w:br/></w:r>" +
+            run("match") + "<w:r/>" + run(" end") + "</w:p>")}
+    }, {L"first\nmatch end"}, {}, true, L"match");
+
+    // With 80 units to the left of the match, the 240th displayed
+    // UTF-16 unit is the high surrogate. The renderer needs the low
+    // surrogate too to trim its window without emitting a split pair.
+    check("task snippet retains surrogate lookahead at its display boundary", {
+        {L"/word/document.xml", kWord, Word("<w:p>" + run(std::string(300, 'a')) +
+            run("match") + run(std::string(154, 'b')) + run("😀") +
+            run("UNNEEDED_EMOJI_TAIL") + "</w:p>")}
+    }, {L"match" + std::wstring(154, L'b') + L"😀"}, {L"UNNEEDED_EMOJI_TAIL"}, true, L"match");
+
+    check("PPTX task snippet spans drawing runs within the same paragraph", {
+        {L"/ppt/presentation.xml", kPresentation, "<p:presentation xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"/>"},
+        {L"/ppt/slides/slide1.xml", L"application/vnd.openxmlformats-officedocument.presentationml.slide+xml",
+            "<p:sld xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">"
+            "<a:p><a:r><a:t>Ma</a:t></a:r><a:r><a:t>tch</a:t></a:r><a:r><a:t> 幻灯尾部</a:t></a:r></a:p>"
+            "<a:p><a:r><a:t>UNRELATED_SLIDE_TEXT</a:t></a:r></a:p></p:sld>"}
+    }, {L"Match 幻灯尾部"}, {L"UNRELATED_SLIDE_TEXT"}, true, L"match");
+
+    check("XLSX task snippet ignores foreign runs and retains full rich inline cell", {
+        {L"/xl/workbook.xml", kWorkbook, Workbook()},
+        {L"/xl/worksheets/sheet1.xml", kSheet, Sheet("<c t=\"inlineStr\"><is><r><t>Ma</t></r><r><t>tch</t></r>"
+            "<r><t xmlns=\"urn:other\">FOREIGN_TEXT</t></r><r><t> 单元尾部</t></r></is></c><c t=\"str\"><v>NEXT_CELL</v></c>")}
+    }, {L"季度报表\nMatch 单元尾部"}, {L"FOREIGN_TEXT", L"NEXT_CELL"}, true, L"match");
 
     check("strict DOCX namespace", {{L"/word/document.xml", kWord,
         "<w:document xmlns:w=\"http://purl.oclc.org/ooxml/wordprocessingml/main\"><w:body><w:p><w:r><w:t>严格格式</w:t></w:r></w:p></w:body></w:document>"}}, {L"严格格式"}, {});

@@ -13,6 +13,8 @@
 namespace pulse::extensions::native {
 inline constexpr int kFirstStaticCommandToken = 0x28000000;
 inline constexpr int kLastStaticCommandToken = 0x2fffffff;
+inline constexpr int kFirstDynamicMenuToken = static_cast<int>(PULSE_MENU_DYNAMIC_TOKEN_FIRST);
+inline constexpr int kLastDynamicMenuToken = static_cast<int>(PULSE_MENU_DYNAMIC_TOKEN_LAST);
 
 enum class StaticCommandLanguage : uint8_t {
     ZhCN,

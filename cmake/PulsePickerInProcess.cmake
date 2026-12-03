@@ -14,6 +14,7 @@ set(PULSE_PICKER_INPROCESS_SOURCES
     src/app/picker_appearance.cpp src/app/picker_list_order.cpp
     src/app/folder_sort_prefs.cpp src/app/folder_view_prefs.cpp
     src/app/media_props.cpp src/app/media_matroska.cpp
+    src/app/drop_staging.cpp
     src/app/frame_pump.cpp
     src/picker_inprocess/picker_ui.rc
     src/ui/folder_picker_dialog.cpp src/common/picker_owner_guard.cpp
@@ -25,6 +26,8 @@ set(PULSE_PICKER_INPROCESS_SOURCES
     src/ui/folder_picker_art.cpp
     src/ui/folder_picker_operations.cpp
     src/ui/drag_drop.cpp
+    src/ui/bandizip_fast_drop.cpp
+    src/ui/seven_zip_target_drop.cpp
     src/ui/file_save_model.cpp
     src/ui/file_save_revalidation.cpp
     src/ui/file_save_access_policy.cpp
@@ -105,6 +108,7 @@ set(PULSE_PICKER_INPROCESS_SOURCES
     src/app/search_query.cpp
     src/ops/clipboard.cpp
     src/ops/ops_manager.cpp
+    src/ops/virtual_file_drop.cpp
     src/ops/duplicate_cleanup_guard.cpp
     src/ops/file_lock_owner.cpp
     src/ipc/shell_client.cpp

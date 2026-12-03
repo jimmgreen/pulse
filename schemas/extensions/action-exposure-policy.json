@@ -1327,6 +1327,36 @@
       "entryConditions": "读状态先约束仓库范围；pull/push需外部执行与逐次确认模型"
     },
     {
+      "action": "git.sync",
+      "decision": "restricted",
+      "module": "Git",
+      "ownerSource": "src/app/git_ui.h",
+      "reason": "外部程序或远程副作用无法由宿主完整约束，同步会同时执行拉取与推送",
+      "publicCapabilities": [],
+      "proposedInterface": "当前不开放；保留现有用户Git入口，拟只读仓库状态资源单独设计",
+      "entryConditions": "读状态先约束仓库范围；pull/push/sync需外部执行与逐次确认模型"
+    },
+    {
+      "action": "git.branches",
+      "decision": "restricted",
+      "module": "Git",
+      "ownerSource": "src/app/git_ui.h",
+      "reason": "分支面板可切换或创建分支并修改工作区状态，副作用需由用户逐次确认",
+      "publicCapabilities": [],
+      "proposedInterface": "当前不开放；保留现有用户Git入口，拟只读分支状态资源单独设计",
+      "entryConditions": "读分支列表先约束仓库范围；切换与创建分支须用户在窗口内确认"
+    },
+    {
+      "action": "git.history",
+      "decision": "planned",
+      "module": "Git",
+      "ownerSource": "src/app/git_ui.h",
+      "reason": "查看提交历史会打开源代码管理窗口并可能暴露当前目录之外的仓库信息",
+      "publicCapabilities": [],
+      "proposedInterface": "保留现有用户Git入口，拟新增受限只读仓库历史视图或状态接口",
+      "entryConditions": "限定当前已授权仓库范围，与写操作（签出/提交/放弃）隔离"
+    },
+    {
       "action": "toolbar.open_with",
       "decision": "restricted",
       "module": "工具栏",

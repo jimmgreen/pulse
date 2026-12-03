@@ -35,6 +35,54 @@ int wmain(int argc, wchar_t** argv) {
     check(!SaveAppPinnedForIdentity(root,L"host-a",{L"C:\\PinA",L"c:\\pina"}),"duplicate app pinned paths rejected");
     check(SaveAppPinnedForIdentity(root,L"host-a",{}) && LoadAppPinnedForIdentity(root,L"host-a").empty(),"clearing app pinned places persists");
     check(!SaveFlagsForIdentity(root,L"",2,2)&&!SaveFlagsForIdentity(root,L"host-a",4,2),"invalid host and mode reject persistence");
+    check(LoadGroupOrderForIdentity(root,L"host-a").empty(),"sidebar section order defaults to built-in");
+    check(SaveGroupOrderForIdentity(root,L"host-a",{7,2,3,50,6}) &&
+          LoadGroupOrderForIdentity(root,L"host-a")==std::vector<int>{7,2,3,50,6} &&
+          LoadGroupOrderForIdentity(root,L"host-b").empty(),"sidebar section order roundtrips per program");
+    check(!SaveGroupOrderForIdentity(root,L"host-a",{7,2,7}) && !SaveGroupOrderForIdentity(root,L"host-a",{0,2}) &&
+          !SaveGroupOrderForIdentity(root,L"",{2}) && LoadGroupOrderForIdentity(root,L"host-a")==std::vector<int>{7,2,3,50,6},
+          "duplicate, invalid and anonymous section orders rejected without touching the saved one");
+    check(SaveGroupOrderForIdentity(root,L"host-a",{}) && LoadGroupOrderForIdentity(root,L"host-a").empty(),
+          "clearing the section order restores built-in");
+    {
+        HKEY order_key{}; RegOpenKeyExW(HKEY_CURRENT_USER,root.c_str(),0,KEY_SET_VALUE,&order_key);
+        const BYTE odd[3]{1,2,3};
+        RegSetValueExW(order_key,L"order:odd",0,REG_BINARY,odd,sizeof(odd)); RegCloseKey(order_key);
+        check(LoadGroupOrderForIdentity(root,L"odd").empty(),"malformed section order ignored");
+    }
+    {
+        // The picker host borrows its caller's identity for the convenience
+        // overloads, and gives it back afterwards.
+        const auto own=LoadFlags(0);
+        ScopedIdentity none(L"");
+        check(LoadFlags(0)==own,"empty scoped identity keeps this process");
+    }
+    {
+        ScopedIdentity caller(L"C:/pulse-test/no-such-caller-"+std::to_wstring(GetCurrentProcessId())+L".exe");
+        check(LoadFlags(0)==0 && LoadAppPinned().empty(),"scoped identity reads the caller's (empty) settings");
+    }
+    {
+        // One section order for every program: saved under one caller, read under another.
+        // PULSE_TEST_DATA_DIR keeps it under the Tests key, away from the user's settings.
+        SetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR",L"picker-layout-test");
+        bool saved=false;
+        {
+            ScopedIdentity a(L"C:/pulse-test/caller-a-"+std::to_wstring(GetCurrentProcessId())+L".exe");
+            saved=SaveGroupOrder({3,7,2,50,6});
+        }
+        std::vector<int> other;
+        {
+            ScopedIdentity b(L"C:/pulse-test/caller-b-"+std::to_wstring(GetCurrentProcessId())+L".exe");
+            other=LoadGroupOrder();
+        }
+        check(saved&&other==std::vector<int>{3,7,2,50,6},"sidebar section order is shared by every program");
+        check(LoadGroupOrderForIdentity(kTestGroupOrderRoot,kSharedGroupOrderIdentity)==other &&
+              LoadGroupOrderForIdentity(kTestGroupOrderRoot,L"C:/pulse-test/caller-a-"+std::to_wstring(GetCurrentProcessId())+L".exe").empty(),
+              "the shared order is one value, not one per caller");
+        check(SaveGroupOrder({})&&LoadGroupOrder().empty(),"clearing the shared order restores built-in");
+        RegDeleteTreeW(HKEY_CURRENT_USER,kTestGroupOrderRoot);
+        SetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR",nullptr);
+    }
     constexpr int save_mode = 3;
     constexpr uint32_t existing_flags = kFlagPreviewPane | kFlagRemoveTrayAfterOpen;
     constexpr uint32_t followup_flags = kFlagShowAfterSave | kFlagCopyAfterSave;

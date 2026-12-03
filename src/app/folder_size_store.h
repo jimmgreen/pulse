@@ -23,6 +23,8 @@ public:
         FolderSizeWork work;
         bool auto_deferred = false;
         uint64_t next_index_at = 0;
+        // Scheduling clocks, not data revisions. Sorted offscreen rows have no dwell.
+        uint64_t visible_since = 0, index_wait_until = 0;
         // The service's latest answer for this path was an available total.
         // Cleared by unavailable answers (journal gap, totals building) and
         // failed connections; never persisted.

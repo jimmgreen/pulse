@@ -2,6 +2,7 @@
 #include "crash_guard.h"
 #include "ui_model.h"
 #include "worker_budget.h"
+#include "../vfs_path.h"
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
@@ -10,11 +11,14 @@
 #include <limits>
 #include <map>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
 #include <utility>
 #include "../../../preview_host/archive_serialization.h"
+#include "../../../preview_host/markdown_document.h"
+#include "../../../preview_host/rich_preview_serialization.h"
 namespace pulse::extensions::native {
 namespace {
 std::atomic<uint64_t> next_id{0};
@@ -28,8 +32,41 @@ std::wstring Wide(PulseStringView text, size_t limit) {
     MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data, static_cast<int>(text.length), result.data(), count);
     return result;
 }
+bool Utf8Text(PulseStringView input, std::string& output, size_t limit = 4096) {
+    if (input.length > limit || (input.length && !input.data)) return false;
+    output.assign(input.data ? input.data : "", input.length);
+    return output.find('\0') == std::string::npos &&
+        (output.empty() || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, output.data(),
+            static_cast<int>(output.size()), nullptr, 0) > 0);
+}
+bool StateKey(PulseStringView input, std::string& output) {
+    return Utf8Text(input, output, 64) && !output.empty() &&
+        std::all_of(output.begin(), output.end(), [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                   (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
+        });
+}
+bool ParseStates(const PulseUiState* input, uint32_t count, std::vector<UiStateEntry>& result) {
+    if (count > 64 || (count && !input)) return false;
+    std::set<std::string> keys;
+    result.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        UiStateEntry entry;
+        if (!StateKey(input[i].key, entry.key) || !Utf8Text(input[i].value, entry.value) ||
+            !keys.insert(entry.key).second) {
+            return false;
+        }
+        result.push_back(std::move(entry));
+    }
+    return true;
+}
+std::wstring_view FileNameFromPath(std::wstring_view path) noexcept {
+    const size_t slash = path.find_last_of(L"\\/");
+    return slash == std::wstring_view::npos ? path : path.substr(slash + 1u);
+}
 bool AbsoluteFilePath(std::wstring_view path) {
     if (path.empty() || path.size() > 32768 || path.find(L'\0') != std::wstring_view::npos) return false;
+    if (vfs::IsVfsPath(path)) return vfs::ParseVfsPath(path).has_value();
     std::wstring normalized(path);
     std::replace(normalized.begin(), normalized.end(), L'/', L'\\');
     path = normalized;
@@ -98,8 +135,21 @@ struct PreviewsAdapter::State : std::enable_shared_from_this<State> {
     // Thumbnail calls in flight for one provider (Unregister reports STATE until they return).
     struct ThumbSlot { std::atomic<int> active{0}; std::atomic<bool> retired{false}; };
     struct Provider {
-        uint64_t id; std::wstring extension; PulsePreviewFn callback; void* user; bool retiring = false;
+        uint64_t id = 0;
+        std::wstring extension;
+        PulsePreviewFn callback = nullptr;
+        void* user = nullptr;
+        bool retiring = false;
         std::shared_ptr<ThumbSlot> thumb;  // set when registered with PULSE_PREVIEW_PROVIDER_THUMBNAIL
+        PulsePreviewCommandCallback on_command = nullptr;
+        unsigned ui_active = 0;
+    };
+    struct ActiveSurface {
+        uint64_t provider_id = 0;
+        std::wstring path;
+        std::string utf8_path;
+        std::set<std::string> commands;
+        PreviewSurfaceCallbacks callbacks;
     };
     struct ThumbEntry {
         std::weak_ptr<State> state;
@@ -139,7 +189,7 @@ struct PreviewsAdapter::State : std::enable_shared_from_this<State> {
         static PulseStatus PULSE_CALL Publish(void* context, const PulsePreviewResult* source) {
             auto& job = *static_cast<Job*>(context);
             if (job.cancelled || GetCurrentThreadId() != job.worker) return PULSE_ERROR_STATE;
-            if (!source || source->size < sizeof(*source)) return PULSE_ERROR_ARGUMENT;
+            if (!source || source->size < PULSE_PREVIEW_RESULT_SIZE_V1) return PULSE_ERROR_ARGUMENT;
             try {
                 auto result = std::make_shared<PreviewResult>(); result->kind = source->kind;
                 if (source->kind == PULSE_PREVIEW_ARCHIVE) {
@@ -183,14 +233,84 @@ struct PreviewsAdapter::State : std::enable_shared_from_this<State> {
                     }
                 } else if (source->kind == PULSE_PREVIEW_UI_MODEL) {
                     if (!source->model || source->model->size < PULSE_UI_MODEL_TREE_SIZE_V1) return PULSE_ERROR_ARGUMENT;
-                    if (source->model->command_count) return PULSE_ERROR_UNAVAILABLE;
+                    const bool allow_commands = job.provider.on_command != nullptr;
+                    if (!allow_commands && source->model->command_count) return PULSE_ERROR_UNAVAILABLE;
                     auto model = std::make_shared<UiTree>();
                     std::set<std::string> commands;
                     std::string error;
                     const auto status = ConvertUiModel(source->model, *model, commands, error);
                     if (status != PULSE_OK) return status;
-                    if (!commands.empty()) return PULSE_ERROR_UNAVAILABLE;
+                    if (!allow_commands && !commands.empty()) return PULSE_ERROR_UNAVAILABLE;
                     result->model = std::move(model);
+                    result->provider_id = job.provider.id;
+                    result->path = job.path;
+                    result->commands = std::move(commands);
+                    result->interactive = allow_commands;
+                } else if (source->kind == PULSE_PREVIEW_TEXT || source->kind == PULSE_PREVIEW_MARKDOWN ||
+                           source->kind == PULSE_PREVIEW_TABLE || source->kind == PULSE_PREVIEW_TREE ||
+                           source->kind == PULSE_PREVIEW_HEX) {
+                    constexpr uint32_t kResultSizeV2Fields =
+                        static_cast<uint32_t>(offsetof(PulsePreviewResult, text_flags) + sizeof(uint32_t));
+                    if (source->size < kResultSizeV2Fields || source->incomplete > 1u || source->text_flags != 0u)
+                        return PULSE_ERROR_ARGUMENT;
+                    if (source->format.length > 0) {
+                        result->format = Wide(source->format, 128);
+                        if (std::any_of(result->format.begin(), result->format.end(), [](wchar_t c) { return c <= 31 || c == 127; }))
+                            return PULSE_ERROR_ARGUMENT;
+                    }
+                    if (source->kind == PULSE_PREVIEW_TEXT) {
+                        auto text = Wide(source->text_content, preview::rich_serialization::kMaxTextInputBytes);
+                        result->payload_text = std::make_shared<const std::wstring>(std::move(text));
+                        result->source_bytes = source->text_content.length;
+                        result->incomplete = source->incomplete != 0;
+                    } else if (source->kind == PULSE_PREVIEW_HEX) {
+                        const uint8_t* raw = reinterpret_cast<const uint8_t*>(source->text_content.data);
+                        size_t raw_len = source->text_content.length;
+                        if (!raw && raw_len == 0 && source->byte_count > 0) {
+                            raw = source->pixels;
+                            raw_len = source->byte_count;
+                        }
+                        if (raw_len > preview::rich_serialization::kMaxHexInputBytes || (raw_len && !raw))
+                            return PULSE_ERROR_ARGUMENT;
+                        auto hex = preview::rich_serialization::FormatHexDump(raw, raw_len);
+                        result->payload_text = std::make_shared<const std::wstring>(std::move(hex));
+                        result->source_bytes = static_cast<uint32_t>(raw_len);
+                        result->incomplete = source->incomplete != 0;
+                    } else if (source->kind == PULSE_PREVIEW_MARKDOWN) {
+                        auto text = Wide(source->text_content, preview::rich_serialization::kMaxTextInputBytes);
+                        bool md_truncated = source->incomplete != 0;
+                        if (text.size() > preview::rich_serialization::kMaxMarkdownChars) {
+                            size_t cut = preview::rich_serialization::SafePrefix(text, preview::rich_serialization::kMaxMarkdownChars);
+                            const size_t newline = cut > 0 ? text.rfind(L'\n', cut - 1u) : std::wstring::npos;
+                            if (newline != std::wstring::npos && newline > cut / 2u) cut = newline + 1u;
+                            text.resize(cut);
+                            md_truncated = true;
+                        }
+                        std::wstring payload;
+                        if (!preview::MakeMarkdownDocument(text, payload)) return PULSE_ERROR_ARGUMENT;
+                        result->payload_text = std::make_shared<const std::wstring>(std::move(payload));
+                        result->source_bytes = source->text_content.length;
+                        result->incomplete = md_truncated;
+                    } else if (source->kind == PULSE_PREVIEW_TABLE) {
+                        auto text = Wide(source->text_content, preview::rich_serialization::kMaxTextInputBytes);
+                        std::wstring payload;
+                        bool table_truncated = false;
+                        const auto sheet_name = FileNameFromPath(job.path);
+                        if (!preview::rich_serialization::SerializeTable(text, sheet_name, result->format, table_truncated, payload))
+                            return PULSE_ERROR_ARGUMENT;
+                        result->payload_text = std::make_shared<const std::wstring>(std::move(payload));
+                        result->source_bytes = source->text_content.length;
+                        result->incomplete = (source->incomplete != 0) || table_truncated;
+                    } else {
+                        auto text = Wide(source->text_content, preview::rich_serialization::kMaxTextInputBytes);
+                        std::wstring payload;
+                        bool tree_truncated = false;
+                        if (!preview::rich_serialization::SerializeTree(text, result->format, tree_truncated, payload))
+                            return PULSE_ERROR_ARGUMENT;
+                        result->payload_text = std::make_shared<const std::wstring>(std::move(payload));
+                        result->source_bytes = source->text_content.length;
+                        result->incomplete = (source->incomplete != 0) || tree_truncated;
+                    }
                 } else return PULSE_ERROR_UNAVAILABLE;
                 std::lock_guard lock(job.mutex);
                 if (job.cancelled || job.result) return PULSE_ERROR_STATE;
@@ -206,11 +326,14 @@ struct PreviewsAdapter::State : std::enable_shared_from_this<State> {
     std::string package_id;
     std::atomic<bool> closed{false};
     std::atomic<unsigned> workers{0};
+    std::atomic<unsigned> ui_callbacks{0};
     std::atomic<size_t> queued_count{0};
     std::atomic<uint64_t> waiter_id{0};
     uint64_t next_sequence = 0;
     std::map<uint64_t, Provider> providers;
     std::map<uint64_t, std::shared_ptr<Job>> surfaces;
+    mutable std::mutex surface_mutex;
+    std::map<uint64_t, ActiveSurface> active_surfaces;
     std::vector<std::weak_ptr<Job>> running;
     State(HWND window, std::function<bool()> check, std::function<void()> on_wake, std::string pkg_id)
         : owner(window), live(std::move(check)), wake(std::move(on_wake)), package_id(std::move(pkg_id)) {}
@@ -232,7 +355,12 @@ struct PreviewsAdapter::State : std::enable_shared_from_this<State> {
         }
         return count;
     }
+    void DetachSurface(uint64_t surface) {
+        std::lock_guard lock(surface_mutex);
+        active_surfaces.erase(surface);
+    }
     void CancelSurface(uint64_t surface) {
+        DetachSurface(surface);
         auto it = surfaces.find(surface); if (it == surfaces.end()) return;
         it->second->cancelled = true;
         if (it->second->notify) InvalidateRect(it->second->notify, nullptr, FALSE);
@@ -244,6 +372,10 @@ struct PreviewsAdapter::State : std::enable_shared_from_this<State> {
         closed.store(true, std::memory_order_release);
         queued_count.store(0, std::memory_order_seq_cst);
         UnregisterPoolWaiter();
+        {
+            std::lock_guard lock(surface_mutex);
+            active_surfaces.clear();
+        }
         for (auto& [surface, job] : surfaces) {
             (void)surface;
             job->cancelled = true;
@@ -265,7 +397,7 @@ struct PreviewsAdapter::State : std::enable_shared_from_this<State> {
                     if (!job->cancelled) {
                         const crash_guard::CallScope call_scope(self->package_id.c_str());
                         PulsePreviewRequest request{sizeof(request), {job->utf8.data(), static_cast<uint32_t>(job->utf8.size())},
-                            job->modified, job->size, job->pixels, job.get(), Job::Cancelled, Job::Publish};
+                            job->modified, job->size, job->pixels, job.get(), Job::Cancelled, Job::Publish, PULSE_PREVIEW_PURPOSE_PREVIEW};
                         status = job->provider.callback(job->provider.user, &request);
                     }
                 } catch (...) { status = PULSE_ERROR_STATE; }
@@ -312,6 +444,33 @@ struct PreviewsAdapter::State : std::enable_shared_from_this<State> {
         }
         queued_count.store(CountUnstarted(), std::memory_order_seq_cst);
     }
+    static PulseStatus RegisterInternal(State* self, PulseStringView ext_view, PulsePreviewFn callback, void* user,
+                                        uint32_t flags, PulsePreviewCommandCallback on_command, PulsePreviewProviderId* out) {
+        if (flags & ~static_cast<uint32_t>(PULSE_PREVIEW_PROVIDER_THUMBNAIL)) return PULSE_ERROR_ARGUMENT;
+        if (!self->Ready()) return PULSE_ERROR_STATE;
+        if (self->providers.size() >= 16) return PULSE_ERROR_UNAVAILABLE;
+        auto extension = Wide(ext_view, 32);
+        if (extension.size() < 2 || extension[0] != L'.' || !std::all_of(extension.begin() + 1, extension.end(), [](wchar_t c) {
+            return (c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9'); })) return PULSE_ERROR_ARGUMENT;
+        for (const auto& weak : registry) if (auto state = weak.lock(); state && state->owner == self->owner && state->Ready())
+            for (const auto& [id, provider] : state->providers) { (void)id; if (provider.extension == extension) return PULSE_ERROR_STATE; }
+        auto id = next_id.load();
+        do { if (id == UINT64_MAX) return PULSE_ERROR_UNAVAILABLE; } while (!next_id.compare_exchange_weak(id, id + 1));
+        std::shared_ptr<ThumbSlot> thumb;
+        if (flags & PULSE_PREVIEW_PROVIDER_THUMBNAIL) {
+            thumb = std::make_shared<ThumbSlot>();
+            ThumbEntry entry;
+            entry.state = self->weak_from_this(); entry.id = id + 1; entry.extension = extension;
+            entry.callback = callback; entry.user = user; entry.slot = thumb;
+            entry.package_id = self->package_id;
+            std::lock_guard lock(thumb_mutex);
+            std::erase_if(thumbs, [](const ThumbEntry& e) { return e.state.expired(); });
+            thumbs.push_back(std::move(entry));
+        }
+        self->providers.emplace(id + 1, Provider{id + 1, std::move(extension), callback, user, false, std::move(thumb), on_command, 0u});
+        *out = id + 1;
+        return PULSE_OK;
+    }
     static PulseStatus PULSE_CALL Register(void* context, const PulsePreviewProvider* source, PulsePreviewProviderId* out) {
         if (out) *out = 0;
         try {
@@ -319,29 +478,16 @@ struct PreviewsAdapter::State : std::enable_shared_from_this<State> {
             constexpr uint32_t size_v1 = static_cast<uint32_t>(offsetof(PulsePreviewProvider, flags));
             if (!self || !source || source->size < size_v1 || !source->callback || !out) return PULSE_ERROR_ARGUMENT;
             const uint32_t flags = source->size >= size_v1 + sizeof(uint32_t) ? source->flags : 0u;
-            if (flags & ~static_cast<uint32_t>(PULSE_PREVIEW_PROVIDER_THUMBNAIL)) return PULSE_ERROR_ARGUMENT;
-            if (!self->Ready()) return PULSE_ERROR_STATE;
-            if (self->providers.size() >= 16) return PULSE_ERROR_UNAVAILABLE;
-            auto extension = Wide(source->extension, 32);
-            if (extension.size() < 2 || extension[0] != L'.' || !std::all_of(extension.begin() + 1, extension.end(), [](wchar_t c) {
-                return (c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9'); })) return PULSE_ERROR_ARGUMENT;
-            for (const auto& weak : registry) if (auto state = weak.lock(); state && state->owner == self->owner && state->Ready())
-                for (const auto& [id, provider] : state->providers) { (void)id; if (provider.extension == extension) return PULSE_ERROR_STATE; }
-            auto id = next_id.load();
-            do { if (id == UINT64_MAX) return PULSE_ERROR_UNAVAILABLE; } while (!next_id.compare_exchange_weak(id, id + 1));
-            std::shared_ptr<ThumbSlot> thumb;
-            if (flags & PULSE_PREVIEW_PROVIDER_THUMBNAIL) {
-                thumb = std::make_shared<ThumbSlot>();
-                ThumbEntry entry;
-                entry.state = self->weak_from_this(); entry.id = id + 1; entry.extension = extension;
-                entry.callback = source->callback; entry.user = source->user; entry.slot = thumb;
-                entry.package_id = self->package_id;
-                std::lock_guard lock(thumb_mutex);
-                std::erase_if(thumbs, [](const ThumbEntry& e) { return e.state.expired(); });
-                thumbs.push_back(std::move(entry));
-            }
-            self->providers.emplace(id + 1, Provider{id + 1, std::move(extension), source->callback, source->user, false, std::move(thumb)});
-            *out = id + 1; return PULSE_OK;
+            return RegisterInternal(self, source->extension, source->callback, source->user, flags, nullptr, out);
+        } catch (...) { return PULSE_ERROR_ARGUMENT; }
+    }
+    static PulseStatus PULSE_CALL RegisterV2(void* context, const PulsePreviewProviderV2* source, PulsePreviewProviderId* out) {
+        if (out) *out = 0;
+        try {
+            auto* self = static_cast<State*>(context);
+            if (!self || !source || source->size < sizeof(PulsePreviewProviderV2) || !source->callback || !out)
+                return PULSE_ERROR_ARGUMENT;
+            return RegisterInternal(self, source->extension, source->callback, source->user, source->flags, source->on_command, out);
         } catch (...) { return PULSE_ERROR_ARGUMENT; }
     }
     static PulseStatus PULSE_CALL Unregister(void* context, PulsePreviewProviderId id) {
@@ -352,6 +498,13 @@ struct PreviewsAdapter::State : std::enable_shared_from_this<State> {
         if (provider == self->providers.end()) return PULSE_ERROR_STATE;
         provider->second.retiring = true;
         if (provider->second.thumb) { provider->second.thumb->retired = true; RemoveThumb(id); }
+        {
+            std::lock_guard lock(self->surface_mutex);
+            for (auto it = self->active_surfaces.begin(); it != self->active_surfaces.end();) {
+                if (it->second.provider_id == id) it = self->active_surfaces.erase(it);
+                else ++it;
+            }
+        }
         for (auto it = self->surfaces.begin(); it != self->surfaces.end();) {
             if (it->second->provider.id == id) {
                 it->second->cancelled = true;
@@ -360,7 +513,7 @@ struct PreviewsAdapter::State : std::enable_shared_from_this<State> {
             } else ++it;
         }
         self->queued_count.store(self->CountUnstarted(), std::memory_order_seq_cst);
-        bool active = false;
+        bool active = provider->second.ui_active > 0;
         for (auto& weak : self->running) if (auto job = weak.lock(); job && job->provider.id == id) {
             job->cancelled = true; active = active || !job->done;
         }
@@ -368,6 +521,92 @@ struct PreviewsAdapter::State : std::enable_shared_from_this<State> {
         if (active) return PULSE_ERROR_STATE;
         self->providers.erase(provider);
         return PULSE_OK;
+    }
+    static PulseStatus PULSE_CALL SetStates(void* context, uint64_t surface_id,
+                                            const PulseUiState* entries, uint32_t count) {
+        if (!context || !surface_id) return PULSE_ERROR_ARGUMENT;
+        try {
+            auto self = static_cast<State*>(context)->shared_from_this();
+            if (!self->Ready()) return PULSE_ERROR_STATE;
+            std::vector<UiStateEntry> changes;
+            if (!ParseStates(entries, count, changes)) return PULSE_ERROR_ARGUMENT;
+            uint64_t provider_id = 0;
+            std::function<bool()> is_open;
+            std::function<bool(const std::vector<UiStateEntry>&)> set_states;
+            {
+                std::lock_guard lock(self->surface_mutex);
+                const auto found = self->active_surfaces.find(surface_id);
+                if (found == self->active_surfaces.end()) return PULSE_ERROR_STATE;
+                provider_id = found->second.provider_id;
+                is_open = found->second.callbacks.is_open;
+                set_states = found->second.callbacks.set_states;
+            }
+            const auto prov = self->providers.find(provider_id);
+            if (prov == self->providers.end() || prov->second.retiring || !is_open || !is_open()) {
+                self->DetachSurface(surface_id);
+                return PULSE_ERROR_STATE;
+            }
+            if (!set_states || !set_states(changes)) return PULSE_ERROR_ARGUMENT;
+            return PULSE_OK;
+        } catch (...) {
+            return PULSE_ERROR_STATE;
+        }
+    }
+    static PulseStatus PULSE_CALL UpdateModel(void* context, uint64_t surface_id, const PulseUiModelTree* input) {
+        if (!context || !surface_id || !input || input->size < PULSE_UI_MODEL_TREE_SIZE_V1)
+            return PULSE_ERROR_ARGUMENT;
+        try {
+            auto self = static_cast<State*>(context)->shared_from_this();
+            if (!self->Ready()) return PULSE_ERROR_STATE;
+            uint64_t provider_id = 0;
+            std::set<std::string> previous_commands;
+            std::function<bool()> is_open;
+            std::function<bool(const UiTree&)> update_model;
+            std::function<void()> refresh_enabled;
+            {
+                std::lock_guard lock(self->surface_mutex);
+                const auto found = self->active_surfaces.find(surface_id);
+                if (found == self->active_surfaces.end()) return PULSE_ERROR_STATE;
+                provider_id = found->second.provider_id;
+                previous_commands = found->second.commands;
+                is_open = found->second.callbacks.is_open;
+                update_model = found->second.callbacks.update_model;
+                refresh_enabled = found->second.callbacks.refresh_enabled;
+            }
+            const auto prov = self->providers.find(provider_id);
+            if (prov == self->providers.end() || prov->second.retiring || !is_open || !is_open()) {
+                self->DetachSurface(surface_id);
+                return PULSE_ERROR_STATE;
+            }
+            const bool allow_commands = prov->second.on_command != nullptr;
+            if (!allow_commands && input->command_count) return PULSE_ERROR_UNAVAILABLE;
+            UiTree tree;
+            std::set<std::string> commands;
+            std::string error;
+            const auto status = ConvertUiModel(input, tree, commands, error);
+            if (status != PULSE_OK) return status;
+            if (!allow_commands && !commands.empty()) return PULSE_ERROR_UNAVAILABLE;
+            {
+                std::lock_guard lock(self->surface_mutex);
+                if (const auto found = self->active_surfaces.find(surface_id); found != self->active_surfaces.end()) {
+                    found->second.commands = commands;
+                } else {
+                    return PULSE_ERROR_STATE;
+                }
+            }
+            const bool updated = update_model && update_model(tree);
+            if (!updated) {
+                std::lock_guard lock(self->surface_mutex);
+                if (const auto found = self->active_surfaces.find(surface_id); found != self->active_surfaces.end()) {
+                    found->second.commands = std::move(previous_commands);
+                }
+                return PULSE_ERROR_STATE;
+            }
+            if (refresh_enabled) refresh_enabled();
+            return PULSE_OK;
+        } catch (...) {
+            return PULSE_ERROR_STATE;
+        }
     }
 };
 PreviewsAdapter::PreviewsAdapter(HWND owner, std::function<bool()> live,
@@ -402,25 +641,44 @@ void PreviewsAdapter::Poll() noexcept {
         }
     } catch (...) { state_->Close(); }
 }
-bool PreviewsAdapter::CallbackActive() const noexcept { return state_->workers != 0; }
+bool PreviewsAdapter::CallbackActive() const noexcept {
+    return state_->workers.load(std::memory_order_acquire) != 0 ||
+           state_->ui_callbacks.load(std::memory_order_acquire) != 0;
+}
 size_t PreviewsAdapter::ActiveWorkerCount() const noexcept {
     return state_->workers.load(std::memory_order_acquire);
 }
 size_t PreviewsAdapter::QueuedCount() const noexcept {
     return state_->queued_count.load(std::memory_order_acquire);
 }
+PulsePreviewV1 PreviewsAdapter::Interface() const noexcept {
+    return PulsePreviewV1{sizeof(PulsePreviewV1), PULSE_PREVIEW_VERSION_1, state_.get(),
+                          State::Register, State::Unregister};
+}
+PulsePreviewV2 PreviewsAdapter::InterfaceV2() const noexcept {
+    return PulsePreviewV2{sizeof(PulsePreviewV2), PULSE_PREVIEW_VERSION_2, state_.get(),
+                          State::Register, State::Unregister, State::RegisterV2,
+                          State::SetStates, State::UpdateModel};
+}
 PulseStatus PreviewsAdapter::Query(uint32_t version, void* out, uint32_t size) const noexcept {
-    if (version != PULSE_PREVIEW_VERSION_1) return PULSE_ERROR_ABI;
-    if (!out || size < sizeof(PulsePreviewV1)) return PULSE_ERROR_ARGUMENT;
-    PulsePreviewV1 table{sizeof(table), PULSE_PREVIEW_VERSION_1, state_.get(), State::Register, State::Unregister};
-    std::memcpy(out, &table, sizeof(table)); return PULSE_OK;
+    if (version == PULSE_PREVIEW_VERSION_1) {
+        if (!out || size < sizeof(PulsePreviewV1)) return PULSE_ERROR_ARGUMENT;
+        const auto table = Interface();
+        std::memcpy(out, &table, sizeof(table));
+        return PULSE_OK;
+    }
+    if (version == PULSE_PREVIEW_VERSION_2) {
+        if (!out || size < sizeof(PulsePreviewV2)) return PULSE_ERROR_ARGUMENT;
+        const auto table = InterfaceV2();
+        std::memcpy(out, &table, sizeof(table));
+        return PULSE_OK;
+    }
+    return PULSE_ERROR_ABI;
 }
 bool PreviewsAdapter::Available(HWND owner, const std::wstring& path) {
     if (!AbsoluteFilePath(path)) return false;
-    const auto dot = path.find_last_of(L'.');
-    if (dot == std::wstring::npos) return false;
-    auto extension = path.substr(dot);
-    for (auto& c : extension) if (c >= L'A' && c <= L'Z') c += L'a' - L'A';
+    const auto extension = LowerExtension(path);
+    if (extension.empty()) return false;
     for (const auto& weak : State::registry) if (auto state = weak.lock(); state && state->owner == owner && state->Ready())
         for (const auto& [id, provider] : state->providers) { (void)id; if (!provider.retiring && provider.extension == extension) return true; }
     return false;
@@ -428,14 +686,135 @@ bool PreviewsAdapter::Available(HWND owner, const std::wstring& path) {
 void PreviewsAdapter::Cancel(HWND owner, uint64_t surface) {
     for (const auto& weak : State::registry) if (auto state = weak.lock(); state && state->owner == owner && GetCurrentThreadId() == state->thread) state->CancelSurface(surface);
 }
+void PreviewsAdapter::AttachSurface(HWND owner, uint64_t surface, PreviewSurfaceCallbacks callbacks) {
+    if (!owner || !surface) return;
+    DetachSurface(owner, surface);
+    for (const auto& weak : State::registry) {
+        const auto state = weak.lock();
+        if (!state || state->owner != owner || !state->Ready()) continue;
+        const auto found = state->surfaces.find(surface);
+        if (found == state->surfaces.end()) continue;
+        const auto& job = found->second;
+        if (!job || !job->done || job->cancelled.load(std::memory_order_acquire)) continue;
+        std::shared_ptr<PreviewResult> result;
+        {
+            std::lock_guard lock(job->mutex);
+            if (job->error != PULSE_OK) continue;
+            result = job->result;
+        }
+        if (!result || result->kind != PULSE_PREVIEW_UI_MODEL) continue;
+        const auto prov = state->providers.find(result->provider_id);
+        if (prov == state->providers.end() || prov->second.retiring) continue;
+        State::ActiveSurface active;
+        active.provider_id = result->provider_id;
+        active.path = result->path;
+        active.utf8_path = job->utf8;
+        active.commands = result->commands;
+        active.callbacks = std::move(callbacks);
+        std::lock_guard lock(state->surface_mutex);
+        state->active_surfaces[surface] = std::move(active);
+        return;
+    }
+}
+void PreviewsAdapter::DetachSurface(HWND owner, uint64_t surface) {
+    if (!owner || !surface) return;
+    for (const auto& weak : State::registry) {
+        if (const auto state = weak.lock(); state && state->owner == owner && GetCurrentThreadId() == state->thread) {
+            state->DetachSurface(surface);
+        }
+    }
+}
+bool PreviewsAdapter::CommandEnabled(HWND owner, uint64_t surface, const std::string& command) {
+    if (!owner || !surface || command.empty()) return false;
+    for (const auto& weak : State::registry) {
+        const auto state = weak.lock();
+        if (!state || state->owner != owner || !state->Ready()) continue;
+        {
+            std::lock_guard lock(state->surface_mutex);
+            if (const auto found = state->active_surfaces.find(surface); found != state->active_surfaces.end()) {
+                const auto prov = state->providers.find(found->second.provider_id);
+                return prov != state->providers.end() && !prov->second.retiring &&
+                       prov->second.on_command != nullptr && found->second.commands.contains(command);
+            }
+        }
+        if (const auto found = state->surfaces.find(surface); found != state->surfaces.end()) {
+            const auto& job = found->second;
+            if (!job || !job->done || job->cancelled.load(std::memory_order_acquire)) continue;
+            std::shared_ptr<PreviewResult> result;
+            {
+                std::lock_guard lock(job->mutex);
+                if (job->error == PULSE_OK) result = job->result;
+            }
+            if (result && result->kind == PULSE_PREVIEW_UI_MODEL && result->interactive) {
+                const auto prov = state->providers.find(result->provider_id);
+                return prov != state->providers.end() && !prov->second.retiring &&
+                       prov->second.on_command != nullptr && result->commands.contains(command);
+            }
+        }
+    }
+    return false;
+}
+void PreviewsAdapter::DispatchCommand(HWND owner, uint64_t surface, const std::string& command) {
+    if (!owner || !surface || command.empty()) return;
+    std::vector<std::shared_ptr<State>> snapshot;
+    snapshot.reserve(State::registry.size());
+    for (const auto& weak : State::registry) {
+        if (auto state = weak.lock()) snapshot.push_back(std::move(state));
+    }
+    for (const auto& state : snapshot) {
+        if (state->owner != owner || !state->Ready()) continue;
+        uint64_t provider_id = 0;
+        std::string utf8_path;
+        std::function<bool()> is_open;
+        bool allowed = false;
+        {
+            std::lock_guard lock(state->surface_mutex);
+            const auto found = state->active_surfaces.find(surface);
+            if (found == state->active_surfaces.end()) continue;
+            allowed = found->second.commands.contains(command);
+            provider_id = found->second.provider_id;
+            utf8_path = found->second.utf8_path;
+            is_open = found->second.callbacks.is_open;
+        }
+        if (!allowed) return;
+        if (!is_open || !is_open()) {
+            state->DetachSurface(surface);
+            return;
+        }
+        const auto prov = state->providers.find(provider_id);
+        if (prov == state->providers.end() || prov->second.retiring || !prov->second.on_command) return;
+        const auto callback = prov->second.on_command;
+        void* const user = prov->second.user;
+        const std::string stable_command = command;
+        ++prov->second.ui_active;
+        ++state->ui_callbacks;
+        struct UiCallbackGuard {
+            std::shared_ptr<State> owner_state;
+            uint64_t target_provider = 0;
+            ~UiCallbackGuard() {
+                if (const auto it = owner_state->providers.find(target_provider);
+                    it != owner_state->providers.end() && it->second.ui_active > 0) {
+                    --it->second.ui_active;
+                }
+                --owner_state->ui_callbacks;
+            }
+        } guard{state, provider_id};
+        try {
+            const crash_guard::CallScope call_scope(state->package_id.c_str());
+            callback(user, surface,
+                     {utf8_path.data(), static_cast<uint32_t>(utf8_path.size())},
+                     {stable_command.data(), static_cast<uint32_t>(stable_command.size())});
+        } catch (...) {}
+        return;
+    }
+}
 PreviewResponse PreviewsAdapter::Request(HWND owner, const std::wstring& path, uint64_t modified, uint64_t size, uint32_t pixels, uint64_t surface, HWND notify) {
     try {
         if (!surface || !pixels || pixels > 4096) { Cancel(owner, surface); return {PreviewStatus::Failed, {}, PULSE_ERROR_ARGUMENT}; }
         if (!AbsoluteFilePath(path)) { Cancel(owner, surface); return {PreviewStatus::Failed, {}, PULSE_ERROR_ARGUMENT}; }
         const auto utf8 = Utf8(path);
-        const auto dot = path.find_last_of(L'.');
-        auto extension = dot == std::wstring::npos ? L"" : path.substr(dot);
-        for (auto& c : extension) if (c >= L'A' && c <= L'Z') c += L'a' - L'A';
+        const auto extension = LowerExtension(path);
+        if (extension.empty()) { Cancel(owner, surface); return {}; }
         for (const auto& weak : State::registry) {
             const auto state = weak.lock(); if (!state || state->owner != owner || !state->Ready()) continue;
             for (const auto& [id, provider] : state->providers) {

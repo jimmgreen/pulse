@@ -112,6 +112,18 @@ int wmain(int argc, wchar_t** argv) {
         Check(SavePng(root/L"card.png",pixels,256),"card fixture saved");
         fs::create_directories(root/L"texts"); { std::ofstream(root/L"texts"/L"notes.txt")<<"text"; }
         Check(!card(root/L"texts"),"card style without a picture leaves the tinted card to the UI");
+        // 封面图片: the chosen picture instead of the first one, wherever it lives.
+        const std::vector<uint8_t> first_cover=[&]{card(root/L"input");return pixels;}();
+        const auto covered=[&](const fs::path& folder,const fs::path& picture){
+            return pulse::preview::DecodeFolderThumbnail(folder.wstring(),256,pixels,w,h,stride,false,false,true,picture.wstring());};
+        Check(covered(root/L"input",root/L"input"/L"2.bmp")&&pixels.size()==256*256*4&&pixels!=first_cover,
+              "a chosen cover replaces the folder's first picture");
+        const std::vector<uint8_t> chosen=pixels;
+        Check(covered(root/L"texts",root/L"input"/L"2.bmp")&&pixels==chosen,
+              "a chosen cover may live outside the folder");
+        Check(card(root/L"input")&&pixels==first_cover,"the plain card keeps its own cache entry");
+        Check(!covered(root/L"input",root/L"input"/L"missing.bmp"),"a missing cover falls back to the UI's card");
+        Check(!covered(root/L"texts",root/L"texts"/L"notes.txt"),"a non-picture cover falls back to the UI's card");
         Check(decode(true)&&!pixels.empty(),"card requests keep the classic composites apart");
     }
     Fixture(root/L"input"/L"0.bmp",2);

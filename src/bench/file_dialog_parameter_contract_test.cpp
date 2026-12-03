@@ -43,6 +43,27 @@ int main() {
         const auto decision = PrepareFileDialogContract(factory, {&call, 1}, id, policy, context);
         check(decision.request && std::get<wire::Request>(decision.request->body).filename == u"later.txt",
             "final native getter wins over earlier filename setter");
+        context.resolved_initial_directory = u"C:\\";
+        call.text = u"sub\\file.txt";
+        context.resolved_filename = call.text;
+        const auto root_rel = PrepareFileDialogContract(factory, {&call, 1}, id, policy, context);
+        check(root_rel.request && std::get<wire::Request>(root_rel.request->body).filename == u"sub\\file.txt",
+            "drive-root initial directory combines cleanly with relative filename");
+    }
+    {
+        PreparationContext folder_ctx;
+        folder_ctx.resolved_initial_directory = u"C:\\fixture";
+        folder_ctx.resolved_filename = u"C:\\other\\dir";
+        SetterCall calls[2]{};
+        calls[0].setting = Setting::Options;
+        calls[0].native_result = S_OK;
+        calls[0].value = FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
+        calls[1].setting = Setting::FileName;
+        calls[1].native_result = S_OK;
+        calls[1].text = u"C:\\other\\dir";
+        const auto picked = PrepareFileDialogContract(DialogFactory::Open, calls, id, AccessPolicy::LocalOpenV1, folder_ctx);
+        check(!picked.request && picked.reason == NativeReason::UnsupportedFilename,
+            "PickFolders rejects path-shaped SetFileName at contract stage");
     }
     PreparationContext context;
     context.resolved_initial_directory = u"C:\\fixture";

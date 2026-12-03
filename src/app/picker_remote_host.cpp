@@ -195,8 +195,23 @@ void Host::Dispatch(wire::Message message) {
             else {
                 if (!session) { PulsePickerUiV2Initialize init{sizeof(init), PULSE_PICKER_UI_V2_VERSION, {0,0}}; hr = api.Initialize(&init, &session); }
                 else hr = S_OK;
-                if (SUCCEEDED(hr) && !wire::ConfigSupportedByPeer(message.config, api.implemented_features, max_control_items))
+                if (SUCCEEDED(hr) && !wire::ConfigSupportedByPeer(message.config, api.implemented_features, max_control_items)) {
+                    pulse::diagnostics::runtime::TextEvent("picker_remote_config_unsupported", {
+                        {"initial_folder", message.config.initial_folder},
+                        {"filename", message.config.filename}}, {
+                        {"features", api.implemented_features},
+                        {"max_control_items", max_control_items},
+                        {"open_options", message.config.open_options},
+                        {"save_options", message.config.save_options},
+                        {"native_options", message.config.native_options},
+                        {"label_flags", message.config.label_flags},
+                        {"has_folder_policy", message.config.has_folder_policy ? 1u : 0u},
+                        {"control_count", message.config.controls.size()},
+                        {"property_count", message.config.properties.size()},
+                        {"showing", message.kind == wire::Kind::Show ? 1u : 0u}},
+                        pulse::diagnostics::runtime::Level::Warning);
                     hr = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+                }
                 if (SUCCEEDED(hr)) {
                     wire::OwnedConfig config(message.config);
                     hr = api.ValidateConfig(session, &config.Get());

@@ -205,7 +205,7 @@ typedef struct PulseUiModelTree {
     uint32_t state_count;
     const PulseUiModelAction* actions;
     uint32_t action_count;
-    const PulseStringView* commands; /* Declared native callback IDs, <=128; separate from local actions. */
+    const PulseStringView* commands; /* Declared native callback IDs, <=256; separate from local actions. */
     uint32_t command_count;
     /* Appended fields: set size = PULSE_UI_MODEL_TREE_SIZE_V1 when unused so earlier hosts accept the tree. */
     const PulseUiModelNodeExtra* extras;

@@ -680,7 +680,7 @@ int wmain(int argc,wchar_t** argv) {
     if(argc<3){std::puts("Usage: picker_jump_ui_test ABSOLUTE_DLL ABSOLUTE_OUTPUT_DIR [--interactive] [--case=options|multi|create|save|save-followup|jump|complex|context|archive]");return 2;}
     bool interactive=false;std::wstring selected_case;
     for(int i=3;i<argc;++i){const std::wstring_view arg=argv[i];if(arg==L"--interactive")interactive=true;else if(arg.starts_with(L"--case="))selected_case=arg.substr(7);else return 2;}
-    if(!selected_case.empty() && selected_case!=L"options" && selected_case!=L"multi" && selected_case!=L"create" && selected_case!=L"save" && selected_case!=L"jump" && selected_case!=L"complex" && selected_case!=L"context" && selected_case!=L"extension" && selected_case!=L"hostmenu" && selected_case!=L"placeholder-rows" && selected_case!=L"middle" && selected_case!=L"formats" && selected_case!=L"incoming" && selected_case!=L"save-draft" && selected_case!=L"tray" && selected_case!=L"preview" && selected_case!=L"new-files" && selected_case!=L"display-settings" && selected_case!=L"selection-footer" && selected_case!=L"save-feedback" && selected_case!=L"save-list" && selected_case!=L"dimensions" && selected_case!=L"format-notes" && selected_case!=L"tray-consume" && selected_case!=L"save-advisory" && selected_case!=L"archive" && selected_case!=L"save-followup" && selected_case!=L"any-format" && selected_case!=L"tag-group" && selected_case!=L"save-tray" && selected_case!=L"tree")return 2;
+    if(!selected_case.empty() && selected_case!=L"options" && selected_case!=L"groups" && selected_case!=L"multi" && selected_case!=L"create" && selected_case!=L"save" && selected_case!=L"jump" && selected_case!=L"complex" && selected_case!=L"context" && selected_case!=L"extension" && selected_case!=L"hostmenu" && selected_case!=L"placeholder-rows" && selected_case!=L"middle" && selected_case!=L"formats" && selected_case!=L"incoming" && selected_case!=L"save-draft" && selected_case!=L"tray" && selected_case!=L"preview" && selected_case!=L"new-files" && selected_case!=L"display-settings" && selected_case!=L"selection-footer" && selected_case!=L"save-feedback" && selected_case!=L"save-list" && selected_case!=L"dimensions" && selected_case!=L"format-notes" && selected_case!=L"tray-consume" && selected_case!=L"save-advisory" && selected_case!=L"archive" && selected_case!=L"save-followup" && selected_case!=L"any-format" && selected_case!=L"tag-group" && selected_case!=L"save-tray" && selected_case!=L"tree" && selected_case!=L"unified")return 2;
     const auto run_case=[&](const wchar_t* name){return selected_case.empty() || selected_case==name;};
     if (selected_case.empty() || selected_case == L"tray") {
         const auto helper = std::filesystem::absolute(argv[1]).parent_path() / L"Pulse.Preview.exe";
@@ -869,6 +869,183 @@ int wmain(int argc,wchar_t** argv) {
             if(!selected){pulse::ui::PickerInteractionTest current;Send(window,pulse::ui::kPickerInteractionTestMessage,0,reinterpret_cast<LPARAM>(&current));std::wprintf(L"FILEJUMP current=%ls selected=%zu expected=%ls\n",current.current.c_str(),current.selected_paths.size(),document.c_str());for(const auto& item:current.selected_paths)std::wprintf(L"FILEJUMP selected=%ls\n",item.c_str());Capture(window,output/L"jump-file-failed.png");}
             Check(selected,"file jump lists parent and selects exact returned file");return selected;
         },"file-result jump selects file without accepting dialog");
+    }
+    if(run_case(L"unified")) {
+        // HTML 统一“搜索或跳转”: Ctrl+K/F open the address row's box; a typed name ranks
+        // places, lists this folder's matches as a group and filters the list too.
+        for(const auto* name:{L"结果",L"交割",L"海报"})std::filesystem::create_directory(root/name);
+        const auto indexed=(root/L"elsewhere-jg").wstring();
+        const auto inspect=[&](HWND window,HWND sender,pulse::ui::PickerJumpUiTest& q){q={};q.inspect_jump=true;return Send(window,pulse::ui::kPickerJumpUiTestMessage,reinterpret_cast<WPARAM>(sender),reinterpret_cast<LPARAM>(&q));};
+        const auto key=[&](HWND window,UINT vk,bool ctrl,int edit){pulse::ui::PickerInteractionTest k;k.key=vk;k.ctrl=ctrl;k.edit_id=edit;return Send(window,pulse::ui::kPickerInteractionTestMessage,0,reinterpret_cast<LPARAM>(&k));};
+        const auto names=[](const pulse::ui::PickerJumpUiTest& q){std::vector<std::wstring> out;for(unsigned i=0;i<q.list_count&&i<32;++i)out.push_back(q.list_names[i]);std::sort(out.begin(),out.end());return out;};
+        const auto dump=[](const pulse::ui::PickerJumpUiTest& q){
+            std::wprintf(L"UNIFIED address=%ls search=%ls box=%ls list=%u rows=%u selected=%d\n",q.address_text,q.list_search,q.search_box_text,q.list_count,q.jump_row_count,q.jump_selected);
+            for(unsigned i=0;i<q.jump_row_count;++i)std::wprintf(L"UNIFIED row kind=%d path=%ls note=%ls\n",q.jump_kinds[i],q.jump_paths[i],q.jump_notes[i]);
+            for(unsigned i=0;i<q.list_count&&i<32;++i)std::wprintf(L"UNIFIED list=%ls\n",q.list_names[i]);
+        };
+        config.access_policy=PULSE_PICKER_UI_V2_ACCESS_LOCAL_OPEN_V1;config.open_options=0;config.native_options=0;config.filename={};config.save_options=0;config.controls=nullptr;config.control_count=0;
+        Run(api,session,config,[&](HWND window,HWND sender,State& state){
+            pulse::ui::PickerJumpUiTest q;if(!Wait([&]{return Geometry(window,sender,q);},state.done))return false;
+            pulse::ui::PickerJumpUiTest fixture;fixture.set_jump_fixture=true;fixture.jump_fixture_query=L"jg";fixture.jump_fixture_result=indexed.c_str();
+            if(!Send(window,pulse::ui::kPickerJumpUiTestMessage,reinterpret_cast<WPARAM>(sender),reinterpret_cast<LPARAM>(&fixture)))return false;
+            if(!key(window,'K',true,0)||!inspect(window,sender,q))return false;
+            Check(q.address_editing&&q.address_focused&&q.jump_open&&!q.address_text[0],"Ctrl+K opens the address row's box, empty, with the starter panel");
+            {
+                // 搜索或跳转 is one field: active, it spans the breadcrumb and the search slot.
+                RECT unified_client{},unified_rect{};GetClientRect(window,&unified_client);const HWND unified_edit=GetDlgItem(window,101);
+                GetWindowRect(unified_edit,&unified_rect);MapWindowPoints(nullptr,window,reinterpret_cast<POINT*>(&unified_rect),2);
+                const LONG unified_w=unified_client.right-unified_client.left;
+                std::printf("UNIFIED box edit=%ld..%ld client=%ld visible=%d\n",unified_rect.left,unified_rect.right,unified_w,IsWindowVisible(unified_edit)?1:0);
+                Check(IsWindowVisible(unified_edit)&&unified_rect.left<unified_w*35/100&&unified_rect.right>unified_w*85/100,"the active box spans the address row and the search slot");
+                Check(Capture(window,output/L"unified-box.png"),"capture the empty unified box");
+            }
+            SendOnly(GetDlgItem(window,101),WM_SETTEXT,0,reinterpret_cast<LPARAM>(L"jg"));
+            const std::vector<std::wstring> expected_list={L"交割",L"结果"};
+            const bool filtered=Wait([&]{return inspect(window,sender,q)&&std::wstring(q.list_search)==L"jg"&&q.list_count!=UINT_MAX&&names(q)==expected_list&&q.jump_row_count>=3;},state.done);
+            if(!filtered)dump(q);
+            Check(filtered,"typed pinyin initials filter the list by the panel's rule, after the debounce");
+            int here=0,index_at=-1,last_local=-1;
+            for(unsigned i=0;i<q.jump_row_count;++i){const int k=q.jump_kinds[i];if(k==0||k==4)++here;if(k==5)index_at=static_cast<int>(i);if(k<=4)last_local=static_cast<int>(i);}
+            Check(q.jump_row_count>=3&&q.jump_kinds[0]==0&&q.jump_selected==0,"best match leads and is preselected");
+            Check(here==2,"both current-folder pinyin matches are rows (one lifted as best match, one under its folder group)");
+            Check(index_at>last_local&&index_at>=0&&std::wstring(q.jump_paths[index_at])==indexed,"index result appends after every local row");
+            Check(q.jump_row_count>0&&q.jump_kinds[q.jump_row_count-1]==6,"create row stays last");
+            Check(std::wstring(q.search_box_text)==L"jg","toolbar search box shows the active name filter");
+            Check(Capture(window,output/L"unified-jg.png"),"capture unified panel with filtered list");
+            int second=-1;for(unsigned i=1;i<q.jump_row_count;++i)if(q.jump_kinds[i]==4){second=static_cast<int>(i);break;}
+            if(second<0)return false;
+            const std::wstring target=q.jump_paths[second];
+            for(int i=0;i<second;++i)key(window,VK_DOWN,false,101);
+            if(!inspect(window,sender,q))return false;
+            Check(q.jump_selected==second,"arrow keys move the panel selection");
+            key(window,VK_RETURN,false,101);
+            const bool moved=Wait([&]{pulse::ui::PickerInteractionTest c;return Send(window,pulse::ui::kPickerInteractionTestMessage,0,reinterpret_cast<LPARAM>(&c))&&c.current==target&&inspect(window,sender,q)&&q.list_count!=UINT_MAX;},state.done);
+            Check(moved,"Enter on a current-folder row opens that folder");
+            Check(!q.list_search[0]&&!q.search_box_text[0]&&!q.jump_open,"the name filter belongs to the folder it was typed in");
+            // 直接路径: a full path or %ENV% is pinned first, preselected; Enter goes there.
+            SetEnvironmentVariableW(L"PULSE_JUMP_FIXTURE",root.c_str());
+            const std::wstring poster=(root/L"海报").wstring();
+            if(!key(window,'L',true,0)||!inspect(window,sender,q))return false;
+            Check(std::wstring(q.address_text)==target+L"\\","Ctrl+L fills in the current path and a separator");
+            SendOnly(GetDlgItem(window,101),WM_SETTEXT,0,reinterpret_cast<LPARAM>(L"%PULSE_JUMP_FIXTURE%\\海报"));
+            if(!inspect(window,sender,q))return false;
+            Check(q.jump_row_count>=1&&q.jump_kinds[0]==10&&q.jump_selected==0&&std::wstring(q.jump_paths[0])==poster&&
+                std::wstring(q.jump_notes[0])==L"%PULSE_JUMP_FIXTURE%\\海报","an expanded %ENV% path is the first, preselected direct-path row");
+            Check(Capture(window,output/L"unified-direct.png"),"capture direct-path row");
+            key(window,VK_RETURN,false,101);
+            const bool direct=Wait([&]{pulse::ui::PickerInteractionTest c;return Send(window,pulse::ui::kPickerInteractionTestMessage,0,reinterpret_cast<LPARAM>(&c))&&c.current==poster;},state.done);
+            Check(direct,"Enter on the direct-path row goes straight there");
+            return true;
+        },"unified search ranks, groups and filters; Enter opens the picked folder");
+        Run(api,session,config,[&](HWND window,HWND sender,State& state){
+            pulse::ui::PickerJumpUiTest q;if(!Wait([&]{return Geometry(window,sender,q);},state.done))return false;
+            pulse::ui::PickerJumpUiTest fixture;fixture.set_jump_fixture=true;
+            if(!Send(window,pulse::ui::kPickerJumpUiTestMessage,reinterpret_cast<WPARAM>(sender),reinterpret_cast<LPARAM>(&fixture)))return false;
+            if(!key(window,'F',true,0))return false;
+            SendOnly(GetDlgItem(window,101),WM_SETTEXT,0,reinterpret_cast<LPARAM>(L"zzq-none"));
+            if(!inspect(window,sender,q))return false;
+            Check(q.jump_open&&q.jump_selected==-1&&q.jump_row_count>=1&&q.jump_row_count<=32&&q.jump_kinds[q.jump_row_count-1]==6,"a name nothing matches preselects nothing, not the create row");
+            key(window,VK_RETURN,false,101);
+            const bool empty_list=Wait([&]{return inspect(window,sender,q)&&!q.address_editing&&std::wstring(q.list_search)==L"zzq-none"&&q.list_count==0;},state.done);
+            if(!empty_list)dump(q);
+            Check(empty_list,"Enter keeps the list filtered and leaves the box");
+            Check(!std::filesystem::exists(root/L"zzq-none"),"Enter never creates a folder from a search");
+            Check(Capture(window,output/L"unified-pill.png"),"capture the idle box with the match pill");
+            if(!key(window,'K',true,0)||!inspect(window,sender,q))return false;
+            Check(q.address_editing&&std::wstring(q.address_text)==L"zzq-none","Ctrl+K reopens the box with the active filter");
+            SendOnly(GetDlgItem(window,101),WM_SETTEXT,0,reinterpret_cast<LPARAM>(L""));
+            const bool restored=Wait([&]{return inspect(window,sender,q)&&!q.list_search[0]&&q.list_count!=UINT_MAX&&q.list_count>=5;},state.done);
+            if(!restored)dump(q);
+            Check(restored,"emptying the box lifts the filter");
+            // Esc clears what is typed first, then leaves the box; the dialog stays.
+            const HWND esc_edit=GetDlgItem(window,101);
+            SendOnly(esc_edit,WM_SETTEXT,0,reinterpret_cast<LPARAM>(L"abc"));
+            SendOnly(esc_edit,WM_KEYDOWN,VK_ESCAPE);
+            const bool esc_cleared=inspect(window,sender,q)&&q.address_editing&&!q.address_text[0];
+            Check(esc_cleared,"the first Esc clears the box and keeps it open");
+            SendOnly(esc_edit,WM_KEYDOWN,VK_ESCAPE);
+            const bool esc_left=IsWindow(window)&&inspect(window,sender,q)&&!q.address_editing;
+            Check(esc_left,"the second Esc leaves the box without cancelling the dialog");
+            return true;
+        },"unified search: an unmatched name filters without creating");
+    }
+    if(run_case(L"groups")) {
+        // Sidebar sections reorder by dragging their titles; one order for every program,
+        // remembered. PULSE_TEST_DATA_DIR keeps it under the Tests key (kTestGroupOrderRoot).
+        const wchar_t* order_root=L"Software\\Pulse\\Tests\\PickerLayout-ui";
+        RegDeleteTreeW(HKEY_CURRENT_USER,order_root);
+        const auto read_order=[&]{std::vector<int> ids;int32_t data[16]{};DWORD size=sizeof(data);
+            if(RegGetValueW(HKEY_CURRENT_USER,order_root,L"order:*",RRF_RT_REG_BINARY,nullptr,data,&size)==ERROR_SUCCESS)ids.assign(data,data+size/sizeof(int32_t));
+            return ids;};
+        const auto shown=[](const pulse::ui::PickerJumpUiTest& g){std::vector<int> ids;for(unsigned i=0;i<g.sidebar_group_count&&i<16;++i)ids.push_back(g.sidebar_group_ids[i]);return ids;};
+        const auto print=[](const char* tag,const pulse::ui::PickerJumpUiTest& g){
+            std::printf("GROUPS %s",tag);
+            for(unsigned i=0;i<g.sidebar_group_count&&i<16;++i)std::printf(" %d@%ld,%ld",g.sidebar_group_ids[i],g.sidebar_headers[i].x,g.sidebar_headers[i].y);
+            std::printf("\n");};
+        std::vector<int> dragged;
+        config.access_policy=PULSE_PICKER_UI_V2_ACCESS_LOCAL_OPEN_V1;config.open_options=0;config.native_options=0;config.filename={};config.save_options=0;
+        config.controls=nullptr;config.control_count=0;config.properties=nullptr;config.property_count=0;
+        Run(api,session,config,[&](HWND window,HWND sender,State& state){
+            pulse::ui::PickerJumpUiTest g;
+            // The sidebar settles after the first frames (recent rows, the strip): wait
+            // until two reads 300 ms apart agree before pressing a title.
+            const auto same_layout=[](const pulse::ui::PickerJumpUiTest& x,const pulse::ui::PickerJumpUiTest& y){
+                if(x.sidebar_group_count!=y.sidebar_group_count)return false;
+                for(unsigned i=0;i<x.sidebar_group_count&&i<16;++i)
+                    if(x.sidebar_group_ids[i]!=y.sidebar_group_ids[i]||x.sidebar_headers[i].x!=y.sidebar_headers[i].x||x.sidebar_headers[i].y!=y.sidebar_headers[i].y)return false;
+                return true;};
+            const bool enough=Wait([&]{
+                auto first=std::make_unique<pulse::ui::PickerJumpUiTest>();  // large: off the driver stack
+                if(!Geometry(window,sender,*first)||first->sidebar_group_count<2)return false;
+                std::this_thread::sleep_for(300ms);
+                return Geometry(window,sender,g)&&same_layout(*first,g);},state.done);
+            print("before",g);
+            if(!enough)return false;
+            int from=-1,to=-1;
+            for(unsigned i=0;i<g.sidebar_group_count&&i<16;++i)if(g.sidebar_headers[i].x>=0){if(to<0)to=static_cast<int>(i);from=static_cast<int>(i);}
+            if(from<=to)return false;
+            const POINT a=g.sidebar_headers[from],b=g.sidebar_headers[to];
+            const int moved_id=g.sidebar_group_ids[from],first_id=g.sidebar_group_ids[to];
+            const LONG drop_y=b.y-6;
+            SendOnly(window,WM_MOUSEMOVE,0,MAKELPARAM(a.x,a.y));
+            SendOnly(window,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(a.x,a.y));
+            auto probe=std::make_unique<pulse::ui::PickerJumpUiTest>();Geometry(window,sender,*probe);
+            std::printf("GROUPS press down_hit=%d drag=%d\n",probe->last_down_hit,probe->group_drag_state);
+            Check(probe->group_drag_state==1,"pressing a section title arms a header drag");
+            for(LONG s=1;s<=8;++s)SendOnly(window,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(a.x,a.y+(drop_y-a.y)*s/8));
+            Geometry(window,sender,*probe);
+            std::printf("GROUPS moved drag=%d\n",probe->group_drag_state);
+            Check(probe->group_drag_state==2,"moving past the drag threshold starts the header drag");
+            std::this_thread::sleep_for(250ms);  // let the drop line paint
+            Check(Capture(window,output/L"groups-drag.png"),"capture a section title drag with its drop line");
+            SendOnly(window,WM_LBUTTONUP,0,MAKELPARAM(a.x,drop_y));
+            const bool reordered=Wait([&]{return Geometry(window,sender,g)&&g.sidebar_group_count>0&&g.sidebar_group_ids[0]==moved_id;},state.done);
+            print("after",g);
+            Check(reordered,"dragging the last section title moves that section to the top");
+            if(reordered)dragged=shown(g);
+            const auto saved=read_order();
+            Check(saved.size()>=2&&saved[0]==moved_id&&saved[1]==first_id,"the new section order is saved at once, the former first section right below");
+            Check(Capture(window,output/L"groups-after.png"),"capture the reordered sidebar");
+            return reordered;
+        },"sidebar sections reorder by dragging their titles");
+        if(!dragged.empty())Run(api,session,config,[&](HWND window,HWND sender,State& state){
+            pulse::ui::PickerJumpUiTest g;
+            const bool same=Wait([&]{return Geometry(window,sender,g)&&shown(g)==dragged;},state.done);
+            print("reopen",g);
+            Check(same,"a new dialog shows the remembered section order");
+            return same;
+        },"the remembered section order survives closing the dialog");
+        {
+            bool per_program=false;HKEY key{};
+            if(RegOpenKeyExW(HKEY_CURRENT_USER,order_root,0,KEY_READ,&key)==ERROR_SUCCESS){
+                for(DWORD i=0;;++i){wchar_t name[600]{};DWORD length=static_cast<DWORD>(std::size(name));
+                    if(RegEnumValueW(key,i,name,&length,nullptr,nullptr,nullptr,nullptr)!=ERROR_SUCCESS)break;
+                    const std::wstring value=name;if(value.starts_with(L"order:")&&value!=L"order:*")per_program=true;}
+                RegCloseKey(key);
+            }
+            Check(!read_order().empty()&&!per_program,"one shared section order, no per-program copy");
+        }
+        RegDeleteTreeW(HKEY_CURRENT_USER,order_root);
     }
     if(run_case(L"complex")) {
         const std::wstring edit_label=L"Description",radio_label=L"Mode",first=L"First",second=L"Second",initial=L"initial";

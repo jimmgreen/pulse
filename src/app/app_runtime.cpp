@@ -1,3 +1,5 @@
+#include "status_items.h"
+#include "theme_packs.h"
 #include "../common/runtime_log.h"
 #include "extensions/native/settings_pages_host.h"
 #include "extension_store_ui.h"
@@ -108,6 +110,10 @@
 #include <optional>
 #include <unordered_set>
 #include "extensions/statusbar_registry.h"
+#include "extensions/sidebar_registry.h"
+#include "extensions/native/ui_adapter.h"
+#include "extension_decorators_ui.h"
+#include "icon_themes.h"
 
 using namespace pulse;
 
@@ -461,18 +467,16 @@ void OpenFolderInNewTab(AppState& s, const std::wstring& raw, bool reveal) {
     // Back from the tray with "open the default location" at startup: an
     // explicit folder starts over on its own, as launching with it would.
     if (!path.empty() && !IsWindowVisible(s.hwnd) && TakeFreshStart(s)) StartFreshAt(s, path);
-    // A restore can paint synchronously. Prepare the reveal selection first.
-    if (!reveal) RevealWindow(s);
+    // Restoring a hidden or minimized window can paint synchronously.
+    // Prepare the requested folder (and any selection) before that first show.
     if (!path.empty() && !ActivateExistingFolderTab(s, path)) NewTab(s, path);
     else InvalidateRect(s.hwnd, nullptr, FALSE);
     // A file (Pulse as a file's default app, a launcher's "open containing
     // folder") shows up selected instead of silently opening its folder (#40).
     if (!path.empty()) SelectLaunchedFile(s, raw, reveal);
-    if (reveal) {
-        s.compositor.ForceFullFrame();
-        RevealWindow(s);
-        InvalidateRect(s.hwnd, nullptr, FALSE);
-    }
+    if (reveal || !IsWindowVisible(s.hwnd) || IsIconic(s.hwnd)) s.compositor.ForceFullFrame();
+    RevealWindow(s);
+    InvalidateRect(s.hwnd, nullptr, FALSE);
 }
 
 void PostWorkerResult(AppState& s, app::WorkResult res) {
@@ -698,6 +702,9 @@ void FillPaneSlots(AppState& s, ui::WindowViewModel& vm) {
             vm.settings_open = true;
             vm.settings_page = app::SettingsController::PageFromName(rest);
             vm.settings_scroll = s.settings.scroll();
+            wchar_t shot_scroll[16]{};
+            if (s.shot.active && GetEnvironmentVariableW(L"PULSE_SHOT_SETTINGS_SCROLL", shot_scroll, 16) > 0)
+                vm.settings_scroll = static_cast<float>(_wtof(shot_scroll));
             vm.settings_launch_on_startup = s.appPrefs.launch_on_startup;
             vm.settings_start_in_tray = s.appPrefs.start_in_tray;
             vm.settings_keep_running = s.appPrefs.keep_running_on_close;
@@ -935,11 +942,16 @@ void FillPaneSlots(AppState& s, ui::WindowViewModel& vm) {
             vm.settings_shell_tags = s.appPrefs.shell_tag_menu;
             vm.settings_alias_mark = app::AliasStore::Instance().ShowMark();
             vm.settings_ai_marks = s.settings.AssistantMarks();
-            // Settings moves right of the docked 助手 like the panes do, so its
-            // result card (撤销) stays beside the rows it changed.
+            // Settings moves beside the docked 助手 like the panes do, so its
+            // result card (撤销) stays beside the rows it changed. The column
+            // follows 侧边栏位置: left edge, or right edge with 右侧.
             RECT client{};
-            if (s.hwnd && GetClientRect(s.hwnd, &client))
-                vm.settings_inset_left = s.renderer.AiDockWidth(static_cast<float>(client.right));
+            if (s.hwnd && GetClientRect(s.hwnd, &client)) {
+                const float dock = s.renderer.AiDockWidth(static_cast<float>(client.right));
+                (s.appPrefs.ui_sidebar_side == 1 ? vm.settings_inset_right : vm.settings_inset_left) = dock;
+            }
+            vm.settings_theme_pack_label = ThemePackLabel(s);
+            vm.settings_icon_theme_label = IconThemePackLabel(s);
             vm.settings_blank_click_action = s.appPrefs.blank_click_action;
             vm.settings_preview_trigger = s.appPrefs.preview_trigger;
             vm.settings_hover_delay_ms = s.appPrefs.hover_preview_delay_ms;
@@ -1338,6 +1350,7 @@ void FillPaneSlots(AppState& s, ui::WindowViewModel& vm) {
                     vm.pane.git_mark_lookup = slot.pane.git_mark_lookup;
                     vm.pane.git_plain_terms = slot.pane.git_plain_terms;
                     vm.pane.git_dir_count_lookup = slot.pane.git_dir_count_lookup;
+                    vm.pane.git_column = slot.pane.git_column;
                     vm.pane.onedrive_status = slot.pane.onedrive_status;
                     AppendGitStatusText(s, *tab, vm.status.git_text);
                     AppendSvnStatusText(s, *tab, vm.status.status_text);
@@ -1381,7 +1394,8 @@ void FillPaneSlots(AppState& s, ui::WindowViewModel& vm) {
                 slot.pane.drop_spring_progress = DropSpringProgress(s);
             }
             if (slot.focused) {
-                slot.pane.rename_index = s.renameIndex;
+                slot.pane.rename_index = (s.renameIndex >= 0 &&
+                    static_cast<size_t>(s.renameIndex) < slot.pane.SourceCount()) ? s.renameIndex : -1;
                 slot.pane.rename_text = RenameEditText(s);
                 FillRenameHint(s, slot.pane);
                 if (s.listSelection.BandActive()) {
@@ -2031,7 +2045,10 @@ static bool TickTrayShelf(AppState& s, float elapsed) {
     if (s.dragFilesOver && !s.trayDragOut) stage = static_cast<int>(ui::TrayStage::Drop);
     else if (StagingShelfDockHot(s)) stage = static_cast<int>(ui::TrayStage::Dock);
     else if (StagingShelfVisible(s)) stage = static_cast<int>(ui::TrayStage::Floated);
-    else if (total > 0) stage = static_cast<int>(s.trayView.open ? ui::TrayStage::Open : ui::TrayStage::Shelf);
+    // Sidebar v3: the expanded view lives in the Floating Shelf; the sidebar
+    // keeps its own Open layer only where there is no Floating Shelf.
+    else if (total > 0)
+        stage = static_cast<int>(s.trayView.open && !s.core.staging_shelf ? ui::TrayStage::Open : ui::TrayStage::Shelf);
     if (stage != static_cast<int>(ui::TrayStage::Open)) s.trayView.compare = false;
     TickTrayOpenRemoval(s, now);
     const bool animate = ui::motion::SystemAnimationsEnabled();
@@ -2046,7 +2063,8 @@ static bool TickTrayShelf(AppState& s, float elapsed) {
     const bool clip = TrayClipLive(s);
     if (clip && now - s.trayClip.at < 460) dirty = true;
     float target = ui::TrayShelfStageHeightDip(stage, clip);
-    if (s.core.staging_shelf && stage == static_cast<int>(ui::TrayStage::Shelf)) target += 30.0f;
+    // Without shelves the drop layer has no chip row (56 dip halves only).
+    if (!s.core.staging_shelf && stage == static_cast<int>(ui::TrayStage::Drop)) target -= 26.0f;
     // Setting: an empty tray folds away; a Ctrl+C offer or a drag brings it back.
     if (stage == static_cast<int>(ui::TrayStage::Strip) && !clip && s.appPrefs.tray_hide_when_empty) target = 0.0f;
     if (stage == static_cast<int>(ui::TrayStage::Drop)) target = std::max(target, a.drop_from);
@@ -2738,6 +2756,27 @@ static void FillTrayShelf(AppState& s, ui::TrayDeckView& deck, ULONGLONG now, bo
     }
     deck.hide_empty = s.appPrefs.tray_hide_when_empty;
     deck.drop_move = s.dropTrayMove;
+    if (!floating) {
+        // Sidebar v3: the drop layer's shelf chips, the card's "N 移动" tag
+        // and " · 片段" note, and the floated strip's shelf name.
+        deck.drop_hover_target = s.dropTray ? s.dropTrayShelf : 0;
+        if (s.core.staging_shelf) {
+            deck.active_shelf_id = s.tray.active_shelf().id;
+            for (const auto& shelf : s.tray.shelves()) {
+                int count = 0;
+                for (const auto& batch : shelf.batches)
+                    for (const auto& item : batch.items)
+                        if (item.exists) ++count;
+                deck.shelves.push_back({shelf.id, s.tray.ShelfDisplayName(shelf), shelf.color_rgb, shelf.temp, count});
+            }
+        }
+        for (const auto& batch : s.tray.batches())
+            for (const auto& item : batch.items) {
+                if (!item.exists) continue;
+                if (item.content_kind) ++deck.snippet_count;
+                else if (batch.move_intent && !item.owned_snippet) ++deck.staged_move_count;
+            }
+    }
     deck.move_mode = TrayEffectiveMove(s);
     deck.mode_t = a.mode_t;
     deck.label_t = progress(a.label_at, 320.0f);
@@ -2917,8 +2956,16 @@ ui::TrayDeckView BuildFloatingShelfView(AppState& s, bool expanded) {
 }
 
 ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
+    // 主题包: a chosen theme that was installed, enabled, disabled or (developer
+    // mode) edited since the last frame; nothing to do otherwise.
+    SyncThemePack(s);
+    SyncThemeLook(s);
+    SyncIconThemePack(s);
     app::ObserveTabMru(s.tabMru, s.window_tabs);  // Ctrl+Tab order follows every activation
-    s.renderer.SetRoundedCorners(s.appPrefs.ui_rounded);
+    s.renderer.SetCornerRadiusDip(static_cast<float>(s.appPrefs.ui_radius));
+    s.renderer.SetPaneGapDip(static_cast<float>(s.appPrefs.ui_spacing));
+    app::SetSplitGapFromSpacing(s.appPrefs.ui_spacing);
+    s.renderer.SetBarHeightDip(static_cast<float>(s.appPrefs.ui_bar_height));
     auto vm_phase_started = GetTickCount64();
     const auto vm_phase = [&](uint64_t phase) {
         const auto now = GetTickCount64();
@@ -3005,7 +3052,8 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     ui::WindowViewModel vm = app::BuildWindowViewModel(*s.pane, s.sidebar,
         s.pane->focused, s.maximized, s.darkMode, &s.places, s.sidebarCollapsedMask,
         SidebarHiddenMaskWithBar(s), s.starredExpanded, &s.sidebarOrder,
-        s.sidebarQuickAccessHiddenMask);
+        s.sidebarQuickAccessHiddenMask,
+        extensions::sidebar::WindowKeyFromHandle(s.hwnd));
     vm_phase(3);
     if (s.renameIndex >= 0 && s.hwndRenameEdit && IsWindowVisible(s.hwndRenameEdit)) {
         DWORD rename_from = 0, rename_to = 0;
@@ -3144,11 +3192,14 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     }
     const auto& ops_snap = s.opsUiCache.snapshot;
     vm.status.can_undo = ops_snap.can_undo;
+    vm.status.hidden_items = app::StatusItemsHiddenMask(s.appPrefs.ui_status_items);  // 状态栏项目
     vm.status.extension_items.clear();
-    for (const auto& item : ::pulse::extensions::statusbar::Registry::Instance().Visible()) {
+    for (const auto& item : ::pulse::extensions::statusbar::Registry::Instance().Visible(
+             ::pulse::extensions::statusbar::WindowKeyFromHandle(s.hwnd))) {
         vm.status.extension_items.push_back(ui::StatusExtensionItemView{
             item.text, item.tooltip, item.icon, item.tone, item.clickable, item.handle});
     }
+    vm.extension_dock = extensions::native::UiAdapter::DockView(s.hwnd);
     vm.status.can_redo = ops_snap.can_redo;
     vm.status.history_open = s.undoHistoryOpen;
     vm.status.history_offset = s.undoHistoryOffset;
@@ -3349,7 +3400,8 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
         vm.pane.drop_parent_progress = (std::min)(1.0f, float(GetTickCount64() - s.springStart) / 800.0f);
     vm.pane.drop_target_index = s.dropRow;
     vm.pane.drop_spring_progress = DropSpringProgress(s);
-    vm.pane.rename_index = s.renameIndex;
+    vm.pane.rename_index = (s.renameIndex >= 0 &&
+        static_cast<size_t>(s.renameIndex) < vm.pane.SourceCount()) ? s.renameIndex : -1;
     vm.pane.rename_text = RenameEditText(s);
     FillRenameHint(s, vm.pane);
     SyncSearchBarWidth(s);
@@ -3702,6 +3754,8 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
                 chip.assigned = s.places.PathHasTag(dv.path, idx);
                 dv.preset_tags.push_back(std::move(chip));
             }
+            dv.extension_sections = app::QueryDetailsPanelSections(
+                dv.path, dv.is_dir, dv.size_value, dv.modified_value, s.detailsExtensionCollapsed);
             if (dv.is_dir) sizeTarget = dv.path;
         }
     }
@@ -3806,11 +3860,14 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     }
     FillChangePopover(s, vm);
     FillFolderSizes(s, vm);
-    vm.window_effect = ui::WindowEffectFromId(s.appPrefs.window_effect);
-    vm.background_image = s.appPrefs.background_image;
-    vm.wallpaper_look = s.appPrefs.wallpaper_look;
-    vm.wallpaper_blur = s.appPrefs.wallpaper_blur;
-    vm.frame_transparency = s.appPrefs.frame_transparency;
+    const auto eff = EffectiveThemeMaterial(s.appPrefs, s.darkMode);
+    vm.window_effect = eff.effect;
+    vm.background_image = eff.background_image;
+    vm.wallpaper_look = eff.panel_transparency;
+    vm.wallpaper_blur = eff.wallpaper_blur;
+    vm.frame_transparency = eff.frame_transparency;
+    vm.theme_material_generation = eff.theme_generation;
+    vm.window_glass = eff.glass;
     // Also set here (not only when painting) so hit testing sees the
     // same enabled 侧边栏与标题栏 slider as the frame that drew it.
     vm.backdrop_enabled = !(s.shot_high_contrast || ui::IsHighContrast()) &&
@@ -3842,8 +3899,11 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     // selection chip and the pinned commands for the pinned apps.
     const bool drop_mode = s.toolbarDropMode;
     if (vm.pane.selected_count > 0 && !drop_mode) vm.selection_actions = SelectionChipActions(s);
+    std::vector<std::wstring> selection_names;
+    selection_names.reserve(vm.selection_actions.size());
+    for (const auto& action : vm.selection_actions) selection_names.push_back(action.name);
     s.renderer.SetToolbarSelection(drop_mode ? 0 : vm.pane.selected_count,
-                                   static_cast<int>(vm.selection_actions.size()));
+                                   static_cast<int>(vm.selection_actions.size()), std::move(selection_names));
     if (!drop_mode) vm.toolbar_pins = ToolbarPinActions(s);
     vm.toolbar_apps = ToolbarAppPins(s);
     vm.toolbar_drop_mode = drop_mode;
@@ -3984,7 +4044,7 @@ std::wstring TooltipForHover(AppState& s) {
     case R::SettingsEffect: {
         if (s.hoverControlIndex >= 0 && s.hoverControlIndex < ui::kWindowEffectCount) {
             static constexpr I effects[] = {
-                I::EffectNone, I::EffectAcrylic, I::EffectMica, I::EffectMicaAlt,
+                I::EffectNone, I::EffectAcrylic, I::EffectMica, I::EffectMicaAlt, I::EffectLiquidGlass,
             };
             wchar_t label[128]{};
             swprintf_s(label, text(I::WindowEffectFormat).c_str(),
@@ -4173,11 +4233,14 @@ std::wstring TooltipForHover(AppState& s) {
     case R::DetailsSecurityChange: return text(I::SystemAttributes);
     case R::StatusBarGit: return text(s.appPrefs.git_plain_terms ? I::GitBranchMenuTipPlain : I::GitBranchMenuTipGit);
     case R::StatusBarExtension: {
-        const auto items = ::pulse::extensions::statusbar::Registry::Instance().Visible();
+        const auto items = ::pulse::extensions::statusbar::Registry::Instance().Visible(
+            ::pulse::extensions::statusbar::WindowKeyFromHandle(s.hwnd));
         if (s.hoverControlIndex < 0 || static_cast<size_t>(s.hoverControlIndex) >= items.size()) return L"";
         const auto& item = items[static_cast<size_t>(s.hoverControlIndex)];
         return item.tooltip.empty() ? item.text : item.tooltip;
     }
+    case R::ExtensionDockTab: return s.hoverLabel;
+    case R::ExtensionDockTabClose: return text(I::TooltipCloseTab);
     case R::RowStar: return text(s.appPrefs.show_hints ? I::TipxStar : I::Star);
     case R::RowNewTab: return text(s.appPrefs.show_hints ? I::TipxRowNewTab : I::OpenNewTab);
     case R::RowMore: return text(I::MoreActions);
@@ -4218,6 +4281,12 @@ std::wstring TooltipForHover(AppState& s) {
             badge && !badge->badge.empty()) {
             return badge->badge;
         }
+        if (s.renderer.InlineCommands()) {
+            // Two bands: the recycle bin's size and a drive's free space live here, not on the row.
+            if (s.hoverPath == app::MakeRecyclePath()) return RecycleOccupancyText(s.recycle_info);
+            for (const auto& drive : s.sidebar.drives)
+                if (drive.path == s.hoverPath) return drive.detail;
+        }
         return L"";
     }
     case R::Row: {
@@ -4240,6 +4309,11 @@ std::wstring TooltipForHover(AppState& s) {
                 full = tab->current_path;
                 if (!full.empty() && !full.ends_with(L"\\")) full += L"\\";
                 full += entry.name;
+            }
+            // The two bands' Git column shows a short form; hover has the full state.
+            if (tab->view_mode == ui::ViewMode::Details && s.renderer.InlineCommands()) {
+                const std::wstring git = GitRowStateText(s, *tab, full, entry.is_dir);
+                if (!git.empty()) tooltip += L" \x00B7 Git " + git;
             }
             // Narrow panes drop columns; keep their facts reachable on hover.
             if (tab->view_mode == ui::ViewMode::Details) {

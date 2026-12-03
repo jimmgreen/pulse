@@ -132,3 +132,5 @@ constexpr UINT WM_PLUGIN_THUMBNAILS = WM_APP + 150;
 // The open thread could not open something (OpsManager::TakeOpenFailures):
 // shown in a Pulse dialog outside the ops notification.
 constexpr UINT WM_OPEN_FAILED = WM_APP + 152;
+// 应用主题包's 试用 (theme_pack_apply.h): wParam 0 保留, 1 恢复 / the 15 seconds ran out.
+constexpr UINT WM_THEME_TRIAL = WM_APP + 163;

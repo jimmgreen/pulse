@@ -57,8 +57,12 @@ pub const KIND_DATA: u32 = 3;
 pub const KIND_CANCELLED: u32 = 4;
 pub const KIND_UNSUPPORTED: u32 = 5;
 
-pub struct Member {
-    pub name: Vec<u8>,
+pub struct Member<N = Vec<u8>> {
+    pub name: N,
+    pub fields: MemberFields,
+}
+
+pub struct MemberFields {
     pub flags: u32,
     pub method: u16,
     pub made_by: u16,
@@ -135,7 +139,9 @@ fn bad() -> u32 {
 }
 
 /// The extra fields of one central-directory record.
-fn apply_extra(m: &mut Member, extra: &[u8], raw_name: &[u8], need_size: bool, need_comp: bool, need_off: bool) -> Result<(), u32> {
+fn apply_extra<'a>(entry: &mut Member<&'a [u8]>, extra: &'a [u8], need_size: bool, need_comp: bool, need_off: bool) -> Result<(), u32> {
+    let m = &mut entry.fields;
+    let raw_name = entry.name;
     let mut at = 0usize;
     while at + 4 <= extra.len() {
         let id = u16_at(extra, at);
@@ -193,7 +199,7 @@ fn apply_extra(m: &mut Member, extra: &[u8], raw_name: &[u8], need_size: bool, n
             0x7075 if f.len() > 5 && f[0] == 1 => {
                 // Info-ZIP Unicode path: valid while the CRC of the plain name matches.
                 if u32_at(f, 1) == crc32fast::hash(raw_name) && std::str::from_utf8(&f[5..]).is_ok() {
-                    m.name = f[5..].to_vec();
+                    entry.name = &f[5..];
                     m.flags |= FLAG_UTF8;
                 }
             }
@@ -202,6 +208,59 @@ fn apply_extra(m: &mut Member, extra: &[u8], raw_name: &[u8], need_size: bool, n
         at = body + len;
     }
     Ok(())
+}
+
+/// Parse exactly one record, borrowing even a validated Unicode-path extra.
+/// None means a signature prefix, header or variable-length tail needs more
+/// bytes; a malformed complete record is not retried with a larger buffer.
+pub fn central_record(cd: &[u8]) -> Result<Option<(Member<&[u8]>, usize)>, u32> {
+    const SIGNATURE: [u8; 4] = 0x0201_4b50u32.to_le_bytes();
+    let prefix = cd.len().min(SIGNATURE.len());
+    if cd[..prefix] != SIGNATURE[..prefix] {
+        return Err(bad());
+    }
+    if cd.len() < 46 {
+        return Ok(None);
+    }
+    let gp = u16_at(cd, 8);
+    let comp32 = u32_at(cd, 20);
+    let size32 = u32_at(cd, 24);
+    let name_end = 46 + u16_at(cd, 28) as usize;
+    let extra_end = name_end + u16_at(cd, 30) as usize;
+    let end = extra_end + u16_at(cd, 32) as usize;
+    if end > cd.len() {
+        return Ok(None);
+    }
+    let made_by = u16_at(cd, 4);
+    let method = u16_at(cd, 10);
+    let external = u32_at(cd, 38);
+    let off32 = u32_at(cd, 42);
+    let mut entry = Member {
+        name: &cd[46..name_end],
+        fields: MemberFields {
+            flags: if gp & (1 << 11) != 0 { FLAG_UTF8 } else { 0 },
+            method,
+            made_by,
+            dos: u32_at(cd, 12),
+            external,
+            filetime: 0,
+            crc: u32_at(cd, 16),
+            size: size32 as u64,
+            compressed: comp32 as u64,
+            offset: off32 as u64,
+        },
+    };
+    apply_extra(&mut entry, &cd[name_end..extra_end], size32 == u32::MAX, comp32 == u32::MAX, off32 == u32::MAX)?;
+    let unix_mode = if made_by >> 8 == 3 { external >> 16 } else { 0 };
+    if matches!(entry.name.last(), Some(b'/') | Some(b'\\')) || external & 0x10 != 0 || unix_mode & 0o170000 == 0o040000 {
+        entry.fields.flags |= FLAG_DIR;
+    }
+    if gp & 1 != 0 {
+        entry.fields.flags |= FLAG_ENCRYPTED;
+    } else if method == 0 || method == 8 {
+        entry.fields.flags |= FLAG_SUPPORTED;
+    }
+    Ok(Some((entry, end)))
 }
 
 impl Archive {
@@ -252,62 +311,9 @@ impl Archive {
         let mut members = Vec::with_capacity(count as usize);
         let mut at = 0usize;
         for _ in 0..count {
-            if at + 46 > cd.len() || u32_at(&cd, at) != 0x0201_4b50 {
-                return Err(bad());
-            }
-            let made_by = u16_at(&cd, at + 4);
-            let gp = u16_at(&cd, at + 8);
-            let method = u16_at(&cd, at + 10);
-            let dos = (u16_at(&cd, at + 14) as u32) << 16 | u16_at(&cd, at + 12) as u32;
-            let crc = u32_at(&cd, at + 16);
-            let comp32 = u32_at(&cd, at + 20);
-            let size32 = u32_at(&cd, at + 24);
-            let nlen = u16_at(&cd, at + 28) as usize;
-            let xlen = u16_at(&cd, at + 30) as usize;
-            let clen = u16_at(&cd, at + 32) as usize;
-            let external = u32_at(&cd, at + 38);
-            let off32 = u32_at(&cd, at + 42);
-            let next = at + 46 + nlen + xlen + clen;
-            if next > cd.len() {
-                return Err(bad());
-            }
-            let raw_name = &cd[at + 46..at + 46 + nlen];
-            let mut m = Member {
-                name: raw_name.to_vec(),
-                flags: 0,
-                method,
-                made_by,
-                dos,
-                external,
-                filetime: 0,
-                crc,
-                size: size32 as u64,
-                compressed: comp32 as u64,
-                offset: off32 as u64,
-            };
-            if gp & (1 << 11) != 0 {
-                m.flags |= FLAG_UTF8;
-            }
-            apply_extra(
-                &mut m,
-                &cd[at + 46 + nlen..at + 46 + nlen + xlen],
-                raw_name,
-                size32 == u32::MAX,
-                comp32 == u32::MAX,
-                off32 == u32::MAX,
-            )?;
-            let unix_mode = if made_by >> 8 == 3 { external >> 16 } else { 0 };
-            let ends_slash = matches!(m.name.last(), Some(b'/') | Some(b'\\'));
-            if ends_slash || external & 0x10 != 0 || unix_mode & 0o170000 == 0o040000 {
-                m.flags |= FLAG_DIR;
-            }
-            if gp & 1 != 0 {
-                m.flags |= FLAG_ENCRYPTED;
-            } else if method == 0 || method == 8 {
-                m.flags |= FLAG_SUPPORTED;
-            }
-            members.push(m);
-            at = next;
+            let (entry, used) = central_record(&cd[at..])?.ok_or_else(bad)?;
+            members.push(Member { name: entry.name.to_vec(), fields: entry.fields });
+            at += used;
         }
         Ok(Archive { path: path.to_vec(), len, members })
     }
@@ -320,14 +326,14 @@ impl Archive {
         progress: Option<&Progress>,
     ) -> Outcome {
         for (i, j) in jobs.iter().enumerate() {
-            let ok = self.members.get(j.member).is_some_and(|m| m.flags & FLAG_SUPPORTED != 0 && m.flags & FLAG_DIR == 0);
+            let ok = self.members.get(j.member).is_some_and(|m| m.fields.flags & FLAG_SUPPORTED != 0 && m.fields.flags & FLAG_DIR == 0);
             if !ok {
                 return Outcome { status: ERROR_NOT_SUPPORTED, failed_job: i as u32, kind: KIND_UNSUPPORTED, ..Default::default() };
             }
         }
         // Largest first, so one big member does not start last and run alone.
         let mut order: Vec<usize> = (0..jobs.len()).collect();
-        order.sort_by_key(|&i| std::cmp::Reverse(self.members[jobs[i].member].compressed));
+        order.sort_by_key(|&i| std::cmp::Reverse(self.members[jobs[i].member].fields.compressed));
         let next = AtomicUsize::new(0);
         let stop = AtomicBool::new(false);
         let failure: Mutex<Option<(u32, u32, u32)>> = Mutex::new(None);
@@ -419,7 +425,7 @@ impl Archive {
         cancel: Option<&AtomicBool>,
         done: Option<&AtomicU64>,
     ) -> Result<u64, (u32, u32)> {
-        let m = &self.members[job.member];
+        let m = &self.members[job.member].fields;
         let read_err = |e: io::Error| (os_error(&e), KIND_READ);
         let mut local = [0u8; 30];
         if m.offset.checked_add(30).map_or(true, |e| e > self.len) {

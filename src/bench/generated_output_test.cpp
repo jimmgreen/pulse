@@ -9,7 +9,7 @@ struct OpsManagerAuditAccess {
     static void UnresolvedDeletion(OpsManager& ops, uint64_t task, const std::wstring& path) {
         std::lock_guard lock(ops.mutex_);
         for (auto& entry : ops.undo_) if (entry.task_id == task)
-            entry.generated_recycle_payloads.insert_or_assign(path, std::wstring{});
+            entry.recycle_payloads.insert_or_assign(path, std::wstring{});
     }
     static bool ReplayIdle(OpsManager& ops) {
         std::lock_guard lock(ops.mutex_);

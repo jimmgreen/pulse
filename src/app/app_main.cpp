@@ -1,6 +1,13 @@
+#include "theme_panel_host.h"
+#include "theme_pack_apply.h"
+#include "theme_packs.h"
+#include "../ui/confirm_dialog.h"
+#include "../ui/window_underlay_messages.h"
+#include "../ui/window_helpers.h"
 #include "picker_saved_followup.h"
 #include "folder_look.h"
 #include "../common/picker_save_request.h"
+#include "../common/utf8_file.h"
 #include "win_e_fast_entry.h"
 #include "native_explorer.h"
 #include "ops_notify_dispatch.h"
@@ -37,6 +44,7 @@ namespace pulse::app { bool RunMediaColumnResizeCapture(); }
 #include "picker_places_commands.h"
 #include "../ui/thumbnail_retry_timer.h"
 #include "drive_eject_ui.h"
+#include "volume_change_event.h"
 #include "../fs/drive_kind.h"
 #include "app_diagnostics.h"
 #include "app_vfs_ops.h"
@@ -311,11 +319,15 @@ bool TestAiBroker() {
 #include <dbt.h> // WM_DEVICECHANGE / DEV_BROADCAST_HDR
 #include "../ui/device_crumbs.h"
 #include "extensions/statusbar_registry.h"
+#include "extensions/sidebar_registry.h"
+#include "extensions/native/dock_container.h"
+#include "extension_decorators_ui.h"
 #include "extensions/file_event_hub.h"
 
 using namespace pulse;
 namespace pulse {
 int RunRecycleSearchLiveTest(AppState&, const wchar_t*);
+int RunVolumeRemovalLiveTest(AppState&, const wchar_t*);
 void DispatchMenuCommand(AppState& s, int cmd); // app_commands.cpp (--menushot PULSE_TEST_MENU_RUN)
 constexpr UINT_PTR kTimerDeviceHelpTest = 0xD2B1;  // PULSE_TEST_DEVICE_HELP_MS (test instances)
 }
@@ -380,9 +392,12 @@ constexpr UINT kCloakPollMs = 500;
 constexpr UINT_PTR kTimerGraphicsRetry = 0x4752;  // 'GR'
 constexpr UINT kGraphicsRetryMs = 500;
 constexpr UINT_PTR kTimerTaskPillDeadline = 0x54504C44; // 'TPLD'
+constexpr UINT_PTR kTimerGlassIdleTrim = 0x474C5452;    // 'GLTR' (800ms post-resize trim)
+constexpr UINT_PTR kTimerFgCacheIdle = 0x46474349;      // 'FGCI' (1500ms idle FG cache release)
 // Frames the pump paints (WM_FRAME_PUMP) are not user activity: counting
 // them kept kTimerUi at the display rate for as long as anything moved.
 static thread_local bool t_pump_paint = false;
+static thread_local bool t_underlay_paint = false;
 // One frame at a time on a UI thread. Render lays the hosted edits out again
 // after Present, and on Windows 10 an IME (Sogou Pinyin) answered that move
 // with a COM call whose modal loop dispatched the next WM_FRAME_PUMP or
@@ -568,6 +583,43 @@ static bool AppMotion(const AppState& s) {
            s.trayAnimating || s.dropScrollReturning;
 }
 
+static bool CanRetainUnderlayForeground(const AppState& s, bool hc) {
+    return s.underlayOnlyRepaint && !s.uiDirty && !t_paint_damage &&
+           !s.windowSizeMoving && !s.showFps && !s.shot.active && !s.menushot &&
+           !hc && s.backdropActive && s.compositor.UsesTransparentComposition() &&
+           !s.safeMode && EffectiveWindowEffect(s.appPrefs) == ui::WindowEffect::LiquidGlass &&
+           !AppMotion(s) && !s.notification_toast.IsVisible() &&
+           !s.hoverPreview.visible && s.hoverPreview.dwell_row < 0 &&
+           s.renameIndex < 0 && !s.addressEditing && !s.filterEditing &&
+           s.tagRenameId.empty() && s.workspaceRenameRoot.empty() &&
+           !(s.menu && s.menu->IsOpen()) &&
+           !s.switcher.IsOpen() && !s.overview.open && !s.tabMru.IsOpen() &&
+           !s.undoHistoryOpen && s.tooltipText.empty() && s.teachTip < 0 &&
+           !s.dragFilesOver && !s.tabDragging && !s.splitterDragging &&
+           !s.scrollbarDragging && !s.columnResizing && !s.sidebarResizing &&
+           !s.detailsPanelResizing && !s.paneSizeDragging &&
+           s.dragLanding.names.empty() && s.leavingPaths.empty() &&
+           s.tabTracks.empty() && s.chipTracks.empty() &&
+           s.detailsPreviewFoldStart == 0 &&
+           !s.trayView.open && !s.trayCompare && !s.trayDrag.active &&
+           !s.contentDrop && !s.dragGhost.on && s.dropBadge.empty() &&
+           !s.listSelection.BandActive();
+}
+
+static void RecordFrameFps(AppState& s, std::chrono::steady_clock::time_point t1) {
+    using secs = std::chrono::duration<double>;
+    constexpr double kIdleGap = 0.25, kWindow = 1.0, kMinSpan = 0.05;
+    if (!s.fpsWindow.empty() && secs(t1 - s.fpsWindow.back()).count() > kIdleGap)
+        s.fpsWindow.clear();
+    s.fpsWindow.push_back(t1);
+    while (s.fpsWindow.size() > 2 && secs(t1 - s.fpsWindow.front()).count() > kWindow)
+        s.fpsWindow.pop_front();
+    const double span = secs(t1 - s.fpsWindow.front()).count();
+    if (s.fpsWindow.size() >= 3 && span >= kMinSpan)
+        s.lastFps = static_cast<double>(s.fpsWindow.size() - 1) / span;
+    s.lastFrameTime = t1;
+}
+
 void Render(AppState& s) {
     if (t_render_depth > 0) {
         DeferFrame(s.hwnd);
@@ -637,6 +689,37 @@ void Render(AppState& s) {
     const bool system_high_contrast = ui::IsHighContrast();
     ui::TextContrastScope text_contrast_scope(system_high_contrast, !ui::TextOptimizationBaselineForTest());
     bool hc = s.shot_high_contrast || system_high_contrast;
+    const D2D1_RECT_F rect = D2D1::RectF(0, 0, static_cast<float>(s.compositor.Width()),
+                                         static_cast<float>(s.compositor.Height()));
+    const bool suppress_frame_copy = !s.shot.active && !s.menushot && !s.safeMode &&
+        !hc && EffectiveWindowEffect(s.appPrefs) == ui::WindowEffect::LiquidGlass && !ui::DrawsOwnCorners();
+    s.compositor.SetFrameCopySuppressed(suppress_frame_copy);
+    const bool retain_underlay = CanRetainUnderlayForeground(s, hc);
+    if (retain_underlay &&
+        s.renderer.TryRenderUnderlayFastPath(rect, s.darkMode, EffectiveWindowGlass(s.appPrefs))) {
+        const HRESULT end_hr = dc->EndDraw();
+        const auto draw_end = std::chrono::steady_clock::now();
+        s.timing.draw_ms = std::chrono::duration<double, std::milli>(draw_end - draw_start).count();
+        if (end_hr == D2DERR_RECREATE_TARGET || end_hr == DXGI_ERROR_DEVICE_REMOVED ||
+            end_hr == DXGI_ERROR_DEVICE_RESET || end_hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR) {
+            s.compositor.NotifyDeviceLost(end_hr);
+            return;
+        }
+        const auto present_start = std::chrono::steady_clock::now();
+        s.compositor.Present(nullptr, /*skip_frame_copy=*/true);
+#if defined(PULSE_WITH_SELFTEST) || defined(PULSE_WITH_TEST_HOOKS)
+        app::startup_perf_probe::Presented(s.hwnd);
+#endif
+        const auto present_end = std::chrono::steady_clock::now();
+        s.timing.present_ms = std::chrono::duration<double, std::milli>(present_end - present_start).count();
+        const auto t1 = std::chrono::steady_clock::now();
+        app::hang::EndFrame(sampled_frame_scope.id);
+        sampled_frame_scope.id = 0;
+        s.lastFrameMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        RecordFrameFps(s, t1);
+        return;
+    }
+
     ui::Theme theme = hc ? ui::MakeHighContrastTheme() : ui::MakeTheme(s.darkMode, s.accentColor);
 
     // The staging tray steps once per frame painted, so motion a click or a
@@ -667,7 +750,6 @@ void Render(AppState& s) {
     vm.backdrop_enabled = !hc && s.compositor.UsesTransparentComposition() && s.backdropActive;
     vm.pane.hover_index = s.hoverRow;
 
-    D2D1_RECT_F rect = D2D1::RectF(0, 0, (float)s.compositor.Width(), (float)s.compositor.Height());
     ui::HoverPreviewView hover_card;
     const auto hover_model_start = std::chrono::steady_clock::now();
     FillHoverPreviewView(s, vm, hover_card);
@@ -689,6 +771,8 @@ void Render(AppState& s) {
     s.renderer.SetFrameDamage(partial ? &damage : nullptr);
     if (partial) dc->PushAxisAlignedClip(damage, D2D1_ANTIALIAS_MODE_ALIASED);
     dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+    const bool had_fg_cache = s.renderer.HasFgCache();
+    s.renderer.SetUnderlayOnlyFrame(retain_underlay && !partial);
     const auto scene_start = std::chrono::steady_clock::now();
     s.renderer.Render(vm, rect, theme);
     const auto scene_end = std::chrono::steady_clock::now();
@@ -735,8 +819,14 @@ void Render(AppState& s) {
         hidden_frame[0] == L'1';
     // An occluded flip chain advances to an unpainted buffer after Present.
     HRESULT presented_hr = S_FALSE;
-    if (!hidden_capture) presented_hr = s.compositor.Present(partial ? &damage_px : nullptr);
+    if (!hidden_capture) presented_hr = s.compositor.Present(partial ? &damage_px : nullptr, retain_underlay);
     else s.compositor.ForceFullFrame();
+    if (!partial && SUCCEEDED(end_hr)) s.uiDirty = false;
+    const bool has_fg_cache = s.renderer.HasFgCache();
+    if (!had_fg_cache && has_fg_cache && s.hwnd)
+        SetTimer(s.hwnd, kTimerFgCacheIdle, 1500, nullptr);
+    else if (had_fg_cache && !has_fg_cache && s.hwnd)
+        KillTimer(s.hwnd, kTimerFgCacheIdle);
     if (!app::ExplorerNavigationLease::FrameSucceeded(end_hr, presented_hr, hidden_capture))
         trace_explorer_frame_failure(end_hr, presented_hr, hidden_capture);
     CompleteExplorerFrame(s, explorer_frame, app::ExplorerNavigationLease::FrameSucceeded(end_hr, presented_hr, hidden_capture));
@@ -910,19 +1000,7 @@ void Render(AppState& s) {
     // paints reported the idle gap as "1 FPS" and back-to-back paints as
     // thousands. An idle gap restarts the window instead of being averaged in,
     // and the value only updates once the window spans enough frames.
-    {
-        using secs = std::chrono::duration<double>;
-        constexpr double kIdleGap = 0.25, kWindow = 1.0, kMinSpan = 0.05;
-        if (!s.fpsWindow.empty() && secs(t1 - s.fpsWindow.back()).count() > kIdleGap)
-            s.fpsWindow.clear();
-        s.fpsWindow.push_back(t1);
-        while (s.fpsWindow.size() > 2 && secs(t1 - s.fpsWindow.front()).count() > kWindow)
-            s.fpsWindow.pop_front();
-        const double span = secs(t1 - s.fpsWindow.front()).count();
-        if (s.fpsWindow.size() >= 3 && span >= kMinSpan)
-            s.lastFps = static_cast<double>(s.fpsWindow.size() - 1) / span;
-    }
-    s.lastFrameTime = t1;
+    RecordFrameFps(s, t1);
     // Motion started or still running: the next frames follow the display
     // clock instead of the 16 ms UI timer (see WM_FRAME_PUMP).
     if (s.framePump.Running()) {
@@ -1251,7 +1329,7 @@ static void ExitPulse(AppState& s) {
     if (self && IsWindow(self)) DestroyWindow(self);
 }
 
-static LRESULT HandleSystemBroadcast(AppState& s, app::SystemBroadcast kind, WPARAM wParam) {
+static LRESULT HandleSystemBroadcast(AppState& s, app::SystemBroadcast kind, WPARAM wParam, LPARAM payload) {
     switch (kind) {
     case app::SystemBroadcast::Theme:
         {
@@ -1274,15 +1352,19 @@ static LRESULT HandleSystemBroadcast(AppState& s, app::SystemBroadcast kind, WPA
     case app::SystemBroadcast::KnownFolders:
         RequestSidebarRefresh(s, true);
         return 0;
-    case app::SystemBroadcast::Volumes:
-        app::InvalidateDriveEjectableCache();
-        fs::InvalidateDriveKindCache();
-        s.index.RefreshVolumesAsync();
-        // The sidebar model is built once, so rebuild it here instead of
-        // waiting for a language switch or a restart.
-        RefreshSidebarModel(s);
-        app::ForEachWindowSharingCore(s, [](AppState& window) { InvalidateRect(window.hwnd, nullptr, FALSE); });
-        return 0;
+    case app::SystemBroadcast::VolumeInventory:
+        RequestSidebarRefresh(s, true);
+        return TRUE;
+    case app::SystemBroadcast::Volumes: {
+        const DWORD letters = app::BroadcastVolumeLetters(payload);
+        if (wParam == DBT_DEVICEREMOVEPENDING || wParam == DBT_DEVICEQUERYREMOVEFAILED) {
+            HandleExternalDismount(s, letters, wParam == DBT_DEVICEREMOVEPENDING);
+            return TRUE;
+        }
+        ApplyVolumePresenceChange(s, wParam == DBT_DEVICEREMOVECOMPLETE ? letters : 0,
+                                 wParam == DBT_DEVICEARRIVAL ? letters : 0);
+        return TRUE;
+    }
     case app::SystemBroadcast::Devices:
         // Listed on the device thread after 500 ms of quiet (device_registry.h).
         app::DeviceRegistry::Instance().OnDevicesBroadcast();
@@ -1349,6 +1431,68 @@ static bool IsUiActivityMessage(UINT msg) {
            msg == WM_MOUSELEAVE || msg == WM_NCMOUSELEAVE || msg == WM_PAINT ||
            msg == WM_SETFOCUS || msg == WM_KILLFOCUS || msg == WM_ACTIVATE ||
            msg == WM_SIZE || msg == WM_CAPTURECHANGED || msg == WM_DPICHANGED;
+}
+
+// Allowlist of messages that never mutate UI state: anything else marks
+// AppState::uiDirty so retained foreground UI never displays a stale frame.
+static bool IsUnderlayQuietMessage(UINT msg, WPARAM wParam) {
+    if (msg == ui::kWindowUnderlayFrame) return true;
+    if (msg == WM_PAINT) return t_underlay_paint;
+    if (msg == WM_TIMER) {
+        return wParam == ui::kWindowUnderlayPoll ||
+               wParam == kTimerUi ||
+               wParam == kTimerGlassIdleTrim ||
+               wParam == kTimerFgCacheIdle;
+    }
+    switch (msg) {
+    case WM_ERASEBKGND:
+    case WM_NCHITTEST:
+    case WM_SETCURSOR:
+    case WM_GETTEXT:
+    case WM_GETTEXTLENGTH:
+    case WM_GETICON:
+    case WM_GETOBJECT:
+    case WM_GETMINMAXINFO:
+    case WM_NCCALCSIZE:
+    case WM_WINDOWPOSCHANGING:
+    case WM_NCPAINT:
+    case 0x00AE: // WM_NCUAHDRAWCAPTION
+    case 0x00AF: // WM_NCUAHDRAWFRAME
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void RepaintWindowUnderlay(AppState& s, HWND hwnd) {
+    if (!IsWindowVisible(hwnd) || IsIconic(hwnd) ||
+        EffectiveWindowEffect(s.appPrefs) != ui::WindowEffect::LiquidGlass) {
+        return;
+    }
+    MSG coalesced{};
+    while (PeekMessageW(&coalesced, hwnd, ui::kWindowUnderlayFrame, ui::kWindowUnderlayFrame, PM_REMOVE)) {}
+    if (t_render_depth > 0) {
+        DeferFrame(hwnd);
+        return;
+    }
+    if (WindowCloaked(hwnd)) {
+        s.renderer.PauseWindowUnderlay(hwnd);
+        SetTimer(hwnd, kTimerCloakPoll, kCloakPollMs, nullptr);
+        return;
+    }
+    if (GetUpdateRect(hwnd, nullptr, FALSE)) s.uiDirty = true;
+    const double since_frame_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - s.lastFrameTime).count();
+    if (app::YieldAnimationToInput(HIWORD(GetQueueStatus(QS_INPUT)) != 0, since_frame_ms)) {
+        s.uiDirty = true;
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return;
+    }
+    s.underlayOnlyRepaint = !s.uiDirty;
+    t_underlay_paint = true;
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    t_underlay_paint = false;
+    s.underlayOnlyRepaint = false;
 }
 
 static void NoteUiActivity(AppState& s, HWND hwnd, bool visible) {
@@ -1513,8 +1657,8 @@ static bool RouteUserShortcut(AppState& s, HWND hwnd, UINT msg, WPARAM wParam, L
     g_shortcut_eat_char = false;
     if (g_shortcut_remap_depth > 0 || s.settings.global_search_hotkey_capturing()) return false;
     if (app::IsModifierKey(static_cast<UINT>(wParam))) return false;
-    const app::KeyRoute route = app::RouteKey(app::ActiveKeymap(),
-        app::CurrentChord(static_cast<UINT>(wParam)), lParam);
+    const app::KeyChord chord = app::CurrentChord(static_cast<UINT>(wParam));
+    const app::KeyRoute route = app::RouteKey(app::ActiveKeymap(), chord, lParam);
     if (route.action >= app::KeyAction::ArrangeSideBySide && route.action <= app::KeyAction::ArrangeCascade) {
         const int layout=static_cast<int>(route.action)-static_cast<int>(app::KeyAction::ArrangeSideBySide);
         ArrangeWindows(s,static_cast<app::WindowArrangeLayout>(layout));
@@ -1525,6 +1669,15 @@ static bool RouteUserShortcut(AppState& s, HWND hwnd, UINT msg, WPARAM wParam, L
     if (route.kind == app::KeyRoute::Pass) return false;
     g_shortcut_eat_char = true;
     if (route.kind == app::KeyRoute::Swallow) {
+        if (!s.addressEditing && !s.addressSearching && !s.filterEditing &&
+            s.renameIndex < 0 && s.tagRenameId.empty() &&
+            (GetFocus() == hwnd || GetFocus() == nullptr) &&
+            app::ActiveKeymap().Find(chord).is_extension()) {
+            if (extensions::native::HandleContributedShortcut(s, wParam)) {
+                ClampScroll(s);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+        }
         result = 0;
         return true;
     }
@@ -1591,6 +1744,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
     }
     pulse::app::startup_trace::MessageScope trace_message(msg);
     AppState* s = GetAppState(hwnd);
+    if (s && !IsUnderlayQuietMessage(msg, wParam)) s->uiDirty = true;
     if (msg && msg == pulse::ArchivePluginMigrationNoticeMessage()) {
         if (s && pulse::IsArchivePluginMigrationNoticeTarget(hwnd, wParam)) {
             s->notification_toast.Show(hwnd, l10n::Get(l10n::StringId::ArchivePluginMigrationTitle),
@@ -1612,7 +1766,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
     }
     if (s && msg != 0 && msg == app::UpdateShutdownMessage())
         return CloseForUpdate(*s);
-    if (s && IsUiActivityMessage(msg) && !(msg == WM_PAINT && t_pump_paint))
+    if (s && IsUiActivityMessage(msg) && !(msg == WM_PAINT && (t_pump_paint || t_underlay_paint)))
         NoteUiActivity(*s, hwnd, IsWindowVisible(hwnd) && !IsIconic(hwnd));
     if (s && s->notification_toast.HandleMessage(hwnd, msg, wParam, lParam)) return 0;
     if (s && extensions::native::HandleWorkbenchActionMessage(hwnd, msg, wParam)) return 0;
@@ -1678,6 +1832,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         pulse::app::startup_trace::Mark("wm_create");
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(s));
         s->hwnd = hwnd;
+        s->detailsPreview.NotifyEmbeddedOwnerActive(GetForegroundWindow() == hwnd);
         const HRESULT taskbar_identity = pulse::app_identity::SetWindow(hwnd, pulse::app_runtime_paths::StableEntryPath());
         pulse::diagnostics::runtime::Event("taskbar_identity", {{"hresult", static_cast<uint32_t>(taskbar_identity)}},
             FAILED(taskbar_identity) ? pulse::diagnostics::runtime::Level::Error : pulse::diagnostics::runtime::Level::Info);
@@ -1916,6 +2071,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         ui::typography::SetTextRenderMode(static_cast<ui::typography::TextRenderMode>(s->appPrefs.text_render));
         s->compositor.UpdateTextRenderingParams(nullptr);
         s->renderer.SetSidebarWidthDip(static_cast<float>(s->appPrefs.sidebar_width));
+        s->renderer.SetSearchBarWidth(static_cast<float>(s->appPrefs.ui_search_width));
         s->renderer.SetVerticalTabs(s->appPrefs.vertical_tabs);
         s->renderer.SetSidebarCollapsed(s->appPrefs.sidebar_collapsed);
         s->renderer.SetTrayIconDip(static_cast<float>(s->appPrefs.tray_icon_size));
@@ -2143,11 +2299,23 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
                 auto* st = GetAppState(hwnd);
                 return st ? ResolveVirtualFileDrop(*st, names, pt, keys, allowed) : DROPEFFECT_NONE;
             };
-            dcb.virtual_drop = [hwnd](const std::vector<std::wstring>& names, std::vector<FILEDESCRIPTORW> files,
+            dcb.virtual_drop = [hwnd](const std::vector<std::wstring>& names, std::vector<VirtualDropItem> items,
                                      IDataObject* data, POINT pt, DWORD keys, DWORD allowed) {
                 auto* st = GetAppState(hwnd);
-                return st ? ExecuteVirtualFileDrop(*st, names, std::move(files), data, pt, keys, allowed)
+                return st ? ExecuteVirtualFileDrop(*st, names, std::move(items), data, pt, keys, allowed)
                           : DROPEFFECT_NONE;
+            };
+            dcb.bandizip_fast_drag_over = [hwnd](POINT pt, DWORD keys, DWORD allowed) {
+                auto* st = GetAppState(hwnd);
+                return st ? ResolveBandizipFastDrop(*st, pt, keys, allowed) : DROPEFFECT_NONE;
+            };
+            dcb.bandizip_fast_drop = [hwnd](POINT pt, DWORD keys, DWORD allowed) -> std::wstring {
+                auto* st = GetAppState(hwnd);
+                return st ? ExecuteBandizipFastDrop(*st, pt, keys, allowed) : std::wstring();
+            };
+            dcb.resolve_direct_drop_folder = [hwnd](POINT pt, DWORD keys, DWORD allowed) -> std::wstring {
+                auto* st = GetAppState(hwnd);
+                return st ? ResolveDirectDropFolder(*st, pt, keys, allowed) : std::wstring();
             };
             s->dropTarget = new ui::WindowDropTarget(hwnd, std::move(dcb));
             // Registered from WM_REGISTER_DROP_TARGET, after the first frame:
@@ -2463,6 +2631,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             SWP_NOZORDER | SWP_NOACTIVATE);
         s->compositor.RecreateTextFormats(s->scale);
         s->renderer.SetScale(s->scale);
+        if (s->menu) s->menu->SetScale(s->scale);
         if (s->editFont) {
             DeleteObject(s->editFont);
             s->editFont = nullptr;
@@ -2489,16 +2658,34 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
     case WM_DEVICECHANGE:
     case WM_QUERYENDSESSION:
     case WM_ENDSESSION: {
+        if (s && msg == WM_SETTINGCHANGE && wParam == SPI_SETDESKWALLPAPER &&
+            EffectiveWindowEffect(s->appPrefs) == ui::WindowEffect::LiquidGlass &&
+            EffectiveThemeMaterial(s->appPrefs, s->darkMode).background_image.empty()) {
+            s->renderer.InvalidateWallpaper();
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
         // Every top-level window receives these; the host handles them once
         // for all windows (HandleSystemBroadcast). Only without a host (tests,
         // probes) does the window handle them itself.
         const auto kind = app::ClassifySystemBroadcast(msg, wParam, lParam);
         if (s && kind != app::SystemBroadcast::None && ServiceWindow(*s) == hwnd)
-            return HandleSystemBroadcast(*s, kind, wParam);
+            return HandleSystemBroadcast(*s, kind, wParam, lParam);
         return msg == WM_QUERYENDSESSION ? TRUE : 0;
     }
 
+    case ui::kWindowUnderlayFrame:
+        if (s) RepaintWindowUnderlay(*s, hwnd);
+        return 0;
     case WM_SHOWWINDOW:
+        if (s && !wParam) {
+            KillTimer(hwnd, kTimerGlassIdleTrim);
+            KillTimer(hwnd, kTimerFgCacheIdle);
+            s->uiDirty = true;
+            if (!s->shot.active && !s->menushot && !HiddenFrameBaselineForTest())
+                s->renderer.OnMinimize(hwnd);
+            else
+                s->renderer.PauseWindowUnderlay(hwnd);
+        }
         // Sent before the window becomes visible; restore full rate right away.
         if (s && wParam && !IsIconic(hwnd)) {
             NoteUiActivity(*s, hwnd, true);
@@ -2527,6 +2714,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         break;
 
     case WM_ACTIVATE:
+        if (s) s->detailsPreview.NotifyEmbeddedOwnerActive(LOWORD(wParam) != WA_INACTIVE);
         if (s && LOWORD(wParam) == WA_INACTIVE) {
             CancelButtonPress(*s);
             CancelFileClick(*s);
@@ -2577,17 +2765,30 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
 
     case WM_MOVE:
         if (s) {
-            s->compositor.UpdateTextRenderingParams(
-                MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
+            // DWM moves the existing surface. Successful monitor changes
+            // invalidate in UpdateTextRenderingParams; a translation alone
+            // has not changed any client pixels. Keep the retry on failure.
+            if (!s->compositor.UpdateTextRenderingParams(
+                    MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)))
+                InvalidateRect(hwnd, nullptr, FALSE);
+            PlaceLayoutSheet(*s);
         }
-        InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
 
     case WM_SIZE: {
+        if (s && wParam == SIZE_MINIMIZED) {
+            KillTimer(hwnd, kTimerGlassIdleTrim);
+            KillTimer(hwnd, kTimerFgCacheIdle);
+            s->uiDirty = true;
+            s->renderer.OnMinimize(hwnd);
+        }
         if (s) {
             if (wParam == SIZE_MINIMIZED) s->detailsPreview.Close();
             s->compositor.Resize(LOWORD(lParam), HIWORD(lParam));
             s->maximized = (wParam == SIZE_MAXIMIZED);
+            if (wParam != SIZE_MINIMIZED && !s->windowSizeMoving) {
+                SetTimer(hwnd, kTimerGlassIdleTrim, 800, nullptr);
+            }
             if (wParam == SIZE_MINIMIZED && !HiddenFrameBaselineForTest()) {
                 s->framePump.Disarm();
                 SyncUiTimerRate(*s, hwnd, false);
@@ -2597,6 +2798,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             if (s->filterEditing && !s->filterFocusPending) LayoutFilterEditor(*s);
             if (!s->tagRenameId.empty()) LayoutTagRenameOverlay(*s);
         if (!s->workspaceRenameRoot.empty()) LayoutWorkspaceRenameOverlay(*s);
+            if (wParam != SIZE_MINIMIZED) PlaceLayoutSheet(*s);
             ClampScroll(*s);
             InvalidateRect(hwnd, nullptr, FALSE);
         }
@@ -2736,6 +2938,9 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
     case WM_VFS_UNDO:
         if (s) HandleVfsUndo(*s);
         return 0;
+    case WM_THEME_TRIAL:
+        if (s) EndThemeTrial(*s, wParam != 0);
+        return 0;
 
     case WM_TRAY_UNDO:
     case WM_TRAY_OPEN_DEST:
@@ -2783,7 +2988,13 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
 
     case WM_ENTERSIZEMOVE:
         if (g_hang_sizemove_windows.insert(hwnd).second) app::hang::PushModalPause();
-        if (s) BeginWindowMove(*s);  // a title-bar drag may end on another window's strip (M6c)
+        if (s) {
+            s->windowSizeMoving = true;
+            s->uiDirty = true;
+            KillTimer(hwnd, kTimerGlassIdleTrim);
+            s->renderer.SetWindowDragging(true);
+            BeginWindowMove(*s);  // a title-bar drag may end on another window's strip (M6c)
+        }
         break;
 
     case WM_MOVING:
@@ -2792,7 +3003,13 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
 
     case WM_EXITSIZEMOVE:
         if (g_hang_sizemove_windows.erase(hwnd)) app::hang::PopModalPause();
-        if (s) EndWindowMove(*s);
+        if (s) {
+            s->windowSizeMoving = false;
+            s->uiDirty = true;
+            s->renderer.SetWindowDragging(false);
+            SetTimer(hwnd, kTimerGlassIdleTrim, 800, nullptr);
+            EndWindowMove(*s);
+        }
         break;
 
     case WM_ENTERMENULOOP:
@@ -2889,6 +3106,29 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
     }
 
     case WM_TIMER: {
+        if (wParam == ui::kWindowUnderlayPoll) {
+            if (!s || !IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+                if (s) s->renderer.PauseWindowUnderlay(hwnd);
+            } else if (s->renderer.WindowUnderlayChanged(hwnd)) {
+                RepaintWindowUnderlay(*s, hwnd);
+            }
+            return 0;
+        }
+        if (s && wParam == kTimerGlassIdleTrim) {
+            KillTimer(hwnd, kTimerGlassIdleTrim);
+            s->renderer.TrimGlassCaches();
+            return 0;
+        }
+        if (s && wParam == kTimerFgCacheIdle) {
+            const uint64_t remaining = s->renderer.FgCacheIdleRemainingMs(ui::motion::NowMs());
+            if (remaining == 0u) {
+                KillTimer(hwnd, kTimerFgCacheIdle);
+                s->renderer.ReleaseFgCache();
+            } else {
+                SetTimer(hwnd, kTimerFgCacheIdle, static_cast<UINT>(remaining), nullptr);
+            }
+            return 0;
+        }
         if (wParam == kTimerTaskPillDeadline) {
             KillTimer(hwnd, kTimerTaskPillDeadline);
             // Re-evaluate the current task on expiry; replacement tasks never
@@ -3004,6 +3244,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             }
             if (s->mediaResortWaiting) s->mediaResortWaiting = ResortForMediaProps(*s);
             if (DrainDirNotifies(*s)) {
+                s->uiDirty = true;
                 s->uiTimerPacer.NoteActivity(GetTickCount64());
                 SyncUiTimerRate(*s, hwnd, IsWindowVisible(hwnd) && !IsIconic(hwnd));
             }
@@ -3011,12 +3252,44 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             if (const uint64_t ext_columns = app::ExtensionColumnsRevision();
                 ext_columns != s->extensionColumnsRevision) {
                 s->extensionColumnsRevision = ext_columns;
+                s->extensionResortWaiting = true;
+                dirty = true;
+            }
+            if (s->extensionResortWaiting) s->extensionResortWaiting = ResortForExtensionColumns(*s);
+            // Extension VFS sidebar mounts changed.
+            if (const uint64_t ext_vfs = app::ExtensionVfsRevision();
+                ext_vfs != s->extensionVfsRevision) {
+                s->extensionVfsRevision = ext_vfs;
                 dirty = true;
             }
             // Plugin status-bar items (pulse.statusbar) were added, changed or removed.
             if (const uint64_t ext_status = ::pulse::extensions::statusbar::Registry::Instance().Revision();
                 ext_status != s->extensionStatusRevision) {
                 s->extensionStatusRevision = ext_status;
+                dirty = true;
+            }
+            // Extension item/details decorators (pulse.decorators) arrived or changed.
+            if (const uint64_t ext_deco = app::ExtensionDecoratorsRevision();
+                ext_deco != s->extensionDecoratorsRevision) {
+                s->extensionDecoratorsRevision = ext_deco;
+                dirty = true;
+            }
+            // Extension sidebar sections/items/badges (pulse.sidebar) changed.
+            if (const uint64_t ext_sidebar = ::pulse::extensions::sidebar::Registry::Instance().Revision();
+                ext_sidebar != s->extensionSidebarRevision) {
+                s->extensionSidebarRevision = ext_sidebar;
+                dirty = true;
+            }
+            // Multi-plugin extension dock tabs changed.
+            if (const uint64_t ext_dock = ::pulse::extensions::native::DockContainer::Instance().GlobalRevision();
+                ext_dock != s->extensionDockRevision) {
+                s->extensionDockRevision = ext_dock;
+                dirty = true;
+            }
+            // Icon theme async SVGs or active icon theme changed.
+            if (const uint64_t icon_theme_rev = s->core.render_caches.icon_themes.Revision();
+                icon_theme_rev != s->iconThemeRevision) {
+                s->iconThemeRevision = icon_theme_rev;
                 dirty = true;
             }
             // Sync states of on-screen cloud rows came back: repaint once.
@@ -3026,6 +3299,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
                 dirty = true;
             }
             const ULONGLONG now = GetTickCount64();
+            if (s->core.drive_eject) ExpireExternalDismounts(*s, now);
             TickUpdates(*s, now);
             TickQuickPreviewSelection(*s, now);
             SyncDetailsPreview(*s);
@@ -3198,6 +3472,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             }
             MaintainTrayHibernation(*s);
             if (dirty) {
+                s->uiDirty = true;
                 s->uiTimerPacer.NoteActivity(GetTickCount64());
                 s->core.sessionActivity = GetTickCount64();  // hidden windows get no paint
                 InvalidateRect(hwnd, nullptr, FALSE);
@@ -3230,7 +3505,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             return TRUE;
         }
         if (s->detailsPanelResizing || hit.region == ui::HitTestResult::DetailsResize) {
-            SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
+            SetCursor(LoadCursorW(nullptr, s->renderer.DetailsAtBottom() ? IDC_SIZENS : IDC_SIZEWE));
             return TRUE;
         }
         if (s->columnResizing || hit.region == ui::HitTestResult::ColumnDivider ||
@@ -3260,7 +3535,10 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             hit.region == ui::HitTestResult::StatusHintAction ||
             hit.region == ui::HitTestResult::StatusBarGit ||
             (hit.region == ui::HitTestResult::StatusBarExtension &&
-             ::pulse::extensions::statusbar::Registry::Instance().VisibleClickable(hit.index)) ||
+             ::pulse::extensions::statusbar::Registry::Instance().VisibleClickable(
+                 ::pulse::extensions::statusbar::WindowKeyFromHandle(hwnd), hit.index)) ||
+            hit.region == ui::HitTestResult::ExtensionDockTab ||
+            hit.region == ui::HitTestResult::ExtensionDockTabClose ||
             hit.region == ui::HitTestResult::DetailsGitOpen ||
             hit.region == ui::HitTestResult::DetailsGitStage ||
             hit.region == ui::HitTestResult::DetailsGitDiscard ||
@@ -4122,6 +4400,12 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             if (s->pane) if (auto* tab = s->pane->ActiveTab()) ApplyArrivalSelection(*s, *s->pane, *tab, true);
         }
         return 0;
+    case kVirtualDropDoneMessage: {
+        auto* payload = reinterpret_cast<VirtualDropDonePayload*>(lParam);
+        if (s && payload) CompleteVirtualFileDrop(*s, payload->ok, payload->destination, payload->top_level);
+        delete payload;
+        return 0;
+    }
     case WM_SHOW_RELEASE_NOTES:
         if (s) ShowReleaseNotes(*s);
         return 0;
@@ -4301,6 +4585,9 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         if (s) UndoWorkspaceRemoval(*s);
         return 0;
     case WM_DESTROY: {
+        KillTimer(hwnd, kTimerGlassIdleTrim);
+        KillTimer(hwnd, kTimerFgCacheIdle);
+        if (s) s->renderer.PauseWindowUnderlay(hwnd);
         ReleaseHangModalPausesForWindow(hwnd);
         extensions::native::StopPackageMonitoring(hwnd);
         extensions::native::ReleasePackageOwner(hwnd);
@@ -4515,8 +4802,14 @@ bool WaitForShotReady(AppState& s) {
                     if (shown->EntryAt(i).name != pick) continue;
                     shot_selected = true;
                     shown->SelectIndices({static_cast<int>(i)});
-                    s.showDetailsPanel = true;
-                    s.renderer.SetDetailsPanelVisible(true);
+                    // PULSE_TEST_SHOT_DETAILS=0 keeps the panel as the layout has it.
+                    wchar_t details[4]{};
+                    const bool open_details = GetEnvironmentVariableW(L"PULSE_TEST_SHOT_DETAILS", details, 4) == 0 ||
+                                              details[0] != L'0';
+                    if (open_details) {
+                        s.showDetailsPanel = true;
+                        s.renderer.SetDetailsPanelVisible(true);
+                    }
                     if (GetEnvironmentVariableW(L"PULSE_TEST_SHOT_DOWNLOAD", nullptr, 0) > 0) {
                         std::wstring full = shown->current_path;
                         if (!full.empty() && full.back() != L'\\') full += L'\\';
@@ -4606,6 +4899,90 @@ void StageTagShotStates(AppState& state) {
             }
         }
     }
+}
+
+// Verification hook: PULSE_SHOT_LAYOUT_PANEL=<png> opens the 界面 panel after
+// the window shot and writes the panel (its shadow border included) there.
+static void SaveShotLayoutPanel(AppState& state) {
+    wchar_t path[MAX_PATH]{};
+    if (!GetEnvironmentVariableW(L"PULSE_SHOT_LAYOUT_PANEL", path, ARRAYSIZE(path))) return;
+    ToggleLayoutPanel(state);
+    MSG msg{};
+    for (int i = 0; i < 10; ++i) {
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        Sleep(30);
+    }
+    const bool saved = state.layoutPanel && state.layoutPanel->SaveSnapshot(path);
+    if (!saved) DeleteFileW(path);
+    if (state.layoutPanel) state.layoutPanel->Hide();
+}
+
+// Verification hook: PULSE_SHOT_THEME_APPLY=<png> opens 应用主题包 for the first
+// installed theme pack, writes the dialog there and cancels it.
+static void SaveShotThemeApply(AppState& state) {
+    wchar_t path[MAX_PATH]{};
+    if (!GetEnvironmentVariableW(L"PULSE_SHOT_THEME_APPLY", path, ARRAYSIZE(path))) return;
+    const auto themes = InstalledThemes();
+    if (themes.empty()) return;
+    const std::wstring out = path;
+    AskApplyThemePack(state, themes.front().key, [out](HWND dialog) {
+        if (!dialog) return;
+        if (!ui::SaveConfirmDialogFrame(dialog, out)) DeleteFileW(out.c_str());
+        PostMessageW(dialog, WM_CLOSE, 0, 0);
+    });
+}
+
+// Verification hook: PULSE_SHOT_THEME_PANEL=<png> opens the 主题 flyout
+// (PULSE_SHOT_THEME_PANEL_TAB=1: on 微调) and writes it there.
+static void SaveShotThemePanel(AppState& state) {
+    wchar_t path[MAX_PATH]{};
+    if (!GetEnvironmentVariableW(L"PULSE_SHOT_THEME_PANEL", path, ARRAYSIZE(path))) return;
+    wchar_t tab[8]{};
+    if (GetEnvironmentVariableW(L"PULSE_SHOT_THEME_PANEL_TAB", tab, ARRAYSIZE(tab))) state.themePanelTab = _wtoi(tab);
+    ToggleThemePanel(state);
+    MSG msg{};
+    for (int i = 0; i < 10; ++i) {
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        Sleep(30);
+    }
+    const bool saved = state.themePanel && state.themePanel->SaveSnapshot(path);
+    if (!saved) DeleteFileW(path);
+    if (state.themePanel) state.themePanel->Hide();
+}
+
+// Verification hook: PULSE_SHOT_LAYOUT_SHEET=<png> opens the 编辑布局 sheet after
+// the window shot and writes the sheet there (its card at LayoutSheetBounds,
+// PULSE_SHOT_LAYOUT_SHEET_SCROLL=<px> wheels its body down first).
+static void SaveShotLayoutSheet(AppState& state) {
+    wchar_t path[MAX_PATH]{};
+    if (!GetEnvironmentVariableW(L"PULSE_SHOT_LAYOUT_SHEET", path, ARRAYSIZE(path))) return;
+    ToggleLayoutSheet(state);
+    wchar_t scroll[16]{};
+    if (state.layoutSheet && GetEnvironmentVariableW(L"PULSE_SHOT_LAYOUT_SHEET_SCROLL", scroll, ARRAYSIZE(scroll))) {
+        const int px = _wtoi(scroll);
+        if (HWND sheet = FindWindowExW(nullptr, nullptr, L"PulseLayoutPanel", nullptr)) {
+            for (HWND w = sheet; w; w = FindWindowExW(nullptr, w, L"PulseLayoutPanel", nullptr))
+                if (IsWindowVisible(w) && GetWindow(w, GW_OWNER) == state.hwnd)
+                    for (int i = 0; i < px / 48; ++i) SendMessageW(w, WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-WHEEL_DELTA)), 0);
+        }
+    }
+    MSG msg{};
+    for (int i = 0; i < 10; ++i) {
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        Sleep(30);
+    }
+    const bool saved = state.layoutSheet && state.layoutSheet->SaveSnapshot(path);
+    if (!saved) DeleteFileW(path);
+    if (state.layoutSheet) state.layoutSheet->Hide();
 }
 
 // No C++ objects with destructors here: SEH (__try/__except) forbids unwinding.
@@ -4743,10 +5120,25 @@ static void StageLinkPillShot(AppState& state) {
     }
 }
 
+// Verification hook: PULSE_SHOT_UI_PROFILE=<json> applies a 界面方案 profile (a
+// layout pack's profile object) the way choosing the pack does, before the shot.
+static void StageShotUiProfile(AppState& state) {
+    wchar_t path[MAX_PATH]{};
+    if (!GetEnvironmentVariableW(L"PULSE_SHOT_UI_PROFILE", path, ARRAYSIZE(path))) return;
+    std::wstring text;
+    if (!pulse::ReadUtf8File(path, text) || text.empty()) return;
+    ApplyUiProfile(state, text);
+    WaitForShotReady(state);
+}
+
+#ifdef PULSE_WITH_SELFTEST
+#include "../bench/window_glass_shot.inc"
+#endif
 int ShotModeMain(AppState& state, HWND hwnd) {
     bool ok = false;
     __try {
         WaitForShotReady(state);
+        StageShotUiProfile(state);
         StageTagShotStates(state);
         StageSplitShot(state);
         if (state.shot_details && state.pane && state.pane->ActiveTab() &&
@@ -4813,6 +5205,14 @@ int ShotModeMain(AppState& state, HWND hwnd) {
         }
         Render(state);
         ok = state.compositor.SaveSnapshot(state.shot.output.c_str());
+#ifdef PULSE_WITH_SELFTEST
+        if (ok && state.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_WINDOW_GLASS", nullptr, 0))
+            ok = RunWindowGlassShot(state, hwnd);
+#endif
+        if (ok) SaveShotLayoutPanel(state);  // separate frame, as ApplyShotTrayAction
+        if (ok) SaveShotThemePanel(state);
+        if (ok) SaveShotThemeApply(state);
+        if (ok) SaveShotLayoutSheet(state);
     } __except (pulse::crash::ReportFatal(GetExceptionInformation(), "shot")) {
         return 2;
     }
@@ -5107,6 +5507,7 @@ int RunUiModuleAuditTest();
 #if defined(PULSE_WITH_SELFTEST) || defined(PULSE_WITH_TEST_HOOKS)
 int RunQuickPreviewAuditTest();
 int RunQuickPreviewFramePerf();
+int RunThemeDialogsProbe();
 #endif
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
@@ -5212,6 +5613,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
         return RunQuickPreviewFramePerf();
     if (__argc == 2 && wcscmp(__wargv[1], L"--quick-preview-audit") == 0)
         return RunQuickPreviewAuditTest();
+    if (__argc == 2 && wcscmp(__wargv[1], L"--theme-dialogs-probe") == 0)
+        return RunThemeDialogsProbe();
 #endif
 #ifdef PULSE_WITH_SELFTEST
     if (__argc == 2 && wcscmp(__wargv[1], L"--ui-module-audit") == 0)
@@ -5806,7 +6209,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
             }
             if (const auto kind = app::ClassifySystemBroadcast(message, wParam, lParam);
                 kind != app::SystemBroadcast::None) {
-                if (target) return HandleSystemBroadcast(*target, kind, wParam);
+                if (target) return HandleSystemBroadcast(*target, kind, wParam, lParam);
                 return message == WM_QUERYENDSESSION ? TRUE : 0;
             }
             if (message != 0 && message == app::TrayController::TaskbarCreatedMessage()) {
@@ -6166,6 +6569,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
         DestroyWindow(hwnd); ReleaseWindowStatesAtExit(); OleUninitialize(); return result;
     }
 #ifdef PULSE_WITH_TEST_HOOKS
+    wchar_t volume_report[32768]{};
+    const DWORD volume_report_chars = GetEnvironmentVariableW(L"PULSE_TEST_VOLUME_REMOVAL", volume_report, ARRAYSIZE(volume_report));
+    if (state.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", nullptr, 0) &&
+        volume_report_chars && volume_report_chars < ARRAYSIZE(volume_report)) {
+        const int result = pulse::RunVolumeRemovalLiveTest(state, volume_report);
+        DestroyWindow(hwnd); ReleaseWindowStatesAtExit(); OleUninitialize(); return result;
+    }
     std::vector<wchar_t> recycle_search_report(32768);
     if (state.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_RECYCLE_SEARCH", recycle_search_report.data(), static_cast<DWORD>(recycle_search_report.size()))) {
         const int result = pulse::RunRecycleSearchLiveTest(state, recycle_search_report.data());
@@ -6463,6 +6873,16 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
         if (state.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_BUTTON_RELEASE", button_release_output.data(), static_cast<DWORD>(button_release_output.size()))) {
             extern int RunButtonReleaseTest(AppState&, const wchar_t*);
             const int result = RunButtonReleaseTest(state, button_release_output.data());
+            if (IsWindow(hwnd)) DestroyWindow(hwnd);
+            OleUninitialize(); return result;
+        }
+        std::vector<wchar_t> tray_sidebar_output(32768);
+        if (state.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", nullptr, 0) &&
+            GetEnvironmentVariableW(L"PULSE_TEST_TRAY_SIDEBAR", tray_sidebar_output.data(),
+                                    static_cast<DWORD>(tray_sidebar_output.size()))) {
+            extern int RunTraySidebarTest(AppState&, const wchar_t*);
+            WaitForShotReady(state);
+            const int result = RunTraySidebarTest(state, tray_sidebar_output.data());
             if (IsWindow(hwnd)) DestroyWindow(hwnd);
             OleUninitialize(); return result;
         }

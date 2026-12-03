@@ -1,7 +1,9 @@
 #pragma once
 #include "manifest.h"
 #include "package_revision.h"
+#include <array>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -9,6 +11,37 @@
 namespace pulse::extensions {
 inline constexpr size_t kMaxStorePackages = 32;
 inline constexpr size_t kMaxStoreRegistryBytes = 64 * 1024;
+inline constexpr size_t kMaxIconAssetBytes = 128 * 1024;
+inline constexpr size_t kMaxWallpaperAssetBytes = 16 * 1024 * 1024;
+inline constexpr size_t kMaxTotalVisualAssetsBytes = 64 * 1024 * 1024;
+inline constexpr size_t kMaxVisualAssetFiles = 512;
+
+inline constexpr std::array<std::string_view, 1> kIconAssetExtensions = {".svg"};
+inline constexpr std::array<std::string_view, 4> kWallpaperAssetExtensions = {".png", ".jpg", ".jpeg", ".webp"};
+inline constexpr std::array<std::string_view, 5> kAllVisualAssetExtensions = {".svg", ".png", ".jpg", ".jpeg", ".webp"};
+
+// Safely resolves a package-relative asset path inside pkg_dir:
+// - Enforces forward-slash relative path, no '..', drive letter, control chars, ADS or reserved names.
+// - Rejects FILE_ATTRIBUTE_REPARSE_POINT on pkg_dir, intermediate directories, and target file.
+// - Enforces whitelisted lowercase extensions and file size in [1, max_bytes].
+// - Confirms final normalized path stays strictly inside pkg_dir.
+std::optional<std::wstring> ResolveSafePackageAssetPath(
+    const std::wstring& pkg_dir,
+    std::string_view rel,
+    std::span<const std::string_view> allowed_exts,
+    size_t max_bytes,
+    std::string* error = nullptr);
+
+// Atomically validates and reads a package-relative asset file using the same
+// non-reparse handle checks as ResolveSafePackageAssetPath (no TOCTOU reopen).
+bool ReadSafePackageAssetBytes(
+    const std::wstring& pkg_dir,
+    std::string_view rel,
+    std::span<const std::string_view> allowed_exts,
+    size_t max_bytes,
+    std::string& bytes,
+    std::string* error = nullptr);
+
 struct PackageStoreResult {
     std::vector<Manifest> packages;
     std::string error;
@@ -20,6 +53,8 @@ struct PackageStoreResult {
     std::vector<std::string> publisher_ids;
     // Aligned with packages; empty for declarations without a native runtime.
     std::vector<std::wstring> native_paths;
+    // Aligned with packages; package asset root directory when present on disk, empty otherwise.
+    std::vector<std::wstring> package_dirs;
     // Enabled unsigned packages left out because the policy requires signatures and
     // developer mode is off. Skipped per package; the store itself still loads.
     std::vector<std::string> skipped_unsigned;
@@ -43,6 +78,7 @@ struct DevelopmentPackage {
     std::string error;          // empty when loaded
     std::optional<Manifest> manifest;
     std::wstring native_path;
+    std::wstring package_dir;
 };
 std::vector<DevelopmentPackage> LoadDevelopmentPackages(const std::wstring& store_root,
     const std::vector<std::string>& taken_ids);

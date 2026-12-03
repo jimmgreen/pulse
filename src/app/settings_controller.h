@@ -42,6 +42,7 @@ enum class SettingsEffect : uint32_t {
     MenuMaterial = 1u << 14,
     SearchSwitch = 1u << 15,
     ShelfWatcher = 1u << 16,
+    LayoutMetrics = 1u << 17,  // 界面布局 › 尺寸: sidebar and search box widths
 };
 
 constexpr SettingsEffect operator|(SettingsEffect left, SettingsEffect right) noexcept {
@@ -250,6 +251,7 @@ public:
                 index::NetworkAgentClient& network, UiCallbacks callbacks);
     void ResetUi() noexcept;
     bool ui_bound() const noexcept { return prefs_ != nullptr; }
+    void GlassChoice(int hit);
     void WindowEffect(std::wstring_view effect_id);
     void AccentChoice(bool system_choice, uint32_t rgb);
     void RowHeight(int index);
@@ -294,7 +296,8 @@ public:
     void ShelfSummonPosition(int index);
     void DoubleCtrlGap(int index);   // 连按间隔: 200 / 300 / 400 ms
     // Settings sliders: 0 interface transparency (0..90), 1 wallpaper blur (0..40),
-    // 2..4 custom accent hue (0..360), saturation and lightness (0..100).
+    // 2..4 custom accent hue (0..360), saturation and lightness (0..100),
+    // 5 frame transparency, 6..8 界面布局 › 尺寸 (ui::SnapUiMetric).
     // Values apply live while dragging; EndSlider saves once.
     void BeginSlider(int which) noexcept { slider_drag_ = which; }
     int slider_drag() const noexcept { return slider_drag_; }

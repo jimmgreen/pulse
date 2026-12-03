@@ -1,4 +1,5 @@
 #include "folder_sizes_ui.h"
+#include "folder_size_label.h"
 #include "folder_size_store.h"
 #include "../fs/drive_kind.h"
 #include "app_state.h"
@@ -86,7 +87,11 @@ void FillFolderSizes(AppState& s, ui::WindowViewModel& vm) {
         // Content hits are files held in a separate paged store, not snapshot/entries.
         if (pane.loading || pane.content_results ||
             (!pane.is_file_system && !pane.is_search) || pane.is_recycle) continue;
-        const bool labels = ui::ShowsFolderSize(pane.view_mode);
+        // 图标视图 can leave a folder with its name only (list_icon_folder_size off):
+        // no size line, no click-to-count slot; a Size sort still asks below.
+        const bool icon_grid = pane.view_mode == ui::ViewMode::MediumIcons ||
+            pane.view_mode == ui::ViewMode::LargeIcons || pane.view_mode == ui::ViewMode::ExtraLargeIcons;
+        const bool labels = ui::ShowsFolderSize(pane.view_mode) && (s.appPrefs.list_icon_folder_size || !icon_grid);
         const bool sorted = SortsByFolderSize(pane);
         std::unordered_set<int> shown;
         const auto list = s.renderer.PaneListRect(pane, slot.rect);
@@ -128,7 +133,7 @@ void FillFolderSizes(AppState& s, ui::WindowViewModel& vm) {
                     shown.contains(static_cast<int>(i))) continue;
                 const std::wstring path = entry.full_path.empty() ? ChildPath(pane.path, entry.name) : entry.full_path;
                 if (fs::IsVirtualPath(path)) continue;
-                requests.push_back({path, !fs::IsUncPath(path), false});
+                requests.push_back({path, auto_sizes && !fs::IsUncPath(path), false});
                 ++count;
             }
         }
@@ -170,12 +175,8 @@ void FillFolderSizes(AppState& s, ui::WindowViewModel& vm) {
     }
     s.folderSizes.Probe(std::move(probes));
     for (const auto& row : rows) {
-        // An empty folder says so instead of a size; it has nothing to calculate.
-        if (row.pane->empty_folders.contains(row.index)) {
-            row.pane->folder_size_muted.insert(row.index);
-            row.pane->folder_size_labels.emplace(row.index, l10n::Get(l10n::StringId::GroupSizeEmpty).c_str());
-            continue;
-        }
+        // The empty-folder icon reflects visible children. Hidden files still count
+        // towards the byte total; only a completed walk may publish an exact zero.
         // 文件夹大小 off: a folder shows a size it was asked for (a click,
         // this session); index totals and the disk cache wait for that too.
         auto value = s.folderSizes.Get(row.path);
@@ -183,30 +184,12 @@ void FillFolderSizes(AppState& s, ui::WindowViewModel& vm) {
             (value.source != app::FolderSizeSource::Scan || value.state == app::FolderSizeState::Cached))
             value = {};
         const auto work = s.folderSizes.GetWork(row.path);
-        // Without a value: an answer that is on its way (index reply, queue,
-        // first scan delay) is a quiet placeholder, an active scan says so,
-        // and only rows that will not resolve by themselves offer the action.
-        const bool scanning = work.activity == app::FolderSizeActivity::Scanning ||
-            (work.activity == app::FolderSizeActivity::Queued && work.manual);
-        const bool pending = !value.has_value && !scanning &&
-            (work.activity == app::FolderSizeActivity::Queued ||
-             (work.activity == app::FolderSizeActivity::Idle && auto_sizes && !fs::IsUncPath(row.path)));
-        std::wstring text;
-        if (value.has_value) text = format::ByteSize(value.bytes);
-        else if (scanning) text = l10n::Get(l10n::StringId::Calculating);
-        else if (pending) row.pane->folder_size_pending.insert(row.index);
-        else if (work.activity == app::FolderSizeActivity::Deferred && work.bytes > 0) {
-            // An automatic walk that stopped at its budget shows what it added
-            // up (muted, at least); a click still calculates the whole folder.
-            text = L"\u2265 " + format::ByteSize(work.bytes);
-            row.pane->folder_size_muted.insert(row.index);
-            row.pane->folder_size_idle.insert(row.index);
-        } else { text = L"\u2014"; row.pane->folder_size_idle.insert(row.index); }
-        if (value.has_value && value.partial) text = L"\u2265 " + text;
-        if (value.has_value && (value.state == app::FolderSizeState::Cached ||
-            value.source != app::FolderSizeSource::Scan)) row.pane->folder_size_muted.insert(row.index);
+        auto cell = app::PresentFolderSize(value, work, auto_sizes && !fs::IsUncPath(row.path));
+        if (cell.muted) row.pane->folder_size_muted.insert(row.index);
+        if (cell.pending) row.pane->folder_size_pending.insert(row.index);
+        if (cell.idle) row.pane->folder_size_idle.insert(row.index);
         if (work.Running()) row.pane->folder_size_running.insert(row.index);
-        row.pane->folder_size_labels.emplace(row.index, std::move(text));
+        row.pane->folder_size_labels.emplace(row.index, std::move(cell.text));
         // The size cell is the explicit calculate/cancel entry point; work
         // activity belongs to its tooltip, not the published numeric label.
         row.pane->folder_size_actions.insert(row.index);
@@ -232,17 +215,27 @@ std::wstring DescribeFolderSize(AppState& s, const std::wstring& path) {
     const auto value = s.folderSizes.Get(path);
     const auto work = s.folderSizes.GetWork(path);
     std::wstring text;
-    if (!value.has_value) text = l10n::Get(l10n::StringId::FolderSizeNotCalculated).c_str();
+    if (!value.has_value && work.activity == app::FolderSizeActivity::Failed)
+        text = l10n::Get(l10n::StringId::FolderSizeUnavailable);
+    else if (!value.has_value && (work.activity == app::FolderSizeActivity::Scanning ||
+             work.activity == app::FolderSizeActivity::Deferred) && (work.entries || work.bytes))
+        text = l10n::Get(l10n::StringId::PartialCalculationKnownLowerBound) + L"\n" +
+            l10n::Get(l10n::StringId::AtLeast) + app::LowerBoundSize(work.bytes);
+    else if (!value.has_value) text = l10n::Get(l10n::StringId::FolderSizeNotCalculated);
+    else if (value.state == app::FolderSizeState::Cached)
+        text = l10n::Get(l10n::StringId::PreviousCalculationAwaitingVerification);
     else if (value.partial) text = l10n::Get(l10n::StringId::PartialCalculationKnownLowerBound).c_str();
     else if (value.source == app::FolderSizeSource::Index)
         text = l10n::Get(l10n::StringId::IndexEstimateNotFullyVerified).c_str();
-    else if (value.state == app::FolderSizeState::Cached || value.source == app::FolderSizeSource::Unknown)
+    else if (value.source == app::FolderSizeSource::Unknown)
         text = l10n::Get(l10n::StringId::PreviousCalculationAwaitingVerification).c_str();
     else text = value.verified ? l10n::Get(l10n::StringId::CompleteCalculationChangesMonitored).c_str() :
         l10n::Get(l10n::StringId::CompleteCalculationScanSnapshot).c_str();
     if (value.has_value) {
-        text += std::wstring(L"\n") + (value.partial ? l10n::Get(l10n::StringId::AtLeast).c_str() : L"") +
-            format::ByteSize(value.bytes) + l10n::Get(l10n::StringId::DirectoryLinksExcluded).c_str();
+        text += std::wstring(L"\n") + (value.partial
+            ? l10n::Get(l10n::StringId::AtLeast) + app::LowerBoundSize(value.bytes)
+            : (app::EstimatedSize(value) ? L"\u2248 " : L"") + format::ByteSize(value.bytes)) +
+            l10n::Get(l10n::StringId::DirectoryLinksExcluded);
         if (value.verified_at) {
             const auto now = app::folder_size::NowUtcMs();
             const auto seconds = now >= value.verified_at ? (now - value.verified_at) / 1000 : 0;
@@ -266,7 +259,7 @@ std::wstring DescribeFolderSize(AppState& s, const std::wstring& path) {
     if (work.Running()) {
         text += std::wstring(L"\n") + (work.activity == app::FolderSizeActivity::Queued ?
             l10n::Get(l10n::StringId::Queued).c_str() : l10n::Get(l10n::StringId::Calculating_2).c_str()) + std::to_wstring(work.entries) +
-            l10n::Get(l10n::StringId::Entries).c_str() + format::ByteSize(work.bytes);
+            l10n::Get(l10n::StringId::Entries).c_str() + L"\u2265 " + app::LowerBoundSize(work.bytes);
         text += std::wstring(L"\n") + (work.manual ? l10n::Get(l10n::StringId::ClickToCancelAndKeepThePreviousResult).c_str()
                                           : l10n::Get(l10n::StringId::ClickToPrioritizeAFullCalculation).c_str());
     } else {

@@ -196,14 +196,17 @@ void AttachedQueues() {
 struct FocusOwner {
     HWND window = nullptr, edit = nullptr, other = nullptr;
     bool switch_on_enable = false, switch_on_activate = false;
+    bool switched_during_enable = false;
     static LRESULT CALLBACK Proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
         auto* self = reinterpret_cast<FocusOwner*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         if (message == WM_NCCREATE) {
             self = static_cast<FocusOwner*>(reinterpret_cast<CREATESTRUCTW*>(lparam)->lpCreateParams);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
         }
-        if (self && message == WM_ENABLE && wparam && self->switch_on_enable)
+        if (self && message == WM_ENABLE && wparam && self->switch_on_enable) {
             SetForegroundWindow(self->other);
+            self->switched_during_enable = GetForegroundWindow() == self->other && GetFocus() == self->other;
+        }
         if (self && message == WM_ACTIVATE && LOWORD(wparam) != WA_INACTIVE && self->edit) {
             if (self->switch_on_activate) SetForegroundWindow(self->other);
             else SetFocus(self->edit);
@@ -697,7 +700,292 @@ void PreHideAlreadyDisabled() {
     CloseDesktop(desktop);
 }
 
+void ChildOwnerRestoreNonInteractive() {
+    WNDCLASSW wc{}; wc.lpfnWndProc = DefWindowProcW; wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"Pulse.OwnerGuard.ChildParent";
+    RegisterClassW(&wc);
+    HWND parent = CreateWindowW(wc.lpszClassName, L"Child owner root", WS_OVERLAPPEDWINDOW,
+        80, 80, 260, 160, nullptr, nullptr, wc.hInstance, nullptr);
+    HWND child = CreateWindowW(L"STATIC", L"Embedded child owner", WS_CHILD | WS_VISIBLE,
+        10, 10, 180, 80, parent, nullptr, wc.hInstance, nullptr);
+    ShowWindow(parent, SW_SHOWNOACTIVATE);
+    Check(parent && child && IsWindowEnabled(child), "create top-level parent and WS_CHILD owner fixture");
+    if (parent && child) {
+        pulse::PickerOwnerGuard guard(child);
+        Check(!guard.Error() && guard.Alive() && !IsWindowEnabled(child), "guard disables WS_CHILD owner");
+        HWND dialog = CreateWindowW(wc.lpszClassName, L"Child-owned popup", WS_POPUP | WS_CAPTION,
+            120, 120, 220, 120, child, nullptr, wc.hInstance, nullptr);
+        Check(dialog && GetWindow(dialog, GW_OWNER) == parent, "Windows binds WS_CHILD popup GW_OWNER to GA_ROOT parent");
+        if (dialog) {
+            pulse::picker_owner_detail::RestoreBeforeDialogHideForTest(guard, dialog);
+            const auto diag = guard.Diagnostics();
+            Check(diag.restore_attempted && diag.restore_owned_disable && IsWindowEnabled(child),
+                "RestoreBeforeDialogHide matches GA_ROOT owner and restores WS_CHILD enable state");
+            DestroyWindow(dialog);
+        }
+    }
+    if (parent) DestroyWindow(parent);
+}
+
+// SetActiveWindow is local to this UI thread, not proof of system foreground.
+// On an inactive desktop it exercises the real skip-if-not-foreground path.
+void BackgroundClosePreservesThreadActivation() {
+    FocusOwner fixture;
+    HWND hidden = CreateWindowW(L"Pulse.OwnerGuard.FocusPopup", L"Hidden helper", WS_POPUP,
+        0, 0, 0, 0, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    Check(fixture.window && fixture.edit && fixture.other && hidden && !IsWindowVisible(hidden),
+        "create separate-desktop visible, child and hidden owners");
+    if (!fixture.window || !fixture.edit || !fixture.other || !hidden) {
+        if (hidden) DestroyWindow(hidden);
+        return;
+    }
+    const HWND owners[] = {fixture.window, fixture.edit, nullptr, hidden};
+    const char* const labels[] = {"top-level", "child", "null", "hidden"};
+    for (unsigned i = 0; i < 4; ++i) {
+        const HWND owner = owners[i];
+        auto guard = owner ? std::make_unique<pulse::PickerOwnerGuard>(owner) : nullptr;
+        HWND popup = CreateWindowW(L"Pulse.OwnerGuard.FocusPopup", L"Inactive-desktop popup", WS_POPUP | WS_CAPTION,
+            100, 100, 200, 100, owner, nullptr, GetModuleHandleW(nullptr), nullptr);
+        ShowWindow(popup, SW_SHOWNOACTIVATE);
+        SetActiveWindow(popup);
+        const bool activated = popup && GetActiveWindow() == popup;
+        SetActiveWindow(fixture.other);
+        const bool switched = GetActiveWindow() == fixture.other && GetForegroundWindow() != popup;
+        if (guard) guard->RestoreBeforeDialogHide(popup);
+        pulse::RestoreFallbackForegroundBeforeHide(popup, owner, fixture.window);
+        const bool modality = !guard || (!guard->Error() && guard->Diagnostics().restore_attempted &&
+            !guard->Diagnostics().activation_attempted && IsWindowEnabled(owner));
+        const bool preserved = GetActiveWindow() == fixture.other;
+        DestroyWindow(popup);
+        const bool after_destroy = GetActiveWindow() == fixture.other;
+        std::printf("BACKGROUND owner=%s popup_active=%d switched_local=%d modality=%d preserved=%d after_destroy=%d\n",
+            labels[i], activated, switched, modality, preserved, after_destroy);
+        Check(activated && switched && modality && preserved && after_destroy, labels[i]);
+    }
+    DestroyWindow(hidden);
+}
+
+void ChildAndFallbackFocus(bool attach_foreground = true) {
+    FocusOwner owner;
+    Check(owner.window && owner.edit && owner.other, "create fallback focus fixture windows");
+    const HWND previous_foreground = GetForegroundWindow();
+    const DWORD foreground_thread = GetWindowThreadProcessId(previous_foreground, nullptr);
+    const DWORD fixture_thread = GetCurrentThreadId();
+    const bool attached = attach_foreground && foreground_thread && foreground_thread != fixture_thread &&
+        AttachThreadInput(fixture_thread, foreground_thread, TRUE) != FALSE;
+    ShowWindow(owner.window, SW_SHOWNOACTIVATE);
+    SetForegroundWindow(owner.window);
+    if (attached) AttachThreadInput(fixture_thread, foreground_thread, FALSE);
+    const bool ready = GetForegroundWindow() == owner.window;
+    Check(ready, "fallback focus fixture obtains foreground");
+    if (!ready) return;
+
+    // Ordinary caller-owned HWND: keep the existing close and switch-away behavior.
+    for (bool switched : {false, true}) {
+        SetForegroundWindow(owner.window);
+        pulse::PickerOwnerGuard guard(owner.window);
+        HWND dialog = CreateWindowW(L"Pulse.OwnerGuard.FocusPopup", L"Original owner popup", WS_POPUP | WS_CAPTION,
+            100, 100, 280, 120, owner.window, nullptr, GetModuleHandleW(nullptr), nullptr);
+        ShowWindow(dialog, SW_SHOW); SetForegroundWindow(dialog);
+        Check(!guard.Error() && GetWindow(dialog, GW_OWNER) == owner.window && GetForegroundWindow() == dialog,
+            "top-level owner dialog obtains foreground");
+        HWND switched_focus = nullptr;
+        if (switched) {
+            SetForegroundWindow(owner.other);
+            switched_focus = GetFocus();
+            Check(GetForegroundWindow() == owner.other, "switch-away actually changes foreground");
+        }
+        guard.RestoreBeforeDialogHide(dialog);
+        const HWND expected = switched ? owner.other : owner.window;
+        Check(IsWindowEnabled(owner.window) && GetForegroundWindow() == expected,
+            "top-level owner close restores original window or preserves switch-away");
+        SetWindowPos(dialog, nullptr, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER);
+        DestroyWindow(dialog);
+        Check(GetForegroundWindow() == expected, "top-level owner hide/destroy preserves restored foreground");
+        Check(GetFocus() == (switched ? switched_focus : owner.edit),
+            "after destruction the host edit has keyboard focus or the switched target retains its focus");
+    }
+
+    // Caller-side completion is a different path from host-side RestoreBeforeDialogHide.
+    // WM_ENABLE runs synchronously inside the production guard and may choose another window.
+    for (bool switch_during_enable : {false, true}) {
+        SetForegroundWindow(owner.window);
+        pulse::PickerOwnerGuard guard(owner.window);
+        HWND dialog = CreateWindowW(L"Pulse.OwnerGuard.FocusPopup", L"Caller pre-hide completion", WS_POPUP | WS_CAPTION,
+            100, 100, 280, 120, owner.window, nullptr, GetModuleHandleW(nullptr), nullptr);
+        ShowWindow(dialog, SW_SHOW); SetForegroundWindow(dialog);
+        HANDLE trigger = guard.PreHideEvent();
+        Check(!guard.Error() && !IsWindowEnabled(owner.window) && GetForegroundWindow() == dialog &&
+            trigger && SetEvent(trigger) && WaitForSingleObject(trigger, 0) == WAIT_OBJECT_0,
+            "caller receives signaled pre-hide event while picker is active");
+        owner.switched_during_enable = false;
+        owner.switch_on_enable = switch_during_enable;
+        guard.CompletePreHideRestore();
+        owner.switch_on_enable = false;
+        const HWND expected = switch_during_enable ? owner.other : owner.window;
+        const HWND expected_focus = switch_during_enable ? owner.other : owner.edit;
+        Check(IsWindowEnabled(owner.window) && !guard.PreHideEvent() &&
+            owner.switched_during_enable == switch_during_enable,
+            "caller enable completed and synchronous WM_ENABLE switch (if requested) actually took effect");
+        const bool retained = GetForegroundWindow() == expected && GetFocus() == expected_focus;
+        std::printf("CALLER_PREHIDE switch=%d observed_in_callback=%d retained=%d\n",
+            switch_during_enable, owner.switched_during_enable, retained);
+        Check(retained, "caller pre-hide completion preserves the WM_ENABLE handler's keyboard focus or restores owner");
+        DestroyWindow(dialog);
+        Check(GetForegroundWindow() == expected && GetFocus() == expected_focus,
+            "picker destruction preserves caller pre-hide completion's chosen target");
+    }
+
+    // If activation of the real visible owner has not landed yet, a fallback
+    // captured from an unrelated window must not override that handoff.
+    {
+        SetForegroundWindow(owner.other);
+        HWND dialog = CreateWindowW(L"Pulse.OwnerGuard.FocusPopup", L"Visible owner pending activation", WS_POPUP | WS_CAPTION,
+            100, 100, 280, 120, owner.window, nullptr, GetModuleHandleW(nullptr), nullptr);
+        ShowWindow(dialog, SW_SHOW); SetForegroundWindow(dialog);
+        Check(dialog && GetWindow(dialog, GW_OWNER) == owner.window && IsWindowEnabled(owner.window) &&
+            GetForegroundWindow() == dialog, "visible enabled owner awaits handoff while picker is active");
+        pulse::RestoreFallbackForegroundBeforeHide(dialog, owner.window, owner.other);
+        const HWND now = GetForegroundWindow();
+        Check(now == dialog || now == owner.window, "unrelated saved fallback does not override visible owner handoff");
+        DestroyWindow(dialog);
+    }
+
+    // 1. WS_CHILD owner (e.g. embedded CEF/WebView child window inside parent app).
+    for (bool switched : {false, true}) {
+        SetForegroundWindow(owner.other);
+        SetForegroundWindow(owner.window);
+        pulse::PickerOwnerGuard guard(owner.edit);
+        HWND dialog = CreateWindowW(L"Pulse.OwnerGuard.FocusPopup", L"Child owner popup", WS_POPUP | WS_CAPTION,
+            100, 100, 280, 120, owner.edit, nullptr, GetModuleHandleW(nullptr), nullptr);
+        ShowWindow(dialog, SW_SHOW); SetForegroundWindow(dialog);
+        Check(!guard.Error() && GetWindow(dialog, GW_OWNER) == owner.window && GetForegroundWindow() == dialog,
+            "WS_CHILD owner dialog obtains foreground with GA_ROOT GW_OWNER");
+        HWND switched_focus = nullptr;
+        if (switched) {
+            SetForegroundWindow(owner.other);
+            switched_focus = GetFocus();
+            Check(GetForegroundWindow() == owner.other, "switch-away actually changes foreground");
+        }
+        guard.RestoreBeforeDialogHide(dialog);
+        const HWND expected = switched ? owner.other : owner.window;
+        Check(IsWindowEnabled(owner.edit) && GetForegroundWindow() == expected,
+            "WS_CHILD owner restore activates GA_ROOT parent or preserves switched window");
+        SetWindowPos(dialog, nullptr, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER);
+        DestroyWindow(dialog);
+        Check(GetForegroundWindow() == expected, "WS_CHILD owner hide/destroy preserves restored foreground");
+        Check(GetFocus() == (switched ? switched_focus : owner.edit),
+            "after destruction the host edit has keyboard focus or the switched target retains its focus");
+    }
+
+    // 2. Unowned dialog (Show(nullptr), e.g. CEF OSR / background picker).
+    for (bool switched : {false, true}) {
+        SetForegroundWindow(owner.other);
+        SetForegroundWindow(owner.window);
+        HWND dialog = CreateWindowW(L"Pulse.OwnerGuard.FocusPopup", L"Unowned popup", WS_POPUP | WS_CAPTION,
+            100, 100, 280, 120, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        const HWND captured = pulse::CapturePickerFallbackForeground(dialog);
+        Check(captured == owner.window, "CapturePickerFallbackForeground captures active app window before ShowWindow");
+        ShowWindow(dialog, SW_SHOW); SetForegroundWindow(dialog);
+        Check(GetForegroundWindow() == dialog, "unowned dialog obtains foreground");
+        HWND switched_focus = nullptr;
+        if (switched) {
+            SetForegroundWindow(owner.other);
+            switched_focus = GetFocus();
+            Check(GetForegroundWindow() == owner.other, "switch-away actually changes foreground");
+        }
+        pulse::RestoreFallbackForegroundBeforeHide(dialog, nullptr, captured);
+        const HWND expected = switched ? owner.other : owner.window;
+        Check(GetForegroundWindow() == expected,
+            "unowned dialog fallback restores previous foreground or preserves switched window");
+        SetWindowPos(dialog, nullptr, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER);
+        DestroyWindow(dialog);
+        Check(GetForegroundWindow() == expected, "unowned dialog hide/destroy preserves restored foreground");
+        Check(GetFocus() == (switched ? switched_focus : owner.edit),
+            "after destruction the host edit has keyboard focus or the switched target retains its focus");
+    }
+
+    // 3. Invisible helper owner window (e.g. hidden OSR Chrome_WidgetWin_0).
+    HWND hidden_helper = CreateWindowW(L"Pulse.OwnerGuard.FocusPopup", L"Hidden OSR helper", WS_POPUP,
+        0, 0, 0, 0, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    Check(hidden_helper && !IsWindowVisible(hidden_helper), "create invisible helper owner window");
+    if (hidden_helper) {
+        for (bool switched : {false, true}) {
+            SetForegroundWindow(owner.other);
+            SetForegroundWindow(owner.window);
+            pulse::PickerOwnerGuard guard(hidden_helper);
+            HWND dialog = CreateWindowW(L"Pulse.OwnerGuard.FocusPopup", L"Hidden-owner popup", WS_POPUP | WS_CAPTION,
+                100, 100, 280, 120, hidden_helper, nullptr, GetModuleHandleW(nullptr), nullptr);
+            const HWND captured = pulse::CapturePickerFallbackForeground(dialog);
+            ShowWindow(dialog, SW_SHOW); SetForegroundWindow(dialog);
+            Check(!guard.Error() && captured == owner.window && GetForegroundWindow() == dialog,
+                "hidden-helper dialog captures visible app foreground");
+            HWND switched_focus = nullptr;
+            if (switched) {
+                SetForegroundWindow(owner.other);
+                switched_focus = GetFocus();
+                Check(GetForegroundWindow() == owner.other, "switch-away actually changes foreground");
+            }
+            guard.RestoreBeforeDialogHide(dialog);
+            pulse::RestoreFallbackForegroundBeforeHide(dialog, hidden_helper, captured);
+            const HWND expected = switched ? owner.other : owner.window;
+            Check(IsWindowEnabled(hidden_helper) && GetForegroundWindow() == expected,
+                "hidden-helper owner falls back to visible app window or preserves switched window");
+            SetWindowPos(dialog, nullptr, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER);
+            DestroyWindow(dialog);
+            Check(GetForegroundWindow() == expected, "hidden-helper hide/destroy preserves restored foreground");
+            Check(GetFocus() == (switched ? switched_focus : owner.edit),
+                "after destruction the host edit has keyboard focus or the switched target retains its focus");
+        }
+        DestroyWindow(hidden_helper);
+    }
+}
+
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 4 && wcscmp(argv[1], L"--owner-focus-private-child") == 0) {
+        wchar_t current[256]{};
+        const auto desktop = GetThreadDesktop(GetCurrentThreadId());
+        DWORD bytes = 0;
+        const bool isolated = GetUserObjectInformationW(desktop, UOI_NAME, current, sizeof(current), &bytes) &&
+            wcsncmp(current, L"PulseOwnerFocus_", 16) == 0 && wcscmp(current, argv[3]) == 0;
+        Check(isolated, "child runs on designated separate desktop (never switch input desktop)");
+        if (isolated) {
+            ChildOwnerRestoreNonInteractive();
+            if (wcscmp(argv[2], L"--background-close-private") == 0) BackgroundClosePreservesThreadActivation();
+            else ChildAndFallbackFocus(false);
+        }
+        std::printf("Checks: %d, failures: %d\n", checks, failures);
+        return failures ? 1 : 0;
+    }
+    if (argc == 2 && (wcscmp(argv[1], L"--focus-child-fallback-private") == 0 ||
+        wcscmp(argv[1], L"--background-close-private") == 0)) {
+        auto name = L"PulseOwnerFocus_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64());
+        HDESK desktop = CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
+        if (!desktop) return 2;
+        // Starting the whole fixture process here also isolates IME and other helper threads.
+        wchar_t program[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, program, MAX_PATH);
+        auto command = L"\"" + std::wstring(program) + L"\" --owner-focus-private-child " + argv[1] + L" " + name;
+        STARTUPINFOW si{sizeof(si)};
+        si.lpDesktop = name.data();
+        PROCESS_INFORMATION child{};
+        DWORD result = 2;
+        if (CreateProcessW(program, command.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &child)) {
+            if (WaitForSingleObject(child.hProcess, 30000) == WAIT_OBJECT_0) GetExitCodeProcess(child.hProcess, &result);
+            else { TerminateProcess(child.hProcess, 99); WaitForSingleObject(child.hProcess, 1000); }
+            CloseHandle(child.hThread);
+            CloseHandle(child.hProcess);
+        }
+        const bool closed = CloseDesktop(desktop) != FALSE;
+        std::printf("Private fixture child_exit=%lu desktop_closed=%d error=%lu\n", result, closed, closed ? 0UL : GetLastError());
+        return closed ? static_cast<int>(result) : 2;
+    }
+    if (argc == 2 && wcscmp(argv[1], L"--focus-child-fallback") == 0) {
+        ChildOwnerRestoreNonInteractive();
+        ChildAndFallbackFocus();
+        std::printf("Checks: %d, failures: %d\n", checks, failures);
+        return failures ? 1 : 0;
+    }
     if(argc==2 && wcscmp(argv[1],L"--focus-cross-thread")==0){CrossThreadFocus();printf("Checks: %d, failures: %d\n",checks,failures);return failures?1:0;}
     if (argc == 2 && wcscmp(argv[1], L"--pre-hide-already-disabled") == 0) {
         PreHideAlreadyDisabled();
@@ -737,6 +1025,7 @@ int wmain(int argc, wchar_t** argv) {
     ForeignDisabled(); ForeignDisabled(true);
     { Owner reverse(false); ForeignDisabled(true, reverse.window); }
     PreHideAlreadyDisabled();
+    ChildOwnerRestoreNonInteractive();
     PreHideSlowRestore(350, "start 350ms slow WM_ENABLE caller (Photoshop shape)");
     PreHideSlowRestore(1200, "start 1200ms over-timeout WM_ENABLE caller");
     Responsive(); AlreadyDisabled(); Timeout(false); Timeout(true); RestoreTimeout(); Destroyed(); AttachedQueues();

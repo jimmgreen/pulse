@@ -58,28 +58,52 @@ public:
 
     // Prefs line keeping the IME warnings the user switched off.
     static constexpr const wchar_t* kImeIgnoredId = L"_ImeIgnored";
+    // Extension shortcut rows start here in ui::ShortcutRowView::action so
+    // kScRowBase + action stays below kScKeyBase (2000).
+    static constexpr int kExtActionBase = 128;
+    static_assert(kKeyActionCount <= kExtActionBase);
+    static constexpr size_t kMaxExtActions =
+        static_cast<size_t>(ui::kScKeyBase - ui::kScRowBase - kExtActionBase);
+
     const Keymap& keymap() const noexcept { return map_; }
     const ShortcutEnv& env() const noexcept { return env_; }
     void SetEnvForTesting(ShortcutEnv env);
+    void SetExtensionShortcutsForTesting(std::vector<ExtensionShortcutInfo> entries);
 
 private:
     struct Snapshot {
         Keymap map;
         std::vector<KeyChord> ime_ignored;
     };
+    struct ExtBindingIssue {
+        std::string key;
+        int action = -1;
+        std::wstring title;
+        KeyChord chord{};
+        ChordIssue issue = ChordIssue::None;
+        ChordLevel level = ChordLevel::Ok;
+    };
     void StartProbe();
     void TakeProbeResult();
     void Rebuild();
     void BuildPop(ui::ShortcutPopView& p);
+    std::vector<ExtensionShortcutInfo> LoadExtensionShortcuts() const;
+    const ExtensionShortcutInfo* FindExtEntry(std::string_view key) const;
+    int ExtActionIndex(std::string_view key) const;
+    const ExtBindingIssue* IssueForExt(std::string_view key, KeyChord chord) const;
     void OpenRow(KeyAction action, int slot);
     void OpenRecord(KeyAction action, int slot);
     void OpenInfo(KeyAction action, int slot);
     void OpenRange(KeyAction action);
+    void OpenExtRow(int ext_index, int slot);
+    void OpenExtRecord(std::string key, int slot);
+    void OpenExtInfo(std::string key, int slot);
     void ClosePop();
     void FeedChord(KeyChord chord);
     void SaveRecord();
     void SaveRange();
     void ApplyChord(KeyAction action, int slot, KeyChord chord, const ChordVerdict& verdict);
+    void ApplyExtChord(const ExtensionShortcutInfo& ext, KeyChord chord, const ChordVerdict& verdict);
     void Remember();
     void Changed(std::wstring toast, bool undo = true);
     void Toast(std::wstring text, bool undo);
@@ -100,7 +124,7 @@ private:
     bool synced_global_enabled_ = false;
     bool synced_ = false;
 
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     std::vector<KeyChord> probe_result_;
     bool probe_ready_ = false;
     std::atomic<bool> probing_{false};
@@ -115,12 +139,17 @@ private:
 
     ui::ShortcutPopView::Kind pop_ = ui::ShortcutPopView::None;
     KeyAction pop_action_ = KeyAction::Count;
+    std::string pop_ext_key_;
     int pop_slot_ = -1;
     KeyChord rec_chord_{};
     uint8_t rec_held_ = 0;
     uint8_t range_mods_ = 0;
     KeyChord test_chord_{};
     std::vector<KeyChord> pop_suggestions_;
+
+    std::vector<ExtensionShortcutInfo> ext_entries_;
+    std::optional<std::vector<ExtensionShortcutInfo>> test_ext_entries_;
+    ULONGLONG ext_refresh_tick_ = 0;
 
     std::optional<Snapshot> undo_;
     std::wstring toast_;
@@ -130,6 +159,7 @@ private:
     bool changed_ = false;
     bool global_changed_ = false;
     std::vector<BindingIssue> issues_;
+    std::vector<ExtBindingIssue> ext_issues_;
     std::shared_ptr<const ui::ShortcutsView> view_;
     bool dirty_ = true;
     bool view_probing_ = false;

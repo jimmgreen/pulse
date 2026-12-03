@@ -752,6 +752,7 @@ void DesktopPrefs::ApplyJson(std::string_view json) {
     if (ipc::JsonFindBool(json, "dock_magnification", b)) dock.magnification = b;
     if (ipc::JsonFindUint64(json, "dock_max_scale_x100", u)) dock.max_scale_x100 = static_cast<uint16_t>(std::clamp<uint64_t>(u, 100, 195));
     if (ipc::JsonFindBool(json, "dock_system_area", b)) dock.system_area = b;
+    if (ipc::JsonFindBool(json, "dock_hide_taskbar", b)) dock.hide_taskbar = b;
     if (std::wstring city; ipc::JsonFindWide(json, "weather_city", city)) {
         weather_city = city.substr(0, 40);
     }
@@ -979,7 +980,7 @@ void DesktopSettingsPage::BuildTree(ModelArena& a, PulseUiModelTree& tree) {
         video_fill_row,
         make_appearance_row("scene", "scene", "场景", "专注只展开「进行中」，其余淡下去；演示隐藏桌面图标和私人磁贴",
                  make_segmented("scene-seg", "scene", {"工作", "专注", "演示"}, 240)),
-        make_appearance_row("material", "material", "窗口效果", "分组、磁贴和菜单一起变；系统关闭透明效果时用纯色",
+        make_appearance_row("material", "material", "窗口效果", "分组、磁贴、程序坞和菜单一起变；默认亚克力跟随 Windows 主题，关闭透明时用纯色",
                  make_segmented("material-seg", "material",
                                 {"跟随 Pulse", "亚克力", "Mica", "Mica Alt", "无", "液态玻璃"}, 460)),
         glass_mode_row,
@@ -1038,6 +1039,10 @@ void DesktopSettingsPage::BuildTree(ModelArena& a, PulseUiModelTree& tree) {
     auto dock_hide_row = srow("dock-hide", "dock-hide", "隐藏方式", "智能隐藏仅在有窗口遮挡程序坞时收回；自动隐藏需鼠标贴边唤出",
                               {make_segmented("dock-hide-seg", "dock_hide", {"常驻", "智能隐藏", "自动隐藏"}, 240)});
     dock_hide_row.visible_binding = a.OptStr("state.dock_enabled");
+    auto dock_taskbar_row = srow("dock-taskbar", "dock-taskbar", "隐藏系统任务栏",
+                                 "程序坞开启时隐藏 Windows 任务栏，鼠标移到屏幕边缘也不会弹出；退出或异常关闭后自动恢复",
+                                 {make_switch("dock-taskbar-sw", "dock_taskbar")});
+    dock_taskbar_row.visible_binding = a.OptStr("state.dock_enabled");
     auto dock_minfx_row = srow("dock-minfx", "dock-minfx", "窗口收回效果", "最小化或还原窗口时的液态玻璃动画",
                                {make_segmented("dock-minfx-seg", "dock_minfx", {"神奇", "缩放", "关闭"}, 210)});
     dock_minfx_row.visible_binding = a.OptStr("state.dock_enabled");
@@ -1055,6 +1060,7 @@ void DesktopSettingsPage::BuildTree(ModelArena& a, PulseUiModelTree& tree) {
              {make_switch("dock-en-sw", "dock_enabled")}),
         dock_pos_row,
         dock_hide_row,
+        dock_taskbar_row,
         dock_minfx_row,
         dock_size_row,
         dock_mag_row,
@@ -1325,8 +1331,9 @@ void DesktopSettingsPage::BuildTree(ModelArena& a, PulseUiModelTree& tree) {
     a.AddState("sync_tray", "true");
     a.AddState("dbl_hide", "true");
     a.AddState("health_check", "true");
-    a.AddState("material", "1");
-    a.AddState("is_liquid_glass", "false");
+    const uint8_t safe_mat = (prefs_.material <= 5) ? prefs_.material : 1u;
+    a.AddState("material", std::to_string(safe_mat));
+    a.AddState("is_liquid_glass", safe_mat == 5 ? "true" : "false");
     a.AddState("wp_kind", prefs_.wallpaper_kind ? "1" : "0");
     a.AddState("is_video_wallpaper", prefs_.wallpaper_kind ? "true" : "false");
     a.AddState("video_fill", prefs_.video_fill ? "1" : "0");
@@ -1346,6 +1353,7 @@ void DesktopSettingsPage::BuildTree(ModelArena& a, PulseUiModelTree& tree) {
     a.AddState("dock_size", prefs_.dock.icon_size <= 44 ? "0" : (prefs_.dock.icon_size >= 53 ? "2" : "1"));
     a.AddState("dock_mag", prefs_.dock.magnification ? "true" : "false");
     a.AddState("dock_sys", prefs_.dock.system_area ? "true" : "false");
+    a.AddState("dock_taskbar", prefs_.dock.hide_taskbar ? "true" : "false");
     for (const auto& [key, value] : WidgetUiStates(prefs_.widgets, widget_tab_)) a.AddState(key, value);
     a.AddState("status", "正在运行 · 更改会立即应用到桌面");
 
@@ -1618,6 +1626,7 @@ void DesktopSettingsPage::PushStatesToUi() {
         {Sv("dock_size"), Sv(dock_size_str)},
         {Sv("dock_mag"), Sv(prefs_.dock.magnification ? "true" : "false")},
         {Sv("dock_sys"), Sv(prefs_.dock.system_area ? "true" : "false")},
+        {Sv("dock_taskbar"), Sv(prefs_.dock.hide_taskbar ? "true" : "false")},
     };
     ui_model_.set_states(ui_model_.context, page_id_, updates, static_cast<uint32_t>(std::size(updates)));
     const auto widget_states = WidgetUiStates(prefs_.widgets, widget_tab_);
@@ -1898,6 +1907,9 @@ void DesktopSettingsPage::HandleStateBatch(const PulseUiStateBatch& batch) {
             changed = true;
         } else if (k == "dock_sys" && (v == "true" || v == "false")) {
             next.dock.system_area = (v == "true");
+            changed = true;
+        } else if (k == "dock_taskbar" && (v == "true" || v == "false")) {
+            next.dock.hide_taskbar = (v == "true");
             changed = true;
         } else if (k == "auto_sleep" && (v == "true" || v == "false")) {
             next.auto_sleep = (v == "true");

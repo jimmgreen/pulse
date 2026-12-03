@@ -1006,6 +1006,7 @@ std::string SerializeModelStateJson(const DesktopModelState& state) {
     w.Key("dock_minimize_effect"); w.WriteUint64(std::min<uint8_t>(state.settings.dock_minimize_effect, 2));
     w.Key("dock_position"); w.WriteUint64(std::min<uint8_t>(state.settings.dock_position, 2));
     w.Key("dock_system_area"); w.WriteBool(state.settings.dock_system_area);
+    w.Key("dock_hide_taskbar"); w.WriteBool(state.settings.dock_hide_taskbar);
     w.Key("dock_stack_view"); w.WriteUint64(std::min<uint8_t>(state.settings.dock_stack_view, 3));
     w.Key("dock_stack_sort"); w.WriteUint64(std::min<uint8_t>(state.settings.dock_stack_sort, 3));
     w.Key("dock_apps_stack"); w.WriteBool(state.settings.dock_apps_stack);
@@ -1343,6 +1344,9 @@ bool DeserializeModelStateJson(std::string_view utf8, DesktopModelState& out_sta
         // 小组件 & Dock 系统状态区 options arrived later than the rest: optional, defaults when absent.
         if (s->Find("dock_system_area")) {
             if (!ReadBoolField(*s, "dock_system_area", parsed.settings.dock_system_area)) return false;
+        }
+        if (s->Find("dock_hide_taskbar")) {
+            if (!ReadBoolField(*s, "dock_hide_taskbar", parsed.settings.dock_hide_taskbar)) return false;
         }
         // Dock stacks (叠放) arrived later still: optional as well.
         if (s->Find("dock_stack_view")) {

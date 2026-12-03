@@ -1,15 +1,26 @@
+#ifdef PULSE_WINDOW_GLASS
+#include "../ui/main_live_glass.h"
+#include "../ui/native_menu_surface.h"
+#endif
 #include "../ui/settings_page_ids.h"
 #include "folder_look.h"
+#include "../common/folder_card_pictures.h"
 #include "extensions/native/command_contributions.h"
+#include "theme_packs.h"
 #include "shell_cache_readers.h"
 #include "window_management_ui.h"
 #include "app_hosted_edit.h"
 #include "../ui/view_zoom.h"
 #include "extensions/native/package_commands.h"
+#include "extensions/manifest.h"
+#include "../common/json_value.h"
 #include "drive_eject_ui.h"
+#include "pane_layout.h"
+#include "layout_sources.h"
 #include "../fs/drive_kind.h"
 #include "group_selection_plan.h"
 #include "quick_preview_navigation.h"
+#include "quick_preview_gallery_model.h"
 #include "tag_color_commands.h"
 #include "picker_appearance.h"
 #include "ui_layout.h"
@@ -161,6 +172,24 @@ std::wstring TagLabel(l10n::StringId id, const std::wstring& name, size_t count 
 }
 } // namespace
 
+#ifdef PULSE_WINDOW_GLASS
+namespace {
+class MenuLiveGlass final : public ui::NativeMenuBackdrop {
+    ui::WindowLiveGlass glass_;
+    HWND hwnd_;
+    ui::WindowLiveGlassOptions options_;
+    bool dark_;
+public:
+    MenuLiveGlass(HWND hwnd, ui::WindowLiveGlassOptions options, bool dark)
+        : hwnd_(hwnd), options_(options), dark_(dark) {}
+    bool Update(UINT, UINT, float) noexcept override { return glass_.Apply(hwnd_, options_, dark_); }
+    bool PaintForeground(ID2D1DeviceContext*, const D2D1_RECT_F&, float, bool) noexcept override {
+        // The foreground bitmap is transparent here; rows and text paint over the live root.
+        return true;
+    }
+};
+}
+#endif
 bool EnsureMenu(AppState& s) {
     if (!s.menu) {
         s.menu = std::make_unique<ui::FluentMenu>();
@@ -169,6 +198,24 @@ bool EnsureMenu(AppState& s) {
             return false;
         }
     }
+    s.menu->SetScale(s.scale);
+#ifdef PULSE_WINDOW_GLASS
+    const bool liquid = !s.safeMode && EffectiveWindowEffect(s.appPrefs) == ui::WindowEffect::LiquidGlass;
+    const ui::WindowGlassSettings glass = EffectiveWindowGlass(s.appPrefs);
+    const bool live_menu = liquid && glass.menus && glass.rate &&
+                           !ui::IsHighContrast() && ui::SystemAllowsPopupAcrylic();
+    s.menu->SetSolidBackdrop(liquid && !live_menu);
+    if (live_menu) {
+        const auto options = ui::LiveGlassOptions(glass, s.scale);
+        s.menu->SetNativeAcrylic(true, [options, dark=s.darkMode](HWND hwnd) -> std::unique_ptr<ui::NativeMenuBackdrop> {
+            auto result = std::make_unique<MenuLiveGlass>(hwnd, options, dark);
+            if (!result->Update(0, 0, 0)) return {};
+            return result;
+        });
+    } else {
+        s.menu->SetNativeAcrylic(false);
+    }
+#endif
     s.menu->SetTheme(s.darkMode, s.accentColor);
     s.menu->SetRowHeightDip(static_cast<float>(app::MenuRowHeightDip(
         app::EffectiveRowHeightDip(s.appPrefs.row_height, s.appPrefs.ui_font_scale))));
@@ -1564,10 +1611,11 @@ void RenameSelected(AppState& s) {
 }
 
 void ApplyDriveVerbResult(AppState& s, const app::DriveVerbResult& result) {
-    if (result.verb == app::DriveVerb::Eject) CompletePreparedDriveEject(s, result.root);
+    const bool eject = result.verb == app::DriveVerb::Eject;
+    if (eject) CompletePreparedDriveEject(s, result.root, result.error == NO_ERROR);
     const std::wstring drive = DriveDisplay(result.root);
     if (result.error == NO_ERROR) {
-        RefreshAfterDriveChange(s);
+        if (!eject) RefreshAfterDriveChange(s);
         return;
     }
     ui::ConfirmDialogSpec spec;
@@ -1582,7 +1630,6 @@ void ApplyDriveVerbResult(AppState& s, const app::DriveVerbResult& result) {
             app::StartDriveDisconnect(s.hwnd, WM_DRIVE_VERB, result.root, true);
         return;
     }
-    const bool eject = result.verb == app::DriveVerb::Eject;
     spec.title = (eject ? l10n::Get(l10n::StringId::CannotEject).c_str() :
         l10n::Get(l10n::StringId::CannotDisconnectNetworkDrive).c_str()) + drive;
     if (eject && result.error == ERROR_DEVICE_IN_USE) {
@@ -1701,9 +1748,10 @@ std::optional<app::native_explorer::Request> NativeExplorerRequestForTab(const a
 }
 }
 
-// 文件夹外观 ▸ (folder card style): follow Settings, one of the seven
+// 文件夹外观 ▸ (folder card style): follow Settings, a picture of one's own
+// (选择封面图片…, its file name at the right once chosen), one of the seven
 // textures, or a colour. Values are FolderLookStore's; command = base + value.
-static ui::FluentMenuItem BuildFolderLookMenu(int current) {
+static ui::FluentMenuItem BuildFolderLookMenu(int current, const std::wstring& cover) {
     using I = l10n::StringId;
     ui::FluentMenuItem menu;
     menu.text = l10n::Get(I::FolderLookMenu);
@@ -1717,7 +1765,19 @@ static ui::FluentMenuItem BuildFolderLookMenu(int current) {
         return item;
     };
     menu.children.push_back(row(0, I::FolderLookDefault));
-    menu.children.back().separator_after = true;
+    menu.children.back().radio = current == 0 && cover.empty();
+    ui::FluentMenuItem picture;
+    picture.command = app::CmdFolderCoverPick;
+    picture.text = l10n::Get(I::FolderCoverPick);
+    picture.radio_group = true;
+    picture.radio = !cover.empty();
+    if (!cover.empty()) {
+        std::wstring name = std::filesystem::path(cover).filename().wstring();
+        if (name.size() > 24) name = name.substr(0, 22) + L"\u2026";
+        picture.shortcut = std::move(name);
+    }
+    picture.separator_after = true;
+    menu.children.push_back(std::move(picture));
     static constexpr I kNames[] = {I::FolderCardSilver, I::FolderCardChampagne, I::FolderCardViolet, I::FolderCardCrimson,
                                    I::FolderCardJade, I::FolderCardMist, I::FolderCardPlum};
     static constexpr uint32_t kSwatch[] = {0xC3C8D0, 0xD6C3A0, 0x6E4FA8, 0xA21E14, 0x2F5A3C, 0xB8C6E3, 0x4A2F3E};
@@ -1750,15 +1810,90 @@ static void SetFolderLookOfSelection(AppState& s, int look) {
     if (!folder.empty() && app::FolderLookStore::Instance().Set(folder, look)) InvalidateRect(s.hwnd, nullptr, FALSE);
 }
 
+// 选择封面图片…: Windows' picture dialog, opened in the folder; the picture becomes its card cover.
+static void PickFolderCoverOfSelection(AppState& s) {
+    const app::Tab* tab = ActiveTab(s);
+    if (!tab || tab->SelectedCount() != 1) return;
+    const auto picked = tab->SelectedIndices();
+    if (picked.empty()) return;
+    const std::wstring folder = EntryFullPath(*tab, picked[0]);
+    if (folder.empty()) return;
+    IFileOpenDialog* dlg = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_IFileOpenDialog,
+                                reinterpret_cast<void**>(&dlg))) || !dlg) return;
+    const std::wstring images = l10n::Get(l10n::StringId::PickerPictures);
+    const COMDLG_FILTERSPEC spec{images.c_str(),
+        L"*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.webp;*.tif;*.tiff;*.heic;*.heif;*.avif;*.ico;"
+        L"*.mp4;*.mkv;*.avi;*.mov;*.wmv;*.webm;*.m4v;*.mpeg;*.mpg"};
+    dlg->SetFileTypes(1, &spec);
+    const std::wstring current = app::FolderLookStore::Instance().Cover(folder);
+    IShellItem* start = nullptr;
+    const std::wstring start_dir = current.empty() ? folder : std::filesystem::path(current).parent_path().wstring();
+    if (SUCCEEDED(SHCreateItemFromParsingName(start_dir.c_str(), nullptr, IID_PPV_ARGS(&start))) && start) {
+        dlg->SetFolder(start);
+        start->Release();
+    }
+    std::wstring chosen;
+    if (SUCCEEDED(dlg->Show(s.hwnd))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dlg->GetResult(&item)) && item) {
+            PWSTR path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
+                chosen = path;
+                CoTaskMemFree(path);
+            }
+            item->Release();
+        }
+    }
+    dlg->Release();
+    if (!chosen.empty() && FolderCardPictureRank(chosen) < 2 &&
+        app::FolderLookStore::Instance().SetCover(folder, chosen))
+        InvalidateRect(s.hwnd, nullptr, FALSE);
+}
+
+// The folder a selected picture can be the cover of (the folder it is in), or empty.
+static std::wstring CoverFolderOfSelection(AppState& s, std::wstring* picture = nullptr) {
+    const app::Tab* tab = ActiveTab(s);
+    if (!s.appPrefs.folder_card_style || !tab || tab->SelectedCount() != 1 || IsRecycleTab(tab)) return {};
+    const auto picked = tab->SelectedIndices();
+    if (picked.empty() || picked[0] < 0 || picked[0] >= static_cast<int>(tab->EntryCount())) return {};
+    if (tab->EntryAt(static_cast<size_t>(picked[0])).is_dir) return {};
+    const std::wstring file = app::FolderLookStore::PlainCoverPath(EntryFullPath(*tab, picked[0]));
+    if (file.empty() || fs::IsVirtualPath(file) || FolderCardPictureRank(file) >= 2 ||
+        !app::FolderLookStore::ValidCoverPath(file)) return {};
+    const std::wstring folder = std::filesystem::path(file).parent_path().wstring();
+    if (folder.size() <= 3) return {};  // a drive root has no card
+    if (picture) *picture = file;
+    return folder;
+}
+
+// 设为文件夹封面: the picture becomes the card cover of the folder it is in;
+// on the picture that already is, 取消文件夹封面 gives the folder its look back.
+static void SetPictureAsParentCover(AppState& s) {
+    std::wstring picture;
+    const std::wstring folder = CoverFolderOfSelection(s, &picture);
+    if (folder.empty()) return;
+    auto& store = app::FolderLookStore::Instance();
+    const bool clear = store.Cover(folder) == picture;
+    if (!store.SetCover(folder, clear ? std::wstring{} : picture)) return;
+    InvalidateRect(s.hwnd, nullptr, FALSE);
+    s.notification_toast.ShowSnack(s.hwnd, ui::SnackIcon::Suggest,
+                                   l10n::Get(clear ? l10n::StringId::FolderCoverClearDone : l10n::StringId::FolderCoverSetDone),
+                                   std::filesystem::path(folder).filename().wstring(), {}, {}, 2500);
+}
+
 void DispatchMenuCommand(AppState& s, int cmd) {
     if (cmd >= app::CmdFolderLookBase && cmd < app::CmdFolderLookBase + 19) {
         SetFolderLookOfSelection(s, cmd - app::CmdFolderLookBase);
         return;
     }
+    if (cmd == app::CmdFolderCoverPick) { PickFolderCoverOfSelection(s); return; }
+    if (cmd == app::CmdFolderCoverFromPicture) { SetPictureAsParentCover(s); return; }
     if (cmd == 35004) { RestoreToolbarDrag(s); return; }
     if (cmd == 35010) { ShowSortDropdown(s); return; }
     if (cmd == 35011) { ShowFilterEditor(s); return; }
     if (cmd == 35012) { ShowGroupDropdown(s); return; }
+    if (extensions::native::HandleDynamicMenuCommand(s, cmd)) return;
     if (HandleNativeCommandPin(s, cmd)) return;
     if (extensions::native::HandleContributedCommand(s, cmd)) return;
     if (extensions::native::HandlePackageCommand(s, cmd)) return;
@@ -2494,8 +2629,27 @@ std::vector<ui::FluentMenuItem> BuildFinderItemMenu(
                 auto at = std::find_if(items.begin(), items.end(),
                     [](const ui::FluentMenuItem& item) { return item.command == app::CmdSetAlias; });
                 items.insert(at == items.end() ? items.end() : std::next(at),
-                             BuildFolderLookMenu(app::FolderLookStore::Instance().Find(look_folder)));
+                             BuildFolderLookMenu(app::FolderLookStore::Instance().Find(look_folder),
+                                                 app::FolderLookStore::Instance().Cover(look_folder)));
             }
+        }
+    }
+    // 设为文件夹封面: a picture, as the card cover of the folder it is in (after 设置别名).
+    {
+        std::wstring picture;
+        const std::wstring cover_folder = CoverFolderOfSelection(s, &picture);
+        if (!cover_folder.empty()) {
+            ui::FluentMenuItem cover;
+            cover.command = app::CmdFolderCoverFromPicture;
+            const bool is_cover = app::FolderLookStore::Instance().Cover(cover_folder) == picture;
+            cover.text = l10n::Get(is_cover ? l10n::StringId::FolderCoverClear : l10n::StringId::FolderCoverSet);
+            cover.glyph = L"\xE8B9";  // picture
+            auto at = std::find_if(items.begin(), items.end(),
+                [](const ui::FluentMenuItem& item) { return item.command == app::CmdSetAlias; });
+            if (at == items.end())
+                at = std::find_if(items.begin(), items.end(),
+                    [](const ui::FluentMenuItem& item) { return item.command == app::CmdCopyPath; });
+            items.insert(at == items.end() ? items.end() : std::next(at), std::move(cover));
         }
     }
     // 加入暂存区: stage without the clipboard (after 复制路径 / 设置别名).
@@ -3392,6 +3546,8 @@ constexpr ToolbarToolDef kToolbarTools[] = {
     {app::CmdCompressZip, L"\xF012", l10n::StringId::ToolbarToolZip, L"", false},
     {app::CmdToggleFolderSizes, L"\xEDA2", l10n::StringId::ToolbarToolFolderSizes, L"", true},
     {0, L"\xE7C3", l10n::StringId::ToolbarToolExtensions, L"", true},
+    {app::CmdGroupIntoFolder, ui::command_icons::kGlyphGroupFolder, l10n::StringId::NewFolderWithSelection_2, L"Ctrl+G", false},
+    {app::CmdDissolveFolder, L"\xED25", l10n::StringId::UngroupFolder_2, L"Ctrl+Shift+G", false},
 };
 static_assert(std::size(kToolbarTools) == app::kToolbarToolCount, "one catalog row per toolbar_tools.h id");
 
@@ -3409,8 +3565,8 @@ struct SelectionActionDef {
 };
 constexpr SelectionActionDef kSelectionActions[] = {
     {app::CmdBatchRename, 0, ui::command_icons::kGlyphBatchRename, l10n::StringId::BatchRename, kSelHintMulti, nullptr},
-    {app::CmdGroupIntoFolder, 0, ui::command_icons::kGlyphGroupFolder, l10n::StringId::NewFolderWithSelection_2, kSelHintNone, nullptr},
-    {app::CmdDissolveFolder, 0, L"\xED25", l10n::StringId::UngroupFolder_2, kSelHintFolders, nullptr},
+    {app::CmdGroupIntoFolder, 0, ui::command_icons::kGlyphGroupFolder, l10n::StringId::NewFolderWithSelection_2, kSelHintMulti, L"group_folder"},
+    {app::CmdDissolveFolder, 0, L"\xED25", l10n::StringId::UngroupFolder_2, kSelHintFolders, L"dissolve_folder"},
     {app::CmdCompareSideBySide, 0, ui::command_icons::kGlyphCompare, l10n::StringId::CompareSideBySide, kSelHintTwoFolders, nullptr},
     {app::CmdTags, 0, L"\xE8EC", l10n::StringId::TagsEllipsis, kSelHintNone, nullptr},
     {app::CmdCopyPath, 0, ui::command_icons::kGlyphCopyPath, l10n::StringId::CopyPath, kSelHintNone, L"copy_path"},
@@ -3453,7 +3609,7 @@ bool SituationalSelectionCommand(int command) {
     case app::CmdUnlockDrive: case app::CmdEjectDrive: case app::CmdDisconnectDrive: case app::CmdRestoreRecycle:
     case app::CmdMapNetworkDrive: case app::CmdUnpinNetwork: case app::CmdCopyToTarget: case app::CmdMoveToTarget:
     case app::CmdCompareSideBySide: case app::CmdBatchRename: case app::CmdOpenPath: case app::CmdForgetNetworkRecent:
-    case app::CmdRenameNetwork:
+    case app::CmdGroupIntoFolder: case app::CmdDissolveFolder: case app::CmdRenameNetwork:
         return true;
     default:
         return false;
@@ -4384,7 +4540,13 @@ void ShowViewDropdown(AppState& s, int pane_index) {
     float filterExpand = 0.0f;
     if (app::Pane* p = PaneAtSlot(s, pane_index)) filterExpand = p->filter_expand;
     else if (s.pane) filterExpand = s.pane->filter_expand;
-    const D2D1_RECT_F button = s.renderer.PaneViewButtonRect(paneRect, filterExpand);
+    D2D1_RECT_F button = s.renderer.PaneViewButtonRect(paneRect, filterExpand);
+    if (s.renderer.PaneHeaderFolded()) {
+        // Two bands: the view menu opens under the icons button in the tool row.
+        const float width = static_cast<float>(s.compositor.Width());
+        button = s.renderer.ToolbarLayoutAt(width, s.renderer.NewButtonWidthPx(s.renderer.ToolbarCompact(width)),
+                                            filterExpand).view_icons;
+    }
     POINT anchor{ static_cast<LONG>(button.left), static_cast<LONG>(button.bottom) };
     ClientToScreen(s.hwnd, &anchor);
     auto items = app::BuildViewMenu(tab->view_mode, s.showDetailsPanel,
@@ -4416,6 +4578,28 @@ void ShowSortDropdown(AppState& s) {
         ((!tab->current_path.empty() && !fs::IsVirtualPath(tab->current_path)) || kind == L"recent" ||
          options.group_virtual);
     options.group_by = tab->group_by;
+    if (s.renderer.InlineCommands()) {
+        // Two bands (v7): the view group's last button is one menu for 排序 · 分组 · 筛选.
+        constexpr int kFilterCommand = 36920;
+        const float width = static_cast<float>(s.compositor.Width());
+        const auto layout = s.renderer.ToolbarLayoutAt(width, s.renderer.NewButtonWidthPx(s.renderer.ToolbarCompact(width)),
+                                                       s.pane ? s.pane->filter_expand : 0.0f);
+        POINT anchor{static_cast<LONG>(layout.sort.left), static_cast<LONG>(layout.sort.bottom)};
+        ClientToScreen(s.hwnd, &anchor);
+        auto items = app::BuildSortMenu(options);
+        if (!items.empty()) items.back().separator_after = true;
+        items.push_back(app::BuildGroupMenu(options));
+        ui::FluentMenuItem filter;
+        filter.command = kFilterCommand;
+        filter.text = l10n::Get(l10n::StringId::ToolbarFilter);
+        filter.glyph = L"\xE71C";
+        filter.shortcut = app::ShownShortcut(L"Ctrl+F");
+        items.push_back(std::move(filter));
+        const int cmd = s.menu->TrackPopup(anchor, std::move(items));
+        if (cmd == kFilterCommand) ShowFilterEditor(s);
+        else if (cmd != app::CmdNone) DispatchMenuCommand(s, cmd);
+        return;
+    }
     if constexpr (kSortWheel) {
         if (options.can_sort) {       // not sortable: keep the menu with its disabled rows
             OpenSortWheel(s);
@@ -4478,6 +4662,7 @@ std::vector<ui::SelectionChipAction> SelectionChipActions(AppState& s) {
         std::vector<std::wstring> tools;
         std::vector<std::wstring> selection;
         app::BuiltinMenuOrder order;
+        bool two_band = false;
         std::vector<ui::SelectionChipAction> actions;
     };
     static Cache cache;
@@ -4485,7 +4670,10 @@ std::vector<ui::SelectionChipAction> SelectionChipActions(AppState& s) {
     if (!tab || tab->SelectedCount() == 0) return {};
     std::vector<int> selected = tab->SelectedIndices();
     app::BuiltinMenuOrder order = s.ctxMenuPrefs.BuiltinOrder(app::BuiltinMenuSurface::Item);
-    if (cache.state == &s && cache.tab == tab && cache.path == tab->current_path &&
+    // Two bands (commands in the address row): the toolbar's pins sit in More, so
+    // cut / copy / rename / delete come to the floating chip, ahead of the user's list.
+    const bool two_band = s.renderer.InlineCommands();
+    if (cache.state == &s && cache.two_band == two_band && cache.tab == tab && cache.path == tab->current_path &&
         cache.selected == selected && cache.snapshot == tab->snapshot.get() &&
         cache.hidden == s.ctxMenuPrefs.builtin_hidden && cache.order == order &&
         cache.tools == s.appPrefs.toolbar_tools && cache.selection == s.appPrefs.toolbar_selection)
@@ -4499,6 +4687,7 @@ std::vector<ui::SelectionChipAction> SelectionChipActions(AppState& s) {
     cache.tools = s.appPrefs.toolbar_tools;
     cache.selection = s.appPrefs.toolbar_selection;
     cache.order = std::move(order);
+    cache.two_band = two_band;
     // Place of each catalog action in the user's list (自定义工具栏 → 选中时); -1: left out.
     std::vector<int> kept(app::kSelectionActionCount, -1);
     for (size_t i = 0; i < cache.selection.size(); ++i) {
@@ -4533,21 +4722,46 @@ std::vector<ui::SelectionChipAction> SelectionChipActions(AppState& s) {
             continue;
         // Already pinned to the toolbar (自定义工具栏): not twice in one row.
         bool pinned = false;
-        for (const auto& id : cache.tools) {
+        if (!two_band) for (const auto& id : cache.tools) {
             const int tool = app::ToolbarToolIndex(id);
             pinned = pinned || (tool >= 0 && !kToolbarTools[tool].toggle && kToolbarTools[tool].command == item.command);
         }
         if (pinned) continue;
+        const bool clipboard = item.command == app::CmdCut || item.command == app::CmdCopy ||
+                               item.command == app::CmdRename || item.command == app::CmdDelete;
         const int listed = SelectionActionFor(item.command);
-        if (listed >= 0 && kept[static_cast<size_t>(listed)] < 0) continue;
+        if (listed >= 0 && kept[static_cast<size_t>(listed)] < 0 && !(two_band && clipboard)) continue;
         ui::SelectionChipAction action;
         action.command = item.command;
         action.glyph = item.glyph;
         action.label = item.text;
         action.label = WithoutEllipsis(std::move(action.label));
+        action.name = action.label;
         if (!item.shortcut.empty()) action.label += L" (" + item.shortcut + L")";
         action.situational = SituationalSelectionCommand(item.command);
         cache.actions.push_back(std::move(action));
+    }
+    // Two bands: the item menu keeps cut / copy / rename / delete in its icon
+    // row, so the chip takes them from the toolbar's own catalog.
+    if (two_band) {
+        const app::SelectionCaps caps = SelectionCapsOf(s);
+        for (const wchar_t* id : {L"cut", L"copy", L"rename", L"delete"}) {
+            const int tool = app::ToolbarToolIndex(id);
+            if (tool < 0) continue;
+            const ToolbarToolDef& def = kToolbarTools[tool];
+            const bool allowed = def.command == app::CmdCut ? caps.cut : def.command == app::CmdCopy ? caps.copy
+                               : def.command == app::CmdRename ? caps.rename : caps.del;
+            const bool listed = std::any_of(cache.actions.begin(), cache.actions.end(),
+                [&def](const ui::SelectionChipAction& a) { return a.command == def.command; });
+            if (!allowed || listed) continue;
+            ui::SelectionChipAction action;
+            action.command = def.command;
+            action.glyph = def.glyph;
+            action.label = l10n::Get(def.label);
+            action.name = action.label;
+            if (const auto key = app::ShownShortcut(def.shortcut); !key.empty()) action.label += L" (" + key + L")";
+            cache.actions.push_back(std::move(action));
+        }
     }
     // Split: copy / move to the other pane (new rule, toolbar redesign §5).
     if (LiveLayout(s).VisiblePanes().size() > 1 && !IsRecycleTab(tab) && SelectionCapsOf(s).copy) {
@@ -4560,6 +4774,7 @@ std::vector<ui::SelectionChipAction> SelectionChipActions(AppState& s) {
             action.command = t.command;
             action.glyph = t.glyph;
             action.label = l10n::Get(t.label);
+            action.name = action.label;
             if (const auto key = app::ShownShortcut(t.key); !key.empty()) action.label += L" (" + key + L")";
             action.situational = true;
             cache.actions.push_back(std::move(action));
@@ -4568,15 +4783,21 @@ std::vector<ui::SelectionChipAction> SelectionChipActions(AppState& s) {
     // Drive / network / Recycle Bin verbs first, then the user's order
     // (自定义工具栏 → 选中时); cut / copy / rename / delete already sit on the
     // toolbar. Narrow windows drop actions from the end.
-    const auto rank = [&kept](int command) {
+    const auto rank = [&kept, two_band](int command) {
         static constexpr int kContext[] = {
             app::CmdUnlockDrive, app::CmdEjectDrive, app::CmdDisconnectDrive, app::CmdRestoreRecycle,
             app::CmdMapNetworkDrive, app::CmdUnpinNetwork, app::CmdRenameNetwork, app::CmdForgetNetworkRecent,
+            // Explicitly enabled folder operations need a visible slot even with all default actions checked.
+            app::CmdGroupIntoFolder, app::CmdDissolveFolder,
             app::CmdCopyToTarget, app::CmdMoveToTarget, app::CmdCompareSideBySide, app::CmdBatchRename,
             app::CmdOpenPath,
         };
         for (size_t i = 0; i < std::size(kContext); ++i)
             if (kContext[i] == command) return static_cast<int>(i);
+        static constexpr int kClipboard[] = {app::CmdCut, app::CmdCopy, app::CmdRename, app::CmdDelete};
+        if (two_band)
+            for (size_t i = 0; i < std::size(kClipboard); ++i)
+                if (kClipboard[i] == command) return 50 + static_cast<int>(i);
         const int listed = SelectionActionFor(command);
         if (listed >= 0) return 100 + kept[static_cast<size_t>(listed)];
         return 10000;
@@ -4585,17 +4806,26 @@ std::vector<ui::SelectionChipAction> SelectionChipActions(AppState& s) {
                      [&](const ui::SelectionChipAction& a, const ui::SelectionChipAction& b) {
                          return rank(a.command) < rank(b.command);
                      });
-    // Up to 2 situational actions, then up to 4 of the user's.
+    // Up to 2 situational actions, then up to 4 of the user's (two bands: every
+    // slot the situational ones leave).
     std::vector<ui::SelectionChipAction> chosen;
     int situational = 0, common = 0;
     for (auto& action : cache.actions) {
         int& n = action.situational ? situational : common;
-        if (n >= (action.situational ? ui::kSelChipSituational : ui::kSelChipCommon)) continue;
+        if (static_cast<int>(chosen.size()) >= ui::kSelChipMaxActions) break;
+        const int common_cap = two_band ? ui::kSelChipMaxActions - situational : ui::kSelChipCommon;
+        if (n >= (action.situational ? ui::kSelChipSituational : common_cap)) continue;
         ++n;
         chosen.push_back(std::move(action));
     }
     std::stable_partition(chosen.begin(), chosen.end(),
                           [](const ui::SelectionChipAction& a) { return a.situational; });
+    // Two bands (v7): 删除 closes the row, after 标签 and 链接, in the danger colour.
+    if (two_band) {
+        std::stable_partition(chosen.begin(), chosen.end(),
+                              [](const ui::SelectionChipAction& a) { return a.command != app::CmdDelete; });
+        for (auto& action : chosen) action.danger = action.command == app::CmdDelete;
+    }
     cache.actions = std::move(chosen);
     return cache.actions;
 }
@@ -5194,6 +5424,8 @@ std::vector<ui::SelectionChipAction> ToolbarPinActions(AppState& s) {
         case app::CmdOpenTerminal: action.enabled = !TerminalTarget(s).empty(); break;
         case app::CmdProperties: action.enabled = has_selection; break;
         case app::CmdCompressZip: action.enabled = CanCompressSelection(s); break;
+        case app::CmdGroupIntoFolder: action.enabled = CanGroupSelection(tab); break;
+        case app::CmdDissolveFolder: action.enabled = CanDissolveSelection(tab); break;
         case app::CmdUndo: action.enabled = s.ops.CanUndo(); break;
         // Same rules as the former fixed buttons: what is selected decides
         // (a drive takes a rename only); paste needs files or a tray batch
@@ -5292,7 +5524,7 @@ static bool ToolbarViewShown(const AppState& s, size_t i) {
 // Sections follow the v3 prototype: 文件 / 选择 / 显示 / 窗格 / 更多.
 static int ToolbarToolSection(std::wstring_view id) {
     for (std::wstring_view file : {L"new_text", L"copy_path", L"properties", L"undo", L"cut", L"copy",
-                                   L"paste", L"rename", L"delete", L"new_md", L"zip"})
+                                   L"paste", L"rename", L"delete", L"new_md", L"zip", L"group_folder", L"dissolve_folder"})
         if (id == file) return 0;
     if (id == L"select_all" || id == L"invert" || id == L"select_wild") return 1;
     for (std::wstring_view pane : {L"sidebar", L"split", L"details", L"columns", L"apply_all", L"recent"})
@@ -5308,7 +5540,7 @@ static int ToolbarToolSection(std::wstring_view id) {
 static std::vector<size_t> ToolbarPinsOrder(const AppState& s) {
     static constexpr std::wstring_view kCatalogOrder[] = {
         L"cut", L"copy", L"paste", L"rename", L"delete", L"undo", L"new_text", L"new_md", L"copy_path",
-        L"properties", L"zip", L"select_all", L"invert", L"select_wild", L"hidden", L"protected", L"extensions", L"folder_size", L"compact",
+        L"properties", L"zip", L"group_folder", L"dissolve_folder", L"select_all", L"invert", L"select_wild", L"hidden", L"protected", L"extensions", L"folder_size", L"compact",
         L"zebra", L"size_bar", L"smart_date", L"outline", L"theme", L"split", L"details", L"columns",
         L"sidebar", L"apply_all", L"recent", L"terminal", L"search_all", L"adv_search", L"recycle",
         L"map_drive", L"shortcuts", L"settings"};
@@ -6232,7 +6464,8 @@ void ShowOmnibar(AppState& s, OmnibarMode mode) {
     const bool project_only = mode == OmnibarMode::Project;
     std::vector<std::wstring> alias_paths;
     // What every action is now; nothing changes while the palette is open.
-    const std::vector<app::actions::ActionView> actions = app::actions::ListActions(s);
+    std::vector<app::actions::ActionView> actions = app::actions::ListActions(s);
+    app::actions::AppendExtensionActions(s, actions);
     auto rebuild = [&s, project_only, &alias_paths, &actions](const std::wstring& query) {
         const auto parsed = app::ParseOmnibarQuery(query, project_only);
         s.paletteQuery = query;
@@ -6289,8 +6522,6 @@ void ShowOmnibar(AppState& s, OmnibarMode mode) {
                                                                 : app::actions::PaletteMode::Mixed,
                 PaletteUsed(), AiAssistantEnabled(s));
         if (parsed.kind == app::OmnibarQuery::Kind::Command) {
-            auto native_commands = extensions::native::CommandRows(s, parsed.needle);
-            commands.insert(commands.begin(), std::make_move_iterator(native_commands.begin()), std::make_move_iterator(native_commands.end()));
             auto contributed = extensions::native::PackageEntries(parsed.needle);
             commands.insert(commands.begin(), std::make_move_iterator(contributed.begin()),
                             std::make_move_iterator(contributed.end()));
@@ -6358,7 +6589,7 @@ void ShowOmnibar(AppState& s, OmnibarMode mode) {
         AiAssistantFillComposer(s, q.needle);
         return;
     }
-    if (cmd >= app::actions::kPaletteCmdBase && cmd < app::actions::kPaletteCmdEnd) {
+    if (app::actions::IsPaletteCommand(cmd)) {
         const int offset = cmd - app::actions::kPaletteCmdBase;
         const int action = offset / app::actions::kPaletteStride;
         RememberPaletteAction(action);
@@ -6395,17 +6626,23 @@ void ShowRecyclePlaceMenu(AppState& s, POINT screen_pt) {
 }
 void ApplyAppWindowChrome(AppState& s) {
     if (!s.hwnd) return;
-    const auto effect = ui::WindowEffectFromId(s.appPrefs.window_effect);
-    s.globalSearchWindow.SetAppearance(s.darkMode, effect, s.appPrefs.background_image, s.accentColor);
+    const auto eff = EffectiveThemeMaterial(s.appPrefs, s.darkMode);
+    s.globalSearchWindow.SetAppearance(s.darkMode, eff.effect, eff.background_image, s.accentColor);
     // Any selected image takes over the window base: sampled as material for
     // Mica/Acrylic, drawn as-is when the effect is None.
-    const bool sample_image = !s.appPrefs.background_image.empty();
+    if (eff.effect == ui::WindowEffect::LiquidGlass && !s.safeMode) {
+        // The live WUC tree owns both the backdrop and the client frame.
+        ui::ApplyWindowEffect(s.hwnd, eff.effect, s.darkMode);
+        s.backdropActive = true;
+        return;
+    }
+    const bool sample_image = !eff.background_image.empty();
     if (sample_image) {
         ui::ApplyWindowEffect(s.hwnd, ui::WindowEffect::None, s.darkMode);
         s.backdropActive = true;
         return;
     }
-    s.backdropActive = ui::ApplyWindowEffect(s.hwnd, effect, s.darkMode);
+    s.backdropActive = ui::ApplyWindowEffect(s.hwnd, eff.effect, s.darkMode);
 }
 
 // The picker draws its list with the main window's renderer; hand it the
@@ -6413,6 +6650,7 @@ void ApplyAppWindowChrome(AppState& s) {
 static ui::FolderPickerSpec MakePickerSpec(const AppState& s, ui::PickerMode mode) {
     ui::FolderPickerSpec spec;
     spec.mode = mode;
+    spec.persist_layout = true;  // size, folds and section order, as the takeover dialogs keep them
     app::ApplyPickerAppearanceToSpec(app::PickerAppearanceFromPrefs(s.appPrefs), spec);
     return spec;
 }
@@ -6449,7 +6687,11 @@ bool PickFolder(AppState& s, std::wstring& path, const wchar_t* title, std::wstr
 }
 
 D2D1_COLOR_F ResolveAccentColor(const app::AppPrefs& prefs, bool dark) {
+    // While a theme pack with an accent is active: the theme flyout's 微调
+    // accent if one was picked, else the pack's (theme_packs.h).
     uint32_t rgb = 0;
+    if (const ui::ThemePalette* palette = ui::ActiveThemePalette(); palette && palette->has_accent)
+        return app::ParseAccentRgb(prefs.ui_theme_accent, rgb) ? ui::HexColor(rgb) : palette->accent;
     if (app::ParseAccentRgb(prefs.accent_rgb, rgb))
         return ui::HexColor(rgb);
     return dark || prefs.accent_follow_system ? ui::GetAccentColor() : ui::HexColor(0x527D70);
@@ -6511,6 +6753,7 @@ int QuickPreviewEntryIndex(const app::Tab& tab, const ui::QuickPreviewItem& item
 // files around the selected one. Only when `item` is that selection.
 void AttachQuickPreviewGallery(AppState& s, ui::QuickPreviewItem& item) {
     item.gallery.reset();
+    item.gallery_row = -1;
     app::Tab* tab = ActiveTab(s);
     if (!tab || !tab->snapshot || !s.pane || item.path.empty() || tab->selected_index < 0) return;
     if (EntryFullPath(*tab, tab->selected_index) != item.path) return;
@@ -6520,23 +6763,22 @@ void AttachQuickPreviewGallery(AppState& s, ui::QuickPreviewItem& item) {
     const int current = pane.ViewIndex(tab->selected_index);
     const int entries = static_cast<int>(tab->EntryCount());
     if (count <= 0 || current < 0 || current >= count) return;
-    auto gallery = std::make_shared<ui::QuickPreviewGallery>();
-    gallery->kinds.assign(static_cast<size_t>(count), 0);
-    for (int view = 0; view < count; ++view) {
-        const int source = pane.SourceIndex(view);
-        if (source < 0 || source >= entries) continue;
-        const fs::DirEntry& entry = tab->EntryAt(static_cast<size_t>(source));
-        if (entry.is_dir || entry.pc_launcher || entry.pc_device) continue;
-        gallery->kinds[static_cast<size_t>(view)] = static_cast<uint8_t>(ui::QuickPreviewMediaKind(entry.name));
-    }
-    gallery->current = current;
-    constexpr int kSpan = 80;   // the filmstrip draws a dozen; keep some for gliding
-    gallery->first = (std::max)(0, current - kSpan);
-    const int last = (std::min)(count - 1, current + kSpan);
-    gallery->entries.reserve(static_cast<size_t>(last - gallery->first + 1));
-    for (int view = gallery->first; view <= last; ++view) {
+    item.gallery_row = current;
+    const auto* tree = tab->TreeEntries();
+    const bool immutable = !pane.content_results && pane.snapshot && static_cast<size_t>(entries) == pane.snapshot->size() &&
+        pane.snapshot.get() == (tree ? tree : tab->snapshot.get());
+    const auto kind_at = [&](int row) -> uint8_t {
+        const int source = pane.SourceIndex(row);
+        if (source < 0 || source >= entries) return 0;
+        const auto classify = [](const fs::DirEntry& e) -> uint8_t {
+            return e.is_dir || e.pc_launcher || e.pc_device ? 0 :
+                static_cast<uint8_t>(ui::QuickPreviewMediaKind(e.name));
+        };
+        return immutable ? classify((*pane.snapshot)[source]) : classify(tab->EntryAt(source));
+    };
+    const auto entry_at = [&](int row) {
         ui::QuickPreviewGalleryEntry e;
-        const int source = pane.SourceIndex(view);
+        const int source = pane.SourceIndex(row);
         if (source >= 0 && source < entries) {
             const fs::DirEntry& entry = tab->EntryAt(static_cast<size_t>(source));
             if (!entry.pc_launcher && !entry.pc_device) {
@@ -6546,9 +6788,11 @@ void AttachQuickPreviewGallery(AppState& s, ui::QuickPreviewItem& item) {
                 e.modified = (static_cast<uint64_t>(entry.mtime.dwHighDateTime) << 32) | entry.mtime.dwLowDateTime;
             }
         }
-        gallery->entries.push_back(std::move(e));
-    }
-    item.gallery = std::move(gallery);
+        return e;
+    };
+    item.gallery = app::BuildQuickPreviewGallery(current, count, immutable ? pane.snapshot : nullptr,
+        pane.filter_map, tab->current_path, s.quickPreview->visible() ? s.quickPreview->item().gallery : nullptr,
+        kind_at, entry_at);
 }
 
 } // namespace
@@ -6639,15 +6883,16 @@ void OpenQuickPreview(AppState& s, const ui::QuickPreviewItem& item, bool activa
 
 void NavigateQuickPreview(AppState& s, int direction, int target_view) {
     app::Tab* tab = ActiveTab(s);
-    if (!tab) return;
-    ui::WindowViewModel vm = BuildVm(s);
-    const int count = static_cast<int>(vm.pane.EntryCount());
+    if (!tab || !s.pane) return;
+    ui::PaneViewModel pane;
+    app::FillPaneViewModel(pane, *s.pane, &s.places);
+    const int count = static_cast<int>(pane.EntryCount());
     if (count <= 0) return;
-    const int current = vm.pane.ViewIndex(tab->selected_index);
+    const int current = pane.ViewIndex(tab->selected_index);
     const int view = target_view >= 0 ? app::QuickPreviewJumpTarget(current, count, target_view)
                                       : app::QuickPreviewNavigationTarget(current, count, direction);
     if (view < 0) return;
-    tab->MoveFocus(vm.pane.SourceIndex(view), false);
+    tab->MoveFocus(pane.SourceIndex(view), false);
     EnsureRowVisible(s, *tab, tab->selected_index);
     auto update=[](AppState& v) {
         ui::QuickPreviewItem item;
@@ -6796,6 +7041,15 @@ void ApplySettingsEffects(AppState& s, app::SettingsEffect effects) {
         if (s.menu)
             s.menu->SetRowHeightDip(static_cast<float>(app::MenuRowHeightDip(row_height)));
     }
+    if (app::HasEffect(effects, app::SettingsEffect::LayoutMetrics)) {
+        s.renderer.SetSidebarWidthDip(static_cast<float>(s.appPrefs.sidebar_width));
+        s.renderer.SetSearchBarWidth(static_cast<float>(s.appPrefs.ui_search_width));
+        s.renderer.SetPaneGapDip(static_cast<float>(s.appPrefs.ui_spacing));
+        app::SetSplitGapFromSpacing(s.appPrefs.ui_spacing);
+        s.renderer.SetBarHeightDip(static_cast<float>(s.appPrefs.ui_bar_height));
+    }
+    if (app::HasEffect(effects, app::SettingsEffect::LayoutMetrics) || app::HasEffect(effects, app::SettingsEffect::RowHeight))
+        RefreshLayoutSurfaces(s);
     if (app::HasEffect(effects, app::SettingsEffect::ListStyle)) {
         ui::SetHideKnownExtensions(!s.appPrefs.show_file_extensions);
         s.renderer.SetListStyle(s.appPrefs.list_smart_date, s.appPrefs.list_zebra_rows,
@@ -6919,11 +7173,37 @@ int UiModeIndex(const app::AppPrefs& p) {
     return p.ui_mode == L"zen" ? 0 : p.ui_mode == L"standard" ? 1 : 2;
 }
 
+// 状态栏项目 (status_items.h): the glyph and name of a built-in item, as the
+// status bar menu and 编辑布局 › 状态栏 show it.
+const wchar_t* StatusItemGlyph(int item) {
+    static constexpr const wchar_t* kGlyphs[] = {L"\xE99A", L"\xE8FD", L"\xF003", L"\xE8B3", L"\xE7A7"};
+    static_assert(std::size(kGlyphs) == app::kStatusItemIds.size());
+    return item >= 0 && item < static_cast<int>(std::size(kGlyphs)) ? kGlyphs[item] : L"";
+}
+
+std::wstring StatusItemName(int item) {
+    using I = l10n::StringId;
+    static constexpr I kNames[] = {I::AiAsstChipLabel, I::UilStItemCount, I::UilStItemGit, I::UilStItemSel, I::Undo};
+    static_assert(std::size(kNames) == app::kStatusItemIds.size());
+    return item >= 0 && item < static_cast<int>(std::size(kNames)) ? std::wstring(l10n::Get(kNames[item])) : std::wstring();
+}
+
 ui::LayoutPanelState LayoutPanelStateOf(const AppState& s) {
     const app::AppPrefs& p = s.appPrefs;
     ui::LayoutPanelState st;
     st.mode = UiModeIndex(p);
-    st.changed = static_cast<int>(app::UiLayoutDiff(p).size());
+    // Changes from the base: the preset, or a pack / saved layout over it (layout_sources.h).
+    st.changed = LayoutBaseChanges(s);
+    st.base_label = LayoutBaseLabel(s, &st.base_preset);
+    for (const auto& source : AvailableLayoutSources(s)) {
+        ui::LayoutPanelChip chip;
+        chip.label = source.label;
+        chip.saved = source.saved;
+        chip.has_dot = source.has_dot;
+        chip.dot = source.dot;
+        chip.selected = source.key == p.ui_layout_source && st.changed == 0;
+        st.chips.push_back(std::move(chip));
+    }
     using T = ui::LayoutPanelToggle;
     const auto set = [&](T t, bool on) { st.toggles[static_cast<size_t>(t)] = on; };
     set(T::Tabs, p.ui_show_tabs);
@@ -6934,11 +7214,73 @@ ui::LayoutPanelState LayoutPanelStateOf(const AppState& s) {
     set(T::Zebra, p.list_zebra_rows);
     set(T::SelectionFloat, p.ui_selection_float);
     set(T::Extensions, p.show_file_extensions);
+    st.sizes = {p.sidebar_width, p.row_height, p.ui_search_width, p.ui_radius, p.ui_spacing, p.ui_bar_height};
     using G = ui::LayoutPanelSegment;
-    st.segments[static_cast<size_t>(G::Sidebar)] = std::clamp(p.ui_sidebar_mode, 0, 2);
-    st.segments[static_cast<size_t>(G::Commands)] = std::clamp(p.ui_command_mode, 0, 2);
+    // Docked splits into left / right; floating and hidden follow.
+    const int sidebar_mode = std::clamp(p.ui_sidebar_mode, 0, 2);
+    st.segments[static_cast<size_t>(G::Sidebar)] = sidebar_mode == 0 ? std::clamp(p.ui_sidebar_side, 0, 1) : sidebar_mode + 1;
+    // 顶部 / 底部 / 并入 / 收起. 并入 needs the address row: with the address in
+    // the title bar it is greyed out and the row reads 收起, as the window shows.
+    const int command_mode = std::clamp(p.ui_command_mode, 0, 2);
+    const bool title_address = p.vertical_tabs || (p.ui_address_in_title && !p.ui_show_tabs);
+    st.segments[static_cast<size_t>(G::Commands)] = command_mode == 0 ? std::clamp(p.ui_command_dock, 0, 1)
+        : command_mode == 1 && !title_address ? 2 : 3;
+    if (title_address) st.disabled[static_cast<size_t>(G::Commands)] = 1u << 2;
     st.segments[static_cast<size_t>(G::Address)] = p.ui_address_in_title ? 1 : 0;
-    st.segments[static_cast<size_t>(G::Density)] = app::DensityOfRowHeight(p.row_height);
+    st.segments[static_cast<size_t>(G::Density)] = LayoutDensity(s);  // v6 密度: bar, row and gap together
+    st.segments[static_cast<size_t>(G::DetailsDock)] = s.showDetailsPanel ? std::clamp(p.ui_details_dock, 0, 1) + 1 : 0;
+    // The window's own split; three or four panes and custom splits select nothing.
+    const app::LayoutTab* live = LiveLayout(s);
+    const app::LayoutPreset preset = live ? live->layout : app::LayoutPreset::Single;
+    st.segments[static_cast<size_t>(G::Panes)] = preset == app::LayoutPreset::Single ? 0
+        : preset == app::LayoutPreset::TwoVertical ? 1 : preset == app::LayoutPreset::TwoHorizontal ? 2 : -1;
+    st.segments[static_cast<size_t>(G::ExtDock)] = std::clamp(p.ui_extension_dock, 0, 1);
+    st.segments[static_cast<size_t>(G::SidebarFull)] = p.ui_sidebar_full ? 1 : 0;
+    // 命令按钮: the commands not on the command row, actions before switches.
+    constexpr size_t kSpareToolsShown = 11;
+    for (const bool toggles : {false, true})
+        for (size_t i = 0; i < std::size(kToolbarTools); ++i) {
+            if (kToolbarTools[i].toggle != toggles || ToolbarToolPinned(s, app::kToolbarToolIds[i])) continue;
+            if (st.spare_tools.size() >= kSpareToolsShown) { ++st.spare_more; continue; }
+            st.spare_tools.push_back({static_cast<int>(i), kToolbarTools[i].glyph, WithoutEllipsis(std::wstring(l10n::Get(kToolbarTools[i].label)))});
+        }
+    // 标题栏按钮: the hidden ones, in their saved order, with the title bar's glyphs.
+    static constexpr const wchar_t* kTitleGlyphs[] = {ui::command_icons::kGlyphWinSwitch, ui::command_icons::kGlyphUiLayout,
+                                                      L"\xE713", L"\xE793", L"\xE99A"};
+    static constexpr l10n::StringId kTitleNames[] = {l10n::StringId::WindowManage, l10n::StringId::TitleBtnLayout,
+                                                     l10n::StringId::Settings, l10n::StringId::TooltipToggleTheme,
+                                                     l10n::StringId::AiAsstTitle};
+    static_assert(std::size(kTitleGlyphs) == app::kTitleButtonIds.size() && std::size(kTitleNames) == app::kTitleButtonIds.size());
+    for (const auto& b : app::ParseTitleButtons(p.ui_title_buttons)) {
+        if (b.Divider() || b.shown) continue;
+        for (size_t k = 0; k < app::kTitleButtonIds.size(); ++k)
+            if (b.id == app::kTitleButtonIds[k])
+                st.spare_titles.push_back({static_cast<int>(k), std::wstring(kTitleGlyphs[k]), std::wstring(l10n::Get(kTitleNames[k]))});
+    }
+    // 状态栏: the built-in items switched off, in the bar's order.
+    const uint32_t status_hidden = app::StatusItemsHiddenMask(p.ui_status_items);
+    for (size_t k = 0; k < app::kStatusItemIds.size(); ++k)
+        if ((status_hidden >> k) & 1u)
+            st.spare_status.push_back({static_cast<int>(k), std::wstring(StatusItemGlyph(static_cast<int>(k))),
+                                       StatusItemName(static_cast<int>(k))});
+    // 侧边栏分组: the hidden groups, in the sidebar's display order. 收藏夹 is not
+    // hidden while the favorites bar shows it, so it is left out then.
+    static constexpr const wchar_t* kSectionGlyphs[] = {L"\xE8A9", L"\xE718", L"\xE721", L"\xEDA2",
+                                                        L"\xE8EC", L"\xE968", L"\xE753", L"\xE734"};
+    static constexpr l10n::StringId kSectionNames[] = {
+        l10n::StringId::SidebarWorkspaces, l10n::StringId::SidebarQuickAccess, l10n::StringId::SidebarSavedSearches,
+        l10n::StringId::SidebarDrives, l10n::StringId::SidebarTags, l10n::StringId::SidebarNetworkLocations,
+        l10n::StringId::SidebarCloudDrives, l10n::StringId::StarredItems};
+    static_assert(std::size(kSectionGlyphs) == static_cast<size_t>(app::kSidebarSectionCount) &&
+                  std::size(kSectionNames) == static_cast<size_t>(app::kSidebarSectionCount));
+    for (const int id : app::NormalizeSidebarOrder(s.sidebarOrder)) {
+        if (id < 0 || id >= app::kSidebarSectionCount || ((s.sidebarHiddenMask >> id) & 1u) == 0) continue;
+        if (id == static_cast<int>(app::SidebarSectionId::Starred) && FavoritesBarShown(s)) continue;
+        const size_t k = static_cast<size_t>(id);
+        st.spare_sections.push_back({id, std::wstring(kSectionGlyphs[k]), std::wstring(l10n::Get(kSectionNames[k]))});
+    }
+    if (sidebar_mode != 0) st.disabled[static_cast<size_t>(G::SidebarFull)] = 0b11;  // only a docked sidebar
+    st.segments[static_cast<size_t>(G::Favorites)] = p.favorites_bar ? 1 : 0;
     return st;
 }
 
@@ -6947,8 +7289,7 @@ ui::LayoutPanelState LayoutPanelStateOf(const AppState& s) {
 void CommitUiLayout(AppState& s, app::SettingsEffect effects) {
     if (!s.isolatedTest) s.appPrefs.Save();
     app::ForEachWindowSharingCore(s, [&](AppState& window) { ApplySettingsEffects(window, effects); });
-    if (s.layoutPanel && s.layoutPanel->IsOpen())
-        s.layoutPanel->Update(LayoutPanelStateOf(s), s.darkMode, s.accentColor);
+    RefreshLayoutSurfaces(s);
 }
 
 void FlipLayoutToggle(AppState& s, ui::LayoutPanelToggle toggle) {
@@ -6972,22 +7313,98 @@ void FlipLayoutToggle(AppState& s, ui::LayoutPanelToggle toggle) {
     CommitUiLayout(s, effect);
 }
 
+// 设置 › 界面布局's 侧边栏 row: 固定 / 浮起 / 隐藏 (the side has its own row there).
+void SetSidebarMode(AppState& s, int mode) {
+    app::AppPrefs& p = s.appPrefs;
+    mode = std::clamp(mode, 0, 2);
+    if (p.ui_sidebar_mode == mode) return;
+    p.ui_sidebar_mode = mode;
+    app::ForEachWindowSharingCore(s, [](AppState& window) { CloseSidebarPeek(window); });
+    CommitUiLayout(s, app::SettingsEffect::None);
+}
+
+// 设置 › 界面布局's 命令栏 row: 完整 / 并入 / 收起 (the place has its own row there).
+void SetCommandMode(AppState& s, int mode) {
+    app::AppPrefs& p = s.appPrefs;
+    mode = std::clamp(mode, 0, 2);
+    if (p.ui_command_mode == mode) return;
+    p.ui_command_mode = mode;
+    CommitUiLayout(s, app::SettingsEffect::None);
+}
+
 void SetLayoutSegment(AppState& s, ui::LayoutPanelSegment segment, int value) {
     app::AppPrefs& p = s.appPrefs;
     app::SettingsEffect effect = app::SettingsEffect::None;
     using G = ui::LayoutPanelSegment;
     switch (segment) {
-    case G::Sidebar:
-        if (p.ui_sidebar_mode == value) return;
-        p.ui_sidebar_mode = std::clamp(value, 0, 2);
+    case G::Sidebar: {  // 左侧 / 右侧 dock it on that side; 浮起 / 隐藏 keep the side
+        value = std::clamp(value, 0, 3);
+        const int mode = value <= 1 ? 0 : value - 1;
+        const int side = value <= 1 ? value : p.ui_sidebar_side;
+        if (p.ui_sidebar_mode == mode && p.ui_sidebar_side == side) return;
+        p.ui_sidebar_mode = mode;
+        p.ui_sidebar_side = side;
         app::ForEachWindowSharingCore(s, [](AppState& window) { CloseSidebarPeek(window); });
         break;
-    case G::Commands: p.ui_command_mode = std::clamp(value, 0, 2); break;
-    case G::Address: p.ui_address_in_title = value == 1; break;
-    case G::Density:
-        p.row_height = app::RowHeightOfDensity(value);
-        effect = app::SettingsEffect::RowHeight;
+    }
+    case G::Commands: {  // 顶部 / 底部 show the full row there; 并入 / 收起 keep its place
+        value = std::clamp(value, 0, 3);
+        const int mode = value <= 1 ? 0 : value - 1;
+        const int dock = value <= 1 ? value : p.ui_command_dock;
+        if (p.ui_command_mode == mode && p.ui_command_dock == dock) return;
+        p.ui_command_mode = mode;
+        p.ui_command_dock = dock;
         break;
+    }
+    case G::Address: p.ui_address_in_title = value == 1; break;
+    case G::Density:  // the panel's 密度: toolbar row, list row and gap (SetLayoutSize saves and repaints)
+        SetLayoutDensity(s, value);
+        RefreshLayoutSurfaces(s);
+        return;
+    case G::DetailsDock: {
+        // 关 hides the pane (its place is kept); picking a place asks to see it there.
+        value = std::clamp(value, 0, 2);
+        if (value == 0) {
+            if (!s.showDetailsPanel) return;
+            s.showDetailsPanel = false;
+            s.renderer.SetDetailsPanelVisible(false, true);
+            break;
+        }
+        const int dock = value - 1;
+        const bool show = !s.showDetailsPanel;
+        if (p.ui_details_dock == dock && !show) return;
+        if (p.ui_details_dock != dock) s.detailsScroll = 0;
+        p.ui_details_dock = dock;
+        if (show) {
+            s.showDetailsPanel = true;
+            s.renderer.SetDetailsPanelVisible(true, true);
+        }
+        break;
+    }
+    case G::Panes: {
+        // The window's layout, as the split menu's presets: no preference to save.
+        static constexpr app::LayoutPreset kPanes[] = {
+            app::LayoutPreset::Single, app::LayoutPreset::TwoVertical, app::LayoutPreset::TwoHorizontal};
+        const app::LayoutPreset preset = kPanes[std::clamp(value, 0, 2)];
+        if (LayoutOf(s) == preset) return;
+        ApplyLayoutPreset(s, preset);
+        RefreshLayoutSurfaces(s);
+        return;
+    }
+    case G::ExtDock:  // as 设置 › 界面布局 › 扩展面板位置; a docked panel follows on the next pump
+        value = std::clamp(value, 0, 1);
+        if (p.ui_extension_dock == value) return;
+        p.ui_extension_dock = value;
+        break;
+    case G::SidebarFull:
+        if (p.ui_sidebar_full == (value == 1)) return;
+        p.ui_sidebar_full = value == 1;
+        break;
+    case G::Favorites:  // the Ctrl+Shift+B switch (it saves and repaints)
+        if (p.favorites_bar == (value == 1)) return;
+        ToggleFavoritesBar(s);
+        RefreshLayoutSurfaces(s);
+        return;
     case G::Count: return;
     }
     CommitUiLayout(s, effect);
@@ -7099,50 +7516,311 @@ void SwitchUiMode(AppState& s, int mode) {
 
 namespace {
 bool g_uil_show_profile = false;  // 设置 › 界面布局 › 方案内容 expanded
+}  // namespace
 
-// 界面方案: the starting point and every layout option, as JSON (app.json key names).
-std::wstring BuildUiProfile(const app::AppPrefs& p) {
+// 界面方案: the starting point and every layout option, as JSON (app.json key
+// names), plus what 编辑布局 edits beside them — 尺寸, the command row's
+// buttons and the window's hidden sidebar groups — so a pack made from the
+// sheet brings all of it back.
+std::wstring BuildUiProfile(const AppState& s) {
+    const app::AppPrefs& p = s.appPrefs;
     auto b = [](bool v) { return std::wstring(v ? L"true" : L"false"); };
     std::wstring o = L"{\n  \"pulseUiProfile\": 1";
     o += L",\n  \"base\": \"" + p.ui_mode + L"\"";
     o += L",\n  \"ui_sidebar\": " + std::to_wstring(p.ui_sidebar_mode);
+    o += L",\n  \"ui_sidebar_side\": " + std::to_wstring(p.ui_sidebar_side);
+    o += L",\n  \"ui_sidebar_full\": " + b(p.ui_sidebar_full);
+    o += L",\n  \"ui_details_dock\": " + std::to_wstring(p.ui_details_dock);
+    o += L",\n  \"ui_extension_dock\": " + std::to_wstring(p.ui_extension_dock);
     o += L",\n  \"ui_sidebar_lite\": " + b(p.ui_sidebar_lite);
     o += L",\n  \"tray_hide_when_empty\": " + b(p.tray_hide_when_empty);
     o += L",\n  \"ui_tabs\": " + b(p.ui_show_tabs);
+    o += L",\n  \"vertical_tabs\": " + b(p.vertical_tabs);
     o += L",\n  \"tab_layout\": " + std::to_wstring(p.tab_layout);
     o += L",\n  \"tab_max_rows\": " + std::to_wstring(p.tab_max_rows);
     o += L",\n  \"tab_overflow_list\": " + b(p.tab_overflow_list);
     o += L",\n  \"ui_address_in_title\": " + b(p.ui_address_in_title);
     o += L",\n  \"ui_commands\": " + std::to_wstring(p.ui_command_mode);
+    o += L",\n  \"ui_command_dock\": " + std::to_wstring(p.ui_command_dock);
     o += L",\n  \"ui_toolbar_labels\": " + b(p.ui_toolbar_labels);
     o += L",\n  \"ui_selection_float\": " + b(p.ui_selection_float);
     o += L",\n  \"ui_status_bar\": " + b(p.ui_status_bar);
-    o += L",\n  \"ui_rounded\": " + b(p.ui_rounded);
+    o += L",\n  \"ui_rounded\": " + b(p.ui_radius > 0);
+    o += L",\n  \"ui_radius\": " + std::to_wstring(p.ui_radius);
     o += L",\n  \"default_view\": \"" + std::wstring(p.folder_views.Default() == ui::ViewMode::Details ? L"details" : L"icons") + L"\"";
     o += L",\n  \"row_height\": " + std::to_wstring(p.row_height);
     o += L",\n  \"list_zebra_rows\": " + b(p.list_zebra_rows);
+    o += L",\n  \"list_mtime_other_views\": " + b(p.list_mtime_other_views);
+    o += L",\n  \"list_icon_folder_size\": " + b(p.list_icon_folder_size);
     o += L",\n  \"show_file_extensions\": " + b(p.show_file_extensions);
+    o += L",\n  \"favorites_bar\": " + b(p.favorites_bar);
+    o += L",\n  \"favorites_bar_icon_only\": " + b(p.favorites_bar_icon_only);
+    if (const wchar_t* panes = UiProfilePanesName(LayoutOf(s))) o += L",\n  \"panes\": \"" + std::wstring(panes) + L"\"";
     o += L",\n  \"toolbar_show_sort\": " + b(p.toolbar_show_sort);
     o += L",\n  \"toolbar_show_filter\": " + b(p.toolbar_show_filter);
     o += L",\n  \"toolbar_show_group\": " + b(p.toolbar_show_group);
     o += L",\n  \"ui_title_buttons\": \"" + app::NormalizeTitleButtons(p.ui_title_buttons) + L"\"";
+    o += L",\n  \"ui_status_items\": \"" + app::NormalizeStatusItems(p.ui_status_items) + L"\"";
+    o += L",\n  \"sidebar_width\": " + std::to_wstring(p.sidebar_width);
+    o += L",\n  \"ui_search_width\": " + std::to_wstring(p.ui_search_width);
+    o += L",\n  \"ui_spacing\": " + std::to_wstring(p.ui_spacing);
+    o += L",\n  \"ui_bar_height\": " + std::to_wstring(p.ui_bar_height);
+    o += L",\n  \"toolbar_tools\": [";
+    for (size_t i = 0; i < p.toolbar_tools.size(); ++i) {
+        std::wstring escaped;
+        pulse::json::Escape(p.toolbar_tools[i], escaped);
+        o += (i > 0 ? L", \"" : L"\"") + escaped + L"\"";
+    }
+    o += L"]";
+    o += L",\n  \"toolbar_tools_v\": " + std::to_wstring(app::kToolbarToolsVersion);
+    o += L",\n  \"sidebar_hidden\": " + std::to_wstring(s.sidebarHiddenMask & ((1u << app::kSidebarSectionCount) - 1u));
     o += L"\n}";
     return o;
 }
 
+namespace {
 void ExportUiProfile(AppState& s) {
     std::wstring file;
     if (!PickJsonFile(s.hwnd, true, L"Pulse-ui.json", file)) return;
-    if (!pulse::WriteUtf8FileAtomic(file, BuildUiProfile(s.appPrefs) + L"\n")) MessageBeep(MB_ICONWARNING);
+    if (!pulse::WriteUtf8FileAtomic(file, BuildUiProfile(s) + L"\n")) MessageBeep(MB_ICONWARNING);
 }
 
+}  // namespace
+
+// 编辑布局 › 导出为主题包 (concept v5): a declarative pack folder — no code —
+// whose manifest.json carries the 界面方案 profile in contributes.layouts, so
+// the manifest (the part a package signature covers) is the whole pack.
+// 导入 reads it. Opens the folder when done.
+std::wstring BuildUiPackManifest(const std::wstring& id, const std::wstring& name, const std::wstring& profile) {
+    std::wstring escaped_name;
+    pulse::json::Escape(name, escaped_name);
+    std::wstring nested;  // the profile, indented under "profile"
+    for (const wchar_t c : profile) {
+        nested += c;
+        if (c == L'\n') nested += L"      ";
+    }
+    std::wstring o = L"{\n  \"apiVersion\": 1";
+    o += L",\n  \"id\": \"" + id + L"\"";
+    o += L",\n  \"name\": \"" + escaped_name + L"\"";
+    o += L",\n  \"showcase\": { \"version\": \"1.0.0\", \"category\": \"layout\" }";
+    o += L",\n  \"contributes\": {\n    \"layouts\": [{\n      \"id\": \"main\",\n      \"name\": \"" + escaped_name +
+         L"\",\n      \"profile\": " + nested + L"\n    }]\n  }\n}\n";
+    return o;
+}
+
+namespace {
+void ExportUiPack(AppState& s) {
+    std::wstring parent;
+    if (!PickFolder(s, parent, l10n::Get(l10n::StringId::UilExportPack).c_str(), L"theme_pack") || parent.empty()) return;
+    SYSTEMTIME t{};
+    GetLocalTime(&t);
+    wchar_t stamp[32]{};
+    swprintf_s(stamp, L"%04u%02u%02u-%02u%02u", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute);
+    const std::wstring name = l10n::Get(l10n::StringId::UilPackName);
+    if (!parent.empty() && parent.back() != L'\\') parent += L'\\';
+    std::wstring folder = parent + name;
+    for (int n = 2; GetFileAttributesW(folder.c_str()) != INVALID_FILE_ATTRIBUTES && n < 100; ++n)
+        folder = parent + name + L" (" + std::to_wstring(n) + L")";
+    const bool ok = CreateDirectoryW(folder.c_str(), nullptr) &&
+        pulse::WriteUtf8FileAtomic(folder + L"\\manifest.json",
+                                   BuildUiPackManifest(std::wstring(L"user.layout-") + stamp, name, BuildUiProfile(s)));
+    if (!ok) {
+        MessageBoxW(s.hwnd, l10n::Get(l10n::StringId::UilExportPackFail).c_str(), L"Pulse", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    NavigateTo(s, folder);
+}
+
+}  // namespace
+
+// A layout pack's manifest.json: the file its contributes.layouts entry names,
+// inside the pack folder only (no "..", no drive, not rooted). The key is
+// looked up after "layouts" so another entry's "path" is never taken.
+std::wstring UiPackLayoutFile(const std::wstring& manifest_file, const std::wstring& manifest) {
+    const size_t at = manifest.find(L"\"layouts\"");
+    const auto slash = manifest_file.find_last_of(L"\\/");
+    if (at == std::wstring::npos || slash == std::wstring::npos) return {};
+    std::wstring rel = pulse::json::ExtractString(manifest.substr(at), L"path", L"");
+    std::replace(rel.begin(), rel.end(), L'/', L'\\');
+    if (rel.empty() || rel.find(L"..") != std::wstring::npos || rel.find(L':') != std::wstring::npos || rel[0] == L'\\')
+        return {};
+    return manifest_file.substr(0, slash + 1) + rel;
+}
+
+// The starting point a 界面方案 profile is based on, or empty when the text
+// is not one.
+std::wstring UiProfileBase(const std::wstring& text) {
+    if (text.find(L"\"pulseUiProfile\"") == std::wstring::npos) return {};
+    std::wstring base = pulse::json::ExtractString(text, L"base", L"");
+    return app::IsUiModeId(base) ? base : std::wstring();
+}
+
+bool ReadUiProfileInto(app::AppPrefs& p, uint32_t& sidebar_hidden, const std::wstring& text) {
+    namespace J = pulse::json;
+    const std::wstring base = UiProfileBase(text);
+    if (base.empty()) return false;
+    p.ui_mode = base;
+    p.ui_sidebar_mode = std::clamp(J::ExtractInt(text, L"ui_sidebar", p.ui_sidebar_mode), 0, 2);
+    p.ui_sidebar_side = std::clamp(J::ExtractInt(text, L"ui_sidebar_side", p.ui_sidebar_side), 0, 1);
+    p.ui_sidebar_full = J::ExtractBool(text, L"ui_sidebar_full", p.ui_sidebar_full);
+    p.ui_details_dock = std::clamp(J::ExtractInt(text, L"ui_details_dock", p.ui_details_dock), 0, 1);
+    p.ui_extension_dock = std::clamp(J::ExtractInt(text, L"ui_extension_dock", p.ui_extension_dock), 0, 1);
+    p.ui_sidebar_lite = J::ExtractBool(text, L"ui_sidebar_lite", p.ui_sidebar_lite);
+    p.tray_hide_when_empty = J::ExtractBool(text, L"tray_hide_when_empty", p.tray_hide_when_empty);
+    p.ui_show_tabs = J::ExtractBool(text, L"ui_tabs", p.ui_show_tabs);
+    p.vertical_tabs = J::ExtractBool(text, L"vertical_tabs", p.vertical_tabs);  // 竖排标签 (a pack's side tabs)
+    p.tab_layout = std::clamp(J::ExtractInt(text, L"tab_layout", p.tab_layout), 0, 2);
+    p.tab_max_rows = std::clamp(J::ExtractInt(text, L"tab_max_rows", p.tab_max_rows), 2, 4);
+    p.tab_overflow_list = J::ExtractBool(text, L"tab_overflow_list", p.tab_overflow_list);
+    p.ui_address_in_title = J::ExtractBool(text, L"ui_address_in_title", p.ui_address_in_title);
+    p.ui_command_mode = std::clamp(J::ExtractInt(text, L"ui_commands", p.ui_command_mode), 0, 2);
+    p.ui_command_dock = std::clamp(J::ExtractInt(text, L"ui_command_dock", p.ui_command_dock), 0, 1);
+    p.ui_toolbar_labels = J::ExtractBool(text, L"ui_toolbar_labels", p.ui_toolbar_labels);
+    p.ui_selection_float = J::ExtractBool(text, L"ui_selection_float", p.ui_selection_float);
+    p.ui_status_bar = J::ExtractBool(text, L"ui_status_bar", p.ui_status_bar);
+    // A pack from before ui_radius carries only ui_rounded (4 DIP).
+    if (text.find(L"\"ui_radius\"") != std::wstring_view::npos)
+        p.ui_radius = ui::SnapUiMetric(3, J::ExtractInt(text, L"ui_radius", p.ui_radius));
+    else if (text.find(L"\"ui_rounded\"") != std::wstring_view::npos)
+        p.ui_radius = J::ExtractBool(text, L"ui_rounded", p.ui_radius > 0) ? 4 : 0;
+    p.row_height = std::clamp(J::ExtractInt(text, L"row_height", p.row_height), 20, 64);
+    p.list_zebra_rows = J::ExtractBool(text, L"list_zebra_rows", p.list_zebra_rows);
+    // 修改时间提示 outside Details (the marks on icons): a quiet pack turns them off.
+    p.list_mtime_other_views = J::ExtractBool(text, L"list_mtime_other_views", p.list_mtime_other_views);
+    // 图标视图's size line under folder names: Finder-like packs leave only the name.
+    p.list_icon_folder_size = J::ExtractBool(text, L"list_icon_folder_size", p.list_icon_folder_size);
+    p.show_file_extensions = J::ExtractBool(text, L"show_file_extensions", p.show_file_extensions);
+    p.favorites_bar = J::ExtractBool(text, L"favorites_bar", p.favorites_bar);
+    p.favorites_bar_icon_only = J::ExtractBool(text, L"favorites_bar_icon_only", p.favorites_bar_icon_only);
+    p.toolbar_show_sort = J::ExtractBool(text, L"toolbar_show_sort", p.toolbar_show_sort);
+    p.toolbar_show_filter = J::ExtractBool(text, L"toolbar_show_filter", p.toolbar_show_filter);
+    p.toolbar_show_group = J::ExtractBool(text, L"toolbar_show_group", p.toolbar_show_group);
+    p.ui_title_buttons = app::NormalizeTitleButtons(J::ExtractString(text, L"ui_title_buttons", p.ui_title_buttons));
+    p.ui_status_items = app::NormalizeStatusItems(J::ExtractString(text, L"ui_status_items", p.ui_status_items));
+    // 尺寸 and the spare areas: only what the profile carries (older ones have none).
+    const auto has = [&text](const wchar_t* key) { return text.find(std::wstring(L"\"") + key + L"\"") != std::wstring::npos; };
+    if (has(L"sidebar_width"))
+        p.sidebar_width = std::clamp(J::ExtractInt(text, L"sidebar_width", p.sidebar_width),
+                                     static_cast<int>(ui::kSidebarMinWidthDip), static_cast<int>(ui::kPanelWidthMaxDip));
+    if (has(L"ui_search_width")) {
+        const int width = J::ExtractInt(text, L"ui_search_width", p.ui_search_width);
+        p.ui_search_width = width == 0 ? 0 : ui::SnapUiMetric(2, width);
+    }
+    if (has(L"ui_spacing")) p.ui_spacing = ui::SnapUiMetric(4, J::ExtractInt(text, L"ui_spacing", p.ui_spacing));
+    if (has(L"ui_bar_height")) p.ui_bar_height = ui::SnapUiMetric(5, J::ExtractInt(text, L"ui_bar_height", p.ui_bar_height));
+    if (has(L"toolbar_tools")) {
+        auto tools = app::NormalizeToolbarTools(J::ExtractStringArray(text, L"toolbar_tools"));
+        if (J::ExtractInt(text, L"toolbar_tools_v", 1) < app::kToolbarToolsVersion) tools = app::UpgradeToolbarTools(tools);
+        p.toolbar_tools = std::move(tools);
+    }
+    if (has(L"sidebar_hidden"))
+        sidebar_hidden = static_cast<uint32_t>(J::ExtractInt(text, L"sidebar_hidden", 0)) &
+                         ((1u << app::kSidebarSectionCount) - 1u);
+    return true;
+}
+
+namespace {
+// Each 界面布局 option's name, in app::UiLayoutKey order.
+constexpr l10n::StringId kUiLayoutKeyNames[] = {l10n::StringId::LayoutRowSidebar, l10n::StringId::UilSidebarSide,
+    l10n::StringId::UilDetailsDock, l10n::StringId::UilExtDock, l10n::StringId::UilSidebarFull, l10n::StringId::LayoutTglLite,
+    l10n::StringId::LayoutTglTabs, l10n::StringId::LayoutRowAddress, l10n::StringId::LayoutRowCommands,
+    l10n::StringId::UilCommandDock, l10n::StringId::UilToolbarLabels, l10n::StringId::LayoutTglStatus,
+    l10n::StringId::LayoutTglTray, l10n::StringId::LayoutTglSelection, l10n::StringId::LayoutRowDensity, l10n::StringId::UilView,
+    l10n::StringId::LayoutTglZebra, l10n::StringId::UilMinimalColumns, l10n::StringId::ListThumbnailBadges,
+    l10n::StringId::UilSizeRadius, l10n::StringId::UilSecTitle, l10n::StringId::UilStatusItems};
+static_assert(std::size(kUiLayoutKeyNames) == static_cast<size_t>(app::kUiLayoutKeyCount));
+
+// A profile's "panes": the split presets 界面 › 窗格 offers.
+constexpr std::pair<const wchar_t*, app::LayoutPreset> kProfilePanes[] = {
+    {L"single", app::LayoutPreset::Single},
+    {L"two-vertical", app::LayoutPreset::TwoVertical},
+    {L"two-horizontal", app::LayoutPreset::TwoHorizontal}};
+}  // namespace
+
+const wchar_t* UiProfilePanesName(app::LayoutPreset preset) {
+    for (const auto& [name, value] : kProfilePanes)
+        if (value == preset) return name;
+    return nullptr;  // three, four or a free split: not a profile's
+}
+
+std::optional<app::LayoutPreset> UiProfilePanes(const std::wstring& text) {
+    const std::wstring value = pulse::json::ExtractString(text, L"panes", L"");
+    for (const auto& [name, preset] : kProfilePanes)
+        if (value == name) return preset;
+    return std::nullopt;
+}
+
+std::vector<std::wstring> UiProfileChangeNames(const AppState& s, const std::wstring& text) {
+    app::AppPrefs after = s.appPrefs;
+    uint32_t mask = s.sidebarHiddenMask;
+    std::vector<std::wstring> names;
+    if (!ReadUiProfileInto(after, mask, text)) return names;
+    const app::UiLayout now = app::CurrentUiLayout(s.appPrefs), then = app::CurrentUiLayout(after);
+    for (int key = 0; key < app::kUiLayoutKeyCount; ++key)
+        if (app::UiLayoutKeyDiffers(now, then, static_cast<app::UiLayoutKey>(key)))
+            names.push_back(l10n::Get(kUiLayoutKeyNames[static_cast<size_t>(key)]));
+    // The keys beside the 界面 panel's rows, each named as 编辑布局 names it.
+    const app::AppPrefs& p = s.appPrefs;
+    const auto name_if = [&names](bool differs, l10n::StringId id) { if (differs) names.push_back(l10n::Get(id)); };
+    name_if(p.ui_mode != after.ui_mode, l10n::StringId::UilSecStart);
+    name_if(p.sidebar_width != after.sidebar_width, l10n::StringId::UilSizeSidebar);
+    name_if(p.ui_search_width != after.ui_search_width, l10n::StringId::UilSizeSearch);
+    name_if(p.ui_spacing != after.ui_spacing, l10n::StringId::UilSizeSpacing);
+    name_if(p.ui_bar_height != after.ui_bar_height, l10n::StringId::UilSizeBar);
+    name_if(p.toolbar_tools != after.toolbar_tools, l10n::StringId::UilSheetTools);
+    name_if(p.vertical_tabs != after.vertical_tabs, l10n::StringId::UilVerticalTabs);
+    name_if(p.list_mtime_other_views != after.list_mtime_other_views, l10n::StringId::ListMtimeHint);
+    name_if(p.list_icon_folder_size != after.list_icon_folder_size, l10n::StringId::UilIconFolderSize);
+    name_if(p.favorites_bar != after.favorites_bar || p.favorites_bar_icon_only != after.favorites_bar_icon_only,
+            l10n::StringId::FavoritesBar);
+    name_if(s.sidebarHiddenMask != mask, l10n::StringId::UilSidebarContent);
+    const auto panes = UiProfilePanes(text);
+    name_if(panes && *panes != LayoutOf(s), l10n::StringId::LayoutRowPanes);
+    return names;
+}
+
+int UiProfileChangeCount(const AppState& s, const std::wstring& text) {
+    return static_cast<int>(UiProfileChangeNames(s, text).size());
+}
+
+void ApplyUiProfile(AppState& s, const std::wstring& text) {
+    namespace J = pulse::json;
+    app::AppPrefs& p = s.appPrefs;
+    const int old_details_dock = p.ui_details_dock;
+    if (!ReadUiProfileInto(p, s.sidebarHiddenMask, text)) return;
+    if (p.ui_details_dock != old_details_dock) s.detailsScroll = 0;  // the column's layout changes under the scroll
+    if (!p.favorites_bar)  // as ToggleFavoritesBar: leaving the bar brings 收藏夹 back in the sidebar
+        s.sidebarHiddenMask &= ~(1u << static_cast<int>(app::SidebarSectionId::Starred));
+    app::ForEachWindowSharingCore(s, [&p](AppState& window) {
+        window.renderer.SetFavoritesBar(p.favorites_bar && !window.renderer.Embedded());
+    });
+    CommitUiLayout(s, app::SettingsEffect::ListStyle | app::SettingsEffect::RowHeight | app::SettingsEffect::LayoutMetrics);
+    const std::wstring view = J::ExtractString(text, L"default_view", L"");
+    if (view == L"details" || view == L"icons") SetDefaultView(s, view == L"details" ? 0 : 1);
+    // "panes": this window's split, as 界面 › 窗格 sets it; absent leaves the panes alone.
+    if (const auto preset = UiProfilePanes(text); preset && LayoutOf(s) != *preset) {
+        ApplyLayoutPreset(s, *preset);
+        RefreshLayoutSurfaces(s);
+    }
+    app::ForEachWindowSharingCore(s, [](AppState& window) { InvalidateRect(window.hwnd, nullptr, FALSE); });
+}
+
+namespace {
 void ImportUiProfile(AppState& s) {
     std::wstring file, text;
     if (!PickJsonFile(s.hwnd, false, nullptr, file)) return;
-    namespace J = pulse::json;
-    const std::wstring base = pulse::ReadUtf8File(file, text) && text.find(L"\"pulseUiProfile\"") != std::wstring::npos
-        ? J::ExtractString(text, L"base", L"") : L"";
-    if (base != L"zen" && base != L"standard" && base != L"pro") {
+    if (!pulse::ReadUtf8File(file, text)) text.clear();
+    // A layout pack's manifest.json: its first contributes.layouts profile, as
+    // the extension host reads it; a pack from the first export names a file.
+    if (text.find(L"\"contributes\"") != std::wstring::npos) {
+        const auto parsed = extensions::ParseManifest(pulse::json::Utf8(text));
+        if (parsed && !parsed.manifest->layouts.empty())
+            text = pulse::json::Wide(parsed.manifest->layouts.front().profile);
+        else if (std::wstring layout = UiPackLayoutFile(file, text); layout.empty() || !pulse::ReadUtf8File(layout, text))
+            text.clear();
+    }
+    const std::wstring base = UiProfileBase(text);
+    if (base.empty()) {
         MessageBoxW(s.hwnd, l10n::Get(l10n::StringId::UilPfImportBad).c_str(), L"Pulse", MB_OK | MB_ICONWARNING);
         return;
     }
@@ -7151,32 +7829,7 @@ void ImportUiProfile(AppState& s) {
     if (const auto at = ask.find(L"{mode}"); at != std::wstring::npos)
         ask.replace(at, 6, l10n::Get(kNames[base == L"zen" ? 0 : base == L"standard" ? 1 : 2]));
     if (MessageBoxW(s.hwnd, ask.c_str(), L"Pulse", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
-    app::AppPrefs& p = s.appPrefs;
-    p.ui_mode = base;
-    p.ui_sidebar_mode = std::clamp(J::ExtractInt(text, L"ui_sidebar", p.ui_sidebar_mode), 0, 2);
-    p.ui_sidebar_lite = J::ExtractBool(text, L"ui_sidebar_lite", p.ui_sidebar_lite);
-    p.tray_hide_when_empty = J::ExtractBool(text, L"tray_hide_when_empty", p.tray_hide_when_empty);
-    p.ui_show_tabs = J::ExtractBool(text, L"ui_tabs", p.ui_show_tabs);
-    p.tab_layout = std::clamp(J::ExtractInt(text, L"tab_layout", p.tab_layout), 0, 2);
-    p.tab_max_rows = std::clamp(J::ExtractInt(text, L"tab_max_rows", p.tab_max_rows), 2, 4);
-    p.tab_overflow_list = J::ExtractBool(text, L"tab_overflow_list", p.tab_overflow_list);
-    p.ui_address_in_title = J::ExtractBool(text, L"ui_address_in_title", p.ui_address_in_title);
-    p.ui_command_mode = std::clamp(J::ExtractInt(text, L"ui_commands", p.ui_command_mode), 0, 2);
-    p.ui_toolbar_labels = J::ExtractBool(text, L"ui_toolbar_labels", p.ui_toolbar_labels);
-    p.ui_selection_float = J::ExtractBool(text, L"ui_selection_float", p.ui_selection_float);
-    p.ui_status_bar = J::ExtractBool(text, L"ui_status_bar", p.ui_status_bar);
-    p.ui_rounded = J::ExtractBool(text, L"ui_rounded", p.ui_rounded);
-    p.row_height = std::clamp(J::ExtractInt(text, L"row_height", p.row_height), 20, 64);
-    p.list_zebra_rows = J::ExtractBool(text, L"list_zebra_rows", p.list_zebra_rows);
-    p.show_file_extensions = J::ExtractBool(text, L"show_file_extensions", p.show_file_extensions);
-    p.toolbar_show_sort = J::ExtractBool(text, L"toolbar_show_sort", p.toolbar_show_sort);
-    p.toolbar_show_filter = J::ExtractBool(text, L"toolbar_show_filter", p.toolbar_show_filter);
-    p.toolbar_show_group = J::ExtractBool(text, L"toolbar_show_group", p.toolbar_show_group);
-    p.ui_title_buttons = app::NormalizeTitleButtons(J::ExtractString(text, L"ui_title_buttons", p.ui_title_buttons));
-    CommitUiLayout(s, static_cast<app::SettingsEffect>(static_cast<uint32_t>(app::SettingsEffect::ListStyle) |
-                                                       static_cast<uint32_t>(app::SettingsEffect::RowHeight)));
-    const std::wstring view = J::ExtractString(text, L"default_view", L"");
-    if (view == L"details" || view == L"icons") SetDefaultView(s, view == L"details" ? 0 : 1);
+    ApplyUiProfile(s, text);
 }
 } // namespace
 
@@ -7189,6 +7842,38 @@ void HandleUiLayoutSetting(AppState& s, int index) {
         if (index < 32) p.ui_sidebar_lite = first;
         else if (index < 34) p.tray_hide_when_empty = !first;
         else p.ui_toolbar_labels = first;
+        CommitUiLayout(s, app::SettingsEffect::None);
+        return;
+    }
+    if (index == 48 || index == 49) {                            // 侧边栏通顶: 关 / 开 (as 编辑布局's row)
+        SetLayoutSegment(s, ui::LayoutPanelSegment::SidebarFull, index - 48);
+        return;
+    }
+    if (index == 40 || index == 41) {                            // 侧边栏位置: 左侧 / 右侧
+        if (s.appPrefs.ui_sidebar_side == index - 40) return;
+        s.appPrefs.ui_sidebar_side = index - 40;
+        app::ForEachWindowSharingCore(s, [](AppState& window) { CloseSidebarPeek(window); });
+        CommitUiLayout(s, app::SettingsEffect::None);
+        return;
+    }
+    if (index == 42 || index == 43) {                            // 详情窗格位置: 右侧 / 底部
+        if (s.appPrefs.ui_details_dock == index - 42) return;
+        s.appPrefs.ui_details_dock = index - 42;
+        s.detailsScroll = 0;  // the column's layout changes under the scroll
+        CommitUiLayout(s, app::SettingsEffect::None);
+        return;
+    }
+    if (index == 46 || index == 47) {                            // 命令栏位置: 顶部 / 底部
+        if (s.appPrefs.ui_command_dock == index - 46) return;
+        s.appPrefs.ui_command_dock = index - 46;
+        CommitUiLayout(s, app::SettingsEffect::None);
+        return;
+    }
+    if (index == 44 || index == 45) {                            // 扩展面板位置: 右侧 / 底部
+        // A docked panel follows on the next session pump (SyncHost asks for
+        // ExtensionDockRect again).
+        if (s.appPrefs.ui_extension_dock == index - 44) return;
+        s.appPrefs.ui_extension_dock = index - 44;
         CommitUiLayout(s, app::SettingsEffect::None);
         return;
     }
@@ -7209,12 +7894,17 @@ void HandleUiLayoutSetting(AppState& s, int index) {
     if (index == 60) { ExportUiProfile(s); return; }
     if (index == 61) { ImportUiProfile(s); return; }
     if (index == 62) { g_uil_show_profile = !g_uil_show_profile; InvalidateRect(s.hwnd, nullptr, FALSE); return; }
-    if (index == 63) { app::CopyTextToClipboard(s.hwnd, BuildUiProfile(s.appPrefs)); return; }
+    if (index == 63) { app::CopyTextToClipboard(s.hwnd, BuildUiProfile(s)); return; }
     if (index >= 0 && index <= 2) { SwitchUiMode(s, index); return; }
     if (index == 3) { SwitchUiMode(s, UiModeIndex(s.appPrefs)); return; }  // 恢复为「X」
-    if (index >= 10 && index < 25) {
+    if (index >= 10 && index < 25) {  // rows: 侧边栏, 命令栏, 地址栏, 行距, 默认视图
         const int row = (index - 10) / 3, value = (index - 10) % 3;
-        if (row < ui::kLayoutPanelSegmentCount) SetLayoutSegment(s, static_cast<ui::LayoutPanelSegment>(row), value);
+        if (row == 0) SetSidebarMode(s, value);
+        else if (row == 1) SetCommandMode(s, value);
+        else if (row == 3) {  // 行距 here is the list row alone (the panel's 密度 moves three sizes)
+            s.appPrefs.row_height = app::RowHeightOfDensity(value);
+            CommitUiLayout(s, app::SettingsEffect::RowHeight);
+        } else if (row < 4) SetLayoutSegment(s, static_cast<ui::LayoutPanelSegment>(row), value);
         else SetDefaultView(s, value);
         return;
     }
@@ -7237,16 +7927,22 @@ void FillUiLayoutSettingsVm(const AppState& s, ui::WindowViewModel& vm) {
     vm.settings_uil_mode = st.mode;
     for (int i = 0; i < ui::kLayoutPanelToggleCount; ++i) vm.settings_uil_toggle[static_cast<size_t>(i)] = st.toggles[static_cast<size_t>(i)];
     vm.settings_uil_toggle[8] = p.ui_toolbar_labels;
-    for (int i = 0; i < ui::kLayoutPanelSegmentCount; ++i) vm.settings_uil_seg[static_cast<size_t>(i)] = st.segments[static_cast<size_t>(i)];
+    // The page's rows: 侧边栏 (固定 / 浮起 / 隐藏), 命令栏, 地址栏, 行距, 默认视图.
+    vm.settings_uil_seg[0] = std::clamp(p.ui_sidebar_mode, 0, 2);
+    for (int i = 1; i < 4; ++i) vm.settings_uil_seg[static_cast<size_t>(i)] = st.segments[static_cast<size_t>(i)];
+    vm.settings_uil_seg[1] = std::clamp(p.ui_command_mode, 0, 2);  // the panel's row folds in the place
+    vm.settings_uil_seg[3] = app::DensityOfRowHeight(p.row_height);  // 行距 is the list row alone here
+    vm.settings_uil_cmd_dock = std::clamp(p.ui_command_dock, 0, 1);
+    vm.settings_uil_full = p.ui_sidebar_full ? 1 : 0;
+    vm.settings_uil_sidebar_w = p.sidebar_width;
+    vm.settings_uil_search_w = p.ui_search_width;
     vm.settings_uil_seg[4] = p.folder_views.Default() == ui::ViewMode::Details ? 0 : 1;
+    vm.settings_uil_side = std::clamp(p.ui_sidebar_side, 0, 1);
+    vm.settings_uil_details = std::clamp(p.ui_details_dock, 0, 1);
+    vm.settings_uil_ext_dock = std::clamp(p.ui_extension_dock, 0, 1);
     using I = l10n::StringId;
-    static constexpr I kKeyNames[] = {I::LayoutRowSidebar, I::LayoutTglLite, I::LayoutTglTabs, I::LayoutRowAddress,
-        I::LayoutRowCommands, I::UilToolbarLabels, I::LayoutTglStatus, I::LayoutTglTray, I::LayoutTglSelection,
-        I::LayoutRowDensity, I::UilView, I::LayoutTglZebra, I::UilMinimalColumns, I::ListThumbnailBadges,
-        I::UilRounded, I::UilSecTitle};
-    static_assert(std::size(kKeyNames) == static_cast<size_t>(app::kUiLayoutKeyCount));
     vm.settings_uil_diff.clear();
-    for (const auto key : app::UiLayoutDiff(p)) vm.settings_uil_diff.push_back(static_cast<int>(kKeyNames[static_cast<size_t>(key)]));
+    for (const auto key : app::UiLayoutDiff(p)) vm.settings_uil_diff.push_back(static_cast<int>(kUiLayoutKeyNames[static_cast<size_t>(key)]));
     vm.settings_uil_title.clear();
     bool settings_shown = false, layout_shown = false;
     for (const auto& b : app::ParseTitleButtons(p.ui_title_buttons)) {
@@ -7266,7 +7962,15 @@ void FillUiLayoutSettingsVm(const AppState& s, ui::WindowViewModel& vm) {
         app::UiPreset(kUiModeIds[static_cast<size_t>(st.mode)]).title_buttons;
     vm.settings_uil_tb_shown = {p.toolbar_show_sort, p.toolbar_show_filter, p.toolbar_show_group};
     vm.settings_uil_show_profile = g_uil_show_profile;
-    vm.settings_uil_profile = g_uil_show_profile ? BuildUiProfile(p) : std::wstring();
+    vm.settings_uil_profile = g_uil_show_profile ? BuildUiProfile(s) : std::wstring();
+}
+
+ui::LayoutPanelState LayoutPanelStateFor(const AppState& s) {
+    return LayoutPanelStateOf(s);
+}
+
+void ChooseLayoutPanelSegment(AppState& s, ui::LayoutPanelSegment segment, int value) {
+    SetLayoutSegment(s, segment, value);
 }
 
 void ToggleLayoutPanel(AppState& s, const POINT* anchor) {
@@ -7290,11 +7994,188 @@ void ToggleLayoutPanel(AppState& s, const POINT* anchor) {
     }
     ui::LayoutPanelCallbacks cb;
     cb.on_preset = [&s](int mode) { SwitchUiMode(s, mode); };
+    cb.on_restore_base = [&s] { RestoreLayoutBase(s); };
+    cb.on_chip = [&s](int chip) {
+        const auto sources = AvailableLayoutSources(s);
+        if (chip >= 0 && chip < static_cast<int>(sources.size())) ApplyLayoutSource(s, sources[static_cast<size_t>(chip)].key);
+    };
+    cb.on_save_layout = [&s] { SaveCurrentLayout(s); };
     cb.on_toggle = [&s](ui::LayoutPanelToggle t) { FlipLayoutToggle(s, t); };
     cb.on_segment = [&s](ui::LayoutPanelSegment g, int v) { SetLayoutSegment(s, g, v); };
     cb.on_more_settings = [&s] { OpenSettingsTab(s, ui::kSettingsPageUiLayout); };
     cb.on_closed = [hwnd = s.hwnd] { if (IsWindow(hwnd)) InvalidateRect(hwnd, nullptr, FALSE); };
+    cb.on_edit = [&s] { if (!s.layoutSheet || !s.layoutSheet->IsOpen()) ToggleLayoutSheet(s); };
     s.layoutPanel->Show(s.hwnd, at, s.darkMode, s.accentColor, LayoutPanelStateOf(s), std::move(cb));
+}
+
+// ---- 编辑布局 sheet ----
+RECT LayoutSheetBounds(const AppState& s) {
+    RECT client{};
+    if (s.hwnd) GetClientRect(s.hwnd, &client);
+    const float sc = s.scale > 0.0f ? s.scale : 1.0f;
+    const LONG gap = static_cast<LONG>(std::lround(8.0f * sc));
+    const LONG width = (std::min)(static_cast<LONG>(std::lround(330.0f * sc)), (std::max)(1L, client.right - 2 * gap));
+    const LONG top = static_cast<LONG>(std::lround(s.renderer.TitleBarHeight())) + gap;
+    const LONG bottom = (std::max)(top + static_cast<LONG>(std::lround(160.0f * sc)), client.bottom - gap);
+    // v5 .esheet: on the side away from the sidebar, so the sidebar stays in view.
+    const bool on_left = s.appPrefs.ui_sidebar_side == 1;
+    const LONG left = on_left ? client.left + gap : client.right - gap - width;
+    return RECT{left, top, left + width, bottom};
+}
+
+static RECT LayoutSheetScreenBounds(const AppState& s) {
+    RECT rc = LayoutSheetBounds(s);
+    POINT a{rc.left, rc.top}, b{rc.right, rc.bottom};
+    ClientToScreen(s.hwnd, &a);
+    ClientToScreen(s.hwnd, &b);
+    return RECT{a.x, a.y, b.x, b.y};
+}
+
+void PlaceLayoutSheet(AppState& s) {
+    if (!s.layoutSheet || !s.layoutSheet->IsOpen() || !s.hwnd || IsIconic(s.hwnd)) return;
+    s.layoutSheet->MoveSheet(LayoutSheetScreenBounds(s));
+}
+
+void RefreshLayoutSurfaces(AppState& s) {
+    const bool panel = s.layoutPanel && s.layoutPanel->IsOpen();
+    const bool sheet = s.layoutSheet && s.layoutSheet->IsOpen();
+    if (!panel && !sheet) return;
+    const ui::LayoutPanelState st = LayoutPanelStateOf(s);
+    if (panel) s.layoutPanel->Update(st, s.darkMode, s.accentColor);
+    if (sheet) {
+        s.layoutSheet->Update(st, s.darkMode, s.accentColor);
+        PlaceLayoutSheet(s);  // the sidebar may have changed sides
+    }
+}
+
+void SetLayoutSize(AppState& s, int metric, int value, bool done) {
+    app::AppPrefs& p = s.appPrefs;
+    const int k = std::clamp(metric, 0, ui::kUiMetricCount - 1);
+    value = ui::SnapUiMetric(k, value);
+    int* const targets[ui::kUiMetricCount] = {&p.sidebar_width, &p.row_height, &p.ui_search_width, &p.ui_radius,
+                                              &p.ui_spacing, &p.ui_bar_height};
+    int& target = *targets[k];
+    if (target != value) {
+        target = value;
+        const app::SettingsEffect effect = k == 1 ? app::SettingsEffect::RowHeight : app::SettingsEffect::LayoutMetrics;
+        app::ForEachWindowSharingCore(s, [&](AppState& window) {
+            ApplySettingsEffects(window, effect);
+            InvalidateRect(window.hwnd, nullptr, FALSE);
+        });
+        RefreshLayoutSurfaces(s);
+    }
+    if (done && !s.isolatedTest) p.Save();
+}
+
+void RestoreLayoutPart(AppState& s, ui::LayoutPart part) {
+    const app::AppPrefs& p = s.appPrefs;
+    using G = ui::LayoutPanelSegment;
+    using T = ui::LayoutPanelToggle;
+    switch (part) {
+    case ui::LayoutPart::Sidebar: SetLayoutSegment(s, G::Sidebar, std::clamp(p.ui_sidebar_side, 0, 1)); break;
+    case ui::LayoutPart::Tabs: if (!p.ui_show_tabs) FlipLayoutToggle(s, T::Tabs); break;
+    case ui::LayoutPart::Commands: SetLayoutSegment(s, G::Commands, std::clamp(p.ui_command_dock, 0, 1)); break;
+    case ui::LayoutPart::Details: SetLayoutSegment(s, G::DetailsDock, std::clamp(p.ui_details_dock, 0, 1) + 1); break;
+    case ui::LayoutPart::StatusBar: if (!p.ui_status_bar) FlipLayoutToggle(s, T::StatusBar); break;
+    case ui::LayoutPart::Count: break;
+    }
+}
+
+void PinLayoutTool(AppState& s, int tool) {
+    if (tool < 0 || static_cast<size_t>(tool) >= app::kToolbarToolCount) return;
+    const std::wstring id(app::kToolbarToolIds[static_cast<size_t>(tool)]);
+    if (ToolbarToolPinned(s, id)) return;
+    s.appPrefs.toolbar_tools.push_back(id);  // at the end of the row, as 自定义工具栏 adds one
+    if (!s.isolatedTest) s.appPrefs.Save();
+    app::ForEachWindowSharingCore(s, [](AppState& window) { InvalidateRect(window.hwnd, nullptr, FALSE); });
+    RefreshLayoutSurfaces(s);
+}
+
+void ShowLayoutTitleButton(AppState& s, int kind) {
+    if (kind < 0 || static_cast<size_t>(kind) >= app::kTitleButtonIds.size()) return;
+    auto buttons = app::ParseTitleButtons(s.appPrefs.ui_title_buttons);
+    bool changed = false;
+    for (auto& b : buttons)
+        if (b.id == app::kTitleButtonIds[static_cast<size_t>(kind)] && !b.shown) b.shown = changed = true;
+    if (!changed) return;
+    s.appPrefs.ui_title_buttons = app::FormatTitleButtons(buttons);  // in its saved place
+    CommitUiLayout(s, app::SettingsEffect::None);
+    app::ForEachWindowSharingCore(s, [](AppState& window) { InvalidateRect(window.hwnd, nullptr, FALSE); });
+}
+
+void ShowLayoutSidebarSection(AppState& s, int section) {
+    if (section < 0 || section >= app::kSidebarSectionCount || ((s.sidebarHiddenMask >> section) & 1u) == 0) return;
+    ToggleSidebarSection(s, section);  // the mask is per id, so it comes back in its place
+    InvalidateRect(s.hwnd, nullptr, FALSE);
+    RefreshLayoutSurfaces(s);
+}
+
+void ToggleStatusItem(AppState& s, int item) {
+    if (item < 0 || static_cast<size_t>(item) >= app::kStatusItemIds.size()) return;
+    s.appPrefs.ui_status_items =
+        app::FormatStatusItems(app::StatusItemsHiddenMask(s.appPrefs.ui_status_items) ^ (1u << item));
+    CommitUiLayout(s, app::SettingsEffect::None);
+    app::ForEachWindowSharingCore(s, [](AppState& window) { InvalidateRect(window.hwnd, nullptr, FALSE); });
+}
+
+void ShowLayoutStatusItem(AppState& s, int item) {
+    if (item < 0 || static_cast<size_t>(item) >= app::kStatusItemIds.size()) return;
+    if (((app::StatusItemsHiddenMask(s.appPrefs.ui_status_items) >> item) & 1u) == 0) return;
+    ToggleStatusItem(s, item);
+}
+
+void ShowStatusBarMenu(AppState& s, POINT screen_pt) {
+    if (!EnsureMenu(s)) return;
+    constexpr int kItemBase = 1, kHideBar = 100;
+    const uint32_t hidden = app::StatusItemsHiddenMask(s.appPrefs.ui_status_items);
+    std::vector<ui::FluentMenuItem> items;
+    for (size_t k = 0; k < app::kStatusItemIds.size(); ++k) {
+        ui::FluentMenuItem item;
+        item.command = kItemBase + static_cast<int>(k);
+        item.text = StatusItemName(static_cast<int>(k));
+        item.checked = ((hidden >> k) & 1u) == 0;
+        if (item.checked) item.glyph = L"\xE73E";  // TrackPopup paints a check as a glyph
+        items.push_back(std::move(item));
+    }
+    items.back().separator_after = true;
+    ui::FluentMenuItem hide;
+    hide.command = kHideBar;
+    hide.text = l10n::Get(l10n::StringId::UilStHideBar);
+    items.push_back(std::move(hide));
+    s.tooltipText.clear();
+    s.hoverSince = 0;
+    s.hoverRegion = 0;
+    s.menu->SetTheme(s.darkMode, s.accentColor);
+    const int cmd = s.menu->TrackPopup(screen_pt, std::move(items));
+    if (cmd >= kItemBase && cmd < kItemBase + static_cast<int>(app::kStatusItemIds.size()))
+        ToggleStatusItem(s, cmd - kItemBase);
+    else if (cmd == kHideBar && s.appPrefs.ui_status_bar)
+        FlipLayoutToggle(s, ui::LayoutPanelToggle::StatusBar);
+}
+
+void ToggleLayoutSheet(AppState& s) {
+    if (!s.layoutSheet) s.layoutSheet = std::make_unique<ui::LayoutPanel>();
+    if (s.layoutSheet->IsOpen()) {
+        s.layoutSheet->Hide();
+        return;
+    }
+    if (s.layoutPanel && s.layoutPanel->IsOpen()) s.layoutPanel->Hide();
+    ui::LayoutPanelCallbacks cb;
+    cb.on_preset = [&s](int mode) { SwitchUiMode(s, mode); RefreshLayoutSurfaces(s); };
+    cb.on_restore_base = [&s] { RestoreLayoutBase(s); };
+    cb.on_toggle = [&s](ui::LayoutPanelToggle t) { FlipLayoutToggle(s, t); };
+    cb.on_segment = [&s](ui::LayoutPanelSegment g, int v) { SetLayoutSegment(s, g, v); };
+    cb.on_size = [&s](int metric, int value, bool done) { SetLayoutSize(s, metric, value, done); };
+    cb.on_restore = [&s](ui::LayoutPart part) { RestoreLayoutPart(s, part); };
+    cb.on_pin_tool = [&s](int tool) { PinLayoutTool(s, tool); };
+    cb.on_all_tools = [&s] { ShowToolbarCustomize(s, 0); };
+    cb.on_show_title = [&s](int kind) { ShowLayoutTitleButton(s, kind); };
+    cb.on_show_section = [&s](int section) { ShowLayoutSidebarSection(s, section); };
+    cb.on_show_status = [&s](int item) { ShowLayoutStatusItem(s, item); };
+    cb.on_export_pack = [&s] { ExportUiPack(s); };
+    cb.on_closed = [hwnd = s.hwnd] { if (IsWindow(hwnd)) InvalidateRect(hwnd, nullptr, FALSE); };
+    s.layoutSheet->ShowSheet(s.hwnd, LayoutSheetScreenBounds(s), s.darkMode, s.accentColor, LayoutPanelStateOf(s),
+                             std::move(cb));
 }
 
 } // namespace pulse

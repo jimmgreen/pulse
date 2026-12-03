@@ -363,10 +363,16 @@ Drop ContentDropAt(AppState& moving, AppState& target, POINT client, float width
 // tab strip, or (`content`) its content area, on the window the tab came from
 // after a rest.
 Drop FindDrop(AppState& moving, POINT cursor, bool content) {
+    // Only a peer on this core can receive the drop. Recheck each move:
+    // a peer can open or close while the system move loop is running.
+    if (moving.core.windows.Count() < 2) {
+        ForgetDwell();
+        return {};
+    }
     for (HWND below = GetWindow(moving.hwnd, GW_HWNDNEXT); below; below = GetWindow(below, GW_HWNDNEXT)) {
-        if (!IsWindowVisible(below) || IsIconic(below) || Cloaked(below)) continue;
+        if (!IsWindowVisible(below) || IsIconic(below)) continue;
         RECT bounds{};
-        if (!GetWindowRect(below, &bounds) || !PtInRect(&bounds, cursor)) continue;
+        if (!GetWindowRect(below, &bounds) || !PtInRect(&bounds, cursor) || Cloaked(below)) continue;
         AppState* target = WindowOf(moving, below);
         if (!target || target == &moving) {  // another program covers the spot
             ForgetDwell();

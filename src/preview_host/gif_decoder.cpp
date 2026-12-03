@@ -119,7 +119,7 @@ GifStats GifDecoder::Stats() const {
     stats.backup_capacity_bytes = state_->saved.capacity();
     return stats;
 }
-bool GifDecoder::Decode(const std::wstring& path, UINT edge, uint32_t index, GifFrame& result, HANDLE cancel, bool first_frame_only) {
+bool GifDecoder::Decode(const std::wstring& path, UINT edge, uint32_t index, GifFrame& result, HANDLE cancel, bool first_frame_only, UINT animation_edge) {
     auto& s = *state_; result = {};
     if (s.thread != GetCurrentThreadId()) { result.error = L"gif-wrong-thread"; return false; }
     auto fail = [&](const wchar_t* error) { result.error = error; result.pixels.clear(); s.Clear(); return false; };
@@ -238,6 +238,7 @@ bool GifDecoder::Decode(const std::wstring& path, UINT edge, uint32_t index, Gif
             }
         }
         if (const auto error = interrupted()) return fail(error);
+        if (s.frames.size() > 1) edge = (std::min)(edge, animation_edge);
         edge = (std::max)(1u, edge);
         const double scale = (std::min)(1.0, double(edge) / (std::max)(s.w, s.h));
         result.width = (std::max)(1u, static_cast<UINT>(s.w * scale + 0.5));
@@ -257,9 +258,9 @@ bool GifDecoder::Decode(const std::wstring& path, UINT edge, uint32_t index, Gif
     } catch (const std::bad_alloc&) { return fail(L"gif-memory-budget"); }
 }
 namespace { thread_local std::unique_ptr<GifDecoder> cached; }
-bool DecodeGifCached(const std::wstring& path, UINT edge, uint32_t index, GifFrame& result) {
+bool DecodeGifCached(const std::wstring& path, UINT edge, uint32_t index, GifFrame& result, UINT animation_edge) {
     if (!cached) cached = std::make_unique<GifDecoder>();
-    return cached->Decode(path, edge, index, result);
+    return cached->Decode(path, edge, index, result, nullptr, false, animation_edge);
 }
 bool DecodeGifFirstFrameThumbnail(const std::wstring& path, UINT edge, GifFrame& result) {
     GifDecoder decoder;

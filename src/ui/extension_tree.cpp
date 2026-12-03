@@ -585,6 +585,7 @@ struct ExtensionTreeView::Impl {
                 return;
             }
         }
+        menu->SetScale(scale);
         menu->SetTheme(dark, accent);
         RECT rect{};
         GetWindowRect(window, &rect);
@@ -612,6 +613,7 @@ struct ExtensionTreeView::Impl {
                 return;
             }
         }
+        menu->SetScale(scale);
         menu->SetTheme(dark, accent);
         auto active_menu = menu;
         RECT anchor{};

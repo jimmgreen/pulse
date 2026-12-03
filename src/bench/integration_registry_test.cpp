@@ -35,9 +35,10 @@ Value Read(const std::wstring& path, const wchar_t* name = L"") {
     }
     RegCloseKey(key); return v;
 }
-bool Set(const std::wstring& path, const wchar_t* name, const std::wstring& text, DWORD type = REG_SZ) {
+bool Set(const std::wstring& path, const wchar_t* name, const std::wstring& text, DWORD type = REG_SZ,
+         HKEY root = HKEY_CURRENT_USER) {
     HKEY key = nullptr;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &key, nullptr) != ERROR_SUCCESS) return false;
+    if (RegCreateKeyExW(root, path.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &key, nullptr) != ERROR_SUCCESS) return false;
     const bool ok = RegSetValueExW(key, name, 0, type, reinterpret_cast<const BYTE*>(text.c_str()), static_cast<DWORD>((text.size()+1)*sizeof(wchar_t))) == ERROR_SUCCESS;
     RegCloseKey(key); return ok;
 }
@@ -450,6 +451,101 @@ int wmain() {
     Check(ApplyShellIntegration(ShellIntegrationKind::Folders, exe, false) && !KeyExists(shell) &&
           !KeyExists(L"Software\\Classes\\Drive\\shell"),
           "turning off then leaves no open verb behind");
+    {
+        const std::wstring drive = L"Software\\Classes\\Drive\\shell";
+        const std::wstring explore = drive + L"\\explore", cmd = explore + L"\\command";
+        const std::wstring backups = L"Software\\Pulse\\ShellIntegration\\Backups\\v1\\";
+        const std::wstring folder = L"Software\\Classes\\Folder\\shell\\explore";
+        const std::wstring dir = shell + L"\\explore";
+        // Redirect machine-class probes too, so these cases do not depend on
+        // the test host's installed file managers.
+        HKEY machine = nullptr;
+        if (RegCreateKeyExW(root, L"Machine", 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &machine, nullptr) ||
+            RegOverridePredefKey(HKEY_LOCAL_MACHINE, machine)) return 2;
+        auto seed_v1 = [&] {
+            if (!ApplyShellIntegration(ShellIntegrationKind::Drive, exe, true)) return false;
+            return RegDeleteTreeW(HKEY_CURRENT_USER, explore.c_str()) == ERROR_SUCCESS &&
+                RegDeleteTreeW(HKEY_CURRENT_USER, (backups + L"DriveExplore").c_str()) == ERROR_SUCCESS;
+        };
+        Clear();
+        Set(cmd, L"", L"%ALT%\\file-manager /e %L", REG_EXPAND_SZ);
+        Set(cmd, L"DelegateExecute", L"{custom delegate}", REG_BINARY);
+        Set(explore, L"MUIVerb", L"custom verb label");
+        SetDword(explore, L"ProgrammaticAccessOnly", 3);
+        const auto old_cmd = Read(cmd), old_delegate = Read(cmd, L"DelegateExecute"), label = Read(explore, L"MUIVerb");
+        const auto old_visibility = Read(explore, L"ProgrammaticAccessOnly");
+        Check(ApplyShellIntegration(ShellIntegrationKind::Drive, exe, true) &&
+              Read(cmd) == Read(drive_command) && Read(cmd, L"DelegateExecute") == Read(drive_command, L"DelegateExecute") &&
+              Read(explore, L"ProgrammaticAccessOnly") == Read(cmd, L"DelegateExecute") &&
+              !KeyExists(dir) && !KeyExists(folder) && !KeyExists(shell),
+              "explicit Drive explore uses the same shell-open command without touching Directory or Folder");
+        Check(PrepareShellIntegrationUpgrade(ShellIntegrationKind::Drive, exe) &&
+              UpgradeShellIntegration(ShellIntegrationKind::Drive, exe, next) &&
+              ReadShellIntegration(ShellIntegrationKind::Drive, next) &&
+              ApplyShellIntegration(ShellIntegrationKind::Folders, next, false) &&
+              Read(cmd) == old_cmd && Read(cmd, L"DelegateExecute") == old_delegate && Read(explore, L"MUIVerb") == label &&
+              Read(explore, L"ProgrammaticAccessOnly") == old_visibility,
+              "moved install and uninstall restore exact typed explore values, preserving unrelated metadata");
+        Clear();
+        bool changed = true;
+        Check(MigrateDriveExplore(exe, true, changed) && !changed && !KeyExists(explore),
+              "a selected scope without an active Drive open does not register explore");
+        Check(seed_v1(), "seed the independent four-field v1 Drive snapshot");
+        const auto original_v1 = Read(backups + L"Drive", L"Snapshot");
+        DWORD fields = 0;
+        if (original_v1.bytes.size() >= 8) std::memcpy(&fields, original_v1.bytes.data() + 4, 4);
+        Check(fields == 4 && MigrateDriveExplore(exe, false, changed) && !changed && !KeyExists(explore),
+              "disabled profile scope does not backfill even with a fully active old Drive registration");
+        Set(cmd, L"DelegateExecute", L"{another handler}");
+        const auto handler = Read(cmd, L"DelegateExecute");
+        Check(MigrateDriveExplore(exe, true, changed) && !changed && !Read(cmd).exists &&
+              !ApplyShellIntegration(ShellIntegrationKind::Drive, exe, true, true) &&
+              Read(cmd, L"DelegateExecute") == handler && !KeyExists(backups + L"DriveExplore"),
+              "startup and compatibility migration both preserve a third-party explore delegate without a command");
+        RegDeleteTreeW(HKEY_CURRENT_USER, explore.c_str());
+        Set(folder + L"\\command", L"", L"inherited custom manager");
+        Check(MigrateDriveExplore(exe, true, changed) && !changed && !KeyExists(explore),
+              "startup migration preserves an inherited user Folder explore override");
+        RegDeleteTreeW(HKEY_CURRENT_USER, folder.c_str());
+        HKEY machine_verb = nullptr;
+        const bool seeded_machine = RegCreateKeyExW(machine, explore.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS,
+                                                     nullptr, &machine_verb, nullptr) == ERROR_SUCCESS;
+        if (machine_verb) RegCloseKey(machine_verb);
+        Check(seeded_machine && MigrateDriveExplore(exe, true, changed) && !changed && !KeyExists(explore),
+              "startup migration does not shadow an explicit machine-wide Drive explore");
+        RegDeleteTreeW(machine, explore.c_str());
+        Check(Set(folder + L"\\command", L"DelegateExecute", L"{another machine-wide delegate}", REG_SZ, machine) &&
+              MigrateDriveExplore(exe, true, changed) && !changed && !KeyExists(explore),
+              "startup migration does not shadow a machine-wide inherited third-party Folder delegate");
+        Check(Set(folder + L"\\command", L"DelegateExecute", L"{11DBB47C-A525-400B-9E80-A54615A090C0}", REG_SZ, machine),
+              "seed the stock inherited Windows Explorer delegate");
+        Check(MigrateDriveExplore(exe, true, changed) && changed && Read(cmd) == Read(drive_command) &&
+              Read(backups + L"Drive", L"Snapshot") == original_v1 && ReadShellIntegration(ShellIntegrationKind::Drive, exe),
+              "startup adds only the companion verb; original four-field v1 snapshot bytes remain unchanged");
+        const auto companion = Read(backups + L"DriveExplore", L"Snapshot");
+        Check(MigrateDriveExplore(exe, true, changed) && !changed &&
+              Read(backups + L"DriveExplore", L"Snapshot") == companion,
+              "startup backfill is idempotent");
+        Set(cmd, L"", L"new manager /explore");
+        const auto new_manager = Read(cmd);
+        Check(MigrateDriveExplore(exe, true, changed) && !changed && ApplyShellIntegration(ShellIntegrationKind::Drive, exe, false) &&
+              Read(cmd) == new_manager && !Read(drive_command).exists,
+              "changing the explore owner after enable leaves the new command alone when Drive is disabled");
+        Clear();
+        Check(seed_v1() && PrepareShellIntegrationUpgrade(ShellIntegrationKind::Drive, exe) &&
+              UpgradeShellIntegration(ShellIntegrationKind::Drive, exe, next) && !KeyExists(explore) &&
+              MigrateDriveExplore(next, true, changed) && changed &&
+              ApplyShellIntegration(ShellIntegrationKind::Drive, next, false) && !KeyExists(drive),
+              "move old installation, backfill after profile selection, then remove both verbs without residue");
+        Clear();
+        Set(cmd, L"", L"\"" + exe + L"\" --custom-user-command");
+        const auto manual = Read(cmd);
+        Check(!HasShellIntegrationOwnership(ShellIntegrationKind::Drive, exe) &&
+              ApplyShellIntegration(ShellIntegrationKind::Drive, exe, false) && Read(cmd) == manual,
+              "a manually authored explore command targeting Pulse does not prove ownership");
+        RegOverridePredefKey(HKEY_LOCAL_MACHINE, nullptr);
+        RegCloseKey(machine);
+    }
     RegOverridePredefKey(HKEY_CURRENT_USER,nullptr); RegCloseKey(root);
     const LONG cleanup=RegDeleteTreeW(HKEY_CURRENT_USER,sandbox.c_str());
     Check(cleanup==ERROR_SUCCESS, "isolated registry fixture removed");

@@ -29,6 +29,7 @@ enum class PreviewFamily {
     Psd,
     Font,
     Raw,
+    PortableRaster,
 };
 
 namespace formats {
@@ -51,6 +52,10 @@ inline constexpr std::wstring_view kImage[] = {
 inline constexpr std::wstring_view kRaw[] = {
     L".cr2", L".cr3", L".crw", L".nef", L".nrw", L".arw", L".sr2",
     L".dng", L".raf", L".orf", L".rw2", L".pef", L".srw", L".rwl"
+};
+
+inline constexpr std::wstring_view kPortableRaster[] = {
+    L".pbm", L".pgm", L".ppm", L".pnm", L".pfm", L".dpx", L".tga", L".wbmp"
 };
 
 // Media families describe file categories; decoder availability remains backend-specific.
@@ -105,6 +110,7 @@ struct PreviewFormat {
 inline constexpr PreviewFormat kPreviewFormats[] = {
     { PreviewFamily::Text,      formats::kText,      std::size(formats::kText) },
     { PreviewFamily::Image,     formats::kImage,     std::size(formats::kImage) },
+    { PreviewFamily::PortableRaster, formats::kPortableRaster, std::size(formats::kPortableRaster) },
     { PreviewFamily::Vector,    formats::kVector,    std::size(formats::kVector) },
     { PreviewFamily::MetaFile,  formats::kMetaFile,  std::size(formats::kMetaFile) },
     { PreviewFamily::PdfRaster, formats::kPdfRaster, std::size(formats::kPdfRaster) },
@@ -135,7 +141,8 @@ inline bool IsTextExtension(std::wstring_view extension) {
 }
 
 inline bool IsImageExtension(std::wstring_view extension) {
-    return IsFamilyExtension(PreviewFamily::Image, extension);
+    return IsFamilyExtension(PreviewFamily::Image, extension) ||
+        IsFamilyExtension(PreviewFamily::PortableRaster, extension);
 }
 
 inline bool IsVideoExtension(std::wstring_view extension) {

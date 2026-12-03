@@ -36,4 +36,19 @@ inline AddressSearchLayout LayoutAddressSearch(D2D1_RECT_F field, float scale) {
                            out.mode.left - 4 * scale, field.bottom - 2 * scale);
     return out;
 }
+// The file picker's 搜索或跳转 box: [scope chip] [input .........] [Esc / x].
+// `trailing` is the px width of the last slot (the keycap or the clear button).
+inline AddressSearchLayout LayoutPickerAddressSearch(D2D1_RECT_F field, float scale, float trailing) {
+    AddressSearchLayout out = LayoutAddressSearch(field, scale);
+    const float width = (field.right - field.left) / scale;
+    const float top = field.top + 3 * scale, bottom = field.bottom - 3 * scale;
+    if (out.scope_label && width >= 600) out.scope.right = out.scope.left + 132 * scale;
+    const float right = field.right - 4 * scale;
+    out.close = D2D1::RectF((std::max)(out.scope.right, right - trailing), top, right, bottom);
+    out.clear = out.options = out.mode = out.name = out.content = D2D1::RectF(out.close.left, top, out.close.left, bottom);
+    out.mode_label = false;
+    out.input.left = out.scope.right + (out.scope.right > out.scope.left ? 6 : 0) * scale;
+    out.input.right = (std::max)(out.input.left, out.close.left - 4 * scale);
+    return out;
+}
 } // namespace pulse::ui

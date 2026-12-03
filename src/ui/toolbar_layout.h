@@ -46,6 +46,9 @@ struct ToolbarLayout {
     bool refresh_inside = false;
     bool merged_search = false;
     D2D1_RECT_F tab_list{};    // 标签页 off: the tab switcher in the title bar
+    // Two bands (commands in the address row, one pane): the pane header's
+    // details / icons segment and its view menu, folded into the address row.
+    D2D1_RECT_F view_details{}, view_icons{}, view_menu{};
 };
 
 inline float SelectionChipSpan(float scale, float label_width, int n);
@@ -57,10 +60,16 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
                                       float group_width = 0.0f, float sort_width = 0.0f,
                                       float filter_width = 0.0f, int pin_count = 0,
                                       float selection_span = 0.0f, const ToolbarPinOptions& pin_options = {},
-                                      bool can_forward = true) {
+                                      bool can_forward = true, float search_pref_dip = 0.0f,
+                                      float bar_dip = 44.0f) {
     ToolbarLayout out;
     const float available = width - left;
-    const auto navigation = MakeResponsiveNavigation(width, left, top, margin, scale, can_forward, search_min_dip);
+    const auto navigation = MakeResponsiveNavigation(width, left, top, margin, scale, can_forward, search_min_dip,
+                                                     search_pref_dip, bar_dip);
+    // The command row's controls: min(32, bar - 8) tall, centred in the second row.
+    const float command_h = (std::min)(32.0f, bar_dip - 8.0f) * scale;
+    const float command_top = top + bar_dip * scale + (bar_dip * scale - command_h) * 0.5f;
+    const float command_bottom = command_top + command_h;
     out.navigation = navigation.navigation;
     out.address = navigation.address;
     out.search = navigation.search;
@@ -70,7 +79,7 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
     out.merged_search = navigation.merged;
     const bool overflow = available < 540*scale;
     float x = left + margin;
-    out.create = {left+margin,top+50*scale,left+margin+create_width,top+82*scale};
+    out.create = {left+margin,command_top,left+margin+create_width,command_bottom};
     out.narrow = overflow;
     // Toolbar picker T3d: cut .. delete and split / details / columns are
     // tools like any other now (toolbar_tools), drawn as pins; `commands`
@@ -83,7 +92,7 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
     // [排序][筛选][分组] | [layout][preview][columns] [more]; narrow: ... [more].
     // More is always there (prototype note 5): select all, terminal,
     // properties, 自定义工具栏, plus the folded commands when narrow.
-    out.overflow = {width-margin-32*scale,top+50*scale,width-margin,top+82*scale};
+    out.overflow = {width-margin-32*scale,command_top,width-margin,command_bottom};
     const float view_end = out.overflow.left-8*scale;
     // Pinned commands and apps (自定义工具栏) follow the file commands after a
     // divider, as many as leave the view group its icon-only minimum. The rest,
@@ -123,7 +132,7 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
         if (drop_mode && pin_options.label_width > 0.0f) {
             const float all = pin_options.label_width + 4*scale + static_cast<float>(count)*34*scale;
             if (px+all+8*scale+view_min <= view_end) {
-                out.pin_label = {px,top+50*scale,px+pin_options.label_width,top+82*scale};
+                out.pin_label = {px,command_top,px+pin_options.label_width,command_bottom};
                 px = out.pin_label.right + 4*scale;
                 left_end = px + 4*scale;
             }
@@ -133,7 +142,7 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
                 if(view<0 || view>=3 || !left_view[view] || std::min(pin_options.view_slots[view],count)!=slot)continue;
                 const float w=left_width[view];
                 if(px+w+8*scale+view_min>view_end)continue;
-                left_rects[view]={px,top+50*scale,px+w,top+82*scale};
+                left_rects[view]={px,command_top,px+w,command_bottom};
                 px+=w+6*scale;left_end=px+8*scale;
             }
         };
@@ -149,7 +158,7 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
             if (px+lead+30*scale+8*scale+view_min > view_end) break;
             px += lead;
             if (divider) out.pin_dividers |= uint64_t{1} << i;
-            out.pins[i] = {px,top+50*scale,px+30*scale,top+82*scale};
+            out.pins[i] = {px,command_top,px+30*scale,command_bottom};
             placed_pin = true;
             pending_divider = false;
             px += 34*scale;
@@ -203,7 +212,7 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
         placed[index] = true;
         const float w = widths[index];
         if (w > 0.0f && shown) x += 6*scale;
-        *rects[index] = {x, top+50*scale, x+w, top+82*scale};
+        *rects[index] = {x, command_top, x+w, command_bottom};
         x += w;
         shown = shown || w > 0.0f;
     };
@@ -236,6 +245,8 @@ struct SelectionChipAction {
     int command = 0;
     std::wstring glyph;
     std::wstring label;   // tooltip, with the shortcut
+    std::wstring name;    // the bare name: the two bands' floating chip shows it beside the icon
+    bool danger = false;  // 删除: the two bands' chip draws it in the danger colour
     bool enabled = true;
     bool checked = false; // toolbar toggle tools: the setting is on
     bool situational = false; // offered because of the moment (split, two folders, ...): accent underline

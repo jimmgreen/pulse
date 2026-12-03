@@ -51,7 +51,7 @@ struct AvifSequenceFrame {
 // An interactive AVIF sequence with the optional Media Pack. The bounded cache
 // is request-thread-local. False leaves the ordinary still decode available.
 bool MediaPackAvifFrame(const std::wstring& path, UINT cap, uint32_t index, HANDLE client_pipe,
-                        AvifSequenceFrame& frame);
+                        AvifSequenceFrame& frame, UINT detail_edge = 0);
 void RetireAvifSequence(const std::wstring& path);
 
 // Details-pane rows from ffprobe (duration, resolution, frame rate, codecs).

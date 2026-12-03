@@ -105,6 +105,9 @@
 #include <unordered_set>
 #include <utility>
 #include "extensions/statusbar_registry.h"
+#include "extensions/sidebar_registry.h"
+#include "extensions/native/ui_adapter.h"
+#include "extension_decorators_ui.h"
 
 
 using namespace pulse;
@@ -198,11 +201,17 @@ bool PressSettingsPage(AppState* s, HWND hwnd, const ui::HitTestResult& hit) {
         hit.region == ui::HitTestResult::SettingsWallpaperBlur ||
         hit.region == ui::HitTestResult::SettingsFrameLook ||
         hit.region == ui::HitTestResult::SettingsFolderGlass ||
-        hit.region == ui::HitTestResult::SettingsAccentSlider) {
+        hit.region == ui::HitTestResult::SettingsAccentSlider ||
+        hit.region == ui::HitTestResult::SettingsUiSidebarWidth ||
+        hit.region == ui::HitTestResult::SettingsUiRowHeight ||
+        hit.region == ui::HitTestResult::SettingsUiSearchWidth) {
         const int which = hit.region == ui::HitTestResult::SettingsWallpaperLook ? 0
             : hit.region == ui::HitTestResult::SettingsWallpaperBlur ? 1
             : hit.region == ui::HitTestResult::SettingsFrameLook ? 5
-            : hit.region == ui::HitTestResult::SettingsFolderGlass ? 6 : 2 + std::clamp(hit.sub_index, 0, 2);
+            : hit.region == ui::HitTestResult::SettingsFolderGlass ? 6
+            : hit.region == ui::HitTestResult::SettingsUiSidebarWidth ? 7
+            : hit.region == ui::HitTestResult::SettingsUiRowHeight ? 8
+            : hit.region == ui::HitTestResult::SettingsUiSearchWidth ? 9 : 2 + std::clamp(hit.sub_index, 0, 2);
         s->settings.BeginSlider(which);
         s->settings.SliderValue(which, hit.index);
         SetCapture(hwnd);
@@ -503,6 +512,10 @@ bool PressDetailsPanel(AppState* s, HWND hwnd, const ui::HitTestResult& hit, con
         return true;
     }
     if (hit.region == ui::HitTestResult::DetailsSection) {
+        if (app::ToggleDetailsExtensionCollapsed(s->detailsExtensionCollapsed, vm.details.extension_sections, hit.index)) {
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return true;
+        }
         if (hit.index >= 0 && hit.index < 32) {
             s->detailsCollapsedMask ^= (1u << hit.index);
             InvalidateRect(hwnd, nullptr, FALSE);
@@ -563,6 +576,18 @@ bool PressDetailsPanel(AppState* s, HWND hwnd, const ui::HitTestResult& hit, con
 
 // 侧栏: vertical tabs, section headers, rows and their actions.
 bool PressSidebar(AppState* s, HWND hwnd, const ui::HitTestResult& hit, const ui::WindowViewModel& vm, int mx, int my) {
+    if (hit.region == ui::HitTestResult::ExtensionDockTab) {
+        if (hit.index >= 0 && extensions::native::UiAdapter::ActivateDockTab(hwnd, static_cast<size_t>(hit.index))) {
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return true;
+    }
+    if (hit.region == ui::HitTestResult::ExtensionDockTabClose) {
+        if (hit.index >= 0 && extensions::native::UiAdapter::CloseDockTab(hwnd, static_cast<size_t>(hit.index))) {
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return true;
+    }
     if (HandleVerticalTabPress(*s, hit)) {
         // Tab rows, the tabs header and the sidebar toggle.
         return true;
@@ -584,6 +609,13 @@ bool PressSidebar(AppState* s, HWND hwnd, const ui::HitTestResult& hit, const ui
         return true;
     }
     if (hit.region == ui::HitTestResult::SidebarHeader) {
+        if (extensions::sidebar::IsExtensionSidebarSectionId(hit.sidebar_section)) {
+            if (extensions::sidebar::Registry::Instance().ToggleSectionCollapsedBySectionId(
+                    extensions::sidebar::WindowKeyFromHandle(hwnd), hit.sidebar_section)) {
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return true;
+        }
         // Arm the header drag; a release without movement still folds the
         // section, which keeps the header behaving like a plain toggle.
         if (hit.index >= 0 && hit.index < static_cast<int>(vm.sidebar.size())) {
@@ -612,6 +644,12 @@ bool PressSidebar(AppState* s, HWND hwnd, const ui::HitTestResult& hit, const ui
         return true;
     }
     if (hit.region == ui::HitTestResult::SidebarItemExpand) {
+        if (hit.extension_item_handle != 0) {
+            if (extensions::sidebar::Registry::Instance().ToggleExpand(hit.extension_item_handle)) {
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return true;
+        }
         const int workspace = WorkspaceIndexFromPath(hit.path);
         if (workspace >= 0 && workspace < static_cast<int>(s->places.workspaces.size())) {
             auto& item = s->places.workspaces[static_cast<size_t>(workspace)];
@@ -627,6 +665,14 @@ bool PressSidebar(AppState* s, HWND hwnd, const ui::HitTestResult& hit, const ui
         return true;
     }
     if (hit.region == ui::HitTestResult::SidebarItem) {
+        if (hit.extension_item_handle != 0) {
+            const auto res = extensions::sidebar::Registry::Instance().ActivateItem(hit.extension_item_handle);
+            if (res.kind == extensions::sidebar::ActivationKind::Navigate && !res.target_path.empty()) {
+                OpenSidebarPath(*s, res.target_path);
+            }
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return true;
+        }
         // A section whose rows are the section itself (the starred root, the
         // OneDrive accounts) has no header to grab: dragging a row moves the
         // whole section, and a plain click still navigates on release.

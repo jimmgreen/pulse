@@ -34,6 +34,62 @@ bool Exact(FolderSizes& sizes, const fs::path& path, uint64_t bytes) {
     const auto value = sizes.Get(path.wstring());
     return value.has_value && value.bytes == bytes && !value.partial && value.state == FolderSizeState::Ready;
 }
+// Separate the UI-thread cost of submitting an unchanged viewport from disk
+// enumeration. Transfer ownership as FillFolderSizes does; prepare rows before timing.
+void SyncHot(const fs::path& fixture) {
+    const auto volume = fixture.root_path().wstring();
+    for (unsigned count : {1u, 32u, 2048u}) {
+        FolderSizes sizes;
+        sizes.SetIndexEnabled(false);
+        std::vector<FolderSizeRequest> rows;
+        for (unsigned i = 0; i < count; ++i)
+            rows.push_back({volume + L"Pulse-view-submit-benchmark-" + std::to_wstring(i), true, false});
+        std::vector<double> samples;
+        sizes.Sync(rows, {volume});
+        for (unsigned n = 0; n < 60; ++n) {
+            auto input = rows;
+            std::vector<std::wstring> roots{volume};
+            const auto start = std::chrono::steady_clock::now();
+            sizes.Sync(std::move(input), std::move(roots));
+            const auto elapsed = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now()-start);
+            samples.push_back(elapsed.count());
+        }
+        std::sort(samples.begin(), samples.end());
+        std::printf("[SYNC] rows=%u n=60 median_us=%.3f p95_us=%.3f\n", count,
+                    (samples[29]+samples[30])/2, samples[56]);
+        Check(sizes.ReadStats().jobs_started == 0, "unchanged sort-only drive children did not walk the disk");
+    }
+    const auto a = fixture / L"a", b = fixture / L"b";
+    fs::create_directories(a); fs::create_directories(b);
+    File(a / L"data", 17); File(b / L"data", 31);
+    FolderSizes sizes; sizes.SetIndexEnabled(false);
+    sizes.Sync({{a.wstring(), false}}, {});
+    sizes.Sync({{a.wstring(), true}}, {});
+    Check(Wait([&] { return Exact(sizes, a, 17); }), "changing only automatic starts the real scan");
+    sizes.Sync({{b.wstring(), true}}, {});
+    Check(Wait([&] { return Exact(sizes, b, 31); }), "same row count, changed path publishes the other folder");
+    sizes.Sync({{b.wstring(), true}}, {fixture.wstring()});
+    Check(Wait([&] { return sizes.ReadStats().active_watches != 0; }), "root-only change arms the watcher");
+    // ResumeVolume replays canonical rows; exercise a byte-identical replay.
+    sizes.Sync({{folder_size::Key(b.wstring()), true}}, {folder_size::Key(fixture.wstring())});
+    auto drained = sizes.SuspendVolume(volume);
+    Check(drained.valid() && drained.wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+          "suspension drained the active watcher");
+    File(b / L"data", 43);
+    sizes.ResumeVolume(volume);
+    Check(Wait([&] { return Exact(sizes, b, 43) && sizes.Get(b.wstring()).verified; }),
+          "resume replays even identical viewport and restores current bytes and watch");
+    const auto previous_cwd = fs::current_path();
+    const std::wstring relative = L"relative-row";
+    for (const auto& base : {a, b}) fs::create_directories(base / relative);
+    File(a / relative / L"data", 19); File(b / relative / L"data", 53);
+    FolderSizes relative_sizes; relative_sizes.SetIndexEnabled(false);
+    fs::current_path(a); relative_sizes.Sync({{relative}}, {});
+    Check(Wait([&] { return Exact(relative_sizes, a / relative, 19); }), "relative input resolves at the initial cwd");
+    fs::current_path(b); relative_sizes.Sync({{relative}}, {});
+    Check(Wait([&] { return Exact(relative_sizes, b / relative, 53); }), "same relative spelling resolves again after cwd change");
+    fs::current_path(previous_cwd);
+}
 void Navigation(const fs::path& root) {
     const auto path = root / L"watched";
     fs::create_directories(path);
@@ -65,7 +121,8 @@ void Navigation(const fs::path& root) {
     Check(Wait([&] { return Exact(sizes, path, 593); }), "real filesystem modification still updates published total");
     sizes.Stop();
 }
-void AutomaticBudget(const fs::path& path, uint64_t total) {
+void AutomaticBudget(const fs::path& path, uint64_t total, const fs::path& scratch) {
+    uint64_t single_pass_entries = 0;
     {
         // A tree beyond the old 20,000-entry / 500 ms limit now finishes on
         // its own instead of stopping at "—" until clicked.
@@ -74,6 +131,7 @@ void AutomaticBudget(const fs::path& path, uint64_t total) {
         automatic.Sync({{path.wstring()}}, {});
         const bool finished = Wait([&] { return Exact(automatic, path, total); }, 30000);
         const auto stats = automatic.ReadStats();
+        single_pass_entries = stats.entries_scanned;
         std::printf("[BUDGET] automatic_finished=%d ms=%llu entries=%llu deferred_jobs=%llu\n", finished,
             GetTickCount64() - start, stats.entries_scanned, stats.deferred_jobs);
         Check(finished && stats.deferred_jobs == 0, "large automatic scan finishes with the exact total without a click");
@@ -81,7 +139,7 @@ void AutomaticBudget(const fs::path& path, uint64_t total) {
     }
     {
         // Small rows are not held up behind a large automatic walk.
-        const auto small = path.parent_path() / L"small_beside_bulk";
+        const auto small = scratch / L"small_beside_bulk";
         fs::create_directories(small); File(small / L"s.bin", 29);
         FolderSizes sizes; sizes.SetIndexEnabled(false);
         sizes.SetScanPacing(0); // old cadence, so the large walk is still running
@@ -99,19 +157,115 @@ void AutomaticBudget(const fs::path& path, uint64_t total) {
     FolderSizes automatic; automatic.SetIndexEnabled(false);
     automatic.SetAutomaticBudget(5000, 0);
     automatic.Sync({{path.wstring()}}, {});
-    const bool deferred = Wait([&] { return automatic.GetWork(path.wstring()).activity == FolderSizeActivity::Deferred; });
-    const auto work = automatic.GetWork(path.wstring());
-    const auto stats = automatic.ReadStats();
-    std::printf("[BUDGET] deferred=%d activity=%d entries=%llu jobs_started=%llu jobs_completed=%llu jobs_cancelled=%llu deferred_jobs=%llu\n",
-        deferred, static_cast<int>(work.activity), stats.entries_scanned, stats.jobs_started,
-        stats.jobs_completed, stats.jobs_cancelled, stats.deferred_jobs);
-    Check(deferred, "an automatic scan beyond the configured budget waits for a click");
+    Check(Wait([&] { return automatic.ReadStats().deferred_jobs > 0; }),
+          "the large automatic walk crosses its configured budget");
     Check(!automatic.Get(path.wstring()).has_value, "budget exhaustion does not publish a subtotal as the folder size");
-    const auto paused = automatic.ReadStats();
-    for (unsigned i = 0; i < 20; ++i) { automatic.Sync({}, {}); automatic.Sync({{path.wstring()}}, {}); }
-    Sleep(300);
-    Check(automatic.ReadStats().jobs_started == paused.jobs_started, "navigation does not reset the exhausted automatic budget");
+    Check(Wait([&] { return Exact(automatic, path, total); }, 30000), "visible over-budget walk finishes without a click");
+    const auto stats = automatic.ReadStats();
+    Check(stats.jobs_started == 1 && stats.deferred_jobs == 1 && stats.entries_scanned == single_pass_entries,
+          "continuations retain traversal state and enumerate the same number of entries as a single pass");
     automatic.Stop();
+}
+void BudgetContinuation(const fs::path& root) {
+    const auto large = root / L"large", small = root / L"small";
+    fs::create_directories(small); File(small / L"s", 31);
+    constexpr unsigned branches = 16, files = 256;
+    constexpr uint64_t bytes = branches * files * 7, entries = branches * (files + 1);
+    for (unsigned d = 0; d < branches; ++d) {
+        const auto dir = large / std::to_wstring(d);
+        fs::create_directories(dir); File(dir / L"seed", 7);
+        for (unsigned i = 1; i < files; ++i)
+            if (!CreateHardLinkW((dir / std::to_wstring(i)).c_str(), (dir / L"seed").c_str(), nullptr))
+                throw std::runtime_error("continuation hard-link fixture failed");
+    }
+    const auto path = large.wstring();
+    const auto limited = [](FolderSizes& sizes) { sizes.SetIndexEnabled(false); sizes.SetAutomaticBudget(1, 0); };
+    const auto crossed = [](FolderSizes& sizes) { return Wait([&] { return sizes.ReadStats().deferred_jobs != 0; }); };
+    {
+        FolderSizes sizes; limited(sizes);
+        sizes.Sync({{path}}, {});
+        Check(crossed(sizes) && !sizes.Get(path).has_value, "over-budget cursor does not publish a subtotal");
+        sizes.Sync({{small.wstring()}, {path}}, {});
+        Check(Wait([&] { return Exact(sizes, small, 31); }, 1500) && !sizes.Get(path).has_value,
+              "new foreground row publishes before the budgeted walk completes");
+        Check(Wait([&] { return Exact(sizes, large, bytes); }, 12000), "automatic continuation reaches independent byte total");
+        const auto s = sizes.ReadStats();
+        std::printf("[CONTINUATION] started=%llu completed=%llu entries=%llu expected=%llu budgeted=%llu\n",
+            s.jobs_started, s.jobs_completed, s.entries_scanned, entries + 1, s.deferred_jobs);
+        Check(s.jobs_started == 2 && s.jobs_completed == 2 && s.entries_scanned == entries + 1 && s.deferred_jobs == 1,
+              "every directory entry is counted once across budget boundaries");
+    }
+    {
+        FolderSizes sizes; limited(sizes);
+        sizes.Sync({{path}}, {}); Check(crossed(sizes), "cancellation fixture crosses the budget");
+        sizes.Cancel(path);
+        Sleep(400);
+        Check(!sizes.Get(path).has_value && sizes.GetWork(path).activity == FolderSizeActivity::Cancelled &&
+              sizes.ReadStats().jobs_completed == 0 && sizes.ReadStats().jobs_started == 1,
+              "a cancelled continuation neither publishes nor restarts");
+    }
+    {
+        FolderSizes sizes; limited(sizes);
+        sizes.Sync({{path}}, {}); Check(crossed(sizes), "disable fixture crosses the budget");
+        sizes.Sync({{path, false}}, {});
+        const auto paused = sizes.ReadStats();
+        Sleep(400);
+        const auto after = sizes.ReadStats();
+        Check(!sizes.Get(path).has_value && !sizes.GetWork(path).Running() &&
+              after.entries_scanned == paused.entries_scanned && after.jobs_completed == 0,
+              "disabling automatic calculation stops an already budgeted cursor");
+    }
+    {
+        FolderSizes sizes; limited(sizes);
+        sizes.Sync({{path}}, {}); Check(crossed(sizes), "volume drain fixture crosses the budget");
+        auto drained = sizes.SuspendVolume(large.root_path().wstring());
+        Check(drained.valid() && drained.wait_for(std::chrono::seconds(2)) == std::future_status::ready,
+              "volume suspension drains a parked cursor");
+        const auto paused = sizes.ReadStats();
+        Sleep(400);
+        Check(!sizes.Get(path).has_value && sizes.ReadStats().entries_scanned == paused.entries_scanned,
+              "volume suspension admits no continuation or stale result");
+    }
+    {
+        FolderSizes sizes; limited(sizes);
+        sizes.Sync({{path, true, false}}, {});
+        Check(Wait([&] { return sizes.GetWork(path).activity == FolderSizeActivity::Deferred; }),
+              "sort-only over-budget row releases its traversal");
+        const auto before = sizes.ReadStats();
+        Sleep(400);
+        Check(!sizes.Get(path).has_value && sizes.ReadStats().entries_scanned == before.entries_scanned,
+              "sort-only row does not continue reading the tree in the background");
+        sizes.Sync({{path}}, {});
+        Check(Wait([&] { return Exact(sizes, large, bytes); }, 12000), "becoming visible admits the deferred sort row");
+    }
+    {
+        // Saturate the four active and four ordinary parked slots with work
+        // that cannot finish in one entry-limited slice. A new visible row
+        // must not wait for all these budgets to be repaid.
+        FolderSizes sizes; limited(sizes);
+        std::vector<FolderSizeRequest> rows;
+        for (unsigned n = 0; n < 8; ++n) {
+            const auto dir = root / (L"wide" + std::to_wstring(n));
+            fs::create_directories(dir);
+            for (unsigned group = 0; group < 3; ++group) {
+                const auto branch = dir / std::to_wstring(group);
+                fs::create_directory(branch); File(branch / L"seed", 3);
+                for (unsigned i = 1; i < 800; ++i)
+                    if (!CreateHardLinkW((branch / std::to_wstring(i)).c_str(), (branch / L"seed").c_str(), nullptr))
+                        throw std::runtime_error("parking saturation fixture failed");
+            }
+            rows.push_back({dir.wstring()});
+        }
+        sizes.Sync(rows, {});
+        Check(Wait([&] { return sizes.ReadStats().deferred_jobs >= rows.size(); }, 6000), "all eight live rows cross budget");
+        const auto before = sizes.ReadStats();
+        rows.insert(rows.begin(), {small.wstring()});
+        sizes.Sync(rows, {});
+        const bool ready = Wait([&] { return Exact(sizes, small, 31); }, 2000);
+        const auto after = sizes.ReadStats();
+        Check(ready && before.jobs_completed == 0 && after.jobs_completed == 1 && after.jobs_started == 9,
+              "a new foreground row completes ahead of saturated budgeted cursors");
+    }
 }
 // A folder written to during its walk used to restart on every change and
 // never finish. The walk now completes, and the total catches up afterwards.
@@ -172,7 +326,7 @@ void StableManualAndBudget(const fs::path& root) {
     sizes.Sync({{path.wstring()}}, {});
     Check(Exact(sizes, path, total), "offscreen completed result is reused on return");
     sizes.Stop();
-    AutomaticBudget(path, total);
+    AutomaticBudget(path, total, root);
     BusyFolder(path, total);
 }
 void FailureAndPersistence(const fs::path& root) {
@@ -353,6 +507,45 @@ std::vector<FolderSizeRequest> Children(const std::wstring& path) {
     } while (rows.size() < 64 && FindNextFileW(find, &data));
     FindClose(find); return rows;
 }
+// Read-only probe: the caller supplies independently measured logical sizes.
+void RootRows(int argc, wchar_t** argv) {
+    if (argc < 4 || argc % 2 != 0) throw std::runtime_error("expected root-child path/bytes pairs");
+    std::vector<FolderSizeRequest> rows;
+    std::vector<uint64_t> expected;
+    for (int i = 2; i < argc; i += 2) {
+        const fs::path path(argv[i]);
+        if (!path.is_absolute() || path.parent_path() != path.root_path() || path == path.root_path())
+            throw std::runtime_error("expected a direct child of a drive root");
+        rows.push_back({path.wstring(), true, false});
+        expected.push_back(std::stoull(argv[i + 1]));
+    }
+    const auto volume = fs::path(rows.front().path).root_path().wstring();
+    FolderSizes sizes;
+    sizes.SetIndexEnabled(false);
+    sizes.Sync(rows, {volume});
+    Sleep(500);
+    Check(sizes.ReadStats().jobs_started == 0, "offscreen overview rows do not trigger whole-tree walks");
+    for (auto& row : rows) row.visible = true;
+    const auto start = std::chrono::steady_clock::now();
+    sizes.Sync(rows, {volume});
+    const auto sync_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-start).count();
+    const auto count = [&] {
+        size_t n = 0;
+        for (size_t i = 0; i < rows.size(); ++i) n += Exact(sizes, rows[i].path, expected[i]);
+        return n;
+    };
+    const bool ready = Wait([&] { return count() == rows.size(); }, 5000);
+    const auto elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-start).count();
+    const auto stats = sizes.ReadStats();
+    std::printf("[ROOT] exact=%zu/%zu sync_ms=%.3f elapsed_ms=%.1f jobs=%llu entries=%llu watches=%llu\n",
+        count(), rows.size(), sync_ms, elapsed_ms, stats.jobs_started, stats.entries_scanned, stats.active_watches);
+    Check(ready, "visible root children reach independent exact byte totals without index, cache or click");
+    Check(stats.active_watches == 0, "drive root has no recursive watch");
+    sizes.Sync({}, {}); sizes.Sync(rows, {volume}); Sleep(400);
+    Check(count() == rows.size() && sizes.ReadStats().entries_scanned == stats.entries_scanned,
+          "hot return retains all totals without additional enumeration");
+    sizes.Stop();
+}
 void RealMachine() {
     const std::wstring volume = L"C:\\";
     wchar_t buffer[32768]{};
@@ -367,10 +560,21 @@ void RealMachine() {
     FolderSizes sizes;
     const auto cache = (fs::current_path()/L"bench_data"/L"folder-experience-real-cache.json").wstring();
     sizes.SetCachePath([cache] { return cache; });
-    sizes.Sync(root_rows, {volume}); Sleep(4000);
+    // A drive row itself is never an automatic walk. Top-level directories
+    // requested only for sorting can obtain estimates, but likewise do no walking.
+    auto offscreen = root_rows;
+    for (auto& row : offscreen) row.visible = false;
+    offscreen.push_back({volume});
+    sizes.Sync(offscreen, {volume}); Sleep(1000);
     const auto baseline = sizes.ReadStats();
     Check(baseline.jobs_started == 0 && baseline.active_watches == 0,
-          "real C drive overview starts no full-tree scan or volume-recursive watch");
+          "drive and offscreen overview rows start no full-tree scan or volume-recursive watch");
+    // Entering a newly watched subtree reconciles pre-watch snapshots, including
+    // a Partial -> Cached transition with identical bytes. Measure *hot* state
+    // stability only after arming the same watch used by the navigation loop.
+    sizes.Sync({}, {programs});
+    Check(Wait([&] { return sizes.ReadStats().active_watches != 0; }), "hot navigation watch is armed before baseline");
+    sizes.Sync(root_rows, {volume}); Sleep(4000);
     std::map<std::wstring,FolderSizeValue> published;
     for (const auto& row : root_rows) published[row.path] = sizes.Get(row.path);
     const auto start = GetTickCount64();
@@ -386,8 +590,7 @@ void RealMachine() {
         Sleep(20);
     }
     Sleep(300);
-    // Program Files' own subfolders are walked on the short system budget;
-    // the C drive overview rows are not.
+    // Visible overview folders can finish in the background during navigation.
     std::printf("[REAL] program navigation jobs_started=%llu\n", sizes.ReadStats().jobs_started);
     Check(changes == 0, "known real overview labels stay stable through 20 navigation cycles");
     std::printf("[REAL] cycles_ms=%llu known_changes=%u index_queries=%llu watches=%llu\n",
@@ -429,7 +632,24 @@ void RealMachine() {
                   "real measured Program Files bytes survive navigation without subtotals");
         }
         Sleep(300);
-        Check(sizes.ReadStats().jobs_started==started,"real measured Program Files is not rescanned on return");
+        const auto returned = sizes.Get(programs);
+        Check(returned.verified_at == final.verified_at && returned.bytes == final.bytes &&
+              !sizes.GetWork(programs).Running(), "mixed overview keeps the same completed Program Files measurement");
+        std::printf("[REAL-HOT] all_rows_jobs=%llu program_stamp_unchanged=%d\n",
+                    sizes.ReadStats().jobs_started-started, returned.verified_at == final.verified_at);
+        // jobs_started is global. Isolate this already measured row for the
+        // zero-I/O assertion; unrelated cold visible rows should start walks.
+        sizes.Sync({{programs}}, {volume}); Sleep(300);
+        const auto hot = sizes.ReadStats();
+        for (unsigned i = 0; i < 20; ++i) {
+            sizes.Sync({}, {}); sizes.Sync({{programs}}, {volume});
+            Check(sizes.Get(programs).bytes == final.bytes && sizes.Get(programs).has_value,
+                  "isolated hot return immediately retains the measured row");
+        }
+        Sleep(300);
+        Check(sizes.ReadStats().jobs_started == hot.jobs_started &&
+              sizes.ReadStats().entries_scanned == hot.entries_scanned,
+              "real measured Program Files is not rescanned on return");
     } else std::printf("[LIMIT] no completed real total available for the measured-value navigation check\n");
     sizes.Stop();
 }
@@ -437,18 +657,27 @@ void RealMachine() {
 int wmain(int argc,wchar_t** argv) {
     try {
         if (argc==2 && std::wstring(argv[1])==L"--real-readonly") RealMachine();
+        else if (argc >= 2 && std::wstring(argv[1]) == L"--root-rows") RootRows(argc, argv);
         else if (argc == 3 && std::wstring(argv[1]) == L"--budget-only") {
             // Any existing tree: its exact total comes from an explicit calculation first.
             FolderSizes reference; reference.SetIndexEnabled(false);
+            reference.Sync({{argv[2], false}}, {});
             reference.Calculate(argv[2]);
-            Wait([&] { return reference.Get(argv[2]).state == FolderSizeState::Ready; }, 120000);
+            if (!Wait([&] { return reference.Get(argv[2]).state == FolderSizeState::Ready; }, 120000))
+                throw std::runtime_error("budget comparison requires a complete reference walk");
             const auto total = reference.Get(argv[2]).bytes; reference.Stop();
-            AutomaticBudget(argv[2], total);
+            const auto scratch = fs::current_path() / L"bench_data" /
+                (L"folder_budget_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64()));
+            AutomaticBudget(argv[2], total, scratch);
         }
         else {
             const auto root=fs::current_path()/L"bench_data"/(L"folder_experience_"+std::to_wstring(GetCurrentProcessId())+L"_"+std::to_wstring(GetTickCount64()));
             fs::create_directories(root);
-            if (argc == 2 && std::wstring(argv[1]) == L"--probe-only") {
+            if (argc == 2 && std::wstring(argv[1]) == L"--resume-only") {
+                BudgetContinuation(root);
+            } else if (argc == 2 && std::wstring(argv[1]) == L"--sync-hot-only") {
+                SyncHot(root);
+            } else if (argc == 2 && std::wstring(argv[1]) == L"--probe-only") {
                 EmptinessProbe(root);
             } else if (argc == 2 && std::wstring(argv[1]) == L"--cache-only") {
                 CacheWrites(root);

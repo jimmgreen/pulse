@@ -1,3 +1,4 @@
+#include "../ui/preview_ambient_sample.h"
 // cover_palette_test - colours of a cover for the Quick Look audio waveform.
 #include "../ui/cover_palette.h"
 #include <cstdio>
@@ -65,6 +66,14 @@ int main() {
     clear.Fill(0, 64, 0xE02020, 40);
     Check(!clear.Palette().valid, "transparent pixels are ignored");
     Check(!ComputeCoverPalette(nullptr, 10, 10, 40).valid, "no pixels, no palette");
+
+    pulse::ui::PreviewAmbientSample ambient;
+    const std::array<uint8_t, 16> row{0, 0, 255, 255, 8, 32, 48, 64, 255, 0, 0, 255, 1, 2, 3, 4};
+    bool cropped = ambient.Set(row, 3, 1, 16);
+    for (size_t i = 0; i < ambient.bgra.size(); ++i) cropped &= ambient.bgra[i] == row[4 + i % 4];
+    Check(cropped, "center crop ignores side bars and stride padding, retaining premultiplied alpha");
+    Check(!ambient.Set(row, 1, 5, 4) && !ambient.Set(row, UINT32_MAX, 1, 4) &&
+          !ambient.Set({}, 1, 1, 4), "truncated or overflowing source cannot be sampled");
 
     const uint32_t navy = 0x101850;
     Check(Light(CoverPaletteThemed(navy, true)) > 110, "dark theme lifts deep colours");

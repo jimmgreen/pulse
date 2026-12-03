@@ -1,5 +1,6 @@
 // open_routing.cpp - Folders from outside Pulse, plan §6 (see open_routing.h).
 #include "open_routing.h"
+#include "location_foreground.h"
 
 #include "app_internal.h"
 #include "app_commands.h"
@@ -254,7 +255,8 @@ ExternalOpenResult OpenExternalFolder(AppState& mru, const std::wstring& intent,
     AppCore& core = mru.core;
     const uint64_t now = GetTickCount64();
     // Read before any Pulse window comes forward: where the request came from.
-    const HWND foreground = GetForegroundWindow();
+    const auto origin = app::CaptureLocationActivation();
+    const HWND foreground = origin.previous;
 
     std::vector<AppState*> windows;
     std::vector<app::ExternalOpenWindow> snapshot;
@@ -354,6 +356,7 @@ ExternalOpenResult OpenExternalFolder(AppState& mru, const std::wstring& intent,
         break;
     }
     }
+    if (target && !launch) app::FinishLocationActivation(target->hwnd, origin);
     if (!target || !ConfirmExternalWindowReveal(*target)) {
         log_launch("external_launch_result", static_cast<uint64_t>(ExternalOpenStatus::Failed));
         return {ExternalOpenStatus::Failed, nullptr};

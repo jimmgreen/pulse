@@ -54,8 +54,13 @@ std::wstring Order(const std::vector<pulse::fs::DirEntry>& v) {
 
 void GroupTests() {
     using namespace pulse::app;
-    Check(GroupByFromInt(14) == GroupBy::MediaTier && GroupByFromInt(15) == GroupBy::None, "media group ids");
-    Check(IsMediaGroup(GroupBy::MediaMonth) && !IsMediaGroup(GroupBy::AiDup), "IsMediaGroup");
+    Check(GroupByFromInt(14) == GroupBy::MediaTier && GroupByFromInt(15) == GroupBy::Extension0 &&
+              GroupByFromInt(18) == GroupBy::Extension3 && GroupByFromInt(19) == GroupBy::None,
+          "media and extension group ids");
+    Check(IsMediaGroup(GroupBy::MediaMonth) && !IsMediaGroup(GroupBy::AiDup) &&
+              IsExtensionGroup(GroupBy::Extension0) && IsExtensionGroup(GroupBy::Extension3) &&
+              !IsExtensionGroup(GroupBy::MediaTier),
+          "IsMediaGroup and IsExtensionGroup");
     SetMediaGroupSource(&FakeGroups);
     std::vector<pulse::fs::DirEntry> files = {File(L"scan.png"), File(L"dec.jpg"), File(L"may_b.jpg"),
                                               File(L"old.jpg"), File(L"may_a.jpg")};

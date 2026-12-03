@@ -121,6 +121,8 @@
                     static_cast<DWORD>(green.size()), &written, nullptr) && written == green.size();
                 if (writer != INVALID_HANDLE_VALUE) CloseHandle(writer);
                 check(saved && await_pixels(1), "overwrite close recovers green thumbnail even before snapshot metadata refresh");
+                // Reserve the first request's ID before the host renders the replacement.
+                const auto older_request_id = cache.next_id_++;
                 Sleep(20);
                 check(write(temporary, 0) && ReplaceFileW(path.c_str(), temporary.c_str(), nullptr, 0, nullptr, nullptr) &&
                     metadata() && await_pixels(0), "real atomic replacement at same path displays new blue pixels");
@@ -131,7 +133,13 @@
                 req.path = path.wstring(); req.pixels = 128; req.modified = modified; req.size = size;
                 req.key = cache.Key(req.path, 128, modified, size);
                 req.identity = cache.Key(req.path, 0, modified, size); req.epoch = cache.epoch_.load();
+                req.id = older_request_id;
+                ThumbnailCache::Item late_failure; late_failure.failed = true;
+                const bool rejected = !cache.StoreResult(req, std::move(late_failure));
+                check(rejected && draw() == PreviewDrawResult::Bitmap,
+                    "late same-key failure leaves newer decoded blue bitmap drawable");
                 for (unsigned i = 0; i < 4; ++i) {
+                    req.id = cache.next_id_++;
                     ThumbnailCache::Item error; error.failed = true; error.transient = true;
                     cache.StoreResult(req, std::move(error));
                 }

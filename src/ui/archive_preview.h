@@ -18,6 +18,17 @@ namespace pulse::ui {
 
 class Compositor;
 
+// The grid paints in physical pixels. Keep its small cache tiers and round
+// larger HiDPI tiles up in 128 px steps, bounded by the archive decoder's cap.
+inline constexpr uint32_t ArchiveTilePixelSize(float edge) noexcept {
+    if (edge <= 96.0f) return 96;
+    if (edge <= 128.0f) return 128;
+    for (uint32_t tier = 256; tier < 1024; tier += 128) {
+        if (edge <= static_cast<float>(tier)) return tier;
+    }
+    return 1024;
+}
+
 class ArchivePreview {
     friend struct PreviewBufferLifetimeTest;
 public:

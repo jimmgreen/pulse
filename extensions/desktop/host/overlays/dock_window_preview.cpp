@@ -1,4 +1,4 @@
-// dock_window_preview.cpp - see dock_window_preview.h.
+// dock_window_preview.cpp - see dock_window_preview.h. A minimised window shows its last frame, not just its icon.
 #include "host/overlays/dock_window_preview.h"
 
 #include "../../../../src/common/localization.h"
@@ -21,6 +21,9 @@ constexpr DWORD kDwmaUseDarkMode = 20;
 constexpr DWORD kDwmaCornerPreference = 33;
 constexpr DWORD kDwmaExcludedFromPeek = 12;
 constexpr DWORD kDwmCornerRound = 2;
+// A minimised window's DWM thumbnail smaller than this is the minimised caption stub, not a kept frame.
+constexpr LONG kMinIconicFrameW = 200;
+constexpr LONG kMinIconicFrameH = 120;
 
 int Px(float v) { return static_cast<int>(std::lround(v)); }
 
@@ -167,6 +170,7 @@ struct DockWindowPreview::Impl {
     std::vector<HWND> windows;
     std::vector<HTHUMBNAIL> thumbs;
     std::vector<bool> iconic;
+    std::vector<DockPreviewImage> snaps;   // minimised windows' frames from the host (empty = none)
     std::vector<std::wstring> titles;
     DockPreviewLayout layout;
     bool open = false;
@@ -249,23 +253,38 @@ struct DockWindowPreview::Impl {
         }
         std::vector<SIZE> sizes(windows.size(), SIZE{0, 0});
         iconic.assign(windows.size(), false);
+        snaps.assign(windows.size(), DockPreviewImage{});
         titles.assign(windows.size(), std::wstring{});
         if (!req.headless) {
             if (!EnsureWindow()) return false;
             const BOOL dark = req.dark ? TRUE : FALSE;
             DwmSetWindowAttribute(hwnd, kDwmaUseDarkMode, &dark, sizeof(dark));
             thumbs.assign(windows.size(), nullptr);
-            for (size_t i = 0; i < windows.size(); ++i) {
-                HWND w = windows[i];
+        }
+        for (size_t i = 0; i < windows.size(); ++i) {
+            HWND w = windows[i];
+            iconic[i] = IsIconic(w) != FALSE;
+            if (!req.headless) {
                 titles[i] = Title(w);
-                iconic[i] = IsIconic(w) != FALSE;
                 sizes[i] = NormalSize(w);
-                if (iconic[i]) continue;   // a minimised window has nothing live to show; its icon stands in
-                HTHUMBNAIL t = nullptr;
-                if (SUCCEEDED(DwmRegisterThumbnail(hwnd, w, &t)) && t) {
+            }
+            // A minimised window has nothing live to show. Its last frame does: the one the host captured
+            // before it went down, else the one DWM keeps (the taskbar's previews show that), else its icon.
+            if (iconic[i] && req.snapshot_fn && req.snapshot_fn(w, snaps[i]) && snaps[i].Valid()) {
+                sizes[i] = SIZE{snaps[i].width, snaps[i].height};
+                continue;
+            }
+            snaps[i] = DockPreviewImage{};
+            if (req.headless) continue;
+            HTHUMBNAIL t = nullptr;
+            if (SUCCEEDED(DwmRegisterThumbnail(hwnd, w, &t)) && t) {
+                SIZE src{};
+                const bool sized = SUCCEEDED(DwmQueryThumbnailSourceSize(t, &src)) && src.cx > 0 && src.cy > 0;
+                if (iconic[i] && (!sized || src.cx < kMinIconicFrameW || src.cy < kMinIconicFrameH)) {
+                    DwmUnregisterThumbnail(t);   // only the minimised caption: the icon card stands in
+                } else {
                     thumbs[i] = t;
-                    SIZE src{};
-                    if (SUCCEEDED(DwmQueryThumbnailSourceSize(t, &src)) && src.cx > 0 && src.cy > 0) sizes[i] = src;
+                    if (sized) sizes[i] = src;
                 }
             }
         }
@@ -298,6 +317,7 @@ struct DockWindowPreview::Impl {
 
     void Close() noexcept {
         ReleaseThumbnails();
+        snaps.clear();
         if (hwnd) {
             KillTimer(hwnd, kTimerWatch);
             ShowWindow(hwnd, SW_HIDE);
@@ -405,8 +425,23 @@ struct DockWindowPreview::Impl {
             DrawTextW(mem, t.c_str(), static_cast<int>(t.size()), &tr, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
 
             const RECT thumb = local(layout.thumbs[i]);
-            if (iconic[i] || !thumbs.size() || !thumbs[i]) {
-                // Minimised (or DWM refused): a quiet tile with the app's big icon.
+            if (i < snaps.size() && snaps[i].Valid()) {
+                // Minimised, with the frame the host captured before it went down.
+                const DockPreviewImage& im = snaps[i];
+                BITMAPINFO bi{};
+                bi.bmiHeader = {sizeof(BITMAPINFOHEADER), im.width, -im.height, 1, 32, BI_RGB};
+                HRGN clip = CreateRoundRectRgn(thumb.left, thumb.top, thumb.right + 1, thumb.bottom + 1, Px(8.0f * s), Px(8.0f * s));
+                SelectClipRgn(mem, clip);
+                const int old_mode = SetStretchBltMode(mem, HALFTONE);
+                SetBrushOrgEx(mem, 0, 0, nullptr);
+                StretchDIBits(mem, thumb.left, thumb.top, thumb.right - thumb.left, thumb.bottom - thumb.top, 0, 0, im.width,
+                              im.height, im.bgra.data(), &bi, DIB_RGB_COLORS, SRCCOPY);
+                SetStretchBltMode(mem, old_mode);
+                SelectClipRgn(mem, nullptr);
+                DeleteObject(clip);
+            } else if (iconic[i] || !thumbs.size() || !thumbs[i]) {
+                // Minimised (or DWM refused): a quiet tile with the app's big icon. DWM's kept frame of a
+                // minimised window, when it has one, is composed over it.
                 HBRUSH bb = CreateSolidBrush(box);
                 HGDIOBJ ob = SelectObject(mem, bb);
                 HGDIOBJ op = SelectObject(mem, GetStockObject(NULL_PEN));
@@ -553,5 +588,8 @@ bool DockWindowPreview::ContainsScreenPoint(POINT pt) const noexcept {
 HWND DockWindowPreview::Hwnd() const noexcept { return impl_->hwnd; }
 const DockPreviewLayout& DockWindowPreview::Layout() const noexcept { return impl_->layout; }
 const std::vector<HWND>& DockWindowPreview::Windows() const noexcept { return impl_->windows; }
+bool DockWindowPreview::ShowsSnapshot(size_t index) const noexcept {
+    return impl_->open && index < impl_->snaps.size() && impl_->snaps[index].Valid();
+}
 
 } // namespace pulse::desktop::overlays

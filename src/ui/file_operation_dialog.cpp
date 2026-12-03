@@ -82,8 +82,8 @@ constexpr UINT_PTR kZoomTimer = 7;
 // stays anchored to the bottom edge; everything above it is laid out from the
 // top: title 8, route 34, percent 58, graph 110–174, rows 182–218.
 constexpr float kDlgW = 440.0f;
-constexpr float kTitleH = 40.0f;      // drag strip
-constexpr float kCaptionH = 36.0f;    // minimize / close buttons
+constexpr float kTitleH = kDialogTitleBarHeight;    // drag strip
+constexpr float kCaptionH = kDialogTitleBarHeight;  // minimize / close buttons fill it
 constexpr float kPadX = 16.0f;
 constexpr float kFooterH = 56.0f;
 constexpr float kContentH = 230.0f;   // above the footer, collapsed
@@ -330,7 +330,7 @@ TransferChrome MakeTransferChrome(float scale, float width, float height,
                                   const fluent::Painter& painter, const TransferLabels& labels) {
     TransferChrome chrome;
     const float title = ScaleDip(scale, kCaptionH);
-    const float caption = ScaleDip(scale, 46.0f);
+    const float caption = ScaleDip(scale, kCaptionButtonWidth);
     chrome.close = D2D1::RectF(width - caption, 0, width, title);
     chrome.minimize = D2D1::RectF(width - caption * 2.0f, 0, width - caption, title);
     const float footer_h = ScaleDip(scale, kFooterH);
@@ -1048,7 +1048,7 @@ private:
         return leaf + L" (2)";
     }
 
-    D2D1_RECT_F CloseRect() const { return Rect(scale_, kConflictW - 46.0f, 0.0f, 46.0f, 36.0f); }
+    D2D1_RECT_F CloseRect() const { return Rect(scale_, kConflictW - kCaptionButtonWidth, 0.0f, kCaptionButtonWidth, kDialogTitleBarHeight); }
     D2D1_RECT_F CompareCardRect() const {
         return Rect(scale_, kPad, kCompareTop, kConflictW - kPad * 2.0f, kCompareH);
     }
@@ -1495,9 +1495,9 @@ private:
                            theme.accent.g + (1.0f - theme.accent.g) * 0.28f,
                            theme.accent.b + (1.0f - theme.accent.b) * 0.28f, 1.0f);
         const D2D1_COLOR_F rec_ink = high_contrast ? theme.accent
-            : dark_ ? HexColor(0x86BFA5) : HexColor(0x1B7F56);
+            : ThemePackColorOr("success", dark_, dark_ ? HexColor(0x86BFA5) : HexColor(0x1B7F56));
         const D2D1_COLOR_F verdict_ok = high_contrast ? theme.accent
-            : dark_ ? HexColor(0x6CCB5F) : HexColor(0x16823D);
+            : ThemePackColorOr("success", dark_, dark_ ? HexColor(0x6CCB5F) : HexColor(0x16823D));
         const D2D1_COLOR_F text3 = WithAlpha(theme.text, dark_ ? 0.544f : 0.48f);
         const bool moving = conflict_.type == ops::OpType::Move;
 
@@ -1640,7 +1640,7 @@ private:
         case WM_NCCALCSIZE:
             return 0;
         case WM_NCHITTEST: {
-            const LRESULT hit = pulse::ui::BorderlessHitTest(hwnd_, lparam, 36 * scale_, CloseRect());
+            const LRESULT hit = pulse::ui::BorderlessHitTest(hwnd_, lparam, kDialogTitleBarHeight * scale_, CloseRect());
             return hit >= HTLEFT && hit <= HTBOTTOMRIGHT ? HTCLIENT : hit;
         }
         case WM_SIZE:
@@ -1960,7 +1960,7 @@ private:
         (Counts().empty() ? 20.0f : 42.0f); }
     float HeightDip() const { return FooterTop() + kFooterH; }
 
-    D2D1_RECT_F CloseRect() const { return Rect(scale_, kW - 46, 0, 46, 36); }
+    D2D1_RECT_F CloseRect() const { return Rect(scale_, kW - kCaptionButtonWidth, 0, kCaptionButtonWidth, kDialogTitleBarHeight); }
     // 0 改为移到回收站 (left, flush with the text after its padding), 1 cancel, 2 delete.
     D2D1_RECT_F ButtonRect(int which) const {
         const float h = painter_.MeasureButtonHeight();
@@ -2049,7 +2049,7 @@ private:
         const bool high_contrast = IsHighContrast();
         const Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
         pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, high_contrast, backdrop_enabled_, s);
-        const D2D1_COLOR_F warn = high_contrast ? theme.danger : dark_ ? HexColor(0xFF99A4) : HexColor(0xC42B1C);
+        const D2D1_COLOR_F warn = high_contrast ? theme.danger : ThemePackColorOr("danger", dark_, dark_ ? HexColor(0xFF99A4) : HexColor(0xC42B1C));
         const D2D1_COLOR_F stroke = high_contrast ? theme.text
             : dark_ ? HexColor(0xFFFFFF, 0.0698f) : HexColor(0x000000, 0.0578f);
 
@@ -2153,7 +2153,7 @@ private:
         case WM_NCCALCSIZE:
             return 0;
         case WM_NCHITTEST: {
-            const LRESULT hit = pulse::ui::BorderlessHitTest(hwnd_, lparam, 36 * scale_, CloseRect());
+            const LRESULT hit = pulse::ui::BorderlessHitTest(hwnd_, lparam, kDialogTitleBarHeight * scale_, CloseRect());
             return hit >= HTLEFT && hit <= HTBOTTOMRIGHT ? HTCLIENT : hit;
         }
         case WM_SIZE:
@@ -2364,7 +2364,7 @@ private:
     float WaitTop() const { return kListTop + ListH() + 12.0f; }
     float FooterTop() const { return WaitTop() + 20.0f + 20.0f; }
     float HeightDip() const { return FooterTop() + 64.0f; }
-    D2D1_RECT_F CloseRect() const { return Rect(scale_, kW - 46, 0, 46, 36); }
+    D2D1_RECT_F CloseRect() const { return Rect(scale_, kW - kCaptionButtonWidth, 0, kCaptionButtonWidth, kDialogTitleBarHeight); }
     float ButtonTop() const { return (FooterTop() + 32.0f) * scale_ - painter_.MeasureButtonHeight() * 0.5f; }
     float ButtonW(l10n::StringId id) const {
         return (std::max)(painter_.MeasureButtonWidth(l10n::Get(id)), ScaleDip(scale_, 80.0f));
@@ -2672,7 +2672,7 @@ private:
             : dark_ ? mix(theme.accent, HexColor(0xFFFFFF), 0.28f) : theme.accent;
         const D2D1_COLOR_F link = high_contrast ? theme.accent
             : dark_ ? mix(theme.accent, HexColor(0xFFFFFF), 0.45f) : mix(theme.accent, HexColor(0x000000), 0.2f);
-        const D2D1_COLOR_F ok = high_contrast ? theme.accent : dark_ ? HexColor(0x6CCB5F) : HexColor(0x0F7B0F);
+        const D2D1_COLOR_F ok = high_contrast ? theme.accent : ThemePackColorOr("success", dark_, dark_ ? HexColor(0x6CCB5F) : HexColor(0x0F7B0F));
         const D2D1_COLOR_F track = high_contrast ? WithAlpha(theme.text, 0.12f)
             : dark_ ? HexColor(0xFFFFFF, 0.06f) : HexColor(0x000000, 0.045f);
         const bool keyboard = keyboard_focus_;
@@ -2799,7 +2799,7 @@ private:
         case WM_NCCALCSIZE:
             return 0;
         case WM_NCHITTEST: {
-            const LRESULT hit = pulse::ui::BorderlessHitTest(hwnd_, lparam, 36 * scale_, CloseRect());
+            const LRESULT hit = pulse::ui::BorderlessHitTest(hwnd_, lparam, kDialogTitleBarHeight * scale_, CloseRect());
             return hit >= HTLEFT && hit <= HTBOTTOMRIGHT ? HTCLIENT : hit;
         }
         case WM_SIZE:
@@ -3971,9 +3971,9 @@ void FileOperationWindow::Render() {
     const D2D1_COLOR_F link = high_contrast ? theme.accent
         : dark_ ? mix(theme.accent, HexColor(0xFFFFFF), 0.45f) : mix(theme.accent, HexColor(0x000000), 0.2f);
     const D2D1_COLOR_F text3 = WithAlpha(theme.text, dark_ ? 0.544f : 0.446f);
-    const D2D1_COLOR_F ok_color = high_contrast ? theme.accent : dark_ ? HexColor(0x6CCB5F) : HexColor(0x0F7B0F);
-    const D2D1_COLOR_F warn_color = high_contrast ? theme.accent : dark_ ? HexColor(0xFCE100) : HexColor(0x9D5D00);
-    const D2D1_COLOR_F bad_color = high_contrast ? theme.danger : dark_ ? HexColor(0xFF99A4) : HexColor(0xC42B1C);
+    const D2D1_COLOR_F ok_color = high_contrast ? theme.accent : ThemePackColorOr("success", dark_, dark_ ? HexColor(0x6CCB5F) : HexColor(0x0F7B0F));
+    const D2D1_COLOR_F warn_color = high_contrast ? theme.accent : ThemePackColorOr("warning", dark_, dark_ ? HexColor(0xFCE100) : HexColor(0x9D5D00));
+    const D2D1_COLOR_F bad_color = high_contrast ? theme.danger : ThemePackColorOr("danger", dark_, dark_ ? HexColor(0xFF99A4) : HexColor(0xC42B1C));
     const D2D1_COLOR_F track = high_contrast ? WithAlpha(theme.text, 0.12f)
         : dark_ ? HexColor(0xFFFFFF, 0.06f) : HexColor(0x000000, 0.045f);
     const D2D1_COLOR_F stroke = high_contrast ? theme.text
@@ -4061,7 +4061,7 @@ void FileOperationWindow::Render() {
                                    l10n::Get(l10n::StringId::OpEmptyingSub), theme.text_secondary);
         } else if (status_.external) {
             // Plugin task route (HTML 解压进度): drawn chips, an archive end shows the archive tile.
-            const D2D1_COLOR_F folder = high_contrast ? theme.accent : dark_ ? HexColor(0xFFCD70) : HexColor(0xD8A43E);
+            const D2D1_COLOR_F folder = high_contrast ? theme.accent : ThemePackColorOr("iconFolder", dark_, dark_ ? HexColor(0xFFCD70) : HexColor(0xD8A43E));
             const D2D1_COLOR_F chip = WithAlpha(theme.text, high_contrast ? 0.0f : dark_ ? 0.07f : 0.045f);
             const bool has_destination = !status_.destination_label.empty();
             constexpr float icon_w = 14.0f, chip_pad = 7.0f, arrow_w = 20.0f;
@@ -4112,7 +4112,7 @@ void FileOperationWindow::Render() {
                 else { a = half; b = half; }
             }
             const D2D1_COLOR_F folder = high_contrast ? theme.accent
-                : dark_ ? HexColor(0xFFCD70) : HexColor(0xBCA270);
+                : ThemePackColorOr("iconFolder", dark_, dark_ ? HexColor(0xFFCD70) : HexColor(0xBCA270));
             const D2D1_COLOR_F destination_icon = deleting
                 ? (high_contrast ? theme.accent : bad_color) : folder;
             float x = kPadX;
@@ -4128,7 +4128,7 @@ void FileOperationWindow::Render() {
             DrawEllipsizedText(compositor_, label_format_.get(), Rect(s, x, y, b, h), destination, theme.text);
         } else {
             const D2D1_COLOR_F folder = high_contrast ? theme.accent
-                : dark_ ? HexColor(0xFFCD70) : HexColor(0xBCA270);
+                : ThemePackColorOr("iconFolder", dark_, dark_ ? HexColor(0xFFCD70) : HexColor(0xBCA270));
             painter_.DrawGlyphWithFormat(L"\xE8B7", Rect(s, kPadX, y, 14, h), folder, glyph_format_.get());
             DrawEllipsizedText(compositor_, label_format_.get(), Rect(s, kPadX + 19, y, content_w - 19, h),
                                src, theme.text);
@@ -4892,8 +4892,13 @@ LRESULT FileOperationWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM l
         const auto chrome = MakeTransferChrome(scale_,
             static_cast<float>(compositor_.Width()), static_cast<float>(compositor_.Height()),
             painter_, labels);
-        return pulse::ui::BorderlessHitTest(hwnd_, lparam, ScaleDip(scale_, kTitleH),
-            D2D1::RectF(chrome.minimize.left, 0, chrome.close.right, chrome.close.bottom));
+        // The painted caption buttons extend into the sizing frame. Keep
+        // their whole visible area clickable, including the top-right edge.
+        POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        ScreenToClient(hwnd_, &point);
+        const auto buttons = D2D1::RectF(chrome.minimize.left, 0, chrome.close.right, chrome.close.bottom);
+        if (ContainsRect(buttons, static_cast<float>(point.x), static_cast<float>(point.y))) return HTCLIENT;
+        return pulse::ui::BorderlessHitTest(hwnd_, lparam, ScaleDip(scale_, kTitleH), buttons);
     }
     case WM_GETMINMAXINFO: {
         if (status_.authorization == ops::AuthorizationState::None) break;

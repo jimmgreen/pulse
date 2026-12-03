@@ -74,6 +74,20 @@ inline RECT PreviewWindowRect(const PreviewSizeInput& in) {
     return CentredPreviewRect(in.centre, width, height, in.work);
 }
 
+// Start with the widest possible layout. If the fitted video needs a second
+// row, its extra height can only make the fitted width smaller, never wider.
+template<class ChromeForWidth>
+RECT PreviewWindowRectWithChrome(PreviewSizeInput in, ChromeForWidth chrome_for_width) {
+    if (in.mode != PreviewSizeMode::Fit || in.content_w <= 0 || in.content_h <= 0 ||
+        (in.remembered_w > 0 && in.remembered_h > 0)) return PreviewWindowRect(in);
+    in.chrome_h = chrome_for_width(in.work.right - in.work.left);
+    const RECT rect = PreviewWindowRect(in);
+    const int final_chrome = chrome_for_width(rect.right - rect.left);
+    if (final_chrome == in.chrome_h) return rect;
+    in.chrome_h = final_chrome;
+    return PreviewWindowRect(in);
+}
+
 // Nudge a newly opened preview away from already-visible pinned previews so a
 // topmost window does not completely cover it in place.
 inline RECT CascadePreviewRect(RECT rect, const RECT& work, const std::vector<RECT>& occupied, float scale) {
@@ -143,9 +157,10 @@ inline int ExifOrientation(const uint8_t* tiff, size_t n) {
 } // namespace preview_probe
 
 // Pixel size of a PNG, JPEG (EXIF orientation applied, like the decoder),
-// GIF, BMP or WebP from its first `n` bytes; false for anything else or when
+// GIF, BMP, WebP, PSD/PSB or classic TIFF from its first `n` bytes; false for anything else or when
 // the size lies beyond them. Never decodes.
-inline bool ProbeImageSize(const uint8_t* p, size_t n, uint32_t& width, uint32_t& height) {
+inline bool ProbeImageSize(const uint8_t* p, size_t n, uint32_t& width, uint32_t& height,
+                           bool tiff_file = false) {
     using namespace preview_probe;
     width = height = 0;
     if (!p) return false;
@@ -154,6 +169,32 @@ inline bool ProbeImageSize(const uint8_t* p, size_t n, uint32_t& width, uint32_t
         width = w; height = h;
         return true;
     };
+    if (n >= 26 && p[0] == '8' && p[1] == 'B' && p[2] == 'P' && p[3] == 'S') {
+        const uint32_t version = Be16(p + 4), channels = Be16(p + 12);
+        return (version == 1 || version == 2) && channels >= 1 && channels <= 56 &&
+               done(Be32(p + 18), Be32(p + 14));
+    }
+    // RAW containers may also have TIFF magic, with only a thumbnail in IFD0.
+    if (tiff_file && n >= 8 && ((p[0] == 'I' && p[1] == 'I') || (p[0] == 'M' && p[1] == 'M'))) {
+        const auto u16 = p[0] == 'I' ? Le16 : Be16;
+        const auto u32 = p[0] == 'I' ? Le32 : Be32;
+        if (u16(p + 2) != 42) return false;
+        const size_t ifd = u32(p + 4);
+        if (ifd < 8 || ifd > n || n - ifd < 6) return false;
+        const uint32_t count = u16(p + ifd);
+        if (count > 256 || count > (n - ifd - 6) / 12) return false;
+        uint32_t w = 0, h = 0, orientation = 1;
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto* entry = p + ifd + 2 + i * 12;
+            const auto tag = u16(entry), type = u16(entry + 2);
+            if (u32(entry + 4) != 1 || (type != 3 && type != 4)) continue;
+            const auto value = type == 3 ? u16(entry + 8) : u32(entry + 8);
+            if (tag == 256) w = value;
+            else if (tag == 257) h = value;
+            else if (tag == 274 && type == 3 && value >= 1 && value <= 8) orientation = value;
+        }
+        return orientation >= 5 ? done(h, w) : done(w, h);
+    }
     if (n >= 24 && p[0] == 0x89 && p[1] == 'P' && p[2] == 'N' && p[3] == 'G' &&
         p[12] == 'I' && p[13] == 'H' && p[14] == 'D' && p[15] == 'R')
         return done(Be32(p + 16), Be32(p + 20));

@@ -38,6 +38,7 @@ public:
     // changes inside a finished subtree keep it from being published.
     uint64_t change_mark = 0;
     uint64_t entries_scanned = 0, subtree_hits = 0, active_ms = 0;
+    bool budget_limited = false;
     FolderSizeValue result{FolderSizeState::Calculating};
     std::deque<CompletedSubtree> completed;
     bool done = false;

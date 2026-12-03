@@ -2,6 +2,8 @@
 #include "extensions/native/settings_pages_host.h"
 #include "extensions/native/command_contributions.h"
 #include "pane_layout_controls.h"
+#include "pane_layout.h"
+#include "theme_panel_host.h"
 #include "../ui/view_zoom.h"
 #include "../ui/details_tree_drop.h"
 #include "file_click_controller.h"
@@ -271,7 +273,7 @@ void PressTitleButton(AppState& state, ui::HitTestResult::Region region) {
         }
         InvalidateRect(state.hwnd, nullptr, FALSE);
     }
-    else if (region == ui::HitTestResult::TitleLayoutButton) {
+    else if (region == ui::HitTestResult::TitleLayoutButton || region == ui::HitTestResult::ThemeToggle) {
         POINT cursor{};
         GetCursorPos(&cursor);
         POINT top{0, static_cast<LONG>(state.renderer.TitleBarHeight() + 4.0f * state.scale)};
@@ -281,7 +283,9 @@ void PressTitleButton(AppState& state, ui::HitTestResult::Region region) {
         POINT right{client.right - static_cast<LONG>(8.0f * state.scale), 0};
         ClientToScreen(state.hwnd, &right);
         POINT anchor{(std::min)(cursor.x + static_cast<LONG>(60.0f * state.scale), right.x), top.y};
-        ToggleLayoutPanel(state, &anchor);
+        // 主题 (concept v6): the theme flyout, at the same place as 界面's.
+        if (region == ui::HitTestResult::ThemeToggle) ToggleThemePanel(state, &anchor);
+        else ToggleLayoutPanel(state, &anchor);
     }
 }
 int TitleButtonKindOf(ui::HitTestResult::Region region) {
@@ -481,13 +485,13 @@ bool UpdateSplitterDrag(AppState& s, int mx, int my) {
     }
     app::SplitContainer* node = s.splitterNodes[static_cast<size_t>(s.splitterDragIndex)];
     if (!node) return true;
-    app::ApplySplitRatio(*node, s.splitterParentBounds, 8.0f * s.scale,
+    app::ApplySplitRatio(*node, s.splitterParentBounds, app::SplitGapPx(s.scale),
                          static_cast<float>(mx), static_cast<float>(my));
     // Motion 4b: the divider holds at thirds and the middle within 12 px,
     // unless the panes' minimum sizes keep it from getting there.
     s.splitterSnap = 0.0f;
     {
-        const float gap = 8.0f * s.scale;
+        const float gap = app::SplitGapPx(s.scale);
         const D2D1_RECT_F& b = s.splitterParentBounds;
         const bool vertical = node->orientation == app::SplitOrientation::Vertical;
         const float span = (vertical ? b.right - b.left : b.bottom - b.top) - gap;
@@ -572,6 +576,9 @@ static void HandleTrayShelfPress(AppState& s, HWND hwnd, const ui::HitTestResult
         break;
     case ui::TrayShelfHit::Clip:
         TakeTrayClip(s);
+        break;
+    case ui::TrayShelfHit::Clear:
+        ClearTrayWithUndo(s);  // the snack offers 撤销
         break;
     case ui::TrayShelfHit::Expand:
         if (s.core.staging_shelf) {
@@ -1502,7 +1509,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 const float h = static_cast<float>(crc.bottom);
                 const D2D1_RECT_F sb = s->renderer.SidebarRect(w, h);
                 const D2D1_RECT_F trayRc = s->renderer.StagingTrayRect(BuildVm(*s), w, h);
-                if (static_cast<float>(mx) >= sb.right ||
+                if (static_cast<float>(mx) < sb.left || static_cast<float>(mx) >= sb.right ||
                     static_cast<float>(my) < trayRc.top - 16.0f * s->scale) {
                     ReleaseTrayDrag(*s, false);
                     if (GetCapture() == hwnd) ReleaseCapture();
@@ -1565,9 +1572,22 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             if ((GetKeyState(VK_LBUTTON) & 0x8000) == 0) {
                 s->detailsPanelResizing = false;
                 if (GetCapture() == hwnd) ReleaseCapture();
+                if (s->renderer.DetailsAtBottom()) s->appPrefs.Save();
+            } else if (s->renderer.DetailsAtBottom()) {
+                // Bottom dock: its bottom edge stays put, the top edge follows
+                // the pointer; the list keeps its minimum height.
+                const float window_w = static_cast<float>(s->compositor.Width());
+                const float window_h = static_cast<float>(s->compositor.Height());
+                const D2D1_RECT_F card = s->renderer.DetailsPanelRect(window_w, window_h);
+                const float height = std::clamp((card.bottom - static_cast<float>(my)) / s->scale,
+                    ui::kDetailsMinHeightDip, (std::max)(ui::kDetailsMinHeightDip, s->renderer.DetailsMaxHeightDip(window_w, window_h)));
+                s->appPrefs.details_bottom_height = static_cast<int>(std::lround(height));
+                s->renderer.SetDetailsPanelHeight(static_cast<float>(s->appPrefs.details_bottom_height));
+                InvalidateRect(hwnd, nullptr, FALSE);
             } else {
-                const float width = (static_cast<float>(s->compositor.Width())
-                    - s->renderer.Margin() - static_cast<float>(mx)) / s->scale;
+                const float window_w = static_cast<float>(s->compositor.Width());
+                const float width = (window_w - s->renderer.Margin() -
+                    s->renderer.SidebarTrailingInset(window_w) - static_cast<float>(mx)) / s->scale;
                 // Explorer-style limit: the window decides how far the splitter goes.
                 const float max_width = s->renderer.DetailsMaxWidthDip(
                     static_cast<float>(s->compositor.Width()));
@@ -2798,7 +2818,8 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
             return 0;
         }
         if (hit.region == ui::HitTestResult::StatusBarExtension) {   // pulse.statusbar item
-            const auto items = ::pulse::extensions::statusbar::Registry::Instance().Visible();
+            const auto items = ::pulse::extensions::statusbar::Registry::Instance().Visible(
+                ::pulse::extensions::statusbar::WindowKeyFromHandle(hwnd));
             if (hit.index >= 0 && static_cast<size_t>(hit.index) < items.size())
                 ::pulse::extensions::statusbar::Registry::Instance().Click(items[static_cast<size_t>(hit.index)].handle);
             InvalidateRect(hwnd, nullptr, FALSE);
@@ -3034,8 +3055,7 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
         }
         if (hit.region == ui::HitTestResult::ThemeToggle || hit.region == ui::HitTestResult::TitleLayoutButton ||
             hit.region == ui::HitTestResult::TitleAiButton || hit.region == ui::HitTestResult::TitleTrayButton) {
-            if (hit.region == ui::HitTestResult::ThemeToggle) ToggleTheme(*s);
-            else PressTitleButton(*s, hit.region);
+            PressTitleButton(*s, hit.region);
             return 0;
         }
         if (hit.region == ui::HitTestResult::WindowManageButton) {
@@ -3228,7 +3248,11 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
             hit.region == ui::HitTestResult::PaneSizeButton) {
             // Icons / photo wall buttons: the size used last in this tab (Medium
             // at first), as a grid or as a photo wall.
-            if (hit.region == ui::HitTestResult::PaneMediumIcons || hit.region == ui::HitTestResult::PaneWall)
+            const app::Tab* shown = ActiveTab(*s);
+            if (hit.region == ui::HitTestResult::PaneMediumIcons && s->renderer.PaneHeaderFolded() && shown &&
+                ui::IsZoomIconMode(shown->view_mode))
+                ShowViewDropdown(*s, 0);   // two bands: icons again opens every view and size
+            else if (hit.region == ui::HitTestResult::PaneMediumIcons || hit.region == ui::HitTestResult::PaneWall)
                 ShowIconWall(*s, hit.region == ui::HitTestResult::PaneWall);
             else PressPaneSize(*s, hwnd, hit, mx);
             return 0;
@@ -3354,8 +3378,7 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
         if (hit.region == ui::HitTestResult::ColumnHeader) {
             // Reorderable columns sort on release unless dragged (column_header_drag.h).
             if (!BeginColumnHeaderPress(*s, vm, hit, mx, my) &&
-                hit.sub_index != static_cast<int>(ui::MainRenderer::ColumnKind::Status) &&
-                !ui::MainRenderer::IsExtensionColumnValue(hit.sub_index))
+                hit.sub_index != static_cast<int>(ui::MainRenderer::ColumnKind::Status))
                 SortBy(*s, hit.column);
             return 0;
         }
@@ -4232,6 +4255,13 @@ LRESULT HandleRButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             AiChipContextMenu(*s, sp);
             return 0;
         }
+        // The rest of the status bar (not the task pill or plugin items): which items it shows.
+        if (hit.region == ui::HitTestResult::StatusBar || hit.region == ui::HitTestResult::StatusBarGit ||
+            hit.region == ui::HitTestResult::StatusUndo || hit.region == ui::HitTestResult::StatusRedo ||
+            hit.region == ui::HitTestResult::StatusUndoHistory) {
+            ShowStatusBarMenu(*s, sp);
+            return 0;
+        }
         if (hit.region == ui::HitTestResult::ToolbarSort ||
             hit.region == ui::HitTestResult::ToolbarGroup ||
             hit.region == ui::HitTestResult::ToolbarGroupClear ||
@@ -4459,6 +4489,13 @@ LRESULT HandleRButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         return 0;
 }
 
+static float PaneWheelDistance(const AppState& s, const D2D1_RECT_F& list) {
+    UINT lines = 3;
+    SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+    return lines == WHEEL_PAGESCROLL ? (list.bottom - list.top) * 0.9f
+                                     : s.renderer.RowHeight() * static_cast<float>(lines);
+}
+
 LRESULT HandleMouseWheel(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     FinishContentMotionForInput(s);
         if (s && s->undoHistoryOpen) {
@@ -4617,7 +4654,30 @@ LRESULT HandleMouseWheel(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         // A marquee belongs to the focused pane: the wheel scrolls it there.
         const bool marquee = s->listSelection.BandActive() || s->listSelection.PendingBand();
         if (wheelHit.pane_index >= 0 && !marquee) {
-            if (app::Pane* p = PaneAtSlot(*s, wheelHit.pane_index)) FocusPane(*s, p);
+            app::Pane* p = PaneAtSlot(*s, wheelHit.pane_index);
+            if (p && p != s->pane && GetForegroundWindow() != GetAncestor(hwnd, GA_ROOT)) {
+                // Windows can route a wheel to an inactive window. The shared
+                // animation and zoom commands target the keyboard-focused pane.
+                // Move only the hovered tab's viewport; don't commit its neighbor's editor.
+                auto* tab = p->ActiveTab();
+                if (!tab || static_cast<size_t>(wheelHit.pane_index) >= wheelVm.pane_slots.size() ||
+                    (GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL) ||
+                    wheelHit.region == ui::HitTestResult::PaneSizeSlider) return 0;
+                const auto& slot = wheelVm.pane_slots[static_cast<size_t>(wheelHit.pane_index)];
+                const float notches = -static_cast<float>(GET_WHEEL_DELTA_WPARAM(wParam)) / WHEEL_DELTA;
+                if (tab->view_mode == ui::ViewMode::List) {
+                    const float max_x = s->renderer.MaxScrollXForPane(slot.pane, slot.rect);
+                    tab->scroll_x = std::clamp(tab->scroll_x + notches * 220.0f * s->scale, 0.0f, max_x);
+                } else {
+                    const float max_y = s->renderer.MaxScrollForPane(slot.pane, slot.rect) +
+                        s->renderer.ScrollPastEndForPane(slot.pane, slot.rect);
+                    const auto list = s->renderer.PaneListRect(slot.pane, slot.rect);
+                    tab->scroll_y = std::clamp(tab->scroll_y + notches * PaneWheelDistance(*s, list), 0.0f, max_y);
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            FocusPane(*s, p);
         }
         int delta = GET_WHEEL_DELTA_WPARAM(wParam);
         app::Tab* wheelTab = ActiveTab(*s);
@@ -4639,17 +4699,8 @@ LRESULT HandleMouseWheel(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 -(static_cast<float>(delta) / WHEEL_DELTA) * 220.0f * s->scale, true);
             return 0;
         }
-        UINT wheelLines = 3;
-        SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &wheelLines, 0);
-        float distance = 0.0f;
-        if (wheelLines == WHEEL_PAGESCROLL) {
-            D2D1_RECT_F list = ListRect(*s);
-            distance = (list.bottom - list.top) * 0.9f;
-        } else {
-            distance = s->renderer.RowHeight() * static_cast<float>(wheelLines);
-        }
         StartSmoothScroll(*s,
-            -(static_cast<float>(delta) / static_cast<float>(WHEEL_DELTA)) * distance);
+            -(static_cast<float>(delta) / WHEEL_DELTA) * PaneWheelDistance(*s, ListRect(*s)));
         return 0;
 }
 

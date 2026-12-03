@@ -12,6 +12,14 @@ D2D1_RECT_F MainRenderer::AddressSearchButtonRect(float w) const {
                       field.right - 4.0f * scale_, field.bottom - 3.0f * scale_);
 }
 
+AddressSearchLayout MainRenderer::AddressSearchLayoutFor(D2D1_RECT_F field) const {
+    if (!EmbeddedPickerLayout()) return LayoutAddressSearch(field, scale_);
+    // One slot fits both the Esc keycap (empty box) and the clear button (typed text),
+    // so the hosted edit keeps its width while typing.
+    const float keycap = painter_.MeasureBadgeWidth(l10n::Get(l10n::StringId::PickerSearchEscBack));
+    return LayoutPickerAddressSearch(field, scale_, (std::max)(24.0f * scale_, keycap));
+}
+
 void MainRenderer::DrawAddressSearchChrome(const WindowViewModel& vm, float w, const Theme& theme) {
     if (search_hidden_) return;
     const auto field = SearchBarRect(w);
@@ -25,8 +33,19 @@ void MainRenderer::DrawAddressSearchChrome(const WindowViewModel& vm, float w, c
     fluent::ControlState state{};
     state.focused = vm.address_searching;
     state.hovered = IsHovered(vm, HitTestResult::AddressSearch);
+    const D2D1_COLOR_F saved_text_bg = text_background_;
+    if (painter_.GlassMode()) {
+        const D2D1_COLOR_F field_fill = state.focused ? theme.fill_input_focus
+            : state.hovered ? theme.fill_input_hover : theme.fill_input;
+        text_background_ = BlendOver(field_fill, theme.bg);
+    }
     if (vm.address_searching) {
-        const auto layout = LayoutAddressSearch(field, scale_);
+        const auto layout = AddressSearchLayoutFor(field);
+        // The picker's box: Esc keycap while empty, the clear button once text is typed.
+        const bool picker_box = EmbeddedPickerLayout();
+        auto drawn = layout;
+        if (picker_box) drawn.close.left = vm.address_search_has_text
+            ? (std::max)(drawn.close.left, drawn.close.right - 24.0f * scale_) : drawn.close.right;
         AddressSearchControlState control;
         control.focused = vm.address_searching;
         control.current = vm.address_search_current; control.content = vm.address_search_content;
@@ -36,16 +55,22 @@ void MainRenderer::DrawAddressSearchChrome(const WindowViewModel& vm, float w, c
         else if (IsHovered(vm, HitTestResult::AddressSearchOptions)) control.hover = AddressSearchPart::Options;
         else if (IsHovered(vm, HitTestResult::AddressSearchClear) || IsHovered(vm, HitTestResult::AddressSearchClose)) control.hover = AddressSearchPart::Close;
         else if (state.hovered) control.hover = AddressSearchPart::Field;
-        DrawAddressSearchControl(painter_, compositor_->Dc(), theme, field, layout, scale_, control,
+        DrawAddressSearchControl(painter_, compositor_->Dc(), theme, field, drawn, scale_, control,
             [&](float x, float y, float width, float height, const wchar_t* glyph, D2D1_COLOR_F color, float ratio) {
                 DrawIconText(x, y, width, height, glyph, L"", color, ratio);
             },
             [&](const std::wstring& text, D2D1_RECT_F bounds, D2D1_COLOR_F color) {
                 MakeBrush(compositor_->Dc(), color, brText_);
-                DrawTextEndEllipsis(compositor_, compositor_->SmallFormat(), brText_.get(), text,
+                DrawGlassTextEndEllipsis(compositor_->SmallFormat(), brText_.get(), text,
                     bounds.left, bounds.top, std::max(0.0f, bounds.right - bounds.left), bounds.bottom - bounds.top);
             },
             [&](const std::wstring& text) { return MeasureTextWidth(compositor_->DwriteFactory(), compositor_->SmallFormat(), text); });
+        if (picker_box && !vm.address_search_has_text && layout.close.right > layout.close.left) {
+            const std::wstring& esc = l10n::Get(l10n::StringId::PickerSearchEscBack);
+            const float cap = (std::min)(painter_.MeasureBadgeWidth(esc), layout.close.right - layout.close.left);
+            painter_.DrawBadge({D2D1::RectF(layout.close.right - cap, layout.close.top, layout.close.right, layout.close.bottom),
+                esc, fluent::BadgeKind::Keycap});
+        }
         if (!vm.address_editing) {
             const auto text = vm.address_search_text.empty()
                 ? l10n::Get(vm.address_search_content ? l10n::StringId::SearchContentHint : l10n::StringId::SearchNameHint) : vm.address_search_text;
@@ -74,7 +99,7 @@ void MainRenderer::DrawAddressSearchChrome(const WindowViewModel& vm, float w, c
         MakeBrush(compositor_->Dc(),theme.text_secondary,brTextSecondary_);
         const float text_left=field.left+36*scale_;
         const float text_right=field.right-14*scale_-painter_.MeasureBadgeWidth(search.trailing_keycap);
-        DrawTextEndEllipsis(compositor_, EmbeddedPickerLayout() ? compositor_->FileNameFormat() : compositor_->TextFormat(),
+        DrawGlassTextEndEllipsis(EmbeddedPickerLayout() ? compositor_->FileNameFormat() : compositor_->TextFormat(),
             brTextSecondary_.get(),std::wstring(search.placeholder),text_left,field.top,
             std::max(0.0f,text_right-text_left),field.bottom-field.top);
     }
@@ -88,6 +113,7 @@ void MainRenderer::DrawAddressSearchChrome(const WindowViewModel& vm, float w, c
         if (brush.get()) compositor_->Dc()->DrawLine(D2D1::Point2F(right - width, field.bottom - scale_),
             D2D1::Point2F(right, field.bottom - scale_), brush.get(), 2.0f * scale_);
     }
+    text_background_ = saved_text_bg;
 }
 
 } // namespace pulse::ui

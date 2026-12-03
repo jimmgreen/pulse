@@ -50,6 +50,9 @@ public:
     // An app popup over the pane hides a shell preview handler's topmost
     // overlay (kept loaded); false shows it again.
     void SetHandlerCovered(bool covered);
+    // A details child does not receive its top-level owner's WM_ACTIVATE.
+    // Remember the state even before a preview provider or child exists.
+    void NotifyEmbeddedOwnerActive(bool active) { handler_.NotifyAppActivate(active); }
 
     QuickPreviewWindow() = default;
     ~QuickPreviewWindow();
@@ -154,10 +157,12 @@ private:
     bool OfflinePlaceholder() const noexcept;
     void ResetAnimation();
     void PostNavigate(int dir);
-    void BeginVideo();
+    void BeginVideo(bool confirmed_transport = false);
+    uint64_t transport_posted_generation_ = 0;
     void ResetPlayback();
     bool HasPlayback() const noexcept;
     float PlaybackHeight() const noexcept;
+    float PlaybackHeightForWidth(float width_px) const noexcept;
     D2D1_RECT_F PlaybackRect() const;
     D2D1_RECT_F PlaybackButtonRect(int button) const;
     D2D1_RECT_F PlaybackTrackRect() const;
@@ -342,7 +347,7 @@ private:
     void BeginContentSizeProbe();
     QuickPreviewSizeProbe size_probe_;
     uint32_t probe_w_ = 0, probe_h_ = 0;
-    int SizingChromeHeight() const;
+    RECT SizeRect(PreviewSizeInput in) const;
     void FitToContent(uint32_t width, uint32_t height);              // 适应内容, keeps the centre
     void ReportOptions();
     void ToggleLoop();
@@ -395,6 +400,7 @@ private:
     static constexpr int kFooterImageBg = 8;    // images: backdrop auto / light / dark / checkerboard
     static constexpr int kFooterInfo = 9;       // images: the info drawer
     static constexpr int kFooterRotate = 10;    // images: a quarter turn clockwise
+    static constexpr int kFooterSystemMode = 11;// embedded Office: native vs system preview toggle
     ChromePalette Palette() const;
     float HeaderHeight() const noexcept;
     float FooterHeight() const noexcept;
@@ -453,7 +459,8 @@ private:
     std::wstring title_;       // PreviewTitle(item_)
     std::wstring type_name_;   // shell type name for the meta line
     std::wstring open_app_;    // default program's name; empty = none
-    std::unordered_map<std::wstring, std::wstring> open_app_cache_;  // extension -> name, per Show
+    struct FileAssociation { std::wstring type, app; };
+    std::unordered_map<std::wstring, FileAssociation> association_cache_;  // per Show
     std::vector<std::wstring> footer_parts_;   // this frame's facts (left)
     struct FooterControl { int id = 0; std::wstring text; D2D1_RECT_F rect{}; bool on = false; };
     std::vector<FooterControl> footer_controls_;   // this frame's controls (right)
@@ -558,8 +565,15 @@ private:
     bool image_item_ = false;            // the item's extension is a picture (RefreshItemFacts)
     int image_turns_ = 0;                // quarter turns clockwise (R); reset per item
     // The decoded picture's size as shown, i.e. after image_turns_.
-    float TurnedW() const noexcept { return static_cast<float>((image_turns_ & 1) ? decoded_h_ : decoded_w_); }
-    float TurnedH() const noexcept { return static_cast<float>((image_turns_ & 1) ? decoded_w_ : decoded_h_); }
+    // A static image's coordinate system must not change when a sharper bitmap arrives.
+    uint32_t image_space_w_ = 0, image_space_h_ = 0;
+    bool scalable_page_ = false, source_extent_known_ = false;
+    uint32_t issued_pixels_ = 0, pending_pixels_ = 0;
+    uint64_t refine_due_ = 0;
+    uint32_t displayed_page_ = UINT32_MAX, displayed_page_w_ = 0, displayed_page_h_ = 0;
+    float TurnedW() const noexcept;
+    float TurnedH() const noexcept;
+    uint32_t SettleRasterRequest(uint32_t pixels);
     // Video: the transport bar fades out after the pointer rests for 2 s.
     uint64_t pointer_tick_ = 0;
     POINT pointer_last_{};
@@ -573,6 +587,9 @@ private:
     bool GalleryStripWanted() const noexcept;
     bool GalleryMatches(int row) const noexcept;
     int GalleryTarget(int dir) const noexcept;
+    void QueueGalleryLookahead(uint32_t pixels);
+    int picture_lookahead_direction_ = 1;
+    bool picture_lookahead_checked_ = false;
     int GalleryRank(int row) const noexcept;
     bool GalleryNavEnd(int dir, bool fallback) const noexcept;
     float GalleryPanelHeight() const noexcept;
@@ -661,6 +678,12 @@ private:
     TableView table_;
     uint32_t sheet_request_ = 0;
     bool table_source_ = false;   // session-wide: CSV shown as source
+    // Progressive unbounded text continuation state for large logs/text files.
+    std::wstring text_stream_buffer_;
+    uint32_t text_stream_next_chunk_ = 1;
+    uint32_t text_stream_bytes_read_ = 0;
+    bool text_stream_eof_ = true;
+    bool text_stream_active_ = false;
     TreeView tree_;
     bool tree_source_ = false;      // session-wide: JSON/XML shown as source
     bool notebook_source_ = false;  // session-wide: notebooks shown as source

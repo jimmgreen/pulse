@@ -260,9 +260,10 @@ bool RenderShowcase(Compositor& compositor, fluent::Painter& painter, float scal
         p.open = true;
         p.query = L"季度";
         p.titles[kJumpOpen] = L"已打开"; p.titles[kJumpRecent] = L"Microsoft Word 最近使用";
-        p.titles[kJumpFavorite] = L"收藏夹"; p.titles[kJumpEverywhere] = L"全盘";
+        p.titles[kJumpFavorite] = L"收藏夹"; p.titles[kJumpEverywhere] = L"全盘"; p.titles[kJumpBest] = L"最佳匹配";
         p.hints[0] = L"选择"; p.hints[1] = L"进入"; p.hints[2] = L"补全路径"; p.hints[3] = L"直接保存到这里"; p.hints[4] = L"返回";
         p.foot_note = L"支持拼音首字母 · 路径片段";
+        p.action_folder = L"跳到这里 ↵"; p.action_file = L"填入并打开 ↵";
         p.rows = {
             {kJumpOpen, L"季度报告", L"D:\\工作\\季度报告", L"Pulse 标签", L"Alt+1"},
             {kJumpOpen, L"季度数据核对", L"E:\\财务\\2026\\季度数据核对", L"资源管理器", L"Alt+4", true},
@@ -271,12 +272,30 @@ bool RenderShowcase(Compositor& compositor, fluent::Painter& painter, float scal
             {kJumpEverywhere, L"2025 第四季度销售报告.docx", L"D:\\归档\\2025\\2025 第四季度销售报告.docx", L"同类文件", L"", false, true},
             {kJumpCreate, L"在 季度报告 中新建文件夹“季度”", L"D:\\工作\\季度报告\\季度", L"", L"Ctrl+Shift+Enter"},
         };
-        p.hover = 2;
+        p.rows[2].forgettable = true;  // this program's own history: removable
+        p.hover = 2; p.forget_hover = 2;
         const auto anchor = D2D1::RectF(150 * s, 46 * s, 700 * s, 80 * s);
         const auto jl = LayoutPickerJump(p, anchor, static_cast<float>(width), layout.footer.top - 8 * s, s);
         Check(jl.rows.size() == p.rows.size() && jl.panel.bottom <= layout.footer.top, "jump panel fits six rows above the footer", scale, 0);
         Check(HitTestPickerJump(jl, (jl.rows[3].left + jl.rows[3].right) / 2, (jl.rows[3].top + jl.rows[3].bottom) / 2) == 3, "jump row hit", scale, 0);
-        DrawPickerJump(compositor, painter, theme, p, jl, hc);
+        Check(jl.forgets.size() == jl.rows.size() && jl.forgets[2].right > jl.forgets[2].left &&
+              jl.forgets[0].right <= jl.forgets[0].left && jl.forgets[3].right <= jl.forgets[3].left,
+              "only forgettable rows get a remove button", scale, 0);
+        Check(jl.forgets[2].left >= jl.rows[2].left && jl.forgets[2].right <= jl.rows[2].right &&
+              jl.forgets[2].top >= jl.rows[2].top && jl.forgets[2].bottom <= jl.rows[2].bottom,
+              "remove button inside its row", scale, 0);
+        Check(HitTestPickerJumpForget(p.rows, jl, CenterX(jl.forgets[2]), CenterY(jl.forgets[2])) == 2 &&
+              HitTestPickerJumpForget(p.rows, jl, CenterX(jl.rows[3]), CenterY(jl.rows[3])) == -1,
+              "remove button hit only on its button", scale, 0);
+        // The closest name lifted into 最佳匹配: its own header comes first; the
+        // extra header may push the last rows below the fold, never past the footer.
+        PickerJumpPanel best = p;
+        best.rows[0].group = kJumpBest;
+        const auto bl = LayoutPickerJump(best, anchor, static_cast<float>(width), layout.footer.top - 8 * s, s);
+        Check(bl.headers.size() >= 2 && bl.headers.front().first == kJumpBest && bl.headers[1].first == kJumpOpen &&
+              bl.rows.size() >= 3 && bl.panel.bottom <= layout.footer.top && bl.forgets.size() == bl.rows.size(),
+              "best match leads with its own header", scale, 0);
+        DrawPickerJump(compositor, painter, theme, best, bl, hc);
     }
     if (FAILED(dc->EndDraw())) return false;
     return compositor.SaveSnapshot(out.c_str());

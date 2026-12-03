@@ -2,6 +2,7 @@
 #include "rename_editor_test.h"
 #include "app_hosted_edit.h"
 #include "app_input.h"
+#include "app_navigation.h"
 #include "../ui/ui_renderer.h"
 #include "../ui/lumatext_renderer.h"
 #include "../ui/ui_renderer.h"
@@ -456,6 +457,65 @@ bool RunRenameEditorTest() {
             }
             HideRenameOverlay(*state, false);
             ++capture_index;
+        }
+        // Regression 1: empty/null snapshot while rename_index >= 0 must never crash
+        // ViewIndex, RenameFieldRect, BuildVm, or WM_PAINT (MTP crash 0xC0000005 @ 0xE0).
+        {
+            ui::PaneViewModel empty_vm;
+            empty_vm.tag_catalog = &state->places;
+            empty_vm.rename_index = 0;
+            const D2D1_RECT_F list_rect = D2D1::RectF(0, 0, 800, 500);
+            const D2D1_RECT_F rect = state->renderer.RenameFieldRect(empty_vm, list_rect, 0);
+            check(empty_vm.ViewIndex(0) == -1 && rect.right <= rect.left,
+                "ViewIndex and RenameFieldRect reject out-of-range index on null snapshot");
+
+            entry.name = L"after.txt";
+            entry.is_dir = false;
+            tab->SetSnapshot(std::make_shared<std::vector<fs::DirEntry>>(1, entry));
+            tab->SelectOnly(0);
+            ShowRenameOverlay(*state);
+            tab->SetSnapshot(nullptr);
+            const auto null_vm = BuildVm(*state, false);
+            check(null_vm.pane.rename_index == -1 &&
+                (null_vm.pane_slots.empty() || null_vm.pane_slots.front().pane.rename_index == -1),
+                "BuildVm drops stale rename_index when tab snapshot becomes null");
+            InvalidateRect(hwnd, nullptr, FALSE);
+            UpdateWindow(hwnd);
+            HideRenameOverlay(*state, false);
+        }
+        // Regression 2: MTP phone same-folder ShellNotification refresh (e.g. delayed
+        // SHCNE_MKDIR after creating a new folder) keeps snapshot and active rename editor intact,
+        // while navigating to a different device folder closes the rename editor cleanly.
+        {
+            const std::wstring device_dir = L"pulse:device:testphone/storage/DCIM";
+            tab->current_path = device_dir;
+            fs::DirEntry phone_folder;
+            phone_folder.name = L"新建文件夹";
+            phone_folder.is_dir = true;
+            phone_folder.full_path = device_dir + L"/新建文件夹";
+            tab->SetSnapshot(std::make_shared<std::vector<fs::DirEntry>>(1, phone_folder));
+            tab->loading = false;
+            tab->banner_title.clear();
+            tab->banner_message.clear();
+            tab->SelectOnly(0);
+            ShowRenameOverlay(*state);
+            SetWindowTextW(state->hwndRenameEdit, L"旅行照片");
+            RefreshActiveTab(*state, RefreshReason::ShellNotification);
+            wchar_t kept_text[64]{};
+            GetWindowTextW(state->hwndRenameEdit, kept_text, ARRAYSIZE(kept_text));
+            check(tab->snapshot != nullptr && tab->EntryCount() == 1 && !tab->loading,
+                "MTP same-folder refresh preserves snapshot and avoids loading blank during rename");
+            check(state->renameIndex == 0 && IsWindowVisible(state->hwndRenameEdit) &&
+                wcscmp(kept_text, L"旅行照片") == 0,
+                "MTP same-folder refresh keeps active inline rename editor and typed text intact");
+            InvalidateRect(hwnd, nullptr, FALSE);
+            UpdateWindow(hwnd);
+            StartLoadingPath(*state, *tab, L"pulse:device:testphone/storage/Music");
+            check(state->renameIndex == -1 && !IsWindowVisible(state->hwndRenameEdit) &&
+                !tab->snapshot && tab->loading,
+                "navigating to a different MTP folder closes inline rename and starts loading");
+            tab->current_path = original_path;
+            tab->loading = false;
         }
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
     }

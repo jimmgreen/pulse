@@ -2117,10 +2117,9 @@ DWORD CtxSessionThreadImpl(LPVOID param, const CtxSessionApi& api = {}) {
     // Logged on its own so such a stall is not mistaken for the extensions.
     const uint32_t enumerate_ms = static_cast<uint32_t>(GetTickCount64() - started);
     if (enumerate_ms >= 300) {
-        wchar_t line[192];
-        swprintf_s(line, L"enumerate handlers %ums count=%zu path=%ls", enumerate_ms,
-                   handlers.size(), data->paths.front().c_str());
-        api.log(line);
+        const auto line = L"enumerate handlers " + std::to_wstring(enumerate_ms) +
+            L"ms count=" + std::to_wstring(handlers.size()) + L" path=" + data->paths.front();
+        api.log(line.c_str());
     }
     if (TestStuckHandlerFor(data->paths.front()) &&
         std::find(data->disabled_clsids.begin(), data->disabled_clsids.end(),
@@ -2378,10 +2377,9 @@ DWORD CtxSessionThreadImpl(LPVOID param, const CtxSessionApi& api = {}) {
                elapsed, items.size(), workers.size(), data->background ? 1 : 0);
     api.log(timing);
     if (elapsed >= 500) {
-        wchar_t slow[192];
-        swprintf_s(slow, L"slow handler %ums path=%ls", elapsed,
-                   data->paths.empty() ? L"" : data->paths.front().c_str());
-        api.log(slow);
+        const auto line = L"slow handler " + std::to_wstring(elapsed) +
+            L"ms path=" + data->paths.front();
+        api.log(line.c_str());
     }
     for (const auto& status : statuses) {
         if (status.elapsed_ms < 300) continue;

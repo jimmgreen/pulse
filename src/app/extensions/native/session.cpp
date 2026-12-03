@@ -25,11 +25,16 @@
 #include "associations_adapter_host.h"
 #include "vfs_adapter.h"
 #include "columns_adapter.h"
+#include "decorators_adapter.h"
+#include "sidebar_adapter.h"
+#include "ai_tools_adapter.h"
+#include "dock_container.h"
 #include "statusbar_adapter.h"
 #include "fileevents_adapter.h"
 #include "vfs_adapter_host.h"
 #include "directories_adapter.h"
 #include "fileops_adapter.h"
+#include "actions_adapter.h"
 #include "../../../../sdk/native/include/pulse/ui_events.h"
 #include "../../../../sdk/native/include/pulse/ui_data.h"
 #include "../../../../sdk/native/include/pulse/ui_mount.h"
@@ -289,11 +294,15 @@ struct Session : std::enable_shared_from_this<Session> {
     std::unique_ptr<AssociationsAdapter> associations;
     std::unique_ptr<VfsAdapter> vfs;
     std::unique_ptr<ColumnsAdapter> columns;
+    std::unique_ptr<DecoratorsAdapter> decorators;
+    std::unique_ptr<SidebarAdapter> sidebar;
+    std::unique_ptr<AiToolsAdapter> ai_tools;
     std::unique_ptr<StatusBarAdapter> statusbar;
     std::unique_ptr<FileEventsAdapter> fileevents;
     std::unique_ptr<IconsAdapter> icons;
     std::unique_ptr<DirectoriesAdapter> directories;
     std::unique_ptr<FileOpsAdapter> fileops;
+    std::unique_ptr<ActionsAdapter> actions;
     std::unique_ptr<Module> module;
     CallerBinding caller;
     explicit Session(CallerBinding value) : caller(std::move(value)) {}
@@ -320,6 +329,9 @@ struct Session : std::enable_shared_from_this<Session> {
         if (associations && associations->CallbackActive()) ++count;
         if (vfs && vfs->CallbackActive()) ++count;
         if (columns && columns->CallbackActive()) ++count;
+        if (decorators && decorators->CallbackActive()) ++count;
+        if (sidebar && sidebar->CallbackActive()) ++count;
+        if (ai_tools && ai_tools->CallbackActive()) ++count;
         if (statusbar && statusbar->CallbackActive()) ++count;
         if (fileevents && fileevents->CallbackActive()) ++count;
         if (dialogs && dialogs->CallbackActive()) ++count;
@@ -437,6 +449,9 @@ struct Session : std::enable_shared_from_this<Session> {
             if (associations) associations->Close();
             if (vfs) vfs->Close();
             if (columns) columns->Close();
+            if (decorators) decorators->Close();
+            if (sidebar) sidebar->Close();
+            if (ai_tools) ai_tools->Close();
             if (statusbar) statusbar->Close();
             if (fileevents) fileevents->Close();
             if (diagnostics) diagnostics->Close();
@@ -447,6 +462,7 @@ struct Session : std::enable_shared_from_this<Session> {
             if (staging) staging->Close();
             if (tasks) tasks->Close();
             if (ui) ui->Stop();
+            if (actions) actions->Close();
             if (fileops) fileops->Close();
             if (files) files->Close();
             if (resources) resources->Close();
@@ -548,6 +564,9 @@ PulseStatus PULSE_CALL Query(void* context, PulseStringView name, uint32_t versi
     if (Name(name, PULSE_ASSOCIATIONS_INTERFACE_NAME)) return session->associations->Query(version, out, size);
     if (Name(name, PULSE_VFS_INTERFACE_NAME)) return session->vfs->Query(version, out, size);
     if (Name(name, PULSE_COLUMNS_INTERFACE_NAME)) return session->columns->Query(version, out, size);
+    if (Name(name, PULSE_DECORATORS_INTERFACE_NAME)) return session->decorators->Query(version, out, size);
+    if (Name(name, PULSE_SIDEBAR_INTERFACE_NAME)) return session->sidebar->Query(version, out, size);
+    if (Name(name, PULSE_AI_TOOLS_INTERFACE_NAME)) return session->ai_tools->Query(version, out, size);
     if (Name(name, PULSE_STATUSBAR_INTERFACE_NAME)) return session->statusbar->Query(version, out, size);
     if (Name(name, PULSE_FILEEVENTS_INTERFACE_NAME)) return session->fileevents->Query(version, out, size);
     if (Name(name, PULSE_ICONS_INTERFACE_NAME)) return session->icons->Query(version, out, size);
@@ -565,6 +584,7 @@ PulseStatus PULSE_CALL Query(void* context, PulseStringView name, uint32_t versi
     if (Name(name, PULSE_CONTEXT_INTERFACE_NAME)) return session->context->Query(version, out, size);
     if (Name(name, PULSE_DIRECTORIES_INTERFACE_NAME)) return session->directories->Query(version, out, size);
     if (Name(name, PULSE_FILEOPS_INTERFACE_NAME)) return session->fileops->Query(version, out, size);
+    if (Name(name, PULSE_ACTIONS_INTERFACE)) return session->actions->Query(version, out, size);
     return PULSE_ERROR_UNAVAILABLE;
 }
 void Retire(const std::shared_ptr<Session>& session) {
@@ -684,6 +704,7 @@ bool Start(AppState& owner, size_t package, const std::wstring& path, bool activ
         }
         if (!existing->closing && ValidateCallerBinding(existing->caller) &&
             existing->module->Active() && IsWindow(existing->ui->Window())) {
+            if (existing->ui->IsSidebar()) existing->ui->ActivateInDock();
             ShowWindow(existing->ui->Window(), SW_SHOW);
             const HWND window = existing->ui->Window();
             SetForegroundWindow((GetWindowLongPtrW(window, GWL_STYLE) & WS_CHILD) ? owner.hwnd : window);
@@ -721,11 +742,22 @@ bool Start(AppState& owner, size_t package, const std::wstring& path, bool activ
         return value && !value->closing && ValidateCallerBinding(value->caller);
     };
     session->ui = std::make_unique<UiAdapter>(owner.hwnd, owner.darkMode, owner.accentColor, owner.scale, is_live);
+    session->ui->SetPackageId(manifest->id);
     session->ui->SetDiagnostics(session->diagnostics_sink);
     session->ui->SyncHost(owner, [&owner] { ClampScroll(owner); });
     session->settings_pages = std::make_unique<SettingsPagesAdapter>(owner.hwnd, owner.darkMode, owner.accentColor, owner.scale, is_live);
     session->settings_pages->SetDiagnostics(session->diagnostics_sink);
-    session->diagnostics = std::make_unique<DiagnosticsAdapter>(session->diagnostics_sink, is_live);
+    session->diagnostics = std::make_unique<DiagnosticsAdapter>(
+        session->diagnostics_sink, is_live, manifest->id,
+        [session_id = session->session_id](const DiagnosticsLogRecord& rec) {
+            const auto lvl = rec.level == PULSE_LOG_ERROR ? diagnostics::runtime::Level::Error
+                           : rec.level == PULSE_LOG_WARN  ? diagnostics::runtime::Level::Warning
+                                                          : diagnostics::runtime::Level::Info;
+            diagnostics::runtime::TextEvent(
+                "extension_log",
+                {{"package", rec.wide_package_id}, {"category", rec.wide_category}, {"message", rec.wide_message}},
+                {{"session_id", session_id}}, lvl);
+        });
     session->dialogs = std::make_unique<DialogsAdapter>(owner.hwnd, owner.darkMode, owner.accentColor, is_live, session->diagnostics_sink);
     auto* dialogs_raw = session->dialogs.get();
     session->pickers = std::make_unique<PickersAdapter>(
@@ -748,7 +780,10 @@ bool Start(AppState& owner, size_t package, const std::wstring& path, bool activ
         session->diagnostics_sink,
         wake);
     session->columns = std::make_unique<ColumnsAdapter>(manifest->id, is_live, session->diagnostics_sink, wake);
-    session->statusbar = std::make_unique<StatusBarAdapter>(manifest->id, is_live, session->diagnostics_sink);
+    session->decorators = std::make_unique<DecoratorsAdapter>(manifest->id, is_live, session->diagnostics_sink, wake);
+    session->sidebar = std::make_unique<SidebarAdapter>(owner.hwnd, manifest->id, is_live, session->diagnostics_sink, wake);
+    session->ai_tools = std::make_unique<AiToolsAdapter>(manifest->id, is_live, session->diagnostics_sink);
+    session->statusbar = std::make_unique<StatusBarAdapter>(owner.hwnd, manifest->id, is_live, session->diagnostics_sink);
     session->fileevents = std::make_unique<FileEventsAdapter>(manifest->id, is_live, session->diagnostics_sink);
     session->icons = std::make_unique<IconsAdapter>(manifest->id, is_live);
     session->files = std::make_unique<FilesAdapter>(owner, *binding);
@@ -771,6 +806,7 @@ bool Start(AppState& owner, size_t package, const std::wstring& path, bool activ
     session->directories = std::make_unique<DirectoriesAdapter>(owner, *binding);
     session->directories->SetWake(wake, manifest->id);
     session->fileops = std::make_unique<FileOpsAdapter>(owner, *binding, *session->directories);
+    session->actions = std::make_unique<ActionsAdapter>(owner, *binding, session->diagnostics_sink);
     session->dispatch = std::make_unique<DispatchAdapter>(is_live, manifest->id);
     session->module = std::make_unique<Module>();
     session->module->SetPackageId(manifest->id);
@@ -1148,6 +1184,7 @@ void StopOwner(HWND owner) {
         if (key.first == owner) packages.push_back(key.second);
     }
     for (const auto package : packages) StopPackage(owner, package);
+    DockContainer::Instance().ClearOwner(DockOwnerKeyFromHandle(owner));
     std::erase_if(command_attempts, [owner](const auto& entry) { return entry.first.first == owner; });
     std::erase_if(preview_attempts, [owner](const auto& entry) { return entry.first.first == owner; });
     {

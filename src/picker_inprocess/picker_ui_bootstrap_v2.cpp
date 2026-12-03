@@ -235,6 +235,46 @@ bool UserFolderSyntax(const std::wstring& folder, uint32_t native_options = 0) {
     pulse::picker_user_storage::Path path;
     return pulse::picker_user_storage::Parse(folder, path);
 }
+bool OpenFilenameSyntax(const std::wstring& initial_path, const std::wstring& filename) {
+    if (filename.empty()) return true;
+    if (filename.find_first_of(L"\\/:*?\"<>|") == filename.npos) return true;
+    if (filename.back() == L'\\' || filename.back() == L'/') return false;
+    pulse::picker_user_storage::Path parsed;
+    if (pulse::picker_user_storage::Parse(filename, parsed)) return true;
+    if (filename.front() == L'\\' || filename.front() == L'/' || filename.find(L':') != filename.npos) return false;
+    if (initial_path.empty()) return false;
+    const std::wstring combined = (initial_path.back() == L'\\' ? initial_path : initial_path + L"\\") + filename;
+    return pulse::picker_user_storage::Parse(combined, parsed);
+}
+void LogValidateConfigFailure(const wchar_t* reason, HRESULT hr, const PulsePickerUiV2Config* input,
+                              const pulse::ui::FolderPickerSpec& spec, std::wstring_view detail = {}) noexcept {
+    if (!pulse::diagnostics::runtime::Enabled()) return;
+    try {
+        std::wstring_view folder = spec.initial_path;
+        std::wstring_view filename = spec.filename;
+        if (folder.empty() && input && input->initial_folder.data && input->initial_folder.units <= PULSE_PICKER_UI_V2_MAX_UNITS)
+            folder = std::wstring_view(input->initial_folder.data, input->initial_folder.units);
+        if (filename.empty() && input && input->filename.data && input->filename.units <= PULSE_PICKER_UI_V2_MAX_UNITS)
+            filename = std::wstring_view(input->filename.data, input->filename.units);
+        pulse::diagnostics::runtime::TextEvent("picker_validate_config_failed", {
+            {"reason", reason ? reason : L"unknown"},
+            {"initial_folder", folder},
+            {"filename", filename},
+            {"detail", detail}}, {
+            {"hr", static_cast<unsigned long>(hr)},
+            {"access_policy", input ? input->access_policy : 0u},
+            {"open_options", input ? input->open_options : 0u},
+            {"save_options", input ? input->save_options : 0u},
+            {"native_options", input ? input->native_options : 0u},
+            {"required_capabilities", input ? input->required_capabilities : 0u},
+            {"label_flags", input ? input->label_flags : 0u},
+            {"filter_count", input ? input->filter_count : 0u},
+            {"place_count", input ? input->place_count : 0u},
+            {"control_count", input ? input->control_count : 0u},
+            {"property_count", input ? input->property_count : 0u}},
+            pulse::diagnostics::runtime::Level::Warning);
+    } catch (...) {}
+}
 bool FilterSyntax(const std::wstring& pattern, bool save, bool native_save_defaults) {
     if (!save) return pulse::picker_filter::OpenPattern(std::wstring_view(pattern));
     if (native_save_defaults) return pulse::picker_filter::ParseSaveMask(std::wstring_view(pattern)).valid;
@@ -288,94 +328,105 @@ HRESULT CopyControl(const PulsePickerUiV2Control* input, pulse::ui::PickerCustom
 HRESULT Prepare(const PulsePickerUiV2Config* input, pulse::ui::FolderPickerSpec& spec, pulse::picker_inprocess::PropertyPanel* properties = nullptr) {
     if (!input) return E_POINTER;
     const bool has_policy = input->size == sizeof(PulsePickerUiV2FolderPolicyConfig);
-    if (input->size != sizeof(*input) && input->size != sizeof(PulsePickerUiV2CancelLabelConfig) && !has_policy) return E_INVALIDARG;
+    if (input->size != sizeof(*input) && input->size != sizeof(PulsePickerUiV2CancelLabelConfig) && !has_policy) {
+        LogValidateConfigFailure(L"invalid-config-size", E_INVALIDARG, nullptr, spec);
+        return E_INVALIDARG;
+    }
+    const auto fail = [&](const wchar_t* reason, HRESULT hr, std::wstring_view detail = {}) {
+        LogValidateConfigFailure(reason, hr, input, spec, detail);
+        return hr;
+    };
     const bool has_cancel = (input->label_flags & PULSE_PICKER_UI_V2_LABEL_CANCEL) != 0;
-    if (!has_policy && has_cancel != (input->size == sizeof(PulsePickerUiV2CancelLabelConfig))) return E_INVALIDARG;
+    if (!has_policy && has_cancel != (input->size == sizeof(PulsePickerUiV2CancelLabelConfig))) return fail(L"cancel-label-size-mismatch", E_INVALIDARG);
     if (has_policy) {
         const auto& extended = *reinterpret_cast<const PulsePickerUiV2FolderPolicyConfig*>(input);
         constexpr uint32_t supported = PULSE_PICKER_UI_V2_FOLDER_ALLOW_AUTO_JUMP | PULSE_PICKER_UI_V2_FOLDER_LEGACY_BROWSE |
             PULSE_PICKER_UI_V2_FOLDER_HIDE_NEW_FOLDER;
-        if (extended.reserved || (extended.folder_policy & ~supported)) return E_INVALIDARG;
-        if (!has_cancel && (extended.base.cancel_button_label.data || extended.base.cancel_button_label.units)) return E_INVALIDARG;
+        if (extended.reserved || (extended.folder_policy & ~supported)) return fail(L"invalid-folder-policy", E_INVALIDARG);
+        if (!has_cancel && (extended.base.cancel_button_label.data || extended.base.cancel_button_label.units)) return fail(L"unexpected-cancel-label", E_INVALIDARG);
         spec.allow_auto_jump = (extended.folder_policy & PULSE_PICKER_UI_V2_FOLDER_ALLOW_AUTO_JUMP) != 0;
         spec.legacy_browse = (extended.folder_policy & PULSE_PICKER_UI_V2_FOLDER_LEGACY_BROWSE) != 0;
         spec.hide_new_folder_button = (extended.folder_policy & PULSE_PICKER_UI_V2_FOLDER_HIDE_NEW_FOLDER) != 0;
     }
     if (input->version != PULSE_PICKER_UI_V2_VERSION || input->reserved[0] || input->reserved[1] ||
-        (input->appearance & ~PULSE_PICKER_UI_V2_DARK)) return E_INVALIDARG;
-    if (input->native_options & ~PULSE_PICKER_UI_V2_NATIVE_OPTIONS_MASK) return E_INVALIDARG;
+        (input->appearance & ~PULSE_PICKER_UI_V2_DARK)) return fail(L"invalid-header-or-appearance", E_INVALIDARG);
+    if (input->native_options & ~PULSE_PICKER_UI_V2_NATIVE_OPTIONS_MASK) return fail(L"unknown-native-options", E_INVALIDARG);
     spec.native_options = input->native_options;
-    if (FAILED(pulse::picker_shell::ValidateOptions(spec.native_options))) return E_INVALIDARG;
+    if (FAILED(pulse::picker_shell::ValidateOptions(spec.native_options))) return fail(L"invalid-shell-options", E_INVALIDARG);
     const bool folder = input->access_policy == PULSE_PICKER_UI_V2_ACCESS_FOLDER_V1;
     if ((spec.legacy_browse && (!folder || spec.allow_auto_jump)) ||
-        (spec.hide_new_folder_button && !spec.legacy_browse)) return E_INVALIDARG;
-    if (folder && (input->filter_count || input->default_extension.units || (input->open_options & ~(PULSE_PICKER_UI_V2_OPEN_SHOW_HIDDEN | PULSE_PICKER_UI_V2_OPEN_ALLOW_MULTI_SELECT | PULSE_PICKER_UI_V2_OPEN_NO_DEREFERENCE_LINKS | PULSE_PICKER_UI_V2_OPEN_SHELL_ITEM_FILTER | PULSE_PICKER_UI_V2_OPEN_SKIP_ACCESS_VALIDATION)))) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+        (spec.hide_new_folder_button && !spec.legacy_browse)) return fail(L"invalid-legacy-browse-policy", E_INVALIDARG);
+    if (folder && (input->filter_count || input->default_extension.units || (input->open_options & ~(PULSE_PICKER_UI_V2_OPEN_SHOW_HIDDEN | PULSE_PICKER_UI_V2_OPEN_ALLOW_MULTI_SELECT | PULSE_PICKER_UI_V2_OPEN_NO_DEREFERENCE_LINKS | PULSE_PICKER_UI_V2_OPEN_SHELL_ITEM_FILTER | PULSE_PICKER_UI_V2_OPEN_SKIP_ACCESS_VALIDATION))))
+        return fail(L"folder-unsupported-options", HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
     const bool save = input->access_policy == PULSE_PICKER_UI_V2_ACCESS_LOCAL_SAVE_V1;
     spec.allow_missing_open = (input->open_options & PULSE_PICKER_UI_V2_OPEN_ALLOW_MISSING) != 0;
     spec.require_existing_open_parent = (input->open_options & PULSE_PICKER_UI_V2_OPEN_REQUIRE_EXISTING_PARENT) != 0;
     if (!pulse::picker_inprocess::MissingOpenOptionsSupported(input->open_options, input->native_options, folder, save))
-        return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+        return fail(L"missing-open-options-unsupported", HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
     spec.shell_item_filter=(input->open_options & PULSE_PICKER_UI_V2_OPEN_SHELL_ITEM_FILTER)!=0;
-    if (spec.shell_item_filter && pulse::picker_shell::ShellFilterNeedsNative(input->native_options)) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+    if (spec.shell_item_filter && pulse::picker_shell::ShellFilterNeedsNative(input->native_options))
+        return fail(L"shell-filter-needs-native", HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
     spec.allow_multiselect=(input->open_options&PULSE_PICKER_UI_V2_OPEN_ALLOW_MULTI_SELECT)!=0;
     spec.use_open_default_extension=(input->open_options&PULSE_PICKER_UI_V2_OPEN_USE_DEFAULT_EXTENSION)!=0;
-    if(save && (spec.allow_multiselect || spec.use_open_default_extension || (input->open_options & PULSE_PICKER_UI_V2_OPEN_SKIP_ACCESS_VALIDATION))) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+    if(save && (spec.allow_multiselect || spec.use_open_default_extension || (input->open_options & PULSE_PICKER_UI_V2_OPEN_SKIP_ACCESS_VALIDATION)))
+        return fail(L"save-with-open-options", HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
     if ((input->required_capabilities & ~known_capabilities) ||
         (input->required_capabilities & ~capabilities) ||
         (!folder && !save && input->access_policy != PULSE_PICKER_UI_V2_ACCESS_LOCAL_OPEN_V1) ||
         (input->open_options & ~(PULSE_PICKER_UI_V2_OPEN_SHOW_HIDDEN | PULSE_PICKER_UI_V2_OPEN_NO_DEREFERENCE_LINKS | PULSE_PICKER_UI_V2_OPEN_ALLOW_MULTI_SELECT | PULSE_PICKER_UI_V2_OPEN_USE_DEFAULT_EXTENSION | PULSE_PICKER_UI_V2_OPEN_SKIP_ACCESS_VALIDATION | PULSE_PICKER_UI_V2_OPEN_ALLOW_MISSING | PULSE_PICKER_UI_V2_OPEN_MISSING_VALIDATED | PULSE_PICKER_UI_V2_OPEN_REQUIRE_EXISTING_PARENT | PULSE_PICKER_UI_V2_OPEN_SHELL_ITEM_FILTER)))
-        return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+        return fail(L"unsupported-caps-policy-or-open-options", HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
     const bool caller_save = save && (input->save_options & PULSE_PICKER_UI_V2_SAVE_SKIP_ACCESS_VALIDATION);
     spec.reject_readonly_save = (input->save_options & PULSE_PICKER_UI_V2_SAVE_NO_READONLY_RETURN) != 0;
-    if (spec.reject_readonly_save && !caller_save) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
-    if (caller_save && (input->save_options & PULSE_PICKER_UI_V2_SAVE_REQUIRE_UNENCRYPTED)) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+    if (spec.reject_readonly_save && !caller_save) return fail(L"save-readonly-without-skip", HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
+    if (caller_save && (input->save_options & PULSE_PICKER_UI_V2_SAVE_REQUIRE_UNENCRYPTED)) return fail(L"save-skip-with-unencrypted", HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
     spec.no_test_file_create = (input->save_options & PULSE_PICKER_UI_V2_SAVE_NO_TEST_CREATE) != 0;
     spec.require_existing_save_parent = (input->save_options & PULSE_PICKER_UI_V2_SAVE_REQUIRE_EXISTING_PARENT) != 0;
     if ((spec.no_test_file_create && (!save || caller_save || (input->save_options & PULSE_PICKER_UI_V2_SAVE_REQUIRE_UNENCRYPTED))) ||
-        (spec.require_existing_save_parent && !spec.no_test_file_create)) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+        (spec.require_existing_save_parent && !spec.no_test_file_create)) return fail(L"save-no-test-create-unsupported", HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
     spec.require_unencrypted_save=(input->save_options&PULSE_PICKER_UI_V2_SAVE_REQUIRE_UNENCRYPTED)!=0;
     spec.native_save_defaults=(input->save_options&PULSE_PICKER_UI_V2_SAVE_NATIVE_DEFAULTS)!=0;
-    if (caller_save && spec.native_save_defaults) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+    if (caller_save && spec.native_save_defaults) return fail(L"save-skip-with-native-defaults", HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
     const uint32_t prompt_mode = input->save_options & (PULSE_PICKER_UI_V2_SAVE_OVERWRITE_PROMPT | PULSE_PICKER_UI_V2_SAVE_NO_OVERWRITE_PROMPT);
     spec.prompt_overwrite = prompt_mode != PULSE_PICKER_UI_V2_SAVE_NO_OVERWRITE_PROMPT;
     if (save ? (((prompt_mode != PULSE_PICKER_UI_V2_SAVE_OVERWRITE_PROMPT && prompt_mode != PULSE_PICKER_UI_V2_SAVE_NO_OVERWRITE_PROMPT) || (input->save_options & ~(PULSE_PICKER_UI_V2_SAVE_REQUIRE_UNENCRYPTED | PULSE_PICKER_UI_V2_SAVE_SKIP_ACCESS_VALIDATION | PULSE_PICKER_UI_V2_SAVE_NATIVE_DEFAULTS | PULSE_PICKER_UI_V2_SAVE_NO_TEST_CREATE | PULSE_PICKER_UI_V2_SAVE_REQUIRE_EXISTING_PARENT | PULSE_PICKER_UI_V2_SAVE_OVERWRITE_PROMPT | PULSE_PICKER_UI_V2_SAVE_NO_OVERWRITE_PROMPT | PULSE_PICKER_UI_V2_SAVE_NO_READONLY_RETURN)) != 0) ||
         (input->open_options & PULSE_PICKER_UI_V2_OPEN_NO_DEREFERENCE_LINKS)) :
-        (input->save_options != 0 || (!spec.use_open_default_extension && input->default_extension.units != 0))) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+        (input->save_options != 0 || (!spec.use_open_default_extension && input->default_extension.units != 0)))
+        return fail(L"save-or-extension-options-unsupported", HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
     if (input->filter_count > PULSE_PICKER_UI_V2_MAX_FILTERS ||
         (input->filter_count && !input->filters) ||
-        (input->filter_count ? input->filter_index >= input->filter_count : input->filter_index != 0)) return E_INVALIDARG;
+        (input->filter_count ? input->filter_index >= input->filter_count : input->filter_index != 0)) return fail(L"invalid-filter-index-or-count", E_INVALIDARG);
     uint64_t total = 0;
     if (!CopyText(input->initial_folder, spec.initial_path, total) ||
         !CopyText(input->filename, spec.filename, total) || !CopyText(input->title, spec.title, total) ||
-        !CopyText(input->default_extension, spec.default_extension, total)) return E_INVALIDARG;
-    if(input->label_flags&~15u) return E_INVALIDARG;
+        !CopyText(input->default_extension, spec.default_extension, total)) return fail(L"invalid-core-text", E_INVALIDARG);
+    if(input->label_flags&~15u) return fail(L"invalid-label-flags", E_INVALIDARG);
     if (has_cancel) {
         const auto& text = reinterpret_cast<const PulsePickerUiV2CancelLabelConfig*>(input)->cancel_button_label;
         if (text.units > 1024 || !CopyText(text, spec.cancel_button_label, total) ||
-            spec.cancel_button_label.find_first_of(L"\r\n\t") != spec.cancel_button_label.npos) return E_INVALIDARG;
+            spec.cancel_button_label.find_first_of(L"\r\n\t") != spec.cancel_button_label.npos) return fail(L"invalid-cancel-label", E_INVALIDARG);
         spec.has_cancel_button_label = true;
     }
     if((!(input->label_flags&PULSE_PICKER_UI_V2_LABEL_OK) && input->ok_button_label.units) ||
-       (!(input->label_flags&PULSE_PICKER_UI_V2_LABEL_FILE_NAME) && input->file_name_label.units)) return E_INVALIDARG;
+       (!(input->label_flags&PULSE_PICKER_UI_V2_LABEL_FILE_NAME) && input->file_name_label.units)) return fail(L"unexpected-label-text", E_INVALIDARG);
     if(input->ok_button_label.units>1024 || input->file_name_label.units>1024 ||
         !CopyText(input->ok_button_label,spec.ok_button_label,total) || !CopyText(input->file_name_label,spec.file_name_label,total) ||
-        spec.ok_button_label.find_first_of(L"\r\n\t")!=spec.ok_button_label.npos || spec.file_name_label.find_first_of(L"\r\n\t")!=spec.file_name_label.npos) return E_INVALIDARG;
-    if (input->place_count > PULSE_PICKER_UI_V2_MAX_PLACES || (input->place_count && !input->places)) return E_INVALIDARG;
+        spec.ok_button_label.find_first_of(L"\r\n\t")!=spec.ok_button_label.npos || spec.file_name_label.find_first_of(L"\r\n\t")!=spec.file_name_label.npos) return fail(L"invalid-label-text", E_INVALIDARG);
+    if (input->place_count > PULSE_PICKER_UI_V2_MAX_PLACES || (input->place_count && !input->places)) return fail(L"invalid-place-array", E_INVALIDARG);
     for (uint32_t i = 0; i < input->place_count; ++i) {
         const auto& place = input->places[i];
-        if (place.size != sizeof(place)) return E_INVALIDARG;
+        if (place.size != sizeof(place)) return fail(L"invalid-place-size", E_INVALIDARG);
         pulse::ui::PickerPlace copied;
         if ((place.location != PULSE_PICKER_UI_V2_PLACE_BOTTOM && place.location != PULSE_PICKER_UI_V2_PLACE_TOP) ||
             !CopyText(place.label, copied.label, total) || !CopyText(place.path, copied.path, total) ||
-            copied.label.empty() || copied.label.find_first_of(L"\r\n\t") != copied.label.npos) return E_INVALIDARG;
+            copied.label.empty() || copied.label.find_first_of(L"\r\n\t") != copied.label.npos) return fail(L"invalid-place-fields", E_INVALIDARG);
         if (!pulse::picker_navigation::IsComputerPath(copied.path)) {
             if (save) {
                 std::wstring normalized;
                 if (!pulse::ui::NormalizeLocalSaveDirectory(copied.path, normalized))
-                    return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+                    return fail(L"save-place-syntax", HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED), copied.path);
                 copied.path = std::move(normalized);
             } else if (!UserFolderSyntax(copied.path, spec.native_options)) {
-                return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+                return fail(L"open-place-syntax", HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED), copied.path);
             }
         }
         if (place.location == PULSE_PICKER_UI_V2_PLACE_TOP) spec.places.insert(spec.places.begin(), std::move(copied));
@@ -384,30 +435,38 @@ HRESULT Prepare(const PulsePickerUiV2Config* input, pulse::ui::FolderPickerSpec&
     spec.explicit_title=(input->label_flags&PULSE_PICKER_UI_V2_LABEL_TITLE)!=0;
     spec.has_ok_button_label=(input->label_flags&PULSE_PICKER_UI_V2_LABEL_OK)!=0;
     spec.has_file_name_label=(input->label_flags&PULSE_PICKER_UI_V2_LABEL_FILE_NAME)!=0;
-    if (!save && ((!UserFolderSyntax(spec.initial_path, spec.native_options) &&
-                   !pulse::picker_navigation::IsComputerPath(spec.initial_path)) ||
-                  spec.filename.find_first_of(L"\\/:*?\"<>|") != spec.filename.npos))
-        return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+    if (!save) {
+        if (!UserFolderSyntax(spec.initial_path, spec.native_options) &&
+            !pulse::picker_navigation::IsComputerPath(spec.initial_path))
+            return fail(L"open-initial-folder-syntax", HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
+        if (folder) {
+            if (spec.filename.find_first_of(L"\\/:*?\"<>|") != spec.filename.npos)
+                return fail(L"folder-filename-syntax", HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
+        } else if (!OpenFilenameSyntax(spec.initial_path, spec.filename)) {
+            return fail(L"open-filename-syntax", HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
+        }
+    }
     for (uint32_t i = 0; i < input->filter_count; ++i) {
         const auto& filter = input->filters[i];
-        if (filter.size != sizeof(filter)) return E_INVALIDARG;
-        if (filter.reserved) return E_INVALIDARG;
+        if (filter.size != sizeof(filter)) return fail(L"invalid-filter-size", E_INVALIDARG);
+        if (filter.reserved) return fail(L"invalid-filter-reserved", E_INVALIDARG);
         pulse::ui::PickerFilter copied;
-        if (!CopyText(filter.label, copied.label, total) || !CopyText(filter.pattern, copied.pattern, total)) return E_INVALIDARG;
-        if (copied.label.empty() || !FilterSyntax(copied.pattern, save, spec.native_save_defaults)) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+        if (!CopyText(filter.label, copied.label, total) || !CopyText(filter.pattern, copied.pattern, total)) return fail(L"invalid-filter-text", E_INVALIDARG);
+        if (copied.label.empty() || !FilterSyntax(copied.pattern, save, spec.native_save_defaults))
+            return fail(L"filter-syntax", HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED), copied.pattern);
         spec.filters.push_back(std::move(copied));
     }
-    if (input->control_count > PULSE_PICKER_UI_V2_MAX_CONTROLS || (input->control_count && !input->controls)) return E_INVALIDARG;
+    if (input->control_count > PULSE_PICKER_UI_V2_MAX_CONTROLS || (input->control_count && !input->controls)) return fail(L"invalid-control-array", E_INVALIDARG);
     for (uint32_t i = 0; i < input->control_count; ++i) {
         pulse::ui::PickerCustomControl copied;
         const HRESULT hr = CopyControl(&input->controls[i], copied, total);
-        if (FAILED(hr)) return hr;
+        if (FAILED(hr)) return fail(L"invalid-control", hr);
         bool parent_found = !copied.has_parent;
         for (const auto& previous : spec.custom_controls) {
-            if (previous.id == copied.id) return E_INVALIDARG;
+            if (previous.id == copied.id) return fail(L"duplicate-control-id", E_INVALIDARG);
             if (copied.has_parent && previous.id == copied.parent_id && previous.kind == 1) parent_found = true;
         }
-        if (!parent_found) return E_INVALIDARG;
+        if (!parent_found) return fail(L"missing-control-parent", E_INVALIDARG);
         spec.custom_controls.push_back(std::move(copied));
     }
     if (save) {
@@ -418,11 +477,11 @@ HRESULT Prepare(const PulsePickerUiV2Config* input, pulse::ui::FolderPickerSpec&
         request.no_test_file_create = spec.no_test_file_create;
         request.require_existing_save_parent = spec.require_existing_save_parent;
         auto plan = pulse::ui::PrepareLocalSaveDraft(request);
-        if (!plan) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+        if (!plan) return fail(L"save-draft-unsupported", HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED), spec.default_extension);
         spec.initial_path = std::move(plan.directory);
     }
-    if (input->property_count > PULSE_PICKER_UI_V2_MAX_PROPERTIES || (input->property_count && !input->properties)) return E_INVALIDARG;
-    if (input->property_count && !save) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+    if (input->property_count > PULSE_PICKER_UI_V2_MAX_PROPERTIES || (input->property_count && !input->properties)) return fail(L"invalid-property-array", E_INVALIDARG);
+    if (input->property_count && !save) return fail(L"properties-on-non-save", HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED));
     std::vector<pulse::picker_inprocess::PropertyField> fields;
     for (uint32_t i = 0; i < input->property_count; ++i) {
         const auto& source = input->properties[i];

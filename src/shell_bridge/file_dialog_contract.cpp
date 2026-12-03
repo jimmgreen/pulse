@@ -80,7 +80,8 @@ bool Filename(std::u16string_view name, const PreparationContext& context, bool 
     std::u16string path(name);
     if (!AbsoluteDirectory(path)) {
         if (path.front() == u'\\' || path.find(u':') != path.npos) return false;
-        path = *context.resolved_initial_directory + u"\\" + path;
+        const auto& base = *context.resolved_initial_directory;
+        path = (!base.empty() && base.back() == u'\\' ? base : base + u"\\") + path;
     }
     picker_user_storage::Path parsed;
     return picker_user_storage::Parse(std::wstring_view(reinterpret_cast<const wchar_t*>(path.data()), path.size()), parsed);
@@ -234,7 +235,7 @@ static ContractDecision PrepareMapping(DialogFactory factory, std::span<const Se
                 const bool local = policy == AccessPolicy::LocalOpenV1 || policy == AccessPolicy::LocalSaveV1;
                 const auto& filename = local && context.resolved_filename ? *context.resolved_filename : call.text;
                 if (!TextValid(filename)) return Invalid(i);
-                if (!Filename(filename, context, local)) return Native(NativeReason::UnsupportedFilename, i);
+                if (!Filename(filename, context, local && !(final_options & FOS_PICKFOLDERS))) return Native(NativeReason::UnsupportedFilename, i);
                 body.filename = filename;
             }
             break;

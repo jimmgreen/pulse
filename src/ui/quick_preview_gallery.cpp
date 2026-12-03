@@ -16,12 +16,14 @@
 // handle for good, giving the picture the room (options_.filmstrip_collapsed). Embedded previews keep the classic layout, and ⋯
 // switches back to it (QuickPreviewOptions::immersive, saved by the app).
 #include "quick_preview_window.h"
+#include "preview_resource_budget.h"
 #include "FluentTokens.h"
 #include "text_contrast_scope.h"
 #include "command_icons.h"
 #include "legacy_icons.h"
 #include "typography.h"
 #include "ui_motion.h"
+#include "thumbnail_artwork_layout.h"
 #include "../common/localization.h"
 #include "../common/preview_extensions.h"
 #include "../common/text_format.h"
@@ -126,20 +128,20 @@ bool QuickPreviewWindow::Immersive() const noexcept {
 }
 
 bool QuickPreviewWindow::GalleryActive() const noexcept {
-    return Immersive() && HasNavigation() && item_.gallery && gallery_cursor_ >= 0 &&
-           gallery_cursor_ < static_cast<int>(item_.gallery->kinds.size());
+    return Immersive() && HasNavigation() && item_.gallery && item_.gallery->media && gallery_cursor_ >= 0 &&
+           gallery_cursor_ < item_.gallery->media->Size();
 }
 
 bool QuickPreviewWindow::GalleryMatches(int row) const noexcept {
-    if (!item_.gallery || row < 0 || row >= static_cast<int>(item_.gallery->kinds.size())) return false;
-    const int kind = item_.gallery->kinds[static_cast<size_t>(row)];
+    if (!item_.gallery || !item_.gallery->media || row < 0 || row >= item_.gallery->media->Size()) return false;
+    const int kind = item_.gallery->media->Kind(row);
     // 全部 is every picture and video: folders and other files are never stepped onto.
     return kind != 0 && (gallery_filter_ == 0 || kind == gallery_filter_);
 }
 
 int QuickPreviewWindow::GalleryTarget(int dir) const noexcept {
     if (dir == 0 || !GalleryActive()) return -1;
-    const int count = static_cast<int>(item_.gallery->kinds.size());
+    const int count = item_.gallery->media->Size();
     const int step = dir > 0 ? 1 : -1;
     int remaining = std::abs(dir);
     int found = -1;
@@ -151,13 +153,32 @@ int QuickPreviewWindow::GalleryTarget(int dir) const noexcept {
     return found;
 }
 
+// Use only the immutable metadata already carried with this window. Navigation
+// can skip non-media rows, but speculation must never scan the full listing.
+void QuickPreviewWindow::QueueGalleryLookahead(uint32_t pixels) {
+    if (picture_lookahead_checked_ || !GalleryActive() || VideoWorkerBudget().Active() || gallery_cursor_ != item_.gallery_row ||
+        !thumbnails_.HasExactPicture(item_.path, pixels, item_.modified, item_.size)) return;
+    picture_lookahead_checked_ = true;
+    const auto& gallery = *item_.gallery;
+    int entry = item_.gallery_row - gallery.first;
+    if (entry < 0 || static_cast<size_t>(entry) >= gallery.entries.size()) return;
+    for (entry += picture_lookahead_direction_;
+         entry >= 0 && static_cast<size_t>(entry) < gallery.entries.size();
+         entry += picture_lookahead_direction_) {
+        const int row = gallery.first + entry;
+        if (!GalleryMatches(row)) continue;
+        if (gallery.media->Kind(row) == 1) {
+            const auto& neighbour = gallery.entries[entry];
+            thumbnails_.SetPictureLookahead(neighbour.path, neighbour.attrs, pixels, generation_,
+                                            neighbour.modified, neighbour.size);
+        }
+        break;
+    }
+}
+
 // 1-based place of `row` among the rows the filter keeps (0 when it is not kept).
 int QuickPreviewWindow::GalleryRank(int row) const noexcept {
-    if (!GalleryMatches(row)) return 0;
-    int rank = 0;
-    for (int r = 0; r <= row; ++r)
-        if (GalleryMatches(r)) ++rank;
-    return rank;
+    return item_.gallery && item_.gallery->media ? item_.gallery->media->Rank(row, gallery_filter_) : 0;
 }
 
 bool QuickPreviewWindow::GalleryNavEnd(int dir, bool fallback) const noexcept {
@@ -170,24 +191,21 @@ void QuickPreviewWindow::OnGalleryItem() {
     const auto& gallery = item_.gallery;
     int cursor = -1;
     gallery_counts_[0] = gallery_counts_[1] = gallery_counts_[2] = 0;
-    if (gallery && gallery->current >= 0 && gallery->current < static_cast<int>(gallery->kinds.size())) {
-        cursor = gallery->current;
-        for (const uint8_t kind : gallery->kinds) {
-            if (kind == 1) ++gallery_counts_[1];
-            else if (kind == 2) ++gallery_counts_[2];
-        }
-        gallery_counts_[0] = gallery_counts_[1] + gallery_counts_[2];
+    if (gallery && gallery->media && item_.gallery_row >= 0 && item_.gallery_row < gallery->media->Size()) {
+        cursor = item_.gallery_row;
+        for (int filter = 0; filter <= 2; ++filter) gallery_counts_[filter] = gallery->media->Count(filter);
     }
     if (gallery_target_ >= 0) {
         // A later jump is still on its way: keep heading there.
-        if (cursor == gallery_target_ || cursor < 0 || GetTickCount64() - gallery_target_at_ > kJumpPatienceMs)
+        if (cursor == gallery_target_ || cursor < 0 || gallery_target_ >= gallery->media->Size() ||
+            GetTickCount64() - gallery_target_at_ > kJumpPatienceMs)
             gallery_target_ = -1;
         else
             cursor = gallery_target_;
     }
     gallery_cursor_ = cursor;
     // An item the filter would skip (picked in the list behind): show everything.
-    if (cursor >= 0 && gallery_filter_ != 0 && gallery->kinds[static_cast<size_t>(cursor)] != gallery_filter_) {
+    if (cursor >= 0 && gallery_filter_ != 0 && gallery->media->Kind(cursor) != gallery_filter_) {
         gallery_filter_ = 0;
         gallery_scroll_init_ = false;
     }
@@ -217,7 +235,7 @@ void QuickPreviewWindow::SetGalleryFilter(int filter) {
     gallery_scroll_init_ = false;
     if (!GalleryMatches(gallery_cursor_)) {
         // The shown item leaves the filter: go to the nearest one it keeps.
-        const int count = static_cast<int>(item_.gallery->kinds.size());
+        const int count = item_.gallery->media->Size();
         int best = -1;
         for (int d = 1; d < count && best < 0; ++d) {
             if (GalleryMatches(gallery_cursor_ + d)) best = gallery_cursor_ + d;
@@ -321,7 +339,7 @@ void QuickPreviewWindow::DrawImmersiveBackdrop(ID2D1DeviceContext* dc) {
         ambient_key_.clear();
         ambient_device_ = std::move(device);
     }
-    const std::wstring key = item_.path + L"|" + std::to_wstring(item_.modified);
+    const std::wstring key = item_.path + L"|" + std::to_wstring(item_.modified) + L"|" + std::to_wstring(item_.size);
     if (key != ambient_key_) {
         if (ambient_.get()) {
             ambient_prev_ = std::move(ambient_);
@@ -330,7 +348,17 @@ void QuickPreviewWindow::DrawImmersiveBackdrop(ID2D1DeviceContext* dc) {
         ambient_.reset();
         ambient_key_ = key;
     }
-    if (!ambient_.get() && !item_.path.empty()) {
+    const bool sample_picture = !ambient_.get() && media_kind_ == 1 && frame_count_ <= 1 && pages_count_ <= 1 &&
+        !native_preview_.HasResult() && !handler_.Presented() && IsPictureCanvasPath(item_.path);
+    if (sample_picture) {
+        PreviewAmbientSample sample;
+        if (thumbnails_.AmbientSample(item_.path, preview_pixels_, item_.modified, item_.size, sample)) {
+            const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+            dc->CreateBitmap(D2D1::SizeU(sample.kSide, sample.kSide), sample.bgra.data(), sample.kSide * 4, &props, &ambient_);
+        }
+    }
+    if (!ambient_.get() && !sample_picture && !item_.path.empty()) {
         // The picture squeezed to 12 x 12 and drawn back up with a cubic
         // filter is a soft blur of its colours, without an effect graph.
         ComPtr<ID2D1Bitmap1> big_bitmap, tiny_bitmap;
@@ -757,7 +785,7 @@ void QuickPreviewWindow::DrawGalleryPanel(ID2D1DeviceContext* dc, float alpha) {
         Placed t{};
         t.tile = tile;
         t.row = rows[static_cast<size_t>(i)];
-        t.kind = gallery.kinds[static_cast<size_t>(t.row)];
+        t.kind = gallery.media->Kind(t.row);
         t.current = t.row == gallery_cursor_;
         t.hot = gallery_hover_ == kHitTile + t.row;
         t.radius = (t.current ? 8.0f : 6.0f) * s;
@@ -976,7 +1004,10 @@ void QuickPreviewWindow::TickGallery() {
     }
     // A playing video folds the filmstrip away; so does collapsing it.
     const bool playing = media_kind_ == 2 && video_.active() && video_.Snapshot().playing;
-    const float open_target = playing || options_.filmstrip_collapsed ? 0.0f : 1.0f;
+    // Scrubbing temporarily pauses playback. Keep both the open *and* closed
+    // layouts still under capture, without changing the saved strip preference.
+    const float open_target = playback_drag_ || playback_volume_drag_ ? gallery_open_
+        : playing || options_.filmstrip_collapsed ? 0.0f : 1.0f;
     if (gallery_open_ != open_target) {
         gallery_open_ = Approach(gallery_open_, open_target, dt / 200.0f);
         changed = animating = true;

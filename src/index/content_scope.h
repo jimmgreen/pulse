@@ -15,6 +15,14 @@ inline bool ContentPathUnder(std::wstring_view path, std::wstring_view root) {
     return path == root || (path.size() > root.size() && path.starts_with(root) &&
         (root.ends_with(L'\\') || path[root.size()] == L'\\'));
 }
+// Input is the normalized key produced by ContentScopeKey.
+inline bool ContentSystemPathKey(std::wstring_view key) {
+    if (key.size() < 3 || key[1] != L':') return false;
+    const auto rest = key.substr(3);
+    const auto top = rest.substr(0, rest.find(L'\\'));
+    return top == L"windows" || top == L"$recycle.bin" || top == L"system volume information" ||
+           top == L"pagefile.sys" || top == L"hiberfil.sys" || top == L"swapfile.sys";
+}
 // Intersect configured coverage with the request before opening any directory.
 inline std::vector<std::wstring> ContentTaskRoots(const ContentIndexConfig& config,
                                                  const ContentSearchRequest& request) {

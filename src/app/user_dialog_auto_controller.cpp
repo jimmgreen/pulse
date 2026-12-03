@@ -86,6 +86,15 @@ void RepairRegistration(const std::wstring& install_root) {
             {{"rebound", result.rebound}, {"error", result.error}, {"rollback_error", result.rollback_error},
              {"x64_bundle_error", x64_error}, {"x86_bundle_error", x86_error}},
             result.error ? pulse::diagnostics::runtime::Level::Warning : pulse::diagnostics::runtime::Level::Info);
+    const auto shadows = auto_reg::DetectStalePackageDialogShadows();
+    if (shadows.stale_packages > 0) {
+        pulse::diagnostics::runtime::TextEvent("dialog_package_shadow_detected",
+            {{"sample_package", shadows.sample_package}},
+            {{"packages_scanned", shadows.packages_scanned},
+             {"stale_packages", shadows.stale_packages},
+             {"locked_hives", shadows.locked_hives}},
+            pulse::diagnostics::runtime::Level::Warning);
+    }
 }
 
 } // namespace

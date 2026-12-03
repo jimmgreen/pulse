@@ -1,6 +1,8 @@
 // fs_snapshot.cpp
 #include "fs_snapshot.h"
 #include "fs_enum.h"
+#include "drive_presence.h"
+#include <algorithm>
 
 namespace pulse::fs {
 
@@ -280,6 +282,30 @@ bool SnapshotStore::TakeArmMissed(const std::wstring& path, uint64_t listed_at) 
     const bool missed = listed_at == 0 || listed_at < it->second.arm_pending;
     it->second.arm_pending = 0;
     return missed;
+}
+
+void SnapshotStore::DiscardVolumeSnapshots(DWORD mask, uint64_t through_generation) {
+    if (!mask) return;
+    std::lock_guard lock(mutex_);
+    for (size_t i = 0; i < removed_through_.size(); ++i)
+        if (mask & (1ul << i)) removed_through_[i] = (std::max)(removed_through_[i], through_generation);
+    const auto discard = [mask](const std::wstring& key) { return key.empty() || (mask & DriveLetterBit(key)); };
+    for (auto it = map_.begin(); it != map_.end();) {
+        if (!discard(it->first)) { ++it; continue; }
+        resident_bytes_ -= it->second.bytes;
+        lru_.erase(it->second.lru_it);
+        it = map_.erase(it);
+    }
+    std::erase_if(stale_, discard);
+}
+
+bool SnapshotStore::IsRemovedVolumeResult(const std::wstring& path, uint64_t generation) const {
+    const wchar_t drive = DriveLetterOf(path);
+    if (!drive && !path.empty()) return false;
+    std::lock_guard lock(mutex_);
+    const auto cutoff = drive ? removed_through_[drive - L'A'] :
+        *std::max_element(removed_through_.begin(), removed_through_.end());
+    return cutoff && generation <= cutoff;
 }
 
 size_t SnapshotStore::EntryCount() const {

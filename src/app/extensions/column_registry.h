@@ -21,6 +21,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -77,6 +78,9 @@ struct Item {
 struct CellValue {
     std::wstring text;
     uint32_t tone = PULSE_COLUMN_TONE_DEFAULT;
+    bool has_sort_number = false;
+    int64_t sort_number = 0;
+    std::wstring group_label;
 };
 
 struct BadgeValue {
@@ -119,6 +123,26 @@ public:
     // NotApplicable (filters exclude it). Never blocks on the plugin.
     Lookup Cell(uint64_t handle, const Item& item, CellValue& out);
     Lookup Badge(uint64_t handle, const Item& item, BadgeValue& out);
+
+    // Non-blocking, thread-safe cached-only lookups for sorting and grouping
+    // (never queues misses or touches the plugin).
+    bool TryGetCachedCell(uint64_t handle, const Item& item, CellValue& out) const;
+    void ReadCachedCells(uint64_t handle,
+                         const std::vector<Item>& items,
+                         std::vector<std::optional<CellValue>>& out) const;
+    // Visits every cached direct child directly inside `folder_prefix` (ending in '\\'
+    // for local folders or '/' for VFS folders). Callback runs under the provider lock,
+    // so it must only copy.
+    void ForEachCachedInFolder(uint64_t handle,
+                               std::wstring_view folder_prefix,
+                               bool case_sensitive,
+                               const std::function<void(std::wstring_view name,
+                                                        uint64_t mtime,
+                                                        uint64_t size,
+                                                        const CellValue& cell)>& fn) const;
+    // Non-blocking best-effort prefetch of missing items when sorting/grouping by this
+    // column; queued behind on-screen rows and capped at kMaxQueued.
+    void PrefetchMissing(uint64_t handle, const std::vector<Item>& items);
 
     // Moves whenever values arrive or providers change.
     uint64_t Revision() const noexcept { return revision_->load(std::memory_order_acquire); }

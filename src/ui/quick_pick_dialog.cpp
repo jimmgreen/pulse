@@ -24,11 +24,11 @@ namespace {
 
 constexpr wchar_t kClass[] = L"PulseQuickPickDialogWindow";
 constexpr float kDlgW = 540.0f;
-constexpr float kTitleH = 36.0f;
+constexpr float kTitleH = kDialogTitleBarHeight;
 constexpr float kPad = 16.0f;
-constexpr float kSearchTop = 48.0f;
+constexpr float kSearchTop = kTitleH + 12.0f;
 constexpr float kSearchH = 36.0f;
-constexpr float kListTop = 94.0f;
+constexpr float kListTop = kSearchTop + kSearchH + 10.0f;
 constexpr float kBottomPad = 14.0f;
 constexpr int kMaxVisibleRows = 8;
 
@@ -237,7 +237,7 @@ public:
     }
 
 private:
-    D2D1_RECT_F CloseRect() const { return DipRect(scale_, kDlgW - 46.0f, 0.0f, 46.0f, kTitleH); }
+    D2D1_RECT_F CloseRect() const { return DipRect(scale_, kDlgW - kCaptionButtonWidth, 0.0f, kCaptionButtonWidth, kTitleH); }
     D2D1_RECT_F FieldRect() const { return DipRect(scale_, kPad, kSearchTop, kDlgW - 2.0f * kPad, kSearchH); }
     D2D1_RECT_F ListViewport() const { return DipRect(scale_, kPad, kListTop, kDlgW - 2.0f * kPad, list_h_); }
 

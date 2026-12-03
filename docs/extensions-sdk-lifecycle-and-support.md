@@ -14,12 +14,12 @@ Related references:
 
 ## 1. Stability Tiers & 1.0 Freeze Matrix
 
-Pulse partitions its public Native SDK surface (`sdk/native/include/pulse/*.h`) into two machine-enforced stability tiers recorded in `sdk/native/api-catalog.json` (`interfaces[*].stabilityTier` and top-level `stability`) and `schemas/extensions/api_metadata.json`:
+Pulse partitions its public Native SDK surface (`sdk/native/include/pulse/*.h`, 32 queryable host service interfaces + Core Entry ABI) into two machine-enforced stability tiers recorded in `sdk/native/api-catalog.json` (`interfaces[*].stabilityTier` and top-level `stability`) and `schemas/extensions/api_metadata.json`:
 
 - **`frozen` (Core Entry ABI + 12 host service interfaces)**: Binary layout, struct field offsets, calling convention (`PULSE_CALL` / `__cdecl` under `#pragma pack(push, 8)`), function pointer signatures, status codes, and ownership/cancellation semantics are locked for the `1.x` ABI major line (`PULSE_ABI_MAJOR = 1` / `PULSE_ABI_VERSION_1 = 1u`). Evolution is strictly append-only via versioned struct prefixes or new interface names.
-- **`experimental` (11 declarative/retained UI, vector drawing, diagnostics, picker, workbench, tray, search & shell interfaces)**: Available for opt-in use in Preview 3 (`PULSE_SDK_PREVIEW = 3`), but still undergoing layout, control-set, vector drawing, and data-binding refinement prior to binary freeze. Extensions querying `experimental` interfaces **must** handle `PULSE_ERROR_UNAVAILABLE` or `PULSE_ERROR_ABI` (`std::nullopt` in C++20 `pulse::sdk::Host`) gracefully and degrade to `frozen` command/task/dialog flows when unavailable.
+- **`experimental` (20 host service interfaces: declarative/retained UI, vector drawing, diagnostics, pickers, workbench, tray, search, shell, file associations, virtual filesystems, details columns/badges, status bar, file-operation events, workspace actions, deep decorators, custom sidebar sections & controlled AI tools)**: Available for opt-in use in Preview 3 (`PULSE_SDK_PREVIEW = 3`), but still undergoing layout, control-set, vector drawing, data-binding, and host-integration refinement prior to binary freeze. Extensions querying `experimental` interfaces **must** handle `PULSE_ERROR_UNAVAILABLE` or `PULSE_ERROR_ABI` (`std::nullopt` in C++20 `TryQuery` helpers / `nullptr` in `pulse::sdk::App` optional accessors) gracefully and degrade to `frozen` command/task/dialog flows when unavailable.
 
-### 1.1 Core Entry ABI & 23-Interface Stability Matrix
+### 1.1 Core Entry ABI & 32-Interface Stability Matrix
 
 | Surface / Interface Name | Header | Published Version(s) | Primary Table / Symbols | Thread Affinity | Stability Tier |
 |---|---|---|---|---|---|
@@ -30,18 +30,18 @@ Pulse partitions its public Native SDK surface (`sdk/native/include/pulse/*.h`) 
 | `pulse.directories` | `include/pulse/directories.h` | `1` | `PulseDirectoriesV1` | Owner UI thread | `frozen` |
 | `pulse.context` | `include/pulse/context.h` | `1` | `PulseContextV1` | Owner UI thread | `frozen` |
 | `pulse.fileops` | `include/pulse/fileops.h` | `1`, `2`, `3`, `4` | `PulseFileOpsV1` ⊂ `PulseFileOpsV2` ⊂ `PulseFileOpsV3` ⊂ `PulseFileOpsV4` | Owner UI thread (engine executes on host workers) | `frozen` |
-| `pulse.commands` | `include/pulse/commands.h` | `1`, `2` | `PulseCommandsV1` ⊂ `PulseCommandsV2` | Owner UI thread | `frozen` |
-| `pulse.preview` | `include/pulse/preview.h` | `1` | `PulsePreviewV1` | Register/unregister on UI thread; `provide`/`publish` on host workers | `frozen` |
+| `pulse.commands` | `include/pulse/commands.h` | `1`, `2`, `3` | `PulseCommandsV1` ⊂ `PulseCommandsV2` ⊂ `PulseCommandsV3` | Owner UI thread (V3 menu provider query on dedicated worker under 30 ms deadline) | `frozen` |
+| `pulse.preview` | `include/pulse/preview.h` | `1`, `2` | `PulsePreviewV1` ⊂ `PulsePreviewV2` | Register/unregister/`on_command`/`set_states`/`update_model` on UI thread; `provide`/`publish` on host workers | `frozen` |
 | `pulse.tasks` | `include/pulse/tasks.h` | `1` | `PulseTasksV1` | `create`/`cancel`/`get`/`release` & `on_cancel` on UI thread; `work`/`report`/`cancelled` on worker | `frozen` |
 | `pulse.staging` | `include/pulse/staging.h` | `1` | `PulseStagingV1` | `choose_destination` UI thread; `create`/`commit`/`get`/`cancel`/`release` worker-safe | `frozen` |
-| `pulse.settings.pages` | `include/pulse/settings_pages.h` | `1` | `PulseSettingsPagesV1` | Owner UI thread | `frozen` |
+| `pulse.settings.pages` | `include/pulse/settings_pages.h` | `1`, `2` | `PulseSettingsPagesV1` ⊂ `PulseSettingsPagesV2` | Owner UI thread | `frozen` |
 | `pulse.dialogs` | `include/pulse/dialogs.h` | `1`, `2` | `PulseDialogsV1` ⊂ `PulseDialogsV2` | Owner UI thread | `frozen` |
 | `pulse.ui.model` | `include/pulse/ui_model.h` | `1` | `PulseUiModelV1` | Owner UI thread (`PULSE_PREVIEW_UI_MODEL` copied on preview worker) | `experimental` |
 | `pulse.ui.events` | `include/pulse/ui_events.h` | `1` | `PulseUiEventsV1` | Owner UI thread | `experimental` |
 | `pulse.ui.data` | `include/pulse/ui_data.h` | `1` | `PulseUiDataV1` | `publish` any thread; registration/binding/requests on owner UI thread | `experimental` |
-| `pulse.ui.mount` | `include/pulse/ui_mount.h` | `1` | `PulseUiMountV1` | Owner UI thread | `experimental` |
+| `pulse.ui.mount` | `include/pulse/ui_mount.h` | `1`, `2` | `PulseUiMountV1` ⊂ `PulseUiMountV2` | Owner UI thread | `experimental` |
 | `pulse.icons` | `include/pulse/icons.h` | `1`, `2` | `PulseIconsV1` ⊂ `PulseIconsV2` | Owner UI thread | `experimental` |
-| `pulse.diagnostics` | `include/pulse/diagnostics.h` | `1` | `PulseDiagnosticsV1` | Owner UI thread | `experimental` |
+| `pulse.diagnostics` | `include/pulse/diagnostics.h` | `1`, `2` | `PulseDiagnosticsV1` ⊂ `PulseDiagnosticsV2` | `get_last_error`/`clear_last_error` on owner UI thread; V2 `log` any thread | `experimental` |
 | `pulse.pickers` | `include/pulse/pickers.h` | `1` | `PulsePickersV1` | Owner UI thread | `experimental` |
 | `pulse.workbench` | `include/pulse/workbench.h` | `1`, `2`, `3` | `PulseWorkbenchV1` ⊂ `PulseWorkbenchV2` ⊂ `PulseWorkbenchV3` | Owner UI thread | `experimental` |
 | `pulse.tray` | `include/pulse/tray.h` | `1` | `PulseTrayV1` | Owner UI thread | `experimental` |
@@ -52,6 +52,10 @@ Pulse partitions its public Native SDK surface (`sdk/native/include/pulse/*.h`) 
 | `pulse.columns` | `include/pulse/columns.h` | `1` | `PulseColumnsV1` | Owner UI thread (provider query batches on background worker) | `experimental` |
 | `pulse.statusbar` | `include/pulse/statusbar.h` | `1` | `PulseStatusBarV1` | Owner UI thread (click callbacks on the owner UI thread) | `experimental` |
 | `pulse.fileevents` | `include/pulse/fileevents.h` | `1` | `PulseFileEventsV1` | Owner UI thread (event callbacks on the owner UI thread) | `experimental` |
+| `pulse.actions` | `include/pulse/actions.h` | `1` | `PulseActionsV1` | Owner UI thread | `experimental` |
+| `pulse.decorators` | `include/pulse/decorators.h` | `1` | `PulseDecoratorsV1` | Owner UI thread (item/details queries on dedicated host workers) | `experimental` |
+| `pulse.sidebar` | `include/pulse/sidebar.h` | `1` | `PulseSidebarV1` | Owner UI thread (`set_item_badge` is any-thread safe) | `experimental` |
+| `pulse.ai.tools` | `include/pulse/ai_tools.h` | `1` | `PulseAiToolsV1` | Owner UI thread (tool invoke & context providers on background workers) | `experimental` |
 
 ### 1.2 Criteria for Promoting `PULSE_SDK_PREVIEW` (`3` → `0` GA `1.0`)
 
@@ -60,7 +64,7 @@ Currently `abi.h` defines `#define PULSE_SDK_PREVIEW 3u` (`sdkPreview: 3`). Ever
 1. **Zero ABI Layout Drift**: `python tools/extensions/check_native_abi.py check` and `test_native_abi.py` pass with zero layout, alignment, `#pragma pack(1)` caller-isolation, or prefix-invariant violations, and a reviewed `windows-x64-msvc-1.0.json` baseline is committed.
 2. **Cross-Version & Ownership Matrix**: `pulse_extension_abi_compat_test` passes 100% across `PulseHostV1`/`PulsePluginV1` size clamping, `PulseFileOpsV1..V4` canary-protected prefix negotiation, headless degradation, cancellation/terminal-state precedence, synchronous borrowed-buffer copying, and >16 `TaskGroup` burst retention.
 3. **End-to-End Store & Isolation Readiness**: Detached CNG RSA signature enforcement, publisher continuity & `rotate` proofs, catalog emergency revocation (`revokedPackages` / `revokedRevisions`), and Job-governed out-of-process worker brokering (`pulse_7zip_worker` / `extension_host::CapabilityBroker`) pass acceptance checks.
-4. **UI Surface Disposition**: Either the four `pulse.ui.*` interfaces complete full Light/Dark theme, 100%–200% DPI, narrow-layout, and keyboard/accessibility sign-off to join `frozen`, or remain explicitly gated behind `experimental` opt-in negotiation while the 12 `frozen` interfaces ship under the `1.0` binary guarantee.
+4. **Experimental Surface Disposition**: Either the `experimental` interfaces (including the four `pulse.ui.*` interfaces and host-integration surfaces) complete full Light/Dark theme, 100%–200% DPI, narrow-layout, and keyboard/accessibility sign-off to join `frozen`, or remain explicitly gated behind `experimental` opt-in negotiation while the 12 `frozen` interfaces ship under the `1.0` binary guarantee.
 
 ---
 
@@ -119,7 +123,7 @@ Frozen interfaces evolve across minor releases exclusively by **append-only stru
 
 ### 2.5 C ABI Exception Prohibition & `LoadLibraryExW` Trust Boundary
 
-- **Zero Exceptions Across ABI**: Every `PULSE_CALL` entrypoint and callback is `noexcept` at the binary boundary. C++ exceptions must be caught inside the side that threw them and mapped to an explicit `PulseStatus` code (`PULSE_ERROR_ARGUMENT`, `PULSE_ERROR_ABI`, `PULSE_ERROR_STATE`, `PULSE_ERROR_LIMIT`, `PULSE_ERROR_UNAVAILABLE`, `PULSE_ERROR_INITIALIZATION`, `PULSE_ERROR_INTERNAL`, etc.). Allowing a C++ exception to unwind across `PULSE_CALL` is undefined behavior.
+- **Zero Exceptions Across ABI**: Every `PULSE_CALL` entrypoint and callback is `noexcept` at the binary boundary. C++ exceptions must be caught inside the side that threw them and mapped to an explicit `PulseStatus` code (`PULSE_ERROR_ARGUMENT`, `PULSE_ERROR_ABI`, `PULSE_ERROR_UNAVAILABLE`, `PULSE_ERROR_INITIALIZATION`, `PULSE_ERROR_STATE`, `PULSE_ERROR_LOAD`, `PULSE_ERROR_ENTRY`, `PULSE_ERROR_PERMISSION`, `PULSE_ERROR_SDK_PREVIEW`) or handled cleanly in `void` callbacks. Allowing a C++ exception to unwind across `PULSE_CALL` is undefined behavior.
 - **`LoadLibraryExW` / `DllMain` Trust Boundary**: When Pulse loads an enabled native package, Windows `LoadLibraryExW` maps the PE32+ image and may execute `DllMain` and TLS initializers **before** Pulse inspects `PulsePluginSdkPreview` or calls `PulsePluginEntryV1`. Consequently, `PULSE_SDK_PREVIEW`, `PulseHostV1` negotiation, and manifest `resources` disclosures are **ABI compatibility and user-consent disclosures—not a security sandbox**. Native packages execute with the user's process privileges unless risky parsing is delegated to a Job-governed out-of-process worker (Section 4.2).
 
 ---
@@ -171,7 +175,7 @@ Use this playbook when upgrading older declarative packages or Preview 2 C++ plu
 1. **Migrate Manifest Capabilities/Permissions to `resources` + `contributes.commands`**:
    - Remove retired declarative execution keys (`runtime`, `commands`, `toolbar`, `palette`, `workflows`, `panel`) and legacy `capabilities` / `permissions` / `runtime.invoke` fields; `manifest.schema.json` rejects them closed.
    - Declare installation disclosures in `resources` (from the 15 supported identifiers such as `"context.read"`, `"files.readDirectory"`, `"operations.own"`, `"settings.own"`).
-   - Add optional static `contributes.commands` (`id`, `title`, optional `icon`, `shortcut`) so Pulse surfaces commands in menus and the command palette at **zero DLL load cost**, activating your DLL on first invocation.
+   - Add optional static `contributes.commands` (`id`, `title`, `kinds`, `minSelection`, `maxSelection`, optional `icon`, `toolbar`, `shortcut` object `{"key", "ctrl?", "shift?", "alt?"}`) so Pulse surfaces commands in menus and the command palette at **zero DLL load cost**, activating your DLL on first invocation.
    - Bind binary hashes with `pulse_ext.py --pulse HOST --json native-manifest manifest.template.json --library build/my_ext.dll [--file ...] --output build/manifest.json`.
 2. **Stamp `PULSE_PLUGIN_SDK_PREVIEW()` & Negotiate Interfaces Safely**:
    - Place `PULSE_PLUGIN_SDK_PREVIEW()` in exactly one `.cpp` file alongside `PulsePluginEntryV1`.

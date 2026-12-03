@@ -1,3 +1,4 @@
+#include "window_glass_controls.h"
 #include "ellipsis_layout_cache.h"
 #include "pane_layout_strip.h"
 #include "picker_preview_layout.h"
@@ -126,10 +127,11 @@ void ClearTextWidthCache() {
     constexpr int kWallpaperBlurMax = 40;
     constexpr int kFrameTransparencyMax = 100;
     // Settings slider track inside the three segment cells the layout reserves;
-    // the right 50 DIPs hold the value label.
+    // the right 50 DIPs hold the value label (界面布局 › 尺寸: kUiMetricValueW, room for "300 px").
+    constexpr float kUiMetricValueW = 64.0f;
     struct SettingsSliderGeom { float left = 0.0f, right = 0.0f, cy = 0.0f; };
-    inline SettingsSliderGeom SettingsSlider(const D2D1_RECT_F* cells, float scale) noexcept {
-        return {cells[0].left + 9.0f * scale, cells[2].right - 50.0f * scale,
+    inline SettingsSliderGeom SettingsSlider(const D2D1_RECT_F* cells, float scale, float value_w = 50.0f) noexcept {
+        return {cells[0].left + 9.0f * scale, cells[2].right - value_w * scale,
                 (cells[0].top + cells[0].bottom) * 0.5f - 5.0f * scale};
     }
     inline int SettingsSliderValue(const SettingsSliderGeom& g, float x, int max_value) noexcept {
@@ -303,7 +305,8 @@ void ClearTextWidthCache() {
     }
 
     const ListEntryView& MakeVisibleEntry(const PaneViewModel& vm, size_t index) {
-        if (!vm.snapshot) return vm.entries[index];
+        static const ListEntryView empty{};
+        if (!vm.snapshot) return index < vm.entries.size() ? vm.entries[index] : empty;
 
         if (!vm.row_cache) vm.row_cache = std::make_shared<RowPresentationCache>();
         auto& cache = *vm.row_cache;
@@ -323,9 +326,8 @@ void ClearTextWidthCache() {
             return found->second;
 
         index::ContentResultStore::Row stored;
-        if(vm.content_results && !vm.content_results->Get(index,stored)) {
-            static const ListEntryView pending{}; return pending;
-        }
+        if (vm.content_results && !vm.content_results->Get(index, stored)) return empty;
+        if (!vm.content_results && index >= vm.snapshot->size()) return empty;
         const fs::DirEntry& source = vm.content_results ? stored.entry : (*vm.snapshot)[index];
         const bool penetrated = !source.link_target.empty();
         ListEntryView entry;
@@ -574,7 +576,10 @@ void ClearTextWidthCache() {
         return D2D1::RectF(row.left+inset,row.top+46.0f*scale,row.right-4.0f*scale,row.top+74.0f*scale);
     }
 
+    constexpr float kWorkspaceHintCompactDip = 40.0f;
     D2D1_RECT_F WorkspaceActionRect(const D2D1_RECT_F& row, float scale, int action) {
+        if (action == 4 && row.bottom - row.top < 60.0f * scale)   // compact card: the button alone
+            return D2D1::RectF(row.left + 8.0f * scale, row.top + 6.0f * scale, row.right - 8.0f * scale, row.bottom - 6.0f * scale);
         if (action == 4) return D2D1::RectF(row.left + 8.0f * scale, row.top + 68.0f * scale, row.right - 8.0f * scale, row.top + 96.0f * scale);
         if (action >= 2) {
             const auto drift=WorkspaceDriftRect(row,scale);
@@ -592,11 +597,21 @@ void ClearTextWidthCache() {
                           row.top + 34.0f * scale);
     }
 
+    // One-time tips sit in the file list's bottom-right corner, so they never
+    // cover the details panel, a right-hand sidebar or the 暂存区; a list too
+    // small for the card falls back to the window corner.
+    TeachBubbleLayout TeachBubbleIn(const D2D1_RECT_F& window, const D2D1_RECT_F& list, float status_h, float scale) {
+        const TeachBubbleLayout in_list = MakeTeachBubbleLayout(list, 0.0f, scale);
+        if (in_list.card.right - in_list.card.left >= 200.0f * scale && list.bottom - list.top >= 190.0f * scale)
+            return in_list;
+        return MakeTeachBubbleLayout(window, status_h, scale);
+    }
+
     float SidebarItemHeight(const SidebarItem& item, const SidebarMetrics& m) {
         if (item.workspace_child_number > 0) return 26.0f * m.scale;
         if (item.workspace_empty) return 100.0f * m.scale;
         if (item.workspace_index >= 0) return (item.workspace_dirty ? 76.0f : 44.0f) * m.scale;
-        if (item.is_drive) return m.driveH;
+        if (item.is_drive) return item.drive_compact ? m.itemH : m.driveH;
         if (item.is_tag) return m.tagH;
         return m.itemH;
     }
@@ -712,49 +727,56 @@ void ClearTextWidthCache() {
         fluent::ScrollbarSpec bar{};
     };
 
-    float SidebarFavoritesHeight(const SidebarMetrics& m, float available, float content) {
-        const float pitch = m.itemH + m.itemGap;
-        const float cap = std::clamp(available * 0.40f, pitch, 6.0f * pitch);
-        return std::min(content, cap);
-    }
+    struct SidebarSpace {
+        float other = 0;
+        float starred = 0;
 
-    float SidebarContentHeight(const WindowViewModel& vm, const SidebarMetrics& m,
-                               float viewport_height) {
-        float height = m.pad;
+        float FavoriteViewport(const SidebarMetrics& m, float available) const {
+            const float pitch = m.itemH + m.itemGap;
+            // On crowded windows keep a usable nested list. Otherwise spend
+            // the space left after all visible sections, not a fixed row cap.
+            const float compact = std::clamp(available * 0.40f, pitch, 6.0f * pitch);
+            return std::min(starred, std::max(compact, available - other));
+        }
+    };
+
+    SidebarSpace MeasureSidebarSpace(const WindowViewModel& vm, const SidebarMetrics& m) {
+        SidebarSpace space{2.0f * m.pad, 0.0f};
         for (const auto& group : vm.sidebar) {
             if (group.hidden) continue;
             if (group.items.empty() && group.add_action == SidebarAddAction::None) continue;
             // A header-less section (the starred root) is its own first row: it
             // has nothing to fold, so it never carries the header height.
             const bool has_header = !group.header.empty();
-            if (has_header) height += m.headerH + 4.0f * m.scale;
+            if (has_header) space.other += m.headerH + 4.0f * m.scale;
             if (!has_header || !group.collapsed) {
-                float favorites = 0.0f;
                 for (const auto& item : group.items) {
                     const float pitch = SidebarItemHeight(item, m) + m.itemGap;
-                    if (item.starred_child) favorites += pitch;
-                    else height += pitch;
+                    if (item.starred_child) space.starred += pitch;
+                    else space.other += pitch;
                 }
-                height += SidebarFavoritesHeight(m, viewport_height, favorites);
-                height += m.groupGap - m.itemGap;
+                space.other += m.groupGap - m.itemGap;
             }
             // Same extra gap LayoutSidebar leaves under the vertical-tabs well.
-            if (group.tabs_section) height += kSidebarTabsDividerGapDip * m.scale;
+            if (group.tabs_section) space.other += kSidebarTabsDividerGapDip * m.scale;
         }
-        return height + m.pad;
+        return space;
     }
 
+    // on_right (侧边栏位置 右侧): the bar hugs the sidebar's inner (left) edge;
+    // at the outer edge it would sit under the window's resize border.
     fluent::ScrollbarSpec SidebarScrollbarSpec(const WindowViewModel& vm,
-                                               const D2D1_RECT_F& sb, float scale) {
+                                               const D2D1_RECT_F& sb, float scale, bool on_right = false) {
         SidebarMetrics m = MakeSidebarMetrics(scale);
         m.available_width = sb.right - sb.left - 2.0f * m.pad;
         const float tray_height = std::min(ExpandedTrayHeight(vm, m), TrayHeightCap(vm, sb, scale));
         const float bottom = std::max(sb.top, sb.bottom - tray_height - 2.0f * TrayGap(tray_height, m));
         fluent::ScrollbarSpec bar;
-        bar.viewport = D2D1::RectF(sb.right - 12.0f * scale, sb.top,
-                                   sb.right - 2.0f * scale, bottom);
+        bar.viewport = on_right ? D2D1::RectF(sb.left + 2.0f * scale, sb.top, sb.left + 12.0f * scale, bottom)
+                                : D2D1::RectF(sb.right - 12.0f * scale, sb.top, sb.right - 2.0f * scale, bottom);
         bar.viewport_extent = bottom - sb.top;
-        bar.content_extent = SidebarContentHeight(vm, m, bar.viewport_extent);
+        const auto space = MeasureSidebarSpace(vm, m);
+        bar.content_extent = space.other + space.FavoriteViewport(m, bar.viewport_extent);
         bar.offset = std::clamp(vm.sidebar_scroll, 0.0f,
             std::max(0.0f, bar.content_extent - bar.viewport_extent));
         bar.expand_progress = vm.sidebar_scrollbar_expand;
@@ -775,6 +797,8 @@ void ClearTextWidthCache() {
         m.available_width = sb.right - sb.left - 2.0f * m.pad;
 
         if (compact) {
+            // Cells are placed from sb's own edges: a right-hand rail sits at
+            // the window's right edge, not at x = 0.
             const float rowH = 38.0f * scale;
             const bool tray_gone = vm.tray_deck.hidden || (vm.tray_deck.hide_empty && vm.tray_deck.height_dip < 20.0f);
             const float trayH = tray_gone ? 0.0f : 44.0f * scale;
@@ -797,7 +821,7 @@ void ClearTextWidthCache() {
                     y += gap;
                     SidebarSlot slot;
                     slot.kind = SidebarSlot::Rail;
-                    slot.rc = D2D1::RectF(4.0f * scale, y, width - 4.0f * scale, y + headH);
+                    slot.rc = D2D1::RectF(sb.left + 4.0f * scale, y, sb.right - 4.0f * scale, y + headH);
                     slot.group = g;
                     slot.item = -1;
                     slot.sub = 0;
@@ -813,7 +837,7 @@ void ClearTextWidthCache() {
                         if (y + foldH > sb.bottom - trayH) break;
                         SidebarSlot fold = slot;
                         fold.sub = 1;
-                        fold.rc = D2D1::RectF(4.0f * scale, y, width - 4.0f * scale, y + foldH);
+                        fold.rc = D2D1::RectF(sb.left + 4.0f * scale, y, sb.right - 4.0f * scale, y + foldH);
                         fold.run = run++;
                         out.push_back(fold);
                         y += foldH;
@@ -835,7 +859,7 @@ void ClearTextWidthCache() {
                             } else if (y + 26.0f * scale <= sb.bottom - trayH) {
                                 SidebarSlot more;
                                 more.kind = SidebarSlot::RailMore;
-                                more.rc = D2D1::RectF(4.0f * scale, y, width - 4.0f * scale,
+                                more.rc = D2D1::RectF(sb.left + 4.0f * scale, y, sb.right - 4.0f * scale,
                                                       y + 26.0f * scale);
                                 more.group = g;
                                 more.batch = rest;
@@ -847,7 +871,7 @@ void ClearTextWidthCache() {
                     SidebarSlot slot;
                     slot.kind = group.items[i].is_drive ? SidebarSlot::Drive
                               : group.items[i].is_tag ? SidebarSlot::Tag : SidebarSlot::Item;
-                    slot.rc = D2D1::RectF(4.0f * scale, y, width - 4.0f * scale, y + itemH);
+                    slot.rc = D2D1::RectF(sb.left + 4.0f * scale, y, sb.right - 4.0f * scale, y + itemH);
                     slot.group = g;
                     slot.item = i;
                     slot.run = run++;
@@ -857,8 +881,8 @@ void ClearTextWidthCache() {
             }
             SidebarSlot tray;
             tray.kind = SidebarSlot::TrayPanel;
-            tray.rc = D2D1::RectF(4.0f * scale, sb.bottom - trayH,
-                                  width - 4.0f * scale, sb.bottom - 4.0f * scale);
+            tray.rc = D2D1::RectF(sb.left + 4.0f * scale, sb.bottom - trayH,
+                                  sb.right - 4.0f * scale, sb.bottom - 4.0f * scale);
             if (!tray_gone) out.push_back(tray);
             return;
         }
@@ -907,7 +931,8 @@ void ClearTextWidthCache() {
                     float total = 0.0f;
                     while (end < static_cast<int>(group.items.size()) && group.items[end].starred_child)
                         total += SidebarItemHeight(group.items[end++], m) + m.itemGap;
-                    const float visible = SidebarFavoritesHeight(m, contentBottom - sb.top, total);
+                    const auto space = MeasureSidebarSpace(vm, m);
+                    const float visible = std::min(total, space.FavoriteViewport(m, contentBottom - sb.top));
                     const float max_scroll = total - visible;
                     const float offset = std::clamp(vm.sidebar_favorites_scroll, 0.0f, max_scroll);
                     const float bottom = y + visible;
@@ -950,17 +975,28 @@ void ClearTextWidthCache() {
                     continue;
                 }
                 SidebarSlot slot;
-                slot.kind = item.is_drive ? SidebarSlot::Drive
+                slot.kind = item.is_drive && !item.drive_compact ? SidebarSlot::Drive
                           : item.is_tag ? SidebarSlot::Tag : SidebarSlot::Item;
                 const int depth = item.indent + (has_header ? 1 : 0);
-                slot.rc = D2D1::RectF(innerL + depth * 16.0f * scale, y, innerR, y + h);
+                // The empty 工作区 card would run under the 暂存区 tray: keep just
+                // its button, so nothing is cut (WorkspaceActionRect follows);
+                // with no room even for that it waits until the list scrolls
+                // (the header's + does the same thing).
+                const float h_row = item.workspace_empty && y + h > contentBottom
+                    ? kWorkspaceHintCompactDip * scale : h;
+                if (item.workspace_empty && y + h_row > contentBottom) {
+                    ++run;
+                    y += h_row + m.itemGap;
+                    continue;
+                }
+                slot.rc = D2D1::RectF(innerL + depth * 16.0f * scale, y, innerR, y + h_row);
                 slot.group = g;
                 slot.item = i;
                 slot.run = run++;
                 slot.content_bottom = contentBottom;
                 if (slot.rc.bottom > sb.top && slot.rc.top < contentBottom)
                     out.push_back(slot);
-                y += h + m.itemGap;
+                y += h_row + m.itemGap;
             }
             y += m.groupGap - m.itemGap;
             if (group.tabs_section) y += kSidebarTabsDividerGapDip * scale;
@@ -978,25 +1014,27 @@ void ClearTextWidthCache() {
     // Staging tray shelf: every interactive rect
     // of the three layers, shared by drawing and hit-testing. Layers anchor
     // to the panel top, so a growing panel reveals them from the top down.
+    // Sidebar v3 (pulse_staging_tray_v3): the tray is a 5 dip padded slot
+    // holding one widget: the 32 dip hint strip, the drop layer, the compact
+    // two-row card, or the 32 dip "floating on the desktop" strip.
     struct TrayShelfGeom {
         float s = 1.0f;
         D2D1_RECT_F panel{};
-        // Strip (empty).
-        D2D1_RECT_F strip_icon{}, strip_title{}, strip_hint{}, strip_kbd{};
-        D2D1_RECT_F shelf_header{}, shelf_switch{}, shelf_popout{};
-        bool strip_hint_short = false;   // no room for the chip: 拖入文件 without 或
-        // Drop halves: 0 copy, 1 move.
+        // Strip (empty) and the floated placeholder share the 32 dip box.
+        D2D1_RECT_F strip_box{}, strip_icon{}, strip_hint{}, strip_kbd{};
+        D2D1_RECT_F strip_clip{};        // 剪贴板 N 项 · 收入 (replaces the kbd chip)
+        D2D1_RECT_F float_dot{}, float_text{}, float_dock{};
+        // Drop layer: dashed box, halves (0 copy, 1 move), shelf chip row.
+        D2D1_RECT_F drop_box{}, drop_chip_row{};
         D2D1_RECT_F half[2]{};
-        // Shelf rows.
-        D2D1_RECT_F fan{}, meta{}, expand{}, more{};
-        D2D1_RECT_F split{}, go{}, dd{}, zip{}, rename{};
-        D2D1_RECT_F send_label{};
-        std::vector<D2D1_RECT_F> chips;  // 送到 chips that fit
-        std::vector<int> chip_dest;      // index into deck.dests per chip
-        D2D1_RECT_F pick{};
-        D2D1_RECT_F strip_clip{};        // 剪贴板 N 项 · 收入 button (strip)
-        D2D1_RECT_F clip_row{};          // 剪贴板里有 N 项 row (shelf)
-        bool has_expand = false;
+        std::vector<D2D1_RECT_F> drop_chips;
+        std::vector<int> drop_chip_target;  // 10 + shelf index, 2 = ＋ 新架
+        // Compact card.
+        D2D1_RECT_F clip_row{};          // 剪贴板里有 N 项 row above the card
+        D2D1_RECT_F card{}, fan{}, meta{};
+        float meta_right_hot = 0.0f;     // meta right edge while the hover actions show
+        D2D1_RECT_F expand{}, popout{}, clear{};
+        D2D1_RECT_F split{}, go{}, dd{};
     };
 
     // measure(text, small): width of text in the small (hint, chip) format
@@ -1007,109 +1045,101 @@ void ClearTextWidthCache() {
         TrayShelfGeom g;
         g.s = s;
         g.panel = panel;
-        const float L = panel.left + 10.0f * s;
-        const float R = panel.right - 10.0f * s;
-        const float top = panel.top;
-        const float inner = (R - L) / s;
-        const bool narrow = inner < 230.0f;
-        if (!deck.active_shelf_name.empty()) {
-            g.shelf_header = D2D1::RectF(L, top + 5.0f * s, R, top + 32.0f * s);
-            g.shelf_popout = D2D1::RectF(R - 25.0f * s, g.shelf_header.top, R, g.shelf_header.bottom);
-            g.shelf_switch = D2D1::RectF(L, g.shelf_header.top, g.shelf_popout.left - 3.0f * s,
-                                        g.shelf_header.bottom);
-        }
+        const float L = panel.left + 5.0f * s;
+        const float R = std::max(L + 40.0f * s, panel.right - 5.0f * s);
+        const float top = panel.top + 5.0f * s;
 
-        // Strip: icon, 暂存区, hint (+ kbd chip when it fits).
+        // Hint strip / floated strip: 32 tall, padding 0 9, gap 7.
         {
-            const float cy = top + 20.0f * s;
-            const float x0 = panel.left + 13.0f * s;
-            g.strip_icon = D2D1::RectF(x0, cy - 8.0f * s, x0 + 16.0f * s, cy + 8.0f * s);
-            const float title_w = measure(pulse::l10n::Get(pulse::l10n::StringId::TrayShelfTitle), false);
-            g.strip_title = D2D1::RectF(g.strip_icon.right + 9.0f * s, cy - 10.0f * s,
-                                        g.strip_icon.right + 9.0f * s + title_w, cy + 10.0f * s);
-            float hint_r = R;
+            g.strip_box = D2D1::RectF(L, top, R, top + 32.0f * s);
+            const float cy = top + 16.0f * s;
+            g.strip_icon = D2D1::RectF(L + 9.0f * s, cy - 7.5f * s, L + 24.0f * s, cy + 7.5f * s);
+            float right = R - 9.0f * s;
             if (deck.clip_count > 0) {
-                // padding 10 + icon 13 + gap 5 + label (11.5 bold) + padding 10.
                 std::wstring label = pulse::l10n::Get(pulse::l10n::StringId::TrayClipStrip);
                 if (size_t at = label.find(L"{n}"); at != std::wstring::npos)
                     label.replace(at, 3, std::to_wstring(deck.clip_count));
-                const float w = std::min(R - g.strip_title.right - 9.0f * s,
+                const float w = std::min(R - 4.0f * s - g.strip_icon.right - 8.0f * s,
                                          38.0f * s + measure(label, false) * (11.5f / 13.0f));
-                g.strip_clip = D2D1::RectF(R - w, cy - 12.0f * s, R, cy + 12.0f * s);
-                hint_r = g.strip_clip.left - 9.0f * s;
+                g.strip_clip = D2D1::RectF(R - 4.0f * s - w, cy - 12.0f * s, R - 4.0f * s, cy + 12.0f * s);
+                right = g.strip_clip.left - 6.0f * s;
+            } else {
+                const float kbd_w = measure(pulse::l10n::Get(pulse::l10n::StringId::TrayStripKbd), true) *
+                                    (10.5f / 12.0f) + 12.0f * s;
+                const float hint_w = measure(pulse::l10n::Get(pulse::l10n::StringId::TrayStripDropHere), true) *
+                                     (11.5f / 12.0f);
+                // The keycap yields to the hint on a narrow sidebar.
+                if (g.strip_icon.right + 7.0f * s + hint_w + 8.0f * s + kbd_w <= right) {
+                    g.strip_kbd = D2D1::RectF(right - kbd_w, cy - 9.0f * s, right, cy + 9.0f * s);
+                    right = g.strip_kbd.left - 6.0f * s;
+                }
             }
-            g.strip_hint = D2D1::RectF(g.strip_title.right + 9.0f * s, cy - 10.0f * s,
-                                       std::max(g.strip_title.right + 9.0f * s, hint_r), cy + 10.0f * s);
-            const float hint_w = measure(pulse::l10n::Get(pulse::l10n::StringId::TrayStripHint), true);
-            const float kbd_w = measure(pulse::l10n::Get(pulse::l10n::StringId::TrayStripKbd), true) + 10.0f * s;
-            const float kx = g.strip_hint.left + hint_w + 4.0f * s;
-            if (kx + kbd_w <= hint_r)
-                g.strip_kbd = D2D1::RectF(kx, cy - 8.5f * s, kx + kbd_w, cy + 8.5f * s);
-            else
-                g.strip_hint_short = true;   // "拖入文件，或" must not end on 或
+            g.strip_hint = D2D1::RectF(g.strip_icon.right + 7.0f * s, cy - 9.0f * s,
+                                       std::max(g.strip_icon.right + 7.0f * s, right), cy + 9.0f * s);
+            g.float_dot = D2D1::RectF(L + 9.0f * s, cy - 3.5f * s, L + 16.0f * s, cy + 3.5f * s);
+            g.float_dock = D2D1::RectF(R - 28.0f * s, cy - 12.0f * s, R - 4.0f * s, cy + 12.0f * s);
+            g.float_text = D2D1::RectF(g.float_dot.right + 7.0f * s, cy - 9.0f * s,
+                                       std::max(g.float_dot.right + 7.0f * s, g.float_dock.left - 4.0f * s),
+                                       cy + 9.0f * s);
         }
-        // Drop: two halves, padding 10, gap 8.
+        // Drop layer: halves 56, then the shelf chips (other shelves + ＋ 新架).
         {
-            const float bottom = std::max(top + 40.0f * s, panel.bottom - 10.0f * s);
+            const float bottom = std::max(top + 56.0f * s, panel.bottom - 5.0f * s);
+            g.drop_box = D2D1::RectF(L, top, R, bottom);
+            float halves_bottom = bottom;
+            if (!deck.shelves.empty() && bottom - top >= 80.0f * s) {
+                g.drop_chip_row = D2D1::RectF(L, bottom - 26.0f * s, R, bottom);
+                halves_bottom = g.drop_chip_row.top;
+                const float cy = (g.drop_chip_row.top + g.drop_chip_row.bottom) * 0.5f;
+                const auto chip_w = [&](const std::wstring& label, float lead) {
+                    return std::min(88.0f * s, 5.0f * s + lead + 4.0f * s +
+                                    measure(label, true) * (10.5f / 12.0f) + 7.0f * s);
+                };
+                const std::wstring add = pulse::l10n::Get(pulse::l10n::StringId::ShelfDropNewChip);
+                const float add_w = chip_w(add, 0.0f);
+                float x = L + 6.0f * s;
+                const float limit = R - 6.0f * s - add_w - 4.0f * s;
+                for (size_t i = 0; i < deck.shelves.size(); ++i) {
+                    const auto& shelf = deck.shelves[i];
+                    if (shelf.id == deck.active_shelf_id) continue;
+                    float w = chip_w(shelf.name, 6.0f * s);
+                    if (x + w > limit) {
+                        if (limit - x < 40.0f * s) break;
+                        w = limit - x;
+                    }
+                    g.drop_chips.push_back(D2D1::RectF(x, cy - 9.0f * s, x + w, cy + 9.0f * s));
+                    g.drop_chip_target.push_back(10 + static_cast<int>(i));
+                    x += w + 4.0f * s;
+                }
+                g.drop_chips.push_back(D2D1::RectF(x, cy - 9.0f * s, std::min(R - 6.0f * s, x + add_w), cy + 9.0f * s));
+                g.drop_chip_target.push_back(2);
+            }
             const float mid = (L + R) * 0.5f;
-            g.half[0] = D2D1::RectF(L, top + 10.0f * s, mid - 4.0f * s, bottom);
-            g.half[1] = D2D1::RectF(mid + 4.0f * s, top + 10.0f * s, R, bottom);
+            g.half[0] = D2D1::RectF(L, top, mid, halves_bottom);
+            g.half[1] = D2D1::RectF(mid, top, R, halves_bottom);
         }
-        // Shelf: r1 (44) / r2 (34) / r3 (26), padding 10, gap 9.
+        // Compact card: padding 7 7 7 8; row1 38 (stack 44, meta, actions),
+        // gap 6, row2 30 (release + ▾ 30).
         {
-            const float ib = (narrow ? 28.0f : 30.0f) * s;
-            float y1 = top + 10.0f * s;
-            if (!deck.active_shelf_name.empty()) y1 += 30.0f * s;
+            float y = top;
             if (deck.clip_count > 0) {
-                // .cliprow: 26 tall, margin-top -2, then the usual 9 gap.
-                g.clip_row = D2D1::RectF(L, y1 - 2.0f * s, R, y1 + 24.0f * s);
-                y1 += 34.0f * s;
+                g.clip_row = D2D1::RectF(L, y, R, y + 26.0f * s);
+                y += 30.0f * s;
             }
-            const float c1 = y1 + 22.0f * s;
-            g.fan = D2D1::RectF(L, y1, L + 56.0f * s, y1 + 44.0f * s);
-            g.has_expand = true;
-            g.more = D2D1::RectF(R - ib, c1 - ib * 0.5f, R, c1 + ib * 0.5f);
-            float meta_r = g.more.left - (narrow ? 4.0f : 6.0f) * s;
-            if (g.has_expand) {
-                g.expand = D2D1::RectF(g.more.left - 2.0f * s - ib, g.more.top,
-                                       g.more.left - 2.0f * s, g.more.bottom);
-                meta_r = g.expand.left - (narrow ? 4.0f : 6.0f) * s;
-            }
-            g.meta = D2D1::RectF(g.fan.right + (narrow ? 8.0f : 11.0f) * s, y1, std::max(g.fan.right, meta_r),
-                                 y1 + 44.0f * s);
-
-            const float y2 = y1 + 44.0f * s + 9.0f * s;
-            const float c2 = y2 + 17.0f * s;
-            g.rename = D2D1::RectF(R - ib, c2 - ib * 0.5f, R, c2 + ib * 0.5f);
-            g.zip = D2D1::RectF(g.rename.left - 4.0f * s - ib, g.rename.top,
-                                g.rename.left - 4.0f * s, g.rename.bottom);
-            g.split = D2D1::RectF(L, y2, std::max(L + 60.0f * s, g.zip.left - 4.0f * s), y2 + 34.0f * s);
+            g.card = D2D1::RectF(L, y, R, y + 88.0f * s);
+            const float il = g.card.left + 8.0f * s, ir = g.card.right - 7.0f * s;
+            const float r1 = g.card.top + 7.0f * s;
+            g.fan = D2D1::RectF(il, r1, il + 44.0f * s, r1 + 38.0f * s);
+            g.clear = D2D1::RectF(ir + 2.0f * s - 24.0f * s, r1 - 1.0f * s, ir + 2.0f * s, r1 + 23.0f * s);
+            g.popout = D2D1::RectF(g.clear.left - 24.0f * s, g.clear.top, g.clear.left, g.clear.bottom);
+            g.expand = D2D1::RectF(g.popout.left - 24.0f * s, g.clear.top, g.popout.left, g.clear.bottom);
+            g.meta = D2D1::RectF(g.fan.right + 8.0f * s, r1, std::max(g.fan.right + 8.0f * s, g.clear.left - 2.0f * s),
+                                 r1 + 38.0f * s);
+            g.meta_right_hot = std::max(g.meta.left, g.expand.left - 2.0f * s);
+            const float r2 = r1 + 38.0f * s + 6.0f * s;
+            g.split = D2D1::RectF(il, r2, ir, r2 + 30.0f * s);
             g.dd = D2D1::RectF(g.split.right - 30.0f * s, g.split.top, g.split.right, g.split.bottom);
             g.go = D2D1::RectF(g.split.left, g.split.top, g.dd.left, g.split.bottom);
-
-            const float y3 = y2 + 34.0f * s + 9.0f * s;
-            const float lb_w = measure(pulse::l10n::Get(pulse::l10n::StringId::TraySendTo), true);
-            g.send_label = D2D1::RectF(L + 2.0f * s, y3, L + 2.0f * s + lb_w, y3 + 26.0f * s);
-            float x = g.send_label.right + 2.0f * s + 5.0f * s;
-            const float pick_w = 30.0f * s;
-            int shown = 0;
-            for (int d = 0; d < static_cast<int>(deck.dests.size()) && shown < 2; ++d) {
-                const auto& dest = deck.dests[static_cast<size_t>(d)];
-                if (dest.missing) continue;
-                // padding 8 + folder 13 + gap 6 + label + padding 10.
-                const float max_label = 120.0f * s;
-                const float w = 8.0f * s + 13.0f * s + 6.0f * s +
-                                std::min(max_label, measure(dest.label, true)) + 10.0f * s;
-                const float min_w = 8.0f * s + 13.0f * s + 6.0f * s + 28.0f * s + 10.0f * s;
-                const float room = R - pick_w - 5.0f * s - x;
-                if (room < min_w) break;
-                const float cw = std::min(w, room);
-                g.chips.push_back(D2D1::RectF(x, y3, x + cw, y3 + 26.0f * s));
-                g.chip_dest.push_back(d);
-                x += cw + 5.0f * s;
-                ++shown;
-            }
-            g.pick = D2D1::RectF(x, y3, x + pick_w, y3 + 26.0f * s);
         }
         return g;
     }
@@ -1735,8 +1765,10 @@ void ClearTextWidthCache() {
     // ---------------------------------------------------------------------
 
     // Fixed 16:10 band driven by the panel width; no manual resize.
+    // fit_content (the two bands, v7 预览按内容收缩): a folder, or a file with no
+    // picture, page or media to show, gets a 168 DIP band, not an empty block.
     float DetailsPreviewHeight(const D2D1_RECT_F& panel, float scale, float expansion,
-                               const DetailsPanelView& details) {
+                               const DetailsPanelView& details, bool fit_content = false) {
         const float w = panel.right - panel.left - 24.0f * scale - 24.0f * scale;
         const float h = w * 0.85f;
         const float available = std::max(1.0f, panel.bottom - panel.top - 40.0f * scale);
@@ -1754,11 +1786,19 @@ void ClearTextWidthCache() {
         const bool document = !details.is_dir && (preview::IsTextExtension(extension) ||
             preview::IsPdfRasterExtension(extension) || preview::IsArchiveExtension(extension) ||
             extension == L".docx" || extension == L".epub" || extension == L".xlsx");
+        const bool plain = fit_content && details.multi_count <= 1 && !media && !document &&
+            (details.is_dir || !preview::IsImageExtension(extension));
         // Text/pages need readable vertical space; media gets only two control rows.
-        const float content = media ? std::clamp(w*9.0f/16.0f, 150.0f*scale, 300.0f*scale)
+        const float content = plain ? 168.0f * scale : media ? std::clamp(w*9.0f/16.0f, 150.0f*scale, 300.0f*scale)
             : document ? std::clamp(w*1.15f, 280.0f*scale, 400.0f*scale)
             : std::clamp(h, 220.0f*scale, 360.0f*scale);
-        const float normal = std::min(available, content + (media ? 88.0f : 26.0f)*scale);
+        float normal = std::min(available, content + (media ? 88.0f : plain ? 0.0f : 26.0f)*scale);
+        // Under the band the name and type (and, for one item, the 打开 / 新标签页 /
+        // 复制路径 / 更多 row) stay in view: 12 top + 32 fold band + 46 name + 44
+        // buttons + 8 (LayoutDetailsPanel). A short panel keeps a 160 DIP preview
+        // and scrolls the rest; an expanded preview still takes the whole panel.
+        const float below = (details.multi_count <= 1 ? 142.0f : 98.0f) * scale;
+        normal = std::max(std::min(normal, panel.bottom - panel.top - below), std::min(normal, 160.0f * scale));
         return normal + (available - normal) * std::clamp(expansion, 0.0f, 1.0f);
     }
     float DetailsPreviewBand(float preview_h, float scale) {
@@ -1993,14 +2033,28 @@ void ClearTextWidthCache() {
         return typography::MeasureLine(compositor, format, text);
     }
 
+    // 详情在底部: the metadata column beside the well lays out as the panel
+    // does with the well off (no fold bar, no preview-only state). Returns d
+    // itself when docked right.
+    const DetailsPanelView& DetailsInfoView(const DetailsPanelView& d, bool bottom,
+                                            DetailsPanelView& scratch) {
+        if (!bottom) return d;
+        scratch = d;
+        scratch.preview_enabled = false;
+        scratch.preview_only = false;
+        scratch.strip_layout = true;
+        return scratch;
+    }
+
     void LayoutDetailsPanel(const D2D1_RECT_F& panel, float scale,
                             const DetailsPanelView& d, IDWriteFactory2* dwrite,
                             IDWriteTextFormat* small_fmt, Compositor* compositor,
                             float preview_h, DetailsHitRects& out, bool picker_preview = false) {
         const float s = scale;
         const float pad = 12.0f * s;
-        const float x = panel.left + pad;
-        const float w = panel.right - panel.left - pad * 2.0f;
+        // x / w are the current column; the bottom strip moves them per section.
+        float x = panel.left + pad;
+        float w = panel.right - panel.left - pad * 2.0f;
         out = DetailsHitRects{};
         if (picker_preview && d.picker_save_mode) {
             const auto layout = LayoutPickerSavePreview(panel, scale, d.picker_save_to_tray);
@@ -2034,6 +2088,178 @@ void ClearTextWidthCache() {
             return;
         }
         float y = previewBottom + 32.0f * s - d.scroll_y * s;
+        // One section's rows from (x, y) in a column w wide; advances y.
+        const auto layoutSection = [&](int section_id) {
+            switch (section_id) {
+            case 0: { // 基本信息
+                const int rows = (d.is_dir ? 7 : 6) +
+                                 static_cast<int>(d.preview_properties.size());
+                y += static_cast<float>(rows) * 18.0f * s + 8.0f * s;
+                break;
+            }
+            case 1: { // 属性: 只读 / 隐藏 checkboxes + 高级… on one row
+                const float advW = 64.0f * s, attrRowH = 24.0f * s, g = 8.0f * s;
+                const float cbW = (w - advW - g * 2.0f) / 2.0f;
+                out.attr_readonly = D2D1::RectF(x, y, x + cbW, y + attrRowH);
+                out.attr_hidden = D2D1::RectF(x + cbW + g, y,
+                                              x + cbW + g + cbW, y + attrRowH);
+                out.attr_advanced = D2D1::RectF(x + w - advW, y, x + w, y + attrRowH);
+                y += attrRowH + 8.0f * s;
+                break;
+            }
+            case 2: { // 标签: 添加标签 row + preset chip grid (wraps)
+                out.tag_add = D2D1::RectF(x, y, x + w, y + 26.0f * s);
+                y += 26.0f * s + 6.0f * s;
+                float cx = x;
+                const float chipH = 22.0f * s;
+                bool any = false;
+                for (const auto& chip : d.preset_tags) {
+                    const float tw = std::min(72.0f * s,
+                        MeasureLayoutText(compositor, dwrite, small_fmt, chip.name));
+                    const float cw = tw + 24.0f * s;
+                    if (cx + cw > x + w) {
+                        cx = x;
+                        y += chipH + 6.0f * s; // next row
+                    }
+                    out.preset_chips.push_back(D2D1::RectF(cx, y, cx + cw,
+                                                           y + chipH));
+                    out.preset_ids.push_back(chip.tag_index);
+                    cx += cw + 8.0f * s;
+                    any = true;
+                }
+                if (any) y += chipH;
+                y += 8.0f * s;
+                break;
+            }
+            case 3: // 安全: 所有者(+更改) / 权限
+                out.security_change = D2D1::RectF(x + w - 48.0f * s, y, x + w,
+                                                  y + 18.0f * s);
+                y += 2.0f * 18.0f * s + 8.0f * s;
+                break;
+            case 4: // 其他: 驱动器/文件系统/可用空间
+                y += 3.0f * 18.0f * s + 8.0f * s;
+                break;
+            case 5: { // Git: branch/status, actions, mini-diff preview, recent history
+                y += 2.0f * 18.0f * s + 4.0f * s;
+                out.git_open = D2D1::RectF(x, y, x + w, y + 26.0f * s);
+                y = out.git_open.bottom + 6.0f * s;
+                if (!d.is_dir && d.git_mark != GitMark::None && d.git_summary_ready) {
+                    const bool has_discard = d.git_unstaged || d.git_untracked;
+                    if (has_discard) {
+                        const float btn_gap = 6.0f * s;
+                        const float sw = (w - btn_gap) * 0.54f;
+                        out.git_stage = D2D1::RectF(x, y, x + sw, y + 26.0f * s);
+                        out.git_discard = D2D1::RectF(out.git_stage.right + btn_gap, y, x + w, y + 26.0f * s);
+                    } else {
+                        out.git_stage = D2D1::RectF(x, y, x + w, y + 26.0f * s);
+                        out.git_discard = {};
+                    }
+                    y += 26.0f * s + 8.0f * s;
+                }
+                if (!d.git_preview_lines.empty()) {
+                    const size_t nlines = (std::min<size_t>)(6, d.git_preview_lines.size());
+                    y += 10.0f * s + static_cast<float>(nlines) * 16.0f * s + 8.0f * s;
+                }
+                if (!d.git_history.empty()) {
+                    out.git_history = D2D1::RectF(x + w - 76.0f * s, y, x + w, y + 20.0f * s);
+                    y += 22.0f * s;
+                    const size_t hn = (std::min<size_t>)(3, d.git_history.size());
+                    for (size_t i = 0; i < hn; ++i) {
+                        out.git_hist_restore[i] = D2D1::RectF(x + w - 76.0f * s, y + 16.0f * s, x + w, y + 34.0f * s);
+                        y += 38.0f * s;
+                    }
+                }
+                y += 2.0f * s;
+                break;
+            }
+            default: break;
+            }
+        };
+        if (d.strip_layout) {
+            // 详情在底部: a fixed header band (name on the left, 打开 / 新标签页 /
+            // 复制路径 / 更多 then 预览 / 星标 / 重命名 on the right) over the
+            // sections as columns, each placed in the shortest column so far.
+            const float stripX = x, stripW = w;
+            const float top = panel.top + pad;
+            const float headH = 40.0f * s;
+            if (d.multi_count <= 1) {
+                const float icon = 22.0f * s, iy = top + (headH - icon) * 0.5f;
+                out.rename = D2D1::RectF(x + w - icon, iy, x + w, iy + icon);
+                out.star = D2D1::RectF(out.rename.left - 4.0f * s - icon, iy, out.rename.left - 4.0f * s, iy + icon);
+                out.preview_enable = D2D1::RectF(out.star.left - 4.0f * s - icon, iy,
+                                                 out.star.left - 4.0f * s, iy + icon);
+                const float btnH = 30.0f * s, by = top + (headH - btnH) * 0.5f, gap = 6.0f * s;
+                float bw[4] = { 0.0f, 0.0f, 0.0f, btnH };   // 更多 is a square icon button
+                for (int i = 0; i < 3; ++i) {
+                    const float label = dwrite && small_fmt
+                        ? MeasureLayoutText(compositor, dwrite, small_fmt, pulse::l10n::Get(kDetailsButtonLabels[i]))
+                        : 56.0f * s;
+                    bw[i] = label + 40.0f * s;   // 12 + 16 icon + 6 ... label ... 12
+                }
+                const float right = out.preview_enable.left - 12.0f * s;
+                const float minName = 160.0f * s;
+                const auto total = [&] { return bw[0] + bw[1] + bw[2] + bw[3] + 3.0f * gap; };
+                // Too narrow for the name: 新标签页 and 复制路径 go icon-only, then 打开.
+                if (right - x - total() < minName) bw[1] = bw[2] = btnH;
+                if (right - x - total() < minName) bw[0] = btnH;
+                D2D1_RECT_F* cells[4] = { &out.open, &out.new_tab, &out.copy_path, &out.more };
+                float bx = right - total();
+                for (int i = 0; i < 4; ++i) {
+                    *cells[i] = D2D1::RectF(bx, by, bx + bw[i], by + btnH);
+                    bx += bw[i] + gap;
+                }
+            }
+            out.strip_divider_y = top + headH + 10.0f * s;
+            const float bodyTop = out.strip_divider_y + 12.0f * s - d.scroll_y * s;
+            int sections = 0;
+            for (const auto& def : kDetailsSections)
+                if (def.id != 5 || !d.git_branch_text.empty()) ++sections;
+            for (const auto& sec : d.extension_sections)
+                if (!sec.rows.empty()) ++sections;
+            constexpr int kMaxColumns = 4;
+            const float colGap = 28.0f * s, colMin = 220.0f * s;
+            const int cols = d.multi_count > 1 ? 1 : std::clamp(
+                static_cast<int>((stripW + colGap) / (colMin + colGap)), 1, std::min(sections, kMaxColumns));
+            const float colW = (stripW - colGap * static_cast<float>(cols - 1)) / static_cast<float>(cols);
+            float colBottom[kMaxColumns] = { bodyTop, bodyTop, bodyTop, bodyTop };
+            if (d.multi_count <= 1) {
+                for (const auto& def : kDetailsSections) {
+                    if (def.id == 5 && d.git_branch_text.empty()) continue;
+                    int col = 0;
+                    for (int k = 1; k < cols; ++k)
+                        if (colBottom[k] < colBottom[col] - 0.5f) col = k;
+                    x = stripX + static_cast<float>(col) * (colW + colGap);
+                    w = colW;
+                    const float sectionTop = colBottom[col];
+                    y = sectionTop + 24.0f * s;   // caption
+                    layoutSection(def.id);
+                    out.strip_sections.push_back(D2D1::RectF(x, sectionTop, x + w, y));
+                    out.strip_section_ids.push_back(def.id);
+                    colBottom[col] = y + 10.0f * s;
+                }
+                for (const auto& sec : d.extension_sections) {
+                    if (sec.rows.empty()) continue;
+                    int col = 0;
+                    for (int k = 1; k < cols; ++k)
+                        if (colBottom[k] < colBottom[col] - 0.5f) col = k;
+                    x = stripX + static_cast<float>(col) * (colW + colGap);
+                    w = colW;
+                    const float sectionTop = colBottom[col];
+                    y = sectionTop + 24.0f * s + static_cast<float>(sec.rows.size()) * 18.0f * s + 8.0f * s;
+                    out.strip_sections.push_back(D2D1::RectF(x, sectionTop, x + w, y));
+                    out.strip_section_ids.push_back(sec.section_id);
+                    colBottom[col] = y + 10.0f * s;
+                }
+                x = stripX;
+                w = stripW;
+            } else {
+                colBottom[0] += 24.0f * s + 2.0f * 18.0f * s + 8.0f * s;   // 信息: 位置 / 已知大小
+            }
+            float bottomMost = bodyTop;
+            for (int k = 0; k < cols; ++k) bottomMost = std::max(bottomMost, colBottom[k]);
+            out.content_height_dip = (bottomMost + d.scroll_y * s - panel.top) / s;
+            return;
+        }
         if (d.multi_count <= 1) {
             // Name row: star then rename pencil on the right edge.
             out.rename = D2D1::RectF(panel.right - pad - 22.0f * s, y,
@@ -2087,90 +2313,16 @@ void ClearTextWidthCache() {
                 out.section_ids.push_back(def.id);
                 y += 28.0f * s;
                 if ((d.collapsed_mask >> def.id) & 1u) { y += 6.0f * s; continue; }
-                switch (def.id) {
-                case 0: { // 基本信息
-                    const int rows = (d.is_dir ? 7 : 6) +
-                                     static_cast<int>(d.preview_properties.size());
-                    y += static_cast<float>(rows) * 18.0f * s + 8.0f * s;
-                    break;
-                }
-                case 1: { // 属性: 只读 / 隐藏 checkboxes + 高级… on one row
-                    const float advW = 64.0f * s, attrRowH = 24.0f * s, g = 8.0f * s;
-                    const float cbW = (w - advW - g * 2.0f) / 2.0f;
-                    out.attr_readonly = D2D1::RectF(x, y, x + cbW, y + attrRowH);
-                    out.attr_hidden = D2D1::RectF(x + cbW + g, y,
-                                                  x + cbW + g + cbW, y + attrRowH);
-                    out.attr_advanced = D2D1::RectF(x + w - advW, y, x + w, y + attrRowH);
-                    y += attrRowH + 8.0f * s;
-                    break;
-                }
-                case 2: { // 标签: 添加标签 row + preset chip grid (wraps)
-                    out.tag_add = D2D1::RectF(x, y, x + w, y + 26.0f * s);
-                    y += 26.0f * s + 6.0f * s;
-                    float cx = x;
-                    const float chipH = 22.0f * s;
-                    bool any = false;
-                    for (const auto& chip : d.preset_tags) {
-                        const float tw = std::min(72.0f * s,
-                            MeasureLayoutText(compositor, dwrite, small_fmt, chip.name));
-                        const float cw = tw + 24.0f * s;
-                        if (cx + cw > panel.right - pad) {
-                            cx = x;
-                            y += chipH + 6.0f * s; // next row
-                        }
-                        out.preset_chips.push_back(D2D1::RectF(cx, y, cx + cw,
-                                                               y + chipH));
-                        out.preset_ids.push_back(chip.tag_index);
-                        cx += cw + 8.0f * s;
-                        any = true;
-                    }
-                    if (any) y += chipH;
-                    y += 8.0f * s;
-                    break;
-                }
-                case 3: // 安全: 所有者(+更改) / 权限
-                    out.security_change = D2D1::RectF(x + w - 48.0f * s, y, x + w,
-                                                      y + 18.0f * s);
-                    y += 2.0f * 18.0f * s + 8.0f * s;
-                    break;
-                case 4: // 其他: 驱动器/文件系统/可用空间
-                    y += 3.0f * 18.0f * s + 8.0f * s;
-                    break;
-                case 5: { // Git: branch/status, actions, mini-diff preview, recent history
-                    y += 2.0f * 18.0f * s + 4.0f * s;
-                    out.git_open = D2D1::RectF(x, y, x + w, y + 26.0f * s);
-                    y = out.git_open.bottom + 6.0f * s;
-                    if (!d.is_dir && d.git_mark != GitMark::None && d.git_summary_ready) {
-                        const bool has_discard = d.git_unstaged || d.git_untracked;
-                        if (has_discard) {
-                            const float btn_gap = 6.0f * s;
-                            const float sw = (w - btn_gap) * 0.54f;
-                            out.git_stage = D2D1::RectF(x, y, x + sw, y + 26.0f * s);
-                            out.git_discard = D2D1::RectF(out.git_stage.right + btn_gap, y, x + w, y + 26.0f * s);
-                        } else {
-                            out.git_stage = D2D1::RectF(x, y, x + w, y + 26.0f * s);
-                            out.git_discard = {};
-                        }
-                        y += 26.0f * s + 8.0f * s;
-                    }
-                    if (!d.git_preview_lines.empty()) {
-                        const size_t nlines = (std::min<size_t>)(6, d.git_preview_lines.size());
-                        y += 10.0f * s + static_cast<float>(nlines) * 16.0f * s + 8.0f * s;
-                    }
-                    if (!d.git_history.empty()) {
-                        out.git_history = D2D1::RectF(x + w - 76.0f * s, y, x + w, y + 20.0f * s);
-                        y += 22.0f * s;
-                        const size_t hn = (std::min<size_t>)(3, d.git_history.size());
-                        for (size_t i = 0; i < hn; ++i) {
-                            out.git_hist_restore[i] = D2D1::RectF(x + w - 76.0f * s, y + 16.0f * s, x + w, y + 34.0f * s);
-                            y += 38.0f * s;
-                        }
-                    }
-                    y += 2.0f * s;
-                    break;
-                }
-                default: break;
-                }
+                layoutSection(def.id);
+            }
+            for (const auto& sec : d.extension_sections) {
+                if (sec.rows.empty()) continue;
+                y += 8.0f * s; // separator gap (line drawn inside DrawDetailsPanel)
+                out.section_headers.push_back(D2D1::RectF(x, y, x + w, y + 28.0f * s));
+                out.section_ids.push_back(sec.section_id);
+                y += 28.0f * s;
+                if (sec.collapsed) { y += 6.0f * s; continue; }
+                y += static_cast<float>(sec.rows.size()) * 18.0f * s + 8.0f * s;
             }
         } else {
             // Multi-selection: preview + summary only.
@@ -2205,6 +2357,7 @@ float MeasureTextWidth(IDWriteFactory2* factory, IDWriteTextFormat* fmt, const s
     ComPtr<IDWriteTextLayout> layout;
     if (FAILED(factory->CreateTextLayout(text.c_str(), (UINT32)text.size(), fmt,
         10000.0f, 100.0f, &layout)) || !layout.get()) return fallback;
+    typography::ApplyTabularDigits(factory, layout.get(), text);
     layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     DWRITE_TEXT_METRICS m{};
     if (FAILED(layout->GetMetrics(&m))) return fallback;
@@ -2284,7 +2437,8 @@ StatusBarMetrics MakeStatusBarMetrics(const WindowViewModel& vm, const D2D1_RECT
     rect.right = std::max(rect.left, rect.right - PaneLayoutStripWidth(vm, full.right-full.left, scale, factory, small_format) -
         (vm.layout_controls.visible ? 12*scale : 0));
     m.content_left = m.pad;
-    if (vm.status.ai_state != StatusAiState::Hidden) {
+    const uint32_t hidden = vm.status.hidden_items;
+    if (vm.status.ai_state != StatusAiState::Hidden && !(hidden & kStatusHideAi)) {
         // Widths measured in the small face, scaled to the chip's 12.5 DIP.
         float k = 1.0f;
         if (small_format && small_format->GetFontSize() > 0.0f) k = 12.5f * scale / small_format->GetFontSize();
@@ -2363,12 +2517,14 @@ StatusBarMetrics MakeStatusBarMetrics(const WindowViewModel& vm, const D2D1_RECT
     const float gap = 14 * scale;
     const float left_limit = centered_progress ? m.task.left - gap :
         rect.right - m.pad - (has_task ? std::min(190.0f * scale, (rect.right - m.content_left) * 0.32f) : 0.0f);
-    const float history_reserve = centered_progress ? 0.0f : 120 * scale;
-    const float selection_width = MeasureTextWidth(factory, small_format, vm.status.selection_text);
+    const float history_reserve = centered_progress || (hidden & kStatusHideUndo) ? 0.0f : 120 * scale;
+    const float selection_width =
+        (hidden & kStatusHideSelection) ? 0.0f : MeasureTextWidth(factory, small_format, vm.status.selection_text);
     const float before_selection = left_limit - history_reserve -
         (selection_width > 0.0f ? selection_width + gap : 0.0f);
     float cursor = m.content_left;
-    if (!vm.status.active_pane_label.empty() && !vm.status.status_text.empty() && factory && small_format) {
+    if (!(hidden & kStatusHideCount) && !vm.status.active_pane_label.empty() && !vm.status.status_text.empty() &&
+        factory && small_format) {
         const std::wstring sep = L" \u00B7 ";
         const float who_w = MeasureTextWidth(factory, small_format, vm.status.active_pane_label);
         const float sep_w = MeasureTextWidth(factory, small_format, sep);
@@ -2384,9 +2540,10 @@ StatusBarMetrics MakeStatusBarMetrics(const WindowViewModel& vm, const D2D1_RECT
         out = D2D1::RectF(cursor, m.bar.top, cursor + width, m.bar.bottom);
         cursor += width + gap;
     };
-    column(m.status_label, MeasureTextWidth(factory, small_format, path::FriendlyPathText(vm.status.status_text)),
-           before_selection);
-    if (!vm.status.git_text.empty()) {
+    if (!(hidden & kStatusHideCount))
+        column(m.status_label, MeasureTextWidth(factory, small_format, path::FriendlyPathText(vm.status.status_text)),
+               before_selection);
+    if (!vm.status.git_text.empty() && !(hidden & kStatusHideGit)) {
         // A padded, clickable chip (git_ui.cpp: the branch / Source Control menu).
         const float chip_pad = 8 * scale;
         const float room = std::max(0.0f, before_selection - cursor);
@@ -2417,7 +2574,7 @@ StatusBarMetrics MakeStatusBarMetrics(const WindowViewModel& vm, const D2D1_RECT
     const float preferred = std::min(240.0f * scale,
         MeasureTextWidth(factory, small_format, vm.status.undo_label) + controls);
     const float available = std::max(0.0f, left_limit - cursor);
-    if (available >= controls + 24 * scale) {
+    if (!(hidden & kStatusHideUndo) && available >= controls + 24 * scale) {
         m.undo_chip = D2D1::RectF(cursor, (m.bar.top + m.bar.bottom) * 0.5f - 11 * scale, cursor + std::min(preferred, available), (m.bar.top + m.bar.bottom) * 0.5f + 11 * scale);
         m.undo_button = m.undo_chip; m.undo_button.right = cursor + 28 * scale;
         if (vm.status.can_redo) { m.redo_button = m.undo_chip; m.redo_button.left = m.redo_button.right - 28 * scale; }
@@ -2469,12 +2626,15 @@ std::wstring FolderOf(const std::wstring& path) {
 // 保留原格式和矩形创建布局，避免文本通道拒绝后直接切换栅格化方式。
 bool DrawAutoTextLayout(Compositor* compositor, IDWriteTextFormat* fmt, ID2D1SolidColorBrush* br,
                         std::wstring_view text, const D2D1_RECT_F& rc, D2D1_DRAW_TEXT_OPTIONS options) {
-    if (!compositor || !compositor->DwriteFactory() || !br || IsHighContrast() ||
-        !typography::UseLumaTextForUi()) return false;
+    if (!compositor || !compositor->DwriteFactory() || !br) return false;
+    const bool native = IsHighContrast() || !typography::UseLumaTextForUi();
+    if (native && !typography::HasDecimalDigits(text)) return false;
     ComPtr<IDWriteTextLayout> layout;
     if (FAILED(compositor->DwriteFactory()->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), fmt,
             rc.right - rc.left, rc.bottom - rc.top, &layout)) || !layout.get()) return false;
-    compositor->DrawTextLayout(D2D1::Point2F(rc.left, rc.top), layout.get(), br, options);
+    typography::ApplyTabularDigits(compositor->DwriteFactory(), layout.get(), text);
+    if (native) compositor->Dc()->DrawTextLayout(D2D1::Point2F(rc.left, rc.top), layout.get(), br, options);
+    else compositor->DrawTextLayout(D2D1::Point2F(rc.left, rc.top), layout.get(), br, options);
     return true;
 }
 
@@ -2499,6 +2659,7 @@ void DrawTextEndEllipsis(ID2D1DeviceContext* dc, IDWriteFactory2* factory,
         return;
     }
     layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    typography::ApplyTabularDigits(factory, layout.get(), text);
     layout->SetTextAlignment(fmt->GetTextAlignment());
     DWRITE_TRIMMING trimming{ DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0 };
     ComPtr<IDWriteInlineObject> ellipsis;
@@ -2955,6 +3116,8 @@ struct SettingsLayout {
     // 关于与诊断 › 新手提示.
     D2D1_RECT_F tips_card{};
     D2D1_RECT_F theme_row{}, theme_tile[3]{}, effect_choice{}, language_choice{};
+    D2D1_RECT_F theme_pack_card{}, theme_pack_choice{};  // 主题包 dropdown (settings index 14)
+    D2D1_RECT_F icon_theme_card{}, icon_theme_choice{};  // 图标主题 dropdown (settings index 15)
     // 界面布局 (kSettingsPageUiLayout): starting-point cards and their previews,
     // the diff bar (chips, 恢复), segment rows (sidebar, commands, address,
     // density, view), toggle rows (LayoutPanelToggle order, then 按钮文字) and
@@ -2968,6 +3131,12 @@ struct SettingsLayout {
     int uil_tb_count = 0;
     D2D1_RECT_F uil_back{};                                   // 回到文件夹看效果
     D2D1_RECT_F uil_lite_card{}, uil_lite[2]{}, uil_tray_card{}, uil_tray[2]{}, uil_labels_card{}, uil_labels[2]{};
+    D2D1_RECT_F uil_side_card{}, uil_side[2]{};  // 侧边栏位置
+    D2D1_RECT_F uil_full_card{}, uil_full[2]{};  // 侧边栏通顶
+    D2D1_RECT_F uil_details_card{}, uil_details[2]{};  // 详情窗格位置
+    D2D1_RECT_F uil_ext_card{}, uil_ext[2]{};          // 扩展面板位置
+    D2D1_RECT_F uil_cmd_card{}, uil_cmd[2]{};          // 命令栏位置
+    D2D1_RECT_F uil_size_card[3]{}, uil_size_row[3][3]{};  // 尺寸: sidebar, row, search sliders
     D2D1_RECT_F uil_tablayout_card{}, uil_tablayout[4]{}, uil_tabrows_card{}, uil_tabrows[3]{};
     D2D1_RECT_F uil_cmp_card{}; float uil_cmp_y[13]{}; float uil_cmp_x[5]{};   // 三套对比: row tops, column edges
     D2D1_RECT_F uil_tbc_row{}, uil_tbc_button{}, uil_tbc_toggle[3]{};
@@ -3129,6 +3298,8 @@ struct SettingsLayout {
     D2D1_RECT_F accent_picker{};
     D2D1_RECT_F effect_card{};
     D2D1_RECT_F effect_row[kWindowEffectCount]{};
+    D2D1_RECT_F glass_style{}, glass_preset[4]{}, glass_rate{}, glass_rates[3]{}, glass_switches[4]{}, glass_advanced{};
+    D2D1_RECT_F glass_slider[7]{}, glass_cells[7][3]{};
     D2D1_RECT_F menu_acrylic_row{};
     D2D1_RECT_F density_card{};
     D2D1_RECT_F list_style_row[11]{}; D2D1_RECT_F folder_look_row{}, folder_look_tile[8]{};

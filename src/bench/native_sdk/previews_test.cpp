@@ -69,7 +69,11 @@ int main() {
     Provider provider;
     PreviewsAdapter adapter(owner, [] { return true; });
     PulsePreviewV1 api{};
-    Check(adapter.Query(1, &api, sizeof(api)) == PULSE_OK && adapter.Query(2, &api, sizeof(api)) == PULSE_ERROR_ABI, "query validates ABI");
+    PulsePreviewV2 api2{};
+    Check(adapter.Query(1, &api, sizeof(api)) == PULSE_OK &&
+          adapter.Query(2, &api, sizeof(api)) == PULSE_ERROR_ARGUMENT &&
+          adapter.Query(2, &api2, sizeof(api2)) == PULSE_OK &&
+          adapter.Query(3, &api2, sizeof(api2)) == PULSE_ERROR_ABI, "query validates ABI V1/V2");
     PulsePreviewProvider descriptor{sizeof(descriptor), View(".zip"), Provider::Run, &provider};
     PulsePreviewProviderId id = 0, duplicate = 0;
     Check(api.register_provider(api.context, &descriptor, &id) == PULSE_OK && id, "provider registration");
@@ -148,5 +152,127 @@ int main() {
     second.hold = false;
     Check(Wait([&] { return !fresh.CallbackActive(); }) && api.unregister_provider(api.context, id) == PULSE_OK,
         "unregister retry succeeds only after provider return");
+
+    // V2 rich formats (TEXT/MARKDOWN/TABLE/TREE/HEX), VFS path acceptance, and interactive UI_MODEL commands.
+    {
+        struct V2Provider {
+            std::atomic<int> mode{0};
+            std::string last_cmd_path;
+            std::string last_cmd_id;
+            uint64_t last_surface_id = 0;
+            PulsePreviewV2 api2{};
+            static PulseStatus PULSE_CALL Run(void* user, const PulsePreviewRequest* req) noexcept {
+                auto& self = *static_cast<V2Provider*>(user);
+                const int m = self.mode.load();
+                PulsePreviewResult res{};
+                res.size = sizeof(res);
+                if (m == 0) {
+                    res.kind = PULSE_PREVIEW_TEXT;
+                    res.text_content = View("hello v2 text");
+                } else if (m == 1) {
+                    res.kind = PULSE_PREVIEW_MARKDOWN;
+                    res.text_content = View("# Heading\n\nBody text");
+                } else if (m == 2) {
+                    res.kind = PULSE_PREVIEW_TABLE;
+                    res.format = View("csv");
+                    res.text_content = View("name,val\na,1\nb,2\n");
+                } else if (m == 3) {
+                    res.kind = PULSE_PREVIEW_TREE;
+                    res.format = View("json");
+                    res.text_content = View(R"({"alpha":1,"nested":{"beta":true}})");
+                } else if (m == 4) {
+                    res.kind = PULSE_PREVIEW_HEX;
+                    static const uint8_t bytes[4] = {0x00, 0x41, 0x7F, 0xFF};
+                    res.text_content = PulseStringView{reinterpret_cast<const char*>(bytes), 4};
+                } else {
+                    PulseUiState st{View("count"), View("0")};
+                    PulseStringView cmd = View("inc");
+                    PulseUiModelNode root{};
+                    root.size = sizeof(root);
+                    root.type = PULSE_UI_MODEL_BUTTON;
+                    root.id = View("btn");
+                    root.text = {1, View("Click")};
+                    root.command = {1, cmd};
+                    PulseUiModelTree tree{sizeof(tree), &root, &st, 1, nullptr, 0, &cmd, 1, nullptr, 0};
+                    res.kind = PULSE_PREVIEW_UI_MODEL;
+                    res.model = &tree;
+                    return req->publish(req->context, &res);
+                }
+                return req->publish(req->context, &res);
+            }
+            static void PULSE_CALL OnCmd(void* user, uint64_t surface_id, PulseStringView path,
+                                         PulseStringView cmd) noexcept {
+                auto& self = *static_cast<V2Provider*>(user);
+                self.last_surface_id = surface_id;
+                self.last_cmd_path.assign(path.data ? path.data : "", path.length);
+                self.last_cmd_id.assign(cmd.data ? cmd.data : "", cmd.length);
+                PulseUiState next{View("count"), View("1")};
+                (void)self.api2.set_states(self.api2.context, surface_id, &next, 1);
+            }
+        } v2p;
+        PreviewsAdapter v2_adapter(owner, [] { return true; });
+        Check(v2_adapter.Query(PULSE_PREVIEW_VERSION_2, &v2p.api2, sizeof(v2p.api2)) == PULSE_OK, "V2 query succeeds");
+        PulsePreviewProviderV2 desc2{sizeof(desc2), View(".v2doc"), V2Provider::Run, &v2p, 0, V2Provider::OnCmd};
+        PulsePreviewProviderId v2_id = 0;
+        Check(v2p.api2.register_provider_v2(v2p.api2.context, &desc2, &v2_id) == PULSE_OK && v2_id != 0,
+              "V2 register_provider_v2 succeeds");
+        const wchar_t* vfs_path = L"pulse:vfs:com.test.vfs/mount1/sub/demo.v2doc";
+        Check(PreviewsAdapter::Available(owner, vfs_path), "VFS path with dotted package id is preview-eligible");
+
+        v2p.mode = 0;
+        Check(Wait([&] { response = request(20, vfs_path, 1, 13, 64); return response.status != PreviewStatus::Pending; }) &&
+                  response.status == PreviewStatus::Ready && response.result->kind == PULSE_PREVIEW_TEXT &&
+                  response.result->payload_text && *response.result->payload_text == L"hello v2 text",
+              "V2 TEXT preview succeeds on VFS path");
+
+        v2p.mode = 1;
+        Check(Wait([&] { response = request(21, L"C:\\doc.v2doc", 2, 20, 64); return response.status != PreviewStatus::Pending; }) &&
+                  response.status == PreviewStatus::Ready && response.result->kind == PULSE_PREVIEW_MARKDOWN &&
+                  response.result->payload_text && !response.result->payload_text->empty(),
+              "V2 MARKDOWN preview parses markdown document on worker");
+
+        v2p.mode = 2;
+        Check(Wait([&] { response = request(22, L"C:\\tbl.v2doc", 3, 20, 64); return response.status != PreviewStatus::Pending; }) &&
+                  response.status == PreviewStatus::Ready && response.result->kind == PULSE_PREVIEW_TABLE &&
+                  response.result->payload_text && response.result->payload_text->find(L"PULSETBL\t1") == 0,
+              "V2 TABLE preview serializes CSV to PULSETBL");
+
+        v2p.mode = 3;
+        Check(Wait([&] { response = request(23, L"C:\\tree.v2doc", 4, 20, 64); return response.status != PreviewStatus::Pending; }) &&
+                  response.status == PreviewStatus::Ready && response.result->kind == PULSE_PREVIEW_TREE &&
+                  response.result->payload_text && response.result->payload_text->find(L"PULSETREE\t1") == 0,
+              "V2 TREE preview serializes JSON to PULSETREE");
+
+        v2p.mode = 4;
+        Check(Wait([&] { response = request(24, L"C:\\bin.v2doc", 5, 4, 64); return response.status != PreviewStatus::Pending; }) &&
+                  response.status == PreviewStatus::Ready && response.result->kind == PULSE_PREVIEW_HEX &&
+                  response.result->payload_text && response.result->payload_text->find(L"00 41 7F FF") != std::wstring::npos,
+              "V2 HEX preview formats raw bytes including NUL");
+
+        v2p.mode = 5;
+        Check(Wait([&] { response = request(25, L"C:\\ui.v2doc", 6, 10, 64); return response.status != PreviewStatus::Pending; }) &&
+                  response.status == PreviewStatus::Ready && response.result->kind == PULSE_PREVIEW_UI_MODEL &&
+                  response.result->model != nullptr && response.result->interactive,
+              "V2 interactive UI_MODEL preview allows declared commands");
+
+        std::string applied_state_val;
+        PreviewSurfaceCallbacks cbs;
+        cbs.is_open = [] { return true; };
+        cbs.set_states = [&](const std::vector<pulse::extensions::UiStateEntry>& updates) {
+            if (!updates.empty()) applied_state_val = updates[0].value;
+            return true;
+        };
+        cbs.update_model = [](const pulse::extensions::UiTree&) { return true; };
+        PreviewsAdapter::AttachSurface(owner, 25, std::move(cbs));
+        Check(PreviewsAdapter::CommandEnabled(owner, 25, "inc") && !PreviewsAdapter::CommandEnabled(owner, 25, "other"),
+              "V2 interactive surface exposes declared command whitelist");
+        PreviewsAdapter::DispatchCommand(owner, 25, "inc");
+        Check(v2p.last_surface_id == 25 && v2p.last_cmd_id == "inc" && v2p.last_cmd_path == "C:\\ui.v2doc" &&
+                  applied_state_val == "1",
+              "V2 DispatchCommand invokes on_command and reentrant set_states updates surface");
+        PreviewsAdapter::DetachSurface(owner, 25);
+        v2_adapter.Close();
+    }
+
     std::printf("%d PASS, %d FAIL\n", passes, failures); return failures ? 1 : 0;
 }

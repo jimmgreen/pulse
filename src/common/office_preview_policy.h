@@ -25,7 +25,7 @@ inline bool IsPresentationPreviewExtension(std::wstring_view extension) {
 }
 inline bool IsNativeOfficeDocumentExtension(std::wstring_view extension) {
     if (IsLegacyWordPreviewExtension(extension) || IsPresentationPreviewExtension(extension)) return true;
-    for (const auto candidate : {L".docx", L".docm", L".dotx", L".dotm"})
+    for (const auto candidate : {L".docx", L".docm", L".dotx", L".dotm", L".odt"})
         if (OfficeExtensionEquals(extension, candidate)) return true;
     return false;
 }

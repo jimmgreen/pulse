@@ -62,6 +62,17 @@ private:
     uint64_t enter_at_ = 0, leave_at_ = 0;
 };
 
+// A minimised window's last frame, captured by the host before the window went down (premultiplied BGRA,
+// opaque, width × height, top-down).
+struct DockPreviewImage {
+    int width = 0;
+    int height = 0;
+    std::vector<uint32_t> bgra;
+    bool Valid() const noexcept {
+        return width > 4 && height > 4 && bgra.size() == static_cast<size_t>(width) * static_cast<size_t>(height);
+    }
+};
+
 struct DockWindowPreviewRequest {
     std::wstring key;              // the Dock item's key
     std::vector<HWND> windows;     // its live top-level windows, in Dock order
@@ -72,6 +83,9 @@ struct DockWindowPreviewRequest {
     bool dark = true;
     uint32_t accent_argb = 0xFF3B82F6u;
     bool headless = false;         // lay out only; never shown (tests)
+    // A minimised window's card shows this frame when the host has one (asked only for minimised windows);
+    // otherwise DWM's own last frame of the window, and failing both the app icon with "已最小化".
+    std::function<bool(HWND window, DockPreviewImage& out)> snapshot_fn;
 };
 
 class DockWindowPreview {
@@ -93,6 +107,7 @@ public:
     HWND Hwnd() const noexcept;
     const DockPreviewLayout& Layout() const noexcept;
     const std::vector<HWND>& Windows() const noexcept;
+    bool ShowsSnapshot(size_t index) const noexcept;   // that card draws the host's captured frame
 
 private:
     struct Impl;

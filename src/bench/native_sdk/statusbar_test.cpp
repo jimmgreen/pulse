@@ -235,6 +235,37 @@ int main() {
         Check(views.size() == 1 && views[0].text == L"A", "Closing one session keeps the other's items");
     }
 
+    // 4. Multi-window isolation: same package and id across two windows stay independent.
+    {
+        Registry registry;
+        auto sink = std::make_shared<DiagnosticsSink>();
+        const uintptr_t w1 = 0x1001u;
+        const uintptr_t w2 = 0x2002u;
+        StatusBarAdapter s1("pulse.multi", [] { return true; }, sink, &registry, w1);
+        StatusBarAdapter s2("pulse.multi", [] { return true; }, sink, &registry, w2);
+        PulseStatusBarV1 t1{}, t2{};
+        (void)s1.Query(PULSE_STATUSBAR_VERSION_1, &t1, sizeof(t1));
+        (void)s2.Query(PULSE_STATUSBAR_VERSION_1, &t2, sizeof(t2));
+        PulseStatusItemDesc d1 = Desc("same", "Win1");
+        d1.on_click = [](void*, PulseStatusItemHandle) noexcept {};
+        PulseStatusItemDesc d2 = Desc("same", "Win2");
+        PulseStatusItemDesc d1b = Desc("second", "Win1B");
+        PulseStatusItemHandle h1 = 0, h1b = 0, h2 = 0;
+        Check(t1.add_item(t1.context, &d1, &h1) == PULSE_OK &&
+                  t1.add_item(t1.context, &d1b, &h1b) == PULSE_OK &&
+                  t2.add_item(t2.context, &d2, &h2) == PULSE_OK,
+              "Same package can register identical id and independent 2-item quota per window");
+        const auto v1 = registry.Visible(w1);
+        const auto v2 = registry.Visible(w2);
+        Check(v1.size() == 2 && v1[0].text == L"Win1" && v2.size() == 1 && v2[0].text == L"Win2" &&
+                  registry.VisibleClickable(w1, 0) && !registry.VisibleClickable(w2, 0),
+              "Visible(window_key) and VisibleClickable(window_key, idx) isolate per window");
+        s1.Close();
+        Check(registry.Visible(w1).empty() && registry.Visible(w2).size() == 1,
+              "Closing window 1 session leaves window 2 status items intact");
+        s2.Close();
+    }
+
     std::printf("pulse_native_statusbar_test: %d passed, %d failed\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

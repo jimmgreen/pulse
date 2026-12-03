@@ -473,8 +473,35 @@ public:
     PickerClient* Pickers() noexcept { return pickers_ ? &*pickers_ : nullptr; }
     IconsClient* Icons() noexcept { return icons_ ? &*icons_ : nullptr; }
     ColumnsClient* Columns() noexcept { return columns_ ? &*columns_ : nullptr; }
+    ContextClient* Context() noexcept { return context_ ? &*context_ : nullptr; }
+    FileEventsClient* FileEvents() noexcept { return fileevents_ ? &*fileevents_ : nullptr; }
+    PreviewClient* Preview() noexcept { return preview_ ? &*preview_ : nullptr; }
+    SettingsPagesClient* SettingsPages() noexcept { return pages_ ? &*pages_ : nullptr; }
     SettingsStore& Settings() noexcept { return settings_; }
     DialogSession& Dialog() noexcept { return dialog_; }
+
+    // On-demand services: queried lazily on first access so unused interfaces are
+    // neither loaded nor reported as queried during startup.
+    VfsClient* Vfs() noexcept { return vfs_.Get(host_); }
+    AssociationsClient* Associations() noexcept { return associations_.Get(host_); }
+    TrayClient* Tray() noexcept { return tray_.Get(host_); }
+    SearchClient* Search() noexcept { return search_.Get(host_); }
+    ShellClient* Shell() noexcept { return shell_.Get(host_); }
+    FilesClient* Files() noexcept { return files_.Get(host_); }
+    DirectoriesClient* Directories() noexcept { return directories_.Get(host_); }
+    FileOpsClient* FileOps() noexcept { return fileops_.Get(host_); }
+    ActionsClient* Actions() noexcept { return actions_.Get(host_); }
+    StagingClient* Staging() noexcept { return staging_.Get(host_); }
+    UiMountClient* UiMount() noexcept { return ui_mount_.Get(host_); }
+    UiDataClient* UiData() noexcept { return ui_data_.Get(host_); }
+    UiEventsClient* UiEvents() noexcept { return ui_events_.Get(host_); }
+    UiModelClient* UiModel() noexcept { return ui_model_.Get(host_); }
+    DiagnosticsClient* Diagnostics() noexcept { return diagnostics_.Get(host_); }
+    ResourcesClient* Resources() noexcept { return resources_.Get(host_); }
+    DecoratorsClient* Decorators() noexcept { return decorators_.Get(host_); }
+    SidebarClient* Sidebar() noexcept { return sidebar_.Get(host_); }
+    AiToolsClient* AiTools() noexcept { return ai_tools_.Get(host_); }
+    CommandsClient* Commands() noexcept { return commands_client_ ? &*commands_client_ : nullptr; }
 
     // Worker-safe: runs fn on the UI thread later (dropped after stop).
     PulseStatus Post(std::function<void()> fn) {
@@ -489,6 +516,14 @@ public:
         for (auto& c : commands_) if (c->id == id) return &c->handle;
         return nullptr;
     }
+    // Pre-popup dynamic context menu hook (needs pulse.commands V3). One provider per package; removed on stop.
+    PulseStatus SetMenuProvider(MenuProviderFn fn) {
+        if (!active_) return PULSE_ERROR_STATE;
+        if (!commands_client_ || !commands_client_->SupportsV3()) return PULSE_ERROR_UNAVAILABLE;
+        menu_provider_.Reset();
+        return commands_client_->RegisterMenuProvider(std::move(fn), menu_provider_);
+    }
+    void ClearMenuProvider() noexcept { menu_provider_.Reset(); }
 
     // ---- feedback ----
     PulseStatus Toast(std::string_view text, Tone tone = Tone::Info, std::string_view detail = {}) {
@@ -711,6 +746,17 @@ public:
         if (st == PULSE_OK) previews_.emplace_back(std::string(extension), std::move(provider));
         return st;
     }
+    // V2 interactive preview provider: receives declared UI_MODEL commands on the UI thread.
+    PulseStatus AddInteractivePreview(std::string_view extension, PreviewFn fn, PreviewCommandFn on_command,
+                                      uint32_t flags = 0) {
+        if (!active_) return PULSE_ERROR_STATE;
+        if (!preview_) return PULSE_ERROR_UNAVAILABLE;
+        RemovePreview(extension);
+        PreviewClient::Provider provider;
+        const PulseStatus st = preview_->RegisterInteractive(extension, std::move(fn), std::move(on_command), flags, provider);
+        if (st == PULSE_OK) previews_.emplace_back(std::string(extension), std::move(provider));
+        return st;
+    }
     void RemovePreview(std::string_view extension) {
         std::erase_if(previews_, [&](const auto& entry) { return entry.first == extension; });
     }
@@ -735,12 +781,30 @@ public:
 
     // ---- used by PULSE_APP; do not call ----
     PulseStatus StartInternal() {
+        ResetLazyServices();
         PulseDispatchV1 dispatch{};
         if (host_.Query(PULSE_DISPATCH_INTERFACE, PULSE_DISPATCH_VERSION, dispatch) == PULSE_OK)
             queue_ = std::make_unique<DispatchQueue>(dispatch);
+        PulseCommandsV3 v3{};
         PulseCommandsV2 v2{};
-        if (host_.Query(PULSE_COMMANDS_INTERFACE_NAME, PULSE_COMMANDS_VERSION_2, v2) == PULSE_OK) { commands_v2_ = v2; has_v2_ = true; }
-        else (void)host_.Query(PULSE_COMMANDS_INTERFACE_NAME, PULSE_COMMANDS_VERSION_1, commands_v1_);
+        if (host_.Query(PULSE_COMMANDS_INTERFACE_NAME, PULSE_COMMANDS_VERSION_3, v3) == PULSE_OK) {
+            commands_v3_ = v3;
+            has_v3_ = true;
+            commands_v2_ = {sizeof(PulseCommandsV2), PULSE_COMMANDS_VERSION_2, v3.context, v3.register_command,
+                            v3.unregister_command, v3.update_command, v3.set_command_flags};
+            has_v2_ = true;
+            commands_v1_ = {sizeof(PulseCommandsV1), PULSE_COMMANDS_VERSION_1, v3.context, v3.register_command,
+                            v3.unregister_command};
+            commands_client_.emplace(v3);
+        } else if (host_.Query(PULSE_COMMANDS_INTERFACE_NAME, PULSE_COMMANDS_VERSION_2, v2) == PULSE_OK) {
+            commands_v2_ = v2;
+            has_v2_ = true;
+            commands_v1_ = {sizeof(PulseCommandsV1), PULSE_COMMANDS_VERSION_1, v2.context, v2.register_command,
+                            v2.unregister_command};
+            commands_client_.emplace(v2);
+        } else if (host_.Query(PULSE_COMMANDS_INTERFACE_NAME, PULSE_COMMANDS_VERSION_1, commands_v1_) == PULSE_OK) {
+            commands_client_.emplace(commands_v1_);
+        }
         PulseTasksV1 tasks{};
         if (host_.Query(PULSE_TASKS_INTERFACE_NAME, PULSE_TASKS_VERSION_1, tasks) == PULSE_OK) tasks_ = std::make_unique<TaskGroup>(tasks);
         workbench_ = WorkbenchClient::TryQuery(host_);
@@ -781,13 +845,21 @@ public:
         context_subs_.clear();
         file_subs_.clear();
         previews_.clear();      // retries briefly while a provider call drains
+        menu_provider_.Reset();
         commands_.clear();
+        commands_client_.reset();
+        commands_v1_ = {};
+        commands_v2_ = {};
+        commands_v3_ = {};
+        has_v2_ = false;
+        has_v3_ = false;
         dialog_.Close();
         ClosePage();
         locale_sub_.Reset();
         settings_.Close();
         if (tasks_) { try { tasks_->CancelAll(); tasks_->Collect(); } catch (...) {} }
         if (queue_) queue_->Close();
+        ResetLazyServices();
     }
 
 private:
@@ -966,7 +1038,11 @@ private:
     std::unique_ptr<DispatchQueue> queue_;
     PulseCommandsV1 commands_v1_{};
     PulseCommandsV2 commands_v2_{};
+    PulseCommandsV3 commands_v3_{};
     bool has_v2_ = false;
+    bool has_v3_ = false;
+    std::optional<CommandsClient> commands_client_;
+    CommandsClient::MenuProvider menu_provider_;
     std::vector<std::unique_ptr<CommandEntry>> commands_;
     std::unique_ptr<TaskGroup> tasks_;
     std::optional<WorkbenchClient> workbench_;
@@ -998,9 +1074,69 @@ private:
     std::optional<SettingsPageSpec> page_spec_;
     std::vector<std::pair<std::string, std::function<void()>>> page_handlers_;
     std::vector<std::unique_ptr<Subscription>> page_subs_;
+    template<class Client>
+    class LazyService {
+    public:
+        Client* Get(const Host& host) noexcept {
+            if (!attempted_) {
+                attempted_ = true;
+                client_ = Client::TryQuery(host);
+            }
+            return client_ ? &*client_ : nullptr;
+        }
+        void Reset() noexcept {
+            attempted_ = false;
+            client_.reset();
+        }
+    private:
+        bool attempted_ = false;
+        std::optional<Client> client_;
+    };
+
+    void ResetLazyServices() noexcept {
+        vfs_.Reset();
+        associations_.Reset();
+        tray_.Reset();
+        search_.Reset();
+        shell_.Reset();
+        files_.Reset();
+        directories_.Reset();
+        fileops_.Reset();
+        actions_.Reset();
+        staging_.Reset();
+        ui_mount_.Reset();
+        ui_data_.Reset();
+        ui_events_.Reset();
+        ui_model_.Reset();
+        diagnostics_.Reset();
+        resources_.Reset();
+        decorators_.Reset();
+        sidebar_.Reset();
+        ai_tools_.Reset();
+    }
+
     uint64_t page_id_ = 0;
     PulseUiModelV1 page_model_{};
     PulseUiEventsV1 page_events_{};
+    LazyService<VfsClient> vfs_;
+    LazyService<AssociationsClient> associations_;
+    LazyService<TrayClient> tray_;
+    LazyService<SearchClient> search_;
+    LazyService<ShellClient> shell_;
+    LazyService<FilesClient> files_;
+    LazyService<DirectoriesClient> directories_;
+    LazyService<FileOpsClient> fileops_;
+    LazyService<ActionsClient> actions_;
+    LazyService<StagingClient> staging_;
+    LazyService<UiMountClient> ui_mount_;
+    LazyService<UiDataClient> ui_data_;
+    LazyService<UiEventsClient> ui_events_;
+    LazyService<UiModelClient> ui_model_;
+    LazyService<DiagnosticsClient> diagnostics_;
+    LazyService<ResourcesClient> resources_;
+    LazyService<DecoratorsClient> decorators_;
+    LazyService<SidebarClient> sidebar_;
+    LazyService<AiToolsClient> ai_tools_;
 };
 
 inline PulseStatus CommandBuilder::Run(std::function<void(const Selection&)> handler) {

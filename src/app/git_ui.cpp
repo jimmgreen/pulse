@@ -382,6 +382,7 @@ void FillGitPane(AppState& s, const app::Tab& tab, ui::PaneViewModel& pane) {
     pane.git_marks.reset();
     pane.git_mark_lookup = {};
     pane.git_dir_count_lookup = {};
+    pane.git_column = false;
     pane.git_plain_terms = s.appPrefs.git_plain_terms;
     if (tab.git_root.empty() || tab.current_path.empty() || fs::IsVirtualPath(tab.current_path)) return;
     const std::wstring& root = tab.git_root;
@@ -400,6 +401,20 @@ void FillGitPane(AppState& s, const app::Tab& tab, ui::PaneViewModel& pane) {
 
     pane.git_mark_lookup = app::MakeGitRowLookup(pane.snapshot, status, tab.current_path, root);
     pane.git_dir_count_lookup = app::MakeGitDirCountLookup(pane.snapshot, status, tab.current_path, root);
+    pane.git_column = true;
+}
+
+std::wstring GitRowStateText(const AppState& s, const app::Tab& tab, const std::wstring& path, bool is_dir) {
+    if (tab.git_root.empty() || path.empty()) return {};
+    const auto status = app::GitStatusFor(tab.git_root);
+    if (!status || status->changed == 0) return {};
+    std::wstring rel_lower, rel_slash;
+    if (!ExtractRelativeGitPath(tab.git_root, path, rel_lower, rel_slash)) return {};
+    const GitMark mark = app::GitMarkFor(*status, rel_lower, is_dir);
+    if (mark == GitMark::None) return {};
+    (void)s;
+    return is_dir ? ui::GitDirBadgeText(mark, app::GitDirChangeCount(*status, rel_lower), true)
+                  : ui::GitMarkLabel(mark, true);
 }
 
 void AppendGitStatusText(const AppState& s, const app::Tab& tab, std::wstring& text) {

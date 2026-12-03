@@ -1,5 +1,6 @@
 #include "nt_directory_record.h"
 #include "drive_kind.h"
+#include "drive_presence.h"
 #include <mutex>
 #include <atomic>
 #include <condition_variable>
@@ -382,6 +383,7 @@ constexpr auto kDriveMediaBudget = std::chrono::milliseconds(2000);
 
 struct DriveMedia {
     std::wstring label;
+    DWORD volume_error = ERROR_SUCCESS;
     uint64_t total = 0;
     uint64_t free = 0;
     bool locked = false;
@@ -409,8 +411,10 @@ DriveMedia QueryDriveMedia(const wchar_t* root) {
         media.remote_fs = IsRemoteLikeFileSystemName(fs_name);
         media.fs_name = fs_name;
     }
-    else
-        media.locked = IsBitLockerLockedError(GetLastError());
+    else {
+        media.volume_error = GetLastError();
+        media.locked = IsBitLockerLockedError(media.volume_error);
+    }
     ULARGE_INTEGER free_bytes{}, total_bytes{};
     if (GetDiskFreeSpaceExW(root, &free_bytes, &total_bytes, nullptr)) {
         media.total = total_bytes.QuadPart;
@@ -451,7 +455,7 @@ std::wstring DriveLabel(wchar_t letter, const std::wstring& volume_label, const 
 // the sidebar ("Label (C:)" or a localized fallback). full_path is set so
 // the app layer can navigate/open without joining parent+name.
 static void EnumerateThisPc(std::vector<DirEntry>& out, const std::atomic<bool>* cancelled) {
-    const DWORD drives = GetLogicalDrives();
+    const DWORD drives = GetLogicalDrives() & ~RemovedDriveLetters();
     auto probe = std::make_shared<DriveMediaProbe>();
     std::array<bool, 26> started{};
     int pending = 0;
@@ -492,6 +496,9 @@ static void EnumerateThisPc(std::vector<DirEntry>& out, const std::atomic<bool>*
         if (!(drives & (1u << i))) continue;
         wchar_t root[4] = { wchar_t(L'A' + i), L':', L'\\', L'\0' };
         const DriveMedia* media = answers[i] ? &*answers[i] : nullptr;
+        const UINT type = GetDriveTypeW(root);
+        if (type == DRIVE_NO_ROOT_DIR || (RemovedDriveLetters() & (1ul << i)) ||
+            (media && EmptyOpticalDrive(type, media->volume_error))) continue;
         DirEntry e;
         e.name = DriveLabel(root[0], media ? media->label : std::wstring(),
                             l10n::Pick(L"本地磁盘", L"Local Disk")) + L" (" + root[0] + L":)";
@@ -499,7 +506,7 @@ static void EnumerateThisPc(std::vector<DirEntry>& out, const std::atomic<bool>*
         e.is_dir = true;
         e.attrs = FILE_ATTRIBUTE_DIRECTORY;
         // Local metadata only (no media access): the UI shows it as the type.
-        e.drive_type = static_cast<uint8_t>(GetDriveTypeW(root));
+        e.drive_type = static_cast<uint8_t>(type);
         e.drive_remote_like = IsRemoteLikeDrive(root) || (media && media->remote_fs);
         // Same figures as the sidebar drive rows; the tile view draws them.
         if (media) {
