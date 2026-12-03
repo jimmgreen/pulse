@@ -10,10 +10,16 @@ constexpr std::wstring_view kBundle = L"\\DialogBridge\\";
 // Release manifest hashes recorded in docs/dialog-takeover-20261110.md.
 constexpr std::string_view kManifest64 = "1cf6021fb89bdc29c9230c4dd9ebcf1180deedab06a90bad5cbea4da433f5e83";
 constexpr std::string_view kManifest32 = "de27d3f7f8ceb9092a3a2a49b5be08c0d5cfab991619f99a50cb00496a977075";
-bool Equal(std::wstring_view a, std::wstring_view b) {
+bool Equal(std::wstring_view a, std::wstring_view b) noexcept {
     return a.size() == b.size() && CompareStringOrdinal(a.data(), static_cast<int>(a.size()),
         b.data(), static_cast<int>(b.size()), TRUE) == CSTR_EQUAL;
 }
+}
+bool IsLegacyDeliveryName(std::wstring_view name) noexcept {
+    return name.size() == kRelease.size() + 32 && Equal(name.substr(0, kRelease.size()), kRelease) &&
+        std::all_of(name.begin() + kRelease.size(), name.end(), [](wchar_t c) {
+            return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f') || (c >= L'A' && c <= L'F');
+        });
 }
 bool InLegacyDeliveryTree(const std::wstring& local, const std::wstring& path) {
     const std::wstring_view p(path);
@@ -30,14 +36,10 @@ bool TryLeaseLegacyDelivery(const std::wstring& local, Architecture arch, const 
     const std::wstring hash(pin.begin(), pin.end());
     const std::wstring leaf = L"\\" + std::wstring(DllNameFor(arch));
     if (suffix.size() != kRelease.size() + 32 + kBundle.size() + hash.size() + leaf.size() ||
-        !Equal(suffix.substr(0, kRelease.size()), kRelease)) return false;
-    suffix.remove_prefix(kRelease.size());
-    if (!std::all_of(suffix.begin(), suffix.begin() + 32, [](wchar_t c) {
-        return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f') || (c >= L'A' && c <= L'F');
-    })) return false;
-    suffix.remove_prefix(32);
+        !IsLegacyDeliveryName(suffix.substr(0, kRelease.size() + 32))) return false;
+    suffix.remove_prefix(kRelease.size() + 32);
     if (!Equal(suffix.substr(0, kBundle.size()), kBundle) ||
-        !Equal(suffix.substr(kBundle.size(), hash.size()), hash) || !Equal(suffix.substr(kBundle.size()+hash.size()), leaf))
+        !Equal(suffix.substr(kBundle.size(), hash.size()), hash) || !Equal(suffix.substr(kBundle.size() + hash.size()), leaf))
         return false;
     return dialog_bundle::VerifyBundle(path.substr(0, path.size() - leaf.size()), pin, lease) == ERROR_SUCCESS;
 }
