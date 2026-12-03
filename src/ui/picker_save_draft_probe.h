@@ -1,4 +1,5 @@
 #pragma once
+#include "../common/picker_user_storage.h"
 
 #include "preview_resource_budget.h"
 #include "../fs/fs_enum.h"
@@ -126,7 +127,7 @@ private:
         if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) result.attributes = data.dwFileAttributes;
         else result.error = GetLastError();
         auto parent = fs::ParentPath(path);
-        if (GetFileAttributesExW(parent.c_str(), GetFileExInfoStandard, &data)) result.parent_attributes = data.dwFileAttributes;
+        picker_user_storage::ReadDirectoryAttributes(parent, result.parent_attributes);
         // Directory READONLY is not a write-permission check. Metadata queries
         // neither open the target's contents nor request placeholder hydration.
         if (result.parent_attributes != INVALID_FILE_ATTRIBUTES && (result.parent_attributes & FILE_ATTRIBUTE_DIRECTORY)) {

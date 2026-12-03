@@ -1739,7 +1739,7 @@ void ExportAsCustomizeTrace(const std::wstring& folder) {
         "Export As enters Pulse V2 dialog without native fallback");
 }
 void SaveNoTestCreate(const std::wstring& folder) {
-    for(bool checkbox : {false,true})for(bool cancel : {false,true}){
+    for(bool checkbox : {false,true})for(bool cancel : {false,true})for(bool with_filter : {false,true}){
         Script state;script=&state;state.folder=folder;state.file=folder+L"\\absent\\export.pdf";
         state.no_test_save=true;state.prominent_group=!checkbox;state.prominent_kind=checkbox?7u:0u;state.missing_veto=cancel;
         auto provider=std::make_shared<FileDialogInprocessProvider>();provider->module_lifetime=std::make_shared<int>(1);provider->allow_unverified_proof=true;
@@ -1751,13 +1751,25 @@ void SaveNoTestCreate(const std::wstring& folder) {
         ComPtr<IFileSaveDialog> save;Check(CreateIsolatedDialog(DialogFactory::Save,services,IID_PPV_ARGS(&save))==S_OK,"isolated no-test-create Save");if(!save)continue;
         ComPtr<IShellItem> initial;SHCreateItemFromParsingName(folder.c_str(),nullptr,IID_PPV_ARGS(&initial));
         COMDLG_FILTERSPEC filter{L"PDF",L"*.pdf"};
-        Check(save->SetDefaultExtension(L"pdf")==S_OK&&save->SetFileTypes(1,&filter)==S_OK&&save->SetFileName(L"export.pdf")==S_OK&&
+        Check(save->SetDefaultExtension(L"pdf")==S_OK&&(!with_filter||save->SetFileTypes(1,&filter)==S_OK)&&save->SetFileName(L"export.pdf")==S_OK&&
             save->SetOptions(0x1000au)==S_OK&&save->SetFolder(initial.Get())==S_OK,"exact no-test-create Save configuration");
         ComPtr<IFileDialogCustomize> custom;save.As(&custom);
         if(checkbox)Check(custom->AddCheckButton(1047,L"Option",FALSE)==S_OK&&custom->MakeProminent(1047)==S_OK,"Save prominent standalone checkbox captured");
         else Check(custom->StartVisualGroup(1047,L"Group")==S_OK&&custom->AddPushButton(1048,L"Action")==S_OK&&custom->EndVisualGroup()==S_OK&&custom->MakeProminent(1047)==S_OK,"Save prominent group captured");
         SinkState observed;ComPtr<IFileDialogEvents> sink;sink.Attach(new Sink(observed));save->Advise(sink.Get(),&observed.cookie);
+        show_action = [&] {
+            UINT index = 999;
+            Check(save->GetFileTypeIndex(&index) == S_OK && index == (with_filter ? 1u : 0u),
+                "active Save distinguishes no filter from its first explicit type");
+        };
         Check(save->Show(nullptr)==(cancel?HRESULT_FROM_WIN32(ERROR_CANCELLED):S_OK)&&!native_calls&&state.shown==1&&observed.calls==(cancel?2u:1u),"Save missing-parent accept or veto cancellation remains bridged");
+        show_action = {};
+        UINT index = 999;
+        const HRESULT type_result = save->GetFileTypeIndex(&index);
+        const bool close_before_selection = cancel && with_filter;
+        Check(type_result == (close_before_selection ? E_UNEXPECTED : S_OK) &&
+            index == (with_filter && !cancel ? 1u : 0u),
+            "completed Save reports only a committed explicit type");
         ComPtr<IShellItem> result;PWSTR path=nullptr;const HRESULT got=save->GetResult(&result);
         if(cancel)Check(FAILED(got)&&!result,"cancelled Save exposes no stale result");
         else Check(got==S_OK&&result&&result->GetDisplayName(SIGDN_FILESYSPATH,&path)==S_OK&&path&&state.file==path,"accepted Save missing-parent result exact");

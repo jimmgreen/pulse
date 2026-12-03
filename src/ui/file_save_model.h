@@ -48,7 +48,7 @@ struct LocalSaveDraft {
         return state == LocalSaveDraftState::Ready || state == LocalSaveDraftState::EditableName;
     }
 };
-bool NormalizeLocalSaveDirectory(std::wstring_view path, std::wstring& normalized);
+bool NormalizeSaveDirectory(std::wstring_view path, std::wstring& normalized);
 LocalSaveDraft PrepareLocalSaveDraft(const SaveTargetRequest& request);
 
 bool UsesSaveNameMask(const std::vector<PickerFilter>& filters);

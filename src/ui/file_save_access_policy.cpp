@@ -1,4 +1,5 @@
 #include "file_save_access_policy.h"
+#include "../common/picker_user_storage.h"
 #include <algorithm>
 #include <array>
 #include <cwchar>
@@ -23,7 +24,9 @@ struct Handle {
         return CloseHandle(closing) ? ERROR_SUCCESS : GetLastError();
     }
 };
-std::wstring Native(const std::wstring& path) { return L"\\\\?\\" + path; }
+std::wstring Native(const std::wstring& path) {
+    return path.starts_with(L"\\\\") ? L"\\\\?\\UNC\\" + path.substr(2) : L"\\\\?\\" + path;
+}
 DWORD Cancelled(const std::function<bool()>& fn) noexcept {
     try { return fn && fn() ? ERROR_CANCELLED : ERROR_SUCCESS; }
     catch (...) { return ERROR_UNHANDLED_EXCEPTION; }
@@ -46,14 +49,15 @@ DWORD SamePath(HANDLE handle, const std::wstring& path) {
     const DWORD n = GetFinalPathNameByHandleW(handle, name.data(), static_cast<DWORD>(name.size()), FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
     if (!n) return GetLastError();
     if (n >= name.size()) return ERROR_FILENAME_EXCED_RANGE;
-    const wchar_t* actual = name.data();
-    if (wcsncmp(actual, L"\\\\?\\", 4) == 0) actual += 4;
-    return CompareStringOrdinal(actual, -1, path.c_str(), -1, TRUE) == CSTR_EQUAL ? ERROR_SUCCESS : ERROR_NOT_SUPPORTED;
+    return picker_user_storage::SamePath(path, std::wstring_view(name.data(), n)) ? ERROR_SUCCESS : ERROR_NOT_SUPPORTED;
 }
-DWORD Scope(const std::wstring& path) {
-    if (path.size() < 3 || !((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) ||
-        path[1] != L':' || path[2] != L'\\' || path.find(L':', 2) != path.npos) return ERROR_NOT_SUPPORTED;
-    return GetDriveTypeW(path.substr(0, 3).c_str()) == DRIVE_FIXED ? ERROR_SUCCESS : ERROR_NOT_SUPPORTED;
+DWORD Scope(const std::wstring& path, picker_user_storage::Path& storage) {
+    if (!picker_user_storage::Parse(path, storage) || storage.value != path) return ERROR_NOT_SUPPORTED;
+    return storage.unc || GetDriveTypeW(storage.root.c_str()) == DRIVE_FIXED ? ERROR_SUCCESS : ERROR_NOT_SUPPORTED;
+}
+size_t NextParentEnd(const std::wstring& parent, size_t end) {
+    const auto next = parent.find(L'\\', end + (parent[end] == L'\\' ? 1 : 0));
+    return next == parent.npos ? parent.size() : next;
 }
 // Attribute-only opens do not participate in normal sharing checks. Request
 // actual directory read access while withholding write/delete sharing, retaining
@@ -61,8 +65,9 @@ DWORD Scope(const std::wstring& path) {
 DWORD GuardParents(const SaveConfirmationSnapshot& snapshot, std::vector<Handle>& guards,
                    const std::function<bool()>& cancelled, bool require_unencrypted) {
     const auto& parent = snapshot.Parent();
-    DWORD error = Scope(parent); if (error) return error;
-    for (size_t end = 3;;) {
+    picker_user_storage::Path storage;
+    DWORD error = Scope(parent, storage); if (error) return error;
+    for (size_t end = storage.root_length;; end = NextParentEnd(parent, end)) {
         if ((error = Cancelled(cancelled))) return error;
         const auto path = parent.substr(0, end);
         Handle handle(CreateFileW(Native(path).c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
@@ -76,14 +81,14 @@ DWORD GuardParents(const SaveConfirmationSnapshot& snapshot, std::vector<Handle>
         if (end == parent.size() && identity != snapshot.ParentIdentity()) return ERROR_FILE_INVALID;
         guards.push_back(std::move(handle));
         if (end == parent.size()) break;
-        const auto next = parent.find(L'\\', end + (end == 3 ? 0 : 1));
-        end = next == parent.npos ? parent.size() : next;
     }
     return ERROR_SUCCESS;
 }
 DWORD RecheckParents(const SaveConfirmationSnapshot& snapshot, const std::vector<Handle>& guards, bool require_unencrypted) {
     const auto& parent = snapshot.Parent();
-    size_t end = 3;
+    picker_user_storage::Path storage;
+    if (!picker_user_storage::Parse(parent, storage)) return ERROR_NOT_SUPPORTED;
+    size_t end = storage.root_length;
     for (const auto& guard : guards) {
         const DWORD path_error = SamePath(guard.value, parent.substr(0, end));
         if (path_error) return path_error == ERROR_NOT_SUPPORTED ? ERROR_FILE_INVALID : path_error;
@@ -103,8 +108,7 @@ DWORD RecheckParents(const SaveConfirmationSnapshot& snapshot, const std::vector
             if (const DWORD rejected = ValidateSaveAccessAttributes(attributes, require_unencrypted)) return rejected;
             return ERROR_SUCCESS;
         }
-        const auto next = parent.find(L'\\', end + (end == 3 ? 0 : 1));
-        end = next == parent.npos ? parent.size() : next;
+        end = NextParentEnd(parent, end);
     }
     return ERROR_INVALID_HANDLE;
 }
@@ -129,7 +133,8 @@ SaveAccessResult ValidateLocalSaveAccessV1(const SaveConfirmationSnapshot& snaps
     SaveAccessResult result;
     try {
         result.path = snapshot.Path(); result.parent_identity = snapshot.ParentIdentity();
-        result.error = Scope(result.path); if (result.error) return result;
+        picker_user_storage::Path storage;
+        result.error = Scope(result.path, storage); if (result.error) return result;
         std::vector<Handle> guards;
         result.error = GuardParents(snapshot, guards, cancelled, require_unencrypted); if (result.error) return result;
         result.stage = SaveAccessStage::Revalidation;

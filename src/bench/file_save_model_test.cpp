@@ -1,5 +1,6 @@
 #include "../ui/file_save_model.h"
 #ifdef PULSE_SAVE_PATH_PIPELINE_TEST
+#include "../common/picker_user_storage.h"
 #include "../ui/file_save_access_policy.h"
 #endif
 
@@ -111,7 +112,24 @@ int PathTargetsTest() {
             "path parsing never grants no-test or caller-access flags");
     }
 #ifdef PULSE_SAVE_PATH_PIPELINE_TEST
-    const auto root = std::filesystem::absolute(std::filesystem::path(L"bench_data") /
+    std::filesystem::path fixture_base = L"bench_data";
+    constexpr auto unc_fixture = L"PULSE_TEST_SAVE_UNC_FIXTURE";
+    if (const DWORD units = GetEnvironmentVariableW(unc_fixture, nullptr, 0)) {
+        std::wstring path(units, L'\0');
+        const DWORD length = GetEnvironmentVariableW(unc_fixture, path.data(), units);
+        path.resize(length < units ? length : 0);
+        pulse::picker_user_storage::Path storage;
+        if (!pulse::picker_user_storage::Parse(path, storage) || !storage.unc || !std::filesystem::is_directory(path)) {
+            Check(false, "UNC fixture must be an existing shared directory");
+            return 1;
+        }
+        SaveTargetRequest share_root;
+        share_root.directory = storage.root;
+        share_root.filename = L"pulse-probe-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".txt";
+        Check(ValidateSaveTarget(share_root).state == S::Ready, "share root supports save metadata without creating a file");
+        fixture_base = std::move(path);
+    }
+    const auto root = std::filesystem::absolute(fixture_base /
         (L"save-path-target-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64())));
     const auto child = root / L"child", guarded = root / L"guarded", moved = root / L"old-guarded";
     const auto existing = root / L"existing.txt", previous = root / L"old-existing.txt";
@@ -129,6 +147,7 @@ int PathTargetsTest() {
         "absolute target captures normal parent identity, without granting no-test");
     if (captured.snapshot) {
         const auto access = ValidateLocalSaveAccessV1(*captured.snapshot);
+        if (access.error) std::printf("Save access error=%lu stage=%u\n", access.error, static_cast<unsigned>(access.stage));
         Check(access.state == SaveAccessState::Ready && access.cleanup == SaveAccessCleanup::Confirmed &&
               !std::filesystem::exists(child / L"new.txt"),
             "ordinary absolute new target still performs access probe and confirmed cleanup");
