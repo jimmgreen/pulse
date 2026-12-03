@@ -1,11 +1,13 @@
 #include "app_internal.h"
 #include "../ui/ui_renderer_internal.h"
+#include "../ui/typography.h"
 #include <filesystem>
 #include <fstream>
 
 #ifdef PULSE_WITH_SELFTEST
 using namespace pulse;
 void Render(pulse::AppState&);
+
 int RunSettingsInteractionTest(AppState& s,const wchar_t* output) {
     using H=ui::HitTestResult;using I=l10n::StringId;
     std::ofstream log{std::filesystem::path(output)};int failures=0;
@@ -69,6 +71,40 @@ int RunSettingsInteractionTest(AppState& s,const wchar_t* output) {
     vm=BuildVm(s,false);
     log<<"search page="<<vm.settings_page<<" expanded="<<s.settingsExpanded<<" scroll="<<s.settings.scroll()<<std::endl;
     check(vm.settings_page==0 && s.settings.scroll()>0,"settings search opens the option's page and scrolls to it");
+    OpenSettingsTab(s,0);s.settingsExpanded=0;
+    {
+        auto vm0=BuildVm(s,false);
+        const float w=static_cast<float>(s.compositor.Width()),h=static_cast<float>(s.compositor.Height());
+        s.settings.SetScroll(s.renderer.SettingsDestinationOffset(vm0,static_cast<int>(I::SettingsUiFontFamily),w,h),
+            s.renderer.SettingsMaxScroll(vm0,w,h));
+    }
+    H font;font.region=H::SettingsDropdown;font.index=7;
+    const auto fonts=ui::typography::UiFontFamilies(s.compositor.DwriteFactory());
+    std::wstring chosen_font;
+    if(fonts.size()>1) chosen_font=fonts[1].family;
+    check(!chosen_font.empty(),"interface font picker lists an installed family");
+    auto select_font=[&](const std::wstring& query) {
+        EnsureMenu(s);
+        s.menu->SetInitialFilterText(L"");
+        static std::wstring filter_text;
+        filter_text=query;
+        SetTimer(s.hwnd,0x5347,10,[](HWND hwnd,UINT,UINT_PTR id,DWORD) {
+            KillTimer(hwnd,id);
+            SetWindowTextW(GetFocus(),filter_text.c_str());
+            PostThreadMessageW(GetCurrentThreadId(),WM_KEYDOWN,VK_DOWN,0);
+            PostThreadMessageW(GetCurrentThreadId(),WM_KEYDOWN,VK_RETURN,0);
+        });
+        HandleSettingsControl(s,font);
+    };
+    if(!chosen_font.empty()) {
+        select_font(chosen_font);
+        check(s.appPrefs.ui_font_family==chosen_font &&
+              ui::typography::UiFontFamily()==chosen_font,
+            "interface font dropdown applies the chosen family immediately");
+        select_font(L"system default");
+        check(s.appPrefs.ui_font_family.empty() && ui::typography::UiFontFamily().empty(),
+            "interface font dropdown restores the system default");
+    }
     OpenSettingsTab(s,2);s.settings.SetScroll(0,0);
     H expand;expand.region=H::SettingsDisclosure;expand.index=8;
     const bool group_on=s.ctxMenuPrefs.GroupEnabled(ipc::CtxMenuGroup::Software);

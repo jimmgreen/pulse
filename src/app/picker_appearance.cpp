@@ -76,6 +76,7 @@ PickerAppearanceSnapshot PickerAppearanceFromPrefs(const AppPrefs& prefs) {
     value.accent_follow_system = prefs.accent_follow_system;
     value.language = prefs.language;
     value.ui_font_scale = prefs.ui_font_scale;
+    value.ui_font_family = prefs.ui_font_family;
     value.text_render = prefs.text_render;
     value.row_height = prefs.row_height;
     value.selection_outline = prefs.list_selection_outline;
@@ -116,6 +117,7 @@ bool ParsePickerAppearanceJson(const std::wstring& json, PickerAppearanceSnapsho
     }
     value.frame_transparency = Integer(json, L"frame_transparency", 10);
     value.ui_font_scale = Integer(json, L"ui_font_scale", 100);
+    value.ui_font_family = pulse::json::ExtractString(json, L"ui_font_family");
     value.text_render = Integer(json, L"text_render", 0);
     value.row_height = Integer(json, L"row_height", 34);
     value.selection_outline = pulse::json::ExtractBool(json, L"list_selection_outline", false);
@@ -181,8 +183,9 @@ PickerAppearanceReadResult ReadUserPickerAppearanceReadOnly() noexcept {
     } catch (const std::bad_alloc&) { return Failure(ERROR_NOT_ENOUGH_MEMORY); }
     catch (...) { return Failure(ERROR_INVALID_DATA); }
 }
-void RefreshPickerListPreferences(PickerAppearanceSnapshot& session, const PickerAppearanceReadResult& latest) noexcept {
+void RefreshPickerShowPreferences(PickerAppearanceSnapshot& session, const PickerAppearanceReadResult& latest) {
     if (latest.status == PickerAppearanceReadStatus::Failed) return;
+    session.ui_font_family = latest.snapshot.ui_font_family;
     session.show_hidden_files = latest.snapshot.show_hidden_files;
     session.show_protected_os_files = latest.snapshot.show_protected_os_files;
     session.show_file_extensions = latest.snapshot.show_file_extensions;

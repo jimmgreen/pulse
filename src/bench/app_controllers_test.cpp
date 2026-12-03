@@ -2517,6 +2517,28 @@ int wmain(int argc, wchar_t** argv) {
     passed &= Report("settings UI controller routes preference commands",
         prefs.window_effect == (mica_alt_supported ? L"mica-alt" : before_mica_alt) && prefs.row_height == 28 &&
         prefs.accent_rgb == L"2468AC" && applied_effects == 8 + (mica_changed ? 1 : 0) + (mica_alt_changed ? 1 : 0));
+    const int effects_before_font = applied_effects;
+    last_effect = SettingsEffect::None;
+    settings_ui.UiFontFamily(L"Pulse Test Font");
+    passed &= Report("interface font uses the stored family and requests a typography rebuild",
+        prefs.ui_font_family == L"Pulse Test Font" && HasEffect(last_effect, SettingsEffect::UiFontFamily) &&
+        applied_effects == effects_before_font + 1);
+    settings_ui.UiFontFamily(L"Pulse Test Font");
+    passed &= Report("reselecting the same interface font does not rebuild typography",
+        applied_effects == effects_before_font + 1);
+    settings_ui.UiFontFamily(L"");
+    passed &= Report("system default interface font clears the family and rebuilds",
+        prefs.ui_font_family.empty() && HasEffect(last_effect, SettingsEffect::UiFontFamily) &&
+        applied_effects == effects_before_font + 2);
+    pulse::app::AppPrefs font_prefs;
+    passed &= Report("preferences without an interface font keep the system default",
+        font_prefs.FromJson(L"{}") && font_prefs.ui_font_family.empty());
+    font_prefs.ui_font_family = L"Pulse Test Font";
+    prefs.ui_font_family = L"Pulse Test Font";
+    passed &= Report("interface font survives a preferences round trip",
+        font_prefs.FromJson(prefs.ToJson()) && font_prefs.ui_font_family == L"Pulse Test Font" &&
+        prefs.ToJson().find(L"\"ui_font_family\":\"Pulse Test Font\"") != std::wstring::npos);
+    prefs.ui_font_family.clear();
     const int effects_before_none = applied_effects;
     settings_ui.WindowEffect(L"none");
     passed &= Report("settings no-material choice remains available on unsupported systems",

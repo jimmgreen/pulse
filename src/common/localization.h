@@ -6675,6 +6675,12 @@ enum class StringId : UINT {
     QuickPreviewUnavailableHint = IDS_QUICK_PREVIEW_UNAVAILABLE_HINT,
     StoreSwitchToStoreBuild = IDS_STORE_SWITCH_TO_STORE_BUILD,
     StoreInstallStoreBuild = IDS_STORE_INSTALL_STORE_BUILD,
+    SettingsUiFontFamily = IDS_SETTINGS_UI_FONT_FAMILY,
+    SettingsUiFontFamilyDesc = IDS_SETTINGS_UI_FONT_FAMILY_DESC,
+    UiFontSystemDefault = IDS_UI_FONT_SYSTEM_DEFAULT,
+    UiFontSearchPlaceholder = IDS_UI_FONT_SEARCH_PLACEHOLDER,
+    UiFontNoMatch = IDS_UI_FONT_NO_MATCH,
+    UiFontMissingDesc = IDS_UI_FONT_MISSING_DESC,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

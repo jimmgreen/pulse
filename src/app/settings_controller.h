@@ -42,6 +42,8 @@ enum class SettingsEffect : uint32_t {
     MenuMaterial = 1u << 14,
     SearchSwitch = 1u << 15,
     ShelfWatcher = 1u << 16,
+    // Rebuild text formats and native edit fonts for a newly chosen UI family.
+    UiFontFamily = 1u << 17,
 };
 
 constexpr SettingsEffect operator|(SettingsEffect left, SettingsEffect right) noexcept {
@@ -289,6 +291,9 @@ public:
     void HomeFolder(int action);
     void TextRendering(int index);
     void UiFontSize(int index);   // 0 small 90%, 1 default 100%, 2 large 112%, 3 larger 125%
+    // Interface font: empty restores the language default. Values come from
+    // typography::UiFontFamilies(), so they are family names DirectWrite knows.
+    void UiFontFamily(std::wstring_view family);
     void TrayIconSize(int index);
     void ShelfShakeSensitivity(int index);
     void ShelfSummonPosition(int index);

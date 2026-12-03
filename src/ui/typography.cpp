@@ -7,10 +7,13 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cwchar>
+#include <cwctype>
 #include <functional>
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace pulse::ui::typography {
 namespace {
@@ -19,6 +22,15 @@ std::mutex g_fallback_mutex;
 IDWriteFactory2* g_fallback_factory = nullptr;
 IDWriteFontFallback* g_fallback = nullptr;
 bool g_fallback_traditional = false;
+
+std::mutex g_family_mutex;
+std::wstring g_ui_font_family;
+
+std::mutex g_font_list_mutex;
+IDWriteFactory2* g_font_list_factory = nullptr;
+pulse::l10n::Language g_font_list_language = pulse::l10n::Language::EnUS;
+bool g_font_list_ready = false;
+std::vector<UiFontChoice> g_font_list;
 
 bool TraditionalChinese() noexcept {
     return pulse::l10n::effective_language() == pulse::l10n::Language::ZhTW;
@@ -46,7 +58,35 @@ bool FamilyExists(IDWriteFactory2* factory, const wchar_t* family) {
     return SUCCEEDED(result) && exists;
 }
 
-const wchar_t* ResolveFamily(IDWriteFactory2* factory, FontRole role) {
+int CALLBACK CountGdiFamilyProc(const LOGFONTW*, const TEXTMETRICW*, DWORD, LPARAM data) {
+    ++*reinterpret_cast<int*>(data);
+    return 1;
+}
+
+// GDI echoes the requested face name even when it substitutes another font, so
+// CreateFontW alone cannot tell an uninstalled family from an installed one.
+bool GdiFamilyExists(const wchar_t* family) {
+    if (!family || !*family || wcslen(family) >= LF_FACESIZE) return false;
+    LOGFONTW query{};
+    query.lfCharSet = DEFAULT_CHARSET;
+    wcscpy_s(query.lfFaceName, family);
+    HDC dc = GetDC(nullptr);
+    if (!dc) return false;
+    int count = 0;
+    EnumFontFamiliesExW(dc, &query, CountGdiFamilyProc, reinterpret_cast<LPARAM>(&count), 0);
+    ReleaseDC(nullptr, dc);
+    return count > 0;
+}
+
+const wchar_t* LanguageTextFamily() noexcept {
+    switch (pulse::l10n::effective_language()) {
+    case pulse::l10n::Language::ZhCN: return L"Microsoft YaHei UI";
+    case pulse::l10n::Language::ZhTW: return L"Microsoft JhengHei UI";
+    default: return L"Segoe UI Variable Text";
+    }
+}
+
+std::wstring ResolveFamily(IDWriteFactory2* factory, FontRole role) {
     const bool traditional = TraditionalChinese();
     // Taiwan glyph forms; YaHei only if JhengHei is missing.
     const wchar_t* const text_tw[] = {
@@ -72,6 +112,17 @@ const wchar_t* ResolveFamily(IDWriteFactory2* factory, FontRole role) {
     case FontRole::Icon: candidates = icons; break;
     case FontRole::Monospace: candidates = traditional ? mono_tw : mono; break;
     default: candidates = traditional ? text_tw : text_en; break;
+    }
+    // Settings > Interface font applies to prose and headings, never to glyph
+    // icons or code. A family removed after it was selected falls through to
+    // the language cascade instead of failing every CreateTextFormat.
+    if (role == FontRole::Text || role == FontRole::Display) {
+        std::wstring chosen;
+        {
+            std::lock_guard lock(g_family_mutex);
+            chosen = g_ui_font_family;
+        }
+        if (!chosen.empty() && FamilyExists(factory, chosen.c_str())) return chosen;
     }
     for (size_t i = 0; candidates[i]; ++i) {
         if (FamilyExists(factory, candidates[i])) return candidates[i];
@@ -145,11 +196,27 @@ bool HasIconFont(IDWriteFactory2* factory) {
 }
 
 const wchar_t* PreferredTextFamily() noexcept {
-    switch (pulse::l10n::effective_language()) {
-    case pulse::l10n::Language::ZhCN: return L"Microsoft YaHei UI";
-    case pulse::l10n::Language::ZhTW: return L"Microsoft JhengHei UI";
-    default: return L"Segoe UI Variable Text";
+    return LanguageTextFamily();
+}
+
+void SetUiFontFamily(std::wstring family) {
+    {
+        std::lock_guard lock(g_family_mutex);
+        if (g_ui_font_family == family) return;
+        g_ui_font_family = std::move(family);
     }
+    g_generation.fetch_add(1, std::memory_order_relaxed);
+}
+
+std::wstring UiFontFamily() {
+    std::lock_guard lock(g_family_mutex);
+    return g_ui_font_family;
+}
+
+bool IsUiFontFamilyInstalled(IDWriteFactory2* factory, std::wstring_view family) {
+    if (family.empty()) return false;
+    const std::wstring name(family);
+    return FamilyExists(factory, name.c_str());
 }
 
 HRESULT CreateTextFormat(IDWriteFactory2* factory, const TextFormatSpec& spec,
@@ -157,15 +224,161 @@ HRESULT CreateTextFormat(IDWriteFactory2* factory, const TextFormatSpec& spec,
     if (!format) return E_POINTER;
     *format = nullptr;
     if (!factory || spec.size <= 0.0f) return E_INVALIDARG;
-    const wchar_t* family = ResolveFamily(factory, spec.role);
+    const std::wstring family = ResolveFamily(factory, spec.role);
     const wchar_t* locale = spec.role == FontRole::Icon ? L"en-US" : LocaleName();
     const float size = spec.role == FontRole::Icon ? spec.size : spec.size * UiFontScale();
     const HRESULT result = factory->CreateTextFormat(
-        family, nullptr, spec.weight, spec.style, spec.stretch, size, locale, format);
+        family.c_str(), nullptr, spec.weight, spec.style, spec.stretch, size, locale, format);
     if (SUCCEEDED(result) && *format && spec.role != FontRole::Icon) {
         ApplyFallbackInternal(factory, *format);
     }
     return result;
+}
+
+namespace {
+
+std::wstring LocalizedName(IDWriteLocalizedStrings* names, const wchar_t* locale) {
+    if (!names || !locale || !*locale) return {};
+    UINT32 index = 0;
+    BOOL exists = FALSE;
+    if (FAILED(names->FindLocaleName(locale, &index, &exists)) || !exists) return {};
+    UINT32 length = 0;
+    if (FAILED(names->GetStringLength(index, &length)) || length == 0) return {};
+    std::wstring text(static_cast<size_t>(length) + 1, L'\0');
+    if (FAILED(names->GetString(index, text.data(), length + 1))) return {};
+    text.resize(length);
+    return text;
+}
+
+std::wstring FirstLocalizedName(IDWriteLocalizedStrings* names) {
+    if (!names || names->GetCount() == 0) return {};
+    UINT32 length = 0;
+    if (FAILED(names->GetStringLength(0, &length)) || length == 0) return {};
+    std::wstring text(static_cast<size_t>(length) + 1, L'\0');
+    if (FAILED(names->GetString(0, text.data(), length + 1))) return {};
+    text.resize(length);
+    return text;
+}
+
+bool LooksLikeSymbolFamily(const std::wstring& name) {
+    static const wchar_t* const kMarkers[] = {
+        L"wingdings", L"webdings", L"marlett", L"symbol", L"icons", L"mdl2", L"emoji",
+    };
+    std::wstring lower = name;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+    for (const wchar_t* marker : kMarkers) {
+        if (lower.find(marker) != std::wstring::npos) return true;
+    }
+    return false;
+}
+
+int PreferredFamilyRank(const std::wstring& family) {
+    static const wchar_t* const kPreferred[] = {
+        L"Microsoft YaHei UI", L"Microsoft YaHei",
+        L"Microsoft JhengHei UI", L"Microsoft JhengHei",
+        L"Segoe UI Variable Text", L"Segoe UI Variable Display", L"Segoe UI",
+        L"PingFang SC", L"Noto Sans SC", L"Source Han Sans SC",
+        L"Noto Sans TC", L"Source Han Sans TC",
+    };
+    for (size_t i = 0; i < ARRAYSIZE(kPreferred); ++i) {
+        if (_wcsicmp(family.c_str(), kPreferred[i]) == 0) return static_cast<int>(i);
+    }
+    return 1000;
+}
+
+} // namespace
+
+const std::vector<UiFontChoice>& UiFontFamilies(IDWriteFactory2* factory) {
+    std::lock_guard lock(g_font_list_mutex);
+    const auto language = pulse::l10n::effective_language();
+    if (g_font_list_ready && g_font_list_factory == factory && g_font_list_language == language) {
+        return g_font_list;
+    }
+
+    g_font_list_ready = false;
+    g_font_list.clear();
+    g_font_list.push_back(UiFontChoice{});
+
+    struct Row {
+        UiFontChoice choice;
+        bool han = false;
+        int rank = 1000;
+    };
+    std::vector<Row> rows;
+    IDWriteFontCollection* collection = nullptr;
+    if (factory &&
+        SUCCEEDED(factory->GetSystemFontCollection(&collection, FALSE)) && collection) {
+        std::vector<std::wstring> seen;
+        const UINT32 count = collection->GetFontFamilyCount();
+        for (UINT32 i = 0; i < count; ++i) {
+            IDWriteFontFamily* family = nullptr;
+            if (FAILED(collection->GetFontFamily(i, &family)) || !family) continue;
+            IDWriteLocalizedStrings* names = nullptr;
+            if (FAILED(family->GetFamilyNames(&names)) || !names) {
+                family->Release();
+                continue;
+            }
+            std::wstring value = LocalizedName(names, L"en-us");
+            if (value.empty()) value = FirstLocalizedName(names);
+            std::wstring label = LocalizedName(names, LocaleName());
+            if (label.empty()) label = value;
+            names->Release();
+
+            IDWriteFont* font = nullptr;
+            bool han = false;
+            bool latin = false;
+            if (SUCCEEDED(family->GetFont(0, &font)) && font) {
+                BOOL has = FALSE;
+                if (SUCCEEDED(font->HasCharacter(L'A', &has))) latin = has != FALSE;
+                has = FALSE;
+                if (SUCCEEDED(font->HasCharacter(0x4E2D, &has))) han = has != FALSE;
+                font->Release();
+            }
+            family->Release();
+
+            if (value.empty() || value[0] == L'@') continue;
+            if (!latin && !han) continue;
+            if (LooksLikeSymbolFamily(value)) continue;
+            bool duplicate = false;
+            for (const auto& previous : seen) {
+                if (_wcsicmp(previous.c_str(), value.c_str()) == 0) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (duplicate) continue;
+            seen.push_back(value);
+            rows.push_back(Row{UiFontChoice{value, label}, han, PreferredFamilyRank(value)});
+        }
+        collection->Release();
+    }
+
+    // Chinese-capable families first for a Chinese UI (and Latin-first for an
+    // English one), then well-known UI families, then the rest alphabetically.
+    const bool chinese_ui = language == pulse::l10n::Language::ZhCN ||
+                            language == pulse::l10n::Language::ZhTW;
+    std::stable_sort(rows.begin(), rows.end(), [chinese_ui](const Row& a, const Row& b) {
+        if (a.han != b.han) return chinese_ui ? a.han : !a.han;
+        if (a.rank != b.rank) return a.rank < b.rank;
+        return _wcsicmp(a.choice.label.c_str(), b.choice.label.c_str()) < 0;
+    });
+    for (auto& row : rows) g_font_list.push_back(std::move(row.choice));
+
+    g_font_list_factory = factory;
+    g_font_list_language = language;
+    g_font_list_ready = true;
+    return g_font_list;
+}
+
+std::wstring UiFontFamilyLabel(IDWriteFactory2* factory, std::wstring_view family) {
+    if (family.empty()) return {};
+    const std::wstring wanted(family);
+    const auto& list = UiFontFamilies(factory);
+    for (size_t i = 1; i < list.size(); ++i) {
+        if (_wcsicmp(list[i].family.c_str(), wanted.c_str()) == 0) return list[i].label;
+    }
+    return {};
 }
 
 HRESULT CreateRenderingParams(IDWriteFactory2* factory, HMONITOR monitor,
@@ -261,6 +474,12 @@ void InvalidateCaches() {
         Release(g_fallback);
         g_fallback_factory = nullptr;
     }
+    {
+        std::lock_guard lock(g_font_list_mutex);
+        g_font_list.clear();
+        g_font_list_ready = false;
+        g_font_list_factory = nullptr;
+    }
     g_generation.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -279,14 +498,31 @@ int EditFontPixels(float scale, float dip) noexcept {
 HFONT CreateEditFont(float scale, float dip) {
     // Grayscale like the DirectWrite text (flat pixel geometry), not ClearType.
     const int height = -EditFontPixels(scale, dip);
-    HFONT font = CreateFontW(height, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
-        DEFAULT_PITCH | FF_DONTCARE, PreferredTextFamily());
-    if (!font) {
-        font = CreateFontW(height, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+    const auto make = [height](const wchar_t* family) {
+        return CreateFontW(height, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
-            DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+            DEFAULT_PITCH | FF_DONTCARE, family);
+    };
+    // GDI quietly substitutes a different face when the requested family is
+    // gone. Compare the created face against the request so a font uninstalled
+    // after selection falls back to the language default, matching DWrite.
+    const auto created_as = [](HFONT font, const wchar_t* family) {
+        if (!font || !family || !*family) return false;
+        LOGFONTW actual{};
+        if (GetObjectW(font, static_cast<int>(sizeof(actual)), &actual) == 0) return false;
+        return _wcsicmp(actual.lfFaceName, family) == 0;
+    };
+    const std::wstring chosen = UiFontFamily();
+    HFONT font = nullptr;
+    if (!chosen.empty() && GdiFamilyExists(chosen.c_str())) {
+        font = make(chosen.c_str());
+        if (font && !created_as(font, chosen.c_str())) {
+            DeleteObject(font);
+            font = nullptr;
+        }
     }
+    if (!font) font = make(LanguageTextFamily());
+    if (!font) font = make(L"Segoe UI");
     return font;
 }
 

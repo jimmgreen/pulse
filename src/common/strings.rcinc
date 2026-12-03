@@ -5506,7 +5506,7 @@ BEGIN
     IDS_SZ_TAKE_SUMMARY_DONE "已接管 {count} 种 · 全部完成"
     IDS_SEC_DESC_THEME_COLOR "浅色深色、强调色和窗口材质。"
     IDS_SEC_DESC_BACKGROUND "背景图片和界面的透明程度。"
-    IDS_SEC_DESC_TEXT_LANGUAGE "界面语言、文字渲染和字号。"
+    IDS_SEC_DESC_TEXT_LANGUAGE "界面语言、文字渲染、字号和字体。"
     IDS_SEC_DESC_OPEN_SELECT "鼠标怎么打开文件，怎么选中多项。"
     IDS_SEC_DESC_VISIBLE_ITEMS "隐藏文件、系统文件和文件夹排在哪里。"
     IDS_SEC_DESC_LIST_LOOK "行高、斑马纹、日期写法和各种标记。"
@@ -6665,6 +6665,12 @@ BEGIN
     IDS_QUICK_PREVIEW_UNAVAILABLE_HINT "按 Enter 用默认应用打开"
     IDS_STORE_SWITCH_TO_STORE_BUILD "换成商店版"
     IDS_STORE_INSTALL_STORE_BUILD "安装商店版"
+    IDS_SETTINGS_UI_FONT_FAMILY "界面字体"
+    IDS_SETTINGS_UI_FONT_FAMILY_DESC "选择已安装字体，缺字时使用系统默认；立即生效"
+    IDS_UI_FONT_SYSTEM_DEFAULT "系统默认"
+    IDS_UI_FONT_SEARCH_PLACEHOLDER "搜索字体"
+    IDS_UI_FONT_NO_MATCH "没有匹配的字体"
+    IDS_UI_FONT_MISSING_DESC "所选字体未安装，当前使用系统默认字体。"
 END
 
 LANGUAGE 0x09, 0x01
@@ -12170,7 +12176,7 @@ BEGIN
     IDS_SZ_TAKE_SUMMARY_DONE "{count} taken over · all done"
     IDS_SEC_DESC_THEME_COLOR "Light or dark, the accent and the window material."
     IDS_SEC_DESC_BACKGROUND "A background picture and how see-through the interface is."
-    IDS_SEC_DESC_TEXT_LANGUAGE "Interface language, text rendering and size."
+    IDS_SEC_DESC_TEXT_LANGUAGE "Interface language, text rendering, size and font."
     IDS_SEC_DESC_OPEN_SELECT "How the mouse opens files and selects several."
     IDS_SEC_DESC_VISIBLE_ITEMS "Hidden and system files, and where folders go."
     IDS_SEC_DESC_LIST_LOOK "Row height, stripes, dates and marks."
@@ -13329,6 +13335,12 @@ BEGIN
     IDS_QUICK_PREVIEW_UNAVAILABLE_HINT "Press Enter to open it in its default app"
     IDS_STORE_SWITCH_TO_STORE_BUILD "Switch to store build"
     IDS_STORE_INSTALL_STORE_BUILD "Install store build"
+    IDS_SETTINGS_UI_FONT_FAMILY "Interface font"
+    IDS_SETTINGS_UI_FONT_FAMILY_DESC "Font; missing text falls back. Applies now."
+    IDS_UI_FONT_SYSTEM_DEFAULT "System default"
+    IDS_UI_FONT_SEARCH_PLACEHOLDER "Search fonts"
+    IDS_UI_FONT_NO_MATCH "No matching fonts"
+    IDS_UI_FONT_MISSING_DESC "The selected font is not installed; the system default is in use."
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

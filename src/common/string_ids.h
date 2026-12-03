@@ -6685,5 +6685,11 @@
 #define IDS_QUICK_PREVIEW_UNAVAILABLE_HINT                                               8066
 #define IDS_STORE_SWITCH_TO_STORE_BUILD                                                  8067
 #define IDS_STORE_INSTALL_STORE_BUILD                                                    8068
+#define IDS_SETTINGS_UI_FONT_FAMILY                                                      8069
+#define IDS_SETTINGS_UI_FONT_FAMILY_DESC                                                 8070
+#define IDS_UI_FONT_SYSTEM_DEFAULT                                                       8071
+#define IDS_UI_FONT_SEARCH_PLACEHOLDER                                                   8072
+#define IDS_UI_FONT_NO_MATCH                                                             8073
+#define IDS_UI_FONT_MISSING_DESC                                                         8074
 
 #endif  // PULSE_STRING_IDS_H
