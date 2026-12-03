@@ -271,13 +271,15 @@ SaveTargetResult ResolveSaveTarget(const SaveTargetRequest& request) {
     return result;
 }
 
-bool NormalizeLocalSaveDirectory(std::wstring_view path, std::wstring& normalized) {
+bool NormalizeSaveDirectory(std::wstring_view path, std::wstring& normalized) {
     picker_user_storage::Path parsed;
-    if (path.size() >= 32760 || !ValidText(path) || !picker_user_storage::Parse(path, parsed) || parsed.unc)
+    if (path.size() >= 32760 || !ValidText(path) || !picker_user_storage::Parse(path, parsed))
         return false;
     // Do not change extended-path semantics when the picker removes the prefix.
     const std::wstring_view value(parsed.value);
-    for (size_t start = parsed.root_length; start < value.size();) {
+    size_t start = parsed.root_length;
+    if (start < value.size() && value[start] == L'\\') ++start;
+    for (; start < value.size();) {
         const auto end = value.find(L'\\', start);
         const auto part = value.substr(start, end - start);
         if (part.empty() || part.back() == L'.' || part.back() == L' ' || Reserved(part))
@@ -291,22 +293,16 @@ bool NormalizeLocalSaveDirectory(std::wstring_view path, std::wstring& normalize
 
 LocalSaveDraft PrepareLocalSaveDraft(const SaveTargetRequest& request) {
     LocalSaveDraft plan;
-    if (!NormalizeLocalSaveDirectory(request.directory, plan.directory)) return plan;
+    if (!NormalizeSaveDirectory(request.directory, plan.directory)) return plan;
     plan.state = LocalSaveDraftState::UnsupportedTarget;
     SaveTargetRequest draft = request;
     draft.directory = plan.directory;
     if (draft.filename.empty()) draft.filename = L"pulse-validation";
     const auto target = ResolveSaveTarget(draft);
     if (target.state == SaveTargetState::Resolved) {
-        // An absolute filename can redirect the target away from the initial
-        // folder. Its parent still has to be handled by LocalSaveV1.
         const auto target_parent = std::filesystem::path(target.path).parent_path().wstring();
         std::wstring parent;
-        picker_user_storage::Path parsed;
-        // The existing no-test route does metadata/identity checks only and
-        // already supports UNC targets supplied from a local starting folder.
-        if (NormalizeLocalSaveDirectory(target_parent, parent) ||
-            (request.no_test_file_create && picker_user_storage::Parse(target_parent, parsed) && parsed.unc))
+        if (NormalizeSaveDirectory(target_parent, parent))
             plan.state = LocalSaveDraftState::Ready;
         return plan;
     }
@@ -326,9 +322,9 @@ SaveTargetResult ValidateSaveTarget(const SaveTargetRequest& request) {
     auto result = ResolveSaveTarget(request);
     if (result.state != SaveTargetState::Resolved) return result;
     const auto parent = std::filesystem::path(result.path).parent_path().wstring();
-    const DWORD parent_attributes = GetFileAttributesW(Native(parent).c_str());
-    if (parent_attributes == INVALID_FILE_ATTRIBUTES) {
-        result.error = GetLastError();
+    DWORD parent_attributes = 0;
+    result.error = picker_user_storage::ReadDirectoryAttributes(Native(parent), parent_attributes);
+    if (result.error) {
         result.state = Missing(result.error) ? SaveTargetState::ParentMissing : SaveTargetState::IoError;
         return result;
     }

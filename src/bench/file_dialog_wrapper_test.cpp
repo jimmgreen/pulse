@@ -391,6 +391,43 @@ int main(int argc, char** argv) {
     if (!CreateDirectoryW(folder.c_str(), nullptr)) { CoUninitialize(); return 2; }
     const auto fixture = folder / L"selected.txt";
     std::ofstream(fixture) << "wrapper fixture";
+    if (argc == 2 && std::string_view(argv[1]) == "--save-filter-result") {
+        const auto target = folder / L"Export_\u65e5\u5e38.xlsx";
+        for (const bool with_filter : {false, true}) {
+            Counters counts;
+            counts.result = wire::Status::Accepted;
+            const std::wstring target_path = target.wstring();
+            counts.paths.emplace_back(target_path.begin(), target_path.end());
+            auto services = Services(counts, true);
+            services.prefer_bridge = true;
+            services.save_access_policy = AccessPolicy::LocalSaveV1;
+            auto dialog = Make(services, DialogFactory::Save);
+            const COMDLG_FILTERSPEC filter{L"Excel workbook", L"*.xlsx"};
+            if (!Configure(dialog.Get(), folder, DialogFactory::Save) ||
+                dialog->SetFileName(target.filename().c_str()) != S_OK ||
+                (with_filter && dialog->SetFileTypes(1, &filter) != S_OK)) {
+                Check(false, "configure export save result");
+                continue;
+            }
+            Check(dialog->Show(nullptr) == S_OK && counts.bridge == 1 && counts.native == 0,
+                "accept XLSX path through Pulse");
+            ComPtr<IShellItem> result;
+            PWSTR path = nullptr;
+            Check(dialog->GetResult(&result) == S_OK && result &&
+                result->GetDisplayName(SIGDN_FILESYSPATH, &path) == S_OK && path && target_path == path,
+                "caller gets the exact accepted path");
+            CoTaskMemFree(path);
+            UINT index = 999;
+            const HRESULT got_index = dialog->GetFileTypeIndex(&index);
+            std::cout << "GetFileTypeIndex index=" << index << '\n';
+            Check(got_index == S_OK && index == (with_filter ? 1u : 0u),
+                with_filter ? "explicit filter uses a one-based index" : "no-filter export reports no selected type", got_index);
+        }
+        Check(!std::filesystem::exists(target) && DeleteFileW(fixture.c_str()) && RemoveDirectoryW(folder.c_str()),
+            "isolated export path fixtures cleaned");
+        CoUninitialize();
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--yjk-parameters") {
         std::cout << std::unitbuf; YjkParameters(folder, fixture);
         Check(DeleteFileW(fixture.c_str()) != FALSE && RemoveDirectoryW(folder.c_str()) != FALSE, "YJK parameter fixtures cleaned up");

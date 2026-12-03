@@ -48,6 +48,23 @@ inline bool Parse(std::wstring_view input, Path& output) {
 inline bool SupportedDrive(UINT kind) {
     return kind == DRIVE_FIXED || kind == DRIVE_REMOVABLE || kind == DRIVE_REMOTE;
 }
+inline DWORD ReadDirectoryAttributes(const std::wstring& native, DWORD& attributes) {
+    attributes = GetFileAttributesW(native.c_str());
+    if (attributes != INVALID_FILE_ATTRIBUTES) return ERROR_SUCCESS;
+    const DWORD error = GetLastError();
+    Path path;
+    if (!Parse(native, path) || !path.unc || path.value.size() != path.root_length) return error;
+    // GetFileAttributesW cannot query an SMB share root.
+    const HANDLE handle = CreateFileW(native.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return GetLastError();
+    BY_HANDLE_FILE_INFORMATION info{};
+    const DWORD result = GetFileInformationByHandle(handle, &info) ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(handle);
+    if (!result) attributes = info.dwFileAttributes;
+    return result;
+}
 inline constexpr DWORD kUnsupportedAttributes = FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE | 0x00040000u | 0x00400000u;
 // Callbacks run on the existing picker worker; injection tests never access actual remote media.
 template<class Drive, class Attributes, class Cancelled>

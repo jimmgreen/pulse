@@ -77,8 +77,7 @@ DWORD ProbeFolder(const std::wstring& path, const std::function<bool()>& cancell
     const DWORD admission = picker_user_storage::CheckAncestors(storage, false,
         [](const std::wstring& root) { return GetDriveTypeW(root.c_str()); },
         [](const std::wstring& part, DWORD& attributes) {
-            attributes = GetFileAttributesW(NativePath(part).c_str());
-            return attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : DWORD{ERROR_SUCCESS};
+            return picker_user_storage::ReadDirectoryAttributes(NativePath(part), attributes);
         }, cancelled);
     if (admission) return admission;
     const HANDLE directory = CreateFileW(NativePath(path).c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,

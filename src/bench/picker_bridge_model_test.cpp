@@ -78,8 +78,10 @@ int main(int argc, char** argv) {
         check("absolute filename remains actionable", LR"(C:\fixture)", uR"(C:\fixture)", uR"(D:\other\normal.txt)");
         check("relative nested filename remains actionable", LR"(C:\fixture)", uR"(C:\fixture)", uR"(sub\normal.txt)");
         check("invalid leaf stays editable, never silently rewritten", LR"(C:\fixture)", uR"(C:\fixture)", u"normal.txt.");
-        check("UNC initial folder remains outside local-save policy", nullptr, uR"(\\server\share)", u"normal.txt");
-        check("UNC filename does not bypass local-save policy", nullptr, uR"(C:\fixture)", uR"(\\server\share\normal.txt)");
+        check("UNC initial folder stays managed", LR"(\\server\share)", uR"(\\server\share)", u"normal.txt");
+        check("extended UNC initial directory normalizes", LR"(\\server\share\资料)", uR"(\\?\UNC\server\share\资料)", u"normal.txt");
+        check("absolute UNC filename stays managed", LR"(C:\fixture)", uR"(C:\fixture)", uR"(\\server\share\normal.txt)");
+        check("malformed UNC is rejected", nullptr, uR"(\\\server\share)", u"normal.txt");
         check("device namespace never passes", nullptr, uR"(C:\fixture)", uR"(\\.\pipe\normal.txt)");
         check("relative traversal never passes", nullptr, uR"(C:\fixture)", uR"(..\normal.txt)");
         return failures ? 1 : 0;
