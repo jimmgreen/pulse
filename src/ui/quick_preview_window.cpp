@@ -4731,6 +4731,8 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         if (embedded_ && !find_open_ && (wparam == VK_ESCAPE || wparam == VK_SPACE)) {
             if (wparam == VK_SPACE && HasPlayback()) {
                 if (!(lparam & (1LL << 30))) TogglePlayback();
+            } else if (owner_ && embedded_owner_key_) {
+                if (!(lparam & (1LL << 30))) SendMessageW(owner_, embedded_owner_key_, wparam, 0);
             } else if (owner_) SetFocus(owner_);
             return 0;
         }

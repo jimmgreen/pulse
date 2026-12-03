@@ -281,6 +281,7 @@ struct AppState : AppCoreOwner {
     app::FramePump framePump;
     std::shared_ptr<ui::QuickPreviewWindow> quickPreview = std::make_shared<ui::QuickPreviewWindow>();
     ui::QuickPreviewWindow detailsPreview;
+    std::unique_ptr<ui::QuickPreviewWindow> hoverArchivePreview;
     bool detailsPreviewDark = false;
     // View row the quick preview was anchored to when Delete ran from inside
     // it; SyncQuickPreview re-anchors there once the listing drops the entry
@@ -409,6 +410,10 @@ struct AppState : AppCoreOwner {
         int quiet_row = -1, quiet_pane = -1; // clicked row: no card until the pointer leaves it
         bool wait_move = false;         // keys/wheel: no card until the pointer moves
         POINT quiet_point{};
+        const app::Tab* archive_tab = nullptr;  // identity only; never dereferenced
+        bool archive = false;           // embeds the interactive archive preview
+        bool archive_metadata = false;   // placeholder/remote: no passive content read
+        bool archive_open = false;      // independent of IsWindowVisible(owner)
         bool video = false;             // loops silently in the card (VideoPreview)
         bool slow = false;              // slow to decode: dwell line and loading sweep
         ULONGLONG shown_at = 0;

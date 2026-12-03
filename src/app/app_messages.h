@@ -134,3 +134,5 @@ constexpr UINT WM_PLUGIN_THUMBNAILS = WM_APP + 150;
 constexpr UINT WM_OPEN_FAILED = WM_APP + 152;
 // 应用主题包's 试用 (theme_pack_apply.h): wParam 0 保留, 1 恢复 / the 15 seconds ran out.
 constexpr UINT WM_THEME_TRIAL = WM_APP + 163;
+constexpr UINT WM_HOVER_ARCHIVE_COMMAND = WM_APP + 164;
+constexpr UINT WM_HOVER_ARCHIVE_KEY = WM_APP + 165;

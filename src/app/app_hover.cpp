@@ -15,7 +15,7 @@ void CancelPaneHover(HWND hwnd) {
 }
 int PaneHoverTarget(AppState& s, const ui::WindowViewModel& vm, const ui::HitTestResult& hit,
                     POINT point, WPARAM buttons) {
-    if (vm.pane_slots.size() < 2 || hit.pane_index < 0 ||
+    if (HoverPreviewHoldsPointer(s, point) || vm.pane_slots.size() < 2 || hit.pane_index < 0 ||
         hit.pane_index >= static_cast<int>(vm.pane_slots.size()) ||
         GetForegroundWindow() != s.hwnd || GetFocus() != s.hwnd || GetCapture() ||
         (buttons & (MK_LBUTTON|MK_RBUTTON|MK_MBUTTON|MK_XBUTTON1|MK_XBUTTON2)) ||
@@ -125,7 +125,12 @@ bool RefreshScrolledHover(AppState& s, const HoverPointerApi& api) {
         s.splitterDragging || s.detailsPanelResizing) return false;
     POINT point{};
     RECT client{};
-    if (!api.cursor_position(&point) || api.window_at_point(point) != s.hwnd ||
+    const bool cursor_known = api.cursor_position(&point);
+    if (cursor_known && s.hoverPreview.archive_open) {
+        POINT local = point;
+        if (api.to_client(s.hwnd, &local) && HoverPreviewHoldsPointer(s, local)) return false;
+    }
+    if (!cursor_known || api.window_at_point(point) != s.hwnd ||
         !api.to_client(s.hwnd, &point) || !GetClientRect(s.hwnd, &client) ||
         !PtInRect(&client, point)) {
         // A covered window or hosted editor must not gain hover behind the pointer.

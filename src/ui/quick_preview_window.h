@@ -84,6 +84,10 @@ public:
     bool InitializeEmbedded(HWND owner, UINT navigate_message, UINT open_message, UINT command_message);
     void ShowEmbedded(const QuickPreviewItem& item, RECT bounds, bool dark, bool safe_mode);
     void SetEmbeddedBounds(RECT bounds);
+    // The transient hover host delegates Escape/Space back to its card once the
+    // archive has finished handling its own search, selection and drag shortcuts.
+    void SetEmbeddedOwnerKeyMessage(UINT message) { embedded_owner_key_ = message; }
+    bool ArchiveInteractionActive() const { return archive_dragging_ || text_menu_.IsOpen(); }
     // Subtract a parent-rendered flyout from the child without closing or
     // reloading its preview. Empty bounds restore the complete child.
     void SetEmbeddedOcclusion(const D2D1_RECT_F& parent_bounds);
@@ -134,6 +138,7 @@ private:
     friend void ClipEmbeddedPreview(QuickPreviewWindow&, const D2D1_RECT_F&, const D2D1_RECT_F&);
     bool embedded_ = false;
     bool embedded_open_ = false;
+    UINT embedded_owner_key_ = 0;
     bool embedded_occluded_ = false;
     bool handler_covered_ = false;
     RECT embedded_occlusion_{}, embedded_region_bounds_{};

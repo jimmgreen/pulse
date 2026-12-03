@@ -7,6 +7,7 @@ struct AppState;
 struct DriveEjectTask;
 bool StartPreparedDriveEject(AppState& state, const std::wstring& root, uint8_t type);
 void ApplyDriveEjectReady(AppState* state, LPARAM payload);
+void InheritHoverArchiveSuspension(AppState& state);
 void InheritDriveEjectSuspension(AppState& state);
 void HandleExternalDismount(AppState& state, DWORD letters, bool pending);
 void ExpireExternalDismounts(AppState& state, ULONGLONG now);

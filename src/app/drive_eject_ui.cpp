@@ -123,6 +123,7 @@ void SuspendResources(AppState& state, const std::wstring& root, std::vector<std
         Append(releases, window.renderer.SuspendVolume(root));
         Append(releases, window.quickPreview->SuspendVolume(root));
         Append(releases, window.detailsPreview.SuspendVolume(root));
+        if (window.hoverArchivePreview) Append(releases, window.hoverArchivePreview->SuspendVolume(root));
         InvalidateRect(window.hwnd, nullptr, FALSE);
     });
     for (auto& pinned : state.core.pinned_previews) {
@@ -140,6 +141,7 @@ void ResumeResources(AppState& state, const std::wstring& volume) {
         window.renderer.ResumeVolume(volume);
         window.quickPreview->ResumeVolume(volume);
         window.detailsPreview.ResumeVolume(volume);
+        if (window.hoverArchivePreview) window.hoverArchivePreview->ResumeVolume(volume);
     });
     for (auto& pinned : state.core.pinned_previews) {
         if (pinned) pinned->ResumeVolume(volume);
@@ -237,19 +239,30 @@ void ApplyDriveEjectReady(AppState* state, LPARAM raw) {
     } catch (...) { PostFailure(task, ERROR_NOT_ENOUGH_MEMORY); }
 }
 
-void InheritDriveEjectSuspension(AppState& state) {
-    ExpireExternalDismounts(state, GetTickCount64());
+namespace {
+template<typename Visitor>
+void VisitSuspendedRoots(AppState& state, const Visitor& inherit) {
     if (!state.core.drive_eject) return;
     const auto task = state.core.drive_eject->prepared;
+    if (task && task->suspended) for (const auto& root : task->plan.roots) inherit(root);
+    for (const auto& entry : state.core.drive_eject->pending) inherit(LetterRoot(entry.first));
+}
+} // namespace
+
+void InheritHoverArchiveSuspension(AppState& state) {
+    VisitSuspendedRoots(state, [&](const std::wstring& root) { state.hoverArchivePreview->SuspendVolume(root); });
+}
+
+void InheritDriveEjectSuspension(AppState& state) {
+    ExpireExternalDismounts(state, GetTickCount64());
     // Called before the new window's first layout/paint. Its private preview
     // objects have not opened files yet; shared caches are already suspended.
-    const auto inherit = [&](const std::wstring& root) {
+    VisitSuspendedRoots(state, [&](const std::wstring& root) {
         state.renderer.SuspendVolume(root);
         state.quickPreview->SuspendVolume(root);
         state.detailsPreview.SuspendVolume(root);
-    };
-    if (task && task->suspended) for (const auto& root : task->plan.roots) inherit(root);
-    for (const auto& entry : state.core.drive_eject->pending) inherit(LetterRoot(entry.first));
+        if (state.hoverArchivePreview) state.hoverArchivePreview->SuspendVolume(root);
+    });
 }
 
 void NoteChangedEjectLetters(AppState& state, DWORD changed_letters) {

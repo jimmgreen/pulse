@@ -1192,6 +1192,9 @@ struct HoverPreviewView {
     // Videos loop silently in the well once the card has been up for a
     // moment (owner: the window the player's child goes into).
     bool video = false;
+    // The main host owns a real QuickPreviewWindow child for this archive.
+    bool embedded_archive = false;
+    bool metadata_only = false;   // Supplied facts only; even a shell icon could open the item.
     HWND owner = nullptr;
     unsigned long long shown_ms = 0;  // GetTickCount64 when the card opened
     // Formats that take a while to decode (video, PDF, RAW, archives ...):
