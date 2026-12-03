@@ -595,6 +595,79 @@
         }
       ]
     },
+    "themeGlassTintColor": {
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?(?![\\s\\S])"
+    },
+    "themeGlass": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "style": {
+          "enum": [
+            "clear",
+            "balanced",
+            "frosted",
+            "prism"
+          ]
+        },
+        "opacity": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "thickness": {
+          "type": "integer",
+          "minimum": 6,
+          "maximum": 64
+        },
+        "ior": {
+          "type": "number",
+          "minimum": 1.05,
+          "maximum": 2.4
+        },
+        "dispersion": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50
+        },
+        "glare": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 120
+        },
+        "angle": {
+          "type": "integer",
+          "minimum": -180,
+          "maximum": 180
+        },
+        "frost": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "tint": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/themeGlassTintColor"
+            },
+            {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": false,
+              "properties": {
+                "light": {
+                  "$ref": "#/$defs/themeGlassTintColor"
+                },
+                "dark": {
+                  "$ref": "#/$defs/themeGlassTintColor"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
     "themeMaterial": {
       "type": "object",
       "additionalProperties": false,
@@ -604,7 +677,8 @@
             "none",
             "acrylic-material",
             "mica",
-            "mica-alt"
+            "mica-alt",
+            "liquid-glass"
           ]
         },
         "panelTransparency": {
@@ -621,6 +695,9 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 100
+        },
+        "glass": {
+          "$ref": "#/$defs/themeGlass"
         }
       }
     },
@@ -915,7 +992,14 @@
           ],
           "properties": {
             "material": {
-              "minProperties": 1
+              "minProperties": 1,
+              "not": {
+                "required": ["glass"],
+                "maxProperties": 1,
+                "properties": {
+                  "glass": { "maxProperties": 0 }
+                }
+              }
             }
           }
         },

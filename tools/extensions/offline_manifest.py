@@ -457,7 +457,12 @@ THEME_METRIC_BOUNDS: dict[str, tuple[int, int]] = {
     "focusRing": (1, 4),
     "scrollbarWidth": (2, 12),
 }
-THEME_MATERIAL_EFFECTS = frozenset({"none", "acrylic-material", "mica", "mica-alt"})
+THEME_MATERIAL_EFFECTS = frozenset({"none", "acrylic-material", "mica", "mica-alt", "liquid-glass"})
+THEME_GLASS_STYLES = ("clear", "balanced", "frosted", "prism")
+THEME_GLASS_INT_BOUNDS = {
+    "opacity": (0, 100), "thickness": (6, 64), "dispersion": (0, 50),
+    "glare": (0, 120), "angle": (-180, 180), "frost": (0, 100),
+}
 THEME_MATERIAL_INT_BOUNDS: dict[str, tuple[int, int]] = {
     "panelTransparency": (0, 90),
     "wallpaperBlur": (0, 40),
@@ -595,21 +600,49 @@ def _theme_wallpaper_error(wallpaper: object, at: str) -> str:
     return ""
 
 
+def _theme_material_integer(value: object, lo: int, hi: int) -> bool:
+    # The host's JSON representation accepts 6 and 6.0, not booleans or fractional values.
+    return (type(value) in (int, float) and lo <= value <= hi and value == int(value))
+
+
+def _theme_glass_error(glass: object, at: str) -> str:
+    allowed = {"style", "ior", "tint", *THEME_GLASS_INT_BOUNDS}
+    if not isinstance(glass, dict) or not glass.keys() <= allowed:
+        return at + "expected only style, opacity, thickness, ior, dispersion, glare, angle, frost and tint"
+    if "style" in glass and glass["style"] not in THEME_GLASS_STYLES:
+        return at + "style must be clear, balanced, frosted or prism"
+    for name, (lo, hi) in THEME_GLASS_INT_BOUNDS.items():
+        if name in glass and not _theme_material_integer(glass[name], lo, hi):
+            return f"{at}{name} must be an integer in [{lo}, {hi}]"
+    if "ior" in glass:
+        n = glass["ior"]
+        if type(n) not in (int, float) or not 1.05 <= n <= 2.40:
+            return at + "ior must be a number in [1.05, 2.40]"
+    if "tint" in glass:
+        tint = glass["tint"]
+        if isinstance(tint, str):
+            valid = bool(_THEME_COLOR.fullmatch(tint))
+        else:
+            valid = (isinstance(tint, dict) and bool(tint) and tint.keys() <= {"light", "dark"}
+                     and all(isinstance(v, str) and _THEME_COLOR.fullmatch(v) for v in tint.values()))
+        if not valid:
+            return at + "tint must be #RRGGBB, #RRGGBBAA or {light?, dark?} of those"
+    return ""
+
+
 def _theme_material_error(material: object, at: str) -> str:
-    allowed = {"effect", "panelTransparency", "wallpaperBlur", "frameTransparency"}
-    if not isinstance(material, dict) or not set(material.keys()) <= allowed:
-        return (
-            at
-            + "expected an object containing only effect, panelTransparency, "
-            + "wallpaperBlur and frameTransparency"
-        )
+    allowed = {"effect", "glass", *THEME_MATERIAL_INT_BOUNDS}
+    if not isinstance(material, dict) or not material.keys() <= allowed:
+        return at + "expected only effect, panelTransparency, wallpaperBlur, frameTransparency and glass"
     if "effect" in material:
         eff = material["effect"]
         if not isinstance(eff, str) or eff not in THEME_MATERIAL_EFFECTS:
-            return at + "effect must be none, acrylic-material, mica or mica-alt"
+            return at + "effect must be none, acrylic-material, mica, mica-alt or liquid-glass"
     for name, (lo, hi) in THEME_MATERIAL_INT_BOUNDS.items():
-        if name in material and not _is_strict_int(material[name], lo, hi):
+        if name in material and not _theme_material_integer(material[name], lo, hi):
             return f"{at}{name} must be an integer in [{lo}, {hi}]"
+    if "glass" in material:
+        return _theme_glass_error(material["glass"], at + "glass: ")
     return ""
 
 
@@ -695,7 +728,8 @@ def _themes_error(themes: object, layout_ids: set[str], icon_theme_ids: set[str]
         has_colors = bool(item.get("light")) or bool(item.get("dark"))
         has_metrics = bool(item.get("metrics"))
         has_wallpaper = "wallpaper" in item
-        has_material = bool(item.get("material"))
+        material = item.get("material", {})
+        has_material = any(k != "glass" or v for k, v in material.items())
         has_appearance = bool(item.get("appearance"))
         if ("accent" not in item and not has_colors and not has_metrics and not has_wallpaper and not has_material
                 and not has_appearance):

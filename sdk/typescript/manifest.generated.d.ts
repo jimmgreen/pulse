@@ -7,7 +7,9 @@ export type ThemeToken = "background" | "text" | "textSecondary" | "textDisabled
 export type ThemeColors = Partial<Record<ThemeToken, string>>;
 export interface ThemeMetrics { radiusWindow?: number; radiusControl?: number; radiusFlyout?: number; focusRing?: number; scrollbarWidth?: number }
 export type ThemeWallpaper = string | { light?: string; dark?: string };
-export interface ThemeMaterial { effect?: "none" | "acrylic-material" | "mica" | "mica-alt"; panelTransparency?: number; wallpaperBlur?: number; frameTransparency?: number }
+export type ThemeGlassTint = string | { light: string; dark?: string } | { light?: string; dark: string };
+export interface ThemeGlass { style?: "clear" | "balanced" | "frosted" | "prism"; opacity?: number; thickness?: number; ior?: number; dispersion?: number; glare?: number; angle?: number; frost?: number; tint?: ThemeGlassTint }
+export interface ThemeMaterial { effect?: "none" | "acrylic-material" | "mica" | "mica-alt" | "liquid-glass"; panelTransparency?: number; wallpaperBlur?: number; frameTransparency?: number; glass?: ThemeGlass }
 export interface ThemeAppearance { contrast?: "soft" | "standard" | "high"; selection?: "bar" | "fill" | "outline"; tabs?: "card" | "line" | "pill"; icons?: { twoTone?: boolean; stroke?: number; tones?: Partial<Record<"nav" | "clip" | "new" | "edit" | "danger" | "view" | "place", string>> } }
 export interface ThemeContribution { id: string; name: LocalizedText; base?: "system" | "light" | "dark"; accent?: string; light?: ThemeColors; dark?: ThemeColors; metrics?: ThemeMetrics; wallpaper?: ThemeWallpaper; material?: ThemeMaterial; appearance?: ThemeAppearance; layout?: string; iconTheme?: string }
 export interface IconThemeContribution { id: string; name: LocalizedText; base?: "fallback" | "replace"; defaultFile?: string; defaultFolder?: string; defaultFolderOpen?: string; fileExtensions?: Record<string, string>; fileNames?: Record<string, string>; folderNames?: Record<string, string> }

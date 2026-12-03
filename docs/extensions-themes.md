@@ -50,12 +50,22 @@
 | `light` / `dark` | 否 | 各外观下的颜色令牌，`#RRGGBB` 或带透明度的 `#RRGGBBAA`。没写的令牌沿用 Pulse 自己的颜色，所以可以只改几项。 |
 | `metrics` | 否 | 可选几何指标（100% 缩放 DIP）：`radiusWindow`（0–24）、`radiusControl`（0–16）、`radiusFlyout`（0–20）、`focusRing`（1–4）、`scrollbarWidth`（2–12）；省略字段保持默认。 |
 | `wallpaper` | 否 | 包内的相对路径（`.png` / `.jpg` / `.jpeg` / `.webp`），或 `{ "light": …, "dark": … }` 按外观分开。主题生效期间替换窗口背景图，切回其他主题后恢复用户自己的设置。 |
-| `material` | 否 | 窗口材质预设：`effect`（`none` / `acrylic-material` / `mica` / `mica-alt`）、`panelTransparency`（0–90）、`wallpaperBlur`（0–40）、`frameTransparency`（0–100），只写要改的几项。 |
+| `material` | 否 | 窗口材质预设：`effect`（`none` / `acrylic-material` / `mica` / `mica-alt` / `liquid-glass`）、`panelTransparency`（0–90）、`wallpaperBlur`（0–40）、`frameTransparency`（0–100），只写要改的几项。 |
 | `appearance` | 否 | 主题的外观默认值，即 **主题弹窗 › 微调** 的起点：`contrast`（`soft` / `standard` / `high`）、`selection`（`bar` 色条 / `fill` 填充 / `outline` 描边）、`tabs`（`card` 卡片 / `line` 下划线 / `pill` 胶囊）、`icons`（`twoTone` 双色或单色，`stroke` 命令图标线宽 1.25–2.25，按 0.25 取整）。只写要改的几项；用户在微调里改过的项优先，重新选这个主题时回到主题的默认值。 |
 | `layout` | 否 | 同一个包里 `contributes.layouts` 某一项的 id。用户选中主题时，Pulse 会说明这套布局会改变几项设置，确认后才应用。 |
 | `iconTheme` | 否 | 同一个包里 `contributes.iconThemes` 某一项的 id。选中主题时文件和文件夹图标随之换成这一套；换到别的主题时恢复，除非用户之后在 **主题弹窗 › 组合 › 文件图标** 里另选了图标。主题图标覆盖到的文件夹不再显示内容预览缩略图。 |
 
 `accent`、`light`、`dark`、`metrics`、`wallpaper`、`material`、`appearance` 至少要有一项。每个包最多 8 个主题。用户在 **设置 › 外观 › 主题包** 里选择。
+
+选择 `material.effect: "liquid-glass"` 后，可以用 `material.glass` 描述玻璃效果。所有字段都可选；只有空的 `glass: {}` 不构成主题。参见 [Mist 的完整配方](../examples/themes/mist/manifest.json)。
+
+| 字段 | 可用值 |
+|---|---|
+| `style` | `clear`、`balanced`、`frosted` 或 `prism` |
+| `opacity`、`frost` | 整数 0–100 |
+| `thickness`、`dispersion`、`glare` | 整数，分别为 6–64、0–50、0–120 |
+| `ior`、`angle` | 折射率 1.05–2.40；角度为整数 −180–180 |
+| `tint` | `#RRGGBB` 或 `#RRGGBBAA`；也可以分别为 `light` 和 `dark` 指定颜色（至少指定一项） |
 
 ### 颜色令牌
 

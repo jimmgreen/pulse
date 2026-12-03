@@ -94,7 +94,13 @@ def generate(schema, metadata=None):
     types += 'export type ThemeColors = Partial<Record<ThemeToken, string>>;\n'
     types += 'export interface ThemeMetrics { radiusWindow?: number; radiusControl?: number; radiusFlyout?: number; focusRing?: number; scrollbarWidth?: number }\n'
     types += 'export type ThemeWallpaper = string | { light?: string; dark?: string };\n'
-    types += 'export interface ThemeMaterial { effect?: "none" | "acrylic-material" | "mica" | "mica-alt"; panelTransparency?: number; wallpaperBlur?: number; frameTransparency?: number }\n'
+    glass_props = schema["$defs"]["themeGlass"]["properties"]
+    glass_styles = " | ".join(map(json.dumps, glass_props["style"]["enum"]))
+    glass_numbers = " ".join(f"{k}?: number;" for k, v in glass_props.items() if v.get("type") in ("integer", "number"))
+    material_effects = " | ".join(map(json.dumps, schema["$defs"]["themeMaterial"]["properties"]["effect"]["enum"]))
+    types += 'export type ThemeGlassTint = string | { light: string; dark?: string } | { light?: string; dark: string };\n'
+    types += f'export interface ThemeGlass {{ style?: {glass_styles}; {glass_numbers} tint?: ThemeGlassTint }}\n'
+    types += f'export interface ThemeMaterial {{ effect?: {material_effects}; panelTransparency?: number; wallpaperBlur?: number; frameTransparency?: number; glass?: ThemeGlass }}\n'
     types += 'export interface ThemeAppearance { contrast?: "soft" | "standard" | "high"; selection?: "bar" | "fill" | "outline"; tabs?: "card" | "line" | "pill"; icons?: { twoTone?: boolean; stroke?: number; tones?: Partial<Record<"nav" | "clip" | "new" | "edit" | "danger" | "view" | "place", string>> } }\n'
     types += 'export interface ThemeContribution { id: string; name: LocalizedText; base?: "system" | "light" | "dark"; accent?: string; light?: ThemeColors; dark?: ThemeColors; metrics?: ThemeMetrics; wallpaper?: ThemeWallpaper; material?: ThemeMaterial; appearance?: ThemeAppearance; layout?: string; iconTheme?: string }\n'
     types += 'export interface IconThemeContribution { id: string; name: LocalizedText; base?: "fallback" | "replace"; defaultFile?: string; defaultFolder?: string; defaultFolderOpen?: string; fileExtensions?: Record<string, string>; fileNames?: Record<string, string>; folderNames?: Record<string, string> }\n'

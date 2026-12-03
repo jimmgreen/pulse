@@ -223,6 +223,45 @@ class ThemePacks(unittest.TestCase):
             self.assertFalse(result["valid"], bad)
             self.assertIn("iconTheme must name one of contributes.iconThemes", result["error"])
 
+    def test_glass_recipe(self):
+        base = {"id": "glass", "name": "Glass"}
+        def accepts(material, **other):
+            return pack([dict(base, material=material, **other)])["valid"]
+
+        # A present but empty recipe is not a theme contribution on its own.
+        self.assertFalse(accepts({"glass": {}}))
+        self.assertTrue(accepts({"glass": {}}, accent="#123456"))
+        self.assertTrue(accepts({"effect": "liquid-glass", "glass": {}}))
+        self.assertFalse(accepts({"glass": {}, "unexpected": True}))
+        for style in ("clear", "balanced", "frosted", "prism"):
+            self.assertTrue(accepts({"glass": {"style": style}}))
+        for key, (lo, hi) in offline_manifest.THEME_GLASS_INT_BOUNDS.items():
+            for value in (lo, float(hi)):
+                self.assertTrue(accepts({"glass": {key: value}}), (key, value))
+            for value in (lo - 1, hi + 1, lo + 0.5, False, str(lo)):
+                self.assertFalse(accepts({"glass": {key: value}}), (key, value))
+        for tint in ("#AABBCC", "#AABBCC80", {"light": "#ABCDEF"}, {"dark": "#01234567"}):
+            self.assertTrue(accepts({"glass": {"tint": tint}}))
+        for value in (1.05, 2.4):
+            self.assertTrue(accepts({"glass": {"ior": value}}))
+        for glass in (None, [], {"style": "bad"}, {"ior": 1.04}, {"ior": 2.41}, {"ior": True},
+                      {"ior": "1.5"}, {"unknown": 0}, {"tint": {}}, {"tint": {"auto": "#AABBCC"}},
+                      {"tint": {"light": "red"}}, {"tint": "#ABC"}, {"tint": "#AABBCC\n"}):
+            self.assertFalse(accepts({"effect": "liquid-glass", "glass": glass}), glass)
+
+    def test_glass_recipe_matches_schema(self):
+        defs = json.loads((ROOT / "schemas/extensions/manifest.schema.json").read_text(encoding="utf-8"))["$defs"]
+        material = defs["themeMaterial"]["properties"]
+        self.assertEqual(set(material["effect"]["enum"]), offline_manifest.THEME_MATERIAL_EFFECTS)
+        self.assertEqual(material["glass"]["$ref"], "#/$defs/themeGlass")
+        glass = defs["themeGlass"]["properties"]
+        self.assertFalse(defs["themeGlass"]["additionalProperties"])
+        self.assertEqual(set(glass), {"style", "ior", "tint", *offline_manifest.THEME_GLASS_INT_BOUNDS})
+        self.assertEqual(tuple(glass["style"]["enum"]), offline_manifest.THEME_GLASS_STYLES)
+        for key, (lo, hi) in offline_manifest.THEME_GLASS_INT_BOUNDS.items():
+            self.assertEqual(glass[key], {"type": "integer", "minimum": lo, "maximum": hi})
+        self.assertEqual(glass["ior"], {"type": "number", "minimum": 1.05, "maximum": 2.40})
+
     def test_appearance_choices_match_schema(self):
         schema = json.loads((ROOT / "schemas" / "extensions" / "manifest.schema.json").read_text(encoding="utf-8"))
         props = schema["$defs"]["themeAppearance"]["properties"]
