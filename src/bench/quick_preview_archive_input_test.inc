@@ -62,9 +62,11 @@ static bool ArchiveInput(QuickPreviewWindow& q, bool embedded) {
     ok &= Check(q.archive_.SelectionCount() == 2, "Shift+Down extends from clicked anchor");
     SetQuickPreviewArchiveBridge({});
     SetKeyboardState(saved);
-    item.name = L"second.zip";
-    item.path = L"C:\\PulseAuditFixtures\\second.zip";
-    q.Update(item); list();
+    item.path = L"C:\\PulseAuditFixtures\\another-directory\\archive-input.zip";
+    if (embedded) q.ShowEmbedded(item, {0, 0, 900, 630}, false, true);
+    else q.Update(item);
+    list();
+    ok &= Check(q.item_.path == item.path, "preview host switched even when the second ZIP has the same name");
     ok &= Check(q.archive_.SelectionCount() == 0, "switching to a different archive clears member selection");
     return ok;
 }

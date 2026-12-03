@@ -1977,6 +1977,14 @@ target_link_libraries(pulse_preview_integrity_ui_test PRIVATE dwrite d2d1 d3d11 
     windowscodecs ole32 shell32 shlwapi user32 gdi32 comctl32 pulse_localization)
 pulse_enable_lumatext(pulse_preview_integrity_ui_test)
 
+add_executable(pulse_archive_multiselect_test EXCLUDE_FROM_ALL src/bench/archive_multiselect_test.cpp
+    src/bench/preview_integrity_strings.rc src/preview_host/archive_listing.cpp src/preview_host/udf_listing.cpp
+    src/ui/archive_preview.cpp src/ui/view_layout.cpp src/ui/typography.cpp src/ui/ui_compositor.cpp)
+target_include_directories(pulse_archive_multiselect_test PRIVATE src/ui sdk/native/include)
+target_link_libraries(pulse_archive_multiselect_test PRIVATE dwrite d2d1 d3d11 dxgi dcomp dwmapi shcore
+    windowscodecs ole32 shell32 shlwapi user32 gdi32 comctl32 pulse_localization pulse_picker_archive_client)
+pulse_enable_lumatext(pulse_archive_multiselect_test)
+
 add_executable(pulse_open_with_icons_test src/bench/open_with_icons_test.cpp src/ui/open_with_icons.cpp)
 target_link_libraries(pulse_open_with_icons_test PRIVATE ole32 shell32 shlwapi uuid)
 
@@ -2009,7 +2017,7 @@ target_link_libraries(pulse_preview_format_audit_test PRIVATE ole32 windowscodec
 # The ack-audit target below inherits pulse_preview's sources and link interface.
 if(TARGET pulse_archive)
     foreach(_zip_preview_target pulse_preview pulse_preview_regression_test pulse_archive_integrity_test
-                                pulse_udf_listing_test pulse_preview_format_audit_test)
+                                pulse_udf_listing_test pulse_preview_format_audit_test pulse_archive_multiselect_test)
         target_link_libraries(${_zip_preview_target} PRIVATE pulse_archive)
         add_dependencies(${_zip_preview_target} pulse_native_cargo)
     endforeach()

@@ -767,6 +767,7 @@ struct QuickPreviewAuditTest {
                 GetEnvironmentVariableW(L"PULSE_TEST_ARCHIVE_INPUT", nullptr, 0) ? WM_APP+203 : 0),"initialize private Quick Look window");
             if (GetEnvironmentVariableW(L"PULSE_TEST_ARCHIVE_INPUT", nullptr, 0)) {
                 ok &= ArchiveInput(q, false);
+                ShowWindow(owner, SW_SHOWNOACTIVATE); // private desktop; embedded visibility follows the parent.
                 QuickPreviewWindow embedded;
                 if (embedded.InitializeEmbedded(owner, WM_APP + 201, WM_APP + 202, WM_APP + 203))
                     ok &= ArchiveInput(embedded, true);
