@@ -75,7 +75,7 @@ ArcIncomplete	IDS_ARC_INCOMPLETE	2097	仅显示部分内容：压缩包过大或
 ArcEmpty	IDS_ARC_EMPTY	2098	空压缩包	Empty archive	空壓縮檔
 ArcMatches	IDS_ARC_MATCHES	2099	显示 %d / %d 个文件	Showing %d of %d files	顯示 %d / %d 個檔案
 ArcArchive	IDS_ARC_ARCHIVE	2100	压缩包	archive	壓縮檔
-ArcSearchHint	IDS_ARC_SEARCH_HINT	2101	Ctrl+F 在包内搜索 · ←/→ 折叠/展开	Ctrl+F to search · ←/→ collapse/expand	Ctrl+F 在包內搜尋 · ←/→ 摺疊/展開
+ArcSearchHint	IDS_ARC_SEARCH_HINT	2101	Ctrl+单击多选 · Shift+单击连选 · Ctrl+F 搜索	Ctrl+click to toggle · Shift+click for a range · Ctrl+F to find	Ctrl+按一下多選 · Shift+按一下連選 · Ctrl+F 搜尋
 ArcNoMatch	IDS_ARC_NO_MATCH	2102	没有匹配的文件	No matching files	沒有符合的檔案
 ArcFamCode	IDS_ARC_FAM_CODE	2103	代码	Code	程式碼
 ArcFamImage	IDS_ARC_FAM_IMAGE	2104	图片	Images	圖片

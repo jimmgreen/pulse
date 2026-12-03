@@ -917,7 +917,7 @@ BEGIN
     IDS_ARC_EMPTY "空壓縮檔"
     IDS_ARC_MATCHES "顯示 %d / %d 個檔案"
     IDS_ARC_ARCHIVE "壓縮檔"
-    IDS_ARC_SEARCH_HINT "Ctrl+F 在包內搜尋 · ←/→ 摺疊/展開"
+    IDS_ARC_SEARCH_HINT "Ctrl+按一下多選 · Shift+按一下連選 · Ctrl+F 搜尋"
     IDS_ARC_NO_MATCH "沒有符合的檔案"
     IDS_ARC_FAM_CODE "程式碼"
     IDS_ARC_FAM_IMAGE "圖片"

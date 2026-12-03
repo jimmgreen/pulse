@@ -38,9 +38,15 @@ namespace pulse::ui {
 struct QuickPreviewArchiveBridge {
     std::vector<std::wstring> (*stage)(HWND owner, const std::wstring& archive,
                                        const std::vector<std::wstring>& members, uint64_t bytes) = nullptr;
+    void (*export_members)(HWND owner, const std::wstring& archive, const std::vector<std::wstring>& members,
+                           uint64_t bytes, bool extract_to) = nullptr;
     bool (*add)(HWND owner, const std::wstring& archive, const std::wstring& dir,
                 const std::vector<std::wstring>& files) = nullptr;
 };
+enum class ArchiveSelectionAction { Copy, CopyPath, ExtractTo };
+void RunArchiveSelectionAction(HWND owner, const std::wstring& archive, const ArchivePreview& view,
+                               ArchiveSelectionAction action);
+std::vector<std::wstring> StageArchiveSelection(HWND owner, const std::wstring& archive, const ArchivePreview& view);
 void SetQuickPreviewArchiveBridge(const QuickPreviewArchiveBridge& bridge);
 
 class QuickPreviewWindow {

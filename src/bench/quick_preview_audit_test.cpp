@@ -308,6 +308,7 @@ struct QuickPreviewAuditTest {
         if(auto it=cache.items_.find(key);it!=cache.items_.end()){cache.lru_.erase(it->second.lru_position);cache.items_.erase(it);}
         cache.pending_.erase(key);cache.queue_.clear();cache.lru_.push_front(key);item.lru_position=cache.lru_.begin();cache.items_[key]=std::move(item);
     }
+#include "quick_preview_archive_input_test.inc"
     static bool SaveCapturedPng(ID2D1DeviceContext* dc, ID2D1Bitmap1* bitmap, const wchar_t* path,
                                 size_t minimum_colored = 0) {
     if (!dc || !bitmap) return false;
@@ -762,7 +763,16 @@ struct QuickPreviewAuditTest {
         HWND owner=CreateWindowExW(0,L"STATIC",L"",WS_POPUP,0,0,800,600,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
         bool ok=owner!=nullptr;
         {
-            QuickPreviewWindow q;ok &= Check(q.Initialize(owner,WM_APP+201,WM_APP+202),"initialize private Quick Look window");
+            QuickPreviewWindow q;ok &= Check(q.Initialize(owner,WM_APP+201,WM_APP+202,
+                GetEnvironmentVariableW(L"PULSE_TEST_ARCHIVE_INPUT", nullptr, 0) ? WM_APP+203 : 0),"initialize private Quick Look window");
+            if (GetEnvironmentVariableW(L"PULSE_TEST_ARCHIVE_INPUT", nullptr, 0)) {
+                ok &= ArchiveInput(q, false);
+                QuickPreviewWindow embedded;
+                if (embedded.InitializeEmbedded(owner, WM_APP + 201, WM_APP + 202, WM_APP + 203))
+                    ok &= ArchiveInput(embedded, true);
+                else ok = false;
+                return ok;
+            }
             if (GetEnvironmentVariableW(L"PULSE_TEST_VIDEO_FEEDBACK", nullptr, 0)) {
                 ok &= VideoFeedback(q);
                 DestroyWindow(owner);
