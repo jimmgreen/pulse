@@ -6692,3 +6692,5 @@ QuickPreviewUnavailable	IDS_QUICK_PREVIEW_UNAVAILABLE	8065	无法预览此文件
 QuickPreviewUnavailableHint	IDS_QUICK_PREVIEW_UNAVAILABLE_HINT	8066	按 Enter 用默认应用打开	Press Enter to open it in its default app	按 Enter 用預設應用程式開啟
 StoreSwitchToStoreBuild	IDS_STORE_SWITCH_TO_STORE_BUILD	8067	换成商店版	Switch to store build	換成商店版
 StoreInstallStoreBuild	IDS_STORE_INSTALL_STORE_BUILD	8068	安装商店版	Install store build	安裝商店版
+ShortcutPreviousTab	IDS_SHORTCUT_PREVIOUS_TAB	8069	上一个标签页	Previous Tab	上一個分頁
+ShortcutNextTab	IDS_SHORTCUT_NEXT_TAB	8070	下一个标签页	Next Tab	下一個分頁

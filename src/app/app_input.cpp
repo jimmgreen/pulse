@@ -4697,6 +4697,12 @@ void SwitchTabFromKeyboard(AppState& s, size_t index) {
     SwitchTab(s, index);
 }
 
+void SwitchAdjacentTabFromKeyboard(AppState& s, bool previous) {
+    const auto& tabs = s.window_tabs;
+    if (tabs.items.size() < 2 || !tabs.Active() || IsSettingsTab(ActiveTab(s))) return;
+    if (const auto target = app::TabShortcutTarget(tabs, previous)) SwitchTabFromKeyboard(s, *target);
+}
+
 LRESULT HandleKeyDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     return HandleKeyDown(s, hwnd, msg, wParam, lParam, PaneFocusCycle::Default);
 }
