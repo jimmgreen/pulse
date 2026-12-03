@@ -151,6 +151,17 @@ int pulse::ui::QuickPreviewAuditTest::HoverArchive(AppState& s, const wchar_t* r
         }
         check(snap(*v, path), "capture provider result or missing-provider message");
     }
+    if (plugin) {
+        // Switch provider families while the 7z load is in flight, not only after it finished.
+        check(stage(L"04-seven.7z") && ready(stage(L"02-second.zip")) &&
+            q->archive_.nodes_.size() == 1 && q->archive_.nodes_[0].name == L"only-second.txt" &&
+            !q->native_preview_.HasResult(), "ZIP supersedes pending native 7z result");
+        check(stage(L"03-partial.zip") && ready(stage(L"04-seven.7z")) &&
+            q->native_preview_.HasResult() && q->archive_.nodes_.size() == 1 &&
+            q->archive_.nodes_[0].name == L"seven.txt", "native 7z supersedes pending built-in ZIP result");
+    }
+    SetFocus(child);
+    check(GetFocus() == child && q->visible(), "focus can enter the live archive before dismissal");
     s.shot.active = false;
     SendMessageW(s.hwnd, WM_MOUSELEAVE, 0, 0);
     paint(s.hwnd);
