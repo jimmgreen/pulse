@@ -5332,13 +5332,22 @@ private:
             live_data_.dock.ComputeGeometry(wa, state_.settings, dock_bar_smooth_x_,
                                             dock_bar_hover_presence_, NowAnimMs(), nullptr, 0.016f, dock_bar_reveal_);
         }
+        model::UpdateAppsTileMembership(state_);
+        model::UpdateGroupContentCounts(state_, NowUnixMs());
+        if (show_board) {
+            std::vector<model::RectI> fixed;
+            if (state_.settings.organize_enabled) {
+                for (const auto& group : state_.groups)
+                    fixed.push_back(model::ComputeGroupFrame(group, state_.settings.icon_size));
+            }
+            if (state_.settings.dock_enabled) fixed.push_back(live_data_.dock.RestingObstacleRect());
+            model::FitFreeTilesToWorkArea(state_.tiles, wa, tile_board_rect_, fixed);
+        }
         auto tile_obs = model::CollectTileObstacleRects(state_.tiles, tile_board_rect_, show_board);
         if (state_.settings.dock_enabled && !interaction_.side_drawer_open) {
             const model::RectI dock_rc = live_data_.dock.RestingObstacleRect();
             if (!dock_rc.empty()) tile_obs.push_back(dock_rc);
         }
-        model::UpdateAppsTileMembership(state_);
-        model::UpdateGroupContentCounts(state_, NowUnixMs());
         model::ResolveGroupCollisions(state_.groups, std::nullopt, wa, model::RectI{}, state_.settings.icon_size, tile_obs);
         group_views_ = model::ComputeGroupViews(state_, NowUnixMs(), &interaction_.group_pages);
         for (const auto& gv : group_views_) {

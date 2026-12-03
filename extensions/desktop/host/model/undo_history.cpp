@@ -1164,10 +1164,11 @@ std::string SerializeModelStateJson(const DesktopModelState& state) {
         w.Key("photo_shuffle"); w.WriteBool(t.photo_shuffle);
         w.Key("note_color"); w.WriteInt64(t.note_color);
         w.Key("free_placed"); w.WriteBool(t.free_placed);
-        w.Key("x"); w.WriteInt64(t.x);
-        w.Key("y"); w.WriteInt64(t.y);
-        w.Key("w"); w.WriteInt64(t.w);
-        w.Key("h"); w.WriteInt64(t.h);
+        const RectI saved = t.StoredGeometry();
+        w.Key("x"); w.WriteInt64(saved.x);
+        w.Key("y"); w.WriteInt64(saved.y);
+        w.Key("w"); w.WriteInt64(saved.w);
+        w.Key("h"); w.WriteInt64(saved.h);
         w.Key("rest_origin");
         if (t.rest_origin.has_value()) {
             w.WritePoint(*t.rest_origin);

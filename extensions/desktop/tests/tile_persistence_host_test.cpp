@@ -7,6 +7,117 @@
 
 namespace {
 struct DesktopPersistenceHostTestPeer {
+
+    static int DisplayFit() {
+        DesktopHostSession host({}, 0);
+        auto& state = host.state_;
+        state.settings.dock_enabled = false;
+        state.settings.tiles_enabled = true;
+        state.widget_defaults_applied = true;
+        for (int x : {880, 2000, 2108, 2216}) {
+            model::DesktopTile t;
+            t.id = std::to_string(x);
+            t.free_placed = true;
+            t.x = x; t.y = 152; t.w = t.h = 100;
+            state.tiles.push_back(t);
+        }
+        const auto layout = [&](int w, int h, unsigned dpi) {
+            state.monitors = {{L"display", {0, 0, w, h}, {0, 0, w, h}, dpi, true}};
+            host.RecomputeLayout();
+        };
+        const auto rects = [&] {
+            return model::CollectTileObstacleRects(state.tiles, host.tile_board_rect_, true);
+        };
+        layout(2458, 1496, 120);
+        const auto original = rects();
+        layout(1920, 1040, 96);
+        const auto fitted = rects();
+        bool ok = true;
+        const auto check = [&](bool pass, const char* label) {
+            std::printf("[%s] %s\n", pass ? "PASS" : "FAIL", label);
+            ok &= pass;
+        };
+        bool visible = true, row = true;
+        for (size_t i = 1; i < fitted.size(); ++i) {
+            const auto r = fitted[i];
+            visible &= r.x >= 0 && r.y >= 0 && r.right() <= 1920 && r.bottom() <= 1040;
+            for (size_t j = 0; j < i; ++j) visible &= !r.intersects(fitted[j]);
+            row &= r.y == fitted[1].y && r.x - fitted[1].x == static_cast<int>(i - 1) * 108;
+        }
+        check(visible, "three free tiles fully inside 1080p work area without overlap");
+        check(row && fitted[0] == original[0], "right-hand row retains order and spacing; visible tile stays fixed");
+        host.RecomputeLayout();
+        check(rects() == fitted, "repeated layout is stable");
+        host.SaveModel();
+        DesktopHostSession reopened({}, 0);
+        reopened.test_model_input_ = host.test_saved_model_;
+        reopened.LoadOrInitModel();
+        reopened.state_.monitors = state.monitors;
+        reopened.RecomputeLayout();
+        check(model::CollectTileObstacleRects(reopened.state_.tiles, reopened.tile_board_rect_, true) == fitted,
+              "reopening the layout on the external display produces the same positions");
+        layout(2458, 1496, 120);
+        check(rects() == original, "returning to 125 percent restores original positions");
+        reopened.state_.monitors = state.monitors;
+        reopened.RecomputeLayout();
+        check(model::CollectTileObstacleRects(reopened.state_.tiles, reopened.tile_board_rect_, true) == original,
+              "saving on the smaller display preserves laptop positions across restart");
+        return ok ? 0 : 1;
+    }
+
+
+    static int DisplayFitInteraction(const std::wstring& output) {
+        DesktopHostSession host({}, 0);
+        auto& state = host.state_;
+        state.settings.dock_enabled = false;
+        state.settings.tiles_enabled = true;
+        state.monitors = {{L"external", {0, 0, 1920, 1080}, {0, 0, 1920, 1040}, 96, true}};
+        model::DesktopGroup group;
+        group.id = "keep"; group.title = L"Workspace"; group.x = 1544; group.y = 120;
+        group.cols = 3; group.visible_rows = 2;
+        state.groups.push_back(group);
+        for (const auto& t : model::MakeDefaultTiles()) {
+            if (t.kind != model::TileKind::ThisPC && t.kind != model::TileKind::DiskRing &&
+                t.kind != model::TileKind::PulseLauncher) continue;
+            auto card = t;
+            card.x = 1888 + 108 * static_cast<int>(state.tiles.size()); card.y = 152;
+            card.free_placed = true;
+            state.tiles.push_back(card);
+        }
+        host.RecomputeLayout();
+        if (state.tiles.size() != 3 || host.group_views_.empty()) return 2;
+        bool ok = true;
+        for (const auto& card : state.tiles) {
+            const auto r = render::DesktopRenderer::ComputeTileRectInline(host.tile_board_rect_, card);
+            const int x = r.x + r.w / 2, y = r.y + r.h / 2;
+            bool handled = false;
+            host.OnSurfaceMessage(nullptr, WM_MOUSEMOVE, 0, MAKELPARAM(x, y), handled);
+            ok &= handled && host.interaction_.hovered_tile_id == card.id && !r.intersects(host.group_views_[0].frame)
+                  && r.x >= 0 && r.right() <= 1920 && r.y >= 0 && r.bottom() <= 1040;
+            std::printf("%s=(%d,%d,%d,%d) hover=%s\n", card.id.c_str(), r.x, r.y, r.w, r.h,
+                        host.interaction_.hovered_tile_id.c_str());
+        }
+        std::printf("[%s] renderer rectangles, group clearance and host mouse hit targets\n", ok ? "PASS" : "FAIL");
+        if (!output.empty()) {
+            render::DesktopRenderer renderer;
+            if (!renderer.InitializeOffscreen(1920, 1040)) return 3;
+            renderer.Backdrop().SetUseVectorIconsOnly(true);
+            if (!renderer.RenderCompositePng(output, state, host.group_views_, host.tile_board_rect_,
+                                             host.live_data_, host.interaction_)) return 4;
+        }
+        // A deliberate move on the external display becomes the preferred location.
+        const auto moved = model::PreviewTileReorder(state.tiles, 0, {240, 400},
+                                                     {0, 0, 1920, 1040}, host.tile_board_rect_, {});
+        if (!moved.valid) return 5;
+        state.tiles = moved.updated_tiles;
+        const auto expected = model::ResolveTileRect(state.tiles[0], host.tile_board_rect_);
+        state.monitors[0].work_area = {0, 0, 2458, 1496};
+        host.RecomputeLayout();
+        const bool kept = model::ResolveTileRect(state.tiles[0], host.tile_board_rect_) == expected;
+        std::printf("[%s] manual move survives reconnect\n", kept ? "PASS" : "FAIL");
+        return ok && kept ? 0 : 1;
+    }
+
     static int Run() {
         int cases=0,failed=0;
         const auto check=[&](bool ok,const char* label){++cases;failed+=!ok;std::printf("[%s] %s\n",ok?"PASS":"FAIL",label);};
@@ -51,10 +162,16 @@ struct DesktopPersistenceHostTestPeer {
     }
 };
 }
-int main() {
+int main(int argc, char** argv) {
     setvbuf(stdout,nullptr,_IONBF,0);
     CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
-    const int result=DesktopPersistenceHostTestPeer::Run();
+    if (argc >= 2 && std::string_view(argv[1]) == "--display-fit-interaction") {
+        const int result = DesktopPersistenceHostTestPeer::DisplayFitInteraction(argc == 3 ? std::filesystem::path(argv[2]).wstring() : L"");
+        CoUninitialize();
+        return result;
+    }
+    const int result = argc == 2 && std::string_view(argv[1]) == "--display-fit"
+        ? DesktopPersistenceHostTestPeer::DisplayFit() : DesktopPersistenceHostTestPeer::Run();
     CoUninitialize();return result;
 }
 

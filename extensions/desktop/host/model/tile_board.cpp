@@ -37,10 +37,12 @@ RectI ComputeTileWorkBounds(int w, int h, const RectI& work_area) noexcept {
     if (work_area.empty()) {
         return {-32768, -32768, 65536, 65536};
     }
-    const int min_x = work_area.x + kSnapGridPx;
-    const int max_x = std::max(min_x, work_area.right() - kSnapGridPx - w);
-    const int min_y = work_area.y + kSnapGridPx;
-    const int max_y = std::max(min_y, work_area.bottom() - kSnapGridPx - h);
+    const int margin_x = std::clamp((work_area.w - w) / 2, 0, kSnapGridPx);
+    const int margin_y = std::clamp((work_area.h - h) / 2, 0, kSnapGridPx);
+    const int min_x = work_area.x + margin_x;
+    const int max_x = std::max(min_x, work_area.right() - margin_x - w);
+    const int min_y = work_area.y + margin_y;
+    const int max_y = std::max(min_y, work_area.bottom() - margin_y - h);
     return {min_x, min_y, max_x - min_x, max_y - min_y};
 }
 
@@ -716,6 +718,68 @@ std::vector<RectI> CollectTileObstacleRects(std::span<const DesktopTile> tiles,
         if (!r.empty()) rects.push_back(r);
     }
     return rects;
+}
+
+
+void FitFreeTilesToWorkArea(std::vector<DesktopTile>& tiles, const RectI& area,
+                            const RectI& board, std::span<const RectI> obstacles) {
+    if (area.empty()) return;
+    std::vector<size_t> outside;
+    std::vector<RectI> occupied;
+    RectI cluster{};
+    for (size_t i = 0; i < tiles.size(); ++i) {
+        auto& t = tiles[i];
+        if (t.work_area_fit) {
+            const auto r = t.StoredGeometry();
+            t.x = r.x; t.y = r.y; t.w = r.w; t.h = r.h;
+            t.work_area_fit.reset();
+        }
+        const auto r = ResolveTileRect(t, board);
+        if (!t.free_placed || (r.x >= area.x && r.y >= area.y &&
+                               r.right() <= area.right() && r.bottom() <= area.bottom())) {
+            occupied.push_back(r);
+            continue;
+        }
+        if (outside.empty()) cluster = r;
+        else {
+            const int right = std::max(cluster.right(), r.right());
+            const int bottom = std::max(cluster.bottom(), r.bottom());
+            cluster.x = std::min(cluster.x, r.x); cluster.y = std::min(cluster.y, r.y);
+            cluster.w = right - cluster.x; cluster.h = bottom - cluster.y;
+        }
+        outside.push_back(i);
+    }
+    if (outside.empty()) return;
+    const auto place = [&](size_t i, RectI r) {
+        auto& t = tiles[i];
+        const RectI saved{t.x, t.y, t.w, t.h};
+        t.x = r.x; t.y = r.y; t.w = r.w; t.h = r.h;
+        t.work_area_fit = DesktopTile::WorkAreaFit{saved, r};
+        occupied.push_back(r);
+    };
+    // Keep a row of shortcuts together when a single translation is sufficient.
+    if (cluster.w <= area.w && cluster.h <= area.h) {
+        if (const auto p = FindBestTileSpotOnDesktop(cluster.x, cluster.y, cluster.w, cluster.h,
+                                                     area, occupied, obstacles, kTileGapPx)) {
+            for (size_t i : outside) {
+                auto r = ResolveTileRect(tiles[i], board);
+                r.x = p->x + (r.x - cluster.x); r.y = p->y + (r.y - cluster.y);
+                place(i, r);
+            }
+            return;
+        }
+    }
+    // A disconnected arrangement may span more than the new display. Fit its cards separately.
+    for (size_t i : outside) {
+        auto r = ResolveTileRect(tiles[i], board);
+        r.w = std::min(r.w, area.w); r.h = std::min(r.h, area.h);
+        auto p = FindBestTileSpotOnDesktop(r.x, r.y, r.w, r.h, area, occupied, obstacles, kTileGapPx);
+        if (!p) p = FindBestTileSpotOnDesktop(r.x, r.y, r.w, r.h, area, occupied, obstacles, 0);
+        if (!p) p = FindBestTileSpotOnDesktop(r.x, r.y, r.w, r.h, area, occupied, {}, 0);
+        r.x = p ? p->x : std::clamp(r.x, area.x, area.right() - r.w);
+        r.y = p ? p->y : std::clamp(r.y, area.y, area.bottom() - r.h);
+        place(i, r);
+    }
 }
 
 void MaterializeFreeTiles(std::vector<DesktopTile>& tiles, const RectI& default_board_rect) noexcept {

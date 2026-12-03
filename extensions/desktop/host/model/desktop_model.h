@@ -486,6 +486,15 @@ struct DesktopTile {
     int w = 0;                                 // custom pixel width (0 = derive from size.cols)
     int h = 0;                                 // custom pixel height (0 = derive from size.rows)
     std::optional<PointI> rest_origin;         // non-destructive push-away memory
+
+    // The working rectangle is used by rendering, hit testing and drag. A display-only fit
+    // is reversible and is not a user edit; save the preferred geometry until the user moves it.
+    struct WorkAreaFit { RectI saved, applied; };
+    std::optional<WorkAreaFit> work_area_fit;
+    RectI StoredGeometry() const noexcept {
+        const RectI current{x, y, w, h};
+        return free_placed && work_area_fit && current == work_area_fit->applied ? work_area_fit->saved : current;
+    }
 };
 struct TodoItem {
     std::wstring text;
@@ -637,6 +646,8 @@ RectI ResolveTileRect(const DesktopTile& tile, const RectI& default_board_rect) 
 std::vector<RectI> CollectTileObstacleRects(std::span<const DesktopTile> tiles,
                                             const RectI& default_board_rect,
                                             bool tiles_visible) noexcept;
+void FitFreeTilesToWorkArea(std::vector<DesktopTile>& tiles, const RectI& area,
+                            const RectI& board, std::span<const RectI> obstacles);
 void MaterializeFreeTiles(std::vector<DesktopTile>& tiles, const RectI& default_board_rect) noexcept;
 void MoveTileFreeInteractive(std::vector<DesktopTile>& tiles, size_t tile_index,
                              int proposed_x, int proposed_y,
