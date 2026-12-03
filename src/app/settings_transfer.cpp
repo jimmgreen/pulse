@@ -25,6 +25,7 @@ constexpr FileSpec kFiles[] = {
     {L"tags.json", kTags, true},
     {L"tag_rules.json", kTags, false},
     {L"aliases.json", kAliases, false},
+    {L"folder_looks.json", kAliases, false},
     {L"saved_searches.json", kSavedSearches, false},
 };
 constexpr std::wstring_view kAppFile = L"app.json";

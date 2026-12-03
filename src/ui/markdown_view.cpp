@@ -6,6 +6,7 @@
 #include "typography.h"
 #include "../common/localization.h"
 #include "../ipc/preview_protocol.h"
+#include "../common/presentation_canvas.h"
 #include <algorithm>
 #include <cmath>
 #include <climits>
@@ -173,6 +174,10 @@ void MarkdownView::Clear() {
     scrollbar_hover_ = 0;
     relayout_ = true;
     doc_height_ = 0.0f;
+    stream_truncated_ = false;
+    stream_exhausted_ = false;
+    stream_chunks_applied_ = false;
+    next_stream_chunk_ = 1;
 }
 
 bool MarkdownView::SetPayload(const std::shared_ptr<const std::wstring>& payload, const std::wstring& file_path) {
@@ -224,6 +229,9 @@ bool MarkdownView::SetPayloadImpl(const std::wstring& payload, const std::wstrin
             section.name = Unescape(f[1]);
             section.begin = blocks_.size();
             sections_.push_back(std::move(section));
+        } else if (f[0] == L"D" && f.size() >= 2) {
+            const size_t idx = static_cast<size_t>(ToU32(f[1]));
+            if (idx < sections_.size()) sections_[idx].deferred_canvas = true;
         } else if (f[0] == L"C" && f.size() >= 5) {
             TocEntry entry;
             entry.level = static_cast<int>((std::min)(ToU32(f[1]), 6u));
@@ -233,8 +241,10 @@ bool MarkdownView::SetPayloadImpl(const std::wstring& payload, const std::wstrin
             toc_.push_back(std::move(entry));
         } else if (f[0] == L"M" && f.size() >= 2) {
             format_.assign(f[1]);
-            if ((format_ == L"docx" || format_ == L"doc" || format_ == L"rtf") && f.size() >= 3) words_ = ToU32(f[2]);
-            if (f.size() >= 3 && format_ != L"docx" && format_ != L"doc" && format_ != L"rtf") doc_title_ = Unescape(f[2]);
+            const bool word_counted = format_ == L"docx" || format_ == L"doc" || format_ == L"rtf" ||
+                                      format_ == L"odt" || format_ == L"eml";
+            if (word_counted && f.size() >= 3) words_ = ToU32(f[2]);
+            if (f.size() >= 3 && !word_counted) doc_title_ = Unescape(f[2]);
             if (f.size() >= 4) doc_author_ = Unescape(f[3]);
         } else if (f[0] == L"I" && f.size() >= 3) {
             notebook_ = true;
@@ -378,6 +388,182 @@ bool MarkdownView::ShowSection(int index, int block, bool at_end) {
     pending_block_ = at_end ? -1 : (std::max)(0, block);
     pending_reveal_ = false;
     toc_follow_ = true;
+    return true;
+}
+
+uint32_t MarkdownView::VisibleSlideRefinement() const noexcept {
+    if (format_ != L"pptx" || section_ < 0 || section_ >= SectionCount() || blocks_.empty()) return 0;
+    const auto& slide = blocks_.front();
+    if (!slide.image || slide.image_aspect <= 0 || slide.y + slide.h <= scroll_ ||
+        slide.y >= scroll_ + view_.bottom - view_.top) return 0;
+    const uint32_t edge = preview::SlideCanvasTier((std::max)(slide.w, slide.h));
+    return edge > (std::max)(preview::kSlideBaseEdge, sections_[section_].refinement_edge) ? edge : 0;
+}
+
+void MarkdownView::ReceiveSlideRefinement(uint32_t edge, const std::wstring& path) {
+    if (section_ < 0 || section_ >= SectionCount()) return;
+    auto& sec = sections_[section_];
+    sec.refinement_edge = edge;
+    sec.pending_canvas = path; // Empty on failure: keep the last drawable canvas.
+}
+
+bool MarkdownView::NeedsSectionCanvas(int& section_index) const noexcept {
+    if (sections_.empty()) return false;
+    if (section_ >= 0 && section_ < SectionCount()) {
+        if (sections_[section_].deferred_canvas && !sections_[section_].canvas_loaded) {
+            section_index = section_;
+            return true;
+        }
+        // Silently prefetch the next slide in the background for instant 0ms page flip.
+        if (section_ + 1 < SectionCount() &&
+            sections_[section_ + 1].deferred_canvas && !sections_[section_ + 1].canvas_loaded) {
+            section_index = section_ + 1;
+            return true;
+        }
+    }
+    return false;
+}
+
+void MarkdownView::FailSectionCanvas(int section_index) noexcept {
+    if (section_index >= 0 && section_index < SectionCount()) {
+        sections_[section_index].canvas_loaded = true;
+    }
+}
+
+bool MarkdownView::ApplySectionCanvas(int section_index, const std::wstring& image_path) {
+    if (section_index < 0 || section_index >= SectionCount() || image_path.empty()) return false;
+    Section& sec = sections_[section_index];
+    if (sec.canvas_loaded) return false;
+    sec.canvas_loaded = true;
+
+    const std::wstring alt = L"Slide " + (sec.name.empty() ? std::to_wstring(section_index + 1) : sec.name);
+    Block img;
+    img.kind = L'p';
+    img.text = alt;
+    img.runs.push_back({0, static_cast<uint32_t>(alt.size()), kImage, image_path});
+    img.image = true;
+    img.plain_start = sec.begin < all_blocks_.size() ? all_blocks_[sec.begin].plain_start
+                                                     : static_cast<uint32_t>(plain_.size());
+
+    const size_t insert_at = sec.begin;
+    all_blocks_.insert(all_blocks_.begin() + static_cast<std::ptrdiff_t>(insert_at), img);
+    sec.end += 1;
+    for (size_t i = static_cast<size_t>(section_index) + 1; i < sections_.size(); ++i) {
+        sections_[i].begin += 1;
+        sections_[i].end += 1;
+    }
+    for (Table& t : all_tables_) {
+        for (int& cell : t.cells) {
+            if (cell >= static_cast<int>(insert_at)) ++cell;
+        }
+    }
+    for (TocEntry& e : toc_) {
+        if (e.section == section_index && e.block > 0) ++e.block;
+    }
+    if (section_ == section_index) {
+        blocks_.insert(blocks_.begin(), std::move(img));
+        for (Table& t : tables_) {
+            for (int& cell : t.cells) ++cell;
+        }
+        relayout_ = true;
+    }
+    return true;
+}
+
+bool MarkdownView::NeedsStreamChunk(uint32_t& chunk_index) const noexcept {
+    if (!parsed_ || !sections_.empty() || !stream_truncated_ || stream_exhausted_) return false;
+    if (blocks_.size() >= 40000u || next_stream_chunk_ == 0 || next_stream_chunk_ >= 0xFFFFu) return false;
+    const float view_h = (std::max)(1.0f, view_.bottom - view_.top);
+    if (doc_height_ > view_h && scroll_ < doc_height_ - view_h * 2.5f) return false;
+    chunk_index = next_stream_chunk_;
+    return true;
+}
+
+bool MarkdownView::AppendChunkPayload(const std::wstring& payload) {
+    if (!parsed_ || !sections_.empty() || payload.rfind(L"PULSEMDCHUNK\t1\n", 0) != 0) return false;
+    size_t pos = payload.find(L'\n') + 1;
+    uint32_t chunk_index = 0;
+    bool has_more = false;
+    bool got_header = false;
+    int table = -1, row = -1, col = 0;
+    const size_t old_block_count = blocks_.size();
+    while (pos < payload.size()) {
+        size_t end = payload.find(L'\n', pos);
+        if (end == std::wstring::npos) end = payload.size();
+        const std::wstring_view line(payload.data() + pos, end - pos);
+        pos = end + 1;
+        if (line.empty()) continue;
+        const auto f = Split(line, L'\t');
+        if (f[0] == L"H" && f.size() >= 3 && !got_header) {
+            chunk_index = ToU32(f[1]);
+            has_more = f[2] == L"1";
+            if (chunk_index != next_stream_chunk_) return false;
+            got_header = true;
+        } else if (!got_header) {
+            continue;
+        } else if (f[0] == L"T" && f.size() >= 4) {
+            Table t;
+            t.columns = static_cast<int>((std::min)(ToU32(f[1]), 64u));
+            t.quote = static_cast<int>(ToU32(f[2]));
+            t.indent = static_cast<int>(ToU32(f[3]));
+            tables_.push_back(std::move(t));
+            table = static_cast<int>(tables_.size()) - 1;
+            row = -1;
+        } else if (f[0] == L"R") {
+            if (table >= 0) { ++row; col = 0; tables_[table].rows = row + 1; }
+        } else if (f[0] == L"E") {
+            table = -1;
+        } else if (f[0] == L"B" && f.size() >= 8) {
+            Block b;
+            b.kind = f[1].empty() ? L'p' : f[1][0];
+            b.arg = Unescape(f[2]);
+            b.quote = static_cast<int>((std::min)(ToU32(f[3]), 16u));
+            b.indent = static_cast<int>((std::min)(ToU32(f[4]), 16u));
+            b.marker.assign(f[5]);
+            b.text = Unescape(f[6]);
+            for (const auto run_text : Split(f[7], L';')) {
+                if (run_text.empty()) continue;
+                const auto parts = Split(run_text, L',');
+                if (parts.size() < 3) continue;
+                Run run;
+                run.start = ToU32(parts[0]);
+                run.length = ToU32(parts[1]);
+                run.flags = ToU32(parts[2]);
+                if (parts.size() >= 4) run.target = PercentDecode(Unescape(parts[3]));
+                if (run.start > b.text.size()) continue;
+                run.length = (std::min)(run.length, static_cast<uint32_t>(b.text.size()) - run.start);
+                b.runs.push_back(std::move(run));
+            }
+            if (b.kind == L't') {
+                if (table < 0 || row < 0) continue;
+                b.table = table;
+                b.row = row;
+                b.col = col++;
+                b.header = b.marker == L"h";
+                b.marker.clear();
+                if (b.col >= tables_[table].columns) continue;
+                tables_[table].cells.push_back(static_cast<int>(blocks_.size()));
+            }
+            b.image = b.kind == L'p' && b.runs.size() == 1 && (b.runs[0].flags & kImage) &&
+                      b.runs[0].start == 0 && b.runs[0].length == b.text.size();
+            blocks_.push_back(std::move(b));
+        }
+    }
+    if (!got_header) return false;
+    for (size_t i = old_block_count; i < blocks_.size(); ++i) {
+        Block& b = blocks_[i];
+        if (i) plain_ += b.table >= 0 && b.col > 0 ? L'\t' : L'\n';
+        b.plain_start = static_cast<uint32_t>(plain_.size());
+        plain_ += b.text;
+        if (b.kind == L'h') ++headings_;
+    }
+    if (format_.empty()) words_ = CountWords(plain_);
+    stream_chunks_applied_ = true;
+    stream_truncated_ = has_more;
+    stream_exhausted_ = !has_more;
+    next_stream_chunk_ = chunk_index + 1;
+    ++text_revision_;
+    relayout_ = true;
     return true;
 }
 
@@ -886,11 +1072,34 @@ bool MarkdownView::DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory
                     static_cast<uint32_t>((std::max)(b.w, b.h)));
                 uint32_t src_w = 0, src_h = 0, dec_w = 0, dec_h = 0;
                 const D2D1_RECT_F dest = b.image_aspect > 0.0f ? box : R(bx, by, bx + 1.0f, by + 1.0f);
-                const PreviewDrawResult r = images->Draw(dc, dest, b.image_path, b.image_attrs, pixels,
-                    generation, b.image_modified, b.image_size, b.image_aspect > 0.0f ? 1.0f : 0.0f,
+                auto draw_image = [&](const std::wstring& path, DWORD attrs, uint64_t modified, uint64_t bytes) {
+                    return images->Draw(dc, dest, path, attrs, pixels,
+                    generation, modified, bytes, b.image_aspect > 0.0f ? 1.0f : 0.0f,
                     nullptr, nullptr, nullptr, false, nullptr, nullptr, nullptr, nullptr, nullptr, 0,
                     nullptr, nullptr, nullptr, &dec_w, &dec_h, &src_w, &src_h,
                     nullptr, nullptr, false, nullptr, nullptr, nullptr, image_session_);
+                };
+                PreviewDrawResult r = PreviewDrawResult::Pending;
+                if (section_ >= 0 && section_ < SectionCount() && &b == &blocks_.front()) {
+                    auto& sec = sections_[section_];
+                    if (!sec.pending_canvas.empty()) {
+                        const auto info = image_metadata_.Lookup(sec.pending_canvas, base_dir_, notify_);
+                        if (info.ready) {
+                            if (!info.path.empty()) r = draw_image(info.path, info.attrs, info.modified, info.size);
+                            if (r == PreviewDrawResult::Bitmap) {
+                                auto& saved = all_blocks_[sec.begin];
+                                b.runs[0].target = saved.runs[0].target = sec.pending_canvas;
+                                b.image_path = info.path; b.image_attrs = info.attrs;
+                                b.image_modified = info.modified; b.image_size = info.size;
+                                saved.image_metadata_ready = false;
+                                saved.image_path.clear();
+                            }
+                            if (info.path.empty() || r != PreviewDrawResult::Pending) sec.pending_canvas.clear();
+                        }
+                    }
+                }
+                if (r != PreviewDrawResult::Bitmap)
+                    r = draw_image(b.image_path, b.image_attrs, b.image_modified, b.image_size);
                 if (!src_w || !src_h) { src_w = dec_w; src_h = dec_h; }
                 if (r == PreviewDrawResult::Bitmap && src_w && src_h) {
                     if (b.image_aspect <= 0.0f) {
@@ -1306,9 +1515,9 @@ void MarkdownView::DrawToc(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, cons
     if (!brush_ || !toc_format_ || !factory_) return;
     const float s = scale_;
     const float row_h = 26.0f * s;
-    brush_->SetColor(dark ? D2D1::ColorF(0x1C1C1C) : D2D1::ColorF(0xEEEEEE));
+    brush_->SetColor(ThemePackColorOr("surfaceSheet", dark, dark ? D2D1::ColorF(0x1C1C1C) : D2D1::ColorF(0xEEEEEE)));
     dc->FillRectangle(rect, brush_.Get());
-    brush_->SetColor(dark ? D2D1::ColorF(0x333333) : D2D1::ColorF(0xDDDDDD));
+    brush_->SetColor(ThemePackColorOr("strokeDivider", dark, dark ? D2D1::ColorF(0x333333) : D2D1::ColorF(0xDDDDDD)));
     dc->FillRectangle(R(rect.right - 1.0f * s, rect.top, rect.right, rect.bottom), brush_.Get());
     const int active = ActiveTocEntry();
     if (toc_follow_ && active >= 0) {

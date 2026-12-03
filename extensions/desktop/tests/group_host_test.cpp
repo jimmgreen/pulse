@@ -1,6 +1,7 @@
 // Exercise the real host message dispatch with model persistence redirected in-memory.
 #include "../../../src/common/utf8_file.h"
 
+#include <fstream>
 #define PULSE_DESKTOP_DRAG_TEST 1
 #define main DesktopPluginEntryForGroupTest
 #include "host/host_main.cpp"
@@ -352,6 +353,437 @@ struct DesktopGroupHostTestPeer {
         host.TickMotionAnimations(NowAnimMs() + 800.0);
         check(host.group_springs_.Empty() && host.interaction_.group_anim_positions.empty(),
               "group spring snap-back settles cleanly to committed slot");
+
+        // 查看: 整理 + 小组件 / 只显示小组件, and 显示小组件 on its own.
+        Prepare(host);
+        host.ExecuteContextMenuCommand("view-mode-widgets", {});
+        check(!host.state_.settings.organize_enabled && host.state_.settings.tiles_enabled && !host.test_saved_model_.empty(),
+              "只显示小组件 turns organizing off, shows widgets and persists");
+        host.ExecuteContextMenuCommand("view-mode-organize", {});
+        check(host.state_.settings.organize_enabled && host.state_.settings.tiles_enabled, "整理 + 小组件 brings groups back");
+        host.ExecuteContextMenuCommand("toggle-tiles", {});
+        check(host.state_.settings.organize_enabled && !host.state_.settings.tiles_enabled,
+              "显示小组件 toggles widgets without touching organizing");
+
+        // 新建分组: a free spot, the next free name, one undo; selected files move in; beside a group's 「+」.
+        Prepare(host);
+        const std::wstring new_title = l10n::Get(l10n::StringId::DesktopGroupNew);
+        const std::string g1 = host.CreateNewGroupNear(1000, 600);
+        const auto new_group = [&](const std::string& id) -> const model::DesktopGroup* {
+            for (const auto& g : host.state_.groups) if (g.id == id) return &g;
+            return nullptr;
+        };
+        const auto overlaps_other = [&](const std::string& id) {
+            const auto* g = new_group(id);
+            if (!g) return true;
+            const auto f = model::ComputeGroupFrame(*g);
+            for (const auto& o : host.state_.groups)
+                if (o.id != id && model::ComputeGroupFrame(o).intersects(f)) return true;
+            return false;
+        };
+        check(host.state_.groups.size() == 4 && new_group(g1) && new_group(g1)->title == new_title &&
+              !overlaps_other(g1) && host.undo_.UndoDepth() == 1 && !host.test_saved_model_.empty(),
+              "新建分组 adds one titled, non-overlapping group with one undo");
+        const std::string g2 = host.CreateNewGroupNear(1000, 600);
+        check(new_group(g2) && new_group(g2)->title == new_title + L" 2" && g2 != g1 && !overlaps_other(g2),
+              "a second new group takes the next free name and its own spot");
+        const std::wstring moved = host.state_.items[0].path;
+        const std::string g3 = host.CreateNewGroupNear(1000, 600, {moved});
+        check(host.state_.items[0].pinned_group_id == g3 && !host.state_.items[0].force_loose,
+              "新建分组并移入 moves the selected file into the new group");
+        {
+            const auto keep = host.state_;
+            // A fresh desktop with room right of the middle card (the test work area is 1280 wide).
+            Prepare(host);
+            host.state_.groups[2].y = 460; host.RefreshGroupViews();
+            const auto f1 = model::ComputeGroupFrame(host.state_.groups[1]);
+            const std::string g4 = host.CreateNewGroupNear(0, 0, {}, "group-1");
+            const auto* n4 = new_group(g4);
+            if (n4) std::printf("beside: card right=%d y=%d, new x=%d y=%d\n", f1.right(), f1.y, n4->x, n4->y);
+            check(n4 && n4->x >= f1.right() && n4->x <= f1.right() + 2 * model::kSnapGridPx &&
+                  n4->y == host.state_.groups[1].y && !overlaps_other(g4),
+                  "the header 「+」 places the new group right beside its card");
+            host.state_ = keep; host.RefreshGroupViews();
+        }
+        host.state_.settings.organize_enabled = false;
+        const std::string g5 = host.CreateNewGroupNear(1000, 600);
+        check(new_group(g5) && host.state_.settings.organize_enabled, "a new group switches 整理 back on so it is seen");
+        check(host.undo_.Undo(host.state_) && !new_group(g5), "undo removes the new group");
+
+        // 任意拖动: the slot under the pointer, an indexed drop, and reordering inside a group.
+        Prepare(host);
+        {
+            const auto& view = host.group_views_[0];
+            const auto r4 = model::GroupItemRect(view, 4);
+            host.drop_insert_index_.reset(); host.interaction_.drop_insert_caret = {};
+            host.UpdateItemDropSlot(0, r4.x + 2, r4.y + r4.h / 2);
+            check(host.drop_insert_index_ && *host.drop_insert_index_ == 4 && !host.interaction_.drop_insert_caret.empty(),
+                  "pointer at an icon's left edge targets the slot before it, with a caret");
+        }
+        const auto member_paths = [&](size_t gi) {
+            std::vector<std::wstring> out;
+            for (const size_t idx : host.group_views_[gi].member_item_indices) out.push_back(host.state_.items[idx].path);
+            return out;
+        };
+        const auto before_drop = model::SerializeModelStateJson(host.state_);
+        const std::wstring foreign = L"C:\\fixture\\1-0.txt";
+        host.DropItemsIntoGroup("group-0", {foreign}, size_t{2});
+        auto order = member_paths(0);
+        check(order.size() == 8 && order[2] == foreign && host.state_.groups[0].sort_by == model::GroupSortBy::Manual &&
+              host.undo_.UndoDepth() == 1, "a file dropped between icons lands exactly there and the group turns manual");
+        host.DropItemsIntoGroup("group-0", {L"C:\\fixture\\0-6.txt"}, size_t{0});
+        order = member_paths(0);
+        check(order.size() == 8 && order[0] == L"C:\\fixture\\0-6.txt" && order[3] == foreign,
+              "dragging inside the group reorders it");
+        host.DropItemsIntoGroup("group-0", {L"C:\\fixture\\2-0.txt"}, std::nullopt);
+        order = member_paths(0);
+        check(order.size() == 9 && order.back() == L"C:\\fixture\\2-0.txt", "a plain drop on a manual group appends");
+        check(host.undo_.Undo(host.state_) && host.undo_.Undo(host.state_) && host.undo_.Undo(host.state_) &&
+              model::SerializeModelStateJson(host.state_) == before_drop, "each drop undoes on its own back to the start");
+
+        // Holding a dragged file on 下一页 turns the page; leaving or ending the drag disarms it.
+        Prepare(host);
+        host.state_.groups[0].visible_rows = 1; host.RefreshGroupViews();
+        const int pages = host.group_views_[0].page_count;
+        host.interaction_.dragging_items = true;
+        host.drag_flip_group_ = "group-0"; host.drag_flip_step_ = 1;
+        host.FlipDragPage();
+        const int p1 = host.group_views_[0].page_index;
+        host.FlipDragPage(); host.FlipDragPage(); host.FlipDragPage();
+        check(pages >= 3 && p1 == 1 && host.group_views_[0].page_index == pages - 1, "page flips forward and stops at the last page");
+        host.drag_flip_step_ = -1; host.FlipDragPage();
+        check(host.group_views_[0].page_index == pages - 2, "下一页 / 上一页 both flip");
+        host.interaction_.dragging_items = false; host.FlipDragPage();
+        check(host.drag_flip_group_.empty(), "flipping stops when the drag ends");
+        host.drag_flip_group_ = "group-0"; host.drag_flip_step_ = 1;
+        host.drop_insert_index_ = 3; host.interaction_.drop_insert_caret = {10, 10, 3, 40};
+        host.pending_item_drag_ = true;
+        send(WM_CAPTURECHANGED);
+        check(host.drag_flip_group_.empty() && !host.drop_insert_index_ && host.interaction_.drop_insert_caret.empty(),
+              "capture loss clears the caret, the slot and the page flip");
+
+        // 锁定分组: a locked card ignores drags and resizes but still takes header clicks.
+        Prepare(host);
+        {
+            overlays::ContextMenuSpec lspec{};
+            host.FillGroupContextMenuSpec(0, lspec);
+            check(!lspec.group_locked, "a group starts unlocked");
+            host.ExecuteContextMenuCommand("toggle-lock", lspec);
+            check(host.state_.groups[0].locked && !host.test_saved_model_.empty(), "锁定分组 locks the card and saves");
+            host.FillGroupContextMenuSpec(0, lspec);
+            check(lspec.group_locked, "the menu shows the lock as checked");
+            const int x0 = host.state_.groups[0].x, y0 = host.state_.groups[0].y, c0 = host.state_.groups[0].cols;
+            host.test_info_toasts_.clear();
+            host.BeginGroupDrag(0, 60, 95, false);
+            send(WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(200, 300));
+            send(WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(260, 320));
+            send(WM_LBUTTONUP, 0, MAKELPARAM(260, 320));
+            check(host.state_.groups[0].x == x0 && host.state_.groups[0].y == y0 && !host.group_drag_session_.Pending() &&
+                  host.undo_.UndoDepth() == 0, "a locked card does not move");
+            check(host.test_info_toasts_.size() == 1, "dragging a locked card says once why it stays");
+            host.BeginGroupDrag(0, 300, 300, true);
+            check(!host.group_drag_session_.Pending() && host.state_.groups[0].cols == c0, "a locked card does not resize");
+            host.ExecuteContextMenuCommand("group-cols:5", lspec);
+            check(host.state_.groups[0].cols == c0, "nor change its width from the menu");
+            host.ExecuteContextMenuCommand("toggle-lock", lspec);
+            host.BeginGroupDrag(0, 60, 95, false);
+            send(WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(200, 300));
+            send(WM_LBUTTONUP, 0, MAKELPARAM(200, 300));
+            check(!host.state_.groups[0].locked && (host.state_.groups[0].x != x0 || host.state_.groups[0].y != y0),
+                  "unlocked, it moves again");
+        }
+
+        // Dock: files dropped on an app open with it; the wheel steps through an app's windows.
+        {
+            render::DockBarItem app;
+            app.kind = render::DockBarItemKind::App; app.key = L"c:\\apps\\editor.exe";
+            app.launch_path = L"C:\\Apps\\Editor.exe"; app.title = L"Editor"; app.pinned = true;
+            render::DockBarItem link = app;
+            link.key = L"ms-settings:"; link.launch_path = L"ms-settings:"; link.title = L"Settings";
+            render::DockBarItem viewer = app;
+            viewer.key = L"c:\\apps\\viewer.exe"; viewer.launch_path = L"C:\\Apps\\Viewer.exe";
+            viewer.windows = {reinterpret_cast<HWND>(0x10), reinterpret_cast<HWND>(0x20), reinterpret_cast<HWND>(0x30)};
+            const auto keep_items = host.live_data_.dock.items;
+            host.live_data_.dock.items = {app, link, viewer};
+            check(host.DockItemOpensFiles(app) && !host.DockItemOpensFiles(link) && host.DockItemOpensFiles(viewer),
+                  "an exe or a running app takes files; a settings link does not");
+            check(host.DockOpenWithLabel(app).find(L"Editor") != std::wstring::npos, "the drop pill names the app");
+            check(host.IsAppLikePath(L"C:\\x\\Tool.EXE") && host.IsAppLikePath(L"C:\\x\\a.lnk") && !host.IsAppLikePath(L"C:\\x\\a.txt"),
+                  "programs and shortcuts are pinned rather than opened");
+            check(host.QuoteCommandArgument(L"C:\\a b\\x.txt") == L"\"C:\\a b\\x.txt\"" &&
+                  host.QuoteCommandArgument(L"C:\\") == L"\"C:\\\\\"", "file arguments are quoted the way the app reads them");
+            host.test_dock_activations_.clear();
+            host.DropPathsOnDockApp(app.key, {L"C:\\d\\a b.txt", L"C:\\d\\c.md"});
+            check(host.test_dock_activations_.size() == 1 &&
+                  host.test_dock_activations_[0] == L"open-with:C:\\Apps\\Editor.exe|C:\\d\\a b.txt|C:\\d\\c.md",
+                  "files dropped on a Dock app open with it");
+            host.test_dock_activations_.clear();
+            host.dock_wheel_key_.clear();
+            for (int i = 0; i < 4; ++i) host.CycleDockAppWindows(2, -WHEEL_DELTA);
+            check(host.test_dock_activations_ == std::vector<std::wstring>{L"cycle:0", L"cycle:1", L"cycle:2", L"cycle:0"},
+                  "wheel down steps through the app's windows and wraps");
+            host.CycleDockAppWindows(2, WHEEL_DELTA);
+            check(host.test_dock_activations_.back() == L"cycle:2", "wheel up steps back");
+            host.CycleDockAppWindows(2, -40); host.CycleDockAppWindows(2, -40);
+            check(host.test_dock_activations_.size() == 5, "small touchpad steps add up first");
+            host.CycleDockAppWindows(2, -40);
+            check(host.test_dock_activations_.size() == 6 && host.test_dock_activations_.back() == L"cycle:0",
+                  "a full notch of them moves one window");
+            check(!host.CycleDockAppWindows(0, -WHEEL_DELTA), "an app with no windows leaves the wheel to the desktop");
+            host.live_data_.dock.items = keep_items;
+        }
+
+        // 筛选: the keyword narrows a card without saving or undo; drops count among the shown icons.
+        Prepare(host);
+        {
+            overlays::ContextMenuSpec fl_spec{};
+            host.FillGroupContextMenuSpec(0, fl_spec);
+            check(!fl_spec.group_filtered, "a group starts unfiltered");
+            host.SetGroupFilter("group-0", L"3");
+            check(host.group_views_[0].total_item_count == 1 && host.group_views_[0].unfiltered_item_count == 7 &&
+                  host.group_views_[0].member_item_indices.size() == 7, "筛选 shows only matching names");
+            check(host.undo_.UndoDepth() == 0 && host.test_saved_model_.empty(), "filtering neither saves nor adds undo");
+            host.FillGroupContextMenuSpec(0, fl_spec);
+            check(fl_spec.group_filtered, "the menu offers 清除筛选 while filtered");
+            host.ExecuteContextMenuCommand("group-filter-clear", fl_spec);
+            check(host.state_.groups[0].filter_text.empty() && host.group_views_[0].total_item_count == 7, "清除筛选 shows everything again");
+            host.SetGroupFilter("group-0", L"5");
+            const std::wstring fl_foreign = L"C:\\fixture\\1-0.txt";
+            host.DropItemsIntoGroup("group-0", {fl_foreign}, size_t{0});
+            const auto fl_order = member_paths(0);
+            const auto fl_new = std::find(fl_order.begin(), fl_order.end(), fl_foreign);
+            check(fl_new != fl_order.end() && fl_new + 1 != fl_order.end() && *(fl_new + 1) == L"C:\\fixture\\0-5.txt",
+                  "a drop before the only shown icon lands before it in the full order");
+            host.SetGroupFilter("group-0", {});
+            host.state_.groups[1].collapsed = true; host.RefreshGroupViews();
+            check(!host.group_views_[1].expanded, "a rolled-up card shows no icons");
+            host.BeginGroupFilter("group-1");
+            check(host.group_hover_.Expanded() == "group-1" && host.group_views_[1].temporarily_expanded &&
+                  host.state_.groups[1].collapsed, "筛选 opens a rolled-up card for the search without unrolling it");
+            host.group_hover_.Reset();
+        }
+
+        // 窗口预览: resting on a running app opens live previews; they stay while the pointer is on them.
+        Prepare(host);
+        {
+            render::DockBarItem pv_app;
+            pv_app.kind = render::DockBarItemKind::App; pv_app.key = L"c:\\apps\\editor.exe";
+            pv_app.launch_path = L"C:\\Apps\\Editor.exe"; pv_app.title = L"Editor"; pv_app.pinned = true;
+            render::DockBarItem pv_viewer = pv_app;
+            pv_viewer.key = L"c:\\apps\\viewer.exe"; pv_viewer.running = true;
+            pv_viewer.windows = {reinterpret_cast<HWND>(0x10), reinterpret_cast<HWND>(0x20), reinterpret_cast<HWND>(0x30)};
+            pv_viewer.draw_cx = 640.0f; pv_viewer.draw_cy = 690.0f; pv_viewer.draw_size = 48.0f;
+            const auto pv_keep = host.live_data_.dock.items;
+            host.live_data_.dock.items = {pv_app, pv_viewer};
+            host.state_.settings.dock_enabled = true;
+            host.dock_preview_hover_.Reset();
+            host.dock_bar_pointer_inside_ = true; host.dock_bar_reveal_ = 1.0f; host.dock_bar_hovered_idx_ = 1;
+            host.test_pointer_over_preview_ = false;
+            host.TickDockPreview(1000);
+            host.TickDockPreview(1300);
+            check(!host.dock_preview_.IsOpen(), "no preview the instant the pointer arrives");
+            host.TickDockPreview(1460);
+            check(host.dock_preview_.IsOpenFor(pv_viewer.key) && host.dock_preview_.Windows().size() == 3 &&
+                  host.dock_preview_.Layout().shown == 3, "resting on a running app previews each of its windows");
+            const RECT pv_panel = host.dock_preview_.Layout().panel;
+            const RECT pv_icon = host.BuildDockStackRequest(1).icon_screen;
+            check(pv_panel.bottom <= pv_icon.top && pv_panel.left < (pv_icon.left + pv_icon.right) / 2 &&
+                  pv_panel.right > (pv_icon.left + pv_icon.right) / 2, "the previews sit above the icon, centred on it");
+            host.dock_bar_hovered_idx_ = -1; host.dock_bar_pointer_inside_ = false; host.test_pointer_over_preview_ = true;
+            host.TickDockPreview(1500); host.TickDockPreview(2400);
+            check(host.dock_preview_.IsOpen(), "moving onto the previews keeps them open");
+            host.test_pointer_over_preview_ = false;
+            host.TickDockPreview(2500);
+            check(host.dock_preview_.IsOpen(), "leaving gives a moment of grace");
+            host.TickDockPreview(2900);
+            check(!host.dock_preview_.IsOpen(), "then the previews close");
+            host.dock_bar_pointer_inside_ = true; host.dock_bar_hovered_idx_ = 1;
+            host.TickDockPreview(3000); host.TickDockPreview(3500);
+            check(host.dock_preview_.IsOpen(), "coming back opens them again");
+            host.DismissDockPreview();
+            host.TickDockPreview(3600); host.TickDockPreview(4600);
+            check(!host.dock_preview_.IsOpen(), "a click on the icon closes them until the pointer leaves it");
+            host.dock_bar_hovered_idx_ = 0; host.TickDockPreview(4700);
+            host.dock_bar_hovered_idx_ = 1; host.TickDockPreview(4800); host.TickDockPreview(5300);
+            check(host.dock_preview_.IsOpen(), "after leaving the icon it previews again");
+            host.dock_bar_hovered_idx_ = 0; host.TickDockPreview(5400); host.TickDockPreview(5800);
+            check(!host.dock_preview_.IsOpen(), "an app without windows has no preview");
+            host.dock_bar_hovered_idx_ = 1; host.TickDockPreview(5900); host.TickDockPreview(6400);
+            host.interaction_.dragging_items = true; host.TickDockPreview(6450);
+            check(!host.dock_preview_.IsOpen(), "a drag closes the previews at once");
+            host.interaction_.dragging_items = false;
+            host.state_.settings.dock_window_preview = false;
+            host.TickDockPreview(7000); host.TickDockPreview(8000);
+            check(!host.dock_preview_.IsOpen(), "turned off in the Dock settings, there are no previews");
+            host.state_.settings.dock_window_preview = true;
+            // Layout: a side Dock puts them beside the icon; too many shrink, then the rest is left out.
+            const RECT pv_work{0, 0, 1280, 720}, pv_side_icon{0, 300, 56, 356};
+            const auto pv_side = overlays::LayoutDockWindowPreview({SIZE{1600, 900}, SIZE{800, 1200}}, pv_side_icon, pv_work, 1.0f, 1);
+            check(pv_side.shown == 2 && pv_side.panel.left >= pv_side_icon.right && pv_side.cards[1].top > pv_side.cards[0].top,
+                  "beside a left Dock the previews stack to the right of it");
+            const RECT pv_t0 = pv_side.thumbs[0], pv_t1 = pv_side.thumbs[1];
+            check((pv_t0.right - pv_t0.left) > (pv_t0.bottom - pv_t0.top) && (pv_t1.bottom - pv_t1.top) > (pv_t1.right - pv_t1.left),
+                  "each thumbnail keeps its window's shape");
+            const auto pv_many = overlays::LayoutDockWindowPreview(std::vector<SIZE>(12, SIZE{1600, 1000}), RECT{600, 670, 648, 718},
+                                                                   pv_work, 1.0f, 0);
+            check(pv_many.shown < 12 && pv_many.shown >= 4 && pv_many.panel.left >= 0 && pv_many.panel.right <= 1280,
+                  "many windows shrink to fit the screen and the rest is left out");
+            // A minimised window's card shows the frame the host captured before it went down, in its shape;
+            // the host is asked only for minimised windows.
+            {
+                const HINSTANCE pv_inst = GetModuleHandleW(nullptr);
+                HWND pv_min = CreateWindowExW(0, L"STATIC", L"pv-min", WS_OVERLAPPEDWINDOW, 0, 0, 400, 300,
+                                              nullptr, nullptr, pv_inst, nullptr);
+                HWND pv_live = CreateWindowExW(0, L"STATIC", L"pv-live", WS_OVERLAPPEDWINDOW, 0, 0, 400, 300,
+                                               nullptr, nullptr, pv_inst, nullptr);
+                ShowWindow(pv_min, SW_SHOWMINNOACTIVE);
+                int pv_asked = 0;
+                overlays::DockWindowPreview pv_box;
+                overlays::DockWindowPreviewRequest pv_rq;
+                pv_rq.key = L"pv";
+                pv_rq.windows = {pv_min, pv_live};
+                pv_rq.icon_screen = RECT{600, 670, 648, 718};
+                pv_rq.work_screen = pv_work;
+                pv_rq.headless = true;
+                pv_rq.snapshot_fn = [&](HWND h, overlays::DockPreviewImage& out) {
+                    ++pv_asked;
+                    out.width = 300;
+                    out.height = 200;
+                    out.bgra.assign(300u * 200u, 0xFF336699u);
+                    return h == pv_min;
+                };
+                const bool pv_ok = pv_box.Show(pv_rq);
+                const RECT pv_t = pv_ok ? pv_box.Layout().thumbs[0] : RECT{};
+                const float pv_aspect = static_cast<float>(pv_t.right - pv_t.left) /
+                                        static_cast<float>(std::max<LONG>(1, pv_t.bottom - pv_t.top));
+                check(pv_ok && IsIconic(pv_min) && pv_box.ShowsSnapshot(0) && !pv_box.ShowsSnapshot(1) && pv_asked == 1 &&
+                          std::fabs(pv_aspect - 1.5f) < 0.08f,
+                      "a minimised window's card shows the frame captured before it went down, in its shape");
+                pv_box.Close();
+                check(!pv_box.ShowsSnapshot(0), "closing the previews lets the captured frames go");
+                DestroyWindow(pv_min);
+                DestroyWindow(pv_live);
+            }
+            // 神奇效果 follows frameless app windows too (QQ, WeChat draw their own title bars), not tool windows.
+            {
+                const HINSTANCE gc_inst = GetModuleHandleW(nullptr);
+                HWND gc_frameless = CreateWindowExW(0, L"STATIC", L"frameless", WS_POPUP | WS_MINIMIZEBOX, 0, 0, 300, 200,
+                                                    nullptr, nullptr, gc_inst, nullptr);
+                HWND gc_caption = CreateWindowExW(0, L"STATIC", L"caption", WS_OVERLAPPEDWINDOW, 0, 0, 300, 200,
+                                                  nullptr, nullptr, gc_inst, nullptr);
+                HWND gc_tool = CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"tool", WS_OVERLAPPEDWINDOW, 0, 0, 300, 200,
+                                               nullptr, nullptr, gc_inst, nullptr);
+                HWND gc_bare = CreateWindowExW(0, L"STATIC", L"bare", WS_POPUP, 0, 0, 300, 200, nullptr, nullptr, gc_inst, nullptr);
+                check(host.IsGenieCandidateWindow(gc_frameless) && host.IsGenieCandidateWindow(gc_caption) &&
+                          !host.IsGenieCandidateWindow(gc_tool) && !host.IsGenieCandidateWindow(gc_bare),
+                      "神奇效果 takes captioned and frameless app windows, never tool windows or bare popups");
+                DestroyWindow(gc_frameless);
+                DestroyWindow(gc_caption);
+                DestroyWindow(gc_tool);
+                DestroyWindow(gc_bare);
+            }
+            host.dock_preview_.Close();
+            host.dock_preview_hover_.Reset();
+            host.dock_bar_pointer_inside_ = false; host.dock_bar_hovered_idx_ = -1;
+            host.live_data_.dock.items = pv_keep;
+        }
+
+        // 弹簧文件夹: a file drag resting on a Dock folder opens it; a subfolder held under the drag opens in
+        // turn; the drop lands in the folder under the pointer.
+        Prepare(host);
+        {
+            const std::filesystem::path sp_tmp = std::filesystem::current_path();
+            const std::filesystem::path sp_dir = sp_tmp / (L"pulse_spring_" + std::to_wstring(GetCurrentProcessId()));
+            std::error_code sp_ec;
+            std::filesystem::remove_all(sp_dir, sp_ec);
+            std::filesystem::create_directories(sp_dir / L"Sub", sp_ec);
+            { std::ofstream(sp_dir / L"a.txt") << "x"; }
+            const std::wstring sp_src = (sp_tmp / L"pulse_spring_src.txt").wstring();
+            render::DockBarItem sp_folder;
+            sp_folder.kind = render::DockBarItemKind::Folder; sp_folder.key = L"special:downloads";
+            sp_folder.launch_path = sp_dir.wstring(); sp_folder.title = L"下载";
+            sp_folder.draw_cx = 700.0f; sp_folder.draw_cy = 690.0f; sp_folder.draw_size = 48.0f;
+            render::DockBarItem sp_apps = sp_folder;
+            sp_apps.key = L"special:apps"; sp_apps.launch_path.clear();
+            const auto sp_keep = host.live_data_.dock.items;
+            host.live_data_.dock.items = {sp_folder, sp_apps};
+            check(host.DockItemTakesFilesAsFolder(sp_folder) && !host.DockItemTakesFilesAsFolder(sp_apps),
+                  "a Dock folder takes dropped files; the 应用程序 stack does not");
+            host.ArmSpringLoad(sp_folder.key);
+            host.TickSpringLoad(GetTickCount64());
+            check(!host.dock_stack_.IsOpen(), "the folder does not spring open at once");
+            host.TickSpringLoad(GetTickCount64() + 1000);
+            check(host.dock_stack_.IsOpenFor(sp_folder.key) && host.dock_stack_.IsSpringLoaded(), "resting on it opens its stack");
+            const int sp_sub = host.dock_stack_.EntryIndexByName(L"Sub");
+            const POINT sp_sub_pt = host.dock_stack_.EntryCenterDip(sp_sub);
+            const ULONGLONG sp_t0 = 50000;
+            const DWORD sp_eff = host.dock_stack_.SimulateDragOver({sp_src}, static_cast<float>(sp_sub_pt.x),
+                                                                   static_cast<float>(sp_sub_pt.y), 0, sp_t0);
+            check(sp_sub >= 0 && sp_eff == DROPEFFECT_MOVE, "over a subfolder on the same drive the drop is a move");
+            host.dock_stack_.SimulateSpringTick(sp_t0 + 300);
+            check(_wcsicmp(host.dock_stack_.CurrentFolder().c_str(), sp_dir.wstring().c_str()) == 0, "not yet inside");
+            host.dock_stack_.SimulateSpringTick(sp_t0 + 700);
+            check(_wcsicmp(host.dock_stack_.CurrentFolder().c_str(), (sp_dir / L"Sub").wstring().c_str()) == 0,
+                  "holding the drag on a subfolder opens it inside the stack");
+            host.test_dock_activations_.clear();
+            const POINT sp_any{40, 80};
+            host.dock_stack_.SimulateDrop({sp_src}, static_cast<float>(sp_any.x), static_cast<float>(sp_any.y), 0);
+            check(host.test_dock_activations_.size() == 1 &&
+                  host.test_dock_activations_[0] == L"spring-move:" + (sp_dir / L"Sub").wstring() + L"|" + sp_src &&
+                  !host.dock_stack_.IsOpen(), "the drop lands in the open subfolder and the stack closes");
+            host.OpenSpringLoadedStack(0);
+            const int sp_file = host.dock_stack_.EntryIndexByName(L"a.txt");
+            const POINT sp_file_pt = host.dock_stack_.EntryCenterDip(sp_file);
+            host.test_dock_activations_.clear();
+            host.dock_stack_.SimulateDrop({sp_src}, static_cast<float>(sp_file_pt.x), static_cast<float>(sp_file_pt.y), MK_CONTROL);
+            check(sp_file >= 0 && host.test_dock_activations_.size() == 1 &&
+                  host.test_dock_activations_[0] == L"spring-copy:" + sp_dir.wstring() + L"|" + sp_src,
+                  "Ctrl copies, and a drop on a file goes into the folder shown");
+            using overlays::DockStackDropEffect;
+            check(DockStackDropEffect({L"C:\\d\\a.txt"}, L"C:\\d", 0) == DROPEFFECT_NONE &&
+                  DockStackDropEffect({L"C:\\d\\sub"}, L"C:\\d\\sub\\deeper", 0) == DROPEFFECT_NONE &&
+                  DockStackDropEffect({L"C:\\d\\a.txt"}, L"D:\\e", 0) == DROPEFFECT_COPY &&
+                  DockStackDropEffect({L"C:\\d\\a.txt"}, L"D:\\e", MK_SHIFT) == DROPEFFECT_MOVE &&
+                  DockStackDropEffect({L"C:\\d\\a.txt"}, L"c:/E/", 0) == DROPEFFECT_MOVE &&
+                  DockStackDropEffect({L"C:\\d\\a.txt"}, L"C:\\", MK_CONTROL) == DROPEFFECT_COPY &&
+                  DockStackDropEffect({L"C:\\d\\a.txt"}, L"", 0) == DROPEFFECT_NONE,
+                  "move on the same drive, copy across drives, never into the same folder or itself");
+            host.dock_stack_.Close(false);
+            host.live_data_.dock.items = sp_keep;
+            std::filesystem::remove_all(sp_dir, sp_ec);
+        }
+
+        // 布局快照: save, list, restore as one undo, the daily snapshot, and nothing outside the folder.
+        Prepare(host);
+        {
+            const std::filesystem::path dir = std::filesystem::current_path() /
+                (L"group_host_snapshots_" + std::to_wstring(GetCurrentProcessId()));
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+            host.snapshot_dir_override_ = dir.wstring();
+            host.state_.groups[1].locked = true;
+            check(host.SaveLayoutSnapshot(false), "保存当前布局 writes a snapshot");
+            const auto files = host.ListLayoutSnapshots();
+            const auto name = files.empty() ? std::nullopt : model::ParseLayoutSnapshotFileName(files[0]);
+            check(files.size() == 1 && name && !name->automatic, "the snapshot is listed by its time");
+            check(host.LayoutSnapshotMenuEntries().size() == 1, "the desktop menu lists it");
+            host.state_.groups[1].locked = false;
+            host.state_.groups.pop_back();
+            host.state_.items[0].pinned_group_id = "group-1";
+            host.undo_.Clear();
+            const bool restored = !files.empty() && host.RestoreLayoutSnapshot(files[0]);
+            check(restored && host.state_.groups.size() == 3 && host.state_.groups[1].locked &&
+                  host.state_.items[0].pinned_group_id == "group-0", "restoring puts the groups and file places back");
+            check(host.undo_.UndoDepth() == 1 && host.undo_.Undo(host.state_) && host.state_.groups.size() == 2,
+                  "the restore undoes in one step");
+            check(!host.RestoreLayoutSnapshot(L"..\\layout_state.json"), "only snapshot names are restored");
+            host.MaybeTakeDailyLayoutSnapshot();
+            check(host.ListLayoutSnapshots().size() == 2, "the first start of the day takes a daily snapshot");
+            host.MaybeTakeDailyLayoutSnapshot();
+            check(host.ListLayoutSnapshots().size() == 2, "and only one a day");
+            std::filesystem::remove_all(dir, ec);
+            host.snapshot_dir_override_.clear();
+        }
 
         std::printf("Group host interaction: %d cases, %d failures\n", count, failed);
         return failed ? 1 : 0;

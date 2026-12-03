@@ -35,7 +35,7 @@
             if (std::any_of(selected.begin(), selected.end(), [&](const auto& p) { return SamePickerPath(p, entries_[i].path); }))
                 selected_set_.insert(static_cast<int>(i));
         }
-        anchor_ = selected_;
+        anchor_ = selected_set_.contains(selected_) ? selected_ : -1;
         if (!rename_path_.empty()) {
             rename_index_ = -1;
             for (size_t i = 0; i < entries_.size(); ++i)

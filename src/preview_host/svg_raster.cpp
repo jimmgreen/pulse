@@ -186,7 +186,8 @@ bool MakeStream(const std::vector<unsigned char>& bytes, ComPtr<IStream>& stream
     return SUCCEEDED(stream->Seek(origin, STREAM_SEEK_SET, nullptr));
 }
 
-// The document's own notion of its size: viewBox wins, then width/height.
+// Absolute width/height specify the viewport; viewBox is its coordinate system
+// and supplies the aspect ratio when no absolute viewport is given.
 // Percentage units are ignored because they resolve against a viewport that we
 // are choosing ourselves.
 bool IntrinsicSize(ID2D1SvgDocument* document, float& width, float& height) {
@@ -194,19 +195,6 @@ bool IntrinsicSize(ID2D1SvgDocument* document, float& width, float& height) {
     ComPtr<ID2D1SvgElement> root;
     document->GetRoot(&root);  // ID2D1SvgDocument::GetRoot returns void
     if (!root) return false;
-
-    // D2D1_SVG_LENGTH has an inline GetAttributeValue overload but
-    // D2D1_SVG_VIEWBOX does not, so the viewBox goes through the generic POD
-    // entry point with an explicit type and size.
-    D2D1_SVG_VIEWBOX viewbox{};
-    if (SUCCEEDED(root->GetAttributeValue(L"viewBox",
-            D2D1_SVG_ATTRIBUTE_POD_TYPE_VIEWBOX, &viewbox, sizeof(viewbox))) &&
-        viewbox.width > 0.0f && viewbox.height > 0.0f &&
-        viewbox.width < kMaxDeclaredEdge && viewbox.height < kMaxDeclaredEdge) {
-        width = viewbox.width;
-        height = viewbox.height;
-        return true;
-    }
 
     D2D1_SVG_LENGTH declared_width{};
     D2D1_SVG_LENGTH declared_height{};
@@ -219,6 +207,19 @@ bool IntrinsicSize(ID2D1SvgDocument* document, float& width, float& height) {
     if (has_width && has_height) {
         width = declared_width.value;
         height = declared_height.value;
+        return true;
+    }
+
+    // D2D1_SVG_LENGTH has an inline GetAttributeValue overload but
+    // D2D1_SVG_VIEWBOX does not, so the viewBox goes through the generic POD
+    // entry point with an explicit type and size.
+    D2D1_SVG_VIEWBOX viewbox{};
+    if (SUCCEEDED(root->GetAttributeValue(L"viewBox",
+            D2D1_SVG_ATTRIBUTE_POD_TYPE_VIEWBOX, &viewbox, sizeof(viewbox))) &&
+        viewbox.width > 0.0f && viewbox.height > 0.0f &&
+        viewbox.width < kMaxDeclaredEdge && viewbox.height < kMaxDeclaredEdge) {
+        width = viewbox.width;
+        height = viewbox.height;
         return true;
     }
     return false;
@@ -286,7 +287,12 @@ bool IsSvgSupportedForDirect2D(const std::vector<unsigned char>& bytes, std::wst
             if (key == L"xmlns" || (prefix && std::wstring_view(prefix) == L"xmlns")) continue;
             if (attr_uri && *attr_uri && !(key == L"href" && std::wstring_view(attr_uri) == L"http://www.w3.org/1999/xlink"))
                 return fail(L"svg-unsupported:attribute-namespace");
-            if (key == L"id" || (element == L"svg" && key == L"version")) continue;
+            // Accessibility and exporter annotations do not affect a static bitmap.
+            // A class alone has no styling effect: stylesheets and PIs are rejected separately.
+            if (key == L"id" || key == L"class" || key == L"role" || key == L"focusable" ||
+                key == L"tabindex" || key == L"t" || key == L"p-id" ||
+                key.starts_with(L"aria-") || key.starts_with(L"data-") ||
+                (element == L"svg" && key == L"version")) continue;
             if (contains(presentation, key)) {
                 if (unsafe_value(value)) return fail(L"svg-unsupported:attribute:" + std::wstring(key));
                 continue;
@@ -322,7 +328,7 @@ bool RasterizeSvgFile(const std::wstring& path, UINT max_edge,
                       std::vector<unsigned char>& pixels,
                       UINT& width, UINT& height, UINT& stride,
                       UINT& source_width, UINT& source_height,
-                      std::wstring* error) {
+                      std::wstring* error, bool render_at_target) {
     const auto fail = [error](const wchar_t* text) {
         if (error) *error = text;
         return false;
@@ -363,7 +369,7 @@ bool RasterizeSvgFile(const std::wstring& path, UINT max_edge,
     }
 
     const float longest = (std::max)(document_width, document_height);
-    const float scale = longest > static_cast<float>(max_edge)
+    const float scale = render_at_target || longest > static_cast<float>(max_edge)
         ? static_cast<float>(max_edge) / longest : 1.0f;
     const UINT out_width = (std::max)(1u, static_cast<UINT>(document_width * scale + 0.5f));
     const UINT out_height = (std::max)(1u, static_cast<UINT>(document_height * scale + 0.5f));

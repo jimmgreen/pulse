@@ -1,0 +1,12 @@
+# Pulse's Rust components, one workspace: one Cargo.lock, one profile, and one
+# static library for pulse.exe (pulse_native), since two Rust static libraries
+# in one link would each bring their own copy of the Rust standard library.
+[workspace]
+members = ["pulse_hash", "pulse_archive", "pulse_native"]
+resolver = "2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+debug = false

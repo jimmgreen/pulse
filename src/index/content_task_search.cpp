@@ -1,4 +1,5 @@
 #include "content_task_search.h"
+#include "content_session_office_cache.h"
 #include "../fs/cloud_state.h"
 #include "content_directory_listing.h"
 #include "content_scope.h"
@@ -33,13 +34,7 @@ bool InScope(const std::wstring &path, const std::wstring &root, bool recursive)
     return recursive || key.substr(base.size() + (base.ends_with(L'\\') ? 0 : 1)).find(L'\\') == std::wstring::npos;
 }
 bool SystemPath(const std::wstring &path) {
-    const auto key = ContentScopeKey(path);
-    if (key.size() < 3 || key[1] != L':')
-        return false;
-    const auto top =
-        key.substr(3, key.find(L'\\', 3) == std::wstring::npos ? std::wstring::npos : key.find(L'\\', 3) - 3);
-    return top == L"windows" || top == L"$recycle.bin" || top == L"system volume information" ||
-           top == L"pagefile.sys" || top == L"hiberfil.sys" || top == L"swapfile.sys";
+    return ContentSystemPathKey(ContentScopeKey(path));
 }
 struct Job {
     std::wstring path, version;
@@ -197,7 +192,7 @@ struct Result {
 bool RunContentTaskSupplement(const ContentIndexConfig &config, const ContentSearchRequest &request,
                               const std::atomic<bool> &cancelled, const ContentTaskCache &cache,
                               ContentSearchProgress progress, size_t hits, ContentBatchCallback callback,
-                              ContentTaskReader reader, ContentTiming* supplied_timing) {
+                              ContentTaskReader reader, ContentTiming* supplied_timing, ContentSessionOfficeCache* session_office) {
     std::unique_ptr<ContentTiming> owned_timing;
     if (!supplied_timing) owned_timing = std::make_unique<ContentTiming>(request.generation);
     auto& timing = supplied_timing ? *supplied_timing : *owned_timing;
@@ -335,6 +330,7 @@ bool RunContentTaskSupplement(const ContentIndexConfig &config, const ContentSea
                             DocumentReadMetrics document_metrics;
                             try {
                                 std::wstring body;
+                                DocumentDigestProof proof;
                                 const auto native = NativePath(job.path);
                                 WIN32_FILE_ATTRIBUTE_DATA data{};
                                 // Metadata opens may block on a device. They belong to
@@ -389,8 +385,13 @@ bool RunContentTaskSupplement(const ContentIndexConfig &config, const ContentSea
                                     if (read && cache.native_version) checked_text_version = std::move(text_result.version);
                                     body = std::move(text_result.body);
                                 } else if (read && default_reader) {
-                                    read = ReadSearchableDocument(native, job.maximum, body, bytes, &read_error,
-                                        job.encoding, interrupted, hint, request.case_sensitive, &document_metrics);
+                                    auto* memo = session_office && job.size <= ContentSessionOfficeCache::kMaxFileBytes &&
+                                        ContentSessionOfficeCache::EligiblePath(job.path) ? session_office : nullptr;
+                                    if (!memo || !memo->TryGet(job.path, job.maximum, body, bytes, request.generation)) {
+                                        read = ReadSearchableDocument(native, job.maximum, body, bytes, &read_error,
+                                            job.encoding, interrupted, hint, request.case_sensitive, &document_metrics,
+                                            memo && memo->CanCapture(job.path, request.generation) ? &proof : nullptr);
+                                    }
                                 } else if (read) {
                                     read = reader(native, job.maximum, body, bytes, &read_error, job.encoding, interrupted);
                                 }
@@ -399,6 +400,8 @@ bool RunContentTaskSupplement(const ContentIndexConfig &config, const ContentSea
                                     if ((checked_text_version.empty() ? cache.version(job.path) : checked_text_version) != job.version)
                                         read_error = ERROR_RETRY;
                                     else {
+                                        if (proof.complete && session_office && !interrupted())
+                                            session_office->StoreComplete(job.path, proof.version, proof.digest, body, request.generation);
                                         timing.FileStage(token, ContentTimingStage::Match);
                                         const auto match = MatchCachedContent(body, request, &stop);
                                         if (match != std::wstring::npos) {

@@ -1,5 +1,6 @@
 // app_prefs.h — General app settings (startup, close-to-tray).
 #pragma once
+#include "../ui/window_glass_settings.h"
 #include "folder_view_prefs.h"
 #include "folder_sort_prefs.h"
 #include "entry_group.h"
@@ -70,6 +71,12 @@ struct AppPrefs {
     bool list_selection_outline = false; // accent outline around selected items (#78)
     // Grid thumbnails: default-program badge, plus playing time on videos.
     bool list_thumbnail_badges = true;
+    bool folder_card_style = false;   // icon grids: folders as cards (cover picture or tint)
+    int folder_card_preset = 0;       // 卡片封面: 0 mix, 1..7 silver champagne violet crimson jade mist plum
+    bool folder_card_photos = true;   // a folder's first picture is its cover
+    bool folder_card_tags = true;     // tagged folders take their first tag's colour
+    bool folder_card_fan = true;      // pages fan out of a hovered card
+    int folder_card_glass = 55;       // 玻璃: how frosted the front flap is, 0 clear .. 100 frosted
     bool media_columns = true;          // 媒体文件夹使用专用列 (media_columns_ui.h)
     // 修改时间提示 (ui/mtime_hint.h): 0 off, 1 dots, 2 bars, 3 text only.
     int list_mtime_hint = 1;
@@ -78,6 +85,8 @@ struct AppPrefs {
     bool list_mtime_fade = true;
     bool list_mtime_tree = true;      // folders follow change tracking's newest change inside
     bool list_mtime_other_views = true;
+    // 图标视图: a folder's size (or —, not counted yet) on the line under its name.
+    bool list_icon_folder_size = true;
     bool list_mtime_bold = true;
     bool list_mtime_flash = true;
     // 鼠标与选择: single-click opens items (0 = double-click), the name band
@@ -96,7 +105,9 @@ struct AppPrefs {
     int tab_max_rows = 3;
     bool tab_overflow_list = false;   // with tab_layout 0: 收进列表 — one row, the rest in the 「⧉ N」 list
     bool vertical_tabs = false;       // tabs as the first sidebar section
-    bool tray_hide_when_empty = false; // staging tray folds away while empty (drags still show it)
+    // Staging tray folds away while empty (drags still show it). Sidebar v3:
+    // hidden for new profiles; an app.json without the key keeps the old strip.
+    bool tray_hide_when_empty = true;
     // Floating staging shelf (Dropshelf fusion):
     bool shelf_shake_enabled = true;   // shake mouse while dragging to summon shelf
     int shelf_shake_sensitivity = 1;   // 0 low, 1 medium, 2 high
@@ -110,6 +121,7 @@ struct AppPrefs {
     // 网络位置 (Settings → 文件操作): machine-local, not in settings export.
     bool lan_discovery = true;           // look for LAN devices when the network page opens
     bool network_recent_enabled = true;  // remember and list 最近访问
+    bool recent_items_enabled = true;    // record opened files and visited folders
     bool show_hidden_shares = false;     // list C$ / ADMIN$ in a server's shares
     int lan_cache_mode = 0;              // keep found devices: 0 10 min, 1 1 h, 2 this session
     bool sidebar_collapsed = false;   // sidebar folded to its icon rail (Ctrl+B)
@@ -135,6 +147,14 @@ struct AppPrefs {
     bool close_window_with_last_tab = true;
     // Double-clicking a tab closes it, like its close button (app/last_tab_close.h).
     bool close_tab_on_double_click = false;
+    // A plain click on a sidebar row (收藏, 快速访问, 磁盘, 网络, 云盘, 标签,
+    // 工作区, 已保存的搜索) opens it in a new tab; a tab already on that
+    // location is reused. Ctrl+click and the middle button always do.
+    bool sidebar_new_tab = false;
+    bool dim_inactive_panes = true;   // 分屏时淡化非活动窗格
+    // Settings > 右键菜单: 0 original compact strip, 1 wide labelled buttons,
+    // 2 narrow labelled buttons (three-way segmented choice).
+    int context_menu_icon_style = 0;
     bool confirm_recycle_delete = false; // ask before Delete moves items to the Recycle Bin
     // Sign-in launches (Run value with --startup) stay hidden behind the tray icon.
     bool start_in_tray = false;
@@ -212,6 +232,7 @@ struct AppPrefs {
     int preview_volume_percent = 100;
     bool preview_muted = false;
     bool preview_immersive = true;   // Quick Look photo viewer for pictures / videos
+    bool preview_filmstrip_collapsed = false;   // photo viewer: filmstrip folded to a handle (H)
     bool change_tracking_enabled = false;
     int change_tracking_days = 7;
     // system / zh-CN / en-US
@@ -242,8 +263,36 @@ struct AppPrefs {
     int ui_radius = 0;
     std::wstring ui_title_buttons = L"win,layout,settings,|,theme,-ai"; // title_buttons.h
     std::wstring ui_status_items = L"ai,count,git,sel,undo"; // status_items.h
+    // 主题包: the chosen theme as "package.id/theme.id" (manifest contributes.themes);
+    // empty for Pulse's own colors. A theme whose package is gone or disabled is ignored.
+    std::wstring ui_theme;
+    // 主题弹窗 › 微调 › 强调色 over a theme pack's own accent ("RRGGBB", empty = the
+    // pack's). Cleared when another theme is chosen.
+    std::wstring ui_theme_accent;
+    // 图标主题包: the chosen icon theme as "package.id/icon-theme.id" (manifest contributes.iconThemes);
+    // empty for system/Pulse default icons.
+    std::wstring ui_icon_theme;
+    // 主题弹窗 › 组合 › 命令图标: whose command icons (双色 / 线宽 / 分类色) are drawn —
+    // "" the colours' pack, "pulse" Pulse's own, else a theme key "package/theme".
+    std::wstring ui_command_icons;
+    // 主题弹窗 › 微调 (theme_look.h): 对比度 0 柔和 / 1 标准 / 2 高; 选中样式 0 色条 /
+    // 1 填充 / 2 描边; 标签页 0 卡片 / 1 下划线 / 2 胶囊; 图标 1 双色 / 0 单色 and the
+    // line width in hundredths of a DIP (125..225, step 25). -1 everywhere = the theme
+    // pack's appearance, else Pulse's standard look; choosing a pack resets them.
+    int ui_contrast = -1;
+    int ui_selection_style = -1;
+    int ui_tab_style = -1;
+    int ui_icon_two_tone = -1;
+    int ui_icon_stroke = -1;
+    // What the layout is based on beside a starting point (layout_sources.h):
+    // "" = ui_mode's preset, "pack:<package>/<layout>" a theme pack's layout,
+    // "saved:<n>" one of ui_saved_layouts. 恢复 and "改了 n 项" measure from it.
+    std::wstring ui_layout_source;
+    // 存当前: saved layouts, each a 界面方案 profile with a "name" (at most 8).
+    std::vector<std::wstring> ui_saved_layouts;
     std::wstring language = L"system";
     // none / acrylic-material / mica / mica-alt  (legacy dwm-blur → acrylic)
+    ui::WindowGlassSettings window_glass;
     std::wstring window_effect = L"mica-alt";
     // Menus blur the window under them (WinUI in-app acrylic); see FluentMenu.
     bool menu_acrylic = true;
@@ -338,6 +387,9 @@ struct AppPrefs {
     // [features] global_search and [ui] mode / theme / accent. Missing keys keep defaults.
     // Returns whether [ui] named a layout (the caller then applies its preset).
     bool ApplySetupDefaults(const std::wstring& ini_path);
+    // A profile with no app.json: the installer's layout preset, else 标准 (the two bands).
+    // An empty path means there is no installer ini to read.
+    void ApplyFirstRunLayout(const std::wstring& ini_path);
     bool Save() const;
     bool SaveAsync() const;
     std::wstring ToJson() const;
@@ -358,7 +410,7 @@ struct AppPrefs {
 
     // HKCU Directory/Drive open verbs; call after Load() and on toggle.
     bool ReadFolderOpen() const;
-    bool ApplyFolderOpen(bool on);
+    bool ApplyFolderOpen(bool on, bool compatibility_upgrade = false);
 
     // HKCU "File Explorer" launch verb used by Win+E and the taskbar Explorer
     // pin ({52205fd8-...}\shell\opennewwindow). Original values are kept by

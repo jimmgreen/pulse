@@ -1,5 +1,6 @@
 #include "edit_host.h"
 #include "../common/localization.h"
+#include "../common/windows_compat.h"
 // fluent_menu.cpp — See fluent_menu.h for the contract.
 #include "fluent_menu.h"
 #include "anchored_popup_position.h"
@@ -138,12 +139,27 @@ bool HasLayoutTiles(const FluentMenuItem& it) {
     return !it.quick_swatches.empty() && !it.quick_swatches.front().label.empty();
 }
 
+SwatchButtonStyle ButtonStyle(const FluentMenuItem& it) {
+    return it.quick_swatches.empty() ? SwatchButtonStyle::None
+                                     : it.quick_swatches.front().button_style;
+}
+
+bool HasLargeButtons(const FluentMenuItem& it) {
+    return ButtonStyle(it) != SwatchButtonStyle::None;
+}
+
 float SwatchSpacingDip(const FluentMenuItem& it) {
+    // Wide keeps the original comfortable layout (menu reaches its 320 DIP
+    // cap); Narrow fits four labelled buttons inside the normal menu width.
+    if (ButtonStyle(it) == SwatchButtonStyle::Wide) return 72.0f;
+    if (ButtonStyle(it) == SwatchButtonStyle::Narrow) return 52.0f;
     if (HasLayoutTiles(it)) return 94.0f;
     return SwatchStripHasGlyphs(it) ? 44.0f : 28.0f;
 }
 
 float SwatchHitRadiusDip(const FluentMenuItem& it) {
+    if (ButtonStyle(it) == SwatchButtonStyle::Wide) return 36.0f;
+    if (ButtonStyle(it) == SwatchButtonStyle::Narrow) return 26.0f;
     if (HasLayoutTiles(it)) return 44.0f;
     return SwatchStripHasGlyphs(it) ? 20.0f : 13.0f;
 }
@@ -388,7 +404,8 @@ void FluentMenuModel::Layout(IDWriteFactory2* dwrite, float scale, float min_wid
 
     float h = pad_v_ * 2.0f;
     for (const auto& it : items_) {
-        h += HasLayoutTiles(it) ? 72.0f * scale_ : it.heading ? heading_h_ : it.group_tint ? (it.detail.empty() ? 32.0f : 46.0f) * scale_ : it.detail.empty() || it.detail_inline ? row_h_ : detail_row_h_;
+        h += HasLargeButtons(it) ? 62.0f * scale_
+           : HasLayoutTiles(it) ? 72.0f * scale_ : it.heading ? heading_h_ : it.group_tint ? (it.detail.empty() ? 32.0f : 46.0f) * scale_ : it.detail.empty() || it.detail_inline ? row_h_ : detail_row_h_;
         if (it.separator_after) h += sep_h_;
     }
     height_ = (int)std::ceil(h);
@@ -404,7 +421,8 @@ bool FluentMenuModel::Truncated(int i) const {
 
 float FluentMenuModel::RowHeightPx(int i) const {
     const FluentMenuItem* it = At(i);
-    return it && HasLayoutTiles(*it) ? 72.0f * scale_ : it && it->heading ? heading_h_
+    return it && HasLargeButtons(*it) ? 62.0f * scale_
+        : it && HasLayoutTiles(*it) ? 72.0f * scale_ : it && it->heading ? heading_h_
         : it && it->group_tint ? (it->detail.empty() ? 32.0f : 46.0f) * scale_
         : it && !it->detail.empty() && !it->detail_inline ? detail_row_h_ : row_h_;
 }
@@ -520,14 +538,70 @@ FluentMenu::~FluentMenu() {
     if (tip_surf_.mem_dc) DeleteDC(tip_surf_.mem_dc);
 }
 
+namespace {
+
+UINT OwnerDpiForWindow(HWND owner) noexcept {
+    return (owner && IsWindow(owner)) ? compat::WindowDpi(owner) : 0;
+}
+
+} // namespace
+
 bool FluentMenu::Create(HWND owner, Compositor* compositor, float scale) {
-    if (compositor_ != compositor || scale_ != scale) icon_bitmaps_.clear();
+    if (compositor_ != compositor) icon_bitmaps_.clear();
     owner_ = owner;
     compositor_ = compositor;
-    scale_ = scale;
     painter_.SetCompositor(compositor);
-    painter_.SetScale(scale);
+    SetScale(scale);
     return EnsureWindow();
+}
+
+void FluentMenu::ApplyScale(float scale, UINT dpi) {
+    const float resolved = (std::max)(0.25f, scale);
+    scale_dpi_ = dpi;
+    if (std::abs(scale_ - resolved) <= 0.001f) {
+        painter_.SetScale(scale_);
+        return;
+    }
+    scale_ = resolved;
+    painter_.SetScale(scale_);
+    icon_bitmaps_.clear();
+    surf_.plate.reset();
+    first_sub_.surf.plate.reset();
+    for (const auto& state : deeper_subs_) state->surf.plate.reset();
+    UpdateTooltip(-1);
+}
+
+void FluentMenu::SetScale(float scale) {
+    ApplyScale(scale, OwnerDpiForWindow(owner_));
+}
+
+HMONITOR FluentMenu::TargetMonitor(POINT screen_pt) const noexcept {
+    if (dropdown_) {
+        const POINT center{
+            dropdown_rect_.left + (dropdown_rect_.right - dropdown_rect_.left) / 2,
+            dropdown_rect_.top + (dropdown_rect_.bottom - dropdown_rect_.top) / 2
+        };
+        return MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST);
+    }
+    if (anchor_to_rect_) {
+        const POINT center{
+            anchor_rect_.left + (anchor_rect_.right - anchor_rect_.left) / 2,
+            anchor_rect_.top + (anchor_rect_.bottom - anchor_rect_.top) / 2
+        };
+        return MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST);
+    }
+    if (top_center_ && owner_) {
+        return MonitorFromWindow(owner_, MONITOR_DEFAULTTONEAREST);
+    }
+    return MonitorFromPoint(screen_pt, MONITOR_DEFAULTTONEAREST);
+}
+
+void FluentMenu::SyncScaleForMonitor(HMONITOR monitor) {
+    if (!monitor || scale_dpi_ == 0) return;
+    const UINT target_dpi = compat::MonitorDpi(monitor);
+    if (target_dpi >= 24 && target_dpi != scale_dpi_) {
+        ApplyScale(static_cast<float>(target_dpi) / 96.0f, target_dpi);
+    }
 }
 
 void FluentMenu::SetTheme(bool dark, D2D1_COLOR_F accent) {
@@ -830,6 +904,31 @@ LRESULT CALLBACK FluentMenu::MenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
         break;
     case WM_ERASEBKGND:
         return 1;
+    case WM_DPICHANGED: {
+        // Hidden/closing popups are already sized for TargetMonitor in TrackPopup;
+        // ignore suggested rects sent while moving the hidden window across monitors.
+        if (is_sub || !self->open_ || self->animating_out_) return 0;
+        const UINT dpi = HIWORD(wParam);
+        const float next_scale = static_cast<float>(dpi) / 96.0f;
+        if (dpi >= 24 && (dpi != self->scale_dpi_ || std::abs(self->scale_ - next_scale) > 0.001f)) {
+            self->HideSubWindow();
+            self->ApplyScale(next_scale, dpi);
+            const float minW = self->filter_fn_
+                ? (self->filter_min_width_ > 0.0f ? self->filter_min_width_ : 440.0f) * self->scale_
+                : self->dropdown_
+                    ? static_cast<float>(self->dropdown_rect_.right - self->dropdown_rect_.left)
+                    : 0.0f;
+            if (self->compositor_)
+                self->model_.Layout(self->compositor_->DwriteFactory(), self->scale_, minW);
+            self->LayoutWindow(self->popup_pt_);
+            if (self->filter_fn_ && self->edit_ && !self->external_edit_) {
+                self->EnsureFilterEdit();
+                self->PlaceFilterEdit(self->present_offset_);
+            }
+            if (self->Render()) self->Present(self->present_alpha_, self->present_offset_);
+        }
+        return 0;
+    }
     case WM_APP:
         if (self->open_ && !self->animating_out_) self->RefreshFilter();
         return 0;
@@ -950,7 +1049,7 @@ void FluentMenu::LayoutWindow(POINT screen_pt) {
     int w = model_.WidthPx() + ShadowMargin() * 2;
     int h = static_cast<int>(std::ceil(BodyHeightPx())) + (int)FilterHeaderPx() + ShadowMargin() * 2;
 
-    HMONITOR mon = MonitorFromPoint(screen_pt, MONITOR_DEFAULTTONEAREST);
+    HMONITOR mon = TargetMonitor(screen_pt);
     MONITORINFO mi{ sizeof(mi) };
     GetMonitorInfoW(mon, &mi);
     float available = static_cast<float>(mi.rcWork.bottom - mi.rcWork.top - ShadowMargin() * 2);
@@ -970,7 +1069,7 @@ void FluentMenu::LayoutWindow(POINT screen_pt) {
     if (dropdown_) {
         const int gap = static_cast<int>(std::lround(4 * scale_));
         const RECT placement = AnchoredPopupPosition(dropdown_rect_, mi.rcWork, w, h,
-            ShadowMargin(), gap, dropdown_above_);
+            ShadowMargin(), gap, dropdown_above_, dropdown_right_);
         x = placement.left;
         y = placement.top;
         natural_y = dropdown_rect_.bottom + gap - ShadowMargin();
@@ -1232,7 +1331,8 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
             fluent::TextFieldSpec field;
             field.bounds = D2D1::RectF(card.left + 8.0f * scale_, card.top + 6.0f * scale_,
                                        card.right - 8.0f * scale_, card.top + (float)header - 4.0f * scale_);
-            field.placeholder = FilterPlaceholder();
+            const std::wstring placeholder = FilterPlaceholder();  // the spec holds a view
+            field.placeholder = placeholder;
             field.text = filter_query_;
             field.leading_glyph = L"\xE721";
             field.state.focused = true;
@@ -1383,7 +1483,30 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                     const float center_x = first + spacing * static_cast<float>(swatch_index);
                     const bool hovered = i == hover_row &&
                                          static_cast<int>(swatch_index) == hover_swatch;
-                    if (!swatch.label.empty()) {
+                    if (swatch.button_style != SwatchButtonStyle::None) {
+                        // File Explorer style action: big glyph on top, its
+                        // name underneath. The whole tile is the hit target.
+                        // Narrow keeps the same glyph size but trims the tile
+                        // and label padding so four buttons fit the menu width.
+                        const bool narrow = swatch.button_style == SwatchButtonStyle::Narrow;
+                        const float half_w = (narrow ? 23.0f : 30.0f) * scale_;
+                        const float glyph_half = (narrow ? 10.0f : 11.0f) * scale_;
+                        const float pad = (narrow ? 1.0f : 2.0f) * scale_;
+                        const auto tile = D2D1::RectF(center_x - half_w, center_y - 28*scale_,
+                                                      center_x + half_w, center_y + 28*scale_);
+                        if (hovered && it->enabled)
+                            painter_.FillRoundedRect(tile, 6*scale_, theme.fill_hover);
+                        const auto ink = it->enabled ? theme.text : theme.text_disabled;
+                        if (!swatch.glyph.empty())
+                            painter_.DrawGlyph(swatch.glyph,
+                                D2D1::RectF(center_x - glyph_half, tile.top + 5*scale_,
+                                            center_x + glyph_half, tile.top + 27*scale_), ink);
+                        if (!swatch.label.empty())
+                            painter_.DrawText(swatch.label,
+                                D2D1::RectF(tile.left + pad, tile.top + 31*scale_,
+                                            tile.right - pad, tile.bottom - 1*scale_),
+                                painter_.RampFormat(fluent::Painter::TextRamp::Caption), ink, fluent::HorizontalAlignment::Center);
+                    } else if (!swatch.label.empty()) {
                         const auto tile = D2D1::RectF(center_x - 43*scale_, center_y - 32*scale_, center_x + 43*scale_, center_y + 32*scale_);
                         if (hovered) {
                             painter_.FillRoundedRect(tile, 7*scale_, theme.fill_hover);
@@ -1398,7 +1521,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                         if (diagram_brush.get()) DrawWindowLayoutDiagram(dc,
                             D2D1::RectF(center_x-29*scale_,tile.top+5*scale_,center_x+29*scale_,tile.top+41*scale_),
                             layout,diagram_brush.get(),scale_,it->enabled ? theme.accent : theme.text_disabled,true);
-                        painter_.DrawText(swatch.label, D2D1::RectF(tile.left+2*scale_, tile.top+43*scale_, tile.right-2*scale_, tile.bottom), compositor_->SmallFormat(), ink, fluent::HorizontalAlignment::Center);
+                        painter_.DrawText(swatch.label, D2D1::RectF(tile.left+2*scale_, tile.top+43*scale_, tile.right-2*scale_, tile.bottom), painter_.RampFormat(fluent::Painter::TextRamp::Caption), ink, fluent::HorizontalAlignment::Center);
                     } else if (!swatch.glyph.empty()) {
                         // Icon button: hover pill + Fluent glyph in text color.
                         const float half_w = 18.0f * scale_;
@@ -2010,7 +2133,10 @@ void FluentMenu::UpdateTooltip(int row) {
 bool FluentMenu::RenderTip(const std::wstring& text) {
     ID2D1DeviceContext* dc = compositor_ ? compositor_->Dc() : nullptr;
     IDWriteFactory2* dwrite = compositor_ ? compositor_->DwriteFactory() : nullptr;
-    IDWriteTextFormat* fmt = compositor_ ? compositor_->SmallFormat() : nullptr;
+    ComPtr<IDWriteTextFormat> scaled_fmt = MakeFormat(dwrite, 12.0f * scale_);
+    IDWriteTextFormat* fmt = scaled_fmt.get()
+        ? scaled_fmt.get()
+        : (compositor_ ? compositor_->SmallFormat() : nullptr);
     if (!dc || !dwrite || !fmt || text.empty()) return false;
     const MenuPixelDpiScope pixel_dpi(dc);
     std::vector<std::wstring> lines;
@@ -2413,7 +2539,7 @@ LRESULT CALLBACK FluentMenu::FilterEditProc(HWND hwnd, UINT msg, WPARAM wParam, 
     } else {
         const D2D1_COLOR_F fg = ColorFromRef(EditTextColor(self->dark_));
         const D2D1_COLOR_F bg = ColorFromRef(EditBackColor(self->dark_));
-        IDWriteTextFormat* format = self->compositor_->TextFormat();
+        IDWriteTextFormat* format = self->painter_.RampFormat(fluent::Painter::TextRamp::Body);
         if (!HandleChildEditMessage(*self->compositor_, format, fg, bg, EditBackBrush(self->edit_brush_),
                                     hwnd, msg, wParam, lParam, result)) {
             result = DefPresentedChildEditProc(*self->compositor_, format, fg, bg, hwnd, msg, wParam, lParam);
@@ -2900,7 +3026,7 @@ int FluentMenu::TrackPopup(POINT screen_pt, std::vector<FluentMenuItem> items,
     dragged_command_ = 0;
     HideSubWindow(); // stale flyout state from the previous invocation
     // Acrylic is baked from what the window shows now; never reuse a plate.
-    acrylic_active_ = AcrylicEnabled() && compositor_ && compositor_->FrameCopy() &&
+    acrylic_active_ = !solid_backdrop_ && AcrylicEnabled() && compositor_ && compositor_->FrameCopy() &&
                       SystemAllowsPopupAcrylic();
     surf_.plate.reset();
     sub_->surf.plate.reset();
@@ -2914,6 +3040,7 @@ int FluentMenu::TrackPopup(POINT screen_pt, std::vector<FluentMenuItem> items,
     forward_tab_key_ = false;
     popup_pt_ = screen_pt;
     top_center_ = top_center;
+    SyncScaleForMonitor(TargetMonitor(screen_pt));
     scroll_y_ = 0.0f;
     body_limit_px_ = 0.0f;
     overflow_ = false;

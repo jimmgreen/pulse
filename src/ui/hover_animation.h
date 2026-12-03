@@ -14,6 +14,9 @@ public:
             if (enabled) { path_ = path; modified_ = modified; size_ = size; enabled_ = true; }
         }
     }
+    bool Matches(const std::wstring& path, uint64_t modified, uint64_t size) const {
+        return enabled_ && path == path_ && modified == modified_ && size == size_;
+    }
     uint32_t Request(uint64_t now) {
         if (active_ && !waiting_ && now >= deadline_) {
             requested_ = (current_ + 1) % count_;

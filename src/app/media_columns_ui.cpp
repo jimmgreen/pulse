@@ -278,7 +278,7 @@ bool ResortForMediaProps(AppState& s) {
             tab->media_snapshot = tab->snapshot;
             tab->media_state = app::Build(*tab);
         }
-        if ((tab->sort_column < ui::SortColumn::MediaTaken && !grouped) || !tab->snapshot || tab->loading ||
+        if ((!ui::IsMediaSortColumn(tab->sort_column) && !grouped) || !tab->snapshot || tab->loading ||
             tab->pending_generation != 0 || tab->content_results || tab->search_content_active ||
             !tab->media_state || tab->media_state->kind == app::media::Kind::None ||
             tab->snapshot_path != tab->current_path || !tab->held_renames.empty() ||

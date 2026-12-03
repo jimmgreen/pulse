@@ -81,6 +81,11 @@ void RememberClosingTabs(AppState& s, const std::vector<size_t>& indices) {
         if (index >= tabs.items.size() || !tabs.items[index] || tabs.items[index]->pinned) continue;
         --remaining;
         const app::LayoutTab& layout = *tabs.items[index];
+        // This hook covers both individual and bulk closes. Cancel only sessions
+        // owned by layouts that will actually disappear, never other tabs.
+        for (const auto& pane : layout.panes) {
+            if (const auto id = pane->view.search_session_id) s.contentSearch.Cancel(id);
+        }
         if (IsSettingsTab(layout.ActiveFolder())) continue;  // Settings opens from its button
         app::ClosedTab closed;
         closed.tab = app::CaptureLayoutTab(layout);

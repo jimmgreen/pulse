@@ -38,9 +38,10 @@ int wmain(int argc, wchar_t** argv) {
         return 1;
     }
     const bool cooldown_test = wcscmp(argv[1], L"--cooldown-test") == 0;
+    const bool bench_seq = argc >= 3 && wcscmp(argv[1], L"--bench-seq") == 0;
     const bool self_test = argc >= 3 && wcscmp(argv[1], L"--selftest") == 0;
     const bool isolated_test = argc >= 3 && wcscmp(argv[1], L"--isolated-test") == 0;
-    const std::wstring path = argv[(self_test || isolated_test) ? 2 : 1];
+    const std::wstring path = argv[(self_test || isolated_test || bench_seq) ? 2 : 1];
     wprintf(L"probe file=%s\n", path.c_str());
 
     HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -93,6 +94,63 @@ int wmain(int argc, wchar_t** argv) {
     const D2D1_RECT_F bounds = D2D1::RectF(16.0f, 16.0f, 380.0f, 640.0f);
     const D2D1_COLOR_F bg = D2D1::ColorF(0.12f, 0.12f, 0.12f);
     const D2D1_COLOR_F fg = D2D1::ColorF(0.92f, 0.92f, 0.92f);
+    if (bench_seq) {
+        pulse::ui::PreviewHandlerHost host;
+        host.SetNotifyWindow(owner);
+        auto run_one = [&](const std::wstring& file, uint64_t gen, const wchar_t* label) {
+            WIN32_FILE_ATTRIBUTE_DATA data{};
+            const BOOL ok_attr = GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &data);
+            const DWORD f_attrs = ok_attr ? data.dwFileAttributes : FILE_ATTRIBUTE_NORMAL;
+            const uint64_t f_mod = ok_attr
+                ? (static_cast<uint64_t>(data.ftLastWriteTime.dwHighDateTime) << 32) | data.ftLastWriteTime.dwLowDateTime
+                : 0;
+            const uint64_t f_size = ok_attr
+                ? (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow
+                : 0;
+            const auto t0 = std::chrono::steady_clock::now();
+            host.Sync(owner, bounds, file, f_attrs, gen, f_mod, f_size, true, bg, fg, true, true);
+            const ULONGLONG dl = GetTickCount64() + 25000;
+            pulse::ui::PreviewHandlerHost::State st = pulse::ui::PreviewHandlerHost::State::Idle;
+            while (GetTickCount64() < dl) {
+                MSG m{};
+                while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+                    TranslateMessage(&m);
+                    DispatchMessageW(&m);
+                }
+                st = host.state();
+                if (st == pulse::ui::PreviewHandlerHost::State::Shown ||
+                    st == pulse::ui::PreviewHandlerHost::State::Failed) break;
+                Sleep(4);
+            }
+            const double ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - t0).count();
+            wprintf(L"BENCH %ls file=%ls state=%d elapsed_ms=%.1f\n",
+                    label, file.c_str(), static_cast<int>(st), ms);
+            fflush(stdout);
+        };
+        for (int i = 2; i < argc; ++i) {
+            wchar_t lbl[32];
+            swprintf_s(lbl, L"step%d", i - 1);
+            run_one(argv[i], static_cast<uint64_t>(i), lbl);
+            Sleep(150);
+        }
+        // Simulate closing preview, waiting 1.2s, and reopening the last file.
+        host.Hide();
+        const ULONGLONG pause_end = GetTickCount64() + 1200;
+        while (GetTickCount64() < pause_end) {
+            MSG m{};
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+            Sleep(10);
+        }
+        run_one(argv[argc - 1], 1000, L"reopen");
+        host.Reset();
+        DestroyWindow(owner);
+        CoUninitialize();
+        return 0;
+    }
     if (cooldown_test) {
         // Delay before provider activation, so this regression needs no installed
         // Office/PDF handler or real files. B is queued while A is still opening.

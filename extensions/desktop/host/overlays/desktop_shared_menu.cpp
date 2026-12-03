@@ -351,6 +351,8 @@ void DesktopOverlayController::SyncHostedPopupEditChanged() {
                 callbacks_.on_sticky_note_changed(sticky_tile_id_, sticky_note_text_);
             }
         }
+    } else if (active_kind_ == OverlayKind::InlineRename) {
+        if (edit_on_change_) edit_on_change_(current);
     } else if (active_kind_ == OverlayKind::SearchPopup) {
         if (current != search_query_) {
             const bool empty_flipped = (search_query_.empty() != current.empty());
@@ -368,7 +370,68 @@ void DesktopOverlayController::SyncHostedPopupEditChanged() {
                 Render();
             }
         }
+    } else if (active_kind_ == OverlayKind::DockAppDrawer) {
+        SyncAppDrawerEditChanged(current);
     }
+}
+
+int DesktopOverlayController::TrackOverlayFluentMenu(POINT screen_pt, std::vector<ui::FluentMenuItem> items) {
+    if (items.empty() || shared_menu_tracking_) return 0;
+
+    const auto appearance = render::ReadSystemAppearance();
+    const auto material = beautify_settings_.default_material == model::CardMaterial::FollowHost
+                              ? host_material_
+                              : beautify_settings_.default_material;
+    const bool liquid_glass =
+        appearance.transparency && material == model::CardMaterial::LiquidGlass && backdrop_ != nullptr;
+    const bool native_acrylic =
+        appearance.transparency && material != model::CardMaterial::Solid && !liquid_glass;
+    const uint64_t key = BuildSharedMenuMaterialKey(
+        native_acrylic, dark_mode_, liquid_glass, beautify_settings_, scale_);
+    if (shared_menu_ && (shared_menu_material_key_ != key || shared_menu_source_ != backdrop_ ||
+                         shared_menu_source_dc_ != backdrop_owner_dc_)) {
+        shared_menu_.reset();
+    }
+    if (!EnsureSharedMenu()) return 0;
+    shared_menu_material_key_ = key;
+    shared_menu_source_ = backdrop_;
+    shared_menu_source_dc_ = backdrop_owner_dc_;
+    shared_menu_->SetTheme(dark_mode_, MenuColor(accent_argb_));
+    shared_menu_->SetGlassSurface(liquid_glass || native_acrylic);
+    shared_menu_->SetNativeAcrylic(false);
+    shared_menu_->SetMaterialPainter({});
+    if (liquid_glass) {
+        if (callbacks_.on_prepare_menu_underlay) callbacks_.on_prepare_menu_underlay(screen_pt);
+        AssignSharedMenuGlassPainter(shared_menu_.get(), backdrop_, beautify_settings_);
+    } else if (native_acrylic) {
+        const bool dark = dark_mode_;
+        const uint8_t opacity = beautify_settings_.card_opacity_percent;
+        const auto* source = backdrop_;
+        shared_menu_->SetNativeAcrylic(true, [dark, opacity, source](HWND hwnd) -> std::unique_ptr<ui::NativeMenuBackdrop> {
+            auto layer = std::make_unique<MenuHostBackdrop>(dark, opacity, source);
+            return layer->Initialize(hwnd) ? std::move(layer) : nullptr;
+        });
+    }
+    shared_menu_->SetTopmost(true);
+    if (hwnd_ && IsWindow(hwnd_)) {
+        SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+
+    const bool prev_ignore = popup_edit_ignore_killfocus_;
+    const bool prev_tracking = shared_menu_tracking_;
+    popup_edit_ignore_killfocus_ = true;
+    shared_menu_tracking_ = true;
+    const int cmd = shared_menu_->TrackPopup(screen_pt, std::move(items));
+    shared_menu_tracking_ = prev_tracking;
+    popup_edit_ignore_killfocus_ = prev_ignore;
+    if (shared_menu_) shared_menu_->SetTopmost(false);
+    if (backdrop_) backdrop_->ReleaseMenuMaterialCache();
+    if (shared_menu_compositor_) shared_menu_compositor_->Resize(1, 1);
+
+    if (hwnd_ && IsWindowVisible(hwnd_)) {
+        SetForegroundWindow(hwnd_);
+    }
+    return cmd;
 }
 
 void DesktopOverlayController::ShowPopupEditContextMenu(HWND edit_hwnd, POINT screen_pt) {
@@ -414,51 +477,7 @@ void DesktopOverlayController::ShowPopupEditContextMenu(HWND edit_hwnd, POINT sc
     items.back().separator_after = true;
     items.push_back(mk(kEditSelectAll, L"全选", L"\xE8B3", L"Ctrl+A", can_select_all));
 
-    const auto appearance = render::ReadSystemAppearance();
-    const auto material = beautify_settings_.default_material == model::CardMaterial::FollowHost
-                              ? host_material_
-                              : beautify_settings_.default_material;
-    const bool liquid_glass =
-        appearance.transparency && material == model::CardMaterial::LiquidGlass && backdrop_ != nullptr;
-    const bool native_acrylic =
-        appearance.transparency && material != model::CardMaterial::Solid && !liquid_glass;
-    const uint64_t key = BuildSharedMenuMaterialKey(
-        native_acrylic, dark_mode_, liquid_glass, beautify_settings_, scale_);
-    if (shared_menu_ && (shared_menu_material_key_ != key || shared_menu_source_ != backdrop_ ||
-                         shared_menu_source_dc_ != backdrop_owner_dc_)) {
-        shared_menu_.reset();
-    }
-    if (!EnsureSharedMenu()) return;
-    shared_menu_material_key_ = key;
-    shared_menu_source_ = backdrop_;
-    shared_menu_source_dc_ = backdrop_owner_dc_;
-    shared_menu_->SetTheme(dark_mode_, MenuColor(accent_argb_));
-    shared_menu_->SetGlassSurface(liquid_glass || native_acrylic);
-    shared_menu_->SetNativeAcrylic(false);
-    shared_menu_->SetMaterialPainter({});
-    if (liquid_glass) {
-        if (callbacks_.on_prepare_menu_underlay) callbacks_.on_prepare_menu_underlay(screen_pt);
-        AssignSharedMenuGlassPainter(shared_menu_.get(), backdrop_, beautify_settings_);
-    } else if (native_acrylic) {
-        const bool dark = dark_mode_;
-        const uint8_t opacity = beautify_settings_.card_opacity_percent;
-        const auto* source = backdrop_;
-        shared_menu_->SetNativeAcrylic(true, [dark, opacity, source](HWND hwnd) -> std::unique_ptr<ui::NativeMenuBackdrop> {
-            auto layer = std::make_unique<MenuHostBackdrop>(dark, opacity, source);
-            return layer->Initialize(hwnd) ? std::move(layer) : nullptr;
-        });
-    }
-    shared_menu_->SetTopmost(true);
-    SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-
-    const bool prev_ignore = popup_edit_ignore_killfocus_;
-    const bool prev_tracking = shared_menu_tracking_;
-    popup_edit_ignore_killfocus_ = true;
-    shared_menu_tracking_ = true;
-    const int cmd = shared_menu_->TrackPopup(screen_pt, std::move(items));
-    shared_menu_tracking_ = prev_tracking;
-    popup_edit_ignore_killfocus_ = prev_ignore;
-    shared_menu_->SetTopmost(false);
+    const int cmd = TrackOverlayFluentMenu(screen_pt, std::move(items));
 
     if (!popup_edit_hwnd_ || popup_edit_hwnd_ != edit_hwnd || !IsWindow(edit_hwnd)) return;
     if (hwnd_ && IsWindowVisible(hwnd_)) {
@@ -504,12 +523,26 @@ LRESULT CALLBACK DesktopOverlayController::PopupEditSubclassProc(
         return 0;
     }
 
-    if (msg == WM_MOUSEWHEEL && !self->popup_edit_multiline_ && self->hwnd_) {
+    if ((msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) && !self->popup_edit_multiline_ && self->hwnd_) {
         return SendMessageW(self->hwnd_, msg, wparam, lparam);
     }
 
     if (!self->popup_edit_composing_ && wparam != VK_PROCESSKEY) {
         if (msg == WM_KEYDOWN) {
+            if (self->active_kind_ == OverlayKind::DockAppDrawer) {
+                if (wparam == VK_ESCAPE || wparam == VK_RETURN || wparam == VK_APPS ||
+                    (wparam == VK_F10 && (GetKeyState(VK_SHIFT) & 0x8000) != 0)) {
+                    // Defer destructive/menu transitions outside child EDIT's WM_KEYDOWN so
+                    // DestroyHostedPopupEdit() never destroys hwnd while inside its own subclass proc.
+                    if (self->hwnd_) PostMessageW(self->hwnd_, WM_APP + 75, wparam, 0);
+                    return 0;
+                }
+                if (wparam == VK_UP || wparam == VK_DOWN || wparam == VK_LEFT || wparam == VK_RIGHT) {
+                    if (self->HandleAppDrawerKeyDown(wparam, /*from_edit=*/true)) {
+                        return 0;
+                    }
+                }
+            }
             if (wparam == VK_ESCAPE) {
                 if (self->active_kind_ == OverlayKind::AiOrganizeDrawer ||
                     self->active_kind_ == OverlayKind::InlineRename) {
@@ -797,7 +830,10 @@ void DesktopOverlayController::PaintPulseControls() {
 }
 
 bool DesktopOverlayController::EnsureSharedMenu() {
-    if (shared_menu_) return true;
+    if (shared_menu_) {
+        shared_menu_->SetScale(scale_);
+        return true;
+    }
     if (!EnsureWindowCreated()) return false;
     // Owned popups inherit their owner's topmost band, even without TOPMOST themselves.
     SetWindowPos(hwnd_, HWND_NOTOPMOST, 0, 0, 0, 0,

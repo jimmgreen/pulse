@@ -234,7 +234,7 @@ struct AvifCache {
 };
 thread_local AvifCache avif_cache;
 
-bool DecodeAvifTrack(AvifCache& cache, HANDLE client_pipe) {
+bool ProbeAvifTrack(AvifCache& cache, HANDLE client_pipe) {
     ffmpeg::LaunchOptions options;
     options.memory_limit = 384u << 20;
     const std::wstring input = L" -protocol_whitelist file -f mov -i " + ffmpeg::QuoteArgument(FfmpegInput(cache.path));
@@ -242,7 +242,6 @@ bool DecodeAvifTrack(AvifCache& cache, HANDLE client_pipe) {
         L" -show_packets -show_streams -show_entries "
         L"packet=stream_index,pts_time,duration_time:stream=index,codec_type,codec_name,width,height,nb_frames:"
         L"stream_disposition=attached_pic:stream_side_data=rotation -of compact" + input;
-    const auto started = GetTickCount64();
     ToolRun probe = RunTool(cache.tool_dir + L"\\ffprobe.exe", probe_args, 1800, 64u << 10, client_pipe, options);
     if (probe.exit_code != 0 || probe.output_truncated || probe.out.empty() || !PreviewClientConnected(client_pipe)) {
         diagnostics::runtime::Event("avif_sequence_probe_failed", {{"started", probe.started},
@@ -255,21 +254,36 @@ bool DecodeAvifTrack(AvifCache& cache, HANDLE client_pipe) {
         return false;
     }
 
-    const uint32_t extent = (std::max)(track->width, track->height);
+    cache.track = std::move(*track);
+    return true;
+}
+
+// trim counts displayed frames of the selected timed stream, not packets or
+// rounded timestamps. A detail request does not resize or evict the playback cache.
+bool DecodeAvifPixels(AvifCache& cache, HANDLE client_pipe, UINT edge, uint32_t index, AvifSequenceFrame* detail) {
+    const auto& track = cache.track;
+    const auto started = GetTickCount64();
+    ffmpeg::LaunchOptions options;
+    options.memory_limit = 384u << 20;
+    const std::wstring input = L" -protocol_whitelist file -f mov -i " + ffmpeg::QuoteArgument(FfmpegInput(cache.path));
+    const uint32_t extent = (std::max)(track.width, track.height);
     const auto fit = [&](uint32_t dimension) {
-        return extent <= cache.cap ? dimension :
-            (std::max)(1u, static_cast<uint32_t>((uint64_t(dimension) * cache.cap + extent / 2) / extent));
+        return extent <= edge ? dimension :
+            (std::max)(1u, static_cast<uint32_t>((uint64_t(dimension) * edge + extent / 2) / extent));
     };
-    const UINT width = fit(track->width), height = fit(track->height);
-    const uint64_t expected = uint64_t(width) * height * 4 * track->count;
+    const UINT width = fit(track.width), height = fit(track.height);
+    const uint32_t frames = detail ? 1u : track.count;
+    const uint64_t expected = uint64_t(width) * height * 4 * frames;
     if (expected > kAvifMaxRasterBytes) {
-        diagnostics::runtime::Event("avif_sequence_raster_limit", {{"frames", track->count}, {"bytes", expected}});
+        diagnostics::runtime::Event("avif_sequence_raster_limit", {{"frames", frames}, {"bytes", expected}});
         return false;
     }
-    const std::wstring filter = L"scale=" + std::to_wstring(width) + L":" + std::to_wstring(height) + L":flags=bilinear";
+    const std::wstring trim = detail ? L"trim=start_frame=" + std::to_wstring(index) +
+        L":end_frame=" + std::to_wstring(index + 1) + L"," : L"";
+    const std::wstring filter = trim + L"scale=" + std::to_wstring(width) + L":" + std::to_wstring(height) + L":flags=bilinear";
     const std::wstring decode_args = L"-v error -nostdin -threads 2 -noautorotate" + input + L" -map 0:" +
-        std::to_wstring(track->index) + L" -an -sn -dn -threads 1 -filter_threads 1 -fps_mode passthrough -frames:v " +
-        std::to_wstring(track->count) + L" -vf " + ffmpeg::QuoteArgument(filter) +
+        std::to_wstring(track.index) + L" -an -sn -dn -threads 1 -filter_threads 1 -fps_mode passthrough -frames:v " +
+        std::to_wstring(frames) + L" -vf " + ffmpeg::QuoteArgument(filter) +
         L" -c:v rawvideo -pix_fmt bgra -f rawvideo pipe:1";
     ToolRun decode = RunTool(cache.tool_dir + L"\\ffmpeg.exe", decode_args, 3500,
                              static_cast<size_t>(expected), client_pipe, options, true);
@@ -286,11 +300,17 @@ bool DecodeAvifTrack(AvifCache& cache, HANDLE client_pipe) {
         if (alpha != 255) for (size_t i = 0; i < 3; ++i)
             decode.out[at + i] = static_cast<uint8_t>((decode.out[at + i] * alpha + 127) / 255);
     }
-    cache.width = width;
-    cache.height = height;
-    cache.track = std::move(*track);
-    cache.pixels = std::move(decode.out);
-    diagnostics::runtime::Event("avif_sequence_decoded", {{"frames", cache.track.count},
+    if (detail) {
+        auto& bitmap = detail->bitmap;
+        bitmap.width = width; bitmap.height = height; bitmap.stride = width * 4;
+        bitmap.source_width = track.width; bitmap.source_height = track.height;
+        bitmap.pixels = std::move(decode.out);
+        detail->count = track.count; detail->delay_ms = track.delays[index];
+    } else {
+        cache.width = width; cache.height = height;
+        cache.pixels = std::move(decode.out);
+    }
+    diagnostics::runtime::Event(detail ? "avif_paused_frame_decoded" : "avif_sequence_decoded", {{"frames", frames},
         {"bytes", expected}, {"ms", GetTickCount64() - started}});
     return true;
 }
@@ -445,7 +465,7 @@ void RetireAvifSequence(const std::wstring& path) {
 }
 
 bool MediaPackAvifFrame(const std::wstring& path, UINT cap, uint32_t index, HANDLE client_pipe,
-                        AvifSequenceFrame& frame) {
+                        AvifSequenceFrame& frame, UINT detail_edge) {
     AvifIdentity id;
     auto& cache = avif_cache;
     if (!ReadAvifIdentity(path, id, true)) {
@@ -461,14 +481,21 @@ bool MediaPackAvifFrame(const std::wstring& path, UINT cap, uint32_t index, HAND
         cache = {};
         cache.path = path; cache.id = id; cache.cap = cap; cache.tool_dir = pack.directory;
     }
+    if (GetTickCount64() < cache.retry_after) return false;
+    if (!cache.track.count && !ProbeAvifTrack(cache, client_pipe)) {
+        // An optional cold detail failure must not suppress the next normal playback probe.
+        if (detail_edge <= cap) cache.retry_after = GetTickCount64() + 3000;
+        return false;
+    }
+    const uint32_t at = (std::min)(index, cache.track.count - 1);
+    if (detail_edge > cap)
+        return DecodeAvifPixels(cache, client_pipe, detail_edge, at, &frame);
     if (cache.pixels.empty()) {
-        if (GetTickCount64() < cache.retry_after) return false;
-        if (!DecodeAvifTrack(cache, client_pipe)) {
+        if (!DecodeAvifPixels(cache, client_pipe, cap, at, nullptr)) {
             cache.retry_after = GetTickCount64() + 3000;
             return false;
         }
     }
-    const uint32_t at = (std::min)(index, cache.track.count - 1);
     const size_t frame_bytes = static_cast<size_t>(cache.width) * cache.height * 4;
     const auto* begin = cache.pixels.data() + at * frame_bytes;
     frame.bitmap.pixels.assign(begin, begin + frame_bytes);

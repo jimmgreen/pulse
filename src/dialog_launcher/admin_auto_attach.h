@@ -26,6 +26,7 @@ struct Event {
 };
 struct Options {
     std::wstring installed_root;
+    std::wstring data_dir; // %LOCALAPPDATA%\Pulse: the user's 不接管 list (empty: the default)
     bool companion = false;
     bool probe_only = false;
     DWORD duration_ms = 0;

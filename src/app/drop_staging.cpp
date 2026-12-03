@@ -1,4 +1,5 @@
 #include "drop_staging.h"
+#include "../common/vmware_transfer_path.h"
 
 #include <windows.h>
 #include <atomic>
@@ -150,15 +151,46 @@ std::wstring DropStageRoot() {
 
 bool IsTemporaryDropSource(const std::wstring& path, const std::wstring& temp_dir,
                            const std::wstring& stage_root) {
-    if (path.empty() || temp_dir.empty() || !Within(path, temp_dir)) return false;
+    if (path.empty() || temp_dir.empty() || (!common::IsVmwareTransferPath(path) && !Within(path, temp_dir))) return false;
     if (stage_root.empty()) return true;
     return !Within(path, stage_root) &&
            CompareStringOrdinal(Expanded(path).c_str(), -1, Expanded(stage_root).c_str(), -1, TRUE) != CSTR_EQUAL;
 }
 
-static DropStageResult StageDropSourcesImpl(const std::vector<std::wstring>& sources, const std::wstring& temp_dir,
-                      const std::wstring& stage_root, std::vector<std::wstring>& staged, const DropEnumerationApi& api) {
+DWORD CreateDropStageDirectory(const std::wstring& stage_root, std::wstring& directory) {
     static std::atomic<unsigned> counter{0};
+    directory.clear();
+    if (stage_root.empty()) return ERROR_PATH_NOT_FOUND;
+    if (!CreateDirectoryW(Long(stage_root).c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)
+        return GetLastError();
+    const DWORD attrs = GetFileAttributesW(Long(stage_root).c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) return GetLastError();
+    if (!(attrs & FILE_ATTRIBUTE_DIRECTORY) || (attrs & FILE_ATTRIBUTE_REPARSE_POINT))
+        return ERROR_DIRECTORY;
+    const auto candidate = Plain(stage_root) + L"\\" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+        std::to_wstring(++counter) + L"-" + std::to_wstring(GetTickCount64());
+    if (!CreateDirectoryW(Long(candidate).c_str(), nullptr)) return GetLastError();
+    directory = candidate;
+    return ERROR_SUCCESS;
+}
+
+void DiscardDropStageDirectory(const std::wstring& stage_root, const std::wstring& directory) {
+    if (stage_root.empty() || directory.empty() || Parent(directory) != Plain(stage_root)) return;
+    const auto leaf = Leaf(directory);
+    const auto prefix = std::to_wstring(GetCurrentProcessId()) + L"-";
+    if (!leaf.starts_with(prefix)) return;
+    const auto sep = leaf.find(L'-', prefix.size());
+    if (sep == leaf.npos || sep == prefix.size() || sep + 1 == leaf.size() ||
+        leaf.find_first_not_of(L"0123456789", prefix.size()) != sep ||
+        leaf.find_first_not_of(L"0123456789", sep + 1) != leaf.npos) return;
+    const DWORD attrs = GetFileAttributesW(Long(stage_root).c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_REPARSE_POINT)) RemoveTree(directory);
+}
+
+static DropStageResult StageDropSourcesImpl(const std::vector<std::wstring>& sources, const std::wstring& temp_dir,
+                      const std::wstring& stage_root, std::vector<std::wstring>& staged, const DropEnumerationApi& api,
+                      std::wstring* owned_stage = nullptr) {
+    if (owned_stage) owned_stage->clear();
     staged = sources;
     auto candidate = sources;
     std::wstring stage;
@@ -172,15 +204,8 @@ static DropStageResult StageDropSourcesImpl(const std::vector<std::wstring>& sou
         };
         if (stage_root.empty()) return fail(ERROR_PATH_NOT_FOUND, source);
         if (stage.empty()) {
-            if (!CreateDirectoryW(Long(stage_root).c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)
-                return fail(GetLastError(), source);
-            stage = Plain(stage_root) + L"\\" + std::to_wstring(GetCurrentProcessId()) + L"-" +
-                    std::to_wstring(++counter) + L"-" + std::to_wstring(GetTickCount64());
-            if (!CreateDirectoryW(Long(stage).c_str(), nullptr)) {
-                const DWORD error = GetLastError();
-                stage.clear(); // Never clean a pre-existing directory we did not create.
-                return fail(error, source);
-            }
+            const DWORD error = CreateDropStageDirectory(stage_root, stage);
+            if (error) return fail(error, source);
         }
         // Named like the original parent (7zE44D7D628), which dialogs show.
         std::wstring parent = Leaf(Parent(source));
@@ -198,6 +223,7 @@ static DropStageResult StageDropSourcesImpl(const std::vector<std::wstring>& sou
         any = true;
     }
     if (!any && !stage.empty()) RemoveTree(stage);
+    if (owned_stage && any) *owned_stage = stage;
     staged = std::move(candidate);
     return {any, ERROR_SUCCESS, {}};
 }
@@ -205,6 +231,10 @@ static DropStageResult StageDropSourcesImpl(const std::vector<std::wstring>& sou
 DropStageResult StageDropSources(const std::vector<std::wstring>& sources, const std::wstring& temp_dir,
     const std::wstring& stage_root, std::vector<std::wstring>& staged) {
     return StageDropSourcesImpl(sources, temp_dir, stage_root, staged, {});
+}
+DropStageResult StageDropSources(const std::vector<std::wstring>& sources, const std::wstring& temp_dir,
+    const std::wstring& stage_root, std::vector<std::wstring>& staged, std::wstring& owned_stage) {
+    return StageDropSourcesImpl(sources, temp_dir, stage_root, staged, {}, &owned_stage);
 }
 bool StageDropSources(const std::vector<std::wstring>& sources, const std::wstring& temp_dir,
     const std::wstring& stage_root, std::vector<std::wstring>& staged,

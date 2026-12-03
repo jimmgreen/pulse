@@ -1,4 +1,5 @@
 #include "../common/volume_path.h"
+#include "../common/transport_preview.h"
 // ui_hover_preview.cpp - The hover preview card (HoverPreviewView): an
 // acrylic flyout beside the hovered file with its preview, an icon tile with
 // the name and type, and a strip of three key facts.
@@ -226,16 +227,22 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
                                     const Theme& theme, bool high_contrast) {
     hover_frame_ms_ = 0;
     const bool suspended = path::OnAnyVolume(view.path, suspended_volumes_);
-    hover_image_animation_.Bind(view.path, view.modified, view.size,
-        view.visible && !view.folder && !view.video && !view.instant && !suspended &&
-        (!view.owner || !IsIconic(view.owner)));
-    if (suspended) return;
+    if (suspended) {
+        hover_image_animation_.Bind(view.path, view.modified, view.size, false);
+        return;
+    }
     const auto stop_video = [&] {
         if (hover_video_ && hover_video_->active()) hover_video_->Reset();
         hover_video_path_.clear();
         hover_video_failed_ = false;
         hover_frame_serial_ = ~0ull;
     };
+    const bool ambiguous = preview::IsAmbiguousTransportPath(view.name);
+    if (ambiguous && !hover_image_animation_.Matches(view.path, view.modified, view.size) &&
+        hover_video_path_ == view.path) stop_video();
+    hover_image_animation_.Bind(view.path, view.modified, view.size,
+        view.visible && !view.folder && !view.video && (!view.instant || ambiguous) &&
+        (!view.owner || !IsIconic(view.owner)));
     if (!compositor_ || !compositor_->Dc()) {
         stop_video();
         return;
@@ -419,7 +426,8 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
     VideoPreview::State video;
     uint64_t serial = 0;
     std::shared_ptr<const FfmpegFrame> picture;
-    if (view.video && view.owner && hover_video_ && hover_video_path_ == view.path) {
+    bool play_video = view.video || (ambiguous && hover_video_path_ == view.path && hover_video_ && hover_video_->active());
+    if (play_video && view.owner && hover_video_ && hover_video_path_ == view.path) {
         video = hover_video_->Snapshot();
         if (video.ffmpeg) picture = hover_video_->Frame(serial);
     }
@@ -443,14 +451,18 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
             nullptr, nullptr, nullptr, true) == PreviewDrawResult::Pending;
     const auto animation_now = GetTickCount64();
     const auto animation_frame = hover_image_animation_.Request(animation_now);
+    bool confirmed_transport = false;
     uint32_t animation_count = 1, animation_delay = 0;
     PreviewDrawResult result = video_showing ? PreviewDrawResult::Bitmap : heif_wait ? PreviewDrawResult::Pending :
         hover_cache_.Draw(dc, content, view.path, view.attrs, 1024u, 1,
         view.modified, view.size, show_well ? 1.0f : 0.0f, &preview_text, nullptr, nullptr,
         !OfficeDocument(view.name), nullptr, nullptr, nullptr, nullptr, nullptr,
         animation_frame, &animation_count, &animation_delay, nullptr,
-        &decoded_w, &decoded_h, &source_w, &source_h);
-    if (!view.video && !view.instant) {
+        &decoded_w, &decoded_h, &source_w, &source_h, nullptr, nullptr, false, nullptr, nullptr, nullptr, {}, nullptr,
+        &confirmed_transport);
+    if (!play_video && ambiguous && confirmed_transport)
+        play_video = VideoPreview::Supports(view.path, true);
+    if (!play_video && !view.instant) {
         if (result == PreviewDrawResult::Bitmap)
             hover_image_animation_.Commit(animation_count, animation_delay, animation_now);
         else if (hover_image_animation_.Waiting()) {
@@ -509,6 +521,11 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
                          lines, brush.get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
             dc->PopAxisAlignedClip();
         }
+    } else if (result == PreviewDrawResult::Pending &&
+               (hover_shape_kind_ == kShapePicture || view.video) &&
+               thumbnail_cache_.DrawCachedGridThumbnail(dc, content, view.path, view.attrs, 1024u,
+                   view.modified, view.size, 1.0f, false, nullptr) == PreviewDrawResult::Bitmap) {
+        // The sharper direct preview is still loading; keep the resident grid picture visible.
     } else if (result != PreviewDrawResult::Bitmap) {
         // No picture of this file (yet): its icon, dimmed while the host works.
         const float icon = 64.0f * s;
@@ -522,7 +539,7 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
     bool loading = view.slow && result == PreviewDrawResult::Pending;
     const D2D1_RECT_F track = D2D1::RectF(well.left + 12.0f * s, well.bottom - 3.0f * s,
                                           well.right - 12.0f * s, well.bottom - 1.0f * s);
-    if (view.video && view.owner) {
+    if (play_video && view.owner) {
         // Opened only once the card has settled: browsing down a column of
         // clips must not spin up a player per row.
         const bool settled = GetTickCount64() - view.shown_ms >= 220;

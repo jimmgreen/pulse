@@ -227,6 +227,43 @@ print(json.dumps({"ok": True, "verification": {"integrityVerified": True}}))
                 self.assertTrue(res['symbols'][0].endswith('.pdb'))
                 self.assertEqual(res['debuggerAttach']['vsCodeLaunchConfig']['type'], 'cppvsdbg')
 
+    def test_project_build_syncs_strings_tsv_before_cmake(self):
+        created = self.call('native_project_create', {'name': 'l10n-plugin', 'template': 'inspector'})
+        self.assertTrue(created['ok'], created)
+        proj_dir = Path(created['result']['project'])
+        (proj_dir / 'strings.tsv').write_text(
+            'key\tzh-CN\tzh-TW\ten\n'
+            'Greeting\t你好\t你好\tHello\n',
+            encoding='utf-8',
+        )
+        header_seen_during_configure = []
+
+        def fake_run(command, cancelled, commands, timeout=300, json_reply=False):
+            commands.append({'command': command, 'exit': 0, 'output': '', 'outputTruncated': False, 'elapsedMs': 1})
+            if command[:2] == ['cmake', '-S']:
+                header_seen_during_configure.append((proj_dir / 'strings.gen.hpp').is_file())
+            if command[:2] == ['cmake', '--build']:
+                build_dir = Path(command[2])
+                build_dir.mkdir(parents=True, exist_ok=True)
+                (build_dir / 'local_l10n_plugin.dll').write_bytes(b'dll')
+            return ''
+
+        with mock.patch.object(self.author, 'run', side_effect=fake_run):
+            built = self.call('native_project_build', {'project': str(proj_dir)})
+        self.assertTrue(built['ok'], built)
+        self.assertEqual(header_seen_during_configure, [True])
+        self.assertIsNotNone(built['result']['strings'])
+        self.assertEqual(built['result']['strings']['keys'], 1)
+        self.assertTrue((proj_dir / 'strings.gen.hpp').is_file())
+        self.assertIn('Greeting', (proj_dir / 'strings.gen.hpp').read_text(encoding='utf-8'))
+
+        # Malformed strings.tsv must fail before invoking CMake.
+        (proj_dir / 'strings.tsv').write_text('123bad\t中文\t中文\tBad\n', encoding='utf-8')
+        with mock.patch.object(self.author, 'run', side_effect=AssertionError('CMake must not run when strings.tsv is invalid')):
+            failed = self.call('native_project_build', {'project': str(proj_dir)})
+        self.assertFalse(failed['ok'])
+        self.assertIn('invalid_strings', failed['error'])
+
     def test_host_diagnose_reports_sdk_preview_interface_diffs_and_toolchain(self):
         fake_toolchain = {'ready': True, 'targetArchitecture': 'windows-x64', 'missingReasons': []}
 

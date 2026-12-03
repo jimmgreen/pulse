@@ -337,6 +337,27 @@ void ShowLayoutSidebarSection(AppState& s, int section);
 void ToggleStatusItem(AppState& s, int item);
 void ShowLayoutStatusItem(AppState& s, int item);
 void ShowStatusBarMenu(AppState& s, POINT screen_pt);
+// 界面方案 profiles and layout packs (concept v5): the window's profile as
+// JSON (layout options, 尺寸, command buttons, hidden sidebar groups); a
+// declarative pack manifest carrying one; the starting point a profile names
+// (empty when the text is not a profile); and applying one to every window.
+std::wstring BuildUiProfile(const AppState& s);
+std::wstring BuildUiPackManifest(const std::wstring& id, const std::wstring& name, const std::wstring& profile);
+std::wstring UiProfileBase(const std::wstring& text);
+std::wstring UiPackLayoutFile(const std::wstring& manifest_file, const std::wstring& manifest);
+void ApplyUiProfile(AppState& s, const std::wstring& text);
+// The profile's values read into `p` / `sidebar_hidden` without touching any
+// window (false when the text is not a profile), and how many settings
+// applying it would change (layout options, 尺寸, buttons, hidden groups).
+bool ReadUiProfileInto(app::AppPrefs& p, uint32_t& sidebar_hidden, const std::wstring& text);
+int UiProfileChangeCount(const AppState& s, const std::wstring& text);
+// The names of the settings a profile changes, one per UiProfileChangeCount
+// (as 设置 › 界面布局 and 编辑布局 name them).
+std::vector<std::wstring> UiProfileChangeNames(const AppState& s, const std::wstring& text);
+// A profile's "panes" (single / two-vertical / two-horizontal): the split it
+// sets, and the name a preset is exported as (null for three, four or free).
+std::optional<app::LayoutPreset> UiProfilePanes(const std::wstring& text);
+const wchar_t* UiProfilePanesName(app::LayoutPreset preset);
 // 设置 › 界面布局: a click (index as HitTestResult::SettingsUiLayout, segment
 // rows 10 + row*3 + value, toggles 300+), and the page's view-model fields.
 void HandleUiLayoutSetting(AppState& s, int index);

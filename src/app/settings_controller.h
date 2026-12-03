@@ -251,10 +251,12 @@ public:
                 index::NetworkAgentClient& network, UiCallbacks callbacks);
     void ResetUi() noexcept;
     bool ui_bound() const noexcept { return prefs_ != nullptr; }
+    void GlassChoice(int hit);
     void WindowEffect(std::wstring_view effect_id);
     void AccentChoice(bool system_choice, uint32_t rgb);
     void RowHeight(int index);
     void FolderSort(int index);
+    void FolderCardPreset(int index);  // 卡片封面: 0 mix, 1..7 a texture
     void MtimeStyle(int index);     // 修改时间提示: off, dot, bar, text
     void MtimeRange(int index);     // today, 3, 7, 30 days
     void MtimePalette(int index);
@@ -381,6 +383,7 @@ private:
     std::wstring global_search_error_;
     int page_ = 0;
     float scroll_ = 0.0f;
+    float page_scroll_[32]{};   // where each page was left (this session)
     PackState packs_;
     uint64_t packs_checked_ = 0;
     uint64_t offer_checked_ = 0;

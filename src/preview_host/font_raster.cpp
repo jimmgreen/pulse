@@ -1,5 +1,6 @@
 // font_raster.cpp — see font_raster.h.
 #include "font_raster.h"
+#include "../ipc/preview_protocol.h"
 
 #include <d2d1.h>
 #include <dwrite_3.h>
@@ -162,7 +163,7 @@ bool RasterizeFontFile(const std::wstring& path, UINT max_edge,
     if (faces > 1) meta += L" \x00B7 " + std::to_wstring(faces) + (zh ? L" \x79CD\x5B57\x4F53" : L" faces");
 
     // Page: 4:3, longest edge max_edge.
-    const UINT W = (std::clamp)(max_edge, 128u, 2048u);
+    const UINT W = (std::clamp)(max_edge, 128u, ipc::kPreviewMaxPixelSize);
     const UINT H = W * 3 / 4;
     ComPtr<IWICImagingFactory> wic;
     ComPtr<IWICBitmap> bitmap;

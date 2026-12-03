@@ -112,6 +112,9 @@ int wmain(int argc, wchar_t** argv) {
     std::atomic<int> browse_w_hits{0};
     std::atomic<int> ro_factory_hits{0};
     std::atomic<int> ro_activate_hits{0};
+    std::atomic<int> co_create_hits{0};
+    std::atomic<int> co_create_ex_hits{0};
+    std::atomic<int> co_get_class_hits{0};
     std::atomic<int> create_process_hits{0};
 
     sink::SinkCallbacks cb;
@@ -141,6 +144,21 @@ int wmain(int argc, wchar_t** argv) {
     cb.on_ro_activate_instance = [&](HSTRING cls, IInspectable** out, sink::RoActivateInstanceFn orig) -> HRESULT {
         ++ro_activate_hits;
         return orig(cls, out);
+    };
+    cb.on_co_create_instance = [&](REFCLSID clsid, LPUNKNOWN outer, DWORD ctx, REFIID iid, LPVOID* out,
+                                   sink::CoCreateInstanceFn orig) -> HRESULT {
+        ++co_create_hits;
+        return orig(clsid, outer, ctx, iid, out);
+    };
+    cb.on_co_create_instance_ex = [&](REFCLSID clsid, IUnknown* outer, DWORD ctx, COSERVERINFO* server,
+                                      DWORD count, MULTI_QI* results, sink::CoCreateInstanceExFn orig) -> HRESULT {
+        ++co_create_ex_hits;
+        return orig(clsid, outer, ctx, server, count, results);
+    };
+    cb.on_co_get_class_object = [&](REFCLSID clsid, DWORD ctx, LPVOID server, REFIID iid, LPVOID* out,
+                                    sink::CoGetClassObjectFn orig) -> HRESULT {
+        ++co_get_class_hits;
+        return orig(clsid, ctx, server, iid, out);
     };
 
     cb.on_create_process_w = [&](LPCWSTR, LPWSTR, LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES,
@@ -254,8 +272,44 @@ int wmain(int argc, wchar_t** argv) {
     sink::FlushPendingHooks();
     const auto st_all = sink::QueryStatus();
     check((st_all.active_mask & sink::kSinkCombaseWinRtFactory) != 0 &&
-          (st_all.active_mask & sink::kSinkCombaseWinRtActivate) != 0,
-          "combase WinRT RoGetActivationFactory + RoActivateInstance sink hooks attached");
+          (st_all.active_mask & sink::kSinkCombaseWinRtActivate) != 0 &&
+          (st_all.active_mask & sink::kSinkCombaseCoCreate) != 0,
+          "combase WinRT + CoCreateInstance/Ex/CoGetClassObject sink hooks attached");
+    {
+        // Exercise combase COM activation hooks & anti-reentrancy (zero double-interception).
+        const int before_ci = co_create_hits.load();
+        const int before_ex = co_create_ex_hits.load();
+        const int before_gco = co_get_class_hits.load();
+        ComPtr<IFileOpenDialog> dlg_ci;
+        (void)CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg_ci));
+        check(co_create_hits.load() == before_ci + 1 &&
+              co_create_ex_hits.load() == before_ex &&
+              co_get_class_hits.load() == before_gco,
+              "CoCreateInstance intercepts file dialog once without reentering Ex/CoGetClassObject");
+
+        MULTI_QI mqi{};
+        mqi.pIID = &IID_IFileSaveDialog;
+        (void)CoCreateInstanceEx(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, nullptr, 1, &mqi);
+        if (mqi.pItf) mqi.pItf->Release();
+        check(co_create_ex_hits.load() == before_ex + 1 &&
+              co_get_class_hits.load() == before_gco,
+              "CoCreateInstanceEx intercepts file dialog once without reentering CoGetClassObject");
+
+        ComPtr<IClassFactory> cf;
+        (void)CoGetClassObject(CLSID_FileOpenDialog, CLSCTX_INPROC_SERVER, nullptr, IID_PPV_ARGS(&cf));
+        check(co_get_class_hits.load() == before_gco + 1,
+              "CoGetClassObject intercepts file dialog cleanly");
+
+        const int snap_ci = co_create_hits.load();
+        const int snap_ex = co_create_ex_hits.load();
+        const int snap_gco = co_get_class_hits.load();
+        ComPtr<IUnknown> unrelated;
+        (void)CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&unrelated));
+        check(co_create_hits.load() == snap_ci &&
+              co_create_ex_hits.load() == snap_ex &&
+              co_get_class_hits.load() == snap_gco,
+              "unrelated CLSID bypasses CoCreateInstance/Ex/CoGetClassObject callbacks");
+    }
     {
         auto ro_act = reinterpret_cast<sink::RoActivateInstanceFn>(GetProcAddress(h_combase, "RoActivateInstance"));
         auto win_create_str = reinterpret_cast<HRESULT (WINAPI*)(LPCWSTR, UINT32, HSTRING*)>(
@@ -292,10 +346,14 @@ int wmain(int argc, wchar_t** argv) {
 
     {
         const int before = comdlg_open_hits.load();
+        const int before_ci = co_create_hits.load();
         ComPtr<IClassFactory> factory;
         const HRESULT hr = direct_gco(CLSID_FileOpenDialog, IID_PPV_ARGS(&factory));
-        check(SUCCEEDED(hr) && factory && comdlg_open_hits.load() == before,
-              "after Uninstall, comdlg32!DllGetClassObject runs completely unhooked");
+        ComPtr<IFileOpenDialog> dlg_after;
+        (void)CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg_after));
+        check(SUCCEEDED(hr) && factory && comdlg_open_hits.load() == before &&
+              co_create_hits.load() == before_ci,
+              "after Uninstall, comdlg32!DllGetClassObject and CoCreateInstance run completely unhooked");
     }
 
     SetLastError(ERROR_SUCCESS);

@@ -38,6 +38,8 @@ struct VfsMountInfo {
     std::wstring display_name;
     std::wstring icon_glyph;
     uint32_t capabilities = 0;
+
+    bool ShowInSidebar() const noexcept { return (capabilities & PULSE_VFS_CAP_SIDEBAR) != 0u; }
 };
 
 struct VfsMountRegistration {
@@ -117,6 +119,8 @@ public:
     PulseStatus Modify(const std::vector<VfsChangeRequest>& changes, VfsOperationHooks& hooks);
     // PULSE_VFS_CAP_* of the mount holding vfs_path; 0 when there is none.
     uint32_t CapabilitiesOf(std::wstring_view vfs_path) const;
+    // Moves whenever a mount is registered or unregistered (polled by UI timer for sidebar refresh).
+    uint64_t Revision() const noexcept { return revision_.load(std::memory_order_acquire); }
     bool WaitUntilIdle(PulseVfsMountHandle handle, uint32_t timeout_ms = 5000);
 
 private:
@@ -129,6 +133,7 @@ private:
     PulseVfsMountHandle next_handle_ = 1;
     std::map<PulseVfsMountHandle, std::shared_ptr<MountRecord>> by_handle_;
     std::map<std::pair<std::string, std::string>, PulseVfsMountHandle> by_key_;
+    std::atomic<uint64_t> revision_{0};
 };
 
 } // namespace pulse::extensions::vfs

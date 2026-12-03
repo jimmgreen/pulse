@@ -362,6 +362,35 @@ std::wstring CachePath() {
     return paths.base_a;
 }
 
+// Do not fault every posting into the long-lived search view merely to validate
+// it. Read the same immutable section in disposable windows, checking every ID.
+DWORD ValidateMappedPostingIds(HANDLE section, uint64_t offset, uint32_t count,
+                              uint32_t nodes) {
+    constexpr uint64_t kWindow = 4 * 1024 * 1024;
+    SYSTEM_INFO info{};
+    GetSystemInfo(&info);
+    while (count) {
+        const uint64_t base = offset - offset % info.dwAllocationGranularity;
+        const auto skip = static_cast<size_t>(offset - base);
+        const uint32_t n = (std::min)(count, static_cast<uint32_t>(kWindow / sizeof(int32_t)));
+        const auto bytes = size_t{n} * sizeof(int32_t);
+        const auto* view = static_cast<const BYTE*>(MapViewOfFile(section, FILE_MAP_READ,
+            static_cast<DWORD>(base >> 32), static_cast<DWORD>(base), skip + bytes));
+        if (!view) return GetLastError();
+        bool valid = true;
+        for (size_t i = 0; i < n; ++i) {
+            int32_t id;
+            std::memcpy(&id, view + skip + i * sizeof(id), sizeof(id));
+            if (static_cast<uint32_t>(id) >= nodes) { valid = false; break; }
+        }
+        if (!UnmapViewOfFile(view)) return GetLastError();
+        if (!valid) return ERROR_INVALID_DATA;
+        offset += bytes;
+        count -= n;
+    }
+    return ERROR_SUCCESS;
+}
+
 uint32_t PrefixChar(std::wstring_view name) {
     if (name.empty()) return 0;
     return FoldChar(name[0]);
@@ -2248,21 +2277,29 @@ bool Engine::WriteIndexFile(const std::wstring& path, const Store& s,
         HANDLE section = CreateFileMappingW(h, nullptr, PAGE_READWRITE, 0, 0, nullptr);
         ok = checked(section != nullptr);
         if (ok) {
-            auto* view = static_cast<BYTE*>(MapViewOfFile(
-                section, FILE_MAP_WRITE, static_cast<DWORD>(view_begin >> 32),
-                static_cast<DWORD>(view_begin & 0xFFFFFFFFull),
-                static_cast<SIZE_T>(hdr.vols_off - view_begin)));
-            ok = checked(view != nullptr);
-            if (ok) {
+            std::vector<uint32_t> cursor1(prefix1_start.begin(), prefix1_start.end() - 1);
+            std::vector<uint32_t> cursor2(prefix2_start.begin(), prefix2_start.end() - 1);
+            // Each view receives one batch of names. Already-written posting pages
+            // then leave the writer's working set; the per-bucket cursors persist.
+            // Keeping the scatter loop in one view avoids a map syscall per
+            // bucket miss on names with many different characters.
+            constexpr size_t kBatchNodes = 32 * 1024;
+            size_t first = 0;
+            do {
+                auto* view = static_cast<BYTE*>(MapViewOfFile(
+                    section, FILE_MAP_WRITE, static_cast<DWORD>(view_begin >> 32),
+                    static_cast<DWORD>(view_begin), static_cast<SIZE_T>(hdr.vols_off - view_begin)));
+                if (!checked(view != nullptr)) { ok = false; break; }
                 BYTE* at1 = view + (prefix1_position - view_begin);
-                memcpy(at1, prefix1_start.data(), prefix1_start.size() * sizeof(uint32_t));
-                int32_t* ids1 = reinterpret_cast<int32_t*>(at1 + prefix1_start.size() * sizeof(uint32_t));
                 BYTE* at2 = view + (hdr.prefix2_off - view_begin);
-                memcpy(at2, prefix2_start.data(), prefix2_start.size() * sizeof(uint32_t));
-                int32_t* ids2 = reinterpret_cast<int32_t*>(at2 + prefix2_start.size() * sizeof(uint32_t));
-                std::vector<uint32_t> cursor1(prefix1_start.begin(), prefix1_start.end() - 1);
-                std::vector<uint32_t> cursor2(prefix2_start.begin(), prefix2_start.end() - 1);
-                for (int32_t i = 0; i < static_cast<int32_t>(s.nodes.size()); ++i) {
+                if (!first) {
+                    memcpy(at1, prefix1_start.data(), prefix1_start.size() * sizeof(uint32_t));
+                    memcpy(at2, prefix2_start.data(), prefix2_start.size() * sizeof(uint32_t));
+                }
+                auto* ids1 = reinterpret_cast<int32_t*>(at1 + prefix1_start.size() * sizeof(uint32_t));
+                auto* ids2 = reinterpret_cast<int32_t*>(at2 + prefix2_start.size() * sizeof(uint32_t));
+                const auto last = (std::min)(s.nodes.size(), first + kBatchNodes);
+                for (int32_t i = static_cast<int32_t>(first); i < static_cast<int32_t>(last); ++i) {
                     const std::wstring_view name = name_of(i);
                     const wchar_t* folded = fold_into(name, stack_buf, ARRAYSIZE(stack_buf));
                     const uint32_t ep = next_epoch();
@@ -2282,10 +2319,13 @@ bool Engine::WriteIndexFile(const std::wstring& path, const Store& s,
                         }
                     }
                 }
-                filename_timing_.Memory().Capture(IndexMemoryPoint::WritePrefix1);
-                filename_timing_.Memory().Capture(IndexMemoryPoint::WritePrefix2);
+                first = last;
+                if (first == s.nodes.size()) {
+                    filename_timing_.Memory().Capture(IndexMemoryPoint::WritePrefix1);
+                    filename_timing_.Memory().Capture(IndexMemoryPoint::WritePrefix2);
+                }
                 ok = checked(UnmapViewOfFile(view) != FALSE);
-            }
+            } while (ok && first < s.nodes.size());
             CloseHandle(section);
         }
     }
@@ -2470,6 +2510,7 @@ bool Engine::MapIndexFile(const std::wstring& path, std::unique_ptr<MappedFile>&
     if (m->hdr->mtime_order_off &&
         !in_range(m->hdr->mtime_order_off, sizeof(int32_t) * m->hdr->node_count)) return fail("filename_map_validation_failed", ERROR_INVALID_DATA);
     const uint64_t prefix_start_bytes = (kPrefixBuckets + 1ull) * sizeof(uint32_t);
+    DWORD prefix_error = ERROR_INVALID_DATA;
     auto prefix_in_range = [&](uint64_t raw_off, bool allow_all_chars_flag,
                                const uint32_t*& starts, const int32_t*& ids,
                                bool& all_chars) {
@@ -2487,25 +2528,36 @@ bool Engine::MapIndexFile(const std::wstring& path, std::unique_ptr<MappedFile>&
             if (starts[bucket] > starts[bucket + 1] || starts[bucket + 1] > count)
                 return false;
         }
-        for (uint32_t p = 0; p < count; ++p) {
-            if (ids[p] < 0 || static_cast<uint32_t>(ids[p]) >= m->hdr->node_count)
-                return false;
+        if (static_cast<uint64_t>(count) * sizeof(int32_t) >= 4 * 1024 * 1024) {
+            const DWORD error = ValidateMappedPostingIds(m->mapping, off + prefix_start_bytes, count, m->hdr->node_count);
+            if (error != ERROR_SUCCESS) { prefix_error = error; return false; }
+        } else {
+            for (uint32_t p = 0; p < count; ++p)
+                if (static_cast<uint32_t>(ids[p]) >= m->hdr->node_count) return false;
         }
         return true;
     };
     if (!prefix_in_range(m->hdr->prefix1_off, true, m->prefix1_start, m->prefix1_ids,
-                         m->prefix1_all_chars)) return fail("filename_map_validation_failed", ERROR_INVALID_DATA);
+                         m->prefix1_all_chars)) return fail("filename_map_validation_failed", prefix_error);
     bool unused_prefix_flag = false;
     if (!prefix_in_range(m->hdr->prefix2_off, false, m->prefix2_start, m->prefix2_ids,
-                         unused_prefix_flag)) return fail("filename_map_validation_failed", ERROR_INVALID_DATA);
+                         unused_prefix_flag)) return fail("filename_map_validation_failed", prefix_error);
     if (!in_range(m->hdr->vols_off, sizeof(DiskVol) * m->hdr->vol_count)) return fail("filename_map_validation_failed", ERROR_INVALID_DATA);
     if (!in_range(m->hdr->frn_off, sizeof(DiskFrn) * m->hdr->frn_count)) return fail("filename_map_validation_failed", ERROR_INVALID_DATA);
     m->nodes = reinterpret_cast<const Node*>(m->view + m->hdr->nodes_off);
     m->attrs = reinterpret_cast<const Attr*>(m->view + m->hdr->attrs_off);
     m->pool = reinterpret_cast<const wchar_t*>(m->view + m->hdr->pool_off);
     m->n = m->hdr->node_count;
+    // Full validation is mandatory, but the rows it visits need not stay
+    // resident in the query view. Use the same section (not a reopened path).
+    // On address-space pressure validate the original view as before.
+    std::unique_ptr<const void, decltype(&UnmapViewOfFile)> validation(
+        uint64_t{m->n} * sizeof(Node) >= 2 * 1024 * 1024
+            ? MapViewOfFile(m->mapping, FILE_MAP_READ, 0, 0, 0) : nullptr, &UnmapViewOfFile);
+    const auto* checked_view = validation ? static_cast<const uint8_t*>(validation.get()) : m->view;
+    const auto* checked_nodes = reinterpret_cast<const Node*>(checked_view + m->hdr->nodes_off);
     for (uint32_t i = 0; i < m->n; ++i) {
-        const Node& node = m->nodes[i];
+        const Node& node = checked_nodes[i];
         if (static_cast<uint64_t>(node.off) + node.len > m->hdr->pool_chars) return fail("filename_map_validation_failed", ERROR_INVALID_DATA);
     }
     m->vols = m->hdr->vol_count
@@ -2513,7 +2565,7 @@ bool Engine::MapIndexFile(const std::wstring& path, std::unique_ptr<MappedFile>&
     m->nvol = m->hdr->vol_count;
     HierarchyIssue hierarchy_issue;
     if (!ValidateIndexHierarchy(static_cast<int32_t>(m->n),
-            [&](int32_t i) { return m->nodes[i]; }, &hierarchy_issue)) {
+            [&](int32_t i) { return checked_nodes[i]; }, &hierarchy_issue)) {
         diagnostics::runtime::Event("index_hierarchy_rejected", {{"operation", index_operation}, {"reason", static_cast<uint64_t>(hierarchy_issue.error)},
             {"node", static_cast<uint32_t>(hierarchy_issue.node)}, {"parent", static_cast<uint32_t>(hierarchy_issue.parent)},
             {"nodes", m->n}, {"cache_version", m->hdr->ver}}, diagnostics::runtime::Level::Error);
@@ -2529,15 +2581,17 @@ bool Engine::MapIndexFile(const std::wstring& path, std::unique_ptr<MappedFile>&
         ? reinterpret_cast<const int32_t*>(m->view + m->hdr->size_order_off) : nullptr;
     m->mtime_order = m->hdr->mtime_order_off
         ? reinterpret_cast<const int32_t*>(m->view + m->hdr->mtime_order_off) : nullptr;
-    for (uint32_t i = 0; i < m->n; ++i) {
-        if (m->child_order[i] < 0 || m->child_order[i] >= static_cast<int32_t>(m->n)) return fail("filename_map_validation_failed", ERROR_INVALID_DATA);
-        if (m->name_order && (m->name_order[i] < 0 || m->name_order[i] >= static_cast<int32_t>(m->n)))
-            return fail("filename_map_validation_failed", ERROR_INVALID_DATA);
-        if (m->size_order && (m->size_order[i] < 0 || m->size_order[i] >= static_cast<int32_t>(m->n)))
-            return fail("filename_map_validation_failed", ERROR_INVALID_DATA);
-        if (m->mtime_order && (m->mtime_order[i] < 0 || m->mtime_order[i] >= static_cast<int32_t>(m->n)))
-            return fail("filename_map_validation_failed", ERROR_INVALID_DATA);
-    }
+    const auto valid_order = [&](uint64_t offset) {
+        const auto* ids = reinterpret_cast<const int32_t*>(checked_view + offset);
+        for (uint32_t i = 0; i < m->n; ++i)
+            if (static_cast<uint32_t>(ids[i]) >= m->n) return false;
+        return true;
+    };
+    if (!valid_order(m->hdr->child_order_off) ||
+        (m->name_order && !valid_order(m->hdr->name_order_off)) ||
+        (m->size_order && !valid_order(m->hdr->size_order_off)) ||
+        (m->mtime_order && !valid_order(m->hdr->mtime_order_off)))
+        return fail("filename_map_validation_failed", ERROR_INVALID_DATA);
     out = std::move(m);
     return true;
 }
@@ -2657,23 +2711,22 @@ bool Engine::FlattenLocked(Store& out, std::vector<VolState>& vols_out) const {
     // Reserve the pool exactly: a guessed size made the vector regrow while the
     // old buffer was still alive (about 84 MiB transient on 2.7 M nodes).
     size_t pool_chars = 0;
-    std::vector<uint32_t> child_count(static_cast<size_t>(n), 0);
+    std::vector<uint32_t> head(static_cast<size_t>(n) + 1, 0);
     for (int32_t i = 0; i < n; ++i) {
         if (IsTomb(i)) continue;
         pool_chars += NameOf(i).size();
         const int32_t p = NodeAt(i).parent;
-        if (p >= 0 && p < n) ++child_count[static_cast<size_t>(p)];
+        if (p >= 0 && p < n) ++head[static_cast<size_t>(p)];
     }
     out.pool.reserve(pool_chars);
-    std::vector<uint32_t> head(static_cast<size_t>(n) + 1, 0);
-    for (int32_t i = 0; i < n; ++i) head[static_cast<size_t>(i) + 1] = head[static_cast<size_t>(i)] +
-        child_count[static_cast<size_t>(i)];
-    std::vector<int32_t> kids(head[static_cast<size_t>(n)]);
-    std::vector<uint32_t> fill = head;
-    for (int32_t i = 0; i < n; ++i) {
+    // Counts become exclusive bucket ends, then starts as each bucket is filled
+    // backwards. The final sentinel stays at kids.size(); no second cursor table.
+    for (size_t i = 1; i < head.size(); ++i) head[i] += head[i - 1];
+    std::vector<int32_t> kids(head.back());
+    for (int32_t i = n; i-- > 0;) {
         if (IsTomb(i)) continue;
         const int32_t p = NodeAt(i).parent;
-        if (p >= 0 && p < n) kids[fill[static_cast<size_t>(p)]++] = i;
+        if (p >= 0 && p < n) kids[--head[static_cast<size_t>(p)]] = i;
     }
     auto name_of = [&](int32_t id) { return NameOf(id); };
     for (int32_t p = 0; p < n; ++p) {
@@ -2718,6 +2771,9 @@ bool Engine::FlattenLocked(Store& out, std::vector<VolState>& vols_out) const {
             roots.push_back(i);
     }
     for (int32_t r : roots) emit(emit, r);
+    // FRN remapping below needs only remap, not the traversal tables.
+    std::vector<int32_t>().swap(kids);
+    std::vector<uint32_t>().swap(head);
     // Everything reachable from a root now has a slot. A live node left over
     // lost its ancestor chain (a tombstoned directory whose child delete never
     // arrived, or an out-of-range/cyclic parent). Emitting it as a parentless
@@ -2752,14 +2808,22 @@ bool Engine::FlattenLocked(Store& out, std::vector<VolState>& vols_out) const {
         }
         const auto previous_build = std::move(v.frn_build);
         v.frn_build.clear();
-        auto push = [&](uint64_t frn, int32_t idx) {
-            if (idx >= 0 && idx < n && remap[static_cast<size_t>(idx)] >= 0)
-                v.frn_build.emplace_back(frn, remap[static_cast<size_t>(idx)]);
+        auto for_each_live_frn = [&](auto visit) {
+            auto take = [&](uint64_t frn, int32_t idx) {
+                if (idx >= 0 && idx < n && remap[static_cast<size_t>(idx)] >= 0)
+                    visit(frn, remap[static_cast<size_t>(idx)]);
+            };
+            for (uint32_t k = 0; k < v.frn_base_n; ++k)
+                take(v.frn_base[k].frn, v.frn_base[k].idx);
+            for (const auto& e : v.frn_new) take(e.frn, e.idx);
+            for (const auto& e : previous_build) take(e.first, e.second);
         };
-        for (uint32_t k = 0; k < v.frn_base_n; ++k)
-            push(v.frn_base[k].frn, v.frn_base[k].idx);
-        for (const auto& e : v.frn_new) push(e.frn, e.idx);
-        for (const auto& e : previous_build) push(e.first, e.second);
+        // Avoid overlapping old/new vector buffers for a volume with millions
+        // of file references. Removed nodes must not inflate the reservation.
+        size_t live_frns = 0;
+        for_each_live_frn([&](uint64_t, int32_t) { ++live_frns; });
+        v.frn_build.reserve(live_frns);
+        for_each_live_frn([&](uint64_t frn, int32_t dst) { v.frn_build.emplace_back(frn, dst); });
         std::sort(v.frn_build.begin(), v.frn_build.end());
         v.frn_build.erase(std::unique(v.frn_build.begin(), v.frn_build.end()), v.frn_build.end());
         v.frn_base = nullptr;

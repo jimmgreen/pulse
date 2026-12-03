@@ -39,9 +39,23 @@ struct LayoutPanelTool {
     std::wstring label;
 };
 
+// 来自主题包的布局 (concept v6): a theme pack's layout or one saved with 存当前.
+struct LayoutPanelChip {
+    std::wstring label;
+    bool saved = false;          // a saved layout (the layout glyph) rather than a pack's (its dot)
+    bool has_dot = false;
+    D2D1_COLOR_F dot{};
+    bool selected = false;       // the base, unchanged
+};
+
 struct LayoutPanelState {
     int mode = 2;                // starting point: 0 专注, 1 标准, 2 工作台
-    int changed = 0;             // options that differ from the mode's preset
+    int changed = 0;             // options that differ from the base (preset, pack or saved layout)
+    // The base as the header names it: 「工作台」, 「石墨」主题包, 「我的布局 1」;
+    // base_preset false when it is a pack or saved layout (no card is selected).
+    std::wstring base_label;
+    bool base_preset = true;
+    std::vector<LayoutPanelChip> chips;
     std::array<bool, kLayoutPanelToggleCount> toggles{};
     std::array<int, kLayoutPanelSegmentCount> segments{};  // selected option per row
     std::array<uint8_t, kLayoutPanelSegmentCount> disabled{};  // bit k: option k greyed out and inert
@@ -74,7 +88,10 @@ inline int LayoutHiddenParts(const LayoutPanelState& st, std::array<LayoutPart, 
 }
 
 struct LayoutPanelCallbacks {
-    std::function<void(int mode)> on_preset;          // a card, 恢复, Alt+Shift+1..3
+    std::function<void(int mode)> on_preset;          // a card, Alt+Shift+1..3
+    std::function<void()> on_restore_base;            // 恢复 (the base: preset, pack or saved layout)
+    std::function<void(int chip)> on_chip;            // a 来自主题包的布局 chip (LayoutPanelState::chips index)
+    std::function<void()> on_save_layout;             // 存当前
     std::function<void(LayoutPanelToggle)> on_toggle;
     std::function<void(LayoutPanelSegment, int value)> on_segment;
     std::function<void()> on_more_settings;           // 更多界面设置 (the panel is closed first)
@@ -96,12 +113,55 @@ struct LayoutPanelCallbacks {
     std::function<void(int item)> on_show_status;
     // Sheet only: 导出为主题包 — the current layout as a declarative pack.
     std::function<void()> on_export_pack;
+    // Theme flyout (concept v6 #themeFly): the tab, a theme card,
+    // a 微调 row (ThemeTuneRow; value its option), the 图标 line width
+    // (hundredths of a DIP, `done` on release), a 组合 chip (row 0 颜色,
+    // 1 图标, 2 布局; chip its index), 安装 .pulse-ext….
+    std::function<void(int tab)> on_theme_tab;
+    std::function<void(int card)> on_theme_card;
+    std::function<void(int row, int value)> on_tune;
+    std::function<void(int hundredths, bool done)> on_icon_stroke;
+    std::function<void(int row, int chip)> on_mix;
+    std::function<void()> on_install;
 };
 
 // A starting point's miniature window (installer MiniPreview); its height is
 // 10/16 of box's width. Also drawn by 设置 › 界面布局.
 void DrawLayoutMiniPreview(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* brush, const D2D1_RECT_F& box,
                            int mode, const Theme& theme, bool dark, float scale);
+
+// Theme flyout cards: Pulse's colors and each installed theme, drawn from
+// the colors they resolve to in the current look.
+struct ThemePanelCard {
+    std::wstring name;
+    std::wstring by;          // the package (or 内置)
+    std::wstring note;        // the layout it brings, if any
+    bool selected = false;
+    D2D1_COLOR_F accent{}, title{}, sheet{}, card{}, text{}, secondary{};
+    // The miniature window's details, opaque (composited over what they sit on).
+    D2D1_COLOR_F tab{}, folder{}, file{}, selection{}, divider{};
+};
+// 微调 rows, in the concept's order.
+enum ThemeTuneRow : int { kTuneMode, kTuneMaterial, kTuneContrast, kTuneSelection, kTuneTabs, kTuneFont, kTuneIcons };
+inline constexpr int kThemeTuneRows = 7;
+inline constexpr int kThemeMixRows = 4;     // 颜色, 命令图标, 文件图标, 布局
+// A 组合 chip: one source a part of the look can come from.
+struct ThemeMixChip {
+    std::wstring name;
+    bool has_dot = false;
+    D2D1_COLOR_F dot{};
+    bool selected = false;
+};
+struct ThemePanelState {
+    int tab = 0;                       // 0 主题包, 1 微调, 2 组合
+    std::vector<ThemePanelCard> cards;
+    int tuned = 0;                     // 微调 · n: settings that differ from the theme's own
+    std::array<int, kThemeTuneRows> tune{};      // selected option per row, -1 none
+    std::array<uint8_t, kThemeTuneRows> tune_disabled{};
+    std::wstring mode_note;            // 深浅 locked by the theme: 「X」固定为深色
+    int icon_stroke = 175;             // 图标 line width, hundredths of a DIP (125..225)
+    std::array<std::vector<ThemeMixChip>, kThemeMixRows> mix;
+};
 
 class LayoutPanel {
 public:
@@ -114,6 +174,12 @@ public:
     void Show(HWND owner, POINT anchor, bool dark, D2D1_COLOR_F accent,
               const LayoutPanelState& state, LayoutPanelCallbacks callbacks);
     void Update(const LayoutPanelState& state, bool dark, D2D1_COLOR_F accent);
+    // Theme flyout (concept v6 #themeFly, 452 wide): tabs 主题包 / 微调 and
+    // the footer; `anchor` as Show.
+    void ShowTheme(HWND owner, POINT anchor, bool dark, D2D1_COLOR_F accent,
+                   const ThemePanelState& state, LayoutPanelCallbacks callbacks);
+    void UpdateTheme(const ThemePanelState& state, bool dark, D2D1_COLOR_F accent);
+    bool IsTheme() const noexcept { return theme_; }
     // 编辑布局 (concept v5 esheet): the same rows as a tall sheet that stays
     // open over one side of the window without taking the focus, with the
     // 尺寸 sliders and the hidden parts. `bounds` is the card in screen px;
@@ -131,7 +197,7 @@ public:
     bool SaveSnapshot(const wchar_t* path);
 
 private:
-    enum class HitKind : uint8_t { None, Restore, Preset, Toggle, Segment, MoreSettings, Edit, Done, Size, Part, Tool, AllTools, Title, Section, Status, ExportPack };
+    enum class HitKind : uint8_t { None, Restore, Preset, Toggle, Segment, MoreSettings, Edit, Done, Size, Part, Tool, AllTools, Title, Section, Status, ExportPack, Chip, SaveLayout, ThemeTab, ThemeCard, Tune, Install, Mix };
     struct Hit {
         HitKind kind = HitKind::None;
         int index = -1;
@@ -160,6 +226,19 @@ private:
     void OnClick(const Hit& hit);
     float Measure(std::wstring_view text, IDWriteTextFormat* format) const;
     float PanelHeightDip() const;
+    float FlowChips(float left, float right, float top, std::vector<D2D1_RECT_F>* out, D2D1_RECT_F* save) const;
+    float PanelWidthDip() const noexcept { return theme_ ? 452.0f : 388.0f; }
+    void ShowFlyout(HWND owner, POINT anchor, bool dark, D2D1_COLOR_F accent, LayoutPanelCallbacks callbacks);
+    // Theme flyout (theme_panel.cpp).
+    float ThemeHeightDip() const;
+    float MixChipWidth(const ThemeMixChip& chip) const;
+    int MixLines(int row) const;
+    int StrokeValueAt(float x) const;           // 图标's line width under x (hundredths)
+    void SizeChanged(int metric, int value, bool done);  // a slider moved: 尺寸, or 图标's line width
+    void LayoutTheme();
+    void RenderTheme(ID2D1DeviceContext* dc, const Theme& theme, const std::function<void(std::wstring_view, const D2D1_RECT_F&,
+                     IDWriteTextFormat*, const D2D1_COLOR_F&, DWRITE_TEXT_ALIGNMENT)>& text_at);
+    Hit HitTestTheme(float x, float y) const;
     // Transparent border around the card for the drop shadow (FluentMenu's
     // kShadowMargin); 0 when the swap chain is opaque.
     float Margin() const noexcept { return static_cast<float>(margin_); }
@@ -183,6 +262,15 @@ private:
     ComPtr<IDWriteTextFormat> caption_bold_;
     ComPtr<IDWriteTextFormat> small_;
     ComPtr<IDWriteTextFormat> kbd_;
+    // Concept v6 type ramp for the flyout and sheet controls: segments 12
+    // (12 semibold chosen), the 当前 line and buttons 12.5, section heads 12
+    // semibold, the 新 badge 10 bold.
+    ComPtr<IDWriteTextFormat> body_bold_;  // .preset .pi: 13 semibold
+    ComPtr<IDWriteTextFormat> seg_;
+    ComPtr<IDWriteTextFormat> seg_bold_;
+    ComPtr<IDWriteTextFormat> lead_;
+    ComPtr<IDWriteTextFormat> lead_bold_;
+    ComPtr<IDWriteTextFormat> badge_;
     ComPtr<ID2D1SolidColorBrush> brush_;
 
     // Layout (px, client coordinates).
@@ -196,6 +284,24 @@ private:
     D2D1_RECT_F more_rc_{};
     D2D1_RECT_F edit_rc_{};
     D2D1_RECT_F export_rc_{};   // sheet footer: 导出为主题包
+    // v6 flyout: 来自主题包的布局 heading, its chips (state_.chips order) and 存当前.
+    float chips_head_y_ = 0.0f;
+    float position_head_y_ = 0.0f;
+    std::vector<D2D1_RECT_F> chip_rc_;
+    D2D1_RECT_F save_rc_{};
+    // Theme flyout.
+    bool theme_ = false;
+    ThemePanelState theme_state_{};
+    std::array<D2D1_RECT_F, 3> theme_tab_rc_{};
+    D2D1_RECT_F stroke_rc_{};          // 图标's line width slider (the track)
+    D2D1_RECT_F stroke_label_rc_{};    // its 线宽 caption
+    std::array<std::vector<D2D1_RECT_F>, kThemeMixRows> mix_rc_{};
+    std::array<float, kThemeMixRows> mix_y_{};
+    std::vector<D2D1_RECT_F> theme_card_rc_;
+    std::array<std::array<D2D1_RECT_F, 3>, kThemeTuneRows> tune_rc_{};
+    float mix_head_y_ = 0.0f;           // 组合's 当前组合 head
+    std::array<float, kThemeTuneRows> tune_y_{};
+    D2D1_RECT_F install_rc_{};
 
     // 编辑布局 sheet.
     bool sheet_ = false;
@@ -214,7 +320,8 @@ private:
     std::vector<D2D1_RECT_F> title_rc_;  // state_.spare_titles order
     std::vector<D2D1_RECT_F> section_rc_;  // state_.spare_sections order
     std::vector<D2D1_RECT_F> status_rc_;   // state_.spare_status order
-    int drag_size_ = -1;
+    static constexpr int kNoDrag = -1000;  // the theme flyout's line width slider is -1
+    int drag_size_ = kNoDrag;
     int drag_value_ = 0;
 
     Hit hover_{};

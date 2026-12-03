@@ -84,11 +84,15 @@ inline UiLayout UiPreset(std::wstring_view mode) {
         l.minimal_columns = true; l.badges = false; l.radius = 4;
         l.title_buttons = L"layout,settings,-theme,-win,-ai";
     } else if (mode == L"standard") {
-        l.sidebar_lite = true; l.command_mode = 1; l.status_bar = false; l.tray_pinned = false;
+        // v7 两条横带: a full-height sidebar with the mark on top, 界面 and 设置 in the title
+        // bar, the status bar back (分栏, 撤销, Git) with AI moved out of it.
+        l.sidebar_full = true; l.sidebar_lite = true; l.command_mode = 1; l.tray_pinned = false;
         l.selection_float = true; l.zebra = false;
-        l.title_buttons = L"layout,settings,|,theme,-win,-ai";
+        l.title_buttons = L"layout,settings,-theme,-win,-ai";
+        l.status_items = L"count,git,sel,undo,-ai";
     }
     l.title_buttons = NormalizeTitleButtons(l.title_buttons);
+    l.status_items = NormalizeStatusItems(l.status_items);
     return l;
 }
 
@@ -207,6 +211,7 @@ inline void ApplyUiLayout(AppPrefs& p, const UiLayout& l, bool all_folders = fal
 inline void ApplyUiPreset(AppPrefs& p, std::wstring_view mode) {
     if (!IsUiModeId(mode)) return;
     p.ui_mode = std::wstring(mode);
+    p.ui_layout_source.clear();  // the preset itself is the base again
     ApplyUiLayout(p, UiPreset(mode), true);
 }
 

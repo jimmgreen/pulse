@@ -80,6 +80,22 @@ Palette MakePalette(bool dark) {
         p.ok_fg = D2D1::ColorF(0x1F9D55);
         p.purple_fg = D2D1::ColorF(0x8B5CF6);
     }
+    // A theme pack's surfaces and status colours; the line tints follow them.
+    p.panel = ThemePackColorOr("surfaceSheet", dark, p.panel);
+    p.body = ThemePackColorOr("surfaceCard", dark, p.body);
+    const auto tint = [](D2D1_COLOR_F c, float a) { c.a = a; return c; };
+    if (ThemePackSets("success", dark)) {
+        p.add_fg = p.ok_fg = ThemePackColorOr("success", dark, p.add_fg);
+        p.add_bg = tint(p.add_fg, p.add_bg.a);
+        p.add_hi = tint(p.add_fg, p.add_hi.a);
+    }
+    if (ThemePackSets("danger", dark)) {
+        p.del_fg = ThemePackColorOr("danger", dark, p.del_fg);
+        p.del_bg = tint(p.del_fg, p.del_bg.a);
+        p.del_hi = tint(p.del_fg, p.del_hi.a);
+    }
+    p.warn_fg = ThemePackColorOr("warning", dark, p.warn_fg);
+    if (ThemePackSets("info", dark)) p.hunk_bg = tint(ThemePackColorOr("info", dark, p.hunk_bg), p.hunk_bg.a);
     return p;
 }
 

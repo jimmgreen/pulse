@@ -1,5 +1,6 @@
 // shell_window_sync.cpp — see shell_window_sync.h.
 #include "shell_window_sync.h"
+#include "location_foreground.h"
 #include "../common/shell_open_entry.h"
 #include "../common/display_path.h"
 #include "../common/localization.h"
@@ -107,12 +108,6 @@ void BringToFront(HWND hwnd) {
     if (attached) AttachThreadInput(self, other, FALSE);
 }
 
-// A pane in a given window. The window is mixed in (M4b) so that a pane
-// moved to another window becomes a new shell entry with that window's HWND.
-uint64_t PaneKey(const app::Pane& pane, HWND window) {
-    return reinterpret_cast<uint64_t>(&pane) ^ (reinterpret_cast<uint64_t>(window) * 0x9E3779B97F4A7C15ull);
-}
-
 bool SameFolder(const std::wstring& a, const std::wstring& b) {
     return path::EqualInsensitive(path::StripExtendedPathPrefix(fs::NormalizePath(a)),
                                   path::StripExtendedPathPrefix(fs::NormalizePath(b)));
@@ -151,7 +146,7 @@ void SyncShellWindows(AppState& s) {
                 // The fs layer's \\?\ paths mean nothing to the shell.
                 std::wstring folder = path::StripExtendedPathPrefix(tab->current_path);
                 if (app::IsShellWindowPath(folder))
-                    wanted.push_back({PaneKey(pane, window.hwnd), std::move(folder), window.hwnd});
+                    wanted.push_back({ShellPaneKey(pane, window.hwnd), std::move(folder), window.hwnd});
             });
         });
         // Windows are visited most recent first; a stable order keeps
@@ -187,12 +182,16 @@ void StopShellWindows(AppState& s) {
 }
 
 void HandleShellSelect(AppState& s, const app::ShellSelectRequest& request) {
+    // The COM view posts asynchronously. Integration may have been disabled
+    // (or the pane unpublished) since the shell found that view.
+    if (std::none_of(s.shell_windows_published.begin(), s.shell_windows_published.end(),
+        [&](const auto& entry) { return entry.key == request.key && entry.window == s.hwnd; })) return;
     size_t layout_index = 0;
     app::Pane* target = nullptr;
     for (size_t i = 0; i < s.window_tabs.items.size() && !target; ++i) {
         if (!s.window_tabs.items[i]) continue;
         for (auto& pane : s.window_tabs.items[i]->panes) {
-            if (pane && PaneKey(*pane, s.hwnd) == request.key) {
+            if (pane && ShellPaneKey(*pane, s.hwnd) == request.key) {
                 layout_index = i;
                 target = pane.get();
                 break;
@@ -204,7 +203,7 @@ void HandleShellSelect(AppState& s, const app::ShellSelectRequest& request) {
                            target ? 1 : 0);
     if (!target) return;   // pane closed after the shell looked it up
 
-    RevealWindow(s);
+    const auto origin = app::CaptureLocationActivation();
     if (layout_index != s.window_tabs.active) SwitchTab(s, layout_index);
     FocusPane(s, target);
     app::Tab* tab = ActiveTab(s);
@@ -213,19 +212,22 @@ void HandleShellSelect(AppState& s, const app::ShellSelectRequest& request) {
     std::wstring folder;
     std::wstring leaf;
     // This PC (drives) or a share root: showing the pane is all there is.
-    if (!app::SplitShellItemPath(request.path, folder, leaf) || tab->current_path.empty()) {
-        InvalidateRect(s.hwnd, nullptr, FALSE);
-        return;
+    if (app::SplitShellItemPath(request.path, folder, leaf) && !tab->current_path.empty()) {
+        if (!SameFolder(folder, tab->current_path)) {
+            NavigateTo(s, folder);
+            tab = ActiveTab(s);
+            if (!tab) return;
+        }
+        // SVSI_EDIT (rename) still only selects.
+        if (request.flags & SVSI_DESELECTOTHERS) SelectNameInTab(s, *tab, leaf);
+        else AddNameToSelection(s, *tab, leaf);
     }
-    if (!SameFolder(folder, tab->current_path)) {
-        NavigateTo(s, folder);
-        tab = ActiveTab(s);
-        if (!tab) return;
-    }
-    // SVSI_EDIT (rename) still only selects: Pulse never starts a rename
-    // on another program's behalf.
-    if (request.flags & SVSI_DESELECTOTHERS) SelectNameInTab(s, *tab, leaf);
-    else AddNameToSelection(s, *tab, leaf);
+    // This is a request for an existing pane, not a fresh launch from the
+    // tray. A fresh-start restore could discard the very pane being shown.
+    s.hidden_to_tray = false;
+    s.compositor.ForceFullFrame();
+    RevealWindow(s);
+    app::FinishLocationActivation(s.hwnd, origin);
     InvalidateRect(s.hwnd, nullptr, FALSE);
 }
 
@@ -375,7 +377,9 @@ void SettleExplorerTransactions(AppState& s) {
             BindCurrentLayout(s);
             // Bypass fresh-start deletion of existing tabs on tray restoration.
             s.hidden_to_tray = false;
+            const auto origin = app::CaptureLocationActivation();
             RevealWindow(s);
+            app::FinishLocationActivation(s.hwnd, origin);
             if (auto* tab = ActiveTab(s); tab && tab->selected_index >= 0)
                 EnsureRowVisible(s, *tab, tab->selected_index);
             InvalidateRect(s.hwnd, nullptr, FALSE);

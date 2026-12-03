@@ -35,6 +35,11 @@ public:
     // with SetPayload. Clear() must be called when changing the source file.
     bool TakePendingSheetRequest(uint32_t& index);
     void FailPendingSheetRequest(uint32_t index);
+    // Progressive streaming continuation: returns true when the current sheet is
+    // truncated and the user has scrolled near the bottom of loaded rows.
+    bool NeedsStreamChunk(uint32_t& sheet_index, uint32_t& chunk_index) const noexcept;
+    bool AppendChunkPayload(const std::wstring& payload);
+    void FailStreamChunk(uint32_t sheet_index) noexcept;
     const std::wstring& Source() const noexcept { return source_; }
     // Cells of the current sheet joined by tabs, rows by newlines: what find
     // works on. Offsets below index this text.
@@ -84,18 +89,27 @@ private:
     friend struct TableViewTestAccess;
     friend struct QuickPreviewAuditTest;
     struct Sheet {
+        struct Merge {
+            size_t r0 = 0, c0 = 0, r1 = 0, c1 = 0;
+        };
         std::wstring name, detail;
         bool truncated = false, header = false;
         size_t cols = 0;
+        size_t frozen_rows = 0;
         std::vector<std::vector<std::wstring>> cells;  // display text, header row included
         std::vector<std::vector<unsigned>> fills;
-        std::vector<std::vector<uint8_t>> flags;       // kBold / kNumeric per cell
+        std::vector<std::vector<unsigned>> text_colors;
+        std::vector<std::vector<uint8_t>> flags;       // kBold / kNumeric / kAlign* per cell
+        std::vector<Merge> merges;
+        std::vector<float> hint_col_chars;             // optional Excel col widths (chars)
         std::vector<float> col_x;                      // prefix sums (device px), cols + 1
         float num_w = 0.0f;                            // row-number column width
         float measured_scale = 0.0f;
         float tab_width = -1.0f, selected_tab_width = -1.0f;
         float sx = 0.0f, sy = 0.0f;                    // scroll
         std::vector<uint8_t> col_types;                // inferred per column (ColumnType)
+        uint32_t next_chunk = 1;
+        bool stream_exhausted = false;
     };
     struct Geometry {
         D2D1_RECT_F grid{}, body{}, tabs{};
@@ -177,7 +191,7 @@ private:
     float scale_ = 1.0f;
     IDWriteFactory2* factory_ = nullptr;
     float format_scale_ = 0.0f;
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> text_, text_right_, bold_, bold_right_, small_, tip_;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> text_, text_center_, text_right_, bold_, bold_center_, bold_right_, small_, tip_;
     float digit_w_ = 7.0f, cjk_w_ = 12.5f, latin_w_ = 6.5f, upper_w_ = 8.0f;
     ID2D1DeviceContext* brush_owner_ = nullptr;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;

@@ -49,6 +49,7 @@ struct ExtensionPanel::Impl {
     ComPtr<IDWriteTextFormat> field_label_format;
     bool dark = false;
     bool docked = false;
+    bool dock_tab_hosted = false;
     D2D1_COLOR_F accent{};
     float scale = 1.0f;
     float scroll = 0.0f;
@@ -75,8 +76,9 @@ struct ExtensionPanel::Impl {
     float DescriptionHeight() const { return description_height; }
     // A content-only page docked in Settings: no panel plate or border, the page shows through.
     bool Embedded() const { return docked && spec.content_only; }
+    bool HideHeaderChrome() const { return spec.content_only || (docked && dock_tab_hosted); }
     D2D1_COLOR_F embedded_wash{0, 0, 0, 0};
-    float BodyTop() const { return (spec.content_only ? 12.0f : Compact() ? 76.0f : 88.0f) * scale; }
+    float BodyTop() const { return (HideHeaderChrome() ? 12.0f : Compact() ? 76.0f : 88.0f) * scale; }
     float FieldsTop() const { return BodyTop() + DescriptionHeight() + (spec.description.empty() ? 0.0f : BodyGap()); }
     float FieldsHeight() const { return static_cast<float>(spec.fields.size()) * FieldPitch(); }
     float ButtonsTop() const { return FieldsTop() + FieldsHeight(); }
@@ -95,7 +97,7 @@ struct ExtensionPanel::Impl {
         // The tree owns its viewports; a second panel scrollbar has no content to move.
         return spec.tree ? 0.0f : (std::max)(0.0f, ContentBottom() - Height());
     }
-    D2D1_RECT_F CloseRect() const { return spec.content_only ? D2D1_RECT_F{} : D2D1_RECT_F{Width() - 46.0f * scale, 0, Width(), 36.0f * scale}; }
+    D2D1_RECT_F CloseRect() const { return HideHeaderChrome() ? D2D1_RECT_F{} : D2D1_RECT_F{Width() - kCaptionButtonWidth * scale, 0, Width(), kDialogTitleBarHeight * scale}; }
     D2D1_RECT_F ButtonRect(size_t index) const {
         if (index >= button_bounds.size()) return {};
         auto rect = button_bounds[index];
@@ -283,7 +285,7 @@ struct ExtensionPanel::Impl {
         } else {
             BeginSurface(compositor, painter, theme, dark, high_contrast, false, scale);
         }
-        if (!spec.content_only) DrawWrapped(spec.title, title_format.get(), {24.0f * scale, 24.0f * scale,
+        if (!HideHeaderChrome()) DrawWrapped(spec.title, title_format.get(), {24.0f * scale, 24.0f * scale,
             Width() - 52.0f * scale, 76.0f * scale},
             ExtensionPanelTitleColor(spec.title_tone, high_contrast, theme.accent, theme.bg, theme.text));
         fluent::ControlState close_state;
@@ -291,8 +293,8 @@ struct ExtensionPanel::Impl {
         close_state.pressed = pressed == kClose;
         close_state.focused = focus == static_cast<int>(spec.buttons.size()) && GetFocus() == hwnd;
         close_state.keyboard_focus = close_state.focused && keyboard_focus;
-        if (!spec.content_only) painter.DrawTitleBarButton(CloseRect(), fluent::TitleBarButtonRole::Close, {}, close_state);
-        if (!spec.content_only && close_state.focused && keyboard_focus) painter.DrawFocusRing(CloseRect(), 4.0f * scale);
+        if (!HideHeaderChrome()) painter.DrawTitleBarButton(CloseRect(), fluent::TitleBarButtonRole::Close, {}, close_state);
+        if (!HideHeaderChrome() && close_state.focused && keyboard_focus) painter.DrawFocusRing(CloseRect(), 4.0f * scale);
         compositor.Dc()->PushAxisAlignedClip({0, BodyTop(), Width(), Height()}, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         DrawWrapped(spec.description, body_format.get(), {24.0f * scale, BodyTop() - scroll,
             Width() - 24.0f * scale, BodyTop() + DescriptionHeight() - scroll}, theme.text_secondary);
@@ -456,7 +458,7 @@ struct ExtensionPanel::Impl {
         switch (message) {
         case WM_NCCALCSIZE: return 0;
         case WM_NCHITTEST: {
-            if (docked) return HTCLIENT;
+            if (docked) return InRootResizeBorder(window, lparam) ? HTTRANSPARENT : HTCLIENT;
             const auto hit = BorderlessHitTest(window, lparam, 22.0f * scale, CloseRect());
             return hit >= HTLEFT && hit <= HTBOTTOMRIGHT ? HTCLIENT : hit;
         }
@@ -596,6 +598,7 @@ struct ExtensionPanel::Impl {
         instance = ++next_panel_instance;
         spec = std::move(value);
         docked = dock_bounds != nullptr;
+        dock_tab_hosted = false;
         owner = parent;
         dark = is_dark;
         accent = color;
@@ -721,7 +724,10 @@ bool ExtensionPanel::Remount(HWND owner, const RECT* dock_bounds, bool dark, D2D
         SetWindowLongPtrW(window, GWL_EXSTYLE, old_ex_style);
         return false;
     }
-    if (!docked) SetWindowLongPtrW(window, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(owner));
+    if (!docked) {
+        impl_->dock_tab_hosted = false;
+        SetWindowLongPtrW(window, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(owner));
+    }
     UpdateAppearance(dark, accent, scale);
     if (docked) {
         SetWindowPos(window, HWND_TOP, dock_bounds->left, dock_bounds->top,
@@ -730,6 +736,8 @@ bool ExtensionPanel::Remount(HWND owner, const RECT* dock_bounds, bool dark, D2D
     } else {
         SetWindowPos(window, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         impl_->SizeToContent(true);
+        // A panel migrating out of a hidden background dock tab must become visible again.
+        if (old_docked && !(old_style & WS_VISIBLE)) ShowWindow(window, SW_SHOWNOACTIVATE);
     }
     impl_->LayoutTree();
     if (keep_focus && IsWindow(focus)) SetFocus(focus);
@@ -749,6 +757,39 @@ bool ExtensionPanel::SaveCurrentFrame(const wchar_t* path) {
 }
 bool ExtensionPanel::IsOpen() const { return impl_->hwnd && IsWindow(impl_->hwnd); }
 HWND ExtensionPanel::Hwnd() const { return impl_->hwnd; }
+const std::wstring& ExtensionPanel::Title() const { return impl_->spec.title; }
+bool ExtensionPanel::IsVisible() const { return IsOpen() && IsWindowVisible(impl_->hwnd) != FALSE; }
+void ExtensionPanel::SetDockedVisible(bool visible) {
+    if (!IsDocked()) return;
+    const HWND window = impl_->hwnd;
+    const bool currently_visible = IsWindowVisible(window) != FALSE;
+    if (visible == currently_visible) return;
+    if (!visible) {
+        const HWND focus = GetFocus();
+        if (focus && (focus == window || IsChild(window, focus)) && IsWindow(impl_->owner)) {
+            SetFocus(impl_->owner);
+        }
+        ShowWindow(window, SW_HIDE);
+    } else {
+        SetWindowPos(window, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        ShowWindow(window, SW_SHOWNOACTIVATE);
+        impl_->LayoutTree();
+        if (impl_->spec.tree || (!impl_->spec.fields.empty() && impl_->spec.read_fields)) {
+            impl_->RefreshFields();
+        }
+        if (impl_->spec.read_enabled) impl_->RefreshEnabled();
+        InvalidateRect(window, nullptr, FALSE);
+    }
+}
+void ExtensionPanel::SetDockTabHosted(bool hosted) {
+    if (impl_->dock_tab_hosted == hosted) return;
+    impl_->dock_tab_hosted = hosted;
+    if (!IsOpen()) return;
+    impl_->MeasureDescription(impl_->Width());
+    impl_->scroll = std::clamp(impl_->scroll, 0.0f, impl_->MaxScroll());
+    InvalidateRect(impl_->hwnd, nullptr, FALSE);
+}
+bool ExtensionPanel::IsDockTabHosted() const { return impl_->dock_tab_hosted; }
 HWND ExtensionPanel::TreeNodeWindow(const std::string& id) const { return impl_->tree.NodeWindow(id); }
 std::optional<std::string> ExtensionPanel::TreeStateValue(const std::string& key) const { return impl_->tree.StateValue(key); }
 uint64_t ExtensionPanel::Instance() const { return IsOpen() ? impl_->instance : 0; }

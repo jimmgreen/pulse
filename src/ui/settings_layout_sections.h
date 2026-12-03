@@ -233,6 +233,9 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         const float tile_left=narrow ? left+16*scale : right-16*scale-3*tw;
         for(int i=0;i<3;++i) l.theme_tile[i]=D2D1::RectF(tile_left+i*tw+4*scale,
             l.theme_row.bottom-90*scale,tile_left+(i+1)*tw-4*scale,l.theme_row.bottom-12*scale);
+        // 主题包: installed theme packs (theme_packs.h), between the look and the accent.
+        l.theme_pack_card=row(seg_h); l.theme_pack_choice=choice(l.theme_pack_card,176);
+        l.icon_theme_card=row(seg_h); l.icon_theme_choice=choice(l.icon_theme_card,176);  // 图标主题 (icon_themes.h)
         l.accent_card=row(96);
         const float picker=kBloomPickerDip*scale;
         l.accent_picker=D2D1::RectF(right-16*scale-picker,l.accent_card.top+(96*scale-picker)/2,
@@ -253,17 +256,47 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
             }
         }
         // The tiles reuse SettingsEffect's existing hit regions and controller.
-        const int effect_columns = right-left < 440*scale ? 2 : 4;
-        const int effect_rows = kWindowEffectCount/effect_columns;
+        const int effect_columns = right-left < 440*scale ? 2 : right-left < 610*scale ? 3 : 5;
+        const int effect_rows = (kWindowEffectCount + effect_columns - 1) / effect_columns;
         const float effect_top = 66.0f;
-        l.effect_card=row(effect_top+82.0f*effect_rows+12.0f);
+        const float effect_tile_h = 94.0f;
+        const float effect_row_pitch = 102.0f;
+        l.effect_card=row(effect_top+effect_row_pitch*effect_rows+10.0f);
         l.effect_choice = {};
-        const float effect_gap=8*scale;
+        const float effect_gap=10*scale;
         const float effect_width=(right-left-32*scale-effect_gap*(effect_columns-1))/effect_columns;
         for(int i=0;i<kWindowEffectCount;++i) {
             const float tile_x=left+16*scale+(i%effect_columns)*(effect_width+effect_gap);
-            const float tile_y=l.effect_card.top+effect_top*scale+(i/effect_columns)*82*scale;
-            l.effect_row[i]=D2D1::RectF(tile_x,tile_y,tile_x+effect_width,tile_y+74*scale);
+            const float tile_y=l.effect_card.top+effect_top*scale+(i/effect_columns)*effect_row_pitch*scale;
+            l.effect_row[i]=D2D1::RectF(tile_x,tile_y,tile_x+effect_width,tile_y+effect_tile_h*scale);
+        }
+        if (vm.window_effect == WindowEffect::LiquidGlass) {
+            const int cols = right-left < 540*scale ? 2 : 4;
+            const int rows = (4 + cols - 1) / cols;
+            const float style_top = 62.0f;
+            const float style_tile_h = 100.0f;
+            const float style_row_pitch = 108.0f;
+            l.glass_style = row(style_top + rows*style_row_pitch + 6.0f, true);
+            const float style_gap = 10.0f*scale;
+            const float w = (l.glass_style.right-l.glass_style.left-32*scale-style_gap*(cols-1))/cols;
+            for (int i=0; i<4; ++i) {
+                const float x=l.glass_style.left+16*scale+(i%cols)*(w+style_gap);
+                const float top=l.glass_style.top+(style_top+(i/cols)*style_row_pitch)*scale;
+                l.glass_preset[i]=D2D1::RectF(x,top,x+w,top+style_tile_h*scale);
+            }
+            auto glass_slider=[&](int k) {
+                l.glass_slider[k]=row(seg_h,true);
+                segments(l.glass_slider[k],l.glass_cells[k],3,narrow ? 300.0f : 270.0f);
+            };
+            l.glass_rate=row(137,true);
+            const float rate_width=(std::min)(270*scale,l.glass_rate.right-l.glass_rate.left-32*scale);
+            for(int i=0;i<3;++i) l.glass_rates[i]=D2D1::RectF(l.glass_rate.left+16*scale+i*rate_width/3,
+                l.glass_rate.bottom-44*scale,l.glass_rate.left+16*scale+(i+1)*rate_width/3,l.glass_rate.bottom-12*scale);
+            glass_slider(0);
+            for(int i=0;i<4;++i) l.glass_switches[i]=row(i==3 ? 80.0f : 64.0f,true);
+            l.glass_advanced=row(64,true);
+            if (vm.settings_expanded & (1u<<kGlassAdvancedBit))
+                for (int k=1;k<7;++k) glass_slider(k);
         }
         l.frame_look_card=row(seg_h,true); segments(l.frame_look_card,l.frame_look_row,3,282);
         l.menu_acrylic_row=row(64);
@@ -329,7 +362,22 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         l.density_card=row(seg_h); fitted_segments(l.density_card,l.density_row,{I::SettingsDensityCompact,I::SettingsDensityStandard,I::SettingsDensityRoomy});
         l.list_style_row[1]=row(64);   // zebra rows
         l.list_style_row[0]=row(64);   // smart date
-        for(int i=2;i<7;++i) l.list_style_row[i]=row(64);
+        for(int i=2;i<8;++i) l.list_style_row[i]=row(64);
+        {
+            // 卡片封面 under 卡片式文件夹: the eight textures as tiles below the title.
+            const float inner=right-left-child_inset-32*scale;
+            const int cols=inner>=8*76*scale ? 8 : 4;
+            const float tw=(std::min)(96*scale,inner/cols), th=tw*0.8f+22*scale;
+            const int rows=8/cols;
+            l.folder_look_row=row(60.0f+rows*(th+6*scale)/scale+8.0f,true);
+            for(int i=0;i<8;++i) {
+                const float tx=l.folder_look_row.left+16*scale+(i%cols)*tw;
+                const float ty=l.folder_look_row.top+58*scale+(i/cols)*(th+6*scale);
+                l.folder_look_tile[i]=D2D1::RectF(tx+3*scale,ty,tx+tw-3*scale,ty+th);
+            }
+        }
+        l.folder_glass_card=row(seg_h,true); segments(l.folder_glass_card,l.folder_glass_row,3,282);
+        for(int i=8;i<11;++i) l.list_style_row[i]=row(64,true);
         {
             // 缩略图缓存: title, description, then the usage bar; the button
             // is as wide as its longest label so it does not jump.
@@ -383,7 +431,9 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         l.vertical_tabs_row=row(64);
         l.pinned_names_row=row(64);
         l.close_tab_double_click_row=row(64);
+        l.sidebar_new_tab_row=row(64);
         l.close_last_tab_row=row(64);
+        l.dim_inactive_panes_row=row(64);
 
         section(I::SettingsSecOpenLocation);
         l.home_folder_card=row(seg_h);
@@ -587,9 +637,20 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
             control=D2D1::RectF(bx,by,(std::min)(right-20*scale,bx+bw),by+32*scale);
             return r;
         };
-        l.dialog_feedback_row=action_row(vm.settings_dialog_feedback_recording ? I::DialogFeedbackRecording : I::DialogFeedbackDesc,
-            vm.settings_dialog_feedback_recording ? I::DialogFeedbackFinish : I::DialogFeedbackStart,l.dialog_feedback_button);
-        l.dialog_api_test_row=action_row(I::DialogApiTestDesc,I::DialogApiTestLaunch,l.dialog_api_test_button);
+        // 「某个软件没用上 Pulse？」和「测试对话框」入口已移除；只有正在记录时保留一行，用来结束记录。
+        if(vm.settings_dialog_feedback_recording)
+            l.dialog_feedback_row=action_row(I::DialogFeedbackRecording,I::DialogFeedbackFinish,l.dialog_feedback_button);
+        // 不接管的软件: the heading with 添加软件, then one row per program with a remove button.
+        l.dialog_exclusions_row=action_row(I::DialogExclusionsDesc,I::DialogExclusionsAdd,l.dialog_exclusions_add_button);
+        for(const auto& record:vm.settings_dialog_exclusions) {
+            const float height=painter ? dialog_records::RowHeight(*painter,record,right-left,scale)/scale
+                : dialog_records::kPad*2+dialog_records::kHead;
+            l.dialog_exclusion_rows.push_back(row(height));
+            const auto placed=l.dialog_exclusion_rows.back();
+            const float top=placed.top+(dialog_records::kPad+(dialog_records::kTitleH-28.0f)*0.5f)*scale;
+            l.dialog_exclusion_remove_buttons.push_back(
+                D2D1::RectF(placed.right-(dialog_records::kSide+28.0f)*scale,top,placed.right-dialog_records::kSide*scale,top+28*scale));
+        }
         const bool removable_records=std::any_of(vm.settings_dialog_records.begin(),vm.settings_dialog_records.end(),[](const auto& record){return record.removable;});
         const float clear_w=removable_records ? button_w(I::DialogHistoryClear,90) : 0.0f;
         l.dialog_history_heading=action_row(I::DialogHistoryDesc,I::DialogHistoryRefresh,l.dialog_refresh_button,clear_w>0 ? clear_w+8*scale : 0.0f);
@@ -801,6 +862,7 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         section(I::SettingsSecChanges);
         l.change_tracking_row=row(64);
         l.change_days_row=row(seg_h,true); fitted_segments(l.change_days_row,l.change_days,{I::ChangeToday,I::ChangeLast3Days,I::ChangeLast7Days});
+        l.recent_items_row=row(64);
 
         section(I::SidebarNetworkLocations);
         l.lan_discovery_row=row(64);
@@ -1215,9 +1277,11 @@ inline const std::wstring& State(const ExtensionStoreView& view) {
     using I = l10n::StringId;
     switch (view.state) {
     case ExtensionStoreView::State::Loading: return l10n::Get(I::StoreLoading);
+    case ExtensionStoreView::State::Online:
+    case ExtensionStoreView::State::Offline:
+        if (view.catalog_refreshing) return l10n::Get(I::StoreCatalogChecking);
+        return l10n::Get(view.state == ExtensionStoreView::State::Online ? I::StoreOnline : I::StoreOffline);
     case ExtensionStoreView::State::Failed: return l10n::Get(I::StoreFailed);
-    case ExtensionStoreView::State::Offline: return l10n::Get(I::StoreOffline);
-    case ExtensionStoreView::State::Online: return l10n::Get(I::StoreOnline);
     default: return l10n::Get(I::StoreIdle);
     }
 }
@@ -1360,6 +1424,8 @@ inline int HitTestSettingsStore(const SettingsLayout& l, const WindowViewModel& 
     const auto& view=vm.settings_store_view;
     if (ContainsPt(l.store_restart_button,x,y))
         return store_text::CanRestart(view) ? static_cast<int>(PackAction::StoreRestartNow) : -1;
+    if (ContainsPt(l.store_notice_button,x,y))
+        return store_text::CanRefresh(view) ? static_cast<int>(PackAction::StoreNoticeRefresh) : -1;
     if (l.ext_detail.on) {
         const auto& d = l.ext_detail;
         const int detail_index = store_view::ActiveDetailItem(view);

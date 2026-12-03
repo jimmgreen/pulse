@@ -1,6 +1,7 @@
 #include "name_pattern.h"
 // app_model.cpp
 #include "app_model.h"
+#include "extension_columns_ui.h"
 #include "extensions/vfs_path.h"
 #include "../common/navigation_known_folders.h"
 #include "git_status.h"
@@ -23,6 +24,7 @@
 #include "../common/text_format.h"
 #include "../fs/drive_label.h"
 #include "../fs/drive_kind.h"
+#include "../fs/drive_presence.h"
 #include "../fs/bitlocker_volume.h"
 #include "../ui/drive_capacity.h"
 #include "../ops/clipboard.h"
@@ -2349,7 +2351,7 @@ std::vector<SidebarEntry> BuildBuiltinQuickAccess(const fs::RecycleBinInfo* recy
     return entries;
 }
 
-SidebarModel BuildSidebarModel(const fs::RecycleBinInfo* recycle) {
+SidebarModel BuildSidebarModel(const fs::RecycleBinInfo* recycle, DWORD* optical_slots) {
     SidebarModel m;
     // Starred items lead their own section, next to (not inside) quick access.
     SidebarEntry starred;
@@ -2390,13 +2392,7 @@ SidebarModel BuildSidebarModel(const fs::RecycleBinInfo* recycle) {
     AppendOtherCloudEntries(m.cloud);
 
     static const uint32_t kDrivePalette[] = { 0x60A5FA, 0x34D399, 0xFBBF24, 0xC084FC };
-    DWORD drives = GetLogicalDrives();
-    for (int i = 0; i < 26; ++i) {
-        if (!(drives & (1 << i))) continue;
-        wchar_t root[4] = { wchar_t(L'A' + i), L':', L'\\', L'\0' };
-        wchar_t volName[MAX_PATH + 1] = {};
-        DWORD sn = 0;
-        GetVolumeInformationW(root, volName, MAX_PATH, &sn, nullptr, nullptr, nullptr, 0);
+    const DWORD optical = fs::EnumerateSidebarDriveRoots([&](const wchar_t* root, const wchar_t* volName, UINT type) {
         SidebarEntry e;
         e.label = fs::DriveLabel(root[0], volName, l10n::Get(l10n::StringId::LocalDisk)) +
                   L" (" + root[0] + L":)";
@@ -2404,10 +2400,11 @@ SidebarModel BuildSidebarModel(const fs::RecycleBinInfo* recycle) {
         e.fallback = L"Drive";
         e.path = fs::NormalizePath(std::wstring(root));
         e.is_drive = true;
-        e.drive_type = static_cast<uint8_t>(GetDriveTypeW(root));
+        e.drive_type = static_cast<uint8_t>(type);
         e.color = ui::HexColor(kDrivePalette[m.drives.size() % 4]);
         m.drives.push_back(std::move(e));
-    }
+    });
+    if (optical_slots) *optical_slots = optical;
     RefreshSidebarDriveCapacity(m.drives);
     return m;
 }
@@ -2850,12 +2847,18 @@ namespace {
 PaneDecorator g_dup_decorator = nullptr;
 MediaPaneDecorator g_media_decorator = nullptr;
 MediaPaneDecorator g_extension_decorator = nullptr;
+VfsSidebarAppender g_vfs_sidebar_appender = nullptr;
+ExtensionSidebarAppender g_extension_sidebar_appender = nullptr;
+ExtensionRevisionSource g_extension_revision = nullptr;
 void FillPaneViewModelBody(ui::PaneViewModel& out, const Pane& pane, const PlacesCatalog* places);
 } // namespace
 
 void SetDupPaneDecorator(PaneDecorator decorator) { g_dup_decorator = decorator; }
 void SetMediaPaneDecorator(MediaPaneDecorator decorator) { g_media_decorator = decorator; }
 void SetExtensionPaneDecorator(MediaPaneDecorator decorator) { g_extension_decorator = decorator; }
+void SetVfsSidebarAppender(VfsSidebarAppender appender) noexcept { g_vfs_sidebar_appender = appender; }
+void SetExtensionSidebarAppender(ExtensionSidebarAppender appender) noexcept { g_extension_sidebar_appender = appender; }
+void SetExtensionRevisionSource(ExtensionRevisionSource source) noexcept { g_extension_revision = source; }
 
 void FillPaneViewModel(ui::PaneViewModel& out, const Pane& pane, const PlacesCatalog* places) {
     out.banner_action_labels[0].clear();
@@ -2868,13 +2871,17 @@ void FillPaneViewModel(ui::PaneViewModel& out, const Pane& pane, const PlacesCat
     out.extension_columns.clear();
     out.extension_cell = nullptr;
     out.extension_badge = nullptr;
+    out.extension_decoration = nullptr;
     FillPaneViewModelBody(out, pane, places);
     const Tab* tab = pane.ActiveTab();
     if (g_media_decorator && tab) g_media_decorator(*tab, out);
     if (g_extension_decorator && tab) g_extension_decorator(*tab, out);
-    // A media column order without those columns on screen (switched off,
+    // A media/extension column order without those columns on screen (switched off,
     // another folder) sorts by name (SortEntries); show it as such.
-    if (!out.media_columns && out.sort_column >= ui::SortColumn::MediaTaken) out.sort_column = ui::SortColumn::Name;
+    if (!out.media_columns && ui::IsMediaSortColumn(out.sort_column)) out.sort_column = ui::SortColumn::Name;
+    if (ui::IsExtensionSortColumn(out.sort_column) &&
+        ui::ExtensionSortColumnIndex(out.sort_column) >= out.extension_columns.size())
+        out.sort_column = ui::SortColumn::Name;
     if (g_dup_decorator && tab && tab->current_path.starts_with(L"pulse:ai-list:"))
         g_dup_decorator(tab->current_path, out);
 }
@@ -2929,6 +2936,13 @@ void FillPaneViewModelBody(ui::PaneViewModel& out, const Pane& pane, const Place
         ParsePulsePath(tab->current_path, nullptr, &rest);
         out.search_query = rest;
         out.is_content_search = SplitSearchQueryText(rest).content.present();
+        const bool incomplete_empty = out.is_content_search && !tab->loading && tab->EntryCount() == 0 &&
+            (tab->content_scan_error || tab->content_subscription_error || tab->search_content_stopped ||
+             (tab->content_results && (!tab->content_count_final || tab->content_results->Error())) ||
+             !tab->banner_title.empty());
+        // As with retained rows, this pane must not offer result-list actions.
+        // Only lock the view; the tab did not retain any results.
+        if (incomplete_empty) out.search_retaining_results = true;
         out.network_live_action = !out.is_content_search && !tab->network_live_root.empty() &&
                                   !tab->banner_message.empty();
         // The breadcrumb shows where the search started, then one search segment.
@@ -3111,8 +3125,11 @@ void FillPaneViewModelBody(ui::PaneViewModel& out, const Pane& pane, const Place
         // media groups as values come in (each paced re-sort pass).
         const auto tag_catalog = by == GroupBy::Tag ? CurrentTagCatalog() : nullptr;
         const bool media_groups = IsMediaGroup(by);
+        const bool extension_groups = IsExtensionGroup(by);
         const uint64_t day_key = by == GroupBy::Tag ? (tag_catalog ? tag_catalog->revision : 0)
-                               : media_groups ? tab->media_resort_revision : clock.today;
+                               : media_groups ? tab->media_resort_revision
+                               : extension_groups ? (g_extension_revision ? g_extension_revision() : 0)
+                               : clock.today;
         const int sort_key = static_cast<int>(tab->sort_column) * 2 +
                              static_cast<int>(tab->sort_direction) + 128 * static_cast<int>(clock.folders);
         if (!tab->view_groups || tab->view_groups_snapshot != tab->snapshot ||
@@ -3122,6 +3139,7 @@ void FillPaneViewModelBody(ui::PaneViewModel& out, const Pane& pane, const Place
             auto groups = std::make_shared<ui::ListGroups>();
             if (by == GroupBy::Tag) clock.tags = TagGroupsForFolder(tab->current_path);
             if (media_groups) clock.media = MediaGroupsForFolder(tab->current_path, by);
+            if (extension_groups) clock.extension = ExtensionGroupsForFolder(tab->current_path, by);
             const auto& entries = *tab->snapshot;
             const auto folded = tab->collapsed_groups.find(tab->current_path);
             const std::set<std::wstring>* collapsed =
@@ -3159,6 +3177,9 @@ void FillPaneViewModelBody(ui::PaneViewModel& out, const Pane& pane, const Place
                     if (by == GroupBy::AiDup) g.label = e.change_old_path;
                     if (media_groups)   // empty: 未知 (the renderer names it)
                         g.label = g.rank < 0 ? l10n::Get(l10n::StringId::GroupFolders) : MediaGroupLabel(clock, g.rank);
+                    if (extension_groups)
+                        g.label = g.rank < 0 ? l10n::Get(l10n::StringId::GroupFolders)
+                                             : ExtensionGroupLabel(clock, g.rank);
                     if (rank == kFolderGroupRank) g.label = l10n::Get(l10n::StringId::GroupFolders);
                     if (!seen.insert(g.key).second) {
                         contiguous = false;
@@ -3391,7 +3412,8 @@ ui::WindowViewModel BuildWindowViewModel(const Pane& pane,
                                          uint32_t sidebar_hidden_mask,
                                          bool starred_expanded,
                                          const std::vector<int>* sidebar_order,
-                                         uint32_t quick_access_hidden_mask) {
+                                         uint32_t quick_access_hidden_mask,
+                                         uintptr_t window_key) {
     ui::WindowViewModel vm;
     const Tab* tab = pane.ActiveTab();
     if (!tab) return vm;
@@ -3645,6 +3667,8 @@ ui::WindowViewModel BuildWindowViewModel(const Pane& pane,
     // Phones follow the drives, as in File Explorer's This PC.
     for (auto& phone : ConvertGroup(std::wstring(), sidebar.devices, false).items)
         drives.items.push_back(std::move(phone));
+    // Mounted VFS roots opted into the sidebar (PULSE_VFS_CAP_SIDEBAR).
+    if (g_vfs_sidebar_appender) g_vfs_sidebar_appender(drives.items);
     // Section icons: every header section names itself with a glyph, so the wide
     // header and the narrow rail read the same. The PC glyph (monitor on a
     // stand) keeps "This PC" apart from the monitor-only Desktop row.
@@ -3697,6 +3721,9 @@ ui::WindowViewModel BuildWindowViewModel(const Pane& pane,
         section.collapsed = ((sidebar_collapsed_mask >> id) & 1u) != 0;
         section.hidden = ((sidebar_hidden_mask >> id) & 1u) != 0;
         vm.sidebar.push_back(std::move(section));
+    }
+    if (g_extension_sidebar_appender) {
+        g_extension_sidebar_appender(window_key, vm.sidebar);
     }
 
     return vm;

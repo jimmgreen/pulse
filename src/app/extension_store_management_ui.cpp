@@ -132,6 +132,7 @@ void ExtensionManagementUi::Fill(AppState& s, ui::ExtensionStoreView& view, bool
             ? Text(Id::StorePublisherUnsigned)
             : (entry.publisher_id == store::kOfficialCatalogPublisher ? Text(Id::StoreOfficial) : json::Wide(entry.publisher_id));
         item.enabled = entry.enabled; item.native_code = entry.native_code; item.revision = entry.revision;
+        item.package_version = json::Wide(entry.version);
         item.status = Text(entry.enabled ? Id::StoreExtensionEnabled : Id::StoreExtensionDisabled);
         for (size_t p = 0; p < extensions::PackageCount() && p < 10000; ++p) {
             const auto* manifest = extensions::PackageManifest(p);

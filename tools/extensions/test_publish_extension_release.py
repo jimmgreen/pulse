@@ -517,6 +517,102 @@ class PublishExtensionReleaseTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "signature_invalid")
         self.assertEqual(package_store.listing(other_store)["packages"], [])
 
+    def test_pack_release_records_version_in_signed_manifest(self):
+        src_dir, dll_path = self._create_extension_source("versioned-src", ext_id="org.pulse.versioned", title="Versioned")
+        packed = rel.pack_release(src_dir, "1.2.3", self.official_key["privateKey"], self.root / "versioned-art",
+                                  library_path=dll_path)
+        snapshot = native_archive.parse(Path(packed["archivePath"]).read_bytes())
+        manifest = json.loads(snapshot.manifest_bytes)
+        self.assertEqual(manifest["showcase"], {"version": "1.2.3"})
+        self.assertEqual(hashlib.sha256(snapshot.manifest_bytes).hexdigest(), packed["entry"]["manifestSha256"])
+
+        # An authored showcase keeps its fields; a matching version is accepted as is.
+        authored = src_dir / "manifest.json"
+        source = json.loads(authored.read_text(encoding="utf-8"))
+        source["showcase"] = {"version": "1.2.4", "license": "MIT"}
+        authored.write_text(json.dumps(source, indent=2) + "\n", encoding="utf-8")
+        packed = rel.pack_release(src_dir, "1.2.4", self.official_key["privateKey"], self.root / "versioned-art-2",
+                                  library_path=dll_path)
+        manifest = json.loads(native_archive.parse(Path(packed["archivePath"]).read_bytes()).manifest_bytes)
+        self.assertEqual(manifest["showcase"], {"version": "1.2.4", "license": "MIT"})
+
+        # A different authored version is a packaging mistake, not something to overwrite.
+        with self.assertRaises(rel.ReleasePipelineError) as ctx:
+            rel.pack_release(src_dir, "1.2.5", self.official_key["privateKey"], self.root / "versioned-art-3",
+                             library_path=dll_path)
+        self.assertIn("version_mismatch", str(ctx.exception))
+
+    def test_pack_release_supports_activation_prerelease_and_schema_categories(self):
+        # 1. Manifest with activation="startup" and prerelease semver versions.
+        src_dir, dll_path = self._create_extension_source("pre-src", ext_id="pulse.theme-demo", title="Theme Demo")
+        manifest_path = src_dir / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["activation"] = "startup"
+        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+        out_pre1 = self.root / "pre-1"
+        out_pre2 = self.root / "pre-2"
+        out_rel = self.root / "rel-1"
+        packed_pre1 = rel.pack_release(src_dir, "1.0.0-dev.1", self.official_key["privateKey"], out_pre1, library_path=dll_path)
+        packed_pre2 = rel.pack_release(src_dir, "1.0.0-dev.10", self.official_key["privateKey"], out_pre2, library_path=dll_path)
+        packed_rel = rel.pack_release(src_dir, "1.0.0", self.official_key["privateKey"], out_rel, library_path=dll_path)
+        self.assertEqual(packed_pre1["entry"]["version"], "1.0.0-dev.1")
+
+        # Invalid activation value must be rejected.
+        bad_src, bad_dll = self._create_extension_source("bad-act", ext_id="pulse.bad-act", title="Bad Act")
+        bad_manifest = json.loads((bad_src / "manifest.json").read_text(encoding="utf-8"))
+        bad_manifest["activation"] = "always"
+        (bad_src / "manifest.json").write_text(json.dumps(bad_manifest, indent=2) + "\n", encoding="utf-8")
+        with self.assertRaises(rel.ReleasePipelineError) as ctx:
+            rel.pack_release(bad_src, "1.0.0", self.official_key["privateKey"], self.root / "bad-act-out", library_path=bad_dll)
+        self.assertEqual(ctx.exception.code, "invalid_manifest")
+
+        # Invalid prerelease semver (leading zero numeric identifier) must be rejected.
+        for bad_ver in ("1.0.0-01", "1.0.0-", "1.0.0-dev..1"):
+            with self.subTest(bad_ver=bad_ver), self.assertRaises(rel.ReleasePipelineError) as ctx:
+                rel.parse_semver(bad_ver)
+            self.assertEqual(ctx.exception.code, "invalid_version")
+
+        # 2. All manifest.schema.json showcase categories are accepted in ALLOWED_CATEGORIES.
+        schema = json.loads((rel.ROOT / "schemas/extensions/manifest.schema.json").read_text(encoding="utf-8"))
+        schema_categories = set(schema["$defs"]["showcaseMetadata"]["properties"]["category"]["enum"])
+        self.assertTrue(schema_categories.issubset(rel.ALLOWED_CATEGORIES))
+        for cat in ("theme", "layout", "archive", "ai", "files", "utility"):
+            self.assertIn(cat, rel.ALLOWED_CATEGORIES)
+
+        # 3. Build & verify catalog with category="theme" and prerelease SemVer descending ordering:
+        # 1.0.0 > 1.0.0-dev.10 > 1.0.0-dev.1.
+        meta = self._extension_meta(ext_id="pulse.theme-demo")
+        meta["category"] = "theme"
+        cat_path = self.root / "pre-catalog.json"
+        sig_path = self.root / "pre-catalog.sig.json"
+        rel.build_catalog(
+            [self._publisher_spec()],
+            [meta],
+            cat_path,
+            release_entries=[
+                packed_pre1["releaseEntryPath"],
+                packed_rel["releaseEntryPath"],
+                packed_pre2["releaseEntryPath"],
+            ],
+            generated="2026-11-11T10:00:00Z",
+            expires="2026-12-11T10:00:00Z",
+            private_key_source=self.official_key["privateKey"],
+            signature_output_path=sig_path,
+        )
+        cat_doc = json.loads(cat_path.read_text(encoding="utf-8"))
+        self.assertEqual([v["version"] for v in cat_doc["extensions"][0]["versions"]],
+                         ["1.0.0", "1.0.0-dev.10", "1.0.0-dev.1"])
+        verified = rel.verify_catalog(
+            cat_path,
+            sig_path,
+            trusted_key=self.official_key["publicKey"],
+            trusted_pin=self.official_key["publisherId"],
+            now="2026-11-15T00:00:00Z",
+        )
+        self.assertTrue(verified["ok"])
+        self.assertEqual(verified["releaseCount"], 3)
+
     def test_sdk_bundle_compiled_lifecycle_helper_in_isolated_temp_dir(self):
         sdk_zip = self.root / "Pulse-NativeSDK-test-windows-x64.zip"
         bundle_native_sdk.bundle(sdk_zip)

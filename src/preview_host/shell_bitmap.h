@@ -87,4 +87,35 @@ inline bool ShellBitmapToPbgra(HBITMAP bitmap, WTS_ALPHATYPE /*label*/, std::vec
     return true;
 }
 
+// A Shell cache hit marked LOWQUALITY may be smaller than the selected-file
+// preview. Ask once at the requested edge; never replace usable cached pixels
+// with a failed or smaller result. Grid and cache-only reads stay cache-only on hit.
+template<class Extract>
+inline bool CopyCachedShellPreview(HBITMAP cached, WTS_ALPHATYPE cached_alpha, WTS_CACHEFLAGS flags,
+                                   UINT requested, bool refine, Extract&& extract, std::vector<uint8_t>& out,
+                                   UINT& width, UINT& height, UINT& stride) {
+    if (refine && cached && requested && (flags & WTS_LOWQUALITY)) {
+        struct OwnedBitmap {
+            HBITMAP value = nullptr;
+            ~OwnedBitmap() { if (value) DeleteObject(value); }
+        } fresh;
+        WTS_ALPHATYPE alpha = WTSAT_UNKNOWN;
+        if (extract(requested, fresh.value, alpha) && fresh.value) {
+            const auto edge = [](HBITMAP bitmap) -> UINT {
+                BITMAP b{};
+                if (!GetObjectW(bitmap, sizeof(b), &b) || b.bmWidth <= 0 || b.bmWidth > 16384 ||
+                    !b.bmHeight || b.bmHeight < -16384 || b.bmHeight > 16384) return 0;
+                const LONG h = b.bmHeight < 0 ? -b.bmHeight : b.bmHeight;
+                return static_cast<UINT>(b.bmWidth > h ? b.bmWidth : h);
+            };
+            const auto cached_edge = edge(cached), fresh_edge = edge(fresh.value);
+            // The cache API can scale a LOWQUALITY entry to the target edge.
+            const bool sharper = fresh_edge > cached_edge || (fresh_edge == cached_edge && fresh_edge >= requested);
+            if (fresh_edge && sharper &&
+                ShellBitmapToPbgra(fresh.value, alpha, out, width, height, stride)) return true;
+        }
+    }
+    return ShellBitmapToPbgra(cached, cached_alpha, out, width, height, stride);
+}
+
 } // namespace pulse::preview

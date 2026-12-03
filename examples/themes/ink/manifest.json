@@ -1,0 +1,106 @@
+{
+  "apiVersion": 1,
+  "id": "com.example.ink",
+  "name": "Lamplight",
+  "showcase": {
+    "version": "1.0.0",
+    "category": "theme",
+    "summary": {
+      "zh": "近黑深色配色，琥珀暖光强调色，附带一行标题栏布局",
+      "en": "A near-black palette with a warm amber accent and a one-row title bar layout"
+    }
+  },
+  "contributes": {
+    "layouts": [
+      {
+        "id": "one-row",
+        "name": {
+          "zh": "一行标题栏",
+          "en": "One-row title bar"
+        },
+        "profile": {
+          "pulseUiProfile": 1,
+          "base": "pro",
+          "ui_address_in_title": true,
+          "ui_commands": 2,
+          "ui_selection_float": true,
+          "ui_sidebar_lite": true,
+          "row_height": 32,
+          "ui_radius": 4,
+          "ui_title_buttons": "layout,settings,|,theme,ai,-win",
+          "ui_status_items": "count,sel,git,-ai,-undo",
+          "tray_hide_when_empty": true,
+          "vertical_tabs": true
+        }
+      }
+    ],
+    "themes": [
+      {
+        "id": "ink",
+        "name": {
+          "zh": "夜灯",
+          "en": "Lamplight"
+        },
+        "base": "dark",
+        "accent": "#E0A458",
+        "dark": {
+          "background": "#0E0E10",
+          "text": "#EDEAE4",
+          "textSecondary": "#EDEAE49E",
+          "textDisabled": "#EDEAE461",
+          "fillHover": "#FFF1DC11",
+          "fillSelectedInactive": "#FFF1DC14",
+          "fillInput": "#FFF1DC0D",
+          "strokeCard": "#FFF1DC12",
+          "strokeDivider": "#FFF1DC13",
+          "surfaceTitle": "#0E0E10",
+          "surfaceSheet": "#141416",
+          "surfaceCard": "#1A1A1E",
+          "surfaceFlyout": "#202024",
+          "headerBackground": "#17171A",
+          "tabBackground": "#0E0E10",
+          "tabActiveBackground": "#1A1A1E",
+          "statusBackground": "#141416",
+          "success": "#8FD6A8",
+          "warning": "#EBC46B"
+        },
+        "metrics": {
+          "radiusWindow": 10,
+          "radiusControl": 6,
+          "radiusFlyout": 10
+        },
+        "material": {
+          "effect": "acrylic-material"
+        },
+        "appearance": {
+          "contrast": "standard",
+          "selection": "bar",
+          "tabs": "line",
+          "icons": {
+            "twoTone": false,
+            "stroke": 1.5
+          }
+        },
+        "layout": "one-row",
+        "iconTheme": "files"
+      }
+    ],
+    "iconThemes": [
+      {
+        "id": "files",
+        "name": {
+          "zh": "夜灯 · 霓虹图标",
+          "en": "Lamplight neon icons"
+        },
+        "base": "fallback",
+        "defaultFolder": "icons/folder.svg",
+        "defaultFile": "icons/file.svg",
+        "fileExtensions": {
+          ".md": "icons/md.svg",
+          ".html": "icons/html.svg",
+          ".htm": "icons/html.svg"
+        }
+      }
+    ]
+  }
+}

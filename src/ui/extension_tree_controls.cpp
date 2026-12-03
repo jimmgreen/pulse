@@ -395,9 +395,7 @@ bool DrawExtensionControl(const UiNode &node, const ExtensionControlVisual &valu
             } else if (node.bordered) {
                 painter.StrokeRoundedRect(bounds, radius, theme.stroke_card);
             }
-            const D2D1_COLOR_F fg = !state.enabled ? theme.text_disabled
-                                  : active         ? theme.text
-                                                   : theme.text;
+            const D2D1_COLOR_F fg = state.enabled ? theme.text : theme.text_disabled;
             D2D1_RECT_F inner{bounds.left + 10.0f * scale, bounds.top + 2.0f * scale,
                               bounds.right - 10.0f * scale, bounds.bottom - 2.0f * scale};
             if (!glyph.empty() && dc) {

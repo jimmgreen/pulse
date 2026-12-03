@@ -22,6 +22,38 @@ target_compile_options(pulse_7zip_engine PRIVATE /W4 /permissive- /utf-8)
 target_compile_definitions(pulse_7zip_engine PUBLIC UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_link_libraries(pulse_7zip_engine PUBLIC uuid bcrypt)
 
+# native/pulse_archive (Rust; see native/README.md) when cargo is there:
+# ZIP and tar / tar.gz both ways, the parallel file writer under 7-Zip's own
+# extraction, and checksums, inside the worker. Without it 7-Zip (and the C++
+# checksum loop) does everything.
+option(PULSE_7ZIP_RUST "Archive work through native/pulse_archive (needs cargo)" ON)
+if(PULSE_7ZIP_RUST)
+    find_program(PULSE_CARGO cargo HINTS "$ENV{CARGO_HOME}/bin" "$ENV{USERPROFILE}/.cargo/bin")
+endif()
+if(PULSE_7ZIP_RUST AND PULSE_CARGO)
+    set(_native_dir "${CMAKE_CURRENT_LIST_DIR}/../../native")
+    set(_rust_target "${CMAKE_CURRENT_BINARY_DIR}/rust-target")
+    set(_native_lib "${_rust_target}/release/pulse_native.lib")
+    file(GLOB _rust_srcs CONFIGURE_DEPENDS "${_native_dir}/*/src/*.rs" "${_native_dir}/*/Cargo.toml")
+    # This project links the dynamic CRT (/MD); native/.cargo/config.toml asks
+    # for the static one that pulse.exe uses, and RUSTFLAGS overrides it.
+    add_custom_command(OUTPUT "${_native_lib}"
+        COMMAND "${CMAKE_COMMAND}" -E env "RUSTFLAGS=-Ctarget-feature=-crt-static"
+                "${PULSE_CARGO}" build --release --locked -p pulse_native --target-dir "${_rust_target}"
+        WORKING_DIRECTORY "${_native_dir}"
+        DEPENDS ${_rust_srcs} "${_native_dir}/Cargo.toml" "${_native_dir}/Cargo.lock"
+        COMMENT "cargo build native/ (dynamic CRT)"
+        VERBATIM)
+    add_custom_target(pulse_7zip_rust DEPENDS "${_native_lib}")
+    add_dependencies(pulse_7zip_engine pulse_7zip_rust)
+    target_include_directories(pulse_7zip_engine PRIVATE "${_native_dir}/pulse_archive/include")
+    target_compile_definitions(pulse_7zip_engine PRIVATE PULSE_HAS_RUST_ARCHIVE=1)
+    target_link_libraries(pulse_7zip_engine PUBLIC "${_native_lib}" kernel32 ntdll userenv ws2_32 dbghelp)
+    message(STATUS "7-Zip extension: native/pulse_archive for zip, tar, writes and checksums (${PULSE_CARGO})")
+else()
+    message(STATUS "7-Zip extension: 7-Zip extracts every format (no cargo)")
+endif()
+
 # Authenticated Named Pipe transport shared by pulse_7zip.dll and pulse_7zip_worker.exe.
 add_library(pulse_7zip_ipc STATIC worker_ipc.cpp)
 target_compile_features(pulse_7zip_ipc PUBLIC cxx_std_20)

@@ -81,20 +81,38 @@ bool ParseFfmpegSubtitleFilters(std::string_view output) {
     return subtitles && setpts;
 }
 
-bool FfmpegSubtitleFilters(const std::wstring& executable, const std::atomic<bool>* stop) {
+bool FfmpegSubtitleFilters(const std::wstring& executable, const std::atomic<bool>* stop, bool cached_only,
+                           bool* known) {
+    if (known) *known = false;
     auto cancelled = [&] { return stop && stop->load(); };
     if (cancelled()) return false;
     WIN32_FILE_ATTRIBUTE_DATA attributes{};
     if (!GetFileAttributesExW(executable.c_str(), GetFileExInfoStandard, &attributes)) return false;
     struct Entry { std::wstring executable; FILETIME modified; DWORD size_high, size_low; bool supported; };
-    static std::mutex mutex;
-    static std::vector<Entry> cache;
+    // Never destroyed: a background probe may still run while the process exits.
+    static std::mutex& mutex = *new std::mutex;
+    static std::vector<Entry>& cache = *new std::vector<Entry>;
+    static std::vector<std::wstring>& running = *new std::vector<std::wstring>;
     {
         std::lock_guard lock(mutex);
         for (const auto& entry : cache)
             if (entry.executable == executable && CompareFileTime(&entry.modified, &attributes.ftLastWriteTime) == 0 &&
-                entry.size_high == attributes.nFileSizeHigh && entry.size_low == attributes.nFileSizeLow)
+                entry.size_high == attributes.nFileSizeHigh && entry.size_low == attributes.nFileSizeLow) {
+                if (known) *known = true;
                 return entry.supported;
+            }
+        if (cached_only) {
+            // Worked out once in the background; this caller goes on without it.
+            if (std::find(running.begin(), running.end(), executable) == running.end()) {
+                running.push_back(executable);
+                std::thread([executable] {
+                    FfmpegSubtitleFilters(executable, nullptr);
+                    std::lock_guard done(mutex);
+                    std::erase(running, executable);
+                }).detach();
+            }
+            return false;
+        }
     }
     ffmpeg::Process process;
     ffmpeg::LaunchOptions options;
@@ -158,7 +176,7 @@ bool ProbeFfmpegMedia(const std::wstring& ffmpeg_exe, const std::wstring& path, 
     }
     reader.join();
     if (!finished || cancelled() || !ParseFfmpegMediaInfo(log, info)) return false;
-    info.subtitle_filters = FfmpegSubtitleFilters(ffmpeg_exe, stop);
+    info.subtitle_filters = FfmpegSubtitleFilters(ffmpeg_exe, stop, true);  // cached; worked out in the background
     if (cancelled()) return false;
     if (!info.subtitle_filters)
         for (auto& track : info.subtitle_tracks) track.supported = false;
@@ -260,6 +278,12 @@ void FfmpegPlayback::Stop() {
     }
     if (wave_event_) { CloseHandle(wave_event_); wave_event_ = nullptr; }
     for (auto& header : headers_) header = {};
+    for (auto& active : pcm_active_) active = false;
+    submitted_pcm_.store(0);
+    completed_pcm_.store(0);
+    completion_tick_.store(0);
+    seen_pcm_ = pcm_anchor_ = pcm_position_ = 0;
+    have_pcm_anchor_ = false;
     std::lock_guard lock(queue_mutex_);
     queue_.clear();
     video_eof_ = false;
@@ -276,7 +300,7 @@ bool FfmpegPlayback::SelectTracks(int audio, int subtitle) {
     return true;
 }
 
-bool FfmpegPlayback::Start(int64_t position, float rate, SIZE box, bool playing) {
+bool FfmpegPlayback::Start(int64_t position, float rate, SIZE box, bool playing, bool single_frame) {
     Stop();
     stop_.store(false);
     failed_ = false;
@@ -284,9 +308,11 @@ bool FfmpegPlayback::Start(int64_t position, float rate, SIZE box, bool playing)
     audio_device_error_ = MMSYSERR_NOERROR;
     { std::lock_guard lock(error_mutex_); diagnostic_.clear(); }
     first_shown_ = false;
+    waiting_for_video_ = info_.video;
     stepped_ = false;
     rate_ = std::clamp(rate, 0.25f, 4.0f);
-    playing_ = playing;
+    single_frame = single_frame && info_.video;
+    playing_ = playing && !single_frame;
     start_ = std::clamp<int64_t>(position, 0, info_.duration > 0 ? info_.duration : INT64_MAX);
     shown_time_ = paused_at_ = wall_base_ = start_;
     wall_tick_ = motion::NowMs();
@@ -328,7 +354,7 @@ bool FfmpegPlayback::Start(int64_t position, float rate, SIZE box, bool playing)
                 L":si=" + std::to_wstring(subtitle_track_) + L",setpts=PTS-STARTPTS," + video_filter;
         }
         const std::wstring args = L"-hide_banner -nostdin -nostats -loglevel error" + gap_option + seek + L" -i " + input +
-            L" -map 0:v:0 -an -sn -dn -vf " + ffmpeg::QuoteArgument(video_filter) + L" -f rawvideo -pix_fmt bgra pipe:1";
+            L" -map 0:v:0 -an -sn -dn -vf " + ffmpeg::QuoteArgument(video_filter) + (single_frame ? L" -frames:v 1" : L"") + L" -f rawvideo -pix_fmt bgra pipe:1";
         ffmpeg::LaunchOptions options;
         options.priority = NORMAL_PRIORITY_CLASS;
         options.memory_limit = static_cast<SIZE_T>(2048) * 1024 * 1024;
@@ -350,7 +376,7 @@ bool FfmpegPlayback::Start(int64_t position, float rate, SIZE box, bool playing)
         video_eof_ = true;
     }
 
-    if (info_.audio) {
+    if (info_.audio && !single_frame) {
         WAVEFORMATEX format{};
         format.wFormatTag = WAVE_FORMAT_PCM;
         format.nChannels = 2;
@@ -362,7 +388,7 @@ bool FfmpegPlayback::Start(int64_t position, float rate, SIZE box, bool playing)
         audio_device_error_ = wave_event_ ? waveOutOpen(&wave_, WAVE_MAPPER, &format,
             reinterpret_cast<DWORD_PTR>(wave_event_), 0, CALLBACK_EVENT) : MMSYSERR_NOMEM;
         if (audio_device_error_ == MMSYSERR_NOERROR) {
-            if (!playing_) waveOutPause(wave_);
+            if (!playing_ || waiting_for_video_) waveOutPause(wave_);
             std::wstring args = L"-hide_banner -nostdin -nostats -loglevel error" + seek + L" -i " + input +
                 L" -map 0:a:" + std::to_wstring(audio_track_) + L" -vn -sn -dn";
             const std::wstring tempo = FfmpegTempoFilter(rate_);
@@ -419,6 +445,24 @@ void FfmpegPlayback::ReadVideo() {
     if (wake_) wake_();
 }
 
+// The device sets WHDR_DONE when the submitted PCM was consumed. Reset
+// also returns headers, but runs only after the reader/writer have stopped;
+// no such returns are counted as playback or carried into the next session.
+void FfmpegPlayback::HarvestPcmLocked(int slot) {
+    if (!pcm_active_[slot] || !(headers_[slot].dwFlags & WHDR_DONE)) return;
+    pcm_active_[slot] = false;
+    completion_tick_.store(timeGetTime(), std::memory_order_relaxed);
+    completed_pcm_.fetch_add(headers_[slot].dwBufferLength, std::memory_order_release);
+}
+
+void FfmpegPlayback::TryHarvestPcm() {
+    // Frame scheduling must not even wait on a preempted writer. It can use
+    // the last published anchor; the writer accounts a slot before reuse.
+    std::unique_lock lock(pcm_mutex_, std::try_to_lock);
+    if (lock.owns_lock())
+        for (int slot = 0; slot < kWaveBuffers; ++slot) HarvestPcmLocked(slot);
+}
+
 void FfmpegPlayback::WriteAudio() {
     for (int next = 0; !stop_.load(); next = (next + 1) % kWaveBuffers) {
         WAVEHDR& header = headers_[next];
@@ -426,6 +470,10 @@ void FfmpegPlayback::WriteAudio() {
         while ((header.dwFlags & WHDR_PREPARED) && !(header.dwFlags & WHDR_DONE) && !stop_.load())
             WaitForSingleObject(wave_event_, INFINITE);
         if (stop_.load()) break;
+        {
+            std::lock_guard lock(pcm_mutex_);
+            HarvestPcmLocked(next); // withdraw before unprepare/reuse
+        }
         if (header.dwFlags & WHDR_PREPARED) waveOutUnprepareHeader(wave_, &header, sizeof(header));
         auto& data = wave_data_[next];
         DWORD filled = 0;
@@ -450,6 +498,11 @@ void FfmpegPlayback::WriteAudio() {
                 failed_ = true;
                 audio_->Terminate();
                 break;
+            }
+            {
+                std::lock_guard lock(pcm_mutex_);
+                pcm_active_[next] = true;
+                submitted_pcm_.fetch_add(filled, std::memory_order_release);
             }
         }
         if (filled < data.size()) break;   // end of stream
@@ -483,29 +536,46 @@ std::string FfmpegPlayback::Diagnostic() {
 
 bool FfmpegPlayback::AudioDrained() {
     if (!wave_) return true;
-    // audio_eof_ is stored after the writer's last header update, so once it
-    // reads true only the device still touches the headers (WHDR_DONE).
-    if (!audio_eof_.load()) return false;
-    for (const auto& header : headers_)
-        if ((header.dwFlags & WHDR_PREPARED) && !(header.dwFlags & WHDR_DONE)) return false;
-    return true;
+    if (!audio_eof_.load(std::memory_order_acquire)) return false;
+    TryHarvestPcm(); // includes final short packets not revisited by writer
+    return completed_pcm_.load(std::memory_order_acquire) == submitted_pcm_.load(std::memory_order_acquire);
+}
+
+uint64_t FfmpegPlayback::PcmPositionBytes() {
+    // Interpolate at most ONE submitted buffer beyond the last device return.
+    // A stopped device therefore cannot free-run, and a 32-bit WinMM timer
+    // rollover only affects the unsigned interval, never the 64-bit PCM total.
+    TryHarvestPcm();
+    const auto done = completed_pcm_.load(std::memory_order_acquire);
+    const auto submitted = submitted_pcm_.load(std::memory_order_acquire);
+    if (!submitted) return pcm_position_;
+    const DWORD completed_at = completion_tick_.load(std::memory_order_relaxed);
+    const DWORD now = timeGetTime();
+    if (done != seen_pcm_) {
+        seen_pcm_ = pcm_anchor_ = done;
+        pcm_tick_ = completed_at;
+        have_pcm_anchor_ = true;
+    } else if (!have_pcm_anchor_) {
+        pcm_anchor_ = pcm_position_;
+        pcm_tick_ = now;
+        have_pcm_anchor_ = true;
+    }
+    const uint64_t advance = (std::min)(DWORD{40}, DWORD(now - pcm_tick_)) * (kBytesPerSecond / 1000);
+    pcm_position_ = (std::max)(pcm_position_, (std::min)({submitted, done + kWaveBufferBytes, pcm_anchor_ + advance}));
+    return pcm_position_;
 }
 
 int64_t FfmpegPlayback::Clock() {
     if (!playing_) return paused_at_;
+    if (waiting_for_video_) return start_;
     if (!wall_clock_ && wave_) {
-        if (AudioDrained()) {
-            // Audio shorter than the video: continue on the wall clock.
-            MMTIME time{TIME_BYTES};
-            waveOutGetPosition(wave_, &time, sizeof(time));
-            wall_base_ = start_ + static_cast<int64_t>(static_cast<double>(time.u.cb) * kSecond / kBytesPerSecond * rate_);
-            wall_tick_ = motion::NowMs();
-            wall_clock_ = true;
-        } else {
-            MMTIME time{TIME_BYTES};
-            if (waveOutGetPosition(wave_, &time, sizeof(time)) == MMSYSERR_NOERROR && time.wType == TIME_BYTES)
-                return start_ + static_cast<int64_t>(static_cast<double>(time.u.cb) * kSecond / kBytesPerSecond * rate_);
-        }
+        const uint64_t pcm = PcmPositionBytes();
+        const auto media = start_ + static_cast<int64_t>(static_cast<double>(pcm) * kSecond / kBytesPerSecond * rate_);
+        if (!AudioDrained()) return media;
+        // Last short buffer included. Video may outlast the audio track.
+        wall_base_ = start_ + static_cast<int64_t>(static_cast<double>(completed_pcm_.load()) * kSecond / kBytesPerSecond * rate_);
+        wall_tick_ = motion::NowMs();
+        wall_clock_ = true;
     }
     return wall_base_ + static_cast<int64_t>((motion::NowMs() - wall_tick_) * 10'000.0 * rate_);
 }
@@ -520,10 +590,15 @@ void FfmpegPlayback::SetPlaying(bool playing) {
     if (!playing) paused_at_ = Clock();
     playing_ = playing;
     if (wave_) {
-        if (playing) waveOutRestart(wave_);
-        else waveOutPause(wave_);
+        if (!playing) waveOutPause(wave_);
+        else if (!waiting_for_video_) waveOutRestart(wave_);
     }
     if (playing) {
+        // A pause must not turn into elapsed PCM time on the next read.
+        seen_pcm_ = completed_pcm_.load(std::memory_order_acquire);
+        pcm_anchor_ = (std::max)(seen_pcm_, pcm_position_);
+        pcm_tick_ = timeGetTime();
+        have_pcm_anchor_ = submitted_pcm_.load() != 0;
         wall_base_ = paused_at_;
         wall_tick_ = motion::NowMs();
     }
@@ -535,6 +610,8 @@ void FfmpegPlayback::SetVolume(float volume, bool muted) {
 
 std::shared_ptr<const FfmpegFrame> FfmpegPlayback::Pump() {
     std::shared_ptr<const FfmpegFrame> show;
+    bool release_clock = false;
+    const auto due = first_shown_ && playing_ ? Clock() : start_;
     {
         std::lock_guard lock(queue_mutex_);
         if (stepped_frame_) {
@@ -543,18 +620,23 @@ std::shared_ptr<const FfmpegFrame> FfmpegPlayback::Pump() {
             if (!queue_.empty()) {
                 show = std::move(queue_.front());
                 queue_.pop_front();
-                first_shown_ = true;
             }
         } else if (playing_) {
-            const int64_t now = Clock();
             // Late frames are dropped; the decoder catches up through back-pressure.
-            while (!queue_.empty() && queue_.front()->time <= now) {
+            while (!queue_.empty() && queue_.front()->time <= due) {
                 show = std::move(queue_.front());
                 queue_.pop_front();
             }
         }
+        release_clock = waiting_for_video_ && (show || video_eof_);
+    }
+    if (release_clock) {
+        waiting_for_video_ = false;
+        wall_tick_ = motion::NowMs();
+        if (playing_ && wave_) waveOutRestart(wave_);
     }
     if (show) {
+        first_shown_ = true;
         shown_time_ = show->time;
         queue_cv_.notify_one();
     }

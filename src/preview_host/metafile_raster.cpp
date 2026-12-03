@@ -49,7 +49,7 @@ bool RasterizeMetaFile(const std::wstring& path, UINT max_edge,
                        std::vector<unsigned char>& pixels,
                        UINT& width, UINT& height, UINT& stride,
                        UINT& source_width, UINT& source_height,
-                       std::wstring* error) {
+                       std::wstring* error, bool render_at_target) {
     const auto fail = [error](const wchar_t* text) {
         if (error) *error = text;
         return false;
@@ -60,17 +60,33 @@ bool RasterizeMetaFile(const std::wstring& path, UINT max_edge,
 
     // GDI+ rejects \\?\ paths, which the fs layer hands out for long paths.
     const std::wstring shell_path = path::StripExtendedPathPrefix(path);
-    Gdiplus::Bitmap source(shell_path.c_str(), FALSE);
+    // Keep the drawing records; Bitmap would first flatten them at the nominal size.
+    Gdiplus::Metafile source(shell_path.c_str());
     if (source.GetLastStatus() != Gdiplus::Ok) return fail(L"metafile-load-failed");
 
-    const UINT declared_w = source.GetWidth();
-    const UINT declared_h = source.GetHeight();
+    UINT declared_w = source.GetWidth();
+    UINT declared_h = source.GetHeight();
+    // Placeable WMFs declare logical units per inch, not screen pixels. Keep
+    // the nominal (and grid) size that GDI+ used for its flattened bitmap.
+    Gdiplus::MetafileHeader header{};
+    if (source.GetMetafileHeader(&header) == Gdiplus::Ok && header.IsWmfPlaceable()) {
+        HDC screen = GetDC(nullptr);
+        const double dpi_x = screen ? GetDeviceCaps(screen, LOGPIXELSX) : 96.0;
+        const double dpi_y = screen ? GetDeviceCaps(screen, LOGPIXELSY) : 96.0;
+        if (screen) ReleaseDC(nullptr, screen);
+        const double w = declared_w * dpi_x / header.GetDpiX();
+        const double h = declared_h * dpi_y / header.GetDpiY();
+        if (!(w > 0.0 && w <= kMaxDeclaredEdge && h > 0.0 && h <= kMaxDeclaredEdge))
+            return fail(L"metafile-extent-missing");
+        declared_w = (std::max)(1u, static_cast<UINT>(w + 0.5));
+        declared_h = (std::max)(1u, static_cast<UINT>(h + 0.5));
+    }
     if (declared_w == 0 || declared_h == 0 ||
         declared_w > kMaxDeclaredEdge || declared_h > kMaxDeclaredEdge)
         return fail(L"metafile-extent-missing");
 
     const UINT longest = (std::max)(declared_w, declared_h);
-    const double scale = longest > max_edge
+    const double scale = render_at_target || longest > max_edge
         ? static_cast<double>(max_edge) / longest : 1.0;
     const UINT out_width = (std::max)(1u, static_cast<UINT>(declared_w * scale + 0.5));
     const UINT out_height = (std::max)(1u, static_cast<UINT>(declared_h * scale + 0.5));

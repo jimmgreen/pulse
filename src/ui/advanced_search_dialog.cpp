@@ -433,7 +433,8 @@ private:
     }
 
     D2D1_RECT_F R(float x, float y, float w, float h) const { return DipRect(scale_, x, y, w, h); }
-    D2D1_RECT_F CloseRect() const { return R(kDlgW - 46, 0, 46, kTitleH); }
+    // The dialogs' caption button, at the top of the taller header.
+    D2D1_RECT_F CloseRect() const { return R(kDlgW - kCaptionButtonWidth, 0, kCaptionButtonWidth, kDialogTitleBarHeight); }
 
     // ---- state helpers -------------------------------------------------------------
 

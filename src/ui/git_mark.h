@@ -73,6 +73,16 @@ inline std::wstring GitDirBadgeText(GitMark mark, int count, bool plain_terms) {
     return text;
 }
 
+// Two bands' Git column (v7): a short form beside a colour dot. Files say the
+// state ("已修改"); folders the count ("~99", "+2", "冲突 2"). Hover has the full text.
+inline std::wstring GitColumnText(GitMark mark, bool is_dir, int count) {
+    if (mark == GitMark::None) return {};
+    if (!is_dir || count <= 0) return GitMarkText(mark);
+    if (mark == GitMark::Conflict || mark == GitMark::Locked) return GitMarkText(mark) + L" " + std::to_wstring(count);
+    const wchar_t* sign = mark == GitMark::Added ? L"+" : mark == GitMark::Deleted ? L"\x2212" : L"~";
+    return sign + std::to_wstring(count);
+}
+
 // GitHub's light palette / VS Code's dark one: readable on either surface.
 inline D2D1_COLOR_F GitMarkColor(GitMark mark, bool dark) {
     uint32_t rgb = 0;

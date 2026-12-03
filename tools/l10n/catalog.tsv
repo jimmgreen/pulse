@@ -194,7 +194,7 @@ ChangeAll	IDS_CHANGE_ALL	1745	全部	All	全部
 ChangeMore	IDS_CHANGE_MORE	1746	加载更多	Load more	載入更多
 ChangeDisabled	IDS_CHANGE_DISABLED	1747	文件夹最近变化已关闭	Recent folder changes are turned off	資料夾最近變化已關閉
 PinQuickAccess	IDS_PIN_QUICK_ACCESS	1439	固定到快速访问	Pin to Quick access	固定到快速存取
-UnpinQuickAccess	IDS_UNPIN_QUICK_ACCESS	1440	从快速访问取消固定	Unpin from Quick access	從快速存取取消固定
+UnpinQuickAccess	IDS_UNPIN_QUICK_ACCESS	1440	取消固定	Unpin from Quick access	取消固定
 EffectUnavailable	IDS_EFFECT_UNAVAILABLE	1441	此系统不支持，使用纯色背景	Unavailable on this system; using a solid background	此系統不支援，使用純色背景
 IndexMigrating	IDS_INDEX_MIGRATING	1442	正在迁移索引，可继续浏览文件…	Moving the index. You can keep browsing files...	正在遷移索引，可繼續瀏覽檔案…
 IndexMigratingShort	IDS_INDEX_MIGRATING_SHORT	1443	正在后台迁移…	Moving in background...	正在背景遷移…
@@ -254,7 +254,7 @@ LanguageZhCN	IDS_LANGUAGE_ZH_CN	1026	简体中文	简体中文	簡體中文
 LanguageZhTW	IDS_LANGUAGE_ZH_TW	2448	繁體中文	繁體中文	繁體中文
 LanguageEnUS	IDS_LANGUAGE_EN_US	1027	English	English	English
 SettingsWallpaper	IDS_SETTINGS_WALLPAPER	1028	背景图	Background image	背景圖
-SettingsWallpaperDesc	IDS_SETTINGS_WALLPAPER_DESC	1029	窗口效果选“无”时透出显示；亚克力 / Mica 则以其取样	Shown directly with None; sampled by Acrylic and Mica	視窗效果選「無」時透出顯示；壓克力 / Mica 則以其取樣
+SettingsWallpaperDesc	IDS_SETTINGS_WALLPAPER_DESC	1029	窗口效果选「无」时透出显示；亚克力 / Mica 则以其取样	Shown directly with None; sampled by Acrylic and Mica	
 ChooseImage	IDS_CHOOSE_IMAGE	1030	选择图片	Choose image	選擇圖片
 Clear	IDS_CLEAR	1031	清除	Clear	清除
 SettingsStartupShutdown	IDS_SETTINGS_STARTUP_SHUTDOWN	1032	启动与关闭	Startup & shutdown	啟動與關閉
@@ -2915,6 +2915,33 @@ SettingsLanDiscovery	IDS_SETTINGS_LAN_DISCOVERY	4115	自动发现局域网设备
 SettingsLanDiscoveryDesc	IDS_SETTINGS_LAN_DISCOVERY_DESC	4116	打开「网络位置」时用 mDNS 和 WS-Discovery 查找电脑和 NAS；只收应答，不登录、不扫描子网。	Finds PCs and NAS devices with mDNS and WS-Discovery when Network locations opens. Listens only; never signs in.	開啟「網路位置」時用 mDNS 和 WS-Discovery 尋找電腦和 NAS；只收回應，不登入、不掃描子網路。
 SettingsNetworkRecent	IDS_SETTINGS_NETWORK_RECENT	4117	记录最近访问的服务器	Remember recent servers	記錄最近存取的伺服器
 SettingsNetworkRecentDesc	IDS_SETTINGS_NETWORK_RECENT_DESC	4118	保留最近打开过的 20 个网络共享，只保存在本机。	Keeps the last 20 network shares you opened, on this PC only.	保留最近開啟過的 20 個網路共用，只儲存在本機。
+SettingsRecentItems	IDS_SETTINGS_RECENT_ITEMS	8035	记录最近使用的文件和文件夹	Record recently used files and folders	記錄最近使用的檔案和資料夾
+SettingsRecentItemsDesc	IDS_SETTINGS_RECENT_ITEMS_DESC	8036	关闭后不再记录新项目；已有项目会保留，直到手动清除。	Turning this off stops new records; existing items remain until manually cleared.	關閉後不再記錄新項目；現有項目會保留，直到手動清除。
+FolderCardStyle	IDS_FOLDER_CARD_STYLE	8037	卡片式文件夹	Folder cards	卡片式資料夾
+FolderCardStyleDesc	IDS_FOLDER_CARD_STYLE_DESC	8038	图标视图中文件夹显示为玻璃质感卡片：封面来自文件夹里的图片、标签颜色或下面选择的质感。	In icon views, folders appear as glass cards: the cover comes from a picture inside, a tag color, or the texture chosen below.	圖示檢視中資料夾顯示為玻璃質感卡片：封面來自資料夾裡的圖片、標籤顏色或下面選擇的質感。
+FolderCardLook	IDS_FOLDER_CARD_LOOK	8039	卡片封面	Card cover	卡片封面
+FolderCardLookDesc	IDS_FOLDER_CARD_LOOK_DESC	8040	没有图片和标签颜色的文件夹使用这里的质感；右键文件夹可单独设置外观	Folders without a picture or tag color use this texture; right-click a folder to give it its own look	沒有圖片和標籤顏色的資料夾使用這裡的質感；右鍵資料夾可單獨設定外觀
+FolderCardMix	IDS_FOLDER_CARD_MIX	8041	混搭	Mix	混搭
+FolderCardSilver	IDS_FOLDER_CARD_SILVER	8042	银丝	Silver	銀絲
+FolderCardChampagne	IDS_FOLDER_CARD_CHAMPAGNE	8043	香槟	Champagne	香檳
+FolderCardViolet	IDS_FOLDER_CARD_VIOLET	8044	紫铜	Violet	紫銅
+FolderCardCrimson	IDS_FOLDER_CARD_CRIMSON	8045	绯红	Crimson	緋紅
+FolderCardJade	IDS_FOLDER_CARD_JADE	8046	墨绿金	Jade	墨綠金
+FolderCardMist	IDS_FOLDER_CARD_MIST	8047	雾蓝	Mist	霧藍
+FolderCardPlum	IDS_FOLDER_CARD_PLUM	8048	暗夜	Plum	暗夜
+FolderCardPhotos	IDS_FOLDER_CARD_PHOTOS	8049	用图片作封面	Pictures as covers	用圖片作封面
+FolderCardPhotosDesc	IDS_FOLDER_CARD_PHOTOS_DESC	8050	文件夹里有图片时，以第一张图片作封面	A folder with pictures uses the first one as its cover	資料夾裡有圖片時，以第一張圖片作封面
+FolderCardTags	IDS_FOLDER_CARD_TAGS	8051	按标签着色	Color by tag	依標籤著色
+FolderCardTagsDesc	IDS_FOLDER_CARD_TAGS_DESC	8052	带标签的文件夹使用第一个标签的颜色	Tagged folders take the color of their first tag	有標籤的資料夾使用第一個標籤的顏色
+FolderCardFan	IDS_FOLDER_CARD_FAN	8053	悬停展开	Fan out on hover	停留時展開
+FolderCardFanDesc	IDS_FOLDER_CARD_FAN_DESC	8054	鼠标停留在卡片上时，纸张从卡片里展开	Pointing at a card fans its pages out	滑鼠停留在卡片上時，紙張從卡片裡展開
+FolderCardGlass	IDS_FOLDER_CARD_GLASS	8057	玻璃	Glass	玻璃
+FolderCardGlassDesc	IDS_FOLDER_CARD_GLASS_DESC	8058	卡片前片的磨砂程度	How frosted the front of the card is	卡片前片的磨砂程度
+FolderCardGlassClear	IDS_FOLDER_CARD_GLASS_CLEAR	8059	通透	Clear	通透
+FolderCardGlassStandard	IDS_FOLDER_CARD_GLASS_STANDARD	8060	标准	Standard	標準
+FolderCardGlassFrost	IDS_FOLDER_CARD_GLASS_FROST	8061	浓雾	Frosted	濃霧
+FolderLookMenu	IDS_FOLDER_LOOK_MENU	8055	文件夹外观	Folder look	資料夾外觀
+FolderLookDefault	IDS_FOLDER_LOOK_DEFAULT	8056	跟随设置	Follow Settings	跟隨設定
 SettingsHiddenSharesDesc	IDS_SETTINGS_HIDDEN_SHARES_DESC	4119	列出以 $ 结尾的共享（如 C$、ADMIN$），通常只有管理员会用到。	Lists shares ending in $ (like C$ and ADMIN$). Usually only administrators need them.	列出以 $ 結尾的共用（如 C$、ADMIN$），通常只有系統管理員會用到。
 SettingsLanCache	IDS_SETTINGS_LAN_CACHE	4120	发现结果保留	Keep found devices	探索結果保留
 SettingsLanCacheDesc	IDS_SETTINGS_LAN_CACHE_DESC	4121	期间回到「网络位置」直接显示上次结果；随时可按 F5 重新发现。	Until then, Network locations shows the last results. Press F5 to look again.	期間回到「網路位置」直接顯示上次結果；隨時可按 F5 重新探索。
@@ -5588,6 +5615,16 @@ DesktopGroupDetachNoSpace	IDS_DESKTOP_GROUP_DETACH_NO_SPACE	6911	没有足够空
 DesktopGroupTabsFull	IDS_DESKTOP_GROUP_TABS_FULL	6912	标签组最多支持 8 个规则组	A tab group supports up to 8 groups	分頁群組最多支援 8 個規則群組
 DesktopGroupMove	IDS_DESKTOP_GROUP_MOVE	6913	移动分组	Move group	移動群組
 DesktopGroupResize	IDS_DESKTOP_GROUP_RESIZE	6914	调整分组大小	Resize group	調整群組大小
+DesktopGroupNew	IDS_DESKTOP_GROUP_NEW	7998	新建分组	New group	新增群組
+DesktopGroupNewWithItems	IDS_DESKTOP_GROUP_NEW_WITH_ITEMS	7999	新建分组并移入	New group with selection	新增群組並移入
+DesktopGroupRename	IDS_DESKTOP_GROUP_RENAME	8000	重命名分组	Rename group	重新命名群組
+DesktopGroupAddItems	IDS_DESKTOP_GROUP_ADD_ITEMS	8001	移入分组	Move into group	移入群組
+DesktopGroupReorderItems	IDS_DESKTOP_GROUP_REORDER_ITEMS	8002	移动分组内文件	Reorder files in group	移動群組內檔案
+DesktopGroupSwitchedManual	IDS_DESKTOP_GROUP_SWITCHED_MANUAL	8003	已改为手动排列	Switched to manual order	已改為手動排列
+DesktopViewSwitchedOrganize	IDS_DESKTOP_VIEW_SWITCHED_ORGANIZE	8004	已切换到整理 + 小组件	Switched to Organize + widgets	
+DesktopViewSwitchedWidgets	IDS_DESKTOP_VIEW_SWITCHED_WIDGETS	8005	已切换到只显示小组件	Switched to Widgets only	
+DesktopWidgetsShown	IDS_DESKTOP_WIDGETS_SHOWN	8006	已显示桌面小组件	Desktop widgets shown	
+DesktopWidgetsHidden	IDS_DESKTOP_WIDGETS_HIDDEN	8007	已隐藏桌面小组件	Desktop widgets hidden	
 DesktopIconLabelNormal	IDS_DESKTOP_ICON_LABEL_NORMAL	6915	正常	Normal	正常
 TreeTransferCopyAllTitle	IDS_TREE_TRANSFER_COPY_ALL_TITLE	6916	确认复制到所有选中的文件夹	Confirm copying to all selected folders	確認複製到所有選取的資料夾
 TreeTransferCopyAllMessage	IDS_TREE_TRANSFER_COPY_ALL_MESSAGE	6917	将所选内容分别复制到以下 {n} 个文件夹。	Copy the selected contents into each of these {n} folders.	將所選內容分別複製到以下 {n} 個資料夾。
@@ -5824,6 +5861,16 @@ DialogRecordGroupPaused	IDS_DIALOG_RECORD_GROUP_PAUSED	7195	暂时改用系统�
 DialogRecordStatusPaused	IDS_DIALOG_RECORD_STATUS_PAUSED	7196	已暂停	Paused	已暫停
 DialogPausedReason	IDS_DIALOG_PAUSED_REASON	7197	这个软件连续 {count} 次没能用上 Pulse，已暂时改用系统对话框，{days} 天后自动再试。	Pulse didn't work in this app {count} times in a row, so it's using the Windows dialog for now and will try again in {days} days.	這個軟體連續 {count} 次沒能用上 Pulse，已暫時改用系統對話方塊，{days} 天後自動再試。
 DialogPausedNext	IDS_DIALOG_PAUSED_NEXT	7198	如果软件已经更新或问题已解决，点右边的重试按钮，下次打开它时会重新使用 Pulse。	If the app has been updated or the problem is fixed, select the retry button on the right; Pulse will be used the next time you open it.	如果軟體已經更新或問題已解決，點右邊的重試按鈕，下次開啟它時會重新使用 Pulse。
+DialogExclusionsTitle	IDS_DIALOG_EXCLUSIONS_TITLE	8069	不接管的软件	Programs Pulse leaves alone	不接管的軟體
+DialogExclusionsDesc	IDS_DIALOG_EXCLUSIONS_DESC	8070	这些软件始终使用系统对话框，Pulse 不会加载到它们里面。杀毒、终端防护等安全软件默认不接管。添加或移除后，重新打开该软件生效。	These programs always use the Windows dialogs and Pulse never loads into them. Antivirus and other security software is left alone by default. Reopen a program after adding or removing it.	這些軟體始終使用系統對話方塊，Pulse 不會載入到它們裡面。防毒、端點防護等安全軟體預設不接管。新增或移除後，重新開啟該軟體生效。
+DialogExclusionsAdd	IDS_DIALOG_EXCLUSIONS_ADD	8071	添加软件	Add program	新增軟體
+DialogExclusionsPickTitle	IDS_DIALOG_EXCLUSIONS_PICK_TITLE	8072	选择不接管的软件	Choose a program for Pulse to leave alone	選擇不接管的軟體
+DialogExclusionsFilter	IDS_DIALOG_EXCLUSIONS_FILTER	8073	程序	Programs	程式
+DialogExclusionStatus	IDS_DIALOG_EXCLUSION_STATUS	8074	不接管	Left alone	不接管
+DialogExclusionsAdded	IDS_DIALOG_EXCLUSIONS_ADDED	8075	已添加「{name}」。如果它正在运行，请重新打开它。	Added {name}. If it is running, reopen it.	已新增「{name}」。如果它正在執行，請重新開啟它。
+DialogExclusionsRemoved	IDS_DIALOG_EXCLUSIONS_REMOVED	8076	已移除「{name}」，下次打开它时会重新使用 Pulse。	Removed {name}. Pulse will be used the next time you open it.	已移除「{name}」，下次開啟它時會重新使用 Pulse。
+DialogExclusionsExists	IDS_DIALOG_EXCLUSIONS_EXISTS	8077	「{name}」已在列表中。	{name} is already in the list.	「{name}」已在清單中。
+DialogExclusionsSaveFailed	IDS_DIALOG_EXCLUSIONS_SAVE_FAILED	8078	未能保存不接管的软件列表	Could not save the list of programs to leave alone	無法儲存不接管的軟體清單
 GitScTitle	IDS_GIT_SC_TITLE	7200	源代码管理	Source Control	原始檔控制
 GitScMenu	IDS_GIT_SC_MENU	7201	源代码管理…	Source Control…	原始檔控制…
 GitScMessageCue	IDS_GIT_SC_MESSAGE_CUE	7202	提交消息（Ctrl+Enter 提交到 {branch}）	Message (Ctrl+Enter to commit on {branch})	提交訊息（Ctrl+Enter 提交到 {branch}）
@@ -6200,7 +6247,7 @@ UilSidebarDesc	IDS_UIL_SIDEBAR_DESC	7571	固定：常驻左侧；浮起：贴左
 UilSidebarLiteDesc	IDS_UIL_SIDEBAR_LITE_DESC	7572	只保留常用的几组，其余不显示	Keep only the most used groups	只保留常用的幾組，其餘不顯示
 UilTabsDesc	IDS_UIL_TABS_DESC	7573	关掉后不显示标签栏；Ctrl+T、中键仍能开新标签	Hides the tab strip; Ctrl+T and middle-click still open tabs	關掉後不顯示標籤欄；Ctrl+T、中鍵仍能開新標籤
 UilAddressDesc	IDS_UIL_ADDRESS_DESC	7574	并入标题栏后，导航、地址和搜索放在同一行，省出一行高度	In the title bar, navigation, address and search share one row	併入標題欄後，導航、地址和搜尋放在同一行，省出一行高度
-UilCommandsDesc	IDS_UIL_COMMANDS_DESC	7575	完整命令栏单独一行；并入地址栏只留新建、排序和「更多」	Full command bar on its own row; inline keeps New, Sort and More	完整命令欄單獨一行；併入位址列只留新建、排序和「更多」
+UilCommandsDesc	IDS_UIL_COMMANDS_DESC	7575	完整命令栏单独一行；并入地址栏只留新建、视图、排序、搜索和详情窗格开关	Full command bar on its own row; inline keeps New, views, Sort, search and the details pane	
 UilToolbarLabels	IDS_UIL_TOOLBAR_LABELS	7576	按钮文字	Button labels	按鈕文字
 UilToolbarLabelsDesc	IDS_UIL_TOOLBAR_LABELS_DESC	7577	「新建文件夹」「排序」「筛选」「分组」旁的文字	Text beside New folder, Sort, Filter and Group	「新建資料夾」「排序」「篩選」「分組」旁的文字
 UilSelectionDesc	IDS_UIL_SELECTION_DESC	7578	命令栏里出现「已选中 N 项」；命令栏关闭时浮在窗口底部	Shows "N selected" in the command bar, or floats at the bottom	命令欄裡出現「已選中 N 項」；命令欄關閉時浮在視窗底部
@@ -6239,7 +6286,7 @@ UilExtTitle	IDS_UIL_EXT_TITLE	7610	显示扩展名	File name extensions	顯示�
 UilBackToFolder	IDS_UIL_BACK_TO_FOLDER	7611	回到文件夹看效果	Back to the folder	回到資料夾看效果
 UilHintStartKeys	IDS_UIL_HINT_START_KEYS	7612	在任何窗口切换起点	switch the starting point in any window	在任何視窗切換起點
 UilHintTbZen	IDS_UIL_HINT_TB_ZEN	7613	专注：界面、设置	Zen: Layout, Settings	專注：介面、設定
-UilHintTbStandard	IDS_UIL_HINT_TB_STANDARD	7614	标准：界面、设置、切换主题	Standard: Layout, Settings, Theme	標準：介面、設定、切換主題
+UilHintTbStandard	IDS_UIL_HINT_TB_STANDARD	7614	标准：界面、设置	Standard: Layout, Settings	
 UilHintTbPro	IDS_UIL_HINT_TB_PRO	7615	工作台：窗口、界面、设置、切换主题	Workbench: Windows, Layout, Settings, Theme	工作臺：視窗、介面、設定、切換主題
 UilSecCompare	IDS_UIL_SEC_COMPARE	7616	三套有什么不同	How the three differ	三套有什麼不同
 SecDescUilCompare	IDS_SEC_DESC_UIL_COMPARE	7617	从上到下一行行少：工作台是现在的 Pulse，标准省掉命令栏和状态栏，专注只剩一行标题栏。高亮的一列是当前起点。	Each drops a row: Workbench is the classic Pulse, Standard drops the command and status bars, Zen keeps just the title bar. The highlighted column is the current one.	從上到下一行行少：工作臺是現在的 Pulse，標準省掉命令欄和狀態列，專注只剩一行標題欄。高亮的一列是當前起點。
@@ -6291,11 +6338,11 @@ UilCmp4S	IDS_UIL_CMP4_S	7662	独立一行	Own row	獨立一行
 UilCmp4P	IDS_UIL_CMP4_P	7663	独立一行	Own row	獨立一行
 UilCmp5L	IDS_UIL_CMP5_L	7664	命令	Commands	命令
 UilCmp5Z	IDS_UIL_CMP5_Z	7665	收起，选中才浮出	Collapsed; float on selection	收起，選中才浮出
-UilCmp5S	IDS_UIL_CMP5_S	7666	新建、排序并入地址栏，选中浮出	New and Sort beside the address	新建、排序併入位址列，選中浮出
+UilCmp5S	IDS_UIL_CMP5_S	7666	新建、视图、排序和搜索并入地址栏，选中浮出	New, views, Sort and search beside the address	
 UilCmp5P	IDS_UIL_CMP5_P	7667	完整命令栏：剪贴板、分栏、排序筛选分组、固定的工具	Full command bar	完整命令欄：剪貼簿、分欄、排序篩選分組、固定的工具
 UilCmp6L	IDS_UIL_CMP6_L	7668	侧边栏	Sidebar	側邊欄
 UilCmp6Z	IDS_UIL_CMP6_Z	7669	浮起：贴左缘悬停唤出，移开自动收起	Floating at the left edge	浮起：貼左緣懸停喚出，移開自動收起
-UilCmp6S	IDS_UIL_CMP6_S	7670	精简：常用位置、收藏夹、磁盘	Lite: places, favorites, drives	精簡：常用位置、收藏夾、磁碟
+UilCmp6S	IDS_UIL_CMP6_S	7670	精简：常用位置、收藏夹、磁盘；侧栏通顶	Lite: places, favorites, drives; full height	
 UilCmp6P	IDS_UIL_CMP6_P	7671	完整：再加工作区、项目、标签、暂存托盘	Full: adds workspaces, projects, tags, tray	完整：再加工作區、專案、標籤、暫存托盤
 UilCmp7L	IDS_UIL_CMP7_L	7672	暂存	Staging	暫存
 UilCmp7Z	IDS_UIL_CMP7_Z	7673	用时出现：拖动或晃一晃时出现	Appears when dragging or shaking	用時出現：拖動或晃一晃時出現
@@ -6303,15 +6350,15 @@ UilCmp7S	IDS_UIL_CMP7_S	7674	用时出现：拖动时侧栏底部出现放置区
 UilCmp7P	IDS_UIL_CMP7_P	7675	侧栏底部托盘常驻	Tray always in the sidebar	側欄底部托盤常駐
 UilCmp8L	IDS_UIL_CMP8_L	7676	标题栏按钮	Title buttons	標題欄按鈕
 UilCmp8Z	IDS_UIL_CMP8_Z	7677	界面、设置	Layout, Settings	介面、設定
-UilCmp8S	IDS_UIL_CMP8_S	7678	界面、设置、切换主题	Layout, Settings, Theme	介面、設定、切換主題
+UilCmp8S	IDS_UIL_CMP8_S	7678	界面、设置	Layout, Settings	
 UilCmp8P	IDS_UIL_CMP8_P	7679	窗口、界面、设置、切换主题（可加 AI 助手）	Windows, Layout, Settings, Theme	視窗、介面、設定、切換主題（可加 AI 助手）
 UilCmp9L	IDS_UIL_CMP9_L	7680	状态栏	Status bar	狀態列
 UilCmp9Z	IDS_UIL_CMP9_Z	7681	—	—	—
-UilCmp9S	IDS_UIL_CMP9_S	7682	—	—	—
+UilCmp9S	IDS_UIL_CMP9_S	7682	项目数、Git、操作记录、分栏切换	Items, Git, history, panes	
 UilCmp9P	IDS_UIL_CMP9_P	7683	项目数、Git、操作记录、分栏切换	Items, Git, history, panes	專案數、Git、操作記錄、分欄切換
 UilCmp10L	IDS_UIL_CMP10_L	7684	文件区	Files	檔案區
 UilCmp10Z	IDS_UIL_CMP10_Z	7685	图标 · 宽松	Icons, roomy	圖示 · 寬鬆
-UilCmp10S	IDS_UIL_CMP10_S	7686	详细信息	Details	詳細資訊
+UilCmp10S	IDS_UIL_CMP10_S	7686	详细信息；仓库里加一列 Git	Details; a Git column in repos	
 UilCmp10P	IDS_UIL_CMP10_P	7687	详细信息；可开详情窗格、双栏	Details; details pane, dual panes	詳細資訊；可開詳情窗格、雙欄
 TabMruTitle	IDS_TAB_MRU_TITLE	7688	最近使用的标签	Recent tabs	最近使用的標籤
 TabMruCount	IDS_TAB_MRU_COUNT	7689	%d 个	%d	%d 個
@@ -6620,59 +6667,254 @@ QuickLookFilterAll	IDS_QUICK_LOOK_FILTER_ALL	7994	全部	All	全部
 QuickLookFilterPhotos	IDS_QUICK_LOOK_FILTER_PHOTOS	7995	图片	Photos	圖片
 QuickLookFilterVideos	IDS_QUICK_LOOK_FILTER_VIDEOS	7996	视频	Videos	影片
 QuickLookImmersive	IDS_QUICK_LOOK_IMMERSIVE	7997	沉浸式看图	Photo viewer layout	沉浸式看圖
+QuickLookCollapseFilmstrip	IDS_QUICK_LOOK_COLLAPSE_FILMSTRIP	8062	收起胶片栏	Collapse filmstrip	收起膠片列
 DockStackRemove	IDS_DOCK_STACK_REMOVE	7993	从程序坞移除	Remove from Dock	從程式塢移除
-UilSidebarSide	IDS_UIL_SIDEBAR_SIDE	8008	侧边栏位置	Sidebar position	側邊欄位置
-UilSidebarSideDesc	IDS_UIL_SIDEBAR_SIDE_DESC	8009	放在窗口左侧或右侧；文件列表和详情窗格随之让到另一边	Dock the sidebar on the left or right edge; the files and details move to the other side	放在視窗左側或右側；檔案清單和詳細資料窗格隨之讓到另一邊
-UilSegLeft	IDS_UIL_SEG_LEFT	8010	左侧	Left	左側
-UilSegRight	IDS_UIL_SEG_RIGHT	8011	右侧	Right	右側
-UilDetailsDock	IDS_UIL_DETAILS_DOCK	8012	详情窗格位置	Details pane position	詳細資料窗格位置
-UilDetailsDockDesc	IDS_UIL_DETAILS_DOCK_DESC	8013	放在文件列表右侧，或列表下方：预览在左、信息在右	Beside the file list, or under it with the preview on the left and the info on the right	放在檔案清單右側，或清單下方：預覽在左、資訊在右
-UilSegBottom	IDS_UIL_SEG_BOTTOM	8014	底部	Bottom	底部
-UilExtDock	IDS_UIL_EXT_DOCK	8015	扩展面板位置	Extension panel position	擴充面板位置
-UilExtDockDesc	IDS_UIL_EXT_DOCK_DESC	8016	停靠的扩展面板放在窗格右侧，或窗格下方	Docked extension panels sit right of the panes, or under them	停靠的擴充面板放在窗格右側，或窗格下方
-LayoutRowPanes	IDS_LAYOUT_ROW_PANES	8017	窗格	Panes	窗格
-LayoutSegSingle	IDS_LAYOUT_SEG_SINGLE	8018	单个	Single	單個
-LayoutSegSideBySide	IDS_LAYOUT_SEG_SIDE_BY_SIDE	8019	左右	Side by side	左右
-LayoutSegStacked	IDS_LAYOUT_SEG_STACKED	8020	上下	Stacked	上下
-LayoutSegOff	IDS_LAYOUT_SEG_OFF	8021	关	Off	關
-LayoutSegTop	IDS_LAYOUT_SEG_TOP	8022	顶部	Top	頂部
-LayoutSegInline	IDS_LAYOUT_SEG_INLINE	8023	并入	Inline	併入
-UilCommandDock	IDS_UIL_COMMAND_DOCK	8024	命令栏位置	Command bar position	命令列位置
-UilCommandDockDesc	IDS_UIL_COMMAND_DOCK_DESC	8025	完整命令栏放在地址栏下方，或窗口底部、状态栏上方	Put the full command bar under the address bar, or at the bottom of the window above the status bar	完整命令列放在網址列下方，或視窗底部、狀態列上方
-UilSecSize	IDS_UIL_SEC_SIZE	8026	尺寸	Sizes	尺寸
-UilSizeSidebar	IDS_UIL_SIZE_SIDEBAR	8027	侧边栏宽度	Sidebar width	側邊欄寬度
-UilSizeSidebarDesc	IDS_UIL_SIZE_SIDEBAR_DESC	8028	侧边栏展开时的宽度；也可以直接拖动它的边缘	How wide the open sidebar is; you can also drag its edge	側邊欄展開時的寬度；也可以直接拖曳它的邊緣
-UilSizeRowDesc	IDS_UIL_SIZE_ROW_DESC	8029	每行文件的高度；紧凑、标准、宽松是行距的三档	The height of each file row; Compact, Standard and Roomy are the density stops	每列檔案的高度；緊湊、標準、寬鬆是行距的三檔
-UilSizeSearch	IDS_UIL_SIZE_SEARCH	8030	搜索框宽度	Search box width	搜尋框寬度
-UilSizeSearchDesc	IDS_UIL_SIZE_SEARCH_DESC	8031	拉到最左为自动，随窗口宽度变化；窗口较窄时会自动收窄	All the way left is automatic and follows the window; a narrow window still shrinks it	拉到最左為自動，隨視窗寬度變化；視窗較窄時會自動收窄
-UilEditLayout	IDS_UIL_EDIT_LAYOUT	8032	编辑布局	Edit layout	編輯配置
-UilEditLayoutBtn	IDS_UIL_EDIT_LAYOUT_BTN	8033	编辑布局…	Edit layout…	編輯配置…
-UilSheetHint	IDS_UIL_SHEET_HINT	8034	改动立即生效，所有窗口一起变	Changes apply at once, in every window	改動立即生效，所有視窗一起變
-UilSheetHidden	IDS_UIL_SHEET_HIDDEN	8035	隐藏的区块	Hidden parts	隱藏的區塊
-UilSheetHiddenHint	IDS_UIL_SHEET_HIDDEN_HINT	8036	点一下放回窗口	Click to put back	點一下放回視窗
-UilSheetHiddenNone	IDS_UIL_SHEET_HIDDEN_NONE	8037	所有区块都在窗口里	Every part is in the window	所有區塊都在視窗裡
-UilPartCommands	IDS_UIL_PART_COMMANDS	8038	命令栏	Command bar	命令列
-UilSheetExtDock	IDS_UIL_SHEET_EXT_DOCK	8039	扩展面板	Extension panel	擴充面板
-UilSidebarFull	IDS_UIL_SIDEBAR_FULL	8040	侧边栏通顶	Full-height sidebar	側邊欄通頂
-UilSheetTools	IDS_UIL_SHEET_TOOLS	8041	命令按钮	Command buttons	命令按鈕
-UilSheetToolsHint	IDS_UIL_SHEET_TOOLS_HINT	8042	点按放到命令栏	Click to add to the bar	點按放到命令列
-UilSheetToolsNone	IDS_UIL_SHEET_TOOLS_NONE	8043	都已在命令栏上	All are on the bar	都已在命令列上
-UilSizeRadius	IDS_UIL_SIZE_RADIUS	8044	圆角	Corners	圓角
-UilSizeSpacing	IDS_UIL_SIZE_SPACING	8045	间距	Spacing	間距
-UilSizeBar	IDS_UIL_SIZE_BAR	8046	工具栏行高	Toolbar row height	工具列高度
-UilSheetTitlesHint	IDS_UIL_SHEET_TITLES_HINT	8047	点按放回标题栏	Click to put back	點按放回標題列
-UilSheetTitlesNone	IDS_UIL_SHEET_TITLES_NONE	8048	所有按钮都在标题栏上	All buttons are on the title bar	所有按鈕都在標題列上
-UilSheetSections	IDS_UIL_SHEET_SECTIONS	8049	侧边栏分组	Sidebar groups	側邊欄分組
-UilSheetSectionsHint	IDS_UIL_SHEET_SECTIONS_HINT	8050	点按放回侧边栏	Click to put back	點按放回側邊欄
-UilSheetSectionsNone	IDS_UIL_SHEET_SECTIONS_NONE	8051	所有分组都在侧边栏里	All groups are in the sidebar	所有分組都在側邊欄裡
-UilStatusItems	IDS_UIL_STATUS_ITEMS	8052	状态栏项目	Status bar items	狀態列項目
-UilStItemCount	IDS_UIL_ST_ITEM_COUNT	8053	项目数	Item count	項目數
-UilStItemGit	IDS_UIL_ST_ITEM_GIT	8054	Git 分支	Git branch	Git 分支
-UilStItemSel	IDS_UIL_ST_ITEM_SEL	8055	选中数	Selection	選取數
-UilSheetStatusHint	IDS_UIL_SHEET_STATUS_HINT	8056	点按放回状态栏	Click to put back	點按放回狀態列
-UilSheetStatusNone	IDS_UIL_SHEET_STATUS_NONE	8057	所有项目都在状态栏上	All items are on the status bar	所有項目都在狀態列上
-UilStHideBar	IDS_UIL_ST_HIDE_BAR	8058	隐藏状态栏	Hide status bar	隱藏狀態列
-UilExportPack	IDS_UIL_EXPORT_PACK	8059	导出为主题包	Export as theme pack	匯出為主題包
-UilExportPackFail	IDS_UIL_EXPORT_PACK_FAIL	8060	无法在这个文件夹里写入主题包，请换一个位置。	Couldn't write the theme pack in this folder. Choose another place.	無法在這個資料夾裡寫入主題包，請換一個位置。
-UilPackName	IDS_UIL_PACK_NAME	8061	我的布局	My layout	我的版面
-UilSidebarFullDesc	IDS_UIL_SIDEBAR_FULL_DESC	8062	侧边栏占满窗口高度，地址栏和命令栏排在它旁边	The sidebar runs the full window height; the address and command rows sit beside it	側邊欄佔滿視窗高度，位址列和命令列排在它旁邊
+DesktopGroupLock	IDS_DESKTOP_GROUP_LOCK	8008	锁定分组	Lock group	鎖定群組
+DesktopGroupLockedHint	IDS_DESKTOP_GROUP_LOCKED_HINT	8009	分组已锁定，解锁后才能移动或调整大小	This group is locked. Unlock it to move or resize it.	群組已鎖定，解鎖後才能移動或調整大小
+DockOpenWithFormat	IDS_DOCK_OPEN_WITH_FORMAT	8010	用「%s」打开	Open with %s	用「%s」開啟
+DockOpenWithFailed	IDS_DOCK_OPEN_WITH_FAILED	8011	无法用这个应用打开	Couldn't open it with this app	無法用這個應用程式開啟
+LayoutSnapshots	IDS_LAYOUT_SNAPSHOTS	8012	布局快照	Layout snapshots	版面快照
+LayoutSnapshotSave	IDS_LAYOUT_SNAPSHOT_SAVE	8013	保存当前布局	Save current layout	儲存目前版面
+LayoutSnapshotOpenFolder	IDS_LAYOUT_SNAPSHOT_OPEN_FOLDER	8014	打开快照文件夹	Open snapshot folder	開啟快照資料夾
+LayoutSnapshotAuto	IDS_LAYOUT_SNAPSHOT_AUTO	8015	每日自动	Daily	每日自動
+LayoutSnapshotManual	IDS_LAYOUT_SNAPSHOT_MANUAL	8016	手动	Manual	手動
+LayoutSnapshotSaved	IDS_LAYOUT_SNAPSHOT_SAVED	8017	已保存布局快照	Layout snapshot saved	已儲存版面快照
+LayoutSnapshotRestore	IDS_LAYOUT_SNAPSHOT_RESTORE	8018	恢复布局快照	Restore layout snapshot	還原版面快照
+LayoutSnapshotRestoredFormat	IDS_LAYOUT_SNAPSHOT_RESTORED_FORMAT	8019	已恢复 %s 的布局	Restored the layout from %s	已還原 %s 的版面
+LayoutSnapshotRecovered	IDS_LAYOUT_SNAPSHOT_RECOVERED	8020	布局文件损坏，已从最近的快照恢复	The layout file was damaged, so the latest snapshot was restored	版面檔案損毀，已從最近的快照還原
+LayoutSnapshotFailed	IDS_LAYOUT_SNAPSHOT_FAILED	8021	无法读取这个快照	Couldn't read this snapshot	無法讀取這個快照
+LayoutSnapshotNone	IDS_LAYOUT_SNAPSHOT_NONE	8022	还没有快照	No snapshots yet	還沒有快照
+DesktopGroupFilter	IDS_DESKTOP_GROUP_FILTER	8023	筛选此分组…	Filter this group…	篩選此群組…
+DesktopGroupFilterClear	IDS_DESKTOP_GROUP_FILTER_CLEAR	8024	清除筛选	Clear filter	清除篩選
+DesktopGroupFilterCue	IDS_DESKTOP_GROUP_FILTER_CUE	8025	输入关键字筛选	Type to filter	輸入關鍵字篩選
+DesktopGroupFilterNoMatch	IDS_DESKTOP_GROUP_FILTER_NO_MATCH	8026	没有匹配的项目	No matching items	沒有符合的項目
+DockPreviewCloseWindow	IDS_DOCK_PREVIEW_CLOSE_WINDOW	8027	关闭窗口	Close window	關閉視窗
+DockPreviewMinimized	IDS_DOCK_PREVIEW_MINIMIZED	8028	已最小化	Minimized	已最小化
+DockPreviewSetting	IDS_DOCK_PREVIEW_SETTING	8029	悬停显示窗口预览	Show window previews on hover	游標停留時顯示視窗預覽
+DockSpringMoveFormat	IDS_DOCK_SPRING_MOVE_FORMAT	8030	移动到「%s」	Move to %s	移動到「%s」
+DockSpringCopyFormat	IDS_DOCK_SPRING_COPY_FORMAT	8031	复制到「%s」	Copy to %s	複製到「%s」
+DockSpringDropped	IDS_DOCK_SPRING_DROPPED	8032	已放入「%s」	Moved to %s	已放入「%s」
+SettingsSidebarNewTab	IDS_SETTINGS_SIDEBAR_NEW_TAB	8033	侧栏单击在新标签页中打开	Open sidebar items in a new tab	側欄按一下在新分頁中開啟
+SettingsSidebarNewTabDesc	IDS_SETTINGS_SIDEBAR_NEW_TAB_DESC	8034	收藏、快速访问、磁盘、网络等侧栏项目都新开标签页，已打开的位置直接切换过去	Starred, Quick access, drives, network and other sidebar items open in a new tab; a location that is already open is switched to	收藏、快速存取、磁碟、網路等側欄項目都新開分頁，已開啟的位置直接切換過去
+SettingsDimInactivePanes	IDS_SETTINGS_DIM_INACTIVE_PANES	8084	分屏时淡化非活动窗格	Dim inactive panes	分割畫面時淡化非作用中窗格
+SettingsDimInactivePanesDesc	IDS_SETTINGS_DIM_INACTIVE_PANES_DESC	8085	多窗格时，没有焦点的窗格图标和文字变淡，突出当前窗格；关闭后每个窗格都正常显示	With several panes, panes without focus show faded icons and text so the active one stands out; turn off to show every pane normally	多窗格時，沒有焦點的窗格圖示和文字變淡，突顯目前窗格；關閉後每個窗格都正常顯示
+StoreCatalogChecking	IDS_STORE_CATALOG_CHECKING	8086	正在检查目录更新…	Checking for updates…	正在檢查目錄更新…
+StoreCatalogUpdating	IDS_STORE_CATALOG_UPDATING	8087	正在连接商店并更新目录…	Connecting to the store to update the catalog…	正在連線商店並更新目錄…
+StoreCatalogUnreachable	IDS_STORE_CATALOG_UNREACHABLE	8088	暂时无法连接商店，当前显示的是 {age}更新的目录。	Can't reach the store right now. Showing the catalog updated {age}.	暫時無法連線商店，目前顯示的是 {age}更新的目錄。
+StoreCatalogAgeUnderHour	IDS_STORE_CATALOG_AGE_UNDER_HOUR	8089	不到 1 小时前	less than an hour ago	不到 1 小時前
+StoreCatalogAgeHour	IDS_STORE_CATALOG_AGE_HOUR	8090	1 小时前	an hour ago	1 小時前
+StoreCatalogAgeHours	IDS_STORE_CATALOG_AGE_HOURS	8091	{n} 小时前	{n} hours ago	{n} 小時前
+StoreCatalogAgeDays	IDS_STORE_CATALOG_AGE_DAYS	8092	{n} 天前	{n} days ago	{n} 天前
+StoreCatalogRetrySeconds	IDS_STORE_CATALOG_RETRY_SECONDS	8093	将在 {n} 秒后自动重试。	Retrying automatically in {n} s.	將在 {n} 秒後自動重試。
+StoreCatalogRetryMinutes	IDS_STORE_CATALOG_RETRY_MINUTES	8094	将在 {n} 分钟后自动重试。	Retrying automatically in {n} min.	將在 {n} 分鐘後自動重試。
+StoreCatalogRetrySoon	IDS_STORE_CATALOG_RETRY_SOON	8095	即将自动重试…	Retrying shortly…	即將自動重試…
+OpenFailedOpenWith	IDS_OPEN_FAILED_OPEN_WITH	8063	用其他应用打开…	Open with another app…	用其他應用程式開啟…
+OpenFailedAccessDeniedNote	IDS_OPEN_FAILED_ACCESS_DENIED_NOTE	8064	Windows 拒绝启动它的默认应用。可以换一个应用打开；如果 Pulse 是以受限权限启动的，请用普通方式重新启动 Pulse 后再试。	Windows refused to start its default app. Open it with another app, or, if Pulse was started with restricted rights, restart Pulse normally and try again.	Windows 拒絕啟動它的預設應用程式。可以換一個應用程式開啟；如果 Pulse 是以受限權限啟動的，請用一般方式重新啟動 Pulse 後再試。
+QuickPreviewUnavailable	IDS_QUICK_PREVIEW_UNAVAILABLE	8065	无法预览此文件	Can't preview this file	無法預覽此檔案
+QuickPreviewUnavailableHint	IDS_QUICK_PREVIEW_UNAVAILABLE_HINT	8066	按 Enter 用默认应用打开	Press Enter to open it in its default app	按 Enter 用預設應用程式開啟
+StoreSwitchToStoreBuild	IDS_STORE_SWITCH_TO_STORE_BUILD	8067	换成商店版	Switch to store build	換成商店版
+StoreInstallStoreBuild	IDS_STORE_INSTALL_STORE_BUILD	8068	安装商店版	Install store build	安裝商店版
+SettingsContextLargeIcons	IDS_SETTINGS_CONTEXT_LARGE_ICONS	8079	图标样式	Icon style	圖示樣式
+SettingsContextLargeIconsDesc	IDS_SETTINGS_CONTEXT_LARGE_ICONS_DESC	8080	右键菜单顶部剪切、复制、删除、重命名按钮：原本、宽版或窄版	Cut, Copy, Delete and Rename buttons in the context menu: original, wide or narrow	右鍵選單頂端剪切、複製、刪除、重新命名按鈕：原本、寬版或窄版
+SettingsContextIconOriginal	IDS_SETTINGS_CONTEXT_ICON_ORIGINAL	8081	原本	Original	原本
+SettingsContextIconWide	IDS_SETTINGS_CONTEXT_ICON_WIDE	8082	宽版	Wide	寬版
+SettingsContextIconNarrow	IDS_SETTINGS_CONTEXT_ICON_NARROW	8083	窄版	Narrow	窄版
+UilSidebarSide	IDS_UIL_SIDEBAR_SIDE	8096	侧边栏位置	Sidebar position	側邊欄位置
+UilSidebarSideDesc	IDS_UIL_SIDEBAR_SIDE_DESC	8097	放在窗口左侧或右侧；文件列表和详情窗格随之让到另一边	Dock the sidebar on the left or right edge; the files and details move to the other side	放在視窗左側或右側；檔案清單和詳細資料窗格隨之讓到另一邊
+UilSegLeft	IDS_UIL_SEG_LEFT	8098	左侧	Left	左側
+UilSegRight	IDS_UIL_SEG_RIGHT	8099	右侧	Right	右側
+UilDetailsDock	IDS_UIL_DETAILS_DOCK	8100	详情窗格位置	Details pane position	詳細資料窗格位置
+UilDetailsDockDesc	IDS_UIL_DETAILS_DOCK_DESC	8101	放在文件列表右侧，或列表下方：预览在左、信息在右	Beside the file list, or under it with the preview on the left and the info on the right	放在檔案清單右側，或清單下方：預覽在左、資訊在右
+UilSegBottom	IDS_UIL_SEG_BOTTOM	8102	底部	Bottom	底部
+UilExtDock	IDS_UIL_EXT_DOCK	8103	扩展面板位置	Extension panel position	擴充面板位置
+UilExtDockDesc	IDS_UIL_EXT_DOCK_DESC	8104	停靠的扩展面板放在窗格右侧，或窗格下方	Docked extension panels sit right of the panes, or under them	停靠的擴充面板放在窗格右側，或窗格下方
+LayoutRowPanes	IDS_LAYOUT_ROW_PANES	8105	窗格	Panes	窗格
+LayoutSegSingle	IDS_LAYOUT_SEG_SINGLE	8106	单个	Single	單個
+LayoutSegSideBySide	IDS_LAYOUT_SEG_SIDE_BY_SIDE	8107	左右	Side by side	左右
+LayoutSegStacked	IDS_LAYOUT_SEG_STACKED	8108	上下	Stacked	上下
+LayoutSegOff	IDS_LAYOUT_SEG_OFF	8109	关	Off	關
+LayoutSegTop	IDS_LAYOUT_SEG_TOP	8110	顶部	Top	頂部
+LayoutSegInline	IDS_LAYOUT_SEG_INLINE	8111	并入地址栏	Inline	
+UilCommandDock	IDS_UIL_COMMAND_DOCK	8112	命令栏位置	Command bar position	命令列位置
+UilCommandDockDesc	IDS_UIL_COMMAND_DOCK_DESC	8113	完整命令栏放在地址栏下方，或窗口底部、状态栏上方	Put the full command bar under the address bar, or at the bottom of the window above the status bar	完整命令列放在網址列下方，或視窗底部、狀態列上方
+UilSecSize	IDS_UIL_SEC_SIZE	8114	尺寸	Sizes	尺寸
+UilSizeSidebar	IDS_UIL_SIZE_SIDEBAR	8115	侧边栏宽度	Sidebar width	側邊欄寬度
+UilSizeSidebarDesc	IDS_UIL_SIZE_SIDEBAR_DESC	8116	侧边栏展开时的宽度；也可以直接拖动它的边缘	How wide the open sidebar is; you can also drag its edge	側邊欄展開時的寬度；也可以直接拖曳它的邊緣
+UilSizeRowDesc	IDS_UIL_SIZE_ROW_DESC	8117	每行文件的高度；紧凑、标准、宽松是行距的三档	The height of each file row; Compact, Standard and Roomy are the density stops	每列檔案的高度；緊湊、標準、寬鬆是行距的三檔
+UilSizeSearch	IDS_UIL_SIZE_SEARCH	8118	搜索框宽度	Search box width	搜尋框寬度
+UilSizeSearchDesc	IDS_UIL_SIZE_SEARCH_DESC	8119	拉到最左为自动，随窗口宽度变化；窗口较窄时会自动收窄	All the way left is automatic and follows the window; a narrow window still shrinks it	拉到最左為自動，隨視窗寬度變化；視窗較窄時會自動收窄
+UilEditLayout	IDS_UIL_EDIT_LAYOUT	8120	编辑布局	Edit layout	編輯配置
+UilEditLayoutBtn	IDS_UIL_EDIT_LAYOUT_BTN	8121	编辑布局…	Edit layout…	編輯配置…
+UilSheetHint	IDS_UIL_SHEET_HINT	8122	改动立即生效，所有窗口一起变	Changes apply at once, in every window	改動立即生效，所有視窗一起變
+UilSheetHidden	IDS_UIL_SHEET_HIDDEN	8123	隐藏的区块	Hidden parts	隱藏的區塊
+UilSheetHiddenHint	IDS_UIL_SHEET_HIDDEN_HINT	8124	点一下放回窗口	Click to put back	點一下放回視窗
+UilSheetHiddenNone	IDS_UIL_SHEET_HIDDEN_NONE	8125	所有区块都在窗口里	Every part is in the window	所有區塊都在視窗裡
+UilPartCommands	IDS_UIL_PART_COMMANDS	8126	命令栏	Command bar	命令列
+UilSheetExtDock	IDS_UIL_SHEET_EXT_DOCK	8127	扩展面板	Extension panel	擴充面板
+UilSidebarFull	IDS_UIL_SIDEBAR_FULL	8128	侧边栏通顶	Full-height sidebar	側邊欄通頂
+UilSheetTools	IDS_UIL_SHEET_TOOLS	8129	命令按钮	Command buttons	命令按鈕
+UilSheetToolsHint	IDS_UIL_SHEET_TOOLS_HINT	8130	点按放到命令栏	Click to add to the bar	點按放到命令列
+UilSheetToolsNone	IDS_UIL_SHEET_TOOLS_NONE	8131	都已在命令栏上	All are on the bar	都已在命令列上
+UilSizeRadius	IDS_UIL_SIZE_RADIUS	8132	圆角	Corners	圓角
+UilSizeSpacing	IDS_UIL_SIZE_SPACING	8133	间距	Spacing	間距
+UilSizeBar	IDS_UIL_SIZE_BAR	8134	工具栏行高	Toolbar row height	工具列高度
+UilSheetTitlesHint	IDS_UIL_SHEET_TITLES_HINT	8135	点按放回标题栏	Click to put back	點按放回標題列
+UilSheetTitlesNone	IDS_UIL_SHEET_TITLES_NONE	8136	所有按钮都在标题栏上	All buttons are on the title bar	所有按鈕都在標題列上
+UilSheetSections	IDS_UIL_SHEET_SECTIONS	8137	侧边栏分组	Sidebar groups	側邊欄分組
+UilSheetSectionsHint	IDS_UIL_SHEET_SECTIONS_HINT	8138	点按放回侧边栏	Click to put back	點按放回側邊欄
+UilSheetSectionsNone	IDS_UIL_SHEET_SECTIONS_NONE	8139	所有分组都在侧边栏里	All groups are in the sidebar	所有分組都在側邊欄裡
+UilStatusItems	IDS_UIL_STATUS_ITEMS	8140	状态栏项目	Status bar items	狀態列項目
+UilStItemCount	IDS_UIL_ST_ITEM_COUNT	8141	项目数	Item count	項目數
+UilStItemGit	IDS_UIL_ST_ITEM_GIT	8142	Git 分支	Git branch	Git 分支
+UilStItemSel	IDS_UIL_ST_ITEM_SEL	8143	选中数	Selection	選取數
+UilSheetStatusHint	IDS_UIL_SHEET_STATUS_HINT	8144	点按放回状态栏	Click to put back	點按放回狀態列
+UilSheetStatusNone	IDS_UIL_SHEET_STATUS_NONE	8145	所有项目都在状态栏上	All items are on the status bar	所有項目都在狀態列上
+UilStHideBar	IDS_UIL_ST_HIDE_BAR	8146	隐藏状态栏	Hide status bar	隱藏狀態列
+UilExportPack	IDS_UIL_EXPORT_PACK	8147	导出为主题包	Export as theme pack	匯出為主題包
+UilExportPackFail	IDS_UIL_EXPORT_PACK_FAIL	8148	无法在这个文件夹里写入主题包，请换一个位置。	Couldn't write the theme pack in this folder. Choose another place.	無法在這個資料夾裡寫入主題包，請換一個位置。
+UilPackName	IDS_UIL_PACK_NAME	8149	我的布局	My layout	我的版面
+UilSidebarFullDesc	IDS_UIL_SIDEBAR_FULL_DESC	8150	侧边栏占满窗口高度，地址栏和命令栏排在它旁边	The sidebar runs the full window height; the address and command rows sit beside it	側邊欄佔滿視窗高度，位址列和命令列排在它旁邊
+SettingsThemePack	IDS_SETTINGS_THEME_PACK	8151	主题包	Theme pack	
+SettingsThemePackDesc	IDS_SETTINGS_THEME_PACK_DESC	8152	用已安装的主题包替换界面配色和强调色；想自己做主题，可以从「导出当前配色」开始	Recolor Pulse and set its accent with an installed theme pack. To make your own, start from Export current colors	
+ThemePackBuiltin	IDS_THEME_PACK_BUILTIN	8153	Pulse 默认配色	Pulse colors	
+ThemePackNoneInstalled	IDS_THEME_PACK_NONE_INSTALLED	8154	还没有安装主题包	No theme packs installed	
+ThemePackExport	IDS_THEME_PACK_EXPORT	8155	导出当前配色为主题模板…	Export current colors as a theme template…	
+ThemePackExportFail	IDS_THEME_PACK_EXPORT_FAIL	8156	无法在这个文件夹里写入主题模板，请换一个位置。	Couldn't write the theme template in this folder. Choose another place.	
+ThemePackMine	IDS_THEME_PACK_MINE	8157	我的主题	My theme	
+ThemePackApplyLayout	IDS_THEME_PACK_APPLY_LAYOUT	8158	主题“{theme}”还带有布局“{layout}”，会改变 {n} 项界面布局设置。也换成这个布局吗？	The theme "{theme}" comes with the layout "{layout}", which changes {n} interface layout settings. Use this layout too?	
+LayoutPanelFromPacks	IDS_LAYOUT_PANEL_FROM_PACKS	8159	来自主题包的布局	Layouts from theme packs	
+LayoutPanelNewBadge	IDS_LAYOUT_PANEL_NEW_BADGE	8160	新	New	
+LayoutPanelSaveCurrent	IDS_LAYOUT_PANEL_SAVE_CURRENT	8161	存当前	Save current	
+LayoutPanelPackBase	IDS_LAYOUT_PANEL_PACK_BASE	8162	「{name}」主题包	the {name} theme pack	
+LayoutPanelQuoted	IDS_LAYOUT_PANEL_QUOTED	8163	「{name}」	{name}	
+LayoutPanelSavedName	IDS_LAYOUT_PANEL_SAVED_NAME	8164	我的布局 {n}	My layout {n}	
+LayoutPanelBasedOnBase	IDS_LAYOUT_PANEL_BASED_ON_BASE	8165	· 基于{base}改了 {n} 项	· {n} changes from {base}	
+LayoutRowCommandBar	IDS_LAYOUT_ROW_COMMAND_BAR	8166	命令栏	Command bar	
+LayoutRowDetails	IDS_LAYOUT_ROW_DETAILS	8167	详情	Details	
+LayoutRowDensityAll	IDS_LAYOUT_ROW_DENSITY_ALL	8168	密度	Density	
+LayoutSegLeftShort	IDS_LAYOUT_SEG_LEFT_SHORT	8169	左	Left	
+LayoutSegRightShort	IDS_LAYOUT_SEG_RIGHT_SHORT	8170	右	Right	
+SettingsIconTheme	IDS_SETTINGS_ICON_THEME	8171	图标主题	Icon theme	
+SettingsIconThemeDesc	IDS_SETTINGS_ICON_THEME_DESC	8172	用已安装的图标主题替换文件和文件夹图标	Replace file and folder icons with an installed icon theme	
+IconThemeBuiltin	IDS_ICON_THEME_BUILTIN	8173	系统图标	System icons	
+IconThemeNoneInstalled	IDS_ICON_THEME_NONE_INSTALLED	8174	还没有安装图标主题	No icon themes installed	
+ThemeFlyTabPacks	IDS_THEME_FLY_TAB_PACKS	8175	主题包	Theme packs	
+ThemeFlyTabTune	IDS_THEME_FLY_TAB_TUNE	8176	微调	Fine-tune	
+ThemeFlyHint	IDS_THEME_FLY_HINT	8177	只换颜色和图标，不运行代码	Colours and icons only, no code	
+ThemeFlyAccent	IDS_THEME_FLY_ACCENT	8178	强调色	Accent	
+ThemeFlyAccentFrom	IDS_THEME_FLY_ACCENT_FROM	8179	来自「{name}」	From {name}	
+ThemeFlyAccentCustom	IDS_THEME_FLY_ACCENT_CUSTOM	8180	自定义	Custom	
+ThemeFlyAccentWindows	IDS_THEME_FLY_ACCENT_WINDOWS	8181	跟随 Windows	Follows Windows	
+ThemeFlyMode	IDS_THEME_FLY_MODE	8182	深浅	Look	
+ThemeFlyLight	IDS_THEME_FLY_LIGHT	8183	浅	Light	
+ThemeFlyDark	IDS_THEME_FLY_DARK	8184	深	Dark	
+ThemeFlySystem	IDS_THEME_FLY_SYSTEM	8185	跟随系统	System	
+ThemeFlyMaterial	IDS_THEME_FLY_MATERIAL	8186	材质	Material	
+ThemeFlySolid	IDS_THEME_FLY_SOLID	8187	纯色	Solid	
+ThemeFlyMica	IDS_THEME_FLY_MICA	8188	云母	Mica	
+ThemeFlyAcrylic	IDS_THEME_FLY_ACRYLIC	8189	亚克力	Acrylic	
+ThemeFlyFont	IDS_THEME_FLY_FONT	8190	字号	Text size	
+ThemeFlyFontSmall	IDS_THEME_FLY_FONT_SMALL	8191	小	Small	
+ThemeFlyFontLarge	IDS_THEME_FLY_FONT_LARGE	8192	大	Large	
+ThemeFlyInstall	IDS_THEME_FLY_INSTALL	8193	安装主题包…	Install theme pack…	
+ThemeFlyLocked	IDS_THEME_FLY_LOCKED	8194	「{name}」固定为{look}	{name} is always {look}	
+ThemeFlyLookDark	IDS_THEME_FLY_LOOK_DARK	8195	深色	dark	
+ThemeFlyLookLight	IDS_THEME_FLY_LOOK_LIGHT	8196	浅色	light	
+ThemeFlyBuiltin	IDS_THEME_FLY_BUILTIN	8197	内置	Built in	
+ThemeFlyCustomTitle	IDS_THEME_FLY_CUSTOM_TITLE	8198	自定义强调色	Custom accent	
+ThemeFlyTabMix	IDS_THEME_FLY_TAB_MIX	8199	组合	Mix	
+ThemeFlyContrast	IDS_THEME_FLY_CONTRAST	8200	对比度	Contrast	
+ThemeFlyContrastSoft	IDS_THEME_FLY_CONTRAST_SOFT	8201	柔和	Soft	
+ThemeFlyContrastHigh	IDS_THEME_FLY_CONTRAST_HIGH	8202	高	High	
+ThemeFlySelection	IDS_THEME_FLY_SELECTION	8203	选中样式	Selection	
+ThemeFlySelectionBar	IDS_THEME_FLY_SELECTION_BAR	8204	色条	Bar	
+ThemeFlySelectionFill	IDS_THEME_FLY_SELECTION_FILL	8205	填充	Fill	
+ThemeFlySelectionOutline	IDS_THEME_FLY_SELECTION_OUTLINE	8206	描边	Outline	
+ThemeFlyTabs	IDS_THEME_FLY_TABS	8207	标签页	Tabs	
+ThemeFlyTabsCard	IDS_THEME_FLY_TABS_CARD	8208	卡片	Card	
+ThemeFlyTabsLine	IDS_THEME_FLY_TABS_LINE	8209	下划线	Line	
+ThemeFlyTabsPill	IDS_THEME_FLY_TABS_PILL	8210	胶囊	Pill	
+ThemeFlyIcons	IDS_THEME_FLY_ICONS	8211	图标	Icons	
+ThemeFlyIconsTwoTone	IDS_THEME_FLY_ICONS_TWO_TONE	8212	双色	Two-tone	
+ThemeFlyIconsMono	IDS_THEME_FLY_ICONS_MONO	8213	单色	Mono	
+ThemeFlyMixHead	IDS_THEME_FLY_MIX_HEAD	8214	当前组合	Current mix	
+ThemeFlyMixHint	IDS_THEME_FLY_MIX_HINT	8215	每一部分可以来自不同的包	Each part can come from a different pack	
+ThemeFlyMixColors	IDS_THEME_FLY_MIX_COLORS	8216	颜色	Colors	
+ThemeFlyMixCommandIcons	IDS_THEME_FLY_MIX_COMMAND_ICONS	8219	命令图标	Command icons	
+ThemeFlyMixIcons	IDS_THEME_FLY_MIX_ICONS	8217	文件图标	File icons	
+ThemeFlyMixLayout	IDS_THEME_FLY_MIX_LAYOUT	8218	布局	Layout	
+ThemeApplyTitle	IDS_THEME_APPLY_TITLE	8220	应用主题包「{theme}」	Apply theme pack "{theme}"	
+ThemeApplyLayoutChanges	IDS_THEME_APPLY_LAYOUT_CHANGES	8221	布局「{layout}」会改变 {n} 处：	The layout "{layout}" changes {n} things:	
+ThemeApplyLayoutMore	IDS_THEME_APPLY_LAYOUT_MORE	8222	还有 {n} 处…	and {n} more…	
+ThemeApplyNoLayout	IDS_THEME_APPLY_NO_LAYOUT	8223	界面布局保持不变。	The layout stays as it is.	
+ThemeApplyScopeLayout	IDS_THEME_APPLY_SCOPE_LAYOUT	8224	界面布局（{n} 处）	Layout ({n} changes)	
+ThemeApplyNote	IDS_THEME_APPLY_NOTE	8225	你在「编辑布局」里改过的地方会被替换；之后随时可以在 界面布局 › 恢复 回到这个主题包的样子。	What you changed in Edit layout is replaced; Layout › Restore brings this pack's layout back at any time.	
+ThemeApplyConfirm	IDS_THEME_APPLY_CONFIRM	8226	应用	Apply	
+ThemeApplyTry	IDS_THEME_APPLY_TRY	8227	试用 15 秒	Try for 15 s	
+ThemeTrialText	IDS_THEME_TRIAL_TEXT	8228	正在试用「{theme}」	Trying "{theme}"	
+ThemeTrialDetail	IDS_THEME_TRIAL_DETAIL	8229	15 秒后恢复	Goes back in 15 s	
+ThemeTrialKeep	IDS_THEME_TRIAL_KEEP	8230	保留	Keep	
+ThemeTrialRevert	IDS_THEME_TRIAL_REVERT	8231	恢复	Revert	
+ThemeTrialReverted	IDS_THEME_TRIAL_REVERTED	8232	已恢复之前的主题	The previous theme is back	
+ThemeApplyExtensionReady	IDS_THEME_APPLY_EXTENSION_READY	8233	布局里有「{name}」的按钮、状态项和面板。已安装，会一起摆好。	The layout has buttons, status items and panels from "{name}". It is installed and is set up too.	
+ThemeApplyExtensionOff	IDS_THEME_APPLY_EXTENSION_OFF	8234	布局里有「{name}」的按钮、状态项和面板。未启用：这些位置会先空着，启用后自动出现。	The layout has buttons, status items and panels from "{name}". It is not enabled: their places stay empty and fill in once it is.	
+UilVerticalTabs	IDS_UIL_VERTICAL_TABS	8235	竖排标签	Vertical tabs	
+UilIconFolderSize	IDS_UIL_ICON_FOLDER_SIZE	8236	图标视图显示文件夹大小	Folder sizes in icon view	
+PickerJumpPulseRecent	IDS_PICKER_JUMP_PULSE_RECENT	8237	Pulse 最近使用	Pulse recent	
+PickerJumpMatchName	IDS_PICKER_JUMP_MATCH_NAME	8238	名称匹配	Name matches	
+PickerJumpMatchPinyin	IDS_PICKER_JUMP_MATCH_PINYIN	8239	拼音 / 首字母匹配	Pinyin or initials	
+PickerJumpMatchPath	IDS_PICKER_JUMP_MATCH_PATH	8240	路径片段匹配	Path matches	
+PickerJumpHere	IDS_PICKER_JUMP_HERE	8241	在 {name} 中	In {name}	
+PickerJumpDirectPath	IDS_PICKER_JUMP_DIRECT_PATH	8242	直接路径	Go to path	
+PickerSearchOrJump	IDS_PICKER_SEARCH_OR_JUMP	8270	搜索或跳转	Search or go to	
+PickerSearchOrJumpHint	IDS_PICKER_SEARCH_OR_JUMP_HINT	8271	搜索或跳转：名字、拼音首字母、项目\jg、D:\…	Search or go to: a name, pinyin initials, project\jg, D:\…	
+PickerSearchEscBack	IDS_PICKER_SEARCH_ESC_BACK	8272	Esc 返回	Esc to go back	
+PickerSearchMatchChip	IDS_PICKER_SEARCH_MATCH_CHIP	8273	匹配“{name}”	Matching “{name}”	
+TrayStripDropHere	IDS_TRAY_STRIP_DROP_HERE	8280	拖到这里暂存	Drop here to stage	
+ShelfFloatedNameFormat	IDS_SHELF_FLOATED_NAME_FORMAT	8281	{name} · 正在桌面上浮动	{name} · floating on the desktop	
+TrayClearTip	IDS_TRAY_CLEAR_TIP	8282	清空暂存（可撤销）	Clear staging (undoable)	
+TrayMoveTagFormat	IDS_TRAY_MOVE_TAG_FORMAT	8283	{n} 移动	{n} move	
+LayoutPanelMine	IDS_LAYOUT_PANEL_MINE	8243	我的布局	My layouts	
+ThemeFlyMoreSettings	IDS_THEME_FLY_MORE_SETTINGS	8244	更多外观设置	More appearance settings	
+ThemeFlyStroke	IDS_THEME_FLY_STROKE	8245	线宽	Weight	
+UilSheetToolsInline	IDS_UIL_SHEET_TOOLS_INLINE	8246	命令栏在顶部或底部时显示	Shown with the bar at top or bottom	
+ThemeFlyBothLooks	IDS_THEME_FLY_BOTH_LOOKS	8247	浅色和深色	Light and dark	
+FolderCoverPick	IDS_FOLDER_COVER_PICK	8248	选择封面图片…	Choose cover picture…	
+FolderCoverSet	IDS_FOLDER_COVER_SET	8249	设为文件夹封面	Set as folder cover	
+FolderCoverSetDone	IDS_FOLDER_COVER_SET_DONE	8250	已设为文件夹封面	Set as the folder cover	
+FolderCoverClear	IDS_FOLDER_COVER_CLEAR	8251	取消文件夹封面	Remove folder cover	
+FolderCoverClearDone	IDS_FOLDER_COVER_CLEAR_DONE	8252	已取消文件夹封面	Folder cover removed	
+EffectLiquidGlass	IDS_EFFECT_LIQUID_GLASS	8284	液态玻璃	Liquid Glass	液態玻璃
+GlassStyle	IDS_GLASS_STYLE	8285	液态玻璃风格	Liquid glass style	液態玻璃風格
+GlassStyleDesc	IDS_GLASS_STYLE_DESC	8286	选择光学预设	Choose an optical preset	選擇光學預設
+GlassCustom	IDS_GLASS_CUSTOM	8287	自定义 · 选择预设以恢复	Custom · Select a preset to restore	自定義 · 選擇預設以恢復
+GlassDrop	IDS_GLASS_DROP	8288	清透水滴	Clear drop	清透水滴
+GlassClassic	IDS_GLASS_CLASSIC	8289	标准液态	Classic liquid	標準液態
+GlassMist	IDS_GLASS_MIST	8290	柔雾凝脂	Soft mist	柔霧凝脂
+GlassPrism	IDS_GLASS_PRISM	8291	流光棱镜	Prism	流光稜鏡
+GlassStatic	IDS_GLASS_STATIC	8292	静态	Static	靜態
+Glass30	IDS_GLASS_30	8293	30 Hz	30 Hz	30 Hz
+Glass60	IDS_GLASS_60	8294	60 Hz	60 Hz	60 Hz
+GlassRate	IDS_GLASS_RATE	8295	指针高光更新频率	Pointer highlight refresh rate	指標高光更新頻率
+GlassRateDesc	IDS_GLASS_RATE_DESC	8296	静态：固定壁纸采样；动态：系统合成后方窗口，频率仅控制高光动画	Static uses a wallpaper sample. In motion, Windows composites the backdrop; Hz applies only to highlights.	靜態：固定桌布取樣；動態：系統合成後方視窗，頻率僅控制高光動畫
+GlassOpacity	IDS_GLASS_OPACITY	8297	不透明度	Opacity	不透明度
+GlassOpacityDesc	IDS_GLASS_OPACITY_DESC	8298	数值越低，玻璃越通透	Lower values make the glass clearer	數值越低，玻璃越通透
+GlassThickness	IDS_GLASS_THICKNESS	8299	边缘厚度	Edge thickness	邊緣厚度
+GlassIor	IDS_GLASS_IOR	8300	折射率	Refractive index	折射率
+GlassDispersion	IDS_GLASS_DISPERSION	8301	色散	Dispersion	色散
+GlassGlare	IDS_GLASS_GLARE	8302	高光	Glare	高光
+GlassAngle	IDS_GLASS_ANGLE	8303	高光方向	Highlight angle	高光方向
+GlassFrost	IDS_GLASS_FROST	8304	磨砂	Frost	磨砂
+GlassTuneDesc	IDS_GLASS_TUNE_DESC	8305	调整光学参数后，风格变为自定义	Changing optics creates a custom style	調整光學引數後，風格變為自定義
+GlassMenus	IDS_GLASS_MENUS	8306	菜单和弹出层也用液态玻璃	Glass menus and popups	選單和彈出層也用液態玻璃
+GlassMenusDesc	IDS_GLASS_MENUS_DESC	8307	关闭后仅窗口框架使用玻璃	Turn off to keep glass on the frame only	關閉後僅視窗框架使用玻璃
+GlassPointer	IDS_GLASS_POINTER	8308	高光跟随指针	Highlights follow the pointer	高光跟隨指標
+GlassPointerDesc	IDS_GLASS_POINTER_DESC	8309	移动指针可改变高光方向	Move the pointer to steer highlights	移動指標可改變高光方向
+GlassBattery	IDS_GLASS_BATTERY	8310	使用电池时改为静态折射	Static refraction on battery	使用電池時改為靜態折射
+GlassBatteryDesc	IDS_GLASS_BATTERY_DESC	8311	减少动态采样并加厚磨砂	Reduce live sampling and increase frost	減少動態取樣並加厚磨砂
+GlassSync	IDS_GLASS_SYNC	8312	与桌面整理同步	Sync with Desktop Organizer	與桌面整理同步
+GlassSyncDesc	IDS_GLASS_SYNC_DESC	8313	当前桌面插件暂不支持参数同步	The current desktop plugin does not support syncing optics.	當前桌面外掛暫不支援引數同步
+GlassAdvanced	IDS_GLASS_ADVANCED	8314	高级光学参数	Advanced optics	高階光學引數
+GlassSharpUnderlay	IDS_GLASS_SHARP_UNDERLAY	8315	当前：下层窗口 · 原生透镜折射	Current: window underneath · native lens refraction	目前：下層視窗 · 原生透鏡折射
+GlassSystemUnderlay	IDS_GLASS_SYSTEM_UNDERLAY	8316	当前：系统背景 · 未取得下层窗口的清晰画面	Current: system backdrop · no sharp window frame available	目前：系統背景 · 未取得下層視窗的清晰畫面
+GlassWallpaperSource	IDS_GLASS_WALLPAPER_SOURCE	8317	当前：静态壁纸折射	Current: static wallpaper refraction	目前：靜態桌布折射

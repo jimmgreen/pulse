@@ -36,6 +36,9 @@ enum class PreviewRequestKind : uint32_t {
 };
 constexpr uint32_t kPreviewFlagEmbeddedPsd = 1u << 1;
 constexpr uint32_t kPreviewFlagInlineBitmap = 1u << 2;
+constexpr uint32_t kPreviewFlagTransportStream = 1u << 3; // Confirmed MPEG-TS/M2TS packet headers.
+// This bitmap was rasterized from drawing data, not an embedded or shell cover.
+constexpr uint32_t kPreviewFlagScalableRaster = 1u << 4;
 constexpr uint32_t kPreviewFlagTruncated = 1u << 0;
 // Source encoding of a Text preview, stored in response flag bits 8..11.
 constexpr uint32_t kPreviewFlagEncodingShift = 8;
@@ -67,6 +70,22 @@ constexpr uint32_t kPreviewRequestFlagPreGranted64M = 1u << 10;
 // A picture inside an archive: the path is "<archive path>|<member path>"
 // ('|' never occurs in a Windows path). Quick Look's archive thumbnail view.
 constexpr uint32_t kPreviewRequestFlagArchiveMember = 1u << 11;
+// Folder artwork as a card (folder card style): the first picture inside fills
+// a tabbed card behind a frosted leaf. A folder without a picture fails, and
+// the UI draws its tinted card instead.
+constexpr uint32_t kPreviewRequestFlagFolderCard = 1u << 12;
+// Incremental continuation chunk for progressive streaming previews (PPTX on-demand
+// slide canvas, CSV/XLSX/SQLite row chunks, Text/Markdown/DOCX continuation blocks).
+// `frame_index` carries the format-specific chunk cursor (e.g. slide index or
+// PackStreamSheetChunk(sheet_index, chunk_index)).
+constexpr uint32_t kPreviewRequestFlagStreamChunk = 1u << 13;
+// One stationary animation frame, not playback, scrubbing, a hover card or a grid tile.
+constexpr uint32_t kPreviewRequestFlagPausedAnimation = 1u << 14;
+inline constexpr uint32_t PackStreamSheetChunk(uint32_t sheet_index, uint32_t chunk_index) noexcept {
+    return ((sheet_index & 0xFFFFu) << 16) | (chunk_index & 0xFFFFu);
+}
+inline constexpr uint32_t UnpackStreamSheet(uint32_t token) noexcept { return (token >> 16) & 0xFFFFu; }
+inline constexpr uint32_t UnpackStreamChunk(uint32_t token) noexcept { return token & 0xFFFFu; }
 constexpr wchar_t kPreviewArchiveMemberSeparator = L'|';
 inline bool IsArchiveMemberPath(const std::wstring& path) noexcept {
     const size_t bar = path.find(kPreviewArchiveMemberSeparator);

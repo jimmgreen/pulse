@@ -513,7 +513,8 @@ int main(int argc, char** argv) {
         Check(sorts.FindFolderMode(L"c:\\work") == 2 && sorts.FindFolderMode(L"D:\\Media") == 1 &&
               !sorts.FindFolderMode(L"C:\\Other") && !sorts.FindFolderMode(L"C:\\Work\\Sub"),
               "FOLDERS-02 only that folder (any case, trailing slash); others use the settings default");
-        Check(!sorts.SetFolderMode(L"pulse:recent", 2) && !sorts.SetFolderMode(L"", 1) &&
+        // The empty path is This PC, which keeps a mode of its own.
+        Check(!sorts.SetFolderMode(L"pulse:recent", 2) &&
               !sorts.SetFolderMode(L"C:\\Work", 3) && !sorts.SetFolderMode(L"C:\\Work", -1) &&
               sorts.FindFolderMode(L"C:\\Work") == 2, "FOLDERS-03 virtual views and bad modes are not stored");
         sorts.Set(L"C:\\Work", { pulse::ui::SortColumn::Mtime, pulse::ui::SortDirection::Desc });
@@ -535,7 +536,7 @@ int main(int argc, char** argv) {
         {   // Interface layout: installer defaults on first run, legacy profiles stay pro.
             AppPrefs fresh, legacy, picked, kept;
             Check(fresh.ui_mode == L"pro" && pulse::app::UiLayoutDiff(fresh).empty(),
-                  "UIMODE-01 a profile without installer choice is pro, matching its defaults");
+                  "UIMODE-01 AppPrefs defaults are the pro preset (what a profile saved before modes reads as)");
             Check(legacy.FromJson(LR"({"theme_mode":2})") && legacy.ui_mode == L"pro",
                   "UIMODE-02 a profile saved before ui_mode reads as pro (unchanged interface)");
             AppPrefs again;
@@ -557,6 +558,19 @@ int main(int argc, char** argv) {
             AppPrefs none;
             Check(!none.ApplySetupDefaults((dir / L"missing.ini").wstring()) && none.ui_mode == L"pro" && none.theme_mode == -1 && none.accent_rgb.empty(),
                   "UIMODE-09 a missing ini changes nothing");
+            AppPrefs bare;
+            bare.ApplyFirstRunLayout((dir / L"missing.ini").wstring());
+            Check(bare.ui_mode == L"standard" && bare.ui_command_mode == 1 && bare.ui_selection_float &&
+                  pulse::app::UiLayoutDiff(bare).empty(),
+                  "UIMODE-10 a new profile without installer choice starts with the two bands (标准)");
+            AppPrefs no_exe;
+            no_exe.ApplyFirstRunLayout({});
+            Check(no_exe.ui_mode == L"standard" && no_exe.ui_command_mode == 1, "UIMODE-11 no installer folder: also 标准");
+            Check(pulse::WriteUtf8FileAtomic(ini, L"[ui]\r\nmode=pro\r\n"), "UIMODE-12 write pro fixture");
+            AppPrefs chose_pro;
+            chose_pro.ApplyFirstRunLayout(ini);
+            Check(chose_pro.ui_mode == L"pro" && chose_pro.ui_command_mode == 0 && pulse::app::UiLayoutDiff(chose_pro).empty(),
+                  "UIMODE-13 an installer choice of 工作台 is kept");
             std::filesystem::remove(ini);
         }
         {   // Layout presets (ui_layout.h): 工作台 is today's defaults; presets write every option.
@@ -732,6 +746,57 @@ int main(int argc, char** argv) {
             pulse::app::ApplyUiPreset(items, L"pro");
             Check(items.ui_status_items == L"ai,count,git,sel,undo" && pulse::app::UiLayoutDiff(items).empty(),
                   "UILAYOUT-43 a starting point shows every status bar item again");
+            // 主题包: Pulse's own colors unless a theme is chosen; not a layout option.
+            AppPrefs theme;
+            AppPrefs theme_again;
+            Check(theme.ui_theme.empty() && theme.FromJson(L"{}") && theme.ui_theme.empty(),
+                  "THEME-01 fresh and old profiles use Pulse's own colors");
+            theme.ui_theme = L"com.example.graphite/main";
+            Check(theme_again.FromJson(theme.ToJson()) && theme_again.ui_theme == L"com.example.graphite/main" &&
+                      pulse::app::UiLayoutDiff(theme).empty(),
+                  "THEME-02 a chosen theme round trips and is not a layout option");
+            Check(theme_again.FromJson(LR"({"ui_theme":"no-slash"})") && theme_again.ui_theme.empty() &&
+                      theme_again.FromJson(LR"({"ui_theme":3})") && theme_again.ui_theme.empty(),
+                  "THEME-03 a malformed theme key falls back to Pulse's own colors");
+            pulse::app::ApplyUiPreset(theme, L"zen");
+            Check(theme.ui_theme == L"com.example.graphite/main", "THEME-04 a starting point keeps the chosen theme");
+            // 主题弹窗 › 微调: 对比度 / 选中样式 / 标签页 / 图标 (-1 = the theme pack's look).
+            AppPrefs look;
+            AppPrefs look_again;
+            Check(look.FromJson(L"{}") && look.ui_contrast == -1 && look.ui_selection_style == -1 && look.ui_tab_style == -1 &&
+                      look.ui_icon_two_tone == -1 && look.ui_icon_stroke == -1,
+                  "LOOK-01 fresh and old profiles follow the theme pack's look");
+            look.ui_contrast = 2;
+            look.ui_selection_style = 2;
+            look.ui_tab_style = 1;
+            look.ui_icon_two_tone = 0;
+            look.ui_icon_stroke = 225;
+            Check(look_again.FromJson(look.ToJson()) && look_again.ui_contrast == 2 && look_again.ui_selection_style == 2 &&
+                      look_again.ui_tab_style == 1 && look_again.ui_icon_two_tone == 0 && look_again.ui_icon_stroke == 225 &&
+                      pulse::app::UiLayoutDiff(look).empty(),
+                  "LOOK-02 tuned look values round trip and are not a layout option");
+            Check(look_again.FromJson(LR"({"ui_contrast":9,"ui_selection_style":-3,"ui_tab_style":2,"ui_icon_two_tone":true,"ui_icon_stroke":190})") &&
+                      look_again.ui_contrast == -1 && look_again.ui_selection_style == -1 && look_again.ui_tab_style == 2 &&
+                      look_again.ui_icon_two_tone == -1 && look_again.ui_icon_stroke == 200,
+                  "LOOK-03 out-of-range look values follow the pack again; the line width snaps to a 0.25 step");
+            // 界面 panel (v6): the layout's base and the saved layouts.
+            AppPrefs base;
+            AppPrefs base_again;
+            Check(base.ui_layout_source.empty() && base.ui_saved_layouts.empty() && base.FromJson(L"{}") &&
+                      base.ui_layout_source.empty() && base.ui_saved_layouts.empty(),
+                  "LAYOUTSRC-01 fresh and old profiles measure from the starting point");
+            base.ui_saved_layouts = {LR"({"pulseUiProfile": 1, "name": "我的布局 1", "base": "pro"})"};
+            base.ui_layout_source = L"saved:0";
+            Check(base_again.FromJson(base.ToJson()) && base_again.ui_saved_layouts == base.ui_saved_layouts &&
+                      base_again.ui_layout_source == L"saved:0",
+                  "LAYOUTSRC-02 saved layouts and the base round trip");
+            Check(base_again.FromJson(LR"({"ui_layout_source":"saved:3","ui_saved_layouts":["{\"pulseUiProfile\": 1}","not a profile"]})") &&
+                      base_again.ui_saved_layouts.size() == 1 && base_again.ui_layout_source.empty() &&
+                      base_again.FromJson(LR"({"ui_layout_source":"bogus"})") && base_again.ui_layout_source.empty(),
+                  "LAYOUTSRC-03 a base naming a missing or unknown layout falls back to the starting point");
+            pulse::app::ApplyUiPreset(base, L"zen");
+            Check(base.ui_layout_source.empty() && base.ui_saved_layouts.size() == 1,
+                  "LAYOUTSRC-04 a starting point becomes the base again and keeps the saved layouts");
         }
         // #58-7b: picture folders without a saved view open in Large icons.
         using pulse::app::IsPictureName;

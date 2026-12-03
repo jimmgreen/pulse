@@ -15,8 +15,12 @@ enum class ShellIntegrationKind { Folders, WinE, ThisPc, Directory, Drive, Recyc
 // Uses HKCU (redirectable with RegOverridePredefKey in isolated tests).
 // A false restore result can mean that legacy registrations had no exact
 // backup: matching Pulse overrides are removed, unrelated values stay put.
-bool ApplyShellIntegration(ShellIntegrationKind kind, const std::wstring& exe, bool on);
+bool ApplyShellIntegration(ShellIntegrationKind kind, const std::wstring& exe, bool on,
+                           bool compatibility_upgrade = false);
 bool MigrateLegacyWinECommand(const std::wstring& exe);
+// Only fills an entirely unclaimed explore verb for an already active
+// Drive/open in a selected profile scope; changed signals a shell notification.
+bool MigrateDriveExplore(const std::wstring& exe, bool folder_scope, bool& changed);
 bool ReadShellIntegration(ShellIntegrationKind kind, const std::wstring& exe);
 bool HasShellIntegrationOwnership(ShellIntegrationKind kind, const std::wstring& exe);
 // Exact pre-snapshot orphan signature, used by startup migration and explicit

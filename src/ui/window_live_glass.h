@@ -1,0 +1,29 @@
+#pragma once
+#include <windows.h>
+#include <memory>
+
+struct IDXGISwapChain;
+namespace pulse::ui {
+struct WindowLiveGlassOptions {
+    float edge_px = 16, displacement_px = 6, tint_opacity = .18f, glare = .12f, angle_degrees = 45;
+    float frost_px = 0, dispersion_px = 0;
+    float saturation = 1.0f;
+    bool pointer = false;
+    bool operator==(const WindowLiveGlassOptions&) const = default;
+};
+
+class WindowLiveGlass {
+public:
+    WindowLiveGlass();
+    ~WindowLiveGlass();
+    bool Apply(HWND, const WindowLiveGlassOptions&, bool dark, IDXGISwapChain* foreground = nullptr) noexcept;
+    void SetPointer(float client_x_px, float client_y_px) noexcept;
+    void Reset() noexcept;
+    bool CenterSamplesBackdrop() const noexcept;
+    bool Dispersing() const noexcept;
+    bool Refracting() const noexcept;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+}

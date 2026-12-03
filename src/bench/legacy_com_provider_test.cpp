@@ -3,6 +3,8 @@
 #include "../shell_bridge/legacy_hook_host.h"
 #include <windows.h>
 #include <commdlg.h>
+#include <commctrl.h>
+#include <dlgs.h>
 #include <filesystem>
 #include <thread>
 #include <atomic>
@@ -342,6 +344,206 @@ int DiagnosticTest() {
             check(consumed && cap && cap->filename_called && cap->filename == L"bad:name*",
                 "invalid non-wildcard lpstrFile preserves SetFileName for contract enforcement");
             if (cap) cap->Release();
+        }
+        // FlyPRO2-style remote hook-only #32770 proxy controls, startup CDN_TYPECHANGE suppression,
+        // post-startup CDN_TYPECHANGE control sync, WM_COMMAND(IDCANCEL), and MFC-subclassed FileOk veto.
+        {
+            std::atomic<HWND> foreign_parent{nullptr};
+            HANDLE ready_evt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            HANDLE quit_evt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            std::thread foreign_thread([&] {
+                HWND w = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 10, 20, 320, 240, nullptr, nullptr, nullptr, nullptr);
+                foreign_parent.store(w);
+                SetEvent(ready_evt);
+                WaitForSingleObject(quit_evt, 5000);
+                if (w) DestroyWindow(w);
+            });
+            WaitForSingleObject(ready_evt, 5000);
+
+            struct HookEventsState {
+                std::vector<UINT> codes;
+                bool class_is_32770 = false;
+                bool controls_present = false;
+                bool pszfile_null_everywhere = true;
+                bool startup_cmb1_ok = false;
+                bool typechange_cmb1_ok = false;
+                bool typechange_name_ok = false;
+                bool cdm_proxy_controls_ok = false;
+            };
+            static HookEventsState* g_hook_state = nullptr;
+            HookEventsState hs{};
+            g_hook_state = &hs;
+
+            class RemoteHookMockDialog final : public IFileDialog, public IOleWindow {
+                LONG refs_ = 1;
+                HWND window_ = nullptr;
+                IFileDialogEvents* sink_ = nullptr;
+                UINT filter_index_ = 1;
+                std::wstring filename_;
+            public:
+                explicit RemoteHookMockDialog(HWND w) : window_(w) {}
+                ~RemoteHookMockDialog() { if (sink_) sink_->Release(); }
+                HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+                    if (!out) return E_POINTER; *out = nullptr;
+                    if (iid == IID_IUnknown || iid == IID_IModalWindow || iid == IID_IFileDialog) { *out = static_cast<IFileDialog*>(this); AddRef(); return S_OK; }
+                    if (iid == IID_IOleWindow) { *out = static_cast<IOleWindow*>(this); AddRef(); return S_OK; }
+                    return E_NOINTERFACE;
+                }
+                ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&refs_)); }
+                ULONG STDMETHODCALLTYPE Release() override { const auto n = InterlockedDecrement(&refs_); if (!n) delete this; return static_cast<ULONG>(n); }
+                HRESULT STDMETHODCALLTYPE GetWindow(HWND* out) override { if (!out) return E_POINTER; *out = window_; return S_OK; }
+                HRESULT STDMETHODCALLTYPE ContextSensitiveHelp(BOOL) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE Show(HWND) override {
+                    if (sink_) {
+                        // 1. Exact Pulse V2 startup sequence: initial TypeChanged before folder/window, then FolderChanged.
+                        sink_->OnTypeChange(this);
+                        sink_->OnFolderChange(this);
+                        // 2. User switches filter to index 2 while editing "chip.bin".
+                        filter_index_ = 2;
+                        filename_ = L"chip.bin";
+                        sink_->OnTypeChange(this);
+                    }
+                    return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+                }
+                HRESULT STDMETHODCALLTYPE SetFileTypes(UINT, const COMDLG_FILTERSPEC*) override { return S_OK; }
+                HRESULT STDMETHODCALLTYPE SetFileTypeIndex(UINT i) override { filter_index_ = i; return S_OK; }
+                HRESULT STDMETHODCALLTYPE GetFileTypeIndex(UINT* i) override { if (!i) return E_POINTER; *i = filter_index_; return S_OK; }
+                HRESULT STDMETHODCALLTYPE Advise(IFileDialogEvents* e, DWORD* c) override {
+                    if (sink_) sink_->Release();
+                    sink_ = e; if (sink_) sink_->AddRef();
+                    if (c) *c = 7;
+                    return S_OK;
+                }
+                HRESULT STDMETHODCALLTYPE Unadvise(DWORD) override { if (sink_) { sink_->Release(); sink_ = nullptr; } return S_OK; }
+                HRESULT STDMETHODCALLTYPE SetOptions(FILEOPENDIALOGOPTIONS) override { return S_OK; }
+                HRESULT STDMETHODCALLTYPE GetOptions(FILEOPENDIALOGOPTIONS* o) override { if (!o) return E_POINTER; *o = 0; return S_OK; }
+                HRESULT STDMETHODCALLTYPE SetDefaultFolder(IShellItem*) override { return S_OK; }
+                HRESULT STDMETHODCALLTYPE SetFolder(IShellItem*) override { return S_OK; }
+                HRESULT STDMETHODCALLTYPE GetFolder(IShellItem**) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE GetCurrentSelection(IShellItem**) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE SetFileName(LPCWSTR n) override { filename_ = n ? n : L""; return S_OK; }
+                HRESULT STDMETHODCALLTYPE GetFileName(LPWSTR* out) override {
+                    if (!out) return E_POINTER;
+                    const size_t bytes = (filename_.size() + 1) * sizeof(wchar_t);
+                    auto* p = static_cast<wchar_t*>(CoTaskMemAlloc(bytes));
+                    if (!p) return E_OUTOFMEMORY;
+                    std::memcpy(p, filename_.c_str(), bytes);
+                    *out = p;
+                    return S_OK;
+                }
+                HRESULT STDMETHODCALLTYPE SetTitle(LPCWSTR) override { return S_OK; }
+                HRESULT STDMETHODCALLTYPE SetOkButtonLabel(LPCWSTR) override { return S_OK; }
+                HRESULT STDMETHODCALLTYPE SetFileNameLabel(LPCWSTR) override { return S_OK; }
+                HRESULT STDMETHODCALLTYPE GetResult(IShellItem**) override { return E_NOTIMPL; }
+                HRESULT STDMETHODCALLTYPE AddPlace(IShellItem*, FDAP) override { return S_OK; }
+                HRESULT STDMETHODCALLTYPE SetDefaultExtension(LPCWSTR) override { return S_OK; }
+                HRESULT STDMETHODCALLTYPE Close(HRESULT) override { return S_OK; }
+                HRESULT STDMETHODCALLTYPE SetClientGuid(REFGUID) override { return S_OK; }
+                HRESULT STDMETHODCALLTYPE ClearClientData() override { return S_OK; }
+                HRESULT STDMETHODCALLTYPE SetFilter(IShellItemFilter*) override { return S_OK; }
+            };
+
+            wchar_t fly_file[260]{};
+            OPENFILENAMEW fly_ofn{};
+            fly_ofn.lStructSize = sizeof(fly_ofn);
+            fly_ofn.lpstrFilter = L"All (*.*)\0*.*\0Bin/Hex\0*.bin; *.hex\0Bin\0*.bin\0\0";
+            fly_ofn.nFilterIndex = 1;
+            fly_ofn.lpstrFile = fly_file;
+            fly_ofn.nMaxFile = ARRAYSIZE(fly_file);
+            fly_ofn.Flags = OFN_EXPLORER | OFN_ENABLEHOOK | OFN_HIDEREADONLY | OFN_NOCHANGEDIR | OFN_OVERWRITEPROMPT | OFN_FILEMUSTEXIST;
+            fly_ofn.lpfnHook = [](HWND hdlg, UINT msg, WPARAM, LPARAM lp) -> UINT_PTR {
+                if (msg == WM_NOTIFY && g_hook_state) {
+                    const auto* notify = reinterpret_cast<const OFNOTIFYW*>(lp);
+                    const UINT code = notify->hdr.code;
+                    g_hook_state->codes.push_back(code);
+                    if (notify->pszFile != nullptr) g_hook_state->pszfile_null_everywhere = false;
+                    const HWND parent = GetParent(hdlg);
+                    if (code == CDN_INITDONE) {
+                        wchar_t cls[32]{};
+                        GetClassNameW(parent, cls, ARRAYSIZE(cls));
+                        g_hook_state->class_is_32770 = std::wstring(cls) == L"#32770" && !IsWindowVisible(parent);
+                        g_hook_state->controls_present =
+                            GetDlgItem(parent, cmb1) != nullptr && GetDlgItem(parent, cmb13) != nullptr &&
+                            GetDlgItem(parent, edt1) != nullptr && GetDlgItem(parent, IDOK) != nullptr &&
+                            GetDlgItem(parent, IDCANCEL) != nullptr && GetDlgItem(parent, chx1) != nullptr &&
+                            GetDlgItem(parent, stc2) != nullptr && GetDlgItem(parent, stc3) != nullptr &&
+                            GetDlgItem(parent, stc4) != nullptr && GetDlgItem(parent, cmb2) != nullptr &&
+                            GetDlgItem(parent, lst1) != nullptr && GetDlgItem(parent, lst2) != nullptr &&
+                            GetDlgItem(parent, pshHelp) != nullptr;
+                        const HWND combo = GetDlgItem(parent, cmb1);
+                        wchar_t first_label[64]{};
+                        const LRESULT cnt = combo ? SendMessageW(combo, CB_GETCOUNT, 0, 0) : -1;
+                        const LRESULT sel = combo ? SendMessageW(combo, CB_GETCURSEL, 0, 0) : -1;
+                        if (combo && sel == 0) SendMessageW(combo, CB_GETLBTEXT, 0, reinterpret_cast<LPARAM>(first_label));
+                        g_hook_state->startup_cmb1_ok = cnt == 3 && sel == 0 && std::wstring(first_label) == L"All (*.*)";
+                    } else if (code == CDN_TYPECHANGE) {
+                        const HWND combo = GetDlgItem(parent, cmb1);
+                        wchar_t label[64]{};
+                        const LRESULT sel = combo ? SendMessageW(combo, CB_GETCURSEL, 0, 0) : -1;
+                        if (combo && sel >= 0) SendMessageW(combo, CB_GETLBTEXT, static_cast<WPARAM>(sel), reinterpret_cast<LPARAM>(label));
+                        g_hook_state->typechange_cmb1_ok = notify->lpOFN && notify->lpOFN->nFilterIndex == 2 &&
+                            sel == 1 && std::wstring(label) == L"Bin/Hex";
+                        wchar_t name_cmb13[64]{}, name_edt1[64]{};
+                        if (const HWND c = GetDlgItem(parent, cmb13)) GetWindowTextW(c, name_cmb13, ARRAYSIZE(name_cmb13));
+                        if (const HWND e = GetDlgItem(parent, edt1)) GetWindowTextW(e, name_edt1, ARRAYSIZE(name_edt1));
+                        g_hook_state->typechange_name_ok = std::wstring(name_cmb13) == L"chip.bin" && std::wstring(name_edt1) == L"chip.bin";
+                        const LRESULT r_text = SendMessageW(parent, CDM_SETCONTROLTEXT, stc2, reinterpret_cast<LPARAM>(L"Type:"));
+                        const LRESULT r_hide = SendMessageW(parent, CDM_HIDECONTROL, chx1, 0);
+                        wchar_t stc2_text[32]{};
+                        if (const HWND s = GetDlgItem(parent, stc2)) GetWindowTextW(s, stc2_text, ARRAYSIZE(stc2_text));
+                        g_hook_state->cdm_proxy_controls_ok = r_text == 0 && r_hide == 0 && std::wstring(stc2_text) == L"Type:";
+                    }
+                }
+                return 0;
+            };
+            BOOL ok = TRUE;
+            const bool consumed = RunLegacyComDialog(&fly_ofn, false, [&](bool, IFileDialog** out) {
+                *out = new RemoteHookMockDialog(foreign_parent.load());
+                return S_OK;
+            }, ok, {}, false, nullptr, true);
+            const std::vector<UINT> expected_codes{CDN_INITDONE, CDN_FOLDERCHANGE, CDN_TYPECHANGE};
+            check(consumed && !ok && hs.codes == expected_codes,
+                  "FlyPRO2-style remote hook suppresses spurious startup CDN_TYPECHANGE and fires real post-init CDN_TYPECHANGE");
+            check(hs.class_is_32770 && hs.controls_present && hs.pszfile_null_everywhere,
+                  "remote hook proxy parent is hidden #32770 with standard controls and null OFNOTIFY.pszFile");
+            check(hs.startup_cmb1_ok && hs.typechange_cmb1_ok && hs.typechange_name_ok && hs.cdm_proxy_controls_ok,
+                  "remote hook proxy syncs cmb1/cmb13/edt1 and handles CDM_SETCONTROLTEXT/CDM_HIDECONTROL on standard IDs");
+
+            // Also verify WM_COMMAND(IDCANCEL) forwarding and MFC-style subclassed WM_NOTIFY veto return.
+            wchar_t sub_file[64]{};
+            OPENFILENAMEW sub_ofn{};
+            sub_ofn.lStructSize = sizeof(sub_ofn);
+            sub_ofn.lpstrFile = sub_file;
+            sub_ofn.nMaxFile = ARRAYSIZE(sub_file);
+            sub_ofn.Flags = OFN_EXPLORER | OFN_ENABLEHOOK;
+            sub_ofn.lpfnHook = [](HWND hdlg, UINT msg, WPARAM, LPARAM) -> UINT_PTR {
+                static const SUBCLASSPROC proc = [](HWND w, UINT m, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR) -> LRESULT {
+                    if (m == WM_NCDESTROY) RemoveWindowSubclass(w, proc, id);
+                    if (m == WM_NOTIFY && reinterpret_cast<const NMHDR*>(lp)->code == CDN_FILEOK) return 1;
+                    return DefSubclassProc(w, m, wp, lp);
+                };
+                if (msg == WM_INITDIALOG) SetWindowSubclass(hdlg, proc, 0x7711, 0);
+                return 0;
+            };
+            bool saw_cmd_cancel = false;
+            {
+                LegacyHookHost sub_host(&sub_ofn);
+                const HRESULT created = sub_host.Create(foreign_parent.load(), [&](UINT msg, WPARAM, LPARAM) -> LRESULT {
+                    if (msg == WM_CLOSE) { saw_cmd_cancel = true; return 0; }
+                    return -1;
+                });
+                const bool vetoed = SUCCEEDED(created) && sub_host.FileOk();
+                if (SUCCEEDED(created)) {
+                    SendMessageW(GetParent(sub_host.Window()), WM_COMMAND, MAKEWPARAM(IDCANCEL, BN_CLICKED), 0);
+                }
+                check(SUCCEEDED(created) && vetoed && saw_cmd_cancel,
+                      "remote proxy handles WM_COMMAND(IDCANCEL) and MFC-subclassed WM_NOTIFY FileOk veto");
+            }
+            g_hook_state = nullptr;
+            SetEvent(quit_evt);
+            foreign_thread.join();
+            CloseHandle(ready_evt);
+            CloseHandle(quit_evt);
         }
     }
     std::printf("failures=%u\n",failures);return failures?1:0;

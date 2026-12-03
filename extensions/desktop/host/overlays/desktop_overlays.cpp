@@ -2,6 +2,7 @@
 #include "host/overlays/desktop_overlays.h"
 #include "host/overlays/widget_icons.h"
 #include "host/render/vector_glyphs.h"
+#include "host/render/desktop_appearance.h"
 #include "host/render/liquid_dock_bar.h"
 #include "../../../../src/common/localization.h"
 
@@ -504,6 +505,8 @@ void DesktopOverlayController::ReleaseRenderDevices() noexcept {
     detail_text_.Reset();
     dock_tray_icon_cache_.clear();
     dock_tray_icon_dc_ = nullptr;
+    app_drawer_.ClearGpuIcons();
+    app_drawer_.ReleaseTextFormats();
     beautify_img_cache_.clear();
     beautify_live_bmp_.Reset();
     beautify_bmp_dc_ = nullptr;
@@ -914,8 +917,21 @@ void DesktopOverlayController::Dismiss() noexcept {
     if (active_kind_ == OverlayKind::StickyNotePopover && popup_edit_hwnd_ && IsWindow(popup_edit_hwnd_)) {
         sticky_note_text_ = ReadHostedPopupEditText();
     }
+    if (active_kind_ == OverlayKind::DockAppDrawer) {
+        app_drawer_.last_dismiss_ms = GetTickCount64();
+        app_drawer_.ClearGpuIcons();
+        if (app_drawer_.rail_dragging) {
+            app_drawer_.rail_dragging = false;
+            if (hwnd_ && IsWindow(hwnd_) && GetCapture() == hwnd_) ReleaseCapture();
+        }
+        app_drawer_.rail_bubble_key = 0;
+        app_drawer_.rail_bubble_y = -1.0f;
+        app_drawer_.inline_mode = AppDrawerInlineMode::None;
+    }
     DestroyHostedPopupEdit();
     edit_on_commit_ = {};
+    edit_on_change_ = {};
+    edit_on_cancel_ = {};
     edit_allow_empty_ = false;
     edit_multiline_ = false;
     rename_stem_len_ = -1;
@@ -1188,9 +1204,12 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
                                              settings.icon_size == model::DesktopIconSize::Medium));
             vw.submenu_rows.push_back(mk_row("view-size:0", 0, L"小图标", {}, true,
                                              settings.icon_size == model::DesktopIconSize::Small));
-            vw.submenu_rows.push_back(mk_row("toggle-organize", 0, L"显示桌面分组", {}, false,
+            // The same choice as the top of the settings page: 整理 + 小组件, or only the 小组件.
+            vw.submenu_rows.push_back(mk_row("view-mode-organize", 0, L"整理 + 小组件", {}, false,
                                              settings.organize_enabled));
-            vw.submenu_rows.push_back(mk_row("toggle-tiles", 0, L"显示磁贴面板", {}, false,
+            vw.submenu_rows.push_back(mk_row("view-mode-widgets", 0, L"只显示小组件", {}, true,
+                                             !settings.organize_enabled));
+            vw.submenu_rows.push_back(mk_row("toggle-tiles", 0, L"显示小组件", {}, false,
                                              settings.tiles_enabled));
             vw.submenu_rows.push_back(mk_row("toggle-dock", 0, L"显示液态玻璃程序坞", {}, false,
                                              settings.dock_enabled));
@@ -1214,7 +1233,9 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
                                              settings.loose_sort_by == model::GroupSortBy::Manual));
             menu_rows_.push_back(std::move(sr));
         }
-        menu_rows_.push_back(mk_row("refresh", L'\xE72C', L"刷新", L"F5", true));
+        menu_rows_.push_back(mk_row("refresh", L'\xE72C', L"刷新", L"F5"));
+        // Always here, top level: the fold setting leaves 新建分组 alone (DesktopMenuPolicy::Managed).
+        menu_rows_.push_back(mk_row("new-group", L'\xE8F4', L"新建分组", L"Ctrl+Shift+G", true));
 
         if (menu_spec_.ai_organize_enabled) {
             MenuRow ai_row = mk_row("ai-organize", L'\xF5C2', L"AI 智能收纳…", L"Ctrl+Shift+A");
@@ -1229,7 +1250,6 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
             }
             menu_rows_.push_back(mk_row("health-check", L'\xE7EF', L"桌面体检", std::move(h_badge)));
         }
-        menu_rows_.push_back(mk_row("new-group", L'\xE8F4', L"新建分组"));
         menu_rows_.push_back(mk_row("new-mapped-group", L'\xE8B7', L"从文件夹创建分组…"));
         {
             MenuRow at = mk_row("sub:add-tile", L'\xE710', L"添加小组件");
@@ -1269,6 +1289,26 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
                                L"Ctrl+Z", true);
             u.enabled = !menu_spec_.undo_label.empty();
             menu_rows_.push_back(std::move(u));
+        }
+        {
+            // 布局快照: save the layout now, or put a saved one back (it can be undone).
+            MenuRow ls = mk_row("sub:layout-snap", L'\xE81C', l10n::Get(l10n::StringId::LayoutSnapshots));
+            ls.submenu_rows.push_back(mk_row("layout-snap-save", L'\xE74E',
+                                             l10n::Get(l10n::StringId::LayoutSnapshotSave), {}, true));
+            for (const auto& [file, label] : menu_spec_.layout_snapshots) {
+                std::string id = "layout-snap-restore:";
+                for (const wchar_t ch : file) id.push_back(static_cast<char>(ch < 0x80 ? ch : '?'));
+                ls.submenu_rows.push_back(mk_row(std::move(id), 0, label));
+            }
+            if (menu_spec_.layout_snapshots.empty()) {
+                MenuRow none = mk_row("layout-snap-none", 0, l10n::Get(l10n::StringId::LayoutSnapshotNone));
+                none.enabled = false;
+                ls.submenu_rows.push_back(std::move(none));
+            }
+            ls.submenu_rows.back().separator_after = true;
+            ls.submenu_rows.push_back(mk_row("layout-snap-folder", L'\xE838',
+                                             l10n::Get(l10n::StringId::LayoutSnapshotOpenFolder)));
+            menu_rows_.push_back(std::move(ls));
         }
 
         menu_rows_.push_back(mk_row("open-search", L'\xE721', L"搜索桌面和 Pulse", L"Ctrl+F"));
@@ -1310,6 +1350,10 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
             menu_rows_.push_back(mk_row("group-detach-tab", L'\xE8A7', l10n::Get(l10n::StringId::DesktopGroupDetachTab)));
         }
         menu_rows_.push_back(mk_row("rename-group", L'\xE8AC', L"重命名分组", L"F2"));
+        menu_rows_.push_back(mk_row("group-filter", L'\xE71C', l10n::Get(l10n::StringId::DesktopGroupFilter), L"Ctrl+F"));
+        if (menu_spec_.group_filtered) {
+            menu_rows_.push_back(mk_row("group-filter-clear", L'\xE894', l10n::Get(l10n::StringId::DesktopGroupFilterClear)));
+        }
         if (menu_spec_.group_mapped_folder_path.empty()) {
             menu_rows_.push_back(mk_row("edit-rule", L'\xE71C', L"整理规则…"));
         }
@@ -1339,6 +1383,7 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
                                                  std::to_wstring(c) + L" 列", {}, false,
                                                  menu_spec_.group_cols == c));
             }
+            gc.enabled = !menu_spec_.group_locked;   // a locked card keeps its size
             menu_rows_.push_back(std::move(gc));
         }
         {
@@ -1361,6 +1406,8 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
                                     menu_spec_.group_collapsed ? L"展开分组" : L"卷起分组", L"双击标题"));
         menu_rows_.push_back(mk_row("toggle-focus", L'\xE7C4', L"在专注场景中保持展开", {},
                                     false, menu_spec_.group_focus_visible));
+        menu_rows_.push_back(mk_row("toggle-lock", L'\xE72E', l10n::Get(l10n::StringId::DesktopGroupLock), {},
+                                    false, menu_spec_.group_locked));
         menu_rows_.push_back(mk_row("map-real-folder", L'\xE8B7',
                                     menu_spec_.group_mapped_folder_path.empty()
                                         ? L"对应到真实文件夹…"
@@ -1455,6 +1502,8 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
                     }
                     menu_rows_.push_back(std::move(view));
                 } else {
+                    menu_rows_.push_back(mk_row("dock-apps-open", L'\xE71D', L"打开应用程序抽屉"));
+                    menu_rows_.push_back(mk_row("dock-apps-refresh", L'\xE72C', L"刷新应用列表", {}, true));
                     menu_rows_.push_back(mk_row("dock-apps-stack:0", L'\xE77A',
                                                 std::wstring(l10n::Get(l10n::StringId::DockStackRemove)), {}, true));
                 }
@@ -1485,6 +1534,9 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
             sub.submenu_rows.push_back(mk_row(settings.dock_apps_stack ? "dock-apps-stack:0" : "dock-apps-stack:1", 0,
                                               std::wstring(l10n::Get(l10n::StringId::DockStackShowApps)), {}, false,
                                               settings.dock_apps_stack));
+            sub.submenu_rows.push_back(mk_row(settings.dock_window_preview ? "dock-preview:0" : "dock-preview:1", 0,
+                                              std::wstring(l10n::Get(l10n::StringId::DockPreviewSetting)), {}, false,
+                                              settings.dock_window_preview));
             sub.submenu_rows.push_back(mk_row("dock-sys-toggle", 0, L"显示系统状态与托盘区", {}, true,
                                               settings.dock_system_area));
             sub.submenu_rows.push_back(mk_row("dock-pos:0", 0, L"停靠在屏幕底部", {}, false,
@@ -2275,6 +2327,7 @@ void DesktopOverlayController::OnLiveVideoFrameArrived(bool force) {
         is_beautify ||
         active_kind_ == OverlayKind::DockSystemPanel ||
         active_kind_ == OverlayKind::DockVolumeOsd ||
+        active_kind_ == OverlayKind::DockAppDrawer ||
         active_kind_ == OverlayKind::WidgetDetail ||
         active_kind_ == OverlayKind::WidgetGalleryDrawer ||
         active_kind_ == OverlayKind::ContextMenu;
@@ -2631,8 +2684,11 @@ bool DesktopOverlayController::BeginInlineRename(
     const std::wstring& initial_text, bool multiline,
     std::function<void(const std::wstring& committed_text)> on_commit,
     int select_end_char,
-    bool allow_empty) {
+    bool allow_empty,
+    const std::wstring& cue) {
     CancelInlineRename(false);
+    edit_on_change_ = {};
+    edit_on_cancel_ = {};
     if (!parent_hwnd || !IsWindow(parent_hwnd) || target_rect.empty()) return false;
 
     const int len = static_cast<int>(initial_text.size());
@@ -2676,7 +2732,7 @@ bool DesktopOverlayController::BeginInlineRename(
 
     if (!AttachHostedPopupEdit(
             D2D1::RectF(8.0f, 2.0f, static_cast<float>(sw) - 8.0f, static_cast<float>(sh) - 2.0f),
-            initial_text, L"", multiline, true, 0, sel_end, 255)) {
+            initial_text, cue, multiline, true, 0, sel_end, 255)) {
         Dismiss();
         return false;
     }
@@ -2684,10 +2740,20 @@ bool DesktopOverlayController::BeginInlineRename(
     return true;
 }
 
+void DesktopOverlayController::SetInlineEditLiveHandlers(std::function<void(const std::wstring&)> on_change,
+                                                         std::function<void()> on_cancel) {
+    if (active_kind_ != OverlayKind::InlineRename) return;
+    edit_on_change_ = std::move(on_change);
+    edit_on_cancel_ = std::move(on_cancel);
+}
+
 void DesktopOverlayController::CancelInlineRename(bool commit) noexcept {
     const bool is_drawer_edit = (active_kind_ == OverlayKind::AiOrganizeDrawer && popup_edit_hwnd_ != nullptr);
     const bool is_desktop_rename = (active_kind_ == OverlayKind::InlineRename);
     if (!is_drawer_edit && !is_desktop_rename) return;
+    edit_on_change_ = {};
+    auto on_cancel = std::move(edit_on_cancel_);
+    edit_on_cancel_ = {};
 
     const std::wstring text = commit ? ReadHostedPopupEditText() : std::wstring{};
     auto cb = std::move(edit_on_commit_);
@@ -2710,6 +2776,8 @@ void DesktopOverlayController::CancelInlineRename(bool commit) noexcept {
 
     if (commit && cb && (allow_empty || !text.empty())) {
         cb(text);
+    } else if (!commit && on_cancel) {
+        on_cancel();
     }
 }
 
@@ -2759,21 +2827,26 @@ void DesktopOverlayController::DrawPopupCardBackground(ID2D1DeviceContext* dc, c
     const model::CardMaterial eff_mat = (beautify_settings_.default_material == model::CardMaterial::FollowHost)
                                             ? host_material_
                                             : beautify_settings_.default_material;
-    // The dock's panels and the widgets' own popups wear the same glass as the widgets.
+    // The dock's panels and the widgets' own popups follow the active desktop Windows effect:
+    // Acrylic by default (following Windows Light/Dark theme), or LiquidGlass/Mica/Solid when selected.
     const bool is_dock_popup = (active_kind_ == OverlayKind::DockSystemPanel ||
-                                active_kind_ == OverlayKind::DockVolumeOsd);
+                                active_kind_ == OverlayKind::DockVolumeOsd ||
+                                active_kind_ == OverlayKind::DockAppDrawer);
     const bool is_widget_popup = (active_kind_ == OverlayKind::WidgetDetail ||
                                   active_kind_ == OverlayKind::WidgetGalleryDrawer ||
                                   active_kind_ == OverlayKind::BeautifyDrawer ||
                                   active_kind_ == OverlayKind::ContextMenu);
     if (is_dock_popup || is_widget_popup) {
-        const bool light_ink = is_dock_popup ? dock_panel_light_ink_ : dark_mode_;
+        const bool light_ink = (active_kind_ == OverlayKind::DockSystemPanel ||
+                                active_kind_ == OverlayKind::DockVolumeOsd)
+                                   ? dock_panel_light_ink_ : dark_mode_;
         bool drew_live_glass = false;
-        if (backdrop_ != nullptr && eff_mat != model::CardMaterial::Solid) {
-            const model::CardMaterial sample_mat =
-                (eff_mat == model::CardMaterial::Mica || eff_mat == model::CardMaterial::MicaAlt)
-                    ? eff_mat
-                    : model::CardMaterial::LiquidGlass;
+        const bool use_menu_material =
+            (eff_mat == model::CardMaterial::LiquidGlass ||
+             eff_mat == model::CardMaterial::Mica ||
+             eff_mat == model::CardMaterial::MicaAlt);
+        if (backdrop_ != nullptr && use_menu_material) {
+            const model::CardMaterial sample_mat = eff_mat;
             float dpi_x = 96.0f, dpi_y = 96.0f;
             dc->GetDpi(&dpi_x, &dpi_y);
             const float eff_scale = (dpi_x > 1.0f) ? (dpi_x / 96.0f) : std::max(0.5f, scale_);
@@ -2810,34 +2883,37 @@ void DesktopOverlayController::DrawPopupCardBackground(ID2D1DeviceContext* dc, c
             dc->SetDpi(dpi_x, dpi_y);
         }
 
-        dock_panel_drew_live_glass_ = drew_live_glass;
+        dock_panel_drew_live_glass_ =
+            (drew_live_glass && eff_mat == model::CardMaterial::LiquidGlass);
         if (drew_live_glass && is_widget_popup) {
             // DrawMenuMaterial already applies the adaptive theme veil; add only a subtle lift.
             dc->FillRoundedRectangle(rr, Brush(dc, light_ink ? 0x14101218u : 0x16FFFFFFu));
         }
         if (!drew_live_glass) {
-            const uint32_t glass_bg = light_ink ? 0xD2181C28u : 0xCCF2F6FCu;
-            dc->FillRoundedRectangle(rr, Brush(dc, glass_bg));
-            if (backdrop_ != nullptr) {
-                ID2D1BitmapBrush* nb = (dc == backdrop_owner_dc_ && backdrop_->NoiseBrush() != nullptr)
-                                           ? backdrop_->NoiseBrush()
-                                           : backdrop_->MenuNoiseBrush(dc);
-                if (nb != nullptr) dc->FillRoundedRectangle(rr, nb);
-            }
-            const D2D1_GRADIENT_STOP stops[3] = {
-                {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)},
-                {0.5f, D2D1::ColorF(1.0f, 1.0f, 1.0f, light_ink ? 0.34f : 0.56f)},
-                {1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)},
-            };
-            ComPtr<ID2D1GradientStopCollection> sc;
-            ComPtr<ID2D1LinearGradientBrush> lg;
-            if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 3, &sc)) && sc &&
-                SUCCEEDED(dc->CreateLinearGradientBrush(
-                    D2D1::LinearGradientBrushProperties(D2D1::Point2F(s_rc.left + radius, 0.0f),
-                                                        D2D1::Point2F(s_rc.right - radius, 0.0f)),
-                    sc.Get(), &lg)) && lg) {
-                dc->DrawLine(D2D1::Point2F(s_rc.left + radius * 0.85f, s_rc.top + 1.0f),
-                             D2D1::Point2F(s_rc.right - radius * 0.85f, s_rc.top + 1.0f), lg.Get(), 1.1f);
+            if (eff_mat == model::CardMaterial::Solid) {
+                const uint32_t solid_bg = light_ink ? 0xFF202226u : 0xFFF3F3F3u;
+                dc->FillRoundedRectangle(rr, Brush(dc, solid_bg));
+            } else {
+                // Acrylic (and FollowHost resolved to Acrylic): frosted Fluent tint following
+                // Windows Light/Dark theme + monochrome snow-grain + crisp 1px border.
+                if (backdrop_ != nullptr && dc == backdrop_owner_dc_ && backdrop_->AcrylicBrush() != nullptr) {
+                    dc->FillRoundedRectangle(rr, backdrop_->AcrylicBrush());
+                }
+                const auto profile = render::CardSurfaceProfile(light_ink, beautify_settings_.card_opacity_percent);
+                const D2D1_COLOR_F tint_c = render::CardMaterialTint(light_ink);
+                const float tint_a = std::clamp(profile.luminosity_opacity + 0.14f, 0.78f, 0.94f);
+                const uint32_t acrylic_bg =
+                    (static_cast<uint32_t>(std::lround(tint_a * 255.0f)) << 24) |
+                    (static_cast<uint32_t>(std::lround(std::clamp(tint_c.r, 0.0f, 1.0f) * 255.0f)) << 16) |
+                    (static_cast<uint32_t>(std::lround(std::clamp(tint_c.g, 0.0f, 1.0f) * 255.0f)) << 8) |
+                    static_cast<uint32_t>(std::lround(std::clamp(tint_c.b, 0.0f, 1.0f) * 255.0f));
+                dc->FillRoundedRectangle(rr, Brush(dc, acrylic_bg));
+                if (backdrop_ != nullptr) {
+                    ID2D1BitmapBrush* nb = (dc == backdrop_owner_dc_ && backdrop_->NoiseBrush() != nullptr)
+                                               ? backdrop_->NoiseBrush()
+                                               : backdrop_->MenuNoiseBrush(dc);
+                    if (nb != nullptr) dc->FillRoundedRectangle(rr, nb);
+                }
             }
         }
         return;
@@ -2870,6 +2946,7 @@ void DesktopOverlayController::DrawPopupCardBackground(ID2D1DeviceContext* dc, c
 void DesktopOverlayController::DrawPopupCardBorder(ID2D1DeviceContext* dc, const D2D1_RECT_F& card_rc,
                                                    float radius, bool sticky_tint) {
     if (active_kind_ == OverlayKind::DockSystemPanel || active_kind_ == OverlayKind::DockVolumeOsd ||
+        active_kind_ == OverlayKind::DockAppDrawer ||
         active_kind_ == OverlayKind::WidgetDetail || active_kind_ == OverlayKind::WidgetGalleryDrawer ||
         active_kind_ == OverlayKind::BeautifyDrawer || active_kind_ == OverlayKind::ContextMenu) {
         // WacOS TileLiquidGlassRenderer already paints the exact circular SDF directional specular rim
@@ -2963,7 +3040,7 @@ void DesktopOverlayController::DrawMainContent(ID2D1DeviceContext* dc, float ox,
              active_kind_ == OverlayKind::BeautifyDrawer ||
              active_kind_ == OverlayKind::AiOrganizeDrawer ||
              active_kind_ == OverlayKind::WidgetGalleryDrawer || active_kind_ == OverlayKind::WidgetDetail) radius = 22.0f;
-    else if (active_kind_ == OverlayKind::DockSystemPanel) radius = 22.0f;
+    else if (active_kind_ == OverlayKind::DockSystemPanel || active_kind_ == OverlayKind::DockAppDrawer) radius = 22.0f;
     else if (active_kind_ == OverlayKind::DockVolumeOsd) radius = 20.0f;
     else if (active_kind_ == OverlayKind::ToastCapsule) radius = 21.0f;
     // An opaque window is clipped by DWM at its own 8 px corner with its own border: drawing a larger corner
@@ -3030,6 +3107,9 @@ void DesktopOverlayController::DrawMainContent(ID2D1DeviceContext* dc, float ox,
         break;
     case OverlayKind::DockVolumeOsd:
         DrawDockVolumeOsd(dc, ox, oy);
+        break;
+    case OverlayKind::DockAppDrawer:
+        DrawDockAppDrawer(dc, ox, oy);
         break;
     case OverlayKind::GroupRulePopover:
         DrawRulePopover(dc, ox, oy);
@@ -6246,6 +6326,11 @@ void DesktopOverlayController::HandleMouseMove(int card_x, int card_y) {
         return;
     }
 
+    if (active_kind_ == OverlayKind::DockAppDrawer) {
+        HandleAppDrawerMouseMove(card_x, card_y);
+        return;
+    }
+
     if (active_kind_ == OverlayKind::DockSystemPanel && dock_vol_dragging_) {
         ApplyDockVolumeTrackAtX(card_x, true);
         return;
@@ -6313,6 +6398,10 @@ void DesktopOverlayController::HandleSubmenuClick(int sub_card_x, int sub_card_y
 }
 
 void DesktopOverlayController::HandleLeftClick(int card_x, int card_y) {
+    if (active_kind_ == OverlayKind::DockAppDrawer) {
+        HandleAppDrawerLeftDown(card_x, card_y);
+        return;
+    }
     if (active_kind_ == OverlayKind::ContextMenu) {
         for (size_t i = 0; i < menu_rows_.size(); ++i) {
             const auto& row = menu_rows_[i];
@@ -6992,6 +7081,10 @@ void DesktopOverlayController::HandleLeftClick(int card_x, int card_y) {
 }
 
 void DesktopOverlayController::HandleKeyDown(WPARAM vk) {
+    if (active_kind_ == OverlayKind::DockAppDrawer) {
+        HandleAppDrawerKeyDown(vk, /*from_edit=*/false);
+        return;
+    }
     if (vk == VK_ESCAPE) {
         if (active_kind_ == OverlayKind::AiOrganizeDrawer &&
             ai_state_.phase == AiDrawerPhase::Loading &&
@@ -7086,6 +7179,10 @@ void DesktopOverlayController::HandleKeyDown(WPARAM vk) {
 }
 
 void DesktopOverlayController::HandleChar(wchar_t ch) {
+    if (active_kind_ == OverlayKind::DockAppDrawer) {
+        HandleAppDrawerChar(ch);
+        return;
+    }
     if (active_kind_ == OverlayKind::StickyNotePopover) {
         if (ch == L'\r') ch = L'\n';
         if ((ch >= 0x20 || ch == L'\n') && ch != 0x7F && sticky_note_text_.size() < 400) {
@@ -7156,10 +7253,19 @@ LRESULT DesktopOverlayController::HandleWndProc(UINT msg, WPARAM wparam, LPARAM 
     case WM_APP + 73:
         Dismiss();
         return 0;
+    case WM_APP + 74:
+        DrainAppDrawerReadyIcons();
+        return 0;
+    case WM_APP + 75:
+        if (active_kind_ == OverlayKind::DockAppDrawer) {
+            HandleAppDrawerKeyDown(wparam, /*from_edit=*/true);
+        }
+        return 0;
     case WM_SETFOCUS:
         if ((active_kind_ == OverlayKind::StickyNotePopover ||
              active_kind_ == OverlayKind::SearchPopup ||
-             active_kind_ == OverlayKind::InlineRename) &&
+             active_kind_ == OverlayKind::InlineRename ||
+             active_kind_ == OverlayKind::DockAppDrawer) &&
             popup_edit_hwnd_ && IsWindow(popup_edit_hwnd_)) {
             SetFocus(popup_edit_hwnd_);
             return 0;
@@ -7195,7 +7301,24 @@ LRESULT DesktopOverlayController::HandleWndProc(UINT msg, WPARAM wparam, LPARAM 
     case WM_LBUTTONDOWN:
         HandleLeftClick(ToDip(GET_X_LPARAM(lparam)) - pad, ToDip(GET_Y_LPARAM(lparam)) - pad);
         return 0;
+    case WM_RBUTTONUP:
+        if (active_kind_ == OverlayKind::DockAppDrawer) {
+            HandleAppDrawerRightClick(ToDip(GET_X_LPARAM(lparam)) - pad, ToDip(GET_Y_LPARAM(lparam)) - pad);
+            return 0;
+        }
+        break;
+    case WM_CONTEXTMENU:
+        if (active_kind_ == OverlayKind::DockAppDrawer &&
+            GET_X_LPARAM(lparam) == -1 && GET_Y_LPARAM(lparam) == -1) {
+            HandleAppDrawerContextMenuKey();
+            return 0;
+        }
+        break;
     case WM_LBUTTONUP:
+        if (active_kind_ == OverlayKind::DockAppDrawer && app_drawer_.rail_dragging) {
+            HandleAppDrawerLeftUp();
+            return 0;
+        }
         if (dock_vol_dragging_) {
             dock_vol_dragging_ = false;
             if (hwnd_ && GetCapture() == hwnd_) ReleaseCapture();
@@ -7213,6 +7336,10 @@ LRESULT DesktopOverlayController::HandleWndProc(UINT msg, WPARAM wparam, LPARAM 
         }
         return 0;
     case WM_CAPTURECHANGED:
+        if (active_kind_ == OverlayKind::DockAppDrawer && app_drawer_.rail_dragging &&
+            reinterpret_cast<HWND>(lparam) != hwnd_) {
+            HandleAppDrawerLeftUp();
+        }
         if (dock_vol_dragging_ && reinterpret_cast<HWND>(lparam) != hwnd_) {
             dock_vol_dragging_ = false;
             if (callbacks_.on_dock_volume_changed) {
@@ -7227,6 +7354,13 @@ LRESULT DesktopOverlayController::HandleWndProc(UINT msg, WPARAM wparam, LPARAM 
         }
         return 0;
     case WM_MOUSEWHEEL:
+        if (active_kind_ == OverlayKind::DockAppDrawer) {
+            POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+            if (hwnd_) ScreenToClient(hwnd_, &pt);
+            HandleAppDrawerMouseWheel(GET_WHEEL_DELTA_WPARAM(wparam), false,
+                                      ToDip(pt.x) - pad, ToDip(pt.y) - pad);
+            return 0;
+        }
         if (active_kind_ == OverlayKind::DockSystemPanel && dock_panel_kind_ == DockPanelKind::Clock) {
             dock_panel_month_offset_ += GET_WHEEL_DELTA_WPARAM(wparam) < 0 ? 1 : -1;
             Render();
@@ -7285,6 +7419,15 @@ LRESULT DesktopOverlayController::HandleWndProc(UINT msg, WPARAM wparam, LPARAM 
             const HWND under = GetAncestor(WindowFromPoint(at), GA_ROOT);
             if (under && under != hwnd_ && GetWindowThreadProcessId(under, nullptr) == GetCurrentThreadId())
                 return SendMessageW(under, msg, wparam, lparam);
+        }
+        break;
+    case WM_MOUSEHWHEEL:
+        if (active_kind_ == OverlayKind::DockAppDrawer) {
+            POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+            if (hwnd_) ScreenToClient(hwnd_, &pt);
+            HandleAppDrawerMouseWheel(GET_WHEEL_DELTA_WPARAM(wparam), true,
+                                      ToDip(pt.x) - pad, ToDip(pt.y) - pad);
+            return 0;
         }
         break;
     case WM_CTLCOLOREDIT:

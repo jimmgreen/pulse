@@ -95,6 +95,85 @@ std::vector<uint8_t> Utf16(std::wstring_view text, bool big) {
     }
     return bytes;
 }
+// Verify the *first* match including its column: two candidates can be on
+// the same line, so comparing just the line number would miss a lane-order bug.
+bool ExactWindow(const std::vector<uint8_t>& bytes, std::wstring_view needle, bool sensitive, Encoding encoding) {
+    Fixture fixture(bytes);
+    std::wstring full;
+    uint64_t full_read = 0;
+    DWORD error = 0;
+    if (!pulse::text::ReadFile(fixture.path, bytes.size(), full, full_read, &error, encoding)) return false;
+    TaskTextLiteralResult result;
+    if (!ReadTaskTextLiteral(fixture.path, bytes.size(), result, &error, encoding, {}, needle, sensitive)) return false;
+    const size_t at = Find(full, needle, sensitive);
+    if (at == full.npos) return result.body.empty() && result.bytes_read == bytes.size();
+    size_t begin = at > 160 ? at - 160 : 0;
+    if (begin && full[begin] >= 0xdc00 && full[begin] <= 0xdfff &&
+        full[begin - 1] >= 0xd800 && full[begin - 1] <= 0xdbff) --begin;
+    const size_t after = at + needle.size();
+    const auto newline = full.find(L'\n', after);
+    size_t end = (std::min)(after + 160, full.size());
+    if (newline != full.npos && newline < end) end = newline + 1;
+    if (end > after && full[end - 1] >= 0xd800 && full[end - 1] <= 0xdbff) --end;
+    return result.body == full.substr(begin, end - begin) &&
+        result.skipped_lines == std::count(full.begin(), full.begin() + begin, L'\n');
+}
+int CheckLiteralCandidates() {
+    const std::string saved_locale = std::setlocale(LC_CTYPE, nullptr);
+    bool c_fold = std::setlocale(LC_CTYPE, "C") != nullptr;
+    for (unsigned i = 0; i <= 0xffff; ++i) {
+        const unsigned expected = i >= 'A' && i <= 'Z' ? i + 32 : i;
+        if (towlower(static_cast<wint_t>(i)) != expected) c_fold = false;
+    }
+    Check(c_fold, "all 65536 UCRT C-locale code units obey guarded fold");
+    bool lanes = true;
+    for (size_t lane = 0; lane < 16; ++lane) {
+        // Interior mismatch and upper/lower punctuation that would collide if
+        // a fold bit were applied to punctuation. Two valid starts follow.
+        std::wstring w(256, L'x');
+        w[2] = w[19] = L'\n';
+        w.append(L"a{z}ba[z}ba{x]ba{z]b").append(lane, L'x');
+        w.append(L"A[Z]ba[z]B").append(200, L'x');
+        lanes &= ExactWindow(Utf16(w, false), L"a[z]b", false, Encoding::Auto);
+        lanes &= ExactWindow(Utf16(w, true), L"a[z]B", true, Encoding::Auto);
+    }
+    for (size_t n = 1; n <= 9; ++n) {
+        std::wstring short_file(n, L'x');
+        short_file.back() = L'Z';
+        lanes &= ExactWindow(Utf16(short_file, false), L"z", false, Encoding::Auto);
+    }
+    Check(lanes, "all candidate lanes and scalar tails return the first exact window");
+    bool locale_ok = true;
+    for (const char* locale : {"C", ".UTF8", "tr-TR"}) {
+        if (!std::setlocale(LC_CTYPE, locale)) {
+            std::printf("LC_CTYPE=%s unavailable\n", locale);
+            locale_ok = false;
+            continue;
+        }
+        const std::wstring w = std::wstring(300, L'x') +
+            L"\n[]\\^_ İIıi ΣÄ 中國 KKk \xD83D\xDE00\n";
+        for (const wchar_t* q : {L"國", L"Σä", L"中", L"k", L"ı", L"i", L"[]\\^_", L"\xD83D\xDE00"})
+            for (bool sensitive : {false, true})
+                locale_ok &= ExactWindow(Utf16(w, false), q, sensitive, Encoding::Auto);
+    }
+    std::setlocale(LC_CTYPE, saved_locale.c_str());
+    Check(locale_ok, "C, UTF8 and Turkish mixed-script matches preserve the complete-decoder window");
+    bool carry = true;
+    const std::vector<uint8_t> scalar{0xf0, 0x9f, 0x98, 0x80};
+    for (size_t split = 1; split < scalar.size(); ++split) {
+        std::vector<uint8_t> bytes(2 * kChunk + 1, 'x');
+        const auto start = bytes.begin() + kChunk - split;
+        std::copy(scalar.begin(), scalar.end(), start);
+        const std::string marker = "\nHit\n";
+        std::copy(marker.begin(), marker.end(), start + scalar.size());
+        carry &= ExactWindow(bytes, L"hit", false, Encoding::Auto);
+        bytes.back() = 0xff;
+        carry &= ExactWindow(bytes, L"hit", false, Encoding::Auto);
+        carry &= Compare(bytes, L"hit", Encoding::Utf8);
+    }
+    Check(carry, "independent UTF8 and ACP carries preserve valid and malformed suffix results");
+    return failures ? 1 : 0;
+}
 int BenchmarkSmall(bool reuse) {
     constexpr size_t count = 64;
     constexpr size_t rounds = 40;
@@ -137,8 +216,73 @@ int BenchmarkSmall(bool reuse) {
     }
     return failures ? 1 : 0;
 }
+int CheckChunkEndContext() {
+    const std::string phrase = "audit: inventory_revision_z confirmed";
+    const auto cut = phrase.find("ed");
+    auto snippet = [&](const std::vector<uint8_t>& bytes, Encoding encoding, std::wstring_view expected,
+                       size_t min_read, size_t max_read, bool cancel = false) {
+        Fixture fixture(bytes);
+        TaskTextLiteralResult result;
+        DWORD error = 0;
+        int calls = 0;
+        const bool ok = ReadTaskTextLiteral(fixture.path, bytes.size(), result, &error, encoding,
+            [&] { return cancel && ++calls == 3; }, L"inventory_revision_z", false);
+        if (cancel) return !ok && error == ERROR_CANCELLED && result.body.empty() &&
+            result.version.empty() && result.bytes_read == kChunk;
+        const auto pos = result.body.find(L"inventory_revision_z");
+        if (!ok || pos == std::wstring::npos) return false;
+        const auto prev = result.body.rfind(L'\n', pos);
+        const auto start = prev == std::wstring::npos ? 0 : prev+1;
+        auto end = result.body.find(L'\n', pos);
+        if (end == std::wstring::npos) end = result.body.size();
+        if (end > start && result.body[end-1] == L'\r') --end;
+        const auto got = std::wstring_view(result.body).substr(start,end-start);
+        if (got != expected || result.bytes_read < min_read || result.bytes_read > max_read) {
+            std::printf("edge units=%zu expected=%zu read=%llu range=%zu..%zu error=%lu\n", got.size(),
+                expected.size(), static_cast<unsigned long long>(result.bytes_read), min_read, max_read, error);
+            return false;
+        }
+        return true;
+    };
+    std::vector<uint8_t> bytes(kChunk*4,'x');
+    const size_t at = kChunk-cut;
+    bytes[at-1]='\n';
+    std::copy(phrase.begin(),phrase.end(),bytes.begin()+at);
+    bytes[at+phrase.size()]='\r'; bytes[at+phrase.size()+1]='\n';
+    const std::wstring expected(phrase.begin(),phrase.end());
+    Check(snippet(bytes, Encoding::Auto, expected, kChunk+1,kChunk+640),
+        "chunk-end hit completes confirmed line with bounded Auto lookahead");
+    Check(snippet(bytes, Encoding::Utf8, expected,bytes.size(),bytes.size()),
+        "forced UTF8 retains full suffix validation while completing chunk-end line");
+    Check(snippet(bytes, Encoding::Auto, {},0,0,true),"cancel before snippet lookahead publishes no partial hit");
+    bytes.back()=0xff;
+    Check(Compare(bytes,L"inventory_revision_z",Encoding::Utf8),"forced malformed suffix still fails after context is complete");
+    bytes.resize(at+phrase.size());
+    Check(snippet(bytes, Encoding::Auto, expected,bytes.size(),bytes.size()),"context completed at EOF without newline");
+    bytes.resize(kChunk);
+    bytes.back()='\r'; bytes.push_back('\n'); bytes.resize(4*kChunk,'x');
+    Check(snippet(bytes,Encoding::Auto,expected.substr(0,cut-1),kChunk+1,kChunk+640),
+        "CRLF split across reads preserves returned line");
+    const std::wstring left = L"audit: inventory_revision_z";
+    for (bool big : {false,true}) {
+        std::wstring w(2*kChunk,L'x');
+        const size_t wide_at = kChunk/2-2-left.size();
+        w[wide_at-1]=L'\n'; w.replace(wide_at,left.size(),left);
+        w[wide_at+left.size()]=0xd83d; w[wide_at+left.size()+1]=0xde00; w[wide_at+left.size()+2]=L'\n';
+        Check(snippet(Utf16(w,big),Encoding::Auto,left+L"\xd83d\xde00",kChunk+2,kChunk+640),
+            big ? "UTF16 BE suffix joins block-split surrogate" : "UTF16 LE suffix joins block-split surrogate");
+        w[wide_at+left.size()] = L'y';
+        std::fill(w.begin()+wide_at+left.size()+1,w.end(),L'y');
+        w[wide_at+left.size()+159]=0xd83d; w[wide_at+left.size()+160]=0xde00;
+        Check(snippet(Utf16(w,big),Encoding::Auto,left+std::wstring(159,L'y'),kChunk+2,kChunk+640),
+            "right context cap never returns half of a pair or scans the full file");
+    }
+    return failures ? 1 : 0;
+}
 }
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--literal-candidates") return CheckLiteralCandidates();
+    if (argc == 2 && std::string_view(argv[1]) == "--chunk-end-context") return CheckChunkEndContext();
     if (argc == 2 && std::string_view(argv[1]) == "--benchmark-small") return BenchmarkSmall(true);
     if (argc == 2 && std::string_view(argv[1]) == "--benchmark-small-fresh") return BenchmarkSmall(false);
     std::printf("ACP=%u; fixtures <= 2 MiB, deleted on close\n", GetACP());
@@ -363,6 +507,8 @@ int main(int argc, char** argv) {
         CloseHandle(original.file); original.file = INVALID_HANDLE_VALUE;
         DeleteFileW(moved_path.c_str());
     }
+    CheckChunkEndContext();
+    CheckLiteralCandidates();
     std::printf("failures=%d\n", failures);
     return failures ? 1 : 0;
 }

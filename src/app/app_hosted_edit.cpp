@@ -1253,7 +1253,7 @@ std::vector<ui::FluentMenuItem> BuildAddressBarContextMenu(const AppState& s) {
     const bool can_paste = IsClipboardFormatAvailable(CF_UNICODETEXT) != 0;
 
     std::vector<ui::FluentMenuItem> items;
-    items.reserve(3);
+    items.reserve(4);
 
     ui::FluentMenuItem edit;
     edit.command = kCmdEditAddress;
@@ -1279,7 +1279,16 @@ std::vector<ui::FluentMenuItem> BuildAddressBarContextMenu(const AppState& s) {
     paste.shortcut = app::ShownShortcut(L"Ctrl+V");
     paste.enabled = can_paste;
     paste.mnemonic = app::BuiltinMenuMnemonic(app::CmdPaste);
+    paste.separator_after = true;
     items.push_back(std::move(paste));
+
+    // The two bands drop the refresh button: F5 and this row remain.
+    ui::FluentMenuItem refresh;
+    refresh.command = app::CmdRefresh;
+    refresh.text = l10n::Get(l10n::StringId::Refresh);
+    refresh.glyph = L"\xE72C";
+    refresh.shortcut = app::ShownShortcut(L"F5");
+    items.push_back(std::move(refresh));
 
     return items;
 }
@@ -1301,6 +1310,9 @@ void ShowAddressBarContextMenu(AppState& s, POINT screen_pt) {
         ShowAddressEditor(s);
         if (s.hwndAddressEdit && IsWindowVisible(s.hwndAddressEdit))
             SendMessageW(s.hwndAddressEdit, WM_PASTE, 0, 0);
+        break;
+    case app::CmdRefresh:
+        DispatchMenuCommand(s, command);
         break;
     default:
         break;
@@ -1715,6 +1727,10 @@ static LRESULT RenameEditProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
         return 0;
     }
     if (s && HandleHostedEditMessage(*s, hwnd, msg, wParam, lParam, handled)) return handled;
+    // TranslateMessage queues a WM_CHAR for the key that just closed this editor.
+    // A single-line EDIT beeps on an unhandled Return or Escape, so swallow it
+    // the same way WorkspaceRenameEditProc does.
+    if (msg == WM_CHAR && (wParam == VK_RETURN || wParam == VK_ESCAPE)) return 0;
     switch (msg) {
     case WM_KEYDOWN:
         if (wParam == VK_RETURN) {

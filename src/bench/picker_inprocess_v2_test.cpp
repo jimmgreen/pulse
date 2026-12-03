@@ -307,6 +307,13 @@ struct State {
     bool large_combo = false;
     bool initial_empty = false, labels = false, labels_empty = false, multi = false, multi_close = false, open_missing = false, combo = false;
     bool list_ten = false;
+    // selection-echo: the caller echoes the selected file through SetFileName
+    // (Excel Insert Picture sends the stem on selection, then the leaf in FileOk).
+    bool selection_echo = false;
+    PulsePickerUiV2UpdateText update = nullptr;
+    std::wstring echo_file;
+    std::atomic<unsigned> echo_selection{0};
+    std::atomic<bool> echo_file_ok{false};
     std::wstring title, screenshot;
     std::thread driver;
     unsigned item_events=0,file_ok_events=0;
@@ -502,6 +509,31 @@ HRESULT WINAPI Callback(void* opaque, const PulsePickerUiV2Event* event) {
             if (state.startup_terminal == 2 && event->kind == PULSE_PICKER_UI_V2_EVENT_TYPE_CHANGED)
                 Check(PostMessageW(event->window, WM_CLOSE, 0, 0) != FALSE, "queue cancellation while real picker is still initializing");
             if (event->kind == PULSE_PICKER_UI_V2_EVENT_READY) { state.ready = true; return S_OK; }
+        }
+        if (state.selection_echo && event->kind == PULSE_PICKER_UI_V2_EVENT_SELECTION_CHANGED) {
+            std::vector<wchar_t> folder(32768), name(32768), selection(32768), candidate(32768);
+            PulsePickerUiV2Snapshot snapshot{}; snapshot.size = sizeof(snapshot);
+            snapshot.folder = {folder.data(), 32768, 0}; snapshot.filename = {name.data(), 32768, 0};
+            snapshot.selection = {selection.data(), 32768, 0}; snapshot.candidate = {candidate.data(), 32768, 0};
+            const HRESULT queried = state.api->Query(state.session, event->show_id, 0, &snapshot);
+            std::printf("SELECTION_ECHO selection_changed query=%08lX selection=%ls filename=%ls candidate=%ls\n",
+                static_cast<unsigned long>(queried), selection.data(), name.data(), candidate.data());
+            std::fflush(stdout);
+            if (queried == S_OK && state.echo_file == selection.data()) {
+                const std::wstring stem = std::filesystem::path(state.echo_file).stem().wstring();
+                Check(state.update(state.session, event->show_id, PULSE_PICKER_UI_V2_TEXT_FILENAME, Text(stem)) == S_OK,
+                    "caller stem echo through SetFileName accepted on selection");
+                ++state.echo_selection;
+            }
+            return S_OK;
+        }
+        if (state.selection_echo && event->kind == PULSE_PICKER_UI_V2_EVENT_FILE_OK) {
+            ++state.file_ok_events;
+            const std::wstring leaf = std::filesystem::path(state.echo_file).filename().wstring();
+            Check(state.update(state.session, event->show_id, PULSE_PICKER_UI_V2_TEXT_FILENAME, Text(leaf)) == S_OK,
+                "caller leaf echo through SetFileName accepted inside FileOk");
+            state.echo_file_ok = true;
+            return S_OK;
         }
         if (state.mask_sequence && (event->kind == PULSE_PICKER_UI_V2_EVENT_TYPE_CHANGED || event->kind == PULSE_PICKER_UI_V2_EVENT_FILE_OK)) {
             PulsePickerUiV2Snapshot snapshot{}; snapshot.size=sizeof(snapshot);
@@ -1005,6 +1037,29 @@ HRESULT WINAPI Callback(void* opaque, const PulsePickerUiV2Event* event) {
             });
             return S_OK;
         }
+        if (state.selection_echo) {
+            state.driver = std::thread([&state, window = event->window] {
+                if (!SetThreadDesktop(GetThreadDesktop(state.thread))) return;
+                DWORD_PTR ignored = 0;
+                const bool selected = SendMessageTimeoutW(window, WM_KEYDOWN, VK_HOME, 0, SMTO_ABORTIFHUNG, 2000, &ignored) != 0;
+                for (unsigned i = 0; i < 200 && !state.echo_selection.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                const bool echoed = state.echo_selection.load() != 0;
+                const bool submitted = selected && echoed && PostMessageW(window, WM_KEYDOWN, VK_RETURN, 0) != FALSE;
+                for (unsigned i = 0; i < 500 && submitted && !state.echo_file_ok.load() && IsWindow(window); ++i)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                std::printf("SELECTION_ECHO_DRIVER home=%u echoed=%u enter=%u file_ok=%u\n", selected ? 1u : 0u, echoed ? 1u : 0u,
+                    submitted ? 1u : 0u, state.echo_file_ok.load() ? 1u : 0u);
+                std::fflush(stdout);
+                state.driver_ok = submitted;
+                wchar_t typed[512]{};
+                if (const HWND edit = GetDlgItem(window, 102)) SendMessageTimeoutW(edit, WM_GETTEXT, 512, reinterpret_cast<LPARAM>(typed), SMTO_ABORTIFHUNG, 2000, &ignored);
+                std::printf("SELECTION_ECHO_DRIVER filename_edit=%ls\n", typed);
+                std::fflush(stdout);
+                // A lost selection shows "not found" and stays open: end the case as a failure.
+                if (!state.echo_file_ok.load() && IsWindow(window)) PostMessageW(window, WM_CLOSE, 0, 0);
+            });
+            return S_OK;
+        }
         if(state.multi || state.combo) {
             state.driver=std::thread([&state,window=event->window] {
                 if(!SetThreadDesktop(GetThreadDesktop(state.thread))) return;
@@ -1161,11 +1216,12 @@ int Run(const wchar_t* dll, const wchar_t* selected_case, bool interactive) {
     interactive = true;
 #endif
     const bool query = wcscmp(selected_case, L"query") == 0;
+    const bool selection_echo = wcscmp(selected_case, L"selection-echo") == 0;
     const bool reentrant = wcscmp(selected_case, L"reentrant-owner") == 0;
     const bool cross_cancel = wcscmp(selected_case, L"cross-thread-cancel") == 0;
     const bool cross_owner = cross_cancel || cross_accept || wcscmp(selected_case, L"cross-thread-owner") == 0;
     const bool close_ok = wcscmp(selected_case, L"close-ok") == 0;
-    if (!escape_case && !external_navigation && !mask_sequence && !startup_terminal && !startup_hidden && !startup_visibility && !values && !property_edit && !menus && !places && !extension_channel && !labels && !multi && !combo && !initial_empty && !prominent && !custom && !query && !close_ok && !reentrant && !cross_owner && wcscmp(selected_case, L"ready-close") != 0) return 2;
+    if (!escape_case && !external_navigation && !mask_sequence && !startup_terminal && !startup_hidden && !startup_visibility && !values && !property_edit && !menus && !places && !extension_channel && !labels && !multi && !combo && !initial_empty && !prominent && !custom && !query && !close_ok && !reentrant && !cross_owner && !selection_echo && wcscmp(selected_case, L"ready-close") != 0) return 2;
     if (!std::filesystem::path(dll).is_absolute()) return 2;
     Check(dpi.Available(), "required caller DPI APIs dynamically available");
     if (!dpi.Available()) return 1;
@@ -1215,6 +1271,7 @@ int Run(const wchar_t* dll, const wchar_t* selected_case, bool interactive) {
         if (large_combo && remote_provider)
             std::printf("REMOTE_CONTROL_ITEM_LIMIT=%u\n", remote_provider->max_control_items);
         Check(api_hr == S_OK && !GetModuleHandleW(L"PulsePickerUiProof.dll"), "remote provider without caller UI DLL");
+        const PulsePickerUiV2UpdateText update_text = remote_provider ? remote_provider->update_text : nullptr;
 #else
         module = LoadLibraryExW(dll, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
         Check(module != nullptr, "load explicit absolute UI DLL");
@@ -1222,6 +1279,8 @@ int Run(const wchar_t* dll, const wchar_t* selected_case, bool interactive) {
         const auto get = module ? reinterpret_cast<GetApi>(GetProcAddress(module, "PulsePickerUiGetApiV2")) : nullptr;
         PulsePickerUiV2Api api{};
         const HRESULT api_hr = get ? get(PULSE_PICKER_UI_V2_VERSION, sizeof(api), &api) : E_NOINTERFACE;
+        const PulsePickerUiV2UpdateText update_text = module ?
+            reinterpret_cast<PulsePickerUiV2UpdateText>(GetProcAddress(module, "PulsePickerUiUpdateTextV2")) : nullptr;
 #endif
         std::printf("API result=%08lX capabilities=%u; internal proof required_capabilities=0, NOT production certification\n",
             static_cast<unsigned long>(api_hr), api.capabilities);
@@ -1416,6 +1475,14 @@ int Run(const wchar_t* dll, const wchar_t* selected_case, bool interactive) {
                         config.access_policy=PULSE_PICKER_UI_V2_ACCESS_LOCAL_OPEN_V1;
                         config.open_options=PULSE_PICKER_UI_V2_OPEN_USE_DEFAULT_EXTENSION;config.default_extension=Text(open_extension);
                     }
+                    // Excel's first picture type starts with *.emf: a lost selection becomes "owned.emf".
+                    const std::wstring echo_label = L"All pictures", echo_pattern = L"*.emf;*.txt";
+                    PulsePickerUiV2Filter echo_filter{}; echo_filter.size = sizeof(echo_filter);
+                    echo_filter.label = Text(echo_label); echo_filter.pattern = Text(echo_pattern);
+                    if (selection_echo) {
+                        Check(update_text && (api.implemented_features & PULSE_PICKER_UI_V2_FEATURE_DYNAMIC_TEXT), "dynamic filename text negotiated");
+                        config.filters = &echo_filter; config.filter_count = 1;
+                    }
                     if(extension_channel) {
                         Check((api.implemented_features&PULSE_PICKER_UI_V2_FEATURE_OPEN_DEFAULT_EXTENSION)!=0,"Open extension feature negotiated");
                         config.default_extension=Text(open_extension);
@@ -1513,6 +1580,7 @@ int Run(const wchar_t* dll, const wchar_t* selected_case, bool interactive) {
                         if (computer) state.screenshot = (directory.parent_path() / (L"picker-computer-" + std::to_wstring(GetCurrentProcessId()) + L".png")).wstring();
                         state.list_ten=list_ten;state.folder_single=folder_single;state.labels=labels;state.labels_empty=labels_empty;state.multi=multi;state.multi_close=multi_close;state.open_missing=open_missing;state.combo=combo;state.large_combo=large_combo;state.title=labels_empty ? L"" : title;
                         if(labels) state.screenshot=(directory.parent_path()/(L"picker-labels-"+std::to_wstring(GetCurrentProcessId())+(labels_empty ? L"-empty.png" : L"-long.png"))).wstring();
+                        state.selection_echo = selection_echo; state.update = update_text; state.echo_file = file.wstring();
                         state.separators = separators;
                         state.caller_dpi = dpi.get_thread(); state.prominent = prominent; state.prominent_control = &prominent_controls[prominent_index]; state.prominent_parent = prominent_nested ? &prominent_controls[1] : nullptr;
                         if (separators) {
@@ -1613,6 +1681,10 @@ int Run(const wchar_t* dll, const wchar_t* selected_case, bool interactive) {
                                 Check(state.startup_changing == 2 && state.startup_changed == 0 && FAILED(shown) &&
                                     result.status != PULSE_PICKER_UI_V2_ACCEPTED, "real directory admission failure and rejected fallback produce explicit error");
                             Check(result.path.units == 0 && path[0] == 0, "failed initialization exposes no selected result");
+                        } else if (selection_echo) {
+                            Check(state.driver_ok && state.echo_selection.load() >= 1 && state.file_ok_events == 1 && shown == S_OK &&
+                                result.status == PULSE_PICKER_UI_V2_ACCEPTED && std::wstring(path.data()) == file.wstring(),
+                                "SetFileName echo of the selected file keeps the selection and accepts it through FileOk");
                         } else if(list_ten) {
                             Check(state.driver_ok && state.file_ok_events==1 && shown==S_OK && result.status==PULSE_PICKER_UI_V2_ACCEPTED && result.path_count==10,"ten JPG list selections accepted after real worker FileOk");
                             size_t at=0;bool exact=true;
@@ -1976,7 +2048,7 @@ int wmain(int argc, wchar_t** argv) {
         return failures ? 1 : 0;
     }
 
-    if (argc != 3 && !(argc == 4 && wcscmp(argv[3], L"--interactive") == 0)) { std::printf("Usage: picker_inprocess_v2_test ABSOLUTE_UI_DLL property-edit|property-mutate|property-scroll|menu-open|computer-navigate|places-navigate|startup-visibility|startup-folder-visibility|startup-folder-close|startup-folder-cancel|startup-folder-error|startup-hidden-wait|startup-hidden-restore|startup-hidden-hide|startup-hidden-minimize-sync|ready-close|cross-thread-owner|cross-thread-accept|cross-thread-cancel|close-ok|query|reentrant-owner|custom-update|custom-inspect|initial-empty|open-extension|open-mask-sequence|labels|labels-empty|combo-select|multi-accept|multi-close|open-missing [--interactive]\n"); return 2; }
+    if (argc != 3 && !(argc == 4 && wcscmp(argv[3], L"--interactive") == 0)) { std::printf("Usage: picker_inprocess_v2_test ABSOLUTE_UI_DLL property-edit|property-mutate|property-scroll|menu-open|computer-navigate|places-navigate|startup-visibility|startup-folder-visibility|startup-folder-close|startup-folder-cancel|startup-folder-error|startup-hidden-wait|startup-hidden-restore|startup-hidden-hide|startup-hidden-minimize-sync|ready-close|cross-thread-owner|cross-thread-accept|cross-thread-cancel|close-ok|query|reentrant-owner|custom-update|custom-inspect|initial-empty|open-extension|open-mask-sequence|labels|labels-empty|combo-select|multi-accept|multi-close|open-missing|selection-echo [--interactive]\n"); return 2; }
     HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!done) return 2;
     const DWORD watchdog_ms = wcscmp(argv[2], L"custom-inspect") == 0 ? 180000 : 30000;

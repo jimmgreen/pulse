@@ -17,7 +17,8 @@ enum {
     PULSE_VFS_CAP_READONLY = 1u << 3,
     PULSE_VFS_CAP_EXTRACT_ITEMS = 1u << 4, /* extract_items is set (desc->size >= PULSE_VFS_MOUNT_DESC_V2_SIZE) */
     PULSE_VFS_CAP_MODIFY = 1u << 5,        /* modify is set; the mount can change its own contents */
-    PULSE_VFS_ALL_CAPS = (1u << 6) - 1u
+    PULSE_VFS_CAP_SIDEBAR = 1u << 6,       /* show mount in the sidebar Drives section */
+    PULSE_VFS_ALL_CAPS = (1u << 7) - 1u
 };
 
 enum {

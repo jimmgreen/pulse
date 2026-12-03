@@ -12,8 +12,9 @@ struct ContentTaskCache {
 };
 using ContentTaskReader = std::function<bool(const std::wstring &, uint64_t, std::wstring &, uint64_t &, DWORD *,
                                              text::Encoding, const std::function<bool()> &)>;
-// Callbacks run only on the calling thread. No content is retained after return.
+// Callbacks run only on the calling thread. Only the optional session cache retains complete bodies.
 bool RunContentTaskSupplement(const ContentIndexConfig &, const ContentSearchRequest &, const std::atomic<bool> &,
                               const ContentTaskCache &, ContentSearchProgress, size_t initial_hits,
-                              ContentBatchCallback, ContentTaskReader reader = {}, ContentTiming* timing = nullptr);
+                              ContentBatchCallback, ContentTaskReader reader = {}, ContentTiming* timing = nullptr,
+                              ContentSessionOfficeCache* session_office = nullptr);
 } // namespace pulse::index

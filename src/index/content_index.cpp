@@ -3,6 +3,7 @@
 #include "../fs/cloud_state.h"
 #include "content_config_storage.h"
 #include "content_task_search.h"
+#include "content_task_cache_coverage.h"
 #include "content_index.h"
 #include "search_trace.h"
 #include "index_feed.h"
@@ -229,22 +230,33 @@ bool Accessible(const std::wstring& path) {
     if (h == INVALID_HANDLE_VALUE) return false;
     CloseHandle(h); return true;
 }
-std::wstring FileVersion(const std::wstring& path) {
-    HANDLE h = CreateFileW(LongPath(path).c_str(), FILE_READ_ATTRIBUTES,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+bool ExtractedPath(std::wstring_view path) {
+    const auto dot = path.find_last_of(L'.');
+    return dot != path.npos && IsExtractedDocumentExtension(path.substr(dot));
+}
+std::wstring ProbeFileVersion(const std::wstring& path, bool extracted, uint64_t* size, uint64_t* modified) {
+    // Reading attributes alone can succeed on a document whose body is no
+    // longer readable. Check data access without reading or hydrating it.
+    HANDLE h = CreateFileW(LongPath(path).c_str(), FILE_READ_ATTRIBUTES | (extracted ? FILE_READ_DATA : 0),
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return {};
     BY_HANDLE_FILE_INFORMATION id{}; FILE_BASIC_INFO basic{};
     const bool ok = GetFileInformationByHandle(h, &id) && GetFileInformationByHandleEx(h, FileBasicInfo, &basic, sizeof(basic));
     CloseHandle(h);
-    if (!ok) return {};
+    if (!ok || (id.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE |
+        FILE_ATTRIBUTE_REPARSE_POINT | ::pulse::fs::kCloudPlaceholderAttrs))) return {};
+    if (size) *size = (uint64_t(id.nFileSizeHigh) << 32) | id.nFileSizeLow;
+    if (modified) *modified = static_cast<uint64_t>(basic.LastWriteTime.QuadPart);
     auto version = std::to_wstring(id.dwVolumeSerialNumber) + L":" + std::to_wstring(id.nFileIndexHigh) + L":" +
         std::to_wstring(id.nFileIndexLow) + L":" + std::to_wstring(basic.ChangeTime.QuadPart);
-    const auto dot = path.find_last_of(L'.');
     // Re-extract documents cached by older parsers, including empty Office
     // bodies, without rebuilding unrelated text or user settings.
-    if (dot != std::wstring::npos && IsExtractedDocumentExtension(std::wstring_view(path).substr(dot)))
-        version += L":extract2";
+    if (extracted) version += L":extract2";
     return version;
+}
+std::wstring FileVersion(const std::wstring& path) {
+    return ProbeFileVersion(path, ExtractedPath(path), nullptr, nullptr);
 }
 unsigned DiskReaders(const std::wstring& path) {
     const auto volume = L"\\\\.\\" + path.substr(0, 2);
@@ -398,6 +410,7 @@ struct ContentIndex::Impl {
     std::map<std::wstring, Change> changes;
     struct Retry { Change change; ULONGLONG due = 0; unsigned attempts = 0; };
     std::map<std::wstring, Retry> retries;
+    std::shared_ptr<ContentSessionOfficeCache> session_office;
     const ContentAgentMode mode;
     const bool read_only;
     explicit Impl(std::wstring value, ContentAgentMode selected) : path(value.empty() ? DatabasePath() : std::move(value)), mode(selected), read_only(selected != ContentAgentMode::LegacyWriter) {
@@ -1320,21 +1333,58 @@ bool ContentIndex::SearchCached(const ContentSearchRequest& r, const std::atomic
         struct PendingMatch { std::future<QueryMatch> result; size_t bytes = 0; uint64_t file_bytes = 0; };
         std::deque<PendingMatch> pending;
         size_t pending_bytes = 0, checked_bodies = 0;
+        constexpr size_t kQueuedBodyBytes = 8 * 1024 * 1024;
+        Statement hit_version(db, "SELECT version FROM documents WHERE id=?1");
+        size_t pending_hits = 0;
         auto publish = [&] {
+            // The database snapshot is consistent, but its original Office
+            // files may have been removed, replaced or made unreadable. Check
+            // only actual hits, at batch delivery (after parallel matching).
+            // SearchTask validates its own snapshot against live files.
+            const auto discard = [&](ContentHit& hit) {
+                if (hit.removed) return false;
+                if (!snapshot && ExtractedPath(hit.path)) {
+                    uint64_t size = 0, modified = 0;
+                    const auto version = ProbeFileVersion(hit.path, true, &size, &modified);
+                    bool fresh = false;
+                    if (!version.empty() && size == hit.size && modified == hit.modified && hit_version.p) {
+                        sqlite3_reset(hit_version.p);
+                        hit_version.Int(1, hit.file_id);
+                        fresh = sqlite3_step(hit_version.p) == SQLITE_ROW && version == Column(hit_version.p, 0);
+                    }
+                    if (!fresh) {
+                        if (!progress.delta) return true;
+                        ContentHit removed; removed.path = std::move(hit.path); removed.removed = true;
+                        hit = std::move(removed);
+                        return false;
+                    }
+                }
+                if (r.maximum_hits && total >= r.maximum_hits) { progress.truncated = true; return true; }
+                ++total;
+                return false;
+            };
+            size_t kept = 0;
+            for (size_t i = 0; i < batch.size(); ++i) {
+                if (discard(batch[i])) continue;
+                if (kept != i) batch[kept] = std::move(batch[i]);
+                ++kept;
+            }
+            batch.resize(kept);
+            pending_hits = 0;
             const bool accepted = callback(progress, std::move(batch));
-            batch.clear(); last_update = GetTickCount64(); return accepted;
+            batch.clear(); last_update = GetTickCount64(); return accepted && !progress.truncated;
         };
         auto complete = [&](QueryMatch result, uint64_t file_bytes) {
             ++progress.scanned_files; progress.scanned_bytes += file_bytes;
             match_ticks += result.ticks;
             if (cancel.load()) return false;
             if (result.hit) {
-                if (r.maximum_hits && total >= r.maximum_hits) { progress.truncated = true; return false; }
-                ++total;
+                ++pending_hits;
                 if (progress.delta) batch.back() = std::move(*result.hit);
                 else batch.push_back(std::move(*result.hit));
             }
-            return !((result.hit && total == 1) || batch.size() >= 64 || GetTickCount64() - last_update >= 100) || publish();
+            return !((result.hit && !total) || (r.maximum_hits && total + pending_hits > r.maximum_hits) ||
+                batch.size() >= 64 || GetTickCount64() - last_update >= 100) || publish();
         };
         auto consume = [&] {
             while (pending.front().result.wait_for(std::chrono::milliseconds(25)) != std::future_status::ready) {
@@ -1351,8 +1401,7 @@ bool ContentIndex::SearchCached(const ContentSearchRequest& r, const std::atomic
             // Flush partial results even when later candidates do not match.
             const auto now = GetTickCount64();
             if (now - last_update >= 100) {
-                if (!callback(progress, std::move(batch))) { ok = false; break; }
-                batch.clear(); last_update = now;
+                if (!publish()) { ok = false; break; }
             }
             const auto path = Column(candidates.p, 0);
             bool body_pending = false;
@@ -1388,17 +1437,17 @@ bool ContentIndex::SearchCached(const ContentSearchRequest& r, const std::atomic
             const auto* text = reinterpret_cast<const char*>(sqlite3_column_text(cached.p, 0));
             const auto text_bytes = static_cast<size_t>(sqlite3_column_bytes(cached.p, 0));
             fetch_ticks += clock() - fetch_start;
-            while (!pending.empty() && (pending.size() >= 8 || pending_bytes + text_bytes > 8 * 1024 * 1024)) {
+            while (!pending.empty() && (pending.size() >= 8 || pending_bytes + text_bytes > kQueuedBodyBytes)) {
                 if (!consume()) { ok = false; break; }
             }
             if (!ok) break;
-            std::string body(text ? text : "", text_bytes);
+            const std::string_view row(text ? text : "", text_bytes);
             body_pending = true;
             const bool parallel = !progress.delta && checked_bodies != 0 && text_bytes >= 32768;
             if (parallel && !workers) workers = std::make_unique<QueryMatchWorkers>();
             const auto* cancellation = parallel ? &workers->cancelled : &cancel;
             const auto id = static_cast<uint64_t>(sqlite3_column_int64(candidates.p, 4));
-            auto match = [&, path, size, modified, id, body = std::move(body), cancellation] {
+            auto match = [&, path, size, modified, id, cancellation](std::string_view body) {
                 QueryMatch result; const auto start = clock();
                 if (!cancellation->load()) {
                     const auto decoded = Wide(body.data(), static_cast<int>(body.size()));
@@ -1412,13 +1461,26 @@ bool ContentIndex::SearchCached(const ContentSearchRequest& r, const std::atomic
             };
             ++checked_bodies;
             if (parallel) {
+                // A body that fills the budget cannot overlap another queued body.
+                // Keep this SQLite row alive until its worker is done. On cancellation
+                // or an exception, workers join before the cached statement is destroyed.
+                const bool borrow = text_bytes >= kQueuedBodyBytes;
+                std::packaged_task<QueryMatch()> job;
+                if (borrow) {
+                    job = std::packaged_task<QueryMatch()>([match = std::move(match), row] { return match(row); });
+                } else {
+                    job = std::packaged_task<QueryMatch()>([match = std::move(match), owned = std::string(row)] {
+                        return match(owned);
+                    });
+                }
                 pending_bytes += text_bytes;
-                pending.push_back({workers->Submit(std::packaged_task<QueryMatch()>(std::move(match))), text_bytes, size});
+                pending.push_back({workers->Submit(std::move(job)), text_bytes, size});
+                if (borrow && !consume()) { ok = false; break; }
             } else {
                 // Drain preceding jobs before synchronous rows to retain the
                 // database's global sort order, including mixed-size files.
                 while (!pending.empty()) { if (!consume()) { ok = false; break; } }
-                if (!ok || !complete(match(), size)) { ok = false; break; }
+                if (!ok || !complete(match(row), size)) { ok = false; break; }
             }
         }
         while (ok && !cancel.load() && !pending.empty()) { if (!consume()) ok = false; }
@@ -1427,7 +1489,7 @@ bool ContentIndex::SearchCached(const ContentSearchRequest& r, const std::atomic
         workers.reset();
         if (progress.truncated) ok = true;
         if (!candidates.p || (rc != SQLITE_ROW && rc != SQLITE_DONE && !cancel.load())) { progress.error = ERROR_DATABASE_FAILURE; ok = false; }
-        if (!batch.empty() && ok) ok = callback(progress, std::move(batch));
+        if (ok && !batch.empty()) ok = publish() || progress.truncated;
         LARGE_INTEGER frequency{}; QueryPerformanceFrequency(&frequency);
         TraceSearch("content_candidate_us", static_cast<uint64_t>(candidate_ticks * 1000000 / frequency.QuadPart));
         TraceSearch("content_fetch_us", static_cast<uint64_t>(fetch_ticks * 1000000 / frequency.QuadPart));
@@ -1442,11 +1504,15 @@ bool ContentIndex::SearchCached(const ContentSearchRequest& r, const std::atomic
     if (cancel.load()) { progress.error = ERROR_CANCELLED; ok = false; }
     callback(progress, {}); return ok;
 }
+void ContentIndex::BindSessionOfficeCache(std::shared_ptr<ContentSessionOfficeCache> cache) {
+    if (impl_->mode == ContentAgentMode::Instant) impl_->session_office = std::move(cache);
+}
 bool ContentIndex::SearchTask(const ContentSearchRequest& request, const std::atomic<bool>& cancel, ContentBatchCallback callback) {
     if (request.after_revision || request.mode != ContentSearchMode::Content) return Search(request, cancel, std::move(callback));
     ContentTiming timing(request.generation);
     const auto cache_started = ContentTiming::NowMicros();
     const auto config = Configuration();
+    ContentTaskCacheCoverage coverage(config, request);
     struct Version { uint64_t size = 0, modified = 0; std::wstring value; };
     std::map<std::wstring, Version> versions;
     std::mutex versions_mutex;
@@ -1499,29 +1565,21 @@ bool ContentIndex::SearchTask(const ContentSearchRequest& request, const std::at
     // Changed-file tasks already have a bounded candidate list. Reading the
     // full old cache before filtering those paths made every delta pay the
     // startup cost of a whole search. Read those live files directly instead.
-    bool compatible_cache = false;
-    {
-        sqlite3* cache_db = nullptr;
-        if (Open(impl_->path, &cache_db, true)) {
-            const auto cached_config = ReadConfig(cache_db);
-            compatible_cache = cached_config.default_encoding == config.default_encoding &&
-                std::all_of(config.roots.begin(), config.roots.end(), [&](const auto& root) {
-                    return std::any_of(cached_config.roots.begin(), cached_config.roots.end(), [&](const auto& cached) {
-                        return Same(root.path, cached.path) && root.encoding == cached.encoding;
-                    });
-                });
-            sqlite3_close(cache_db);
-        }
-    }
-    if (request.candidate_paths.empty() && compatible_cache) try {
-        read_slot = std::make_unique<ReadSlot>(impl_->path, &cancel);
+    if (request.candidate_paths.empty()) try {
         sqlite3* db = nullptr;
         struct Close { sqlite3*& db; ~Close() { if (db) { Exec(db,"ROLLBACK"); sqlite3_close(db); } } } close{db};
         bool prefetch_negatives = false;
-        if (!read_slot->acquired || !Open(impl_->path, &db, true) || !Exec(db,"BEGIN")) {
+        const bool opened = Open(impl_->path, &db, true);
+        if (opened) read_slot = std::make_unique<ReadSlot>(impl_->path, &cancel);
+        if (!opened || !read_slot->acquired || !Exec(db,"BEGIN")) {
             // A first-run instant search does not need a persistent body cache.
-            progress.error = cancel ? ERROR_CANCELLED : impl_->mode == ContentAgentMode::Instant ? ERROR_SUCCESS : ERROR_DATABASE_FAILURE;
+            progress.error = cancel ? ERROR_CANCELLED : !opened || impl_->mode == ContentAgentMode::Instant ? ERROR_SUCCESS : ERROR_DATABASE_FAILURE;
         } else {
+            // Root encodings, row ownership, hits and negatives must describe
+            // the same read transaction even if the writer changes coverage.
+            coverage.Load(ReadConfig(db));
+        }
+        if (!coverage.Indexed().empty()) {
             // Only this snapshot opts into a bounded read-only mapping.
             MEMORYSTATUSEX memory{sizeof(memory)};
             const uint64_t mapping_budget = GlobalMemoryStatusEx(&memory)
@@ -1536,12 +1594,15 @@ bool ContentIndex::SearchTask(const ContentSearchRequest& request, const std::at
             sqlite3_progress_handler(db, 512, [](void* value) { return static_cast<const std::atomic<bool>*>(value)->load() ? 1 : 0; }, const_cast<std::atomic<bool>*>(&cancel));
             // Positive results are validated and delivered before optional
             // negative-version metadata traverses body overflow pages.
-            Statement hit_version(db, "SELECT size,modified,version FROM documents WHERE path=?1");
+            Statement hit_version(db, "SELECT size,modified,version,root FROM documents WHERE path=?1");
             bool metadata_ok = hit_version.p != nullptr;
             if (metadata_ok) {
                 auto cached_request = request;
                 // Stale hits discarded below must not consume the caller's cap.
                 cached_request.maximum_hits = 0;
+                if (request.recursive) cached_request.roots = coverage.QueryRoots();
+                cached_request.maximum_file_bytes = (std::min)(config.maximum_file_bytes, request.maximum_file_bytes);
+                cached_request.maximum_document_bytes = (std::min)(config.maximum_document_bytes, request.maximum_document_bytes);
                 const bool queried = SearchCached(cached_request, cancel, [&](const auto& state, auto batch) {
                     if (!accepted) return false;
                     progress = state; progress.done = false; progress.total_files = 0;
@@ -1552,19 +1613,17 @@ bool ContentIndex::SearchTask(const ContentSearchRequest& request, const std::at
                         cached_positive_paths.insert(ContentScopeKey(hit.path));
                         if (excluded(hit.path) || std::none_of(config.roots.begin(), config.roots.end(),
                             [&](const auto& root) { return Under(hit.path, root.path); })) continue;
-                        WIN32_FILE_ATTRIBUTE_DATA data{};
-                        if (!GetFileAttributesExW(LongPath(hit.path).c_str(),GetFileExInfoStandard,&data) ||
-                            (data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DEVICE|::pulse::fs::kCloudPlaceholderAttrs))) continue;
-                        const uint64_t size=(uint64_t(data.nFileSizeHigh)<<32)|data.nFileSizeLow;
                         sqlite3_reset(hit_version.p);
                         hit_version.Text(1, hit.path);
-                        if (sqlite3_step(hit_version.p) != SQLITE_ROW) continue;
-                        const auto version = FileVersion(hit.path);
+                        if (sqlite3_step(hit_version.p) != SQLITE_ROW ||
+                            !coverage.Allows(ContentScopeKey(hit.path), Column(hit_version.p, 3))) continue;
+                        uint64_t size = 0, modified = 0;
+                        const auto version = ProbeFileVersion(hit.path, ExtractedPath(hit.path), &size, &modified);
                         if (version.empty() || size != static_cast<uint64_t>(sqlite3_column_int64(hit_version.p, 0)) ||
-                            Stamp(data.ftLastWriteTime) != static_cast<uint64_t>(sqlite3_column_int64(hit_version.p, 1)) ||
+                            modified != static_cast<uint64_t>(sqlite3_column_int64(hit_version.p, 1)) ||
                             version != Column(hit_version.p, 2)) continue;
                         if (request.maximum_hits && hits >= request.maximum_hits) { progress.truncated=true; break; }
-                        versions.emplace(ContentScopeKey(hit.path), Version{size, Stamp(data.ftLastWriteTime), version});
+                        versions.emplace(ContentScopeKey(hit.path), Version{size, modified, version});
                         hit.file_id = 0;
                         ++hits;
                         if (request.maximum_hits && hits >= request.maximum_hits) progress.truncated = true;
@@ -1598,15 +1657,20 @@ bool ContentIndex::SearchTask(const ContentSearchRequest& request, const std::at
                 prefetch.worker = std::thread([&, database = db] {
                     const auto started = ContentTiming::NowMicros();
                     try {
-                        Statement rows(database, "SELECT path,size,modified,version FROM documents");
-                        while (!prefetch.stop && !cancel && rows.p && sqlite3_step(rows.p) == SQLITE_ROW) {
-                            const auto key = ContentScopeKey(Column(rows.p, 0));
-                            if (cached_positive_paths.contains(key)) continue;
-                            Version value{static_cast<uint64_t>(sqlite3_column_int64(rows.p, 1)),
-                                static_cast<uint64_t>(sqlite3_column_int64(rows.p, 2)), Column(rows.p, 3)};
-                            if (value.value.empty()) continue;
-                            std::lock_guard lock(versions_mutex);
-                            versions.emplace(key, std::move(value));
+                        Statement rows(database, "SELECT path,size,modified,version FROM documents WHERE root=?1");
+                        for (const auto& root : coverage.Indexed()) {
+                            if (prefetch.stop || cancel || !rows.p) break;
+                            sqlite3_reset(rows.p);
+                            rows.Text(1, root.stored);
+                            while (!prefetch.stop && !cancel && sqlite3_step(rows.p) == SQLITE_ROW) {
+                                const auto key = ContentScopeKey(Column(rows.p, 0));
+                                if (cached_positive_paths.contains(key) || !coverage.Allows(key, root)) continue;
+                                Version value{static_cast<uint64_t>(sqlite3_column_int64(rows.p, 1)),
+                                    static_cast<uint64_t>(sqlite3_column_int64(rows.p, 2)), Column(rows.p, 3)};
+                                if (value.value.empty()) continue;
+                                std::lock_guard lock(versions_mutex);
+                                versions.emplace(key, std::move(value));
+                            }
                         }
                     } catch (...) { /* Optional metadata: unprepared paths are scanned. */ }
                     {
@@ -1635,7 +1699,7 @@ bool ContentIndex::SearchTask(const ContentSearchRequest& request, const std::at
         deliver(progress,{}); return !cancel;
     }
     ContentTaskCache cache{FileVersion, excluded, fresh, true};
-    const bool completed = RunContentTaskSupplement(config,request,cancel,cache,progress,hits,deliver, {}, &timing);
+    const bool completed = RunContentTaskSupplement(config,request,cancel,cache,progress,hits,deliver, {}, &timing, impl_->session_office.get());
     return completed && accepted;
 }
 } // namespace pulse::index

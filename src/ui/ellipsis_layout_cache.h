@@ -1,6 +1,7 @@
 #pragma once
 #include "ui_compositor.h"
 #include "typography.h"
+#include "tabular_digits.h"
 #include <list>
 #include <unordered_map>
 #include <string>
@@ -47,6 +48,7 @@ inline IDWriteTextLayout* CachedEllipsisLayout(IDWriteFactory* factory,IDWriteTe
     }
     ComPtr<IDWriteTextLayout> layout;
     if(FAILED(factory->CreateTextLayout(text.data(),static_cast<UINT32>(text.size()),format,width,height,&layout)))return nullptr;
+    typography::ApplyTabularDigits(factory, layout.get(), text);
     layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER,0,0};ComPtr<IDWriteInlineObject> sign;
     if(SUCCEEDED(factory->CreateEllipsisTrimmingSign(layout.get(),&sign)))layout->SetTrimming(&trimming,sign.get());

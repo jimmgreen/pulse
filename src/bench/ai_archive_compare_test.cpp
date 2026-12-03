@@ -6,9 +6,12 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -23,6 +26,72 @@ void Check(bool ok, const char* name) {
         ++g_fail;
         std::fprintf(stderr, "[FAIL] %s\n", name);
     }
+}
+
+// A hand-made ZIP (stored entries) for names and kinds no writer of ours
+// produces: Zip-Slip, device names, duplicates, a Unix symlink, encryption.
+struct RawEntry {
+    std::string name;
+    std::string data;
+    uint16_t flags = 0;          // bit 0: encrypted
+    uint16_t made_by = 20;       // host in the high byte (3: Unix)
+    uint32_t external = 0;
+};
+
+uint32_t Crc32(const std::string& d) {
+    uint32_t c = 0xFFFFFFFFu;
+    for (unsigned char b : d) {
+        c ^= b;
+        for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+    }
+    return ~c;
+}
+
+void Put16(std::string& o, uint32_t v) { o.push_back(char(v & 0xFF)); o.push_back(char((v >> 8) & 0xFF)); }
+void Put32(std::string& o, uint32_t v) { Put16(o, v & 0xFFFF); Put16(o, v >> 16); }
+
+constexpr uint32_t kDosTime = (3u << 11) | (4u << 5) | 3u;                 // 03:04:06
+constexpr uint32_t kDosDate = ((2024u - 1980u) << 9) | (1u << 5) | 2u;    // 2024-01-02
+
+bool WriteRawZip(const std::wstring& path, const std::vector<RawEntry>& entries) {
+    std::string out, cd;
+    for (const RawEntry& e : entries) {
+        const uint32_t offset = static_cast<uint32_t>(out.size());
+        const uint32_t crc = Crc32(e.data), size = static_cast<uint32_t>(e.data.size());
+        Put32(out, 0x04034b50); Put16(out, 20); Put16(out, e.flags); Put16(out, 0);
+        Put16(out, kDosTime); Put16(out, kDosDate); Put32(out, crc); Put32(out, size); Put32(out, size);
+        Put16(out, static_cast<uint32_t>(e.name.size())); Put16(out, 0);
+        out += e.name;
+        out += e.data;
+        Put32(cd, 0x02014b50); Put16(cd, e.made_by); Put16(cd, 20); Put16(cd, e.flags); Put16(cd, 0);
+        Put16(cd, kDosTime); Put16(cd, kDosDate); Put32(cd, crc); Put32(cd, size); Put32(cd, size);
+        Put16(cd, static_cast<uint32_t>(e.name.size())); Put16(cd, 0); Put16(cd, 0); Put16(cd, 0); Put16(cd, 0);
+        Put32(cd, e.external); Put32(cd, offset);
+        cd += e.name;
+    }
+    const uint32_t cd_offset = static_cast<uint32_t>(out.size());
+    out += cd;
+    Put32(out, 0x06054b50); Put16(out, 0); Put16(out, 0);
+    Put16(out, static_cast<uint32_t>(entries.size())); Put16(out, static_cast<uint32_t>(entries.size()));
+    Put32(out, static_cast<uint32_t>(cd.size())); Put32(out, cd_offset); Put16(out, 0);
+    std::ofstream f(path, std::ios::binary);
+    f.write(out.data(), static_cast<std::streamsize>(out.size()));
+    return static_cast<bool>(f);
+}
+
+std::string ReadBytes(const std::filesystem::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+}
+
+bool HasDosStamp(const std::filesystem::path& p) {
+    WIN32_FILE_ATTRIBUTE_DATA d{};
+    SYSTEMTIME utc{}, local{};
+    if (!GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &d) || !FileTimeToSystemTime(&d.ftLastWriteTime, &utc) ||
+        !SystemTimeToTzSpecificLocalTime(nullptr, &utc, &local))
+        return false;
+    return local.wYear == 2024 && local.wMonth == 1 && local.wDay == 2 && local.wHour == 3 && local.wMinute == 4 &&
+           local.wSecond == 6;
 }
 
 void SetFileTimeOffsetSeconds(const std::wstring& path, int64_t delta_sec) {
@@ -128,6 +197,65 @@ int main() {
         Check(er3.ok && er3.extracted_files == 1, "Selective extract writes only requested entry");
         Check(fs::exists(sel_dir / L"readme.txt") && !fs::exists(sel_dir / L"sub"),
               "Selective extract skips unselected entries");
+    }
+
+    // 2b. Hostile and odd entries.
+    {
+        const fs::path odd_zip = root / L"odd.zip";
+        const std::vector<RawEntry> odd = {
+            {"ok.txt", "hello", 0, 20, 0},
+            {"../evil.txt", "escape", 0, 20, 0},
+            {"a/CON.txt", "device", 0, 20, 0},
+            {"dup.txt", "one", 0, 20, 0},
+            {"Dup.txt", "two", 0, 20, 0},
+            {"link", "ok.txt", 0, 0x0314, 0120777u << 16},
+            {"dir/", "", 0, 20, 0x10},
+            {"dir/in.txt", "inside", 0, 20, 0},
+        };
+        Check(WriteRawZip(odd_zip.wstring(), odd), "Write hand-made odd.zip");
+        const fs::path odd_dir = root / L"out_odd";
+        const ArchiveExtractResult r = ExtractArchive(odd_zip.wstring(), odd_dir.wstring(), {}, cancelled);
+        Check(r.ok && r.extracted_files == 4 && r.extracted_dirs == 1 && r.skipped_unsafe == 3,
+              "Odd zip: 4 files, 1 folder, Zip-Slip + device name + symlink skipped");
+        Check(ReadBytes(odd_dir / L"ok.txt") == "hello" && ReadBytes(odd_dir / L"dup.txt") == "one" &&
+                  ReadBytes(odd_dir / L"Dup (2).txt") == "two" && ReadBytes(odd_dir / L"dir" / L"in.txt") == "inside",
+              "Odd zip: contents; a name differing only in case becomes (2)");
+        Check(!fs::exists(root / L"evil.txt") && !fs::exists(odd_dir / L"link") && !fs::exists(odd_dir / L"a"),
+              "Odd zip: nothing outside the destination, no symlink, no device-name file");
+        Check(HasDosStamp(odd_dir / L"ok.txt") && HasDosStamp(odd_dir / L"dir" / L"in.txt"),
+              "Odd zip: MS-DOS time stamps read as local time");
+        const std::vector<std::wstring> tops = {L"ok.txt", L"dup.txt", L"Dup (2).txt", L"dir"};
+        Check(r.top_level_created == tops, "Odd zip: top-level names as created, in order");
+
+        // An encrypted member: the Rust reader hands the archive to libarchive.
+        const fs::path enc_zip = root / L"enc.zip";
+        Check(WriteRawZip(enc_zip.wstring(), {{"plain.txt", "plain", 0, 20, 0},
+                                              {"secret.txt", std::string(12, '\x5a') + "cipher", 1, 20, 0}}),
+              "Write hand-made enc.zip");
+        const fs::path enc_dir = root / L"out_enc";
+        const ArchiveExtractResult re = ExtractArchive(enc_zip.wstring(), enc_dir.wstring(), {}, cancelled);
+        Check(!re.ok && re.error_code == "encrypted" && !fs::exists(enc_dir / L"secret.txt"),
+              "Encrypted member -> encrypted, no partial file");
+
+        // A damaged member (CRC no longer matches) fails and leaves no file.
+        const fs::path bad_zip = root / L"bad.zip";
+        Check(WriteRawZip(bad_zip.wstring(), {{"good.txt", "fine", 0, 20, 0}}), "Write bad.zip");
+        {
+            std::string bytes = ReadBytes(bad_zip);
+            const size_t at = bytes.find("fine");
+            if (at != std::string::npos) bytes[at] = 'F';
+            std::ofstream(bad_zip, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        }
+        const fs::path bad_dir = root / L"out_bad";
+        const ArchiveExtractResult rb = ExtractArchive(bad_zip.wstring(), bad_dir.wstring(), {}, cancelled);
+        Check(!rb.ok && !fs::exists(bad_dir / L"good.txt"), "CRC mismatch -> failure, no file left");
+
+        // A cancelled extraction writes nothing.
+        std::atomic<bool> stop{true};
+        const fs::path cancel_dir = root / L"out_cancel";
+        const ArchiveExtractResult rc = ExtractArchive(odd_zip.wstring(), cancel_dir.wstring(), {}, stop);
+        Check(!rc.ok && rc.error_code == "cancelled" && !fs::exists(cancel_dir / L"ok.txt"),
+              "Cancelled before start -> cancelled, nothing written");
     }
 
     // 3. Folder compare covering all 6 categories

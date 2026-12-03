@@ -455,9 +455,13 @@ int wmain() {
             Check(r.response.kind != ipc::PreviewContentKind::Bitmap && r.error == L"image-pack-missing",
                   "host: exr without the pack names the pack");
             r = {};
-            host.Request(qoi.wstring(), r, MAXDWORD, 256, ipc::PreviewRequestKind::Content, ipc::kPreviewRequestFlagGrid);
-            Check(r.response.kind != ipc::PreviewContentKind::Bitmap && r.error != L"image-pack-missing",
-                  "host: grid thumbnails without the pack stay quiet");
+            Check(host.Request(exr.wstring(), r, MAXDWORD, 256, ipc::PreviewRequestKind::Content, ipc::kPreviewRequestFlagGrid) &&
+                  r.response.kind != ipc::PreviewContentKind::Bitmap && r.error != L"image-pack-missing",
+                  "host: pack-only EXR grid thumbnail without the pack stays quiet");
+            r = {};
+            Check(host.Request(qoi.wstring(), r, MAXDWORD, 256, ipc::PreviewRequestKind::Content, ipc::kPreviewRequestFlagGrid) &&
+                  r.response.kind == ipc::PreviewContentKind::Bitmap && r.response.width == 256 && !r.pixels.empty(),
+                  "host: native QOI grid thumbnail does not depend on the image pack");
             r = {};
             Check(host.Request(big_png.wstring(), r, MAXDWORD, 256, ipc::PreviewRequestKind::Content,
                                ipc::kPreviewRequestFlagGrid) &&

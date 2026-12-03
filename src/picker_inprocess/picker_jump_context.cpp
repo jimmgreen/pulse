@@ -12,6 +12,7 @@
 #include "../common/utf8_file.h"
 #include "../common/path_utils.h"
 #include "../common/display_path.h"
+#include "../common/picker_user_storage.h"
 #include <filesystem>
 #include <condition_variable>
 #include <exdisp.h>
@@ -327,6 +328,33 @@ std::wstring VisitDate(int64_t seconds, int64_t now = app::JumpHistory::Now()) {
     if (!GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_SHORTDATE, &date, nullptr, text, 96, nullptr)) return {};
     return text;
 }
+// The places this program and Pulse already know that answer `query`, the same
+// candidates the jump bar ranks: this program's history (most used first), then
+// every Pulse folder that is not an open tab (those come as chips). Pinned ones
+// are favorites; the rest are Pulse's recent folders, tagged as such. Memory only.
+std::vector<ui::PickerJumpResult> LocalJumpResults(const std::vector<ui::PickerRecentPlace>& recent,
+    const picker_places::Snapshot& shared, const std::wstring& query) {
+    std::vector<app::JumpCandidate> candidates;
+    std::vector<int> groups;
+    std::vector<bool> pulse_recent;
+    const auto add = [&](const std::wstring& path, const std::wstring& label, int group, bool pulse) {
+        if (path.empty()) return;
+        for (const auto& known : candidates) if (ui::SamePickerPath(known.path, path)) return;
+        candidates.push_back({path, label}); groups.push_back(group); pulse_recent.push_back(pulse);
+    };
+    for (const auto& entry : recent) add(entry.path, entry.label, 1, false);
+    for (const auto& entry : shared.folders) {
+        if (entry.open && !entry.pinned) continue;
+        picker_user_storage::Path parsed;
+        if (!picker_user_storage::Parse(entry.path, parsed)) continue;
+        add(parsed.value, entry.label, entry.pinned ? 2 : 1, !entry.pinned);
+    }
+    std::vector<ui::PickerJumpResult> out;
+    for (size_t at : app::RankJumpFolders(candidates, query, shared.jump_policy_available && shared.pinyin, 24))
+        out.push_back({candidates[at].path, candidates[at].label,
+            pulse_recent[at] ? l10n::Get(l10n::StringId::PickerJumpPulseRecent) : std::wstring(), groups[at], false});
+    return out;
+}
 std::wstring AppCaption(l10n::StringId id, const std::wstring& name) {
     std::wstring text = l10n::Get(id);
     const auto at = text.find(L"{name}");
@@ -492,14 +520,10 @@ JumpContext::JumpContext(DWORD process_id, int mode, JumpContextOptions options)
                         generation = wanted; active_query = query; known.clear(); query_started = GetTickCount64();
                         if (index_started) client.CancelSession(1);
                         ++request;
-                        std::vector<app::JumpCandidate> candidates;
-                        std::vector<int> groups;
-                        for (const auto& entry : recent) { candidates.push_back({entry.path, entry.label}); groups.push_back(1); }
-                        for (const auto& entry : shared.folders) if (entry.pinned) { candidates.push_back({entry.path, entry.label}); groups.push_back(2); }
-                        for (size_t at : app::RankJumpFolders(candidates, query, shared.jump_policy_available && shared.pinyin, 24))
-                            known.push_back({candidates[at].path, candidates[at].label, {}, groups[at], false});
                         {
                             std::lock_guard lock(state->mutex);
+                            // The same answer Search gives at once, so the rows do not move when this lands.
+                            known = LocalJumpResults(state->recent, shared, query);
                             if (state->query_generation == generation) { state->results = known; state->completed_query = query; state->search_elapsed_ms = GetTickCount64() - query_started; state->search_complete = query.empty() || !shared.jump_policy_available || !shared.index; ++state->revision; }
                         }
                         if (!query.empty() && shared.jump_policy_available && shared.index) {
@@ -581,11 +605,19 @@ void JumpContext::Forget(const std::wstring& path) {
     std::lock_guard lock(state_->mutex); state_->forget.push_back(path); state_->wake.notify_one();
 }
 std::vector<ui::PickerJumpResult> JumpContext::Search(const std::wstring& query) {
+    if (query.size() > 512) return {};
     std::unique_lock lock(state_->mutex, std::try_to_lock);
-    if (!lock || query.size() > 512) return {};
+    // The worker holds the lock only briefly: answer this key with what this text
+    // last returned rather than an empty list that blinks the panel.
+    if (!lock) return last_query_ == query ? last_results_ : std::vector<ui::PickerJumpResult>{};
     if (state_->query != query) { state_->query = query; state_->completed_query.clear(); state_->results.clear(); state_->search_complete = false; state_->search_elapsed_ms = 0; ++state_->revision; ++state_->query_generation; state_->wake.notify_one(); }
-    if (state_->completed_query != query) return {};
-    return FilterJumpResults(state_->results, state_->mode, state_->filter);
+    std::vector<ui::PickerJumpResult> results;
+    if (state_->completed_query == query) results = state_->results;
+    // Known places are memory only: rank them now; the index appends when it answers.
+    else if (state_->history_loaded) results = LocalJumpResults(state_->recent, state_->shared, query);
+    results = FilterJumpResults(std::move(results), state_->mode, state_->filter);
+    last_query_ = query; last_results_ = results;
+    return results;
 }
 std::vector<ui::PickerJumpResult> FilterJumpResults(std::vector<ui::PickerJumpResult> results,
     ui::PickerMode mode, const ui::PickerOptions& filter) {

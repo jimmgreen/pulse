@@ -62,6 +62,20 @@ public:
     bool CurrentSectionHasContent() const noexcept;
     // Shows a section scrolled to one of its blocks, or to its end.
     bool ShowSection(int index, int block = 0, bool at_end = false);
+    // On-demand PPTX visual slide canvas loading & next-slide prefetching.
+    bool NeedsSectionCanvas(int& section_index) const noexcept;
+    uint32_t VisibleSlideRefinement() const noexcept;
+    void ReceiveSlideRefinement(uint32_t edge, const std::wstring& path);
+    bool ApplySectionCanvas(int section_index, const std::wstring& image_path);
+    void FailSectionCanvas(int section_index) noexcept;
+    // Progressive streaming continuation for long Markdown/DOCX documents.
+    void SetStreamTruncated(bool on) noexcept {
+        if (!stream_chunks_applied_) stream_truncated_ = on;
+    }
+    bool IsStreamTruncated() const noexcept { return stream_truncated_; }
+    bool NeedsStreamChunk(uint32_t& chunk_index) const noexcept;
+    bool AppendChunkPayload(const std::wstring& payload);
+    void FailStreamChunk() noexcept { stream_exhausted_ = true; }
     // The contents sidebar and the next-chapter link. Click returns true when
     // the point belonged to either (the click is spent; repaint).
     bool Click(float x, float y);
@@ -124,7 +138,14 @@ private:
         std::vector<float> col_x, col_w, row_y, row_h;
         float x = 0, y = 0, w = 0, h = 0;
     };
-    struct Section { std::wstring name; size_t begin = 0, end = 0; };  // all_blocks_ range
+    struct Section {
+        std::wstring name;
+        size_t begin = 0, end = 0;
+        bool deferred_canvas = false;
+        bool canvas_loaded = false;
+        uint32_t refinement_edge = 0;
+        std::wstring pending_canvas;
+    };  // all_blocks_ range
     struct TocEntry { int level = 0, section = 0, block = 0; std::wstring title; };
 
     bool DrawDocument(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const D2D1_RECT_F& rect,
@@ -158,6 +179,10 @@ private:
     int scrollbar_drag_ = 0;  // 1 vertical, 2 horizontal
     int scrollbar_hover_ = 0; // 1 vertical, 2 horizontal
     float scrollbar_press_ = 0.0f, scrollbar_start_ = 0.0f;
+    bool stream_truncated_ = false;
+    bool stream_exhausted_ = false;
+    bool stream_chunks_applied_ = false;
+    uint32_t next_stream_chunk_ = 1;
 
     MarkdownImageMetadata image_metadata_;
     HWND notify_ = nullptr;

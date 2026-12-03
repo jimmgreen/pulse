@@ -2022,8 +2022,8 @@ struct GlobalSearchWindow::Impl {
         Palette p{};
         const D2D1_COLOR_F white = D2D1::ColorF(1, 1, 1, 1), black = D2D1::ColorF(0, 0, 0, 1);
         p.text = theme.text;
-        p.muted = dark ? D2D1::ColorF(0xa6aab3) : D2D1::ColorF(0x50545e);
-        p.faint = dark ? D2D1::ColorF(0x7c808a) : D2D1::ColorF(0x767a84);
+        p.muted = ui::ThemePackColorOr("textSecondary", dark, dark ? D2D1::ColorF(0xa6aab3) : D2D1::ColorF(0x50545e));
+        p.faint = ui::ThemePackColorOr("textDisabled", dark, dark ? D2D1::ColorF(0x7c808a) : D2D1::ColorF(0x767a84));
         p.line = WithAlpha(dark ? white : black, 0.08f);
         p.hover = WithAlpha(dark ? white : black, dark ? 0.05f : 0.04f);
         p.sel = WithAlpha(theme.accent, dark ? 0.26f : 0.16f);
@@ -2748,8 +2748,9 @@ struct GlobalSearchWindow::Impl {
             const float tw = TextWidth(toast, 12.5f) + 44;
             const float cx = (left + right) / 2;
             const D2D1_RECT_F pill{cx - tw / 2, bottom - 46, cx + tw / 2, bottom - 14};
-            FillC(pill, D2D1::ColorF(0x15161b, 0.94f), 16);
-            CommandIcon(L"\xE73E", {pill.left + 14, pill.top + 9, pill.left + 30, pill.bottom - 9}, 12, D2D1::ColorF(0x7fd6a0));
+            FillC(pill, ui::WithAlpha(ui::ThemePackColorOr("surfaceFlyout", true, D2D1::ColorF(0x15161b)), 0.94f), 16);
+            CommandIcon(L"\xE73E", {pill.left + 14, pill.top + 9, pill.left + 30, pill.bottom - 9}, 12,
+                        ui::ThemePackColorOr("success", true, D2D1::ColorF(0x7fd6a0)));
             LabelC(toast, {pill.left + 34, pill.top, pill.right - 10, pill.bottom}, 12.5f, D2D1::ColorF(1, 1, 1, 1));
         }
     }
@@ -3736,6 +3737,20 @@ void GlobalSearchWindow::Prewarm(uint32_t delay_ms, std::function<void()> prepar
     impl_->SchedulePrewarm(delay_ms, std::move(prepare));
 }
 void GlobalSearchWindow::Shutdown() { impl_.reset(); }
+bool GlobalSearchWindow::ReleaseWhenIdle(uint64_t idle_ms) {
+    // Not built yet, still warming up, or shown: nothing to release.
+    if (!impl_ || !impl_->hwnd || impl_->prewarm_timer || IsWindowVisible(impl_->hwnd) ||
+        impl_->activation.Visibility() != app::SearchVisibility::Hidden) {
+        hidden_since_ = 0;
+        return false;
+    }
+    const uint64_t now = GetTickCount64();
+    if (!hidden_since_) hidden_since_ = now;
+    if (idle_ms && now - hidden_since_ < idle_ms) return false;
+    impl_.reset();
+    hidden_since_ = 0;
+    return true;
+}
 app::SearchVisibility GlobalSearchWindow::Visibility() const {
     return impl_ ? impl_->activation.Visibility() : app::SearchVisibility::Hidden;
 }

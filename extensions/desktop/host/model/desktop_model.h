@@ -163,8 +163,8 @@ struct BeautifySettings {
     bool pause_on_fullscreen_or_battery = true;
     uint8_t glass_preset = 5;         // GlassPreset: 0=ClearDroplet, 1=AppleRegular, 2=DeepPrism, 3=SatinGel, 4=Custom
     uint8_t glass_thickness = 20;     // Refraction meniscus bezel thickness in DIP (6..64)
-    uint16_t glass_ior_x100 = 140;     // Index of refraction * 100 (105..240 -> 1.05..2.40)
-    uint8_t glass_dispersion = 7;     // Chromatic dispersion gain (0..35)
+    uint16_t glass_ior_x100 = 140;     // Index of refraction * 100 (100..400 -> 1.00..4.00)
+    uint8_t glass_dispersion = 7;     // Chromatic dispersion gain (0..50)
     uint8_t glass_glare = 90;         // Dual-lobe specular glare intensity percent (0..120)
     int16_t glass_glare_angle = -45;  // Primary glare azimuth in degrees (-180..180)
     uint8_t glass_frost = 4;          // Interior frosting mix percent (0..100)
@@ -182,10 +182,12 @@ struct BeautifySettings {
     uint8_t dock_minimize_effect = 1; // 0=Off, 1=Genie (curved funnel), 2=Scale (spring scale & slide)
     uint8_t dock_position = 0;        // 0=Bottom, 1=Left, 2=Right
     bool dock_system_area = true;     // Show unified .dk-sys tray & system status capsule on Dock
+    bool dock_hide_taskbar = true;    // While the Dock is on, the Windows taskbar is hidden (no edge reveal)
     // Dock stacks (叠放): how a Dock folder opens when clicked, and its order.
     uint8_t dock_stack_view = 0;      // 0=Automatic, 1=Fan, 2=Grid, 3=List (overlays::DockStackView)
     uint8_t dock_stack_sort = 0;      // 0=Date created, 1=Name, 2=Date modified, 3=Kind
     bool dock_apps_stack = true;      // 应用程序 stack (Start menu apps in a grid) beside 下载
+    bool dock_window_preview = true;  // 窗口预览: live thumbnails of a running app's windows on hover
     std::vector<std::wstring> dock_pinned_paths;     // empty => auto-discover default Windows apps
     std::vector<std::wstring> dock_tray_pinned_keys; // tray icons pinned directly inside Dock .dk-sys
     // 天气: the city picked in settings (no location API); coordinates come from Open-Meteo's geocoder.
@@ -204,6 +206,7 @@ inline DockPrefs ExtractDockPrefs(const BeautifySettings& s) noexcept {
     d.magnification = s.dock_magnification;
     d.max_scale_x100 = std::clamp<uint16_t>(s.dock_max_scale_x100, 100, 195);
     d.system_area = s.dock_system_area;
+    d.hide_taskbar = s.dock_hide_taskbar;
     return d;
 }
 
@@ -216,6 +219,7 @@ inline void ApplyDockPrefs(const DockPrefs& d, BeautifySettings& s) noexcept {
     s.dock_magnification = d.magnification;
     s.dock_max_scale_x100 = std::clamp<uint16_t>(d.max_scale_x100, 100, 195);
     s.dock_system_area = d.system_area;
+    s.dock_hide_taskbar = d.hide_taskbar;
 }
 
 inline uint8_t GlassPresetToModeIndex(uint8_t preset) noexcept {
@@ -355,6 +359,8 @@ struct DesktopGroup {
     int tab_order = 0;
     bool tab_active = true;
     bool focus_visible = false;                // kept expanded & full-opacity in Focus scene
+    bool locked = false;                       // 锁定分组: the card keeps its place and size
+    std::wstring filter_text;                  // transient 筛选: only names containing it are shown (not saved)
     int x = 24;
     int y = 24;
     int cols = 4;                              // 2..7
@@ -371,6 +377,8 @@ struct GroupComputedView {
     std::vector<size_t> visible_item_indices;  // indices into DesktopModelState::items for active page
     std::vector<size_t> member_item_indices;   // every member, across all pages
     size_t total_item_count = 0;
+    size_t unfiltered_item_count = 0;          // members before 筛选 (== total_item_count without a filter)
+    std::vector<size_t> shown_item_indices;    // members that pass 筛选, across all pages (all members without one)
     size_t overflow_count = 0;                 // >0 when total_item_count > page_capacity (multi-page card)
     int page_index = 0;                        // 0-based active page inside this group card
     int page_count = 1;                        // total pages (>= 1)
@@ -584,6 +592,30 @@ std::vector<GroupComputedView> ComputeGroupViews(
     const std::unordered_map<std::string, int>* group_pages = nullptr,
     std::string_view hover_expanded_group_id = {});
 RectI GroupItemRect(const GroupComputedView& view, size_t visible_index) noexcept;
+// 筛选: an insert position counted among `shown` (a filtered subsequence of `members`) as a position in
+// `members` — before the same item, or right after the last shown item when it is past the end.
+size_t FilteredToMemberIndex(const std::vector<size_t>& members, const std::vector<size_t>& shown,
+                             size_t shown_index) noexcept;
+// 筛选: a name matches when it contains the filter (case-insensitive, surrounding spaces ignored).
+bool NameMatchesGroupFilter(std::wstring_view name, std::wstring_view filter) noexcept;
+
+// Files dragged onto a group card (group_drop.cpp). The slot is where they land: an index into the card's
+// member order across pages, and the caret drawn between icons (empty for an empty card). Outside the
+// content area of an expanded card there is no slot: the card takes the files at its end.
+struct GroupDropSlot {
+    size_t insert_index = 0;
+    RectI caret;
+};
+std::optional<GroupDropSlot> ComputeGroupDropSlot(const GroupComputedView& view, int x, int y) noexcept;
+// `display_order` with `dragged` (those already in it move, the rest join) placed at `insert_index`.
+std::vector<std::wstring> ComposeManualOrder(std::span<const std::wstring> display_order,
+                                             std::span<const std::wstring> dragged, size_t insert_index);
+// Gives the card that order (手动排列) and drops the paths from other cards' orders. True when the card
+// switched to 手动排列 just now.
+bool ApplyGroupManualOrder(std::vector<DesktopGroup>& groups, std::string_view group_id,
+                           std::vector<std::wstring> order);
+// "新建分组", then "新建分组 2", "新建分组 3"... the first title no group has.
+std::wstring NextNewGroupTitle(const std::vector<DesktopGroup>& groups, std::wstring_view base);
 
 // Loose Icon Settlement Engine (loose_icons.cpp)
 void SettleLooseIcons(std::vector<DesktopItem>& items,
@@ -689,6 +721,25 @@ private:
     std::vector<Entry> undo_;
     std::vector<Entry> redo_;
 };
+
+// 布局快照 (layout_snapshot.cpp): copies of the saved layout kept beside it, made by hand or once a day.
+// File names carry the time: snap-20261126-143005.json (by hand) or auto-20261126-090000.json (daily).
+struct LayoutSnapshotName {
+    bool automatic = false;
+    int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
+};
+std::wstring MakeLayoutSnapshotFileName(const LayoutSnapshotName& name);
+std::optional<LayoutSnapshotName> ParseLayoutSnapshotFileName(std::wstring_view file_name) noexcept;
+// Snapshot files only, newest first.
+std::vector<std::wstring> SortLayoutSnapshots(std::vector<std::wstring> file_names);
+// The files to delete so that at most keep_manual hand-made and keep_auto daily snapshots remain.
+std::vector<std::wstring> LayoutSnapshotsToPrune(const std::vector<std::wstring>& file_names,
+                                                 size_t keep_manual, size_t keep_auto);
+// A daily snapshot is due when none was taken on today's date.
+bool DailyLayoutSnapshotDue(const std::vector<std::wstring>& file_names, const LayoutSnapshotName& today) noexcept;
+// Puts a snapshot's groups, widgets and file placement back. Files are matched by path; a file the snapshot
+// does not know keeps its place (or leaves a group that no longer exists). Returns how many files it placed.
+size_t ApplyLayoutSnapshot(const DesktopModelState& snapshot, DesktopModelState& state);
 
 std::string SerializeModelStateJson(const DesktopModelState& state);
 bool DeserializeModelStateJson(std::string_view utf8, DesktopModelState& out_state);

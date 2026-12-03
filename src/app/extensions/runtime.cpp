@@ -27,6 +27,7 @@ struct RuntimePackage {
     std::string revision;
     bool trust_revoked = false;
     std::wstring native_path;
+    std::wstring package_dir;
     std::string publisher_id;
     bool developer_folder = false;
 };
@@ -190,6 +191,9 @@ std::wstring PackagePublishTrustKey(size_t package) {
 std::wstring PackageNativePath(size_t package) {
     return package < packages.size() ? packages[package].native_path : std::wstring{};
 }
+std::wstring PackageDirectory(size_t package) {
+    return package < packages.size() ? packages[package].package_dir : std::wstring{};
+}
 bool PackageEnabled(size_t package) { return package < packages.size() && packages[package].enabled; }
 void SetPackageEnabled(size_t package, bool enabled) {
     if (package >= packages.size()) return;
@@ -297,6 +301,7 @@ StartupResult PrepareStartup(int argc, wchar_t** argv) {
             for (size_t i = 0; i < loaded.packages.size(); ++i) {
                 RuntimePackage entry{std::move(loaded.packages[i]), true, ++manifest_generation, loaded.revisions[i]};
                 if (i < loaded.native_paths.size()) entry.native_path = std::move(loaded.native_paths[i]);
+                if (i < loaded.package_dirs.size()) entry.package_dir = std::move(loaded.package_dirs[i]);
                 if (i < loaded.publisher_ids.size()) entry.publisher_id = std::move(loaded.publisher_ids[i]);
                 next.push_back(std::move(entry));
             }
@@ -320,6 +325,7 @@ StartupResult PrepareStartup(int argc, wchar_t** argv) {
                     }
                     RuntimePackage entry{std::move(*dev.manifest), true, ++manifest_generation, dev.revision};
                     entry.native_path = std::move(dev.native_path);
+                    entry.package_dir = std::move(dev.package_dir);
                     entry.developer_folder = true;
                     next.push_back(std::move(entry));
                 }
@@ -364,6 +370,7 @@ StartupResult PrepareStartup(int argc, wchar_t** argv) {
         const auto revision = PackageRevision(bytes);
         if (revision.empty()) return Fail("Cannot hash validated manifest.");
         packages.push_back({std::move(*result.manifest), true, ++manifest_generation, revision});
+        packages[0].package_dir = path.parent_path().lexically_normal().wstring();
         if (packages[0].manifest.native)
             packages[0].native_path = (path.parent_path() /
                 std::filesystem::path(packages[0].manifest.native->library)).lexically_normal().wstring();

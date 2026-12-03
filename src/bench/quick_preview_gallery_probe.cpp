@@ -63,8 +63,10 @@ struct QuickPreviewGalleryProbe {
         item.position = row + 1;
         item.count = static_cast<int>(files.size());
         auto gallery = std::make_shared<QuickPreviewGallery>();
-        for (const File& file : files) gallery->kinds.push_back(static_cast<uint8_t>(file.kind));
-        gallery->current = row;
+        auto media = std::make_shared<QuickPreviewMediaIndex>();
+        for (const File& file : files) media->Append(static_cast<uint8_t>(file.kind));
+        gallery->media = std::move(media);
+        item.gallery_row = row;
         gallery->first = (std::max)(0, row - 80);
         const int last = (std::min)(static_cast<int>(files.size()) - 1, row + 80);
         for (int r = gallery->first; r <= last; ++r) {
@@ -133,6 +135,27 @@ struct QuickPreviewGalleryProbe {
                SUCCEEDED(frame->SetSize(size.width, size.height)) && SUCCEEDED(frame->SetPixelFormat(&format)) &&
                SUCCEEDED(frame->WritePixels(size.height, size.width * 4, static_cast<UINT>(pixels.size()), pixels.data())) &&
                SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit());
+    }
+    static bool AmbientHasFixtureColors(QuickPreviewWindow& q) {
+        auto* bitmap = q.ambient_.get();
+        auto* dc = q.compositor_.Dc();
+        if (!bitmap || !dc) return false;
+        ComPtr<ID2D1Bitmap1> cpu;
+        auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                                             bitmap->GetPixelFormat());
+        const auto size = bitmap->GetPixelSize();
+        D2D1_MAPPED_RECT m{};
+        if (FAILED(dc->CreateBitmap(size, nullptr, 0, props, &cpu)) ||
+            FAILED(cpu->CopyFromBitmap(nullptr, bitmap, nullptr)) || FAILED(cpu->Map(D2D1_MAP_OPTIONS_READ, &m)))
+            return false;
+        unsigned colored = 0;
+        for (unsigned y = 0; y < size.height; ++y) for (unsigned x = 0; x < size.width; ++x) {
+            const auto* px = m.bits + m.pitch * y + x * 4;
+            colored += (std::max)({px[0], px[1], px[2]}) - (std::min)({px[0], px[1], px[2]}) > 24;
+        }
+        cpu->Unmap();
+        std::printf("ambient readback: %u/%u colored pixels\n", colored, size.width * size.height);
+        return colored >= size.width * size.height / 3;
     }
     static void Resize(QuickPreviewWindow& q, int w, int h) {
         SetWindowPos(q.hwnd_, nullptr, 40, 40, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -231,6 +254,18 @@ struct QuickPreviewGalleryProbe {
             if (start < 0) start = FirstOfKind(1);
             q.Show(ItemAt(start), true, WindowEffect::None, false);
             Check(WaitPicture(q), "picture decoded");
+            const bool color_fixture = GetEnvironmentVariableW(L"PULSE_TEST_GALLERY_COLOR_FIXTURE", nullptr, 0) != 0;
+            if (color_fixture) {
+                // The known color fixture must yield visible colors, not just a non-null GPU object.
+                q.tile_thumbs_.Evict();
+                q.ambient_.reset();
+                q.Render();
+                Check(AmbientHasFixtureColors(q), "warm foreground supplies colored ambient pixels on the first paint");
+            }
+            // The full filmstrip test needs its wide layout even on high-DPI
+            // desktops or when the fixture's natural size is small.
+            if (GetEnvironmentVariableW(L"PULSE_TEST_GALLERY_WIDE", nullptr, 0))
+                Resize(q, static_cast<int>(1280 * q.scale_), static_cast<int>(800 * q.scale_));
             RECT frame0{};
             GetWindowRect(q.hwnd_, &frame0);
             std::printf("scale=%.2f size=%ux%u\n", q.scale_, q.compositor_.Width(), q.compositor_.Height());
@@ -332,6 +367,7 @@ struct QuickPreviewGalleryProbe {
             if (png >= 0) {
                 q.Update(ItemAt(png));
                 WaitPicture(q);
+                if (color_fixture) Check(AmbientHasFixtureColors(q), "portrait backdrop contains actual image colors");
                 Save(q, L"07_png.png");
             }
             // Small window: no filmstrip.

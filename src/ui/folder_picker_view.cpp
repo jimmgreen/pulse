@@ -420,7 +420,8 @@ FolderPickerChromeLayout LayoutPickerChrome(float width, float height,
             float w = CaptionWidth(painter, scale, filter.more ? filter.text + L" 99" : filter.text) + Dip(scale, icon ? 39.0f : 20.0f);
             if (filter.count >= 0) w += CaptionWidth(painter, scale, std::to_wstring(filter.count)) + Dip(scale, 5.0f);
             if (filter.drop_down) w += Dip(scale, 13.0f);
-            return std::min(Dip(scale, 190.0f), w);
+            if (filter.dismiss) w += Dip(scale, 16.0f);
+            return std::min(Dip(scale, filter.dismiss ? 240.0f : 190.0f), w);
         };
         // The keycap only when the chips that never fold still have room after it.
         // (更多 counts too: it shows as soon as one type chip folds.)
@@ -731,15 +732,47 @@ FolderPickerChromeLayout LayoutPickerChrome(float width, float height,
         l.suggestion_items.resize(chrome.save_suggestions.size());
         const float more_w = painter.MeasureButtonWidth(l10n::Get(l10n::StringId::More), {}, true);
         const float suggestions_right = right;
+        const float gap = Dip(scale, 6.0f);
+        // The explanation's own width (it used to reserve a fixed 360 DIP and
+        // leave most of it empty while the names beside it were cut).
+        const float note_natural = chrome.format_note.empty() ? 0.0f :
+            std::min(Dip(scale, 360.0f), CaptionWidth(painter, scale, chrome.format_note) + Dip(scale, 6.0f));
+        std::vector<float> natural(chrome.save_suggestions.size());
         float x = l.filename.left;
         for (size_t i = 0; i < chrome.save_suggestions.size(); ++i) {
-            const float suggestion_width = std::min(Dip(scale, 240.0f), painter.MeasureButtonWidth(chrome.save_suggestions[i].text) + Dip(scale, 12.0f));
+            natural[i] = painter.MeasureButtonWidth(chrome.save_suggestions[i].text) + Dip(scale, 12.0f);
+            const float suggestion_width = std::min(Dip(scale, 240.0f), natural[i]);
             const float reserve = i + 1 < chrome.save_suggestions.size() ? more_w + Dip(scale, 6.0f) : 0;
             if (x + suggestion_width + reserve > suggestions_right) {
                 l.suggestions_more = D2D1::RectF(x, y, std::min(suggestions_right, x + more_w), l.suggestions.bottom); break;
             }
             l.suggestion_items[i] = D2D1::RectF(x, y, x + suggestion_width, l.suggestions.bottom);
-            x += suggestion_width + Dip(scale, 6.0f);
+            x += suggestion_width + gap;
+        }
+        // Every name fits at its 240 DIP cap: the rest of the row goes back to
+        // the cut names (even shares, none past its full text) so a long name
+        // is not cut beside empty space. The explanation keeps its own width up
+        // to 160 DIP; past that the names come first and its tooltip has the rest.
+        if (!chrome.save_suggestions.empty() && !(l.suggestions_more.right > l.suggestions_more.left)) {
+            std::vector<float> widths(natural.size());
+            for (size_t i = 0; i < widths.size(); ++i) widths[i] = l.suggestion_items[i].right - l.suggestion_items[i].left;
+            float spare = suggestions_right - (x - gap) - (note_natural > 0.0f ? std::min(note_natural, Dip(scale, 160.0f)) + Dip(scale, 12.0f) : 0.0f);
+            for (int round = 0; round < 8 && spare > 0.5f; ++round) {
+                size_t wanting = 0;
+                for (size_t i = 0; i < widths.size(); ++i) if (widths[i] + 0.5f < natural[i]) ++wanting;
+                if (!wanting) break;
+                const float share = spare / static_cast<float>(wanting);
+                for (size_t i = 0; i < widths.size(); ++i) {
+                    if (widths[i] + 0.5f >= natural[i]) continue;
+                    const float add = std::min(share, natural[i] - widths[i]);
+                    widths[i] += add; spare -= add;
+                }
+            }
+            x = l.filename.left;
+            for (size_t i = 0; i < widths.size(); ++i) {
+                l.suggestion_items[i] = D2D1::RectF(x, y, x + widths[i], l.suggestions.bottom);
+                x += widths[i] + gap;
+            }
         }
         // Use spare space, not a reserved quota: adding a quiet explanation must
         // not hide naming actions that already fit. The type tooltip keeps it complete.
@@ -747,7 +780,7 @@ FolderPickerChromeLayout LayoutPickerChrome(float width, float height,
             (l.suggestions_more.right > l.suggestions_more.left ? l.suggestions_more.right : x) + Dip(scale, 12.0f);
         const float note_width = right - note_left;
         if (!chrome.format_note.empty() && note_width >= Dip(scale, 120.0f))
-            l.format_note = D2D1::RectF(std::max(note_left, right - Dip(scale, 360.0f)), y, right, y + Dip(scale, 30.0f));
+            l.format_note = D2D1::RectF(std::max(note_left, right - std::max(note_natural, Dip(scale, 120.0f))), y, right, y + Dip(scale, 30.0f));
     }
     return l;
 }
@@ -1243,6 +1276,20 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
             }
             text_rect.right -= Dip(scale, 11.0f);
         }
+        if (filter.dismiss) {  // HTML .fp.q .x: a small x closing the pill
+            const float cy = (rect.top + rect.bottom) * 0.5f, cx = rect.right - Dip(scale, 12.0f), r = Dip(scale, 3.5f);
+            if (state.hovered || state.pressed)
+                painter.FillRoundedRect(D2D1::RectF(cx - Dip(scale, 8.0f), cy - Dip(scale, 8.0f), cx + Dip(scale, 8.0f), cy + Dip(scale, 8.0f)),
+                                        Dip(scale, 8.0f), WithAlpha(theme.accent, 0.16f));
+            ID2D1SolidColorBrush* xb = nullptr;
+            if (dc && SUCCEEDED(dc->CreateSolidColorBrush(ink, &xb))) {
+                const float stroke = std::max(1.0f, Dip(scale, 1.3f));
+                dc->DrawLine({cx - r, cy - r}, {cx + r, cy + r}, xb, stroke);
+                dc->DrawLine({cx + r, cy - r}, {cx - r, cy + r}, xb, stroke);
+                xb->Release();
+            }
+            text_rect.right = rect.right - Dip(scale, 24.0f);
+        }
         const std::wstring text = filter.more ? filter.text + L" " + std::to_wstring(l.context_folded) : filter.text;
         if (filter.count >= 0) {  // HTML .c: the count, quieter, after the label
             const std::wstring count = std::to_wstring(filter.count);
@@ -1373,13 +1420,14 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
             painter.FillRoundedRect(tag, Dip(scale, 6.0f), theme.surface_card);
             painter.StrokeRoundedRect(tag, Dip(scale, 6.0f), high_contrast ? theme.text : theme.stroke_divider, 1.0f);
             const float tag_mid = (tag.top + tag.bottom) * 0.5f;
-            const auto ext_at = c.selected_names[i].find_last_of(L'.');
+            const bool folder_tag = c.mode == PickerMode::Folder;
+            const auto ext_at = folder_tag ? std::wstring::npos : c.selected_names[i].find_last_of(L'.');
             std::wstring ext = ext_at == std::wstring::npos ? L"" : c.selected_names[i].substr(ext_at);
             CharLowerBuffW(ext.data(), static_cast<DWORD>(ext.size()));
-            const bool picture = ext == L".png" || ext == L".jpg" || ext == L".jpeg" || ext == L".gif" || ext == L".webp";
-            const uint32_t file_color = picture ? 0x7B61C9 : ext == L".pdf" ? 0xD2493D :
+            const bool picture = !folder_tag && (ext == L".png" || ext == L".jpg" || ext == L".jpeg" || ext == L".gif" || ext == L".webp");
+            const uint32_t file_color = folder_tag ? 0xD4931E : picture ? 0x7B61C9 : ext == L".pdf" ? 0xD2493D :
                 ext == L".xlsx" || ext == L".xls" ? 0x1F7A45 : ext == L".pptx" || ext == L".ppt" ? 0xC9542F : 0x2B6CC4;
-            DrawStoreIcon(dc, picture ? StoreIcon::Image : StoreIcon::File,
+            DrawStoreIcon(dc, folder_tag ? StoreIcon::Folder : picture ? StoreIcon::Image : StoreIcon::File,
                 D2D1::RectF(tag.left + Dip(scale, 6.0f), tag_mid - Dip(scale, 7.0f), tag.left + Dip(scale, 20.0f), tag_mid + Dip(scale, 7.0f)),
                 high_contrast ? theme.text : HexColor(file_color), 1.2f);
             const std::wstring source = i < c.selected_sources.size() ? c.selected_sources[i] : std::wstring();
@@ -1693,6 +1741,13 @@ PickerJumpLayout LayoutPickerJump(const PickerJumpPanel& p, D2D1_RECT_F anchor, 
     arrange(0);
     if (p.selected >= 0 && static_cast<size_t>(p.selected) < p.rows.size() && static_cast<size_t>(p.selected) >= l.rows.size())
         arrange(static_cast<size_t>(p.selected));
+    l.forgets.assign(l.rows.size(), {});
+    for (size_t i = 0; i < l.rows.size() && i < p.rows.size(); ++i) {
+        const auto& r = l.rows[i];
+        if (!p.rows[i].forgettable || r.bottom <= r.top) continue;
+        const float cy = (r.top + r.bottom) * 0.5f;
+        l.forgets[i] = D2D1::RectF(r.right - Dip(scale, 36.0f), cy - Dip(scale, 12.0f), r.right - Dip(scale, 12.0f), cy + Dip(scale, 12.0f));
+    }
     if (empty_h > 0)
         l.empty = D2D1::RectF(anchor.left + Dip(scale, 16.0f), top + Dip(scale, 6.0f) + notice_h,
             anchor.left + w - Dip(scale, 16.0f), top + Dip(scale, 6.0f) + notice_h + empty_h);
@@ -1706,6 +1761,14 @@ int HitTestPickerJump(const PickerJumpLayout& l, float x, float y) {
     if (!ContainsRect(l.panel, x, y)) return -2;
     if (l.index_action.right > l.index_action.left && ContainsRect(l.index_action, x, y)) return kPickerJumpIndexInfoHit;
     for (size_t i = 0; i < l.rows.size(); ++i) if (ContainsRect(l.rows[i], x, y)) return static_cast<int>(i);
+    return -1;
+}
+
+int HitTestPickerJumpForget(const std::vector<PickerJumpRow>& rows, const PickerJumpLayout& l, float x, float y) {
+    for (size_t i = 0; i < l.forgets.size() && i < rows.size(); ++i) {
+        const auto& r = l.forgets[i];
+        if (rows[i].forgettable && r.right > r.left && ContainsRect(r, x, y)) return static_cast<int>(i);
+    }
     return -1;
 }
 
@@ -1726,7 +1789,7 @@ void DrawPickerJump(Compositor& compositor, fluent::Painter& painter, const Them
     painter.FillRoundedRect(l.panel, radius, high_contrast ? theme.bg : theme.surface_card);
     painter.StrokeRoundedRect(l.panel, radius, high_contrast ? theme.text : theme.stroke_card, std::max(1.0f, Dip(scale, 1.0f)));
     const D2D1_COLOR_F faint = WithAlpha(theme.text, 0.45f);
-    const StoreIcon group_icons[kJumpGroupCount] = {StoreIcon::Tabs, StoreIcon::Undo, StoreIcon::Star, StoreIcon::Pc, StoreIcon::NewFolder};
+    const StoreIcon group_icons[kJumpGroupCount] = {StoreIcon::Tabs, StoreIcon::Undo, StoreIcon::Star, StoreIcon::Pc, StoreIcon::Search, StoreIcon::NewFolder};
     for (const auto& [group, r] : l.headers) {
         const float cy = (r.top + r.bottom) * 0.5f;
         const auto group_box = D2D1::RectF(r.left, cy - Dip(scale, 6.0f), r.left + Dip(scale, 12.0f), cy + Dip(scale, 6.0f));
@@ -1770,9 +1833,26 @@ void DrawPickerJump(Compositor& compositor, fluent::Painter& painter, const Them
         const D2D1_COLOR_F kind_color = row.group == kJumpCreate || on ? theme.accent : high_contrast ? theme.text : HexColor(0xD8A43E);
         if (row.window && row.group != kJumpCreate) DrawWindowShape(painter, icon, kind_color, 1.4f);
         else DrawStoreIcon(dc, kind, icon, kind_color, 1.4f);
-        // Right side: the quiet tag and the keycap.
+        // Right side: the remove button (hover), what Enter does (selected row) or the
+        // keycap, then the quiet tag.
         float right = r.right - Dip(scale, 12.0f);
-        if (!row.key.empty()) {
+        const auto& forget = i < l.forgets.size() ? l.forgets[i] : D2D1_RECT_F{};
+        if (row.forgettable && (on || hot) && forget.right > forget.left) {
+            if (static_cast<int>(i) == p.forget_hover)
+                painter.FillRoundedRect(forget, Dip(scale, 4.0f), WithAlpha(theme.text, high_contrast ? 0.25f : 0.09f));
+            const float fcx = (forget.left + forget.right) * 0.5f, fcy = (forget.top + forget.bottom) * 0.5f;
+            DrawStoreIcon(dc, StoreIcon::Close, D2D1::RectF(fcx - Dip(scale, 5.0f), fcy - Dip(scale, 5.0f), fcx + Dip(scale, 5.0f), fcy + Dip(scale, 5.0f)),
+                          static_cast<int>(i) == p.forget_hover ? theme.text : theme.text_secondary, 1.2f);
+            right = forget.left - Dip(scale, 6.0f);
+        }
+        const std::wstring& action = row.file ? p.action_file : p.action_folder;
+        if (on && row.group != kJumpCreate && !action.empty()) {
+            const float aw = typography::MeasureLine(&compositor, compositor.SmallFormat(), action) + Dip(scale, 14.0f);
+            const auto ar = D2D1::RectF(right - aw, cy - Dip(scale, 10.0f), right, cy + Dip(scale, 10.0f));
+            painter.FillRoundedRect(ar, Dip(scale, 4.0f), high_contrast ? theme.text : theme.accent);
+            painter.DrawText(action, ar, compositor.SmallFormat(), high_contrast ? theme.bg : theme.accent_text, fluent::HorizontalAlignment::Center);
+            right = ar.left - Dip(scale, 8.0f);
+        } else if (!row.key.empty()) {
             const float kw = typography::MeasureLine(&compositor, compositor.SmallFormat(), row.key) + Dip(scale, 12.0f);
             const auto kr = D2D1::RectF(right - kw, cy - Dip(scale, 10.0f), right, cy + Dip(scale, 10.0f));
             painter.StrokeRoundedRect(kr, Dip(scale, 4.0f), theme.stroke_divider, std::max(1.0f, Dip(scale, 1.0f)));

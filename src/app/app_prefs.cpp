@@ -12,6 +12,7 @@
 #include "toolbar_tools.h"
 #include "../ui/panel_metrics.h"
 #include "../ui/mtime_hint.h"
+#include "../ui/theme_look.h"
 #include "../common/json_utils.h"
 #include "../common/config_json.h"
 #include "../common/utf8_file.h"
@@ -81,11 +82,18 @@ void AppPrefs::ResetToDefaults() {
     photo_wall_hint = true;
     list_selection_outline = false;
     list_thumbnail_badges = true;
+    folder_card_style = false;
+    folder_card_preset = 0;
+    folder_card_photos = true;
+    folder_card_tags = true;
+    folder_card_fan = true;
+    folder_card_glass = 55;
     media_columns = true;
     list_mtime_hint = 1;
     list_mtime_range = 7;
     list_mtime_palette = 0;
     list_mtime_fade = list_mtime_tree = list_mtime_other_views = list_mtime_bold = list_mtime_flash = true;
+    list_icon_folder_size = true;
     sync_onedrive = sync_svn = git_plain_terms = true;
     single_click_open = hover_select = item_checkboxes = false;
     double_click_interval_ms = 0;
@@ -101,10 +109,14 @@ void AppPrefs::ResetToDefaults() {
     external_open = 0;
     close_window_with_last_tab = true;
     close_tab_on_double_click = false;
+    sidebar_new_tab = false;
+    dim_inactive_panes = true;
+    context_menu_icon_style = 0;
     confirm_recycle_delete = false;
     start_in_tray = false;
     lan_discovery = true;
     network_recent_enabled = true;
+    recent_items_enabled = true;
     show_hidden_shares = false;
     lan_cache_mode = 0;
     home_folder.clear();
@@ -152,6 +164,7 @@ void AppPrefs::ResetToDefaults() {
     preview_volume_percent = 100;
     preview_muted = false;
     preview_immersive = true;
+    preview_filmstrip_collapsed = false;
     change_tracking_enabled = false;
     change_tracking_days = 7;
     theme_mode = -1;
@@ -173,7 +186,19 @@ void AppPrefs::ResetToDefaults() {
     ui_radius = 0;
     ui_title_buttons = L"win,layout,settings,|,theme,-ai";
     ui_status_items = std::wstring(kStatusItemsDefault);
+    ui_theme.clear();
+    ui_icon_theme.clear();
+    ui_command_icons.clear();
+    ui_layout_source.clear();
+    ui_saved_layouts.clear();
+    ui_theme_accent.clear();
+    ui_contrast = -1;
+    ui_selection_style = -1;
+    ui_tab_style = -1;
+    ui_icon_two_tone = -1;
+    ui_icon_stroke = -1;
     language = L"system";
+    window_glass = {};
     window_effect = L"mica-alt";
     menu_acrylic = true;
     background_image.clear();
@@ -282,6 +307,18 @@ std::wstring AppPrefs::ToJson() const {
     out += list_selection_outline ? L"true" : L"false";
     out += L",\n  \"list_thumbnail_badges\":";
     out += list_thumbnail_badges ? L"true" : L"false";
+    out += L",\n  \"folder_card_style\":";
+    out += folder_card_style ? L"true" : L"false";
+    out += L",\n  \"folder_card_preset\":";
+    out += std::to_wstring(folder_card_preset >= 0 && folder_card_preset <= 7 ? folder_card_preset : 0);
+    out += L",\n  \"folder_card_photos\":";
+    out += folder_card_photos ? L"true" : L"false";
+    out += L",\n  \"folder_card_tags\":";
+    out += folder_card_tags ? L"true" : L"false";
+    out += L",\n  \"folder_card_fan\":";
+    out += folder_card_fan ? L"true" : L"false";
+    out += L",\n  \"folder_card_glass\":";
+    out += std::to_wstring(folder_card_glass >= 0 && folder_card_glass <= 100 ? folder_card_glass : 55);
     out += L",\n  \"media_columns\":";
     out += media_columns ? L"true" : L"false";
     out += L",\n  \"list_mtime_hint\":" + std::to_wstring(list_mtime_hint);
@@ -292,7 +329,7 @@ std::wstring AppPrefs::ToJson() const {
         {L"list_mtime_fade", list_mtime_fade}, {L"list_mtime_tree", list_mtime_tree},
         {L"list_mtime_other_views", list_mtime_other_views}, {L"list_mtime_bold", list_mtime_bold},
         {L"list_mtime_flash", list_mtime_flash}, {L"sync_onedrive", sync_onedrive}, {L"sync_svn", sync_svn},
-        {L"git_plain_terms", git_plain_terms},
+        {L"git_plain_terms", git_plain_terms}, {L"list_icon_folder_size", list_icon_folder_size},
         {L"single_click_open", single_click_open}, {L"hover_select", hover_select},
         {L"item_checkboxes", item_checkboxes}};
     for (const auto& [name, on] : mtime_flags) {
@@ -354,6 +391,12 @@ std::wstring AppPrefs::ToJson() const {
     out += close_window_with_last_tab ? L"true" : L"false";
     out += L",\n  \"close_tab_on_double_click\":";
     out += close_tab_on_double_click ? L"true" : L"false";
+    out += L",\n  \"sidebar_new_tab\":";
+    out += sidebar_new_tab ? L"true" : L"false";
+    out += L",\n  \"dim_inactive_panes\":";
+    out += dim_inactive_panes ? L"true" : L"false";
+    out += L",\n  \"context_menu_icon_style\":";
+    out += std::to_wstring(context_menu_icon_style);
     out += L",\n  \"confirm_recycle_delete\":";
     out += confirm_recycle_delete ? L"true" : L"false";
     out += L",\n  \"start_in_tray\":";
@@ -362,6 +405,8 @@ std::wstring AppPrefs::ToJson() const {
     out += lan_discovery ? L"true" : L"false";
     out += L",\n  \"network_recent_enabled\":";
     out += network_recent_enabled ? L"true" : L"false";
+    out += L",\n  \"recent_items_enabled\":";
+    out += recent_items_enabled ? L"true" : L"false";
     out += L",\n  \"show_hidden_shares\":";
     out += show_hidden_shares ? L"true" : L"false";
     out += L",\n  \"lan_cache_mode\":";
@@ -441,6 +486,8 @@ std::wstring AppPrefs::ToJson() const {
     out += preview_muted ? L"true" : L"false";
     out += L",\n  \"preview_immersive\":";
     out += preview_immersive ? L"true" : L"false";
+    out += L",\n  \"preview_filmstrip_collapsed\":";
+    out += preview_filmstrip_collapsed ? L"true" : L"false";
     out += L",\n  \"change_tracking_enabled\":";
     out += change_tracking_enabled ? L"true" : L"false";
     out += L",\n  \"change_tracking_days\":";
@@ -466,6 +513,34 @@ std::wstring AppPrefs::ToJson() const {
     out += L",\n  \"ui_radius\":" + std::to_wstring(ui_radius);
     out += L",\n  \"ui_title_buttons\":\"" + NormalizeTitleButtons(ui_title_buttons) + L"\"";  // ids, commas, '-', '|' only
     out += L",\n  \"ui_status_items\":\"" + NormalizeStatusItems(ui_status_items) + L"\"";  // ids, commas, '-' only
+    {
+        std::wstring escaped_theme;
+        pulse::json::Escape(ui_theme, escaped_theme);
+        out += L",\n  \"ui_theme\":\"" + escaped_theme + L"\"";
+        out += L",\n  \"ui_theme_accent\":\"" + (ui_theme_accent.size() == 6 ? ui_theme_accent : std::wstring()) + L"\"";
+        std::wstring escaped_icon_theme;
+        pulse::json::Escape(ui_icon_theme, escaped_icon_theme);
+        out += L",\n  \"ui_icon_theme\":\"" + escaped_icon_theme + L"\"";
+        std::wstring escaped_command_icons;
+        pulse::json::Escape(ui_command_icons, escaped_command_icons);
+        out += L",\n  \"ui_command_icons\":\"" + escaped_command_icons + L"\"";
+        out += L",\n  \"ui_contrast\":" + std::to_wstring(std::clamp(ui_contrast, -1, 2));
+        out += L",\n  \"ui_selection_style\":" + std::to_wstring(std::clamp(ui_selection_style, -1, 2));
+        out += L",\n  \"ui_tab_style\":" + std::to_wstring(std::clamp(ui_tab_style, -1, 2));
+        out += L",\n  \"ui_icon_two_tone\":" + std::to_wstring(std::clamp(ui_icon_two_tone, -1, 1));
+        out += L",\n  \"ui_icon_stroke\":" +
+               std::to_wstring(ui_icon_stroke < 0 ? -1 : pulse::ui::NormalizeLookIconStroke(ui_icon_stroke));
+        std::wstring escaped_source;
+        pulse::json::Escape(ui_layout_source, escaped_source);
+        out += L",\n  \"ui_layout_source\":\"" + escaped_source + L"\"";
+        out += L",\n  \"ui_saved_layouts\":[";
+        for (size_t i = 0; i < ui_saved_layouts.size(); ++i) {
+            std::wstring escaped_layout;
+            pulse::json::Escape(ui_saved_layouts[i], escaped_layout);
+            out += (i ? L",\"" : L"\"") + escaped_layout + L"\"";
+        }
+        out += L"]";
+    }
     out += L",\n  \"language\":\"";
     out += escaped_language;
     out += L"\"";
@@ -561,6 +636,38 @@ std::wstring AppPrefs::ToJson() const {
     // Legacy three-level keys stay for older builds reading the same app.json.
     out += L",\n  \"wallpaper_look\":";
     out += std::to_wstring(wallpaper_look < 38 ? 0 : (wallpaper_look < 63 ? 1 : 2));
+    {
+        auto g = window_glass;
+        g.Normalize();
+        out += L",\n  \"window_glass_preset\":";
+        out += std::to_wstring(g.preset);
+        out += L",\n  \"window_glass_rate\":";
+        out += std::to_wstring(g.rate);
+        out += L",\n  \"window_glass_opacity\":";
+        out += std::to_wstring(g.opacity);
+        out += L",\n  \"window_glass_thickness\":";
+        out += std::to_wstring(g.thickness);
+        out += L",\n  \"window_glass_dispersion\":";
+        out += std::to_wstring(g.dispersion);
+        out += L",\n  \"window_glass_glare\":";
+        out += std::to_wstring(g.glare);
+        out += L",\n  \"window_glass_angle\":";
+        out += std::to_wstring(g.angle);
+        out += L",\n  \"window_glass_frost\":";
+        out += std::to_wstring(g.frost);
+        out += L",\n  \"window_glass_menus\":";
+        out += (g.menus ? L"true" : L"false");
+        out += L",\n  \"window_glass_pointer\":";
+        out += (g.pointer ? L"true" : L"false");
+        out += L",\n  \"window_glass_battery\":";
+        out += (g.battery ? L"true" : L"false");
+        out += L",\n  \"window_glass_sync\":";
+        out += (g.sync ? L"true" : L"false");
+        out += L",\n  \"window_glass_custom\":";
+        out += (g.custom ? L"true" : L"false");
+        out += L",\n  \"window_glass_ior100\":";
+        out += std::to_wstring(std::lround(g.ior * 100));
+    }
     out += L",\n  \"wallpaper_blur\":";
     out += std::to_wstring(wallpaper_blur <= 0 ? 0 : (wallpaper_blur <= 21 ? 1 : 2));
     out += L",\n  \"panel_transparency\":" + std::to_wstring(wallpaper_look);
@@ -686,6 +793,14 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     list_tag_name_color = pulse::json::ExtractBool(json, L"list_tag_name_color", false);
     list_selection_outline = pulse::json::ExtractBool(json, L"list_selection_outline", false);
     list_thumbnail_badges = pulse::json::ExtractBool(json, L"list_thumbnail_badges", true);
+    folder_card_style = pulse::json::ExtractBool(json, L"folder_card_style", false);
+    folder_card_preset = pulse::json::ExtractInt(json, L"folder_card_preset", 0);
+    if (folder_card_preset < 0 || folder_card_preset > 7) folder_card_preset = 0;
+    folder_card_photos = pulse::json::ExtractBool(json, L"folder_card_photos", true);
+    folder_card_tags = pulse::json::ExtractBool(json, L"folder_card_tags", true);
+    folder_card_fan = pulse::json::ExtractBool(json, L"folder_card_fan", true);
+    folder_card_glass = pulse::json::ExtractInt(json, L"folder_card_glass", 55);
+    if (folder_card_glass < 0 || folder_card_glass > 100) folder_card_glass = 55;
     media_columns = pulse::json::ExtractBool(json, L"media_columns", true);
     list_mtime_hint = std::clamp(pulse::json::ExtractInt(json, L"list_mtime_hint", 1), 0, 3);
     list_mtime_range = ui::ClampMtimeRange(pulse::json::ExtractInt(json, L"list_mtime_range", 7));
@@ -693,6 +808,7 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     list_mtime_fade = pulse::json::ExtractBool(json, L"list_mtime_fade", true);
     list_mtime_tree = pulse::json::ExtractBool(json, L"list_mtime_tree", true);
     list_mtime_other_views = pulse::json::ExtractBool(json, L"list_mtime_other_views", true);
+    list_icon_folder_size = pulse::json::ExtractBool(json, L"list_icon_folder_size", true);
     list_mtime_bold = pulse::json::ExtractBool(json, L"list_mtime_bold", true);
     list_mtime_flash = pulse::json::ExtractBool(json, L"list_mtime_flash", true);
     sync_onedrive = pulse::json::ExtractBool(json, L"sync_onedrive", true);
@@ -750,10 +866,19 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     // Missing key = preferences saved before the setting existed: keep their behavior.
     close_window_with_last_tab = pulse::json::ExtractBool(json, L"close_window_with_last_tab", false);
     close_tab_on_double_click = pulse::json::ExtractBool(json, L"close_tab_on_double_click", false);
+    sidebar_new_tab = pulse::json::ExtractBool(json, L"sidebar_new_tab", false);
+    dim_inactive_panes = pulse::json::ExtractBool(json, L"dim_inactive_panes", true);
+    // Migrate the earlier boolean switch: it selected the wide layout.
+    const int icon_style = pulse::json::ExtractInt(json, L"context_menu_icon_style", -1);
+    if (icon_style >= 0 && icon_style <= 2)
+        context_menu_icon_style = icon_style;
+    else
+        context_menu_icon_style = pulse::json::ExtractBool(json, L"context_menu_large_icons", false) ? 1 : 0;
     confirm_recycle_delete = pulse::json::ExtractBool(json, L"confirm_recycle_delete", false);
     start_in_tray = pulse::json::ExtractBool(json, L"start_in_tray", false);
     lan_discovery = pulse::json::ExtractBool(json, L"lan_discovery", true);
     network_recent_enabled = pulse::json::ExtractBool(json, L"network_recent_enabled", true);
+    recent_items_enabled = pulse::json::ExtractBool(json, L"recent_items_enabled", true);
     show_hidden_shares = pulse::json::ExtractBool(json, L"show_hidden_shares", false);
     lan_cache_mode = std::clamp(pulse::json::ExtractInt(json, L"lan_cache_mode", 0), 0, 2);
     home_folder = pulse::json::ExtractString(json, L"home_folder");
@@ -813,6 +938,7 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     preview_volume_percent = std::clamp(pulse::json::ExtractInt(json, L"preview_volume_percent", 100), 0, 100);
     preview_muted = pulse::json::ExtractBool(json, L"preview_muted", false);
     preview_immersive = pulse::json::ExtractBool(json, L"preview_immersive", true);
+    preview_filmstrip_collapsed = pulse::json::ExtractBool(json, L"preview_filmstrip_collapsed", false);
     change_tracking_enabled = pulse::json::ExtractBool(json, L"change_tracking_enabled", false);
     change_tracking_days = pulse::json::ExtractInt(json, L"change_tracking_days", 7);
     if (change_tracking_days != 1 && change_tracking_days != 3 && change_tracking_days != 7)
@@ -842,10 +968,58 @@ bool AppPrefs::FromJson(const std::wstring& json) {
         pulse::json::ExtractString(json, L"ui_title_buttons", L"win,layout,settings,|,theme,-ai"));
     ui_status_items = NormalizeStatusItems(
         pulse::json::ExtractString(json, L"ui_status_items", std::wstring(kStatusItemsDefault)));
-    language = pulse::json::ExtractString(json, L"language", L"system");
+    ui_theme = pulse::json::ExtractString(json, L"ui_theme", L"");
+    if (ui_theme.size() > 160 || ui_theme.find(L'/') == std::wstring::npos) ui_theme.clear();  // "package/theme"
+    ui_icon_theme = pulse::json::ExtractString(json, L"ui_icon_theme", L"");
+    if (ui_icon_theme.size() > 160 || ui_icon_theme.find(L'/') == std::wstring::npos) ui_icon_theme.clear();  // "package/icon-theme"
+    ui_command_icons = pulse::json::ExtractString(json, L"ui_command_icons", L"");
+    if (ui_command_icons != L"pulse" && (ui_command_icons.size() > 160 || ui_command_icons.find(L'/') == std::wstring::npos))
+        ui_command_icons.clear();  // "package/theme"
+    ui_theme_accent = pulse::json::ExtractString(json, L"ui_theme_accent", L"");
+    if (uint32_t rgb = 0; !ParseAccentRgb(ui_theme_accent, rgb)) ui_theme_accent.clear();
+    // 微调: -1 (or anything out of range) follows the theme pack.
+    const auto look_choice = [&json](const wchar_t* key, int hi) {
+        const int v = pulse::json::ExtractInt(json, key, -1);
+        return v >= 0 && v <= hi ? v : -1;
+    };
+    ui_contrast = look_choice(L"ui_contrast", 2);
+    ui_selection_style = look_choice(L"ui_selection_style", 2);
+    ui_tab_style = look_choice(L"ui_tab_style", 2);
+    ui_icon_two_tone = look_choice(L"ui_icon_two_tone", 1);
+    ui_icon_stroke = pulse::json::ExtractInt(json, L"ui_icon_stroke", -1);
+    ui_icon_stroke = ui_icon_stroke < 0 ? -1 : pulse::ui::NormalizeLookIconStroke(ui_icon_stroke);
+    ui_saved_layouts.clear();
+    for (auto& layout : pulse::json::ExtractStringArray(json, L"ui_saved_layouts"))
+        if (ui_saved_layouts.size() < 8 && layout.size() <= 16384 && layout.find(L"\"pulseUiProfile\"") != std::wstring::npos)
+            ui_saved_layouts.push_back(std::move(layout));
+    ui_layout_source = pulse::json::ExtractString(json, L"ui_layout_source", L"");
+    if (!(ui_layout_source.starts_with(L"pack:") && ui_layout_source.size() <= 200) &&
+        !(ui_layout_source.starts_with(L"saved:") &&
+          static_cast<size_t>(_wtoi(ui_layout_source.c_str() + 6)) < ui_saved_layouts.size()))
+        ui_layout_source.clear();
+    language =pulse::json::ExtractString(json, L"language", L"system");
     if (language != L"system" && language != L"zh-CN" && language != L"zh-TW" &&
         language != L"en-US")
         language = L"system";
+    {
+        ui::WindowGlassSettings g;
+        g.ApplyPreset(pulse::json::ExtractInt(json, L"window_glass_preset", g.preset));
+        g.rate = pulse::json::ExtractInt(json, L"window_glass_rate", g.rate);
+        g.opacity = pulse::json::ExtractInt(json, L"window_glass_opacity", g.opacity);
+        g.thickness = pulse::json::ExtractInt(json, L"window_glass_thickness", g.thickness);
+        g.dispersion = pulse::json::ExtractInt(json, L"window_glass_dispersion", g.dispersion);
+        g.glare = pulse::json::ExtractInt(json, L"window_glass_glare", g.glare);
+        g.angle = pulse::json::ExtractInt(json, L"window_glass_angle", g.angle);
+        g.frost = pulse::json::ExtractInt(json, L"window_glass_frost", g.frost);
+        g.menus = pulse::json::ExtractBool(json, L"window_glass_menus", g.menus);
+        g.pointer = pulse::json::ExtractBool(json, L"window_glass_pointer", g.pointer);
+        g.battery = pulse::json::ExtractBool(json, L"window_glass_battery", g.battery);
+        g.sync = pulse::json::ExtractBool(json, L"window_glass_sync", g.sync);
+        g.custom = pulse::json::ExtractBool(json, L"window_glass_custom", g.custom);
+        g.ior = pulse::json::ExtractInt(json, L"window_glass_ior100", static_cast<int>(std::lround(g.ior * 100))) / 100.0;
+        g.Normalize();
+        window_glass = g;
+    }
     window_effect = pulse::json::ExtractString(json, L"window_effect", L"mica-alt");
     if (window_effect == L"dwm-blur") window_effect = L"acrylic-material";
     else if (window_effect.empty()) window_effect = L"mica-alt";
@@ -1087,9 +1261,9 @@ std::wstring AppPrefs::ReadIntegrationOtherExe() const {
     return {};
 }
 
-bool AppPrefs::ApplyFolderOpen(bool on) {
+bool AppPrefs::ApplyFolderOpen(bool on, bool compatibility_upgrade) {
     if (!persist) { open_folders_in_pulse = on; return true; }
-    const bool ok = ApplyShellIntegration(ShellIntegrationKind::Folders, ExePath(), on);
+    const bool ok = ApplyShellIntegration(ShellIntegrationKind::Folders, ExePath(), on, compatibility_upgrade);
     open_folders_in_pulse = ReadFolderOpen();
     integration_residual = ReadIntegrationResidual();
     integration_incomplete = ReadIntegrationIncomplete();
@@ -1170,7 +1344,7 @@ bool AppPrefs::UpgradeCompatibleFolderOpen() {
     // explicit scope choices and the normal snapshot/restore mechanism.
     if (!integration_enabled || !integration_folders || !integration_folders_compat || open_folders_in_pulse)
         return true;
-    const bool applied = ApplyFolderOpen(true);
+    const bool applied = ApplyFolderOpen(true, true);
     pulse::diagnostics::runtime::Event("shell_integration_compat_upgrade", {{"success", applied ? 1u : 0u},
         {"folders_active", open_folders_in_pulse ? 1u : 0u}},
         applied ? pulse::diagnostics::runtime::Level::Info : pulse::diagnostics::runtime::Level::Error);
@@ -1213,12 +1387,17 @@ bool AppPrefs::Load() {
     if (missing && persist) {
         const std::wstring exe = ExePath();
         const auto slash = exe.find_last_of(L"\\/");
-        if (slash != std::wstring::npos) {
-            // A new profile from the new installer starts from its layout's preset.
-            if (ApplySetupDefaults(exe.substr(0, slash + 1) + L"setup-defaults.ini")) ApplyUiPreset(*this, ui_mode);
-        }
+        // Profiles that already have an app.json keep what they read.
+        ApplyFirstRunLayout(slash != std::wstring::npos ? exe.substr(0, slash + 1) + L"setup-defaults.ini" : std::wstring());
     }
-    if (persist) MigrateLegacyWinECommand(ExePath());
+    if (persist) {
+        const auto exe = ExePath();
+        MigrateLegacyWinECommand(exe);
+        bool changed = false;
+        if (MigrateDriveExplore(exe, !integration_configured || (integration_enabled && integration_folders),
+                              changed) && changed)
+            SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+    }
     launch_on_startup = ReadLaunchOnStartup();
     open_folders_in_pulse = ReadFolderOpen();
     take_over_win_e = ReadWinE();
@@ -1233,6 +1412,11 @@ bool AppPrefs::Load() {
     MigrateIntegration();
     UpgradeCompatibleFolderOpen();
     return true;
+}
+
+void AppPrefs::ApplyFirstRunLayout(const std::wstring& ini_path) {
+    if (ini_path.empty() || !ApplySetupDefaults(ini_path)) ui_mode = L"standard";
+    ApplyUiPreset(*this, ui_mode);
 }
 
 bool AppPrefs::ApplySetupDefaults(const std::wstring& ini_path) {

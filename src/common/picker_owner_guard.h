@@ -78,4 +78,10 @@ private:
 };
 // For out-of-process picker hosts that only hold a placement_owner (no local guard).
 void RestoreExternalPickerOwnerBeforeHide(HWND dialog, HWND owner) noexcept;
+// Captures the currently active visible top-level foreground window before the
+// picker takes foreground, as a fallback when owner is null or non-visible.
+HWND CapturePickerFallbackForeground(HWND dialog) noexcept;
+// Restores foreground to the captured fallback window when the dialog is unowned
+// or its owner resolves to a non-visible/unusable window (e.g. CEF OSR helper).
+void RestoreFallbackForegroundBeforeHide(HWND dialog, HWND owner, HWND fallback) noexcept;
 }

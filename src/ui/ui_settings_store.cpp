@@ -332,10 +332,10 @@ void MainRenderer::DrawSettingsStore(const WindowViewModel& vm,const D2D1_RECT_F
         p.Button(l.store_install_file,l10n::Get(I::StoreInstallFromFile),A::StoreInstallFromFile,false,store_text::CanInstallFromFile(v));
     } else {
         auto state_rect=l.store_state;
-        if(v.state==ExtensionStoreView::State::Loading&&Present(state_rect)) {p.Icon(StoreIcon::Refresh,{state_rect.left,state_rect.top+7*s,state_rect.left+16*s,state_rect.top+23*s},theme.accent);state_rect.left+=22*s;}
+        if((v.state==ExtensionStoreView::State::Loading||v.catalog_refreshing)&&Present(state_rect)) {p.Icon(StoreIcon::Refresh,{state_rect.left,state_rect.top+7*s,state_rect.left+16*s,state_rect.top+23*s},theme.accent);state_rect.left+=22*s;}
         p.Text(store_text::State(v),state_rect,true);
     }
-    store_notify::DrawStatusBanners(painter_, l, v, theme, true, false, p.Hot(A::StoreRestartNow));
+    store_notify::DrawStatusBanners(painter_, l, v, theme, true, false, p.Hot(A::StoreRestartNow), p.Hot(A::StoreNoticeRefresh));
     for(auto r:l.store_skeleton)if(Present(r)) {
         p.Card(r);painter_.FillRoundedRect({r.left+18*s,r.top+18*s,r.left+64*s,r.top+64*s},9*s,theme.fill_hover);
         p.Line(r.left+80*s,r.right-24*s,r.top+27*s,theme.fill_hover);
@@ -496,7 +496,7 @@ void MainRenderer::DrawExtensionDetail(const WindowViewModel& vm, const D2D1_REC
         header.action_enabled = item.action_enabled;
     }
     DrawExtensionDetailHeader(p, d, header, A::StoreDetailBack);
-    store_notify::DrawStatusBanners(painter_, l, v, theme, false, false, p.Hot(A::StoreRestartNow));
+    store_notify::DrawStatusBanners(painter_, l, v, theme, false, false, p.Hot(A::StoreRestartNow), p.Hot(A::StoreNoticeRefresh));
     const int selected_tab = (std::max)(0, d.tab_count - 2) + (v.detail_tab == 1 ? 1 : 0);
     DrawExtensionDetailTabs(p, d, d.tab_count, selected_tab, A::StoreDetailTabBase);
 

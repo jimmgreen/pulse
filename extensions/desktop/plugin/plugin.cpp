@@ -23,6 +23,7 @@
 #include <pulse/workbench.h>
 
 #include "desktop_takeover_record.h"
+#include "host/host_single_instance.h"
 #include "ipc/assistant_availability.h"
 #include "ipc/desktop_ipc.h"
 #include "plugin/settings_page.h"
@@ -76,12 +77,17 @@ std::wstring ResolveSiblingExecutablePath(const wchar_t* exe_name) {
     return dir;
 }
 
-// Turns Explorer's desktop icons back on after a host that hid them is gone. The plugin keeps zero static
-// USER32.dll imports, so the host executable does the window work: `pulse_desktop_host.exe --restore-icons`.
+// Turns Explorer's desktop icons back on, and brings back a taskbar hidden for the Dock, after the host that
+// took them is gone. The plugin keeps zero static USER32.dll imports, so the host executable does the window
+// work: `pulse_desktop_host.exe --restore-icons`.
 bool RecoverOrphanedTakeoverDynamic(bool extension_enabled) noexcept {
+    // Never restore native desktop icons behind another live replacement host's back.
+    if (host::IsActiveDesktopHostRunning()) return false;
+
     const desktop_takeover::TakeoverState st = desktop_takeover::ReadState();
-    if (!st.active) return false;
-    if (extension_enabled && desktop_takeover::detail::ProcessAlive(st.host_pid)) return false;
+    const bool taskbar_orphaned = desktop_takeover::TaskbarRecordOrphaned(desktop_takeover::ReadTaskbarRecord());
+    if (!st.active && !taskbar_orphaned) return false;
+    if (!taskbar_orphaned && extension_enabled && desktop_takeover::detail::ProcessAlive(st.host_pid)) return false;
 
     bool spawned = false;
     const std::wstring host_exe = ResolveSiblingExecutablePath(L"pulse_desktop_host.exe");
@@ -145,9 +151,10 @@ public:
     ~DesktopPluginInstance() { Destroy(); }
 
     PulseStatus RegisterEntryHooks() {
-        // Recover any orphaned desktop icon takeover left by a previous killed host session.
+        // Recover any orphaned desktop icon takeover left by a previous killed host session (only when that
+        // host is gone: a host of another running Pulse still owns the icons).
         if (!IsHeadlessTestMode()) {
-            RecoverOrphanedTakeoverDynamic(false);
+            RecoverOrphanedTakeoverDynamic(true);
         }
 
         if (host_.query_interface(host_.context, Sv(PULSE_DISPATCH_INTERFACE),
@@ -525,6 +532,10 @@ private:
             DispatchHostAction("pick-video-wallpaper");
         } else if (cmd == "cancel-video-optimize") {
             DispatchHostAction("cancel-video-optimize");
+        } else if (cmd.starts_with("desktop-view-") || cmd.starts_with("desktop-tiles-") ||
+                   cmd.starts_with("desktop-organize-")) {
+            // 桌面模式 and 显示小组件: the desktop applies them and reports the new state back (SettingsSync).
+            DispatchHostAction(cmd);
         }
     }
 
@@ -658,12 +669,24 @@ private:
         }
         StopHostProcess(false);
 
-        // Immediately ensure native desktop icons are visible if host crashed!
-        if (!IsHeadlessTestMode()) {
-            RecoverOrphanedTakeoverDynamic(false);
+        if (exit_code == desktop_takeover::kHostExitDesktopOwned) {
+            // Another live host (e.g. a second Pulse) already shows the desktop: never mount a second surface
+            // over it, and leave its icon takeover alone.
+            settings_page_.SetStatusText("另一个 Pulse 正在显示桌面整理，这里不再重复接管桌面");
+            return;
         }
 
-        if (exit_code == 0 || !settings_page_.Prefs().enabled) {
+        // Taken over by a newer host (single instance): it owns the desktop now; no restart.
+        if (exit_code == 0) {
+            return;
+        }
+
+        // Immediately ensure native desktop icons are visible if host crashed (the record names a dead host).
+        if (!IsHeadlessTestMode()) {
+            RecoverOrphanedTakeoverDynamic(true);
+        }
+
+        if (!settings_page_.Prefs().enabled) {
             return;
         }
 

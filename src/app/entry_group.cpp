@@ -107,6 +107,10 @@ bool FlipGroups(GroupBy g, ui::SortColumn col, ui::SortDirection dir) {
     case GroupBy::MediaCamera: return col == ui::SortColumn::MediaCamera && dir == ui::SortDirection::Desc;
     case GroupBy::MediaAlbum: return col == ui::SortColumn::MediaAlbum && dir == ui::SortDirection::Desc;
     case GroupBy::MediaArtist: return col == ui::SortColumn::MediaArtist && dir == ui::SortDirection::Desc;
+    case GroupBy::Extension0: return col == ui::SortColumn::Extension0 && dir == ui::SortDirection::Desc;
+    case GroupBy::Extension1: return col == ui::SortColumn::Extension1 && dir == ui::SortDirection::Desc;
+    case GroupBy::Extension2: return col == ui::SortColumn::Extension2 && dir == ui::SortDirection::Desc;
+    case GroupBy::Extension3: return col == ui::SortColumn::Extension3 && dir == ui::SortDirection::Desc;
     default: return false;
     }
 }
@@ -209,6 +213,19 @@ int GroupRank(const fs::DirEntry& e, GroupBy g, const GroupClock& c) {
             return c.media->Unknown();
         return it->second.rank;
     }
+    case GroupBy::Extension0:
+    case GroupBy::Extension1:
+    case GroupBy::Extension2:
+    case GroupBy::Extension3: {
+        if (!c.extension) return IsFolder(e) ? -1 : 0;
+        const uint64_t expected_size = e.is_dir ? 0u : e.size;
+        const auto it = c.extension->by_name.find(e.name);
+        if (it != c.extension->by_name.end() && it->second.mtime == Ticks(e.mtime) &&
+            it->second.size == expected_size) {
+            return it->second.rank;
+        }
+        return IsFolder(e) ? -1 : c.extension->Unknown();
+    }
     default: return 0;
     }
 }
@@ -229,10 +246,12 @@ int GroupCompareRanks(const fs::DirEntry& a, const fs::DirEntry& b, GroupBy g,
     }
     if (g == GroupBy::Location) return ParentCompare(a, b);
     const bool flip = FlipGroups(g, col, dir);
-    if (IsMediaGroup(g) && ra != rb) {
+    if ((IsMediaGroup(g) || IsExtensionGroup(g)) && ra != rb) {
         // Mixed retains the field's folder bucket; missing metadata stays last.
         if (ra < 0 || rb < 0) return ra < 0 ? -1 : 1;
-        const int unknown = clock.media ? clock.media->Unknown() : 0;
+        const int unknown = IsExtensionGroup(g)
+            ? (clock.extension ? clock.extension->Unknown() : 0)
+            : (clock.media ? clock.media->Unknown() : 0);
         if (ra == unknown || rb == unknown) return ra == unknown ? 1 : -1;
     }
     const bool pinned = g == GroupBy::Size || g == GroupBy::Type;
@@ -270,6 +289,15 @@ std::wstring GroupKey(const fs::DirEntry& e, GroupBy g, const GroupClock& clock)
         for (auto& ch : label) ch = static_cast<wchar_t>(std::towlower(ch));
         return key + label;
     }
+    if (IsExtensionGroup(g)) {
+        // By title, not rank: ranks shift as values arrive, a collapsed group stays.
+        std::wstring key = L"x" + std::to_wstring(static_cast<int>(g)) + L":";
+        if (rank < 0) return key + L"/";
+        std::wstring label = ExtensionGroupLabel(clock, rank);
+        if (label.empty()) return key + L"?";
+        for (auto& ch : label) ch = static_cast<wchar_t>(std::towlower(ch));
+        return key + label;
+    }
     static constexpr wchar_t kPrefix[] = L"-ndtsglpwk";
     std::wstring key(1, kPrefix[static_cast<int>(g)]);
     key += std::to_wstring(rank);
@@ -279,6 +307,11 @@ std::wstring GroupKey(const fs::DirEntry& e, GroupBy g, const GroupClock& clock)
 std::wstring MediaGroupLabel(const GroupClock& clock, int rank) {
     if (!clock.media || rank < 0 || rank >= clock.media->Unknown()) return {};
     return clock.media->labels[static_cast<size_t>(rank)];
+}
+
+std::wstring ExtensionGroupLabel(const GroupClock& clock, int rank) {
+    if (!clock.extension || rank < 0 || rank >= clock.extension->Unknown()) return {};
+    return clock.extension->labels[static_cast<size_t>(rank)];
 }
 
 std::wstring GroupLocationLabel(const fs::DirEntry& e) {
@@ -397,6 +430,7 @@ std::shared_ptr<const TagGroupMap> TagGroupsForFolder(const std::wstring& folder
 
 namespace {
 std::atomic<MediaGroupSource> g_media_groups{nullptr};
+std::atomic<ExtensionGroupSource> g_extension_groups{nullptr};
 }  // namespace
 
 void SetMediaGroupSource(MediaGroupSource source) noexcept {
@@ -408,11 +442,21 @@ std::shared_ptr<const MediaGroupMap> MediaGroupsForFolder(const std::wstring& fo
     return source && IsMediaGroup(g) && !folder.empty() ? source(folder, g) : nullptr;
 }
 
+void SetExtensionGroupSource(ExtensionGroupSource source) noexcept {
+    g_extension_groups.store(source, std::memory_order_release);
+}
+
+std::shared_ptr<const ExtensionGroupMap> ExtensionGroupsForFolder(const std::wstring& folder, GroupBy g) {
+    const ExtensionGroupSource source = g_extension_groups.load(std::memory_order_acquire);
+    return source && IsExtensionGroup(g) && !folder.empty() ? source(folder, g) : nullptr;
+}
+
 ScopedEntryGrouping::ScopedEntryGrouping(int group_by, const std::wstring& folder) : previous_(t_grouping) {
     state_.by = GroupByFromInt(group_by);
     if (state_.by == GroupBy::Date) state_.clock = MakeGroupClock();
     if (state_.by == GroupBy::Tag) state_.clock.tags = TagGroupsForFolder(folder);
     if (IsMediaGroup(state_.by)) state_.clock.media = MediaGroupsForFolder(folder, state_.by);
+    if (IsExtensionGroup(state_.by)) state_.clock.extension = ExtensionGroupsForFolder(folder, state_.by);
     t_grouping = &state_;
 }
 
@@ -438,8 +482,8 @@ std::optional<GroupBy> FolderGroupPrefs::Find(const std::wstring& path) const {
 bool FolderGroupPrefs::Set(const std::wstring& path, GroupBy by) {
     const auto key = GroupFolderKey(path);
     if (key.empty()) return false;
-    // Media groups last for the session; the folder's saved choice stays.
-    if (IsMediaGroup(by)) {
+    // Media and extension groups last for the session; the folder's saved choice stays.
+    if (IsMediaGroup(by) || IsExtensionGroup(by)) {
         session_[key] = by;
         return false;
     }

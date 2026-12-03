@@ -71,7 +71,8 @@ private:
     void EnsureWorker();
     void Publish(bool enabled, HWND owner, const RECT& bounds,
                  const std::wstring& path, const std::wstring& identity,
-                 DWORD attrs, bool immediate);
+                 DWORD attrs, bool immediate, COLORREF bg_color = RGB(255, 255, 255),
+                 COLORREF fg_color = RGB(0, 0, 0), bool dark = false);
     // One apartment serves every preview, and it also owns the overlay window.
     // A provider that never returns from its open would therefore stall every
     // later preview, so the apartment is retired and the next selection starts a
@@ -97,6 +98,9 @@ private:
     RECT last_bounds_{};
     HWND last_owner_ = nullptr;
     bool last_enabled_ = false;
+    bool last_dark_ = false;
+    COLORREF last_bg_ = RGB(255, 255, 255);
+    COLORREF last_fg_ = RGB(0, 0, 0);
     std::map<std::wstring, std::shared_future<void>> suspended_volumes_;
 };
 

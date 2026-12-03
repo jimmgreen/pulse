@@ -33,7 +33,7 @@ namespace {
 using Microsoft::WRL::ComPtr;
 namespace fs = std::filesystem;
 
-constexpr wchar_t kMountWindowClass[] = L"PulseDesktopSurfaceWindow";
+constexpr const wchar_t* kMountWindowClass = kSurfaceWindowClass;
 constexpr UINT_PTR kTimerKeepAboveHost = 0x5D01;
 
 int64_t NowUnixMs() noexcept {
@@ -42,28 +42,6 @@ int64_t NowUnixMs() noexcept {
 }
 
 std::wstring PulseAppDataDirectory();
-
-// Mount diagnostics: the takeover touches Explorer's windows, so every step is logged next to Pulse's other host logs.
-void MountLog(const char* fmt, ...) noexcept {
-    char line[512]{};
-    va_list args;
-    va_start(args, fmt);
-    std::vsnprintf(line, sizeof(line), fmt, args);
-    va_end(args);
-    std::fprintf(stderr, "%s\n", line);
-    std::fflush(stderr);
-    std::error_code ec;
-    const fs::path path = fs::path(PulseAppDataDirectory()) / L"pulse_desktop_host.log";
-    if (fs::file_size(path, ec) > 256 * 1024) fs::remove(path, ec);
-    FILE* f = nullptr;
-    if (_wfopen_s(&f, path.c_str(), L"ab") == 0 && f) {
-        SYSTEMTIME st{};
-        GetLocalTime(&st);
-        std::fprintf(f, "%04u-%02u-%02u %02u:%02u:%02u.%03u %s\r\n", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute,
-                     st.wSecond, st.wMilliseconds, line);
-        std::fclose(f);
-    }
-}
 
 int64_t FileTimeToUnixMs(const FILETIME& ft) noexcept {
     ULARGE_INTEGER uli{};
@@ -307,6 +285,30 @@ void ResolveShortcutTargetNoUi(IShellLinkW* link, IPersistFile* persist, const s
 }
 
 } // namespace
+
+// Mount diagnostics: the takeover touches Explorer's windows, so every step is logged next to Pulse's other host logs.
+void MountLog(const char* fmt, ...) noexcept {
+    char line[512]{};
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(line, sizeof(line), fmt, args);
+    va_end(args);
+    const unsigned long pid = static_cast<unsigned long>(GetCurrentProcessId());
+    std::fprintf(stderr, "pid=%lu %s\n", pid, line);
+    std::fflush(stderr);
+    std::error_code ec;
+    const fs::path path = fs::path(PulseAppDataDirectory()) / L"pulse_desktop_host.log";
+    if (fs::file_size(path, ec) > 256 * 1024) fs::remove(path, ec);
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path.c_str(), L"ab") == 0 && f) {
+        SYSTEMTIME st{};
+        GetLocalTime(&st);
+        std::fprintf(f, "%04u-%02u-%02u %02u:%02u:%02u.%03u pid=%lu %s\r\n",
+                     st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute,
+                     st.wSecond, st.wMilliseconds, pid, line);
+        std::fclose(f);
+    }
+}
 
 const char* HierarchyModeName(DesktopHierarchyMode mode) noexcept {
     switch (mode) {
@@ -628,7 +630,8 @@ bool SaveIconSnapshotFile(const std::wstring& file_path, const NativeIconSnapsho
     }
     json += "  ]\n}\n";
 
-    const std::wstring tmp_path = file_path + L".tmp";
+    const std::wstring tmp_path =
+        file_path + L".pid" + std::to_wstring(GetCurrentProcessId()) + L".tmp";
     HANDLE h = CreateFileW(tmp_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
@@ -1164,8 +1167,12 @@ HWND DesktopMountHost::LayerHost() const noexcept {
 bool DesktopMountHost::IsAboveHost() const noexcept {
     const HWND host = LayerHost();
     if (!host || !hwnd_) return false;
+    const DWORD self_pid = GetCurrentProcessId();
     for (HWND w = GetWindow(hwnd_, GW_HWNDNEXT); w; w = GetWindow(w, GW_HWNDNEXT)) {
         if (w == host) return true;
+        DWORD w_pid = 0;
+        GetWindowThreadProcessId(w, &w_pid);
+        if (w_pid == self_pid) continue;
         BOOL cloaked = FALSE;
         DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
         if (IsWindowVisible(w) && !cloaked) {
@@ -1195,7 +1202,17 @@ void DesktopMountHost::PlaceAboveHost() {
 void DesktopMountHost::HideNativeIcons() {
     if (!takeover_icons_) return;
     HWND list_view = desktop_takeover::FindNativeDesktopListView();
-    if (!list_view || (GetWindowLongPtrW(list_view, GWL_STYLE) & WS_VISIBLE) == 0) return;
+    if (!list_view || (GetWindowLongPtrW(list_view, GWL_STYLE) & WS_VISIBLE) == 0) {
+        // SysListView32 is already hidden (e.g. seamless handoff from a prior host, or user-hidden):
+        // still record Active=1 and our HostPid while preserving any prior HidIcons/ListViewHwnd debt.
+        desktop_takeover::RecordActivePreservingDebt(
+            GetCurrentProcessId(), snapshot_path_, takeover_reg_key_.c_str());
+        const auto st = desktop_takeover::ReadState(takeover_reg_key_.c_str());
+        if (st.hid_icons) {
+            hid_icons_ = true;
+        }
+        return;
+    }
 
     if (pulse::os::TrueWindowsBuild() < 22000) {
         // On Windows 10, ToggleDesktopIcons (WM_COMMAND 0x7402) tells CDefView to hide
@@ -1260,8 +1277,9 @@ void DesktopMountHost::UpdateSurfaceBounds() {
     }
 }
 
-void DesktopMountHost::Unmount(bool /*restore_icon_positions*/) noexcept {
+void DesktopMountHost::Unmount(bool restore_icons) noexcept {
     const bool was_mounted = mounted_;
+    const bool was_owned_icons = hid_icons_ || icons_taken_;
     mounted_ = false;
 
     if (hwnd_) {
@@ -1271,11 +1289,16 @@ void DesktopMountHost::Unmount(bool /*restore_icon_positions*/) noexcept {
     }
 
     // Icon positions never change: Explorer kept the icons where they were while they were hidden.
-    if (was_mounted && takeover_icons_) {
-        desktop_takeover::RestoreDesktopIcons(takeover_reg_key_.c_str());
-        desktop_takeover::ClearActive(takeover_reg_key_.c_str(), false);
-        hid_icons_ = false;
+    // When restore_icons == false (seamless single-instance takeover), keep Explorer's icons hidden
+    // and leave DesktopTakeover intact for the replacement host to inherit!
+    if (restore_icons && was_mounted && takeover_icons_) {
+        const auto st = desktop_takeover::ReadState(takeover_reg_key_.c_str());
+        if (desktop_takeover::IsOwnedByProcess(st, GetCurrentProcessId(), was_owned_icons)) {
+            desktop_takeover::RestoreDesktopIcons(takeover_reg_key_.c_str());
+            desktop_takeover::ClearActive(takeover_reg_key_.c_str(), false);
+        }
     }
+    hid_icons_ = false;
     icons_taken_ = false;
 }
 
@@ -1318,7 +1341,12 @@ LRESULT CALLBACK DesktopMountHost::StaticWndProc(HWND hwnd, UINT msg, WPARAM wpa
         self = reinterpret_cast<DesktopMountHost*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     }
     if (self) {
-        return self->HandleMessage(msg, wparam, lparam);
+        const LRESULT res = self->HandleMessage(msg, wparam, lparam);
+        if (msg == WM_NCDESTROY) {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            if (self->hwnd_ == hwnd) self->hwnd_ = nullptr;
+        }
+        return res;
     }
     return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
@@ -1393,6 +1421,17 @@ LRESULT DesktopMountHost::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) 
             PlaceAboveHost();
         }
         if (callbacks_.on_wallpaper_changed) callbacks_.on_wallpaper_changed();
+    }
+
+    if (msg == WM_DESTROY) {
+        LRESULT res = 0;
+        bool handled = false;
+        if (callbacks_.on_message) {
+            res = callbacks_.on_message(hwnd_, msg, wparam, lparam, handled);
+        }
+        const HWND destroyed_hwnd = hwnd_;
+        hwnd_ = nullptr;
+        return handled ? res : DefWindowProcW(destroyed_hwnd, msg, wparam, lparam);
     }
 
     if (callbacks_.on_message) {

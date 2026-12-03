@@ -116,13 +116,35 @@ private:
     Snapshot current_{};
 };
 
+struct DiagnosticsLogRecord {
+    uint32_t level = PULSE_LOG_INFO;
+    std::string_view package_id;
+    std::string_view category;
+    std::string_view message;
+    std::wstring_view wide_package_id;
+    std::wstring_view wide_category;
+    std::wstring_view wide_message;
+};
+
+using DiagnosticsLogWriter = std::function<void(const DiagnosticsLogRecord&)>;
+
 class DiagnosticsAdapter {
 public:
-    DiagnosticsAdapter(std::shared_ptr<DiagnosticsSink> sink, std::function<bool()> alive);
+    static constexpr double kLogRatePerSecond = 60.0;
+    static constexpr double kLogBurstCapacity = 60.0;
+    static constexpr size_t kMaxLogCategoryBytes = 64;
+    static constexpr size_t kMaxLogMessageBytes = 1024;
+
+    DiagnosticsAdapter(std::shared_ptr<DiagnosticsSink> sink,
+                       std::function<bool()> alive,
+                       std::string package_id = {},
+                       DiagnosticsLogWriter log_writer = nullptr);
     ~DiagnosticsAdapter();
     DiagnosticsAdapter(const DiagnosticsAdapter&) = delete;
     DiagnosticsAdapter& operator=(const DiagnosticsAdapter&) = delete;
 
+    void SetLogWriter(DiagnosticsLogWriter writer);
+    void SetPackageId(std::string package_id);
     PulseStatus Query(uint32_t version, void* out, uint32_t size) const noexcept;
     void Close() noexcept;
     bool CallbackActive() const noexcept;

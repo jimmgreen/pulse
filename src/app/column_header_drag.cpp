@@ -41,8 +41,7 @@ bool BeginColumnHeaderPress(AppState& s, const ui::WindowViewModel& vm, const ui
     d.pending = true;
     d.pane = hit.pane_index;
     d.from = from;
-    d.sortable = layout.kinds[static_cast<size_t>(from)] != K::Status &&
-                 !ui::MainRenderer::IsExtensionColumn(layout.kinds[static_cast<size_t>(from)]);
+    d.sortable = layout.kinds[static_cast<size_t>(from)] != K::Status;
     d.column = hit.column;
     d.start = POINT{mx, my};
     const float left = layout.DividerX(from - 1);

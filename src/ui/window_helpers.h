@@ -21,6 +21,10 @@ bool ContainsRect(const D2D1_RECT_F& rect, float x, float y);
 
 LRESULT BorderlessHitTest(HWND hwnd, LPARAM lparam, float title_height,
                           const D2D1_RECT_F& client_buttons);
+// True when the screen point of a WM_NCHITTEST on `child` is on its top-level window's resize
+// border (that window answers HTLEFT..HTBOTTOMRIGHT there): the child then returns HTTRANSPARENT
+// so a page docked against the window's edge never hides its resize cursor.
+bool InRootResizeBorder(HWND child, LPARAM lparam);
 // System acrylic for dialogs (Mica Alt / Mica before 22H2); false = paint solid
 // (unsupported, transparency effects off, high contrast, Windows 10).
 bool ApplyBackdrop(HWND hwnd, bool dark);

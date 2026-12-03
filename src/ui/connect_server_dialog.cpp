@@ -21,8 +21,9 @@ namespace {
 
 constexpr wchar_t kClass[] = L"PulseConnectServerWindow";
 constexpr float kDlgW = 520.0f;
-constexpr float kConnectH = 372.0f;
-constexpr float kRenameH = 212.0f;
+constexpr float kTitleH = kDialogTitleBarHeight;
+constexpr float kConnectH = 376.0f;
+constexpr float kRenameH = 216.0f;
 constexpr int kMaxSuggestions = 4;
 constexpr int kMaxLetters = 5;
 
@@ -105,15 +106,15 @@ private:
         return self ? self->Handle(message, wparam, lparam) : DefWindowProcW(hwnd, message, wparam, lparam);
     }
 
-    D2D1_RECT_F CloseRect() const { return Rect(scale_, kDlgW - 46, 0, 46, 36); }
-    D2D1_RECT_F LabelRect() const { return Rect(scale_, 20, 50, 480, 20); }
-    D2D1_RECT_F Field() const { return Rect(scale_, 20, 72, 480, 34); }
-    D2D1_RECT_F PreviewRect() const { return Rect(scale_, 20, 110, 480, 22); }
-    D2D1_RECT_F NoteRect() const { return Rect(scale_, 20, 112, 480, 44); }
-    D2D1_RECT_F SuggestRow(int i) const { return Rect(scale_, 20, 138 + 28.0f * static_cast<float>(i), 480, 28); }
-    D2D1_RECT_F PinRect() const { return Rect(scale_, 20, 264, 320, 24); }
-    D2D1_RECT_F MapRect() const { return Rect(scale_, 20, 296, 200, 24); }
-    D2D1_RECT_F LetterRect(int i) const { return Rect(scale_, 230 + 50.0f * static_cast<float>(i), 295, 44, 26); }
+    D2D1_RECT_F CloseRect() const { return Rect(scale_, kDlgW - kCaptionButtonWidth, 0, kCaptionButtonWidth, kTitleH); }
+    D2D1_RECT_F LabelRect() const { return Rect(scale_, 20, 54, 480, 20); }
+    D2D1_RECT_F Field() const { return Rect(scale_, 20, 76, 480, 34); }
+    D2D1_RECT_F PreviewRect() const { return Rect(scale_, 20, 114, 480, 22); }
+    D2D1_RECT_F NoteRect() const { return Rect(scale_, 20, 116, 480, 44); }
+    D2D1_RECT_F SuggestRow(int i) const { return Rect(scale_, 20, 142 + 28.0f * static_cast<float>(i), 480, 28); }
+    D2D1_RECT_F PinRect() const { return Rect(scale_, 20, 268, 320, 24); }
+    D2D1_RECT_F MapRect() const { return Rect(scale_, 20, 300, 200, 24); }
+    D2D1_RECT_F LetterRect(int i) const { return Rect(scale_, 230 + 50.0f * static_cast<float>(i), 299, 44, 26); }
     D2D1_RECT_F CancelRect() const { return Rect(scale_, kDlgW - 196, height_ - 48, 80, 32); }
     D2D1_RECT_F ConfirmRect() const { return Rect(scale_, kDlgW - 108, height_ - 48, 88, 32); }
 
@@ -262,12 +263,12 @@ private:
         const Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
         pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, high_contrast, backdrop_enabled_, scale_);
 
-        painter_.DrawText(spec_.title, Rect(scale_, 16, 0, 400, 36), compositor_.SmallFormat(), theme.text);
+        painter_.DrawText(spec_.title, Rect(scale_, 16, 0, 400, kTitleH), compositor_.SmallFormat(), theme.text);
         fluent::ControlState close_state{};
         close_state.hovered = hover_ == kHitClose;
         close_state.pressed = pressed_ == kHitClose;
         painter_.DrawTitleBarButton(CloseRect(), fluent::TitleBarButtonRole::Close, {}, close_state);
-        painter_.FillRoundedRect(Rect(scale_, 0, 36, kDlgW, 1), 0, theme.stroke_divider);
+        painter_.FillRoundedRect(Rect(scale_, 0, kTitleH, kDlgW, 1), 0, theme.stroke_divider);
 
         painter_.DrawText(spec_.label, LabelRect(), compositor_.SmallFormat(), theme.text_secondary);
         fluent::ControlState field{};
@@ -282,7 +283,7 @@ private:
                 painter_.DrawText(preview_.text, PreviewRect(), compositor_.SmallFormat(),
                                   preview_.ok ? theme.text_secondary : theme.danger);
             if (suggestions_.empty()) {
-                painter_.DrawText(l10n::Get(l10n::StringId::ConnectServerHint), Rect(scale_, 28, 142, 464, 44),
+                painter_.DrawText(l10n::Get(l10n::StringId::ConnectServerHint), Rect(scale_, 28, 146, 464, 44),
                                   compositor_.SmallFormat(), theme.text_secondary);
             }
             for (int i = 0; i < static_cast<int>(suggestions_.size()); ++i) {
@@ -312,7 +313,7 @@ private:
             map.pressed = map_enabled && pressed_ == kHitMap;
             painter_.DrawCheckBox(MapRect(), l10n::Get(l10n::StringId::ConnectServerMapDrive), map);
             if (spec_.free_letters.empty()) {
-                painter_.DrawText(l10n::Get(l10n::StringId::ConnectServerNoFreeLetter), Rect(scale_, 230, 296, 270, 24),
+                painter_.DrawText(l10n::Get(l10n::StringId::ConnectServerNoFreeLetter), Rect(scale_, 230, 300, 270, 24),
                                   compositor_.SmallFormat(), theme.text_secondary);
             }
             for (int i = 0; i < static_cast<int>(spec_.free_letters.size()); ++i) {
@@ -376,7 +377,7 @@ private:
         case WM_NCCALCSIZE:
             return 0;
         case WM_NCHITTEST: {
-            const LRESULT hit = pulse::ui::BorderlessHitTest(hwnd_, lparam, 36 * scale_, CloseRect());
+            const LRESULT hit = pulse::ui::BorderlessHitTest(hwnd_, lparam, kTitleH * scale_, CloseRect());
             return hit >= HTLEFT && hit <= HTBOTTOMRIGHT ? HTCLIENT : hit;
         }
         case WM_SIZE:

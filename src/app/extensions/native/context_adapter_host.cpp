@@ -1,4 +1,5 @@
 #include "context_adapter.h"
+#include "../vfs_path.h"
 #include "../../app_runtime.h"
 #include "../../../common/display_path.h"
 #include <algorithm>
@@ -60,7 +61,8 @@ ContextBackend Backend(AppState &owner) {
         auto *state = IsWindow(window) ? reinterpret_cast<AppState *>(GetWindowLongPtrW(window, GWLP_USERDATA)) : nullptr;
         const auto *tab = state ? ActiveTab(*state) : nullptr;
         if (!tab || tab->loading || !tab->snapshot || tab->snapshot_path != tab->current_path) return PULSE_ERROR_STATE;
-        if (tab->content_results || tab->search_entries || !std::filesystem::path(tab->current_path).is_absolute())
+        if (tab->content_results || tab->search_entries ||
+            (!std::filesystem::path(tab->current_path).is_absolute() && !vfs::IsVfsPath(tab->current_path)))
             return PULSE_ERROR_UNAVAILABLE;
         if (tab->SelectedCount() > 4096) return PULSE_ERROR_UNAVAILABLE;
         value.directory = Utf8(tab->current_path);
@@ -71,7 +73,8 @@ ContextBackend Backend(AppState &owner) {
             if (index < 0 || static_cast<size_t>(index) >= tab->EntryCount() || !tab->IsSelected(index)) return PULSE_ERROR_STATE;
             const auto &entry = tab->EntryAt(static_cast<size_t>(index));
             const auto full_path = EntryFullPath(*tab, index);
-            if (!std::filesystem::path(full_path).is_absolute()) return PULSE_ERROR_UNAVAILABLE;
+            if (!std::filesystem::path(full_path).is_absolute() && !vfs::IsVfsPath(full_path))
+                return PULSE_ERROR_UNAVAILABLE;
             ContextSelectionEntry item{Utf8(full_path), Utf8(entry.name), entry.is_dir};
             bytes += item.path.size() + item.name.size();
             if (bytes > 4 * 1024 * 1024) return PULSE_ERROR_UNAVAILABLE;

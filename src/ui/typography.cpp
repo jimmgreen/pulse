@@ -1,4 +1,5 @@
 #include "typography.h"
+#include "tabular_digits.h"
 #include "ui_compositor.h"
 #include "../common/windows_compat.h"
 
@@ -311,6 +312,7 @@ static float MeasureAdvanceUncached(IDWriteFactory2* factory, IDWriteTextFormat*
                                          format, 10000.0f, 100.0f, &layout)) || !layout) {
         return fallback;
     }
+    ApplyTabularDigits(factory, layout, text);
     layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     DWRITE_TEXT_METRICS metrics{};
     DWRITE_OVERHANG_METRICS overhang{};
@@ -442,6 +444,7 @@ float MeasureWrapped(IDWriteFactory2* factory, IDWriteTextFormat* format,
                                          format, width, 4096.0f, &layout)) || !layout) {
         return format->GetFontSize() * 1.4f;
     }
+    ApplyTabularDigits(factory, layout, text);
     layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
     layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
     DWRITE_TEXT_METRICS metrics{};

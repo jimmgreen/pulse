@@ -34,6 +34,8 @@ public:
     bool CommandShown(int index) const;
     // 接管压缩包: archives open with Pulse from File Explorer (association.h).
     bool TakeOver() const;
+    // 双击压缩包时: 0 智能解压, 1 在 Pulse 里打开 (preview), 2 打开浏览 (default).
+    int OpenBehavior() const;
 private:
     struct State;
     std::unique_ptr<State> state_;

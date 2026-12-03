@@ -3,6 +3,7 @@
 #include "dialog_api_probe.h"
 #include "dialog_management_controller.h"
 #include "../common/json_value.h"
+#include "../common/takeover_exclusions.h"
 #include "app_messages.h"
 #include "app_commands.h"
 #include "session.h"
@@ -30,6 +31,8 @@ struct DialogManagementUiState {
     dialog_diagnostics::ReproductionWindow feedback;
     bool exporting_feedback=false;
     ULONGLONG refreshed = 0, history_refreshed = 0;
+    // 不接管的软件, as the attach helpers read it.
+    takeover_exclusions::Watcher exclusions{takeover_exclusions::ListPath(app::GetPulseDataDir()),1500};
     ~DialogManagementUiState() { if(api_probe) CloseHandle(api_probe); }
 };
 namespace {
@@ -150,6 +153,16 @@ void FillHistoryVm(const app::DialogManagementResult& result,ui::WindowViewModel
         vm.settings_dialog_records.push_back(std::move(row));
     }
 }
+void FillExclusionsVm(const std::vector<takeover_exclusions::Entry>& entries,ui::WindowViewModel& vm) {
+    vm.settings_dialog_exclusions.clear();
+    for(const auto& entry:entries) {
+        ui::WindowViewModel::DialogTakeoverRow row;
+        row.application=entry.name;row.file=entry.name;
+        row.meta=entry.path.empty() ? entry.name : entry.path;
+        row.status=l10n::Get(I::DialogExclusionStatus);row.tone=0;
+        vm.settings_dialog_exclusions.push_back(std::move(row));
+    }
+}
 void Redraw(AppState& s) {
     s.core.windows.ForEach([](HWND hwnd,AppState&) {InvalidateRect(hwnd,nullptr,FALSE);});
 }
@@ -190,6 +203,74 @@ void RestoreOthers(AppState& s,DialogManagementUiState& current) {
         try {error=app::RemoveTagMenu(app::GetPulseDataDir()+L"\\tagicons") ? ERROR_SUCCESS : ERROR_WRITE_FAULT;} catch(...) {}
         completion->set_value(error);
     }).detach();
+}
+// 添加软件: a program chosen in an Open dialog (a shortcut resolves to its target).
+std::wstring PickExecutable(HWND owner) {
+    const HRESULT co=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED|COINIT_DISABLE_OLE1DDE);
+    std::wstring chosen;
+    IFileOpenDialog* dialog=nullptr;
+    if(SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dialog))) && dialog) {
+        DWORD options=0;
+        if(SUCCEEDED(dialog->GetOptions(&options)))
+            dialog->SetOptions(options|FOS_FORCEFILESYSTEM|FOS_FILEMUSTEXIST|FOS_PATHMUSTEXIST|FOS_DONTADDTORECENT);
+        const std::wstring title=l10n::Get(I::DialogExclusionsPickTitle),label=l10n::Get(I::DialogExclusionsFilter)+L" (*.exe)";
+        const COMDLG_FILTERSPEC filter{label.c_str(),L"*.exe"};
+        dialog->SetTitle(title.c_str());dialog->SetFileTypes(1,&filter);dialog->SetFileTypeIndex(1);
+        PWSTR known=nullptr;IShellItem* folder=nullptr;
+        if(SUCCEEDED(SHGetKnownFolderPath(FOLDERID_ProgramFiles,KF_FLAG_DEFAULT,nullptr,&known)) && known &&
+           SUCCEEDED(SHCreateItemFromParsingName(known,nullptr,IID_PPV_ARGS(&folder))) && folder) {dialog->SetDefaultFolder(folder);folder->Release();}
+        if(known) CoTaskMemFree(known);
+        if(SUCCEEDED(dialog->Show(owner))) {
+            IShellItem* item=nullptr;
+            if(SUCCEEDED(dialog->GetResult(&item)) && item) {
+                PWSTR path=nullptr;
+                if(SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH,&path)) && path) {chosen=path;CoTaskMemFree(path);}
+                item->Release();
+            }
+        }
+        dialog->Release();
+    }
+    if(SUCCEEDED(co)) CoUninitialize();
+    return chosen;
+}
+std::wstring WithName(I id,std::wstring_view name) {
+    auto text=l10n::Get(id);
+    if(const auto slot=text.find(L"{name}");slot!=std::wstring::npos) text.replace(slot,6,name);
+    return text;
+}
+// 19 adds a program, 200+i removes the i-th listed one. The file is reread first so
+// an edit never drops a change made elsewhere; the helpers pick it up within seconds.
+void EditExclusions(AppState& s,DialogManagementUiState& current,int action) {
+    const std::wstring file=current.exclusions.File();
+    if(file.empty()) return;
+    std::vector<takeover_exclusions::Entry> entries;
+    (void)takeover_exclusions::Load(file,entries);
+    std::wstring name;
+    bool changed=false;
+    if(action==19) {
+        const HWND owner=s.hwnd;
+        std::wstring chosen;
+        {
+            current.modal=true;
+            struct EndModal {bool& flag;~EndModal(){flag=false;}} end{current.modal};
+            chosen=PickExecutable(owner);
+        }
+        if(chosen.empty() || !IsWindow(owner)) return;
+        name=std::wstring(takeover_exclusions::Basename(chosen));
+        if(takeover_exclusions::Contains(entries,name)) {current.notice=WithName(I::DialogExclusionsExists,name);Redraw(s);return;}
+        changed=takeover_exclusions::Add(entries,chosen);
+    } else {
+        const auto& shown=current.exclusions.Entries();
+        const auto index=static_cast<size_t>(action-200);
+        if(index>=shown.size()) return;
+        name=shown[index].name;
+        if(!takeover_exclusions::Remove(entries,name)) {current.exclusions.SetFile(file);Redraw(s);return;}  // already gone
+        changed=true;
+    }
+    current.notice=changed && takeover_exclusions::Save(file,entries)
+        ? WithName(action==19 ? I::DialogExclusionsAdded : I::DialogExclusionsRemoved,name) : l10n::Get(I::DialogExclusionsSaveFailed);
+    current.exclusions.SetFile(file);  // show the change now, not after the poll interval
+    Redraw(s);
 }
 }
 void DialogManagementReady(AppState& s) {
@@ -306,6 +387,8 @@ void FillDialogManagementVm(AppState& s,ui::WindowViewModel& vm) {
     vm.settings_dialog_feedback_recording=current->feedback.start_filetime!=0;
     vm.settings_dialog_busy=current->busy || current->modal;
     FillHistoryVm(snapshot,vm);
+    current->exclusions.Refresh();
+    FillExclusionsVm(current->exclusions.Entries(),vm);
     vm.settings_dialog_can_launch=snapshot.launch_bundle_verified && snapshot.application_valid;
     vm.settings_dialog_can_launch_admin=snapshot.admin_launch_ready && snapshot.application_valid;
     vm.settings_integration_restore_busy=current->restoring;
@@ -337,6 +420,7 @@ void DialogManagementAction(AppState& s,int action) {
     if(s.isolatedTest || !IsWindow(s.core.host.Hwnd())) return;
     auto current=s.core.dialogManagement;
     if(!current || !current->controller || current->busy || current->restoring || current->modal) return;
+    if(action==19 || (action>=200 && action<200+static_cast<int>(takeover_exclusions::kMaxEntries))) {EditExclusions(s,*current,action);return;}
     if(action==17) {
         if(current->api_probe || current->feedback.start_filetime) return;
         const auto choice=DialogMenu(s,{{100,I::DialogApiTestOpen},{101,I::DialogApiTestSave},{102,I::DialogApiTestFolder},{103,I::DialogApiTestLegacy}});

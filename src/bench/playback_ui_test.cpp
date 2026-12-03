@@ -441,9 +441,30 @@ struct QuickPreviewPlaybackProbe {
                 return TRUE;
             }, reinterpret_cast<LPARAM>(&visible_child));
             Check(q.visible() && visible_child, "video render child is visible with nonempty bounds");
+            auto options = q.options_;
+            options.space_closes = false;
+            q.SetOptions(options);
             SendMessageW(q.hwnd_, WM_KEYDOWN, VK_SPACE, 0); Pump(300);
             Check(q.visible() && !q.video_.Snapshot().playing, "space pauses video without closing preview");
             Capture(q, L"build\\playback-check\\target-video-controls.bmp");
+            // A user-selected window size is authoritative even if a late
+            // backend notification supplies the movie's intrinsic dimensions.
+            SetWindowPos(q.hwnd_, nullptr, 0, 0, static_cast<int>(700 * q.scale_),
+                         static_cast<int>(500 * q.scale_), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            RECT kept{};
+            GetWindowRect(q.hwnd_, &kept);
+            options.remember_size = true;
+            options.remembered = kept;
+            options.size_mode = static_cast<int>(PreviewSizeMode::Fit);
+            q.SetOptions(options);
+            q.FitToContent(48, 48);
+            RECT after{};
+            GetWindowRect(q.hwnd_, &after);
+            Check(q.visible() && EqualRect(&after, &kept), "late fit preserves remembered preview size");
+            options.space_closes = true;
+            q.SetOptions(options);
+            SendMessageW(q.hwnd_, WM_KEYDOWN, VK_SPACE, 0);
+            Check(!q.visible(), "space-to-close preference closes video preview");
         }
         q.Close(); DestroyWindow(owner); Pump(800);
         return failures ? 1 : 0;

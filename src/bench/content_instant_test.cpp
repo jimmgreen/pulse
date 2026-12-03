@@ -11,6 +11,19 @@
 #include <tlhelp32.h>
 #include <cstdio>
 
+namespace pulse::index {
+struct ContentRefreshTestPeer {
+    static void QueueAfterWorkerRetirement(ContentSearchClient& client, uint64_t session, uint64_t generation) {
+        client.generation_ = generation;
+        client.current_sessions_[session] = generation;
+        ContentSearchUpdate update;
+        update.progress.generation = generation;
+        update.progress.done = true;
+        client.updates_.push_back(std::move(update));
+    }
+};
+}
+
 namespace {
 using namespace pulse::index;
 int failures = 0;
@@ -262,7 +275,20 @@ int RunInstantScopeResumeTest(const std::filesystem::path& base) {
     return failures ? 1 : 0;
 }
 
+// Workers already retired; two tabs still have terminal notifications queued.
+bool VerifyClosedInstantQueue() {
+    ContentSearchClient client;
+    ContentRefreshTestPeer::QueueAfterWorkerRetirement(client, 11, 101);
+    ContentRefreshTestPeer::QueueAfterWorkerRetirement(client, 12, 102);
+    client.CancelIfCurrent(12, 101); // An old close must not retire the newer generation.
+    client.Cancel(12);
+    ContentSearchUpdate update;
+    return client.TakeUpdate(update) && update.progress.generation == 101 && update.progress.done &&
+        !client.TakeUpdate(update);
+}
+
 int RunInstantLifecycleTests(const std::filesystem::path& base) {
+    Check(VerifyClosedInstantQueue(), "closed tab loses queued result; other tab keeps its retired worker's terminal update");
     const auto profile = base / L"profile", files = base / L"files";
     std::filesystem::create_directories(profile); std::filesystem::create_directories(files);
     SetEnvironmentVariableW(L"LOCALAPPDATA", profile.c_str());

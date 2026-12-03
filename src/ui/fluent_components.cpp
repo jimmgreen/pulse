@@ -2,6 +2,7 @@
 #include "command_icons.h"
 #include "../common/localization.h"
 #include "fluent_components.h"
+#include "window_glass_theme.h"
 #include "window_action_icon.h"
 #include "tab_shape.h"
 #include "typography.h"
@@ -18,7 +19,6 @@ namespace pulse::ui::fluent {
 namespace {
 
 // Corner radius of buttons, dropdowns and text fields (DIPs).
-constexpr float kControlCorner = 6.0f;
 
 constexpr std::wstring_view kChevronDown = L"\xE70D";
 constexpr std::wstring_view kChevronUp = L"\xE70E";
@@ -280,6 +280,7 @@ void Painter::SetCompositor(Compositor* compositor) noexcept {
     section_format_.reset();
     caption_format_.reset();
     small_icon_format_.reset();
+    icon_format_.reset();
     menu_icon_format_.reset();
     micro_icon_format_.reset();
     ellipsis_sign_.reset();
@@ -297,6 +298,7 @@ void Painter::SetScale(float scale) noexcept {
         section_format_.reset();
         caption_format_.reset();
         small_icon_format_.reset();
+        icon_format_.reset();
         menu_icon_format_.reset();
         micro_icon_format_.reset();
         ellipsis_sign_.reset();
@@ -350,7 +352,8 @@ bool Painter::BeginFrame(const Theme& theme, bool high_contrast) {
 void Painter::EnsureTextFormats() {
     if (!compositor_ || !compositor_->DwriteFactory() ||
         (body_format_.get() && caption_format_.get() &&
-         small_icon_format_.get() && menu_icon_format_.get() && micro_icon_format_.get() &&
+         small_icon_format_.get() && icon_format_.get() &&
+         menu_icon_format_.get() && micro_icon_format_.get() &&
          std::abs(format_scale_ - scale_) <= 0.001f &&
          format_generation_ == typography::Generation())) {
         return;
@@ -363,6 +366,7 @@ void Painter::EnsureTextFormats() {
     section_format_.reset();
     caption_format_.reset();
     small_icon_format_.reset();
+    icon_format_.reset();
     menu_icon_format_.reset();
     micro_icon_format_.reset();
     ellipsis_sign_.reset();
@@ -391,6 +395,7 @@ void Painter::EnsureTextFormats() {
     create(13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, section_format_);
     create(12.0f, DWRITE_FONT_WEIGHT_NORMAL, caption_format_);
     create_icon(12.0f, small_icon_format_);
+    create_icon(16.0f, icon_format_);
     create_icon(14.0f, menu_icon_format_);
     create_icon(10.0f, micro_icon_format_);
     if (body_format_.get())
@@ -440,6 +445,11 @@ IDWriteTextFormat* Painter::SmallIconFormat() const noexcept {
                                     : compositor_ ? compositor_->IconFormat() : nullptr;
 }
 
+IDWriteTextFormat* Painter::IconFormat() const noexcept {
+    return icon_format_.get() ? icon_format_.get()
+                              : compositor_ ? compositor_->IconFormat() : nullptr;
+}
+
 IDWriteTextFormat* Painter::MenuChevronFormat() const noexcept {
     return SmallIconFormat();
 }
@@ -477,6 +487,12 @@ ID2D1SolidColorBrush* Painter::ScratchBrush(const D2D1_COLOR_F& color) {
         dc_->CreateSolidColorBrush(color, &scratch_brush_);
     }
     return scratch_brush_.get();
+}
+
+// Buttons and text fields follow the theme's control corner (a pack's
+// radiusControl plus 圆角), capped at a pill so a short field stays round.
+float Painter::ControlCorner(const D2D1_RECT_F& bounds) const noexcept {
+    return (std::min)(Px(theme_ ? theme_->radius_control : 8.0f), Height(bounds) * 0.5f);
 }
 
 float Painter::Px(float dips) const noexcept {
@@ -523,9 +539,42 @@ void Painter::StrokeRoundedRect(const D2D1_RECT_F& bounds, float radius,
                               ScratchBrush(color), stroke, round_stroke_.get());
 }
 
+void Painter::DrawGlassTextShadow(std::wstring_view text, const D2D1_RECT_F& snapped,
+                                  IDWriteTextFormat* format, DWRITE_TEXT_ALIGNMENT alignment,
+                                  const D2D1_COLOR_F& ink_color) {
+    if (!GlassMode() || !dc_ || !compositor_ || !format || text.empty() || ink_color.a < 0.35f) {
+        return;
+    }
+    if (text.size() == 1 && text[0] >= 0xE000 && text[0] <= 0xF8FF) {
+        return;
+    }
+    const bool light_ink = GlassPerceivedLuma(ink_color) > 0.55f;
+    const GlassTextProtection prot = MakeGlassTextProtection(light_ink, glass_veil_alpha_, true);
+    if (!prot.active) return;
+    const float width = snapped.right - snapped.left;
+    const float height = snapped.bottom - snapped.top;
+    if (width <= 0.0f || height <= 0.0f) return;
+    IDWriteTextLayout* layout = GetTextLayout(compositor_, format, text, width, height, alignment);
+    if (!layout) return;
+    D2D1_COLOR_F sh = prot.color;
+    sh.a *= Clamp01(ink_color.a);
+    if (sh.a < 0.015f) return;
+    dc_->DrawTextLayout(D2D1::Point2F(snapped.left, snapped.top + Px(prot.offset_y_dip)),
+                        layout, ScratchBrush(sh), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+}
+
 void Painter::DrawText(std::wstring_view text, const D2D1_RECT_F& bounds,
                        IDWriteTextFormat* format, const D2D1_COLOR_F& color,
                        HorizontalAlignment alignment) {
+    if (GlassMode() && dc_ && format && !text.empty()) {
+        const D2D1_RECT_F snapped = typography::SnapVerticalBounds(bounds);
+        const DWRITE_TEXT_ALIGNMENT text_alignment = alignment == HorizontalAlignment::Center
+            ? DWRITE_TEXT_ALIGNMENT_CENTER
+            : alignment == HorizontalAlignment::Right
+                ? DWRITE_TEXT_ALIGNMENT_TRAILING
+                : DWRITE_TEXT_ALIGNMENT_LEADING;
+        DrawGlassTextShadow(text, snapped, format, text_alignment, color);
+    }
     DrawText(text, bounds, format, color, alignment,
              theme_ ? theme_->bg : D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
 }
@@ -579,6 +628,7 @@ void Painter::DrawTextWithBrush(std::wstring_view text, const D2D1_RECT_F& bound
             : DWRITE_TEXT_ALIGNMENT_LEADING;
     ID2D1SolidColorBrush* text_brush = Brush(brush);
     if (DrawLegacyIcon(dc_, compositor_->DwriteFactory(), text, bounds, text_brush, format->GetFontSize())) return;
+    if (text_brush) DrawGlassTextShadow(text, snapped, format, text_alignment, text_brush->GetColor());
     if (!high_contrast_ && theme_ && text_brush && compositor_->DrawLumaText(
             text, format, snapped, text_brush->GetColor(), theme_->bg, text_alignment)) {
         return;
@@ -683,7 +733,7 @@ void Painter::DrawGlyph(std::wstring_view glyph, const D2D1_RECT_F& bounds,
     if (!compositor_) {
         return;
     }
-    DrawGlyphWithFormat(glyph, bounds, color, compositor_->IconFormat());
+    DrawGlyphWithFormat(glyph, bounds, color, IconFormat());
 }
 
 void Painter::DrawGlyphWithBrush(std::wstring_view glyph, const D2D1_RECT_F& bounds,
@@ -703,7 +753,7 @@ void Painter::DrawGlyphWithBrush(std::wstring_view glyph, const D2D1_RECT_F& bou
         const auto icon_bounds = command_icons::CenteredBounds(bounds, Px(20.0f));
         if (command_icons::Draw(dc_, Brush(brush), round_stroke_.get(), command, icon_bounds)) return;
     }
-    DrawTextWithBrush(glyph, bounds, compositor_->IconFormat(), brush,
+    DrawTextWithBrush(glyph, bounds, IconFormat(), brush,
                       HorizontalAlignment::Center);
 }
 
@@ -749,8 +799,22 @@ void Painter::DrawGlyphWithFormat(std::wstring_view glyph, const D2D1_RECT_F& bo
     if (command != command_icons::Icon::None) {
         EnsureStrokeStyle();
         const float size = format ? (std::min)(Px(20.0f), format->GetFontSize() * 1.2f) : Px(18.0f);
-        if (command_icons::Draw(dc_, ScratchBrush(color), round_stroke_.get(), command,
-                                command_icons::CenteredBounds(bounds, size))) return;
+        const D2D1_RECT_F icon_bounds = command_icons::CenteredBounds(bounds, size);
+        if (GlassMode() && !high_contrast_ && color.a >= 0.35f) {
+            const GlassTextProtection prot = MakeGlassTextProtection(
+                GlassPerceivedLuma(color) > 0.55f, glass_veil_alpha_, true);
+            if (prot.active) {
+                D2D1_COLOR_F sh = prot.color;
+                sh.a *= Clamp01(color.a);
+                if (sh.a >= 0.015f) {
+                    const float dy = Px(prot.offset_y_dip);
+                    const D2D1_RECT_F sh_rc = D2D1::RectF(
+                        icon_bounds.left, icon_bounds.top + dy, icon_bounds.right, icon_bounds.bottom + dy);
+                    command_icons::Draw(dc_, ScratchBrush(sh), round_stroke_.get(), command, sh_rc);
+                }
+            }
+        }
+        if (command_icons::Draw(dc_, ScratchBrush(color), round_stroke_.get(), command, icon_bounds)) return;
     }
     DrawText(glyph, bounds, format, color, HorizontalAlignment::Center);
 }
@@ -942,7 +1006,8 @@ void Painter::StrokeElevationRect(const D2D1_RECT_F& bounds, float radius,
         brush->SetEndPoint(D2D1::Point2F(bounds.left, bounds.bottom));
     }
     const auto aligned = Inset(bounds, 0.5f);
-    dc_->DrawRoundedRectangle(D2D1::RoundedRect(aligned, radius, radius), brush, 1.0f,
+    const float stroke_w = GlassMode() ? std::max(1.0f, std::round(scale_)) : 1.0f;
+    dc_->DrawRoundedRectangle(D2D1::RoundedRect(aligned, radius, radius), brush, stroke_w,
                               round_stroke_.get());
 }
 
@@ -958,7 +1023,7 @@ void Painter::DrawButton(const ButtonSpec& spec) {
     const bool primary = spec.kind == ButtonKind::Primary || (toggle && state.checked);
     const bool transparent = spec.kind == ButtonKind::Transparent ||
                              (spec.kind == ButtonKind::TransparentToggle && !state.checked);
-    const float radius = Px(kControlCorner);
+    const float radius = ControlCorner(spec.bounds);
     D2D1_COLOR_F foreground = dark_ ? HexColor(0xFFFFFF) : HexColor(0x000000);
     D2D1_COLOR_F fill{};
     D2D1_COLOR_F border{};
@@ -980,6 +1045,17 @@ void Painter::DrawButton(const ButtonSpec& spec) {
             ? ((primary || danger) ? theme_->accent_text : theme_->text)
             : theme_->text_disabled;
         if (danger && state.enabled) foreground = HexColor(0xFFFFFF);
+    } else if (spec.kind == ButtonKind::AccentSubtle) {
+        draw_border = false;
+        if (!state.enabled) {
+            fill = dark_ ? RgbaF(0xFFFFFF, 0.0419f) : RgbaF(0x000000, 0.04f);
+            foreground = theme_->text_disabled;
+        } else {
+            fill = AccentSubtleFill(theme_->accent, dark_, state.hovered, state.pressed);
+            foreground = AccentSubtleInk(theme_->accent, dark_);
+        }
+        border = fill;
+        edge = fill;
     } else if (danger) {
         if (!state.enabled) {
             fill = dark_ ? HexColor(0x343434) : HexColor(0xCDCDCD);
@@ -992,6 +1068,35 @@ void Painter::DrawButton(const ButtonSpec& spec) {
             edge = fill;
             foreground = HexColor(0xFFFFFF);
         }
+    } else if (GlassMode() && primary) {
+        fill = GlassPrimaryCtaFill(theme_->accent, state.hovered, state.pressed, state.enabled, dark_);
+        border = state.enabled ? RgbaF(0xFFFFFF, 0.20f) : theme_->stroke_card;
+        edge = state.enabled ? GlassSpecularTopStroke(true, true) : border;
+        edge_on_top = true;
+        foreground = !state.enabled ? theme_->text_disabled
+                   : (state.pressed ? MultiplyAlpha(AutoAccentText(fill), 0.72f) : AutoAccentText(fill));
+    } else if (GlassMode() && transparent) {
+        draw_border = false;
+        draw_fill = state.enabled && (state.hovered || state.pressed);
+        fill = state.pressed ? theme_->fill_pressed : theme_->fill_hover;
+        foreground = !state.enabled ? theme_->text_disabled
+                   : (state.pressed ? MultiplyAlpha(theme_->text, 0.76f) : theme_->text);
+    } else if (GlassMode()) {
+        if (dark_) {
+            fill = !state.enabled ? RgbaF(0xFFFFFF, 0.04f)
+                   : state.pressed ? RgbaF(0xFFFFFF, 0.075f)
+                   : state.hovered ? RgbaF(0xFFFFFF, 0.145f) : RgbaF(0xFFFFFF, 0.09f);
+            border = !state.enabled ? RgbaF(0xFFFFFF, 0.09f) : RgbaF(0xFFFFFF, 0.20f);
+        } else {
+            fill = !state.enabled ? RgbaF(0xFFFFFF, 0.16f)
+                   : state.pressed ? RgbaF(0xFFFFFF, 0.24f)
+                   : state.hovered ? RgbaF(0xFFFFFF, 0.40f) : RgbaF(0xFFFFFF, 0.28f);
+            border = !state.enabled ? RgbaF(0x0B1018, 0.07f) : RgbaF(0x0B1018, 0.13f);
+        }
+        edge = !state.enabled || state.pressed ? border : GlassSpecularTopStroke(dark_, state.hovered);
+        edge_on_top = true;
+        foreground = !state.enabled ? theme_->text_disabled
+                   : (state.pressed ? MultiplyAlpha(theme_->text, 0.72f) : theme_->text);
     } else if (primary) {
         const AccentShades shades = DeriveAccentShades(theme_->accent);
         if (!state.enabled) {
@@ -1060,8 +1165,8 @@ void Painter::DrawButton(const ButtonSpec& spec) {
 
     if (!high_contrast_) {
         if (primary && state.enabled) {
-            foreground = state.pressed ? MultiplyAlpha(theme_->accent_text, 0.63f)
-                                       : theme_->accent_text;
+            const D2D1_COLOR_F accent_fg = GlassMode() ? AutoAccentText(fill) : theme_->accent_text;
+            foreground = state.pressed ? MultiplyAlpha(accent_fg, 0.68f) : accent_fg;
         } else if (danger && state.enabled) {
             foreground = AutoAccentText(fill);
         } else if (!primary && !danger) {
@@ -1077,7 +1182,10 @@ void Painter::DrawButton(const ButtonSpec& spec) {
     }
 
     const float pad_x = Px(8.0f);
-    const float line = BodyFormat() ? BodyFormat()->GetFontSize() * 1.35f : Px(19.0f);
+    if (spec.quiet_text && state.enabled && !high_contrast_ && !state.hovered && !state.pressed)
+        foreground = theme_->text_secondary;
+    IDWriteTextFormat* const button_format = spec.text_format ? spec.text_format : BodyFormat();
+    const float line = button_format ? button_format->GetFontSize() * 1.35f : Px(19.0f);
     float pad_y = Px(4.0f);
     if (Height(spec.bounds) - pad_y * 2.0f < line)
         pad_y = std::max(0.0f, (Height(spec.bounds) - line) * 0.5f);
@@ -1119,7 +1227,7 @@ void Painter::DrawButton(const ButtonSpec& spec) {
             }
             right -= arrow_width + Px(4.0f);
         }
-        IDWriteTextFormat* body = BodyFormat();
+        IDWriteTextFormat* body = button_format;
         DWRITE_WORD_WRAPPING old_wrap = DWRITE_WORD_WRAPPING_WRAP;
         if (body) {
             old_wrap = body->GetWordWrapping();
@@ -1161,7 +1269,41 @@ void Painter::DrawTextFieldFrame(const D2D1_RECT_F& bounds, const ControlState& 
         return;
     }
 
-    const float radius = Px(kControlCorner);
+    const float radius = ControlCorner(bounds);
+    if (GlassMode()) {
+        const D2D1_COLOR_F fill = hosted_edit
+            ? (dark_ ? RgbaF(0x131822, 0.88f) : RgbaF(0xF6F8FC, 0.92f))
+            : TextFieldFillColor(*theme_, state, dark_, false, false);
+        const D2D1_COLOR_F border = state.focused
+            ? WithAlpha(theme_->accent, 0.76f)
+            : (dark_ ? RgbaF(0xFFFFFF, state.enabled ? 0.18f : 0.09f)
+                     : RgbaF(0x0B1018, state.enabled ? 0.14f : 0.08f));
+        FillRoundedRect(bounds, radius, fill);
+        StrokeRoundedRect(bounds, radius, border, std::max(1.0f, std::round(scale_)));
+        if (state.enabled) {
+            DrawGlassCapsuleSpecularRim(dc_, bounds, radius, scale_, dark_, state.focused || state.hovered);
+        }
+        if (state.focused && state.enabled) {
+            const float arc = std::max(2.0f, Px(2.0f));
+            const float bowl = Px(10.0f);
+            const auto clip = D2D1::RectF(bounds.left, bounds.bottom - arc,
+                                          bounds.right, bounds.bottom);
+            dc_->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            FillRoundedRect(D2D1::RectF(bounds.left, bounds.bottom - bowl,
+                                        bounds.right, bounds.bottom),
+                            radius, theme_->accent);
+            dc_->PopAxisAlignedClip();
+        } else if (state.enabled) {
+            const auto clip = D2D1::RectF(bounds.left + 1.0f,
+                                          bounds.bottom - std::max(1.5f, Px(1.5f)),
+                                          bounds.right - 1.0f,
+                                          bounds.bottom);
+            dc_->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            StrokeRoundedRect(bounds, radius, GlassBottomEdgeStroke(dark_));
+            dc_->PopAxisAlignedClip();
+        }
+        return;
+    }
     const D2D1_COLOR_F fill = TextFieldFillColor(*theme_, state, dark_, high_contrast_,
                                                 hosted_edit);
     D2D1_COLOR_F border;
@@ -1257,16 +1399,20 @@ void Painter::DrawTextField(const TextFieldSpec& spec) {
     }
     if (!spec.suppress_text) {
         const bool is_placeholder = spec.text.empty();
+        const std::wstring_view draw_str = is_placeholder ? spec.placeholder : spec.text;
+        const D2D1_COLOR_F draw_ink = is_placeholder ? placeholder_color : foreground;
         const D2D1_COLOR_F luma_bg = BlendOver(
             TextFieldFillColor(*theme_, spec.state, dark_, high_contrast_,
                                spec.hosted_edit), theme_->bg);
-        DrawText(is_placeholder ? spec.placeholder : spec.text, content,
-                 BodyFormat(), is_placeholder ? placeholder_color : foreground,
-                 HorizontalAlignment::Left, luma_bg);
+        if (GlassMode() && dc_ && BodyFormat() && !draw_str.empty()) {
+            const D2D1_RECT_F snapped = typography::SnapVerticalBounds(content);
+            DrawGlassTextShadow(draw_str, snapped, BodyFormat(), DWRITE_TEXT_ALIGNMENT_LEADING, draw_ink);
+        }
+        DrawText(draw_str, content, BodyFormat(), draw_ink, HorizontalAlignment::Left, luma_bg);
     }
 
     if (spec.state.keyboard_focus) {
-        DrawFocusRing(spec.bounds, Px(kControlCorner));
+        DrawFocusRing(spec.bounds, ControlCorner(spec.bounds));
     }
 }
 
@@ -1424,6 +1570,7 @@ void Painter::DrawSwitch(const D2D1_RECT_F& bounds, std::wstring_view text,
                : state.hovered ? shades.light1 : theme_->accent;
         border = state.enabled ? fill : Rgba(0x000000, 0);
         knob = !state.enabled ? (dark_ ? Rgba(0xFFFFFF, 77) : HexColor(0xFFFFFF))
+                              : GlassMode() ? AutoAccentText(fill)
                               : dark_ ? HexColor(0x000000) : HexColor(0xFFFFFF);
     } else if (dark_) {
         fill = !state.enabled ? Rgba(0x000000, 0)
@@ -1547,7 +1694,7 @@ void Painter::DrawTab(const TabSpec& spec) {
             FillChromeTab(dc_, ScratchBrush(Rgba(0x000000, dark_ ? 24 : 18)), shadow, shape);
         }
         const D2D1_COLOR_F selected_fill = high_contrast_ ? theme_->fill_selected
-                                           : dark_ ? HexColor(0x282828) : HexColor(0xF9F9F9);
+                                           : ThemePackColorOr("tabActiveBackground", dark_, dark_ ? HexColor(0x282828) : HexColor(0xF9F9F9));
         FillChromeTab(dc_, ScratchBrush(selected_fill), spec.bounds, shape);
     }
     if (!spec.state.selected && spec.state.enabled &&
@@ -1608,10 +1755,10 @@ void Painter::DrawMenuSurface(const D2D1_RECT_F& bounds, bool plate_drawn) {
         return;
     }
     const D2D1_COLOR_F fill = high_contrast_ ? theme_->surface_flyout
-                              : dark_ ? HexColor(0x2B2B2B) : HexColor(0xF9F9F9);
+                              : ThemePackColorOr("surfaceFlyout", dark_, dark_ ? HexColor(0x2B2B2B) : HexColor(0xF9F9F9));
     const D2D1_COLOR_F border = high_contrast_ ? theme_->stroke_card
-                                : dark_ ? RgbaF(0xFFFFFF, 0.055f)
-                                        : RgbaF(0x000000, 0.055f);
+                                : ThemePackColorOr("strokeCard", dark_, dark_ ? RgbaF(0xFFFFFF, 0.055f)
+                                                                   : RgbaF(0x000000, 0.055f));
     const float radius = Px(theme_->radius_flyout);
     if (!plate_drawn || high_contrast_) FillRoundedRect(bounds, radius, fill);
     StrokeRoundedRect(bounds, radius, border);
@@ -1938,9 +2085,9 @@ void Painter::DrawTooltip(const D2D1_RECT_F& bounds, std::wstring_view text) {
         return;
     }
     const D2D1_COLOR_F fill = high_contrast_ ? theme_->surface_flyout
-                              : dark_ ? HexColor(0x2B2B2B) : HexColor(0xF9F9F9);
+                              : ThemePackColorOr("surfaceFlyout", dark_, dark_ ? HexColor(0x2B2B2B) : HexColor(0xF9F9F9));
     const D2D1_COLOR_F border = high_contrast_ ? theme_->stroke_card
-                                : dark_ ? HexColor(0x1C1C1C)
+                                : dark_ ? ThemePackColorOr("strokeCard", true, HexColor(0x1C1C1C))
                                         : RgbaF(0x000000, 0.06f);
     FillRoundedRect(bounds, Px(4.0f), fill);
     StrokeRoundedRect(bounds, Px(4.0f), border);
@@ -1975,10 +2122,18 @@ void Painter::DrawSidebarItem(const SidebarItemSpec& spec) {
     if (!theme_ || !compositor_) {
         return;
     }
-    const float radius = Px(theme_->radius_flyout);
+    // A row plate stays a rounded row, never a stadium, however round the theme.
+    const float radius = (std::min)(Px(theme_->radius_flyout), Height(spec.bounds) * 0.375f);
     if (spec.state.selected) {
-        FillRoundedRect(spec.bounds, radius,
-                        dark_ ? Rgba(0xFFFFFF, 26) : Rgba(0x000000, 20));
+        if (GlassMode()) {
+            FillRoundedRect(spec.bounds, radius, theme_->fill_selected);
+            StrokeElevationRect(spec.bounds, radius,
+                                WithAlpha(theme_->accent, dark_ ? 0.30f : 0.24f),
+                                GlassSpecularTopStroke(dark_, false), true);
+        } else {
+            FillRoundedRect(spec.bounds, radius,
+                            dark_ ? Rgba(0xFFFFFF, 26) : Rgba(0x000000, 20));
+        }
     } else if (spec.state.enabled && (spec.state.hovered || spec.state.pressed)) {
         FillRounded(spec.bounds, radius,
                     spec.state.pressed ? BrushId::Pressed : BrushId::Hover);
@@ -2013,21 +2168,41 @@ void Painter::DrawSidebarItem(const SidebarItemSpec& spec) {
     content.left += icon_slot + Px(8.0f);
     // The trailing count / detail, rolling odometer-style while it changes.
     auto draw_trailing = [&](std::wstring_view now_text, const D2D1_RECT_F& rc) {
+        const bool ultra_clear_glass = GlassMode() && !high_contrast_ && glass_veil_alpha_ < 0.36f;
+        const D2D1_COLOR_F trailing_ink = ultra_clear_glass
+            ? (dark_ ? HexColor(0xFFFFFF, 0.98f) : HexColor(0x06090F, 0.96f))
+            : theme_->text_secondary;
         const float p = std::clamp(spec.count_roll, 0.0f, 1.0f);
         if (p >= 1.0f || !dc_) {
-            DrawText(now_text, rc, CaptionFormat(), theme_->text_secondary, HorizontalAlignment::Right);
+            if (ultra_clear_glass && dark_ && !spec.detail.empty() &&
+                GlassPerceivedLuma(theme_->bg) > 0.24f && Width(rc) > Px(12.0f)) {
+                const float pill_h = std::min(Height(rc), Px(19.0f));
+                const float pill_y = rc.top + (Height(rc) - pill_h) * 0.5f;
+                const D2D1_RECT_F pill_rc = D2D1::RectF(
+                    rc.left - Px(2.0f), pill_y, rc.right + Px(3.0f), pill_y + pill_h);
+                const D2D1_COLOR_F pill_fill = RgbaF(0x060A12, 0.42f);
+                FillRoundedRect(pill_rc, pill_h * 0.5f, pill_fill);
+                StrokeRoundedRect(pill_rc, pill_h * 0.5f, RgbaF(0xFFFFFF, 0.16f));
+                const D2D1_RECT_F snapped = typography::SnapVerticalBounds(rc);
+                DrawGlassTextShadow(now_text, snapped, CaptionFormat(),
+                                    DWRITE_TEXT_ALIGNMENT_TRAILING, trailing_ink);
+                DrawText(now_text, rc, CaptionFormat(), trailing_ink,
+                         HorizontalAlignment::Right, BlendOver(pill_fill, theme_->bg));
+                return;
+            }
+            DrawText(now_text, rc, CaptionFormat(), trailing_ink, HorizontalAlignment::Right);
             return;
         }
         const float travel = Height(rc) * 0.62f * (spec.count_roll_down ? -1.0f : 1.0f);
         D2D1_RECT_F clip = rc;
         clip.left -= Px(12.0f);
         dc_->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        D2D1_COLOR_F out = theme_->text_secondary;
+        D2D1_COLOR_F out = trailing_ink;
         out.a *= (1.0f - p);
         DrawText(spec.count_prev,
                  D2D1::RectF(rc.left - Px(12.0f), rc.top - travel * p, rc.right, rc.bottom - travel * p),
                  CaptionFormat(), out, HorizontalAlignment::Right);
-        D2D1_COLOR_F in = theme_->text_secondary;
+        D2D1_COLOR_F in = trailing_ink;
         in.a *= p;
         DrawText(now_text,
                  D2D1::RectF(rc.left - Px(12.0f), rc.top + travel * (1.0f - p), rc.right,
@@ -2036,8 +2211,31 @@ void Painter::DrawSidebarItem(const SidebarItemSpec& spec) {
         dc_->PopAxisAlignedClip();
     };
     if (!spec.badge_text.empty()) {
-        const float badge_width = spec.custom_badge_color
+        // The label keeps its width; a long badge (a branch name) gives way and
+        // ends in an ellipsis, as the concept's sidebar pill does.
+        std::wstring fitted_badge;
+        std::wstring_view badge_label = spec.badge_text;
+        float badge_width = spec.custom_badge_color
             ? MeasureTagWidth(spec.badge_text) : MeasureBadgeWidth(spec.badge_text);
+        if (!spec.custom_badge_color && !spec.suppress_text && compositor_ && NavFormat() && CaptionFormat()) {
+            const float label_width = typography::MeasureLine(compositor_, NavFormat(), spec.text);
+            const float room = (std::max)(Px(44.0f), Width(content) - label_width - Px(10.0f));
+            if (badge_width > room) {
+                const float text_room = room - Px(14.0f);
+                size_t lo = 0, hi = spec.badge_text.size();
+                while (lo < hi) {
+                    const size_t mid = (lo + hi + 1) / 2;
+                    std::wstring cand(spec.badge_text.substr(0, mid));
+                    cand.push_back(L'\x2026');
+                    if (typography::MeasureLine(compositor_, CaptionFormat(), cand) <= text_room) lo = mid;
+                    else hi = mid - 1;
+                }
+                fitted_badge.assign(spec.badge_text.substr(0, lo));
+                fitted_badge.push_back(L'\x2026');
+                badge_label = fitted_badge;
+                badge_width = (std::min)(badge_width, MeasureBadgeWidth(fitted_badge));
+            }
+        }
         const float badge_height = spec.custom_badge_color
             ? std::min(Px(22.0f), Height(content) - Px(2.0f)) : Height(content);
         const float badge_top = content.top + (Height(content) - badge_height) * 0.5f;
@@ -2048,8 +2246,10 @@ void Painter::DrawSidebarItem(const SidebarItemSpec& spec) {
         } else {
             BadgeSpec badge;
             badge.bounds = badge_bounds;
-            badge.text = spec.badge_text;
+            badge.text = badge_label;
             badge.kind = BadgeKind::Success;
+            // Concentric with the row plate: its corner less the badge's inset.
+            badge.corner = (std::max)(Px(4.0f), radius - (badge_top - spec.bounds.top));
             DrawBadge(badge);
         }
         content.right -= badge_width + Px(6.0f);
@@ -2068,6 +2268,18 @@ void Painter::DrawSidebarItem(const SidebarItemSpec& spec) {
             const auto snapped = typography::SnapVerticalBounds(bounds);
             if (auto* layout = CachedEllipsisLayout(compositor_->DwriteFactory(), NavFormat(),
                     std::wstring(spec.text), Width(snapped), Height(snapped))) {
+                if (GlassMode() && dc_ && foreground.a >= 0.35f) {
+                    const bool light_ink = GlassPerceivedLuma(foreground) > 0.55f;
+                    const GlassTextProtection prot = MakeGlassTextProtection(light_ink, glass_veil_alpha_, true);
+                    if (prot.active) {
+                        D2D1_COLOR_F sh = prot.color;
+                        sh.a *= Clamp01(foreground.a);
+                        if (sh.a >= 0.015f) {
+                            dc_->DrawTextLayout(D2D1::Point2F(snapped.left, snapped.top + Px(prot.offset_y_dip)),
+                                                layout, ScratchBrush(sh), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                        }
+                    }
+                }
                 DrawLayoutText(compositor_, dc_, high_contrast_, D2D1::Point2F(snapped.left, snapped.top),
                                layout, ScratchBrush(foreground), D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 return;
@@ -2089,14 +2301,41 @@ void Painter::DrawSidebarItem(const SidebarItemSpec& spec) {
     } else if (spec.detail.empty()) {
         draw_label(content);
     } else {
-        const float detail_width = MeasureTextWidth(compositor_->DwriteFactory(),
-                                                    CaptionFormat(), spec.detail) + Px(8.0f);
-        DrawText(spec.text,
-                 D2D1::RectF(content.left, content.top, content.right - detail_width,
-                            content.bottom),
-                 NavFormat(), foreground);
-        draw_trailing(spec.detail, D2D1::RectF(content.right - detail_width, content.top,
-                                               content.right, content.bottom));
+        // The name comes first. The trailing detail (a count, or the parent folder that tells two
+        // same-named rows apart) takes what is left and ends in "…"; it never pushes the name out
+        // or spills past the icon.
+        const auto fit = [&](std::wstring_view text, IDWriteTextFormat* format, const D2D1_RECT_F& bounds,
+                             const D2D1_COLOR_F& color) {
+            if (bounds.right - bounds.left < 1.0f) return;
+            const auto snapped = typography::SnapVerticalBounds(bounds);
+            if (auto* layout = CachedEllipsisLayout(compositor_->DwriteFactory(), format,
+                    std::wstring(text), Width(snapped), Height(snapped))) {
+                DrawLayoutText(compositor_, dc_, high_contrast_, D2D1::Point2F(snapped.left, snapped.top),
+                               layout, ScratchBrush(color), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                return;
+            }
+            DrawText(text, bounds, format, color);
+        };
+        const float avail = (std::max)(0.0f, Width(content));
+        const float gap = Px(8.0f);
+        const float name_width = MeasureTextWidth(compositor_->DwriteFactory(), NavFormat(), spec.text) + Px(1.0f);
+        const float detail_full = MeasureTextWidth(compositor_->DwriteFactory(), CaptionFormat(), spec.detail) + Px(1.0f);
+        float detail_width = detail_full;
+        if (name_width + gap + detail_full > avail) {
+            // Short names leave the rest to the detail; long names still keep it readable (up to 40%).
+            detail_width = (std::max)(avail - name_width - gap, (std::min)(detail_full, avail * 0.4f));
+            detail_width = std::clamp(detail_width, 0.0f, detail_full);
+            if (detail_width < Px(28.0f)) detail_width = 0.0f;
+        }
+        const float name_right = detail_width > 0.0f ? content.right - detail_width - gap : content.right;
+        fit(spec.text, NavFormat(), D2D1::RectF(content.left, content.top, name_right, content.bottom), foreground);
+        if (detail_width >= detail_full) {
+            draw_trailing(spec.detail, D2D1::RectF(content.right - detail_width, content.top,
+                                                   content.right, content.bottom));
+        } else if (detail_width > 0.0f) {
+            fit(spec.detail, CaptionFormat(), D2D1::RectF(content.right - detail_width, content.top,
+                                                          content.right, content.bottom), theme_->text_secondary);
+        }
     }
 }
 
@@ -2657,6 +2896,11 @@ void Painter::DrawSegmentedTrack(const D2D1_RECT_F& bounds) {
     }
     // A neutral recess that takes on whatever is under it (card, Mica, acrylic):
     // no tint of its own, so it never reads as a coloured box.
+    if (GlassMode()) {
+        FillRoundedRect(bounds, Px(8.0f), dark_ ? RgbaF(0xFFFFFF, 0.09f) : RgbaF(0x060A12, 0.075f));
+        StrokeRoundedRect(bounds, Px(8.0f), theme_->stroke_divider);
+        return;
+    }
     FillRoundedRect(bounds, Px(8.0f), dark_ ? Rgba(0xFFFFFF, 15) : Rgba(0x000000, 12));
     StrokeRoundedRect(bounds, Px(8.0f), dark_ ? Rgba(0xFFFFFF, 10) : Rgba(0x000000, 8));
 }
@@ -2672,25 +2916,38 @@ void Painter::DrawTrackSegment(const SegmentedItemSpec& spec) {
     if (!spec.suppress_plate) {
         if (selected) {
             const float a = enabled ? 1.0f : 0.5f;
-            if (enabled) {
-                FillRoundedRect(D2D1::RectF(plate.left, plate.top + Px(1.0f), plate.right, plate.bottom + Px(1.0f)),
-                                radius, Rgba(0x000000, dark_ ? 70 : 14));
+            if (GlassMode()) {
+                auto fill = dark_ ? RgbaF(0xFFFFFF, 0.15f) : RgbaF(0xFFFFFF, 0.38f);
+                fill.a *= a;
+                FillRoundedRect(plate, radius, fill);
+                auto edge = theme_->stroke_card;
+                edge.a *= a;
+                auto top = GlassSpecularTopStroke(dark_, false);
+                top.a *= a;
+                StrokeElevationRect(plate, radius, edge, top, true);
+            } else {
+                if (enabled) {
+                    FillRoundedRect(D2D1::RectF(plate.left, plate.top + Px(1.0f), plate.right, plate.bottom + Px(1.0f)),
+                                    radius, Rgba(0x000000, dark_ ? 70 : 14));
+                }
+                auto fill = dark_ ? Rgba(0xFFFFFF, 30) : HexColor(0xFFFFFF);
+                fill.a *= a;
+                FillRoundedRect(plate, radius, fill);
+                auto edge = dark_ ? Rgba(0xFFFFFF, 18) : Rgba(0x000000, 18);
+                edge.a *= a;
+                StrokeRoundedRect(plate, radius, edge);
             }
-            auto fill = dark_ ? Rgba(0xFFFFFF, 30) : HexColor(0xFFFFFF);
-            fill.a *= a;
-            FillRoundedRect(plate, radius, fill);
-            auto edge = dark_ ? Rgba(0xFFFFFF, 18) : Rgba(0x000000, 18);
-            edge.a *= a;
-            StrokeRoundedRect(plate, radius, edge);
         } else if (enabled && (spec.state.hovered || spec.state.pressed)) {
             const int alpha = spec.state.pressed ? 16 : 9;
             FillRoundedRect(plate, radius, dark_ ? Rgba(0xFFFFFF, alpha) : Rgba(0x000000, alpha));
         }
     }
     // The chosen label keeps the accent (lifted on dark so it stays readable on the plate).
-    const auto accent = dark_ ? MixColor(theme_->accent, HexColor(0xFFFFFF), 0.3f) : theme_->accent;
+    const auto accent = GlassMode() ? GlassAccentInk(theme_->accent, dark_)
+        : (dark_ ? MixColor(theme_->accent, HexColor(0xFFFFFF), 0.3f) : theme_->accent);
     const D2D1_COLOR_F foreground = !enabled ? theme_->text_disabled
-        : selected ? accent : spec.state.hovered || spec.state.pressed ? theme_->text : theme_->text_secondary;
+        : selected ? (spec.neutral_selected ? theme_->text : accent)
+        : spec.state.hovered || spec.state.pressed ? theme_->text : theme_->text_secondary;
     auto content = Inset(spec.bounds, Px(6.0f));
     if (!spec.glyph.empty()) {
         const float icon_width = spec.text.empty() ? Width(content) : Px(16.0f);
@@ -2699,7 +2956,10 @@ void Painter::DrawTrackSegment(const SegmentedItemSpec& spec) {
         content.left += spec.text.empty() ? total : icon_width + Px(6.0f);
     }
     if (!spec.text.empty()) {
-        DrawText(spec.text, content, selected && enabled ? SectionFormat() : NavFormat(), foreground,
+        IDWriteTextFormat* const normal = spec.text_format ? spec.text_format : NavFormat();
+        IDWriteTextFormat* const chosen = spec.selected_format ? spec.selected_format
+                                        : spec.text_format ? spec.text_format : SectionFormat();
+        DrawText(spec.text, content, selected && enabled ? chosen : normal, foreground,
                  spec.glyph.empty() ? HorizontalAlignment::Center : HorizontalAlignment::Left);
     }
     if (spec.state.keyboard_focus) DrawFocusRing(spec.bounds, Px(8.0f));
@@ -2781,6 +3041,58 @@ void Painter::DrawBadge(const BadgeSpec& spec) {
         foreground = spec.kind == BadgeKind::Neutral || spec.kind == BadgeKind::Keycap
                          ? theme_->text : theme_->accent_text;
         border = theme_->stroke_card;
+    } else if (GlassMode()) {
+        // On ultra-clear glass, pair each semantic tint with a subtle smoked-obsidian
+        // (dark) or ice-crystal (light) backing so badges (桌面, Git branch pills)
+        // never mix with bright gold/colored wallpapers into muddy low-contrast hues.
+        const auto dark_glass_pill = [](const D2D1_COLOR_F& tint) {
+            return BlendOver(tint, RgbaF(0x080D16, 0.56f));
+        };
+        const auto light_glass_pill = [](const D2D1_COLOR_F& tint) {
+            return BlendOver(tint, RgbaF(0xFFFFFF, 0.46f));
+        };
+        switch (spec.kind) {
+        case BadgeKind::Accent: {
+            const D2D1_COLOR_F accent = GlassAccentInk(theme_->accent, dark_);
+            background = dark_ ? dark_glass_pill(WithAlpha(accent, 0.34f))
+                               : light_glass_pill(WithAlpha(accent, 0.18f));
+            border = WithAlpha(accent, dark_ ? 0.54f : 0.44f);
+            foreground = dark_ ? MixColor(accent, HexColor(0xFFFFFF), 0.88f)
+                               : MixColor(accent, HexColor(0x04070D), 0.52f);
+            break;
+        }
+        case BadgeKind::Success:
+            background = dark_ ? dark_glass_pill(RgbaF(0x34D399, 0.32f))
+                               : light_glass_pill(RgbaF(0x0F9D6E, 0.20f));
+            border = dark_ ? RgbaF(0x6EE7B7, 0.54f) : RgbaF(0x086B49, 0.46f);
+            foreground = dark_ ? HexColor(0xECFFF6) : HexColor(0x032E1E);
+            break;
+        case BadgeKind::Warning:
+            background = dark_ ? dark_glass_pill(RgbaF(0xFBBF24, 0.32f))
+                               : light_glass_pill(RgbaF(0xD97706, 0.20f));
+            border = dark_ ? RgbaF(0xFCD34D, 0.54f) : RgbaF(0x9A4504, 0.46f);
+            foreground = dark_ ? HexColor(0xFFF9E0) : HexColor(0x4E2202);
+            break;
+        case BadgeKind::Danger:
+            background = dark_ ? dark_glass_pill(RgbaF(0xF87171, 0.32f))
+                               : light_glass_pill(RgbaF(0xDC2626, 0.18f));
+            border = dark_ ? RgbaF(0xFCA5A5, 0.54f) : RgbaF(0x991616, 0.46f);
+            foreground = dark_ ? HexColor(0xFFF0F0) : HexColor(0x660E0E);
+            break;
+        case BadgeKind::Keycap:
+            background = dark_ ? BlendOver(RgbaF(0xFFFFFF, 0.10f), RgbaF(0x080D16, 0.38f))
+                               : RgbaF(0xFFFFFF, 0.40f);
+            foreground = dark_ ? HexColor(0xFFFFFF, 0.94f) : theme_->text_secondary;
+            border = theme_->stroke_card;
+            break;
+        case BadgeKind::Neutral:
+        default:
+            background = dark_ ? BlendOver(RgbaF(0xFFFFFF, 0.12f), RgbaF(0x080D16, 0.40f))
+                               : RgbaF(0xFFFFFF, 0.38f);
+            border = dark_ ? RgbaF(0xFFFFFF, 0.24f) : RgbaF(0x060A12, 0.16f);
+            foreground = theme_->text;
+            break;
+        }
     } else {
         switch (spec.kind) {
         case BadgeKind::Accent:
@@ -2788,12 +3100,12 @@ void Painter::DrawBadge(const BadgeSpec& spec) {
             foreground = dark_ ? HexColor(0x69B7FF) : HexColor(0x005A9E);
             break;
         case BadgeKind::Success:
-            background = dark_ ? HexColor(0x123D31) : HexColor(0xDFF6E9);
-            foreground = dark_ ? HexColor(0x45D7A4) : HexColor(0x107C5A);
+            background = MultiplyAlpha(theme_->success, dark_ ? 0.20f : 0.14f);
+            foreground = theme_->success;
             break;
         case BadgeKind::Warning:
-            background = dark_ ? HexColor(0x443616) : HexColor(0xFFF4CE);
-            foreground = dark_ ? HexColor(0xF7D154) : HexColor(0x8A5500);
+            background = MultiplyAlpha(theme_->warning, dark_ ? 0.20f : 0.14f);
+            foreground = theme_->warning;
             break;
         case BadgeKind::Danger:
             background = dark_ ? HexColor(0x4A1F24) : HexColor(0xFDE7E9);
@@ -2823,10 +3135,15 @@ void Painter::DrawBadge(const BadgeSpec& spec) {
         }
         return;
     }
-    const float radius = Height(spec.bounds) * 0.5f;
+    const float radius = spec.corner >= 0.0f ? (std::min)(spec.corner, Height(spec.bounds) * 0.5f)
+                                             : Height(spec.bounds) * 0.5f;
     FillRoundedRect(spec.bounds, radius, background);
     if (border.a > 0.0f) {
-        StrokeRoundedRect(spec.bounds, radius, border);
+        if (GlassMode()) {
+            StrokeElevationRect(spec.bounds, radius, border, GlassSpecularTopStroke(dark_, false), true);
+        } else {
+            StrokeRoundedRect(spec.bounds, radius, border);
+        }
     }
     // Horizontal pad only. Vertical inset > ~1.5px clips CJK caption ink
     // (12px font, ~16–18px line box) because DrawText uses CLIP.
@@ -2846,6 +3163,7 @@ void Painter::InvalidateTypography() noexcept {
     section_format_.reset();
     caption_format_.reset();
     small_icon_format_.reset();
+    icon_format_.reset();
     menu_icon_format_.reset();
     micro_icon_format_.reset();
     ellipsis_sign_.reset();
@@ -2865,6 +3183,14 @@ void Painter::DrawTag(const TagSpec& spec) {
     if (high_contrast_) {
         background = theme_->fill_input;
         foreground = theme_->text;
+    } else if (GlassMode()) {
+        if (dark_) {
+            background = BlendOver(WithAlpha(color, 0.36f), RgbaF(0x080D16, 0.58f));
+            foreground = MixColor(color, HexColor(0xFFFFFF), 0.92f);
+        } else {
+            background = BlendOver(WithAlpha(color, 0.20f), RgbaF(0xFFFFFF, 0.46f));
+            foreground = MixColor(color, HexColor(0x04070D), 0.68f);
+        }
     } else if (dark_) {
         background = WithAlpha(color, 0.24f);
         foreground = shades.light2;
@@ -2875,7 +3201,10 @@ void Painter::DrawTag(const TagSpec& spec) {
     const float radius = std::min(Px(4.0f), Height(spec.bounds) * 0.25f);
     FillRoundedRect(spec.bounds, radius, background);
     if (spec.bordered && !high_contrast_) {
-        StrokeRoundedRect(spec.bounds, radius, WithAlpha(color, dark_ ? 0.38f : 0.30f));
+        const D2D1_COLOR_F rim = GlassMode()
+            ? WithAlpha(dark_ ? MixColor(color, HexColor(0xFFFFFF), 0.32f) : color, 0.44f)
+            : WithAlpha(color, dark_ ? 0.38f : 0.30f);
+        StrokeRoundedRect(spec.bounds, radius, rim);
     }
     const float pad_x = Px(7.0f);
     const float pad_y = Px(1.5f);
@@ -3053,14 +3382,17 @@ void Painter::DrawSidebarSectionHeader(const SidebarSectionHeaderSpec& spec) {
         FillRounded(spec.bounds, Px(theme_->radius_control),
                     spec.state.pressed ? BrushId::Pressed : BrushId::Hover);
     }
-    const D2D1_COLOR_F foreground = spec.state.enabled ? theme_->text_secondary
-                                                        : theme_->text_disabled;
+    const D2D1_COLOR_F foreground = !spec.state.enabled ? theme_->text_disabled
+        : (GlassMode() && !high_contrast_ && glass_veil_alpha_ < 0.36f)
+            ? (dark_ ? HexColor(0xFFFFFF, 0.98f) : HexColor(0x06090F, 0.96f))
+            : theme_->text_secondary;
     // Optional leading icon; the embedded vector variant is painted by the
     // caller (skip_glyph), but the text leaves room for it either way.
     const bool has_icon = !spec.glyph.empty();
     const D2D1_RECT_F icon_rc = SidebarSectionHeaderIconRect(spec.bounds);
     if (has_icon && !spec.skip_glyph) {
-        DrawGlyphWithFormat(spec.glyph, icon_rc, foreground, SmallIconFormat());
+        DrawGlyphWithFormat(spec.glyph, icon_rc, spec.icon_color.a > 0.0f ? spec.icon_color : foreground,
+                            SmallIconFormat());
     }
     const float text_left = has_icon ? icon_rc.right + Px(6.0f)
                                      : spec.bounds.left + Px(10.0f);
@@ -3099,8 +3431,15 @@ void Painter::DrawDriveSidebarItem(const DriveSidebarItemSpec& spec) {
     }
     const float radius = Px(theme_->radius_flyout);
     if (spec.state.selected) {
-        FillRoundedRect(spec.bounds, radius,
-                        dark_ ? Rgba(0xFFFFFF, 18) : Rgba(0x000000, 14));
+        if (GlassMode()) {
+            FillRoundedRect(spec.bounds, radius, theme_->fill_selected);
+            StrokeElevationRect(spec.bounds, radius,
+                                WithAlpha(theme_->accent, dark_ ? 0.30f : 0.24f),
+                                GlassSpecularTopStroke(dark_, false), true);
+        } else {
+            FillRoundedRect(spec.bounds, radius,
+                            dark_ ? Rgba(0xFFFFFF, 18) : Rgba(0x000000, 14));
+        }
     } else if (spec.state.enabled && (spec.state.hovered || spec.state.pressed)) {
         FillRounded(spec.bounds, radius,
                     spec.state.pressed ? BrushId::Pressed : BrushId::Hover);
@@ -3337,8 +3676,10 @@ void Painter::DrawColumnHeader(const ColumnHeaderSpec& spec) {
                     spec.state.pressed ? BrushId::Pressed : BrushId::Hover);
     }
     auto content = Inset(spec.bounds, Px(10.0f));
-    const D2D1_COLOR_F foreground = spec.state.enabled ? theme_->text_secondary
-                                                        : theme_->text_disabled;
+    const D2D1_COLOR_F foreground = !spec.state.enabled ? theme_->text_disabled
+        : (GlassMode() && !high_contrast_ && glass_veil_alpha_ < 0.36f)
+            ? (dark_ ? HexColor(0xFFFFFF, 0.98f) : HexColor(0x06090F, 0.96f))
+            : theme_->text_secondary;
     if (spec.sort != SortDirection::None) {
         const float icon_width = Px(16.0f);
         DrawGlyphWithFormat(spec.sort == SortDirection::Ascending ? kChevronUp : kChevronDown,
@@ -3489,12 +3830,18 @@ void Painter::DrawStagingTrayPanel(const StagingTrayPanelSpec& spec) {
     }
     const float radius = Px(theme_->radius_flyout);
     const D2D1_COLOR_F fill = high_contrast_ ? theme_->surface_flyout
+                              : GlassMode() ? theme_->fill_input
                               : dark_ ? Rgba(0x0D1422, 220) : Rgba(0xF3F7FD, 245);
     const D2D1_COLOR_F border = spec.state.hovered
                                     ? theme_->accent
+                                    : GlassMode() ? theme_->stroke_card
                                     : (dark_ ? RgbaF(0x3B82F6, 0.30f) : RgbaF(0x3B82F6, 0.35f));
     FillRoundedRect(spec.bounds, radius, fill);
-    StrokeRoundedRect(spec.bounds, radius, border);
+    if (GlassMode() && !spec.state.hovered) {
+        StrokeElevationRect(spec.bounds, radius, border, GlassSpecularTopStroke(dark_, false), true);
+    } else {
+        StrokeRoundedRect(spec.bounds, radius, border);
+    }
     const auto header = D2D1::RectF(spec.bounds.left + Px(10.0f), spec.bounds.top + Px(6.0f),
                                     spec.bounds.right - Px(10.0f),
                                     spec.bounds.top + Px(28.0f));
@@ -3593,7 +3940,8 @@ void Painter::DrawStagingItem(const StagingItemSpec& spec) {
     if (!theme_ || Width(spec.bounds) <= 0.0f || Height(spec.bounds) <= 0.0f) {
         return;
     }
-    D2D1_COLOR_F fill = dark_ ? Rgba(0x000000, 76) : Rgba(0xFFFFFF, 190);
+    D2D1_COLOR_F fill = GlassMode() ? theme_->fill_input
+                                    : (dark_ ? Rgba(0x000000, 76) : Rgba(0xFFFFFF, 190));
     if (spec.state.enabled && (spec.state.hovered || spec.state.pressed)) {
         fill = spec.state.pressed ? theme_->fill_pressed : theme_->fill_hover;
     }
@@ -3657,11 +4005,12 @@ InfoTone MakeInfoTone(const Theme& theme, InfoBarKind kind, bool dark, bool high
     D2D1_COLOR_F glyph{}, action{};
     switch (kind) {
     case InfoBarKind::Success:
-        glyph = action = dark ? HexColor(0x5FD4A0) : HexColor(0x0F7B4F);
+        glyph = action = WithAlpha(theme.success, 1.0f);
         break;
     case InfoBarKind::Warning:
-        glyph = dark ? HexColor(0xF2C14E) : HexColor(0xC98A00);
-        action = dark ? HexColor(0xF2C14E) : HexColor(0x9A5B00);
+        glyph = WithAlpha(theme.warning, 1.0f);
+        action = (!dark && InfoLuma(glyph) > 0.45f)
+            ? InfoMix(glyph, HexColor(0x000000), 0.23f) : glyph;
         break;
     case InfoBarKind::Error:
         glyph = action = dark ? HexColor(0xFF8F86) : HexColor(0xC42B1C);
@@ -3676,19 +4025,9 @@ InfoTone MakeInfoTone(const Theme& theme, InfoBarKind kind, bool dark, bool high
                 InfoMix(backdrop, ink, dark ? 0.11f : 0.10f)};
     }
     case InfoBarKind::Informational:
-    default: {
-        // The theme accent, pushed toward the text tone until it reads on the wash.
-        D2D1_COLOR_F accent = theme.accent;
-        accent.a = 1.0f;
-        const D2D1_COLOR_F toward = dark ? HexColor(0xFFFFFF) : HexColor(0x000000);
-        for (int step = 0; step < 8; ++step) {
-            const float luma = InfoLuma(accent);
-            if (dark ? luma >= 0.50f : luma <= 0.30f) break;
-            accent = InfoMix(accent, toward, 0.16f);
-        }
-        glyph = action = accent;
+    default:
+        glyph = action = WithAlpha(theme.info, 1.0f);
         break;
-    }
     }
     const float fill = dark ? 0.13f : (kind == InfoBarKind::Warning ? 0.12f : 0.08f);
     const float edge = dark ? 0.30f : 0.24f;

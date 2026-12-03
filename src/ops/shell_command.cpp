@@ -185,7 +185,7 @@ ShellItemResult LaunchShellItem(const std::wstring& file, const std::wstring& ve
     // This STA worker waits on a condition variable, not a message pump.
     // DDE/COM association handoff must finish before it goes idle again.
     execute.fMask = SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
-    if (verb.empty()) execute.fMask |= SEE_MASK_INVOKEIDLIST;
+    if (verb.empty() && !IsDirectExecutable(shell_file)) execute.fMask |= SEE_MASK_INVOKEIDLIST;
     execute.hwnd = owner;
     execute.lpVerb = verb.empty() ? nullptr : verb.c_str();
     execute.lpFile = shell_file.c_str();

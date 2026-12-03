@@ -1,4 +1,5 @@
 #include "floating_shelf_window.h"
+#include "layer_alphas.h"
 #include "typography.h"
 #include "ui_motion.h"
 #include "window_helpers.h"
@@ -236,6 +237,7 @@ struct FloatingShelfWindow::Impl {
     WindowEffect effect = WindowEffect::Acrylic;
     D2D1_COLOR_F accent{0.0f, 0.404f, 0.753f, 1.0f};
     bool backdrop = false;
+    int transparency = 50;
     float scale = 1.0f;
 
     bool visible = false;
@@ -252,7 +254,7 @@ struct FloatingShelfWindow::Impl {
     DWORD drop_keys = 0;
     float min_drop_h_dip = 0.0f;
     bool auto_hide_pending = false;
-    POINT switch_menu_anchor{};
+    RECT switch_menu_anchor{};
 
     // Window move drag state.
     bool moving_window = false;
@@ -495,7 +497,12 @@ struct FloatingShelfWindow::Impl {
         // Surface tint (translucent over DWM Acrylic when available)
         D2D1_COLOR_F surf = p.shelf_bg;
         if (!IsHighContrast() && backdrop && compositor.UsesTransparentComposition()) {
-            surf.a = dark ? 0.72f : 0.76f;
+            // The search window's glass at the default panel transparency (50),
+            // thinner or thicker with that slider like the main window's layers;
+            // the old 0.72/0.76 read as a solid card next to a Mica window.
+            static constexpr float kGlassScale[5] = {1.30f, 1.15f, 1.0f, 0.80f, 0.60f};
+            const float t = static_cast<float>(std::clamp(transparency, 0, 90)) / 100.0f;
+            surf.a = (std::min)(0.90f, (dark ? 0.54f : 0.62f) * LerpStops(t, kGlassScale));
         } else {
             surf = p.shelf_solid;
         }
@@ -1352,7 +1359,7 @@ struct FloatingShelfWindow::Impl {
             KillTimer(h, kSwitchMenuTimer);
             POINT sp{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             ClientToScreen(h, &sp);
-            if (cb.open_more_menu) cb.open_more_menu(sp);
+            if (cb.open_more_menu) cb.open_more_menu(RECT{sp.x, sp.y, sp.x, sp.y});
             return 0;
         }
         case WM_KEYDOWN: {
@@ -1389,11 +1396,18 @@ struct FloatingShelfWindow::Impl {
         return DefWindowProcW(h, msg, wp, lp);
     }
 
+    static RECT ScreenRect(HWND h, const D2D1_RECT_F& r) {
+        POINT a{static_cast<LONG>(std::floor(r.left)), static_cast<LONG>(std::floor(r.top))};
+        POINT b{static_cast<LONG>(std::ceil(r.right)), static_cast<LONG>(std::ceil(r.bottom))};
+        ClientToScreen(h, &a);
+        ClientToScreen(h, &b);
+        return {a.x, a.y, b.x, b.y};
+    }
+
     void ActivateHit(HWND h, const HitZone& hit) {
         switch (hit.kind) {
         case HitKind::ShelfSwitch: {
-            POINT anchor{static_cast<LONG>(hit.rc.left), static_cast<LONG>(hit.rc.bottom)};
-            ClientToScreen(h, &anchor);
+            const RECT anchor = ScreenRect(h, hit.rc);
             POINT click = press_screen;
             ScreenToClient(h, &click);
             if (static_cast<float>(click.x) < hit.rc.right - 21.0f * scale) {
@@ -1410,8 +1424,7 @@ struct FloatingShelfWindow::Impl {
             ReconcileAutoHide(false);
             break;
         case HitKind::More: {
-            POINT anchor{static_cast<LONG>(hit.rc.right), static_cast<LONG>(hit.rc.bottom)};
-            ClientToScreen(h, &anchor);
+            const RECT anchor = ScreenRect(h, hit.rc);
             if (cb.open_more_menu) cb.open_more_menu(anchor);
             break;
         }
@@ -1465,8 +1478,7 @@ struct FloatingShelfWindow::Impl {
             if (cb.release_to_current) cb.release_to_current();
             break;
         case HitKind::ReleaseMenu: {
-            POINT anchor{static_cast<LONG>(hit.rc.right), static_cast<LONG>(hit.rc.bottom)};
-            ClientToScreen(h, &anchor);
+            const RECT anchor = ScreenRect(h, hit.rc);
             if (cb.open_release_menu) cb.open_release_menu(anchor);
             break;
         }
@@ -1564,8 +1576,10 @@ void FloatingShelfWindow::SetCallbacks(FloatingShelfCallbacks cb) {
     impl_->cb = std::move(cb);
 }
 
-void FloatingShelfWindow::SetAppearance(bool dark, WindowEffect effect, D2D1_COLOR_F accent, bool view_grid) {
+void FloatingShelfWindow::SetAppearance(bool dark, WindowEffect effect, D2D1_COLOR_F accent, bool view_grid,
+                                        int transparency) {
     const bool changed = (impl_->dark != dark || impl_->effect != effect);
+    impl_->transparency = transparency;
     impl_->dark = dark;
     impl_->effect = effect;
     impl_->accent = accent;

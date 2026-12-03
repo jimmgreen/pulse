@@ -11,9 +11,12 @@
 #include <filesystem>
 #include <cmath>
 #include <commctrl.h>
+#include <psapi.h>
+#include "../common/windows_compat.h"
 
 namespace pulse::ui {
 struct DetailsPreviewProbe {
+#include "details_preview_animation_probe.inc"
     static uint64_t Generation(QuickPreviewWindow& preview) { return preview.generation_; }
     static void LogState(QuickPreviewWindow& preview, FILE* log) {
         fprintf(log, "[STATE] hwnd=%p visible=%d embedded=%d native_kind=%d markdown_data=%d generation=%llu path=%ls\n",
@@ -107,6 +110,112 @@ struct DetailsPreviewProbe {
         preview.Render();
         return preview.compositor_.SaveSnapshot(path.c_str());
     }
+
+    struct PixelSample {
+        bool bitmap = false, pages = false;
+        uint32_t w = 0, h = 0, page = UINT32_MAX;
+        float u = 0, v = 0;
+        D2D1_RECT_F dest{}, view{};
+    };
+    template<class Preview>
+    static PixelSample Sample(Preview& p, POINT anchor) {
+        PixelSample f{};
+        f.bitmap = p.native_kind_ == QuickPreviewWindow::NativeKind::Bitmap;
+        f.pages = p.native_kind_ == QuickPreviewWindow::NativeKind::Pages;
+        f.view = p.ContentRect();
+        if (f.pages) {
+            const auto l = p.ComputePagesLayout();
+            f.view = l.view;
+            f.page = p.CurrentPage(l);
+            const float view_w = l.view.right - l.view.left;
+            const float x = l.page_w + 2*l.margin <= view_w ? l.view.left + (view_w - l.page_w)*0.5f :
+                l.view.left + l.margin - p.pages_pan_x_;
+            const float y = l.view.top + p.PageTop(l, f.page) - p.pages_scroll_;
+            f.dest = { x, y, x + l.page_w, y + l.page_w*p.PageAspect(f.page) };
+            if constexpr (requires { p.displayed_page_w_; p.displayed_page_h_; p.displayed_page_; }) {
+                if (p.displayed_page_ == f.page) { f.w = p.displayed_page_w_; f.h = p.displayed_page_h_; }
+            }
+        } else if (f.bitmap) {
+            f.w = p.decoded_w_; f.h = p.decoded_h_;
+            f.dest = p.ImageDest(f.view);
+            if (p.image_fit_ && f.w && f.h) {
+                const float vw = f.view.right - f.view.left, vh = f.view.bottom - f.view.top;
+                const float k = (std::min)(vw / f.w, vh / f.h);
+                const float x = f.view.left + (vw - f.w*k)*0.5f, y = f.view.top + (vh - f.h*k)*0.5f;
+                f.dest = { x, y, x + f.w*k, y + f.h*k };
+            }
+        }
+        f.u = (anchor.x - f.dest.left) / (std::max)(1.f, f.dest.right - f.dest.left);
+        f.v = (anchor.y - f.dest.top) / (std::max)(1.f, f.dest.bottom - f.dest.top);
+        return f;
+    }
+    static size_t PrivateBytes() {
+        PROCESS_MEMORY_COUNTERS_EX m{};
+        return GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&m),
+            sizeof(m)) ? m.PrivateUsage : 0;
+    }
+    static bool Sharp(const PixelSample& f) {
+        return (f.bitmap || f.pages) && f.w && f.h &&
+            f.w + 2.f >= (f.dest.right-f.dest.left)*0.97f && f.h + 2.f >= (f.dest.bottom-f.dest.top)*0.97f;
+    }
+    template<class Pump, class Check>
+    static void Clarity(QuickPreviewWindow& p, const Pump& pump, const Check& check, FILE* log,
+                        const std::filesystem::path& folder, const wchar_t* name, bool pages, ULONGLONG start) {
+        const auto ready = [&]() {
+            const auto f = Sample(p, POINT{});
+            return p.visible() && p.embedded_ && p.item_.name == name &&
+                (pages ? f.pages : f.bitmap) && f.w > 0 && f.h > 0;
+        };
+        while (!ready() && GetTickCount64()-start < 15000) pump(10);
+        check(ready(), "selected fixture decoded by real embedded viewer");
+        if (!ready()) { LogState(p, log); return; }
+        const auto fit_ms = GetTickCount64()-start;
+        const auto fit = Sample(p, POINT{});
+        POINT center{ static_cast<LONG>((fit.view.left + fit.view.right)*0.5f),
+                      static_cast<LONG>((fit.view.top + fit.view.bottom)*0.5f) };
+        const auto before = Sample(p, center);
+        const auto fit_mem = PrivateBytes();
+        POINT screen = center; ClientToScreen(p.hwnd_, &screen);
+        const auto zoom_at = GetTickCount64();
+        SendMessageW(p.hwnd_, WM_MOUSEWHEEL, MAKEWPARAM(MK_CONTROL, WHEEL_DELTA*11), MAKELPARAM(screen.x,screen.y));
+        const auto immediate = Sample(p,center);
+        PixelSample now = immediate;
+        unsigned samples = 0, missing = 0;
+        ULONGLONG previous_tick = zoom_at, max_sample_gap = 0;
+        while ((!Sharp(now) || (now.dest.right-now.dest.left) <= 1.5f*(before.dest.right-before.dest.left)) &&
+               GetTickCount64()-zoom_at < 4000) {
+            pump(10);
+            now = Sample(p,center);
+            const auto tick = GetTickCount64();
+            max_sample_gap = (std::max)(max_sample_gap,tick-previous_tick);
+            previous_tick = tick;
+            ++samples;
+            if (!now.w || !now.h) ++missing;
+        }
+        const auto clear_ms = GetTickCount64()-zoom_at;
+        // Let late asynchronous work settle too; a transient sharp frame is not sufficient.
+        pump(350);
+        now = Sample(p,center);
+        const bool sharp = Sharp(now);
+        const float width = now.dest.right-now.dest.left, height = now.dest.bottom-now.dest.top;
+        const float dx = (now.u - before.u)*width, dy = (now.v-before.v)*height;
+        fprintf(log, "[CLARITY] name=%ls dpi=%u first_bitmap_or_pages_ms=%llu fit_bitmap=%ux%u fit_draw=%.1fx%.1f "
+                "zoom_bitmap=%ux%u zoom_draw=%.1fx%.1f page=%u fit_center=%.4f,%.4f zoom_center=%.4f,%.4f "
+                "center_drift_px=%.2f,%.2f viewport_center=%ld,%ld sharp_seen_within_ms=%lld "
+                "pulse_private_bytes_fit=%zu pulse_private_bytes_zoom=%zu\n",
+                name, compat::WindowDpi(p.hwnd_), fit_ms, before.w, before.h, before.dest.right-before.dest.left,
+                before.dest.bottom-before.dest.top,now.w,now.h,width,height,now.page,before.u,before.v,now.u,now.v,
+                dx,dy,center.x,center.y,sharp ? static_cast<long long>(clear_ms) : -1LL,fit_mem,PrivateBytes());
+        fprintf(log, "[SAMPLES] name=%ls zoom_polls=%u observed_missing_bitmap=%u max_poll_gap_ms=%llu poll_ms=10 timeout_ms=4000\n",
+                name,samples,missing,max_sample_gap);
+        check(width >= 2.f*(before.dest.right-before.dest.left), "real wheel input magnifies sidebar artwork");
+        check(std::fabs(dx) <= 3.f && std::fabs(dy) <= 3.f && before.page == now.page,
+              "viewport center retains the same content point within three display pixels");
+        check(sharp, "drawn bitmap covers the magnified physical pixel rectangle");
+        const auto png = folder / (std::wstring(name) + L".zoom.png");
+        check(Capture(p,png.wstring()), "capture final composited sidebar artwork");
+    }
+
     static bool ControlsFit(QuickPreviewWindow& preview) {
         RECT client{}; GetClientRect(preview.hwnd(), &client);
         const auto g = preview.PlaybackLayout();
@@ -245,6 +354,56 @@ int RunDetailsPreviewProbe(pulse::AppState& s, const wchar_t* report) {
         InvalidateRect(s.hwnd, nullptr, FALSE); UpdateWindow(s.hwnd);
         SyncDetailsPreview(s); pump(700);
     };
+
+    if (GetEnvironmentVariableW(L"PULSE_TEST_DETAILS_PREVIEW_ANIMATION", nullptr, 0)) {
+        s.renderer.SetDetailsPanelWidth(364.0f);
+        const bool avif_only = GetEnvironmentVariableW(L"PULSE_TEST_DETAILS_PREVIEW_AVIF", nullptr, 0) != 0;
+        for (const wchar_t* name : {L"moving.gif",L"moving.apng",L"moving.webp",L"moving.avif"}) {
+            if (avif_only != (wcscmp(name,L"moving.avif") == 0)) continue;
+            size_t i = 0;
+            while (i < tab->EntryCount() && tab->EntryAt(i).name != name) ++i;
+            check(i < tab->EntryCount(), "animation file visible in real tab");
+            if (i == tab->EntryCount()) continue;
+            tab->SelectOnly(static_cast<int>(i)); InvalidateRect(s.hwnd,nullptr,FALSE);
+            UpdateWindow(s.hwnd); SyncDetailsPreview(s);
+            ui::DetailsPreviewProbe::Animation(s.detailsPreview,pump,check,log,folder,name);
+        }
+        fclose(log); return failures ? 1 : 0;
+    }
+    if (GetEnvironmentVariableW(L"PULSE_TEST_DETAILS_PREVIEW_CLARITY", nullptr, 0)) {
+        wchar_t width_text[16]{};
+        const bool width_set = GetEnvironmentVariableW(L"PULSE_TEST_CLARITY_WIDTH",width_text,ARRAYSIZE(width_text)) > 0;
+        const int dip_width = width_set ? std::clamp(_wtoi(width_text),280,480) : 364;
+        s.renderer.SetDetailsPanelWidth(static_cast<float>(dip_width));
+        fprintf(log,"[CONFIG] requested_sidebar_width_dip=%d\n",dip_width);
+        const auto pick = [&](const wchar_t* name) {
+            for (size_t i = 0; i < tab->EntryCount(); ++i) {
+                if (tab->EntryAt(i).name != name) continue;
+                tab->SelectOnly(static_cast<int>(i)); InvalidateRect(s.hwnd,nullptr,FALSE);
+                UpdateWindow(s.hwnd); SyncDetailsPreview(s); return true;
+            }
+            return false;
+        };
+        const bool formats = GetEnvironmentVariableW(L"PULSE_TEST_CLARITY_FORMATS", nullptr, 0) != 0;
+        const wchar_t* names[] = {formats ? L"bars.svg" : L"bars.png",
+                                  formats ? L"one.ai" : L"one.pdf",
+                                  formats ? L"sniffed.unknownpicture" : L"three.pdf"};
+        for (const auto name : names) {
+            const auto start = GetTickCount64();
+            if (!pick(name)) { check(false,"fixture present in actual directory listing"); continue; }
+            ui::DetailsPreviewProbe::Clarity(s.detailsPreview,pump,check,log,folder,name,
+                wcscmp(name,L"three.pdf") == 0,start);
+        }
+        pick(names[1]); pick(names[2]); pick(names[0]);
+        pump(1200);
+        const auto latest = ui::DetailsPreviewProbe::Sample(s.detailsPreview,POINT{});
+        check(s.detailsPreview.item().name == names[0] && latest.bitmap && latest.w && latest.h &&
+              std::abs(static_cast<float>(latest.w) / latest.h - 1.5f) < 0.01f,
+              "rapid PDF/PDF/PNG switching retains the final raster dimensions and identity");
+        fprintf(log,"FAILURES=%d\n",failures);
+        fclose(log); return failures ? 1 : 0;
+    }
+
     if (sync_only) {
         select(0);
         auto& preview = s.detailsPreview;

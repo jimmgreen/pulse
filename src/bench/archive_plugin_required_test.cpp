@@ -15,7 +15,7 @@ bool Write(const std::filesystem::path& path, const std::string& data) {
     stream.close();
     return !stream.fail();
 }
-std::string Zip() {
+std::string Zip(bool stale_unicode_name = false) {
     const std::string name = "entry.txt";
     const auto put = [](std::string& data, size_t offset, uint32_t value, size_t count) {
         for (size_t i = 0; i < count; ++i) data[offset + i] = static_cast<char>(value >> (8 * i));
@@ -27,12 +27,17 @@ std::string Zip() {
     put(central, 0, 0x02014b50, 4);
     put(central, 6, 20, 2);
     put(central, 28, static_cast<uint32_t>(name.size()), 2);
+    // Version 1 with deliberately stale CRC: neither extraction nor preview
+    // should replace entry.txt with the obsolete Unicode name.
+    const std::string extra = stale_unicode_name
+        ? std::string("\x75\x70\x0e\x00\x01\0\0\0\0" "stale.txt", 18) : std::string{};
+    put(central, 30, static_cast<uint32_t>(extra.size()), 2);
     put(end, 0, 0x06054b50, 4);
     put(end, 8, 1, 2);
     put(end, 10, 1, 2);
-    put(end, 12, static_cast<uint32_t>(central.size() + name.size()), 4);
+    put(end, 12, static_cast<uint32_t>(central.size() + name.size() + extra.size()), 4);
     put(end, 16, static_cast<uint32_t>(local.size() + name.size()), 4);
-    return local + name + central + name + end;
+    return local + name + central + name + extra + end;
 }
 }
 
@@ -69,10 +74,15 @@ int wmain() {
         pulse_test::Result result;
         Check(host.Request(zip.wstring(), result) && result.response.kind == ipc::PreviewContentKind::Archive &&
             result.text.find(L"entry.txt") != std::wstring::npos, "ZIP retains built-in archive listing");
+        const auto stale = directory / L"stale.zip";
+        Check(Write(stale, Zip(true)), "write stale Unicode path fixture");
+        Check(host.Request(stale.wstring(), result) && result.response.kind == ipc::PreviewContentKind::Archive &&
+              result.text.find(L"entry.txt") != std::wstring::npos && result.text.find(L"stale.txt") == std::wstring::npos,
+              "preview host ignores obsolete Unicode name when the raw name CRC differs");
     }
     host.Stop();
     std::error_code error;
-    for (const auto* name : {L"sample.7z", L"sample.rar", L"native.zip"}) fs::remove(directory / name, error);
+    for (const auto* name : {L"sample.7z", L"sample.rar", L"native.zip", L"stale.zip"}) fs::remove(directory / name, error);
     Check(fs::remove(directory, error) && !error, "clean isolated fixtures");
     return failures == 0 ? 0 : 1;
 }

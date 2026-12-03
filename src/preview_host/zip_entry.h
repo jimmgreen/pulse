@@ -32,4 +32,25 @@ bool VisitZipEntries(const std::wstring& path, const std::vector<std::string>& n
 bool ReadZipEntryPrefix(const std::wstring& path, std::string_view name, size_t max_bytes,
                         std::vector<unsigned char>& data, bool* truncated, std::wstring* error);
 
+// Stateful streaming reader over a single ZIP entry: reads compressed bytes
+// incrementally in small chunks so large XML parts (e.g. huge XLSX worksheets)
+// can render the first screen immediately and resume later without re-reading.
+class ZipEntryStream {
+public:
+    ZipEntryStream() = default;
+    ~ZipEntryStream();
+    ZipEntryStream(const ZipEntryStream&) = delete;
+    ZipEntryStream& operator=(const ZipEntryStream&) = delete;
+    ZipEntryStream(ZipEntryStream&& other) noexcept;
+    ZipEntryStream& operator=(ZipEntryStream&& other) noexcept;
+
+    bool Open(const std::wstring& path, std::string_view entry_name);
+    bool Read(void* buffer, size_t capacity, size_t& bytes_read);
+    bool IsOpen() const noexcept { return handle_ != nullptr; }
+    void Close() noexcept;
+
+private:
+    void* handle_ = nullptr;
+};
+
 } // namespace pulse::preview

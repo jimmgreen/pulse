@@ -1,3 +1,4 @@
+#include "content_cache_coverage_cases.h"
 #include "../index/content_task_search.h"
 #include "../index/content_scope.h"
 #include <winioctl.h>
@@ -68,6 +69,7 @@ void Close(HANDLE handle) {
 }
 }
 int wmain() {
+    pulse::bench::CheckContentCacheCoverage(Check);
     namespace fs = std::filesystem;
     const auto parent = fs::absolute(fs::current_path() / L"bench_data").lexically_normal();
     const auto base = parent / (L"content-scope-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));

@@ -33,6 +33,12 @@ struct DropStageResult {
 DropStageResult StageDropSources(const std::vector<std::wstring>& sources, const std::wstring& temp_dir,
                       const std::wstring& stage_root, std::vector<std::wstring>& staged);
 
+// A caller can discard its private stage if an asynchronous paste is cancelled.
+DWORD CreateDropStageDirectory(const std::wstring& stage_root, std::wstring& directory);
+void DiscardDropStageDirectory(const std::wstring& stage_root, const std::wstring& directory);
+DropStageResult StageDropSources(const std::vector<std::wstring>& sources, const std::wstring& temp_dir,
+    const std::wstring& stage_root, std::vector<std::wstring>& staged, std::wstring& owned_stage);
+
 struct DropStageError { DWORD code = ERROR_SUCCESS; std::wstring source; };
 struct DropEnumerationApi {
     decltype(&FindFirstFileExW) first = ::FindFirstFileExW;

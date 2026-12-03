@@ -42,6 +42,11 @@ inline app::LayoutPreset& LayoutOf(AppState& s) {
     return LiveLayout(s).layout;
 }
 
+inline app::LayoutPreset LayoutOf(const AppState& s) {
+    const app::LayoutTab* tab = LiveLayout(s);
+    return tab ? tab->layout : app::LayoutPreset::Single;
+}
+
 // The preset a pinned workspace keeps for the active tab, which knows no
 // free split tree: a custom one (M7k) as the preset with as many panes.
 inline app::LayoutPreset WorkspaceLayoutOf(AppState& s) {

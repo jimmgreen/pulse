@@ -940,6 +940,38 @@ class CliTests(unittest.TestCase):
                 self.assertTrue(res_doc["doctor"]["healthy"])
                 self.assertTrue(res_doc["doctor"]["checks"]["host"]["offlineMode"])
 
+    def test_native_manifest_records_package_version(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            proj = root / "versioned-proj"
+            with patch.object(cli, "host_call", side_effect=AssertionError("offline mode must never invoke host_call")):
+                code_new, res_new = self.run_cli(
+                    "--offline", "new", str(proj), "--id", "com.acme.versioned", "--name", "Versioned Plugin", "--template", "inspector",
+                )
+                self.assertEqual(code_new, 0, res_new)
+                dll_path = root / "com_acme_versioned.dll"
+                dll_path.write_bytes(self._synthetic_plugin_pe64_dll(include_exports=True))
+
+                staged = root / "staged-manifest.json"
+                code, res = self.run_cli(
+                    "--offline", "native-manifest", str(proj / "manifest.json"), "--library", str(dll_path),
+                    "--output", str(staged), "--version", "1.0.23-dev.1",
+                )
+                self.assertEqual(code, 0, res)
+                self.assertEqual(json.loads(staged.read_text(encoding="utf-8"))["showcase"]["version"], "1.0.23-dev.1")
+                pkg_path = root / "com.acme.versioned.pulse-ext"
+                code_pack, res_pack = self.run_cli("--offline", "pack", str(staged), "--output", str(pkg_path))
+                self.assertEqual(code_pack, 0, res_pack)
+
+                for bad in ("1.0", "01.0.0", "1.0.0-", "1.0.0-dev..1", "v1.0.0"):
+                    code_bad, res_bad = self.run_cli(
+                        "--offline", "native-manifest", str(proj / "manifest.json"), "--library", str(dll_path),
+                        "--output", str(root / "bad.json"), "--version", bad,
+                    )
+                    self.assertEqual(code_bad, 2, bad)
+                    self.assertEqual(res_bad["error"]["code"], "invalid_version", bad)
+                    self.assertFalse((root / "bad.json").exists())
+
     def test_build_and_test_subcommands_support_auto_msvc_and_headless_harness(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

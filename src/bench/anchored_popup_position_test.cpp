@@ -29,5 +29,11 @@ int main() {
     check(normal.left == 480 && normal.top == 116, "ordinary dropdown keeps existing below-left placement");
     const auto flipped = AnchoredPopupPosition({500, 950, 700, 982}, work, 280, 300, 20, 4, false);
     check(flipped.left == 480 && flipped.bottom - 20 == 946, "ordinary dropdown still flips above near bottom");
+    const auto right_below = AnchoredPopupPosition({500, 100, 532, 132}, work, 280, 300, 20, 4, false, true);
+    check(right_below.right - 20 == 532 && right_below.top == 116, "right-aligned dropdown ends at the button's right edge");
+    const auto right_flip = AnchoredPopupPosition({500, 950, 532, 982}, work, 280, 300, 20, 4, false, true);
+    check(right_flip.right - 20 == 532 && right_flip.bottom - 20 == 946, "right-aligned dropdown keeps its edge when it flips");
+    const auto right_clamp = AnchoredPopupPosition({10, 100, 42, 132}, work, 280, 300, 20, 4, false, true);
+    check(right_clamp.left == work.left, "right-aligned dropdown stays inside the work area");
     return failures ? 1 : 0;
 }

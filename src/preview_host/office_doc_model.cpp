@@ -43,6 +43,104 @@ constexpr size_t kDocumentRows = 32768;
 constexpr size_t kWordStreamBytes = 64u << 20;
 constexpr size_t kTableStreamBytes = 32u << 20;
 constexpr size_t kRtfBytes = 8u << 20;
+constexpr uint64_t kRtfMaxScanBytes = 64ull << 20;
+
+// Streams large RTF files (>8 MB) while skipping bulky hex-encoded binary groups
+// (\pict, \object, \themedata, \datastore, \colorschememapping) so body text
+// sitting behind multi-megabyte embedded pictures stays completely readable.
+bool ReadRtfFiltered(File& file, std::string& out, bool& input_cut) {
+    out.clear();
+    input_cut = false;
+    const uint64_t total = file.Size();
+    if (total == 0) return false;
+    if (total <= kRtfBytes) {
+        out.resize(static_cast<size_t>(total));
+        return file.ReadAt(0, out.data(), out.size());
+    }
+    const uint64_t scan_limit = (std::min)(total, kRtfMaxScanBytes);
+    input_cut = total > scan_limit;
+    out.reserve(512u * 1024u);
+    std::vector<char> chunk(64u * 1024u);
+    uint64_t pos = 0;
+    int depth = 0;
+    int skip_depth = 0;
+    bool escaped = false;
+    bool in_word = false;
+    std::string word;
+    int group_head_words = 0;  // checks first two control words after '{'
+    auto is_heavy_group = [](const std::string& w) {
+        return w == "pict" || w == "shppict" || w == "nonshppict" || w == "objdata" ||
+               w == "themedata" || w == "datastore" || w == "colorschememapping" || w == "xmlnstbl";
+    };
+    while (pos < scan_limit && out.size() < kRtfBytes) {
+        const size_t want = static_cast<size_t>((std::min<uint64_t>)(chunk.size(), scan_limit - pos));
+        if (!file.ReadAt(pos, chunk.data(), want)) break;
+        pos += want;
+        for (size_t i = 0; i < want && out.size() < kRtfBytes; ++i) {
+            const char c = chunk[i];
+            if (skip_depth > 0) {
+                if (escaped) { escaped = false; continue; }
+                if (c == '\\') { escaped = true; continue; }
+                if (c == '{') { ++depth; continue; }
+                if (c == '}') {
+                    --depth;
+                    if (depth < skip_depth) {
+                        skip_depth = 0;
+                        out.push_back('}');
+                    }
+                }
+                continue;
+            }
+            if (in_word) {
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+                    if (word.size() < 24) word.push_back(c);
+                    out.push_back(c);
+                    continue;
+                }
+                in_word = false;
+                if (group_head_words > 0 && is_heavy_group(word)) {
+                    skip_depth = depth;
+                    // Handle closing brace immediately if it terminated this control word.
+                    if (c == '}') {
+                        --depth;
+                        if (depth < skip_depth) { skip_depth = 0; out.push_back('}'); }
+                    } else if (c == '{') {
+                        ++depth;
+                    }
+                    continue;
+                }
+                if (group_head_words > 0) --group_head_words;
+            }
+            if (escaped) {
+                escaped = false;
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+                    in_word = true;
+                    word.assign(1, c);
+                } else if (c != '*') {
+                    group_head_words = 0;
+                }
+                out.push_back(c);
+                continue;
+            }
+            if (c == '\\') {
+                escaped = true;
+                out.push_back(c);
+            } else if (c == '{') {
+                ++depth;
+                group_head_words = 2;
+                out.push_back(c);
+            } else if (c == '}') {
+                if (depth > 0) --depth;
+                group_head_words = 0;
+                out.push_back(c);
+            } else {
+                out.push_back(c);
+            }
+        }
+    }
+    if (pos < total) input_cut = true;
+    return !out.empty();
+}
 
 void SetError(std::wstring* error, const wchar_t* text) {
     if (error) *error = text;
@@ -824,13 +922,14 @@ bool ReadRtfModel(const std::wstring& path, DocModel& model, std::wstring* error
     model = DocModel{};
     File file;
     if (!file.Open(path)) { SetError(error, L"rtf-open-failed"); return false; }
-    std::string data(static_cast<size_t>((std::min<uint64_t>)(file.Size(), kRtfBytes)), '\0');
-    if (data.empty() || !file.ReadAt(0, data.data(), data.size())) { SetError(error, L"rtf-read-failed"); return false; }
+    std::string data;
+    bool input_cut = false;
+    if (!ReadRtfFiltered(file, data, input_cut)) { SetError(error, L"rtf-read-failed"); return false; }
     RtfReader reader(data, model, truncated ? kDocumentBlocks : kMaxBlocks,
                      truncated ? kDocumentRows : kMaxTableRows,
-                     truncated ? RtfReader::Mode::Text : RtfReader::Mode::FirstPage, file.Size() > kRtfBytes);
+                     truncated ? RtfReader::Mode::Text : RtfReader::Mode::FirstPage, input_cut);
     if (!reader.Run()) { SetError(error, L"rtf-not-rtf"); return false; }
-    if (truncated) *truncated = file.Size() > kRtfBytes || reader.Truncated();
+    if (truncated) *truncated = input_cut || reader.Truncated();
     if (reader.page_w_ >= 72 && reader.page_h_ >= 72 && reader.page_w_ <= 5000 && reader.page_h_ <= 5000) {
         model.page_width = reader.page_w_;
         model.page_height = reader.page_h_;
@@ -848,12 +947,13 @@ bool ReadRtfText(const std::wstring& path, std::wstring& text, bool* truncated, 
     if (truncated) *truncated = false;
     File file;
     if (!file.Open(path)) { SetError(error, L"rtf-open-failed"); return false; }
-    std::string data(static_cast<size_t>((std::min<uint64_t>)(file.Size(), kRtfBytes)), '\0');
-    if (data.empty() || !file.ReadAt(0, data.data(), data.size())) { SetError(error, L"rtf-read-failed"); return false; }
+    std::string data;
+    bool input_cut = false;
+    if (!ReadRtfFiltered(file, data, input_cut)) { SetError(error, L"rtf-read-failed"); return false; }
     DocModel model;
-    RtfReader reader(data, model, kTextBlocks, kTextRows, RtfReader::Mode::Text, file.Size() > kRtfBytes);
+    RtfReader reader(data, model, kTextBlocks, kTextRows, RtfReader::Mode::Text, input_cut);
     if (!reader.Run()) { SetError(error, L"rtf-not-rtf"); return false; }
-    bool cut = file.Size() > kRtfBytes || reader.Truncated();
+    bool cut = input_cut || reader.Truncated();
     for (const DocBlock& block : model.blocks) {
         if (text.size() >= kTextChars) { cut = true; break; }
         if (!block.table) {
