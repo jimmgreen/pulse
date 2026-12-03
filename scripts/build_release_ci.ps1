@@ -34,6 +34,7 @@ $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
 # The release tag pins the complete SDK; CI verifies it before configuring CMake.
 $sdkRoot = & (Join-Path $PSScriptRoot 'verify_lumatext_sdk.ps1')
 $candidate = if ($Channel -eq 'win81') { 'ON' } else { 'OFF' }
+$phoneLink = if ($Channel -eq 'windows') { 'ON' } else { 'OFF' }
 $manifest = if ($Channel -eq 'win81') { 'update-manifest-win81.json' } else { 'update-manifest.json' }
 $publicKey = (Get-Content (Join-Path $repo 'cmake/update-public-key.txt') -Raw).Trim()
 New-Item -ItemType Directory -Path $build -Force | Out-Null
@@ -48,9 +49,8 @@ $testNames = @('pulse_rename_ops_test', 'pulse_child_edit_test', 'pulse_localiza
     'pulse_image_preview_integrity_test', 'pulse_udf_listing_test', 'pulse_preview_integrity_test',
     'pulse_change_tracking_memory_test', 'pulse_change_feed_memory_test', 'pulse_usn_packet_queue_test',
     'pulse_content_progress_ui_test', 'pulse_operation_presentation_test', 'pulse_column_strip_test', 'pulse_entry_sort_key_test',
-    'pulse_file_lock_test', 'pulse_dialogs_test', 'pulse_setup_remove_tree_test', 'pulse_setup_start_pin_registration_test',
-    # AI enhancement pack: catalog/install, JSON, broker, tools, MCP over real pipes.
-    'pulse_ai_pack_test', 'pulse_ai_json_test', 'pulse_ai_broker_test', 'pulse_ai_tools_test', 'pulse_ai_mcp_test')
+    'pulse_file_lock_test', 'pulse_dialogs_test', 'pulse_setup_remove_tree_test', 'pulse_setup_start_pin_registration_test')
+if ($phoneLink -eq 'ON') { $testNames += @('pulse_phone_link_client_test', 'pulse_phone_link_ui_model_test') }
 $testTargets = (@('pulse', 'pulse_index_engine_test', 'pulse_index_host_stress',
     'pulse_preview_test', 'pulse_preview_handler_probe', 'pulse_playback_controls_test', 'pulse_ops_test') + $testNames) -join ' '
 $testConfiguration = '-DPULSE_WITH_SELFTEST=ON -DPULSE_BUILD_PROGRESS_UI_TESTS=ON'
@@ -67,7 +67,7 @@ if errorlevel 1 exit /b 1
 chcp 65001 >nul
 set "VSLANG=1033"
 $toolsetEnvironment
-cmake -S "$repo" -B "$build" -G Ninja $compilerArguments -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DPULSE_WIN81_CANDIDATE=$candidate $testConfiguration -DPULSE_WITH_LUMATEXT=ON -DLUMATEXT_SOURCE_DIR= -DCMAKE_PREFIX_PATH="$sdkRoot" -DPULSE_UPDATE_MANIFEST_URL="https://github.com/ClauxQz4/pulse/releases/latest/download/$manifest" -DPULSE_UPDATE_PUBLIC_KEY_HEX=$publicKey
+cmake -S "$repo" -B "$build" -G Ninja $compilerArguments -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DPULSE_WIN81_CANDIDATE=$candidate -DPULSE_WITH_PHONE_LINK=$phoneLink -DPULSE_PHONE_LINK_REVIEW_ONLY=OFF $testConfiguration -DPULSE_WITH_LUMATEXT=ON -DLUMATEXT_SOURCE_DIR= -DCMAKE_PREFIX_PATH="$sdkRoot" -DPULSE_UPDATE_MANIFEST_URL="https://github.com/ClauxQz4/pulse/releases/latest/download/$manifest" -DPULSE_UPDATE_PUBLIC_KEY_HEX=$publicKey
 if errorlevel 1 exit /b 1
 cmake --build "$build" --parallel 4 --target $testTargets
 exit /b %errorlevel%
@@ -120,8 +120,7 @@ if (-not $SkipTests) {
     }
     $selftestCases = @('rename-editor', 'rename-editor-native', 'operation-toast',
         'filter-controls', 'rename-outside', 'address-editor', 'address-editor-native', 'release-panels-hidden', 'pr-shell', 'pin-reorder', 'snapshot-patch', 'list-columns',
-        'filename-render', 'filename-render-native', 'folder-views', 'pane-header-icons', 'folder-sizes', 'tray-stack',
-        'ai-open-authorization')
+        'filename-render', 'filename-render-native', 'folder-views', 'pane-header-icons', 'folder-sizes', 'tray-stack')
     $selftestLogs = @{
         'folder-sizes' = 'bench_data/folder-sizes/results.log'
         'pane-header-icons' = 'bench_data/pane-header-icons/results.log'
@@ -181,12 +180,6 @@ $contentPack = Join-Path $build 'content-pack'
 $contentDist = Join-Path $repo "dist/content-pack-$Channel"
 New-Item -ItemType Directory -Path $contentDist -Force | Out-Null
 Copy-Item -Path (Join-Path $contentPack '*') -Destination $contentDist -Force
-# AI enhancement pack assets of this channel, likewise.
-$aiPack = Join-Path $build 'ai-pack'
-& (Join-Path $repo 'scripts/check_content_pack.ps1') -Key ai -PackDir $aiPack -BuildDir $build
-$aiDist = Join-Path $repo "dist/ai-pack-$Channel"
-New-Item -ItemType Directory -Path $aiDist -Force | Out-Null
-Copy-Item -Path (Join-Path $aiPack '*') -Destination $aiDist -Force
 if ($Channel -eq 'win81') {
     python tools/audit_win81_imports.py $build
     if ($LASTEXITCODE -ne 0) { throw 'Windows 8.1 startup import guard failed' }

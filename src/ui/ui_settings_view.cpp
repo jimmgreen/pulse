@@ -99,9 +99,12 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         pulse::l10n::StringId::SettingsPageTabs,
         pulse::l10n::StringId::SettingsPageSystem,
         pulse::l10n::StringId::SettingsPageFileOps,
-        pulse::l10n::StringId::SettingsGeneral,  // 13: AI 与 MCP, no row (title: ai_text)
-        pulse::l10n::StringId::AsstPageTitle,
+        pulse::l10n::StringId::SettingsGeneral,  // 13: unused (removed AI page)
+        pulse::l10n::StringId::SettingsGeneral,  // 14: unused (removed AI page)
         pulse::l10n::StringId::NativeExtensionSettingsTitle,
+#ifdef PULSE_WITH_PHONE_LINK
+        pulse::l10n::StringId::PhoneLinkSettings,
+#endif
     };
     static_assert(std::size(kNav) == kSettingsNavCount);
     static constexpr const wchar_t* kNavIcon[] = {
@@ -117,6 +120,9 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         L"\xE99A",  // AI 与 MCP (no row)
         L"\xF5C2",  // AI 助手 (sparkle, as the status bar chip)
         L"\xE713",  // Plugin settings (sub-page)
+#ifdef PULSE_WITH_PHONE_LINK
+        L"\xE8EA",
+#endif
     };
     static_assert(std::size(kNavIcon) == kSettingsNavCount);
     // Page 5 (快速预览) has no string-table entry; see pack_text. Page 2 is
@@ -145,8 +151,8 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         }
     }
     // Sub-pages keep their parent selected: 系统右键菜单 (6) under 右键菜单,
-    // AI 与 MCP (kSettingsPageAi) under 增强包.
-    const int nav_page = vm.settings_page == 6 ? 2 : (vm.settings_page == kSettingsPageAi || vm.settings_page == kSettingsPageNativeExtensions) ? 8 : vm.settings_page;
+    // 原生扩展 under 增强包.
+    const int nav_page = vm.settings_page == 6 ? 2 : vm.settings_page == kSettingsPageNativeExtensions ? 8 : vm.settings_page;
     // Hover plate and selection pill glide between rows (ui_motion.h); the
     // accent bar travels with the pill.
     {
@@ -174,11 +180,11 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
     }
     for (int i = 0; i < kSettingsNavCount; ++i) {
         if (i == 6) continue;  // no row: reached through the 右键菜单 layer cards
-        if (i == kSettingsPageAi) continue;  // no row: under 增强包
+        if (i == 13 || i == 14) continue;  // unused page numbers (removed AI pages)
         const bool active = nav_page == i;
         const auto& rc = lay.nav_row[i];
         const bool matched = vm.settings_search_query.empty() || std::any_of(vm.settings_search_results.begin(), vm.settings_search_results.end(), [i](const auto& result) {
-            return (result.page == 6 ? 2 : result.page == kSettingsPageAi ? 8 : result.page) == i;
+            return (result.page == 6 ? 2 : result.page) == i;
         });
         DrawIconText(rc.left + (compact_nav ? 13.0f : 12.0f) * scale_, rc.top, 22.0f * scale_, rc.bottom - rc.top,
                      kNavIcon[i], L"*", !matched ? theme.text_disabled : active ? theme.accent : theme.text_secondary, 0.85f);
@@ -188,7 +194,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                      rc.bottom - rc.top);
         if (!vm.settings_search_query.empty()) {
             const auto count = std::count_if(vm.settings_search_results.begin(), vm.settings_search_results.end(), [i](const auto& result) {
-                return (result.page == 6 ? 2 : result.page == kSettingsPageAi ? 8 : result.page) == i;
+                return (result.page == 6 ? 2 : result.page) == i;
             });
             if (count > 0) painter_.DrawText(std::to_wstring(count),
                 D2D1::RectF(rc.right-26*scale_, rc.top, rc.right-4*scale_, rc.bottom), compositor_->SmallFormat(), theme.accent);
@@ -207,18 +213,6 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                                      : vm.dark ? D2D1::ColorF(0xE6716B) : D2D1::ColorF(0xC2413A));
             painter_.DrawText(count, badge, compositor_->SmallFormat(), D2D1::ColorF(0xFFFFFF),
                               fluent::HorizontalAlignment::Center);
-        }
-        // AI 助手: 新 until it was opened in this run.
-        if (i == kSettingsPageAssistant && vm.settings_assistant_new && !compact_nav) {
-            const std::wstring& label = pulse::l10n::Get(pulse::l10n::StringId::SettingsNavNew);
-            const float bw = painter_.MeasureBadgeWidth(label);
-            const float mid = (rc.top + rc.bottom) * 0.5f;
-            fluent::BadgeSpec spec;
-            spec.bounds = D2D1::RectF(rc.right - 10.0f * scale_ - bw, mid - 10.0f * scale_, rc.right - 10.0f * scale_,
-                                      mid + 10.0f * scale_);
-            spec.text = label;
-            spec.kind = fluent::BadgeKind::Accent;
-            painter_.DrawBadge(spec);
         }
     }
 
@@ -298,8 +292,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         : vm.settings_page == 5 ? std::wstring(pack_text::Title())
         : vm.settings_page == 7 ? std::wstring(shortcuts_text::Title())
         : vm.settings_page == 8 ? l10n::Get(l10n::StringId::StoreTitle)
-        : vm.settings_page == kSettingsPageAi ? std::wstring(ai_text::Title())
-        : vm.settings_page == kSettingsPageAssistant ? asst_text::Title() : l10n::Get(page_title_id);
+        : l10n::Get(page_title_id);
     ComPtr<IDWriteTextLayout> title_layout;
     compositor_->DwriteFactory()->CreateTextLayout(title.c_str(), static_cast<UINT32>(title.size()),
         compositor_->HeaderFormat(), lay.content.right-lay.content.left-pad*2, 40*scale_, &title_layout);
@@ -308,11 +301,8 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         title_layout->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, {0,static_cast<UINT32>(title.size())});
         compositor_->DrawTextLayout(D2D1::Point2F(lay.content.left+pad,origin+pad),title_layout.get(),brText_.get());
     }
-    if (vm.settings_page == 5 || vm.settings_page == 8 || vm.settings_page == kSettingsPageAi ||
-        vm.settings_page == kSettingsPageAssistant || vm.settings_page == kSettingsPageNativeExtensions)
+    if (vm.settings_page == 5 || vm.settings_page == 8 || vm.settings_page == kSettingsPageNativeExtensions)
         painter_.DrawWrappedCaption(vm.settings_page == kSettingsPageNativeExtensions ? l10n::Get(l10n::StringId::NativeExtensionSettingsIntro).c_str()
-                                    : vm.settings_page == kSettingsPageAssistant ? asst_text::Intro().c_str()
-                                    : vm.settings_page == kSettingsPageAi ? ai_text::Intro()
                                     : vm.settings_page == 8 ? (vm.settings_store_browse ? l10n::Get(l10n::StringId::StoreIntro).c_str() : vm.settings_store_installed ? l10n::Get(l10n::StringId::StoreInstalledIntro).c_str() : pack_text::PacksIntro()) : pack_text::Intro(),
             D2D1::Point2F(lay.content.left+pad, origin+60*scale_),
             lay.content.right-lay.content.left-2*pad, theme.text_secondary);
@@ -326,6 +316,14 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             compositor_->SmallFormat(),theme.text_secondary);
 
 
+#ifdef PULSE_WITH_PHONE_LINK
+    if (vm.settings_page == kSettingsPagePhoneLink) {
+        const auto intro = l10n::Get(l10n::StringId::PhoneLinkIntro);
+        painter_.DrawWrappedCaption(intro.c_str(), D2D1::Point2F(lay.content.left + pad, origin + 60.0f * scale_),
+                                    lay.content.right - lay.content.left - 2.0f * pad, theme.text_secondary);
+        DrawPhoneLinkSettings(vm, lay, theme);
+    } else
+#endif
     if (IsGeneralSettingsPage(vm.settings_page)) {
         DrawSettingsCore(vm, rect, theme);
     } else if (vm.settings_page == 1) {
@@ -1187,10 +1185,6 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         DrawSettingsSysCtx(vm, rect, theme);
     } else if (vm.settings_page == 7) {
         DrawSettingsShortcuts(vm, rect, theme);
-    } else if (vm.settings_page == kSettingsPageAi) {
-        DrawSettingsAi(vm, rect, theme);
-    } else if (vm.settings_page == kSettingsPageAssistant) {
-        DrawSettingsAssistant(vm, rect, theme);
     } else if (vm.settings_page == 4) {
         auto draw_card = [&](const D2D1_RECT_F& card) {
             if (card.right <= card.left || card.bottom <= card.top) return;
@@ -1408,25 +1402,7 @@ D2D1_RECT_F MainRenderer::NativeSettingsRect(float window_w, float window_h, con
 D2D1_RECT_F MainRenderer::SettingsDropdownBounds(const WindowViewModel& vm, int index, float window_w, float window_h) const {
     const auto l=MakeSettingsLayout(vm,D2D1::RectF(0,0,window_w,window_h),scale_,title_bar_height_,status_height_,&painter_);
     if(index>=10 && index<=12) return l.integration_choice[index-10];
-    if(index==3) return l.assistant.model_choice;
-    if(index==4) return l.assistant.voice_service;
-    if(index==5) return l.assistant.voice_model;
-    if(index==6) return l.assistant.voice_mic;
     return index==0 ? l.effect_choice : index==2 ? l.pack_dl_choice : l.language_choice;
-}
-
-bool MainRenderer::SettingsAssistantField(AsstField which, D2D1_RECT_F& field, D2D1_RECT_F& clip) const {
-    const D2D1_RECT_F& r=asst_fields_[static_cast<int>(which)];
-    if(!asst_drawn_ || r.right<=r.left) return false;
-    field=r;
-    clip=asst_clip_;
-    return true;
-}
-
-void MainRenderer::SettingsAssistantEditColors(D2D1_COLOR_F& back, D2D1_COLOR_F& fore, D2D1_COLOR_F& hint) const {
-    back=asst_edit_back_;
-    fore=asst_edit_fore_;
-    hint=asst_edit_hint_;
 }
 
 float MainRenderer::SettingsDestinationOffset(const WindowViewModel& vm, int setting_id, float window_w, float window_h) const {
@@ -1435,6 +1411,7 @@ float MainRenderer::SettingsDestinationOffset(const WindowViewModel& vm, int set
     D2D1_RECT_F target{};
     switch(static_cast<I>(setting_id)) {
     case I::SettingsTheme: target=l.theme_row;break;
+    case I::DetailsAutoplayTitle: target=l.details_autoplay_row;break;
     case I::SettingsThemeColor: target=l.accent_card;break;
     case I::SettingsWindowEffect: target=l.effect_card;break;
     case I::MenuAcrylic: target=l.menu_acrylic_row;break;

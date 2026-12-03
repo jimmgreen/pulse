@@ -137,6 +137,7 @@ ui::QuickPreviewOptions QuickPreviewOptionsFromPrefs(const app::AppPrefs& prefs)
                                   prefs.preview_rect_x + prefs.preview_rect_w,
                                   prefs.preview_rect_y + prefs.preview_rect_h};
     options.space_closes = prefs.preview_space_closes;
+    options.details_autoplay = prefs.details_autoplay;
     options.loop = app::NormalizePreviewLoop(prefs.preview_loop);
     options.key_hint_left = std::clamp(prefs.preview_key_hint_left, 0, 3);
     return options;

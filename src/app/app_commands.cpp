@@ -1,6 +1,7 @@
 #include "extensions/native/command_contributions.h"
 #include "shell_cache_readers.h"
 #include "window_management_ui.h"
+#include "phone_link_ui.h"
 #include "app_hosted_edit.h"
 #include "../ui/view_zoom.h"
 #include "extensions/native/package_commands.h"
@@ -57,8 +58,6 @@
 #include "session.h"
 #include "context_menu.h"
 #include "actions/action_registry.h"
-#include "ai_assistant.h"
-#include "ai_assistant_chat.h"
 #include "dup_finder.h"
 #include "system_ctx_registry.h"
 #include "shell_verbs.h"
@@ -380,8 +379,7 @@ void DissolveSelectedFolders(AppState& s) {
 }
 
 // Each folder's items move up into its parent; when that is tab's folder they
-// are selected there. The assistant's file.dissolve passes its own undo group
-// and label (P4c) and waits for the returned tasks.
+// are selected there. Returns the queued tasks.
 std::vector<uint64_t> DissolveFolders(AppState& s, app::Tab& tab_ref, const std::vector<std::wstring>& folders,
                                       uint64_t group, const std::wstring& label) {
     app::Tab* tab = &tab_ref;
@@ -390,7 +388,7 @@ std::vector<uint64_t> DissolveFolders(AppState& s, app::Tab& tab_ref, const std:
     std::vector<std::wstring> children;
     bool in_tab = false;
     for (const std::wstring& folder : folders) {
-        // Each folder's own parent (the assistant's items need not be in tab).
+        // Each folder's own parent (the folders need not be in tab).
         const size_t cut = folder.find_last_of(L"\\/");
         if (cut == std::wstring::npos) continue;
         std::wstring parent = folder.substr(0, cut);
@@ -1622,21 +1620,6 @@ static void RunCloudPin(AppState& s, fs::CloudPinAction action) {
 
 static void FlipToolbarTool(AppState& s, size_t index);
 
-// AI 整理此文件夹… (task 46 ⑦): opens the assistant with a sentence about the
-// folder (or the selection) and selects its editable end; never sends.
-static void AiOrganizeHere(AppState& s) {
-    const app::Tab* tab = ActiveTab(s);
-    if (!tab || tab->current_path.empty() || fs::IsVirtualPath(tab->current_path) || !AiAgentConnected()) return;
-    const size_t picked = tab->SelectedCount();
-    std::wstring head = l10n::Get(picked > 0 ? l10n::StringId::AiOrgHereSel : l10n::StringId::AiOrgHere);
-    const std::wstring key = picked > 0 ? L"{n}" : L"{folder}";
-    if (const size_t at = head.find(key); at != std::wstring::npos)
-        head.replace(at, key.size(), picked > 0 ? std::to_wstring(picked) : app::TabTitle(tab->current_path));
-    const size_t from = head.size();
-    AiAssistantOpen(s);
-    AiAssistantFillComposer(s, head + l10n::Get(l10n::StringId::AiOrgHereTail), from);
-}
-
 namespace {
 constexpr int kNativePinCommandOffset = 0x10000000;
 bool HandleNativeCommandPin(AppState& state, int command) {
@@ -1837,7 +1820,6 @@ void DispatchMenuCommand(AppState& s, int cmd) {
     case app::CmdBatchRename: ShowBatchRename(s); break;
     case app::CmdGroupIntoFolder: GroupSelectionIntoFolder(s); break;
     case app::CmdFindDuplicates: app::dup::FindInFolder(s); break;
-    case app::CmdAiOrganizeHere: AiOrganizeHere(s); break;
     case app::CmdDupKeepThis: app::dup::KeepSelected(s); break;
     case app::CmdDupReapplyRules: app::dup::ReapplyRules(s); break;
     case app::CmdDissolveFolder: DissolveSelectedFolders(s); break;
@@ -1987,6 +1969,14 @@ void DispatchMenuCommand(AppState& s, int cmd) {
     case app::CmdInstallFullIndex:
         s.index.RequestInstallService();
         break;
+#ifdef PULSE_WITH_PHONE_LINK
+    case kPhoneLinkScoreCommand: {
+        POINT anchor{};
+        GetCursorPos(&anchor);
+        PhoneLinkShowScore(s, anchor);
+        break;
+    }
+#endif
     case app::CmdSettings:
         OpenSettingsTab(s, 0);
         break;
@@ -2834,6 +2824,9 @@ void ShowItemContextMenu(AppState& s, POINT screen_pt, bool from_chip) {
     std::wstring undoLabel = s.ops.UndoLabel();
     const auto quick_paths = QuickAccessTargets(tab, false);
     auto base_items = BuildFinderItemMenu(s, s.ops.CanUndo(), undoLabel);
+#ifdef PULSE_WITH_PHONE_LINK
+    const auto phone_paths = recycle_selection ? std::vector<std::wstring>{} : PhoneLinkFileSelection(s);
+#endif
     std::vector<std::wstring> window_folders;
     if (!recycle_selection) {
         if (!paths.empty()) window_folders = WindowTransferFolders(s);
@@ -2845,6 +2838,15 @@ void ShowItemContextMenu(AppState& s, POINT screen_pt, bool from_chip) {
     } else {
         app::ApplyBuiltinMenuPrefs(base_items, s.ctxMenuPrefs);
     }
+#ifdef PULSE_WITH_PHONE_LINK
+    if (!phone_paths.empty()) {
+        ui::FluentMenuItem send;
+        send.command = kPhoneLinkSendCommand;
+        send.text = l10n::Get(l10n::StringId::PhoneLinkSend);
+        send.glyph = L"\xE8EA";
+        base_items.push_back(std::move(send));
+    }
+#endif
     AppendNativeCommandRows(s, base_items);
     s.context_menu.OpenMenu(base_items);
     auto display = recycle_selection ? std::move(base_items)
@@ -2866,6 +2868,12 @@ void ShowItemContextMenu(AppState& s, POINT screen_pt, bool from_chip) {
         ? s.places.FavoriteTagIndex(cmd - app::CmdTagBase + 1) : -1;
     s.context_menu.CloseMenu();
     LogCtxTiming(s, cmd);
+#ifdef PULSE_WITH_PHONE_LINK
+    if (cmd == kPhoneLinkSendCommand) {
+        PhoneLinkSendFiles(s, phone_paths);
+        return;
+    }
+#endif
     if (from_chip && RunToolbarAppMenuCommand(s, cmd)) return;
     if (HandleShellMenuCommand(s, cmd)) return;
     if (HandleQuickAccessCommand(s, cmd, quick_paths)) return;
@@ -3342,9 +3350,6 @@ void AppendFolderTools(std::vector<ui::FluentMenuItem>& items) {
     }
     std::vector<ui::FluentMenuItem> rows;
     rows.push_back(VerbRow(app::CmdFindDuplicates, l10n::Get(l10n::StringId::ActFindDuplicates), L"\xE8C8"));
-    if (AiAgentConnected())
-        rows.push_back(VerbRow(app::CmdAiOrganizeHere, l10n::Get(l10n::StringId::ActOrganizeHere),
-                               ui::command_icons::kGlyphSparkle));
     if (at > 0) {
         rows.back().separator_after = items[at - 1].separator_after;
         items[at - 1].separator_after = false;
@@ -4473,6 +4478,13 @@ std::vector<ui::FluentMenuItem> BuildToolbarMoreItems(AppState& s) {
     std::vector<ui::FluentMenuItem> items;
     // Pinned commands without room on the toolbar (all of them when narrow).
     if (width < 600 * s.scale) {
+#ifdef PULSE_WITH_PHONE_LINK
+        ui::FluentMenuItem score;
+        score.command = kPhoneLinkScoreCommand;
+        score.text = l10n::Get(l10n::StringId::PhoneLinkScore);
+        score.glyph = L"\xE7F4";
+        items.push_back(std::move(score));
+#endif
         ui::FluentMenuItem settings;
         settings.command = app::CmdSettings; settings.text = l10n::Get(l10n::StringId::Settings);
         settings.glyph = L"\xE713"; items.push_back(std::move(settings));
@@ -5894,6 +5906,17 @@ void ShowOmnibar(AppState& s, OmnibarMode mode) {
                                                                 : app::actions::PaletteMode::Mixed,
                 PaletteUsed());
         if (parsed.kind == app::OmnibarQuery::Kind::Command) {
+#ifdef PULSE_WITH_PHONE_LINK
+            const auto score_label = l10n::Get(l10n::StringId::PhoneLinkScore);
+            if (!parsed.needle.empty() && pulse::path::FoldedKey(score_label).find(
+                    pulse::path::FoldedKey(parsed.needle)) != std::wstring::npos) {
+                ui::FluentMenuItem score;
+                score.command = kPhoneLinkScoreCommand;
+                score.text = score_label;
+                score.glyph = L"\xE7F4";
+                commands.insert(commands.begin(), std::move(score));
+            }
+#endif
             auto native_commands = extensions::native::CommandRows(s, parsed.needle);
             commands.insert(commands.begin(), std::make_move_iterator(native_commands.begin()), std::make_move_iterator(native_commands.end()));
             auto contributed = extensions::native::PackageEntries(parsed.needle);
@@ -5955,13 +5978,6 @@ void ShowOmnibar(AppState& s, OmnibarMode mode) {
     if (HandleNativeCommandPin(s, cmd)) return;
     if (extensions::native::HandleContributedCommand(s, cmd)) return;
     if (extensions::native::HandlePackageCommand(s, cmd)) return;
-    if (cmd == app::actions::kPaletteAskAssistant) {
-        // Fills the assistant's box; the user reads it and presses Enter.
-        const auto q = app::ParseOmnibarQuery(s.paletteQuery, project_only);
-        AiAssistantOpen(s);
-        AiAssistantFillComposer(s, q.needle);
-        return;
-    }
     if (cmd >= app::actions::kPaletteCmdBase && cmd < app::actions::kPaletteCmdEnd) {
         const int offset = cmd - app::actions::kPaletteCmdBase;
         const int action = offset / app::actions::kPaletteStride;
@@ -6142,6 +6158,16 @@ void ToggleQuickPreview(AppState& s) {
     if(DeferContentSelection(s,[](AppState& v){ToggleQuickPreview(v);},true)) return;
     ui::QuickPreviewItem item;
     if (SelectedQuickPreviewItem(s, item)) OpenQuickPreview(s, item, true);
+}
+
+bool ToggleDetailsMedia(AppState& s, bool repeat) {
+    if (s.appPrefs.details_autoplay || !s.detailsPreview.visible() || s.quickPreview.visible()) return false;
+    ui::QuickPreviewItem item;
+    if (!SelectedQuickPreviewItem(s, item) || item.path != s.detailsPreview.item().path) return false;
+    // A hover card over another file: Space is about that file.
+    if (s.hoverPreview.visible && s.hoverPreview.path != item.path) return false;
+    if (repeat) return s.detailsPreview.HasMedia();   // a held key toggles once
+    return s.detailsPreview.ToggleEmbeddedMedia();
 }
 
 void OpenQuickPreview(AppState& s, const ui::QuickPreviewItem& item, bool activate) {

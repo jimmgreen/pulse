@@ -27,7 +27,7 @@ chcp 65001 >nul
 set "VSLANG=1033"
 cmake --build "%PULSE_BUILD_DIR%" --target pulse_launcher pulse_setup pulse_dialog_auto pulse_dialog_auto_control pulse_dialog_launcher pulse_file_dialog_ui_proof_runtime pulse_picker_ui_proof || exit /b 1
 
-for %%F in (pulse.exe Pulse.AI.exe Pulse.Content.exe Pulse.Document.exe Pulse.Index.exe Pulse.Preview.exe pulse_shell.exe pulse_start_pin.dll pulse_elevated.exe pulse_hotkey_broker.exe pulse_integration.exe lumatext.dll pdfium.dll) do (
+for %%F in (pulse.exe Pulse.Content.exe Pulse.Document.exe Pulse.Index.exe Pulse.Preview.exe pulse_shell.exe pulse_start_pin.dll pulse_elevated.exe pulse_hotkey_broker.exe pulse_integration.exe lumatext.dll pdfium.dll) do (
     if not exist "%PULSE_BUILD_DIR%\%%F" (
         echo Missing build output: %PULSE_BUILD_DIR%\%%F
         exit /b 1

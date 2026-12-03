@@ -80,30 +80,13 @@ Ctrl+Shift+F 打开高级搜索；Ctrl+Shift+K 打开命令面板，记不住某
 
 冲突可选择编号、跳过或阻止执行，常用方案保存为预设；完成后可撤销，失败项可单独重试。
 
-也可以**用一句话生成规则**，或对支持的文本、PDF、Office 文档**按内容命名**。这需要配置模型服务及相应的文档读取能力；按内容命名会向所配置的模型发送提取的文本片段，请先检查敏感信息，再审阅生成的新名字。
-
 ![Pulse 批量重命名规则与结果预览](docs/images/1.0.59/batch-rename.png)
 
 ### 暂存盘与文本差异
 
 跨目录、跨标签页收集复制或剪切的文件，再一次拖到目标位置；默认复制，按住 Shift 为移动。暂存两个文件后，可比较大小、时间和内容，文本差异支持并排 / 统一视图、行内高亮和忽略空白或大小写。
 
-文件操作提供进度、暂停和冲突处理，以及适用操作的撤销。重复文件查找和文件夹大小统计帮助清理资料，不必把所有操作交给助手。
-
-## Pulse 助手：先给方案，由你确认
-
-按 **Ctrl+J** 打开助手，自行配置 DeepSeek 等兼容服务或本地模型服务。
-
-- 用自然语言查找文件、准备整理和批量重命名方案、查找重复文件、查看磁盘占用或调整设置。
-- 重命名方案可先在列表中预览，选择确认、拒绝，或转入批量重命名继续调整；适用的已执行计划支持成组撤销。
-- 对话历史支持搜索、重命名、置顶和保留期限；可编辑消息、重新生成回答和切换回答版本。
-- 富文本回答、文字选择、语音输入，以及统一的服务、密钥、模型和思考等级设置；能力取决于具体模型和服务。
-
-![Pulse 助手：演示请求与命名建议，不执行文件改动](docs/images/1.0.59/assistant.png)
-
-*演示对话*
-
-模型服务的费用、可用性和数据处理规则由对应提供方决定。外部 MCP 客户端通过单独的 [AI 增强包](docs/ai-pack.md) 连接 Pulse，与内置助手、原生插件 SDK 是不同能力。
+文件操作提供进度、暂停和冲突处理，以及适用操作的撤销。重复文件查找和文件夹大小统计帮助清理资料。
 
 ## 本机、项目仓库、NAS、手机与云盘
 
@@ -146,7 +129,7 @@ Ctrl+Shift+F 打开高级搜索；Ctrl+Shift+K 打开命令面板，记不住某
 | Windows 版 | Windows 10 / Windows 11 x64 | `PulseSetup-版本.exe` |
 | Windows 8.1 兼容版 | Windows 8.1 x64 | `PulseSetup-版本-win81.exe` |
 
-从 [Releases](https://github.com/jimmgreen/pulse/releases/latest) 下载安装包，按向导完成安装；可启用 PulseIndex 服务以使用全盘索引搜索。从 1.0.58 起不再提供新的便携 ZIP。部分预览、全文搜索和外部 AI 连接能力使用按需增强包。
+从 [Releases](https://github.com/jimmgreen/pulse/releases/latest) 下载安装包，按向导完成安装；可启用 PulseIndex 服务以使用全盘索引搜索。从 1.0.58 起不再提供新的便携 ZIP。部分预览、全文搜索能力使用按需增强包。
 
 Pulse 可在后台检查更新，或在「关于与诊断」中手动检查。**更新并重启**会下载、校验安装包，等待进行中的任务完成，保存会话后安装并恢复窗口；必要的 Windows 管理员确认仍需手动完成。下载与等待可取消，不会替你强行中断文件操作。
 
@@ -175,7 +158,7 @@ pwsh ./scripts/build_release_ci.ps1 -Channel win81 -BuildDir build-ci-win81
 
 ## 文档与反馈
 
-[更新说明](docs/releases/1.0.59.md) · [Windows 兼容性](docs/windows-compatibility.md) · [索引存储与迁移](docs/index-migration.md) · [AI 与 MCP](docs/ai-pack.md) · [原生扩展文档](docs/extensions-index.md) · [问题反馈](https://github.com/jimmgreen/pulse/issues)
+[更新说明](docs/releases/1.0.59.md) · [Windows 兼容性](docs/windows-compatibility.md) · [索引存储与迁移](docs/index-migration.md) · [原生扩展文档](docs/extensions-index.md) · [问题反馈](https://github.com/jimmgreen/pulse/issues)
 
 反馈请附上 Pulse / Windows 版本、复现步骤及必要截图或诊断信息；分享前移除密钥和私人文件内容。
 

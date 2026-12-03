@@ -1,6 +1,4 @@
 #include "pack_failure_ui.h"
-#include "ai_pack.h"
-#include "ai_pack_ui.h"
 #include "app_internal.h"
 #include "app_messages.h"
 #include "app_updates.h"
@@ -19,7 +17,7 @@ namespace {
 using l10n::StringId;
 
 // The last failure, for 重试 and 查看详情 (one card at a time).
-FailedPack g_pack = FailedPack::Ai;
+FailedPack g_pack = FailedPack::Content;
 app::PackFailure g_failure = app::PackFailure::None;
 DWORD g_error = 0;
 
@@ -29,8 +27,8 @@ std::wstring Replace(std::wstring text, std::wstring_view key, const std::wstrin
     return text;
 }
 
-const app::PackRelease& Release(FailedPack pack) {
-    return pack == FailedPack::Ai ? app::AiPackRelease() : app::ContentPackRelease();
+const app::PackRelease& Release(FailedPack) {
+    return app::ContentPackRelease();
 }
 
 std::wstring SourceName(app::UpdateSource source) {
@@ -79,16 +77,15 @@ std::wstring Body(app::PackFailure failure) {
     }
 }
 
-std::wstring Title(FailedPack pack, app::PackFailure failure) {
+std::wstring Title(FailedPack, app::PackFailure failure) {
     if (failure == app::PackFailure::Mismatch) return l10n::Get(StringId::PackMismatchTitle);
     if (failure == app::PackFailure::Disk)
-        return l10n::Get(pack == FailedPack::Ai ? StringId::AiPackDiskTitle : StringId::ContentPackDiskTitle);
-    return l10n::Get(pack == FailedPack::Ai ? StringId::AiPackFailedTitle : StringId::ContentPackFailedTitle);
+        return l10n::Get(StringId::ContentPackDiskTitle);
+    return l10n::Get(StringId::ContentPackFailedTitle);
 }
 
 void Retry(AppState& s) {
-    if (g_pack == FailedPack::Ai) RetryAiPackInstall(s);
-    else RetryContentPackInstall(s);
+    RetryContentPackInstall(s);
 }
 
 void ShowDetails(AppState& s) {
@@ -96,7 +93,7 @@ void ShowDetails(AppState& s) {
     ui::ConfirmDialogSpec spec;
     spec.title = l10n::Get(StringId::PackDetailsTitle);
     spec.message = Body(g_failure);
-    const std::wstring name = l10n::Get(g_pack == FailedPack::Ai ? StringId::AiPackName : StringId::ContentPackName);
+    const std::wstring name = l10n::Get(StringId::ContentPackName);
     spec.items.push_back(Replace(Replace(l10n::Get(StringId::PackDetailsPack), L"{name}", name), L"{version}",
                                  release.version ? release.version : L""));
     for (size_t i = 0; i < release.file_count && i < 4; ++i) {

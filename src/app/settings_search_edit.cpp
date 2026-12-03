@@ -52,7 +52,7 @@ void LayoutSettingsSearch(AppState& s) {
     if (!IsSettingsTab(ActiveTab(s))) { ShowWindow(s.hwndSettingsSearchEdit, SW_HIDE); return; }
     if (!IsWindowVisible(s.hwndSettingsSearchEdit)) return;
     auto vm = BuildVm(s, false);
-    const float left = vm.settings_inset_left;
+    const float left = 0.0f;
     const float width = static_cast<float>(s.compositor.Width()) - left;
     const float nav = (width < 760*s.scale ? 260.0f : width < 1000*s.scale ? 200.0f : 220.0f)*s.scale;
     EnsureEditVisuals(s);

@@ -132,7 +132,6 @@ inline constexpr ActionEntry kActions[] = {
     {"file.batch_rename", ActionRisk::View},
     {"file.group_into_folder", ActionRisk::Move},
     {"file.dissolve", ActionRisk::Move},
-    {"file.organize", ActionRisk::Move},          // AI apps: moves[{item, dest}], one plan dialog
     {"file.find_duplicates", ActionRisk::Read},   // reads files to compare them; opens a 重复文件 tab
     {"file.zip", ActionRisk::Create},
     {"file.recycle", ActionRisk::Delete},
@@ -173,7 +172,6 @@ inline constexpr ActionEntry kActions[] = {
     {"tray.compare", ActionRisk::Read},
     {"tray.text_diff", ActionRisk::View},
     // 搜索与索引
-    {"search.files", ActionRisk::Read},
     {"search.open", ActionRisk::View},
     {"search.advanced", ActionRisk::View},
     {"search.project", ActionRisk::View},
@@ -207,8 +205,6 @@ inline constexpr ActionEntry kActions[] = {
     {"settings.set", ActionRisk::View, true},
     {"keymap.read", ActionRisk::Read},
     {"keymap.set", ActionRisk::Organize},
-    {"assistant.prefs", ActionRisk::UserOnly},   // its own permissions and connections: only the user
-    {"assistant.organize_here", ActionRisk::UserOnly},   // fills the assistant's box for the user to send
 };
 
 // In KeyAction order, one per action (checked at compile time).
@@ -269,8 +265,6 @@ inline constexpr KeyActionLink kKeyActionLinks[] = {
     {KeyAction::Overview, {"window.overview"}},
     {KeyAction::MergeWindows, {"window.merge"}},
 
-    {KeyAction::AiAssistant, {"", "the assistant itself"}},
-    {KeyAction::AiHistory, {"", "the assistant's own chat history"}},
     {KeyAction::ShortcutHelp, {"app.shortcut_help"}},
     {KeyAction::ArrangeSideBySide, {"window.arrange"}},
     {KeyAction::ArrangeStacked, {"window.arrange"}},
@@ -420,7 +414,6 @@ inline constexpr MenuCmdLink kMenuCmdLinks[] = {
     {CmdNetworkHiddenShares, {"settings.set"}},
     {CmdNetworkDiscoverySettings, {"app.settings_page"}},
     {CmdFindDuplicates, {"file.find_duplicates"}},
-    {CmdAiOrganizeHere, {"assistant.organize_here"}},
     {CmdDupKeepThis, {"file.find_duplicates"}},
     {CmdDupReapplyRules, {"file.find_duplicates"}},
     {CmdShellStaticBase, {"shell.run_verb"}},

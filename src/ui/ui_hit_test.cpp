@@ -92,15 +92,6 @@ int MainRenderer::SettingsSliderValueAt(const WindowViewModel& vm, const D2D1_RE
         : SettingsSliderValue(SettingsSlider(lay.wallpaper_blur_row, scale_), x, kWallpaperBlurMax);
 }
 
-float MainRenderer::AssistantThinkPositionAt(const WindowViewModel& vm, const D2D1_RECT_F& rect, float x) const {
-    const SettingsLayout lay = MakeSettingsLayout(vm, rect, scale_, title_bar_height_,
-                                                  status_height_, &painter_);
-    const int stops = asst_text::ThinkSegments(vm.settings_assistant);
-    const D2D1_RECT_F& r = lay.assistant.think_slider;
-    if (stops < 2 || r.right <= r.left) return -1.0f;
-    return fluent::StepSliderPositionAt(r, stops, x, scale_);
-}
-
 HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F& rect, float x, float y) const {
     HitTestResult r;
     if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) return r;
@@ -276,6 +267,12 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
         }
         }
         if (y >= TitleControlsHeight()) return r;
+#ifdef PULSE_WITH_PHONE_LINK
+        if (x >= chrome.score_left && x < chrome.score_left + chrome.score_width) {
+            r.region = HitTestResult::PhoneLinkScore;
+            return r;
+        }
+#endif
         if (x >= chrome.windows_left && x < chrome.windows_left + chrome.settings_w) {
             r.region = HitTestResult::WindowManageButton;
             return r;
@@ -336,6 +333,10 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
             }
         }
         if (ContainsPt(lay.content, x, y)) {
+#ifdef PULSE_WITH_PHONE_LINK
+            if (vm.settings_page == kSettingsPagePhoneLink)
+                return HitPhoneLinkSettings(vm.settings_phone_link, lay.phone_link, x, y);
+#endif
             // 右键菜单 layer card 系统右键菜单 (the Pulse card is the current page).
             if (ContainsPt(lay.ctx_layer[1], x, y)) {
                 r.region = HitTestResult::SettingsCtxPivot; r.index = 6; return r;
@@ -839,9 +840,6 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                     {&lay.pack_manage, PackAction::ManagePacks},
                     {pack_text::ContentAvailable(vm) ? &lay.pack_content_primary : &lay.pack_ocr_enable,   // ocr_enable stays empty
                      pack_text::ContentReady(vm) ? PackAction::ContentManage : PackAction::ContentInstall},
-                    // A bundled host has no button; ai_enable stays empty, so never matches.
-                    {pack_text::AiPrimaryEnabled(vm) ? &lay.pack_ai_primary : &lay.pack_ai_enable,
-                     pack_text::AiAction(vm)},
                     {&lay.pack_primary, vm.settings_pack_media_installed && !vm.settings_pack_installing
                                             ? PackAction::Remove : PackAction::Install},
                     {&lay.pack_enable, PackAction::Enable},
@@ -881,6 +879,7 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                     {&lay.preview_size_choice[3], PackAction::PreviewSizeMaximized},
                     {&lay.preview_size_choice[4], PackAction::PreviewSizeFullScreen},
                     {&lay.preview_remember_row, PackAction::PreviewRememberSize},
+                    {&lay.details_autoplay_row, PackAction::DetailsAutoplay},
                     {&lay.space_choice[0], PackAction::SpaceClose},
                     {&lay.space_choice[1], PackAction::SpacePlayPause},
                     {&lay.loop_choice[0], PackAction::LoopAnimations},
@@ -911,20 +910,6 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 const int target = HitTestSettingsShortcuts(lay, vm, x, y);
                 if (target >= 0) {
                     r.region = HitTestResult::SettingsShortcuts;
-                    r.index = target;
-                    return r;
-                }
-            } else if (vm.settings_page == kSettingsPageAi) {
-                const int target = HitTestSettingsAi(lay, vm, x, y);
-                if (target >= 0) {
-                    r.region = HitTestResult::SettingsAi;
-                    r.index = target;
-                    return r;
-                }
-            } else if (vm.settings_page == kSettingsPageAssistant) {
-                const int target = HitTestSettingsAssistant(lay, vm, x, y);
-                if (target >= 0) {
-                    r.region = HitTestResult::SettingsAssistant;
                     r.index = target;
                     return r;
                 }

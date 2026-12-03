@@ -16,7 +16,6 @@ enum class CaseMode { Keep, Lower, Upper, Title, Change };
 struct Step {
     StepType type = StepType::Replace;
     bool on = true;
-    bool ai = false;          // produced by the assistant (shows the AI badge)
     // Replace
     std::wstring find;
     std::wstring with;

@@ -1,9 +1,7 @@
-// json_value.h - A small JSON DOM for the AI pack: the tool broker protocol
-// (ai_tool_protocol.h), ai.json, the activity log and, in Pulse.AI.exe, MCP's
-// JSON-RPC. Shared by pulse.exe and the pack.
+// json_value.h - A small JSON DOM shared by Pulse's processes.
 //
-// The parser is strict RFC 8259 on UTF-8 because its input comes from AI
-// clients: no comments, trailing commas, NaN or duplicate keys; strings must
+// The parser is strict RFC 8259 on UTF-8 because its input may come from
+// other programs: no comments, trailing commas, NaN or duplicate keys; strings must
 // be valid UTF-8 without unpaired surrogates; nesting depth and input size are
 // capped. json_utils.h stays for the app's own small config files.
 #pragma once

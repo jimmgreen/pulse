@@ -11,9 +11,7 @@ namespace pulse::ui {
 SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& window,
                                   float scale, float title_h, float status_h,
                                   const fluent::Painter* painter) {
-    // The docked 助手 column takes the left edge (vm.settings_inset_left).
-    const D2D1_RECT_F rect = D2D1::RectF((std::min)(window.right, window.left + vm.settings_inset_left),
-                                         window.top, window.right, window.bottom);
+    const D2D1_RECT_F rect = window;
     SettingsLayout l;
     l.body = D2D1::RectF(rect.left, title_h, rect.right, rect.bottom - status_h);
     const float nav_width = (rect.right - rect.left < 760 * scale ? 64.0f :
@@ -83,7 +81,6 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
             l.nav_row[3] = D2D1::RectF(l.nav.left + 8*scale, top, l.nav.right - 8*scale, top + row_h*scale);
         }
         l.nav_row[6] = {};
-        l.nav_row[kSettingsPageAi] = {};
     }
     const float pad = 20.0f * scale;
     auto label_btn_w = [&](std::wstring_view label) {
@@ -104,6 +101,22 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
     float y = l.content_origin + pad;
     y += 36.0f * scale;
     y += 8.0f * scale;
+#ifdef PULSE_WITH_PHONE_LINK
+    if (vm.settings_page == kSettingsPagePhoneLink) {
+        const PhoneLinkSettingsMetrics metrics{
+            [painter, scale](std::wstring_view text, float width) {
+                return painter ? painter->MeasureWrappedCaptionHeight(text, width) : 22.0f * scale;
+            },
+            label_btn_w
+        };
+        const float width = (std::max)(scale, l.content.right - l.content.left - 2.0f * pad);
+        const float intro_height = metrics.caption_height(l10n::Get(l10n::StringId::PhoneLinkIntro), width);
+        y = l.content_origin + 60.0f * scale + intro_height + 16.0f * scale;
+        l.phone_link = LayoutPhoneLinkSettings(vm.settings_phone_link, l.content.left + pad,
+                                               l.content.right - pad, y, scale, metrics);
+        y = l.phone_link.bottom;
+    } else
+#endif
     if (IsGeneralSettingsPage(vm.settings_page)) {
         y = LayoutSettingsGeneral(l, vm, scale, y, painter);
     } else if (vm.settings_page == 1) {
@@ -547,10 +560,6 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
         l.native_settings_content = D2D1::RectF(left, top, right, bottom);
         l.content_h = l.content.bottom - l.content.top;
         return l;
-    } else if (vm.settings_page == kSettingsPageAi) {
-        y = LayoutSettingsAi(l, vm, scale, y, painter);
-    } else if (vm.settings_page == kSettingsPageAssistant) {
-        y = LayoutSettingsAssistant(l, vm, scale, y, painter);
     } else if (vm.settings_page == 4) {
         const float card_left = l.content.left + pad;
         const float card_right = l.content.right - pad;

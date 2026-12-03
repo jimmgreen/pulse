@@ -3,8 +3,10 @@
 #include "extensions/native/previews_adapter.h"
 #include "pane_layout_controls.h"
 #include "recycle_shell_watch.h"
+#include "../ui/settings_page_ids.h"
 // app_runtime.cpp — extracted from app_main.cpp.
 #include "app_window_title.h"
+#include "phone_link_ui.h"
 #include "dialog_management_ui.h"
 #include "../fs/drive_kind.h"
 #include "../fs/bounded_enumeration.h"
@@ -36,7 +38,6 @@
 #include "folder_sizes_ui.h"
 #include "update_status.h"
 #include "download_source_probe.h"
-#include "ai_assistant_settings.h"
 #include "about_info.h"
 #include "../ui/lumatext_renderer.h"
 #include "../ui/link_type_text.h"
@@ -52,7 +53,6 @@
 #include "cloud_download.h"
 #include "cloud_roots.h"
 #include "../ui/typography.h"
-#include "../ui/ai_list_overlay.h"
 #include "../ui/settings_page_ids.h"
 #include "../ui/color_picker.h"
 #include "filter_tag_complete.h"
@@ -66,10 +66,6 @@
 #include "text_diff.h"
 #include "content_pack.h"
 #include "content_pack_ui.h"
-#include "ai_pack.h"
-#include "ai_pack_ui.h"
-#include "ai_settings_ui.h"
-#include "ai_assistant.h"
 #include "session.h"
 #include "context_menu.h"
 #include "batch_rename.h"
@@ -698,8 +694,6 @@ void FillPaneSlots(AppState& s, ui::WindowViewModel& vm) {
             // Search off hides the index maintenance details on the search page.
             vm.settings_expanded = s.appPrefs.search_enabled ? s.settingsExpanded : (s.settingsExpanded & ~2u);
             FillShortcutsVm(s, vm);  // 快捷键: sidebar badge everywhere, the page view on page 7
-            if (vm.settings_page == ui::kSettingsPageAi) pulse::FillAiSettingsVm(s, vm);   // 增强包 > AI 与 MCP
-            pulse::FillAssistantSettingsVm(s, vm);   // AI 助手: the page, and the sidebar's 新
             if (vm.settings_page == 5) vm.settings_preview_codecs = ui::DetectPreviewCodecs(false, s.hwnd);
             if (vm.settings_page == 9) {
                 const auto cache = s.settings.ThumbCache(s.hwnd);
@@ -745,19 +739,6 @@ void FillPaneSlots(AppState& s, ui::WindowViewModel& vm) {
                     checked_at = now;
                 }
                 vm.settings_content_pack_state = content_state;
-                // The AI pack likewise, and again as soon as a download ends.
-                static uint64_t ai_checked_at = 0;
-                static bool ai_was_installing = false;
-                static int ai_state = static_cast<int>(app::AiPackState::Missing);
-                const bool ai_installing = AiPackInstalling();
-                if (!ai_checked_at || now - ai_checked_at >= 2000 || ai_installing != ai_was_installing) {
-                    ai_state = static_cast<int>(app::QueryAiPackState());
-                    ai_checked_at = now;
-                    ai_was_installing = ai_installing;
-                }
-                vm.settings_ai_pack_state = ai_state;
-                vm.settings_ai_pack_installing = ai_installing;
-                vm.settings_ai_pack_progress = ai_installing ? AiPackInstallProgress() : 0.0f;
             }
             if (vm.settings_page == 5 || vm.settings_page == 8) {
                 // Cached in the controller: the disk is read at most every 2 s.
@@ -876,12 +857,6 @@ void FillPaneSlots(AppState& s, ui::WindowViewModel& vm) {
             vm.settings_integration_other_exe = s.appPrefs.integration_other_exe;
             vm.settings_shell_tags = s.appPrefs.shell_tag_menu;
             vm.settings_alias_mark = app::AliasStore::Instance().ShowMark();
-            vm.settings_ai_marks = s.settings.AssistantMarks();
-            // Settings moves right of the docked 助手 like the panes do, so its
-            // result card (撤销) stays beside the rows it changed.
-            RECT client{};
-            if (s.hwnd && GetClientRect(s.hwnd, &client))
-                vm.settings_inset_left = s.renderer.AiDockWidth(static_cast<float>(client.right));
             vm.settings_blank_click_action = s.appPrefs.blank_click_action;
             vm.settings_preview_trigger = s.appPrefs.preview_trigger;
             vm.settings_hover_delay_ms = s.appPrefs.hover_preview_delay_ms;
@@ -889,6 +864,7 @@ void FillPaneSlots(AppState& s, ui::WindowViewModel& vm) {
             vm.settings_preview_size = s.appPrefs.preview_size;
             vm.settings_preview_remember = s.appPrefs.preview_remember_size;
             vm.settings_preview_space_closes = s.appPrefs.preview_space_closes;
+            vm.settings_details_autoplay = s.appPrefs.details_autoplay;
             vm.settings_preview_loop = s.appPrefs.preview_loop;
             vm.settings_hold_preview_ms = s.appPrefs.hold_preview_ms;
             vm.settings_change_tracking = s.appPrefs.change_tracking_enabled;
@@ -1282,7 +1258,6 @@ void FillPaneSlots(AppState& s, ui::WindowViewModel& vm) {
                         ? cutPath : cutPath.substr(slash + 1));
                 }
                 if (!slot.focused) FillLeavingRows(s, tab->current_path, slot.pane);
-                slot.pane.ai_list = AiListOverlayFor(tab->current_path);   // Pulse 助手 at work here
                 if (!slot.focused) FillLandingRows(s, p, tab->current_path, slot.pane);
             }
             if (static_cast<int>(i) == s.hoverPaneIndex) slot.pane.hover_index = s.hoverRow;
@@ -2738,7 +2713,6 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     SyncTaskbarWindowTitle(s);
     if (!s.pane) return {};
     TickContentPackInstall(s);
-    TickAiPackInstall(s);
     // A finished pack download repaints the window once; drop the cached
     // failed thumbnails so the newly supported files are decoded again.
     if (s.settings.TakeMediaPackResult()) {
@@ -3070,7 +3044,6 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
         vm.status.hint_action = 0;
         vm.status.hint_action_text.clear();
     }
-    pulse::FillAiStatusVm(vm);   // the AI chip at the left end of the status bar
     // "已暂存" row pills (tray redesign).
     vm.pane.staged = StagedHashes(s);
     // 1B-2 overlays: cut rows, drag feedback, breadcrumb hover.
@@ -3088,7 +3061,6 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     if (!s.leavingPaths.empty()) {
         if (app::Tab* tab = ActiveTab(s)) FillLeavingRows(s, tab->current_path, vm.pane);
     }
-    if (app::Tab* tab = ActiveTab(s)) vm.pane.ai_list = AiListOverlayFor(tab->current_path);   // Pulse 助手
     if (!s.dragLanding.names.empty()) {
         if (app::Tab* tab = ActiveTab(s)) FillLandingRows(s, s.pane, tab->current_path, vm.pane);
     }
@@ -3532,7 +3504,6 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     }
     vm.tooltip_x = static_cast<float>(s.hoverPoint.x);
     vm.tooltip_y = static_cast<float>(s.hoverPoint.y);
-    pulse::FillAiAssistantVm(s, vm);   // Pulse 助手 and its chip (after FillAiStatusVm, may set a tip)
     // Tab wrapping changes the toolbar origin; settle it before pane hit geometry.
     RECT tab_client{};
     if (GetClientRect(s.hwnd, &tab_client)) s.renderer.UpdateTabLayout(vm, static_cast<float>(tab_client.right));
@@ -3624,6 +3595,9 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     s.renderer.SetToolbarRightFrom(drop_mode ? -1 : app::ToolbarRightFrom(s.appPrefs.toolbar_tools));
     s.renderer.SetToolbarViewSlots(drop_mode ? std::array<int, 3>{-1, -1, -1} : app::ToolbarViewSlots(s.appPrefs.toolbar_tools));
     FillSettingsSearchVm(s, vm);
+#ifdef PULSE_WITH_PHONE_LINK
+    FillPhoneLinkSettings(s, vm);
+#endif
     if (s.undoHistoryOpen && s.hoverRegion == ui::HitTestResult::UndoHistoryRow && s.hoverControlIndex >= 0 &&
         static_cast<size_t>(s.hoverControlIndex) < vm.status.history.size()) {
         const uint64_t id = vm.status.history[s.hoverControlIndex].task_id;
@@ -3711,11 +3685,16 @@ std::wstring TooltipForHover(AppState& s) {
     case R::StatusUndo: return s.ops.CanUndo() ? s.ops.UndoLabel() + L"  Ctrl+Z" : text(I::HistoryLocked);
     case R::StatusRedo: return text(I::HistoryRedo) + L"  Ctrl+Y";
     case R::StatusUndoHistory: return text(I::OpHistory);
-    case R::StatusBarAi: return text(I::AiChipTip);   // Pulse 助手  Ctrl+J
+#ifdef PULSE_WITH_PHONE_LINK
+    case R::PhoneLinkScore: return text(I::PhoneLinkScore);
+#endif
     case R::WindowManageButton: return text(I::WindowManage);
     case R::SettingsButton: return text(I::Settings);
     case R::SettingsFind: return text(I::SettingsFind);
     case R::SettingsNav: {
+#ifdef PULSE_WITH_PHONE_LINK
+        if (s.hoverControlIndex == ui::kSettingsPagePhoneLink) return text(I::PhoneLinkSettings);
+#endif
         if (s.hoverControlIndex == 5) return l10n::Get(l10n::StringId::QuickPreview).c_str();
         if (s.hoverControlIndex == 2) return l10n::Get(l10n::StringId::ContextMenu).c_str();  // one entry for both pages
         const I names[]={I::SettingsGeneral,I::SettingsSearchIndex,I::SettingsContextMenu,I::SettingsAboutDiagnostics,I::SettingsDuplicates};

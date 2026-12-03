@@ -76,7 +76,7 @@ int main() {
         {CmdDisconnectDrive, BuiltinMenuItem::DisconnectDrive}, {CmdUnlockDrive, BuiltinMenuItem::UnlockDrive},
         {CmdMapNetworkDrive, BuiltinMenuItem::MapNetworkDrive}, {CmdForgetNetworkRecent, BuiltinMenuItem::ForgetNetworkRecent},
         {CmdDupKeepThis, BuiltinMenuItem::DupKeepThis}, {CmdDupReapplyRules, BuiltinMenuItem::DupReapplyRules},
-        {CmdFindDuplicates, BuiltinMenuItem::FindDuplicates}, {CmdAiOrganizeHere, BuiltinMenuItem::AiOrganizeHere},
+        {CmdFindDuplicates, BuiltinMenuItem::FindDuplicates},
         {CmdConnectServer, BuiltinMenuItem::ConnectServer}, {CmdUnpinNetwork, BuiltinMenuItem::PinNetwork}
     };
     for (const auto& mapping : added) {

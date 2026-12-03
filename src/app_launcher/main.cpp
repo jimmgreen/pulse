@@ -39,8 +39,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arguments, int show) {
     LPWSTR* argv = CommandLineToArgvW((L"pulse.exe " + tail).c_str(), &argc);
     const auto shell_target = pulse::shell_open_entry::Parse(argc, argv);
     for (int i = 1; argv && i < argc; ++i)
-        if (wcscmp(argv[i], L"--ai") == 0 || wcscmp(argv[i], L"--mcp") == 0 || wcscmp(argv[i], L"--mcp-stdio") == 0 ||
-            wcscmp(argv[i], L"--seed-shell-verbs") == 0 || wcscmp(argv[i], L"--shot") == 0 ||
+        if (wcscmp(argv[i], L"--seed-shell-verbs") == 0 || wcscmp(argv[i], L"--shot") == 0 ||
             wcscmp(argv[i], L"--selftest") == 0 || wcscmp(argv[i], L"--test-instance") == 0) wait = true;
     const auto fast = !wait ? pulse::app::TryWinEFastEntry(argc, argv,
         [] { return pulse::app::SingleInstanceCoordinator::FindPrimaryEndpoint().has_value(); },

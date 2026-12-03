@@ -7,8 +7,6 @@
 #include "batch_rename_dialog.h"
 #include "../app/batch_rename_plan.h"
 #include "../app/batch_rename_presets.h"
-#include "../app/batch_rename_ai.h"
-#include "../app/batch_rename_content.h"
 #include "FluentTokens.h"
 #include "fluent_components.h"
 #include "svg_path_icon.h"
@@ -52,7 +50,7 @@ constexpr wchar_t kClass[] = L"PulseBatchRenameWindow";
 constexpr float kDlgW = 1064.0f;
 constexpr float kDlgH = 672.0f;
 constexpr float kTitleH = 52.0f;
-constexpr float kBodyTop = 146.0f;    // title 52 + AI bar 48 + 12 + examples 26 + 8
+constexpr float kBodyTop = 60.0f;     // title 52 + 8
 constexpr float kFootH = 60.0f;
 constexpr float kStepsW = 372.0f;
 constexpr float kPaneHeadH = 44.0f;
@@ -60,7 +58,6 @@ constexpr float kPresetH = 44.0f;
 constexpr float kRowH = 36.0f;
 constexpr float kTallH = 52.0f;
 constexpr UINT_PTR kAnimTimer = 1;
-constexpr LONG_PTR kAiEditId = 100;   // GetDlgItem handle for the AI sentence field
 
 std::wstring S(StringId id) { return l10n::Get(id); }
 
@@ -93,7 +90,7 @@ COLORREF Ref(D2D1_COLOR_F c) {
 struct Pal {
     D2D1_COLOR_F accent, accent_h, accent_soft, accent_tint, on_accent;
     D2D1_COLOR_F bg, pane, card, glass, glass_pane, glass_sheet, line, line2, text, text2, text3, hover, field, field_line;
-    D2D1_COLOR_F amber, amber_bg, amber_line, ok, del, del_bg, ins, ins_bg, ai, ai_bg, bad;
+    D2D1_COLOR_F amber, amber_bg, amber_line, ok, del, del_bg, ins, ins_bg, token, bad;
     D2D1_COLOR_F c_img, s_img, c_doc, s_doc, c_vid, s_vid;
 };
 
@@ -106,7 +103,7 @@ Pal MakePal(bool dark, D2D1_COLOR_F accent) {
         p.hover = Hex(0xe9ebe4); p.field = Hex(0xffffff); p.field_line = Hex(0xdcded6);
         p.amber = Hex(0xa86c12); p.amber_bg = Hex(0xfbf0d9); p.amber_line = Hex(0xefd59f); p.ok = Hex(0x2f8a5b);
         p.del = Hex(0xb4442f); p.del_bg = Hex(0xfbe6e1); p.ins = Hex(0x1f6b52); p.ins_bg = Hex(0xd9efe4);
-        p.ai = Hex(0x6b5bd2); p.ai_bg = Hex(0xeeebfb); p.bad = Hex(0xc0392b);
+        p.token = Hex(0x6b5bd2); p.bad = Hex(0xc0392b);
         p.c_img = Hex(0x8257c2); p.s_img = Hex(0xf1eafb); p.c_doc = Hex(0x2f6bc0); p.s_doc = Hex(0xe6effb);
         p.c_vid = Hex(0xc03f66); p.s_vid = Hex(0xfbe7ee);
         p.on_accent = Hex(0xffffff);
@@ -116,7 +113,7 @@ Pal MakePal(bool dark, D2D1_COLOR_F accent) {
         p.hover = Hex(0x333734); p.field = Hex(0x232624); p.field_line = Hex(0x3c403d);
         p.amber = Hex(0xe3ab52); p.amber_bg = Hex(0x3a3020); p.amber_line = Hex(0x5e4a26); p.ok = Hex(0x5fbf8a);
         p.del = Hex(0xf09a88); p.del_bg = Hex(0x46291f); p.ins = Hex(0x8fd6b4); p.ins_bg = Hex(0x203a2f);
-        p.ai = Hex(0xb3a8f5); p.ai_bg = Hex(0x2f2a48); p.bad = Hex(0xf08a7a);
+        p.token = Hex(0xb3a8f5); p.bad = Hex(0xf08a7a);
         p.c_img = Hex(0xb393e6); p.s_img = Hex(0x352c45); p.c_doc = Hex(0x7eaaf0); p.s_doc = Hex(0x253248);
         p.c_vid = Hex(0xee86a6); p.s_vid = Hex(0x43262f);
         p.on_accent = Hex(0x10201a);
@@ -139,12 +136,7 @@ constexpr SvgPart kIcoRename[] = {
 constexpr SvgPart kIcoList[] = {
     {"M5.5 4h8M5.5 8h8M5.5 12h8", false, 1.4f, 1.0f},
     {"M2 4a.6.6 0 1 0 1.2 0a.6.6 0 1 0-1.2 0zM2 8a.6.6 0 1 0 1.2 0a.6.6 0 1 0-1.2 0zM2 12a.6.6 0 1 0 1.2 0a.6.6 0 1 0-1.2 0z", true, 0.0f, 1.0f}};
-constexpr SvgPart kIcoSpark[] = {
-    {"M10 1.8c.4 3.9 2.3 5.8 6.2 6.2-3.9.4-5.8 2.3-6.2 6.2-.4-3.9-2.3-5.8-6.2-6.2 3.9-.4 5.8-2.3 6.2-6.2z", true, 0.0f, 1.0f},
-    {"M15.6 12.6c.2 1.9 1.1 2.8 3 3-1.9.2-2.8 1.1-3 3-.2-1.9-1.1-2.8-3-3 1.9-.2 2.8-1.1 3-3z", true, 0.0f, 0.7f}};
 constexpr SvgPart kIcoChev[] = {{"M3 4.5l3 3 3-3", false, 1.4f, 1.0f}};
-constexpr SvgPart kIcoSend[] = {{"M8 13V3.5M4 7.5l4-4 4 4", false, 1.7f, 1.0f}};
-constexpr SvgPart kIcoStop[] = {{"M6 4.5h4a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5H6a1.5 1.5 0 0 1-1.5-1.5V6A1.5 1.5 0 0 1 6 4.5z", true, 0.0f, 1.0f}};
 constexpr SvgPart kIcoGrip[] = {
     {"M4 3.5a1 1 0 1 0 2 0a1 1 0 1 0-2 0zM8 3.5a1 1 0 1 0 2 0a1 1 0 1 0-2 0zM4 7a1 1 0 1 0 2 0a1 1 0 1 0-2 0zM8 7a1 1 0 1 0 2 0a1 1 0 1 0-2 0zM4 10.5a1 1 0 1 0 2 0a1 1 0 1 0-2 0zM8 10.5a1 1 0 1 0 2 0a1 1 0 1 0-2 0z", true, 0.0f, 1.0f}};
 constexpr SvgPart kIcoReplace[] = {{"M2.5 5.5h8.5M8.5 3l2.5 2.5L8.5 8M13.5 10.5H5M7.5 8L5 10.5 7.5 13", false, 1.4f, 1.0f}};
@@ -180,8 +172,8 @@ constexpr SvgPart kIcoFtVid[] = {{"M2 4a1.2 1.2 0 0 1 1.2-1.2h5.6A1.2 1.2 0 0 1 
 
 struct Icon { const SvgPart* parts; size_t count; float view; };
 #define BR_ICON(arr, view) Icon{arr, std::size(arr), view}
-const Icon kRename = BR_ICON(kIcoRename, 20), kList = BR_ICON(kIcoList, 16), kSpark = BR_ICON(kIcoSpark, 20),
-           kChev = BR_ICON(kIcoChev, 12), kSend = BR_ICON(kIcoSend, 16), kStop = BR_ICON(kIcoStop, 16),
+const Icon kRename = BR_ICON(kIcoRename, 20),
+           kChev = BR_ICON(kIcoChev, 12),
            kGrip = BR_ICON(kIcoGrip, 14), kReplace = BR_ICON(kIcoReplace, 16), kErase = BR_ICON(kIcoErase, 16),
            kCase = BR_ICON(kIcoCase, 16), kTpl = BR_ICON(kIcoTpl, 16), kExt = BR_ICON(kIcoExt, 16), kInsert = BR_ICON(kIcoInsert, 16), kNumber = BR_ICON(kIcoNumber, 16),
            kArrow = BR_ICON(kIcoArrow, 12), kCheck = BR_ICON(kIcoCheck, 16), kWarn = BR_ICON(kIcoWarn, 16),
@@ -232,11 +224,10 @@ struct StepUi {
 };
 
 enum class H : uint8_t {
-    None, Close, ModeRules, ModeContent, AiInput, AiSend, AiModel, Example, AddStep, AddItem,
+    None, Close, AddStep, AddItem,
     Grip, Toggle, Delete, Card, Field, Chip, Seg, Token, PresetDD, PresetSave, PresetItem, PresetDel, PresetOk,
     PresetCancel, Tab, OrderDD,
     OrderItem, OrderDaily, Row, ExtToggle, PolicyDD, PolicyItem, Cancel, Apply, Menu, StepsArea, Preview,
-    CFormat, CLang, CRange, CStart, CRegen, CPick, CName,   // 按内容命名
 };
 
 struct Hit {
@@ -250,11 +241,11 @@ struct Hit {
 struct HitRect { D2D1_RECT_F r; Hit h; };
 
 enum class Menu { None, AddStep, Order, Policy, Preset };
-constexpr int kAiField = -1, kPresetField = -2, kRowField = -3;   // kRowField: field = row index
+constexpr int kPresetField = -2;
 
 struct Field {
     HWND hwnd = nullptr;
-    int step_id = -1;         // -1 = the AI bar, -2 = the preset name
+    int step_id = -1;         // -2 = the preset name
     int field = 0;
     bool numeric = false;
     D2D1_RECT_F want{};       // field box in client px
@@ -307,7 +298,6 @@ uint64_t LocalTicks(const FILETIME& utc) {
 // with its worker, which stops early once the dialog cancels it.
 constexpr UINT kMetaMsg = WM_APP + 0x31;   // wparam 1 = done, 0 = progress
 constexpr UINT kReviewReadyMsg = WM_APP + 0x34;
-constexpr UINT kAiMsg = WM_APP + 0x32;     // the AI request finished
 struct MetaJob {
     bool taken = false, dims = false;
     std::vector<std::wstring> paths;   // media files only
@@ -362,20 +352,6 @@ void ReadMeta(const std::shared_ptr<MetaJob>& job, HWND hwnd) {
     if (SUCCEEDED(init)) CoUninitialize();
     if (hwnd && !job->cancel.load()) PostMessageW(hwnd, kMetaMsg, 1, 0);
 }
-
-// 按内容命名: text read off the UI thread through Options::read_texts. Each
-// file read posts kContentMsg (wparam 0); the end of reading posts wparam 1;
-// a finished model reply wparam 2. lparam carries the run so stale posts
-// from a stopped run are ignored.
-constexpr UINT kContentMsg = WM_APP + 0x33;
-struct ContentJob {
-    std::vector<std::wstring> paths;
-    std::vector<size_t> source;                           // index in sources_
-    std::mutex m;
-    std::vector<std::pair<size_t, std::wstring>> ready;   // (k, text), guarded by m
-    std::atomic<size_t> done{0};
-    std::atomic<bool> cancel{false};
-};
 
 // "**bold**" markers in catalog strings -> runs.
 struct Run { std::wstring text; bool bold; };
@@ -508,10 +484,8 @@ private:
             selected[rn::Lower(ParentOf(p))].insert(rn::Lower(FileNameOf(p)));
         }
         folder_label_ = sources_.empty() ? std::wstring() : sources_.front().folder;
-        c_lang_ = pulse::l10n::effective_language() == pulse::l10n::Language::EnUS ? 1 : 0;
         // Names already in each folder that are not part of the selection.
         existing_.clear();
-        folder_samples_.clear();
         for (const auto& kv : selected) {
             auto& names = existing_[kv.first];
             const std::wstring dir = ParentOf(paths_[IndexWithParent(kv.first)]);
@@ -524,8 +498,6 @@ private:
                     continue;
                 std::wstring lower = rn::Lower(fd.cFileName);
                 if (kv.second.count(lower)) continue;
-                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && folder_samples_.size() < 40)
-                    folder_samples_.push_back(fd.cFileName);
                 names.insert(std::move(lower));
             } while (FindNextFileW(h, &fd));
             FindClose(h);
@@ -601,7 +573,7 @@ private:
     }
 
     void Recompute(bool flash) {
-        if (!options_.proposed_names && !content_mode_) EnsureMetadata(rn::NeedsTakenDate(steps_, opts_), rn::NeedsDimensions(steps_));
+        if (!options_.proposed_names) EnsureMetadata(rn::NeedsTakenDate(steps_, opts_), rn::NeedsDimensions(steps_));
         std::vector<std::wstring> before;
         if (flash) {
             before.reserve(plan_.rows.size());
@@ -619,12 +591,6 @@ private:
         };
         if (options_.proposed_names) {
             plan_ = *options_.proposed_plan;
-        } else if (content_mode_) {
-            // Checked suggestions take the same checks (clashes, validity, order) as steps.
-            std::vector<std::wstring> names(sources_.size());
-            for (size_t i = 0; i < sources_.size() && i < crows_.size(); ++i)
-                if (crows_[i].st == CSt::Ok && crows_[i].pick) names[i] = crows_[i].name + ExtOf(sources_[i].name);
-            plan_ = rn::RunNames(sources_, names, opts_, exists);
         } else {
             plan_ = rn::Run(sources_, steps_, opts_, exists);
         }
@@ -652,15 +618,6 @@ private:
 
     bool RowVisible(const rn::Row& r) const { return RowIn(r, filter_); }
     bool RowIn(const rn::Row& r, int tab) const {
-        if (content_mode_ && r.src < crows_.size()) {
-            const CRow& c = crows_[r.src];
-            switch (tab) {
-            case 1: return r.status != rn::RowStatus::Same;
-            case 2: return IsIssue(r) || c.st == CSt::Fail;
-            case 3: return c.st == CSt::Keep || c.st == CSt::Skip || (c.st == CSt::Ok && !c.pick);
-            default: return true;
-            }
-        }
         switch (tab) {
         case 1: return r.status != rn::RowStatus::Same && r.status != rn::RowStatus::Skipped;
         case 2: return IsIssue(r);
@@ -670,17 +627,16 @@ private:
     }
 
     bool CanApply() const {
-        return plan_.renames > 0 && !plan_.blocked && !meta_job_ && !(content_mode_ && ContentRunning());
+        return plan_.renames > 0 && !plan_.blocked && !meta_job_;
     }
 
     void Complete(bool accepted) {
         if (executing_) return;
         if (accepted) {
             if (options_.review_valid && !options_.review_valid()) { Complete(false); return; }
-            CommitRowEdit(true);
             if (!CanApply()) return;
             result_.accepted = true;
-            if (!options_.proposed_names && !content_mode_) {
+            if (!options_.proposed_names) {
                 store_.last = {S(StringId::BrPresetLast), steps_, opts_};
                 store_.has_last = true;
                 SaveStore();
@@ -718,16 +674,11 @@ private:
 
     void Close() {
         done_ = true;
-        if (ai_task_) { ai_task_->Cancel(); ai_task_.reset(); }
         if (meta_job_) { meta_job_->cancel.store(true); meta_job_.reset(); }
-        if (c_job_) { c_job_->cancel.store(true); c_job_.reset(); }
-        if (c_task_) { c_task_->Cancel(); c_task_.reset(); }
         if (hwnd_) { HideComposedDialog(hwnd_, owner_); DestroyWindow(hwnd_); }
     }
 
-    // ---------------------------------------------------------------- AI
-
-    // English tokens from the model -> the UI language's, as the chips show.
+    // English tokens (presets handed in by the caller) -> the UI language's, as the chips show.
     static std::wstring UiTokens(std::wstring s) {
         static const wchar_t* const en[] = {L"{name}", L"{n}", L"{taken}", L"{modified}", L"{folder}", L"{size}"};
         for (int i = 0; i < 6; ++i) {
@@ -736,329 +687,6 @@ private:
                 s.replace(at, from.size(), to);
         }
         return s;
-    }
-
-    void ShowAiError(const std::wstring& why) {
-        ai_note_ = AiNote::Error;
-        ai_error_ = FmtS(StringId::BrAiFailed, why.c_str());
-        InvalidateRect(hwnd_, nullptr, FALSE);
-    }
-
-    // Send, or stop while a request runs.
-    void SendAi() {
-        if (ai_task_) {
-            ai_task_->Cancel();
-            ai_task_.reset();
-            InvalidateRect(hwnd_, nullptr, FALSE);
-            return;
-        }
-        std::wstring q = ai_text_;
-        while (!q.empty() && iswspace(q.back())) q.pop_back();
-        while (!q.empty() && iswspace(q.front())) q.erase(0, 1);
-        if (q.empty()) return;
-        LeaveContentMode();   // a sentence describes steps
-        if (options_.ai_model.empty() || !options_.ai_start) { ShowAiError(S(StringId::BrAiNoConn)); return; }
-        rn::AiAsk ask;
-        ask.sentence = q;
-        ask.model = options_.ai_model;
-        ask.files = sources_.size();
-        std::map<std::wstring, size_t> counts;
-        for (const auto& src : sources_) ++counts[rn::Lower(ExtOf(src.name))];
-        ask.exts.assign(counts.begin(), counts.end());
-        std::stable_sort(ask.exts.begin(), ask.exts.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
-        std::wstring error;
-        auto task = options_.ai_start(rn::AiRequestBody(ask), error);
-        if (!task) { ShowAiError(error.empty() ? S(StringId::BrAiNoConn) : error); return; }
-        ai_task_ = std::move(task);
-        ai_note_ = AiNote::None;
-        ai_started_ = GetTickCount64();
-        steps_scroll_ = 0;
-        InvalidateRect(hwnd_, nullptr, FALSE);
-    }
-
-    // Per frame: poll the request; the finished reply is applied from a
-    // posted message (it rebuilds the step fields, not a thing to do mid-paint).
-    void TickAi() {
-        if (!ai_task_ || ai_done_) return;
-        anim_active_ = true;
-        if (!ai_task_->Poll(ai_reply_, ai_failure_)) return;
-        ai_done_ = true;
-        PostMessageW(hwnd_, kAiMsg, 0, 0);
-    }
-
-    void OnAiDone() {
-        if (!ai_task_ || !ai_done_) return;
-        ai_task_.reset();
-        ai_done_ = false;
-        const std::string reply = std::move(ai_reply_);
-        const std::wstring failure = std::move(ai_failure_);
-        ai_reply_.clear();
-        ai_failure_.clear();
-        if (!failure.empty()) { ShowAiError(failure); return; }
-        rn::AiReply r;
-        if (!rn::ParseAiReply(reply, r)) { ShowAiError(S(StringId::BrAiErrReply)); return; }
-        if (r.steps.empty()) { ShowAiError(r.note.empty() ? S(StringId::BrAiErrReply) : r.note); return; }
-        for (auto& st : r.steps) {
-            st.pattern = UiTokens(st.pattern);
-            st.text = UiTokens(st.text);
-        }
-        rn::Preset p;
-        p.steps = std::move(r.steps);
-        p.opts = opts_;
-        if (r.has_order) p.opts.order = r.order;
-        p.opts.daily = r.daily;
-        ApplyPreset(p, true, 260);   // the cards come in one by one, as in the design
-        preset_name_.clear();
-        preset_key_.clear();
-        ai_note_ = AiNote::Info;
-        Recompute(true);
-    }
-
-
-    // ---------------------------------------------------------------- 按内容命名
-
-    bool ContentRunning() const { return c_job_ != nullptr || c_task_ != nullptr; }
-    size_t RangeBudget() const {
-        static const size_t k[] = {1200, 2500, 12000};   // 标题和首页 / 前 2 页 / 前 10 页, in characters
-        return k[std::clamp(c_range_, 0, 2)];
-    }
-    bool Readable(size_t i) const {
-        const std::wstring ext = rn::Lower(ExtOf(sources_[i].name));
-        return options_.can_read && options_.read_texts && !ext.empty() && !IsImageExt(ext) && !IsVideoExt(ext) &&
-               options_.can_read(ext);
-    }
-    int ReadableCount() const {
-        int n = 0;
-        for (size_t i = 0; i < sources_.size(); ++i) n += Readable(i) ? 1 : 0;
-        return n;
-    }
-
-    void EnterContentMode() {
-        if (content_mode_) return;
-        CommitRowEdit(true);
-        if (naming_) EndNaming();
-        content_mode_ = true;
-        if (crows_.size() != sources_.size()) ResetContentRows();
-        menu_ = Menu::None;
-        filter_ = 0;
-        rows_scroll_ = 0;
-        Recompute(false);
-    }
-    void LeaveContentMode() {
-        if (!content_mode_) return;
-        CommitRowEdit(false);
-        StopContent();
-        content_mode_ = false;
-        filter_ = 0;
-        rows_scroll_ = 0;
-        Recompute(false);
-    }
-
-    void ResetContentRows() {
-        crows_.assign(sources_.size(), {});
-        for (size_t i = 0; i < sources_.size(); ++i) {
-            if (Readable(i)) continue;
-            crows_[i].st = CSt::Skip;
-            crows_[i].basis = S(IsImageExt(rn::Lower(ExtOf(sources_[i].name))) ? StringId::BrCmSkipImage
-                                                                                 : StringId::BrCmSkipType);
-        }
-    }
-
-    // 开始生成建议 / 重新生成: nothing is read or sent before this.
-    void StartContent() {
-        CommitRowEdit(false);
-        StopContent();
-        c_error_.clear();
-        if (options_.ai_model.empty() || !options_.ai_start) {
-            c_error_ = S(StringId::BrAiNoConn);
-            InvalidateRect(hwnd_, nullptr, FALSE);
-            return;
-        }
-        ResetContentRows();
-        auto job = std::make_shared<ContentJob>();
-        for (size_t i = 0; i < crows_.size(); ++i)
-            if (crows_[i].st == CSt::Wait) { job->paths.push_back(sources_[i].path); job->source.push_back(i); }
-        c_ran_ = true;
-        filter_ = 0;
-        rows_scroll_ = 0;
-        if (job->paths.empty()) { Recompute(false); return; }
-        crows_[job->source.front()].st = CSt::Read;
-        c_budget_ = RangeBudget();
-        c_job_ = job;
-        const LPARAM gen = ++c_gen_;
-        auto read = options_.read_texts;   // a copy: the worker may outlive the dialog
-        std::thread([job, read, budget = c_budget_, hwnd = hwnd_, gen] {
-            read(job->paths, budget, [job] { return job->cancel.load(); }, [job, hwnd, gen](size_t k, std::wstring text) {
-                {
-                    std::lock_guard<std::mutex> lock(job->m);
-                    job->ready.emplace_back(k, std::move(text));
-                }
-                job->done.fetch_add(1);
-                if (!job->cancel.load()) PostMessageW(hwnd, kContentMsg, 0, gen);
-            });
-            if (!job->cancel.load()) PostMessageW(hwnd, kContentMsg, 1, gen);
-        }).detach();
-        Recompute(false);
-    }
-
-    // 停止: rows without an answer go back to 等待读取.
-    void StopContent() {
-        if (c_job_) { c_job_->cancel.store(true); c_job_.reset(); }
-        if (c_task_) { c_task_->Cancel(); c_task_.reset(); }
-        c_task_done_ = false;
-        c_inflight_.clear();
-        c_reply_.clear();
-        c_failure_.clear();
-        for (auto& r : crows_)
-            if (r.st == CSt::Read || r.st == CSt::Think) { r.st = CSt::Wait; r.text.clear(); r.sent = false; }
-        if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
-    }
-
-    void OnContentMsg(WPARAM what, LPARAM gen) {
-        if (what == 2) { OnContentReply(); return; }
-        if (!c_job_ || gen != c_gen_) return;
-        std::vector<std::pair<size_t, std::wstring>> got;
-        {
-            std::lock_guard<std::mutex> lock(c_job_->m);
-            got.swap(c_job_->ready);
-        }
-        for (auto& [k, text] : got) {
-            if (k >= c_job_->source.size()) continue;
-            CRow& r = crows_[c_job_->source[k]];
-            r.text = rn::CompactText(text, c_budget_);
-            if (r.text.empty()) { r.st = CSt::Skip; r.basis = S(StringId::BrCmNoText); }
-            else r.st = CSt::Think;
-        }
-        const size_t next = c_job_->done.load();
-        if (what == 1) c_job_.reset();
-        else if (next < c_job_->source.size() && crows_[c_job_->source[next]].st == CSt::Wait)
-            crows_[c_job_->source[next]].st = CSt::Read;
-        PumpContent();
-        InvalidateRect(hwnd_, nullptr, FALSE);
-    }
-
-    // One request at a time: up to 5 files / ~9000 characters. While files
-    // are still being read, a group waits until it is full.
-    void PumpContent() {
-        if (c_task_) return;
-        std::vector<size_t> group;
-        size_t chars = 0;
-        bool full = false;
-        for (size_t i = 0; i < crows_.size(); ++i) {
-            const CRow& r = crows_[i];
-            if (r.st != CSt::Think || r.sent) continue;
-            if (!group.empty() && (group.size() >= 5 || chars + r.text.size() > 9000)) { full = true; break; }
-            group.push_back(i);
-            chars += r.text.size();
-        }
-        if (group.empty() || (c_job_ && !full && group.size() < 5)) return;
-        rn::ContentAsk ask;
-        ask.model = options_.ai_model;
-        ask.format = static_cast<rn::NameFormat>(c_format_);
-        if (ask.format == rn::NameFormat::LikeFolder && folder_samples_.empty()) ask.format = rn::NameFormat::DateTypeSubject;
-        ask.language = static_cast<rn::NameLanguage>(c_lang_);
-        switch (pulse::l10n::effective_language()) {
-        case pulse::l10n::Language::EnUS: ask.reason_language = "English"; break;
-        case pulse::l10n::Language::ZhTW: ask.reason_language = "Traditional Chinese (Taiwan)"; break;
-        default: ask.reason_language = "Simplified Chinese"; break;
-        }
-        ask.folder_names = folder_samples_;
-        for (size_t i : group) {
-            ask.files.push_back({static_cast<int>(i) + 1, sources_[i].name, crows_[i].text});
-            crows_[i].sent = true;
-        }
-        std::wstring error;
-        auto task = options_.ai_start(rn::ContentRequestBody(ask), error);
-        if (!task) { FailContent(error.empty() ? S(StringId::BrAiNoConn) : error, group); return; }
-        c_task_ = std::move(task);
-        c_inflight_ = std::move(group);
-    }
-
-    // A request that could not run: the connection is the problem, so the
-    // whole pass stops and says why.
-    void FailContent(const std::wstring& why, const std::vector<size_t>& group) {
-        for (size_t i : group) { crows_[i].st = CSt::Fail; crows_[i].basis = why; crows_[i].text.clear(); }
-        for (auto& r : crows_)
-            if (r.st == CSt::Think && !r.sent) { r.st = CSt::Fail; r.basis = why; r.text.clear(); }
-        c_error_ = FmtS(StringId::BrAiFailed, why.c_str());
-        StopContent();
-        Recompute(true);
-    }
-
-    void TickContent() {
-        if (!c_task_ || c_task_done_) return;
-        anim_active_ = true;
-        if (!c_task_->Poll(c_reply_, c_failure_)) return;
-        c_task_done_ = true;
-        PostMessageW(hwnd_, kContentMsg, 2, 0);
-    }
-
-    void OnContentReply() {
-        if (!c_task_ || !c_task_done_) return;
-        c_task_.reset();
-        c_task_done_ = false;
-        const std::string reply = std::move(c_reply_);
-        const std::wstring failure = std::move(c_failure_);
-        c_reply_.clear();
-        c_failure_.clear();
-        std::vector<size_t> group = std::move(c_inflight_);
-        c_inflight_.clear();
-        if (!failure.empty()) { FailContent(failure, group); return; }
-        std::vector<rn::ContentSuggestion> out;
-        const bool parsed = rn::ParseContentReply(reply, out);
-        std::vector<bool> answered(crows_.size(), false);
-        for (const auto& sug : out) {
-            const size_t i = static_cast<size_t>(sug.id - 1);
-            if (sug.id < 1 || i >= crows_.size() || std::find(group.begin(), group.end(), i) == group.end()) continue;
-            CRow& r = crows_[i];
-            answered[i] = true;
-            r.text.clear();
-            r.basis = sug.basis;
-            // A "new" name equal to the current one is a keep too.
-            if (sug.keep || rn::Lower(sug.name + ExtOf(sources_[i].name)) == rn::Lower(sources_[i].name)) {
-                r.st = CSt::Keep;
-                if (r.basis.empty()) r.basis = S(StringId::BrCmNameKeep);
-            } else {
-                r.st = CSt::Ok;
-                r.name = sug.name;
-                r.pick = true;
-            }
-        }
-        for (size_t i : group)
-            if (!answered[i]) {
-                crows_[i].st = CSt::Fail;
-                crows_[i].basis = S(parsed ? StringId::BrCmMissing : StringId::BrAiErrReply);
-                crows_[i].text.clear();
-            }
-        PumpContent();
-        Recompute(true);
-    }
-
-    // Inline edit of a suggestion (click its name).
-    void BeginRowEdit(size_t i) {
-        if (i >= crows_.size() || crows_[i].st != CSt::Ok || executing_) return;
-        CommitRowEdit(true);
-        c_edit_ = static_cast<int>(i);
-        crows_[i].pick = true;
-        CreateField(kRowField, c_edit_, crows_[i].name, false);
-        pending_row_focus_ = true;   // focused once the first layout placed it
-        Recompute(false);
-    }
-    void CommitRowEdit(bool keep) {
-        if (c_edit_ < 0) return;
-        const size_t i = static_cast<size_t>(c_edit_);
-        if (Field* f = FindField(kRowField, c_edit_)) {
-            if (keep && i < crows_.size()) {
-                const std::wstring name = rn::CleanName(EditText(f->hwnd), 120);
-                if (!name.empty()) crows_[i].name = name;
-            }
-            const bool had_focus = GetFocus() == f->hwnd;
-            DestroyWindow(f->hwnd);
-            fields_.erase(fields_.begin() + (f - fields_.data()));
-            if (had_focus && hwnd_) SetFocus(hwnd_);
-        }
-        c_edit_ = -1;
-        Recompute(true);
     }
 
     // ---------------------------------------------------------------- presets
@@ -1112,7 +740,6 @@ private:
     }
 
     void ApplyPreset(const rn::Preset& p, bool animate, ULONGLONG stagger = 40) {
-        ai_note_ = AiNote::None;
         for (auto it = fields_.begin(); it != fields_.end();) {
             if (it->step_id >= 0) { DestroyWindow(it->hwnd); it = fields_.erase(it); }
             else ++it;
@@ -1282,7 +909,6 @@ private:
 
     void EnsureFields() {
         if (options_.proposed_names) return;
-        if (!FindField(-1, 0)) CreateField(-1, 0, std::wstring(), false);
         for (size_t i = 0; i < steps_.size(); ++i) {
             const int id = steps_ui_[i].id;
             int count = 0;
@@ -1307,9 +933,7 @@ private:
     void CreateField(int step_id, int field, const std::wstring& text, bool numeric) {
         HWND edit = CreateChildEdit(hwnd_, text.c_str(), numeric ? (ES_NUMBER | ES_CENTER) : 0);
         if (!edit) return;
-        if (step_id == kAiField) SetWindowLongPtrW(edit, GWLP_ID, kAiEditId);
-        HFONT font = step_id == kAiField ? font_ai_ : font_;
-        if (font) SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        if (font_) SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(font_), TRUE);
         if (numeric) SendMessageW(edit, EM_SETLIMITTEXT, 4, 0);
         SetWindowSubclass(edit, EditProc, 1, reinterpret_cast<DWORD_PTR>(this));
         Field f;
@@ -1333,8 +957,8 @@ private:
         pal_.glass_pane = pulse::ui::GlassSheet(dark_);
         pal_.glass_sheet = pal_.glass_pane;
     }
-    D2D1_COLOR_F FieldBack(const Field& f) const { return f.step_id == kAiField ? pal_.card : pal_.field; }
-    IDWriteTextFormat* FieldFormat(const Field& f) const { return f.step_id == kAiField ? F(Fmt::T14) : F(Fmt::T13); }
+    D2D1_COLOR_F FieldBack(const Field&) const { return pal_.field; }
+    IDWriteTextFormat* FieldFormat(const Field&) const { return F(Fmt::T13); }
 
     // Positions every EDIT where the last frame put its box; hidden boxes and
     // boxes outside the steps viewport hide the control.
@@ -1348,12 +972,12 @@ private:
                 }
                 continue;
             }
-            const float pad_l = (f.step_id == kAiField ? 0.0f : (f.numeric ? 3.0f : 9.0f)) * scale_;
-            const float pad_r = (f.step_id == kAiField ? 0.0f : (f.numeric ? 3.0f : (HintFor(f).empty() ? 9.0f : 62.0f))) * scale_;
+            const float pad_l = (f.numeric ? 3.0f : 9.0f) * scale_;
+            const float pad_r = (f.numeric ? 3.0f : (HintFor(f).empty() ? 9.0f : 62.0f)) * scale_;
             const int x = static_cast<int>(std::lround(f.want.left + pad_l));
             const int w = (std::max)(16, static_cast<int>(std::lround(f.want.right - f.want.left - pad_l - pad_r)));
             const int box_h = (std::max)(12, static_cast<int>(std::lround(f.want.bottom - f.want.top)));
-            const int line_h = EditLineHeight(f.hwnd, f.step_id == kAiField ? font_ai_ : font_, box_h - 2);
+            const int line_h = EditLineHeight(f.hwnd, font_, box_h - 2);
             const int y = static_cast<int>(std::lround(f.want.top)) + (std::max)(0, (box_h - line_h) / 2);
             RECT prev{};
             GetWindowRect(f.hwnd, &prev);
@@ -1398,8 +1022,7 @@ private:
         Field* f = FieldOf(hwnd);
         if (!f) return;
         const std::wstring text = EditText(hwnd);
-        if (f->step_id == kAiField) { ai_text_ = text; InvalidateRect(hwnd_, nullptr, FALSE); return; }
-        if (f->step_id == kPresetField || f->step_id == kRowField) { InvalidateRect(hwnd_, nullptr, FALSE); return; }
+        if (f->step_id == kPresetField) { InvalidateRect(hwnd_, nullptr, FALSE); return; }
         const int i = StepIndex(f->step_id);
         if (i < 0) return;
         rn::Step& st = steps_[static_cast<size_t>(i)];
@@ -1433,11 +1056,9 @@ private:
         Recompute(true);
     }
 
-    // Tab order: the AI bar, then each visible step field top to bottom.
+    // Tab order: each visible step field top to bottom.
     void FocusNext(HWND from, int dir) {
-        if (Field* row = FieldOf(from); row && row->step_id == kRowField) { CommitRowEdit(true); return; }
         std::vector<HWND> order;
-        if (Field* ai = FindField(kAiField, 0)) order.push_back(ai->hwnd);
         for (const auto& ui : steps_ui_)
             for (int f = 0; f < 4; ++f)
                 if (Field* x = FindField(ui.id, f); x && x->want_visible) order.push_back(x->hwnd);
@@ -1472,7 +1093,7 @@ private:
         Field* f = self->FieldOf(hwnd);
         const D2D1_COLOR_F back = f ? self->FieldBack(*f) : self->pal_.field;
         IDWriteTextFormat* fmt = f ? self->FieldFormat(*f) : self->F(Fmt::T13);
-        HBRUSH brush = f && f->step_id == kAiField ? self->brush_ai_ : self->brush_field_;
+        HBRUSH brush = self->brush_field_;
         LRESULT result = 0;
         if (!HandleChildEditMessage(self->compositor_, fmt, self->pal_.text, back, brush, hwnd, msg, wparam, lparam,
                                     result))
@@ -1484,9 +1105,6 @@ private:
     void OnEscape() {
         if (menu_ != Menu::None) { menu_ = Menu::None; InvalidateRect(hwnd_, nullptr, FALSE); return; }
         if (naming_) { EndNaming(); return; }
-        if (c_edit_ >= 0) { CommitRowEdit(false); return; }
-        if (ai_task_) { SendAi(); return; }   // Esc stops the request first
-        if (content_mode_ && ContentRunning()) { StopContent(); Recompute(false); return; }
         Complete(false);
     }
     void OnEnter(HWND from) {
@@ -1494,8 +1112,6 @@ private:
         if (menu_ != Menu::None) { menu_ = Menu::None; InvalidateRect(hwnd_, nullptr, FALSE); return; }
         Field* f = from ? FieldOf(from) : nullptr;
         if (f && f->step_id == kPresetField) { CommitPresetName(); return; }
-        if (f && f->step_id == kAiField) { SendAi(); return; }
-        if (f && f->step_id == kRowField) { CommitRowEdit(true); return; }
         Complete(true);
     }
 
@@ -1664,8 +1280,6 @@ private:
         anim_active_ = false;
         now_ = GetTickCount64();
         TickExecution();
-        TickAi();
-        TickContent();
         for (auto& f : fields_) f.want_visible = false;
 
         W_ = static_cast<float>(compositor_.Width());
@@ -1674,12 +1288,7 @@ private:
         Stroke(D2D1::RectF(0, 0, W_, H_), X(12), Alpha(pal_.text, 0.09f));
 
         DrawTitle();
-        if (!options_.proposed_names) {
-            DrawAiBar();
-            DrawExamples();
-            if (content_mode_) DrawContentPane();
-            else DrawSteps();
-        }
+        if (!options_.proposed_names) DrawSteps();
         DrawPreview();
         DrawFooter();
         DrawMenus();
@@ -1688,16 +1297,6 @@ private:
         brush_ = nullptr;
         pulse::ui::EndSurface(compositor_);
         PlaceFields();
-        if (pending_row_focus_) {
-            Field* f = FindField(kRowField, c_edit_);
-            if (!f) pending_row_focus_ = false;
-            else if (IsWindowVisible(f->hwnd)) {
-                pending_row_focus_ = false;
-                SetFocus(f->hwnd);
-                SendMessageW(f->hwnd, EM_SETSEL, 0, -1);
-                InvalidateRect(hwnd_, nullptr, FALSE);
-            }
-        }
         if (options_.proposed_names && options_.on_review_ready && ++review_frames_ == 2)
             PostMessageW(hwnd_, kReviewReadyMsg, 0, 0);
         if (anim_active_ || options_.review_valid) SetTimer(hwnd_, kAnimTimer, anim_active_ ? 15 : 50, nullptr);
@@ -1731,107 +1330,6 @@ private:
         if (Hov({H::Close})) Fill(close, X(8), pal_.hover);
         Ico(kX, close.left + X(11), close.top + X(11), X(14), pal_.text2);
         Reg(close, {H::Close});
-
-        if (options_.proposed_names) return;
-        // Mode switch: 规则 | 按内容命名.
-        const std::wstring l0 = S(StringId::BrModeRules), l1 = S(StringId::BrModeContent);
-        const float w0 = X(12 + 14 + 6 + 12) + Measure(l0, Fmt::T13);
-        const float w1 = X(12 + 14 + 6 + 12) + Measure(l1, Fmt::T13);
-        const float mw = w0 + w1 + X(6);
-        const D2D1_RECT_F seg = R(close.left - X(6) - mw, y + X(10), mw, X(34));
-        Fill(seg, X(9), pal_.hover);
-        const D2D1_RECT_F b0 = R(seg.left + X(3), seg.top + X(3), w0, X(28));
-        const D2D1_RECT_F b1 = R(b0.right, seg.top + X(3), w1, X(28));
-        const D2D1_RECT_F on = content_mode_ ? b1 : b0;
-        Shadow(on, X(7), X(2), X(1), Hex(0x000000, 0.10f));
-        Fill(on, X(7), pal_.card);
-        Stroke(on, X(7), Alpha(pal_.text, 0.06f));
-        Ico(kList, b0.left + X(12), b0.top + X(7), X(14), content_mode_ ? pal_.text2 : pal_.text);
-        Text(l0, Fmt::T13, D2D1::RectF(b0.left + X(32), b0.top, b0.right, b0.bottom), content_mode_ ? pal_.text2 : pal_.text);
-        Ico(kSpark, b1.left + X(12), b1.top + X(7), X(14), content_mode_ ? pal_.ai : pal_.text2);
-        Text(l1, Fmt::T13, D2D1::RectF(b1.left + X(32), b1.top, b1.right, b1.bottom), content_mode_ ? pal_.text : pal_.text2);
-        Reg(b0, {H::ModeRules});
-        Reg(b1, {H::ModeContent});
-    }
-
-    void DrawAiBar() {
-        const D2D1_RECT_F outer = R(X(18), X(kTitleH), W_ - X(36), X(48));
-        const bool busy = ai_task_ != nullptr;
-        // Busy: a soft violet halo around the bar (.d-ai.busy).
-        const float halo = Animate(10ull << 40, busy ? 1.0f : 0.0f, 300.0f);
-        if (halo > 0.01f)
-            Fill(D2D1::RectF(outer.left - X(4), outer.top - X(4), outer.right + X(4), outer.bottom + X(4)), X(16),
-                 Alpha(pal_.ai, 0.14f * halo));
-        // 1 px gradient ring (AI violet -> accent), card inside.
-        ID2D1GradientStopCollection* stops = nullptr;
-        const D2D1_GRADIENT_STOP gs[2] = {{0.0f, Alpha(pal_.ai, 0.55f)}, {1.0f, Alpha(pal_.accent, 0.55f)}};
-        if (SUCCEEDED(dc_->CreateGradientStopCollection(gs, 2, &stops))) {
-            ID2D1LinearGradientBrush* grad = nullptr;
-            const float dy = (outer.right - outer.left) * 0.176f;  // 100deg
-            if (SUCCEEDED(dc_->CreateLinearGradientBrush(
-                    D2D1::LinearGradientBrushProperties(D2D1::Point2F(outer.left, outer.top - dy * 0.5f),
-                                                        D2D1::Point2F(outer.right, outer.bottom + dy * 0.5f)),
-                    stops, &grad))) {
-                dc_->FillRoundedRectangle(D2D1::RoundedRect(outer, X(12), X(12)), grad);
-                grad->Release();
-            }
-            stops->Release();
-        }
-        const D2D1_RECT_F in = D2D1::RectF(outer.left + X(1), outer.top + X(1), outer.right - X(1), outer.bottom - X(1));
-        Fill(in, X(11), pal_.card);
-        Ico(kSpark, in.left + X(14), in.top + X(14), X(18), pal_.ai);
-
-        // Send button + model name, right aligned.
-        const D2D1_RECT_F go = R(in.right - X(6 + 34), in.top + X(6), X(34), X(34));
-        const bool can_send = !ai_text_.empty() && !options_.ai_model.empty() && options_.ai_start;
-        if (busy) {
-            // Stop (.go.stop).
-            Fill(go, X(9), Hov({H::AiSend}) ? Alpha(pal_.text2, 0.85f) : pal_.text2);
-            Ico(kStop, go.left + X(9), go.top + X(9), X(16), pal_.card);
-        } else {
-            Fill(go, X(9), can_send ? (Hov({H::AiSend}) ? pal_.accent_h : pal_.accent) : Alpha(pal_.accent, 0.45f));
-            Ico(kSend, go.left + X(9), go.top + X(9), X(16), pal_.on_accent);
-        }
-        Reg(go, {H::AiSend});
-        float right = go.left - X(10);
-        if (!options_.ai_model.empty()) {
-            const float mw = Measure(options_.ai_model, Fmt::T125) + X(8 + 4 + 12 + 8);
-            const D2D1_RECT_F model = R(right - mw, in.top + X(8), mw, X(30));
-            if (Hov({H::AiModel})) Fill(model, X(7), pal_.hover);
-            Text(options_.ai_model, Fmt::T125, D2D1::RectF(model.left + X(8), model.top, model.right, model.bottom), pal_.text2);
-            Ico(kChev, model.right - X(8 + 12), model.top + X(9), X(12), pal_.text2);
-            Reg(model, {H::AiModel});
-            right = model.left - X(6);
-        }
-        // Input: the EDIT sits on the card; placeholder while empty.
-        const D2D1_RECT_F field = D2D1::RectF(in.left + X(42), in.top + X(4), right, in.bottom - X(4));
-        if (Field* f = FindField(-1, 0)) {
-            f->want = field;
-            f->want_visible = true;
-            if (ai_text_.empty() && GetFocus() != f->hwnd) {
-                f->want_visible = false;
-                Text(S(StringId::BrAiPlaceholder), Fmt::T14, field, pal_.text3);
-            }
-        }
-        Reg(field, {H::AiInput});
-    }
-
-    void DrawExamples() {
-        const float y = X(kTitleH + 48 + 12 - 4);
-        float x = X(18);
-        x += Text(S(StringId::BrTry), Fmt::T125, R(x, y, X(60), X(26)), pal_.text3) + X(6);
-        static const StringId ex[] = {StringId::BrEx1, StringId::BrEx2, StringId::BrEx3, StringId::BrEx4, StringId::BrEx5};
-        for (int i = 0; i < 5; ++i) {
-            const std::wstring label = S(ex[i]);
-            const float w = Measure(label, Fmt::T125) + X(22);
-            if (x + w > W_ - X(18)) break;
-            const D2D1_RECT_F chip = R(x, y, w, X(26));
-            Fill(chip, X(13), Hov({H::Example, i}) ? pal_.hover : pal_.glass);
-            Stroke(chip, X(13), pal_.line);
-            Text(label, Fmt::T125, chip, pal_.text2, DWRITE_TEXT_ALIGNMENT_CENTER);
-            Reg(chip, {H::Example, i});
-            x += w + X(6);
-        }
     }
 
     // ---------------------------------------------------------------- steps pane
@@ -1917,16 +1415,6 @@ private:
         float content = 0;
         for (size_t i = 0; i < steps_.size(); ++i) content += StepH(i) + 8.0f;
         content = X(content + 4.0f);
-        // AI: the "thinking" card above the steps, the note card under them.
-        const bool generating = ai_task_ != nullptr;
-        const float gen_h = generating ? X(84 + 8) : 0.0f;
-        std::wstring note;
-        if (ai_note_ == AiNote::Info) note = S(StringId::BrAiNote);
-        else if (ai_note_ == AiNote::Error) note = ai_error_;
-        const float note_text_w = qa_w - X(11 + 14 + 8 + 11);
-        const float note_h = note.empty() ? 0.0f
-            : Para(note, Fmt::T12, Fmt::T12b, R(0, 0, note_text_w, X(400)), pal_.text2, X(17), false) + X(18 + 8);
-        content += gen_h + note_h;
         // Full chip panel only when it fits without scrolling; otherwise a one-line bar.
         const bool qa_full = content + qa_h <= list_bottom - list_top;
         if (!qa_full) qa_h = X(38);
@@ -1934,7 +1422,7 @@ private:
         const float max_scroll = (std::max)(0.0f, content - (list_bottom - list_top));
         if (reveal_step_ >= 0) {
             // Keep the edited card (target layout, not the animated one) fully visible.
-            float cy = gen_h;
+            float cy = 0.0f;
             for (size_t i = 0; i < steps_.size(); ++i) {
                 const float h = X(StepH(i));
                 if (steps_ui_[i].id == reveal_step_) {
@@ -1953,35 +1441,6 @@ private:
 
         dc_->PushAxisAlignedClip(steps_view_, D2D1_ANTIALIAS_MODE_ALIASED);
         float y = list_top - steps_scroll_;
-        if (generating) {
-            // .gen: a violet shimmer sweeping across, 1.4 s per pass.
-            const D2D1_RECT_F g = R(X(12), y + X(4), qa_w, X(84));
-            Fill(g, X(10), pal_.card);
-            const float w = g.right - g.left;
-            const float phase = static_cast<float>((now_ - ai_started_) % 1400) / 1400.0f;
-            const float cx = g.left - w * 0.5f + phase * w * 2.0f;
-            ID2D1GradientStopCollection* stops = nullptr;
-            D2D1_COLOR_F mid = pal_.card;
-            mid.r += (pal_.ai.r - mid.r) * 0.10f;
-            mid.g += (pal_.ai.g - mid.g) * 0.10f;
-            mid.b += (pal_.ai.b - mid.b) * 0.10f;
-            const D2D1_GRADIENT_STOP gs[3] = {{0.0f, pal_.card}, {0.5f, mid}, {1.0f, pal_.card}};
-            if (SUCCEEDED(dc_->CreateGradientStopCollection(gs, 3, &stops))) {
-                ID2D1LinearGradientBrush* sweep = nullptr;
-                if (SUCCEEDED(dc_->CreateLinearGradientBrush(
-                        D2D1::LinearGradientBrushProperties(D2D1::Point2F(cx - w * 0.6f, g.top), D2D1::Point2F(cx + w * 0.6f, g.top)),
-                        stops, &sweep))) {
-                    dc_->FillRoundedRectangle(D2D1::RoundedRect(g, X(10), X(10)), sweep);
-                    sweep->Release();
-                }
-                stops->Release();
-            }
-            Stroke(g, X(10), pal_.line);
-            Ico(kSpark, g.left + X(16), (g.top + g.bottom) * 0.5f - X(8), X(16), pal_.ai);
-            Text(S(StringId::BrAiGenerating), Fmt::T13, D2D1::RectF(g.left + X(42), g.top, g.right - X(16), g.bottom), pal_.text2);
-            anim_active_ = true;
-            y += gen_h;
-        }
         const size_t dragging = drag_index_ >= 0 ? static_cast<size_t>(drag_index_) : SIZE_MAX;
         for (size_t i = 0; i < steps_.size(); ++i) {
             const int id = steps_ui_[i].id;
@@ -1989,16 +1448,6 @@ private:
             const float slot = Animate((1ull << 40) | static_cast<uint64_t>(id), y + steps_scroll_, 300.0f) - steps_scroll_;
             if (i != dragging) DrawStepCard(i, slot, h, std::abs(slot - y) < 0.5f);
             y += h + X(8);
-        }
-        if (!note.empty()) {
-            // .ainote (what AI did and did not see) or the reason it failed.
-            const bool info = ai_note_ == AiNote::Info;
-            const float ny = Animate(11ull << 40, y + steps_scroll_, 300.0f) - steps_scroll_;
-            const D2D1_RECT_F nb = R(X(12), ny, qa_w, note_h - X(8));
-            Fill(nb, X(9), info ? pal_.ai_bg : pal_.amber_bg);
-            Ico(info ? kInfo : kWarn, nb.left + X(11), nb.top + X(10), X(14), info ? pal_.ai : pal_.amber);
-            Para(note, Fmt::T12, Fmt::T12b, D2D1::RectF(nb.left + X(33), nb.top + X(9), nb.right - X(11), nb.bottom), pal_.text2, X(17));
-            y += note_h;
         }
         {
             const float qy = Animate(1ull << 41, y + steps_scroll_, 300.0f) - steps_scroll_;
@@ -2151,138 +1600,6 @@ private:
         }
     }
 
-    void DrawContentPane() {
-        const float top = X(kBodyTop), bottom = H_ - X(kFootH);
-        const D2D1_RECT_F pane = D2D1::RectF(0, top, X(kStepsW), bottom);
-        Fill(pane, 0, pal_.glass_pane);
-        Fill(D2D1::RectF(0, top, W_, top + X(1)), 0, pal_.line2);
-        Fill(D2D1::RectF(pane.right - X(1), top, pane.right, bottom), 0, pal_.line2);
-        Reg(pane, {H::StepsArea});
-
-        // Header: 按内容命名 · AI 读取文字后起名.
-        const D2D1_RECT_F head = D2D1::RectF(0, top, pane.right, top + X(kPaneHeadH));
-        float hx = X(16);
-        hx += Text(S(StringId::BrModeContent), Fmt::T13b, D2D1::RectF(hx, head.top, pane.right, head.bottom), pal_.text) + X(8);
-        Text(S(StringId::BrCmSub), Fmt::T13, D2D1::RectF(hx, head.top, pane.right - X(14), head.bottom), pal_.text3);
-
-        const bool busy = ContentRunning();
-        const float list_top = head.bottom + X(2), list_bottom = bottom - X(kPresetH);
-        steps_view_ = D2D1::RectF(0, list_top, pane.right, list_bottom);
-        const float view_h = list_bottom - list_top;
-        c_scroll_ = std::clamp(c_scroll_, 0.0f, (std::max)(0.0f, c_content_h_ - view_h));
-        const float l = X(14), w = pane.right - X(1) - X(28);
-        dc_->PushAxisAlignedClip(steps_view_, D2D1_ANTIALIAS_MODE_ALIASED);
-        float y = list_top - c_scroll_;
-        auto group_label = [&](StringId label, const std::wstring& sub) {
-            const float lw = Text(S(label), Fmt::T125b, R(l, y, w, X(17)), pal_.text);
-            if (!sub.empty()) Text(sub, Fmt::T125, R(l + lw + X(6), y, w - lw - X(6), X(17)), pal_.text3);
-            y += X(17 + 5);
-        };
-
-        // 名字格式: three radio cards.
-        group_label(StringId::BrCmFormat, {});
-        static const StringId formats[] = {StringId::BrCmF1, StringId::BrCmF2, StringId::BrCmF3};
-        static const StringId examples[] = {StringId::BrCmF1E, StringId::BrCmF2E, StringId::BrCmF3E};
-        for (int k = 0; k < 3; ++k) {
-            const D2D1_RECT_F card = R(l, y, w, X(32));
-            const bool on = c_format_ == k;
-            const bool hov = !busy && !on && Hov({H::CFormat, k});
-            Fill(card, X(9), on ? Mix(pal_.glass, pal_.accent_tint, 0.6f) : hov ? Mix(pal_.glass, pal_.hover, 0.5f) : pal_.glass);
-            Stroke(card, X(9), on ? pal_.accent : pal_.line, on ? X(1.5f) : X(1.0f));
-            const float cx = card.left + X(10 + 8), cy = (card.top + card.bottom) * 0.5f;
-            if (on) Ring(cx, cy, X(5.5f), pal_.accent, X(5.0f));
-            else Ring(cx, cy, X(7.25f), pal_.text3, X(1.5f));
-            const float lx = card.left + X(10 + 16 + 10), rx = card.right - X(10);
-            const float lw = Text(S(formats[k]), Fmt::T13, D2D1::RectF(lx, card.top, rx, card.bottom), pal_.text);
-            const float ex = lx + lw + X(10);
-            if (ex < rx - X(24))
-                Text(Ellipsize(S(examples[k]), Fmt::T12, rx - ex), Fmt::T12, D2D1::RectF(ex, card.top, rx, card.bottom),
-                     pal_.text3, DWRITE_TEXT_ALIGNMENT_TRAILING);
-            if (!busy) Reg(card, {H::CFormat, k});
-            y += X(32 + 5);
-        }
-        y += X(8 - 5);
-
-        // 名字语言.
-        group_label(StringId::BrCmLang, {});
-        static const StringId langs[] = {StringId::BrCmLangZh, StringId::BrCmLangEn, StringId::BrCmLangAuto};
-        SegRow(langs, 3, c_lang_, l, y, H::CLang, !busy);
-        y += X(28 + 10);
-
-        // 读取范围 + what can be read.
-        group_label(StringId::BrCmRange, S(StringId::BrCmRangeSub));
-        static const StringId ranges[] = {StringId::BrCmR1, StringId::BrCmR2, StringId::BrCmR3};
-        SegRow(ranges, 3, c_range_, l, y, H::CRange, !busy);
-        y += X(28 + 6);
-        y += Para(S(StringId::BrCmSupport), Fmt::T12, Fmt::T12b, R(l, y, w, 0), pal_.text3, X(17)) + X(8);
-
-        // What is sent, to whom, and roughly how much.
-        const int n = ReadableCount();
-        size_t name_chars = 0;
-        for (size_t i = 0; i < sources_.size(); ++i)
-            if (Readable(i)) name_chars += sources_[i].name.size();
-        const size_t chars = static_cast<size_t>(n) * (busy ? c_budget_ : RangeBudget()) + name_chars;
-        const size_t batches = (static_cast<size_t>(n) + 4) / 5;
-        const size_t tokens = chars * 7 / 10 + batches * 600 + static_cast<size_t>(n) * 40;
-        auto qty = [](size_t v) { return FmtS(StringId::BrCmQtyK, (std::max)(1, static_cast<int>((v + 500) / 1000))); };
-        std::wstring privacy;
-        if (options_.ai_model.empty() || !options_.ai_start) privacy = S(StringId::BrAiNoConn);
-        else {
-            const std::wstring provider = options_.ai_provider.empty() ? std::wstring(L"AI") : options_.ai_provider;
-            privacy = FmtS(StringId::BrCmPrivacy, n, qty(chars).c_str(), options_.ai_model.c_str(), provider.c_str(),
-                           qty(tokens).c_str());
-            for (size_t at = privacy.find(L"\\n"); at != std::wstring::npos; at = privacy.find(L"\\n", at)) privacy.replace(at, 2, L"\n");
-        }
-        const float pw = w - X(11 + 15 + 9 + 11);
-        const float ph = Para(privacy, Fmt::T12, Fmt::T12b, D2D1::RectF(0, 0, pw, 0), pal_.text2, X(16.5f), false);
-        const D2D1_RECT_F card = R(l, y, w, ph + X(18));
-        Fill(card, X(9), pal_.amber_bg);
-        Stroke(card, X(9), pal_.amber_line);
-        Ico(kShield, card.left + X(11), card.top + X(10), X(15), pal_.amber);
-        Para(privacy, Fmt::T12, Fmt::T12b, R(card.left + X(35), card.top + X(9), pw, ph), pal_.text2, X(16.5f));
-        y = card.bottom;
-        if (!c_error_.empty()) {
-            y += X(8);
-            y += Para(c_error_, Fmt::T12, Fmt::T12b, R(l, y, w, 0), pal_.amber, X(17));
-        }
-        y += X(2);
-        c_content_h_ = y + c_scroll_ - list_top;
-        dc_->PopAxisAlignedClip();
-        const float max_scroll = (std::max)(0.0f, c_content_h_ - view_h);
-        if (max_scroll > 0) {
-            const float th = (std::max)(X(24), view_h * view_h / c_content_h_);
-            const float ty = list_top + (view_h - th) * (c_scroll_ / max_scroll);
-            Fill(R(pane.right - X(6), ty, X(3), th), X(1.5f), Alpha(pal_.text3, 0.35f));
-        }
-
-        // 开始生成建议 / 停止 / 重新生成, pinned where the presets sit in 规则 so
-        // it is always in view right under the privacy note.
-        const D2D1_RECT_F pr = D2D1::RectF(0, list_bottom, pane.right - X(1), bottom);
-        if (max_scroll > 0) Fill(D2D1::RectF(0, pr.top, pr.right, pr.top + X(1)), 0, pal_.line2);
-        const D2D1_RECT_F btn = D2D1::RectF(l, pr.top + X(4), l + w, pr.bottom - X(8));
-        const bool can = n > 0;
-        const bool hov = Hov({H::CStart});
-        std::wstring label;
-        const Icon* icon = nullptr;
-        D2D1_COLOR_F fg{};
-        if (busy) {
-            Fill(btn, X(8), hov ? Alpha(pal_.text2, 0.85f) : pal_.text2);
-            label = S(StringId::BrStop);
-            icon = &kStop;
-            fg = pal_.card;
-        } else {
-            Fill(btn, X(8), can ? (hov ? pal_.accent_h : pal_.accent) : Alpha(pal_.accent, 0.45f));
-            label = S(c_ran_ ? StringId::BrCmRegenShort : StringId::BrCmStart);
-            icon = &kSpark;
-            fg = pal_.on_accent;
-        }
-        const float tw = Measure(label, Fmt::T135b);
-        const float bx = (btn.left + btn.right - (X(16 + 6) + tw)) * 0.5f;
-        Ico(*icon, bx, (btn.top + btn.bottom) * 0.5f - X(8), X(16), fg);
-        Text(label, Fmt::T135b, D2D1::RectF(bx + X(22), btn.top, btn.right, btn.bottom), fg);
-        if (busy || can) Reg(btn, {H::CStart});
-    }
-
     void DashedBox(const D2D1_RECT_F& r, float radius) {
         ID2D1Factory* factory = nullptr;
         dc_->GetFactory(&factory);
@@ -2338,13 +1655,6 @@ private:
         Ico(StepIcon(st.type), card.left + X(56), hy + X(12), X(16), pal_.text2);
         float tx = card.left + X(80);
         tx += Text(S(StepTitle(st.type)), Fmt::T135b, R(tx, hy, X(160), X(40)), pal_.text) + X(8);
-        if (st.ai) {
-            const float aw = Measure(L"AI", Fmt::T11b) + X(6 + 10 + 3 + 6);
-            const D2D1_RECT_F tag = R(tx, hy + X(11), aw, X(18));
-            Fill(tag, X(5), pal_.ai_bg);
-            Ico(kSpark, tag.left + X(6), tag.top + X(4), X(10), pal_.ai);
-            Text(L"AI", Fmt::T11b, D2D1::RectF(tag.left + X(19), tag.top, tag.right, tag.bottom), pal_.ai);
-        }
         fade_ = enter;
         // Switch + delete.
         const D2D1_RECT_F del = R(card.right - X(8 + 26), hy + X(7), X(26), X(26));
@@ -2395,10 +1705,10 @@ private:
             if (on_) Fill(r, X(6), pal_.accent_soft);
             else {
                 Fill(r, X(6), Hov(hit) ? pal_.hover : pal_.glass);
-                if (token) DashedStroke(r, X(6), Alpha(pal_.ai, 0.7f));
+                if (token) DashedStroke(r, X(6), Alpha(pal_.token, 0.7f));
                 else Stroke(r, X(6), pal_.line);
             }
-            Text(s, on_ ? Fmt::T12m : Fmt::T12, r, on_ ? pal_.accent : (token ? pal_.ai : pal_.text2),
+            Text(s, on_ ? Fmt::T12m : Fmt::T12, r, on_ ? pal_.accent : (token ? pal_.token : pal_.text2),
                  DWRITE_TEXT_ALIGNMENT_CENTER);
             Reg(r, hit);
             return w;
@@ -2604,18 +1914,7 @@ private:
             Reg(tab, {H::Tab, i});
             x += w + X(4);
         }
-        if (content_mode_) {
-            // ✦ 全部重新生成 in place of the numbering order.
-            if (c_ran_ && !ContentRunning()) {
-                const std::wstring rg = S(StringId::BrCmRegen);
-                const float rw = X(8 + 14 + 5) + Measure(rg, Fmt::T125m) + X(8);
-                const D2D1_RECT_F link = R(W_ - X(14) - rw, top + X(8), rw, X(28));
-                if (Hov({H::CRegen})) Fill(link, X(7), pal_.hover);
-                Ico(kSpark, link.left + X(8), link.top + X(7), X(14), pal_.ai);
-                Text(rg, Fmt::T125m, D2D1::RectF(link.left + X(27), link.top, link.right, link.bottom), pal_.ai);
-                Reg(link, {H::CRegen});
-            }
-        } else if (!options_.proposed_names) {
+        if (!options_.proposed_names) {
         // Numbering order.
         static const StringId orders[] = {StringId::BrOrderList, StringId::BrOrderTaken, StringId::BrOrderModified,
                                           StringId::BrOrderName};
@@ -2638,8 +1937,8 @@ private:
         const D2D1_RECT_F head = D2D1::RectF(left, hy, W_, hy + X(30));
         Fill(D2D1::RectF(left, head.bottom - X(1), W_, head.bottom), 0, pal_.line2);
         const float cl = left + X(14), cr = W_ - X(16);
-        const float st_w = X(content_mode_ ? 104.0f : 128.0f);
-        const float fr = (cr - cl - X(28 + 22) - st_w) / (content_mode_ ? 2.25f : 2.0f);
+        const float st_w = X(128.0f);
+        const float fr = (cr - cl - X(28 + 22) - st_w) / 2.0f;
         Text(S(StringId::BrTokName), Fmt::T12, D2D1::RectF(cl + X(28), head.top, cl + X(28) + fr, head.bottom), pal_.text3);
         Text(S(StringId::BrColNew), Fmt::T12, D2D1::RectF(cl + X(50) + fr, head.top, cr - st_w, head.bottom), pal_.text3);
         Text(S(StringId::BrColStatus), Fmt::T12, D2D1::RectF(cr - st_w, head.top, cr, head.bottom), pal_.text3,
@@ -2648,8 +1947,8 @@ private:
         // Rows.
         const D2D1_RECT_F view = D2D1::RectF(left, head.bottom, W_, bottom);
         rows_view_ = view;
-        const bool two = filter_ == 2 || content_mode_;
-        const bool show_note = filter_ == 2 && !content_mode_;
+        const bool two = filter_ == 2;
+        const bool show_note = two;
         std::vector<size_t> vis;
         for (size_t i = 0; i < plan_.rows.size(); ++i) if (RowVisible(plan_.rows[i])) vis.push_back(i);
         const float rh = X(two ? kTallH + 4 : kRowH);
@@ -2657,29 +1956,17 @@ private:
         const float note_w = view.right - view.left - X(16) - X(28 + 14);
         if (show_note && !vis.empty()) note_h = X(10) + X(24) + Para(S(StringId::BrIssNote), Fmt::T125, Fmt::T125b,
                                                                 D2D1::RectF(0, 0, note_w, 0), pal_.text2, X(19), false);
-        // 按内容命名: only rows with a 依据 line are tall.
-        auto row_h = [&](size_t i) {
-            if (!content_mode_) return rh;
-            const CSt cst = crows_[i].st;
-            const bool tall = !crows_[i].basis.empty() && cst != CSt::Wait && cst != CSt::Read && cst != CSt::Think;
-            return tall ? X(kTallH + 4) : X(kRowH);
-        };
-        float rows_h = 0;
-        for (size_t i : vis) rows_h += row_h(i);
+        const float rows_h = rh * static_cast<float>(vis.size());
         const float content = X(8) + rows_h + note_h;
         const float max_scroll = (std::max)(0.0f, content - (view.bottom - view.top));
         rows_scroll_ = std::clamp(rows_scroll_, 0.0f, max_scroll);
         dc_->PushAxisAlignedClip(view, D2D1_ANTIALIAS_MODE_ALIASED);
         float y = view.top + X(4) - rows_scroll_;
         for (size_t i : vis) {
-            const float hi = row_h(i);
-            const bool tall_row = content_mode_ ? hi > X(kRowH) : two;
+            const float hi = rh;
             if (y + hi >= view.top && y <= view.bottom) {
-                const D2D1_RECT_F rr = D2D1::RectF(left + X(8), y, W_ - X(8), y + (tall_row ? X(kTallH) : hi));
-                if (content_mode_) DrawContentRow(i, rr);
-                else DrawRow(i, rr, two);
-            } else if (content_mode_ && c_edit_ == static_cast<int>(i)) {
-                if (Field* f = FindField(kRowField, c_edit_)) f->want_visible = false;
+                const D2D1_RECT_F rr = D2D1::RectF(left + X(8), y, W_ - X(8), y + (two ? X(kTallH) : hi));
+                DrawRow(i, rr, two);
             }
             y += hi;
         }
@@ -2871,112 +2158,6 @@ private:
     }
 
     // 按内容命名 row (.pr.tall): 28 | 1fr | 22 | 1.25fr | 104, 依据 underneath.
-    void DrawContentRow(size_t i, const D2D1_RECT_F& r) {
-        const CRow& c = crows_[i];
-        const rn::Row& row = plan_.rows[i];
-        const rn::Source& src = sources_[i];
-        const int ri = static_cast<int>(i);
-        if (Hov({H::Row, ri}) || Hov({H::CPick, ri}) || Hov({H::CName, ri})) Fill(r, X(8), pal_.hover);
-        if (auto it = flash_.find(i); it != flash_.end()) {
-            const float t = static_cast<float>(now_ - it->second) / 500.0f;
-            if (t < 1.0f) { Fill(r, X(8), Alpha(pal_.accent, 0.16f * (1.0f - t))); anim_active_ = true; }
-            else flash_.erase(it);
-        }
-        Reg(r, {H::Row, ri});
-        const bool tall = r.bottom - r.top > X(kRowH + 1);
-        const float lt = tall ? r.top + X(2) : r.top, lb = tall ? r.top + X(32) : r.bottom, cy = (lt + lb) * 0.5f;
-        const std::wstring ext = ExtOf(src.name);
-        const bool img = IsImageExt(ext), vid = IsVideoExt(ext);
-        const D2D1_RECT_F g = R(r.left + X(6), cy - X(10), X(20), X(20));
-        Fill(g, X(5), img ? pal_.s_img : vid ? pal_.s_vid : pal_.s_doc);
-        Ico(img ? kFtImg : vid ? kFtVid : kFtDoc, g.left + X(3.5f), g.top + X(3.5f), X(13), img ? pal_.c_img : vid ? pal_.c_vid : pal_.c_doc);
-
-        const float cl = r.left + X(6), cr = r.right - X(8);
-        const float fr = (cr - cl - X(28 + 22 + 104)) / 2.25f;
-        const D2D1_RECT_F oc = D2D1::RectF(cl + X(28), lt, cl + X(28) + fr - X(4), lb);
-        const D2D1_RECT_F ac = D2D1::RectF(oc.right + X(4), lt, oc.right + X(26), lb);
-        const D2D1_RECT_F nc = D2D1::RectF(ac.right, lt, cr - X(104) - X(6), lb);
-        const D2D1_RECT_F sc = D2D1::RectF(cr - X(104), lt, cr, lb);
-        Text(Ellipsize(src.name, Fmt::T135, oc.right - oc.left), Fmt::T135, oc, pal_.text2);
-        Ico(kArrow, (ac.left + ac.right) * 0.5f - X(6), cy - X(6), X(12), pal_.text3);
-
-        std::wstring st;
-        const Icon* icon = nullptr;
-        D2D1_COLOR_F scol = pal_.text3;
-        bool spin = false;
-        auto muted = [&](const std::wstring& t) { Text(Ellipsize(t, Fmt::T135, nc.right - nc.left), Fmt::T135, nc, pal_.text3); };
-        switch (c.st) {
-        case CSt::Wait: muted(S(StringId::BrCmWait)); break;
-        case CSt::Read: muted(S(StringId::BrCmReading)); st = S(StringId::BrStReading); spin = true; scol = pal_.ai; break;
-        case CSt::Think: muted(S(StringId::BrCmThinking)); spin = true; scol = pal_.ai; break;
-        case CSt::Ok: {
-            const D2D1_RECT_F cb = R(nc.left, cy - X(8), X(16), X(16));
-            if (c.pick) {
-                Fill(cb, X(4), pal_.accent);
-                Ico(kCheck, cb.left + X(2.5f), cb.top + X(2.5f), X(11), pal_.on_accent);
-            } else {
-                Stroke(cb, X(4), pal_.text3, X(1.5f));
-            }
-            Reg(D2D1::RectF(cb.left - X(4), lt, cb.right + X(4), lb), {H::CPick, ri});
-            const D2D1_RECT_F name = D2D1::RectF(cb.right + X(8), lt, nc.right, lb);
-            Field* f = c_edit_ == ri ? FindField(kRowField, ri) : nullptr;
-            if (f) {
-                const D2D1_RECT_F box = D2D1::RectF(name.left - X(4), lt + X(1), name.right, lb - X(1));
-                const bool focus = GetFocus() == f->hwnd;
-                Fill(box, X(7), pal_.field);
-                Stroke(box, X(7), focus ? pal_.accent : pal_.field_line);
-                if (focus) Fill(D2D1::RectF(box.left + X(1), box.bottom - X(2.5f), box.right - X(1), box.bottom - X(1)), 0, pal_.accent);
-                f->want = box;
-                f->want_visible = box.top >= rows_view_.top && box.bottom <= rows_view_.bottom;
-            } else {
-                const std::wstring nn = c.pick ? row.new_name : c.name + ext;
-                const Fmt nf = HasCjk(nn) ? Fmt::T135 : Fmt::T135m;
-                Text(Ellipsize(nn, nf, name.right - name.left), nf, name, c.pick ? pal_.text : pal_.text3);
-                Reg(name, {H::CName, ri});
-            }
-            if (c.pick && row.status == rn::RowStatus::Conflict) {
-                icon = &kWarn;
-                scol = pal_.amber;
-                st = row.why == rn::Why::ClashCycle ? S(StringId::BrStSwap)
-                     : row.added_n > 0 ? FmtS(StringId::BrStClashAdded, row.added_n) : S(StringId::BrStClash);
-            } else if (c.pick && (row.status == rn::RowStatus::Invalid || row.status == rn::RowStatus::Empty)) {
-                icon = &kWarn;
-                scol = pal_.bad;
-                st = S(StringId::BrStInvalid);
-            } else {
-                icon = &kSpark;
-                scol = pal_.ai;
-                st = S(StringId::BrCmAiSuggest);
-            }
-            break;
-        }
-        case CSt::Keep: muted(src.name); icon = &kDash; st = S(StringId::BrCmKeep); break;
-        case CSt::Skip: muted(src.name); icon = &kDash; st = S(StringId::BrCmSkipped); break;
-        case CSt::Fail: muted(src.name); icon = &kWarn; scol = pal_.amber; st = S(StringId::BrCmFailed); break;
-        }
-        const bool applied = (executing_ || result_.executed) && i < exec_rank_.size() && exec_rank_[i] >= 0 &&
-                             static_cast<size_t>(exec_rank_[i]) < exec_shown_;
-        if (applied) { st = S(StringId::BrStApplied); icon = &kCheck; scol = pal_.ok; spin = false; }
-        float sx = sc.right;
-        if (!st.empty()) {
-            const float tw = (std::min)(Measure(st, Fmt::T12), X(104 - 18));
-            sx = sc.right - tw;
-            Text(st, Fmt::T12, D2D1::RectF(sx, sc.top, sc.right + X(2), sc.bottom), scol);
-        }
-        if (spin) Spinner(sx - X(5 + 6.5f), cy, X(13), pal_.ai);
-        else if (icon) Ico(*icon, sx - X(5 + 13), cy - X(6.5f), X(13), scol);
-
-        // 依据：the words the name rests on (quoted), or why the name stays.
-        if (tall && !c.basis.empty()) {
-            const D2D1_RECT_F br = D2D1::RectF(oc.left, r.top + X(32), sc.right, r.top + X(50));
-            const float lw = Text(S(StringId::BrCmBasis), Fmt::T115, br, pal_.text3);
-            const bool en = pulse::l10n::effective_language() == pulse::l10n::Language::EnUS;
-            const std::wstring q = c.st == CSt::Ok ? (en ? L"\u201C" + c.basis + L"\u201D" : L"\u300C" + c.basis + L"\u300D") : c.basis;
-            Text(Ellipsize(q, Fmt::T115, br.right - br.left - lw - X(4)), Fmt::T115,
-                 D2D1::RectF(br.left + lw + X(2), br.top, br.right, br.bottom), c.st == CSt::Fail ? pal_.amber : pal_.text2);
-        }
-    }
-
     std::wstring WhyText(size_t i) const {
         const rn::Row& row = plan_.rows[i];
         switch (row.why) {
@@ -3013,9 +2194,9 @@ private:
         }
         const float cy = top + X(kFootH) * 0.5f;
         if (!options_.proposed_names) {
-        // 同时修改扩展名 (rules only: suggestions keep the extension).
+        // 同时修改扩展名.
         float x = X(18);
-        if (!content_mode_) {
+        {
         const D2D1_RECT_F tg = R(x, cy - X(9), X(34), X(18));
         const float k = Animate(3ull << 40, opts_.ext_too ? 1.0f : 0.0f, 200.0f);
         if (k > 0) Fill(tg, X(9), Alpha(pal_.accent, k));
@@ -3063,30 +2244,7 @@ private:
 
         // Summary, right aligned before the buttons.
         std::vector<std::pair<std::wstring, D2D1_COLOR_F>> parts;
-        if (content_mode_) {
-            int readable = 0, read = 0, skipped = 0, kept = 0;
-            for (size_t i = 0; i < crows_.size(); ++i) {
-                const CSt cst = crows_[i].st;
-                if (Readable(i)) {
-                    ++readable;
-                    if (cst != CSt::Wait && cst != CSt::Read) ++read;
-                }
-                if (cst == CSt::Skip || cst == CSt::Fail) ++skipped;
-                if (cst == CSt::Keep) ++kept;
-            }
-            if (ContentRunning()) {
-                if (c_job_) parts.push_back({FmtS(StringId::BrCmReadN, read, readable), pal_.text2});
-                else parts.push_back({S(StringId::BrCmThinking), pal_.text2});
-            } else if (!c_ran_) {
-                parts.push_back({S(StringId::BrCmFootHint), pal_.text3});
-            } else {
-                parts.push_back({FmtS(StringId::BrCmSumChecked, plan_.renames), pal_.text2});
-                if (plan_.auto_fixed && opts_.policy == rn::Policy::AutoNumber)
-                    parts.push_back({FmtS(StringId::BrSumAuto, plan_.auto_fixed), pal_.amber});
-                parts.push_back({FmtS(StringId::BrSumSkip, skipped), pal_.text2});
-                parts.push_back({FmtS(StringId::BrCmSumKeep, kept), pal_.text2});
-            }
-        } else if (meta_job_) {
+        if (meta_job_) {
             parts.push_back({FmtS(StringId::BrSumReading, meta_job_->done.load(),
                                   static_cast<int>(meta_job_->paths.size())), pal_.text2});
         } else {
@@ -3267,7 +2425,6 @@ private:
         if (executing_) return;
         if (options_.proposed_names && h.k != H::Close && h.k != H::Cancel && h.k != H::Apply &&
             h.k != H::Tab && h.k != H::Preview && h.k != H::Row) return;
-        if (c_edit_ >= 0 && !(h.k == H::CName && h.a == c_edit_)) CommitRowEdit(true);
         const bool had_menu = menu_ != Menu::None;
         const Menu was = menu_;
         if (h.k != H::Menu) menu_ = Menu::None;
@@ -3296,42 +2453,6 @@ private:
         case H::PresetOk: CommitPresetName(); break;
         case H::PresetCancel: EndNaming(); break;
         case H::Apply: Complete(true); return;
-        case H::ModeRules: LeaveContentMode(); break;
-        case H::ModeContent: EnterContentMode(); break;
-        case H::CFormat: c_format_ = h.a; break;
-        case H::CLang: c_lang_ = h.a; break;
-        case H::CRange: c_range_ = h.a; break;
-        case H::CStart:
-            if (ContentRunning()) { StopContent(); Recompute(false); }
-            else StartContent();
-            break;
-        case H::CRegen: StartContent(); break;
-        case H::CPick:
-            if (h.a >= 0 && static_cast<size_t>(h.a) < crows_.size()) {
-                crows_[static_cast<size_t>(h.a)].pick = !crows_[static_cast<size_t>(h.a)].pick;
-                Recompute(false);
-            }
-            break;
-        case H::CName: if (h.a >= 0) BeginRowEdit(static_cast<size_t>(h.a)); break;
-        case H::Example: {
-            static const StringId ex[] = {StringId::BrEx1, StringId::BrEx2, StringId::BrEx3, StringId::BrEx4, StringId::BrEx5};
-            if (Field* f = FindField(-1, 0)) {
-                if (ai_task_) break;
-                ai_text_ = S(ex[h.a]);
-                // Full width first, or the edit scrolls to the caret while narrow.
-                f->want_visible = true;
-                PlaceFields();
-                SetWindowTextW(f->hwnd, ai_text_.c_str());
-                SetFocus(f->hwnd);
-                SendMessageW(f->hwnd, EM_SETSEL, ai_text_.size(), ai_text_.size());
-                SendAi();   // an example is a whole request: send it
-            }
-            break;
-        }
-        case H::AiSend: SendAi(); break;
-        case H::AiInput:
-            if (Field* f = FindField(-1, 0)) { f->want_visible = true; PlaceFields(); SetFocus(f->hwnd); }
-            break;
         case H::AddStep:
             menu_from_box_ = h.b == 1;
             menu_ = was == Menu::AddStep ? Menu::None : Menu::AddStep;
@@ -3482,9 +2603,7 @@ private:
             pal_ = MakePal(dark_, accent_);
             GlassPal();
             font_ = typography::CreateEditFont(scale_, 13.0f);
-            font_ai_ = typography::CreateEditFont(scale_, 14.0f);
             brush_field_ = CreateSolidBrush(Ref(pal_.field));
-            brush_ai_ = CreateSolidBrush(Ref(pal_.card));
             EnsureFields();
             return 0;
         }
@@ -3513,12 +2632,6 @@ private:
         case kMetaMsg:
             OnMeta(wparam != 0);
             return 0;
-        case kAiMsg:
-            OnAiDone();
-            return 0;
-        case kContentMsg:
-            OnContentMsg(wparam, lparam);
-            return 0;
         case WM_DPICHANGED: {
             // Moved to a monitor with another scale: rebuild text and edit
             // fonts, then take the size Windows suggests (same DIP size).
@@ -3527,13 +2640,11 @@ private:
             compositor_.RecreateTextFormats(scale_);
             painter_.SetScale(scale_);
             CreateFormats();
-            HFONT old_font = font_, old_ai = font_ai_;
+            HFONT old_font = font_;
             font_ = typography::CreateEditFont(scale_, 13.0f);
-            font_ai_ = typography::CreateEditFont(scale_, 14.0f);
             for (const auto& f : fields_)
-                SendMessageW(f.hwnd, WM_SETFONT, reinterpret_cast<WPARAM>(f.step_id == kAiField ? font_ai_ : font_), FALSE);
+                SendMessageW(f.hwnd, WM_SETFONT, reinterpret_cast<WPARAM>(font_), FALSE);
             if (old_font) DeleteObject(old_font);
-            if (old_ai) DeleteObject(old_ai);
             const auto* rc = reinterpret_cast<const RECT*>(lparam);
             SetWindowPos(hwnd_, nullptr, rc->left, rc->top, rc->right - rc->left, rc->bottom - rc->top,
                          SWP_NOZORDER | SWP_NOACTIVATE);
@@ -3546,11 +2657,9 @@ private:
             return 0;
         case WM_CTLCOLOREDIT: {
             const HDC hdc = reinterpret_cast<HDC>(wparam);
-            Field* f = FieldOf(reinterpret_cast<HWND>(lparam));
-            const bool ai = f && f->step_id == kAiField;
             SetTextColor(hdc, Ref(pal_.text));
-            SetBkColor(hdc, Ref(ai ? pal_.card : pal_.field));
-            return reinterpret_cast<LRESULT>(ai ? brush_ai_ : brush_field_);
+            SetBkColor(hdc, Ref(pal_.field));
+            return reinterpret_cast<LRESULT>(brush_field_);
         }
         case kReviewReadyMsg: {
             auto callback = std::move(options_.on_review_ready);
@@ -3577,8 +2686,8 @@ private:
             POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
             ScreenToClient(hwnd_, &pt);
             const float delta = -static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA * X(kRowH * 3);
-            if (In(steps_view_, static_cast<float>(pt.x), static_cast<float>(pt.y))) (content_mode_ ? c_scroll_ : steps_scroll_) += delta;
-            else { CommitRowEdit(true); rows_scroll_ += delta; }
+            if (In(steps_view_, static_cast<float>(pt.x), static_cast<float>(pt.y))) steps_scroll_ += delta;
+            else rows_scroll_ += delta;
             InvalidateRect(hwnd_, nullptr, FALSE);
             return 0;
         }
@@ -3595,7 +2704,7 @@ private:
             const Hit next = HitAt(x, y);
             if (next != hover_) { hover_ = next; InvalidateRect(hwnd_, nullptr, FALSE); }
             const bool hand = next.k != H::None && next.k != H::StepsArea && next.k != H::Preview && next.k != H::Menu &&
-                              next.k != H::Card && next.k != H::Row && next.k != H::AiInput && next.k != H::Field;
+                              next.k != H::Card && next.k != H::Row && next.k != H::Field;
             SetCursor(LoadCursorW(nullptr, next.k == H::Grip ? IDC_SIZEALL : hand ? IDC_HAND : IDC_ARROW));
             TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, hwnd_, 0};
             TrackMouseEvent(&track);
@@ -3618,7 +2727,7 @@ private:
                 for (const auto& hr : hits_)
                     if (hr.h.k == H::Card && hr.h.a == press_.a) drag_card_top_ = hr.r.top;
             }
-            if (press_.k != H::Field && press_.k != H::AiInput && GetFocus() != hwnd_) {
+            if (press_.k != H::Field && GetFocus() != hwnd_) {
                 Field* f = FieldOf(GetFocus());
                 if (!f) SetFocus(hwnd_);
             }
@@ -3665,9 +2774,7 @@ private:
             KillTimer(hwnd_, kAnimTimer);
             DestroyFields();
             if (font_) { DeleteObject(font_); font_ = nullptr; }
-            if (font_ai_) { DeleteObject(font_ai_); font_ai_ = nullptr; }
             if (brush_field_) { DeleteObject(brush_field_); brush_field_ = nullptr; }
-            if (brush_ai_) { DeleteObject(brush_ai_); brush_ai_ = nullptr; }
             ReleaseFormats();
             compositor_.Shutdown();
             hwnd_ = nullptr;
@@ -3694,9 +2801,7 @@ private:
     HWND hwnd_ = nullptr;
     HWND owner_ = nullptr;
     HFONT font_ = nullptr;
-    HFONT font_ai_ = nullptr;
     HBRUSH brush_field_ = nullptr;
-    HBRUSH brush_ai_ = nullptr;
     mutable Compositor compositor_;   // const draw helpers lay out and draw text
     fluent::Painter painter_;
     std::array<IDWriteTextFormat*, static_cast<size_t>(Fmt::Count)> formats_{};
@@ -3724,15 +2829,6 @@ private:
     std::vector<DiffCache> diffs_;
     int changed_ = 0, same_ = 0, issues_ = 0;
     std::vector<Field> fields_;
-    std::wstring ai_text_;
-    enum class AiNote { None, Info, Error };
-    AiNote ai_note_ = AiNote::None;
-    std::wstring ai_error_;
-    std::shared_ptr<BatchRenameAiTask> ai_task_;
-    bool ai_done_ = false;          // finished, waiting for kAiMsg
-    std::string ai_reply_;
-    std::wstring ai_failure_;
-    ULONGLONG ai_started_ = 0;
     std::wstring preset_name_;
     std::string preset_key_;       // StepsKey when the preset was applied or saved
     rn::PresetStore store_;
@@ -3760,33 +2856,6 @@ private:
     std::pair<int, int> pending_focus_{-1, 0};
     int drag_index_ = -1;
     float drag_y_ = 0, drag_grab_ = 0, drag_card_top_ = 0;
-    bool content_mode_ = false;
-    // 按内容命名: one row per source.
-    enum class CSt : uint8_t { Wait, Read, Think, Ok, Keep, Skip, Fail };
-    struct CRow {
-        CSt st = CSt::Wait;
-        std::wstring name;    // suggested name without extension (Ok)
-        std::wstring basis;   // 依据, or why it keeps / skips / failed
-        std::wstring text;    // compacted text, until sent
-        bool pick = true;
-        bool sent = false;
-    };
-    std::vector<CRow> crows_;
-    int c_format_ = 0, c_lang_ = 0, c_range_ = 1;
-    size_t c_budget_ = 2500;              // chars per file for the running pass
-    std::shared_ptr<ContentJob> c_job_;   // reading
-    LPARAM c_gen_ = 0;                    // run number, echoed in kContentMsg
-    std::shared_ptr<BatchRenameAiTask> c_task_;
-    std::vector<size_t> c_inflight_;
-    bool c_task_done_ = false;
-    std::string c_reply_;
-    std::wstring c_failure_;
-    bool c_ran_ = false;
-    std::wstring c_error_;
-    int c_edit_ = -1;                     // row whose name is being edited
-    std::vector<std::wstring> folder_samples_;   // other names in the folder (保持我的写法)
-    float c_scroll_ = 0, c_content_h_ = 0;
-    bool pending_row_focus_ = false;
     bool dark_ = false;
     bool glass_ = false;
     bool done_ = false;

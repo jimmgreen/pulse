@@ -3567,7 +3567,7 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
     case WM_KEYDOWN: {
         if (embedded_ && !find_open_ && (wparam == VK_ESCAPE || wparam == VK_SPACE)) {
             if (wparam == VK_SPACE && HasPlayback()) {
-                if (!(lparam & (1LL << 30))) TogglePlayback();
+                if (!(lparam & (1LL << 30)) && !ToggleEmbeddedMedia()) TogglePlayback();
             } else if (owner_) SetFocus(owner_);
             return 0;
         }

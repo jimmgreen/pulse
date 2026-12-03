@@ -34,11 +34,13 @@ struct QuickPreviewOptions {
     RECT remembered{};              // that size (screen px; empty = none)
     bool space_closes = true;       // false: Space plays / pauses videos and animations
     int loop = 0;                   // app::kPreviewLoop*: 0 animations, 1 all, 2 none
+    bool details_autoplay = true;   // embedded in the details panel: false waits for Space
     int key_hint_left = 3;          // how many more videos show the key hint
     bool operator==(const QuickPreviewOptions& other) const {
         return size_mode == other.size_mode && remember_size == other.remember_size &&
                EqualRect(&remembered, &other.remembered) && space_closes == other.space_closes &&
-               loop == other.loop && key_hint_left == other.key_hint_left;
+               loop == other.loop && details_autoplay == other.details_autoplay &&
+               key_hint_left == other.key_hint_left;
     }
 };
 

@@ -6,9 +6,7 @@
 #include "action_registry.h"
 #include "../window_arrange_ui.h"
 
-#include "action_args.h"
 #include "action_inventory.h"
-#include "action_state.h"
 #include "action_settings.h"
 #include "../app_internal.h"
 #include "../app_commands.h"
@@ -16,7 +14,6 @@
 #include "../drive_verbs.h"
 #include "../git_ui.h"
 #include "../app_messages.h"
-#include "../ai_assistant_chat.h"
 #include "../context_menu.h"
 #include "../favorites_bar.h"
 #include "../keymap.h"
@@ -56,6 +53,29 @@ using P = ui::fluent::MenuPictogram;
 
 std::wstring Text(I id) { return l10n::Get(id).c_str(); }
 
+// Tab marker colours as the palette names them (TabController::Palette order).
+constexpr I kColorNames[] = {I::ActColorRed,  I::ActColorOrange, I::ActColorYellow, I::ActColorGreen,
+                             I::ActColorTeal, I::ActColorBlue,   I::ActColorPurple, I::ActColorPink};
+
+std::wstring ColorName(int index) {
+    if (index < 0 || static_cast<size_t>(index) >= std::size(kColorNames)) return Text(I::ActColorNone);
+    return Text(kColorNames[index]);
+}
+
+// The panes of a tab in reading order: top to bottom, then left to right.
+std::vector<Pane*> PanesOnScreen(const LayoutTab& layout) {
+    std::vector<std::pair<Pane*, D2D1_RECT_F>> laid;
+    if (layout.root) LayoutSplitTree(*layout.root, D2D1::RectF(0, 0, 1200, 1200), 0.0f, laid);
+    std::stable_sort(laid.begin(), laid.end(), [](const auto& a, const auto& b) {
+        if (std::fabs(a.second.top - b.second.top) > 1.0f) return a.second.top < b.second.top;
+        return a.second.left < b.second.left;
+    });
+    std::vector<Pane*> out;
+    out.reserve(laid.size());
+    for (const auto& entry : laid) out.push_back(entry.first);
+    return out;
+}
+
 // ---- What an action needs; each marks the view unavailable with a reason --
 
 bool Off(ActionView& v, I why) {
@@ -94,18 +114,6 @@ void FillFindDuplicates(AppState& s, ActionView& v) {
     const std::wstring folder = TabTitle(ActiveTab(s)->current_path);
     if (const size_t at = value.find(L"{folder}"); at != std::wstring::npos) value.replace(at, 8, folder);
     v.value = std::move(value);
-}
-
-void FillOrganizeHere(AppState& s, ActionView& v) {
-    if (!InFolder(s)) {
-        Off(v, I::ActWhyOpenFolder);
-        return;
-    }
-    if (!AiAgentConnected()) {
-        Off(v, I::ActNeedAi);
-        return;
-    }
-    v.value = Text(I::ActOrganizeValue);
 }
 
 bool NeedPanes(AppState& s, ActionView& v) {
@@ -158,7 +166,7 @@ struct Def {
     Run run;
     Fill fill;             // enabled / why / value / choices; nullptr: always on
     Pick pick = nullptr;   // runs a choice without a menu command (its position)
-    bool hidden = false;   // the assistant's only (ActionView::palette)
+    bool hidden = false;   // not offered in the palette (ActionView::palette)
 };
 
 void Post(AppState& s, UINT message) {
@@ -393,7 +401,7 @@ void FillManyTabs(AppState& s, ActionView& v) {
 void FillTabList(AppState& s, ActionView& v) {
     FillManyTabs(s, v);
     for (size_t i = 0; i < s.window_tabs.items.size(); ++i)
-        v.choices.push_back(ChoiceRow(TabStripTitle(*s.window_tabs.items[i]), i == s.window_tabs.active));
+        v.choices.push_back(ChoiceRow(LayoutTabTitle(*s.window_tabs.items[i]), i == s.window_tabs.active));
 }
 
 void PickTab(AppState& s, int choice) {
@@ -420,7 +428,7 @@ std::vector<HWND> OtherWindows(AppState& s, std::vector<std::wstring>* titles = 
     ForEachWindowSharingCore(s, [&](AppState& w) {
         if (&w == &s || !w.hwnd) return;
         out.push_back(w.hwnd);
-        if (titles) titles->push_back(w.window_tabs.Active() ? TabStripTitle(*w.window_tabs.Active()) : std::wstring());
+        if (titles) titles->push_back(w.window_tabs.Active() ? LayoutTabTitle(*w.window_tabs.Active()) : std::wstring());
     });
     return out;
 }
@@ -500,7 +508,30 @@ void FillRecentRemove(AppState& s, ActionView& v) {
     NeedSelection(s, v);
 }
 
-void RunRecentRemove(AppState& s) { RunWithArgs(s, "recent.remove", json::Value::Object()); }
+void RunRecentRemove(AppState& s) {
+    const Tab* tab = ActiveTab(s);
+    if (!tab) return;
+    bool removed = false;
+    for (const std::wstring& p : SelectedFullPaths(*tab))
+        if (const RecentItem* item = s.places.FindRecent(p)) {
+            const std::wstring path = item->path;
+            removed = s.places.RemoveRecent(path) || removed;
+        }
+    if (removed) InvalidateRect(s.hwnd, nullptr, FALSE);
+}
+
+// 下载并预览: the one selected cloud placeholder.
+void RunCloudDownload(AppState& s) {
+    const Tab* tab = ActiveTab(s);
+    if (!tab || IsRecycleTab(tab) || tab->SelectedCount() != 1) return;
+    const std::vector<std::wstring> paths = SelectedFullPaths(*tab);
+    if (paths.size() != 1) return;
+    WIN32_FILE_ATTRIBUTE_DATA fa{};
+    if (!GetFileAttributesExW(paths[0].c_str(), GetFileExInfoStandard, &fa) ||
+        (fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !fs::IsCloudPlaceholder(fa.dwFileAttributes))
+        return;
+    StartCloudPreviewDownload(s, paths[0], (static_cast<uint64_t>(fa.nFileSizeHigh) << 32) | fa.nFileSizeLow);
+}
 
 void FillAliasDisplay(AppState&, ActionView& v) {
     if (AliasStore::Instance().Empty()) { Off(v, I::ActWhyNoAliases); return; }
@@ -629,9 +660,7 @@ constexpr Fill kAlways = nullptr;
 
 // Inventory actions with no row in kDefs, and why (check_actions.py).
 constexpr std::pair<std::string_view, std::string_view> kNoRow[] = {
-    {"search.files", "the search_files tool runs it"},
     {"settings.set", "one row per setting, from action_settings (SettingView)"},
-    {"file.organize", "AI apps only: it needs moves[{item, dest}]; the assistant uses organize_files"},
 };
 
 constexpr bool NoRowKnown() {
@@ -725,7 +754,7 @@ constexpr Def kDefs[] = {
     {"select.pattern", I::ActSelectPattern, I::ActDomSelect, L"\xF5B4", P::None, L"Ctrl+Shift+A",
      CmdSelectWildcard, kNoRun, kAlways},
     {"select.clear", I::ActSelectNone, I::ActDomSelect, L"\xE8E6", P::None, kNoKey, 0, SelectNone, FillSelection},
-    // The assistant's selector (action_state.h); by hand it is 按模式选择.
+    // Selection by criteria; by hand it is 按模式选择.
     {"select.items", I::ActSelectWhere, I::ActDomSelect, L"\xF5B4", P::None, kNoKey, CmdSelectWildcard, kNoRun,
      kAlways, nullptr, true},
     {"settings.read", I::ActReadSettings, I::ActDomApp, L"\xE713", P::None, kNoKey, CmdSettings, kNoRun, kAlways,
@@ -758,7 +787,7 @@ constexpr Def kDefs[] = {
      FillSelection},
     {"file.recycle", I::Delete, I::ActDomFiles, L"\xE74D", P::None, L"Delete", CmdDelete, kNoRun,
      FillSelection},
-    // Shift+Delete's dialog by hand; the assistant's card asks twice, in red.
+    // Shift+Delete's dialog.
     {"file.delete_permanent", I::PermanentDelete, I::ActDomFiles, L"\xE74D", P::None, L"Shift+Delete", 0,
      +[](AppState& s) { DeleteSelected(s, true); }, FillSelection},
     {"recycle.restore", I::Restore, I::ActDomFiles, L"\xE7A7", P::None, kNoKey, CmdRestoreRecycle, kNoRun,
@@ -900,15 +929,11 @@ constexpr Def kDefs[] = {
     {"cloud.free", I::CloudFreeUpSpace, I::ActDomFiles, L"\xE753", P::None, kNoKey, CmdCloudFree, kNoRun,
      FillCloudPin},
     {"preview.cloud_download", I::CloudDownloadPreview, I::ActDomPreview, L"\xE753", P::None, kNoKey, 0,
-     +[](AppState& s) { RunWithArgs(s, "preview.cloud_download", json::Value::Object()); }, FillCloudFile},
+     RunCloudDownload, FillCloudFile},
     {"drive.eject", I::Eject, I::ActDomFiles, L"\xE88E", P::None, kNoKey, CmdEjectDrive, kNoRun, FillEject},
     {"drive.disconnect", I::DisconnectNetworkDrive, I::ActDomFiles, L"\xE8CD", P::None, kNoKey, CmdDisconnectDrive, kNoRun,
      FillDisconnect},
     {"drive.unlock", I::UnlockDrive, I::ActDomFiles, L"\xE785", P::None, kNoKey, CmdUnlockDrive, kNoRun, FillUnlock},
-    {"assistant.organize_here", I::ActOrganizeHere, I::ActDomAssistant, ui::command_icons::kGlyphSparkle, P::None,
-     kNoKey, CmdAiOrganizeHere, kNoRun, FillOrganizeHere},
-    {"assistant.prefs", I::ActAssistantPrefs, I::ActDomApp, L"\xE713", P::None, kNoKey, 0,
-     +[](AppState& s) { OpenSettingsTab(s, 13); }, kAlways},
     // 应用
     {"app.settings_page", I::ActOpenSettings, I::ActDomApp, L"\xE713", P::None, kNoKey, CmdSettings,
      kNoRun, kAlways},

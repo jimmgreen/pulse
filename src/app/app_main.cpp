@@ -12,6 +12,7 @@ namespace pulse::app { bool RunMediaColumnResizeCapture(); }
 #include "quick_access.h"
 #include "pane_close.h"
 #include "picker_host_mode.h"
+#include "phone_link_ui.h"
 #include "picker_remote_host.h"
 #include "picker_places_commands.h"
 #include "../ui/thumbnail_retry_timer.h"
@@ -128,16 +129,7 @@ namespace pulse::app { bool RunMediaColumnResizeCapture(); }
 #include "reopen_closed.h"
 #include "tray_controller.h"
 #include "window_management_ui.h"
-#include "ai_launcher.h"
-#include "ai_service.h"
-#include "ai_settings_ui.h"
 #include "pack_failure_ui.h"
-#include "ai_assistant.h"
-#include "ai_assistant_chat.h"
-#include "ai_assistant_voice.h"
-#include "ai_status.h"
-#include "ai_tools.h"
-#include "ai_tools_ui.h"
 #include "global_search_controller.h"
 #include "keymap_input.h"
 #include "shortcut_page.h"
@@ -225,27 +217,6 @@ void UnregisterAssocChangeNotify() {
     g_assocNotify = 0;
 }
 
-// --test-ai-broker (test builds): a --test-instance that still serves AI
-// clients, for live MCP tests. Only while LOCALAPPDATA points somewhere else
-// than the user's own folder: the pipe name and ai.json follow it, so a test
-// never answers on the user's pipe or reads their AI settings.
-bool TestAiBroker() {
-#ifdef PULSE_WITH_TEST_HOOKS
-    bool asked = false;
-    for (int i = 1; i < __argc; ++i) asked = asked || wcscmp(__wargv[i], L"--test-ai-broker") == 0;
-    if (!asked) return false;
-    wchar_t env[MAX_PATH]{};
-    const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", env, MAX_PATH);
-    PWSTR real = nullptr;
-    bool elsewhere = false;
-    if (n > 0 && n < MAX_PATH && SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &real)))
-        elsewhere = _wcsicmp(env, real) != 0;
-    CoTaskMemFree(real);
-    return elsewhere;
-#else
-    return false;
-#endif
-}
 } // namespace
 #include "group_wheel_ui.h"
 #include "window_overview_ui.h"
@@ -324,8 +295,6 @@ static bool g_shot_favorites_bar = false;
 static bool g_shot_toolbar_apps = false;
 // --shot-favorites-hover N: favorite N's ⌄ is hot (-2: the address bar's ★⌄).
 static int g_shot_favorites_hover = -1;
-// --shot-ai N: made-up AI clients and calls (StageAiShot): 0 busy, 1 waiting, 2 done.
-static int g_shot_ai = -1;
 // --shot-favorites-drop N: files are dragged over favorite N.
 static int g_shot_favorites_drop = -1;
 // --shot-favorites-focus N: F6 onto the 收藏栏, then → N times (the focus ring).
@@ -776,8 +745,10 @@ void Render(AppState& s) {
     if (!s.workspaceRenameRoot.empty()) LayoutWorkspaceRenameOverlay(s);
     if (s.addressEditing) LayoutAddressEditor(s);
     LayoutSettingsSearch(s);
+#ifdef PULSE_WITH_PHONE_LINK
+    LayoutPhoneLinkText(s, vm);
+#endif
     if (s.filterEditing) LayoutFilterEditor(s);
-    AiAssistantLayout(s);
     SyncShellWindows(s);
     // Test instances: PULSE_TEST_NESTED_FRAME=1 paints again from inside the
     // frame, the way an IME's modal loop did (stack-overflow regression check).
@@ -1109,6 +1080,9 @@ static bool SaveWindowSession(AppState& s, HWND hwnd, bool force) {
 }
 
 bool pulse::PrepareSessionForUpdate(AppState& s) {
+#ifdef PULSE_WITH_PHONE_LINK
+    if (!PhoneLinkMayExit(s)) return false;
+#endif
     s.updateSessionPrepared = SaveWindowSession(s, s.hwnd, false);
     return s.updateSessionPrepared;
 }
@@ -1127,6 +1101,9 @@ static void CloseMainWindow(AppState& s) {
         DestroyWindow(hwnd);
         return;
     }
+#ifdef PULSE_WITH_PHONE_LINK
+    if (!s.appPrefs.KeepsRunningInBackground() && !PhoneLinkMayExit(s)) return;
+#endif
     SuspendContentSearches(s);
     s.globalSearchWindow.Hide();
     if (s.appPrefs.KeepsRunningInBackground()) HideMainWindowToTray(s);
@@ -1208,8 +1185,6 @@ static void HandOffAtExit(AppState& s, HWND hwnd) {
     }
     s.searchHistoryWriter.Flush();
     const uint64_t save_ms = timer.Lap();
-    // AI calls end before the operations they could start (cancelled, pipe closed).
-    pulse::app::ai::StopAiService();
     s.ops.Stop();
     ops::ShutdownElevatedTransferHelper();
     const uint64_t ops_ms = timer.Lap();
@@ -1227,6 +1202,9 @@ static void HandOffAtExit(AppState& s, HWND hwnd) {
 // one last so its WM_DESTROY stops the services (it skips the session write).
 // `s` may be gone once its window is destroyed; only the snapshot is used.
 static void ExitPulse(AppState& s) {
+#ifdef PULSE_WITH_PHONE_LINK
+    if (!s.updateSessionPrepared && !PhoneLinkMayExit(s)) return;
+#endif
     if (!s.updateSessionPrepared) SaveWindowSession(s, s.hwnd, true);
     s.core.open_failure_notice.Clear();
     s.core.exiting = true;  // these closes are not undoable (closed_windows)
@@ -2047,10 +2025,6 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         // and the saved layouts/undo are now represented by live models.
         if (init_core && !s->isolatedTest && !s->shot.active && !s->menushot) {
             app::CleanupAbandonedUpdateStagesAsync();
-            // AI clients' tool broker, when the AI pack and ai.json allow it (worker thread).
-            pulse::app::ai::StartAiServiceAsync({s->core.host.Hwnd(), &s->core.ops, &s->core.index});
-        } else if (init_core && s->isolatedTest && ::TestAiBroker()) {
-            pulse::app::ai::StartAiServiceAsync({s->core.host.Hwnd(), &s->core.ops, &s->core.index});
         }
         s->startupComplete = true;
         s->lastFrameTime = std::chrono::steady_clock::now();
@@ -2221,6 +2195,15 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             s->tray_controller.Retarget(hwnd);
             InstallTrayRevealHook(*s);
         }
+#ifdef PULSE_WITH_PHONE_LINK
+        if (LOWORD(lParam) == NIN_BALLOONUSERCLICK) {
+            s->tray_controller.RestoreWindow();
+            PhoneLinkOpenOffer(*s);
+            return 0;
+        }
+        if (LOWORD(lParam) == NIN_BALLOONTIMEOUT || LOWORD(lParam) == NIN_BALLOONHIDE)
+            PhoneLinkDismissTrayOffer();
+#endif
         const auto result = s->tray_controller.HandleCallback(lParam,
             [&](POINT point, HWND owner) { return TrackTrayMenu(*s, point, owner); });
         if (result == app::TrayController::CallbackResult::ExitRequested)
@@ -2228,6 +2211,11 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         return 0;
     }
 
+#ifdef PULSE_WITH_PHONE_LINK
+    case WM_PHONE_LINK_OFFER:
+        if (s) PhoneLinkOpenOffer(*s, wParam);
+        return 0;
+#endif
     case WM_EXIT_PULSE:
         // Palette "Exit Pulse" (#57): the tray menu's full exit, reachable
         // when the icon is hidden. Posted so the palette unwinds first.
@@ -2264,7 +2252,6 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         if (s->hwndRenameEdit) SendMessageW(s->hwndRenameEdit, WM_SETFONT, (WPARAM)s->editFont, TRUE);
         if (s->hwndTagRenameEdit) SendMessageW(s->hwndTagRenameEdit, WM_SETFONT, (WPARAM)s->editFont, TRUE);
         if (s->hwndWorkspaceRenameEdit) SendMessageW(s->hwndWorkspaceRenameEdit, WM_SETFONT, (WPARAM)s->editFont, TRUE);
-        AiAssistantDpiChanged(*s);
         if (s->addressEditing) LayoutAddressEditor(*s);
         if (!s->tagRenameId.empty()) LayoutTagRenameOverlay(*s);
         if (!s->workspaceRenameRoot.empty()) LayoutWorkspaceRenameOverlay(*s);
@@ -2400,10 +2387,13 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     case WM_ERASEBKGND:
         return 1;
 
+#ifdef PULSE_WITH_PHONE_LINK
+    case WM_CTLCOLORSTATIC:
+        if (!IsPhoneLinkTextEditor(reinterpret_cast<HWND>(lParam))) break;
+        [[fallthrough]];
+#endif
     case WM_CTLCOLOREDIT: {
         if (!s) break;
-        if (HBRUSH brush = AiAssistantCtlColor(*s, reinterpret_cast<HDC>(wParam), reinterpret_cast<HWND>(lParam)))
-            return reinterpret_cast<LRESULT>(brush);
         EnsureEditVisuals(*s);
         HDC hdc = reinterpret_cast<HDC>(wParam);
         SetTextColor(hdc, ui::EditTextColor(s->darkMode));
@@ -2497,11 +2487,6 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         if (s) HandleTrayMessage(*s, msg);
         return 0;
 
-    case WM_AI_SNACK_UNDO:
-    case WM_AI_SNACK_OPEN:
-        if (s) pulse::HandleAiSnackMessage(*s, msg);
-        return 0;
-
     case WM_PACK_RETRY:
     case WM_PACK_SOURCES:
     case WM_PACK_CHECK_UPDATE:
@@ -2589,9 +2574,6 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             s->framePump.Disarm();  // WM_PAINT re-arms once shown again
             return 0;
         }
-        // The assistant's queued steps keep time while frames run.
-        AiChatRunDue(*s);
-        AiVoiceRunDue(*s);
         // Frames keep the queue busy, so kTimerUi can starve (UiTimerPacer::TickOverdue).
         if (s->uiTimerPacer.TickOverdue(GetTickCount64())) WndProcImpl(hwnd, WM_TIMER, kTimerUi, 0);
         // Paint now rather than queue a low-priority WM_PAINT; Render re-arms
@@ -2680,6 +2662,9 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             return 0;
         }
         if (s && wParam == kTimerUi) {
+#ifdef PULSE_WITH_PHONE_LINK
+            PhoneLinkTick(*s);
+#endif
             PublishPickerPlaces(*s);
 #if defined(PULSE_WITH_SELFTEST) || defined(PULSE_WITH_TEST_HOOKS)
             app::startup_perf_probe::WorkScope tick_work(app::startup_perf_probe::tick_ms);
@@ -2897,7 +2882,6 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         POINT pt{};
         GetCursorPos(&pt);
         ScreenToClient(hwnd, &pt);
-        if (!s->sidebarResizing && AiAssistantSetCursor(*s, pt.x, pt.y)) return TRUE;
         if (s->sidebarResizing || SidebarResizeHit(*s, pt.x, pt.y)) {
             SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
             return TRUE;
@@ -3379,8 +3363,6 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                         else RefreshPath(window, directory, RefreshReason::OperationCompleted);
                     });
                 });
-                // The assistant's 查看 tabs have no watch; Ctrl+Z brings files back too.
-                if (refresh && !finished_tasks.empty()) AiAssistantRefreshLists(*s);
                 // A drag's cards are waiting over another pane: list the
                 // dropped rows now rather than on the watcher's next beat.
                 if (refresh && !s->dragLanding.names.empty() && !s->dragLanding.reveal_at) {
@@ -3601,7 +3583,6 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     case WM_INDEX_SEARCH: {
         if (!s) return 0;
         const uint32_t id = static_cast<uint32_t>(wParam);
-        if (pulse::app::ai::ClaimAiIndexResult(id)) return 0;   // an AI client's search (ai_tools.h)
         index::SearchResult result;
         if (!s->index.TakeResult(id, result)) return 0;
         AcceptIndexProviderResult(SearchResultWindow(*s, id), id, std::move(result), false);
@@ -3848,6 +3829,9 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             s->framePump.Stop();
             CancelZipJobs(*s);
             if (last_window) {
+#ifdef PULSE_WITH_PHONE_LINK
+                PhoneLinkStop();
+#endif
                 app::CancelCloudDownloads();  // 下载并预览 reads end with the app
                 app::DeviceRegistry::Instance().Stop();
                 HandOffAtExit(*s, hwnd);
@@ -3943,7 +3927,6 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 DestroyWindow(s->hwndFilterEdit);
                 s->hwndFilterEdit = nullptr;
             }
-            AiAssistantDestroy(*s);
             if (s->editFont) {
                 DeleteObject(s->editFont);
                 s->editFont = nullptr;
@@ -4269,10 +4252,6 @@ int ShotModeMain(AppState& state, HWND hwnd) {
             Sleep(40);
         }
         ApplyShotTrayAction(state); // separate frame: __try forbids unwinding objects
-        if (g_shot_ai >= 0) {
-            pulse::StageAiShot(g_shot_ai);
-            Render(state);   // the snapshot reads the frame before the last Present
-        }
         StageLinkPillShot(state);
         if (state.shot_tooltip) {
             // After the pump: a mouse move during startup would clear this.
@@ -4438,7 +4417,59 @@ int RunQuickPreviewAuditTest();
 int RunQuickPreviewFramePerf();
 #endif
 
+#ifdef PULSE_WITH_PHONE_LINK
+static bool ValidPhoneLinkReviewLaunch() {
+    wchar_t flag[2]{};
+    if (GetEnvironmentVariableW(L"PULSE_PHONE_LINK_TEST", flag, ARRAYSIZE(flag)) != 1 || flag[0] != L'1') {
+#ifdef PULSE_PHONE_LINK_REVIEW_ONLY
+        return false;
+#else
+        return true;
+#endif
+    }
+    if (__argc != 3 || wcscmp(__wargv[1], L"--test-instance") != 0) return false;
+    std::wstring data(32768, L'\0');
+    std::wstring executable_data(32768, L'\0');
+    const DWORD data_size = GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", data.data(), static_cast<DWORD>(data.size()));
+    const DWORD exe_size = GetModuleFileNameW(nullptr, executable_data.data(), static_cast<DWORD>(executable_data.size()));
+    if (!data_size || data_size >= data.size() || !exe_size || exe_size >= executable_data.size()) return false;
+    data.resize(data_size);
+    executable_data.resize(exe_size);
+    const std::filesystem::path profile(data), executable(executable_data);
+    if (!profile.is_absolute() || !executable.is_absolute()) return false;
+    const DWORD attrs = GetFileAttributesW(profile.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY) || attrs & FILE_ATTRIBUTE_REPARSE_POINT)
+        return false;
+    std::error_code error;
+    const auto actual = std::filesystem::canonical(profile, error);
+    if (error) return false;
+    const auto expected = std::filesystem::canonical(executable.parent_path().parent_path() / L"review-profile", error);
+    if (error || CompareStringOrdinal(actual.c_str(), -1, expected.c_str(), -1, TRUE) != CSTR_EQUAL)
+        return false;
+    const DWORD marker = GetFileAttributesW((actual / L".pulse-phone-link-review").c_str());
+    if (marker == INVALID_FILE_ATTRIBUTES || (marker & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+        return false;
+    if (wcscmp(__wargv[2], L"--check-phone-link-review") == 0) return true;
+    const std::filesystem::path sample_dir(__wargv[2]);
+    const DWORD sample_attrs = GetFileAttributesW(sample_dir.c_str());
+    if (!sample_dir.is_absolute() || sample_attrs == INVALID_FILE_ATTRIBUTES ||
+        !(sample_attrs & FILE_ATTRIBUTE_DIRECTORY) || (sample_attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+    const auto samples = std::filesystem::canonical(sample_dir, error);
+    return !error && CompareStringOrdinal(samples.c_str(), -1, (actual / L"sample-files").c_str(), -1, TRUE) == CSTR_EQUAL;
+}
+#endif
+
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
+#ifdef PULSE_WITH_PHONE_LINK
+    if (!ValidPhoneLinkReviewLaunch()) return 2;
+    if (__argc == 3 && wcscmp(__wargv[1], L"--test-instance") == 0 &&
+        wcscmp(__wargv[2], L"--check-phone-link-review") == 0) {
+        wchar_t data[32768]{};
+        const DWORD size = GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", data, ARRAYSIZE(data));
+        if (!size || size >= ARRAYSIZE(data)) return 2;
+        return CompareStringOrdinal(app::GetPulseDataDir().c_str(), -1, data, -1, TRUE) == CSTR_EQUAL ? 0 : 2;
+    }
+#endif
     pulse::app_identity::SetProcess();
     // Isolated lifecycle regression: no main window, extensions or services.
     if (__argc == 2 && wcscmp(__wargv[1], L"--test-instance") == 0 &&
@@ -4487,9 +4518,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
         prepare_paths.join();
     } catch (...) {}
     if (!runtime_paths_ready) return 2;
-    // pulse.exe --mcp-stdio, started by AI clients: only the launcher, before
-    // anything of the app (no window, no D2D, no single instance).
-    if (pulse::app::ai::IsMcpStdioLaunch(__argc, __wargv)) return pulse::app::ai::RunMcpStdioLauncher(hInstance);
     pulse::app::startup_trace::Mark("wwinmain");
 #ifdef PULSE_WITH_SELFTEST
     std::optional<CLSID> tag_com_audit_class;
@@ -4750,8 +4778,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
             g_shot_favorites_bar = true;
         } else if (wcscmp(__wargv[i], L"--shot-toolbar-apps") == 0) {
             g_shot_toolbar_apps = true;
-        } else if (wcscmp(__wargv[i], L"--shot-ai") == 0 && i + 1 < __argc) {
-            g_shot_ai = _wtoi(__wargv[++i]);
         } else if (wcscmp(__wargv[i], L"--shot-favorites-hover") == 0 && i + 1 < __argc) {
             g_shot_favorites_hover = _wtoi(__wargv[++i]);
         } else if (wcscmp(__wargv[i], L"--shot-favorites-drop") == 0 && i + 1 < __argc) {
@@ -4887,6 +4913,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
     }
     // Launched by the HKCU Run value (app_prefs.cpp), not by the user.
     const bool startup_launch = app::HasStartupArgument(__argc, __wargv);
+#ifdef PULSE_WITH_PHONE_LINK
+    state.core.phone_link_sign_in_launch = startup_launch;
+#endif
     // Restarted after 导入设置: the old Pulse still holds the endpoint and
     // writes its last files; take over once it has gone.
     if (restart_after) WaitForRestartingPulse(restart_after);
@@ -4987,21 +5016,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
             AppState* const target = state.core.windows.MostRecent();
             if (message == WM_DIALOG_MANAGEMENT_RESULT) {
                 DialogManagementReady(state);
-                return 0;
-            }
-            if (message == WM_AI_UI_TASK) {
-                // An AI tool reading or showing something in a window (ai_tools_ui.h).
-                pulse::app::ai::HandleAiUiTask(target, lParam);
-                return 0;
-            }
-            constexpr UINT_PTR kAiChipTimer = 0x41494348;   // 'AICH'
-            if (message == WM_AI_STATUS || (message == WM_TIMER && wParam == kAiChipTimer)) {
-                // The AI chip in each status bar (ai_status.h); "done" fades by itself.
-                if (message == WM_AI_STATUS) pulse::app::ai::AckAiStatusMessage();
-                else KillTimer(host, kAiChipTimer);
-                state.core.windows.ForEach([](HWND window, AppState&) { InvalidateRect(window, nullptr, FALSE); });
-                if (const uint64_t wait = pulse::app::ai::AiChipSettlesIn(GetTickCount64()))
-                    SetTimer(host, kAiChipTimer, static_cast<UINT>(wait + 50), nullptr);
                 return 0;
             }
             if (app::IsHostRoutedMessage(message)) {
@@ -5477,14 +5491,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
             GetEnvironmentVariableW(L"PULSE_TEST_SETTINGS_FLOW", integration_ui_output.data(), static_cast<DWORD>(integration_ui_output.size()))) {
             extern int RunSettingsIntegrationUiTest(AppState&, const wchar_t*);
             const int result = RunSettingsIntegrationUiTest(state, integration_ui_output.data());
-            DestroyWindow(hwnd); OleUninitialize(); return result;
-        }
-        std::vector<wchar_t> assistant_toggle_output(32768);
-        if (state.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_ASSISTANT_TOGGLE_HIT", nullptr, 0) &&
-            GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", nullptr, 0) &&
-            GetEnvironmentVariableW(L"PULSE_TEST_SETTINGS_FLOW", assistant_toggle_output.data(), static_cast<DWORD>(assistant_toggle_output.size()))) {
-            extern int RunAssistantToggleHitTest(const wchar_t*);
-            const int result = RunAssistantToggleHitTest(assistant_toggle_output.data());
             DestroyWindow(hwnd); OleUninitialize(); return result;
         }
         std::vector<wchar_t> dialog_toggle_output(32768);

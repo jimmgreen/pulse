@@ -40,7 +40,7 @@ class NativeBundleTests(unittest.TestCase):
                          "examples/native/directory-transfer/manifest.json", "examples/native/directory-transfer/README.md",
                          "sdk/native/include/pulse/ui_mount.h", "sdk/native/README.md",
                          "sdk/native/README.md", "sdk/native/README.md",
-                         "tools/extensions/native_author_mcp.py", "examples/native/directory-workbench/plugin.cpp",
+                         "examples/native/directory-workbench/plugin.cpp",
                          "examples/native/directory-workbench/manifest.json", "examples/native/directory-workbench/README.md"):
                 self.assertIn(name, manifest["files"])
                 self.assertEqual((extracted / name).read_bytes(), bundle_native_sdk.source_bytes(bundle_native_sdk.ROOT, name))

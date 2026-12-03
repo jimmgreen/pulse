@@ -55,7 +55,6 @@ enum class BuiltinMenuItem : uint8_t {
     DupKeepThis,
     DupReapplyRules,
     FindDuplicates,
-    AiOrganizeHere,
     NewTemplates,
     Git,
     ConnectServer,

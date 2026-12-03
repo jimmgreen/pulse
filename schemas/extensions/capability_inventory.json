@@ -480,13 +480,6 @@
       "publicId": null
     },
     {
-      "internalActionId": "file.organize",
-      "internalRisk": "Move",
-      "riskDependsOnTarget": false,
-      "status": "internal",
-      "publicId": null
-    },
-    {
       "internalActionId": "file.find_duplicates",
       "internalRisk": "Read",
       "riskDependsOnTarget": false,
@@ -746,13 +739,6 @@
       "publicId": null
     },
     {
-      "internalActionId": "search.files",
-      "internalRisk": "Read",
-      "riskDependsOnTarget": false,
-      "status": "internal",
-      "publicId": null
-    },
-    {
       "internalActionId": "search.open",
       "internalRisk": "View",
       "riskDependsOnTarget": false,
@@ -951,20 +937,6 @@
     {
       "internalActionId": "keymap.set",
       "internalRisk": "Organize",
-      "riskDependsOnTarget": false,
-      "status": "internal",
-      "publicId": null
-    },
-    {
-      "internalActionId": "assistant.prefs",
-      "internalRisk": "UserOnly",
-      "riskDependsOnTarget": false,
-      "status": "internal",
-      "publicId": null
-    },
-    {
-      "internalActionId": "assistant.organize_here",
-      "internalRisk": "UserOnly",
       "riskDependsOnTarget": false,
       "status": "internal",
       "publicId": null

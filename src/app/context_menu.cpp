@@ -137,7 +137,6 @@ BuiltinMenuItem BuiltinItemForCommand(int command) {
     case CmdDupKeepThis: return BuiltinMenuItem::DupKeepThis;
     case CmdDupReapplyRules: return BuiltinMenuItem::DupReapplyRules;
     case CmdFindDuplicates: return BuiltinMenuItem::FindDuplicates;
-    case CmdAiOrganizeHere: return BuiltinMenuItem::AiOrganizeHere;
     case CmdConnectServer: return BuiltinMenuItem::ConnectServer;
     case CmdForgetNetworkRecent: return BuiltinMenuItem::ForgetNetworkRecent;
     case CmdUnpinNetwork: return BuiltinMenuItem::PinNetwork;

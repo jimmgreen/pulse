@@ -34,10 +34,9 @@ int RunContentProgressUiTest(int argc, char** argv) {
             ? std::max(rect.left, ui::PaneLayoutStripBounds(vm, rect, scale, s.compositor.DwriteFactory(), s.compositor.SmallFormat()).left - 4 * scale)
             : rect.right;
     };
-    auto progress_span = [&](const ui::StatusBarMetrics& metrics, const D2D1_RECT_F& rect, float scale) {
+    auto progress_span = [&](const ui::StatusBarMetrics& metrics, const D2D1_RECT_F& rect, float) {
         const float right = std::max(rect.left, metrics.content_right - metrics.pad);
-        const float left = std::min(right, metrics.ai_chip.right > metrics.ai_chip.left
-            ? metrics.ai_chip.right + 12 * scale : rect.left + metrics.pad);
+        const float left = std::min(right, rect.left + metrics.pad);
         return D2D1::RectF(left, metrics.bar.top, right, metrics.bar.bottom);
     };
     s.window_tabs.EnsureDefault(); s.pane=s.window_tabs.Active()->FocusedPane();
@@ -146,10 +145,8 @@ int RunContentProgressUiTest(int argc, char** argv) {
     auto check_status_layout_bounds = [&] {
         for (float probe_scale : {1.0f, 1.5f}) {
             s.compositor.RecreateTextFormats(probe_scale);
-            for (int width : {0, 16, 32, 64, 96, 160, 360}) for (bool ai : {false, true}) for (bool query : {false, true}) {
+            for (int width : {0, 16, 32, 64, 96, 160, 360}) for (bool query : {false, true}) {
                 ui::WindowViewModel probe;
-                probe.status.ai_state = ai ? ui::StatusAiState::Idle : ui::StatusAiState::Hidden;
-                probe.status.ai_label = L"AI";
                 probe.status.query_active = probe.status.query_cancellable = query;
                 probe.status.query_text = L"Search progress";
                 probe.status.task_is_update = !query;
@@ -173,10 +170,10 @@ int RunContentProgressUiTest(int argc, char** argv) {
                             probe_scale, 24 * probe_scale, &s.compositor) == ui::HitTestResult::StatusBarCancelSearch;
                     }
                 }
-                if (!fits) std::cout << "    width=" << width << " scale=" << probe_scale << " ai=" << ai << " query=" << query
+                if (!fits) std::cout << "    width=" << width << " scale=" << probe_scale << " query=" << query
                     << " span=" << span.left << ":" << span.right << " task=" << metrics.task.left << ":" << metrics.task.right
                     << " end=" << end << std::endl;
-                check(fits, "progress fits between AI and layout controls without negative or overlapping targets");
+                check(fits, "progress fits left of the layout controls without negative or overlapping targets");
             }
         }
         s.compositor.RecreateTextFormats(s.scale);

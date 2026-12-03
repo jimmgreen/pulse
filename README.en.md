@@ -80,7 +80,6 @@ Combine find-and-replace, regular expressions, cleanup, case changes, insertion,
 
 Choose to number conflicting names, skip them or block the operation. Save frequent setups as presets, undo completed renames and retry failed items separately.
 
-You can also **describe rules in a sentence** or **name supported text, PDF and Office documents by their content**. This requires a configured model service and the relevant document-reading support. Content-based naming sends extracted text excerpts to your configured model: check for sensitive information first, then review the proposed names.
 
 ![Batch-renaming rules and result previews in Pulse](docs/images/1.0.59/batch-rename.png)
 
@@ -89,21 +88,6 @@ You can also **describe rules in a sentence** or **name supported text, PDF and 
 Collect copied or cut files across folders and tabs, then drag them to a destination together. A drop copies files by default; hold Shift to move. Stage two files to compare their sizes, timestamps and contents. Text diffs offer side-by-side and unified views, inline highlights, and options to ignore whitespace or case.
 
 File operations provide progress, pause, conflict handling and undo where supported. Duplicate-file discovery and folder-size statistics help you clean up without handing every task to the assistant.
-
-## Pulse assistant: a plan first, your approval next
-
-Press **Ctrl+J** to open the assistant and configure your own connection to DeepSeek, another compatible service or a local model service.
-
-- Use natural language to find files, prepare organization and batch-renaming plans, locate duplicates, inspect disk usage or adjust settings.
-- Preview proposed names in the file list, then approve, decline or open Batch rename to adjust the plan. Supported completed plans can be undone as a group.
-- Search, rename and pin conversations, set history retention, edit messages, regenerate answers and switch between answer versions.
-- Rich-text answers, text selection and voice input, with centralized service, credential, model and thinking-level settings. Capabilities depend on the model and service.
-
-![Pulse assistant showing a demo request and naming suggestions without changing files](docs/images/1.0.59/assistant.png)
-
-*Demo conversation*
-
-Model pricing, availability and data-handling rules are set by the service provider. External MCP clients connect to Pulse through a separate [AI enhancement pack](docs/ai-pack.md), distinct from the built-in assistant and native plugin SDK.
 
 ## Local files, repositories, NAS, phones and cloud drives
 
@@ -175,7 +159,7 @@ Built with C++20, Win32, Direct2D and DirectComposition. File-system, indexing, 
 
 ## Documentation and feedback
 
-[Release notes](docs/releases/1.0.59.en.md) · [Windows compatibility](docs/windows-compatibility.md) · [Index storage and migration](docs/index-migration.md) · [AI and MCP](docs/ai-pack.md) · [Native extension documentation](docs/extensions-index.md) · [Report an issue](https://github.com/jimmgreen/pulse/issues)
+[Release notes](docs/releases/1.0.59.en.md) · [Windows compatibility](docs/windows-compatibility.md) · [Index storage and migration](docs/index-migration.md) · [Native extension documentation](docs/extensions-index.md) · [Report an issue](https://github.com/jimmgreen/pulse/issues)
 
 When reporting an issue, include your Pulse and Windows versions, reproduction steps, and relevant screenshots or diagnostics. Remove credentials and private file contents before sharing.
 

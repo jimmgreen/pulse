@@ -1,4 +1,5 @@
 #include "app_internal.h"
+#include "phone_link_ui.h"
 #include "extension_store_ui.h"
 #include "dialog_management_ui.h"
 #include "dialog_management_controller.h"
@@ -16,10 +17,7 @@
 #include "shortcut_page.h"
 #include "content_scope_mode.h"
 #include "content_pack_ui.h"
-#include "ai_pack_ui.h"
-#include "ai_settings_ui.h"
 #include "download_source_probe.h"
-#include "ai_assistant_settings.h"
 #include "update_transport.h"
 #include "../ui/ui_renderer.h"
 #include <shellapi.h>
@@ -68,6 +66,9 @@ constexpr SettingDestination destinations[]={
     {I::SettingsWallpaper,0,0},{I::SettingsWallpaperLook,0,0},{I::SettingsWallpaperBlur,0,0},
     {I::SettingsLanguage,0,0},{I::SettingsTextRender,0,0},{I::SettingsUiFontSize,0,0},
     {I::NativeExtensionSettingsTitle,ui::kSettingsPageNativeExtensions,0},
+#ifdef PULSE_WITH_PHONE_LINK
+    {I::PhoneLinkSettings,ui::kSettingsPagePhoneLink,0},
+#endif
     // 9 文件列表
     {I::SettingsClickOpen,9,0},{I::SettingsItemCheckboxes,9,0},{I::SettingsBlankClickBack,9,0},
     {I::SettingsShowHidden,9,0},{I::SettingsShowProtected,9,0},{I::SettingsFolderSort,9,0},
@@ -91,7 +92,7 @@ constexpr SettingDestination destinations[]={
     {I::SettingsLanDiscovery,12,0},{I::SettingsLanCache,12,0},{I::SettingsNetworkRecent,12,0},{I::NetworkShowHiddenShares,12,0},
     {I::SettingsClearNetwork,12,0},{I::SettingsChangeTracking,12,0},
     {I::GlobalSearch,1,0},{I::GlobalSearchHotkey,1,0},{I::GlobalSearchDoubleCtrl,1,0},{I::GlobalSearchDoubleCtrlGap,1,0},{I::GlobalSearchApps,1,0},{I::DialogJumpBar,11,0},{I::DialogJumpAuto,11,0},{I::SearchPinyin,1,0},{I::JumpHistory,1,0},{I::ContentIndexManage,1,0},{I::IndexLocation,1,2},{I::LocalDrives,1,2},
-    {I::Exclusions,1,2},{I::ServerFolders,1,2},{I::SettingsContextMenu,2,0},{I::SettingsDuplicates,4,0},{I::QuickPreview,5,4},{I::PreviewPacks,8,0},{I::DownloadSourceTitle,8,0},
+    {I::Exclusions,1,2},{I::ServerFolders,1,2},{I::SettingsContextMenu,2,0},{I::SettingsDuplicates,4,0},{I::QuickPreview,5,4},{I::DetailsAutoplayTitle,5,0},{I::PreviewPacks,8,0},{I::DownloadSourceTitle,8,0},
     {I::SettingsAboutDiagnostics,3,0},{I::SettingsShowPerformance,3,0},{I::SettingsHints,3,0},{I::SettingsHintsReset,3,0},{I::SettingsTransfer,3,0},{I::SettingsAutoUpdate,3,0},
 };
 std::vector<ui::FluentMenuItem> FilterSettings(const std::wstring& query) {
@@ -110,7 +111,9 @@ std::vector<ui::FluentMenuItem> FilterSettings(const std::wstring& query) {
                      I::SettingsPageSystem,I::SettingsPageFileOps};
     for(size_t i=0;i<std::size(destinations);++i) {
         auto item=Item(static_cast<int>(i)+1,destinations[i].title);
-        item.shortcut=l10n::Get(destinations[i].page == ui::kSettingsPageNativeExtensions ? I::PreviewPacks : pages[destinations[i].page]);
+        const int page = destinations[i].page;
+        item.shortcut = l10n::Get(page < static_cast<int>(std::size(pages)) ? pages[page]
+            : page == ui::kSettingsPageNativeExtensions ? I::PreviewPacks : I::Settings);
         std::wstring haystack=item.text+L" "+item.shortcut;
         switch (destinations[i].title) {
         case I::SettingsTheme: haystack += L" " + l10n::Get(I::SettingsThemeDesc); break;
@@ -448,6 +451,11 @@ bool TestSettingsFilter(const std::wstring& query,I expected) {
 
 bool HandleSettingsControl(AppState& s,const H& hit) {
     switch(hit.region) {
+#ifdef PULSE_WITH_PHONE_LINK
+    case H::PhoneLinkSettings:
+        HandlePhoneLinkSettings(s, static_cast<ui::PhoneLinkAction>(hit.index), hit.sub_index);
+        break;
+#endif
     case H::SettingsOpenPulseIcon: s.settings.OpenPulseIcon(hit.index);break;
     case H::SettingsNewWindowShows: s.settings.NewWindowShows(hit.index);break;
     case H::SettingsArrangeGap: s.settings.ArrangeGap(hit.index);break;
@@ -515,8 +523,6 @@ bool HandleSettingsControl(AppState& s,const H& hit) {
     case H::SettingsPreviewStore: ui::OpenPreviewCodecStore(s.hwnd,hit.index);break;
     case H::SettingsSysCtx: SysCtxAction(s,hit.index);break;
     case H::SettingsShortcuts: ShortcutsAction(s,hit.index);break;
-    case H::SettingsAi: pulse::AiSettingsAction(s,hit.index);break;
-    case H::SettingsAssistant: pulse::AssistantSettingsClick(s,hit.index);break;
     case H::SettingsPackAction: {
         if (ExtensionStoreAction(s, hit.index)) return true;
         bool refresh=false;
@@ -548,10 +554,6 @@ bool HandleSettingsControl(AppState& s,const H& hit) {
         case ui::PackAction::ManagePacks: s.settings_store_browse = false; s.settings_store_installed = false; OpenSettingsTab(s,8); return true;
         case ui::PackAction::ContentInstall: OfferContentPack(s); return true;
         case ui::PackAction::ContentManage: OpenSettingsTab(s,1); return true;
-        case ui::PackAction::AiInstall: OfferAiPack(s); InvalidateRect(s.hwnd,nullptr,FALSE); return true;
-        case ui::PackAction::AiRemove: ConfirmRemoveAiPack(s); InvalidateRect(s.hwnd,nullptr,FALSE); return true;
-        case ui::PackAction::AiCancel: CancelAiPackInstall(); return true;
-        case ui::PackAction::AiManage: OpenSettingsTab(s,ui::kSettingsPageAi); return true;
         case ui::PackAction::DownloadSource: {
             // 自动, 镜像 1, 镜像 2, GitHub (stored values 0, 2, 3, 1); a tested source shows its time.
             const uint32_t order[]={0,2,3,1};
@@ -597,6 +599,7 @@ bool HandleSettingsControl(AppState& s,const H& hit) {
         case ui::PackAction::PreviewSizeFullScreen:
             s.settings.PreviewSize(hit.index-static_cast<int>(ui::PackAction::PreviewSizeFit));break;
         case ui::PackAction::PreviewRememberSize: s.settings.TogglePreviewRememberSize();break;
+        case ui::PackAction::DetailsAutoplay: s.settings.ToggleDetailsAutoplay();break;
         case ui::PackAction::SpaceClose:
         case ui::PackAction::SpacePlayPause:
             s.settings.PreviewSpace(hit.index-static_cast<int>(ui::PackAction::SpaceClose));break;

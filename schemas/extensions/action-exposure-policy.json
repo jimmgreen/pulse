@@ -530,7 +530,7 @@
       "action": "select.items",
       "decision": "planned",
       "module": "选择模型",
-      "ownerSource": "src/app/actions/action_args.h",
+      "ownerSource": "src/app/actions/action_registry.h",
       "reason": "选择变化影响后续文件操作，不能用任意路径冒充条目",
       "publicCapabilities": [],
       "proposedInterface": "拟新增当前快照不透明条目的选择接口",
@@ -540,7 +540,7 @@
       "action": "select.all",
       "decision": "publicMapped",
       "module": "选择模型",
-      "ownerSource": "src/app/actions/action_args.h",
+      "ownerSource": "src/app/actions/action_registry.h",
       "reason": "已通过显式能力适配作用于当前聚焦分栏的已加载普通目录；不接受任意条目或pane ID",
       "publicCapabilities": [
         "selection.selectAll"
@@ -552,7 +552,7 @@
       "action": "select.invert",
       "decision": "publicMapped",
       "module": "选择模型",
-      "ownerSource": "src/app/actions/action_args.h",
+      "ownerSource": "src/app/actions/action_registry.h",
       "reason": "已通过显式能力适配作用于当前聚焦分栏的已加载普通目录；不接受任意条目或pane ID",
       "publicCapabilities": [
         "selection.invert"
@@ -564,7 +564,7 @@
       "action": "select.pattern",
       "decision": "planned",
       "module": "选择模型",
-      "ownerSource": "src/app/actions/action_args.h",
+      "ownerSource": "src/app/actions/action_registry.h",
       "reason": "选择变化影响后续文件操作，不能用任意路径冒充条目",
       "publicCapabilities": [],
       "proposedInterface": "拟新增当前快照不透明条目的选择接口",
@@ -574,7 +574,7 @@
       "action": "select.clear",
       "decision": "publicMapped",
       "module": "选择模型",
-      "ownerSource": "src/app/actions/action_args.h",
+      "ownerSource": "src/app/actions/action_registry.h",
       "reason": "已通过显式能力适配作用于当前聚焦分栏的已加载普通目录；不接受任意条目或pane ID",
       "publicCapabilities": [
         "selection.clear"
@@ -708,16 +708,6 @@
     },
     {
       "action": "file.dissolve",
-      "decision": "planned",
-      "module": "文件操作",
-      "ownerSource": "src/app/app_ops_ui.h",
-      "reason": "当前动作触及文件、剪贴板或宿主交互，需按操作拆分参数",
-      "publicCapabilities": [],
-      "proposedInterface": "拟新增当前目录条目句柄的受控文件请求，不接受任意路径",
-      "entryConditions": "建立逐操作准备/确认/执行协议，验证冲突、取消、过期选择及审计"
-    },
-    {
-      "action": "file.organize",
       "decision": "planned",
       "module": "文件操作",
       "ownerSource": "src/app/app_ops_ui.h",
@@ -1097,16 +1087,6 @@
       "entryConditions": "验证条目来源、失效和批量上限；传输/压缩须独立确认与取消"
     },
     {
-      "action": "search.files",
-      "decision": "planned",
-      "module": "搜索",
-      "ownerSource": "src/app/global_search_controller.h",
-      "reason": "搜索范围和内容结果可能泄露当前目录之外数据",
-      "publicCapabilities": [],
-      "proposedInterface": "拟新增授权范围内可取消搜索资源接口",
-      "entryConditions": "限定scope、结果分页/预算/代际；全盘索引读取另行授权"
-    },
-    {
       "action": "search.open",
       "decision": "planned",
       "module": "搜索",
@@ -1395,26 +1375,6 @@
       "publicCapabilities": [],
       "proposedInterface": "拟新增仅本包命令快捷键申请接口",
       "entryConditions": "检测冲突、用户确认及卸载恢复，禁止覆盖系统/权限入口"
-    },
-    {
-      "action": "assistant.prefs",
-      "decision": "restricted",
-      "module": "AI权限与会话",
-      "ownerSource": "src/app/ai_assistant_chat.h",
-      "reason": "权威动作风险为UserOnly，必须由用户本人触发",
-      "publicCapabilities": [],
-      "proposedInterface": "当前不开放；仅保留用户入口，不允许增强包替用户配置或提交",
-      "entryConditions": "必须由用户直接操作，不通过增强包授权转授"
-    },
-    {
-      "action": "assistant.organize_here",
-      "decision": "restricted",
-      "module": "AI权限与会话",
-      "ownerSource": "src/app/ai_assistant_chat.h",
-      "reason": "权威动作风险为UserOnly，必须由用户本人触发",
-      "publicCapabilities": [],
-      "proposedInterface": "当前不开放；仅保留用户入口，不允许增强包替用户配置或提交",
-      "entryConditions": "必须由用户直接操作，不通过增强包授权转授"
     }
   ]
 }

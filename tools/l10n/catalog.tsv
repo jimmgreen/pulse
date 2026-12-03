@@ -5129,7 +5129,7 @@ StoreOffline	IDS_STORE_OFFLINE	6399	离线目录	Offline catalog	離線目錄
 StoreOnline	IDS_STORE_ONLINE	6400	在线目录	Online catalog	線上目錄
 StoreEmpty	IDS_STORE_EMPTY	6401	目录中没有可显示的增强包	No extensions to show in this catalog	目錄中沒有可顯示的增強套件
 StoreRestart	IDS_STORE_RESTART	6402	增强包已更改。重启 Pulse 后生效。	Extensions have changed. Restart Pulse to apply.	增強套件已變更。重新啟動 Pulse 後生效。
-StoreOfficialManage	IDS_STORE_OFFICIAL_MANAGE	6403	官方预览、搜索和 AI 增强包与下载源设置 →	Official preview, search and AI packs and download sources →	官方預覽、搜尋及 AI 增強套件與下載來源設定 →
+StoreOfficialManage	IDS_STORE_OFFICIAL_MANAGE	6403	官方预览、搜索增强包与下载源设置 →	Official preview and search packs and download sources →	官方預覽、搜尋增強套件與下載來源設定 →
 ExtensionStoreTrustTitle	IDS_EXTENSION_STORE_TRUST_TITLE	6404	信任发布者	Trust publisher	信任發行者
 ExtensionStoreTrustMessage	IDS_EXTENSION_STORE_TRUST_MESSAGE	6405	此操作将信任下列发布者。信任不等于安装或允许运行原生代码。	This trusts the publisher below. Trust does not install extensions or permit native code to run.	此操作將信任下列發行者。信任不等於安裝或允許執行原生程式碼。
 ExtensionStoreTrustAccept	IDS_EXTENSION_STORE_TRUST_ACCEPT	6406	信任此发布者	Trust this publisher	信任此發行者
@@ -5165,3 +5165,96 @@ StoreCommunityEmpty	IDS_STORE_COMMUNITY_EMPTY	6435	还没有社区扩展	No comm
 SetupEndRetry	IDS_SETUP_END_RETRY	6436	结束进程并重试	End processes and retry	結束處理程序並重試
 SetupEndConfirm	IDS_SETUP_END_CONFIRM	6437	将结束列表中可核验的占用进程，未保存的内容可能丢失。请先保存工作。是否继续？	End the verified processes in this list? Unsaved work may be lost. Save your work before continuing.	將結束清單中可核驗的占用處理程序，未儲存的內容可能遺失。請先儲存工作。是否繼續？
 SetupEndFailed	IDS_SETUP_END_FAILED	6438	部分进程未能结束，请查看安装日志或手动退出后重试。	Some processes could not be ended. Check the setup log or quit them manually and retry.	部分處理程序未能結束，請查看安裝記錄或手動結束後重試。
+DetailsAutoplayTitle	IDS_DETAILS_AUTOPLAY_TITLE	6439	详细信息面板自动播放	Autoplay in the details pane	詳細資料面板自動播放
+DetailsAutoplayDesc	IDS_DETAILS_AUTOPLAY_DESC	6440	选中视频或音频时自动播放；关闭后按空格播放或暂停	Play a video or song when you select it; when off, press Space to play or pause	選取影片或音訊時自動播放；關閉後按空白鍵播放或暫停
+PhoneLinkSettings	IDS_PHONE_LINK_SETTINGS	6441	手机互联	Phone Link	手機互聯
+PhoneLinkIntro	IDS_PHONE_LINK_INTRO	6442	管理设备配对、文件收发及文本剪贴板同步。	Manage device pairing, file transfers and text clipboard sync.	管理裝置配對、檔案收發及文本剪貼簿同步。
+PhoneLinkManage	IDS_PHONE_LINK_MANAGE	6443	管理手机互联	Manage Phone Link	管理手機互聯
+PhoneLinkSend	IDS_PHONE_LINK_SEND	6444	发送到手机	Send to phone	傳送到手機
+PhoneLinkScore	IDS_PHONE_LINK_SCORE	6445	谱架投屏	Score mirroring	譜架投屏
+PhoneLinkScoreSelect	IDS_PHONE_LINK_SCORE_SELECT	6446	框选谱面	Select score area	框選譜面
+PhoneLinkScoreResume	IDS_PHONE_LINK_SCORE_RESUME	6447	继续投屏	Resume mirroring	繼續投屏
+PhoneLinkScoreStop	IDS_PHONE_LINK_SCORE_STOP	6448	停止投屏	Stop mirroring	停止投屏
+PhoneLinkScoreIdle	IDS_PHONE_LINK_SCORE_IDLE	6449	投屏未开始	Mirroring is idle	投屏未開始
+PhoneLinkScoreWaiting	IDS_PHONE_LINK_SCORE_WAITING	6450	等待手机接收投屏	Waiting for phone to accept mirroring	等待手機接收投屏
+PhoneLinkScoreStreaming	IDS_PHONE_LINK_SCORE_STREAMING	6451	正在投屏	Mirroring to phone	正在投屏
+PhoneLinkScorePaused	IDS_PHONE_LINK_SCORE_PAUSED	6452	投屏已暂停	Mirroring is paused	投屏已暫停
+PhoneLinkScoreUnsupported	IDS_PHONE_LINK_SCORE_UNSUPPORTED	6453	手机版本不支持谱架投屏	This phone version does not support score mirroring	手機版本不支援譜架投屏
+PhoneLinkScoreHotkey	IDS_PHONE_LINK_SCORE_HOTKEY	6454	可用 Ctrl+Alt+P 框选谱面	Use Ctrl+Alt+P to select the score area	可用 Ctrl+Alt+P 框選譜面
+PhoneLinkScoreNoHotkey	IDS_PHONE_LINK_SCORE_NO_HOTKEY	6455	快捷键不可用时，请使用框选按钮。	Use the selection button when the shortcut is unavailable.	快捷鍵不可用時，請使用框選按鈕。
+PhoneLinkEnabled	IDS_PHONE_LINK_ENABLED	6456	启用手机互联	Enable Phone Link	啟用手機互聯
+PhoneLinkAtSignIn	IDS_PHONE_LINK_AT_SIGN_IN	6457	随 Pulse 登录启动	Start with Pulse at sign-in	隨 Pulse 登入啟動
+PhoneLinkDisabled	IDS_PHONE_LINK_DISABLED	6458	手机互联已停用	Phone Link is disabled	手機互聯已停用
+PhoneLinkStarting	IDS_PHONE_LINK_STARTING	6459	正在连接手机互联组件…	Connecting to the Phone Link component…	正在連線手機互聯元件…
+PhoneLinkDisconnected	IDS_PHONE_LINK_DISCONNECTED	6460	等待手机连接	Waiting for phone to connect	等待手機連線
+PhoneLinkConnected	IDS_PHONE_LINK_CONNECTED	6461	已连接手机	Phone connected	已連線手機
+PhoneLinkComponentMissing	IDS_PHONE_LINK_COMPONENT_MISSING	6462	缺少 Pulse.Link.exe 手机互联组件。	The Pulse.Link.exe Phone Link component is missing.	缺少 Pulse.Link.exe 手機互聯元件。
+PhoneLinkComponentUnavailable	IDS_PHONE_LINK_COMPONENT_UNAVAILABLE	6463	暂时无法连接手机互联组件。	The Phone Link component is unavailable.	暫時無法連線手機互聯元件。
+PhoneLinkComponentProtocol	IDS_PHONE_LINK_COMPONENT_PROTOCOL	6464	手机互联组件返回了无法识别的回复。	The Phone Link component returned an unrecognized reply.	手機互聯元件返回了無法識別的回覆。
+PhoneLinkCommandFailed	IDS_PHONE_LINK_COMMAND_FAILED	6465	手机互联操作失败	Phone Link operation failed	手機互聯操作失敗
+PhoneLinkCommandBusy	IDS_PHONE_LINK_COMMAND_BUSY	6466	有操作正在处理，请稍后重试。	An operation is in progress. Try again shortly.	有操作正在處理，請稍後重試。
+PhoneLinkNeedsPhone	IDS_PHONE_LINK_NEEDS_PHONE	6467	请先连接支持文件传输的手机。	Connect a phone that supports file transfers first.	請先連線支援檔案傳輸的手機。
+PhoneLinkIdentity	IDS_PHONE_LINK_IDENTITY	6468	配对身份目录	Pairing identity folder	配對身份目錄
+PhoneLinkIdentityDefault	IDS_PHONE_LINK_IDENTITY_DEFAULT	6469	使用 Pulse 的独立身份目录	Use the separate Pulse identity folder	使用 Pulse 的獨立身份目錄
+PhoneLinkIdentityChoose	IDS_PHONE_LINK_IDENTITY_CHOOSE	6470	选择已有身份目录…	Choose existing identity folder…	選擇已有身份目錄…
+PhoneLinkIdentityReset	IDS_PHONE_LINK_IDENTITY_RESET	6471	使用 Pulse 身份	Use Pulse identity	使用 Pulse 身份
+PhoneLinkPairOpen	IDS_PHONE_LINK_PAIR_OPEN	6473	显示配对二维码	Show pairing QR code	顯示配對二維碼
+PhoneLinkPairClose	IDS_PHONE_LINK_PAIR_CLOSE	6474	关闭二维码	Close pairing code	關閉二維碼
+PhoneLinkPairScan	IDS_PHONE_LINK_PAIR_SCAN	6475	用 LumiLink 手机端扫描二维码。	Scan the code with LumiLink on your phone.	用 LumiLink 手機端掃描二維碼。
+PhoneLinkPairPending	IDS_PHONE_LINK_PAIR_PENDING	6476	手机请求配对	Phone requests pairing	手機請求配對
+PhoneLinkPairAccept	IDS_PHONE_LINK_PAIR_ACCEPT	6477	接受配对	Accept pairing	接受配對
+PhoneLinkPairReject	IDS_PHONE_LINK_PAIR_REJECT	6478	拒绝配对	Decline pairing	拒絕配對
+PhoneLinkAddress	IDS_PHONE_LINK_ADDRESS	6479	电脑地址	Computer address	電腦地址
+PhoneLinkFingerprint	IDS_PHONE_LINK_FINGERPRINT	6480	证书指纹	Certificate fingerprint	證書指紋
+PhoneLinkDisconnect	IDS_PHONE_LINK_DISCONNECT	6481	断开连接	Disconnect	斷開連線
+PhoneLinkRevoke	IDS_PHONE_LINK_REVOKE	6482	撤销信任	Revoke trust	撤銷信任
+PhoneLinkRevokeConfirm	IDS_PHONE_LINK_REVOKE_CONFIRM	6483	撤销信任将结束当前连接，需要重新配对。	Revoking trust ends the connection and requires pairing again.	撤銷信任將結束當前連線，需要重新配對。
+PhoneLinkClipboard	IDS_PHONE_LINK_CLIPBOARD	6484	同步文本剪贴板	Sync text clipboard	同步文本剪貼簿
+PhoneLinkClipboardUnavailable	IDS_PHONE_LINK_CLIPBOARD_UNAVAILABLE	6485	当前手机连接不支持文本同步	Text sync is unavailable on this phone connection	當前手機連線不支援文本同步
+PhoneLinkClipboardReady	IDS_PHONE_LINK_CLIPBOARD_READY	6486	文本同步已启用	Text sync is on	文本同步已啟用
+PhoneLinkClipboardPaused	IDS_PHONE_LINK_CLIPBOARD_PAUSED	6487	文本同步已暂停	Text sync is off	文本同步已暫停
+PhoneLinkClipboardRead	IDS_PHONE_LINK_CLIPBOARD_READ	6488	查看当前文本	View current text	檢視當前文本
+PhoneLinkClipboardCopy	IDS_PHONE_LINK_CLIPBOARD_COPY	6489	复制当前文本	Copy current text	複製目前文字
+PhoneLinkClipboardEmpty	IDS_PHONE_LINK_CLIPBOARD_EMPTY	6490	当前没有可查看的文本。	No text is available to view.	當前沒有可檢視的文本。
+PhoneLinkFiles	IDS_PHONE_LINK_FILES	6491	文件传输	File transfers	檔案傳輸
+PhoneLinkFilesEmpty	IDS_PHONE_LINK_FILES_EMPTY	6492	暂无传输任务	No file transfers	暫無傳輸任務
+PhoneLinkFileIncoming	IDS_PHONE_LINK_FILE_INCOMING	6493	手机发来文件	Incoming file from phone	手機發來檔案
+PhoneLinkFileReview	IDS_PHONE_LINK_FILE_REVIEW	6494	查看来件	Review incoming file	檢視來件
+PhoneLinkFileExpired	IDS_PHONE_LINK_FILE_EXPIRED	6495	该接收请求已结束。	This incoming request has ended.	該接收請求已結束。
+PhoneLinkFileAccept	IDS_PHONE_LINK_FILE_ACCEPT	6496	接收并另存…	Receive and save as…	接收並另存…
+PhoneLinkFileReject	IDS_PHONE_LINK_FILE_REJECT	6497	拒绝接收	Decline file	拒絕接收
+PhoneLinkFileCancel	IDS_PHONE_LINK_FILE_CANCEL	6498	取消任务	Cancel transfer	取消任務
+PhoneLinkFileRetry	IDS_PHONE_LINK_FILE_RETRY	6499	重试发送	Retry sending	重試傳送
+PhoneLinkFileReveal	IDS_PHONE_LINK_FILE_REVEAL	6500	在 Pulse 中定位	Show in Pulse	在 Pulse 中定位
+PhoneLinkFileQueueAccepted	IDS_PHONE_LINK_FILE_QUEUE_ACCEPTED	6501	已提交发送批次	File batch submitted	已提交發送批次
+PhoneLinkFileSend	IDS_PHONE_LINK_FILE_SEND	6502	发送	Send	傳送
+PhoneLinkFileReceive	IDS_PHONE_LINK_FILE_RECEIVE	6503	接收	Receive	接收
+PhoneLinkQueued	IDS_PHONE_LINK_QUEUED	6504	排队中	Queued	排隊中
+PhoneLinkOffered	IDS_PHONE_LINK_OFFERED	6505	等待确认	Awaiting confirmation	等待確認
+PhoneLinkWaiting	IDS_PHONE_LINK_WAITING	6506	准备传输或等待回执	Preparing or awaiting receipt	準備傳輸或等待回執
+PhoneLinkConnecting	IDS_PHONE_LINK_CONNECTING	6507	建立传输连接	Connecting	建立傳輸連線
+PhoneLinkTransferring	IDS_PHONE_LINK_TRANSFERRING	6508	传输中	Transferring	傳輸中
+PhoneLinkVerifying	IDS_PHONE_LINK_VERIFYING	6509	正在校验并保存	Verifying and saving	正在校驗並儲存
+PhoneLinkCompleted	IDS_PHONE_LINK_COMPLETED	6510	已确认保存	Save confirmed	已確認儲存
+PhoneLinkRejected	IDS_PHONE_LINK_REJECTED	6511	已拒绝	Declined	已拒絕
+PhoneLinkCancelled	IDS_PHONE_LINK_CANCELLED	6512	已取消	Cancelled	已取消
+PhoneLinkFailed	IDS_PHONE_LINK_FAILED	6513	失败	Failed	失敗
+PhoneLinkUnconfirmed	IDS_PHONE_LINK_UNCONFIRMED	6514	保存未确认	Save unconfirmed	儲存未確認
+PhoneLinkTransferExit	IDS_PHONE_LINK_TRANSFER_EXIT	6515	仍有进行中的文件传输。选择“是”取消任务并继续，或选择“否”返回等待。	File transfers are still active. Choose Yes to cancel them and continue, or No to return and wait.	仍有進行中的檔案傳輸。選擇“是”取消任務並繼續，或選擇“否”返回等待。
+PhoneLinkMessages	IDS_PHONE_LINK_MESSAGES	6516	会话消息	Session messages	會話訊息
+PhoneLinkMessageSend	IDS_PHONE_LINK_MESSAGE_SEND	6517	发送消息	Send message	傳送訊息
+PhoneLinkMessagesEmpty	IDS_PHONE_LINK_MESSAGES_EMPTY	6518	本次会话暂无消息。	There are no messages in this session.	本次會話暫無訊息。
+PhoneLinkMessageTitle	IDS_PHONE_LINK_MESSAGE_TITLE	6519	发送会话消息	Send a session message	傳送會話訊息
+PhoneLinkSaveError	IDS_PHONE_LINK_SAVE_ERROR	6521	无法保存手机互联设置。	Could not save Phone Link settings.	無法儲存手機互聯設定。
+PhoneLinkClose	IDS_PHONE_LINK_CLOSE	6522	关闭	Close	關閉
+PhoneLinkClipboardReceived	IDS_PHONE_LINK_CLIPBOARD_RECEIVED	6524	已收到手机文本	Phone text received	已收到手機文本
+PhoneLinkClipboardWritten	IDS_PHONE_LINK_CLIPBOARD_WRITTEN	6525	手机文本已同步到本机剪贴板	Phone text copied to the Windows clipboard	手機文本已同步到本機剪貼簿
+PhoneLinkClipboardKeptFiles	IDS_PHONE_LINK_CLIPBOARD_KEPT_FILES	6526	已收到手机文本，保留了剪贴板中的文件	Phone text received. Clipboard files were preserved.	已收到手機文本，保留了剪貼簿中的檔案
+PhoneLinkClipboardKeptProtected	IDS_PHONE_LINK_CLIPBOARD_KEPT_PROTECTED	6527	已收到手机文本，保留了受保护的内容	Phone text received. Protected clipboard content was preserved.	已收到手機文本，保留了受保護的內容
+PhoneLinkClipboardWriteFailed	IDS_PHONE_LINK_CLIPBOARD_WRITE_FAILED	6528	已收到手机文本，暂时无法写入本机剪贴板	Phone text received. The Windows clipboard could not be updated.	已收到手機文本，暫時無法寫入本機剪貼簿
+PhoneLinkClipboardCopied	IDS_PHONE_LINK_CLIPBOARD_COPIED	6529	已复制到本机剪贴板	Copied to the Windows clipboard	已複製到本機剪貼簿
+PhoneLinkMessageDelivered	IDS_PHONE_LINK_MESSAGE_DELIVERED	6530	手机已接收	Received by phone	手機已接收
+PhoneLinkMessageAwaiting	IDS_PHONE_LINK_MESSAGE_AWAITING	6531	等待送达回执	Awaiting delivery receipt	等待送達回執
+PhoneLinkFileBatchLimit	IDS_PHONE_LINK_FILE_BATCH_LIMIT	6532	一次最多发送 16 个文件。	Choose up to 16 files per batch.	一次最多傳送 16 個檔案。
+PhoneLinkPairingSection	IDS_PHONE_LINK_PAIRING_SECTION	6533	设备配对	Device pairing	裝置配對
+PhoneLinkClipboardSection	IDS_PHONE_LINK_CLIPBOARD_SECTION	6534	剪贴板	Clipboard	剪貼簿

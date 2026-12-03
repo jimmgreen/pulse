@@ -20,11 +20,14 @@
 #include "link_pill.h"
 #include "ui_view_morph.h"
 #include "group_wheel.h"
-#include "ai_panel_view.h"
 #include "window_overview_view.h"
 #include "window_switcher_view.h"
 
 namespace pulse::ui {
+
+#ifdef PULSE_WITH_PHONE_LINK
+struct SettingsLayout;
+#endif
 
 class MainRenderer {
     friend struct TitleLayoutTestAccess;
@@ -106,20 +109,12 @@ public:
     float TitleBarHeight() const { return title_bar_height_; }
     float TitleControlsHeight() const { return (!vertical_tabs_ && !embedded_ ? kTabRowHeight : kTitleBarHeight) * scale_; }
     float ToolbarHeight() const { return toolbar_height_; }
-    // Where the panes start: the sidebar plus the docked Pulse 助手 column.
+    // Where the panes start: right of the sidebar.
     float EffectiveSidebarWidth(float window_width) const;
     // The sidebar alone (title bar brand, tab strip, the sidebar itself).
     float SidebarOwnWidth(float window_width) const;
     float TitleSidebarWidth(float window_width) const;
     float TitleBrandWidth(const WindowViewModel& vm, float window_width) const;
-    // Pulse 助手 (ai_panel_view.h). Docked it is a column right of the
-    // sidebar, which folds to its rail while it is open (not persisted).
-    AiPanelView& AiPanel() { return ai_panel_; }
-    const AiPanelView& AiPanel() const { return ai_panel_; }
-    void SetAiPanel(bool open, AiPanelMode mode, bool animate);
-    float AiDockWidth(float window_width) const;
-    D2D1_RECT_F AiColumnRect(float w, float h) const;
-    D2D1_RECT_F AiFloatingArea(float w, float h) const;
     void SetSidebarWidthDip(float width) {
         sidebar_width_dip_ = std::clamp(width, kSidebarMinWidthDip, kPanelWidthMaxDip);
         sidebar_width_ = sidebar_width_dip_ * scale_;
@@ -369,8 +364,7 @@ public:
         // task pill and copy feedback below.
         const uint64_t motion_now = motion::NowMs();
         bool active = sidebar_pill_.Active(motion_now) || settings_nav_pill_.Active(motion_now) ||
-                      settings_nav_hover_.Active(motion_now) || collapse_anim_ || details_anim_ ||
-                      ai_panel_.Animating();
+                      settings_nav_hover_.Active(motion_now) || collapse_anim_ || details_anim_;
         for (const auto& entry : settings_segment_motion_) active = active || entry.second.Active(motion_now);
         for (const auto& m : list_hover_motion_) active = active || m.Active(motion_now);
         for (const auto& m : list_shift_) active = active || m.Active(motion_now);
@@ -391,7 +385,6 @@ public:
         if (motion_now < mtime_flash_until_) active = true;
         if (motion_now < splitter_motion_until_) active = true;
         if (motion_now < spring_ring_until_) active = true;
-        if (motion_now < asst_think_.until) active = true;
         // Sidebar pill/plate, toolbar plates, column cascade, details sweep:
         // their last frame asked for another (RequestMotionFrame).
         if (motion_frame_wanted_) active = true;
@@ -400,8 +393,7 @@ public:
         // scanning label breathe, the pill's indeterminate ring spins. These
         // are fine at 30 fps (DecorativeMotionOnly), so they do not repaint
         // the whole window at the display rate for up to ten seconds.
-        const bool decor = list_loading_active_ || folder_size_anim_active_ || task_pill_spinning_ ||
-                           ai_panel_.WantsDecorFrame();
+        const bool decor = list_loading_active_ || folder_size_anim_active_ || task_pill_spinning_;
         decorative_only_ = decor && !active;
         return active || decor;
     }
@@ -763,8 +755,6 @@ public:
     app::BuiltinMenuOrder SettingsMenuDropOrder(const WindowViewModel& vm, const D2D1_RECT_F& rect, float x, float y);
     int SettingsSliderValueAt(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                               int which, float x) const;
-    // Settings > AI 助手 › 思考强度: the slider position (in stops) at x, -1 when not shown.
-    float AssistantThinkPositionAt(const WindowViewModel& vm, const D2D1_RECT_F& rect, float x) const;
 
     bool PaneScrollbarGeometry(const PaneViewModel& vm, const D2D1_RECT_F& pane_bounds,
                                D2D1_RECT_F& track, D2D1_RECT_F& thumb, float& max_scroll) const;
@@ -817,12 +807,12 @@ public:
     // The settings page's scrollbar as drawn (false: the page fits, no bar).
     bool SettingsScrollbarGeometry(const WindowViewModel& vm, float window_w, float window_h,
                                    D2D1_RECT_F& track, D2D1_RECT_F& thumb, float& max_scroll) const;
+#ifdef PULSE_WITH_PHONE_LINK
+    float PhoneLinkTransferOffset(const WindowViewModel& vm, int transfer, float width, float height) const;
+    D2D1_RECT_F PhoneLinkTextBounds(const WindowViewModel& vm, float width, float height,
+                                   D2D1_RECT_F& viewport) const;
+#endif
     D2D1_RECT_F SettingsDropdownBounds(const WindowViewModel& vm, int index, float window_w, float window_h) const;
-    // Settings > AI 助手 as last drawn: where a hosted EDIT goes (its text
-    // area) and the part of the page that shows (clip); false when the field
-    // was not drawn in the last frame. Colours: the field's plate and text.
-    bool SettingsAssistantField(AsstField which, D2D1_RECT_F& field, D2D1_RECT_F& clip) const;
-    void SettingsAssistantEditColors(D2D1_COLOR_F& back, D2D1_COLOR_F& fore, D2D1_COLOR_F& hint) const;
     float SettingsDestinationOffset(const WindowViewModel& vm, int setting_id, float window_w, float window_h) const;
     float SidebarMaxScroll(const WindowViewModel& vm, float window_w, float window_h) const;
     bool SidebarScrollbarGeometry(const WindowViewModel& vm, float window_w, float window_h,
@@ -936,6 +926,9 @@ private:
     // accent check on success, then settles back to plain summary text.
     void DrawTaskPill(const WindowViewModel& vm, const D2D1_RECT_F& area, const Theme& theme);
     void DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
+#ifdef PULSE_WITH_PHONE_LINK
+    void DrawPhoneLinkSettings(const WindowViewModel& vm, const SettingsLayout& lay, const Theme& theme);
+#endif
     void DrawSettingsContext(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
     void DrawSettingsPulseMenu(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
     void DrawSettingsSegmentPlate(int key, int selected, D2D1_RECT_F bounds, bool enabled = true);
@@ -943,9 +936,6 @@ private:
     void DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
     void DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
     void DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
-    void DrawSettingsAi(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
-    void DrawSettingsAssistant(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
-    void DrawProviderMark(std::string_view id, std::wstring_view name, const D2D1_RECT_F& r, const Theme& theme);
     // 右键菜单 layer cards, the same on pages 2 and 6: Pulse 右键菜单 | 系统右键菜单.
     void DrawCtxLayerCards(const D2D1_RECT_F& pulse, const D2D1_RECT_F& system, bool system_current,
                            bool other_hovered, const Theme& theme);
@@ -1143,10 +1133,8 @@ private:
     ID2D1Bitmap* AppIconBitmap(const common::MenuIconRef& pixels);
     int selection_count_ = 0;
     int selection_actions_ = 0;
-    bool sidebar_collapsed_ = false;   // effective: the user's choice or the docked assistant
+    bool sidebar_collapsed_ = false;   // effective: the user's choice
     bool user_sidebar_collapsed_ = false;
-    bool ai_rail_ = false;             // docked Pulse 助手 holds the sidebar on its rail
-    AiPanelView ai_panel_;
     void ApplySidebarCollapse(bool animate);
     bool sidebar_peek_ = false;
     bool sidebar_peek_pinned_ = false;
@@ -1325,15 +1313,6 @@ private:
     std::array<HeaderSizeMotion, 8> header_size_motion_{};
     uint64_t splitter_motion_until_ = 0;
     uint64_t spring_ring_until_ = 0;        // NowMs: a spring-load ring is filling
-    // Settings > AI 助手 › 思考强度: the step slider's knob (ui_settings_assistant.cpp).
-    struct AsstThinkMotion {
-        float position = 0.0f, from = 0.0f;
-        int target = -1, stops = 0;
-        bool dragging = false;
-        uint64_t at = 0, until = 0, drawn = 0;   // NowMs
-    };
-    AsstThinkMotion asst_think_;
-    float AssistantThinkPosition(int stops, int chosen, float drag);
     // Set while drawing by motion whose state lives outside this class (the
     // sidebar, toolbar, column strip and details panel files); cleared at the
     // start of every frame. Rides the same frame pump as everything else.
@@ -1355,11 +1334,6 @@ private:
     };
     std::vector<PaintedSelection> painted_selections_;
     static std::vector<PaintedSelection> FrameSelections(const WindowViewModel& vm);
-    // Settings > AI 助手's EDIT fields as last drawn (SettingsAssistantField).
-    bool asst_drawn_ = false;
-    D2D1_RECT_F asst_fields_[kAsstFields]{};
-    D2D1_RECT_F asst_clip_{};
-    D2D1_COLOR_F asst_edit_back_{}, asst_edit_fore_{}, asst_edit_hint_{};
     std::array<std::vector<std::pair<int, D2D1_RECT_F>>, 8> drawn_rows_{};  // source, cell
     // Panes whose last frame drew tree guides: a hover moves the highlighted
     // line, which spans rows outside the two that changed.

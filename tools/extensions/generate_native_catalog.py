@@ -295,12 +295,7 @@ def outputs():
     })
     refreshed_names = ("pulse.ui", "pulse.ui.model", "pulse.ui.data", "pulse.directories", "pulse.context", "pulse.fileops", "pulse.ui.mount", "pulse.commands", "pulse.preview", "pulse.tasks", "pulse.staging", "pulse.settings.pages", "pulse.dialogs")
     catalog["interfaces"] = [item for item in catalog["interfaces"] if item["name"] not in refreshed_names] + [model, data, directories, context, fileops, mount, commands, preview, tasks, staging, settings_pages, dialogs]
-    from native_author_mcp import TOOLS
     catalog["authoring"] = {
-        "mcpServer": "tools/extensions/native_author_mcp.py",
-        "command": "python tools/extensions/native_author_mcp.py --workspace AUTHOR_WORKSPACE --sdk-root SDK_ROOT --pulse HOST",
-        "transport": "stdio JSON-RPC, initialize/tools/list/tools/call and notifications/cancelled",
-        "tools": copy.deepcopy(TOOLS),
         "buildEnvironment": "Windows x64 Visual Studio developer environment, CMake/Ninja, Python 3",
         "installStore": "AUTHOR_WORKSPACE/.pulse-author/extensions; daily Pulse store is not modified",
         "execution": "Build runs project CMake code; native install/run require allowNative=true. No automatic native execution from SDK discovery.",

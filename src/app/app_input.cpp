@@ -4,9 +4,6 @@
 #include "file_click_controller.h"
 #include "reopen_closed.h"
 #include "git_ui.h"
-#include "ai_settings_ui.h"
-#include "ai_assistant.h"
-#include "ai_assistant_settings.h"
 #include "folder_alias.h"
 #include "app_wall_hint.h"
 #include "arrival_select.h"
@@ -29,6 +26,7 @@
 #include "explorer_shortcuts.h"
 #include "window_overview_ui.h"
 #include "window_management_ui.h"
+#include "phone_link_ui.h"
 #include "window_arrange_ui.h"
 #include "app_updates.h"
 #include "app_internal.h"
@@ -1964,11 +1962,6 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         if (!s) return DefWindowProcW(hwnd, msg, wParam, lParam);
         int mx = GET_X_LPARAM(lParam);
         int my = GET_Y_LPARAM(lParam);
-        if (AiAssistantMouseMove(*s, mx, my)) {   // Pulse 助手 owns its panel
-            if (s->hoverRegion != 0 || s->hoverRow >= 0 || !s->tooltipText.empty())
-                HandleMouseLeave(s, hwnd, WM_MOUSELEAVE, 0, 0);
-            return 0;
-        }
         if (g_blank_deselect.armed && BlankDeselectMoved(g_blank_deselect.start, mx, my))
             g_blank_deselect = BlankDeselect{};   // a drag, not a click
         if (TryBlankWindowDrag(hwnd, wParam, mx, my)) return 0;  // blank chrome moves the window
@@ -2014,16 +2007,6 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 return 0;
             }
         }
-        // Settings > AI 助手 › 思考强度 knob held.
-        if (AssistantThinkDragging(*s)) {
-            if (!(wParam & MK_LBUTTON)) {
-                AssistantThinkDragEnd(*s);  // capture lost without WM_LBUTTONUP
-            } else {
-                AssistantThinkDrag(*s, mx);
-                return 0;
-            }
-        }
-
         // 系统右键菜单 preview item held: follow the pointer.
         if (SysCtxPreviewDragMove(*s, mx, my, wParam)) return 0;
 
@@ -2985,7 +2968,6 @@ LRESULT HandleMouseLeave(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         (void)lParam;
         if (s) {
             HoverPaneLayoutControls(*s, ui::HitTestResult{});
-            AiAssistantMouseLeave(*s);
             if (s->renderer.ReleaseTabWidths()) InvalidateRect(hwnd, nullptr, FALSE);
             s->sidebarScrollbarHot = false;
             s->settingsScrollbarHot = false;
@@ -3078,7 +3060,6 @@ LRESULT HandleLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARA
         int my = GET_Y_LPARAM(lParam);
         DismissSidebarPeekOutside(*s, mx, my);
         if (!s->workspaceRenameRoot.empty()) HideWorkspaceRenameOverlay(*s, true);
-        if (AiAssistantMouseDown(*s, mx, my)) return 0;   // Pulse 助手
         if (DismissPathEditorOutside(*s, mx, my)) return 0;  // chose a 别名 suggestion
         if (ClickFilterTagSuggestion(*s, mx, my)) return 0;  // the filter box's # completion
         s->fileClick.InterruptForPress();
@@ -3280,11 +3261,6 @@ LRESULT HandleLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARA
             HandleTagQueryRefine(*s, hit.index, (GetKeyState(VK_SHIFT) & 0x8000) != 0);
             return 0;
         }
-        if (hit.region == ui::HitTestResult::StatusBarAi) {   // outside the chain below: C1061
-            pulse::AiChipClicked(*s);
-            InvalidateRect(hwnd, nullptr, FALSE);
-            return 0;
-        }
         if (hit.region == ui::HitTestResult::DetailsPreview) {
             return 0;
         } else if (hit.region == ui::HitTestResult::ColumnDivider) {
@@ -3458,9 +3434,19 @@ LRESULT HandleLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARA
             }
         } else if (hit.region == ui::HitTestResult::ThemeToggle) {
             ToggleTheme(*s);
-        } else if (hit.region == ui::HitTestResult::WindowManageButton) {
+        } else if (hit.region == ui::HitTestResult::WindowManageButton
+#ifdef PULSE_WITH_PHONE_LINK
+                   || hit.region == ui::HitTestResult::PhoneLinkScore
+#endif
+        ) {
             POINT pt{mx - static_cast<LONG>(16.0f * s->scale), static_cast<LONG>(s->renderer.TitleBarHeight())};
             ClientToScreen(hwnd, &pt);
+#ifdef PULSE_WITH_PHONE_LINK
+            if (hit.region == ui::HitTestResult::PhoneLinkScore) {
+                PhoneLinkShowScore(*s, pt);
+                return 0;
+            }
+#endif
             ShowWindowManagementMenu(*s, pt);
         } else if (hit.region == ui::HitTestResult::SettingsButton) {
             // The button is settings' tab: it opens where you left off and
@@ -4199,11 +4185,6 @@ static bool HandlePaneHeaderBlankDoubleClick(AppState& s, const ui::HitTestResul
 LRESULT HandleLButtonDblClk(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (!s) return DefWindowProcW(hwnd, msg, wParam, lParam);
         s->fileClick.CancelRename();
-        // Pulse 助手: a double click is a second click on its buttons.
-        if (AiAssistantMouseOther(*s, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam))) {
-            AiAssistantMouseDown(*s, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
-            return 0;
-        }
         if (ColumnStripSwallowDoubleClick(*s)) {
             s->stripClickTick = 0;
             return 0;
@@ -4267,6 +4248,10 @@ LRESULT HandleLButtonDblClk(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPA
         // they sometimes needed two clicks.
         switch (hit.region) {
         case ui::HitTestResult::ThemeToggle:
+#ifdef PULSE_WITH_PHONE_LINK
+        case ui::HitTestResult::PhoneLinkScore:
+        case ui::HitTestResult::PhoneLinkSettings:
+#endif
         case ui::HitTestResult::WindowManageButton:
         case ui::HitTestResult::SettingsButton:
         case ui::HitTestResult::SidebarToggle:
@@ -4379,7 +4364,6 @@ LRESULT HandleLButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         if (const BlankDeselect armed = std::exchange(g_blank_deselect, BlankDeselect{});
             s && armed.armed && !BlankDeselectMoved(armed.start, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)))
             BlankClickDeselect(*s, POINT{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)}, armed.maximize);
-        if (s && AiAssistantMouseUp(*s, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam))) return 0;   // Pulse 助手
         if (s && ToolbarPinDragging()) {   // picker T3c
             EndToolbarPinDrag(*s, false);
             return 0;
@@ -4404,10 +4388,6 @@ LRESULT HandleLButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 s->settings.EndSlider();
                 if (GetCapture() == hwnd) ReleaseCapture();
                 InvalidateRect(hwnd, nullptr, FALSE);
-                return 0;
-            }
-            if (AssistantThinkDragEnd(*s)) {
-                if (GetCapture() == hwnd) ReleaseCapture();
                 return 0;
             }
             if (SysCtxPreviewDragEnd(*s, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam))) return 0;
@@ -4832,7 +4812,6 @@ LRESULT HandleCaptureChanged(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LP
 LRESULT HandleRButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (!s) return DefWindowProcW(hwnd, msg, wParam, lParam);
         if (!s->workspaceRenameRoot.empty()) HideWorkspaceRenameOverlay(*s, true);
-        if (AiAssistantMouseOther(*s, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam))) return 0;   // Pulse 助手
         DismissPathEditorOutside(*s, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
         if (s->filterEditing) HideFilterEditor(*s, true);
         s->blankClickTab = nullptr;
@@ -4875,10 +4854,6 @@ LRESULT HandleRButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
 LRESULT HandleRButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (!s) return DefWindowProcW(hwnd, msg, wParam, lParam);
-        if (AiAssistantMouseOther(*s, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam))) {   // Pulse 助手
-            AiAssistantContextMenu(*s, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
-            return 0;
-        }
         int mx = GET_X_LPARAM(lParam);
         int my = GET_Y_LPARAM(lParam);
         ui::WindowViewModel vm = BuildVm(*s);
@@ -4904,10 +4879,6 @@ LRESULT HandleRButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             return 0;
         }
         if (HandleFavoritesBarContextMenu(*s, hit, sp)) return 0;   // 收藏栏
-        if (hit.region == ui::HitTestResult::StatusBarAi) {   // ✦ AI: open, or its settings
-            AiChipContextMenu(*s, sp);
-            return 0;
-        }
         if (hit.region == ui::HitTestResult::ToolbarSort ||
             hit.region == ui::HitTestResult::ToolbarGroup ||
             hit.region == ui::HitTestResult::ToolbarGroupClear ||
@@ -5116,12 +5087,6 @@ LRESULT HandleMouseWheel(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         }
         if (!s) return DefWindowProcW(hwnd, msg, wParam, lParam);
         {
-            POINT wp{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-            ScreenToClient(hwnd, &wp);
-            if (AiAssistantWheel(*s, wp.x, wp.y, GET_WHEEL_DELTA_WPARAM(wParam), msg == WM_MOUSEHWHEEL))
-                return 0;   // Pulse 助手's conversation scrolls
-        }
-        {
             // 地址栏 out of edit mode: a path longer than the bar scrolls under
             // the wheel, and under a touchpad's sideways swipe.
             POINT ap{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
@@ -5304,9 +5269,6 @@ LRESULT HandleKeyDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         if (wParam == VK_ESCAPE && CancelColumnHeaderPress(*s)) return 0;
         if (wParam == VK_ESCAPE && DismissPaneLayoutControls(*s)) return 0;
         if (wParam == VK_ESCAPE && s->undoHistoryOpen) { s->undoHistoryOpen = false; InvalidateRect(hwnd, nullptr, FALSE); return 0; }
-        if (wParam == VK_ESCAPE && AiAssistantEscape(*s)) return 0;
-        if (AiAssistantSelectionKey(*s, wParam)) return 0;   // Pulse 助手: Ctrl+C / Ctrl+A on its text
-        if (AiAssistantMenuKey(*s, wParam)) return 0;   // the 思考强度 slider's keys   // Pulse 助手's model menu
         if (wParam == VK_ESCAPE && SysCtxPreviewDragCancel(*s)) return 0;
         if (wParam == VK_ESCAPE && CancelMarquee(*s)) {
             InvalidateRect(hwnd, nullptr, FALSE);
@@ -5458,10 +5420,6 @@ LRESULT HandleKeyDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             case A::DissolveFolder: DispatchMenuCommand(*s, app::CmdDissolveFolder); break;
             case A::None: break;
             }
-        } else if (ctrl && !shift && !alt && wParam == L'J') {
-            AiAssistantHotkey(*s);   // Pulse 助手: open + focus, focus, or collapse
-        } else if (ctrl && !shift && !alt && wParam == L'H') {
-            AiAssistantHistoryKey(*s);   // Pulse 助手 › 历史对话
         } else if (ctrl && !shift && !alt && wParam == L'B') {
             ToggleSidebarCollapsed(*s);
         } else if (ctrl && shift && !alt && wParam == L'B') {
@@ -5557,7 +5515,9 @@ LRESULT HandleKeyDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             }
         } else if (wParam == VK_SPACE) {
             // A hover card up: Space opens its file, not the selection.
-            if (!OpenHoverPreviewInQuickLook(*s)) ToggleQuickPreview(*s);
+            // Details panel waiting for Space: play there. Otherwise Quick Look.
+            if (!ToggleDetailsMedia(*s, (lParam & (1LL << 30)) != 0) &&
+                !OpenHoverPreviewInQuickLook(*s)) ToggleQuickPreview(*s);
         } else if (ctrl && shift && wParam == L'A') {
             DispatchMenuCommand(*s, app::CmdSelectWildcard);
         } else if (ctrl && wParam == L'A') {

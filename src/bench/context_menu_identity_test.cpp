@@ -173,7 +173,7 @@ int wmain() {
         bool new_surfaces = true;
         for (int i = 22; i < app::kBuiltinMenuItemCount; ++i) {
             const auto item = static_cast<BuiltinMenuItem>(i);
-            const bool background = item == BuiltinMenuItem::FindDuplicates || item == BuiltinMenuItem::AiOrganizeHere ||
+            const bool background = item == BuiltinMenuItem::FindDuplicates ||
                 item == BuiltinMenuItem::NewTemplates || item == BuiltinMenuItem::Git || item == BuiltinMenuItem::ConnectServer;
             const bool shared = item == BuiltinMenuItem::MapNetworkDrive;
             new_surfaces &= (std::find(item_surface.begin(), item_surface.end(), item) != item_surface.end()) == !background;

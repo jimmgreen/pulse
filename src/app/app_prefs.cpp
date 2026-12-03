@@ -98,6 +98,11 @@ void AppPrefs::ResetToDefaults() {
     close_tab_on_double_click = false;
     confirm_recycle_delete = false;
     start_in_tray = false;
+#ifdef PULSE_WITH_PHONE_LINK
+    phone_link_enabled = false;
+    phone_link_at_sign_in = true;
+    phone_link_existing_state.clear();
+#endif
     lan_discovery = true;
     network_recent_enabled = true;
     show_hidden_shares = false;
@@ -134,6 +139,7 @@ void AppPrefs::ResetToDefaults() {
     preview_remember_size = true;
     preview_rect_x = preview_rect_y = preview_rect_w = preview_rect_h = 0;
     preview_space_closes = true;
+    details_autoplay = true;
     preview_loop = kPreviewLoopAnimations;
     hold_preview_ms = 0;
     preview_key_hint_left = 3;
@@ -292,6 +298,13 @@ std::wstring AppPrefs::ToJson() const {
     out += confirm_recycle_delete ? L"true" : L"false";
     out += L",\n  \"start_in_tray\":";
     out += start_in_tray ? L"true" : L"false";
+#ifdef PULSE_WITH_PHONE_LINK
+    out += phone_link_enabled ? L",\n  \"phone_link_enabled\":true" : L",\n  \"phone_link_enabled\":false";
+    out += phone_link_at_sign_in ? L",\n  \"phone_link_at_sign_in\":true" : L",\n  \"phone_link_at_sign_in\":false";
+    std::wstring escaped_phone_state;
+    pulse::json::Escape(phone_link_existing_state, escaped_phone_state);
+    out += L",\n  \"phone_link_existing_state\":\"" + escaped_phone_state + L"\"";
+#endif
     out += L",\n  \"lan_discovery\":";
     out += lan_discovery ? L"true" : L"false";
     out += L",\n  \"network_recent_enabled\":";
@@ -355,6 +368,8 @@ std::wstring AppPrefs::ToJson() const {
     out += L",\n  \"preview_rect_h\":" + std::to_wstring((std::max)(0, preview_rect_h));
     out += L",\n  \"preview_space_closes\":";
     out += preview_space_closes ? L"true" : L"false";
+    out += L",\n  \"details_autoplay\":";
+    out += details_autoplay ? L"true" : L"false";
     out += L",\n  \"preview_loop\":" + std::to_wstring(NormalizePreviewLoop(preview_loop));
     out += L",\n  \"hold_preview_ms\":" + std::to_wstring(NormalizeHoldPreview(hold_preview_ms));
     out += L",\n  \"preview_key_hint_left\":" + std::to_wstring(std::clamp(preview_key_hint_left, 0, 3));
@@ -615,6 +630,11 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     close_tab_on_double_click = pulse::json::ExtractBool(json, L"close_tab_on_double_click", false);
     confirm_recycle_delete = pulse::json::ExtractBool(json, L"confirm_recycle_delete", false);
     start_in_tray = pulse::json::ExtractBool(json, L"start_in_tray", false);
+#ifdef PULSE_WITH_PHONE_LINK
+    phone_link_enabled = pulse::json::ExtractBool(json, L"phone_link_enabled", false);
+    phone_link_at_sign_in = pulse::json::ExtractBool(json, L"phone_link_at_sign_in", true);
+    phone_link_existing_state = pulse::json::ExtractString(json, L"phone_link_existing_state");
+#endif
     lan_discovery = pulse::json::ExtractBool(json, L"lan_discovery", true);
     network_recent_enabled = pulse::json::ExtractBool(json, L"network_recent_enabled", true);
     show_hidden_shares = pulse::json::ExtractBool(json, L"show_hidden_shares", false);
@@ -663,6 +683,7 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     preview_rect_w = (std::max)(0, pulse::json::ExtractInt(json, L"preview_rect_w", 0));
     preview_rect_h = (std::max)(0, pulse::json::ExtractInt(json, L"preview_rect_h", 0));
     preview_space_closes = pulse::json::ExtractBool(json, L"preview_space_closes", true);
+    details_autoplay = pulse::json::ExtractBool(json, L"details_autoplay", true);
     preview_loop = NormalizePreviewLoop(pulse::json::ExtractInt(json, L"preview_loop", kPreviewLoopAnimations));
     hold_preview_ms = NormalizeHoldPreview(pulse::json::ExtractInt(json, L"hold_preview_ms", 0));
     preview_key_hint_left = std::clamp(pulse::json::ExtractInt(json, L"preview_key_hint_left", 3), 0, 3);

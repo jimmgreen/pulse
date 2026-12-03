@@ -405,7 +405,7 @@ void QuickPreviewWindow::BeginVideo() {
     if (safe_mode_ || OfflinePlaceholder() || (item_.attrs & FILE_ATTRIBUTE_DIRECTORY) ||
         !VideoPreview::Supports(item_.path) || native_preview_.Available(owner_, item_.path)) return;
     handler_.Reset();
-    video_.Open(hwnd_, item_.path);
+    video_.Open(hwnd_, item_.path, false, embedded_ && !options_.details_autoplay);
     ffmpeg_noted_ = false;
     playback_rate_ = 1.0f;
     playback_note_until_ = 0;
@@ -464,6 +464,15 @@ void QuickPreviewWindow::TogglePlayback() {
         }
     }
     InvalidateRect(hwnd_, nullptr, FALSE);
+}
+bool QuickPreviewWindow::ToggleEmbeddedMedia() {
+    if (!embedded_ || !visible() || !video_.active()) return false;
+    const auto state = video_.Snapshot();
+    if (FAILED(state.error) || (!state.ready && !state.opening)) return false;
+    // Still opening: Space asks it to play once it is ready.
+    if (state.ready) TogglePlayback();
+    else video_.Play(true);
+    return true;
 }
 void QuickPreviewWindow::StepPlayback(int direction) {
     const uint32_t base_frame = playback_scrub_pending_

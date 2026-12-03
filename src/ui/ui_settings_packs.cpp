@@ -274,6 +274,12 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
     choice_row(lay.loop_row, lay.loop_choice, 3, std::clamp(vm.settings_preview_loop, 0, 2),
                PackAction::LoopAnimations, L"\xE8EE", pack_text::LoopTitle(), pack_text::LoopDesc(),
                &pack_text::LoopChoice);
+    if (lay.details_autoplay_row.bottom > lay.details_autoplay_row.top) {
+        card(lay.details_autoplay_row);
+        hover_row(lay.details_autoplay_row, PackAction::DetailsAutoplay);
+        setting(lay.details_autoplay_row, L"\xE768", pack_text::AutoplayTitle(), pack_text::AutoplayDesc());
+        toggle(row_switch(lay.details_autoplay_row), vm.settings_details_autoplay, PackAction::DetailsAutoplay);
+    }
 
     text(pack_text::FormatsSection(), lay.preview_section);
     card(lay.preview_group);
@@ -499,19 +505,6 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
                    false, false, false, false, false, 0.0f, pack_text::ComingSoon(),
                    PackAction::ContentInstall, PackAction::ContentInstall, PackAction::ContentInstall,
                    kNone, lay.pack_ocr_update, std::wstring{}, PackAction::ContentInstall});
-    }
-
-    // AI: the AI pack; its download shows here (progress bar), not in a toast.
-    text(pack_text::AiSection(), lay.pack_ai_section);
-    {
-        static const std::wstring kNone;
-        const PackAction action = pack_text::AiAction(vm);
-        draw_card({lay.pack_ai_card, lay.pack_ai_badge, lay.pack_ai_enable, lay.pack_ai_primary,
-                   lay.pack_ai_notice, L"\xE99A",
-                   pack_text::AiTitle(), pack_text::AiDesc(), pack_text::AiMeta(), pack_text::AiBadge(vm),
-                   false, false, pack_text::AiUsable(vm), vm.settings_ai_pack_installing,
-                   pack_text::AiAvailable(vm), vm.settings_ai_pack_progress, pack_text::AiPrimary(vm),
-                   action, action, action, kNone, lay.pack_ai_update, std::wstring{}, action});
     }
 
     card(lay.pack_source_group);

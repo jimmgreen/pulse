@@ -20,7 +20,6 @@ struct AppState;
 namespace pulse::app::actions {
 
 // The palette's command ids, clear of every MenuCmd range and kCmdGit*.
-inline constexpr int kPaletteAskAssistant = 39991;  // 交给 Pulse 助手
 inline constexpr int kPaletteCmdBase = 40000;       // + action * stride + choice + 1
 inline constexpr int kPaletteStride = 32;
 inline constexpr int kPaletteMaxActions = 512;
@@ -45,8 +44,7 @@ struct ActionView {
     // Non-empty: pick one. A row with a command runs that menu command; a
     // row with command 0 runs RunAction(index, its position).
     std::vector<ui::FluentMenuItem> choices;
-    // False: the assistant's only (it takes arguments the palette has no
-    // field for, and another row already does it by hand).
+    // False: not offered in the palette (another row already does it).
     bool palette = true;
 };
 

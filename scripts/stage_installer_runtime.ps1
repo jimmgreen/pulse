@@ -23,7 +23,9 @@ Get-ChildItem -LiteralPath $crt.FullName -Filter '*.dll' -File | ForEach-Object 
 }
 $pending = [Collections.Generic.Queue[string]]::new()
 . "$PSScriptRoot/release_payload.ps1"
-foreach ($binary in $PulseReleasePayload) {
+$payload = $PulseReleasePayload
+if (Test-PulsePhoneLinkPayload $BuildDir) { $payload += 'Pulse.Link.exe' }
+foreach ($binary in $payload) {
     $pending.Enqueue((Join-Path $BuildDir $binary))
 }
 $required = @{}

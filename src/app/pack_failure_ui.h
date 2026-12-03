@@ -1,4 +1,4 @@
-// pack_failure_ui.h - The corner card of a failed AI / content pack install:
+// pack_failure_ui.h - The corner card of a failed content pack install:
 // why it failed in words, and the next step as buttons (网络: 重试 / 下载源设置,
 // 不匹配: 检查更新 / 查看详情, 写入失败: 打开文件夹 / 重试).
 #pragma once
@@ -8,7 +8,7 @@
 namespace pulse {
 struct AppState;
 
-enum class FailedPack : uint8_t { Ai, Content };
+enum class FailedPack : uint8_t { Content };
 
 void ShowPackFailure(AppState& s, FailedPack pack, app::PackFailure failure, DWORD error);
 

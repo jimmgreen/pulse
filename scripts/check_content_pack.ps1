@@ -3,12 +3,11 @@
 # this version, exactly the pack executables, every LZMS asset with the pinned
 # size and SHA-256. With -BuildDir, the executables there must be the very
 # files the catalog pins - signing after the catalog was generated fails here.
-# -Key content (default): content search; -Key ai: the AI pack.
 param(
     [Parameter(Mandatory = $true)]
     [string]$PackDir,
     [string]$BuildDir,
-    [ValidateSet('content', 'ai')]
+    [ValidateSet('content')]
     [string]$Key = 'content'
 )
 
@@ -16,8 +15,8 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 . "$PSScriptRoot/release_payload.ps1"
 $version = (Get-Content -LiteralPath (Join-Path $repo 'version.txt') -TotalCount 1).Trim()
-$label = if ($Key -eq 'ai') { 'AI pack' } else { 'Content pack' }
-$executables = if ($Key -eq 'ai') { $PulseAiPackExecutables } else { $PulseContentPackExecutables }
+$label = 'Content pack'
+$executables = $PulseContentPackExecutables
 $manifestPath = Join-Path $PackDir "$Key-pack-assets.json"
 if (-not (Test-Path -LiteralPath $manifestPath)) { throw "Missing $label manifest: $manifestPath" }
 $pack = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json

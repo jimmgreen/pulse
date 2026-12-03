@@ -18,7 +18,7 @@
 #include "tag_query.h"
 #include "network_connect.h"
 #include "app_network_page.h"
-#include "ai_cleanup_scan.h"
+#include "scan_list.h"
 #include "dup_finder.h"
 #include "../fs/bitlocker_volume.h"
 #include "../fs/device_path.h"
@@ -1179,14 +1179,14 @@ void LoadVirtualView(AppState& s, app::Tab& tab, const std::wstring& path, PathL
         return;
     }
     if (kind == L"ai-list") {
-        // The assistant's 查看 on a cleanup category: its files with their
+        // A scan result list (duplicates): its files with their
         // reasons; the ones still checked on the card open selected.
         std::wstring title;
-        std::vector<app::ai::AiListRow> rows;
+        std::vector<app::scan::ListRow> rows;
         auto entries = std::make_shared<std::vector<fs::DirEntry>>();
         std::vector<int> picked;
         bool grouped = false;
-        if (app::ai::GetAiList(static_cast<uint32_t>(wcstoul(rest.c_str(), nullptr, 10)), title, rows)) {
+        if (app::scan::GetList(static_cast<uint32_t>(wcstoul(rest.c_str(), nullptr, 10)), title, rows)) {
             for (const auto& row : rows) {
                 // Moved to the Recycle Bin (or elsewhere) since the scan.
                 if (GetFileAttributesW(row.path.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
@@ -1210,7 +1210,7 @@ void LoadVirtualView(AppState& s, app::Tab& tab, const std::wstring& path, PathL
             }
         }
         tab.virtual_title = title.empty() ? l10n::Get(l10n::StringId::AiClListTitle) : title;
-        tab.virtual_type_column = app::ai::AiListColumn(static_cast<uint32_t>(wcstoul(rest.c_str(), nullptr, 10)));
+        tab.virtual_type_column = app::scan::ListColumn(static_cast<uint32_t>(wcstoul(rest.c_str(), nullptr, 10)));
         tab.view_mode = ui::ViewMode::Details;
         tab.group_by = grouped ? static_cast<int>(app::GroupBy::AiDup) : 0;
         tab.ClearSelection();

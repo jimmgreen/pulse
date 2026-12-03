@@ -128,7 +128,6 @@ int SettingsController::PageFromName(std::wstring_view name) noexcept {
     if (name == L"duplicates") return 4;
     if (name == L"preview") return 5;
     if (name == L"packs") return 8;
-    if (name == L"ai") return ui::kSettingsPageAi;   // 增强包 > AI 与 MCP
     if (name == L"system-menu") return 6;
     if (name == L"shortcuts") return 7;
     if (name == L"files") return 9;
@@ -136,7 +135,9 @@ int SettingsController::PageFromName(std::wstring_view name) noexcept {
     if (name == L"system") return 11;
     if (name == L"file-ops") return 12;
     if (name == L"native-extensions") return ui::kSettingsPageNativeExtensions;
-    if (name == L"assistant") return ui::kSettingsPageAssistant;
+#ifdef PULSE_WITH_PHONE_LINK
+    if (name == L"phone-link") return ui::kSettingsPagePhoneLink;
+#endif
     return 0;
 }
 
@@ -147,21 +148,22 @@ const wchar_t* SettingsController::PageName(int page) noexcept {
     if (page == 4) return L"duplicates";
     if (page == 5) return L"preview";
     if (page == 8) return L"packs";
-    if (page == ui::kSettingsPageAi) return L"ai";
     if (page == 6) return L"system-menu";
     if (page == 7) return L"shortcuts";
     if (page == 9) return L"files";
     if (page == 10) return L"tabs";
     if (page == 11) return L"system";
     if (page == 12) return L"file-ops";
-    if (page == ui::kSettingsPageAssistant) return L"assistant";
     if (page == ui::kSettingsPageNativeExtensions) return L"native-extensions";
+#ifdef PULSE_WITH_PHONE_LINK
+    if (page == ui::kSettingsPagePhoneLink) return L"phone-link";
+#endif
     return L"general";
 }
 
 void SettingsController::SelectPage(int page) noexcept {
     CancelGlobalSearchHotkeyCapture();
-    page_ = std::clamp(page, 0, ui::kSettingsPageNativeExtensions);
+    page_ = std::clamp(page, 0, ui::kSettingsPageMax);
     scroll_ = 0.0f;
     packs_checked_ = 0;  // re-read the packs when their page opens
 }
@@ -1003,6 +1005,12 @@ void SettingsController::TogglePreviewRememberSize() {
     prefs_->preview_remember_size = !prefs_->preview_remember_size;
     if (!prefs_->preview_remember_size)
         prefs_->preview_rect_x = prefs_->preview_rect_y = prefs_->preview_rect_w = prefs_->preview_rect_h = 0;
+    SaveAndApply(SettingsEffect::None);
+}
+
+void SettingsController::ToggleDetailsAutoplay() {
+    if (!prefs_) return;
+    prefs_->details_autoplay = !prefs_->details_autoplay;
     SaveAndApply(SettingsEffect::None);
 }
 

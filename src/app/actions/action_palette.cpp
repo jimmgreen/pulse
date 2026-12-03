@@ -80,7 +80,6 @@ constexpr std::pair<std::string_view, std::string_view> kCommon[] = {
 constexpr size_t kMaxUsed = 5;
 constexpr size_t kMaxMixed = 3;
 constexpr size_t kMaxRows = 40;
-constexpr size_t kMaxAskChars = 40;
 
 ui::FluentMenuItem Heading(std::wstring text) {
     ui::FluentMenuItem row;
@@ -193,19 +192,7 @@ std::vector<ui::FluentMenuItem> PaletteRows(const std::vector<ActionView>& views
         ui::FluentMenuItem none;
         none.text = Text(I::ActPalNoCommand);
         none.enabled = false;
-        none.separator_after = true;
         rows.push_back(std::move(none));
-        std::wstring said(typed);
-        if (said.size() > kMaxAskChars) said = said.substr(0, kMaxAskChars) + L"\x2026";
-        ui::FluentMenuItem ask;
-        ask.command = kPaletteAskAssistant;
-        ask.text = Text(I::ActPalAskAssistant);
-        const size_t at = ask.text.find(L"%s");
-        if (at != std::wstring::npos) ask.text.replace(at, 2, said);
-        ask.glyph = ui::command_icons::kGlyphSparkle;
-        ask.accent_glyph = true;
-        ask.shortcut = ShownShortcut(L"Ctrl+J");
-        rows.push_back(std::move(ask));
         return rows;
     }
 

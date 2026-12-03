@@ -9,7 +9,6 @@
 #include "../ui/file_operation_dialog.h"
 #include "../ui/ui_renderer.h"
 #include "../ui/batch_rename_dialog.h"
-#include "../ui/ai_list_overlay.h"
 #include "../ui/quick_preview_window.h"
 #include "../ui/typography.h"
 #include "../ui/color_picker.h"
@@ -22,10 +21,6 @@
 #include "session.h"
 #include "context_menu.h"
 #include "batch_rename.h"
-#include "ai_assistant_chat.h"
-#include "ai_model_key.h"
-#include "ai_model_stream.h"
-#include "ai_providers.h"
 #include "link_resolve.h"
 #include "locked_item_prompt.h"
 #include "selection_caps.h"
@@ -1279,9 +1274,7 @@ static void ShowBatchRenameDone(AppState& s) {
     // A failure is reported by the operations UI; the rows that did change
     // still come back with the list refresh.
     if (!note.success || !s.hwnd) return;
-    // The renamed rows flash in place; the status bar's undo chip offers the
-    // step back, so no capsule repeats it.
-    AiListFlashRows(note.folder, note.names);
+    // The status bar's undo chip offers the step back, so no capsule repeats it.
     InvalidateRect(s.hwnd, nullptr, FALSE);
 }
 
@@ -1293,96 +1286,12 @@ void NoteBatchRenameFinished(AppState& s, const ops::FinishedTask& done) {
     if (!it->second.dialog_open) ShowBatchRenameDone(s);   // else when it closes
 }
 
-// 一句话生成步骤: one streamed request to the assistant's model service.
-class BatchRenameAiRequest : public ui::BatchRenameAiTask {
-public:
-    explicit BatchRenameAiRequest(std::shared_ptr<app::ai::ModelStream> stream) : stream_(std::move(stream)) {}
-    ~BatchRenameAiRequest() override { if (stream_) stream_->Cancel(); }
-
-    bool Poll(std::string& reply, std::wstring& error) override {
-        std::vector<app::ai::ModelEvent> events;
-        stream_->Drain(events);
-        for (auto& e : events) {
-            switch (e.kind) {
-            case app::ai::ModelEvent::Kind::Content: text_ += e.text; break;
-            case app::ai::ModelEvent::Kind::Finished:
-                reply = e.content.empty() ? text_ : e.content;
-                return true;
-            case app::ai::ModelEvent::Kind::Failed:
-                error = Reason(e);
-                return true;
-            default: break;
-            }
-        }
-        if (stream_->Ended()) { error = l10n::Get(l10n::StringId::BrAiErrNetwork); return true; }
-        return false;
-    }
-    void Cancel() override { stream_->Cancel(); }
-
-private:
-    static std::wstring Reason(const app::ai::ModelEvent& e) {
-        switch (e.http_status) {
-        case 0: return l10n::Get(l10n::StringId::BrAiErrNetwork);
-        case 401: case 403: return l10n::Get(l10n::StringId::BrAiErrKey);
-        case 402: return l10n::Get(l10n::StringId::BrAiErrBalance);
-        case 429: case 500: case 502: case 503: return l10n::Get(l10n::StringId::BrAiErrBusy);
-        default: {
-            wchar_t buf[128]{};
-            _snwprintf_s(buf, _TRUNCATE, l10n::Get(l10n::StringId::BrAiErrHttp).c_str(), e.http_status);
-            return buf;
-        }
-        }
-    }
-    std::shared_ptr<app::ai::ModelStream> stream_;
-    std::string text_;
-};
-
 static size_t SubmitBatchRename(AppState& s, const std::vector<std::wstring>& paths, app::Tab* select_in,
                                 const app::rename::Preset* preset = nullptr) {
     if (paths.size() < 2) return 0;
     ui::BatchRenameDialogOptions options;
     if (preset) options.preset = *preset;
     size_t renamed = 0;
-    // The assistant's connection and model (ids shown and sent as listed).
-    if (AiAgentConnected()) {
-        options.ai_model = AiChatModelId(s);
-        options.ai_start = [](const std::string& body, std::wstring& error) -> std::shared_ptr<ui::BatchRenameAiTask> {
-            std::wstring key;
-            if (!app::ai::LoadModelKey(key)) { error = l10n::Get(l10n::StringId::BrAiNoConn); return nullptr; }
-            app::ai::ModelEndpoint endpoint;
-            endpoint.base_url = AiAgentBaseUrl();
-            endpoint.key = std::move(key);
-            auto stream = app::ai::ModelStream::Start(std::move(endpoint),
-                                                      app::ai::WithoutThinking(app::ai::CurrentProvider(), body));
-            if (!stream) { error = l10n::Get(l10n::StringId::BrAiErrNetwork); return nullptr; }
-            return std::make_shared<BatchRenameAiRequest>(std::move(stream));
-        };
-        options.ai_provider = app::ai::ProviderName(app::ai::CurrentProvider());
-    }
-    // 按内容命名: text through the content-search reader (PDF and Office in
-    // the sandboxed parser), never the file itself.
-    options.can_read = [](const std::wstring& ext) { return index::IsIndexedContentExtension(ext); };
-    options.read_texts = [](const std::vector<std::wstring>& paths, size_t max_chars,
-                            const std::function<bool()>& cancelled, const std::function<void(size_t, std::wstring)>& done) {
-        index::DocumentReadSession session;   // one warm parser for the whole pass
-        for (size_t i = 0; i < paths.size(); ++i) {
-            if (cancelled()) return;
-            const std::wstring& path = paths[i];
-            const size_t dot = path.find_last_of(L".\\/");
-            const std::wstring ext = dot != std::wstring::npos && path[dot] == L'.' ? path.substr(dot) : std::wstring();
-            // Documents: the reader's own size limit; plain text: 16 MB.
-            const uint64_t cap = index::IsExtractedDocumentExtension(ext) ? UINT64_MAX : (16ull << 20);
-            std::wstring text;
-            uint64_t bytes = 0;
-            DWORD error = 0;
-            if (!index::ReadSearchableDocument(path, cap, text, bytes, &error, text::Encoding::Auto, cancelled)) text.clear();
-            if (text.size() > max_chars * 2) {
-                text.resize(max_chars * 2);
-                if (text.back() >= 0xD800 && text.back() <= 0xDBFF) text.pop_back();
-            }
-            done(i, std::move(text));
-        }
-    };
     options.execute = [&s, select_in, &renamed](const std::vector<app::BatchRenameItem>& items) -> uint64_t {
         ops::OpRequest req;
         req.type = ops::OpType::BatchRename;
@@ -1524,16 +1433,6 @@ void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
                 s.hwnd, *conflict, s.darkMode, s.accentColor);
             s.ops.ResolveConflict(conflict->token, result.choice, result.apply_to_all);
         }
-    }
-
-    // A failure inside the assistant's task: the panel asks instead.
-    if (!status.active && status.phase == ops::OpPhase::Failed && status.task_id != 0 &&
-        status.task_id != s.lockPromptTaskId && AiAssistantOwnsTask(status.task_id)) {
-        s.lockPromptTaskId = status.task_id;
-        s.operationDismissedTaskId = status.task_id;
-        s.operationPinnedByUser = false;
-        HideOperationWindow(s);
-        return;
     }
 
     // Failed on an item other processes hold: name them and offer the retry

@@ -304,7 +304,7 @@ LRESULT CALLBACK VideoPreview::VideoProc(HWND hwnd, UINT message, WPARAM wparam,
     return DefWindowProcW(hwnd, message, wparam, lparam);
 }
 
-void VideoPreview::Open(HWND owner, const std::wstring& path, bool card) {
+void VideoPreview::Open(HWND owner, const std::wstring& path, bool card, bool paused) {
     Reset();
     auto lease = VideoWorkerBudget().TryAcquire();
     if (!lease) {
@@ -332,6 +332,7 @@ void VideoPreview::Open(HWND owner, const std::wstring& path, bool card) {
     state_->path = path;
     state_->child = child_;
     state_->card = card;
+    state_->playing = !paused;   // before the thread starts: not a blip of sound
     if (card) state_->snapshot.muted = true;
     if (!child_) { state_->snapshot.error = HRESULT_FROM_WIN32(GetLastError()); state_->finished = true; state_->released.set_value(); return; }
     SetWindowLongPtrW(child_, GWLP_USERDATA,
@@ -613,6 +614,10 @@ void VideoPreview::Run(std::shared_ptr<Shared> state, std::wstring path) {
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
     bool switch_backend = false;
     bool logged_ready = false;
+    bool cued = false;   // opened paused: the first frame was asked for
+    bool cueing = false; // ... and has not come yet
+    SIZE cue_size{};     // the video window must be shown and keep its size first
+    ULONGLONG cue_since = 0, cue_repaint_until = 0;
     int64_t last_position = -1;
     ULONGLONG last_progress = GetTickCount64(), last_stall = last_progress;
     while (SUCCEEDED(hr) && player && !state->stop.load()) {
@@ -621,6 +626,8 @@ void VideoPreview::Run(std::shared_ptr<Shared> state, std::wstring path) {
                 if (!ready || event.type == MFP_EVENT_TYPE_ERROR) { hr = event.error; fail(hr); break; }
                 busy = false;
                 positioning = false;
+                // No first frame to show: not the user's request, and Play still works.
+                if (std::exchange(cueing, false)) continue;
                 operation_error = true;
                 std::lock_guard lock(state->mutex);
                 diagnostics::runtime::Event("playback_control_error", {{"session", state->session}, {"hr", static_cast<uint32_t>(event.error)}}, diagnostics::runtime::Level::Warning);
@@ -699,7 +706,11 @@ void VideoPreview::Run(std::shared_ptr<Shared> state, std::wstring path) {
                 state->steps = 0;
                 break;
             }
-            case MFP_EVENT_TYPE_FRAME_STEP: ++stepped; busy = false; break;
+            case MFP_EVENT_TYPE_FRAME_STEP:
+                if (!std::exchange(cueing, false)) ++stepped;
+                else cue_repaint_until = GetTickCount64() + 400;
+                busy = false;
+                break;
             case MFP_EVENT_TYPE_POSITION_SET:
                 ended = false; stepped = 0; busy = false; positioning = false; break;
             case MFP_EVENT_TYPE_PLAY: ended = false; stepped = 0; busy = false; break;
@@ -814,6 +825,22 @@ void VideoPreview::Run(std::shared_ptr<Shared> state, std::wstring path) {
                 control = player->FrameStep(); issued = true;
             } else if (want_play && actual != MFP_MEDIAPLAYER_STATE_PLAYING) {
                 control = player->Play(); issued = true;
+            } else if (!want_play && !cued && actual == MFP_MEDIAPLAYER_STATE_STOPPED && !ended) {
+                // A stopped player draws nothing (and cannot be paused): one step shows the first frame.
+                // Before the window has its final shape the frame would keep the wrong one.
+                RECT area{};
+                GetClientRect(state->child, &area);
+                const ULONGLONG shown_at = GetTickCount64();
+                if (IsAudio(path)) {
+                    cued = true;
+                } else if (!IsWindowVisible(state->child) || area.right <= 1 || area.bottom <= 1 ||
+                           area.right != cue_size.cx || area.bottom != cue_size.cy) {
+                    cue_size = SIZE{area.right, area.bottom};
+                    cue_since = shown_at;
+                } else if (shown_at - cue_since >= 90) {
+                    cued = true;
+                    cueing = issued = SUCCEEDED(player->FrameStep());
+                }
             }
             if (issued && SUCCEEDED(control)) {
                 busy = true;
@@ -881,7 +908,7 @@ void VideoPreview::Run(std::shared_ptr<Shared> state, std::wstring path) {
             }
         }
         // Repaint paused frames as well after exposure/resize; no provider calls on UI.
-        if (ready && state->repaint.exchange(false)) player->UpdateVideo();
+        if (ready && (state->repaint.exchange(false) || GetTickCount64() < cue_repaint_until)) player->UpdateVideo();
         std::this_thread::sleep_for(std::chrono::milliseconds(30));
     }
     if (player) player->Shutdown();

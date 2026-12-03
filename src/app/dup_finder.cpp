@@ -1,9 +1,9 @@
-// dup_finder.cpp - 查找重复文件 in a tab (task 46, scenes ②-⑤). The scan is flow E's (ai_dup_scan.h) on a worker; everything
+// dup_finder.cpp - 查找重复文件 in a tab (task 46, scenes ②-⑤). The scan is flow E's (dup_scan.h) on a worker; everything
 // else runs on the UI thread of the window that started it.
 #include "dup_finder.h"
 
-#include "ai_cleanup_scan.h"
-#include "ai_dup_scan.h"
+#include "scan_list.h"
+#include "dup_scan.h"
 #include "app_internal.h"
 #include "app_messages.h"
 #include "app_model.h"
@@ -27,7 +27,7 @@ namespace pulse::app::dup {
 namespace {
 
 using I = l10n::StringId;
-namespace ai = app::ai;
+namespace scan = app::scan;
 
 std::wstring Text(I id) { return l10n::Get(id); }
 
@@ -92,8 +92,8 @@ FILETIME Ft(uint64_t ticks) { return FILETIME{static_cast<DWORD>(ticks), static_
 // ------------------------------------------------------------- sessions --
 
 struct Work {
-    ai::DupScan scan;
-    ai::DupProgress progress;
+    scan::DupScan scan;
+    scan::DupProgress progress;
     std::atomic<bool> cancel{false}, done{false};
     uint64_t min_bytes = kDefaultMinBytes;
 };
@@ -102,7 +102,7 @@ struct Work {
 // the same bytes (the ops guard is all or nothing, so changed groups drop out
 // here, as in flow E).
 struct Check {
-    std::vector<ai::DupGroup> groups;
+    std::vector<scan::DupGroup> groups;
     std::vector<char> ok;
     std::atomic<bool> cancel{false}, done{false};
 };
@@ -128,7 +128,7 @@ struct Session {
     std::wstring skipped_name;
     // Files gone since the scan (recycled, deleted, moved): back in their
     // group if they come back (撤销).
-    std::vector<std::pair<size_t, ai::DupFile>> gone;
+    std::vector<std::pair<size_t, scan::DupFile>> gone;
     bool emptied = false;                   // had groups, none left: 没有重复文件了
 };
 
@@ -161,13 +161,13 @@ bool TabExists(AppState& s, const std::wstring& path) {
 
 // ------------------------------------------------------------- the list --
 
-std::wstring GroupName(const ai::DupGroup& g) {
-    for (const ai::DupFile& f : g.files)
+std::wstring GroupName(const scan::DupGroup& g) {
+    for (const scan::DupFile& f : g.files)
         if (f.clean) return Leaf(f.path);
     return g.files.empty() ? std::wstring() : Leaf(g.files[0].path);
 }
 
-size_t Keeper(const ai::DupGroup& g) {
+size_t Keeper(const scan::DupGroup& g) {
     for (size_t i = 0; i < g.files.size(); ++i)
         if (g.files[i].keep) return i;
     return 0;
@@ -191,8 +191,8 @@ std::wstring NameMark(const std::wstring& path) {
 }
 
 // 工作\2026 Q3: the keeper's folder under its root (the root's name at the top).
-std::wstring RelDir(const Session& x, const ai::DupFile& f) {
-    const ai::DupScan& scan = x.work->scan;
+std::wstring RelDir(const Session& x, const scan::DupFile& f) {
+    const scan::DupScan& scan = x.work->scan;
     const std::wstring label = f.root < x.labels.size() ? x.labels[f.root] : std::wstring();
     if (f.root >= scan.roots.size()) return label;
     const std::wstring& root = scan.roots[f.root].path;
@@ -203,11 +203,11 @@ std::wstring RelDir(const Session& x, const ai::DupFile& f) {
     return rest.empty() ? label : rest;
 }
 
-std::wstring WhyText(const Session& x, const ai::DupGroup& g) {
-    using W = ai::DupWhy;
+std::wstring WhyText(const Session& x, const scan::DupGroup& g) {
+    using W = scan::DupWhy;
     if (g.files.empty()) return {};
     if (g.both) return Fill(Text(I::DupFWhyBoth), L"{n}", Int(g.Kept()));
-    const ai::DupFile& k = g.files[Keeper(g)];
+    const scan::DupFile& k = g.files[Keeper(g)];
     std::wstring out = Text(I::DupFWhyPre) + L" ";
     switch (g.why) {
     case W::Organized:
@@ -222,7 +222,7 @@ std::wstring WhyText(const Session& x, const ai::DupGroup& g) {
         return out + Text(I::DupFWhyPicked);
     default: {
         bool same_name = true;
-        for (const ai::DupFile& f : g.files)
+        for (const scan::DupFile& f : g.files)
             if (_wcsicmp(Leaf(f.path).c_str(), Leaf(k.path).c_str()) != 0) same_name = false;
         return out + Text(g.why == W::Newest ? I::DupFWhy3New : I::DupFWhy3) + L" \u00B7 " +
                (same_name ? DateText(k.mtime) : Text(I::DupFWhySameBytes));
@@ -238,7 +238,7 @@ struct Totals {
 Totals Count(const Session& x) {
     Totals t;
     if (!x.finished) return t;
-    for (const ai::DupGroup& g : x.work->scan.groups) {
+    for (const scan::DupGroup& g : x.work->scan.groups) {
         if (g.files.size() < 2) continue;
         ++t.groups;
         t.extra += g.Extra();
@@ -250,10 +250,10 @@ Totals Count(const Session& x) {
 // The rows of the tab: a group per header ("name\tmeta\twhy\twaste\tboth",
 // laid out by ui_pane_list.cpp), 保留 / 多出 / 都留 in 状态, nothing selected.
 void PutList(const Session& x) {
-    std::vector<ai::AiListRow> rows;
+    std::vector<scan::ListRow> rows;
     size_t shown = 0;
     if (x.finished) {
-        for (const ai::DupGroup& g : x.work->scan.groups) {
+        for (const scan::DupGroup& g : x.work->scan.groups) {
             if (g.files.size() < 2) continue;
             if (shown >= 254) break;
             ++shown;
@@ -268,12 +268,12 @@ void PutList(const Session& x) {
             label += L'\t';
             if (keep_all) label += L'1';
             // The copy (or copies) kept first, as the group's reason speaks of it.
-            std::vector<const ai::DupFile*> order;
-            for (const ai::DupFile& f : g.files) order.push_back(&f);
-            std::stable_partition(order.begin(), order.end(), [](const ai::DupFile* f) { return f->keep; });
-            for (const ai::DupFile* fp : order) {
-                const ai::DupFile& f = *fp;
-                ai::AiListRow r;
+            std::vector<const scan::DupFile*> order;
+            for (const scan::DupFile& f : g.files) order.push_back(&f);
+            std::stable_partition(order.begin(), order.end(), [](const scan::DupFile* f) { return f->keep; });
+            for (const scan::DupFile* fp : order) {
+                const scan::DupFile& f = *fp;
+                scan::ListRow r;
                 r.path = f.path;
                 r.reason = Text(!f.keep ? I::DupFExtra : g.both ? I::AiDupBoth : I::AiDupKeep);
                 r.bytes = f.bytes;
@@ -288,7 +288,7 @@ void PutList(const Session& x) {
     std::wstring title = !x.finished ? Text(I::DupFTabRunning)
                          : shown ? Fill(Text(I::AiDupListTab), L"{g}", Int(shown))
                                  : Text(I::DupFTitle);
-    ai::PutAiList(x.id, std::move(title), std::move(rows), Text(I::AiDupColumn));
+    scan::PutList(x.id, std::move(title), std::move(rows), Text(I::AiDupColumn));
 }
 
 // Reloads the tab where it is: scroll and selected rows stay.
@@ -321,7 +321,7 @@ void RefreshList(AppState& s, const Session& x) {
 // Files gone since the scan leave their group; ones back (撤销) return. A
 // group that lost its keeper is marked again by the rules.
 void Prune(Session& x) {
-    std::vector<ai::DupGroup>& groups = x.work->scan.groups;
+    std::vector<scan::DupGroup>& groups = x.work->scan.groups;
     const size_t before = Count(x).groups;
     std::vector<char> touched(groups.size(), 0);
     for (size_t gi = 0; gi < groups.size(); ++gi) {
@@ -336,7 +336,7 @@ void Prune(Session& x) {
     for (size_t i = x.gone.size(); i-- > 0;) {
         const size_t gi = x.gone[i].first;
         if (gi >= groups.size() || !Exists(x.gone[i].second.path)) continue;
-        ai::DupFile f = std::move(x.gone[i].second);
+        scan::DupFile f = std::move(x.gone[i].second);
         f.keep = false;
         groups[gi].files.push_back(std::move(f));
         x.gone.erase(x.gone.begin() + static_cast<std::ptrdiff_t>(i));
@@ -344,11 +344,11 @@ void Prune(Session& x) {
     }
     for (size_t gi = 0; gi < groups.size(); ++gi) {
         if (!touched[gi]) continue;
-        ai::DupGroup& g = groups[gi];
+        scan::DupGroup& g = groups[gi];
         std::sort(g.files.begin(), g.files.end(),
-                  [](const ai::DupFile& a, const ai::DupFile& b) { return _wcsicmp(a.path.c_str(), b.path.c_str()) < 0; });
+                  [](const scan::DupFile& a, const scan::DupFile& b) { return _wcsicmp(a.path.c_str(), b.path.c_str()) < 0; });
         if (g.picked && g.Kept() == 0) g.picked = false;
-        ai::ApplyKeepRules(g, x.newest);
+        scan::ApplyKeepRules(g, x.newest);
     }
     if (before > 0 && Count(x).groups == 0) x.emptied = true;
 }
@@ -380,7 +380,7 @@ void Decorate(const std::wstring& path, ui::PaneViewModel& out) {
     out.banner_actions[0] = out.banner_actions[1] = ui::PaneBannerAction::None;
     out.banner_kind = 0;
     if (!x.finished) {
-        const ai::DupProgress& p = x.work->progress;
+        const scan::DupProgress& p = x.work->progress;
         const int stage = (std::min)(p.stage.load(), 3);
         out.banner_title = Fill(Text(I::DupFRunTitle), L"{where}", x.where);
         out.banner_message = Fill(Fill(Text(I::DupFRunSub), L"{n}", Int(p.files.load())), L"{size}", Size(p.bytes.load()));
@@ -424,7 +424,7 @@ void Decorate(const std::wstring& path, ui::PaneViewModel& out) {
         out.dup_empty_title = Text(x.emptied ? I::DupFEmptyAfter : I::DupFEmpty);
         return;
     }
-    const ai::DupScan& scan = x.work->scan;
+    const scan::DupScan& scan = x.work->scan;
     out.banner_title = t.extra ? Fill(Fill(Fill(Text(I::DupFSumTitle), L"{g}", Int(t.groups)), L"{n}", Int(t.extra)), L"{size}", Size(t.bytes))
                                : Fill(Text(I::DupFSumKeepAll), L"{g}", Int(t.groups));
     out.banner_message = Fill(Text(I::DupFSumSub), L"{n}", Int(scan.total_files));
@@ -441,12 +441,12 @@ void Decorate(const std::wstring& path, ui::PaneViewModel& out) {
 
 // ------------------------------------------------------------ recycle --
 
-std::wstring RowName(const Session& x, const ai::DupGroup& g, const ai::DupFile& f, bool first) {
-    const ai::DupFile& k = g.files[Keeper(g)];
+std::wstring RowName(const Session& x, const scan::DupGroup& g, const scan::DupFile& f, bool first) {
+    const scan::DupFile& k = g.files[Keeper(g)];
     std::wstring row = Leaf(f.path);
     // Its folder when the keeper is elsewhere, or another copy has its name.
     bool where = _wcsicmp(Parent(f.path).c_str(), Parent(k.path).c_str()) != 0;
-    for (const ai::DupFile& o : g.files)
+    for (const scan::DupFile& o : g.files)
         if (&o != &f && _wcsicmp(Leaf(o.path).c_str(), Leaf(f.path).c_str()) == 0) where = true;
     if (where) row += L" \u00B7 " + RelDir(x, f);
     if (first) {
@@ -460,15 +460,15 @@ void AskRecycle(AppState& s, Session& x) {
     if (!x.finished || x.busy) return;
     const Totals t = Count(x);
     if (!t.extra) return;
-    std::vector<ai::DupGroup> act;
+    std::vector<scan::DupGroup> act;
     std::map<wchar_t, uint64_t> need;
     uint64_t largest = 0;
     ui::ConfirmDialogSpec spec;
-    for (const ai::DupGroup& g : x.work->scan.groups) {
+    for (const scan::DupGroup& g : x.work->scan.groups) {
         if (g.files.size() < 2 || !g.Extra()) continue;
         act.push_back(g);
         bool first = true;
-        for (const ai::DupFile& f : g.files) {
+        for (const scan::DupFile& f : g.files) {
             if (f.keep) continue;
             if (spec.items.size() < 6) spec.items.push_back(RowName(x, g, f, first));
             first = false;
@@ -484,7 +484,7 @@ void AskRecycle(AppState& s, Session& x) {
     wchar_t shown_drive = L'C';
     uint64_t shown_free = 0;
     for (const auto& [drive, bytes] : need) {
-        const ai::BinState bin = drive ? ai::ReadBin(drive) : ai::BinState{};
+        const scan::BinState bin = drive ? scan::ReadBin(drive) : scan::BinState{};
         if (!bin.available || (bin.max_bytes && largest > bin.max_bytes)) {
             permanent = true;
             shown_drive = drive ? drive : L'?';
@@ -523,11 +523,11 @@ void AskRecycle(AppState& s, Session& x) {
     std::thread([check, owner] {
         for (size_t gi = 0; gi < check->groups.size(); ++gi) {
             if (check->cancel.load()) break;
-            const ai::DupGroup& g = check->groups[gi];
-            const ai::DupFile& keeper = g.files[Keeper(g)];
+            const scan::DupGroup& g = check->groups[gi];
+            const scan::DupFile& keeper = g.files[Keeper(g)];
             bool same = true;
-            for (const ai::DupFile& f : g.files)
-                if (!f.keep && !ai::DupStillSame(keeper, f, check->cancel)) {
+            for (const scan::DupFile& f : g.files)
+                if (!f.keep && !scan::DupStillSame(keeper, f, check->cancel)) {
                     same = false;
                     break;
                 }
@@ -563,15 +563,15 @@ void SubmitRecycle(AppState& s, Session& x) {
     r.type = x.permanent ? ops::OpType::RealDelete : ops::OpType::RecycleDelete;
     r.duplicate_cleanup = !x.permanent;   // the guard locks each keeper and checks once more
     for (size_t gi = 0; gi < check->groups.size(); ++gi) {
-        const ai::DupGroup& g = check->groups[gi];
+        const scan::DupGroup& g = check->groups[gi];
         if (!check->ok[gi]) {
             if (++x.skipped_groups == 1) x.skipped_name = GroupName(g);
             continue;
         }
-        const ai::DupFile& keeper = g.files[Keeper(g)];
+        const scan::DupFile& keeper = g.files[Keeper(g)];
         ops::DuplicateCleanupGroup cg;
         cg.keeper = {keeper.path, keeper.bytes, keeper.mtime};
-        for (const ai::DupFile& f : g.files) {
+        for (const scan::DupFile& f : g.files) {
             if (f.keep) continue;
             cg.extras.push_back({f.path, f.bytes, f.mtime});
             r.sources.push_back(f.path);
@@ -602,7 +602,7 @@ void Finish(AppState& s, Session& x, uint64_t now) {
     x.finished_at = now;
     x.elapsed = now - x.started;
     if (x.newest)
-        for (ai::DupGroup& g : x.work->scan.groups) ai::ApplyKeepRules(g, true);
+        for (scan::DupGroup& g : x.work->scan.groups) scan::ApplyKeepRules(g, true);
     PutList(x);
     RefreshList(s, x);
 }
@@ -624,7 +624,7 @@ Session* ActiveSession(AppState& s) {
     return x && x->owner == s.hwnd ? x : nullptr;
 }
 
-std::wstring RootLabel(const ai::DupRoot& r) {
+std::wstring RootLabel(const scan::DupRoot& r) {
     static const std::pair<const wchar_t*, I> kNames[] = {
         {L"downloads", I::AiDupRootDownloads}, {L"pictures", I::AiDupRootPictures}, {L"desktop", I::AiDupRootDesktop},
         {L"documents", I::AiDupRootDocuments}, {L"videos", I::AiDupRootVideos},     {L"music", I::AiDupRootMusic}};
@@ -634,13 +634,13 @@ std::wstring RootLabel(const ai::DupRoot& r) {
     return label.empty() ? Leaf(r.path) : label;
 }
 
-const char* WhyKey(const ai::DupGroup& g) {
+const char* WhyKey(const scan::DupGroup& g) {
     switch (g.why) {
-    case ai::DupWhy::Organized: return "organized_folder";
-    case ai::DupWhy::CleanName: return "clean_name";
-    case ai::DupWhy::Newest: return "newest";
-    case ai::DupWhy::Both: return "copies_in_organized_folders_all_kept";
-    case ai::DupWhy::Picked: return "user_picked";
+    case scan::DupWhy::Organized: return "organized_folder";
+    case scan::DupWhy::CleanName: return "clean_name";
+    case scan::DupWhy::Newest: return "newest";
+    case scan::DupWhy::Both: return "copies_in_organized_folders_all_kept";
+    case scan::DupWhy::Picked: return "user_picked";
     default: return "earliest";
     }
 }
@@ -669,7 +669,7 @@ uint32_t Start(AppState& s, const std::vector<std::wstring>& roots, uint64_t min
     x->work->min_bytes = min_bytes ? min_bytes : kDefaultMinBytes;
     std::string err;
     if (roots.empty() && current.empty()) err = "open a folder first, or name the folders to compare";
-    if (!err.empty() || !ai::ResolveDupRoots(roots, current, x->work->scan.roots, err)) {
+    if (!err.empty() || !scan::ResolveDupRoots(roots, current, x->work->scan.roots, err)) {
         if (error) *error = err;
         if (why) *why = Text(roots.empty() && current.empty() ? I::ActWhyOpenFolder : I::DupFNoFolder);
         return 0;
@@ -680,7 +680,7 @@ uint32_t Start(AppState& s, const std::vector<std::wstring>& roots, uint64_t min
     x->owner = s.hwnd;
     x->show = show;
     x->started = GetTickCount64();
-    for (const ai::DupRoot& r : x->work->scan.roots) {
+    for (const scan::DupRoot& r : x->work->scan.roots) {
         x->labels.push_back(RootLabel(r));
         x->where += (x->where.empty() ? L"" : Text(I::AiTkListSep)) + x->labels.back();
     }
@@ -689,7 +689,7 @@ uint32_t Start(AppState& s, const std::vector<std::wstring>& roots, uint64_t min
     const std::shared_ptr<Work> work = x->work;
     const HWND owner = s.hwnd;
     std::thread([work, owner] {
-        ai::FindDuplicates(work->scan, work->min_bytes, work->progress, work->cancel);
+        scan::FindDuplicates(work->scan, work->min_bytes, work->progress, work->cancel);
         work->done.store(true);
         if (owner) PostMessageW(owner, WM_UI_KICK, 0, 0);
     }).detach();
@@ -713,7 +713,7 @@ bool ResultJson(uint32_t id, json::Value& out) {
     if (!x) return false;
     out = json::Value::Object();
     json::Value folders = json::Value::Array();
-    for (const ai::DupRoot& r : x->work->scan.roots) folders.push(json::Utf8(r.path));
+    for (const scan::DupRoot& r : x->work->scan.roots) folders.push(json::Utf8(r.path));
     out.set("folders", std::move(folders));
     if (x->work->cancel.load()) {
         out.set("cancelled", true);
@@ -723,11 +723,11 @@ bool ResultJson(uint32_t id, json::Value& out) {
         out.set("running", true);
         return true;
     }
-    const ai::DupScan& scan = x->work->scan;
+    const scan::DupScan& scan = x->work->scan;
     uint64_t extra_bytes = 0;
     size_t extra = 0, groups = 0;
     json::Value list = json::Value::Array();
-    for (const ai::DupGroup& g : scan.groups) {
+    for (const scan::DupGroup& g : scan.groups) {
         if (g.files.size() < 2) continue;
         ++groups;
         extra += g.Extra();
@@ -737,7 +737,7 @@ bool ResultJson(uint32_t id, json::Value& out) {
         row.set("bytes_each", g.files[0].bytes);
         row.set("keep_reason", WhyKey(g));
         json::Value files = json::Value::Array();
-        for (const ai::DupFile& f : g.files) {
+        for (const scan::DupFile& f : g.files) {
             json::Value file = json::Value::Object();
             file.set("path", json::Utf8(f.path));
             file.set("modified", IsoDate(f.mtime));
@@ -826,7 +826,7 @@ void BannerPress(AppState& s, ui::PaneBannerAction action) {
     case ui::PaneBannerAction::DupRule:
         if (!x->finished || x->busy) break;
         x->newest = !x->newest;
-        for (ai::DupGroup& g : x->work->scan.groups) ai::ApplyKeepRules(g, x->newest);
+        for (scan::DupGroup& g : x->work->scan.groups) scan::ApplyKeepRules(g, x->newest);
         Rebuild(s, *x, false);
         break;
     case ui::PaneBannerAction::DupRecycle:
@@ -850,10 +850,10 @@ void KeepSelected(AppState& s) {
     const std::vector<int> picked = tab->SelectedIndices();
     if (picked.size() != 1 || picked[0] < 0 || static_cast<size_t>(picked[0]) >= tab->EntryCount()) return;
     const std::wstring path = tab->EntryAt(static_cast<size_t>(picked[0])).full_path;
-    for (ai::DupGroup& g : x->work->scan.groups)
+    for (scan::DupGroup& g : x->work->scan.groups)
         for (size_t i = 0; i < g.files.size(); ++i)
             if (_wcsicmp(g.files[i].path.c_str(), path.c_str()) == 0) {
-                ai::PickKeeper(g, i);
+                scan::PickKeeper(g, i);
                 Rebuild(s, *x, false);
                 return;
             }
@@ -866,13 +866,13 @@ void ReapplyRules(AppState& s) {
     std::unordered_set<std::wstring> paths;
     for (const int i : tab->SelectedIndices())
         if (i >= 0 && static_cast<size_t>(i) < tab->EntryCount()) paths.insert(tab->EntryAt(static_cast<size_t>(i)).full_path);
-    for (ai::DupGroup& g : x->work->scan.groups) {
+    for (scan::DupGroup& g : x->work->scan.groups) {
         bool in = paths.empty();
-        for (const ai::DupFile& f : g.files)
+        for (const scan::DupFile& f : g.files)
             if (paths.contains(f.path)) in = true;
         if (!in) continue;
         g.picked = false;
-        ai::ApplyKeepRules(g, x->newest);
+        scan::ApplyKeepRules(g, x->newest);
     }
     Rebuild(s, *x, false);
 }

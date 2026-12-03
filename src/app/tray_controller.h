@@ -4,6 +4,7 @@
 #include <shellapi.h>
 
 #include <functional>
+#include <string>
 
 namespace pulse::app {
 
@@ -57,6 +58,9 @@ public:
     static UINT TaskbarCreatedMessage();
     void HandleTaskbarCreated();
     bool IconVisible() const { return icon_added_; }
+#ifdef PULSE_WITH_PHONE_LINK
+    bool ShowNotification(const std::wstring& title, const std::wstring& message) const;
+#endif
     // Runs inside RestoreWindow() just before a hidden window is shown again
     // (tray click, tray "Open", a second launch), so the app can reset it first.
     void SetBeforeRestore(std::function<void()> hook) { before_restore_ = std::move(hook); }

@@ -140,11 +140,11 @@ int main() {
             Check(Hit(busy_installed,vm,busy_installed.store_refresh)<0 && Hit(busy_installed,vm,busy_installed.installed_items[0].enable)<0,"installed mutation busy disables refresh and operations");
             vm.settings_store_installed=false;
             auto manage=layout();
-            Check(manage.pack_native_settings.top>manage.store_tabs[2].bottom && Has(manage.pack_ai_card) &&
+            Check(manage.pack_native_settings.top>manage.store_tabs[2].bottom &&
                 Has(manage.pack_dl_choice) && Has(manage.pack_card) && Has(manage.pack_images_card) && Has(manage.pack_raw_card) &&
                 Has(manage.pack_content_card) && Has(manage.pack_ocr_card) && Has(manage.pack_source_group) &&
                 Has(manage.pack_auto_update_row) && Has(manage.pack_remove_row) && Has(manage.pack_open) &&
-                manage.store_items.empty() && manage.installed_items.empty(),"management keeps full preview native AI source and advanced download layout below all tabs");
+                manage.store_items.empty() && manage.installed_items.empty(),"management keeps full preview native source and advanced download layout below all tabs");
             Check(Hit(manage,vm,manage.store_tabs[0])==static_cast<int>(PackAction::StoreBrowse) &&
                 Hit(manage,vm,manage.store_tabs[1])==static_cast<int>(PackAction::StoreInstalled) &&
                 Hit(manage,vm,manage.store_tabs[2])==static_cast<int>(PackAction::StoreManage),"management retains navigation to all three tabs");

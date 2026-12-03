@@ -14,7 +14,6 @@ namespace pulse::setup {
 struct Tasks {
     bool index_service = true;
     bool global_search = true;
-    bool ai_assistant = true;
     bool startup = false;
     bool desktop_icon = false;
 };

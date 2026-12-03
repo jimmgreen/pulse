@@ -245,6 +245,67 @@ int RunDetailsPreviewProbe(pulse::AppState& s, const wchar_t* report) {
         InvalidateRect(s.hwnd, nullptr, FALSE); UpdateWindow(s.hwnd);
         SyncDetailsPreview(s); pump(700);
     };
+    if (GetEnvironmentVariableW(L"PULSE_TEST_DETAILS_PREVIEW_AUTOPLAY", nullptr, 0)) {
+        // Every entry is playable media (a video and a sound file).
+        auto& preview = s.detailsPreview;
+        const auto media = [&] { return ui::DetailsPreviewProbe::Media(preview); };
+        const auto space = [&](LPARAM flags = 0) {
+            HandleKeyDown(&s, s.hwnd, WM_KEYDOWN, VK_SPACE, flags);
+            SyncDetailsPreview(s);
+        };
+        const auto wait_ready = [&] { for (int i = 0; i < 60 && !media().ready; ++i) pump(100); };
+        s.hoverPreview.visible = false;
+        s.appPrefs.details_autoplay = true;
+        for (int i = 0; i < static_cast<int>(tab->EntryCount()); ++i) {
+            select(i); wait_ready(); pump(900);
+            check(media().ready && media().playing && media().position > 0, "autoplay on: selecting plays");
+            tab->ClearSelection(); SyncDetailsPreview(s); pump(300);
+        }
+        s.appPrefs.details_autoplay = false;
+        for (int i = 0; i < static_cast<int>(tab->EntryCount()); ++i) {
+            select(i); wait_ready(); pump(1500);
+            check(media().ready && SUCCEEDED(media().error) && SUCCEEDED(media().control_error) &&
+                  !media().playing && media().position < 500000, "autoplay off: selecting loads and stays at the start");
+            CaptureDetailsScreen(s.hwnd, folder / (L"autoplay-off-" + std::to_wstring(i) + L".bmp"));   // for a look; needs the foreground
+            space(); pump(1200);
+            CaptureDetailsScreen(s.hwnd, folder / (L"autoplay-playing-" + std::to_wstring(i) + L".bmp"));
+            check(media().playing && media().position > 1000000 && !s.quickPreview.visible(),
+                  "autoplay off: Space in the list plays in the panel, no Quick Look");
+            space(1LL << 30); pump(200);
+            check(media().playing && !s.quickPreview.visible(), "a held Space toggles only once");
+            space(); pump(500);
+            const auto held = media().position;
+            pump(500);
+            check(!media().playing && media().position == held, "autoplay off: Space again pauses");
+            space(); pump(500);
+            check(media().playing && media().position >= held, "autoplay off: Space resumes from there");
+            tab->ClearSelection(); SyncDetailsPreview(s); pump(300);
+        }
+        // Space pressed before the file has opened is not lost.
+        tab->SelectOnly(0); InvalidateRect(s.hwnd, nullptr, FALSE); UpdateWindow(s.hwnd); SyncDetailsPreview(s);
+        check(!media().ready, "fast Space fixture is still opening");
+        space(); wait_ready(); pump(1000);
+        check(media().playing && !s.quickPreview.visible(), "Space while opening plays once ready");
+        // A different file under a hover card keeps the hover card's Space.
+        s.hoverPreview.visible = true; s.hoverPreview.path = L"C:\\other.txt";
+        check(!ToggleDetailsMedia(s, false), "a hover card over another file keeps its own Space");
+        s.hoverPreview.visible = false; s.hoverPreview.path.clear();
+        s.appPrefs.details_autoplay = true;
+        check(!ToggleDetailsMedia(s, false), "autoplay on: Space keeps opening Quick Look");
+        s.appPrefs.details_autoplay = false;
+        s.detailsPreview.Close();
+        check(!ToggleDetailsMedia(s, false), "no details preview: Space keeps opening Quick Look");
+        s.settings.ToggleDetailsAutoplay();
+        check(s.appPrefs.details_autoplay, "the settings switch turns it on");
+        app::AppPrefs copy;
+        s.settings.ToggleDetailsAutoplay();
+        copy.FromJson(s.appPrefs.ToJson());
+        check(!copy.details_autoplay, "off survives a save");
+        copy.FromJson(L"{}");
+        check(copy.details_autoplay, "older preferences keep autoplay");
+        fprintf(log, "failures=%d\n", failures); fclose(log);
+        return failures ? 1 : 0;
+    }
     if (sync_only) {
         select(0);
         auto& preview = s.detailsPreview;

@@ -60,29 +60,9 @@ python tools/extensions/pulse_ext.py --pulse C:/PulsePreview/pulse.exe --json ru
 
 当前已有动态数据和目录变化订阅。桌面磁贴仍需拖放与桌面承载等接口；现阶段以压缩包参考插件推动公共服务。
 
-## AI 作者 MCP
+## 私有文件打包
 
-在 x64 Visual Studio 开发环境中启动 stdio 服务：
-
-```powershell
-python tools/extensions/native_author_mcp.py --workspace C:/PulseAuthor --sdk-root C:/PulseSdk --pulse C:/PulsePreview/pulse.exe
-```
-
-需要 Python 3、MSVC x64、CMake 和 Ninja。工作目录和 SDK 根目录使用绝对路径。
-
-| 工具 | 用途 |
-|---|---|
-| native_sdk_describe | 发现接口，按 interface 读取完整公开头 |
-| native_project_create | 从公开样例创建独立工程 |
-| native_project_build | 编译并返回 DLL 与真实诊断 |
-| native_package_stage | 计算哈希、生成 manifest、打包和校验 |
-| native_package_install | 安装到作者工作目录的独立测试库 |
-| native_host_diagnose | 比较宿主与 SDK 契约 |
-| native_host_run | 启动独立配置的宿主，返回 PID 和日志 |
-
-安装与运行参数需带 allowNative=true；安装可用 enable=true。构建与 CLI 串行执行，取消通知停止在途命令进程树，已返回的宿主 PID 由用户正常关闭。每次结果含命令、退出码与诊断；启动成功仍需实际打开插件验证行为。只读发现无需加载插件。
-
-私有 DLL 和资源文件随包发布时，使用 `native-manifest --file PATH`（可重复）；文件须与入口 DLL 同目录。AI 作者 MCP 的 `native_package_stage.files` 接收工作目录内文件路径数组。完整规则与压缩包参考样例见 [打包文档](native-packages.md#archive-reference-sample)。
+私有 DLL 和资源文件随包发布时，使用 `native-manifest --file PATH`（可重复）；文件须与入口 DLL 同目录。完整规则与压缩包参考样例见 [打包文档](native-packages.md#archive-reference-sample)。
 
 ## 原生命令与当前选择
 

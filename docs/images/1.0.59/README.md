@@ -18,4 +18,3 @@ Captured on 2026-11-09 for the Chinese and English project homepages.
 | [preview.png](preview.png) | Markdown Quick Look with table of contents |
 | [search.png](search.png) | Pinyin-initial filtering and image metadata columns |
 | [batch-rename.png](batch-rename.png) | Rules, old/new names and conflict policy |
-| [assistant.png](assistant.png) | Local demonstration conversation and selected-folder context |

@@ -2076,9 +2076,7 @@ struct StatusBarMetrics {
     D2D1_RECT_F cancel_search{};
     D2D1_RECT_F hint_action{};   // empty unless the hint carries a clickable action
     D2D1_RECT_F undo_chip{}, undo_button{}, redo_button{}, status_label{}, selection_label{};
-    D2D1_RECT_F ai_chip{};       // the AI chip at the far left; empty when hidden
-    bool ai_chip_text = false;   // the chip has room for its words (else "✦ AI" only)
-    float content_left = 0.0f;   // where everything else starts (right of the AI chip)
+    float content_left = 0.0f;   // where the status text starts
     float content_right = 0.0f;  // where everything else ends
     float pad = 0.0f;
     float right_reserved = 0.0f;
@@ -2104,8 +2102,6 @@ float UndoHistoryRowTop(const WindowViewModel& vm, const D2D1_RECT_F& card, size
         (UndoHistoryUndoneSection(vm) ? 24.0f : 0.0f) + (vm.status.history[index].undone ? 0.0f : 24.0f)) * scale;
 }
 
-constexpr float kAiChipMaxTextDip = 240.0f;
-
 StatusBarMetrics MakeStatusBarMetrics(const WindowViewModel& vm, const D2D1_RECT_F& full,
                                       float scale, float status_height,
                                       IDWriteFactory2* factory, IDWriteTextFormat* small_format) {
@@ -2113,36 +2109,10 @@ StatusBarMetrics MakeStatusBarMetrics(const WindowViewModel& vm, const D2D1_RECT
     StatusBarMetrics m;
     m.bar = D2D1::RectF(full.left, full.bottom - status_height, full.right, full.bottom);
     m.pad = kStatusBarPadDip * scale;
-    // The AI chip (Pulse 助手) takes the far left; the status text starts
-    // right of it.
     D2D1_RECT_F rect = full;
     rect.right = std::max(rect.left, rect.right - PaneLayoutStripWidth(vm, full.right-full.left, scale, factory, small_format) -
         (vm.layout_controls.visible ? 12*scale : 0));
     m.content_left = m.pad;
-    if (vm.status.ai_state != StatusAiState::Hidden) {
-        // Widths measured in the small face, scaled to the chip's 12.5 DIP.
-        float k = 1.0f;
-        if (small_format && small_format->GetFontSize() > 0.0f) k = 12.5f * scale / small_format->GetFontSize();
-        const std::wstring label = vm.status.ai_label.empty() ? std::wstring(L"AI") : vm.status.ai_label;
-        const float label_w = factory && small_format ? MeasureTextWidth(factory, small_format, label) * k * 1.06f + 1.0f
-                                                       : 14.0f * scale;
-        m.ai_chip_text = vm.status.ai_state != StatusAiState::Idle && !vm.status.ai_text.empty() &&
-                         full.right - full.left >= 640.0f * scale && factory && small_format;
-        const bool bold_text = vm.status.ai_state == StatusAiState::Waiting || vm.status.ai_state == StatusAiState::Done ||
-                               vm.status.ai_state == StatusAiState::Error || vm.status.ai_state == StatusAiState::Warn;
-        const float text_w = m.ai_chip_text
-            ? (std::min)(kAiChipMaxTextDip * scale,
-                         MeasureTextWidth(factory, small_format, vm.status.ai_text) * k * (bold_text ? 1.06f : 1.0f) + 1.0f)
-            : 0.0f;
-        const float width = AiStatusChipWidth(label_w, text_w, m.ai_chip_text,
-                                              vm.status.ai_state == StatusAiState::Busy && vm.status.ai_progress >= 0.0f,
-                                              scale);
-        const float h = 24.0f * scale;
-        const float top = std::round(m.bar.top + (status_height - h) * 0.5f);
-        const float left = full.left + m.pad - 4.0f * scale;
-        m.ai_chip = D2D1::RectF(left, top, left + width, top + h);
-        m.content_left = m.ai_chip.right + 12.0f * scale;
-    }
     m.content_right = rect.right;
     m.right_reserved = m.pad;
     const std::wstring* trailing = nullptr;
@@ -2431,6 +2401,11 @@ void MakeBrush(ID2D1DeviceContext* dc, const D2D1_COLOR_F& c, ComPtr<ID2D1SolidC
 }
 struct TitleChrome {
     float chrome_left = 0.0f;
+    float app_commands_left = 0.0f;
+#ifdef PULSE_WITH_PHONE_LINK
+    float score_left = 0.0f;
+    float score_width = 0.0f;
+#endif
     float windows_left = 0.0f;
     float settings_left = 0.0f;
     float settings_w = 0.0f;
@@ -2451,6 +2426,7 @@ TitleChrome MakeTitleChrome(float window_w, float scale, float title_h) {
     c.chrome_left = window_w - ctrl_w * 3.0f;
     if (window_w < 600.0f * scale) {
         c.windows_left = c.settings_left = c.theme_left = c.chrome_left;
+        c.app_commands_left = c.chrome_left;
         c.group_left = c.group_right = c.chrome_left;
         return c;
     }
@@ -2461,7 +2437,13 @@ TitleChrome MakeTitleChrome(float window_w, float scale, float title_h) {
     c.theme_left = c.group_right - group_pad - c.theme_w;
     c.settings_left = c.theme_left - 1.0f * scale - c.settings_w;   // 1 DIP divider
     c.windows_left = c.settings_left - 37.0f * scale;
-    c.group_left = c.windows_left - group_pad;
+    c.app_commands_left = c.windows_left;
+#ifdef PULSE_WITH_PHONE_LINK
+    c.score_width = 36.0f * scale;
+    c.score_left = c.windows_left - 37.0f * scale;
+    c.app_commands_left = c.score_left;
+#endif
+    c.group_left = c.app_commands_left - group_pad;
     c.cmd_w = 0.0f;
     c.cmd_left = c.windows_left;
     const float cmd_pad = 8.0f * scale;
@@ -2473,12 +2455,22 @@ TitleChrome MakeTitleChrome(float window_w, float scale, float title_h) {
 constexpr float kSettingsNavW = 200.0f;
 // 5: 快速预览, 6: 系统右键菜单, 7: 快捷键, 8: 增强包; 0 and 9-12 split the former 通用 page:
 // 0 外观, 9 文件列表, 10 标签页与窗口, 11 启动与集成, 12 文件操作.
-// 13 AI 与 MCP has no row (under 增强包); 14 AI 助手 follows 增强包.
-constexpr int kSettingsNavCount = 16;
+// 13 and 14 (the removed AI pages) are unused.
+constexpr int kSettingsNavCount = kSettingsPageMax + 1;
 inline bool IsGeneralSettingsPage(int page) noexcept { return page == 0 || (page >= 9 && page <= 12); }
 // Sidebar order, top to bottom, in five groups (关于 3 sits at the bottom, 6 has no row).
-constexpr int kSettingsNavOrder[] = {0, 9, 10, 11, 12, 1, 5, 8, 14, 2, 7, 4};
-constexpr int kSettingsNavGroupStart[] = {0, 1, 3, 5, 11};  // indexes into kSettingsNavOrder
+constexpr int kSettingsNavOrder[] = {0, 9, 10, 11, 12,
+#ifdef PULSE_WITH_PHONE_LINK
+    kSettingsPagePhoneLink,
+#endif
+    1, 5, 8, 2, 7, 4};
+constexpr int kSettingsNavGroupStart[] = {0, 1, 3,
+#ifdef PULSE_WITH_PHONE_LINK
+    6, 11
+#else
+    5, 10
+#endif
+};  // indexes into kSettingsNavOrder
 constexpr int kSettingsNavGroups = 5;
 
 // System folder groups shown under Settings > Exclusions: 0-4 follow
@@ -2702,7 +2694,7 @@ struct SettingsLayout {
     D2D1_RECT_F hover_size_row{}, hover_size_choice[4]{};  // 卡片尺寸: 小 / 中 / 大 / 特大
     D2D1_RECT_F hold_row{}, hold_choice[4]{};              // 按住预览: 关 / 0.3 / 0.5 / 0.8 秒
     // 预览窗口: the size it opens at, 记住我拖出来的大小, Space and loop.
-    D2D1_RECT_F window_section{}, preview_size_row{}, preview_size_choice[5]{}, preview_remember_row{};
+    D2D1_RECT_F window_section{}, preview_size_row{}, preview_size_choice[5]{}, preview_remember_row{}, details_autoplay_row{};
     D2D1_RECT_F space_row{}, space_choice[2]{}, loop_row{}, loop_choice[3]{};
     // Quick Look page: formats, source legend and system extensions.
     D2D1_RECT_F preview_section{}, preview_group{}, preview_formats{}, preview_legend{}, preview_legend_note{};
@@ -2729,10 +2721,6 @@ struct SettingsLayout {
         pack_content_primary{}, pack_content_update{}, pack_content_notice{};
     D2D1_RECT_F pack_ocr_card{}, pack_ocr_badge{}, pack_ocr_enable{}, pack_ocr_primary{}, pack_ocr_update{},
         pack_ocr_notice{};
-    // 增强包 page, AI: the AI pack (MCP server and, later, the assistant).
-    D2D1_RECT_F pack_ai_section{}, pack_ai_card{}, pack_ai_badge{}, pack_ai_enable{}, pack_ai_primary{},
-        pack_ai_update{}, pack_ai_notice{};
-    float pack_ai_desc_h = 0.0f;
     float pack_content_desc_h = 0.0f, pack_ocr_desc_h = 0.0f;   // 增强包 page: 全部更新; 快速预览 page: 管理增强包
     D2D1_RECT_F pack_summary{}, pack_open{}, pack_media_section{}, pack_card{}, pack_badge{}, pack_enable{},
         pack_primary{}, pack_update{}, pack_notice{}, pack_advanced_section{}, pack_custom_row{}, pack_path_row{},
@@ -2753,13 +2741,14 @@ struct SettingsLayout {
     D2D1_RECT_F nav{};
     D2D1_RECT_F content{};
     D2D1_RECT_F nav_row[kSettingsNavCount]{};
+#ifdef PULSE_WITH_PHONE_LINK
+    PhoneLinkSettingsLayout phone_link;
+#endif
     // 右键菜单 (page 2): intro and the layer cards, 0 = Pulse 右键菜单 (current),
     // 1 = 系统右键菜单; page 6 has its own (sysctx.local_card / system_card).
     D2D1_RECT_F ctx_intro{}, ctx_layer[2]{};
     SysCtxLayout sysctx;  // page 6, see LayoutSettingsSysCtx
     ShortcutsLayout shortcuts;  // page 7, see LayoutSettingsShortcuts
-    AiPageLayout ai;            // kSettingsPageAi, see LayoutSettingsAi
-    AssistantPageLayout assistant;   // kSettingsPageAssistant, see LayoutSettingsAssistant
     D2D1_RECT_F accent_card{};
     D2D1_RECT_F accent_picker{};
     D2D1_RECT_F effect_card{};
@@ -3038,8 +3027,6 @@ inline void StyleReleaseBadge(fluent::BadgeSpec& spec, ReleaseTag tag, bool dark
 #include "settings_layout_sections.h"
 #include "settings_sysctx_layout.h"
 #include "settings_shortcuts_layout.h"
-#include "settings_ai_layout.h"
-#include "settings_assistant_layout.h"
 
 
 bool ContainsPt(const D2D1_RECT_F& rc, float x, float y) {
@@ -3056,7 +3043,6 @@ HitTestResult::Region StatusBarHitRegion(const WindowViewModel& vm, const D2D1_R
     if (ContainsPt(sb.undo_button, x, y)) return HitTestResult::StatusUndo;
     if (vm.status.can_redo && ContainsPt(sb.redo_button, x, y)) return HitTestResult::StatusRedo;
     if (ContainsPt(sb.undo_chip, x, y)) return HitTestResult::StatusUndoHistory;
-    if (sb.ai_chip.right > sb.ai_chip.left && ContainsPt(sb.ai_chip, x, y)) return HitTestResult::StatusBarAi;
     if (vm.status.query_cancellable && ContainsPt(sb.cancel_search, x, y)) return HitTestResult::StatusBarCancelSearch;
     if (sb.hint_action.right > sb.hint_action.left && ContainsPt(sb.hint_action, x, y))
         return HitTestResult::StatusHintAction;

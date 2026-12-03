@@ -373,9 +373,18 @@ bool ParseLayoutTabs(const std::wstring& array_json,
 std::wstring GetPulseDataDir() {
     const auto& hot_fixture = VerifiedHotEntryDataDirectory();
     if (!hot_fixture.empty()) return hot_fixture;
+#if defined(PULSE_WITH_SELFTEST) || defined(PULSE_WITH_PHONE_LINK)
 #ifdef PULSE_WITH_SELFTEST
+    constexpr bool use_test_profile = true;
+#else
+    wchar_t phone_link_test[2]{};
+    const bool use_test_profile =
+        GetEnvironmentVariableW(L"PULSE_PHONE_LINK_TEST", phone_link_test, ARRAYSIZE(phone_link_test)) == 1 &&
+        phone_link_test[0] == L'1';
+#endif
     wchar_t test_dir[32768]{};
-    const DWORD length = GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", test_dir, ARRAYSIZE(test_dir));
+    const DWORD length = use_test_profile
+        ? GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", test_dir, ARRAYSIZE(test_dir)) : 0;
     if (length > 0 && length < ARRAYSIZE(test_dir)) {
         CreateDirectoryW(test_dir, nullptr);
         return test_dir;

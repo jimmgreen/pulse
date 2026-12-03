@@ -210,6 +210,9 @@ struct AppCore {
     bool startupComplete = false; // WM_CREATE committed loaded/restored state; rollback must not save.
     bool isolatedTest = false;
     bool isolatedTestPersist = false; // selftest builds: test instance saves into PULSE_TEST_DATA_DIR
+#ifdef PULSE_WITH_PHONE_LINK
+    bool phone_link_sign_in_launch = false;
+#endif
     bool contentIndexObserver = false;
     D2D1_COLOR_F accentColor;
 

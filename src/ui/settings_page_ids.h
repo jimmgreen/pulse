@@ -4,13 +4,14 @@
 
 namespace pulse::ui {
 
-// Settings > 增强包 > AI 与 MCP: a sub-page of 增强包 (8), so the sidebar keeps
-// 增强包 selected. It follows the grouped general pages 9..12 (文件列表,
-// 标签页与窗口, 启动与集成, 文件操作).
-inline constexpr int kSettingsPageAi = 13;
-
-// Settings > AI 助手: Pulse's own assistant (a sidebar row under 增强包).
-inline constexpr int kSettingsPageAssistant = 14;
+// Pages 13 and 14 belonged to the removed AI settings; the number stays so
+// saved page indices and the sidebar order keep their meaning.
 inline constexpr int kSettingsPageNativeExtensions = 15;
+#ifdef PULSE_WITH_PHONE_LINK
+inline constexpr int kSettingsPagePhoneLink = 16;
+inline constexpr int kSettingsPageMax = kSettingsPagePhoneLink;
+#else
+inline constexpr int kSettingsPageMax = kSettingsPageNativeExtensions;
+#endif
 
 } // namespace pulse::ui

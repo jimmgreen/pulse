@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="mist" data-type="software">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light">
+<meta name="page-type" content="software">
+<meta name="site-kind" content="software">
+<meta name="description" content="LumiLink 设备连接、文件收发与文本剪贴板工作区。">
+<meta name="theme-color" content="#eef1f6">
+<title>LumiLink</title>
+
+<style>/*__LUMILINK_STYLES__*/</style>
+</head>
+<body data-link="off">
+<!-- 内联图标库：全部为手绘 SVG，无外部依赖 -->
+<svg width="0" height="0" style="position:absolute;overflow:hidden" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.6"/><path d="M10.8 18.6h2.4"/></symbol>
+    <symbol id="i-desktop" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12.5" rx="2.2"/><path d="M9 20.5h6M12 16.5v4"/></symbol>
+    <symbol id="i-clipboard" viewBox="0 0 24 24"><rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9.5 4V2.8h5V4"/><path d="M9.2 10h5.6M9.2 14h3.8"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16.5V4"/><path d="M7.5 8.5L12 4l4.5 4.5"/><path d="M4 15.5v2.5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2.5"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v12.5"/><path d="M7.5 12L12 16.5l4.5-4.5"/><path d="M4 15.5v2.5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2.5"/></symbol>
+    <symbol id="i-swap" viewBox="0 0 24 24"><path d="M7 4v14"/><path d="M3.5 14.5L7 18l3.5-3.5"/><path d="M17 20V6"/><path d="M13.5 9.5L17 6l3.5 3.5"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><rect x="7" y="5" width="3.4" height="14" rx="1.1" style="fill:currentColor;stroke:none"/><rect x="13.6" y="5" width="3.4" height="14" rx="1.1" style="fill:currentColor;stroke:none"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.4l10.5 6.6L8 18.6z" style="fill:currentColor;stroke:none"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 10.5A7.8 7.8 0 1 0 20 14"/><path d="M20 4.5v6h-6"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M4.5 12.5l5 5 10-11"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+    <symbol id="i-sync" viewBox="0 0 24 24"><path d="M4 8h13.5"/><path d="M14.5 5l3 3-3 3"/><path d="M20 16H6.5"/><path d="M9.5 13l-3 3 3 3"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.4"/><path d="M12 7.4V12l3.1 2"/></symbol>
+    <symbol id="i-qr" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="6" height="6" rx="1.2"/><rect x="14.5" y="3.5" width="6" height="6" rx="1.2"/><rect x="3.5" y="14.5" width="6" height="6" rx="1.2"/><path d="M14.5 14.5h2.8v2.8M20.8 14.5v6h-6"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M9 4H4v5M15 4h5v5M15 20h5v-5M9 20H4v-5"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3.6L22 20.4H2z"/><path d="M12 9.2v4.4"/><circle cx="12" cy="17" r=".9" style="fill:currentColor;stroke:none"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7.5 3v5.6c0 4.4-3.1 8.1-7.5 9.4-4.4-1.3-7.5-5-7.5-9.4V6z"/><path d="M8.8 12.2l2.2 2.2 4.3-4.6"/></symbol>
+    <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 5 12 2.5-6h4"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></symbol>
+    <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5.5l11-2.2V16"/><circle cx="6.5" cy="18" r="2.6"/><circle cx="17.5" cy="16" r="2.6"/><path d="M9 9.2l11-2.2"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2" style="fill:currentColor;stroke:none"/></symbol>
+    <symbol id="i-select" viewBox="0 0 24 24"><path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><rect x="8" y="10" width="8" height="4" rx="1"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.9 5.4L19.4 10.3l-5.5 1.9L12 17.6l-1.9-5.4L4.6 10.3l5.5-1.9z"/><path d="M18.5 16.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/></symbol>
+  </defs>
+</svg>
+
+<header class="topbar">
+  <div class="topbar-in">
+    <a class="skip-link" href="#workspace">跳到工作区</a>
+    <div class="brand"><img class="brand-icon" src="__LUMILINK_ICON__" width="36" height="36" alt=""><h1 class="brand-name">LumiLink</h1></div>
+    <div class="device-summary" id="linkCapsule">
+      <span class="link-visual" aria-hidden="true">
+        <span class="link-node"><svg class="ic"><use href="#i-desktop"/></svg></span>
+        <span class="link-wire"><span class="link-dot"></span></span>
+        <span class="link-node"><svg class="ic"><use href="#i-phone"/></svg></span>
+      </span>
+      <span class="link-text">
+        <strong id="phoneName">尚未连接手机</strong>
+        <span class="status-pill" id="statusPill" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span id="statusText">等待设备连接</span></span>
+      </span>
+    </div>
+    <div class="top-actions">
+      <button class="btn btn-primary btn-sm" id="btnConnect" type="button"><svg class="ic" aria-hidden="true"><use href="#i-qr"/></svg>连接手机</button>
+      <button class="btn btn-sm" id="btnDevice" type="button" data-open="modal-device" aria-haspopup="dialog" aria-controls="modal-device"><svg class="ic" aria-hidden="true"><use href="#i-settings"/></svg>设备管理</button>
+    </div>
+  </div>
+</header>
+
+<main class="shell" id="workspace" tabindex="-1">
+  <div class="preview-tools" id="previewTools" hidden><span class="preview-label"><svg class="ic" aria-hidden="true"><use href="#i-spark"/></svg>界面审阅 · 示例数据</span><span class="preview-switch"><button class="btn" data-preview="disconnected">未连接</button><button class="btn" data-preview="connected">已连接</button><button class="btn" data-preview="confirm">连接确认</button><button class="btn" data-preview="error">报错页面</button></span></div>
+  <div class="dashboard">
+    <section class="card card-files" id="fileCard" aria-labelledby="fileTitle">
+      <div class="card-head">
+        <div class="card-icon c2"><svg class="ic"><use href="#i-swap"/></svg></div>
+        <div class="card-headings">
+          <h2 class="card-title" id="fileTitle">文件快传</h2>
+          <p class="card-sub">逐个确认保存位置 · 校验后完成</p>
+        </div>
+        <div class="head-actions"><span class="badge" id="fileBadge"><span class="dot"></span>等待连接</span></div>
+      </div>
+      <div class="file-workspace" id="fileList">
+        <div class="file-offers" id="fileOffers" role="list" aria-label="待接收文件"></div>
+        <button class="drop file-picker" id="btnChooseFiles" type="button" disabled aria-disabled="true">
+          <span class="drop-ico"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg></span>
+          <span class="drop-txt"><strong>选择文件发送到手机</strong><span>也可以将多个文件拖到这里 · 每次最多 16 个</span></span>
+        </button>
+        <p class="file-summary" id="fileSummary" role="status">连接手机后即可发送文件</p>
+        <div class="file-transfers" id="fileTransfers" role="list" aria-label="文件传输进度与记录"></div>
+      </div>
+    </section>
+
+    <section class="card card-clip" id="clipCard" aria-labelledby="clipTitle">
+      <div class="card-head">
+        <div class="card-icon c3"><svg class="ic"><use href="#i-clipboard"/></svg></div>
+        <div class="card-headings">
+          <h2 class="card-title" id="clipTitle">文本剪贴板</h2>
+          <p class="card-sub">仅纯文本 · 同步上限 64 KiB</p>
+        </div>
+        <div class="head-actions">
+          <span class="badge ok" id="clipBadge"><span class="dot"></span>实时读取</span>
+        </div>
+      </div>
+      <div class="clip-body">
+        <p class="clip-text" id="clipText">复制一段文字后自动显示</p>
+        <div class="clip-meta">
+          <span class="time" id="clipTime">复制文字后自动同步</span>
+        </div>
+      </div>
+      <div class="clip-foot">
+        <button class="btn btn-ghost btn-sm" type="button" data-open="modal-clip"><svg class="ic"><use href="#i-expand"/></svg>查看全文</button>
+        <span class="clip-count" id="clipCount" aria-live="off"></span>
+        <button class="btn btn-sm" type="button" id="btnClipToggle" aria-pressed="false"><svg class="ic"><use href="#i-pause"/></svg>暂停同步</button>
+      </div>
+    </section>
+
+    <section class="card card-score" id="scoreCard" aria-labelledby="scoreTitle">
+      <div class="card-head">
+        <div class="card-icon c4"><svg class="ic"><use href="#i-music"/></svg></div>
+        <div class="card-headings">
+          <h2 class="card-title" id="scoreTitle">谱架投屏</h2>
+          <p class="card-sub">框选视频里的谱面，实时显示在手机上</p>
+        </div>
+        <div class="head-actions"><span class="badge" id="scoreBadge"><span class="dot"></span>等待连接</span></div>
+      </div>
+      <div class="score-body">
+        <div class="score-info">
+          <p class="score-status" id="scoreStatus" role="status">连接手机后可用</p>
+          <p class="score-hint" id="scoreHint">播放视频时按 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>P</kbd>，拖动框住谱面即可开始</p>
+          <p class="score-hint" id="scoreHintNoKey" hidden>快捷键 Ctrl + Alt + P 不可用（可能被其他软件占用），请使用「框选谱面」按钮</p>
+        </div>
+        <div class="score-actions">
+          <button class="btn btn-sm" type="button" id="btnScoreResume" hidden><svg class="ic" aria-hidden="true"><use href="#i-play"/></svg>继续投屏</button>
+          <button class="btn btn-sm" type="button" id="btnScoreStop" hidden><svg class="ic" aria-hidden="true"><use href="#i-stop"/></svg>停止投屏</button>
+          <button class="btn btn-primary btn-sm" type="button" id="btnScoreSelect" disabled aria-disabled="true"><svg class="ic" aria-hidden="true"><use href="#i-select"/></svg>框选谱面</button>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<!-- ============ 设备管理弹层 ============ -->
+<div class="modal" id="modal-device" role="dialog" aria-modal="true" aria-labelledby="deviceTitle" hidden>
+  <div class="modal-backdrop" data-close></div><div class="modal-card wide" tabindex="-1">
+    <div class="modal-head"><h2 id="deviceTitle">设备管理</h2><button class="icon-btn" type="button" id="btnCloseDevice" data-close aria-label="关闭设备管理"><svg class="ic" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <div class="device-details">
+      <div class="device-hero">
+        <div class="avatar"><svg class="ic" aria-hidden="true"><use href="#i-phone"/></svg></div>
+        <dl class="device-facts">
+          <div><dt>已配对手机</dt><dd id="trustDevice">尚未配对</dd></div>
+          <div><dt>连接状态</dt><dd id="trustState">未连接</dd></div>
+          <div><dt>本机地址</dt><dd><code data-value="address">—</code><button class="icon-btn" type="button" data-copy="address" aria-label="复制本机地址"><svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg></button></dd></div>
+        </dl>
+      </div>
+      <div class="device-tools">
+        <button class="tool" type="button" data-open="modal-pair"><svg class="ic" aria-hidden="true"><use href="#i-qr"/></svg><span><strong>配对与连接</strong><small>扫码配对或查看手动连接信息</small></span></button>
+        <button class="tool" type="button" data-open="modal-fp"><svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg><span><strong>核对电脑指纹</strong><small>确认手机连接的是这台电脑</small></span></button>
+        <button class="tool" type="button" id="btnRtt"><svg class="ic" aria-hidden="true"><use href="#i-pulse"/></svg><span><strong>连接诊断</strong><small>测量电脑与手机的往返时间</small></span></button>
+      </div>
+      <div class="danger-zone">
+        <p><strong>断开或撤销</strong><span>断开后已信任手机可重新连接；撤销信任后必须重新扫码配对。</span></p>
+        <div class="danger-actions">
+          <button class="btn btn-sm" type="button" id="btnDisconnect" disabled>断开连接</button>
+          <button class="btn btn-sm btn-danger" type="button" id="btnRevoke" disabled>撤销信任</button>
+        </div>
+      </div>
+    </div>
+    <div class="modal-actions"><button class="link-btn" type="button" data-open="modal-help">连接遇到问题？<svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></button><button class="btn" type="button" data-close>关闭</button></div>
+  </div>
+</div>
+
+<!-- ============ 配对弹层 ============ -->
+<div class="modal" id="modal-pair" role="dialog" aria-modal="true" aria-labelledby="pairTitle" hidden>
+  <div class="modal-backdrop" data-close></div><div class="modal-card wide" tabindex="-1">
+    <div class="modal-head"><div><h2 id="pairTitle">连接你的手机</h2></div><button class="icon-btn" data-close aria-label="关闭"><svg class="ic"><use href="#i-x"/></svg></button></div>
+    <p class="modal-lede" id="pairLede">手机与电脑连接同一 Wi-Fi，打开手机应用扫码配对。</p>
+    <div class="pair-layout">
+      <div class="qr-wrap"><div class="qr-frame"><img id="qrImage" alt="配对二维码" hidden><div class="qr-placeholder" id="qrPlaceholder"><svg class="ic"><use href="#i-qr"/></svg><span>开启配对后显示二维码</span></div></div><span class="qr-note" id="qrNote">二维码在 5 分钟内有效</span></div>
+      <div class="pair-side">
+        <ol class="steps"><li><span>1</span>手机与电脑连接同一局域网</li><li><span>2</span>点击开启配对，用手机应用扫码</li><li><span>3</span>核对电脑身份，并在电脑确认这台手机</li></ol>
+        <div class="pair-status" id="pairStatus"><span class="dot"></span>等待开启配对</div>
+      </div>
+    </div>
+    <details class="pair-details"><summary>查看手动连接信息</summary><pre class="pair-uri" id="pairUri">尚未开启配对</pre><button class="btn btn-sm" data-copy="pair_uri" id="btnCopyPair"><svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg>复制连接信息</button></details>
+    <div class="modal-actions"><button class="link-btn" data-open="modal-help">连接遇到问题？<svg class="ic" aria-hidden="true"><use href="#i-chevron"/></svg></button><span class="spacer"></span><button class="btn" data-close>关闭</button><button class="btn btn-primary" id="btnOpenPair"><svg class="ic"><use href="#i-qr"/></svg>开启配对</button></div>
+  </div>
+</div>
+
+<!-- ============ 剪贴板全文 ============ -->
+<div class="modal" id="modal-clip" role="dialog" aria-modal="true" aria-labelledby="clipModalTitle" hidden>
+  <div class="modal-backdrop" data-close></div>
+  <div class="modal-card wide" tabindex="-1">
+    <div class="modal-head">
+      <div>
+        <h2 id="clipModalTitle">剪贴板全文</h2>
+      </div>
+      <button class="icon-btn" type="button" data-close aria-label="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
+    </div>
+    <div class="meta-line"><span class="chip">纯文本</span><span id="clipModalCount">0 字</span><span class="sep">·</span><span>同步上限 64 KiB</span></div>
+    <div class="text-block" id="clipModalText">复制一段文字后自动显示</div>
+    <div class="modal-actions">
+      <button class="btn" type="button" data-close>关闭</button>
+      <button class="btn" type="button" id="btnClipRead"><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg>重新读取</button>
+      <button class="btn btn-primary" type="button" id="btnCopyClip"><svg class="ic"><use href="#i-copy"/></svg>复制文本</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 设备指纹 ============ -->
+<div class="modal" id="modal-fp" role="dialog" aria-modal="true" aria-labelledby="fpTitle" hidden>
+  <div class="modal-backdrop" data-close></div>
+  <div class="modal-card" tabindex="-1">
+    <div class="modal-head">
+      <div>
+        <h2 id="fpTitle">电脑身份指纹</h2>
+      </div>
+      <button class="icon-btn" type="button" data-close aria-label="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
+    </div>
+    <p class="modal-lede">手机首次配对时会显示相同指纹。核对一致，就能确认中间没有其他设备。</p>
+    <div class="fp-block">
+      <code id="fingerprintFull">—</code>
+    </div>
+    <div class="meta-line"><svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg>SHA-256 · 在本机生成 · 不会上传</div>
+    <div class="modal-actions">
+      <button class="btn" type="button" data-close>关闭</button>
+      <button class="btn btn-primary" type="button" id="btnCopyFp"><svg class="ic"><use href="#i-copy"/></svg>复制指纹</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 往返时间 ============ -->
+<div class="modal" id="modal-rtt" role="dialog" aria-modal="true" aria-labelledby="rttTitle" hidden>
+  <div class="modal-backdrop" data-close></div>
+  <div class="modal-card" tabindex="-1">
+    <div class="modal-head">
+      <div>
+        <h2 id="rttTitle">连接诊断</h2>
+      </div>
+      <button class="icon-btn" type="button" data-close aria-label="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
+    </div>
+    <p class="modal-lede">测量电脑与手机之间的往返时间，检查当前连接是否畅通。</p>
+    <div class="stats-grid">
+      <div class="stat"><span>最近</span><strong class="ok" id="rttLast">--</strong></div>
+      <div class="stat"><span>平均</span><strong id="rttAvg">--</strong></div>
+      <div class="stat"><span>最低</span><strong id="rttMin">--</strong></div>
+      <div class="stat"><span>最高</span><strong id="rttMax">--</strong></div>
+    </div>
+    <div class="chart" id="rttChart"></div>
+    <p class="modal-lede small">往返时间受 Wi-Fi 信号、设备负载与系统调度影响，数值仅供连通性参考。</p>
+    <div class="modal-actions">
+      <button class="btn" type="button" data-close>关闭</button><button class="btn btn-primary" type="button" id="btnMeasure"><svg class="ic" aria-hidden="true"><use href="#i-pulse"/></svg>测量一次</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 撤销信任确认 ============ -->
+<div class="modal" id="modal-revoke" role="dialog" aria-modal="true" aria-labelledby="revokeTitle" hidden>
+  <div class="modal-backdrop" data-close></div>
+  <div class="modal-card" tabindex="-1">
+    <div class="modal-head">
+      <div>
+        <h2 id="revokeTitle">撤销手机信任？</h2>
+      </div>
+      <button class="icon-btn" type="button" data-close aria-label="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
+    </div>
+    <div class="warn-box">
+      <div class="warn-ico"><svg class="ic"><use href="#i-alert"/></svg></div>
+      <div>
+        <strong id="revokeDeviceTitle">当前手机需要重新扫码</strong>
+        <p>撤销后当前连接会立即断开，文件传输与剪贴板同步暂停，直到手机重新配对。</p>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn" type="button" data-close>取消</button>
+      <button class="btn btn-danger-solid" type="button" id="btnRevokeConfirm">确认撤销</button>
+    </div>
+  </div>
+</div>
+
+
+<div class="modal" id="modal-help" role="dialog" aria-modal="true" aria-labelledby="helpTitle" hidden>
+ <div class="modal-backdrop" data-close></div><div class="modal-card wide" tabindex="-1">
+  <div class="modal-head"><div><h2 id="helpTitle">连接遇到问题？</h2></div><button class="icon-btn" data-close aria-label="关闭"><svg class="ic"><use href="#i-x"/></svg></button></div>
+  <p class="modal-lede">按顺序检查这几项，让手机重新找到这台电脑。</p>
+  <div class="help-grid"><section class="help-item"><span class="help-num">01</span><div><h3>检查同一网络</h3><p>电脑和手机应连接同一局域网。访客 Wi-Fi、AP 隔离或 VPN 路由可能阻止设备互相访问。</p></div></section><section class="help-item"><span class="help-num">02</span><div><h3>检查电脑地址</h3><p>切换网络后，先确认下方地址仍属于当前网络，再重新打开电脑端应用。</p></div></section><section class="help-item"><span class="help-num">03</span><div><h3>检查手机与防火墙</h3><p>确认手机的连接通知仍在、后台运行未被限制。检查 Windows 是否允许 LumiLink 在专用网络通信。</p></div></section><section class="help-item"><span class="help-num">04</span><div><h3>重新核对身份</h3><p>已配对手机可在手机端重新连接。手机身份改变时，先核对设备，再撤销旧信任并重新扫码；首次配对需在电脑确认。</p></div></section></div>
+  <div class="help-network"><span>本机连接地址</span><code data-value="address">—</code><button class="btn btn-sm" data-copy="address"><svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg>复制地址</button></div>
+  <p class="help-note">二维码只在开启配对后短时有效。若提示身份校验失败，请核对设备指纹和手机时间，再重新配对。</p>
+  <div class="modal-actions"><button class="btn" data-open="modal-fp">查看电脑指纹</button><button class="btn btn-primary" data-open="modal-pair">返回连接方式</button></div>
+ </div>
+</div>
+<div class="modal" id="modal-confirm" role="dialog" aria-modal="true" aria-labelledby="confirmTitle" hidden>
+ <div class="modal-backdrop" data-close></div><div class="modal-card" tabindex="-1">
+  <div class="modal-head"><div><h2 id="confirmTitle">确认是你的手机吗？</h2></div><button class="icon-btn" data-close aria-label="拒绝并关闭"><svg class="ic"><use href="#i-x"/></svg></button></div>
+  <p class="modal-lede">手机正在请求配对。核对手机上显示的电脑指纹，并确认下面的设备属于你。</p>
+  <div class="confirm-device"><div class="avatar"><svg class="ic"><use href="#i-phone"/></svg></div><div><strong id="confirmName">手机</strong><p>首次连接 · 等待你的确认</p></div></div>
+  <p class="field-label">手机身份指纹</p><div class="fp-block"><code id="confirmFingerprint">—</code></div>
+  <div class="modal-actions"><button class="btn" id="btnDeny">拒绝连接</button><button class="btn btn-primary" id="btnAllow"><svg class="ic"><use href="#i-check"/></svg>确认并连接</button></div>
+ </div>
+</div>
+<div class="modal" id="modal-error" role="dialog" aria-modal="true" aria-labelledby="errorTitle" hidden>
+ <div class="modal-backdrop" data-close></div><div class="modal-card" tabindex="-1">
+  <div class="modal-head"><div class="error-hero"><svg class="ic"><use href="#i-alert"/></svg></div><button class="icon-btn" data-close aria-label="关闭"><svg class="ic"><use href="#i-x"/></svg></button></div>
+  <h2 id="errorTitle">连接暂未完成</h2><p class="modal-lede" id="errorBody"></p>
+  <details class="error-details" id="errorDetails"><summary>查看详细信息</summary><pre id="errorDetailText"></pre></details>
+  <div class="modal-actions"><button class="btn" data-close>返回工作台</button><button class="btn btn-primary" data-open="modal-help">检查连接</button></div>
+ </div>
+</div>
+
+<div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
+
+
+<script>/*__LUMILINK_APP__*/</script>
+</body>
+</html>

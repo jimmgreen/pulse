@@ -45,8 +45,6 @@ set(PULSE_PICKER_INPROCESS_SOURCES
     src/ui/ui_toolbar.cpp
     src/ui/ui_sidebar.cpp
     src/ui/ui_settings_core.cpp
-    src/ui/ui_settings_assistant.cpp
-    src/ui/ui_settings_ai.cpp
     src/ui/ui_settings_context.cpp
     src/ui/ui_settings_view.cpp
     src/ui/ui_settings_sysctx.cpp
@@ -98,18 +96,10 @@ set(PULSE_PICKER_INPROCESS_SOURCES
     src/ops/file_lock_owner.cpp
     src/ipc/shell_client.cpp
     src/common/ffmpeg_tool.cpp
-    src/ui/ai_panel_view.cpp
-    src/ui/ai_panel_peek.cpp
-    src/ui/ai_panel_conversation.cpp
-    src/ui/ai_panel_history.cpp
-    src/ui/ai_panel_rich.cpp
-    src/ui/ai_rich_text.cpp
     src/ui/syntax_highlight.cpp
     src/preview_host/markdown_document.cpp
     third_party/md4c/md4c.c
-    src/ui/ai_panel_voice.cpp
-    src/ui/ai_panel_icons.cpp
-    src/ui/ai_list_overlay.cpp
+    src/ui/svg_path_icon.cpp
     src/ui/group_wheel.cpp
     src/ui/window_overview_view.cpp
     src/ui/window_switcher_view.cpp

@@ -106,6 +106,21 @@ int RunQuickLookSettingsTest(pulse::AppState& s, const wchar_t* output) {
             check(lay.pack_card.bottom <= lay.pack_source_group.top && lay.pack_source_group.bottom < lay.pack_images_card.top &&
                   lay.pack_images_card.bottom < lay.pack_raw_card.top,
                 "all three pack managers remain separately laid out");
+            {   // 详细信息面板自动播放: below 循环播放, the row switches it.
+                const auto row = lay.details_autoplay_row;
+                check(row.bottom > row.top && row.top >= lay.loop_row.bottom && row.bottom < lay.preview_section.top,
+                      "details autoplay sits under the loop choice");
+                auto scrolled = vm;
+                scrolled.settings_scroll = row.top - lay.content.top - 10*scale;
+                const auto visible = ui::MakeSettingsLayout(scrolled, rect, scale, s.renderer.TitleBarHeight(), 28*scale, &painter).details_autoplay_row;
+                const auto hit = s.renderer.HitTest(scrolled, rect, visible.right - 37*scale, (visible.top + visible.bottom)/2);
+                check(hit.region == H::SettingsPackAction && hit.index == static_cast<int>(ui::PackAction::DetailsAutoplay),
+                      "the details autoplay switch hits its own action");
+                if (installed && scale == 1.0f && width == 1280 && font == 100) {
+                    s.compositor.Dc()->BeginDraw(); s.renderer.Render(scrolled, rect, ui::MakeTheme(true, s.accentColor)); s.compositor.Dc()->EndDraw();
+                    s.compositor.SaveSnapshot((folder / (language[0] == L'z' ? L"autoplay-zh.png" : L"autoplay-en.png")).c_str());
+                }
+            }
             {   // 高级: background updates above the uninstall choice, each row its own switch.
                 const auto a = lay.pack_auto_update_row, r = lay.pack_remove_row;
                 check(a.bottom > a.top && a.top >= lay.pack_group.top && a.bottom <= r.top && r.bottom <= lay.pack_group.bottom,

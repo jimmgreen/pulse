@@ -88,6 +88,17 @@ bool TrayController::SetVisible(bool visible) {
     return true;
 }
 
+#ifdef PULSE_WITH_PHONE_LINK
+bool TrayController::ShowNotification(const std::wstring& title, const std::wstring& message) const {
+    if (!icon_added_) return false;
+    auto data = IconData(NIF_INFO);
+    wcsncpy_s(data.szInfoTitle, title.c_str(), _TRUNCATE);
+    wcsncpy_s(data.szInfo, message.c_str(), _TRUNCATE);
+    data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+    return Shell_NotifyIconW(NIM_MODIFY, &data) != FALSE;
+}
+#endif
+
 void TrayController::HideWindow(bool show_icon) {
     if (!hwnd_) return;
     // Keep the last visible placement, even if hiding is requested again.

@@ -63,10 +63,10 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not prepare the release draft' }
 & gh release upload $tag --repo $repository "dist/$normal" "dist/$win81" `
     dist/update-manifest.json dist/update-manifest-win81.json --clobber
 if ($LASTEXITCODE -ne 0) { throw 'Could not upload release assets; release remains a draft' }
-# Enhancement packs (content search, AI): exactly the assets the catalogs in
+# Enhancement packs (content search): exactly the assets the catalogs in
 # both channels' pulse.exe name.
 $packAssets = @()
-foreach ($key in @('content', 'ai')) {
+foreach ($key in @('content')) {
     foreach ($channel in @('windows', 'win81')) {
         $packDir = "dist/$key-pack-$channel"
         & "$PSScriptRoot/check_content_pack.ps1" -Key $key -PackDir $packDir

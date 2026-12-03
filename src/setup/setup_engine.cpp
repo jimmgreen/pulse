@@ -339,8 +339,7 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
     files.push_back(kUninstallerName);
     total_bytes += payload.Info().payload_offset;
     const std::string defaults = std::string("[features]\r\nglobal_search=") +
-        (req.tasks.global_search ? "1" : "0") + "\r\nai_assistant=" +
-        (req.tasks.ai_assistant ? "1" : "0") + "\r\n";
+        (req.tasks.global_search ? "1" : "0") + "\r\n";
     const std::wstring defaults_source = (previous ? previous->dir : app) + L"\\setup-defaults.ini";
     const std::wstring defaults_staged = tx.StagingDir() + L"\\setup-defaults.ini";
     const bool defaults_written = FileExists(defaults_source)

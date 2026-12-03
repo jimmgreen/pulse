@@ -10,8 +10,6 @@
 #include "extension_store_view.h"
 #include "sysctx_view.h"
 #include "shortcuts_view.h"
-#include "ai_settings_view.h"
-#include "ai_panel_view.h"
 #include "view_layout.h"
 #include "git_mark.h"
 #include "mtime_hint.h"
@@ -22,6 +20,7 @@
 #include "../app/builtin_menu_items.h"
 #include "details_column_set.h"
 #include "details_tree_rows.h"
+#include "phone_link_settings.h"
 #include "../fs/fs_enum.h"
 #include "../fs/fs_snapshot.h"
 #include <algorithm>
@@ -250,7 +249,6 @@ struct TagQueryChipView {
     int count = -1;         // 细分 chips: the items it keeps
 };
 
-struct AiListOverlay;
 
 struct PaneViewModel {
     std::vector<std::wstring> history_preview_paths;
@@ -320,9 +318,6 @@ struct PaneViewModel {
     // Rows being deleted: they slide out and fade from leaving_since (NowMs).
     std::unordered_set<std::wstring> leaving_names;
     uint64_t leaving_since = 0;
-    // Pulse 助手 working on this folder: read walk, destination tags, the
-    // sort's motion (ai_list_overlay.h).
-    std::shared_ptr<const AiListOverlay> ai_list;
     // Rows a drag just dropped here: hidden while the drag's cards fly to
     // them, faded in from landing_reveal_at (NowMs; 0 = cards not sent yet).
     std::unordered_set<std::wstring> landing_names;
@@ -820,8 +815,6 @@ struct DetailsHitRects {
     float content_height_dip = 0.0f; // unclipped content height for wheel clamp
 };
 
-// The AI chip at the left end of the status bar (app ai_status.h, Pulse 助手).
-enum class StatusAiState : uint8_t { Hidden, Idle, Busy, Waiting, Done, Error, Warn };
 
 struct UndoHistoryRowView {
     uint64_t task_id = 0;
@@ -860,13 +853,6 @@ struct StatusBarView {
     bool task_can_open = false;    // finished pill offers locate (sub_index 1); resume uses 2
     std::wstring performance_text; // development diagnostics; empty hides it
     std::wstring performance_compact_text;
-    StatusAiState ai_state = StatusAiState::Hidden;
-    std::wstring ai_text;          // the chip's words (Idle: the client, may be empty)
-    std::wstring ai_label;         // "AI"
-    bool ai_open = false;          // Pulse 助手 is open (accent-soft chip)
-    bool ai_unread = false;        // finished while closed: green dot
-    bool ai_pressed = false;       // mouse down on the chip
-    float ai_progress = -1.0f;     // 0..1 while a plan runs; negative hides the bar
 };
 
 struct PaneSlotView {
@@ -1030,15 +1016,12 @@ enum class PackAction : int {
     ManagePacks,        // 快速预览 page: open the 增强包 page
     ContentInstall,     // 内容搜索 module: download (asks first)
     ContentManage,      // 内容搜索 module: the index settings (搜索与索引)
-    AiInstall,          // AI pack: download / update / repair (asks first)
-    AiRemove,           // AI pack: uninstall (asks first)
-    AiCancel,           // AI pack: stop the running download
-    AiManage,           // AI pack: open 增强包 > AI 与 MCP (kSettingsPageAi)
     DownloadSource,     // 高级 > 下载源: the drop-down
     SpeedTest,          // 测速: (re)run the probe of every source
     // 快速预览 > 预览窗口 and 按住预览.
     PreviewSizeFit, PreviewSizeStandard, PreviewSizeLarge, PreviewSizeMaximized, PreviewSizeFullScreen,
     PreviewRememberSize,                 // 记住我拖出来的大小: on / off
+    DetailsAutoplay,                     // 详细信息面板自动播放: on / off
     SpaceClose, SpacePlayPause,          // 空格键（视频和动图）
     LoopAnimations, LoopAll, LoopNone,   // 循环播放: 仅动图 / 动图和视频 / 不循环
     HoldOff, HoldShort, HoldMedium, HoldLong,  // 按住预览: 关 / 0.3 / 0.5 / 0.8 s
@@ -1097,7 +1080,6 @@ struct PaneLayoutControls {
 
 struct WindowViewModel {
     PaneLayoutControls layout_controls;
-    AiPanelViewModel ai_panel;   // Pulse 助手 (ai_panel_view.h)
     std::wstring window_title;
     // Multi-window M7c: with two or more windows the title bar shows this
     // window's color dot and name in place of the product name.
@@ -1326,9 +1308,11 @@ struct WindowViewModel {
     std::wstring settings_pack_proxy;
     int settings_theme = 0; // system, light, dark
     bool settings_open = false;
+#ifdef PULSE_WITH_PHONE_LINK
+    PhoneLinkSettingsView settings_phone_link;
+#endif
     // 0 外观, 1 search/index, 2 context menu, 3 about, 4 duplicates, 5 quick look, 6 system menu,
-    // 7 shortcuts, 8 packs, 9 文件列表, 10 标签页与窗口, 11 启动与集成, 12 文件操作,
-    // 13 AI 与 MCP (kSettingsPageAi, under 增强包), 14 AI 助手 (kSettingsPageAssistant)
+    // 7 shortcuts, 8 packs, 9 文件列表, 10 标签页与窗口, 11 启动与集成, 12 文件操作, 15 原生扩展
     struct SettingsSearchResult { std::wstring title, category; int page = 0; int command = 0; };
     std::wstring settings_search_query;
     bool settings_search_edit_visible = false;
@@ -1340,22 +1324,14 @@ struct WindowViewModel {
     bool settings_store_browse = true;
     bool settings_store_installed = false; // browse wins; both false select legacy packs management
     ExtensionStoreView settings_store_view;
-    // Settings > AI 助手 (filled on that page); the sidebar's 新 until it was opened.
-    AssistantPageView settings_assistant;
-    bool settings_assistant_new = false;
     // Settings > 系统右键菜单 (page 6): the model's last published view.
     std::shared_ptr<const SysCtxView> settings_sysctx;
     // Settings > 快捷键 (page 7): the page model's last view; the sidebar badge
     // (keys that may not work) is filled on every page.
     std::shared_ptr<const ShortcutsView> settings_shortcuts;
-    // Settings > 增强包 > AI 与 MCP (kSettingsPageAi).
-    std::shared_ptr<const AiPageView> settings_ai;
     int settings_shortcut_issues = 0;
     int settings_pack_updates = 0;   // 增强包 nav badge: packs with a newer release
     int settings_content_pack_state = 2;   // app::ContentPackState (2 = missing)
-    int settings_ai_pack_state = 2;        // app::AiPackState, the same values
-    bool settings_ai_pack_installing = false;
-    float settings_ai_pack_progress = 0.0f;   // 0..1 while installing
     float settings_scroll = 0.0f;
     bool settings_launch_on_startup = false;
     bool settings_start_in_tray = false;
@@ -1449,8 +1425,6 @@ struct WindowViewModel {
     std::wstring settings_integration_other_exe;     // another Pulse copy owns the associations
     bool settings_shell_tags = false;
     bool settings_alias_mark = false;   // 别名旁显示小图标 (AliasStore)
-    std::vector<std::wstring> settings_ai_marks;   // row titles marked 「助手刚改的」
-    float settings_inset_left = 0.0f;   // the docked 助手 column left of Settings (pixels)
     int settings_blank_click_action = 0;   // app/blank_pane_click.h
     int settings_preview_trigger = 0;      // app::kPreviewTrigger*
     int settings_hover_delay_ms = 500;     // 300 / 500 / 800
@@ -1458,6 +1432,7 @@ struct WindowViewModel {
     int settings_preview_size = 0;         // app::kPreviewSize*
     bool settings_preview_remember = true; // 记住我拖出来的大小
     bool settings_preview_space_closes = true;
+    bool settings_details_autoplay = true; // 详细信息面板自动播放
     int settings_preview_loop = 0;         // app::kPreviewLoop*
     int settings_hold_preview_ms = 0;      // 0 off, 300 / 500 / 800
     bool settings_change_tracking = false;
@@ -1543,6 +1518,10 @@ struct HitTestResult {
         TabGroup,
         ThemeToggle,
         WindowManageButton,
+#ifdef PULSE_WITH_PHONE_LINK
+        PhoneLinkScore,
+        PhoneLinkSettings,
+#endif
         SettingsButton,
         Minimize,
         Maximize,
@@ -1744,8 +1723,6 @@ struct HitTestResult {
         TrayShelf,             // staging tray shelf: index = TrayShelfHit
         StagedBadge,           // "已暂存" pill on a list row: index = entry, path
         PaneWallHint,          // photo wall suggestion: index 0 card, 1 switch, 2 never again
-        StatusBarAi,           // the AI chip at the right end of the status bar
-        SettingsAi,            // Settings > 增强包 > AI 与 MCP: index = AiHit
         SettingsClickMode,     // Settings > 鼠标与选择: 0/1 double/single click
         SettingsNameBand,      // Settings > 鼠标与选择: name band 0 on hover, 1 always
         RowCheck,              // check box in front of a list item: index = entry
@@ -1753,7 +1730,6 @@ struct HitTestResult {
         TreeSticky,            // details tree folder pinned over the list top: index = view row
         SidebarBarSwitch,      // 收藏夹 root row: move the list to the 收藏栏; index = run
         FavoritesBarDock,      // 收藏栏's right end: put the list back in the sidebar
-        SettingsAssistant,     // Settings > AI 助手: index = AssistantHit
     } region = None;
     SidebarAddAction sidebar_action = SidebarAddAction::None;
     int index = -1;          // tab/row/sidebar item/tray batch/tray item.

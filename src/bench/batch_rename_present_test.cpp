@@ -61,7 +61,7 @@ void BatchRenameShownForTest(HWND dialog) {
     ++shown;
     std::vector<HWND> edits;
     EnumChildWindows(dialog, Collect, reinterpret_cast<LPARAM>(&edits));
-    Check(edits.size() >= 3, "real batch dialog creates the AI field and the default step fields");
+    Check(edits.size() >= 3, "real batch dialog creates the default step fields");
     // Identify by geometry: the hidden numeric field retains the initial '1'.
     HWND number = nullptr, pattern = nullptr;
     std::vector<HWND> visible;
@@ -74,7 +74,7 @@ void BatchRenameShownForTest(HWND dialog) {
         if (!IsWindowVisible(edit)) number = edit;
         else visible.push_back(edit);
     }
-    Check(visible.size() == 2 && number, "replace step fields visible; AI and custom fields wait hidden");
+    Check(visible.size() == 2 && number, "replace step fields visible; custom field waits hidden");
     LONG bottom = LONG_MIN;
     for (HWND edit : visible) {
         RECT rect{}; GetWindowRect(edit, &rect);
@@ -113,18 +113,6 @@ void BatchRenameShownForTest(HWND dialog) {
         }
         Check(appended,
             "real host WM_CHAR appends text and uploads glyph pixels");
-    }
-    // The AI sentence field shows a drawn placeholder while empty; typing
-    // into it must bring the real editor up and upload its glyphs.
-    if (HWND ai = GetDlgItem(dialog, 100)) {
-        Check(!IsWindowVisible(ai), "empty AI field shows the drawn placeholder instead of the editor");
-        SendMessageW(ai, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"去掉 (1)"));
-        UpdateWindow(dialog);
-        RedrawWindow(dialog, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
-        Check(IsWindowVisible(ai) && uploads[ai].count > 0 && uploads[ai].ink,
-            "typed AI sentence brings the editor up and uploads glyph pixels");
-    } else {
-        Check(false, "AI sentence field exists");
     }
     (void)pattern;
     (void)number;

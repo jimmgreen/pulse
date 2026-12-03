@@ -252,6 +252,9 @@ bool SelectedQuickPreviewItem(AppState& s, ui::QuickPreviewItem& item);
 // rows quick look does not open (drives, recycle bin and virtual folders).
 bool QuickPreviewItemForRow(AppState& s, const app::Tab& tab, int index, ui::QuickPreviewItem& item);
 void ToggleQuickPreview(AppState& s);
+// Details panel with autoplay off: Space plays / pauses the selected video or
+// song there. False when Space keeps its usual meaning (Quick Look).
+bool ToggleDetailsMedia(AppState& s, bool repeat);
 void NavigateQuickPreview(AppState& s, int direction);
 // File verb requested from inside the quick preview (WM_QUICK_PREVIEW_COMMAND).
 void HandleQuickPreviewCommand(AppState& s, const ui::QuickPreviewCommand& command);

@@ -57,7 +57,7 @@ enum class KeyAction : uint8_t {
     NewTab, CloseTab, NextTab, TabNumber, Layout, ViewMode, NextPane, MarkTarget, CopyToTarget,
     MoveToTarget, Sidebar, FavoritesBar, Maximize,
     NewWindow, CloseWindow, TabToWindow, ReopenClosed, SwitchWindow, Overview, MergeWindows,
-    AiAssistant, AiHistory, ShortcutHelp,
+    ShortcutHelp,
     ArrangeSideBySide, ArrangeStacked, ArrangeColumns, ArrangeTile, ArrangeMain, ArrangeCascade,
     Count
 };

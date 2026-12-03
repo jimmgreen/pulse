@@ -223,14 +223,14 @@ int RunHistoryReferenceProbe(pulse::AppState& s) {
     }
     for (float scale : {1.0f, 1.5f}) for (int width : {360, 640, 1100}) for (bool selected : {false, true}) {
         s.compositor.RecreateTextFormats(scale);
-        ui::WindowViewModel vm; vm.status.ai_state = ui::StatusAiState::Idle;
+        ui::WindowViewModel vm;
         vm.status.status_text = L"24 个项目"; vm.status.selection_text = selected ? L"已选中 2 项" : L"";
         vm.status.undo_label = L"撤销 移动 2 项"; vm.status.can_redo = true;
         vm.status.hint_text = L"空格 快速预览";
         const auto bounds = D2D1::RectF(0, 0, width * scale, 720 * scale);
         const auto m = ui::MakeStatusBarMetrics(vm, bounds, scale, 28 * scale,
             s.compositor.DwriteFactory(), s.compositor.SmallFormat());
-        check(m.status_label.left >= m.ai_chip.right &&
+        check(m.status_label.left >= 0.0f &&
             (!selected || m.selection_label.left >= m.status_label.right) &&
             (m.undo_chip.right <= m.undo_chip.left || m.undo_chip.left >= (selected ? m.selection_label.right : m.status_label.right)),
             "HTML status order is AI, count, optional selection, history");

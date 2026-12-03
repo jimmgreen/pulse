@@ -41,7 +41,6 @@ TRAILER = struct.Struct("<8sQQ32s")
 # share their common static-CRT and library code (measured: ~1.1 MB saved).
 DEFAULT_LAYOUT = [
     ("{build}/pulse.exe", "pulse.exe"),
-    ("{build}/Pulse.AI.exe", "Pulse.AI.exe"),
     ("{build}/Pulse.Content.exe", "Pulse.Content.exe"),
     ("{build}/Pulse.Document.exe", "Pulse.Document.exe"),
     ("{build}/Pulse.Index.exe", "Pulse.Index.exe"),
@@ -60,9 +59,10 @@ DEFAULT_LAYOUT = [
 ]
 
 
-def collect(root: Path, build: Path) -> list[tuple[Path, str]]:
+def collect(root: Path, build: Path, phone_link: bool = False) -> list[tuple[Path, str]]:
     items: list[tuple[Path, str]] = []
-    for pattern, dest in DEFAULT_LAYOUT:
+    layout = [*DEFAULT_LAYOUT, ("{build}/Pulse.Link.exe", "Pulse.Link.exe")] if phone_link else DEFAULT_LAYOUT
+    for pattern, dest in layout:
         src = pattern.format(build=build.as_posix())
         src_path = Path(src) if Path(src).is_absolute() else root / src
         if src.endswith("/*"):
@@ -121,14 +121,21 @@ def main() -> int:
 
     root = Path(args.root).resolve()
     build = Path(args.build)
+    actual_build = build if build.is_absolute() else root / build
     stub = Path(args.stub)
     started = time.time()
-    items = collect(root, build)
+    cache = actual_build / "CMakeCache.txt"
+    flags = set(cache.read_text(encoding="utf-8").splitlines()) if cache.is_file() else set()
+    if "PULSE_PHONE_LINK_REVIEW_ONLY:BOOL=ON" in flags:
+        raise SystemExit("the isolated Phone Link preview cannot be used in an installer")
+    phone_link = "PULSE_WITH_PHONE_LINK:BOOL=ON" in flags
+    if phone_link and args.channel != "windows":
+        raise SystemExit("Phone Link requires the Windows 10/11 installer channel")
+    items = collect(root, build, phone_link)
     # Ship one verified application/dialog runtime under its content hash;
     # the root contains only the stable launcher and version pointer.
     sys.path.insert(0, str(root / "tools" / "pack_dialog_experiment"))
     import pack as dialog_pack
-    actual_build = build if build.is_absolute() else root / build
     machine = dialog_pack.PE(actual_build / "pulse.exe").machine
     arch = next((name for name, value in dialog_pack.MACHINES.items() if value == machine), None)
     if arch is None:

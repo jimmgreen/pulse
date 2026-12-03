@@ -121,6 +121,11 @@ struct AppPrefs {
     bool confirm_recycle_delete = false; // ask before Delete moves items to the Recycle Bin
     // Sign-in launches (Run value with --startup) stay hidden behind the tray icon.
     bool start_in_tray = false;
+#ifdef PULSE_WITH_PHONE_LINK
+    bool phone_link_enabled = false;
+    bool phone_link_at_sign_in = true;
+    std::wstring phone_link_existing_state;
+#endif
     std::wstring home_folder;
     // Text rendering: 0 auto (LumaText), 1 sharp (pixel-snapped DirectWrite), 2 smooth
     int text_render = 0;
@@ -175,6 +180,9 @@ struct AppPrefs {
     // Space on a video or animation: true closes the preview as on every
     // other file (K pauses); false plays / pauses.
     bool preview_space_closes = true;
+    // The details panel starts a video or song as soon as it is selected;
+    // off: it waits for Space (which then plays / pauses it there).
+    bool details_autoplay = true;
     // kPreviewLoop*: 0 animations loop and videos stop at the end, 1 both
     // loop, 2 neither (an animation plays as often as its file says).
     int preview_loop = 0;

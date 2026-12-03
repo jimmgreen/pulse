@@ -36,7 +36,7 @@ function Invoke-Sign([string[]]$names) {
         if ($LASTEXITCODE -ne 0) { throw "Code signing failed: $path" }
     }
 }
-# The enhancement packs (content search, AI) go first: pulse.exe compiles in the
+# The enhancement packs (content search) go first: pulse.exe compiles in the
 # SHA-256 of the signed pack files, so the catalogs and LZMS assets are
 # regenerated from them and pulse.exe is rebuilt before it is signed itself.
 Invoke-Sign $PulsePackExecutables
@@ -44,16 +44,15 @@ Invoke-Sign $PulsePackExecutables
 if ($LASTEXITCODE -ne 0) { throw "Rebuilding pulse.exe for the signed enhancement packs failed" }
 $contentPack = Join-Path $buildPath "content-pack"
 & "$PSScriptRoot/check_content_pack.ps1" -PackDir $contentPack -BuildDir $buildPath
-$aiPack = Join-Path $buildPath "ai-pack"
-& "$PSScriptRoot/check_content_pack.ps1" -Key ai -PackDir $aiPack -BuildDir $buildPath
 Invoke-Sign $PulseReleaseExecutables
 $binaries = $PulseSignedExecutables
+if (Test-PulsePhoneLinkPayload $buildPath) {
+    Invoke-Sign @('Pulse.Link.exe')
+    $binaries += 'Pulse.Link.exe'
+}
 $contentDist = Join-Path $repo "dist\content-pack-windows"
 New-Item -ItemType Directory -Path $contentDist -Force | Out-Null
 Copy-Item -Path (Join-Path $contentPack "*") -Destination $contentDist -Force
-$aiDist = Join-Path $repo "dist\ai-pack-windows"
-New-Item -ItemType Directory -Path $aiDist -Force | Out-Null
-Copy-Item -Path (Join-Path $aiPack "*") -Destination $aiDist -Force
 
 & (Join-Path $repo "build_installer.bat") /skipbuild
 if ($LASTEXITCODE -ne 0) { throw "Installer build failed" }
@@ -73,7 +72,7 @@ if ($LASTEXITCODE -ne 0) { throw "Update manifest signing failed" }
 $buildId = (Get-Content -LiteralPath (Join-Path $buildPath "pulse_build_id.txt") -TotalCount 1).Trim()
 $hashArtifacts = @($installer, $manifest)
 foreach ($name in $binaries) { $hashArtifacts += Join-Path $buildPath $name }
-$hashArtifacts += @(Get-ChildItem -LiteralPath $contentDist, $aiDist -Filter "*.lzms" | ForEach-Object { $_.FullName })
+$hashArtifacts += @(Get-ChildItem -LiteralPath $contentDist -Filter "*.lzms" | ForEach-Object { $_.FullName })
 $hashes = foreach ($path in $hashArtifacts) {
     $item = Get-Item -LiteralPath $path
     [ordered]@{

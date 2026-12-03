@@ -9,6 +9,7 @@
 #include "operation_flight.h"
 #include "drag_drop.h"
 #include "ui_renderer.h"
+#include "svg_path_icon.h"
 #include "window_action_icon.h"
 #include "device_crumbs.h"
 #include "../fs/device_path.h"
@@ -114,8 +115,7 @@ void MainRenderer::SetCompositor(Compositor* comp) {
     empty_state_svg_dc_.reset();
     app_icon_bitmaps_.clear();
     app_icon_dc_ = nullptr;
-    ai_panel_.ReleaseDeviceResources();
-    ReleaseAiIcons();
+    ReleaseSvgParts();
     compositor_ = comp;
     material_.SetCompositor(comp);
     painter_.SetCompositor(comp);
@@ -208,34 +208,11 @@ float MainRenderer::SidebarOwnWidth(float window_width) const {
 }
 
 float MainRenderer::EffectiveSidebarWidth(float window_width) const {
-    return SidebarOwnWidth(window_width) + AiDockWidth(window_width);
-}
-
-// The title bar (brand, toggle, tabs) keeps the user's sidebar: the docked
-// assistant folding the sidebar to its rail does not move it.
-float MainRenderer::TitleSidebarWidth(float window_width) const {
-    if (ai_rail_ && !user_sidebar_collapsed_ && window_width / scale_ >= kSidebarRailWindowDip)
-        return SidebarFullWidth(window_width);
     return SidebarOwnWidth(window_width);
 }
 
-float MainRenderer::AiDockWidth(float window_width) const {
-    return ai_panel_.DockWidth(window_width, kSidebarRailWidthDip * scale_, scale_);
-}
-
-D2D1_RECT_F MainRenderer::AiColumnRect(float w, float h) const {
-    const float left = SidebarOwnWidth(w);
-    return D2D1::RectF(left, title_bar_height_, left + AiDockWidth(w), h - status_height_);
-}
-
-D2D1_RECT_F MainRenderer::AiFloatingArea(float w, float h) const {
-    return D2D1::RectF(0.0f, title_bar_height_, w, h - status_height_);
-}
-
-void MainRenderer::SetAiPanel(bool open, AiPanelMode mode, bool animate) {
-    ai_panel_.SetState(open, mode, animate);
-    ai_rail_ = open && mode == AiPanelMode::Docked;
-    ApplySidebarCollapse(animate);
+float MainRenderer::TitleSidebarWidth(float window_width) const {
+    return SidebarOwnWidth(window_width);
 }
 
 void MainRenderer::SetSidebarCollapsed(bool on, bool animate) {
@@ -244,7 +221,7 @@ void MainRenderer::SetSidebarCollapsed(bool on, bool animate) {
 }
 
 void MainRenderer::ApplySidebarCollapse(bool animate) {
-    const bool on = user_sidebar_collapsed_ || ai_rail_;
+    const bool on = user_sidebar_collapsed_;
     if (on == sidebar_collapsed_) return;
     sidebar_collapsed_ = on;
     if (on) SetSidebarPeek(false);
@@ -385,7 +362,7 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
                                           filter_width, pin_count_, selection_span, pins);
     const TitleChrome chrome = MakeTitleChrome(w, scale_, title_bar_height_);
     const float row_top = (title_bar_height_ - 36.0f * scale_) * 0.5f - 4.0f * scale_;
-    const ToolbarLayout row = MakeToolbarLayout(chrome.windows_left - 4.0f * scale_, scale_, row_top,
+    const ToolbarLayout row = MakeToolbarLayout(chrome.app_commands_left - 4.0f * scale_, scale_, row_top,
                                                 margin_, create_width, left, 0.0f, search_hidden_ ? -1.0f : search_min_dip_,
                                                 0, 0, 0, 0, 0, {}, navigation_can_forward_);
     out.navigation = row.navigation;
@@ -459,7 +436,7 @@ float MainRenderer::TitleBrandWidth(const WindowViewModel& vm, float w) const {
         ++count;
     }
     natural += (std::max)(0, count - 1) * 2 * scale_ + groups;
-    const float right = MakeTitleChrome(w, scale_, TitleControlsHeight()).windows_left - (8 + 56 + 38) * scale_;
+    const float right = MakeTitleChrome(w, scale_, TitleControlsHeight()).app_commands_left - (8 + 56 + 38) * scale_;
 
     const float minimum = count * 104 * scale_ + (std::max)(0, count - 1) * 2 * scale_ + groups;
     if (natural <= right - named - margin_ || minimum <= right - named - margin_)
@@ -1210,7 +1187,6 @@ bool MainRenderer::OverlayUp(const WindowViewModel& vm) const {
            (vm.address_editing && !vm.address_suggestions.empty()) ||
            !vm.filter_tag_suggestions.empty() || vm.teach.visible || !vm.tooltip_text.empty() ||
            group_wheel_.Visible() || window_overview_.IsOpen() || window_switcher_.IsOpen() ||
-           ai_panel_.FloatingVisible() ||
            caret_due_ms_ != 0 || hover_frame_ms_ != 0 ||
            hover_card_rect_.right > hover_card_rect_.left;
 }
@@ -1220,7 +1196,7 @@ bool MainRenderer::NonHoverMotionActive() const {
     const uint64_t m = motion::NowMs();
     const ULONGLONG now = GetTickCount64();
     if (sidebar_pill_.Active(m) || settings_nav_pill_.Active(m) || settings_nav_hover_.Active(m) ||
-        collapse_anim_ || details_anim_ || ai_panel_.Animating() || ai_panel_.WantsDecorFrame())
+        collapse_anim_ || details_anim_)
         return true;
     for (const auto& motion : list_shift_) if (motion.Active(m)) return true;
     for (const auto& motion : view_morph_) if (motion.Active(m)) return true;
@@ -1298,7 +1274,6 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     frame_perf_ = {};
     PULSE_SCENE_MARK("scene_enter");
     ++motion_frame_;
-    asst_drawn_ = false;   // DrawSettingsAssistant sets it again
     last_frame_overlay_ = OverlayUp(vm);
     painted_selections_ = FrameSelections(vm);
     thumbnail_cache_.AdvanceFrame(notify_hwnd_);
@@ -1345,8 +1320,6 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             collapse_value_ = std::clamp(collapse_from_ + (target - collapse_from_) * p, 0.0f, 1.0f);
         }
     }
-    // Pulse 助手: the docked column width is frame-stable like the sidebar's.
-    ai_panel_.Tick(motion_now_);
     if (details_anim_) {
         const float ms = static_cast<float>(motion_now_ - details_anim_start_);
         const float target = details_visible_ ? 1.0f : 0.0f;
@@ -1422,25 +1395,9 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
 
     if (!embedded_) DrawTitleBar(vm, rect, theme);
     PULSE_SCENE_MARK("scene_title");
-    // Over a wallpaper or Mica the docked AI panel is a card like the pane.
-    ai_panel_.SetGlass(!embedded_ && card_alpha_ < 0.999f && !IsHighContrast(), card_alpha_,
-                       CardFrameColor(theme, vm.dark, card_alpha_));
-    // The not-connected empty state shows the services' logos (only called within Draw).
-    ai_panel_.SetMarkPainter([this, &theme](std::string_view id, const D2D1_RECT_F& r) {
-        DrawProviderMark(id, {}, r, theme);
-    });
     if (vm.settings_open) {
         details_preview_bounds_ = {};
         DrawSettings(vm, rect, theme);
-        if (ai_panel_.Visible()) {
-            // Docked: the column at the left edge, Settings moved right of it
-            // (vm.settings_inset_left); floating: over Settings as elsewhere.
-            const float dock = AiDockWidth(rect.right);
-            ai_panel_.Draw(compositor_, vm.ai_panel, theme,
-                           D2D1::RectF(rect.left, title_bar_height_, rect.left + dock, rect.bottom - status_height_),
-                           AiPanelView::DockTargetWidth(rect.right, kSidebarRailWidthDip * scale_, scale_),
-                           AiFloatingArea(rect.right, rect.bottom), scale_, motion_now_);
-        }
         DrawStatusBar(vm, rect, theme);
     } else {
         DrawToolbar(vm, rect, theme);
@@ -1461,11 +1418,6 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         PULSE_SCENE_MARK("scene_panes");
         if (vm.details_visible) DrawDetailsPanel(vm, rect, theme);
         else details_preview_bounds_ = {};
-        if (ai_panel_.Visible()) {
-            ai_panel_.Draw(compositor_, vm.ai_panel, theme, AiColumnRect(rect.right, rect.bottom),
-                           AiPanelView::DockTargetWidth(rect.right, kSidebarRailWidthDip * scale_, scale_),
-                           AiFloatingArea(rect.right, rect.bottom), scale_, motion_now_);
-        }
         if (peek) DrawSidebarPeek(vm, rect, theme);
         if (!embedded_) DrawStatusBar(vm, rect, theme);
         if (!peek) DrawTrayCompareCard(vm, theme);
@@ -2721,6 +2673,11 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
     MakeBrush(dc, theme.stroke_divider, brStrokeDivider_);
     const float buttonTop = groupTop + 2.0f * scale_;
     const float buttonBottom = groupBottom - 2.0f * scale_;
+#ifdef PULSE_WITH_PHONE_LINK
+    DrawButton(D2D1::RectF(chrome.score_left, buttonTop, chrome.score_left + chrome.score_width, buttonBottom),
+        theme, IsHovered(vm, HitTestResult::PhoneLinkScore) ? theme.fill_hover : kTransparent,
+        L"\xE7F4", L"", theme.text, true, true);
+#endif
     DrawButton(D2D1::RectF(chrome.windows_left, buttonTop, chrome.windows_left + chrome.settings_w, buttonBottom),
         theme, IsHovered(vm, HitTestResult::WindowManageButton) ? theme.fill_hover : kTransparent,
         L"", L"", theme.text, true, true);
@@ -2904,34 +2861,9 @@ void MainRenderer::DrawStatusBar(const WindowViewModel& vm, const D2D1_RECT_F& f
     MakeBrush(dc, theme.accent, brAccent_);
     MakeBrush(dc, theme.fill_selected, brFillSelected_);
     }
-    // Everything but the AI chip ends left of it (MakeStatusBarMetrics).
+    // Everything ends at sb.content_right (MakeStatusBarMetrics).
     D2D1_RECT_F rect = full;
     rect.right = sb.content_right;
-    if (sb.ai_chip.right > sb.ai_chip.left) {
-        // The AI chip (ai_panel_view.h): "✦ AI", what the assistant or an
-        // outside client is doing, and whether Pulse 助手 is open.
-        AiStatusChipView chip;
-        chip.label = vm.status.ai_label;
-        chip.text = vm.status.ai_text;
-        chip.words = sb.ai_chip_text;
-        switch (vm.status.ai_state) {
-        case StatusAiState::Busy: chip.state = AiChipState::Busy; break;
-        case StatusAiState::Waiting: chip.state = AiChipState::Waiting; break;
-        case StatusAiState::Done: chip.state = AiChipState::Done; break;
-        case StatusAiState::Error: chip.state = AiChipState::Error; break;
-        case StatusAiState::Warn: chip.state = AiChipState::Warn; break;
-        default: chip.state = AiChipState::Idle; break;
-        }
-        chip.progress = vm.status.ai_progress;
-        chip.open = vm.status.ai_open;
-        chip.unread = vm.status.ai_unread;
-        chip.hover = IsHovered(vm, HitTestResult::StatusBarAi);
-        chip.pressed = chip.hover && vm.status.ai_pressed;
-        chip.dark = vm.dark;
-        ai_panel_.DrawStatusChip(compositor_, theme, chip, sb.ai_chip, scale_, motion_now_);
-        // Pulse 助手 closed and done: the bubble over the chip (.peek).
-        ai_panel_.DrawPeek(compositor_, vm.ai_panel, theme, sb.ai_chip, scale_, motion_now_);
-    }
     const bool centered_progress = vm.status.query_active || vm.status.task_is_update;
     float y = sb.bar.top;
     // Sits on the shared sheet painted by Render(); no own fill or top rule.
@@ -3260,7 +3192,7 @@ MainRenderer::TabStripMetrics MainRenderer::ComputeTabStrip(
     // button stays empty so the window can still be grabbed there; tabs
     // compact that much earlier instead.
     constexpr float kTabDragReserveDip = 56.0f;
-    const float tabsRight = chrome.windows_left - (8.0f + kTabDragReserveDip) * scale_;
+    const float tabsRight = chrome.app_commands_left - (8.0f + kTabDragReserveDip) * scale_;
 
     // Group chips: one at the start of each consecutive same-group run. Their
     // widths come out of the strip budget before tabs are sized; positions

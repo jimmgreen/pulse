@@ -112,8 +112,8 @@ bool ValidInstallPath(const std::wstring& p) {
 
 enum Id : int {
     kNone, kMin, kCloseX, kInstall, kAgree, kLicense, kToOptions, kBack, kAppEdit, kBrowseApp, kTglIndex,
-    kIndexEdit, kBrowseIndex, kTglStartup, kTglDesktop, kTglGlobal, kTglAi, kOptBack, kOptInstall, kCancelInstall, kLaunch,
-    kCloseDone, kOpenLog, kDlgPrimary, kDlgSecondary, kDlgEndRetry, kDot0, kDot1, kDot2, kDot3, kDot4, kDot5, kTglCleanup, kUnStart, kUnClose,
+    kIndexEdit, kBrowseIndex, kTglStartup, kTglDesktop, kTglGlobal, kOptBack, kOptInstall, kCancelInstall, kLaunch,
+    kCloseDone, kOpenLog, kDlgPrimary, kDlgSecondary, kDlgEndRetry, kDot0, kDot1, kDot2, kDot3, kDot4, kTglCleanup, kUnStart, kUnClose,
 };
 
 enum class Page { Welcome, Options, Install, Done, Error, Uninstall };
@@ -950,10 +950,6 @@ void Wizard::PaintOptions() {
     const auto global_card = card(2, Str::OptGlobalSearch, Str::OptGlobalSearchSub, 1, nullptr, true);
     Toggle(kTglGlobal, req_.tasks.global_search, global_card.right - 16, global_card.top + 31);
     y = global_card.bottom + 14;
-    section(Str::SecAi);
-    const auto ai_card = card(9, Str::OptAiAssistant, Str::OptAiAssistantSub, 1, T(Str::New), true);
-    Toggle(kTglAi, req_.tasks.ai_assistant, ai_card.right - 16, ai_card.top + 31);
-    y = ai_card.bottom + 14;
     section(Str::SecOther);
     const auto st_card = card(4, Str::OptStartup, Str::OptStartupSub, 1, nullptr, true);
     Toggle(kTglStartup, req_.tasks.startup, st_card.right - 16, st_card.top + 31);
@@ -1055,10 +1051,10 @@ void Wizard::PaintInstall() {
     const D2D1_RECT_F panel{360, 58, kW - 24, kH - 50};
     Fill(panel, theme_.card, 10);
     Stroke(panel, theme_.stroke, 10);
-    if (!probe_ && GetTickCount64() - slide_time_ > 3200) { slide_ = (slide_ + 1) % 6; slide_time_ = GetTickCount64(); }
+    if (!probe_ && GetTickCount64() - slide_time_ > 3200) { slide_ = (slide_ + 1) % 5; slide_time_ = GetTickCount64(); }
     const float st = std::min(1.f, (GetTickCount64() - slide_time_) / 500.f);
-    const Str titles[] = {Str::S4Title, Str::S1Title, Str::S2Title, Str::S3Title, Str::S5Title, Str::S6Title};
-    const Str texts[] = {Str::S4Text, Str::S1Text, Str::S2Text, Str::S3Text, Str::S5Text, Str::S6Text};
+    const Str titles[] = {Str::S1Title, Str::S2Title, Str::S3Title, Str::S5Title, Str::S6Title};
+    const Str texts[] = {Str::S1Text, Str::S2Text, Str::S3Text, Str::S5Text, Str::S6Text};
     const float text_h = TextHeight(T(texts[slide_]), 12.5f, panel.right - panel.left - 44);
     const D2D1_RECT_F art{panel.left + 22, panel.top + 22 + 10 * (1 - st), panel.right - 22,
                           panel.bottom - 30 - text_h - 38 + 10 * (1 - st)};
@@ -1084,25 +1080,6 @@ void Wizard::PaintInstall() {
             my += 18;
         };
         if (slide_ == 0) {
-            const float prompt_height = TextHeight(T(Str::AiDemoPrompt), 11.5f, mw - 44);
-            Fill({mx + 24, my, mx + mw, my + prompt_height + 16}, WithAlpha(theme_.accent, .20f), 8);
-            Text(T(Str::AiDemoPrompt), {mx + 34, my + 8, mx + mw - 10, my + 8 + prompt_height},
-                 11.5f, theme_.text, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true);
-            my += prompt_height + 26;
-            const float reply_height = TextHeight(T(Str::AiDemoReply), 11.5f, mw - 36);
-            const float reply_bottom = my + reply_height + 52;
-            Fill({mx, my, mx + mw - 12, reply_bottom}, theme_.input, 8);
-            Stroke({mx, my, mx + mw - 12, reply_bottom}, theme_.stroke, 8);
-            Text(T(Str::AiDemoReply), {mx + 12, my + 10, mx + mw - 24, my + 10 + reply_height},
-                 11.5f, theme_.text2, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true);
-            const float action_width = TextWidth(T(Str::AiDemoAction), 10.5f) + 20;
-            const D2D1_RECT_F action{mx + 12, my + reply_height + 19, mx + 12 + action_width, reply_bottom - 9};
-            Fill(action, WithAlpha(theme_.accent, .14f), 4);
-            Text(T(Str::AiDemoAction), action, 10.5f, theme_.accent, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-                 DWRITE_TEXT_ALIGNMENT_CENTER);
-            my = reply_bottom + 12;
-            if (my + 30 < art.bottom) { row(.86f, false); row(.64f, false); }
-        } else if (slide_ == 1) {
             const D2D1_RECT_F s{mx, my, mx + mw, my + 22};
             Fill(s, theme_.input, 5);
             Stroke(s, theme_.stroke, 5);
@@ -1115,7 +1092,7 @@ void Wizard::PaintInstall() {
             }
             my += 28;
             row(1, true); row(1, false); row(.8f, false); row(.9f, false); row(.6f, false);
-        } else if (slide_ == 2) {
+        } else if (slide_ == 1) {
             const float half = (mw - 6) / 2;
             float ry = my;
             for (float f : {1.f, .9f, 1.f, .7f, .85f}) { Fill({mx, ry, mx + half * f, ry + 12}, f == .9f ? WithAlpha(theme_.accent, .45f) : theme_.card_strong, 3); ry += 18; }
@@ -1128,7 +1105,7 @@ void Wizard::PaintInstall() {
                 rt_->FillRoundedRectangle(D2D1::RoundedRect(pv, 5, 5), pg);
             SafeRelease(pg);
             SafeRelease(pc);
-        } else if (slide_ == 4) {
+        } else if (slide_ == 3) {
             const D2D1_RECT_F tray{mx, my, mx + mw, my + 110};
             Fill(tray, WithAlpha(theme_.accent, .06f), 6);
             Stroke(tray, WithAlpha(theme_.accent, .35f), 6);
@@ -1141,7 +1118,7 @@ void Wizard::PaintInstall() {
             }
             my += 122;
             row(.58f, true); row(.8f, false);
-        } else if (slide_ == 5) {
+        } else if (slide_ == 4) {
             const D2D1_COLOR_F colors[] = {Hex(0xEF4444), Hex(0xF59E0B), Hex(0x22C55E),
                                           Hex(0x3B82F6), Hex(0xA855F7), Hex(0xEF4444)};
             const float widths[] = {.9f, .7f, .85f, .6f, .75f, .5f};
@@ -1165,21 +1142,14 @@ void Wizard::PaintInstall() {
             }
         }
     }
-    if (slide_ == 0) {
-        const float badge_width = TextWidth(T(Str::New), 10.5f) + 14;
-        const float badge_left = art.left + TextWidth(T(titles[slide_]), 15, DWRITE_FONT_WEIGHT_SEMI_BOLD) + 8;
-        const D2D1_RECT_F badge{badge_left, art.bottom + 16, badge_left + badge_width, art.bottom + 32};
-        Fill(badge, WithAlpha(theme_.accent, .16f), 8);
-        Text(T(Str::New), badge, 10.5f, theme_.accent, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER);
-    }
     Text(T(titles[slide_]), {art.left, art.bottom + 14, art.right, art.bottom + 34}, 15, theme_.text,
          DWRITE_FONT_WEIGHT_SEMI_BOLD);
     Text(T(texts[slide_]), {art.left, art.bottom + 38, art.right, art.bottom + 40 + text_h}, 12.5f, theme_.text2,
          DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true);
     if (layer) { rt_->PopLayer(); layer->Release(); }
     {
-        float x = panel.right - 16 - (14 + 5 * 5 + 5 * 5);
-        for (int i = 0; i < 6; ++i) {
+        float x = panel.right - 16 - (14 + 4 * 5 + 4 * 5);
+        for (int i = 0; i < 5; ++i) {
             const float w = i == slide_ ? 14.f : 5.f;
             const D2D1_RECT_F d{x, panel.bottom - 17, x + w, panel.bottom - 12};
             Fill(d, i == slide_ ? theme_.accent : theme_.text3, 2.5f);
@@ -1207,7 +1177,6 @@ void Wizard::PaintDone() {
         pills.push_back(result_.index_running ? std::pair{std::wstring(T(Str::SumIndex)), theme_.success}
                                               : std::pair{std::wstring(T(Str::SumIndexFailed)), theme_.warn});
     if (result_.defaults_written && req_.tasks.global_search) pills.push_back({T(Str::SumGlobalSearch), theme_.success});
-    if (result_.defaults_written && req_.tasks.ai_assistant) pills.push_back({T(Str::SumAiAssistant), theme_.success});
     if (result_.verbs_seeded) pills.push_back({T(Str::SumMenu), theme_.success});
     if (result_.startup) pills.push_back({T(Str::SumStart), theme_.success});
     if (result_.dialog_cleanup_pending) pills.push_back({T(Str::CleanupPending), theme_.warn});
@@ -1561,7 +1530,6 @@ void Wizard::Activate(int id) {
         case kBrowseIndex: Browse(false); break;
         case kTglIndex: req_.tasks.index_service = !req_.tasks.index_service; break;
         case kTglGlobal: req_.tasks.global_search = !req_.tasks.global_search; break;
-        case kTglAi: req_.tasks.ai_assistant = !req_.tasks.ai_assistant; break;
         case kTglStartup: req_.tasks.startup = !req_.tasks.startup; break;
         case kTglDesktop: req_.tasks.desktop_icon = !req_.tasks.desktop_icon; break;
         case kInstall: case kOptInstall: StartInstall(); break;
@@ -1599,7 +1567,7 @@ void Wizard::Activate(int id) {
             else { cancel_ = true; paused_ = false; }
             dialog_ = Dialog::None;
             break;
-        case kDot0: case kDot1: case kDot2: case kDot3: case kDot4: case kDot5: slide_ = id - kDot0; slide_time_ = GetTickCount64(); break;
+        case kDot0: case kDot1: case kDot2: case kDot3: case kDot4: slide_ = id - kDot0; slide_time_ = GetTickCount64(); break;
     }
     Invalidate();
 }
@@ -2090,7 +2058,7 @@ WizardOutcome Wizard::Run() {
             const int page = _wtoi(value);
             if (page >= 0 && page <= 4) page_ = static_cast<Page>(page);
         }
-        if (GetEnvironmentVariableW(L"PULSE_SETUP_TEST_SLIDE", value, 16)) slide_ = std::clamp(_wtoi(value), 0, 5);
+        if (GetEnvironmentVariableW(L"PULSE_SETUP_TEST_SLIDE", value, 16)) slide_ = std::clamp(_wtoi(value), 0, 4);
         if (GetEnvironmentVariableW(L"PULSE_SETUP_TEST_SCROLL", value, 16)) scroll_ = static_cast<float>(std::max(0, _wtoi(value)));
         if (GetEnvironmentVariableW(L"PULSE_SETUP_TEST_LOCKS", value, 16)) {
             page_ = prev_page_ = Page::Install;

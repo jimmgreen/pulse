@@ -51,6 +51,9 @@ public:
     bool InitializeEmbedded(HWND owner, UINT navigate_message, UINT open_message, UINT command_message);
     void ShowEmbedded(const QuickPreviewItem& item, RECT bounds, bool dark, bool safe_mode);
     void SetEmbeddedBounds(RECT bounds);
+    // Plays / pauses the panel's video or song; false when it shows none that plays.
+    bool ToggleEmbeddedMedia();
+    bool HasMedia() const noexcept { return video_.active(); }
     // Subtract a parent-rendered flyout from the child without closing or
     // reloading its preview. Empty bounds restore the complete child.
     void SetEmbeddedOcclusion(const D2D1_RECT_F& parent_bounds);

@@ -3,7 +3,6 @@
 // ui_pane_list.cpp — Pane, list, empty states, columns, and icons.
 #include "ui_renderer.h"
 #include "lumatext_renderer.h"
-#include "ai_list_overlay.h"
 #include "file_item_selection.h"
 #include "ui_renderer_internal.h"
 #include "../common/localization.h"
@@ -68,15 +67,6 @@ bool IsSizePlaceholder(const std::wstring& text) {
         text == l10n::Get(l10n::StringId::SizeEmpty);
 }
 
-// Pulse 助手's list overlay of the pane DrawSinglePane is drawing (it owns
-// the painter: the spark and the title pill are drawn outside the list's clip).
-AiListPainter* g_ai_list_painter = nullptr;
-int g_ai_list_pane = -1;
-// How a row looked when its card started to fly (the row is gone soon after).
-std::unordered_map<std::wstring, ListEntryView>& AiGhostEntries() {
-    static std::unordered_map<std::wstring, ListEntryView> entries;
-    return entries;
-}
 }  // namespace
 
 // Cloud-file state glyph (Segoe Fluent) and ink, shared by the Details
@@ -3943,21 +3933,9 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
         DrawPaneEmptyState(vm, pane, D2D1::RectF(x, y, x + w, bottom), pane_index, theme);
     else
         group_hover_pane_ = vm.hover_pane_index;
-    // Pulse 助手's overlay: DrawList draws the rows' part; the spark, the line
-    // under the column header and the title row's pill come after the clip.
-    AiListPainter ai_list(pane.ai_list.get(), compositor_, theme, scale_, motion_now_, pane_index);
-    g_ai_list_painter = &ai_list;
-    g_ai_list_pane = pane_index;
     DrawList(pane, x, y, w, listH, theme, vm.hover_region, vm.hover_control_index, focused || !split,
              pane_index);
-    g_ai_list_painter = nullptr;
-    g_ai_list_pane = -1;
     dc->PopAxisAlignedClip();
-    if (ai_list.On()) {
-        ai_list.Margin(D2D1::RectF(x, y, x + w, bottom));
-        ai_list.Watch(detailsRc.left - 10.0f * scale_, y0, pane_header_height_, x + 90.0f * scale_);
-        if (ai_list.Animating()) RequestMotionFrame();
-    }
     if (!pane.drag_parent_path.empty()) {
         const float top = ShowsColumnHeader(pane.view_mode) ? y - column_header_height_ : pane_rect.top + 5.0f * scale_;
         const auto bar = D2D1::RectF(x + 6.0f * scale_, top, x + w - 6.0f * scale_, top + 30.0f * scale_);
@@ -5465,10 +5443,6 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
     // Once text becomes visible, always draw the complete label pass.
     const float text_alpha = morphing ? morph->TextOpacity() : 1.0f;
     const int passes = morphing ? 2 : 1;
-    AiListPainter* const ai_painter = g_ai_list_pane == pane_index && g_ai_list_painter && g_ai_list_painter->On() &&
-                                      !morphing ? g_ai_list_painter : nullptr;
-    if (!ai_painter && !AiGhostEntries().empty() && g_ai_list_pane == pane_index) AiGhostEntries().clear();
-    float ai_icon_dx = 8.0f * scale_, ai_icon_size = 16.0f * scale_, ai_name_dx = 34.0f * scale_;
     struct {
         bool valid = false;
         std::wstring name;
@@ -5646,13 +5620,6 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                 if (row_leave >= 1.0f) continue;
                 row_leave_until_ = motion_now_ + 60;
             }
-            // Pulse 助手: read walk, destination tags, items sliding into folders.
-            AiListPainter::RowMotion ai_row;
-            if (ai_painter) {
-                ai_row = ai_painter->Row(e.name, cell);
-                if (ai_row.gone) continue;
-                if (ai_row.fly) AiGhostEntries()[AiListLower(e.name)] = e;
-            }
 
             const bool iconGrid = vm.view_mode == ViewMode::ExtraLargeIcons ||
                                   vm.view_mode == ViewMode::LargeIcons ||
@@ -5744,7 +5711,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
             const bool morph_item = morphing && morph_sample.animating;
             // Whole-pixel offset keeps text crisp while the row slides or morphs.
             const float row_dx = std::round(row_shift.x + morph_sample.cell.left - cell.left -
-                                            14.0f * scale_ * row_leave * row_leave + ai_row.dx);
+                                            14.0f * scale_ * row_leave * row_leave);
             const float row_dy = std::round(row_shift.y + morph_sample.cell.top - cell.top);
             // Nav entry: smooth spring, 40 ms + 9 ms per visible row (max 90).
             float nav_dx = 0.0f, nav_dy = 0.0f, nav_alpha = 1.0f;
@@ -5759,8 +5726,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
             }
             const float row_appear = shift ? shift->Appear(row_key) : 1.0f;
             const RowShiftTransform row_transform(dc, row_dx + std::round(nav_dx), row_dy + std::round(nav_dy));
-            const float row_opacity = (1.0f - row_leave) * (1.0f - row_land_hide) * nav_alpha * row_appear *
-                                      ai_row.opacity;
+            const float row_opacity = (1.0f - row_leave) * (1.0f - row_land_hide) * nav_alpha * row_appear;
             if (nav_alpha <= 0.0f || row_appear <= 0.0f) continue;
             struct RowFade {
                 ID2D1DeviceContext* dc;
@@ -5901,8 +5867,6 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     std::max(0.0f, bg.bottom - bg.top - scale_ * 2),
                     theme.radius_control * scale_);
             }
-            if (draw_shapes && ai_painter && !IsHighContrast())
-                ai_painter->Background(bg, inset, theme.radius_control * scale_);
             if (draw_shapes && src == vm.drop_target_index) {
                 D2D1_RECT_F rc = D2D1::RectF(bg.left + inset, bg.top + scale_,
                                              bg.right - inset, bg.bottom - scale_);
@@ -5966,21 +5930,6 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                 thumbRect.top = std::round(thumbRect.top);
                 thumbRect.right = thumbRect.left + snappedThumbW;
                 thumbRect.bottom = thumbRect.top + snappedThumbH;
-                // Pulse 助手: the icon pops as the row is read, bumps as an item lands.
-                struct AiIconScale {
-                    ID2D1DeviceContext* dc;
-                    D2D1::Matrix3x2F prev;
-                    bool on;
-                    AiIconScale(ID2D1DeviceContext* d, float k, const D2D1_RECT_F& r) : dc(d), prev(), on(k > 1.001f) {
-                        if (!on) return;
-                        dc->GetTransform(&prev);
-                        dc->SetTransform(D2D1::Matrix3x2F::Scale(k, k, D2D1::Point2F((r.left + r.right) * 0.5f,
-                                                                                      (r.top + r.bottom) * 0.5f)) * prev);
-                    }
-                    ~AiIconScale() { if (on) dc->SetTransform(prev); }
-                    AiIconScale(const AiIconScale&) = delete;
-                    AiIconScale& operator=(const AiIconScale&) = delete;
-                } ai_icon_scale(dc, ai_painter && !iconGrid ? ai_painter->IconScale() : 1.0f, iconRect);
                 // Photo wall picture: the picture fills the tile; until it is
                 // decoded a soft plate with the file's icon in the middle.
                 bool wallDrawn = false;
@@ -6086,11 +6035,6 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
             if (draw_shapes && iconGrid) {
                 item_artwork_hits_.Remember({vm.view_generation,src,static_cast<int>(vm.view_mode),
                     e.path,e.name,e.modified_value,e.size_value,cell},artwork_hit_valid ? artwork : D2D1_RECT_F{});
-            }
-            if (draw_shapes && ai_painter && !morph_item && !iconGrid) {
-                ai_painter->IconDecor(iconRect);
-                ai_icon_dx = iconRect.left - cell.left;
-                ai_icon_size = iconRect.right - iconRect.left;
             }
             if (draw_shapes && !morph_item && !e.record_only && e.is_link) {
                 const bool expand_on_icon = iconGrid;
@@ -6279,11 +6223,8 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
             // List rows: [mark] alias  real name.
             const bool show_mark = has_alias && app::AliasStore::Instance().ShowMark();
             const bool list_mark = show_mark && !iconGrid;
-            // A batch rename's new-name pill takes its room from the name (≤ 60%).
-            const float ai_reserve = ai_painter && !iconGrid
-                ? (std::min)(ai_painter->AfterNameReserve(), (nameColRight - nameX) * 0.6f) : 0.0f;
             const NameTrail trail = LayoutNameTrail(
-                list_mark ? nameX + kListAliasMarkDip * scale_ : nameX, textY, textH, nameColRight - ai_reserve, cell.top, cell.bottom, scale_,
+                list_mark ? nameX + kListAliasMarkDip * scale_ : nameX, textY, textH, nameColRight, cell.top, cell.bottom, scale_,
                 has_alias ? alias_line : shown_name, tagDotCount, badgeW, showStar, showNewTab, showMore,
                 compositor_, compositor_->DwriteFactory(), nameFormat, change != nullptr,
                 vm.view_mode == ViewMode::Details ? (e.is_dir ? 3 : 2) : 0, name_matches, row_actions_);
@@ -6431,31 +6372,8 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     Theme name_theme = theme;
                     name_theme.text = nameColor;
                     name_semibold_ = nameFormat != compositor_->FileNameFormat();
-                    const AiListPainter::NameMorph nm =
-                        ai_painter && !iconGrid ? ai_painter->Morph() : AiListPainter::NameMorph{};
-                    if (nm.was) {
-                        // An assistant rename on its way: the old name until its turn.
-                        name_truncated = DrawTruncatedName(*nm.was, trail.name_x, textY, trail.name_w, textH, name_theme,
-                                                           selected, {}, detailsView && !e.is_dir && !e.hidden_ext);
-                    } else if (nm.alpha < 1.0f) {
-                        // ...then the new one rises into place (inside the row).
-                        D2D1_MATRIX_3X2_F before;
-                        dc->GetTransform(&before);
-                        dc->PushLayer(D2D1::LayerParameters1(D2D1::RectF(trail.name_x - 2.0f * scale_, cell.top,
-                                                                         trail.name_x + trail.name_w + 2.0f * scale_, cell.bottom),
-                                                             nullptr, D2D1_ANTIALIAS_MODE_ALIASED, D2D1::IdentityMatrix(),
-                                                             std::max(nm.alpha, 1.0f / 255.0f), nullptr,
-                                                             D2D1_LAYER_OPTIONS1_NONE),
-                                      nullptr);
-                        dc->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, nm.dy) * before);
-                        name_truncated = DrawTruncatedName(shown_name, trail.name_x, textY, trail.name_w, textH, name_theme,
-                                                           selected, name_matches, detailsView && !e.is_dir && !e.hidden_ext);
-                        dc->SetTransform(before);
-                        dc->PopLayer();
-                    } else {
-                        name_truncated = DrawTruncatedName(shown_name, trail.name_x, textY, trail.name_w, textH, name_theme,
-                                                           selected, name_matches, detailsView && !e.is_dir && !e.hidden_ext);
-                    }
+                    name_truncated = DrawTruncatedName(shown_name, trail.name_x, textY, trail.name_w, textH, name_theme,
+                                                       selected, name_matches, detailsView && !e.is_dir && !e.hidden_ext);
                     name_semibold_ = false;
                     // Icon grids with tag dots keep the name on one line; the
                     // single selected item still shows all of it.
@@ -6496,12 +6414,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                 const float link_left = (trail.tag_n > 0
                     ? trail.tag_x0 + trail.tag_r * 2 + (trail.tag_n - 1) * trail.tag_step
                     : trail.name_x + trail.name_w) + 6.0f * scale_;
-                const float link_right = ai_reserve > 0.0f ? (std::min)(link_left + ai_reserve, nameColRight)
-                    : std::min(link_left + 220.0f * scale_, trail.name_x + trail.line_w);
-                if (ai_painter && !iconGrid) {
-                    ai_painter->AfterName(link_left, link_right, textY, textH);
-                    ai_name_dx = trail.name_x - cell.left;
-                }
+                const float link_right = std::min(link_left + 220.0f * scale_, trail.name_x + trail.line_w);
                 if (inline_link && link_right - link_left >= 36.0f * scale_) {
                     const float diameter = std::min(18.0f * scale_, textH);
                     const auto anchor = D2D1::RectF(link_left, textY + (textH - diameter) * 0.5f,
@@ -7221,20 +7134,6 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     stop_list.get(), &shade)))
                 dc->FillRectangle(D2D1::RectF(viewport.left, edge, viewport.right, edge + depth), shade.get());
         }
-    }
-    if (ai_painter) {
-        // Cards of the items flying into their folders (.ghost).
-        ai_painter->Flights(D2D1::RectF(x, y, x + w, y + h), [&](const std::wstring& key, const D2D1_RECT_F& r) {
-            auto it = AiGhostEntries().find(key);
-            if (it == AiGhostEntries().end()) return;
-            const ListEntryView& ge = it->second;
-            const float iy = std::round((r.top + r.bottom - ai_icon_size) * 0.5f);
-            DrawEntryIcon(ge, std::round(r.left + ai_icon_dx), iy, ai_icon_size, theme, 1.0f);
-            static const std::vector<NameMatchRange> kNoMatches;
-            const float nx = r.left + ai_name_dx;
-            DrawTruncatedName(ge.name, nx, r.top, std::max(1.0f, r.right - nx - 12.0f * scale_), r.bottom - r.top,
-                              theme, false, kNoMatches, !ge.is_dir);
-        });
     }
     if (pane_focused) {
         expanded_overflow_px_ = 0.0f;
