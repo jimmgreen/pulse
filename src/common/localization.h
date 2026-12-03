@@ -6901,6 +6901,14 @@ enum class StringId : UINT {
     GlassSharpUnderlay = IDS_GLASS_SHARP_UNDERLAY,
     GlassSystemUnderlay = IDS_GLASS_SYSTEM_UNDERLAY,
     GlassWallpaperSource = IDS_GLASS_WALLPAPER_SOURCE,
+    StartupDialogsUpdateNeeded = IDS_STARTUP_DIALOGS_UPDATE_NEEDED,
+    StartupDialogsCleanupKept = IDS_STARTUP_DIALOGS_CLEANUP_KEPT,
+    DialogPackName = IDS_DIALOG_PACK_NAME,
+    DialogPackFailedTitle = IDS_DIALOG_PACK_FAILED_TITLE,
+    DialogPackDiskTitle = IDS_DIALOG_PACK_DISK_TITLE,
+    StartupDialogsDownloading = IDS_STARTUP_DIALOGS_DOWNLOADING,
+    StartupDialogsInstalling = IDS_STARTUP_DIALOGS_INSTALLING,
+    StartupDialogsRemoving = IDS_STARTUP_DIALOGS_REMOVING,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

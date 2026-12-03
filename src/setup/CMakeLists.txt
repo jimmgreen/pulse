@@ -44,7 +44,7 @@ set_source_files_properties(setup.rc PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_B
 add_executable(pulse_setup WIN32
     setup_desktop_launch.cpp
     setup_dialog_admin_task_transaction.cpp ../common/dialog_admin_auto_task.cpp ../common/dialog_admin_trust.cpp
-    ../common/dialog_bridge_paths.cpp ../common/dialog_com_hklm.cpp setup_dialog_bridge.cpp
+    ../common/dialog_bridge_paths.cpp ../common/dialog_com_hklm.cpp setup_dialog_bridge.cpp setup_dialog_pack_pins.cpp
     setup_runtime_transaction.cpp setup_dialog_versions.cpp setup_dialog_migration.cpp setup_file_locks.cpp setup_main.cpp setup_engine.cpp setup_common.cpp setup_log.cpp setup_options.cpp setup_process.cpp
     setup_registry.cpp setup_service.cpp setup_shortcut.cpp setup_transaction.cpp setup_strings.cpp
     start_pin_registration.cpp

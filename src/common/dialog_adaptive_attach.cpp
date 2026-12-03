@@ -1,7 +1,9 @@
 #include "dialog_adaptive_attach.h"
 #include "json_value.h"
 #include "takeover_exclusions.h"
+#ifndef PULSE_DIALOG_ADAPTIVE_STORE_ONLY
 #include <tlhelp32.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -106,6 +108,7 @@ uint64_t LowerPathHash(const std::wstring& image_path) {
     return Fnv1a64(lower);
 }
 
+#ifndef PULSE_DIALOG_ADAPTIVE_STORE_ONLY
 bool ReadRemoteChecked(HANDLE process, uintptr_t base, size_t image_size, size_t rva, void* out, size_t count) noexcept {
     if (rva > image_size || count > image_size - rva || base > UINTPTR_MAX - rva - count) return false;
     SIZE_T copied = 0;
@@ -270,6 +273,8 @@ uint32_t ClassifyFrameworkModule(const std::wstring& lower_name) noexcept {
     return kMatchNone;
 }
 
+#endif // !PULSE_DIALOG_ADAPTIVE_STORE_ONLY
+
 bool IsExcludedWindowsAppsPackage(const std::wstring& image_path) noexcept {
     const auto p = StripExtendedPrefix(image_path);
     constexpr std::wstring_view kMarker = L"\\WindowsApps\\";
@@ -364,6 +369,7 @@ bool IsExcludedExecutable(const std::wstring& image_path,
     }
 }
 
+#ifndef PULSE_DIALOG_ADAPTIVE_STORE_ONLY
 DWORD ScanRemoteProcessForAdaptiveMatch(HANDLE process,
                                         DWORD pid,
                                         WORD expected_machine,
@@ -574,6 +580,8 @@ std::string ComputeBinaryFingerprintV2(const std::wstring& image_path) noexcept 
         return {};
     }
 }
+
+#endif // !PULSE_DIALOG_ADAPTIVE_STORE_ONLY
 
 AdaptiveTargetStore::FileStamp AdaptiveTargetStore::Stamp(const std::filesystem::path& path) noexcept {
     WIN32_FILE_ATTRIBUTE_DATA data{};

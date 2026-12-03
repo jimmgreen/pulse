@@ -55,7 +55,7 @@ bool ExplorerTakeoverEnabled(const AppState& s) {
 
 void SyncExplorerTakeover(AppState& s) {
     s.single_instance.SetRevealEnabled(ShellWindowsEnabled(s) && !s.core.exiting);
-    app::ConfigureDirectRevealBootstrap(ShellWindowsEnabled(s) && !s.core.exiting);
+    app::ConfigureDirectRevealBootstrap(false);
     const bool win_e_enabled = ShellIntegrationAllowed(s, L"PULSE_TEST_WIN_E_HOTKEY") &&
         s.appPrefs.integration_enabled && s.appPrefs.integration_win_e && s.appPrefs.take_over_win_e &&
         s.single_instance.OwnsEndpoint(ServiceWindow(s)) && !s.core.exiting;

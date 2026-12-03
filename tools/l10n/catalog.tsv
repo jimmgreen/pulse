@@ -6918,3 +6918,11 @@ GlassAdvanced	IDS_GLASS_ADVANCED	8314	高级光学参数	Advanced optics	高階�
 GlassSharpUnderlay	IDS_GLASS_SHARP_UNDERLAY	8315	当前：下层窗口 · 原生透镜折射	Current: window underneath · native lens refraction	目前：下層視窗 · 原生透鏡折射
 GlassSystemUnderlay	IDS_GLASS_SYSTEM_UNDERLAY	8316	当前：系统背景 · 未取得下层窗口的清晰画面	Current: system backdrop · no sharp window frame available	目前：系統背景 · 未取得下層視窗的清晰畫面
 GlassWallpaperSource	IDS_GLASS_WALLPAPER_SOURCE	8317	当前：静态壁纸折射	Current: static wallpaper refraction	目前：靜態桌布折射
+StartupDialogsUpdateNeeded	IDS_STARTUP_DIALOGS_UPDATE_NEEDED	8318	Pulse 对话框增强包还是旧版本。点「重试」下载并更新到当前版本。	The Pulse dialogs pack is from an older version. Select Try again to download and update it.	
+StartupDialogsCleanupKept	IDS_STARTUP_DIALOGS_CLEANUP_KEPT	8319	后台文件暂未移除（没有获得管理员权限）。它们不会再接管任何对话框，卸载 Pulse 时会一并删除。	The background files weren't removed because administrator permission wasn't granted. They no longer take over any dialogs and are removed when you uninstall Pulse.	
+DialogPackName	IDS_DIALOG_PACK_NAME	8320	Pulse 对话框增强包	Pulse dialogs pack	
+DialogPackFailedTitle	IDS_DIALOG_PACK_FAILED_TITLE	8321	Pulse 对话框增强包下载失败	Pulse dialogs pack download failed	
+DialogPackDiskTitle	IDS_DIALOG_PACK_DISK_TITLE	8322	无法保存 Pulse 对话框增强包	Couldn't save the Pulse dialogs pack	
+StartupDialogsDownloading	IDS_STARTUP_DIALOGS_DOWNLOADING	8323	正在下载 Pulse 对话框增强包（{percent}）…	Downloading the Pulse dialogs pack ({percent})…	
+StartupDialogsInstalling	IDS_STARTUP_DIALOGS_INSTALLING	8324	正在安装。Windows 请求管理员权限时，请选择「是」。	Installing. When Windows asks for administrator permission, select Yes.	
+StartupDialogsRemoving	IDS_STARTUP_DIALOGS_REMOVING	8325	正在移除后台文件。Windows 请求管理员权限时，请选择「是」。	Removing background files. When Windows asks for administrator permission, select Yes.	

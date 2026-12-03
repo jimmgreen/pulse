@@ -65,6 +65,7 @@ std::wstring InstallRootFromExecutable(std::wstring_view executable) {
     return image_directory.wstring();
 }
 }
+#ifdef PULSE_DIRECT_REVEAL_BOOTSTRAP_TEST
 namespace {
 struct Handle {
     HANDLE value = nullptr;
@@ -610,23 +611,12 @@ DWORD WINAPI Worker(void* context) noexcept {
     } catch (...) { Log("reveal_bootstrap_exception", 0, ERROR_NOT_ENOUGH_MEMORY); return ERROR_NOT_ENOUGH_MEMORY; }
 }
 }
+#endif // PULSE_DIRECT_REVEAL_BOOTSTRAP_TEST
 void ConfigureDirectRevealBootstrap(bool enabled) noexcept {
-#if defined(_M_X64)
-    // Process-lifetime worker/state: no UI-thread joins and no freeing a live
-    // remote argument when settings change. The receiver gate stops delivery.
-    static State* state = []() noexcept -> State* {
-        try {
-            auto* value = new State;
-            if (!value->changed) { delete value; return nullptr; }
-            HANDLE thread = CreateThread(nullptr, 0, Worker, value, 0, nullptr);
-            if (!thread) { delete value; return nullptr; }
-            CloseHandle(thread); return value;
-        } catch (...) { return nullptr; }
-    }();
-    if (state) { state->enabled.store(enabled, std::memory_order_release); SetEvent(state->changed.value); }
-#else
-    (void)enabled; // No cross-bitness loading: the x86 bootstrap is not implemented.
-#endif
+    // Direct reveal in external processes is delivered exclusively through
+    // PulseDialogBroker when dialog takeover is explicitly enabled by the user;
+    // pulse.exe never injects into third-party processes.
+    (void)enabled;
 }
 #ifdef PULSE_DIRECT_REVEAL_BOOTSTRAP_TEST
 namespace direct_reveal_bootstrap_detail {

@@ -2,6 +2,7 @@
 #include "../common/dialog_admin_auto_task.h"
 #include "start_pin_registration.h"
 #include "setup_uninstall.h"
+#include "setup_dialog_bridge.h"
 #include "setup_dialog_versions.h"
 #include "setup_dialog_migration.h"
 #include "../common/dialog_auto_transaction.h"
@@ -213,30 +214,9 @@ UninstallResult RunUninstall(const UninstallRequest& req, const UninstallCallbac
             Log(result.error);
             return result;
         }
-        // Phase 2: Restore any HKLM COM Stub registrations and stop/remove PulseDialogBroker service.
-        const DWORD hklm64 = dialog_com_hklm::RestoreBackup(false);
-        const DWORD hklm32 = dialog_com_hklm::RestoreBackup(true);
-        if (hklm64 != ERROR_SUCCESS) Log(L"Restore HKLM64 COM backup: " + Win32Error(hklm64));
-        if (hklm32 != ERROR_SUCCESS) Log(L"Restore HKLM32 COM backup: " + Win32Error(hklm32));
-        const DWORD stop_broker = StopService(kDialogBrokerServiceName, 15000);
-        if (stop_broker != ERROR_SUCCESS) Log(L"Stopping PulseDialogBroker: " + Win32Error(stop_broker));
-        const std::wstring common_bridge = dialog_bridge_paths::CommonDialogBridgeRoot();
-        if (!common_bridge.empty()) {
-            const DWORD del_broker = DeleteOwnedService(kDialogBrokerServiceName, common_bridge);
-            if (del_broker != ERROR_SUCCESS) Log(L"DeleteOwnedService PulseDialogBroker: " + Win32Error(del_broker));
-            dialog_bridge_paths::ActiveBridgePointer ptr;
-            if (dialog_bridge_paths::ReadActiveBridgePointer(common_bridge, ptr) == ERROR_SUCCESS &&
-                (ptr.install_root.empty() || SameDirectory(NormalizeDir(ptr.install_root), app))) {
-                const std::string disabled_json = "{\"schema\":1,\"disabled\":true}\n";
-                const std::wstring tmp = common_bridge + L"\\" + dialog_bridge_paths::kActivePointerFile + L".uninstall.tmp";
-                const std::wstring dst = common_bridge + L"\\" + dialog_bridge_paths::kActivePointerFile;
-                if (WriteWholeFile(tmp, disabled_json.data(), disabled_json.size())) {
-                    if (!MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-                        DeleteFileW(tmp.c_str());
-                    }
-                }
-            }
-        }
+        // Phase 2: Restore HKLM COM backups, stop/delete PulseDialogBroker and clean Common Files\Pulse\DialogBridge.
+        const DWORD bridge_cleanup = DisableAndRemoveDialogBridge(app);
+        Log(L"DisableAndRemoveDialogBridge on uninstall: " + std::to_wstring(bridge_cleanup));
     } else if (real && upgrade) {
         for (const auto arch : {dialog_auto::Architecture::X64, dialog_auto::Architecture::X86}) {
             const auto status = dialog_auto::Inspect(arch);

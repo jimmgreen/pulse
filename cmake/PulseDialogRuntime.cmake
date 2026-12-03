@@ -142,6 +142,7 @@ add_executable(pulse_dialog_management_controller_test EXCLUDE_FROM_ALL
     src/bench/dialog_management_controller_test.cpp
     src/app/dialog_management_controller.cpp
     src/dialog_launcher/managed_launch_profile.cpp)
+target_compile_definitions(pulse_dialog_management_controller_test PRIVATE PULSE_DIALOG_CONTROLLER_LEGACY_ADMIN_TASK=1)
 target_link_libraries(pulse_dialog_management_controller_test PRIVATE
     pulse_dialog_bundle pulse_dialog_bridge_paths pulse_dialog_session pulse_dialog_process_diagnostics pulse_dialog_log_excerpt
     pulse_dialog_admin_auto_task pulse_crash_reporter pulse_dialog_user_auto user32 ole32 advapi32)
@@ -149,6 +150,7 @@ add_executable(pulse_dialog_controller_dual_test EXCLUDE_FROM_ALL
     src/bench/dialog_controller_dual_test.cpp src/app/dialog_management_controller.cpp
     src/common/dialog_auto_arch_status.cpp src/dialog_launcher/managed_launch_profile.cpp
     src/bench/dialog_controller_registry_views.cpp)
+target_compile_definitions(pulse_dialog_controller_dual_test PRIVATE PULSE_DIALOG_CONTROLLER_LEGACY_ADMIN_TASK=1)
 target_compile_options(pulse_dialog_controller_dual_test PRIVATE
     /FI${CMAKE_CURRENT_SOURCE_DIR}/src/bench/dialog_controller_registry_views.h)
 target_link_libraries(pulse_dialog_controller_dual_test PRIVATE pulse_dialog_process_diagnostics pulse_dialog_log_excerpt
@@ -156,7 +158,7 @@ target_link_libraries(pulse_dialog_controller_dual_test PRIVATE pulse_dialog_pro
 target_link_libraries(pulse_dialog_controller_dual_test PRIVATE
     pulse_dialog_bundle pulse_dialog_bridge_paths pulse_dialog_session pulse_dialog_auto_registration user32 ole32 advapi32)
 if(TARGET pulse)
-    target_link_libraries(pulse PRIVATE pulse_dialog_process_diagnostics pulse_dialog_log_excerpt pulse_dialog_admin_auto_task)
+    target_link_libraries(pulse PRIVATE pulse_dialog_process_diagnostics pulse_dialog_log_excerpt)
     target_sources(pulse PRIVATE src/dialog_launcher/managed_launch_profile.cpp)
     target_link_libraries(pulse PRIVATE pulse_dialog_bundle pulse_dialog_bridge_paths pulse_dialog_session)
 endif()
@@ -282,9 +284,12 @@ add_executable(pulse_dialog_admin_auto WIN32
 target_link_libraries(pulse_dialog_admin_auto PRIVATE pulse_dialog_user_auto pulse_dialog_bundle pulse_dialog_admin_trust pulse_dialog_auto_registration
     pulse_runtime_log advapi32 ole32 shell32 bcrypt user32)
 set_target_properties(pulse_dialog_admin_auto PROPERTIES OUTPUT_NAME "PulseDialogAdminAuto")
+add_library(pulse_dialog_adaptive_store STATIC src/common/dialog_adaptive_attach.cpp)
+target_compile_definitions(pulse_dialog_adaptive_store PRIVATE PULSE_DIALOG_ADAPTIVE_STORE_ONLY=1)
+target_link_libraries(pulse_dialog_adaptive_store PUBLIC pulse_dialog_bundle)
 if(TARGET pulse)
     target_sources(pulse PRIVATE src/app/user_dialog_auto_controller.cpp)
-    target_link_libraries(pulse PRIVATE pulse_dialog_user_auto)
+    target_link_libraries(pulse PRIVATE pulse_dialog_adaptive_store pulse_dialog_auto_registration)
 endif()
 add_executable(pulse_dialog_admin_auto_attach_test EXCLUDE_FROM_ALL
     src/bench/dialog_admin_auto_attach_test.cpp src/dialog_launcher/admin_auto_attach.cpp src/dialog_launcher/window_show_watch.cpp

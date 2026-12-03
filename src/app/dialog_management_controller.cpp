@@ -12,7 +12,9 @@
 #include "../common/dialog_process_diagnostics.h"
 #include "../common/dialog_log_excerpt.h"
 #include "../common/diagnostics_report.h"
+#ifdef PULSE_DIALOG_CONTROLLER_LEGACY_ADMIN_TASK
 #include "../common/dialog_admin_auto_task.h"
+#endif
 #include "../common/runtime_log.h"
 #include "../common/current_user_security.h"
 #include "../common/json_value.h"
@@ -138,6 +140,7 @@ struct CommonBridgeInfo {
     std::wstring core_dir_x64;
     std::wstring core_dir_x86;
     std::string digest_x64;
+    std::string digest_x86;
 };
 std::wstring NormalizeDirKey(std::wstring path) {
     path = Plain(std::move(path));
@@ -157,7 +160,7 @@ bool ResolveCommonBridgeForInstall(const fs::path& install_root, CommonBridgeInf
     if (common_root.empty()) return false;
     dialog_bridge_paths::ActiveBridgePointer ptr;
     if (dialog_bridge_paths::ReadActiveBridgePointer(common_root, ptr) != ERROR_SUCCESS) return false;
-    if (ptr.core_dir_x64.empty() || ptr.install_root.empty()) return false;
+    if (ptr.disabled || ptr.core_dir_x64.empty() || ptr.install_root.empty()) return false;
     const auto lhs = NormalizeDirKey(ptr.install_root);
     const auto rhs = NormalizeDirKey(install_root.wstring());
     if (CompareStringOrdinal(lhs.c_str(), -1, rhs.c_str(), -1, TRUE) != CSTR_EQUAL) return false;
@@ -174,6 +177,7 @@ bool ResolveCommonBridgeForInstall(const fs::path& install_root, CommonBridgeInf
         if (NoReparse(stub32) == ERROR_SUCCESS && NoReparse(core32) == ERROR_SUCCESS) {
             out.stub32 = stub32;
             out.core_dir_x86 = ptr.core_dir_x86;
+            out.digest_x86 = ptr.core_digest_x86;
         }
     }
     return true;
@@ -257,6 +261,8 @@ struct DialogManagementController::State {
             result.configuration = configuration;
             result.configuration.bundle_root = common_bridge.root;
             result.configuration.manifest_digest = common_bridge.digest_x64;
+            result.bridge_core_digest_x64 = common_bridge.digest_x64;
+            result.bridge_core_digest_x86 = common_bridge.digest_x86;
             result.auto_path_mismatch = result.auto_enabled &&
                 _wcsicmp(common_bridge.stub64.c_str(), result.auto_dll.c_str()) != 0;
             component_directories = {common_bridge.core_dir_x64, common_bridge.core_dir_x86};
@@ -734,6 +740,7 @@ struct DialogManagementController::State {
                 result.admin_auto_checked = true;
                 QueryDialogBrokerRunning(result.admin_auto_running, result.admin_auto_error);
             } else {
+#ifdef PULSE_DIALOG_CONTROLLER_LEGACY_ADMIN_TASK
                 if (command.operation == DialogManagementOperation::EnableAuto && !result.error) {
                     const auto started = dialog_admin_auto::StartExisting(install_root.wstring());
                     if (FAILED(started)) result.admin_auto_error = HRESULT_FACILITY(started) == FACILITY_WIN32 ? HRESULT_CODE(started) : static_cast<DWORD>(started);
@@ -744,6 +751,10 @@ struct DialogManagementController::State {
                 result.admin_auto_running = SUCCEEDED(inspected_task) && automatic.exists && automatic.running;
                 if (FAILED(inspected_task)) result.admin_auto_error = HRESULT_FACILITY(inspected_task) == FACILITY_WIN32 ? HRESULT_CODE(inspected_task) : static_cast<DWORD>(inspected_task);
                 else if (!result.admin_auto_running && !result.admin_auto_error) result.admin_auto_error = ERROR_NOT_READY;
+#else
+                result.admin_auto_checked = true;
+                QueryDialogBrokerRunning(result.admin_auto_running, result.admin_auto_error);
+#endif
             }
         }
         VerifyLaunch(result,launch_bundle);

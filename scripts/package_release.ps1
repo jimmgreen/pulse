@@ -46,6 +46,8 @@ $contentPack = Join-Path $buildPath "content-pack"
 & "$PSScriptRoot/check_content_pack.ps1" -PackDir $contentPack -BuildDir $buildPath
 $aiPack = Join-Path $buildPath "ai-pack"
 & "$PSScriptRoot/check_content_pack.ps1" -Key ai -PackDir $aiPack -BuildDir $buildPath
+$dialogPack = Join-Path $buildPath "dialog-pack"
+& "$PSScriptRoot/check_content_pack.ps1" -Key dialog -PackDir $dialogPack -BuildDir $buildPath
 Invoke-Sign $PulseReleaseExecutables
 $binaries = $PulseSignedExecutables
 $contentDist = Join-Path $repo "dist\content-pack-windows"
@@ -54,6 +56,9 @@ Copy-Item -Path (Join-Path $contentPack "*") -Destination $contentDist -Force
 $aiDist = Join-Path $repo "dist\ai-pack-windows"
 New-Item -ItemType Directory -Path $aiDist -Force | Out-Null
 Copy-Item -Path (Join-Path $aiPack "*") -Destination $aiDist -Force
+$dialogDist = Join-Path $repo "dist\dialog-pack-windows"
+New-Item -ItemType Directory -Path $dialogDist -Force | Out-Null
+Copy-Item -Path (Join-Path $dialogPack "*") -Destination $dialogDist -Force
 
 & (Join-Path $repo "build_installer.bat") /skipbuild
 if ($LASTEXITCODE -ne 0) { throw "Installer build failed" }
@@ -73,7 +78,7 @@ if ($LASTEXITCODE -ne 0) { throw "Update manifest signing failed" }
 $buildId = (Get-Content -LiteralPath (Join-Path $buildPath "pulse_build_id.txt") -TotalCount 1).Trim()
 $hashArtifacts = @($installer, $manifest)
 foreach ($name in $binaries) { $hashArtifacts += Join-Path $buildPath $name }
-$hashArtifacts += @(Get-ChildItem -LiteralPath $contentDist, $aiDist -Filter "*.lzms" | ForEach-Object { $_.FullName })
+$hashArtifacts += @(Get-ChildItem -LiteralPath $contentDist, $aiDist, $dialogDist -Filter "*.lzms" | ForEach-Object { $_.FullName })
 $hashes = foreach ($path in $hashArtifacts) {
     $item = Get-Item -LiteralPath $path
     [ordered]@{

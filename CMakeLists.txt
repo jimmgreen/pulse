@@ -2650,6 +2650,86 @@ target_link_libraries(pulse_hot_entry_app_test PRIVATE user32 advapi32 ole32)
 include(cmake/PulseDialogAuto.cmake)
 include(cmake/PulseDirectRevealBootstrap.cmake)
 
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set(PULSE_DIALOG_PACK_DIR "${CMAKE_BINARY_DIR}/dialog-pack")
+    set(PULSE_DIALOG_PACK_CATALOG "${CMAKE_BINARY_DIR}/generated/dialog_pack_catalog.h")
+    # 32-bit processes need Stub32/Core32/Inject32 (and the x86 explorer bridge,
+    # paired with Core32). They come from a separate x86 build
+    # (scripts\build_dialog_x86.bat), which must be built before this catalog.
+    set(PULSE_DIALOG_X86_DIR "" CACHE PATH
+        "x86 build folder whose takeover binaries join the dialog pack (empty: x64-only pack)")
+    set(PULSE_DIALOG_PACK_X86_FILES)
+    if(PULSE_DIALOG_X86_DIR)
+        foreach(dialog_x86_name PulseDialogStub32.dll PulseDialogCore32.dll PulseDialogInject32.exe
+                pulse_explorer_bridge.exe)
+            if(NOT EXISTS "${PULSE_DIALOG_X86_DIR}/${dialog_x86_name}")
+                message(FATAL_ERROR "PULSE_DIALOG_X86_DIR lacks ${dialog_x86_name}: ${PULSE_DIALOG_X86_DIR} "
+                    "(run scripts\\build_dialog_x86.bat first, or clear PULSE_DIALOG_X86_DIR)")
+            endif()
+        endforeach()
+        # The pack names files by base name; the x86 explorer bridge ships as
+        # pulse_explorer_bridge32.exe, as DialogBridgeStage did.
+        set(PULSE_DIALOG_X86_BRIDGE "${CMAKE_BINARY_DIR}/dialog-pack-x86/pulse_explorer_bridge32.exe")
+        add_custom_command(OUTPUT "${PULSE_DIALOG_X86_BRIDGE}"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${PULSE_DIALOG_X86_DIR}/pulse_explorer_bridge.exe" "${PULSE_DIALOG_X86_BRIDGE}"
+            DEPENDS "${PULSE_DIALOG_X86_DIR}/pulse_explorer_bridge.exe"
+            VERBATIM)
+        list(APPEND PULSE_DIALOG_PACK_X86_FILES
+            "${PULSE_DIALOG_X86_DIR}/PulseDialogStub32.dll"
+            "${PULSE_DIALOG_X86_DIR}/PulseDialogCore32.dll"
+            "${PULSE_DIALOG_X86_DIR}/PulseDialogInject32.exe"
+            "${PULSE_DIALOG_X86_BRIDGE}")
+    endif()
+    add_custom_command(OUTPUT "${PULSE_DIALOG_PACK_CATALOG}"
+        COMMAND pulse_pack_catalog --key dialog --symbol Dialog --version "${PULSE_VERSION}"
+            --channel "${PULSE_CONTENT_PACK_CHANNEL}"
+            --base-url "https://github.com/jimmgreen/pulse/releases/download/v${PULSE_VERSION}/"
+            --out-dir "${PULSE_DIALOG_PACK_DIR}" --header "${PULSE_DIALOG_PACK_CATALOG}"
+            "$<TARGET_FILE:pulse_dialog_stub>"
+            "$<TARGET_FILE:pulse_dialog_core>"
+            "$<TARGET_FILE:pulse_dialog_broker>"
+            "$<TARGET_FILE:pulse_dialog_overlay>"
+            "$<TARGET_FILE:pulse_dialog_admin_auto>"
+            ${PULSE_DIALOG_PACK_X86_FILES}
+        DEPENDS pulse_pack_catalog
+            pulse_dialog_stub "$<TARGET_FILE:pulse_dialog_stub>"
+            pulse_dialog_core "$<TARGET_FILE:pulse_dialog_core>"
+            pulse_dialog_broker "$<TARGET_FILE:pulse_dialog_broker>"
+            pulse_dialog_overlay "$<TARGET_FILE:pulse_dialog_overlay>"
+            pulse_dialog_admin_auto "$<TARGET_FILE:pulse_dialog_admin_auto>"
+            ${PULSE_DIALOG_PACK_X86_FILES}
+        COMMENT "Dialog takeover on-demand pack catalog"
+        VERBATIM)
+    add_custom_target(pulse_dialog_pack DEPENDS "${PULSE_DIALOG_PACK_CATALOG}")
+    add_executable(pulse_dialog_pack_test EXCLUDE_FROM_ALL
+        src/bench/dialog_pack_test.cpp src/app/dialog_pack.cpp src/app/content_pack.cpp
+        src/app/pack_installer.cpp src/app/update_installer.cpp src/app/update_stage.cpp
+        src/app/update_transport.cpp src/app/update_download_cleanup.cpp)
+    target_compile_definitions(pulse_dialog_pack_test PRIVATE PULSE_DIALOG_PACK_NO_CATALOG=1 PULSE_CONTENT_PACK_NO_CATALOG=1)
+    target_include_directories(pulse_dialog_pack_test PRIVATE "${CMAKE_BINARY_DIR}/generated")
+    target_link_libraries(pulse_dialog_pack_test PRIVATE
+        pulse_dialog_bridge_paths pulse_runtime_log bcrypt cabinet shell32 user32 winhttp crypt32 advapi32)
+    add_dependencies(pulse_dialog_pack_test pulse_dialog_pack)
+    if(TARGET pulse)
+        add_dependencies(pulse pulse_dialog_pack)
+        target_sources(pulse PRIVATE "${PULSE_DIALOG_PACK_CATALOG}")
+    endif()
+    # The elevated provisioning step verifies the pack against this same catalog,
+    # compiled into setup (installed as uninstall.exe under Program Files).
+    if(TARGET pulse_setup)
+        add_dependencies(pulse_setup pulse_dialog_pack)
+        target_include_directories(pulse_setup PRIVATE "${CMAKE_BINARY_DIR}/generated")
+    endif()
+else()
+    if(TARGET pulse)
+        target_compile_definitions(pulse PRIVATE PULSE_DIALOG_PACK_NO_CATALOG=1)
+    endif()
+    if(TARGET pulse_setup)
+        target_compile_definitions(pulse_setup PRIVATE PULSE_DIALOG_PACK_NO_CATALOG=1)
+    endif()
+endif()
+
 # Bounded, same-user dialog location snapshot (isolated namespace regression).
 add_executable(pulse_picker_places_snapshot_test EXCLUDE_FROM_ALL src/bench/picker_places_snapshot_test.cpp)
 add_executable(pulse_picker_layout_test EXCLUDE_FROM_ALL src/bench/picker_layout_settings_test.cpp src/common/picker_layout_settings.cpp)
@@ -3781,7 +3861,7 @@ foreach(pulse_package_target IN ITEMS
         pulse_dialog_launcher pulse_file_dialog_ui_proof_runtime pulse_picker_ui_proof
         pulse_file_dialog_auto_entry_runtime pulse_dialog_auto pulse_dialog_auto_control
         pulse_dialog_admin_auto pulse_dialog_stub pulse_dialog_core pulse_dialog_broker
-        pulse_dialog_inject32 pulse_dialog_overlay pulse_setup pulse_launcher)
+        pulse_dialog_inject32 pulse_dialog_overlay pulse_dialog_pack pulse_setup pulse_launcher)
     if(TARGET ${pulse_package_target})
         add_dependencies(pulse_package ${pulse_package_target})
     endif()

@@ -6911,5 +6911,13 @@
 #define IDS_GLASS_SHARP_UNDERLAY                                                         8315
 #define IDS_GLASS_SYSTEM_UNDERLAY                                                        8316
 #define IDS_GLASS_WALLPAPER_SOURCE                                                       8317
+#define IDS_STARTUP_DIALOGS_UPDATE_NEEDED                                                8318
+#define IDS_STARTUP_DIALOGS_CLEANUP_KEPT                                                 8319
+#define IDS_DIALOG_PACK_NAME                                                             8320
+#define IDS_DIALOG_PACK_FAILED_TITLE                                                     8321
+#define IDS_DIALOG_PACK_DISK_TITLE                                                       8322
+#define IDS_STARTUP_DIALOGS_DOWNLOADING                                                  8323
+#define IDS_STARTUP_DIALOGS_INSTALLING                                                   8324
+#define IDS_STARTUP_DIALOGS_REMOVING                                                     8325
 
 #endif  // PULSE_STRING_IDS_H

@@ -64,6 +64,9 @@ Options ParseOptions(const wchar_t* command_line) {
         else if (EqualsNoCase(name, L"/PULSETEST")) o.test = true;
         else if (EqualsNoCase(name, L"/PULSE-ELEVATED")) o.elevated_child = true;
         else if (EqualsNoCase(name, L"/CLEANUPVERSIONS")) o.cleanup_versions = true;
+        else if (EqualsNoCase(name, L"/PROVISION-DIALOG-BRIDGE")) o.provision_dialog_bridge = true;
+        else if (EqualsNoCase(name, L"/DISABLE-DIALOG-BRIDGE")) o.disable_dialog_bridge = true;
+        else if (EqualsNoCase(name, L"/STAGEDIR")) o.stage_dir = value;
         else if (EqualsNoCase(name, L"/DIR")) o.dir = value;
         else if (EqualsNoCase(name, L"/LOG")) { o.log_requested = true; o.log = value; }
         else if (EqualsNoCase(name, L"/LANG")) o.lang = value;

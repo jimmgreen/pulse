@@ -74,6 +74,7 @@
 #include "content_pack_ui.h"
 #include "ai_pack.h"
 #include "ai_pack_ui.h"
+#include "dialog_pack_ui.h"
 #include "ai_settings_ui.h"
 #include "ai_assistant.h"
 #include "session.h"
@@ -2979,6 +2980,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     if (s.renameIndex >= 0) SyncRenameIndex(s, false);
     TickContentPackInstall(s);
     TickAiPackInstall(s);
+    TickDialogPackInstall(s);
     // A finished pack download repaints the window once; drop the cached
     // failed thumbnails so the newly supported files are decoded again.
     if (s.settings.TakeMediaPackResult()) {

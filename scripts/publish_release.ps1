@@ -105,7 +105,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not upload release assets; release remai
 # Enhancement packs (content search, AI): exactly the assets the catalogs in
 # both channels' pulse.exe name.
 $packAssets = @()
-foreach ($key in @('content', 'ai')) {
+foreach ($key in @('content', 'ai', 'dialog')) {
     foreach ($channel in @('windows', 'win81')) {
         $packDir = "dist/$key-pack-$channel"
         & "$PSScriptRoot/check_content_pack.ps1" -Key $key -PackDir $packDir
