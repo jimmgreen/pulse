@@ -1522,6 +1522,13 @@ static bool RouteUserShortcut(AppState& s, HWND hwnd, UINT msg, WPARAM wParam, L
         result=0;
         return true;
     }
+    if (route.action == app::KeyAction::PreviousTabInOrder || route.action == app::KeyAction::NextTabInOrder) {
+        if (!WindowSwitcherMessage(s, hwnd, msg, wParam, lParam))
+            SwitchAdjacentTabFromKeyboard(s, route.action == app::KeyAction::PreviousTabInOrder);
+        g_shortcut_eat_char = true;
+        result = 0;
+        return true;
+    }
     if (route.kind == app::KeyRoute::Pass) return false;
     g_shortcut_eat_char = true;
     if (route.kind == app::KeyRoute::Swallow) {

@@ -255,6 +255,8 @@ inline constexpr KeyActionLink kKeyActionLinks[] = {
     {KeyAction::NewTab, {"tab.new"}},
     {KeyAction::CloseTab, {"tab.close"}},
     {KeyAction::NextTab, {"tab.activate"}},
+    {KeyAction::PreviousTabInOrder, {"tab.activate"}},
+    {KeyAction::NextTabInOrder, {"tab.activate"}},
     {KeyAction::TabNumber, {"tab.activate"}},
     {KeyAction::Layout, {"window.layout"}},
     {KeyAction::ViewMode, {"view.mode"}},
