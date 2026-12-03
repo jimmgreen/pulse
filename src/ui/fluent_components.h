@@ -721,6 +721,7 @@ private:
                  float span_degrees, float stroke_width, const D2D1_COLOR_F& color);
     // A 1px rounded border whose last few pixels on one side shade from
     // `border` to `edge` (WinUI's elevation border).
+    void StrokeGlassControlOutline(const D2D1_RECT_F& bounds, float radius, const D2D1_COLOR_F& border);
     void StrokeElevationRect(const D2D1_RECT_F& bounds, float radius,
                              const D2D1_COLOR_F& border, const D2D1_COLOR_F& edge,
                              bool edge_on_top);

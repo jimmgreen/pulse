@@ -636,12 +636,6 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
                     MakeBrush(dc, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f), brStrokeCard_);
                     dc->DrawRoundedRectangle(D2D1::RoundedRect(rc, 6.0f * s, 6.0f * s),
                                              brStrokeCard_.get(), 1.0f);
-                    if (rc.right - rc.left > 14.0f * s) {
-                        MakeBrush(dc, GlassSpecularTopStroke(true, true), brStrokeCard_);
-                        dc->DrawLine(D2D1::Point2F(rc.left + 6.0f * s, rc.top + 0.75f * s),
-                                     D2D1::Point2F(rc.right - 6.0f * s, rc.top + 0.75f * s),
-                                     brStrokeCard_.get(), (std::max)(1.0f, 0.75f * s));
-                    }
                     MakeBrush(dc, theme.stroke_card, brStrokeCard_);
                 }
             } else {

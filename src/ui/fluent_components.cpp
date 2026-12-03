@@ -980,6 +980,15 @@ ID2D1LinearGradientBrush* Painter::CachedGradient(const D2D1_COLOR_F& from, cons
     return slot.brush.get();
 }
 
+void Painter::StrokeGlassControlOutline(const D2D1_RECT_F& bounds, float radius,
+                                       const D2D1_COLOR_F& border) {
+    if (!dc_ || Width(bounds) <= 0.0f || Height(bounds) <= 0.0f) return;
+    // Keep the elevated border's footprint at fractional DPI, without its bright top gradient.
+    const auto aligned = Inset(bounds, 0.5f);
+    dc_->DrawRoundedRectangle(D2D1::RoundedRect(aligned, radius, radius), ScratchBrush(border),
+                              std::max(1.0f, std::round(scale_)), round_stroke_.get());
+}
+
 void Painter::StrokeElevationRect(const D2D1_RECT_F& bounds, float radius,
                                   const D2D1_COLOR_F& border, const D2D1_COLOR_F& edge,
                                   bool edge_on_top) {
@@ -1006,8 +1015,7 @@ void Painter::StrokeElevationRect(const D2D1_RECT_F& bounds, float radius,
         brush->SetEndPoint(D2D1::Point2F(bounds.left, bounds.bottom));
     }
     const auto aligned = Inset(bounds, 0.5f);
-    const float stroke_w = GlassMode() ? std::max(1.0f, std::round(scale_)) : 1.0f;
-    dc_->DrawRoundedRectangle(D2D1::RoundedRect(aligned, radius, radius), brush, stroke_w,
+    dc_->DrawRoundedRectangle(D2D1::RoundedRect(aligned, radius, radius), brush, 1.0f,
                               round_stroke_.get());
 }
 
@@ -1031,6 +1039,7 @@ void Painter::DrawButton(const ButtonSpec& spec) {
     bool draw_fill = true;
     bool draw_border = !transparent && spec.bordered;
     bool edge_on_top = dark_;
+    bool glass_outline = false;
 
     if (high_contrast_) {
         draw_fill = !transparent || (state.enabled && (state.hovered || state.pressed));
@@ -1071,8 +1080,8 @@ void Painter::DrawButton(const ButtonSpec& spec) {
     } else if (GlassMode() && primary) {
         fill = GlassPrimaryCtaFill(theme_->accent, state.hovered, state.pressed, state.enabled, dark_);
         border = state.enabled ? RgbaF(0xFFFFFF, 0.20f) : theme_->stroke_card;
-        edge = state.enabled ? GlassSpecularTopStroke(true, true) : border;
-        edge_on_top = true;
+        glass_outline = state.enabled;
+        edge = border;
         foreground = !state.enabled ? theme_->text_disabled
                    : (state.pressed ? MultiplyAlpha(AutoAccentText(fill), 0.72f) : AutoAccentText(fill));
     } else if (GlassMode() && transparent) {
@@ -1093,8 +1102,8 @@ void Painter::DrawButton(const ButtonSpec& spec) {
                    : state.hovered ? RgbaF(0xFFFFFF, 0.40f) : RgbaF(0xFFFFFF, 0.28f);
             border = !state.enabled ? RgbaF(0x0B1018, 0.07f) : RgbaF(0x0B1018, 0.13f);
         }
-        edge = !state.enabled || state.pressed ? border : GlassSpecularTopStroke(dark_, state.hovered);
-        edge_on_top = true;
+        glass_outline = state.enabled && !state.pressed;
+        edge = border;
         foreground = !state.enabled ? theme_->text_disabled
                    : (state.pressed ? MultiplyAlpha(theme_->text, 0.72f) : theme_->text);
     } else if (primary) {
@@ -1178,7 +1187,11 @@ void Painter::DrawButton(const ButtonSpec& spec) {
         FillRoundedRect(spec.bounds, radius, fill);
     }
     if (draw_border) {
-        StrokeElevationRect(spec.bounds, radius, border, edge, edge_on_top);
+        if (glass_outline) {
+            StrokeGlassControlOutline(spec.bounds, radius, border);
+        } else {
+            StrokeElevationRect(spec.bounds, radius, border, edge, edge_on_top);
+        }
     }
 
     const float pad_x = Px(8.0f);
@@ -2127,9 +2140,7 @@ void Painter::DrawSidebarItem(const SidebarItemSpec& spec) {
     if (spec.state.selected) {
         if (GlassMode()) {
             FillRoundedRect(spec.bounds, radius, theme_->fill_selected);
-            StrokeElevationRect(spec.bounds, radius,
-                                WithAlpha(theme_->accent, dark_ ? 0.30f : 0.24f),
-                                GlassSpecularTopStroke(dark_, false), true);
+            StrokeGlassControlOutline(spec.bounds, radius, WithAlpha(theme_->accent, dark_ ? 0.30f : 0.24f));
         } else {
             FillRoundedRect(spec.bounds, radius,
                             dark_ ? Rgba(0xFFFFFF, 26) : Rgba(0x000000, 20));
@@ -2922,9 +2933,7 @@ void Painter::DrawTrackSegment(const SegmentedItemSpec& spec) {
                 FillRoundedRect(plate, radius, fill);
                 auto edge = theme_->stroke_card;
                 edge.a *= a;
-                auto top = GlassSpecularTopStroke(dark_, false);
-                top.a *= a;
-                StrokeElevationRect(plate, radius, edge, top, true);
+                StrokeGlassControlOutline(plate, radius, edge);
             } else {
                 if (enabled) {
                     FillRoundedRect(D2D1::RectF(plate.left, plate.top + Px(1.0f), plate.right, plate.bottom + Px(1.0f)),
@@ -3139,11 +3148,8 @@ void Painter::DrawBadge(const BadgeSpec& spec) {
                                              : Height(spec.bounds) * 0.5f;
     FillRoundedRect(spec.bounds, radius, background);
     if (border.a > 0.0f) {
-        if (GlassMode()) {
-            StrokeElevationRect(spec.bounds, radius, border, GlassSpecularTopStroke(dark_, false), true);
-        } else {
-            StrokeRoundedRect(spec.bounds, radius, border);
-        }
+        if (GlassMode()) StrokeGlassControlOutline(spec.bounds, radius, border);
+        else StrokeRoundedRect(spec.bounds, radius, border);
     }
     // Horizontal pad only. Vertical inset > ~1.5px clips CJK caption ink
     // (12px font, ~16–18px line box) because DrawText uses CLIP.
@@ -3433,9 +3439,7 @@ void Painter::DrawDriveSidebarItem(const DriveSidebarItemSpec& spec) {
     if (spec.state.selected) {
         if (GlassMode()) {
             FillRoundedRect(spec.bounds, radius, theme_->fill_selected);
-            StrokeElevationRect(spec.bounds, radius,
-                                WithAlpha(theme_->accent, dark_ ? 0.30f : 0.24f),
-                                GlassSpecularTopStroke(dark_, false), true);
+            StrokeGlassControlOutline(spec.bounds, radius, WithAlpha(theme_->accent, dark_ ? 0.30f : 0.24f));
         } else {
             FillRoundedRect(spec.bounds, radius,
                             dark_ ? Rgba(0xFFFFFF, 18) : Rgba(0x000000, 14));
@@ -3837,11 +3841,8 @@ void Painter::DrawStagingTrayPanel(const StagingTrayPanelSpec& spec) {
                                     : GlassMode() ? theme_->stroke_card
                                     : (dark_ ? RgbaF(0x3B82F6, 0.30f) : RgbaF(0x3B82F6, 0.35f));
     FillRoundedRect(spec.bounds, radius, fill);
-    if (GlassMode() && !spec.state.hovered) {
-        StrokeElevationRect(spec.bounds, radius, border, GlassSpecularTopStroke(dark_, false), true);
-    } else {
-        StrokeRoundedRect(spec.bounds, radius, border);
-    }
+    if (GlassMode() && !spec.state.hovered) StrokeGlassControlOutline(spec.bounds, radius, border);
+    else StrokeRoundedRect(spec.bounds, radius, border);
     const auto header = D2D1::RectF(spec.bounds.left + Px(10.0f), spec.bounds.top + Px(6.0f),
                                     spec.bounds.right - Px(10.0f),
                                     spec.bounds.top + Px(28.0f));

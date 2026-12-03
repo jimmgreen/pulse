@@ -116,14 +116,6 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             MakeBrush(dc, theme.stroke_card, brStrokeCard_);
             dc->FillRoundedRectangle(D2D1::RoundedRect(r, 8 * scale_, 8 * scale_), brFillInput_.get());
             dc->DrawRoundedRectangle(D2D1::RoundedRect(r, 8 * scale_, 8 * scale_), brStrokeCard_.get(), 1);
-            const float inset = 7.0f * scale_;
-            if (r.right - r.left > inset * 2.0f + 4.0f * scale_) {
-                MakeBrush(dc, GlassSpecularTopStroke(dark_ui, false), brStrokeDivider_);
-                dc->DrawLine(D2D1::Point2F(r.left + inset, r.top + 0.75f * scale_),
-                             D2D1::Point2F(r.right - inset, r.top + 0.75f * scale_),
-                             brStrokeDivider_.get(), (std::max)(1.0f, 0.75f * scale_));
-                MakeBrush(dc, theme.stroke_divider, brStrokeDivider_);
-            }
             return;
         }
         MakeBrush(dc,WithAlpha(theme.surface_card,card_alpha_*card_soft),brFillInput_); MakeBrush(dc,theme.stroke_card,brStrokeCard_);

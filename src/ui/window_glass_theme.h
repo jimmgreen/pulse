@@ -130,22 +130,13 @@ inline D2D1_COLOR_F GlassPrimaryCtaFill(D2D1_COLOR_F accent, bool hovered, bool 
     return WithAlpha(state_color, alpha);
 }
 
-// Top specular highlight color for glass pills, active tabs, and CTA buttons.
-// Calibrated to echo the crystal-bright Fresnel top edge of desktop Liquid Glass cards.
-inline D2D1_COLOR_F GlassSpecularTopStroke(bool light_ink, bool elevated = false) noexcept {
-    if (light_ink) {
-        return D2D1::ColorF(1.0f, 1.0f, 1.0f, elevated ? 0.44f : 0.32f);
-    }
-    return D2D1::ColorF(1.0f, 1.0f, 1.0f, elevated ? 0.92f : 0.80f);
-}
-
 // Subtle bottom separation hairline for glass controls.
 inline D2D1_COLOR_F GlassBottomEdgeStroke(bool light_ink) noexcept {
     return light_ink ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.34f)
                      : D2D1::ColorF(0.05f, 0.08f, 0.14f, 0.14f);
 }
 
-// Renders a crisp crystal-glass diagonal Fresnel specular rim + 1 DIP top catchlight
+// Renders a crisp crystal-glass diagonal Fresnel specular rim
 // around an L3 capsule (Address bar, Search bar, Staging tray, Workspace button, Title pill).
 inline void DrawGlassCapsuleSpecularRim(ID2D1DeviceContext* dc,
                                         const D2D1_RECT_F& bounds,
@@ -183,18 +174,6 @@ inline void DrawGlassCapsuleSpecularRim(ID2D1DeviceContext* dc,
         const D2D1_RECT_F inner = D2D1::RectF(
             bounds.left + inset, bounds.top + inset, bounds.right - inset, bounds.bottom - inset);
         dc->DrawRoundedRectangle(D2D1::RoundedRect(inner, rad, rad), rim.Get(), stroke_w);
-    }
-
-    // Crisp 1px top specular catchlight spanning the flat top span.
-    const float span_pad = (std::max)(rad, 6.0f * s);
-    if (w > span_pad * 2.0f + 4.0f * s) {
-        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> top_br;
-        if (SUCCEEDED(dc->CreateSolidColorBrush(GlassSpecularTopStroke(light_ink, elevated), &top_br)) && top_br) {
-            const float top_y = bounds.top + stroke_w * 0.5f + 0.25f * s;
-            dc->DrawLine(D2D1::Point2F(bounds.left + span_pad, top_y),
-                         D2D1::Point2F(bounds.right - span_pad, top_y),
-                         top_br.Get(), stroke_w);
-        }
     }
 }
 

@@ -1842,13 +1842,6 @@ void MainRenderer::DrawTooltip(const WindowViewModel& vm, const D2D1_RECT_F& rec
         MakeBrush(dc, tip_theme.stroke_card, brStrokeCard_);
         dc->DrawRoundedRectangle(D2D1::RoundedRect(tipRc, tip_r, tip_r),
                                  brStrokeCard_.get(), 1.0f);
-        if (bw > 16.0f * scale_) {
-            MakeBrush(dc, GlassSpecularTopStroke(tip_dark, true), brStrokeCard_);
-            dc->DrawLine(D2D1::Point2F(bx + tip_r, by + 0.75f * scale_),
-                         D2D1::Point2F(bx + bw - tip_r, by + 0.75f * scale_),
-                         brStrokeCard_.get(), (std::max)(1.0f, 0.75f * scale_));
-            MakeBrush(dc, tip_theme.stroke_card, brStrokeCard_);
-        }
     } else {
         MakeBrush(dc, theme.surface_flyout, brFillHover_);
         FillRoundedRect(dc, brFillHover_.get(), bx, by, bw, bh, 4.0f * scale_);
