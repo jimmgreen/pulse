@@ -96,14 +96,14 @@ public:
     // Transfer the existing premultiplied chain to a WUC root in the same HWND slot.
     IDXGISwapChain1* DetachForeground();
     bool RestoreForeground();
-    HRESULT Present(const RECT* dirty = nullptr);
+    HRESULT Present(const RECT* dirty = nullptr, bool skip_frame_copy = false);
     // Partial redraw (plans/Pulse_局部重绘方案.md): the swap chain keeps its
     // buffers (FLIP_SEQUENTIAL) and the last frame reached the screen whole,
     // so the next one may redraw part of it. PULSE_PARTIAL_REDRAW=0 turns it off.
     static bool PartialRedrawEnabled();
     bool CanPresentPartial() const {
         return partial_swap_ && !full_next_ && !device_lost_ && !captureNext_ &&
-            (!FrameCopyEnabled() || frameCopy_.get());
+            (!FrameCopyEnabled() || frame_copy_suppressed_ || frameCopy_.get());
     }
     void ForceFullFrame() { full_next_ = true; }
     // A lost device, or a swap chain that could not be resized: the next
@@ -176,6 +176,11 @@ public:
     // same device; FrameCopy() is null until a frame has been presented.
     static void SetFrameCopyEnabled(bool enabled) noexcept;
     static bool FrameCopyEnabled() noexcept;
+    // Per-window opt-out when the window uses native WUC menus/dialogs (e.g.
+    // Win11 Liquid Glass) and no popup/dialog reads FrameCopy(); frees the
+    // full-window frameCopy_ GPU bitmap immediately.
+    void SetFrameCopySuppressed(bool suppressed) noexcept;
+    bool FrameCopySuppressed() const noexcept { return frame_copy_suppressed_; }
     ID2D1Bitmap1* FrameCopy() const { return frameCopy_.get(); }
     // Counts the copies, so a reader can tell the frame has changed.
     unsigned long long FrameCopySerial() const { return frameCopySerial_; }
@@ -256,6 +261,7 @@ private:
     bool partial_swap_ = false;   // FLIP_SEQUENTIAL: buffers keep their pixels
     bool full_next_ = true;       // new buffers, a skipped or occluded present
     bool hibernated_ = false;
+    bool frame_copy_suppressed_ = false;
 };
 
 } // namespace pulse::ui

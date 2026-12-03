@@ -1,4 +1,5 @@
 #include "ui_renderer_internal.h"
+#include "window_glass_theme.h"
 #include "toolbar_layout.h"
 #include "snack_style.h"
 #include "pane_header_icons.h"
@@ -390,9 +391,14 @@ D2D1_COLOR_F MainRenderer::PrepareIconTones(const Theme& theme, bool dark) {
     // its command's colour (pulse_toolbar_icons.html, 分类色). Navigation and
     // the clipboard follow the user's accent, as a foreground: a touch deeper
     // on light, lifted on dark; the other hues are fixed per theme.
-    const D2D1_COLOR_F ink=dark ? D2D1::ColorF(1.0f,1.0f,1.0f,0.86f) : HexColor(0x3A465E);
-    const D2D1_COLOR_F accent=dark ? MixColor(theme.accent,HexColor(0xFFFFFF),0.30f)
-                                   : MixColor(theme.accent,HexColor(0x000000),0.14f);
+    const bool glass = painter_.GlassMode();
+    const D2D1_COLOR_F ink = glass
+        ? (dark ? D2D1::ColorF(0.965f, 0.973f, 0.988f, 0.92f) : HexColor(0x161D28, 0.92f))
+        : (dark ? D2D1::ColorF(1.0f,1.0f,1.0f,0.86f) : HexColor(0x3A465E));
+    const D2D1_COLOR_F accent = glass
+        ? GlassAccentInk(theme.accent, dark)
+        : (dark ? MixColor(theme.accent,HexColor(0xFFFFFF),0.30f)
+                : MixColor(theme.accent,HexColor(0x000000),0.14f));
     set(Tone::None,ink);
     set(Tone::Nav,accent);
     set(Tone::Clip,accent);
@@ -404,7 +410,7 @@ D2D1_COLOR_F MainRenderer::PrepareIconTones(const Theme& theme, bool dark) {
     return ink;
 }
 
-void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme) {
+void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& in_theme) {
     auto* dc = compositor_->Dc();
     struct IconScope {
         float* stroke; float* box; bool* tones;
@@ -415,10 +421,86 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     // Buttons at rest: the toolbar ink, with each icon's accent part in its
     // command colour. Pressed, toggled-on, disabled and dragged buttons, and
     // the accent-filled New button, draw the whole icon in one colour.
-    const D2D1_COLOR_F ink=IsHighContrast() ? theme.text_secondary : PrepareIconTones(theme,vm.dark);
     const float left = ToolbarLeft(rect.right);
     const bool compact = ToolbarCompact(rect.right);
     auto layout = ToolbarLayoutAt(rect.right,NewButtonWidthPx(compact),vm.pane.filter_expand);
+
+    const bool tb_glass = painter_.GlassMode() && !IsHighContrast() &&
+                          frame_rect_.right > frame_rect_.left && frame_rect_.bottom > frame_rect_.top;
+    const float saved_tb_veil = painter_.GlassVeilAlpha();
+    Theme theme = in_theme;
+    Theme left_theme = in_theme;
+    Theme right_theme = in_theme;
+    Theme addr_r_theme = in_theme;
+    Theme refresh_theme = in_theme;
+    GlassBackdropZoneMetrics left_m{};
+    GlassBackdropZoneMetrics right_m{};
+    GlassBackdropZoneMetrics addr_r_m{};
+    GlassBackdropZoneMetrics refresh_m{};
+    float split_x = (rect.left + rect.right) * 0.5f;
+    if (tb_glass) {
+        const D2D1_RECT_F tb_rc = ToolbarRect(rect.right);
+        split_x = (layout.search.left > tb_rc.left + 8.0f * scale_)
+            ? layout.search.left
+            : (layout.sort.left > tb_rc.left + 8.0f * scale_ ? layout.sort.left : (tb_rc.left + tb_rc.right) * 0.65f);
+        const float left_span_r = (std::min)(split_x, tb_rc.left + 380.0f * scale_);
+        left_m = glass_luma_grid_.SampleZonePx(
+            D2D1::RectF(tb_rc.left, tb_rc.top, (std::max)(tb_rc.left + 1.0f, left_span_r), tb_rc.bottom),
+            frame_rect_, vm.dark, static_cast<int>(GlassZoneId::CustomBase) + 11);
+        right_m = glass_luma_grid_.SampleZonePx(
+            D2D1::RectF(split_x, tb_rc.top, tb_rc.right, tb_rc.bottom),
+            frame_rect_, vm.dark, static_cast<int>(GlassZoneId::CustomBase) + 12);
+        // Sample the exact trailing end of the address bar (favorites star ☆v)
+        // and the standalone refresh button ↻ independently so asymmetric splits
+        // (e.g. 70% light Edge + 30% dark window) adapt them to the true pixels
+        // directly underneath each control.
+        const D2D1_RECT_F fb_rc = AddressFavoritesRect(rect.right);
+        const D2D1_RECT_F addr_tail_rc = (fb_rc.right > fb_rc.left)
+            ? D2D1::RectF((std::max)(layout.address.left, fb_rc.left - 16.0f * scale_),
+                          layout.address.top,
+                          (std::min)(layout.address.right, fb_rc.right + 8.0f * scale_),
+                          layout.address.bottom)
+            : D2D1::RectF((std::max)(layout.address.left, layout.address.right - 96.0f * scale_),
+                          layout.address.top, layout.address.right, layout.address.bottom);
+        addr_r_m = (layout.address.right > layout.address.left + 8.0f * scale_)
+            ? glass_luma_grid_.SampleZonePx(
+                addr_tail_rc, frame_rect_, vm.dark, static_cast<int>(GlassZoneId::CustomBase) + 15)
+            : left_m;
+        const D2D1_RECT_F ref_rc = layout.navigation[3];
+        refresh_m = (ref_rc.right > ref_rc.left)
+            ? glass_luma_grid_.SampleZonePx(
+                D2D1::RectF((std::max)(tb_rc.left, ref_rc.left - 12.0f * scale_), ref_rc.top,
+                            (std::min)(tb_rc.right, ref_rc.right + 12.0f * scale_), ref_rc.bottom),
+                frame_rect_, vm.dark, static_cast<int>(GlassZoneId::CustomBase) + 43)
+            : right_m;
+        left_theme = MakeGlassZoneTheme(glass_base_theme_, left_m, true, GlassZoneRole::Chrome);
+        right_theme = MakeGlassZoneTheme(glass_base_theme_, right_m, true, GlassZoneRole::Chrome);
+        addr_r_theme = MakeGlassZoneTheme(glass_base_theme_, addr_r_m, true, GlassZoneRole::Chrome);
+        refresh_theme = MakeGlassZoneTheme(glass_base_theme_, refresh_m, true, GlassZoneRole::Chrome);
+        theme = left_theme;
+        ApplyZoneSurface(theme, true, left_m.recommended_veil_alpha);
+    }
+    struct ToolbarGlassRestore {
+        MainRenderer* self;
+        const Theme* base;
+        float veil;
+        bool active;
+        ~ToolbarGlassRestore() {
+            if (active) self->ApplyZoneSurface(*base, true, veil);
+        }
+    } toolbar_glass_restore{this, &in_theme, saved_tb_veil, tb_glass};
+
+    bool dark_ui = ThemeIsDark(theme);
+    D2D1_COLOR_F accent_fg = painter_.GlassMode() ? GlassAccentInk(theme.accent, dark_ui) : theme.accent;
+    D2D1_COLOR_F ink = IsHighContrast() ? theme.text_secondary : PrepareIconTones(theme, dark_ui);
+    auto set_tb_zone = [&](const Theme& zt, float veil) {
+        if (!tb_glass) return;
+        theme = zt;
+        dark_ui = ThemeIsDark(theme);
+        accent_fg = GlassAccentInk(theme.accent, dark_ui);
+        ApplyZoneSurface(theme, true, veil);
+        ink = PrepareIconTones(theme, dark_ui);
+    };
     const bool searchOverlay=vm.address_searching && layout.merged_search;
     ToolbarMotion& tm=ToolbarMotionFor(this);
     if (motion_now_-tm.animations_checked > 2000 || !tm.animations_checked) {
@@ -450,7 +532,38 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             fluent::ControlState address_state{};
             address_state.focused = vm.address_editing && !vm.address_searching;
             address_state.hovered = !vm.address_editing && IsHovered(vm, HitTestResult::AddressBar);
-            painter_.DrawTextFieldFrame(layout.address, address_state);
+            if (tb_glass && left_m.light_ink != addr_r_m.light_ink && !address_state.focused) {
+                const float r = 6.0f * scale_;
+                const D2D1_COLOR_F c_l = address_state.hovered ? left_theme.fill_input_hover : left_theme.fill_input;
+                const D2D1_COLOR_F c_r = address_state.hovered ? addr_r_theme.fill_input_hover : addr_r_theme.fill_input;
+                const float addr_mid_x = (layout.address.left + layout.address.right) * 0.5f;
+                const auto addr_mid_m = glass_luma_grid_.SampleZonePx(
+                    D2D1::RectF(addr_mid_x - 24.0f * scale_, layout.address.top,
+                                addr_mid_x + 24.0f * scale_, layout.address.bottom),
+                    frame_rect_, vm.dark, -1);
+                const bool seam_late = (addr_mid_m.light_ink == left_m.light_ink);
+                const float s0 = seam_late ? 0.66f : 0.42f;
+                const float s1 = seam_late ? 0.84f : 0.58f;
+                const D2D1_GRADIENT_STOP stops[4] = {
+                    {0.00f, c_l}, {s0, c_l}, {s1, c_r}, {1.00f, c_r},
+                };
+                ComPtr<ID2D1GradientStopCollection> sc;
+                ComPtr<ID2D1LinearGradientBrush> grad;
+                if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 4, &sc)) && sc.get() &&
+                    SUCCEEDED(dc->CreateLinearGradientBrush(
+                        D2D1::LinearGradientBrushProperties(
+                            D2D1::Point2F(layout.address.left, layout.address.top),
+                            D2D1::Point2F(layout.address.right, layout.address.top)),
+                        sc.get(), &grad)) && grad.get()) {
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(layout.address, r, r), grad.get());
+                    painter_.StrokeRoundedRect(layout.address, r, left_theme.stroke_card, (std::max)(1.0f, std::round(scale_)));
+                    DrawGlassCapsuleSpecularRim(dc, layout.address, r, scale_, dark_ui, address_state.hovered);
+                } else {
+                    painter_.DrawTextFieldFrame(layout.address, address_state);
+                }
+            } else {
+                painter_.DrawTextFieldFrame(layout.address, address_state);
+            }
         }
         const wchar_t* nav_glyphs[] = {kIconBack,kIconForward,kIconUp,kIconRefresh};
         const HitTestResult::Region nav_hits[] = {HitTestResult::NavBack,HitTestResult::NavForward,HitTestResult::NavUp,HitTestResult::NavRefresh};
@@ -484,10 +597,13 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             }
             button.state.hovered = !plates && enabled && IsHovered(vm, nav_hits[i]);
             // DrawCommandButton's look, with the toolbar's icon size.
+            const bool is_refresh_glass = (i == 3) && tb_glass;
+            if (is_refresh_glass) set_tb_zone(refresh_theme, refresh_m.recommended_veil_alpha);
             if (button.state.hovered)
                 painter_.FillRoundedRect(r, theme.radius_control * scale_, theme.fill_hover);
             DrawIconText(r.left, r.top, r.right - r.left, r.bottom - r.top, nav_glyphs[i], L"",
                          enabled ? ink : theme.text_disabled);
+            if (is_refresh_glass) set_tb_zone(left_theme, left_m.recommended_veil_alpha);
         }
     }
     if (!searchOverlay) {
@@ -628,27 +744,37 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                         seg.rc.right - seg.rc.left, seg.rc.bottom - seg.rc.top,
                         theme.radius_control * scale_);
                 }
+                bool seg_right = false;
+                if (tb_glass && left_m.light_ink != addr_r_m.light_ink && seg.rc.right > seg.rc.left) {
+                    const auto seg_m = glass_luma_grid_.SampleZonePx(seg.rc, frame_rect_, vm.dark, -1);
+                    seg_right = (seg_m.light_ink == addr_r_m.light_ink);
+                }
+                const Theme& seg_theme = seg_right ? addr_r_theme : theme;
+                if (seg_right) {
+                    text_background_ = seg_theme.bg;
+                    painter_.SetGlassMode(true, addr_r_m.recommended_veil_alpha);
+                }
                 if (i + 1 < placed.size() || (!vm.pane.is_query_search &&
                     (vm.pane.path.empty() || !fs::IsVirtualPath(vm.pane.path)))) {
                     const float chX = seg.rc.right;
                     if (IsHovered(vm, HitTestResult::BreadcrumbArrow, static_cast<int>(i))) {
-                        MakeBrush(dc, theme.fill_hover, brFillHover_);
+                        MakeBrush(dc, seg_theme.fill_hover, brFillHover_);
                         FillRoundedRect(dc, brFillHover_.get(), chX, seg.rc.top,
-                            14.0f * scale_, seg.rc.bottom - seg.rc.top, theme.radius_control * scale_);
+                            14.0f * scale_, seg.rc.bottom - seg.rc.top, seg_theme.radius_control * scale_);
                     }
                     DrawIconText(chX, addrRc.top, 14.0f * scale_, addrRc.bottom - addrRc.top,
-                        kIconChevronRight, L">", seg.ghost ? WithAlpha(theme.text_secondary, 0.55f)
-                                                           : theme.text_secondary, kIconSmall);
+                        kIconChevronRight, L">", seg.ghost ? WithAlpha(seg_theme.text_secondary, 0.55f)
+                                                           : seg_theme.text_secondary, kIconSmall);
                 }
                 const bool search_crumb = vm.pane.is_query_search && vm.pane.has_search_origin &&
                     i + 1 == placed.size();
                 if (search_crumb && (int)i != vm.breadcrumb_hover && (int)i != vm.breadcrumb_drop) {
-                    auto tint = theme.accent;
+                    auto tint = seg_theme.accent;
                     tint.a *= 0.16f;
                     ComPtr<ID2D1SolidColorBrush> tint_brush;
                     dc->CreateSolidColorBrush(tint, &tint_brush);
                     if (tint_brush.get()) FillRoundedRect(dc, tint_brush.get(), seg.rc.left, seg.rc.top,
-                        seg.rc.right - seg.rc.left, seg.rc.bottom - seg.rc.top, theme.radius_control * scale_);
+                        seg.rc.right - seg.rc.left, seg.rc.bottom - seg.rc.top, seg_theme.radius_control * scale_);
                 }
                 float text_left = seg.rc.left + 8 * scale_;
                 if (seg.alias) {
@@ -660,16 +786,20 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                     text_left += kCrumbAliasMarkDip * scale_;
                 }
                 // A faint tail segment comes forward under the pointer.
-                MakeBrush(dc, !seg.ghost || (int)i == vm.breadcrumb_hover ? theme.text
-                              : WithAlpha(theme.text_secondary, 0.85f), brText_);
+                MakeBrush(dc, !seg.ghost || (int)i == vm.breadcrumb_hover ? seg_theme.text
+                              : WithAlpha(seg_theme.text_secondary, 0.85f), brText_);
                 // Width measured exactly; let the ink use the right padding as slack
                 // so the trailing glyph is not shaved by the clip rect.
                 IDWriteTextFormat* crumb_fmt = EmbeddedPickerLayout()
                     ? (i + 1 == placed.size() ? compositor_->TabActiveFormat() : compositor_->FileNameFormat())
                     : compositor_->AddressFormat();
-                DrawTextEndEllipsis(compositor_, crumb_fmt, brText_.get(), seg.text,
+                DrawGlassTextEndEllipsis(crumb_fmt, brText_.get(), seg.text,
                     text_left, seg.rc.top, (std::max)(0.0f, seg.rc.right - text_left),
                     seg.rc.bottom - seg.rc.top);
+                if (seg_right) {
+                    text_background_ = theme.bg;
+                    painter_.SetGlassMode(true, left_m.recommended_veil_alpha);
+                }
             }
             if (strip_scope.layer) { dc->PopLayer(); strip_scope.layer = false; }
             if (strip_scope.clip) { dc->PopAxisAlignedClip(); strip_scope.clip = false; }
@@ -711,17 +841,23 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             // ★⌄: the favorites dropdown while the 收藏栏 is hidden; filled
             // when the current folder is starred.
             const D2D1_RECT_F fb = AddressFavoritesRect(rect.right);
+            const bool fb_split = tb_glass && left_m.light_ink != addr_r_m.light_ink;
+            const Theme& fb_theme = fb_split ? addr_r_theme : theme;
+            if (fb_split) painter_.SetGlassMode(true, addr_r_m.recommended_veil_alpha);
             if (IsHovered(vm, HitTestResult::AddressFavorites))
-                painter_.FillRoundedRect(fb, theme.radius_control * scale_, theme.fill_hover);
+                painter_.FillRoundedRect(fb, fb_theme.radius_control * scale_, fb_theme.fill_hover);
             DrawIconText(fb.left + 2 * scale_, fb.top, 16 * scale_, fb.bottom - fb.top,
                          vm.favorites_here ? L"\xE735" : L"\xE734", L"",
-                         vm.favorites_here ? theme.accent : theme.text_secondary, kIconField);
+                         vm.favorites_here ? fb_theme.accent : fb_theme.text_secondary, kIconField);
             DrawIconText(fb.left + 15 * scale_, fb.top, 12 * scale_, fb.bottom - fb.top, L"\xE70D", L"",
-                         theme.text_secondary, kIconSmall);
+                         fb_theme.text_secondary, kIconSmall);
+            if (fb_split) painter_.SetGlassMode(true, left_m.recommended_veil_alpha);
         }
         dc->PopAxisAlignedClip();
     }
+    if (tb_glass) set_tb_zone(right_theme, right_m.recommended_veil_alpha);
     DrawAddressSearchChrome(vm, rect.right, theme);
+    if (tb_glass) set_tb_zone(left_theme, left_m.recommended_veil_alpha);
     if (layout.tab_list.right > layout.tab_list.left) {
         const D2D1_RECT_F& tl = layout.tab_list;
         const bool hot = IsHovered(vm, HitTestResult::TabScroll, 0);
@@ -809,19 +945,22 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     }
     {
         // The painter's primary-button glyph colour, in its glyph slot.
-        const D2D1_COLOR_F primary_ink=IsHighContrast() ? (primary_enabled ? theme.accent_text : theme.text_disabled)
-            : !primary_enabled ? D2D1::ColorF(1.0f,1.0f,1.0f,vm.dark ? 0.43f : 0.90f)
-            : vm.dark ? D2D1::ColorF(0.0f,0.0f,0.0f,1.0f) : D2D1::ColorF(1.0f,1.0f,1.0f,1.0f);
+        const D2D1_COLOR_F primary_fill = painter_.GlassMode()
+            ? GlassPrimaryCtaFill(theme.accent, newMainHot, false, primary_enabled, dark_ui)
+            : theme.accent;
+        const D2D1_COLOR_F primary_ink = IsHighContrast() ? (primary_enabled ? theme.accent_text : theme.text_disabled)
+            : !primary_enabled ? (painter_.GlassMode() ? theme.text_disabled : D2D1::ColorF(1.0f,1.0f,1.0f,dark_ui ? 0.43f : 0.90f))
+            : painter_.GlassMode() ? AutoAccentText(primary_fill) : theme.accent_text;
         DrawIconText(layout.create.left+8*scale_,layout.create.top,20*scale_,layout.create.bottom-layout.create.top,
                      primary_glyph.c_str(),L"",primary_ink);
-    }
-    if (newArrow.right > newArrow.left && newArrow.left > layout.create.left) {
-        auto divider=theme.accent_text;
-        divider.a*=0.35f;
-        ComPtr<ID2D1SolidColorBrush> divider_brush;
-        dc->CreateSolidColorBrush(divider,&divider_brush);
-        if (divider_brush.get()) FillRect(dc,divider_brush.get(),newArrow.left-0.5f*scale_,newArrow.top+7*scale_,
-            scale_,newArrow.bottom-newArrow.top-14*scale_);
+        if (newArrow.right > newArrow.left && newArrow.left > layout.create.left) {
+            auto divider = primary_ink;
+            divider.a *= 0.35f;
+            ComPtr<ID2D1SolidColorBrush> divider_brush;
+            dc->CreateSolidColorBrush(divider,&divider_brush);
+            if (divider_brush.get()) FillRect(dc,divider_brush.get(),newArrow.left-0.5f*scale_,newArrow.top+7*scale_,
+                scale_,newArrow.bottom-newArrow.top-14*scale_);
+        }
     }
     // The split tool's pin shows the current layout (1 / 2 side by side /
     // 2 stacked / 3 / 4). A pane count that does not match the preset (a
@@ -842,12 +981,15 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     if (layout.overflow.right > layout.overflow.left) {
         // The customize button (prototype #custBtn, T5): sliders, accent
         // while the popover is open.
+        const bool ov_right = tb_glass && layout.overflow.left >= split_x;
+        if (ov_right) set_tb_zone(right_theme, right_m.recommended_veil_alpha);
         const bool open=ToolbarPickerOpen();
         icon_tones_=!open;
         DrawButton(layout.overflow,theme,!plates && IsHovered(vm,HitTestResult::ToolbarMore) ? theme.fill_hover
                    : open ? theme.fill_selected : kTransparent,
             L"\xE9E9",L"",open ? theme.accent : ink,true,true);
         icon_tones_=false;
+        if (ov_right) set_tb_zone(left_theme, left_m.recommended_veil_alpha);
     }
     // Pinned commands (自定义工具栏), after a divider.
     const ToolbarPinDragState& pin_drag=PinDragFor(this);
@@ -1044,6 +1186,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     // in step with its open/close fade.
     const float picker_open=group_wheel_.OpenAmount();
     const bool sort_picker=group_wheel_.IsSortPicker();
+    if (tb_glass) set_tb_zone(right_theme, right_m.recommended_veil_alpha);
     if (layout.sort.right > layout.sort.left)
         command(layout.sort,L"\xE8CB",l10n::StringId::ToolbarSort,HitTestResult::ToolbarSort,true,
             sort_picker ? picker_open : 0.0f);
@@ -1079,33 +1222,39 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                 sort_picker ? 0.0f : picker_open);
         } else if (icon_only) {
             DrawButton(g,theme,IsHovered(vm,HitTestResult::ToolbarGroup) ? theme.fill_hover : theme.fill_selected,
-                L"\xF168",L"",theme.accent,true,true);
+                L"\xF168",L"",accent_fg,true,true);
         } else {
             const float radius=(g.bottom-g.top)*0.5f;
             D2D1_COLOR_F fill=theme.accent;
             fill.a*=IsHovered(vm,HitTestResult::ToolbarGroup) ? 0.26f : 0.16f;
             painter_.FillRoundedRect(g,radius,fill);
-            DrawIconText(g.left+6*scale_,g.top,24*scale_,g.bottom-g.top,L"\xF168",L"",theme.accent,kIconField);
+            DrawIconText(g.left+6*scale_,g.top,24*scale_,g.bottom-g.top,L"\xF168",L"",accent_fg,kIconField);
             const D2D1_RECT_F x=ToolbarGroupClearRect(g,scale_);
             if (IsHovered(vm,HitTestResult::ToolbarGroupClear)) {
                 D2D1_COLOR_F xf=theme.accent;
                 xf.a*=0.28f;
                 painter_.FillRoundedRect(x,(x.bottom-x.top)*0.5f,xf);
             }
-            DrawIconText(x.left,x.top,x.right-x.left,x.bottom-x.top,kIconCloseSmall,L"x",theme.accent,kIconSmall);
+            DrawIconText(x.left,x.top,x.right-x.left,x.bottom-x.top,kIconCloseSmall,L"x",accent_fg,kIconSmall);
             std::wstring group_label=ToolbarGroupLabel();
             const D2D1_RECT_F text_rc=D2D1::RectF(g.left+30*scale_,g.top,x.left-2*scale_,g.bottom);
             if (IDWriteFactory2* f=compositor_->DwriteFactory()) {
                 group_label=FitEndEllipsis(group_label,std::max(0.0f,text_rc.right-text_rc.left),
                     [&](const std::wstring& t){ return MeasureTextWidth(f,compositor_->TextFormat(),t); });
             }
-            painter_.DrawText(group_label,text_rc,compositor_->TextFormat(),theme.accent);
+            painter_.DrawText(group_label,text_rc,compositor_->TextFormat(),accent_fg);
         }
     }
     // Selection context (prototype note 4): shows up after the file commands
     // while something is selected and folds away with the selection.
     const ToolbarSelectionChip sel=SelectionChipAt(layout,rect.right,vm.toolbar_drop_mode ? 0 : vm.pane.selected_count,
         static_cast<int>(vm.selection_actions.size()));
+    if (tb_glass) {
+        const bool sel_right = sel.chip.right > sel.chip.left &&
+            ((sel.chip.left + sel.chip.right) * 0.5f) >= split_x;
+        set_tb_zone(sel_right ? right_theme : left_theme,
+                    sel_right ? right_m.recommended_veil_alpha : left_m.recommended_veil_alpha);
+    }
     DrawSelectionChip(vm,sel,theme,false);
 }
 void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSelectionChip& sel, const Theme& theme,
@@ -1119,16 +1268,24 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
     pal.shadow_ambient.a*=0.7f;
     struct TextBackground { D2D1_COLOR_F& ref; D2D1_COLOR_F saved; ~TextBackground() { ref=saved; } }
         text_bg{text_background_,text_background_};
+    const bool glass_chip = !floating && painter_.GlassMode() && !IsHighContrast();
+    const bool dark_chip = ThemeIsDark(theme);
     if (floating) {
         DrawSnackPlate(dc,FloatingSelectionCard(sel.chip),8*scale_,pal,scale_,IsHighContrast());
         text_background_=pal.plate;
     } else {
         FillRect(dc,brStrokeDivider_.get(),sel.chip.left-7*scale_,sel.chip.top+7*scale_,scale_,18*scale_);
         D2D1_COLOR_F fill=theme.accent;
-        fill.a*=0.10f;
+        if (glass_chip) {
+            fill = dark_chip
+                ? BlendOver(WithAlpha(theme.accent, 0.28f), D2D1::ColorF(0.05f, 0.08f, 0.13f, 0.58f))
+                : BlendOver(WithAlpha(theme.accent, 0.16f), D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.62f));
+        } else {
+            fill.a *= 0.10f;
+        }
         painter_.FillRoundedRect(sel.chip,7*scale_,fill);
         D2D1_COLOR_F edge=theme.accent;
-        edge.a*=0.28f;
+        edge.a *= glass_chip ? (dark_chip ? 0.50f : 0.38f) : 0.28f;
         ComPtr<ID2D1SolidColorBrush> edge_brush;
         dc->CreateSolidColorBrush(edge,&edge_brush);
         if (edge_brush.get()) {
@@ -1136,18 +1293,26 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
             dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(sel.chip.left+h,sel.chip.top+h,
                 sel.chip.right-h,sel.chip.bottom-h),7*scale_,7*scale_),edge_brush.get(),scale_);
         }
+        if (glass_chip && sel.chip.right - sel.chip.left > 16.0f * scale_) {
+            DrawGlassCapsuleSpecularRim(dc, sel.chip, 7 * scale_, scale_, dark_chip, false);
+        }
+        if (glass_chip) {
+            text_background_ = BlendOver(fill, theme.bg);
+        }
     }
     {
         D2D1_COLOR_F hot=theme.accent;
         hot.a*=0.22f;
         if (floating) hot=pal.hover;
+        const D2D1_COLOR_F chip_ink = floating ? pal.accent : (glass_chip ? theme.text : theme.accent);
+        const D2D1_COLOR_F chip_btn_ink = floating ? pal.text : (glass_chip ? theme.text : theme.accent);
         if (sel.label.right > sel.label.left) {
             // The count opens the selection menu: it lights up like a button.
             if (IsHovered(vm,HitTestResult::ToolbarSelAction,kSelChipLabel))
                 painter_.FillRoundedRect(D2D1::RectF(sel.label.left-6*scale_,sel.label.top+2*scale_,
                     sel.label.right+4*scale_,sel.label.bottom-2*scale_),5*scale_,hot);
             painter_.DrawText(SelectionChipLabel(vm.pane.selected_count),sel.label,compositor_->SmallFormat(),
-                              floating ? pal.accent : theme.accent);
+                              chip_ink);
         }
         int last_action=-1;
         for (int i=0;i<kSelChipSlots;++i) {
@@ -1160,7 +1325,7 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
                 : i==kSelChipClear ? std::wstring(kIconCloseSmall)
                 : action ? vm.selection_actions[static_cast<size_t>(i)].glyph : std::wstring();
             DrawButton(b,theme,IsHovered(vm,HitTestResult::ToolbarSelAction,i) ? hot : kTransparent,
-                glyph,L"",floating ? pal.text : theme.accent,true,true,i==kSelChipClear ? kIconSmall : 1.0f);
+                glyph,L"",chip_btn_ink,true,true,i==kSelChipClear ? kIconSmall : 1.0f);
             if (action && vm.selection_actions[static_cast<size_t>(i)].situational) {
                 // Offered because of the moment: an accent underline.
                 const float cx=(b.left+b.right)*0.5f;
@@ -1282,7 +1447,8 @@ void MainRenderer::DrawFavoritesBar(const WindowViewModel& vm, const D2D1_RECT_F
         }
         const D2D1_POINT_2F centre=D2D1::Point2F((b.left+b.right)*0.5f,(b.top+b.bottom)*0.5f);
         const AroundCentre pop(dc,centre,tm.favorites.Pop(pm,motion_now_)*(dragged ? 1.08f : 1.0f));
-        const float fade=dragged && drag.out ? 0.35f : f.offline ? 0.45f : 1.0f;
+        const float offline_fade = painter_.GlassMode() ? (ThemeIsDark(theme) ? 0.68f : 0.60f) : 0.45f;
+        const float fade=dragged && drag.out ? 0.35f : f.offline ? offline_fade : 1.0f;
         const bool chevron_hot=IsHovered(vm,HitTestResult::FavoritesBarChevron,static_cast<int>(i));
         const bool hot=vm.favorites_bar_drag<0 &&
             (chevron_hot || IsHovered(vm,HitTestResult::FavoritesBarItem,static_cast<int>(i)));

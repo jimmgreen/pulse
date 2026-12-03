@@ -24,9 +24,11 @@ using namespace winrt::Windows::Graphics::Effects;
 namespace abi = ABI::Windows::Graphics::Effects;
 
 // Each narrow edge band samples its own offset from the live DWM input.
-// Unlike D2D DisplacementMap, AffineTransform2D is supported by Composition.
+// Unlike D2D DisplacementMap, GaussianBlur / Saturation / AffineTransform2D are
+// supported by Composition (with automatic graceful fallback when a Windows build
+// blocks AffineTransform2D on HostBackdropBrush).
 struct Shift : implements<Shift, IGraphicsEffect, IGraphicsEffectSource, abi::IGraphicsEffectD2D1Interop> {
-    enum class Op { Shift, Blur, Channel, Add };
+    enum class Op { Shift, Blur, Saturation, Channel, Add };
     Op op;
     float dx, dy;
     IGraphicsEffectSource first{nullptr}, second{nullptr};
@@ -37,14 +39,21 @@ struct Shift : implements<Shift, IGraphicsEffect, IGraphicsEffectSource, abi::IG
     void Name(hstring const& n) { name = n; }
     HRESULT __stdcall GetEffectId(GUID* id) noexcept override {
         if (!id) return E_POINTER;
-        *id = op == Op::Shift ? CLSID_D2D12DAffineTransform : op == Op::Blur ? CLSID_D2D1GaussianBlur :
-            op == Op::Channel ? CLSID_D2D1ColorMatrix : CLSID_D2D1Composite;
+        switch (op) {
+        case Op::Shift: *id = CLSID_D2D12DAffineTransform; break;
+        case Op::Blur: *id = CLSID_D2D1GaussianBlur; break;
+        case Op::Saturation: *id = CLSID_D2D1Saturation; break;
+        case Op::Channel: *id = CLSID_D2D1ColorMatrix; break;
+        case Op::Add: *id = CLSID_D2D1Composite; break;
+        }
         return S_OK;
     }
     HRESULT __stdcall GetNamedPropertyMapping(LPCWSTR, UINT*, abi::GRAPHICS_EFFECT_PROPERTY_MAPPING*) noexcept override { return E_INVALIDARG; }
     HRESULT __stdcall GetPropertyCount(UINT* n) noexcept override {
         if (!n) return E_POINTER;
-        *n = op == Op::Shift ? 4 : op == Op::Add ? 1 : 3;
+        if (op == Op::Shift) *n = 4;
+        else if (op == Op::Add || op == Op::Saturation) *n = 1;
+        else *n = 3;
         return S_OK;
     }
     HRESULT __stdcall GetProperty(UINT i, ABI::Windows::Foundation::IPropertyValue** p) noexcept override {
@@ -59,6 +68,9 @@ struct Shift : implements<Shift, IGraphicsEffect, IGraphicsEffectSource, abi::IG
                 else if (i == 1) value = PV::CreateUInt32(D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED);
                 else if (i == 2) value = PV::CreateUInt32(D2D1_BORDER_MODE_HARD);
                 else return E_INVALIDARG;
+            } else if (op == Op::Saturation) {
+                if (i != 0) return E_INVALIDARG;
+                value = PV::CreateSingle(dx);
             } else if (op == Op::Channel) {
                 float channel[20]{};
                 channel[static_cast<int>(dx)*5] = 1;
@@ -213,13 +225,29 @@ bool WindowLiveGlass::Apply(HWND hwnd, const WindowLiveGlassOptions& options, bo
         };
         CompositionBrush center_brush{nullptr};
         if (!clear_center) {
-            auto blur = make<Shift>(Shift::Op::Blur, std::clamp(options.frost_px,.5f,30.f), 0.f,input);
-            center_brush=effect(blur);
-            rect(0,0,w,h,center_brush).Comment(L"BackdropSample");
+            // WacOS Path B fallback chain: Blur+Saturation -> Blur -> raw HostBackdropBrush.
+            const float sigma = std::clamp(options.frost_px, .5f, 30.f);
+            const float sat = std::clamp(options.saturation, 0.0f, 2.5f);
+            auto blur = make<Shift>(Shift::Op::Blur, sigma, 0.f, input);
+            if (std::fabs(sat - 1.0f) > 0.01f) {
+                try {
+                    auto vibrant = make<Shift>(Shift::Op::Saturation, sat, 0.f, blur.as<IGraphicsEffectSource>());
+                    center_brush = effect(vibrant);
+                } catch (const hresult_error&) {
+                    center_brush = nullptr;
+                }
+            }
+            if (!center_brush) {
+                try { center_brush = effect(blur); }
+                catch (const hresult_error&) { center_brush = p.behind; }
+            }
+            rect(0, 0, w, h, center_brush).Comment(L"BackdropSample");
         }
         const float bevel = std::clamp(options.edge_px, 0.f, std::max(0.f,std::min(w,h)*.5f-1.f));
         const float angle = options.angle_degrees * .0174532925f;
-        const uint8_t tone = dark ? 20 : 245;
+        const uint8_t tr = dark ? 20 : 251;
+        const uint8_t tg = dark ? 23 : 253;
+        const uint8_t tb = dark ? 31 : 255;
         auto alpha = [](float f) { return static_cast<uint8_t>(std::clamp(f, 0.f, 1.f)*255.f+.5f); };
         bool shifted = false, chromatic = options.dispersion_px > .01f;
         try {
@@ -271,7 +299,18 @@ bool WindowLiveGlass::Apply(HWND hwnd, const WindowLiveGlassOptions& options, bo
             shifted = false; highlights.clear();
         }
         if (alpha(options.tint_opacity)>0)
-            rect(0,0,w,h,p.compositor.CreateColorBrush({alpha(options.tint_opacity),tone,tone,tone}));
+            rect(0,0,w,h,p.compositor.CreateColorBrush({alpha(options.tint_opacity),tr,tg,tb}));
+        // Crisp 1px directional Fresnel specular rim around the window perimeter when blurred fallback is active.
+        if (!clear_center && options.glare > 0.01f && w > 4.f && h > 4.f) {
+            const uint8_t rim_a = alpha(std::clamp(options.glare * (dark ? 1.15f : 1.50f), 0.10f, 0.44f));
+            auto rim_brush = p.compositor.CreateColorBrush({rim_a, 255, 255, 255});
+            rect(0, 0, w, 1.f, rim_brush);
+            rect(0, 1.f, 1.f, h - 2.f, rim_brush);
+            const uint8_t sub_a = alpha(std::clamp(options.glare * (dark ? 0.55f : 0.72f), 0.05f, 0.22f));
+            auto sub_brush = p.compositor.CreateColorBrush({sub_a, 255, 255, 255});
+            rect(0, h - 1.f, w, 1.f, sub_brush);
+            rect(w - 1.f, 1.f, 1.f, h - 2.f, sub_brush);
+        }
         if (p.foreground_brush) rect(0,0,w,h,p.foreground_brush);
         p.target.Root(root);
         p.highlights = std::move(highlights);

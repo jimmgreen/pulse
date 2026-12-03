@@ -119,12 +119,15 @@ inline LayerAlphas ComputeLayerAlphas(bool image_mode, bool backdrop_drawn,
     return a;
 }
 
-// The sharp glass shader already applies the user-selected body tint. A second
-// full-sheet tint obscures the captured desktop even at glass opacity zero.
-// Transfer the removed frame coverage onto cards only, retaining their backing.
+// Liquid Glass owns the L0 full-window frosted shell, L1 elevated floating cards,
+// and L2 frosted reading panes with WCAG-solved adaptive veils. Suppress the flat
+// full-window title/sheet washes and prevent piling 90% opaque flat card slabs on
+// top of L2 glass; retain only a gentle translucent card glaze for nested sub-cards.
 inline LayerAlphas ClearGlassFrameLayers(LayerAlphas layers) noexcept {
-    layers.card = 1.0f - (1.0f - layers.title) * (1.0f - layers.sheet) * (1.0f - layers.card);
-    layers.title = layers.sheet = 0.0f;
+    layers.title = 0.0f;
+    layers.sheet = 0.0f;
+    layers.card = std::clamp(layers.card * 0.18f, 0.08f, 0.18f);
+    layers.pane = -1.0f;
     return layers;
 }
 

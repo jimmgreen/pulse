@@ -6,7 +6,7 @@ namespace pulse::ui {
 
 struct WindowGlassSettings {
     int preset = 5;
-    int rate = 30;
+    int rate = 60;
     int opacity = 60;
     bool menus = true, pointer = true, battery = true, sync = true, custom = false;
     int thickness = 20;

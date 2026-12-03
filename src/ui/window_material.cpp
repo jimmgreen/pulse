@@ -1273,6 +1273,9 @@ ID2D1Bitmap* WindowMaterial::EnsureSampled(ID2D1DeviceContext* dc, const D2D1_RE
 bool WindowMaterial::DrawBackdrop(ID2D1DeviceContext* dc, const D2D1_RECT_F& dest,
                                   WindowEffect effect, bool dark, const std::wstring& path) {
     if (!dc || path.empty() || effect == WindowEffect::None || IsHighContrast() || !compat::ModernWindows()) {
+        if (path.empty() || effect == WindowEffect::None || IsHighContrast() || !compat::ModernWindows()) {
+            ReleaseIfLoaded();
+        }
         return false;
     }
     ID2D1Bitmap* sampled = EnsureSampled(dc, dest, effect, dark, path);

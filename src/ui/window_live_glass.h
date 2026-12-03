@@ -7,6 +7,7 @@ namespace pulse::ui {
 struct WindowLiveGlassOptions {
     float edge_px = 16, displacement_px = 6, tint_opacity = .18f, glare = .12f, angle_degrees = 45;
     float frost_px = 0, dispersion_px = 0;
+    float saturation = 1.0f;
     bool pointer = false;
     bool operator==(const WindowLiveGlassOptions&) const = default;
 };

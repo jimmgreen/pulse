@@ -67,6 +67,13 @@ public:
         float tint_opacity, ID2D1Image** output) noexcept;
     void SetCompositor(Compositor* compositor);
     void Invalidate();
+    bool HasCachedResources() const noexcept {
+        return source_.get() != nullptr || sampled_.get() != nullptr || blurred_.get() != nullptr ||
+               !source_pixels_.empty() || !requested_path_.empty() || !source_failed_.empty();
+    }
+    void ReleaseIfLoaded() noexcept {
+        if (HasCachedResources()) Invalidate();
+    }
 
     ID2D1Bitmap* SourceBitmap(const std::wstring& path);
     // blur_px > 0 paints a Gaussian-blurred cover baked once per path/size/radius.

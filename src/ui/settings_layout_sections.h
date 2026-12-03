@@ -256,23 +256,30 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         const int effect_columns = right-left < 440*scale ? 2 : right-left < 610*scale ? 3 : 5;
         const int effect_rows = (kWindowEffectCount + effect_columns - 1) / effect_columns;
         const float effect_top = 66.0f;
-        l.effect_card=row(effect_top+82.0f*effect_rows+12.0f);
+        const float effect_tile_h = 94.0f;
+        const float effect_row_pitch = 102.0f;
+        l.effect_card=row(effect_top+effect_row_pitch*effect_rows+10.0f);
         l.effect_choice = {};
-        const float effect_gap=8*scale;
+        const float effect_gap=10*scale;
         const float effect_width=(right-left-32*scale-effect_gap*(effect_columns-1))/effect_columns;
         for(int i=0;i<kWindowEffectCount;++i) {
             const float tile_x=left+16*scale+(i%effect_columns)*(effect_width+effect_gap);
-            const float tile_y=l.effect_card.top+effect_top*scale+(i/effect_columns)*82*scale;
-            l.effect_row[i]=D2D1::RectF(tile_x,tile_y,tile_x+effect_width,tile_y+74*scale);
+            const float tile_y=l.effect_card.top+effect_top*scale+(i/effect_columns)*effect_row_pitch*scale;
+            l.effect_row[i]=D2D1::RectF(tile_x,tile_y,tile_x+effect_width,tile_y+effect_tile_h*scale);
         }
         if (vm.window_effect == WindowEffect::LiquidGlass) {
             const int cols = right-left < 540*scale ? 2 : 4;
-            l.glass_style = row(60 + (4/cols)*82.0f, true);
-            const float w = (l.glass_style.right-l.glass_style.left-32*scale)/cols;
+            const int rows = (4 + cols - 1) / cols;
+            const float style_top = 62.0f;
+            const float style_tile_h = 100.0f;
+            const float style_row_pitch = 108.0f;
+            l.glass_style = row(style_top + rows*style_row_pitch + 6.0f, true);
+            const float style_gap = 10.0f*scale;
+            const float w = (l.glass_style.right-l.glass_style.left-32*scale-style_gap*(cols-1))/cols;
             for (int i=0; i<4; ++i) {
-                const float x=l.glass_style.left+16*scale+(i%cols)*w;
-                const float top=l.glass_style.top+(56+(i/cols)*82)*scale;
-                l.glass_preset[i]=D2D1::RectF(x+2*scale,top,x+w-2*scale,top+75*scale);
+                const float x=l.glass_style.left+16*scale+(i%cols)*(w+style_gap);
+                const float top=l.glass_style.top+(style_top+(i/cols)*style_row_pitch)*scale;
+                l.glass_preset[i]=D2D1::RectF(x,top,x+w,top+style_tile_h*scale);
             }
             auto glass_slider=[&](int k) {
                 l.glass_slider[k]=row(seg_h,true);
