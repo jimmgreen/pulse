@@ -1,5 +1,6 @@
 #include "../common/dialog_auto_repair.h"
 #include "../common/dialog_auto_ownership.h"
+#include "../common/dialog_legacy_delivery.h"
 #include <array>
 #include <cstdio>
 #include <cstring>
@@ -50,7 +51,7 @@ std::wstring Dll(const fs::path& root, const std::wstring& digest, Architecture 
 }
 }
 
-int main() try {
+int wmain(int argc, wchar_t** argv) try {
     const fs::path base = fs::absolute(L"bench_data");
     const fs::path root = base / (L"dialog-rebind-" + std::to_wstring(GetCurrentProcessId()));
     const fs::path foreign = base / (L"dialog-rebind-foreign-" + std::to_wstring(GetCurrentProcessId()));
@@ -60,6 +61,64 @@ int main() try {
     for (const auto& d : {new64, new86}) fs::create_directories(root / L"DialogBridge" / d);
     const std::vector<InstalledDialogDll> current{{Architecture::X64, Dll(root, new64, Architecture::X64)},
                                                   {Architecture::X86, Dll(root, new86, Architecture::X86)}};
+    if ((argc == 3 || argc == 4) && std::wstring_view(argv[1]) == L"--delivery") {
+        // Optional archived payload and protected installed stubs; never register them.
+        const fs::path delivery(argv[2]);
+        const std::wstring sha64 = L"1cf6021fb89bdc29c9230c4dd9ebcf1180deedab06a90bad5cbea4da433f5e83";
+        const std::wstring sha32 = L"de27d3f7f8ceb9092a3a2a49b5be08c0d5cfab991619f99a50cb00496a977075";
+        const fs::path common(DefaultCommonDialogBridgeRoot());
+        const std::vector<InstalledDialogDll> stubs{
+            {Architecture::X64, (common / StubDllNameFor(Architecture::X64)).wstring()},
+            {Architecture::X86, (common / StubDllNameFor(Architecture::X86)).wstring()}};
+        Fake fake;
+        fake.states[0] = {true, false, 0, Dll(delivery, sha64, Architecture::X64)};
+        fake.states[1] = {true, false, 0, Dll(delivery, sha32, Architecture::X86)};
+        const auto original = fake.states;
+        Check(fs::is_regular_file(original[0].dll_path) && fs::is_regular_file(original[1].dll_path),
+            "archived delivery inputs exist (read-only)");
+        const auto moved = RebindStaleRegistration(root.wstring(), stubs, fake.Api());
+        Check(!moved.error && moved.rebound == 2 && fake.states[0].enabled && fake.states[1].enabled &&
+            fake.states[0].dll_path == stubs[0].dll_path && fake.states[1].dll_path == stubs[1].dll_path,
+            "both enabled archived deliveries migrate to protected same-architecture stubs");
+        fake.states = original; fake.calls.clear();
+        const auto untrusted = RebindStaleRegistration(root.wstring(), {current[0]}, fake.Api());
+        Check(!untrusted.rebound && fake.calls.empty(), "delivery migration declines non-stub destination");
+        fake.fail_enable = ERROR_ACCESS_DENIED;
+        const auto failed = RebindStaleRegistration(root.wstring(), {stubs[0]}, fake.Api());
+        Check(failed.error == ERROR_ACCESS_DENIED && !fake.states[0].enabled &&
+            fake.calls.size() == 2 && fake.calls.back() == L"rebind " + stubs[0].dll_path,
+            "failed delivery cutover never re-enables a user-writable server");
+        fake.states = original; fake.calls.clear();
+        auto racer = fake.Api();
+        unsigned reads = 0;
+        racer.inspect = [&](Architecture a) {
+            if (++reads == 2) fake.states[Index(a)].enabled = false;
+            return fake.states[Index(a)];
+        };
+        const auto raced = RebindStaleRegistration(root.wstring(), {stubs[0]}, racer);
+        Check(raced.error == ERROR_REVISION_MISMATCH && !fake.states[0].enabled && fake.calls.empty(),
+            "concurrent opt-out before cutover is preserved");
+        if (argc == 4) {
+            // Read-only fixture populated by scripts/test_dialog_delivery_migration.ps1.
+            const fs::path local(argv[3]);
+            const fs::path tree = local / L"Pulse" / L"DialogBridge";
+            const auto candidate = [&](wchar_t id) {
+                return tree / (L"1.0.60-delivery-" + std::wstring(32, id));
+            };
+            pulse::dialog_bundle::BundleLease lease;
+            const auto verified = [&](const fs::path& src, Architecture arch = Architecture::X64) {
+                return TryLeaseLegacyDelivery(local.wstring(), arch, src.wstring(), lease);
+            };
+            Check(verified(Dll(candidate(L'1'), sha64, Architecture::X64)), "independent complete fixture authenticates");
+            Check(!verified(Dll(candidate(L'2'), sha64, Architecture::X64)), "tampered DLL in pinned manifest folder rejected");
+            Check(!verified(Dll(candidate(L'3'), sha64, Architecture::X64)), "junction to genuine release rejected");
+            Check(!verified(Dll(candidate(L'4'), sha64, Architecture::X64)), "unrecognized bytes in manifest rejected");
+            Check(!verified(original[0].dll_path), "genuine DLL outside supplied Known Folder rejected");
+            Check(!verified(Dll(candidate(L'z'), sha64, Architecture::X64)), "nonhex delivery id rejected");
+            Check(!verified(Dll(candidate(L'1'), sha64, Architecture::X64), Architecture::X86),
+                "opposite architecture registration rejected");
+        }
+    } else if (argc != 1) return 2;
     {
         Fake fake;  // the field case: both registrations on a version setup already removed
         fake.states[0] = {true, false, 0, Dll(root, old_digest, Architecture::X64)};
