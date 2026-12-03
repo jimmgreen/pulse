@@ -6642,6 +6642,18 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
         return result;
     }
 
+    std::vector<wchar_t> archive_hover_report(32768);
+    if (state.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", nullptr, 0) &&
+        GetEnvironmentVariableW(L"PULSE_TEST_ARCHIVE_HOVER_REPORT", archive_hover_report.data(),
+            static_cast<DWORD>(archive_hover_report.size()))) {
+        extern int RunArchiveHoverProbe(AppState&, const wchar_t*);
+        const int result = WaitForShotReady(state) ? RunArchiveHoverProbe(state, archive_hover_report.data()) : 4;
+        DestroyWindow(hwnd);
+        ReleaseWindowStatesAtExit();
+        OleUninitialize();
+        return result;
+    }
+
     std::vector<wchar_t> details_preview_report(32768);
     if (state.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_DETAILS_PREVIEW_REPORT", details_preview_report.data(), static_cast<DWORD>(details_preview_report.size()))) {
         extern int RunDetailsPreviewProbe(AppState&, const wchar_t*);

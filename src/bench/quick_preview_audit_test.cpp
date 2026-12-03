@@ -19,8 +19,10 @@
 #include <filesystem>
 #include <fstream>
 #include <atomic>
+namespace pulse { struct AppState; }
 namespace pulse::ui {
 struct QuickPreviewAuditTest {
+    static int HoverArchive(AppState& s, const wchar_t* report);
     static bool VideoFeedback(QuickPreviewWindow& q) {
         std::vector<wchar_t> path(32768), output(32768);
         if (!GetEnvironmentVariableW(L"PULSE_TEST_VIDEO_FEEDBACK", path.data(), static_cast<DWORD>(path.size())) ||
@@ -1118,6 +1120,8 @@ struct QuickPreviewAuditTest {
     }
 };
 }
+#include "archive_hover_probe.inc"
+
 int RunQuickPreviewGalleryProbe();
 int RunQuickPreviewAuditTest(){
     if (GetEnvironmentVariableW(L"PULSE_TEST_GALLERY_DIR", nullptr, 0)) return RunQuickPreviewGalleryProbe();
