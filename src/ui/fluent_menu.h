@@ -204,6 +204,7 @@ public:
     float Scale() const noexcept { return scale_; }
     void SetTheme(bool dark, D2D1_COLOR_F accent);
     void SetGlassSurface(bool enabled) { glass_surface_ = enabled; }
+    void SetSolidBackdrop(bool solid) noexcept { solid_backdrop_ = solid; }
     void SetNativeAcrylic(bool enabled, NativeMenuSurface::BackdropFactory factory = {}) {
         native_acrylic_requested_ = enabled;
         native_backdrop_factory_ = std::move(factory);
@@ -465,6 +466,7 @@ private:
     float corner_radius_dip_ = 0.0f;
     float plate_radius_dip_ = 5.0f;
     float plate_inset_dip_ = 6.0f;
+    bool solid_backdrop_ = false;
     NativeMenuSurface::BackdropFactory native_backdrop_factory_;
     bool native_acrylic_requested_ = false;
     bool native_acrylic_active_ = false;

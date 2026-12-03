@@ -26,10 +26,17 @@
 #include "window_overview_view.h"
 #include "window_switcher_view.h"
 #include "tab_mru_view.h"
+#include "window_glass_backdrop.h"
 
 namespace pulse::ui::command_icons { enum class Icon; }
 
 namespace pulse::ui {
+
+class WindowGlassPlate;
+class MainLiveGlass;
+class WindowUnderlaySource;
+class WindowRefractedUnderlay;
+class WindowGlassPreviewThumbs;
 
 class MainRenderer {
     friend struct TitleLayoutTestAccess;
@@ -557,6 +564,7 @@ public:
     // Icon size (DIP) under x on that slider; presets catch it nearby. 0 = no slider.
     float PaneSizeSliderValueAt(const PaneViewModel& vm, const D2D1_RECT_F& pane_bounds, float x) const;
     // Right end of the header title, left of the view controls.
+    D2D1_COLOR_F GlassPaneTitleInk(D2D1_RECT_F area, bool dark, D2D1_COLOR_F fallback);
     float PaneHeaderTitleRight(const PaneViewModel& vm, const D2D1_RECT_F& pane_bounds) const;
     // Column view geometry for a pane. When active, PaneBodyBounds replaces
     // the pane bounds for the regular list (header stays full width).
@@ -1030,7 +1038,20 @@ public:
     bool SettleBreadcrumbScroll(uint64_t now_ms);
 
     void Render(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
-    void InvalidateWallpaper() { material_.Invalidate(); }
+    void PauseWindowUnderlay(HWND hwnd);
+    bool WindowUnderlayChanged(HWND hwnd);
+    void SetWindowDragging(bool dragging) noexcept;
+    void TrimGlassCaches() noexcept;
+    void OnMinimize(HWND hwnd);
+    void ReleaseFgCache() noexcept;
+    bool HasFgCache() const noexcept { return fg_cache_bmp_.get() != nullptr; }
+    uint64_t FgCacheIdleRemainingMs(uint64_t now_ms) const noexcept;
+    void SetUnderlayOnlyFrame(bool underlay_only) noexcept { underlay_only_frame_ = underlay_only; }
+    bool CanUseUnderlayFastPath(const D2D1_RECT_F& rect, bool dark,
+                                const WindowGlassSettings& settings) const noexcept;
+    bool TryRenderUnderlayFastPath(const D2D1_RECT_F& rect, bool dark,
+                                   const WindowGlassSettings& settings);
+    void InvalidateWallpaper() { material_.Invalidate(); glass_wallpaper_.reset(); fg_cache_valid_ = false; }
 
     HitTestResult HitTest(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                           float x, float y) const;
@@ -1250,6 +1271,11 @@ private:
     void DrawSettingsPulseMenu(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
     void DrawSettingsSegmentPlate(int key, int selected, D2D1_RECT_F bounds, bool enabled = true);
     void DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
+    bool DrawWindowEffectThumb(const D2D1_RECT_F& preview, int effect_index, bool dark_wall,
+                               bool enabled, float radius_dip, D2D1_COLOR_F accent,
+                               const WindowGlassSettings& glass_settings);
+    bool DrawLiquidGlassStyleThumb(const D2D1_RECT_F& preview, int preset_index, bool dark_wall,
+                                   float radius_dip);
     D2D1_RECT_F settings_store_fields_[7]{};
     mutable std::map<int, D2D1_RECT_F> settings_store_quick_controls_;
     D2D1_RECT_F settings_store_clip_{};
@@ -1300,6 +1326,7 @@ private:
                       const Theme& theme);
 
     void UpdateBrushes(const Theme& theme);
+    void ApplyZoneSurface(const Theme& theme, bool glass_active, float veil_alpha = 0.0f);
     void DrawButton(const D2D1_RECT_F& rc, const Theme& theme, const D2D1_COLOR_F& bg,
                     const std::wstring& glyph, const std::wstring& fallback,
                     const D2D1_COLOR_F& fg, bool round_right = false, bool round_left = false,
@@ -1312,6 +1339,10 @@ private:
                       ID2D1SolidColorBrush* brush, std::wstring_view text,
                       float x, float y, float width, float height,
                       D2D1_DRAW_TEXT_OPTIONS options = D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    void DrawGlassTextEndEllipsis(IDWriteTextFormat* format,
+                                  ID2D1SolidColorBrush* brush,
+                                  const std::wstring& text,
+                                  float x, float y, float width, float height);
     // The extension inside a type chip, centered in its box in every text
     // rendering mode (Auto draws with LumaText, Sharp / Smooth with DirectWrite).
     // This PC tiles: "75.2 GB 可用 · 共 476.6 GB" under the capacity bar, the
@@ -1438,6 +1469,39 @@ private:
     ID2D1Bitmap* LogoBitmap();
 
     WindowMaterial material_;
+    std::shared_ptr<WindowGlassPlate> window_glass_;
+    std::shared_ptr<MainLiveGlass> live_glass_;
+    std::shared_ptr<WindowUnderlaySource> underlay_source_;
+    std::shared_ptr<WindowRefractedUnderlay> underlay_pass_;
+    std::shared_ptr<WindowGlassPreviewThumbs> glass_preview_thumbs_;
+    std::optional<std::wstring> glass_wallpaper_;
+    WindowGlassLumaGrid glass_luma_grid_;
+    bool glass_backdrop_active_ = false;
+    bool last_settings_open_ = false;
+    bool window_dragging_ = false;
+    bool underlay_only_frame_ = false;
+    ComPtr<ID2D1Bitmap1> fg_cache_bmp_;
+    ID2D1DeviceContext* fg_cache_dc_ = nullptr;
+    D2D1_RECT_F fg_cache_rect_{};
+    float fg_cache_scale_ = 0.0f;
+    bool fg_cache_dark_ = false;
+    bool fg_cache_valid_ = false;
+    uint64_t fg_cache_ink_sig_ = 0;
+    uint64_t fg_last_underlay_ms_ = 0;
+    uint32_t fg_underlay_streak_ = 0;
+    WindowGlassSettings fg_cache_settings_{};
+    std::vector<GlassPanelSpec> fg_cache_panels_;
+    struct PaneGlassColumns {
+        static constexpr int kMax = 6;
+        bool active = false;
+        bool split_polarity = false;
+        int count = 0;
+        std::array<Theme, kMax> themes{};
+        std::array<float, kMax> veils{};
+    };
+    PaneGlassColumns active_pane_glass_cols_{};
+    Theme glass_base_theme_{};
+    D2D1_RECT_F frame_rect_{};
     Compositor* compositor_ = nullptr;
     float expanded_overflow_px_ = 0.0f;
     int expanded_overflow_index_ = -1;
@@ -1838,6 +1902,7 @@ private:
 
     mutable ComPtr<ID2D1SolidColorBrush> brBg_;
     mutable ComPtr<ID2D1SolidColorBrush> brText_;
+    mutable ComPtr<ID2D1SolidColorBrush> brGlassTextShadow_;
     mutable ComPtr<ID2D1SolidColorBrush> brTextSecondary_;
     mutable ComPtr<ID2D1SolidColorBrush> brTextDisabled_;
     mutable ComPtr<ID2D1SolidColorBrush> brFillHover_;

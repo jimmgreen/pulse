@@ -24,6 +24,9 @@ public:
     bool Active() const noexcept;
     uint32_t VisualCount() const noexcept;
     uint64_t UpdateCount() const noexcept;
+    uint64_t RebuildCount() const noexcept;
+    uint64_t VisualCreateCount() const noexcept;
+    const void* VisualIdentityPtr(size_t index) const noexcept;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

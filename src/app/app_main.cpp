@@ -2,6 +2,8 @@
 #include "theme_pack_apply.h"
 #include "theme_packs.h"
 #include "../ui/confirm_dialog.h"
+#include "../ui/window_underlay_messages.h"
+#include "../ui/window_helpers.h"
 #include "picker_saved_followup.h"
 #include "folder_look.h"
 #include "../common/picker_save_request.h"
@@ -390,9 +392,12 @@ constexpr UINT kCloakPollMs = 500;
 constexpr UINT_PTR kTimerGraphicsRetry = 0x4752;  // 'GR'
 constexpr UINT kGraphicsRetryMs = 500;
 constexpr UINT_PTR kTimerTaskPillDeadline = 0x54504C44; // 'TPLD'
+constexpr UINT_PTR kTimerGlassIdleTrim = 0x474C5452;    // 'GLTR' (800ms post-resize trim)
+constexpr UINT_PTR kTimerFgCacheIdle = 0x46474349;      // 'FGCI' (1500ms idle FG cache release)
 // Frames the pump paints (WM_FRAME_PUMP) are not user activity: counting
 // them kept kTimerUi at the display rate for as long as anything moved.
 static thread_local bool t_pump_paint = false;
+static thread_local bool t_underlay_paint = false;
 // One frame at a time on a UI thread. Render lays the hosted edits out again
 // after Present, and on Windows 10 an IME (Sogou Pinyin) answered that move
 // with a COM call whose modal loop dispatched the next WM_FRAME_PUMP or
@@ -578,6 +583,43 @@ static bool AppMotion(const AppState& s) {
            s.trayAnimating || s.dropScrollReturning;
 }
 
+static bool CanRetainUnderlayForeground(const AppState& s, bool hc) {
+    return s.underlayOnlyRepaint && !s.uiDirty && !t_paint_damage &&
+           !s.windowSizeMoving && !s.showFps && !s.shot.active && !s.menushot &&
+           !hc && s.backdropActive && s.compositor.UsesTransparentComposition() &&
+           !s.safeMode && EffectiveWindowEffect(s.appPrefs) == ui::WindowEffect::LiquidGlass &&
+           !AppMotion(s) && !s.notification_toast.IsVisible() &&
+           !s.hoverPreview.visible && s.hoverPreview.dwell_row < 0 &&
+           s.renameIndex < 0 && !s.addressEditing && !s.filterEditing &&
+           s.tagRenameId.empty() && s.workspaceRenameRoot.empty() &&
+           !(s.menu && s.menu->IsOpen()) &&
+           !s.switcher.IsOpen() && !s.overview.open && !s.tabMru.IsOpen() &&
+           !s.undoHistoryOpen && s.tooltipText.empty() && s.teachTip < 0 &&
+           !s.dragFilesOver && !s.tabDragging && !s.splitterDragging &&
+           !s.scrollbarDragging && !s.columnResizing && !s.sidebarResizing &&
+           !s.detailsPanelResizing && !s.paneSizeDragging &&
+           s.dragLanding.names.empty() && s.leavingPaths.empty() &&
+           s.tabTracks.empty() && s.chipTracks.empty() &&
+           s.detailsPreviewFoldStart == 0 &&
+           !s.trayView.open && !s.trayCompare && !s.trayDrag.active &&
+           !s.contentDrop && !s.dragGhost.on && s.dropBadge.empty() &&
+           !s.listSelection.BandActive();
+}
+
+static void RecordFrameFps(AppState& s, std::chrono::steady_clock::time_point t1) {
+    using secs = std::chrono::duration<double>;
+    constexpr double kIdleGap = 0.25, kWindow = 1.0, kMinSpan = 0.05;
+    if (!s.fpsWindow.empty() && secs(t1 - s.fpsWindow.back()).count() > kIdleGap)
+        s.fpsWindow.clear();
+    s.fpsWindow.push_back(t1);
+    while (s.fpsWindow.size() > 2 && secs(t1 - s.fpsWindow.front()).count() > kWindow)
+        s.fpsWindow.pop_front();
+    const double span = secs(t1 - s.fpsWindow.front()).count();
+    if (s.fpsWindow.size() >= 3 && span >= kMinSpan)
+        s.lastFps = static_cast<double>(s.fpsWindow.size() - 1) / span;
+    s.lastFrameTime = t1;
+}
+
 void Render(AppState& s) {
     if (t_render_depth > 0) {
         DeferFrame(s.hwnd);
@@ -647,6 +689,37 @@ void Render(AppState& s) {
     const bool system_high_contrast = ui::IsHighContrast();
     ui::TextContrastScope text_contrast_scope(system_high_contrast, !ui::TextOptimizationBaselineForTest());
     bool hc = s.shot_high_contrast || system_high_contrast;
+    const D2D1_RECT_F rect = D2D1::RectF(0, 0, static_cast<float>(s.compositor.Width()),
+                                         static_cast<float>(s.compositor.Height()));
+    const bool suppress_frame_copy = !s.shot.active && !s.menushot && !s.safeMode &&
+        !hc && EffectiveWindowEffect(s.appPrefs) == ui::WindowEffect::LiquidGlass && !ui::DrawsOwnCorners();
+    s.compositor.SetFrameCopySuppressed(suppress_frame_copy);
+    const bool retain_underlay = CanRetainUnderlayForeground(s, hc);
+    if (retain_underlay &&
+        s.renderer.TryRenderUnderlayFastPath(rect, s.darkMode, EffectiveWindowGlass(s.appPrefs))) {
+        const HRESULT end_hr = dc->EndDraw();
+        const auto draw_end = std::chrono::steady_clock::now();
+        s.timing.draw_ms = std::chrono::duration<double, std::milli>(draw_end - draw_start).count();
+        if (end_hr == D2DERR_RECREATE_TARGET || end_hr == DXGI_ERROR_DEVICE_REMOVED ||
+            end_hr == DXGI_ERROR_DEVICE_RESET || end_hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR) {
+            s.compositor.NotifyDeviceLost(end_hr);
+            return;
+        }
+        const auto present_start = std::chrono::steady_clock::now();
+        s.compositor.Present(nullptr, /*skip_frame_copy=*/true);
+#if defined(PULSE_WITH_SELFTEST) || defined(PULSE_WITH_TEST_HOOKS)
+        app::startup_perf_probe::Presented(s.hwnd);
+#endif
+        const auto present_end = std::chrono::steady_clock::now();
+        s.timing.present_ms = std::chrono::duration<double, std::milli>(present_end - present_start).count();
+        const auto t1 = std::chrono::steady_clock::now();
+        app::hang::EndFrame(sampled_frame_scope.id);
+        sampled_frame_scope.id = 0;
+        s.lastFrameMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        RecordFrameFps(s, t1);
+        return;
+    }
+
     ui::Theme theme = hc ? ui::MakeHighContrastTheme() : ui::MakeTheme(s.darkMode, s.accentColor);
 
     // The staging tray steps once per frame painted, so motion a click or a
@@ -677,7 +750,6 @@ void Render(AppState& s) {
     vm.backdrop_enabled = !hc && s.compositor.UsesTransparentComposition() && s.backdropActive;
     vm.pane.hover_index = s.hoverRow;
 
-    D2D1_RECT_F rect = D2D1::RectF(0, 0, (float)s.compositor.Width(), (float)s.compositor.Height());
     ui::HoverPreviewView hover_card;
     const auto hover_model_start = std::chrono::steady_clock::now();
     FillHoverPreviewView(s, vm, hover_card);
@@ -699,6 +771,8 @@ void Render(AppState& s) {
     s.renderer.SetFrameDamage(partial ? &damage : nullptr);
     if (partial) dc->PushAxisAlignedClip(damage, D2D1_ANTIALIAS_MODE_ALIASED);
     dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+    const bool had_fg_cache = s.renderer.HasFgCache();
+    s.renderer.SetUnderlayOnlyFrame(retain_underlay && !partial);
     const auto scene_start = std::chrono::steady_clock::now();
     s.renderer.Render(vm, rect, theme);
     const auto scene_end = std::chrono::steady_clock::now();
@@ -745,8 +819,14 @@ void Render(AppState& s) {
         hidden_frame[0] == L'1';
     // An occluded flip chain advances to an unpainted buffer after Present.
     HRESULT presented_hr = S_FALSE;
-    if (!hidden_capture) presented_hr = s.compositor.Present(partial ? &damage_px : nullptr);
+    if (!hidden_capture) presented_hr = s.compositor.Present(partial ? &damage_px : nullptr, retain_underlay);
     else s.compositor.ForceFullFrame();
+    if (!partial && SUCCEEDED(end_hr)) s.uiDirty = false;
+    const bool has_fg_cache = s.renderer.HasFgCache();
+    if (!had_fg_cache && has_fg_cache && s.hwnd)
+        SetTimer(s.hwnd, kTimerFgCacheIdle, 1500, nullptr);
+    else if (had_fg_cache && !has_fg_cache && s.hwnd)
+        KillTimer(s.hwnd, kTimerFgCacheIdle);
     if (!app::ExplorerNavigationLease::FrameSucceeded(end_hr, presented_hr, hidden_capture))
         trace_explorer_frame_failure(end_hr, presented_hr, hidden_capture);
     CompleteExplorerFrame(s, explorer_frame, app::ExplorerNavigationLease::FrameSucceeded(end_hr, presented_hr, hidden_capture));
@@ -920,19 +1000,7 @@ void Render(AppState& s) {
     // paints reported the idle gap as "1 FPS" and back-to-back paints as
     // thousands. An idle gap restarts the window instead of being averaged in,
     // and the value only updates once the window spans enough frames.
-    {
-        using secs = std::chrono::duration<double>;
-        constexpr double kIdleGap = 0.25, kWindow = 1.0, kMinSpan = 0.05;
-        if (!s.fpsWindow.empty() && secs(t1 - s.fpsWindow.back()).count() > kIdleGap)
-            s.fpsWindow.clear();
-        s.fpsWindow.push_back(t1);
-        while (s.fpsWindow.size() > 2 && secs(t1 - s.fpsWindow.front()).count() > kWindow)
-            s.fpsWindow.pop_front();
-        const double span = secs(t1 - s.fpsWindow.front()).count();
-        if (s.fpsWindow.size() >= 3 && span >= kMinSpan)
-            s.lastFps = static_cast<double>(s.fpsWindow.size() - 1) / span;
-    }
-    s.lastFrameTime = t1;
+    RecordFrameFps(s, t1);
     // Motion started or still running: the next frames follow the display
     // clock instead of the 16 ms UI timer (see WM_FRAME_PUMP).
     if (s.framePump.Running()) {
@@ -1365,6 +1433,68 @@ static bool IsUiActivityMessage(UINT msg) {
            msg == WM_SIZE || msg == WM_CAPTURECHANGED || msg == WM_DPICHANGED;
 }
 
+// Allowlist of messages that never mutate UI state: anything else marks
+// AppState::uiDirty so retained foreground UI never displays a stale frame.
+static bool IsUnderlayQuietMessage(UINT msg, WPARAM wParam) {
+    if (msg == ui::kWindowUnderlayFrame) return true;
+    if (msg == WM_PAINT) return t_underlay_paint;
+    if (msg == WM_TIMER) {
+        return wParam == ui::kWindowUnderlayPoll ||
+               wParam == kTimerUi ||
+               wParam == kTimerGlassIdleTrim ||
+               wParam == kTimerFgCacheIdle;
+    }
+    switch (msg) {
+    case WM_ERASEBKGND:
+    case WM_NCHITTEST:
+    case WM_SETCURSOR:
+    case WM_GETTEXT:
+    case WM_GETTEXTLENGTH:
+    case WM_GETICON:
+    case WM_GETOBJECT:
+    case WM_GETMINMAXINFO:
+    case WM_NCCALCSIZE:
+    case WM_WINDOWPOSCHANGING:
+    case WM_NCPAINT:
+    case 0x00AE: // WM_NCUAHDRAWCAPTION
+    case 0x00AF: // WM_NCUAHDRAWFRAME
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void RepaintWindowUnderlay(AppState& s, HWND hwnd) {
+    if (!IsWindowVisible(hwnd) || IsIconic(hwnd) ||
+        EffectiveWindowEffect(s.appPrefs) != ui::WindowEffect::LiquidGlass) {
+        return;
+    }
+    MSG coalesced{};
+    while (PeekMessageW(&coalesced, hwnd, ui::kWindowUnderlayFrame, ui::kWindowUnderlayFrame, PM_REMOVE)) {}
+    if (t_render_depth > 0) {
+        DeferFrame(hwnd);
+        return;
+    }
+    if (WindowCloaked(hwnd)) {
+        s.renderer.PauseWindowUnderlay(hwnd);
+        SetTimer(hwnd, kTimerCloakPoll, kCloakPollMs, nullptr);
+        return;
+    }
+    if (GetUpdateRect(hwnd, nullptr, FALSE)) s.uiDirty = true;
+    const double since_frame_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - s.lastFrameTime).count();
+    if (app::YieldAnimationToInput(HIWORD(GetQueueStatus(QS_INPUT)) != 0, since_frame_ms)) {
+        s.uiDirty = true;
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return;
+    }
+    s.underlayOnlyRepaint = !s.uiDirty;
+    t_underlay_paint = true;
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    t_underlay_paint = false;
+    s.underlayOnlyRepaint = false;
+}
+
 static void NoteUiActivity(AppState& s, HWND hwnd, bool visible) {
     const ULONGLONG now = GetTickCount64();
     if (visible) {
@@ -1614,6 +1744,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
     }
     pulse::app::startup_trace::MessageScope trace_message(msg);
     AppState* s = GetAppState(hwnd);
+    if (s && !IsUnderlayQuietMessage(msg, wParam)) s->uiDirty = true;
     if (msg && msg == pulse::ArchivePluginMigrationNoticeMessage()) {
         if (s && pulse::IsArchivePluginMigrationNoticeTarget(hwnd, wParam)) {
             s->notification_toast.Show(hwnd, l10n::Get(l10n::StringId::ArchivePluginMigrationTitle),
@@ -1635,7 +1766,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
     }
     if (s && msg != 0 && msg == app::UpdateShutdownMessage())
         return CloseForUpdate(*s);
-    if (s && IsUiActivityMessage(msg) && !(msg == WM_PAINT && t_pump_paint))
+    if (s && IsUiActivityMessage(msg) && !(msg == WM_PAINT && (t_pump_paint || t_underlay_paint)))
         NoteUiActivity(*s, hwnd, IsWindowVisible(hwnd) && !IsIconic(hwnd));
     if (s && s->notification_toast.HandleMessage(hwnd, msg, wParam, lParam)) return 0;
     if (s && extensions::native::HandleWorkbenchActionMessage(hwnd, msg, wParam)) return 0;
@@ -2527,6 +2658,12 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
     case WM_DEVICECHANGE:
     case WM_QUERYENDSESSION:
     case WM_ENDSESSION: {
+        if (s && msg == WM_SETTINGCHANGE && wParam == SPI_SETDESKWALLPAPER &&
+            EffectiveWindowEffect(s->appPrefs) == ui::WindowEffect::LiquidGlass &&
+            EffectiveThemeMaterial(s->appPrefs, s->darkMode).background_image.empty()) {
+            s->renderer.InvalidateWallpaper();
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
         // Every top-level window receives these; the host handles them once
         // for all windows (HandleSystemBroadcast). Only without a host (tests,
         // probes) does the window handle them itself.
@@ -2536,7 +2673,19 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         return msg == WM_QUERYENDSESSION ? TRUE : 0;
     }
 
+    case ui::kWindowUnderlayFrame:
+        if (s) RepaintWindowUnderlay(*s, hwnd);
+        return 0;
     case WM_SHOWWINDOW:
+        if (s && !wParam) {
+            KillTimer(hwnd, kTimerGlassIdleTrim);
+            KillTimer(hwnd, kTimerFgCacheIdle);
+            s->uiDirty = true;
+            if (!s->shot.active && !s->menushot && !HiddenFrameBaselineForTest())
+                s->renderer.OnMinimize(hwnd);
+            else
+                s->renderer.PauseWindowUnderlay(hwnd);
+        }
         // Sent before the window becomes visible; restore full rate right away.
         if (s && wParam && !IsIconic(hwnd)) {
             NoteUiActivity(*s, hwnd, true);
@@ -2627,10 +2776,19 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         return 0;
 
     case WM_SIZE: {
+        if (s && wParam == SIZE_MINIMIZED) {
+            KillTimer(hwnd, kTimerGlassIdleTrim);
+            KillTimer(hwnd, kTimerFgCacheIdle);
+            s->uiDirty = true;
+            s->renderer.OnMinimize(hwnd);
+        }
         if (s) {
             if (wParam == SIZE_MINIMIZED) s->detailsPreview.Close();
             s->compositor.Resize(LOWORD(lParam), HIWORD(lParam));
             s->maximized = (wParam == SIZE_MAXIMIZED);
+            if (wParam != SIZE_MINIMIZED && !s->windowSizeMoving) {
+                SetTimer(hwnd, kTimerGlassIdleTrim, 800, nullptr);
+            }
             if (wParam == SIZE_MINIMIZED && !HiddenFrameBaselineForTest()) {
                 s->framePump.Disarm();
                 SyncUiTimerRate(*s, hwnd, false);
@@ -2830,7 +2988,13 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
 
     case WM_ENTERSIZEMOVE:
         if (g_hang_sizemove_windows.insert(hwnd).second) app::hang::PushModalPause();
-        if (s) BeginWindowMove(*s);  // a title-bar drag may end on another window's strip (M6c)
+        if (s) {
+            s->windowSizeMoving = true;
+            s->uiDirty = true;
+            KillTimer(hwnd, kTimerGlassIdleTrim);
+            s->renderer.SetWindowDragging(true);
+            BeginWindowMove(*s);  // a title-bar drag may end on another window's strip (M6c)
+        }
         break;
 
     case WM_MOVING:
@@ -2839,7 +3003,13 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
 
     case WM_EXITSIZEMOVE:
         if (g_hang_sizemove_windows.erase(hwnd)) app::hang::PopModalPause();
-        if (s) EndWindowMove(*s);
+        if (s) {
+            s->windowSizeMoving = false;
+            s->uiDirty = true;
+            s->renderer.SetWindowDragging(false);
+            SetTimer(hwnd, kTimerGlassIdleTrim, 800, nullptr);
+            EndWindowMove(*s);
+        }
         break;
 
     case WM_ENTERMENULOOP:
@@ -2936,6 +3106,29 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
     }
 
     case WM_TIMER: {
+        if (wParam == ui::kWindowUnderlayPoll) {
+            if (!s || !IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+                if (s) s->renderer.PauseWindowUnderlay(hwnd);
+            } else if (s->renderer.WindowUnderlayChanged(hwnd)) {
+                RepaintWindowUnderlay(*s, hwnd);
+            }
+            return 0;
+        }
+        if (s && wParam == kTimerGlassIdleTrim) {
+            KillTimer(hwnd, kTimerGlassIdleTrim);
+            s->renderer.TrimGlassCaches();
+            return 0;
+        }
+        if (s && wParam == kTimerFgCacheIdle) {
+            const uint64_t remaining = s->renderer.FgCacheIdleRemainingMs(ui::motion::NowMs());
+            if (remaining == 0u) {
+                KillTimer(hwnd, kTimerFgCacheIdle);
+                s->renderer.ReleaseFgCache();
+            } else {
+                SetTimer(hwnd, kTimerFgCacheIdle, static_cast<UINT>(remaining), nullptr);
+            }
+            return 0;
+        }
         if (wParam == kTimerTaskPillDeadline) {
             KillTimer(hwnd, kTimerTaskPillDeadline);
             // Re-evaluate the current task on expiry; replacement tasks never
@@ -3051,6 +3244,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             }
             if (s->mediaResortWaiting) s->mediaResortWaiting = ResortForMediaProps(*s);
             if (DrainDirNotifies(*s)) {
+                s->uiDirty = true;
                 s->uiTimerPacer.NoteActivity(GetTickCount64());
                 SyncUiTimerRate(*s, hwnd, IsWindowVisible(hwnd) && !IsIconic(hwnd));
             }
@@ -3278,6 +3472,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             }
             MaintainTrayHibernation(*s);
             if (dirty) {
+                s->uiDirty = true;
                 s->uiTimerPacer.NoteActivity(GetTickCount64());
                 s->core.sessionActivity = GetTickCount64();  // hidden windows get no paint
                 InvalidateRect(hwnd, nullptr, FALSE);
@@ -4390,6 +4585,9 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         if (s) UndoWorkspaceRemoval(*s);
         return 0;
     case WM_DESTROY: {
+        KillTimer(hwnd, kTimerGlassIdleTrim);
+        KillTimer(hwnd, kTimerFgCacheIdle);
+        if (s) s->renderer.PauseWindowUnderlay(hwnd);
         ReleaseHangModalPausesForWindow(hwnd);
         extensions::native::StopPackageMonitoring(hwnd);
         extensions::native::ReleasePackageOwner(hwnd);
@@ -4933,6 +5131,9 @@ static void StageShotUiProfile(AppState& state) {
     WaitForShotReady(state);
 }
 
+#ifdef PULSE_WITH_SELFTEST
+#include "../bench/window_glass_shot.inc"
+#endif
 int ShotModeMain(AppState& state, HWND hwnd) {
     bool ok = false;
     __try {
@@ -5004,6 +5205,10 @@ int ShotModeMain(AppState& state, HWND hwnd) {
         }
         Render(state);
         ok = state.compositor.SaveSnapshot(state.shot.output.c_str());
+#ifdef PULSE_WITH_SELFTEST
+        if (ok && state.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_WINDOW_GLASS", nullptr, 0))
+            ok = RunWindowGlassShot(state, hwnd);
+#endif
         if (ok) SaveShotLayoutPanel(state);  // separate frame, as ApplyShotTrayAction
         if (ok) SaveShotThemePanel(state);
         if (ok) SaveShotThemeApply(state);

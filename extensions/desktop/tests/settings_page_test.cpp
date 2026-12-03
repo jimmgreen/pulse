@@ -321,8 +321,14 @@ int main(int argc, char** argv) {
     auto check = [&](bool ok, const char* name) { std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", name); failed += !ok; };
     check(page.Open(&host, {}, {}) == PULSE_OK && h.state && h.get, "real settings controller starts asynchronous load");
     check(h.initial_ui_material == "1" && h.initial_ui_opacity == "3" &&
-          page.Prefs().material == 1 && page.Prefs().opacity_percent == 60,
-          "default appearance is Acrylic (1) at 60% opacity (slider stop 3)");
+          page.Prefs().material == 1 && page.Prefs().opacity_percent == 60 &&
+          page.Prefs().dock.enabled,
+          "default appearance is Acrylic (1) at 60% opacity (slider stop 3) with Dock enabled");
+    {
+        const auto fresh_empty = pulse::desktop::plugin::DesktopPrefs::FromJson("{}");
+        check(fresh_empty.material == 1 && fresh_empty.dock.enabled && fresh_empty.opacity_percent == 60,
+              "empty persisted JSON defaults to Acrylic (1) with Dock enabled");
+    }
     h.Select("4"); h.Load("{\"material\":3}", 5);
     check(page.Prefs().material == 4 && h.ui_material == "4" && h.expected_version == 5 && pulse::desktop::plugin::DesktopPrefs::FromJson(h.written).material == 4,
           "None selection survives a delayed initial persisted MicaAlt reply");

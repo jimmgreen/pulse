@@ -374,6 +374,10 @@ struct AppState : AppCoreOwner {
     float scale = 1.0f;
     bool maximized = false;
     bool backdropActive = true;
+    // Live Liquid Glass underlay retention & resize lifecycle (P0-1 / P0-2 / P1-2).
+    bool uiDirty = true;
+    bool underlayOnlyRepaint = false;
+    bool windowSizeMoving = false;
 
     bool showFps = false;
     bool forceStatusPerformance = false; // --fps for this process only

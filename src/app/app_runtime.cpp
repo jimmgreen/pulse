@@ -3865,6 +3865,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     vm.wallpaper_blur = eff.wallpaper_blur;
     vm.frame_transparency = eff.frame_transparency;
     vm.theme_material_generation = eff.theme_generation;
+    vm.window_glass = eff.glass;
     // Also set here (not only when painting) so hit testing sees the
     // same enabled 侧边栏与标题栏 slider as the frame that drew it.
     vm.backdrop_enabled = !(s.shot_high_contrast || ui::IsHighContrast()) &&
@@ -4041,7 +4042,7 @@ std::wstring TooltipForHover(AppState& s) {
     case R::SettingsEffect: {
         if (s.hoverControlIndex >= 0 && s.hoverControlIndex < ui::kWindowEffectCount) {
             static constexpr I effects[] = {
-                I::EffectNone, I::EffectAcrylic, I::EffectMica, I::EffectMicaAlt,
+                I::EffectNone, I::EffectAcrylic, I::EffectMica, I::EffectMicaAlt, I::EffectLiquidGlass,
             };
             wchar_t label[128]{};
             swprintf_s(label, text(I::WindowEffectFormat).c_str(),

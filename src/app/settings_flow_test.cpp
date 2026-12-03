@@ -1411,7 +1411,46 @@ int RunRecentRecordingSettingsTest(pulse::AppState& s, const wchar_t* output) {
 }
 
 #ifdef PULSE_WITH_SELFTEST
+static int RunGlassOpacityDragTest(AppState& s,const wchar_t* output) {
+    std::ofstream log{std::filesystem::path(output)};
+    int failures=0;
+    auto check=[&](bool ok,const char* name) { log<<(ok ? "[PASS] " : "[FAIL] ")<<name<<std::endl; if(!ok) ++failures; };
+    check(s.isolatedTest && s.isolatedTestPersist && s.appPrefs.persist && !IsWindowVisible(s.hwnd),
+          "isolated persistent fixture and hidden production HWND");
+    if(failures) return 1;
+    s.appPrefs.window_effect=L"liquid-glass";
+    s.appPrefs.window_glass.opacity=60;
+    OpenSettingsTab(s,0);
+    const auto window=D2D1::RectF(0,0,static_cast<float>(s.compositor.Width()),static_cast<float>(s.compositor.Height()));
+    ui::fluent::Painter painter(&s.compositor);
+    auto layout=[&] { return ui::MakeSettingsLayout(BuildVm(s,false),window,s.scale,s.renderer.TitleBarHeight(),28*s.scale,&painter); };
+    const auto page=layout();
+    s.settings.SetScroll(page.glass_slider[0].top-page.content.top-24*s.scale,
+                         s.renderer.SettingsMaxScroll(BuildVm(s,false),window.right,window.bottom));
+    const auto visible=layout();
+    const auto geom=ui::SettingsSlider(visible.glass_cells[0],s.scale,65);
+    const int y=static_cast<int>(std::lround(geom.cy));
+    auto at=[&](int pct) { return static_cast<int>(std::lround(geom.left+(geom.right-geom.left)*pct/100.0f)); };
+    for(const int target : {0,50,100}) {
+        const int initial=s.appPrefs.window_glass.opacity;
+        const int x=at(initial), end=at(target);
+        const auto hit=s.renderer.HitTest(BuildVm(s,false),window,static_cast<float>(x),static_cast<float>(y));
+        log<<"drag "<<initial<<" -> "<<target<<"; x="<<x<<".."<<end<<" y="<<y<<std::endl;
+        check(hit.region==ui::HitTestResult::SettingsToggle && hit.index==ui::kGlassSliderHit,"painted thumb hits opacity control");
+        SendMessageW(s.hwnd,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(x,y));
+        check(s.settings.slider_drag()==ui::kGlassSliderDrag && GetCapture()==s.hwnd,"press immediately captures slider");
+        SendMessageW(s.hwnd,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(end,y));
+        check(BuildVm(s,false).window_glass.opacity==target,"drag changes rendered model before release");
+        SendMessageW(s.hwnd,WM_LBUTTONUP,0,MAKELPARAM(end,y));
+        check(s.settings.slider_drag()<0 && GetCapture()!=s.hwnd,"release ends drag and releases capture");
+        app::AppPrefs saved;
+        check(saved.Load() && saved.window_glass.opacity==target,"release persists exact value to isolated prefs");
+    }
+    return failures ? 1 : 0;
+}
+
 int RunSettingsFlowTest(AppState& s,const wchar_t* output) {
+    if(GetEnvironmentVariableW(L"PULSE_TEST_GLASS_OPACITY_DRAG",nullptr,0)) return RunGlassOpacityDragTest(s,output);
     if (GetEnvironmentVariableW(L"PULSE_TEST_NATIVE_HEADER", nullptr, 0)) return RunNativeSettingsHeaderTest(s, output);
     if (GetEnvironmentVariableW(L"PULSE_TEST_RECENT_RECORDING", nullptr, 0)) return RunRecentRecordingSettingsTest(s, output);
     if (GetEnvironmentVariableW(L"PULSE_TEST_SETTINGS_SEARCH", nullptr, 0)) return RunSettingsSearchTest(s, output);

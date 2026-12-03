@@ -208,17 +208,40 @@ struct ManifestThemeWallpaper {
     bool Any() const noexcept { return !light.empty() || !dark.empty(); }
 };
 
-enum class ManifestMaterialEffect : uint8_t { None, Acrylic, Mica, MicaAlt };
+enum class ManifestMaterialEffect : uint8_t { None, Acrylic, Mica, MicaAlt, LiquidGlass };
+enum class ManifestGlassStyle : uint8_t { Clear, Balanced, Frosted, Prism };
+
+// material.glass: the liquid-glass recipe. Optics as in 设置 › 液态玻璃; the tint
+// colours the glass, its alpha being the strength ({light, dark} per glass polarity).
+struct ManifestThemeGlass {
+    std::optional<ManifestGlassStyle> style;
+    std::optional<int> opacity;     // 0..100
+    std::optional<int> thickness;   // 6..64
+    std::optional<double> ior;      // 1.05..2.40
+    std::optional<int> dispersion;  // 0..50
+    std::optional<int> glare;       // 0..120
+    std::optional<int> angle;       // -180..180
+    std::optional<int> frost;       // 0..100
+    std::optional<uint32_t> tint_light;  // 0xRRGGBBAA
+    std::optional<uint32_t> tint_dark;   // 0xRRGGBBAA
+
+    bool Any() const noexcept {
+        return style.has_value() || opacity.has_value() || thickness.has_value() || ior.has_value() ||
+               dispersion.has_value() || glare.has_value() || angle.has_value() || frost.has_value() ||
+               tint_light.has_value() || tint_dark.has_value();
+    }
+};
 
 struct ManifestThemeMaterial {
     std::optional<ManifestMaterialEffect> effect;
     std::optional<int> panel_transparency;  // 0..90
     std::optional<int> wallpaper_blur;      // 0..40
     std::optional<int> frame_transparency;  // 0..100
+    ManifestThemeGlass glass;
 
     bool Any() const noexcept {
         return effect.has_value() || panel_transparency.has_value() ||
-               wallpaper_blur.has_value() || frame_transparency.has_value();
+               wallpaper_blur.has_value() || frame_transparency.has_value() || glass.Any();
     }
 };
 

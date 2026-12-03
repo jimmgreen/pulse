@@ -88,14 +88,22 @@ public:
     // a whole frame. Ignored unless CanPresentPartial().
     // Reports swap-chain/DirectComposition submission status; S_OK alone means
     // both succeeded. Existing callers may deliberately ignore the status.
-    HRESULT Present(const RECT* dirty = nullptr);
+#ifdef PULSE_WITH_SELFTEST
+    HRESULT LastPresentCountForTest(UINT* count) const {
+        return swapChain_.get() ? swapChain_->GetLastPresentCount(count) : E_FAIL;
+    }
+#endif
+    // Transfer the existing premultiplied chain to a WUC root in the same HWND slot.
+    IDXGISwapChain1* DetachForeground();
+    bool RestoreForeground();
+    HRESULT Present(const RECT* dirty = nullptr, bool skip_frame_copy = false);
     // Partial redraw (plans/Pulse_局部重绘方案.md): the swap chain keeps its
     // buffers (FLIP_SEQUENTIAL) and the last frame reached the screen whole,
     // so the next one may redraw part of it. PULSE_PARTIAL_REDRAW=0 turns it off.
     static bool PartialRedrawEnabled();
     bool CanPresentPartial() const {
         return partial_swap_ && !full_next_ && !device_lost_ && !captureNext_ &&
-            (!FrameCopyEnabled() || frameCopy_.get());
+            (!FrameCopyEnabled() || frame_copy_suppressed_ || frameCopy_.get());
     }
     void ForceFullFrame() { full_next_ = true; }
     // A lost device, or a swap chain that could not be resized: the next
@@ -108,6 +116,7 @@ public:
     // Present also saves its frame as <folder>\<tag>-<window class>.png (last frame wins).
     static void SetFrameDumpTag(const std::wstring& tag);
 
+    ID3D11Device* GlassSourceDevice() const noexcept { return d3dDevice_.get(); }
     ID2D1DeviceContext* Dc() const {
         const_cast<Compositor*>(this)->EnsureAwake();
         return dc_.get();
@@ -170,6 +179,11 @@ public:
     // same device; FrameCopy() is null until a frame has been presented.
     static void SetFrameCopyEnabled(bool enabled) noexcept;
     static bool FrameCopyEnabled() noexcept;
+    // Per-window opt-out when the window uses native WUC menus/dialogs (e.g.
+    // Win11 Liquid Glass) and no popup/dialog reads FrameCopy(); frees the
+    // full-window frameCopy_ GPU bitmap immediately.
+    void SetFrameCopySuppressed(bool suppressed) noexcept;
+    bool FrameCopySuppressed() const noexcept { return frame_copy_suppressed_; }
     ID2D1Bitmap1* FrameCopy() const { return frameCopy_.get(); }
     // Counts the copies, so a reader can tell the frame has changed.
     unsigned long long FrameCopySerial() const { return frameCopySerial_; }
@@ -250,6 +264,7 @@ private:
     bool partial_swap_ = false;   // FLIP_SEQUENTIAL: buffers keep their pixels
     bool full_next_ = true;       // new buffers, a skipped or occluded present
     bool hibernated_ = false;
+    bool frame_copy_suppressed_ = false;
 };
 
 } // namespace pulse::ui

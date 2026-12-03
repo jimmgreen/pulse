@@ -86,6 +86,10 @@ int MainRenderer::SettingsSliderValueAt(const WindowViewModel& vm, const D2D1_RE
     // 5 侧边栏与标题栏.
     if (which >= 2 && which <= 4)
         return SettingsSliderValue(SettingsSlider(lay.accent_slider_cells[which - 2], scale_), x, which == 2 ? 360 : 100);
+    if (which >= kGlassSliderDrag && which < kGlassSliderDrag+7) {
+        const int k=which-kGlassSliderDrag;
+        return kGlassSliderMin[k]+SettingsSliderValue(SettingsSlider(lay.glass_cells[k], scale_, 65), x, kGlassSliderMax[k]-kGlassSliderMin[k]);
+    }
     if (which == 5) return SettingsSliderValue(SettingsSlider(lay.frame_look_row, scale_), x, kFrameTransparencyMax);
     if (which == 6) return SettingsSliderValue(SettingsSlider(lay.folder_glass_row, scale_), x, 100);
     // 7..9 界面布局 › 尺寸: sidebar width, row height, search box width.
@@ -428,6 +432,21 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 r.region=HitTestResult::SettingsDropdown;r.index=ContainsPt(lay.effect_choice,x,y) ? 0 : 1;return r;
             }
             if(ContainsPt(lay.performance_row,x,y)) {r.region=HitTestResult::SettingsToggle;r.index=4;return r;}
+            if (vm.window_effect==WindowEffect::LiquidGlass && vm.settings_page==0) {
+                for(int i=0;i<4;++i) {
+                    if(ContainsPt(lay.glass_preset[i],x,y)) { r.region=HitTestResult::SettingsToggle; r.index=kGlassPresetHit+i; return r; }
+                    if(i<3 && ContainsPt(lay.glass_switches[i],x,y)) { r.region=HitTestResult::SettingsToggle; r.index=kGlassToggleHit+i; return r; }
+                }
+                for(int i=0;i<3;++i) if(ContainsPt(lay.glass_rates[i],x,y)) { r.region=HitTestResult::SettingsToggle; r.index=kGlassRateHit+i; return r; }
+                if(ContainsPt(lay.glass_advanced,x,y)) { r.region=HitTestResult::SettingsDisclosure; r.index=kGlassAdvancedBit; return r; }
+                for(int k=0;k<7;++k) {
+                    const auto* c=lay.glass_cells[k];
+                    if(c[0].bottom<=c[0].top || !ContainsPt(D2D1::RectF(c[0].left,c[0].top,c[2].right,c[2].bottom),x,y)) continue;
+                    r.region=HitTestResult::SettingsToggle; r.index=kGlassSliderHit+k;
+                    r.sub_index=kGlassSliderMin[k]+SettingsSliderValue(SettingsSlider(c,scale_,65),x,kGlassSliderMax[k]-kGlassSliderMin[k]);
+                    return r;
+                }
+            }
             if(ContainsPt(lay.menu_acrylic_row,x,y)) {r.region=HitTestResult::SettingsToggle;r.index=36;return r;}
             if(vm.settings_folder_card_style)
                 for(int i=0;i<8;++i) if(ContainsPt(lay.folder_look_tile[i],x,y)) {r.region=HitTestResult::SettingsFolderLook;r.index=i;return r;}

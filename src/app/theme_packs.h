@@ -4,6 +4,8 @@
 // developers start from. The colors and optional geometry metrics are laid over
 // every window by ui::MakeTheme (FluentTokens.h ActiveThemePalette).
 #include "../ui/theme_look.h"
+#include "../ui/window_effect_support.h"
+#include "../ui/window_glass_settings.h"
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -43,6 +45,10 @@ std::unique_ptr<ui::ThemePalette> ThemePaletteFrom(
 // Resolves effective window wallpaper & material by overlaying the active theme
 // pack recipe onto user AppPrefs without mutating AppPrefs.
 ui::EffectiveMaterialConfig EffectiveThemeMaterial(const app::AppPrefs& prefs, bool dark) noexcept;
+// Just the window effect of that: the active theme pack's, else the user's (cheap, for per-frame checks).
+ui::WindowEffect EffectiveWindowEffect(const app::AppPrefs& prefs) noexcept;
+// The 液态玻璃 settings in effect: the user's with the active theme pack's recipe on top.
+ui::WindowGlassSettings EffectiveWindowGlass(const app::AppPrefs& prefs);
 // Makes AppPrefs::ui_theme the active palette (in developer mode with no
 // theme chosen, the developer package's first theme, so its manifest shows
 // live). Cheap when nothing changed; when the palette changes, every window

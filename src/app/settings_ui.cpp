@@ -1,3 +1,4 @@
+#include "../ui/window_glass_controls.h"
 #include "app_internal.h"
 #include "extension_store_ui.h"
 #include "dialog_management_ui.h"
@@ -526,6 +527,17 @@ bool TestSettingsFilter(const std::wstring& query,I expected) {
 #endif
 
 bool HandleSettingsControl(AppState& s,const H& hit) {
+    if(hit.region==H::SettingsToggle && hit.index>=ui::kGlassPresetHit && hit.index<ui::kGlassSliderHit+7) {
+        if(hit.index<ui::kGlassSliderHit) s.settings.GlassChoice(hit.index);
+        else {
+            const int which=ui::kGlassSliderDrag+hit.index-ui::kGlassSliderHit;
+            s.settings.BeginSlider(which);
+            s.settings.SliderValue(which,hit.sub_index);
+            SetCapture(s.hwnd);
+        }
+        InvalidateRect(s.hwnd,nullptr,FALSE);
+        return true;
+    }
     // 设置 › 界面布局 toggles (300 + LayoutPanelToggle, 308 按钮文字).
     if(hit.region==H::SettingsToggle && hit.index>=300 && hit.index<313) {HandleUiLayoutSetting(s,hit.index);return true;}
     switch(hit.region) {
@@ -590,7 +602,7 @@ bool HandleSettingsControl(AppState& s,const H& hit) {
         break;
     }
     case H::SettingsDisclosure: {
-        if((hit.index<0 || hit.index>3) && (hit.index<8 || hit.index>13)) return true; // 8-13: 右键菜单 cards
+        if((hit.index<0 || hit.index>3) && (hit.index<8 || hit.index>ui::kGlassAdvancedBit)) return true; // 8-13: 右键菜单 cards
         s.settingsExpanded^=1u<<hit.index;
         if (hit.index == 2 && (s.settingsExpanded & 4u)) ui::DetectPreviewCodecs(true, s.hwnd);
         auto vm=BuildVm(s,false);
@@ -792,7 +804,7 @@ bool HandleSettingsControl(AppState& s,const H& hit) {
                 else s.settings.OpenWinE(command-1);
             }
         } else if(hit.index==0) {
-            const I labels[]={I::EffectNone,I::EffectAcrylic,I::EffectMica,I::EffectMicaAlt};
+            const I labels[]={I::EffectNone,I::EffectAcrylic,I::EffectMica,I::EffectMicaAlt, I::EffectLiquidGlass};
             for(int i=0;i<ui::kWindowEffectCount;++i) {
                 auto item=Item(i+1,labels[i],s.appPrefs.window_effect==ui::WindowEffectId(static_cast<ui::WindowEffect>(i)));
                 item.enabled=ui::WindowEffectSupported(static_cast<ui::WindowEffect>(i));items.push_back(std::move(item));

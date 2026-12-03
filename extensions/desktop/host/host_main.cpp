@@ -36,6 +36,7 @@
 #include "desktop_takeover_record.h"
 #include "host/ai/desktop_ai_organizer.h"
 #include "host/desktop_mount.h"
+#include "host/host_single_instance.h"
 #include "host/live_wallpaper_watcher.h"
 #include "host/live/widget_data.h"
 #include "host/live/widget_live_extras.h"
@@ -49,8 +50,10 @@
 #include "../../../src/common/localization.h"
 #include "../../../src/common/config_json.h"
 #include "host/model/drag_damage.h"
+#include "host/model/app_drawer_catalog.h"
 #include "host/model/drag_motion.h"
 #include "host/model/tile_drag_session.h"
+#include "host/overlays/app_drawer_scanner.h"
 #include "host/overlays/desktop_overlays.h"
 #include "host/overlays/ole_drag_drop.h"
 #include "host/render/desktop_renderer.h"
@@ -175,6 +178,7 @@ constexpr UINT kMsgMediaReady = WM_APP + 52;
 constexpr UINT kMsgDockSysReady = WM_APP + 53;
 constexpr UINT kMsgVideoWallpaper = WM_APP + 54;
 constexpr UINT kMsgForegroundChanged = WM_APP + 55;
+constexpr UINT kMsgAppDrawerScanReady = WM_APP + 56;
 constexpr UINT_PTR kTimerGroupInteraction = 109;
 constexpr UINT_PTR kTimerHoverGlass = 110;
 constexpr UINT_PTR kTimerDockFollowup = 111;
@@ -262,7 +266,8 @@ bool SaveTextFileAtomic(const std::wstring& file_path, std::string_view utf8) {
     if (!parent.empty()) {
         std::filesystem::create_directories(parent, ec);
     }
-    const std::wstring tmp = file_path + L".tmp";
+    const std::wstring tmp =
+        file_path + L".pid" + std::to_wstring(GetCurrentProcessId()) + L".tmp";
     HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
     DWORD written = 0;
@@ -1546,13 +1551,28 @@ class DesktopHostSession {
     friend struct DesktopPreviewHostTestPeer;
     friend struct DesktopVideoPauseHostTestPeer;
 public:
-    DesktopHostSession(std::wstring pipe_name, DWORD parent_pid)
-        : pipe_name_(std::move(pipe_name)), parent_pid_(parent_pid) {}
+    DesktopHostSession(std::wstring pipe_name, DWORD parent_pid, std::wstring instance_id = {})
+        : pipe_name_(std::move(pipe_name)),
+          parent_pid_(parent_pid),
+          instance_id_(host::SanitizeInstanceId(instance_id)) {}
     ~DesktopHostSession() { StopVsyncClockThread(); }
 
     int Run() {
         if (parent_pid_ != 0) {
             parent_proc_ = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, parent_pid_);
+        }
+
+        msg_host_takeover_ = host::RegisterHostTakeoverMessage();
+        const bool use_single_instance = !host::IsHeadlessTestMode();
+        if (use_single_instance) {
+            if (!single_instance_.AcquireAndTakeOver(instance_id_)) {
+                mount::MountLog("session abort: single_instance AcquireAndTakeOver failed");
+                if (parent_proc_) {
+                    CloseHandle(parent_proc_);
+                    parent_proc_ = nullptr;
+                }
+                return 4;
+            }
         }
 
         tag_palette_ = DefaultTagPalette();
@@ -1603,7 +1623,14 @@ public:
             SyncHoverGlassTimer();
         };
 
-        if (!mount_.Mount(true, mount::DefaultSnapshotFilePath(), std::move(mcb))) {
+        const bool isolated_instance = !instance_id_.empty();
+        const std::wstring snapshot_path = SnapshotFilePath();
+        const std::wstring takeover_reg_key = TakeoverRegKey();
+        if (!mount_.Mount(!isolated_instance, snapshot_path, std::move(mcb), takeover_reg_key.c_str())) {
+            if (parent_proc_) {
+                CloseHandle(parent_proc_);
+                parent_proc_ = nullptr;
+            }
             return 2;
         }
 
@@ -1620,7 +1647,11 @@ public:
                                          static_cast<uint32_t>(sb.h),
                                          true,
                                          false)) {
-            mount_.Unmount(true);
+            mount_.Unmount(!isolated_instance);
+            if (parent_proc_) {
+                CloseHandle(parent_proc_);
+                parent_proc_ = nullptr;
+            }
             return 3;
         }
         renderer_.Backdrop().SetAsyncReadyCallback([this, hwnd = mount_.Hwnd()]() {
@@ -1629,13 +1660,13 @@ public:
         renderer_.ConfigureLiveWallpaperNotification(mount_.Hwnd(), kMsgLiveGlassFrame);
         live_watcher_.Start(mount_.Hwnd(), kMsgLiveWallpaperProbe);
         RefreshLiveWallpaperState();
-        WTSRegisterSessionNotification(mount_.Hwnd(), NOTIFY_FOR_THIS_SESSION);
+        wts_registered_ = WTSRegisterSessionNotification(mount_.Hwnd(), NOTIFY_FOR_THIS_SESSION) != FALSE;
         display_power_notify_ = RegisterPowerSettingNotification(
             mount_.Hwnd(), &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
         InitVideoWallpaperController();
         last_sys_wallpaper_token_ = render::WallpaperBackdrop::QuerySystemWallpaperChangeToken();
         renderer_.ReloadWallpaper(state_.settings.wallpaper_preset, state_.settings.dark_mode);
-        if (state_.settings.wallpaper_preset != model::WallpaperPreset::System) {
+        if (!isolated_instance && state_.settings.wallpaper_preset != model::WallpaperPreset::System) {
             SyncSystemDesktopWallpaper(state_.settings.wallpaper_preset, state_.settings.dark_mode, false);
         }
         last_activity_tick_ = GetTickCount64();
@@ -1701,7 +1732,10 @@ public:
         renderer_.InvalidateAll();
         renderer_.Tick(state_, group_views_, tile_board_rect_, live_data_, interaction_);
         mount_.HideNativeIconsNow();
-        {
+        if (use_single_instance) {
+            single_instance_.PublishHwndAndReleaseTakeoverLock(mount_.Hwnd());
+        }
+        if (!isolated_instance) {
             const model::RectI pm = PrimaryMonitorPx();
             video_ctrl_.RestorePersisted(state_.video_wallpaper, mount_.NativeIconsHidden(),
                                          static_cast<uint32_t>(std::max(320, pm.w)),
@@ -1713,14 +1747,15 @@ public:
         _heapmin();
 
         MSG msg{};
-        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        while (!taken_over_ && GetMessageW(&msg, nullptr, 0, 0) > 0) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+            if (taken_over_) break;
             // Coalesce consecutive queued WM_MOUSEMOVE / VSync / live video glass messages in strict FIFO order
             // before invoking GPU Tick(), eliminating high-polling-rate mouse lag and double commits.
             int drained = 0;
             MSG peek{};
-            while (drained < 16 && PeekMessageW(&peek, nullptr, 0, 0, PM_NOREMOVE)) {
+            while (!taken_over_ && drained < 16 && PeekMessageW(&peek, nullptr, 0, 0, PM_NOREMOVE)) {
                 if (peek.message != WM_MOUSEMOVE &&
                     peek.message != kMsgAnimFrame &&
                     peek.message != kMsgVideoWallpaper &&
@@ -1732,6 +1767,7 @@ public:
                 DispatchMessageW(&peek);
                 ++drained;
             }
+            if (taken_over_) break;
             renderer_.Tick(state_, group_views_, tile_board_rect_, live_data_, interaction_);
             video_ctrl_.SetGlassConsumers(renderer_.HasLiveGlassConsumers(), overlays_.IsOpen());
             SyncHoverGlassTimer();
@@ -1741,55 +1777,43 @@ public:
 #ifndef PULSE_DESKTOP_DRAG_TEST
         dock_sys_monitor_.Stop();
         media_monitor_.Stop();
-        g_dock_minimize_notify_hwnd.store(nullptr);
-        if (dock_min_hook_) {
-            UnhookWinEvent(dock_min_hook_);
-            dock_min_hook_ = nullptr;
-        }
-        if (foreground_hook_) {
-            UnhookWinEvent(foreground_hook_);
-            foreground_hook_ = nullptr;
-        }
 #endif
+        StopTimersAndHooksForExit();
         dock_genie_.Shutdown();
         dock_stack_.Close(/*animate=*/false);
         dock_preview_.Close();
         if (mount_.Hwnd()) {
             KillTimer(mount_.Hwnd(), kTimerDockAutoHide);
         }
+        app_drawer_scanner_.Stop();
         if (active_ai_session_) {
             active_ai_session_->Cancel();
             active_ai_session_.reset();
         }
-        if (hover_glass_timer_active_ && mount_.Hwnd()) {
-            KillTimer(mount_.Hwnd(), kTimerHoverGlass);
-            hover_glass_timer_active_ = false;
-        }
-        if (mount_.Hwnd()) {
-            WTSUnRegisterSessionNotification(mount_.Hwnd());
-        }
-        if (display_power_notify_) {
-            UnregisterPowerSettingNotification(display_power_notify_);
-            display_power_notify_ = nullptr;
-        }
         video_ctrl_.Shutdown();
         live_watcher_.Stop();
-        g_console_close_target.store(nullptr);
-        SaveModel();
+        if (!model_saved_for_takeover_) {
+            SaveModel();
+        }
         watcher_.Stop();
         CancelHoverPreview();
         pipe_.Stop();
         drop_mgr_.Detach();
         overlays_.Shutdown();
         renderer_.Shutdown();
-        if (restore_on_exit_) {
+        if (restore_on_exit_ && !isolated_instance) {
             SyncSystemDesktopWallpaper(model::WallpaperPreset::System, state_.settings.dark_mode, true);
         }
         // The taskbar comes back on every clean exit, restore_on_exit_ or not: the Dock is gone with this host.
         ReleaseTaskbarForDock();
         taskbar_control_allowed_ = false;
-        mount_.Unmount(restore_on_exit_);
-        if (parent_proc_) CloseHandle(parent_proc_);
+        mount_.Unmount(restore_on_exit_ && !isolated_instance);
+        single_instance_.ReleaseActive();
+        single_instance_.ReleaseTakeoverLock();
+        if (parent_proc_) {
+            CloseHandle(parent_proc_);
+            parent_proc_ = nullptr;
+        }
         return 0;
     }
 
@@ -3224,7 +3248,9 @@ private:
         ShowUndoToast(added > 0 ? L"已固定到程序坞（原文件保留）" : L"已在程序坞中");
     }
 
-    void PinOrUnpinDockPath(const std::wstring& path, bool pin, const std::wstring& fallback_key = {}) {
+    void PinOrUnpinDockPath(const std::wstring& path, bool pin,
+                            const std::wstring& fallback_key = {},
+                            bool show_toast = true) {
         if (path.empty() && fallback_key.empty()) return;
         const model::RectI wa = PrimaryWorkAreaClient();
         const model::RectI old_dmg = live_data_.dock.DamageRect(wa);
@@ -3264,9 +3290,76 @@ private:
         SyncSettingsToPlugin();
         InvalidateDockBar(old_dmg);
         StartAnimClock();
-        if (mutated) {
+        if (mutated && show_toast) {
             ShowUndoToast(pin ? L"已固定到程序坞" : L"已从程序坞移除（原文件保留）");
         }
+    }
+
+    bool IsAppDrawerItemPinnedToDock(const model::AppDrawerRawItem& raw) const {
+        const auto& pins = state_.settings.dock_pinned_paths.empty()
+                               ? render::LiquidDockBarState::DiscoverDefaultPinnedApps()
+                               : state_.settings.dock_pinned_paths;
+        auto to_lower = [](std::wstring s) {
+            for (auto& ch : s) ch = static_cast<wchar_t>(std::towlower(ch));
+            return s;
+        };
+        const std::wstring target_low = to_lower(raw.target_path);
+        const std::wstring uri_low = to_lower(raw.launch_uri);
+        const std::wstring aumid_low = to_lower(raw.aumid);
+        for (const auto& s : pins) {
+            const std::wstring sl = to_lower(s);
+            const std::wstring resolved = to_lower(render::LiquidDockBarState::NormalizePathForPin(s));
+            auto match = [&](const std::wstring& k) {
+                return !k.empty() && (sl == k || resolved == k);
+            };
+            if (match(target_low) || match(uri_low) || match(aumid_low)) return true;
+        }
+        return false;
+    }
+
+    void EnsureAppDrawerInitialized() {
+        if (app_drawer_state_loaded_) return;
+        app_drawer_state_loaded_ = true;
+        model::AppDrawerState loaded{};
+        const std::wstring state_path = model::DefaultAppDrawerStateFilePath(mount::DefaultLayoutStateFilePath());
+        if (model::LoadAppDrawerStateFile(state_path, loaded)) {
+            overlays_.SetAppDrawerState(loaded);
+        }
+    }
+
+    void OpenDockAppDrawerForItem(int dock_idx, bool force_refresh = false) {
+        dock_stack_.Close(/*animate=*/false);
+        EnsureAppDrawerInitialized();
+        const bool has_cache = app_drawer_scanner_.HasCachedApps();
+        if (has_cache && !force_refresh) {
+            overlays_.SetAppDrawerApps(app_drawer_scanner_.CachedApps(), false);
+        }
+        const bool started_scan = app_drawer_scanner_.RequestScan(mount_.Hwnd(), kMsgAppDrawerScanReady, force_refresh);
+        if (started_scan && (!has_cache || force_refresh)) {
+            overlays_.SetAppDrawerApps(has_cache ? app_drawer_scanner_.CachedApps() : std::vector<model::AppDrawerRawItem>{},
+                                       true);
+        }
+
+        const RECT wa_dip = PrimaryWorkAreaScreen();
+        RECT anchor = wa_dip;
+        if (dock_idx >= 0 && static_cast<size_t>(dock_idx) < live_data_.dock.items.size()) {
+            const model::RectI rc = DockItemClientRect(dock_idx);
+            POINT tl{rc.x, rc.y};
+            POINT br{rc.right(), rc.bottom()};
+            mount_.ClientToScreenDip(&tl);
+            mount_.ClientToScreenDip(&br);
+            anchor = RECT{tl.x, tl.y, std::max(tl.x + 1, br.x), std::max(tl.y + 1, br.y)};
+        } else {
+            // Fallback anchor centered above bottom edge if icon index unavailable
+            const int mid_x = (wa_dip.left + wa_dip.right) / 2;
+            anchor = RECT{mid_x - 24, wa_dip.bottom - 64, mid_x + 24, wa_dip.bottom - 16};
+        }
+
+        overlays_.SetAppearance(state_.settings.dark_mode, EffectiveAccentArgb());
+        overlays_.SetBeautifySettings(state_.settings);
+        overlays_.SetDockPanelLightInk(state_.settings.dark_mode);
+        overlays_.OpenDockAppDrawer(wa_dip, anchor, state_.settings.dock_position);
+        SyncOverlayInteractionFlags();
     }
 
     void ReorderOrInsertDockPin(const std::wstring& path, int target_slot) {
@@ -3438,7 +3531,16 @@ private:
     void ToggleDockStack(size_t idx) {
         if (idx >= live_data_.dock.items.size()) return;
         const auto& item = live_data_.dock.items[idx];
-        if (item.key != L"special:apps" && item.launch_path.empty()) return;
+        if (item.key == L"special:apps") {
+            if (overlays_.ActiveKind() == overlays::OverlayKind::DockAppDrawer) {
+                overlays_.Dismiss();
+                return;
+            }
+            if (overlays_.WasAppDrawerRecentlyDismissed(350)) return;
+            OpenDockAppDrawerForItem(static_cast<int>(idx), /*force_refresh=*/false);
+            return;
+        }
+        if (item.launch_path.empty()) return;
         if (dock_stack_.IsOpenFor(item.key)) {
             dock_stack_.Close(true);
             return;
@@ -4266,12 +4368,74 @@ private:
         return mount_.SurfaceBounds();
     }
 
+    std::wstring IsolatedTempDir() const {
+        wchar_t tmp[MAX_PATH * 2]{};
+        const DWORD len = GetTempPathW(ARRAYSIZE(tmp), tmp);
+        if (len == 0 || len >= ARRAYSIZE(tmp)) return L".";
+        return std::wstring(tmp, len);
+    }
+
+    std::wstring LayoutStatePath() const {
+        if (instance_id_.empty()) return mount::DefaultLayoutStateFilePath();
+        return IsolatedTempDir() + L"pulse_desktop_layout_" + instance_id_ + L".json";
+    }
+
+    std::wstring SnapshotFilePath() const {
+        if (instance_id_.empty()) return mount::DefaultSnapshotFilePath();
+        return IsolatedTempDir() + L"pulse_desktop_snapshot_" + instance_id_ + L".json";
+    }
+
+    std::wstring TakeoverRegKey() const {
+        if (instance_id_.empty()) return desktop_takeover::kDefaultRecordKey;
+        return std::wstring(desktop_takeover::kDefaultRecordKey) + L"_" + instance_id_;
+    }
+
+    void StopTimersAndHooksForExit() noexcept {
+        g_console_close_target.store(nullptr);
+#ifndef PULSE_DESKTOP_DRAG_TEST
+        g_dock_minimize_notify_hwnd.store(nullptr);
+        if (dock_min_hook_) {
+            UnhookWinEvent(dock_min_hook_);
+            dock_min_hook_ = nullptr;
+        }
+        if (foreground_hook_) {
+            UnhookWinEvent(foreground_hook_);
+            foreground_hook_ = nullptr;
+        }
+#endif
+        if (HWND h = mount_.Hwnd()) {
+            KillTimer(h, kTimerHeartbeat);
+            KillTimer(h, kTimerLiveTiles);
+            KillTimer(h, kTimerDockAutoHide);
+            KillTimer(h, kTimerDockFollowup);
+            KillTimer(h, kTimerGroupInteraction);
+            KillTimer(h, kTimerEditJiggle);
+            KillTimer(h, kTimerTilePress);
+            KillTimer(h, kTimerPhotos);
+            KillTimer(h, kTimerTileReorder);
+            KillTimer(h, kTimerWeatherCity);
+            KillTimer(h, kTimerLongPress);
+            if (hover_glass_timer_active_) {
+                KillTimer(h, kTimerHoverGlass);
+            }
+            if (wts_registered_) {
+                WTSUnRegisterSessionNotification(h);
+                wts_registered_ = false;
+            }
+        }
+        hover_glass_timer_active_ = false;
+        if (display_power_notify_) {
+            UnregisterPowerSettingNotification(display_power_notify_);
+            display_power_notify_ = nullptr;
+        }
+    }
+
     void LoadOrInitModel() {
         state_.monitors = MonitorsInDip();
 #ifdef PULSE_DESKTOP_PERSISTENCE_TEST
         std::string saved = test_model_input_;
 #else
-        std::string saved = LoadTextFile(mount::DefaultLayoutStateFilePath());
+        const std::string saved = LoadTextFile(LayoutStatePath());
 #endif
         bool parsed = !saved.empty() && model::DeserializeModelStateJson(saved, state_);
         if (!saved.empty() && !parsed) {
@@ -4454,7 +4618,7 @@ private:
 #ifdef PULSE_DESKTOP_DRAG_TEST
         test_saved_model_ = CommittedModelJson();
 #else
-        SaveTextFileAtomic(mount::DefaultLayoutStateFilePath(), CommittedModelJson());
+        SaveTextFileAtomic(LayoutStatePath(), CommittedModelJson());
 #endif
     }
 
@@ -6067,6 +6231,75 @@ private:
         cb.on_dock_panel_action = [this](const std::string& cmd) {
             HandleDockSystemPanelAction(cmd);
         };
+        cb.on_app_drawer_launch = [this](const model::AppDrawerRawItem& app, bool run_as_admin) {
+            if (run_as_admin && !app.is_uwp && !app.target_path.empty()) {
+                AllowSetForegroundWindow(ASFW_ANY);
+                std::wstring target = app.target_path;
+                std::thread([target = std::move(target)] {
+                    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+                    SHELLEXECUTEINFOW sei{};
+                    sei.cbSize = sizeof(sei);
+                    sei.fMask = SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS;
+                    sei.lpVerb = L"runas";
+                    sei.lpFile = target.c_str();
+                    sei.nShow = SW_SHOWNORMAL;
+                    if (ShellExecuteExW(&sei) && sei.hProcess) {
+                        CloseHandle(sei.hProcess);
+                    }
+                    if (SUCCEEDED(com)) CoUninitialize();
+                }).detach();
+                return;
+            }
+            const std::wstring& launch = !app.launch_uri.empty() ? app.launch_uri : app.target_path;
+            if (!launch.empty()) {
+                LaunchDetached(launch);
+            }
+        };
+        cb.on_app_drawer_open_location = [this](const model::AppDrawerRawItem& app) {
+            const std::wstring& target = !app.target_path.empty() ? app.target_path : app.shortcut_path;
+            if (target.empty()) return;
+            if (pipe_.IsConnected()) {
+                for (const auto& it : live_data_.dock.items) {
+                    if (it.kind == render::DockBarItemKind::App &&
+                        it.title == L"Pulse" && !it.windows.empty()) {
+                        if (IsIconic(it.windows.front())) ActivateWindowReliably(it.windows.front());
+                        break;
+                    }
+                }
+                AllowSetForegroundWindow(ASFW_ANY);
+                pipe_.Send(ipc::MessageType::OpenInPulseReq, ++next_req_id_,
+                           "{\"mode\":\"reveal\",\"path\":" + ipc::JsonQuoteWide(target) + "}");
+            } else {
+                LaunchDetached(L"explorer.exe", L"/select,\"" + target + L"\"");
+            }
+        };
+        cb.on_app_drawer_properties = [](const model::AppDrawerRawItem& app) {
+            const std::wstring& target = !app.target_path.empty() ? app.target_path : app.shortcut_path;
+            if (target.empty()) return;
+            SHELLEXECUTEINFOW sei{};
+            sei.cbSize = sizeof(sei);
+            sei.fMask = SEE_MASK_INVOKEIDLIST;
+            sei.lpVerb = L"properties";
+            sei.lpFile = target.c_str();
+            sei.nShow = SW_SHOWNORMAL;
+            ShellExecuteExW(&sei);
+        };
+        cb.on_app_drawer_is_pinned_to_dock = [this](const model::AppDrawerRawItem& app) {
+            return IsAppDrawerItemPinnedToDock(app);
+        };
+        cb.on_app_drawer_toggle_dock_pin = [this](const model::AppDrawerRawItem& app, bool pin) {
+            const std::wstring pin_path = (!app.is_uwp && !app.target_path.empty())
+                                              ? app.target_path
+                                              : app.launch_uri;
+            PinOrUnpinDockPath(pin_path, pin, app.launch_uri, /*show_toast=*/false);
+        };
+        cb.on_app_drawer_state_changed = [](const model::AppDrawerState& st) {
+            const std::wstring path = model::DefaultAppDrawerStateFilePath(mount::DefaultLayoutStateFilePath());
+            model::SaveAppDrawerStateFile(path, st);
+        };
+        cb.on_app_drawer_request_refresh = [this]() {
+            app_drawer_scanner_.RequestScan(mount_.Hwnd(), kMsgAppDrawerScanReady, /*force_refresh=*/true);
+        };
         cb.on_render_widget_preview = [this](model::TileKind kind, model::TileSize size, std::vector<uint8_t>& bgra,
                                              uint32_t& w, uint32_t& h) -> bool {
             // A small renderer of its own, alive only while the 添加小组件 drawer is open.
@@ -6106,6 +6339,7 @@ private:
         };
 
         overlays_.Initialize(std::move(cb));
+        overlays_.SetAppDrawerScanner(&app_drawer_scanner_);
         overlays_.SetBackdropSource(&renderer_.Backdrop(), renderer_.DeviceContext());
         overlays_.SetLiveWallpaperSource(&renderer_.LiveWallpaper(), renderer_.D2dDevice());
     }
@@ -7168,9 +7402,25 @@ private:
             state_.settings.dock_window_preview = std::atoi(cmd.c_str() + 13) != 0;
             if (!state_.settings.dock_window_preview) DismissDockPreview();
             SaveModel();
+        } else if (cmd == "dock-apps-open") {
+            const int idx = live_data_.dock.FindItemIndexByKey(L"special:apps");
+            OpenDockAppDrawerForItem(idx, /*force_refresh=*/false);
+        } else if (cmd == "dock-apps-refresh") {
+            EnsureAppDrawerInitialized();
+            app_drawer_scanner_.RequestScan(mount_.Hwnd(), kMsgAppDrawerScanReady, /*force_refresh=*/true);
+            if (overlays_.ActiveKind() == overlays::OverlayKind::DockAppDrawer) {
+                overlays_.SetAppDrawerApps(app_drawer_scanner_.CachedApps(), true);
+            } else {
+                ShowUndoToast(L"正在后台刷新应用程序列表…");
+            }
         } else if (cmd.starts_with("dock-apps-stack:")) {
             const bool on = std::atoi(cmd.c_str() + 16) != 0;
-            if (!on) dock_stack_.Close(false);
+            if (!on) {
+                dock_stack_.Close(false);
+                if (overlays_.ActiveKind() == overlays::OverlayKind::DockAppDrawer) {
+                    overlays_.Dismiss();
+                }
+            }
             state_.settings.dock_apps_stack = on;
             RefreshLiquidDockBar(true, false);
             StartAnimClock();
@@ -9391,6 +9641,26 @@ private:
     // Win32 Surface Mouse / Keyboard Dispatch
     // -----------------------------------------------------------------------
     LRESULT OnSurfaceMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, bool& handled) {
+        if (msg_host_takeover_ != 0 && msg == msg_host_takeover_) {
+            handled = true;
+            if (!taken_over_) {
+                taken_over_ = true;
+                restore_on_exit_ = (lp == 0);
+                mount::MountLog("takeover received from_pid=%lu skip_restore=%d",
+                                static_cast<unsigned long>(wp), (lp != 0) ? 1 : 0);
+                SaveModel();
+                model_saved_for_takeover_ = true;
+                StopTimersAndHooksForExit();
+                drop_mgr_.Detach();
+                overlays_.Shutdown();
+                video_ctrl_.Shutdown();
+                renderer_.Shutdown();
+                mount_.Unmount(restore_on_exit_ && instance_id_.empty());
+                single_instance_.ReleaseActive();
+                PostQuitMessage(0);
+            }
+            return host::kTakeoverAck;
+        }
         if ((msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) || (msg >= WM_KEYFIRST && msg <= WM_KEYLAST) ||
             msg == kMsgFolderChanged || msg == kMsgIconsReady) {
             last_activity_tick_ = GetTickCount64();
@@ -9549,6 +9819,11 @@ private:
                 mount_.Hwnd(),
                 overlays_.OverlayHwnd(),
                 overlays_.ActiveKind() == overlays::OverlayKind::BeautifyDrawer);
+            return 0;
+
+        case kMsgAppDrawerScanReady:
+            handled = true;
+            overlays_.SetAppDrawerApps(app_drawer_scanner_.CachedApps(), app_drawer_scanner_.IsScanning());
             return 0;
 
         case kMsgVideoWallpaper: {
@@ -11717,7 +11992,13 @@ private:
 
     std::wstring pipe_name_;
     DWORD parent_pid_ = 0;
+    std::wstring instance_id_;
     HANDLE parent_proc_ = nullptr;
+    host::HostSingleInstance single_instance_;
+    UINT msg_host_takeover_ = 0;
+    bool taken_over_ = false;
+    bool model_saved_for_takeover_ = false;
+    bool wts_registered_ = false;
     bool restore_on_exit_ = true;
     WORD last_clock_minute_ = 0xFFFFu;
 
@@ -11847,6 +12128,8 @@ private:
 #ifdef PULSE_DESKTOP_DRAG_TEST
     bool test_pointer_over_preview_ = false;
 #endif
+    overlays::AppDrawerScanner app_drawer_scanner_{}; // Background STA scanner & icon worker for special:apps
+    bool app_drawer_state_loaded_ = false;
     std::vector<RecentWindowSnap> recent_win_snaps_;
     double last_fg_snap_ms_ = 0.0;
     double last_fg_snap_prune_ms_ = 0.0;
@@ -11919,8 +12202,12 @@ int main() {
     bool mode_bench_live = false;
     bool mode_restore_icons = false;
     bool mode_verify_hosted_edit = false;
+    bool mode_selftest = false;
+    bool mode_taskbar_guard = false;
+    bool has_instance_id_arg = false;
     std::wstring snapshots_dir;
     std::wstring pipe_name;
+    std::wstring instance_id;
     DWORD parent_pid = 0;
     DWORD taskbar_guard_pid = 0;
     DWORD taskbar_guard_launch_pid = 0;
@@ -11944,10 +12231,17 @@ int main() {
             pipe_name = argv[++i];
         } else if (arg == L"--parent-pid" && i + 1 < argc) {
             parent_pid = static_cast<DWORD>(std::wcstoul(argv[++i], nullptr, 10));
+        } else if (arg == L"--instance-id" && i + 1 < argc) {
+            has_instance_id_arg = true;
+            instance_id = host::SanitizeInstanceId(argv[++i]);
+        } else if (arg == L"--selftest") {
+            mode_selftest = true;
+        } else if (arg == L"--taskbar-guard") {
+            // `--taskbar-guard <host pid>`: never an interactive host (single instance skips it too).
+            mode_taskbar_guard = true;
+            if (i + 1 < argc) taskbar_guard_pid = static_cast<DWORD>(std::wcstoul(argv[++i], nullptr, 10));
         } else if (arg == L"--check-lumatext") {
             mode_check_lumatext = true;
-        } else if (arg == L"--taskbar-guard" && i + 1 < argc) {
-            taskbar_guard_pid = static_cast<DWORD>(std::wcstoul(argv[++i], nullptr, 10));
         } else if (arg == L"--taskbar-guard-launch" && i + 1 < argc) {
             taskbar_guard_launch_pid = static_cast<DWORD>(std::wcstoul(argv[++i], nullptr, 10));
         }
@@ -11957,6 +12251,10 @@ int main() {
         return SpawnDetachedSelf(L"--taskbar-guard " + std::to_wstring(taskbar_guard_launch_pid)) ? 0 : 1;
     }
     if (taskbar_guard_pid != 0) return RunTaskbarGuard(taskbar_guard_pid);
+
+    if (has_instance_id_arg && instance_id.empty()) {
+        return 2;
+    }
 
     // Pulse's text engine ships with Pulse itself, beside the pulse.exe that started this host: load that copy
     // (by full path, its own imports from System32 only) so the plugin's delay-loaded lumatext.dll binds to it
@@ -12007,27 +12305,16 @@ int main() {
         return RunRenderSnapshotsMode(snapshots_dir);
     }
 
-    // The desktop is one per session (desktop_takeover::kHostSingletonMutexName). A host the plugin restarts
-    // waits for the one it replaced to finish exiting; any other live host keeps the desktop.
-    HANDLE desktop_owner = CreateMutexW(nullptr, FALSE, desktop_takeover::kHostSingletonMutexName);
-    if (desktop_owner) {
-        const DWORD wait = WaitForSingleObject(desktop_owner, 5000);
-        if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) {
-            CloseHandle(desktop_owner);
-            return static_cast<int>(desktop_takeover::kHostExitDesktopOwned);
-        }
+    if (mode_selftest || mode_taskbar_guard) {
+        return 0;
     }
 
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     int code = 0;
     {
-        DesktopHostSession session(std::move(pipe_name), parent_pid);
+        DesktopHostSession session(std::move(pipe_name), parent_pid, std::move(instance_id));
         code = session.Run();
     }
     CoUninitialize();
-    if (desktop_owner) {
-        ReleaseMutex(desktop_owner);
-        CloseHandle(desktop_owner);
-    }
     return code;
 }

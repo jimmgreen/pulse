@@ -198,6 +198,7 @@ void AppPrefs::ResetToDefaults() {
     ui_icon_two_tone = -1;
     ui_icon_stroke = -1;
     language = L"system";
+    window_glass = {};
     window_effect = L"mica-alt";
     menu_acrylic = true;
     background_image.clear();
@@ -635,6 +636,38 @@ std::wstring AppPrefs::ToJson() const {
     // Legacy three-level keys stay for older builds reading the same app.json.
     out += L",\n  \"wallpaper_look\":";
     out += std::to_wstring(wallpaper_look < 38 ? 0 : (wallpaper_look < 63 ? 1 : 2));
+    {
+        auto g = window_glass;
+        g.Normalize();
+        out += L",\n  \"window_glass_preset\":";
+        out += std::to_wstring(g.preset);
+        out += L",\n  \"window_glass_rate\":";
+        out += std::to_wstring(g.rate);
+        out += L",\n  \"window_glass_opacity\":";
+        out += std::to_wstring(g.opacity);
+        out += L",\n  \"window_glass_thickness\":";
+        out += std::to_wstring(g.thickness);
+        out += L",\n  \"window_glass_dispersion\":";
+        out += std::to_wstring(g.dispersion);
+        out += L",\n  \"window_glass_glare\":";
+        out += std::to_wstring(g.glare);
+        out += L",\n  \"window_glass_angle\":";
+        out += std::to_wstring(g.angle);
+        out += L",\n  \"window_glass_frost\":";
+        out += std::to_wstring(g.frost);
+        out += L",\n  \"window_glass_menus\":";
+        out += (g.menus ? L"true" : L"false");
+        out += L",\n  \"window_glass_pointer\":";
+        out += (g.pointer ? L"true" : L"false");
+        out += L",\n  \"window_glass_battery\":";
+        out += (g.battery ? L"true" : L"false");
+        out += L",\n  \"window_glass_sync\":";
+        out += (g.sync ? L"true" : L"false");
+        out += L",\n  \"window_glass_custom\":";
+        out += (g.custom ? L"true" : L"false");
+        out += L",\n  \"window_glass_ior100\":";
+        out += std::to_wstring(std::lround(g.ior * 100));
+    }
     out += L",\n  \"wallpaper_blur\":";
     out += std::to_wstring(wallpaper_blur <= 0 ? 0 : (wallpaper_blur <= 21 ? 1 : 2));
     out += L",\n  \"panel_transparency\":" + std::to_wstring(wallpaper_look);
@@ -968,6 +1001,25 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     if (language != L"system" && language != L"zh-CN" && language != L"zh-TW" &&
         language != L"en-US")
         language = L"system";
+    {
+        ui::WindowGlassSettings g;
+        g.ApplyPreset(pulse::json::ExtractInt(json, L"window_glass_preset", g.preset));
+        g.rate = pulse::json::ExtractInt(json, L"window_glass_rate", g.rate);
+        g.opacity = pulse::json::ExtractInt(json, L"window_glass_opacity", g.opacity);
+        g.thickness = pulse::json::ExtractInt(json, L"window_glass_thickness", g.thickness);
+        g.dispersion = pulse::json::ExtractInt(json, L"window_glass_dispersion", g.dispersion);
+        g.glare = pulse::json::ExtractInt(json, L"window_glass_glare", g.glare);
+        g.angle = pulse::json::ExtractInt(json, L"window_glass_angle", g.angle);
+        g.frost = pulse::json::ExtractInt(json, L"window_glass_frost", g.frost);
+        g.menus = pulse::json::ExtractBool(json, L"window_glass_menus", g.menus);
+        g.pointer = pulse::json::ExtractBool(json, L"window_glass_pointer", g.pointer);
+        g.battery = pulse::json::ExtractBool(json, L"window_glass_battery", g.battery);
+        g.sync = pulse::json::ExtractBool(json, L"window_glass_sync", g.sync);
+        g.custom = pulse::json::ExtractBool(json, L"window_glass_custom", g.custom);
+        g.ior = pulse::json::ExtractInt(json, L"window_glass_ior100", static_cast<int>(std::lround(g.ior * 100))) / 100.0;
+        g.Normalize();
+        window_glass = g;
+    }
     window_effect = pulse::json::ExtractString(json, L"window_effect", L"mica-alt");
     if (window_effect == L"dwm-blur") window_effect = L"acrylic-material";
     else if (window_effect.empty()) window_effect = L"mica-alt";

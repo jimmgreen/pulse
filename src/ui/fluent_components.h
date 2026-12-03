@@ -528,6 +528,16 @@ public:
     // Call once before drawing a frame. Updating brush colors does not allocate resources.
     bool BeginFrame(const Theme& theme, bool high_contrast = false);
 
+    // Liquid Glass chrome mode: enables translucent glass pills, top specular
+    // rims, tinted glass badges, and subtle contrast-aware text micro-protection.
+    // Disabled (default) leaves Solid / Mica / Acrylic / High Contrast untouched.
+    void SetGlassMode(bool active, float veil_alpha = 0.0f) noexcept {
+        glass_active_ = active;
+        glass_veil_alpha_ = veil_alpha;
+    }
+    bool GlassMode() const noexcept { return glass_active_ && !high_contrast_; }
+    float GlassVeilAlpha() const noexcept { return glass_veil_alpha_; }
+
     void FillRoundedRect(const D2D1_RECT_F& bounds, float radius,
                          const D2D1_COLOR_F& color);
     void StrokeRoundedRect(const D2D1_RECT_F& bounds, float radius,
@@ -728,6 +738,9 @@ private:
     IDWriteTextFormat* MenuChevronFormat() const noexcept; // submenu ">" : 12px
     IDWriteTextFormat* MenuIconFormat() const noexcept;    // menu row glyphs: 14px
     IDWriteTextFormat* MicroIconFormat() const noexcept;
+    void DrawGlassTextShadow(std::wstring_view text, const D2D1_RECT_F& snapped,
+                             IDWriteTextFormat* format, DWRITE_TEXT_ALIGNMENT alignment,
+                             const D2D1_COLOR_F& ink_color);
     float Px(float dips) const noexcept;
     float ControlCorner(const D2D1_RECT_F& bounds) const noexcept;
 
@@ -737,6 +750,8 @@ private:
     float scale_ = 1.0f;
     bool high_contrast_ = false;
     bool dark_ = false;
+    bool glass_active_ = false;
+    float glass_veil_alpha_ = 0.0f;
     float format_scale_ = 0.0f;
     std::uint64_t format_generation_ = 0;   // typography::Generation() of the formats
     std::array<ComPtr<ID2D1SolidColorBrush>, static_cast<size_t>(BrushId::Count)> brushes_{};

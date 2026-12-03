@@ -3,6 +3,7 @@
 #include "../fs/cloud_state.h"
 #include "preview_footer_layout.h"
 #include "ui_renderer_internal.h"
+#include "window_glass_theme.h"
 #include "../common/localization.h"
 #include "tab_shape.h"
 #include "bloom_accent_picker.h"
@@ -121,13 +122,17 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
     }
     // The inspector stays an independent right-hand card, with its own scroll
     // and splitter. File-pane opacity must not fade these controls.
+    const bool dark_ui = ThemeIsDark(theme);
     const float cardRadius = theme.radius_control * s;
-    // Share the sidebar sheet so both sides retain the same transparency.
-    MakeBrush(dc, theme.stroke_card, brStrokeCard_);
-    dc->DrawRoundedRectangle(D2D1::RoundedRect(
-        D2D1::RectF(card.left + 0.5f * s, card.top + 0.5f * s,
-                    card.right - 0.5f * s, card.bottom - 0.5f * s),
-        cardRadius, cardRadius), brStrokeCard_.get(), 1.0f * s);
+    // Share the sidebar sheet so both sides retain the same transparency; in
+    // Liquid Glass mode the L1 glass panel already provides the rim.
+    if (!painter_.GlassMode()) {
+        MakeBrush(dc, theme.stroke_card, brStrokeCard_);
+        dc->DrawRoundedRectangle(D2D1::RoundedRect(
+            D2D1::RectF(card.left + 0.5f * s, card.top + 0.5f * s,
+                        card.right - 0.5f * s, card.bottom - 0.5f * s),
+            cardRadius, cardRadius), brStrokeCard_.get(), 1.0f * s);
+    }
 
     // The splitter runs along the edge that faces the list: left, or top.
     fluent::SplitterSpec resizeSplitter;
@@ -170,10 +175,16 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
         }
         // Vector chevron: icon fonts on some machines lack the right-chevron glyph.
         const bool collapsed = isSectionCollapsed(id);
-        MakeBrush(dc, theme.text_secondary, brText_);
+        const bool sec_glass = painter_.GlassMode();
+        const D2D1_COLOR_F chev_ink = sec_glass ? theme.text : theme.text_secondary;
+        const D2D1_COLOR_F title_ink = sec_glass
+            ? (dark_ui ? MixColor(theme.accent, HexColor(0xFFFFFF), 0.44f)
+                       : MixColor(theme.accent, HexColor(0x04070D), 0.36f))
+            : theme.accent;
+        MakeBrush(dc, chev_ink, brText_);
         const float cx = panel.left + 17.0f * s;
         const float cy = y + 14.0f * s;
-        const float t = 1.3f * s;
+        const float t = (sec_glass ? 1.5f : 1.3f) * s;
         if (collapsed) {
             dc->DrawLine(D2D1::Point2F(cx - 2.0f * s, cy - 4.0f * s),
                          D2D1::Point2F(cx + 2.0f * s, cy), brText_.get(), t);
@@ -187,7 +198,7 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
         }
         text(label, D2D1::RectF(panel.left + 28.0f * s, y + 4.0f * s,
                                 panel.right - 12.0f * s, y + 24.0f * s),
-             compositor_->SmallFormat(), theme.accent);
+             compositor_->SmallFormat(), title_ink);
     };
     auto centeredText = [&](const std::wstring& str, const D2D1_RECT_F& rc,
                             IDWriteTextFormat* fmt, const D2D1_COLOR_F& color) {
@@ -234,10 +245,10 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
             draw_text(val, {row.left + kw, row.top, row.right, row.bottom}, compositor_->SmallFormat(), val_color);
         };
         const bool hc = IsHighContrast();
-        const D2D1_COLOR_F ok_ink = hc ? theme.text : (vm.dark ? HexColor(0x6CCB5F) : HexColor(0x0F7B0F));
-        const D2D1_COLOR_F warn_ink = hc ? theme.text : (vm.dark ? HexColor(0xFCE100) : HexColor(0x9D5D00));
-        const D2D1_COLOR_F ok_bg = hc ? theme.bg : (vm.dark ? WithAlpha(HexColor(0x6CCB5F), 0.14f) : WithAlpha(HexColor(0x0F7B0F), 0.10f));
-        const D2D1_COLOR_F warn_bg = hc ? theme.bg : (vm.dark ? WithAlpha(HexColor(0xFCE100), 0.14f) : WithAlpha(HexColor(0x9D5D00), 0.11f));
+        const D2D1_COLOR_F ok_ink = hc ? theme.text : (dark_ui ? HexColor(0x6CCB5F) : HexColor(0x0F7B0F));
+        const D2D1_COLOR_F warn_ink = hc ? theme.text : (dark_ui ? HexColor(0xFCE100) : HexColor(0x9D5D00));
+        const D2D1_COLOR_F ok_bg = hc ? theme.bg : (dark_ui ? WithAlpha(HexColor(0x6CCB5F), 0.14f) : WithAlpha(HexColor(0x0F7B0F), 0.10f));
+        const D2D1_COLOR_F warn_bg = hc ? theme.bg : (dark_ui ? WithAlpha(HexColor(0xFCE100), 0.14f) : WithAlpha(HexColor(0x9D5D00), 0.11f));
 
         if (d.picker_save_to_tray) {
             draw_text(l10n::Get(l10n::StringId::PickerSaveToTrayHeading), layout.heading, compositor_->HeaderFormat(), theme.text);
@@ -406,7 +417,7 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
         const D2D1_RECT_F well = columns.well;
         // A quiet backdrop: the well reads as a frame while the preview loads
         // or when the type has none.
-        painter_.FillRoundedRect(well, 8.0f * s, WithAlpha(theme.text, vm.dark ? 0.05f : 0.035f));
+        painter_.FillRoundedRect(well, 8.0f * s, WithAlpha(theme.text, dark_ui ? 0.06f : 0.04f));
         if (vm.details.multi_count <= 1) {
             // The type's glyph, under the preview host: what shows while it
             // loads or when the type has no preview.
@@ -485,12 +496,16 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
     // as scrolled rather than clipped flush against the border.
     ComPtr<ID2D1LinearGradientBrush> edge_fade;
     if (panel.top + (hit.content_height_dip - d.scroll_y) * s > panel.bottom + 1.0f * s) {
+        // In Liquid Glass mode keep the bottom scroll fade tighter and gentler so
+        // collapsible section headers near the bottom (e.g. 基本信息) stay >= 4.5:1.
+        const float fade_h = painter_.GlassMode() ? 10.0f * s : 20.0f * s;
+        const float fade_end_a = painter_.GlassMode() ? 0.42f : 0.0f;
         const D2D1_GRADIENT_STOP fade_stops[2] = {{0.0f, D2D1::ColorF(0, 0, 0, 1.0f)},
-                                                  {1.0f, D2D1::ColorF(0, 0, 0, 0.0f)}};
+                                                  {1.0f, D2D1::ColorF(0, 0, 0, fade_end_a)}};
         ComPtr<ID2D1GradientStopCollection> fade_set;
         if (FAILED(dc->CreateGradientStopCollection(fade_stops, 2, &fade_set)) || !fade_set.get() ||
             FAILED(dc->CreateLinearGradientBrush(
-                D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, panel.bottom - 20.0f * s),
+                D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, panel.bottom - fade_h),
                                                     D2D1::Point2F(0.0f, panel.bottom)),
                 fade_set.get(), &edge_fade)))
             edge_fade.reset();
@@ -552,16 +567,19 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
             // the name row so it is reachable with the well collapsed.
             if (hit.preview_enable.right > hit.preview_enable.left) {
                 const bool prevHot = IsHovered(vm, HitTestResult::DetailsPreviewEnable);
+                const D2D1_COLOR_F eye_ink = (painter_.GlassMode() && vm.details.preview_enabled)
+                    ? (dark_ui ? MixColor(theme.accent, HexColor(0xFFFFFF), 0.36f)
+                               : MixColor(theme.accent, HexColor(0x04070D), 0.30f))
+                    : (vm.details.preview_enabled ? theme.accent : theme.text_secondary);
                 if (prevHot || vm.details.preview_enabled) {
                     MakeBrush(dc, vm.details.preview_enabled
-                        ? WithAlpha(theme.accent, prevHot ? 0.28f : 0.18f) : theme.fill_hover,
+                        ? WithAlpha(theme.accent, prevHot ? 0.32f : 0.22f) : theme.fill_hover,
                         brFillHover_);
                     FillRoundedRect(dc, brFillHover_.get(), hit.preview_enable.left,
                                     hit.preview_enable.top, 22.0f * s, 22.0f * s, 5.0f * s);
                 }
                 DrawIconText(hit.preview_enable.left, hit.preview_enable.top, 22.0f * s,
-                             22.0f * s, L"\xE890", L"eye",
-                             vm.details.preview_enabled ? theme.accent : theme.text_secondary, 0.72f);
+                             22.0f * s, L"\xE890", L"eye", eye_ink, 0.72f);
             }
             DrawIconText(hit.star.left, hit.star.top, 22.0f * s, 22.0f * s,
                          d.starred ? L"\xE735" : L"\xE734", L"*",
@@ -604,10 +622,28 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
         auto rowButton = [&](const D2D1_RECT_F& rc, const wchar_t* glyph,
                              const wchar_t* fallback, const wchar_t* label, bool hovered,
                              bool primary, int64_t copied_ms = -1) {
+            D2D1_COLOR_F primary_fg = theme.accent_text;
             if (primary) {
-                MakeBrush(dc, hovered ? theme.accent_hover : theme.accent, brAccent_);
+                const bool glass_btn = painter_.GlassMode();
+                const D2D1_COLOR_F fill = glass_btn
+                    ? GlassPrimaryCtaFill(theme.accent, hovered, false, true, dark_ui)
+                    : (hovered ? theme.accent_hover : theme.accent);
+                primary_fg = glass_btn ? AutoAccentText(fill) : theme.accent_text;
+                MakeBrush(dc, fill, brAccent_);
                 FillRoundedRect(dc, brAccent_.get(), rc.left, rc.top, rc.right - rc.left,
                                 rc.bottom - rc.top, 6.0f * s);
+                if (glass_btn) {
+                    MakeBrush(dc, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f), brStrokeCard_);
+                    dc->DrawRoundedRectangle(D2D1::RoundedRect(rc, 6.0f * s, 6.0f * s),
+                                             brStrokeCard_.get(), 1.0f);
+                    if (rc.right - rc.left > 14.0f * s) {
+                        MakeBrush(dc, GlassSpecularTopStroke(true, true), brStrokeCard_);
+                        dc->DrawLine(D2D1::Point2F(rc.left + 6.0f * s, rc.top + 0.75f * s),
+                                     D2D1::Point2F(rc.right - 6.0f * s, rc.top + 0.75f * s),
+                                     brStrokeCard_.get(), (std::max)(1.0f, 0.75f * s));
+                    }
+                    MakeBrush(dc, theme.stroke_card, brStrokeCard_);
+                }
             } else {
                 if (hovered) {
                     MakeBrush(dc, theme.fill_hover, brFillHover_);
@@ -617,8 +653,11 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
                 MakeBrush(dc, theme.stroke_card, brStrokeCard_);
                 dc->DrawRoundedRectangle(D2D1::RoundedRect(rc, 6.0f * s, 6.0f * s),
                                          brStrokeCard_.get(), 1.0f);
+                if (painter_.GlassMode()) {
+                    DrawGlassCapsuleSpecularRim(dc, rc, 6.0f * s, s, dark_ui, hovered);
+                }
             }
-            const D2D1_COLOR_F fg = primary ? theme.accent_text : theme.text;
+            const D2D1_COLOR_F fg = primary ? primary_fg : theme.text;
             const bool strip = d.strip_layout;
             const bool iconOnly = strip && rc.right - rc.left <= rc.bottom - rc.top + 0.5f * s;
             const float iconL = strip && !iconOnly ? rc.left + 10.0f * s : rc.left;
@@ -643,7 +682,7 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
                 dc->SetTransform(saved);
             } else {
                 DrawIconText(iconL, iconT, iconW, 16.0f * s,
-                             glyph, fallback, primary ? theme.accent_text
+                             glyph, fallback, primary ? primary_fg
                                                       : theme.text_secondary, 1.0f);
             }
             IDWriteTextFormat* fmt = compositor_->SmallFormat();
@@ -759,6 +798,9 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
                 MakeBrush(dc, theme.stroke_card, brStrokeCard_);
                 dc->DrawRoundedRectangle(D2D1::RoundedRect(rc, 6.0f * s, 6.0f * s),
                                          brStrokeCard_.get(), 1.0f);
+                if (painter_.GlassMode()) {
+                    DrawGlassCapsuleSpecularRim(dc, rc, 6.0f * s, s, dark_ui, hot);
+                }
                 IDWriteTextFormat* fmt = compositor_->SmallFormat();
                 if (fmt) {
                     const auto old = fmt->GetTextAlignment();
@@ -856,7 +898,7 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
             text(state_str, D2D1::RectF(secL + secKeyW + 4.0f * s, state_y,
                                         secR, state_y + 18.0f * s),
                  compositor_->SmallFormat(),
-                 d.git_mark != GitMark::None ? GitMarkColor(d.git_mark, vm.dark) : theme.text);
+                 d.git_mark != GitMark::None ? GitMarkColor(d.git_mark, dark_ui) : theme.text);
 
             const std::wstring open_lbl = (!d.is_dir && d.git_mark != GitMark::None)
                 ? pulse::l10n::Get(plain ? Sid::GitViewChangesPlain : Sid::GitViewChangesGit)
@@ -885,12 +927,12 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
                 const size_t nlines = (std::min<size_t>)(6, d.git_preview_lines.size());
                 const float box_h = 10.0f * s + static_cast<float>(nlines) * 16.0f * s;
                 const D2D1_RECT_F box = D2D1::RectF(secL, y, secR, y + box_h);
-                painter_.FillRoundedRect(box, 6.0f * s, theme.surface_card);
+                painter_.FillRoundedRect(box, 6.0f * s, painter_.GlassMode() ? theme.fill_input : theme.surface_card);
                 painter_.StrokeRoundedRect(box, 6.0f * s, theme.stroke_card, 1.0f);
-                const D2D1_COLOR_F add_bg = vm.dark ? D2D1::ColorF(0x3DD68C, 0.14f) : D2D1::ColorF(0x1F9D55, 0.10f);
-                const D2D1_COLOR_F del_bg = vm.dark ? D2D1::ColorF(0xFF6369, 0.14f) : D2D1::ColorF(0xE5484D, 0.09f);
-                const D2D1_COLOR_F add_fg = vm.dark ? D2D1::ColorF(0x3DD68C) : D2D1::ColorF(0x1A7F37);
-                const D2D1_COLOR_F del_fg = vm.dark ? D2D1::ColorF(0xFF6369) : D2D1::ColorF(0xB42318);
+                const D2D1_COLOR_F add_bg = dark_ui ? D2D1::ColorF(0x3DD68C, 0.16f) : D2D1::ColorF(0x1F9D55, 0.12f);
+                const D2D1_COLOR_F del_bg = dark_ui ? D2D1::ColorF(0xFF6369, 0.16f) : D2D1::ColorF(0xE5484D, 0.11f);
+                const D2D1_COLOR_F add_fg = dark_ui ? D2D1::ColorF(0x3DD68C) : D2D1::ColorF(0x1A7F37);
+                const D2D1_COLOR_F del_fg = dark_ui ? D2D1::ColorF(0xFF6369) : D2D1::ColorF(0xB42318);
                 for (size_t i = 0; i < nlines; ++i) {
                     const auto& ln = d.git_preview_lines[i];
                     const float ly = box.top + 5.0f * s + static_cast<float>(i) * 16.0f * s;

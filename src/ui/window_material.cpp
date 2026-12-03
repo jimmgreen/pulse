@@ -149,6 +149,7 @@ IWICBitmapSource* ToDisplayPixels(IWICImagingFactory* wic, IWICBitmapFrameDecode
 DWORD BackdropTypeForEffect(WindowEffect effect) noexcept {
     switch (effect) {
     case WindowEffect::Acrylic: return DWMSBT_TRANSIENTWINDOW;
+    case WindowEffect::LiquidGlass: return DWMSBT_NONE;
     case WindowEffect::Mica:    return DWMSBT_MAINWINDOW;
     case WindowEffect::MicaAlt: return DWMSBT_TABBEDWINDOW;
     default:                    return DWMSBT_NONE;
@@ -359,6 +360,7 @@ const wchar_t* WindowEffectId(WindowEffect effect) noexcept {
     switch (effect) {
     case WindowEffect::Acrylic: return L"acrylic-material";
     case WindowEffect::Mica:    return L"mica";
+    case WindowEffect::LiquidGlass: return L"liquid-glass";
     case WindowEffect::MicaAlt: return L"mica-alt";
     default:                    return L"none";
     }
@@ -368,6 +370,7 @@ const wchar_t* WindowEffectLabel(WindowEffect effect) noexcept {
     switch (effect) {
     case WindowEffect::Acrylic: return L"\u4e9a\u514b\u529b";
     case WindowEffect::Mica:    return L"Mica";
+    case WindowEffect::LiquidGlass: return L"Liquid Glass";
     case WindowEffect::MicaAlt: return L"Mica Alt";
     default:                    return L"\u65e0";
     }
@@ -576,7 +579,7 @@ bool ApplyWindowEffect(HWND hwnd, WindowEffect effect, bool dark) noexcept {
 
     // Windows 11 system backdrops need a sheet-of-glass extension (-1); on Windows 10 a
     // 1 px bottom margin keeps DWM shadow & animations without extending a non-client top frame.
-    const MARGINS margins = win11_or_newer ? MARGINS{ -1 } : MARGINS{ 0, 0, 0, 1 };
+    const MARGINS margins = effect == WindowEffect::LiquidGlass ? MARGINS{} : win11_or_newer ? MARGINS{ -1 } : MARGINS{ 0, 0, 0, 1 };
     DwmExtendFrameIntoClientArea(hwnd, &margins);
     return WindowEffectUsesBackdrop(effect) && SUCCEEDED(hr);
 }
@@ -1270,6 +1273,9 @@ ID2D1Bitmap* WindowMaterial::EnsureSampled(ID2D1DeviceContext* dc, const D2D1_RE
 bool WindowMaterial::DrawBackdrop(ID2D1DeviceContext* dc, const D2D1_RECT_F& dest,
                                   WindowEffect effect, bool dark, const std::wstring& path) {
     if (!dc || path.empty() || effect == WindowEffect::None || IsHighContrast() || !compat::ModernWindows()) {
+        if (path.empty() || effect == WindowEffect::None || IsHighContrast() || !compat::ModernWindows()) {
+            ReleaseIfLoaded();
+        }
         return false;
     }
     ID2D1Bitmap* sampled = EnsureSampled(dc, dest, effect, dark, path);

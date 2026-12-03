@@ -33,6 +33,12 @@ void MainRenderer::DrawAddressSearchChrome(const WindowViewModel& vm, float w, c
     fluent::ControlState state{};
     state.focused = vm.address_searching;
     state.hovered = IsHovered(vm, HitTestResult::AddressSearch);
+    const D2D1_COLOR_F saved_text_bg = text_background_;
+    if (painter_.GlassMode()) {
+        const D2D1_COLOR_F field_fill = state.focused ? theme.fill_input_focus
+            : state.hovered ? theme.fill_input_hover : theme.fill_input;
+        text_background_ = BlendOver(field_fill, theme.bg);
+    }
     if (vm.address_searching) {
         const auto layout = AddressSearchLayoutFor(field);
         // The picker's box: Esc keycap while empty, the clear button once text is typed.
@@ -55,7 +61,7 @@ void MainRenderer::DrawAddressSearchChrome(const WindowViewModel& vm, float w, c
             },
             [&](const std::wstring& text, D2D1_RECT_F bounds, D2D1_COLOR_F color) {
                 MakeBrush(compositor_->Dc(), color, brText_);
-                DrawTextEndEllipsis(compositor_, compositor_->SmallFormat(), brText_.get(), text,
+                DrawGlassTextEndEllipsis(compositor_->SmallFormat(), brText_.get(), text,
                     bounds.left, bounds.top, std::max(0.0f, bounds.right - bounds.left), bounds.bottom - bounds.top);
             },
             [&](const std::wstring& text) { return MeasureTextWidth(compositor_->DwriteFactory(), compositor_->SmallFormat(), text); });
@@ -93,7 +99,7 @@ void MainRenderer::DrawAddressSearchChrome(const WindowViewModel& vm, float w, c
         MakeBrush(compositor_->Dc(),theme.text_secondary,brTextSecondary_);
         const float text_left=field.left+36*scale_;
         const float text_right=field.right-14*scale_-painter_.MeasureBadgeWidth(search.trailing_keycap);
-        DrawTextEndEllipsis(compositor_, EmbeddedPickerLayout() ? compositor_->FileNameFormat() : compositor_->TextFormat(),
+        DrawGlassTextEndEllipsis(EmbeddedPickerLayout() ? compositor_->FileNameFormat() : compositor_->TextFormat(),
             brTextSecondary_.get(),std::wstring(search.placeholder),text_left,field.top,
             std::max(0.0f,text_right-text_left),field.bottom-field.top);
     }
@@ -107,6 +113,7 @@ void MainRenderer::DrawAddressSearchChrome(const WindowViewModel& vm, float w, c
         if (brush.get()) compositor_->Dc()->DrawLine(D2D1::Point2F(right - width, field.bottom - scale_),
             D2D1::Point2F(right, field.bottom - scale_), brush.get(), 2.0f * scale_);
     }
+    text_background_ = saved_text_bg;
 }
 
 } // namespace pulse::ui

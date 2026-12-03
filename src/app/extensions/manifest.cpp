@@ -629,15 +629,79 @@ bool ParseThemeWallpaper(const json::Value& value, const std::string& at, Manife
     return true;
 }
 
+// material.glass: {style?, opacity?, thickness?, ior?, dispersion?, glare?, angle?, frost?, tint?}.
+bool ParseThemeGlass(const json::Value& value, const std::string& at, ManifestThemeGlass& out, std::string& error) {
+    if (!HasOnlyFields(value, {"style", "opacity", "thickness", "ior", "dispersion", "glare", "angle", "frost", "tint"})) {
+        error = at + "expected an object containing only style, opacity, thickness, ior, dispersion, glare, angle, frost and tint";
+        return false;
+    }
+    if (const auto* style = value.find("style")) {
+        const std::string& s = style->as_string();
+        if (s == "clear") out.style = ManifestGlassStyle::Clear;
+        else if (s == "balanced") out.style = ManifestGlassStyle::Balanced;
+        else if (s == "frosted") out.style = ManifestGlassStyle::Frosted;
+        else if (s == "prism") out.style = ManifestGlassStyle::Prism;
+        else {
+            error = at + "style must be clear, balanced, frosted or prism";
+            return false;
+        }
+    }
+    const auto read_int = [&](std::string_view key, int lo, int hi, std::optional<int>& dst) -> bool {
+        const auto* v = value.find(key);
+        if (!v) return true;
+        int64_t num = 0;
+        if (!v->get_int(num, lo, hi)) {
+            error = at + std::string(key) + " must be an integer in [" + std::to_string(lo) + ", " +
+                    std::to_string(hi) + "]";
+            return false;
+        }
+        dst = static_cast<int>(num);
+        return true;
+    };
+    if (!read_int("opacity", 0, 100, out.opacity) || !read_int("thickness", 6, 64, out.thickness) ||
+        !read_int("dispersion", 0, 50, out.dispersion) || !read_int("glare", 0, 120, out.glare) ||
+        !read_int("angle", -180, 180, out.angle) || !read_int("frost", 0, 100, out.frost))
+        return false;
+    if (const auto* ior = value.find("ior")) {
+        const double n = ior->as_number(0.0);
+        if (!ior->is_number() || !(n >= 1.05 && n <= 2.40)) {
+            error = at + "ior must be a number in [1.05, 2.40]";
+            return false;
+        }
+        out.ior = n;
+    }
+    if (const auto* tint = value.find("tint")) {
+        const auto color = [&](const json::Value& v, std::optional<uint32_t>& dst) {
+            uint32_t rgba = 0;
+            if (!v.is_string() || !ui::ParseThemeColor(v.as_string(), rgba)) return false;
+            dst = rgba;
+            return true;
+        };
+        bool ok = false;
+        if (tint->is_string()) {
+            ok = color(*tint, out.tint_light) && color(*tint, out.tint_dark);
+        } else if (HasOnlyFields(*tint, {"light", "dark"})) {
+            const auto* light = tint->find("light");
+            const auto* dark = tint->find("dark");
+            ok = (light || dark) && (!light || color(*light, out.tint_light)) && (!dark || color(*dark, out.tint_dark));
+        }
+        if (!ok) {
+            error = at + "tint must be #RRGGBB, #RRGGBBAA or {light?, dark?} of those";
+            return false;
+        }
+    }
+    return true;
+}
+
 bool ParseThemeMaterial(const json::Value& value, const std::string& at, ManifestThemeMaterial& out,
                         std::string& error) {
-    if (!HasOnlyFields(value, {"effect", "panelTransparency", "wallpaperBlur", "frameTransparency"})) {
-        error = at + "expected an object containing only effect, panelTransparency, wallpaperBlur and frameTransparency";
+    if (!HasOnlyFields(value, {"effect", "panelTransparency", "wallpaperBlur", "frameTransparency", "glass"})) {
+        error = at + "expected an object containing only effect, panelTransparency, wallpaperBlur, frameTransparency and glass";
         return false;
     }
     if (const auto* eff = value.find("effect")) {
         if (!eff->is_string()) {
-            error = at + "effect must be none, acrylic-material, mica or mica-alt";
+            error = at + "effect must be none, acrylic-material, mica, mica-alt or liquid-glass";
             return false;
         }
         const auto& s = eff->as_string();
@@ -645,8 +709,9 @@ bool ParseThemeMaterial(const json::Value& value, const std::string& at, Manifes
         else if (s == "acrylic-material") out.effect = ManifestMaterialEffect::Acrylic;
         else if (s == "mica") out.effect = ManifestMaterialEffect::Mica;
         else if (s == "mica-alt") out.effect = ManifestMaterialEffect::MicaAlt;
+        else if (s == "liquid-glass") out.effect = ManifestMaterialEffect::LiquidGlass;
         else {
-            error = at + "effect must be none, acrylic-material, mica or mica-alt";
+            error = at + "effect must be none, acrylic-material, mica, mica-alt or liquid-glass";
             return false;
         }
     }
@@ -662,6 +727,8 @@ bool ParseThemeMaterial(const json::Value& value, const std::string& at, Manifes
         dst = static_cast<int>(num);
         return true;
     };
+    if (const auto* glass = value.find("glass"); glass && !ParseThemeGlass(*glass, at + "glass: ", out.glass, error))
+        return false;
     return read_int("panelTransparency", 0, 90, out.panel_transparency) &&
            read_int("wallpaperBlur", 0, 40, out.wallpaper_blur) &&
            read_int("frameTransparency", 0, 100, out.frame_transparency);

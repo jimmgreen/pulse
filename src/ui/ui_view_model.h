@@ -3,6 +3,7 @@
 // app headers can name them without the renderer class: edits to MainRenderer
 // then rebuild only the sources that call it.
 #pragma once
+#include "window_glass_settings.h"
 #include "../index/content_result_store.h"
 #include "window_material.h"
 #include "fluent_components.h"
@@ -1465,6 +1466,7 @@ struct WindowViewModel {
     bool maximized = false;
     bool dark = false;
     bool backdrop_enabled = false;
+    WindowGlassSettings window_glass;
     WindowEffect window_effect = WindowEffect::MicaAlt;
     std::wstring background_image;
     int wallpaper_look = 50; // interface transparency 0..90 (AppPrefs::wallpaper_look)

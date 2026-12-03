@@ -2,6 +2,7 @@
 #include "../common/windows_compat.h"
 #include "ui_renderer.h"
 #include "ui_renderer_internal.h"
+#include "window_glass_theme.h"
 #include "store_icons.h"
 #include "ui_layout_icons.h"
 #include "../common/localization.h"
@@ -37,25 +38,94 @@ fluent::ScrollbarSpec SettingsScrollbar(const SettingsLayout& lay, float scale, 
 }
 } // namespace
 
-void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme) {
+void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& base_theme) {
     ID2D1DeviceContext* dc = compositor_->Dc();
     const SettingsLayout lay = MakeSettingsLayout(vm, rect, scale_, title_bar_height_,
                                                   status_height_, &painter_);
-    D2D1_COLOR_F nav_bg = theme.tab_bg;
-    if (vm.backdrop_enabled) {
-        // Follows 侧边栏与标题栏: as before at 10, solid at 0, gone at 100.
-        nav_bg.a = vm.dark ? 0.62f : 0.70f;
-        const int v = std::clamp(vm.frame_transparency, 0, 100);
-        nav_bg.a = v <= 10 ? nav_bg.a + (1.0f - nav_bg.a) * static_cast<float>(10 - v) / 10.0f
-                           : nav_bg.a * static_cast<float>(100 - v) / 90.0f;
+    const bool glass_mode = glass_backdrop_active_ && !IsHighContrast();
+    // In Liquid Glass mode, the Settings left nav sits directly on the unified
+    // ultra-clear L0 shell (using 12 vertical bands for split-backdrop legibility),
+    // while the settings content pane uses preset-adaptive L2 crystal glass.
+    constexpr int kNavBands = 12;
+    struct NavBand {
+        Theme theme{};
+        float veil = 0.0f;
+        bool dark = false;
+    };
+    std::array<NavBand, kNavBands> nav_bands{};
+    const bool nav_per_band = glass_mode && lay.nav.bottom > lay.nav.top + 8.0f;
+    Theme nav_theme = base_theme;
+    Theme content_theme = base_theme;
+    float nav_veil = 0.0f;
+    float content_veil = 0.0f;
+    if (glass_mode) {
+        const auto nav_m = glass_luma_grid_.SampleZonePx(
+            lay.nav, rect, vm.dark, GlassZoneId::SidebarCard);
+        nav_theme = MakeGlassZoneTheme(base_theme, nav_m, true, GlassZoneRole::Chrome);
+        nav_veil = nav_m.recommended_veil_alpha;
+        if (nav_per_band) {
+            const float bh = (lay.nav.bottom - lay.nav.top) / static_cast<float>(kNavBands);
+            for (int b = 0; b < kNavBands; ++b) {
+                const D2D1_RECT_F brc = D2D1::RectF(
+                    lay.nav.left, lay.nav.top + static_cast<float>(b) * bh,
+                    lay.nav.right, lay.nav.top + static_cast<float>(b + 1) * bh);
+                const auto bm = glass_luma_grid_.SampleZonePx(
+                    brc, rect, vm.dark, static_cast<int>(GlassZoneId::CustomBase) + 16 + b);
+                auto& bd = nav_bands[static_cast<size_t>(b)];
+                bd.theme = MakeGlassZoneTheme(base_theme, bm, true, GlassZoneRole::Chrome);
+                bd.veil = bm.recommended_veil_alpha;
+                bd.dark = bm.light_ink;
+            }
+        }
+        const auto content_m = glass_luma_grid_.SampleZonePx(
+            lay.content, rect, vm.dark, GlassZoneId::SettingsPage);
+        content_theme = MakeGlassZoneTheme(base_theme, content_m, true, GlassZoneRole::SettingsPage);
+        content_veil = content_m.recommended_veil_alpha;
+        ApplyZoneSurface(nav_theme, true, nav_veil);
     }
-    MakeBrush(dc, nav_bg, brFillHover_);
-    FillRect(dc, brFillHover_.get(), lay.nav.left, lay.nav.top,
-             lay.nav.right - lay.nav.left, lay.nav.bottom - lay.nav.top);
-    FillRect(dc, brStrokeDivider_.get(), lay.nav.right - 1.0f, lay.nav.top, 1.0f,
-             lay.nav.bottom - lay.nav.top);
+    struct SettingsZoneRestore {
+        MainRenderer* self;
+        const Theme* restore;
+        bool active;
+        ~SettingsZoneRestore() {
+            if (active) self->ApplyZoneSurface(*restore, false, 0.0f);
+        }
+    } settings_zone_restore{this, &base_theme, glass_mode};
+
+    bool nav_dark = ThemeIsDark(nav_theme);
+    const bool dark_ui = ThemeIsDark(content_theme);
+    if (!glass_mode) {
+        D2D1_COLOR_F nav_bg = nav_theme.tab_bg;
+        if (vm.backdrop_enabled) {
+            // Follows 侧边栏与标题栏: as before at 10, solid at 0, gone at 100.
+            nav_bg.a = nav_dark ? 0.62f : 0.70f;
+            const int v = std::clamp(vm.frame_transparency, 0, 100);
+            nav_bg.a = v <= 10 ? nav_bg.a + (1.0f - nav_bg.a) * static_cast<float>(10 - v) / 10.0f
+                               : nav_bg.a * static_cast<float>(100 - v) / 90.0f;
+        }
+        MakeBrush(dc, nav_bg, brFillHover_);
+        FillRect(dc, brFillHover_.get(), lay.nav.left, lay.nav.top,
+                 lay.nav.right - lay.nav.left, lay.nav.bottom - lay.nav.top);
+        FillRect(dc, brStrokeDivider_.get(), lay.nav.right - 1.0f, lay.nav.top, 1.0f,
+                 lay.nav.bottom - lay.nav.top);
+    }
+    Theme theme = nav_theme;
+    int active_nav_band = -1;
+    auto apply_nav_band = [&](const D2D1_RECT_F& item_rc) {
+        if (!nav_per_band) return;
+        const float cy = (item_rc.top + item_rc.bottom) * 0.5f;
+        const float t = std::clamp((cy - lay.nav.top) / (std::max)(1.0f, lay.nav.bottom - lay.nav.top), 0.0f, 0.9999f);
+        const int b = std::clamp(static_cast<int>(t * static_cast<float>(kNavBands)), 0, kNavBands - 1);
+        if (b == active_nav_band) return;
+        active_nav_band = b;
+        const auto& bd = nav_bands[static_cast<size_t>(b)];
+        theme = bd.theme;
+        nav_dark = bd.dark;
+        ApplyZoneSurface(theme, true, bd.veil);
+    };
 
     const bool compact_nav = lay.nav.right - lay.nav.left < 100*scale_;
+    apply_nav_band(lay.search_box);
     const auto search_hint = l10n::Get(l10n::StringId::SettingsFind);
     fluent::TextFieldSpec search;
     search.bounds = lay.search_box;
@@ -79,13 +149,17 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         MakeBrush(dc, theme.accent, brAccent_);
         dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(lay.search_box.right-7*scale_, lay.search_box.top+7*scale_), 3*scale_, 3*scale_), brAccent_.get());
     }
+    apply_nav_band(lay.nav_row[3]);
     MakeBrush(dc, theme.stroke_divider, brStrokeDivider_);
     FillRect(dc, brStrokeDivider_.get(), lay.nav.left+16*scale_, lay.nav_row[3].top-12*scale_,
         lay.nav.right-lay.nav.left-32*scale_, 1);
     // A low window lists 关于 with the other rows; the version line gives way.
-    if (!compact_nav && lay.nav_row[3].bottom + 4*scale_ <= lay.nav.bottom-40*scale_) painter_.DrawText(L"Pulse " + vm.settings_version,
-        D2D1::RectF(lay.nav.left+20*scale_,lay.nav.bottom-40*scale_,lay.nav.right-12*scale_,lay.nav.bottom-16*scale_),
-        compositor_->SmallFormat(),theme.text_secondary);
+    if (!compact_nav && lay.nav_row[3].bottom + 4*scale_ <= lay.nav.bottom-40*scale_) {
+        const D2D1_RECT_F ver_rc = D2D1::RectF(lay.nav.left+20*scale_,lay.nav.bottom-40*scale_,lay.nav.right-12*scale_,lay.nav.bottom-16*scale_);
+        apply_nav_band(ver_rc);
+        painter_.DrawText(L"Pulse " + vm.settings_version, ver_rc,
+            compositor_->SmallFormat(),theme.text_secondary);
+    }
 
     static constexpr pulse::l10n::StringId kNav[] = {
         pulse::l10n::StringId::SettingsGeneral,
@@ -143,10 +217,15 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         static_assert(std::size(kGroups) == kSettingsNavGroups);
         for (int g = 0; g < kSettingsNavGroups; ++g) {
             const auto& head = lay.nav_group_label[g];
-            if (head.bottom > head.top)
+            if (head.bottom > head.top) {
+                apply_nav_band(head);
                 painter_.DrawText(pulse::l10n::Get(kGroups[g]), head, compositor_->SmallFormat(), theme.text_secondary);
+            }
             const auto& sep = lay.nav_separator[g];
-            if (sep.right > sep.left) FillRect(dc, brStrokeDivider_.get(), sep.left, sep.top, sep.right - sep.left, 1);
+            if (sep.right > sep.left) {
+                apply_nav_band(sep);
+                FillRect(dc, brStrokeDivider_.get(), sep.left, sep.top, sep.right - sep.left, 1);
+            }
         }
     }
     // Sub-pages keep their parent selected: 系统右键菜单 (6) under 右键菜单,
@@ -165,6 +244,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         if (hovered_row >= 0) {
             const D2D1_RECT_F rc = settings_nav_hover_.Update(
                 1, hovered_row, lay.nav_row[hovered_row], motion_frame_, now, 120);
+            apply_nav_band(rc);
             MakeBrush(dc, theme.fill_hover, brFillSelected_);
             FillRoundedRect(dc, brFillSelected_.get(), rc.left, rc.top,
                             rc.right - rc.left, rc.bottom - rc.top, 6.0f * scale_);
@@ -173,9 +253,13 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             lay.nav_row[nav_page].bottom > lay.nav_row[nav_page].top) {
             const D2D1_RECT_F rc = settings_nav_pill_.Update(
                 1, nav_page, lay.nav_row[nav_page], motion_frame_, now, 200);
+            apply_nav_band(rc);
             MakeBrush(dc, theme.fill_selected, brFillSelected_);
             FillRoundedRect(dc, brFillSelected_.get(), rc.left, rc.top,
                             rc.right - rc.left, rc.bottom - rc.top, 6.0f * scale_);
+            if (glass_mode) {
+                DrawGlassCapsuleSpecularRim(dc, rc, 6.0f * scale_, scale_, nav_dark, false);
+            }
             MakeBrush(dc, theme.accent, brFillSelected_);
             const float bar_h = (std::min)(20.0f * scale_, (rc.bottom - rc.top) * 0.45f);
             FillRoundedRect(dc, brFillSelected_.get(), rc.left, (rc.top + rc.bottom - bar_h) * 0.5f, 3*scale_, bar_h, 1.5f*scale_);
@@ -188,6 +272,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         const bool active = nav_page == i;
         const auto& rc = lay.nav_row[i];
         if (rc.bottom <= rc.top || rc.right <= rc.left) continue;
+        apply_nav_band(rc);
         const bool matched = vm.settings_search_query.empty() || std::any_of(vm.settings_search_results.begin(), vm.settings_search_results.end(), [i](const auto& result) {
             const int mapped = result.page == 6 ? 2 : (result.page == kSettingsPageAi || result.page == kSettingsPageNativeExtensions) ? 8 : result.page;
             return mapped == i;
@@ -212,7 +297,8 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             case 3: g = UilG(CI::Info); break;
             default: break;
             }
-            const auto color = !matched ? theme.text_disabled : active ? theme.accent : theme.text_secondary;
+            const auto active_accent = glass_mode ? GlassAccentInk(theme.accent, nav_dark) : theme.accent;
+            const auto color = !matched ? theme.text_disabled : active ? active_accent : theme.text_secondary;
             if (g.s[0]) {
                 const float cx = rc.left + (compact_nav ? 13.0f : 12.0f) * scale_ + 11.0f * scale_, cy = (rc.top + rc.bottom) * 0.5f;
                 DrawUilIcon(g.s[1], D2D1::RectF(cx - 9.0f * scale_, cy - 9.0f * scale_, cx + 9.0f * scale_, cy + 9.0f * scale_), color, color);
@@ -242,7 +328,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                 ? D2D1::RectF(rc.left + 26.0f * scale_, rc.top + 4.0f * scale_, rc.left + 26.0f * scale_ + bw, rc.top + 20.0f * scale_)
                 : D2D1::RectF(rc.right - 10.0f * scale_ - bw, mid - 9.0f * scale_, rc.right - 10.0f * scale_, mid + 9.0f * scale_);
             painter_.FillRoundedRect(badge, (badge.bottom - badge.top) * 0.5f, i == 8 ? theme.accent
-                                     : vm.dark ? D2D1::ColorF(0xE6716B) : D2D1::ColorF(0xC2413A));
+                                     : nav_dark ? D2D1::ColorF(0xE6716B) : D2D1::ColorF(0xC2413A));
             painter_.DrawText(count, badge, compositor_->SmallFormat(), D2D1::ColorF(0xFFFFFF),
                               fluent::HorizontalAlignment::Center);
         }
@@ -258,6 +344,10 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             spec.kind = fluent::BadgeKind::Accent;
             painter_.DrawBadge(spec);
         }
+    }
+    if (glass_mode) {
+        theme = content_theme;
+        ApplyZoneSurface(theme, true, content_veil);
     }
 
     if (!vm.settings_search_query.empty()) {
@@ -365,7 +455,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             MakeBrush(dc, theme.fill_hover, brFillHover_);
             FillRoundedRect(dc, brFillHover_.get(), crumb.left, crumb.top, crumb.right - crumb.left, crumb.bottom - crumb.top, 5*scale_);
         }
-        const D2D1_COLOR_F link = vm.dark ? MixColor(theme.accent, HexColor(0xFFFFFF), 0.3f) : theme.accent;
+        const D2D1_COLOR_F link = dark_ui ? GlassAccentInk(theme.accent, true) : theme.accent;
         DrawStoreIcon(dc, StoreIcon::ChevronLeft, D2D1::RectF(crumb.left + 4*scale_, crumb.top + 6*scale_, crumb.left + 18*scale_, crumb.bottom - 6*scale_), link);
         painter_.DrawText(l10n::Get(l10n::StringId::StoreTitle), D2D1::RectF(crumb.left + 22*scale_, crumb.top, crumb.right, crumb.bottom),
                           compositor_->TextFormat(), link);
@@ -1020,7 +1110,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                     D2D1::RoundedRect(D2D1::RectF(card.left + 1.0f, card.top + 1.0f, card.right - 1.0f, card.bottom - 1.0f),
                                       7.0f * scale_, 7.0f * scale_), &clip);
                 if (clip.get()) dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), clip.get()), nullptr);
-                MakeBrush(dc, WithAlpha(theme.text, vm.dark ? 0.035f : 0.024f), brFillHover_);
+                MakeBrush(dc, WithAlpha(theme.text, dark_ui ? 0.045f : 0.028f), brFillHover_);
                 dc->FillRectangle(D2D1::RectF(card.left, reset.top, card.right, card.bottom), brFillHover_.get());
                 if (clip.get()) dc->PopLayer();
             }
@@ -1187,7 +1277,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
                     fluent::BadgeSpec spec{};
                     spec.bounds = D2D1::RectF(x, y, x + bw, y + badge_h);
                     spec.text = label;
-                    StyleReleaseBadge(spec, tag, vm.dark, painter_.HighContrast());
+                    StyleReleaseBadge(spec, tag, dark_ui, painter_.HighContrast());
                     painter_.DrawBadge(spec);
                     return bw;
                 };

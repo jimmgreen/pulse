@@ -44,9 +44,12 @@ std::wstring ThemeCardDetail(const InstalledTheme& installed) {
     std::wstring text = l10n::Get(theme.base == extensions::ManifestThemeBase::Dark    ? Sid::SettingsThemeDark
                                 : theme.base == extensions::ManifestThemeBase::Light ? Sid::SettingsThemeLight
                                                                                      : Sid::ThemeFlyBothLooks);
-    if (theme.material.effect && *theme.material.effect != extensions::ManifestMaterialEffect::None)
-        text += L" · " + l10n::Get(*theme.material.effect == extensions::ManifestMaterialEffect::Acrylic ? Sid::ThemeFlyAcrylic
-                                                                                                       : Sid::ThemeFlyMica);
+    if (theme.material.effect && *theme.material.effect != extensions::ManifestMaterialEffect::None) {
+        const auto effect = *theme.material.effect;
+        text += L" · " + l10n::Get(effect == extensions::ManifestMaterialEffect::Acrylic       ? Sid::ThemeFlyAcrylic
+                                   : effect == extensions::ManifestMaterialEffect::LiquidGlass ? Sid::EffectLiquidGlass
+                                                                                               : Sid::ThemeFlyMica);
+    }
     if (!PackageNameRepeatsTheme(installed)) text += L" · " + installed.package_name;
     return text;
 }

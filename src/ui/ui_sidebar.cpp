@@ -7,6 +7,7 @@
 #define PULSE_SIDEBAR_MARK(label) ((void)0)
 #endif
 #include "ui_renderer_internal.h"
+#include "window_glass_theme.h"
 #include "high_contrast_state.h"
 #include "snack_style.h"
 #include "../common/localization.h"
@@ -243,11 +244,22 @@ void MainRenderer::DrawSidebarPeek(const WindowViewModel& vm, const D2D1_RECT_F&
         : D2D1::RectF(gap, sb.top - 2.0f * scale_, sb.right, (std::max)(sb.bottom, sb.top));
     // Soft Gaussian elevation, lighter than a menu: the card is wide and tall,
     // so the mockup's 40 px key shadow read as a heavy smudge along the list.
+    const bool dark_ui = ThemeIsDark(theme);
+    const bool glass_mode = glass_backdrop_active_ && !IsHighContrast();
+    if (glass_mode) {
+        const auto m = glass_luma_grid_.SampleZonePx(card, rect, vm.dark, GlassZoneId::SidebarCard, 0.34f, 0.68f);
+        DrawGlassOverlayCard(dc, card, theme.radius_flyout, scale_, m, true, true);
+        const Theme peek_theme = MakeGlassZoneTheme(glass_base_theme_, m, true, GlassZoneRole::SidebarCard);
+        ApplyZoneSurface(peek_theme, true, m.recommended_veil_alpha);
+        DrawSidebar(vm, rect, peek_theme);
+        ApplyZoneSurface(theme, false, 0.0f);
+        return;
+    }
     if (!IsHighContrast()) {
         DrawElevationShadow(dc, card, r, 9.0f * scale_, 4.0f * scale_,
-                            vm.dark ? D2D1::ColorF(0x000000, 0.34f) : D2D1::ColorF(0x303B50, 0.10f));
+                            dark_ui ? D2D1::ColorF(0x000000, 0.34f) : D2D1::ColorF(0x303B50, 0.10f));
         DrawElevationShadow(dc, card, r, 1.0f * scale_, 0.5f * scale_,
-                            vm.dark ? D2D1::ColorF(0x000000, 0.28f) : D2D1::ColorF(0x303B50, 0.07f));
+                            dark_ui ? D2D1::ColorF(0x000000, 0.28f) : D2D1::ColorF(0x303B50, 0.07f));
     }
     MakeBrush(dc, BlendOver(theme.surface_flyout, theme.bg), brFillSelected_);
     FillRoundedRect(dc, brFillSelected_.get(), card.left, card.top,
@@ -350,7 +362,7 @@ void MainRenderer::DrawSidebar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     if (mix > 0.0f) DrawSidebarPass(vm, rect, theme, true, 1.0f, mix);
 }
 
-void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme,
+void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& in_theme,
                                    bool rail_pass, float glide, float opacity) {
     ID2D1DeviceContext* dc = compositor_->Dc();
     D2D1_RECT_F sb = SidebarRect(rect.right, rect.bottom);
@@ -409,6 +421,67 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
     LayoutSidebar(vm, sb, scale_, slots, nullptr, &favorites);
     PULSE_SIDEBAR_MARK("sidebar_layout_end");
     const bool compact = SidebarRailLayout(w, scale_);
+    const bool glass_mode = painter_.GlassMode();
+    Theme theme = in_theme;
+    bool dark_ui = ThemeIsDark(theme);
+    D2D1_COLOR_F accent_fg = glass_mode ? GlassAccentInk(theme.accent, dark_ui) : theme.accent;
+    const float saved_glass_veil = painter_.GlassVeilAlpha();
+
+    // Card-less docked sidebar sits directly on the ultra-clear L0 liquid glass
+    // shell: sample 12 deterministic vertical bands (1:1 with the 16x16 luma grid
+    // vertical resolution) so every section header, quick-access row, workspace
+    // card, tag row, and badge matches the exact backdrop brightness behind it
+    // with rock-steady temporal hysteresis while scrolling or moving.
+    constexpr int kSidebarBands = 12;
+    struct SidebarBand {
+        Theme theme{};
+        float veil = 0.0f;
+        bool dark = false;
+        D2D1_COLOR_F accent{};
+    };
+    std::array<SidebarBand, kSidebarBands> bands{};
+    const bool per_band_glass = glass_mode && !IsHighContrast() && !SidebarPeekVisible(rect.right) &&
+                                frame_rect_.right > frame_rect_.left && frame_rect_.bottom > frame_rect_.top &&
+                                sb.bottom > sb.top + 8.0f;
+    if (per_band_glass) {
+        const float band_h = (sb.bottom - sb.top) / static_cast<float>(kSidebarBands);
+        for (int b = 0; b < kSidebarBands; ++b) {
+            const D2D1_RECT_F brc = D2D1::RectF(
+                sb.left, sb.top + static_cast<float>(b) * band_h,
+                sb.right, sb.top + static_cast<float>(b + 1) * band_h);
+            const auto bm = glass_luma_grid_.SampleZonePx(
+                brc, frame_rect_, vm.dark, static_cast<int>(GlassZoneId::CustomBase) + 16 + b);
+            auto& bd = bands[static_cast<size_t>(b)];
+            bd.theme = MakeGlassZoneTheme(glass_base_theme_, bm, true, GlassZoneRole::Chrome);
+            bd.veil = bm.recommended_veil_alpha;
+            bd.dark = bm.light_ink;
+            bd.accent = GlassAccentInk(bd.theme.accent, bd.dark);
+        }
+    }
+    int active_band = -1;
+    auto apply_band = [&](const D2D1_RECT_F& item_rc) {
+        if (!per_band_glass) return;
+        const float cy = (item_rc.top + item_rc.bottom) * 0.5f;
+        const float t = std::clamp((cy - sb.top) / (std::max)(1.0f, sb.bottom - sb.top), 0.0f, 0.9999f);
+        const int b = std::clamp(static_cast<int>(t * static_cast<float>(kSidebarBands)), 0, kSidebarBands - 1);
+        if (b == active_band) return;
+        active_band = b;
+        const auto& bd = bands[static_cast<size_t>(b)];
+        theme = bd.theme;
+        dark_ui = bd.dark;
+        accent_fg = bd.accent;
+        ApplyZoneSurface(theme, true, bd.veil);
+    };
+    struct SidebarBandRestore {
+        MainRenderer* self;
+        const Theme* base;
+        float veil;
+        bool active;
+        ~SidebarBandRestore() {
+            if (active) self->ApplyZoneSurface(*base, true, veil);
+        }
+    } sidebar_band_restore{this, &in_theme, saved_glass_veil, per_band_glass};
+
     painter_.BeginFrame(theme, IsHighContrast());
     // The scrolled rows end above the tray's gap: a row half past the edge is
     // cut there (as at the top), the tray itself drawn outside this clip.
@@ -596,8 +669,9 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
         const float pad = 2.0f * scale_;
         const D2D1_RECT_F box = D2D1::RectF((std::max)(sb.left + 2.0f * scale_, left - pad),
             top - pad, (std::min)(sb.right - 2.0f * scale_, right + pad), bottom + pad);
+        apply_band(box);
         const float r = theme.radius_flyout * scale_;
-        MakeBrush(dc, WithAlpha(theme.accent, vm.dark ? 0.14f : 0.08f), brFillHover_);
+        MakeBrush(dc, WithAlpha(theme.accent, dark_ui ? 0.14f : 0.08f), brFillHover_);
         FillRoundedRect(dc, brFillHover_.get(), box.left, box.top,
                         box.right - box.left, box.bottom - box.top, r);
         ComPtr<ID2D1StrokeStyle> dash;
@@ -628,18 +702,20 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
         const float pad = (compact ? 2.0f : 4.0f) * scale_;
         const D2D1_RECT_F well = D2D1::RectF((std::max)(sb.left + 2.0f * scale_, left - pad),
             top - pad, (std::min)(sb.right - 2.0f * scale_, right + pad), bottom + pad);
+        apply_band(well);
         const float r = theme.radius_flyout * scale_;
-        MakeBrush(dc, vm.dark ? D2D1_COLOR_F{1.0f, 1.0f, 1.0f, 0.045f}
+        MakeBrush(dc, dark_ui ? D2D1_COLOR_F{1.0f, 1.0f, 1.0f, 0.045f}
                               : D2D1_COLOR_F{0.0f, 0.0f, 0.0f, 0.035f}, brFillHover_);
         FillRoundedRect(dc, brFillHover_.get(), well.left, well.top,
                         well.right - well.left, well.bottom - well.top, r);
-        MakeBrush(dc, vm.dark ? D2D1_COLOR_F{1.0f, 1.0f, 1.0f, 0.06f}
+        MakeBrush(dc, dark_ui ? D2D1_COLOR_F{1.0f, 1.0f, 1.0f, 0.06f}
                               : D2D1_COLOR_F{0.0f, 0.0f, 0.0f, 0.05f}, brStrokeDivider_);
         dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(well.left + 0.5f, well.top + 0.5f,
             well.right - 0.5f, well.bottom - 0.5f), r, r), brStrokeDivider_.get(), 1.0f);
         break;
     }
     if (!rail_pass && sm.hover_alpha > 0.0f) {
+        apply_band(sm.hover_rect);
         D2D1_COLOR_F fill = theme.fill_hover;
         fill.a *= sm.hover_alpha;
         painter_.FillRoundedRect(sm.hover_rect, sm.hover_radius, fill);
@@ -656,17 +732,22 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
         const D2D1_RECT_F trail = lead;
         const D2D1_RECT_F pill = StretchPill(lead, trail, scale_);
         if (sm.lead.Active(motion_now_)) sidebar_moving = true;
+        apply_band(pill);
         const float radius = (std::min)((compact ? theme.radius_control : theme.radius_flyout) * scale_,
                                         SidebarRowCornerCap(slot.rc));
         // Same fills the static rows use (Painter::DrawSidebarItem / rail).
         D2D1_COLOR_F fill = theme.fill_selected;
-        if (!compact) {
-            fill = vm.dark ? D2D1_COLOR_F{1.0f, 1.0f, 1.0f, 26.0f / 255.0f}
+        if (!compact && !glass_mode) {
+            fill = dark_ui ? D2D1_COLOR_F{1.0f, 1.0f, 1.0f, 26.0f / 255.0f}
                            : D2D1_COLOR_F{0.0f, 0.0f, 0.0f, 20.0f / 255.0f};
         }
         MakeBrush(dc, fill, brFillSelected_);
         FillRoundedRect(dc, brFillSelected_.get(), pill.left, pill.top,
                         pill.right - pill.left, pill.bottom - pill.top, radius);
+        if (glass_mode && !compact) {
+            painter_.StrokeRoundedRect(pill, radius, WithAlpha(accent_fg, dark_ui ? 0.30f : 0.24f), 1.0f);
+            DrawGlassCapsuleSpecularRim(dc, pill, radius, scale_, dark_ui, false);
+        }
         if (compact) {
             // Rail: an accent bar at the pill's left edge marks the current place.
             const float bar_h = (std::min)(16.0f * scale_, pill.bottom - pill.top - 8.0f * scale_);
@@ -743,7 +824,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             if (bare.starts_with(L"\\\\?\\") && !unc) bare.remove_prefix(4);
             if (item.is_drive && bare.size() >= 2 && bare[1] == L':') {
                 const D2D1_RECT_F tile = centered(30.0f * scale_, 23.0f * scale_);
-                const D2D1_COLOR_F fill = vm.dark ? D2D1_COLOR_F{1.0f, 1.0f, 1.0f, 0.09f}
+                const D2D1_COLOR_F fill = dark_ui ? D2D1_COLOR_F{1.0f, 1.0f, 1.0f, 0.09f}
                                                   : D2D1_COLOR_F{0.0f, 0.0f, 0.0f, 0.065f};
                 painter_.FillRoundedRect(tile, 5.0f * scale_, fill);
                 wchar_t letter = bare[0];
@@ -756,7 +837,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                     const D2D1_RECT_F track = D2D1::RectF(tile.left + 4.0f * scale_, tile.bottom - 6.0f * scale_,
                                                           tile.right - 4.0f * scale_, tile.bottom - 3.0f * scale_);
                     painter_.FillRoundedRect(track, 1.5f * scale_,
-                        vm.dark ? D2D1_COLOR_F{1.0f, 1.0f, 1.0f, 0.16f} : D2D1_COLOR_F{0.0f, 0.0f, 0.0f, 0.13f});
+                        dark_ui ? D2D1_COLOR_F{1.0f, 1.0f, 1.0f, 0.16f} : D2D1_COLOR_F{0.0f, 0.0f, 0.0f, 0.13f});
                     const float ratio = std::clamp(item.used_ratio, 0.0f, 1.0f);
                     if (ratio > 0.0f) {
                         D2D1_RECT_F used = track;
@@ -805,7 +886,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                 }
                 if (abbr.empty()) abbr = item.label.substr(0, IS_HIGH_SURROGATE(item.label[0]) ? 2 : 1);
                 const D2D1_RECT_F tile = centered(30.0f * scale_, 23.0f * scale_);
-                const D2D1_COLOR_F ink = HexColor(vm.dark ? 0x6AA8F0 : 0x2F74C9);
+                const D2D1_COLOR_F ink = HexColor(dark_ui ? 0x6AA8F0 : 0x2F74C9);
                 painter_.StrokeRoundedRect(D2D1::RectF(tile.left + 0.5f, tile.top + 0.5f, tile.right - 0.5f, tile.bottom - 0.5f),
                                            5.0f * scale_, ink, 1.3f * scale_);
                 painter_.DrawText(abbr, tile, compositor_->SmallFormat(), ink, fluent::HorizontalAlignment::Center);
@@ -823,6 +904,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             return false;
         };
         for (const auto& slot : slots) {
+            apply_band(slot.rc);
             if (slot.kind == SidebarSlot::TrayPanel) {
                 MakeBrush(dc, vm.tray_drop ? theme.fill_selected : theme.surface_flyout, brFillHover_);
                 FillRoundedRect(dc, brFillHover_.get(), slot.rc.left, slot.rc.top,
@@ -984,8 +1066,9 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                         const float chip_w = hidden_rows > 9 ? d * 1.45f : d;
                         const D2D1_RECT_F b = D2D1::RectF(rail_rc.right - chip_w * 0.4f, rail_rc.top - d * 0.45f,
                                                           rail_rc.right + chip_w * 0.6f, rail_rc.top + d * 0.55f);
-                        const D2D1_COLOR_F chip = vm.dark ? D2D1_COLOR_F{0.24f, 0.25f, 0.25f, 1.0f}
-                                                          : D2D1_COLOR_F{0.88f, 0.89f, 0.87f, 1.0f};
+                        const D2D1_COLOR_F chip = glass_mode ? theme.fill_input
+                                                          : dark_ui ? D2D1_COLOR_F{0.24f, 0.25f, 0.25f, 1.0f}
+                                                                    : D2D1_COLOR_F{0.88f, 0.89f, 0.87f, 1.0f};
                         painter_.FillRoundedRect(b, d * 0.5f, chip);
                         painter_.DrawText(num, b, compositor_->SmallFormat(), theme.text_secondary,
                                           fluent::HorizontalAlignment::Center, chip);
@@ -1236,6 +1319,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             }
         }
         if (slot.kind == SidebarSlot::Header) {
+            apply_band(slot.rc);
             fluent::SidebarSectionHeaderSpec header;
             header.bounds = slot.rc;
             std::wstring workspace_header;
@@ -1297,43 +1381,84 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                                     slot.rc.right - 28.0f * scale_, slot.rc.bottom - 3.0f * scale_),
                         4.0f * scale_, theme.fill_hover);
                 }
+                const D2D1_COLOR_F header_icon_ink =
+                    (glass_mode && painter_.GlassVeilAlpha() < 0.36f)
+                        ? (dark_ui ? HexColor(0xFFFFFF, 0.98f) : HexColor(0x06090F, 0.96f))
+                        : theme.text_secondary;
                 const D2D1_COLOR_F pin_col = (vm.sidebar[slot.group].pin_active || pin_hot) && !IsHighContrast()
-                    ? theme.accent : theme.text_secondary;
+                    ? theme.accent : header_icon_ink;
                 DrawIconText(slot.rc.right - 52.0f * scale_, slot.rc.top,
                     24.0f * scale_, slot.rc.bottom - slot.rc.top,
                     vm.sidebar[slot.group].pin_active ? L"\xE840" : L"\xE718", L"P", pin_col, 0.72f);
             } else if (vm.sidebar[slot.group].add_action != SidebarAddAction::None) {
+                const D2D1_COLOR_F add_ink =
+                    (glass_mode && painter_.GlassVeilAlpha() < 0.36f)
+                        ? (dark_ui ? HexColor(0xFFFFFF, 0.98f) : HexColor(0x06090F, 0.96f))
+                        : theme.text_secondary;
                 DrawIconText(slot.rc.right - 52.0f * scale_, slot.rc.top,
                     24.0f * scale_, slot.rc.bottom - slot.rc.top,
-                    kIconAdd, L"+", theme.text_secondary, 0.72f);
+                    kIconAdd, L"+", add_ink, 0.72f);
             }
             continue;
         }
         if (slot.kind == SidebarSlot::TrayPanel) {
-            // Shelf redesign: strip / drop / shelf.
+            // Shelf redesign: strip / drop / shelf. Sample the tray's own local
+            // rect on the L0 shell so 暂存区 always matches the exact backdrop
+            // directly behind it (even over split dark+gold bottoms).
             pop_content();
+            if (per_band_glass) {
+                const auto tm = glass_luma_grid_.SampleZonePx(
+                    slot.rc, frame_rect_, vm.dark, static_cast<int>(GlassZoneId::CustomBase) + 8);
+                theme = MakeGlassZoneTheme(glass_base_theme_, tm, true, GlassZoneRole::Chrome);
+                dark_ui = tm.light_ink;
+                accent_fg = GlassAccentInk(theme.accent, dark_ui);
+                active_band = -1;
+                ApplyZoneSurface(theme, true, tm.recommended_veil_alpha);
+            }
             DrawTrayShelf(vm, slot.rc, theme);
             push_content();
             continue;
         }
         if (slot.kind == SidebarSlot::TrayRelease) continue;
+        apply_band(slot.rc);
         if (slot.group < 0 || slot.item < 0) continue;
 
         const auto& item = vm.sidebar[slot.group].items[slot.item];
         if (item.workspace_empty && !compact) {
-            painter_.StrokeRoundedRect(slot.rc, 8.0f * scale_, theme.stroke_card);
+            if (glass_mode) {
+                const D2D1_COLOR_F card_fill = dark_ui
+                    ? D2D1::ColorF(0.045f, 0.062f, 0.100f, 0.24f)
+                    : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.22f);
+                painter_.FillRoundedRect(slot.rc, 8.0f * scale_, card_fill);
+                painter_.StrokeRoundedRect(slot.rc, 8.0f * scale_, theme.stroke_card);
+                DrawGlassCapsuleSpecularRim(dc, slot.rc, 8.0f * scale_, scale_, dark_ui, false);
+            } else {
+                painter_.StrokeRoundedRect(slot.rc, 8.0f * scale_, theme.stroke_card);
+            }
             if (slot.rc.bottom - slot.rc.top >= 60.0f * scale_)   // the compact card has no room for it
             painter_.DrawWrappedCaption(item.label,
                 D2D1::Point2F(slot.rc.left + 12.0f * scale_, slot.rc.top + 10.0f * scale_),
                 (std::max)(1.0f, slot.rc.right - slot.rc.left - 24.0f * scale_), theme.text_secondary);
             const auto button = WorkspaceActionRect(slot.rc, scale_, 4);
             const bool hot = IsHovered(vm, HitTestResult::SidebarWorkspaceAction, slot.run, 4);
-            painter_.FillRoundedRect(button, 5.0f * scale_, hot ? theme.fill_hover : WithAlpha(theme.accent, 0.08f));
+            const D2D1_COLOR_F btn_fill = glass_mode
+                ? (dark_ui
+                    ? (hot ? BlendOver(theme.fill_selected, D2D1::ColorF(0.045f, 0.062f, 0.100f, 0.42f))
+                           : D2D1::ColorF(0.045f, 0.062f, 0.100f, 0.34f))
+                    : (hot ? theme.fill_selected
+                           : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.34f)))
+                : (hot ? theme.fill_hover : WithAlpha(theme.accent, 0.08f));
+            const D2D1_COLOR_F btn_ink = glass_mode ? theme.text : accent_fg;
+            painter_.FillRoundedRect(button, 6.0f * scale_, btn_fill);
+            if (glass_mode) {
+                painter_.StrokeRoundedRect(button, 6.0f * scale_, theme.stroke_card);
+                DrawGlassCapsuleSpecularRim(dc, button, 6.0f * scale_, scale_, dark_ui, hot);
+            }
             DrawIconText(button.left + 6.0f * scale_, button.top, 24.0f * scale_, button.bottom - button.top,
-                         kIconAdd, L"+", theme.accent, 0.72f);
+                         kIconAdd, L"+", btn_ink, 0.72f);
             painter_.DrawText(item.detail,
                 D2D1::RectF(button.left + 30.0f * scale_, button.top, button.right - 6.0f * scale_, button.bottom),
-                compositor_->SmallFormat(), theme.accent, fluent::HorizontalAlignment::Center);
+                compositor_->SmallFormat(), btn_ink, fluent::HorizontalAlignment::Center);
             continue;
         }
         if (item.workspace_child_number > 0 && !compact) {
@@ -1410,7 +1535,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                         row_xform.Apply(dc, D2D1::Matrix3x2F::Scale(g, g, c));
                     }
                     const float wash = 1.0f - t / 760.0f;
-                    MakeBrush(dc, WithAlpha(theme.accent, (vm.dark ? 0.30f : 0.22f) * wash * wash), brFillHover_);
+                    MakeBrush(dc, WithAlpha(theme.accent, (dark_ui ? 0.30f : 0.22f) * wash * wash), brFillHover_);
                     FillRoundedRect(dc, brFillHover_.get(), slot.rc.left, slot.rc.top,
                         slot.rc.right - slot.rc.left, slot.rc.bottom - slot.rc.top,
                         theme.radius_control * scale_);
@@ -1438,7 +1563,8 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             // active tab plate.
             state.selected = false;
             const float r = theme.radius_control * scale_;
-            MakeBrush(dc, vm.dark ? D2D1_COLOR_F{1.0f, 1.0f, 1.0f, 0.10f} : HexColor(0xFFFFFF), brFillSelected_);
+            MakeBrush(dc, glass_mode ? theme.tab_active_bg
+                                     : dark_ui ? D2D1_COLOR_F{1.0f, 1.0f, 1.0f, 0.10f} : HexColor(0xFFFFFF), brFillSelected_);
             FillRoundedRect(dc, brFillSelected_.get(), slot.rc.left, slot.rc.top,
                 slot.rc.right - slot.rc.left, slot.rc.bottom - slot.rc.top, r);
             MakeBrush(dc, theme.stroke_card, brStrokeCard_);
@@ -1452,7 +1578,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             state.selected = false;
         }
         if (item.tab_row && item.flash > 0.0f) {
-            MakeBrush(dc, WithAlpha(theme.accent, (vm.dark ? 0.34f : 0.26f) * item.flash), brFillHover_);
+            MakeBrush(dc, WithAlpha(theme.accent, (dark_ui ? 0.34f : 0.26f) * item.flash), brFillHover_);
             FillRoundedRect(dc, brFillHover_.get(), slot.rc.left, slot.rc.top,
                 slot.rc.right - slot.rc.left, slot.rc.bottom - slot.rc.top, theme.radius_control * scale_);
         }
@@ -1516,7 +1642,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                         shadow->SetInput(0, card.get());
                         shadow->SetValue(D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION, 8.0f * scale_);
                         shadow->SetValue(D2D1_SHADOW_PROP_COLOR,
-                            D2D1::Vector4F(0.0f, 0.0f, 0.0f, vm.dark ? 0.44f : 0.28f));
+                            D2D1::Vector4F(0.0f, 0.0f, 0.0f, dark_ui ? 0.44f : 0.28f));
                         dc->DrawImage(shadow.get(), D2D1::Point2F(0.0f, 3.0f * scale_),
                             D2D1_INTERPOLATION_MODE_LINEAR);
                     }
@@ -1560,7 +1686,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             row.accent_text = item.accent_label;
             row.suppress_text = item.editing;
             if (item.drop_slot && !IsHighContrast()) {
-                painter_.FillRoundedRect(slot.rc, theme.radius_control * scale_, WithAlpha(theme.accent, vm.dark ? 0.16f : 0.10f));
+                painter_.FillRoundedRect(slot.rc, theme.radius_control * scale_, WithAlpha(theme.accent, dark_ui ? 0.16f : 0.10f));
                 painter_.StrokeRoundedRect(slot.rc, theme.radius_control * scale_, WithAlpha(theme.accent, 0.55f), (std::max)(1.0f, scale_));
             }
             if (count_prev) {
@@ -1641,10 +1767,10 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                 const bool workspace_hot = row_hot || IsHovered(vm, HitTestResult::SidebarWorkspaceAction, slot.run);
                 const float text_right = (std::max)(slot.rc.left + 46.0f * scale_, slot.rc.right - (workspace_hot || !item.badge.empty() ? 80.0f : 30.0f) * scale_);
                 MakeBrush(dc, theme.text, brText_);
-                if (!item.editing) DrawTextEndEllipsis(compositor_, compositor_->TextFormat(), brText_.get(), item.label,
+                if (!item.editing) DrawGlassTextEndEllipsis(compositor_->TextFormat(), brText_.get(), item.label,
                     slot.rc.left + 46.0f * scale_, slot.rc.top + 3.0f * scale_, text_right - slot.rc.left - 46.0f * scale_, 21.0f * scale_);
                 MakeBrush(dc, theme.text_secondary, brText_);
-                DrawTextEndEllipsis(compositor_, compositor_->SmallFormat(), brText_.get(), item.detail,
+                DrawGlassTextEndEllipsis(compositor_->SmallFormat(), brText_.get(), item.detail,
                     slot.rc.left + 46.0f * scale_, slot.rc.top + 24.0f * scale_, text_right - slot.rc.left - 46.0f * scale_, 18.0f * scale_);
                 if (!workspace_hot && !item.badge.empty()) {
                     auto badge = WorkspaceActionRect(slot.rc, scale_, 0);
@@ -1655,14 +1781,14 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                 }
                 if (item.workspace_dirty) {
                     const auto drift = WorkspaceDriftRect(slot.rc, scale_);
-                    const auto warning = vm.dark ? D2D1::ColorF(0xF5C26B) : D2D1::ColorF(0x985A00);
-                    const auto background = vm.dark ? WithAlpha(D2D1::ColorF(0xF5B450),0.12f)
+                    const D2D1_COLOR_F warning = dark_ui ? D2D1::ColorF(0xF5C26B) : D2D1::ColorF(0x985A00);
+                    const auto background = dark_ui ? WithAlpha(D2D1::ColorF(0xF5B450),0.12f)
                                                        : WithAlpha(D2D1::ColorF(0xE8A028),0.14f);
                     painter_.FillRoundedRect(drift,7.0f*scale_,IsHighContrast() ? theme.surface_card : background);
                     const float label_left=drift.left+9.0f*scale_;
                     const float label_right=WorkspaceActionRect(slot.rc,scale_,2).left-6.0f*scale_;
                     MakeBrush(dc,theme.text,brText_);
-                    DrawTextEndEllipsis(compositor_,compositor_->SmallFormat(),brText_.get(),
+                    DrawGlassTextEndEllipsis(compositor_->SmallFormat(),brText_.get(),
                         l10n::Get(l10n::StringId::WorkspaceLayoutChanged),label_left,drift.top,
                         (std::max)(1.0f,label_right-label_left),drift.bottom-drift.top);
                     for (int action = 2; action < 4; ++action) {
@@ -1759,7 +1885,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             } else if (unpin) {
                 const bool unpin_hot = IsHovered(vm, HitTestResult::SidebarItemAction, slot.run);
                 if (unpin_hot) {
-                    MakeBrush(dc, WithAlpha(theme.accent, vm.dark ? 0.22f : 0.16f), brFillHover_);
+                    MakeBrush(dc, WithAlpha(theme.accent, dark_ui ? 0.22f : 0.16f), brFillHover_);
                     FillRoundedRect(dc, brFillHover_.get(), unpin_rc.left, unpin_rc.top,
                         unpin_rc.right - unpin_rc.left, unpin_rc.bottom - unpin_rc.top,
                         4.0f * scale_);
@@ -1857,6 +1983,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
 
 
     pop_content();
+    apply_band(sb);
     if (favorites.bar.enabled && favorites.clip.bottom > favorites.clip.top) {
         dc->PushAxisAlignedClip(favorites.clip, D2D1_ANTIALIAS_MODE_ALIASED);
         painter_.DrawScrollbar(favorites.bar);
@@ -2015,6 +2142,7 @@ void MainRenderer::DrawTrayDeck(const WindowViewModel& vm, const D2D1_RECT_F& pa
     IDWriteFactory2* factory = compositor_->DwriteFactory();
     const TrayDeckView& deck = vm.tray_deck;
     const bool hc = IsHighContrast();
+    const bool dark_ui = ThemeIsDark(theme);
 
     if (tray_formats_scale_ != scale_ || !tray_name_format_.get() || !tray_folder_format_.get()) {
         tray_name_format_.reset();
@@ -2073,7 +2201,7 @@ void MainRenderer::DrawTrayDeck(const WindowViewModel& vm, const D2D1_RECT_F& pa
                         dashes, 2, &dash);
                 }
                 const D2D1_COLOR_F edge = vm.tray_drop ? theme.accent
-                    : (vm.dark ? rgba(0x8CA0BE, 0.35f) : rgba(0x506482, 0.30f));
+                    : (dark_ui ? rgba(0x8CA0BE, 0.35f) : rgba(0x506482, 0.30f));
                 dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(box.left + 0.75f,
                     box.top + 0.75f, box.right - 0.75f, box.bottom - 0.75f),
                     12.0f * scale_, 12.0f * scale_), color(edge, a), 1.5f * scale_, dash.get());
@@ -2101,12 +2229,14 @@ void MainRenderer::DrawTrayDeck(const WindowViewModel& vm, const D2D1_RECT_F& pa
     dc->GetTransform(&old);
 
     const D2D1_COLOR_F cardFill = hc ? theme.surface_flyout
-                                : vm.dark ? rgba(0x1D2635, 1.0f) : rgba(0xFFFFFF, 1.0f);
+                                : painter_.GlassMode() ? theme.fill_input
+                                : dark_ui ? rgba(0x1D2635, 1.0f) : rgba(0xFFFFFF, 1.0f);
     const D2D1_COLOR_F cardEdge = hc ? theme.text
-                                : vm.dark ? rgba(0xFFFFFF, 0.07f) : rgba(0x000000, 0.06f);
-    const D2D1_COLOR_F nameColor = vm.dark ? rgba(0xEEF3F9, 1.0f) : rgba(0x1B1F24, 1.0f);
-    const D2D1_COLOR_F subColor = vm.dark ? rgba(0x9FB0C4, 1.0f) : rgba(0x5B6675, 1.0f);
-    const D2D1_COLOR_F folderColor = vm.dark ? rgba(0x71829A, 1.0f) : rgba(0x8A95A3, 1.0f);
+                                : painter_.GlassMode() ? theme.stroke_card
+                                : dark_ui ? rgba(0xFFFFFF, 0.07f) : rgba(0x000000, 0.06f);
+    const D2D1_COLOR_F nameColor = dark_ui ? rgba(0xEEF3F9, 1.0f) : rgba(0x1B1F24, 1.0f);
+    const D2D1_COLOR_F subColor = dark_ui ? rgba(0x9FB0C4, 1.0f) : rgba(0x5B6675, 1.0f);
+    const D2D1_COLOR_F folderColor = dark_ui ? rgba(0x71829A, 1.0f) : rgba(0x8A95A3, 1.0f);
     const std::wstring moveLabel = pulse::l10n::Get(pulse::l10n::StringId::TrayIntentMove);
     const std::wstring copyLabel = pulse::l10n::Get(pulse::l10n::StringId::TrayIntentCopy);
 
@@ -2123,7 +2253,7 @@ void MainRenderer::DrawTrayDeck(const WindowViewModel& vm, const D2D1_RECT_F& pa
         const D2D1_RECT_F rc = g.card;
         // Soft shadow: a few widening translucent layers below the card.
         if (!hc) {
-            const float base = vm.dark ? 0.11f : 0.05f;
+            const float base = dark_ui ? 0.11f : 0.05f;
             for (int k = 3; k >= 1; --k) {
                 const float grow = static_cast<float>(k) * 1.6f * scale_;
                 const float drop = (2.0f + 1.5f * static_cast<float>(k)) * scale_;
@@ -2149,7 +2279,7 @@ void MainRenderer::DrawTrayDeck(const WindowViewModel& vm, const D2D1_RECT_F& pa
             dc->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), clip.get(),
                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE), nullptr);
         }
-        FillRoundedRect(dc, color(rgba(tint, vm.dark ? 0.16f : 0.12f)), thumb.left, thumb.top,
+        FillRoundedRect(dc, color(rgba(tint, dark_ui ? 0.16f : 0.12f)), thumb.left, thumb.top,
                         g.thumb, g.thumb, tr);
         const bool drewThumbnail = !card.missing && !card.is_dir &&
             thumbnail_cache_.Draw(dc, thumb, card.path, card.attrs,
@@ -2186,13 +2316,13 @@ void MainRenderer::DrawTrayDeck(const WindowViewModel& vm, const D2D1_RECT_F& pa
                 vm.hover_region == static_cast<int>(HitTestResult::TrayIntent);
             const float bw = chipRc.right - chipRc.left, bh = chipRc.bottom - chipRc.top;
             const D2D1_COLOR_F chipFill = card.cut
-                ? (vm.dark ? rgba(0xFFAA3C, chipHot ? 0.30f : 0.18f)
+                ? (dark_ui ? rgba(0xFFAA3C, chipHot ? 0.30f : 0.18f)
                            : rgba(0xD67800, chipHot ? 0.22f : 0.12f))
-                : (vm.dark ? rgba(0xFFFFFF, chipHot ? 0.16f : 0.08f)
+                : (dark_ui ? rgba(0xFFFFFF, chipHot ? 0.16f : 0.08f)
                            : rgba(0x000000, chipHot ? 0.10f : 0.05f));
             FillRoundedRect(dc, color(chipFill), chipRc.left, chipRc.top, bw, bh, bh * 0.5f);
             if (is_top && card.hover > 0.01f && !hc) {
-                D2D1_COLOR_F edge = card.cut ? (vm.dark ? rgba(0xFFB454, 0.55f) : rgba(0xB25E00, 0.45f))
+                D2D1_COLOR_F edge = card.cut ? (dark_ui ? rgba(0xFFB454, 0.55f) : rgba(0xB25E00, 0.45f))
                                              : theme.text_secondary;
                 edge.a *= 0.6f * std::clamp(card.hover, 0.0f, 1.0f);
                 dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(chipRc.left + 0.5f,
@@ -2206,7 +2336,7 @@ void MainRenderer::DrawTrayDeck(const WindowViewModel& vm, const D2D1_RECT_F& pa
                 bl->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                 bl->SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, {0, static_cast<UINT32>(chipLabel.size())});
                 compositor_->DrawTextLayout(D2D1::Point2F(chipRc.left, chipRc.top), bl.get(),
-                    color(card.cut ? (vm.dark ? rgba(0xFFB454, 1.0f) : rgba(0xB25E00, 1.0f))
+                    color(card.cut ? (dark_ui ? rgba(0xFFB454, 1.0f) : rgba(0xB25E00, 1.0f))
                                    : theme.text_secondary));
             }
         }
@@ -2229,7 +2359,7 @@ void MainRenderer::DrawTrayDeck(const WindowViewModel& vm, const D2D1_RECT_F& pa
 
         // Peeking layers read as "further away": dim them.
         if (pose.dim > 0.001f && !hc) {
-            FillRoundedRect(dc, color(rgba(0x000000, pose.dim * (vm.dark ? 0.22f : 0.035f))),
+            FillRoundedRect(dc, color(rgba(0x000000, pose.dim * (dark_ui ? 0.22f : 0.035f))),
                             rc.left, rc.top, cw, ch, g.radius);
         }
 
@@ -2240,7 +2370,7 @@ void MainRenderer::DrawTrayDeck(const WindowViewModel& vm, const D2D1_RECT_F& pa
             const float r = 10.0f * scale_;
             const bool hot = vm.hover_region == static_cast<int>(HitTestResult::TrayItemRemove);
             const D2D1_COLOR_F fill = hot ? theme.danger
-                : (vm.dark ? rgba(0xFFFFFF, 0.09f) : rgba(0x000000, 0.06f));
+                : (dark_ui ? rgba(0xFFFFFF, 0.09f) : rgba(0x000000, 0.06f));
             dc->FillEllipse(D2D1::Ellipse(c, r, r), color(fill, h));
             D2D1_COLOR_F glyph = hot ? HexColor(0xFFFFFF) : theme.text_secondary;
             glyph.a *= h;
@@ -2330,8 +2460,8 @@ void MainRenderer::DrawTrayDeck(const WindowViewModel& vm, const D2D1_RECT_F& pa
     // Dismiss smoke: radial puffs drifting out of the × badge.
     if (!deck.puffs.empty() && !hc) {
         const D2D1_POINT_2F anchor = TrayCloseCentre(g);
-        const D2D1_COLOR_F inner = vm.dark ? rgba(0xFFFFFF, 1.0f) : rgba(0xE3E8EF, 1.0f);
-        const D2D1_COLOR_F outer = vm.dark ? rgba(0xD8DEE8, 1.0f) : rgba(0xC3CCD8, 1.0f);
+        const D2D1_COLOR_F inner = dark_ui ? rgba(0xFFFFFF, 1.0f) : rgba(0xE3E8EF, 1.0f);
+        const D2D1_COLOR_F outer = dark_ui ? rgba(0xD8DEE8, 1.0f) : rgba(0xC3CCD8, 1.0f);
         D2D1_GRADIENT_STOP stops[] = {
             {0.0f, inner}, {0.55f, outer},
             {0.72f, D2D1::ColorF(outer.r, outer.g, outer.b, 0.0f)},

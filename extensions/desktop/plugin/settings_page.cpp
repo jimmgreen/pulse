@@ -980,7 +980,7 @@ void DesktopSettingsPage::BuildTree(ModelArena& a, PulseUiModelTree& tree) {
         video_fill_row,
         make_appearance_row("scene", "scene", "场景", "专注只展开「进行中」，其余淡下去；演示隐藏桌面图标和私人磁贴",
                  make_segmented("scene-seg", "scene", {"工作", "专注", "演示"}, 240)),
-        make_appearance_row("material", "material", "窗口效果", "分组、磁贴和菜单一起变；系统关闭透明效果时用纯色",
+        make_appearance_row("material", "material", "窗口效果", "分组、磁贴、程序坞和菜单一起变；默认亚克力跟随 Windows 主题，关闭透明时用纯色",
                  make_segmented("material-seg", "material",
                                 {"跟随 Pulse", "亚克力", "Mica", "Mica Alt", "无", "液态玻璃"}, 460)),
         glass_mode_row,
@@ -1331,8 +1331,9 @@ void DesktopSettingsPage::BuildTree(ModelArena& a, PulseUiModelTree& tree) {
     a.AddState("sync_tray", "true");
     a.AddState("dbl_hide", "true");
     a.AddState("health_check", "true");
-    a.AddState("material", "1");
-    a.AddState("is_liquid_glass", "false");
+    const uint8_t safe_mat = (prefs_.material <= 5) ? prefs_.material : 1u;
+    a.AddState("material", std::to_string(safe_mat));
+    a.AddState("is_liquid_glass", safe_mat == 5 ? "true" : "false");
     a.AddState("wp_kind", prefs_.wallpaper_kind ? "1" : "0");
     a.AddState("is_video_wallpaper", prefs_.wallpaper_kind ? "true" : "false");
     a.AddState("video_fill", prefs_.video_fill ? "1" : "0");

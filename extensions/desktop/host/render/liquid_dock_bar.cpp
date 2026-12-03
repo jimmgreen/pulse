@@ -1,6 +1,7 @@
 // liquid_dock_bar.cpp - Reference-faithful macOS 26 Tahoe Liquid Glass Dock bar implementation
 // ported from reference demo/liquid_dock.cpp.
 #include "host/render/liquid_dock_bar.h"
+#include "host/render/desktop_appearance.h"
 
 #include "../../../../src/common/localization.h"
 
@@ -3430,8 +3431,14 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
     ComPtr<ID2D1SolidColorBrush> br;
     if (FAILED(dc->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &br)) || !br) return;
 
-    const D2D1_RECT_F pill = dock.pill_rect;
-    const float rad = dock.pill_radius;
+    float dpi_x = 96.0f, dpi_y = 96.0f;
+    dc->GetDpi(&dpi_x, &dpi_y);
+    const float align_scale = (dc->GetUnitMode() == D2D1_UNIT_MODE_PIXELS || dpi_x <= 1.0f)
+        ? 1.0f
+        : (dpi_x / 96.0f);
+    const AlignedRoundedRect aligned_pill = AlignRoundedRectToPixels(dock.pill_rect, dock.pill_radius, align_scale);
+    const D2D1_RECT_F pill = aligned_pill.rect_dip;
+    const float rad = aligned_pill.radius_dip;
     const bool vertical = dock.IsVertical();
     const bool left_dock = (dock.dock_position == 1);
     const bool dragging = (drag != nullptr && drag->active &&
@@ -3450,19 +3457,25 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
         if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 3, &sc)) && sc) {
             if (vertical) {
                 const float ex = left_dock ? (pill.right - 1.0f) : (pill.left + 1.0f);
-                if (SUCCEEDED(dc->CreateLinearGradientBrush(
-                        D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, pill.top + rad),
-                                                            D2D1::Point2F(0.0f, pill.bottom - rad)),
+                const float y0 = pill.top + rad;
+                const float y1 = pill.bottom - rad;
+                if (y1 > y0 && SUCCEEDED(dc->CreateLinearGradientBrush(
+                        D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, y0),
+                                                            D2D1::Point2F(0.0f, y1)),
                         sc.Get(), &lg)) && lg) {
-                    dc->DrawLine(D2D1::Point2F(ex, pill.top + rad * 0.85f),
-                                 D2D1::Point2F(ex, pill.bottom - rad * 0.85f), lg.Get(), 1.0f);
+                    dc->DrawLine(D2D1::Point2F(ex, y0),
+                                 D2D1::Point2F(ex, y1), lg.Get(), 1.0f);
                 }
-            } else if (SUCCEEDED(dc->CreateLinearGradientBrush(
-                           D2D1::LinearGradientBrushProperties(D2D1::Point2F(pill.left + rad, 0.0f),
-                                                               D2D1::Point2F(pill.right - rad, 0.0f)),
-                           sc.Get(), &lg)) && lg) {
-                dc->DrawLine(D2D1::Point2F(pill.left + rad * 0.85f, pill.top + 1.0f),
-                             D2D1::Point2F(pill.right - rad * 0.85f, pill.top + 1.0f), lg.Get(), 1.0f);
+            } else {
+                const float x0 = pill.left + rad;
+                const float x1 = pill.right - rad;
+                if (x1 > x0 && SUCCEEDED(dc->CreateLinearGradientBrush(
+                        D2D1::LinearGradientBrushProperties(D2D1::Point2F(x0, 0.0f),
+                                                            D2D1::Point2F(x1, 0.0f)),
+                        sc.Get(), &lg)) && lg) {
+                    dc->DrawLine(D2D1::Point2F(x0, pill.top + 1.0f),
+                                 D2D1::Point2F(x1, pill.top + 1.0f), lg.Get(), 1.0f);
+                }
             }
         }
     }

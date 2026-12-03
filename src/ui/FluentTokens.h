@@ -18,6 +18,8 @@
 #include "theme_look.h"
 #include "theme_tokens.h"
 #include "window_effect_support.h"
+#include "window_glass_settings.h"
+#include "window_glass_tint.h"
 
 namespace pulse::ui {
 
@@ -220,6 +222,42 @@ struct Theme {
 // (manifest contributes.themes[].wallpaper / material). Never mutates AppPrefs:
 // when the theme is deactivated, user wallpaper/material preferences restore
 // losslessly.
+// A theme pack's liquid-glass recipe (manifest material.glass). Optics override
+// the user's 液态玻璃 settings while the theme is active; rate, menus, pointer,
+// battery and sync stay the user's. The tints colour the glass (window_glass_tint.h).
+struct ThemeGlassOverride {
+    std::optional<int> preset;  // WindowGlassSettings preset id: 5 clear, 1 balanced, 3 frosted, 2 prism
+    std::optional<int> opacity;  // 0..100
+    std::optional<int> thickness, dispersion, glare, angle, frost;
+    std::optional<double> ior;
+    D2D1_COLOR_F tint_light{0, 0, 0, 0};  // for light glass; alpha = strength
+    D2D1_COLOR_F tint_dark{0, 0, 0, 0};   // for dark glass; alpha = strength
+
+    bool HasOptics() const noexcept {
+        return thickness.has_value() || ior.has_value() || dispersion.has_value() || glare.has_value() ||
+               angle.has_value() || frost.has_value();
+    }
+    bool Any() const noexcept {
+        return preset.has_value() || opacity.has_value() || HasOptics() || tint_light.a > 0.0f ||
+               tint_dark.a > 0.0f;
+    }
+    // The user's settings with this recipe on top.
+    void ApplyTo(WindowGlassSettings& g) const {
+        if (preset.has_value()) g.ApplyPreset(*preset);
+        if (opacity.has_value()) g.opacity = *opacity;
+        if (HasOptics()) {
+            g.custom = true;
+            if (thickness.has_value()) g.thickness = *thickness;
+            if (ior.has_value()) g.ior = *ior;
+            if (dispersion.has_value()) g.dispersion = *dispersion;
+            if (glare.has_value()) g.glare = *glare;
+            if (angle.has_value()) g.angle = *angle;
+            if (frost.has_value()) g.frost = *frost;
+        }
+        g.Normalize();
+    }
+};
+
 struct ThemeMaterialOverride {
     // Verified absolute local paths inside the package directory; empty when unset or rejected.
     std::wstring wallpaper_light;
@@ -228,6 +266,7 @@ struct ThemeMaterialOverride {
     std::optional<int> panel_transparency;  // 0..90 (AppPrefs::wallpaper_look)
     std::optional<int> wallpaper_blur;      // 0..40 (AppPrefs::wallpaper_blur)
     std::optional<int> frame_transparency;  // 0..100 (AppPrefs::frame_transparency)
+    ThemeGlassOverride glass;               // liquid-glass recipe
     uint64_t generation = 0;                // bumps on theme switch / dev reload
 
     bool HasWallpaper(bool dark) const noexcept {
@@ -239,7 +278,7 @@ struct ThemeMaterialOverride {
     bool Any() const noexcept {
         return !wallpaper_light.empty() || !wallpaper_dark.empty() ||
                effect.has_value() || panel_transparency.has_value() ||
-               wallpaper_blur.has_value() || frame_transparency.has_value();
+               wallpaper_blur.has_value() || frame_transparency.has_value() || glass.Any();
     }
 };
 
@@ -249,6 +288,7 @@ struct EffectiveMaterialConfig {
     int panel_transparency = 50;  // 0..90 (AppPrefs::wallpaper_look)
     int wallpaper_blur = 14;      // 0..40 (AppPrefs::wallpaper_blur)
     int frame_transparency = 10;  // 0..100 (AppPrefs::frame_transparency)
+    WindowGlassSettings glass;    // AppPrefs::window_glass, or the theme's recipe on top
     uint64_t theme_generation = 0;
     bool from_theme_pack = false;
 };
@@ -297,6 +337,10 @@ inline EffectiveMaterialConfig ResolveEffectiveMaterial(
         out.frame_transparency = std::clamp(*ov.frame_transparency, 0, 100);
         out.from_theme_pack = true;
     }
+    if (ov.glass.preset.has_value() || ov.glass.opacity.has_value() || ov.glass.HasOptics()) {
+        ov.glass.ApplyTo(out.glass);
+        out.from_theme_pack = true;
+    }
     return out;
 }
 
@@ -317,6 +361,8 @@ inline void SetActiveThemePalette(std::unique_ptr<ThemePalette> palette) {
     std::lock_guard<std::mutex> guard(theme_palette_detail::Lock());
     const ThemePalette* raw = palette.get();
     if (palette) theme_palette_detail::Retained().push_back(std::move(palette));
+    SetGlassTint(raw ? raw->material.glass.tint_light : D2D1_COLOR_F{},
+                 raw ? raw->material.glass.tint_dark : D2D1_COLOR_F{});
     theme_palette_detail::active.store(raw, std::memory_order_release);
 }
 

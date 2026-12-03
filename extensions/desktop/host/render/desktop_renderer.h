@@ -270,10 +270,11 @@ struct RenderMetrics {
     double last_draw_ms = 0.0;
 };
 
-// Shared 160x160 (100 KB) 9-slice separable-Gaussian Windows 11 card shadow atlas.
+// Shared 2x-oversampled 9-slice separable-Gaussian Windows 11 card shadow atlas.
 // Interior pixels inside the rounded card boundary have strictly zero alpha so live
 // DWM HostBackdropBrush Acrylic underneath transparent cards is never darkened.
-Microsoft::WRL::ComPtr<ID2D1Bitmap1> CreateExteriorCardShadowBitmap(ID2D1DeviceContext* dc);
+Microsoft::WRL::ComPtr<ID2D1Bitmap1> CreateExteriorCardShadowBitmap(ID2D1DeviceContext* dc,
+                                                                    float radius_dip = 14.0f);
 void DrawExteriorCardShadow(ID2D1DeviceContext* dc, ID2D1Bitmap1* shadow_bitmap,
                             const D2D1_RECT_F& rect, float radius, float opacity);
 
@@ -436,6 +437,9 @@ public:
     bool NativeAcrylicActive() const noexcept { return host_backdrop_.Active(); }
     uint32_t NativeAcrylicVisualCount() const noexcept { return host_backdrop_.VisualCount(); }
     uint64_t NativeAcrylicUpdateCount() const noexcept { return host_backdrop_.UpdateCount(); }
+    uint64_t NativeAcrylicRebuildCount() const noexcept { return host_backdrop_.RebuildCount(); }
+    uint64_t NativeAcrylicVisualCreateCount() const noexcept { return host_backdrop_.VisualCreateCount(); }
+    const void* NativeAcrylicVisualIdentity(size_t index) const noexcept { return host_backdrop_.VisualIdentityPtr(index); }
     ID2D1Factory1* D2dFactory() const noexcept { return d2d_factory_.Get(); }
     IDWriteFactory* DWriteFactory() const noexcept { return dwrite_factory_.Get(); }
     WallpaperBackdrop& Backdrop() noexcept { return backdrop_; }
@@ -604,6 +608,7 @@ private:
                          const DesktopInteractionState& interaction);
 
     ID2D1SolidColorBrush* Brush(uint32_t argb, float opacity_mul = 1.0f);
+    ID2D1Bitmap1* EnsureCardShadowBitmap(float radius_dip);
 
     // widget_faces.cpp: the widget faces (docs/design/desktop_widgets_redesign.html). False: the kind keeps
     // its older drawing in DrawLiveTile.
@@ -772,7 +777,7 @@ private:
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_fluent_21_;
 
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> solid_brush_;
-    Microsoft::WRL::ComPtr<ID2D1Bitmap1> card_shadow_bitmap_;
+    std::unordered_map<int, Microsoft::WRL::ComPtr<ID2D1Bitmap1>> card_shadow_bitmaps_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap> media_cover_bmp_;
     uint64_t media_cover_hash_ = 0;
     uint32_t media_cover_accent_ = 0xFFFF5C8Au;

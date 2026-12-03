@@ -161,7 +161,7 @@ double PatchSpatialVariance(const std::vector<uint8_t>& bgra, uint32_t stride_w,
     return std::max(0.0, sq / n - mean * mean);
 }
 
-void RunHardwareEffectChecks(GpuHarness& gpu) {
+void RunHardwareEffectChecks(GpuHarness& gpu, bool optics_only) {
     constexpr uint32_t kW = 512;
     constexpr uint32_t kH = 384;
     std::vector<uint8_t> sharp_px(kW * kH * 4u);
@@ -403,6 +403,8 @@ void RunHardwareEffectChecks(GpuHarness& gpu) {
             Check(l_tl > r_tl + 20,
                   "TileLiquidGlass GPU specular rim tracks cursor light along card perimeter");
         }
+
+        if (optics_only) return;
 
         // Regression: overwriting a wallpaper file at the SAME path (like Windows TranscodedWallpaper)
         // must invalidate cached wallpaper_pixels_ and glass_sharp_ so Liquid Glass resamples the new image.
@@ -677,13 +679,14 @@ void RunRenderer4KBudgetCheck() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    const bool optics_only = argc == 2 && std::string_view(argv[1]) == "--optics-only";
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     GpuHarness gpu;
     Check(gpu.Init(), "initialize D3D11 + D2D1.1 for WacOS TileLiquidGlass");
     if (gpu.dc) {
-        RunHardwareEffectChecks(gpu);
-        RunRenderer4KBudgetCheck();
+        RunHardwareEffectChecks(gpu, optics_only);
+        if (!optics_only) RunRenderer4KBudgetCheck();
         if (GetEnvironmentVariableW(L"PULSE_GLASS_REPEAT_BUDGET", nullptr, 0)) RunRenderer4KBudgetCheck();
     }
     CoUninitialize();

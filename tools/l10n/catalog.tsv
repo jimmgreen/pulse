@@ -6884,3 +6884,37 @@ FolderCoverSet	IDS_FOLDER_COVER_SET	8249	设为文件夹封面	Set as folder cov
 FolderCoverSetDone	IDS_FOLDER_COVER_SET_DONE	8250	已设为文件夹封面	Set as the folder cover	
 FolderCoverClear	IDS_FOLDER_COVER_CLEAR	8251	取消文件夹封面	Remove folder cover	
 FolderCoverClearDone	IDS_FOLDER_COVER_CLEAR_DONE	8252	已取消文件夹封面	Folder cover removed	
+EffectLiquidGlass	IDS_EFFECT_LIQUID_GLASS	8284	液态玻璃	Liquid Glass	液態玻璃
+GlassStyle	IDS_GLASS_STYLE	8285	液态玻璃风格	Liquid glass style	液態玻璃風格
+GlassStyleDesc	IDS_GLASS_STYLE_DESC	8286	选择光学预设	Choose an optical preset	選擇光學預設
+GlassCustom	IDS_GLASS_CUSTOM	8287	自定义 · 选择预设以恢复	Custom · Select a preset to restore	自定義 · 選擇預設以恢復
+GlassDrop	IDS_GLASS_DROP	8288	清透水滴	Clear drop	清透水滴
+GlassClassic	IDS_GLASS_CLASSIC	8289	标准液态	Classic liquid	標準液態
+GlassMist	IDS_GLASS_MIST	8290	柔雾凝脂	Soft mist	柔霧凝脂
+GlassPrism	IDS_GLASS_PRISM	8291	流光棱镜	Prism	流光稜鏡
+GlassStatic	IDS_GLASS_STATIC	8292	静态	Static	靜態
+Glass30	IDS_GLASS_30	8293	30 Hz	30 Hz	30 Hz
+Glass60	IDS_GLASS_60	8294	60 Hz	60 Hz	60 Hz
+GlassRate	IDS_GLASS_RATE	8295	指针高光更新频率	Pointer highlight refresh rate	指標高光更新頻率
+GlassRateDesc	IDS_GLASS_RATE_DESC	8296	静态：固定壁纸采样；动态：系统合成后方窗口，频率仅控制高光动画	Static uses a wallpaper sample. In motion, Windows composites the backdrop; Hz applies only to highlights.	靜態：固定桌布取樣；動態：系統合成後方視窗，頻率僅控制高光動畫
+GlassOpacity	IDS_GLASS_OPACITY	8297	不透明度	Opacity	不透明度
+GlassOpacityDesc	IDS_GLASS_OPACITY_DESC	8298	数值越低，玻璃越通透	Lower values make the glass clearer	數值越低，玻璃越通透
+GlassThickness	IDS_GLASS_THICKNESS	8299	边缘厚度	Edge thickness	邊緣厚度
+GlassIor	IDS_GLASS_IOR	8300	折射率	Refractive index	折射率
+GlassDispersion	IDS_GLASS_DISPERSION	8301	色散	Dispersion	色散
+GlassGlare	IDS_GLASS_GLARE	8302	高光	Glare	高光
+GlassAngle	IDS_GLASS_ANGLE	8303	高光方向	Highlight angle	高光方向
+GlassFrost	IDS_GLASS_FROST	8304	磨砂	Frost	磨砂
+GlassTuneDesc	IDS_GLASS_TUNE_DESC	8305	调整光学参数后，风格变为自定义	Changing optics creates a custom style	調整光學引數後，風格變為自定義
+GlassMenus	IDS_GLASS_MENUS	8306	菜单和弹出层也用液态玻璃	Glass menus and popups	選單和彈出層也用液態玻璃
+GlassMenusDesc	IDS_GLASS_MENUS_DESC	8307	关闭后仅窗口框架使用玻璃	Turn off to keep glass on the frame only	關閉後僅視窗框架使用玻璃
+GlassPointer	IDS_GLASS_POINTER	8308	高光跟随指针	Highlights follow the pointer	高光跟隨指標
+GlassPointerDesc	IDS_GLASS_POINTER_DESC	8309	移动指针可改变高光方向	Move the pointer to steer highlights	移動指標可改變高光方向
+GlassBattery	IDS_GLASS_BATTERY	8310	使用电池时改为静态折射	Static refraction on battery	使用電池時改為靜態折射
+GlassBatteryDesc	IDS_GLASS_BATTERY_DESC	8311	减少动态采样并加厚磨砂	Reduce live sampling and increase frost	減少動態取樣並加厚磨砂
+GlassSync	IDS_GLASS_SYNC	8312	与桌面整理同步	Sync with Desktop Organizer	與桌面整理同步
+GlassSyncDesc	IDS_GLASS_SYNC_DESC	8313	当前桌面插件暂不支持参数同步	The current desktop plugin does not support syncing optics.	當前桌面外掛暫不支援引數同步
+GlassAdvanced	IDS_GLASS_ADVANCED	8314	高级光学参数	Advanced optics	高階光學引數
+GlassSharpUnderlay	IDS_GLASS_SHARP_UNDERLAY	8315	当前：下层窗口 · 原生透镜折射	Current: window underneath · native lens refraction	目前：下層視窗 · 原生透鏡折射
+GlassSystemUnderlay	IDS_GLASS_SYSTEM_UNDERLAY	8316	当前：系统背景 · 未取得下层窗口的清晰画面	Current: system backdrop · no sharp window frame available	目前：系統背景 · 未取得下層視窗的清晰畫面
+GlassWallpaperSource	IDS_GLASS_WALLPAPER_SOURCE	8317	当前：静态壁纸折射	Current: static wallpaper refraction	目前：靜態桌布折射

@@ -23,6 +23,7 @@
 #include <pulse/workbench.h>
 
 #include "desktop_takeover_record.h"
+#include "host/host_single_instance.h"
 #include "ipc/assistant_availability.h"
 #include "ipc/desktop_ipc.h"
 #include "plugin/settings_page.h"
@@ -80,6 +81,9 @@ std::wstring ResolveSiblingExecutablePath(const wchar_t* exe_name) {
 // took them is gone. The plugin keeps zero static USER32.dll imports, so the host executable does the window
 // work: `pulse_desktop_host.exe --restore-icons`.
 bool RecoverOrphanedTakeoverDynamic(bool extension_enabled) noexcept {
+    // Never restore native desktop icons behind another live replacement host's back.
+    if (host::IsActiveDesktopHostRunning()) return false;
+
     const desktop_takeover::TakeoverState st = desktop_takeover::ReadState();
     const bool taskbar_orphaned = desktop_takeover::TaskbarRecordOrphaned(desktop_takeover::ReadTaskbarRecord());
     if (!st.active && !taskbar_orphaned) return false;
@@ -672,12 +676,17 @@ private:
             return;
         }
 
+        // Taken over by a newer host (single instance): it owns the desktop now; no restart.
+        if (exit_code == 0) {
+            return;
+        }
+
         // Immediately ensure native desktop icons are visible if host crashed (the record names a dead host).
         if (!IsHeadlessTestMode()) {
             RecoverOrphanedTakeoverDynamic(true);
         }
 
-        if (exit_code == 0 || !settings_page_.Prefs().enabled) {
+        if (!settings_page_.Prefs().enabled) {
             return;
         }
 

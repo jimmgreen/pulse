@@ -10,7 +10,7 @@
 
 namespace pulse::ui {
 
-inline constexpr int kWindowEffectCount = 4;
+inline constexpr int kWindowEffectCount = 5;
 
 const wchar_t* WindowEffectId(WindowEffect effect) noexcept;
 const wchar_t* WindowEffectLabel(WindowEffect effect) noexcept;
@@ -70,6 +70,13 @@ public:
     // Invalidates cached wallpaper/material resources only when the active theme
     // pack generation changes (e.g. theme switch or developer hot reload).
     void InvalidateForGeneration(uint64_t generation);
+    bool HasCachedResources() const noexcept {
+        return source_.get() != nullptr || sampled_.get() != nullptr || blurred_.get() != nullptr ||
+               !source_pixels_.empty() || !requested_path_.empty() || !source_failed_.empty();
+    }
+    void ReleaseIfLoaded() noexcept {
+        if (HasCachedResources()) Invalidate();
+    }
 
     ID2D1Bitmap* SourceBitmap(const std::wstring& path);
     // blur_px > 0 paints a Gaussian-blurred cover baked once per path/size/radius.

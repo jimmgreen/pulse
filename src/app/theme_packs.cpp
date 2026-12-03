@@ -195,7 +195,30 @@ std::unique_ptr<ui::ThemePalette> ThemePaletteFrom(
         case extensions::ManifestMaterialEffect::MicaAlt:
             palette->material.effect = ui::WindowEffect::MicaAlt;
             break;
+        case extensions::ManifestMaterialEffect::LiquidGlass:
+            palette->material.effect = ui::WindowEffect::LiquidGlass;
+            break;
         }
+    }
+    if (const auto& glass = theme.material.glass; glass.Any()) {
+        auto& out = palette->material.glass;
+        if (glass.style.has_value()) {
+            switch (*glass.style) {
+            case extensions::ManifestGlassStyle::Clear: out.preset = 5; break;
+            case extensions::ManifestGlassStyle::Balanced: out.preset = 1; break;
+            case extensions::ManifestGlassStyle::Frosted: out.preset = 3; break;
+            case extensions::ManifestGlassStyle::Prism: out.preset = 2; break;
+            }
+        }
+        out.opacity = glass.opacity;
+        out.thickness = glass.thickness;
+        out.ior = glass.ior;
+        out.dispersion = glass.dispersion;
+        out.glare = glass.glare;
+        out.angle = glass.angle;
+        out.frost = glass.frost;
+        if (glass.tint_light) out.tint_light = ui::ThemeColorFromRgba(*glass.tint_light);
+        if (glass.tint_dark) out.tint_dark = ui::ThemeColorFromRgba(*glass.tint_dark);
     }
     if (theme.material.panel_transparency.has_value()) {
         palette->material.panel_transparency = std::clamp(*theme.material.panel_transparency, 0, 90);
@@ -216,7 +239,23 @@ ui::EffectiveMaterialConfig EffectiveThemeMaterial(const app::AppPrefs& prefs, b
     user_cfg.panel_transparency = std::clamp(prefs.wallpaper_look, 0, 90);
     user_cfg.wallpaper_blur = std::clamp(prefs.wallpaper_blur, 0, 40);
     user_cfg.frame_transparency = std::clamp(prefs.frame_transparency, 0, 100);
+    user_cfg.glass = prefs.window_glass;
     return ui::ResolveEffectiveMaterial(user_cfg, ui::ActiveThemePalette(), dark);
+}
+
+ui::WindowGlassSettings EffectiveWindowGlass(const app::AppPrefs& prefs) {
+    ui::WindowGlassSettings glass = prefs.window_glass;
+    if (const ui::ThemePalette* palette = ui::ActiveThemePalette()) {
+        const auto& ov = palette->material.glass;
+        if (ov.preset.has_value() || ov.opacity.has_value() || ov.HasOptics()) ov.ApplyTo(glass);
+    }
+    return glass;
+}
+
+ui::WindowEffect EffectiveWindowEffect(const app::AppPrefs& prefs) noexcept {
+    const ui::ThemePalette* palette = ui::ActiveThemePalette();
+    if (palette && palette->material.effect.has_value()) return *palette->material.effect;
+    return ui::WindowEffectFromId(prefs.window_effect);
 }
 
 bool SyncThemePack(AppState& s) {

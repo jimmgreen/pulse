@@ -65,7 +65,21 @@
           "radiusFlyout": 12
         },
         "material": {
-          "effect": "mica"
+          "effect": "liquid-glass",
+          "glass": {
+            "style": "balanced",
+            "opacity": 80,
+            "thickness": 26,
+            "ior": 1.42,
+            "dispersion": 4,
+            "glare": 80,
+            "angle": -50,
+            "frost": 40,
+            "tint": {
+              "light": "#CDE2EA9C",
+              "dark": "#18303AA8"
+            }
+          }
         },
         "appearance": {
           "contrast": "soft",
