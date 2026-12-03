@@ -60,6 +60,26 @@ static bool ArchiveInput(QuickPreviewWindow& q, bool embedded) {
     ok &= mods(false, true);
     SendMessageW(q.hwnd_, WM_KEYDOWN, VK_DOWN, 0);
     ok &= Check(q.archive_.SelectionCount() == 2, "Shift+Down extends from clicked anchor");
+    ok &= mods(false, false);
+    q.OpenFind();
+    SetWindowTextW(q.find_edit_, L"txt");
+    q.SyncFindFromEdit();
+    q.Render();
+    ok &= mods(true, false);
+    SendMessageW(q.find_edit_, EM_SETSEL, 1, 1);
+    SendMessageW(q.find_edit_, WM_KEYDOWN, 'A', 0);
+    DWORD lo = 0, hi = 0;
+    SendMessageW(q.find_edit_, EM_GETSEL, reinterpret_cast<WPARAM>(&lo), reinterpret_cast<LPARAM>(&hi));
+    ok &= Check(lo == 0 && hi == 3, "Ctrl+A inside the search edit selects its text");
+    ok &= mods(false, false);
+    click(0, 0);
+    ok &= mods(true, false);
+    SendMessageW(q.hwnd_, WM_KEYDOWN, 'A', 0);
+    copied.clear();
+    SendMessageW(q.hwnd_, WM_KEYDOWN, 'C', 0);
+    ok &= Check(q.find_open_ && q.archive_.SelectionCount() == 3 && copied.size() == 3 && bytes == 60,
+                "Ctrl+A and Ctrl+C in focused filtered rows select and export results, not search text");
+    q.CloseFind();
     SetQuickPreviewArchiveBridge({});
     SetKeyboardState(saved);
     item.path = L"C:\\PulseAuditFixtures\\another-directory\\archive-input.zip";

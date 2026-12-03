@@ -4698,6 +4698,8 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         break;
     }
     case WM_CHAR:
+        if (native_kind_ == NativeKind::Archive && !archive_.IsFolderListing() && find_open_ &&
+            GetFocus() == hwnd_ && wparam == L' ' && archive_.HasSelection()) return 0;
         if (find_open_ && find_edit_ && wparam >= 32 && wparam != 127) {
             if (GetFocus() != find_edit_) SetFocus(find_edit_);
             SendMessageW(find_edit_, WM_CHAR, wparam, lparam);
@@ -4705,12 +4707,14 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
         return 0;
     case WM_KEYDOWN: {
         if (archive_stage_ && wparam == VK_ESCAPE) { CancelArchiveDrag(); return 0; }
-        if (native_kind_ == NativeKind::Archive && !archive_.IsFolderListing() && !find_open_ &&
-            !footer_focus_ && !(GetKeyState(VK_MENU) & 0x8000)) {
+        if (native_kind_ == NativeKind::Archive && !archive_.IsFolderListing() &&
+            (!find_open_ || GetFocus() == hwnd_) && !footer_focus_ && !(GetKeyState(VK_MENU) & 0x8000)) {
             const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-            if (ctrl && shift && wparam == 'C' && archive_.HasSelection()) {
-                RunArchiveSelectionAction(message_owner_, item_.path, archive_, ArchiveSelectionAction::CopyPath);
+            if (ctrl && wparam == 'C' && archive_.HasSelection()) {
+                if (shift || command_message_)
+                    RunArchiveSelectionAction(message_owner_, item_.path, archive_, shift ?
+                        ArchiveSelectionAction::CopyPath : ArchiveSelectionAction::Copy);
                 return 0;
             }
             if ((ctrl && wparam == 'A') || wparam == VK_HOME || wparam == VK_END ||
