@@ -6712,5 +6712,13 @@
 #define IDS_SETTINGS_CONTEXT_ICON_ORIGINAL                                               8081
 #define IDS_SETTINGS_CONTEXT_ICON_WIDE                                                   8082
 #define IDS_SETTINGS_CONTEXT_ICON_NARROW                                                 8083
+#define IDS_STARTUP_DIALOGS_UPDATE_NEEDED                                                8096
+#define IDS_STARTUP_DIALOGS_CLEANUP_KEPT                                                 8097
+#define IDS_DIALOG_PACK_NAME                                                             8098
+#define IDS_DIALOG_PACK_FAILED_TITLE                                                     8099
+#define IDS_DIALOG_PACK_DISK_TITLE                                                       8100
+#define IDS_STARTUP_DIALOGS_DOWNLOADING                                                  8101
+#define IDS_STARTUP_DIALOGS_INSTALLING                                                   8102
+#define IDS_STARTUP_DIALOGS_REMOVING                                                     8103
 
 #endif  // PULSE_STRING_IDS_H

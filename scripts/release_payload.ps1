@@ -14,5 +14,10 @@ $PulseAiPackExecutables = @('Pulse.AI.exe')
 # the pulse_dialog_pack target writes <build>/dialog-pack, key "dialog".
 $PulseDialogPackExecutables = @('PulseDialogStub64.dll', 'PulseDialogCore64.dll', 'PulseDialogBroker.exe',
     'PulseDialogOverlay.exe', 'PulseDialogAdminAuto.exe')
+# The same pack's 32-bit members, present when the x64 build was configured with
+# PULSE_DIALOG_X86_DIR (build_installer.bat). They live in the x86 build, not in
+# <build>, so they stay out of the signed/hashed executable lists below.
+$PulseDialogPackX86Executables = @('PulseDialogStub32.dll', 'PulseDialogCore32.dll', 'PulseDialogInject32.exe',
+    'pulse_explorer_bridge32.exe')
 $PulsePackExecutables = $PulseContentPackExecutables + $PulseAiPackExecutables + $PulseDialogPackExecutables
 $PulseSignedExecutables = @($PulsePackExecutables + $PulseReleaseExecutables | Select-Object -Unique)

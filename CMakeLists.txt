@@ -2598,6 +2598,34 @@ include(cmake/PulseDirectRevealBootstrap.cmake)
 if(CMAKE_SIZEOF_VOID_P EQUAL 8)
     set(PULSE_DIALOG_PACK_DIR "${CMAKE_BINARY_DIR}/dialog-pack")
     set(PULSE_DIALOG_PACK_CATALOG "${CMAKE_BINARY_DIR}/generated/dialog_pack_catalog.h")
+    # 32-bit processes need Stub32/Core32/Inject32 (and the x86 explorer bridge,
+    # paired with Core32). They come from a separate x86 build
+    # (scripts\build_dialog_x86.bat), which must be built before this catalog.
+    set(PULSE_DIALOG_X86_DIR "" CACHE PATH
+        "x86 build folder whose takeover binaries join the dialog pack (empty: x64-only pack)")
+    set(PULSE_DIALOG_PACK_X86_FILES)
+    if(PULSE_DIALOG_X86_DIR)
+        foreach(dialog_x86_name PulseDialogStub32.dll PulseDialogCore32.dll PulseDialogInject32.exe
+                pulse_explorer_bridge.exe)
+            if(NOT EXISTS "${PULSE_DIALOG_X86_DIR}/${dialog_x86_name}")
+                message(FATAL_ERROR "PULSE_DIALOG_X86_DIR lacks ${dialog_x86_name}: ${PULSE_DIALOG_X86_DIR} "
+                    "(run scripts\\build_dialog_x86.bat first, or clear PULSE_DIALOG_X86_DIR)")
+            endif()
+        endforeach()
+        # The pack names files by base name; the x86 explorer bridge ships as
+        # pulse_explorer_bridge32.exe, as DialogBridgeStage did.
+        set(PULSE_DIALOG_X86_BRIDGE "${CMAKE_BINARY_DIR}/dialog-pack-x86/pulse_explorer_bridge32.exe")
+        add_custom_command(OUTPUT "${PULSE_DIALOG_X86_BRIDGE}"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${PULSE_DIALOG_X86_DIR}/pulse_explorer_bridge.exe" "${PULSE_DIALOG_X86_BRIDGE}"
+            DEPENDS "${PULSE_DIALOG_X86_DIR}/pulse_explorer_bridge.exe"
+            VERBATIM)
+        list(APPEND PULSE_DIALOG_PACK_X86_FILES
+            "${PULSE_DIALOG_X86_DIR}/PulseDialogStub32.dll"
+            "${PULSE_DIALOG_X86_DIR}/PulseDialogCore32.dll"
+            "${PULSE_DIALOG_X86_DIR}/PulseDialogInject32.exe"
+            "${PULSE_DIALOG_X86_BRIDGE}")
+    endif()
     add_custom_command(OUTPUT "${PULSE_DIALOG_PACK_CATALOG}"
         COMMAND pulse_pack_catalog --key dialog --symbol Dialog --version "${PULSE_VERSION}"
             --channel "${PULSE_CONTENT_PACK_CHANNEL}"
@@ -2608,12 +2636,14 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
             "$<TARGET_FILE:pulse_dialog_broker>"
             "$<TARGET_FILE:pulse_dialog_overlay>"
             "$<TARGET_FILE:pulse_dialog_admin_auto>"
+            ${PULSE_DIALOG_PACK_X86_FILES}
         DEPENDS pulse_pack_catalog
             pulse_dialog_stub "$<TARGET_FILE:pulse_dialog_stub>"
             pulse_dialog_core "$<TARGET_FILE:pulse_dialog_core>"
             pulse_dialog_broker "$<TARGET_FILE:pulse_dialog_broker>"
             pulse_dialog_overlay "$<TARGET_FILE:pulse_dialog_overlay>"
             pulse_dialog_admin_auto "$<TARGET_FILE:pulse_dialog_admin_auto>"
+            ${PULSE_DIALOG_PACK_X86_FILES}
         COMMENT "Dialog takeover on-demand pack catalog"
         VERBATIM)
     add_custom_target(pulse_dialog_pack DEPENDS "${PULSE_DIALOG_PACK_CATALOG}")
@@ -2630,9 +2660,18 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
         add_dependencies(pulse pulse_dialog_pack)
         target_sources(pulse PRIVATE "${PULSE_DIALOG_PACK_CATALOG}")
     endif()
+    # The elevated provisioning step verifies the pack against this same catalog,
+    # compiled into setup (installed as uninstall.exe under Program Files).
+    if(TARGET pulse_setup)
+        add_dependencies(pulse_setup pulse_dialog_pack)
+        target_include_directories(pulse_setup PRIVATE "${CMAKE_BINARY_DIR}/generated")
+    endif()
 else()
     if(TARGET pulse)
         target_compile_definitions(pulse PRIVATE PULSE_DIALOG_PACK_NO_CATALOG=1)
+    endif()
+    if(TARGET pulse_setup)
+        target_compile_definitions(pulse_setup PRIVATE PULSE_DIALOG_PACK_NO_CATALOG=1)
     endif()
 endif()
 

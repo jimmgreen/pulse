@@ -3,6 +3,8 @@
 #include "../common/dialog_bridge_paths.h"
 #include "../common/preview_packs.h"
 #include <shellapi.h>
+#include <cwchar>
+#include <cwctype>
 #include <filesystem>
 #include <mutex>
 
@@ -87,7 +89,27 @@ std::wstring QuoteArg(const std::wstring& value) {
     return out;
 }
 
+// Setup exit codes that mean "the user said no", mapped onto the one code the UI
+// treats as a cancellation rather than a failure (setup_common.h: kExitCancelledBefore).
+constexpr DWORD kSetupExitCancelledBefore = 2;
+
+// A setup run that outlived our two-minute wait. Until it exits, starting another
+// would only queue a second UAC prompt behind it (setup serializes on its own
+// lock), so Settings stays busy instead.
+std::mutex g_outstanding_mu;
+HANDLE g_outstanding_setup = nullptr;
+
+bool OutstandingSetupRunning() noexcept {
+    std::lock_guard lock(g_outstanding_mu);
+    if (!g_outstanding_setup) return false;
+    if (WaitForSingleObject(g_outstanding_setup, 0) == WAIT_TIMEOUT) return true;
+    CloseHandle(g_outstanding_setup);
+    g_outstanding_setup = nullptr;
+    return false;
+}
+
 DWORD RunSetupMaintenanceElevated(const std::wstring& setup_exe, const std::wstring& params) {
+    if (OutstandingSetupRunning()) return ERROR_BUSY;
     SHELLEXECUTEINFOW sei{sizeof(sei)};
     sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
     sei.lpVerb = L"runas";
@@ -96,13 +118,24 @@ DWORD RunSetupMaintenanceElevated(const std::wstring& setup_exe, const std::wstr
     sei.nShow = SW_HIDE;
     if (!ShellExecuteExW(&sei) || !sei.hProcess) {
         const DWORD err = GetLastError();
+        // Declining the UAC prompt is a choice, not an error state to report.
+        if (err == ERROR_CANCELLED) return ERROR_CANCELLED;
         return err ? err : ERROR_GEN_FAILURE;
     }
-    WaitForSingleObject(sei.hProcess, 120000);
-    DWORD exit_code = ERROR_GEN_FAILURE;
-    if (!GetExitCodeProcess(sei.hProcess, &exit_code)) exit_code = GetLastError();
+    // Provisioning copies a few files and starts a service; two minutes is generous
+    // even on a spinning disk. A timeout must not look like success (STILL_ACTIVE).
+    DWORD exit_code = ERROR_TIMEOUT;
+    if (WaitForSingleObject(sei.hProcess, 120000) != WAIT_OBJECT_0) {
+        std::lock_guard lock(g_outstanding_mu);
+        if (g_outstanding_setup) CloseHandle(g_outstanding_setup);
+        g_outstanding_setup = sei.hProcess;  // Owned until it exits (OutstandingSetupRunning).
+        return ERROR_TIMEOUT;
+    }
+    if (GetExitCodeProcess(sei.hProcess, &exit_code) && exit_code == STILL_ACTIVE) exit_code = ERROR_TIMEOUT;
     CloseHandle(sei.hProcess);
-    return exit_code == 0 ? ERROR_SUCCESS : exit_code;
+    if (exit_code == 0) return ERROR_SUCCESS;
+    if (exit_code == kSetupExitCancelledBefore) return ERROR_CANCELLED;
+    return exit_code ? exit_code : ERROR_GEN_FAILURE;
 }
 
 } // namespace
@@ -202,6 +235,51 @@ bool QueryDialogBrokerRunning() noexcept {
     return ok && status.dwCurrentState == SERVICE_RUNNING;
 }
 
+namespace {
+const wchar_t* PinnedSha256(const PackRelease& release, const wchar_t* name) {
+    for (size_t i = 0; release.files && i < release.file_count; ++i) {
+        if (release.files[i].name && _wcsicmp(release.files[i].name, name) == 0) return release.files[i].sha256;
+    }
+    return nullptr;
+}
+bool SameDigest(const wchar_t* pinned, std::string_view actual) {
+    if (!pinned || actual.size() != wcslen(pinned)) return false;
+    for (size_t i = 0; i < actual.size(); ++i) {
+        if (towlower(pinned[i]) != towlower(static_cast<unsigned char>(actual[i]))) return false;
+    }
+    return true;
+}
+} // namespace
+
+bool DialogSetupStillRunning() noexcept { return OutstandingSetupRunning(); }
+
+bool DialogBridgeNeedsUpdate(const PackRelease& release, std::string_view core_x64_sha256,
+                             std::string_view core_x86_sha256) {
+    const wchar_t* core64 = PinnedSha256(release, dialog_bridge_paths::kCoreDllName64);
+    if (!core64 || core_x64_sha256.empty()) return false;
+    if (!SameDigest(core64, core_x64_sha256)) return true;
+    const wchar_t* core32 = PinnedSha256(release, dialog_bridge_paths::kCoreDllName32);
+    return core32 && !SameDigest(core32, core_x86_sha256);
+}
+
+bool DialogBridgeProvisioned() noexcept {
+    if (SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT)) {
+        SC_HANDLE svc = OpenServiceW(scm, L"PulseDialogBroker", SERVICE_QUERY_STATUS);
+        if (svc) CloseServiceHandle(svc);
+        CloseServiceHandle(scm);
+        if (svc) return true;
+    }
+    try {
+        const std::wstring root = dialog_bridge_paths::CommonDialogBridgeRoot();
+        if (root.empty()) return false;
+        dialog_bridge_paths::ActiveBridgePointer ptr;
+        return dialog_bridge_paths::ReadActiveBridgePointer(root, ptr) == ERROR_SUCCESS && !ptr.disabled &&
+               (!ptr.core_dir_x64.empty() || !ptr.core_dir_x86.empty());
+    } catch (...) {
+        return false;
+    }
+}
+
 std::wstring ResolveDialogInstallRoot() {
     namespace fs = std::filesystem;
     const std::wstring module_dir = ModuleDirectory();
@@ -242,12 +320,11 @@ DWORD ProvisionDialogBridgeFromVerifiedPack() {
         ~HoldGuard() { for (HANDLE h : handles) CloseHandle(h); handles.clear(); }
     } guard{holds};
 
-    std::wstring params = L"/PROVISION-DIALOG-BRIDGE /SILENT /VERYSILENT /SUPPRESSMSGBOXES /DIR=" +
-                          QuoteArg(install_root) + L" /STAGEDIR=" + QuoteArg(stage_dir);
-    const std::wstring helper = ModuleDirectory() + L"\\pulse_explorer_bridge.exe";
-    if (packs::IsRegularFile(helper)) {
-        params += L" /EXPLORERBRIDGE=" + QuoteArg(helper);
-    }
+    // Only the stage path crosses over. The elevated side checks it against the
+    // catalog compiled into setup itself and takes the explorer bridge from the
+    // protected install tree; nothing on this command line is trusted.
+    const std::wstring params = L"/PROVISION-DIALOG-BRIDGE /SILENT /VERYSILENT /SUPPRESSMSGBOXES /DIR=" +
+                                QuoteArg(install_root) + L" /STAGEDIR=" + QuoteArg(stage_dir);
     return RunSetupMaintenanceElevated(setup_exe, params);
 }
 

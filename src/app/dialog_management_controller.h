@@ -49,6 +49,9 @@ struct DialogManagementResult {
     DWORD admin_launch_error = 0;
     bool admin_auto_checked = false, admin_auto_running = false;
     DWORD admin_auto_error = 0;
+    // SHA-256 of the Core DLLs the shared bridge currently loads (empty when it
+    // is not in use), so the app can tell an older provisioning from this build's.
+    std::string bridge_core_digest_x64, bridge_core_digest_x86;
     DialogManagementConfiguration configuration;
     std::vector<DialogManagedSession> sessions;
     dialog_history::History history;

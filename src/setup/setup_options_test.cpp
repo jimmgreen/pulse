@@ -28,12 +28,13 @@ int main() {
     ApplyTaskList(L"indexservice", t, true);
     check(!t.global_search && !t.ai_assistant, "explicit old task list replaces all");
     {
-        const auto prov = ParseOptions(L"uninstall.exe /PROVISION-DIALOG-BRIDGE /DIR=\"C:\\Program Files\\Pulse\" /STAGEDIR=\"C:\\Users\\U\\AppData\\Local\\Pulse\\packs\\dialog\\1.0.62\" /EXPLORERBRIDGE=\"C:\\Program Files\\Pulse\\pulse_explorer_bridge.exe\"");
+        // Hashes and the explorer bridge path are no longer taken from the command
+        // line (the elevated side uses its compiled-in catalog and the install tree).
+        const auto prov = ParseOptions(L"uninstall.exe /PROVISION-DIALOG-BRIDGE /DIR=\"C:\\Program Files\\Pulse\" /STAGEDIR=\"C:\\Users\\U\\AppData\\Local\\Pulse\\packs\\dialog\\1.0.62\"");
         check(prov.provision_dialog_bridge && !prov.disable_dialog_bridge &&
               prov.dir == L"C:\\Program Files\\Pulse" &&
-              prov.stage_dir == L"C:\\Users\\U\\AppData\\Local\\Pulse\\packs\\dialog\\1.0.62" &&
-              prov.explorer_bridge == L"C:\\Program Files\\Pulse\\pulse_explorer_bridge.exe",
-              "parses /PROVISION-DIALOG-BRIDGE with /STAGEDIR and /EXPLORERBRIDGE");
+              prov.stage_dir == L"C:\\Users\\U\\AppData\\Local\\Pulse\\packs\\dialog\\1.0.62",
+              "parses /PROVISION-DIALOG-BRIDGE with /DIR and /STAGEDIR");
         const auto dis = ParseOptions(L"uninstall.exe /DISABLE-DIALOG-BRIDGE /DIR=\"C:\\Program Files\\Pulse\"");
         check(dis.disable_dialog_bridge && !dis.provision_dialog_bridge, "parses /DISABLE-DIALOG-BRIDGE");
     }

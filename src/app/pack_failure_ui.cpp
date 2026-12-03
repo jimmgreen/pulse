@@ -84,6 +84,8 @@ std::wstring Body(app::PackFailure failure) {
 
 std::wstring Title(FailedPack pack, app::PackFailure failure) {
     if (failure == app::PackFailure::Mismatch) return l10n::Get(StringId::PackMismatchTitle);
+    if (pack == FailedPack::Dialog)
+        return l10n::Get(failure == app::PackFailure::Disk ? StringId::DialogPackDiskTitle : StringId::DialogPackFailedTitle);
     if (failure == app::PackFailure::Disk)
         return l10n::Get(pack == FailedPack::Ai ? StringId::AiPackDiskTitle : StringId::ContentPackDiskTitle);
     return l10n::Get(pack == FailedPack::Ai ? StringId::AiPackFailedTitle : StringId::ContentPackFailedTitle);
@@ -100,7 +102,7 @@ void ShowDetails(AppState& s) {
     ui::ConfirmDialogSpec spec;
     spec.title = l10n::Get(StringId::PackDetailsTitle);
     spec.message = Body(g_failure);
-    const std::wstring name = l10n::Get(g_pack == FailedPack::Dialog ? StringId::StartupDialogsTitle
+    const std::wstring name = l10n::Get(g_pack == FailedPack::Dialog ? StringId::DialogPackName
                                       : g_pack == FailedPack::Ai ? StringId::AiPackName : StringId::ContentPackName);
     spec.items.push_back(Replace(Replace(l10n::Get(StringId::PackDetailsPack), L"{name}", name), L"{version}",
                                  release.version ? release.version : L""));

@@ -14,6 +14,7 @@
 #include "content_pack.h"
 #include "pack_catalog.h"
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace pulse::app {
@@ -44,6 +45,21 @@ bool RemoveDialogPack(DWORD& error);
 
 // True when the PulseDialogBroker Windows service is currently in SERVICE_RUNNING state.
 bool QueryDialogBrokerRunning() noexcept;
+
+// True when the shared bridge loads Core DLLs other than the ones `release` pins:
+// an upgrade keeps the previous provisioning, and only a new sweep brings this
+// build's Core (and, when the pack carries them, the 32-bit members). Empty
+// digests for x64 mean the bridge is not in use, which is never "outdated".
+bool DialogBridgeNeedsUpdate(const PackRelease& release, std::string_view core_x64_sha256,
+                             std::string_view core_x86_sha256);
+
+// True when anything of the shared bridge is installed: the PulseDialogBroker
+// service or an enabled active-bridge.json. Reads the disk; call off the UI thread.
+bool DialogBridgeProvisioned() noexcept;
+
+// True while an elevated setup run that outlived its two-minute wait is still
+// going. No disk access: one wait on a process handle, safe to poll per paint.
+bool DialogSetupStillRunning() noexcept;
 
 // Resolves the Pulse installation root from the running pulse.exe path (empty in portable/uninstalled runs).
 std::wstring ResolveDialogInstallRoot();

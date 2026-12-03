@@ -176,12 +176,22 @@ void GoTo(AppState& s,int page,I target) {
     s.settings.SetScroll(s.renderer.SettingsDestinationOffset(vm,static_cast<int>(target),w,h),s.renderer.SettingsMaxScroll(vm,w,h));
     InvalidateRect(s.hwnd,nullptr,FALSE);
 }
+// On, verified, but provisioned by another build: an upgrade keeps the previous
+// Core until a new sweep, so offer the update through the Try again path.
+bool BridgeOutdated(const app::DialogManagementResult& snapshot) {
+    return snapshot.bundle_verified && snapshot.auto_enabled && !snapshot.auto_path_mismatch &&
+           app::DialogBridgeNeedsUpdate(app::DialogPackRelease(), snapshot.bridge_core_digest_x64,
+                                        snapshot.bridge_core_digest_x86);
+}
 bool Confirm(AppState& s,bool restore) {
     ui::ConfirmDialogSpec spec;
     spec.title=l10n::Get(restore ? I::StartupRestoreConfirm : I::StartupDialogsEnableTitle);
     spec.message=l10n::Get(restore ? I::StartupRestoreDesc : I::StartupDialogsScopeBody);
-    const bool needs_pack_download = !restore && !app::DialogPackReady(app::QueryDialogPackState()) &&
-                                     app::DialogPackRelease().file_count > 0;
+    // The state comes from the background check the Settings page started; while
+    // it is still unknown, assume the usual first-time case (needs a download).
+    app::DialogPackState pack_state{};
+    const bool pack_ready = KnownDialogPackState(pack_state) && app::DialogPackReady(pack_state);
+    const bool needs_pack_download = !restore && !pack_ready && app::DialogPackRelease().file_count > 0;
     if (needs_pack_download) {
         spec.note = format::ByteSize(app::ContentPackDownloadBytes(app::DialogPackRelease()));
     }
@@ -342,10 +352,10 @@ void DialogManagementReady(AppState& s) {
         }
         if(operation==app::DialogManagementOperation::EnableAuto && !current->error)
             current->notice=l10n::Get(I::StartupDialogsEnabledHint);
+        // Turned off (also as part of restore): take the shared bridge away too, so a
+        // machine where nobody uses Pulse dialogs keeps no broker service or hook DLLs.
+        if(operation==app::DialogManagementOperation::DisableAuto && !current->error) StartDialogBridgeRemoval(s);
         if(operation==app::DialogManagementOperation::DisableAuto && current->restoring) {
-            if(app::QueryDialogBrokerRunning()) {
-                std::thread([](){ (void)app::DisableDialogBridgeServiceElevated(); }).detach();
-            }
             try {RestoreOthers(s,*current);} catch(...) {current->restore_other_ok=false;FinishRestore(s,*current,ERROR_NOT_ENOUGH_MEMORY);}
         }
         if(redraw) Redraw(s);
@@ -405,12 +415,14 @@ void FillDialogManagementVm(AppState& s,ui::WindowViewModel& vm) {
     vm.settings_dialog_can_launch_admin=snapshot.admin_launch_ready && snapshot.application_valid;
     vm.settings_integration_restore_busy=current->restoring;
     const bool pack_working = !s.isolatedTest && DialogPackWorking();
+    if (!s.isolatedTest && vm.settings_page == 11) RefreshDialogPackStateAsync(s.hwnd);
     const bool on_demand_available = snapshot.bundle_verified || app::DialogPackAvailable();
     vm.settings_dialog_busy = current->busy || pack_working;
     vm.settings_dialog_enabled=snapshot.auto_enabled && !snapshot.auto_path_mismatch;
     s.core.userDialogAuto.Update(!s.isolatedTest && !s.shot.active && s.appPrefs.dialog_adaptive_legacy && vm.settings_dialog_enabled, app::GetPulseDataDir());
     vm.settings_dialog_conflict=snapshot.auto_conflict;
-    vm.settings_dialog_failed=snapshot.auto_path_mismatch || current->error || snapshot.auto_error ||
+    const bool bridge_outdated = !vm.settings_dialog_busy && BridgeOutdated(snapshot);
+    vm.settings_dialog_failed=snapshot.auto_path_mismatch || current->error || snapshot.auto_error || bridge_outdated ||
                               (!snapshot.bundle_verified && !on_demand_available && !snapshot.auto_enabled && !vm.settings_dialog_busy);
     vm.settings_dialog_scope_expanded=current->scope_expanded;
     vm.settings_dialog_can_enable_auto=on_demand_available;
@@ -421,6 +433,7 @@ void FillDialogManagementVm(AppState& s,ui::WindowViewModel& vm) {
     else if(snapshot.auto_conflict) vm.settings_dialog_status=l10n::Get(I::StartupDialogsConflict);
     else if(current->error || snapshot.auto_error) vm.settings_dialog_status=l10n::Get(I::StartupDialogsFailed);
     else if(snapshot.auto_path_mismatch) vm.settings_dialog_status=l10n::Get(I::StartupDialogsPathMismatch);
+    else if(bridge_outdated) vm.settings_dialog_status=l10n::Get(I::StartupDialogsUpdateNeeded);
     else if(!snapshot.bundle_verified && !on_demand_available && !snapshot.auto_enabled) vm.settings_dialog_status=l10n::Get(I::StartupDialogsMissing);
     else vm.settings_dialog_status=l10n::Get(snapshot.auto_enabled ? I::StartupDialogsOn : I::StartupDialogsOff);
     const DWORD error=current->error ? current->error
@@ -515,7 +528,9 @@ void DialogManagementAction(AppState& s,int action) {
         Redraw(s);return;
     }
     if(action!=10 && action!=11 && action!=12 && action!=15) return;
-    const bool disabling=action==15 || (!current->snapshot.auto_path_mismatch && (action==11 ? current->retry_disable : current->snapshot.auto_enabled));
+    // Try again on an outdated bridge means "update", never "turn off".
+    const bool outdated=BridgeOutdated(current->snapshot);
+    const bool disabling=action==15 || (!current->snapshot.auto_path_mismatch && (action==11 ? (!outdated && current->retry_disable) : current->snapshot.auto_enabled));
     if((action==15 || ((action==10 || action==11) && !disabling)) && !Confirm(s,action==15)) return;
     // Confirmation pumps messages: recheck shared state before submitting.
     if(current->busy || DialogPackWorking() || current->restoring || current->modal) return;
@@ -547,7 +562,7 @@ void DialogManagementAction(AppState& s,int action) {
             current->generation=current->controller->DisableAuto();
             current->busy=current->generation!=0;
             if(!current->busy) {current->error=ERROR_NOT_READY;current->restoring=false;}
-        } else if(!disabling && (!current->snapshot.bundle_verified || !app::QueryDialogBrokerRunning()) && app::DialogPackAvailable()) {
+        } else if(!disabling && (!current->snapshot.bundle_verified || outdated || !app::QueryDialogBrokerRunning()) && app::DialogPackAvailable()) {
             current->retry_disable=false;
             if(!StartDialogTakeoverProvisionAndEnable(s)) current->error=ERROR_NOT_READY;
         } else {
@@ -557,6 +572,26 @@ void DialogManagementAction(AppState& s,int action) {
             if(!current->busy) current->error=ERROR_NOT_READY;
         }
     } catch(...) {current->error=ERROR_NOT_ENOUGH_MEMORY;current->busy=false;current->restoring=false;}
+    Redraw(s);
+}
+
+void OnDialogBridgeRemovalFinished(AppState& s, unsigned long error) {
+    auto current = s.core.dialogManagement;
+    if (!current || !current->controller) {
+        Redraw(s);
+        return;
+    }
+    // Takeover is already off for this user and the broker only serves users who
+    // opted in, so a refused or failed cleanup is a note, not an error state.
+    if (error != ERROR_SUCCESS) {
+        std::wstring note = l10n::Get(I::StartupDialogsCleanupKept);
+        if (error != ERROR_CANCELLED) note += L" (" + std::to_wstring(error) + L")";
+        current->notice = current->notice.empty() ? note : current->notice + L"\n" + note;
+    }
+    if (!current->busy && !current->refreshing) {
+        current->generation = current->controller->Refresh();
+        current->refreshing = current->generation != 0;
+    }
     Redraw(s);
 }
 

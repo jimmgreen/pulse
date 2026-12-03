@@ -52,6 +52,57 @@ BridgeStageResult ProvisionDialogBridge(const BridgeStageRequest& request) noexc
 DWORD InstallOrUpdateDialogBrokerService(const std::wstring& broker_exe, bool start_now,
                                          bool& running_out) noexcept;
 
+// Verifies every pinned file in `stage_dir` against `pins`, a
+// "name=sha256,name=sha256,..." list; the helper binary and the optional explorer
+// bridge are matched by base name. The check holds only at the moment of the call:
+// run it on a directory nobody but administrators can write (CopyPinnedDialogPack
+// does), never on a user-writable one whose files could change before they are
+// copied. An empty `pins` list is a hard failure.
+DWORD VerifyStagedDialogPack(const std::wstring& stage_dir, const std::wstring& admin_auto_path,
+                             const std::wstring& explorer_bridge_path,
+                             const std::wstring& pins) noexcept;
+
+// Copies exactly the files `pins` names from the user-writable `stage_dir` into
+// `protected_dir` (newly created; with `harden_dacl`, writable only by
+// administrators and SYSTEM), then verifies the copies. Hashing the copy rather
+// than the source closes the window in which an unprivileged process could swap a
+// file between verification and staging. Nothing outside the pin list is copied.
+// On failure `protected_dir` is removed.
+DWORD CopyPinnedDialogPack(const std::wstring& stage_dir, const std::wstring& protected_dir,
+                           const std::wstring& pins, bool harden_dacl) noexcept;
+
+// True when any user hive under `users_root` has Pulse dialogs turned on
+// (Software\Pulse\DialogAuto or DialogAuto32, Enabled=1). Production passes
+// HKEY_USERS: every signed-in user's hive is loaded there, whichever account the
+// elevated process itself runs as (an over-the-shoulder admin reads its own HKCU).
+bool AnyUserDialogTakeoverEnabled(HKEY users_root = HKEY_USERS) noexcept;
+
+// A file next to active-bridge.json recording that a user's own opt-in put the
+// bridge there (on-demand provisioning, or setup staging it while takeover was on).
+// It covers users who are not signed in when setup runs. DisableAndRemoveDialogBridge
+// sweeps it with everything else.
+inline constexpr wchar_t kDialogBridgeOptInMarker[] = L"user-opt-in";
+DWORD WriteDialogBridgeOptInMarker(const std::wstring& bridge_root_override = {}) noexcept;
+bool DialogBridgeOptInMarkerPresent(const std::wstring& bridge_root_override = {}) noexcept;
+
+// Serializes everything that changes the shared bridge (on-demand provisioning,
+// removal, and setup's own staging) across processes and sessions, so a second
+// elevated run started while the first is still busy waits instead of stopping
+// the service and replacing files under it. `error` is ERROR_SUCCESS once held,
+// WAIT_TIMEOUT if another run kept it for `timeout_ms`.
+class DialogBridgeMaintenanceLock {
+public:
+    explicit DialogBridgeMaintenanceLock(DWORD timeout_ms) noexcept;
+    ~DialogBridgeMaintenanceLock();
+    DialogBridgeMaintenanceLock(const DialogBridgeMaintenanceLock&) = delete;
+    DialogBridgeMaintenanceLock& operator=(const DialogBridgeMaintenanceLock&) = delete;
+    DWORD error = ERROR_SUCCESS;
+
+private:
+    HANDLE mutex_ = nullptr;
+    bool held_ = false;
+};
+
 // Marks active-bridge.json disabled, restores HKLM COM backups, stops and deletes
 // PulseDialogBroker service, and removes unlocked files under Common Files\Pulse\DialogBridge.
 DWORD DisableAndRemoveDialogBridge(const std::wstring& app_dir_filter = {},

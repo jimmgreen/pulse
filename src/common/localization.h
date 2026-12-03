@@ -6702,6 +6702,14 @@ enum class StringId : UINT {
     SettingsContextIconOriginal = IDS_SETTINGS_CONTEXT_ICON_ORIGINAL,
     SettingsContextIconWide = IDS_SETTINGS_CONTEXT_ICON_WIDE,
     SettingsContextIconNarrow = IDS_SETTINGS_CONTEXT_ICON_NARROW,
+    StartupDialogsUpdateNeeded = IDS_STARTUP_DIALOGS_UPDATE_NEEDED,
+    StartupDialogsCleanupKept = IDS_STARTUP_DIALOGS_CLEANUP_KEPT,
+    DialogPackName = IDS_DIALOG_PACK_NAME,
+    DialogPackFailedTitle = IDS_DIALOG_PACK_FAILED_TITLE,
+    DialogPackDiskTitle = IDS_DIALOG_PACK_DISK_TITLE,
+    StartupDialogsDownloading = IDS_STARTUP_DIALOGS_DOWNLOADING,
+    StartupDialogsInstalling = IDS_STARTUP_DIALOGS_INSTALLING,
+    StartupDialogsRemoving = IDS_STARTUP_DIALOGS_REMOVING,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

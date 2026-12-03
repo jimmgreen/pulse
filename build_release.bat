@@ -21,6 +21,10 @@ set "PULSE_SYMBOLS=OFF"
 if /i "%~1"=="/symbols" set "PULSE_SYMBOLS=ON"
 set /p PULSE_UPDATE_KEY=<"%~dp0cmake\update-public-key.txt"
 set PULSE_UPDATE_CONFIG=-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DPULSE_WITH_SELFTEST=OFF -DPULSE_WITH_TEST_HOOKS=OFF -DPULSE_RELEASE_SYMBOLS=%PULSE_SYMBOLS% -DPULSE_UPDATE_MANIFEST_URL="https://github.com/jimmgreen/pulse/releases/latest/download/update-manifest.json" -DPULSE_UPDATE_PUBLIC_KEY_HEX=%PULSE_UPDATE_KEY%
+rem build_installer.bat passes the x86 companion build so the dialog pack covers
+rem 32-bit processes too; /x64only clears it. Otherwise the cached value stays.
+if defined PULSE_DIALOG_X86_DIR set PULSE_UPDATE_CONFIG=%PULSE_UPDATE_CONFIG% -DPULSE_DIALOG_X86_DIR="%PULSE_DIALOG_X86_DIR%"
+if defined PULSE_DIALOG_X86_CLEAR set PULSE_UPDATE_CONFIG=%PULSE_UPDATE_CONFIG% -DPULSE_DIALOG_X86_DIR=
 if exist "%LUMATEXT_SOURCE_DIR%\build-vs18\_deps\harfbuzz-src\src\harfbuzz.cc" set PULSE_DEPS=-DFETCHCONTENT_SOURCE_DIR_HARFBUZZ="%LUMATEXT_SOURCE_DIR%\build-vs18\_deps\harfbuzz-src" -DFETCHCONTENT_SOURCE_DIR_FREETYPE="%LUMATEXT_SOURCE_DIR%\build-vs18\_deps\freetype-src"
 if defined LUMATEXT_SOURCE_DIR (
     cmake %PULSE_CMAKE_FRESH% -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=%PULSE_BUILD_TYPE% -DLUMATEXT_SOURCE_DIR="%LUMATEXT_SOURCE_DIR%" -DPULSE_WITH_LUMATEXT=ON %PULSE_DEPS% %PULSE_UPDATE_CONFIG%

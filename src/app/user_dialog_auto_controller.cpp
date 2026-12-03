@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <vector>
 
 namespace pulse::app {
 namespace {
@@ -161,20 +162,56 @@ void UserDialogAutoController::Update(bool enabled, const std::wstring& data_dir
         std::wstring cmd = quote(helper) + L" --user-adaptive --installed-root " + quote(install_root) +
                            L" --data-dir " + quote(data_dir) +
                            L" --parent-pid " + std::to_wstring(GetCurrentProcessId());
-        STARTUPINFOW si{sizeof(si)};
+        // The helper attaches to other processes; killing it mid-attach can leave a
+        // target half-patched. Stopping therefore first sets an event the helper
+        // inherits (the only handle it inherits: the handle list below) and lets it
+        // finish the target it is on. TerminateProcess stays as the last resort.
+        SECURITY_ATTRIBUTES inheritable{sizeof(inheritable), nullptr, TRUE};
+        HANDLE child_stop = CreateEventW(&inheritable, TRUE, FALSE, nullptr);
+        STARTUPINFOEXW si{};
+        si.StartupInfo.cb = sizeof(si);
+        std::vector<BYTE> attributes;
+        bool inherit_stop = false;
+        if (child_stop) {
+            SIZE_T bytes = 0;
+            InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
+            attributes.resize(bytes);
+            si.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
+            inherit_stop = bytes && InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &bytes);
+            if (inherit_stop &&
+                !UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                           &child_stop, sizeof(child_stop), nullptr, nullptr)) {
+                DeleteProcThreadAttributeList(si.lpAttributeList);
+                inherit_stop = false;
+            }
+            if (!inherit_stop) si.lpAttributeList = nullptr;
+        }
+        if (inherit_stop) cmd += L" --stop-event " + std::to_wstring(reinterpret_cast<uintptr_t>(child_stop));
         PROCESS_INFORMATION pi{};
-        if (CreateProcessW(helper.c_str(), cmd.data(), nullptr, nullptr, FALSE,
-                           CREATE_NO_WINDOW, nullptr, install_root.c_str(), &si, &pi)) {
+        const BOOL started = CreateProcessW(helper.c_str(), cmd.data(), nullptr, nullptr, inherit_stop ? TRUE : FALSE,
+                                            CREATE_NO_WINDOW | (inherit_stop ? EXTENDED_STARTUPINFO_PRESENT : 0),
+                                            nullptr, install_root.c_str(), &si.StartupInfo, &pi);
+        if (inherit_stop) DeleteProcThreadAttributeList(si.lpAttributeList);
+        if (started) {
             CloseHandle(pi.hThread);
             child_process_ = pi.hProcess;
             HANDLE waits[]{stop, pi.hProcess};
             if (WaitForMultipleObjects(2, waits, FALSE, INFINITE) == WAIT_OBJECT_0) {
-                TerminateProcess(pi.hProcess, 0);
-                WaitForSingleObject(pi.hProcess, 3000);
+                // Stop() joins this worker on the UI thread, so keep the whole stop
+                // within the 3 s the plain terminate path took before.
+                DWORD waited = WAIT_TIMEOUT;
+                if (inherit_stop && SetEvent(child_stop)) waited = WaitForSingleObject(pi.hProcess, 2500);
+                if (waited != WAIT_OBJECT_0) {
+                    pulse::diagnostics::runtime::Event("user_dialog_auto_helper_terminated",
+                        {{"graceful_requested", inherit_stop ? 1u : 0u}}, pulse::diagnostics::runtime::Level::Warning);
+                    TerminateProcess(pi.hProcess, 0);
+                    WaitForSingleObject(pi.hProcess, 500);
+                }
             }
             CloseHandle(pi.hProcess);
             child_process_ = nullptr;
         }
+        if (child_stop) CloseHandle(child_stop);
         running_.store(false, std::memory_order_release);
     });
 }

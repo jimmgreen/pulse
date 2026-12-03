@@ -6692,6 +6692,14 @@ BEGIN
     IDS_STORE_CATALOG_RETRY_SECONDS "将在 {n} 秒后自动重试。"
     IDS_STORE_CATALOG_RETRY_MINUTES "将在 {n} 分钟后自动重试。"
     IDS_STORE_CATALOG_RETRY_SOON "即将自动重试…"
+    IDS_STARTUP_DIALOGS_UPDATE_NEEDED "Pulse 对话框增强包还是旧版本。点「重试」下载并更新到当前版本。"
+    IDS_STARTUP_DIALOGS_CLEANUP_KEPT "后台文件暂未移除（没有获得管理员权限）。它们不会再接管任何对话框，卸载 Pulse 时会一并删除。"
+    IDS_DIALOG_PACK_NAME "Pulse 对话框增强包"
+    IDS_DIALOG_PACK_FAILED_TITLE "Pulse 对话框增强包下载失败"
+    IDS_DIALOG_PACK_DISK_TITLE "无法保存 Pulse 对话框增强包"
+    IDS_STARTUP_DIALOGS_DOWNLOADING "正在下载 Pulse 对话框增强包（{percent}）…"
+    IDS_STARTUP_DIALOGS_INSTALLING "正在安装。Windows 请求管理员权限时，请选择「是」。"
+    IDS_STARTUP_DIALOGS_REMOVING "正在移除后台文件。Windows 请求管理员权限时，请选择「是」。"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13383,6 +13391,14 @@ BEGIN
     IDS_STORE_CATALOG_RETRY_SECONDS "Retrying automatically in {n} s."
     IDS_STORE_CATALOG_RETRY_MINUTES "Retrying automatically in {n} min."
     IDS_STORE_CATALOG_RETRY_SOON "Retrying shortly…"
+    IDS_STARTUP_DIALOGS_UPDATE_NEEDED "The Pulse dialogs pack is from an older version. Select Try again to download and update it."
+    IDS_STARTUP_DIALOGS_CLEANUP_KEPT "The background files weren't removed because administrator permission wasn't granted. They no longer take over any dialogs and are removed when you uninstall Pulse."
+    IDS_DIALOG_PACK_NAME "Pulse dialogs pack"
+    IDS_DIALOG_PACK_FAILED_TITLE "Pulse dialogs pack download failed"
+    IDS_DIALOG_PACK_DISK_TITLE "Couldn't save the Pulse dialogs pack"
+    IDS_STARTUP_DIALOGS_DOWNLOADING "Downloading the Pulse dialogs pack ({percent})…"
+    IDS_STARTUP_DIALOGS_INSTALLING "Installing. When Windows asks for administrator permission, select Yes."
+    IDS_STARTUP_DIALOGS_REMOVING "Removing background files. When Windows asks for administrator permission, select Yes."
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

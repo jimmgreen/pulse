@@ -6690,4 +6690,12 @@ BEGIN
     IDS_STORE_CATALOG_RETRY_SECONDS "將在 {n} 秒後自動重試。"
     IDS_STORE_CATALOG_RETRY_MINUTES "將在 {n} 分鐘後自動重試。"
     IDS_STORE_CATALOG_RETRY_SOON "即將自動重試…"
+    IDS_STARTUP_DIALOGS_UPDATE_NEEDED "Pulse 對話方塊增強包還是舊版本。點「重試」下載並更新到目前版本。"
+    IDS_STARTUP_DIALOGS_CLEANUP_KEPT "背景檔案暫未移除（沒有獲得管理員權限）。它們不會再接管任何對話方塊，解除安裝 Pulse 時會一併刪除。"
+    IDS_DIALOG_PACK_NAME "Pulse 對話方塊增強包"
+    IDS_DIALOG_PACK_FAILED_TITLE "Pulse 對話方塊增強包下載失敗"
+    IDS_DIALOG_PACK_DISK_TITLE "無法儲存 Pulse 對話方塊增強包"
+    IDS_STARTUP_DIALOGS_DOWNLOADING "正在下載 Pulse 對話方塊增強包（{percent}）…"
+    IDS_STARTUP_DIALOGS_INSTALLING "正在安裝。Windows 請求管理員權限時，請選擇「是」。"
+    IDS_STARTUP_DIALOGS_REMOVING "正在移除背景檔案。Windows 請求管理員權限時，請選擇「是」。"
 END

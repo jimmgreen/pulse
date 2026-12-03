@@ -8,6 +8,7 @@
 #include <bcrypt.h>
 #include <cstdio>
 #include <filesystem>
+#include <iterator>
 #include <vector>
 
 namespace pulse::setup {
@@ -114,6 +115,200 @@ bool SameDigestFiles(const std::wstring& a, const std::wstring& b) noexcept {
     const auto ha = Sha256FileHex(a);
     return !ha.empty() && ha == Sha256FileHex(b);
 }
+
+// "name=sha256,name=sha256" -> validated (name, digest) pairs.
+// Rejects empty, malformed, duplicate or unsafe entries; the caller treats
+// anything less than a full set as a hard failure.
+std::vector<std::pair<std::wstring, std::string>> ParsePins(const std::wstring& pins) {
+    std::vector<std::pair<std::wstring, std::string>> out;
+    size_t start = 0;
+    while (start <= pins.size()) {
+        size_t end = pins.find(L',', start);
+        if (end == std::wstring::npos) end = pins.size();
+        const std::wstring entry = pins.substr(start, end - start);
+        start = end + 1;
+        if (entry.empty()) continue;
+        const size_t eq = entry.find(L'=');
+        if (eq == std::wstring::npos || eq == 0 || eq + 1 >= entry.size()) return {};
+        const std::wstring name = entry.substr(0, eq);
+        const std::wstring hex = entry.substr(eq + 1);
+        if (hex.size() != 64) return {};
+        for (wchar_t c : hex) {
+            const bool ok = (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f') || (c >= L'A' && c <= L'F');
+            if (!ok) return {};
+        }
+        // Plain file name only: no separators, no drive-relative paths, no dot-dot.
+        if (name.find_first_of(L"\\/:*?\"<>|") != std::wstring::npos || name == L"." || name == L"..") return {};
+        for (const auto& existing : out) {
+            if (CompareStringOrdinal(existing.first.c_str(), -1, name.c_str(), -1, TRUE) == CSTR_EQUAL) return {};
+        }
+        std::string digest;
+        digest.reserve(hex.size());
+        for (wchar_t c : hex) digest.push_back(static_cast<char>(c));
+        out.emplace_back(name, std::move(digest));
+    }
+    return out;
+}
+
+std::wstring BaseName(std::wstring path) {
+    const size_t slash = path.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? path : path.substr(slash + 1);
+}
+
+} // namespace
+
+DWORD VerifyStagedDialogPack(const std::wstring& stage_dir, const std::wstring& admin_auto_path,
+                             const std::wstring& explorer_bridge_path,
+                             const std::wstring& pins) noexcept {
+    try {
+        const auto parsed = ParsePins(pins);
+        if (parsed.empty()) return ERROR_INVALID_DATA;
+        if (stage_dir.empty()) return ERROR_PATH_NOT_FOUND;
+
+        // Every verified file stays open with FILE_SHARE_READ only until this call
+        // returns. That does not protect a later copy: callers verify a directory
+        // only administrators can write (see CopyPinnedDialogPack).
+        std::vector<HANDLE> holds;
+        struct HoldGuard {
+            std::vector<HANDLE>& handles;
+            ~HoldGuard() { for (HANDLE h : handles) CloseHandle(h); handles.clear(); }
+        } guard{holds};
+
+        const auto verify_one = [&](const std::wstring& path, const std::string& expected) -> DWORD {
+            const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                            OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            if (file == INVALID_HANDLE_VALUE) {
+                const DWORD error = GetLastError();
+                return error == ERROR_FILE_NOT_FOUND ? ERROR_FILE_NOT_FOUND : error;
+            }
+            holds.push_back(file);
+            BY_HANDLE_FILE_INFORMATION info{};
+            if (!GetFileInformationByHandle(file, &info)) return ERROR_READ_FAULT;
+            if (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) {
+                return ERROR_INVALID_NAME;
+            }
+            return Sha256FileHex(path) == expected ? ERROR_SUCCESS : ERROR_CRC;
+        };
+
+        for (const auto& [name, digest] : parsed) {
+            // The helper and the explorer bridge are not downloaded pack files; they ride
+            // along in the install under their own path and are pinned by name here too.
+            const bool is_helper = CompareStringOrdinal(name.c_str(), -1, L"PulseDialogAdminAuto.exe", -1, TRUE) == CSTR_EQUAL;
+            const bool is_explorer = CompareStringOrdinal(name.c_str(), -1, L"pulse_explorer_bridge.exe", -1, TRUE) == CSTR_EQUAL;
+            std::wstring candidate = stage_dir + L"\\" + name;
+            if (is_helper && !admin_auto_path.empty()) candidate = admin_auto_path;
+            if (is_explorer && !explorer_bridge_path.empty()) candidate = explorer_bridge_path;
+            const DWORD error = verify_one(candidate, digest);
+            if (error != ERROR_SUCCESS) return error;
+        }
+
+        // Files the pack never pins (32-bit sidecars, inject32, the explorer bridge)
+        // are staged only when ProvisionDialogBridge itself is about to stage them,
+        // and the pin list must not have dropped one. Extra files cannot be pinned,
+        // so they are refused outright: an unverified binary must never gain entry
+        // just because the catalog happens not to cover it.
+        static constexpr const wchar_t* kUnpinnedStageFiles[] = {
+            dialog_bridge_paths::kStubDllName32,
+            dialog_bridge_paths::kCoreDllName32,
+            dialog_bridge_paths::kInject32ExeName,
+        };
+        for (const wchar_t* name : kUnpinnedStageFiles) {
+            if (!name || !*name) continue;
+            const std::wstring candidate = stage_dir + L"\\" + name;
+            if (!ExistsFile(candidate)) continue;
+            bool pinned = false;
+            for (const auto& [pinned_name, ignored] : parsed) {
+                if (CompareStringOrdinal(pinned_name.c_str(), -1, name, -1, TRUE) == CSTR_EQUAL) {
+                    pinned = true;
+                    break;
+                }
+            }
+            if (!pinned) return ERROR_INVALID_DATA;
+        }
+        return ERROR_SUCCESS;
+    } catch (...) {
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+}
+
+namespace {
+
+// Copies one regular file without following a reparse point at the source, so a
+// link planted in the user-writable stage cannot make the elevated side read
+// another file. The destination must not exist yet.
+DWORD CopyRegularFileNoFollow(const std::wstring& src, const std::wstring& dst) noexcept {
+    const HANDLE in = CreateFileW(src.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                  FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (in == INVALID_HANDLE_VALUE) return GetLastError();
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(in, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+        CloseHandle(in);
+        return ERROR_INVALID_NAME;
+    }
+    const HANDLE out = CreateFileW(dst.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                   FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (out == INVALID_HANDLE_VALUE) {
+        const DWORD error = GetLastError();
+        CloseHandle(in);
+        return error;
+    }
+    DWORD error = ERROR_SUCCESS;
+    std::vector<BYTE> buffer(1 << 20);
+    for (;;) {
+        DWORD read = 0;
+        if (!ReadFile(in, buffer.data(), static_cast<DWORD>(buffer.size()), &read, nullptr)) {
+            error = GetLastError();
+            break;
+        }
+        if (!read) break;
+        DWORD written = 0;
+        if (!WriteFile(out, buffer.data(), read, &written, nullptr) || written != read) {
+            error = GetLastError() ? GetLastError() : ERROR_WRITE_FAULT;
+            break;
+        }
+    }
+    if (!error && !FlushFileBuffers(out)) error = GetLastError();
+    CloseHandle(out);
+    CloseHandle(in);
+    if (error) DeleteFileW(dst.c_str());
+    return error;
+}
+
+} // namespace
+
+DWORD CopyPinnedDialogPack(const std::wstring& stage_dir, const std::wstring& protected_dir,
+                           const std::wstring& pins, bool harden_dacl) noexcept {
+    try {
+        const auto parsed = ParsePins(pins);
+        if (parsed.empty()) return ERROR_INVALID_DATA;
+        if (stage_dir.empty() || protected_dir.empty()) return ERROR_PATH_NOT_FOUND;
+        // A directory that already exists may hold files someone else put there.
+        if (GetFileAttributesW(protected_dir.c_str()) != INVALID_FILE_ATTRIBUTES) return ERROR_ALREADY_EXISTS;
+
+        std::error_code ec;
+        if (harden_dacl) {
+            if (const DWORD error = paths::EnsureProtectedBridgeDirectory(protected_dir, true)) return error;
+        } else {
+            fs::create_directories(protected_dir, ec);
+            if (ec) return ERROR_CANNOT_MAKE;
+        }
+        const auto fail = [&](DWORD error) {
+            fs::remove_all(protected_dir, ec);
+            return error;
+        };
+        for (const auto& [name, ignored] : parsed) {
+            const DWORD error = CopyRegularFileNoFollow(stage_dir + L"\\" + name, protected_dir + L"\\" + name);
+            if (error) return fail(error);
+        }
+        const DWORD verified = VerifyStagedDialogPack(protected_dir, L"", L"", pins);
+        return verified ? fail(verified) : ERROR_SUCCESS;
+    } catch (...) {
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+}
+
+namespace {
 
 // Replaces `dst` safely even if a running process currently holds `dst` mapped as a DLL/EXE:
 // renames the locked image to `dst.old.<tick>` and schedules delete-on-reboot before copying.
@@ -474,6 +669,76 @@ BridgeStageResult ProvisionDialogBridge(const BridgeStageRequest& request) noexc
     } catch (...) {
         out.error = ERROR_GEN_FAILURE;
         return out;
+    }
+}
+
+DialogBridgeMaintenanceLock::DialogBridgeMaintenanceLock(DWORD timeout_ms) noexcept {
+    // Global: runs from different sessions (fast user switching) share the bridge.
+    mutex_ = CreateMutexW(nullptr, FALSE, L"Global\\PulseDialogBridgeMaintenance");
+    if (!mutex_) {
+        error = GetLastError();
+        return;
+    }
+    const DWORD wait = WaitForSingleObject(mutex_, timeout_ms);
+    // An abandoned lock means the previous holder died; the state it left is what
+    // every step here already copes with, so carry on.
+    held_ = wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED;
+    error = held_ ? ERROR_SUCCESS : (wait == WAIT_TIMEOUT ? WAIT_TIMEOUT : GetLastError());
+}
+
+DialogBridgeMaintenanceLock::~DialogBridgeMaintenanceLock() {
+    if (held_) ReleaseMutex(mutex_);
+    if (mutex_) CloseHandle(mutex_);
+}
+
+bool AnyUserDialogTakeoverEnabled(HKEY users_root) noexcept {
+    try {
+        for (DWORD index = 0;; ++index) {
+            wchar_t name[256]{};
+            DWORD length = static_cast<DWORD>(std::size(name));
+            const LONG rc = RegEnumKeyExW(users_root, index, name, &length, nullptr, nullptr, nullptr, nullptr);
+            if (rc == ERROR_NO_MORE_ITEMS) return false;
+            if (rc != ERROR_SUCCESS) continue;
+            const std::wstring user(name, length);
+            // <sid>_Classes is the same user's class hive, not another user.
+            if (user.size() > 8 && _wcsicmp(user.c_str() + user.size() - 8, L"_Classes") == 0) continue;
+            for (const wchar_t* config : {L"\\Software\\Pulse\\DialogAuto", L"\\Software\\Pulse\\DialogAuto32"}) {
+                DWORD enabled = 0, bytes = sizeof(enabled), type = 0;
+                const std::wstring path = user + config;
+                if (RegGetValueW(users_root, path.c_str(), L"Enabled", RRF_RT_REG_DWORD, &type, &enabled, &bytes) ==
+                        ERROR_SUCCESS && enabled == 1) {
+                    return true;
+                }
+            }
+        }
+    } catch (...) {
+        // Unsure means keep: removing the bridge under a user who still has
+        // takeover on breaks their dialogs, keeping it costs nothing.
+        return true;
+    }
+}
+
+DWORD WriteDialogBridgeOptInMarker(const std::wstring& bridge_root_override) noexcept {
+    try {
+        const std::wstring root = paths::CommonDialogBridgeRoot(bridge_root_override);
+        if (root.empty()) return ERROR_PATH_NOT_FOUND;
+        const std::wstring marker = root + L"\\" + kDialogBridgeOptInMarker;
+        const HANDLE file = CreateFileW(marker.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                        FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return GetLastError();
+        CloseHandle(file);
+        return ERROR_SUCCESS;
+    } catch (...) {
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+}
+
+bool DialogBridgeOptInMarkerPresent(const std::wstring& bridge_root_override) noexcept {
+    try {
+        const std::wstring root = paths::CommonDialogBridgeRoot(bridge_root_override);
+        return !root.empty() && ExistsFile(root + L"\\" + kDialogBridgeOptInMarker);
+    } catch (...) {
+        return false;
     }
 }
 

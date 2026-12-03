@@ -9,6 +9,7 @@
 #include <objbase.h>
 #include <shellapi.h>
 
+#include <filesystem>
 #include <string>
 
 #include "setup_common.h"
@@ -22,8 +23,10 @@
 #include "setup_uninstall.h"
 #include "setup_desktop_launch.h"
 #include "setup_dialog_bridge.h"
+#include "setup_dialog_pack_pins.h"
 #include "setup_dialog_versions.h"
 #include "../common/dialog_admin_auto_task.h"
+#include "../common/dialog_admin_trust.h"
 #include "../common/dialog_bridge_paths.h"
 #include "../common/os_version.h"
 
@@ -252,42 +255,101 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             Log(L"Dialog bridge maintenance rejected invalid app dir: " + app);
             return kExitPrepareFailed;
         }
+        // Pulse waits two minutes for this run; give up on the lock well before that.
+        const DialogBridgeMaintenanceLock maintenance_lock(60000);
+        if (maintenance_lock.error != ERROR_SUCCESS) {
+            Log(L"Dialog bridge maintenance is busy in another run: err=" + std::to_wstring(maintenance_lock.error));
+            return kExitPrepareFailed;
+        }
         if (o.disable_dialog_bridge) {
             if (SUCCEEDED(pulse::dialog_admin_auto::ValidateInstalledRoot(app, false))) {
                 pulse::dialog_admin_auto::Remove(app);
+            }
+            // The broker and Common Files binaries are shared by every user of this
+            // machine. The caller has already turned their own takeover off; keep the
+            // bridge while another signed-in user still has it on.
+            if (AnyUserDialogTakeoverEnabled()) {
+                Log(L"DisableAndRemoveDialogBridge skipped: another signed-in user still uses Pulse dialogs");
+                return kExitOk;
             }
             const DWORD err = DisableAndRemoveDialogBridge(app);
             Log(L"DisableAndRemoveDialogBridge: err=" + std::to_wstring(err));
             return err == ERROR_SUCCESS ? kExitOk : kExitFailed;
         }
-        if (o.stage_dir.empty() ||
-            !FileExists(o.stage_dir + L"\\" + pulse::dialog_bridge_paths::kStubDllName64) ||
-            !FileExists(o.stage_dir + L"\\" + pulse::dialog_bridge_paths::kCoreDllName64) ||
-            !FileExists(o.stage_dir + L"\\" + pulse::dialog_bridge_paths::kBrokerExeName)) {
-            Log(L"ProvisionDialogBridge missing required stage files in: " + o.stage_dir);
-            return kExitPrepareFailed;
-        }
-        BridgeStageRequest req{};
-        req.app_dir = app;
-        req.stage_source_dir = o.stage_dir;
-        const std::wstring runtime_pulse = InstalledRuntimeFile(app, L"pulse.exe");
-        req.host_exe = !runtime_pulse.empty() ? runtime_pulse : (app + L"\\pulse.exe");
-        req.core_source_x64 = o.stage_dir + L"\\" + pulse::dialog_bridge_paths::kCoreDllName64;
-        if (!o.explorer_bridge.empty() && FileExists(o.explorer_bridge)) {
-            req.explorer_bridge_source_x64 = o.explorer_bridge;
-        } else {
-            const std::wstring runtime_helper = InstalledRuntimeFile(app, L"pulse_explorer_bridge.exe");
-            if (!runtime_helper.empty() && FileExists(runtime_helper)) {
-                req.explorer_bridge_source_x64 = runtime_helper;
+        // Everything the LocalSystem broker will load must come from places only
+        // administrators can write. The install tree supplies the host, the explorer
+        // bridge and the FindSourceFile fallbacks, so it has to be protected itself;
+        // a folder that merely contains a pulse.exe is not enough.
+        if (!o.test) {
+            const DWORD protected_app = pulse::dialog_admin::VerifyProtectedPath(app, true);
+            if (protected_app != ERROR_SUCCESS) {
+                Log(L"ProvisionDialogBridge refused an app dir users can modify: " + app +
+                    L" err=" + std::to_wstring(protected_app));
+                return kExitPrepareFailed;
             }
         }
+        // The hashes come from this binary, never from the command line: whoever can
+        // rewrite the stage directory under %LOCALAPPDATA% can also start this program
+        // with arguments of their choosing.
+        const std::wstring pins = CompiledDialogPackPins();
+        if (pins.empty() || o.stage_dir.empty()) {
+            Log(L"ProvisionDialogBridge has no compiled dialog pack catalog or stage dir");
+            return kExitPrepareFailed;
+        }
+        // Copy the pinned files out of the user-writable stage first and verify the
+        // copies: hashing the source would leave a window to swap a file before it
+        // is staged. Only the copy is read from here on.
+        const std::wstring bridge_root = pulse::dialog_bridge_paths::CommonDialogBridgeRoot();
+        if (bridge_root.empty()) return kExitPrepareFailed;
+        const std::wstring incoming = std::filesystem::path(bridge_root).parent_path().wstring() +
+            L"\\DialogBridgeIncoming\\" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+            std::to_wstring(GetTickCount64());
+        const DWORD copied = CopyPinnedDialogPack(o.stage_dir, incoming, pins, !o.test);
+        if (copied != ERROR_SUCCESS) {
+            Log(L"ProvisionDialogBridge staged pack failed verification: err=" + std::to_wstring(copied));
+            return kExitPrepareFailed;
+        }
+        struct IncomingCleanup {
+            std::wstring dir;
+            ~IncomingCleanup() {
+                std::error_code ec;
+                std::filesystem::remove_all(dir, ec);
+                // Drop the shared parent once no other sweep is using it.
+                RemoveDirectoryW(std::filesystem::path(dir).parent_path().c_str());
+            }
+        } cleanup{incoming};
+        const auto pack_file = [&](const wchar_t* name) {
+            const std::wstring path = incoming + L"\\" + name;
+            return FileExists(path) ? path : std::wstring{};
+        };
+
+        BridgeStageRequest req{};
+        req.app_dir = app;
+        req.stage_source_dir = incoming;
+        const std::wstring runtime_pulse = InstalledRuntimeFile(app, L"pulse.exe");
+        req.host_exe = !runtime_pulse.empty() ? runtime_pulse : (app + L"\\pulse.exe");
+        req.core_source_x64 = pack_file(pulse::dialog_bridge_paths::kCoreDllName64);
+        const std::wstring runtime_helper = InstalledRuntimeFile(app, L"pulse_explorer_bridge.exe");
+        if (!runtime_helper.empty() && FileExists(runtime_helper)) {
+            req.explorer_bridge_source_x64 = runtime_helper;
+        }
+        // 32-bit processes: present when the pack was built with the x86 companion.
+        req.core_source_x86 = pack_file(pulse::dialog_bridge_paths::kCoreDllName32);
+        if (!req.core_source_x86.empty()) req.explorer_bridge_source_x86 = pack_file(L"pulse_explorer_bridge32.exe");
         req.harden_dacl = !o.test;
         req.configure_service = !o.test;
         req.start_service = !o.test;
         req.register_hklm_com = false;
         const BridgeStageResult res = ProvisionDialogBridge(req);
+        // Lets a later upgrade tell this opt-in apart from bridges that older
+        // installers staged for everyone, even when this user is not signed in then.
+        if (res.error == ERROR_SUCCESS && !o.test) {
+            const DWORD marker = WriteDialogBridgeOptInMarker();
+            if (marker != ERROR_SUCCESS) Log(L"Dialog bridge opt-in marker: err=" + std::to_wstring(marker));
+        }
         Log(L"On-demand ProvisionDialogBridge: err=" + std::to_wstring(res.error) +
             L" gen=" + std::to_wstring(res.generation) +
+            L" x86=" + std::to_wstring(res.core32_staged ? 1 : 0) +
             L" running=" + std::to_wstring(res.service_running ? 1 : 0));
         return res.error == ERROR_SUCCESS ? kExitOk : kExitFatalInstall;
     }

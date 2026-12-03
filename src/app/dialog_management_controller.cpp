@@ -140,6 +140,7 @@ struct CommonBridgeInfo {
     std::wstring core_dir_x64;
     std::wstring core_dir_x86;
     std::string digest_x64;
+    std::string digest_x86;
 };
 std::wstring NormalizeDirKey(std::wstring path) {
     path = Plain(std::move(path));
@@ -176,6 +177,7 @@ bool ResolveCommonBridgeForInstall(const fs::path& install_root, CommonBridgeInf
         if (NoReparse(stub32) == ERROR_SUCCESS && NoReparse(core32) == ERROR_SUCCESS) {
             out.stub32 = stub32;
             out.core_dir_x86 = ptr.core_dir_x86;
+            out.digest_x86 = ptr.core_digest_x86;
         }
     }
     return true;
@@ -259,6 +261,8 @@ struct DialogManagementController::State {
             result.configuration = configuration;
             result.configuration.bundle_root = common_bridge.root;
             result.configuration.manifest_digest = common_bridge.digest_x64;
+            result.bridge_core_digest_x64 = common_bridge.digest_x64;
+            result.bridge_core_digest_x86 = common_bridge.digest_x86;
             result.auto_path_mismatch = result.auto_enabled &&
                 _wcsicmp(common_bridge.stub64.c_str(), result.auto_dll.c_str()) != 0;
             component_directories = {common_bridge.core_dir_x64, common_bridge.core_dir_x86};

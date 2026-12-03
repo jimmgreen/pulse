@@ -614,12 +614,29 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
     bool strict_bridge_failed = false;
     bool dialog_takeover_enabled = false;
     if (real) {
+        // Wait out an on-demand provisioning or removal still running from Pulse.
+        // The install goes on either way: the bridge steps below were never fatal.
+        const DialogBridgeMaintenanceLock maintenance_lock(60000);
+        if (maintenance_lock.error != ERROR_SUCCESS)
+            Log(L"DialogBridge maintenance lock unavailable: err=" + std::to_wstring(maintenance_lock.error));
         for (const auto architecture : {dialog_auto::Architecture::X64, dialog_auto::Architecture::X86}) {
             const auto status = dialog_auto::Inspect(architecture);
             if (status.error == ERROR_SUCCESS && status.enabled && !status.conflict) {
                 dialog_takeover_enabled = true;
                 break;
             }
+        }
+        // Inspect reads the elevated process's HKCU, which is the admin's when a
+        // standard user typed admin credentials. Removing the bridge then would break
+        // the user's dialogs, so also look at every signed-in user, and at the marker
+        // an on-demand provisioning left for users who are not signed in now.
+        if (!dialog_takeover_enabled && AnyUserDialogTakeoverEnabled()) {
+            dialog_takeover_enabled = true;
+            Log(L"Dialog takeover is on for another signed-in user; keeping DialogBridge.");
+        }
+        if (!dialog_takeover_enabled && DialogBridgeOptInMarkerPresent()) {
+            dialog_takeover_enabled = true;
+            Log(L"DialogBridge was provisioned by a user's opt-in; keeping it.");
         }
         const std::wstring staged_bridge = tx.StagingDir() + L"\\DialogBridgeStage";
         if (!dialog_takeover_enabled) {
@@ -654,6 +671,7 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
             strict_bridge_failed = strict_bridge_payload && (bridge_res.error != ERROR_SUCCESS ||
                 (main_helper64 ? !bridge_res.explorer_bridge64_staged : !bridge_res.explorer_bridge32_staged) ||
                 (helper32_payload && !bridge_res.explorer_bridge32_staged));
+            if (bridge_res.error == ERROR_SUCCESS) (void)WriteDialogBridgeOptInMarker();
         } else if (has_app_helper) {
             // Takeover is enabled and this installer omits DialogBridgeStage (on-demand pack):
             // refresh host_exe / install_root / pulse_explorer_bridge.exe on an existing CommonBridge.
