@@ -1052,7 +1052,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             const float s=scale_;
             const auto ill=D2D1::RectF(r.left+9*s,r.top+9*s,r.right-9*s,r.top+67*s);
             const float strip_bottom=std::round(ill.top+31*s);
-            const auto strip_fill=ThemePackColorOr("surfaceTitle",vm.dark,vm.dark ? HexColor(0x1A1A1A) : HexColor(0xF1F3EE));
+            const auto strip_fill=ThemePackColorOr("surfaceTitle",vm.dark,dark_ui ? HexColor(0x1A1A1A) : HexColor(0xF1F3EE));
             const auto sheet_fill=glass_mode ? (dark_ui ? HexColor(0x262B35) : HexColor(0xFFFFFF)) : theme.surface_sheet;
             painter_.FillRoundedRect(ill,6*s,strip_fill);
             painter_.FillRoundedRect(D2D1::RectF(ill.left,strip_bottom,ill.right,ill.bottom),5*s,sheet_fill);
@@ -1172,9 +1172,9 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             // underline real tabs have; faint rows of files under it.
             const auto ill=D2D1::RectF(r.left+9*scale_,r.top+9*scale_,r.right-9*scale_,r.top+63*scale_);
             const float s=scale_;
-            const auto strip_fill=ThemePackColorOr("tabBackground",vm.dark,vm.dark ? HexColor(0x1C1C1C) : HexColor(0xE9EDE6));
-            const auto content_fill=ThemePackColorOr("surfaceCard",vm.dark,vm.dark ? HexColor(0x2B2B2B) : HexColor(0xFFFFFF));
-            const auto tab_fill=WithAlpha(theme.text,vm.dark ? 0.07f : 0.06f);
+            const auto strip_fill=ThemePackColorOr("tabBackground",vm.dark,dark_ui ? HexColor(0x1C1C1C) : HexColor(0xE9EDE6));
+            const auto content_fill=ThemePackColorOr("surfaceCard",vm.dark,dark_ui ? HexColor(0x2B2B2B) : HexColor(0xFFFFFF));
+            const auto tab_fill=WithAlpha(theme.text,dark_ui ? 0.07f : 0.06f);
             const auto ink=enabled ? theme.text_secondary : theme.text_disabled;
             const auto accent=enabled ? preview_accent : theme.text_disabled;
             const auto folder=enabled ? theme.icon_folder : theme.text_disabled;

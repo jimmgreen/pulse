@@ -1629,7 +1629,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
                     dc->GetTransform(&record_saved);
                     dc->SetTransform(D2D1::Matrix3x2F::Identity());
                     dc->SetTarget(card.get());
-                    MakeBrush(dc, ThemePackColorOr("surfaceCard", vm.dark, vm.dark ? HexColor(0x303030) : HexColor(0xFFFFFF)), brFillSelected_);
+                    MakeBrush(dc, ThemePackColorOr("surfaceCard", vm.dark, dark_ui ? HexColor(0x303030) : HexColor(0xFFFFFF)), brFillSelected_);
                     FillRoundedRect(dc, brFillSelected_.get(),
                         slot.rc.left + 1.0f, slot.rc.top + 1.0f,
                         slot.rc.right - slot.rc.left - 2.0f,

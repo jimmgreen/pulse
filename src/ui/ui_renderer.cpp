@@ -3421,6 +3421,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
             if (part != 2) {
                 const D2D1_COLOR_F line_ink = (!vm.window_active) ? theme.text_disabled
                     : vm.tabs[i].color_rgb ? HexColor(vm.tabs[i].color_rgb)
+                    : glass_mode ? GlassAccentInk(theme.accent, dark_ui)
                     : vm.dark ? MixColor(theme.accent, HexColor(0xFFFFFF), 0.22f) : theme.accent;
                 if (tab_look == LookTabs::Pill) {
                     const float ph = std::max(0.0f, std::min(30.0f * scale_, tabH - 4.0f * scale_));
@@ -3428,10 +3429,10 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                     const D2D1_RECT_F pill = D2D1::RectF(left + scale_, py, left + tabW - scale_, py + ph);
                     const auto rr = D2D1::RoundedRect(pill, ph * 0.5f, ph * 0.5f);
                     if (active || raised) {
-                        MakeBrush(dc, WithAlpha(HexColor(0x000000), vm.dark ? 0.22f : 0.07f), brFillPressed_);
+                        MakeBrush(dc, WithAlpha(HexColor(0x000000), dark_ui ? 0.22f : 0.07f), brFillPressed_);
                         dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pill.left, pill.top + scale_, pill.right, pill.bottom + scale_),
                                                                    ph * 0.5f, ph * 0.5f), brFillPressed_.get());
-                        MakeBrush(dc, theme.surface_card, brFillSelected_);
+                        MakeBrush(dc, glass_mode ? theme.tab_active_bg : theme.surface_card, brFillSelected_);
                         dc->FillRoundedRectangle(rr, brFillSelected_.get());
                         MakeBrush(dc, theme.stroke_card, brStrokeCard_);
                         dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pill.left + 0.5f * scale_, pill.top + 0.5f * scale_,
@@ -3462,7 +3463,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                     }
                 }
                 if (vm.tabs[i].flash > 0.0f) {
-                    MakeBrush(dc, WithAlpha(theme.accent, (vm.dark ? 0.34f : 0.26f) * vm.tabs[i].flash), brFillHover_);
+                    MakeBrush(dc, WithAlpha(theme.accent, (dark_ui ? 0.34f : 0.26f) * vm.tabs[i].flash), brFillHover_);
                     dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(left + scale_, tabY + 3.0f * scale_,
                                                                            left + tabW - scale_, tabY + tabH - 3.0f * scale_),
                                                                6.0f * scale_, 6.0f * scale_), brFillHover_.get());
@@ -3477,9 +3478,9 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                 shadow.top += 2.0f * scale_;
                 shadow.right -= 1.0f * scale_;
                 shadow.bottom += 1.0f * scale_;
-                MakeBrush(dc, D2D1::ColorF(0.0f, 0.0f, 0.0f, vm.dark ? 0.09f : 0.07f), brFillPressed_);
+                MakeBrush(dc, D2D1::ColorF(0.0f, 0.0f, 0.0f, dark_ui ? 0.14f : 0.08f), brFillPressed_);
                 FillChromeTab(dc, brFillPressed_.get(), shadow, shape);
-                MakeBrush(dc, WithAlpha(theme.surface_sheet, sheet_alpha_), brFillSelected_);
+                MakeBrush(dc, glass_mode ? theme.tab_active_bg : WithAlpha(theme.surface_sheet, sheet_alpha_), brFillSelected_);
                 FillChromeTab(dc, brFillSelected_.get(), tabRc, shape);
             } else if (active) {
                 if (!strip.item_rects.empty() && !connect) {
@@ -3495,7 +3496,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                         const float grow = static_cast<float>(k) * scale_;
                         ChromeTabShape halo = shape;
                         halo.top_radius += grow;
-                        MakeBrush(dc, vm.dark ? WithAlpha(HexColor(0x000000), 0.12f)
+                        MakeBrush(dc, dark_ui ? WithAlpha(HexColor(0x000000), glass_mode ? 0.10f : 0.12f)
                                               : WithAlpha(HexColor(0x303B50), 0.03f), brFillPressed_);
                         FillChromeTab(dc, brFillPressed_.get(),
                                       D2D1::RectF(tabRc.left - grow, tabRc.top - grow, tabRc.right + grow, tabRc.bottom), halo);
@@ -3503,16 +3504,19 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                 }
                 // pane_layout_mockup .tab.on: the sheet itself in both themes, so
                 // the tab runs into the content below with no seam (a white plate
-                // stood out against the light sheet). A tab floating in an upper
-                // row is not joined to the sheet and reads as a card instead.
-                MakeBrush(dc, connect ? WithAlpha(theme.surface_sheet, sheet_alpha_) : theme.surface_card, brFillSelected_);
+                // stood out against the light sheet). In Liquid Glass mode sheet_alpha_
+                // is 0, so render the translucent elevated glass tab chip directly.
+                const D2D1_COLOR_F active_fill = glass_mode
+                    ? theme.tab_active_bg
+                    : (connect ? WithAlpha(theme.surface_sheet, sheet_alpha_) : theme.surface_card);
+                MakeBrush(dc, active_fill, brFillSelected_);
                 FillChromeTab(dc, brFillSelected_.get(), tabRc, shape);
             } else {
                 // Grouped tabs get a tinted body; ungrouped keep the stock look.
                 const bool has_color = vm.tabs[i].color_rgb != 0;
                 if (has_color) {
                     D2D1_COLOR_F tint = HexColor(vm.tabs[i].color_rgb);
-                    tint.a *= hovered ? 0.16f : 0.10f;
+                    tint.a *= hovered ? 0.18f : 0.11f;
                     MakeBrush(dc, tint, brFillHover_);
                 } else {
                     MakeBrush(dc, hovered ? theme.fill_hover : kTransparent, brFillHover_);
@@ -3521,7 +3525,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
             }
             if (active && !strip.item_rects.empty() && !connect && part != 2) {
                 if (style_b && !IsHighContrast() && vm.window_active) {
-                    const D2D1_GRADIENT_STOP stops[] = {{0.0f, WithAlpha(active_tint, vm.dark ? 0.30f : 0.24f)},
+                    const D2D1_GRADIENT_STOP stops[] = {{0.0f, WithAlpha(active_tint, dark_ui ? 0.30f : 0.24f)},
                                                         {1.0f, WithAlpha(active_tint, 0.0f)}};
                     if (auto wash = vertical(stops, 2); wash.get()) FillChromeTab(dc, wash.get(), tabRc, shape);
                 }
@@ -3534,7 +3538,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                     // tab_active_mockup B: full-height accent gradient fill fading into the
                     // sheet below, plus a fading accent border (neutral on unfocused windows).
                     if (vm.window_active) {
-                        const D2D1_GRADIENT_STOP stops[] = {{0.0f, WithAlpha(active_tint, vm.dark ? 0.30f : 0.24f)},
+                        const D2D1_GRADIENT_STOP stops[] = {{0.0f, WithAlpha(active_tint, dark_ui ? 0.30f : 0.24f)},
                                                             {1.0f, WithAlpha(active_tint, 0.0f)}};
                         if (auto wash = vertical(stops, 2); wash.get()) FillChromeTab(dc, wash.get(), tabRc, shape);
                         const D2D1_GRADIENT_STOP edge_stops[] = {{0.0f, WithAlpha(active_tint, 0.55f)},
@@ -3543,8 +3547,8 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                         if (auto fade = vertical(edge_stops, 3); fade.get())
                             StrokeChromeTabEdge(dc, fade.get(), tabRc, shape, edge_w);
                     } else {
-                        const D2D1_COLOR_F edge = vm.dark ? HexColor(0xFFFFFF) : HexColor(0x303B50);
-                        const float edge_a = vm.dark ? 0.11f : 0.13f;
+                        const D2D1_COLOR_F edge = dark_ui ? HexColor(0xFFFFFF) : HexColor(0x303B50);
+                        const float edge_a = dark_ui ? 0.14f : 0.15f;
                         const D2D1_GRADIENT_STOP edge_stops[] = {{0.0f, WithAlpha(edge, edge_a)},
                                                                  {0.60f, WithAlpha(edge, edge_a)},
                                                                  {0.95f, WithAlpha(edge, 0.0f)}};
@@ -3555,32 +3559,32 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                     // The sheet-coloured tab is only a shade off the title bar (dark:
                     // #202020 on #1A1A1A), so a hairline traces it from shoulder to
                     // shoulder: lit on dark, a soft slate line on light.
-                    if (vm.dark) {
+                    if (dark_ui || glass_mode) {
                         // A faint top light that is gone by the bottom, so the tab
                         // lifts off the title bar and still meets the sheet with no seam.
-                        const D2D1_GRADIENT_STOP stops[] = {{0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.05f)},
-                                                            {0.9f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)}};
+                        const D2D1_GRADIENT_STOP stops[] = {{0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, glass_mode ? (dark_ui ? 0.10f : 0.24f) : 0.05f)},
+                                                            {0.85f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)}};
                         if (auto light = vertical(stops, 2); light.get()) FillChromeTab(dc, light.get(), tabRc, shape);
                     }
                     if (active && vm.window_active) {
                         // A light accent wash across the top 60% (group color in a group).
-                        const D2D1_GRADIENT_STOP stops[] = {{0.0f, WithAlpha(active_tint, vm.dark ? 0.14f : 0.10f)},
+                        const D2D1_GRADIENT_STOP stops[] = {{0.0f, WithAlpha(active_tint, dark_ui ? 0.14f : 0.10f)},
                                                             {0.6f, WithAlpha(active_tint, 0.0f)}};
                         if (auto wash = vertical(stops, 2); wash.get()) FillChromeTab(dc, wash.get(), tabRc, shape);
                     }
                     // The edge fades out over the lower part, so the shoulders melt
                     // into the sheet instead of ending on the address bar's row.
-                    const D2D1_COLOR_F edge = vm.dark ? HexColor(0xFFFFFF) : HexColor(0x303B50);
-                    const float edge_a = vm.dark ? 0.13f : 0.16f;
+                    const D2D1_COLOR_F edge = glass_mode ? HexColor(0xFFFFFF) : (dark_ui ? HexColor(0xFFFFFF) : HexColor(0x303B50));
+                    const float edge_a = glass_mode ? (dark_ui ? 0.34f : 0.72f) : (dark_ui ? 0.13f : 0.16f);
                     const D2D1_GRADIENT_STOP edge_stops[] = {{0.0f, WithAlpha(edge, edge_a)},
-                                                             {0.55f, WithAlpha(edge, edge_a * 0.85f)},
+                                                             {0.55f, WithAlpha(edge, edge_a * 0.72f)},
                                                              {0.95f, WithAlpha(edge, 0.0f)}};
                     if (auto fade = vertical(edge_stops, 3); fade.get())
                         StrokeChromeTabEdge(dc, fade.get(), tabRc, shape, edge_w);
                 }
             }
             if (vm.tabs[i].flash > 0.0f && part != 2) {
-                MakeBrush(dc, WithAlpha(theme.accent, (vm.dark ? 0.34f : 0.26f) * vm.tabs[i].flash), brFillHover_);
+                MakeBrush(dc, WithAlpha(theme.accent, (dark_ui ? 0.34f : 0.26f) * vm.tabs[i].flash), brFillHover_);
                 FillChromeTab(dc, brFillHover_.get(), tabRc, shape);
             }
             // Grouped tabs draw the same top strip as the ungrouped active tab,
@@ -3603,7 +3607,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                 // the near-black sheet as clearly as it does on light.
                 const D2D1_COLOR_F bar = (!vm.window_active && !IsHighContrast()) ? theme.text_disabled
                     : vm.tabs[i].color_rgb ? HexColor(vm.tabs[i].color_rgb)
-                    : vm.dark && !IsHighContrast() ? MixColor(theme.accent, HexColor(0xFFFFFF), 0.22f) : theme.accent;
+                    : dark_ui && !IsHighContrast() ? GlassAccentInk(theme.accent, true) : theme.accent;
                 MakeBrush(dc, bar, brAccent_);
                 if (bar_w > 0.0f)
                     FillRoundedRect(dc, brAccent_.get(), std::round(bar_x), std::round(tabRc.bottom - 5.0f * scale_), bar_w, 3.0f * scale_, 1.5f * scale_);
@@ -3936,7 +3940,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                 vm.tab_drag_x - 4.0f * scale_ * e, tabY + tabH * 0.5f + dy,
                 vm.tab_drag_x + tw + 150.0f * scale_ * e, tabY + tabH + dy + 84.0f * scale_ * e);
             const float r = 8.0f * scale_;
-            D2D1_COLOR_F fill = ThemePackColorOr("surfaceFlyout", vm.dark, vm.dark ? HexColor(0x2B2B2B) : HexColor(0xFFFFFF));
+            D2D1_COLOR_F fill = ThemePackColorOr("surfaceFlyout", vm.dark, dark_ui ? HexColor(0x2B2B2B) : HexColor(0xFFFFFF));
             fill.a = 0.92f * e;
             MakeBrush(dc, D2D1::ColorF(0, 0, 0, (dark_ui ? 0.30f : 0.14f) * e), brFillHover_);
             dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(body.left, body.top + 3.0f * scale_,
