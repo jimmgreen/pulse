@@ -438,13 +438,19 @@ void FolderSizeFact(AppState& s, const std::wstring& path, std::wstring& text, b
 }
 
 // Interactive folder/archive cards retain the pointer across the placement gap.
-bool InInteractiveCard(const AppState& s, POINT point) {
+bool InInteractiveCard(AppState& s, POINT point) {
     const auto& card = s.hoverPreview;
     if (!card.visible || (!card.folder && !card.archive)) return false;
     const D2D1_RECT_F r = s.renderer.HoverCardRect();
     if (r.right <= r.left) return false;
     const float grace = 10.0f * s.scale;
     const float x = static_cast<float>(point.x), y = static_cast<float>(point.y);
+    // The parent draws its picker above the child; let input pass through the
+    // same hole we cut in the preview window's region.
+    if (card.archive) {
+        const auto cover = s.renderer.GroupWheelPicker().OcclusionBounds();
+        if (x >= cover.left && x < cover.right && y >= cover.top && y < cover.bottom) return false;
+    }
     return x >= r.left - grace && x < r.right + grace && y >= r.top - (card.archive ? grace : 0.0f) &&
            y < r.bottom + (card.archive ? grace : 0.0f);
 }
