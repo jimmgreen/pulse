@@ -468,7 +468,7 @@ THEME_MATERIAL_INT_BOUNDS: dict[str, tuple[int, int]] = {
     "wallpaperBlur": (0, 40),
     "frameTransparency": (0, 100),
 }
-MAX_CONTRIBUTED_ICON_THEMES = 4
+MAX_CONTRIBUTED_ICON_THEMES = 8
 MAX_ICON_THEME_FILE_EXTENSIONS = 256
 MAX_ICON_THEME_FILE_NAMES = 128
 MAX_ICON_THEME_FOLDER_NAMES = 128
@@ -803,7 +803,7 @@ def _icon_theme_map_error(mapping: object, max_entries: int, is_ext: bool, at: s
 def _icon_themes_error(icon_themes: object, valid_icon_ref) -> str:
     """contributes.iconThemes, as manifest.cpp ParseContributedIconThemes checks it."""
     if not isinstance(icon_themes, list) or not (1 <= len(icon_themes) <= MAX_CONTRIBUTED_ICON_THEMES):
-        return "contributes.iconThemes: expected an array of 1-4 icon themes"
+        return f"contributes.iconThemes: expected an array of 1-{MAX_CONTRIBUTED_ICON_THEMES} icon themes"
     allowed = {
         "id", "name", "base", "defaultFile", "defaultFolder", "defaultFolderOpen",
         "fileExtensions", "fileNames", "folderNames",

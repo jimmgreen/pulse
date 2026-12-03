@@ -226,14 +226,17 @@ void TestManifestIconThemesAndWallpaperMaterial() {
 
     // Reject invalid iconThemes cases.
     Check(!ParseManifest(WrapManifest(R"(,"contributes":{"iconThemes":[]})")), "iconThemes rejects empty array");
-    Check(!ParseManifest(WrapManifest(
-        R"(,"contributes":{"iconThemes":[)"
-        R"({"id":"a","name":"A","defaultFile":"a.svg"},)"
-        R"({"id":"b","name":"B","defaultFile":"a.svg"},)"
-        R"({"id":"c","name":"C","defaultFile":"a.svg"},)"
-        R"({"id":"d","name":"D","defaultFile":"a.svg"},)"
-        R"({"id":"e","name":"E","defaultFile":"a.svg"}]})")),
-          "iconThemes rejects more than 4 icon themes");
+    std::string icon_list;
+    for (int i = 0; i < 9; ++i) {
+        if (i) icon_list += ",";
+        icon_list += R"({"id":"icons-)" + std::to_string(i) + R"(","name":"Icons","defaultFile":"a.svg"})";
+        if (i == 4 || i == 7 || i == 8) {
+            const auto parsed = ParseManifest(WrapManifest(R"(,"contributes":{"iconThemes":[)" + icon_list + "]}"));
+            Check(i == 8 ? !parsed : static_cast<bool>(parsed),
+                  i == 4 ? "collection supports five distinct icon themes" :
+                  i == 7 ? "iconThemes accepts eight icon themes" : "iconThemes rejects nine icon themes");
+        }
+    }
     Check(!ParseManifest(WrapManifest(R"(,"contributes":{"iconThemes":[{"id":"empty","name":"Empty"}]})")),
           "iconThemes rejects theme with zero rules/defaults");
     Check(!ParseManifest(WrapManifest(R"(,"contributes":{"iconThemes":[{"id":"a","name":"A","base":"overlay","defaultFile":"a.svg"}]})")),

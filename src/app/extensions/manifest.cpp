@@ -997,7 +997,7 @@ bool ParseIconThemeMap(const json::Value& map_val, size_t max_entries, bool is_e
 bool ParseContributedIconThemes(const json::Value& themes_val, Manifest& manifest,
                                 const std::set<std::string>& declared_icons, std::string& error) {
     if (!themes_val.is_array() || themes_val.size() == 0 || themes_val.size() > kMaxContributedIconThemes) {
-        error = "contributes.iconThemes: expected an array of 1-4 icon themes";
+        error = "contributes.iconThemes: expected an array of 1-8 icon themes";
         return false;
     }
     std::set<std::string> seen_ids;
