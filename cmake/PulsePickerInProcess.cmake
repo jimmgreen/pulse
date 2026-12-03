@@ -15,6 +15,11 @@ set(PULSE_PICKER_INPROCESS_SOURCES
     src/app/folder_sort_prefs.cpp src/app/folder_view_prefs.cpp
     src/app/media_props.cpp src/app/media_matroska.cpp
     src/app/drop_staging.cpp
+    src/app/extension_decorators_ui.cpp
+    src/app/extensions/decorator_registry.cpp
+    src/app/extensions/package_store.cpp src/app/extensions/manifest.cpp
+    src/app/extensions/package_signature.cpp src/app/extensions/native_image_verify.cpp
+    src/common/json_value.cpp
     src/app/frame_pump.cpp
     src/picker_inprocess/picker_ui.rc
     src/ui/folder_picker_dialog.cpp src/common/picker_owner_guard.cpp
@@ -54,10 +59,12 @@ set(PULSE_PICKER_INPROCESS_SOURCES
     src/ui/ui_details_panel.cpp
     src/ui/ui_pane_list.cpp
     src/ui/ui_tray_shelf.cpp
+    src/ui/shelf_shared.cpp
     src/ui/ui_toolbar.cpp
     src/ui/ui_sidebar.cpp
     src/ui/ui_settings_core.cpp
     src/ui/layout_panel.cpp
+    src/ui/theme_panel.cpp
     src/ui/ui_settings_assistant.cpp
     src/ui/ui_settings_ai.cpp
     src/ui/ui_settings_context.cpp
@@ -67,6 +74,7 @@ set(PULSE_PICKER_INPROCESS_SOURCES
     src/ui/ui_settings_packs.cpp
     src/ui/ui_settings_layout.cpp
     src/ui/shell_icons.cpp
+    src/ui/icon_theme_cache.cpp
     src/ui/open_with_icons.cpp
     src/ui/thumbnail_cache.cpp
     src/ui/thumbnail_disk_cache.cpp
