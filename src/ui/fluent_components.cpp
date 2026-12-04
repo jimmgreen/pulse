@@ -1277,30 +1277,22 @@ void Painter::DrawButton(const ButtonSpec& spec) {
 }
 
 void Painter::DrawTextFieldFrame(const D2D1_RECT_F& bounds, const ControlState& state,
-                                 bool hosted_edit, D2D1_COLOR_F* opaque_edit_fill) {
+                                 bool hosted_edit, D2D1_COLOR_F* edit_layer_fill) {
     if (!theme_ || !dc_ || Width(bounds) <= 0.0f || Height(bounds) <= 0.0f) {
         return;
     }
 
-    // A separate EDIT surface cannot share this frame's translucent composition.
-    // Give both surfaces the same solid RGB when the host asks for the native fill.
-    const auto edit_fill = [&](D2D1_COLOR_F color) {
-        if (opaque_edit_fill) {
-            color.a = 1.0f;
-            *opaque_edit_fill = color;
-        }
-        return color;
-    };
     const float radius = ControlCorner(bounds);
     if (GlassMode()) {
-        const D2D1_COLOR_F fill = edit_fill(hosted_edit
+        const D2D1_COLOR_F fill = edit_layer_fill ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f) : hosted_edit
             ? (dark_ ? RgbaF(0x131822, 0.88f) : RgbaF(0xF6F8FC, 0.92f))
-            : TextFieldFillColor(*theme_, state, dark_, false, false));
+            : TextFieldFillColor(*theme_, state, dark_, false, false);
+        if (edit_layer_fill) *edit_layer_fill = fill;
         const D2D1_COLOR_F border = state.focused
             ? WithAlpha(theme_->accent, 0.76f)
             : (dark_ ? RgbaF(0xFFFFFF, state.enabled ? 0.18f : 0.09f)
                      : RgbaF(0x0B1018, state.enabled ? 0.14f : 0.08f));
-        FillRoundedRect(bounds, radius, fill);
+        if (fill.a > 0.0f) FillRoundedRect(bounds, radius, fill);
         StrokeRoundedRect(bounds, radius, border, std::max(1.0f, std::round(scale_)));
         if (state.enabled) {
             DrawGlassCapsuleSpecularRim(dc_, bounds, radius, scale_, dark_, state.focused || state.hovered);
@@ -1326,7 +1318,8 @@ void Painter::DrawTextFieldFrame(const D2D1_RECT_F& bounds, const ControlState& 
         }
         return;
     }
-    const auto fill = edit_fill(TextFieldFillColor(*theme_, state, dark_, high_contrast_, hosted_edit));
+    const auto fill = TextFieldFillColor(*theme_, state, dark_, high_contrast_, hosted_edit);
+    if (edit_layer_fill) *edit_layer_fill = fill;
     D2D1_COLOR_F border;
     D2D1_COLOR_F bottom;
     if (high_contrast_) {

@@ -50,6 +50,7 @@ class MainRenderer {
     friend struct ItemGripTest;
 public:
     D2D1_RECT_F SettingsStoreField(int field) const;
+    void SetSettingsStoreEdit(HWND edit) { store_search_edit_ = edit; }
     void SettingsStoreEditColors(D2D1_COLOR_F& back, D2D1_COLOR_F& fore) const {
         back = store_edit_back_;
         fore = store_edit_fore_;
@@ -1283,6 +1284,7 @@ private:
     bool DrawLiquidGlassStyleThumb(const D2D1_RECT_F& preview, int preset_index, bool dark_wall,
                                    float radius_dip);
     void DrawStoreSearchFrame(D2D1_RECT_F bounds, const Theme& theme);
+    HWND store_search_edit_ = nullptr;
     D2D1_COLOR_F store_edit_back_{}, store_edit_fore_{};
     D2D1_RECT_F settings_store_fields_[7]{};
     mutable std::map<int, D2D1_RECT_F> settings_store_quick_controls_;

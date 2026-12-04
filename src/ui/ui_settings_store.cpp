@@ -1,3 +1,4 @@
+#include "edit_host.h"
 #include "../common/windows_compat.h"
 #include "ui_renderer.h"
 #include "ui_renderer_internal.h"
@@ -263,7 +264,21 @@ void DrawExtensionDetailTabs(StorePainter& p, const SettingsLayout::DetailHeader
 }
 void MainRenderer::DrawStoreSearchFrame(D2D1_RECT_F bounds, const Theme& theme) {
     store_edit_fore_ = theme.text;
-    painter_.DrawTextFieldFrame(bounds, {}, true, &store_edit_back_);
+    fluent::ControlState state{};
+    state.focused = store_search_edit_ && GetFocus() == store_search_edit_;
+    painter_.DrawTextFieldFrame(bounds, state, true, &store_edit_back_);
+    if (!store_search_edit_ || !(GetWindowLongPtrW(store_search_edit_, GWL_STYLE) & WS_VISIBLE)) return;
+    // The EDIT owns hit testing, selection, IME and accessibility; the parent owns pixels.
+    // SyncStoreEdits places it after layout. Never paint text from its old position.
+    RECT client{};
+    GetClientRect(store_search_edit_, &client);
+    MapWindowPoints(store_search_edit_, compositor_->Hwnd(), reinterpret_cast<POINT*>(&client), 2);
+    const int left = static_cast<int>(std::lround(bounds.left + 32.0f * scale_));
+    if (client.left != left || client.top < bounds.top || client.bottom > bounds.bottom ||
+        client.right > bounds.right || client.left >= client.right) return;
+    DrawPulsePaintedChildEdit(*compositor_, compositor_->TextFormat(), store_edit_fore_, store_edit_back_,
+        store_search_edit_, D2D1::RectF(static_cast<float>(client.left), static_cast<float>(client.top),
+                                        static_cast<float>(client.right), static_cast<float>(client.bottom)));
 }
 
 D2D1_RECT_F MainRenderer::SettingsStoreField(int field) const { return field>=0&&field<7?settings_store_fields_[field]:D2D1_RECT_F{}; }

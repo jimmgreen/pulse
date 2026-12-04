@@ -8,6 +8,8 @@ namespace pulse::ui {
 // offscreen into the same parent frame, never onto a separate child surface.
 HWND CreatePulsePaintedChildEdit(HWND parent, const wchar_t* text = L"", DWORD edit_style = 0, bool allow_native_raster = false);
 DWORD PulsePaintedChildEditError(HWND hwnd);
+// During transparent native rasterization, route WM_CTLCOLOREDIT to the pass's matte.
+bool SetEditRasterMatte(HWND edit, HDC dc, COLORREF foreground);
 // Host invokes this within the main compositor's frame, using child-client
 // bounds mapped to parent pixels. It keeps the real EDIT's input/IME geometry.
 bool DrawPulsePaintedChildEdit(Compositor& compositor, IDWriteTextFormat* format,
