@@ -2320,6 +2320,16 @@ private:
         if (interaction_.dock_bar_tooltip_index >= static_cast<int>(live_data_.dock.items.size())) {
             interaction_.dock_bar_tooltip_index = -1;
         }
+        // A running window may first enter the model while the pointer is resting on a
+        // pinned icon. Restart hit testing from its screen position, not an obsolete slot index.
+        if (dock_bar_pointer_inside_ && mount_.Hwnd()) {
+            POINT screen{};
+            if (DockInputUnderPointer(screen)) {
+                const POINT pt = mount_.ScreenPxToClientDip(screen);
+                dock_bar_hovered_idx_ = live_data_.dock.HitTestItem(static_cast<float>(pt.x), static_cast<float>(pt.y));
+                TickDockPreview(GetTickCount64());
+            }
+        }
         if (invalidate_if_changed && changed) {
             InvalidateDockBar(old_dmg);
         }
@@ -3150,14 +3160,16 @@ private:
     // 窗口预览: the running app under the pointer whose windows may be previewed now (-1 for none).
     // `blocked` tells a press, a drag, a menu or a stack apart from simply pointing elsewhere.
     int DockPreviewTargetIndex(bool* blocked = nullptr) const {
-        const bool busy = interaction_.dock_bar_drag.active || dock_bar_pressed_idx_ >= 0 || dock_bar_resizing_ ||
+        const bool busy = session_locked_ || display_off_ || interaction_.side_drawer_open ||
+                          state_.settings.active_scene == model::DesktopScene::Present ||
+                          interaction_.dock_bar_drag.active || dock_bar_pressed_idx_ >= 0 || dock_bar_resizing_ ||
                           (overlays_.IsOpen() && overlays_.ActiveKind() != overlays::OverlayKind::ToastCapsule &&
                            overlays_.ActiveKind() != overlays::OverlayKind::DockVolumeOsd) ||
                           dock_stack_.IsOpen() || interaction_.dragging_items ||
                           interaction_.drop_hint_visible;
         if (blocked) *blocked = busy;
         if (busy || !state_.settings.dock_enabled || !state_.settings.dock_window_preview) return -1;
-        if (!dock_bar_pointer_inside_ || dock_bar_reveal_ < 0.85f) return -1;
+        if (!dock_bar_pointer_inside_ || dock_bar_reveal_ <= 0.35f || TargetDockReveal() < 0.85f) return -1;
         const int idx = dock_bar_hovered_idx_;
         if (idx < 0 || static_cast<size_t>(idx) >= live_data_.dock.items.size()) return -1;
         const auto& it = live_data_.dock.items[static_cast<size_t>(idx)];
@@ -3234,16 +3246,36 @@ private:
     }
 
     void DismissDockPreview() {
-        if (!dock_preview_.IsOpen() && !dock_preview_hover_.NeedsTick()) return;
+        if (!dock_preview_.IsOpen() && !dock_preview_hover_.NeedsTick()) {
+            SetDockPreviewTimer(false);
+            return;
+        }
         const int idx = dock_bar_hovered_idx_;
         const std::wstring key = (idx >= 0 && static_cast<size_t>(idx) < live_data_.dock.items.size())
             ? live_data_.dock.items[static_cast<size_t>(idx)].key : dock_preview_hover_.Shown();
         dock_preview_.Close();
         dock_preview_hover_.Dismissed(key);
-        if (mount_.Hwnd()) KillTimer(mount_.Hwnd(), kTimerDockPreview);
+        SetDockPreviewTimer(false);
     }
 
-    // Driven by pointer moves (through the animation tick) and a 50 ms timer while anything is pending.
+    bool DockInputUnderPointer(POINT& screen) const {
+        HWND hit = GetCursorPos(&screen) ? WindowFromPoint(screen) : nullptr;
+        return hit && (hit == mount_.Hwnd() || IsChild(mount_.Hwnd(), hit));
+    }
+
+    void SetDockPreviewTimer(bool needed) {
+        HWND hwnd = mount_.Hwnd();
+        if (!hwnd || needed == dock_preview_timer_armed_) return;
+        if (needed) {
+            dock_preview_timer_armed_ = SetTimer(hwnd, kTimerDockPreview, 40, nullptr) != 0;
+        } else {
+            KillTimer(hwnd, kTimerDockPreview);
+            dock_preview_timer_armed_ = false;
+        }
+    }
+
+    // Start dwell on the input hit, not on the next animation frame. The short timer also
+    // observes a stationary pointer (or the gap to the open preview) without frame traffic.
     void TickDockPreview(uint64_t now) {
         if (!dock_preview_hover_.Shown().empty() && !dock_preview_.IsOpen()) {
             dock_preview_hover_.Dismissed(dock_preview_hover_.Shown());   // its last window was closed from it
@@ -3255,13 +3287,17 @@ private:
             return;
         }
         const std::wstring key = idx >= 0 ? live_data_.dock.items[static_cast<size_t>(idx)].key : std::wstring{};
-        switch (dock_preview_hover_.Update(key, PointerOverDockPreview(), now)) {
-        case overlays::DockPreviewHover::Action::Show:
-            if (idx < 0 || !ShowDockPreview(static_cast<size_t>(idx))) {
+        switch (dock_preview_hover_.Update(key, dock_preview_.IsOpen() && PointerOverDockPreview(), now,
+                                          dock_bar_reveal_ >= 0.85f)) {
+        case overlays::DockPreviewHover::Action::Show: {
+            POINT screen{};
+            // An ordinary foreground window may move over a stationary Dock icon during dwell.
+            if (idx < 0 || (mount_.Hwnd() && !DockInputUnderPointer(screen)) || !ShowDockPreview(static_cast<size_t>(idx))) {
                 dock_preview_.Close();
                 dock_preview_hover_.Dismissed(key);
             }
             break;
+        }
         case overlays::DockPreviewHover::Action::Close:
             dock_preview_.Close();
             InvalidateDockBar();
@@ -3269,9 +3305,7 @@ private:
         default:
             break;
         }
-        if (!mount_.Hwnd()) return;
-        if (dock_preview_hover_.NeedsTick()) SetTimer(mount_.Hwnd(), kTimerDockPreview, 50, nullptr);
-        else KillTimer(mount_.Hwnd(), kTimerDockPreview);
+        SetDockPreviewTimer(dock_preview_hover_.NeedsTick());
     }
 
     void PinPathsToDock(const std::vector<std::wstring>& raw_paths) {
@@ -4246,7 +4280,6 @@ private:
                 }
             }
 
-            TickDockPreview(GetTickCount64());
             const bool want_tip = dock_bar_pointer_inside_ && dock_bar_reveal_ > 0.85f && (dock_bar_hovered_idx_ >= 0) &&
                                   !dock_preview_.IsOpen();   // the preview names the windows itself
             if (want_tip) interaction_.dock_bar_tooltip_index = dock_bar_hovered_idx_;
@@ -11030,6 +11063,10 @@ private:
                 StartAnimClock();
             }
 
+            if (dock_bar_pointer_inside_ || dock_preview_hover_.NeedsTick())
+                TickDockPreview(GetTickCount64());
+            else
+                dock_preview_hover_.Reset(); // release click suppression once the pointer leaves the Dock
             if (dock_bar_pointer_inside_ || IsWindowVisible(dock_name_tip_.Hwnd())) SyncDockNameTip();
 
             if (dock_target_hover_ && !state_.settings.tiles_enabled) {
@@ -11213,6 +11250,8 @@ private:
                 interaction_.dock_sys_hovered_tray_idx = -1;
                 StartAnimClock();
             }
+            if (dock_preview_hover_.NeedsTick()) TickDockPreview(GetTickCount64());
+            else if (!dock_bar_pointer_inside_) dock_preview_hover_.Reset();
             return 0;
         }
 
@@ -12202,6 +12241,7 @@ private:
     overlays::DockNameTip dock_name_tip_{};
     overlays::DockWindowPreview dock_preview_{};       // 窗口预览 above a running app
     overlays::DockPreviewHover dock_preview_hover_{};
+    bool dock_preview_timer_armed_ = false;
     std::wstring spring_key_;                          // 弹簧文件夹: the Dock folder a file drag rests on
     uint64_t spring_due_ = 0;
 #ifdef PULSE_DESKTOP_DRAG_TEST

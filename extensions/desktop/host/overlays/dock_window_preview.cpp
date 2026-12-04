@@ -1,5 +1,6 @@
 // dock_window_preview.cpp - see dock_window_preview.h. A minimised window shows its last frame, not just its icon.
 #include "host/overlays/dock_window_preview.h"
+#include "host/overlays/dock_preview_icons.h"
 
 #include "../../../../src/common/localization.h"
 
@@ -108,11 +109,11 @@ DockPreviewLayout LayoutDockWindowPreview(const std::vector<SIZE>& source_sizes,
 // Hover timing
 // ---------------------------------------------------------------------------------------------
 
-DockPreviewHover::Action DockPreviewHover::Update(std::wstring_view target, bool over_preview, uint64_t now) {
+DockPreviewHover::Action DockPreviewHover::Update(std::wstring_view target, bool over_preview, uint64_t now, bool revealed) {
     if (!suppressed_.empty() && target != suppressed_) suppressed_.clear();
     const std::wstring_view t = (!suppressed_.empty() && target == suppressed_) ? std::wstring_view{} : target;
     if (!shown_.empty()) {
-        if (!t.empty() && t != shown_) {   // gliding along the Dock swaps the preview at once
+        if (revealed && !t.empty() && t != shown_) {   // gliding along the Dock swaps the preview at once
             shown_.assign(t);
             candidate_.clear();
             leave_at_ = 0;
@@ -143,7 +144,7 @@ DockPreviewHover::Action DockPreviewHover::Update(std::wstring_view target, bool
         enter_at_ = now + kEnterMs;
         return Action::None;
     }
-    if (now >= enter_at_) {
+    if (revealed && now >= enter_at_) {
         shown_ = candidate_;
         candidate_.clear();
         enter_at_ = 0;
@@ -166,6 +167,7 @@ void DockPreviewHover::Dismissed(std::wstring_view key) {
 struct DockWindowPreview::Impl {
     HWND hwnd = nullptr;
     WindowFn activate_fn, close_fn;
+    DockPreviewIcons icons;
     DockWindowPreviewRequest req;
     std::vector<HWND> windows;
     std::vector<HTHUMBNAIL> thumbs;
@@ -179,6 +181,7 @@ struct DockWindowPreview::Impl {
     bool tracking = false;
 
     ~Impl() {
+        icons.Clear();
         ReleaseThumbnails();
         if (hwnd && IsWindow(hwnd)) {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -223,17 +226,6 @@ struct DockWindowPreview::Impl {
         return SIZE{0, 0};
     }
 
-    static HICON WindowIcon(HWND w, bool big) {
-        DWORD_PTR res = 0;
-        if (SendMessageTimeoutW(w, WM_GETICON, big ? ICON_BIG : ICON_SMALL2, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 60, &res) && res)
-            return reinterpret_cast<HICON>(res);
-        if (!big && SendMessageTimeoutW(w, WM_GETICON, ICON_SMALL, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 60, &res) && res)
-            return reinterpret_cast<HICON>(res);
-        HICON h = reinterpret_cast<HICON>(GetClassLongPtrW(w, big ? GCLP_HICON : GCLP_HICONSM));
-        if (!h) h = reinterpret_cast<HICON>(GetClassLongPtrW(w, big ? GCLP_HICONSM : GCLP_HICON));
-        return h ? h : LoadIconW(nullptr, IDI_APPLICATION);
-    }
-
     static std::wstring Title(HWND w) {
         wchar_t buf[512]{};
         const int n = GetWindowTextW(w, buf, static_cast<int>(std::size(buf)));
@@ -241,6 +233,7 @@ struct DockWindowPreview::Impl {
     }
 
     bool Show(const DockWindowPreviewRequest& r) {
+        icons.Clear();
         ReleaseThumbnails();
         req = r;
         if (req.scale < 0.5f) req.scale = 1.0f;
@@ -310,12 +303,17 @@ struct DockWindowPreview::Impl {
             tp.fSourceClientAreaOnly = FALSE;
             DwmUpdateThumbnailProperties(thumbs[i], &tp);
         }
+        std::vector<DockPreviewIcons::Source> icon_sources;
+        for (size_t i = 0; i < layout.shown; ++i)
+            icon_sources.push_back({windows[i], !snaps[i].Valid() && (iconic[i] || !thumbs[i])});
+        icons.Load(hwnd, icon_sources);
         InvalidateRect(hwnd, nullptr, FALSE);
         SetTimer(hwnd, kTimerWatch, 600, nullptr);
         return true;
     }
 
     void Close() noexcept {
+        icons.Clear();
         ReleaseThumbnails();
         snaps.clear();
         if (hwnd) {
@@ -417,7 +415,7 @@ struct DockWindowPreview::Impl {
             }
             const int icon_px = Px(16.0f * s);
             const RECT title = local(layout.titles[i]);
-            DrawIconEx(mem, title.left - Px(22.0f * s), (title.top + title.bottom - icon_px) / 2, WindowIcon(windows[i], false),
+            DrawIconEx(mem, title.left - Px(22.0f * s), (title.top + title.bottom - icon_px) / 2, icons.ForPaint(i, windows[i], false),
                        icon_px, icon_px, 0, nullptr, DI_NORMAL);
             RECT tr = title;
             SetTextColor(mem, ink);
@@ -451,7 +449,7 @@ struct DockWindowPreview::Impl {
                 DeleteObject(bb);
                 const int big = Px(32.0f * s);
                 const int cx = (thumb.left + thumb.right) / 2, cy = (thumb.top + thumb.bottom) / 2 - Px(8.0f * s);
-                DrawIconEx(mem, cx - big / 2, cy - big / 2, WindowIcon(windows[i], true), big, big, 0, nullptr, DI_NORMAL);
+                DrawIconEx(mem, cx - big / 2, cy - big / 2, icons.ForPaint(i, windows[i], true), big, big, 0, nullptr, DI_NORMAL);
                 if (iconic[i]) {
                     RECT mr{thumb.left, cy + big / 2 + Px(4.0f * s), thumb.right, cy + big / 2 + Px(22.0f * s)};
                     SetTextColor(mem, ink2);

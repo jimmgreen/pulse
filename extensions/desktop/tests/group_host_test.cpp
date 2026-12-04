@@ -580,9 +580,9 @@ struct DesktopGroupHostTestPeer {
             host.dock_bar_pointer_inside_ = true; host.dock_bar_reveal_ = 1.0f; host.dock_bar_hovered_idx_ = 1;
             host.test_pointer_over_preview_ = false;
             host.TickDockPreview(1000);
-            host.TickDockPreview(1300);
+            host.TickDockPreview(1000 + overlays::DockPreviewHover::kEnterMs - 1);
             check(!host.dock_preview_.IsOpen(), "no preview the instant the pointer arrives");
-            host.TickDockPreview(1460);
+            host.TickDockPreview(1000 + overlays::DockPreviewHover::kEnterMs);
             check(host.dock_preview_.IsOpenFor(pv_viewer.key) && host.dock_preview_.Windows().size() == 3 &&
                   host.dock_preview_.Layout().shown == 3, "resting on a running app previews each of its windows");
             const RECT pv_panel = host.dock_preview_.Layout().panel;

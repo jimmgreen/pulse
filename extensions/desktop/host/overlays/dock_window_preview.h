@@ -41,16 +41,16 @@ constexpr float kDockPreviewMinFactor = 0.62f; // boxes shrink to this before wi
 DockPreviewLayout LayoutDockWindowPreview(const std::vector<SIZE>& source_sizes, const RECT& icon_screen,
                                           const RECT& work_screen, float scale, uint8_t dock_edge);
 
-// When the preview opens and closes (unit tested). The host feeds it every pointer move and a 50 ms
+// When the preview opens and closes (unit tested). The host feeds it pointer moves and an on-demand
 // tick: `target` is the key of the running app under the pointer ("" for none), `over_preview` whether
 // the pointer is on the open preview.
 class DockPreviewHover {
 public:
     enum class Action : uint8_t { None, Show, Close };
-    static constexpr uint64_t kEnterMs = 450;   // rest this long on an icon before the preview opens
+    static constexpr uint64_t kEnterMs = 180;   // rest this long on an icon before the preview opens
     static constexpr uint64_t kLeaveMs = 320;   // grace to travel between the icon and the preview
 
-    Action Update(std::wstring_view target, bool over_preview, uint64_t now);
+    Action Update(std::wstring_view target, bool over_preview, uint64_t now, bool revealed = true);
     // The host closed it (a click, a drag, a menu): it stays shut until the pointer leaves `key`.
     void Dismissed(std::wstring_view key);
     const std::wstring& Shown() const noexcept { return shown_; }
