@@ -251,7 +251,9 @@ bool WindowLiveGlass::SubmitPointer(float x, float y) noexcept {
         const float dy = y - (p.height + p.options.inset_top - p.options.inset_bottom) * .5f;
         const float length = std::max(std::hypot(dx, dy), 1.f);
         if (p.pointer_properties) {
-            p.pointer_properties.InsertVector2(L"Direction", {dx / length, dy / length});
+            const float nx = dx / length, ny = dy / length;
+            p.pointer_properties.InsertVector4(L"Edges", {std::max(-nx, 0.f), std::max(nx, 0.f),
+                                                        std::max(-ny, 0.f), std::max(ny, 0.f)});
         } else {
             for (const auto& h : p.highlights)
                 h.visual.Opacity(std::clamp((h.nx * dx + h.ny * dy) / length, 0.f, 1.f));
@@ -449,11 +451,14 @@ bool WindowLiveGlass::Apply(HWND hwnd, const WindowLiveGlassOptions& options, bo
         if (!highlights.empty()) {
             try {
                 pointer_properties = p.compositor.CreatePropertySet();
-                pointer_properties.InsertVector2(L"Direction", {std::cos(angle), std::sin(angle)});
+                const float nx = std::cos(angle), ny = std::sin(angle);
+                pointer_properties.InsertVector4(L"Edges", {std::max(-nx, 0.f), std::max(nx, 0.f),
+                                                            std::max(-ny, 0.f), std::max(ny, 0.f)});
                 for (const auto& highlight : highlights) {
-                    auto expr = p.compositor.CreateExpressionAnimation(L"Clamp(Dot(pointer.Direction, axis), 0.0, 1.0)");
-                    expr.SetReferenceParameter(L"pointer", pointer_properties);
-                    expr.SetVector2Parameter(L"axis", {highlight.nx, highlight.ny});
+                    const wchar_t* edge = highlight.nx < 0 ? L"material.Edges.X" : highlight.nx > 0 ? L"material.Edges.Y" :
+                                          highlight.ny < 0 ? L"material.Edges.Z" : L"material.Edges.W";
+                    auto expr = p.compositor.CreateExpressionAnimation(edge);
+                    expr.SetReferenceParameter(L"material", pointer_properties);
                     highlight.visual.StartAnimation(L"Opacity", expr);
                 }
             } catch (const hresult_error&) {
