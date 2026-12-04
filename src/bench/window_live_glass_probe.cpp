@@ -20,17 +20,17 @@ void LogWindowMaterial(const char* fmt, ...) {
 }
 }
 namespace {
-COLORREF color = RGB(240,25,25);
+COLORREF pattern_color = RGB(240,25,25);
 HWND pattern_window{};
 LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_PAINT) {
         PAINTSTRUCT p{};
         HDC dc = BeginPaint(h,&p);
-        HBRUSH b = CreateSolidBrush(color);
-        FillRect(dc,&p.rcPaint,b); DeleteObject(b);
         if (h==pattern_window) {
+            HBRUSH b = CreateSolidBrush(pattern_color);
+            FillRect(dc,&p.rcPaint,b); DeleteObject(b);
             RECT right{}; GetClientRect(h,&right); right.left=96;
-            HBRUSH other=CreateSolidBrush(RGB(GetBValue(color),25,GetRValue(color)));
+            HBRUSH other=CreateSolidBrush(RGB(GetBValue(pattern_color),25,GetRValue(pattern_color)));
             FillRect(dc,&right,other); DeleteObject(other);
         }
         EndPaint(h,&p); return 0;
@@ -55,7 +55,14 @@ COLORREF Sample(int x, int y) {
 }
 #include "window_live_glass_private_probe.h"
 int main(int argc,char** argv) {
-    if (argc == 2 && !strcmp(argv[1], "--private-cadence")) return PrivateCadence();
+    if (argc == 2 && !strcmp(argv[1], "--private-eligibility")) return PrivateEligibility();
+    if (argc == 2 && !strcmp(argv[1], "--private-cadence")) return PrivateCadence(false);
+    if (argc == 2 && !strcmp(argv[1], "--offscreen-owned")) return PrivateCadence(true);
+    if (argc == 2 && !strcmp(argv[1], "--private-visual")) return PrivateCadence(false,true);
+    if (argc == 2 && !strcmp(argv[1], "--offscreen-visual")) return PrivateCadence(true,true);
+    if (argc == 2 && !strcmp(argv[1], "--private-pipeline-no-pump")) return PrivateCadence(false,true,true,false,false);
+    if (argc == 2 && !strcmp(argv[1], "--private-pipeline")) return PrivateCadence(false,true,true);
+    if (argc == 2 && !strcmp(argv[1], "--private-raw")) return PrivateCadence(false,true,true,true);
     if (FAILED(RoInitialize(RO_INIT_SINGLETHREADED))) return 2;
     SetProcessDPIAware();
     WNDCLASSW cls{};
@@ -126,7 +133,7 @@ int main(int argc,char** argv) {
     Settle();
     auto owned=[&](int at,HWND expected) { return WindowFromPoint({x+at,y+72})==expected ? Sample(x+at,y+72) : CLR_INVALID; };
     auto red=owned(95,fg), blue1=owned(96,fg), control1=owned(3,bg);
-    color=RGB(25,25,240); InvalidateRect(bg,nullptr,FALSE); UpdateWindow(bg);
+    pattern_color=RGB(25,25,240); InvalidateRect(bg,nullptr,FALSE); UpdateWindow(bg);
     Settle(); auto blue=owned(95,fg), red2=owned(96,fg), control2=owned(3,bg);
     printf("active=%d refracting_graph=%d control=%06lx/%06lx center=%06lx/%06lx\n",active,refracted,control1,control2,red,blue);
     glass.Reset(); DestroyWindow(fg); DestroyWindow(bg); RoUninitialize();

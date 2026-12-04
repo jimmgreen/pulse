@@ -83,6 +83,19 @@ inline bool Draw(Compositor& compositor, const D2D1_RECT_F& area, float scale, b
         session = popups.end();
     }
     if (!owner || mode != Policy::Optical || !IsWindowVisible(popup)) return false;
+    // A static lens can only sample a complete patch of its owner. Release the
+    // owner frame subscription when the patch straddles the edge. Realtime may
+    // instead attach HostBackdrop to the actual popup in this case.
+    if (!Realtime(popup, anchor)) {
+        RECT host{}, box{static_cast<LONG>(std::floor(area.left)), static_cast<LONG>(std::floor(area.top)),
+                         static_cast<LONG>(std::ceil(area.right)), static_cast<LONG>(std::ceil(area.bottom))};
+        GetClientRect(owner, &host);
+        MapWindowPoints(popup, owner, reinterpret_cast<POINT*>(&box), 2);
+        if (box.left < host.left || box.top < host.top || box.right > host.right || box.bottom > host.bottom) {
+            Reset(popup);
+            return false;
+        }
+    }
     if (session == popups.end() && !SetWindowSubclass(popup, Lifetime, 0x676c, 0)) return false;
     if (session == popups.end()) {
         auto& host = hosts.at(owner);

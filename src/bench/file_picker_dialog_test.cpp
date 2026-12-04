@@ -189,13 +189,14 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
     const bool blank_click = argc == 2 && std::wstring_view(argv[1]) == L"--blank-click";
     const bool create_selection = argc == 2 && std::wstring_view(argv[1]) == L"--create-selection";
     const bool input_surfaces = argc == 2 && std::wstring_view(argv[1]) == L"--input-surfaces";
+    const bool glass = argc == 2 && std::wstring_view(argv[1]) == L"--glass";
     const bool checkboxes = argc == 2 && std::wstring_view(argv[1]) == L"--checkboxes";
-    if (!checkboxes && !create_selection && !blank_click && !mockup_panels && !owner_focus && !save && !outcomes && !input_surfaces && (argc != 2 || std::wstring_view(argv[1]) != L"--interaction")) {
+    if (!glass && !checkboxes && !create_selection && !blank_click && !mockup_panels && !owner_focus && !save && !outcomes && !input_surfaces && (argc != 2 || std::wstring_view(argv[1]) != L"--interaction")) {
         std::puts("Use --interaction, --input-surfaces, --checkboxes, --outcomes or --owner-focus for scoped file picker regression cases.");
         return 2;
     }
     // Surface regression runs without activating any window on the user's desktop.
-    if ((owner_focus && !owner_focus_interactive) || checkboxes || create_selection || blank_click || input_surfaces || outcomes || (save && !save_interactive)) {
+    if (glass || (owner_focus && !owner_focus_interactive) || checkboxes || create_selection || blank_click || input_surfaces || outcomes || (save && !save_interactive)) {
         const auto name = L"PulsePickerInputs_" + std::to_wstring(GetCurrentProcessId());
         HDESK desktop = CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
         if (!desktop || !SetThreadDesktop(desktop)) return 3;
@@ -211,7 +212,62 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
         if (!pass) ++failures;
     };
     try {
-        Fixture fixture(create_selection || blank_click || owner_focus || outcomes || save || mockup_panels);
+        Fixture fixture(glass || create_selection || blank_click || owner_focus || outcomes || save || mockup_panels);
+        if (glass) {
+            const auto image = fixture.root / L"known-static.bmp";
+            BITMAPFILEHEADER fh{}; BITMAPINFOHEADER bh{};
+            fh.bfType=0x4d42; fh.bfOffBits=sizeof(fh)+sizeof(bh); fh.bfSize=fh.bfOffBits+64*64*4;
+            bh.biSize=sizeof(bh); bh.biWidth=64; bh.biHeight=64; bh.biPlanes=1; bh.biBitCount=32;
+            {
+                std::ofstream bytes(image,std::ios::binary);
+                bytes.write(reinterpret_cast<const char*>(&fh),sizeof(fh));
+                bytes.write(reinterpret_cast<const char*>(&bh),sizeof(bh));
+                for (int i=0; i<64*64; ++i) {
+                    const uint32_t pixel=(i%64 < 32) ? 0xffe54638 : 0xff268bd2;
+                    bytes.write(reinterpret_cast<const char*>(&pixel),sizeof(pixel));
+                }
+            }
+            struct Case { const char* name; int rate, expected; bool menu, painted; };
+            for (const auto& tc : {Case{"follow", -1,1,true,false}, Case{"fixed60",60,1,true,false},
+                     Case{"painted-child",30,1,true,true}, Case{"static",0,2,true,false}, Case{"disabled",-1,0,false,false}}) {
+                FolderPickerSpec spec; spec.mode=PickerMode::File; spec.initial_path=fixture.root.wstring();
+                spec.persist_layout=false; spec.window_effect=WindowEffect::LiquidGlass;
+                spec.window_glass.rate=tc.rate; spec.window_glass.menus=tc.menu; spec.window_glass.battery=false;
+                spec.glass_background_image=image.wstring(); spec.pulse_painted_plain_child=tc.painted;
+                PickerInteractionTest observed{};
+                const auto outcome=Run(spec,[&](HWND hwnd,const std::atomic<bool>& done){
+                    const auto ready=[&] {
+                        observed={};
+                        return Send(hwnd,kPickerInteractionTestMessage,0,reinterpret_cast<LPARAM>(&observed)) &&
+                            observed.ready && observed.rendered_glass_mode==tc.expected && observed.rendered_glass_rate==tc.rate &&
+                            observed.native_glass_wash_clear==(tc.expected!=0);
+                    };
+                    bool rendered=Until(ready,done);
+                    wchar_t capture_dir[MAX_PATH]{};
+                    if (rendered && GetEnvironmentVariableW(L"PULSE_PICKER_GLASS_SNAPSHOT_DIR", capture_dir, MAX_PATH)) {
+                        const auto png = std::filesystem::path(capture_dir) / (std::string(tc.name) + ".png");
+                        const auto atom = GlobalAddAtomW(png.c_str());
+                        if (!atom || !SetPropW(hwnd,L"Pulse.PickerTestSnapshot",reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(atom)))) {
+                            if (atom) GlobalDeleteAtom(atom);
+                            rendered = false;
+                        } else {
+                            InvalidateRect(hwnd,nullptr,FALSE);
+                            rendered = Until([&]{return !GetPropW(hwnd,L"Pulse.PickerTestSnapshot") && std::filesystem::exists(png);},done);
+                            // Render consumes the atom. Release it here only if the request never ran.
+                            if (RemovePropW(hwnd,L"Pulse.PickerTestSnapshot")) GlobalDeleteAtom(atom);
+                        }
+                    }
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    return rendered;
+                });
+                std::printf("picker=%s material=%d rate=%d clear_wash=%d status=%d error=%lu\n",tc.name,
+                    observed.rendered_glass_mode,observed.rendered_glass_rate,observed.native_glass_wash_clear,
+                    static_cast<int>(outcome.status),outcome.error);
+                check(tc.name, outcome.driven && outcome.status==FilePickerStatus::Cancelled);
+            }
+            CoUninitialize();
+            return failures ? 1 : 0;
+        }
         if (create_selection) {
             int scenario = 0;
             for (const auto mode : {PickerMode::File, PickerMode::Save}) for (const auto view : {ViewMode::Details, ViewMode::MediumIcons}) {

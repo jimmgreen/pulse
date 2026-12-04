@@ -5,6 +5,8 @@
 namespace pulse::ui {
 inline constexpr UINT kPickerInteractionTestMessage = WM_APP + 93;
 struct PickerInteractionTest {
+    int rendered_glass_mode = -1, rendered_glass_rate = 0;
+    bool native_glass_wash_clear = false;
     UINT key = 0;
     int command = 0;
     size_t filter_index = 0;

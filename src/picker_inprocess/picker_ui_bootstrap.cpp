@@ -8,6 +8,7 @@
 #include "../common/localization.h"
 #include "../app/picker_appearance_ui.h"
 #include "../ui/typography.h"
+#include "../ui/window_glass_queue.h"
 #include <objbase.h>
 #include <algorithm>
 #include <string>
@@ -90,10 +91,11 @@ HRESULT WINAPI Shutdown() {
     if (!initialized) return S_FALSE;
     if (active) return HRESULT_FROM_WIN32(ERROR_BUSY);
     LifecycleBusyScope busy;
+    const HRESULT glass = pulse::ui::ShutdownOwnedWindowGlassQueue();
     ReleaseActCtx(activation); activation = INVALID_HANDLE_VALUE;
     SetThreadUILanguage(prior_language); OleUninitialize(); initialized = false;
     ReleaseSRWLockExclusive(&initialize_lock);
-    return S_OK;
+    return FAILED(glass) ? glass : S_OK;
 }
 HRESULT WINAPI GetWindow(HWND* output) {
     if (!output) return E_POINTER;

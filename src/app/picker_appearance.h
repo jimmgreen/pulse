@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include "../ui/details_column_set.h"
+#include "../ui/window_glass_settings.h"
 
 namespace pulse::ui { struct FolderPickerSpec; }
 namespace pulse::app {
@@ -12,7 +13,7 @@ struct AppPrefs;
 struct PickerListOrderPrefs;
 // Presentation preferences: never carries credentials, integration or selection
 // policy. Defaults and normalization match AppPrefs and MakePickerSpec. The only
-// paths are the folders whose list order the main window remembers (list_order).
+// paths are the explicitly configured background image and remembered list-order folders.
 struct PickerAppearanceSnapshot {
     int theme_mode = -1; // -1 legacy, 0 system, 1 light, 2 dark
     std::optional<uint32_t> accent_rgb;
@@ -34,6 +35,8 @@ struct PickerAppearanceSnapshot {
     int hover_preview_delay_ms = 500;
     int hover_card_size = 1;
     uint32_t details_columns = ui::kDetailsColumnsDefault;
+    ui::WindowGlassSettings window_glass;
+    std::wstring glass_background_image;
     std::wstring window_effect = L"mica-alt"; // AppPrefs::window_effect id
     int panel_transparency = 50; // AppPrefs::wallpaper_look, 0..90
     int frame_transparency = 10; // AppPrefs::frame_transparency, 0..100

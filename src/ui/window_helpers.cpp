@@ -400,6 +400,8 @@ void SuppressWindowShadow(HWND hwnd) {
     }
 }
 
+bool DialogTransparencyEnabled() { return SystemTransparencyEnabled(); }
+
 bool ApplyBackdrop(HWND hwnd, bool dark) { return ApplyBackdrop(hwnd, dark, WindowEffect::Acrylic); }
 
 bool ApplyBackdrop(HWND hwnd, bool dark, WindowEffect effect) {

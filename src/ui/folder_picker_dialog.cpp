@@ -73,6 +73,7 @@
 #include "fluent_menu.h"
 #include "typography.h"
 #include "ui_renderer.h"
+#include "picker_window_glass.h"
 #include "ui_motion.h"
 #include "window_helpers.h"
 #include "layer_alphas.h"
@@ -3901,9 +3902,11 @@ private:
             }
         }
         vm_.settings_open = false;
-        // Paint for the material DWM actually gave the window (see ApplyBackdrop).
-        vm_.window_effect = !backdrop_enabled_ ? WindowEffect::None : IsAcrylicBackdrop(hwnd_) ? WindowEffect::Acrylic :
+        // Only advertise LiquidGlass after the picker HWND actually drew / attached it.
+        vm_.window_effect = picker_material_ != PickerWindowGlass::Mode::Solid ? WindowEffect::LiquidGlass :
+            !backdrop_enabled_ ? WindowEffect::None : IsAcrylicBackdrop(hwnd_) ? WindowEffect::Acrylic :
             spec_.window_effect == WindowEffect::Mica ? WindowEffect::Mica : WindowEffect::MicaAlt;
+        vm_.window_glass = spec_.window_glass;
         // 搜索或跳转: one box. Idle it is the search field right of the breadcrumb;
         // active (Ctrl+K/F/E/L, a click) it spans the address row with the folder as
         // its scope chip, and the hosted path edit takes the input.
@@ -6495,11 +6498,23 @@ private:
         HandleSortCommand(command);
     }
 
+    void ApplyPickerMaterialPolicy() {
+        picker_glass_.Reset(compositor_);
+        picker_material_ = PickerWindowGlass::Mode::Solid;
+        applied_picker_effect_ = spec_.window_effect;
+        if (spec_.window_effect == WindowEffect::LiquidGlass) {
+            ApplyWindowEffect(hwnd_, WindowEffect::LiquidGlass, dark_);
+            backdrop_enabled_ = false;
+        } else backdrop_enabled_ = ApplyBackdrop(hwnd_, dark_, spec_.window_effect);
+    }
+
     void Render() {
         if (rendering_frame_) return;
         struct FrameScope { bool& active; explicit FrameScope(bool& value) : active(value) { active = true; } ~FrameScope() { active = false; } } frame_scope(rendering_frame_);
         PULSE_PICKER_TRACE_FRAME(spec_.pulse_painted_plain_child);
+        if (applied_picker_effect_ != spec_.window_effect) ApplyPickerMaterialPolicy();
         if (compositor_.NeedsRecovery()) {
+            picker_glass_.Reset(compositor_);
             if (!compositor_.Recover()) return;
             compositor_.RecreateTextFormats(scale_);
             renderer_.SetCompositor(&compositor_);
@@ -6519,14 +6534,19 @@ private:
         dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
         const bool hc = IsHighContrast();
         const Theme theme = hc ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
+        picker_material_ = spec_.window_effect == WindowEffect::LiquidGlass
+            ? picker_glass_.Draw(compositor_, spec_.window_glass, spec_.glass_background_image, scale_, dark_, hc, spec_.pulse_painted_plain_child)
+            : PickerWindowGlass::Mode::Solid;
+        const bool optical = picker_material_ != PickerWindowGlass::Mode::Solid;
         SyncVm();
-        vm_.backdrop_enabled = !hc && compositor_.UsesTransparentComposition() && backdrop_enabled_;
+        vm_.backdrop_enabled = optical || (!hc && compositor_.UsesTransparentComposition() && backdrop_enabled_);
         // The main window's layer opacities over the same material.
         vm_.wallpaper_look = spec_.panel_transparency;
         vm_.frame_transparency = spec_.frame_transparency;
         {
-            const auto layers = ComputeLayerAlphas(false, false, vm_.backdrop_enabled, dark_,
+            auto layers = ComputeLayerAlphas(false, false, vm_.backdrop_enabled, dark_,
                                                    vm_.wallpaper_look, vm_.wallpaper_blur, vm_.frame_transparency);
+            if (optical) layers = ClearGlassFrameLayers(layers);
             chrome_.frame_title_alpha = vm_.backdrop_enabled ? layers.title : 1.0f;
             chrome_.frame_sheet_alpha = vm_.backdrop_enabled ? layers.sheet : 1.0f;
             chrome_.frame_left = RendererWidth();
@@ -6603,6 +6623,12 @@ private:
         PULSE_PICKER_TRACE_POINT("main-present-before");
         const HRESULT present_hr = compositor_.Present();
 #ifdef PULSE_WITH_TEST_HOOKS
+        if (SUCCEEDED(present_hr) && SUCCEEDED(end_hr)) {
+            presented_picker_material_ = static_cast<int>(picker_material_);
+            presented_glass_rate_ = vm_.window_glass.rate;
+            presented_clear_glass_wash_ = vm_.backdrop_enabled && vm_.window_effect == WindowEffect::LiquidGlass &&
+                chrome_.frame_title_alpha == 0 && chrome_.frame_sheet_alpha == 0;
+        }
         if (present_hr == S_OK && view_switch_test_.begin && view_switch_test_.count < view_switch_test_.frames.size()) {
             LARGE_INTEGER now{}; QueryPerformanceCounter(&now);
             view_switch_test_.frames[view_switch_test_.count++] = now.QuadPart;
@@ -7070,11 +7096,22 @@ private:
                  IsWindowEnabled(previous) ? previous : hwnd_);
     }
 
+    void ConfigurePickerMenu() {
+        if (spec_.window_effect == WindowEffect::LiquidGlass) {
+            picker_glass_.ConfigureMenu(menu_, compositor_, spec_.window_glass, dark_);
+        } else {
+            menu_.SetNativeAcrylic(false);
+            menu_.SetSolidBackdrop(false);
+            menu_.SetMaterialTracking({});
+            local_menu_glass::Configure(menu_, compositor_, !backdrop_enabled_);
+        }
+    }
+
     int TrackPickerPopup(POINT point, std::vector<FluentMenuItem> items,
                          FluentMenu::FilterFn filter = nullptr) {
         DismissHover();
         const HWND previous = GetFocus();
-        local_menu_glass::Configure(menu_, compositor_, !backdrop_enabled_);
+        ConfigurePickerMenu();
         const int command = menu_.TrackPopup(point, std::move(items), std::move(filter));
         RestoreMenuFocus(previous);
         return command;
@@ -7083,7 +7120,7 @@ private:
     int TrackPickerDropdown(RECT anchor, std::vector<FluentMenuItem> items) {
         DismissHover();
         const HWND previous = GetFocus();
-        local_menu_glass::Configure(menu_, compositor_, !backdrop_enabled_);
+        ConfigurePickerMenu();
         const int command = menu_.TrackDropdown(anchor, std::move(items));
         RestoreMenuFocus(previous);
         return command;
@@ -9234,7 +9271,7 @@ private:
 #endif
         case WM_CREATE: {
             scale_ = static_cast<float>(pulse::compat::WindowDpi(hwnd_)) / 96.0f;
-            backdrop_enabled_ = ApplyBackdrop(hwnd_, dark_, spec_.window_effect);
+            ApplyPickerMaterialPolicy();
             compositor_.SetCompositionAboveChildren(spec_.pulse_painted_plain_child);
             PickerProofPhase("compositor-init-before");
             const bool compositor_initialized = compositor_.Init(hwnd_);
@@ -9315,6 +9352,7 @@ private:
             [[fallthrough]];
         case WM_THEMECHANGED:
             RefreshHighContrast();
+            ApplyPickerMaterialPolicy();
             InvalidateRect(hwnd_, nullptr, FALSE);
             return 0;
         case WM_DPICHANGED: {
@@ -9381,6 +9419,9 @@ private:
         case kPickerInteractionTestMessage: {
             auto* request = reinterpret_cast<PickerInteractionTest*>(lparam);
             if (!request) return FALSE;
+            request->rendered_glass_mode = presented_picker_material_;
+            request->rendered_glass_rate = presented_glass_rate_;
+            request->native_glass_wash_clear = presented_clear_glass_wash_;
             if (request->command == 24) NewItem(false);
             if (request->command >= kPickContextFilterBase && request->command < kPickContextFilterBase + 64)
                 ApplyFilter(static_cast<size_t>(request->command - kPickContextFilterBase));
@@ -10041,6 +10082,7 @@ private:
             if (font_) { DeleteObject(font_); font_ = nullptr; }
             if (rename_font_) { DeleteObject(rename_font_); rename_font_ = nullptr; }
             if (edit_brush_) { DeleteObject(edit_brush_); edit_brush_ = nullptr; }
+            picker_glass_.Reset(compositor_);
             compositor_.Shutdown();
             done_ = true;
             return 0;
@@ -10081,6 +10123,14 @@ private:
     HFONT rename_font_ = nullptr;
     HBRUSH edit_brush_ = nullptr;
     Compositor compositor_;
+    PickerWindowGlass picker_glass_;
+    WindowEffect applied_picker_effect_ = WindowEffect::None;
+#ifdef PULSE_WITH_TEST_HOOKS
+    int presented_picker_material_ = -1;
+    int presented_glass_rate_ = 0;
+    bool presented_clear_glass_wash_ = false;
+#endif
+    PickerWindowGlass::Mode picker_material_ = PickerWindowGlass::Mode::Solid;
     fluent::Painter painter_{&compositor_};
     MainRenderer renderer_;
     FluentMenu menu_;

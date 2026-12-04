@@ -224,7 +224,10 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         if(card.bottom<=card.top) return;
         const bool stacked=choices[0].left<card.left+100*scale_;
         label(card,l10n::Get(title),title==desc ? L"" : l10n::Get(desc),icon,stacked ? card.right-16*scale_ : choices[0].left-12*scale_,title==I::GlassRate ? 53.0f : 21.0f);
-        painter_.DrawSegmentedTrack(D2D1::RectF(choices[0].left,choices[0].top,choices[count-1].right,choices[count-1].bottom));
+        const int columns = title==I::GlassRate && count==4 && choices[2].top>choices[0].top ? 2 : count;
+        for (int row=0; row<count; row+=columns)
+            painter_.DrawSegmentedTrack(D2D1::RectF(choices[row].left,choices[row].top,
+                choices[row+columns-1].right,choices[row+columns-1].bottom));
         for (int i = 0; i < count; ++i) {
             if (current != values[i]) continue;
             DrawSettingsSegmentPlate(static_cast<int>(hit), current, choices[i]);
@@ -233,7 +236,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             fluent::SegmentedItemSpec item{};item.bounds=choices[i];item.text=l10n::Get(labels[i]);
             item.suppress_plate = current == values[i];
             item.state.checked=current==values[i];item.state.hovered=IsHovered(vm,hit,hit==H::SettingsToggle ? values[i] : i);
-            item.shared_track=true; item.position=i==0 ? fluent::SegmentPosition::First : i==count-1 ? fluent::SegmentPosition::Last : fluent::SegmentPosition::Middle;
+            item.shared_track=true; item.position=i%columns==0 ? fluent::SegmentPosition::First : i%columns==columns-1 ? fluent::SegmentPosition::Last : fluent::SegmentPosition::Middle;
             painter_.DrawSegmentedItem(item);
         }
     };

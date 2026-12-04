@@ -26,12 +26,19 @@ public:
     bool SetOverlays(std::span<const WindowGlassOverlay>) noexcept;
     void SetPointer(float client_x_px, float client_y_px) noexcept;
     void Reset() noexcept;
+#ifdef PULSE_WUC_CAPTURE_PROBE
+    void UseIsolatedCompositionBackdropForProbe() { isolated_backdrop_ = true; }
+    HRESULT QuerySceneForProbe(void** scene, void** left = nullptr, void** right = nullptr) const noexcept;
+#endif
     bool CenterSamplesBackdrop() const noexcept;
     bool Dispersing() const noexcept;
     bool Refracting() const noexcept;
 private:
     friend bool UpdateWindowGlassPointer(HWND, POINT) noexcept;
     bool SubmitPointer(float x, float y) noexcept;
+#ifdef PULSE_WUC_CAPTURE_PROBE
+    bool isolated_backdrop_ = false;
+#endif
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

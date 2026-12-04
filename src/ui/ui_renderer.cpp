@@ -2465,6 +2465,10 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         flyout_native_backdrop_ = !flyout_backdrop_pixels_ && !embedded_ && live_glass_ && live_glass_->Attached();
     }
 #endif
+    // Embedded pickers own their HWND lens / static plate. Keep the main layout
+    // embedded without painting a second title/sheet/pane over the verified material.
+    if (embedded_ && vm.window_effect == WindowEffect::LiquidGlass && vm.backdrop_enabled)
+        layers = ClearGlassFrameLayers(layers);
     if (!backdrop_drawn && !vm.backdrop_enabled) {
         // Lower pane opacity must reveal the theme canvas when no material or
         // wallpaper exists, instead of exposing an unpainted transparent base.

@@ -6911,7 +6911,14 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
     if (detailsView && vm.tree && !vm.Groups() && startIdx >= 0 && endIdx >= startIdx) {
         const int focus_src = vm.hover_index >= 0 && !vm.marquee_active ? vm.hover_index
             : vm.focus_ring_source >= 0 ? vm.focus_ring_source : vm.selected_index;
-        tree_guides = BuildTreeGuides(*vm.tree, startIdx, endIdx, vm.ViewIndex(focus_src));
+        const int last_tree = std::min(endIdx, static_cast<int>(vm.tree->rows.size()) - 1);
+        // Flat Details rows have no cross-row guides. Retain conservative
+        // full damage if a visible folder is expanded, including at the edge.
+        if (startIdx <= last_tree && std::any_of(vm.tree->rows.begin() + startIdx,
+                vm.tree->rows.begin() + last_tree + 1,
+                [](const DetailsTreeRow& row) { return row.depth || row.expanded; })) {
+            tree_guides = BuildTreeGuides(*vm.tree, startIdx, endIdx, vm.ViewIndex(focus_src));
+        }
         if (tree_guides.hi_level >= 0) tree_hi_row = tree_guides.hi_first - 1;
     }
     if (pane_index >= 0 && pane_index < static_cast<int>(tree_guides_drawn_.size()))

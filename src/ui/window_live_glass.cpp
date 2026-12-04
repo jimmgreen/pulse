@@ -1,5 +1,6 @@
 #include "window_live_glass.h"
 #include "window_glass_pointer.h"
+#include "window_glass_queue.h"
 #include "window_material.h"
 #include "window_glass_tint.h"
 #include "../common/os_version.h"
@@ -134,16 +135,41 @@ struct Shift : implements<Shift, IGraphicsEffect, IGraphicsEffectSource, abi::IG
     }
 };
 
+thread_local winrt::Windows::System::DispatcherQueueController owned_queue{nullptr};
+
 bool EnsureQueue() {
     if (winrt::Windows::System::DispatcherQueue::GetForCurrentThread()) return true;
     static HMODULE module = LoadLibraryW(L"CoreMessaging.dll");
     if (!module) return false;
     using CreateQueue = HRESULT(WINAPI*)(DispatcherQueueOptions, ABI::Windows::System::IDispatcherQueueController**);
     static auto create = reinterpret_cast<CreateQueue>(GetProcAddress(module, "CreateDispatcherQueueController"));
-    static thread_local winrt::Windows::System::DispatcherQueueController owner{nullptr};
     DispatcherQueueOptions opts{sizeof(opts), DQTYPE_THREAD_CURRENT, DQTAT_COM_STA};
-    return create && SUCCEEDED(create(opts, reinterpret_cast<ABI::Windows::System::IDispatcherQueueController**>(put_abi(owner))));
+    return create && SUCCEEDED(create(opts, reinterpret_cast<ABI::Windows::System::IDispatcherQueueController**>(put_abi(owned_queue))));
 }
+}
+HRESULT ShutdownOwnedWindowGlassQueue() noexcept {
+    auto owner = std::move(owned_queue);
+    if (!owner) return S_FALSE;
+    // The Win32 queue created on a caller's STA must finish shutdown while
+    // that apartment can still service posted messages. In particular, do
+    // not leave its final Release to the DLL/thread-local destructor.
+    bool quit = false;
+    int exit_code = 0;
+    HRESULT result = S_OK;
+    try {
+        const auto shutdown = owner.ShutdownQueueAsync();
+        using winrt::Windows::Foundation::AsyncStatus;
+        while (shutdown.Status() == AsyncStatus::Started) {
+            MSG msg{};
+            if (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_QUIT) { quit = true; exit_code = static_cast<int>(msg.wParam); }
+                else { TranslateMessage(&msg); DispatchMessageW(&msg); }
+            } else MsgWaitForMultipleObjectsEx(0, nullptr, 10, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        }
+        shutdown.GetResults();
+    } catch (...) { result = winrt::to_hresult(); }
+    if (quit) PostQuitMessage(exit_code);
+    return result;
 }
 struct WindowLiveGlass::Impl {
     HWND hwnd{};
@@ -167,7 +193,10 @@ struct WindowLiveGlass::Impl {
     bool has_pointer{};
     ~Impl() {
         pointer_binding.Clear();
-        if (target) { try { target.Root(nullptr); } catch (...) {} }
+        if (target) { try { target.Root(nullptr); target.Close(); } catch (...) {} }
+        // Each lens owns this compositor. Release its desktop transport
+        // before a foreign STA returns to its own message loop.
+        if (compositor) { try { compositor.Close(); } catch (...) {} }
         if (changed && IsWindow(hwnd))
             DwmSetWindowAttribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &previous, sizeof(previous));
     }
@@ -177,6 +206,33 @@ WindowLiveGlass::~WindowLiveGlass() = default;
 void WindowLiveGlass::Reset() noexcept { impl_.reset(); }
 bool WindowLiveGlass::Refracting() const noexcept { return impl_ && impl_->refracting; }
 bool WindowLiveGlass::Dispersing() const noexcept { return impl_ && impl_->chromatic; }
+#ifdef PULSE_WUC_CAPTURE_PROBE
+HRESULT WindowLiveGlass::QuerySceneForProbe(void** scene, void** left, void** right) const noexcept {
+    if (!scene) return E_POINTER;
+    *scene = nullptr;
+    if (!impl_ || !impl_->target) return E_UNEXPECTED;
+    try {
+        auto root = impl_->target.Root();
+        root.Size({static_cast<float>(impl_->width), static_cast<float>(impl_->height)});
+        if (left && right && isolated_backdrop_) {
+            auto group = impl_->compositor.CreateContainerVisual();
+            const float split = root.Size().x * .5f;
+            group.Size(root.Size());
+            for (int i = 0; i != 2; ++i) {
+                auto sprite = impl_->compositor.CreateSpriteVisual();
+                auto brush = impl_->compositor.CreateColorBrush({255,0,0,0});
+                sprite.Brush(brush);
+                sprite.Size({split,group.Size().y});
+                sprite.Offset({i*split,0,0});
+                group.Children().InsertAtTop(sprite);
+                winrt::check_hresult(winrt::get_unknown(brush)->QueryInterface(IID_IUnknown, i ? right : left));
+            }
+            root.as<ContainerVisual>().Children().InsertAtBottom(group);
+        }
+        return winrt::get_unknown(root)->QueryInterface(IID_IUnknown,scene);
+    } catch (...) { return winrt::to_hresult(); }
+}
+#endif
 bool WindowLiveGlass::CenterSamplesBackdrop() const noexcept {
     if (!impl_) return false;
     try {
@@ -296,7 +352,11 @@ bool WindowLiveGlass::Apply(HWND hwnd, const WindowLiveGlassOptions& options, bo
             auto interop = p->compositor.as<ABI::Windows::UI::Composition::Desktop::ICompositorDesktopInterop>();
             check_hresult(interop->CreateDesktopWindowTarget(hwnd, FALSE,
                 reinterpret_cast<ABI::Windows::UI::Composition::Desktop::IDesktopWindowTarget**>(put_abi(p->target))));
-            p->behind = p->compositor.CreateHostBackdropBrush();
+#ifdef PULSE_WUC_CAPTURE_PROBE
+            if (isolated_backdrop_) p->behind = p->compositor.CreateBackdropBrush();
+            else
+#endif
+                p->behind = p->compositor.CreateHostBackdropBrush();
             if (foreground) {
                 auto surface_interop = p->compositor.as<ABI::Windows::UI::Composition::ICompositorInterop>();
                 ICompositionSurface surface{nullptr};

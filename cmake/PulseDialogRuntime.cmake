@@ -93,8 +93,11 @@ target_link_libraries(pulse_dialog_phase2_test PRIVATE
 option(PULSE_OVERLAY_UIACCESS "Embed uiAccess=true manifest in PulseDialogOverlay.exe (requires Authenticode signing + secure install location)" OFF)
 add_library(pulse_dialog_overlay_lib STATIC
     src/dialog_overlay/dialog_classifier.cpp
-    src/dialog_overlay/companion_bar.cpp)
-target_link_libraries(pulse_dialog_overlay_lib PUBLIC pulse_dialog_bridge_state user32 gdi32 shell32 ole32)
+    src/dialog_overlay/companion_bar.cpp
+    src/ui/window_live_glass.cpp src/ui/window_material.cpp)
+target_compile_definitions(pulse_dialog_overlay_lib PRIVATE PULSE_WINDOW_MATERIAL_ENVIRONMENT_ONLY=1)
+target_link_libraries(pulse_dialog_overlay_lib PUBLIC pulse_dialog_bridge_state user32 gdi32 shell32 ole32
+    dwmapi d2d1 dxgi dxguid d3d11 windowscodecs advapi32 uuid windowsapp runtimeobject)
 
 add_executable(pulse_dialog_overlay WIN32 EXCLUDE_FROM_ALL
     src/dialog_overlay/overlay_main.cpp)

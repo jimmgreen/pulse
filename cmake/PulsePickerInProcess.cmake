@@ -22,7 +22,7 @@ set(PULSE_PICKER_INPROCESS_SOURCES
     src/common/json_value.cpp
     src/app/frame_pump.cpp
     src/picker_inprocess/picker_ui.rc
-    src/ui/folder_picker_dialog.cpp src/common/picker_owner_guard.cpp
+    src/ui/folder_picker_dialog.cpp src/ui/picker_window_glass.cpp src/ui/window_live_glass.cpp src/common/picker_owner_guard.cpp
     src/common/picker_layout_settings.cpp src/common/menu_icon.cpp
     src/ui/folder_picker_loader.cpp
     src/ui/folder_picker_model.cpp src/ui/picker_format_segments.cpp src/ui/picker_sidebar_model.cpp
@@ -191,7 +191,9 @@ set_property(SOURCE src/picker_inprocess/picker_ui.rc APPEND PROPERTY OBJECT_DEP
     "${CMAKE_CURRENT_SOURCE_DIR}/src/picker_inprocess/picker_ui.manifest")
 set_target_properties(pulse_picker_ui_proof PROPERTIES OUTPUT_NAME PulsePickerUiProof)
 target_compile_definitions(pulse_picker_ui_proof PRIVATE MD4C_USE_UTF16)
+set_property(SOURCE src/ui/picker_window_glass.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/extensions/desktop")
 target_link_libraries(pulse_picker_ui_proof PRIVATE
+    pulse_liquid_glass windowsapp runtimeobject dxguid
     pulse_localization pulse_runtime_log pulse_fs_watch pulse_text pulse_sqlite_core pulse_virtual_disk pulse_dialog_bundle
     d3d11 d2d1 dwrite dxgi dcomp dwmapi shcore ole32 oleaut32 shell32 uuid
     comctl32 advapi32 shlwapi version windowscodecs gdi32 gdiplus uxtheme

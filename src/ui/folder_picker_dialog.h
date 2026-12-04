@@ -10,6 +10,7 @@
 #include "../common/picker_places_snapshot.h"
 #include "../common/menu_icon.h"
 #include "window_effect_support.h"
+#include "window_glass_settings.h"
 
 #include <d2d1.h>
 #include <windows.h>
@@ -127,6 +128,8 @@ struct FolderPickerSpec {
     int hover_card_size = 1;
     // The main window's 窗口效果 (Mica Alt, Mica, Acrylic or none); hosts without
     // the user's preferences keep acrylic, the dialog material before this setting.
+    WindowGlassSettings window_glass;
+    std::wstring glass_background_image;
     WindowEffect window_effect = WindowEffect::Acrylic;
     int panel_transparency = 50;  // 界面透明度 (AppPrefs::wallpaper_look)
     int frame_transparency = 10;  // 侧边栏与标题栏 (AppPrefs::frame_transparency)

@@ -1,71 +1,13 @@
 #pragma once
 #include "ui_compositor.h"
 #include "window_live_glass.h"
-#include "window_glass_settings.h"
+#include "window_glass_optics.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <vector>
 
 namespace pulse::ui {
-
-// Builds WacOS Path B live WUC HostBackdrop glass options (real Gaussian blur +
-// vibrancy saturation + convex bezel + theme-synchronized crystal tint) so neither
-// the MainLiveGlass fallback nor MenuLiveGlass ever degrades into a zero-blur hole.
-// Default Clear preset (preset == 5) stays airy and luminous (~7 DIP blur, ~0.12 tint)
-// while Balanced/Frosted/Custom smoothly deepen blur and tint.
-inline WindowLiveGlassOptions LiveGlassOptions(const WindowGlassSettings& settings, float scale) {
-    auto s = settings;
-    s.Normalize();
-    const float safe_scale = std::clamp(scale, 0.75f, 2.5f);
-    const float frost_norm = std::clamp(static_cast<float>(s.frost) / 100.0f, 0.0f, 1.0f);
-    const float op_norm = std::clamp(static_cast<float>(s.opacity) / 100.0f, 0.0f, 1.0f);
-
-    WindowLiveGlassOptions o;
-    float frost_dip = 7.0f + 12.0f * frost_norm;
-    float tint_base = 0.07f;
-    float tint_span = 0.10f;
-    if (!s.custom) {
-        switch (s.preset) {
-        case 2: // Prism: crispest crystal optical glass
-            frost_dip = 6.2f;
-            tint_base = 0.06f;
-            tint_span = 0.09f;
-            break;
-        case 1: // Balanced Tahoe
-            frost_dip = 12.5f;
-            tint_base = 0.12f;
-            tint_span = 0.14f;
-            break;
-        case 3: // Frosted velvet
-            frost_dip = 18.0f;
-            tint_base = 0.18f;
-            tint_span = 0.18f;
-            break;
-        case 5: // Default Ultra-Clear Crystal Liquid Glass ("清透水滴")
-        default:
-            frost_dip = 7.0f;
-            tint_base = 0.07f;
-            tint_span = 0.09f;
-            break;
-        }
-    } else {
-        frost_dip = 6.0f + 14.0f * frost_norm;
-        tint_base = 0.06f + 0.12f * frost_norm;
-        tint_span = 0.09f + 0.10f * frost_norm;
-    }
-    const float high_op = (op_norm > 0.60f) ? ((op_norm - 0.60f) / 0.40f) : 0.0f;
-    o.frost_px = std::clamp(frost_dip * safe_scale, 5.5f, 28.0f);
-    o.saturation = 1.65f;
-    o.edge_px = std::clamp(static_cast<float>(s.thickness) * 0.55f * safe_scale, 6.0f * safe_scale, 20.0f * safe_scale);
-    o.displacement_px = o.edge_px * static_cast<float>(1.0 - 1.0 / std::max(1.05, s.ior)) * 0.85f;
-    o.dispersion_px = static_cast<float>(s.dispersion) * 0.12f * safe_scale;
-    o.tint_opacity = std::clamp(tint_base + tint_span * op_norm + high_op * 0.16f, 0.06f, 0.46f);
-    o.glare = std::clamp(static_cast<float>(s.glare) * 0.0028f, 0.0f, 0.34f);
-    o.angle_degrees = static_cast<float>(s.angle);
-    o.pointer = s.pointer;
-    return o;
-}
 
 class MainLiveGlass {
     WindowLiveGlass glass_;

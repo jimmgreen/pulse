@@ -133,6 +133,21 @@ int main() {
             ApplyPickerAppearanceToSpec(effect, effect_spec);
             Check(effect_spec.window_effect == expected, "the dialog follows the main window effect");
         }
+        Check(ParsePickerAppearanceJson(LR"({"window_effect":"liquid-glass","window_glass_custom":true,
+            "window_glass_rate_mode_version":1,"window_glass_rate":60,"window_glass_ior100":179,
+            "window_glass_frost":43,"window_glass_menus":true,"window_glass_pointer":false,
+            "background_image":"fixture.png"})", effect), "standalone picker reads custom liquid glass");
+        pulse::ui::FolderPickerSpec liquid_spec;
+        ApplyPickerAppearanceToSpec(effect, liquid_spec);
+        Check(liquid_spec.window_effect == pulse::ui::WindowEffect::LiquidGlass && liquid_spec.window_glass.rate == 60 &&
+              liquid_spec.window_glass.custom && liquid_spec.window_glass.ior == 1.79 && liquid_spec.window_glass.frost == 43 &&
+              !liquid_spec.window_glass.pointer && liquid_spec.glass_background_image == L"fixture.png",
+              "out-of-process appearance retains effect, explicit rate and optical parameters");
+        Check(ParsePickerAppearanceJson(LR"({"window_glass_rate":60})", effect) &&
+              effect.window_glass.rate == pulse::ui::WindowGlassSettings::kFollowDisplay,
+              "picker migrates implicit legacy 60 to follow display");
+        Check(ParsePickerAppearanceJson(LR"({"window_glass_rate":0,"window_glass_menus":false})", effect) &&
+              effect.window_glass.rate == 0 && !effect.window_glass.menus, "picker retains static and popup-off policies");
         pulse::app::AppPrefs effect_prefs;
         effect_prefs.window_effect = L"mica";
         Check(PickerAppearanceFromPrefs(effect_prefs).window_effect == L"mica", "main prefs carry the window effect");

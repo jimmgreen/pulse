@@ -288,10 +288,15 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
                 l.glass_slider[k]=row(seg_h,true);
                 segments(l.glass_slider[k],l.glass_cells[k],3,narrow ? 300.0f : 270.0f);
             };
-            l.glass_rate=row(137,true);
+            const bool wrap_rates = right-left-32*scale < 320*scale;
+            l.glass_rate=row(wrap_rates ? 181.0f : 137.0f,true);
             const float rate_width=(std::min)(368*scale,l.glass_rate.right-l.glass_rate.left-32*scale);
-            for(int i=0;i<4;++i) l.glass_rates[i]=D2D1::RectF(l.glass_rate.left+16*scale+i*rate_width/4,
-                l.glass_rate.bottom-44*scale,l.glass_rate.left+16*scale+(i+1)*rate_width/4,l.glass_rate.bottom-12*scale);
+            const int rate_columns=wrap_rates ? 2 : 4;
+            for(int i=0;i<4;++i) {
+                const float top=l.glass_rate.bottom-(wrap_rates ? 88.0f : 44.0f)*scale+(i/rate_columns)*44*scale;
+                l.glass_rates[i]=D2D1::RectF(l.glass_rate.left+16*scale+(i%rate_columns)*rate_width/rate_columns,
+                    top,l.glass_rate.left+16*scale+(i%rate_columns+1)*rate_width/rate_columns,top+32*scale);
+            }
             glass_slider(0);
             for(int i=0;i<4;++i) l.glass_switches[i]=row(i==3 ? 80.0f : 64.0f,true);
             l.glass_advanced=row(64,true);

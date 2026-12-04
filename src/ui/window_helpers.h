@@ -27,6 +27,7 @@ LRESULT BorderlessHitTest(HWND hwnd, LPARAM lparam, float title_height,
 bool InRootResizeBorder(HWND child, LPARAM lparam);
 // System acrylic for dialogs (Mica Alt / Mica before 22H2); false = paint solid
 // (unsupported, transparency effects off, high contrast, Windows 10).
+bool DialogTransparencyEnabled();
 bool ApplyBackdrop(HWND hwnd, bool dark);
 // The same frame with `effect` as the preferred material (None: solid). Mica Alt
 // falls back to Mica, Acrylic to Mica Alt then Mica, as the main window does.

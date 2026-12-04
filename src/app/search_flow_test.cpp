@@ -877,10 +877,14 @@ void CALLBACK DriveToolbarMenuDrag(HWND,UINT,UINT_PTR timer,DWORD) {
 }
 }
 #include "glass_flyout_probe.h"
+#include "glass_rate_probe.h"
+#include "remaining_glass_probe.h"
 #include "standalone_glass_probe.h"
 #include "live_flyout_probe.h"
 
 int RunToolbarInteractionTest(AppState& s, const wchar_t* output) {
+    if (GetEnvironmentVariableW(L"PULSE_TEST_REMAINING_GLASS", nullptr, 0)) return RunRemainingGlassProbe(s, output);
+    if (GetEnvironmentVariableW(L"PULSE_TEST_GLASS_RATE", nullptr, 0)) return RunGlassRateProbe(s, output);
     if (GetEnvironmentVariableW(L"PULSE_TEST_STANDALONE_GLASS", nullptr, 0)) return RunStandaloneGlassProbe(s, output);
     if (GetEnvironmentVariableW(L"PULSE_TEST_LIVE_FLYOUT", nullptr, 0)) return RunLiveFlyoutProbe(s, output);
     if (GetEnvironmentVariableW(L"PULSE_TEST_GLASS_HISTORY_FOCUS", nullptr, 0)) return RunGlassHistoryFocusTest(s, output);
