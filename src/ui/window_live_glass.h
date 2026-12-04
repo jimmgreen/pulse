@@ -24,12 +24,14 @@ public:
     ~WindowLiveGlass();
     bool Apply(HWND, const WindowLiveGlassOptions&, bool dark, IDXGISwapChain* foreground = nullptr) noexcept;
     bool SetOverlays(std::span<const WindowGlassOverlay>) noexcept;
-    bool SetPointer(float client_x_px, float client_y_px) noexcept;
+    void SetPointer(float client_x_px, float client_y_px) noexcept;
     void Reset() noexcept;
     bool CenterSamplesBackdrop() const noexcept;
     bool Dispersing() const noexcept;
     bool Refracting() const noexcept;
 private:
+    friend bool UpdateWindowGlassPointer(HWND, POINT) noexcept;
+    bool SubmitPointer(float x, float y) noexcept;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

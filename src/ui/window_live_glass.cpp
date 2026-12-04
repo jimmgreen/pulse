@@ -239,9 +239,10 @@ bool WindowLiveGlass::SetOverlays(std::span<const WindowGlassOverlay> cards) noe
 }
 bool UpdateWindowGlassPointer(HWND hwnd, POINT client) noexcept {
     const auto* binding = PointerBinding::Find(hwnd);
-    return binding && binding->lens->SetPointer(static_cast<float>(client.x), static_cast<float>(client.y));
+    return binding && binding->lens->SubmitPointer(static_cast<float>(client.x), static_cast<float>(client.y));
 }
-bool WindowLiveGlass::SetPointer(float x, float y) noexcept {
+void WindowLiveGlass::SetPointer(float x, float y) noexcept { (void)SubmitPointer(x, y); }
+bool WindowLiveGlass::SubmitPointer(float x, float y) noexcept {
     if (!impl_ || impl_->highlights.empty()) return false;
     auto& p = *impl_;
     if (p.has_pointer && x == p.last_x && y == p.last_y) return false;
@@ -449,14 +450,14 @@ bool WindowLiveGlass::Apply(HWND hwnd, const WindowLiveGlassOptions& options, bo
             try {
                 pointer_properties = p.compositor.CreatePropertySet();
                 pointer_properties.InsertVector2(L"Direction", {std::cos(angle), std::sin(angle)});
-                for (const auto& h : highlights) {
+                for (const auto& highlight : highlights) {
                     auto expr = p.compositor.CreateExpressionAnimation(L"Clamp(Dot(pointer.Direction, axis), 0.0, 1.0)");
                     expr.SetReferenceParameter(L"pointer", pointer_properties);
-                    expr.SetVector2Parameter(L"axis", {h.nx, h.ny});
-                    h.visual.StartAnimation(L"Opacity", expr);
+                    expr.SetVector2Parameter(L"axis", {highlight.nx, highlight.ny});
+                    highlight.visual.StartAnimation(L"Opacity", expr);
                 }
             } catch (const hresult_error&) {
-                for (const auto& h : highlights) h.visual.StopAnimation(L"Opacity");
+                for (const auto& highlight : highlights) highlight.visual.StopAnimation(L"Opacity");
                 pointer_properties = nullptr;
             }
         }
