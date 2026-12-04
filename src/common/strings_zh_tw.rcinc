@@ -6866,8 +6866,8 @@ BEGIN
     IDS_GLASS_STATIC "靜態"
     IDS_GLASS_30 "30 Hz"
     IDS_GLASS_60 "60 Hz"
-    IDS_GLASS_RATE "指標高光更新頻率"
-    IDS_GLASS_RATE_DESC "靜態：固定桌布取樣；動態：系統合成後方視窗，頻率僅控制高光動畫"
+    IDS_GLASS_RATE "玻璃更新率"
+    IDS_GLASS_RATE_DESC "跟隨螢幕按視窗所在顯示器的更新率更新；也可選固定頻率或靜態桌布。"
     IDS_GLASS_OPACITY "不透明度"
     IDS_GLASS_OPACITY_DESC "數值越低，玻璃越通透"
     IDS_GLASS_THICKNESS "邊緣厚度"
@@ -6897,4 +6897,5 @@ BEGIN
     IDS_STARTUP_DIALOGS_DOWNLOADING "正在下載 Pulse 對話方塊增強包（{percent}）…"
     IDS_STARTUP_DIALOGS_INSTALLING "正在安裝。Windows 請求管理員權限時，請選擇「是」。"
     IDS_STARTUP_DIALOGS_REMOVING "正在移除背景檔案。Windows 請求管理員權限時，請選擇「是」。"
+    IDS_GLASS_RATE_AUTO "跟隨螢幕"
 END

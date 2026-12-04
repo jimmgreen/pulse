@@ -847,8 +847,11 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
         const auto& r = o.pending_bar;
         painter_.FillRoundedRect(D2D1::RectF(r.left - 2 * s, r.top + 2 * s, r.right + 2 * s, r.bottom + 6 * s), 14 * s,
                                  D2D1::ColorF(0, 0.18f));
-        painter_.FillRoundedRect(r, 12 * s, theme.surface_flyout);
-        painter_.StrokeRoundedRect(r, 12 * s, theme.stroke_card, 1);
+        auto surface = theme;
+        const bool optical = DrawInFrameFlyout(r, 12 * s, surface);
+        if (!optical) painter_.FillRoundedRect(r, 12 * s, surface.surface_flyout);
+        else painter_.BeginFrame(surface, false);
+        painter_.StrokeRoundedRect(r, 12 * s, surface.stroke_card, 1);
         const float mid = (r.top + r.bottom) * 0.5f;
         const auto box = D2D1::RectF(r.left + 14 * s, mid - 15 * s, r.left + 44 * s, mid + 15 * s);
         painter_.FillRoundedRect(box, 8 * s, WithAlpha(amber, 0.16f));
@@ -857,15 +860,16 @@ void MainRenderer::DrawSettingsSysCtx(const WindowViewModel& vm, const D2D1_RECT
         const float text_right = o.discard.right > o.discard.left ? o.discard.left - 12 * s : r.right - 14 * s;
         if (applying) {
             painter_.DrawText(sysctx_text::Applying(), D2D1::RectF(box.right + 12 * s, r.top, text_right, r.bottom),
-                              compositor_->TextFormat(), theme.text);
+                              compositor_->TextFormat(), surface.text);
         } else {
             painter_.DrawText(sysctx_text::PendingTitle(v->pending), D2D1::RectF(box.right + 12 * s, mid - 19 * s, text_right, mid + 1 * s),
-                              title_format, theme.text);
+                              title_format, surface.text);
             painter_.DrawText(sysctx_text::PendingCaption(*v), D2D1::RectF(box.right + 12 * s, mid + 1 * s, text_right, mid + 19 * s),
-                              compositor_->SmallFormat(), theme.text_secondary);
+                              compositor_->SmallFormat(), surface.text_secondary);
         }
         button(o.discard, sysctx_text::Discard(), {}, kSysCtxDiscard, ready);
         button(o.apply, sysctx_text::Apply(), L"\xEA18", kSysCtxApply, ready, fluent::ButtonKind::Primary);
+        if (optical) painter_.BeginFrame(theme, IsHighContrast());
     }
 }
 

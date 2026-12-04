@@ -1,5 +1,6 @@
 #ifdef PULSE_WINDOW_GLASS
 #include "../ui/menu_flyout_glass.h"
+#include "../ui/popup_live_glass.h"
 #endif
 #include "../ui/settings_page_ids.h"
 #include "folder_look.h"
@@ -185,6 +186,9 @@ bool EnsureMenu(AppState& s) {
     const ui::WindowGlassSettings glass = EffectiveWindowGlass(s.appPrefs);
     const bool optical = liquid && glass.menus && !ui::IsHighContrast() && ui::SystemAllowsPopupAcrylic();
     s.menu->SetSolidBackdrop(liquid && !optical);
+    if (optical && glass.rate != 0 && !ui::MainLiveGlass::IsBatteryStatic(glass.battery))
+        ui::BindNativeMenuGlass(*s.menu, glass, s.darkMode);
+    else s.menu->SetNativeAcrylic(false);
     if (optical) {
         s.menu->SetMaterialTracking([&s, glass](bool opening) {
             if (!opening) {
@@ -202,6 +206,9 @@ bool EnsureMenu(AppState& s) {
                     ID2D1DeviceContext* dc, const D2D1_RECT_F& card, POINT popup, float radius, bool dark) {
                 POINT origin{};
                 if (!s.renderer.HasFlyoutBackdropPixels() || !ClientToScreen(s.hwnd, &origin)) return false;
+                RECT screen{popup.x + LONG(std::floor(card.left)), popup.y + LONG(std::floor(card.top)),
+                            popup.x + LONG(std::ceil(card.right)), popup.y + LONG(std::ceil(card.bottom))};
+                if (ui::Compositor::FrameSourceUnder(s.menu->MaterialWindow(), screen) != &s.compositor) return false;
                 const auto depth = s.menu->MaterialLevel();
                 if (depth >= levels->size()) levels->resize(depth + 1);
                 auto& material = (*levels)[depth];
@@ -211,7 +218,7 @@ bool EnsureMenu(AppState& s) {
                     s.compositor.FrameCopySerial(), origin, popup, card, radius, s.menu->Scale(), dark, glass, light))
                     return false;
                 s.menu->SetMaterialInk(light);
-                if (material->NeedsSettle()) s.menu->NotifyMaterialFrame();
+                if (material->NeedsSettle()) s.menu->RequestMaterialRefresh();
                 return true;
             });
         });

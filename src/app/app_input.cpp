@@ -2418,11 +2418,20 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
         TrackMouseEvent(&tme);
 
-        ui::WindowViewModel vm = BuildVm(*s);
-        D2D1_RECT_F rect = D2D1::RectF(0, 0, (float)s->compositor.Width(), (float)s->compositor.Height());
-        ui::HitTestResult hit = s->renderer.HitTest(vm, rect, (float)mx, (float)my);
-        HoverPaneLayoutControls(*s, hit);
-        UpdatePaneHoverActivation(*s, vm, hit, POINT{mx,my}, wParam);
+        ui::HitTestResult hit;
+        const POINT pointer{mx, my};
+        if (wParam || !ConsumeCursorRow(hwnd, pointer, hit)) {
+            const auto vm = BuildVm(*s, false);
+            const auto rect = D2D1::RectF(0, 0, static_cast<float>(s->compositor.Width()),
+                                          static_cast<float>(s->compositor.Height()));
+            hit = s->renderer.HitTest(vm, rect, static_cast<float>(mx), static_cast<float>(my));
+            HoverPaneLayoutControls(*s, hit);
+            UpdatePaneHoverActivation(*s, vm, hit, pointer, wParam);
+        } else {
+            // The handoff only spans a single pane and the same plain row, so it
+            // cannot start a pane activation or move a layout control.
+            HoverPaneLayoutControls(*s, hit);
+        }
         const bool target_changed = static_cast<int>(hit.region) != s->hoverRegion ||
             hit.index != s->hoverControlIndex || hit.sub_index != s->hoverSubIndex ||
             hit.pane_index != s->hoverPaneIndex;

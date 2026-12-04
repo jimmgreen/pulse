@@ -590,9 +590,9 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                     D2D1::RectF(tile.left + 6.0f * scale_, preview.bottom + 4.0f * scale_, tile.right - 6.0f * scale_, tile.bottom - 3.0f * scale_),
                     compositor_->SmallFormat(), style_label_ink, fluent::HorizontalAlignment::Center);
             }
-            const I rates[]={I::GlassStatic,I::Glass30,I::Glass60};
-            const int hits[]={kGlassRateHit,kGlassRateHit+1,kGlassRateHit+2};
-            segmented(lay.glass_rate,lay.glass_rates,rates,hits,kGlassRateHit+(g.rate==60 ? 2 : g.rate==30 ? 1 : 0),H::SettingsToggle,I::GlassRate,I::GlassRateDesc);
+            const I rates[]={I::GlassStatic,I::Glass30,I::Glass60,I::GlassRateAuto};
+            const int hits[]={kGlassRateHit,kGlassRateHit+1,kGlassRateHit+2,kGlassRateHit+3};
+            segmented(lay.glass_rate,lay.glass_rates,rates,hits,kGlassRateHit+(g.rate==0 ? 0 : g.rate==30 ? 1 : g.rate==60 ? 2 : 3),H::SettingsToggle,I::GlassRate,I::GlassRateDesc,4);
             const I titles[]={I::GlassOpacity,I::GlassThickness,I::GlassIor,I::GlassDispersion,I::GlassGlare,I::GlassAngle,I::GlassFrost};
             const int ticks[]={-1,-1,-1};
             const wchar_t* units[]={L"%",L" DIP",L"",L"",L"%",L"\x00B0",L"%"};

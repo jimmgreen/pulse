@@ -248,8 +248,9 @@ void MainRenderer::DrawSidebarPeek(const WindowViewModel& vm, const D2D1_RECT_F&
     const bool glass_mode = glass_backdrop_active_ && !IsHighContrast();
     if (glass_mode) {
         const auto m = glass_luma_grid_.SampleZonePx(card, rect, vm.dark, GlassZoneId::SidebarCard, 0.34f, 0.68f);
-        DrawGlassOverlayCard(dc, card, theme.radius_flyout, scale_, m, true, true);
-        const Theme peek_theme = MakeGlassZoneTheme(glass_base_theme_, m, true, GlassZoneRole::SidebarCard);
+        Theme peek_theme = MakeGlassZoneTheme(glass_base_theme_, m, true, GlassZoneRole::SidebarCard);
+        if (!DrawInFrameFlyout(card, r, peek_theme))
+            DrawGlassOverlayCard(dc, card, theme.radius_flyout, scale_, m, true, true);
         ApplyZoneSurface(peek_theme, true, m.recommended_veil_alpha);
         DrawSidebar(vm, rect, peek_theme);
         ApplyZoneSurface(theme, false, 0.0f);

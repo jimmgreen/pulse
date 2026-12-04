@@ -46,9 +46,11 @@ inline void ConfigureMaterial(FluentMenu& menu, Compositor& source, bool complet
         menu.SetMaterialPainter([&menu,&source,window,complete,settings,cache](
             ID2D1DeviceContext* dc,const D2D1_RECT_F& card,POINT popup,float radius,bool dark) {
             POINT origin{};
-            if ((!complete && !ui::dialog_glass::HasOpticalPixels(window)) || !ClientToScreen(window,&origin)) return false;
+            if ((!complete && !ui::dialog_glass::HasCompleteFrame(window)) || !ClientToScreen(window,&origin)) return false;
             RECT area{popup.x+LONG(std::floor(card.left)),popup.y+LONG(std::floor(card.top)),
                       popup.x+LONG(std::ceil(card.right)),popup.y+LONG(std::ceil(card.bottom))};
+            if (ui::dialog_glass::HasOpticalPixels(window) && !ui::dialog_glass::HasCompleteFrame(window)) return false;
+            if (ui::Compositor::FrameSourceUnder(menu.MaterialWindow(), area) != &source) return false;
             if (GetWindow(window,GW_CHILD)) {
                 LocalSource::Coverage check{area};
                 EnumChildWindows(window,LocalSource::NoChildOverlap,reinterpret_cast<LPARAM>(&check));
@@ -62,7 +64,7 @@ inline void ConfigureMaterial(FluentMenu& menu, Compositor& source, bool complet
             if (!material->Draw(dc,source.GlassSourceDevice(),source.FrameCopy(),source.FrameCopySerial(),
                     origin,popup,card,radius,menu.Scale(),dark,settings,light)) return false;
             menu.SetMaterialInk(light);
-            if (material->NeedsSettle()) menu.NotifyMaterialFrame();
+            if (material->NeedsSettle()) menu.RequestMaterialRefresh();
             return true;
         });
     });

@@ -9,6 +9,7 @@
 #include "typography.h"
 #include "ui_compositor.h"
 #include "ui_motion.h"
+#include "window_glass_theme.h"
 
 #include <algorithm>
 #include <cmath>
@@ -257,6 +258,13 @@ void ApplyGlass(AiPanelView::Palette& p, const Theme& theme, bool dark, float a,
 
 } // namespace
 
+bool AiPanelView::PaintFlyout(const D2D1_RECT_F& bounds, float radius, Palette& palette) {
+    auto surface = flyout_theme_;
+    if (!flyout_paint_ || !flyout_paint_(bounds, radius, surface, 1.0f)) return false;
+    palette = MakePalette(surface, ThemeIsDark(surface));
+    return true;
+}
+
 void AiPanelView::Draw(Compositor* compositor, const AiPanelViewModel& vm, const Theme& theme,
                        const D2D1_RECT_F& column, float column_content_width, const D2D1_RECT_F& floating_area,
                        float scale, uint64_t now_ms) {
@@ -271,7 +279,8 @@ void AiPanelView::Draw(Compositor* compositor, const AiPanelViewModel& vm, const
     EnsureFormats(compositor, scale);
     if (!formats_.body) return;
     if (!EnsureBrush(dc)) return;
-    const Palette pal = MakePalette(theme, vm.dark);
+    flyout_theme_ = theme;
+    Palette pal = MakePalette(theme, vm.dark);
     card_color_ = pal.card;
     bg_color_ = pal.bg;
     text_color_ = pal.text;
@@ -359,7 +368,12 @@ void AiPanelView::Draw(Compositor* compositor, const AiPanelViewModel& vm, const
             factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(card, radius, radius), &clip);
             factory->Release();
         }
-        c.Fill(card, radius, pal.pane);
+        if (PaintFlyout(card, radius, pal)) {
+            card_color_ = pal.card;
+            bg_color_ = pal.bg;
+            text_color_ = pal.text;
+            text3_color_ = pal.text3;
+        } else c.Fill(card, radius, pal.pane);
         if (clip) {
             dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE),
                           nullptr);
@@ -870,8 +884,9 @@ void AiPanelView::DrawComposer(Compositor* compositor, const AiPanelViewModel& v
 // the default, the stepped slider (as many stops as the model has), and the
 // level's line under it. A model that is only on or off shows a switch row
 // instead; one that always thinks shows 始终思考 and why, with no control.
-void AiPanelView::DrawEffortMenu(Compositor* compositor, const AiPanelViewModel& vm, const Palette& pal, float s,
+void AiPanelView::DrawEffortMenu(Compositor* compositor, const AiPanelViewModel& vm, const Palette& base, float s,
                                  uint64_t now_ms) {
+    auto pal = base;
     const bool levels = vm.effort_mode == AiEffortMode::Levels;
     const bool toggle = vm.effort_mode == AiEffortMode::Toggle;
     const bool fixed = vm.effort_mode == AiEffortMode::Fixed;
@@ -984,7 +999,7 @@ void AiPanelView::DrawEffortMenu(Compositor* compositor, const AiPanelViewModel&
     // The flyout surface of Pulse's menus (radius_flyout 12).
     const float radius = 12.0f * s;
     c.Shadow(box, radius, 40.0f * s, 16.0f * s, pal.shadow);
-    c.Fill(box, radius, pal.card);
+    if (!PaintFlyout(box, radius, pal)) c.Fill(box, radius, pal.card);
     c.Stroke(box, radius, pal.line);
 
     const float x0 = box.left + pad_x, x1 = box.right - pad_x;

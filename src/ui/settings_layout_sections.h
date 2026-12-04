@@ -289,9 +289,9 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
                 segments(l.glass_slider[k],l.glass_cells[k],3,narrow ? 300.0f : 270.0f);
             };
             l.glass_rate=row(137,true);
-            const float rate_width=(std::min)(270*scale,l.glass_rate.right-l.glass_rate.left-32*scale);
-            for(int i=0;i<3;++i) l.glass_rates[i]=D2D1::RectF(l.glass_rate.left+16*scale+i*rate_width/3,
-                l.glass_rate.bottom-44*scale,l.glass_rate.left+16*scale+(i+1)*rate_width/3,l.glass_rate.bottom-12*scale);
+            const float rate_width=(std::min)(368*scale,l.glass_rate.right-l.glass_rate.left-32*scale);
+            for(int i=0;i<4;++i) l.glass_rates[i]=D2D1::RectF(l.glass_rate.left+16*scale+i*rate_width/4,
+                l.glass_rate.bottom-44*scale,l.glass_rate.left+16*scale+(i+1)*rate_width/4,l.glass_rate.bottom-12*scale);
             glass_slider(0);
             for(int i=0;i<4;++i) l.glass_switches[i]=row(i==3 ? 80.0f : 64.0f,true);
             l.glass_advanced=row(64,true);

@@ -125,7 +125,12 @@ static int RunGlassHistoryFocusTest(AppState& s, const wchar_t* output) {
             for (int i = 0; i < 3; ++i) {
                 auto* dc = s.compositor.Dc();
                 dc->BeginDraw();
+                static thread_local std::vector<D2D1_RECT_F> plates;
+                plates.clear();
+                if (i == 2 && GetEnvironmentVariableW(L"PULSE_TEST_GLASS_COVERAGE", nullptr, 0))
+                    ui::flyout_probe::painted = [](const D2D1_RECT_F& r) { plates.push_back(r); };
                 s.renderer.Render(vm, rect, theme);
+                if (i == 0 && !wcsncmp(name, L"ai-", 3)) Sleep(400);
                 if (wcscmp(name, L"hover-card") == 0) {
                     ui::HoverPreviewView hover;
                     hover.visible = hover.metadata_only = true;
@@ -134,7 +139,7 @@ static int RunGlassHistoryFocusTest(AppState& s, const wchar_t* output) {
                     hover.pointer = D2D1::Point2F(380,200);
                     s.renderer.DrawHoverPreview(hover, rect, theme, false);
                 }
-                if (wcscmp(name, L"notification") == 0)
+                if (!wcscmp(name, L"notification") || !wcsncmp(name, L"snack-", 6))
                     s.notification_toast.Draw(s.compositor, theme, s.scale, false,
                         [&](const D2D1_RECT_F& r, float radius, ui::Theme& ink, float opacity) {
                             const bool ok = s.renderer.DrawInFrameFlyout(r, radius, ink, opacity);
@@ -143,6 +148,11 @@ static int RunGlassHistoryFocusTest(AppState& s, const wchar_t* output) {
                                 << "," << r.right << "," << r.bottom << " opacity " << opacity << " drew " << ok << "\n";
                             return ok;
                         });
+                ui::flyout_probe::painted = nullptr;
+                if (i == 2) for (const auto& r : plates) {
+                    log << "plate " << std::filesystem::path(name).string() << " " << mode << " "
+                        << r.left << " " << r.top << " " << r.right << " " << r.bottom << "\n";
+                }
                 captured = SUCCEEDED(dc->EndDraw()) && captured;
             }
             const auto file = std::wstring(name) + (mode ? L"-glass.png" : L"-control.png");
@@ -195,6 +205,57 @@ static int RunGlassHistoryFocusTest(AppState& s, const wchar_t* output) {
     s.notification_toast.Show(s.hwnd, L"Files moved", L"Action completed");
     Sleep(350);
     capture_pair(L"notification");
+    if (GetEnvironmentVariableW(L"PULSE_TEST_GLASS_COVERAGE", nullptr, 0)) {
+        vm = BuildVm(s, false);
+        vm.tooltip_text.clear();
+        vm.layout_controls.visible = vm.layout_controls.compact = vm.layout_controls.tray_open = true;
+        vm.layout_controls.pane_names = {L"Left pane", L"Right pane"};
+        vm.layout_controls.pane_paths = {L"Folder A", L"Folder B"};
+        vm.layout_controls.pane_previews = {{L"Notes.txt"}, {L"Report.txt"}};
+        capture_pair(L"pane-tray");
+        vm.layout_controls.tray_open = false;
+        vm.layout_controls.peek_index = 1;
+        capture_pair(L"pane-peek");
+        vm.layout_controls.peek_index = -1;
+        vm.layout_controls.preview_preset = 1;
+        vm.layout_controls.preview_names = {L"Left pane", L"Right pane"};
+        capture_pair(L"layout-capsules");
+        vm.layout_controls.preview_preset = -1;
+        const auto old_chrome = s.renderer.UiChrome();
+        auto chrome = old_chrome;
+        chrome.sidebar_mode = 1;
+        s.renderer.SetUiChrome(chrome);
+        s.renderer.SetSidebarPeek(true);
+        capture_pair(L"sidebar-peek");
+        s.renderer.SetSidebarPeek(false);
+        s.renderer.SetUiChrome(old_chrome);
+        vm.tray_deck.hidden = vm.tray_deck.hide_empty = false;
+        vm.tray_deck.cmp_shown = true;
+        vm.tray_deck.compare.name[0] = L"Before"; vm.tray_deck.compare.name[1] = L"After";
+        capture_pair(L"tray-compare");
+        vm.tray_deck.cmp_shown = false;
+        vm.status.hidden_items &= ~ui::kStatusHideAi;
+        vm.status.ai_state = ui::StatusAiState::Done;
+        vm.status.ai_text = L"Completed";
+        vm.ai_panel.peek.on = true;
+        vm.ai_panel.peek.title = L"Completed";
+        vm.ai_panel.peek.text = L"Two files were organized.";
+        capture_pair(L"ai-peek");
+        vm.ai_panel.peek.on = false;
+        vm.status.ai_state = ui::StatusAiState::Hidden;
+        s.renderer.AiPanel().SetState(true, ui::AiPanelMode::Floating, false);
+        capture_pair(L"ai-floating");
+        vm.ai_panel.menu_open = true;
+        capture_pair(L"ai-effort");
+        vm.ai_panel.menu_open = false;
+        s.renderer.AiPanel().SetState(false, ui::AiPanelMode::Floating, false);
+        s.notification_toast.ShowSnack(s.hwnd, ui::SnackIcon::Tab, L"First notification", L"Stack", {});
+        Sleep(500);
+        capture_pair(L"snack-front");
+        s.notification_toast.ShowSnack(s.hwnd, ui::SnackIcon::Undo, L"Next notification", L"Stack", {});
+        Sleep(500);
+        capture_pair(L"snack-stack");
+    }
     ui::Compositor::SetFrameCopyEnabled(copied_frames);
     log << "in-frame tooltip pair captured=" << captured << "\n";
     return probe.open && probe.typed && restored && captured &&

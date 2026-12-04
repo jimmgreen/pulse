@@ -1334,7 +1334,8 @@ bool AiPanelView::ScrollBoxAt(float x, float y, float dx) {
 
 // ------------------------------------------------- the mini toolbar ------
 
-void AiPanelView::DrawSelectionBar(Compositor* compositor, const AiPanelViewModel& vm, const Palette& pal, float s) {
+void AiPanelView::DrawSelectionBar(Compositor* compositor, const AiPanelViewModel& vm, const Palette& base, float s) {
+    auto pal = base;
     if (!rich_) return;
     RichCache& rc = *rich_;
     rc.bar_rect = rc.bar_copy = rc.bar_quote = rc.bar_search = {};
@@ -1375,7 +1376,7 @@ void AiPanelView::DrawSelectionBar(Compositor* compositor, const AiPanelViewMode
     const D2D1_RECT_F box = D2D1::RectF(x, y, x + w, y + h);
     rc.bar_rect = box;
     c.Shadow(box, 9.0f * s, 24.0f * s, 8.0f * s, pal.shadow);
-    c.Fill(box, 9.0f * s, pal.card);
+    if (!PaintFlyout(box, 9.0f * s, pal)) c.Fill(box, 9.0f * s, pal.card);
     c.Stroke(box, 9.0f * s, pal.line);
     float bx = box.left + 3.0f * s;
     const auto button = [&](const std::wstring& t, AiIcon icon, float bwid, AiPanelPart part, D2D1_RECT_F& out) {

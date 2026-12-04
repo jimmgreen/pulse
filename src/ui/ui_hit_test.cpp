@@ -443,7 +443,7 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                     if(ContainsPt(lay.glass_preset[i],x,y)) { r.region=HitTestResult::SettingsToggle; r.index=kGlassPresetHit+i; return r; }
                     if(i<3 && ContainsPt(lay.glass_switches[i],x,y)) { r.region=HitTestResult::SettingsToggle; r.index=kGlassToggleHit+i; return r; }
                 }
-                for(int i=0;i<3;++i) if(ContainsPt(lay.glass_rates[i],x,y)) { r.region=HitTestResult::SettingsToggle; r.index=kGlassRateHit+i; return r; }
+                for(int i=0;i<4;++i) if(ContainsPt(lay.glass_rates[i],x,y)) { r.region=HitTestResult::SettingsToggle; r.index=kGlassRateHit+i; return r; }
                 if(ContainsPt(lay.glass_advanced,x,y)) { r.region=HitTestResult::SettingsDisclosure; r.index=kGlassAdvancedBit; return r; }
                 for(int k=0;k<7;++k) {
                     const auto* c=lay.glass_cells[k];

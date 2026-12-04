@@ -6,7 +6,12 @@ namespace pulse::ui {
 
 struct WindowGlassSettings {
     int preset = 5;
-    int rate = 60;
+    static constexpr int kFollowDisplay = -1;
+    int rate = kFollowDisplay;
+    static constexpr int LoadRate(int stored, bool has_explicit_mode) {
+        if (stored == 0 || stored == 30 || (stored == 60 && has_explicit_mode)) return stored;
+        return kFollowDisplay;
+    }
     int opacity = 60;
     bool menus = true, pointer = true, battery = true, sync = true, custom = false;
     int thickness = 20;
@@ -34,7 +39,7 @@ struct WindowGlassSettings {
     }
 
     void Normalize() {
-        rate = rate < 15 ? 0 : (rate < 45 ? 30 : 60);
+        rate = LoadRate(rate, true);
         opacity = ((std::clamp(opacity, 0, 100) + 2) / 5) * 5;
         if (!custom) { ApplyPreset(preset); return; }
         if (preset != 5 && preset != 1 && preset != 3 && preset != 2) preset = 5;

@@ -188,6 +188,7 @@ private:
 // The popup window. One instance per app, reused across invocations.
 class FluentMenu {
     friend struct FluentMenuTestPeer;
+    friend struct LiveFlyoutReadback;
 #ifdef PULSE_WITH_SELFTEST
     friend struct P1MenuTestPeer;
 #endif
@@ -222,6 +223,7 @@ public:
     void NotifyMaterialFrame();
     void SetMaterialTracking(std::function<void(bool)> track) { material_tracking_ = std::move(track); }
     size_t MaterialLevel() const { return material_level_; }
+    HWND MaterialWindow() const { return material_level_ && sub_ ? sub_->hwnd : hwnd_; }
     bool HasSampledMaterialInk() const { return IsOpen() && material_light_ink_ >= 0; }
     void SetMaterialInk(bool light) { material_light_ink_ = light ? 1 : 0; }
     // Corner radius in DIPs (0: the theme's flyout radius) and the hover highlight's radius and side inset.

@@ -99,6 +99,7 @@ private:
 };
 constexpr UINT_PTR kAnimTimer = 1;
 constexpr UINT_PTR kMaterialRetryTimer = 2;
+constexpr UINT kPresentedMaterialFrame = WM_APP + 0x51;
 constexpr wchar_t kMenuClass[] = L"PulseFluentMenu";
 
 // Menu surfaces use physical pixels on 96-DPI bitmaps. Their compositor may
@@ -718,8 +719,9 @@ LRESULT CALLBACK FluentMenu::MenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
     case WM_NCDESTROY:
         if (!is_sub) self->material_retry_pending_ = false;
         break;
+    case kPresentedMaterialFrame:
     case WM_TIMER:
-        if (wParam == kMaterialRetryTimer) {
+        if (msg == kPresentedMaterialFrame || wParam == kMaterialRetryTimer) {
             KillTimer(hwnd, kMaterialRetryTimer);
             self->material_retry_pending_ = false;
             if (self->open_ && !self->animating_out_) {
@@ -1067,7 +1069,7 @@ void FluentMenu::LayoutWindow(POINT screen_pt) {
     GetMonitorInfoW(mon, &mi);
     const POINT anchor = dropdown_ ? POINT{dropdown_rect_.left,dropdown_rect_.bottom-1} :
         anchor_to_rect_ ? POINT{anchor_rect_.left,anchor_rect_.bottom-1} : screen_pt;
-    const bool owner_work = material_tracking_ &&
+    const bool owner_work = !native_acrylic_active_ && material_tracking_ &&
         FitOwnerWork(owner_, anchor, w, ShadowMargin(), model_.RowHeightPx(), mi.rcWork);
     float available = static_cast<float>(mi.rcWork.bottom - mi.rcWork.top - ShadowMargin() * 2);
     if (owner_work && !dropdown_ && !top_center_) {
@@ -1131,7 +1133,7 @@ void FluentMenu::LayoutWindow(POINT screen_pt) {
         screen_pt.y + h > mi.rcWork.bottom && screen_pt.y - h >= mi.rcWork.top) {
         y = screen_pt.y - h;
     }
-    if (external_edit_ && anchor_to_rect_ && material_tracking_ && owner_) {
+    if (external_edit_ && anchor_to_rect_ && !native_acrylic_active_ && material_tracking_ && owner_) {
         RECT client{}, visible{};
         if (GetClientRect(owner_, &client)) {
             MapWindowPoints(owner_, nullptr, reinterpret_cast<POINT*>(&client), 2);
@@ -1344,9 +1346,9 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
     const bool supplied_material = material_painter_ && !high_contrast;
     material_level_ = main ? 0 : SubmenuDepth() + 1;
     material_light_ink_ = -1;
-    bool plate = native_acrylic_active_
-        ? s.native.PaintForeground(dc, drop, radius, dark_)
-        : supplied_material && material_painter_(dc, drop, material_origin, radius, dark_);
+    bool plate = supplied_material && material_painter_(dc, drop, material_origin, radius, dark_);
+    if (!plate && native_acrylic_active_ && !high_contrast)
+        plate = s.native.PaintForeground(dc, drop, radius, dark_);
     if (!plate && !supplied_material && !native_acrylic_requested_ && acrylic_active_ && !high_contrast && drop.right > drop.left && drop.bottom > drop.top) {
         const POINT origin = main ? POINT{ base_x_, base_y_ } : POINT{ sub_->x, sub_->y };
         plate = EnsurePlate(s, drop, origin, bmp);
@@ -1761,6 +1763,8 @@ void FluentMenu::Present(BYTE alpha, int y_offset_px) {
         if (FAILED(hr)) { LogWindowMaterial("menu native Present hr=0x%08X", static_cast<unsigned>(hr)); AbortNativePresentation(); }
         present_offset_ = 0;
         present_alpha_ = alpha;
+        if (SUCCEEDED(hr) && alpha) ReportRequestFirstFrame(hwnd_);
+        if (filter_fn_ && edit_ && open_ && !animating_out_) PlaceFilterEdit(0);
         return;
     }
     if (!surf_.dib || !surf_.bits) return;
@@ -1797,7 +1801,10 @@ void FluentMenu::PresentSub(BYTE alpha) {
 }
 
 bool FluentMenu::EnsureSubWindow() {
-    if (sub_->hwnd) return true;
+    if (sub_->hwnd) {
+        return !native_acrylic_active_ || sub_->surf.native.Ready() ||
+            SUCCEEDED(sub_->surf.native.Initialize(sub_->hwnd, compositor_->Dc(), dark_, native_backdrop_factory_));
+    }
     if (!hwnd_) return false;
     // Same class as the main popup (registered in EnsureWindow); the shared
     // wndproc routes by hwnd.
@@ -1990,7 +1997,7 @@ void FluentMenu::OpenSubmenu(int row, size_t depth) {
     HMONITOR mon = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi{ sizeof(mi) };
     if (!GetMonitorInfoW(mon, &mi)) return;
-    if (material_tracking_) {
+    if (!native_acrylic_active_ && material_tracking_) {
         const POINT parent_point{(parent ? parent->x : base_x_) + ShadowMargin() + 1,
             (parent ? parent->y : base_y_) + ShadowMargin() + 1};
         if (FitOwnerWork(owner_, parent_point, sub_->model.WidthPx() + 2*ShadowMargin(),
@@ -3069,7 +3076,14 @@ int FluentMenu::TrackPopup(POINT screen_pt, std::vector<FluentMenuItem> items,
     struct MaterialSession {
         std::function<void(bool)> track;
         ~MaterialSession() { if (track) track(false); }
-    } session{material_tracking_};
+    } session{[this, track=material_tracking_](bool begin) {
+        if (!begin) {
+            surf_.native.Reset();
+            first_sub_.surf.native.Reset();
+            for (const auto& child : deeper_subs_) child->surf.native.Reset();
+        }
+        if (track) track(begin);
+    }};
     if (session.track) session.track(true);
     ResetMaterialRefresh();
     if (!EnsureWindow()) {
@@ -3297,7 +3311,8 @@ void FluentMenu::RequestFilterRefresh() {
 
 void FluentMenu::NotifyMaterialFrame() {
     if (!open_ || !hwnd_ || !material_painter_ || material_retry_pending_) return;
-    if (SetTimer(hwnd_, kMaterialRetryTimer, 16, nullptr)) material_retry_pending_ = true;
+    // Coalesce emitted frames, not time. A 16ms USER timer halves 120Hz updates.
+    if (PostMessageW(hwnd_, kPresentedMaterialFrame, 0, 0)) material_retry_pending_ = true;
 }
 
 void FluentMenu::RequestMaterialRefresh() {

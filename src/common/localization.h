@@ -6909,6 +6909,7 @@ enum class StringId : UINT {
     StartupDialogsDownloading = IDS_STARTUP_DIALOGS_DOWNLOADING,
     StartupDialogsInstalling = IDS_STARTUP_DIALOGS_INSTALLING,
     StartupDialogsRemoving = IDS_STARTUP_DIALOGS_REMOVING,
+    GlassRateAuto = IDS_GLASS_RATE_AUTO,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

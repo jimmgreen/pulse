@@ -1,4 +1,6 @@
 #include "theme_panel_host.h"
+#include "app_hover.h"
+#include "../ui/window_glass_pointer.h"
 #include "theme_pack_apply.h"
 #include "theme_packs.h"
 #include "../ui/confirm_dialog.h"
@@ -806,6 +808,7 @@ void Render(AppState& s) {
     pulse::app::startup_trace::Mark("frame_overlays");
 
     const auto end_draw_start = std::chrono::steady_clock::now();
+    s.renderer.FinishFlyoutMaterials();
     const HRESULT end_hr = dc->EndDraw();
     const auto end_draw_end = std::chrono::steady_clock::now();
     pulse::app::startup_trace::Mark("frame_drawn");
@@ -1746,6 +1749,7 @@ static void ReleaseHangModalPausesForWindow(HWND hwnd) {
 }
 
 LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, PaneFocusCycle pane_cycle) {
+    pulse::BeginPointerDispatch();
     app::hang::NoteDispatchHeartbeat();
     if (msg != 0 && msg == app::hang::UiProbeMessage()) {
         app::hang::AckUiProbe(static_cast<uint64_t>(wParam));
@@ -1753,7 +1757,12 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
     }
     pulse::app::startup_trace::MessageScope trace_message(msg);
     AppState* s = GetAppState(hwnd);
-    if (s && !IsUnderlayQuietMessage(msg, wParam)) s->uiDirty = true;
+    // A passive move inside an already hovered row does not itself damage its
+    // foreground. The hover handler invalidates real transitions; underlay
+    // repaint checks that damage before it may reuse the retained foreground.
+    const bool passive_row = msg == WM_MOUSEMOVE && !wParam && s &&
+        s->hoverRegion == ui::HitTestResult::Row && !GetCapture();
+    if (s && !passive_row && !IsUnderlayQuietMessage(msg, wParam)) s->uiDirty = true;
     if (msg && msg == pulse::ArchivePluginMigrationNoticeMessage()) {
         if (s && pulse::IsArchivePluginMigrationNoticeTarget(hwnd, wParam)) {
             s->notification_toast.Show(hwnd, l10n::Get(l10n::StringId::ArchivePluginMigrationTitle),
@@ -3511,6 +3520,9 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         D2D1_RECT_F bounds = D2D1::RectF(0, 0,
             (float)s->compositor.Width(), (float)s->compositor.Height());
         ui::HitTestResult hit = s->renderer.HitTest(vm, bounds, (float)pt.x, (float)pt.y);
+        if (HIWORD(lParam) == WM_MOUSEMOVE && hit.region == ui::HitTestResult::Row &&
+            vm.pane_slots.size() == 1 && s->hoverRegion == hit.region && s->hoverRow == hit.index)
+            pulse::RememberCursorRow(hwnd, pt, hit);
 
         if (hit.region == ui::HitTestResult::DetailsPreviewToggle) {
             SetCursor(LoadCursorW(nullptr, IDC_HAND));
@@ -3609,6 +3621,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         if (GetCapture() == hwnd) ReleaseCapture();
         break;
     case WM_MOUSEMOVE:
+        if (s) ui::UpdateWindowGlassPointer(hwnd, {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
         if (s) pulse::HoldPreviewMouseMove(*s, POINT{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
         if (s) pulse::UpdateSidebarPeek(*s, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
         if (HandleSidebarResize(s, hwnd, msg, lParam)) return 0;

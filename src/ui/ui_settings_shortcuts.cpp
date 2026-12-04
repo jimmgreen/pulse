@@ -19,7 +19,8 @@ bool ShortcutsDark(const Theme& theme) {
 
 } // namespace
 
-void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme) {
+void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& page_theme) {
+    auto theme = page_theme;
     using H = HitTestResult;
     const ShortcutsView* v = vm.settings_shortcuts.get();
     const auto l = MakeSettingsLayout(vm, rect, scale_, title_bar_height_, status_height_, &painter_);
@@ -294,7 +295,9 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
         // A soft shadow, then the flyout surface.
         painter_.FillRoundedRect(D2D1::RectF(o.pop.left - 1 * s, o.pop.top + 2 * s, o.pop.right + 1 * s, o.pop.bottom + 6 * s), 12 * s,
                                  WithAlpha(D2D1::ColorF(0x000000), dark ? 0.35f : 0.10f));
-        painter_.DrawMenuSurface(o.pop);
+        const bool optical = DrawInFrameFlyout(o.pop, theme.radius_flyout * s, theme);
+        if (optical) painter_.BeginFrame(theme, false);
+        painter_.DrawMenuSurface(o.pop, optical);
         painter_.DrawText(p.title, o.pop_title, title_format, theme.text);
         if (hot(kScPopClose)) painter_.FillRoundedRect(o.pop_close, 4 * s, theme.fill_hover);
         DrawIconText((o.pop_close.left + o.pop_close.right) * 0.5f - 8 * s, (o.pop_close.top + o.pop_close.bottom) * 0.5f - 8 * s,
@@ -367,20 +370,27 @@ void MainRenderer::DrawSettingsShortcuts(const WindowViewModel& vm, const D2D1_R
         push_button(o.pop_remove, shortcuts_text::Remove(), L"", kScPopRemove, true, fluent::ButtonKind::Transparent);
         push_button(o.pop_cancel, shortcuts_text::Cancel(), L"", kScPopClose, true);
         push_button(o.pop_save, p.save_label, L"", kScPopSave, p.can_save, fluent::ButtonKind::Primary);
+        if (optical) {
+            painter_.BeginFrame(page_theme, IsHighContrast());
+            theme = page_theme;
+        }
     }
 
     // ---- toast -------------------------------------------------------------------------
     if (o.toast.right > o.toast.left) {
         const D2D1_COLOR_F plate = dark ? D2D1::ColorF(0xF3F3F3) : D2D1::ColorF(0x2B2B2B);
-        const D2D1_COLOR_F ink = dark ? D2D1::ColorF(0x1B1B1B) : D2D1::ColorF(0xF5F5F5);
+        D2D1_COLOR_F ink = dark ? D2D1::ColorF(0x1B1B1B) : D2D1::ColorF(0xF5F5F5);
         painter_.FillRoundedRect(D2D1::RectF(o.toast.left, o.toast.top + 3 * s, o.toast.right, o.toast.bottom + 3 * s), 10 * s,
                                  WithAlpha(D2D1::ColorF(0x000000), 0.15f));
-        painter_.FillRoundedRect(o.toast, 10 * s, plate);
+        auto surface = page_theme;
+        const bool optical = DrawInFrameFlyout(o.toast, 10 * s, surface);
+        if (optical) ink = surface.text;
+        else painter_.FillRoundedRect(o.toast, 10 * s, plate);
         painter_.DrawText(v->toast, o.toast_text, small_fmt, ink);
         if (o.toast_undo.right > o.toast_undo.left) {
             if (hot(kScToastUndo)) painter_.FillRoundedRect(o.toast_undo, 6 * s, WithAlpha(ink, 0.12f));
             painter_.DrawText(shortcuts_text::Undo(), o.toast_undo, title_format,
-                              dark ? D2D1::ColorF(0x005FB8) : D2D1::ColorF(0x7CC4FF), fluent::HorizontalAlignment::Center);
+                              optical ? surface.accent : (dark ? D2D1::ColorF(0x005FB8) : D2D1::ColorF(0x7CC4FF)), fluent::HorizontalAlignment::Center);
         }
     }
 }

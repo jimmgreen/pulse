@@ -9,7 +9,7 @@
 // 添加文件夹… on the left and 完成 on the right.
 // Row: grip dots, check box (pins: checked and disabled, they always show),
 // 20-DIP icon, label, dimmed folder path, remove button for pins.
-#include "dialog_glass_link.h"
+#include "popup_foreground.h"
 #include "quick_access_editor.h"
 
 #include "../common/windows_compat.h"
@@ -93,6 +93,7 @@ struct State {
     HWND hwnd = nullptr;
     HWND owner = nullptr;
     Compositor* compositor = nullptr;
+    PopupForeground foreground;
     float scale = 1.0f;
     bool dark = true;
     Theme theme{};
@@ -388,6 +389,7 @@ void DrawPanelButton(State& s, const D2D1_RECT_F& bounds, std::wstring_view labe
 }
 
 bool Render(State& s) {
+    s.foreground.Recover(s.hwnd, s.scale);
     ID2D1DeviceContext* dc = s.compositor ? s.compositor->Dc() : nullptr;
     if (!dc || !s.text || !s.rows || s.win_w <= 0 || s.win_h <= 0) return false;
     const D2D1_SIZE_U size{ static_cast<UINT32>(s.win_w), static_cast<UINT32>(s.win_h) };
@@ -478,6 +480,10 @@ bool Render(State& s) {
     dc->SetTextAntialiasMode(old_text_aa);
     dc->SetTarget(old_target.get());
     if (FAILED(hr)) return false;
+    if (s.foreground.Get()) {
+        s.foreground.SetFrame(bmp.get(), card, radius);
+        return true;
+    }
 
     const auto cpu_props = D2D1::BitmapProperties1(
         D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
@@ -522,6 +528,11 @@ bool Render(State& s) {
 }
 
 void Present(State& s, BYTE alpha, int dy) {
+    if (s.foreground.Get()) {
+        s.foreground.Present(s.hwnd, s.base_x, s.base_y + dy, s.win_w, s.win_h, alpha);
+        s.present_dy = dy;
+        return;
+    }
     if (!s.dib || !s.bits) return;
     HGDIOBJ old = SelectObject(s.mem_dc, s.dib);
     POINT dst{ s.base_x, s.base_y + dy };
@@ -844,9 +855,14 @@ QuickAccessEditorResult QuickAccessEditorPopup::Edit(HWND owner, Compositor* com
     s.painter.SetScale(s.scale);
     Layout(s);
 
-    s.hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW, kClassName, L"", WS_POPUP,
-                             0, 0, s.win_w, s.win_h, owner, nullptr,
-                             GetModuleHandleW(nullptr), &s);
+    s.hwnd = s.foreground.Open(owner, s.scale, [&](DWORD ex) {
+        return CreateWindowExW(ex | WS_EX_TOOLWINDOW, kClassName, L"", WS_POPUP,
+                               0, 0, s.win_w, s.win_h, owner, nullptr, GetModuleHandleW(nullptr), &s);
+    });
+    if (auto* foreground = s.foreground.Get()) {
+        s.compositor = foreground;
+        s.painter.SetCompositor(foreground);
+    }
     if (!s.hwnd) return QuickAccessEditorResult::Cancelled;
 
     // Anchor at the menu point; the shadow margin sits outside the card.
@@ -900,6 +916,7 @@ QuickAccessEditorResult QuickAccessEditorPopup::Edit(HWND owner, Compositor* com
 
     const QuickAccessEditorResult result = s.result;
     if (result == QuickAccessEditorResult::Cancelled) rows = original;
+    dialog_glass::Reset(s.hwnd);
     DestroyWindow(s.hwnd);
     DestroySurface(s);
     s.painter.SetCompositor(nullptr);

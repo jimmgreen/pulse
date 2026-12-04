@@ -7,6 +7,7 @@
 // app puts the composer's EDIT); everything it shows comes from the view model.
 #pragma once
 #include "ai_panel_icons.h"
+#include "flyout_plate_painter.h"
 #include "FluentTokens.h"
 #include "fluent_components.h"
 
@@ -813,6 +814,7 @@ public:
     // wallpaper or Mica (`on`) and its frame color. The docked column then
     // draws as the same translucent card; the composer rests translucent and
     // turns solid while its EDIT has focus.
+    void SetFlyoutPainter(FlyoutPlatePainter paint) { flyout_paint_ = std::move(paint); }
     void SetGlass(bool on, float card_alpha, D2D1_COLOR_F frame) noexcept {
         glass_ = on;
         glass_alpha_ = card_alpha;
@@ -841,7 +843,7 @@ public:
     // The peek bubble over the chip (`chip`: its rect this frame); it fades
     // and rises in and out on its own (ai_panel_peek.cpp).
     void DrawPeek(Compositor* compositor, const AiPanelViewModel& vm, const Theme& theme, const D2D1_RECT_F& chip,
-                  float scale, uint64_t now_ms);
+                  float scale, uint64_t now_ms, const FlyoutPlatePainter& glass = {});
     AiPanelHit PeekHitTest(float x, float y) const;
     bool PeekVisible() const noexcept { return peek_value_ > 0.0f; }
 
@@ -995,6 +997,9 @@ private:
     D2D1_RECT_F input_rect_{};
     bool input_placed_ = false;
     bool glass_ = false;
+    FlyoutPlatePainter flyout_paint_;
+    Theme flyout_theme_{};
+    bool PaintFlyout(const D2D1_RECT_F& bounds, float radius, Palette& palette);
     bool glass_drawn_ = false;
     float glass_alpha_ = 1.0f;
     D2D1_COLOR_F glass_frame_{};

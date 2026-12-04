@@ -94,6 +94,7 @@ public:
     }
 #endif
     // Transfer the existing premultiplied chain to a WUC root in the same HWND slot.
+    bool IsCurrentForeground(IDXGISwapChain1* chain) const { return chain && chain == swapChain_.get(); }
     IDXGISwapChain1* DetachForeground();
     bool RestoreForeground();
     HRESULT Present(const RECT* dirty = nullptr, bool skip_frame_copy = false);

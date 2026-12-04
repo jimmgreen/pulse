@@ -6868,8 +6868,8 @@ BEGIN
     IDS_GLASS_STATIC "静态"
     IDS_GLASS_30 "30 Hz"
     IDS_GLASS_60 "60 Hz"
-    IDS_GLASS_RATE "指针高光更新频率"
-    IDS_GLASS_RATE_DESC "静态：固定壁纸采样；动态：系统合成后方窗口，频率仅控制高光动画"
+    IDS_GLASS_RATE "玻璃刷新率"
+    IDS_GLASS_RATE_DESC "跟随屏幕按窗口所在显示器的刷新率更新；也可选固定频率或静态壁纸。"
     IDS_GLASS_OPACITY "不透明度"
     IDS_GLASS_OPACITY_DESC "数值越低，玻璃越通透"
     IDS_GLASS_THICKNESS "边缘厚度"
@@ -6899,6 +6899,7 @@ BEGIN
     IDS_STARTUP_DIALOGS_DOWNLOADING "正在下载 Pulse 对话框增强包（{percent}）…"
     IDS_STARTUP_DIALOGS_INSTALLING "正在安装。Windows 请求管理员权限时，请选择「是」。"
     IDS_STARTUP_DIALOGS_REMOVING "正在移除后台文件。Windows 请求管理员权限时，请选择「是」。"
+    IDS_GLASS_RATE_AUTO "跟随屏幕"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13766,8 +13767,8 @@ BEGIN
     IDS_GLASS_STATIC "Static"
     IDS_GLASS_30 "30 Hz"
     IDS_GLASS_60 "60 Hz"
-    IDS_GLASS_RATE "Pointer highlight refresh rate"
-    IDS_GLASS_RATE_DESC "Static uses a wallpaper sample. In motion, Windows composites the backdrop; Hz applies only to highlights."
+    IDS_GLASS_RATE "Glass refresh rate"
+    IDS_GLASS_RATE_DESC "Auto follows the refresh rate of the display containing the window. Choose a fixed rate or a static wallpaper to save power."
     IDS_GLASS_OPACITY "Opacity"
     IDS_GLASS_OPACITY_DESC "Lower values make the glass clearer"
     IDS_GLASS_THICKNESS "Edge thickness"
@@ -13797,6 +13798,7 @@ BEGIN
     IDS_STARTUP_DIALOGS_DOWNLOADING "Downloading the Pulse dialogs pack ({percent})…"
     IDS_STARTUP_DIALOGS_INSTALLING "Installing. When Windows asks for administrator permission, select Yes."
     IDS_STARTUP_DIALOGS_REMOVING "Removing background files. When Windows asks for administrator permission, select Yes."
+    IDS_GLASS_RATE_AUTO "Auto"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

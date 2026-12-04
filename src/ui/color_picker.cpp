@@ -1,4 +1,4 @@
-#include "dialog_glass_link.h"
+#include "popup_foreground.h"
 #include "edit_host.h"
 #include "dialog_recovery_test.h"
 #include "FluentTokens.h"
@@ -154,6 +154,7 @@ struct State {
     HWND hwnd = nullptr;
     HWND owner = nullptr;
     Compositor* compositor = nullptr;
+    PopupForeground foreground;
     FluentMenu* menu = nullptr;
     float scale = 1.0f;
     bool dark = true;
@@ -545,6 +546,7 @@ int HitTest(const State& s, float x, float y) {
 }
 
 bool Render(State& s) {
+    s.foreground.Recover(s.hwnd, s.scale);
     ID2D1DeviceContext* dc = s.compositor ? s.compositor->Dc() : nullptr;
     if (!dc || s.win_w <= 0 || s.win_h <= 0) return false;
     const D2D1_SIZE_U size{ static_cast<UINT32>(s.win_w), static_cast<UINT32>(s.win_h) };
@@ -726,6 +728,10 @@ bool Render(State& s) {
     dc->SetTextAntialiasMode(old_text_aa);
     dc->SetTarget(old_target.get());
     if (FAILED(hr)) return false;
+    if (s.foreground.Get()) {
+        s.foreground.SetFrame(bmp.get(), card, radius);
+        return true;
+    }
 
     // GPU -> CPU readback, then into the staging DIB for UpdateLayeredWindow.
     const auto cpu_props = D2D1::BitmapProperties1(
@@ -772,6 +778,12 @@ bool Render(State& s) {
 void PlaceEdits(State& s);
 
 void Present(State& s, BYTE alpha, int dx) {
+    if (s.foreground.Get()) {
+        s.foreground.Present(s.hwnd, s.base_x + dx, s.base_y, s.win_w, s.win_h, alpha);
+        s.present_dx = dx;
+        if (s.edits_shown) PlaceEdits(s);
+        return;
+    }
     if (!s.dib || !s.bits) return;
     HGDIOBJ old = SelectObject(s.mem_dc, s.dib);
     POINT dst{ s.base_x + dx, s.base_y };
@@ -1286,9 +1298,14 @@ bool ColorPickerPopup::Pick(HWND owner, Compositor* compositor, FluentMenu* menu
     s.painter.SetScale(s.scale);
     Layout(s);
 
-    s.hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW, kClassName, L"", WS_POPUP,
-                             0, 0, s.win_w, s.win_h, owner, nullptr,
-                             GetModuleHandleW(nullptr), &s);
+    s.hwnd = s.foreground.Open(owner, s.scale, [&](DWORD ex) {
+        return CreateWindowExW(ex | WS_EX_TOOLWINDOW, kClassName, L"", WS_POPUP,
+                               0, 0, s.win_w, s.win_h, owner, nullptr, GetModuleHandleW(nullptr), &s);
+    });
+    if (auto* foreground = s.foreground.Get()) {
+        s.compositor = foreground;
+        s.painter.SetCompositor(foreground);
+    }
     if (!s.hwnd) return false;
 
     // Anchor at the menu point, clamped to the work area (QFluent execAt).
@@ -1346,6 +1363,7 @@ bool ColorPickerPopup::Pick(HWND owner, Compositor* compositor, FluentMenu* menu
     }
     result_rgb = s.accepted ? (s.argb & 0x00FFFFFFu) : initial_rgb;
     const bool accepted = s.accepted;
+    dialog_glass::Reset(s.hwnd);
     DestroyWindow(s.hwnd);
     DestroySurface(s);
     if (s.font) DeleteObject(s.font);

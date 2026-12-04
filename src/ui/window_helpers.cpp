@@ -430,7 +430,8 @@ bool ApplyBackdrop(HWND hwnd, bool dark, WindowEffect effect) {
     DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
     HRESULT result = E_FAIL;
     DWORD backdrop = DWMSBT_NONE;
-    if (solid) {
+    const bool live = !solid && dialog_glass::Realtime(hwnd);
+    if (solid || live) {
         result = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop));
     } else {
         // The requested material first; Mica Alt / Mica where it is missing.
@@ -454,7 +455,7 @@ bool ApplyBackdrop(HWND hwnd, bool dark, WindowEffect effect) {
         RemovePropW(hwnd, kAcrylicProp);
         RemoveWindowSubclass(hwnd, KeepFrostedProc, kKeepFrostedId);
     }
-    MARGINS margins{ -1 };
+    const MARGINS margins = live ? MARGINS{} : MARGINS{-1};
     DwmExtendFrameIntoClientArea(hwnd, &margins);
     return !solid && SUCCEEDED(result);
 }

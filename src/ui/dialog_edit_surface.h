@@ -11,9 +11,9 @@ inline HBRUSH Matte(HWND edit, HDC dc) {
     return ink && SetEditRasterMatte(edit,dc,static_cast<COLORREF>(ink-1)) ?
         static_cast<HBRUSH>(GetStockObject(DC_BRUSH)) : nullptr;
 }
-inline void Draw(Compositor& compositor, HWND edit, IDWriteTextFormat* format, D2D1_COLOR_F ink) {
+inline void DrawIfOptical(Compositor& compositor, HWND edit, IDWriteTextFormat* format, D2D1_COLOR_F ink, bool optical) {
     if (!edit) return;
-    const bool paint = dialog_glass::HasOpticalPixels(compositor.Hwnd()) && IsWindowVisible(edit) && IsWindowEnabled(edit);
+    const bool paint = optical && IsWindowVisible(edit) && IsWindowEnabled(edit);
     if (!paint) RemovePropW(edit,L"Pulse.DialogFieldFailed");
     const bool active = paint && !GetPropW(edit,L"Pulse.DialogFieldFailed");
     if (!SetChildEditParentPainted(edit,active) || !active) return;
@@ -31,5 +31,8 @@ inline void Draw(Compositor& compositor, HWND edit, IDWriteTextFormat* format, D
         SetPropW(edit,L"Pulse.DialogFieldFailed",reinterpret_cast<HANDLE>(1));
         SetChildEditParentPainted(edit,false);
     }
+}
+inline void Draw(Compositor& compositor, HWND edit, IDWriteTextFormat* format, D2D1_COLOR_F ink) {
+    DrawIfOptical(compositor, edit, format, ink, dialog_glass::HasOpticalPixels(compositor.Hwnd()));
 }
 }

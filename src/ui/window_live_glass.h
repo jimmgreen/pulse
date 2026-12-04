@@ -1,13 +1,19 @@
 #pragma once
 #include <windows.h>
 #include <memory>
+#include <span>
 
 struct IDXGISwapChain;
 namespace pulse::ui {
+struct WindowGlassOverlay {
+    float left, top, right, bottom, radius, opacity;
+    bool operator==(const WindowGlassOverlay&) const = default;
+};
 struct WindowLiveGlassOptions {
     float edge_px = 16, displacement_px = 6, tint_opacity = .18f, glare = .12f, angle_degrees = 45;
     float frost_px = 0, dispersion_px = 0;
     float saturation = 1.0f;
+    float inset_left = 0, inset_top = 0, inset_right = 0, inset_bottom = 0, corner_radius_px = 0;
     bool pointer = false;
     bool operator==(const WindowLiveGlassOptions&) const = default;
 };
@@ -17,7 +23,8 @@ public:
     WindowLiveGlass();
     ~WindowLiveGlass();
     bool Apply(HWND, const WindowLiveGlassOptions&, bool dark, IDXGISwapChain* foreground = nullptr) noexcept;
-    void SetPointer(float client_x_px, float client_y_px) noexcept;
+    bool SetOverlays(std::span<const WindowGlassOverlay>) noexcept;
+    bool SetPointer(float client_x_px, float client_y_px) noexcept;
     void Reset() noexcept;
     bool CenterSamplesBackdrop() const noexcept;
     bool Dispersing() const noexcept;

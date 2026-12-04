@@ -6895,8 +6895,8 @@ GlassPrism	IDS_GLASS_PRISM	8291	流光棱镜	Prism	流光稜鏡
 GlassStatic	IDS_GLASS_STATIC	8292	静态	Static	靜態
 Glass30	IDS_GLASS_30	8293	30 Hz	30 Hz	30 Hz
 Glass60	IDS_GLASS_60	8294	60 Hz	60 Hz	60 Hz
-GlassRate	IDS_GLASS_RATE	8295	指针高光更新频率	Pointer highlight refresh rate	指標高光更新頻率
-GlassRateDesc	IDS_GLASS_RATE_DESC	8296	静态：固定壁纸采样；动态：系统合成后方窗口，频率仅控制高光动画	Static uses a wallpaper sample. In motion, Windows composites the backdrop; Hz applies only to highlights.	靜態：固定桌布取樣；動態：系統合成後方視窗，頻率僅控制高光動畫
+GlassRate	IDS_GLASS_RATE	8295	玻璃刷新率	Glass refresh rate	玻璃更新率
+GlassRateDesc	IDS_GLASS_RATE_DESC	8296	跟随屏幕按窗口所在显示器的刷新率更新；也可选固定频率或静态壁纸。	Auto follows the refresh rate of the display containing the window. Choose a fixed rate or a static wallpaper to save power.	跟隨螢幕按視窗所在顯示器的更新率更新；也可選固定頻率或靜態桌布。
 GlassOpacity	IDS_GLASS_OPACITY	8297	不透明度	Opacity	不透明度
 GlassOpacityDesc	IDS_GLASS_OPACITY_DESC	8298	数值越低，玻璃越通透	Lower values make the glass clearer	數值越低，玻璃越通透
 GlassThickness	IDS_GLASS_THICKNESS	8299	边缘厚度	Edge thickness	邊緣厚度
@@ -6926,3 +6926,4 @@ DialogPackDiskTitle	IDS_DIALOG_PACK_DISK_TITLE	8322	无法保存 Pulse 对话框
 StartupDialogsDownloading	IDS_STARTUP_DIALOGS_DOWNLOADING	8323	正在下载 Pulse 对话框增强包（{percent}）…	Downloading the Pulse dialogs pack ({percent})…	
 StartupDialogsInstalling	IDS_STARTUP_DIALOGS_INSTALLING	8324	正在安装。Windows 请求管理员权限时，请选择「是」。	Installing. When Windows asks for administrator permission, select Yes.	
 StartupDialogsRemoving	IDS_STARTUP_DIALOGS_REMOVING	8325	正在移除后台文件。Windows 请求管理员权限时，请选择「是」。	Removing background files. When Windows asks for administrator permission, select Yes.	
+GlassRateAuto	IDS_GLASS_RATE_AUTO	8326	跟随屏幕	Auto	跟隨螢幕

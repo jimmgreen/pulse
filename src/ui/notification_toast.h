@@ -109,6 +109,6 @@ private:
     bool StackMoving() const noexcept;
     void AccountTime(ULONGLONG now) noexcept;  // spend time on the expiry unless paused
     void DrawGhosts(Compositor& compositor, const SnackPalette& pal, float scale, float height,
-                    const Pose& pose, bool high_contrast);
+                    const Pose& pose, bool high_contrast, const Theme& theme, const FlyoutPlatePainter& glass);
 };
 }

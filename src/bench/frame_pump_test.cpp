@@ -1,5 +1,6 @@
 // frame_pump_test.cpp - app::FramePump paces to the display, coalesces, idles.
 #include "../app/frame_pump.h"
+#include "../ui/glass_display_rate.h"
 #include "../app/ui_timer_pacer.h"
 #include "../ui/ui_motion.h"
 #include "../ui/ui_view_morph.h"
@@ -362,9 +363,11 @@ int wmain(int argc, wchar_t** argv) {
     const double p95 = gaps.empty() ? 0 : gaps[gaps.size() * 95 / 100];
     std::wprintf(L"[INFO] armed: %zu frames/s, median gap %.2f ms, p95 %.2f ms\n", times.size(), median, p95);
     // A 16 ms WM_TIMER manages ~32/s; the pump must track the display.
-    Check(times.size() >= 50, L"armed pump delivers at least 50 frames per second");
-    Check(median >= 3.5 && median <= 1000.0 / 50.0, L"frame gaps follow the display refresh");
-    Check(p95 <= 34.0, L"no frame gap longer than two 60 Hz frames at p95");
+    const double display_hz = pulse::ui::WindowDisplayRate(hwnd);
+    const double display_ms = 1000.0 / display_hz;
+    Check(times.size() >= display_hz * (50.0 / 60.0), L"armed pump tracks the display rate");
+    Check(median >= (std::min)(3.5, display_ms * 0.8) && median <= display_ms * 1.20, L"frame gaps follow the display refresh");
+    Check(p95 <= display_ms * 2.04, L"no frame gap longer than two display ticks at p95");
 
     // Not consuming: at most one message waits in the queue.
     Collect(pump, hwnd, 120, false);

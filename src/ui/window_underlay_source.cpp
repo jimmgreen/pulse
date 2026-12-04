@@ -6,7 +6,6 @@
 #include <d3d11.h>
 #include <dwmapi.h>
 #include <dxgi.h>
-#include <wincodec.h>
 #include <wrl/client.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -226,7 +225,7 @@ bool CollectUnderlayTargets(HWND owner,
         const LONG_PTR style = GetWindowLongPtrW(win, GWL_STYLE);
         const LONG_PTR ex = GetWindowLongPtrW(win, GWL_EXSTYLE);
         if (style & WS_CHILD) continue;
-        if (ex & (WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW)) continue;
+        if (!below && (ex & (WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW))) continue;
 
         bool is_translucent_layered = false;
         if (ex & WS_EX_LAYERED) {
@@ -257,11 +256,17 @@ bool CollectUnderlayTargets(HWND owner,
 
         wchar_t cls[128]{};
         if (!GetClassNameW(win, cls, static_cast<int>(std::size(cls)))) continue;
-        if (IsIgnoredShellClass(cls)) continue;
+        if (IsIgnoredShellClass(cls)) {
+            if (below && below_rem.Intersects(frame)) break;
+            continue;
+        }
 
         DWORD pid = 0;
         GetWindowThreadProcessId(win, &pid);
-        if (!pid || pid == self_pid) continue;
+        if (!pid || pid == self_pid || (ex & (WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP))) {
+            if (below && below_rem.Intersects(frame)) break;
+            continue;
+        }
 
         if (!below) {
             if (!is_translucent_layered && !HasCustomWindowRegion(win) && !above_rem.Empty()) {
@@ -272,6 +277,7 @@ bool CollectUnderlayTargets(HWND owner,
 
         DWORD affinity = WDA_NONE;
         if (GetWindowDisplayAffinity(win, &affinity) && affinity != WDA_NONE) {
+            if (below_rem.Intersects(frame)) break;
             continue;
         }
 
@@ -399,7 +405,7 @@ struct Signal {
             deferred_timer = CreateThreadpoolTimer(DeferredTimerCallback, this, nullptr);
         }
         if (!deferred_timer) return;
-        const int64_t clamped_us = std::clamp<int64_t>(delay_us, 1000LL, 35000LL);
+        const int64_t clamped_us = std::clamp<int64_t>(delay_us, 100LL, 1000000LL);
         const int64_t due_100ns = -(clamped_us * 10LL);
         FILETIME ft{};
         ft.dwLowDateTime = static_cast<DWORD>(static_cast<uint64_t>(due_100ns) & 0xFFFFFFFFULL);
@@ -469,176 +475,6 @@ VOID CALLBACK WgcCleanupCallback(PTP_CALLBACK_INSTANCE, PVOID ctx) noexcept {
     if (SUCCEEDED(co)) CoUninitialize();
 }
 
-// Asynchronous PrintWindow fallback state (used ONLY when WGC CreateForWindow fails,
-// such as 0x80070057 in isolated desktops). NEVER blocks the UI thread even if a target
-// Chromium/Electron/QQ window is slow or unresponsive.
-struct AsyncPrintState {
-    std::atomic<bool> cancelled{false};
-    std::atomic<bool> in_flight{false};
-    std::atomic<bool> ready{false};
-    std::mutex mtx;
-    std::vector<uint8_t> pixels;
-    UINT width = 0;
-    UINT height = 0;
-    RECT captured_frame{};
-};
-
-void RunAsyncPrintWindow(std::shared_ptr<AsyncPrintState> st, HWND target_hwnd,
-                         RECT frame, HWND owner, UINT notify_msg) noexcept {
-    struct FinishGuard {
-        std::shared_ptr<AsyncPrintState>& s;
-        ~FinishGuard() { s->in_flight.store(false, std::memory_order_release); }
-    } guard{st};
-
-    if (!st || st->cancelled.load(std::memory_order_acquire) || !IsWindow(target_hwnd)) return;
-
-    RECT wr{};
-    if (!GetWindowRect(target_hwnd, &wr)) return;
-    const int ww = wr.right - wr.left;
-    const int wh = wr.bottom - wr.top;
-    if (ww <= 0 || wh <= 0 || ww > static_cast<int>(kMaxCompositeEdge) ||
-        wh > static_cast<int>(kMaxCompositeEdge)) {
-        return;
-    }
-
-    HDC screen_dc = GetDC(nullptr);
-    if (!screen_dc) return;
-    HDC mem_dc = CreateCompatibleDC(screen_dc);
-    ReleaseDC(nullptr, screen_dc);
-    if (!mem_dc) return;
-
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = ww;
-    bmi.bmiHeader.biHeight = -wh; // top-down
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-
-    void* bits = nullptr;
-    HBITMAP dib = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!dib || !bits) {
-        if (dib) DeleteObject(dib);
-        DeleteDC(mem_dc);
-        return;
-    }
-    HGDIOBJ old_obj = SelectObject(mem_dc, dib);
-
-    BOOL ok = PrintWindow(target_hwnd, mem_dc, PW_RENDERFULLCONTENT);
-    if (!ok && !st->cancelled.load(std::memory_order_acquire)) {
-        ok = PrintWindow(target_hwnd, mem_dc, 0);
-    }
-
-    if (ok && !st->cancelled.load(std::memory_order_acquire)) {
-        const int cx = std::clamp<int>(frame.left - wr.left, 0, ww - 1);
-        const int cy = std::clamp<int>(frame.top - wr.top, 0, wh - 1);
-        const int cw = std::clamp<int>(frame.right - frame.left, 1, ww - cx);
-        const int ch = std::clamp<int>(frame.bottom - frame.top, 1, wh - cy);
-
-        const size_t src_pitch = static_cast<size_t>(ww) * 4u;
-        const size_t dst_pitch = static_cast<size_t>(cw) * 4u;
-        std::vector<uint8_t> cropped(dst_pitch * static_cast<size_t>(ch));
-        const auto* src_bytes = static_cast<const uint8_t*>(bits);
-        for (int y = 0; y < ch; ++y) {
-            const uint8_t* srow = src_bytes + static_cast<size_t>(cy + y) * src_pitch + static_cast<size_t>(cx) * 4u;
-            uint8_t* drow = cropped.data() + static_cast<size_t>(y) * dst_pitch;
-            std::memcpy(drow, srow, dst_pitch);
-            for (int x = 0; x < cw; ++x) drow[x * 4 + 3] = 255u;
-        }
-        {
-            std::lock_guard<std::mutex> lock(st->mtx);
-            st->pixels = std::move(cropped);
-            st->width = static_cast<UINT>(cw);
-            st->height = static_cast<UINT>(ch);
-            st->captured_frame = frame;
-        }
-        st->ready.store(true, std::memory_order_release);
-        if (!st->cancelled.load(std::memory_order_acquire) && owner && notify_msg) {
-            PostMessageW(owner, notify_msg, 0, 0);
-        }
-    }
-
-    SelectObject(mem_dc, old_obj);
-    DeleteObject(dib);
-    DeleteDC(mem_dc);
-}
-
-// Decodes an image file via WIC to 32bpp PBGRA CPU pixels capped to the active monitor's
-// physical cover resolution (saves 18-25 MiB VRAM on 1080p/1440p displays while keeping
-// native 1:1 sharpness on 4K displays).
-bool DecodeWallpaperPixels(const std::wstring& path,
-                           UINT max_mon_w,
-                           UINT max_mon_h,
-                           std::vector<uint8_t>& out_pixels,
-                           UINT& out_w,
-                           UINT& out_h) noexcept {
-    out_pixels.clear();
-    out_w = out_h = 0;
-    if (path.empty()) return false;
-    ComPtr<IWICImagingFactory> wic;
-    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                                IID_PPV_ARGS(&wic))) || !wic) {
-        return false;
-    }
-    ComPtr<IWICBitmapDecoder> decoder;
-    if (FAILED(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
-                                              WICDecodeMetadataCacheOnDemand, &decoder)) || !decoder) {
-        return false;
-    }
-    ComPtr<IWICBitmapFrameDecode> frame;
-    if (FAILED(decoder->GetFrame(0, &frame)) || !frame) return false;
-
-    UINT w = 0, h = 0;
-    if (FAILED(frame->GetSize(&w, &h)) || w == 0 || h == 0) return false;
-
-    const UINT cap_w = std::clamp<UINT>(max_mon_w ? max_mon_w : 3840u, 640u, 3840u);
-    const UINT cap_h = std::clamp<UINT>(max_mon_h ? max_mon_h : 2160u, 480u, 3840u);
-    ComPtr<IWICBitmapSource> src = frame;
-    // Scale down only when source exceeds monitor cover dimensions or 3840px hard cap.
-    const double cover_scale = std::max(static_cast<double>(cap_w) / static_cast<double>(w),
-                                        static_cast<double>(cap_h) / static_cast<double>(h));
-    const double hard_scale = std::min(3840.0 / static_cast<double>(w),
-                                       3840.0 / static_cast<double>(h));
-    const double target_scale = std::min({1.0, cover_scale, hard_scale});
-    if (target_scale < 0.999) {
-        const UINT nw = std::max(1u, static_cast<UINT>(std::lround(w * target_scale)));
-        const UINT nh = std::max(1u, static_cast<UINT>(std::lround(h * target_scale)));
-        ComPtr<IWICBitmapScaler> scaler;
-        if (SUCCEEDED(wic->CreateBitmapScaler(&scaler)) && scaler &&
-            SUCCEEDED(scaler->Initialize(src.Get(), nw, nh, WICBitmapInterpolationModeLinear))) {
-            src = scaler;
-            w = nw;
-            h = nh;
-        }
-    }
-
-    ComPtr<IWICFormatConverter> conv;
-    if (FAILED(wic->CreateFormatConverter(&conv)) || !conv ||
-        FAILED(conv->Initialize(src.Get(), GUID_WICPixelFormat32bppPBGRA,
-                                WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
-        return false;
-    }
-
-    std::vector<uint8_t> pixels(static_cast<size_t>(w) * h * 4u);
-    if (FAILED(conv->CopyPixels(nullptr, w * 4u, static_cast<UINT>(pixels.size()), pixels.data()))) {
-        return false;
-    }
-    out_pixels = std::move(pixels);
-    out_w = w;
-    out_h = h;
-    return true;
-}
-
-struct AsyncWallpaperState {
-    std::atomic<bool> cancelled{false};
-    std::atomic<bool> ready{false};
-    std::mutex mtx;
-    std::wstring path;
-    std::vector<uint8_t> pixels;
-    UINT width = 0;
-    UINT height = 0;
-};
-
 struct CaptureSlot {
     UnderlayTarget target{};
     bool wgc_attempted = false;
@@ -667,14 +503,9 @@ struct CaptureSlot {
     RECT crop_screen{};     // exact screen rect represented by [0..bmp_w, 0..bmp_h]
     bool fast_exact_size = false; // true iff bitmap pixel size == crop_screen size (1:1 zero-composite eligible)
 
-    // Async PrintWindow fallback (ONLY used when WGC CreateForWindow fails)
-    std::shared_ptr<AsyncPrintState> async_print;
-    RECT last_print_frame{};
-    ULONGLONG last_print_dispatch_tick = 0;
     ULONGLONG retry_wgc_at = 0;
 
     ~CaptureSlot() {
-        if (async_print) async_print->cancelled.store(true, std::memory_order_release);
         CloseWgc();
     }
 
@@ -1189,105 +1020,7 @@ struct CaptureSlot {
         return true;
     }
 
-    // Non-blocking fallback when WGC failed: schedules PrintWindow on a detached worker
-    // thread (strictly <= 1 in-flight per slot, >= 1500ms cooldown) and uploads completed
-    // CPU pixels to D2D in < 0.3ms on the UI thread. NEVER stalls the UI thread.
-    bool PumpAsyncPrintWindow(ID2D1DeviceContext* dc, HWND owner, UINT notify_msg) noexcept {
-        if (!dc || wgc_mode || !wgc_failed) return false;
-        if (!async_print) async_print = std::make_shared<AsyncPrintState>();
-
-        bool uploaded = false;
-        if (async_print->ready.exchange(false, std::memory_order_acq_rel)) {
-            std::vector<uint8_t> pixels;
-            UINT uw = 0, uh = 0;
-            RECT cap_frame{};
-            {
-                std::lock_guard<std::mutex> lock(async_print->mtx);
-                pixels = std::move(async_print->pixels);
-                uw = async_print->width;
-                uh = async_print->height;
-                cap_frame = async_print->captured_frame;
-            }
-            if (!pixels.empty() && uw > 0 && uh > 0) {
-                if (!bitmap || gpu_tex || uw != tex_w || uh != tex_h) {
-                    gpu_tex.Reset();
-                    bitmap.Reset();
-                    const auto alpha_mode = target.translucent_layered
-                        ? D2D1_ALPHA_MODE_PREMULTIPLIED
-                        : D2D1_ALPHA_MODE_IGNORE;
-                    const auto props = D2D1::BitmapProperties1(
-                        D2D1_BITMAP_OPTIONS_NONE,
-                        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, alpha_mode),
-                        96.0f, 96.0f);
-                    if (SUCCEEDED(dc->CreateBitmap(D2D1::SizeU(uw, uh), nullptr, 0, &props, &bitmap)) && bitmap) {
-                        tex_w = uw;
-                        tex_h = uh;
-                    }
-                }
-                if (bitmap) {
-                    const D2D1_RECT_U dst_rc{0, 0, uw, uh};
-                    if (SUCCEEDED(bitmap->CopyFromMemory(&dst_rc, pixels.data(), uw * 4u))) {
-                        bmp_w = uw;
-                        bmp_h = uh;
-                        crop_screen = cap_frame;
-                        fast_exact_size = false;
-                        has_frame = true;
-                        last_print_frame = cap_frame;
-                        uploaded = true;
-                    }
-                }
-            }
-        }
-
-        const ULONGLONG now = GetTickCount64();
-        const bool need_capture = !has_frame || !EqualRect(&last_print_frame, &target.frame);
-        const bool cooled_down = (last_print_dispatch_tick == 0) || (now - last_print_dispatch_tick >= 1500u);
-        if (need_capture && cooled_down && !async_print->in_flight.exchange(true, std::memory_order_acq_rel)) {
-            last_print_dispatch_tick = now;
-            auto st = async_print;
-            const HWND hwnd = target.hwnd;
-            const RECT frame = target.frame;
-            try {
-                std::thread([st = std::move(st), hwnd, frame, owner, notify_msg]() noexcept {
-                    RunAsyncPrintWindow(st, hwnd, frame, owner, notify_msg);
-                }).detach();
-            } catch (...) {
-                async_print->in_flight.store(false, std::memory_order_release);
-            }
-        }
-        return uploaded;
-    }
 };
-
-bool QueryWallpaperPath(std::wstring& out_path, bool& out_is_test_override) noexcept {
-    out_path.clear();
-    out_is_test_override = false;
-#ifdef PULSE_WITH_SELFTEST
-    wchar_t test_buf[MAX_PATH * 2]{};
-    const DWORD test_len = GetEnvironmentVariableW(
-        L"PULSE_TEST_UNDERLAY_IMAGE", test_buf, static_cast<DWORD>(std::size(test_buf)));
-    if (test_len > 0 && test_len < std::size(test_buf)) {
-        out_path.assign(test_buf, test_len);
-        out_is_test_override = true;
-        return true;
-    }
-#endif
-    wchar_t path[MAX_PATH * 2]{};
-    if (SystemParametersInfoW(SPI_GETDESKWALLPAPER, static_cast<UINT>(std::size(path)), path, 0) &&
-        path[0] != L'\0') {
-        out_path.assign(path);
-        return true;
-    }
-    return false;
-}
-
-bool HasTestWallpaperOverride() noexcept {
-#ifdef PULSE_WITH_SELFTEST
-    return GetEnvironmentVariableW(L"PULSE_TEST_UNDERLAY_IMAGE", nullptr, 0) > 0;
-#else
-    return false;
-#endif
-}
 
 } // namespace
 
@@ -1302,13 +1035,6 @@ struct WindowUnderlaySource::Impl {
     ID2D1Bitmap1* active_output_bmp = nullptr;
     RECT active_output_screen{};
     uint64_t frame_generation = 0;
-
-    // Cached desktop wallpaper base layer (decoded asynchronously off UI thread, released when occluded)
-    std::wstring wallpaper_path;
-    ComPtr<ID2D1Bitmap1> wallpaper_bmp;
-    std::shared_ptr<AsyncWallpaperState> wallpaper_job;
-    ULONGLONG wallpaper_checked_tick = 0;
-    bool wallpaper_dirty = true;
 
     // Active underlying window capture slots (up to kMaxUnderlayWindows)
     std::vector<std::unique_ptr<CaptureSlot>> slots;
@@ -1329,120 +1055,6 @@ struct WindowUnderlaySource::Impl {
     ComPtr<ID2D1Bitmap1> legacy_grid_rt;
     ComPtr<ID2D1Bitmap1> legacy_grid_cpu;
     ULONGLONG legacy_grid_tick = 0;
-
-    ~Impl() {
-        ReleaseWallpaper();
-        slots.clear();
-    }
-
-    void ReleaseWallpaper() noexcept {
-        if (wallpaper_job) {
-            wallpaper_job->cancelled.store(true, std::memory_order_release);
-            wallpaper_job.reset();
-        }
-        if (wallpaper_bmp) {
-            wallpaper_bmp.Reset();
-        }
-        wallpaper_path.clear();
-        wallpaper_checked_tick = 0;
-    }
-
-    void RefreshWallpaper(HWND owner, UINT msg, bool force) noexcept {
-        // Upload any completed background wallpaper decode on UI thread (< 1ms).
-        if (wallpaper_job && wallpaper_job->ready.exchange(false, std::memory_order_acq_rel)) {
-            std::vector<uint8_t> pixels;
-            UINT w = 0, h = 0;
-            std::wstring decoded_path;
-            {
-                std::lock_guard<std::mutex> lock(wallpaper_job->mtx);
-                pixels = std::move(wallpaper_job->pixels);
-                w = wallpaper_job->width;
-                h = wallpaper_job->height;
-                decoded_path = wallpaper_job->path;
-            }
-            if (decoded_path == wallpaper_path && comp_dc && !pixels.empty() && w > 0 && h > 0) {
-                const auto props = D2D1::BitmapProperties1(
-                    D2D1_BITMAP_OPTIONS_NONE,
-                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-                    96.0f, 96.0f);
-                ComPtr<ID2D1Bitmap1> bmp;
-                if (SUCCEEDED(comp_dc->CreateBitmap(D2D1::SizeU(w, h), pixels.data(), w * 4u, &props, &bmp)) && bmp) {
-                    wallpaper_bmp = std::move(bmp);
-                    wallpaper_dirty = true;
-                }
-            }
-        }
-
-        const ULONGLONG now = GetTickCount64();
-        if (!force && wallpaper_checked_tick != 0 && (now - wallpaper_checked_tick) < 3000u) {
-            return;
-        }
-        wallpaper_checked_tick = now;
-
-        std::wstring current;
-        bool is_test_override = false;
-        QueryWallpaperPath(current, is_test_override);
-        if (current == wallpaper_path && (!force || current.empty() || wallpaper_bmp || wallpaper_job)) {
-            return;
-        }
-        wallpaper_path = current;
-        wallpaper_bmp.Reset();
-        if (wallpaper_job) {
-            wallpaper_job->cancelled.store(true, std::memory_order_release);
-            wallpaper_job.reset();
-        }
-        wallpaper_dirty = true;
-        if (current.empty()) return;
-
-        // Cap wallpaper decode to current monitor's physical dimensions.
-        UINT mon_w = 3840u, mon_h = 2160u;
-        MONITORINFO mi{sizeof(MONITORINFO)};
-        if (owner && GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mi)) {
-            mon_w = static_cast<UINT>(std::max<LONG>(640, mi.rcMonitor.right - mi.rcMonitor.left));
-            mon_h = static_cast<UINT>(std::max<LONG>(480, mi.rcMonitor.bottom - mi.rcMonitor.top));
-        }
-
-        // Test harness override decodes immediately for single-frame deterministic snapshots;
-        // real user desktop wallpapers ALWAYS decode asynchronously so WM_PAINT never stalls.
-        if (is_test_override) {
-            std::vector<uint8_t> pixels;
-            UINT w = 0, h = 0;
-            if (comp_dc && DecodeWallpaperPixels(current, mon_w, mon_h, pixels, w, h) && !pixels.empty()) {
-                const auto props = D2D1::BitmapProperties1(
-                    D2D1_BITMAP_OPTIONS_NONE,
-                    D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-                    96.0f, 96.0f);
-                comp_dc->CreateBitmap(D2D1::SizeU(w, h), pixels.data(), w * 4u, &props, &wallpaper_bmp);
-            }
-            return;
-        }
-
-        auto job = std::make_shared<AsyncWallpaperState>();
-        job->path = current;
-        wallpaper_job = job;
-        try {
-            std::thread([job = std::move(job), path = current, mon_w, mon_h, owner, msg]() noexcept {
-                const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-                std::vector<uint8_t> pixels;
-                UINT w = 0, h = 0;
-                if (!job->cancelled.load(std::memory_order_acquire) &&
-                    DecodeWallpaperPixels(path, mon_w, mon_h, pixels, w, h) &&
-                    !job->cancelled.load(std::memory_order_acquire)) {
-                    {
-                        std::lock_guard<std::mutex> lock(job->mtx);
-                        job->pixels = std::move(pixels);
-                        job->width = w;
-                        job->height = h;
-                    }
-                    job->ready.store(true, std::memory_order_release);
-                    if (owner && msg) PostMessageW(owner, msg, 0, 0);
-                }
-                if (SUCCEEDED(co)) CoUninitialize();
-            }).detach();
-        } catch (...) {
-            wallpaper_job.reset();
-        }
-    }
 
     bool EnsureCompositeTarget(UINT w, UINT h) noexcept {
         if (!comp_dc || w == 0 || h == 0 || w > kMaxCompositeEdge || h > kMaxCompositeEdge) {
@@ -1521,46 +1133,17 @@ struct WindowUnderlaySource::Impl {
         }
     }
 
-    bool Composite(HWND owner, const RECT& owner_screen) noexcept {
+    bool Composite(const RECT& owner_screen) noexcept {
         const UINT cw = static_cast<UINT>(owner_screen.right - owner_screen.left);
         const UINT ch = static_cast<UINT>(owner_screen.bottom - owner_screen.top);
         if (!EnsureCompositeTarget(cw, ch)) return false;
-
-        MONITORINFO mi{sizeof(MONITORINFO)};
-        const bool has_mon = GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mi) != FALSE;
 
         comp_dc->SetTarget(composite_bmp.Get());
         comp_dc->SetDpi(96.0f, 96.0f);
         comp_dc->SetTransform(D2D1::Matrix3x2F::Identity());
         comp_dc->BeginDraw();
 
-        // 1. Desktop background base (wallpaper cover-cropped to owner_screen, or system desktop color).
-        const COLORREF sys_bg = GetSysColor(COLOR_DESKTOP);
-        comp_dc->Clear(D2D1::ColorF(
-            GetRValue(sys_bg) / 255.0f,
-            GetGValue(sys_bg) / 255.0f,
-            GetBValue(sys_bg) / 255.0f,
-            1.0f));
-
-        if (wallpaper_bmp && has_mon) {
-            const auto wsz = wallpaper_bmp->GetPixelSize();
-            const float mw = static_cast<float>(std::max(1L, mi.rcMonitor.right - mi.rcMonitor.left));
-            const float mh = static_cast<float>(std::max(1L, mi.rcMonitor.bottom - mi.rcMonitor.top));
-            if (wsz.width > 0 && wsz.height > 0) {
-                const float cover = std::max(mw / static_cast<float>(wsz.width),
-                                             mh / static_cast<float>(wsz.height));
-                const float draw_w = static_cast<float>(wsz.width) * cover;
-                const float draw_h = static_cast<float>(wsz.height) * cover;
-                const float left = static_cast<float>(mi.rcMonitor.left - owner_screen.left) - (draw_w - mw) * 0.5f;
-                const float top = static_cast<float>(mi.rcMonitor.top - owner_screen.top) - (draw_h - mh) * 0.5f;
-                comp_dc->DrawBitmap(
-                    wallpaper_bmp.Get(),
-                    D2D1::RectF(left, top, left + draw_w, top + draw_h),
-                    1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-            }
-        }
-
-        // 2. Composite visible underlying windows back-to-front using each slot's exact cropped screen rect.
+        comp_dc->Clear(D2D1::ColorF(0, 0.0f));
         for (const auto& slot : slots) {
             if (!slot || !slot->has_frame || !slot->bitmap || slot->bmp_w == 0 || slot->bmp_h == 0) {
                 continue;
@@ -1747,7 +1330,7 @@ bool WindowUnderlaySource::PollChanged(HWND owner) noexcept {
         p.targets_dirty = true;
         return true;
     }
-    if (targets.size() != p.last_targets.size()) {
+    if (all_opaque_covered != p.all_opaque_covered || targets.size() != p.last_targets.size()) {
         p.targets_dirty = true;
         return true;
     }
@@ -1757,9 +1340,6 @@ bool WindowUnderlaySource::PollChanged(HWND owner) noexcept {
             return true;
         }
     }
-    if (p.wallpaper_job && p.wallpaper_job->ready.load(std::memory_order_acquire)) {
-        return true;
-    }
     for (const auto& slot : p.slots) {
         if (!slot) continue;
         if (slot->wgc_mode && slot->signal) {
@@ -1768,7 +1348,7 @@ bool WindowUnderlaySource::PollChanged(HWND owner) noexcept {
                 slot->signal->gate.generation.load(std::memory_order_acquire) != slot->consumed_gen) {
                 return true;
             }
-        } else if (slot->async_print && slot->async_print->ready.load(std::memory_order_acquire)) {
+        } else if (slot->wgc_failed && GetTickCount64() >= slot->retry_wgc_at) {
             return true;
         }
     }
@@ -1803,7 +1383,7 @@ ID2D1Bitmap1* WindowUnderlaySource::Update(HWND owner, ID3D11Device* gpu, ID2D1D
             return nullptr;
         }
 
-        fps = fps >= 60u ? 60u : 30u;
+        fps = detail::UnderlayPacingGate::NormalizeRate(fps);
 
         if (impl_ && (impl_->gpu.Get() != gpu || impl_->caller_dc.Get() != dc ||
                       impl_->last_owner != owner || impl_->last_msg != message)) {
@@ -1859,32 +1439,13 @@ ID2D1Bitmap1* WindowUnderlaySource::Update(HWND owner, ID3D11Device* gpu, ID2D1D
             }
         }
 
-        p.SyncSlots(targets, owner_screen, moved_or_resized, owner, message, fps);
+        if (all_opaque_covered) p.SyncSlots(targets, owner_screen, moved_or_resized, owner, message, fps);
+        else p.slots.clear();
 
         const bool single_fast_candidate =
             (p.slots.size() == 1u && p.slots[0] && p.slots[0]->target.opaque_full && p.slots[0]->wgc_mode);
 
-        // Release wallpaper_bmp and cancel pending wallpaper decode immediately whenever
-        // underlying opaque window(s) cover 100% of Pulse (-31.9 MiB VRAM!). Preserve
-        // explicit PULSE_TEST_UNDERLAY_IMAGE override until covering slots deliver a frame.
-        const bool test_wall_override = HasTestWallpaperOverride();
-        bool all_slots_ready = !p.slots.empty();
-        for (const auto& slot : p.slots) {
-            if (!slot || !slot->has_frame) {
-                all_slots_ready = false;
-                break;
-            }
-        }
-        if (all_opaque_covered && (!test_wall_override || all_slots_ready)) {
-            if (p.wallpaper_bmp || p.wallpaper_job || !p.wallpaper_path.empty()) {
-                p.ReleaseWallpaper();
-            }
-        } else {
-            p.RefreshWallpaper(owner, message, !p.valid || p.wallpaper_path.empty());
-        }
-
-        bool any_frame_updated = p.wallpaper_dirty;
-        p.wallpaper_dirty = false;
+        bool any_frame_updated = false;
         for (auto& slot : p.slots) {
             if (!slot) continue;
             if (slot->wgc_mode) {
@@ -1894,11 +1455,20 @@ ID2D1Bitmap1* WindowUnderlaySource::Update(HWND owner, ID3D11Device* gpu, ID2D1D
                     // Static underlying window dragged past crop margin: re-trigger 1 fresh WGC frame.
                     slot->RetriggerStaticWgcFrameIfNeeded(gpu, owner_screen);
                 }
-            } else if (slot->wgc_failed) {
-                if (slot->PumpAsyncPrintWindow(p.comp_dc.Get(), owner, message)) {
-                    any_frame_updated = true;
-                }
             }
+        }
+
+        // A capture bitmap is usable only if it explains every pixel of the owner.
+        // Otherwise let DWM sample the actual desktop, including other Pulse HWNDs.
+        if (!all_opaque_covered || p.slots.empty() || std::any_of(p.slots.begin(), p.slots.end(),
+                [](const auto& slot) { return !slot || !slot->wgc_mode || !slot->has_frame || !slot->bitmap; })) {
+            p.last_owner_screen = owner_screen;
+            p.last_targets = std::move(targets);
+            p.valid = true;
+            p.active_output_bmp = nullptr;
+            p.composite_bmp.Reset();
+            p.comp_w = p.comp_h = 0;
+            return nullptr;
         }
 
         // Single-covering-window zero-composite GPU fast path:
@@ -1930,10 +1500,10 @@ ID2D1Bitmap1* WindowUnderlaySource::Update(HWND owner, ID3D11Device* gpu, ID2D1D
             }
         }
 
-        // Multi-window, wallpaper-exposed, PrintWindow-fallback, or DPI-scaled composite path.
+        // Fully covered multi-window or DPI-scaled WGC frames.
         if (layout_changed || any_frame_updated || !p.composite_bmp ||
             p.active_output_bmp != p.composite_bmp.Get()) {
-            if (!p.Composite(owner, owner_screen)) {
+            if (!p.Composite(owner_screen)) {
                 return nullptr;
             }
             p.active_output_bmp = p.composite_bmp.Get();

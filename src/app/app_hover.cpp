@@ -9,9 +9,15 @@ namespace pulse {
 namespace {
 constexpr UINT_PTR kPaneHoverTimer = 0x5048;
 constexpr wchar_t kPaneHoverTarget[] = L"Pulse.PaneHoverTarget";
+thread_local struct RowDispatch {
+    uint64_t generation = 0, recorded = 0;
+    HWND hwnd{};
+    POINT point{};
+    ui::HitTestResult hit{};
+} row_dispatch;
+
 void CancelPaneHover(HWND hwnd) {
-    KillTimer(hwnd, kPaneHoverTimer);
-    RemovePropW(hwnd, kPaneHoverTarget);
+    if (RemovePropW(hwnd, kPaneHoverTarget)) KillTimer(hwnd, kPaneHoverTimer);
 }
 int PaneHoverTarget(AppState& s, const ui::WindowViewModel& vm, const ui::HitTestResult& hit,
                     POINT point, WPARAM buttons) {
@@ -55,6 +61,21 @@ void CALLBACK ActivateHoveredPane(HWND hwnd, UINT, UINT_PTR, DWORD) {
     }
 }
 } // namespace
+void BeginPointerDispatch() noexcept { ++row_dispatch.generation; }
+void RememberCursorRow(HWND hwnd, POINT point, const ui::HitTestResult& hit) {
+    row_dispatch.hwnd = hwnd;
+    row_dispatch.point = point;
+    row_dispatch.hit = hit;
+    row_dispatch.recorded = row_dispatch.generation;
+}
+bool ConsumeCursorRow(HWND hwnd, POINT point, ui::HitTestResult& hit) {
+    if (row_dispatch.hwnd != hwnd || row_dispatch.recorded + 1 != row_dispatch.generation ||
+        point.x != row_dispatch.point.x || point.y != row_dispatch.point.y ||
+        GetCapture() || GetUpdateRect(hwnd, nullptr, FALSE)) return false;
+    row_dispatch.hwnd = nullptr;
+    hit = std::move(row_dispatch.hit);
+    return true;
+}
 void UpdatePaneHoverActivation(AppState& s, const ui::WindowViewModel& vm,
                                const ui::HitTestResult& hit, POINT point, WPARAM buttons) {
     const int target = PaneHoverTarget(s,vm,hit,point,buttons);

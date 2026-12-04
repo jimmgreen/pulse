@@ -115,8 +115,6 @@ HRESULT NativeMenuSurface::Present(ID2D1DeviceContext* dc, ID2D1Bitmap1* bitmap,
     if (!Ready() || !dc || !bitmap) return E_UNEXPECTED;
     if (fail_present_for_testing_) return E_FAIL;
     const auto size = bitmap->GetPixelSize();
-    if (!backdrop_ || !backdrop_->Update(size.width, size.height, radius)) return E_FAIL;
-    timing.Mark("backdrop_update");
     HRESULT hr = S_OK;
     if (size.width != width_ || size.height != height_) {
         buffer_.reset();
@@ -136,6 +134,8 @@ HRESULT NativeMenuSurface::Present(ID2D1DeviceContext* dc, ID2D1Bitmap1* bitmap,
     timing.Mark("resize_buffer");
     SetWindowPos(hwnd_, nullptr, origin.x, origin.y, static_cast<int>(width_), static_cast<int>(height_),
         SWP_NOZORDER | SWP_NOACTIVATE);
+    if (!backdrop_ || !backdrop_->Update(size.width, size.height, radius)) return E_FAIL;
+    timing.Mark("backdrop_update");
     ComPtr<ID2D1Image> previous;
     dc->GetTarget(&previous);
     float dpi_x = 96, dpi_y = 96;

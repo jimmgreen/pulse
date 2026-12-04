@@ -20,6 +20,9 @@ struct State {
     HWND target = nullptr;
     NotificationToast toast;
     Compositor compositor;
+    StandalonePopupPolicy policy;
+    StandalonePopupSurface glass;
+    bool dark = false;
     Theme theme{};
     float scale = 1;
     bool ready = false;
@@ -65,11 +68,25 @@ void Populate(HWND hwnd, State& s) {
 
 void Draw(HWND hwnd, State& s) {
     if (!s.ready) return;
-    if (!s.compositor.Dc() && !s.compositor.Recover()) return;
+    if (!s.compositor.Dc() || s.compositor.NeedsRecovery()) {
+        s.glass.session.reset();
+        if (!s.compositor.Recover()) return;
+    }
     auto* dc = s.compositor.Dc();
     dc->BeginDraw();
     dc->Clear(s.compositor.UsesTransparentComposition() ? D2D1::ColorF(0, 0) : s.theme.bg);
-    s.toast.Draw(s.compositor, s.theme, s.scale, IsHighContrast());
+    const bool hc = IsHighContrast();
+    if (hc) s.glass.session.reset();
+    s.toast.Draw(s.compositor, s.theme, s.scale, hc,
+        [&](const D2D1_RECT_F& card, float radius, Theme&, float opacity) {
+            if (opacity < 0.995f) return false; // keep the existing enter/exit fade
+            D2D1_MATRIX_3X2_F transform{};
+            dc->GetTransform(&transform);
+            const auto pixels = D2D1::RectF(card.left + transform._31, card.top + transform._32,
+                                             card.right + transform._31, card.bottom + transform._32);
+            bool light = s.dark;
+            return s.glass.Draw(s.policy, s.compositor, pixels, s.scale, radius, s.dark, light);
+        });
     if (SUCCEEDED(dc->EndDraw())) s.compositor.Present();
     const auto card = s.toast.Bounds();
     // Transparent margins must not intercept input from the application below.
@@ -160,7 +177,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
 }
 
 HWND ShowPickerSavedToast(HWND target, bool dark, D2D1_COLOR_F accent,
-    std::wstring title, std::wstring detail, std::vector<SnackAction> actions) {
+    std::wstring title, std::wstring detail, std::vector<SnackAction> actions, StandalonePopupPolicy glass) {
     if (!IsWindow(target) || GetWindowThreadProcessId(target, nullptr) != GetCurrentThreadId()) return nullptr;
     if (active_toast && IsWindow(active_toast)) DestroyWindow(active_toast);
     WNDCLASSW wc{};
@@ -171,6 +188,8 @@ HWND ShowPickerSavedToast(HWND target, bool dark, D2D1_COLOR_F accent,
     if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return nullptr;
     auto state = std::make_unique<State>();
     state->target = target;
+    state->policy = glass;
+    state->dark = dark;
     state->scale = static_cast<float>(compat::WindowDpi(target)) / 96.0f;
     state->theme = IsHighContrast() ? MakeHighContrastTheme() : MakeTheme(dark, accent);
     state->title = std::move(title);

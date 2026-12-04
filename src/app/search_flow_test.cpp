@@ -1,4 +1,11 @@
 #include "toolbar_tools.h"
+#include "../ui/in_frame_probe_sink.h"
+#include "../ui/picker_saved_toast.h"
+#include "../ui/color_picker.h"
+#include "../ui/tag_manager_panel.h"
+#include "../ui/quick_access_editor.h"
+#include <map>
+#include "../ui/glass_display_rate.h"
 #include "context_menu.h"
 #include "toolbar_view_order.h"
 #include "app_internal.h"
@@ -870,8 +877,12 @@ void CALLBACK DriveToolbarMenuDrag(HWND,UINT,UINT_PTR timer,DWORD) {
 }
 }
 #include "glass_flyout_probe.h"
+#include "standalone_glass_probe.h"
+#include "live_flyout_probe.h"
 
 int RunToolbarInteractionTest(AppState& s, const wchar_t* output) {
+    if (GetEnvironmentVariableW(L"PULSE_TEST_STANDALONE_GLASS", nullptr, 0)) return RunStandaloneGlassProbe(s, output);
+    if (GetEnvironmentVariableW(L"PULSE_TEST_LIVE_FLYOUT", nullptr, 0)) return RunLiveFlyoutProbe(s, output);
     if (GetEnvironmentVariableW(L"PULSE_TEST_GLASS_HISTORY_FOCUS", nullptr, 0)) return RunGlassHistoryFocusTest(s, output);
     std::ofstream log{std::filesystem::path(output)}; int failures=0;
     auto check=[&](bool ok,const char* what){log<<(ok?"[PASS] ":"[FAIL] ")<<what<<std::endl;if(!ok)++failures;};

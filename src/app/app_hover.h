@@ -12,6 +12,12 @@ struct HoverPointerApi {
     HWND (WINAPI* capture)() = GetCapture;
 };
 
+// WM_SETCURSOR precedes the client mouse move. Only a plain single-pane row hit
+// can transfer to the immediately following dispatch; never retain a view model.
+void BeginPointerDispatch() noexcept;
+void RememberCursorRow(HWND hwnd, POINT point, const ui::HitTestResult& hit);
+bool ConsumeCursorRow(HWND hwnd, POINT point, ui::HitTestResult& hit);
+
 void UpdatePaneHoverActivation(AppState& s, const ui::WindowViewModel& vm,
                                const ui::HitTestResult& hit, POINT point, WPARAM buttons);
 

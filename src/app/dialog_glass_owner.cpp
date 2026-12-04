@@ -5,6 +5,8 @@
 #include "../ui/dialog_glass_link.h"
 #ifdef PULSE_WINDOW_GLASS
 #include "../ui/menu_flyout_glass.h"
+#include "standalone_popup_glass.h"
+#include "../ui/main_live_glass.h"
 #include "local_menu_glass.h"
 #endif
 
@@ -13,28 +15,51 @@ void RegisterDialogGlassOwner(AppState& s) {
 #ifdef PULSE_WINDOW_GLASS
     using namespace ui::dialog_glass;
     RegisterOwnerMenuOptics();
+    RegisterStandalonePopupGlass();
     struct OpticalSession final : Session {
         AppState& state;
         HWND window;
         ui::MenuFlyoutGlass material;
+        ui::MainLiveGlass native;
+        ui::Compositor* attached = nullptr;
+        bool complete = false;
+        void Detach() {
+            if (attached) native.Detach(*attached);
+            attached = nullptr;
+        }
+        bool CompleteFrame() const override { return complete; }
         explicit OpticalSession(AppState& owner, HWND popup) : state(owner), window(popup) {
             state.compositor.TrackFlyoutFrames(true);
             state.uiDirty = true;
             InvalidateRect(state.hwnd, nullptr, FALSE);
         }
-        ~OpticalSession() override { state.compositor.TrackFlyoutFrames(false); }
+        ~OpticalSession() override { Detach(); state.compositor.TrackFlyoutFrames(false); }
         bool Draw(ui::Compositor& dst, const D2D1_RECT_F& area, float scale, bool dark, bool& light) override {
+            const auto settings = EffectiveWindowGlass(state.appPrefs);
             POINT origin{}, popup{};
-            RECT screen{};
-            GetClientRect(window, &screen);
+            RECT screen{static_cast<LONG>(std::floor(area.left)), static_cast<LONG>(std::floor(area.top)),
+                        static_cast<LONG>(std::ceil(area.right)), static_cast<LONG>(std::ceil(area.bottom))};
             MapWindowPoints(window, nullptr, reinterpret_cast<POINT*>(&screen), 2);
-            if (!state.renderer.HasFlyoutBackdropPixels() || ui::Compositor::FrameSourceUnder(window, screen) != &state.compositor ||
-                !ClientToScreen(state.hwnd, &origin) || !ClientToScreen(window, &popup)) return false;
-            auto* dc = dst.Dc();
-            const bool ok = material.Draw(dc, state.compositor.GlassSourceDevice(), state.compositor.FrameCopy(),
-                state.compositor.FrameCopySerial(), origin, popup, area, radius_px >= 0 ? radius_px : 8*scale, scale, dark, EffectiveWindowGlass(state.appPrefs), light);
-            if (ok && material.NeedsSettle()) InvalidateRect(window, nullptr, FALSE);
-            return ok;
+            complete = state.renderer.HasFlyoutBackdropPixels() &&
+                ui::Compositor::FrameSourceUnder(window, screen) == &state.compositor &&
+                ClientToScreen(state.hwnd, &origin) && ClientToScreen(window, &popup) &&
+                material.Draw(dst.Dc(), state.compositor.GlassSourceDevice(), state.compositor.FrameCopy(),
+                    state.compositor.FrameCopySerial(), origin, popup, area,
+                    radius_px >= 0 ? radius_px : 8*scale, scale, dark, settings, light);
+            if (complete) {
+                Detach();
+                if (material.NeedsSettle()) InvalidateRect(window, nullptr, FALSE);
+                return true;
+            }
+            // A WUC backdrop is absent from the owner swapchain. Attach directly
+            // to the popup so DWM, not a stale snapshot, samples the z-ordered scene.
+            if (dst.Hwnd() != window || !settings.rate || ui::MainLiveGlass::IsBatteryStatic(settings.battery)) {
+                Detach();
+                return false;
+            }
+            light = dark;
+            attached = &dst;
+            return native.Update(dst, settings, scale, dark, &area, radius_px >= 0 ? radius_px : 8*scale);
         }
     };
     hosts[s.hwnd] = {&s, [](void* context) {
@@ -54,8 +79,10 @@ void RegisterDialogGlassOwner(AppState& s) {
         return Policy::Optical;
     }, [](void* context, HWND popup) -> std::unique_ptr<Session> {
         auto& app = *static_cast<AppState*>(context);
-        if (!app.renderer.HasFlyoutBackdropPixels()) return {};
         return std::make_unique<OpticalSession>(app, popup);
+    }, [](void* context) {
+        const auto settings = EffectiveWindowGlass(static_cast<AppState*>(context)->appPrefs);
+        return settings.rate != 0 && !ui::MainLiveGlass::IsBatteryStatic(settings.battery);
     }};
 #else
     (void)s;

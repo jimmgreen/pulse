@@ -1080,13 +1080,12 @@ void MainRenderer::DrawTrayCompareCard(const WindowViewModel& vm, const Theme& t
     const TrayDeckView& d = vm.tray_deck;
     if (!d.cmp_shown || !compositor_ || !compositor_->Dc() || tray_panel_rc_.bottom <= tray_panel_rc_.top) return;
     ID2D1DeviceContext* dc = compositor_->Dc();
-    const bool dark = ThemeIsDark(theme);
-    const ShelfPalette p = MakeShelfPalette(dark, IsHighContrast(), theme, painter_.GlassMode());
+    bool dark = ThemeIsDark(theme);
     const float s = scale_;
     D2D1_SIZE_F target = dc->GetSize();
     const TrayCardGeom g = TrayCompareCardGeometry(tray_panel_rc_, s, target.width);
     ComPtr<ID2D1SolidColorBrush> br;
-    dc->CreateSolidColorBrush(p.text, &br);
+    dc->CreateSolidColorBrush(theme.text, &br);
     if (!br.get()) return;
     auto B = [&](const D2D1_COLOR_F& c) { br->SetColor(c); return br.get(); };
     auto fill = [&](const D2D1_RECT_F& r, float radius, const D2D1_COLOR_F& c) {
@@ -1113,15 +1112,19 @@ void MainRenderer::DrawTrayCompareCard(const WindowViewModel& vm, const Theme& t
         fill(D2D1::RectF(g.box.left - grow + 10.0f * s, g.box.top - grow + 24.0f * s, g.box.right + grow - 10.0f * s,
                          g.box.bottom + grow + 24.0f * s), r + grow, Rgba(0x000000, (dark ? 0.11f : 0.04f)));
     }
-    fill(g.box, r, dark ? Rgba(0x1D222E) : Rgba(0xFFFFFF));
+    auto surface = theme;
+    const bool optical = DrawInFrameFlyout(g.box, r, surface);
+    if (optical) dark = ThemeIsDark(surface);
+    else fill(g.box, r, IsHighContrast() ? theme.surface_flyout : (dark ? Rgba(0x1D222E) : Rgba(0xFFFFFF)));
+    const ShelfPalette p = MakeShelfPalette(dark, IsHighContrast(), surface, optical || painter_.GlassMode());
     dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(g.box.left + 0.5f, g.box.top + 0.5f, g.box.right - 0.5f,
         g.box.bottom - 0.5f), r, r), B(dark ? Rgba(0xFFFFFF, 0.08f) : Rgba(0x000000, 0.10f)), 1.0f);
     const TrayCompareView& cv = d.compare;
     ShelfText(compositor_, ShelfFormat(0), B(p.strong), L"\u21C4 " + l10n::Get(StringId::TrayCompareTwo), g.title);
     if (hot(TrayShelfHit::CardClose)) fill(g.close, 6.0f * s, p.ib_hot);
     DrawShelfIcon(dc, B(p.sub), ShelfIcon::Close, g.close, 14.0f * s);
-    const D2D1_COLOR_F key = dark ? Rgba(0x7D869E) : p.faint;
-    const D2D1_COLOR_F val = dark ? Rgba(0xDFE3F0) : p.text;
+    const D2D1_COLOR_F key = optical || IsHighContrast() ? p.sub : dark ? Rgba(0x7D869E) : p.faint;
+    const D2D1_COLOR_F val = optical || IsHighContrast() ? p.text : dark ? Rgba(0xDFE3F0) : p.text;
     const D2D1_COLOR_F newer = dark ? Rgba(0x7EE0A8) : Rgba(0x1F9D57);
     const D2D1_COLOR_F diff = dark ? Rgba(0xFFCF8A) : Rgba(0xB8730E);
     auto cell = [&](int row, int col) {

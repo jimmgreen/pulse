@@ -13,15 +13,26 @@ namespace detail {
 
 // QPC-microsecond frame-pacing state machine shared by WindowUnderlaySource's
 // WGC FrameArrived callback and PumpWgcFrame consumer:
-//   - 2ms VSync headroom (60Hz -> 14000us, 30Hz -> 30000us), zero GetTickCount64 quantization
+//   - Display-relative microsecond vsync headroom; no integer-millisecond quantization.
 //   - Clears `posted` BEFORE any consumer pacing check (eliminates 250ms posted deadlock)
 //   - Tracks `deferred_frame` so throttled tail frames wake at the next QPC beat
 struct UnderlayPacingGate {
-    static constexpr int64_t IntervalUs(unsigned fps) noexcept {
-        return (fps >= 60u) ? 14000LL : 30000LL;
+    static constexpr unsigned NormalizeRate(unsigned hz) noexcept {
+        return hz < 1 ? 1 : hz > 1000 ? 1000 : hz;
     }
-    static constexpr int64_t WgcMinUpdateIntervalUs(unsigned fps) noexcept {
-        return (fps >= 60u) ? 13500LL : 29500LL;
+    static constexpr int64_t PeriodUs(unsigned hz) noexcept {
+        return 1000000LL / NormalizeRate(hz);
+    }
+    static constexpr int64_t IntervalUs(unsigned hz) noexcept {
+        const int64_t period = PeriodUs(hz);
+        // Leave proportional vsync jitter headroom. A fixed 2ms margin would
+        // become an entire frame on a 500Hz display.
+        const int64_t headroom = period * 4 / 25;
+        return period - (headroom < 3333 ? headroom : 3333);
+    }
+    static constexpr int64_t WgcMinUpdateIntervalUs(unsigned hz) noexcept {
+        const int64_t lead = PeriodUs(hz) / 24;
+        return IntervalUs(hz) - (lead < 500 ? lead : 500);
     }
 
     enum class ArriveAction {
@@ -76,7 +87,7 @@ struct UnderlayPacingGate {
         out_defer_us = 0;
         posted.store(false, std::memory_order_release);
         const int64_t interval_us = IntervalUs(fps.load(std::memory_order_relaxed));
-        const int64_t consume_min_us = interval_us - 2000LL;
+        const int64_t consume_min_us = interval_us - (interval_us / 7 < 2000 ? interval_us / 7 : 2000);
         if (has_frame && last_copy_us != 0 && now_us >= last_copy_us &&
             (now_us - last_copy_us) < consume_min_us) {
             if (has_pending_frame) {
@@ -102,9 +113,7 @@ struct UnderlayPacingGate {
 
 } // namespace detail
 
-// Captures and composites the live desktop backdrop beneath Pulse (desktop wallpaper
-// base + up to 3 visible overlapping windows in Z-order via WGC with PrintWindow
-// fallback). Never uses WDA_EXCLUDEFROMCAPTURE so Pulse stays visible in screenshots.
+// Supplies verified full WGC coverage. Uncovered / unavailable sources belong to DWM.
 class WindowUnderlaySource {
 public:
     WindowUnderlaySource();

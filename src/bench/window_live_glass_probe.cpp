@@ -53,7 +53,9 @@ COLORREF Sample(int x, int y) {
     return c;
 }
 }
+#include "window_live_glass_private_probe.h"
 int main(int argc,char** argv) {
+    if (argc == 2 && !strcmp(argv[1], "--private-cadence")) return PrivateCadence();
     if (FAILED(RoInitialize(RO_INIT_SINGLETHREADED))) return 2;
     SetProcessDPIAware();
     WNDCLASSW cls{};

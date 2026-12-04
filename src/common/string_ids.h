@@ -6919,5 +6919,6 @@
 #define IDS_STARTUP_DIALOGS_DOWNLOADING                                                  8323
 #define IDS_STARTUP_DIALOGS_INSTALLING                                                   8324
 #define IDS_STARTUP_DIALOGS_REMOVING                                                     8325
+#define IDS_GLASS_RATE_AUTO                                                              8326
 
 #endif  // PULSE_STRING_IDS_H

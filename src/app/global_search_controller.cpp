@@ -372,6 +372,8 @@ void SendDialogJumpContext(AppState& s) {
     if (const auto* tab = ActiveTab(*window); tab && !fs::IsVirtualPath(tab->current_path))
         context.current = tab->current_path;
     context.dark = window->darkMode;
+    if (ui::WindowEffectFromId(window->appPrefs.window_effect) == ui::WindowEffect::LiquidGlass)
+        context.glass = {window->appPrefs.window_glass, ui::standalone_popup_factory};
     context.accent = window->accentColor;
     context.pinyin = window->appPrefs.search_pinyin;
     context.index = window->appPrefs.search_enabled;

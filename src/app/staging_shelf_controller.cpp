@@ -5,6 +5,7 @@
 #include "app_ops_ui.h"
 #include "drag_shake_watcher.h"
 #include "shelf_snippets.h"
+#include "theme_packs.h"
 #include "../common/windows_compat.h"
 #include "../ui/drag_drop.h"
 #include "../ui/confirm_dialog.h"
@@ -383,8 +384,9 @@ private:
     }
 
     void Appearance(AppState& s) {
-        window_.SetAppearance(s.darkMode, ui::WindowEffectFromId(s.appPrefs.window_effect),
-                              s.accentColor, s.appPrefs.shelf_view_grid, s.appPrefs.wallpaper_look);
+        window_.SetAppearance(s.darkMode, s.safeMode || s.shot_high_contrast ? ui::WindowEffect::None : EffectiveWindowEffect(s.appPrefs),
+                              s.accentColor, s.appPrefs.shelf_view_grid, s.appPrefs.wallpaper_look,
+                              s.hwnd, EffectiveWindowGlass(s.appPrefs));
     }
 
     void UpdateWatcher() {

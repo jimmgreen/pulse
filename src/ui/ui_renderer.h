@@ -1057,6 +1057,7 @@ public:
     void TrimGlassCaches() noexcept;
     void OnMinimize(HWND hwnd);
     void ReleaseFgCache() noexcept;
+    void FinishFlyoutMaterials();
     bool DrawInFrameFlyout(const D2D1_RECT_F& card, float radius, Theme& theme, float opacity = 1.0f);
     bool HasFlyoutBackdropPixels() const noexcept { return flyout_backdrop_pixels_; }
     bool HasFgCache() const noexcept { return fg_cache_bmp_.get() != nullptr; }
@@ -1500,6 +1501,7 @@ private:
     WindowGlassLumaGrid glass_luma_grid_;
     bool glass_backdrop_active_ = false;
     bool flyout_backdrop_pixels_ = false;
+    bool flyout_native_backdrop_ = false;
     bool last_settings_open_ = false;
     bool window_dragging_ = false;
     bool underlay_only_frame_ = false;

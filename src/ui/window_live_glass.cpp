@@ -1,4 +1,5 @@
 #include "window_live_glass.h"
+#include "window_glass_pointer.h"
 #include "window_material.h"
 #include "window_glass_tint.h"
 #include "../common/os_version.h"
@@ -23,6 +24,33 @@ using namespace winrt;
 using namespace winrt::Windows::UI::Composition;
 using namespace winrt::Windows::Graphics::Effects;
 namespace abi = ABI::Windows::Graphics::Effects;
+
+// WUC graphs are UI-apartment-bound. Only active native pointer lenses are
+// linked here; dispatch needs neither a USER32 call nor a heap allocation.
+struct PointerBinding {
+    static inline thread_local PointerBinding* first = nullptr;
+    HWND hwnd{};
+    WindowLiveGlass* lens{};
+    PointerBinding* next{};
+    static PointerBinding* Find(HWND window) noexcept {
+        for (auto* b = first; b; b = b->next) if (b->hwnd == window) return b;
+        return nullptr;
+    }
+    void Clear() noexcept {
+        if (!hwnd) return;
+        auto** pos = &first;
+        while (*pos && *pos != this) pos = &(*pos)->next;
+        if (*pos == this) *pos = next;
+        hwnd = nullptr; lens = nullptr; next = nullptr;
+    }
+    void Bind(HWND window, WindowLiveGlass* owner) noexcept {
+        if (hwnd == window && lens == owner) return;
+        Clear();
+        if (auto* old = Find(window)) old->Clear();
+        hwnd = window; lens = owner; next = first; first = this;
+    }
+    ~PointerBinding() { Clear(); }
+};
 
 // Each narrow edge band samples its own offset from the live DWM input.
 // Unlike D2D DisplacementMap, GaussianBlur / Saturation / AffineTransform2D are
@@ -126,11 +154,19 @@ struct WindowLiveGlass::Impl {
     winrt::Windows::UI::Composition::Compositor compositor{nullptr};
     Desktop::DesktopWindowTarget target{nullptr};
     CompositionBrush behind{nullptr};
+    ContainerVisual lens{nullptr}, overlay_host{nullptr};
+    std::vector<WindowGlassOverlay> overlays;
+    std::vector<SpriteVisual> optical_sprites;
     IDXGISwapChain* foreground{};
     CompositionSurfaceBrush foreground_brush{nullptr};
     struct Highlight { SpriteVisual visual; float nx, ny, strength; };
     std::vector<Highlight> highlights;
+    CompositionPropertySet pointer_properties{nullptr};
+    PointerBinding pointer_binding;
+    float last_x{}, last_y{};
+    bool has_pointer{};
     ~Impl() {
+        pointer_binding.Clear();
         if (target) { try { target.Root(nullptr); } catch (...) {} }
         if (changed && IsWindow(hwnd))
             DwmSetWindowAttribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &previous, sizeof(previous));
@@ -144,8 +180,10 @@ bool WindowLiveGlass::Dispersing() const noexcept { return impl_ && impl_->chrom
 bool WindowLiveGlass::CenterSamplesBackdrop() const noexcept {
     if (!impl_) return false;
     try {
-        const float x=impl_->width*.5f, y=impl_->height*.5f;
-        for (const auto& v: impl_->target.Root().as<ContainerVisual>().Children()) {
+        if (!impl_->lens) return false;
+        const auto bounds=impl_->lens.Size();
+        const float x=bounds.x*.5f, y=bounds.y*.5f;
+        for (const auto& v: impl_->lens.Children()) {
             if (v.Comment()!=L"BackdropSample") continue;
             const auto o=v.Offset(); const auto size=v.Size();
             if (x>=o.x && x<o.x+size.x && y>=o.y && y<o.y+size.y) return true;
@@ -153,13 +191,75 @@ bool WindowLiveGlass::CenterSamplesBackdrop() const noexcept {
     } catch (...) { return true; }
     return false;
 }
-void WindowLiveGlass::SetPointer(float x, float y) noexcept {
-    if (!impl_ || impl_->highlights.empty()) return;
+bool WindowLiveGlass::SetOverlays(std::span<const WindowGlassOverlay> cards) noexcept {
+    if (!impl_ || !impl_->overlay_host || !impl_->lens) return false;
+    auto& p = *impl_;
+    if (std::equal(cards.begin(), cards.end(), p.overlays.begin(), p.overlays.end())) return true;
     try {
-        x -= impl_->width*.5f; y -= impl_->height*.5f;
-        const float length = std::max(std::hypot(x,y),1.f);
-        for (const auto& h : impl_->highlights) h.visual.Opacity(std::clamp((h.nx*x+h.ny*y)/length,0.f,1.f));
-    } catch (...) {}
+        auto group = p.compositor.CreateContainerVisual();
+        const auto extent = p.lens.Size();
+        for (const auto& card : cards) {
+            const float w = card.right - card.left, h = card.bottom - card.top;
+            if (w < 1 || h < 1 || card.opacity <= 0) continue;
+            auto lens = p.compositor.CreateContainerVisual();
+            lens.Offset({card.left, card.top, 0});
+            lens.Size({w, h});
+            lens.Opacity(std::clamp(card.opacity, 0.f, 1.f));
+            auto shape = p.compositor.CreateRoundedRectangleGeometry();
+            shape.Size({w, h});
+            const float radius = std::clamp(card.radius, 0.f, std::min(w, h) * .5f);
+            shape.CornerRadius({radius, radius});
+            lens.Clip(p.compositor.CreateGeometricClip(shape));
+            // Reuse the compiled HostBackdrop + blur + shifted spectral brushes.
+            // Preserve their thickness in pixels, including right/bottom anchoring.
+            for (const auto& model : p.optical_sprites) {
+                auto pos = model.Offset();
+                auto size = model.Size();
+                if (size.x > extent.x * .5f) size.x += w - extent.x;
+                else if (pos.x >= extent.x * .5f) pos.x += w - extent.x;
+                if (size.y > extent.y * .5f) size.y += h - extent.y;
+                else if (pos.y >= extent.y * .5f) pos.y += h - extent.y;
+                if (size.x <= 0 || size.y <= 0) continue;
+                auto sprite = p.compositor.CreateSpriteVisual();
+                sprite.Size(size); sprite.Offset(pos);
+                sprite.Brush(model.Brush()); sprite.Opacity(model.Opacity());
+                lens.Children().InsertAtTop(sprite);
+            }
+            group.Children().InsertAtTop(lens);
+        }
+        p.overlay_host.Children().RemoveAll();
+        p.overlay_host.Children().InsertAtTop(group);
+        p.overlays.assign(cards.begin(), cards.end());
+        return true;
+    } catch (...) {
+        p.overlays.clear();
+        try { p.overlay_host.Children().RemoveAll(); } catch (...) {}
+        return false;
+    }
+}
+bool UpdateWindowGlassPointer(HWND hwnd, POINT client) noexcept {
+    const auto* binding = PointerBinding::Find(hwnd);
+    return binding && binding->lens->SetPointer(static_cast<float>(client.x), static_cast<float>(client.y));
+}
+bool WindowLiveGlass::SetPointer(float x, float y) noexcept {
+    if (!impl_ || impl_->highlights.empty()) return false;
+    auto& p = *impl_;
+    if (p.has_pointer && x == p.last_x && y == p.last_y) return false;
+    try {
+        const float dx = x - (p.width + p.options.inset_left - p.options.inset_right) * .5f;
+        const float dy = y - (p.height + p.options.inset_top - p.options.inset_bottom) * .5f;
+        const float length = std::max(std::hypot(dx, dy), 1.f);
+        if (p.pointer_properties) {
+            p.pointer_properties.InsertVector2(L"Direction", {dx / length, dy / length});
+        } else {
+            for (const auto& h : p.highlights)
+                h.visual.Opacity(std::clamp((h.nx * dx + h.ny * dy) / length, 0.f, 1.f));
+        }
+        p.last_x = x;
+        p.last_y = y;
+        p.has_pointer = true;
+        return true;
+    } catch (...) { return false; }
 }
 bool WindowLiveGlass::Apply(HWND hwnd, const WindowLiveGlassOptions& options, bool dark, IDXGISwapChain* foreground) noexcept {
     try {
@@ -207,13 +307,29 @@ bool WindowLiveGlass::Apply(HWND hwnd, const WindowLiveGlassOptions& options, bo
         }
         auto& p = *impl_;
         if (p.width == r.right && p.height == r.bottom && p.options == options && p.dark == dark) return true;
+        const float w = r.right - options.inset_left - options.inset_right;
+        const float h = r.bottom - options.inset_top - options.inset_bottom;
+        if (w <= 0 || h <= 0) return false;
+        auto scene = p.compositor.CreateContainerVisual();
         auto root = p.compositor.CreateContainerVisual();
-        const float w = static_cast<float>(r.right), h = static_cast<float>(r.bottom);
+        root.Offset({options.inset_left, options.inset_top, 0});
+        root.Size({w, h});
+        const float radius = std::clamp(options.corner_radius_px, 0.f, std::min(w, h) * .5f);
+        if (radius > 0) {
+            auto geometry = p.compositor.CreateRoundedRectangleGeometry();
+            geometry.Size({w, h});
+            geometry.CornerRadius({radius, radius});
+            root.Clip(p.compositor.CreateGeometricClip(geometry));
+        }
+        scene.Children().InsertAtTop(root);
+        std::vector<SpriteVisual> optical_sprites;
+        bool collecting_optics = true;
         auto rect = [&](float x, float y, float width, float height, const CompositionBrush& brush) {
             if (width <= 0 || height <= 0) return SpriteVisual{nullptr};
             auto v = p.compositor.CreateSpriteVisual();
             v.Offset({x,y,0}); v.Size({width,height}); v.Brush(brush);
             root.Children().InsertAtTop(v);
+            if (collecting_optics) optical_sprites.push_back(v);
             return v;
         };
         std::vector<Impl::Highlight> highlights;
@@ -297,6 +413,7 @@ bool WindowLiveGlass::Apply(HWND hwnd, const WindowLiveGlassOptions& options, bo
         } catch (const hresult_error& e) {
             LogWindowMaterial("window glass affine effect unavailable hr=%08lX",static_cast<unsigned long>(e.code().value));
             root.Children().RemoveAll();
+            optical_sprites.clear();
             if (center_brush) rect(0,0,w,h,center_brush).Comment(L"BackdropSample");
             shifted = false; highlights.clear();
         }
@@ -313,9 +430,42 @@ bool WindowLiveGlass::Apply(HWND hwnd, const WindowLiveGlassOptions& options, bo
             rect(0, h - 1.f, w, 1.f, sub_brush);
             rect(w - 1.f, 1.f, 1.f, h - 2.f, sub_brush);
         }
-        if (p.foreground_brush) rect(0,0,w,h,p.foreground_brush);
-        p.target.Root(root);
+        // The lens is clipped, not the foreground's text, shadow or child controls.
+        collecting_optics = false;
+        p.optical_sprites = std::move(optical_sprites);
+        p.lens = root;
+        p.overlay_host = p.compositor.CreateContainerVisual();
+        scene.Children().InsertAtTop(p.overlay_host);
+        p.overlays.clear();
+        if (p.foreground_brush) {
+            root = scene;
+            rect(0, 0, static_cast<float>(r.right), static_cast<float>(r.bottom), p.foreground_brush);
+        }
+        // All four bezel directions share one live composition property. Moving
+        // a pointer thus costs one property write, not a foreground Present or
+        // a cross-API opacity write for every strip of every band.
+        CompositionPropertySet pointer_properties{nullptr};
+        if (!highlights.empty()) {
+            try {
+                pointer_properties = p.compositor.CreatePropertySet();
+                pointer_properties.InsertVector2(L"Direction", {std::cos(angle), std::sin(angle)});
+                for (const auto& h : highlights) {
+                    auto expr = p.compositor.CreateExpressionAnimation(L"Clamp(Dot(pointer.Direction, axis), 0.0, 1.0)");
+                    expr.SetReferenceParameter(L"pointer", pointer_properties);
+                    expr.SetVector2Parameter(L"axis", {h.nx, h.ny});
+                    h.visual.StartAnimation(L"Opacity", expr);
+                }
+            } catch (const hresult_error&) {
+                for (const auto& h : highlights) h.visual.StopAnimation(L"Opacity");
+                pointer_properties = nullptr;
+            }
+        }
+        p.target.Root(scene);
         p.highlights = std::move(highlights);
+        p.pointer_properties = std::move(pointer_properties);
+        p.has_pointer = false;
+        if (p.highlights.empty()) p.pointer_binding.Clear();
+        else p.pointer_binding.Bind(hwnd, this);
         p.width=r.right; p.height=r.bottom; p.dark=dark; p.options=options; p.refracting=shifted;
         p.chromatic=shifted && chromatic;
         return true;

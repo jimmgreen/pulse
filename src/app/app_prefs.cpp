@@ -643,6 +643,7 @@ std::wstring AppPrefs::ToJson() const {
         out += std::to_wstring(g.preset);
         out += L",\n  \"window_glass_rate\":";
         out += std::to_wstring(g.rate);
+        out += L",\n  \"window_glass_rate_mode_version\":1";
         out += L",\n  \"window_glass_opacity\":";
         out += std::to_wstring(g.opacity);
         out += L",\n  \"window_glass_thickness\":";
@@ -1004,7 +1005,8 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     {
         ui::WindowGlassSettings g;
         g.ApplyPreset(pulse::json::ExtractInt(json, L"window_glass_preset", g.preset));
-        g.rate = pulse::json::ExtractInt(json, L"window_glass_rate", g.rate);
+        g.rate = ui::WindowGlassSettings::LoadRate(pulse::json::ExtractInt(json, L"window_glass_rate", g.rate),
+            pulse::json::ExtractInt(json, L"window_glass_rate_mode_version", 0) >= 1);
         g.opacity = pulse::json::ExtractInt(json, L"window_glass_opacity", g.opacity);
         g.thickness = pulse::json::ExtractInt(json, L"window_glass_thickness", g.thickness);
         g.dispersion = pulse::json::ExtractInt(json, L"window_glass_dispersion", g.dispersion);

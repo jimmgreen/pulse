@@ -1,6 +1,7 @@
 #ifdef PULSE_WINDOW_GLASS
 #include "window_glass_plate.h"
 #include "in_frame_flyout_glass.h"
+#include "in_frame_probe_sink.h"
 #include "main_live_glass.h"
 #include "window_underlay_source.h"
 #include "window_refracted_underlay.h"
@@ -18,6 +19,7 @@
 #include "operation_flight.h"
 #include "drag_drop.h"
 #include "ui_renderer.h"
+#include "glass_display_rate.h"
 #include "window_glass_theme.h"
 #include "sidebar_collapse_motion.h"
 #include "window_action_icon.h"
@@ -270,7 +272,7 @@ bool MainRenderer::TryRenderUnderlayFastPath(const D2D1_RECT_F& rect, bool dark,
     RECT source_screen{};
     ID2D1Bitmap1* sharp = underlay_source_->Update(
         hwnd, compositor_->GlassSourceDevice(), dc, kWindowUnderlayFrame,
-        static_cast<unsigned>(norm.rate), true, source_screen);
+        GlassDisplayRate(hwnd, norm.rate), true, source_screen);
     POINT origin{};
     if (!sharp || !ClientToScreen(hwnd, &origin)) {
         fg_cache_valid_ = false;
@@ -338,6 +340,9 @@ bool MainRenderer::DrawLiquidGlassStyleThumb(const D2D1_RECT_F& preview, int pre
 }
 
 void MainRenderer::SetCompositor(Compositor* comp) {
+    ai_panel_.SetFlyoutPainter([this](const D2D1_RECT_F& r, float radius, Theme& ink, float opacity) {
+        return DrawInFrameFlyout(r, radius, ink, opacity);
+    });
     brGlassTextShadow_.reset();
     paneHeaderStroke_.reset();
     link_arrow_geometry_.reset();
@@ -1362,11 +1367,18 @@ int MainRenderer::AddressSuggestionAt(float w, size_t count, float x, float y) c
     return row >= 0 && row < static_cast<int>(count) ? row : -2;  // -2: the card's padding
 }
 
+void MainRenderer::FinishFlyoutMaterials() {
+#ifdef PULSE_WINDOW_GLASS
+    if (live_glass_) live_glass_->FinishOverlays();
+#endif
+}
+
 bool MainRenderer::DrawInFrameFlyout(const D2D1_RECT_F& card, float radius, Theme& theme, float opacity) {
 #ifdef PULSE_WINDOW_GLASS
     // Post-scene hover cards and notifications share the same target before Present.
     // The scene's painter glass flag has already been restored at that point.
-    if (!flyout_backdrop_pixels_ || !flyout_settings_.menus || !compositor_) return false;
+    const bool native = flyout_native_backdrop_ && live_glass_ && live_glass_->Attached();
+    if ((!flyout_backdrop_pixels_ && !native) || !flyout_settings_.menus || !compositor_) return false;
     // Popup policy reads Windows preferences and battery status; never poll those on every video frame.
     static thread_local ULONGLONG policy_due = 0;
     static thread_local bool allows_material = false;
@@ -1382,9 +1394,12 @@ bool MainRenderer::DrawInFrameFlyout(const D2D1_RECT_F& card, float radius, Them
     if (!target.get() || target.get() == fg_cache_bmp_.get()) return false;
     if (!in_frame_flyout_) in_frame_flyout_ = std::make_shared<InFrameFlyoutGlass>();
     bool light = ThemeIsDark(theme);
+    WindowGlassOverlay lens{};
     if (!in_frame_flyout_->Draw(dc, compositor_->GlassSourceDevice(), card, radius, scale_,
-                                light, flyout_settings_, light, opacity)) return false;
+                                light, flyout_settings_, light, opacity, native ? &lens : nullptr)) return false;
+    if (native) live_glass_->AddOverlay({lens.left, lens.top, lens.right, lens.bottom}, lens.radius, lens.opacity);
     auto metrics = glass_luma_grid_.SampleZonePx(card, frame_rect_, light, GlassZoneId::FloatingPill);
+    if (flyout_probe::painted) flyout_probe::painted(card);
     metrics.light_ink = light;
     theme = MakeGlassZoneTheme(theme, metrics, true, GlassZoneRole::SidebarCard);
     return true;
@@ -2118,6 +2133,10 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     frame_rect_ = rect;
     glass_backdrop_active_ = false;
     flyout_backdrop_pixels_ = false;
+    flyout_native_backdrop_ = false;
+#ifdef PULSE_WINDOW_GLASS
+    if (live_glass_) live_glass_->BeginOverlays();
+#endif
     flyout_settings_ = vm.window_glass;
     flyout_settings_.menus = flyout_settings_.menus && !vm.safe_mode;
     if (vm.window_effect != WindowEffect::LiquidGlass) in_frame_flyout_.reset();
@@ -2342,7 +2361,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         RECT source_screen{};
         auto* sharp = visible && underlay_source_ ? underlay_source_->Update(hwnd,
             compositor_->GlassSourceDevice(), dc, kWindowUnderlayFrame,
-            static_cast<unsigned>(vm.window_glass.rate), true, source_screen) : nullptr;
+            GlassDisplayRate(hwnd, vm.window_glass.rate), true, source_screen) : nullptr;
         POINT origin{};
         bool native_optics = false;
         if (sharp && ClientToScreen(hwnd, &origin)) {
@@ -2441,6 +2460,9 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         glass_backdrop_active_ = true;
         // A WUC HostBackdrop is composed behind this bitmap, not captured in it.
         flyout_backdrop_pixels_ = !embedded_ && (!realtime || (sharp_native_optics && sharp_full_coverage));
+        // Unlike the painter's temporary glass flag, late hover / notification overlays
+        // use this binding after Render() and before the swapchain is presented.
+        flyout_native_backdrop_ = !flyout_backdrop_pixels_ && !embedded_ && live_glass_ && live_glass_->Attached();
     }
 #endif
     if (!backdrop_drawn && !vm.backdrop_enabled) {
@@ -2510,11 +2532,11 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                !vm.tray_deck.zipping && !vm.tray_deck.cmp_shown &&
                vm.tray_deck.prev_stage < 0 && !vm.tray_deck.comparing &&
                vm.tray_deck.puffs.empty() &&
-               !ai_panel_.Visible() && !SidebarPeekVisible(rect.right) &&
+               !ai_panel_.Visible() && !vm.ai_panel.peek.on && !ai_panel_.PeekVisible() && !SidebarPeekVisible(rect.right) &&
                !pane_zoom_motion_.start && !NonHoverMotionActive() &&
                !(SelectionChipFloats() && !vm.toolbar_drop_mode && vm.pane.selected_count > 0) &&
                !(PaneLayoutControlsVisible(vm, embedded_ || !StatusBarShown()) &&
-                 (vm.layout_controls.preview_preset >= 0 || vm.layout_controls.peek_index >= 0)) &&
+                 (vm.layout_controls.preview_preset >= 0 || vm.layout_controls.peek_index >= 0 || vm.layout_controls.tray_open)) &&
                compositor_->HeldFrame() == nullptr) {
         bool any_rename = vm.pane.rename_index >= 0;
         for (const auto& slot : vm.pane_slots) {
@@ -2908,20 +2930,22 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             glyph(icons[std::clamp(preset,0,4)],r,color);
         };
         // .sbtn.on: accent-soft, accent ink, and the 2 DIP bar 9 DIP in from each side.
-        const auto on_button=[&](D2D1_RECT_F button) {
-            painter_.FillRoundedRect(button,5*scale_,mk.accent_soft);
-            painter_.FillRoundedRect({button.left+9*scale_,button.bottom-3*scale_,button.right-9*scale_,button.bottom-scale_},scale_,mk.accent_fg);
+        const auto on_button=[&](D2D1_RECT_F button, const MockupInk& ink) {
+            painter_.FillRoundedRect(button,5*scale_,ink.accent_soft);
+            painter_.FillRoundedRect({button.left+9*scale_,button.bottom-3*scale_,button.right-9*scale_,button.bottom-scale_},scale_,ink.accent_fg);
         };
         const auto draw_buttons=[&](D2D1_RECT_F r, bool floating) {
             // Inline the buttons sit on the status bar itself; only the hover
             // tray of a collapsed strip is a flyout.
+            auto surface = plc_theme;
             if(floating) {
                 DrawFlyoutShadow(dc,r,7*scale_,scale_,plc_dark);
-                painter_.FillRoundedRect(r,7*scale_,plc_theme.surface_flyout);
-                painter_.StrokeRoundedRect(r,7*scale_,plc_theme.stroke_card);
+                if (!DrawInFrameFlyout(r, 7*scale_, surface)) painter_.FillRoundedRect(r,7*scale_,surface.surface_flyout);
+                painter_.StrokeRoundedRect(r,7*scale_,surface.stroke_card);
             }
+            const auto ink_set = MakeMockupInk(surface, ThemeIsDark(surface));
             const float divider_x=std::round(r.left+140*scale_)+.5f,cy=(r.top+r.bottom)*.5f;
-            MakeBrush(dc,plc_theme.stroke_divider,brStrokeDivider_);
+            MakeBrush(dc,surface.stroke_divider,brStrokeDivider_);
             dc->DrawLine({divider_x,cy-7*scale_},{divider_x,cy+7*scale_},brStrokeDivider_.get(),scale_);
             for(int i=0;i<7;++i) {
                 const auto button=PaneLayoutButtonBounds(r,i,scale_);
@@ -2929,10 +2953,10 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                     (i==5&&vm.hover_region==HitTestResult::PaneLayoutCompare)||(i==6&&vm.hover_region==HitTestResult::PaneLayoutZoom);
                 const bool enabled=i<5||(i==5?c.pane_names.size()==2:c.pane_names.size()>1);
                 const bool on=i<5?i==c.preset:(i==5&&c.compare&&enabled);
-                if(on)on_button(button);
-                else if(hot&&enabled)painter_.FillRoundedRect(button,5*scale_,plc_theme.fill_hover);
-                const D2D1_COLOR_F ink=!enabled?WithAlpha(plc_theme.text_secondary,plc_theme.text_secondary.a*.35f):
-                    on?mk.accent_fg:hot?plc_theme.text:plc_theme.text_secondary;
+                if(on)on_button(button, ink_set);
+                else if(hot&&enabled)painter_.FillRoundedRect(button,5*scale_,surface.fill_hover);
+                const D2D1_COLOR_F ink=!enabled?WithAlpha(surface.text_secondary,surface.text_secondary.a*.35f):
+                    on?ink_set.accent_fg:hot?surface.text:surface.text_secondary;
                 if(i<5)pictogram(i,button,ink);
                 else glyph(i==5?command_icons::Icon::Compare:command_icons::Icon::PaneExpand,button,ink);
             }
@@ -2980,7 +3004,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             const auto button=D2D1::RectF(caret.right+scale_,cy-11*scale_,caret.right+27*scale_,cy+11*scale_);
             if(vm.hover_region==HitTestResult::PaneLayoutTray&&!c.tray_open)painter_.FillRoundedRect(strip,7*scale_,plc_theme.fill_hover);
             glyph(command_icons::Icon::ChevronLeft,caret,mk.text3,8.0f);
-            on_button(button);
+            on_button(button, mk);
             pictogram(c.preset,button,mk.accent_fg);
         } else draw_buttons(strip,false);
         // .strip::before: 1 DIP divider 10 DIP left of the buttons, 14 DIP tall.
@@ -3002,8 +3026,9 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                 if(width<pad*2+8*scale_)return;
                 const auto pill=D2D1::RectF(std::round(cx-width*.5f),std::round(cy-15*scale_),std::round(cx+width*.5f),std::round(cy+15*scale_));
                 DrawFlyoutShadow(dc,pill,15*scale_,scale_,plc_dark);
-                painter_.FillRoundedRect(pill,15*scale_,plc_theme.surface_flyout);
-                text(label,{pill.left+pad,pill.top,pill.right-pad,pill.bottom},name?plc_theme.text:plc_theme.text_secondary,fmt);
+                auto surface = plc_theme;
+                if (!DrawInFrameFlyout(pill, 15*scale_, surface)) painter_.FillRoundedRect(pill,15*scale_,surface.surface_flyout);
+                text(label,{pill.left+pad,pill.top,pill.right-pad,pill.bottom},name?surface.text:surface.text_secondary,fmt);
             };
             const auto cells=PaneLayoutCells(c.preview_preset,area,8*scale_);
             for(size_t i=0;i<cells.size();++i) {
@@ -3033,49 +3058,51 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             const auto pop=PaneLayoutPeekBounds(vm,rect,scale_,compositor_->DwriteFactory(),small_fmt);const size_t i=static_cast<size_t>(c.peek_index);
             const bool dragging=!vm.drag_badge.empty();
             DrawFlyoutShadow(dc,pop,10*scale_,scale_,plc_dark);
-            painter_.FillRoundedRect(pop,10*scale_,plc_theme.surface_flyout);
-            painter_.StrokeRoundedRect(pop,10*scale_,plc_theme.stroke_card);
+            auto surface = plc_theme;
+            if (!DrawInFrameFlyout(pop, 10*scale_, surface)) painter_.FillRoundedRect(pop,10*scale_,surface.surface_flyout);
+            const auto peek_ink = MakeMockupInk(surface, ThemeIsDark(surface));
+            painter_.StrokeRoundedRect(pop,10*scale_,surface.stroke_card);
             const bool target=static_cast<int>(i)==c.target_index;
             const float badge_w=target?MeasureTextWidth(compositor_->DwriteFactory(),small_fmt,l10n::Get(l10n::StringId::PaneTargetBadge))+14*scale_:0.0f;
-            glyph(command_icons::Icon::Folder,{pop.left+10*scale_,pop.top+8*scale_,pop.left+26*scale_,pop.top+32*scale_},plc_theme.icon_folder,16.0f);
-            text(c.pane_names[i],{pop.left+32*scale_,pop.top+8*scale_,pop.right-16*scale_-badge_w,pop.top+32*scale_},plc_theme.text,compositor_->TextFormat());
+            glyph(command_icons::Icon::Folder,{pop.left+10*scale_,pop.top+8*scale_,pop.left+26*scale_,pop.top+32*scale_},surface.icon_folder,16.0f);
+            text(c.pane_names[i],{pop.left+32*scale_,pop.top+8*scale_,pop.right-16*scale_-badge_w,pop.top+32*scale_},surface.text,compositor_->TextFormat());
             if(target) {
                 // .badge: 18 DIP, fully rounded, accent-soft.
                 const auto badge=D2D1::RectF(pop.right-10*scale_-badge_w,pop.top+11*scale_,pop.right-10*scale_,pop.top+29*scale_);
-                painter_.FillRoundedRect(badge,9*scale_,mk.accent_soft);
-                text(l10n::Get(l10n::StringId::PaneTargetBadge),{badge.left+7*scale_,badge.top,badge.right-6*scale_,badge.bottom},mk.accent_fg);
+                painter_.FillRoundedRect(badge,9*scale_,peek_ink.accent_soft);
+                text(l10n::Get(l10n::StringId::PaneTargetBadge),{badge.left+7*scale_,badge.top,badge.right-6*scale_,badge.bottom},peek_ink.accent_fg);
             }
             if(i<c.pane_paths.size()) {
-                text(c.pane_paths[i],{pop.left+32*scale_,pop.top+30*scale_,pop.right-78*scale_,pop.top+50*scale_},plc_theme.text_secondary);
+                text(c.pane_paths[i],{pop.left+32*scale_,pop.top+30*scale_,pop.right-78*scale_,pop.top+50*scale_},surface.text_secondary);
                 if(i<c.pane_counts.size()) {
                     wchar_t count[80]{};swprintf_s(count,l10n::Get(l10n::StringId::ItemsCountFormat).c_str(),static_cast<unsigned>(c.pane_counts[i]));
                     const float count_w=std::min(70*scale_,MeasureTextWidth(compositor_->DwriteFactory(),small_fmt,count));
-                    text(count,{pop.right-10*scale_-count_w,pop.top+30*scale_,pop.right-10*scale_,pop.top+50*scale_},mk.text3);
+                    text(count,{pop.right-10*scale_-count_w,pop.top+30*scale_,pop.right-10*scale_,pop.top+50*scale_},peek_ink.text3);
                 }
             }
-            MakeBrush(dc,plc_theme.stroke_divider,brStrokeDivider_);
+            MakeBrush(dc,surface.stroke_divider,brStrokeDivider_);
             const float rule=std::round(pop.top+55*scale_)+.5f;
             dc->DrawLine({pop.left+10*scale_,rule},{pop.right-10*scale_,rule},brStrokeDivider_.get(),scale_);
             if(i<c.pane_previews.size())for(size_t j=0;j<std::min<size_t>(6,c.pane_previews[i].size());++j) {
                 const float top=pop.top+(58+22*static_cast<float>(j))*scale_;
                 const bool directory=i<c.pane_preview_dirs.size()&&j<c.pane_preview_dirs[i].size()&&c.pane_preview_dirs[i][j];
                 glyph(directory?command_icons::Icon::Folder:command_icons::Icon::File,{pop.left+12*scale_,top,pop.left+28*scale_,top+22*scale_},
-                    directory?plc_theme.icon_folder:plc_theme.text_secondary);
+                    directory?surface.icon_folder:surface.text_secondary);
                 const bool has_size=i<c.pane_preview_sizes.size()&&j<c.pane_preview_sizes[i].size()&&!c.pane_preview_sizes[i][j].empty();
                 const float size_w=has_size?std::min(72*scale_,MeasureTextWidth(compositor_->DwriteFactory(),small_fmt,c.pane_preview_sizes[i][j])):0.0f;
-                text(c.pane_previews[i][j],{pop.left+34*scale_,top,pop.right-16*scale_-size_w,top+22*scale_},plc_theme.text);
-                if(has_size)text(c.pane_preview_sizes[i][j],{pop.right-12*scale_-size_w,top,pop.right-12*scale_+1,top+22*scale_},mk.text3);
+                text(c.pane_previews[i][j],{pop.left+34*scale_,top,pop.right-16*scale_-size_w,top+22*scale_},surface.text);
+                if(has_size)text(c.pane_preview_sizes[i][j],{pop.right-12*scale_-size_w,top,pop.right-12*scale_+1,top+22*scale_},peek_ink.text3);
             }
             // .pk-drop: 1.5 DIP dashed, radius 7; accent while files are dragged over it.
             const auto drop_box=D2D1::RectF(pop.left+10*scale_,pop.bottom-54*scale_,pop.right-10*scale_,pop.bottom-24*scale_);
-            if(dragging)painter_.FillRoundedRect(drop_box,7*scale_,mk.accent_soft);
-            MakeBrush(dc,dragging?mk.accent_fg:plc_theme.stroke_card,brAccentText_);
+            if(dragging)painter_.FillRoundedRect(drop_box,7*scale_,peek_ink.accent_soft);
+            MakeBrush(dc,dragging?peek_ink.accent_fg:surface.stroke_card,brAccentText_);
             const float inset=.75f*scale_;
             dc->DrawRoundedRectangle(D2D1::RoundedRect({drop_box.left+inset,drop_box.top+inset,drop_box.right-inset,drop_box.bottom-inset},7*scale_,7*scale_),
                 brAccentText_.get(),1.5f*scale_,dashStroke_.get());
             wchar_t drop[256]{};swprintf_s(drop,l10n::Get(l10n::StringId::PeekDropFormat).c_str(),c.pane_names[i].c_str());
-            text(drop,{drop_box.left+10*scale_,drop_box.top,drop_box.right-8*scale_,drop_box.bottom},dragging?mk.accent_fg:plc_theme.text_secondary);
-            text(l10n::Get(l10n::StringId::LayoutPeekHint),{pop.left+12*scale_,pop.bottom-24*scale_,pop.right-12*scale_,pop.bottom-4*scale_},mk.text3);
+            text(drop,{drop_box.left+10*scale_,drop_box.top,drop_box.right-8*scale_,drop_box.bottom},dragging?peek_ink.accent_fg:surface.text_secondary);
+            text(l10n::Get(l10n::StringId::LayoutPeekHint),{pop.left+12*scale_,pop.bottom-24*scale_,pop.right-12*scale_,pop.bottom-4*scale_},peek_ink.text3);
         }
         MakeBrush(dc,plc_theme.accent_text,brAccentText_);
     }
@@ -4533,7 +4560,10 @@ void MainRenderer::DrawStatusBar(const WindowViewModel& vm, const D2D1_RECT_F& f
         chip.dark = bar_dark;
         ai_panel_.DrawStatusChip(compositor_, theme, chip, sb.ai_chip, scale_, motion_now_);
         // Pulse 助手 closed and done: the bubble over the chip (.peek).
-        ai_panel_.DrawPeek(compositor_, vm.ai_panel, theme, sb.ai_chip, scale_, motion_now_);
+        ai_panel_.DrawPeek(compositor_, vm.ai_panel, theme, sb.ai_chip, scale_, motion_now_,
+            [&](const D2D1_RECT_F& r, float radius, Theme& ink, float opacity) {
+                return DrawInFrameFlyout(r, radius, ink, opacity);
+            });
     }
     const bool centered_progress = vm.status.query_active || vm.status.task_is_update;
     float y = sb.bar.top;

@@ -167,8 +167,9 @@ void AiPanelView::DrawVoiceInput(Compositor* compositor, const AiPanelViewModel&
     }
 }
 
-void AiPanelView::DrawVoiceMenu(Compositor* compositor, const AiPanelViewModel& vm, const Palette& pal, float s,
+void AiPanelView::DrawVoiceMenu(Compositor* compositor, const AiPanelViewModel& vm, const Palette& base, float s,
                                 uint64_t now_ms) {
+    auto pal = base;
     if (!voice_) voice_ = std::make_shared<VoiceGeom>();
     VoiceGeom& g = *voice_;
     g.menu_hits.clear();
@@ -220,7 +221,7 @@ void AiPanelView::DrawVoiceMenu(Compositor* compositor, const AiPanelViewModel& 
                     nullptr);
     const float radius = 14.0f * s;
     c.Shadow(box, radius, 40.0f * s, 16.0f * s, pal.shadow);
-    c.Fill(box, radius, pal.card);
+    if (!PaintFlyout(box, radius, pal)) c.Fill(box, radius, pal.card);
     c.Stroke(box, radius, pal.line);
     auto hit = [&](const D2D1_RECT_F& r, AiPanelPart part, int index = -1) {
         if (want) g.menu_hits.push_back({r, {part, index}});
