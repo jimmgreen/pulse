@@ -335,7 +335,9 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
                                       static_cast<float>(r.right), static_cast<float>(r.bottom));
         const LONG inset = static_cast<LONG>(std::ceil(kInset * s));
         hover_embedded_archive_rect_ = {r.left + inset, r.top + inset, r.right - inset, r.bottom - inset};
-        DrawSnackPlate(dc, hover_card_rect_, kRadius * s, MakeSnackPalette(theme, high_contrast), s, high_contrast);
+        auto surface = theme;
+        if (!DrawInFrameFlyout(hover_card_rect_, kRadius * s, surface))
+            DrawSnackPlate(dc, hover_card_rect_, kRadius * s, MakeSnackPalette(theme, high_contrast), s, high_contrast);
         return;  // The child paints its own name, controls, status and tree.
     }
     // Renew Office cards' budgeted thumbnail uploads, including timer-only paints.
@@ -464,8 +466,10 @@ void MainRenderer::DrawHoverPreview(const HoverPreviewView& view, const D2D1_REC
     const D2D1_RECT_F card = D2D1::RectF(x, y, x + width, y + height);
     hover_card_rect_ = card;
 
-    const SnackPalette palette = MakeSnackPalette(theme, high_contrast);
-    DrawSnackPlate(dc, card, kRadius * s, palette, s, high_contrast);
+    auto surface = theme;
+    const bool optical = DrawInFrameFlyout(card, kRadius * s, surface);
+    const auto palette = MakeSnackPalette(surface, high_contrast);
+    if (!optical) DrawSnackPlate(dc, card, kRadius * s, palette, s, high_contrast);
     ComPtr<ID2D1SolidColorBrush> brush;
     if (FAILED(dc->CreateSolidColorBrush(palette.hover, &brush)) || !brush.get()) return;
     const auto fill = [&](const D2D1_RECT_F& r, float radius, const D2D1_COLOR_F& color) {
@@ -877,8 +881,10 @@ void MainRenderer::DrawHoverFolderCard(const HoverPreviewView& view, const D2D1_
     const D2D1_RECT_F card = D2D1::RectF(x, y, x + width, y + height);
     hover_card_rect_ = card;
 
-    const SnackPalette palette = MakeSnackPalette(theme, high_contrast);
-    DrawSnackPlate(dc, card, kRadius * s, palette, s, high_contrast);
+    auto surface = theme;
+    const bool optical = DrawInFrameFlyout(card, kRadius * s, surface);
+    const auto palette = MakeSnackPalette(surface, high_contrast);
+    if (!optical) DrawSnackPlate(dc, card, kRadius * s, palette, s, high_contrast);
     ComPtr<ID2D1SolidColorBrush> brush;
     if (FAILED(dc->CreateSolidColorBrush(palette.hover, &brush)) || !brush.get()) return;
     const auto fill = [&](const D2D1_RECT_F& r, float radius, const D2D1_COLOR_F& color) {

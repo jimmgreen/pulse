@@ -1,5 +1,6 @@
 #ifdef PULSE_WINDOW_GLASS
 #include "window_glass_plate.h"
+#include "in_frame_flyout_glass.h"
 #include "main_live_glass.h"
 #include "window_underlay_source.h"
 #include "window_refracted_underlay.h"
@@ -202,6 +203,7 @@ void MainRenderer::OnMinimize(HWND hwnd) {
         live_glass_.reset();
     }
     window_glass_.reset();
+    in_frame_flyout_.reset();
     glass_luma_grid_.Invalidate();
 #else
     (void)hwnd;
@@ -401,6 +403,7 @@ void MainRenderer::SetCompositor(Compositor* comp) {
     compositor_ = comp;
     ReleaseFgCache();
     window_glass_.reset();
+    in_frame_flyout_.reset();
     glass_preview_thumbs_.reset();
     material_.SetCompositor(comp);
     painter_.SetCompositor(comp);
@@ -1359,13 +1362,47 @@ int MainRenderer::AddressSuggestionAt(float w, size_t count, float x, float y) c
     return row >= 0 && row < static_cast<int>(count) ? row : -2;  // -2: the card's padding
 }
 
+bool MainRenderer::DrawInFrameFlyout(const D2D1_RECT_F& card, float radius, Theme& theme, float opacity) {
+#ifdef PULSE_WINDOW_GLASS
+    // Post-scene hover cards and notifications share the same target before Present.
+    // The scene's painter glass flag has already been restored at that point.
+    if (!flyout_backdrop_pixels_ || !flyout_settings_.menus || !compositor_) return false;
+    // Popup policy reads Windows preferences and battery status; never poll those on every video frame.
+    static thread_local ULONGLONG policy_due = 0;
+    static thread_local bool allows_material = false;
+    const ULONGLONG now = GetTickCount64();
+    if (now >= policy_due) {
+        allows_material = SystemAllowsPopupAcrylic();
+        policy_due = now + 500;
+    }
+    if (!allows_material) return false;
+    auto* dc = compositor_->Dc();
+    ComPtr<ID2D1Image> target;
+    dc->GetTarget(&target);
+    if (!target.get() || target.get() == fg_cache_bmp_.get()) return false;
+    if (!in_frame_flyout_) in_frame_flyout_ = std::make_shared<InFrameFlyoutGlass>();
+    bool light = ThemeIsDark(theme);
+    if (!in_frame_flyout_->Draw(dc, compositor_->GlassSourceDevice(), card, radius, scale_,
+                                light, flyout_settings_, light, opacity)) return false;
+    auto metrics = glass_luma_grid_.SampleZonePx(card, frame_rect_, light, GlassZoneId::FloatingPill);
+    metrics.light_ink = light;
+    theme = MakeGlassZoneTheme(theme, metrics, true, GlassZoneRole::SidebarCard);
+    return true;
+#else
+    (void)card; (void)radius; (void)theme; (void)opacity;
+    return false;
+#endif
+}
+
 void MainRenderer::DrawAddressSuggestions(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                                           const Theme& theme) {
     ID2D1DeviceContext* dc = compositor_->Dc();
     const size_t count = vm.address_suggestions.size();
     const D2D1_RECT_F card = AddressSuggestionsRect(rect.right - rect.left, count);
-    const SnackPalette pal = MakeSnackPalette(theme, IsHighContrast());
-    DrawSnackPlate(dc, card, theme.radius_flyout * scale_, pal, scale_, IsHighContrast());  // a flyout's corner
+    auto surface = theme;
+    const bool optical = DrawInFrameFlyout(card, theme.radius_flyout * scale_, surface);
+    const auto pal = MakeSnackPalette(surface, IsHighContrast());
+    if (!optical) DrawSnackPlate(dc, card, theme.radius_flyout * scale_, pal, scale_, IsHighContrast());
     const D2D1_COLOR_F saved_bg = text_background_;
     text_background_ = pal.plate;
     IDWriteTextFormat* fmt = compositor_->TextFormat();
@@ -1452,8 +1489,10 @@ void MainRenderer::DrawFilterTagSuggestions(const WindowViewModel& vm, const D2D
     ID2D1DeviceContext* dc = compositor_->Dc();
     const size_t count = vm.filter_tag_suggestions.size();
     const D2D1_RECT_F card = FilterTagSuggestionsRect(vm.filter_tag_anchor, rect.right - rect.left, count);
-    const SnackPalette pal = MakeSnackPalette(theme, IsHighContrast());
-    DrawSnackPlate(dc, card, theme.radius_flyout * scale_, pal, scale_, IsHighContrast());  // a flyout's corner
+    auto surface = theme;
+    const bool optical = DrawInFrameFlyout(card, theme.radius_flyout * scale_, surface);
+    const auto pal = MakeSnackPalette(surface, IsHighContrast());
+    if (!optical) DrawSnackPlate(dc, card, theme.radius_flyout * scale_, pal, scale_, IsHighContrast());
     const D2D1_COLOR_F saved_bg = text_background_;
     text_background_ = pal.plate;
     IDWriteTextFormat* fmt = compositor_->TextFormat();
@@ -1830,7 +1869,8 @@ void MainRenderer::DrawTooltip(const WindowViewModel& vm, const D2D1_RECT_F& rec
     const D2D1_RECT_F tipRc = D2D1::RectF(bx, by, bx + bw, by + bh);
     const bool tip_glass = glass_backdrop_active_ && !IsHighContrast();
     Theme tip_theme = theme;
-    if (tip_glass) {
+    // A successful optical plate draws its own antialiased rim.
+    if (tip_glass && !DrawInFrameFlyout(tipRc, 6.0f * scale_, tip_theme)) {
         const auto tip_m = glass_luma_grid_.SampleZonePx(
             tipRc, frame_rect_, vm.dark, GlassZoneId::FloatingPill, 0.56f, 0.84f);
         tip_theme = MakeGlassZoneTheme(theme, tip_m, true, GlassZoneRole::SidebarCard);
@@ -1842,7 +1882,7 @@ void MainRenderer::DrawTooltip(const WindowViewModel& vm, const D2D1_RECT_F& rec
         MakeBrush(dc, tip_theme.stroke_card, brStrokeCard_);
         dc->DrawRoundedRectangle(D2D1::RoundedRect(tipRc, tip_r, tip_r),
                                  brStrokeCard_.get(), 1.0f);
-    } else {
+    } else if (!tip_glass) {
         MakeBrush(dc, theme.surface_flyout, brFillHover_);
         FillRoundedRect(dc, brFillHover_.get(), bx, by, bw, bh, 4.0f * scale_);
         MakeBrush(dc, theme.stroke_card, brStrokeCard_);
@@ -2077,6 +2117,10 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     frame_height_ = rect.bottom;
     frame_rect_ = rect;
     glass_backdrop_active_ = false;
+    flyout_backdrop_pixels_ = false;
+    flyout_settings_ = vm.window_glass;
+    flyout_settings_.menus = flyout_settings_.menus && !vm.safe_mode;
+    if (vm.window_effect != WindowEffect::LiquidGlass) in_frame_flyout_.reset();
     Theme theme = base_theme;
     const bool glass_text = !embedded_ && vm.window_effect == WindowEffect::LiquidGlass && !IsHighContrast();
     if (vm.button_pressed) theme.fill_hover = theme.fill_pressed;
@@ -2395,6 +2439,8 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     if (glass_text && backdrop_drawn) {
         layers = ClearGlassFrameLayers(layers);
         glass_backdrop_active_ = true;
+        // A WUC HostBackdrop is composed behind this bitmap, not captured in it.
+        flyout_backdrop_pixels_ = !embedded_ && (!realtime || (sharp_native_optics && sharp_full_coverage));
     }
 #endif
     if (!backdrop_drawn && !vm.backdrop_enabled) {
@@ -2640,6 +2686,8 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         DrawWorkspacePreview(vm, rect, theme);
     }
 
+    if (hosted_edit_draw_) hosted_edit_draw_(hosted_edit_owner_, glass_text && !vm.safe_mode);
+
     // A tab dragged from another window over the content (multi-window M6d):
     // the area each of its panes would take. What the drop does is in the
     // hint beside the dragged tab (M7h).
@@ -2768,8 +2816,11 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
 
     if (vm.change_popover.visible) {
         const auto rc = ChangePopoverRect(vm.change_popover, rect, scale_);
-        MakeBrush(dc, theme.surface_flyout, brFillHover_);
-        FillRoundedRect(dc, brFillHover_.get(), rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, 8 * scale_);
+        auto surface = theme;
+        if (!DrawInFrameFlyout(rc, 8 * scale_, surface)) {
+            MakeBrush(dc, theme.surface_flyout, brFillHover_);
+            FillRoundedRect(dc, brFillHover_.get(), rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, 8 * scale_);
+        }
         auto content = rc; content.left += 14 * scale_; content.right -= 14 * scale_;
         content.top += 10 * scale_; content.bottom -= 42 * scale_;
         size_t begin = 0;
@@ -2777,12 +2828,12 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             const auto end = vm.change_popover.summary.find(L'\n', begin);
             auto line_rc = content; line_rc.top += line * 24 * scale_; line_rc.bottom = line_rc.top + 24 * scale_;
             painter_.DrawText(std::wstring_view(vm.change_popover.summary).substr(begin,
-                end == std::wstring::npos ? end : end - begin), line_rc, compositor_->SmallFormat(), theme.text);
+                end == std::wstring::npos ? end : end - begin), line_rc, compositor_->SmallFormat(), surface.text);
             if (end == std::wstring::npos) break;
             begin = end + 1;
         }
         content.top = rc.bottom - 38 * scale_; content.bottom = rc.bottom - 8 * scale_;
-        painter_.DrawText(pulse::l10n::Get(pulse::l10n::StringId::ChangeView), content, compositor_->TextFormat(), theme.accent);
+        painter_.DrawText(pulse::l10n::Get(pulse::l10n::StringId::ChangeView), content, compositor_->TextFormat(), surface.accent);
     }
     if (vm.address_editing && !vm.address_searching && !vm.address_suggestions.empty())
         DrawAddressSuggestions(vm, rect, theme);
@@ -3031,21 +3082,25 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     if (vm.status.history_open) {
         // drag_undo_mockup.html .hist: 440 DIP flyout, radius 10, the "现在"
         // line in accent, 28 DIP state circles, footer with the shortcuts.
-        const bool hist_dark = ThemeIsDark(theme);
-        const MockupInk mk = MakeMockupInk(theme, hist_dark);
+        const auto card = UndoHistoryBounds(vm, rect, scale_);
+        auto surface = theme;
+        const bool optical = DrawInFrameFlyout(card, 10 * scale_, surface);
+        const bool hist_dark = ThemeIsDark(surface);
+        const MockupInk mk = MakeMockupInk(surface, hist_dark);
         if (!paneHeaderStroke_.get()) command_icons::CreateStrokeStyle(dc, &paneHeaderStroke_);
-        MakeBrush(dc, theme.text, brText_);
-        MakeBrush(dc, theme.text_secondary, brTextSecondary_);
-        MakeBrush(dc, theme.text_disabled, brTextDisabled_);
+        MakeBrush(dc, surface.text, brText_);
+        MakeBrush(dc, surface.text_secondary, brTextSecondary_);
+        MakeBrush(dc, surface.text_disabled, brTextDisabled_);
         MakeBrush(dc, mk.accent_fg, brAccent_);
-        MakeBrush(dc, theme.stroke_divider, brStrokeDivider_);
+        MakeBrush(dc, surface.stroke_divider, brStrokeDivider_);
         IDWriteFactory2* const factory = compositor_->DwriteFactory();
         IDWriteTextFormat* const small_fmt = compositor_->SmallFormat();
         IDWriteTextFormat* const title_fmt = compositor_->FileNameFormat() ? compositor_->FileNameFormat() : small_fmt;
-        const auto card = UndoHistoryBounds(vm, rect, scale_);
-        DrawFlyoutShadow(dc, card, 10 * scale_, scale_, hist_dark);
-        painter_.FillRoundedRect(card, 10 * scale_, theme.surface_flyout);
-        painter_.StrokeRoundedRect(card, 10 * scale_, theme.stroke_card);
+        if (!optical) {
+            DrawFlyoutShadow(dc, card, 10 * scale_, scale_, hist_dark);
+            painter_.FillRoundedRect(card, 10 * scale_, surface.surface_flyout);
+            painter_.StrokeRoundedRect(card, 10 * scale_, surface.stroke_card);
+        }
         const auto text = [&](const std::wstring& value, float x, float y, float width, ID2D1SolidColorBrush* brush,
                               IDWriteTextFormat* fmt = nullptr) {
             DrawTextEndEllipsis(compositor_, fmt ? fmt : small_fmt, brush, value, x, y, std::max(0.0f, width), 20 * scale_);
@@ -3089,14 +3144,14 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             // "重做到这里" (hover wash) for undone rows.
             if (hot >= 0 && static_cast<size_t>(hot) < vm.status.history.size() && row.supported && row.undone == vm.status.history[hot].undone &&
                 (row.undone ? i >= static_cast<size_t>(hot) : i <= static_cast<size_t>(hot)))
-                painter_.FillRoundedRect(row_rect, 6 * scale_, row.undone ? theme.fill_hover : mk.accent_soft);
+                painter_.FillRoundedRect(row_rect, 6 * scale_, row.undone ? surface.fill_hover : mk.accent_soft);
             const bool row_hot = hot == static_cast<int>(i);
-            if (row_hot) painter_.FillRoundedRect(row_rect, 6 * scale_, theme.fill_hover);
+            if (row_hot) painter_.FillRoundedRect(row_rect, 6 * scale_, surface.fill_hover);
             const float label_left = card.left + 52 * scale_;
             // .hic: accent-soft circle; undone: hover wash, tertiary ink; locked: danger.
             const auto center = D2D1::Point2F(card.left + 28 * scale_, y + 22 * scale_);
             const auto icon_rect = D2D1::RectF(center.x - 14 * scale_, center.y - 14 * scale_, center.x + 14 * scale_, center.y + 14 * scale_);
-            MakeBrush(dc, !row.supported ? mk.danger_soft : row.undone ? theme.fill_hover : mk.accent_soft, brFillSelected_);
+            MakeBrush(dc, !row.supported ? mk.danger_soft : row.undone ? surface.fill_hover : mk.accent_soft, brFillSelected_);
             dc->FillEllipse(D2D1::Ellipse(center, 14 * scale_, 14 * scale_), brFillSelected_.get());
             MakeBrush(dc, !row.supported ? mk.danger : row.undone ? mk.text3 : mk.accent_fg, brAccentText_);
             command_icons::Draw(dc, brAccentText_.get(), paneHeaderStroke_.get(), !row.supported ? command_icons::Icon::Lock :
@@ -3118,7 +3173,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             if (row_hot && vm.hover_sub_index >= 0 && vm.hover_sub_index <= 1) {
                 const bool locate = vm.hover_sub_index == 1;
                 painter_.FillRoundedRect(D2D1::RectF(card.right - (locate ? 160 : 105) * scale_, y + 9 * scale_,
-                    card.right - (locate ? 110 : 10) * scale_, y + 35 * scale_), 4 * scale_, theme.fill_pressed);
+                    card.right - (locate ? 110 : 10) * scale_, y + 35 * scale_), 4 * scale_, surface.fill_pressed);
             }
             if (row_hot) {
                 auto* action_ink = row.supported ? brAccent_.get() : brTextDisabled_.get();
@@ -3149,8 +3204,8 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         for (int k = 1; k >= 0; --k) {
             const float key_w = MeasureTextWidth(factory, small_fmt, keys[k]) + 10 * scale_;
             const auto key = D2D1::RectF(key_x - key_w, key_top, key_x, key_bottom);
-            painter_.FillRoundedRect(key, 4 * scale_, theme.fill_hover);
-            painter_.StrokeRoundedRect(key, 4 * scale_, theme.stroke_card);
+            painter_.FillRoundedRect(key, 4 * scale_, surface.fill_hover);
+            painter_.StrokeRoundedRect(key, 4 * scale_, surface.stroke_card);
             text(keys[k], key.left + 5 * scale_, key.top - 2 * scale_, key_w - 9 * scale_, brTextSecondary_.get());
             key_x = key.left - 4 * scale_;
         }
@@ -3164,14 +3219,17 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         !group_wheel_.Visible() && !window_switcher_.IsOpen() && !tab_mru_.IsOpen() && !window_overview_.IsOpen()) {
         DrawTooltip(vm, rect, theme);
     }
+    const auto optical_plate = [this](const D2D1_RECT_F& r, float radius, Theme& t, float opacity) {
+        return DrawInFrameFlyout(r, radius, t, opacity);
+    };
     if (group_wheel_.Visible())
-        group_wheel_.Draw(dc, compositor_->DwriteFactory(), compositor_->TextFormat(), theme, &painter_);
+        group_wheel_.Draw(dc, compositor_->DwriteFactory(), compositor_->TextFormat(), theme, &painter_, optical_plate);
     if (window_overview_.IsOpen())
         window_overview_.Draw(dc, compositor_->DwriteFactory(), compositor_->TextFormat(), theme);
     if (window_switcher_.IsOpen())
-        window_switcher_.Draw(dc, compositor_->DwriteFactory(), compositor_->TextFormat(), theme);
+        window_switcher_.Draw(dc, compositor_->DwriteFactory(), compositor_->TextFormat(), theme, optical_plate);
     if (tab_mru_.IsOpen())
-        tab_mru_.Draw(dc, compositor_->DwriteFactory(), compositor_->TextFormat(), theme);
+        tab_mru_.Draw(dc, compositor_->DwriteFactory(), compositor_->TextFormat(), theme, optical_plate);
 
     if (capture_fg) {
         dc->SetTarget(fg_saved_target.get());
@@ -4231,15 +4289,18 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
 }
 
 void MainRenderer::DrawTeachBubble(const WindowViewModel& vm, const D2D1_RECT_F& rect,
-                                   const Theme& theme) {
+                                   const Theme& base_theme) {
     ID2D1DeviceContext* dc = compositor_->Dc();
     if (!dc) return;
     const TeachBubbleLayout t = TeachBubbleIn(rect, ContentRect(rect.right, rect.bottom), status_height_, scale_);
     if (t.card.right - t.card.left < 200.0f * scale_) return;
     const float r = 8.0f * scale_;
-    MakeBrush(dc, theme.surface_flyout, brFillHover_);
-    FillRoundedRect(dc, brFillHover_.get(), t.card.left, t.card.top,
-                    t.card.right - t.card.left, t.card.bottom - t.card.top, r);
+    auto theme = base_theme;
+    if (!DrawInFrameFlyout(t.card, r, theme)) {
+        MakeBrush(dc, theme.surface_flyout, brFillHover_);
+        FillRoundedRect(dc, brFillHover_.get(), t.card.left, t.card.top,
+                        t.card.right - t.card.left, t.card.bottom - t.card.top, r);
+    }
     MakeBrush(dc, WithAlpha(theme.accent, 0.55f), brStrokeCard_);
     dc->DrawRoundedRectangle(D2D1::RoundedRect(t.card, r, r), brStrokeCard_.get(), 1.0f * scale_);
     const D2D1_COLOR_F saved_bg = text_background_;

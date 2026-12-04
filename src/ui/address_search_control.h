@@ -15,6 +15,7 @@ struct AddressSearchControlState {
     float scope_animation = 0;
     std::wstring scope_label;
     AddressSearchPart hover = AddressSearchPart::None;
+    bool clear_glass = false;
 };
 inline AddressSearchLayout LayoutAddressSearchControl(D2D1_RECT_F field, float scale, bool options = true) {
     auto layout = LayoutAddressSearch(field, scale);
@@ -36,7 +37,8 @@ void DrawAddressSearchControl(fluent::Painter& painter, ID2D1DeviceContext* dc,
     float scale, const AddressSearchControlState& state, Icon&& icon, Text&& text, Measure&& measure) {
     fluent::ControlState field_state{};
     field_state.focused = state.focused; field_state.hovered = state.hover == AddressSearchPart::Field;
-    painter.DrawTextFieldFrame(field, field_state, true);
+    D2D1_COLOR_F edit_fill{};
+    painter.DrawTextFieldFrame(field, field_state, true, state.clear_glass ? &edit_fill : nullptr);
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
     if (FAILED(dc->CreateSolidColorBrush(theme.text, &brush))) return;
     const auto fill = [&](D2D1_RECT_F bounds, bool accent, AddressSearchPart part) {

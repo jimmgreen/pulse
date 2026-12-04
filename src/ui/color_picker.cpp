@@ -1,3 +1,4 @@
+#include "dialog_glass_link.h"
 #include "edit_host.h"
 #include "dialog_recovery_test.h"
 #include "FluentTokens.h"
@@ -587,13 +588,19 @@ bool Render(State& s) {
         }
     }
 
+    const bool panel_dark = s.dark;
+    bool light = panel_dark;
+    const bool optical = s.hwnd && !IsHighContrast() && dialog_glass::Draw(
+        *s.compositor, card, s.scale, panel_dark, light, nullptr, s.hwnd, radius);
+    struct RestoreTheme { Theme& target; Theme saved; ~RestoreTheme() { target = saved; } } restore{s.theme,s.theme};
+    if (optical) s.theme = MakeTheme(light, s.theme.accent);
     if (!s.painter.BeginFrame(s.theme, IsHighContrast())) {
         dc->EndDraw();
         dc->SetTextAntialiasMode(old_text_aa);
         dc->SetTarget(old_target.get());
         return false;
     }
-    s.painter.DrawMenuSurface(card);
+    s.painter.DrawMenuSurface(card, optical);
 
     // Hue/saturation square + inner stroke + picker ring.
     if (EnsureHueBitmap(s, dc)) {
@@ -628,6 +635,7 @@ bool Render(State& s) {
 
     IDWriteTextFormat* body = s.compositor->TextFormat();
 
+    // These fields keep their opaque native-edit background, not the sampled glass.
     // Mode combo (ComboBox look: field frame + text + chevron).
     {
         DrawPopupField(s, dc, s.r_combo, false, s.hot == kPartCombo);
@@ -635,13 +643,13 @@ bool Render(State& s) {
         const D2D1_RECT_F text_rc = D2D1::RectF(
             s.r_combo.left + pad, s.r_combo.top, s.r_combo.right - Px(s, 26.0f),
             s.r_combo.bottom);
-        s.painter.DrawText(s.hsv_mode ? L"HSV" : L"RGB", text_rc, body, s.theme.text);
+        s.painter.DrawText(s.hsv_mode ? L"HSV" : L"RGB", text_rc, body, restore.saved.text);
         const float g = Px(s, 8.0f);
         const float cx = s.r_combo.right - Px(s, 14.0f);
         const float cy = (s.r_combo.top + s.r_combo.bottom) * 0.5f;
         s.painter.DrawGlyph(L"\xE70D",
                             D2D1::RectF(cx - g, cy - g, cx + g, cy + g),
-                            s.theme.text_secondary);
+                            restore.saved.text_secondary);
     }
 
     // Hex + channel fields: D2D draws frame and value text; once the native
@@ -651,7 +659,7 @@ bool Render(State& s) {
         const float pad = Px(s, 12.0f);
         const D2D1_RECT_F text_rc =
             D2D1::RectF(rc.left + pad, rc.top, rc.right - pad, rc.bottom);
-        s.painter.DrawText(text, text_rc, body, s.theme.text);
+        s.painter.DrawText(text, text_rc, body, restore.saved.text);
     };
     draw_field(s.r_hex, FormatHexColor(s.argb, true), 4);
     for (int i = 0; i < 4; ++i) {
@@ -965,6 +973,13 @@ LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (!s) return DefWindowProcW(hwnd, msg, wp, lp);
     switch (msg) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        BeginPaint(hwnd, &ps);
+        EndPaint(hwnd, &ps);
+        if (s && dialog_glass::Mode(hwnd) == dialog_glass::Policy::Optical) Repaint(*s);
+        return 0;
+    }
     case WM_ERASEBKGND:
         return 1;
     case WM_CTLCOLOREDIT: {

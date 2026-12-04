@@ -1,3 +1,4 @@
+#include "local_menu_glass_link.h"
 #include <set>
 #include "../app/extensions/ui_continuous_slider.h"
 #include <initguid.h>
@@ -589,6 +590,7 @@ struct ExtensionTreeView::Impl {
         menu->SetTheme(dark, accent);
         RECT rect{};
         GetWindowRect(window, &rect);
+        local_menu_glass::Configure(*menu, compositor, !transparent_background);
         auto active_menu = menu;
         int chosen = active_menu->TrackDropdown(rect, std::move(choices));
         if (generation != revision || !host)
@@ -615,6 +617,7 @@ struct ExtensionTreeView::Impl {
         }
         menu->SetScale(scale);
         menu->SetTheme(dark, accent);
+        local_menu_glass::Configure(*menu, compositor, !transparent_background);
         auto active_menu = menu;
         RECT anchor{};
         GetWindowRect(window, &anchor);

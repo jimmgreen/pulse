@@ -69,7 +69,7 @@ UINT CenterOwnedWindowDip(HWND hwnd, HWND owner, float width_dip, float height_d
                           bool clamp_to_work_area = true);
 
 void BeginSurface(Compositor& compositor, fluent::Painter& painter,
-                  const Theme& theme, bool dark, bool high_contrast,
+                  Theme& theme, bool dark, bool high_contrast,
                   bool backdrop_enabled, float scale);
 void EndSurface(Compositor& compositor);
 

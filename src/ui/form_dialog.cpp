@@ -240,7 +240,7 @@ struct FormDialog::Impl : std::enable_shared_from_this<Impl> {
         }
         if (!compositor.Dc()) return;
         const bool high_contrast = IsHighContrast();
-        const Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark, accent);
+        Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark, accent);
         BeginSurface(compositor, painter, theme, dark, high_contrast, backdrop, scale);
         // Opaque like the form beneath, so the tree view's background matches.
         painter.FillRoundedRect(DipRect(scale, 0, 0, Width(), height), 0, theme.bg);

@@ -1,4 +1,5 @@
 #pragma once
+#include "flyout_plate_painter.h"
 // tab_mru_view.h - The Ctrl+Tab "最近使用的标签" panel (ui modes step 7),
 // after the mockup's .mru: a 520 DIP flyout centred on the window, a title
 // row with the count, one 44 DIP row per tab (folder, name, parent folder,
@@ -48,7 +49,7 @@ public:
     bool SetHover(int row) noexcept;
     int HitRow(float x, float y) const noexcept;
     bool Contains(float x, float y) const noexcept;
-    void Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTextFormat* base_format, const Theme& theme);
+    void Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTextFormat* base_format, const Theme& theme, const FlyoutPlatePainter& plate = {});
 
 private:
     void Layout();

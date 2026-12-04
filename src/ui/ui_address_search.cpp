@@ -1,9 +1,16 @@
 #include "ui_renderer.h"
 #include "ui_renderer_internal.h"
 #include "address_search_control.h"
+#include "window_glass_theme.h"
 #include "../app/keymap.h"
 
 namespace pulse::ui {
+
+D2D1_COLOR_F MainRenderer::HostedEditInk(D2D1_RECT_F bounds, bool dark, D2D1_COLOR_F fallback) {
+    if (!glass_backdrop_active_) return fallback;
+    const auto sample = glass_luma_grid_.SampleZonePx(bounds, frame_rect_, dark, -1);
+    return MakeGlassZoneTheme(glass_base_theme_, sample, true, GlassZoneRole::Chrome).text;
+}
 
 D2D1_RECT_F MainRenderer::AddressSearchButtonRect(float w) const {
     const auto field = SearchBarRect(w);
@@ -47,6 +54,7 @@ void MainRenderer::DrawAddressSearchChrome(const WindowViewModel& vm, float w, c
         if (picker_box) drawn.close.left = vm.address_search_has_text
             ? (std::max)(drawn.close.left, drawn.close.right - 24.0f * scale_) : drawn.close.right;
         AddressSearchControlState control;
+        control.clear_glass = !picker_box && painter_.GlassMode();
         control.focused = vm.address_searching;
         control.current = vm.address_search_current; control.content = vm.address_search_content;
         control.scope_label = vm.address_search_scope_label; control.scope_animation = vm.address_scope_animation;

@@ -2,6 +2,7 @@
 #include "context_menu.h"
 #include "toolbar_view_order.h"
 #include "app_internal.h"
+#include "app_hosted_edit.h"
 #include "../ui/ui_renderer.h"
 #include "app_input.h"
 #include "app_runtime.h"
@@ -868,7 +869,10 @@ void CALLBACK DriveToolbarMenuDrag(HWND,UINT,UINT_PTR timer,DWORD) {
     else SendMessageW(menu,WM_LBUTTONUP,0,MAKELPARAM(x,y));
 }
 }
+#include "glass_flyout_probe.h"
+
 int RunToolbarInteractionTest(AppState& s, const wchar_t* output) {
+    if (GetEnvironmentVariableW(L"PULSE_TEST_GLASS_HISTORY_FOCUS", nullptr, 0)) return RunGlassHistoryFocusTest(s, output);
     std::ofstream log{std::filesystem::path(output)}; int failures=0;
     auto check=[&](bool ok,const char* what){log<<(ok?"[PASS] ":"[FAIL] ")<<what<<std::endl;if(!ok)++failures;};
     if (!s.isolatedTest) { check(false,"isolated instance required");return 1; }

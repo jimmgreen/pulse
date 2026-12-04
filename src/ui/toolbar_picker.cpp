@@ -1,3 +1,4 @@
+#include "dialog_glass_link.h"
 #include "../common/windows_compat.h"
 #include "toolbar_picker.h"
 
@@ -994,22 +995,22 @@ private:
     struct Palette {
         D2D1_COLOR_F card, text, sub, faint, line2, hover, tile, tile_off, dash, accent, accent_text, acc_line, plate;
     };
-    Palette Colors(const Theme& theme) const {
+    Palette Colors(const Theme& theme, bool ink_dark) const {
         Palette p;
         p.card = theme.surface_flyout;
         p.card.a = 1.0f;
         p.text = theme.text;
         p.sub = theme.text_secondary;
         p.faint = Alpha(theme.text_secondary, 0.7f);
-        p.line2 = dark_ ? HexColor(0xFFFFFF, 0.12f) : HexColor(0x111827, 0.13f);
-        p.hover = dark_ ? HexColor(0xFFFFFF, 0.07f) : HexColor(0x111827, 0.06f);
-        p.tile = dark_ ? HexColor(0xFFFFFF, 0.075f) : HexColor(0xFFFFFF, 0.74f);
-        p.tile_off = dark_ ? HexColor(0xFFFFFF, 0.012f) : HexColor(0xFFFFFF, 0.18f);
-        p.dash = dark_ ? HexColor(0xFFFFFF, 0.22f) : HexColor(0x111827, 0.24f);
+        p.line2 = ink_dark ? HexColor(0xFFFFFF, 0.12f) : HexColor(0x111827, 0.13f);
+        p.hover = ink_dark ? HexColor(0xFFFFFF, 0.07f) : HexColor(0x111827, 0.06f);
+        p.tile = ink_dark ? HexColor(0xFFFFFF, 0.075f) : HexColor(0xFFFFFF, 0.74f);
+        p.tile_off = ink_dark ? HexColor(0xFFFFFF, 0.012f) : HexColor(0xFFFFFF, 0.18f);
+        p.dash = ink_dark ? HexColor(0xFFFFFF, 0.22f) : HexColor(0x111827, 0.24f);
         p.accent = theme.accent;
         p.accent_text = theme.accent_text;
-        p.acc_line = Alpha(theme.accent, dark_ ? 0.6f : 0.45f);
-        p.plate = ThemePackColorOr("surfaceCard", dark_, dark_ ? HexColor(0x3A3E46) : HexColor(0xFFFFFF));
+        p.acc_line = Alpha(theme.accent, ink_dark ? 0.6f : 0.45f);
+        p.plate = ThemePackColorOr("surfaceCard", ink_dark, ink_dark ? HexColor(0x3A3E46) : HexColor(0xFFFFFF));
         if (IsHighContrast()) {
             p.tile = p.tile_off = Alpha(theme.bg, 1.0f);
             p.dash = p.line2 = theme.text;
@@ -1339,9 +1340,7 @@ private:
         const bool moving = Step();
         const uint64_t now = motion::NowMs();
         const bool hc = IsHighContrast();
-        const Theme theme = hc ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
-        const Palette pal = Colors(theme);
-        card_color_ = pal.card;
+        Theme theme = hc ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
 
         // One short container transition; content never waits for a stagger.
         float alpha = 1.0f, sc = 1.0f, ty = 0.0f;
@@ -1361,7 +1360,6 @@ private:
         dc->BeginDraw();
         dc->Clear(D2D1::ColorF(0, 0.0f));
         dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-        painter_.BeginFrame(theme, hc);
         const D2D1_RECT_F card = Card();
         const float radius = S(14.0f);
         if (!hc && (!shadow_.get() || shadow_card_.left != card.left || shadow_card_.top != card.top ||
@@ -1377,7 +1375,13 @@ private:
         dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                                              D2D1::IdentityMatrix(), alpha), nullptr);
         if (!hc && shadow_.get()) dc->DrawImage(shadow_.get(), D2D1::Point2F(0.0f, S(8.0f)));
-        painter_.FillRoundedRect(card, radius, pal.card);
+        bool light = dark_;
+        const bool optical = !hc && dialog_glass::Draw(compositor_, card, scale_, dark_, light, nullptr, nullptr, radius);
+        if (optical) theme = MakeTheme(light, accent_);
+        const Palette pal = Colors(theme, optical ? light : dark_);
+        card_color_ = pal.card;
+        painter_.BeginFrame(theme, hc);
+        if (!optical) painter_.FillRoundedRect(card, radius, pal.card);
         painter_.StrokeRoundedRect(D2D1::RectF(card.left + 0.5f, card.top + 0.5f, card.right - 0.5f, card.bottom - 0.5f),
                                    radius, dark_ ? HexColor(0xFFFFFF, 0.09f) : HexColor(0x000000, 0.10f));
         // Notch towards the button.

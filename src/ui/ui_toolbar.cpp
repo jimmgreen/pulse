@@ -1369,8 +1369,10 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
     const bool dark_chip = ThemeIsDark(theme);
     if (floating) {
         const D2D1_RECT_F card=FloatingSelectionCard(sel.chip);
-        DrawSnackPlate(dc,card,(std::min)(theme.radius_flyout*scale_,(card.bottom-card.top)*0.5f),pal,scale_,
-                       IsHighContrast());
+        const float radius = (std::min)(theme.radius_flyout * scale_, (card.bottom-card.top) * 0.5f);
+        auto surface = theme;
+        if (DrawInFrameFlyout(card, radius, surface)) pal = MakeSnackPalette(surface, false);
+        else DrawSnackPlate(dc, card, radius, pal, scale_, IsHighContrast());
         text_background_=pal.plate;
     } else {
         FillRect(dc,brStrokeDivider_.get(),sel.chip.left-7*scale_,sel.chip.top+7*scale_,scale_,18*scale_);

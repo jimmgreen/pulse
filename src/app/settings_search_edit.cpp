@@ -45,7 +45,8 @@ static LRESULT CALLBACK SearchProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UI
     }
     LRESULT result = 0;
     if (HandleHostedEditMessage(s, hwnd, msg, wp, lp, result)) return result;
-    return DefSubclassProc(hwnd, msg, wp, lp);
+    if (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) return DefSubclassProc(hwnd, msg, wp, lp);
+    return DefPresentedHostedEditProc(&s, hwnd, msg, wp, lp);
 }
 void LayoutSettingsSearch(AppState& s) {
     if (!s.hwndSettingsSearchEdit) return;
@@ -56,7 +57,8 @@ void LayoutSettingsSearch(AppState& s) {
     const float width = static_cast<float>(s.compositor.Width()) - left - vm.settings_inset_right;
     const float nav = (width < 760*s.scale ? 260.0f : width < 1000*s.scale ? 200.0f : 220.0f)*s.scale;
     EnsureEditVisuals(s);
-    SendMessageW(s.hwndSettingsSearchEdit, WM_SETFONT, reinterpret_cast<WPARAM>(s.editFont), FALSE);
+    if (reinterpret_cast<HFONT>(SendMessageW(s.hwndSettingsSearchEdit, WM_GETFONT, 0, 0)) != s.editFont)
+        SendMessageW(s.hwndSettingsSearchEdit, WM_SETFONT, reinterpret_cast<WPARAM>(s.editFont), FALSE);
     PlaceHostedEdit(s.hwndSettingsSearchEdit, s.hwnd, D2D1::RectF(left+42*s.scale, s.renderer.TitleBarHeight()+10*s.scale, (std::min)(left+nav-36*s.scale, static_cast<float>(s.compositor.Width())-36*s.scale), s.renderer.TitleBarHeight()+46*s.scale), s.scale, 2, 2);
 }
 void StartSettingsSearch(AppState& s) {

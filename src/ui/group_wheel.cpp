@@ -493,7 +493,8 @@ void GroupWheel::DrawFooter(ID2D1DeviceContext* dc, fluent::Painter* painter) {
 }
 
 void GroupWheel::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTextFormat* base_format,
-                      const Theme& theme, fluent::Painter* painter) {
+                      const Theme& base_theme, fluent::Painter* painter, const FlyoutPlatePainter& plate) {
+    Theme theme = base_theme;
     if (!dc || !dwrite || !Visible() || data_.options.empty()) return;
     const float a = animate_ ? fade_value_ : 1.0f;
     if (a <= 0.001f) return;
@@ -511,11 +512,12 @@ void GroupWheel::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTex
     // Flyout shadow, as CSS 0 6px 18px + 0 1px 3px: Gaussian, so it fades out
     // instead of ending in a band; dark themes need it darker to show at all.
     const float radius = 14.0f * s;
+    const bool optical = plate && plate(panel_, radius, theme, a);
     const bool dark = theme.bg.r + theme.bg.g + theme.bg.b < 1.5f;
-    DrawElevationShadow(dc, panel_, radius, 9.0f * s, 6.0f * s, D2D1::ColorF(0, 0, 0, dark ? 0.38f : 0.10f), a);
-    DrawElevationShadow(dc, panel_, radius, 1.5f * s, 1.0f * s, D2D1::ColorF(0, 0, 0, dark ? 0.30f : 0.06f), a);
+    if (!optical) DrawElevationShadow(dc, panel_, radius, 9.0f * s, 6.0f * s, D2D1::ColorF(0, 0, 0, dark ? 0.38f : 0.10f), a);
+    if (!optical) DrawElevationShadow(dc, panel_, radius, 1.5f * s, 1.0f * s, D2D1::ColorF(0, 0, 0, dark ? 0.30f : 0.06f), a);
     const D2D1_COLOR_F surface = GwOpaque(theme.surface_flyout, theme.bg);
-    g_ink.Fill(panel_, radius, GwAlpha(surface, a));
+    if (!optical) g_ink.Fill(panel_, radius, GwAlpha(surface, a));
     g_ink.Stroke(panel_, radius, GwAlpha(theme.stroke_card, a), std::max(1.0f, s));
 
     // Drum: highlight card at the centre, rows back to front.

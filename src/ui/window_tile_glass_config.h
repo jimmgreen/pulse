@@ -313,6 +313,7 @@ public:
 
     uint64_t BakeCount() const noexcept { return bake_count_; }
     uint32_t AllocWidth() const noexcept { return frost_alloc_w_; }
+    bool LumaPending(uint64_t serial) const noexcept { return stage_pending_ || last_luma_gen_ != serial; }
     uint32_t AllocHeight() const noexcept { return frost_alloc_h_; }
 
     // Shrinks oversized grow-only frost_bmp_ when allocated area exceeds 1.5x the required

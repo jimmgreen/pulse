@@ -33,6 +33,7 @@ namespace pulse::ui::command_icons { enum class Icon; }
 namespace pulse::ui {
 
 class WindowGlassPlate;
+class InFrameFlyoutGlass;
 class MainLiveGlass;
 class WindowUnderlaySource;
 class WindowRefractedUnderlay;
@@ -49,6 +50,11 @@ class MainRenderer {
     friend struct RenameOverlayTest;
     friend struct ItemGripTest;
 public:
+    void SetHostedEditPainter(void (*draw)(void*, bool), void* owner) {
+        hosted_edit_draw_ = draw;
+        hosted_edit_owner_ = owner;
+    }
+    D2D1_COLOR_F HostedEditInk(D2D1_RECT_F bounds, bool dark, D2D1_COLOR_F fallback);
     D2D1_RECT_F SettingsStoreField(int field) const;
     void SetSettingsStoreEdit(HWND edit) { store_search_edit_ = edit; }
     void SettingsStoreEditColors(D2D1_COLOR_F& back, D2D1_COLOR_F& fore) const {
@@ -1051,6 +1057,8 @@ public:
     void TrimGlassCaches() noexcept;
     void OnMinimize(HWND hwnd);
     void ReleaseFgCache() noexcept;
+    bool DrawInFrameFlyout(const D2D1_RECT_F& card, float radius, Theme& theme, float opacity = 1.0f);
+    bool HasFlyoutBackdropPixels() const noexcept { return flyout_backdrop_pixels_; }
     bool HasFgCache() const noexcept { return fg_cache_bmp_.get() != nullptr; }
     uint64_t FgCacheIdleRemainingMs(uint64_t now_ms) const noexcept;
     void SetUnderlayOnlyFrame(bool underlay_only) noexcept { underlay_only_frame_ = underlay_only; }
@@ -1284,6 +1292,8 @@ private:
     bool DrawLiquidGlassStyleThumb(const D2D1_RECT_F& preview, int preset_index, bool dark_wall,
                                    float radius_dip);
     void DrawStoreSearchFrame(D2D1_RECT_F bounds, const Theme& theme);
+    void (*hosted_edit_draw_)(void*, bool) = nullptr;
+    void* hosted_edit_owner_ = nullptr;
     HWND store_search_edit_ = nullptr;
     D2D1_COLOR_F store_edit_back_{}, store_edit_fore_{};
     D2D1_RECT_F settings_store_fields_[7]{};
@@ -1478,6 +1488,8 @@ private:
     // Title-bar product mark from the app icon resource (nullptr until loaded).
     ID2D1Bitmap* LogoBitmap();
 
+    std::shared_ptr<InFrameFlyoutGlass> in_frame_flyout_;
+    WindowGlassSettings flyout_settings_{};
     WindowMaterial material_;
     std::shared_ptr<WindowGlassPlate> window_glass_;
     std::shared_ptr<MainLiveGlass> live_glass_;
@@ -1487,6 +1499,7 @@ private:
     std::optional<std::wstring> glass_wallpaper_;
     WindowGlassLumaGrid glass_luma_grid_;
     bool glass_backdrop_active_ = false;
+    bool flyout_backdrop_pixels_ = false;
     bool last_settings_open_ = false;
     bool window_dragging_ = false;
     bool underlay_only_frame_ = false;

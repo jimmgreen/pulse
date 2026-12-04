@@ -1,4 +1,6 @@
+#include "dialog_glass_link.h"
 #include "shortcut_help.h"
+#include "window_material.h"
 #include "../common/windows_compat.h"
 #include "../common/localization.h"
 #include "command_icons.h"
@@ -151,6 +153,10 @@ void DrawShortcutHelp(Compositor& compositor, bool dark, D2D1_COLOR_F accent,
     if (!dc) return;
     const auto l = LayoutShortcutHelp(static_cast<float>(compositor.Width()),
                                       static_cast<float>(compositor.Height()), scale);
+    bool light = dark;
+    const bool optical = !IsHighContrast() && dialog_glass::Draw(compositor, l.card, scale,
+        dark, light, nullptr, nullptr, 14.0f * scale);
+    if (optical) dark = light;
     const auto surface = ThemePackColorOr("surfaceFlyout", dark, dark ? HexColor(0x20242E) : HexColor(0xFFFFFF));
     const auto ink = ThemePackColorOr("text", dark, dark ? HexColor(0xE7EAF5) : HexColor(0x303C54));
     const auto muted = ThemePackColorOr("textSecondary", dark, dark ? HexColor(0xA7B3CA) : HexColor(0x71819D));
@@ -196,12 +202,12 @@ void DrawShortcutHelp(Compositor& compositor, bool dark, D2D1_COLOR_F accent,
         return static_cast<float>(value.size()) * 7.0f * scale;
     };
     // Soft layered shadow keeps the card distinct from the dimmed owner.
-    for (int i=10; i>0; --i) {
+    for (int i=optical ? 0 : 10; i>0; --i) {
         auto r=l.card;
         r.left-=i*scale; r.right+=i*scale; r.top-=(i-4)*scale; r.bottom+=(i+4)*scale;
         fill(r, D2D1::ColorF(0,0,0,0.012f), 18);
     }
-    fill(l.card, surface, 14);
+    if (!optical) fill(l.card, surface, 14);
     const float left = l.card.left + kPad*scale;
     text(l10n::Get(Id::HintActShortcuts),
          D2D1::RectF(left,l.card.top+18*scale,l.close.left-8*scale,l.card.top+48*scale),

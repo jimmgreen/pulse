@@ -166,7 +166,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
     search.text = vm.settings_search_query;
     search.placeholder = search_hint;
     search.suppress_text = compact_nav || vm.settings_search_edit_visible;
-    search.hosted_edit = vm.settings_search_edit_visible;
+    search.hosted_edit = vm.settings_search_edit_visible && !painter_.GlassMode();
     search.state.focused = vm.settings_search_edit_visible;
     search.state.hovered = IsHovered(vm, HitTestResult::SettingsFind);
     if (lay.search_clear.right > lay.search_clear.left) search.trailing_width = 30.0f;

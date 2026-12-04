@@ -1,6 +1,7 @@
 // connect_server_dialog.cpp - see connect_server_dialog.h. Same window
 // pattern as batch_rename_dialog: composed popup, one hosted EDIT, own loop.
 #include "edit_host.h"
+#include "dialog_edit_surface.h"
 #include "../common/windows_compat.h"
 #include "connect_server_dialog.h"
 #include "FluentTokens.h"
@@ -260,7 +261,7 @@ private:
         }
         if (!compositor_.Dc()) return;
         const bool high_contrast = IsHighContrast();
-        const Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
+        Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
         pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, high_contrast, backdrop_enabled_, scale_);
 
         painter_.DrawText(spec_.title, Rect(scale_, 16, 0, 400, kTitleH), compositor_.SmallFormat(), theme.text);
@@ -274,7 +275,7 @@ private:
         fluent::ControlState field{};
         field.focused = GetFocus() == edit_;
         field.hovered = hover_ == kHitField;
-        painter_.DrawTextFieldFrame(Field(), field, true);
+        painter_.DrawTextFieldFrame(Field(), field, !dialog_glass::HasOpticalPixels(hwnd_));
 
         if (spec_.rename) {
             painter_.DrawText(spec_.note, NoteRect(), compositor_.SmallFormat(), theme.text_secondary);
@@ -342,6 +343,7 @@ private:
         painter_.DrawText(spec_.confirm_text, confirm, compositor_.SmallFormat(),
                           can ? theme.accent_text : theme.text_secondary, fluent::HorizontalAlignment::Center);
 
+        dialog_field::Draw(compositor_, edit_, compositor_.TextFormat(), theme.text);
         pulse::ui::EndSurface(compositor_);
     }
 
@@ -391,6 +393,7 @@ private:
             return 0;
         case WM_CTLCOLOREDIT: {
             const HDC hdc = reinterpret_cast<HDC>(wparam);
+            if (HBRUSH brush = dialog_field::Matte(reinterpret_cast<HWND>(lparam), hdc)) return reinterpret_cast<LRESULT>(brush);
             SetTextColor(hdc, EditTextColor(dark_));
             SetBkColor(hdc, EditBackColor(dark_));
             return reinterpret_cast<LRESULT>(EditBackBrush(edit_brush_));

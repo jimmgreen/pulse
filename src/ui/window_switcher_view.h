@@ -1,4 +1,5 @@
 #pragma once
+#include "flyout_plate_painter.h"
 // window_switcher_view.h - The Ctrl+` window switcher (multi-window M7d)
 // drawn over the window it was opened in: a dimmed backdrop and one card per
 // Pulse window, most recent first, with the window's color dot and name, its
@@ -59,7 +60,7 @@ public:
     // Card under the point (index into data.cards), or -1.
     int HitCard(float x, float y) const noexcept;
     bool Contains(float x, float y) const noexcept;
-    void Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTextFormat* base_format, const Theme& theme);
+    void Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTextFormat* base_format, const Theme& theme, const FlyoutPlatePainter& plate = {});
 
 private:
     void Layout();

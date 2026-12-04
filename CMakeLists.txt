@@ -714,10 +714,10 @@ if(PULSE_APP_SOURCES)
     target_compile_definitions(pulse_window_refracted_underlay_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_include_directories(pulse_window_refracted_underlay_test PRIVATE "${PULSE_GLASS_DIR}")
     target_link_libraries(pulse_window_refracted_underlay_test PRIVATE pulse_liquid_glass d3d11 user32)
-    set_property(SOURCE src/ui/ui_renderer.cpp src/ui/ui_settings_layout.cpp src/app/app_commands.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    set_property(SOURCE src/ui/ui_renderer.cpp src/ui/ui_settings_layout.cpp src/app/app_commands.cpp src/app/dialog_glass_owner.cpp APPEND PROPERTY COMPILE_DEFINITIONS
         "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,pulse>:PULSE_WINDOW_GLASS=1>")
     target_link_libraries(pulse PRIVATE pulse_liquid_glass dxguid runtimeobject dwmapi)
-    set_property(SOURCE src/ui/ui_renderer.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${PULSE_GLASS_DIR}")
+    set_property(SOURCE src/ui/ui_renderer.cpp src/app/app_commands.cpp src/app/dialog_glass_owner.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${PULSE_GLASS_DIR}")
     target_sources(pulse PRIVATE extensions/7zip/text.cpp)
     target_link_libraries(pulse PRIVATE pulse_picker_archive_client)
     # The assistant's answers are Markdown, parsed by the same md4c as Quick Look.

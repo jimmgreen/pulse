@@ -1,3 +1,4 @@
+#include "local_menu_glass_link.h"
 #include "file_operation_progress_state.h"
 #include "../common/windows_compat.h"
 #include "file_operation_dialog.h"
@@ -1488,7 +1489,7 @@ private:
         auto* dc = compositor_.Dc();
         const float s = scale_;
         const bool high_contrast = IsHighContrast();
-        const Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
+        Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
         pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, high_contrast, backdrop_enabled_, s);
         const D2D1_COLOR_F accent = high_contrast || !dark_ ? theme.accent
             : D2D1::ColorF(theme.accent.r + (1.0f - theme.accent.r) * 0.28f,
@@ -2047,7 +2048,7 @@ private:
         if (!head_format_.get()) CreateFormats();
         const float s = scale_;
         const bool high_contrast = IsHighContrast();
-        const Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
+        Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
         pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, high_contrast, backdrop_enabled_, s);
         const D2D1_COLOR_F warn = high_contrast ? theme.danger : ThemePackColorOr("danger", dark_, dark_ ? HexColor(0xFF99A4) : HexColor(0xC42B1C));
         const D2D1_COLOR_F stroke = high_contrast ? theme.text
@@ -2663,7 +2664,7 @@ private:
         auto* dc = compositor_.Dc();
         const float s = scale_;
         const bool high_contrast = IsHighContrast();
-        const Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
+        Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
         pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, high_contrast, backdrop_enabled_, s);
         auto mix = [](D2D1_COLOR_F a, D2D1_COLOR_F b, float t) {
             return D2D1::ColorF(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a);
@@ -3616,6 +3617,7 @@ void FileOperationWindow::ShowMoreMenu() {
         static_cast<LONG>(chrome.more.top - model.HeightPx() - ScaleDip(scale_, 6.0f))};
     ClientToScreen(hwnd_, &point);
     const auto task = status_.task_id;
+    local_menu_glass::Configure(menu, compositor_, !backdrop_enabled_);
     const int command = menu.TrackPopup(point, std::move(items));
     if (status_.task_id == task) RunMoreAction(command);
 }
@@ -3909,7 +3911,7 @@ void FileOperationWindow::Render() {
     if (!dc) return;
     if (!pct_format_.get()) CreateCardFormats();
     const bool high_contrast = IsHighContrast();
-    const Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
+    Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
     pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, high_contrast, backdrop_enabled_,
                  scale_);
     const float s = scale_;

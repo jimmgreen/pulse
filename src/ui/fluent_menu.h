@@ -219,6 +219,11 @@ public:
     // A GPU-backed material can become ready after the first paint. Retry without
     // blocking input, and stop after a bounded number of attempts on device failure.
     void RequestMaterialRefresh();
+    void NotifyMaterialFrame();
+    void SetMaterialTracking(std::function<void(bool)> track) { material_tracking_ = std::move(track); }
+    size_t MaterialLevel() const { return material_level_; }
+    bool HasSampledMaterialInk() const { return IsOpen() && material_light_ink_ >= 0; }
+    void SetMaterialInk(bool light) { material_light_ink_ = light ? 1 : 0; }
     // Corner radius in DIPs (0: the theme's flyout radius) and the hover highlight's radius and side inset.
     void SetCornerRadiusDip(float dip) { corner_radius_dip_ = dip; }
     void SetHoverPlate(float radius_dip, float inset_dip) { plate_radius_dip_ = radius_dip; plate_inset_dip_ = inset_dip; }
@@ -460,6 +465,8 @@ private:
     bool topmost_ = false;
     bool activate_on_open_ = false;
     bool activation_confirmed_ = false;
+    std::function<void(bool)> material_tracking_;
+    size_t material_level_ = 0;
     MaterialPainter material_painter_;
     unsigned material_retries_left_ = 16;
     bool material_retry_pending_ = false;
@@ -470,6 +477,7 @@ private:
     NativeMenuSurface::BackdropFactory native_backdrop_factory_;
     bool native_acrylic_requested_ = false;
     bool native_acrylic_active_ = false;
+    int material_light_ink_ = -1;
     bool glass_surface_ = false;
     bool acrylic_active_ = false;  // decided when a popup opens
     HWND external_edit_ = nullptr; // borrowed; never moved, hidden or destroyed

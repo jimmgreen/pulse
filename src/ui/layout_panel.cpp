@@ -1,3 +1,4 @@
+#include "dialog_glass_link.h"
 #include "layout_panel.h"
 
 #include "../common/localization.h"
@@ -823,7 +824,7 @@ void LayoutPanel::Render() {
 
     auto* dc = compositor_.Dc();
     const bool hc = HighContrastOn();
-    const Theme theme = CurrentTheme();
+    Theme theme = CurrentTheme();
     const float s = scale_;
     // Card rect inside the shadow border; `w`/`h` stay the card edges.
     const D2D1_RECT_F card_rc = CardRect();
@@ -831,14 +832,6 @@ void LayoutPanel::Render() {
     const float w = card_rc.right;  // the card's right edge
     const float pad = kPadDip * s;
     const float line_w = (std::max)(1.0f, std::floor(s));
-    // mockup tokens: --track, --sel (accent tint), --accent-text.
-    const D2D1_COLOR_F track = hc ? theme.bg : (dark_ ? LpHex(0xFFFFFF, .059f) : LpHex(0x000000, .035f));
-    const D2D1_COLOR_F track_edge = hc ? theme.text : theme.stroke_card;
-    const D2D1_COLOR_F sel = hc ? theme.fill_selected : LpAlpha(theme.accent, dark_ ? .20f : .11f);
-    // Text on the accent tint: the accent itself on light (accent_text is the
-    // light-on-dark tone), lifted on dark like Painter::DrawTrackSegment.
-    const D2D1_COLOR_F accent_fg = hc ? theme.accent_text : dark_ ? LpMix(theme.accent, LpHex(0xFFFFFF), .7f) : theme.accent;
-
     dc->BeginDraw();
     dc->SetTransform(D2D1::Matrix3x2F::Identity());
     // Same card as FluentMenu / the color picker: drop shadow from the card
@@ -869,11 +862,23 @@ void LayoutPanel::Render() {
             }
         }
     }
+    bool light = dark_;
+    const bool optical = !hc && dialog_glass::Draw(compositor_, card_rc, s, dark_, light, owner_, nullptr, card_radius);
+    const bool ink_dark = optical ? light : dark_;
+    if (optical) theme = MakeTheme(light, accent_);
+    // mockup tokens: --track, --sel (accent tint), --accent-text.
+    const D2D1_COLOR_F track = hc ? theme.bg : (ink_dark ? LpHex(0xFFFFFF, .059f) : LpHex(0x000000, .035f));
+    const D2D1_COLOR_F track_edge = hc ? theme.text : theme.stroke_card;
+    const D2D1_COLOR_F sel = hc ? theme.fill_selected : LpAlpha(theme.accent, ink_dark ? .20f : .11f);
+    // Text on the accent tint: the accent itself on light (accent_text is the
+    // light-on-dark tone), lifted on dark like Painter::DrawTrackSegment.
+    const D2D1_COLOR_F accent_fg = hc ? theme.accent_text : ink_dark ? LpMix(theme.accent, LpHex(0xFFFFFF), .7f) : theme.accent;
+
     painter_.SetCompositor(&compositor_);
     painter_.SetScale(s);
     painter_.BeginFrame(theme, hc);
     brush_->SetColor(card_fill);
-    dc->FillRoundedRectangle(D2D1::RoundedRect(card_rc, card_radius, card_radius), brush_.get());
+    if (!optical) dc->FillRoundedRectangle(D2D1::RoundedRect(card_rc, card_radius, card_radius), brush_.get());
 
     auto text_at = [&](std::wstring_view txt, const D2D1_RECT_F& rc, IDWriteTextFormat* fmt, const D2D1_COLOR_F& col,
                        DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING) {

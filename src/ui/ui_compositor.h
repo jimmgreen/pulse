@@ -103,7 +103,7 @@ public:
     static bool PartialRedrawEnabled();
     bool CanPresentPartial() const {
         return partial_swap_ && !full_next_ && !device_lost_ && !captureNext_ &&
-            (!FrameCopyEnabled() || frame_copy_suppressed_ || frameCopy_.get());
+            (!WantsFrameCopy() || frameCopy_.get());
     }
     void ForceFullFrame() { full_next_ = true; }
     // A lost device, or a swap chain that could not be resized: the next
@@ -183,6 +183,16 @@ public:
     // Win11 Liquid Glass) and no popup/dialog reads FrameCopy(); frees the
     // full-window frameCopy_ GPU bitmap immediately.
     void SetFrameCopySuppressed(bool suppressed) noexcept;
+    // The address flyout reads the owner only while tracking, including when ordinary
+    // menu acrylic is disabled. Its first frame must be complete on a flip swap chain.
+    void TrackFlyoutFrames(bool active) {
+        if (active) {
+            if (++flyout_frames_ == 1) ForceFullFrame();
+        } else if (flyout_frames_) --flyout_frames_;
+        if (!WantsFrameCopy()) frameCopy_.reset();
+    }
+    bool TrackingFlyoutFrames() const { return flyout_frames_; }
+    bool WantsFrameCopy() const { return flyout_frames_ || (FrameCopyEnabled() && !frame_copy_suppressed_); }
     bool FrameCopySuppressed() const noexcept { return frame_copy_suppressed_; }
     ID2D1Bitmap1* FrameCopy() const { return frameCopy_.get(); }
     // Counts the copies, so a reader can tell the frame has changed.
@@ -242,6 +252,7 @@ private:
     ComPtr<ID2D1Device> d2dDevice_;
     ComPtr<ID2D1DeviceContext> dc_;
     ComPtr<ID2D1Bitmap1> targetBitmap_;
+    unsigned flyout_frames_ = 0;
     ComPtr<ID2D1Bitmap1> frameCopy_;
     unsigned long long frameCopySerial_ = 0;
     ComPtr<ID2D1Bitmap1> held_;

@@ -1,3 +1,4 @@
+#include "local_menu_glass_link.h"
 #include "view_zoom.h"
 #include "picker_legacy_child.h"
 #include "picker_navigation_root.h"
@@ -7073,6 +7074,7 @@ private:
                          FluentMenu::FilterFn filter = nullptr) {
         DismissHover();
         const HWND previous = GetFocus();
+        local_menu_glass::Configure(menu_, compositor_, !backdrop_enabled_);
         const int command = menu_.TrackPopup(point, std::move(items), std::move(filter));
         RestoreMenuFocus(previous);
         return command;
@@ -7081,6 +7083,7 @@ private:
     int TrackPickerDropdown(RECT anchor, std::vector<FluentMenuItem> items) {
         DismissHover();
         const HWND previous = GetFocus();
+        local_menu_glass::Configure(menu_, compositor_, !backdrop_enabled_);
         const int command = menu_.TrackDropdown(anchor, std::move(items));
         RestoreMenuFocus(previous);
         return command;

@@ -3,8 +3,10 @@
 #include "../ui/ui_renderer.h"
 // app_hosted_edit.cpp — extracted from app_main.cpp.
 #include "app_internal.h"
+#include "theme_packs.h"
 #include "app_vfs_ops.h"
 #include "address_completion.h"
+#include <array>
 #include <unordered_map>
 #include "app_network_page.h"
 #include "address_bar_command.h"
@@ -164,14 +166,56 @@ void PlaceHostedEdit(HWND hwnd, HWND owner, const D2D1_RECT_F& cell, float scale
                  SWP_NOACTIVATE | (topmost ? SWP_NOZORDER : 0u));
 }
 
+static D2D1_RECT_F HostedEditBounds(HWND edit, HWND owner) {
+    RECT r{};
+    GetClientRect(edit, &r);
+    MapWindowPoints(edit, owner, reinterpret_cast<POINT*>(&r), 2);
+    return D2D1::RectF(static_cast<float>(r.left), static_cast<float>(r.top),
+        static_cast<float>(r.right), static_cast<float>(r.bottom));
+}
+
+static std::array<HWND, 6> MainHostedEdits(const AppState& s) {
+    return {s.hwndAddressEdit, s.hwndFilterEdit, s.hwndRenameEdit, s.hwndWorkspaceRenameEdit,
+            s.hwndTagRenameEdit, s.hwndSettingsSearchEdit};
+}
+
+HBRUSH HostedEditRasterBrush(AppState& s, HDC dc, HWND edit) {
+    if (!GetPropW(edit, L"Pulse.EditOffscreenPrint")) return nullptr;
+    const auto hosted = MainHostedEdits(s);
+    if (std::find(hosted.begin(), hosted.end(), edit) == hosted.end()) return nullptr;
+    const auto fg = s.renderer.HostedEditInk(HostedEditBounds(edit, s.hwnd), s.darkMode, HostedEditForeground(s));
+    if (!ui::SetEditRasterMatte(edit, dc, RGB(std::lround(255*fg.r), std::lround(255*fg.g), std::lround(255*fg.b))))
+        return nullptr;
+    return static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
+}
+
+static void DrawMainHostedEdits(void* owner, bool glass) {
+    auto& s = *static_cast<AppState*>(owner);
+    glass = glass && !s.shot_high_contrast;
+    for (HWND edit : MainHostedEdits(s)) {
+        if (!edit || !(GetWindowLongPtrW(edit, GWL_STYLE) & WS_VISIBLE)) continue;
+        if (!glass) RemovePropW(edit, L"Pulse.GlassEditFailed");
+        const bool paint = glass && !GetPropW(edit, L"Pulse.GlassEditFailed");
+        if (!ui::SetChildEditParentPainted(edit, paint) || !paint) continue;
+        const auto bounds = HostedEditBounds(edit, s.hwnd);
+        if (bounds.right <= bounds.left || bounds.bottom <= bounds.top) continue;
+        const auto fg = s.renderer.HostedEditInk(bounds, s.darkMode, HostedEditForeground(s));
+        if (!ui::DrawPulsePaintedChildEdit(s.compositor, HostedEditFormat(s, edit), fg,
+                D2D1::ColorF(0, 0, 0, 0), edit, bounds)) {
+            SetPropW(edit, L"Pulse.GlassEditFailed", reinterpret_cast<HANDLE>(1));
+            ui::SetChildEditParentPainted(edit, false);
+        }
+    }
+}
+
 HWND CreateHostedEdit(AppState& s, SUBCLASSPROC proc) {
     EnsureEditVisuals(s);
     HWND hwnd = ui::CreateRedirectedChildEdit(s.hwnd);
     if (!hwnd) return nullptr;
     SetWindowTheme(hwnd, L"", L"");
-    // All hosted editors use redirected surfaces: uploaded
-    // layered bitmaps can disappear under the main composition surface.
-    // Their procedures suppress native drawing and present LumaText to the DC.
+    s.renderer.SetHostedEditPainter(DrawMainHostedEdits, &s);
+    ui::SetChildEditParentPainted(hwnd, !s.safeMode && !s.shot_high_contrast && !ui::IsHighContrast() &&
+        EffectiveWindowEffect(s.appPrefs) == ui::WindowEffect::LiquidGlass);
     SendMessageW(hwnd, WM_SETFONT, (WPARAM)s.editFont, TRUE);
     SetWindowSubclass(hwnd, proc, 1, reinterpret_cast<DWORD_PTR>(&s));
     return hwnd;
@@ -1087,6 +1131,11 @@ IDWriteTextFormat* HostedEditFormat(AppState& s, HWND hwnd) {
 
 bool HandleHostedEditMessage(AppState& s, HWND hwnd, UINT msg, WPARAM wParam,
                                     LPARAM lParam, LRESULT& result) {
+    if ((msg == WM_SHOWWINDOW && wParam) || msg == ui::typography::TextBackendChangedMessage()) {
+        // Retry after a failed presentation on the next editing session/backend
+        // change, not on every frame while resources are unavailable.
+        RemovePropW(hwnd, L"Pulse.GlassEditFailed");
+    }
     if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) {
         // Keys the user gave to 窗口总览, 切换窗口 or 下一个标签页 (Settings >
         // 快捷键) act from text boxes like their defaults below: the main
@@ -1133,7 +1182,7 @@ bool HandleHostedEditMessage(AppState& s, HWND hwnd, UINT msg, WPARAM wParam,
         hwnd, msg, wParam, lParam, result);
 }
 
-static LRESULT DefPresentedHostedEditProc(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+LRESULT DefPresentedHostedEditProc(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (!s) return DefSubclassProc(hwnd, msg, wParam, lParam);
     return ui::DefPresentedChildEditProc(s->compositor, HostedEditFormat(*s, hwnd),
         HostedEditForeground(*s), HostedEditBackground(*s), hwnd, msg, wParam, lParam);

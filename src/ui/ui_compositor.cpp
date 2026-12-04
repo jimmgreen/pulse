@@ -753,11 +753,11 @@ bool Compositor::FrameCopyEnabled() noexcept {
 void Compositor::SetFrameCopySuppressed(bool suppressed) noexcept {
     if (frame_copy_suppressed_ == suppressed) return;
     frame_copy_suppressed_ = suppressed;
-    if (suppressed) frameCopy_.reset();
+    if (!WantsFrameCopy()) frameCopy_.reset();
 }
 
 void Compositor::CopyFrame(const RECT* dirty) {
-    if (!FrameCopyEnabled() || frame_copy_suppressed_ || !dc_.get() || !targetBitmap_.get()) {
+    if (!WantsFrameCopy() || !dc_.get() || !targetBitmap_.get()) {
         frameCopy_.reset();
         return;
     }

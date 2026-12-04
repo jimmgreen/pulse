@@ -19,6 +19,8 @@
 #include <fstream>
 #include <functional>
 #include <algorithm>
+#include "hosted_edit_glass_probe.h"
+#include "owned_dialog_glass_probe.h"
 
 int RunExtensionStoreOperationsTest(pulse::AppState&, const wchar_t*);
 
@@ -60,6 +62,8 @@ int RunExtensionStoreFlowTest(pulse::AppState& s, const wchar_t* output_dir) {
     std::error_code error;
     std::filesystem::create_directories(output, error);
     if (error) return 2;
+    if (GetEnvironmentVariableW(L"PULSE_TEST_OWNED_DIALOG_GLASS", nullptr, 0)) return RunOwnedDialogGlassProbe(s, output);
+    if (GetEnvironmentVariableW(L"PULSE_TEST_HOSTED_EDIT_COLORS", nullptr, 0)) return RunHostedEditGlassProbe(s, output);
     if (GetEnvironmentVariableW(L"PULSE_TEST_STORE_EDIT_COLORS", nullptr, 0)) {
         // --shot keeps a copy of the previous presented frame. These renders end
         // before Present, so capture the current render target, not the startup frame.

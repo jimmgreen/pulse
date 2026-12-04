@@ -1,6 +1,5 @@
 #ifdef PULSE_WINDOW_GLASS
-#include "../ui/main_live_glass.h"
-#include "../ui/native_menu_surface.h"
+#include "../ui/menu_flyout_glass.h"
 #endif
 #include "../ui/settings_page_ids.h"
 #include "folder_look.h"
@@ -172,24 +171,6 @@ std::wstring TagLabel(l10n::StringId id, const std::wstring& name, size_t count 
 }
 } // namespace
 
-#ifdef PULSE_WINDOW_GLASS
-namespace {
-class MenuLiveGlass final : public ui::NativeMenuBackdrop {
-    ui::WindowLiveGlass glass_;
-    HWND hwnd_;
-    ui::WindowLiveGlassOptions options_;
-    bool dark_;
-public:
-    MenuLiveGlass(HWND hwnd, ui::WindowLiveGlassOptions options, bool dark)
-        : hwnd_(hwnd), options_(options), dark_(dark) {}
-    bool Update(UINT, UINT, float) noexcept override { return glass_.Apply(hwnd_, options_, dark_); }
-    bool PaintForeground(ID2D1DeviceContext*, const D2D1_RECT_F&, float, bool) noexcept override {
-        // The foreground bitmap is transparent here; rows and text paint over the live root.
-        return true;
-    }
-};
-}
-#endif
 bool EnsureMenu(AppState& s) {
     if (!s.menu) {
         s.menu = std::make_unique<ui::FluentMenu>();
@@ -202,18 +183,40 @@ bool EnsureMenu(AppState& s) {
 #ifdef PULSE_WINDOW_GLASS
     const bool liquid = !s.safeMode && EffectiveWindowEffect(s.appPrefs) == ui::WindowEffect::LiquidGlass;
     const ui::WindowGlassSettings glass = EffectiveWindowGlass(s.appPrefs);
-    const bool live_menu = liquid && glass.menus && glass.rate &&
-                           !ui::IsHighContrast() && ui::SystemAllowsPopupAcrylic();
-    s.menu->SetSolidBackdrop(liquid && !live_menu);
-    if (live_menu) {
-        const auto options = ui::LiveGlassOptions(glass, s.scale);
-        s.menu->SetNativeAcrylic(true, [options, dark=s.darkMode](HWND hwnd) -> std::unique_ptr<ui::NativeMenuBackdrop> {
-            auto result = std::make_unique<MenuLiveGlass>(hwnd, options, dark);
-            if (!result->Update(0, 0, 0)) return {};
-            return result;
+    const bool optical = liquid && glass.menus && !ui::IsHighContrast() && ui::SystemAllowsPopupAcrylic();
+    s.menu->SetSolidBackdrop(liquid && !optical);
+    if (optical) {
+        s.menu->SetMaterialTracking([&s, glass](bool opening) {
+            if (!opening) {
+                s.menu->SetMaterialPainter({});
+                s.compositor.TrackFlyoutFrames(false);
+                return;
+            }
+            s.compositor.TrackFlyoutFrames(true);
+            s.uiDirty = true;
+            RedrawWindow(s.hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
+            // Different menu levels sample different rectangles of the same frame.
+            // Keep their async luma readbacks independent until the root menu closes.
+            using Levels = std::vector<std::unique_ptr<ui::MenuFlyoutGlass>>;
+            s.menu->SetMaterialPainter([&s, glass, levels=std::make_shared<Levels>()](
+                    ID2D1DeviceContext* dc, const D2D1_RECT_F& card, POINT popup, float radius, bool dark) {
+                POINT origin{};
+                if (!s.renderer.HasFlyoutBackdropPixels() || !ClientToScreen(s.hwnd, &origin)) return false;
+                const auto depth = s.menu->MaterialLevel();
+                if (depth >= levels->size()) levels->resize(depth + 1);
+                auto& material = (*levels)[depth];
+                if (!material) material = std::make_unique<ui::MenuFlyoutGlass>();
+                bool light{};
+                if (!material->Draw(dc, s.compositor.GlassSourceDevice(), s.compositor.FrameCopy(),
+                    s.compositor.FrameCopySerial(), origin, popup, card, radius, s.menu->Scale(), dark, glass, light))
+                    return false;
+                s.menu->SetMaterialInk(light);
+                if (material->NeedsSettle()) s.menu->NotifyMaterialFrame();
+                return true;
+            });
         });
     } else {
-        s.menu->SetNativeAcrylic(false);
+        s.menu->SetMaterialTracking({});
     }
 #endif
     s.menu->SetTheme(s.darkMode, s.accentColor);

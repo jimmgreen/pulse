@@ -204,6 +204,32 @@ HWND CreatePulsePaintedChildEdit(HWND parent, const wchar_t* text, DWORD edit_st
     state.release();
     return edit;
 }
+bool SetChildEditParentPainted(HWND edit, bool enabled) {
+    const auto state = PaintedState(edit);
+    if (enabled == (state != nullptr)) return true;
+    if (enabled) {
+        auto value = std::unique_ptr<PaintedEditState>(new (std::nothrow) PaintedEditState{
+            GetParent(edit), GetCurrentThreadId(), ERROR_SUCCESS, true, GetTickCount64()});
+        if (!value || !SetPropW(edit, kPaintedPlain, value.get())) return false;
+        if (!SetWindowSubclass(edit, PaintedLifetimeProc, 72, reinterpret_cast<DWORD_PTR>(value.get()))) {
+            RemovePropW(edit, kPaintedPlain);
+            return false;
+        }
+        value.release();
+        RemovePropW(edit, kFramePending);
+        SetWindowLongPtrW(edit, GWL_EXSTYLE, GetWindowLongPtrW(edit, GWL_EXSTYLE) & ~WS_EX_LAYERED);
+        if (GetFocus() == edit) RestartCaretBlink(edit);
+    } else {
+        RemoveWindowSubclass(edit, PaintedLifetimeProc, 72);
+        RemovePropW(edit, kPaintedPlain);
+        delete state;
+        SetWindowLongPtrW(edit, GWL_EXSTYLE, GetWindowLongPtrW(edit, GWL_EXSTYLE) | WS_EX_LAYERED);
+        SetLayeredWindowAttributes(edit, 0, 255, LWA_ALPHA);
+        RestoreNativeCaret(edit);
+    }
+    InvalidateRect(edit, nullptr, FALSE);
+    return true;
+}
 namespace {
 constexpr wchar_t kRasterMatte[] = L"Pulse.EditRasterMatte";
 }
@@ -344,7 +370,7 @@ bool HandleChildEditMessage(Compositor& compositor, IDWriteTextFormat* format,
         result = DefSubclassProc(hwnd, msg, wParam, lParam);
         return true;
     }
-    if (GetPropW(hwnd, kGuardFrames) && msg == WM_WINDOWPOSCHANGING) {
+    if (GetPropW(hwnd, kGuardFrames) && !PaintedState(hwnd) && msg == WM_WINDOWPOSCHANGING) {
         const auto* position = reinterpret_cast<const WINDOWPOS*>(lParam);
         if ((position->flags & SWP_SHOWWINDOW) || !(position->flags & SWP_NOSIZE)) {
             // Suppress publication before USER resizes/allocates its redirected bitmap.

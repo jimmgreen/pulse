@@ -1045,6 +1045,19 @@ bool FluentMenu::TickBar() {
     return bar_fade_.Moving(now);
 }
 
+// Use a different work area only for an optical session with a usable local
+// source. Invisible shadow pixels may hang outside it; the sampled card may not.
+static bool FitOwnerWork(HWND owner, POINT anchor, int width, int margin, float row, RECT& work) {
+    RECT client{}, visible{};
+    if (!owner || !GetClientRect(owner, &client)) return false;
+    MapWindowPoints(owner, nullptr, reinterpret_cast<POINT*>(&client), 2);
+    if (!IntersectRect(&visible, &work, &client) || !PtInRect(&visible, anchor) ||
+        visible.right - visible.left < width - 2 * margin || visible.bottom - visible.top < 3*row) return false;
+    InflateRect(&visible, margin, margin);
+    work = visible;
+    return true;
+}
+
 void FluentMenu::LayoutWindow(POINT screen_pt) {
     int w = model_.WidthPx() + ShadowMargin() * 2;
     int h = static_cast<int>(std::ceil(BodyHeightPx())) + (int)FilterHeaderPx() + ShadowMargin() * 2;
@@ -1052,7 +1065,20 @@ void FluentMenu::LayoutWindow(POINT screen_pt) {
     HMONITOR mon = TargetMonitor(screen_pt);
     MONITORINFO mi{ sizeof(mi) };
     GetMonitorInfoW(mon, &mi);
+    const POINT anchor = dropdown_ ? POINT{dropdown_rect_.left,dropdown_rect_.bottom-1} :
+        anchor_to_rect_ ? POINT{anchor_rect_.left,anchor_rect_.bottom-1} : screen_pt;
+    const bool owner_work = material_tracking_ &&
+        FitOwnerWork(owner_, anchor, w, ShadowMargin(), model_.RowHeightPx(), mi.rcWork);
     float available = static_cast<float>(mi.rcWork.bottom - mi.rcWork.top - ShadowMargin() * 2);
+    if (owner_work && !dropdown_ && !top_center_) {
+        // A scrolling context menu should not cover its opening mouse point
+        // just to expose more rows. Prefer downward; flip when the space above
+        // is greater and the full list doesn't fit below.
+        const int top = anchor_to_rect_ ? anchor_rect_.top - ShadowMargin() : screen_pt.y;
+        const int bottom = anchor_to_rect_ ? anchor_rect_.bottom + int(4*scale_) - ShadowMargin() : screen_pt.y;
+        const float side = static_cast<float>(std::max(mi.rcWork.bottom - bottom, top - mi.rcWork.top));
+        available = std::min(available, side - 2*ShadowMargin());
+    }
     if (dropdown_) {
         // A tall control menu must scroll beside its anchor, not clamp across
         // the button and turn a second click/release into a menu command.
@@ -1097,6 +1123,26 @@ void FluentMenu::LayoutWindow(POINT screen_pt) {
         if (x < mi.rcWork.left) x = mi.rcWork.left;
         if (y + h > mi.rcWork.bottom) y = (std::max)(mi.rcWork.top, mi.rcWork.bottom - h);
         if (y < mi.rcWork.top) y = mi.rcWork.top;
+    }
+    // The detached history list is wider than a narrow search EDIT. Keep the card
+    // (not its invisible shadow margin) inside its owner when it fits. Cursor
+    // menus and dropdowns keep their normal screen-based placement.
+    if (owner_work && !dropdown_ && !top_center_ && !anchor_to_rect_ &&
+        screen_pt.y + h > mi.rcWork.bottom && screen_pt.y - h >= mi.rcWork.top) {
+        y = screen_pt.y - h;
+    }
+    if (external_edit_ && anchor_to_rect_ && material_tracking_ && owner_) {
+        RECT client{}, visible{};
+        if (GetClientRect(owner_, &client)) {
+            MapWindowPoints(owner_, nullptr, reinterpret_cast<POINT*>(&client), 2);
+            if (IntersectRect(&visible, &client, &mi.rcWork)) {
+                const int margin = ShadowMargin();
+                if (w - 2*margin <= visible.right - visible.left)
+                    x = std::clamp(x, static_cast<int>(visible.left) - margin, static_cast<int>(visible.right) - w + margin);
+                if (h - 2*margin <= visible.bottom - visible.top)
+                    y = std::clamp(y, static_cast<int>(visible.top) - margin, static_cast<int>(visible.bottom) - h + margin);
+            }
+        }
     }
     base_x_ = x;
     base_y_ = y;
@@ -1296,6 +1342,8 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
 
     const POINT material_origin = main ? POINT{base_x_, base_y_} : POINT{sub_->x, sub_->y};
     const bool supplied_material = material_painter_ && !high_contrast;
+    material_level_ = main ? 0 : SubmenuDepth() + 1;
+    material_light_ink_ = -1;
     bool plate = native_acrylic_active_
         ? s.native.PaintForeground(dc, drop, radius, dark_)
         : supplied_material && material_painter_(dc, drop, material_origin, radius, dark_);
@@ -1317,7 +1365,15 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
         }
     }
 
+    const bool sampled_ink = plate && material_light_ink_ >= 0 && !high_contrast;
+    if (sampled_ink) {
+        const bool light = material_light_ink_ != 0;
+        theme = MakeTheme(light, accent_);
+        theme.text = light ? D2D1::ColorF(0xffffff) : D2D1::ColorF(0x10151d);
+        theme.text_secondary = light ? D2D1::ColorF(0xf4f6fa) : D2D1::ColorF(0x192028);
+    }
     if (painter_.BeginFrame(theme, high_contrast)) {
+        if (sampled_ink) painter_.SetGlassMode(true);
         if (drop.right > drop.left && drop.bottom > drop.top)
             painter_.DrawMenuSurface(drop, plate);
         if (anchor_to_rect_ && header > 0) {
@@ -1578,6 +1634,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
         if (!main && SubMaxScrollPx() > 0) painter_.DrawScrollbar(SubBarSpec());
     }
 
+    if (sampled_ink) painter_.SetGlassMode(false);
     HRESULT hr = dc->EndDraw();
     dc->SetTextAntialiasMode(old_text_aa);
     dc->SetTarget(old_target.get());
@@ -1933,6 +1990,13 @@ void FluentMenu::OpenSubmenu(int row, size_t depth) {
     HMONITOR mon = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi{ sizeof(mi) };
     if (!GetMonitorInfoW(mon, &mi)) return;
+    if (material_tracking_) {
+        const POINT parent_point{(parent ? parent->x : base_x_) + ShadowMargin() + 1,
+            (parent ? parent->y : base_y_) + ShadowMargin() + 1};
+        if (FitOwnerWork(owner_, parent_point, sub_->model.WidthPx() + 2*ShadowMargin(),
+                         ShadowMargin(), sub_->model.RowHeightPx(), mi.rcWork))
+            InflateRect(&mi.rcWork, -ShadowMargin(), -ShadowMargin());
+    }
     const LONG available = (std::max)(1L, mi.rcWork.bottom - mi.rcWork.top - ShadowMargin() * 2L);
     sub_->viewport_px = static_cast<float>((std::min)(static_cast<LONG>(sub_->model.HeightPx()), available));
     const int content_w = sub_->model.WidthPx();
@@ -3002,6 +3066,11 @@ int FluentMenu::TrackDropdown(RECT control_rect, std::vector<FluentMenuItem> ite
 
 int FluentMenu::TrackPopup(POINT screen_pt, std::vector<FluentMenuItem> items,
                            FilterFn filter, bool top_center) {
+    struct MaterialSession {
+        std::function<void(bool)> track;
+        ~MaterialSession() { if (track) track(false); }
+    } session{material_tracking_};
+    if (session.track) session.track(true);
     ResetMaterialRefresh();
     if (!EnsureWindow()) {
         dropdown_ = false;
@@ -3224,6 +3293,11 @@ void FluentMenu::RefreshFilter() {
 
 void FluentMenu::RequestFilterRefresh() {
     if (hwnd_ && open_) PostMessageW(hwnd_, WM_APP, 0, 0);
+}
+
+void FluentMenu::NotifyMaterialFrame() {
+    if (!open_ || !hwnd_ || !material_painter_ || material_retry_pending_) return;
+    if (SetTimer(hwnd_, kMaterialRetryTimer, 16, nullptr)) material_retry_pending_ = true;
 }
 
 void FluentMenu::RequestMaterialRefresh() {

@@ -1,4 +1,6 @@
+#include "../ui/local_menu_glass_link.h"
 #include "global_search_window.h"
+#include "../ui/dialog_glass_link.h"
 #include "global_search_foreground_policy.h"
 #include "global_search_monitor.h"
 #include "global_search_activation.h"
@@ -257,6 +259,9 @@ struct GlobalSearchWindow::Impl {
     ui::FluentMenu result_menu;
     bool result_menu_open = false;
     ui::WindowMaterial material;
+    HWND material_owner = nullptr; // Hint only: never change this independent popup's Win32 owner.
+    int sampled_ink = -1;
+    bool glass_edit = false, system_glass_allowed = false;
     ui::ShellIconCache icons;
     ui::ThumbnailCache grid_thumbnails;
     ui::QuickPreviewWindow preview;
@@ -338,7 +343,7 @@ struct GlobalSearchWindow::Impl {
         return 0;
     }
 
-    ui::Theme Theme() const { return ui::IsHighContrast() ? ui::MakeHighContrastTheme() : ui::MakeTheme(dark, accent_color); }
+    ui::Theme Theme() const { return ui::IsHighContrast() ? ui::MakeHighContrastTheme() : ui::MakeTheme(sampled_ink >= 0 ? sampled_ink != 0 : dark, accent_color); }
     D2D1_COLOR_F EditBackground() const { return FieldColor(); }
     D2D1_COLOR_F FieldColor() const {
         const auto theme = Theme();
@@ -370,6 +375,7 @@ struct GlobalSearchWindow::Impl {
     void ApplyAppearance() {
         Trace("search_appearance");
         if (!hwnd) return;
+        system_glass_allowed = ui::SystemAllowsPopupAcrylic();
         backdrop = ui::ApplyWindowEffect(hwnd, EffectiveEffect(), dark);
         if (background) DeleteObject(background);
         background = CreateSolidBrush(Background());
@@ -1234,6 +1240,7 @@ struct GlobalSearchWindow::Impl {
         POINT point{Px(bounds.left) - ui::FluentMenu::kShadowMargin, Px(bounds.bottom + 4) - ui::FluentMenu::kShadowMargin};
         ClientToScreen(hwnd, &point);
         result_menu_open = true;
+        ui::local_menu_glass::Configure(result_menu, compositor, false);
         const int chosen = result_menu.TrackPopup(point, std::move(items));
         result_menu_open = false;
         if (!IsWindowVisible(hwnd)) return;
@@ -1330,6 +1337,7 @@ struct GlobalSearchWindow::Impl {
         }
         items.push_back(std::move(folders));
         result_menu_open = true;
+        ui::local_menu_glass::Configure(result_menu, compositor, false);
         const int chosen = result_menu.TrackPopup(MenuPoint(sort_button), std::move(items));
         result_menu_open = false;
         if (!IsWindowVisible(hwnd)) return;
@@ -1385,6 +1393,7 @@ struct GlobalSearchWindow::Impl {
             items.push_back(std::move(fold));
         }
         result_menu_open = true;
+        ui::local_menu_glass::Configure(result_menu, compositor, false);
         const int chosen = result_menu.TrackPopup(MenuPoint(group_button), std::move(items));
         result_menu_open = false;
         if (!IsWindowVisible(hwnd)) return;
@@ -2019,19 +2028,20 @@ struct GlobalSearchWindow::Impl {
         D2D1_COLOR_F text, muted, faint, line, hover, sel, sel_stroke, chip, key, accent, accent_text, mark;
     };
     Palette MakePalette(const ui::Theme& theme) const {
+        const bool dark_ink_surface = sampled_ink < 0 ? dark : sampled_ink != 0;
         Palette p{};
         const D2D1_COLOR_F white = D2D1::ColorF(1, 1, 1, 1), black = D2D1::ColorF(0, 0, 0, 1);
         p.text = theme.text;
-        p.muted = ui::ThemePackColorOr("textSecondary", dark, dark ? D2D1::ColorF(0xa6aab3) : D2D1::ColorF(0x50545e));
-        p.faint = ui::ThemePackColorOr("textDisabled", dark, dark ? D2D1::ColorF(0x7c808a) : D2D1::ColorF(0x767a84));
-        p.line = WithAlpha(dark ? white : black, 0.08f);
-        p.hover = WithAlpha(dark ? white : black, dark ? 0.05f : 0.04f);
-        p.sel = WithAlpha(theme.accent, dark ? 0.26f : 0.16f);
-        p.sel_stroke = WithAlpha(dark ? Mix(theme.accent, white, 0.35f) : theme.accent, 0.34f);
-        p.chip = WithAlpha(dark ? white : black, dark ? 0.06f : 0.05f);
-        p.key = WithAlpha(dark ? white : black, dark ? 0.09f : 0.06f);
+        p.muted = ui::ThemePackColorOr("textSecondary", dark_ink_surface, dark_ink_surface ? D2D1::ColorF(0xa6aab3) : D2D1::ColorF(0x50545e));
+        p.faint = ui::ThemePackColorOr("textDisabled", dark_ink_surface, dark_ink_surface ? D2D1::ColorF(0x7c808a) : D2D1::ColorF(0x767a84));
+        p.line = WithAlpha(dark_ink_surface ? white : black, 0.08f);
+        p.hover = WithAlpha(dark_ink_surface ? white : black, dark_ink_surface ? 0.05f : 0.04f);
+        p.sel = WithAlpha(theme.accent, dark_ink_surface ? 0.26f : 0.16f);
+        p.sel_stroke = WithAlpha(dark_ink_surface ? Mix(theme.accent, white, 0.35f) : theme.accent, 0.34f);
+        p.chip = WithAlpha(dark_ink_surface ? white : black, dark_ink_surface ? 0.06f : 0.05f);
+        p.key = WithAlpha(dark_ink_surface ? white : black, dark_ink_surface ? 0.09f : 0.06f);
         p.accent = theme.accent;
-        p.accent_text = dark ? Mix(theme.accent, white, 0.38f) : Mix(theme.accent, black, 0.12f);
+        p.accent_text = dark_ink_surface ? Mix(theme.accent, white, 0.38f) : Mix(theme.accent, black, 0.12f);
         p.mark = MarkColor();
         if (ui::IsHighContrast()) {
             p.muted = p.faint = theme.text; p.line = theme.text; p.sel = theme.selection_bg; p.accent_text = theme.accent;
@@ -2053,6 +2063,7 @@ struct GlobalSearchWindow::Impl {
         AddHot(field, HotSearchField);
         AddHot(layout.scope, HotSearchScope); AddHot(layout.mode, HotMode); AddHot(layout.close, HotSearchClear);
         ui::AddressSearchControlState control;
+        control.clear_glass = glass_edit;
         control.focused = GetFocus() == edit; control.content = content_mode;
         control.current = !ScopePath().empty();
         control.scope_label = browse_folder.empty() && scope >= 0 && scope < static_cast<int>(scopes.size())
@@ -2064,6 +2075,7 @@ struct GlobalSearchWindow::Impl {
         painter.SetScale(1);
         const auto theme = Theme();
         if (painter.BeginFrame(theme, ui::IsHighContrast())) {
+            painter.SetGlassMode(glass_edit);
             ui::DrawAddressSearchControl(painter, compositor.Dc(), theme, field, layout, 1, control,
                 [&](float x, float y, float w, float h, const wchar_t* glyph, D2D1_COLOR_F color, float ratio) {
                     CommandIcon(glyph, {x, y, x + w, y + h}, std::min(w, h) * ratio, color);
@@ -2535,6 +2547,7 @@ struct GlobalSearchWindow::Impl {
         point.x -= ui::FluentMenu::kShadowMargin;
         point.y -= ui::FluentMenu::kShadowMargin;
         result_menu_open = true;
+        ui::local_menu_glass::Configure(result_menu, compositor, false);
         const int chosen = result_menu.TrackPopup(point, std::move(items));
         result_menu_open = false;
         if (!IsWindowVisible(hwnd) || generation != menu_generation || selected < 0 || selected >= static_cast<int>(rows.size()) ||
@@ -2907,8 +2920,6 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("sync-preview-done");
 #ifdef PULSE_ANIMATION_SEARCH_TRACE_STAGE
 PULSE_ANIMATION_SEARCH_TRACE_STAGE("target-ready");
 #endif
-            const auto theme = Theme();
-            const auto p = MakePalette(theme);
             const uint64_t now = ui::motion::NowMs();
             ++frame;
             hot.clear();
@@ -2920,10 +2931,35 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("target-ready");
             last_tick = now;
             target->BeginDraw(); target->Clear(D2D1::ColorF(0, 0.0f));
             const bool live = target.Get() == compositor.Dc();
+            const bool liquid = effect == ui::WindowEffect::LiquidGlass && system_glass_allowed;
+            const auto policy = liquid ? ui::dialog_glass::Mode(hwnd, material_owner) : ui::dialog_glass::Policy::Default;
+            bool light = dark;
+            const auto area = D2D1::RectF(0,0,static_cast<float>(compositor.Width()),static_cast<float>(compositor.Height()));
+            if (!live || !liquid || ui::IsHighContrast()) ui::dialog_glass::Reset(hwnd);
+            const bool optical = live && liquid && !ui::IsHighContrast() &&
+                ui::dialog_glass::Draw(compositor, area, scale, dark, light, material_owner);
+            sampled_ink = optical ? (light ? 1 : 0) : -1;
+            const auto theme = Theme();
+            const auto p = MakePalette(theme);
             auto tint = theme.bg;
-            if (live && !ui::IsHighContrast() && backdrop && compositor.UsesTransparentComposition()) tint.a = dark ? 0.52f : 0.62f;
-            brush->SetColor(tint); target->FillRectangle({0, 0, width, height}, brush.Get());
+            if (live && policy != ui::dialog_glass::Policy::Solid && !ui::IsHighContrast() && backdrop && compositor.UsesTransparentComposition()) tint.a = dark ? 0.52f : 0.62f;
+            if (!optical) {
+                brush->SetColor(tint); target->FillRectangle({0, 0, width, height}, brush.Get());
+            }
+            glass_edit = live && liquid && !ui::IsHighContrast() && policy == ui::dialog_glass::Policy::Optical;
+            if (edit && !ui::SetChildEditParentPainted(edit, glass_edit)) glass_edit = false;
             DrawHeader(p);
+            if (glass_edit && edit && IsWindowVisible(edit)) {
+                RECT r{}; GetClientRect(edit,&r); MapWindowPoints(edit,hwnd,reinterpret_cast<POINT*>(&r),2);
+                if (r.right>r.left && r.bottom>r.top) {
+                    float dx{},dy{}; target->GetDpi(&dx,&dy); target->SetDpi(96,96);
+                    const bool painted=ui::DrawPulsePaintedChildEdit(compositor,edit_format.Get(),theme.text,
+                        D2D1::ColorF(0,0,0,0),edit,D2D1::RectF(static_cast<float>(r.left),static_cast<float>(r.top),
+                        static_cast<float>(r.right),static_cast<float>(r.bottom)));
+                    target->SetDpi(dx,dy);
+                    if (!painted) { ui::SetChildEditParentPainted(edit,false); glass_edit=false; }
+                }
+            }
 #ifdef PULSE_ANIMATION_SEARCH_TRACE_STAGE
 PULSE_ANIMATION_SEARCH_TRACE_STAGE("header-done");
 #endif
@@ -3199,7 +3235,13 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
         case WM_SYSKEYDOWN: if (Key(wp)) return 0; break;
         case WM_COMMAND: if (reinterpret_cast<HWND>(lp) == edit && HIWORD(wp) == EN_CHANGE) Changed(); return 0;
         case WM_CTLCOLOREDIT: {
-            const auto dc = reinterpret_cast<HDC>(wp); SetBkColor(dc, Background());
+            const auto dc = reinterpret_cast<HDC>(wp);
+            if (glass_edit && reinterpret_cast<HWND>(lp) == edit) {
+                const auto ink = Theme().text;
+                if (ui::SetEditRasterMatte(edit, dc, RGB(std::lround(ink.r*255),std::lround(ink.g*255),std::lround(ink.b*255))))
+                    return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
+            }
+            SetBkColor(dc, Background());
             SetTextColor(dc, ui::HcEditText(dark ? RGB(245, 245, 247) : RGB(32, 33, 36)));
             return reinterpret_cast<LRESULT>(ui::EditBackBrush(background));
         }
@@ -3506,7 +3548,7 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
         HMONITOR active_monitor = app::SearchSummonMonitor();
         const RECT work_area = app::SearchMonitorWorkArea(active_monitor);
         if (const float monitor_scale = MonitorScale(active_monitor); monitor_scale > 0) scale = monitor_scale;
-        (void)owner;
+        material_owner = owner;
         const bool folder_changed = folder != current_folder;
         current_folder = folder;
         current_folder_tip = path::StripExtendedPathPrefix(folder);

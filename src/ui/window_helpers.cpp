@@ -3,6 +3,7 @@
 #include "window_helpers.h"
 #include "dialog_dpi_placement.h"
 #include "surface_capture.h"
+#include "dialog_glass_link.h"
 
 #include <algorithm>
 #include <cmath>
@@ -403,6 +404,10 @@ bool ApplyBackdrop(HWND hwnd, bool dark) { return ApplyBackdrop(hwnd, dark, Wind
 
 bool ApplyBackdrop(HWND hwnd, bool dark, WindowEffect effect) {
     UpdateWindowTheme(hwnd, dark);
+    const bool solid = IsHighContrast() || !SystemTransparencyEnabled() || effect == WindowEffect::None ||
+        dialog_glass::Mode(hwnd) == dialog_glass::Policy::Solid;
+    if (solid) RemovePropW(hwnd, L"Pulse.DialogBackdropAllowed");
+    else SetPropW(hwnd, L"Pulse.DialogBackdropAllowed", reinterpret_cast<HANDLE>(1));
     // These dialogs draw their own title in the client area. As in the main
     // window, suppress DWM's accent-colored caption band over that content.
     const COLORREF caption = DWMWA_COLOR_NONE;
@@ -410,7 +415,7 @@ bool ApplyBackdrop(HWND hwnd, bool dark, WindowEffect effect) {
     if (DrawsOwnCorners()) {
         // Windows 10 has no system acrylic: the dialog draws the Pulse window
         // under it, blurred (DialogAcrylicPlate), inside its own corners.
-        TrackAcrylic(hwnd);
+        if (!solid) TrackAcrylic(hwnd);
         // No DWM frame: its square shadow would show around the rounded card.
         const DWORD corner = DWMWCP_DONOTROUND;
         DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
@@ -423,7 +428,6 @@ bool ApplyBackdrop(HWND hwnd, bool dark, WindowEffect effect) {
     }
     const DWORD corner = DWMWCP_ROUND;
     DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
-    const bool solid = IsHighContrast() || !SystemTransparencyEnabled() || effect == WindowEffect::None;
     HRESULT result = E_FAIL;
     DWORD backdrop = DWMSBT_NONE;
     if (solid) {
@@ -597,17 +601,34 @@ UINT CenterOwnedWindowDip(HWND hwnd, HWND owner, float width_dip, float height_d
 }
 
 void BeginSurface(Compositor& compositor, fluent::Painter& painter,
-                  const Theme& theme, bool dark, bool high_contrast,
+                  Theme& theme, bool dark, bool high_contrast,
                   bool backdrop_enabled, float scale) {
     auto* dc = compositor.Dc();
     dc->BeginDraw();
-    ID2D1Bitmap1* plate = high_contrast || surface_capture_path || !DrawsOwnCorners() ? nullptr : DialogAcrylicPlate(compositor, dark, scale);
+    const bool allowed = !high_contrast && !surface_capture_path &&
+        GetPropW(compositor.Hwnd(), L"Pulse.DialogBackdropAllowed") != nullptr &&
+        dialog_glass::Mode(compositor.Hwnd()) != dialog_glass::Policy::Solid;
     dc->Clear(D2D1::ColorF(0, 0.0f));
+    bool light_ink = dark;
+    const auto area = D2D1::RectF(0, 0, static_cast<float>(compositor.Width()), static_cast<float>(compositor.Height()));
+    if (!allowed && !surface_capture_path) dialog_glass::Reset(compositor.Hwnd());
+    const bool optical = allowed && dialog_glass::Draw(compositor, area, scale, dark, light_ink);
+    ID2D1Bitmap1* plate = !optical && allowed && DrawsOwnCorners() ? DialogAcrylicPlate(compositor, dark, scale) : nullptr;
+    if (optical) {
+        theme = MakeTheme(light_ink, theme.accent);
+        ApplyGlass(theme, light_ink);
+        // The ordinary theme's focused-field token is opaque white/#1e1e1e.
+        // A transparent native glyph layer must not sit over that second plate.
+        theme.fill_input.a = 0.0f;
+        theme.fill_input_hover.a = 0.08f;
+        theme.fill_input_focus.a = 0.0f;
+    }
     painter.BeginFrame(theme, high_contrast);
+    painter.SetGlassMode(optical);
     D2D1_COLOR_F tint = theme.bg;
     // Acrylic carries its own frost, so the tint stays thin (效果图 ④); Mica
     // needs more to read as a dialog rather than the wallpaper.
-    tint.a = high_contrast || surface_capture_path || !backdrop_enabled ? 1.0f
+    tint.a = high_contrast || surface_capture_path || !backdrop_enabled || !allowed ? 1.0f
            : IsAcrylicBackdrop(compositor.Hwnd()) ? 0.42f
            : (dark ? 0.76f : 0.82f);
     const float width = static_cast<float>(compositor.Width());
@@ -632,12 +653,12 @@ void BeginSurface(Compositor& compositor, fluent::Painter& painter,
         g_own_corner_frame.color.a = (std::max)(g_own_corner_frame.color.a, dark ? 0.16f : 0.14f);
         if (plate) dc->DrawBitmap(plate, D2D1::RectF(0, 0, width, height), 1.0f,
                                    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
-        else painter.FillRoundedRect(D2D1::RectF(0, 0, width, height), 0, tint);
+        else if (!optical) painter.FillRoundedRect(D2D1::RectF(0, 0, width, height), 0, tint);
         return;
     }
     if (plate) dc->DrawBitmap(plate, D2D1::RectF(0, 0, width, height), 1.0f,
                                    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
-    else painter.FillRoundedRect(D2D1::RectF(0, 0, width, height), 0, tint);
+    else if (!optical) painter.FillRoundedRect(D2D1::RectF(0, 0, width, height), 0, tint);
     // DWM rounds the window by 8 px and draws its own edge: ours follows the
     // same curve, or the two part at the corners.
     painter.StrokeRoundedRect(D2D1::RectF(inset, inset, width - inset, height - inset),
@@ -659,6 +680,7 @@ void EndSurface(Compositor& compositor) {
         compositor.NotifyDeviceLost(hr);
         return;
     }
+    if (dialog_glass::capture_for_test) dialog_glass::capture_for_test(compositor);
     if (surface_capture_path) surface_capture_saved = compositor.SaveSnapshot(surface_capture_path);
     else compositor.Present();
 }

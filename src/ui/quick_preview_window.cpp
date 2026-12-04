@@ -1,3 +1,4 @@
+#include "local_menu_glass_link.h"
 #include "../common/office_preview_policy.h"
 #include "../common/preview_diagnostics.h"
 #include "../common/runtime_log.h"
@@ -277,6 +278,7 @@ void QuickPreviewWindow::ReloadIfShowing(const std::wstring& path) {
 
 void QuickPreviewWindow::ShowArchiveSortMenu(const D2D1_RECT_F& anchor) {
     if (!text_menu_.Create(hwnd_, &compositor_, scale_)) return;
+    local_menu_glass::Configure(text_menu_, compositor_, !video_.active() && native_kind_ != NativeKind::None, owner_);
     text_menu_.SetTheme(dark_, accent_);
     text_menu_.SetTopmost(always_on_top_ || native_kind_ == NativeKind::None);
     using pulse::l10n::StringId;
@@ -1328,6 +1330,7 @@ void QuickPreviewWindow::ToggleLoop() {
 
 void QuickPreviewWindow::ShowSizeMenu(POINT screen) {
     if (!text_menu_.Create(hwnd_, &compositor_, scale_)) return;
+    local_menu_glass::Configure(text_menu_, compositor_, !video_.active() && native_kind_ != NativeKind::None, owner_);
     text_menu_.SetTheme(dark_, accent_);
     text_menu_.SetTopmost(always_on_top_ || native_kind_ == NativeKind::None);
     using pulse::l10n::StringId;
@@ -2202,6 +2205,7 @@ LRESULT CALLBACK QuickPreviewWindow::FindEditProc(HWND hwnd, UINT message, WPARA
 
 void QuickPreviewWindow::ShowContextMenu(POINT screen) {
     if (!text_menu_.Create(hwnd_, &compositor_, scale_)) return;
+    local_menu_glass::Configure(text_menu_, compositor_, !video_.active() && native_kind_ != NativeKind::None, owner_);
     text_menu_.SetTheme(dark_, accent_);
     // System preview handlers (video, PDF, Office) sit in a topmost overlay
     // over the content area; a plain popup would open underneath it.

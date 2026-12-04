@@ -36,6 +36,8 @@
 #include "../common/app_identity.h"
 namespace pulse::app { bool RunMediaColumnResizeCapture(); }
 #include "../ui/edit_host.h"
+#include "../ui/dialog_glass_link.h"
+namespace pulse { void RegisterDialogGlassOwner(AppState&); }
 #include "quick_access.h"
 #include "pane_close.h"
 #include "picker_host_mode.h"
@@ -591,6 +593,7 @@ static bool CanRetainUnderlayForeground(const AppState& s, bool hc) {
            !AppMotion(s) && !s.notification_toast.IsVisible() &&
            !s.hoverPreview.visible && s.hoverPreview.dwell_row < 0 &&
            s.renameIndex < 0 && !s.addressEditing && !s.filterEditing &&
+           !(s.hwndSettingsSearchEdit && IsWindowVisible(s.hwndSettingsSearchEdit)) &&
            s.tagRenameId.empty() && s.workspaceRenameRoot.empty() &&
            !(s.menu && s.menu->IsOpen()) &&
            !s.switcher.IsOpen() && !s.overview.open && !s.tabMru.IsOpen() &&
@@ -694,7 +697,7 @@ void Render(AppState& s) {
     const bool suppress_frame_copy = !s.shot.active && !s.menushot && !s.safeMode &&
         !hc && EffectiveWindowEffect(s.appPrefs) == ui::WindowEffect::LiquidGlass && !ui::DrawsOwnCorners();
     s.compositor.SetFrameCopySuppressed(suppress_frame_copy);
-    const bool retain_underlay = CanRetainUnderlayForeground(s, hc);
+    const bool retain_underlay = !s.compositor.TrackingFlyoutFrames() && CanRetainUnderlayForeground(s, hc);
     if (retain_underlay &&
         s.renderer.TryRenderUnderlayFastPath(rect, s.darkMode, EffectiveWindowGlass(s.appPrefs))) {
         const HRESULT end_hr = dc->EndDraw();
@@ -793,7 +796,10 @@ void Render(AppState& s) {
     s.renderer.DrawHoverPreview(hover_card, rect, theme, hc);  // also the dwell line, and stops a video
     s.renderer.DrawStarFlight(theme);
     AfterHoverPreviewDraw(s);
-    s.notification_toast.Draw(s.compositor, theme, s.scale, hc);
+    s.notification_toast.Draw(s.compositor, theme, s.scale, hc,
+        [&s](const D2D1_RECT_F& r, float radius, ui::Theme& ink, float opacity) {
+            return s.renderer.DrawInFrameFlyout(r, radius, ink, opacity);
+        });
     DrawThemeReveal(s, dc, rect);
     if (partial) dc->PopAxisAlignedClip();
     s.renderer.SetFrameDamage(nullptr);
@@ -821,6 +827,9 @@ void Render(AppState& s) {
     HRESULT presented_hr = S_FALSE;
     if (!hidden_capture) presented_hr = s.compositor.Present(partial ? &damage_px : nullptr, retain_underlay);
     else s.compositor.ForceFullFrame();
+    if (!hidden_capture && SUCCEEDED(presented_hr) && s.compositor.TrackingFlyoutFrames()) ui::dialog_glass::Presented(s.hwnd);
+    if (!hidden_capture && SUCCEEDED(presented_hr) && s.compositor.TrackingFlyoutFrames() &&
+        s.menu && s.menu->IsOpen()) s.menu->NotifyMaterialFrame();
     if (!partial && SUCCEEDED(end_hr)) s.uiDirty = false;
     const bool has_fg_cache = s.renderer.HasFgCache();
     if (!had_fg_cache && has_fg_cache && s.hwnd)
@@ -1832,6 +1841,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         pulse::app::startup_trace::Mark("wm_create");
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(s));
         s->hwnd = hwnd;
+        RegisterDialogGlassOwner(*s);
         s->detailsPreview.NotifyEmbeddedOwnerActive(GetForegroundWindow() == hwnd);
         const HRESULT taskbar_identity = pulse::app_identity::SetWindow(hwnd, pulse::app_runtime_paths::StableEntryPath());
         pulse::diagnostics::runtime::Event("taskbar_identity", {{"hresult", static_cast<uint32_t>(taskbar_identity)}},
@@ -2829,6 +2839,8 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         if (HBRUSH brush = StoreEditsCtlColor(*s, reinterpret_cast<HDC>(wParam), reinterpret_cast<HWND>(lParam)))
             return reinterpret_cast<LRESULT>(brush);
         if (HBRUSH brush = AiAssistantCtlColor(*s, reinterpret_cast<HDC>(wParam), reinterpret_cast<HWND>(lParam)))
+            return reinterpret_cast<LRESULT>(brush);
+        if (HBRUSH brush = HostedEditRasterBrush(*s, reinterpret_cast<HDC>(wParam), reinterpret_cast<HWND>(lParam)))
             return reinterpret_cast<LRESULT>(brush);
         EnsureEditVisuals(*s);
         HDC hdc = reinterpret_cast<HDC>(wParam);
@@ -4585,6 +4597,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         if (s) UndoWorkspaceRemoval(*s);
         return 0;
     case WM_DESTROY: {
+        ui::dialog_glass::RemoveOwner(hwnd);
         KillTimer(hwnd, kTimerGlassIdleTrim);
         KillTimer(hwnd, kTimerFgCacheIdle);
         if (s) s->renderer.PauseWindowUnderlay(hwnd);

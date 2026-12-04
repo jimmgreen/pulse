@@ -277,7 +277,7 @@ struct ExtensionPanel::Impl {
         }
         if (!compositor.Dc()) return false;
         const bool high_contrast = IsHighContrast();
-        const Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark, accent);
+        Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark, accent);
         if (Embedded() && !high_contrast) {
             compositor.Dc()->BeginDraw();
             compositor.Dc()->Clear(embedded_wash);

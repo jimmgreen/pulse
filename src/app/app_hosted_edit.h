@@ -14,6 +14,8 @@ void PlaceHostedEdit(HWND hwnd, HWND owner, const D2D1_RECT_F& cell, float scale
 HWND CreateHostedEdit(AppState& s, SUBCLASSPROC proc);
 void LayoutAddressEditor(AppState& s);
 void EnsureEditVisuals(AppState& s);
+LRESULT DefPresentedHostedEditProc(AppState* s, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+HBRUSH HostedEditRasterBrush(AppState& s, HDC dc, HWND edit);
 void ShowAddressEditor(AppState& s);
 void HideAddressEditor(AppState& s, bool navigate);
 std::vector<ui::FluentMenuItem> BuildAddressEditContextMenu(HWND hwnd);

@@ -6,6 +6,7 @@
 // Drawn in the main window over everything else; the app forwards input while
 // it is open. Honours the Windows animation switch (static list when off).
 #pragma once
+#include "flyout_plate_painter.h"
 #include <d2d1_1.h>
 #include <dwrite.h>
 #include <array>
@@ -103,7 +104,7 @@ public:
     bool Tick(uint64_t now_ms);
     // `painter` (the renderer's, begun for this frame) draws the footer buttons.
     void Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTextFormat* base_format,
-              const Theme& theme, fluent::Painter* painter);
+              const Theme& theme, fluent::Painter* painter, const FlyoutPlatePainter& plate = {});
 
 private:
     int Count() const noexcept { return static_cast<int>(data_.options.size()); }

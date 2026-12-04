@@ -1,4 +1,5 @@
 #include "edit_host.h"
+#include "dialog_edit_surface.h"
 #include "dialog_recovery_test.h"
 #include "../common/windows_compat.h"
 #include "advanced_search_dialog.h"
@@ -1334,7 +1335,7 @@ private:
                 if (!Visible(bounds) || !edit) return;
                 fluent::TextFieldSpec spec;
                 spec.bounds = bounds;
-                spec.hosted_edit = true;
+                spec.hosted_edit = !dialog_glass::HasOpticalPixels(hwnd_);
                 spec.suppress_text = !EditText(edit).empty();
                 spec.placeholder = l10n::Get(placeholder);
                 spec.leading_glyph = edit == edit_kw_ ? L"\xE721" : L"";
@@ -1426,6 +1427,8 @@ private:
             return;
         }
 #endif
+        for (HWND e : {edit_kw_, edit_exts_, edit_exclude_, edit_name_also_})
+            dialog_field::Draw(compositor_, e, compositor_.TextFormat(), theme.text);
         EndSurface(compositor_);
     }
 
@@ -1514,6 +1517,7 @@ private:
             return 0;
         case WM_CTLCOLOREDIT: {
             const HDC hdc = reinterpret_cast<HDC>(wparam);
+            if (HBRUSH brush = dialog_field::Matte(reinterpret_cast<HWND>(lparam), hdc)) return reinterpret_cast<LRESULT>(brush);
             SetTextColor(hdc, EditTextColor(dark_));
             SetBkColor(hdc, EditBackColor(dark_));
             return reinterpret_cast<LRESULT>(EditBackBrush(edit_brush_));

@@ -9,6 +9,7 @@
 // height across filters); divider; footer 32 with 合并… 移到分组… 删除 on the
 // left and 完成 on the right.
 // Row: check box, color dot, name, dimmed group, use count, star.
+#include "dialog_glass_link.h"
 #include "tag_manager_panel.h"
 
 #include "fluent_components.h"
@@ -394,13 +395,19 @@ bool Render(State& s) {
         }
     }
 
+    const bool panel_dark = s.theme.bg.r + s.theme.bg.g + s.theme.bg.b < 1.5f;
+    bool light = panel_dark;
+    const bool optical = s.hwnd && !IsHighContrast() && dialog_glass::Draw(
+        *s.compositor, card, s.scale, panel_dark, light, nullptr, s.hwnd, radius);
+    struct RestoreTheme { Theme& target; Theme saved; ~RestoreTheme() { target = saved; } } restore{s.theme,s.theme};
+    if (optical) s.theme = MakeTheme(light, s.theme.accent);
     if (!s.painter.BeginFrame(s.theme, IsHighContrast())) {
         dc->EndDraw();
         dc->SetTextAntialiasMode(old_text_aa);
         dc->SetTarget(old_target.get());
         return false;
     }
-    s.painter.DrawMenuSurface(card);
+    s.painter.DrawMenuSurface(card, optical);
 
     const D2D1_COLOR_F background = s.theme.surface_flyout;
     s.painter.DrawText(s.text->title, s.r_title, s.compositor->TextFormat(), s.theme.text,
@@ -676,6 +683,13 @@ LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (!s) return DefWindowProcW(hwnd, msg, wp, lp);
     switch (msg) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        BeginPaint(hwnd, &ps);
+        EndPaint(hwnd, &ps);
+        if (s && dialog_glass::Mode(hwnd) == dialog_glass::Policy::Optical) Repaint(*s);
+        return 0;
+    }
     case WM_ERASEBKGND:
         return 1;
     case WM_LBUTTONDOWN:
@@ -908,6 +922,9 @@ TagManagerAction TagManagerPopup::Edit(HWND owner, Compositor* compositor, float
         ShowWindow(s.hwnd, SW_SHOW);
         SetForegroundWindow(s.hwnd);
     }
+    // The animation presents the pre-show DIB; only a visible window can
+    // legitimately sample its owner. Register the first real source frame now.
+    if (dialog_glass::Mode(s.hwnd) == dialog_glass::Policy::Optical) Repaint(s);
     SetFocus(s.hwnd);
 
     MSG msg{};

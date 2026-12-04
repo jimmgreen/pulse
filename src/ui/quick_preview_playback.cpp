@@ -1,3 +1,4 @@
+#include "local_menu_glass_link.h"
 #include "quick_preview_window.h"
 #include "playback_timeline.h"
 #include "typography.h"
@@ -390,6 +391,7 @@ void QuickPreviewWindow::ShowPlaybackTracks(bool subtitles, POINT point) {
     const uint64_t generation = generation_;
     auto items = PlaybackTrackItems(subtitles, state);
     if (!text_menu_.Create(hwnd_, &compositor_, scale_)) return;
+    local_menu_glass::Configure(text_menu_, compositor_, !video_.active() && native_kind_ != NativeKind::None, owner_);
     text_menu_.SetTheme(dark_, accent_);
     text_menu_.SetTopmost(true);
     ClientToScreen(hwnd_, &point);

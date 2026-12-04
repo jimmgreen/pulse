@@ -1994,7 +1994,7 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
     dc->PopAxisAlignedClip();
 }
 
-void MainRenderer::DrawWorkspacePreview(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme) {
+void MainRenderer::DrawWorkspacePreview(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& base_theme) {
     const auto& sm = SidebarMotionFor(this);
     if (sm.workspace_preview_path.empty() || motion_now_ - sm.workspace_preview_start < 500) return;
     const SidebarItem* entry = nullptr;
@@ -2011,8 +2011,11 @@ void MainRenderer::DrawWorkspacePreview(const WindowViewModel& vm, const D2D1_RE
     const float height = 210.0f * scale_;
     const float top = (std::max)(rect.top + 8.0f * scale_, (std::min)(sm.workspace_preview_anchor.top, rect.bottom - height - 8.0f * scale_));
     const auto card = D2D1::RectF(left, top, right, top + height);
-    painter_.FillRoundedRect(card, 8.0f * scale_, BlendOver(theme.surface_flyout, theme.bg));
-    painter_.StrokeRoundedRect(card, 8.0f * scale_, theme.stroke_card);
+    auto theme = base_theme;
+    if (!DrawInFrameFlyout(card, 8.0f * scale_, theme)) {
+        painter_.FillRoundedRect(card, 8.0f * scale_, BlendOver(theme.surface_flyout, theme.bg));
+        painter_.StrokeRoundedRect(card, 8.0f * scale_, theme.stroke_card);
+    }
     painter_.DrawText(entry->label, D2D1::RectF(left + 12.0f * scale_, top + 8.0f * scale_, right - 12.0f * scale_, top + 32.0f * scale_), compositor_->TextFormat(), theme.text);
     painter_.DrawText(pulse::path::FriendlyPathText(entry->workspace_root), D2D1::RectF(left + 12.0f * scale_, top + 32.0f * scale_, right - 12.0f * scale_, top + 54.0f * scale_), compositor_->SmallFormat(), theme.text_secondary);
     const auto inner = D2D1::RectF(left + 12.0f * scale_, top + 62.0f * scale_, right - 12.0f * scale_, top + 172.0f * scale_);
