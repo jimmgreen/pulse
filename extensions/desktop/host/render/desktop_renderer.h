@@ -190,6 +190,7 @@ struct DesktopInteractionState {
     // Bottom-center Liquid Glass Dock bar live interaction state (driven by VSync clock).
     bool dock_bar_hovered = false;
     int dock_bar_pressed_index = -1;
+    bool external_dock_name_tip = false; // static exports still paint the tip into the desktop image
     int dock_bar_tooltip_index = -1;
     float dock_bar_tooltip_alpha = 0.0f;
     float dock_bar_reveal = 1.0f; // 0=collapsed off bottom edge, 1=fully expanded

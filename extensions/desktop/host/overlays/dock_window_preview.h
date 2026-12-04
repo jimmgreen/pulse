@@ -103,7 +103,8 @@ public:
     void Close() noexcept;
     bool IsOpen() const noexcept;
     bool IsOpenFor(std::wstring_view key) const noexcept;
-    bool ContainsScreenPoint(POINT pt) const noexcept;
+    // Hover retention only: the panel and the narrow gap directly between it and its icon.
+    bool KeepsHoverAtScreenPoint(POINT pt) const noexcept;
     HWND Hwnd() const noexcept;
     const DockPreviewLayout& Layout() const noexcept;
     const std::vector<HWND>& Windows() const noexcept;

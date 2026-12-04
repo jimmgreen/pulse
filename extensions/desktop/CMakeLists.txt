@@ -108,6 +108,7 @@ add_library(pulse_desktop_mount_gfx STATIC
     host/overlays/app_drawer_scanner.cpp
     host/overlays/dock_app_drawer.cpp
     host/overlays/dock_stack_popup.cpp
+    host/overlays/dock_name_tip.cpp
     host/overlays/dock_window_preview.cpp
     host/overlays/dock_system_panel.cpp
     host/overlays/desktop_menu_policy.cpp
@@ -652,3 +653,10 @@ target_compile_definitions(pulse_desktop_single_instance_test PRIVATE UNICODE _U
 target_include_directories(pulse_desktop_single_instance_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${PULSE_SDK_INCLUDE}")
 target_link_libraries(pulse_desktop_single_instance_test PRIVATE pulse_desktop_mount_gfx pulse_desktop_model pulse_desktop_ipc)
 add_dependencies(pulse_desktop_single_instance_test pulse_desktop_host)
+
+add_executable(pulse_desktop_dock_hover_layer_test tests/dock_hover_layer_test.cpp host/live/widget_data.cpp)
+target_compile_features(pulse_desktop_dock_hover_layer_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_dock_hover_layer_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_dock_hover_layer_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_dock_hover_layer_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${PULSE_SDK_INCLUDE}")
+target_link_libraries(pulse_desktop_dock_hover_layer_test PRIVATE pulse_desktop_mount_gfx pulse_desktop_model pulse_desktop_ipc winhttp iphlpapi pdh)

@@ -1,6 +1,7 @@
 // liquid_dock_bar.cpp - Reference-faithful macOS 26 Tahoe Liquid Glass Dock bar implementation
 // ported from reference demo/liquid_dock.cpp.
 #include "host/render/liquid_dock_bar.h"
+#include "host/render/dock_name_tip_paint.h"
 #include "host/render/desktop_appearance.h"
 
 #include "../../../../src/common/localization.h"
@@ -482,113 +483,12 @@ void PaintDockTooltip(ID2D1Factory* factory, ID2D1DeviceContext* dc, ID2D1SolidC
     const float a = std::clamp(alpha, 0.0f, 1.0f);
     const float text_w = measure_text ? std::max(28.0f, measure_text(item.title, 12.0f)) : 64.0f;
 
-    const float pad_x = 11.0f;
-    const float tip_w = std::clamp(text_w + pad_x * 2.0f, 44.0f, 220.0f);
-    const float tip_h = 24.0f;
-    const float arrow_h = 5.5f;
-    const float tip_rad = tip_h * 0.48f;
-    float tip_left = 0.0f, tip_top = 0.0f, tip_right = 0.0f, tip_bottom = 0.0f;
-    if (dock_position == 1) {
-        // Left Dock: tooltip pops cleanly to the right of the hovered icon
-        const float icon_right = item.draw_cx + item.draw_size * 0.5f;
-        tip_left = std::clamp(icon_right + 12.0f, 8.0f, std::max(8.0f, canvas_w - tip_w - 8.0f));
-        tip_right = tip_left + tip_w;
-        tip_top = std::clamp(item.draw_cy - tip_h * 0.5f, 8.0f, std::max(8.0f, canvas_h - tip_h - 8.0f));
-        tip_bottom = tip_top + tip_h;
-    } else if (dock_position == 2) {
-        // Right Dock: tooltip pops cleanly to the left of the hovered icon
-        const float icon_left = item.draw_cx - item.draw_size * 0.5f;
-        tip_right = std::clamp(icon_left - 12.0f, tip_w + 8.0f, std::max(tip_w + 8.0f, canvas_w - 8.0f));
-        tip_left = tip_right - tip_w;
-        tip_top = std::clamp(item.draw_cy - tip_h * 0.5f, 8.0f, std::max(8.0f, canvas_h - tip_h - 8.0f));
-        tip_bottom = tip_top + tip_h;
-    } else {
-        // Bottom Dock: tooltip floats centered above the hovered icon
-        const float icon_top = item.draw_cy - item.draw_size * 0.5f;
-        tip_bottom = std::max(tip_h + 3.0f, icon_top - 12.0f);
-        tip_top = tip_bottom - tip_h;
-        tip_left = std::clamp(item.draw_cx - tip_w * 0.5f, 8.0f, std::max(8.0f, canvas_w - tip_w - 8.0f));
-        tip_right = tip_left + tip_w;
-    }
-
-    // One outline for capsule + pointer notch: filling the pieces separately overlapped two translucent
-    // fills (dark seam at the notch base) and the hairline crossed the notch.
-    const D2D1_ROUNDED_RECT capsule =
-        D2D1::RoundedRect(D2D1::RectF(tip_left, tip_top, tip_right, tip_bottom), tip_rad, tip_rad);
-    ComPtr<ID2D1Geometry> shape;
-    if (factory) {
-        ComPtr<ID2D1RoundedRectangleGeometry> rr;
-        ComPtr<ID2D1PathGeometry> tri;
-        if (SUCCEEDED(factory->CreateRoundedRectangleGeometry(capsule, &rr)) && rr &&
-            SUCCEEDED(factory->CreatePathGeometry(&tri)) && tri) {
-            ComPtr<ID2D1GeometrySink> sk;
-            if (SUCCEEDED(tri->Open(&sk)) && sk) {
-                // The notch base sits 3 DIP inside the capsule so the union has no hairline gap.
-                if (dock_position == 1) {
-                    const float ay = std::clamp(item.draw_cy, tip_top + 7.0f, tip_bottom - 7.0f);
-                    sk->BeginFigure(D2D1::Point2F(tip_left + 3.0f, ay - 5.5f), D2D1_FIGURE_BEGIN_FILLED);
-                    sk->AddLine(D2D1::Point2F(tip_left + 3.0f, ay + 5.5f));
-                    sk->AddLine(D2D1::Point2F(tip_left - arrow_h, ay));
-                } else if (dock_position == 2) {
-                    const float ay = std::clamp(item.draw_cy, tip_top + 7.0f, tip_bottom - 7.0f);
-                    sk->BeginFigure(D2D1::Point2F(tip_right - 3.0f, ay - 5.5f), D2D1_FIGURE_BEGIN_FILLED);
-                    sk->AddLine(D2D1::Point2F(tip_right - 3.0f, ay + 5.5f));
-                    sk->AddLine(D2D1::Point2F(tip_right + arrow_h, ay));
-                } else {
-                    const float arrow_x = std::clamp(item.draw_cx, tip_left + tip_rad + 4.0f, tip_right - tip_rad - 4.0f);
-                    sk->BeginFigure(D2D1::Point2F(arrow_x - 5.5f, tip_bottom - 3.0f), D2D1_FIGURE_BEGIN_FILLED);
-                    sk->AddLine(D2D1::Point2F(arrow_x + 5.5f, tip_bottom - 3.0f));
-                    sk->AddLine(D2D1::Point2F(arrow_x, tip_bottom + arrow_h));
-                }
-                sk->EndFigure(D2D1_FIGURE_END_CLOSED);
-                if (SUCCEEDED(sk->Close())) {
-                    ComPtr<ID2D1PathGeometry> merged;
-                    ComPtr<ID2D1GeometrySink> msk;
-                    if (SUCCEEDED(factory->CreatePathGeometry(&merged)) && merged &&
-                        SUCCEEDED(merged->Open(&msk)) && msk &&
-                        SUCCEEDED(rr->CombineWithGeometry(tri.Get(), D2D1_COMBINE_MODE_UNION, nullptr, msk.Get())) &&
-                        SUCCEEDED(msk->Close())) {
-                        shape = merged;
-                    }
-                }
-            }
-        }
-        if (!shape && rr) shape = rr;
-    }
-
-    // Soft ambient shadow: a few faint, widening strokes of the same outline nudged 1 DIP down
-    // fade out over ~4.5 DIP instead of the old hard-edged offset slab.
-    if (shape) {
-        D2D1_MATRIX_3X2_F saved{};
-        dc->GetTransform(&saved);
-        dc->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, 1.0f) * saved);
-        static constexpr float kShadowWidth[] = {9.0f, 6.5f, 4.0f, 2.0f};
-        for (const float w : kShadowWidth) {
-            br->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.035f * a));
-            dc->DrawGeometry(shape.Get(), br, w);
-        }
-        dc->SetTransform(saved);
-    }
-
-    // Dark frosted glass tooltip pill (exact liquid_dock.cpp:1560), notch included.
-    br->SetColor(D2D1::ColorF(0.09f, 0.10f, 0.14f, 0.84f * a));
-    if (shape) {
-        dc->FillGeometry(shape.Get(), br);
-    } else {
-        dc->FillRoundedRectangle(capsule, br);
-    }
-
-    // Specular hairline that follows the notch instead of cutting across it.
-    br->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f * a));
-    if (shape) {
-        dc->DrawGeometry(shape.Get(), br, 0.75f);
-    } else {
-        dc->DrawRoundedRectangle(capsule, br, 0.75f);
-    }
-
+    const auto body = DockNameTipBody(item.draw_cx, item.draw_cy, item.draw_size, canvas_w, canvas_h,
+                                     dock_position, text_w);
+    PaintDockNameTipBody(factory, dc, br, body, item.draw_cx, item.draw_cy, dock_position, a);
     if (draw_text) {
         draw_text(item.title,
-                  D2D1::RectF(tip_left + 4.0f, tip_top + 0.5f, tip_right - 4.0f, tip_bottom - 0.5f),
+                  D2D1::RectF(body.left + 4.0f, body.top + 0.5f, body.right - 4.0f, body.bottom - 0.5f),
                   11.8f, true, 0xF8FFFFFFu, a);
     }
 }
@@ -3425,7 +3325,8 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
                                int hovered_sys_tray_idx,
                                DockSysSlotKind open_sys_kind,
                                int open_sys_tray_idx,
-                               uint8_t battery_low_pct) noexcept {
+                               uint8_t battery_low_pct,
+                               bool paint_name_tip) noexcept {
     if (!dc || dock.items.empty() || dock.pill_rect.right <= dock.pill_rect.left) return;
 
     ComPtr<ID2D1SolidColorBrush> br;
@@ -3635,7 +3536,7 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
     }
 
     // 3. Floating dark frosted tooltip pill facing hovered icon or .dk-sys slot (hidden while dragging or panel open)
-    if (!dragging && open_sys_kind == DockSysSlotKind::None) {
+    if (paint_name_tip && !dragging && open_sys_kind == DockSysSlotKind::None) {
         if (hovered_sys_kind != DockSysSlotKind::None) {
             if (const auto* s = dock.FindSysSlot(hovered_sys_kind, hovered_sys_tray_idx)) {
                 PaintDockSysTooltip(factory, dc, br.Get(), *s, canvas_w_dip, canvas_h_dip,

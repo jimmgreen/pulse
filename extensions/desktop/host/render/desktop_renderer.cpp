@@ -3999,7 +3999,7 @@ void DesktopRenderer::DrawScene(const model::DesktopModelState& state,
                                       interaction.dock_sys_hovered_tray_idx,
                                       interaction.dock_sys_open_kind,
                                       interaction.dock_sys_open_tray_idx,
-                                      state.settings.widgets.battery_low_pct);
+                                      state.settings.widgets.battery_low_pct, !interaction.external_dock_name_tip);
         }
     }
 

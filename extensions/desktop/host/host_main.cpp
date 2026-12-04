@@ -63,6 +63,7 @@
 #include "host/render/dock_genie.h"
 #include "host/overlays/dock_stack_popup.h"
 #include "host/overlays/dock_window_preview.h"
+#include "host/overlays/dock_name_tip.h"
 #include "host/video/video_visibility.h"
 #include "host/video/video_wallpaper_controller.h"
 #include "ipc/assistant_availability.h"
@@ -1701,6 +1702,7 @@ public:
         SetConsoleCtrlHandler(&OnConsoleCtrl, TRUE);
         dock_bar_reveal_ = state_.settings.dock_enabled ? 1.0f : 0.0f;
         interaction_.dock_bar_reveal = dock_bar_reveal_;
+        interaction_.external_dock_name_tip = !host::IsHeadlessTestMode();
         StartVsyncClockThread();
         SetTimer(mount_.Hwnd(), kTimerHeartbeat, 1000, nullptr);
         SetTimer(mount_.Hwnd(), kTimerLiveTiles, 3000, nullptr);
@@ -2186,7 +2188,64 @@ private:
         }
     }
 
+    void SyncDockNameTip() {
+        if (!interaction_.external_dock_name_tip) return;
+        const HWND host = mount_.Hwnd();
+        const bool modal = overlays_.IsOpen() && overlays_.ActiveKind() != overlays::OverlayKind::ToastCapsule &&
+                           overlays_.ActiveKind() != overlays::OverlayKind::DockVolumeOsd;
+        if (!host || !IsWindowVisible(host) || session_locked_ || display_off_ || renderer_.ActivitySuspended() ||
+            !dock_bar_pointer_inside_ || TargetDockReveal() < 0.85f || dock_bar_reveal_ < 0.85f ||
+            dock_preview_.IsOpen() || modal || dock_stack_.IsOpen() || dock_bar_pressed_idx_ >= 0 ||
+            interaction_.dock_bar_drag.active || dock_bar_resizing_ || interaction_.dragging_items ||
+            interaction_.drop_hint_visible) {
+            dock_name_tip_.Hide();
+            return;
+        }
+
+        // A foreground window can move over the stationary pointer (including entering fullscreen)
+        // without a new mouse move. Never display a stale label over a now-covered Dock icon.
+        POINT pt{};
+        HWND under = GetCursorPos(&pt) ? WindowFromPoint(pt) : nullptr;
+        if (under != host && (!under || !IsChild(host, under))) {
+            dock_name_tip_.Hide();
+            return;
+        }
+        D2D1_RECT_F anchor{};
+        const std::wstring* title = nullptr;
+        float alpha = 1.f;
+        const auto& dock = live_data_.dock;
+        if (interaction_.dock_sys_hovered_kind != render::DockSysSlotKind::None) {
+            if (auto* slot = dock.FindSysSlot(interaction_.dock_sys_hovered_kind, interaction_.dock_sys_hovered_tray_idx)) {
+                anchor = slot->rect;
+                title = &slot->tooltip;
+            }
+        } else if (dock_bar_hovered_idx_ >= 0 && static_cast<size_t>(dock_bar_hovered_idx_) < dock.items.size()) {
+            const auto& item = dock.items[static_cast<size_t>(dock_bar_hovered_idx_)];
+            if (!item.is_ghost && item.kind != render::DockBarItemKind::Divider) {
+                const float half = item.draw_size * 0.5f;
+                anchor = {item.draw_cx - half, item.draw_cy - half, item.draw_cx + half, item.draw_cy + half};
+                title = &item.title;
+                alpha = interaction_.dock_bar_tooltip_alpha;
+            }
+        }
+        if (!title || title->empty() || alpha <= 0.01f) { dock_name_tip_.Hide(); return; }
+
+        const POINT tl = mount_.ClientDipToScreenPx({static_cast<LONG>(std::floor(anchor.left)),
+                                                      static_cast<LONG>(std::floor(anchor.top))});
+        const POINT br = mount_.ClientDipToScreenPx({static_cast<LONG>(std::ceil(anchor.right)),
+                                                      static_cast<LONG>(std::ceil(anchor.bottom))});
+        RECT icon{tl.x, tl.y, br.x, br.y};
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (!GetMonitorInfoW(MonitorFromRect(&icon, MONITOR_DEFAULTTONEAREST), &mi)) {
+            dock_name_tip_.Hide();
+            return;
+        }
+        dock_name_tip_.Show(icon, mi.rcWork, mount_.CurrentDpi(), dock.dock_position, *title, alpha);
+    }
+
     void InvalidateDockBar(const model::RectI& extra = {}) noexcept {
+        SyncDockNameTip();
         const model::RectI wa = PrimaryWorkAreaClient();
         model::RectI dmg = live_data_.dock.DamageRect(wa);
         if (!extra.empty()) {
@@ -3122,7 +3181,7 @@ private:
         return test_pointer_over_preview_;
 #else
         POINT cur{};
-        return GetCursorPos(&cur) && dock_preview_.ContainsScreenPoint(cur);
+        return GetCursorPos(&cur) && dock_preview_.KeepsHoverAtScreenPoint(cur);
 #endif
     }
 
@@ -3953,6 +4012,7 @@ private:
         const bool suspended = session_locked_ || display_off_ || automatic_pause;
         if (suspended != renderer_.ActivitySuspended()) {
             renderer_.SetActivitySuspended(suspended);
+            if (suspended) dock_name_tip_.Hide();
             suspended_since_ms_ = suspended ? GetTickCount64() : 0;
             suspended_resources_trimmed_ = false;
             if (suspended && !dock_genie_.IsActive()) StopAnimClock();
@@ -4391,6 +4451,8 @@ private:
     }
 
     void StopTimersAndHooksForExit() noexcept {
+        interaction_.external_dock_name_tip = false;
+        dock_name_tip_.Hide();
         g_console_close_target.store(nullptr);
 #ifndef PULSE_DESKTOP_DRAG_TEST
         g_dock_minimize_notify_hwnd.store(nullptr);
@@ -9777,7 +9839,7 @@ private:
             break;
         }
         case WM_SHOWWINDOW:
-            if (!wp) CancelHoverPreview();
+            if (!wp) { dock_name_tip_.Hide(); CancelHoverPreview(); }
             break;
         case WM_POWERBROADCAST:
             if (wp == PBT_POWERSETTINGCHANGE && lp != 0) {
@@ -9823,6 +9885,7 @@ private:
         case kMsgForegroundChanged:
             handled = true;
             g_fg_change_posted.store(false, std::memory_order_release);
+            if (IsWindowVisible(dock_name_tip_.Hwnd())) SyncDockNameTip();
             if (HWND h = mount_.Hwnd()) SetTimer(h, kTimerFgSnapshot, 700, nullptr);   // restarts on each change
             UpdateDesktopActivity();
             video_ctrl_.TickSecond(
@@ -10110,6 +10173,7 @@ private:
                 return 0;
             }
             if (wp == kTimerDockAutoHide) {
+                if (IsWindowVisible(dock_name_tip_.Hwnd())) SyncDockNameTip();
                 SyncTaskbarForDock(false);
                 // Sampled even while a maximised window has paused the desktop: that is the window most often
                 // minimised, and without its frame 神奇效果 would not play.
@@ -10966,6 +11030,8 @@ private:
                 StartAnimClock();
             }
 
+            if (dock_bar_pointer_inside_ || IsWindowVisible(dock_name_tip_.Hwnd())) SyncDockNameTip();
+
             if (dock_target_hover_ && !state_.settings.tiles_enabled) {
                 dock_target_hover_ = false;
                 dock_target_hovered_idx_ = -1;
@@ -11126,6 +11192,7 @@ private:
         }
 
         case WM_MOUSELEAVE: {
+            dock_name_tip_.Hide();
             CancelHoverPreview();
             handled = true;
             tracking_mouse_leave_ = false;
@@ -12132,6 +12199,7 @@ private:
     render::DockGenieAnimator dock_genie_{};
     bool dock_genie_ready_ = false;
     overlays::DockStackPopup dock_stack_{}; // Dock stacks (叠放): Fan / Grid / List popups
+    overlays::DockNameTip dock_name_tip_{};
     overlays::DockWindowPreview dock_preview_{};       // 窗口预览 above a running app
     overlays::DockPreviewHover dock_preview_hover_{};
     std::wstring spring_key_;                          // 弹簧文件夹: the Dock folder a file drag rests on

@@ -582,8 +582,23 @@ bool DockWindowPreview::Show(const DockWindowPreviewRequest& request) { return i
 void DockWindowPreview::Close() noexcept { impl_->Close(); }
 bool DockWindowPreview::IsOpen() const noexcept { return impl_->open; }
 bool DockWindowPreview::IsOpenFor(std::wstring_view key) const noexcept { return impl_->open && impl_->req.key == key; }
-bool DockWindowPreview::ContainsScreenPoint(POINT pt) const noexcept {
-    return impl_->open && PtInRect(&impl_->layout.panel, pt) != FALSE;
+bool DockWindowPreview::KeepsHoverAtScreenPoint(POINT pt) const noexcept {
+    if (!impl_->open) return false;
+    const RECT& panel = impl_->layout.panel;
+    if (PtInRect(&panel, pt)) return true;
+    // Crossing the gap may deliver mouse messages to another app. Keep the popup
+    // open on that short path without enlarging its HWND or taking the app's clicks.
+    const RECT& icon = impl_->req.icon_screen;
+    RECT gap{};
+    if (impl_->req.dock_edge == 1 || impl_->req.dock_edge == 2) {
+        const bool left_dock = impl_->req.dock_edge == 1;
+        gap = {left_dock ? icon.right : panel.right, std::max(icon.top, panel.top),
+               left_dock ? panel.left : icon.left, std::min(icon.bottom, panel.bottom)};
+    } else {
+        gap = {std::max(icon.left, panel.left), panel.bottom,
+               std::min(icon.right, panel.right), icon.top};
+    }
+    return PtInRect(&gap, pt) != FALSE;
 }
 HWND DockWindowPreview::Hwnd() const noexcept { return impl_->hwnd; }
 const DockPreviewLayout& DockWindowPreview::Layout() const noexcept { return impl_->layout; }

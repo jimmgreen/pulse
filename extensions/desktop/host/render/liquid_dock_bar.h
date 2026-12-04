@@ -236,7 +236,8 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
                                int hovered_sys_tray_idx = -1,
                                DockSysSlotKind open_sys_kind = DockSysSlotKind::None,
                                int open_sys_tray_idx = -1,
-                               uint8_t battery_low_pct = 20) noexcept;
+                               uint8_t battery_low_pct = 20,
+                               bool paint_name_tip = true) noexcept;
 
 // Draws custom Apple-style squircle icons (reused by Widget Gallery preview as well).
 void DrawDockWidgetsVectorIcon(ID2D1DeviceContext* dc, const D2D1_RECT_F& r) noexcept;
