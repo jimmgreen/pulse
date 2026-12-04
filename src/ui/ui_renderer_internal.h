@@ -3071,6 +3071,13 @@ inline PulsePreviewLayout LayoutPulsePreview(const WindowViewModel& vm, const D2
 // anonymous namespace so MakeSettingsLayout (ui_settings_layout.cpp) exists
 // once instead of being compiled into every settings file.
 struct SettingsLayout {
+    float content_radius = 0.0f;  // actual glass pane radius in scaled pixels; zero for flat settings
+    D2D1_ROUNDED_RECT ContentMask() const {
+        constexpr float rim = 1.0f;
+        const float r = (std::max)(0.0f, content_radius - rim);
+        return D2D1::RoundedRect(D2D1::RectF(content.left + rim, content.top + rim,
+            content.right - rim, content.bottom - rim), r, r);
+    }
     D2D1_RECT_F search_box{};
     D2D1_RECT_F search_clear{}, search_empty_clear{};
     std::vector<D2D1_RECT_F> search_results;

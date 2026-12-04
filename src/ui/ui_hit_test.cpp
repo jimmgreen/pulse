@@ -326,6 +326,12 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
             }
             return r;
         }
+        if (lay.content_radius > 0.0f && ContainsPt(lay.content, x, y) && !ContainsPt(lay.search_box, x, y)) {
+            const auto mask = lay.ContentMask();
+            const float dx = x - std::clamp(x, mask.rect.left + mask.radiusX, mask.rect.right - mask.radiusX);
+            const float dy = y - std::clamp(y, mask.rect.top + mask.radiusY, mask.rect.bottom - mask.radiusY);
+            if (!ContainsPt(mask.rect, x, y) || dx * dx + dy * dy > mask.radiusX * mask.radiusX) return r;
+        }
         // The scrollbar drawn over the content's right edge: press and drag
         // it like the file list's (sub_index 3). A little wider than drawn.
         if (lay.content_h > (lay.content.bottom - lay.content.top) + 1.0f &&

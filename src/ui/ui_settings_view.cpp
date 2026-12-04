@@ -24,6 +24,38 @@
 namespace pulse::ui {
 
 namespace {
+// Bounds are shared with the backdrop and input; keep the mask through the scrollbar
+// draw and the early return for search results. Flat settings need no extra layer.
+class SettingsContentClip {
+public:
+    SettingsContentClip(ID2D1DeviceContext* dc, const SettingsLayout& layout) : dc_(dc) {
+        if (layout.content_radius <= 0.0f) return;
+        const auto mask = layout.ContentMask();
+        ComPtr<ID2D1Factory> factory;
+        dc->GetFactory(&factory);
+        if (factory.get() && SUCCEEDED(factory->CreateRoundedRectangleGeometry(mask, &geometry_))) {
+            dc->PushLayer(D2D1::LayerParameters1(mask.rect, geometry_.get()), nullptr);
+        } else {
+            // On allocation failure prefer losing a little padding to painting over the rim.
+            auto safe = mask.rect;
+            safe.left += mask.radiusX;
+            safe.right -= mask.radiusX;
+            dc->PushAxisAlignedClip(safe, D2D1_ANTIALIAS_MODE_ALIASED);
+            fallback_ = true;
+        }
+    }
+    ~SettingsContentClip() {
+        if (geometry_.get()) dc_->PopLayer();
+        else if (fallback_) dc_->PopAxisAlignedClip();
+    }
+    SettingsContentClip(const SettingsContentClip&) = delete;
+    SettingsContentClip& operator=(const SettingsContentClip&) = delete;
+private:
+    ID2D1DeviceContext* dc_;
+    ComPtr<ID2D1RoundedRectangleGeometry> geometry_;
+    bool fallback_ = false;
+};
+
 // The shared scrollbar over the content's right edge (thin at rest, full
 // width with its track under the pointer); drawing and dragging share it.
 fluent::ScrollbarSpec SettingsScrollbar(const SettingsLayout& lay, float scale, const WindowViewModel& vm) {
@@ -350,6 +382,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         ApplyZoneSurface(theme, true, content_veil);
     }
 
+    SettingsContentClip content_clip(dc, lay);
     if (!vm.settings_search_query.empty()) {
         dc->PushAxisAlignedClip(lay.content, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         painter_.DrawText(l10n::Get(l10n::StringId::SettingsFind) + L" · " + std::to_wstring(vm.settings_search_results.size()),

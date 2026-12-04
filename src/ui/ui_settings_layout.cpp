@@ -22,6 +22,18 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
         rect.right - rect.left < 1000 * scale ? 200.0f : 220.0f) * scale;
     l.nav = D2D1::RectF(l.body.left, l.body.top, l.body.left + nav_width, l.body.bottom);
     l.content = D2D1::RectF(l.nav.right, l.body.top, l.body.right, l.body.bottom);
+#ifdef PULSE_WINDOW_GLASS
+    if (vm.window_effect == WindowEffect::LiquidGlass && !IsHighContrast()) {
+        const float dx = std::round(6.0f * scale), dy = std::round(5.0f * scale);
+        const auto panel = D2D1::RectF(l.content.left + dx, l.content.top + dy,
+                                       l.content.right - dx, l.content.bottom - dy);
+        const float radius = 12.0f * scale;
+        if (panel.right - panel.left > 2.0f * radius && panel.bottom - panel.top > 2.0f * radius) {
+            l.content = panel;
+            l.content_radius = radius;
+        }
+    }
+#endif
     l.search_box = D2D1::RectF(l.nav.left + 8*scale, l.nav.top + 10*scale, l.nav.right - 8*scale, l.nav.top + 46*scale);
     if (nav_width < 100*scale && vm.settings_search_edit_visible) l.search_box.right = (std::min)(l.body.right-8*scale, l.nav.left+252*scale);
     if (!vm.settings_search_query.empty() && (nav_width >= 100*scale || vm.settings_search_edit_visible)) l.search_clear = D2D1::RectF(l.search_box.right-30*scale, l.search_box.top+4*scale, l.search_box.right-4*scale, l.search_box.bottom-4*scale);
@@ -604,6 +616,14 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
             const float head_scroll = (std::clamp)(h.scroll, 0.0f, l.native_header_scroll_max);
             if (head_scroll > 0.0f) hy = layout_head(head_top - head_scroll);
             l.native_settings_content = D2D1::RectF(left - tree_x, (std::max)(l.content.top, (std::min)(bottom, hy - tree_y)), right + tree_x, bottom);
+            if (l.content_radius > 0.0f) {
+                // The child has 24 DIP of internal horizontal padding. Keep its HWND away
+                // from the rounded sides even when the header has scrolled offscreen.
+                const auto mask = l.ContentMask();
+                l.native_settings_content.left = (std::max)(l.native_settings_content.left, mask.rect.left + mask.radiusX);
+                l.native_settings_content.right = (std::min)(l.native_settings_content.right, mask.rect.right - mask.radiusX);
+                l.native_settings_content.top = (std::max)(l.native_settings_content.top, mask.rect.top);
+            }
             l.content_h = l.content.bottom - l.content.top;
             return l;
         }

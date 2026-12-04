@@ -2228,11 +2228,6 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         realtime = vm.window_glass.rate != 0 && !battery_static;
         glass_luma_grid_.BeginFrame(motion_now_, vm.window_glass, window_dragging_);
     }
-    auto inset_rect = [&](D2D1_RECT_F r, float dip_x, float dip_y) {
-        const float mx = std::round(dip_x * scale_);
-        const float my = std::round(dip_y * scale_);
-        return D2D1::RectF(r.left + mx, r.top + my, r.right - mx, r.bottom - my);
-    };
     std::vector<GlassPanelSpec> glass_panels;
     if (glass_text) {
         glass_panels.reserve(5);
@@ -2241,11 +2236,9 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                 vm, rect, scale_, title_bar_height_, status_height_, &painter_);
             // Settings left navigation sits directly on the unified L0 crystal
             // glass shell (no extra glass box), matching the main sidebar.
-            const D2D1_RECT_F content_card = inset_rect(slay.content, 6.0f, 5.0f);
-            if (content_card.right - content_card.left > 24.0f * scale_ &&
-                content_card.bottom - content_card.top > 24.0f * scale_) {
+            if (slay.content_radius > 0.0f) {
                 glass_panels.push_back(MakeL2FrostedPanePanelPx(
-                    content_card, scale_, GlassZoneId::SettingsPage, 12.0f));
+                    slay.content, scale_, GlassZoneId::SettingsPage, slay.content_radius / scale_));
             }
         } else {
             // Main sidebar sits directly on the clean, unified L0 liquid glass
