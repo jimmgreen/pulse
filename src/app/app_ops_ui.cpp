@@ -837,6 +837,9 @@ void PollDeletePreflight(AppState& s) {
         s.delete_preflight_window.Show(false);
         return;
     }
+    diagnostics::runtime::Event("delete_preflight_ready", {
+        {"elapsed_ms", GetTickCount64() - request->started_at}, {"items", request->input_count},
+        {"direct", request->direct.size()}, {"permanent", request->permanent}, {"failed", request->failed}});
     struct CompletionCleanup {
         HWND owner;
         std::shared_ptr<DeletePreflight> request;

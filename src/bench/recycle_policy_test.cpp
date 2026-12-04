@@ -74,6 +74,15 @@ int main(int argc, char** argv) {
         RecycleBinLimits tiny; tiny.max_bytes = 4096; tiny.used_bytes = 65536;
         check(CheckRecycleFits(root.wstring(), tiny, cancel) == kRecycleBinTooSmall, "recursive size refuses oversized recycle");
         check(CheckRecycleFits(root.wstring(), tiny, cancel, false) == S_OK, "advisory check avoids recursive traversal");
+        const auto growing = root / L"growing";
+        { std::ofstream(growing, std::ios::binary).put('x'); }
+        WIN32_FILE_ATTRIBUTE_DATA snapshot{};
+        const bool captured = GetFileAttributesExW(growing.c_str(), GetFileExInfoStandard, &snapshot) != FALSE;
+        { std::ofstream(growing, std::ios::binary | std::ios::app) << std::string(8192, 'x'); }
+        check(captured && CheckRecycleFits(growing.wstring(), tiny, cancel, false, &snapshot) == S_OK,
+              "advisory preflight reuses the already captured size");
+        check(CheckRecycleFits(growing.wstring(), tiny, cancel, true, &snapshot) == kRecycleBinTooSmall &&
+              fs::file_size(growing) == 8193, "execution ignores advisory attributes and refuses a file that grew");
         const auto policy = QueryRecyclePolicy(root.wstring());
         DWORD error = 0;
         const auto legacy = ReadRecycleBinLimits(root.wstring(), &error);

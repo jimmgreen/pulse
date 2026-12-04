@@ -303,7 +303,11 @@ WorkResult WorkerPool::Process(const WorkItem& item) {
         }
     } else if (fs::IsRecycleViewPath(item.path)) {
         try {
-            fs::EnumerateRecycleBin(*entries, &res.recycle_info);
+            fs::EnumerateRecycleBin(*entries, &res.recycle_info, cancelled);
+            if (cancelled()) {
+                res.cancelled = true;
+                return res;
+            }
         } catch (...) {
             res.error = true;
             res.snapshot = nullptr;

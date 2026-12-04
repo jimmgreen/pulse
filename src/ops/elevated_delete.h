@@ -57,9 +57,9 @@ constexpr HRESULT kRecycleBinTooSmall = MAKE_HRESULT(SEVERITY_ERROR, FACILITY_IT
 // are measured (links not entered), stopping once past the limit; a folder that
 // cannot be listed fails with its Win32 error while a limit must be proven, as
 // its size is unknown. `measure_folders` false: only files are judged (advisory
-// preflight).
+// preflight). An advisory caller that already probed this path can reuse its attributes.
 HRESULT CheckRecycleFits(const std::wstring& path, const RecycleBinLimits& limits, std::atomic<bool>& cancel,
-                         bool measure_folders = true);
+                         bool measure_folders = true, const WIN32_FILE_ATTRIBUTE_DATA* advisory_attributes = nullptr);
 // Shell objects one recycle task reuses from item to item: the Recycle Bin,
 // the transfer source of the folder last recycled from and that folder's
 // volume check. Same STA thread as the deletes; release before CoUninitialize.

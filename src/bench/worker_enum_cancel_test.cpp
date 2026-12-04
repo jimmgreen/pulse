@@ -19,7 +19,12 @@ void EnumerateDirectory(const std::wstring& path, std::vector<DirEntry>&, const 
         WaitForSingleObject(release_io, INFINITE);
     }
 }
-void EnumerateRecycleBin(std::vector<DirEntry>&, RecycleBinInfo*) {}
+void EnumerateRecycleBin(std::vector<DirEntry>&, RecycleBinInfo*, const std::function<bool()>& cancelled) {
+    SetEvent(blocked);
+    const uint64_t deadline = GetTickCount64() + 2000;
+    while (!cancelled() && GetTickCount64() < deadline) Sleep(1);
+    if (cancelled()) SetEvent(release_io);
+}
 bool QueryDirectoryIdentity(const std::wstring&, DirectoryIdentity&) { return true; }
 NetSnapshotWrite BeginNetSnapshotWrite(const std::wstring&) { return {}; }
 bool SaveNetSnapshot(const NetSnapshotWrite&, const SnapshotPtr&) { return true; }
@@ -59,11 +64,26 @@ static bool Drained() {
     for (int i = 0; i < 1000 && pulse::fs::active_network_enumerations; ++i) Sleep(2);
     return pulse::fs::active_network_enumerations == 0;
 }
-int main() {
+int main(int argc, char** argv) {
     using namespace pulse;
     blocked = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     release_io = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     delivered = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    {
+        app::WorkerPool worker;
+        worker.Start([](app::WorkResult) { ++callbacks; });
+        const auto gen = worker.Refresh(L"pulse:recycle", ui::SortColumn::Name, ui::SortDirection::Asc);
+        Check(WaitForSingleObject(blocked, 2000) == WAIT_OBJECT_0, "recycle listing starts on navigation worker");
+        worker.CancelGeneration(gen);
+        Check(WaitForSingleObject(release_io, 1000) == WAIT_OBJECT_0, "recycle provider observes cancelled navigation");
+        worker.Stop();
+        Check(callbacks == 0, "obsolete recycle snapshot is not delivered");
+    }
+    ResetEvent(blocked); ResetEvent(release_io);
+    if (argc == 2 && std::string_view(argv[1]) == "--recycle") {
+        CloseHandle(blocked); CloseHandle(release_io); CloseHandle(delivered);
+        return failures ? 1 : 0;
+    }
     {
         app::WorkerPool worker;
         worker.Start([](app::WorkResult) { ++callbacks; SetEvent(delivered); });

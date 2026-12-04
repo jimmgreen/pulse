@@ -493,12 +493,13 @@ RecyclePolicy QueryRecyclePolicy(const std::wstring& path) {
 }
 
 HRESULT CheckRecycleFits(const std::wstring& path, const RecycleBinLimits& limits, std::atomic<bool>& cancel,
-                         bool measure_folders) {
+                         bool measure_folders, const WIN32_FILE_ATTRIBUTE_DATA* advisory_attributes) {
     if (cancel.load(std::memory_order_relaxed)) return kCancelled;
     if (limits.disabled) return COPYENGINE_E_RECYCLE_BIN_NOT_FOUND;
     if (!limits.max_bytes || (limits.used_bytes && limits.max_bytes >= limits.used_bytes)) return S_OK;
     WIN32_FILE_ATTRIBUTE_DATA data{};
-    if (!GetFileAttributesExW(LongPath(path).c_str(), GetFileExInfoStandard, &data)) return S_OK;  // the recycle reports it
+    if (!measure_folders && advisory_attributes) data = *advisory_attributes;
+    else if (!GetFileAttributesExW(LongPath(path).c_str(), GetFileExInfoStandard, &data)) return S_OK;  // the recycle reports it
     uint64_t bytes = 0;
     if (!(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
         bytes = (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
