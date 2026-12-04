@@ -263,6 +263,10 @@ void DrawExtensionDetailTabs(StorePainter& p, const SettingsLayout::DetailHeader
 }
 }
 void MainRenderer::DrawStoreSearchFrame(D2D1_RECT_F bounds, const Theme& theme) {
+#ifdef PULSE_WITH_TEST_HOOKS
+    // Reference frame for the pixel probe: same page, skip only this one surface.
+    if (GetPropW(compositor_->Hwnd(), L"Pulse.Probe.StoreSearchBackdrop")) return;
+#endif
     store_edit_fore_ = theme.text;
     fluent::ControlState state{};
     state.focused = store_search_edit_ && GetFocus() == store_search_edit_;

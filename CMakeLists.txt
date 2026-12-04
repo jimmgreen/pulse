@@ -741,6 +741,8 @@ if(PULSE_APP_SOURCES)
     if(PULSE_TEST_HOOKS_EFFECTIVE)
         target_sources(pulse PRIVATE src/bench/volume_removal_live_test.cpp)
         set_property(SOURCE src/app/drive_eject_ui.cpp APPEND PROPERTY COMPILE_DEFINITIONS PULSE_WITH_TEST_HOOKS=1)
+        set_property(SOURCE src/ui/ui_settings_store.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+            "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,pulse>:PULSE_WITH_TEST_HOOKS=1>")
         target_sources(pulse PRIVATE src/bench/operation_pill_probe.cpp)
         target_sources(pulse PRIVATE src/bench/quick_preview_audit_test.cpp src/bench/quick_preview_gallery_probe.cpp src/bench/playback_ui_test.cpp src/bench/theme_dialogs_probe.cpp)
         set_source_files_properties(src/bench/playback_ui_test.cpp PROPERTIES COMPILE_DEFINITIONS PULSE_WITH_TEST_HOOKS=1)

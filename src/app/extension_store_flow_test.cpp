@@ -60,6 +60,74 @@ int RunExtensionStoreFlowTest(pulse::AppState& s, const wchar_t* output_dir) {
     std::error_code error;
     std::filesystem::create_directories(output, error);
     if (error) return 2;
+    if (GetEnvironmentVariableW(L"PULSE_TEST_STORE_EDIT_COLORS", nullptr, 0)) {
+        // --shot keeps a copy of the previous presented frame. These renders end
+        // before Present, so capture the current render target, not the startup frame.
+        ui::Compositor::SetFrameCopyEnabled(false);
+        std::ofstream log(output / L"colors.txt");
+        if (!log) return 2;
+        for (int n = 0; n < 6; ++n) {
+            const bool dark = n % 2 != 0, glass = n < 4;
+            s.darkMode = dark;
+            auto vm = BuildVm(s, false);
+            vm.dark = dark; vm.settings_open = true; vm.settings_page = 8;
+            vm.settings_store_browse = n < 2 || n >= 4; vm.settings_store_installed = !vm.settings_store_browse;
+            vm.settings_store_view.detail = false; vm.settings_search_query.clear(); vm.settings_scroll = 0;
+            vm.window_effect = glass ? ui::WindowEffect::LiquidGlass : ui::WindowEffect::None;
+            vm.window_glass.rate = 0;
+            vm.background_image = (output.parent_path() / (dark ? L"light.png" : L"dark.png")).wstring();
+            const auto theme = ui::MakeTheme(dark, s.accentColor);
+            auto draw = [&] {
+                auto* dc = s.compositor.Dc(); dc->BeginDraw(); dc->Clear(theme.bg);
+                s.renderer.Render(vm, D2D1::RectF(0, 0, static_cast<float>(s.compositor.Width()),
+                    static_cast<float>(s.compositor.Height())), theme);
+                return SUCCEEDED(dc->EndDraw());
+            };
+            auto save = [&](const wchar_t* name) {
+                return draw() && s.compositor.SaveSnapshot((output / (std::to_wstring(n) + L"-" + name + L".png")).c_str());
+            };
+            // Settle the material after changing wallpaper, without changing the
+            // rest of the page between the reference and the editable frame.
+            for (int frame = 0; frame < 18; ++frame) {
+                if (!draw()) return 3;
+                Sleep(32);
+            }
+            SyncStoreEdits(s, vm);
+            FindStoreEdit find{l10n::Get(I::StoreSearchHint)};
+            EnumChildWindows(s.hwnd, MatchStoreEdit, reinterpret_cast<LPARAM>(&find));
+            if (!find.result) return 4;
+            const auto edit = find.result;
+            SetWindowTextW(edit, L"");
+            SetFocus(s.hwnd);
+            if (!SetPropW(s.hwnd, L"Pulse.Probe.StoreSearchBackdrop", reinterpret_cast<HANDLE>(1))) return 5;
+            const bool got_reference = save(L"reference");
+            RemovePropW(s.hwnd, L"Pulse.Probe.StoreSearchBackdrop");
+            if (!got_reference || !save(L"idle")) return 5;
+            const auto field = s.renderer.SettingsStoreField(0);
+            RECT child{}; GetWindowRect(edit, &child); MapWindowPoints(nullptr, s.hwnd, reinterpret_cast<POINT*>(&child), 2);
+            POINT blank{child.right-6,(child.top+child.bottom)/2};
+            if (ChildWindowFromPointEx(s.hwnd, blank, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED) != edit) return 6;
+            SendMessageW(edit, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(child.right-child.left-6, (child.bottom-child.top)/2));
+            SendMessageW(edit, WM_LBUTTONUP, 0, MAKELPARAM(child.right-child.left-6, (child.bottom-child.top)/2));
+            if (GetFocus() != edit) return 7;
+            SendMessageW(edit, WM_CHAR, L'7', 0);
+            SendMessageW(edit, EM_SETSEL, 0, -1);
+            SendMessageW(edit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"压缩 ZIP 7"));
+            if (s.store_search != L"压缩 ZIP 7" || !save(L"typed")) return 8;
+            SendMessageW(edit, EM_SETSEL, 0, -1);
+            if (!save(L"selected")) return 9;
+            SendMessageW(edit, WM_KEYDOWN, VK_ESCAPE, 0);
+            if (GetFocus() == edit || !save(L"blurred")) return 10;
+            D2D1_COLOR_F bg{}, fg{};
+            s.renderer.SettingsStoreEditColors(bg, fg);
+            log << n << ' ' << child.left << ' ' << child.top << ' ' << child.right << ' ' << child.bottom << ' '
+                << static_cast<int>(field.left) << ' ' << static_cast<int>(field.top) << ' '
+                << static_cast<int>(field.right) << ' ' << static_cast<int>(field.bottom) << ' ' << bg.a
+                << ' ' << s.compositor.CustomEditEnabled() << std::endl;
+            SetWindowTextW(edit, L"");
+        }
+        return 0;
+    }
     std::ofstream log(output / L"store-flow.log");
     if (!log) return 2;
     int failures = 0;
