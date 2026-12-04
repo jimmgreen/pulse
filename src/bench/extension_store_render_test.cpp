@@ -5,6 +5,7 @@
 #include "../app/extensions/icon_registry.h"
 #include "../ui/ui_renderer.h"
 #include "../ui/store_icons.h"
+#include "../ui/settings_page_ids.h"
 #include "../../sdk/native/include/pulse/commands.h"
 #include <cstdio>
 #include <filesystem>
@@ -136,6 +137,67 @@ bool FormatChipMetrics(Compositor& comp) {
     return ok;
 }
 }
+static void CheckGlassClip(HWND window, Compositor& comp, const std::filesystem::path& out,
+                           const wchar_t* wallpaper, bool reverse_clip) {
+    MainRenderer renderer;
+    renderer.SetCompositor(&comp);
+    for (const float scale : {1.0f, 1.5f}) {
+        const int w = static_cast<int>(960 * scale), h = static_cast<int>(540 * scale);
+        const auto rect = D2D1::RectF(0, 0, static_cast<float>(w), static_cast<float>(h));
+        SetWindowPos(window, nullptr, 0, 0, w, h, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER);
+        comp.Resize(w, h);
+        comp.RecreateTextFormats(scale);
+        renderer.SetScale(scale);
+        renderer.InvalidateTypography();
+        auto vm = Fixture();
+        vm.window_effect = pulse::ui::WindowEffect::LiquidGlass;
+        vm.window_glass.rate = 0;
+        vm.background_image = wallpaper;
+        vm.settings_scrollbar_expand = vm.settings_scrollbar_opacity = 1.0f;
+        const auto theme = MakeTheme(true, D2D1::ColorF(0x527d70));
+        vm.dark = true;
+        // Realize the static wallpaper and resize the flip buffers BEFORE changing
+        // scroll; otherwise the first frame compares different material histories.
+        auto* dc = comp.Dc();
+        dc->BeginDraw();
+        dc->Clear(theme.bg);
+        renderer.Render(vm, rect, theme);
+        Check(SUCCEEDED(dc->EndDraw()), "initialize glass viewport at this DPI");
+        constexpr int offsets[] = {0, 93, 220, 360};
+        for (int step = 0; step < 4; ++step) {
+            const int scroll = offsets[reverse_clip ? 3 - step : step];
+            vm.settings_scroll = static_cast<float>(scroll) * scale;
+            dc->BeginDraw();
+            dc->Clear(theme.bg);
+            renderer.Render(vm, rect, theme);
+            const auto name = L"store-" + std::to_wstring(static_cast<int>(scale * 100)) + L"-" + std::to_wstring(scroll) + L".png";
+            Check(SUCCEEDED(dc->EndDraw()) && comp.SaveSnapshot((out / name).c_str()), "render scrolled store on a static glass backdrop");
+        }
+        D2D1_RECT_F track{}, thumb{};
+        float max_scroll = 0.0f;
+        const float top = renderer.TitleBarHeight(), bottom = h - renderer.StatusHeightDip() * scale;
+        std::printf("viewport scale=%.1f nav=%.1f top=%.1f bottom=%.1f width=%d\n", scale, 200 * scale, top, bottom, w);
+        Check(renderer.SettingsScrollbarGeometry(vm, rect.right, rect.bottom, track, thumb, max_scroll)
+            && track.top >= top + std::round(5 * scale) && track.bottom <= bottom - std::round(5 * scale)
+            && track.right < rect.right - std::round(6 * scale), "scrollbar track stays inside the glass pane");
+        Check(renderer.HitTest(vm, rect, rect.right - scale, top + 2 * scale).region != HitTestResult::Scrollbar,
+            "outer glass gutter is not a scrollbar hit");
+        Check(renderer.HitTest(vm, rect, (track.left + track.right) * .5f, (thumb.top + thumb.bottom) * .5f).region == HitTestResult::Scrollbar,
+            "visible thumb remains draggable");
+        vm.window_effect = WindowEffect::MicaAlt;
+        Check(renderer.SettingsScrollbarGeometry(vm, rect.right, rect.bottom, track, thumb, max_scroll)
+            && track.top == top && track.bottom == bottom, "flat settings keep the original viewport");
+        vm.window_effect = WindowEffect::LiquidGlass;
+        vm.settings_page = kSettingsPageNativeExtensions;
+        vm.native_settings_header.present = true;
+        vm.native_settings_header.scroll = 10000;
+        const auto child = renderer.NativeSettingsRect(rect.right, rect.bottom, vm);
+        Check(child.bottom > child.top && child.left >= 200 * scale + std::round(6 * scale) + 12 * scale
+            && child.right <= rect.right - std::round(6 * scale) - 12 * scale && child.top > top + std::round(5 * scale)
+            && child.bottom < bottom - std::round(5 * scale), "scrolled native child remains inside the glass rim");
+    }
+}
+
 int wmain(int argc,wchar_t** argv) {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     const HRESULT co=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
@@ -151,12 +213,17 @@ int wmain(int argc,wchar_t** argv) {
     {
         Compositor comp;
         if(!comp.Init(window)) {DestroyWindow(window); CoUninitialize(); return 2;}
-        if (!status_only) {
+        const bool reverse_clip = argc == 4 && std::wstring_view(argv[2]) == L"--glass-clip-reversed";
+        const bool clip_only = argc == 4 && (std::wstring_view(argv[2]) == L"--glass-clip" || reverse_clip);
+        if (clip_only) {
+            CheckGlassClip(window, comp, out, argv[3], reverse_clip);
+        }
+        if (!clip_only && !status_only) {
             Check(FormatChipMetrics(comp),"actual monospace format names fit without wrapping or losing their last character at 100/150 percent DPI");
             Check(IconPixels(comp),"every drawable StoreIcon has nonempty pixels (None is intentionally empty)");
             Check(comp.SaveSnapshot((out/L"vector-icons.png").c_str()),"save vector icon atlas");
         }
-        {
+        if (!clip_only) {
             MainRenderer renderer; renderer.SetCompositor(&comp); renderer.SetScale(1.0f);
             for(bool dark:{false,true}) for(bool narrow:{false,true}) {
                 const int width=narrow?424:1300,height=status_only?920:2400;
