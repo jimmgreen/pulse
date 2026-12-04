@@ -180,7 +180,7 @@ void MainRenderer::DrawSettingsPacks(const WindowViewModel& vm, const D2D1_RECT_
                 painter_.DrawWrappedCaption(value,D2D1::Point2F(r.left,r.top),r.right-r.left,color);
             };
             if (lay.store_search.right > lay.store_search.left) {
-                painter_.DrawTextFieldFrame(lay.store_search, {}, true);
+                DrawStoreSearchFrame(lay.store_search, theme);
                 DrawStoreIcon(dc, StoreIcon::Search,
                     D2D1::RectF(lay.store_search.left+10*s,lay.store_search.top+9*s,
                         lay.store_search.left+26*s,lay.store_search.top+25*s), theme.text_secondary);

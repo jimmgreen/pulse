@@ -22,6 +22,7 @@ struct Edits {
     HFONT font = nullptr;
     HBRUSH brush = nullptr;
     COLORREF background = CLR_INVALID;
+    COLORREF last_painted_bg = CLR_INVALID, last_painted_fg = CLR_INVALID;
     float scale = 0;
     bool updating = false, destroying = false, composing = false;
 };
@@ -36,10 +37,9 @@ COLORREF Color(D2D1_COLOR_F c) {
     return RGB(byte(c.r), byte(c.g), byte(c.b));
 }
 void Colors(AppState& s, D2D1_COLOR_F& back, D2D1_COLOR_F& fore) {
-    const auto theme = ui::MakeTheme(s.darkMode, s.accentColor);
-    // Hosted EDIT fields use the same opaque fill as Painter::TextFieldFillColor.
-    back = theme.fill_input_focus;
-    fore = theme.text;
+    // The glass pane can choose dark ink on a light backdrop (or vice versa)
+    // independently of the overall app theme. Follow the frame that was drawn.
+    s.renderer.SettingsStoreEditColors(back, fore);
 }
 std::wstring Text(HWND edit) {
     const int length = GetWindowTextLengthW(edit);
@@ -181,6 +181,12 @@ void SyncStoreEdits(AppState& s, const ui::WindowViewModel& vm) {
         if (!IsWindowVisible(edit) || current.left != x || current.top != y || current.right - current.left != width || current.bottom - current.top != height)
             SetWindowPos(edit, HWND_TOP, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         D2D1_COLOR_F back{}, fore{}; Colors(s, back, fore);
+        const auto bg = Color(back), fg = Color(fore);
+        if (edits->last_painted_bg != bg || edits->last_painted_fg != fg) {
+            edits->last_painted_bg = bg;
+            edits->last_painted_fg = fg;
+            InvalidateRect(edit, nullptr, TRUE);  // native/GDI fallback also needs the new palette
+        }
         ui::PresentChildEdit(s.compositor, s.compositor.TextFormat(), fore, back, edit);
     };
     place(edits->search, search, s.store_search);

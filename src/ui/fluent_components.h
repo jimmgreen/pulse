@@ -560,7 +560,7 @@ public:
     // Main toolbar and file picker command buttons share 20-DIP vector icons.
     void DrawCommandButton(const ButtonSpec& spec);
     void DrawTextFieldFrame(const D2D1_RECT_F& bounds, const ControlState& state,
-                           bool hosted_edit = false);
+                           bool hosted_edit = false, D2D1_COLOR_F* opaque_edit_fill = nullptr);
     void DrawTextField(const TextFieldSpec& spec);
     void DrawCheckBox(const D2D1_RECT_F& bounds, std::wstring_view text,
                       const ControlState& state);

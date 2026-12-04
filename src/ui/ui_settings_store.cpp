@@ -261,6 +261,11 @@ void DrawExtensionDetailTabs(StorePainter& p, const SettingsLayout::DetailHeader
     }
 }
 }
+void MainRenderer::DrawStoreSearchFrame(D2D1_RECT_F bounds, const Theme& theme) {
+    store_edit_fore_ = theme.text;
+    painter_.DrawTextFieldFrame(bounds, {}, true, &store_edit_back_);
+}
+
 D2D1_RECT_F MainRenderer::SettingsStoreField(int field) const { return field>=0&&field<7?settings_store_fields_[field]:D2D1_RECT_F{}; }
 D2D1_RECT_F MainRenderer::SettingsStoreQuickControlRect(int action) const {
     const auto it = settings_store_quick_controls_.find(action);
@@ -297,7 +302,8 @@ void MainRenderer::DrawSettingsStore(const WindowViewModel& vm,const D2D1_RECT_F
     StorePainter p{painter_,compositor_->Dc(),compositor_,theme,vm,scale_};
     const float s=scale_;const auto& v=vm.settings_store_view;
     auto green=painter_.StatusToneColor(fluent::InfoBarKind::Success);
-    p.Input(l.store_search);p.Icon(StoreIcon::Search,{l.store_search.left+10*s,l.store_search.top+9*s,l.store_search.left+26*s,l.store_search.top+25*s},theme.text_secondary);
+    DrawStoreSearchFrame(l.store_search, theme);
+    p.Icon(StoreIcon::Search,{l.store_search.left+10*s,l.store_search.top+9*s,l.store_search.left+26*s,l.store_search.top+25*s},theme.text_secondary);
     constexpr StoreIcon chip_icons[]={StoreIcon::None,StoreIcon::Box,StoreIcon::Image,StoreIcon::TextSearch,StoreIcon::Sparkle};
     for(int i=0;i<5;++i) {
         auto r=l.store_chips[i];const bool active=v.category==i;

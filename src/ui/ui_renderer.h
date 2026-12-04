@@ -50,6 +50,10 @@ class MainRenderer {
     friend struct ItemGripTest;
 public:
     D2D1_RECT_F SettingsStoreField(int field) const;
+    void SettingsStoreEditColors(D2D1_COLOR_F& back, D2D1_COLOR_F& fore) const {
+        back = store_edit_back_;
+        fore = store_edit_fore_;
+    }
     D2D1_RECT_F SettingsStoreQuickControlRect(int action) const;
     D2D1_RECT_F SettingsStoreClip() const;
     std::vector<int> HiddenTitleTabs(const WindowViewModel& vm, float width) const;
@@ -1278,6 +1282,8 @@ private:
                                const WindowGlassSettings& glass_settings);
     bool DrawLiquidGlassStyleThumb(const D2D1_RECT_F& preview, int preset_index, bool dark_wall,
                                    float radius_dip);
+    void DrawStoreSearchFrame(D2D1_RECT_F bounds, const Theme& theme);
+    D2D1_COLOR_F store_edit_back_{}, store_edit_fore_{};
     D2D1_RECT_F settings_store_fields_[7]{};
     mutable std::map<int, D2D1_RECT_F> settings_store_quick_controls_;
     D2D1_RECT_F settings_store_clip_{};
