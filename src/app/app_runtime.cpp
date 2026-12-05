@@ -3002,7 +3002,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     vm_phase(2);
     ui::WindowViewModel vm = app::BuildWindowViewModel(*s.pane, s.sidebar,
         s.pane->focused, s.maximized, s.darkMode, &s.places, s.sidebarCollapsedMask,
-        SidebarHiddenMaskWithBar(s), s.starredExpanded, &s.sidebarOrder,
+        s.sidebarHiddenMask, s.starredExpanded, &s.sidebarOrder,
         s.sidebarQuickAccessHiddenMask);
     vm_phase(3);
     if (s.renameIndex >= 0 && s.hwndRenameEdit && IsWindowVisible(s.hwndRenameEdit)) {
@@ -4088,9 +4088,9 @@ std::wstring TooltipForHover(AppState& s) {
     }
     case R::FavoritesBarMore: return text(I::FavoritesBarMore);
     case R::SidebarBarSwitch:
-        return text(I::FavoritesBarMoveToBar) + L" (" + app::ShownShortcut(L"Ctrl+Shift+B") + L")";
+        return text(I::FavoritesBarShow) + L" (" + app::ShownShortcut(L"Ctrl+Shift+B") + L")";
     case R::FavoritesBarDock:
-        return text(I::FavoritesBarMoveToSidebar) + L" (" + app::ShownShortcut(L"Ctrl+Shift+B") + L")";
+        return text(I::FavoritesBarHide) + L" (" + app::ShownShortcut(L"Ctrl+Shift+B") + L")";
     case R::FavoritesBarChevron: return text(I::FavoritesBarSubfolders);
     case R::AddressFavorites: return text(I::StarredItems);
     case R::ToolbarSelAction: {

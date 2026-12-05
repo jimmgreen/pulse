@@ -1198,13 +1198,13 @@ void SetToolbarPinDrag(const void* renderer, const ToolbarPinDragState& state) {
     else PinDrags()[renderer] = state;
 }
 // 收藏栏 (toolbar redesign §8): the row under the command row, as wide as the
-// toolbar; icons only when the toolbar is narrower than 820 DIP.
+// toolbar. Keep names visible in narrow windows; overflow holds the rest.
 FavoritesBarLayout MainRenderer::FavoritesBarLayoutAt(const WindowViewModel& vm, float w) const {
     const float left=ToolbarLeft(w);
     const float bottom=title_bar_height_+toolbar_height_;
     const D2D1_RECT_F band=D2D1::RectF(left+margin_-10*scale_,bottom-kFavoritesBarHeightDip*scale_,
                                        w-margin_+8*scale_,bottom);
-    const bool icon_only=vm.favorites_bar_icon_only || w-left < kFavoritesBarIconOnlyBelowDip*scale_;
+    const bool icon_only=vm.favorites_bar_icon_only;
     std::vector<float> widths;
     std::vector<bool> separators;
     widths.reserve(vm.favorites_bar.size());
@@ -1218,7 +1218,8 @@ FavoritesBarLayout MainRenderer::FavoritesBarLayoutAt(const WindowViewModel& vm,
         else if (!icon_only && !f.separator) tw=CellTextWidth(f.label,true)+(f.folder && !f.offline ? 12*scale_ : 0.0f);
         widths.push_back(tw);
     }
-    return MakeFavoritesBarLayout(band,scale_,widths,icon_only,separators,true);
+    const float heading_width=26*scale_+std::ceil(CellTextWidth(l10n::Get(l10n::StringId::Favorite),true));
+    return MakeFavoritesBarLayout(band,scale_,widths,icon_only,separators,true,heading_width);
 }
 
 void MainRenderer::DrawFavoritesBar(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme) {
@@ -1231,8 +1232,14 @@ void MainRenderer::DrawFavoritesBar(const WindowViewModel& vm, const D2D1_RECT_F
     const float bottom=title_bar_height_+toolbar_height_;
     const float top=bottom-kFavoritesBarHeightDip*scale_;
     const FavoritesBarLayout lay=FavoritesBarLayoutAt(vm,rect.right);
+    if (lay.heading.right>lay.heading.left) {
+        const auto& b=lay.heading;
+        DrawIconText(b.left,b.top,16*scale_,b.bottom-b.top,L"\xE734",L"",theme.text_secondary,kIconField);
+        painter_.DrawText(l10n::Get(l10n::StringId::Favorite),
+                          D2D1::RectF(b.left+20*scale_,b.top,b.right,b.bottom),compositor_->SmallFormat(),theme.text_secondary);
+    }
     if (lay.dock.right>lay.dock.left) {
-        // 放回侧边栏: the list goes back to the sidebar (Ctrl+Shift+B).
+        // Hide the horizontal bar (Ctrl+Shift+B).
         const bool hot=IsHovered(vm,HitTestResult::FavoritesBarDock);
         if (hot) painter_.FillRoundedRect(lay.dock,6*scale_,theme.fill_hover);
         DrawIconText(lay.dock.left,lay.dock.top,lay.dock.right-lay.dock.left,lay.dock.bottom-lay.dock.top,
@@ -1240,11 +1247,11 @@ void MainRenderer::DrawFavoritesBar(const WindowViewModel& vm, const D2D1_RECT_F
     }
     if (vm.favorites_bar.empty()) {
         // Nothing starred yet: say how to add something.
-        const float x=ToolbarLeft(rect.right)+margin_;
+        const float x=lay.heading.right>lay.heading.left ? lay.heading.right+6*scale_ : ToolbarLeft(rect.right)+margin_;
         const float h=30*scale_;
         const float text_right=lay.dock.right>lay.dock.left ? lay.dock.left-6*scale_ : rect.right-margin_;
-        DrawIconText(x,top,20*scale_,h,L"\xE734",L"",theme.text_secondary,kIconField);
-        painter_.DrawText(vm.favorites_bar_hint,D2D1::RectF(x+26*scale_,top,text_right,top+h),
+        if (text_right<=x) return;
+        painter_.DrawText(vm.favorites_bar_hint,D2D1::RectF(x,top,text_right,top+h),
                           compositor_->SmallFormat(),theme.text_secondary);
         return;
     }
@@ -1305,7 +1312,7 @@ void MainRenderer::DrawFavoritesBar(const WindowViewModel& vm, const D2D1_RECT_F
         icon.a*=fade;
         ink.a*=fade;
         const float icon_x=lay.icon_only ? std::round((b.left+b.right)*0.5f-10*scale_) : b.left+5*scale_;
-        DrawIconText(icon_x,b.top,20*scale_,b.bottom-b.top,f.group ? command_icons::kGlyphFolderList : f.folder ? L"\xE8B7" : L"\xE8A5",L"",
+        DrawIconText(icon_x,b.top,20*scale_,b.bottom-b.top,f.group ? command_icons::kGlyphFolderList : f.folder ? L"\xE735" : L"\xE8A5",L"",
                      icon,kIconField);
         if (f.group) {
             // A group: its name, how many, and ⌄ (a click lists them).

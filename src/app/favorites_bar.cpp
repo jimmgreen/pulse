@@ -573,16 +573,8 @@ bool FavoritesBarShown(const AppState& s) {
     return s.appPrefs.favorites_bar && !s.renderer.Embedded();
 }
 
-uint32_t SidebarHiddenMaskWithBar(const AppState& s) {
-    const uint32_t starred = 1u << static_cast<int>(app::SidebarSectionId::Starred);
-    return s.sidebarHiddenMask | (FavoritesBarShown(s) ? starred : 0u);
-}
-
 void ToggleFavoritesBar(AppState& s) {
     s.appPrefs.favorites_bar = !s.appPrefs.favorites_bar;
-    // Leaving the bar brings the list back vertically in the sidebar.
-    if (!s.appPrefs.favorites_bar)
-        s.sidebarHiddenMask &= ~(1u << static_cast<int>(app::SidebarSectionId::Starred));
     s.renderer.SetFavoritesBar(s.appPrefs.favorites_bar && !s.renderer.Embedded());
     SaveAndRepaint(s);
 }
@@ -605,7 +597,7 @@ bool HandleFavoritesBarPress(AppState& s, const ui::HitTestResult& hit) {
         ShowFavoritesDropdown(s, BelowControl(s, hit));
         return true;
     }
-    // 改成横向收藏栏 / 放回侧边栏: the Ctrl+Shift+B switch, from either side.
+    // Both controls toggle the horizontal bar, just like Ctrl+Shift+B.
     if (hit.region == ui::HitTestResult::SidebarBarSwitch || hit.region == ui::HitTestResult::FavoritesBarDock) {
         ToggleFavoritesBar(s);
         return true;

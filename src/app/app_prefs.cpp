@@ -183,6 +183,8 @@ void AppPrefs::ResetToDefaults() {
     frame_transparency = 10;
     row_height = 34;
     sidebar_width = 224;
+    favorites_bar = true;
+    favorites_bar_icon_only = false;
     address_search_current = false;
     address_search_content = false;
     content_scope = 0;
@@ -721,7 +723,7 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     tab_layout = std::clamp(pulse::json::ExtractInt(json, L"tab_layout", 0), 0, 2);
     tab_max_rows = std::clamp(pulse::json::ExtractInt(json, L"tab_max_rows", 3), 2, 4);
     tab_overflow_list = pulse::json::ExtractBool(json, L"tab_overflow_list", false);
-    favorites_bar = pulse::json::ExtractBool(json, L"favorites_bar", false);
+    favorites_bar = pulse::json::ExtractBool(json, L"favorites_bar", true);
     favorites_bar_icon_only = pulse::json::ExtractBool(json, L"favorites_bar_icon_only", false);
     tray_hide_when_empty = pulse::json::ExtractBool(json, L"tray_hide_when_empty", false);
     shelf_shake_enabled = pulse::json::ExtractBool(json, L"shelf_shake_enabled", true);

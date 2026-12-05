@@ -120,7 +120,7 @@ struct AppPrefs {
     bool show_hidden_shares = false;     // list C$ / ADMIN$ in a server's shares
     int lan_cache_mode = 0;              // keep found devices: 0 10 min, 1 1 h, 2 this session
     bool sidebar_collapsed = false;   // sidebar folded to its icon rail (Ctrl+B)
-    bool favorites_bar = false;       // 收藏栏 under the command row (Ctrl+Shift+B)
+    bool favorites_bar = true;        // 收藏栏 under the command row (Ctrl+Shift+B)
     bool favorites_bar_icon_only = false;
     // 0 folders first, 1 folders last, 2 mixed with files
     int folder_sort_mode = 0;
