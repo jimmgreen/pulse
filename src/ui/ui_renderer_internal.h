@@ -2667,6 +2667,7 @@ struct SettingsLayout {
     D2D1_RECT_F nav_separator[kSettingsNavGroups]{};
     // 主题色 › 自定义: the button, the preview row and the three slider rows.
     D2D1_RECT_F accent_custom_button{}, accent_custom_head{}, accent_custom_swatch{};
+    D2D1_RECT_F file_selection_color_row{}, file_selection_color_choices[2]{};
     D2D1_RECT_F accent_slider_row[3]{}, accent_slider_cells[3][3]{};
     // 关于与诊断 › 新手提示.
     D2D1_RECT_F tips_card{};

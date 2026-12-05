@@ -319,6 +319,7 @@ private:
         if (!options_.borrowed_state.empty())
             command_line_ += L" --pulse-borrow-state " + QuoteWindowsArgument(options_.borrowed_state);
         if (options_.require_existing_state) command_line_ += L" --pulse-existing-state";
+        if (options_.clipboard_at_start) command_line_ += L" --pulse-start-clipboard";
         const auto bind = options_.isolated && !options_.lan_test ? L"127.0.0.1" : options_.bind;
         if (!bind.empty()) command_line_ += L" --bind " + QuoteWindowsArgument(bind);
         command_line_ += L" --port " + std::to_wstring(options_.port);

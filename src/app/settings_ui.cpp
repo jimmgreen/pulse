@@ -12,6 +12,7 @@
 #include "app_hover_preview.h"
 #include "../ui/preview_format_catalog.h"
 #include "../ui/folder_picker_dialog.h"
+#include "../ui/color_picker.h"
 #include "../common/preview_packs.h"
 #include "system_ctx_model.h"
 #include "shortcut_page.h"
@@ -62,7 +63,8 @@ int Dropdown(AppState& s, int index, std::vector<ui::FluentMenuItem> items) {
 struct SettingDestination { I title;int page;unsigned expanded; };
 constexpr SettingDestination destinations[]={
     // 0 外观
-    {I::SettingsTheme,0,0},{I::SettingsThemeColor,0,0},{I::AccentCustomTitle,0,32},{I::SettingsWindowEffect,0,0},{I::SettingsFrameLook,0,0},{I::MenuAcrylic,0,0},
+    {I::SettingsTheme,0,0},{I::SettingsThemeColor,0,0},{I::AccentCustomTitle,0,32},{I::SettingsFileSelectionColor,0,0},
+    {I::SettingsWindowEffect,0,0},{I::SettingsFrameLook,0,0},{I::MenuAcrylic,0,0},
     {I::SettingsWallpaper,0,0},{I::SettingsWallpaperLook,0,0},{I::SettingsWallpaperBlur,0,0},
     {I::SettingsLanguage,0,0},{I::SettingsTextRender,0,0},{I::SettingsUiFontSize,0,0},
     {I::NativeExtensionSettingsTitle,ui::kSettingsPageNativeExtensions,0},
@@ -118,6 +120,7 @@ std::vector<ui::FluentMenuItem> FilterSettings(const std::wstring& query) {
         switch (destinations[i].title) {
         case I::SettingsTheme: haystack += L" " + l10n::Get(I::SettingsThemeDesc); break;
         case I::SettingsThemeColor: haystack += L" " + l10n::Get(I::SettingsThemeColorDesc); break;
+        case I::SettingsFileSelectionColor: haystack += L" " + l10n::Get(I::SettingsFileSelectionColorDesc); break;
         case I::SettingsWindowEffect: haystack += L" " + l10n::Get(I::SettingsWindowEffectDesc); break;
         case I::SettingsFrameLook: haystack += L" " + l10n::Get(I::SettingsFrameLookDesc); break;
         case I::MenuAcrylic: haystack += L" " + l10n::Get(I::MenuAcrylicDesc); break;
@@ -519,6 +522,19 @@ bool HandleSettingsControl(AppState& s,const H& hit) {
         auto vm=BuildVm(s,false);
         const float maximum=s.renderer.SettingsMaxScroll(vm,static_cast<float>(s.compositor.Width()),static_cast<float>(s.compositor.Height()));
         s.settings.SetScroll(s.settings.scroll(),maximum);break;
+    }
+    case H::SettingsFileSelectionColor: {
+        if (hit.index == 0) {
+            s.settings.SetFileSelectionColor(-1);
+        } else if (hit.index == 1) {
+            const int saved = s.appPrefs.file_selection_rgb;
+            uint32_t rgb = saved < 0 ? ui::DefaultFileSelectionRgb(s.darkMode) : static_cast<uint32_t>(saved);
+            POINT point{};
+            GetCursorPos(&point);
+            if (ui::ColorPickerPopup::Pick(s.hwnd, &s.compositor, s.menu.get(), s.scale, point, rgb, s.darkMode, rgb))
+                s.settings.SetFileSelectionColor(static_cast<int>(rgb));
+        }
+        break;
     }
     case H::SettingsPreviewStore: ui::OpenPreviewCodecStore(s.hwnd,hit.index);break;
     case H::SettingsSysCtx: SysCtxAction(s,hit.index);break;

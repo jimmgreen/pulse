@@ -1697,6 +1697,7 @@ struct HitTestResult {
         SettingsFrameLook,     // 窗口效果 › 侧边栏与标题栏 slider; index = value
         SettingsAccentCustom,  // 主题色 › 自定义 button
         SettingsAccentSlider,  // sub_index 0 hue, 1 saturation, 2 lightness; index = value
+        SettingsFileSelectionColor, // index 0 automatic, 1 custom color picker
         SidebarToggle,       // title-bar sidebar collapse button
         WindowIdentity,      // title-bar window color dot and name (M7c)
         StatusHintAction,    // clickable action at the end of the status-bar hint

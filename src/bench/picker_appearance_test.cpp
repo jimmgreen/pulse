@@ -49,7 +49,7 @@ int main() {
     Check(!colors.dark && colors.accent_rgb == 0x527D70, "main window can retain legacy session theme");
     const std::wstring json = LR"({"theme_mode":2,"accent_rgb":"#aBcD12","accent_follow_system":1,
         "language":"zh-TW","ui_font_scale":125,"text_render":2,"row_height":24,
-        "list_selection_outline":true,"list_smart_date":false,"list_zebra_rows":false,
+        "list_selection_outline":true,"file_selection_rgb":0,"list_smart_date":false,"list_zebra_rows":false,
         "list_size_bar":true,"list_thumbnail_badges":false,"details_columns":0,"details_columns_v":2,
         "nested":{"theme_mode":1},"unrelated":"synthetic-only"})";
     Check(ParsePickerAppearanceJson(json, value) && value.theme_mode == 2 && value.language == L"zh-TW" &&
@@ -67,6 +67,7 @@ int main() {
     Check(spec.selection_outline && spec.row_height_dip == 35 && !spec.list_smart_date && !spec.list_zebra_rows &&
         spec.list_size_bar && !spec.thumbnail_badges && spec.details_columns == 0 && spec.explicit_details_columns,
         "snapshot marks zero columns explicit rather than renderer defaults");
+    Check(spec.file_selection_rgb == 0, "the picker inherits a custom black selection color");
     Check(spec.initial_path == L"C:\\fixture" && spec.filename == L"keep.txt" && spec.show_hidden &&
         spec.advisory_file_filters && spec.skip_access_validation && spec.allow_multiselect && spec.filters[0].pattern == L"*.txt",
         "appearance does not overwrite dialog request semantics");

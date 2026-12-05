@@ -3731,6 +3731,8 @@ std::wstring TooltipForHover(AppState& s) {
     case R::SettingsDoubleCtrlGap: return text(I::GlobalSearchDoubleCtrlGap);
     case R::SettingsWallpaperLook: return text(I::SettingsWallpaperLook);
     case R::SettingsWallpaperBlur: return text(I::SettingsWallpaperBlur);
+    case R::SettingsFileSelectionColor:
+        return text(s.hoverControlIndex == 0 ? I::SettingsFileSelectionAuto : I::SettingsFileSelectionCustom);
     case R::SettingsFrameLook: return text(I::SettingsFrameLook);
     case R::SettingsAccent:
         return text(s.hoverControlIndex == 0 ? I::TooltipFollowAccent : I::SettingsThemeColor);

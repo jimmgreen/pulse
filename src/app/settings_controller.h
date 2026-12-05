@@ -247,6 +247,7 @@ public:
     bool ui_bound() const noexcept { return prefs_ != nullptr; }
     void WindowEffect(std::wstring_view effect_id);
     void AccentChoice(bool system_choice, uint32_t rgb);
+    void SetFileSelectionColor(int rgb);
     void RowHeight(int index);
     void FolderSort(int index);
     void MtimeStyle(int index);     // 修改时间提示: off, dot, bar, text

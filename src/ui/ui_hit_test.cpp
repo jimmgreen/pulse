@@ -421,6 +421,13 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 if (ContainsPt(lay.accent_custom_button, x, y)) {
                     r.region = HitTestResult::SettingsAccentCustom; r.index = 0; return r;
                 }
+                for (int i = 0; i < 2; ++i) {
+                    if (ContainsPt(lay.file_selection_color_choices[i], x, y)) {
+                        r.region = HitTestResult::SettingsFileSelectionColor;
+                        r.index = i;
+                        return r;
+                    }
+                }
                 for (int i = 0; i < 3; ++i) {
                     const auto* cells = lay.accent_slider_cells[i];
                     if (lay.accent_slider_row[i].bottom <= lay.accent_slider_row[i].top) continue;

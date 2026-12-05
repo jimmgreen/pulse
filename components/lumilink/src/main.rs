@@ -67,6 +67,7 @@ fn arguments(exe: &Path, mut args: impl Iterator<Item = OsString>, review: bool)
     let mut pulse_lan_test = false;
     let mut pulse_borrowed_state = None;
     let mut pulse_existing = false;
+    let mut pulse_start_clipboard = false;
     while let Some(arg) = args.next() {
         let flag = arg.to_str().context("invalid startup argument")?;
         match flag {
@@ -90,6 +91,7 @@ fn arguments(exe: &Path, mut args: impl Iterator<Item = OsString>, review: bool)
                 pulse_borrowed_state = Some(path);
             }
             "--pulse-existing-state" => pulse_existing = true,
+            "--pulse-start-clipboard" => pulse_start_clipboard = true,
             "--pulse-pipe" => {
                 ensure!(pulse_pipe.is_none(), "Pulse pipe may only be supplied once");
                 pulse_pipe = Some(args.next().context("missing Pulse pipe")?.into_string().map_err(|_| anyhow::anyhow!("invalid Pulse pipe"))?);
@@ -143,10 +145,11 @@ fn arguments(exe: &Path, mut args: impl Iterator<Item = OsString>, review: bool)
             lan_test: pulse_lan_test,
             borrowed_state: pulse_borrowed_state,
             existing_state: pulse_existing,
+            clipboard_at_start: pulse_start_clipboard,
         })
     } else {
         ensure!(pulse_pipe.is_none() && pulse_client.is_none() && !pulse_test && !pulse_lan_test &&
-            !pulse_existing && pulse_borrowed_state.is_none(),
+            !pulse_existing && !pulse_start_clipboard && pulse_borrowed_state.is_none(),
             "Pulse options require --pulse-host");
         None
     };

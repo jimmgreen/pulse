@@ -828,7 +828,17 @@ bool TestSelectionTokens() {
     auto lift = [&](const Theme& t, D2D1_COLOR_F fill) {
         return std::fabs(luma(BlendOver(fill, t.surface_card)) - luma(t.surface_card));
     };
-    bool stands_out = true, fades = true, outline = true;
+    const auto luminance = [](D2D1_COLOR_F color) {
+        const auto linear = [](float channel) {
+            return channel <= 0.04045f ? channel / 12.92f : std::pow((channel + 0.055f) / 1.055f, 2.4f);
+        };
+        return 0.2126f * linear(color.r) + 0.7152f * linear(color.g) + 0.0722f * linear(color.b);
+    };
+    const auto contrast = [&](D2D1_COLOR_F a, D2D1_COLOR_F b) {
+        const float x = luminance(a), y = luminance(b);
+        return ((std::max)(x, y) + 0.05f) / ((std::min)(x, y) + 0.05f);
+    };
+    bool stands_out = true, fades = true, outline = true, default_contrasts = true;
     for (bool dark : {true, false}) {
         // The accent from the #78 screenshot, Windows blue, purple, green, magenta.
         for (uint32_t rgb : {0x4466A8u, 0x0078D4u, 0x8764B8u, 0x2F7D5Bu, 0xC239B3u}) {
@@ -838,12 +848,60 @@ bool TestSelectionTokens() {
             outline &= t.list_selected_outline.a == 1.0f &&
                 lift(t, t.list_selected_outline) > lift(t, t.list_selected_start);
         }
+        const Theme t = MakeTheme(dark, HexColor(dark ? 0x101010u : 0xFFFFFFu));
+        default_contrasts &= contrast(t.list_selected_outline, t.surface_card) >= 4.5f;
     }
     bool passed = true;
     passed &= Report("selection: the gradient start stands out well beyond hover in both themes",
         stands_out);
     passed &= Report("selection: the gradient fades toward the end but never disappears", fades);
     passed &= Report("selection: the outline is opaque and stronger than the fill", outline);
+    passed &= Report("selection: automatic indicator contrasts even with an illegible app accent", default_contrasts);
+    const auto same = [](D2D1_COLOR_F a, D2D1_COLOR_F b) {
+        return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+    };
+    const Theme dark = MakeTheme(true, HexColor(0x101010u));
+    const Theme light = MakeTheme(false, HexColor(0xFFFFFFu));
+    const auto custom = ResolveFileSelectionColors(dark, 0xED9A32, true, false, true);
+    passed &= Report("selection: a custom color drives the indicator and the wallpaper plate",
+        same(custom.indicator, HexColor(0xED9A32u)) &&
+        custom.start.a == 1.0f && custom.end.a == 1.0f && custom.start.r > custom.end.r);
+    passed &= Report("selection: even the brightest or darkest custom wallpaper fill keeps filenames readable",
+        contrast(dark.text, ResolveFileSelectionColors(dark, 0xFFFFFF, true, false, true).start) >= 4.5f &&
+        contrast(light.text, ResolveFileSelectionColors(light, 0x000000, true, false, true).start) >= 4.5f);
+    passed &= Report("selection: inactive pane avoids the custom color",
+        !same(ResolveFileSelectionColors(dark, 0xED9A32, false, false, true).indicator, custom.indicator));
+    const Theme hc = MakeHighContrastTheme();
+    const auto hc_selection = ResolveFileSelectionColors(hc, 0xED9A32, true, true, true);
+    passed &= Report("selection: Windows contrast themes keep system highlight colors",
+        same(hc_selection.start, hc.fill_selected) && same(hc_selection.indicator, hc.list_selected_outline));
+
+    pulse::app::AppPrefs prefs;
+    prefs.persist = false;
+    pulse::app::ContextMenuPrefs context;
+    pulse::index::IndexClient index;
+    pulse::index::NetworkAgentClient network;
+    pulse::app::SettingsController controller;
+    int list_updates = 0;
+    pulse::app::SettingsController::UiCallbacks callbacks;
+    callbacks.apply_effects = [&](pulse::app::SettingsEffect effects) {
+        if (pulse::app::HasEffect(effects, pulse::app::SettingsEffect::ListStyle)) ++list_updates;
+    };
+    controller.BindUi(prefs, context, index, network, std::move(callbacks));
+    controller.SetFileSelectionColor(0);
+    pulse::app::AppPrefs loaded;
+    loaded.persist = false;
+    passed &= Report("selection: custom black is preserved across settings serialization",
+        list_updates == 1 && loaded.FromJson(prefs.ToJson()) && loaded.file_selection_rgb == 0);
+    controller.SetFileSelectionColor(-1);
+    passed &= Report("selection: Auto restores theme colors and refreshes file views",
+        list_updates == 2 && loaded.FromJson(prefs.ToJson()) && loaded.file_selection_rgb == -1);
+    passed &= Report("selection: obsolete or invalid values follow the theme",
+        loaded.FromJson(LR"({"file_selection_rgb":16777216})") && loaded.file_selection_rgb == -1 &&
+        loaded.FromJson(L"{}") && loaded.file_selection_rgb == -1);
+    loaded.file_selection_rgb = 0xED9A32;
+    loaded.ResetToDefaults();
+    passed &= Report("selection: restoring default settings switches back to the theme", loaded.file_selection_rgb == -1);
     return passed;
 }
 
@@ -1745,6 +1803,8 @@ bool TestCompatibleFolderUpgrade() {
 }
 
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--selection-tokens")
+        return TestSelectionTokens() ? 0 : 1;
     if (argc == 2 && std::wstring_view(argv[1]) == L"--pack-auto-update") {
         pulse::l10n::Initialize(GetModuleHandleW(nullptr), L"zh-CN");
         return TestPackAutoUpdate() ? 0 : 1;

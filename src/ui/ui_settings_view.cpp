@@ -1442,6 +1442,7 @@ float MainRenderer::SettingsDestinationOffset(const WindowViewModel& vm, int set
     case I::SettingsRowHeight: target=l.density_card;break;
     case I::SettingsShowPerformance: target=l.diagnostics_perf;break;
     case I::AccentCustomTitle: target=l.accent_custom_head;break;
+    case I::SettingsFileSelectionColor: target=l.file_selection_color_row;break;
     case I::ListSmartDate: target=l.list_style_row[0];break;
     case I::ListZebraRows: target=l.list_style_row[1];break;
     case I::ListSizeBar: target=l.list_style_row[2];break;

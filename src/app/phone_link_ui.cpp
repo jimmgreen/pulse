@@ -255,6 +255,7 @@ phone_link::Options MakeOptions(const AppState& s) {
     phone_link::Options options;
     const auto directory = ModuleDirectory();
     if (!directory.empty()) options.helper_path = directory + L"\\Pulse.Link.exe";
+    options.clipboard_at_start = s.appPrefs.phone_link_clipboard_enabled;
     options.isolated = s.isolatedTest;
     if (options.isolated) {
         options.bind = LanReviewAddress(s);
@@ -880,9 +881,14 @@ void HandlePhoneLinkSettings(AppState& s, Action action, int transfer) {
         if (Confirm(s.hwnd, I::PhoneLinkRevokeConfirm) && InPageGeneration(s, serial)) Mutate(Command("revoke"));
         break;
     case Action::ToggleClipboard: {
+        const bool enabled = !Field(link.snapshot.value, "clipboard").get_bool("on");
         Value command = Command("set_clipboard");
-        command.set("enabled", !Field(link.snapshot.value, "clipboard").get_bool("on"));
-        Mutate(std::move(command));
+        command.set("enabled", enabled);
+        Mutate(std::move(command), [enabled](AppState& current, const Value&, bool ok) {
+            if (!ok || current.appPrefs.phone_link_clipboard_enabled == enabled) return;
+            current.appPrefs.phone_link_clipboard_enabled = enabled;
+            SavePhoneLinkSettings(current);
+        });
         break;
     }
     case Action::CopyClipboard:

@@ -2322,7 +2322,7 @@ private:
         renderer_.SetSidebarWidthDip(layout_settings_.sidebar_width);
         if (spec_.row_height_dip > 0.0f) renderer_.SetRowHeightDip(spec_.row_height_dip);
         renderer_.SetListStyle(spec_.list_smart_date, spec_.list_zebra_rows, spec_.list_size_bar,
-                               false, spec_.selection_outline);
+                               false, spec_.selection_outline, spec_.file_selection_rgb);
         if (spec_.explicit_details_columns || spec_.details_columns) renderer_.SetDetailsColumns(spec_.details_columns);
         renderer_.SetThumbnailBadges(spec_.thumbnail_badges);
         renderer_.SetRowActions(0);

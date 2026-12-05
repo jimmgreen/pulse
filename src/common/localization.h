@@ -5243,6 +5243,10 @@ enum class StringId : UINT {
     PhoneLinkFileBatchLimit = IDS_PHONE_LINK_FILE_BATCH_LIMIT,
     PhoneLinkPairingSection = IDS_PHONE_LINK_PAIRING_SECTION,
     PhoneLinkClipboardSection = IDS_PHONE_LINK_CLIPBOARD_SECTION,
+    SettingsFileSelectionColor = IDS_SETTINGS_FILE_SELECTION_COLOR,
+    SettingsFileSelectionColorDesc = IDS_SETTINGS_FILE_SELECTION_COLOR_DESC,
+    SettingsFileSelectionAuto = IDS_SETTINGS_FILE_SELECTION_AUTO,
+    SettingsFileSelectionCustom = IDS_SETTINGS_FILE_SELECTION_CUSTOM,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

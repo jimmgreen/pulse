@@ -5251,5 +5251,9 @@
 #define IDS_PHONE_LINK_FILE_BATCH_LIMIT                                                  6532
 #define IDS_PHONE_LINK_PAIRING_SECTION                                                   6533
 #define IDS_PHONE_LINK_CLIPBOARD_SECTION                                                 6534
+#define IDS_SETTINGS_FILE_SELECTION_COLOR                                                6535
+#define IDS_SETTINGS_FILE_SELECTION_COLOR_DESC                                           6536
+#define IDS_SETTINGS_FILE_SELECTION_AUTO                                                 6537
+#define IDS_SETTINGS_FILE_SELECTION_CUSTOM                                               6538
 
 #endif  // PULSE_STRING_IDS_H

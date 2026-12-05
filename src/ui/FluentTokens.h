@@ -128,9 +128,8 @@ struct Theme {
     // Selection in a split pane that does not have focus: neutral, so only the
     // focused pane carries the accent.
     D2D1_COLOR_F fill_selected_inactive;
-    // File list selection in the focused pane (#78): an accent gradient that is
-    // strongest beside the indicator bar and fades toward the row's right edge,
-    // plus the stroke for Settings > File list > Outline selected items.
+    // File selection in the focused pane, independent of the app accent.
+    // The gradient is strongest beside the indicator and fades toward the right.
     D2D1_COLOR_F list_selected_start;
     D2D1_COLOR_F list_selected_end;
     D2D1_COLOR_F list_selected_outline;
@@ -292,6 +291,39 @@ inline void UpdateWindowTheme(HWND hwnd, bool dark) noexcept {
     DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border, sizeof(border));
 }
 
+inline constexpr uint32_t DefaultFileSelectionRgb(bool dark) noexcept {
+    return dark ? 0x8FC8FFu : 0x17599Eu;
+}
+
+inline D2D1_COLOR_F FileSelectionColor(const Theme& theme, int custom_rgb) noexcept {
+    return custom_rgb >= 0 && custom_rgb <= 0xFFFFFF
+        ? HexColor(static_cast<uint32_t>(custom_rgb)) : theme.list_selected_outline;
+}
+
+struct FileSelectionColors {
+    D2D1_COLOR_F start, end, indicator;
+};
+
+inline FileSelectionColors ResolveFileSelectionColors(const Theme& theme, int custom_rgb,
+    bool active, bool high_contrast, bool over_wallpaper) noexcept {
+    if (high_contrast)
+        return {theme.fill_selected, theme.fill_selected, theme.list_selected_outline};
+    if (!active) {
+        const auto fill = over_wallpaper ? MixColor(theme.surface_card, theme.text, 0.17f)
+                                         : theme.fill_selected_inactive;
+        return {fill, fill, WithAlpha(theme.text, 0.42f)};
+    }
+
+    const auto color = FileSelectionColor(theme, custom_rgb);
+    const auto plate = [&](float alpha) {
+        const auto tint = WithAlpha(color, alpha);
+        // Use the pane surface under the tint so the wallpaper does not
+        // determine the contrast between a selected filename and its plate.
+        return over_wallpaper ? BlendOver(tint, theme.surface_card) : tint;
+    };
+    return {plate(theme.list_selected_start.a), plate(theme.list_selected_end.a), color};
+}
+
 inline Theme MakeTheme(bool dark, D2D1_COLOR_F accent) noexcept {
     Theme t{};
     // Keep the stored accent hue in both themes.
@@ -302,6 +334,7 @@ inline Theme MakeTheme(bool dark, D2D1_COLOR_F accent) noexcept {
     t.accent_text = AutoAccentText(t.accent);
     t.danger = HexColor(0xC42B1C);
     t.danger_hover = WithAlpha(HexColor(0xC42B1C), 0.85f);
+    t.list_selected_outline = HexColor(DefaultFileSelectionRgb(dark));
 
     if (dark) {
         t.bg = HexColor(0x1A1A1A);
@@ -313,12 +346,8 @@ inline Theme MakeTheme(bool dark, D2D1_COLOR_F accent) noexcept {
         t.fill_pressed = WithAlpha(HexColor(0xFFFFFF), 0.06f);
         t.fill_selected = WithAlpha(accent, 0.15f);
         t.fill_selected_inactive = WithAlpha(HexColor(0xFFFFFF), 0.08f);
-        // Lightened first: a dark or saturated accent at a plain alpha came out
-        // darker than the white hover wash, so selected rows blended in (#78).
-        const D2D1_COLOR_F lifted = MixColor(accent, HexColor(0xFFFFFF), 0.25f);
-        t.list_selected_start = WithAlpha(lifted, 0.45f);
-        t.list_selected_end = WithAlpha(lifted, 0.12f);
-        t.list_selected_outline = MixColor(accent, HexColor(0xFFFFFF), 0.35f);
+        t.list_selected_start = WithAlpha(t.list_selected_outline, 0.34f);
+        t.list_selected_end = WithAlpha(t.list_selected_outline, 0.22f);
         t.fill_input = WithAlpha(HexColor(0xFFFFFF), 0.0605f);
         t.fill_input_hover = WithAlpha(HexColor(0xFFFFFF), 0.0837f);
         t.fill_input_focus = HexColor(0x1E1E1E);
@@ -357,9 +386,8 @@ inline Theme MakeTheme(bool dark, D2D1_COLOR_F accent) noexcept {
         t.fill_pressed = WithAlpha(HexColor(0x527D70), 0.09f);
         t.fill_selected = WithAlpha(accent, 0.095f);
         t.fill_selected_inactive = WithAlpha(HexColor(0x71877B), 0.075f);
-        t.list_selected_start = WithAlpha(accent, 0.30f);
-        t.list_selected_end = WithAlpha(accent, 0.08f);
-        t.list_selected_outline = WithAlpha(accent, 1.0f);
+        t.list_selected_start = WithAlpha(t.list_selected_outline, 0.24f);
+        t.list_selected_end = WithAlpha(t.list_selected_outline, 0.12f);
         t.fill_input = WithAlpha(HexColor(0xFFFFFF), 0.90f);
         t.fill_input_hover = HexColor(0xFFFFFF);
         t.fill_input_focus = HexColor(0xFFFFFF);

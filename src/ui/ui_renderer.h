@@ -527,9 +527,10 @@ public:
     // Cached max(LumaText, DWrite) advance for list cells (small=true: SmallFormat).
     float CellTextWidth(const std::wstring& text, bool small_text = false) const;
     void SetListStyle(bool smart_date, bool zebra, bool size_bar, bool tag_names,
-                      bool selection_outline) {
+                      bool selection_outline, int file_selection_rgb) {
         list_smart_date_ = smart_date; list_zebra_ = zebra; list_size_bar_ = size_bar;
         list_tag_names_ = tag_names; list_selection_outline_ = selection_outline;
+        file_selection_rgb_ = file_selection_rgb;
         auto_widths_scale_ = -1.0f;
     }
     bool ListSmartDate() const { return list_smart_date_; }
@@ -943,7 +944,7 @@ private:
 
     void DrawList(const PaneViewModel& vm, float x, float y, float w, float h, const Theme& theme,
                   int hover_region = 0, int hover_control_index = -1, bool pane_focused = true,
-                  int pane_index = 0);
+                  int pane_index = 0, bool over_wallpaper = false);
     // Grid views: queue the thumbnails of the screen below the visible one.
     void PrefetchNextScreen(const PaneViewModel& vm, int first, int last, uint32_t pixels, int pane_index);
     // Placeholder rows with a soft shimmer for slow (network) folders.
@@ -1156,6 +1157,7 @@ private:
     bool list_smart_date_ = true, list_zebra_ = true, list_size_bar_ = false;
     bool list_tag_names_ = false;
     bool list_selection_outline_ = false;
+    int file_selection_rgb_ = -1;
     bool tree_sticky_ = true;
     bool thumbnail_badges_ = true;
     unsigned row_actions_ = 7u;

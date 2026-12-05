@@ -2,11 +2,13 @@
 // regular list and the selected folder's contents to its right.
 #include "ui_renderer.h"
 #include "ui_renderer_internal.h"
+#include "file_item_selection.h"
 #include "../common/localization.h"
 #include <algorithm>
 #include <cmath>
 #include <functional>
 #include <map>
+#include <optional>
 #include <unordered_map>
 
 namespace pulse::ui {
@@ -375,6 +377,10 @@ void MainRenderer::DrawColumnStripColumn(const WindowViewModel& vm, const PaneVi
     const bool hover_col = vm.hover_region == static_cast<int>(HitTestResult::ColumnStripRow) &&
                            vm.hover_pane_index == pane_index && vm.hover_sub_index == column_id;
     const auto& entries = *column.snapshot;
+    std::optional<FileItemSelectionPainter> selection;
+    if (column.highlight_row >= 0)
+        selection.emplace(dc, theme, scale_, true, hc, list_selection_outline_,
+                          file_selection_rgb_, !vm.background_image.empty());
     // The highlight glides between rows of the same folder.
     const bool glide_highlight = !hc && column.highlight_row >= 0;
     if (glide_highlight) {
@@ -382,13 +388,7 @@ void MainRenderer::DrawColumnStripColumn(const WindowViewModel& vm, const PaneVi
         const D2D1_RECT_F plate = cm.highlight.Update(std::hash<std::wstring>{}(column.path), column.highlight_row,
                                                       target, motion_frame_, motion_now_, motion::spring::Snappy);
         if (cm.highlight.Active(motion_now_)) pm.moving = true;
-        MakeBrush(dc, WithAlpha(theme.accent, 0.26f), brFillSelected_);
-        FillRoundedRect(dc, brFillSelected_.get(), plate.left, plate.top, plate.right - plate.left,
-                        plate.bottom - plate.top, theme.radius_control * scale_);
-        MakeBrush(dc, theme.accent, brAccent_);
-        const float bar_h = (plate.bottom - plate.top) * 0.5f;
-        FillRoundedRect(dc, brAccent_.get(), plate.left + 1.0f * scale_,
-                        plate.top + (plate.bottom - plate.top - bar_h) * 0.5f, 3.0f * scale_, bar_h, 1.5f * scale_);
+        selection->Selected(plate);
     } else {
         cm.highlight.Hide();
     }
@@ -421,25 +421,11 @@ void MainRenderer::DrawColumnStripColumn(const WindowViewModel& vm, const PaneVi
                                  D2D1::Matrix3x2F::Translation(-kCascadeSlideDip * scale_ * (1.0f - ease), 0.0f));
         }
         const bool own_highlight = highlighted && !glide_highlight;
-        if (own_highlight || hovered) {
-            // The navigation path is tinted with the accent so it reads at a
-            // glance against wallpaper backgrounds.
-            ComPtr<ID2D1SolidColorBrush>& br = own_highlight ? brFillSelected_ : brFillHover_;
-            MakeBrush(dc, own_highlight ? WithAlpha(theme.accent, 0.26f) : theme.fill_hover, br);
-            FillRoundedRect(dc, br.get(), cell.left, cell.top, cell.right - cell.left,
+        if (own_highlight) selection->Selected(cell);
+        if (hovered && !own_highlight) {
+            MakeBrush(dc, theme.fill_hover, brFillHover_);
+            FillRoundedRect(dc, brFillHover_.get(), cell.left, cell.top, cell.right - cell.left,
                             cell.bottom - cell.top, theme.radius_control * scale_);
-            if (own_highlight) {
-                MakeBrush(dc, theme.accent, brAccent_);
-                const float bar_h = (cell.bottom - cell.top) * 0.5f;
-                FillRoundedRect(dc, brAccent_.get(), cell.left + 1.0f * scale_,
-                                cell.top + (cell.bottom - cell.top - bar_h) * 0.5f,
-                                3.0f * scale_, bar_h, 1.5f * scale_);
-            }
-            if (own_highlight && hovered) {
-                MakeBrush(dc, theme.fill_hover, brFillHover_);
-                FillRoundedRect(dc, brFillHover_.get(), cell.left, cell.top, cell.right - cell.left,
-                                cell.bottom - cell.top, theme.radius_control * scale_);
-            }
         }
         const float ix = cell.left + 8.0f * scale_;
         const float iy = std::round(top + (row_height_ - icon) * 0.5f);
@@ -458,8 +444,8 @@ void MainRenderer::DrawColumnStripColumn(const WindowViewModel& vm, const PaneVi
             (!entry.is_dir && IsShortcutName(entry.name)))
             DrawLinkOverlay(ix, iy, icon, theme, hidden_alpha);
         if (IsProtectedSystemEntry(entry.attrs)) DrawProtectedBadge(dc, dest, scale_, theme);
-        const D2D1_COLOR_F name_color =
-            IsHighContrast() ? theme.text : HiddenEntryNameColor(entry.attrs, theme, theme.text);
+        const D2D1_COLOR_F name_color = hc ? (highlighted || hovered ? theme.list_selected_outline : theme.text)
+            : HiddenEntryNameColor(entry.attrs, theme, theme.text);
         MakeBrush(dc, WithAlpha(name_color, name_color.a * fade), brText_);
         const float tx = ix + icon + 8.0f * scale_;
         const float chevron_w = entry.is_dir && !empty_folder ? 18.0f * scale_ : 0.0f;

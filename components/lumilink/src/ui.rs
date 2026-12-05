@@ -67,6 +67,7 @@ struct PulseMode {
     rx: mpsc::Receiver<pulse_link::UiEvent>,
     test: bool,
     controller: bool,
+    clipboard_at_start: bool,
     start_listener: Option<tokio::sync::oneshot::Sender<()>>,
 }
 struct App {
@@ -606,7 +607,10 @@ impl App {
                     let pulse = self.pulse.as_mut().unwrap();
                     pulse.controller = connected;
                     if connected {
-                        if let Some(start) = pulse.start_listener.take() { let _ = start.send(()); }
+                        if let Some(start) = pulse.start_listener.take() {
+                            if pulse.clipboard_at_start { self.start_clipboard(); }
+                            let _ = start.send(());
+                        }
                     } else { self.stop_score(); self.model.close_pairing(); }
                 }
                 pulse_link::UiEvent::Request(action, reply) => {
@@ -773,7 +777,13 @@ fn launch(opts: Options, identity: Option<Identity>, auth: Option<SharedAuth>, s
     let (pulse_tx, pulse_rx) = mpsc::sync_channel(8);
     let managed = pulse.is_some();
     let (gate_tx, gate_rx) = tokio::sync::oneshot::channel();
-    let pulse_mode = pulse.as_ref().map(|options| PulseMode { rx: pulse_rx, test: options.test, controller: false, start_listener: Some(gate_tx) });
+    let pulse_mode = pulse.as_ref().map(|options| PulseMode {
+        rx: pulse_rx,
+        test: options.test,
+        controller: false,
+        clipboard_at_start: options.clipboard_at_start,
+        start_listener: Some(gate_tx),
+    });
     let start_listener = managed.then_some(gate_rx);
     let native_file_session = Arc::new(Mutex::new(None)); let latest_files = Arc::new(Mutex::new(None));
     let fingerprint = identity.as_ref().map(|i| i.fingerprint.clone()).unwrap_or_default();

@@ -810,6 +810,12 @@ void SettingsController::AccentChoice(bool system_choice, uint32_t rgb) {
     SaveAndApply(SettingsEffect::Accent);
 }
 
+void SettingsController::SetFileSelectionColor(int rgb) {
+    if (!prefs_ || rgb < -1 || rgb > 0xFFFFFF || prefs_->file_selection_rgb == rgb) return;
+    prefs_->file_selection_rgb = rgb;
+    SaveAndApply(SettingsEffect::ListStyle);
+}
+
 namespace {
 uint32_t HslToRgb(int hue, int saturation, int lightness) noexcept {
     const float h = static_cast<float>(hue % 360) / 60.0f;

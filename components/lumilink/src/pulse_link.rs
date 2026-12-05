@@ -64,6 +64,7 @@ pub struct Options {
     pub lan_test: bool,
     pub borrowed_state: Option<PathBuf>,
     pub existing_state: bool,
+    pub clipboard_at_start: bool,
 }
 
 impl Options {

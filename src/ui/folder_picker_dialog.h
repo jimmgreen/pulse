@@ -81,6 +81,7 @@ struct FolderPickerSpec {
     bool show_hidden = false;
     // The main window's list style, so rows look the same in both places.
     bool selection_outline = false;
+    int file_selection_rgb = -1;
     float row_height_dip = 0.0f;          // 0: the renderer's default
     bool list_smart_date = true;
     bool list_zebra_rows = true;

@@ -1180,7 +1180,7 @@ NotifyIconBackground	IDS_NOTIFY_ICON_BACKGROUND	2510	仅后台运行时	In backg
 NotifyIconNever	IDS_NOTIFY_ICON_NEVER	2511	不显示	Never	不顯示
 ExitPulse	IDS_EXIT_PULSE	2512	退出 Pulse	Exit Pulse	結束 Pulse
 ListSelectionOutline	IDS_LIST_SELECTION_OUTLINE	2513	选中项描边	Outline selected items	選取項目外框
-ListSelectionOutlineDesc	IDS_LIST_SELECTION_OUTLINE_DESC	2514	选中的文件和文件夹外加一圈强调色描边，长列表里更容易分辨	Draw an accent outline around selected items so they stand out in long lists	選取的檔案和資料夾外加一圈強調色外框，在長清單中更容易辨識
+ListSelectionOutlineDesc	IDS_LIST_SELECTION_OUTLINE_DESC	2514	用选中项颜色为选中的文件和文件夹描边	Outline selected files and folders in the selection color	使用選取項目顏色為選取的檔案和資料夾加上外框
 SidebarHideCloud	IDS_SIDEBAR_HIDE_CLOUD	2515	在侧边栏中隐藏网盘	Hide cloud drives in the sidebar	在側邊欄中隱藏雲端硬碟
 SidebarCloudHiddenHint	IDS_SIDEBAR_CLOUD_HIDDEN_HINT	2516	已从侧边栏隐藏。右键任一分区标题或侧边栏底部空白处，可以重新显示。	Hidden from the sidebar. Right-click any section title or the empty space at the bottom of the sidebar to show it again.	已從側邊欄隱藏。在任一區段標題或側邊欄底部空白處按右鍵，即可重新顯示。
 SidebarShowHidden	IDS_SIDEBAR_SHOW_HIDDEN	2517	显示已隐藏的分区	Show hidden sections	顯示已隱藏的區段
@@ -5258,3 +5258,7 @@ PhoneLinkMessageAwaiting	IDS_PHONE_LINK_MESSAGE_AWAITING	6531	等待送达回执
 PhoneLinkFileBatchLimit	IDS_PHONE_LINK_FILE_BATCH_LIMIT	6532	一次最多发送 16 个文件。	Choose up to 16 files per batch.	一次最多傳送 16 個檔案。
 PhoneLinkPairingSection	IDS_PHONE_LINK_PAIRING_SECTION	6533	设备配对	Device pairing	裝置配對
 PhoneLinkClipboardSection	IDS_PHONE_LINK_CLIPBOARD_SECTION	6534	剪贴板	Clipboard	剪貼簿
+SettingsFileSelectionColor	IDS_SETTINGS_FILE_SELECTION_COLOR	6535	选中项颜色	Selection color	選取項目顏色
+SettingsFileSelectionColorDesc	IDS_SETTINGS_FILE_SELECTION_COLOR_DESC	6536	自动随主题切换，让选中的文件和文件夹更醒目	Highlight selected files and folders. Auto adapts to the theme.	自動隨佈景主題切換，讓選取的檔案和資料夾更醒目
+SettingsFileSelectionAuto	IDS_SETTINGS_FILE_SELECTION_AUTO	6537	自动	Auto	自動
+SettingsFileSelectionCustom	IDS_SETTINGS_FILE_SELECTION_CUSTOM	6538	自定义…	Custom…	自訂…

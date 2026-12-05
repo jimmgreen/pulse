@@ -269,13 +269,15 @@ int UnitTests() {
     return failures ? 1 : 0;
 }
 
-int Bridge(const wchar_t* helper, const wchar_t* state, const wchar_t* port_text, const wchar_t* address = nullptr) {
+int Bridge(const wchar_t* helper, const wchar_t* state, const wchar_t* port_text,
+           const wchar_t* address = nullptr, bool clipboard_at_start = false) {
     wchar_t* end = nullptr;
     const auto port = std::wcstoul(port_text, &end, 10);
     if (end == port_text || *end || port == 0 || port > UINT16_MAX) return 2;
     Client client;
-    const Options options{helper, state, address ? address : L"127.0.0.1", static_cast<uint16_t>(port),
-                          true, false, address != nullptr};
+    Options options{helper, state, address ? address : L"127.0.0.1", static_cast<uint16_t>(port),
+                    true, false, address != nullptr};
+    options.clipboard_at_start = clipboard_at_start;
     Check(client.Start(options), "start isolated LumiLink client");
     auto snapshot = Await(Request(client, R"({"action":"snapshot"})"));
     auto snapshot_data = Data(snapshot);
@@ -287,6 +289,9 @@ int Bridge(const wchar_t* helper, const wchar_t* state, const wchar_t* port_text
     }
     Check(snapshot.ok && snapshot_data.get_bool("serverReady"),
           "read a live snapshot after the isolated Rust listener becomes ready");
+    const auto* clipboard = snapshot_data.find("clipboard");
+    Check(clipboard && clipboard->get_bool("on", !clipboard_at_start) == clipboard_at_start,
+          "apply the configured clipboard state at helper startup");
     if (!snapshot.ok) std::fwprintf(stderr, L"snapshot: %ls\n", snapshot.error.c_str());
     const auto pairing = Await(Request(client, R"({"action":"open_pairing"})"));
     const auto pairing_data = Data(pairing);
@@ -306,7 +311,11 @@ int Bridge(const wchar_t* helper, const wchar_t* state, const wchar_t* port_text
 
 int wmain(int argc, wchar_t** argv) {
     if (argc == 3 && std::wstring_view(argv[1]) == L"--fixture") return Serve(argv[2], false);
-    if (argc == 5 && std::wstring_view(argv[1]) == L"--bridge") return Bridge(argv[2], argv[3], argv[4]);
+    if (argc >= 5 && std::wstring_view(argv[1]) == L"--bridge") {
+        const bool clipboard_at_start = argc == 6 && std::wstring_view(argv[5]) == L"--clipboard";
+        if (argc != 5 && !clipboard_at_start) return 2;
+        return Bridge(argv[2], argv[3], argv[4], nullptr, clipboard_at_start);
+    }
     if (argc == 6 && std::wstring_view(argv[1]) == L"--bridge-lan") return Bridge(argv[2], argv[3], argv[4], argv[5]);
     if (argc == 1) return UnitTests();
     if (std::wstring_view(argv[1]) != L"--pulse-host") return 2;

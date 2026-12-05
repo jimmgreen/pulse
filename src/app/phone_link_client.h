@@ -16,6 +16,7 @@ struct Options {
     bool require_existing_state = false;
     bool lan_test = false;
     std::wstring borrowed_state{};
+    bool clipboard_at_start = false;
 };
 
 struct Reply {

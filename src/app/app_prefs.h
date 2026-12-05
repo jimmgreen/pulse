@@ -64,7 +64,8 @@ struct AppPrefs {
     bool folder_size_auto = true;
     bool photo_wall_hint = true;      // suggest the photo wall in photo folders (once per folder)
     bool list_tag_name_color = false; // tint tagged names with their first tag's color
-    bool list_selection_outline = false; // accent outline around selected items (#78)
+    bool list_selection_outline = false; // outline around selected items (#78)
+    int file_selection_rgb = -1;         // -1 follows the theme, otherwise 0xRRGGBB
     // Grid thumbnails: default-program badge, plus playing time on videos.
     bool list_thumbnail_badges = true;
     bool media_columns = true;          // 媒体文件夹使用专用列 (media_columns_ui.h)
@@ -124,6 +125,7 @@ struct AppPrefs {
 #ifdef PULSE_WITH_PHONE_LINK
     bool phone_link_enabled = false;
     bool phone_link_at_sign_in = true;
+    bool phone_link_clipboard_enabled = true;
     std::wstring phone_link_existing_state;
 #endif
     std::wstring home_folder;

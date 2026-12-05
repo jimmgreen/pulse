@@ -1321,7 +1321,7 @@ BEGIN
     IDS_NOTIFY_ICON_NEVER "不显示"
     IDS_EXIT_PULSE "退出 Pulse"
     IDS_LIST_SELECTION_OUTLINE "选中项描边"
-    IDS_LIST_SELECTION_OUTLINE_DESC "选中的文件和文件夹外加一圈强调色描边，长列表里更容易分辨"
+    IDS_LIST_SELECTION_OUTLINE_DESC "用选中项颜色为选中的文件和文件夹描边"
     IDS_SIDEBAR_HIDE_CLOUD "在侧边栏中隐藏网盘"
     IDS_SIDEBAR_CLOUD_HIDDEN_HINT "已从侧边栏隐藏。右键任一分区标题或侧边栏底部空白处，可以重新显示。"
     IDS_SIDEBAR_SHOW_HIDDEN "显示已隐藏的分区"
@@ -5233,6 +5233,10 @@ BEGIN
     IDS_PHONE_LINK_FILE_BATCH_LIMIT "一次最多发送 16 个文件。"
     IDS_PHONE_LINK_PAIRING_SECTION "设备配对"
     IDS_PHONE_LINK_CLIPBOARD_SECTION "剪贴板"
+    IDS_SETTINGS_FILE_SELECTION_COLOR "选中项颜色"
+    IDS_SETTINGS_FILE_SELECTION_COLOR_DESC "自动随主题切换，让选中的文件和文件夹更醒目"
+    IDS_SETTINGS_FILE_SELECTION_AUTO "自动"
+    IDS_SETTINGS_FILE_SELECTION_CUSTOM "自定义…"
 END
 
 LANGUAGE 0x09, 0x01
@@ -6553,7 +6557,7 @@ BEGIN
     IDS_NOTIFY_ICON_NEVER "Never"
     IDS_EXIT_PULSE "Exit Pulse"
     IDS_LIST_SELECTION_OUTLINE "Outline selected items"
-    IDS_LIST_SELECTION_OUTLINE_DESC "Draw an accent outline around selected items so they stand out in long lists"
+    IDS_LIST_SELECTION_OUTLINE_DESC "Outline selected files and folders in the selection color"
     IDS_SIDEBAR_HIDE_CLOUD "Hide cloud drives in the sidebar"
     IDS_SIDEBAR_CLOUD_HIDDEN_HINT "Hidden from the sidebar. Right-click any section title or the empty space at the bottom of the sidebar to show it again."
     IDS_SIDEBAR_SHOW_HIDDEN "Show hidden sections"
@@ -10465,6 +10469,10 @@ BEGIN
     IDS_PHONE_LINK_FILE_BATCH_LIMIT "Choose up to 16 files per batch."
     IDS_PHONE_LINK_PAIRING_SECTION "Device pairing"
     IDS_PHONE_LINK_CLIPBOARD_SECTION "Clipboard"
+    IDS_SETTINGS_FILE_SELECTION_COLOR "Selection color"
+    IDS_SETTINGS_FILE_SELECTION_COLOR_DESC "Highlight selected files and folders. Auto adapts to the theme."
+    IDS_SETTINGS_FILE_SELECTION_AUTO "Auto"
+    IDS_SETTINGS_FILE_SELECTION_CUSTOM "Custom…"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

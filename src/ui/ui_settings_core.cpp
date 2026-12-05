@@ -214,6 +214,20 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             painter_.DrawText(l10n::Get(theme_names[i]),D2D1::RectF(r.left,preview.bottom+2*scale_,r.right,r.bottom),compositor_->SmallFormat(),theme.text,fluent::HorizontalAlignment::Center);
         }
         
+        const I selection_labels[] = {I::SettingsFileSelectionAuto, I::SettingsFileSelectionCustom};
+        const int selection_values[] = {0, 1};
+        segmented(lay.file_selection_color_row, lay.file_selection_color_choices, selection_labels,
+                  selection_values, file_selection_rgb_ < 0 ? 0 : 1, H::SettingsFileSelectionColor,
+                  I::SettingsFileSelectionColor, I::SettingsFileSelectionColorDesc, 2, L"");
+        const auto& selection_row = lay.file_selection_color_row;
+        const auto selection_swatch = D2D1::RoundedRect(D2D1::RectF(selection_row.left + 19 * scale_,
+            selection_row.top + 20 * scale_, selection_row.left + 37 * scale_,
+            selection_row.top + 38 * scale_), 4 * scale_, 4 * scale_);
+        MakeBrush(dc, FileSelectionColor(theme, file_selection_rgb_), brFillSelected_);
+        dc->FillRoundedRectangle(selection_swatch, brFillSelected_.get());
+        MakeBrush(dc, WithAlpha(theme.text, 0.30f), brStrokeCard_);
+        dc->DrawRoundedRectangle(selection_swatch, brStrokeCard_.get(), scale_);
+
         label(lay.accent_card,l10n::Get(I::SettingsThemeColor),l10n::Get(I::SettingsThemeColorDesc),L"\xE790",lay.accent_picker.left-16*scale_);
         if(vm.settings_bloom) {vm.settings_bloom->SetDisk(lay.accent_picker);vm.settings_bloom->Draw(dc,theme);}
         {

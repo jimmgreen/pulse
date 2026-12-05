@@ -156,6 +156,9 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
                 }
             }
         }
+        l.file_selection_color_row = row(64);
+        fitted_segments(l.file_selection_color_row, l.file_selection_color_choices,
+                        {I::SettingsFileSelectionAuto, I::SettingsFileSelectionCustom});
         // The tiles reuse SettingsEffect's existing hit regions and controller.
         const int effect_columns = right-left < 440*scale ? 2 : 4;
         const int effect_rows = kWindowEffectCount/effect_columns;

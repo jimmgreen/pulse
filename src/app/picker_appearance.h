@@ -19,6 +19,7 @@ struct PickerAppearanceSnapshot {
     int text_render = 0; // 0 Luma Auto, 1 DirectWrite Sharp, 2 Smooth
     int row_height = 34;
     bool selection_outline = false;
+    int file_selection_rgb = -1;
     bool smart_date = true;
     bool zebra_rows = true;
     bool size_bar = false;

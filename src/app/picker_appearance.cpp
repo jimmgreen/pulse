@@ -52,6 +52,7 @@ void Normalize(PickerAppearanceSnapshot& value) {
     value.ui_font_scale = FontScale(value.ui_font_scale);
     if (value.text_render < 0 || value.text_render > 2) value.text_render = 0;
     if (value.row_height < 24 || value.row_height > 48) value.row_height = 34;
+    if (value.file_selection_rgb < 0 || value.file_selection_rgb > 0xFFFFFF) value.file_selection_rgb = -1;
     value.details_columns = ui::NormalizeDetailsColumns(value.details_columns);
     value.blank_click_action = NormalizeBlankClickAction(value.blank_click_action);
     value.preview_trigger = NormalizePreviewTrigger(value.preview_trigger);
@@ -75,6 +76,7 @@ PickerAppearanceSnapshot PickerAppearanceFromPrefs(const AppPrefs& prefs) {
     value.text_render = prefs.text_render;
     value.row_height = prefs.row_height;
     value.selection_outline = prefs.list_selection_outline;
+    value.file_selection_rgb = prefs.file_selection_rgb;
     value.smart_date = prefs.list_smart_date;
     value.zebra_rows = prefs.list_zebra_rows;
     value.size_bar = prefs.list_size_bar;
@@ -98,6 +100,7 @@ bool ParsePickerAppearanceJson(const std::wstring& json, PickerAppearanceSnapsho
     value.text_render = Integer(json, L"text_render", 0);
     value.row_height = Integer(json, L"row_height", 34);
     value.selection_outline = pulse::json::ExtractBool(json, L"list_selection_outline", false);
+    value.file_selection_rgb = pulse::json::ExtractInt(json, L"file_selection_rgb", -1);
     value.smart_date = pulse::json::ExtractBool(json, L"list_smart_date", true);
     value.zebra_rows = pulse::json::ExtractBool(json, L"list_zebra_rows", true);
     value.size_bar = pulse::json::ExtractBool(json, L"list_size_bar", false);
@@ -162,6 +165,7 @@ int PickerAppearanceRowHeightDip(const PickerAppearanceSnapshot& snapshot) noexc
 }
 void ApplyPickerAppearanceToSpec(const PickerAppearanceSnapshot& snapshot, ui::FolderPickerSpec& spec) noexcept {
     spec.selection_outline = snapshot.selection_outline;
+    spec.file_selection_rgb = snapshot.file_selection_rgb;
     spec.row_height_dip = static_cast<float>(PickerAppearanceRowHeightDip(snapshot));
     spec.list_smart_date = snapshot.smart_date;
     spec.list_zebra_rows = snapshot.zebra_rows;

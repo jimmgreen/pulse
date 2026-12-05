@@ -76,6 +76,7 @@ void AppPrefs::ResetToDefaults() {
     folder_size_auto = true;
     photo_wall_hint = true;
     list_selection_outline = false;
+    file_selection_rgb = -1;
     list_thumbnail_badges = true;
     media_columns = true;
     list_mtime_hint = 1;
@@ -101,6 +102,7 @@ void AppPrefs::ResetToDefaults() {
 #ifdef PULSE_WITH_PHONE_LINK
     phone_link_enabled = false;
     phone_link_at_sign_in = true;
+    phone_link_clipboard_enabled = true;
     phone_link_existing_state.clear();
 #endif
     lan_discovery = true;
@@ -237,6 +239,7 @@ std::wstring AppPrefs::ToJson() const {
     out += list_tag_name_color ? L"true" : L"false";
     out += L",\n  \"list_selection_outline\":";
     out += list_selection_outline ? L"true" : L"false";
+    out += L",\n  \"file_selection_rgb\":" + std::to_wstring(file_selection_rgb);
     out += L",\n  \"list_thumbnail_badges\":";
     out += list_thumbnail_badges ? L"true" : L"false";
     out += L",\n  \"media_columns\":";
@@ -301,6 +304,8 @@ std::wstring AppPrefs::ToJson() const {
 #ifdef PULSE_WITH_PHONE_LINK
     out += phone_link_enabled ? L",\n  \"phone_link_enabled\":true" : L",\n  \"phone_link_enabled\":false";
     out += phone_link_at_sign_in ? L",\n  \"phone_link_at_sign_in\":true" : L",\n  \"phone_link_at_sign_in\":false";
+    out += phone_link_clipboard_enabled ? L",\n  \"phone_link_clipboard_enabled\":true"
+                                        : L",\n  \"phone_link_clipboard_enabled\":false";
     std::wstring escaped_phone_state;
     pulse::json::Escape(phone_link_existing_state, escaped_phone_state);
     out += L",\n  \"phone_link_existing_state\":\"" + escaped_phone_state + L"\"";
@@ -576,6 +581,8 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     photo_wall_hint = pulse::json::ExtractBool(json, L"photo_wall_hint", true);
     list_tag_name_color = pulse::json::ExtractBool(json, L"list_tag_name_color", false);
     list_selection_outline = pulse::json::ExtractBool(json, L"list_selection_outline", false);
+    file_selection_rgb = pulse::json::ExtractInt(json, L"file_selection_rgb", -1);
+    if (file_selection_rgb < 0 || file_selection_rgb > 0xFFFFFF) file_selection_rgb = -1;
     list_thumbnail_badges = pulse::json::ExtractBool(json, L"list_thumbnail_badges", true);
     media_columns = pulse::json::ExtractBool(json, L"media_columns", true);
     list_mtime_hint = std::clamp(pulse::json::ExtractInt(json, L"list_mtime_hint", 1), 0, 3);
@@ -633,6 +640,7 @@ bool AppPrefs::FromJson(const std::wstring& json) {
 #ifdef PULSE_WITH_PHONE_LINK
     phone_link_enabled = pulse::json::ExtractBool(json, L"phone_link_enabled", false);
     phone_link_at_sign_in = pulse::json::ExtractBool(json, L"phone_link_at_sign_in", true);
+    phone_link_clipboard_enabled = pulse::json::ExtractBool(json, L"phone_link_clipboard_enabled", true);
     phone_link_existing_state = pulse::json::ExtractString(json, L"phone_link_existing_state");
 #endif
     lan_discovery = pulse::json::ExtractBool(json, L"lan_discovery", true);

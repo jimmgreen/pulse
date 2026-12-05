@@ -1670,7 +1670,7 @@ void EnsureRoundCapStroke(ID2D1DeviceContext* dc, ComPtr<ID2D1StrokeStyle>& stro
 // crisp. state: 0 off, 1 checked, 2 mixed. progress draws the tick in (0..1).
 void DrawItemCheckBox(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* brush, ID2D1StrokeStyle* round,
                       D2D1_RECT_F box, float scale, const Theme& theme, bool high_contrast,
-                      int state, bool hot, float progress, float alpha) {
+                      D2D1_COLOR_F selection_color, int state, bool hot, float progress, float alpha) {
     if (!dc || !brush) return;
     const D2D1_ANTIALIAS_MODE saved = dc->GetAntialiasMode();
     dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -1693,19 +1693,14 @@ void DrawItemCheckBox(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* brush, ID2D1
         dc->SetAntialiasMode(saved);
         return;
     }
-    // Dark backgrounds take a lighter accent with a dark tick (contrast > 4.5:1).
-    D2D1_COLOR_F fill = theme.accent;
-    if (dark && !high_contrast) {
-        const float k = hot ? 0.58f : 0.5f;
-        fill = D2D1::ColorF(fill.r + (1.0f - fill.r) * k, fill.g + (1.0f - fill.g) * k,
-                            fill.b + (1.0f - fill.b) * k, 1.0f);
-    } else if (hot && !high_contrast) {
-        fill = D2D1::ColorF(fill.r * 0.9f, fill.g * 0.9f, fill.b * 0.9f, 1.0f);
-    }
+    const D2D1_COLOR_F fill = high_contrast ? theme.accent : hot
+        ? MixColor(selection_color, HexColor(dark ? 0xFFFFFFu : 0u), 0.10f) : selection_color;
     brush->SetColor(with(fill));
     dc->FillRoundedRectangle(D2D1::RoundedRect(box, radius, radius), brush);
-    const D2D1_COLOR_F ink = high_contrast ? theme.accent_text
-        : dark ? D2D1::ColorF(0x1A1C2C) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f);
+    // The custom color can sit on either side of the light/dark theme.
+    const auto linear = [](float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); };
+    const float luminance = 0.2126f * linear(fill.r) + 0.7152f * linear(fill.g) + 0.0722f * linear(fill.b);
+    const D2D1_COLOR_F ink = high_contrast ? theme.accent_text : HexColor(luminance >= 0.179f ? 0u : 0xFFFFFFu);
     brush->SetColor(with(ink));
     const float u = side / 16.0f;
     const float stroke = std::max(1.5f, 1.6f * scale);
@@ -3734,6 +3729,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
             EnsureRoundCapStroke(dc, roundCapStroke_);
             MakeBrush(dc, theme.accent, brTagDot_);
             DrawItemCheckBox(dc, brTagDot_.get(), roundCapStroke_.get(), box, scale_, theme, IsHighContrast(),
+                             FileSelectionColor(theme, file_selection_rgb_),
                              picked == 0 ? 0 : picked >= total ? 1 : 2, hot, 1.0f, 1.0f);
         }
         auto drawCol = [&](const std::wstring& label, SortColumn col, float cw, bool right = false,
@@ -3934,7 +3930,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
     else
         group_hover_pane_ = vm.hover_pane_index;
     DrawList(pane, x, y, w, listH, theme, vm.hover_region, vm.hover_control_index, focused || !split,
-             pane_index);
+             pane_index, !vm.background_image.empty());
     dc->PopAxisAlignedClip();
     if (!pane.drag_parent_path.empty()) {
         const float top = ShowsColumnHeader(pane.view_mode) ? y - column_header_height_ : pane_rect.top + 5.0f * scale_;
@@ -5268,7 +5264,7 @@ float MainRenderer::CapacityReveal(const PaneViewModel& vm, int pane_index) {
 
 void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, float h,
                             const Theme& theme, int hover_region, int hover_control_index,
-                            bool pane_focused, int pane_index) {
+                            bool pane_focused, int pane_index, bool over_wallpaper) {
     struct ListPerfScope {
         FramePerf& perf;
         std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
@@ -5364,7 +5360,8 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
     D2D1_COLOR_F zebraColor = theme.text;
     zebraColor.a = (theme.bg.r < 0.5f) ? 0.035f : 0.025f;
     FileItemSelectionPainter selection_painter(dc, theme, scale_, pane_focused,
-                                              IsHighContrast(), list_selection_outline_);
+        IsHighContrast(), list_selection_outline_, file_selection_rgb_, over_wallpaper);
+    const auto check_color = FileSelectionColor(theme, file_selection_rgb_);
 
     // Rows slide into place after small inserts/removals and new rows flash
     // (ui_motion.h ListShiftMotion). Same folder, view, filter and scroll only.
@@ -6095,7 +6092,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     MakeBrush(dc, theme.accent, brTagDot_);
                     // Shown only because several are selected: faint until hovered.
                     DrawItemCheckBox(dc, brTagDot_.get(), roundCapStroke_.get(), box, scale_, theme, IsHighContrast(),
-                                     selected ? 1 : 0, hover, check_tick, !hover && !selected ? 0.5f : 1.0f);
+                                     check_color, selected ? 1 : 0, hover, check_tick, !hover && !selected ? 0.5f : 1.0f);
                 }
             }
             // Mid-morph the labels are drawn in a second, faded pass.
