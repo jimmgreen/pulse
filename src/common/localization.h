@@ -6675,6 +6675,8 @@ enum class StringId : UINT {
     QuickPreviewUnavailableHint = IDS_QUICK_PREVIEW_UNAVAILABLE_HINT,
     StoreSwitchToStoreBuild = IDS_STORE_SWITCH_TO_STORE_BUILD,
     StoreInstallStoreBuild = IDS_STORE_INSTALL_STORE_BUILD,
+    SettingsTitleBrand = IDS_SETTINGS_TITLE_BRAND,
+    SettingsTitleBrandDesc = IDS_SETTINGS_TITLE_BRAND_DESC,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

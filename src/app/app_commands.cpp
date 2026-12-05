@@ -6938,15 +6938,6 @@ ui::LayoutPanelState LayoutPanelStateOf(const AppState& s) {
     return st;
 }
 
-// After a layout option changes: save, apply what the renderers cache (row
-// height, list style) in every window, redraw, and show the panel the result.
-void CommitUiLayout(AppState& s, app::SettingsEffect effects) {
-    if (!s.isolatedTest) s.appPrefs.Save();
-    app::ForEachWindowSharingCore(s, [&](AppState& window) { ApplySettingsEffects(window, effects); });
-    if (s.layoutPanel && s.layoutPanel->IsOpen())
-        s.layoutPanel->Update(LayoutPanelStateOf(s), s.darkMode, s.accentColor);
-}
-
 void FlipLayoutToggle(AppState& s, ui::LayoutPanelToggle toggle) {
     app::AppPrefs& p = s.appPrefs;
     app::SettingsEffect effect = app::SettingsEffect::None;
@@ -6968,26 +6959,6 @@ void FlipLayoutToggle(AppState& s, ui::LayoutPanelToggle toggle) {
     CommitUiLayout(s, effect);
 }
 
-void SetLayoutSegment(AppState& s, ui::LayoutPanelSegment segment, int value) {
-    app::AppPrefs& p = s.appPrefs;
-    app::SettingsEffect effect = app::SettingsEffect::None;
-    using G = ui::LayoutPanelSegment;
-    switch (segment) {
-    case G::Sidebar:
-        if (p.ui_sidebar_mode == value) return;
-        p.ui_sidebar_mode = std::clamp(value, 0, 2);
-        app::ForEachWindowSharingCore(s, [](AppState& window) { CloseSidebarPeek(window); });
-        break;
-    case G::Commands: p.ui_command_mode = std::clamp(value, 0, 2); break;
-    case G::Address: p.ui_address_in_title = value == 1; break;
-    case G::Density:
-        p.row_height = app::RowHeightOfDensity(value);
-        effect = app::SettingsEffect::RowHeight;
-        break;
-    case G::Count: return;
-    }
-    CommitUiLayout(s, effect);
-}
 // Open folders in every window take prefs' default view (SwitchUiMode, 默认视图).
 void ApplyDefaultViewEverywhere(AppState& s) {
     // The default view went to every folder: open folders take it now, as with
@@ -7066,6 +7037,35 @@ void EditTitleButtons(AppState& s, int index) {
 }
 }  // namespace
 
+// After a layout option changes: save, apply what the renderers cache (row
+// height, list style) in every window, redraw, and show the panel the result.
+void CommitUiLayout(AppState& s, app::SettingsEffect effects) {
+    if (!s.isolatedTest) s.appPrefs.Save();
+    app::ForEachWindowSharingCore(s, [&](AppState& window) { ApplySettingsEffects(window, effects); });
+    if (s.layoutPanel && s.layoutPanel->IsOpen())
+        s.layoutPanel->Update(LayoutPanelStateOf(s), s.darkMode, s.accentColor);
+}
+
+void SetLayoutSegment(AppState& s, ui::LayoutPanelSegment segment, int value) {
+    app::AppPrefs& p = s.appPrefs;
+    app::SettingsEffect effect = app::SettingsEffect::None;
+    using G = ui::LayoutPanelSegment;
+    switch (segment) {
+    case G::Sidebar:
+        if (p.ui_sidebar_mode == value) return;
+        p.ui_sidebar_mode = std::clamp(value, 0, 2);
+        app::ForEachWindowSharingCore(s, [](AppState& window) { CloseSidebarPeek(window); });
+        break;
+    case G::Commands: p.ui_command_mode = std::clamp(value, 0, 2); break;
+    case G::Address: p.ui_address_in_title = value == 1; break;
+    case G::Density:
+        p.row_height = app::RowHeightOfDensity(value);
+        effect = app::SettingsEffect::RowHeight;
+        break;
+    case G::Count: return;
+    }
+    CommitUiLayout(s, effect);
+}
 void MoveTitleButton(AppState& s, int from, int to) {
     auto buttons = app::ParseTitleButtons(s.appPrefs.ui_title_buttons);
     const int n = static_cast<int>(buttons.size());

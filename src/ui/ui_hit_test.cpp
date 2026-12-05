@@ -399,6 +399,7 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
             }
             if(ContainsPt(lay.performance_row,x,y)) {r.region=HitTestResult::SettingsToggle;r.index=4;return r;}
             if(ContainsPt(lay.menu_acrylic_row,x,y)) {r.region=HitTestResult::SettingsToggle;r.index=36;return r;}
+            if(ContainsPt(lay.title_brand_row,x,y)) {r.region=HitTestResult::SettingsToggle;r.index=48;return r;}
             if(vm.settings_folder_card_style)
                 for(int i=0;i<8;++i) if(ContainsPt(lay.folder_look_tile[i],x,y)) {r.region=HitTestResult::SettingsFolderLook;r.index=i;return r;}
             if(vm.settings_folder_card_style && lay.folder_glass_card.bottom>lay.folder_glass_card.top) {

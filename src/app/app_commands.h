@@ -4,7 +4,7 @@
 #include "../ui/quick_preview_command.h"
 #include <optional>
 
-namespace pulse::ui { struct ToolbarCustomizeSpec; struct ToolbarPickerTile; struct FluentMenuItem; }
+namespace pulse::ui { struct ToolbarCustomizeSpec; struct ToolbarPickerTile; struct FluentMenuItem; enum class LayoutPanelSegment : int; }
 namespace pulse::app { struct SelectionCaps; struct DriveVerbResult; }
 
 namespace pulse {
@@ -295,6 +295,9 @@ void SyncQuickPreview(AppState& s);
 void StartCloudPreviewDownload(AppState& s, const std::wstring& path, uint64_t size);
 void HandleCloudDownloadMessage(AppState& s, WPARAM event, LPARAM job);
 void ApplySettingsEffects(AppState& s, app::SettingsEffect effects);
+// 界面布局 panel: save + re-apply what the windows cache, then refresh the panel.
+void CommitUiLayout(AppState& s, app::SettingsEffect effects);
+void SetLayoutSegment(AppState& s, ui::LayoutPanelSegment segment, int value);
 app::SettingsTaskCompletion SettingsCompletion(HWND hwnd);
 void SetThemeMode(AppState& s, int mode);
 bool HandleSettingsControl(AppState& s, const ui::HitTestResult& hit);

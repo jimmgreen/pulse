@@ -3041,6 +3041,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
         vm.window_identity_rgb = app::kWindowColors[s.identity.color];
     }
     vm.show_pinned_tab_names = s.appPrefs.show_pinned_tab_names;
+    vm.show_title_brand = s.appPrefs.show_title_brand;
     vm.settings_list_smart_date = s.appPrefs.list_smart_date;
     vm.settings_list_zebra_rows = s.appPrefs.list_zebra_rows;
     FillUiLayoutSettingsVm(s, vm);

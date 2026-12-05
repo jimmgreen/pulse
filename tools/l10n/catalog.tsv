@@ -6692,3 +6692,5 @@ QuickPreviewUnavailable	IDS_QUICK_PREVIEW_UNAVAILABLE	8065	无法预览此文件
 QuickPreviewUnavailableHint	IDS_QUICK_PREVIEW_UNAVAILABLE_HINT	8066	按 Enter 用默认应用打开	Press Enter to open it in its default app	按 Enter 用預設應用程式開啟
 StoreSwitchToStoreBuild	IDS_STORE_SWITCH_TO_STORE_BUILD	8067	换成商店版	Switch to store build	換成商店版
 StoreInstallStoreBuild	IDS_STORE_INSTALL_STORE_BUILD	8068	安装商店版	Install store build	安裝商店版
+SettingsTitleBrand	IDS_SETTINGS_TITLE_BRAND	8069	显示产品图标	Show product icon	顯示產品圖示
+SettingsTitleBrandDesc	IDS_SETTINGS_TITLE_BRAND_DESC	8070	标题栏左上角显示应用图标和名称；关闭后标签页从最左侧开始排列	Shows the app icon and name at the top left of the title bar; off, the tab strip starts at the far left	標題列左上角顯示應用程式圖示和名稱；關閉後分頁從最左側開始排列

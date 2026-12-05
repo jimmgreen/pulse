@@ -56,6 +56,8 @@ struct AppPrefs {
     bool verify_copies = false;
     bool show_status_performance = false;
     bool show_pinned_tab_names = true;
+    // 标题栏左上角的产品图标与名称; off, the tabs start at the far left.
+    bool show_title_brand = false;
     // Details list presentation.
     bool list_smart_date = true;
     bool list_zebra_rows = true;

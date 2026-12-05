@@ -1563,6 +1563,7 @@ float MainRenderer::SettingsDestinationOffset(const WindowViewModel& vm, int set
     case I::SettingsShowHidden: target=l.hidden_files_row;break;
     case I::SettingsShowProtected: target=l.protected_files_row;break;
     case I::PinnedNames: target=l.pinned_names_row;break;
+    case I::SettingsTitleBrand: target=l.title_brand_row;break;
     case I::AliasMark: target=l.alias_mark_row;break;
     case I::SettingsTreeSticky: target=l.tree_sticky_row;break;
     case I::SettingsScrollPastEnd: target=l.scroll_past_end_row;break;

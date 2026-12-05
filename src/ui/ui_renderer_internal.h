@@ -3096,6 +3096,7 @@ struct SettingsLayout {
     D2D1_RECT_F effect_card{};
     D2D1_RECT_F effect_row[kWindowEffectCount]{};
     D2D1_RECT_F menu_acrylic_row{};
+    D2D1_RECT_F title_brand_row{};
     D2D1_RECT_F density_card{};
     D2D1_RECT_F list_style_row[11]{}; D2D1_RECT_F folder_look_row{}, folder_look_tile[8]{};
     D2D1_RECT_F folder_glass_card{}, folder_glass_row[3]{};  // 卡片式文件夹 › 玻璃

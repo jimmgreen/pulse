@@ -460,7 +460,7 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
         out.overflow = {x, top, x + button, bottom};
         if (!embedded_ && !TabStripShown()) {
             const float t = (title_bar_height_ - 32.0f * scale_) * 0.5f;
-            const float bx = std::max(title_brand_width_, 78.0f * scale_);
+            const float bx = BrandLead();
             out.tab_list = {bx, t, bx + kTabSwitcherDip * scale_, t + 32.0f * scale_};
         }
         return out;
@@ -471,7 +471,7 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
                                      selection_span, pins, navigation_can_forward_);
         if (!embedded_ && !TabStripShown()) {
             const float top = (title_bar_height_ - 32.0f * scale_) * 0.5f;
-            const float x = std::max(title_brand_width_, 78.0f * scale_);
+            const float x = BrandLead();
             out.tab_list = {x, top, x + kTabSwitcherDip * scale_, top + 32.0f * scale_};
         }
         if (EmbeddedPickerLayout()) {
@@ -496,7 +496,7 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
     const float row_top = (title_bar_height_ - 36.0f * scale_) * 0.5f - 4.0f * scale_;
     // After the brand: aligned with the sidebar (vertical tabs) or right after
     // the compact mark + name + toggle (地址栏并入标题栏).
-    const float row_left = BrandAligned() ? TitleSidebarWidth(w) : std::max(title_brand_width_, 78.0f * scale_);
+    const float row_left = BrandAligned() ? TitleSidebarWidth(w) : BrandLead();
     const ToolbarLayout row = MakeToolbarLayout(chrome.windows_left - 4.0f * scale_, scale_, row_top,
                                                 margin_, create_width, row_left, 0.0f, search_hidden_ ? -1.0f : search_min_dip_,
                                                 0, 0, 0, 0, 0, {}, navigation_can_forward_);
@@ -550,7 +550,14 @@ float MainRenderer::TitleBrandWidth(const WindowViewModel& vm, float w) const {
     const float aligned = TitleSidebarWidth(w);
     title_brand_width_ = aligned;
     title_brand_name_ = true;
-    if (BrandAligned() || embedded_ || !compositor_) return aligned;
+    // 隐藏产品图标 (设置 › 外观): the mark and the product name give the row up.
+    title_brand_hidden_ = !embedded_ && !vm.show_title_brand;
+    if (BrandAligned() || embedded_ || !compositor_) {
+        if (title_brand_hidden_) title_brand_name_ = false;
+        return aligned;
+    }
+    if (title_brand_hidden_)
+        return title_brand_width_ = SidebarToggleSize(w) + 12.0f * scale_;  // 8 + toggle + 4
     if (w < 360.0f*scale_) { title_brand_name_ = false; return title_brand_width_ = 54.0f*scale_; }
     const float logo = 78 * scale_; // 12 + 24 mark + 4 + 34 toggle + 4
     const bool rail = user_sidebar_collapsed_ || SidebarAutoCollapsed(w);
@@ -593,11 +600,12 @@ float MainRenderer::TitleBrandWidth(const WindowViewModel& vm, float w) const {
 }
 
 D2D1_RECT_F MainRenderer::SidebarToggleRect(float w) const {
-    const float size = (!BrandAligned() && !embedded_ && w < 360.0f*scale_ ? 24.0f : 32.0f) * scale_;
+    const float size = SidebarToggleSize(w);
     const float top = (TitleControlsHeight() - size) * 0.5f;
     if (!BrandAligned() && !embedded_ && title_brand_width_ > 0) {
-        const float right = title_brand_width_ - 4 * scale_;
-        return D2D1::RectF(right - size, top, right, top + size);
+        // 隐藏产品图标: the toggle keeps the corner on its own.
+        const float left = title_brand_hidden_ ? 8.0f * scale_ : title_brand_width_ - 4 * scale_ - size;
+        return D2D1::RectF(left, top, left + size, top + size);
     }
     if (user_sidebar_collapsed_ || SidebarAutoCollapsed(w)) {
         const float left = (kSidebarRailWidthDip * scale_ - size) * 0.5f;
@@ -637,7 +645,7 @@ MainRenderer::WindowIdentityGeometry MainRenderer::WindowIdentityLayout(const Wi
     }
     g.compact = true;
     g.dot_radius = 4.0f * scale_;
-    if (has_toggle && title_rail && (BrandAligned() || embedded_)) {
+    if (has_toggle && ((title_rail && (BrandAligned() || embedded_)) || title_brand_hidden_)) {
         g.dot = D2D1::Point2F(toggle.right - 3.0f * scale_, toggle.bottom - 3.0f * scale_);
         const float reach = g.dot_radius + 3.0f * scale_;
         g.hit = D2D1::RectF(g.dot.x - reach, g.dot.y - reach, g.dot.x + reach, g.dot.y + reach);
@@ -2285,8 +2293,10 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                                 brTextSecondary_.get());
         }
     }
-    if (hasToggle && (user_sidebar_collapsed_ || SidebarAutoCollapsed(right)) && (BrandAligned() || embedded_)) {
-        // Rail: the toggle stands in for the brand mark.
+    const bool rail_mark = hasToggle && (user_sidebar_collapsed_ || SidebarAutoCollapsed(right)) && (BrandAligned() || embedded_);
+    if (title_brand_hidden_ || rail_mark) {
+        // 隐藏产品图标: no mark, no monogram and no product name. Rail: the
+        // toggle stands in for the brand mark.
     } else if (ID2D1Bitmap* logo = LogoBitmap()) {
         // 1:1 on whole pixels so the pixel-fitted frame stays sharp.
         const D2D1_SIZE_U ls = logo->GetPixelSize();

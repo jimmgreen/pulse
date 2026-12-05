@@ -127,6 +127,11 @@ public:
     float SidebarOwnWidth(float window_width) const;
     float TitleSidebarWidth(float window_width) const;
     float TitleBrandWidth(const WindowViewModel& vm, float window_width) const;
+    // Where the title row's tabs / address start: after the brand, or after
+    // the lone sidebar toggle when the product mark is hidden.
+    float BrandLead() const {
+        return title_brand_hidden_ ? title_brand_width_ : (std::max)(title_brand_width_, 78.0f * scale_);
+    }
     // Pulse 助手 (ai_panel_view.h). Docked it is a column right of the
     // sidebar, which folds to its rail while it is open (not persisted).
     AiPanelView& AiPanel() { return ai_panel_; }
@@ -345,6 +350,10 @@ public:
     std::wstring ToolbarGroupLabel() const;   // "Group: Date" text of the active chip
     float SearchBarMinWidth() const { return search_min_dip_; }
     D2D1_RECT_F SidebarToggleRect(float w) const;
+    // The toggle's edge (24 DIP in a very narrow window, else 32).
+    float SidebarToggleSize(float w) const {
+        return (!BrandAligned() && !embedded_ && w < 360.0f * scale_ ? 24.0f : 32.0f) * scale_;
+    }
     // The window's dot and name in the title bar (M7c). Without room for the
     // name (the icon rail) only a dot on the corner of the mark or of the
     // sidebar toggle shows; `hit` is then the mark, or the dot itself.
@@ -1358,6 +1367,7 @@ private:
     bool navigation_can_forward_ = false;
     mutable float title_brand_width_ = 0.0f;
     mutable bool title_brand_name_ = true;
+    mutable bool title_brand_hidden_ = false;   // 隐藏产品图标: no mark, no name
     bool search_hidden_ = false;
     int toolbar_group_ = -1;
     bool toolbar_show_sort_ = true;

@@ -1561,6 +1561,9 @@ struct WindowViewModel {
     bool tab_overflow_list = false; // single row that does not scroll; the rest in the 「⧉ N」 list
     int tab_max_rows = 3;
     bool show_pinned_tab_names = true;
+    // 标题栏产品图标 (app prefs show_title_brand): off, the mark and name are
+    // gone and the tab strip starts at the sidebar toggle.
+    bool show_title_brand = true;
     bool settings_list_smart_date = true;
     bool settings_list_zebra_rows = true;
     // 设置 › 界面布局 (filled only while that page is open).

@@ -267,6 +267,7 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         }
         l.frame_look_card=row(seg_h,true); segments(l.frame_look_card,l.frame_look_row,3,282);
         l.menu_acrylic_row=row(64);
+        l.title_brand_row=row(64);
 
         section(I::SettingsSecBackground);
         l.wallpaper_card=row(narrow ? 124.0f : 84.0f);

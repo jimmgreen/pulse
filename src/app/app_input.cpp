@@ -44,6 +44,7 @@
 #include "selection_caps.h"
 #include "app_input.h"
 #include "app_input_internal.h"
+#include "sidebar_toggle_menu.h"
 #include "virtual_drop.h"
 #include "app_sidebar_refresh.h"
 #include "app_hover.h"
@@ -4213,6 +4214,11 @@ LRESULT HandleRButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         }
         POINT sp{ mx, my };
         ClientToScreen(hwnd, &sp);
+        // The top-left fold button: 固定/浮起/隐藏 + 显示产品图标.
+        if (hit.region == ui::HitTestResult::SidebarToggle) {
+            ShowSidebarToggleMenu(*s, sp);
+            return 0;
+        }
         // Toolbar selection chip: the same Pulse item menu as a right-clicked row.
         if (hit.region == ui::HitTestResult::ToolbarSelAction) {
             ShowItemContextMenu(*s, sp);

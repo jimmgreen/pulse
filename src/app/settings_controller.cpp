@@ -1435,6 +1435,9 @@ void SettingsController::ToggleUi(int index) {
     } else if (index == 6) {
         prefs_->show_pinned_tab_names = !prefs_->show_pinned_tab_names;
         SaveAndApply(SettingsEffect::None);
+    } else if (index == 48) {
+        prefs_->show_title_brand = !prefs_->show_title_brand;
+        SaveAndApply(SettingsEffect::None);
     } else if (index == 20) {
         IntegrationAction(2);
     } else if (index == 28) {
