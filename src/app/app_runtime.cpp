@@ -3877,9 +3877,6 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     s.renderer.SetToolbarViewLeftPins(drop_mode ? 0 : app::ToolbarZoneMask(s.appPrefs.toolbar_tools, s.appPrefs.toolbar_view_left_tools));
     s.renderer.SetToolbarViewRightPins(drop_mode ? 0 : app::ToolbarZoneMask(s.appPrefs.toolbar_tools, s.appPrefs.toolbar_view_right_tools));
     s.renderer.SetToolbarMoreGap(drop_mode ? -1 : s.appPrefs.toolbar_more_gap);
-    // a command pin in the air — the row keeps a free slot in its last drop
-    // zone, so the dashed target there is a slot and not 更多 (the way off).
-    s.renderer.SetToolbarPinDragActive(ToolbarCommandPinDragging(s));
     s.renderer.SetToolbarViewSlots(drop_mode ? std::array<int, 3>{-1, -1, -1} : app::ToolbarViewSlots(s.appPrefs.toolbar_tools));
     FillSettingsSearchVm(s, vm);
     if (s.undoHistoryOpen && s.hoverRegion == ui::HitTestResult::UndoHistoryRow && s.hoverControlIndex >= 0 &&

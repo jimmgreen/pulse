@@ -12,9 +12,11 @@ struct ToolbarPinDragState {
     int index = -1;            // pin being dragged (the toolbar's pins: tools, then apps); -1 none
     float left = 0.0f;         // its left edge, px
     float dy = 0.0f;           // px below its row
-    // where the pin would land — the slot it would take (the zone's own
-    // slot when nothing is pinned there yet, so an empty zone still shows it).
-    // Empty when there is no place to show (apps, view controls, narrow tiers).
+    // Where the dashed square is drawn: the cell the dragged pin holds, read back
+    // from the row once the move has been written — so it never points
+    // outside a zone; 更多 itself while letting go would take the pin off the
+    // toolbar; its own slot before the pointer has asked for another. Empty when
+    // there is nothing to show (view controls, narrow tiers).
     D2D1_RECT_F slot{};
     bool out = false;          // let go here, it leaves the toolbar
     int preview_command = 0;   // a tool hovered in the picker: drawn as a dashed preview pin

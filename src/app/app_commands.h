@@ -182,9 +182,6 @@ bool BeginToolbarSeparatorDrag(AppState& s, POINT pt);
 void RestoreToolbarDrag(AppState& s);
 void BeginToolbarMenuDrag(AppState& s, int tool, POINT screen);
 bool ToolbarPinDragging();
-// a command pin is being dragged (the row then keeps a free slot in its
-// last drop zone, so the dashed target is not 更多).
-bool ToolbarCommandPinDragging(const AppState& s);
 void BeginToolbarPinDrag(AppState& s, int index, POINT pt);
 void MoveToolbarPinDrag(AppState& s, POINT pt);
 void EndToolbarPinDrag(AppState& s, bool cancel);

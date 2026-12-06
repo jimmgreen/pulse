@@ -54,6 +54,44 @@ int main() {
             ++cases;
         }
     } while (std::next_permutation(permutation.begin(), permutation.end()));
+
+    // drop areas: two blocks of icons, each one icon wider than the icons
+    // it holds, and the empty stretch between them accepts nothing. Sampled one
+    // DIP at a time, because the bug this replaces was a 10 DIP strip at a seam
+    // that no other check covered.
+    for (float scale : {1.0f, 1.5f}) for (int pins : {0, 3, 6, 12}) {
+        ui::ToolbarPinOptions options;
+        const auto layout = ui::MakeToolbarLayout(1400*scale, scale, 0, 10*scale, 88*scale, 0,
+            0, 0, 88*scale, 88*scale, 88*scale, pins, 0, options);
+        const auto area = ui::MakeToolbarDropArea(layout, scale);
+        check(area.left_end < area.right_start, "an empty stretch separates the two drop areas");
+        check(area.left_end >= layout.create.right, "the left area starts right of 新建");
+        check(area.right_start <= area.views_left, "the right area reaches the view controls");
+        bool left_ok = true, right_ok = true, gap_ok = true;
+        for (float x = 0.0f; x <= 1400*scale; x += 1.0f) {
+            if (ui::ToolbarDropInLeft(area, x) != (x <= area.left_end)) left_ok = false;
+            if (ui::ToolbarDropInRight(area, x) != (x >= area.right_start)) right_ok = false;
+            if (x > area.left_end && x < area.right_start &&
+                (ui::ToolbarDropInLeft(area, x) || ui::ToolbarDropInRight(area, x))) gap_ok = false;
+        }
+        check(left_ok, "the left area is one continuous run from the left margin");
+        check(right_ok, "the right area is one continuous run to the right margin");
+        check(gap_ok, "the empty stretch between them accepts no drop");
+        check(!ui::ToolbarDropInRight(area, area.left_end + 1.0f) || area.left_end + 1.0f >= area.right_start,
+            "one DIP past the left area is not the right area");
+        check(ui::ToolbarDropInRight(area, area.views_right + 1.0f),
+            "past the view controls is the right area, with no dead strip");
+        if (layout.zone_slots[1].left > 0.0f)
+            check(area.right_start >= layout.zone_slots[1].left - 30.0f*scale - 0.5f,
+                "the right area reaches one icon left of the right block's first slot");
+        if (layout.sort.right > layout.sort.left)
+            check(ui::ToolbarDropNeutral(area, (layout.sort.left + layout.sort.right) * 0.5f),
+                "the view controls are a neutral strip");
+        if (pins > 0)
+            check(ui::ToolbarDropInLeft(area, layout.zone_slots[0].left + 2*scale),
+                "the free slot after the left block's last icon takes a drop");
+    }
+
     std::printf("[%s] toolbar order: %zu layout cases, failures=%d\n", failures ? "FAIL" : "PASS", cases, failures);
     return failures ? 1 : 0;
 }

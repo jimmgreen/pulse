@@ -431,7 +431,6 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
     pins.more_slot = app::ToolbarPinsBefore(pin_view_right_mask_, pin_more_gap_ < 0 ? 64 : pin_more_gap_);
     pins.view_order = toolbar_view_order_;
     pins.app_from = pin_app_from_;
-    pins.far_spare = pin_drag_active_ && !embedded_;
     pins.drop_mode = pin_drop_mode_ && !embedded_;
     pins.separators = pins.drop_mode ? 0 : pin_separators_;
     pins.hidden = pins.drop_mode ? 0 : pin_hidden_;

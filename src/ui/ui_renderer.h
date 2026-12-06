@@ -327,9 +327,6 @@ public:
     void SetToolbarViewLeftPins(uint64_t mask) { pin_view_left_mask_ = mask; }
     void SetToolbarViewRightPins(uint64_t mask) { pin_view_right_mask_ = mask; }
     void SetToolbarMoreGap(int gap) { pin_more_gap_ = gap; }
-    // a command pin is in the air — the row keeps a free slot in its last
-    // zone so the drop target is a slot, not 更多 (which removes the pin).
-    void SetToolbarPinDragActive(bool on) { pin_drag_active_ = on; }
     void SetToolbarSeparators(uint64_t mask) { pin_separators_ = mask; }
     void SetToolbarHiddenPins(uint64_t mask) { pin_hidden_ = mask; }
     float ToolbarPinLabelWidth() const;
@@ -1389,7 +1386,6 @@ private:
     uint64_t pin_view_left_mask_ = 0;
     uint64_t pin_view_right_mask_ = 0;
     int pin_more_gap_ = -1;
-    bool pin_drag_active_ = false;
     uint64_t pin_separators_ = 0;
     uint64_t pin_hidden_ = 0;
     bool pin_drop_mode_ = false;

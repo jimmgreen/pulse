@@ -21,6 +21,11 @@ constexpr int kToolbarAppPins = 8;
 inline constexpr const wchar_t* kToolbarSplitGlyph = L"\xF5B0";
 inline constexpr const wchar_t* kToolbarColumnsGlyph = L"\xF5B1";
 constexpr int kToolbarPinSlots = kToolbarCommandPins + kToolbarAppPins;
+// One pin: the icon, the step from one slot to the next (icon + the 4 DIP
+// between them), and the extra lead a user separator takes before its pin.
+constexpr float kPinIcon = 30.0f;
+constexpr float kPinStep = 34.0f;
+constexpr float kPinDivider = 9.0f;
 struct ToolbarPinOptions {
     std::array<int,3> view_slots{-1,-1,-1}; // view controls inserted among the first zone's pins
     // bit i is one of the three drop zones of a command pin — the two
@@ -31,7 +36,6 @@ struct ToolbarPinOptions {
     int more_slot = -1;         // gap in the view-right zone where 更多 sits (-1: after its pins)
     int app_from = -1;          // index of the first app pin (a short gap goes before it)
     bool drop_mode = false;     // a file drag is over the window: pins also in the narrow tier
-    bool far_spare = false;     // a command pin is being dragged: zone 2 keeps a free slot
     float label_width = 0.0f;   // drop mode: "拖到软件上打开" / "固定到工具栏" ahead of the pins
     uint64_t separators = 0;    // bit i: the user's separator before pin i (app::ToolbarSeparatorMask)
     std::array<int, 3> view_order{0, 1, 2}; // sort, filter, group identities
@@ -49,10 +53,11 @@ struct ToolbarLayout {
     float left_pins_end = 0.0f;     // right edge of the first zone (the create button when empty)
     float near_zone_left = 0.0f;    // where the second zone starts on the row (a drop here is zone 1)
     float view_zone_right = 0.0f;   // right edge of 排序/筛选/分组: past it a drop is zone 2
-    float far_pins_left = 0.0f;     // left edge of the third zone's block (更多 included)
-    // the slot a dropped pin would take in each zone (0 right of 新建,
-    // 1 left of the views, 2 right of them). The zone's first free slot, so an
-    // empty zone still has one to show as the drop target.
+    // where each zone's block begins — [0] the free slot past the first
+    // zone's last pin, [1] the middle zone's leftmost slot; ui::MakeToolbarDropArea
+    // reads those two to know where a drop lands. [2] is aimed at by the drag
+    // tests only: the dashed target is the pin's own cell, so nothing
+    // is drawn from it.
     std::array<D2D1_RECT_F, 3> zone_slots{};
     float apps_left = 0.0f;         // left edge of the docked app group (0: none)
     float chip_edge = 0.0f;         // the selection chip's right edge (0: no chip)
@@ -64,6 +69,47 @@ struct ToolbarLayout {
     bool merged_search = false;
     D2D1_RECT_F tab_list{};    // 标签页 off: the tab switcher in the title bar
 };
+
+// the two places a dragged command pin can be let go — the block of
+// icons right of 新建 and the block that starts at the row's docked icons — each
+// one icon wider than the icons it holds. The long empty stretch between the
+// two blocks is not a drop area: the pointer changes side only when it reaches
+// the other block, so the row never re-flows while the pin crosses the middle
+// and there is no seam inside the void to bounce on.
+struct ToolbarDropArea {
+    float left_end = 0.0f;    // the left block: its last icon plus one free slot
+    float right_start = 0.0f; // the right block: its leftmost icon minus one free slot
+    float views_left = 0.0f;  // 排序/筛选/分组 start here (neutral: nothing moves)
+    float views_right = 0.0f; // past this the row's right-hand zone begins
+};
+inline ToolbarDropArea MakeToolbarDropArea(const ToolbarLayout& layout, float scale) {
+    ToolbarDropArea area;
+    area.views_right = layout.view_zone_right;
+    area.views_left = layout.view_zone_right;
+    const auto narrower = [&area](const D2D1_RECT_F& r) {
+        if (r.right > r.left) area.views_left = std::min(area.views_left, r.left);
+    };
+    narrower(layout.sort);
+    narrower(layout.filter);
+    narrower(layout.group);
+    const float left_edge = layout.left_pins_end > 0.0f ? layout.left_pins_end : layout.create.right;
+    area.left_end = layout.zone_slots[0].right > layout.zone_slots[0].left
+        ? layout.zone_slots[0].right : left_edge + kPinIcon * scale;
+    area.left_end = std::min(area.left_end, area.views_left);
+    // The right block starts at the docked cluster's leftmost icon: the middle
+    // zone's first icon when it has any, the free slot against the app group
+    // when it has none. One icon to its left is still part of the block.
+    float block_left = layout.zone_slots[1].left > 0.0f ? layout.zone_slots[1].left
+        : layout.apps_left > 0.0f ? layout.apps_left : area.views_left;
+    area.right_start = std::clamp(block_left - kPinIcon * scale, area.left_end, area.views_left);
+    return area;
+}
+inline bool ToolbarDropInLeft(const ToolbarDropArea& a, float x) { return x <= a.left_end; }
+inline bool ToolbarDropInRight(const ToolbarDropArea& a, float x) { return x >= a.right_start; }
+// Over the view controls the row keeps every place it has (no re-zone, no swap).
+inline bool ToolbarDropNeutral(const ToolbarDropArea& a, float x) {
+    return a.views_left < a.views_right && x >= a.views_left && x <= a.views_right;
+}
 
 inline float SelectionChipSpan(float scale, float label_width, int n);
 
@@ -171,11 +217,11 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
                 if (!far_keep[static_cast<size_t>(e)]) continue;
                 if (n > 0) {
                     const int p = far_entry_pin(e);
-                    w += 34.0f*scale + (p >= 0 && (pin_options.separators >> p & 1) ? 9.0f*scale : 0.0f);
+                    w += kPinStep*scale + (p >= 0 && (pin_options.separators >> p & 1) ? kPinDivider*scale : 0.0f);
                 }
                 ++n;
             }
-            return n == 0 ? 0.0f : w + 30.0f*scale;
+            return n == 0 ? 0.0f : w + kPinIcon*scale;
         };
         far_span = span_of_kept();
         const float far_floor = out.create.right + 13.0f*scale + view_min;
@@ -188,14 +234,9 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
             far_span = span_of_kept();
         }
         // 更多 alone still fits: it is the fold target, never dropped.
-        if (far_span <= 0.0f) far_span = 30.0f*scale;
+        if (far_span <= 0.0f) far_span = kPinIcon*scale;
     }
     if (zones_shown && !drop_mode) view_end = row_right - far_span - 8.0f*scale;
-    // while a command pin is in the air an empty zone 2 needs a slot that
-    // is not 更多 (dropping on 更多 is "let go and it leaves"), so the view
-    // group stops one slot short of it and the row shows the pin a place.
-    const bool far_spare = pin_options.far_spare && far_count == 0 && zones_shown && !drop_mode;
-    if (far_spare) view_end -= 38.0f*scale;
     // the selection chip and the app group dock left of the view controls;
     // zone 0 keeps whatever the two leave. Both are reserved up front so the
     // first zone folds before it runs under them.
@@ -205,8 +246,8 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
         int n = 0;
         for (int i = apps_from; i < pin_total; ++i) {
             if (pin_options.hidden >> i & 1) continue;
-            app_span += n == 0 ? 30.0f*scale
-                : 34.0f*scale + ((pin_options.separators >> i & 1) ? 9.0f*scale : 0.0f);
+            app_span += n == 0 ? kPinIcon*scale
+                : kPinStep*scale + ((pin_options.separators >> i & 1) ? kPinDivider*scale : 0.0f);
             ++n;
         }
     }
@@ -217,7 +258,7 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
         const bool gap = pin_options.app_from > 0 && pin_options.app_from < count;
         float px = x + 13.0f*scale;   // 13 DIP after 新建 (a divider at 6), like the selection chip
         if (drop_mode && pin_options.label_width > 0.0f) {
-            const float all = pin_options.label_width + 4*scale + static_cast<float>(count)*34*scale;
+            const float all = pin_options.label_width + 4*scale + static_cast<float>(count)*kPinStep*scale;
             if (px+all+8*scale+view_min <= view_end) {
                 out.pin_label = {px,top+50*scale,px+pin_options.label_width,top+82*scale};
                 px = out.pin_label.right + 4*scale;
@@ -244,20 +285,20 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
             if ((near_mask >> i & 1) || (far_mask >> i & 1)) { pending_divider = false; continue; }
             // The user's separators take the same 9 DIP as the gap before the apps.
             const bool divider = placed_pin && pending_divider;
-            const float lead = (placed_pin && gap && i == pin_options.app_from) || divider ? 9*scale : 0.0f;
-            if (px+lead+30*scale+8*scale+view_min+reserved > view_end) break;
+            const float lead = (placed_pin && gap && i == pin_options.app_from) || divider ? kPinDivider*scale : 0.0f;
+            if (px+lead+kPinIcon*scale+8*scale+view_min+reserved > view_end) break;
             px += lead;
             if (divider) out.pin_dividers |= uint64_t{1} << i;
-            out.pins[i] = {px,top+50*scale,px+30*scale,top+82*scale};
+            out.pins[i] = {px,top+50*scale,px+kPinIcon*scale,top+82*scale};
             placed_pin = true;
             pending_divider = false;
-            px += 34*scale;
+            px += kPinStep*scale;
             left_end = px + 8*scale;
         }
         if (!drop_mode) insert_views(apps_from);
         insert_views(count);
         // The zone's next free slot: where a pin let go past the last one lands.
-        out.zone_slots[0] = {px, top+50*scale, px+30*scale, top+82*scale};
+        out.zone_slots[0] = {px, top+50*scale, px+kPinIcon*scale, top+82*scale};
     }
     // Where the first zone ends: the first pin outside it starts here.
     out.left_pins_end = left_end > 0.0f ? left_end - 8.0f * scale : 0.0f;
@@ -339,23 +380,23 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
         for (int i = apps_from; i < pin_total; ++i) {
             if (pin_options.hidden >> i & 1) continue;
             const float step = take == 0 ? 0.0f
-                : 34.0f*scale + ((pin_options.separators >> i & 1) ? 9.0f*scale : 0.0f);
-            if (span + step + 30.0f*scale > dock_right - floor_x) break;
+                : kPinStep*scale + ((pin_options.separators >> i & 1) ? kPinDivider*scale : 0.0f);
+            if (span + step + kPinIcon*scale > dock_right - floor_x) break;
             span += step;
             ++take;
         }
         if (take > 0) {
-            out.apps_left = dock_right - (span + 30.0f*scale);
+            out.apps_left = dock_right - (span + kPinIcon*scale);
             float ax = out.apps_left;
             int placed_apps = 0;
             for (int i = apps_from; i < pin_total && placed_apps < take; ++i) {
                 if (pin_options.hidden >> i & 1) continue;
                 if (placed_apps > 0) {
                     const bool divider = pin_options.separators >> i & 1;
-                    ax += 34.0f*scale + (divider ? 9.0f*scale : 0.0f);
+                    ax += kPinStep*scale + (divider ? kPinDivider*scale : 0.0f);
                     if (divider) out.pin_dividers |= uint64_t{1} << i;
                 }
-                out.pins[i] = {ax, top+50*scale, ax+30*scale, top+82*scale};
+                out.pins[i] = {ax, top+50*scale, ax+kPinIcon*scale, top+82*scale};
                 ++placed_apps;
             }
         }
@@ -375,50 +416,53 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
         for (int i = 0; i < pin_total && i < apps_from; ++i) {
             if (!(near_mask >> i & 1) || (pin_options.hidden >> i & 1)) continue;
             const float step = take == 0 ? 0.0f
-                : 34.0f*scale + ((pin_options.separators >> i & 1) ? 9.0f*scale : 0.0f);
-            if (span + step + 30.0f*scale > avail) break;
+                : kPinStep*scale + ((pin_options.separators >> i & 1) ? kPinDivider*scale : 0.0f);
+            if (span + step + kPinIcon*scale > avail) break;
             span += step;
             ++take;
         }
         if (take > 0) {
-            out.near_zone_left = near_right - (span + 30.0f*scale);
+            out.near_zone_left = near_right - (span + kPinIcon*scale);
             out.zone_slots[1] = {out.near_zone_left, top+50*scale,
-                                 out.near_zone_left+30.0f*scale, top+82*scale};
+                                 out.near_zone_left+kPinIcon*scale, top+82*scale};
             float nx = out.near_zone_left;
             int placed_near = 0;
             for (int i = 0; i < pin_total && placed_near < take; ++i) {
                 if (!(near_mask >> i & 1) || (pin_options.hidden >> i & 1)) continue;
                 if (placed_near > 0) {
                     const bool divider = pin_options.separators >> i & 1;
-                    nx += 34.0f*scale + (divider ? 9.0f*scale : 0.0f);
+                    nx += kPinStep*scale + (divider ? kPinDivider*scale : 0.0f);
                     if (divider) out.pin_dividers |= uint64_t{1} << i;
                 }
-                out.pins[i] = {nx, top+50*scale, nx+30*scale, top+82*scale};
+                out.pins[i] = {nx, top+50*scale, nx+kPinIcon*scale, top+82*scale};
                 ++placed_near;
             }
         } else {
             // Nothing pinned here yet: its first slot sits against the apps
             // (the chip / the views), so a drop there has a place to show.
-            const float nx = std::max(floor_x, near_right - 30.0f*scale);
-            out.zone_slots[1] = {nx, top+50*scale, nx+30.0f*scale, top+82*scale};
+            const float nx = std::max(floor_x, near_right - kPinIcon*scale);
+            out.zone_slots[1] = {nx, top+50*scale, nx+kPinIcon*scale, top+82*scale};
         }
         // Zone 2, packed against the row's right margin (更多 is one of its slots).
         float fx = row_right - far_span;
-        out.far_pins_left = fx;
-        // Its first free slot: the leftmost entry, except that an empty zone 2
-        // keeps it left of 更多 instead of on top of it (see far_spare).
-        const float spare = far_spare ? 38.0f*scale : 0.0f;
-        out.zone_slots[2] = {fx - spare, top+50*scale, fx - spare + 30*scale, top+82*scale};
+        // The drag tests aim here to join the zone beside 更多. It costs the row
+        // nothing: an empty zone has no entry yet, so the place is the cell left
+        // of 更多 — a coordinate, not a reservation.
+        bool far_has_pin = false;
+        for (int e = 0; e <= far_count && !far_has_pin; ++e)
+            far_has_pin = far_keep[static_cast<size_t>(e)] && far_entry_pin(e) >= 0;
+        const float spare = far_has_pin ? 0.0f : kPinStep*scale;
+        out.zone_slots[2] = {fx - spare, top+50*scale, fx - spare + kPinIcon*scale, top+82*scale};
         int n = 0;
         for (int e = 0; e <= far_count; ++e) {
             if (!far_keep[static_cast<size_t>(e)]) continue;
             const int p = far_entry_pin(e);
             if (n > 0) {
                 const bool divider = p >= 0 && (pin_options.separators >> p & 1);
-                fx += 34.0f*scale + (divider ? 9.0f*scale : 0.0f);
+                fx += kPinStep*scale + (divider ? kPinDivider*scale : 0.0f);
                 if (divider) out.pin_dividers |= uint64_t{1} << p;
             }
-            const D2D1_RECT_F slot{fx, top+50*scale, fx+30*scale, top+82*scale};
+            const D2D1_RECT_F slot{fx, top+50*scale, fx+kPinIcon*scale, top+82*scale};
             if (p < 0) out.overflow = slot;
             else out.pins[static_cast<size_t>(p)] = slot;
             ++n;

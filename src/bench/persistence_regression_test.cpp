@@ -332,7 +332,7 @@ int main(int argc, char** argv) {
                 c005.toolbar_view_right_tools == std::vector<std::wstring>{L"delete"},
                 "the short-lived middle and right zones become the two view zones");
         }
-        Check(ToolbarToolsOnly(MoveToolbarTool(reloaded.toolbar_tools, 1, 0)) ==
+        Check(ToolbarToolsOnly(MoveToolbarToolToIndex(reloaded.toolbar_tools, 1, 0)) ==
             std::vector<std::wstring>{native, L"cut", L"copy"}, "native command pin reorders with builtin tools");
         Check(ToolbarToolsOnly(RemoveToolbarTool(reloaded.toolbar_tools, 1)) ==
             std::vector<std::wstring>{L"cut", L"copy"}, "native command pin removal preserves builtin tools");
@@ -487,7 +487,7 @@ int main(int argc, char** argv) {
               "TOOLBAR-11 separators round trip; none first, last or twice in a row");
         using namespace pulse::app;
         const Tools grouped{L"cut",L"copy",L"|",L"paste",L"rename"};
-        Check(ToolbarSeparatorMask(grouped)==4u && MoveToolbarTool(grouped,0,3)==Tools{L"copy",L"paste",L"|",L"rename",L"cut"},
+        Check(ToolbarSeparatorMask(grouped)==4u && MoveToolbarToolToIndex(grouped,0,3)==Tools{L"copy",L"paste",L"|",L"rename",L"cut"},
               "TOOLBAR-12 dragging a tool keeps the separator between the same slots");
         Check(RemoveToolbarTool(grouped,2)==Tools{L"cut",L"copy",L"|",L"rename"} &&
               RemoveToolbarTool(grouped,1)==Tools{L"cut",L"|",L"paste",L"rename"},

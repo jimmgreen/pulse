@@ -256,14 +256,34 @@ inline std::vector<std::wstring> KeepToolbarViewSlots(const std::vector<std::wst
     return changed;
 }
 
-// Moves the tool in slot `from` to slot `to`; the separators stay between
-// the same slots, so the groups keep their place on the toolbar.
-inline std::vector<std::wstring> MoveToolbarTool(const std::vector<std::wstring>& tools, size_t from, size_t to) {
+// Moves the tool in slot `from` to slot `to`, where `to` is the slot it ends up
+// in *after* it has been taken out (so it is one place less than the slot it
+// visually lands on when it moves right); the separators stay between the same
+// slots, so the groups keep their place on the toolbar. Callers that aim at a
+// gap rather than at a slot want MoveToolbarToolToGap instead.
+inline std::vector<std::wstring> MoveToolbarToolToIndex(const std::vector<std::wstring>& tools, size_t from, size_t to) {
     std::vector<std::wstring> only = ToolbarToolsOnly(tools);
     if (from >= only.size() || to >= only.size()) return tools;
     std::wstring id = std::move(only[from]);
     only.erase(only.begin() + static_cast<std::ptrdiff_t>(from));
     only.insert(only.begin() + static_cast<std::ptrdiff_t>(to), std::move(id));
+    return KeepToolbarViewSlots(tools, WithToolbarSeparators(only, ToolbarSeparatorMask(tools)));
+}
+
+// Drops the tool in slot `from` into the gap in front of slot `gap`; `gap` equal
+// to the number of tools means "after the last one". A drop aims at a gap, not
+// at a tool: taking the pin out first shifts everything right of it one place
+// left, so a move to a later gap asks for one place less. With the plain slot
+// semantics "drop it on that pin" put it *past* the pin instead of in its
+// place, and the pin it was aimed at hopped a slot away from the pointer.
+inline std::vector<std::wstring> MoveToolbarToolToGap(const std::vector<std::wstring>& tools, size_t from, size_t gap) {
+    std::vector<std::wstring> only = ToolbarToolsOnly(tools);
+    if (from >= only.size()) return tools;
+    if (gap > only.size()) gap = only.size();
+    std::wstring id = std::move(only[from]);
+    only.erase(only.begin() + static_cast<std::ptrdiff_t>(from));
+    const size_t at = from < gap ? gap - 1 : gap;
+    only.insert(only.begin() + static_cast<std::ptrdiff_t>(std::min(at, only.size())), std::move(id));
     return KeepToolbarViewSlots(tools, WithToolbarSeparators(only, ToolbarSeparatorMask(tools)));
 }
 

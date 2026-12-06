@@ -1037,21 +1037,57 @@ int RunToolbarInteractionTest(AppState& s, const wchar_t* output) {
             if(r.right>r.left && r.left>grouped.view_zone_right && r.right<=grouped.overflow.left+0.5f) far_ok=true;
         check(far_ok,"third-zone pins sit right of the view controls, left of 更多");
         RestoreToolbarDrag(s);Render(s);
-        // The second zone is the free row left of the view controls: with
-        // nothing pinned there yet it starts halfway, so a drop in its half
-        // joins it and packs rightwards against the chip / app group.
-        const auto near_row=layout();
-        POINT near_drop{static_cast<LONG>(near_row.near_zone_left+2*s.scale),first.y};
-        BeginToolbarPinDrag(s,0,first);MoveToolbarPinDrag(s,near_drop);EndToolbarPinDrag(s,false);Render(s);
-        check(app::ToolbarPinZone(s.appPrefs.toolbar_view_left_tools,s.appPrefs.toolbar_view_right_tools,L"copy_path")==app::kToolbarZoneViewLeft,
-              "a pin let go left of the view controls joins the second zone");
-        const auto near_placed=layout();
-        bool near_ok=false;
-        for(const auto& r:near_placed.pins)
-            if(r.right>r.left && r.left>=near_placed.left_pins_end &&
-                r.right<=near_placed.view_zone_right+0.5f) near_ok=true;
-        check(near_ok,"second-zone pins sit between the left cluster and the view controls");
-        RestoreToolbarDrag(s);Render(s);
+        // The third zone begins at the border you can see: the view group's
+        // right edge. Requiring another 10 DIP past it left the first stretch of
+        // that zone inside zone 2, so aiming at the left edge snapped the pin
+        // back to the right end of zone 2 instead of reaching zone 3's leftmost.
+        {
+            s.appPrefs.toolbar_tools=original;Render(s);
+            BeginToolbarPinDrag(s,0,first);
+            MoveToolbarPinDrag(s,POINT{first.x+static_cast<LONG>(8*s.scale),first.y});
+            const auto edge_row=layout();
+            MoveToolbarPinDrag(s,POINT{static_cast<LONG>(edge_row.view_zone_right+6*s.scale),first.y});
+            check(app::ToolbarPinZone(s.appPrefs.toolbar_view_left_tools,s.appPrefs.toolbar_view_right_tools,L"copy_path")==app::kToolbarZoneViewRight,
+                  "the third zone starts at the view group's right edge, no dead strip");
+            SendMessageW(s.hwnd,WM_KEYDOWN,VK_ESCAPE,0);
+            Render(s);
+        }
+        // the empty stretch between the two blocks of icons is not a drop
+        // area. A pin dragged into it keeps the place it last had — no re-zone,
+        // no re-flow under a pointer that is only passing through.
+        {
+            s.appPrefs.toolbar_tools=original;Render(s);
+            const auto void_row=layout();
+            const float mid=(void_row.left_pins_end+void_row.view_zone_right)*0.5f;
+            check(void_row.left_pins_end>0.0f && void_row.view_zone_right>mid+40*s.scale,
+                  "the stretch between the two drop areas is empty and wide");
+            POINT void_drop{static_cast<LONG>(mid),first.y};
+            BeginToolbarPinDrag(s,0,first);MoveToolbarPinDrag(s,void_drop);EndToolbarPinDrag(s,false);Render(s);
+            check(s.appPrefs.toolbar_tools==original,
+                  "letting go in the empty stretch moves nothing");
+            check(app::ToolbarPinZone(s.appPrefs.toolbar_view_left_tools,s.appPrefs.toolbar_view_right_tools,L"copy_path")==app::kToolbarZoneLeft,
+                  "the empty stretch leaves the pin in the first area");
+            RestoreToolbarDrag(s);Render(s);
+            // The first area reaches exactly one icon past its last icon: that
+            // free slot is a drop target too (a pin let go there becomes the
+            // last one), which is what "拖到左区最右边那一格" means.
+            const auto apron_row=layout();
+            check(apron_row.zone_slots[0].right>apron_row.left_pins_end,
+                  "the first area keeps one free slot after its last icon");
+            POINT apron_drop{static_cast<LONG>(apron_row.zone_slots[0].left+2*s.scale),first.y};
+            BeginToolbarPinDrag(s,0,first);MoveToolbarPinDrag(s,apron_drop);EndToolbarPinDrag(s,false);Render(s);
+            check(app::ToolbarPinZone(s.appPrefs.toolbar_view_left_tools,s.appPrefs.toolbar_view_right_tools,L"copy_path")==app::kToolbarZoneLeft,
+                  "the free slot after the last icon stays in the first area");
+            const auto apron_only=app::ToolbarToolsOnly(s.appPrefs.toolbar_tools);
+            int apron_at=-1,apron_last=-1;
+            for(int i=0;i<static_cast<int>(apron_only.size());++i){
+                if(app::ToolbarPinZone(s.appPrefs.toolbar_view_left_tools,s.appPrefs.toolbar_view_right_tools,apron_only[i])!=app::kToolbarZoneLeft)continue;
+                apron_last=i;
+                if(apron_only[i]==L"copy_path")apron_at=i;
+            }
+            check(apron_at>=0&&apron_at==apron_last,"a drop in the free slot puts the pin last");
+            RestoreToolbarDrag(s);Render(s);
+        }
         const auto split=layout().pins[2];
         POINT separator{static_cast<LONG>(split.left-6*s.scale),first.y};
         check(BeginToolbarSeparatorDrag(s,separator), "separator has independent drag target");

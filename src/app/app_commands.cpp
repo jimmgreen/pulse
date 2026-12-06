@@ -74,6 +74,7 @@
 #include "new_menu_state.h"
 #include "shell_verbs.h"
 #include "toolbar_apps.h"
+#include "toolbar_drag_geometry.h"
 #include "toolbar_tools.h"
 #include "toolbar_view_order.h"
 #include "toolbar_selection.h"
@@ -5084,19 +5085,11 @@ int g_toolbar_link_tool = -1;
 std::wstring g_toolbar_link_app;
 struct ToolbarPinDrag {
     bool down = false, active = false, out = false, moved = false, separator = false;
-    int zone = 0;          // the zone it is over: 0 right of 新建, 1 left of the views, 2 right of them
+    int zone = 0;          // the area it is over: 0 right of 新建, 2 right of the views
     int view = -1;
     std::vector<std::wstring> original_views;
     std::array<bool, 3> original_shown{};
     int index = -1;        // the pin's slot now (tools, then apps)
-    // the zone seams as they were when the drag started. The live seams
-    // move as the pins are re-ordered, so reading them per mouse move makes the
-    // zone flip back and forth — the "jitter" felt while dragging.
-    float zone_left = 0.0f, zone_right = 0.0f;
-    // The view controls as a strip of their own: over it the row keeps every
-    // place it has (see MoveToolbarPinDrag).
-    float band_left = 0.0f;
-    bool zone_fixed = false;
     POINT start{};
     std::vector<std::wstring> original_tools, original_apps;
     std::vector<std::wstring> original_view_left, original_view_right;
@@ -5104,7 +5097,23 @@ struct ToolbarPinDrag {
     float grab = 0.0f;     // pointer x - the pin's left edge at the press
     float left = 0.0f, dy = 0.0f;
     D2D1_RECT_F slot{};    // the slot it would land in (the dashed target)
+    // the gap it last aimed at, as an index among its zone's pins (-1 when
+    // the drag has not picked one yet). The gap is what the drop writes, so the
+    // pointer has to stay clear of a pin centre before the target changes —
+    // otherwise a 1 DIP tremor on a border swaps the two pins every frame.
+    int gap = -1;
 };
+// The zone a dragged pin is over and the gap it aims at are two different index
+// spaces: a zone is one of three areas, a gap is the k-th pin *of that zone*. They
+// change together, and only here — a gap carried into another zone is a slot of
+// the zone it came from, and the dead band below reads it as "stay where you
+// were", pulling the target onto a pin the pointer is nowhere near (one frame,
+// then back). Both writers of the zone go through this so neither can forget.
+static void SetPinDragZone(ToolbarPinDrag& d, int zone) {
+    if (d.zone == zone) return;
+    d.zone = zone;
+    d.gap = -1;
+}
 ToolbarPinDrag g_pin_drag;
 std::vector<std::wstring> g_toolbar_restore_tools, g_toolbar_restore_apps,
     g_toolbar_restore_view_left, g_toolbar_restore_view_right;
@@ -5605,15 +5614,43 @@ static ui::ToolbarLayout CurrentToolbarLayout(AppState& s) {
 
 bool ToolbarPinDragging() { return g_pin_drag.down; }
 
-// a command pin (not an app, a separator or a view control) is in the
-// air. The row then keeps one free slot in its last zone, so a drop there lands
-// in a slot instead of on 更多 (which takes the pin off the toolbar).
-bool ToolbarCommandPinDragging(const AppState& s) {
-    if (!g_pin_drag.down || !g_pin_drag.active) return false;
-    if (g_pin_drag.separator || g_pin_drag.view >= 0) return false;
-    const int tools = static_cast<int>(std::min<size_t>(
-        app::ToolbarToolsOnly(s.appPrefs.toolbar_tools).size(), ui::kToolbarCommandPins));
-    return g_pin_drag.index >= 0 && g_pin_drag.index < tools;
+// put `id` into `zone` and re-pack both saved lists so every pinned id sits
+// in exactly one of them. `tools` is the order the row is about to use — a drop
+// moves the pin and its zone in one write, so the caller may not have stored the
+// new order yet. Returns whether either list changed.
+static bool ApplyPinZone(AppState& s, const std::vector<std::wstring>& tools,
+                         const std::wstring& id, int zone) {
+    auto view_left = s.appPrefs.toolbar_view_left_tools;
+    auto view_right = s.appPrefs.toolbar_view_right_tools;
+    app::SetToolbarPinZone(view_left, view_right, id, zone);
+    app::NormalizeToolbarZones(tools, view_left, view_right);
+    if (view_left == s.appPrefs.toolbar_view_left_tools &&
+        view_right == s.appPrefs.toolbar_view_right_tools) return false;
+    s.appPrefs.toolbar_view_left_tools = std::move(view_left);
+    s.appPrefs.toolbar_view_right_tools = std::move(view_right);
+    return true;
+}
+
+// 更多 has a 4 DIP strip on either side. A pin let go there sits next to
+// 更多 — after the pins already to its left — instead of leaving the toolbar, so
+// 更多 and the pins on its other side keep their places. It joins the last zone,
+// which is where 更多 lives.
+static void DropPinBesideMore(AppState& s, ToolbarPinDrag& d, int tools, bool left_side) {
+    const int more_at = s.appPrefs.toolbar_more_gap < 0 ? tools
+        : std::clamp(s.appPrefs.toolbar_more_gap, 0, tools);
+    const int left_of_more = more_at - (d.index < more_at ? 1 : 0);
+    const int target = std::clamp(left_of_more, 0, tools - 1);
+    if (target != d.index) {
+        s.appPrefs.toolbar_tools = app::MoveToolbarToolToIndex(s.appPrefs.toolbar_tools,
+            static_cast<size_t>(d.index), static_cast<size_t>(target));
+        d.index = target;
+        d.moved = true;
+    }
+    s.appPrefs.toolbar_more_gap = left_side ? left_of_more + 1 : left_of_more;
+    const auto only = app::ToolbarToolsOnly(s.appPrefs.toolbar_tools);
+    if (d.index >= 0 && d.index < static_cast<int>(only.size()))
+        ApplyPinZone(s, only, only[static_cast<size_t>(d.index)], app::kToolbarZoneViewRight);
+    SetPinDragZone(d, app::kToolbarZoneViewRight);
 }
 
 void BeginToolbarPinDrag(AppState& s, int index, POINT pt) {
@@ -5756,84 +5793,56 @@ void MoveToolbarPinDrag(AppState& s, POINT pt) {
         if (std::hypot(dx, dy) < 6.0f * s.scale) return;
         d.active = true;
     }
-    // The row keeps a free slot in its last drop zone while a command pin is in
-    // the air; the layout has to know that before the seams below are read (the
-    // per-frame push in app_runtime keeps it in sync afterwards).
-    s.renderer.SetToolbarPinDragActive(ToolbarCommandPinDragging(s));
+    // The row as it stands: the seams and the gap below are read from it, and the
+    // single write at the end of a landing is what re-lays it out.
     const auto layout = CurrentToolbarLayout(s);
-    D2D1_RECT_F home = layout.pins[static_cast<size_t>(d.index)];
-    if (home.right <= home.left) home = layout.create;
-    const float w = home.right - home.left;
     d.left = static_cast<float>(pt.x) - d.grab;
     // It stays in sight while dragged (14 DIP down at most) inside the row: a
     // pin is moved, re-zoned, or dropped on 更多 to leave the toolbar.
     d.dy = std::clamp(dy, -4.0f * s.scale, 14.0f * s.scale);
     d.out = false;
-    // three drop zones, left to right — right of 新建, left of 排序/筛选/
-    // 分组 (where the chip and the pinned apps dock), right of them. The layout
-    // reports both boundaries, so a drop lands in the zone it looks like.
-    const float live_left = layout.near_zone_left > 0.0f ? layout.near_zone_left
-        : layout.left_pins_end > 0.0f ? layout.left_pins_end : layout.create.right;
-    const float live_right = std::max(live_left, layout.view_zone_right);
-    // 排序/筛选/分组 as a strip: over them the row keeps every place it has — no
-    // re-zone, no swap. They end the middle zone, so grazing them used to throw
-    // the pin into the third one and re-flow the row under the pointer, which is
-    // the "too twitchy" feel at the right end of the row.
-    float live_band = live_right;
-    for (const auto* view : {&layout.sort, &layout.filter, &layout.group})
-        if (view->right > view->left) live_band = std::min(live_band, view->left);
-    if (!d.zone_fixed) {
-        // Freeze the seams from the layout the drag really uses: it already
-        // reserves the last zone's free slot, and the pins being re-ordered move
-        // the live ones around. A seam read per mouse move is what jitters.
-        d.zone_left = live_left;
-        d.zone_right = live_right;
-        d.band_left = std::min(live_band, live_right);
-        d.zone_fixed = true;
-    }
-    const float near_left = d.zone_left;
-    const float far_left = std::max(d.zone_right, d.zone_left);
-    const float band_left = std::clamp(d.band_left, d.zone_left, far_left);
+    // the dashed target is not worked out from the pointer. The place is
+    // written every frame, so the cell the pin holds *is* the drop it would
+    // take; the target is that cell, read back from the row. Aiming at the gap
+    // instead drew cells nobody was in — the one past a zone's last pin (where
+    // nothing can go: there is no icon to move aside), or a pin's place as it
+    // was a frame before the write moved it there — so the dashed square jumped
+    // to the outer end of a zone and came back on the next mouse move.
+    const auto mark_own_cell = [&](const ui::ToolbarLayout& row) {
+        if (d.out || d.index < 0) return;
+        const auto at = static_cast<size_t>(d.index);
+        if (at >= row.pins.size()) return;
+        const D2D1_RECT_F own = row.pins[at];
+        if (own.right > own.left) d.slot = own;
+    };
+    // two drop areas only — the block of icons right of 新建 and the block
+    // that starts at the row's docked icons (see ui::MakeToolbarDropArea), each
+    // one icon wider than the icons it holds. Everything else is inert: the
+    // empty stretch between the blocks and the view controls themselves take no
+    // drop, so the pin keeps the place it last had and the row stops re-flowing
+    // under a pointer that is only passing through.
     const float pointer_x = static_cast<float>(pt.x);
-    // Over the view controls the pin keeps its zone and its place: the row does
-    // not move (the ghost still follows the pointer, below).
-    if (pointer_x >= band_left && pointer_x <= far_left) {
-        d.left = static_cast<float>(pt.x) - d.grab;
+    const auto area = ui::MakeToolbarDropArea(layout, s.scale);
+    const bool in_left = ui::ToolbarDropInLeft(area, pointer_x);
+    const bool in_right = ui::ToolbarDropInRight(area, pointer_x);
+    if (ui::ToolbarDropNeutral(area, pointer_x) || (!in_left && !in_right)) {
+        // Nothing was written, so this row is the row: the target goes back to
+        // the pin's own cell if it was showing 更多 a moment ago.
+        mark_own_cell(layout);
         PushToolbarPinDrag(s);
         return;
     }
-    const int zone_before = d.zone;
-    int zone = pointer_x < near_left ? app::kToolbarZoneLeft
-        : pointer_x <= far_left ? app::kToolbarZoneViewLeft : app::kToolbarZoneViewRight;
-    // Hysteresis at the seams: the pin keeps its zone until the pointer is
-    // clearly past the boundary, otherwise a pin parked on a seam bounces
-    // between two zones and the whole row keeps re-flowing.
-    const float zone_seam = 10.0f * s.scale;
-    if (zone != d.zone) {
-        if (d.zone == app::kToolbarZoneLeft && pointer_x < near_left + zone_seam) zone = d.zone;
-        else if (d.zone == app::kToolbarZoneViewRight && pointer_x > far_left - zone_seam) zone = d.zone;
-        else if (d.zone == app::kToolbarZoneViewLeft &&
-                 pointer_x > near_left - zone_seam && pointer_x < far_left + zone_seam) zone = d.zone;
-    }
-    // Move the pin into the hovered zone right away: its new neighbours have to
-    // make room while it is still in the air. Committing only on release left
-    // the dashed target sitting on top of a pin that never moved aside.
-    if (is_tool && zone != zone_before) {
-        const auto only = app::ToolbarToolsOnly(s.appPrefs.toolbar_tools);
-        if (d.index >= 0 && d.index < static_cast<int>(only.size())) {
-            auto left = s.appPrefs.toolbar_view_left_tools;
-            auto right = s.appPrefs.toolbar_view_right_tools;
-            app::SetToolbarPinZone(left, right, only[static_cast<size_t>(d.index)], zone);
-            app::NormalizeToolbarZones(only, left, right);
-            if (left != s.appPrefs.toolbar_view_left_tools ||
-                right != s.appPrefs.toolbar_view_right_tools) {
-                s.appPrefs.toolbar_view_left_tools = std::move(left);
-                s.appPrefs.toolbar_view_right_tools = std::move(right);
-                d.moved = true;
-            }
-        }
-    }
-    d.zone = zone;
+    // Where the pointer says it goes. The zone is not written on its own: joining
+    // a zone and taking a place in it are one decision, so they are written in
+    // one go at the end of this function. Written apart the row was laid out
+    // twice per landing — the icons by the seam stepped back one slot, and only
+    // then slid out to the place they end up in.
+    const int zone = in_left ? app::kToolbarZoneLeft
+        : pointer_x < area.views_left ? app::kToolbarZoneViewLeft : app::kToolbarZoneViewRight;
+    // The gap is an index among *that* zone's pins, so a fresh zone starts with
+    // no gap at all (see SetPinDragZone): carried over from the inert stretch,
+    // which writes nothing, it is a slot of another zone.
+    SetPinDragZone(d, zone);
     // 更多 is how a pin leaves the toolbar (red while it is over it); the 4 DIP
     // strip on either side of it puts the pin next to it instead.
     const D2D1_RECT_F more = layout.overflow;
@@ -5853,50 +5862,55 @@ void MoveToolbarPinDrag(AppState& s, POINT pt) {
         if (far_mask >> slot & 1) return app::kToolbarZoneViewRight;
         return app::kToolbarZoneLeft;
     };
-    // The slot whose centre is nearest the pin's, among the pins in its zone.
     const int from = is_tool ? 0 : pins, to = is_tool ? tools : pins + apps;
-    int best = d.index;
-    bool in_zone = false;
-    float best_dist = 1e9f;
+    // the place it would fall into is a *gap* of its zone, not a pin —
+    // gap k means "in front of the zone's k-th pin", gap == count means "after
+    // the last one". Pins only move when the gap changes, and a gap's borders
+    // are pin centres, so the place the pointer picked stays picked. Aiming at
+    // the nearest pin instead re-reads a row the previous drop had just re-laid
+    // out: the pin by the seam steps a slot away, the pointer is suddenly over
+    // it, and the next mouse move writes it back.
+    int zone_slot[ui::kToolbarPinSlots] = {};   // absolute index of each of its pins
+    float zone_centre[ui::kToolbarPinSlots] = {};
+    int zone_count = 0;
     for (int i = from; i < to && i < static_cast<int>(layout.pins.size()); ++i) {
         if (is_tool && zone_of(i) != d.zone) continue;
         const D2D1_RECT_F r = layout.pins[static_cast<size_t>(i)];
         if (r.right <= r.left) continue;
-        const float dist = std::fabs((r.left + r.right) * 0.5f - (d.left + w * 0.5f));
-        if (dist < best_dist) { best_dist = dist; best = i; in_zone = true; }
+        zone_slot[zone_count] = i;
+        zone_centre[zone_count] = (r.left + r.right) * 0.5f;
+        ++zone_count;
     }
-    // Hysteresis: the neighbour must be clearly closer before the pin takes its
-    // place. Every swap re-lays the row out, so a pointer resting on a slot
-    // border otherwise flips the two pins on each mouse move — the jitter.
-    if (best != d.index && best_dist < 1e8f) {
-        float here = 1e9f;
-        if (d.index >= from && d.index < to && d.index < static_cast<int>(layout.pins.size())) {
-            const D2D1_RECT_F r = layout.pins[static_cast<size_t>(d.index)];
-            if (r.right > r.left && (!is_tool || zone_of(d.index) == d.zone))
-                here = std::fabs((r.left + r.right) * 0.5f - (d.left + w * 0.5f));
+    // The gap the pointer points at, held on its border by a 7 DIP band so a
+    // pointer resting on a pin centre cannot swap two pins at frame rate (both
+    // decisions live in toolbar_drag_geometry.h, shared with the tests).
+    const int gap = app::ToolbarGapWithBand(d.gap, app::ToolbarGapAt(zone_centre, zone_count, pointer_x),
+                                            zone_centre, zone_count, pointer_x, 7.0f * s.scale);
+    d.gap = gap;
+    // The gap as a slot in toolbar_tools (tools first, then the apps): the index
+    // the pin goes in front of, or the number of pins for "after the last one".
+    int gap_slot = from + gap;
+    if (is_tool) {
+        if (zone_count > 0) gap_slot = gap < zone_count ? zone_slot[gap] : zone_slot[zone_count - 1] + 1;
+        else {
+            // An empty zone joins in run order: in front of the first pin of a
+            // later zone, or at the end of the row when there is none.
+            gap_slot = tools;
+            for (int i = 0; i < tools; ++i)
+                if (zone_of(i) > d.zone) { gap_slot = i; break; }
         }
-        if (here < 1e8f && best_dist > here - 10.0f * s.scale) best = d.index;
-    }
-    // the slot it would take — the nearest pin of its zone, or that
-    // zone's own first slot when nothing is pinned there yet. The toolbar
-    // draws it as the dashed drop target.
-    {
-        D2D1_RECT_F target{};
-        if (is_tool) target = in_zone ? layout.pins[static_cast<size_t>(best)]
-                                      : layout.zone_slots[static_cast<size_t>(std::clamp(d.zone, 0, 2))];
-        else if (in_zone) target = layout.pins[static_cast<size_t>(best)];
-        if (target.right > target.left) d.slot = target;
     }
     if (d.separator) {
-        if (best > 0 && best < tools && best != d.index) {
+        if (gap_slot > 0 && gap_slot < tools && gap_slot != d.index) {
             auto mask = app::ToolbarSeparatorMask(s.appPrefs.toolbar_tools);
             mask &= ~(uint64_t{1} << d.index);
-            mask |= uint64_t{1} << best;
+            mask |= uint64_t{1} << gap_slot;
             s.appPrefs.toolbar_tools = app::KeepToolbarViewSlots(s.appPrefs.toolbar_tools,
                 app::WithToolbarSeparators(app::ToolbarToolsOnly(s.appPrefs.toolbar_tools), mask));
-            d.index = best;
+            d.index = gap_slot;
             d.moved = true;
         }
+        mark_own_cell(CurrentToolbarLayout(s));
         PushToolbarPinDrag(s);
         return;
     }
@@ -5909,46 +5923,47 @@ void MoveToolbarPinDrag(AppState& s, POINT pt) {
         return;
     }
     if (is_tool && (seam_left || seam_right)) {
-        // It lands next to 更多: after the pins that were already to its left, so
-        // 更多 and the pins on the other side keep their places.
-        const int gap = s.appPrefs.toolbar_more_gap < 0 ? tools
-            : std::clamp(s.appPrefs.toolbar_more_gap, 0, tools);
-        const int left_of_more = gap - (d.index < gap ? 1 : 0);
-        const int target = std::clamp(left_of_more, 0, tools - 1);
-        if (target != d.index) {
-            s.appPrefs.toolbar_tools = app::MoveToolbarTool(s.appPrefs.toolbar_tools,
-                static_cast<size_t>(d.index), static_cast<size_t>(target));
-            d.index = target;
-            d.moved = true;
-        }
-        s.appPrefs.toolbar_more_gap = seam_left ? left_of_more + 1 : left_of_more;
-        auto view_left = s.appPrefs.toolbar_view_left_tools;
-        auto view_right = s.appPrefs.toolbar_view_right_tools;
-        const auto only = app::ToolbarToolsOnly(s.appPrefs.toolbar_tools);
-        if (d.index >= 0 && d.index < static_cast<int>(only.size())) {
-            app::SetToolbarPinZone(view_left, view_right, only[static_cast<size_t>(d.index)],
-                                   app::kToolbarZoneViewRight);
-            app::NormalizeToolbarZones(only, view_left, view_right);
-            s.appPrefs.toolbar_view_left_tools = std::move(view_left);
-            s.appPrefs.toolbar_view_right_tools = std::move(view_right);
-        }
-        d.zone = app::kToolbarZoneViewRight;
+        DropPinBesideMore(s, d, tools, seam_left);
+        mark_own_cell(CurrentToolbarLayout(s));
         PushToolbarPinDrag(s);
         return;
     }
-    if (best != d.index) {
-        auto move = [](std::vector<std::wstring>& list, int a, int b) {
-            if (a < 0 || b < 0 || a >= static_cast<int>(list.size()) || b >= static_cast<int>(list.size())) return;
-            std::wstring item = std::move(list[static_cast<size_t>(a)]);
-            list.erase(list.begin() + a);
-            list.insert(list.begin() + b, std::move(item));
-        };
-        if (is_tool) s.appPrefs.toolbar_tools = app::MoveToolbarTool(s.appPrefs.toolbar_tools,
-                                                                     static_cast<size_t>(d.index), static_cast<size_t>(best));
-        else move(s.appPrefs.toolbar_apps, d.index - pins, best - pins);
-        d.index = best;
-        d.moved = true;
+    // One write for one landing: the place it takes in the order and the zone it
+    // joins go into toolbar_tools / the two zone lists together, before the row
+    // is laid out again — two writes would re-flow the row twice and move the
+    // pins by the seam backwards for a frame.
+    // the gap is the place, so the index it lands on is the gap shifted by
+    // the pin's own removal — nothing else is allowed to move it.
+    const int landed = app::ToolbarLandingSlot(d.index, gap_slot);
+    if (is_tool && d.index >= 0) {
+        const auto only = app::ToolbarToolsOnly(s.appPrefs.toolbar_tools);
+        const bool joins = d.index < static_cast<int>(only.size()) && zone_of(d.index) != zone;
+        if ((landed != d.index || joins) && d.index < static_cast<int>(only.size())) {
+            auto next_tools = landed != d.index
+                ? app::MoveToolbarToolToGap(s.appPrefs.toolbar_tools, static_cast<size_t>(d.index),
+                                            static_cast<size_t>(gap_slot))
+                : s.appPrefs.toolbar_tools;
+            const bool tools_changed = next_tools != s.appPrefs.toolbar_tools;
+            const bool zone_changed =
+                ApplyPinZone(s, app::ToolbarToolsOnly(next_tools), only[static_cast<size_t>(d.index)], zone);
+            if (tools_changed) s.appPrefs.toolbar_tools = std::move(next_tools);
+            if (tools_changed || zone_changed) d.moved = true;
+            d.index = landed;
+        }
+    } else if (landed != d.index) {
+        // `landed` already carries the shift of taking the pin out (see above),
+        // which is the same arithmetic the app list needs.
+        const int a = d.index - pins, at = landed - pins;
+        if (a >= 0 && at >= 0 && a < static_cast<int>(s.appPrefs.toolbar_apps.size()) &&
+            at <= static_cast<int>(s.appPrefs.toolbar_apps.size())) {
+            std::wstring item = std::move(s.appPrefs.toolbar_apps[static_cast<size_t>(a)]);
+            s.appPrefs.toolbar_apps.erase(s.appPrefs.toolbar_apps.begin() + a);
+            s.appPrefs.toolbar_apps.insert(s.appPrefs.toolbar_apps.begin() + at, std::move(item));
+            d.index = pins + at;
+            d.moved = true;
+        }
     }
+    mark_own_cell(CurrentToolbarLayout(s));
     PushToolbarPinDrag(s);
 }
 
@@ -5997,19 +6012,10 @@ void EndToolbarPinDrag(AppState& s, bool cancel) {
     if (d.active && !d.separator && !cancel && d.view < 0 && !d.out) {
         const auto only = app::ToolbarToolsOnly(s.appPrefs.toolbar_tools);
         const int tools = static_cast<int>(std::min<size_t>(only.size(), ui::kToolbarCommandPins));
+        // the pin keeps the zone it was let go in; its slot among that
+        // zone's pins is already the drop position.
         if (d.index >= 0 && d.index < tools) {
-            // the pin keeps the zone it was let go in; its slot among that
-            // zone's pins is already the drop position.
-            auto view_left = s.appPrefs.toolbar_view_left_tools;
-            auto view_right = s.appPrefs.toolbar_view_right_tools;
-            app::SetToolbarPinZone(view_left, view_right, only[static_cast<size_t>(d.index)], d.zone);
-            app::NormalizeToolbarZones(only, view_left, view_right);
-            if (view_left != s.appPrefs.toolbar_view_left_tools ||
-                view_right != s.appPrefs.toolbar_view_right_tools) {
-                s.appPrefs.toolbar_view_left_tools = std::move(view_left);
-                s.appPrefs.toolbar_view_right_tools = std::move(view_right);
-                changed = true;
-            }
+            if (ApplyPinZone(s, only, only[static_cast<size_t>(d.index)], d.zone)) changed = true;
         }
     }
     if (changed) {
