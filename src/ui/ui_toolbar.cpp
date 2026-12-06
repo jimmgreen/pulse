@@ -131,7 +131,14 @@ struct PinMotions {
         if (!m.placed) {
             m.placed = true;
             m.visual = b.left;
-        } else if ((index != m.index || m.dragged) && animate && primed && std::fabs(m.visual - b.left) > 0.5f) {
+        } else if (primed && animate && std::fabs(m.visual - b.left) > 0.5f &&
+                   (index != m.index || m.dragged || drag.index >= 0) &&
+                   (drag.index < 0 || !m.slide_at)) {
+            // A pin in the air re-lays the row out on every landing (a neighbour
+            // gives way, a zone takes one more place), so any place that moved
+            // slides there — not only the one whose index changed. While a slide
+            // is running it is left alone: restarting it from the live offset
+            // every frame would hold the pin still until the drag ended.
             m.slide_from = m.visual - b.left;
             m.slide_at = now ? now : 1;
         }
@@ -145,6 +152,37 @@ struct PinMotions {
         }
         m.visual = b.left + off;
         return D2D1::RectF(b.left + off, b.top, b.right + off, b.bottom);
+    }
+    // Offset for a control the pin order does not describe — the view group
+    // (排序/筛选/分组). It sits on the row's right anchor, so a pin joining or
+    // leaving the last zone pushes the whole block one step sideways, and that
+    // used to happen in a single frame next to app icons that slid. Same 240 ms
+    // slide, but with no index to compare: any movement slides, except while the
+    // row is being resized — the edge moves them then, and sliding would leave
+    // them chasing it a frame behind for as long as the pointer keeps going.
+    float Glide(PinMotion& m, float x, uint64_t now, bool animate, bool allow) {
+        if (!m.placed) {
+            m.placed = true;
+            m.visual = x;
+            return 0.0f;
+        }
+        if (!allow) {
+            m.slide_at = 0;
+            m.visual = x;
+            return 0.0f;
+        }
+        if (primed && animate && !m.slide_at && std::fabs(m.visual - x) > 0.5f) {
+            m.slide_from = m.visual - x;
+            m.slide_at = now ? now : 1;
+        }
+        float off = 0.0f;
+        if (m.slide_at) {
+            const float t = static_cast<float>(now - m.slide_at) / kPinSlideMs;
+            if (t >= 1.0f) m.slide_at = 0;
+            else { off = m.slide_from * (1.0f - motion::EaseOutCubic(t)); moving = true; }
+        }
+        m.visual = x + off;
+        return off;
     }
     // Glyph turn and scale while a toggle flips.
     void Turn(PinMotion& m, uint64_t now, float& degrees, float& scale) {
@@ -186,6 +224,9 @@ struct ToolbarMotion {
     uint64_t folded_born = 0;
     bool animations = true;
     uint64_t animations_checked = 0;
+    // The row's width last frame: the view group only slides at a steady width
+    // (see PinMotions::Glide).
+    float row_width = -1.0f;
 };
 
 ToolbarMotion& ToolbarMotionFor(const void* renderer) {
@@ -1028,6 +1069,21 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     } else {
         tm.folded=0;
     }
+    // The view group's slide has to be taken before Sweep: a control touched
+    // after it would be forgotten again every frame and never keep its place.
+    float view_shift=0.0f;
+    {
+        const float row_width=rect.right-rect.left;
+        const D2D1_RECT_F* anchor=layout.sort.right>layout.sort.left ? &layout.sort
+            : layout.filter.right>layout.filter.left ? &layout.filter
+            : layout.group.right>layout.group.left ? &layout.group : nullptr;
+        if (anchor) {
+            PinMotion& m=tm.pins.Touch(L"v",false,motion_frame_,motion_now_,tm.animations);
+            view_shift=tm.pins.Glide(m,anchor->left,motion_now_,tm.animations,
+                                     tm.row_width>0.0f && std::fabs(tm.row_width-row_width)<0.5f);
+        }
+        tm.row_width=row_width;
+    }
     tm.pins.Sweep(motion_frame_);
     if (tm.pins.moving) toolbar_moving=true;
     tm.pins.moving=false;
@@ -1068,6 +1124,17 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     // The shared drum picker turns the chevron of the button that opened it,
     // in step with its open/close fade.
     const float picker_open=group_wheel_.OpenAmount();
+    if (view_shift!=0.0f) {
+        // Drawn where the slide has got to; the hit rectangles stay on the slot,
+        // so a click during the 240 ms still lands on the control (same trade the
+        // pins make while they slide).
+        const auto shifted=[&](const D2D1_RECT_F& r) {
+            return D2D1::RectF(r.left+view_shift,r.top,r.right+view_shift,r.bottom);
+        };
+        layout.sort=shifted(layout.sort);
+        layout.filter=shifted(layout.filter);
+        layout.group=shifted(layout.group);
+    }
     const bool sort_picker=group_wheel_.IsSortPicker();
     if (layout.sort.right > layout.sort.left)
         command(layout.sort,L"\xE8CB",l10n::StringId::ToolbarSort,HitTestResult::ToolbarSort,true,
