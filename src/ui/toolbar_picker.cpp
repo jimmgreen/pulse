@@ -8,6 +8,7 @@
 #include "window_helpers.h"
 
 #include <d2d1effects.h>
+#include <dwmapi.h>
 #pragma comment(lib, "dxguid.lib")
 #include <windowsx.h>
 #include <algorithm>
@@ -29,16 +30,17 @@ constexpr UINT_PTR kCaretTimer = 3;
 constexpr UINT kDestroyMessage = WM_APP + 41;
 
 // Geometry in DIPs, as in the prototype (#pop, .tile, .ptabs).
-constexpr float kMargin = 28.0f;     // around the card: shadow, notch, pop overshoot
-constexpr float kCardW = 476.0f;
+constexpr float kMargin = 28.0f;     // around the card: rounded corners, pop overshoot
+constexpr float kCardW = 476.0f;     // the card never goes below the popover's width
+constexpr float kCardWMax = 680.0f;  // …and stops growing once four tiles fit
 constexpr float kPadX = 14.0f;
 constexpr float kTitleY = 14.0f, kTitleH = 24.0f;
 constexpr float kTabsY = 48.0f, kTabsH = 30.0f;
 constexpr float kDescY = 86.0f;
 constexpr float kPadBottom = 12.0f;
 constexpr float kFootH = 36.0f;      // under the grid: a divider, then the 快捷键 row
-constexpr float kGridMax = 280.0f;   // remaining rows scroll
-constexpr int kMaxCols = 3;
+constexpr float kGridMax = 460.0f;   // remaining rows scroll
+constexpr int kMaxCols = 4;
 constexpr float kTileMinW = 136.0f, kTileGap = 8.0f;
 constexpr float kLabelY = 40.0f;     // below the icon, switch and separator control
 constexpr float kSecH = 24.0f, kSecGap = 12.0f;
@@ -170,6 +172,13 @@ public:
         hwnd_ = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW, kPickerClass, spec.title.c_str(),
                                 WS_POPUP, win_.left, win_.top, win_.right - win_.left, win_.bottom - win_.top,
                                 owner, nullptr, wc.hInstance, this);
+        // The window is card-sized, so Windows 11 would round it and cast its
+        // standard drop shadow onto whatever is beneath. The card draws its
+        // own border; no system chrome on top.
+        const DWORD square = DWMWCP_DONOTROUND;
+        DwmSetWindowAttribute(hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &square, sizeof(square));
+        const DWMNCRENDERINGPOLICY nc_off = DWMNCRP_DISABLED;
+        DwmSetWindowAttribute(hwnd_, DWMWA_NCRENDERING_POLICY, &nc_off, sizeof(nc_off));
         if (!hwnd_) return;
         g_window = this;
         // Text metrics need the compositor's factory; size the hidden window
@@ -341,7 +350,12 @@ private:
     float S(float dip) const { return dip * scale_; }
     D2D1_RECT_F Card() const {
         const float h = S(grid_y_ + kFootH + kPadBottom) + grid_h_.v;
-        return D2D1::RectF(S(kMargin), S(kMargin), S(kMargin + card_w_), S(kMargin) + h);
+        const float w = S(card_w_);
+        const float win_w = static_cast<float>(win_.right - win_.left);
+        const float win_h = static_cast<float>(win_.bottom - win_.top);
+        const float left = std::floor((win_w - w) * 0.5f);
+        const float top = std::floor((win_h - h) * 0.5f);
+        return D2D1::RectF(left, top, left + w, top + h);
     }
     float TileW() const { return (card_w_ - 2 * kPadX - kTileGap * (cols_ - 1)) / cols_; }
     float TileH(int page) const { return kLabelY + label_h_[page] + note_h_[page] + 8.0f; }
@@ -453,36 +467,55 @@ private:
         note_h_[kApps] = 15.0f;
     }
 
-    // Screen placement: prefer the anchor, but keep the card inside the work area.
+    // Placement: centred on the owner's client area, sized against that area —
+    // no longer anchored to the button that opened it (spec.anchor). The
+    // window is the card plus an empty kMargin ring; it is a plain popover,
+    // not a modal layer, so nothing outside the card is drawn or dimmed.
     void Place() {
+        RECT client{};
+        if (owner_ && GetClientRect(owner_, &client) && client.right > client.left &&
+            client.bottom > client.top) {
+            POINT tl{ client.left, client.top };
+            POINT br{ client.right, client.bottom };
+            ClientToScreen(owner_, &tl);
+            ClientToScreen(owner_, &br);
+            PlaceInWorkArea(RECT{ tl.x, tl.y, br.x, br.y });
+            return;
+        }
+        // No owner (snapshots, tests): fall back to the anchor's monitor.
         const RECT a = spec_->anchor;
         MONITORINFO mi{ sizeof(mi) };
         RECT work{ a.left - 800, a.top, a.right + 800, a.bottom + 1200 };
         if (GetMonitorInfoW(MonitorFromRect(&a, MONITOR_DEFAULTTONEAREST), &mi)) work = mi.rcWork;
         PlaceInWorkArea(work);
     }
-    void PlaceInWorkArea(const RECT& work) {
-        const RECT a = spec_->anchor;
-        const int pad = static_cast<int>(S(8.0f));
-        card_w_ = std::min(kCardW, std::max(1.0f, static_cast<float>(work.right - work.left - 2 * pad) / scale_));
+    void PlaceInWorkArea(const RECT& room) {
+        // The card keeps the window-adaptive width (~62% of the row, between
+        // 476 and 680 DIP) constrained to the room the client area offers;
+        // the window is the card plus the empty ring, centred in the room.
+        const float pad = S(kMargin);
+        const float avail_w = static_cast<float>(room.right - room.left) - 2 * pad;
+        const float room_w = std::max(240.0f, avail_w / scale_);
+        card_w_ = std::min(std::clamp(room_w * 0.62f, kCardW, kCardWMax), room_w);
         cols_ = std::clamp(static_cast<int>((card_w_ - 2 * kPadX + kTileGap) / (kTileMinW + kTileGap)), 1, kMaxCols);
         MeasureContent();
-        const int card_w = static_cast<int>(std::lround(S(card_w_)));
-        int card_right = a.right + static_cast<int>(S(8.0f));
-        int card_left = card_right - card_w;
-        if (card_right > work.right - pad) { card_right = work.right - pad; card_left = card_right - card_w; }
-        if (card_left < work.left + pad) { card_left = work.left + pad; card_right = card_left + card_w; }
         const float fixed_h = S(grid_y_ + kFootH + kPadBottom);
-        const LONG latest_top = work.bottom - pad - static_cast<LONG>(std::ceil(fixed_h + S(90.0f)));
-        const LONG card_top = std::clamp(a.bottom + static_cast<LONG>(S(10.0f)), work.top + pad, std::max(work.top + pad, latest_top));
-        const float room = static_cast<float>(work.bottom - pad - card_top) - fixed_h;
-        grid_max_ = std::clamp(room, 1.0f, S(kGridMax));
-        const int m = static_cast<int>(std::lround(S(kMargin)));
-        win_.left = card_left - m;
-        win_.top = card_top - m;
-        win_.right = card_right + m;
-        win_.bottom = card_top + static_cast<int>(std::ceil(S(grid_y_ + kFootH + kPadBottom) + grid_max_)) + m;
-        notch_x_ = static_cast<float>((a.left + a.right) / 2 - win_.left);
+        const float avail_h = static_cast<float>(room.bottom - room.top) - 2 * pad;
+        // Never taller than the room has, never shorter than a couple of tile
+        // rows (below that the card would clip its own footer).
+        grid_max_ = std::clamp(avail_h - fixed_h, S(140.0f), S(kGridMax));
+        const int m = static_cast<int>(std::lround(pad));
+        const int card_w = static_cast<int>(std::lround(S(card_w_)));
+        const int card_h = static_cast<int>(std::ceil(fixed_h + grid_max_));
+        const int cx = (room.left + room.right) / 2;
+        const int cy = (room.top + room.bottom) / 2;
+        win_.left = cx - card_w / 2 - m;
+        win_.top = cy - card_h / 2 - m;
+        win_.right = win_.left + card_w + 2 * m;
+        win_.bottom = win_.top + card_h + 2 * m;
+        // No clamping to the monitor: the ring is fully transparent, so the
+        // window hanging a ring's width past the screen edge is invisible,
+        // and the card itself always stays inside the client area.
     }
 
     // ---- tiles ----------------------------------------------------------
@@ -936,6 +969,7 @@ private:
 
     void Activate(const Hit& hit) {
         switch (hit.part) {
+        case Part::Outside: Close(); break;
         case Part::Done: Close(); break;
         case Part::Keys: {
             const auto open = spec_->on_shortcuts;
@@ -989,7 +1023,9 @@ private:
     };
     Palette Colors(const Theme& theme) const {
         Palette p;
-        p.card = theme.surface_flyout;
+        // The same surface the context menus paint (Painter::DrawMenuSurface),
+        // so a lifted tile reads as part of the card.
+        p.card = dark_ ? HexColor(0x2B2B2B) : HexColor(0xF9F9F9);
         p.card.a = 1.0f;
         p.text = theme.text;
         p.sub = theme.text_secondary;
@@ -1117,25 +1153,6 @@ private:
         const float h = S(14.0f);
         painter_.DrawGlyph(glyph, D2D1::RectF(c.x - h, c.y - h, c.x + h, c.y + h), color);
         dc->SetTransform(old);
-    }
-
-    // Built before any layer is pushed (SetTarget inside a layer is not allowed).
-    ComPtr<ID2D1Effect> MakeShadow(const D2D1_RECT_F& card, float radius) {
-        ComPtr<ID2D1Effect> shadow;
-        ID2D1DeviceContext* dc = compositor_.Dc();
-        ComPtr<ID2D1CommandList> list;
-        if (FAILED(dc->CreateCommandList(&list))) return shadow;
-        ComPtr<ID2D1Image> target;
-        dc->GetTarget(&target);
-        dc->SetTarget(list.get());
-        dc->FillRoundedRectangle(D2D1::RoundedRect(card, radius, radius), BrushOf(D2D1::ColorF(0, 0, 0, 1)));
-        list->Close();
-        dc->SetTarget(target.get());
-        if (FAILED(dc->CreateEffect(CLSID_D2D1Shadow, &shadow))) { shadow.reset(); return shadow; }
-        shadow->SetInput(0, list.get());
-        shadow->SetValue(D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION, 9.0f * scale_);
-        shadow->SetValue(D2D1_SHADOW_PROP_COLOR, D2D1::Vector4F(0, 0, 0, dark_ ? 0.55f : 0.26f));
-        return shadow;
     }
 
     void DrawTile(const Palette& pal, int page, size_t i, const D2D1_RECT_F& base, float alpha, uint64_t now,
@@ -1321,7 +1338,6 @@ private:
             icons_ = IconBitmaps{};
             brush_.reset();
             dash_.reset();
-            shadow_.reset();
             compositor_.RecreateTextFormats(scale_);
             painter_.SetCompositor(&compositor_);
             painter_.SetScale(scale_);
@@ -1356,36 +1372,15 @@ private:
         dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         painter_.BeginFrame(theme, hc);
         const D2D1_RECT_F card = Card();
-        const float radius = S(14.0f);
-        if (!hc && (!shadow_.get() || shadow_card_.left != card.left || shadow_card_.top != card.top ||
-                    shadow_card_.right != card.right || shadow_card_.bottom != card.bottom ||
-                    shadow_scale_ != scale_ || shadow_dark_ != dark_)) {
-            shadow_ = MakeShadow(card, radius);
-            shadow_card_ = card;
-            shadow_scale_ = scale_;
-            shadow_dark_ = dark_;
-        }
-        const D2D1_POINT_2F origin = D2D1::Point2F(std::clamp(notch_x_, card.left + S(20.0f), card.right - S(20.0f)), card.top - S(6.0f));
+        const D2D1_POINT_2F origin = D2D1::Point2F((card.left + card.right) * 0.5f, (card.top + card.bottom) * 0.5f);
         dc->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc, origin) * D2D1::Matrix3x2F::Translation(0.0f, ty));
         dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                                              D2D1::IdentityMatrix(), alpha), nullptr);
-        if (!hc && shadow_.get()) dc->DrawImage(shadow_.get(), D2D1::Point2F(0.0f, S(8.0f)));
-        painter_.FillRoundedRect(card, radius, pal.card);
-        painter_.StrokeRoundedRect(D2D1::RectF(card.left + 0.5f, card.top + 0.5f, card.right - 0.5f, card.bottom - 0.5f),
-                                   radius, dark_ ? HexColor(0xFFFFFF, 0.09f) : HexColor(0x000000, 0.10f));
-        // Notch towards the button.
-        {
-            D2D1_MATRIX_3X2_F old;
-            dc->GetTransform(&old);
-            const D2D1_POINT_2F c = D2D1::Point2F(origin.x, card.top + 0.5f);
-            dc->SetTransform(D2D1::Matrix3x2F::Rotation(45.0f, c) * M(old));
-            const float h = S(6.0f);
-            const D2D1_RECT_F sq = D2D1::RectF(c.x - h, c.y - h, c.x + h, c.y + h);
-            painter_.FillRoundedRect(sq, S(2.0f), dark_ ? HexColor(0xFFFFFF, 0.09f) : HexColor(0x000000, 0.10f));
-            painter_.FillRoundedRect(D2D1::RectF(sq.left + 0.75f, sq.top + 0.75f, sq.right, sq.bottom), S(2.0f), pal.card);
-            dc->SetTransform(old);
-            painter_.FillRoundedRect(D2D1::RectF(origin.x - S(10.0f), card.top + 1.0f, origin.x + S(10.0f), card.top + S(10.0f)), 0.0f, pal.card);
-        }
+        // A plain popover again: the window is the card plus an empty ring,
+        // nothing around it is dimmed. The surface is the one context menus
+        // paint (fill plus hairline border), so the two read as the same
+        // material instead of this one being a black card.
+        painter_.DrawMenuSurface(card);
 
         // Title row.
         painter_.DrawText(spec_->title, D2D1::RectF(card.left + S(kPadX), card.top + S(kTitleY), card.right - S(80.0f),
@@ -1602,12 +1597,10 @@ private:
             return 0;
         case WM_NCCALCSIZE:
             return 0;
-        case WM_NCHITTEST: {
-            if (closing_at_) return HTTRANSPARENT;
-            POINT pt{ GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
-            ScreenToClient(hwnd_, &pt);
-            return Inside(Card(), static_cast<float>(pt.x), static_cast<float>(pt.y)) ? HTCLIENT : HTTRANSPARENT;
-        }
+        case WM_NCHITTEST:
+            // The window is the card plus an empty ring: a press on the ring
+            // closes it rather than being silently swallowed.
+            return closing_at_ ? HTTRANSPARENT : HTCLIENT;
         case WM_MOUSEACTIVATE:
             return MA_ACTIVATE;
         case WM_ACTIVATE:
@@ -1701,6 +1694,11 @@ private:
             if (drag_.active && reinterpret_cast<HWND>(lparam) != hwnd_) EndDrag();
             return 0;
         case WM_MOUSEWHEEL: {
+            // Only over the card: the transparent ring around it is not a
+            // scroll surface.
+            POINT cur{ GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
+            ScreenToClient(hwnd_, &cur);
+            if (!Inside(Card(), static_cast<float>(cur.x), static_cast<float>(cur.y))) return 0;
             const float step = S(48.0f) * static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA;
             const float next = std::clamp(scroll_ - step, 0.0f, MaxScroll());
             if (next != scroll_) { scroll_ = next; Frame(); }
@@ -1776,16 +1774,11 @@ private:
     std::vector<WrappedLayout> wrapped_layouts_;
     ComPtr<ID2D1SolidColorBrush> brush_;
     ComPtr<ID2D1StrokeStyle> dash_;
-    ComPtr<ID2D1Effect> shadow_;
-    D2D1_RECT_F shadow_card_{};
-    float shadow_scale_ = 0.0f;
-    bool shadow_dark_ = false;
     float formats_scale_ = 0.0f;
     float done_w_ = 0.0f;
     D2D1_COLOR_F accent_ = HexColor(0x0078D4);
     RECT win_{};
     float scale_ = 1.0f;
-    float notch_x_ = 0.0f;
     float card_w_ = kCardW;
     int cols_ = kMaxCols;
     float desc_h_ = 26.0f;

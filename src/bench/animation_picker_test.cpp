@@ -57,8 +57,9 @@ void CALLBACK Tick(HWND owner, UINT, UINT_PTR id, DWORD) {
         timeout = true; KillTimer(owner, id); pulse::ui::CloseToolbarPicker();
     }
 }
+
 }
-int wmain(int argc, wchar_t** argv) {
+ int wmain(int argc, wchar_t** argv) {
     if (argc == 3 && std::wstring_view(argv[1]) == L"--layout") layout_prefix = argv[2];
     else if (argc != 1) return 2;
     if (!layout_prefix.empty()) pulse::ui::Compositor::SetFrameCopyEnabled(true);
