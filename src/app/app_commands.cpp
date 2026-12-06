@@ -5610,7 +5610,7 @@ void ShowToolbarCustomize(AppState& s, int page) {
         explicit CoverPreview(AppState& state) : s(state) { s.detailsPreview.SetHandlerCovered(true); }
         ~CoverPreview() { s.detailsPreview.SetHandlerCovered(false); }
     } cover{s};
-    ui::ShowToolbarPicker(s.hwnd, spec, s.darkMode, s.accentColor);
+    ui::ShowToolbarPicker(s.hwnd, spec, s.darkMode, s.accentColor, &s.compositor);
     g_toolbar_preview = -1;
     g_toolbar_link_tool = -1;
     g_toolbar_link_app.clear();

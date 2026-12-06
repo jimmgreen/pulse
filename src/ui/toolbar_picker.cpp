@@ -6,6 +6,7 @@
 #include "ui_compositor.h"
 #include "ui_motion.h"
 #include "window_helpers.h"
+#include "window_material.h"
 
 #include <d2d1effects.h>
 #include <dwmapi.h>
@@ -150,11 +151,13 @@ std::wstring Lower(std::wstring s) {
 
 class PickerWindow {
 public:
-    void Run(HWND owner, ToolbarCustomizeSpec& spec, bool dark, D2D1_COLOR_F accent) {
+    void Run(HWND owner, ToolbarCustomizeSpec& spec, bool dark, D2D1_COLOR_F accent,
+             Compositor* app_compositor) {
         owner_ = owner;
         spec_ = &spec;
         dark_ = dark;
         accent_ = accent;
+        app_compositor_ = app_compositor;
         page_ = std::clamp(spec.page, 0, kPages - 1);
         InitOrder(kTools, spec.pins_order, spec.pins.size());
         InitOrder(kSel, spec.selection_order, spec.selection.size());
@@ -1330,6 +1333,57 @@ private:
             DrawTile(pal, page, drag_.tile, TileRect(page, drag_.tile, dx), alpha, now, 1.0f);
     }
 
+    // The card's plate when FluentMenu's acrylic is on: a blurred sample of
+    // what the owner frame holds under the card, through the same
+    // BuildAcrylicPlate recipe menus use (same blur, clearer opacities),
+    // clipped to the card's rounded shape. Returns false whenever the owner
+    // frame is not available — the caller then keeps the solid plate, exactly
+    // like menus fall back when no frame copy exists.
+    bool DrawOwnerAcrylicPlate(ID2D1DeviceContext* dc, const D2D1_RECT_F& card, float radius) {
+        ID2D1Bitmap1* frame = app_compositor_->FrameCopy();
+        const HWND host = app_compositor_->Hwnd();
+        if (!frame || !host || !IsWindowVisible(host) || IsIconic(host)) return false;
+        POINT client{ 0, 0 };
+        if (!ClientToScreen(host, &client)) return false;
+        const int pw = static_cast<int>(std::ceil(card.right - card.left));
+        const int ph = static_cast<int>(std::ceil(card.bottom - card.top));
+        if (pw <= 0 || ph <= 0) return false;
+        const RECT key{ win_.left + static_cast<LONG>(std::floor(card.left)),
+                        win_.top + static_cast<LONG>(std::floor(card.top)), pw, ph };
+        if (plate_.get() && EqualRect(&plate_key_, &key) && plate_dark_ == dark_) {
+            DrawPlateClipped(dc, card, radius);
+            return true;
+        }
+        ComPtr<ID2D1Image> target;
+        dc->GetTarget(&target);
+        ComPtr<ID2D1Bitmap1> plate;
+        // Clearer than the capsule recipe (0.96 / 0.85) — FluentMenu's numbers,
+        // so the two surfaces keep reading as the same material.
+        const bool ok = BuildAcrylicPlate(app_compositor_->Dc(), frame, client,
+                                          RECT{ key.left, key.top, key.left + pw, key.top + ph },
+                                          16.0f * scale_, dark_, dark_ ? 0.80f : 0.72f, dark_ ? 0.20f : 0.05f,
+                                          plate);
+        if (target.get()) dc->SetTarget(target.get());
+        if (!ok) return false;
+        plate_ = std::move(plate);
+        plate_key_ = key;
+        plate_dark_ = dark_;
+        DrawPlateClipped(dc, card, radius);
+        return true;
+    }
+    void DrawPlateClipped(ID2D1DeviceContext* dc, const D2D1_RECT_F& card, float radius) {
+        ComPtr<ID2D1Factory> factory;
+        dc->GetFactory(&factory);
+        ComPtr<ID2D1RoundedRectangleGeometry> shape;
+        if (!factory.get() || FAILED(factory->CreateRoundedRectangleGeometry(
+                                   D2D1::RoundedRect(card, radius, radius), &shape)))
+            return;
+        dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), shape.get(),
+                                             D2D1_ANTIALIAS_MODE_PER_PRIMITIVE), nullptr);
+        dc->DrawImage(plate_.get(), D2D1::Point2F(std::floor(card.left), std::floor(card.top)));
+        dc->PopLayer();
+    }
+
     void Render() {
         frame_due_ = 0;   // re-armed at the end while something still moves
         UpdatePreview();
@@ -1378,9 +1432,16 @@ private:
                                              D2D1::IdentityMatrix(), alpha), nullptr);
         // A plain popover again: the window is the card plus an empty ring,
         // nothing around it is dimmed. The surface is the one context menus
-        // paint (fill plus hairline border), so the two read as the same
-        // material instead of this one being a black card.
-        painter_.DrawMenuSurface(card);
+        // paint — with menu acrylic on, that is the blurred owner-frame plate
+        // above, so the panel reads as the exact same material; without it,
+        // the solid fill menus fall back to.
+        bool plate_drawn = false;
+        // FrameCopyEnabled is flipped together with the menu-acrylic pref
+        // (FluentMenu::SetAcrylicEnabled), so it is the same gate without
+        // dragging fluent_menu.cpp into every target that compiles the picker.
+        if (app_compositor_ && !hc && Compositor::FrameCopyEnabled() && SystemAllowsPopupAcrylic())
+            plate_drawn = DrawOwnerAcrylicPlate(dc, card, theme.radius_flyout * scale_);
+        painter_.DrawMenuSurface(card, plate_drawn);
 
         // Title row.
         painter_.DrawText(spec_->title, D2D1::RectF(card.left + S(kPadX), card.top + S(kTitleY), card.right - S(80.0f),
@@ -1768,6 +1829,12 @@ private:
     ToolbarCustomizeSpec* spec_ = nullptr;
     Compositor compositor_;
     fluent::Painter painter_{&compositor_};
+    // Menus' acrylic plate, cached like FluentMenu's Surface does (key =
+    // card's screen rect; rebuilt when the card moves or the theme flips).
+    Compositor* app_compositor_ = nullptr;
+    ComPtr<ID2D1Bitmap1> plate_;
+    RECT plate_key_{};
+    bool plate_dark_ = false;
     IconBitmaps icons_;
     ComPtr<IDWriteTextFormat> title_fmt_, label_fmt_, small_fmt_, tiny_fmt_, head_fmt_;
     ComPtr<IDWriteTextFormat> tile_fmt_, desc_fmt_, note_fmt_;
@@ -1828,10 +1895,11 @@ void CloseToolbarPicker() {
     if (g_window) g_window->CloseNow();
 }
 
-void ShowToolbarPicker(HWND owner, ToolbarCustomizeSpec& spec, bool dark, D2D1_COLOR_F accent) {
+void ShowToolbarPicker(HWND owner, ToolbarCustomizeSpec& spec, bool dark, D2D1_COLOR_F accent,
+                       Compositor* app_compositor) {
     if (g_open) return;
     PickerWindow window;
-    window.Run(owner, spec, dark, accent);
+    window.Run(owner, spec, dark, accent, app_compositor);
 }
 
 #if defined(PULSE_WITH_SELFTEST) || defined(PULSE_WITH_TEST_HOOKS)
