@@ -33,15 +33,24 @@ inline constexpr std::wstring_view kToolbarToolIds[] = {
     L"zip", L"folder_size",
     // The 文件扩展名 switch.
     L"extensions",
+    // 更多/自定义工具栏, a pin like any other since it may be moved, hidden
+    // and dropped on (a pin let go here comes off the toolbar). The row keeps
+    // no fold button of its own: this icon is it.
+    L"customize",
 };
+// The icon that opens 更多 (what has no room on the row) and takes a pin off
+// the toolbar. Hidden = unpinned like any tool; what it had folded is then only
+// in 自定义工具栏.
+inline constexpr std::wstring_view kToolbarMoreId = L"customize";
 inline constexpr size_t kToolbarToolCount = std::size(kToolbarToolIds);
 inline constexpr size_t kLegacyToolbarPins = 5;
 // Every tool may be pinned; the toolbar folds what has no room into More.
 // Matches ui::kToolbarCommandPins.
 inline constexpr size_t kMaxToolbarTools = kToolbarToolCount;
 // toolbar_tools_v in app.json. Lists saved before 2 lack the former fixed
-// buttons; UpgradeToolbarTools adds them back where they used to be.
-inline constexpr int kToolbarToolsVersion = 2;
+// buttons; UpgradeToolbarTools adds them back where they used to be. 3 adds
+// the 更多 pin (see AppPrefs::ExtractPrefs: it goes where 更多 used to sit).
+inline constexpr int kToolbarToolsVersion = 3;
 
 // A separator between two tools (自定义工具栏 → 在后面加分隔符). An older
 // Pulse drops the id it does not know, so it keeps every tool.
@@ -339,7 +348,7 @@ inline std::vector<std::wstring> KeepToolbarSeparators(const std::vector<std::ws
 // The prototype's default toolbar (a fresh install).
 inline std::vector<std::wstring> DefaultToolbarTools() {
     return {L"cut", L"copy", L"paste", L"rename", L"delete", std::wstring(kToolbarSeparatorId),
-            L"hidden", L"split", L"details", L"columns"};
+            L"hidden", L"split", L"details", L"columns", std::wstring(kToolbarMoreId)};
 }
 
 // A list saved before kToolbarToolsVersion: cut .. delete were fixed buttons

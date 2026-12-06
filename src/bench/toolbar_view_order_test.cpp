@@ -92,6 +92,68 @@ int main() {
                 "the free slot after the left block's last icon takes a drop");
     }
 
+    // 更多 is a pin in the last zone (more_pin names it, no nameless
+    // cell). Regression: the entry-to-pin mapping used to read pins[-1] on
+    // this path, which the real app only hits — the tests all ran the legacy
+    // rows and stayed green while it corrupted the stack.
+    for (float scale : {1.0f, 1.5f, 2.0f}) for (int count : {1, 3, 6, 12}) for (int hidden_more : {0, 1}) {
+        ui::ToolbarPinOptions options;
+        options.view_right_mask = (uint64_t{1} << count) - 1;
+        options.more_pin = count - 1;
+        options.more_shown = true;
+        if (hidden_more) options.hidden = uint64_t{1} << options.more_pin;
+        const auto layout = ui::MakeToolbarLayout(1400*scale, scale, 0, 10*scale, 88*scale, 0,
+            0, 0, 88*scale, 88*scale, 88*scale, count, 0, options);
+        ++cases;
+        float previous_right = -1;
+        bool finite = true, ordered = true;
+        for (int i = 0; i < count; ++i) {
+            const auto& r = layout.pins[static_cast<size_t>(i)];
+            finite = finite && std::isfinite(r.left) && r.right >= r.left;
+            if (r.right > r.left) {
+                if (previous_right >= 0 && r.left < previous_right) ordered = false;
+                previous_right = r.right;
+            }
+        }
+        check(finite, "every pin on the named-more row has a finite slot");
+        check(ordered, "the named-more row never overlaps");
+        if (hidden_more) {
+            check(!(layout.overflow.right > layout.overflow.left) && !layout.overflow_shown,
+                "a hidden more pin leaves no fold entry");
+        } else {
+            check(layout.overflow_shown && layout.overflow_pin == options.more_pin &&
+                  layout.overflow.left == layout.pins[static_cast<size_t>(options.more_pin)].left &&
+                  layout.overflow.right == layout.pins[static_cast<size_t>(options.more_pin)].right,
+                "the fold entry is the more pin's own slot");
+        }
+    }
+
+    // the customize pin gone means the delete drop is gone.
+    // The row keeps a non-empty fallback rect at its right end no matter what,
+    // so the drag code cannot read "a cell exists" from the rect alone — it
+    // must read overflow_shown, which is false once no pin owns the fold
+    // (the runtime passes more_pin -1 / shown false when the pin was removed).
+    for (float scale : {1.0f, 1.5f, 2.0f}) for (int count : {1, 3, 6, 12}) {
+        ui::ToolbarPinOptions options;
+        options.view_right_mask = (uint64_t{1} << count) - 1;
+        // The runtime: SetToolbarMore(more_pin, more_pin >= 0) — the pin was
+        // removed from toolbar_tools, so both fields say "no fold pin".
+        options.more_pin = -1;
+        options.more_shown = false;
+        const auto layout = ui::MakeToolbarLayout(1400*scale, scale, 0, 10*scale, 88*scale, 0,
+            0, 0, 88*scale, 88*scale, 88*scale, count, 0, options);
+        ++cases;
+        check(!layout.overflow_shown,
+            "a removed customize pin reports no delete region");
+        // The legacy row (no pin, but the fold wanted) keeps its nameless cell.
+        options.more_shown = true;
+        const auto legacy = ui::MakeToolbarLayout(1400*scale, scale, 0, 10*scale, 88*scale, 0,
+            0, 0, 88*scale, 88*scale, 88*scale, count, 0, options);
+        ++cases;
+        check(legacy.overflow_shown && legacy.overflow.right > legacy.overflow.left,
+            "the legacy nameless fold cell still takes the delete drop");
+    }
+
     std::printf("[%s] toolbar order: %zu layout cases, failures=%d\n", failures ? "FAIL" : "PASS", cases, failures);
     return failures ? 1 : 0;
 }

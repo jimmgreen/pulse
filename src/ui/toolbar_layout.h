@@ -33,7 +33,13 @@ struct ToolbarPinOptions {
     // row right of 新建.
     uint64_t view_left_mask = 0;    // bit i: pin i is left of 排序/筛选/分组, packed against the apps
     uint64_t view_right_mask = 0;   // bit i: pin i is right of them, packed against the row's right margin
-    int more_slot = -1;         // gap in the view-right zone where 更多 sits (-1: after its pins)
+    // 更多 is a pin like the rest (toolbar_tools' kToolbarMoreId), so it is
+    // placed, drawn, dragged and hidden by the same code as everything else.
+    // more_pin names it: the row's fold entry is that pin's cell. With no pin
+    // to name (legacy rows, the tests) and more_shown set, the entry is a
+    // nameless extra cell at the end of the last zone, as it used to be.
+    int more_pin = -1;
+    bool more_shown = true;
     int app_from = -1;          // index of the first app pin (a short gap goes before it)
     bool drop_mode = false;     // a file drag is over the window: pins also in the narrow tier
     float label_width = 0.0f;   // drop mode: "拖到软件上打开" / "固定到工具栏" ahead of the pins
@@ -45,6 +51,12 @@ struct ToolbarLayout {
     std::array<D2D1_RECT_F, 4> navigation{};
     D2D1_RECT_F address{}, search{}, create{};
     D2D1_RECT_F sort{}, filter{}, overflow{};
+    // whether the row has a fold entry at all (the 更多 pin is on the
+    // row, or a nameless cell stands for it). Off: the icon is hidden, and
+    // what does not fit is only in 自定义工具栏. overflow_pin names the pin that
+    // draws the entry itself (-1: a nameless cell, drawn as the fold button).
+    bool overflow_shown = false;
+    int overflow_pin = -1;
     D2D1_RECT_F group{};   // "Group" button / active chip (empty when not offered)
     std::array<D2D1_RECT_F, 8> commands{};
     std::array<D2D1_RECT_F, kToolbarPinSlots> pins{};   // pinned commands, then pinned apps
@@ -199,21 +211,33 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
     for (int i = 0; i < pin_total; ++i)
         if ((far_mask >> i & 1) && !(pin_options.hidden >> i & 1))
             far_pins[static_cast<size_t>(far_count++)] = i;
-    const int far_more = pin_options.more_slot < 0 ? far_count
-        : std::clamp(pin_options.more_slot, 0, far_count);
-    // The zone's row: its pins in order, 更多 at the gap (entry far_more).
+    // the fold entry is the 更多 pin itself when the caller names it. Only
+    // without a pin (legacy rows, the tests) is it a nameless extra cell at the
+    // end of the row — and only while it is wanted: a hidden 更多 leaves the row
+    // nothing to fold into, so what does not fit stays in 自定义工具栏.
+    const bool fold_cell = pin_options.more_pin < 0 && pin_options.more_shown;
+    const int fold_entry = fold_cell ? far_count : -1;
+    // The entry domain: far_count pins, plus the nameless cell when there is
+    // one. Without it the row has exactly far_count entries — the loop below
+    // must not walk a spurious extra one (it reads past the pins).
+    const int far_last = fold_entry >= 0 ? far_count : far_count - 1;
+    // The zone's row: its pins in order. A nameless fold cell (legacy rows) is
+    // an extra entry at fold_entry; with 更多 as a pin (fold_entry -1) the
+    // entries are the pins themselves, no shift.
     const auto far_entry_pin = [&](int entry) {
-        return entry == far_more ? -1 : far_pins[static_cast<size_t>(entry < far_more ? entry : entry - 1)];
+        if (entry == fold_entry) return -1;
+        const int i = fold_entry >= 0 && entry > fold_entry ? entry - 1 : entry;
+        return far_pins[static_cast<size_t>(i)];
     };
     std::array<bool, kToolbarPinSlots + 1> far_keep{};
     float far_span = 0.0f;
     {
         const bool any = zones_shown && !drop_mode;
-        for (int e = 0; e <= far_count; ++e) far_keep[static_cast<size_t>(e)] = any || far_entry_pin(e) < 0;
+        for (int e = 0; e <= far_last; ++e) far_keep[static_cast<size_t>(e)] = any || far_entry_pin(e) < 0;
         const auto span_of_kept = [&] {
             float w = 0.0f;
             int n = 0;
-            for (int e = 0; e <= far_count; ++e) {
+            for (int e = 0; e <= far_last; ++e) {
                 if (!far_keep[static_cast<size_t>(e)]) continue;
                 if (n > 0) {
                     const int p = far_entry_pin(e);
@@ -227,14 +251,14 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
         const float far_floor = out.create.right + 13.0f*scale + view_min;
         while (any && row_right - 8.0f*scale - far_span < far_floor) {
             int drop = -1;
-            for (int e = 0; e <= far_count; ++e)
+            for (int e = 0; e <= far_last; ++e)
                 if (far_keep[static_cast<size_t>(e)] && far_entry_pin(e) >= 0) { drop = e; break; }
             if (drop < 0) break;
             far_keep[static_cast<size_t>(drop)] = false;
             far_span = span_of_kept();
         }
-        // 更多 alone still fits: it is the fold target, never dropped.
-        if (far_span <= 0.0f) far_span = kPinIcon*scale;
+        // A nameless 更多 alone still fits: it is the fold target, never dropped.
+        if (fold_cell && far_span <= 0.0f) far_span = kPinIcon*scale;
     }
     if (zones_shown && !drop_mode) view_end = row_right - far_span - 8.0f*scale;
     // the selection chip and the app group dock left of the view controls;
@@ -449,12 +473,12 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
         // nothing: an empty zone has no entry yet, so the place is the cell left
         // of 更多 — a coordinate, not a reservation.
         bool far_has_pin = false;
-        for (int e = 0; e <= far_count && !far_has_pin; ++e)
+        for (int e = 0; e <= far_last && !far_has_pin; ++e)
             far_has_pin = far_keep[static_cast<size_t>(e)] && far_entry_pin(e) >= 0;
         const float spare = far_has_pin ? 0.0f : kPinStep*scale;
         out.zone_slots[2] = {fx - spare, top+50*scale, fx - spare + kPinIcon*scale, top+82*scale};
         int n = 0;
-        for (int e = 0; e <= far_count; ++e) {
+        for (int e = 0; e <= far_last; ++e) {
             if (!far_keep[static_cast<size_t>(e)]) continue;
             const int p = far_entry_pin(e);
             if (n > 0) {
@@ -468,6 +492,18 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
             ++n;
         }
     }
+    // 更多 stands where its pin stands. The row folds into it — so a pin
+    // that had no room this time (the narrow tier, a file drag, a row too tight)
+    // keeps the entry: it would otherwise lose the only way into what it folded.
+    if (pin_options.more_pin >= 0 && pin_options.more_pin < pin_total) {
+        if ((!zones_shown || drop_mode) && pin_options.more_shown &&
+            !(pin_options.hidden >> pin_options.more_pin & 1))
+            out.pins[static_cast<size_t>(pin_options.more_pin)] =
+                {row_right - kPinIcon*scale, top+50*scale, row_right, top+82*scale};
+        out.overflow = out.pins[static_cast<size_t>(pin_options.more_pin)];
+        if (out.overflow.right > out.overflow.left) out.overflow_pin = pin_options.more_pin;
+    }
+    out.overflow_shown = pin_options.more_shown && out.overflow.right > out.overflow.left;
     return out;
 }
 

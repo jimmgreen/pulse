@@ -3876,7 +3876,9 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     s.renderer.SetToolbarSeparators(drop_mode ? 0 : separators);
     s.renderer.SetToolbarViewLeftPins(drop_mode ? 0 : app::ToolbarZoneMask(s.appPrefs.toolbar_tools, s.appPrefs.toolbar_view_left_tools));
     s.renderer.SetToolbarViewRightPins(drop_mode ? 0 : app::ToolbarZoneMask(s.appPrefs.toolbar_tools, s.appPrefs.toolbar_view_right_tools));
-    s.renderer.SetToolbarMoreGap(drop_mode ? -1 : s.appPrefs.toolbar_more_gap);
+    // 更多 is a pin; the row's fold entry is its cell (none when hidden).
+    const int more_pin = ToolbarMorePin(s);
+    s.renderer.SetToolbarMore(more_pin, more_pin >= 0);
     s.renderer.SetToolbarViewSlots(drop_mode ? std::array<int, 3>{-1, -1, -1} : app::ToolbarViewSlots(s.appPrefs.toolbar_tools));
     FillSettingsSearchVm(s, vm);
     if (s.undoHistoryOpen && s.hoverRegion == ui::HitTestResult::UndoHistoryRow && s.hoverControlIndex >= 0 &&

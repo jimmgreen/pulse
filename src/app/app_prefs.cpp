@@ -204,7 +204,8 @@ void AppPrefs::ResetToDefaults() {
     toolbar_last_new = 0;
     toolbar_tools = app::DefaultToolbarTools();
     toolbar_view_left_tools.clear();
-    toolbar_view_right_tools.clear();
+    // 更多 keeps the row's right end, as the fold button always had it.
+    toolbar_view_right_tools = {std::wstring(app::kToolbarMoreId)};
     toolbar_more_gap = -1;
     toolbar_suggested.clear();
     toolbar_view_order = app::NormalizeToolbarViewOrder({});
@@ -941,6 +942,25 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     append_zone(L"toolbar_center_tools", toolbar_view_right_tools);
     if (json.find(L"\"toolbar_more_gap\"") != std::wstring::npos)
         toolbar_more_gap = pulse::json::ExtractInt(json, L"toolbar_more_gap", -1);
+    // 更多 is a pin. A list saved before it gets the icon at toolbar_more_gap —
+    // the slot the fold button took, counting tools, not separators — in the
+    // row's right zone, so an old list keeps its shape.
+    if (pulse::json::ExtractInt(json, L"toolbar_tools_v", 0) < 3) {
+        const std::wstring id(app::kToolbarMoreId);
+        const bool listed = std::find(toolbar_tools.begin(), toolbar_tools.end(), id) != toolbar_tools.end();
+        if (!listed) {
+            int tools_seen = 0;
+            int insert_at = static_cast<int>(toolbar_tools.size());
+            for (size_t i = 0; i < toolbar_tools.size(); ++i) {
+                if (!app::IsToolbarTool(toolbar_tools[i])) continue;
+                if (toolbar_more_gap >= 0 && tools_seen == toolbar_more_gap) { insert_at = static_cast<int>(i); break; }
+                ++tools_seen;
+            }
+            toolbar_tools.insert(toolbar_tools.begin() + insert_at, id);
+        }
+        if (!app::ToolbarPinIn(toolbar_view_left_tools, id) && !app::ToolbarPinIn(toolbar_view_right_tools, id))
+            toolbar_view_right_tools.push_back(id);
+    }
     app::NormalizeToolbarZones(toolbar_tools, toolbar_view_left_tools, toolbar_view_right_tools);
     toolbar_show_sort = pulse::json::ExtractBool(json, L"toolbar_show_sort", true);
     toolbar_show_filter = pulse::json::ExtractBool(json, L"toolbar_show_filter", true);

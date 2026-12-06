@@ -1252,7 +1252,6 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 ? HitTestResult::ToolbarGroupClear : HitTestResult::ToolbarGroup;
             return r;
         }
-        if (ContainsPt(toolbar.overflow,x,y)) {r.region=HitTestResult::ToolbarMore; return r;}
         if (toolbar.filter.right>toolbar.filter.left && ContainsPt(toolbar.filter,x,y)) {
             r.region = !vm.pane.filter_text.empty() && vm.pane.filter_expand >= 0.985f &&
                 ContainsPt(FilterClearRect(rect,vm.pane.filter_expand),x,y)
@@ -1279,6 +1278,9 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
         for (size_t i=0;i<toolbar.pins.size();++i) if (ContainsPt(toolbar.pins[i],x,y)) {
             r.region=HitTestResult::ToolbarPin; r.index=static_cast<int>(i); return r;
         }
+        // 更多 is a pin, so the row above claims it first; only a fold
+        // entry without a pin of its own (a legacy row) reports ToolbarMore.
+        if (toolbar.overflow_shown && ContainsPt(toolbar.overflow,x,y)) {r.region=HitTestResult::ToolbarMore; return r;}
         if (ContainsPt(toolbar.pin_label,x,y)) { r.region=HitTestResult::ToolbarPinLabel; return r; }
         const HitTestResult::Region commands[]={HitTestResult::Cut,HitTestResult::Copy,HitTestResult::Paste,
             HitTestResult::Rename,HitTestResult::Delete,HitTestResult::SplitButton,HitTestResult::DetailsToggle,HitTestResult::PaneColumnLayout};

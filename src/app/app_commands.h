@@ -170,6 +170,9 @@ void RunToolbarSelectionAction(AppState& s, int action);
 void RunToolbarAction(AppState& s, bool pin, int index);
 // Pinned toolbar commands (自定义工具栏) in toolbar order, enabled per state.
 std::vector<ui::SelectionChipAction> ToolbarPinActions(AppState& s);
+// the pin slot of 更多 (the row's fold entry), -1 when it is not pinned.
+// Its slot is the same index the pins are drawn and dragged by.
+int ToolbarMorePin(const AppState& s);
 // The New button's main part makes a folder, unless "remember the last
 // type" last saw a text document.
 bool ToolbarNewCreatesFolder(const AppState& s);

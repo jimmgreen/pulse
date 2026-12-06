@@ -326,7 +326,14 @@ public:
     // of 排序/筛选/分组 or right of them. and where 更多 sits among the pins.
     void SetToolbarViewLeftPins(uint64_t mask) { pin_view_left_mask_ = mask; }
     void SetToolbarViewRightPins(uint64_t mask) { pin_view_right_mask_ = mask; }
-    void SetToolbarMoreGap(int gap) { pin_more_gap_ = gap; }
+    // 更多 is a pin (the cell at `pin`, -1 when it is hidden). `shown`
+    // false takes the fold entry off the row: what does not fit then waits in
+    // 自定义工具栏 only. Without a pin the row keeps a nameless entry, as the
+    // fold button used to be.
+    void SetToolbarMore(int pin, bool shown) {
+        pin_more_pin_ = pin;
+        pin_more_shown_ = shown;
+    }
     void SetToolbarSeparators(uint64_t mask) { pin_separators_ = mask; }
     void SetToolbarHiddenPins(uint64_t mask) { pin_hidden_ = mask; }
     float ToolbarPinLabelWidth() const;
@@ -1385,7 +1392,8 @@ private:
     std::array<int,3> pin_view_slots_{-1,-1,-1};
     uint64_t pin_view_left_mask_ = 0;
     uint64_t pin_view_right_mask_ = 0;
-    int pin_more_gap_ = -1;
+    int pin_more_pin_ = -1;
+    bool pin_more_shown_ = true;
     uint64_t pin_separators_ = 0;
     uint64_t pin_hidden_ = 0;
     bool pin_drop_mode_ = false;

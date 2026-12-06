@@ -800,7 +800,8 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             if (!hot && hovered && r.right > r.left) { hot=&r; hot_key=key; hot_radius=radius; }
         };
         const float rc=theme.radius_control*scale_;
-        consider(layout.overflow,IsHovered(vm,HitTestResult::ToolbarMore),PlateKey(HitTestResult::ToolbarMore,0),rc);
+        if (layout.overflow_shown && layout.overflow_pin < 0)
+            consider(layout.overflow,IsHovered(vm,HitTestResult::ToolbarMore),PlateKey(HitTestResult::ToolbarMore,0),rc);
         const size_t from=vm.toolbar_pins.size();
         for (size_t i=0;i<layout.pins.size();++i) {
             const int idx=static_cast<int>(i);
@@ -880,9 +881,10 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             PaneHeaderIcon::SplitStacked,PaneHeaderIcon::SplitThree,PaneHeaderIcon::SplitFour};
         return kIcons[preset];
     };
-    if (layout.overflow.right > layout.overflow.left) {
-        // The customize button (prototype #custBtn, T5): sliders, accent
-        // while the popover is open.
+    if (layout.overflow_shown && layout.overflow_pin < 0) {
+        // A fold entry with no pin of its own (a legacy row, the narrow tier on
+        // an older build): the sliders cell, accent while the popover is open.
+        // When the 更多 pin stands for it, the pins below draw it like any icon.
         const bool open=ToolbarPickerOpen();
         icon_tones_=!open;
         DrawButton(layout.overflow,theme,!plates && IsHovered(vm,HitTestResult::ToolbarMore) ? theme.fill_hover
@@ -998,7 +1000,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             dc->DrawRoundedRectangle(D2D1::RoundedRect(pin_drag.slot, 4*scale_, 4*scale_),
                 target_brush.get(), 1.25f*scale_, PreviewDashes(dc));
     }
-    if (pin_drag.out) {
+    if (pin_drag.out && layout.overflow_shown) {
         painter_.StrokeRoundedRect(layout.overflow, 4*scale_, theme.danger, 1.5f*scale_);
         const std::wstring release_label = l10n::Get(l10n::StringId::ToolbarDragReleaseMore);
         const float width = MeasureTextWidth(compositor_->DwriteFactory(), compositor_->SmallFormat(), release_label);
@@ -1032,7 +1034,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     }
     // Pins with no room (narrow window, open filter) are in More: a small
     // count on it says how many.
-    if (layout.overflow.right > layout.overflow.left) {
+    if (layout.overflow_shown) {
         const size_t total=vm.toolbar_pins.size()+vm.toolbar_apps.size();
         int folded=0;
         for (size_t i=0;i<total;++i) {

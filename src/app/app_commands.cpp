@@ -2081,6 +2081,9 @@ void DispatchMenuCommand(AppState& s, int cmd) {
     case app::CmdCustomizeToolbar:
         ShowToolbarCustomize(s);
         break;
+    case app::CmdToolbarMore:   // the 更多 pin: folded pins first, then 自定义工具栏
+        ShowToolbarMore(s);
+        break;
     case app::CmdShortcutHelp:
         ui::ShowShortcutHelp(s.hwnd, s.darkMode, s.accentColor);
         break;
@@ -3390,6 +3393,9 @@ constexpr ToolbarToolDef kToolbarTools[] = {
     {app::CmdCompressZip, L"\xF012", l10n::StringId::ToolbarToolZip, L"", false},
     {app::CmdToggleFolderSizes, L"\xEDA2", l10n::StringId::ToolbarToolFolderSizes, L"", true},
     {0, L"\xE7C3", l10n::StringId::ToolbarToolExtensions, L"", true},
+    // 更多, the fold entry — a pin like the rest, so it can be moved,
+    // hidden and dropped on. The sliders glyph says "arrange the toolbar".
+    {app::CmdToolbarMore, L"\xE9E9", l10n::StringId::CustomizeToolbar, L"", false},
 };
 static_assert(std::size(kToolbarTools) == app::kToolbarToolCount, "one catalog row per toolbar_tools.h id");
 
@@ -4882,10 +4888,12 @@ std::vector<ui::FluentMenuItem> BuildToolbarMoreItems(AppState& s) {
     std::vector<size_t> unpinned;
     for (const auto& id : RecentlyUnpinned(s)) {
         const int index = app::ToolbarToolIndex(id);
-        if (index >= 0 && !ToolbarToolPinned(s, id)) unpinned.push_back(static_cast<size_t>(index));
+        if (index >= 0 && !ToolbarToolPinned(s, id) && id != app::kToolbarMoreId)
+            unpinned.push_back(static_cast<size_t>(index));
     }
     for (size_t tool = 0; tool < app::kToolbarToolCount && unpinned.size() < kMoreUnpinnedMax; ++tool)
         if (!ToolbarToolPinned(s, app::kToolbarToolIds[tool]) &&
+            app::kToolbarToolIds[tool] != app::kToolbarMoreId &&
             std::find(unpinned.begin(), unpinned.end(), tool) == unpinned.end())
             unpinned.push_back(tool);
     if (unpinned.size() > kMoreUnpinnedMax) unpinned.resize(kMoreUnpinnedMax);
@@ -5093,7 +5101,6 @@ struct ToolbarPinDrag {
     POINT start{};
     std::vector<std::wstring> original_tools, original_apps;
     std::vector<std::wstring> original_view_left, original_view_right;
-    int original_more_gap = -1;
     float grab = 0.0f;     // pointer x - the pin's left edge at the press
     float left = 0.0f, dy = 0.0f;
     D2D1_RECT_F slot{};    // the slot it would land in (the dashed target)
@@ -5117,7 +5124,6 @@ static void SetPinDragZone(ToolbarPinDrag& d, int zone) {
 ToolbarPinDrag g_pin_drag;
 std::vector<std::wstring> g_toolbar_restore_tools, g_toolbar_restore_apps,
     g_toolbar_restore_view_left, g_toolbar_restore_view_right;
-int g_toolbar_restore_more_gap = -1;
 HWND g_toolbar_restore_owner = nullptr;
 std::vector<std::wstring> g_toolbar_restore_views;
 std::array<bool,3> g_toolbar_restore_shown{};
@@ -5152,6 +5158,16 @@ void PushToolbarPinDrag(AppState& s) {
     ui::SetToolbarPinDrag(&s.renderer, state);
     InvalidateRect(s.hwnd, nullptr, FALSE);
 }
+}
+
+int ToolbarMorePin(const AppState& s) {
+    int slot = 0;
+    for (const auto& id : s.appPrefs.toolbar_tools) {
+        if (!app::IsToolbarTool(id)) continue;
+        if (id == app::kToolbarMoreId) return slot;
+        ++slot;
+    }
+    return -1;
 }
 
 std::vector<ui::SelectionChipAction> ToolbarPinActions(AppState& s) {
@@ -5319,7 +5335,7 @@ static int ToolbarToolSection(std::wstring_view id) {
     for (std::wstring_view pane : {L"sidebar", L"split", L"details", L"columns", L"apply_all", L"recent"})
         if (id == pane) return 3;
     for (std::wstring_view more : {L"terminal", L"search_all", L"adv_search", L"recycle", L"map_drive",
-                                   L"shortcuts", L"settings"})
+                                   L"shortcuts", L"settings", L"customize"})
         if (id == more) return 4;
     return 2;   // the display switches
 }
@@ -5332,7 +5348,7 @@ static std::vector<size_t> ToolbarPinsOrder(const AppState& s) {
         L"properties", L"zip", L"select_all", L"invert", L"select_wild", L"hidden", L"protected", L"extensions", L"folder_size", L"compact",
         L"zebra", L"size_bar", L"smart_date", L"outline", L"theme", L"split", L"details", L"columns",
         L"sidebar", L"apply_all", L"recent", L"terminal", L"search_all", L"adv_search", L"recycle",
-        L"map_drive", L"shortcuts", L"settings"};
+        L"map_drive", L"shortcuts", L"settings", L"customize"};
     static_assert(std::size(kCatalogOrder) == app::kToolbarToolCount, "every tool has a place");
     std::vector<size_t> order;
     std::vector<char> placed(app::kToolbarToolCount, 0);
@@ -5631,28 +5647,6 @@ static bool ApplyPinZone(AppState& s, const std::vector<std::wstring>& tools,
     return true;
 }
 
-// 更多 has a 4 DIP strip on either side. A pin let go there sits next to
-// 更多 — after the pins already to its left — instead of leaving the toolbar, so
-// 更多 and the pins on its other side keep their places. It joins the last zone,
-// which is where 更多 lives.
-static void DropPinBesideMore(AppState& s, ToolbarPinDrag& d, int tools, bool left_side) {
-    const int more_at = s.appPrefs.toolbar_more_gap < 0 ? tools
-        : std::clamp(s.appPrefs.toolbar_more_gap, 0, tools);
-    const int left_of_more = more_at - (d.index < more_at ? 1 : 0);
-    const int target = std::clamp(left_of_more, 0, tools - 1);
-    if (target != d.index) {
-        s.appPrefs.toolbar_tools = app::MoveToolbarToolToIndex(s.appPrefs.toolbar_tools,
-            static_cast<size_t>(d.index), static_cast<size_t>(target));
-        d.index = target;
-        d.moved = true;
-    }
-    s.appPrefs.toolbar_more_gap = left_side ? left_of_more + 1 : left_of_more;
-    const auto only = app::ToolbarToolsOnly(s.appPrefs.toolbar_tools);
-    if (d.index >= 0 && d.index < static_cast<int>(only.size()))
-        ApplyPinZone(s, only, only[static_cast<size_t>(d.index)], app::kToolbarZoneViewRight);
-    SetPinDragZone(d, app::kToolbarZoneViewRight);
-}
-
 void BeginToolbarPinDrag(AppState& s, int index, POINT pt) {
     const auto layout = CurrentToolbarLayout(s);
     if (index < 0 || index >= static_cast<int>(layout.pins.size())) return;
@@ -5664,7 +5658,6 @@ void BeginToolbarPinDrag(AppState& s, int index, POINT pt) {
     g_pin_drag.original_apps = s.appPrefs.toolbar_apps;
     g_pin_drag.original_view_left = s.appPrefs.toolbar_view_left_tools;
     g_pin_drag.original_view_right = s.appPrefs.toolbar_view_right_tools;
-    g_pin_drag.original_more_gap = s.appPrefs.toolbar_more_gap;
     g_pin_drag.original_views = s.appPrefs.toolbar_view_order;
     g_pin_drag.original_shown = {s.appPrefs.toolbar_show_sort,s.appPrefs.toolbar_show_filter,s.appPrefs.toolbar_show_group};
     g_pin_drag.grab = static_cast<float>(pt.x) - layout.pins[static_cast<size_t>(index)].left;
@@ -5743,16 +5736,28 @@ void MoveToolbarPinDrag(AppState& s, POINT pt) {
         d.active = true;
         const auto layout = CurrentToolbarLayout(s);
         const D2D1_RECT_F views[]{layout.sort,layout.filter,layout.group};
-        const auto& more=layout.overflow;
-        d.out=pt.y<more.top-30*s.scale || pt.y>more.bottom+26*s.scale ||
-            (pt.x>=more.left && pt.x<=more.right);
+        // "off the row" needs the row's band. With 自定义图标 hidden there is
+        // no fold entry, so the band comes from the view controls themselves —
+        // and with neither there is nothing to drag out of the row at all. An
+        // empty more rect must not read as "the row starts at y=0".
+        D2D1_RECT_F band = layout.overflow;
+        if (!(band.right > band.left))
+            for (const auto& v : views)
+                if (v.right > v.left) { band = v; break; }
+        const bool has_band = band.right > band.left;
+        // Same gate as the pin path: the delete drop lives only while the
+        // customize pin does (overflow_shown), not while the fallback rect
+        // claims a cell nobody owns.
+        const bool over_more = layout.overflow_shown &&
+            pt.x >= layout.overflow.left && pt.x <= layout.overflow.right;
+        d.out = has_band && (pt.y < band.top - 30*s.scale || pt.y > band.bottom + 26*s.scale || over_more);
         int target=d.view;float distance=1e9f;
         for(int i=0;i<3;++i) {
             if(views[i].right<=views[i].left)continue;
             const float delta=std::fabs(static_cast<float>(pt.x)-(views[i].left+views[i].right)*0.5f);
             if(delta<distance){distance=delta;target=i;}
         }
-        const float middle=(layout.create.right+layout.overflow.left)*0.5f;
+        const float middle=has_band ? (layout.create.right+band.left)*0.5f : layout.create.right;
         if(!d.out) {
             int slot=-1;
             if(pt.x<middle) {
@@ -5843,18 +5848,20 @@ void MoveToolbarPinDrag(AppState& s, POINT pt) {
     // no gap at all (see SetPinDragZone): carried over from the inert stretch,
     // which writes nothing, it is a slot of another zone.
     SetPinDragZone(d, zone);
-    // 更多 is how a pin leaves the toolbar (red while it is over it); the 4 DIP
-    // strip on either side of it puts the pin next to it instead.
+    // 更多 is how a pin leaves the toolbar (red while it is over it). It is a
+    // pin itself, so it takes part in the row like any other — dragged,
+    // re-zoned, dropped beside — and only a pin over its *middle* comes off.
+    // Its own drag never counts: the pointer is on it from the first frame.
+    // The delete drop is the customize pin's job, so it dies with it: layout
+    // keeps a non-empty fallback rect at the row's right end even when no pin
+    // owns the fold (overflow_shown false), so aiming at that dead stretch must
+    // not hide a pin.
     const D2D1_RECT_F more = layout.overflow;
-    const float seam = 4.0f * s.scale;
-    // The removal target is the button's middle, not its outline: the last zone's
-    // slot ends right next to it, so a couple of DIP of overshoot must not turn
-    // the drop into "take it off the toolbar".
-    const bool on_more = more.right > more.left &&
+    const bool dragging_more = d.index >= 0 && d.index == ToolbarMorePin(s);
+    // overflow_shown already implies a non-empty more rect.
+    const bool on_more = !dragging_more && layout.overflow_shown &&
         pointer_x >= more.left + 5.0f * s.scale && pointer_x <= more.right - 3.0f * s.scale &&
         pt.y >= more.top - 5.0f * s.scale && pt.y <= more.bottom + 16.0f * s.scale;
-    const bool seam_left = more.right > more.left && pointer_x < more.left && pointer_x >= more.left - seam;
-    const bool seam_right = more.right > more.left && pointer_x > more.right && pointer_x <= more.right + seam;
     const uint64_t near_mask = app::ToolbarZoneMask(s.appPrefs.toolbar_tools, s.appPrefs.toolbar_view_left_tools);
     const uint64_t far_mask = app::ToolbarZoneMask(s.appPrefs.toolbar_tools, s.appPrefs.toolbar_view_right_tools);
     const auto zone_of = [&](int slot) {
@@ -5922,12 +5929,6 @@ void MoveToolbarPinDrag(AppState& s, POINT pt) {
         PushToolbarPinDrag(s);
         return;
     }
-    if (is_tool && (seam_left || seam_right)) {
-        DropPinBesideMore(s, d, tools, seam_left);
-        mark_own_cell(CurrentToolbarLayout(s));
-        PushToolbarPinDrag(s);
-        return;
-    }
     // One write for one landing: the place it takes in the order and the zone it
     // joins go into toolbar_tools / the two zone lists together, before the row
     // is laid out again — two writes would re-flow the row twice and move the
@@ -5977,7 +5978,6 @@ void EndToolbarPinDrag(AppState& s, bool cancel) {
         s.appPrefs.toolbar_apps = d.original_apps;
         s.appPrefs.toolbar_view_left_tools = d.original_view_left;
         s.appPrefs.toolbar_view_right_tools = d.original_view_right;
-        s.appPrefs.toolbar_more_gap = d.original_more_gap;
         s.appPrefs.toolbar_view_order = d.original_views;
         s.appPrefs.toolbar_show_sort=d.original_shown[0];
         s.appPrefs.toolbar_show_filter=d.original_shown[1];
@@ -6023,7 +6023,6 @@ void EndToolbarPinDrag(AppState& s, bool cancel) {
         g_toolbar_restore_apps = d.original_apps;
         g_toolbar_restore_view_left = d.original_view_left;
         g_toolbar_restore_view_right = d.original_view_right;
-        g_toolbar_restore_more_gap = d.original_more_gap;
         g_toolbar_restore_owner = s.hwnd;
         g_toolbar_restore_views=d.original_views;
         g_toolbar_restore_shown=d.original_shown;
@@ -6048,7 +6047,6 @@ void RestoreToolbarDrag(AppState& s) {
     s.appPrefs.toolbar_apps = std::move(g_toolbar_restore_apps);
     s.appPrefs.toolbar_view_left_tools = std::move(g_toolbar_restore_view_left);
     s.appPrefs.toolbar_view_right_tools = std::move(g_toolbar_restore_view_right);
-    s.appPrefs.toolbar_more_gap = g_toolbar_restore_more_gap;
     g_toolbar_restore_owner = nullptr;
     s.appPrefs.toolbar_view_order=std::move(g_toolbar_restore_views);
     s.appPrefs.toolbar_show_sort=g_toolbar_restore_shown[0];
