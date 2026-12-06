@@ -31,7 +31,14 @@ public:
                   const std::function<bool()>& cancelled);
 
 private:
-    HANDLE Open(const DuplicateCleanupFile& file, bool keeper);
+    struct FileIdentity {
+        DWORD volume = 0;
+        DWORD index_high = 0;
+        DWORD index_low = 0;
+        bool operator==(const FileIdentity&) const = default;
+    };
+
+    HANDLE Open(const DuplicateCleanupFile& file, bool keeper, FileIdentity* identity = nullptr);
     std::vector<HANDLE> handles_;
 };
 

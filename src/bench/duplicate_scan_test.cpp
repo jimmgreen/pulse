@@ -144,8 +144,37 @@ void TestCleanupGuard() {
         ops::DuplicateCleanupGuard guard;
         Check(!guard.Validate({group}, sources, running), L"missing keeper blocks deletion of surviving candidate");
     }
-    Check(DeleteFileW(extra.c_str()) && DeleteFileW(moved.c_str()) && RemoveDirectoryW(root.c_str()),
+    Check(DeleteFileW(extra.c_str()) && DeleteFileW(moved.c_str()),
           L"guard fixture handles released and isolated files cleaned up");
+
+    // Large file (> 192 KB) head/middle/tail sampling & multi-extra checks.
+    const auto large_kept = (root / L"large_keeper.bin").wstring();
+    const auto large_extra1 = (root / L"large_extra1.bin").wstring();
+    const auto large_extra2 = (root / L"large_extra2.bin").wstring();
+    const std::string large_bytes(512 * 1024, 'a');
+    Check(write(large_kept, large_bytes) && write(large_extra1, large_bytes) && write(large_extra2, large_bytes),
+          L"large guard fixture files created");
+    ops::DuplicateCleanupGroup large_group{
+        snapshot(large_kept), {snapshot(large_extra1), snapshot(large_extra2)}};
+    const std::vector<std::wstring> large_sources{large_extra1, large_extra2};
+    {
+        ops::DuplicateCleanupGuard guard;
+        Check(guard.Validate({large_group}, large_sources, running),
+              L"identical large multi-extra group passes sampled cleanup verification");
+    }
+    const FILETIME large_ts{static_cast<DWORD>(large_group.extras[0].modified),
+                            static_cast<DWORD>(large_group.extras[0].modified >> 32)};
+    for (const size_t pos : {size_t{0}, large_bytes.size() / 2, large_bytes.size() - 1}) {
+        std::string tampered = large_bytes;
+        tampered[pos] = 'z';
+        Check(write(large_extra1, tampered, &large_ts), L"large candidate tampered with matching size and timestamp");
+        ops::DuplicateCleanupGuard guard;
+        Check(!guard.Validate({large_group}, large_sources, running),
+              L"large candidate tampering in sampled window is rejected");
+    }
+    Check(DeleteFileW(large_kept.c_str()) && DeleteFileW(large_extra1.c_str()) &&
+              DeleteFileW(large_extra2.c_str()) && RemoveDirectoryW(root.c_str()),
+          L"large guard fixture files cleaned up");
 }
 
 } // namespace
