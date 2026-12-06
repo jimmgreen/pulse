@@ -5101,7 +5101,7 @@ DragDropCancelledFormat	IDS_DRAG_DROP_CANCELLED_FORMAT	6344	文件还在「%s」
 DragDropReturn	IDS_DRAG_DROP_RETURN	6345	回去	Go back	
 ToolbarDragRestore	IDS_TOOLBAR_DRAG_RESTORE	6346	还原	Restore	
 ToolbarDragChanged	IDS_TOOLBAR_DRAG_CHANGED	6347	工具栏已更新	Toolbar updated	
-ToolbarDragReleaseMore	IDS_TOOLBAR_DRAG_RELEASE_MORE	6348	松手收进「更多」	Release to move to More	
+ToolbarDragReleaseMore	IDS_TOOLBAR_DRAG_RELEASE_MORE	6348	松手移出工具栏	Release to remove it from the toolbar	
 HistoryNow	IDS_HISTORY_NOW	6349	现在	Now	
 HistoryUndoTo	IDS_HISTORY_UNDO_TO	6350	撤销到这里	Undo to here	
 HistoryRedoTo	IDS_HISTORY_REDO_TO	6351	重做到这里	Redo to here	

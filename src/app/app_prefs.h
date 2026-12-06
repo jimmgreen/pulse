@@ -284,6 +284,18 @@ struct AppPrefs {
     // Saved as json toolbar_tools (+ toolbar_tools_v); older prefs had the
     // toolbar_pins mask. A fresh install gets the prototype's default.
     std::vector<std::wstring> toolbar_tools = DefaultToolbarTools();
+    // the pins that sit left of 排序/筛选/分组 (packed rightwards against
+    // the pinned apps), and the ones that sit right of them (packed against the
+    // row's right margin), as ids (sets: their row order is the one in
+    // toolbar_tools). A pin in neither sits in the default zone, right of 新建.
+    // Older prefs kept toolbar_right_tools / toolbar_center_tools, and
+    // older builds kept a ::right marker in the list.
+    std::vector<std::wstring> toolbar_view_left_tools;
+    std::vector<std::wstring> toolbar_view_right_tools;
+    // where 更多 sits in the right zone — the slot of toolbar_tools it
+    // comes before, counting every pinned tool. -1 (or past the end) puts it
+    // after them all: the row's right end, as before.
+    int toolbar_more_gap = -1;
     // Plugin commands already pinned once for PULSE_COMMAND_TOOLBAR ("native:<pkg>:<cmd>"):
     // a command the user unpinned is not pinned again.
     std::vector<std::wstring> toolbar_suggested;

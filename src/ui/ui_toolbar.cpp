@@ -851,24 +851,29 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     }
     // Pinned commands (自定义工具栏), after a divider.
     const ToolbarPinDragState& pin_drag=PinDragFor(this);
-    bool first_pin=true;
-    for (size_t i=0;i<layout.pins.size() && i<vm.toolbar_pins.size();++i) {
+    // The divider after 新建 opens the command pins: the leftmost pin of the
+    // first zone carries it. A pin in another zone gets none, so no line
+    // floats in the middle of the row.
+    int divider_at = -1;
+    {
+        float divider_left = 1e9f;
+        for (size_t i = 0; i < layout.pins.size() && i < vm.toolbar_pins.size(); ++i) {
+            const D2D1_RECT_F& slot = layout.pins[i];
+            if (slot.right <= slot.left) continue;
+            if (layout.near_zone_left > 0.0f && slot.left >= layout.near_zone_left - 1.0f) continue;
+            if (slot.left < divider_left) { divider_left = slot.left; divider_at = static_cast<int>(i); }
+        }
+    }
+    const auto draw_pin = [&](size_t i) {
         const D2D1_RECT_F slot=layout.pins[i];
-        if (slot.right <= slot.left) continue;
+        if (slot.right <= slot.left) return;
         const SelectionChipAction& pin=vm.toolbar_pins[i];
         const bool split_pin=pin.glyph==kToolbarSplitGlyph;
-        if (first_pin) {
+        if (divider_at == static_cast<int>(i)) {
             MakeBrush(dc,theme.stroke_divider,brStrokeDivider_);
             FillRect(dc,brStrokeDivider_.get(),slot.left-7*scale_,slot.top+7*scale_,scale_,18*scale_);
-            first_pin=false;
         }
         const bool dragged=pin_drag.index==static_cast<int>(i);
-        if (dragged) {
-            ComPtr<ID2D1SolidColorBrush> target_brush;
-            dc->CreateSolidColorBrush(pin_drag.out ? theme.danger : theme.accent, &target_brush);
-            if (target_brush.get()) dc->DrawRoundedRectangle(D2D1::RoundedRect(slot, 4*scale_, 4*scale_),
-                target_brush.get(), scale_, PreviewDashes(dc));
-        }
         const bool preview=pin_drag.preview_command!=0 && pin.command==pin_drag.preview_command;
         // Toggle tools that are on look like the selected pane buttons.
         const bool hovered=pin.enabled && IsHovered(vm,HitTestResult::ToolbarPin,static_cast<int>(i));
@@ -930,8 +935,28 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                               compositor_->SmallFormat(), theme.accent_text, fluent::HorizontalAlignment::Center,
                               pin.enabled ? theme.accent : theme.text_disabled);
         }
-    }
+    };
+    for (size_t i = 0; i < layout.pins.size() && i < vm.toolbar_pins.size(); ++i)
+        if (pin_drag.index != static_cast<int>(i)) draw_pin(i);
+    // The one under the pointer last, above its neighbours.
+    if (pin_drag.index >= 0 && static_cast<size_t>(pin_drag.index) < layout.pins.size() &&
+        static_cast<size_t>(pin_drag.index) < vm.toolbar_pins.size())
+        draw_pin(static_cast<size_t>(pin_drag.index));
     DrawToolbarApps(vm,layout,theme);
+    // the drop target — the slot the dragged pin would take in whichever
+    // zone it is over. Taken from the app's answer rather than the pin's own
+    // slot, so a zone with nothing pinned in it still shows where it would go.
+    if (pin_drag.index >= 0 && pin_drag.slot.right > pin_drag.slot.left) {
+        D2D1_COLOR_F target = pin_drag.out ? theme.danger : theme.accent;
+        D2D1_COLOR_F wash = target;
+        wash.a *= 0.10f;
+        painter_.FillRoundedRect(pin_drag.slot, 4*scale_, wash);
+        ComPtr<ID2D1SolidColorBrush> target_brush;
+        dc->CreateSolidColorBrush(target, &target_brush);
+        if (target_brush.get())
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(pin_drag.slot, 4*scale_, 4*scale_),
+                target_brush.get(), 1.25f*scale_, PreviewDashes(dc));
+    }
     if (pin_drag.out) {
         painter_.StrokeRoundedRect(layout.overflow, 4*scale_, theme.danger, 1.5f*scale_);
         const std::wstring release_label = l10n::Get(l10n::StringId::ToolbarDragReleaseMore);

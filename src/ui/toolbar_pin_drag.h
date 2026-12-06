@@ -3,6 +3,8 @@
 // renderer.
 #pragma once
 
+#include <d2d1.h>
+
 namespace pulse::ui {
 
 struct ToolbarPinDragState {
@@ -10,6 +12,10 @@ struct ToolbarPinDragState {
     int index = -1;            // pin being dragged (the toolbar's pins: tools, then apps); -1 none
     float left = 0.0f;         // its left edge, px
     float dy = 0.0f;           // px below its row
+    // where the pin would land — the slot it would take (the zone's own
+    // slot when nothing is pinned there yet, so an empty zone still shows it).
+    // Empty when there is no place to show (apps, view controls, narrow tiers).
+    D2D1_RECT_F slot{};
     bool out = false;          // let go here, it leaves the toolbar
     int preview_command = 0;   // a tool hovered in the picker: drawn as a dashed preview pin
     int linked = -1;           // pin of the picker's hovered (or dragged) pinned tile: a pulsing ring

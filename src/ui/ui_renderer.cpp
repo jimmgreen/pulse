@@ -25,6 +25,7 @@
 #include "bloom_accent_picker.h"
 #include "typography.h"
 #include "../app/resource.h"
+#include "../app/toolbar_tools.h"
 #ifdef PULSE_STARTUP_TRACE_DIAGNOSTICS
 #include "../app/startup_trace.h"
 #define PULSE_SCENE_MARK(label) app::startup_trace::Mark(label)
@@ -425,9 +426,12 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
         ? SelectionChipSpan(scale_, SelectionChipLabelWidth(w, selection_count_), selection_actions_) : 0.0f;
     ToolbarPinOptions pins;
     pins.view_slots = pin_view_slots_;
-    pins.right_from = pin_right_from_;
+    pins.view_left_mask = pin_view_left_mask_;
+    pins.view_right_mask = pin_view_right_mask_;
+    pins.more_slot = app::ToolbarPinsBefore(pin_view_right_mask_, pin_more_gap_ < 0 ? 64 : pin_more_gap_);
     pins.view_order = toolbar_view_order_;
     pins.app_from = pin_app_from_;
+    pins.far_spare = pin_drag_active_ && !embedded_;
     pins.drop_mode = pin_drop_mode_ && !embedded_;
     pins.separators = pins.drop_mode ? 0 : pin_separators_;
     pins.hidden = pins.drop_mode ? 0 : pin_hidden_;

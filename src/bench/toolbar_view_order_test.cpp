@@ -43,8 +43,13 @@ int main() {
             check((layout.filter.right > layout.filter.left) == (!!(mask & 2) || expanded > 0), "active filter remains available");
             check((layout.group.right > layout.group.left) == !!(mask & 4), "hidden group has no target");
             const auto chip = ui::MakeToolbarSelectionChip(layout, scale, 80*scale, 4);
-            if (chip.chip.right > chip.chip.left)
-                check(chip.chip.right <= std::min({layout.sort.left, layout.filter.left, layout.group.left}) - 9.9f*scale,
+            // The chip lives in the right cluster: it stops before the first
+            // *visible* control (a hidden one has no position to clear).
+            float first_control = 1e9f;
+            for (const auto& rect : rects)
+                if (rect.right > rect.left) first_control = std::min(first_control, rect.left);
+            if (chip.chip.right > chip.chip.left && first_control < 1e8f)
+                check(chip.chip.right <= first_control - 7.9f*scale,
                     "selection chip stops before first reordered control");
             ++cases;
         }

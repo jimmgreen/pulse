@@ -322,7 +322,14 @@ public:
     }
     // The user's separators between pinned tools (bit i: before pin i).
     void SetToolbarViewSlots(std::array<int,3> slots) { pin_view_slots_ = slots; }
-    void SetToolbarRightFrom(int slot) { pin_right_from_ = slot; }
+    // bit i: pin i sits in the row's second / third drop zone, i.e. left
+    // of 排序/筛选/分组 or right of them. and where 更多 sits among the pins.
+    void SetToolbarViewLeftPins(uint64_t mask) { pin_view_left_mask_ = mask; }
+    void SetToolbarViewRightPins(uint64_t mask) { pin_view_right_mask_ = mask; }
+    void SetToolbarMoreGap(int gap) { pin_more_gap_ = gap; }
+    // a command pin is in the air — the row keeps a free slot in its last
+    // zone so the drop target is a slot, not 更多 (which removes the pin).
+    void SetToolbarPinDragActive(bool on) { pin_drag_active_ = on; }
     void SetToolbarSeparators(uint64_t mask) { pin_separators_ = mask; }
     void SetToolbarHiddenPins(uint64_t mask) { pin_hidden_ = mask; }
     float ToolbarPinLabelWidth() const;
@@ -1379,7 +1386,10 @@ private:
     int pin_count_ = 0;
     int pin_app_from_ = -1;
     std::array<int,3> pin_view_slots_{-1,-1,-1};
-    int pin_right_from_ = -1;
+    uint64_t pin_view_left_mask_ = 0;
+    uint64_t pin_view_right_mask_ = 0;
+    int pin_more_gap_ = -1;
+    bool pin_drag_active_ = false;
     uint64_t pin_separators_ = 0;
     uint64_t pin_hidden_ = 0;
     bool pin_drop_mode_ = false;

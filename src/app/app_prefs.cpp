@@ -203,6 +203,9 @@ void AppPrefs::ResetToDefaults() {
     toolbar_new_primary = 0;
     toolbar_last_new = 0;
     toolbar_tools = app::DefaultToolbarTools();
+    toolbar_view_left_tools.clear();
+    toolbar_view_right_tools.clear();
+    toolbar_more_gap = -1;
     toolbar_suggested.clear();
     toolbar_view_order = app::NormalizeToolbarViewOrder({});
     toolbar_selection = app::DefaultToolbarSelection();
@@ -512,6 +515,29 @@ std::wstring AppPrefs::ToJson() const {
     }
     out += L"]";
     out += L",\n  \"toolbar_tools_v\":" + std::to_wstring(app::kToolbarToolsVersion);
+    out += L",\n  \"toolbar_view_left_tools\":[";
+    {
+        const auto left = app::NormalizeToolbarZone(toolbar_tools, toolbar_view_left_tools);
+        for (size_t i = 0; i < left.size(); ++i) {
+            std::wstring escaped_left;
+            pulse::json::Escape(left[i], escaped_left);
+            if (i > 0) out += L",";
+            out += L"\"" + escaped_left + L"\"";
+        }
+    }
+    out += L"]";
+    out += L",\n  \"toolbar_view_right_tools\":[";
+    {
+        const auto right = app::NormalizeToolbarZone(toolbar_tools, toolbar_view_right_tools);
+        for (size_t i = 0; i < right.size(); ++i) {
+            std::wstring escaped_right;
+            pulse::json::Escape(right[i], escaped_right);
+            if (i > 0) out += L",";
+            out += L"\"" + escaped_right + L"\"";
+        }
+    }
+    out += L"]";
+    out += L",\n  \"toolbar_more_gap\":" + std::to_wstring(toolbar_more_gap);
     out += L",\n  \"toolbar_suggested\":[";
     for (size_t i = 0; i < toolbar_suggested.size(); ++i) {
         std::wstring escaped_id;
@@ -883,8 +909,15 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     toolbar_suggested.clear();
     for (auto& id : pulse::json::ExtractStringArray(json, L"toolbar_suggested"))
         if (app::IsNativeToolbarTool(id) && toolbar_suggested.size() < 512) toolbar_suggested.push_back(std::move(id));
+    toolbar_view_left_tools.clear();
+    toolbar_view_right_tools.clear();
+    toolbar_more_gap = -1;
     if (json.find(L"\"toolbar_tools\"") != std::wstring::npos) {
-        toolbar_tools = app::NormalizeToolbarTools(pulse::json::ExtractStringArray(json, L"toolbar_tools"));
+        // a ::right marker (older builds) splits into the view-left zone,
+        // which is where those pins sat (packed against 排序/筛选/分组).
+        auto raw_tools = app::TakeToolbarLegacyRight(pulse::json::ExtractStringArray(json, L"toolbar_tools"),
+                                                     toolbar_view_left_tools);
+        toolbar_tools = app::NormalizeToolbarTools(raw_tools);
         if (pulse::json::ExtractInt(json, L"toolbar_tools_v", 1) < app::kToolbarToolsVersion)
             toolbar_tools = app::UpgradeToolbarTools(toolbar_tools);
     } else {
@@ -892,6 +925,23 @@ bool AppPrefs::FromJson(const std::wstring& json) {
         toolbar_tools = app::UpgradeToolbarTools(
             app::ToolbarToolsFromLegacyPins(pins > 0 ? static_cast<uint32_t>(pins) : 0u));
     }
+    // The row reads its own two zones; older keys map onto them: the old
+    // right zone (packed against the view group) is now the view-left one, and
+    // the short-lived middle zone becomes the view-right one.
+    const auto append_zone = [&json](const wchar_t* key, auto& zone) {
+        if (json.find(L"\"" + std::wstring(key) + L"\"") == std::wstring::npos) return;
+        for (auto& id : pulse::json::ExtractStringArray(json, key))
+            if (app::IsToolbarTool(id) && !app::ToolbarPinIn(zone, id)) zone.push_back(std::move(id));
+    };
+    if (json.find(L"\"toolbar_view_left_tools\"") != std::wstring::npos)
+        append_zone(L"toolbar_view_left_tools", toolbar_view_left_tools);
+    append_zone(L"toolbar_right_tools", toolbar_view_left_tools);
+    if (json.find(L"\"toolbar_view_right_tools\"") != std::wstring::npos)
+        append_zone(L"toolbar_view_right_tools", toolbar_view_right_tools);
+    append_zone(L"toolbar_center_tools", toolbar_view_right_tools);
+    if (json.find(L"\"toolbar_more_gap\"") != std::wstring::npos)
+        toolbar_more_gap = pulse::json::ExtractInt(json, L"toolbar_more_gap", -1);
+    app::NormalizeToolbarZones(toolbar_tools, toolbar_view_left_tools, toolbar_view_right_tools);
     toolbar_show_sort = pulse::json::ExtractBool(json, L"toolbar_show_sort", true);
     toolbar_show_filter = pulse::json::ExtractBool(json, L"toolbar_show_filter", true);
     toolbar_show_group = pulse::json::ExtractBool(json, L"toolbar_show_group", true);

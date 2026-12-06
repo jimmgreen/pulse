@@ -298,12 +298,40 @@ int main(int argc, char** argv) {
         const std::wstring native = L"native:sample.archive:extract";
         AppPrefs prefs, reloaded;
         prefs.persist = reloaded.persist = false;
-        prefs.toolbar_tools = {L"cut", L"|", native, L"::right", L"copy"};
-        Check(reloaded.FromJson(prefs.ToJson()) && reloaded.toolbar_tools == prefs.toolbar_tools,
-            "native command pin identity and toolbar position survive preference reload");
+        prefs.toolbar_tools = {L"cut", L"|", native, L"copy"};
+        prefs.toolbar_view_left_tools = {L"copy"};
+        prefs.toolbar_view_right_tools = {L"cut"};
+        prefs.toolbar_more_gap = 1;
+        Check(reloaded.FromJson(prefs.ToJson()) && reloaded.toolbar_tools == prefs.toolbar_tools &&
+            reloaded.toolbar_view_left_tools == prefs.toolbar_view_left_tools &&
+            reloaded.toolbar_view_right_tools == prefs.toolbar_view_right_tools &&
+            reloaded.toolbar_more_gap == prefs.toolbar_more_gap,
+            "native command pin identity, toolbar position, both view zones and the More slot survive preference reload");
         Check(ToolbarToolsOnly(reloaded.toolbar_tools) == std::vector<std::wstring>{L"cut", native, L"copy"} &&
-            ToolbarRightFrom(reloaded.toolbar_tools) == 2 && ToolbarSeparatorMask(reloaded.toolbar_tools) == 2,
-            "native command pins count in layout and separator slots");
+            ToolbarZoneMask(reloaded.toolbar_tools, reloaded.toolbar_view_left_tools) == 4 &&
+            ToolbarSeparatorMask(reloaded.toolbar_tools) == 2,
+            "native command pins count in layout, separator slots and the zone masks");
+        Check(ToolbarZoneMask(reloaded.toolbar_tools, reloaded.toolbar_view_right_tools) == 1 &&
+            ToolbarPinZone(reloaded.toolbar_view_left_tools, reloaded.toolbar_view_right_tools, L"cut") == kToolbarZoneViewRight &&
+            ToolbarPinZone(reloaded.toolbar_view_left_tools, reloaded.toolbar_view_right_tools, native) == kToolbarZoneLeft,
+            "each view zone is its own mask and a pin belongs to one zone only");
+        Check(ToolbarPinsBefore(7, 1) == 1 && ToolbarPinsBefore(7, 0) == 0 && ToolbarPinsBefore(7, 64) == 3,
+            "a zone gap counts the pins before it, for where 更多 sits");
+        {
+            // the old keys map onto the two view zones.
+            AppPrefs legacy;
+            legacy.persist = false;
+            Check(legacy.FromJson(LR"({"toolbar_tools":["cut","|","::right","copy","delete"],"toolbar_tools_v":2})") &&
+                legacy.toolbar_view_left_tools == std::vector<std::wstring>{L"copy", L"delete"} &&
+                ToolbarToolsOnly(legacy.toolbar_tools) == std::vector<std::wstring>{L"cut", L"copy", L"delete"},
+                "a ::right marker from an older build migrates to the view-left pins");
+            AppPrefs c005;
+            c005.persist = false;
+            Check(c005.FromJson(LR"({"toolbar_tools":["cut","copy","delete"],"toolbar_tools_v":2,"toolbar_right_tools":["copy"],"toolbar_center_tools":["delete"]})") &&
+                c005.toolbar_view_left_tools == std::vector<std::wstring>{L"copy"} &&
+                c005.toolbar_view_right_tools == std::vector<std::wstring>{L"delete"},
+                "the short-lived middle and right zones become the two view zones");
+        }
         Check(ToolbarToolsOnly(MoveToolbarTool(reloaded.toolbar_tools, 1, 0)) ==
             std::vector<std::wstring>{native, L"cut", L"copy"}, "native command pin reorders with builtin tools");
         Check(ToolbarToolsOnly(RemoveToolbarTool(reloaded.toolbar_tools, 1)) ==
