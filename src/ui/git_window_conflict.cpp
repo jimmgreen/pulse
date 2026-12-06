@@ -725,10 +725,11 @@ void GitWindow::RenderConflict(ID2D1DeviceContext* dc, const Theme& theme, bool 
     if (!merging_ && cf_files_.empty()) {
         fill(D2D1::RectF(0, cf_bar_.bottom, static_cast<float>(compositor_.Width()), status_.top), cc.body);
         if (painter_ok) {
+            const std::wstring title = Str(Sid::GitConflictNoMerge);
             fluent::EmptyStateSpec empty{};
             empty.bounds = D2D1::RectF(0, cf_bar_.bottom, static_cast<float>(compositor_.Width()), status_.top);
             empty.glyph = L"\xE73E";
-            empty.title = Str(Sid::GitConflictNoMerge);
+            empty.title = title;
             painter_.DrawEmptyState(empty);
         }
         return;
