@@ -37,7 +37,8 @@ inline bool SameObject(const std::wstring& a, const std::wstring& b) {
     // Case-sensitive directories may contain both Clip.mkv and clip.mkv.
     // Only resolve case aliases on a collision, outside the registry mutex.
     const auto identity = [](const std::wstring& name, BY_HANDLE_FILE_INFORMATION& id) {
-        HANDLE h = CreateFileW(name.c_str(), FILE_READ_ATTRIBUTES,
+        const auto api_name = path::ExtendForApi(name);
+        HANDLE h = CreateFileW(api_name.c_str(), FILE_READ_ATTRIBUTES,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
             FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
         if (h == INVALID_HANDLE_VALUE) return false;
@@ -85,7 +86,8 @@ inline MutationGuard ForMutation(const std::wstring& file) {
     }
     std::erase_if(readers, [&](const auto& r) { return !detail::SameObject(r->key, key); });
     if (readers.empty()) return {};
-    HANDLE h = CreateFileW(file.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    const auto api_file = path::ExtendForApi(file);
+    HANDLE h = CreateFileW(api_file.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
     if (h != INVALID_HANDLE_VALUE) { CloseHandle(h); return {}; }
     if (GetLastError() != ERROR_SHARING_VIOLATION) return {};

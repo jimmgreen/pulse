@@ -499,7 +499,7 @@ void RemoveFavorite(AppState& s, size_t index) {
 } // namespace
 
 void FillFavoritesBar(AppState& s, ui::WindowViewModel& vm) {
-    const bool on = s.appPrefs.favorites_bar && !s.renderer.Embedded();
+    const bool on = FavoritesBarShown(s);
     s.renderer.SetFavoritesBar(on);
     vm.favorites_bar_on = on;
     const app::Tab* tab = ActiveTab(s);
@@ -569,8 +569,12 @@ void FillFavoritesBar(AppState& s, ui::WindowViewModel& vm) {
         vm.favorites_bar_focus = std::min(g_key.slot, static_cast<int>(vm.favorites_bar.size()));
 }
 
+// An icon-only bar with nothing on it takes no row: its empty-state hint is a
+// sentence, which an icon strip is not meant to carry. Starring something
+// brings the row back on the next frame (FillFavoritesBar).
 bool FavoritesBarShown(const AppState& s) {
-    return s.appPrefs.favorites_bar && !s.renderer.Embedded();
+    return s.appPrefs.favorites_bar && !s.renderer.Embedded() &&
+           !(s.appPrefs.favorites_bar_icon_only && s.places.starred_items.empty());
 }
 
 uint32_t SidebarHiddenMaskWithBar(const AppState& s) {
@@ -583,7 +587,7 @@ void ToggleFavoritesBar(AppState& s) {
     // Leaving the bar brings the list back vertically in the sidebar.
     if (!s.appPrefs.favorites_bar)
         s.sidebarHiddenMask &= ~(1u << static_cast<int>(app::SidebarSectionId::Starred));
-    s.renderer.SetFavoritesBar(s.appPrefs.favorites_bar && !s.renderer.Embedded());
+    s.renderer.SetFavoritesBar(FavoritesBarShown(s));
     SaveAndRepaint(s);
 }
 

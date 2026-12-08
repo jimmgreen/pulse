@@ -17,6 +17,7 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <xmllite.h>
+#include "preview_codec_utils.h"
 
 namespace pulse::preview {
 namespace {
@@ -26,40 +27,10 @@ constexpr size_t kMediaLimit = 32u << 20;
 constexpr size_t kTotalLimit = 128u << 20;
 
 using Microsoft::WRL::ComPtr;
-using D2D1CreateFactoryFn = HRESULT(WINAPI*)(D2D1_FACTORY_TYPE, REFIID,
-                                             const D2D1_FACTORY_OPTIONS*, void**);
-using DWriteCreateFactoryFn = HRESULT(WINAPI*)(DWRITE_FACTORY_TYPE, REFIID, IUnknown**);
 
-template <typename Fn>
-Fn ResolveSlideDll(const wchar_t* dll, const char* name) {
-    const HMODULE module = LoadLibraryExW(dll, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    return module ? reinterpret_cast<Fn>(GetProcAddress(module, name)) : nullptr;
-}
+IDWriteFactory* SlideDWrite() { return codec_utils::SharedDWriteFactory<IDWriteFactory>(); }
 
-IDWriteFactory* SlideDWrite() {
-    static ComPtr<IDWriteFactory> factory = [] {
-        ComPtr<IDWriteFactory> f;
-        static const auto create = ResolveSlideDll<DWriteCreateFactoryFn>(L"dwrite.dll", "DWriteCreateFactory");
-        if (create)
-            create(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                   reinterpret_cast<IUnknown**>(f.GetAddressOf()));
-        return f;
-    }();
-    return factory.Get();
-}
-
-ID2D1Factory* SlideD2D() {
-    static ComPtr<ID2D1Factory> factory = [] {
-        ComPtr<ID2D1Factory> f;
-        static const auto create = ResolveSlideDll<D2D1CreateFactoryFn>(L"d2d1.dll", "D2D1CreateFactory");
-        D2D1_FACTORY_OPTIONS options{};
-        if (create)
-            create(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), &options,
-                   reinterpret_cast<void**>(f.GetAddressOf()));
-        return f;
-    }();
-    return factory.Get();
-}
+ID2D1Factory* SlideD2D() { return codec_utils::SharedD2D1Factory(); }
 
 struct SlideBox {
     double x = -1.0, y = 0.0, w = 0.0, h = 0.0;
@@ -229,9 +200,8 @@ bool RenderSlideToPng(const Slide& slide, double width_pt, double height_pt,
                       UINT edge, std::vector<unsigned char>& png_out) {
     png_out.clear();
     if (!SlideD2D() || !SlideDWrite()) return false;
-    ComPtr<IWICImagingFactory> wic;
-    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))))
-        return false;
+    IWICImagingFactory* const wic = codec_utils::SharedWicFactory();
+    if (!wic) return false;
     const double aspect = (std::clamp)(width_pt / (std::max)(1.0, height_pt), 0.5, 3.0);
     const UINT w = aspect >= 1.0 ? edge : static_cast<UINT>(std::lround(edge * aspect));
     const UINT h = aspect >= 1.0 ? static_cast<UINT>(std::lround(edge / aspect)) : edge;
@@ -442,11 +412,7 @@ bool RenderSlideToPng(const Slide& slide, double width_pt, double height_pt,
 }
 
 bool Xml(const std::vector<uint8_t>& bytes, const XmlVisitor& visit) {
-    using Factory = HRESULT(WINAPI*)(REFIID, void**, IMalloc*);
-    static const Factory create = [] {
-        auto module = LoadLibraryExW(L"xmllite.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        return module ? reinterpret_cast<Factory>(GetProcAddress(module, "CreateXmlReader")) : nullptr;
-    }();
+    const auto create = codec_utils::CreateXmlReaderProc();
     if (!create || bytes.empty()) return false;
     ComPtr<IStream> stream;
     stream.Attach(SHCreateMemStream(bytes.data(), static_cast<UINT>(bytes.size())));

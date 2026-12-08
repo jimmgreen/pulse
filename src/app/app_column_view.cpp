@@ -513,4 +513,24 @@ void ToggleColumnLayout(AppState& s, int pane_index) {
     if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
 }
 
+bool SetWindowColumnLayout(AppState& s, bool on) {
+    bool changed = false;
+    ForEachPane(s, [&](app::Pane& pane) {
+        app::Tab* tab = pane.ActiveTab();
+        if (!tab || tab->column_layout == on) return;
+        tab->column_layout = on;
+        if (!on) tab->column_strip = {};
+        changed = true;
+    });
+    if (!changed) return false;
+    SyncColumnStrips(s);
+    if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+    return true;
+}
+
+bool WindowColumnLayout(const AppState& s) {
+    const app::Tab* tab = s.pane ? s.pane->ActiveTab() : nullptr;
+    return tab && tab->column_layout;
+}
+
 } // namespace pulse

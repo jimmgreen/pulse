@@ -29,7 +29,8 @@ struct View {
     std::wstring text, tooltip;
     uint32_t icon = 0, tone = 0;
     bool clickable = false;
-    uint64_t handle = 0;
+    uint64_t handle = 0;          // 0: a declared item the package has not added (not clickable)
+    std::string package_id, id;   // the layout places items by id (ui_status_items "ext:<id>")
 };
 
 // Process-wide list shared by every plugin session. UI thread only.

@@ -27,6 +27,7 @@
 #include "app_sidebar_refresh.h"
 #include "../ui/address_search_layout.h"
 #include "../ui/layer_alphas.h"
+#include "../ui/window_glass_controls.h"
 #include "../ui/settings_page_ids.h"
 #include "../ui/details_tree_rows.h"
 #include "search_query.h"
@@ -34,7 +35,10 @@
 #include "app_model.h"
 #include "pane_layout.h"
 #include "app_commands.h"
+#include "app_column_view.h"
 #include "extensions/manifest.h"
+#include "extension_status_items.h"
+#include "status_items.h"
 #include "theme_packs.h"
 #include "icon_themes.h"
 #include "extensions/runtime.h"
@@ -1075,6 +1079,40 @@ void TestBlankPaneClickNavigation() {
                     }
                 }
                 Check(save_hit, L"sidebar rail: an empty workspace section offers save current");
+                // The wide card: its hint wraps further with a larger interface
+                // font, and the card grows so 保存当前分栏 sits under the last
+                // line (it used to stay at a fixed 68 DIP and run into it).
+                workspace_vm.sidebar[0].items[0].label = l10n::Get(l10n::StringId::WorkspaceEmptyHint);
+                renderer.SetSidebarWidthDip(224.0f);  // 燕麦's sidebar: three lines at 112%, two at 100%
+                const auto button_span = [&](int font_percent) {
+                    ui::typography::SetUiFontScale(font_percent);
+                    // Tall enough for the whole card: a short sidebar folds it to the button alone.
+                    const float tall_px = 2000.0f * scale;
+                    const D2D1_RECT_F tall = D2D1::RectF(0, 0, width_px, tall_px);
+                    std::vector<ui::SidebarGroupBand> ws_bands;
+                    renderer.SidebarGroupBands(workspace_vm, width_px, tall_px, ws_bands);
+                    std::pair<float, float> span{-1.0f, -1.0f};
+                    if (ws_bands.empty()) return span;
+                    for (float y = ws_bands.front().top; y < tall_px; y += scale) {
+                        const auto hit = renderer.HitTest(workspace_vm, tall, 70.0f * scale, y);
+                        if (hit.region != ui::HitTestResult::SidebarWorkspaceAction || hit.sub_index != 4) {
+                            if (span.first >= 0.0f) break;
+                            continue;
+                        }
+                        if (span.first < 0.0f) span.first = y - ws_bands.front().top;
+                        span.second = y - ws_bands.front().top;
+                    }
+                    return span;
+                };
+                const auto at100 = button_span(100);
+                const auto at112 = button_span(112);
+                ui::typography::SetUiFontScale(100);
+                // 100 DIP had room to spare, so the third line moves the button
+                // about 10 DIP, not a whole line; its size stays.
+                Check(at100.first > 0.0f && at112.first > 0.0f &&
+                          at112.first - at100.first >= 8.0f * scale &&
+                          std::abs((at112.second - at112.first) - (at100.second - at100.first)) <= 2.0f * scale,
+                      L"sidebar workspace card: at 112% the hint's third line pushes 保存当前分栏 down, same size");
             }
         }
     }
@@ -9098,6 +9136,58 @@ void TestSessionLayoutTabs() {
 }
 
 // Settings > 快捷键: the keymap table, prefs lines, translation and checks.
+// 设置 pages (the store among them) scroll as the file list does: a wheel notch eases to
+// its place, notches add up, a reversed wheel drops the travel still queued, animations
+// off land at once, and a jump (a search hit) or another page stops the easing.
+void TestSettingsSmoothScroll() {
+    SettingsController c;
+    const float maximum = 2000.0f;
+    const auto settle = [&c](int& frames) {
+        frames = 0;
+        float last = c.scroll();
+        bool monotonic = true;
+        while (c.scroll_animating() && frames < 300) {
+            Sleep(8);
+            c.StepScroll();
+            monotonic &= c.scroll() >= last - 0.001f;
+            last = c.scroll();
+            ++frames;
+        }
+        return monotonic;
+    };
+    int frames = 0;
+    c.SetScroll(0.0f, maximum);
+    c.ScrollTowardBy(-120.0f, 1.0f, maximum, true);  // one notch down
+    const bool started_moving = c.scroll_animating() && c.scroll() < 1.0f;
+    const bool monotonic = settle(frames);
+    Check(started_moving && monotonic && std::abs(c.scroll() - 48.0f) < 0.01f && frames > 2 && frames < 150,
+          L"settings scroll: a wheel notch eases 48 DIP over several frames and lands exactly");
+    c.ScrollTowardBy(-120.0f, 1.0f, maximum, true);
+    c.ScrollTowardBy(-120.0f, 1.0f, maximum, true);
+    settle(frames);
+    Check(std::abs(c.scroll() - 144.0f) < 0.01f, L"settings scroll: quick notches add up");
+    c.ScrollTowardBy(-120.0f, 1.0f, maximum, true);
+    Sleep(8);
+    c.StepScroll();
+    const float turned_at = c.scroll();
+    c.ScrollTowardBy(120.0f, 1.0f, maximum, true);  // the wheel turns back mid-way
+    settle(frames);
+    Check(std::abs(c.scroll() - (turned_at - 48.0f)) < 0.01f, L"settings scroll: a reversed wheel drops the travel still queued the other way");
+    const float before = c.scroll();
+    c.ScrollTowardBy(-120.0f, 1.0f, maximum, false);
+    Check(!c.scroll_animating() && std::abs(c.scroll() - (before + 48.0f)) < 0.01f, L"settings scroll: with animations off a notch lands at once");
+    c.SetScroll(1990.0f, maximum);
+    c.ScrollTowardBy(-120.0f, 1.0f, maximum, true);
+    settle(frames);
+    Check(std::abs(c.scroll() - maximum) < 0.01f, L"settings scroll: easing stops at the end of the page");
+    c.ScrollTowardBy(240.0f, 1.0f, maximum, true);
+    c.SetScroll(10.0f, maximum);
+    Check(!c.scroll_animating() && std::abs(c.scroll() - 10.0f) < 0.01f, L"settings scroll: a jump wins over the wheel's easing");
+    c.ScrollTowardBy(-240.0f, 1.0f, maximum, true);
+    c.SelectPage(c.page() == 3 ? 4 : 3);
+    Check(!c.scroll_animating(), L"settings scroll: another page does not inherit the wheel's easing");
+}
+
 void TestKeymap() {
     namespace k = pulse::app;
     using k::KeyChord;
@@ -10180,6 +10270,66 @@ void TestDetailsPreviewInteraction() {
             es_state->renderer.SetFavoritesBar(es_prefs.favorites_bar && !es_state->renderer.Embedded());
             ApplySettingsEffects(*es_state, app::SettingsEffect::LayoutMetrics);
         }
+        // 1.0.63 profile keys: column_view turns this window's folders into
+        // columns (absent leaves them, false turns them off), ui_font_scale
+        // snaps to 界面字号's four sizes; both export and are named as changes.
+        {
+            const app::AppPrefs saved_prefs = es_prefs;
+            const bool saved_columns = WindowColumnLayout(*es_state);
+            SetWindowColumnLayout(*es_state, false);
+            es_prefs.ui_font_scale = 100;
+            const std::wstring head = L"{\"pulseUiProfile\": 1, \"base\": \"" + es_prefs.ui_mode + L"\"";
+            const std::wstring on = head + L", \"column_view\": true, \"ui_font_scale\": 110}";
+            const auto names = UiProfileChangeNames(*es_state, on);
+            const auto named = [&names](l10n::StringId id) {
+                return std::find(names.begin(), names.end(), l10n::Get(id)) != names.end();
+            };
+            const bool listed = named(l10n::StringId::ColumnLayout) && named(l10n::StringId::SettingsUiFontSize);
+            ApplyUiProfile(*es_state, on);
+            const bool applied = WindowColumnLayout(*es_state) && es_prefs.ui_font_scale == 112 &&
+                                 UiProfileChangeCount(*es_state, on) == 0;
+            const std::wstring exported = BuildUiProfile(*es_state);
+            const bool exports = exported.find(L"\"column_view\": true") != std::wstring::npos &&
+                                 exported.find(L"\"ui_font_scale\": 112") != std::wstring::npos;
+            ApplyUiProfile(*es_state, head + L"}");
+            const bool kept = WindowColumnLayout(*es_state) && es_prefs.ui_font_scale == 112;
+            ApplyUiProfile(*es_state, head + L", \"column_view\": false}");
+            const bool off = !WindowColumnLayout(*es_state);
+            Check(listed && applied && exports && kept && off,
+                  L"layout profile: column_view and ui_font_scale apply, export and are named; absent keys keep them");
+            SetWindowColumnLayout(*es_state, saved_columns);
+            es_prefs = saved_prefs;
+            ApplySettingsEffects(*es_state, app::SettingsEffect::UiFontSize | app::SettingsEffect::LayoutMetrics);
+        }
+        // 界面 flyout › 隐藏的区块: a theme pack's layout that hides 标签页 and 状态栏
+        // offers both there (a collapsed 命令栏 keeps its 位置 row instead), and a
+        // real click on a chip puts that part back and drops its chip.
+        {
+            const app::AppPrefs saved_prefs = es_prefs;
+            es_prefs.ui_show_tabs = false;
+            es_prefs.ui_status_bar = false;
+            es_prefs.ui_command_mode = 2;
+            ToggleLayoutPanel(*es_state);
+            ui::LayoutPanel* fly = es_state->layoutPanel.get();
+            const bool open = fly && fly->IsOpen();
+            const auto tabs = open ? fly->HiddenPartPoint(ui::LayoutPart::Tabs) : std::nullopt;
+            const bool offered = tabs && fly->HiddenPartPoint(ui::LayoutPart::StatusBar) &&
+                                 !fly->HiddenPartPoint(ui::LayoutPart::Commands);
+            bool clicked = false;
+            if (offered) {
+                const LPARAM at = MAKELPARAM(tabs->x, tabs->y);
+                SendMessageW(fly->Window(), WM_MOUSEMOVE, 0, at);
+                SendMessageW(fly->Window(), WM_LBUTTONDOWN, MK_LBUTTON, at);
+                SendMessageW(fly->Window(), WM_LBUTTONUP, 0, at);
+                clicked = es_prefs.ui_show_tabs && !es_prefs.ui_status_bar && fly->IsOpen() &&
+                          !fly->HiddenPartPoint(ui::LayoutPart::Tabs) && fly->HiddenPartPoint(ui::LayoutPart::StatusBar);
+            }
+            Check(open && offered && clicked,
+                  L"layout flyout: hidden 标签页 / 状态栏 are offered (not 命令栏), a click on 标签页 puts it back");
+            if (fly) fly->Hide();
+            es_prefs = saved_prefs;
+            ApplySettingsEffects(*es_state, app::SettingsEffect::LayoutMetrics);
+        }
         // 主题包: the template lists every token of both looks and passes the
         // host's parser; an active palette recolors MakeTheme for its own look
         // only, sets the accent, and is what a new template starts from.
@@ -10306,6 +10456,43 @@ void TestDetailsPreviewInteraction() {
                 es_prefs = saved_tones;
                 Check(pack_tones && painted && own && cleared,
                       L"theme pack: icons.tones colour the command categories, and 组合 › 命令图标 can pick Pulse's own");
+            }
+            // contributes.statusItems: up to two declared items parse; ui_status_items places
+            // extension items by "ext:<id>", hides one with "-ext:<id>", and keeps them through
+            // normalising and the 状态栏 menu toggles.
+            {
+                std::wstring declared_json = BuildThemeTemplateManifest(L"user.status-test", L"S", 0x123456);
+                const size_t contributes_at = declared_json.find(L"\"contributes\"");
+                const size_t brace = contributes_at == std::wstring::npos ? contributes_at : declared_json.find(L'{', contributes_at);
+                std::wstring too_many = declared_json;
+                if (brace != std::wstring::npos) {
+                    declared_json.insert(brace + 1, LR"("statusItems":[{"id":"git.ahead","text":{"zh":"待推送","en":"To push"},"icon":"git"},{"id":"words","text":"Words"}],)");
+                    too_many.insert(brace + 1, LR"("statusItems":[{"id":"a","text":"A"},{"id":"b","text":"B"},{"id":"c","text":"C"}],)");
+                }
+                const auto declared = extensions::ParseManifest(pulse::json::Utf8(declared_json));
+                const bool parsed_items = declared && declared.manifest->status_items.size() == 2 &&
+                    declared.manifest->status_items[0].id == "git.ahead" && declared.manifest->status_items[0].text.en == "To push" &&
+                    declared.manifest->status_items[0].icon == "git" && declared.manifest->status_items[1].id == "words";
+                const bool rejected = !extensions::ParseManifest(pulse::json::Utf8(too_many));
+                const auto tokens = app::ExtensionStatusTokens(L"count,sel,git,ext:git.ahead,-ext:words,ext:bad id,ext:git.ahead,undo,-ai");
+                const bool tokens_ok = tokens.size() == 2 && tokens[0].id == L"git.ahead" && !tokens[0].hidden &&
+                                       tokens[1].id == L"words" && tokens[1].hidden;
+                const std::wstring normalized = app::NormalizeStatusItems(L"count,ext:words,-ai,-ext:git.ahead");
+                const bool kept = normalized.find(L",ext:words,-ext:git.ahead") != std::wstring::npos &&
+                    app::StatusItemsHiddenMask(normalized) == app::StatusItemsHiddenMask(L"count,-ai");
+                const std::wstring toggled = app::WithStatusItemsHidden(normalized, app::StatusItemsHiddenMask(normalized) ^ 1u);
+                const bool toggle_kept = toggled.find(L",ext:words,-ext:git.ahead") != std::wstring::npos &&
+                    app::StatusItemsHiddenMask(toggled) != app::StatusItemsHiddenMask(normalized);
+                std::vector<extensions::statusbar::View> views(3);
+                views[0].id = "other";
+                views[1].id = "git.ahead";
+                views[2].id = "words";
+                const auto ordered = OrderExtensionStatusItems(views, L"count,ext:words,ext:git.ahead,-ext:other");
+                const auto unlisted = OrderExtensionStatusItems(views, L"count,ext:words");
+                const bool order_ok = ordered.size() == 2 && ordered[0].id == "words" && ordered[1].id == "git.ahead" &&
+                    unlisted.size() == 3 && unlisted[0].id == "words" && unlisted[1].id == "other";
+                Check(parsed_items && rejected && tokens_ok && kept && toggle_kept && order_ok,
+                      L"extension status items: statusItems parse (max 2), and ext:<id> orders, hides and survives normalising");
             }
             // iconTheme: choosing the pack switches to its file icons, leaving it drops them,
             // icons picked in 组合 since then stay. Needs --extension-dev bench_data/theme_icon_pack.
@@ -10566,6 +10753,8 @@ void TestDetailsPreviewInteraction() {
               sf_column.top >= sf_bar.bottom &&
               sf_column.left >= sf_sb.right,
             L"sidebar full height: on the left it starts under the title bar and the rows begin at its edge");
+        Check(sf_renderer.BrandAligned() && std::abs(sf_renderer.TitleBrandWidth(sf_vm, sf_w) - sf_sb.right) < 0.5f,
+            L"sidebar full height: its column runs through the title bar, the brand as wide as the sidebar");
         const float sf_nav_x = (sf_lay.navigation[0].left + sf_lay.navigation[0].right) * 0.5f;
         const float sf_nav_y = (sf_lay.navigation[0].top + sf_lay.navigation[0].bottom) * 0.5f;
         const auto sf_nav_hit = sf_renderer.HitTest(sf_vm, sf_window, sf_nav_x, sf_nav_y).region;
@@ -10581,6 +10770,7 @@ void TestDetailsPreviewInteraction() {
         const auto sf_rbar = sf_renderer.ToolbarRect(sf_w);
         const auto sf_band = sf_renderer.CommandToolbarRect(sf_w);
         const auto sf_rlay = sf_renderer.ToolbarLayoutAt(sf_w, sf_renderer.NewButtonWidthPx(false));
+        Check(!sf_renderer.BrandAligned(), L"sidebar full height: a right sidebar leaves the title brand its own width");
         Check(sf_rsb.right == sf_w && sf_rsb.top < sf_title + 20.0f && sf_rbar.left == 0.0f &&
               std::abs(sf_rbar.right - sf_rsb.left) < 0.5f && sf_rlay.search.right <= sf_rsb.left &&
               std::abs(sf_band.right - sf_rsb.left) < 0.5f && sf_rsb.bottom > sf_band.top &&
@@ -10640,6 +10830,23 @@ void TestDetailsPreviewInteraction() {
             sz_ends = agree && lo == ui::kUiMetricMin[k] && hi == ui::kUiMetricMax[k];
         }
         Check(sz_ends, L"sizes: the three sliders sit in order and run from their minimum to their maximum");
+        // Drag id 9 is the search box width; the glass sliders used to share it,
+        // so dragging the width rewrote the window glass opacity instead.
+        AppPrefs sz_prefs;
+        sz_prefs.persist = false;
+        ContextMenuPrefs sz_context;
+        sz_context.persist = false;
+        pulse::index::IndexClient sz_index;
+        pulse::index::NetworkAgentClient sz_network;
+        SettingsController sz_settings;
+        sz_settings.BindUi(sz_prefs, sz_context, sz_index, sz_network, {});
+        const int sz_opacity = sz_prefs.window_glass.opacity;
+        const int sz_search = ui::SnapUiMetric(2, 300);
+        sz_settings.BeginSlider(9);
+        sz_settings.SliderValue(9, 300);
+        Check(sz_prefs.ui_search_width == sz_search && sz_prefs.window_glass.opacity == sz_opacity &&
+                  ui::kGlassSliderDrag > 9,
+              L"sizes: dragging the search box width sets the width and leaves the window glass alone");
     }
 
     // A right-hand sidebar folded into its rail keeps its cells at the window's
@@ -10844,6 +11051,13 @@ int RunSelfTest1B2() {
         wcscmp(test_case, L"keymap") == 0) {
         TestKeymap();
         LogLine(L"\n== keymap: %d passed, %d failed ==\n", g_pass, g_fail);
+        if (g_log) { fclose(g_log); g_log = nullptr; }
+        return g_fail ? 1 : 0;
+    }
+    if (GetEnvironmentVariableW(L"PULSE_SELFTEST_CASE", test_case, ARRAYSIZE(test_case)) &&
+        wcscmp(test_case, L"settings-scroll") == 0) {
+        TestSettingsSmoothScroll();
+        LogLine(L"\n== settings-scroll: %d passed, %d failed ==\n", g_pass, g_fail);
         if (g_log) { fclose(g_log); g_log = nullptr; }
         return g_fail ? 1 : 0;
     }
@@ -11200,6 +11414,7 @@ int RunSelfTest1B2() {
     TestSessionLayoutTabs();
     TestTabShortcuts();
     TestKeymap();
+    TestSettingsSmoothScroll();
     TestStagingTrayDeletion();
     TestStagingTraySession();
     TestLayoutOwnedTabs();

@@ -8,6 +8,11 @@
 #include <string>
 #include <vector>
 
+bool VerifyDeliveryRegistryMigration(const std::wstring&, const std::wstring&, const std::wstring&,
+    const std::vector<pulse::dialog_auto::InstalledDialogDll>&);
+bool VerifyDesktopDeliveryMigration(const std::wstring&, const std::wstring&, const std::wstring&,
+    const std::vector<pulse::dialog_auto::InstalledDialogDll>&);
+
 namespace {
 namespace fs = std::filesystem;
 using namespace pulse::dialog_auto;
@@ -42,6 +47,13 @@ struct Fake {
             if (fail_enable) return fail_enable;
             if (s.enabled || _wcsicmp(s.dll_path.c_str(), old_path.c_str()) != 0) return DWORD{ERROR_ALREADY_EXISTS};
             s.enabled = true; s.dll_path = p; return DWORD{0};
+        };
+        api.rebind_active = [this, disable = api.disable_for, enable = api.enable_if_disabled_for](
+            Architecture arch, const std::wstring& old_path, const std::wstring& stub) {
+            const auto& state = states[Index(arch)];
+            if (!state.enabled || state.conflict || state.dll_path != old_path) return DWORD{ERROR_REVISION_MISMATCH};
+            if (const DWORD error = disable(arch, old_path)) return error;
+            return enable(arch, old_path, stub);
         };
         return api;
     }
@@ -80,6 +92,10 @@ int wmain(int argc, wchar_t** argv) try {
         Check(!moved.error && moved.rebound == 2 && fake.states[0].enabled && fake.states[1].enabled &&
             fake.states[0].dll_path == stubs[0].dll_path && fake.states[1].dll_path == stubs[1].dll_path,
             "both enabled archived deliveries migrate to protected same-architecture stubs");
+        Check(VerifyDeliveryRegistryMigration(root.wstring(), original[0].dll_path, original[1].dll_path, stubs),
+            "production journal and CLSID code rebinds both isolated registry views and repeats without writes");
+        Check(VerifyDesktopDeliveryMigration(root.wstring(), original[0].dll_path, original[1].dll_path, stubs),
+            "desktop HKCU cutover validates installed root, moves both views, skips foreign orphan and opted-out journal");
         fake.states = original; fake.calls.clear();
         const auto untrusted = RebindStaleRegistration(root.wstring(), {current[0]}, fake.Api());
         Check(!untrusted.rebound && fake.calls.empty(), "delivery migration declines non-stub destination");
@@ -90,10 +106,10 @@ int wmain(int argc, wchar_t** argv) try {
             "failed delivery cutover never re-enables a user-writable server");
         fake.states = original; fake.calls.clear();
         auto racer = fake.Api();
-        unsigned reads = 0;
-        racer.inspect = [&](Architecture a) {
-            if (++reads == 2) fake.states[Index(a)].enabled = false;
-            return fake.states[Index(a)];
+        racer.rebind_active = [&, move = racer.rebind_active](Architecture a, const std::wstring& old_path,
+            const std::wstring& stub) {
+            fake.states[Index(a)].enabled = false;
+            return move(a, old_path, stub);
         };
         const auto raced = RebindStaleRegistration(root.wstring(), {stubs[0]}, racer);
         Check(raced.error == ERROR_REVISION_MISMATCH && !fake.states[0].enabled && fake.calls.empty(),

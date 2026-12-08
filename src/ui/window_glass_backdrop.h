@@ -15,1398 +15,890 @@
 #include <cmath>
 #include <cstdint>
 #include <span>
-#include <vector>
 
 namespace pulse::ui {
 
-// Stable functional zone identifiers for temporal smoothing and hysteresis
-// across frames (keyed by logical UI zone rather than screen RECT so 1px
-// window moves never reset adaptive ink polarity).
 enum class GlassZoneId : int {
-    Shell = 0,
-    TitleTabBar = 1,
-    Toolbar = 2,
-    FavoritesBar = 3,
-    SidebarCard = 4,
-    PaneHeader = 5,
-    FilePane = 6,
-    DetailsPanel = 7,
-    StatusBar = 8,
-    SettingsPage = 9,
-    FloatingPill = 10,
-    PaneHeader2 = 11,
-    FilePane2 = 12,
-    CustomBase = 16,
+    Shell = 0, TitleTabBar = 1, Toolbar = 2, FavoritesBar = 3, SidebarCard = 4,
+    PaneHeader = 5, FilePane = 6, DetailsPanel = 7, StatusBar = 8, SettingsPage = 9,
+    FloatingPill = 10, PaneHeader2 = 11, FilePane2 = 12, CustomBase = 16,
 };
 
-// Adaptive optical & readability metrics for any client-space glass zone.
-// Produced by WindowGlassLumaGrid::SampleZone / SampleZonePx for BOTH live
-// captured underlays and static wallpaper glass, with coherent fallback when
-// `valid == false` (WUC HostBackdrop fallback).
+inline D2D1_COLOR_F VeilBlend(float bg, float a, D2D1_COLOR_F v) noexcept {
+    return {std::clamp(bg * (1.f - a) + v.r * a, 0.f, 1.f), std::clamp(bg * (1.f - a) + v.g * a, 0.f, 1.f),
+            std::clamp(bg * (1.f - a) + v.b * a, 0.f, 1.f), 1.f};
+}
 struct GlassBackdropZoneMetrics {
-    float mean_luma = 0.5f;              // Smoothed Rec.709 perceptual luma [0..1]
-    float p10_luma = 0.5f;               // Dark 10th percentile luma [0..1]
-    float p90_luma = 0.5f;               // Bright 90th percentile luma [0..1]
-    float spread = 0.0f;                 // p90_luma - p10_luma [0..1]
-    float dark_t = 0.0f;                 // Smooth glass polarity [0=light porcelain .. 1=dark smoked obsidian]
-    float recommended_veil_alpha = 0.36f;// WCAG >= 4.5:1 solved glass veil alpha for this zone
-    bool light_ink = false;              // True => light text/icons on dark glass; False => dark text/icons on light glass
-    bool mixed = false;                  // True when spread > 0.28 (split dark/bright backdrop)
-    bool valid = false;                  // True when backed by real frost_bmp samples
-
-    // Glass veil tint RGB coupled to dark_t, carrying recommended_veil_alpha in .a.
-    // Light polarity uses radiant ice-porcelain (0.985, 0.992, 1.000) to stay luminous
-    // over mixed dark+light backdrops instead of turning muddy slate gray.
-    // A theme pack's glass tint (window_glass_tint.h) moves both ends.
+    float mean_luma = 0.5f, p10_luma = 0.5f, p90_luma = 0.5f, spread = 0.0f, dark_t = 0.0f, recommended_veil_alpha = 0.36f;
+    bool light_ink = false, mixed = false, valid = false;
     D2D1_COLOR_F VeilTintColor() const noexcept {
-        return TintGlassBlend(D2D1::ColorF(0.985f, 0.992f, 1.000f), D2D1::ColorF(0.078f, 0.090f, 0.122f),
-                              dark_t, std::clamp(recommended_veil_alpha, 0.0f, 1.0f));
+        return TintGlassBlend({0.985f, 0.992f, 1.f, 1.f}, {0.078f, 0.090f, 0.122f, 1.f}, dark_t, std::clamp(recommended_veil_alpha, 0.f, 1.f));
     }
-
-    // Approximate composited background color behind text for ClearType / LumaText
-    // subpixel blending so dark-on-light and light-on-dark glass text stays fringe-free.
     D2D1_COLOR_F EffectiveTextBackdrop() const noexcept {
-        const float bg_l = std::clamp(mean_luma, 0.0f, 1.0f);
-        const float a = std::clamp(recommended_veil_alpha, 0.0f, 1.0f);
-        const D2D1_COLOR_F veil = VeilTintColor();
-        const float vr = veil.r, vg = veil.g, vb = veil.b;
-        return D2D1::ColorF(
-            std::clamp(bg_l * (1.0f - a) + vr * a, 0.0f, 1.0f),
-            std::clamp(bg_l * (1.0f - a) + vg * a, 0.0f, 1.0f),
-            std::clamp(bg_l * (1.0f - a) + vb * a, 0.0f, 1.0f),
-            1.0f);
+        return VeilBlend(std::clamp(mean_luma, 0.f, 1.f), std::clamp(recommended_veil_alpha, 0.f, 1.f), VeilTintColor());
     }
 };
+using WindowGlassMetrics = GlassBackdropZoneMetrics;
 
-// Preset/frost-aware optical veil & extra-blur ranges so the default Clear preset
-// (preset == 5, "清透水滴") is genuinely ultra-clear crystal Liquid Glass while
-// Balanced (1), Frosted Velvet (3), and custom frost sliders step up progressively.
-struct GlassVeilRange {
-    float min_veil = 0.08f;
-    float max_veil = 0.26f;
-    float extra_blur_dip = 0.0f;
+// Symmetric WCAG 2.1 linear-luminance hysteresis band centered at the equal-contrast
+// crossover Y* = sqrt(1.05 * 0.05269) - 0.05 = 0.1852 (sRGB [0.443, 0.490]).
+inline constexpr float kGlassPolarityDarkThreshold = 0.165f;
+inline constexpr float kGlassPolarityLightThreshold = 0.205f;
+
+struct ExternalLumaResult {
+    bool any_changed = false;
+    bool polarity_flipped = false;
 };
 
-// Normalized optical frost tier in [0.0 = Ultra-Clear Crystal .. 1.0 = Deep Velvet Frosted].
+struct GlassVeilRange { float min_veil = 0.08f, max_veil = 0.26f, extra_blur_dip = 0.0f; };
+
+namespace detail {
+inline int GlassPresetSlot(int preset) noexcept {
+    return preset == 1 ? 1 : preset == 3 ? 2 : preset == 2 ? 3 : 0; // 0=Clear(5), 1=Bal(1), 2=Frost(3), 3=Prism(2)
+}
+inline GlassVeilRange GlassLayerVeilRange(int layer, const WindowGlassSettings& settings) noexcept {
+    auto s = settings; s.Normalize();
+    static constexpr GlassVeilRange kPreset[3][4] = {
+        {{0.08f, 0.26f, 0.0f}, {0.18f, 0.38f, 0.0f},  {0.28f, 0.50f, 0.0f},  {0.06f, 0.24f, 0.0f}},
+        {{0.16f, 0.44f, 0.0f}, {0.28f, 0.58f, 11.9f}, {0.38f, 0.70f, 12.3f}, {0.14f, 0.40f, 0.0f}},
+        {{0.16f, 0.42f, 0.0f}, {0.32f, 0.60f, 13.9f}, {0.46f, 0.74f, 15.1f}, {0.14f, 0.40f, 0.0f}},
+    };
+    if (!s.custom) return kPreset[layer][GlassPresetSlot(s.preset)];
+    static constexpr float kCustom[3][5] = {
+        {0.07f, 0.22f, 0.24f, 0.28f, 0.0f}, {0.14f, 0.26f, 0.42f, 0.30f, 5.4f}, {0.14f, 0.34f, 0.40f, 0.36f, 8.0f}};
+    const float f = std::clamp(s.frost / 100.0f, 0.0f, 1.0f);
+    const float ef = (s.frost <= 4) ? 0.0f : static_cast<float>(s.frost - 4) / 96.0f;
+    const auto& c = kCustom[layer];
+    return {c[0] + c[1] * f, c[2] + c[3] * f, c[4] * ef};
+}
+inline desktop::render::text_contrast::Srgb UnpremulPbgraPixel(uint32_t px) noexcept {
+    namespace tc = desktop::render::text_contrast;
+    const float b = (px & 255u) / 255.0f;
+    const float g = ((px >> 8) & 255u) / 255.0f;
+    const float r = ((px >> 16) & 255u) / 255.0f;
+    const float a = ((px >> 24) & 255u) / 255.0f;
+    if (a > 0.01f && a < 0.999f) {
+        return {tc::Unit(r / a), tc::Unit(g / a), tc::Unit(b / a)};
+    }
+    return {r, g, b};
+}
+inline GlassBackdropZoneMetrics SolvePopupBandFromSamples(
+    const desktop::render::text_contrast::Samples& samples,
+    std::array<float, desktop::render::text_contrast::kMaxSamples>& lumas,
+    std::array<float, desktop::render::text_contrast::kMaxSamples>& lins,
+    size_t n, double lsum, double ysum, float min_l, float max_l,
+    bool dark_mode, bool use_prev, bool prev_light,
+    const WindowGlassSettings& settings) noexcept {
+    namespace tc = desktop::render::text_contrast;
+    WindowGlassSettings eff = settings;
+    eff.Normalize();
+    const auto r = GlassLayerVeilRange(1, eff);
+    const float op = std::clamp(eff.opacity, 0, 100) / 100.0f;
+    const bool clear = !eff.custom && (eff.preset == 5 || eff.preset == 2);
+    const float hop = (op > 0.60f) ? ((op - 0.60f) / 0.40f) : 0.0f;
+    const float os = (op <= 0.60f) ? (0.40f + 0.60f * (op / 0.60f)) : (1.0f + (clear ? 0.50f : 0.36f) * hop);
+    const float lm_lo = clear ? 0.45f : 0.68f;
+    const float lm = (op < 0.60f) ? (lm_lo + (1.0f - lm_lo) * (op / 0.60f)) : 1.0f;
+    const float eff_max = clear ? std::clamp(r.max_veil * (op < 0.60f ? lm : (1.f + 0.25f * hop)), 0.08f, 0.56f)
+                                : std::clamp(r.max_veil * lm + hop * 0.38f, 0.08f, 0.88f);
+    const float eff_min = std::clamp(r.min_veil * os + (clear ? 0.f : hop * 0.30f), 0.03f, eff_max);
+    if (n == 0) {
+        const float l = dark_mode ? 0.14f : 0.88f;
+        return {l, l, l, 0.f, dark_mode ? 1.f : 0.f,
+                std::clamp(eff_min + (eff_max - eff_min) * (dark_mode ? 0.35f : 0.42f), eff_min, eff_max),
+                dark_mode, false, false};
+    }
+    const ptrdiff_t pn = ptrdiff_t(n);
+    auto kth = [&](auto& arr, ptrdiff_t lo_i, int pct) {
+        const ptrdiff_t k = (pn > 1) ? ((pn - 1) * pct) / 100 : 0;
+        std::nth_element(arr.begin() + lo_i, arr.begin() + k, arr.begin() + pn);
+        return std::pair{k, arr[size_t(k)]};
+    };
+    const auto [i10, p10] = kth(lumas, 0, 10);
+    const auto [i90, p90] = kth(lumas, i10, 90); (void)i90;
+    const auto [i50, med] = kth(lins, 0, 50); (void)i50;
+    const float mean_l = float(lsum / double(n));
+    const float eff_lin = 0.55f * med + 0.45f * float(ysum / double(n));
+    const float spread = std::max(0.0f, p90 - p10);
+    const bool mixed = spread > 0.28f;
+    const bool light_ink = tc::ResolveHysteresisLightInk(
+        eff_lin, use_prev, prev_light, dark_mode,
+        kGlassPolarityDarkThreshold, kGlassPolarityLightThreshold);
+    const float pol_min = (clear && light_ink) ? std::clamp(eff_min * 1.45f, eff_min, eff_max) : eff_min;
+    const D2D1_COLOR_F vc = TintGlass(
+        light_ink ? D2D1_COLOR_F{0.078f, 0.090f, 0.122f, 1.f} : D2D1_COLOR_F{0.985f, 0.992f, 1.f, 1.f},
+        light_ink);
+    const tc::Srgb vrgb{vc.r, vc.g, vc.b};
+    const uint32_t ink = light_ink ? 0xF5F6F8FCu : 0xF011151Cu;
+    const float fb = std::clamp(std::max(pol_min, 0.50f), pol_min, eff_max);
+    float solved = tc::SolveGlassVeilAlpha(samples, vrgb, ink, 1.45f, pol_min, eff_max, fb, mixed ? 5.0f : 4.6f);
+    if (mixed) {
+        const float wl = light_ink ? std::min(1.0f, max_l * 1.06f) : std::max(0.0f, min_l * 0.90f);
+        solved = std::max(solved, tc::SolveGlassVeilAlpha(tc::Fill({wl, wl, wl}), vrgb, ink, 1.0f, pol_min, eff_max, fb, 5.0f));
+    }
+    return {std::clamp(mean_l, 0.f, 1.f), std::clamp(p10, 0.f, 1.f), std::clamp(p90, 0.f, 1.f),
+            spread, light_ink ? 1.0f : 0.0f, std::clamp(solved, pol_min, eff_max),
+            light_ink, mixed, true};
+}
+} // namespace detail
+
+// Computes an 8x8 (64-bit) binary light_ink polarity mask across a side x side PBGRA grid
+// using symmetric WCAG linear-luminance hysteresis. Covers 100% of window sub-regions in O(side^2).
+inline uint64_t ComputeCoarsePolarityMask(
+    const uint32_t* pbgra, int side,
+    float lo = kGlassPolarityDarkThreshold,
+    float hi = kGlassPolarityLightThreshold,
+    uint64_t prev_mask = 0u,
+    bool has_prev = false,
+    bool fallback_light = false) noexcept {
+    if (!pbgra || side <= 0) return has_prev ? prev_mask : (fallback_light ? ~0ULL : 0ULL);
+    namespace tc = desktop::render::text_contrast;
+    uint64_t mask = 0u;
+    for (int by = 0; by < 8; ++by) {
+        const int y0 = (by * side) / 8;
+        const int y1 = std::min(side, std::max(y0 + 1, ((by + 1) * side) / 8));
+        for (int bx = 0; bx < 8; ++bx) {
+            const int x0 = (bx * side) / 8;
+            const int x1 = std::min(side, std::max(x0 + 1, ((bx + 1) * side) / 8));
+            double ysum = 0.0;
+            int n = 0;
+            for (int y = y0; y < y1; ++y) {
+                const uint32_t* row = pbgra + size_t(y) * size_t(side);
+                for (int x = x0; x < x1; ++x) {
+                    ysum += tc::RelativeLuminance(detail::UnpremulPbgraPixel(row[x]));
+                    ++n;
+                }
+            }
+            const float mean_lin = n > 0 ? float(ysum / double(n)) : (fallback_light ? 0.05f : 0.70f);
+            const unsigned bit_idx = unsigned(by * 8 + bx);
+            const bool prev_bit = ((prev_mask >> bit_idx) & 1ULL) != 0u;
+            if (tc::ResolveHysteresisLightInk(mean_lin, has_prev, prev_bit, fallback_light, lo, hi)) {
+                mask |= (1ULL << bit_idx);
+            }
+        }
+    }
+    return mask;
+}
+
+// Solves 16 vertical WCAG GlassBackdropZoneMetrics bands directly from a side x side PBGRA
+// popup backdrop sample (e.g. 16x16 or 32x32). When prev_light_mask is non-null, applies per-band
+// hysteresis (when has_prev_mask is true) and writes the updated 16-bit polarity mask back.
+inline void ComputePopupBandMetrics(
+    const uint32_t* pbgra, int side, bool dark_mode,
+    const WindowGlassSettings& settings,
+    GlassBackdropZoneMetrics out_bands[16],
+    uint16_t* prev_light_mask = nullptr,
+    bool has_prev_mask = true) noexcept {
+    namespace tc = desktop::render::text_contrast;
+    if (!out_bands) return;
+    if (!pbgra || side <= 0) {
+        tc::Samples empty{};
+        std::array<float, tc::kMaxSamples> lumas{}, lins{};
+        const auto fb = detail::SolvePopupBandFromSamples(
+            empty, lumas, lins, 0u, 0.0, 0.0, 0.5f, 0.5f, dark_mode, false, dark_mode, settings);
+        uint16_t mask = 0u;
+        for (int b = 0; b < 16; ++b) {
+            out_bands[b] = fb;
+            if (fb.light_ink) mask |= uint16_t(1u << b);
+        }
+        if (prev_light_mask) *prev_light_mask = mask;
+        return;
+    }
+    const bool use_prev = (prev_light_mask != nullptr) && has_prev_mask;
+    const uint16_t prev_mask = prev_light_mask ? *prev_light_mask : 0u;
+    uint16_t next_mask = 0u;
+    for (int b = 0; b < 16; ++b) {
+        const int y0 = std::min(side - 1, (b * side) / 16);
+        const int y1 = std::clamp(((b + 1) * side) / 16, y0 + 1, side);
+        const int rows = y1 - y0;
+        const int x_step = std::max(1, (rows * side + int(tc::kMaxSamples) - 1) / int(tc::kMaxSamples));
+        tc::Samples samples{};
+        std::array<float, tc::kMaxSamples> lumas{}, lins{};
+        double lsum = 0.0, ysum = 0.0;
+        float min_l = 1.0f, max_l = 0.0f;
+        for (int y = y0; y < y1; ++y) {
+            const uint32_t* row = pbgra + size_t(y) * size_t(side);
+            for (int x = 0; x < side && samples.count < tc::kMaxSamples; x += x_step) {
+                const tc::Srgb c = detail::UnpremulPbgraPixel(row[x]);
+                const float l = tc::PerceivedLuma(c);
+                const float lin = tc::RelativeLuminance(c);
+                samples.colors[samples.count] = c;
+                lumas[samples.count] = l;
+                lins[samples.count] = lin;
+                min_l = std::min(min_l, l);
+                max_l = std::max(max_l, l);
+                lsum += l;
+                ysum += lin;
+                ++samples.count;
+            }
+        }
+        const bool prev_bit = ((prev_mask >> b) & 1u) != 0u;
+        out_bands[b] = detail::SolvePopupBandFromSamples(
+            samples, lumas, lins, samples.count, lsum, ysum, min_l, max_l,
+            dark_mode, use_prev, prev_bit, settings);
+        if (out_bands[b].light_ink) next_mask |= uint16_t(1u << b);
+    }
+    if (prev_light_mask) *prev_light_mask = next_mask;
+}
+
 inline float WindowGlassFrostTier(const WindowGlassSettings& settings) noexcept {
-    auto s = settings;
-    s.Normalize();
-    if (s.custom) {
-        return std::clamp(static_cast<float>(s.frost) / 100.0f, 0.0f, 1.0f);
-    }
-    switch (s.preset) {
-    case 2: return 0.0f;  // Prism: crisp crystal lens
-    case 1: return 0.45f; // Balanced Tahoe
-    case 3: return 0.90f; // GoldenGateFrost (velvet frosted)
-    case 5:
-    default: return 0.0f; // Default Ultra-Clear Crystal Liquid Glass ("清透水滴")
-    }
+    auto s = settings; s.Normalize();
+    static constexpr float kTiers[4] = {0.0f, 0.45f, 0.90f, 0.0f};
+    return s.custom ? std::clamp(s.frost / 100.0f, 0.0f, 1.0f) : kTiers[detail::GlassPresetSlot(s.preset)];
 }
+inline GlassVeilRange WindowGlassShellVeilRange(const WindowGlassSettings& s) noexcept { return detail::GlassLayerVeilRange(0, s); }
+inline GlassVeilRange WindowGlassL1PanelVeilRange(const WindowGlassSettings& s) noexcept { return detail::GlassLayerVeilRange(1, s); }
+inline GlassVeilRange WindowGlassL2PaneVeilRange(const WindowGlassSettings& s) noexcept { return detail::GlassLayerVeilRange(2, s); }
 
-inline GlassVeilRange WindowGlassShellVeilRange(const WindowGlassSettings& settings) noexcept {
-    auto s = settings;
-    s.Normalize();
-    if (!s.custom) {
-        switch (s.preset) {
-        case 2: return {0.06f, 0.24f, 0.0f}; // Prism: crisp crystal clear
-        case 1: return {0.18f, 0.38f, 0.0f}; // Balanced
-        case 3: return {0.28f, 0.50f, 0.0f}; // Frosted velvet
-        case 5:
-        default: return {0.08f, 0.26f, 0.0f}; // Default Ultra-Clear Crystal
-        }
-    }
-    const float f = std::clamp(static_cast<float>(s.frost) / 100.0f, 0.0f, 1.0f);
-    return {0.07f + 0.22f * f, 0.24f + 0.28f * f, 0.0f};
-}
-
-inline GlassVeilRange WindowGlassL1PanelVeilRange(const WindowGlassSettings& settings) noexcept {
-    auto s = settings;
-    s.Normalize();
-    if (!s.custom) {
-        switch (s.preset) {
-        case 2: return {0.14f, 0.42f, 1.8f};
-        case 1: return {0.28f, 0.58f, 3.5f};
-        case 3: return {0.38f, 0.70f, 5.0f};
-        case 5:
-        default: return {0.16f, 0.44f, 2.0f};
-        }
-    }
-    const float f = std::clamp(static_cast<float>(s.frost) / 100.0f, 0.0f, 1.0f);
-    return {0.14f + 0.26f * f, 0.42f + 0.30f * f, 1.8f + 3.6f * f};
-}
-
-inline GlassVeilRange WindowGlassL2PaneVeilRange(const WindowGlassSettings& settings) noexcept {
-    auto s = settings;
-    s.Normalize();
-    if (!s.custom) {
-        switch (s.preset) {
-        case 2: return {0.14f, 0.40f, 3.0f};
-        case 1: return {0.32f, 0.60f, 5.5f};
-        case 3: return {0.46f, 0.74f, 7.8f};
-        case 5:
-        default: return {0.16f, 0.42f, 3.8f};
-        }
-    }
-    const float f = std::clamp(static_cast<float>(s.frost) / 100.0f, 0.0f, 1.0f);
-    return {0.14f + 0.34f * f, 0.40f + 0.36f * f, 3.2f + 4.8f * f};
-}
-
-// Describes an elevated L1 floating glass card or flat L2 frosted reading pane
-// rendered over the L0 full-window Liquid Glass shell.
-// Coordinate unit: rect_dip / radius_dip / extra_blur_dip are in DIPs (= client_px / dpi_scale).
-// Negative min_veil_alpha / max_veil_alpha / extra_blur_dip resolve automatically from
-// the active WindowGlassSettings preset/frost tier via ResolveGlassPanelSpec().
 struct GlassPanelSpec {
-    D2D1_RECT_F rect_dip{};        // Panel rectangle in client DIPs
-    float radius_dip = 12.0f;      // Corner radius in DIPs
-    float extra_blur_dip = -1.0f;  // Additional Gaussian frost sigma above shell baseline (<0 = auto from preset)
-    float min_veil_alpha = -1.0f;  // Floor veil alpha for WCAG contrast solver (<0 = auto from preset)
-    float max_veil_alpha = -1.0f;  // Ceiling veil alpha for WCAG contrast solver (<0 = auto from preset)
-    float bezel_scale = 1.0f;      // 1.0 = full convex Snell bezel (L1); 0.0 = distortion-free reading pane (L2)
-    bool elevated = true;          // True = L1 floating card (shadow + Fresnel rim + separation hairline); False = L2 pane
-    int zone_id = -1;              // Optional GlassZoneId for temporal smoothing (-1 = stateless)
-    bool draw_rim = true;          // Whether to render directional Fresnel specular rim / hairline
+    D2D1_RECT_F rect_dip{};
+    float radius_dip = 12.f, extra_blur_dip = -1.f, min_veil_alpha = -1.f, max_veil_alpha = -1.f, bezel_scale = 1.f;
+    bool elevated = true; int zone_id = -1; bool draw_rim = true;
+    bool operator==(const GlassPanelSpec& o) const noexcept {
+        return rect_dip.left == o.rect_dip.left && rect_dip.top == o.rect_dip.top && rect_dip.right == o.rect_dip.right &&
+               rect_dip.bottom == o.rect_dip.bottom && radius_dip == o.radius_dip && extra_blur_dip == o.extra_blur_dip &&
+               min_veil_alpha == o.min_veil_alpha && max_veil_alpha == o.max_veil_alpha && bezel_scale == o.bezel_scale &&
+               elevated == o.elevated && zone_id == o.zone_id && draw_rim == o.draw_rim;
+    }
 };
 
-inline GlassPanelSpec ResolveGlassPanelSpec(const GlassPanelSpec& spec,
-                                            const WindowGlassSettings& settings) noexcept {
-    GlassPanelSpec out = spec;
-    const GlassVeilRange r = (spec.bezel_scale <= 0.01f || !spec.elevated)
-        ? WindowGlassL2PaneVeilRange(settings)
-        : WindowGlassL1PanelVeilRange(settings);
-    if (out.min_veil_alpha < 0.0f) out.min_veil_alpha = r.min_veil;
-    if (out.max_veil_alpha < 0.0f) out.max_veil_alpha = r.max_veil;
-    if (out.extra_blur_dip < 0.0f) out.extra_blur_dip = r.extra_blur_dip;
+inline GlassPanelSpec ResolveGlassPanelSpec(GlassPanelSpec out, const WindowGlassSettings& settings) noexcept {
+    const auto r = detail::GlassLayerVeilRange((out.bezel_scale <= 0.01f || !out.elevated) ? 2 : 1, settings);
+    if (out.min_veil_alpha < 0.f) out.min_veil_alpha = r.min_veil;
+    if (out.max_veil_alpha < 0.f) out.max_veil_alpha = r.max_veil;
+    if (out.extra_blur_dip < 0.f) out.extra_blur_dip = r.extra_blur_dip;
     return out;
 }
-
-inline D2D1_RECT_F GlassRectPxToDip(const D2D1_RECT_F& rect_px, float scale) noexcept {
-    const float inv = 1.0f / std::max(0.5f, scale);
-    return D2D1::RectF(rect_px.left * inv, rect_px.top * inv, rect_px.right * inv, rect_px.bottom * inv);
+inline D2D1_RECT_F GlassRectPxToDip(const D2D1_RECT_F& r, float s) noexcept { const float i = 1.f / std::max(0.5f, s); return {r.left * i, r.top * i, r.right * i, r.bottom * i}; }
+inline D2D1_SIZE_F GlassSizePxToDip(const D2D1_RECT_F& r, float s) noexcept { const float i = 1.f / std::max(0.5f, s); return {std::max(0.f, (r.right - r.left) * i), std::max(0.f, (r.bottom - r.top) * i)}; }
+inline GlassPanelSpec MakeL1FloatingGlassPanelPx(const D2D1_RECT_F& r, float s, GlassZoneId z, float rad = 14.f, float lo = -1.f, float hi = -1.f, float eb = -1.f, float bs = 0.80f) noexcept {
+    return {GlassRectPxToDip(r, s), rad, eb, lo, hi, bs, true, int(z), true};
+}
+inline GlassPanelSpec MakeL2FrostedPanePanelPx(const D2D1_RECT_F& r, float s, GlassZoneId z = GlassZoneId::FilePane, float rad = 12.f, float lo = -1.f, float hi = -1.f, float eb = -1.f) noexcept {
+    return {GlassRectPxToDip(r, s), rad, eb, lo, hi, 0.f, false, int(z), true};
 }
 
-inline D2D1_SIZE_F GlassSizePxToDip(const D2D1_RECT_F& window_px, float scale) noexcept {
-    const float inv = 1.0f / std::max(0.5f, scale);
-    return D2D1::SizeF(std::max(0.0f, (window_px.right - window_px.left) * inv),
-                       std::max(0.0f, (window_px.bottom - window_px.top) * inv));
-}
+class GlassBrushCache {
+public:
+    enum RimSlot : size_t {
+        CardLightFlat = 0, CardLightElev = 1, CardDarkFlat = 2, CardDarkElev = 3,
+        CapsuleLightFlat = 4, CapsuleLightElev = 5, CapsuleDarkFlat = 6, CapsuleDarkElev = 7, kRimSlotCount = 8
+    };
+    void Reset() noexcept { dc_ = nullptr; solid_.Reset(); for (auto& g : rims_) g.Reset(); }
+    ID2D1SolidColorBrush* Solid(ID2D1DeviceContext* dc, const D2D1_COLOR_F& color) noexcept {
+        if (!Bind(dc)) return nullptr;
+        if (!solid_ && FAILED(dc->CreateSolidColorBrush(color, &solid_))) return nullptr;
+        solid_->SetColor(color);
+        return solid_.Get();
+    }
+    ID2D1LinearGradientBrush* Rim(ID2D1DeviceContext* dc, RimSlot slot, const D2D1_RECT_F& b,
+                                  float key_a, float mid_a, float mid2_a, float fill_a, float s1 = 0.35f, float s2 = 0.68f) noexcept {
+        if (!Bind(dc)) return nullptr;
+        auto& br = rims_[static_cast<size_t>(slot)];
+        if (!br) {
+            const D2D1_GRADIENT_STOP stops[4] = {{0, {1, 1, 1, key_a}}, {s1, {1, 1, 1, mid_a}}, {s2, {1, 1, 1, mid2_a}}, {1, {1, 1, 1, fill_a}}};
+            Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> sc;
+            if (FAILED(dc->CreateGradientStopCollection(stops, 4, &sc)) ||
+                FAILED(dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({b.left, b.top}, {b.right, b.bottom}), sc.Get(), &br)))
+                return nullptr;
+        } else {
+            br->SetStartPoint({b.left, b.top}); br->SetEndPoint({b.right, b.bottom});
+        }
+        return br.Get();
+    }
+private:
+    bool Bind(ID2D1DeviceContext* dc) noexcept { if (!dc) return false; if (dc_ != dc) { Reset(); dc_ = dc; } return true; }
+    ID2D1DeviceContext* dc_ = nullptr;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> solid_;
+    std::array<Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush>, kRimSlotCount> rims_{};
+};
 
-// Convenience builder for an L1 floating glass card (Details, elevated chrome)
-// from MainRenderer's client physical-pixel rectangle.
-// Leaving min_veil / max_veil / extra_blur_dip < 0 automatically tracks the active preset/frost.
-inline GlassPanelSpec MakeL1FloatingGlassPanelPx(const D2D1_RECT_F& rect_px,
-                                                 float scale,
-                                                 GlassZoneId zone,
-                                                 float radius_dip = 14.0f,
-                                                 float min_veil = -1.0f,
-                                                 float max_veil = -1.0f,
-                                                 float extra_blur_dip = -1.0f,
-                                                 float bezel_scale = 0.80f) noexcept {
-    GlassPanelSpec spec{};
-    spec.rect_dip = GlassRectPxToDip(rect_px, scale);
-    spec.radius_dip = radius_dip;
-    spec.extra_blur_dip = extra_blur_dip;
-    spec.min_veil_alpha = min_veil;
-    spec.max_veil_alpha = max_veil;
-    spec.bezel_scale = bezel_scale;
-    spec.elevated = true;
-    spec.zone_id = static_cast<int>(zone);
-    spec.draw_rim = true;
-    return spec;
-}
+namespace detail { inline thread_local GlassBrushCache* active_glass_brush_cache = nullptr; }
 
-// Convenience builder for an L2 crystal/frosted glass reading pane (File Pane, Settings page)
-// with zero interior lens distortion and preset-adaptive clarity (ultra-clear on default preset 5).
-inline GlassPanelSpec MakeL2FrostedPanePanelPx(const D2D1_RECT_F& rect_px,
-                                               float scale,
-                                               GlassZoneId zone = GlassZoneId::FilePane,
-                                               float radius_dip = 12.0f,
-                                               float min_veil = -1.0f,
-                                               float max_veil = -1.0f,
-                                               float extra_blur_dip = -1.0f) noexcept {
-    GlassPanelSpec spec{};
-    spec.rect_dip = GlassRectPxToDip(rect_px, scale);
-    spec.radius_dip = radius_dip;
-    spec.extra_blur_dip = extra_blur_dip;
-    spec.min_veil_alpha = min_veil;
-    spec.max_veil_alpha = max_veil;
-    spec.bezel_scale = 0.0f;
-    spec.elevated = false;
-    spec.zone_id = static_cast<int>(zone);
-    spec.draw_rim = true;
-    return spec;
-}
+struct ScopedGlassBrushCache {
+    GlassBrushCache* prev = nullptr;
+    explicit ScopedGlassBrushCache(GlassBrushCache* c) noexcept : prev(detail::active_glass_brush_cache) { detail::active_glass_brush_cache = c; }
+    ~ScopedGlassBrushCache() noexcept { detail::active_glass_brush_cache = prev; }
+    ScopedGlassBrushCache(const ScopedGlassBrushCache&) = delete;
+    ScopedGlassBrushCache& operator=(const ScopedGlassBrushCache&) = delete;
+};
+inline GlassBrushCache* ActiveGlassBrushCache(GlassBrushCache* c = nullptr) noexcept { return c ? c : detail::active_glass_brush_cache; }
 
-// 16x16 smoothed perceptual Rec.709 luminance & RGB grid populated from the
-// blurred 1/4-res frost_bmp (shared by BOTH live WindowUnderlaySource and static
-// WindowGlassPlate). Provides per-zone hysteresis, temporal smoothing, polarity
-// coupling, and WCAG >= 4.5:1 veil alpha solving via text_contrast::SolveGlassVeilAlpha.
 class WindowGlassLumaGrid {
 public:
-    static constexpr size_t kGridSide = desktop::render::text_contrast::kGridSide; // 16
-    static constexpr size_t kCellCount = kGridSide * kGridSide;                    // 256
-    static constexpr size_t kMaxTrackedZones = 64;
+    static constexpr size_t kGridSide = 32;
+    static constexpr size_t kGridPixels = kGridSide * kGridSide;
+    static constexpr size_t kCellCount = kGridPixels;
+    static constexpr size_t kMaxTrackedZones = 256;
     static constexpr size_t kMaxPanelVeils = 16;
 
-    void BeginFrame(uint64_t now_ms, int opacity_percent = 60, bool dragging = false) noexcept {
-        frame_tick_ms_ = now_ms ? now_ms : GetTickCount64();
-        opacity_percent_ = std::clamp(opacity_percent, 0, 100);
-        settings_.opacity = opacity_percent_;
-        dragging_ = dragging;
-        ClearShellVeil();
+    void BeginFrame(uint64_t now_ms, int op = 60, bool drag = false) noexcept {
+        ++frame_seq_; frame_tick_ms_ = now_ms ? now_ms : GetTickCount64(); SetOpacityPercent(op); dragging_ = drag; ClearShellVeil();
     }
-
-    void BeginFrame(uint64_t now_ms, const WindowGlassSettings& settings, bool dragging = false) noexcept {
-        frame_tick_ms_ = now_ms ? now_ms : GetTickCount64();
-        SetGlassSettings(settings);
-        dragging_ = dragging;
-        ClearShellVeil();
+    void BeginFrame(uint64_t now_ms, const WindowGlassSettings& s, bool drag = false) noexcept {
+        ++frame_seq_; frame_tick_ms_ = now_ms ? now_ms : GetTickCount64(); SetGlassSettings(s); dragging_ = drag; ClearShellVeil();
     }
-
-    void SetGlassSettings(const WindowGlassSettings& settings) noexcept {
-        settings_ = settings;
-        settings_.Normalize();
-        opacity_percent_ = std::clamp(settings_.opacity, 0, 100);
+    void SetGlassSettings(const WindowGlassSettings& s) noexcept {
+        settings_ = s; settings_.Normalize(); opacity_percent_ = std::clamp(settings_.opacity, 0, 100); sig_cache_valid_ = false;
     }
-
     const WindowGlassSettings& GlassSettings() const noexcept { return settings_; }
-
-    void ClearPanelZones() noexcept {
-        panel_zone_mask_ = 0u;
-        panel_veils_.fill({});
+    void ClearPanelZones() noexcept { panel_zone_mask_ = 0u; panel_veils_.fill({}); sig_cache_valid_ = false; }
+    void MarkPanelZone(int z) noexcept { if (z >= 0 && z < 32) { panel_zone_mask_ |= (1u << unsigned(z)); sig_cache_valid_ = false; } }
+    void SetPanelVeil(int z, D2D1_COLOR_F t, float vib = 1.68f) noexcept {
+        if (z >= 0 && size_t(z) < kMaxPanelVeils) { panel_veils_[size_t(z)] = {{t.r, t.g, t.b, t.a}, SafeVib(vib), t.a > 0.001f}; sig_cache_valid_ = false; }
     }
-
-    void MarkPanelZone(int zone_id) noexcept {
-        if (zone_id >= 0 && zone_id < 32) {
-            panel_zone_mask_ |= (1u << static_cast<unsigned>(zone_id));
-        }
-    }
-
-    // Records an L1/L2 panel's actual rendered veil tint & vibrancy so sub-zones
-    // inside that panel (e.g. horizontal FilePane columns on Edge+QQ split desktops)
-    // can evaluate true post-panel ink polarity via SampleZoneOverPanelPx().
-    void SetPanelVeil(int zone_id, D2D1_COLOR_F veil_tint, float vibrancy = 1.68f) noexcept {
-        if (zone_id >= 0 && static_cast<size_t>(zone_id) < kMaxPanelVeils) {
-            auto& pv = panel_veils_[static_cast<size_t>(zone_id)];
-            pv.tint = veil_tint;
-            pv.vibrancy = std::isfinite(vibrancy) ? std::clamp(vibrancy, 0.5f, 2.5f) : 1.0f;
-            pv.active = (veil_tint.a > 0.001f);
-        }
-    }
-
-    // Records the active L0 full-window shell tint & vibrancy so L0-hosted chrome
-    // zones (TitleTabBar, Toolbar, FavoritesBar, card-less Sidebar / per-band
-    // CustomBase+band zones, PaneHeader, StatusBar, FloatingPill) evaluate ink
-    // polarity and WCAG contrast against the ACTUAL post-shell pixels rendered
-    // behind them rather than raw un-tinted backdrop samples.
-    void SetShellVeil(D2D1_COLOR_F veil_tint, float vibrancy = 1.82f) noexcept {
-        shell_veil_ = veil_tint;
-        shell_vibrancy_ = std::isfinite(vibrancy) ? std::clamp(vibrancy, 0.5f, 2.5f) : 1.0f;
-        shell_veil_active_ = (veil_tint.a > 0.001f);
-    }
-
-    void ClearShellVeil() noexcept {
-        shell_veil_ = {};
-        shell_vibrancy_ = 1.0f;
-        shell_veil_active_ = false;
-        ClearPanelZones();
-    }
-
-    void SetOpacityPercent(int opacity_percent) noexcept {
-        opacity_percent_ = std::clamp(opacity_percent, 0, 100);
-        settings_.opacity = opacity_percent_;
-    }
-
-    void SetDragging(bool dragging) noexcept { dragging_ = dragging; }
-
-    // Marks current grid samples invalid (e.g. while on WUC HostBackdrop fallback)
-    // without wiping tracked zone smoothing history on transient glitches.
-    void Invalidate() noexcept {
-        valid_ = false;
-        ClearShellVeil();
-    }
-
+    void SetShellVeil(D2D1_COLOR_F t, float vib = 1.82f) noexcept { shell_veil_ = {{t.r, t.g, t.b, t.a}, SafeVib(vib), t.a > 0.001f}; sig_cache_valid_ = false; }
+    void ClearShellVeil() noexcept { shell_veil_ = {}; ClearPanelZones(); }
+    void SetOpacityPercent(int op) noexcept { opacity_percent_ = std::clamp(op, 0, 100); settings_.opacity = opacity_percent_; sig_cache_valid_ = false; }
+    void SetDragging(bool d) noexcept { if (dragging_ != d) { dragging_ = d; sig_cache_valid_ = false; } }
+    bool Dragging() const noexcept { return dragging_; }
+    void Invalidate() noexcept { valid_ = false; ClearShellVeil(); }
     void Reset() noexcept {
-        valid_ = false;
-        generation_ = 0;
-        cells_.fill({});
-        lumas_.fill(0.5f);
-        cell_lins_.fill(0.214f);
-        zones_.fill({});
-        stateless_cache_.fill({});
-        stateless_cache_next_ = 0;
-        ClearShellVeil();
+        valid_ = false; generation_ = 0; cells_.fill({}); lumas_.fill(0.5f); cell_lins_.fill(0.214f);
+        zones_.fill({}); has_external_coarse_mask_ = false; last_external_coarse_mask_ = 0u; ClearShellVeil();
     }
-
     bool Valid() const noexcept { return valid_; }
     uint64_t Generation() const noexcept { return generation_; }
     int OpacityPercent() const noexcept { return opacity_percent_; }
 
-    // True when any tracked zone's dark_t smoother is still transitioning toward its
-    // target light_ink polarity (used to gate optional follow-up redraws on static scenes).
     bool HasUnconvergedPolarity() const noexcept {
-        for (const auto& st : zones_) {
-            if (!st.initialized) continue;
-            const float target = st.light_ink ? 1.0f : 0.0f;
-            if (std::fabs(target - st.dark_t) > 0.02f) return true;
+        if (!valid_) return false;
+        for (size_t i = 0; i < kMaxTrackedZones; ++i) {
+            const auto& st = zones_[i];
+            if (!st.initialized || st.last_frame + 1u < frame_seq_) continue;
+            if (std::fabs((st.light_ink ? 1.0f : 0.0f) - st.dark_t) > 0.02f) return true;
+            if (st.raw_valid) {
+                if (st.rk.gen != generation_) {
+                    const Overlay ov = ResolveZoneOverlay(int(i), st.raw_parent);
+                    desktop::render::text_contrast::Samples dummy{};
+                    RawStats cur{};
+                    if (ComputeZoneStats(st.rk.nx0, st.rk.ny0, st.rk.nx1, st.rk.ny1, ov, dummy, cur) &&
+                        ResolveZonePolarity(cur.eff_lin, true, st.light_ink, ov, st.raw_theme_dark) != st.light_ink) {
+                        return true;
+                    }
+                } else if (ResolveZonePolarity(st.raw.eff_lin, true, st.light_ink, st.rk.ov, st.raw_theme_dark) != st.light_ink) {
+                    return true;
+                }
+            }
+            if (st.veil_initialized && st.solved_valid && std::fabs(st.solved_veil - st.veil_alpha) > 0.015f) return true;
         }
         return false;
     }
 
-    // Compact 64-bit signature of all active ink-relevant state: valid flag, settings
-    // opacity, shell veil, active panel veils, and every tracked zone's polarity,
-    // quantized dark_t (1/16), quantized veil_alpha (1/32), and mixed state.
-    // When the 16x16 luma grid updated since a tracked UI zone was last sampled (e.g.
-    // during a retained-FG video frame), projects that zone's polarity against the fresh
-    // grid and current veils so dark<->bright video shifts invalidate FG immediately.
     uint64_t ComputeInkSignature() const noexcept {
-        auto mix = [](uint64_t h, uint64_t v) noexcept -> uint64_t {
-            h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
-            return h;
-        };
-        auto quant = [](float v, float scale) noexcept -> uint64_t {
-            return static_cast<uint64_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * scale));
-        };
-        auto mix_color = [&](uint64_t h, D2D1_COLOR_F c, float vib) noexcept -> uint64_t {
-            h = mix(h, quant(c.r, 16.0f) | (quant(c.g, 16.0f) << 8) |
-                       (quant(c.b, 16.0f) << 16) | (quant(c.a, 32.0f) << 24));
-            h = mix(h, static_cast<uint64_t>(std::lround(std::clamp(vib, 0.0f, 3.0f) * 16.0f)));
-            return h;
-        };
-
-        uint64_t h = 0xcbf29ce484222325ULL;
-        h = mix(h, valid_ ? 1ULL : 0ULL);
-        h = mix(h, static_cast<uint64_t>(opacity_percent_));
-        h = mix(h, static_cast<uint64_t>(panel_zone_mask_));
-        h = mix(h, shell_veil_active_ ? 1ULL : 0ULL);
-        if (shell_veil_active_) {
-            h = mix_color(h, shell_veil_, shell_vibrancy_);
-        }
-        for (size_t i = 0; i < kMaxPanelVeils; ++i) {
-            if (panel_veils_[i].active) {
-                h = mix(h, 0x100ULL | static_cast<uint64_t>(i));
-                h = mix_color(h, panel_veils_[i].tint, panel_veils_[i].vibrancy);
-            }
-        }
-
+        const uint64_t tint_key = GlassTintKey();
         const uint64_t now = frame_tick_ms_ ? frame_tick_ms_ : GetTickCount64();
+        if (sig_cache_valid_ && sig_cache_tint_ == tint_key &&
+            (!sig_cache_time_dep_ || sig_cache_tick_ == now)) {
+            return sig_cache_val_;
+        }
+        auto mix = [](uint64_t h, uint64_t v) noexcept { return h ^ (v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2)); };
+        auto q = [](float v, float s) noexcept { return static_cast<uint64_t>(std::lround(std::clamp(v, 0.f, 1.f) * s)); };
+        auto mix_o = [&](uint64_t h, const Overlay& o) noexcept {
+            h = mix(h, q(o.rgba.r, 16.f) | (q(o.rgba.g, 16.f) << 8) | (q(o.rgba.b, 16.f) << 16) | (q(o.rgba.a, 32.f) << 24));
+            return mix(h, static_cast<uint64_t>(std::lround(std::clamp(o.vib, 0.f, 3.f) * 16.f)));
+        };
+        uint64_t h = mix(mix(mix(mix(mix(0xcbf29ce484222325ULL, valid_ ? 1ULL : 0ULL),
+            uint64_t(opacity_percent_)), panel_zone_mask_), tint_key), shell_veil_.active ? 1ULL : 0ULL);
+        if (shell_veil_.active) h = mix_o(h, shell_veil_);
+        for (size_t i = 0; i < kMaxPanelVeils; ++i)
+            if (panel_veils_[i].active) h = mix_o(mix(h, 0x100ULL | i), panel_veils_[i]);
+
+        bool time_dep = false;
         for (size_t i = 0; i < kMaxTrackedZones; ++i) {
             const ZoneState& st = zones_[i];
             if (!st.initialized) continue;
-            bool eff_light_ink = st.light_ink;
+            bool eff_light = st.light_ink, eff_mixed = st.mixed;
             float eff_dark_t = st.dark_t;
-            bool eff_mixed = st.mixed;
-
             if (valid_ && st.raw_valid) {
-                bool overlay_active = false;
-                D2D1_COLOR_F overlay_veil{};
-                float overlay_vib = 1.0f;
-                ResolveZoneOverlay(static_cast<int>(i), st.raw_parent_panel,
-                                   overlay_active, overlay_veil, overlay_vib);
-                const bool overlay_changed =
-                    (st.raw_overlay_active != overlay_active) ||
-                    (overlay_active && !ColorEqual(st.raw_overlay_veil, overlay_veil)) ||
-                    (overlay_active && st.raw_overlay_vib != overlay_vib);
-                const bool grid_changed = (st.raw_gen != generation_);
-                const uint64_t dt_u64 = (now >= st.last_tick_ms) ? (now - st.last_tick_ms) : 0u;
-
-                if (dt_u64 > 0u && (grid_changed || overlay_changed ||
-                                    std::fabs(st.raw_eff_lin - st.eff_lin) > 0.01f)) {
-                    float proj_raw_eff_lin = st.raw_eff_lin;
-                    float proj_raw_p10 = st.raw_p10;
-                    float proj_raw_p90 = st.raw_p90;
-                    if (grid_changed || overlay_changed) {
-                        ComputeZoneRawLumaSummary(
-                            st.raw_nx0, st.raw_ny0, st.raw_nx1, st.raw_ny1,
-                            overlay_active, overlay_veil, overlay_vib,
-                            proj_raw_eff_lin, proj_raw_p10, proj_raw_p90);
+                const Overlay ov = ResolveZoneOverlay(int(i), st.raw_parent);
+                const RawKey cur_rk{generation_, st.rk.nx0, st.rk.ny0, st.rk.nx1, st.rk.ny1, ov};
+                const bool stale = !(cur_rk == st.rk);
+                const bool pol_pend = std::fabs((st.light_ink ? 1.0f : 0.0f) - st.dark_t) > 0.02f;
+                if (stale || pol_pend || std::fabs(st.raw.eff_lin - st.smooth.eff_lin) > 0.01f) {
+                    time_dep = true;
+                    const uint64_t dt = (now >= st.last_tick_ms) ? (now - st.last_tick_ms) : 0u;
+                    if (dt > 0u) {
+                        RawStats stats = st.raw, sm = st.smooth;
+                        if (stale) { desktop::render::text_contrast::Samples dummy{}; ComputeZoneStats(st.rk.nx0, st.rk.ny0, st.rk.nx1, st.rk.ny1, ov, dummy, stats); }
+                        StepTemporal(dt, stats, ov, st.raw_theme_dark, sm, eff_light, eff_dark_t);
+                        eff_mixed = (std::max(0.0f, sm.p90 - sm.p10) > 0.28f);
                     }
-                    const float dt = static_cast<float>(dt_u64);
-                    const float tau = dragging_ ? 240.0f : 160.0f;
-                    const float alpha = (dt >= 600.0f) ? 1.0f : (1.0f - std::exp(-dt / tau));
-                    const float sim_eff_lin = st.eff_lin + (proj_raw_eff_lin - st.eff_lin) * alpha;
-                    const float sim_p10 = st.p10_luma + (proj_raw_p10 - st.p10_luma) * alpha;
-                    const float sim_p90 = st.p90_luma + (proj_raw_p90 - st.p90_luma) * alpha;
-
-                    namespace tc = desktop::render::text_contrast;
-                    const tc::Srgb ov_rgb{tc::Unit(overlay_veil.r), tc::Unit(overlay_veil.g), tc::Unit(overlay_veil.b)};
-                    const bool tie_dark = overlay_active ? (tc::PerceivedLuma(ov_rgb) < 0.45f) : st.raw_theme_dark;
-                    const float dark_lin_thr = tie_dark ? 0.265f : 0.260f;
-                    const float light_lin_thr = tie_dark ? 0.292f : 0.288f;
-                    eff_light_ink = tc::ResolveHysteresisLightInk(
-                        sim_eff_lin, true, st.light_ink, tie_dark, dark_lin_thr, light_lin_thr);
-                    const float target_dark_t = eff_light_ink ? 1.0f : 0.0f;
-                    const float pol_alpha = (dt >= 450.0f) ? 1.0f : (1.0f - std::exp(-dt / 85.0f));
-                    eff_dark_t = st.dark_t + (target_dark_t - st.dark_t) * pol_alpha;
-                    if (std::fabs(target_dark_t - eff_dark_t) < 0.02f) eff_dark_t = target_dark_t;
-                    eff_mixed = (std::max(0.0f, sim_p90 - sim_p10) > 0.28f);
                 }
             }
-
-            const uint64_t zbits =
-                (static_cast<uint64_t>(i) << 40) |
-                (eff_light_ink ? (1ULL << 32) : 0ULL) |
-                (eff_mixed ? (1ULL << 33) : 0ULL) |
-                (quant(eff_dark_t, 16.0f) << 16) |
-                quant(st.veil_alpha, 32.0f);
-            h = mix(h, zbits);
+            h = mix(h, (uint64_t(i) << 40) | (eff_light ? (1ULL << 32) : 0ULL) |
+                       (eff_mixed ? (1ULL << 33) : 0ULL) | (q(eff_dark_t, 16.f) << 16) | q(st.veil_alpha, 32.f));
         }
+        sig_cache_val_ = h; sig_cache_tint_ = tint_key; sig_cache_tick_ = now;
+        sig_cache_time_dep_ = time_dep; sig_cache_valid_ = true;
         return h;
     }
 
-    // Updates the 16x16 grid from a 16x16 PBGRA8 buffer (premultiplied or opaque BGRA).
-    // Returns true if perceived average luma shifted noticeably (> 0.025) or on first valid fill.
-    bool UpdateGridPbgra16x16(const uint8_t* pbgra, uint32_t pitch_bytes) noexcept {
-        if (!pbgra || pitch_bytes < kGridSide * 4u) return false;
+    bool UpdateGridPbgra(const uint8_t* pbgra, uint32_t pitch, size_t side = kGridSide) noexcept {
+        if (!pbgra || side == 0 || pitch < side * 4u) return false;
         namespace tc = desktop::render::text_contrast;
-        float max_delta = 0.0f;
-        const bool was_valid = valid_;
+        float max_d = 0.0f, max_rgb = 0.0f; const bool was_v = valid_;
         for (size_t y = 0; y < kGridSide; ++y) {
-            const uint8_t* row = pbgra + y * pitch_bytes;
+            const size_t sy = (side == kGridSide) ? y : std::min(side - 1u, (y * side) / kGridSide);
+            const uint8_t* row = pbgra + sy * pitch;
             for (size_t x = 0; x < kGridSide; ++x) {
-                const uint8_t* p = row + x * 4u;
-                const float a = static_cast<float>(p[3]) / 255.0f;
-                tc::Srgb c{
-                    static_cast<float>(p[2]) / 255.0f,
-                    static_cast<float>(p[1]) / 255.0f,
-                    static_cast<float>(p[0]) / 255.0f,
-                };
-                if (a > 0.01f && a < 0.999f) {
-                    c.r = tc::Unit(c.r / a);
-                    c.g = tc::Unit(c.g / a);
-                    c.b = tc::Unit(c.b / a);
-                }
+                const size_t sx = (side == kGridSide) ? x : std::min(side - 1u, (x * side) / kGridSide);
+                const uint8_t* p = row + sx * 4u;
+                const float a = p[3] / 255.0f;
+                tc::Srgb c{p[2] / 255.0f, p[1] / 255.0f, p[0] / 255.0f};
+                if (a > 0.01f && a < 0.999f) c = {tc::Unit(c.r / a), tc::Unit(c.g / a), tc::Unit(c.b / a)};
                 const float l = tc::PerceivedLuma(c);
-                const size_t idx = y * kGridSide + x;
-                max_delta = std::max(max_delta, std::fabs(l - lumas_[idx]));
-                cells_[idx] = c;
-                lumas_[idx] = l;
-                cell_lins_[idx] = tc::RelativeLuminance(c);
+                const size_t i = y * kGridSide + x;
+                max_d = std::max(max_d, std::fabs(l - lumas_[i]));
+                max_rgb = std::max(max_rgb, std::max({std::fabs(c.r - cells_[i].r), std::fabs(c.g - cells_[i].g), std::fabs(c.b - cells_[i].b)}));
+                cells_[i] = c; lumas_[i] = l; cell_lins_[i] = tc::RelativeLuminance(c);
             }
         }
         valid_ = true;
-        ++generation_;
-        return !was_valid || max_delta > 0.03f;
+        if (!was_v || max_rgb > 0.004f) { ++generation_; sig_cache_valid_ = false; }
+        return !was_v || max_d > 0.03f;
     }
+    bool UpdateGridPbgra16x16(const uint8_t* pbgra, uint32_t pitch) noexcept {
+        return UpdateGridPbgra(pbgra, pitch, kGridSide);
+    }
+    // Updates the grid from WindowGlassThread's kGridSide x kGridSide PBGRA buffer WITHOUT
+    // clearing active shell/panel veils or advancing frame_seq_, and reports both any visible
+    // ink change and whether any zone or coarse 8x8 block flipped binary light_ink polarity.
+    ExternalLumaResult UpdateExternalGrid(const uint32_t* pbgra, uint64_t now_ms,
+                                          const WindowGlassSettings& s, bool drag = false) noexcept {
+        if (!pbgra) return {};
+        const bool was_v = valid_;
+        const uint64_t sig_before = was_v ? ComputeInkSignature() : 0u;
+        frame_tick_ms_ = now_ms ? now_ms : GetTickCount64();
+        SetGlassSettings(s);
+        SetDragging(drag);
+        const bool delta = UpdateGridPbgra(reinterpret_cast<const uint8_t*>(pbgra), uint32_t(kGridSide * 4u), kGridSide);
+        const uint64_t coarse_next = ComputeCoarsePolarityMask(
+            pbgra, int(kGridSide), kGlassPolarityDarkThreshold, kGlassPolarityLightThreshold,
+            last_external_coarse_mask_, has_external_coarse_mask_, false);
+        const bool coarse_flipped = !has_external_coarse_mask_ || (coarse_next != last_external_coarse_mask_);
+        last_external_coarse_mask_ = coarse_next;
+        has_external_coarse_mask_ = true;
 
-    // Populates the 16x16 grid by sampling a larger PBGRA buffer over normalized [u0..u1, v0..v1].
-    bool UpdateGridFromPbgraRegion(const uint8_t* pbgra, uint32_t width, uint32_t height, uint32_t pitch_bytes,
-                                   float u0 = 0.0f, float v0 = 0.0f, float u1 = 1.0f, float v1 = 1.0f) noexcept {
-        if (!pbgra || width == 0 || height == 0 || pitch_bytes < width * 4u) return false;
-        u0 = std::clamp(u0, 0.0f, 1.0f);
-        u1 = std::clamp(u1, u0, 1.0f);
-        v0 = std::clamp(v0, 0.0f, 1.0f);
-        v1 = std::clamp(v1, v0, 1.0f);
-        if (u1 - u0 < 1e-5f || v1 - v0 < 1e-5f) return false;
-
-        std::array<uint8_t, kCellCount * 4u> packed{};
-        for (size_t gy = 0; gy < kGridSide; ++gy) {
-            const float v_start = v0 + (static_cast<float>(gy) / static_cast<float>(kGridSide)) * (v1 - v0);
-            const float v_end = v0 + (static_cast<float>(gy + 1) / static_cast<float>(kGridSide)) * (v1 - v0);
-            const uint32_t py0 = std::min(height - 1u, static_cast<uint32_t>(v_start * height));
-            const uint32_t py1 = std::max(py0 + 1u, std::min(height, static_cast<uint32_t>(std::ceil(v_end * height))));
-            for (size_t gx = 0; gx < kGridSide; ++gx) {
-                const float u_start = u0 + (static_cast<float>(gx) / static_cast<float>(kGridSide)) * (u1 - u0);
-                const float u_end = u0 + (static_cast<float>(gx + 1) / static_cast<float>(kGridSide)) * (u1 - u0);
-                const uint32_t px0 = std::min(width - 1u, static_cast<uint32_t>(u_start * width));
-                const uint32_t px1 = std::max(px0 + 1u, std::min(width, static_cast<uint32_t>(std::ceil(u_end * width))));
-
-                // Average up to 4x4 subsamples inside each cell so narrow bright/dark strips aren't missed.
-                const uint32_t step_x = std::max(1u, (px1 - px0) / 4u);
-                const uint32_t step_y = std::max(1u, (py1 - py0) / 4u);
-                uint32_t sr = 0, sg = 0, sb = 0, sa = 0, n = 0;
-                for (uint32_t y = py0; y < py1; y += step_y) {
-                    const uint8_t* row = pbgra + static_cast<size_t>(y) * pitch_bytes;
-                    for (uint32_t x = px0; x < px1; x += step_x) {
-                        const uint8_t* p = row + static_cast<size_t>(x) * 4u;
-                        sb += p[0];
-                        sg += p[1];
-                        sr += p[2];
-                        sa += p[3];
-                        ++n;
-                    }
+        bool tracked_pol_flipped = false;
+        if (was_v) {
+            for (size_t i = 0; i < kMaxTrackedZones; ++i) {
+                const auto& st = zones_[i];
+                if (!st.initialized || !st.raw_valid || st.last_frame + 1u < frame_seq_) continue;
+                const Overlay ov = ResolveZoneOverlay(int(i), st.raw_parent);
+                desktop::render::text_contrast::Samples dummy{};
+                RawStats cur{};
+                if (ComputeZoneStats(st.rk.nx0, st.rk.ny0, st.rk.nx1, st.rk.ny1, ov, dummy, cur) &&
+                    ResolveZonePolarity(cur.eff_lin, true, st.light_ink, ov, st.raw_theme_dark) != st.light_ink) {
+                    tracked_pol_flipped = true;
+                    break;
                 }
-                if (n == 0) n = 1;
-                uint8_t* dst = packed.data() + (gy * kGridSide + gx) * 4u;
-                dst[0] = static_cast<uint8_t>(sb / n);
-                dst[1] = static_cast<uint8_t>(sg / n);
-                dst[2] = static_cast<uint8_t>(sr / n);
-                dst[3] = static_cast<uint8_t>(sa / n);
             }
         }
-        return UpdateGridPbgra16x16(packed.data(), static_cast<uint32_t>(kGridSide * 4u));
+        const uint64_t sig_after = ComputeInkSignature();
+        const bool pol_flipped = !was_v || coarse_flipped || tracked_pol_flipped;
+        const bool any_changed = pol_flipped || (sig_before != sig_after) || (delta && HasUnconvergedPolarity());
+        return {any_changed, pol_flipped};
     }
-
-    // Populates the 16x16 grid with a uniform color (useful for tests or solid fallbacks).
-    void UpdateGridUniform(D2D1_COLOR_F color) noexcept {
+    // Samples 16 vertical WCAG popup bands from this grid for any normalized rect relative to
+    // the window (overhanging coordinates outside [0, 1] clamp cleanly to the nearest edge cell).
+    bool SampleRectBands(D2D1_RECT_F norm_rect, bool dark_mode,
+                         const WindowGlassSettings& settings,
+                         GlassBackdropZoneMetrics out_bands[16]) const noexcept {
         namespace tc = desktop::render::text_contrast;
-        const tc::Srgb c{tc::Unit(color.r), tc::Unit(color.g), tc::Unit(color.b)};
-        const float l = tc::PerceivedLuma(c);
-        const float lin = tc::RelativeLuminance(c);
-        cells_.fill(c);
-        lumas_.fill(l);
-        cell_lins_.fill(lin);
-        valid_ = true;
-        ++generation_;
+        if (!out_bands) return false;
+        if (!valid_ || norm_rect.right <= norm_rect.left || norm_rect.bottom <= norm_rect.top) {
+            ComputePopupBandMetrics(nullptr, 0, dark_mode, settings, out_bands, nullptr, false);
+            return false;
+        }
+        const float gf = float(kGridSide);
+        for (int b = 0; b < 16; ++b) {
+            const float by0 = norm_rect.top + (norm_rect.bottom - norm_rect.top) * (float(b) / 16.0f);
+            const float by1 = norm_rect.top + (norm_rect.bottom - norm_rect.top) * (float(b + 1) / 16.0f);
+            tc::Samples samples{};
+            std::array<float, tc::kMaxSamples> lumas{}, lins{};
+            double lsum = 0.0, ysum = 0.0;
+            float min_l = 1.0f, max_l = 0.0f;
+            constexpr int kNx = 6;
+            constexpr int kNy = 2;
+            for (int iy = 0; iy < kNy; ++iy) {
+                const float ny = std::clamp(by0 + (by1 - by0) * ((float(iy) + 0.5f) / float(kNy)), 0.0f, 1.0f);
+                for (int ix = 0; ix < kNx; ++ix) {
+                    const float nx = std::clamp(
+                        norm_rect.left + (norm_rect.right - norm_rect.left) * ((float(ix) + 0.5f) / float(kNx)),
+                        0.0f, 1.0f);
+                    const tc::Srgb c = SampleBilinear(nx * gf, ny * gf);
+                    const float l = tc::PerceivedLuma(c);
+                    const float lin = tc::RelativeLuminance(c);
+                    samples.colors[samples.count] = c;
+                    lumas[samples.count] = l;
+                    lins[samples.count] = lin;
+                    min_l = std::min(min_l, l);
+                    max_l = std::max(max_l, l);
+                    lsum += l;
+                    ysum += lin;
+                    ++samples.count;
+                }
+            }
+            out_bands[b] = detail::SolvePopupBandFromSamples(
+                samples, lumas, lins, samples.count, lsum, ysum, min_l, max_l,
+                dark_mode, false, dark_mode, settings);
+        }
+        return true;
+    }
+    void UpdateGridUniform(D2D1_COLOR_F col) noexcept {
+        namespace tc = desktop::render::text_contrast;
+        const tc::Srgb c{tc::Unit(col.r), tc::Unit(col.g), tc::Unit(col.b)};
+        cells_.fill(c); lumas_.fill(tc::PerceivedLuma(c)); cell_lins_.fill(tc::RelativeLuminance(c));
+        valid_ = true; ++generation_; sig_cache_valid_ = false;
     }
 
-    // Samples adaptive glass metrics for `rect_dip` within `window_dip`.
-    // Unit-invariant as long as `rect_dip` and `window_dip` share the same coordinate unit.
-    // Leaving min_veil / max_veil < 0 resolves preset/frost-aware bounds for `zone_id`
-    // automatically (ultra-clear on default preset 5, progressively deeper on Balanced/Frosted).
-    GlassBackdropZoneMetrics SampleZone(D2D1_RECT_F rect_dip,
-                                        D2D1_SIZE_F window_dip,
-                                        bool theme_dark,
-                                        int zone_id = -1,
-                                        float min_veil = -1.0f,
-                                        float max_veil = -1.0f) noexcept {
-        return SampleZoneInternal(rect_dip, window_dip, theme_dark, zone_id, min_veil, max_veil, -1);
+    void ExportGrid16Pbgra(uint32_t out_pbgra[256]) const noexcept {
+        if (!out_pbgra || !valid_) return;
+        for (size_t y = 0; y < 16; ++y) {
+            for (size_t x = 0; x < 16; ++x) {
+                const auto c = SampleBilinear((float(x) + 0.5f) * (float(kGridSide) / 16.0f),
+                                              (float(y) + 0.5f) * (float(kGridSide) / 16.0f));
+                const uint32_t r = uint32_t(std::clamp(c.r, 0.f, 1.f) * 255.0f + 0.5f);
+                const uint32_t g = uint32_t(std::clamp(c.g, 0.f, 1.f) * 255.0f + 0.5f);
+                const uint32_t b = uint32_t(std::clamp(c.b, 0.f, 1.f) * 255.0f + 0.5f);
+                out_pbgra[y * 16 + x] = b | (g << 8) | (r << 16) | 0xFF000000u;
+            }
+        }
     }
 
-    GlassBackdropZoneMetrics SampleZone(D2D1_RECT_F rect_dip,
-                                        D2D1_SIZE_F window_dip,
-                                        bool theme_dark,
-                                        GlassZoneId zone_id,
-                                        float min_veil = -1.0f,
-                                        float max_veil = -1.0f) noexcept {
-        return SampleZoneInternal(rect_dip, window_dip, theme_dark, static_cast<int>(zone_id), min_veil, max_veil, -1);
+    void ExportGrid32Pbgra(uint32_t out_pbgra[kCellCount]) const noexcept {
+        if (!out_pbgra || !valid_) return;
+        for (size_t i = 0; i < kCellCount; ++i) {
+            const auto& c = cells_[i];
+            const uint32_t r = uint32_t(std::clamp(c.r, 0.f, 1.f) * 255.0f + 0.5f);
+            const uint32_t g = uint32_t(std::clamp(c.g, 0.f, 1.f) * 255.0f + 0.5f);
+            const uint32_t b = uint32_t(std::clamp(c.b, 0.f, 1.f) * 255.0f + 0.5f);
+            out_pbgra[i] = b | (g << 8) | (r << 16) | 0xFF000000u;
+        }
     }
 
-    // Samples a sub-region (e.g. a horizontal FilePane column or row band) evaluated
-    // against the ACTUAL post-veil pixels of its parent L1/L2 panel (`parent_panel_zone`).
-    GlassBackdropZoneMetrics SampleZoneOverPanel(D2D1_RECT_F rect_dip,
-                                                 D2D1_SIZE_F window_dip,
-                                                 bool theme_dark,
-                                                 int sub_zone_id,
-                                                 GlassZoneId parent_panel_zone,
-                                                 float min_veil = -1.0f,
-                                                 float max_veil = -1.0f) noexcept {
-        return SampleZoneInternal(rect_dip, window_dip, theme_dark, sub_zone_id, min_veil, max_veil,
-                                  static_cast<int>(parent_panel_zone));
+    GlassBackdropZoneMetrics SampleZone(D2D1_RECT_F r, D2D1_SIZE_F w, bool dk, int z = -1, float lo = -1.f, float hi = -1.f) noexcept {
+        return SampleZoneInternal(r, w, dk, z, lo, hi, -1);
     }
-
-    // Convenience overload accepting client physical-pixel rects directly (MainRenderer convention).
-    GlassBackdropZoneMetrics SampleZonePx(D2D1_RECT_F rect_px,
-                                          D2D1_RECT_F window_rect_px,
-                                          bool theme_dark,
-                                          int zone_id = -1,
-                                          float min_veil = -1.0f,
-                                          float max_veil = -1.0f) noexcept {
-        const D2D1_SIZE_F win_sz = D2D1::SizeF(
-            std::max(0.0f, window_rect_px.right - window_rect_px.left),
-            std::max(0.0f, window_rect_px.bottom - window_rect_px.top));
-        const D2D1_RECT_F local = D2D1::RectF(
-            rect_px.left - window_rect_px.left,
-            rect_px.top - window_rect_px.top,
-            rect_px.right - window_rect_px.left,
-            rect_px.bottom - window_rect_px.top);
-        return SampleZoneInternal(local, win_sz, theme_dark, zone_id, min_veil, max_veil, -1);
+    GlassBackdropZoneMetrics SampleZone(D2D1_RECT_F r, D2D1_SIZE_F w, bool dk, GlassZoneId z, float lo = -1.f, float hi = -1.f) noexcept {
+        return SampleZoneInternal(r, w, dk, int(z), lo, hi, -1);
     }
-
-    GlassBackdropZoneMetrics SampleZonePx(D2D1_RECT_F rect_px,
-                                          D2D1_RECT_F window_rect_px,
-                                          bool theme_dark,
-                                          GlassZoneId zone_id,
-                                          float min_veil = -1.0f,
-                                          float max_veil = -1.0f) noexcept {
-        return SampleZonePx(rect_px, window_rect_px, theme_dark, static_cast<int>(zone_id), min_veil, max_veil);
+    GlassBackdropZoneMetrics SampleZonePx(D2D1_RECT_F r, D2D1_RECT_F w, bool dk, int z = -1, float lo = -1.f, float hi = -1.f) noexcept {
+        return SampleZoneInternal({r.left - w.left, r.top - w.top, r.right - w.left, r.bottom - w.top},
+                                  {std::max(0.f, w.right - w.left), std::max(0.f, w.bottom - w.top)}, dk, z, lo, hi, -1);
     }
-
-    GlassBackdropZoneMetrics SampleZoneOverPanelPx(D2D1_RECT_F rect_px,
-                                                   D2D1_RECT_F window_rect_px,
-                                                   bool theme_dark,
-                                                   int sub_zone_id,
-                                                   GlassZoneId parent_panel_zone,
-                                                   float min_veil = -1.0f,
-                                                   float max_veil = -1.0f) noexcept {
-        const D2D1_SIZE_F win_sz = D2D1::SizeF(
-            std::max(0.0f, window_rect_px.right - window_rect_px.left),
-            std::max(0.0f, window_rect_px.bottom - window_rect_px.top));
-        const D2D1_RECT_F local = D2D1::RectF(
-            rect_px.left - window_rect_px.left,
-            rect_px.top - window_rect_px.top,
-            rect_px.right - window_rect_px.left,
-            rect_px.bottom - window_rect_px.top);
-        return SampleZoneInternal(local, win_sz, theme_dark, sub_zone_id, min_veil, max_veil,
-                                  static_cast<int>(parent_panel_zone));
+    GlassBackdropZoneMetrics SampleZonePx(D2D1_RECT_F r, D2D1_RECT_F w, bool dk, GlassZoneId z, float lo = -1.f, float hi = -1.f) noexcept {
+        return SampleZonePx(r, w, dk, int(z), lo, hi);
+    }
+    GlassBackdropZoneMetrics SampleZoneOverPanelPx(D2D1_RECT_F r, D2D1_RECT_F w, bool dk, int sz, GlassZoneId p, float lo = -1.f, float hi = -1.f) noexcept {
+        return SampleZoneInternal({r.left - w.left, r.top - w.top, r.right - w.left, r.bottom - w.top},
+                                  {std::max(0.f, w.right - w.left), std::max(0.f, w.bottom - w.top)}, dk, sz, lo, hi, int(p));
     }
 
 private:
-    static bool ColorEqual(D2D1_COLOR_F a, D2D1_COLOR_F b) noexcept {
-        return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
-    }
+    struct Rgba { float r = 0, g = 0, b = 0, a = 0; bool operator==(const Rgba&) const = default; };
+    struct Overlay { Rgba rgba{}; float vib = 1.f; bool active = false; bool operator==(const Overlay&) const = default; };
+    struct RawStats { float mean = 0.5f, min_l = 0.5f, max_l = 0.5f, p10 = 0.5f, p90 = 0.5f, eff_lin = 0.25f; };
+    struct RawKey { uint64_t gen = 0; float nx0 = 0, ny0 = 0, nx1 = 0, ny1 = 0; Overlay ov{}; bool operator==(const RawKey&) const = default; };
+    struct SolveKey { uint64_t tint_key = 0; bool light = false, mixed = false, clear = false; float lo = 0, hi = 0, hop = 0, ft = 0; bool operator==(const SolveKey&) const = default; };
+    struct ZoneState {
+        bool initialized = false, veil_initialized = false, mixed = false, light_ink = false, raw_valid = false, raw_theme_dark = false, solved_valid = false;
+        int raw_parent = -1;
+        float dark_t = 0.f, veil_alpha = 0.16f, solved_veil = 0.16f;
+        uint64_t last_tick_ms = 0, veil_tick_ms = 0, last_frame = 0;
+        RawKey rk{}; RawStats raw{}, smooth{}; SolveKey sk{};
+    };
 
-    void ResolveZoneOverlay(int zone_id, int parent_panel_zone,
-                            bool& overlay_active, D2D1_COLOR_F& overlay_veil,
-                            float& overlay_vib) const noexcept {
-        overlay_active = false;
-        overlay_veil = {};
-        overlay_vib = 1.0f;
-        if (parent_panel_zone >= 0 && static_cast<size_t>(parent_panel_zone) < kMaxPanelVeils &&
-            panel_veils_[static_cast<size_t>(parent_panel_zone)].active) {
-            const auto& pv = panel_veils_[static_cast<size_t>(parent_panel_zone)];
-            overlay_active = true;
-            overlay_veil = pv.tint;
-            overlay_vib = pv.vibrancy;
-        } else if (shell_veil_active_ && IsShellHostedChromeZone(zone_id)) {
-            overlay_active = true;
-            overlay_veil = shell_veil_;
-            overlay_vib = shell_vibrancy_;
+    static float SafeVib(float v) noexcept { return std::isfinite(v) ? std::clamp(v, 0.5f, 2.5f) : 1.0f; }
+    bool HasActivePanel(int z) const noexcept { return z >= 0 && z < 32 && ((panel_zone_mask_ & (1u << z)) != 0u); }
+    bool IsShellChrome(int z) const noexcept {
+        if (z == 0 || HasActivePanel(z)) return false;
+        constexpr uint32_t kMask = (1u << 1) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5) | (1u << 8) | (1u << 10) | (1u << 11);
+        return z >= int(GlassZoneId::CustomBase) || (z > 0 && z < 16 && ((kMask & (1u << z)) != 0u));
+    }
+    GlassVeilRange DefaultRangeForZone(int z) const noexcept {
+        switch (static_cast<GlassZoneId>(z)) {
+        case GlassZoneId::FilePane: case GlassZoneId::FilePane2: case GlassZoneId::SettingsPage: return WindowGlassL2PaneVeilRange(settings_);
+        case GlassZoneId::DetailsPanel: return WindowGlassL1PanelVeilRange(settings_);
+        case GlassZoneId::SidebarCard: return HasActivePanel(z) ? WindowGlassL1PanelVeilRange(settings_) : WindowGlassShellVeilRange(settings_);
+        case GlassZoneId::FloatingPill: { const float ft = WindowGlassFrostTier(settings_); return {0.20f + 0.16f * ft, 0.50f + 0.22f * ft, 0.0f}; }
+        default: return WindowGlassShellVeilRange(settings_);
         }
     }
+    Overlay ResolveZoneOverlay(int z, int parent) const noexcept {
+        if (parent >= 0 && size_t(parent) < kMaxPanelVeils && panel_veils_[size_t(parent)].active) return panel_veils_[size_t(parent)];
+        return (shell_veil_.active && IsShellChrome(z)) ? shell_veil_ : Overlay{};
+    }
 
-    void CollectZoneSamples(float nx0, float ny0, float nx1, float ny1,
-                            bool overlay_active, D2D1_COLOR_F overlay_veil, float overlay_vib,
-                            desktop::render::text_contrast::Samples& samples,
-                            std::array<float, kCellCount>& zone_lumas,
-                            std::array<float, kCellCount>& zone_lins,
-                            double& luma_sum, double& lin_sum) const noexcept {
+    desktop::render::text_contrast::Srgb SampleBilinear(float gx, float gy) const noexcept {
         namespace tc = desktop::render::text_contrast;
-        const tc::Srgb overlay_rgb{tc::Unit(overlay_veil.r), tc::Unit(overlay_veil.g), tc::Unit(overlay_veil.b)};
-        const float overlay_a = tc::Unit(overlay_veil.a);
+        const float fx = std::clamp(gx - 0.5f, 0.f, float(kGridSide - 1u)), fy = std::clamp(gy - 0.5f, 0.f, float(kGridSide - 1u));
+        const size_t x0 = size_t(fx), y0 = size_t(fy), x1 = std::min(x0 + 1u, kGridSide - 1u), y1 = std::min(y0 + 1u, kGridSide - 1u);
+        const float tx = fx - x0, ty = fy - y0;
+        const auto &a = cells_[y0 * kGridSide + x0], &b = cells_[y0 * kGridSide + x1], &c = cells_[y1 * kGridSide + x0], &d = cells_[y1 * kGridSide + x1];
+        auto bl = [&](float u, float v, float w, float z) { return tc::Unit((u + (v - u) * tx) * (1 - ty) + (w + (z - w) * tx) * ty); };
+        return {bl(a.r, b.r, c.r, d.r), bl(a.g, b.g, c.g, d.g), bl(a.b, b.b, c.b, d.b)};
+    }
 
-        samples.count = 0;
-        luma_sum = 0.0;
-        lin_sum = 0.0;
-
-        const auto push_sample = [&](tc::Srgb c, float l, float precomputed_lin) noexcept {
-            if (samples.count >= kCellCount) return;
-            float lin_y = precomputed_lin;
-            if (overlay_active) {
-                const tc::Srgb vib{
-                    tc::Unit(l + (c.r - l) * overlay_vib),
-                    tc::Unit(l + (c.g - l) * overlay_vib),
-                    tc::Unit(l + (c.b - l) * overlay_vib),
-                };
-                c = tc::SourceOver(vib, overlay_rgb, overlay_a);
-                l = tc::PerceivedLuma(c);
-                lin_y = tc::RelativeLuminance(c);
-            } else if (lin_y < 0.0f) {
-                lin_y = tc::RelativeLuminance(c);
-            }
-            samples.colors[samples.count] = c;
-            zone_lumas[samples.count] = l;
-            zone_lins[samples.count] = lin_y;
-            ++samples.count;
-            luma_sum += l;
-            lin_sum += lin_y;
+    bool ComputeZoneStats(float nx0, float ny0, float nx1, float ny1, const Overlay& ov,
+                          desktop::render::text_contrast::Samples& samples, RawStats& out) const noexcept {
+        namespace tc = desktop::render::text_contrast;
+        const tc::Srgb ov_rgb{tc::Unit(ov.rgba.r), tc::Unit(ov.rgba.g), tc::Unit(ov.rgba.b)};
+        const float ov_a = tc::Unit(ov.rgba.a);
+        std::array<float, kCellCount> lumas{}, lins{};
+        samples.count = 0; size_t total = 0; double lsum = 0.0, ysum = 0.0; float min_l = 1.0f, max_l = 0.0f;
+        auto push = [&](tc::Srgb c, float l, float y, bool keep_sample) noexcept {
+            if (total >= kCellCount) return;
+            if (ov.active) {
+                c = tc::SourceOver({tc::Unit(l + (c.r - l) * ov.vib), tc::Unit(l + (c.g - l) * ov.vib), tc::Unit(l + (c.b - l) * ov.vib)}, ov_rgb, ov_a);
+                l = tc::PerceivedLuma(c); y = tc::RelativeLuminance(c);
+            } else if (y < 0.0f) y = tc::RelativeLuminance(c);
+            if (keep_sample && samples.count < tc::kMaxSamples) samples.colors[samples.count++] = c;
+            lumas[total] = l; lins[total] = y;
+            min_l = std::min(min_l, l); max_l = std::max(max_l, l); lsum += l; ysum += y; ++total;
         };
-
-        const float grid_f = static_cast<float>(kGridSide);
-        const float span_x = (nx1 - nx0) * grid_f;
-        const float span_y = (ny1 - ny0) * grid_f;
-        if (span_x < 3.5f || span_y < 3.5f) {
-            // Bilinear sub-grid sampling for narrow strips & small rows (e.g. 28~40px
-            // sidebar rows/bands, titlebar, status bar, pills): eliminates 1/16 grid
-            // quantization jumps and prevents adjacent bands from leaking into a row.
-            const size_t nx_cnt = std::clamp<size_t>(
-                static_cast<size_t>(std::ceil(span_x * 1.5f)), 3u, kGridSide);
-            const size_t ny_cnt = std::clamp<size_t>(
-                static_cast<size_t>(std::ceil(span_y * 1.5f)), 3u, kGridSide);
-            for (size_t sy = 0; sy < ny_cnt; ++sy) {
-                const float fy = (ny0 + (ny1 - ny0) * ((static_cast<float>(sy) + 0.5f) / static_cast<float>(ny_cnt))) * grid_f;
-                for (size_t sx = 0; sx < nx_cnt; ++sx) {
-                    const float fx = (nx0 + (nx1 - nx0) * ((static_cast<float>(sx) + 0.5f) / static_cast<float>(nx_cnt))) * grid_f;
-                    const tc::Srgb c = SampleCellBilinear(fx, fy);
-                    push_sample(c, tc::PerceivedLuma(c), -1.0f);
+        const float gf = float(kGridSide), sx = (nx1 - nx0) * gf, sy = (ny1 - ny0) * gf;
+        if (sx < 3.5f || sy < 3.5f) {
+            const size_t nx = std::clamp<size_t>(size_t(std::ceil(sx * 1.5f)), 3u, tc::kGridSide);
+            const size_t ny = std::clamp<size_t>(size_t(std::ceil(sy * 1.5f)), 3u, tc::kGridSide);
+            for (size_t iy = 0; iy < ny; ++iy)
+                for (size_t ix = 0; ix < nx; ++ix) {
+                    const auto c = SampleBilinear((nx0 + (nx1 - nx0) * ((ix + 0.5f) / nx)) * gf, (ny0 + (ny1 - ny0) * ((iy + 0.5f) / ny)) * gf);
+                    push(c, tc::PerceivedLuma(c), -1.0f, true);
                 }
-            }
         } else {
-            const float fx0 = nx0 * grid_f;
-            const float fy0 = ny0 * grid_f;
-            const float fx1 = nx1 * grid_f;
-            const float fy1 = ny1 * grid_f;
-            size_t x0 = std::min(kGridSide - 1u, static_cast<size_t>(std::floor(fx0)));
-            size_t y0 = std::min(kGridSide - 1u, static_cast<size_t>(std::floor(fy0)));
-            size_t x1 = std::clamp<size_t>(static_cast<size_t>(std::ceil(fx1)), x0 + 1u, kGridSide);
-            size_t y1 = std::clamp<size_t>(static_cast<size_t>(std::ceil(fy1)), y0 + 1u, kGridSide);
-            // Trim barely-grazed outer cells (< 15% overlap) when interior cells exist.
+            const float fx0 = nx0 * gf, fy0 = ny0 * gf, fx1 = nx1 * gf, fy1 = ny1 * gf;
+            size_t x0 = std::min(kGridSide - 1u, size_t(std::floor(fx0))), y0 = std::min(kGridSide - 1u, size_t(std::floor(fy0)));
+            size_t x1 = std::clamp<size_t>(size_t(std::ceil(fx1)), x0 + 1u, kGridSide), y1 = std::clamp<size_t>(size_t(std::ceil(fy1)), y0 + 1u, kGridSide);
             if (x1 - x0 >= 3u && (fx0 - std::floor(fx0)) > 0.85f) ++x0;
             if (x1 - x0 >= 3u && (std::ceil(fx1) - fx1) > 0.85f) --x1;
             if (y1 - y0 >= 3u && (fy0 - std::floor(fy0)) > 0.85f) ++y0;
             if (y1 - y0 >= 3u && (std::ceil(fy1) - fy1) > 0.85f) --y1;
-            for (size_t y = y0; y < y1; ++y) {
+            const size_t dx = x1 - x0, dy = y1 - y0;
+            const size_t sx_step = (dx * dy > tc::kMaxSamples) ? std::max<size_t>(1u, (dx + tc::kGridSide - 1u) / tc::kGridSide) : 1u;
+            const size_t sy_step = (dx * dy > tc::kMaxSamples) ? std::max<size_t>(1u, (dy + tc::kGridSide - 1u) / tc::kGridSide) : 1u;
+            for (size_t y = y0; y < y1; ++y)
                 for (size_t x = x0; x < x1; ++x) {
-                    const size_t idx = y * kGridSide + x;
-                    push_sample(cells_[idx], lumas_[idx], cell_lins_[idx]);
+                    const bool keep = ((y - y0) % sy_step == 0u) && ((x - x0) % sx_step == 0u);
+                    push(cells_[y * kGridSide + x], lumas_[y * kGridSide + x], cell_lins_[y * kGridSide + x], keep);
                 }
-            }
         }
+        if (total == 0) return false;
+        const ptrdiff_t n = ptrdiff_t(total);
+        auto kth = [&](auto& arr, ptrdiff_t lo, int pct) {
+            const ptrdiff_t k = (n > 1) ? ((n - 1) * pct) / 100 : 0;
+            std::nth_element(arr.begin() + lo, arr.begin() + k, arr.begin() + n);
+            return std::pair{k, arr[size_t(k)]};
+        };
+        const auto [i10, p10] = kth(lumas, 0, 10);
+        const auto [i90, p90] = kth(lumas, i10, 90); (void)i90;
+        const auto [i50, med] = kth(lins, 0, 50); (void)i50;
+        out = {float(lsum / n), min_l, max_l, p10, p90, 0.55f * med + 0.45f * float(ysum / n)};
+        return true;
     }
 
-    void ComputeZoneRawLumaSummary(float nx0, float ny0, float nx1, float ny1,
-                                   bool overlay_active, D2D1_COLOR_F overlay_veil, float overlay_vib,
-                                   float& out_eff_lin, float& out_p10, float& out_p90) const noexcept {
+    static float Ema(float dt, float tau, float snap) noexcept { return dt >= snap ? 1.f : (1.f - std::exp(-dt / tau)); }
+    static bool ResolveZonePolarity(float eff_lin, bool has_prev, bool prev_light, const Overlay& ov, bool dark) noexcept {
         namespace tc = desktop::render::text_contrast;
-        tc::Samples samples{};
-        std::array<float, kCellCount> zone_lumas{};
-        std::array<float, kCellCount> zone_lins{};
-        double luma_sum = 0.0;
-        double lin_sum = 0.0;
-        CollectZoneSamples(nx0, ny0, nx1, ny1, overlay_active, overlay_veil, overlay_vib,
-                           samples, zone_lumas, zone_lins, luma_sum, lin_sum);
-        if (samples.count == 0) return;
-        const float raw_mean_lin = static_cast<float>(lin_sum / static_cast<double>(samples.count));
-        std::sort(zone_lumas.begin(), zone_lumas.begin() + static_cast<ptrdiff_t>(samples.count));
-        std::sort(zone_lins.begin(), zone_lins.begin() + static_cast<ptrdiff_t>(samples.count));
-        const size_t i10 = (samples.count > 1) ? ((samples.count - 1) * 10u) / 100u : 0u;
-        const size_t i50 = (samples.count > 1) ? ((samples.count - 1) * 50u) / 100u : 0u;
-        const size_t i90 = (samples.count > 1) ? ((samples.count - 1) * 90u) / 100u : 0u;
-        out_p10 = zone_lumas[i10];
-        out_p90 = zone_lumas[i90];
-        out_eff_lin = 0.55f * zone_lins[i50] + 0.45f * raw_mean_lin;
+        const bool tie = ov.active ? (tc::PerceivedLuma({tc::Unit(ov.rgba.r), tc::Unit(ov.rgba.g), tc::Unit(ov.rgba.b)}) < 0.45f) : dark;
+        return tc::ResolveHysteresisLightInk(eff_lin, has_prev, prev_light, tie,
+                                             kGlassPolarityDarkThreshold, kGlassPolarityLightThreshold);
+    }
+    void StepTemporal(uint64_t dt_u64, const RawStats& raw, const Overlay& ov, bool dark,
+                      RawStats& sm, bool& light_ink, float& dark_t) const noexcept {
+        if (dragging_) {
+            sm = raw;
+            light_ink = ResolveZonePolarity(sm.eff_lin, true, light_ink, ov, dark);
+            dark_t = light_ink ? 1.f : 0.f;
+            return;
+        }
+        const float dt = float(dt_u64);
+        const bool big_jump = std::fabs(raw.eff_lin - sm.eff_lin) > 0.10f;
+        const float a = Ema(dt, big_jump ? 35.f : 45.f, 180.f);
+        sm.mean += (raw.mean - sm.mean) * a; sm.p10 += (raw.p10 - sm.p10) * a;
+        sm.p90 += (raw.p90 - sm.p90) * a; sm.eff_lin += (raw.eff_lin - sm.eff_lin) * a;
+        if (std::fabs(raw.eff_lin - sm.eff_lin) < 0.002f) sm.eff_lin = raw.eff_lin;
+        light_ink = ResolveZonePolarity(sm.eff_lin, true, light_ink, ov, dark);
+        const float target = light_ink ? 1.f : 0.f;
+        dark_t += (target - dark_t) * Ema(dt, 35.f, 180.f);
+        if (std::fabs(target - dark_t) < 0.02f) dark_t = target;
     }
 
-    GlassBackdropZoneMetrics SampleZoneInternal(D2D1_RECT_F rect_dip,
-                                                D2D1_SIZE_F window_dip,
-                                                bool theme_dark,
-                                                int zone_id,
-                                                float min_veil,
-                                                float max_veil,
-                                                int parent_panel_zone) noexcept {
+    GlassBackdropZoneMetrics SampleZoneInternal(D2D1_RECT_F rect, D2D1_SIZE_F win, bool theme_dark,
+                                                int zone_id, float min_v, float max_v, int parent) noexcept {
         namespace tc = desktop::render::text_contrast;
-        if (min_veil < 0.0f || max_veil < 0.0f) {
-            const int range_zone = (parent_panel_zone >= 0) ? parent_panel_zone : zone_id;
-            const GlassVeilRange auto_r = DefaultVeilRangeForZone(range_zone);
-            if (min_veil < 0.0f) min_veil = auto_r.min_veil;
-            if (max_veil < 0.0f) max_veil = auto_r.max_veil;
+        if (min_v < 0.f || max_v < 0.f) {
+            const auto r = DefaultRangeForZone(parent >= 0 ? parent : zone_id);
+            if (min_v < 0.f) min_v = r.min_veil;
+            if (max_v < 0.f) max_v = r.max_veil;
         }
-        const float op_norm = static_cast<float>(std::clamp(opacity_percent_, 0, 100)) / 100.0f;
-        // Scale veil smoothly around default opacity=60 (0.60 -> 1.0x; 0 -> 0.40x; 100 -> rich tint).
-        const float op_scale = (op_norm <= 0.60f)
-            ? (0.40f + 0.60f * (op_norm / 0.60f))
-            : (1.00f + 0.36f * ((op_norm - 0.60f) / 0.40f));
-        const float high_op = (op_norm > 0.60f) ? ((op_norm - 0.60f) / 0.40f) : 0.0f;
-        const float low_max_scale = (op_norm < 0.60f) ? (0.68f + 0.32f * (op_norm / 0.60f)) : 1.0f;
-        const float eff_max = std::clamp(max_veil * low_max_scale + high_op * 0.38f, 0.08f, 0.88f);
-        const float eff_min = std::clamp(min_veil * op_scale + high_op * 0.30f, 0.03f, eff_max);
+        const float op = std::clamp(opacity_percent_, 0, 100) / 100.0f;
+        const bool clear = !settings_.custom && (settings_.preset == 5 || settings_.preset == 2);
+        const float hop = (op > 0.60f) ? ((op - 0.60f) / 0.40f) : 0.0f;
+        const float os = (op <= 0.60f) ? (0.40f + 0.60f * (op / 0.60f)) : (1.0f + (clear ? 0.50f : 0.36f) * hop);
+        const float lm_lo = clear ? 0.45f : 0.68f;
+        const float lm = (op < 0.60f) ? (lm_lo + (1.0f - lm_lo) * (op / 0.60f)) : 1.0f;
+        const float eff_max = clear ? std::clamp(max_v * (op < 0.60f ? lm : (1.f + 0.25f * hop)), 0.08f, 0.56f)
+                                    : std::clamp(max_v * lm + hop * 0.38f, 0.08f, 0.88f);
+        const float eff_min = std::clamp(min_v * os + (clear ? 0.f : hop * 0.30f), 0.03f, eff_max);
+        auto fallback = [&]() -> GlassBackdropZoneMetrics {
+            const float l = theme_dark ? 0.14f : 0.88f;
+            return {l, l, l, 0.f, theme_dark ? 1.f : 0.f, std::clamp(eff_min + (eff_max - eff_min) * (theme_dark ? 0.35f : 0.42f), eff_min, eff_max), theme_dark, false, false};
+        };
+        if (!valid_ || win.width <= 1e-3f || win.height <= 1e-3f || rect.right <= rect.left || rect.bottom <= rect.top) return fallback();
+        const float nx0 = std::clamp(rect.left / win.width, 0.f, 1.f), ny0 = std::clamp(rect.top / win.height, 0.f, 1.f);
+        const float nx1 = std::clamp(rect.right / win.width, 0.f, 1.f), ny1 = std::clamp(rect.bottom / win.height, 0.f, 1.f);
+        if (nx1 <= nx0 || ny1 <= ny0) return fallback();
 
-        if (!valid_ || window_dip.width <= 1e-3f || window_dip.height <= 1e-3f ||
-            rect_dip.right <= rect_dip.left || rect_dip.bottom <= rect_dip.top) {
-            return MakeFallbackMetrics(theme_dark, eff_min, eff_max);
-        }
-
-        const float nx0 = std::clamp(rect_dip.left / window_dip.width, 0.0f, 1.0f);
-        const float ny0 = std::clamp(rect_dip.top / window_dip.height, 0.0f, 1.0f);
-        const float nx1 = std::clamp(rect_dip.right / window_dip.width, 0.0f, 1.0f);
-        const float ny1 = std::clamp(rect_dip.bottom / window_dip.height, 0.0f, 1.0f);
-        if (nx1 <= nx0 || ny1 <= ny0) {
-            return MakeFallbackMetrics(theme_dark, eff_min, eff_max);
-        }
-
-        bool overlay_active = false;
-        D2D1_COLOR_F overlay_veil{};
-        float overlay_vib = 1.0f;
-        ResolveZoneOverlay(zone_id, parent_panel_zone, overlay_active, overlay_veil, overlay_vib);
-        const tc::Srgb overlay_rgb{tc::Unit(overlay_veil.r), tc::Unit(overlay_veil.g), tc::Unit(overlay_veil.b)};
-        const float frost_tier = WindowGlassFrostTier(settings_);
-
-        const bool tracked = (zone_id >= 0 && static_cast<size_t>(zone_id) < kMaxTrackedZones);
+        const Overlay ov = ResolveZoneOverlay(zone_id, parent);
+        const RawKey rk{generation_, nx0, ny0, nx1, ny1, ov};
+        const bool tracked = (zone_id >= 0 && size_t(zone_id) < kMaxTrackedZones);
         const uint64_t now = frame_tick_ms_ ? frame_tick_ms_ : GetTickCount64();
-
-        // Fast lookup cache for stateless queries (`zone_id < 0`, e.g. breadcrumb segments).
-        if (!tracked) {
-            for (const auto& entry : stateless_cache_) {
-                if (entry.valid && entry.gen == generation_ &&
-                    entry.nx0 == nx0 && entry.ny0 == ny0 && entry.nx1 == nx1 && entry.ny1 == ny1 &&
-                    entry.theme_dark == theme_dark &&
-                    entry.overlay_active == overlay_active &&
-                    (!overlay_active || (ColorEqual(entry.overlay_veil, overlay_veil) && entry.overlay_vib == overlay_vib)) &&
-                    entry.eff_min == eff_min && entry.eff_max == eff_max &&
-                    entry.high_op == high_op && entry.frost_tier == frost_tier) {
-                    return entry.metrics;
-                }
-            }
-        }
-
-        // Per-generation raw grid cache for tracked zones: avoids re-sampling up to 256 cells,
-        // RelativeLuminance pow(), std::sort, and SolveGlassVeilAlpha when the 16x16 grid and
-        // zone parameters are unchanged (~0.45ms -> ~0.005ms across 25 UI zones!).
-        bool raw_hit = false;
-        if (tracked) {
-            const ZoneState& st = zones_[static_cast<size_t>(zone_id)];
-            raw_hit = st.raw_valid && st.raw_gen == generation_ &&
-                      st.raw_nx0 == nx0 && st.raw_ny0 == ny0 && st.raw_nx1 == nx1 && st.raw_ny1 == ny1 &&
-                      st.raw_overlay_active == overlay_active &&
-                      (!overlay_active || (ColorEqual(st.raw_overlay_veil, overlay_veil) && st.raw_overlay_vib == overlay_vib));
-        }
-
-        tc::Samples samples{};
-        bool have_samples = false;
-        float raw_mean = 0.5f;
-        float raw_min = 0.5f;
-        float raw_max = 0.5f;
-        float raw_p10 = 0.5f;
-        float raw_p90 = 0.5f;
-        float raw_eff_lin = 0.25f;
-
+        const bool raw_hit = tracked && zones_[size_t(zone_id)].raw_valid && zones_[size_t(zone_id)].rk == rk;
+        tc::Samples samples{}; bool have_samples = false; RawStats raw{};
         if (raw_hit) {
-            const ZoneState& st = zones_[static_cast<size_t>(zone_id)];
-            raw_mean = st.raw_mean;
-            raw_min = st.raw_min;
-            raw_max = st.raw_max;
-            raw_p10 = st.raw_p10;
-            raw_p90 = st.raw_p90;
-            raw_eff_lin = st.raw_eff_lin;
+            raw = zones_[size_t(zone_id)].raw;
         } else {
-            std::array<float, kCellCount> zone_lumas{};
-            std::array<float, kCellCount> zone_lins{};
-            double luma_sum = 0.0;
-            double lin_sum = 0.0;
-            CollectZoneSamples(nx0, ny0, nx1, ny1, overlay_active, overlay_veil, overlay_vib,
-                               samples, zone_lumas, zone_lins, luma_sum, lin_sum);
-            if (samples.count == 0) {
-                return MakeFallbackMetrics(theme_dark, eff_min, eff_max);
-            }
+            if (!ComputeZoneStats(nx0, ny0, nx1, ny1, ov, samples, raw)) return fallback();
             have_samples = true;
-
-            raw_mean = static_cast<float>(luma_sum / static_cast<double>(samples.count));
-            const float raw_mean_lin = static_cast<float>(lin_sum / static_cast<double>(samples.count));
-            std::sort(zone_lumas.begin(), zone_lumas.begin() + static_cast<ptrdiff_t>(samples.count));
-            std::sort(zone_lins.begin(), zone_lins.begin() + static_cast<ptrdiff_t>(samples.count));
-            const size_t i10 = (samples.count > 1) ? ((samples.count - 1) * 10u) / 100u : 0u;
-            const size_t i50 = (samples.count > 1) ? ((samples.count - 1) * 50u) / 100u : 0u;
-            const size_t i90 = (samples.count > 1) ? ((samples.count - 1) * 90u) / 100u : 0u;
-            raw_min = zone_lumas[0];
-            raw_max = zone_lumas[samples.count - 1];
-            raw_p10 = zone_lumas[i10];
-            raw_p90 = zone_lumas[i90];
-            const float raw_med_lin = zone_lins[i50];
-
-            // Median-weighted WCAG linear relative luminance prevents a small bright flare
-            // from flipping an entire dark-amber/navy chrome bar or split FilePane into
-            // low-contrast black ink, while accurately reflecting saturated warm colors
-            // (high sRGB luma ~0.40..0.48 but low linear luminance 0.14..0.22).
-            raw_eff_lin = 0.55f * raw_med_lin + 0.45f * raw_mean_lin;
-
-            if (tracked) {
-                ZoneState& st = zones_[static_cast<size_t>(zone_id)];
-                st.raw_valid = true;
-                st.raw_gen = generation_;
-                st.raw_nx0 = nx0;
-                st.raw_ny0 = ny0;
-                st.raw_nx1 = nx1;
-                st.raw_ny1 = ny1;
-                st.raw_overlay_active = overlay_active;
-                st.raw_overlay_veil = overlay_veil;
-                st.raw_overlay_vib = overlay_vib;
-                st.raw_mean = raw_mean;
-                st.raw_min = raw_min;
-                st.raw_max = raw_max;
-                st.raw_p10 = raw_p10;
-                st.raw_p90 = raw_p90;
-                st.raw_eff_lin = raw_eff_lin;
-                st.solved_valid = false;
-            }
+            if (tracked) { auto& st = zones_[size_t(zone_id)]; st.rk = rk; st.raw = raw; st.raw_valid = true; st.solved_valid = false; }
         }
 
-        // WCAG 2.1 linear-luminance ink crossover sits at Y ~= 0.20, and on translucent
-        // glass with tight dark micro-shadow behind light ink, white text stays far more
-        // legible than black text on mid-dark gray (Y <= 0.265, e.g. a light-veiled L2
-        // FilePane over a dark chat/IDE window with bright text lines at RGB ~129/Y ~0.234).
-        // Meanwhile white-under-dark-glass (Y >= 0.295) and bright gold/white (Y >= 0.34)
-        // switch cleanly to dark ink with >= 5.3:1 contrast.
-        const bool tie_dark = overlay_active ? (tc::PerceivedLuma(overlay_rgb) < 0.45f) : theme_dark;
-        const float dark_lin_thr = tie_dark ? 0.265f : 0.260f;
-        const float light_lin_thr = tie_dark ? 0.292f : 0.288f;
-        const auto resolve_polarity = [&](float eff_lin, bool has_prev, bool prev_light) noexcept -> bool {
-            return tc::ResolveHysteresisLightInk(eff_lin, has_prev, prev_light, tie_dark, dark_lin_thr, light_lin_thr);
-        };
-
-        float mean_luma = raw_mean;
-        float p10_luma = raw_p10;
-        float p90_luma = raw_p90;
-        bool light_ink = resolve_polarity(raw_eff_lin, false, theme_dark);
+        RawStats sm = raw;
+        bool light_ink = ResolveZonePolarity(raw.eff_lin, false, theme_dark, ov, theme_dark);
         float dark_t = light_ink ? 1.0f : 0.0f;
-
         if (tracked) {
-            ZoneState& st = zones_[static_cast<size_t>(zone_id)];
-            st.raw_theme_dark = theme_dark;
-            st.raw_parent_panel = parent_panel_zone;
-            if (!st.initialized) {
-                st.initialized = true;
-                st.mean_luma = raw_mean;
-                st.p10_luma = raw_p10;
-                st.p90_luma = raw_p90;
-                st.eff_lin = raw_eff_lin;
-                st.light_ink = light_ink;
-                st.dark_t = dark_t;
-                st.last_tick_ms = now;
-            } else {
-                const uint64_t dt_u64 = (now >= st.last_tick_ms) ? (now - st.last_tick_ms) : 0u;
-                if (dt_u64 > 0u) {
-                    const float dt = static_cast<float>(dt_u64);
-                    const float tau = dragging_ ? 240.0f : 160.0f;
-                    const float alpha = (dt >= 600.0f) ? 1.0f : (1.0f - std::exp(-dt / tau));
-                    st.mean_luma += (raw_mean - st.mean_luma) * alpha;
-                    st.p10_luma += (raw_p10 - st.p10_luma) * alpha;
-                    st.p90_luma += (raw_p90 - st.p90_luma) * alpha;
-                    st.eff_lin += (raw_eff_lin - st.eff_lin) * alpha;
-
-                    st.light_ink = resolve_polarity(st.eff_lin, true, st.light_ink);
-                    const float target_dark_t = st.light_ink ? 1.0f : 0.0f;
-                    const float pol_alpha = (dt >= 450.0f) ? 1.0f : (1.0f - std::exp(-dt / 85.0f));
-                    st.dark_t += (target_dark_t - st.dark_t) * pol_alpha;
-                    if (std::fabs(target_dark_t - st.dark_t) < 0.02f) st.dark_t = target_dark_t;
-                    st.last_tick_ms = now;
-                }
-            }
-            mean_luma = st.mean_luma;
-            p10_luma = st.p10_luma;
-            p90_luma = st.p90_luma;
-            light_ink = st.light_ink;
-            dark_t = st.dark_t;
+            auto& st = zones_[size_t(zone_id)];
+            st.raw_theme_dark = theme_dark; st.raw_parent = parent; st.last_frame = frame_seq_;
+            if (!st.initialized) { st.initialized = true; st.smooth = raw; st.light_ink = light_ink; st.dark_t = dark_t; st.last_tick_ms = now; sig_cache_valid_ = false; }
+            else if (now > st.last_tick_ms || dragging_) { StepTemporal(now > st.last_tick_ms ? now - st.last_tick_ms : 0u, raw, ov, theme_dark, st.smooth, st.light_ink, st.dark_t); st.last_tick_ms = now; sig_cache_valid_ = false; }
+            sm = st.smooth; light_ink = st.light_ink; dark_t = st.dark_t;
         }
 
-        const float spread = std::max(0.0f, p90_luma - p10_luma);
+        const float spread = std::max(0.0f, sm.p90 - sm.p10), ft = WindowGlassFrostTier(settings_);
         const bool mixed = spread > 0.28f;
+        if (tracked) zones_[size_t(zone_id)].mixed = mixed;
+        const float pol_min = (clear && light_ink) ? std::clamp(eff_min * 1.45f, eff_min, eff_max) : eff_min;
+        const SolveKey sk{GlassTintKey(), light_ink, mixed, clear, pol_min, eff_max, hop, ft};
+
+        float solved = pol_min;
+        if (tracked && raw_hit && zones_[size_t(zone_id)].solved_valid && zones_[size_t(zone_id)].sk == sk) {
+            solved = zones_[size_t(zone_id)].solved_veil;
+        } else {
+            if (!have_samples) ComputeZoneStats(nx0, ny0, nx1, ny1, ov, samples, raw);
+            const D2D1_COLOR_F vc = TintGlass(light_ink ? D2D1_COLOR_F{0.078f, 0.090f, 0.122f, 1} : D2D1_COLOR_F{0.985f, 0.992f, 1.f, 1}, light_ink);
+            const tc::Srgb vrgb{vc.r, vc.g, vc.b};
+            const uint32_t ink = light_ink ? 0xF5F6F8FCu : 0xF011151Cu;
+            const float fb = std::clamp(std::max(pol_min, 0.50f), pol_min, eff_max);
+            solved = tc::SolveGlassVeilAlpha(samples, vrgb, ink, ov.active ? 1.0f : 1.45f, pol_min, eff_max, fb, mixed ? 5.0f : 4.6f);
+            const bool clear_split = mixed && !light_ink && !ov.active && ft < 0.25f &&
+                (zone_id == int(GlassZoneId::Shell) || zone_id == int(GlassZoneId::FilePane) ||
+                 zone_id == int(GlassZoneId::FilePane2) || zone_id == int(GlassZoneId::SettingsPage));
+            if (clear_split) solved = std::min(solved, std::clamp(pol_min + 0.03f + (clear ? 0.f : hop * 0.35f), pol_min, eff_max));
+            else if (mixed) {
+                const float wl = light_ink ? std::min(1.0f, raw.max_l * 1.06f) : std::max(0.0f, raw.min_l * 0.90f);
+                solved = std::max(solved, tc::SolveGlassVeilAlpha(tc::Fill({wl, wl, wl}), vrgb, ink, 1.0f, pol_min, eff_max, fb, 5.0f));
+            }
+            if (tracked) { auto& st = zones_[size_t(zone_id)]; st.sk = sk; st.solved_veil = solved; st.solved_valid = true; }
+        }
+
+        float veil_a = solved;
         if (tracked) {
-            zones_[static_cast<size_t>(zone_id)].mixed = mixed;
-        }
-
-        float solved_veil = eff_min;
-        bool solved_hit = false;
-        if (tracked && raw_hit) {
-            const ZoneState& st = zones_[static_cast<size_t>(zone_id)];
-            if (st.solved_valid &&
-                st.solved_light_ink == light_ink &&
-                st.solved_mixed == mixed &&
-                st.raw_eff_min == eff_min &&
-                st.raw_eff_max == eff_max &&
-                st.raw_high_op == high_op &&
-                st.raw_frost_tier == frost_tier) {
-                solved_veil = st.solved_veil;
-                solved_hit = true;
+            auto& st = zones_[size_t(zone_id)];
+            if (!st.veil_initialized || dragging_) {
+                st.veil_initialized = true; st.veil_alpha = solved; st.veil_tick_ms = now; sig_cache_valid_ = false;
+            } else if (now > st.veil_tick_ms) {
+                st.veil_alpha += (solved - st.veil_alpha) * Ema(float(now - st.veil_tick_ms), solved > st.veil_alpha ? 70.f : 180.f, 500.f);
+                if (std::fabs(solved - st.veil_alpha) < 0.002f) st.veil_alpha = solved;
+                st.veil_tick_ms = now; sig_cache_valid_ = false;
             }
+            veil_a = std::clamp(st.veil_alpha, pol_min, eff_max);
         }
-
-        if (!solved_hit) {
-            if (!have_samples) {
-                std::array<float, kCellCount> zone_lumas{};
-                std::array<float, kCellCount> zone_lins{};
-                double luma_sum = 0.0;
-                double lin_sum = 0.0;
-                CollectZoneSamples(nx0, ny0, nx1, ny1, overlay_active, overlay_veil, overlay_vib,
-                                   samples, zone_lumas, zone_lins, luma_sum, lin_sum);
-            }
-            // Solve minimum glass veil alpha guaranteeing WCAG >= 4.5:1 even on split dark+gold scenes.
-            const D2D1_COLOR_F veil_c = light_ink
-                ? TintGlass(D2D1::ColorF(0.078f, 0.090f, 0.122f), true)
-                : TintGlass(D2D1::ColorF(0.985f, 0.992f, 1.000f), false);
-            const tc::Srgb veil_rgb{veil_c.r, veil_c.g, veil_c.b};
-            const uint32_t ink_argb = light_ink ? 0xF5F6F8FCu : 0xF011151Cu;
-            const float target_contrast = mixed ? 5.0f : 4.6f;
-            const float fallback_a = std::clamp(std::max(eff_min, 0.50f), eff_min, eff_max);
-            const float solve_vib = overlay_active ? 1.0f : 1.45f;
-            solved_veil = tc::SolveGlassVeilAlpha(
-                samples, veil_rgb, ink_argb, solve_vib,
-                eff_min, eff_max, fallback_a, target_contrast);
-
-            // Protect narrow bright/dark hotspots (e.g. a bright gold stripe covering part of
-            // a panel) by checking the zone's extreme cell against a WCAG 5.0:1 safety margin.
-            // Exception: on Clear-tier L2 FilePane/FilePane2 (`ft < 0.25`) with a light-majority
-            // mixed split (e.g. 65% white Edge left + 35% dark IDE right), per-column adaptive
-            // ink switches dark-side columns to white ink — piling a 0.42 white veil on top of
-            // the dark right side would wash it into a low-contrast mid-gray dead zone (~2.8:1).
-            // Cap the light-mixed L2 veil at ~0.19 (scaling cleanly above opacity=60) so the
-            // white side stays ~16:1 dark ink and the dark side stays sleek crystal ~6-7:1 white ink.
-            const bool clear_light_split_pane =
-                mixed && !light_ink && !overlay_active &&
-                (zone_id == static_cast<int>(GlassZoneId::FilePane) ||
-                 zone_id == static_cast<int>(GlassZoneId::FilePane2)) &&
-                frost_tier < 0.25f;
-            if (clear_light_split_pane) {
-                const float split_cap = std::clamp(eff_min + 0.03f + high_op * 0.35f, eff_min, eff_max);
-                solved_veil = std::min(solved_veil, split_cap);
-            } else if (mixed) {
-                const float worst_l = light_ink ? std::min(1.0f, raw_max * 1.06f) : std::max(0.0f, raw_min * 0.90f);
-                const tc::Samples worst_sample = tc::Fill(tc::Srgb{worst_l, worst_l, worst_l});
-                const float worst_veil = tc::SolveGlassVeilAlpha(
-                    worst_sample, veil_rgb, ink_argb, /*vibrancy=*/1.0f,
-                    eff_min, eff_max, fallback_a, 5.0f);
-                solved_veil = std::max(solved_veil, worst_veil);
-            }
-
-            if (tracked) {
-                ZoneState& st = zones_[static_cast<size_t>(zone_id)];
-                st.raw_eff_min = eff_min;
-                st.raw_eff_max = eff_max;
-                st.raw_high_op = high_op;
-                st.raw_frost_tier = frost_tier;
-                st.solved_valid = true;
-                st.solved_light_ink = light_ink;
-                st.solved_mixed = mixed;
-                st.solved_veil = solved_veil;
-            }
-        }
-
-        float veil_alpha = solved_veil;
-        if (tracked) {
-            ZoneState& st = zones_[static_cast<size_t>(zone_id)];
-            if (!st.veil_initialized) {
-                st.veil_initialized = true;
-                st.veil_alpha = solved_veil;
-                st.veil_tick_ms = now;
-            } else {
-                const uint64_t dt_u64 = (now >= st.veil_tick_ms) ? (now - st.veil_tick_ms) : 0u;
-                if (dt_u64 > 0u) {
-                    const float dt = static_cast<float>(dt_u64);
-                    // Ramp UP veil protection rapidly (tau ~ 70ms), relax gently (tau ~ 180ms).
-                    const float tau = (solved_veil > st.veil_alpha) ? 70.0f : 180.0f;
-                    const float alpha = (dt >= 500.0f) ? 1.0f : (1.0f - std::exp(-dt / tau));
-                    st.veil_alpha += (solved_veil - st.veil_alpha) * alpha;
-                    st.veil_tick_ms = now;
-                }
-            }
-            veil_alpha = std::clamp(st.veil_alpha, eff_min, eff_max);
-        }
-
-        GlassBackdropZoneMetrics m{};
-        m.mean_luma = std::clamp(mean_luma, 0.0f, 1.0f);
-        m.p10_luma = std::clamp(p10_luma, 0.0f, 1.0f);
-        m.p90_luma = std::clamp(p90_luma, 0.0f, 1.0f);
-        m.spread = spread;
-        m.dark_t = std::clamp(dark_t, 0.0f, 1.0f);
-        m.recommended_veil_alpha = veil_alpha;
-        m.light_ink = light_ink;
-        m.mixed = mixed;
-        m.valid = true;
-
-        if (!tracked) {
-            auto& entry = stateless_cache_[stateless_cache_next_];
-            stateless_cache_next_ = (stateless_cache_next_ + 1u) % stateless_cache_.size();
-            entry.valid = true;
-            entry.gen = generation_;
-            entry.nx0 = nx0;
-            entry.ny0 = ny0;
-            entry.nx1 = nx1;
-            entry.ny1 = ny1;
-            entry.theme_dark = theme_dark;
-            entry.overlay_active = overlay_active;
-            entry.overlay_veil = overlay_veil;
-            entry.overlay_vib = overlay_vib;
-            entry.eff_min = eff_min;
-            entry.eff_max = eff_max;
-            entry.high_op = high_op;
-            entry.frost_tier = frost_tier;
-            entry.metrics = m;
-        }
-        return m;
-    }
-    bool HasActivePanelForZone(int zone_id) const noexcept {
-        return zone_id >= 0 && zone_id < 32 &&
-               ((panel_zone_mask_ & (1u << static_cast<unsigned>(zone_id))) != 0u);
-    }
-
-    bool IsShellHostedChromeZone(int zone_id) const noexcept {
-        if (zone_id == static_cast<int>(GlassZoneId::Shell)) return false;
-        if (HasActivePanelForZone(zone_id)) return false;
-        if (zone_id >= static_cast<int>(GlassZoneId::CustomBase)) return true;
-        switch (static_cast<GlassZoneId>(zone_id)) {
-        case GlassZoneId::TitleTabBar:
-        case GlassZoneId::Toolbar:
-        case GlassZoneId::FavoritesBar:
-        case GlassZoneId::SidebarCard:
-        case GlassZoneId::PaneHeader:
-        case GlassZoneId::PaneHeader2:
-        case GlassZoneId::StatusBar:
-        case GlassZoneId::FloatingPill:
-            return true;
-        default:
-            return false;
-        }
-    }
-
-    GlassVeilRange DefaultVeilRangeForZone(int zone_id) const noexcept {
-        switch (static_cast<GlassZoneId>(zone_id)) {
-        case GlassZoneId::FilePane:
-        case GlassZoneId::FilePane2:
-        case GlassZoneId::SettingsPage:
-            return WindowGlassL2PaneVeilRange(settings_);
-        case GlassZoneId::DetailsPanel:
-            return WindowGlassL1PanelVeilRange(settings_);
-        case GlassZoneId::SidebarCard:
-            return HasActivePanelForZone(zone_id)
-                ? WindowGlassL1PanelVeilRange(settings_)
-                : WindowGlassShellVeilRange(settings_);
-        case GlassZoneId::FloatingPill: {
-            const float ft = WindowGlassFrostTier(settings_);
-            return {0.20f + 0.16f * ft, 0.50f + 0.22f * ft, 0.0f};
-        }
-        default:
-            return WindowGlassShellVeilRange(settings_);
-        }
-    }
-
-    desktop::render::text_contrast::Srgb SampleCellBilinear(float gx, float gy) const noexcept {
-        namespace tc = desktop::render::text_contrast;
-        const float max_i = static_cast<float>(kGridSide - 1u);
-        const float fx = std::clamp(gx - 0.5f, 0.0f, max_i);
-        const float fy = std::clamp(gy - 0.5f, 0.0f, max_i);
-        const size_t ix0 = static_cast<size_t>(fx);
-        const size_t iy0 = static_cast<size_t>(fy);
-        const size_t ix1 = std::min(ix0 + 1u, kGridSide - 1u);
-        const size_t iy1 = std::min(iy0 + 1u, kGridSide - 1u);
-        const float tx = fx - static_cast<float>(ix0);
-        const float ty = fy - static_cast<float>(iy0);
-        const tc::Srgb& c00 = cells_[iy0 * kGridSide + ix0];
-        const tc::Srgb& c10 = cells_[iy0 * kGridSide + ix1];
-        const tc::Srgb& c01 = cells_[iy1 * kGridSide + ix0];
-        const tc::Srgb& c11 = cells_[iy1 * kGridSide + ix1];
-        const auto bilerp = [&](float a, float b, float c, float d) noexcept {
-            const float top = a + (b - a) * tx;
-            const float bot = c + (d - c) * tx;
-            return tc::Unit(top + (bot - top) * ty);
-        };
-        return tc::Srgb{
-            bilerp(c00.r, c10.r, c01.r, c11.r),
-            bilerp(c00.g, c10.g, c01.g, c11.g),
-            bilerp(c00.b, c10.b, c01.b, c11.b),
-        };
-    }
-
-    struct ZoneState {
-        bool initialized = false;
-        bool veil_initialized = false;
-        bool mixed = false;
-        float mean_luma = 0.5f;
-        float p10_luma = 0.5f;
-        float p90_luma = 0.5f;
-        float eff_lin = 0.25f;
-        float dark_t = 0.0f;
-        float veil_alpha = 0.16f;
-        bool light_ink = false;
-        uint64_t last_tick_ms = 0;
-        uint64_t veil_tick_ms = 0;
-
-        // Per-generation raw grid & WCAG solver cache
-        bool raw_valid = false;
-        uint64_t raw_gen = 0;
-        float raw_nx0 = 0.0f, raw_ny0 = 0.0f, raw_nx1 = 0.0f, raw_ny1 = 0.0f;
-        bool raw_theme_dark = false;
-        int raw_parent_panel = -1;
-        bool raw_overlay_active = false;
-        D2D1_COLOR_F raw_overlay_veil{0.0f, 0.0f, 0.0f, 0.0f};
-        float raw_overlay_vib = 1.0f;
-        float raw_eff_min = 0.0f, raw_eff_max = 0.0f;
-        float raw_high_op = 0.0f;
-        float raw_frost_tier = 0.0f;
-        float raw_mean = 0.5f;
-        float raw_min = 0.5f;
-        float raw_max = 0.5f;
-        float raw_p10 = 0.5f;
-        float raw_p90 = 0.5f;
-        float raw_eff_lin = 0.25f;
-
-        bool solved_valid = false;
-        bool solved_light_ink = false;
-        bool solved_mixed = false;
-        float solved_veil = 0.16f;
-    };
-
-    struct StatelessCacheEntry {
-        bool valid = false;
-        uint64_t gen = 0;
-        float nx0 = 0.0f, ny0 = 0.0f, nx1 = 0.0f, ny1 = 0.0f;
-        bool theme_dark = false;
-        bool overlay_active = false;
-        D2D1_COLOR_F overlay_veil{0.0f, 0.0f, 0.0f, 0.0f};
-        float overlay_vib = 1.0f;
-        float eff_min = 0.0f, eff_max = 0.0f;
-        float high_op = 0.0f;
-        float frost_tier = 0.0f;
-        GlassBackdropZoneMetrics metrics{};
-    };
-
-    struct PanelVeilState {
-        D2D1_COLOR_F tint{0.0f, 0.0f, 0.0f, 0.0f};
-        float vibrancy = 1.0f;
-        bool active = false;
-    };
-
-    static GlassBackdropZoneMetrics MakeFallbackMetrics(bool theme_dark, float eff_min, float eff_max) noexcept {
-        GlassBackdropZoneMetrics m{};
-        m.mean_luma = theme_dark ? 0.14f : 0.88f;
-        m.p10_luma = m.mean_luma;
-        m.p90_luma = m.mean_luma;
-        m.spread = 0.0f;
-        m.dark_t = theme_dark ? 1.0f : 0.0f;
-        // Coherent airy fallback veil synchronized with MainLiveGlass WUC tint & preset bounds.
-        const float target_fallback = eff_min + (eff_max - eff_min) * (theme_dark ? 0.35f : 0.42f);
-        m.recommended_veil_alpha = std::clamp(target_fallback, eff_min, eff_max);
-        m.light_ink = theme_dark;
-        m.mixed = false;
-        m.valid = false;
-        return m;
+        return {std::clamp(sm.mean, 0.f, 1.f), std::clamp(sm.p10, 0.f, 1.f), std::clamp(sm.p90, 0.f, 1.f),
+                spread, std::clamp(dark_t, 0.f, 1.f), veil_a, light_ink, mixed, true};
     }
 
     std::array<desktop::render::text_contrast::Srgb, kCellCount> cells_{};
-    std::array<float, kCellCount> lumas_{};
-    std::array<float, kCellCount> cell_lins_{};
+    std::array<float, kCellCount> lumas_{}, cell_lins_{};
     std::array<ZoneState, kMaxTrackedZones> zones_{};
-    std::array<StatelessCacheEntry, 16> stateless_cache_{};
-    size_t stateless_cache_next_ = 0;
-    std::array<PanelVeilState, kMaxPanelVeils> panel_veils_{};
+    std::array<Overlay, kMaxPanelVeils> panel_veils_{};
     WindowGlassSettings settings_{};
-    D2D1_COLOR_F shell_veil_{0.0f, 0.0f, 0.0f, 0.0f};
-    float shell_vibrancy_ = 1.0f;
-    bool shell_veil_active_ = false;
+    Overlay shell_veil_{};
     uint32_t panel_zone_mask_ = 0u;
-    uint64_t frame_tick_ms_ = 0;
-    uint64_t generation_ = 0;
+    uint64_t frame_tick_ms_ = 0, generation_ = 0, frame_seq_ = 0;
+    uint64_t last_external_coarse_mask_ = 0u;
     int opacity_percent_ = 60;
-    bool dragging_ = false;
-    bool valid_ = false;
+    bool dragging_ = false, valid_ = false, has_external_coarse_mask_ = false;
+    mutable uint64_t sig_cache_val_ = 0, sig_cache_tint_ = 0, sig_cache_tick_ = 0;
+    mutable bool sig_cache_valid_ = false, sig_cache_time_dep_ = false;
 };
 
-// Draws a single translucent Liquid Glass card/panel in client physical-pixel space
-// (used for the WUC HostBackdrop fallback path and for late-painted floating overlays
-// such as SidebarPeek, FloatingTaskPill, and SelectionChip).
-inline void DrawGlassOverlayCard(ID2D1DeviceContext* dc,
-                                 const D2D1_RECT_F& rect_px,
-                                 float radius_dip,
-                                 float scale,
-                                 const GlassBackdropZoneMetrics& metrics,
-                                 bool elevated = true,
-                                 bool draw_rim = true) noexcept {
-    if (!dc || rect_px.right <= rect_px.left + 2.0f || rect_px.bottom <= rect_px.top + 2.0f) return;
-    const float s = std::max(0.5f, scale);
-    const float w = rect_px.right - rect_px.left;
-    const float h = rect_px.bottom - rect_px.top;
-    const float rad = std::min({std::max(0.0f, radius_dip * s), w * 0.5f, h * 0.5f});
-
-    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
-
-    // 1. Soft exterior drop shadow for elevated L1/L3 floating cards.
+inline void DrawGlassOverlayCard(ID2D1DeviceContext* dc, const D2D1_RECT_F& r, float radius_dip, float scale,
+                                 const GlassBackdropZoneMetrics& m, bool elevated = true, bool draw_rim = true,
+                                 GlassBrushCache* cache = nullptr, bool skip_light_lift = false) noexcept {
+    if (!dc) return;
+    const float w = r.right - r.left, h = r.bottom - r.top;
+    if (w <= 2.0f || h <= 2.0f) return;
+    const float s = std::clamp(std::isfinite(scale) ? scale : 1.0f, 0.5f, 4.0f);
+    const float rad = std::clamp(std::isfinite(radius_dip) ? radius_dip * s : 0.0f, 0.0f, std::min(w, h) * 0.5f);
+    GlassBrushCache local; GlassBrushCache* bc = ActiveGlassBrushCache(cache); if (!bc) bc = &local;
     if (elevated) {
-        const float shadow_base = metrics.light_ink ? 0.16f : 0.09f;
-        for (int pass = 2; pass >= 0; --pass) {
-            const float expand = (1.5f + static_cast<float>(pass) * 2.5f) * s;
-            const float dy = (1.5f + static_cast<float>(pass) * 1.5f) * s;
-            const float a = shadow_base * (pass == 0 ? 0.65f : (pass == 1 ? 0.35f : 0.16f));
-            if (SUCCEEDED(dc->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, a), &brush)) && brush) {
-                const D2D1_ROUNDED_RECT sr = D2D1::RoundedRect(
-                    D2D1::RectF(rect_px.left - expand, rect_px.top - expand * 0.4f + dy,
-                                rect_px.right + expand, rect_px.bottom + expand + dy),
-                    rad + expand * 0.6f, rad + expand * 0.6f);
-                dc->FillRoundedRectangle(sr, brush.Get());
-            }
-            brush.Reset();
+        const float sb = m.light_ink ? 0.16f : 0.09f;
+        static constexpr float kMul[3] = {0.65f, 0.35f, 0.16f};
+        for (int p = 2; p >= 0; --p) {
+            const float ex = (1.5f + p * 2.5f) * s, dy = (1.5f + p * 1.5f) * s;
+            if (auto* br = bc->Solid(dc, {0, 0, 0, sb * kMul[p]}))
+                dc->FillRoundedRectangle(D2D1::RoundedRect({r.left - ex, r.top - ex * 0.4f + dy, r.right + ex, r.bottom + ex + dy}, rad + ex * 0.6f, rad + ex * 0.6f), br);
         }
     }
-
-    // 2. Adaptive glass veil body fill coupled to zone polarity.
-    const D2D1_COLOR_F veil = metrics.VeilTintColor();
-    if (SUCCEEDED(dc->CreateSolidColorBrush(veil, &brush)) && brush) {
-        dc->FillRoundedRectangle(D2D1::RoundedRect(rect_px, rad, rad), brush.Get());
-    }
-    brush.Reset();
-
-    // Subtle interior luminosity lift on light glass only (never wash out dark glass).
-    if (!metrics.light_ink && metrics.dark_t < 0.5f) {
-        const float lift_a = 0.030f * (1.0f - metrics.dark_t);
-        if (SUCCEEDED(dc->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, lift_a), &brush)) && brush) {
-            dc->FillRoundedRectangle(D2D1::RoundedRect(rect_px, rad, rad), brush.Get());
-        }
-        brush.Reset();
-    }
-
+    if (auto* br = bc->Solid(dc, m.VeilTintColor())) dc->FillRoundedRectangle(D2D1::RoundedRect(r, rad, rad), br);
+    if (!skip_light_lift && !m.light_ink && m.dark_t < 0.5f)
+        if (auto* br = bc->Solid(dc, {1, 1, 1, 0.030f * (1.0f - m.dark_t)})) dc->FillRoundedRectangle(D2D1::RoundedRect(r, rad, rad), br);
     if (!draw_rim) return;
-
-    // 3. Outer subtle dark separation hairline (dark: 0.26 / light: 0.08, WacOS/Tahoe spec).
-    const float dark_line_a = elevated ? (metrics.light_ink ? 0.26f : 0.08f)
-                                       : (metrics.light_ink ? 0.20f : 0.07f);
-    if (SUCCEEDED(dc->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, dark_line_a), &brush)) && brush) {
-        const float inset = 0.5f * s;
-        const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
-            D2D1::RectF(rect_px.left + inset, rect_px.top + inset, rect_px.right - inset, rect_px.bottom - inset),
-            std::max(0.0f, rad - inset), std::max(0.0f, rad - inset));
-        dc->DrawRoundedRectangle(rr, brush.Get(), 1.0f * s);
-    }
-    brush.Reset();
-
-    // 4. Directional diagonal Fresnel specular rim (gleaming top-left key & bottom-right bounce).
-    const float key_a = elevated ? (metrics.light_ink ? 0.44f : 0.72f)
-                                 : (metrics.light_ink ? 0.28f : 0.48f);
-    const float mid_a = elevated ? (metrics.light_ink ? 0.09f : 0.18f)
-                                 : (metrics.light_ink ? 0.06f : 0.12f);
-    const float fill_a = elevated ? (metrics.light_ink ? 0.24f : 0.38f)
-                                  : (metrics.light_ink ? 0.14f : 0.22f);
-    const D2D1_GRADIENT_STOP stops[4] = {
-        {0.00f, D2D1::ColorF(1.0f, 1.0f, 1.0f, key_a)},
-        {0.35f, D2D1::ColorF(1.0f, 1.0f, 1.0f, mid_a)},
-        {0.68f, D2D1::ColorF(1.0f, 1.0f, 1.0f, mid_a * 0.7f)},
-        {1.00f, D2D1::ColorF(1.0f, 1.0f, 1.0f, fill_a)},
+    auto stroke = [&](float ins, ID2D1Brush* br) noexcept {
+        const float iw = w - 2.f * ins, ih = h - 2.f * ins;
+        if (!br || iw <= 0.5f || ih <= 0.5f) return;
+        const float ir = std::clamp(rad - ins, 0.f, std::min(iw, ih) * 0.5f);
+        dc->DrawRoundedRectangle(D2D1::RoundedRect({r.left + ins, r.top + ins, r.right - ins, r.bottom - ins}, ir, ir), br, s);
     };
-    Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> sc;
-    Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> rim_brush;
-    if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 4, &sc)) && sc &&
-        SUCCEEDED(dc->CreateLinearGradientBrush(
-            D2D1::LinearGradientBrushProperties(
-                D2D1::Point2F(rect_px.left, rect_px.top),
-                D2D1::Point2F(rect_px.right, rect_px.bottom)),
-            sc.Get(), &rim_brush)) && rim_brush) {
-        const float inset = 1.25f * s;
-        const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
-            D2D1::RectF(rect_px.left + inset, rect_px.top + inset, rect_px.right - inset, rect_px.bottom - inset),
-            std::max(0.0f, rad - inset), std::max(0.0f, rad - inset));
-        dc->DrawRoundedRectangle(rr, rim_brush.Get(), 1.0f * s);
-    }
+    static constexpr float kRim[4][4] = {{0.07f, 0.48f, 0.12f, 0.22f}, {0.08f, 0.72f, 0.18f, 0.38f},
+                                         {0.20f, 0.28f, 0.06f, 0.14f}, {0.26f, 0.44f, 0.09f, 0.24f}};
+    const size_t idx = (m.light_ink ? 2u : 0u) + (elevated ? 1u : 0u);
+    stroke(0.5f * s, bc->Solid(dc, {0, 0, 0, kRim[idx][0]}));
+    stroke(1.25f * s, bc->Rim(dc, static_cast<GlassBrushCache::RimSlot>(idx), r, kRim[idx][1], kRim[idx][2], kRim[idx][2] * 0.7f, kRim[idx][3]));
 }
 
-// Renders L0 fallback shell glaze + all L1/L2 panels when running over the WUC
-// HostBackdrop fallback path (MainLiveGlass). Keeps visual hierarchy identical
-// to the native shader path so fallback mode never looks flat or unreadable.
-inline void DrawGlassFallbackPanels(ID2D1DeviceContext* dc,
-                                    const D2D1_RECT_F& window_rect_px,
-                                    std::span<const GlassPanelSpec> panels,
-                                    float scale,
-                                    bool theme_dark,
-                                    int opacity_percent,
-                                    WindowGlassLumaGrid& luma_grid,
-                                    const WindowGlassSettings* settings = nullptr) noexcept {
-    if (!dc || window_rect_px.right <= window_rect_px.left || window_rect_px.bottom <= window_rect_px.top) return;
-    if (settings) {
-        luma_grid.SetGlassSettings(*settings);
-    }
-    luma_grid.SetOpacityPercent(opacity_percent);
-    const WindowGlassSettings& eff_settings = luma_grid.GlassSettings();
+inline void DrawGlassFallbackPanels(ID2D1DeviceContext* dc, const D2D1_RECT_F& win_px, std::span<const GlassPanelSpec> panels,
+                                    float scale, bool theme_dark, int opacity_percent, WindowGlassLumaGrid& grid,
+                                    const WindowGlassSettings* settings = nullptr, GlassBrushCache* cache = nullptr) noexcept {
+    if (!dc || win_px.right <= win_px.left || win_px.bottom <= win_px.top) return;
+    if (settings) grid.SetGlassSettings(*settings);
+    grid.SetOpacityPercent(opacity_percent);
+    const WindowGlassSettings& eff = grid.GlassSettings();
     const float s = std::max(0.5f, scale);
-    const D2D1_SIZE_F win_dip = GlassSizePxToDip(window_rect_px, s);
+    const D2D1_SIZE_F win_dip = GlassSizePxToDip(win_px, s);
+    grid.ClearPanelZones();
+    for (const auto& p : panels)
+        if (p.rect_dip.right > p.rect_dip.left && p.rect_dip.bottom > p.rect_dip.top) grid.MarkPanelZone(p.zone_id);
 
-    luma_grid.ClearPanelZones();
-    for (const auto& panel : panels) {
-        if (panel.rect_dip.right > panel.rect_dip.left && panel.rect_dip.bottom > panel.rect_dip.top) {
-            luma_grid.MarkPanelZone(panel.zone_id);
-        }
+    const bool clear_like = (!eff.custom && (eff.preset == 5 || eff.preset == 2)) || (eff.custom && eff.frost <= 4);
+    GlassBrushCache local; GlassBrushCache* bc = ActiveGlassBrushCache(cache); if (!bc) bc = &local;
+    if (!clear_like) {
+        const auto sr = WindowGlassShellVeilRange(eff);
+        auto st = grid.SampleZone({0, 0, win_dip.width, win_dip.height}, win_dip, theme_dark, GlassZoneId::Shell, sr.min_veil, sr.max_veil).VeilTintColor();
+        st.a *= 0.32f;
+        if (st.a > 0.008f) if (auto* br = bc->Solid(dc, st)) dc->FillRectangle(win_px, br);
     }
-
-    // Subtle L0 shell cohesion over WUC HostBackdrop (MainLiveGlass already supplies blur+sat+base tint).
-    const auto shell_r = WindowGlassShellVeilRange(eff_settings);
-    const auto shell_m = luma_grid.SampleZone(
-        D2D1::RectF(0.0f, 0.0f, win_dip.width, win_dip.height),
-        win_dip, theme_dark, GlassZoneId::Shell, shell_r.min_veil, shell_r.max_veil);
-    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> shell_br;
-    auto shell_tint = shell_m.VeilTintColor();
-    shell_tint.a *= 0.32f; // MainLiveGlass already supplies base WUC tint; keep fallback ultra-airy.
-    if (shell_tint.a > 0.008f && SUCCEEDED(dc->CreateSolidColorBrush(shell_tint, &shell_br)) && shell_br) {
-        dc->FillRectangle(window_rect_px, shell_br.Get());
-    }
-
-    // L1 & L2 floating/crystal panels.
     for (const auto& panel : panels) {
         if (panel.rect_dip.right <= panel.rect_dip.left || panel.rect_dip.bottom <= panel.rect_dip.top) continue;
-        const auto resolved = ResolveGlassPanelSpec(panel, eff_settings);
-        const auto m = luma_grid.SampleZone(
-            resolved.rect_dip, win_dip, theme_dark, resolved.zone_id,
-            resolved.min_veil_alpha, resolved.max_veil_alpha);
-        luma_grid.SetPanelVeil(resolved.zone_id, m.VeilTintColor(), 1.0f);
-        const D2D1_RECT_F px = D2D1::RectF(
-            window_rect_px.left + resolved.rect_dip.left * s,
-            window_rect_px.top + resolved.rect_dip.top * s,
-            window_rect_px.left + resolved.rect_dip.right * s,
-            window_rect_px.top + resolved.rect_dip.bottom * s);
-        DrawGlassOverlayCard(dc, px, resolved.radius_dip, s, m, resolved.elevated, resolved.draw_rim);
+        const auto res = ResolveGlassPanelSpec(panel, eff);
+        auto m = grid.SampleZone(res.rect_dip, win_dip, theme_dark, res.zone_id, res.min_veil_alpha, res.max_veil_alpha);
+        if (clear_like) m.recommended_veil_alpha = std::clamp(m.recommended_veil_alpha * (m.light_ink ? 0.34f : 0.28f), 0.03f, m.light_ink ? 0.15f : 0.09f);
+        grid.SetPanelVeil(res.zone_id, m.VeilTintColor(), 1.0f);
+        DrawGlassOverlayCard(dc, {win_px.left + res.rect_dip.left * s, win_px.top + res.rect_dip.top * s,
+                                  win_px.left + res.rect_dip.right * s, win_px.top + res.rect_dip.bottom * s},
+                             res.radius_dip, s, m, res.elevated, res.draw_rim, bc, clear_like);
     }
 }
 

@@ -187,7 +187,10 @@ HWND CreatePulsePaintedChildEdit(HWND parent, const wchar_t* text, DWORD edit_st
     std::unique_ptr<PaintedEditState> state(new (std::nothrow) PaintedEditState{parent, thread, ERROR_SUCCESS, allow_native_raster});
     if (!state) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
     SetLastError(ERROR_SUCCESS);
-    HWND edit = CreateWindowExW(0, L"EDIT", text,
+    // WS_EX_TRANSPARENT (without WS_EX_LAYERED) keeps a WS_CLIPCHILDREN parent's
+    // topmost=FALSE composition tree from punching a hole at the child rect, while
+    // preserving direct child hit-testing over the parent.
+    HWND edit = CreateWindowExW(WS_EX_TRANSPARENT, L"EDIT", text,
         WS_CHILD | WS_CLIPSIBLINGS | WS_TABSTOP | ES_AUTOHSCROLL | edit_style,
         0, 0, 0, 0, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!edit) { const DWORD error = GetLastError(); SetLastError(error ? error : ERROR_GEN_FAILURE); return nullptr; }
@@ -207,6 +210,7 @@ HWND CreatePulsePaintedChildEdit(HWND parent, const wchar_t* text, DWORD edit_st
 bool SetChildEditParentPainted(HWND edit, bool enabled) {
     const auto state = PaintedState(edit);
     if (enabled == (state != nullptr)) return true;
+    const LONG_PTR ex = GetWindowLongPtrW(edit, GWL_EXSTYLE);
     if (enabled) {
         auto value = std::unique_ptr<PaintedEditState>(new (std::nothrow) PaintedEditState{
             GetParent(edit), GetCurrentThreadId(), ERROR_SUCCESS, true, GetTickCount64()});
@@ -217,14 +221,22 @@ bool SetChildEditParentPainted(HWND edit, bool enabled) {
         }
         value.release();
         RemovePropW(edit, kFramePending);
-        SetWindowLongPtrW(edit, GWL_EXSTYLE, GetWindowLongPtrW(edit, GWL_EXSTYLE) & ~WS_EX_LAYERED);
+        // Strip WS_EX_LAYERED and set WS_EX_TRANSPARENT so a WS_CLIPCHILDREN parent's
+        // topmost=FALSE composition surface is not clipped out over the child rect.
+        SetWindowLongPtrW(edit, GWL_EXSTYLE, (ex & ~static_cast<LONG_PTR>(WS_EX_LAYERED)) | WS_EX_TRANSPARENT);
+        SetWindowPos(edit, nullptr, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         if (GetFocus() == edit) RestartCaretBlink(edit);
     } else {
         RemoveWindowSubclass(edit, PaintedLifetimeProc, 72);
         RemovePropW(edit, kPaintedPlain);
         delete state;
-        SetWindowLongPtrW(edit, GWL_EXSTYLE, GetWindowLongPtrW(edit, GWL_EXSTYLE) | WS_EX_LAYERED);
+        // Clear WS_EX_TRANSPARENT when restoring WS_EX_LAYERED: both together make
+        // the layered child click-through.
+        SetWindowLongPtrW(edit, GWL_EXSTYLE, (ex & ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT)) | WS_EX_LAYERED);
         SetLayeredWindowAttributes(edit, 0, 255, LWA_ALPHA);
+        SetWindowPos(edit, nullptr, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         RestoreNativeCaret(edit);
     }
     InvalidateRect(edit, nullptr, FALSE);

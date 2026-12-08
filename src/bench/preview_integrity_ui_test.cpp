@@ -1,6 +1,7 @@
 #include "../ui/archive_preview.h"
 #include "../ui/table_view.h"
 #include "../ui/preview_notice.h"
+#include "../ui/fluent_components.h"
 #include "../ui/ui_compositor.h"
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -142,28 +143,35 @@ void Run(pulse::ui::Compositor& compositor, bool dark, float scale, const wchar_
     Check(table.SetPayload(L"PULSETBL\t1\nS\tcsv\tdata.csv\t2\t2\t0\tcomma\t1\nR\ta\tb\nR\t1\t2\nX\ta,b\\n1,2\\n\n") &&
         !table.IsSpreadsheet() && table.PlainText()==L"a\tb\n1\t2\n" && !table.TakePendingSheetRequest(requested),
         "CSV rows and source mode remain independent of spreadsheet loading state");
-    WrlPtr<IDWriteTextFormat> format;
-    factory->CreateTextFormat(L"Segoe UI",nullptr,DWRITE_FONT_WEIGHT_NORMAL,DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,13*scale,L"en-US",&format);
-    Check(format!=nullptr,"create notice text format");
-    if (!format) return;
+    // Quick preview shows these through the shared InfoNote.
+    fluent::Painter painter;
+    painter.SetCompositor(&compositor);
+    painter.SetScale(scale);
     for (const auto* error : {L"svg-unsupported:text", L"image-preview-incomplete:frame-limit", L"docx-reading"}) {
         const bool apng = error[0] == L'i';
         const auto text=PreviewNotice(error, apng ? L"PULSEIMG\t1\nT\tanimation\nF\t4096\t4097\n" : L"");
         if (apng) Check(text.find(L"4096 / 4097") != std::wstring::npos,
                         "APNG notice includes actual loaded and declared frame counts");
         const auto notice=D2D1::RectF(24*scale,24*scale,240*scale,240*scale);
-        const float wide=DrawPreviewNotice(nullptr,factory,format.Get(),text,D2D1::RectF(0,0,1000*scale,400*scale),scale,theme.text,bg);
         dc->BeginDraw();dc->Clear(HexColor(0xff00ff));
-        const float narrow=DrawPreviewNotice(dc,factory,format.Get(),text,notice,scale,theme.text,bg);
+        Check(painter.BeginFrame(theme),"begin notice frame");
+        const float wide=painter.InfoNoteHeight(text,1000*scale);
+        const float narrow=painter.InfoNoteHeight(text,notice.right-notice.left);
+        fluent::InfoNoteSpec spec{};
+        spec.bounds=D2D1::RectF(notice.left,notice.top,notice.right,notice.top+(std::min)(narrow,notice.bottom-notice.top));
+        spec.text=text;
+        painter.DrawInfoNote(spec);
         Check(SUCCEEDED(dc->EndDraw()),"render notice");
         Check(narrow>wide && narrow<=notice.bottom-notice.top,"notice wraps within narrow bounds");
         Check(GuardUnchanged(dc,bitmap.Get(),notice),"notice leaves outside guard pixels unchanged");
         save(error[0]==L's' ? L"svg-notice" : apng ? L"apng-notice" : L"docx-notice");
         const auto short_rect=D2D1::RectF(24*scale,24*scale,240*scale,50*scale);
         dc->BeginDraw();dc->Clear(HexColor(0xff00ff));
-        const float clipped=DrawPreviewNotice(dc,factory,format.Get(),text,short_rect,scale,theme.text,bg);
+        painter.BeginFrame(theme);
+        spec.bounds=short_rect;
+        painter.DrawInfoNote(spec);
         Check(SUCCEEDED(dc->EndDraw()),"render notice in limited height");
-        Check(clipped<=short_rect.bottom-short_rect.top && GuardUnchanged(dc,bitmap.Get(),short_rect),"notice respects short available rectangle");
+        Check(GuardUnchanged(dc,bitmap.Get(),short_rect),"notice respects short available rectangle");
     }
     dc->SetTarget(nullptr);
 }

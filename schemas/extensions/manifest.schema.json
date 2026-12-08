@@ -201,6 +201,14 @@
             "$ref": "#/$defs/themeContribution"
           }
         },
+        "statusItems": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "items": {
+            "$ref": "#/$defs/statusItemContribution"
+          }
+        },
         "iconThemes": {
           "type": "array",
           "minItems": 1,
@@ -484,6 +492,32 @@
             "$ref": "#/$defs/identifier"
           },
           "description": "Package ids the layout leaves room for; listed when it is applied, never installed or enabled."
+        }
+      }
+    },
+    "statusItemContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "text"
+      ],
+      "description": "A status bar item declared up front. The bar shows it quietly with this text while the package's native runtime is not loaded, and a layout can place it as ext:<id> in ui_status_items; once loaded, the runtime adds the live item with the same id through pulse.statusbar.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "text": {
+          "$ref": "#/$defs/localizedText"
+        },
+        "icon": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96,
+          "description": "As PulseStatusItemDesc.icon: a built-in icon name, a package icon name, \"<package>/<name>\" or \"#<id>\"."
+        },
+        "tooltip": {
+          "$ref": "#/$defs/localizedText"
         }
       }
     },
@@ -917,6 +951,28 @@
           "type": "string",
           "pattern": "^#[0-9A-Fa-f]{6}$",
           "description": "Replaces the accent color while the theme is active."
+        },
+        "accentDark": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "description": "The accent in the dark look (requires accent, which the light look keeps). Pulse 1.0.63 and later; older versions reject a theme that sets it."
+        },
+        "variantNames": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "light",
+            "dark"
+          ],
+          "description": "What a system theme calls its light and dark looks, shown on its card in the theme flyout. Pulse 1.0.63 and later; older versions reject a theme that sets it.",
+          "properties": {
+            "light": {
+              "$ref": "#/$defs/localizedText"
+            },
+            "dark": {
+              "$ref": "#/$defs/localizedText"
+            }
+          }
         },
         "light": {
           "$ref": "#/$defs/themeColors"

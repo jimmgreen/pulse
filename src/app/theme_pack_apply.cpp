@@ -123,7 +123,19 @@ void AskApplyThemePack(AppState& s, const std::wstring& key, std::function<void(
         const std::vector<std::wstring> names = UiProfileChangeNames(s, offer->layout_profile);
         const size_t listed = (std::min)(names.size(), kListedChanges);
         const wchar_t* separator = l10n::effective_language() == l10n::Language::EnUS ? L", " : L"\u3001";
-        for (size_t i = 0; i < listed; ++i) spec.message += (i == 0 ? L"\n" : separator) + names[i];
+        // Each name stays on one line (CJK may break between any two characters,
+        // so \u201c\u95f4\u8ddd\u201d could end one line and start the next): the list wraps at the
+        // separators only. WORD JOINER between a name's characters, not at spaces.
+        const auto whole = [](const std::wstring& name) {
+            std::wstring out;
+            for (size_t k = 0; k < name.size(); ++k) {
+                out += name[k];
+                const bool high_surrogate = name[k] >= 0xD800 && name[k] <= 0xDBFF;  // never split a pair
+                if (k + 1 < name.size() && !high_surrogate && name[k] != L' ' && name[k + 1] != L' ') out += L'\u2060';
+            }
+            return out;
+        };
+        for (size_t i = 0; i < listed; ++i) spec.message += (i == 0 ? L"\n" : separator) + whole(names[i]);
         if (changes > static_cast<int>(listed))
             spec.message += L"\n" + Fill(StringId::ThemeApplyLayoutMore,
                                          {{L"{n}", std::to_wstring(changes - static_cast<int>(listed))}});

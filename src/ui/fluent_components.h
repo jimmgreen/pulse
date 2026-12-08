@@ -505,6 +505,20 @@ struct InfoBarLayout {
     bool two_line = false;     // message on its own line under the title
 };
 
+// A note in an InfoBar's tones without a title: the wash, the hairline, the
+// status disc and a caption that wraps (or one line cut with an ellipsis).
+// For notices inside a panel or under a field that have no buttons of their
+// own; `trailing` keeps room on the right for a control the caller draws.
+struct InfoNoteSpec {
+    D2D1_RECT_F bounds{};
+    InfoBarKind kind = InfoBarKind::Informational;
+    std::wstring_view text;
+    float trailing = 0.0f;     // dips kept free at the right edge
+    bool single_line = false;  // one line with an ellipsis instead of wrapping
+    float opacity = 1.0f;      // fades the whole note
+    D2D1_COLOR_F backdrop{};   // alpha 0: the theme background
+};
+
 struct EmptyStateSpec {
     D2D1_RECT_F bounds{};
     std::wstring_view glyph;
@@ -535,6 +549,9 @@ public:
         glass_active_ = active;
         glass_veil_alpha_ = veil_alpha;
     }
+    // O(1) per-row polarity switch inside an active BeginFrame (no resource allocation).
+    // Used by per-band glass menus so rows over sky get dark ink and rows over forest get white ink.
+    void SetGlassRowTheme(const Theme& row_theme, float veil_alpha = 0.0f) noexcept;
     bool GlassMode() const noexcept { return glass_active_ && !high_contrast_; }
     float GlassVeilAlpha() const noexcept { return glass_veil_alpha_; }
 
@@ -669,6 +686,9 @@ public:
     // Height of a one-line strip, or of two lines when the message does not
     // fit beside the title and the actions at this width (pixels).
     float InfoBarStripHeight(const InfoBarSpec& spec, float width) const;
+    void DrawInfoNote(const InfoNoteSpec& spec);
+    // Height (pixels) a wrapped note of `text` needs at `width` pixels wide.
+    float InfoNoteHeight(std::wstring_view text, float width, float trailing = 0.0f) const;
     void DrawEmptyState(const EmptyStateSpec& spec);
 
     D2D1_RECT_F ScrollbarThumbRect(const ScrollbarSpec& spec) const noexcept;

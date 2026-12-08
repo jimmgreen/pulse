@@ -1721,6 +1721,8 @@ private:
     // ---------------------------------------------------------------- render
 
     void Render() {
+        if (rendering_) return;
+        struct RenderGuard { bool& f; explicit RenderGuard(bool& r) : f(r) { f = true; } ~RenderGuard() { f = false; } } guard(rendering_);
         if (compositor_.NeedsRecovery()) {
             if (!compositor_.Recover()) return;
             compositor_.RecreateTextFormats(scale_);
@@ -3606,8 +3608,12 @@ private:
             return hit;
         }
         case WM_SIZE:
-            if (compositor_.Dc()) compositor_.Resize(LOWORD(lparam), HIWORD(lparam));
-            InvalidateRect(hwnd_, nullptr, FALSE);
+            if (compositor_.Dc() && wparam != SIZE_MINIMIZED) compositor_.Resize(LOWORD(lparam), HIWORD(lparam));
+            if (wparam != SIZE_MINIMIZED && IsWindowVisible(hwnd_) && !IsIconic(hwnd_) && !rendering_) {
+                RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
+            } else {
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
             return 0;
         case kMetaMsg:
             OnMeta(wparam != 0);
@@ -3895,6 +3901,7 @@ private:
     bool dark_ = false;
     bool glass_ = false, native_glass_ = false;
     bool done_ = false;
+    bool rendering_ = false;
     // Running (scene 5): the renames go through while the dialog shows them.
     bool executing_ = false;
     uint64_t exec_task_ = 0;

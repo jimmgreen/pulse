@@ -30,6 +30,8 @@ enum class PreviewFamily {
     Font,
     Raw,
     PortableRaster,
+    HtmlDocument,
+    AppPackage,
 };
 
 namespace formats {
@@ -97,7 +99,16 @@ inline constexpr std::wstring_view kArchive[] = {
 inline constexpr std::wstring_view kPsd[] = { L".psd", L".psb" };
 
 // Font files render a specimen page through DirectWrite without installing.
-inline constexpr std::wstring_view kFont[] = { L".ttf", L".otf", L".ttc", L".otc" };
+inline constexpr std::wstring_view kFont[] = { L".ttf", L".otf", L".ttc", L".otc", L".woff", L".woff2" };
+
+// Native HTML/XHTML/MHTML documents and executables/installers inspected natively.
+inline constexpr std::wstring_view kHtmlDocument[] = { L".html", L".htm", L".xhtml", L".mht", L".mhtml" };
+inline constexpr std::wstring_view kAppPackage[] = {
+    L".exe", L".dll", L".sys", L".ocx", L".scr",
+    L".msi", L".msp",
+    L".appx", L".msix", L".appxbundle", L".msixbundle",
+    L".apk",
+};
 
 } // namespace formats
 
@@ -118,6 +129,8 @@ inline constexpr PreviewFormat kPreviewFormats[] = {
     { PreviewFamily::Psd,       formats::kPsd,       std::size(formats::kPsd) },
     { PreviewFamily::Raw,       formats::kRaw,       std::size(formats::kRaw) },
     { PreviewFamily::Font,      formats::kFont,      std::size(formats::kFont) },
+    { PreviewFamily::HtmlDocument, formats::kHtmlDocument, std::size(formats::kHtmlDocument) },
+    { PreviewFamily::AppPackage,   formats::kAppPackage,   std::size(formats::kAppPackage) },
 };
 
 inline bool FormatHasExtension(const PreviewFormat& format, std::wstring_view extension) {
@@ -176,6 +189,23 @@ inline bool IsPsdExtension(std::wstring_view extension) {
 
 inline bool IsFontExtension(std::wstring_view extension) {
     return IsFamilyExtension(PreviewFamily::Font, extension);
+}
+
+inline bool IsHtmlDocumentExtension(std::wstring_view extension) {
+    return IsFamilyExtension(PreviewFamily::HtmlDocument, extension);
+}
+
+inline bool IsAppPackageExtension(std::wstring_view extension) {
+    return IsFamilyExtension(PreviewFamily::AppPackage, extension);
+}
+
+inline bool IsSqlitePreviewExtension(std::wstring_view extension) {
+    return IsOneOf(extension, {L".sqlite", L".sqlite3", L".db", L".db3", L".s3db"});
+}
+
+inline bool IsArchiveDecodablePictureExtension(std::wstring_view extension) {
+    return IsFamilyExtension(PreviewFamily::Image, extension) ||
+           IsOneOf(extension, {L".dib", L".jxr", L".wdp"});
 }
 
 // Any row of kPreviewFormats: the host has its own decoder for the file.

@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <iterator>
 #include <vector>
+#include <string_view>
 
 namespace pulse::setup {
 namespace {
@@ -27,14 +28,10 @@ bool ExistsFile(const std::wstring& path) noexcept {
     return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-std::string Sha256FileHex(const std::wstring& path) noexcept {
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
-                              nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return {};
+std::string Sha256HandleHex(HANDLE file) noexcept {
     BY_HANDLE_FILE_INFORMATION info{};
     if (!GetFileInformationByHandle(file, &info) ||
         (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
-        CloseHandle(file);
         return {};
     }
 
@@ -69,6 +66,14 @@ std::string Sha256FileHex(const std::wstring& path) noexcept {
         }
         BCryptCloseAlgorithmProvider(alg, 0);
     }
+    return hex;
+}
+
+std::string Sha256FileHex(const std::wstring& path) noexcept {
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+        nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return {};
+    const auto hex = Sha256HandleHex(file);
     CloseHandle(file);
     return hex;
 }
@@ -359,6 +364,83 @@ std::wstring FindSourceFile(const std::wstring& stage_dir, const std::wstring& a
     return {};
 }
 
+bool PlainDirectory(const fs::path& path) {
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) && !(attrs & FILE_ATTRIBUTE_REPARSE_POINT);
+}
+
+// Version directories are immutable and flat: one Core, optionally one Shell helper.
+// Unknown entries, digest mismatches and an in-use member retain the whole version.
+void PruneVerifiedCoreVersion(const fs::path& dir) {
+    const std::wstring key = dir.filename().wstring();
+    if ((key.size() != 16 && key.size() != 64) ||
+        key.find_first_not_of(L"0123456789abcdef") != key.npos || !PlainDirectory(dir)) return;
+    fs::path core, helper;
+    std::error_code ec;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto name = it->path().filename();
+        if ((name == paths::kCoreDllName64 || name == paths::kCoreDllName32) && core.empty()) core = it->path();
+        else if (name == paths::kExplorerBridgeExeName && helper.empty()) helper = it->path();
+        else return;
+    }
+    if (ec || core.empty()) return;
+    const fs::path* members[] = { &core, &helper };
+    struct HeldFiles {
+        HANDLE files[2]{ INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE };
+        void Close() noexcept { for (auto& f : files) if (f != INVALID_HANDLE_VALUE) { CloseHandle(f); f = INVALID_HANDLE_VALUE; } }
+        ~HeldFiles() { Close(); }
+    } held;
+    auto& handles = held.files;
+    const size_t count = helper.empty() ? 1 : 2;
+    size_t opened = 0, marked = 0;
+    for (; opened < count; ++opened) {
+        HANDLE file = CreateFileW(members[opened]->c_str(), DELETE | GENERIC_READ, FILE_SHARE_READ,
+            nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (file == INVALID_HANDLE_VALUE) break;
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (!GetFileInformationByHandle(file, &info) || info.nNumberOfLinks != 1 ||
+            info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) {
+            CloseHandle(file);
+            break;
+        }
+        handles[opened] = file;
+    }
+    FILE_DISPOSITION_INFO remove{ TRUE };
+    if (opened == count) {
+        // Hash the exact files we hold for deletion, not paths which might have been replaced.
+        const auto core_hash = Sha256HandleHex(handles[0]);
+        const auto helper_hash = helper.empty() ? std::string{} : Sha256HandleHex(handles[1]);
+        if (core_hash.size() != 64 || (!helper.empty() && helper_hash.size() != 64) ||
+            AsciiToWide(helper.empty() ? core_hash.substr(0, 16) : PairDigest(core_hash, helper_hash)) != key) return;
+        for (; marked < count; ++marked)
+            if (!SetFileInformationByHandle(handles[marked], FileDispositionInfo, &remove, sizeof(remove))) break;
+    }
+    if (marked != count) {
+        FILE_DISPOSITION_INFO keep{ FALSE };
+        for (size_t i = 0; i < marked; ++i)
+            SetFileInformationByHandle(handles[i], FileDispositionInfo, &keep, sizeof(keep));
+    }
+    held.Close();
+    if (marked == count) RemoveDirectoryW(dir.c_str()); // empty only
+}
+
+bool StaleStagedFilename(std::wstring_view name) {
+    auto decimal = [](std::wstring_view part) {
+        return !part.empty() && part.find_first_not_of(L"0123456789") == part.npos;
+    };
+    for (const std::wstring_view file : {paths::kStubDllName64, paths::kStubDllName32,
+            paths::kBrokerExeName, paths::kInject32ExeName, paths::kOverlayExeName}) {
+        if (!name.starts_with(file)) continue;
+        auto suffix = name.substr(file.size());
+        if (suffix.starts_with(L".old.")) return decimal(suffix.substr(5));
+        if (!suffix.starts_with(L".new.")) continue;
+        suffix.remove_prefix(5);
+        const auto sep = suffix.find(L'.');
+        return sep != suffix.npos && decimal(suffix.substr(0, sep)) && decimal(suffix.substr(sep + 1));
+    }
+    return false;
+}
+
 void PruneObsoleteCoreVersions(const std::wstring& versions_root,
                                const std::wstring& keep_x64,
                                const std::wstring& keep_x86,
@@ -366,7 +448,7 @@ void PruneObsoleteCoreVersions(const std::wstring& versions_root,
                                const std::wstring& prev_x86) noexcept {
     try {
         std::error_code ec;
-        if (!fs::exists(versions_root, ec)) return;
+        if (!PlainDirectory(versions_root)) return;
         auto should_keep = [&](const std::wstring& path) {
             auto eq = [&](const std::wstring& target) {
                 return !target.empty() &&
@@ -381,8 +463,7 @@ void PruneObsoleteCoreVersions(const std::wstring& versions_root,
         }
         for (const auto& dir_path : dirs) {
             if (!should_keep(dir_path.wstring())) {
-                std::error_code remove_ec;
-                fs::remove_all(dir_path, remove_ec); // Silently skips locked directories without aborting remaining ones.
+                PruneVerifiedCoreVersion(dir_path);
             }
         }
     } catch (...) {}
@@ -391,13 +472,13 @@ void PruneObsoleteCoreVersions(const std::wstring& versions_root,
 void PruneStaleBridgeArtifacts(const std::wstring& bridge_root) noexcept {
     try {
         std::error_code ec;
-        if (!fs::exists(bridge_root, ec)) return;
+        if (!PlainDirectory(bridge_root)) return;
         std::vector<fs::path> stale;
         for (fs::directory_iterator it(bridge_root, ec), end; !ec && it != end; it.increment(ec)) {
             const DWORD attrs = GetFileAttributesW(it->path().c_str());
             if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) continue;
             const std::wstring name = it->path().filename().wstring();
-            if (name.find(L".old.") != std::wstring::npos || name.find(L".new.") != std::wstring::npos) {
+            if (StaleStagedFilename(name)) {
                 stale.push_back(it->path());
             }
         }

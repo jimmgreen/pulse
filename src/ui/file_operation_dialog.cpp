@@ -1491,15 +1491,16 @@ private:
         const bool high_contrast = IsHighContrast();
         Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
         pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, high_contrast, backdrop_enabled_, s);
-        const D2D1_COLOR_F accent = high_contrast || !dark_ ? theme.accent
+        const bool eff_dark = high_contrast ? dark_ : (0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f);
+        const D2D1_COLOR_F accent = high_contrast || !eff_dark ? theme.accent
             : D2D1::ColorF(theme.accent.r + (1.0f - theme.accent.r) * 0.28f,
                            theme.accent.g + (1.0f - theme.accent.g) * 0.28f,
                            theme.accent.b + (1.0f - theme.accent.b) * 0.28f, 1.0f);
         const D2D1_COLOR_F rec_ink = high_contrast ? theme.accent
-            : ThemePackColorOr("success", dark_, dark_ ? HexColor(0x86BFA5) : HexColor(0x1B7F56));
+            : ThemePackColorOr("success", eff_dark, eff_dark ? HexColor(0x86BFA5) : HexColor(0x1B7F56));
         const D2D1_COLOR_F verdict_ok = high_contrast ? theme.accent
-            : ThemePackColorOr("success", dark_, dark_ ? HexColor(0x6CCB5F) : HexColor(0x16823D));
-        const D2D1_COLOR_F text3 = WithAlpha(theme.text, dark_ ? 0.544f : 0.48f);
+            : ThemePackColorOr("success", eff_dark, eff_dark ? HexColor(0x6CCB5F) : HexColor(0x16823D));
+        const D2D1_COLOR_F text3 = WithAlpha(theme.text, eff_dark ? 0.544f : 0.48f);
         const bool moving = conflict_.type == ops::OpType::Move;
 
         fluent::ControlState close_state{};
@@ -2050,9 +2051,10 @@ private:
         const bool high_contrast = IsHighContrast();
         Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
         pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, high_contrast, backdrop_enabled_, s);
-        const D2D1_COLOR_F warn = high_contrast ? theme.danger : ThemePackColorOr("danger", dark_, dark_ ? HexColor(0xFF99A4) : HexColor(0xC42B1C));
+        const bool eff_dark = high_contrast ? dark_ : (0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f);
+        const D2D1_COLOR_F warn = high_contrast ? theme.danger : ThemePackColorOr("danger", eff_dark, eff_dark ? HexColor(0xFF99A4) : HexColor(0xC42B1C));
         const D2D1_COLOR_F stroke = high_contrast ? theme.text
-            : dark_ ? HexColor(0xFFFFFF, 0.0698f) : HexColor(0x000000, 0.0578f);
+            : eff_dark ? HexColor(0xFFFFFF, 0.0698f) : HexColor(0x000000, 0.0578f);
 
         fluent::ControlState close_state{};
         close_state.hovered = hover_ == 4;
@@ -2666,16 +2668,17 @@ private:
         const bool high_contrast = IsHighContrast();
         Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
         pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, high_contrast, backdrop_enabled_, s);
+        const bool eff_dark = high_contrast ? dark_ : (0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f);
         auto mix = [](D2D1_COLOR_F a, D2D1_COLOR_F b, float t) {
             return D2D1::ColorF(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a);
         };
         const D2D1_COLOR_F accent = high_contrast ? theme.accent
-            : dark_ ? mix(theme.accent, HexColor(0xFFFFFF), 0.28f) : theme.accent;
+            : eff_dark ? mix(theme.accent, HexColor(0xFFFFFF), 0.28f) : theme.accent;
         const D2D1_COLOR_F link = high_contrast ? theme.accent
-            : dark_ ? mix(theme.accent, HexColor(0xFFFFFF), 0.45f) : mix(theme.accent, HexColor(0x000000), 0.2f);
-        const D2D1_COLOR_F ok = high_contrast ? theme.accent : ThemePackColorOr("success", dark_, dark_ ? HexColor(0x6CCB5F) : HexColor(0x0F7B0F));
+            : eff_dark ? mix(theme.accent, HexColor(0xFFFFFF), 0.45f) : mix(theme.accent, HexColor(0x000000), 0.2f);
+        const D2D1_COLOR_F ok = high_contrast ? theme.accent : ThemePackColorOr("success", eff_dark, eff_dark ? HexColor(0x6CCB5F) : HexColor(0x0F7B0F));
         const D2D1_COLOR_F track = high_contrast ? WithAlpha(theme.text, 0.12f)
-            : dark_ ? HexColor(0xFFFFFF, 0.06f) : HexColor(0x000000, 0.045f);
+            : eff_dark ? HexColor(0xFFFFFF, 0.06f) : HexColor(0x000000, 0.045f);
         const bool keyboard = keyboard_focus_;
 
         fluent::ControlState close_state{};
@@ -3899,6 +3902,8 @@ void FileOperationWindow::ObservePresentation(unsigned kind, ULONGLONG now, ULON
 }
 
 void FileOperationWindow::Render() {
+    if (rendering_) return;
+    struct RenderGuard { bool& f; explicit RenderGuard(bool& r) : f(r) { f = true; } ~RenderGuard() { f = false; } } guard(rendering_);
     const auto render_started = GetTickCount64();
     if (compositor_.NeedsRecovery()) {
         if (!compositor_.Recover()) return;
@@ -4916,7 +4921,11 @@ LRESULT FileOperationWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM l
         SyncRenderTimer();
         if (compositor_.Dc() && wparam != SIZE_MINIMIZED)
             compositor_.Resize(LOWORD(lparam), HIWORD(lparam));
-        InvalidateRect(hwnd_, nullptr, FALSE);
+        if (wparam != SIZE_MINIMIZED && IsWindowVisible(hwnd_) && !IsIconic(hwnd_) && !rendering_) {
+            RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
+        } else {
+            InvalidateRect(hwnd_, nullptr, FALSE);
+        }
         return 0;
     case WM_ENTERSIZEMOVE:
         break;

@@ -255,6 +255,40 @@ int main() {
     Reject(Wrap(R"(,"contributes":{"themes":[{"id":"a","name":"L","accent":"#4A63D8","iconTheme":"other"}],)"
                 R"("iconThemes":[{"id":"files","name":"Files","defaultFolder":"icon:folder"}]})"),
            "contributes.themes: iconTheme naming an unknown icon theme is rejected");
+    {
+        // A theme bundle brings one icon theme per theme: the published official bundle
+        // (1.0.0) has five; up to eight (kMaxContributedThemes), and no more.
+        const auto icon_themes = [](int n) {
+            std::string list;
+            for (int k = 0; k < n; ++k)
+                list += std::string(k ? "," : "") + R"({"id":"i)" + std::to_string(k) + R"(","name":"I","defaultFolder":"icon:folder"})";
+            return Wrap(R"(,"contributes":{"iconThemes":[)" + list + "]}");
+        };
+        const auto five = ParseManifest(icon_themes(5));
+        Check(five && five.manifest->icon_themes.size() == 5, "contributes.iconThemes: five icon themes (the official bundle) are accepted");
+        Check(static_cast<bool>(ParseManifest(icon_themes(8))), "contributes.iconThemes: eight icon themes are accepted");
+        Reject(icon_themes(9), "contributes.iconThemes: nine icon themes are rejected");
+    }
+    const auto variants = ParseManifest(Wrap(
+        R"(,"contributes":{"themes":[{"id":"tide","name":"Tide","accent":"#2A7F96","accentDark":"#56C7BA",)"
+        R"("variantNames":{"light":{"zh":"晨雾","en":"Mist"},"dark":"Tide"}}]})"));
+    Check(variants && variants.manifest->themes.size() == 1 &&
+              variants.manifest->themes[0].accent_rgb == 0x2A7F96 &&
+              variants.manifest->themes[0].has_accent_dark &&
+              variants.manifest->themes[0].accent_dark_rgb == 0x56C7BA &&
+              variants.manifest->themes[0].variant_light.zh == "晨雾" &&
+              variants.manifest->themes[0].variant_light.en == "Mist" &&
+              variants.manifest->themes[0].variant_dark.zh == "Tide",
+          "contributes.themes: accentDark and variantNames are read");
+    Reject(Wrap(R"(,"contributes":{"themes":[{"id":"a","name":"L","light":{"text":"#000000"},"accentDark":"#56C7BA"}]})"),
+           "contributes.themes: accentDark without accent is rejected");
+    Reject(Wrap(R"(,"contributes":{"themes":[{"id":"a","name":"L","accent":"#2A7F96","accentDark":"#56C7BA80"}]})"),
+           "contributes.themes: accentDark with alpha is rejected");
+    Reject(Wrap(R"(,"contributes":{"themes":[{"id":"a","name":"L","accent":"#2A7F96","variantNames":{"light":"Mist"}}]})"),
+           "contributes.themes: variantNames with only one look is rejected");
+    Reject(Wrap(R"(,"contributes":{"themes":[{"id":"a","name":"L","accent":"#2A7F96",)"
+                R"("variantNames":{"light":"Mist","dark":"Tide","high":"X"}}]})"),
+           "contributes.themes: unknown variantNames field is rejected");
     Reject(Wrap(R"(,"contributes":{"themes":[{"id":"m","name":"BadMetrics","metrics":{"radiusWindow":99}}]})"),
            "contributes.themes: out-of-range metric is rejected");
     Reject(Wrap(R"(,"contributes":{"themes":[{"id":"m","name":"BadMetrics2","metrics":{"focusRing":0.5}}]})"),

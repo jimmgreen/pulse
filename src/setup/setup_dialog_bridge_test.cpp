@@ -151,12 +151,29 @@ int wmain(int argc, wchar_t** argv) {
           "both current (v2) and previous (v1) Core directories retained after v2 upgrade");
 
     // 3. Create one locked old dir (alphabetically first) + one unlocked old dir + stale .old. file.
-    const fs::path locked_old_dir = bridge_root / L"v" / L"0000000000000001";
-    const fs::path unlocked_old_dir = bridge_root / L"v" / L"fffffffffffffffe";
+    const fs::path locked_old_dir = bridge_root / L"v" / L"cc0f1611811ee74d";
+    const fs::path unlocked_old_dir = bridge_root / L"v" / L"a4bccaa56cc82d85";
     WriteBytes(locked_old_dir / paths::kCoreDllName64, "LOCKED_OLD_CORE");
     WriteBytes(unlocked_old_dir / paths::kCoreDllName64, "UNLOCKED_OLD_CORE");
     const fs::path stale_old_file = bridge_root / L"PulseDialogStub64.dll.old.123456";
     WriteBytes(stale_old_file, "STALE_OLD_STUB");
+    const auto stale_new_file = bridge_root / L"PulseDialogStub32.dll.new.123.456";
+    const auto user_old_file = bridge_root / L"notes.old.123";
+    const auto wrong_suffix = bridge_root / L"PulseDialogStub64.dll.old.keep";
+    const auto user_dir = bridge_root / L"v" / L"personal";
+    const auto unknown_in_bundle = bridge_root / L"v" / L"123456789abcdef0";
+    WriteBytes(stale_new_file, "STAGED");
+    WriteBytes(user_old_file, "KEEP");
+    WriteBytes(wrong_suffix, "KEEP");
+    WriteBytes(user_dir / L"notes.txt", "KEEP");
+    WriteBytes(unknown_in_bundle / paths::kCoreDllName64, "KEEP_CORE");
+    WriteBytes(unknown_in_bundle / L"notes.txt", "KEEP");
+    const auto held_pair = bridge_root / L"v" / L"f68093e313b9c8a0ff73c6718ea811daf18708ebc5d7e4a477a34270e12d6862";
+    WriteBytes(held_pair / paths::kCoreDllName64, "PAIR_CORE");
+    WriteBytes(held_pair / paths::kExplorerBridgeExeName, "PAIR_HELPER");
+    HANDLE held_helper = CreateFileW((held_pair / paths::kExplorerBridgeExeName).c_str(), GENERIC_READ,
+        FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    check(held_helper != INVALID_HANDLE_VALUE, "hold old pair helper while cleanup runs");
     HANDLE locked_old_handle = CreateFileW((locked_old_dir / paths::kCoreDllName64).c_str(), GENERIC_READ,
                                            FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
 
@@ -166,6 +183,9 @@ int wmain(int argc, wchar_t** argv) {
     req3.stage_source_dir = stage_v3.wstring();
     const auto r3 = setup::ProvisionDialogBridge(req3);
     if (locked_old_handle != INVALID_HANDLE_VALUE) CloseHandle(locked_old_handle);
+    check(fs::exists(held_pair / paths::kCoreDllName64) && fs::exists(held_pair / paths::kExplorerBridgeExeName),
+          "a busy helper preserves the entire old Core pair");
+    if (held_helper != INVALID_HANDLE_VALUE) CloseHandle(held_helper);
     check(r3.error == ERROR_SUCCESS && r3.generation == 3 && r3.core64_staged,
           "upgrade to v3 advances generation to 3");
     check(!fs::exists(r1.core_dir_x64) && fs::exists(r2.core_dir_x64) && fs::exists(r3.core_dir_x64),
@@ -174,6 +194,11 @@ int wmain(int argc, wchar_t** argv) {
           "locked old Core directory does not abort pruning subsequent unlocked Core directories");
     check(!fs::exists(stale_old_file),
           "unlocked stale .old. artifact is pruned from bridge root");
+    check(!fs::exists(stale_new_file) && fs::exists(user_old_file) && fs::exists(wrong_suffix),
+          "only retired or staged bridge filenames with installer-generated suffixes are pruned");
+    check(fs::exists(user_dir / L"notes.txt") && fs::exists(unknown_in_bundle / L"notes.txt") &&
+          fs::exists(unknown_in_bundle / paths::kCoreDllName64),
+          "unknown version directories and mixed-content directories remain intact");
 
     paths::ActiveBridgePointer ptr3{};
     check(paths::ReadActiveBridgePointer(bridge_root.wstring(), ptr3) == ERROR_SUCCESS &&
@@ -189,6 +214,7 @@ int wmain(int argc, wchar_t** argv) {
     helper_request.core_source_x64 = (stage_v3 / paths::kCoreDllName64).wstring();
     helper_request.explorer_bridge_source_x64 = helper.wstring();
     const auto helper_v1 = setup::ProvisionDialogBridge(helper_request);
+    check(fs::exists(held_pair), "a core-only update does not request installation cleanup");
     paths::ActiveBridgePointer helper_pointer{};
     check(helper_v1.error == ERROR_SUCCESS && helper_v1.explorer_bridge64_staged &&
           paths::ReadActiveBridgePointer(bridge_root.wstring(), helper_pointer) == ERROR_SUCCESS &&
@@ -230,6 +256,9 @@ int wmain(int argc, wchar_t** argv) {
           after_failure.generation == helper_pointer_v2.generation,
           "existing immutable helper mismatch is rejected rather than replaced or activated");
 
+    const auto cleanup_retry = setup::ProvisionDialogBridge(req3);
+    check(cleanup_retry.error == ERROR_SUCCESS && !fs::exists(held_pair),
+          "next full install removes the complete verified pair after release");
     // Restore clean helper_v2 file, then verify core_only + allow_host_update across an app upgrade.
     WriteBytes(fs::path(helper_pointer_v2.core_dir_x64) / paths::kExplorerBridgeExeName, "EXPLORER_HELPER_V2");
     WriteBytes(helper, "EXPLORER_HELPER_V3");

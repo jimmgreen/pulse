@@ -113,8 +113,8 @@ inline constexpr const wchar_t* kGlyphPlug = L"\xF5DB";  // AI 与 MCP / 外部�
 inline constexpr const wchar_t* kGlyphWinArrange = L"\xF5DC";  // 排列窗口: two windows side by side
 inline constexpr const wchar_t* kGlyphExtractSel = L"\xF5DD";  // 解压所选到…: picked items leave an archive
 inline constexpr const wchar_t* kGlyphTitleSettings = L"\xF5DE";   // 设置 (title button): two switches, on and off
-inline constexpr const wchar_t* kGlyphTitleTheme = L"\xF5DF";      // 切换主题 in light: the solid half on the right
-inline constexpr const wchar_t* kGlyphTitleThemeDark = L"\xF5E0";  // 切换主题 in dark: the solid half on the left
+inline constexpr const wchar_t* kGlyphTitleTheme = L"\xF5DF";      // 主题 (title button): a palette
+inline constexpr const wchar_t* kGlyphTitleThemeDark = L"\xF5E0";  // the same palette in the dark theme
 inline constexpr const wchar_t* kGlyphCapMinimize = L"\xF5E1";     // caption buttons: 13 of the 24 units, same weight
 inline constexpr const wchar_t* kGlyphCapMaximize = L"\xF5E2";
 inline constexpr const wchar_t* kGlyphCapRestore = L"\xF5E3";
@@ -1284,12 +1284,13 @@ inline constexpr DesignPart kDesignParts[] = {
     {"M16.75 5.75a1.5 1.5 0 1 1 0 3a1.5 1.5 0 1 1 0-3Z", kAccent|kFill},
     {"M7.25 13.75h9.5a3 3 0 0 1 0 6h-9.5a3 3 0 0 1 0-6Z", 0},
     {"M7.25 15.5a1.25 1.25 0 1 1 0 2.5a1.25 1.25 0 1 1 0-2.5Z", 0},
-    // 337: TitleTheme - 切换主题 in light: ring + the solid right half
-    {"M12 4.25a7.75 7.75 0 1 1 0 15.5a7.75 7.75 0 1 1 0-15.5Z", 0},
-    {"M12 4.25a7.75 7.75 0 1 1 0 15.5Z", kAccent|kFill},
-    // 339: TitleThemeDark - 切换主题 in dark: ring + the solid left half
-    {"M12 4.25a7.75 7.75 0 1 1 0 15.5a7.75 7.75 0 1 1 0-15.5Z", 0},
-    {"M12 4.25a7.75 7.75 0 1 0 0 15.5Z", kAccent|kFill},
+    // 337: TitleTheme - 主题 (title button): a palette with a thumb notch, three paint dots
+    // in the accent (pulse_refined.html "palette" on the 24 grid)
+    {"M12 4.25a7.75 7.75 0 0 0 0 15.5c1.1 0 1.7-.7 1.7-1.55 0-1.1-.85-1.55-.85-2.5 0-.95.85-1.8 1.9-1.8h1.9A3.1 3.1 0 0 0 19.75 10.8c0-3.6-3.5-6.55-7.75-6.55Z", 0},
+    {"M8.4 9.7a1.1 1.1 0 1 1 0 2.2a1.1 1.1 0 1 1 0-2.2Z M11.4 6.6a1.1 1.1 0 1 1 0 2.2a1.1 1.1 0 1 1 0-2.2Z M15.35 7.3a1.1 1.1 0 1 1 0 2.2a1.1 1.1 0 1 1 0-2.2Z", kAccent|kFill},
+    // 339: TitleThemeDark - the same palette in the dark theme
+    {"M12 4.25a7.75 7.75 0 0 0 0 15.5c1.1 0 1.7-.7 1.7-1.55 0-1.1-.85-1.55-.85-2.5 0-.95.85-1.8 1.9-1.8h1.9A3.1 3.1 0 0 0 19.75 10.8c0-3.6-3.5-6.55-7.75-6.55Z", 0},
+    {"M8.4 9.7a1.1 1.1 0 1 1 0 2.2a1.1 1.1 0 1 1 0-2.2Z M11.4 6.6a1.1 1.1 0 1 1 0 2.2a1.1 1.1 0 1 1 0-2.2Z M15.35 7.3a1.1 1.1 0 1 1 0 2.2a1.1 1.1 0 1 1 0-2.2Z", kAccent|kFill},
     // 341: CapMinimize - caption: one 13-unit line
     {"M5.5 12h13", 0},
     // 342: CapMaximize - caption: a 13-unit rounded square
@@ -1403,8 +1404,8 @@ inline constexpr Design kDesigns[] = {
     {Icon::WinArrange, Tone::Nav, 327, 3, 330, 0},  // 排列窗口
     {Icon::ExtractSel, Tone::Place, 330, 3, 333, 0},  // 解压所选到…
     {Icon::TitleSettings, Tone::Nav, 333, 4, 337, 0},  // 设置 (title button)
-    {Icon::TitleTheme, Tone::Nav, 337, 2, 339, 0},  // 切换主题 (light)
-    {Icon::TitleThemeDark, Tone::Nav, 339, 2, 341, 0},  // 切换主题 (dark)
+    {Icon::TitleTheme, Tone::Nav, 337, 2, 339, 0},  // 主题: palette (light)
+    {Icon::TitleThemeDark, Tone::Nav, 339, 2, 341, 0},  // 主题: palette (dark)
     {Icon::CapMinimize, Tone::None, 341, 1, 342, 0},  // 最小化
     {Icon::CapMaximize, Tone::None, 342, 1, 343, 0},  // 最大化
     {Icon::CapRestore, Tone::None, 343, 2, 345, 0},  // 还原

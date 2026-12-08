@@ -198,6 +198,34 @@ class ThemePacks(unittest.TestCase):
     def test_layout_pack_accepted(self):
         self.assertTrue(pack(None, layouts=[LAYOUT], category="layout")["valid"])
 
+    def test_accent_dark_and_variant_names(self):
+        both = dict(THEME, base="system", accentDark="#56C7BA",
+                    variantNames={"light": {"zh": "晨雾", "en": "Mist"}, "dark": "Tide"})
+        self.assertTrue(pack([both])["valid"])
+        no_accent = {k: v for k, v in both.items() if k != "accent"}
+        cases = ((dict(both, accentDark="#56C7BA80"), "accentDark must be #RRGGBB"),
+                 (no_accent, "accentDark needs accent"),
+                 (dict(both, variantNames={"light": "Mist"}), "variantNames must set both"),
+                 (dict(both, variantNames={"light": "Mist", "dark": "Tide", "high": "X"}), "variantNames must set both"),
+                 (dict(both, variantNames={"light": {"zh": "晨雾"}, "dark": "Tide"}), "variantNames must set both"))
+        for bad, message in cases:
+            result = pack([bad])
+            self.assertFalse(result["valid"], bad)
+            self.assertIn(message, result["error"])
+
+    def test_icon_theme_count(self):
+        # One icon theme per theme in a bundle: the published official bundle has five; at most eight.
+        def with_icon_themes(n):
+            root = {"apiVersion": 1, "id": "com.example.graphite", "name": "Graphite", "showcase": {"category": "theme"},
+                    "contributes": {"iconThemes": [{"id": f"i{k}", "name": "I", "defaultFolder": "icons/folder.svg"}
+                                                   for k in range(n)]}}
+            return offline_manifest.validate_manifest_bytes(json.dumps(root).encode("utf-8"))
+        self.assertTrue(with_icon_themes(5)["valid"])
+        self.assertTrue(with_icon_themes(8)["valid"])
+        result = with_icon_themes(9)
+        self.assertFalse(result["valid"])
+        self.assertIn("1-8 icon themes", result["error"])
+
     def test_theme_appearance(self):
         look = {"contrast": "soft", "selection": "fill", "tabs": "pill", "icons": {"twoTone": False, "stroke": 1.6}}
         only = {"id": "a", "name": "Look", "appearance": look}
@@ -302,6 +330,7 @@ class ThemePacks(unittest.TestCase):
         apply = apply[:apply.index("\n}\n")]
         read = set(re.findall(r'L"([a-z_]+)"', reader)) | set(re.findall(r'Extract\w+\(text, L"([a-z_]+)"', apply))
         read |= {"panes"} if "UiProfilePanes(text)" in apply else set()
+        read |= {"column_view"} if "UiProfileColumnView(text)" in apply else set()
         read |= {"pulseUiProfile", "base"}  # UiProfileBase
         self.assertEqual(documented, read)
 

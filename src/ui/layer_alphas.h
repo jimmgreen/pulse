@@ -119,6 +119,29 @@ inline LayerAlphas ComputeLayerAlphas(bool image_mode, bool backdrop_drawn,
     return a;
 }
 
+// 框架透明度 over a wallpaper: how much the title and toolbar rows give up of
+// the scrim (0 at the default 10 and below, at most 0.8 so their text keeps a
+// floor of cover); they fade into the body's scrim below them.
+inline float FrameFadeOverWallpaper(int frame_transparency) noexcept {
+    if (frame_transparency <= 10) return 0.0f;
+    return (std::min)(0.8f, static_cast<float>((std::min)(frame_transparency, 100) - 10) / 90.0f);
+}
+
+// 面板做成卡片: between the cards the frame keeps about half the title layer, so
+// the wallpaper shows there, and each card's own alpha gives it the cover that
+// title, sheet and card stacked to before (dark: a little more, so text on the
+// cards reads as it did).
+inline LayerAlphas PanelCardLayers(LayerAlphas a, bool dark) noexcept {
+    const float stacked = 1.0f - (1.0f - a.title) * (1.0f - a.sheet) * (1.0f - a.card);
+    const float gap = a.title * (dark ? 0.50f : 0.55f);
+    const float target = dark ? (std::min)(0.92f, stacked + 0.12f) : stacked;
+    a.title = gap;
+    a.sheet = 0.0f;
+    a.card = gap < 0.999f ? std::clamp(1.0f - (1.0f - target) / (1.0f - gap), 0.0f, 1.0f) : 0.0f;
+    a.pane = -1.0f;
+    return a;
+}
+
 // Liquid Glass owns the L0 full-window frosted shell, L1 elevated floating cards,
 // and L2 frosted reading panes with WCAG-solved adaptive veils. Suppress the flat
 // full-window title/sheet washes and prevent piling 90% opaque flat card slabs on

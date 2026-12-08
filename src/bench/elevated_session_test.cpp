@@ -107,9 +107,11 @@ int wmain(int argc, wchar_t** argv) {
         check(authorization == std::vector<bool>({true, false}), "one authorization lifecycle for creation");
         const auto helper = ElevatedHelperProcessIdForTesting();
         result = CreateFolderWithElevatedHelper(folder.wstring(), nullptr, cancel, callbacks);
-        check(FAILED(result.hr) && result.destinations.empty(), "existing directory fails without false completion or native conflict dialog");
+        check(FAILED(result.hr) && result.hr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) &&
+              result.destinations.empty(), "existing directory fails with exact ERROR_FILE_EXISTS");
         result = CreateFolderWithElevatedHelper((root / L"missing" / L"child").wstring(), nullptr, cancel, callbacks);
-        check(FAILED(result.hr) && !std::filesystem::exists(root / L"missing"), "missing parent fails without creating ancestors");
+        check(FAILED(result.hr) && result.hr == HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND) &&
+              !std::filesystem::exists(root / L"missing"), "missing parent fails with exact ERROR_PATH_NOT_FOUND");
         result = CreateFolderWithElevatedHelper((root / L"second").wstring(), nullptr, cancel, callbacks);
         check(SUCCEEDED(result.hr) && helper == ElevatedHelperProcessIdForTesting() && authorization.size() == 2,
               "subsequent creation reuses authorized helper without another prompt");
@@ -120,8 +122,45 @@ int wmain(int argc, wchar_t** argv) {
               "authenticated helper creates a new empty file, not a folder");
         Write(empty, "keep");
         result = CreateEmptyFileWithElevatedHelper(empty.wstring(), nullptr, cancel, callbacks);
-        check(FAILED(result.hr) && result.destinations.empty() && std::filesystem::file_size(empty) == 4,
-              "creating an existing file never truncates it");
+        check(FAILED(result.hr) && result.hr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) &&
+              result.destinations.empty() && std::filesystem::file_size(empty) == 4,
+              "creating an existing file fails with exact ERROR_FILE_EXISTS without truncating it");
+        ShutdownElevatedTransferHelper();
+        std::filesystem::remove_all(root);
+        return failed ? 1 : 0;
+    }
+    if (argc == 2 && std::wstring(argv[1]) == L"--rename-errors") {
+        std::filesystem::create_directories(root);
+        const auto src = root / L"source.txt";
+        const auto existing = root / L"existing.txt";
+        const auto locked_path = root / L"locked.txt";
+        Write(src, "src");
+        Write(existing, "keep");
+        Write(locked_path, "lock");
+        ElevatedTransferCallbacks callbacks;
+        auto res = TransferWithElevatedHelper({src.wstring()}, root.wstring(), true, nullptr, cancel,
+                                              ShellCollisionPolicy::System, callbacks, L"existing.txt", true);
+        check(res.hr == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS) &&
+              res.hr != HRESULT_FROM_WIN32(ERROR_GEN_FAILURE) &&
+              Read(src) == "src" && Read(existing) == "keep",
+              "elevated rename collision preserves exact ERROR_ALREADY_EXISTS (never ERROR_GEN_FAILURE)");
+
+        HANDLE lock_handle = CreateFileW(locked_path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        check(lock_handle != INVALID_HANDLE_VALUE, "hold locked fixture without delete sharing");
+        res = TransferWithElevatedHelper({locked_path.wstring()}, root.wstring(), true, nullptr, cancel,
+                                         ShellCollisionPolicy::System, callbacks, L"locked-new.txt", true);
+        check(res.hr == HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION) &&
+              res.hr != HRESULT_FROM_WIN32(ERROR_GEN_FAILURE) &&
+              std::filesystem::exists(locked_path) && !std::filesystem::exists(root / L"locked-new.txt"),
+              "elevated locked rename preserves exact ERROR_SHARING_VIOLATION (never ERROR_GEN_FAILURE)");
+        if (lock_handle != INVALID_HANDLE_VALUE) CloseHandle(lock_handle);
+
+        res = TransferWithElevatedHelper({(root / L"missing.txt").wstring()}, root.wstring(), true, nullptr, cancel,
+                                         ShellCollisionPolicy::System, callbacks, L"missing-new.txt", true);
+        check(res.hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) &&
+              res.hr != HRESULT_FROM_WIN32(ERROR_GEN_FAILURE),
+              "elevated rename of missing item preserves exact ERROR_FILE_NOT_FOUND");
         ShutdownElevatedTransferHelper();
         std::filesystem::remove_all(root);
         return failed ? 1 : 0;

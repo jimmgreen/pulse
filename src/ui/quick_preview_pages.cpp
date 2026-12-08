@@ -10,6 +10,7 @@
 #include "../ipc/preview_protocol.h"
 #include "../common/localization.h"
 #include "../common/text_format.h"
+#include "../ops/clipboard.h"
 #include <d2d1helper.h>
 #include <algorithm>
 #include <cmath>
@@ -19,6 +20,9 @@
 namespace pulse::ui {
 namespace {
 constexpr float kStripWidth = 104.0f;       // DIP
+constexpr float kOutlineStripWidth = 168.0f; // DIP when outline tab is active
+constexpr float kOutlineTabHeight = 28.0f;
+constexpr float kOutlineRowHeight = 26.0f;
 constexpr float kStripMinWindow = 560.0f;   // narrower windows hide the strip
 constexpr float kStripPad = 14.0f;
 constexpr float kStripLabel = 16.0f;
@@ -36,11 +40,35 @@ bool Inside(const D2D1_RECT_F& rect, POINT point) {
     return point.x >= rect.left && point.x < rect.right &&
         point.y >= rect.top && point.y < rect.bottom;
 }
+
+std::wstring UnescapePdfField(std::wstring_view text) {
+    std::wstring out;
+    out.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == L'\\' && i + 1 < text.size()) {
+            const wchar_t n = text[++i];
+            if (n == L't') out.push_back(L'\t');
+            else if (n == L'n') out.push_back(L'\n');
+            else if (n == L'r') out.push_back(L'\r');
+            else out.push_back(n);
+        } else {
+            out.push_back(text[i]);
+        }
+    }
+    return out;
+}
 }  // namespace
 
 void QuickPreviewWindow::ResetPages() {
     pages_count_ = 0;
     page_aspect_.clear();
+    pdf_outline_.clear();
+    pdf_page_text_.clear();
+    pdf_find_matches_.clear();
+    pdf_find_index_ = 0;
+    pdf_text_loaded_ = false;
+    pdf_text_failed_ = false;
+    pdf_outline_mode_ = false;
     pages_scroll_ = 0.0f;
     pages_pan_x_ = 0.0f;
     pages_zoom_ = 1.0f;
@@ -50,14 +78,70 @@ void QuickPreviewWindow::ResetPages() {
     pages_scrollbar_hover_ = false;
 }
 
+void QuickPreviewWindow::EnsurePdfTextIndex() {
+    if (pdf_text_loaded_ || pdf_text_failed_ || !pages_count_ || item_.path.empty()) return;
+    const auto chunk = thumbnails_.FetchStreamChunk(
+        item_.path, item_.attrs, generation_, item_.modified, item_.size, 0x80000000u);
+    if (chunk.status == ThumbnailCache::StreamChunkStatus::Failed) {
+        pdf_text_failed_ = true;
+        return;
+    }
+    if (chunk.status != ThumbnailCache::StreamChunkStatus::Ready || !chunk.text) return;
+    const std::wstring& payload = *chunk.text;
+    if (payload.rfind(L"PULSEPDFT\t1\n", 0) != 0) {
+        pdf_text_failed_ = true;
+        return;
+    }
+    pdf_outline_.clear();
+    pdf_page_text_.assign(pages_count_, std::wstring{});
+    size_t pos = payload.find(L'\n') + 1;
+    while (pos < payload.size()) {
+        size_t end = payload.find(L'\n', pos);
+        if (end == std::wstring::npos) end = payload.size();
+        const std::wstring_view line(payload.data() + pos, end - pos);
+        pos = end + 1;
+        if (line.rfind(L"O\t", 0) == 0) {
+            const size_t t1 = line.find(L'\t', 2);
+            const size_t t2 = t1 != std::wstring_view::npos ? line.find(L'\t', t1 + 1) : std::wstring_view::npos;
+            if (t1 != std::wstring_view::npos && t2 != std::wstring_view::npos) {
+                PdfOutlineEntry entry;
+                entry.depth = static_cast<uint32_t>(_wtoi(std::wstring(line.substr(2, t1 - 2)).c_str()));
+                entry.page = static_cast<uint32_t>(_wtoi(std::wstring(line.substr(t1 + 1, t2 - (t1 + 1))).c_str()));
+                entry.page = (std::min)(entry.page, pages_count_ - 1u);
+                entry.title = UnescapePdfField(line.substr(t2 + 1));
+                if (!entry.title.empty()) pdf_outline_.push_back(std::move(entry));
+            }
+        } else if (line.rfind(L"P\t", 0) == 0) {
+            const size_t t1 = line.find(L'\t', 2);
+            if (t1 != std::wstring_view::npos) {
+                const uint32_t page = static_cast<uint32_t>(_wtoi(std::wstring(line.substr(2, t1 - 2)).c_str()));
+                if (page < pdf_page_text_.size()) {
+                    pdf_page_text_[page] = UnescapePdfField(line.substr(t1 + 1));
+                }
+            }
+        }
+    }
+    pdf_text_loaded_ = true;
+    if (!find_query_.empty()) UpdateFindMatches();
+    if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
+}
+
+bool QuickPreviewWindow::CopyCurrentPdfPageText() const {
+    if (native_kind_ != NativeKind::Pages || !pages_count_) return false;
+    const uint32_t page = CurrentPage(ComputePagesLayout());
+    if (page >= pdf_page_text_.size() || pdf_page_text_[page].empty()) return false;
+    return pulse::ops::WriteClipboardText(pdf_page_text_[page]);
+}
+
 QuickPreviewWindow::PagesLayout QuickPreviewWindow::ComputePagesLayout() const {
     PagesLayout layout;
     const D2D1_RECT_F content = ContentRect();
     layout.view = content;
     const float width = content.right - content.left;
     if (pages_strip_ && width >= kStripMinWindow * scale_) {
+        const float strip_w = (pdf_outline_mode_ && !pdf_outline_.empty() ? kOutlineStripWidth : kStripWidth) * scale_;
         layout.strip = D2D1::RectF(content.left, content.top,
-                                   content.left + kStripWidth * scale_, content.bottom);
+                                   content.left + strip_w, content.bottom);
         layout.view.left = layout.strip.right;
     }
     layout.margin = (embedded_ ? 6.0f : kPageMargin) * scale_;
@@ -239,9 +323,30 @@ bool QuickPreviewWindow::PagesMouseDown(POINT client) {
     }
     const PagesLayout layout = ComputePagesLayout();
     if (layout.strip.right > layout.strip.left && Inside(layout.strip, client)) {
+        const float tab_h = !pdf_outline_.empty() ? kOutlineTabHeight * scale_ : 0.0f;
+        if (tab_h > 0.0f && client.y < layout.strip.top + tab_h) {
+            const float mid_x = (layout.strip.left + layout.strip.right) * 0.5f;
+            const bool want_outline = static_cast<float>(client.x) >= mid_x;
+            if (want_outline != pdf_outline_mode_) {
+                pdf_outline_mode_ = want_outline;
+                pages_strip_scroll_ = 0.0f;
+            }
+            return true;
+        }
+        const float body_top = layout.strip.top + tab_h;
+        if (pdf_outline_mode_ && !pdf_outline_.empty()) {
+            const float row_h = kOutlineRowHeight * scale_;
+            const float pad = 6.0f * scale_;
+            const float local_y = static_cast<float>(client.y) - (body_top + pad - pages_strip_scroll_);
+            if (local_y >= 0.0f) {
+                const size_t idx = static_cast<size_t>(local_y / row_h);
+                if (idx < pdf_outline_.size()) ScrollToPage(pdf_outline_[idx].page);
+            }
+            return true;
+        }
         const float pad = kStripPad * scale_;
         const float thumb_w = (layout.strip.right - layout.strip.left) - pad * 2.0f;
-        float y = layout.strip.top + pad - pages_strip_scroll_;
+        float y = body_top + pad - pages_strip_scroll_;
         for (uint32_t i = 0; i < pages_count_; ++i) {
             const float h = thumb_w * PageAspect(i) + kStripLabel * scale_;
             if (client.y >= y && client.y < y + h) {
@@ -304,6 +409,7 @@ void QuickPreviewWindow::DrawPages(ID2D1DeviceContext* dc, ID2D1SolidColorBrush*
     displayed_page_ = UINT32_MAX;
     displayed_page_w_ = displayed_page_h_ = 0;
     if (!dc || !pages_count_) return;
+    EnsurePdfTextIndex();
     if (page_aspect_.size() != pages_count_) page_aspect_.resize(pages_count_, 0.0f);
     const PagesLayout layout = ComputePagesLayout();
     ClampPages(layout);
@@ -385,6 +491,22 @@ void QuickPreviewWindow::DrawPages(ID2D1DeviceContext* dc, ID2D1SolidColorBrush*
             text_format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             text_format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         }
+        if (find_open_ && !pdf_find_matches_.empty()) {
+            const bool active_match = pdf_find_index_ < pdf_find_matches_.size() &&
+                pdf_find_matches_[pdf_find_index_].page == slot.page;
+            const bool any_match = active_match || std::any_of(pdf_find_matches_.begin(), pdf_find_matches_.end(),
+                [&](const PdfTextMatch& m) { return m.page == slot.page; });
+            if (any_match) {
+                ComPtr<ID2D1SolidColorBrush> match_border;
+                D2D1_COLOR_F mc = accent.get()->GetColor();
+                mc.a = active_match ? 0.92f : 0.45f;
+                dc->CreateSolidColorBrush(mc, &match_border);
+                if (match_border.get()) {
+                    const float stroke = (active_match ? 2.5f : 1.5f) * scale_;
+                    dc->DrawRectangle(rect, match_border.get(), stroke);
+                }
+            }
+        }
     }
 
     // --- Scroll indicator (draggable thumb). ---
@@ -428,65 +550,141 @@ void QuickPreviewWindow::DrawPages(ID2D1DeviceContext* dc, ID2D1SolidColorBrush*
     }
     dc->PopAxisAlignedClip();
 
-    // Strip thumbnails never compete with the current page for the first request.
+    // Strip thumbnails (and PDF bookmark outline tab) never compete with the current page.
     if (layout.strip.right > layout.strip.left) {
         dc->FillRectangle(layout.strip, fill.get());
-        const float pad = kStripPad * scale_;
-        const float thumb_w = (layout.strip.right - layout.strip.left) - pad * 2.0f;
-        const float label_h = kStripLabel * scale_;
-        const float step_gap = kStripGap * scale_;
-        const float strip_h = layout.strip.bottom - layout.strip.top;
-        float total = pad;
-        float current_top = 0.0f, current_bottom = 0.0f;
-        for (uint32_t i = 0; i < pages_count_; ++i) {
-            const float h = thumb_w * PageAspect(i) + label_h;
-            if (i == current) { current_top = total; current_bottom = total + h; }
-            total += h + step_gap;
-        }
-        total += pad - step_gap;
-        if (current != pages_follow_) {
-            pages_follow_ = current;
-            if (current_top - pad < pages_strip_scroll_)
-                pages_strip_scroll_ = current_top - pad;
-            else if (current_bottom + pad > pages_strip_scroll_ + strip_h)
-                pages_strip_scroll_ = current_bottom + pad - strip_h;
-        }
-        pages_strip_scroll_ = std::clamp(pages_strip_scroll_, 0.0f, (std::max)(0.0f, total - strip_h));
-        dc->PushAxisAlignedClip(layout.strip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        const float tab_h = !pdf_outline_.empty() ? kOutlineTabHeight * scale_ : 0.0f;
+        const D2D1_RECT_F body = D2D1::RectF(layout.strip.left, layout.strip.top + tab_h,
+                                             layout.strip.right, layout.strip.bottom);
         IDWriteTextFormat* small_format = compositor_.SmallFormat();
-        if (small_format) {
+        if (tab_h > 0.0f && small_format) {
+            const float mid_x = (layout.strip.left + layout.strip.right) * 0.5f;
+            const D2D1_RECT_F pages_tab = D2D1::RectF(layout.strip.left, layout.strip.top, mid_x, body.top);
+            const D2D1_RECT_F outline_tab = D2D1::RectF(mid_x, layout.strip.top, layout.strip.right, body.top);
+            ComPtr<ID2D1SolidColorBrush> divider, ink;
+            dc->CreateSolidColorBrush(D2D1::ColorF(dark_ ? 0xFFFFFF : 0x000000, 0.12f), &divider);
+            dc->CreateSolidColorBrush(dark_ ? D2D1::ColorF(0xF3F3F3) : D2D1::ColorF(0x1B1B1B), &ink);
             small_format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             small_format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        }
-        float y = layout.strip.top + pad - pages_strip_scroll_;
-        for (uint32_t i = 0; i < pages_count_ && y < layout.strip.bottom; ++i) {
-            const float h = thumb_w * PageAspect(i);
-            if (y + h + label_h >= layout.strip.top) {
-                const D2D1_RECT_F rect = D2D1::RectF(layout.strip.left + pad, y,
-                                                     layout.strip.left + pad + thumb_w, y + h);
-                dc->FillRectangle(rect, paper.get());
-                draw_page(i, rect, kThumbPixels, false);
-                if (i == current) {
-                    const float o = 2.5f * scale_;
-                    dc->DrawRectangle(D2D1::RectF(rect.left - o, rect.top - o,
-                                                  rect.right + o, rect.bottom + o),
-                                      accent.get(), 2.0f * scale_);
-                }
-                if (small_format) {
-                    wchar_t label[16];
-                    swprintf_s(label, L"%u", i + 1);
-                    dc->DrawTextW(label, static_cast<UINT32>(wcslen(label)), small_format,
-                        D2D1::RectF(rect.left, rect.bottom, rect.right, rect.bottom + label_h),
-                        i == current ? accent.get() : secondary_brush);
-                }
+            const bool zh = pulse::l10n::IsChinese();
+            const std::wstring pages_label = zh ? std::wstring(pulse::l10n::Cn(L"\x9875\x9762")) : L"Pages";
+            const std::wstring outline_label = zh ? std::wstring(pulse::l10n::Cn(L"\x76EE\x5F55")) : L"Outline";
+            dc->DrawTextW(pages_label.data(), static_cast<UINT32>(pages_label.size()), small_format,
+                          pages_tab, !pdf_outline_mode_ ? accent.get() : secondary_brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            dc->DrawTextW(outline_label.data(), static_cast<UINT32>(outline_label.size()), small_format,
+                          outline_tab, pdf_outline_mode_ ? accent.get() : secondary_brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            const D2D1_RECT_F& active_tab = pdf_outline_mode_ ? outline_tab : pages_tab;
+            dc->FillRectangle(D2D1::RectF(active_tab.left + 8.0f * scale_, active_tab.bottom - 2.0f * scale_,
+                                          active_tab.right - 8.0f * scale_, active_tab.bottom), accent.get());
+            if (divider.get()) {
+                dc->FillRectangle(D2D1::RectF(layout.strip.left, body.top - 1.0f,
+                                              layout.strip.right, body.top), divider.get());
             }
-            y += h + label_h + step_gap;
         }
-        if (small_format) {
-            small_format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-            small_format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        const float strip_h = body.bottom - body.top;
+        if (pdf_outline_mode_ && !pdf_outline_.empty()) {
+            const float pad = 6.0f * scale_;
+            const float row_h = kOutlineRowHeight * scale_;
+            const float total = pad * 2.0f + row_h * static_cast<float>(pdf_outline_.size());
+            pages_strip_scroll_ = std::clamp(pages_strip_scroll_, 0.0f, (std::max)(0.0f, total - strip_h));
+            dc->PushAxisAlignedClip(body, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            ComPtr<ID2D1SolidColorBrush> active_bg, primary_ink;
+            dc->CreateSolidColorBrush(D2D1::ColorF(accent.get()->GetColor().r,
+                accent.get()->GetColor().g, accent.get()->GetColor().b, 0.14f), &active_bg);
+            dc->CreateSolidColorBrush(dark_ ? D2D1::ColorF(0xEDEDED) : D2D1::ColorF(0x1E1E1E), &primary_ink);
+            float y = body.top + pad - pages_strip_scroll_;
+            for (size_t i = 0; i < pdf_outline_.size() && y < body.bottom; ++i) {
+                if (y + row_h >= body.top) {
+                    const auto& item = pdf_outline_[i];
+                    const bool is_cur = item.page == current;
+                    const D2D1_RECT_F row_rect = D2D1::RectF(body.left + 4.0f * scale_, y,
+                                                              body.right - 4.0f * scale_, y + row_h);
+                    if (is_cur && active_bg.get())
+                        dc->FillRoundedRectangle(D2D1::RoundedRect(row_rect, 4.0f * scale_, 4.0f * scale_), active_bg.get());
+                    if (small_format) {
+                        const float indent = (8.0f + static_cast<float>((std::min)(item.depth, 4u)) * 10.0f) * scale_;
+                        const float page_col = 28.0f * scale_;
+                        small_format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                        small_format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                        small_format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                        dc->DrawTextW(item.title.data(), static_cast<UINT32>(item.title.size()), small_format,
+                                      D2D1::RectF(row_rect.left + indent, row_rect.top,
+                                                  row_rect.right - page_col, row_rect.bottom),
+                                      is_cur ? accent.get() : (primary_ink.get() ? primary_ink.get() : secondary_brush),
+                                      D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                        wchar_t pg[16];
+                        swprintf_s(pg, L"%u", item.page + 1);
+                        small_format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+                        dc->DrawTextW(pg, static_cast<UINT32>(wcslen(pg)), small_format,
+                                      D2D1::RectF(row_rect.right - page_col, row_rect.top,
+                                                  row_rect.right - 6.0f * scale_, row_rect.bottom),
+                                      secondary_brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                        small_format->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                    }
+                }
+                y += row_h;
+            }
+            if (small_format) {
+                small_format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                small_format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            }
+            dc->PopAxisAlignedClip();
+        } else {
+            const float pad = kStripPad * scale_;
+            const float thumb_w = (layout.strip.right - layout.strip.left) - pad * 2.0f;
+            const float label_h = kStripLabel * scale_;
+            const float step_gap = kStripGap * scale_;
+            float total = pad;
+            float current_top = 0.0f, current_bottom = 0.0f;
+            for (uint32_t i = 0; i < pages_count_; ++i) {
+                const float h = thumb_w * PageAspect(i) + label_h;
+                if (i == current) { current_top = total; current_bottom = total + h; }
+                total += h + step_gap;
+            }
+            total += pad - step_gap;
+            if (current != pages_follow_) {
+                pages_follow_ = current;
+                if (current_top - pad < pages_strip_scroll_)
+                    pages_strip_scroll_ = current_top - pad;
+                else if (current_bottom + pad > pages_strip_scroll_ + strip_h)
+                    pages_strip_scroll_ = current_bottom + pad - strip_h;
+            }
+            pages_strip_scroll_ = std::clamp(pages_strip_scroll_, 0.0f, (std::max)(0.0f, total - strip_h));
+            dc->PushAxisAlignedClip(body, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            if (small_format) {
+                small_format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                small_format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            }
+            float y = body.top + pad - pages_strip_scroll_;
+            for (uint32_t i = 0; i < pages_count_ && y < body.bottom; ++i) {
+                const float h = thumb_w * PageAspect(i);
+                if (y + h + label_h >= body.top) {
+                    const D2D1_RECT_F rect = D2D1::RectF(layout.strip.left + pad, y,
+                                                         layout.strip.left + pad + thumb_w, y + h);
+                    dc->FillRectangle(rect, paper.get());
+                    draw_page(i, rect, kThumbPixels, false);
+                    if (i == current) {
+                        const float o = 2.5f * scale_;
+                        dc->DrawRectangle(D2D1::RectF(rect.left - o, rect.top - o,
+                                                      rect.right + o, rect.bottom + o),
+                                          accent.get(), 2.0f * scale_);
+                    }
+                    if (small_format) {
+                        wchar_t label[16];
+                        swprintf_s(label, L"%u", i + 1);
+                        dc->DrawTextW(label, static_cast<UINT32>(wcslen(label)), small_format,
+                            D2D1::RectF(rect.left, rect.bottom, rect.right, rect.bottom + label_h),
+                            i == current ? accent.get() : secondary_brush);
+                    }
+                }
+                y += h + label_h + step_gap;
+            }
+            if (small_format) {
+                small_format->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                small_format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            }
+            dc->PopAxisAlignedClip();
         }
-        dc->PopAxisAlignedClip();
     }
     thumbnails_.RetainDocumentPageRequests(wanted);
 }

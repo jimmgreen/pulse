@@ -3,6 +3,7 @@
 #include "video_codec.h"
 #include "image_pack.h"
 #include "raw_pack.h"
+#include "raw_preview.h"
 #include "media_pack.h"
 #include "../common/preview_extensions.h"
 #include <windows.h>
@@ -76,7 +77,7 @@ std::vector<PreviewPropertyValue> ReadPropertiesFromStore(const std::wstring& pa
                                                           bool rich) {
     std::vector<PreviewPropertyValue> out;
     const std::wstring extension = ExtensionOf(path);
-    if (IsImageExtension(extension)) {
+    if (IsImageExtension(extension) || IsFamilyExtension(PreviewFamily::Raw, extension)) {
         AddProperty(store, PKEY_Image_Dimensions, L"尺寸", out);
         AddProperty(store, PKEY_Photo_DateTaken, L"拍摄时间", out);
         AddProperty(store, PKEY_Photo_CameraModel, L"相机", out);
@@ -126,12 +127,34 @@ std::vector<PreviewPropertyValue> ReadPropertiesFromStore(const std::wstring& pa
 }
 
 std::vector<PreviewPropertyValue> ReadProperties(const std::wstring& path, bool rich) {
+    const std::wstring extension = ExtensionOf(path);
+    if (IsFamilyExtension(PreviewFamily::Raw, extension)) {
+        const size_t limit = rich ? 12u : 6u;
+        std::vector<PreviewPropertyValue> out;
+        ReadRawProperties(path, rich, out, limit);
+        if (std::none_of(out.begin(), out.end(),
+                         [](const PreviewPropertyValue& row) { return row.label == L"尺寸"; })) {
+            std::vector<PreviewPropertyValue> shell_rows = ReadShellProperties(path, rich);
+            for (auto& row : shell_rows) {
+                if (out.size() >= limit) break;
+                if (std::none_of(out.begin(), out.end(),
+                                 [&](const PreviewPropertyValue& existing) { return existing.label == row.label; })) {
+                    out.push_back(std::move(row));
+                }
+            }
+            if (out.size() < 6u && RawPackAvailable() &&
+                std::none_of(out.begin(), out.end(),
+                             [](const PreviewPropertyValue& row) { return row.label == L"尺寸"; })) {
+                RawPackProperties(path, out, 6u);
+            }
+        }
+        return out;
+    }
     std::vector<PreviewPropertyValue> out = ReadShellProperties(path, rich);
     // FFmpeg preview pack: fill in what Windows could not read - containers
     // it has no property handler for (FLV, RMVB, APE...) or streams it has no
     // decoder for. Files the shell describes fully never start ffprobe.
     constexpr size_t kMaxRows = 6;
-    const std::wstring extension = ExtensionOf(path);
     const bool video = IsMediaPackVideoExtension(extension);
     if (out.size() < kMaxRows && (video || IsMediaPackAudioExtension(extension)) && MediaPackAvailable()) {
         auto has = [&](const wchar_t* label) {
@@ -139,9 +162,6 @@ std::vector<PreviewPropertyValue> ReadProperties(const std::wstring& path, bool 
         };
         if (!has(L"时长") || (video && !has(L"编码格式"))) MediaPackProperties(path, out, kMaxRows);
     }
-    if (out.size() < kMaxRows && IsFamilyExtension(PreviewFamily::Raw, extension) && RawPackAvailable() &&
-        std::none_of(out.begin(), out.end(), [](const PreviewPropertyValue& row) { return row.label == L"尺寸"; }))
-        RawPackProperties(path, out, kMaxRows);
     // Image preview pack: pictures Windows has no property handler for
     // (AVIF, JPEG XL, EXR...). Reads headers only.
     if (out.size() < kMaxRows && IsImagePackExtension(extension) && ImagePackAvailable() &&

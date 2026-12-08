@@ -9,12 +9,14 @@ namespace pulse {
 namespace {
 constexpr UINT_PTR kPaneHoverTimer = 0x5048;
 constexpr wchar_t kPaneHoverTarget[] = L"Pulse.PaneHoverTarget";
-thread_local struct RowDispatch {
+thread_local struct CursorHitCache {
     uint64_t generation = 0, recorded = 0;
     HWND hwnd{};
     POINT point{};
     ui::HitTestResult hit{};
-} row_dispatch;
+    bool multi_pane = false;
+} cursor_hit_cache;
+thread_local ScopedDeferScrolledHover* t_defer_scrolled_hover = nullptr;
 
 void CancelPaneHover(HWND hwnd) {
     if (RemovePropW(hwnd, kPaneHoverTarget)) KillTimer(hwnd, kPaneHoverTimer);
@@ -61,20 +63,33 @@ void CALLBACK ActivateHoveredPane(HWND hwnd, UINT, UINT_PTR, DWORD) {
     }
 }
 } // namespace
-void BeginPointerDispatch() noexcept { ++row_dispatch.generation; }
-void RememberCursorRow(HWND hwnd, POINT point, const ui::HitTestResult& hit) {
-    row_dispatch.hwnd = hwnd;
-    row_dispatch.point = point;
-    row_dispatch.hit = hit;
-    row_dispatch.recorded = row_dispatch.generation;
+void BeginPointerDispatch() noexcept { ++cursor_hit_cache.generation; }
+void InvalidateCursorHit() noexcept { cursor_hit_cache.hwnd = nullptr; }
+void RememberCursorHit(HWND hwnd, POINT point, const ui::HitTestResult& hit, bool multi_pane) {
+    cursor_hit_cache.hwnd = hwnd;
+    cursor_hit_cache.point = point;
+    cursor_hit_cache.hit = hit;
+    cursor_hit_cache.multi_pane = multi_pane;
+    cursor_hit_cache.recorded = cursor_hit_cache.generation;
 }
-bool ConsumeCursorRow(HWND hwnd, POINT point, ui::HitTestResult& hit) {
-    if (row_dispatch.hwnd != hwnd || row_dispatch.recorded + 1 != row_dispatch.generation ||
-        point.x != row_dispatch.point.x || point.y != row_dispatch.point.y ||
-        GetCapture() || GetUpdateRect(hwnd, nullptr, FALSE)) return false;
-    row_dispatch.hwnd = nullptr;
-    hit = std::move(row_dispatch.hit);
+bool ConsumeCursorHit(HWND hwnd, POINT point, ui::HitTestResult& hit,
+                      bool* multi_pane, bool ui_dirty) {
+    if (cursor_hit_cache.hwnd != hwnd ||
+        cursor_hit_cache.generation < cursor_hit_cache.recorded ||
+        cursor_hit_cache.generation - cursor_hit_cache.recorded > 2 ||
+        point.x != cursor_hit_cache.point.x || point.y != cursor_hit_cache.point.y ||
+        GetCapture() || ui_dirty) return false;
+    cursor_hit_cache.hwnd = nullptr;
+    hit = std::move(cursor_hit_cache.hit);
+    if (multi_pane) *multi_pane = cursor_hit_cache.multi_pane;
     return true;
+}
+void CancelPaneHoverActivation(HWND hwnd) { CancelPaneHover(hwnd); }
+ScopedDeferScrolledHover::ScopedDeferScrolledHover() noexcept {
+    t_defer_scrolled_hover = this;
+}
+ScopedDeferScrolledHover::~ScopedDeferScrolledHover() noexcept {
+    if (t_defer_scrolled_hover == this) t_defer_scrolled_hover = nullptr;
 }
 void UpdatePaneHoverActivation(AppState& s, const ui::WindowViewModel& vm,
                                const ui::HitTestResult& hit, POINT point, WPARAM buttons) {
@@ -140,6 +155,15 @@ bool UpdatePointerHover(AppState& s, const ui::HitTestResult& pointer_hit, POINT
 }
 
 bool RefreshScrolledHover(AppState& s, const HoverPointerApi& api) {
+    if (t_defer_scrolled_hover) {
+        t_defer_scrolled_hover->triggered = true;
+        return false;
+    }
+    return RefreshScrolledHover(s, nullptr, api);
+}
+
+bool RefreshScrolledHover(AppState& s, const ui::WindowViewModel* existing_vm,
+                          const HoverPointerApi& api) {
     if (!s.hwnd || s.shot.active || s.menushot || api.capture() ||
         s.listSelection.PendingBand() || s.listSelection.BandActive() || s.listSelection.PendingFile() || s.tabDragging ||
         s.scrollbarDragging || s.columnResizing || s.stripResizing || s.stripHScrolling ||
@@ -160,6 +184,11 @@ bool RefreshScrolledHover(AppState& s, const HoverPointerApi& api) {
     const auto bounds = D2D1::RectF(0, 0, static_cast<float>(s.compositor.Width()),
         static_cast<float>(s.compositor.Height()));
     if (bounds.right <= 0 || bounds.bottom <= 0) return false;
+    if (existing_vm) {
+        const auto hit = s.renderer.HitTest(*existing_vm, bounds, static_cast<float>(point.x),
+            static_cast<float>(point.y));
+        return UpdatePointerHover(s, hit, point);
+    }
     const auto vm = BuildVm(s, false);
     const auto hit = s.renderer.HitTest(vm, bounds, static_cast<float>(point.x),
         static_cast<float>(point.y));

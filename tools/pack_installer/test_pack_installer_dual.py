@@ -26,7 +26,7 @@ def sources(base):
     for architecture, machine in dialog.MACHINES.items():
         build = base / ('build-' + architecture)
         build.mkdir()
-        names = set(dialog.roots(architecture, True)) | set(dialog.DYNAMIC) | {'pulse_launcher.exe'}
+        names = set(dialog.roots(architecture, True)) | set(dialog.DYNAMIC) | {'pulse_launcher.exe', 'pulse_user_maintenance.exe'}
         names.update(Path(pattern).name for pattern, _ in installer.DEFAULT_LAYOUT
                      if pattern.startswith('{build}/') and not pattern.endswith('/*'))
         for name in names:
@@ -86,6 +86,7 @@ class DualDialogPayloadTest(unittest.TestCase):
             installer.collect(self.repo, self.builds['x64']))
         core = dialog.verify_app_pointer(self.output)
         self.assertEqual(core['schema'], 4)
+        self.assertIn('pulse_user_maintenance.exe', [entry['path'] for entry in core['files']])
         self.assertEqual(pointer['directory'], f"AppRuntime/{pointer['manifest_sha256']}")
         self.assertEqual({p.name for p in self.output.iterdir()},
                          {'pulse.exe', 'app-current.json', '.pulse-app-layout', 'AppRuntime'})

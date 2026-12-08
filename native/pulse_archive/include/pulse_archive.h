@@ -145,6 +145,23 @@ uint32_t pulse_unzip_extract(const PulseUnzip* archive, const PulseUnzipJob* job
                              const void* cancel, void* progress, PulseUnzipOutcome* outcome);
 void pulse_unzip_close(PulseUnzip* archive);
 
+// ABI 8: seek directly to one supported member in the opened archive and stream
+// its uncompressed bytes to `write` in memory without staging files on disk.
+// Return nonzero from `write` to continue or zero to stop (`ERROR_CANCELLED`).
+// If `allow_prefix` is nonzero and uncompressed data exceeds `max_bytes`, the
+// first `max_bytes` bytes are emitted, `*truncated` (when non-null) is set to 1,
+// and 0 is returned without validating the full-member CRC. When `allow_prefix`
+// is zero and the member exceeds `max_bytes`, returns `ERROR_INSUFFICIENT_BUFFER` (122).
+typedef uint32_t (*PulseUnzipWrite)(void* context, const uint8_t* data, size_t len);
+uint32_t pulse_unzip_read_member(const PulseUnzip* archive, size_t index, size_t max_bytes, uint32_t allow_prefix,
+                                 PulseUnzipWrite write, void* context, uint32_t* truncated);
+
+// Stateful streaming reader over a single supported ZIP member (incremental chunks).
+typedef struct PulseUnzipStream PulseUnzipStream;
+uint32_t pulse_unzip_stream_open(const PulseUnzip* archive, size_t index, PulseUnzipStream** stream);
+uint32_t pulse_unzip_stream_read(PulseUnzipStream* stream, uint8_t* buffer, size_t capacity, size_t* bytes_read);
+void pulse_unzip_stream_close(PulseUnzipStream* stream);
+
 // ---- tar and tar.gz (ABI 6) ------------------------------------------------
 // pulse_tar_extract reads the archive once, front to back (gzip-compressed
 // when it starts with the gzip magic), and shows every entry to `visit` on

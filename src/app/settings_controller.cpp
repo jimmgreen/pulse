@@ -169,8 +169,12 @@ void SettingsController::SelectPage(int page) noexcept {
     // Ctrl+,) or visiting another page no longer jumps back to the top.
     const int next = std::clamp(page, 0, ui::kSettingsPageUiLayout);
     constexpr int kPages = static_cast<int>(sizeof(page_scroll_) / sizeof(page_scroll_[0]));
-    if (page_ >= 0 && page_ < kPages) page_scroll_[page_] = scroll_;
-    if (next != page_) scroll_ = next < kPages ? page_scroll_[next] : 0.0f;
+    if (page_ >= 0 && page_ < kPages) page_scroll_[page_] = scroll_animating_ ? scroll_target_ : scroll_;
+    if (next != page_) {
+        scroll_ = next < kPages ? page_scroll_[next] : 0.0f;
+        scroll_target_ = scroll_;
+        scroll_animating_ = false;  // a wheel easing on the old page does not carry over
+    }
     page_ = next;
     packs_checked_ = 0;  // re-read the packs when their page opens
 }
@@ -554,10 +558,44 @@ bool SettingsController::SetDownloadSource(uint32_t source) {
 
 void SettingsController::SetScroll(float value, float maximum) noexcept {
     scroll_ = std::clamp(value, 0.0f, (std::max)(0.0f, maximum));
+    scroll_target_ = scroll_;
+    scroll_animating_ = false;  // a jump (a search hit, a field brought into view) wins over the wheel
 }
 
 void SettingsController::ScrollBy(float delta, float scale, float maximum) noexcept {
     SetScroll(scroll_ - delta / 120.0f * 48.0f * scale, maximum);
+}
+
+void SettingsController::ScrollTowardBy(float delta, float scale, float maximum, bool animate) noexcept {
+    const float top = (std::max)(0.0f, maximum);
+    if (!scroll_animating_) {
+        scroll_target_ = scroll_;
+        scroll_step_at_ = std::chrono::steady_clock::now();
+    }
+    const float step = -delta / 120.0f * 48.0f * scale;
+    // Same-direction notches add up; a reversed wheel drops the travel still
+    // queued the other way, as the file list's smooth scroll does.
+    if ((scroll_target_ - scroll_) * step < 0.0f) scroll_target_ = scroll_;
+    scroll_target_ = std::clamp(scroll_target_ + step, 0.0f, top);
+    scroll_ = std::clamp(scroll_, 0.0f, top);
+    scroll_animating_ = animate && std::abs(scroll_target_ - scroll_) > 0.35f;
+    if (!scroll_animating_) scroll_ = scroll_target_;
+}
+
+bool SettingsController::StepScroll() noexcept {
+    if (!scroll_animating_) return false;
+    constexpr double kResponseMs = 28.0;  // AppState::kScrollResponseMs: the file list's feel
+    const auto now = std::chrono::steady_clock::now();
+    const double elapsed = std::clamp(std::chrono::duration<double, std::milli>(now - scroll_step_at_).count(), 0.0, 50.0);
+    scroll_step_at_ = now;
+    const float remaining = scroll_target_ - scroll_;
+    if (std::abs(remaining) <= 0.35f) {
+        scroll_ = scroll_target_;
+        scroll_animating_ = false;
+        return false;
+    }
+    scroll_ += remaining * static_cast<float>(1.0 - std::exp(-elapsed / kResponseMs));
+    return true;
 }
 
 bool SettingsController::VolumePending(std::wstring_view id) const {

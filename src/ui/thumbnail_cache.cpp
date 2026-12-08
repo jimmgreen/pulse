@@ -283,14 +283,42 @@ void ThumbnailCache::SetPictureLookahead(const std::wstring& path, DWORD attrs, 
                                          uint64_t generation, uint64_t modified, uint64_t size) {
     if (VideoWorkerBudget().Active() || path.size() < 4 || !((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) ||
         path[1] != L':' || path[2] != L'\\' || path.find(L':', 2) != path.npos ||
-        !size || size > (8u << 20) || pixels < 24 || pixels > 2048 ||
+        !size || pixels < 24 || pixels > 2048 ||
         (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE)) ||
         pulse::fs::IsCloudPlaceholder(attrs) || pulse::path::TransferScratchOwner(path)) return;
     const auto ext = path.find_last_of(L'.');
     if (ext == path.npos) return;
-    const auto* suffix = path.c_str() + ext;
-    if (_wcsicmp(suffix, L".jpg") && _wcsicmp(suffix, L".jpeg") &&
-        _wcsicmp(suffix, L".png") && _wcsicmp(suffix, L".bmp")) return;
+    std::wstring lower_ext(path.substr(ext));
+    for (wchar_t& c : lower_ext) c = static_cast<wchar_t>(std::towlower(c));
+    const bool is_raw = preview::IsFamilyExtension(preview::PreviewFamily::Raw, lower_ext);
+    const bool is_fast_img = lower_ext == L".jpg" || lower_ext == L".jpeg" ||
+                             lower_ext == L".png" || lower_ext == L".bmp" ||
+                             lower_ext == L".webp" || lower_ext == L".heic" ||
+                             lower_ext == L".heif" || lower_ext == L".avif" ||
+                             lower_ext == L".gif" || lower_ext == L".tif" ||
+                             lower_ext == L".tiff" || lower_ext == L".svg" ||
+                             lower_ext == L".ico" || lower_ext == L".cur" ||
+                             lower_ext == L".psd";
+    const bool is_fast_doc = lower_ext == L".pdf" || lower_ext == L".md" ||
+                             lower_ext == L".txt" || lower_ext == L".json" ||
+                             lower_ext == L".xml" || lower_ext == L".csv" ||
+                             lower_ext == L".tsv" || lower_ext == L".yaml" ||
+                             lower_ext == L".yml" || lower_ext == L".toml" ||
+                             lower_ext == L".ini" || lower_ext == L".cpp" ||
+                             lower_ext == L".h" || lower_ext == L".hpp" ||
+                             lower_ext == L".py" || lower_ext == L".ts" ||
+                             lower_ext == L".js" || lower_ext == L".rs" ||
+                             lower_ext == L".go" || lower_ext == L".cs" ||
+                             lower_ext == L".java" || lower_ext == L".docx" ||
+                             lower_ext == L".xlsx" || lower_ext == L".pptx" ||
+                             lower_ext == L".zip";
+    if (!is_fast_img && !is_raw && !is_fast_doc) return;
+    const uint64_t limit_bytes = is_raw
+        ? (256ull << 20)
+        : (is_fast_img
+            ? ((lower_ext == L".gif" || lower_ext == L".webp" || lower_ext == L".avif") ? (8ull << 20) : (16ull << 20))
+            : (lower_ext == L".pdf" ? (16ull << 20) : (2ull << 20)));
+    if (size > limit_bytes) return;
     const auto foreground = Key(path, pixels, modified, size);
     const auto key = foreground + L":lookahead";
     std::lock_guard lock(mutex_);
@@ -469,9 +497,9 @@ void ThumbnailCache::AdvanceFrame(HWND window, bool full) {
 }
 
 ThumbnailCache::LaneRef ThumbnailCache::LaneAt(uint32_t lane) {
-    if (lane == 0 || lane >= kMaxLanes) return {pipe_, child_, pipe_token_};
+    if (lane == 0 || lane >= kMaxLanes) return {pipe_, child_, slot_, pipe_token_};
     ExtraLane& extra = extra_lanes_[lane - 1];
-    return {extra.pipe, extra.child, extra.token};
+    return {extra.pipe, extra.child, extra.slot, extra.token};
 }
 
 void ThumbnailCache::StartWorkersLocked() {
@@ -1122,6 +1150,7 @@ void ThumbnailCache::StopChild(uint32_t lane) {
     LaneRef io = LaneAt(lane);
     HANDLE& lane_pipe = io.pipe;
     PROCESS_INFORMATION& lane_child = io.child;
+    io.slot.Close();
     if (lane_pipe != INVALID_HANDLE_VALUE) { CancelIoEx(lane_pipe, nullptr); CloseHandle(lane_pipe); lane_pipe = INVALID_HANDLE_VALUE; }
     if (lane_child.hProcess) {
         TerminateProcess(lane_child.hProcess, 0);
@@ -1554,7 +1583,7 @@ bool ThumbnailCache::Connect(uint32_t lane, const Request& req, uint64_t started
         exe, ARRAYSIZE(exe));
     if (location_error != ERROR_SUCCESS) { LogFailure(lane, req, started, 1, location_error); return false; }
     std::wstring cmd = L"\"" + std::wstring(exe) + L"Pulse.Preview.exe\" " +
-        std::to_wstring(lane_token) + L" --process-pipe";
+        std::to_wstring(lane_token) + L" --process-pipe --shared-slot";
     STARTUPINFOW si{sizeof(si)};
     si.dwFlags = STARTF_FORCEOFFFEEDBACK; // background helper: no AppStarting cursor
     if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | (folder_thumbnail_ ? BELOW_NORMAL_PRIORITY_CLASS : 0),
@@ -1576,7 +1605,10 @@ bool ThumbnailCache::Connect(uint32_t lane, const Request& req, uint64_t started
             ULONG server_pid = 0;
             const bool got_pid = GetNamedPipeServerProcessId(lane_pipe, &server_pid) != FALSE;
             const DWORD error = got_pid ? ERROR_ACCESS_DENIED : GetLastError();
-            if (got_pid && server_pid == lane_child.dwProcessId) return true;
+            if (got_pid && server_pid == lane_child.dwProcessId) {
+                io.slot.Open(ipc::PreviewSharedSlotName(lane_token, lane_child.dwProcessId));
+                return true;
+            }
             LogFailure(lane, req, started, 2, error, !running_);
             CloseHandle(lane_pipe);
             lane_pipe = INVALID_HANDLE_VALUE;
@@ -1984,6 +2016,133 @@ void ThumbnailCache::RetainDocumentPageRequests(std::vector<PageRaster>& wanted)
         pending_.erase(r.key);
         return true;
     });
+}
+
+bool ThumbnailCache::CopyCachedBitmapToClipboard(const std::wstring& path, uint64_t modified,
+                                                 uint64_t size, uint32_t frame_index) {
+    if (path.empty()) return false;
+    const std::wstring prefix = path + L"\n";
+    const std::wstring suffix = L":" + std::to_wstring(modified) + L":" +
+                                std::to_wstring(size) + L":" + std::to_wstring(frame_index);
+    const std::wstring suffix_cloud = suffix + L":cloud";
+    uint32_t w = 0, h = 0, stride = 0;
+    std::vector<uint8_t> pixels;
+    ID2D1Bitmap* raw_bmp = nullptr;
+    ID2D1DeviceContext* raw_ctx = nullptr;
+    struct ComReleaseGuard {
+        ID2D1Bitmap* bmp = nullptr;
+        ID2D1DeviceContext* ctx = nullptr;
+        ~ComReleaseGuard() {
+            if (bmp) bmp->Release();
+            if (ctx) ctx->Release();
+        }
+    } com_guard;
+    {
+        std::lock_guard lock(mutex_);
+        uint64_t best_area = 0;
+        const Item* best = nullptr;
+        for (const auto& [key, item] : items_) {
+            if (!key.starts_with(prefix) || (!key.ends_with(suffix) && !key.ends_with(suffix_cloud)))
+                continue;
+            if (item.failed || item.kind != ipc::PreviewContentKind::Bitmap || item.w == 0 || item.h == 0)
+                continue;
+            if (item.pixels.empty() && !item.bitmap.get()) continue;
+            const uint64_t area = static_cast<uint64_t>(item.w) * static_cast<uint64_t>(item.h);
+            if (!best || area > best_area) {
+                best = &item;
+                best_area = area;
+            }
+        }
+        if (!best) return false;
+        w = best->w;
+        h = best->h;
+        stride = best->stride ? best->stride : w * 4u;
+        if (!best->pixels.empty()) {
+            pixels = best->pixels;
+        } else if (best->bitmap.get() && dc_) {
+            raw_bmp = best->bitmap.get();
+            raw_ctx = dc_;
+            raw_bmp->AddRef();
+            raw_ctx->AddRef();
+            com_guard.bmp = raw_bmp;
+            com_guard.ctx = raw_ctx;
+        } else {
+            return false;
+        }
+    }
+    if (pixels.empty() && raw_bmp && raw_ctx) {
+        ComPtr<ID2D1Bitmap1> staging;
+        const auto props = D2D1::BitmapProperties1(
+            D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        if (FAILED(raw_ctx->CreateBitmap(D2D1::SizeU(w, h), nullptr, 0, &props, &staging)) || !staging.get())
+            return false;
+        if (FAILED(staging->CopyFromBitmap(nullptr, raw_bmp, nullptr)))
+            return false;
+        D2D1_MAPPED_RECT mapped{};
+        if (FAILED(staging->Map(D2D1_MAP_OPTIONS_READ, &mapped)) || !mapped.bits)
+            return false;
+        stride = w * 4u;
+        pixels.resize(static_cast<size_t>(stride) * h);
+        for (uint32_t y = 0; y < h; ++y) {
+            std::memcpy(pixels.data() + static_cast<size_t>(y) * stride,
+                        mapped.bits + static_cast<size_t>(y) * mapped.pitch, stride);
+        }
+        staging->Unmap();
+    }
+    if (pixels.size() < static_cast<size_t>(stride) * h) return false;
+    const size_t row_bytes = static_cast<size_t>(w) * 4u;
+    if (row_bytes > SIZE_MAX / (std::max)(h, 1u)) return false;
+    const size_t dib_size = sizeof(BITMAPINFOHEADER) + row_bytes * h;
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, dib_size);
+    if (!mem) return false;
+    auto* base = static_cast<uint8_t*>(GlobalLock(mem));
+    if (!base) {
+        GlobalFree(mem);
+        return false;
+    }
+    BITMAPINFOHEADER hdr{};
+    hdr.biSize = sizeof(BITMAPINFOHEADER);
+    hdr.biWidth = static_cast<LONG>(w);
+    hdr.biHeight = static_cast<LONG>(h); // positive: bottom-up DIB
+    hdr.biPlanes = 1;
+    hdr.biBitCount = 32;
+    hdr.biCompression = BI_RGB;
+    hdr.biSizeImage = static_cast<DWORD>(row_bytes * h);
+    std::memcpy(base, &hdr, sizeof(hdr));
+    uint8_t* dst_bits = base + sizeof(hdr);
+    for (uint32_t y = 0; y < h; ++y) {
+        const uint8_t* src = pixels.data() + static_cast<size_t>(h - 1u - y) * stride;
+        uint8_t* dst = dst_bits + static_cast<size_t>(y) * row_bytes;
+        for (uint32_t x = 0; x < w; ++x) {
+            const uint32_t b = src[x * 4u + 0u];
+            const uint32_t g = src[x * 4u + 1u];
+            const uint32_t r = src[x * 4u + 2u];
+            const uint32_t a = src[x * 4u + 3u];
+            if (a == 255u) {
+                dst[x * 4u + 0u] = static_cast<uint8_t>(b);
+                dst[x * 4u + 1u] = static_cast<uint8_t>(g);
+                dst[x * 4u + 2u] = static_cast<uint8_t>(r);
+            } else {
+                // Composite premultiplied PBGRA over white so apps ignoring 32bpp alpha paste cleanly.
+                const uint32_t inv = 255u - a;
+                dst[x * 4u + 0u] = static_cast<uint8_t>((std::min)(255u, b + inv));
+                dst[x * 4u + 1u] = static_cast<uint8_t>((std::min)(255u, g + inv));
+                dst[x * 4u + 2u] = static_cast<uint8_t>((std::min)(255u, r + inv));
+            }
+            dst[x * 4u + 3u] = 255u;
+        }
+    }
+    GlobalUnlock(mem);
+    if (!OpenClipboard(nullptr)) {
+        GlobalFree(mem);
+        return false;
+    }
+    EmptyClipboard();
+    const bool ok = SetClipboardData(CF_DIB, mem) != nullptr;
+    if (!ok) GlobalFree(mem);
+    CloseClipboard();
+    return ok;
 }
 
 PreviewDrawResult ThumbnailCache::DrawCachedGridThumbnail(ID2D1DeviceContext* dc,
@@ -2590,6 +2749,7 @@ void ThumbnailCache::Worker(uint32_t lane) {
     LaneRef io = LaneAt(lane);
     HANDLE& lane_pipe = io.pipe;
     PROCESS_INFORMATION& lane_child = io.child;
+    ipc::PreviewSharedSlot& lane_slot = io.slot;
     const uint32_t lane_token = io.token;
     // The host's priority class as last set (a new host starts at normal).
     DWORD boosted_pid = 0;
@@ -2914,10 +3074,23 @@ void ThumbnailCache::Worker(uint32_t lane) {
         wire.frame_index = req.frame_index;
         wire.flags |= req.flags | extra_flags_.load(std::memory_order_relaxed) |
             ipc::kPreviewRequestFlagInlineBitmap;
+        if (lane_slot.IsOpen()) {
+            lane_slot.ClearCancel();
+            wire.flags |= ipc::kPreviewRequestFlagSharedSlot;
+        }
         if (!req.details) wire.flags |= ipc::kPreviewRequestFlagGrid;
         // A folder card's "<folder>|<cover picture>" is not an archive member.
         if (!(req.flags & ipc::kPreviewRequestFlagFolderThumbnail) && ipc::IsArchiveMemberPath(host_path))
             wire.flags |= ipc::kPreviewRequestFlagArchiveMember;
+        else if (req.lookahead && !extension.empty()) {
+            std::wstring lower_ext(extension);
+            for (wchar_t& c : lower_ext) c = static_cast<wchar_t>(std::towlower(c));
+            if (preview::IsFamilyExtension(preview::PreviewFamily::Raw, lower_ext))
+                wire.flags |= ipc::kPreviewRequestFlagCard;
+            else if (req.details && quick_look_content_)
+                wire.flags |= (req.attrs & FILE_ATTRIBUTE_DIRECTORY) ? ipc::kPreviewRequestFlagFolderListing
+                                                                     : ipc::kPreviewRequestFlagRichText;
+        }
         else if (req.details && quick_look_content_)
             wire.flags |= (req.attrs & FILE_ATTRIBUTE_DIRECTORY) ? ipc::kPreviewRequestFlagFolderListing
                                                                  : ipc::kPreviewRequestFlagRichText;
@@ -2968,17 +3141,39 @@ void ThumbnailCache::Worker(uint32_t lane) {
         };
         bool abandoned = false;
         bool demand_cancelled = false;
+        bool cooperative_cancelled = false;
+        ULONGLONG cancel_signalled_at = 0;
         bool budget_over_limit = false;
         unsigned budget_proposals = 0;
         const auto check_cancel = [&] {
             if (!running_) return true;
+            if (cancel_signalled_at) {
+                if (!lane_slot.IsOpen() || (GetTickCount64() - cancel_signalled_at >= 150ull)) {
+                    abandoned = true;
+                    fail(13, ERROR_CANCELLED);
+                    return true;
+                }
+                return false;
+            }
             if (!FolderRequestCurrent(req)) {
                 demand_cancelled = true;
+                if (lane_slot.IsOpen()) {
+                    cooperative_cancelled = true;
+                    lane_slot.RequestCancel(req.id);
+                    cancel_signalled_at = GetTickCount64();
+                    return false;
+                }
                 abandoned = true;
                 fail(13, ERROR_CANCELLED);
                 return true;
             }
             if (superseded()) {
+                if (lane_slot.IsOpen()) {
+                    cooperative_cancelled = true;
+                    lane_slot.RequestCancel(req.id);
+                    cancel_signalled_at = GetTickCount64();
+                    return false;
+                }
                 abandoned = true;
                 fail(13, ERROR_CANCELLED);
                 return true;
@@ -3140,6 +3335,23 @@ void ThumbnailCache::Worker(uint32_t lane) {
             if (ok) properties.push_back(std::move(property));
         }
         const bool inline_bitmap = (response.flags & ipc::kPreviewFlagInlineBitmap) != 0;
+        const bool shared_slot_bitmap = (response.flags & ipc::kPreviewFlagSharedSlot) != 0;
+        const auto finalize_bitmap = [&] {
+            result.w = response.width;
+            result.h = response.height;
+            result.stride = response.stride;
+            result.artwork_bounds = ThumbnailArtworkBounds(req.path, result.pixels,
+                result.w, result.h, result.stride);
+            // Audio covers tint Quick Look's waveform. The pixels
+            // are freed on upload, so measure them here, off the UI
+            // thread; at most 48 x 48 samples.
+            if (quick_look_content_ && response.kind == ipc::PreviewContentKind::Bitmap) {
+                result.palette = ComputeCoverPalette(result.pixels.data(),
+                    result.w, result.h, result.stride);
+                result.stats = ComputeImageStats(result.pixels.data(),
+                    result.w, result.h, result.stride);
+            }
+        };
         if (ok && inline_bitmap) {
             const uint64_t bytes64 = static_cast<uint64_t>(response.stride) * response.height;
             if (response.status != 0 || response.kind != ipc::PreviewContentKind::Bitmap ||
@@ -3152,17 +3364,7 @@ void ThumbnailCache::Worker(uint32_t lane) {
                 result.pixels.resize(static_cast<size_t>(bytes64));
                 ok = read(result.pixels.data(), static_cast<DWORD>(bytes64));
                 if (ok) {
-                    result.w = response.width;
-                    result.h = response.height;
-                    result.stride = response.stride;
-                    result.artwork_bounds = ThumbnailArtworkBounds(req.path, result.pixels,
-                        result.w, result.h, result.stride);
-                    if (quick_look_content_ && response.kind == ipc::PreviewContentKind::Bitmap) {
-                        result.palette = ComputeCoverPalette(result.pixels.data(),
-                            result.w, result.h, result.stride);
-                        result.stats = ComputeImageStats(result.pixels.data(),
-                            result.w, result.h, result.stride);
-                    }
+                    finalize_bitmap();
                 } else {
                     result.pixels.clear();
                 }
@@ -3170,23 +3372,43 @@ void ThumbnailCache::Worker(uint32_t lane) {
         }
         if (connected && !ok && !failure_stage) fail(7, ERROR_INVALID_DATA);
         mark("payload-read", ok, response.status);
-        if (ok && response.status == 0 && !inline_bitmap && !mapping.empty()) {
+        if (ok && (cooperative_cancelled || response.status == ERROR_CANCELLED)) {
+            if (!demand_cancelled) { std::lock_guard lock(mutex_); pending_.erase(req.key); }
+            fail(13, ERROR_CANCELLED);
+            LogFailure(lane, req, request_start, failure_stage, failure_error, true);
+            if (response.mapping_chars) {
+                const unsigned char ack = 1;
+                DWORD ack_err = ERROR_SUCCESS;
+                if (!ipc::WriteAllOverlapped(lane_pipe, io_event, lane_child.hProcess, &ack, 1,
+                                             (std::max)(deadline, GetTickCount64() + 5000ull), ack_err)) {
+                    StopChild(lane);
+                }
+            }
+            continue;
+        }
+        if (ok && response.status == 0 && shared_slot_bitmap) {
+            const uint64_t bytes64 = static_cast<uint64_t>(response.stride) * response.height;
+            const auto* ctrl = lane_slot.Control();
+            if (!lane_slot.IsOpen() || inline_bitmap || response.mapping_chars != 0 ||
+                response.kind != ipc::PreviewContentKind::Bitmap ||
+                response.width == 0 || response.height == 0 || response.stride < response.width * 4u ||
+                bytes64 == 0 || bytes64 > lane_slot.Capacity() ||
+                ctrl->payload_request_id.load(std::memory_order_acquire) != req.id ||
+                ctrl->payload_bytes.load(std::memory_order_acquire) != bytes64 ||
+                !lane_slot.EnsureCommitted(static_cast<size_t>(bytes64))) {
+                fail(9, ERROR_INVALID_DATA);
+                ok = false;
+            } else {
+                result.pixels.resize(static_cast<size_t>(bytes64));
+                std::memcpy(result.pixels.data(), lane_slot.Payload(), static_cast<size_t>(bytes64));
+                finalize_bitmap();
+            }
+        } else if (ok && response.status == 0 && !inline_bitmap && !mapping.empty()) {
             HANDLE map = OpenFileMappingW(FILE_MAP_READ, FALSE, mapping.c_str());
             if (map) { const size_t bytes=(size_t)response.stride*response.height;
                 if (void* p=MapViewOfFile(map, FILE_MAP_READ,0,0,bytes)) {
                     result.pixels.assign((uint8_t*)p,(uint8_t*)p+bytes); UnmapViewOfFile(p);
-                    result.w=response.width; result.h=response.height; result.stride=response.stride;
-                    result.artwork_bounds = ThumbnailArtworkBounds(req.path, result.pixels,
-                        result.w, result.h, result.stride);
-                    // Audio covers tint Quick Look's waveform. The pixels
-                    // are freed on upload, so measure them here, off the UI
-                    // thread; at most 48 x 48 samples.
-                    if (quick_look_content_ && response.kind == ipc::PreviewContentKind::Bitmap) {
-                        result.palette = ComputeCoverPalette(result.pixels.data(),
-                            result.w, result.h, result.stride);
-                        result.stats = ComputeImageStats(result.pixels.data(),
-                            result.w, result.h, result.stride);
-                    }
+                    finalize_bitmap();
                 } else fail(9, GetLastError());
                 CloseHandle(map);
             } else fail(8, GetLastError());

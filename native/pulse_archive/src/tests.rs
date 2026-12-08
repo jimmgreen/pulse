@@ -623,3 +623,78 @@ fn unzip_layout_matches_the_header() {
     assert_eq!(std::mem::size_of::<PulseUnzipJob>(), 24);
     assert_eq!(std::mem::size_of::<PulseUnzipOutcome>(), 32);
 }
+
+#[test]
+fn unzip_read_member_and_stream_match_full_contents() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let d = dir("unzip_mem");
+    let big = text(180_000);
+    let raw = noise(64, 0x1234_5678);
+    let p_big = fixture(&d, "big.xml", &big);
+    let p_raw = fixture(&d, "raw.bin", &raw);
+    let entries_in = vec![
+        Src { path: wide(&p_big), name: wide_str("word/document.xml"), size: big.len() as u64, dir: false },
+        Src { path: wide(&p_raw), name: wide_str("word/raw.bin"), size: raw.len() as u64, dir: false },
+    ];
+    let zip = d.join("doc.docx");
+    assert_eq!(run(&zip, &entries_in, 4, false, None).status, 0);
+
+    // Hold a concurrent write lock (like Word/WPS keeping the file open) while reading.
+    let _writer = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0x1 | 0x2 | 0x4)
+        .open(&zip)
+        .unwrap();
+
+    let h = open_zip(&zip).unwrap();
+
+    unsafe extern "C" fn collect(ctx: *mut c_void, data: *const u8, len: usize) -> u32 {
+        let buf = &mut *ctx.cast::<Vec<u8>>();
+        buf.extend_from_slice(std::slice::from_raw_parts(data, len));
+        1
+    }
+
+    for (idx, expected) in [(0usize, &big), (1usize, &raw)] {
+        let mut got = Vec::new();
+        let mut trunc = 99u32;
+        let st = unsafe {
+            pulse_unzip_read_member(h.0, idx, 1024 * 1024, 0, Some(collect), (&mut got as *mut Vec<u8>).cast(), &mut trunc)
+        };
+        assert_eq!((st, trunc), (0, 0));
+        assert_eq!(&got, expected);
+
+        // Streamed read in awkward chunk size (777 bytes)
+        let mut stream: *mut PulseUnzipStream = std::ptr::null_mut();
+        assert_eq!(unsafe { pulse_unzip_stream_open(h.0, idx, &mut stream) }, 0);
+        let mut streamed = Vec::new();
+        let mut tmp = [0u8; 777];
+        loop {
+            let mut n = 0usize;
+            assert_eq!(unsafe { pulse_unzip_stream_read(stream, tmp.as_mut_ptr(), tmp.len(), &mut n) }, 0);
+            if n == 0 {
+                break;
+            }
+            streamed.extend_from_slice(&tmp[..n]);
+        }
+        unsafe { pulse_unzip_stream_close(stream) };
+        assert_eq!(&streamed, expected);
+    }
+
+    // Prefix limit vs strict limit
+    let mut prefix = Vec::new();
+    let mut trunc = 0u32;
+    assert_eq!(
+        unsafe { pulse_unzip_read_member(h.0, 0, 1024, 1, Some(collect), (&mut prefix as *mut Vec<u8>).cast(), &mut trunc) },
+        0
+    );
+    assert_eq!((trunc, prefix.len()), (1, 1024));
+    assert_eq!(prefix, &big[..1024]);
+
+    let mut strict = Vec::new();
+    assert_eq!(
+        unsafe { pulse_unzip_read_member(h.0, 0, 1024, 0, Some(collect), (&mut strict as *mut Vec<u8>).cast(), &mut trunc) },
+        unzip::ERROR_INSUFFICIENT_BUFFER
+    );
+}

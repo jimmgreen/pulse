@@ -726,6 +726,7 @@ LRESULT CALLBACK FluentMenu::MenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
             self->material_retry_pending_ = false;
             if (self->open_ && !self->animating_out_) {
                 if (self->Render()) self->Present(self->present_alpha_, self->present_offset_);
+                SubmenuState* const prev_sub = self->sub_;
                 if (self->first_sub_.hwnd && IsWindowVisible(self->first_sub_.hwnd)) {
                     self->sub_ = &self->first_sub_;
                     if (self->RenderSub()) self->PresentSub(255);
@@ -736,6 +737,7 @@ LRESULT CALLBACK FluentMenu::MenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
                         if (self->RenderSub()) self->PresentSub(255);
                     }
                 }
+                self->sub_ = prev_sub ? prev_sub : &self->first_sub_;
             }
             return 0;
         }
@@ -1346,6 +1348,8 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
     const bool supplied_material = material_painter_ && !high_contrast;
     material_level_ = main ? 0 : SubmenuDepth() + 1;
     material_light_ink_ = -1;
+    material_bands_valid_ = false;
+    material_bands_.fill({});
     bool plate = supplied_material && material_painter_(dc, drop, material_origin, radius, dark_);
     if (!plate && native_acrylic_active_ && !high_contrast)
         plate = s.native.PaintForeground(dc, drop, radius, dark_);
@@ -1367,18 +1371,63 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
         }
     }
 
-    const bool sampled_ink = plate && material_light_ink_ >= 0 && !high_contrast;
-    if (sampled_ink) {
-        const bool light = material_light_ink_ != 0;
-        theme = MakeTheme(light, accent_);
-        theme.text = light ? D2D1::ColorF(0xffffff) : D2D1::ColorF(0x10151d);
-        theme.text_secondary = light ? D2D1::ColorF(0xf4f6fa) : D2D1::ColorF(0x192028);
+    // Query real-time screen-space per-band ink polarity whenever native glass / live
+    // popup backdrop is active (or material_painter_ didn't populate bands already).
+    if (!high_contrast && !material_bands_valid_ && popup_ink_provider_ &&
+        (plate || native_acrylic_active_ || glass_surface_) &&
+        drop.right > drop.left && drop.bottom > drop.top) {
+        const RECT card_screen{
+            material_origin.x + static_cast<LONG>(std::floor(drop.left)),
+            material_origin.y + static_cast<LONG>(std::floor(drop.top)),
+            material_origin.x + static_cast<LONG>(std::ceil(drop.right)),
+            material_origin.y + static_cast<LONG>(std::ceil(drop.bottom))
+        };
+        PopupBandInk queried[kPopupInkBands]{};
+        if (popup_ink_provider_(material_level_ ? 1u : 0u, card_screen, dark_, queried)) {
+            SetMaterialInkBands(queried);
+        }
+    }
+
+    const bool sampled_ink = !high_contrast && (material_bands_valid_ || (plate && material_light_ink_ >= 0));
+    const bool use_glass_rows = !high_contrast && (sampled_ink || native_acrylic_active_ || glass_surface_);
+    auto make_glass_row_theme = [&](bool light_ink) -> Theme {
+        Theme rt = MakeTheme(light_ink, accent_);
+        if (light_ink) {
+            rt.text = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f);
+            rt.text_secondary = D2D1::ColorF(0.95f, 0.96f, 0.99f, 0.88f);
+            rt.text_disabled = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.50f);
+        } else {
+            rt.text = D2D1::ColorF(0.024f, 0.035f, 0.059f, 0.98f);
+            rt.text_secondary = D2D1::ColorF(0.06f, 0.08f, 0.12f, 0.86f);
+            rt.text_disabled = D2D1::ColorF(0.06f, 0.08f, 0.12f, 0.48f);
+        }
+        return rt;
+    };
+    const Theme light_row_theme = use_glass_rows ? make_glass_row_theme(true) : theme;
+    const Theme dark_row_theme = use_glass_rows ? make_glass_row_theme(false) : theme;
+    const float drop_h = (std::max)(1.0f, drop.bottom - drop.top);
+    auto band_for_y = [&](float mid_y) noexcept -> PopupBandInk {
+        if (material_bands_valid_) {
+            const float norm = std::clamp((mid_y - drop.top) / drop_h, 0.0f, 0.9999f);
+            const size_t idx = (std::min)(kPopupInkBands - 1u, static_cast<size_t>(norm * static_cast<float>(kPopupInkBands)));
+            if (material_bands_[idx].valid) return material_bands_[idx];
+        }
+        if (material_light_ink_ >= 0) return {true, material_light_ink_ != 0, 0.0f};
+        return {true, dark_, 0.0f};
+    };
+    const PopupBandInk base_band = band_for_y((drop.top + drop.bottom) * 0.5f);
+    if (use_glass_rows) {
+        theme = base_band.light_ink ? light_row_theme : dark_row_theme;
     }
     if (painter_.BeginFrame(theme, high_contrast)) {
-        if (sampled_ink) painter_.SetGlassMode(true);
+        if (use_glass_rows) painter_.SetGlassMode(true, base_band.veil_alpha);
         if (drop.right > drop.left && drop.bottom > drop.top)
             painter_.DrawMenuSurface(drop, plate);
         if (anchor_to_rect_ && header > 0) {
+            if (use_glass_rows) {
+                const PopupBandInk hb = band_for_y(card.top + (float)header * 0.5f);
+                painter_.SetGlassRowTheme(hb.light_ink ? light_row_theme : dark_row_theme, hb.veil_alpha);
+            }
             fluent::ControlState bar;
             bar.focused = true;
             painter_.DrawTextFieldFrame(
@@ -1386,6 +1435,10 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
         }
         float y = (float)ShadowMargin();
         if (header > 0 && draw_filter_field && !anchor_to_rect_) {
+            if (use_glass_rows) {
+                const PopupBandInk hb = band_for_y(card.top + (float)header * 0.5f);
+                painter_.SetGlassRowTheme(hb.light_ink ? light_row_theme : dark_row_theme, hb.veil_alpha);
+            }
             fluent::TextFieldSpec field;
             field.bounds = D2D1::RectF(card.left + 8.0f * scale_, card.top + 6.0f * scale_,
                                        card.right - 8.0f * scale_, card.top + (float)header - 4.0f * scale_);
@@ -1415,7 +1468,10 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
             // .15 -> .04, left to right), so the group reads as a quiet tint
             // rather than a selection; faded with the rows.
             const float fade = 0.5f * (std::max)(0.0f, row_alpha(first));
-            auto from = theme.list_selected_start, to = theme.list_selected_end;
+            const Theme& gt = use_glass_rows
+                ? (band_for_y((bounds.top + bounds.bottom) * 0.5f).light_ink ? light_row_theme : dark_row_theme)
+                : theme;
+            auto from = gt.list_selected_start, to = gt.list_selected_end;
             from.a *= fade;
             to.a *= fade;
             if (!high_contrast) painter_.FillHorizontalGradientRect(bounds, 7.0f*scale_, from, to);
@@ -1442,8 +1498,9 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                 const uint64_t ctx = main ? plate_context_
                     : plate_context_ * 1315423911ull + static_cast<uint64_t>(sub_->parent_row + 2);
                 const D2D1_RECT_F r = pm.Update(ctx, plate_row, target, ++pf, ::pulse::ui::motion::NowMs(), ::pulse::ui::motion::spring::Plate);
-                D2D1_COLOR_F fill = glass_surface_
-                    ? (dark_ ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f) : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.085f))
+                const bool hover_light = use_glass_rows ? band_for_y((r.top + r.bottom) * 0.5f).light_ink : dark_;
+                D2D1_COLOR_F fill = use_glass_rows
+                    ? (hover_light ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f) : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.09f))
                     : (dark_ ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f) : D2D1::ColorF(0.0f, 0.0f, 0.0f, 9.0f / 255.0f));
                 fill.a *= (std::max)(0.0f, row_alpha(plate_row));
                 painter_.FillRoundedRect(r, plate_radius_dip_ * scale_, fill);
@@ -1470,9 +1527,16 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                 dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr,
                     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), (std::max)(0.0f, ra)), nullptr);
             y += rise;
+            const float row_h = model.RowHeightPx(i);
+            const Theme* active_row_theme = &theme;
+            if (use_glass_rows) {
+                const PopupBandInk rb = band_for_y(y + row_h * 0.5f);
+                active_row_theme = rb.light_ink ? &light_row_theme : &dark_row_theme;
+                painter_.SetGlassRowTheme(*active_row_theme, rb.veil_alpha);
+            }
             fluent::MenuItemSpec spec;
             spec.bounds = D2D1::RectF((float)ShadowMargin(), y,
-                                      (float)(ShadowMargin() + cw), y + model.RowHeightPx(i));
+                                      (float)(ShadowMargin() + cw), y + row_h);
             spec.text = it->text;
             spec.detail = it->detail;
             spec.heading = it->heading;
@@ -1520,15 +1584,15 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                 const float top = y + (model.RowHeightPx(i) - 22.0f * scale_) * .5f;
                 const auto button = D2D1::RectF(right - 24.0f * scale_, top, right, top + 22.0f * scale_);
                 const bool hot = i == hover_row && it->enabled;
-                if (hot) painter_.FillRoundedRect(button, 5.0f * scale_, theme.fill_hover);
-                const auto ink = !it->enabled ? theme.text_disabled : hot ? theme.accent : theme.text_secondary;
+                if (hot) painter_.FillRoundedRect(button, 5.0f * scale_, active_row_theme->fill_hover);
+                const auto ink = !it->enabled ? active_row_theme->text_disabled : hot ? active_row_theme->accent : active_row_theme->text_secondary;
                 const auto icon = D2D1::RectF(button.left + 4*scale_, top + 3*scale_, right - 4*scale_, top + 19*scale_);
                 DrawStoreIcon(dc, it->trailing_vector_icon, icon, ink, 1.35f*scale_);
             } else if (it->trailing_command && i == hover_row && it->enabled) {
                 const float right = static_cast<float>(ShadowMargin() + cw) - 8.0f * scale_;
                 const float glyph_top = y + (model.RowHeightPx(i) - 20.0f * scale_) * 0.5f;
                 painter_.DrawGlyph(L"\xE711", D2D1::RectF(right - 20.0f * scale_,
-                    glyph_top, right, glyph_top + 20.0f * scale_), theme.text_secondary);
+                    glyph_top, right, glyph_top + 20.0f * scale_), active_row_theme->text_secondary);
             }
             if (!it->quick_swatches.empty()) {
                 const float spacing = SwatchSpacingDip(*it) * scale_;
@@ -1553,8 +1617,8 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                         const auto tile = D2D1::RectF(center_x - half_w, center_y - 28*scale_,
                                                       center_x + half_w, center_y + 28*scale_);
                         if (hovered && it->enabled)
-                            painter_.FillRoundedRect(tile, 6*scale_, theme.fill_hover);
-                        const auto ink = it->enabled ? theme.text : theme.text_disabled;
+                            painter_.FillRoundedRect(tile, 6*scale_, active_row_theme->fill_hover);
+                        const auto ink = it->enabled ? active_row_theme->text : active_row_theme->text_disabled;
                         if (!swatch.glyph.empty())
                             painter_.DrawGlyph(swatch.glyph,
                                 D2D1::RectF(center_x - glyph_half, tile.top + 5*scale_,
@@ -1567,10 +1631,10 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                     } else if (!swatch.label.empty()) {
                         const auto tile = D2D1::RectF(center_x - 43*scale_, center_y - 32*scale_, center_x + 43*scale_, center_y + 32*scale_);
                         if (hovered) {
-                            painter_.FillRoundedRect(tile, 7*scale_, theme.fill_hover);
-                            painter_.StrokeRoundedRect(tile, 7*scale_, theme.stroke_card);
+                            painter_.FillRoundedRect(tile, 7*scale_, active_row_theme->fill_hover);
+                            painter_.StrokeRoundedRect(tile, 7*scale_, active_row_theme->stroke_card);
                         }
-                        const auto ink = it->enabled ? theme.text : theme.text_disabled;
+                        const auto ink = it->enabled ? active_row_theme->text : active_row_theme->text_disabled;
                         using P=fluent::MenuPictogram;
                         const int layout=swatch.pictogram==P::LayoutSideBySide?0:swatch.pictogram==P::LayoutStacked?1:
                             swatch.pictogram==P::LayoutColumns?2:swatch.pictogram==P::LayoutFour?3:swatch.pictogram==P::LayoutThree?4:swatch.pictogram==P::LayoutCascade?5:
@@ -1578,7 +1642,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                         ComPtr<ID2D1SolidColorBrush> diagram_brush; dc->CreateSolidColorBrush(ink,&diagram_brush);
                         if (diagram_brush.get()) DrawWindowLayoutDiagram(dc,
                             D2D1::RectF(center_x-29*scale_,tile.top+5*scale_,center_x+29*scale_,tile.top+41*scale_),
-                            layout,diagram_brush.get(),scale_,it->enabled ? theme.accent : theme.text_disabled,true);
+                            layout,diagram_brush.get(),scale_,it->enabled ? active_row_theme->accent : active_row_theme->text_disabled,true);
                         painter_.DrawText(swatch.label, D2D1::RectF(tile.left+2*scale_, tile.top+43*scale_, tile.right-2*scale_, tile.bottom), painter_.RampFormat(fluent::Painter::TextRamp::Caption), ink, fluent::HorizontalAlignment::Center);
                     } else if (!swatch.glyph.empty()) {
                         // Icon button: hover pill + Fluent glyph in text color.
@@ -1588,14 +1652,14 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                             center_x - half_w, center_y - half_h,
                             center_x + half_w, center_y + half_h);
                         if (hovered && it->enabled)
-                            painter_.FillRoundedRect(pill, 4.0f * scale_, theme.fill_hover);
+                            painter_.FillRoundedRect(pill, 4.0f * scale_, active_row_theme->fill_hover);
                         const float g = 8.0f * scale_;
                         painter_.DrawGlyph(swatch.glyph,
                             D2D1::RectF(center_x - g, center_y - g, center_x + g, center_y + g),
-                            it->enabled ? theme.text : theme.text_disabled);
+                            it->enabled ? active_row_theme->text : active_row_theme->text_disabled);
                     } else if (swatch.custom_color) {
                         painter_.DrawTagDotState(D2D1::Point2F(center_x, center_y), 6.0f,
-                            theme.text_secondary, false, false, hovered);
+                            active_row_theme->text_secondary, false, false, hovered);
                         const D2D1_COLOR_F colors[] = {
                             HexColor(0xEF4444), HexColor(0xF59E0B), HexColor(0xEAB308),
                             HexColor(0x22C55E), HexColor(0x3B82F6), HexColor(0xA855F7)};
@@ -1632,11 +1696,12 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
         }
         dc->PopAxisAlignedClip();
         // The shared scrollbar, thin at rest, full width under the pointer.
+        if (use_glass_rows) painter_.SetGlassRowTheme(theme, base_band.veil_alpha);
         if (main && Scrollable()) painter_.DrawScrollbar(BarSpec());
         if (!main && SubMaxScrollPx() > 0) painter_.DrawScrollbar(SubBarSpec());
     }
 
-    if (sampled_ink) painter_.SetGlassMode(false);
+    if (use_glass_rows) painter_.SetGlassMode(false);
     HRESULT hr = dc->EndDraw();
     dc->SetTextAntialiasMode(old_text_aa);
     dc->SetTarget(old_target.get());
@@ -3310,7 +3375,7 @@ void FluentMenu::RequestFilterRefresh() {
 }
 
 void FluentMenu::NotifyMaterialFrame() {
-    if (!open_ || !hwnd_ || !material_painter_ || material_retry_pending_) return;
+    if (!open_ || !hwnd_ || (!material_painter_ && !popup_ink_provider_) || material_retry_pending_) return;
     // Coalesce emitted frames, not time. A 16ms USER timer halves 120Hz updates.
     if (PostMessageW(hwnd_, kPresentedMaterialFrame, 0, 0)) material_retry_pending_ = true;
 }

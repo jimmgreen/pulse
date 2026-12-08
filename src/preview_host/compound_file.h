@@ -141,7 +141,8 @@ public:
 
     // A stream directly under the root storage. Embedded objects keep their
     // own "WordDocument" streams in sub-storages; those must not match.
-    bool ReadStream(std::wstring_view name, size_t max_bytes, std::vector<uint8_t>& out) {
+    bool ReadStream(std::wstring_view name, size_t max_bytes, std::vector<uint8_t>& out,
+                    bool allow_truncate = false) {
         out.clear();
         std::vector<uint32_t> stack{entries_[0].child};
         size_t guard = 0;
@@ -152,8 +153,8 @@ public:
             const Entry& entry = entries_[id];
             if (entry.type == 2 && entry.name.size() == name.size() &&
                 _wcsnicmp(entry.name.c_str(), name.data(), name.size()) == 0) {
-                if (entry.size > max_bytes) return false;
-                const size_t size = static_cast<size_t>(entry.size);
+                if (!allow_truncate && entry.size > max_bytes) return false;
+                const size_t size = static_cast<size_t>((std::min<uint64_t>)(entry.size, max_bytes));
                 const bool mini = entry.size < cutoff_;
                 if (!ReadChain(mini ? minifat_ : fat_, entry.start, size, mini, out)) return false;
                 if (out.size() < size) return false;

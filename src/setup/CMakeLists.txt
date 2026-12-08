@@ -32,6 +32,17 @@ add_executable(pulse_setup_p0 setup_p0_main.cpp)
 target_link_libraries(pulse_setup_p0 PRIVATE pulse_setup_payload)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_executable(pulse_user_maintenance WIN32 setup_user_maintenance.cpp)
+target_link_libraries(pulse_user_maintenance PRIVATE pulse_setup_legacy_delivery_cleanup pulse_setup_dialog_bundle advapi32)
+target_compile_definitions(pulse_user_maintenance PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(pulse_user_maintenance PRIVATE /W4)
+target_link_options(pulse_user_maintenance PRIVATE /MANIFESTUAC:level='asInvoker')
+set_target_properties(pulse_user_maintenance PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+add_executable(pulse_user_maintenance_test EXCLUDE_FROM_ALL setup_user_maintenance_test.cpp)
+target_link_libraries(pulse_user_maintenance_test PRIVATE pulse_setup_dialog_bundle advapi32)
+target_compile_definitions(pulse_user_maintenance_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(pulse_user_maintenance_test PRIVATE /W4)
+set_target_properties(pulse_user_maintenance_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 add_custom_command(
     OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/setup.ico
     COMMAND Python3::Interpreter ${PROJECT_SOURCE_DIR}/tools/pack_installer/make_setup_icon.py
@@ -79,6 +90,15 @@ add_library(pulse_setup_dialog_bundle STATIC ../common/dialog_bundle.cpp ../comm
 target_compile_definitions(pulse_setup_dialog_bundle PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(pulse_setup_dialog_bundle PRIVATE /W4)
 target_link_libraries(pulse_setup_dialog_bundle PUBLIC bcrypt)
+add_library(pulse_setup_legacy_delivery_cleanup STATIC setup_legacy_delivery_cleanup.cpp ../dialog_launcher/managed_launch_profile.cpp)
+target_compile_definitions(pulse_setup_legacy_delivery_cleanup PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(pulse_setup_legacy_delivery_cleanup PRIVATE /W4)
+target_link_libraries(pulse_setup_legacy_delivery_cleanup PUBLIC pulse_dialog_auto_registration pulse_setup_dialog_bundle
+    shell32 ole32 advapi32 crypt32 uuid)
+add_executable(pulse_setup_legacy_delivery_cleanup_test EXCLUDE_FROM_ALL setup_legacy_delivery_cleanup_test.cpp setup_legacy_delivery_cleanup.cpp)
+target_compile_definitions(pulse_setup_legacy_delivery_cleanup_test PRIVATE PULSE_LEGACY_DELIVERY_FIXTURE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(pulse_setup_legacy_delivery_cleanup_test PRIVATE pulse_setup_legacy_delivery_cleanup)
+set_target_properties(pulse_setup_legacy_delivery_cleanup_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 target_link_libraries(pulse_setup PRIVATE pulse_setup_dialog_bundle pulse_dialog_auto_registration pulse_setup_payload shell32 ole32 uuid advapi32 user32 gdi32 comctl32
     d2d1 dwrite windowscodecs dwmapi Rstrtmgr)
 target_compile_definitions(pulse_setup PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)

@@ -166,7 +166,7 @@ ShelfColors MakeShelfColors(bool dark, bool hc, const Theme& theme) {
     p.move_soft = Rgba(dark ? 0xE08A48 : 0xD9772F, dark ? 0.22f : 0.16f);
     p.warn = Rgba(dark ? 0xF2A93B : 0xE09A2B);
     p.ok = Rgba(0x2AA05A);
-    p.danger = Rgba(dark ? 0xFF8A7A : 0xC42B1C);
+    p.danger = DangerInk(dark, Rgba(0xFF8A7A));  // a theme pack's danger, else the shelf's
     p.on_acc = Rgba(0xFFFFFF);
     p.folder = Rgba(0xF5B942);
     p.paper = Rgba(0xF6F7F9);

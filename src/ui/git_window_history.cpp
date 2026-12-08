@@ -848,15 +848,19 @@ void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool h
     fill(D2D1::RectF(hist_left_.right - line_w, hist_left_.top, hist_left_.right, hist_left_.bottom), theme.stroke_divider);
 
     if (hist_banner_rc_.right > hist_banner_rc_.left) {
-        if (painter_ok) {
-            painter_.FillRoundedRect(hist_banner_rc_, 6.0f * s, WithAlpha(hc_pal.remote_green, dark_ ? 0.14f : 0.10f));
-            painter_.StrokeRoundedRect(hist_banner_rc_, 6.0f * s, WithAlpha(hc_pal.remote_green, 0.35f), line_w);
-        }
         const std::wstring bt = GitFmtCount(
             GitStr(plain_terms_, Sid::GitHistRemoteBannerPlain, Sid::GitHistRemoteBannerGit), hist_behind_);
-        text_at(fit(bt, hist_pull_rc_.left - hist_banner_rc_.left - 18.0f * s, small_.get()),
-                D2D1::RectF(hist_banner_rc_.left + 12.0f * s, hist_banner_rc_.top, hist_pull_rc_.left - 8.0f * s, hist_banner_rc_.bottom),
-                small_.get(), theme.text);
+        if (painter_ok) {
+            fluent::InfoNoteSpec note{};
+            note.bounds = hist_banner_rc_;
+            note.kind = fluent::InfoBarKind::Informational;
+            note.text = bt;
+            note.single_line = true;
+            // The text stops 8 px before the pull button the window draws itself.
+            note.trailing = (std::max)(0.0f, (hist_banner_rc_.right - hist_pull_rc_.left + 8.0f * s) / s - 12.0f);
+            note.backdrop = hc_pal.body;
+            painter_.DrawInfoNote(note);
+        }
         button(hist_pull_rc_, GitStr(plain_terms_, Sid::GitFetchUpdatesPlain, Sid::GitPull),
                L"\xE896", fluent::ButtonKind::Primary, !op_busy_, HitKind::HistPullBanner);
     }

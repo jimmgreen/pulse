@@ -88,6 +88,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
     const bool nav_per_band = glass_mode && lay.nav.bottom > lay.nav.top + 8.0f;
     Theme nav_theme = base_theme;
     Theme content_theme = base_theme;
+    std::optional<Theme> stable_embedded_theme;
     float nav_veil = 0.0f;
     float content_veil = 0.0f;
     if (glass_mode) {
@@ -112,9 +113,16 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
         const auto content_m = glass_luma_grid_.SampleZonePx(
             lay.content, rect, vm.dark, GlassZoneId::SettingsPage);
         content_theme = MakeGlassZoneTheme(base_theme, content_m, true, GlassZoneRole::SettingsPage);
+        // Quantize continuous EMA luma/veil drift for embedded plugin child HWNDs so live video
+        // wallpaper does not thrash SetEmbeddedSurface / SetThemeOverride at 60 Hz.
+        stable_embedded_theme = MakeGlassZoneTheme(
+            base_theme, StabilizeEmbeddedGlassMetrics(content_m), true, GlassZoneRole::SettingsPage);
         content_veil = content_m.recommended_veil_alpha;
         ApplyZoneSurface(nav_theme, true, nav_veil);
     }
+    // A plugin's page docked in the content pane uses the pane's glass theme, as this page's own
+    // cards and controls do (ExtensionPanel::SetEmbeddedSurface).
+    embedded_theme_ = stable_embedded_theme;
     struct SettingsZoneRestore {
         MainRenderer* self;
         const Theme* restore;

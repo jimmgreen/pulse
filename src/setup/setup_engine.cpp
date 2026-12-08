@@ -23,6 +23,8 @@
 
 #include <windows.h>
 #include <knownfolders.h>
+#include "../common/legacy_delivery_maintenance.h"
+#include "setup_desktop_launch.h"
 
 #include <optional>
 #include <algorithm>
@@ -588,11 +590,14 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
                 admin_auto_start = false;
                 Log(L"Admin auto task skipped (unsupported root): enabled=" + std::to_wstring(enabled) +
                     L" hr=" + std::to_wstring(static_cast<unsigned long>(root_check)));
-            } else if (enabled) {
-                // Registered only when dialog takeover is actually enabled by the user.
-                admin_auto_start = true;
+            } else {
+                // Registered here, inside the rollback; started after the commit, and only
+                // when takeover is on. The helper's first step reads the dialog registration,
+                // whose mutex this transaction holds until it finishes: starting it here
+                // deadlocks until the 15 s readiness wait fails the install.
+                admin_auto_start = enabled;
                 const auto configured = dialog_admin_auto::Configure(app, false);
-                Log(L"Admin auto task: enabled=1 hr=" +
+                Log(L"Admin auto task: enabled=" + std::to_wstring(enabled) + L" hr=" +
                     std::to_wstring(static_cast<unsigned long>(configured.error)) + L" rollback=" +
                     std::to_wstring(static_cast<unsigned long>(configured.rollback_error)) +
                     L" ready=" + std::to_wstring(configured.running));
@@ -600,16 +605,14 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
                     admin_auto_start = false;
                     Log(L"Admin auto task registration unavailable; continuing install.");
                 }
-            } else {
-                admin_auto_start = false;
-                dialog_admin_auto::Remove(app);
             }
         }
         return true;
     })) return Fail(kExitFatalInstall, error);
-    // Only provision or refresh Common Files\Pulse\DialogBridge when the user has
-    // explicitly enabled file dialog takeover. Fresh installs and upgrades with
-    // takeover off keep zero service/DLL injection footprint and clean up remnants.
+    // A setup that carries DialogBridgeStage deploys Common Files\Pulse\DialogBridge and
+    // the broker at install, whether or not takeover is on yet: the broker injects only
+    // into a process whose user has turned takeover on. A setup built --dialog-pack (no
+    // stage) leaves the bridge to the on-demand pack and cleans it up while takeover is off.
     BridgeStageResult bridge_res{};
     bool strict_bridge_failed = false;
     bool dialog_takeover_enabled = false;
@@ -639,11 +642,12 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
             Log(L"DialogBridge was provisioned by a user's opt-in; keeping it.");
         }
         const std::wstring staged_bridge = tx.StagingDir() + L"\\DialogBridgeStage";
-        if (!dialog_takeover_enabled) {
+        const bool bridge_staged = GetFileAttributesW(staged_bridge.c_str()) != INVALID_FILE_ATTRIBUTES;
+        if (!bridge_staged && !dialog_takeover_enabled) {
             const DWORD cleaned = DisableAndRemoveDialogBridge(previous ? previous->dir : app);
-            Log(L"Dialog takeover is off; skipped DialogBridge provisioning (cleanup err=" +
+            Log(L"Dialog takeover is off and this setup has no DialogBridgeStage; skipped provisioning (cleanup err=" +
                 std::to_wstring(cleaned) + L").");
-        } else if (GetFileAttributesW(staged_bridge.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        } else if (bridge_staged) {
             BridgeStageRequest bridge_req;
             bridge_req.app_dir = app;
             bridge_req.stage_source_dir = staged_bridge;
@@ -671,7 +675,8 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
             strict_bridge_failed = strict_bridge_payload && (bridge_res.error != ERROR_SUCCESS ||
                 (main_helper64 ? !bridge_res.explorer_bridge64_staged : !bridge_res.explorer_bridge32_staged) ||
                 (helper32_payload && !bridge_res.explorer_bridge32_staged));
-            if (bridge_res.error == ERROR_SUCCESS) (void)WriteDialogBridgeOptInMarker();
+            // The marker records a user's opt-in, not an install-time deployment.
+            if (bridge_res.error == ERROR_SUCCESS && dialog_takeover_enabled) (void)WriteDialogBridgeOptInMarker();
         } else if (has_app_helper) {
             // Takeover is enabled and this installer omits DialogBridgeStage (on-demand pack):
             // refresh host_exe / install_root / pulse_explorer_bridge.exe on an existing CommonBridge.
@@ -905,6 +910,17 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
         result.error = L"Application files were installed, but Explorer bridge provisioning failed (Win32 " +
             std::to_wstring(bridge_res.error ? bridge_res.error : ERROR_INVALID_DATA) + L").";
     result.exit_code = (strict_bridge_failed || (o.pulse_update && post_failed)) ? kExitFailed : kExitOk;
+    if (real && strict_bridge_payload && result.exit_code == kExitOk) {
+        // Data-only receipt, scoped to the committed generation. It also lets
+        // the normal desktop user recover an offline/no-Explorer installation.
+        const auto helper = InstalledRuntimeFile(app, legacy_delivery_maintenance::kHelper);
+        if (!helper.empty() && FileExists(helper)) {
+            if (WriteString(where.root, where.view, UninstallKey(o), legacy_delivery_maintenance::kReceipt, ParentDir(helper))) {
+                const HRESULT hr = LaunchMaintenanceFromDesktop(helper, app);
+                Log(L"Desktop-user legacy delivery maintenance request: hr=" + std::to_wstring(static_cast<unsigned long>(hr)));
+            } else Log(L"Legacy delivery maintenance receipt write failed");
+        }
+    }
     ctx.Phase(Phase::Done, L"Done, exit code " + std::to_wstring(result.exit_code));
     return result;
 }

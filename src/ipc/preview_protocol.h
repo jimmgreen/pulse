@@ -39,6 +39,7 @@ constexpr uint32_t kPreviewFlagInlineBitmap = 1u << 2;
 constexpr uint32_t kPreviewFlagTransportStream = 1u << 3; // Confirmed MPEG-TS/M2TS packet headers.
 // This bitmap was rasterized from drawing data, not an embedded or shell cover.
 constexpr uint32_t kPreviewFlagScalableRaster = 1u << 4;
+constexpr uint32_t kPreviewFlagSharedSlot = 1u << 5;
 constexpr uint32_t kPreviewFlagTruncated = 1u << 0;
 // Source encoding of a Text preview, stored in response flag bits 8..11.
 constexpr uint32_t kPreviewFlagEncodingShift = 8;
@@ -81,6 +82,7 @@ constexpr uint32_t kPreviewRequestFlagFolderCard = 1u << 12;
 constexpr uint32_t kPreviewRequestFlagStreamChunk = 1u << 13;
 // One stationary animation frame, not playback, scrubbing, a hover card or a grid tile.
 constexpr uint32_t kPreviewRequestFlagPausedAnimation = 1u << 14;
+constexpr uint32_t kPreviewRequestFlagSharedSlot = 1u << 15;
 inline constexpr uint32_t PackStreamSheetChunk(uint32_t sheet_index, uint32_t chunk_index) noexcept {
     return ((sheet_index & 0xFFFFu) << 16) | (chunk_index & 0xFFFFu);
 }
@@ -102,7 +104,7 @@ constexpr uint32_t kPreviewDefaultPixelSize = 512;
 // full-screen 4K window, so large pictures stay sharp instead of being
 // stretched from a 1024 px decode. Cards and grids ask for far less.
 constexpr uint32_t kPreviewMaxPixelSize = 4096;
-constexpr uint32_t kPreviewGifMaxPixelSize = 512;
+constexpr uint32_t kPreviewGifMaxPixelSize = 1024;
 constexpr uint32_t kPreviewPixelBucket = 128;
 
 inline uint32_t ClampPreviewPixelSize(uint32_t requested, bool gif) noexcept {
@@ -157,6 +159,9 @@ inline std::wstring PreviewPipeName(DWORD pid, DWORD host_pid = 0) {
     auto name = L"\\\\.\\pipe\\PulsePreview-" + std::to_wstring(pid);
     if (host_pid) name += L"-" + std::to_wstring(host_pid);
     return name;
+}
+inline std::wstring PreviewSharedSlotName(DWORD pid, DWORD host_pid) {
+    return L"Local\\PulsePreviewSlot-" + std::to_wstring(pid) + L"-" + std::to_wstring(host_pid);
 }
 inline bool ReadAll(HANDLE h, void* data, DWORD bytes) {
     auto* p = static_cast<unsigned char*>(data);

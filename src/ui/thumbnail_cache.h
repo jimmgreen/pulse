@@ -9,6 +9,7 @@
 #include "cover_palette.h"
 #include "preview_ambient_sample.h"
 #include "../ipc/preview_protocol.h"
+#include "../ipc/preview_shared_channel.h"
 #include "thumbnail_bc1.h"
 #include <atomic>
 #include <condition_variable>
@@ -206,6 +207,10 @@ public:
         uint32_t& height, uint32_t& source_width, uint32_t& source_height);
     using PageRaster = std::pair<uint32_t, uint32_t>; // zero-based page and requested edge
     void RetainDocumentPageRequests(std::vector<PageRaster>& wanted);
+    // Copies the largest cached bitmap for (path, modified, size, frame_index) to
+    // the Windows clipboard as a 32-bit bottom-up CF_DIB (from CPU pixels or GPU readback).
+    bool CopyCachedBitmapToClipboard(const std::wstring& path, uint64_t modified, uint64_t size,
+                                     uint32_t frame_index = 0);
     // shared_text is reset on every call; empty payloads return a null holder.
     // A nonempty holder owns immutable text independently of cache lifetime.
     // media_duration_ms (optional): a video's playing time, 0 when unknown.
@@ -352,12 +357,14 @@ private:
     struct ExtraLane {
         HANDLE pipe = INVALID_HANDLE_VALUE;
         PROCESS_INFORMATION child{};
+        ipc::PreviewSharedSlot slot;
         uint32_t token = 0;
         std::thread worker;
     };
     struct LaneRef {
         HANDLE& pipe;
         PROCESS_INFORMATION& child;
+        ipc::PreviewSharedSlot& slot;
         uint32_t token;
     };
     LaneRef LaneAt(uint32_t lane);
@@ -397,6 +404,7 @@ private:
     std::unordered_map<std::wstring, uint32_t> folder_requests_;
     HANDLE pipe_ = INVALID_HANDLE_VALUE;
     PROCESS_INFORMATION child_{};
+    ipc::PreviewSharedSlot slot_;
     std::atomic<bool> running_{false};
     std::atomic<uint32_t> next_id_{1};
     uint32_t pipe_token_ = 0;

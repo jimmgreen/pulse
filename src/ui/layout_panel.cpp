@@ -39,7 +39,8 @@ constexpr float kSheetSliderDip = 54.0f;
 constexpr float kSheetPartDip = 28.0f;
 // Top to bottom as v5's 位置 group; 行距 is the 列表行高 slider there.
 constexpr LayoutPanelSegment kSheetRows[] = {
-    LayoutPanelSegment::Sidebar, LayoutPanelSegment::SidebarFull, LayoutPanelSegment::Address,
+    LayoutPanelSegment::Sidebar, LayoutPanelSegment::SidebarFull, LayoutPanelSegment::PanelCards, LayoutPanelSegment::Address,
+    LayoutPanelSegment::AddressTitle,
     LayoutPanelSegment::Commands, LayoutPanelSegment::Panes, LayoutPanelSegment::DetailsDock, LayoutPanelSegment::ExtDock,
     LayoutPanelSegment::Favorites};
 
@@ -62,6 +63,12 @@ D2D1_COLOR_F LpAlpha(D2D1_COLOR_F c, float a) {
     c.a = a;
     return c;
 }
+// Quieter than `c` by `k`: dark themes draw secondary text translucent, so
+// setting an alpha (LpAlpha) would make a hint brighter than its label.
+D2D1_COLOR_F LpFade(D2D1_COLOR_F c, float k) {
+    c.a *= k;
+    return c;
+}
 D2D1_COLOR_F LpMix(D2D1_COLOR_F a, D2D1_COLOR_F b, float k) {
     return D2D1_COLOR_F{a.r * k + b.r * (1 - k), a.g * k + b.g * (1 - k), a.b * k + b.b * (1 - k), 1};
 }
@@ -71,10 +78,11 @@ D2D1_COLOR_F LpLerp(D2D1_COLOR_F a, D2D1_COLOR_F b, float t) {
     return D2D1_COLOR_F{a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t};
 }
 
-constexpr int kSegmentOptions[kLayoutPanelSegmentCount] = {4, 4, 2, 3, 3, 3, 2, 2, 2};
+constexpr int kSegmentOptions[kLayoutPanelSegmentCount] = {4, 4, 2, 3, 3, 3, 2, 2, 2, 2, 2};
 constexpr Sid kSegmentLabels[kLayoutPanelSegmentCount] = {
     Sid::LayoutRowSidebar, Sid::LayoutRowCommandBar, Sid::LayoutRowAddress, Sid::LayoutRowDensityAll,
-    Sid::LayoutRowDetails, Sid::LayoutRowPanes, Sid::UilSheetExtDock, Sid::FavoritesBar, Sid::UilSidebarFull};
+    Sid::LayoutRowDetails, Sid::LayoutRowPanes, Sid::UilSheetExtDock, Sid::FavoritesBar, Sid::UilSidebarFull,
+    Sid::UilPanelCards, Sid::UilAddressTitle};
 // Concept v6 位置: sidebar, command bar, panes, details, then 密度 (toolbar
 // row, list row and gap together). The address row, 扩展面板 and 收藏栏 are
 // the sheet's.
@@ -91,6 +99,8 @@ constexpr Sid kSegmentText[kLayoutPanelSegmentCount][kLayoutPanelMaxOptions] = {
     {Sid::LayoutSegSingle, Sid::LayoutSegSideBySide, Sid::LayoutSegStacked, Sid::LayoutSegStacked},
     {Sid::UilSegRight, Sid::UilSegBottom, Sid::UilSegBottom, Sid::UilSegBottom},
     {Sid::LayoutSegOff, Sid::LayoutPanelShow, Sid::LayoutPanelShow, Sid::LayoutPanelShow},
+    {Sid::LayoutSegOff, Sid::SetupOn, Sid::SetupOn, Sid::SetupOn},
+    {Sid::LayoutSegOff, Sid::SetupOn, Sid::SetupOn, Sid::SetupOn},
     {Sid::LayoutSegOff, Sid::SetupOn, Sid::SetupOn, Sid::SetupOn}};
 struct ToggleDef { const wchar_t* glyph; Sid label; };
 constexpr ToggleDef kToggles[kLayoutPanelToggleCount] = {
@@ -160,11 +170,54 @@ float LayoutPanel::FlowChips(float left, float right, float top, std::vector<D2D
     return y + kChipDip * s - top;
 }
 
+float LayoutPanel::FlowFlyoutParts(float left, float right, float top, std::array<D2D1_RECT_F, kLayoutPartCount>* out,
+                                   std::array<LayoutPart, kLayoutPartCount>* parts, int* count) const {
+    // A theme pack's layout may hide them, and nothing else in the flyout puts
+    // them back: 侧边栏 / 命令栏 / 详情 have their 位置 rows.
+    std::array<LayoutPart, kLayoutPartCount> all{};
+    std::array<LayoutPart, kLayoutPartCount> shown{};
+    int n = 0;
+    for (int i = 0, total = LayoutHiddenParts(state_, all); i < total; ++i)
+        if (all[static_cast<size_t>(i)] == LayoutPart::Tabs || all[static_cast<size_t>(i)] == LayoutPart::StatusBar)
+            shown[static_cast<size_t>(n++)] = all[static_cast<size_t>(i)];
+    if (out) out->fill(D2D1::RectF());
+    if (parts) *parts = shown;
+    if (count) *count = n;
+    if (n == 0) return 0.0f;
+    const float s = scale_;
+    float x = left, y = top + kHeadDip * s;
+    for (int i = 0; i < n; ++i) {
+        // .mchip: + 14, 6, the label, 10.
+        const float w = std::ceil(Measure(l10n::Get(kPartNames[static_cast<int>(shown[static_cast<size_t>(i)])]), seg_.get())) +
+                        38.0f * s;
+        if (x > left && x + w > right) {
+            x = left;
+            y += (kChipDip + kChipGapDip) * s;
+        }
+        if (out) (*out)[static_cast<size_t>(i)] = D2D1::RectF(x, y, x + w, y + kChipDip * s);
+        x += w + kChipGapDip * s;
+    }
+    return y + kChipDip * s - top;
+}
+
+std::optional<POINT> LayoutPanel::HiddenPartPoint(LayoutPart part) {
+    if (!IsOpen() || sheet_ || theme_) return std::nullopt;
+    Layout();  // the chips as the next frame draws them
+    for (int i = 0; i < part_count_; ++i) {
+        if (parts_[static_cast<size_t>(i)] != part) continue;
+        const D2D1_RECT_F& rc = part_rc_[static_cast<size_t>(i)];
+        return POINT{static_cast<LONG>(std::lround((rc.left + rc.right) * 0.5f)),
+                     static_cast<LONG>(std::lround((rc.top + rc.bottom) * 0.5f))};
+    }
+    return std::nullopt;
+}
+
 float LayoutPanel::PanelHeightDip() const {
     if (theme_) return ThemeHeightDip();
     const float chips = FlowChips(0.0f, (kWidthDip - 2 * kPadDip) * scale_, 0.0f, nullptr, nullptr) / scale_;
+    const float hidden = FlowFlyoutParts(0.0f, (kWidthDip - 2 * kPadDip) * scale_, 0.0f, nullptr, nullptr, nullptr) / scale_;
     return kPadDip + 20.0f + 10.0f + kPresetCardDip + kHeadDip + chips + kHeadDip +
-           static_cast<float>(std::size(kRowOrder)) * kSegRowDip + kFootGapDip + kFootDip;
+           static_cast<float>(std::size(kRowOrder)) * kSegRowDip + hidden + kFootGapDip + kFootDip;
 }
 
 bool LayoutPanel::EnsureWindow(HWND owner) {
@@ -249,7 +302,11 @@ void LayoutPanel::MoveSheet(const RECT& bounds) {
     const int h = (std::max)(1, static_cast<int>(bounds.bottom - bounds.top));
     SetWindowPos(hwnd_, nullptr, bounds.left - margin_, bounds.top - margin_, w + 2 * margin_, h + 2 * margin_,
                  SWP_NOACTIVATE | SWP_NOZORDER);
-    InvalidateRect(hwnd_, nullptr, FALSE);
+    if (IsWindowVisible(hwnd_) && !IsIconic(hwnd_) && !rendering_) {
+        RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
+    } else {
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    }
 }
 
 void LayoutPanel::ApplyTheme() {
@@ -257,9 +314,15 @@ void LayoutPanel::ApplyTheme() {
     const BOOL dark = dark_ ? TRUE : FALSE;
     DwmSetWindowAttribute(hwnd_, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
     // With the drawn card (shadow border) DWM must not round or outline the
-    // window; the opaque fallback keeps the DWM rounded corners.
+    // window, and Clear Liquid Glass requires DWMSBT_NONE + empty DWM client margins.
     const DWORD corner = margin_ > 0 ? 1 /* DWMWCP_DONOTROUND */ : 2 /* DWMWCP_ROUND */;
     DwmSetWindowAttribute(hwnd_, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corner, sizeof(corner));
+    if (margin_ > 0) {
+        const DWORD backdrop_none = 1 /* DWMSBT_NONE */;
+        DwmSetWindowAttribute(hwnd_, 38 /* DWMWA_SYSTEMBACKDROP_TYPE */, &backdrop_none, sizeof(backdrop_none));
+        const MARGINS zero{};
+        DwmExtendFrameIntoClientArea(hwnd_, &zero);
+    }
 }
 
 void LayoutPanel::Show(HWND owner, POINT anchor, bool dark, D2D1_COLOR_F accent,
@@ -439,6 +502,10 @@ void LayoutPanel::Layout() {
         }
         y += kSegRowDip * s;
     }
+    // 隐藏的区块: only while a part the rows cannot reach is off.
+    const float hidden = FlowFlyoutParts(left, right, y, &part_rc_, &parts_, &part_count_);
+    hidden_head_y_ = hidden > 0.0f ? y : -1.0f;
+    y += hidden;
     y += kFootGapDip * s;
     footer_y_ = y;
     // .btn-std 更多界面设置 at the left, .btn-acc 编辑布局… at the right (30 DIP, 12.5px).
@@ -811,7 +878,8 @@ void LayoutPanel::DrawMiniPreview(ID2D1DeviceContext* dc, const D2D1_RECT_F& box
 }
 
 void LayoutPanel::Render() {
-    if (!compositor_.Dc()) return;
+    if (rendering_ || !compositor_.Dc()) return;
+    struct RenderGuard { bool& f; explicit RenderGuard(bool& r) : f(r) { f = true; } ~RenderGuard() { f = false; } } guard(rendering_);
     if (compositor_.NeedsRecovery()) {
         if (!compositor_.Recover()) return;
         compositor_.RecreateTextFormats(scale_);
@@ -837,13 +905,30 @@ void LayoutPanel::Render() {
     // Same card as FluentMenu / the color picker: drop shadow from the card
     // silhouette, then Painter::DrawMenuSurface (fill, radius, border).
     const float card_radius = theme.radius_flyout * s;
-    // Concept v6 .fly: var(--flyout) (white / #2B2B2B, or the theme pack's
-    // surfaceFlyout) inside a 1 px var(--stroke-card) ring.
-    const D2D1_COLOR_F card_fill = theme.surface_flyout;
-    const D2D1_COLOR_F card_border = theme.stroke_card;
-    dc->Clear(margin_ > 0 ? D2D1::ColorF(0, 0, 0, 0) : card_fill);
+    dc->Clear(margin_ > 0 ? D2D1::ColorF(0, 0, 0, 0) : theme.surface_flyout);
     if (!brush_.get()) dc->CreateSolidColorBrush(theme.text, &brush_);
-    if (margin_ > 0) {
+    bool light = dark_;
+    const bool optical = !hc && dialog_glass::Draw(compositor_, card_rc, s, dark_, light, owner_, nullptr, card_radius);
+    const bool ink_dark = optical ? light : dark_;
+    frame_optical_ = optical;
+    frame_ink_dark_ = ink_dark;
+    if (optical) {
+        theme = MakeTheme(ink_dark, accent_);
+        if (ink_dark) {
+            theme.text = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f);
+            theme.text_secondary = D2D1::ColorF(0.95f, 0.96f, 0.99f, 0.88f);
+            theme.text_disabled = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.50f);
+        } else {
+            theme.text = D2D1::ColorF(0.024f, 0.035f, 0.059f, 0.98f);
+            theme.text_secondary = D2D1::ColorF(0.06f, 0.08f, 0.12f, 0.86f);
+            theme.text_disabled = D2D1::ColorF(0.06f, 0.08f, 0.12f, 0.48f);
+        }
+    }
+    const D2D1_COLOR_F card_fill = theme.surface_flyout;
+    const D2D1_COLOR_F card_border = optical
+        ? (ink_dark ? LpHex(0xFFFFFF, 0.14f) : LpHex(0x000000, 0.12f))
+        : theme.stroke_card;
+    if (margin_ > 0 && !optical) {
         ComPtr<ID2D1Image> target;
         dc->GetTarget(&target);
         ComPtr<ID2D1CommandList> silhouette;
@@ -862,10 +947,6 @@ void LayoutPanel::Render() {
             }
         }
     }
-    bool light = dark_;
-    const bool optical = !hc && dialog_glass::Draw(compositor_, card_rc, s, dark_, light, owner_, nullptr, card_radius);
-    const bool ink_dark = optical ? light : dark_;
-    if (optical) theme = MakeTheme(light, accent_);
     // mockup tokens: --track, --sel (accent tint), --accent-text.
     const D2D1_COLOR_F track = hc ? theme.bg : (ink_dark ? LpHex(0xFFFFFF, .059f) : LpHex(0x000000, .035f));
     const D2D1_COLOR_F track_edge = hc ? theme.text : theme.stroke_card;
@@ -877,12 +958,20 @@ void LayoutPanel::Render() {
     painter_.SetCompositor(&compositor_);
     painter_.SetScale(s);
     painter_.BeginFrame(theme, hc);
+    painter_.SetGlassMode(optical, 0.0f);
     brush_->SetColor(card_fill);
     if (!optical) dc->FillRoundedRectangle(D2D1::RoundedRect(card_rc, card_radius, card_radius), brush_.get());
 
     auto text_at = [&](std::wstring_view txt, const D2D1_RECT_F& rc, IDWriteTextFormat* fmt, const D2D1_COLOR_F& col,
                        DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING) {
         if (!fmt || txt.empty() || rc.right <= rc.left) return;
+        if (optical) {
+            const auto ha = align == DWRITE_TEXT_ALIGNMENT_CENTER ? fluent::HorizontalAlignment::Center
+                : align == DWRITE_TEXT_ALIGNMENT_TRAILING ? fluent::HorizontalAlignment::Right
+                : fluent::HorizontalAlignment::Left;
+            painter_.DrawText(txt, rc, fmt, col, ha);
+            return;
+        }
         // LumaText like the main window's text; DirectWrite when it is off or in high contrast.
         if (!hc && compositor_.DrawLumaText(txt, fmt, typography::SnapVerticalBounds(rc), col, card_fill, align))
             return;
@@ -942,6 +1031,14 @@ void LayoutPanel::Render() {
             std::wstring rest = l10n::Get(Sid::LayoutPanelBasedOnBase);
             if (const size_t p = rest.find(L"{base}"); p != std::wstring::npos) rest.replace(p, 6, state_.base_label);
             if (const size_t p = rest.find(L"{n}"); p != std::wstring::npos) rest.replace(p, 3, std::to_wstring(state_.changed));
+            // A larger interface font (a theme pack's layout may set one) or a longer
+            // language can outgrow the line: end it with … rather than cut a word.
+            const float room = restore_rc_.left - 4.0f * s - x;
+            if (room > 0.0f && Measure(rest, lead_.get()) > room) {
+                while (!rest.empty() && Measure(rest + L"…", lead_.get()) > room) rest.pop_back();
+                while (!rest.empty() && rest.back() == L' ') rest.pop_back();
+                rest += L"…";
+            }
             text_at(rest, D2D1::RectF(x, line_top, restore_rc_.left - 4.0f * s, line_bottom), lead_.get(),
                     theme.text_secondary);
             if (hover_.kind == HitKind::Restore) fill(restore_rc_, sel, 5.0f * s);
@@ -958,7 +1055,8 @@ void LayoutPanel::Render() {
         const float lin = hover_t_[static_cast<size_t>(i)];
         const float ht = hc ? (lin > 0.5f ? 1.0f : 0.0f) : 1.0f - (1.0f - lin) * (1.0f - lin) * (1.0f - lin);
         const float radius = 10.0f * s;
-        const D2D1_COLOR_F card_bg = hc ? theme.bg : theme.surface_card;
+        const D2D1_COLOR_F card_bg = hc ? theme.bg
+            : (optical ? (ink_dark ? LpHex(0xFFFFFF, 0.09f) : LpHex(0xFFFFFF, 0.42f)) : theme.surface_card);
         fill(rc, on ? sel : hc && ht > 0 ? theme.fill_hover : LpLerp(card_bg, theme.fill_hover, ht), radius);
         if (on) inset_ring(rc, theme.accent, radius, 2.0f * s);
         else inset_ring(rc, hc ? (ht > 0 ? theme.accent : track_edge) : LpLerp(track_edge, LpAlpha(theme.accent, .6f), ht),
@@ -1057,6 +1155,29 @@ void LayoutPanel::Render() {
         }
     }
 
+    // 隐藏的区块 (a theme pack's layout may hide 标签页 / 状态栏): + chips as
+    // 存当前's, “点一下放回窗口” at the head's right.
+    if (hidden_head_y_ >= 0.0f) {
+        head(hidden_head_y_, Sid::UilSheetHidden, false);
+        const float ht = hidden_head_y_ + 12.0f * s;
+        text_at(l10n::Get(Sid::UilSheetHiddenHint), D2D1::RectF(cl + pad, ht, w - pad, ht + 16.0f * s), small_.get(),
+                LpFade(theme.text_secondary, .75f), DWRITE_TEXT_ALIGNMENT_TRAILING);
+        for (int i = 0; i < part_count_; ++i) {
+            const D2D1_RECT_F rc = part_rc_[static_cast<size_t>(i)];
+            const LayoutPart part = parts_[static_cast<size_t>(i)];
+            const bool hot = hover_.kind == HitKind::Part && hover_.index == static_cast<int>(part);
+            const float radius = (rc.bottom - rc.top) * 0.5f;
+            if (hot) fill(rc, theme.fill_hover, radius);
+            inset_ring(rc, track_edge, radius, line_w);
+            const float cy = (rc.top + rc.bottom) * 0.5f;
+            painter_.DrawGlyph(L"\xE710", D2D1::RectF(rc.left + 8.0f * s, cy - 7.0f * s, rc.left + 22.0f * s, cy + 7.0f * s),
+                               accent_fg);
+            text_at(l10n::Get(kPartNames[static_cast<int>(part)]),
+                    D2D1::RectF(rc.left + 28.0f * s, rc.top, rc.right - 8.0f * s, rc.bottom), seg_.get(),
+                    hot ? theme.text : theme.text_secondary);
+        }
+    }
+
     // .ffoot: a divider, then the two buttons (12.5px).
     {
         brush_->SetColor(theme.stroke_divider);
@@ -1112,6 +1233,9 @@ LayoutPanel::Hit LayoutPanel::HitTest(float x, float y) const {
         for (int k = 0, r = static_cast<int>(seg_row); k < kSegmentOptions[r]; ++k)
             if (InsideRect(segment_rc_[static_cast<size_t>(r)][static_cast<size_t>(k)], x, y))
                 return (state_.disabled[static_cast<size_t>(r)] & (1u << k)) != 0 ? Hit{} : Hit{HitKind::Segment, r, k};
+    for (int i = 0; i < part_count_; ++i)
+        if (InsideRect(part_rc_[static_cast<size_t>(i)], x, y))
+            return {HitKind::Part, static_cast<int>(parts_[static_cast<size_t>(i)]), -1};
     if (InsideRect(more_rc_, x, y)) return {HitKind::MoreSettings, -1, -1};
     if (InsideRect(edit_rc_, x, y)) return {HitKind::Edit, -1, -1};
     return {};
@@ -1237,6 +1361,14 @@ LRESULT LayoutPanel::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
             return 0;
         }
         break;
+    case WM_SIZE:
+        if (wparam != SIZE_MINIMIZED && sheet_) {
+            if (compositor_.Dc()) compositor_.Resize(LOWORD(lparam), HIWORD(lparam));
+            if (IsWindowVisible(hwnd_) && !IsIconic(hwnd_) && !rendering_) {
+                RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
+            }
+        }
+        return 0;
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         BeginPaint(hwnd_, &ps);
@@ -1368,10 +1500,11 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
     const float left = card.left + pad, right = card.right - pad;
     const float line_w = (std::max)(1.0f, std::floor(s));
     const auto lead = DWRITE_TEXT_ALIGNMENT_LEADING;
-    const D2D1_COLOR_F track = hc ? theme.bg : (dark_ ? LpHex(0xFFFFFF, .059f) : LpHex(0x000000, .035f));
+    const bool ink_dark = frame_optical_ ? frame_ink_dark_ : dark_;
+    const D2D1_COLOR_F track = hc ? theme.bg : (ink_dark ? LpHex(0xFFFFFF, .059f) : LpHex(0x000000, .035f));
     const D2D1_COLOR_F track_edge = hc ? theme.text : theme.stroke_card;
-    const D2D1_COLOR_F sel = hc ? theme.fill_selected : LpAlpha(theme.accent, dark_ ? .20f : .11f);
-    const D2D1_COLOR_F accent_fg = hc ? theme.accent_text : dark_ ? LpMix(theme.accent, LpHex(0xFFFFFF), .7f) : theme.accent;
+    const D2D1_COLOR_F sel = hc ? theme.fill_selected : LpAlpha(theme.accent, ink_dark ? .20f : .11f);
+    const D2D1_COLOR_F accent_fg = hc ? theme.accent_text : ink_dark ? LpMix(theme.accent, LpHex(0xFFFFFF), .7f) : theme.accent;
     auto fill = [&](const D2D1_RECT_F& r, D2D1_COLOR_F col, float radius) {
         brush_->SetColor(col);
         dc->FillRoundedRectangle(D2D1::RoundedRect(r, radius, radius), brush_.get());
@@ -1405,7 +1538,7 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
 
     dc->PushAxisAlignedClip(body_rc_, D2D1_ANTIALIAS_MODE_ALIASED);
     text_at(l10n::Get(Sid::UilSheetHint), D2D1::RectF(left, sheet_hint_y_, right, sheet_hint_y_ + 18.0f * s), caption_.get(),
-            LpAlpha(theme.text_secondary, .85f), lead);
+            LpFade(theme.text_secondary, .85f), lead);
     // Section titles (v5 .esheet h6), with a hint at the right for 隐藏的区块.
     static constexpr Sid kSections[8] = {Sid::Location,     Sid::UilSecSize,  Sid::LayoutPanelShow, Sid::UilSheetHidden,
                                          Sid::UilSheetTools, Sid::UilSecTitle, Sid::LayoutTglStatus, Sid::UilSheetSections};
@@ -1415,24 +1548,24 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
                 theme.text_secondary, lead);
         if (i == 3 && part_count_ > 0)
             text_at(l10n::Get(Sid::UilSheetHiddenHint), D2D1::RectF(left, top, right, top + 16.0f * s), small_.get(),
-                    LpAlpha(theme.text_secondary, .75f), DWRITE_TEXT_ALIGNMENT_TRAILING);
+                    LpFade(theme.text_secondary, .75f), DWRITE_TEXT_ALIGNMENT_TRAILING);
         // Commands inline (the two bands) or collapsed: there is no command row,
         // so say where the buttons go instead of promising they appear now.
         const int commands = state_.segments[static_cast<size_t>(LayoutPanelSegment::Commands)];
         if (i == 4)
             text_at(l10n::Get(state_.spare_tools.empty() ? Sid::UilSheetToolsNone
                               : commands >= 2 ? Sid::UilSheetToolsInline : Sid::UilSheetToolsHint),
-                    D2D1::RectF(left, top, right, top + 16.0f * s), small_.get(), LpAlpha(theme.text_secondary, .75f),
+                    D2D1::RectF(left, top, right, top + 16.0f * s), small_.get(), LpFade(theme.text_secondary, .75f),
                     DWRITE_TEXT_ALIGNMENT_TRAILING);
         if (i == 5 && !state_.spare_titles.empty())
             text_at(l10n::Get(Sid::UilSheetTitlesHint), D2D1::RectF(left, top, right, top + 16.0f * s), small_.get(),
-                    LpAlpha(theme.text_secondary, .75f), DWRITE_TEXT_ALIGNMENT_TRAILING);
+                    LpFade(theme.text_secondary, .75f), DWRITE_TEXT_ALIGNMENT_TRAILING);
         if (i == 6 && !state_.spare_status.empty())
             text_at(l10n::Get(Sid::UilSheetStatusHint), D2D1::RectF(left, top, right, top + 16.0f * s), small_.get(),
-                    LpAlpha(theme.text_secondary, .75f), DWRITE_TEXT_ALIGNMENT_TRAILING);
+                    LpFade(theme.text_secondary, .75f), DWRITE_TEXT_ALIGNMENT_TRAILING);
         if (i == 7 && !state_.spare_sections.empty())
             text_at(l10n::Get(Sid::UilSheetSectionsHint), D2D1::RectF(left, top, right, top + 16.0f * s), small_.get(),
-                    LpAlpha(theme.text_secondary, .75f), DWRITE_TEXT_ALIGNMENT_TRAILING);
+                    LpFade(theme.text_secondary, .75f), DWRITE_TEXT_ALIGNMENT_TRAILING);
     }
     // 位置 rows.
     for (const LayoutPanelSegment row : kSheetRows) {
@@ -1483,7 +1616,7 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
         fill(D2D1::RectF(g.left, cy - th / 2, g.right, cy + th / 2), LpAlpha(theme.text, hc ? 0.6f : 0.16f), th / 2);
         if (x > g.left) fill(D2D1::RectF(g.left, cy - th / 2, x, cy + th / 2), theme.accent, th / 2);
         const bool hot = (hover_.kind == HitKind::Size && hover_.index == k) || drag_size_ == k;
-        brush_->SetColor(hc ? theme.bg : LpHex(dark_ ? 0x454545 : 0xFFFFFF));
+        brush_->SetColor(hc ? theme.bg : LpHex(ink_dark ? 0x454545 : 0xFFFFFF));
         dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, cy), 9.0f * s, 9.0f * s), brush_.get());
         brush_->SetColor(track_edge);
         dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x, cy), 9.0f * s, 9.0f * s), brush_.get(), line_w);
@@ -1510,7 +1643,7 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
     if (part_count_ == 0) {
         const float top = sheet_section_y_[3] + kSectionDip * s;
         text_at(l10n::Get(Sid::UilSheetHiddenNone), D2D1::RectF(left, top, right, top + kSheetPartDip * s), caption_.get(),
-                LpAlpha(theme.text_secondary, .75f), lead);
+                LpFade(theme.text_secondary, .75f), lead);
     }
     for (int i = 0; i < part_count_; ++i) {
         const D2D1_RECT_F rc = part_rc_[static_cast<size_t>(i)];
@@ -1541,7 +1674,7 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
     if (state_.spare_titles.empty()) {
         const float top = sheet_section_y_[5] + kSectionDip * s;
         text_at(l10n::Get(Sid::UilSheetTitlesNone), D2D1::RectF(left, top, right, top + kSheetPartDip * s), caption_.get(),
-                LpAlpha(theme.text_secondary, .75f), lead);
+                LpFade(theme.text_secondary, .75f), lead);
     }
     for (size_t i = 0; i < state_.spare_titles.size() && i < title_rc_.size(); ++i)
         tool_chip(title_rc_[i], state_.spare_titles[i].glyph, state_.spare_titles[i].label,
@@ -1550,7 +1683,7 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
     if (state_.spare_status.empty()) {
         const float top = sheet_section_y_[6] + kSectionDip * s;
         text_at(l10n::Get(Sid::UilSheetStatusNone), D2D1::RectF(left, top, right, top + kSheetPartDip * s),
-                caption_.get(), LpAlpha(theme.text_secondary, .75f), lead);
+                caption_.get(), LpFade(theme.text_secondary, .75f), lead);
     }
     for (size_t i = 0; i < state_.spare_status.size() && i < status_rc_.size(); ++i)
         tool_chip(status_rc_[i], state_.spare_status[i].glyph, state_.spare_status[i].label,
@@ -1559,7 +1692,7 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
     if (state_.spare_sections.empty()) {
         const float top = sheet_section_y_[7] + kSectionDip * s;
         text_at(l10n::Get(Sid::UilSheetSectionsNone), D2D1::RectF(left, top, right, top + kSheetPartDip * s),
-                caption_.get(), LpAlpha(theme.text_secondary, .75f), lead);
+                caption_.get(), LpFade(theme.text_secondary, .75f), lead);
     }
     for (size_t i = 0; i < state_.spare_sections.size() && i < section_rc_.size(); ++i)
         tool_chip(section_rc_[i], state_.spare_sections[i].glyph, state_.spare_sections[i].label,
@@ -1571,7 +1704,7 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
         const float thumb_h = (std::max)(24.0f * s, view_h * view_h / content_h_);
         const float thumb_y = body_rc_.top + (view_h - thumb_h) * (scroll_ / (std::max)(1.0f, content_h_ - view_h));
         fill(D2D1::RectF(card.right - 6.0f * s, thumb_y + 2.0f * s, card.right - 3.0f * s, thumb_y + thumb_h - 2.0f * s),
-             LpAlpha(theme.text_secondary, .45f), 1.5f * s);
+             LpFade(theme.text_secondary, .45f), 1.5f * s);
     }
 
     // Footer strip (as the flyout's): 恢复 and 完成.
@@ -1579,7 +1712,7 @@ void LayoutPanel::RenderSheet(ID2D1DeviceContext* dc, const Theme& theme,
         const float in = line_w;
         const float card_radius = theme.radius_flyout * s;
         const D2D1_RECT_F strip = D2D1::RectF(card.left + in, footer_y_, card.right - in, card.bottom - in);
-        brush_->SetColor(theme.surface_sheet);
+        brush_->SetColor(frame_optical_ ? (ink_dark ? LpHex(0xFFFFFF, 0.06f) : LpHex(0x000000, 0.04f)) : theme.surface_sheet);
         dc->FillRoundedRectangle(D2D1::RoundedRect(strip, card_radius - in, card_radius - in), brush_.get());
         dc->FillRectangle(D2D1::RectF(strip.left, strip.top, strip.right, strip.top + card_radius), brush_.get());
         brush_->SetColor(theme.stroke_divider);

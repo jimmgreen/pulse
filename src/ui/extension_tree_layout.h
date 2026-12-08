@@ -36,6 +36,10 @@ class ExtensionTreeLayout {
     const std::map<const extensions::UiNode *, Viewport> &Viewports() const { return viewports_; }
     const extensions::UiNode *HitScrollbar(float x, float y) const;
     fluent::ScrollbarSpec Scrollbar(const extensions::UiNode *node, bool expanded = false) const;
+    bool HasRootScrollView() const noexcept;
+    float RootScrollOffset() const noexcept;
+    bool ScrollNestedAt(float x, float y, float delta);
+    float ScrollRoot(float delta);
     bool ScrollAt(float x, float y, float delta);
     bool Drag(const extensions::UiNode *node, float y, float grab);
     std::optional<D2D1_RECT_F> Bounds(const extensions::UiNode *node) const;
@@ -50,7 +54,7 @@ class ExtensionTreeLayout {
     std::map<const extensions::UiNode *, Placement> placements_;
     float scale_ = 1;
     const extensions::UiNode* cached_root_ = nullptr;
-    float cached_width_ = 0, cached_height_ = 0;
+    float cached_width_ = 0;
     std::map<std::pair<const extensions::UiNode*, float>, float> measure_cache_, feedback_cache_;
     std::map<const extensions::UiNode*, bool> visible_cache_, enabled_cache_;
     std::map<const extensions::UiNode*, int> selected_cache_;

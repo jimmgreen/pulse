@@ -179,7 +179,9 @@ void GoTo(AppState& s,int page,I target) {
 // On, verified, but provisioned by another build: an upgrade keeps the previous
 // Core until a new sweep, so offer the update through the Try again path.
 bool BridgeOutdated(const app::DialogManagementResult& snapshot) {
-    return snapshot.bundle_verified && snapshot.auto_enabled && !snapshot.auto_path_mismatch &&
+    // A bridge setup deployed is updated by the next setup, not by a pack download.
+    return !app::DialogBridgeShippedWithSetup() &&
+           snapshot.bundle_verified && snapshot.auto_enabled && !snapshot.auto_path_mismatch &&
            app::DialogBridgeNeedsUpdate(app::DialogPackRelease(), snapshot.bridge_core_digest_x64,
                                         snapshot.bridge_core_digest_x86);
 }
@@ -189,9 +191,11 @@ bool Confirm(AppState& s,bool restore) {
     spec.message=l10n::Get(restore ? I::StartupRestoreDesc : I::StartupDialogsScopeBody);
     // The state comes from the background check the Settings page started; while
     // it is still unknown, assume the usual first-time case (needs a download).
+    // A setup that deployed the bridge itself never needs the pack.
     app::DialogPackState pack_state{};
     const bool pack_ready = KnownDialogPackState(pack_state) && app::DialogPackReady(pack_state);
-    const bool needs_pack_download = !restore && !pack_ready && app::DialogPackRelease().file_count > 0;
+    const bool needs_pack_download = !restore && !pack_ready && !app::DialogBridgeShippedWithSetup() &&
+                                     app::DialogPackRelease().file_count > 0;
     if (needs_pack_download) {
         spec.note = format::ByteSize(app::ContentPackDownloadBytes(app::DialogPackRelease()));
     }
@@ -354,7 +358,10 @@ void DialogManagementReady(AppState& s) {
             current->notice=l10n::Get(I::StartupDialogsEnabledHint);
         // Turned off (also as part of restore): take the shared bridge away too, so a
         // machine where nobody uses Pulse dialogs keeps no broker service or hook DLLs.
-        if(operation==app::DialogManagementOperation::DisableAuto && !current->error) StartDialogBridgeRemoval(s);
+        // A bridge that setup deployed stays until uninstall: turning takeover back on
+        // must not need a download.
+        if(operation==app::DialogManagementOperation::DisableAuto && !current->error &&
+           !app::DialogBridgeShippedWithSetup()) StartDialogBridgeRemoval(s);
         if(operation==app::DialogManagementOperation::DisableAuto && current->restoring) {
             try {RestoreOthers(s,*current);} catch(...) {current->restore_other_ok=false;FinishRestore(s,*current,ERROR_NOT_ENOUGH_MEMORY);}
         }
@@ -562,7 +569,8 @@ void DialogManagementAction(AppState& s,int action) {
             current->generation=current->controller->DisableAuto();
             current->busy=current->generation!=0;
             if(!current->busy) {current->error=ERROR_NOT_READY;current->restoring=false;}
-        } else if(!disabling && (!current->snapshot.bundle_verified || outdated || !app::QueryDialogBrokerRunning()) && app::DialogPackAvailable()) {
+        } else if(!disabling && !app::DialogBridgeShippedWithSetup() &&
+                  (!current->snapshot.bundle_verified || outdated || !app::QueryDialogBrokerRunning()) && app::DialogPackAvailable()) {
             current->retry_disable=false;
             if(!StartDialogTakeoverProvisionAndEnable(s)) current->error=ERROR_NOT_READY;
         } else {

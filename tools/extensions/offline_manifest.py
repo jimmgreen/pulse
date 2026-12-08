@@ -686,8 +686,8 @@ def _themes_error(themes: object, layout_ids: set[str], icon_theme_ids: set[str]
     for idx, item in enumerate(themes):
         at = f"contributes.themes[{idx}]: "
         if not isinstance(item, dict) or not set(item.keys()) <= {
-            "id", "name", "base", "accent", "light", "dark", "metrics", "wallpaper", "material", "appearance",
-            "layout", "iconTheme",
+            "id", "name", "base", "accent", "accentDark", "variantNames", "light", "dark", "metrics", "wallpaper",
+            "material", "appearance", "layout", "iconTheme",
         }:
             return at + "unexpected or malformed field"
         tid = item.get("id")
@@ -700,6 +700,17 @@ def _themes_error(themes: object, layout_ids: set[str], icon_theme_ids: set[str]
             return at + "base must be system, light or dark"
         if "accent" in item and (not isinstance(item["accent"], str) or not re.match(r"^#[0-9A-Fa-f]{6}$", item["accent"])):
             return at + "accent must be #RRGGBB"
+        if "accentDark" in item:
+            if not isinstance(item["accentDark"], str) or not re.match(r"^#[0-9A-Fa-f]{6}$", item["accentDark"]):
+                return at + "accentDark must be #RRGGBB"
+            if "accent" not in item:
+                return at + "accentDark needs accent"
+        if "variantNames" in item:
+            variants = item["variantNames"]
+            if (not isinstance(variants, dict) or not set(variants.keys()) <= {"light", "dark"} or
+                    not all(look in variants and _valid_localized_or_plain(variants[look], MAX_LABEL_BYTES, allow_empty=False)
+                            for look in ("light", "dark"))):
+                return at + "variantNames must set both light and dark names"
         for look in ("light", "dark"):
             if look in item:
                 error = _theme_colors_error(item[look], at + look + ": ", tokens)

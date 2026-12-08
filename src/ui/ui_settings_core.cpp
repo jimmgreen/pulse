@@ -109,9 +109,11 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
     auto draw_card=[&](D2D1_RECT_F r) {
         if(r.bottom<=r.top) return;
         if (glass_mode) {
+            const float op_scale = std::clamp(
+                0.45f + 0.55f * (static_cast<float>(vm.window_glass.opacity) / 60.0f), 0.45f, 1.15f);
             const D2D1_COLOR_F fill = dark_ui
-                ? D2D1::ColorF(0.055f, 0.072f, 0.110f, 0.32f)
-                : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.34f);
+                ? D2D1::ColorF(0.055f, 0.072f, 0.110f, 0.20f * op_scale)
+                : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.18f * op_scale);
             MakeBrush(dc, fill, brFillInput_);
             MakeBrush(dc, theme.stroke_card, brStrokeCard_);
             dc->FillRoundedRectangle(D2D1::RoundedRect(r, 8 * scale_, 8 * scale_), brFillInput_.get());
@@ -530,7 +532,9 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         {
             // 窗口效果 › 侧边栏与标题栏: only Acrylic / Mica have a frame to see through.
             const I frames[]={I::FrameLookSolid,I::FrameLookHalf,I::FrameLookClear};const int frame_ticks[]={0,50,100};
-            const bool no_material=vm.window_effect==WindowEffect::None || !vm.backdrop_enabled;
+            const bool no_material=vm.window_effect==WindowEffect::None ||
+                                   vm.window_effect==WindowEffect::LiquidGlass ||
+                                   !vm.backdrop_enabled;
             const bool frame_dim=dim_begin(no_material);
             slider(lay.frame_look_card,lay.frame_look_row,vm.frame_transparency,kFrameTransparencyMax,frame_ticks,frames,H::SettingsFrameLook,
                    I::SettingsFrameLook,no_material ? I::SettingsFrameLookOff : I::SettingsFrameLookDesc,L"%",L"\xE90C");
@@ -539,7 +543,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         if (vm.window_effect==WindowEffect::LiquidGlass) {
             const auto& g=vm.window_glass;
             const I styles[]={I::GlassDrop,I::GlassClassic,I::GlassMist,I::GlassPrism};
-            const auto source_label = underlay_pass_ ? I::GlassSharpUnderlay :
+            const auto source_label = sharp_underlay_active_ ? I::GlassSharpUnderlay :
                 (window_glass_ || !g.rate) ? I::GlassWallpaperSource : I::GlassSystemUnderlay;
             const auto style_desc = g.custom ? l10n::Get(I::GlassCustom) + L" · " + l10n::Get(source_label)
                                              : l10n::Get(source_label);
@@ -1525,6 +1529,8 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 static constexpr I kDetailsDockLabels[]={I::UilSegRight,I::UilSegBottom};
                 segmented(lay.uil_details_card,lay.uil_details,kDetailsDockLabels,kValues,vm.settings_uil_details,H::SettingsUiDetails,I::UilDetailsDock,I::UilDetailsDockDesc,2,UilG(CI::Panel));
                 segmented(lay.uil_ext_card,lay.uil_ext,kDetailsDockLabels,kValues,vm.settings_uil_ext_dock,H::SettingsUiExtDock,I::UilExtDock,I::UilExtDockDesc,2,UilG(CI::Puzzle));
+                static constexpr I kCardsLabels[]={I::LayoutSegOff,I::SetupOn};
+                segmented(lay.uil_cards_card,lay.uil_cards,kCardsLabels,kValues,vm.settings_uil_cards,H::SettingsUiCards,I::UilPanelCards,I::UilPanelCardsDesc,2,UilG(CI::WindowParts));
             }
             toggle(lay.uil_toggle_row[0],I::LayoutTglTabs,I::UilTabsDesc,UilG(CI::TabStrip),on[0],300);  // as the 界面 panel; Tabs is 排列方式's
             {
@@ -1536,6 +1542,12 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 dim_end(rows_dim);
             }
             segmented(lay.uil_seg_card[2],lay.uil_seg[2],kAddressLabels,kValues,seg[2],H::SettingsUiAddress,I::LayoutRowAddress,I::UilAddressDesc,2,UilG(UilIcon::Addr));
+            {
+                static constexpr I kAddrTitleLabels[]={I::LayoutSegOff,I::SetupOn};
+                const bool addr_title_dim=dim_begin(!vm.settings_uil_addr_title_on);  // a title only in the title bar, tabs off
+                segmented(lay.uil_addr_title_card,lay.uil_addr_title,kAddrTitleLabels,kValues,vm.settings_uil_addr_title,H::SettingsUiAddrTitle,I::UilAddressTitle,I::UilAddressTitleDesc,2,UilG(UilIcon::Addr));
+                dim_end(addr_title_dim);
+            }
             segmented(lay.uil_seg_card[1],lay.uil_seg[1],kCommandLabels,kValues,seg[1],H::SettingsUiCommands,I::LayoutRowCommands,I::UilCommandsDesc,3,UilG(UilIcon::Cmdbar));
             {
                 static constexpr I kCmdDockLabels[]={I::LayoutSegTop,I::UilSegBottom};

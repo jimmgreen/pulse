@@ -37,6 +37,8 @@ namespace pulse::app { class RecycleShellWatch; class ExtensionStoreController; 
 #include "dialog_jump.h"
 #include "user_dialog_auto_controller.h"
 #include "double_ctrl.h"
+#include "global_space_preview.h"
+#include "desktop_preview_bridge.h"
 #include "global_search_hotkey.h"
 #include "global_search_window.h"
 #include "jump_history.h"
@@ -155,6 +157,8 @@ struct AppCore {
 
     GlobalSearchHotkey globalSearchHotkey;
     DoubleCtrlWatcher doubleCtrl;          // Ctrl Ctrl summons the quick search popup
+    GlobalSpacePreviewWatcher globalSpacePreview;
+    std::unique_ptr<DesktopPreviewBridge> externalDesktopPreview;
     // Frequent places, shared by quick search and the dialog jump bar.
     std::shared_ptr<app::JumpHistory> jumpHistory = std::make_shared<app::JumpHistory>();
     app::DialogJump dialogJump;            // jump bar under other programs' Open / Save dialogs

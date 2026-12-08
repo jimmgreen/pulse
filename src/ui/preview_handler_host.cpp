@@ -797,13 +797,18 @@ private:
     HWND owner_ = nullptr;
 };
 
-HRESULT InitWithStream(IUnknown* handler, const std::wstring& path, IUnknown** kept_stream) {
+HRESULT InitWithStream(IUnknown* handler, const std::wstring& path, const std::wstring& raw_path,
+                       IUnknown** kept_stream) {
     ComPtr<IInitializeWithStream> init;
     HRESULT hr = handler->QueryInterface(IID_PPV_ARGS(&init));
     if (FAILED(hr)) return hr;
     ComPtr<IStream> stream;
     hr = SHCreateStreamOnFileEx(path.c_str(), STGM_READ | STGM_SHARE_DENY_NONE, 0, FALSE,
                                 nullptr, &stream);
+    if (FAILED(hr) && !raw_path.empty() && raw_path != path) {
+        hr = SHCreateStreamOnFileEx(raw_path.c_str(), STGM_READ | STGM_SHARE_DENY_NONE, 0, FALSE,
+                                    nullptr, &stream);
+    }
     if (FAILED(hr)) return hr;
     hr = init->Initialize(stream.Get(), STGM_READ);
     if (hr == E_NOTIMPL) return hr;
@@ -823,11 +828,14 @@ HRESULT InitWithItem(IUnknown* handler, const std::wstring& path) {
     return hr;
 }
 
-HRESULT InitWithFile(IUnknown* handler, const std::wstring& path) {
+HRESULT InitWithFile(IUnknown* handler, const std::wstring& path, const std::wstring& raw_path) {
     ComPtr<IInitializeWithFile> init;
     HRESULT hr = handler->QueryInterface(IID_PPV_ARGS(&init));
     if (FAILED(hr)) return hr;
     hr = init->Initialize(path.c_str(), STGM_READ);
+    if (FAILED(hr) && !raw_path.empty() && raw_path != path) {
+        hr = init->Initialize(raw_path.c_str(), STGM_READ);
+    }
     return hr;
 }
 
@@ -1149,10 +1157,10 @@ struct PreviewHandlerHost::WorkerState {
             object_with_site->SetSite(site);
 
         const std::wstring open_path = ShellPath(path);
-        const HRESULT stream_hr = InitWithStream(unknown.Get(), open_path, &stream);
+        const HRESULT stream_hr = InitWithStream(unknown.Get(), open_path, path, &stream);
         const HRESULT item_hr = FAILED(stream_hr) ? InitWithItem(unknown.Get(), open_path) : S_OK;
         const HRESULT file_hr = (FAILED(stream_hr) && FAILED(item_hr))
-            ? InitWithFile(unknown.Get(), open_path) : S_OK;
+            ? InitWithFile(unknown.Get(), open_path, path) : S_OK;
         if (FAILED(stream_hr) && FAILED(item_hr) && FAILED(file_hr)) {
             // Initialization and rendering errors belong to this document, not
             // its registered provider. Keep each attempted initialization HRESULT.

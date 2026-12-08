@@ -37,7 +37,7 @@ bool Inspect(std::vector<uint8_t>& data, UINT& w, UINT& h,
     auto bad = [&](const wchar_t* why) { error = why; return false; };
     if (data.size() < 13 || (memcmp(data.data(), "GIF87a", 6) && memcmp(data.data(), "GIF89a", 6))) return bad(L"gif-invalid");
     w = U16(data.data() + 6); h = U16(data.data() + 8);
-    if (!w || !h || uint64_t(w) * h * 4 > MAXDWORD) return bad(L"gif-canvas-budget");
+    if (!w || !h || uint64_t(w) * h * 4 > 64ull * 1024 * 1024) return bad(L"gif-canvas-budget");
     size_t at = 13;
     auto take = [&](size_t n) { if (n > data.size() - at) return false; at += n; return true; };
     background = {};

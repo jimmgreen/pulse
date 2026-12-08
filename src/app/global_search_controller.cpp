@@ -248,6 +248,12 @@ void ApplyGlobalSearchSettings(AppState& s) {
         s.core.jumpHistory->Open(s.appPrefs.persist ? app::GetPulseDataDir() + L"\\jump_history.tsv" : std::wstring{});
     s.core.jumpHistory->SetEnabled(s.appPrefs.jump_history);
     s.core.dialogJump.SetHistory(s.core.jumpHistory);
+    {
+        const bool space_allowed = !s.isolatedTest ||
+            GetEnvironmentVariableW(L"PULSE_TEST_GLOBAL_SPACE_PREVIEW", nullptr, 0) > 0;
+        s.core.globalSpacePreview.Update(ServiceWindow(s), WM_GLOBAL_SPACE_PREVIEW,
+            space_allowed && s.appPrefs.global_quick_look_space && !s.safeMode);
+    }
     if (!HotkeyAllowed(s)) return;
     s.core.dialogJump.Update(ServiceWindow(s), WM_DIALOG_JUMP_CONTEXT, s.appPrefs.dialog_jump_bar);
     SendDialogJumpContext(s);
@@ -433,6 +439,8 @@ bool ShowGlobalSearchWithQuery(AppState& s, const std::wstring& query) {
 void ShutdownGlobalSearch(AppState& s) {
     s.globalSearchHotkey.Reset();
     s.core.doubleCtrl.Stop();
+    s.core.globalSpacePreview.Stop();
+    s.core.externalDesktopPreview.reset();
     s.core.dialogJump.Stop();
     s.core.userDialogAuto.Stop();
     s.globalSearchWindow.Shutdown();

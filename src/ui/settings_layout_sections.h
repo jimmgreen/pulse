@@ -792,10 +792,12 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         l.uil_tray_card=row(seg_h,true); fitted_segments(l.uil_tray_card,l.uil_tray,{I::UilSegTrayAlways,I::UilSegTrayOnUse});
         l.uil_details_card=row(seg_h,true); fitted_segments(l.uil_details_card,l.uil_details,{I::UilSegRight,I::UilSegBottom});
         l.uil_ext_card=row(seg_h,true); fitted_segments(l.uil_ext_card,l.uil_ext,{I::UilSegRight,I::UilSegBottom});
+        l.uil_cards_card=row(seg_h,true); fitted_segments(l.uil_cards_card,l.uil_cards,{I::LayoutSegOff,I::SetupOn});
         l.uil_toggle_row[0]=row(64);        // 标签页
         l.uil_tablayout_card=row(seg_h,true); fitted_segments(l.uil_tablayout_card,l.uil_tablayout,{I::UilTabList,I::TabLayoutScroll,I::UilTabGrid,I::UilTabFit});
         l.uil_tabrows_card=row(seg_h,true); fitted_segments(l.uil_tabrows_card,l.uil_tabrows,{I::TabRowsTwo,I::TabRowsThree,I::TabRowsFour});
         l.uil_seg_card[2]=row(seg_h); fitted_segments(l.uil_seg_card[2],l.uil_seg[2],{I::LayoutSegOwnRow,I::LayoutSegInTitle});
+        l.uil_addr_title_card=row(seg_h,true); fitted_segments(l.uil_addr_title_card,l.uil_addr_title,{I::LayoutSegOff,I::SetupOn});
         l.uil_seg_card[1]=row(seg_h); fitted_segments(l.uil_seg_card[1],l.uil_seg[1],{I::LayoutSegFullCommands,I::LayoutSegInlineCommands,I::LayoutSegCollapsed});
         l.uil_cmd_card=row(seg_h,true); fitted_segments(l.uil_cmd_card,l.uil_cmd,{I::LayoutSegTop,I::UilSegBottom});
         l.uil_labels_card=row(seg_h,true); fitted_segments(l.uil_labels_card,l.uil_labels,{I::UilSegShowText,I::UilSegIconOnly});
@@ -1441,7 +1443,9 @@ inline int HitTestSettingsStore(const SettingsLayout& l, const WindowViewModel& 
             return static_cast<int>(PackAction::StoreDetailInstall);
         if (ContainsPt(d.enable, x, y) || ContainsPt(d.enable_label, x, y)) return static_cast<int>(PackAction::StoreDetailEnable);
         if (ContainsPt(d.more, x, y)) return static_cast<int>(PackAction::StoreDetailMore);
-        for (int i = 0; i < d.tab_count && i < 4; ++i)
+        // Every tab the layout placed (设置, 右键菜单, the plugin's own tabs, 概览, 关于), not the
+        // first four: with a plugin tab such as 支持格式, 关于 is the fifth.
+        for (int i = 0; i < d.tab_count && i < SettingsLayout::DetailHeader::kMaxTabs; ++i)
             if (ContainsPt(d.tabs[i], x, y)) return d.tab_actions[i];
         if (ContainsPt(d.fact_source, x, y) || ContainsPt(d.about_source, x, y))
             return static_cast<int>(PackAction::SzSource);
@@ -1485,23 +1489,50 @@ inline int HitTestSettingsStore(const SettingsLayout& l, const WindowViewModel& 
     if (store_text::CanInstallFromFile(view) && ContainsPt(l.store_install_file,x,y)) return static_cast<int>(PackAction::StoreInstallFromFile);
     for(int i=0;i<5;++i) if(ContainsPt(l.store_chips[i],x,y)) return static_cast<int>(PackAction::StoreChipBase)+i;
     if(ContainsPt(l.store_failed_sources,x,y)) return static_cast<int>(PackAction::StoreSources);
-    for (const auto& gq : l.store_generic_quick) {
-        if (gq.quick_index < 0 || static_cast<size_t>(gq.quick_index) >= view.quick_cards.size()) continue;
-        if (gq.item_index < 0 || static_cast<size_t>(gq.item_index) >= view.items.size() || gq.item_index >= 10000) continue;
-        const auto& qc = view.quick_cards[static_cast<size_t>(gq.quick_index)];
-        const auto& item = view.items[static_cast<size_t>(gq.item_index)];
-        if (qc.available) {
-            for (const auto& ctrl : gq.controls) {
-                if (!ctrl.disabled && ContainsPt(ctrl.bounds, x, y)) return ctrl.action;
+    // A plugin's full-width card (quick settings or showcase), in its list or as the 精选 slide.
+    const auto hit_plugin_cards = [&](float px, float py) -> int {
+        for (const auto& gq : l.store_generic_quick) {
+            if (gq.quick_index < 0 || static_cast<size_t>(gq.quick_index) >= view.quick_cards.size()) continue;
+            if (gq.item_index < 0 || static_cast<size_t>(gq.item_index) >= view.items.size() || gq.item_index >= 10000) continue;
+            const auto& qc = view.quick_cards[static_cast<size_t>(gq.quick_index)];
+            const auto& item = view.items[static_cast<size_t>(gq.item_index)];
+            if (qc.available) {
+                for (const auto& ctrl : gq.controls) {
+                    if (!ctrl.disabled && ContainsPt(ctrl.bounds, px, py)) return ctrl.action;
+                }
             }
+            if (item.action_enabled && !item.button_label.empty() && ContainsPt(gq.card.button, px, py))
+                return static_cast<int>(PackAction::StoreItemBase) + gq.item_index;
+            if (store_view::HasSettings(view, item) && ContainsPt(gq.card.settings, px, py))
+                return static_cast<int>(PackAction::StoreItemSettingsBase) + gq.item_index;
+            if (py < gq.section.top && ContainsPt(gq.card.bounds, px, py))
+                return static_cast<int>(PackAction::StoreItemDetailBase) + gq.item_index;
         }
-        if (item.action_enabled && !item.button_label.empty() && ContainsPt(gq.card.button, x, y))
-            return static_cast<int>(PackAction::StoreItemBase) + gq.item_index;
-        if (store_view::HasSettings(view, item) && ContainsPt(gq.card.settings, x, y))
-            return static_cast<int>(PackAction::StoreItemSettingsBase) + gq.item_index;
-        if (y < gq.section.top && ContainsPt(gq.card.bounds, x, y))
-            return static_cast<int>(PackAction::StoreItemDetailBase) + gq.item_index;
+        for (const auto& sc : l.store_showcases) {
+            if (sc.item_index < 0 || static_cast<size_t>(sc.item_index) >= view.items.size() || sc.item_index >= 10000) continue;
+            const auto& item = view.items[static_cast<size_t>(sc.item_index)];
+            if (ContainsPt(sc.card.button, px, py))  // greyed (not for this Pulse): no click, as on a grid card
+                return item.action_enabled && !item.button_label.empty() ? static_cast<int>(PackAction::StoreItemBase) + sc.item_index : -1;
+            if (store_view::HasSettings(view, item) && ContainsPt(sc.card.settings, px, py))
+                return static_cast<int>(PackAction::StoreItemSettingsBase) + sc.item_index;
+            if (ContainsPt(sc.card.bounds, px, py))
+                return static_cast<int>(PackAction::StoreItemDetailBase) + sc.item_index;
+        }
+        return -1;
+    };
+    if (l.store_featured.on && ContainsPt(l.store_featured.bounds, x, y)) {
+        const auto& f = l.store_featured;
+        using P = PackAction;
+        if (ContainsPt(f.prev, x, y)) return static_cast<int>(P::StoreFeaturedPrev);
+        if (ContainsPt(f.next, x, y)) return static_cast<int>(P::StoreFeaturedNext);
+        for (size_t i = 0; i < f.dots.size(); ++i)
+            if (ContainsPt(f.dots[i], x, y)) return static_cast<int>(P::StoreFeaturedDotBase) + static_cast<int>(i);
+        // The slide's own card acts as it does in its list; the rest of the banner is no click
+        // of its own, only a place where the pointer holds the banner.
+        const int card = hit_plugin_cards(x, y);
+        return card >= 0 ? card : static_cast<int>(P::StoreFeaturedCard);
     }
+    if (const int card = hit_plugin_cards(x, y); card >= 0) return card;
     for(const auto& c:l.store_packs) {
         const auto info=store_view::Pack(vm,c.pack);
         if(info.action_enabled && ContainsPt(c.button,x,y)) return static_cast<int>(info.action);

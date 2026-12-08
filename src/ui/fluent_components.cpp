@@ -349,6 +349,24 @@ bool Painter::BeginFrame(const Theme& theme, bool high_contrast) {
     return true;
 }
 
+void Painter::SetGlassRowTheme(const Theme& row_theme, float veil_alpha) noexcept {
+    if (!dc_ || high_contrast_) return;
+    theme_ = &row_theme;
+    dark_ = 0.2126f * row_theme.bg.r + 0.7152f * row_theme.bg.g + 0.0722f * row_theme.bg.b < 0.5f;
+    glass_veil_alpha_ = veil_alpha;
+    UpdateBrush(BrushId::Text, row_theme.text);
+    UpdateBrush(BrushId::TextSecondary, row_theme.text_secondary);
+    UpdateBrush(BrushId::TextDisabled, row_theme.text_disabled);
+    UpdateBrush(BrushId::Hover, row_theme.fill_hover);
+    UpdateBrush(BrushId::Pressed, row_theme.fill_pressed);
+    UpdateBrush(BrushId::Selected, row_theme.fill_selected);
+    UpdateBrush(BrushId::Input, row_theme.fill_input);
+    UpdateBrush(BrushId::InputHover, row_theme.fill_input_hover);
+    UpdateBrush(BrushId::StrokeCard, row_theme.stroke_card);
+    UpdateBrush(BrushId::Divider, row_theme.stroke_divider);
+    UpdateBrush(BrushId::Scrollbar, row_theme.scrollbar_thumb);
+}
+
 void Painter::EnsureTextFormats() {
     if (!compositor_ || !compositor_->DwriteFactory() ||
         (body_format_.get() && caption_format_.get() &&
@@ -554,12 +572,20 @@ void Painter::DrawGlassTextShadow(std::wstring_view text, const D2D1_RECT_F& sna
     const float width = snapped.right - snapped.left;
     const float height = snapped.bottom - snapped.top;
     if (width <= 0.0f || height <= 0.0f) return;
-    IDWriteTextLayout* layout = GetTextLayout(compositor_, format, text, width, height, alignment);
-    if (!layout) return;
     D2D1_COLOR_F sh = prot.color;
     sh.a *= Clamp01(ink_color.a);
     if (sh.a < 0.015f) return;
-    dc_->DrawTextLayout(D2D1::Point2F(snapped.left, snapped.top + Px(prot.offset_y_dip)),
+    const float dy = GlassShadowOffsetPx(prot.offset_y_dip, scale_);
+    const D2D1_RECT_F shadow_snapped = D2D1::RectF(
+        snapped.left, snapped.top + dy, snapped.right, snapped.bottom + dy);
+    if (!high_contrast_ && dc_ == compositor_->Dc() &&
+        compositor_->DrawLumaText(text, format, shadow_snapped, sh,
+                                  D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f), alignment)) {
+        return;
+    }
+    IDWriteTextLayout* layout = GetTextLayout(compositor_, format, text, width, height, alignment);
+    if (!layout) return;
+    dc_->DrawTextLayout(D2D1::Point2F(shadow_snapped.left, shadow_snapped.top),
                         layout, ScratchBrush(sh), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
@@ -1284,14 +1310,19 @@ void Painter::DrawTextFieldFrame(const D2D1_RECT_F& bounds, const ControlState& 
 
     const float radius = ControlCorner(bounds);
     if (GlassMode()) {
+        // A frosted input plate a step more solid than the glass cards, so the
+        // field reads as the place to type instead of a see-through outline.
+        const float plate = !state.enabled ? 0.0f : state.focused ? 2.0f : state.hovered ? 1.0f : 0.0f;
+        const D2D1_COLOR_F frosted = dark_ ? RgbaF(0x0E1117, 0.40f + 0.08f * plate)
+                                           : RgbaF(0xFFFFFF, 0.70f + 0.08f * plate);
         const D2D1_COLOR_F fill = edit_layer_fill ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f) : hosted_edit
             ? (dark_ ? RgbaF(0x131822, 0.88f) : RgbaF(0xF6F8FC, 0.92f))
-            : TextFieldFillColor(*theme_, state, dark_, false, false);
+            : frosted;
         if (edit_layer_fill) *edit_layer_fill = fill;
-        const D2D1_COLOR_F border = state.focused
-            ? WithAlpha(theme_->accent, 0.76f)
-            : (dark_ ? RgbaF(0xFFFFFF, state.enabled ? 0.18f : 0.09f)
-                     : RgbaF(0x0B1018, state.enabled ? 0.14f : 0.08f));
+        // Focus is the accent bar below, as on solid surfaces; a full accent
+        // outline around a translucent plate looked like a thin wire box.
+        const D2D1_COLOR_F border = dark_ ? RgbaF(0xFFFFFF, !state.enabled ? 0.09f : state.focused ? 0.22f : 0.16f)
+                                          : RgbaF(0x0B1018, !state.enabled ? 0.08f : state.focused ? 0.16f : 0.12f);
         if (fill.a > 0.0f) FillRoundedRect(bounds, radius, fill);
         StrokeRoundedRect(bounds, radius, border, std::max(1.0f, std::round(scale_)));
         if (state.enabled) {
@@ -1418,10 +1449,8 @@ void Painter::DrawTextField(const TextFieldSpec& spec) {
         const D2D1_COLOR_F luma_bg = BlendOver(
             TextFieldFillColor(*theme_, spec.state, dark_, high_contrast_,
                                spec.hosted_edit), theme_->bg);
-        if (GlassMode() && dc_ && BodyFormat() && !draw_str.empty()) {
-            const D2D1_RECT_F snapped = typography::SnapVerticalBounds(content);
-            DrawGlassTextShadow(draw_str, snapped, BodyFormat(), DWRITE_TEXT_ALIGNMENT_LEADING, draw_ink);
-        }
+        // No glass text halo here: the field's frosted plate gives the contrast,
+        // and the halo made the hint look smudged and bold.
         DrawText(draw_str, content, BodyFormat(), draw_ink, HorizontalAlignment::Left, luma_bg);
     }
 
@@ -1638,7 +1667,7 @@ void Painter::DrawTitleBarButton(const D2D1_RECT_F& bounds, TitleBarButtonRole r
                 foreground = theme_->accent_text;
             } else {
                 // As the main title bar's close (ui_renderer.cpp).
-                fill = state.pressed ? theme_->danger_hover : theme_->danger;
+                fill = CaptionCloseFill(theme_->danger, theme_->danger_hover, state.pressed);
                 foreground = HexColor(0xFFFFFF);
             }
         } else {
@@ -2402,9 +2431,9 @@ void Painter::DrawProgressBar(const ProgressSpec& spec) {
     const float y = (spec.bounds.top + spec.bounds.bottom - height) * 0.5f;
     const auto track = D2D1::RectF(spec.bounds.left, y, spec.bounds.right, y + height);
     const D2D1_COLOR_F bar_color = spec.error
-                                       ? (dark_ ? HexColor(0xFF99A4) : HexColor(0xC42B1C))
+                                       ? DangerInk(dark_)
                                    : spec.paused
-                                       ? (dark_ ? HexColor(0xFCE100) : HexColor(0x9D5D00))
+                                       ? WarningInk(dark_)
                                        : theme_->accent;
     if (spec.indeterminate && !high_contrast_) {
         const float cycle_ms = motion::ProgressLongBar.delay_ms +
@@ -3118,8 +3147,11 @@ void Painter::DrawBadge(const BadgeSpec& spec) {
             foreground = theme_->warning;
             break;
         case BadgeKind::Danger:
-            background = dark_ ? HexColor(0x4A1F24) : HexColor(0xFDE7E9);
-            foreground = dark_ ? HexColor(0xFF99A4) : HexColor(0xC42B1C);
+            // A theme pack's danger gets the wash Success / Warning use.
+            foreground = DangerInk(dark_);
+            background = ThemePackSets("danger", dark_)
+                ? MultiplyAlpha(foreground, dark_ ? 0.20f : 0.14f)
+                : (dark_ ? HexColor(0x4A1F24) : HexColor(0xFDE7E9));
             break;
         case BadgeKind::Keycap:
             background = dark_ ? Rgba(0x000000, 80) : Rgba(0xFFFFFF, 190);
@@ -3602,10 +3634,18 @@ void Painter::DrawCapacityBar(const D2D1_RECT_F& track, float capacity, D2D1_COL
     case CapacityLevel::Warning:
         from = dark_ ? HexColor(0xF2C068) : HexColor(0xE2A04A);
         to = dark_ ? HexColor(0xE0A03A) : HexColor(0xC8811A);
+        if (ThemePackSets("warning", dark_)) {  // the pack's warning, lit as Pulse's
+            to = WarningInk(dark_);
+            from = mix(to, white, dark_ ? 0.22f : 0.26f);
+        }
         break;
     case CapacityLevel::Critical:
         from = dark_ ? HexColor(0xFF8A73) : HexColor(0xE5604C);
         to = dark_ ? HexColor(0xE5533F) : HexColor(0xC42B1C);
+        if (ThemePackSets("danger", dark_)) {
+            to = DangerInk(dark_);
+            from = mix(to, white, dark_ ? 0.22f : 0.26f);
+        }
         break;
     case CapacityLevel::Normal:
     default:
@@ -4015,7 +4055,7 @@ InfoTone MakeInfoTone(const Theme& theme, InfoBarKind kind, bool dark, bool high
             ? InfoMix(glyph, HexColor(0x000000), 0.23f) : glyph;
         break;
     case InfoBarKind::Error:
-        glyph = action = dark ? HexColor(0xFF8F86) : HexColor(0xC42B1C);
+        glyph = action = DangerInk(dark, HexColor(0xFF8F86));
         break;
     case InfoBarKind::Neutral: {
         // A quiet disc: the secondary text tone, eased into the backdrop.
@@ -4037,16 +4077,27 @@ InfoTone MakeInfoTone(const Theme& theme, InfoBarKind kind, bool dark, bool high
 }
 }  // namespace
 
+constexpr float kInfoLead = 12.0f, kInfoGlyph = 16.0f, kInfoGap = 8.0f, kInfoPadY = 8.0f;
+
 InfoBarLayout Painter::LayoutInfoBar(const InfoBarSpec& spec) const {
     InfoBarLayout out{};
     const auto& b = spec.bounds;
     const bool stacked = Height(b) >= Px(56.0f) && !spec.message.empty();
     out.two_line = stacked || (Height(b) >= Px(44.0f) && !spec.message.empty());
-    const float line_top = stacked ? b.top + Px(10.0f) : b.top + Px(6.0f);
-    const float line_mid = line_top + Px(10.0f);
-    const float lead = stacked ? Px(14.0f) : Px(12.0f);
-    out.glyph = D2D1::RectF(b.left + lead, line_mid - Px(8.0f), b.left + lead + Px(16.0f), line_mid + Px(8.0f));
-    const float text_left = out.glyph.right + (stacked ? Px(10.0f) : Px(8.0f));
+    // Two lines in a strip: title and message form one block centred in the
+    // bar, with the icon centred on that block and the buttons on the bar's
+    // middle. Tying icon and buttons to the title line left the left side
+    // hanging and the message running under the buttons.
+    const bool block = out.two_line && !stacked;
+    const float line_top = stacked ? b.top + Px(10.0f)
+        : block ? b.top + (std::max)(Px(4.0f), (Height(b) - Px(40.0f)) * 0.5f) : b.top + Px(6.0f);
+    const float line_mid = block ? (b.top + b.bottom) * 0.5f : line_top + Px(10.0f);
+    // One icon size and inset for every strip (and InfoNote) so bars of
+    // different heights line up; only the roomier stacked card pads more.
+    const float lead = stacked ? Px(14.0f) : Px(kInfoLead);
+    out.glyph = D2D1::RectF(b.left + lead, line_mid - Px(kInfoGlyph) * 0.5f,
+                            b.left + lead + Px(kInfoGlyph), line_mid + Px(kInfoGlyph) * 0.5f);
+    const float text_left = out.glyph.right + (stacked ? Px(10.0f) : Px(kInfoGap));
     float right = b.right - Px(4.0f) - Px(spec.trailing_width);
     if (spec.show_close) {
         const float close_right = b.right - Px(spec.close_inset + 2.0f);
@@ -4067,8 +4118,8 @@ InfoBarLayout Painter::LayoutInfoBar(const InfoBarSpec& spec) const {
     if (stacked) {
         out.message = D2D1::RectF(text_left, b.top + Px(32.0f), (std::max)(text_left, b.right - Px(12.0f) - Px(spec.trailing_width)), b.bottom - Px(4.0f));
     } else if (out.two_line) {
-        // The second line runs under the buttons, to the edge of the bar.
-        out.message = D2D1::RectF(text_left, line_top + Px(20.0f), b.right - Px(12.0f), line_top + Px(40.0f));
+        // Both lines end before the buttons, which sit centred beside them.
+        out.message = D2D1::RectF(text_left, line_top + Px(20.0f), right, line_top + Px(40.0f));
     } else {
         const float x = spec.title.empty() ? text_left : out.title.right + Px(10.0f);
         out.message = D2D1::RectF((std::min)(x, right), line_top, right, line_top + Px(20.0f));
@@ -4083,6 +4134,58 @@ float Painter::InfoBarStripHeight(const InfoBarSpec& spec, float width) const {
     const InfoBarLayout one = LayoutInfoBar(probe);
     const float need = MeasureTextWidth(compositor_, NavFormat(), spec.message);
     return one.message.right - one.message.left + Px(0.5f) >= need ? Px(32.0f) : Px(50.0f);
+}
+
+float Painter::InfoNoteHeight(std::wstring_view text, float width, float trailing) const {
+    const float text_w = (std::max)(1.0f, width - Px(kInfoLead + kInfoGlyph + kInfoGap + kInfoLead + trailing));
+    return (std::max)(Px(32.0f), MeasureWrappedCaptionHeight(text, text_w) + Px(kInfoPadY) * 2.0f);
+}
+
+void Painter::DrawInfoNote(const InfoNoteSpec& spec) {
+    const auto& b = spec.bounds;
+    if (!theme_ || !dc_ || spec.opacity <= 0.0f || Width(b) <= Px(kInfoLead * 2 + kInfoGlyph) || Height(b) <= 0.0f) return;
+    const bool faded = spec.opacity < 0.999f;
+    if (faded) {
+        dc_->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                              D2D1::IdentityMatrix(), spec.opacity), nullptr);
+    }
+    const D2D1_COLOR_F backdrop = spec.backdrop.a > 0.0f ? spec.backdrop : theme_->bg;
+    const InfoTone tone = MakeInfoTone(*theme_, spec.kind, dark_, high_contrast_, backdrop);
+    const float radius = Px(6.0f);
+    FillRoundedRect(b, radius, tone.fill);
+    StrokeRoundedRect(D2D1::RectF(b.left + 0.5f, b.top + 0.5f, b.right - 0.5f, b.bottom - 0.5f), radius - 0.5f, tone.edge);
+    const float text_left = b.left + Px(kInfoLead + kInfoGlyph + kInfoGap);
+    const float text_right = (std::max)(text_left + 1.0f, b.right - Px(kInfoLead + spec.trailing));
+    const float text_w = text_right - text_left;
+    // The text block sits centred in the note; the disc follows its first line.
+    const float line_h = MeasureWrappedCaptionHeight(L"Ag", Px(400.0f));
+    const float text_h = spec.single_line ? line_h : MeasureWrappedCaptionHeight(spec.text, text_w);
+    const float avail = Height(b) - Px(kInfoPadY) * 2.0f;
+    const float top = b.top + Px(kInfoPadY) + (std::max)(0.0f, (avail - text_h) * 0.5f);
+    const float first_mid = text_h > line_h * 1.5f ? top + line_h * 0.5f : (b.top + b.bottom) * 0.5f;
+    DrawStatusGlyph(spec.kind, D2D1::RectF(b.left + Px(kInfoLead), first_mid - Px(kInfoGlyph) * 0.5f,
+                                           b.left + Px(kInfoLead + kInfoGlyph), first_mid + Px(kInfoGlyph) * 0.5f), backdrop);
+    dc_->PushAxisAlignedClip(D2D1::RectF(text_left, b.top + 1.0f, text_right, b.bottom - 1.0f), D2D1_ANTIALIAS_MODE_ALIASED);
+    if (!spec.single_line) {
+        DrawWrappedCaption(spec.text, D2D1::Point2F(text_left, top), text_w, theme_->text);
+    } else {
+        ComPtr<IDWriteTextLayout> layout;
+        if (compositor_ && compositor_->DwriteFactory() && SUCCEEDED(compositor_->DwriteFactory()->CreateTextLayout(
+                spec.text.data(), static_cast<UINT32>(spec.text.size()), CaptionFormat(), text_w, line_h, &layout))) {
+            layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            ComPtr<IDWriteInlineObject> ellipsis;
+            if (SUCCEEDED(compositor_->DwriteFactory()->CreateEllipsisTrimmingSign(layout.get(), &ellipsis))) {
+                const DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+                layout->SetTrimming(&trimming, ellipsis.get());
+            }
+            DrawLayoutText(compositor_, dc_, high_contrast_, D2D1::Point2F(text_left, top), layout.get(),
+                           ScratchBrush(theme_->text));
+        }
+    }
+    dc_->PopAxisAlignedClip();
+    if (faded) dc_->PopLayer();
 }
 
 D2D1_COLOR_F Painter::StatusToneColor(InfoBarKind kind) const {

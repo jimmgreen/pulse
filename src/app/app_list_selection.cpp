@@ -134,8 +134,7 @@ void StopMarqueeAutoScroll(AppState& s) {
 
 // Requests the next frame: on the display clock when the pump runs.
 void RequestMarqueeFrame(AppState& s) {
-    if (s.framePump.Running()) s.framePump.Arm();
-    else if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
+    RequestInteractiveDragFrame(s, false);
 }
 } // namespace
 

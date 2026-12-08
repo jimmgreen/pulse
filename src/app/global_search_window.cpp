@@ -1,6 +1,9 @@
 #include "../ui/local_menu_glass_link.h"
 #include "global_search_window.h"
+#include "global_search_drag.h"
 #include "../ui/dialog_glass_link.h"
+#include "../ui/drag_drop.h"
+#include "../ui/glass_adaptive_ink.h"
 #include "global_search_foreground_policy.h"
 #include "global_search_monitor.h"
 #include "global_search_activation.h"
@@ -157,7 +160,7 @@ struct GlobalSearchWindow::Impl {
     HFONT edit_font = nullptr;
     ComPtr<IDWriteTextFormat> edit_format;
     HBRUSH background = nullptr;
-    bool dark = true, content_mode = false, current_only = false, composing = false, busy = false, truncated = false, search_pinyin = true;
+    bool dark = true, content_mode = false, current_only = false, composing = false, busy = false, truncated = false, search_pinyin = true, rendering = false;
     float scale = 1, width = kDefaultWidth, height = kDefaultHeight;
     // Extra header height (DIP) when the interface font size makes the query
     // line taller than the default field; everything below moves down by it.
@@ -216,6 +219,13 @@ struct GlobalSearchWindow::Impl {
     size_t tray_offset = 0;
     D2D1_RECT_F tray_bounds{};
     bool row_drag_pending = false, row_dragging = false;
+    int row_drag_index = -1;
+    bool ole_dragging = false;
+    bool tray_drop_handled = false;
+    bool tray_drop_hover = false;
+    ui::WindowDropTarget* drop_target = nullptr;
+    bool drop_target_registered = false;
+    std::function<DWORD(const std::vector<std::wstring>&, DWORD, bool)> drag_launcher;
     POINT row_drag_start{};
     int timeline_first = -1, timeline_last = -1, timeline_anchor = -1;
     D2D1_RECT_F timeline_rect{};
@@ -262,6 +272,33 @@ struct GlobalSearchWindow::Impl {
     HWND material_owner = nullptr; // Hint only: never change this independent popup's Win32 owner.
     int sampled_ink = -1;
     bool glass_edit = false, system_glass_allowed = false;
+    ui::AdaptiveGlassInkField adaptive_ink;
+    bool adaptive_glass_active = false;
+    bool adaptive_hint_light = true;
+    bool adaptive_draw_enabled = true;
+    ui::Theme adaptive_base_theme{};
+    D2D1_COLOR_F active_container_fill{0.0f, 0.0f, 0.0f, 0.0f};
+    D2D1_COLOR_F glass_edit_ink{1.0f, 1.0f, 1.0f, 0.99f};
+    D2D1_COLOR_F side_scrim_fill{0.0f, 0.0f, 0.0f, 0.0f};
+    D2D1_COLOR_F footer_scrim_fill{0.0f, 0.0f, 0.0f, 0.0f};
+    D2D1_COLOR_F search_scrim_fill{0.0f, 0.0f, 0.0f, 0.0f};
+    struct ScopedAdaptiveSurface {
+        Impl& self;
+        bool prev_enabled;
+        D2D1_COLOR_F prev_fill;
+        ScopedAdaptiveSurface(Impl& s, bool en, D2D1_COLOR_F fill) noexcept
+            : self(s), prev_enabled(s.adaptive_draw_enabled), prev_fill(s.active_container_fill) {
+            self.adaptive_draw_enabled = en;
+            self.active_container_fill = fill;
+        }
+        ~ScopedAdaptiveSurface() noexcept {
+            self.adaptive_draw_enabled = prev_enabled;
+            self.active_container_fill = prev_fill;
+        }
+    };
+    static bool SameInkRgb(D2D1_COLOR_F a, D2D1_COLOR_F b) noexcept {
+        return std::fabs(a.r - b.r) < 0.025f && std::fabs(a.g - b.g) < 0.025f && std::fabs(a.b - b.b) < 0.025f;
+    }
     ui::ShellIconCache icons;
     ui::ThumbnailCache grid_thumbnails;
     ui::QuickPreviewWindow preview;
@@ -1657,13 +1694,16 @@ struct GlobalSearchWindow::Impl {
         }
         if (message == WM_CHAR && !self->composing && (wp == VK_RETURN || wp == VK_ESCAPE || wp == VK_TAB)) return 0;
         LRESULT result = 0;
-        if (ui::HandleChildEditMessage(self->compositor, self->edit_format.Get(), self->Theme().text,
+        if (ui::HandleChildEditMessage(self->compositor, self->edit_format.Get(), self->EditInkColor(),
             self->EditBackground(), self->background, window, message, wp, lp, result)) return result;
         return self->DefaultEdit(window, message, wp, lp);
     }
     LRESULT DefaultEdit(HWND window, UINT message, WPARAM wp, LPARAM lp) {
-        return ui::DefPresentedChildEditProc(compositor, edit_format.Get(), Theme().text,
+        return ui::DefPresentedChildEditProc(compositor, edit_format.Get(), EditInkColor(),
             EditBackground(), window, message, wp, lp);
+    }
+    D2D1_COLOR_F EditInkColor() const noexcept {
+        return adaptive_glass_active ? glass_edit_ink : Theme().text;
     }
     // The same active search field layout used beside the main address bar.
     D2D1_RECT_F FieldRect() const { return {kFieldLeft, kFieldTop, width - kFieldRight, kFieldTop + kFieldHeight + grow}; }
@@ -1708,7 +1748,7 @@ struct GlobalSearchWindow::Impl {
         MoveWindow(edit, Px(edit_left), Px(edit_top), Px(edit_width), Px(field_h), TRUE);
         SetWindowRgn(edit, nullptr, TRUE);
         if (edit_format)
-            ui::PresentChildEdit(compositor, edit_format.Get(), Theme().text, EditBackground(), edit);
+            ui::PresentChildEdit(compositor, edit_format.Get(), EditInkColor(), EditBackground(), edit);
         BuildLayout();
         ClampSelection(false); Invalidate();
     }
@@ -1744,7 +1784,25 @@ struct GlobalSearchWindow::Impl {
         target->DrawRoundedRectangle(D2D1::RoundedRect(inner, radius, radius), brush.Get(), stroke);
     }
     void CommandIcon(std::wstring_view glyph, D2D1_RECT_F rect, float size, D2D1_COLOR_F color) {
-        brush->SetColor(color);
+        if (adaptive_glass_active && adaptive_draw_enabled && !ui::IsHighContrast()) {
+            const auto res = adaptive_ink.ResolveText(
+                rect, {width, height}, ClassifyInkRole(color),
+                adaptive_base_theme.accent, adaptive_hint_light, active_container_fill);
+            if (res.need_halo) {
+                brush->SetColor(res.halo_color);
+                for (const auto [dx, dy] : {std::pair{-0.65f, -0.65f}, {0.65f, -0.65f}, {-0.65f, 0.65f}, {0.65f, 0.65f}}) {
+                    ui::command_icons::DrawGlyph(target.Get(), brush.Get(), glyph,
+                        {rect.left + dx, rect.top + dy, rect.right + dx, rect.bottom + dy}, size);
+                }
+            } else if (res.need_shadow) {
+                brush->SetColor(res.shadow_color);
+                ui::command_icons::DrawGlyph(target.Get(), brush.Get(), glyph,
+                    {rect.left, rect.top + res.shadow_offset_dip, rect.right, rect.bottom + res.shadow_offset_dip}, size);
+            }
+            brush->SetColor(res.color);
+        } else {
+            brush->SetColor(color);
+        }
         ui::command_icons::DrawGlyph(target.Get(), brush.Get(), glyph, rect, size);
     }
     void Label(const std::wstring& text, D2D1_RECT_F rect, float size, UINT32 color, bool bold = false, const wchar_t* face = L"Segoe UI", bool highlight = false, DWRITE_TEXT_ALIGNMENT alignment = DWRITE_TEXT_ALIGNMENT_LEADING) {
@@ -1775,11 +1833,64 @@ struct GlobalSearchWindow::Impl {
         DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
         ComPtr<IDWriteInlineObject> ellipsis;
         if (SUCCEEDED(write_factory->CreateEllipsisTrimmingSign(format.Get(), &ellipsis))) format->SetTrimming(&trim, ellipsis.Get());
-        brush->SetColor(color);
+
+        const bool use_adaptive = adaptive_glass_active && adaptive_draw_enabled && !ui::IsHighContrast();
+        const bool want_layout = (highlight && !query.empty()) || use_adaptive || (!icon_face && target.Get() == compositor.Dc());
         ComPtr<IDWriteTextLayout> layout;
-        if (highlight && !query.empty() && SUCCEEDED(write_factory->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format.Get(),
-            std::max(0.0f, rect.right - rect.left), std::max(0.0f, rect.bottom - rect.top), &layout))) {
+        if (want_layout) {
+            write_factory->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format.Get(),
+                std::max(0.0f, rect.right - rect.left), std::max(0.0f, rect.bottom - rect.top), &layout);
+        }
+
+        D2D1_COLOR_F effective_color = color;
+        ui::AdaptiveInkResult adaptive_res{};
+        bool drew_adaptive = false;
+        if (use_adaptive) {
+            float span_w = rect.right - rect.left;
+            if (layout) {
+                DWRITE_TEXT_METRICS tm{};
+                if (SUCCEEDED(layout->GetMetrics(&tm))) span_w = tm.widthIncludingTrailingWhitespace;
+            }
+            const D2D1_RECT_F ink_rc = ui::AdaptiveGlassInkField::ClampToInkFootprint(rect, span_w, alignment);
+            adaptive_res = adaptive_ink.ResolveText(
+                ink_rc, {width, height}, ClassifyInkRole(color),
+                adaptive_base_theme.accent, adaptive_hint_light, active_container_fill);
+            effective_color = adaptive_res.color;
+            if (color.a < 0.62f) {
+                effective_color.a = std::max(0.64f, effective_color.a * 0.80f);
+            }
+            drew_adaptive = true;
+        }
+
+        auto draw_text_pass = [&](float dx, float dy, D2D1_COLOR_F pass_color) {
+            brush->SetColor(pass_color);
+            if (layout) {
+                if (!icon_face && target.Get() == compositor.Dc())
+                    compositor.DrawTextLayout({rect.left + dx, rect.top + dy}, layout.Get(), brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                else
+                    target->DrawTextLayout({rect.left + dx, rect.top + dy}, layout.Get(), brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            } else {
+                const D2D1_RECT_F shifted{rect.left + dx, rect.top + dy, rect.right + dx, rect.bottom + dy};
+                target->DrawTextW(text.data(), static_cast<UINT32>(text.size()), format.Get(), shifted, brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        };
+
+        if (drew_adaptive) {
+            if (adaptive_res.need_halo) {
+                for (const auto [dx, dy] : {std::pair{-0.7f, -0.7f}, {0.7f, -0.7f}, {-0.7f, 0.7f}, {0.7f, 0.7f}}) {
+                    draw_text_pass(dx, dy, adaptive_res.halo_color);
+                }
+            } else if (adaptive_res.need_shadow) {
+                draw_text_pass(0.0f, adaptive_res.shadow_offset_dip, adaptive_res.shadow_color);
+            }
+        }
+
+        brush->SetColor(effective_color);
+        if (highlight && !query.empty() && layout) {
             ComPtr<ID2D1SolidColorBrush> accent;
+            const bool hl_light = drew_adaptive ? adaptive_res.light_ink : (sampled_ink > 0 || (sampled_ink < 0 && dark));
+            const auto hl_mark = ui::GlassAccentInk(adaptive_base_theme.accent, hl_light, drew_adaptive ? (hl_light ? 0.10f : 0.70f) : -1.0f);
+            const auto hl_theme = ui::IsHighContrast() ? ui::MakeHighContrastTheme() : ui::MakeTheme(hl_light, adaptive_base_theme.accent);
             if (!content_mode) {
                 const auto matches = FilenameHighlightRanges(text);
                 if (ui::IsHighContrast()) {
@@ -1790,12 +1901,12 @@ struct GlobalSearchWindow::Impl {
                 } else if (target.Get() == compositor.Dc()) {
                     // This surface uses DIPs; the target applies the monitor DPI.
                     ui::DrawNameHighlightBackground(&compositor, layout.Get(), {rect.left, rect.top},
-                        rect, matches, Theme(), 1.0f);
-                } else if (SUCCEEDED(target->CreateSolidColorBrush(MarkColor(), &accent))) {
+                        rect, matches, hl_theme, 1.0f);
+                } else if (SUCCEEDED(target->CreateSolidColorBrush(drew_adaptive ? hl_mark : MarkColor(), &accent))) {
                     for (const auto& match : matches)
                         layout->SetDrawingEffect(accent.Get(), {match.start, match.length});
                 }
-            } else if (SUCCEEDED(target->CreateSolidColorBrush(MarkColor(), &accent))) {
+            } else if (SUCCEEDED(target->CreateSolidColorBrush(drew_adaptive ? hl_mark : MarkColor(), &accent))) {
                 // Every word of the query is marked where it occurs.
                 size_t begin = 0;
                 while ((begin = query.find_first_not_of(L" \t", begin)) != std::wstring::npos) {
@@ -1814,16 +1925,8 @@ struct GlobalSearchWindow::Impl {
                     }
                 }
             }
-            if (!icon_face && target.Get() == compositor.Dc())
-                compositor.DrawTextLayout({rect.left, rect.top}, layout.Get(), brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            else
-                target->DrawTextLayout({rect.left, rect.top}, layout.Get(), brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-        } else if (!icon_face && target.Get() == compositor.Dc() && SUCCEEDED(write_factory->CreateTextLayout(text.data(),
-            static_cast<UINT32>(text.size()), format.Get(), std::max(0.0f, rect.right - rect.left),
-            std::max(0.0f, rect.bottom - rect.top), &layout))) {
-            // Same LumaText glyphs as the main window; icon glyphs stay DirectWrite.
-            compositor.DrawTextLayout({rect.left, rect.top}, layout.Get(), brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-        } else target->DrawTextW(text.data(), static_cast<UINT32>(text.size()), format.Get(), rect, brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+        draw_text_pass(0.0f, 0.0f, effective_color);
     }
     D2D1_COLOR_F MarkColor() const {
         const auto accent = Theme().accent;
@@ -1878,7 +1981,16 @@ struct GlobalSearchWindow::Impl {
     float Keycap(const std::wstring& text, float right, float mid, D2D1_COLOR_F color, D2D1_COLOR_F fill) {
         const float w = std::max(22.0f, TextWidth(text, 11) + 12);
         const D2D1_RECT_F rect{right - w, mid - 10, right, mid + 10};
-        FillC(rect, fill, 4);
+        D2D1_COLOR_F key_fill = fill;
+        if (adaptive_glass_active && !ui::IsHighContrast()) {
+            const auto ks = adaptive_ink.ResolveSurface(rect, {width, height}, adaptive_hint_light, 0.16f, 0.44f, 5.0f);
+            key_fill = ks.veil_color;
+            FillC(rect, key_fill, 4);
+            StrokeC(rect, ks.stroke_color, 4, 0.75f);
+        } else {
+            FillC(rect, key_fill, 4);
+        }
+        ScopedAdaptiveSurface guard(*this, adaptive_draw_enabled, key_fill);
         const bool symbols = std::any_of(text.begin(), text.end(), [](wchar_t c) { return c >= 0x2190 && c <= 0x21ff; });
         LabelC(text, rect, symbols ? 11.5f : 11, color, false, symbols ? L"Segoe UI Symbol" : L"Segoe UI", false, DWRITE_TEXT_ALIGNMENT_CENTER);
         return rect.left;
@@ -2027,6 +2139,16 @@ struct GlobalSearchWindow::Impl {
     struct Palette {
         D2D1_COLOR_F text, muted, faint, line, hover, sel, sel_stroke, chip, key, accent, accent_text, mark;
     };
+    mutable Palette active_palette{};
+    ui::AdaptiveInkRole ClassifyInkRole(D2D1_COLOR_F c) const noexcept {
+        if (SameInkRgb(c, active_palette.accent_text) || SameInkRgb(c, active_palette.accent))
+            return ui::AdaptiveInkRole::Accent;
+        if (SameInkRgb(c, active_palette.faint))
+            return ui::AdaptiveInkRole::Faint;
+        if (SameInkRgb(c, active_palette.muted))
+            return ui::AdaptiveInkRole::Secondary;
+        return ui::AdaptiveInkRole::Primary;
+    }
     Palette MakePalette(const ui::Theme& theme) const {
         const bool dark_ink_surface = sampled_ink < 0 ? dark : sampled_ink != 0;
         Palette p{};
@@ -2073,21 +2195,50 @@ struct GlobalSearchWindow::Impl {
         else if (Hovered(HotSearchClear)) control.hover = ui::AddressSearchPart::Close;
         else if (Hovered(HotSearchField)) control.hover = ui::AddressSearchPart::Field;
         painter.SetScale(1);
-        const auto theme = Theme();
-        if (painter.BeginFrame(theme, ui::IsHighContrast())) {
-            painter.SetGlassMode(glass_edit);
-            ui::DrawAddressSearchControl(painter, compositor.Dc(), theme, field, layout, 1, control,
-                [&](float x, float y, float w, float h, const wchar_t* glyph, D2D1_COLOR_F color, float ratio) {
-                    CommandIcon(glyph, {x, y, x + w, y + h}, std::min(w, h) * ratio, color);
-                },
-                [&](const std::wstring& text, D2D1_RECT_F bounds, D2D1_COLOR_F color) { LabelC(text, bounds, 12, color); },
-                [&](const std::wstring& text) { return TextWidth(text, 12); });
+        auto field_theme = Theme();
+        D2D1_COLOR_F field_scrim{0.0f, 0.0f, 0.0f, 0.0f};
+        if (adaptive_glass_active && !ui::IsHighContrast()) {
+            const auto field_surf = adaptive_ink.ResolveSurface(field, {width, height}, adaptive_hint_light, 0.24f, 0.56f, 5.5f);
+            field_scrim = field_surf.veil_color;
+            search_scrim_fill = field_scrim;
+            FillC(field, field_scrim, 8.0f);
+            StrokeC(field, field_surf.stroke_color, 8.0f, 1.0f);
+            field_theme = ui::MakeTheme(field_surf.light_ink, accent_color);
+            glass_edit_ink = adaptive_ink.ResolveText(
+                layout.input, {width, height}, ui::AdaptiveInkRole::Primary,
+                adaptive_base_theme.accent, field_surf.light_ink, field_scrim).color;
+        } else {
+            search_scrim_fill = {};
+            glass_edit_ink = field_theme.text;
+        }
+        {
+            ScopedAdaptiveSurface field_guard(*this, adaptive_draw_enabled, field_scrim);
+            if (painter.BeginFrame(field_theme, ui::IsHighContrast())) {
+                painter.SetGlassMode(glass_edit);
+                ui::DrawAddressSearchControl(painter, compositor.Dc(), field_theme, field, layout, 1, control,
+                    [&](float x, float y, float w, float h, const wchar_t* glyph, D2D1_COLOR_F color, float ratio) {
+                        CommandIcon(glyph, {x, y, x + w, y + h}, std::min(w, h) * ratio, color);
+                    },
+                    [&](const std::wstring& text, D2D1_RECT_F bounds, D2D1_COLOR_F color) { LabelC(text, bounds, 12, color); },
+                    [&](const std::wstring& text) { return TextWidth(text, 12); });
+            }
         }
         // Esc
         const D2D1_RECT_F esc{width - 56, mid - 11, width - 20, mid + 11};
         AddHot(esc, HotEsc);
-        FillC(esc, Hovered(HotEsc) ? p.hover : p.key, 5);
-        LabelC(L"Esc", esc, 11, p.muted, false, L"Segoe UI", false, DWRITE_TEXT_ALIGNMENT_CENTER);
+        D2D1_COLOR_F esc_fill = p.key;
+        if (adaptive_glass_active && !ui::IsHighContrast()) {
+            const auto es = adaptive_ink.ResolveSurface(esc, {width, height}, adaptive_hint_light, 0.16f, 0.44f, 5.0f);
+            esc_fill = Hovered(HotEsc) ? WithAlpha(es.veil_color, std::min(0.68f, es.veil_color.a + 0.12f)) : es.veil_color;
+            FillC(esc, esc_fill, 5);
+            StrokeC(esc, es.stroke_color, 5, 0.75f);
+        } else {
+            FillC(esc, Hovered(HotEsc) ? p.hover : p.key, 5);
+        }
+        {
+            ScopedAdaptiveSurface esc_guard(*this, adaptive_draw_enabled, esc_fill);
+            LabelC(L"Esc", esc, 11, p.muted, false, L"Segoe UI", false, DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
         if (busy) {
             // Thin sweep under the header while providers work.
             const float t = static_cast<float>(ui::motion::NowMs() % 1100) / 1100.0f;
@@ -2098,8 +2249,35 @@ struct GlobalSearchWindow::Impl {
     }
     void DrawChip(D2D1_RECT_F rect, const std::wstring& text, bool on, bool hovered, bool enabled, UINT32 dot, const Palette& p,
                   const std::wstring& count = {}, bool dim = false) {
+        const float radius = (rect.bottom - rect.top) / 2;
+        if (adaptive_glass_active && !ui::IsHighContrast() && !on) {
+            const auto cs = adaptive_ink.ResolveSurface(rect, {width, height}, adaptive_hint_light, 0.16f, 0.44f, 5.0f);
+            float a = cs.veil_color.a;
+            if (!enabled || dim) a *= 0.65f;
+            else if (hovered) a = std::min(0.66f, a + 0.10f);
+            const D2D1_COLOR_F fill = WithAlpha(cs.veil_color, a);
+            FillC(rect, fill, radius);
+            StrokeC(rect, cs.stroke_color, radius, 0.75f);
+            ScopedAdaptiveSurface chip_guard(*this, true, fill);
+            float x = rect.left + 9;
+            D2D1_COLOR_F color = hovered ? p.text : p.muted;
+            if (!enabled) color = WithAlpha(p.faint, 0.55f);
+            else if (dim && !hovered) color = WithAlpha(p.faint, 0.55f);
+            if (dot) {
+                FillC({x, (rect.top + rect.bottom) / 2 - 4, x + 8, (rect.top + rect.bottom) / 2 + 4},
+                      WithAlpha(Color(dot), enabled && !dim ? 1.0f : 0.55f), 2);
+                x += 13;
+            }
+            LabelC(text, {x, rect.top, rect.right - 6, rect.bottom}, 12, color);
+            if (!count.empty()) {
+                const float cx = x + TextWidth(text, 12) + 5;
+                LabelC(count, {cx, rect.top, rect.right - 4, rect.bottom}, 11, WithAlpha(p.faint, dim ? 0.55f : 1.0f));
+            }
+            return;
+        }
         const D2D1_COLOR_F fill = on ? p.accent : hovered && enabled ? p.hover : p.chip;
-        FillC(rect, enabled && !dim ? fill : WithAlpha(fill, fill.a * 0.5f), (rect.bottom - rect.top) / 2);
+        FillC(rect, enabled && !dim ? fill : WithAlpha(fill, fill.a * 0.5f), radius);
+        ScopedAdaptiveSurface chip_guard(*this, !on && adaptive_draw_enabled, on ? D2D1_COLOR_F{} : fill);
         float x = rect.left + 9;
         D2D1_COLOR_F color = on ? D2D1::ColorF(1, 1, 1, 1) : hovered ? p.text : p.muted;
         if (!enabled) color = WithAlpha(p.faint, 0.6f);
@@ -2123,6 +2301,7 @@ struct GlobalSearchWindow::Impl {
         const float side = SideWidth();
         if (side <= 0) return;
         const float top = Header() + 1, bottom = ListBottom();
+        ScopedAdaptiveSurface side_guard(*this, adaptive_draw_enabled, side_scrim_fill);
         FillC({side, top, side + 1, bottom}, p.line);
         // The sidebar scrolls when its sections do not fit (short windows, many places).
         side_scroll = std::clamp(side_scroll, 0.0f, std::max(0.0f, side_content - (bottom - top)));
@@ -2282,7 +2461,8 @@ struct GlobalSearchWindow::Impl {
         LabelC(row.alias.empty() ? row.name : row.alias + L" \x00B7 " + row.name, {text_left, name_top, text_right, name_top + 20}, 14,
                text_ink, false, L"Segoe UI", !showing_recent);
         const float path_top = name_top + 20;
-        std::wstring parent = row.app ? Text(StringId::TypeApplication) : path::StripExtendedPathPrefix(ParentPath(row.path));
+        std::wstring parent = row.app ? Text(StringId::TypeApplication)
+            : ParentPath(app::NormalizeGlobalSearchDragPath(row.path));
         if (!row.recycle_path.empty()) parent = Text(StringId::RecycleBin) + L" · " + parent;
         float path_left = text_left;
         if (row.network) {
@@ -2449,12 +2629,29 @@ struct GlobalSearchWindow::Impl {
                 LabelC(token.label + L" \x00d7", {x + 8, y + 2, x + w - 5, y + 26}, 12, p.accent_text); x += w + 6;
             }
         }
-        FillC({r - segment, y, r, y + 28}, p.chip, 7);
-        for (int i = 0; i != 2; ++i) {
-            D2D1_RECT_F rect{r - segment + i * segment / 2 + 3, y + 3, r - segment + (i + 1) * segment / 2 - 3, y + 25};
-            AddHot(rect, HotView, i);
-            if ((grid_view ? 1 : 0) == i) FillC(rect, p.key, 5);
-            LabelC(Text(i ? StringId::GlobalSearchThumbnails : StringId::ViewList), rect, 12, p.muted, false, L"Segoe UI", false, DWRITE_TEXT_ALIGNMENT_CENTER);
+        const D2D1_RECT_F seg_rect{r - segment, y, r, y + 28};
+        if (adaptive_glass_active && !ui::IsHighContrast()) {
+            const auto ss = adaptive_ink.ResolveSurface(seg_rect, {width, height}, adaptive_hint_light, 0.16f, 0.44f, 5.0f);
+            FillC(seg_rect, ss.veil_color, 7);
+            StrokeC(seg_rect, ss.stroke_color, 7, 0.75f);
+            const D2D1_COLOR_F active_fill = WithAlpha(ss.veil_color, std::min(0.68f, ss.veil_color.a + 0.14f));
+            for (int i = 0; i != 2; ++i) {
+                D2D1_RECT_F rect{r - segment + i * segment / 2 + 3, y + 3, r - segment + (i + 1) * segment / 2 - 3, y + 25};
+                AddHot(rect, HotView, i);
+                const bool active_seg = (grid_view ? 1 : 0) == i;
+                if (active_seg) FillC(rect, active_fill, 5);
+                ScopedAdaptiveSurface seg_guard(*this, true, active_seg ? active_fill : ss.veil_color);
+                LabelC(Text(i ? StringId::GlobalSearchThumbnails : StringId::ViewList), rect, 12,
+                       active_seg ? p.text : p.muted, false, L"Segoe UI", false, DWRITE_TEXT_ALIGNMENT_CENTER);
+            }
+        } else {
+            FillC(seg_rect, p.chip, 7);
+            for (int i = 0; i != 2; ++i) {
+                D2D1_RECT_F rect{r - segment + i * segment / 2 + 3, y + 3, r - segment + (i + 1) * segment / 2 - 3, y + 25};
+                AddHot(rect, HotView, i);
+                if ((grid_view ? 1 : 0) == i) FillC(rect, p.key, 5);
+                LabelC(Text(i ? StringId::GlobalSearchThumbnails : StringId::ViewList), rect, 12, p.muted, false, L"Segoe UI", false, DWRITE_TEXT_ALIGNMENT_CENTER);
+            }
         }
         if (tile_size_slider.right > tile_size_slider.left) {
             AddHot(tile_size_slider, HotTileSize);
@@ -2507,21 +2704,133 @@ struct GlobalSearchWindow::Impl {
             const auto& row = rows[static_cast<size_t>(selected)];
             if (!row.path.empty() && !row.app && row.recycle_path.empty()) paths.push_back(row.path);
         }
-        if (paths.empty() || !OpenClipboard(hwnd)) return;
+        std::vector<std::wstring> clean_paths;
+        clean_paths.reserve(paths.size());
+        for (const auto& p : paths) {
+            auto norm = app::NormalizeGlobalSearchDragPath(p);
+            if (!norm.empty()) clean_paths.push_back(std::move(norm));
+        }
+        if (clean_paths.empty() || !OpenClipboard(hwnd)) return;
         size_t chars = 1;
-        for (const auto& path : paths) chars += path.size() + 1;
+        for (const auto& path : clean_paths) chars += path.size() + 1;
         HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DROPFILES) + chars * sizeof(wchar_t));
         if (memory) {
             if (auto* drop = static_cast<DROPFILES*>(GlobalLock(memory))) {
                 drop->pFiles = sizeof(DROPFILES); drop->fWide = TRUE;
                 auto* out = reinterpret_cast<wchar_t*>(reinterpret_cast<BYTE*>(drop) + sizeof(DROPFILES));
-                for (const auto& path : paths) { memcpy(out, path.c_str(), (path.size() + 1) * sizeof(wchar_t)); out += path.size() + 1; }
+                for (const auto& path : clean_paths) { memcpy(out, path.c_str(), (path.size() + 1) * sizeof(wchar_t)); out += path.size() + 1; }
                 GlobalUnlock(memory); EmptyClipboard();
                 if (!SetClipboardData(CF_HDROP, memory)) GlobalFree(memory);
                 else ShowToast(Text(StringId::CopiedShort));
             } else GlobalFree(memory);
         }
         CloseClipboard();
+    }
+    void EnsureDropTarget() {
+        if (!hwnd || drop_target_registered) return;
+        if (!drop_target) {
+            ui::DropTargetCallbacks cb;
+            cb.drag_over = [this](const std::vector<std::wstring>& sources, POINT pt, DWORD, DWORD allowed, DWORD) -> DWORD {
+                const float x = static_cast<float>(pt.x) / scale;
+                const float y = static_cast<float>(pt.y) / scale;
+                const auto* spot = HitAt(x, y);
+                const bool over_tray = events.stage_paths && !sources.empty() &&
+                    ((spot && (spot->kind == HotTray || spot->kind == HotTrayPanel)) ||
+                     (tray_open && Contains(tray_bounds, x, y)));
+                if (tray_drop_hover != over_tray) { tray_drop_hover = over_tray; Invalidate(); }
+                return (over_tray && (allowed & DROPEFFECT_COPY)) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+            };
+            cb.drag_leave = [this]() {
+                if (tray_drop_hover) { tray_drop_hover = false; Invalidate(); }
+            };
+            cb.drop = [this](const std::vector<std::wstring>& sources, POINT pt, DWORD, DWORD allowed, DWORD) -> DWORD {
+                const float x = static_cast<float>(pt.x) / scale;
+                const float y = static_cast<float>(pt.y) / scale;
+                const auto* spot = HitAt(x, y);
+                const bool over_tray = events.stage_paths && !sources.empty() && (allowed & DROPEFFECT_COPY) &&
+                    ((spot && (spot->kind == HotTray || spot->kind == HotTrayPanel)) ||
+                     (tray_open && Contains(tray_bounds, x, y)));
+                tray_drop_hover = false;
+                if (!over_tray) { Invalidate(); return DROPEFFECT_NONE; }
+                std::vector<std::wstring> staged;
+                staged.reserve(sources.size());
+                for (const auto& s : sources) {
+                    auto norm = app::NormalizeGlobalSearchDragPath(s);
+                    if (!norm.empty()) staged.push_back(std::move(norm));
+                }
+                if (staged.empty()) { Invalidate(); return DROPEFFECT_NONE; }
+                events.stage_paths(staged);
+                tray_drop_handled = true;
+                ShowToast(Text(StringId::TrayStagedBadge));
+                Invalidate();
+                return DROPEFFECT_COPY;
+            };
+            drop_target = new ui::WindowDropTarget(hwnd, std::move(cb));
+        }
+        drop_target_registered = SUCCEEDED(RegisterDragDrop(hwnd, drop_target));
+    }
+    void RevokeDropTarget() {
+        if (hwnd && drop_target_registered) {
+            RevokeDragDrop(hwnd);
+            drop_target_registered = false;
+        }
+        if (drop_target) {
+            drop_target->Release();
+            drop_target = nullptr;
+        }
+    }
+    bool StartRowDragOut(int drag_index) {
+        if (ole_dragging) return false;
+        std::vector<app::GlobalSearchDragRowView> view;
+        view.reserve(rows.size());
+        for (const auto& row : rows) {
+            view.push_back({row.path, row.recycle_path, row.app});
+        }
+        const auto payload = app::BuildGlobalSearchDragPayload(
+            view, drag_index, marked_paths, command_mode, stale);
+        if (payload.paths.empty()) return false;
+
+        struct DragGuard {
+            Impl& self;
+            ~DragGuard() {
+                self.ole_dragging = false;
+                self.row_dragging = false;
+                self.row_drag_pending = false;
+                self.row_drag_index = -1;
+                self.tray_drop_hover = false;
+            }
+        } guard{*this};
+        ole_dragging = true;
+        row_dragging = true;
+        tray_drop_handled = false;
+        tray_drop_hover = false;
+        if (hwnd) KillTimer(hwnd, kAnimationTimer);
+        Invalidate();
+
+        const DWORD drop_effect = drag_launcher
+            ? drag_launcher(payload.paths, payload.allowed_effects, dark)
+            : ui::DoFileDragDrop(payload.paths, payload.allowed_effects, {}, {}, dark);
+
+        if (tray_drop_handled) {
+            if (hwnd && IsWindowVisible(hwnd)) { SetFocus(edit); Invalidate(); }
+        } else if (drop_effect != DROPEFFECT_NONE) {
+            if (drop_effect == DROPEFFECT_MOVE && hwnd && IsWindowVisible(hwnd)) Changed();
+            bool outside_self = false;
+            POINT drop_pt{};
+            RECT wr{};
+            if (hwnd && GetCursorPos(&drop_pt) && GetWindowRect(hwnd, &wr)) {
+                outside_self = !PtInRect(&wr, drop_pt);
+            }
+            if (outside_self || (hwnd && GetForegroundWindow() != hwnd)) {
+                Hide();
+            } else if (hwnd && IsWindowVisible(hwnd)) {
+                Invalidate();
+            }
+        } else if (hwnd && IsWindowVisible(hwnd)) {
+            if (GetForegroundWindow() == hwnd) { SetFocus(edit); Invalidate(); }
+            else PostMessageW(hwnd, kActivationReconcile, activation.Generation(), 0);
+        }
+        return true;
     }
     void ResultMenu(POINT point) {
         if (command_mode) return;
@@ -2696,6 +3005,7 @@ struct GlobalSearchWindow::Impl {
             return;
         }
         if (calculation) DrawCalculation(p);
+        if (row_top.size() != rows.size() || (!rows.empty() && groups.empty())) BuildLayout();
         if (IsGrid()) { DrawGrid(p); return; }
         const float left = ListLeft(), right = ListRight(), top = ListTop(), bottom = ListBottom();
         target->PushAxisAlignedClip({left, top, right, bottom}, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -2712,9 +3022,21 @@ struct GlobalSearchWindow::Impl {
                 if (x + w > rx - 8) break;
                 const D2D1_RECT_F chip{x, y, x + w, y + 28};
                 AddHot(chip, HotRecentQuery, static_cast<int>(i));
-                FillC(chip, Hovered(HotRecentQuery, static_cast<int>(i)) ? p.hover : p.chip, 14);
-                CommandIcon(L"\xE81C", {x + 10, y + 7, x + 24, y + 21}, 11, p.faint);
-                LabelC(text, {x + 28, y, x + w - 10, y + 28}, 12.5f, p.muted);
+                D2D1_COLOR_F rc_fill = p.chip;
+                if (adaptive_glass_active && !ui::IsHighContrast()) {
+                    const auto rs = adaptive_ink.ResolveSurface(chip, {width, height}, adaptive_hint_light, 0.16f, 0.44f, 5.0f);
+                    rc_fill = Hovered(HotRecentQuery, static_cast<int>(i))
+                        ? WithAlpha(rs.veil_color, std::min(0.66f, rs.veil_color.a + 0.10f)) : rs.veil_color;
+                    FillC(chip, rc_fill, 14);
+                    StrokeC(chip, rs.stroke_color, 14, 0.75f);
+                } else {
+                    FillC(chip, Hovered(HotRecentQuery, static_cast<int>(i)) ? p.hover : p.chip, 14);
+                }
+                {
+                    ScopedAdaptiveSurface rchip_guard(*this, adaptive_draw_enabled, rc_fill);
+                    CommandIcon(L"\xE81C", {x + 10, y + 7, x + 24, y + 21}, 11, p.faint);
+                    LabelC(text, {x + 28, y, x + w - 10, y + 28}, 12.5f, p.muted);
+                }
                 x += w + 6;
             }
         }
@@ -2756,12 +3078,13 @@ struct GlobalSearchWindow::Impl {
             const float y = top + 6 + (track - thumb) * scroll / MaxScroll();
             FillC({right - 5, y, right - 2, y + thumb}, WithAlpha(p.muted, 0.45f), 1.5f);
         }
-        // toast
+            // toast
         if (!toast.empty() && now < toast_until) {
             const float tw = TextWidth(toast, 12.5f) + 44;
             const float cx = (left + right) / 2;
             const D2D1_RECT_F pill{cx - tw / 2, bottom - 46, cx + tw / 2, bottom - 14};
             FillC(pill, ui::WithAlpha(ui::ThemePackColorOr("surfaceFlyout", true, D2D1::ColorF(0x15161b)), 0.94f), 16);
+            ScopedAdaptiveSurface toast_guard(*this, false, {});
             CommandIcon(L"\xE73E", {pill.left + 14, pill.top + 9, pill.left + 30, pill.bottom - 9}, 12,
                         ui::ThemePackColorOr("success", true, D2D1::ColorF(0x7fd6a0)));
             LabelC(toast, {pill.left + 34, pill.top, pill.right - 10, pill.bottom}, 12.5f, D2D1::ColorF(1, 1, 1, 1));
@@ -2810,7 +3133,10 @@ struct GlobalSearchWindow::Impl {
         const D2D1_RECT_F open = row.app ? D2D1_RECT_F{l, b - 32, r, b} : D2D1_RECT_F{l, b - 70, r, b - 38};
         AddHot(open, HotPreviewOpen);
         FillC(open, Hovered(HotPreviewOpen) ? Theme().accent_hover : p.accent, 7);
-        LabelC(Text(row.recycle_path.empty() ? StringId::Open : StringId::RecycleBin), open, 13, D2D1::ColorF(1, 1, 1, 1), false, L"Segoe UI", false, DWRITE_TEXT_ALIGNMENT_CENTER);
+        {
+            ScopedAdaptiveSurface open_guard(*this, false, {});
+            LabelC(Text(row.recycle_path.empty() ? StringId::Open : StringId::RecycleBin), open, 13, D2D1::ColorF(1, 1, 1, 1), false, L"Segoe UI", false, DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
         if (row.app) return;
         AddHot(location, HotPreviewLocation); AddHot(copy, HotPreviewCopy);
         for (auto [rect, label, kind] : {std::tuple{location, StringId::HintActOpenPath, HotPreviewLocation}, std::tuple{copy, StringId::CopyPath, HotPreviewCopy}}) {
@@ -2821,6 +3147,7 @@ struct GlobalSearchWindow::Impl {
     }
     void DrawFooter(const Palette& p) {
         const float bottom = ListBottom(), mid = bottom + kFooter / 2;
+        ScopedAdaptiveSurface foot_guard(*this, adaptive_draw_enabled, footer_scrim_fill);
         FillC({0, bottom, width, bottom + 1}, p.line);
         float x = 20;
         const bool waiting = busy || (providers.network_expected && !providers.network_ready && !content_mode && HasSearchQuery());
@@ -2842,8 +3169,9 @@ struct GlobalSearchWindow::Impl {
             const auto title = Text(StringId::TrayShelfTitle) + L" " + std::to_wstring(staged.size());
             const float w = TextWidth(title, 12) + 20;
             const D2D1_RECT_F rect{right - w, mid - 14, right, mid + 14};
-            AddHot(rect, HotTray); FillC(rect, tray_open ? p.sel : p.chip, 7);
-            LabelC(title, {rect.left + 10, rect.top, rect.right - 10, rect.bottom}, 12, p.muted);
+            AddHot(rect, HotTray); FillC(rect, (tray_drop_hover || tray_open) ? p.sel : p.chip, 7);
+            if (tray_drop_hover) StrokeC(rect, p.sel_stroke, 7);
+            LabelC(title, {rect.left + 10, rect.top, rect.right - 10, rect.bottom}, 12, tray_drop_hover ? p.accent_text : p.muted);
             right = rect.left - 10;
         }
         if (!marked_paths.empty()) {
@@ -2886,8 +3214,10 @@ struct GlobalSearchWindow::Impl {
         const size_t visible = std::min(paths.size(), static_cast<size_t>(std::max(1.0f, (height - 180) / 32)));
         tray_offset = std::min(tray_offset, paths.size() - visible);
         const float bottom = ListBottom() - 8, top = bottom - 82 - static_cast<float>(visible) * 32;
+        const D2D1_COLOR_F tray_bg = dark ? Color(0x2b2c32) : Color(0xffffff);
         tray_bounds = {left, top, right, bottom}; AddHot(tray_bounds, HotTrayPanel);
-        FillC({left, top, right, bottom}, dark ? Color(0x2b2c32) : Color(0xffffff), 10); StrokeC({left, top, right, bottom}, p.line, 10);
+        FillC({left, top, right, bottom}, tray_bg, 10); StrokeC({left, top, right, bottom}, p.line, 10);
+        ScopedAdaptiveSurface tray_guard(*this, adaptive_draw_enabled, tray_bg);
         LabelC(Text(StringId::TrayShelfTitle) + L" " + std::to_wstring(paths.size()), {left + 12, top + 6, right - 12, top + 34}, 13, p.text, true);
         for (size_t i = 0; i < visible; ++i) {
             const size_t index = tray_offset + i;
@@ -2909,6 +3239,8 @@ struct GlobalSearchWindow::Impl {
         EndPaint(hwnd, &paint);
     }
     void Render() {
+        if (rendering) return;
+        struct RenderGuard { bool& f; explicit RenderGuard(bool& r) : f(r) { f = true; } ~RenderGuard() { f = false; } } guard(rendering);
 #ifdef PULSE_ANIMATION_SEARCH_TRACE_STAGE
 PULSE_ANIMATION_SEARCH_TRACE_STAGE("enter");
 #endif
@@ -2941,10 +3273,45 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("target-ready");
             sampled_ink = optical ? (light ? 1 : 0) : -1;
             const auto theme = Theme();
             const auto p = MakePalette(theme);
+            active_palette = p;
+            adaptive_base_theme = theme;
+            adaptive_hint_light = light;
+            adaptive_glass_active = false;
+            adaptive_draw_enabled = true;
+            active_container_fill = {};
+            side_scrim_fill = {};
+            footer_scrim_fill = {};
+            search_scrim_fill = {};
+            glass_edit_ink = theme.text;
+            if (optical) {
+                ui::dialog_glass::SampledGrid grid{};
+                if (ui::dialog_glass::CopySampledGrid(hwnd, grid) && grid.valid) {
+                    const bool drag_now = (GetKeyState(VK_LBUTTON) & 0x8000) != 0;
+                    if (adaptive_ink.Update(grid.pixels, grid.kSide, grid.sampled_rect, grid.window_rect,
+                            {grid.saturation, grid.glass_tint, grid.frosted ? 2 : 1, true},
+                            now, drag_now, light)) {
+                        adaptive_glass_active = true;
+                    }
+                }
+            } else {
+                adaptive_ink.Reset();
+            }
             auto tint = theme.bg;
             if (live && policy != ui::dialog_glass::Policy::Solid && !ui::IsHighContrast() && backdrop && compositor.UsesTransparentComposition()) tint.a = dark ? 0.52f : 0.62f;
             if (!optical) {
                 brush->SetColor(tint); target->FillRectangle({0, 0, width, height}, brush.Get());
+            } else if (adaptive_glass_active && !ui::IsHighContrast()) {
+                const float side = SideWidth();
+                if (side > 0.0f) {
+                    const auto side_surf = adaptive_ink.ResolveSurface(
+                        {0, Header() + 1, side, ListBottom()}, {width, height}, adaptive_hint_light, 0.14f, 0.44f, 5.2f);
+                    side_scrim_fill = side_surf.veil_color;
+                    FillC({0, Header() + 1, side, ListBottom()}, side_scrim_fill);
+                }
+                const auto foot_surf = adaptive_ink.ResolveSurface(
+                    {0, ListBottom(), width, height}, {width, height}, adaptive_hint_light, 0.14f, 0.44f, 5.0f);
+                footer_scrim_fill = foot_surf.veil_color;
+                FillC({0, ListBottom(), width, height}, footer_scrim_fill);
             }
             glass_edit = live && liquid && !ui::IsHighContrast() && policy == ui::dialog_glass::Policy::Optical;
             if (edit && !ui::SetChildEditParentPainted(edit, glass_edit)) glass_edit = false;
@@ -2953,7 +3320,7 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("target-ready");
                 RECT r{}; GetClientRect(edit,&r); MapWindowPoints(edit,hwnd,reinterpret_cast<POINT*>(&r),2);
                 if (r.right>r.left && r.bottom>r.top) {
                     float dx{},dy{}; target->GetDpi(&dx,&dy); target->SetDpi(96,96);
-                    const bool painted=ui::DrawPulsePaintedChildEdit(compositor,edit_format.Get(),theme.text,
+                    const bool painted=ui::DrawPulsePaintedChildEdit(compositor,edit_format.Get(),glass_edit_ink,
                         D2D1::ColorF(0,0,0,0),edit,D2D1::RectF(static_cast<float>(r.left),static_cast<float>(r.top),
                         static_cast<float>(r.right),static_cast<float>(r.bottom)));
                     target->SetDpi(dx,dy);
@@ -3184,7 +3551,12 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
             ApplyAppearance(); return 0;
         case WM_DWMCOLORIZATIONCOLORCHANGED:
             ApplyAppearance(); return 0;
-        case WM_SIZE: if (edit) Layout(); return 0;
+        case WM_SIZE:
+            if (edit) Layout();
+            if (wp != SIZE_MINIMIZED && IsWindowVisible(hwnd) && !IsIconic(hwnd) && !rendering) {
+                RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
+            }
+            return 0;
         case WM_DPICHANGED: {
             scale = static_cast<float>(HIWORD(wp)) / 96.0f;
             icons.SetScale(scale);
@@ -3207,7 +3579,7 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
             // Same-process windows do not send WM_ACTIVATEAPP(false).
             [[fallthrough]];
         case WM_ACTIVATEAPP:
-            if ((message == WM_ACTIVATE || !wp) && activation.Open()) {
+            if ((message == WM_ACTIVATE || !wp) && activation.Open() && !ole_dragging) {
                 activation.Deactivated();
                 // Activation APIs may synchronously reenter this procedure.
                 // Show posts once its stack is complete; do not post from Opening.
@@ -3216,6 +3588,7 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
             }
             return 0;
         case kActivationReconcile: {
+            if (ole_dragging) return 0;
             const HWND foreground = GetForegroundWindow();
             DWORD process = 0;
             if (foreground) GetWindowThreadProcessId(foreground, &process);
@@ -3237,7 +3610,7 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
         case WM_CTLCOLOREDIT: {
             const auto dc = reinterpret_cast<HDC>(wp);
             if (glass_edit && reinterpret_cast<HWND>(lp) == edit) {
-                const auto ink = Theme().text;
+                const auto ink = adaptive_glass_active ? glass_edit_ink : Theme().text;
                 if (ui::SetEditRasterMatte(edit, dc, RGB(std::lround(ink.r*255),std::lround(ink.g*255),std::lround(ink.b*255))))
                     return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
             }
@@ -3280,7 +3653,13 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
             if (row_drag_pending && (wp & MK_LBUTTON)) {
                 const POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
                 if (std::abs(point.x - row_drag_start.x) >= GetSystemMetrics(SM_CXDRAG) ||
-                    std::abs(point.y - row_drag_start.y) >= GetSystemMetrics(SM_CYDRAG)) row_dragging = true;
+                    std::abs(point.y - row_drag_start.y) >= GetSystemMetrics(SM_CYDRAG)) {
+                    const int drag_index = row_drag_index;
+                    row_drag_pending = false;
+                    if (GetCapture() == hwnd) ReleaseCapture();
+                    StartRowDragOut(drag_index);
+                    return 0;
+                }
             }
             if (!tracking_mouse) {
                 TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, hwnd, 0};
@@ -3297,14 +3676,20 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
         case WM_SETCURSOR:
             if (LOWORD(lp) == HTCLIENT && (handoff_hover || (hover_kind != HotNone && hover_kind != HotRow))) { SetCursor(LoadCursorW(nullptr, IDC_HAND)); return TRUE; }
             break;
-        case WM_LBUTTONDOWN:
-            Click(static_cast<float>(GET_X_LPARAM(lp)) / scale, static_cast<float>(GET_Y_LPARAM(lp)) / scale);
-            if (const auto* spot = HitAt(static_cast<float>(GET_X_LPARAM(lp)) / scale, static_cast<float>(GET_Y_LPARAM(lp)) / scale);
-                spot && spot->kind == HotRow) {
-                row_drag_pending = true; row_drag_start = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; SetCapture(hwnd);
+        case WM_LBUTTONDOWN: {
+            const float cx = static_cast<float>(GET_X_LPARAM(lp)) / scale;
+            const float cy = static_cast<float>(GET_Y_LPARAM(lp)) / scale;
+            Click(cx, cy);
+            if (const auto* spot = HitAt(cx, cy);
+                spot && spot->kind == HotRow && !command_mode && !stale) {
+                row_drag_index = spot->index;
+                row_drag_pending = true;
+                row_drag_start = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+                SetCapture(hwnd);
             }
             if (IsWindowVisible(hwnd)) SetFocus(edit);
             return 0;
+        }
         case WM_LBUTTONUP:
             if (tile_size_dragging) { UpdateTileSize(static_cast<float>(GET_X_LPARAM(lp)) / scale); tile_size_dragging = false; Invalidate(); }
             if (timeline_anchor >= 0) { timeline_anchor = -1; Changed(); }
@@ -3312,10 +3697,14 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
                 const auto* spot = HitAt(static_cast<float>(GET_X_LPARAM(lp)) / scale, static_cast<float>(GET_Y_LPARAM(lp)) / scale);
                 if (spot && spot->kind == HotTray) StageSelection();
             }
-            row_drag_pending = row_dragging = false;
+            row_drag_pending = row_dragging = false; row_drag_index = -1;
             if (GetCapture() == hwnd) ReleaseCapture();
             return 0;
-        case WM_CAPTURECHANGED: row_drag_pending = row_dragging = tile_size_dragging = false; timeline_anchor = -1; break;
+        case WM_CAPTURECHANGED:
+            row_drag_pending = false;
+            if (!ole_dragging) { row_dragging = false; row_drag_index = -1; }
+            tile_size_dragging = false; timeline_anchor = -1;
+            break;
         case WM_CONTEXTMENU: {
             POINT screen{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             if (screen.x == -1 && screen.y == -1) { screen = {Px(ListLeft() + 80), Px(ListTop() + 40)}; ClientToScreen(hwnd, &screen); }
@@ -3463,6 +3852,9 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
             }
             return 0;
         }
+        case WM_NCDESTROY:
+            RevokeDropTarget();
+            break;
         }
         return DefWindowProcW(hwnd, message, wp, lp);
     }
@@ -3665,6 +4057,7 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
             if (!edit) { DestroyWindow(hwnd); hwnd = nullptr; return false; }
             SetWindowTheme(edit, L"", L"");
             EnsureTarget();
+            EnsureDropTarget();
             ShowWindow(edit, SW_SHOW);
             SetWindowSubclass(edit, EditProc, 1, reinterpret_cast<DWORD_PTR>(this));
             SendMessageW(edit, EM_SETLIMITTEXT, 2048, 0);
@@ -3743,6 +4136,7 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
         grid_thumbnails.SetNotifyWindow(nullptr);
         ClosePreview();
         if (edit) RemoveWindowSubclass(edit, EditProc, 1);
+        RevokeDropTarget();
         if (hwnd) DestroyWindow(hwnd);
         if (edit_font) DeleteObject(edit_font);
         if (background) DeleteObject(background);

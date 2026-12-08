@@ -2,6 +2,7 @@
 #include "../ipc/preview_protocol.h"
 #include <wincodec.h>
 #include <wrl/client.h>
+#include "preview_codec_utils.h"
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -178,11 +179,11 @@ inline uint64_t PsdDecodeEstimate(const std::wstring& path, uint32_t edge) {
 inline void RequireUnknownImageMemory(const std::wstring& path, uint32_t edge, bool allow_png_rows = false) {
     if (!decode_budget_session) return;
     if (allow_png_rows) if (const auto rows = PngRowEstimate(path, edge)) { RequireDecodeMemory(rows); return; }
-    Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
+    IWICImagingFactory* const factory = codec_utils::SharedWicFactory();
     Microsoft::WRL::ComPtr<IWICBitmapDecoder> decoder;
     Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
     UINT w = 0, h = 0;
-    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) &&
+    if (factory &&
         SUCCEEDED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) &&
         SUCCEEDED(decoder->GetFrame(0, &frame)) && SUCCEEDED(frame->GetSize(&w, &h)) && w && h)
         RequireDecodeMemory(DecodeEstimate(uint64_t(w) * h, 20, edge));

@@ -43,6 +43,7 @@
 #include "resource.h"
 #include "../index/document_reader.h"
 #include "../ops/clipboard.h"
+#include "../ops/ops_error.h"
 #include "../ops/elevated_delete.h"
 #include "../ipc/ctx_menu_util.h"
 #include "device_registry.h"
@@ -1752,6 +1753,41 @@ size_t ShowBatchRenameWith(AppState& s, const std::vector<std::wstring>& paths, 
     return SubmitBatchRename(s, paths, select_in, &preset);
 }
 
+std::wstring FormatSimpleOpFailureMessage(const ops::OpStatus& status) {
+    const bool folder = status.type == ops::OpType::CreateFolder;
+    const bool file = status.type == ops::OpType::CreateTextFile;
+    const std::wstring& err = status.last_error;
+    const ops::NormalizedError norm = ops::NormalizeHResult(status.last_error_hr);
+    const bool no_access = norm.kind == ops::OpsErrorKind::AccessDenied
+        || ErrorHas(err, L"没有权限")
+        || ErrorHas(err, L"拒绝访问")
+        || err.find(L"存取被拒") != std::wstring::npos  // zh-TW system message
+        || err.find(L"Access is denied") != std::wstring::npos
+        || err == L"create failed";
+    if (no_access) {
+        return l10n::Get(folder || file
+            ? l10n::StringId::FolderNoWritePermission
+            : l10n::StringId::RenameNoPermission);
+    }
+    if (ErrorIs(err, L"目标名称已存在", L"The target name already exists") ||
+        (!folder && !file && err.empty() && norm.kind == ops::OpsErrorKind::AlreadyExists)) {
+        return l10n::Get(l10n::StringId::RenameTargetExists);
+    }
+    if (ErrorIs(err, L"名称无效", L"Invalid name")) {
+        return l10n::Get(l10n::StringId::InvalidName);
+    }
+    if (!err.empty()) {
+        // pulse_shell reports Simplified text; known messages are localized,
+        // file names and unknown messages are shown as reported.
+        return l10n::ServiceErrorText(err);
+    }
+    if (FAILED(status.last_error_hr)) {
+        return ops::FormatOpFailureText(
+            folder || file ? ops::OpFailureContext::Create : ops::OpFailureContext::Rename, norm);
+    }
+    return l10n::Get(l10n::StringId::OperationFailedMessage);
+}
+
 void NoteOperationFinishedFailure(AppState& s, const ops::FinishedTask& finished) {
     if (finished.success || !finished.task_id) return;
     if (AppState* ui = GetAppState(s.ops.UiWindow()); ui && ui != &s) {
@@ -1772,8 +1808,8 @@ void NoteOperationFinishedFailure(AppState& s, const ops::FinishedTask& finished
     else if (status->type == ops::OpType::Rename || status->type == ops::OpType::BatchRename)
         title = l10n::StringId::CannotRename;
     RememberOperationFailure(s, finished.task_id);
-    s.notification_toast.ShowError(s.hwnd, l10n::Get(title), status->last_error.empty()
-        ? l10n::Get(l10n::StringId::OperationFailedMessage) : l10n::ServiceErrorText(status->last_error));
+    std::wstring message = FormatSimpleOpFailureMessage(*status);
+    s.notification_toast.ShowError(s.hwnd, l10n::Get(title), std::move(message));
 }
 
 void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
@@ -2008,30 +2044,8 @@ void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
             const bool file = status.type == ops::OpType::CreateTextFile;
             const std::wstring title = l10n::Get(folder ? l10n::StringId::CannotCreateFolder
                 : file ? l10n::StringId::CannotCreateFile : l10n::StringId::CannotRename);
-            std::wstring message;
-            const std::wstring& err = status.last_error;
-            const bool no_access = ErrorHas(err, L"没有权限")
-                || ErrorHas(err, L"拒绝访问")
-                || err.find(L"存取被拒") != std::wstring::npos  // zh-TW system message
-                || err.find(L"Access is denied") != std::wstring::npos
-                || err == L"create failed";
-            if (no_access) {
-                message = l10n::Get(folder || file
-                    ? l10n::StringId::FolderNoWritePermission
-                    : l10n::StringId::RenameNoPermission);
-            } else if (ErrorIs(err, L"目标名称已存在", L"The target name already exists")) {
-                message = l10n::Get(l10n::StringId::RenameTargetExists);
-            } else if (ErrorIs(err, L"名称无效", L"Invalid name")) {
-                message = l10n::Get(l10n::StringId::InvalidName);
-            } else if (!err.empty()) {
-                // pulse_shell reports Simplified text; known messages are localized,
-                // file names and unknown messages are shown as reported.
-                message = l10n::ServiceErrorText(err);
-            } else {
-                message = l10n::Get(l10n::StringId::OperationFailedMessage);
-            }
             RememberOperationFailure(s, status.task_id);
-            s.notification_toast.ShowError(s.hwnd, title, std::move(message));
+            s.notification_toast.ShowError(s.hwnd, title, FormatSimpleOpFailureMessage(status));
             return;
         }
         if (!OperationWindowVisible(s)) ShowOperationWindow(s, status, true);

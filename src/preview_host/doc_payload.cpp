@@ -1,6 +1,7 @@
 // doc_payload.cpp — see doc_payload.h.
 #include "doc_payload.h"
 #include "doc_payload_race_test_hook.h"
+#include "preview_codec_utils.h"
 
 #include <algorithm>
 #include <atomic>
@@ -281,24 +282,7 @@ std::wstring PreviewImageCache::Store(const std::vector<unsigned char>& bytes, s
 
 std::wstring PreviewImageCache::StoreBase64(const std::wstring& data, std::wstring_view extension) {
     std::vector<unsigned char> out;
-    out.reserve(data.size() * 3 / 4);
-    unsigned value = 0;
-    int bits = 0;
-    for (wchar_t c : data) {
-        int d;
-        if (c >= L'A' && c <= L'Z') d = c - L'A';
-        else if (c >= L'a' && c <= L'z') d = c - L'a' + 26;
-        else if (c >= L'0' && c <= L'9') d = c - L'0' + 52;
-        else if (c == L'+' || c == L'-') d = 62;
-        else if (c == L'/' || c == L'_') d = 63;
-        else continue;  // padding, line breaks
-        value = (value << 6) | static_cast<unsigned>(d);
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            out.push_back(static_cast<unsigned char>((value >> bits) & 0xFF));
-        }
-    }
+    codec_utils::DecodeBase64ToBytes(std::wstring_view(data), out);
     return Store(out, extension);
 }
 
@@ -365,47 +349,7 @@ std::wstring DecodeDocumentText(const std::vector<unsigned char>& b) {
 }
 
 std::wstring DecodeXmlEntities(std::wstring_view s) {
-    if (s.find(L'&') == std::wstring_view::npos) return std::wstring(s);
-    struct Named { const wchar_t* name; uint32_t cp; };
-    static constexpr Named kNamed[] = {
-        {L"lt", '<'}, {L"gt", '>'}, {L"amp", '&'}, {L"quot", '"'}, {L"apos", '\''},
-        {L"nbsp", 0xA0}, {L"copy", 0xA9}, {L"reg", 0xAE}, {L"trade", 0x2122}, {L"hellip", 0x2026},
-        {L"mdash", 0x2014}, {L"ndash", 0x2013}, {L"lsquo", 0x2018}, {L"rsquo", 0x2019},
-        {L"ldquo", 0x201C}, {L"rdquo", 0x201D}, {L"laquo", 0xAB}, {L"raquo", 0xBB},
-        {L"middot", 0xB7}, {L"bull", 0x2022}, {L"times", 0xD7}, {L"deg", 0xB0}, {L"shy", 0xAD},
-        {L"emsp", 0x2003}, {L"ensp", 0x2002}, {L"thinsp", 0x2009}, {L"zwnj", 0x200C}, {L"zwj", 0x200D},
-        {L"sect", 0xA7}, {L"para", 0xB6}, {L"eacute", 0xE9}, {L"egrave", 0xE8}, {L"agrave", 0xE0},
-        {L"ccedil", 0xE7}, {L"uuml", 0xFC}, {L"ouml", 0xF6}, {L"auml", 0xE4}, {L"szlig", 0xDF},
-    };
-    std::wstring out;
-    out.reserve(s.size());
-    for (size_t i = 0; i < s.size(); ++i) {
-        if (s[i] != L'&') { out += s[i]; continue; }
-        const size_t semi = s.find(L';', i + 1);
-        if (semi == std::wstring_view::npos || semi - i > 12) { out += s[i]; continue; }
-        const std::wstring_view e = s.substr(i + 1, semi - i - 1);
-        uint32_t cp = 0;
-        bool known = false;
-        if (!e.empty() && e[0] == L'#') {
-            const bool hex = e.size() > 1 && (e[1] == L'x' || e[1] == L'X');
-            for (size_t k = hex ? 2 : 1; k < e.size(); ++k) {
-                const wchar_t d = e[k];
-                int v = -1;
-                if (d >= L'0' && d <= L'9') v = d - L'0';
-                else if (hex && d >= L'a' && d <= L'f') v = d - L'a' + 10;
-                else if (hex && d >= L'A' && d <= L'F') v = d - L'A' + 10;
-                if (v < 0 || cp > 0x10FFFF) { cp = 0xFFFD; break; }
-                cp = cp * (hex ? 16 : 10) + static_cast<uint32_t>(v);
-            }
-            known = e.size() > (hex ? 2u : 1u);
-        } else {
-            for (const Named& n : kNamed) if (e == n.name) { cp = n.cp; known = true; break; }
-        }
-        if (!known) { out += s[i]; continue; }
-        if (cp != 0xAD) AppendCodePoint(out, cp);  // soft hyphens vanish
-        i = semi;
-    }
-    return out;
+    return codec_utils::DecodeXmlEntitiesCommon(s, false);
 }
 
 std::wstring ResolvePartName(std::wstring_view base_dir, std::wstring_view href) {

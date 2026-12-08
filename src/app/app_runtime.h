@@ -190,4 +190,7 @@ void LayoutSettingsSearch(AppState&);
 void SyncSettingsSearch(AppState&);
 void FillSettingsSearchVm(AppState&, ui::WindowViewModel&);
 void OpenSettingsSearchResult(AppState&, int);
+// Opens the settings page a row is on (by its title), scrolled to it with its row flashed, as a
+// search result does. False when no settings row has that title.
+bool OpenSettingsDestination(AppState&, l10n::StringId title);
 }

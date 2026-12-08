@@ -10,6 +10,7 @@
 #include <thumbcache.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include "preview_codec_utils.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -596,9 +597,9 @@ bool DecodeFolderThumbnail(const std::wstring& path, UINT pixels, std::vector<ui
     }
     Trace("cache_load_miss");
     bgra.clear();
-    ComPtr<IWICImagingFactory> factory;
+    IWICImagingFactory* const factory = codec_utils::SharedWicFactory();
     Trace("wic_factory_begin");
-    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory)))) return false;
+    if (!factory) return false;
     Trace("wic_factory_end");
     std::vector<Picture> pictures;
     const size_t count = single || card ? 1 : 3;
@@ -620,15 +621,15 @@ bool DecodeFolderThumbnail(const std::wstring& path, UINT pixels, std::vector<ui
             const bool fast_local_bmp = entry.rank == 0 && (ext == L".bmp" || ext == L".dib") &&
                 !entry.data.nFileSizeHigh && entry.data.nFileSizeLow <= 32 * 1024 * 1024;
             bool made = (!force_refresh && !fast_local_bmp) &&
-                CachedPicture(factory.Get(), raw_thumb_cache, thumb_cache_attempted, file, card_cap, picture);
+                CachedPicture(factory, raw_thumb_cache, thumb_cache_attempted, file, card_cap, picture);
             if (!thumb_cache && raw_thumb_cache) thumb_cache.Attach(raw_thumb_cache);
             if (!made && Expired()) return Timeout();
             if (!made && entry.rank == 0 && !entry.data.nFileSizeHigh && entry.data.nFileSizeLow <= 32*1024*1024)
-                made = ReadPicture(factory.Get(), file, card_cap, picture);
+                made = ReadPicture(factory, file, card_cap, picture);
             if (!made && Expired()) return Timeout();
             if (!made && entry.rank == 1 && !video_extraction_attempted) {
                 video_extraction_attempted = true;
-                made = CachedPicture(factory.Get(), raw_thumb_cache, thumb_cache_attempted, file, card_cap, picture, true, force_refresh);
+                made = CachedPicture(factory, raw_thumb_cache, thumb_cache_attempted, file, card_cap, picture, true, force_refresh);
                 if (!thumb_cache && raw_thumb_cache) thumb_cache.Attach(raw_thumb_cache);
             }
             if (!made && Expired()) return Timeout();

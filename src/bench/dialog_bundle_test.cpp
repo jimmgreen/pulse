@@ -106,6 +106,9 @@ void TestAppExplorerBridge(const fs::path& root) {
     app.Add("pulse_explorer_bridge.exe", Image(), false);
     app.Commit();
     verify("AppRuntime accepts the production Explorer bridge", ERROR_SUCCESS);
+    app.Add("pulse_user_maintenance.exe", Image(), false);
+    app.Commit();
+    verify("AppRuntime accepts the production Explorer bridge and user maintenance helper", ERROR_SUCCESS);
     {
         bundle::BundleLease lease;
         const DWORD result = bundle::VerifyAppRuntimeForStartup(app.dir.wstring(), {}, lease);

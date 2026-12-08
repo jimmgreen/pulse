@@ -6877,6 +6877,7 @@
 #define IDS_FOLDER_COVER_SET_DONE                                                        8250
 #define IDS_FOLDER_COVER_CLEAR                                                           8251
 #define IDS_FOLDER_COVER_CLEAR_DONE                                                      8252
+#define IDS_AI_WORKFLOW_EMPTY                                                            8253
 #define IDS_EFFECT_LIQUID_GLASS                                                          8284
 #define IDS_GLASS_STYLE                                                                  8285
 #define IDS_GLASS_STYLE_DESC                                                             8286
@@ -6920,6 +6921,8 @@
 #define IDS_STARTUP_DIALOGS_INSTALLING                                                   8324
 #define IDS_STARTUP_DIALOGS_REMOVING                                                     8325
 #define IDS_GLASS_RATE_AUTO                                                              8326
+#define IDS_STORE_FEATURED                                                               8327
+#define IDS_STORE_SHOWCASE_CAPTION                                                       8328
 #define IDS_DOCK_POWER_SLOT_TIP                                                          8329
 #define IDS_DOCK_POWER_TITLE                                                             8330
 #define IDS_DOCK_POWER_LOCK                                                              8331
@@ -6943,6 +6946,7 @@
 #define IDS_STAGE_FULLSCREEN_OFF                                                         8349
 #define IDS_STAGE_CARD_FULLSCREEN                                                        8350
 #define IDS_STAGE_CARD_WINDOWS                                                           8351
+#define IDS_PREVIEW_DOC_ENCRYPTED                                                        8352
 #define IDS_STAGE_MENU_SHOW                                                              8353
 #define IDS_STAGE_MENU_JOIN                                                              8354
 #define IDS_STAGE_MENU_SHIFT_CLICK                                                       8355
@@ -6960,5 +6964,12 @@
 #define IDS_STAGE_STRIP_APPS                                                             8413
 #define IDS_STAGE_MENU_LOCK                                                              8414
 #define IDS_STAGE_MENU_SPLIT                                                             8415
+#define IDS_DEVICE_OR_DRIVER_REFUSED_OPERATION                                           8359
+#define IDS_RENAME_ITEM_CHANGED_EXTERNALLY                                               8360
+#define IDS_RENAME_FAILED_GENERIC                                                        8361
+#define IDS_UIL_PANEL_CARDS                                                              8400
+#define IDS_UIL_PANEL_CARDS_DESC                                                         8401
+#define IDS_UIL_ADDRESS_TITLE                                                            8402
+#define IDS_UIL_ADDRESS_TITLE_DESC                                                       8403
 
 #endif  // PULSE_STRING_IDS_H

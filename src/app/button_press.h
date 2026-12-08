@@ -160,6 +160,8 @@ inline bool IsReleaseButton(const ui::HitTestResult& hit) {
     case H::SettingsUiExtDock:
     case H::SettingsUiCmdDock:
     case H::SettingsUiFull:
+    case H::SettingsUiCards:
+    case H::SettingsUiAddrTitle:
     case H::SettingsUiTray:
     case H::SettingsUiLabels:
     case H::SettingsNewTabOpen:

@@ -302,6 +302,7 @@ struct OpStatus {
     float percent = -1.0f;    // <0 = nothing to show
     std::wstring summary;     // one-line status-bar text
     std::wstring last_error;
+    HRESULT last_error_hr = S_OK;
     std::wstring native_handoff_directory; // Manual Explorer inspection; never replays a failed request.
     std::wstring source_label;
     std::wstring destination_label;

@@ -629,7 +629,7 @@ void TableView::Draw(ID2D1DeviceContext* dc, IDWriteFactory2* factory, const D2D
     const D2D1_COLOR_F divider = dark ? D2D1::ColorF(1, 1, 1, 0.05f) : D2D1::ColorF(0, 0, 0, 0.05f);
     const D2D1_COLOR_F header_bg = ThemePackColorOr("headerBackground", dark, dark ? HexColor(0x2A2A2A) : HexColor(0xFAFAFA));
     const D2D1_COLOR_F header_line = ThemePackColorOr("strokeDivider", dark, dark ? HexColor(0x3A3A3A) : HexColor(0xDDDDDD));
-    const D2D1_COLOR_F sel_line = ThemePackAccentOr(dark ? HexColor(0x60CDFF) : HexColor(0x005FB8));
+    const D2D1_COLOR_F sel_line = ThemePackAccentOr(dark, dark ? HexColor(0x60CDFF) : HexColor(0x005FB8));
     const D2D1_COLOR_F sel_fill = WithAlpha(sel_line, dark ? 0.16f : 0.12f);
     const D2D1_COLOR_F dim = WithAlpha(theme.text, 0.45f);
 

@@ -101,6 +101,7 @@ void RefreshDialogPackStateAsync(HWND notify) {
     if (!app::DialogPackAvailable() || g_pack_state.load(std::memory_order_acquire) >= 0) return;
     if (g_pack_checking.exchange(true)) return;
     std::thread([notify]() {
+        (void)app::DialogBridgeShippedWithSetup();  // warm its cache off the UI thread
         g_pack_state.store(static_cast<int>(app::QueryDialogPackState()), std::memory_order_release);
         g_pack_checking.store(false, std::memory_order_release);
         if (notify && IsWindow(notify)) InvalidateRect(notify, nullptr, FALSE);

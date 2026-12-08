@@ -13,6 +13,7 @@
 namespace pulse {
 struct AppState;
 namespace ui { struct WindowViewModel; }
+struct AiWorkflowChoices;
 struct AiChat;   // the conversation and its driver (ai_assistant_chat.h)
 struct AiVoiceUi; // 语音输入: listening, menu, connection card (ai_assistant_voice.h)
 struct AsstPageUi; // Settings > AI 助手: stage, fields, 连接 (ai_assistant_settings.h)
@@ -62,6 +63,9 @@ struct AiAssistantState {
     std::wstring quote;
     // Composer EDIT.
     HWND edit = nullptr;
+    std::shared_ptr<AiWorkflowChoices> workflow_choices;
+    bool workflow_inserting = false;
+    bool workflow_composing = false;
     HFONT font = nullptr;
     float font_scale = 0.0f;
     HBRUSH brush = nullptr;

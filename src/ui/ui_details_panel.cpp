@@ -247,8 +247,6 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
         const bool hc = IsHighContrast();
         const D2D1_COLOR_F ok_ink = hc ? theme.text : (dark_ui ? HexColor(0x6CCB5F) : HexColor(0x0F7B0F));
         const D2D1_COLOR_F warn_ink = hc ? theme.text : (dark_ui ? HexColor(0xFCE100) : HexColor(0x9D5D00));
-        const D2D1_COLOR_F ok_bg = hc ? theme.bg : (dark_ui ? WithAlpha(HexColor(0x6CCB5F), 0.14f) : WithAlpha(HexColor(0x0F7B0F), 0.10f));
-        const D2D1_COLOR_F warn_bg = hc ? theme.bg : (dark_ui ? WithAlpha(HexColor(0xFCE100), 0.14f) : WithAlpha(HexColor(0x9D5D00), 0.11f));
 
         if (d.picker_save_to_tray) {
             draw_text(l10n::Get(l10n::StringId::PickerSaveToTrayHeading), layout.heading, compositor_->HeaderFormat(), theme.text);
@@ -262,11 +260,11 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
             draw_kv(layout.kv_rows[1], l10n::StringId::PickerSaveToTrayInTrayLabel, count_val, theme.text);
             draw_kv(layout.kv_rows[2], l10n::StringId::PickerSaveDestDisk, d.save_disk_text, theme.text);
             if (layout.banner.right > layout.banner.left) {
-                painter_.FillRoundedRect(layout.banner, 6.0f * s, warn_bg);
-                painter_.StrokeRoundedRect(layout.banner, 6.0f * s, WithAlpha(warn_ink, hc ? 1.0f : 0.35f), std::max(1.0f, s));
-                painter_.DrawWrappedCaption(l10n::Get(l10n::StringId::PickerSaveToTrayTempHint),
-                    D2D1::Point2F(layout.banner.left + 8.0f * s, layout.banner.top + 6.0f * s),
-                    std::max(1.0f, layout.banner.right - layout.banner.left - 16.0f * s), warn_ink);
+                fluent::InfoNoteSpec note{};
+                note.bounds = layout.banner;
+                note.kind = fluent::InfoBarKind::Warning;
+                note.text = l10n::Get(l10n::StringId::PickerSaveToTrayTempHint);
+                painter_.DrawInfoNote(note);
             }
             if (layout.divider.right > layout.divider.left) {
                 MakeBrush(dc, theme.stroke_divider, brStrokeDivider_);
@@ -296,13 +294,11 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
             draw_kv(layout.kv_rows[3], l10n::StringId::PickerSaveDestPerm, d.save_perm_text, d.save_perm_ok ? ok_ink : warn_ink);
             draw_kv(layout.kv_rows[4], l10n::StringId::PickerSaveDestSync, d.save_sync_text, theme.text_secondary);
             if (layout.banner.right > layout.banner.left && !d.save_banner_text.empty()) {
-                const D2D1_COLOR_F b_ink = d.save_clash ? warn_ink : ok_ink;
-                const D2D1_COLOR_F b_bg = d.save_clash ? warn_bg : ok_bg;
-                painter_.FillRoundedRect(layout.banner, 6.0f * s, b_bg);
-                painter_.StrokeRoundedRect(layout.banner, 6.0f * s, WithAlpha(b_ink, hc ? 1.0f : 0.35f), std::max(1.0f, s));
-                painter_.DrawWrappedCaption(d.save_banner_text,
-                    D2D1::Point2F(layout.banner.left + 8.0f * s, layout.banner.top + 6.0f * s),
-                    std::max(1.0f, layout.banner.right - layout.banner.left - 16.0f * s), b_ink);
+                fluent::InfoNoteSpec note{};
+                note.bounds = layout.banner;
+                note.kind = d.save_clash ? fluent::InfoBarKind::Warning : fluent::InfoBarKind::Success;
+                note.text = d.save_banner_text;
+                painter_.DrawInfoNote(note);
             }
             if (layout.divider.right > layout.divider.left) {
                 MakeBrush(dc, theme.stroke_divider, brStrokeDivider_);
@@ -835,10 +831,12 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
                     (rc.top + rc.bottom) * 0.5f), 3.5f * s, 3.5f * s), brTagDot_.get());
                 const D2D1_COLOR_F saved_bg = text_background_;
                 text_background_ = BlendOver(fill, theme.bg);
-                text(chip.name, D2D1::RectF(rc.left + 19.0f * s, rc.top,
-                                            rc.right - 4.0f * s, rc.bottom),
-                     compositor_->SmallFormat(),
-                     chip.assigned ? theme.text : theme.text_secondary);
+                // The chip caps its text at 72 DIP: a longer name ends in "…", not cut.
+                MakeBrush(dc, chip.assigned ? theme.text : theme.text_secondary, brText_);
+                DrawGlassTextEndEllipsis(compositor_->SmallFormat(), brText_.get(), chip.name,
+                                         rc.left + 19.0f * s, rc.top,
+                                         (std::max)(0.0f, rc.right - 4.0f * s - (rc.left + 19.0f * s)),
+                                         rc.bottom - rc.top);
                 text_background_ = saved_bg;
             }
             y = hit.preset_chips.empty() ? (y + 26.0f * s + 6.0f * s + 8.0f * s)

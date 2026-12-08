@@ -37,6 +37,8 @@ enum class UiLayoutKey : int {
     Rounded,        // 圆角 (ui_radius)
     TitleButtons,   // 标题栏按钮
     StatusItems,    // 状态栏项目 (which built-in items the bar shows)
+    PanelCards,     // 面板做成卡片
+    AddressTitle,   // 标题式地址栏
     Count,
 };
 inline constexpr int kUiLayoutKeyCount = static_cast<int>(UiLayoutKey::Count);
@@ -67,6 +69,8 @@ struct UiLayout {
     int radius = 0;  // DIP added to the corner radii
     std::wstring title_buttons = L"win,layout,settings,|,theme,-ai";
     std::wstring status_items = std::wstring(kStatusItemsDefault);  // every preset shows them all
+    bool panel_cards = false;
+    bool address_title = false;
 };
 
 inline bool IsUiModeId(std::wstring_view mode) noexcept {
@@ -127,6 +131,8 @@ inline UiLayout CurrentUiLayout(const AppPrefs& p) {
     l.radius = p.ui_radius;
     l.title_buttons = NormalizeTitleButtons(p.ui_title_buttons);
     l.status_items = NormalizeStatusItems(p.ui_status_items);
+    l.panel_cards = p.ui_panel_cards;
+    l.address_title = p.ui_address_title;
     return l;
 }
 
@@ -154,6 +160,8 @@ inline bool UiLayoutKeyDiffers(const UiLayout& a, const UiLayout& b, UiLayoutKey
         case UiLayoutKey::Rounded: return a.radius != b.radius;
         case UiLayoutKey::TitleButtons: return a.title_buttons != b.title_buttons;
         case UiLayoutKey::StatusItems: return a.status_items != b.status_items;
+        case UiLayoutKey::PanelCards: return a.panel_cards != b.panel_cards;
+        case UiLayoutKey::AddressTitle: return a.address_title != b.address_title;
         case UiLayoutKey::Count: break;
     }
     return false;
@@ -185,6 +193,8 @@ inline void ApplyUiLayout(AppPrefs& p, const UiLayout& l, bool all_folders = fal
     p.ui_details_dock = std::clamp(l.details_dock, 0, 1);
     p.ui_extension_dock = std::clamp(l.extension_dock, 0, 1);
     p.ui_sidebar_full = l.sidebar_full;
+    p.ui_panel_cards = l.panel_cards;
+    p.ui_address_title = l.address_title;
     p.ui_sidebar_lite = l.sidebar_lite;
     p.ui_show_tabs = l.show_tabs;
     p.ui_address_in_title = l.address_in_title;

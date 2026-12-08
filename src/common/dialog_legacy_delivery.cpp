@@ -26,9 +26,15 @@ bool InLegacyDeliveryTree(const std::wstring& local, const std::wstring& path) {
     return !local.empty() && p.size() > local.size() + kTree.size() &&
         Equal(p.substr(0, local.size()), local) && Equal(p.substr(local.size(), kTree.size()), kTree);
 }
+bool InNamedLegacyDelivery(const std::wstring& local, const std::wstring& path) {
+    if (!InLegacyDeliveryTree(local, path)) return false;
+    const auto suffix = std::wstring_view(path).substr(local.size() + kTree.size());
+    return IsLegacyDeliveryName(suffix.substr(0, suffix.find(L'\\')));
+}
 bool TryLeaseLegacyDelivery(const std::wstring& local, Architecture arch, const std::wstring& path,
-    dialog_bundle::BundleLease& lease) {
+    dialog_bundle::BundleLease& lease, DWORD* error) {
     lease = {};
+    if (error) *error = ERROR_INVALID_DATA;
     if (!InLegacyDeliveryTree(local, path) ||
         (arch != Architecture::X64 && arch != Architecture::X86)) return false;
     auto suffix = std::wstring_view(path).substr(local.size() + kTree.size());
@@ -41,6 +47,8 @@ bool TryLeaseLegacyDelivery(const std::wstring& local, Architecture arch, const 
     if (!Equal(suffix.substr(0, kBundle.size()), kBundle) ||
         !Equal(suffix.substr(kBundle.size(), hash.size()), hash) || !Equal(suffix.substr(kBundle.size() + hash.size()), leaf))
         return false;
-    return dialog_bundle::VerifyBundle(path.substr(0, path.size() - leaf.size()), pin, lease) == ERROR_SUCCESS;
+    const DWORD verified = dialog_bundle::VerifyBundle(path.substr(0, path.size() - leaf.size()), pin, lease);
+    if (error) *error = verified;
+    return verified == ERROR_SUCCESS;
 }
 }

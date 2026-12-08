@@ -147,6 +147,8 @@ void ClearTextWidthCache() {
     constexpr float kTabScrollArrowW = 24.0f;
     constexpr float kTabClosePadDip = 10.0f;
     constexpr float kTabCloseSizeDip = 16.0f;
+    constexpr float kTabIconLeftDip = 10.0f;   // folder icon inset in a title-bar tab
+    constexpr float kTabTitleLeftDip = 28.0f;  // title start: icon + gap
     constexpr float kCommandIconButtonDip = 32.0f;
     constexpr float kCommandIconStepDip = 34.0f;
     constexpr float kRecentControlsDip = 40.0f;
@@ -577,10 +579,12 @@ void ClearTextWidthCache() {
     }
 
     constexpr float kWorkspaceHintCompactDip = 40.0f;
+    constexpr float kWorkspaceHintCardDip = 100.0f;  // the empty card at least; taller when its hint wraps further
     D2D1_RECT_F WorkspaceActionRect(const D2D1_RECT_F& row, float scale, int action) {
         if (action == 4 && row.bottom - row.top < 60.0f * scale)   // compact card: the button alone
             return D2D1::RectF(row.left + 8.0f * scale, row.top + 6.0f * scale, row.right - 8.0f * scale, row.bottom - 6.0f * scale);
-        if (action == 4) return D2D1::RectF(row.left + 8.0f * scale, row.top + 68.0f * scale, row.right - 8.0f * scale, row.top + 96.0f * scale);
+        // At the card's foot, under however many lines the hint took.
+        if (action == 4) return D2D1::RectF(row.left + 8.0f * scale, row.bottom - 32.0f * scale, row.right - 8.0f * scale, row.bottom - 4.0f * scale);
         if (action >= 2) {
             const auto drift=WorkspaceDriftRect(row,scale);
             const auto button_width=[&](l10n::StringId id) {
@@ -607,9 +611,29 @@ void ClearTextWidthCache() {
         return MakeTeachBubbleLayout(window, status_h, scale);
     }
 
+    // 工作区's empty card: the hint (drawn from 10 DIP down, 24 DIP narrower than
+    // the card) takes as many lines as the interface font size, the language and
+    // the sidebar width need, then the button. Layout has no text measurer here,
+    // so the lines are estimated, erring long: CJK about 1 em a character, Latin
+    // about 0.5, a space 0.28, plus slack for whole-word wrapping.
+    float WorkspaceHintCardHeight(const SidebarItem& item, const SidebarMetrics& m) {
+        const float s = m.scale;
+        const float floor_h = kWorkspaceHintCardDip * s;
+        if (m.available_width <= 0.0f) return floor_h;
+        const float em = 12.0f * typography::UiFontScale() * s;  // the caption ramp
+        // The card is indented one level under its 工作区 header.
+        const float text_w = m.available_width - (static_cast<float>(item.indent) + 1.0f) * 16.0f * s - 24.0f * s;
+        if (text_w <= em) return floor_h;
+        float run = 0.0f;
+        for (const wchar_t c : item.label) run += c >= 0x2E80 ? em : c == L' ' ? 0.28f * em : 0.5f * em;
+        const float lines = (std::max)(1.0f, std::ceil(run * 1.08f / text_w));
+        const float h = 10.0f * s + lines * 1.42f * em + 10.0f * s + 32.0f * s;  // text, gap, button and foot
+        return (std::max)(floor_h, std::ceil(h));
+    }
+
     float SidebarItemHeight(const SidebarItem& item, const SidebarMetrics& m) {
         if (item.workspace_child_number > 0) return 26.0f * m.scale;
-        if (item.workspace_empty) return 100.0f * m.scale;
+        if (item.workspace_empty) return WorkspaceHintCardHeight(item, m);
         if (item.workspace_index >= 0) return (item.workspace_dirty ? 76.0f : 44.0f) * m.scale;
         if (item.is_drive) return item.drive_compact ? m.itemH : m.driveH;
         if (item.is_tag) return m.tagH;
@@ -3140,6 +3164,8 @@ struct SettingsLayout {
     D2D1_RECT_F uil_lite_card{}, uil_lite[2]{}, uil_tray_card{}, uil_tray[2]{}, uil_labels_card{}, uil_labels[2]{};
     D2D1_RECT_F uil_side_card{}, uil_side[2]{};  // 侧边栏位置
     D2D1_RECT_F uil_full_card{}, uil_full[2]{};  // 侧边栏通顶
+    D2D1_RECT_F uil_cards_card{}, uil_cards[2]{};  // 面板做成卡片
+    D2D1_RECT_F uil_addr_title_card{}, uil_addr_title[2]{};  // 标题式地址栏
     D2D1_RECT_F uil_details_card{}, uil_details[2]{};  // 详情窗格位置
     D2D1_RECT_F uil_ext_card{}, uil_ext[2]{};          // 扩展面板位置
     D2D1_RECT_F uil_cmd_card{}, uil_cmd[2]{};          // 命令栏位置
@@ -3223,6 +3249,16 @@ struct SettingsLayout {
         D2D1_RECT_F bounds{}, icon{}, name{}, publisher{}, summary{}, meta{}, state{}, button{}, secondary{}, progress{};
     };
     std::vector<StorePack> store_packs;
+    // 发现's 精选 banner: the slide on screen is its item's own full-width card (the
+    // store_generic_quick or store_showcases entry marked banner, its surface down to
+    // the foot); the foot holds its place (精选 · 2 / 3), ‹, a dot per slide and ›.
+    struct StoreFeatured {
+        bool on = false;
+        int item_index = -1;  // the slide on screen, in settings_store_view.items
+        D2D1_RECT_F bounds{}, label{}, prev{}, next{};
+        std::vector<D2D1_RECT_F> dots;
+    };
+    StoreFeatured store_featured;
     struct GenericQuickControlRect {
         D2D1_RECT_F bounds{};
         int action = -1;
@@ -3234,11 +3270,24 @@ struct SettingsLayout {
         StoreCard card;
         int item_index = -1;
         int quick_index = -1;
+        bool banner = false;  // the 精选 slide on screen, not a card of its list
         D2D1_RECT_F section{}, title{}, saved{}, preview{}, preview_caption{}, preview_menu{};
         std::vector<D2D1_RECT_F> rows;
         std::vector<GenericQuickControlRect> controls;
     };
     std::vector<GenericQuickCard> store_generic_quick;
+    // 发现: a plugin without quick settings to show (not installed, or none declared), full width
+    // in its list like a quick-settings card: its header, its description and highlights, and a
+    // sketch of what it does (store_view::ShowcaseKind) on a stage beside them.
+    struct StoreShowcase {
+        StoreCard card;
+        int item_index = -1;
+        int kind = 0;
+        bool banner = false;  // the 精选 slide on screen, not a card of its list
+        D2D1_RECT_F section{}, intro_title{}, intro{}, highlights_title{}, stage{}, stage_caption{}, art{};
+        std::vector<D2D1_RECT_F> highlights;
+    };
+    std::vector<StoreShowcase> store_showcases;
     // Generic extension showcase / detail page (non-7zip items in vm.settings_store_view).
     struct ExtensionDetail : DetailHeader {
         D2D1_RECT_F body{}, side{};

@@ -331,9 +331,11 @@ void QuickPreviewWindow::DragPlaybackVolume(float x) {
 }
 bool QuickPreviewWindow::PlaybackWheel(POINT point, float steps) {
     if (!kVideoChrome || !video_.active()) return false;
+    if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) return false;
     const auto g = PlaybackLayout();
-    if (!Contains(g.volume, point) && !Contains(g.volume_track, point) &&
-        !Contains(g.volume_value, point)) return false;
+    const D2D1_RECT_F content = ContentRect();
+    if (!Contains(content, point) && !Contains(g.volume, point) &&
+        !Contains(g.volume_track, point) && !Contains(g.volume_value, point)) return false;
     SetPlaybackVolume(PlaybackVolume() + steps * 0.05f);
     PostAction(QuickPreviewAction::SavePlaybackAudio, &item_);
     return true;

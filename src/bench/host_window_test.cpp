@@ -185,6 +185,8 @@ int wmain(int argc, wchar_t** argv) {
     Check(app::IsHostRoutedMessage(WM_NETWORK_LIVE_SEARCH),
           "a tab's live network search is routed: the tab may move to another window (M6f)");
     Check(app::IsHostRoutedMessage(WM_RECYCLE_SEARCH), "recycle search results reach a Pulse window");
+    Check(app::IsHostRoutedMessage(WM_GLOBAL_SPACE_PREVIEW),
+          "global Spacebar Quick Look trigger is routed through the host");
     Check(!app::IsHostRoutedMessage(WM_DUP_VOLUMES), "per-dialog results stay on their window");
     bool window_local = true;
     for (UINT m : {WM_FRAME_PUMP, WM_QUICK_PREVIEW_NAVIGATE, WM_QUICK_PREVIEW_OPEN, WM_QUICK_PREVIEW_COMMAND,

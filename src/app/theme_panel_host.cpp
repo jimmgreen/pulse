@@ -41,7 +41,10 @@ std::wstring Localized(const extensions::ManifestLocalizedText& value) {
 // theme (a pack's English name under its Chinese theme name says nothing new).
 std::wstring ThemeCardDetail(const InstalledTheme& installed) {
     const extensions::ManifestThemeContribution& theme = *installed.theme;
-    std::wstring text = l10n::Get(theme.base == extensions::ManifestThemeBase::Dark    ? Sid::SettingsThemeDark
+    // A theme with both looks names them (晨雾 · 夜潮) instead of “浅色和深色”.
+    const bool named = theme.base == extensions::ManifestThemeBase::System && !theme.variant_light.zh.empty();
+    std::wstring text = named ? Localized(theme.variant_light) + L" · " + Localized(theme.variant_dark)
+                      : l10n::Get(theme.base == extensions::ManifestThemeBase::Dark    ? Sid::SettingsThemeDark
                                 : theme.base == extensions::ManifestThemeBase::Light ? Sid::SettingsThemeLight
                                                                                      : Sid::ThemeFlyBothLooks);
     if (theme.material.effect && *theme.material.effect != extensions::ManifestMaterialEffect::None) {
@@ -179,7 +182,7 @@ ui::ThemePanelState ThemePanelStateFor(const AppState& s) {
         // A light or dark theme previews in the look it switches to; a system one in the current look.
         const bool own_dark = theme.theme->base == extensions::ManifestThemeBase::Dark ? true
                             : theme.theme->base == extensions::ManifestThemeBase::Light ? false : dark;
-        const D2D1_COLOR_F accent = palette->has_accent ? palette->accent : SettingsAccent(p, own_dark);
+        const D2D1_COLOR_F accent = palette->has_accent ? ui::ThemePaletteAccent(*palette, own_dark) : SettingsAccent(p, own_dark);
         std::wstring note;
         if (!theme.theme->layout.empty())
             if (const auto* manifest = extensions::PackageManifest(theme.package))

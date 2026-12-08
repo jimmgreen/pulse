@@ -1,4 +1,4 @@
-#include "../ui/window_refracted_underlay.h"
+#include "../ui/window_glass_surface.h"
 #include "../ui/window_underlay_source.h"
 #define PULSE_WINDOW_GLASS 1
 #include "../ui/window_glass_preview_thumbs.h"
@@ -97,28 +97,71 @@ int main() {
                     wuc_clear.frost_px, wuc_clear.saturation, wuc_clear.tint_opacity,
                     wuc_frost.frost_px, wuc_frost.tint_opacity);
 
-        Check(cfg_clear.min_blur_dip >= 5.4f && cfg_clear.min_blur_dip <= 6.2f &&
-              cfg_clear.frost_amount >= 0.12f && cfg_clear.frost_amount < 0.30f &&
-              cfg_clear.rim_intensity >= 1.25f &&
-              cfg_clear.bezel_max_dip >= 24.0f && cfg_clear.bezel_max_dip <= 28.0f &&
-              cfg_clear.max_displacement_dip >= 48.0f && cfg_clear.max_displacement_dip <= 56.0f &&
-              cfg_clear.chromatic_spread >= 0.10f && cfg_clear.chromatic_spread <= 0.13f &&
-              cfg_clear.vibrancy >= 1.75f && cfg_clear.vibrancy <= 1.88f,
-              "Default preset 5 uses Ultra-Clear Crystal optical parameters with full Liquid Glass signature");
+        // A preset is the desktop organizer's glass: the same optics its widgets and Dock draw.
+        const auto desktop_optics = [](const pulse::ui::WindowGlassSettings& ws, bool dark) {
+            auto n = ws; n.Normalize();
+            pulse::desktop::model::BeautifySettings b{};
+            pulse::desktop::model::ApplyGlassPreset(static_cast<uint8_t>(n.preset), b);
+            b.dark_mode = dark;
+            b.card_opacity_percent = static_cast<uint8_t>(std::clamp(n.opacity, 0, 100));
+            return pulse::desktop::render::MakeTileGlassConfig(b, 10.0f);
+        };
+        const auto same_optics = [](const auto& a, const auto& b) {
+            return a.frost_amount == b.frost_amount && a.min_blur_dip == b.min_blur_dip &&
+                   a.vibrancy == b.vibrancy && a.refraction_strength == b.refraction_strength &&
+                   a.chromatic_spread == b.chromatic_spread && a.bezel_max_dip == b.bezel_max_dip &&
+                   a.max_displacement_dip == b.max_displacement_dip && a.rim_intensity == b.rim_intensity &&
+                   a.white_veil_alpha == b.white_veil_alpha && a.index_of_refraction == b.index_of_refraction;
+        };
+        const auto desk_clear = desktop_optics(s_clear, false);
+        Check(same_optics(cfg_clear, desk_clear) && same_optics(cfg_bal, desktop_optics(s_bal, false)) &&
+              same_optics(cfg_frost, desktop_optics(s_frost, false)) &&
+              same_optics(pulse::ui::WindowTileGlassConfig(s_clear, 1.0f, true), desktop_optics(s_clear, true)),
+              "Window presets use the desktop organizer's optics unchanged (clear, balanced, frosted; light and dark)");
+        Check(cfg_clear.min_blur_dip <= 0.01f && cfg_clear.frost_amount <= 0.10f,
+              "Default preset 5 is clear: no minimum blur, the desktop's light Tahoe frost");
         Check(shell_clear.min_veil >= 0.06f && shell_clear.min_veil <= 0.10f &&
               shell_clear.max_veil >= 0.22f && shell_clear.max_veil <= 0.28f &&
               l2_clear.min_veil >= 0.14f && l2_clear.min_veil <= 0.20f &&
               l2_clear.max_veil <= 0.44f &&
-              l2_clear.extra_blur_dip >= 3.5f && l2_clear.extra_blur_dip <= 4.1f,
-              "Default preset 5 shell & L2 pane use ultra-clear low-veil crystal bounds");
-        Check(cfg_clear.min_blur_dip < cfg_bal.min_blur_dip && cfg_bal.min_blur_dip < cfg_frost.min_blur_dip &&
+              l2_clear.extra_blur_dip <= 0.01f,
+              "Default preset 5 shell & L2 pane use low-veil bounds and no extra pane frost");
+        Check(cfg_clear.frost_amount < cfg_bal.frost_amount && cfg_bal.frost_amount < cfg_frost.frost_amount &&
+              cfg_clear.min_blur_dip <= cfg_bal.min_blur_dip && cfg_bal.min_blur_dip < cfg_frost.min_blur_dip &&
               l2_clear.min_veil < l2_frost.min_veil && shell_clear.min_veil < shell_frost.min_veil,
               "Preset ladder (Clear < Balanced < Frosted) preserves meaningful frost & veil progression");
-        Check(wuc_clear.frost_px >= 6.0f && wuc_clear.frost_px <= 8.5f &&
-              wuc_clear.saturation >= 1.60f &&
-              wuc_clear.tint_opacity >= 0.10f && wuc_clear.tint_opacity <= 0.15f &&
-              wuc_frost.frost_px > wuc_clear.frost_px + 6.0f,
-              "WUC fallback stays airy & clear on preset 5 (never 0-blur hole) and deepens on Frosted");
+        Check(wuc_clear.frost_px <= 0.01f &&
+              wuc_clear.saturation >= 1.75f &&
+              wuc_clear.tint_opacity >= 0.08f && wuc_clear.tint_opacity <= 0.14f &&
+              wuc_clear.edge_px >= 10.0f && wuc_clear.displacement_px >= 3.0f &&
+              wuc_frost.frost_px >= 8.0f,
+              "WUC HostBackdrop Clear preset uses true clear_center (frost_px=0, avoiding DWM pre-blur) and deepens on Frosted");
+
+        // Regression: Clear (5) & Prism (2) L2 panels keep desktop organizer frost_amount (no +0.05 bump),
+        // zero extra blur, and at opacity=100 in Light mode match desktop organizer (~0.24) instead of 0.52..0.80 milk.
+        pulse::ui::WindowGlassSettings s_prism{};
+        s_prism.ApplyPreset(2);
+        const auto l2_prism = pulse::ui::WindowGlassL2PaneVeilRange(s_prism);
+        pulse::ui::WindowGlassLumaGrid g_op100;
+        auto s_clear_op100 = s_clear;
+        s_clear_op100.opacity = 100;
+        g_op100.BeginFrame(1000, s_clear_op100, false);
+        g_op100.UpdateGridUniform(D2D1::ColorF(0.92f, 0.94f, 0.97f, 1.0f));
+        const auto shell_op100 = g_op100.SampleZone({0, 0, 256, 160}, {256, 160}, false, pulse::ui::GlassZoneId::Shell);
+        const auto l2_op100 = g_op100.SampleZone({92, 28, 248, 148}, {256, 160}, false, pulse::ui::GlassZoneId::FilePane);
+        const auto l2_spec = pulse::ui::MakeL2FrostedPanePanelPx({92, 28, 248, 148}, 1.0f, pulse::ui::GlassZoneId::FilePane, 12.0f);
+        const auto l2_clear_cfg = pulse::ui::WindowTileGlassPanelConfig(s_clear, l2_op100, l2_spec);
+        const auto l2_prism_cfg = pulse::ui::WindowTileGlassPanelConfig(s_prism, l2_op100, l2_spec);
+        std::printf("Clear op=100 light veil: shell=%.2f l2=%.2f | L2 frost_amt: clear=%.2f prism=%.2f\n",
+                    shell_op100.recommended_veil_alpha, l2_op100.recommended_veil_alpha,
+                    l2_clear_cfg.frost_amount, l2_prism_cfg.frost_amount);
+        Check(l2_prism.extra_blur_dip <= 0.01f &&
+              l2_clear_cfg.frost_amount == desk_clear.frost_amount &&
+              l2_prism_cfg.frost_amount == desktop_optics(s_prism, false).frost_amount &&
+              l2_clear_cfg.bezel_max_dip >= 8.0f && l2_clear_cfg.refraction_strength >= 0.35f &&
+              shell_op100.recommended_veil_alpha <= 0.15f &&
+              l2_op100.recommended_veil_alpha <= 0.26f,
+              "Clear/Prism L2 panels preserve desktop frost_amount, add perimeter refraction, and stay clear at opacity=100");
     }
 
     // 2. Subtle optical crystal softening across L0 shell + L1 floating card + L2 crystal pane
@@ -247,8 +290,9 @@ int main() {
     std::printf("clear optics: L0_stripe=%.1f L2_stripe=%.1f clear_span=%.1f ramp=%dpx | frosted: L0_stripe=%.1f frost_span=%.1f\n",
                 max_l0_stripe_delta, max_l2_stripe_delta, clear_step_span, ramp_width,
                 frost_l0_stripe_delta, frost_step_span);
-    Check(max_l0_stripe_delta < 50.0f, "L0 clear shell applies real subtle optical softening (>70% stripe attenuation)");
-    Check(max_l2_stripe_delta < 28.0f, "L2 clear file pane softly smooths background detail for crisp text");
+    // Clear is the desktop organizer's clear glass: what is behind the window stays visible.
+    Check(max_l0_stripe_delta > 60.0f, "L0 clear shell lets background detail through, as the desktop's clear glass does");
+    Check(max_l2_stripe_delta > 60.0f, "L2 clear file pane adds no frost of its own over the background");
     Check(clear_step_span > 80.0f && ramp_width >= 4, "L2 clear file pane preserves high clarity with smooth optical edge");
     Check(clear_step_span > frost_step_span + 20.0f && frost_l0_stripe_delta < max_l0_stripe_delta,
           "Default Clear preset 5 is visibly clearer than Frosted Velvet preset 3");
@@ -827,7 +871,8 @@ int main() {
     //    8a. Default WindowGlassSettings::rate == 60 & static MainLiveGlass::IsBatteryStatic.
     {
         pulse::ui::WindowGlassSettings def{};
-        Check(def.rate == 60, "WindowGlassSettings defaults to 60Hz live sampling");
+        Check(def.rate == pulse::ui::WindowGlassSettings::kFollowDisplay,
+              "WindowGlassSettings defaults to kFollowDisplay (-1) live sampling");
         Check(!pulse::ui::MainLiveGlass::IsBatteryStatic(false),
               "MainLiveGlass::IsBatteryStatic(false) returns false without allocating MainLiveGlass");
     }
@@ -907,9 +952,7 @@ int main() {
             }
             std::printf("L0 4-strip cutout (%s): max_diff=%d diff_pixels=%zu l2_zone_diffs=%zu first=(%u,%u)\n",
                         label, max_diff, diff_pixels, l2_zone_diff_pixels, first_dx, first_dy);
-            const bool pass = (scale == 1.0f)
-                ? (ok1 && ok2 && max_diff == 0 && diff_pixels == 0)
-                : (ok1 && ok2 && l2_zone_diff_pixels == 0 && max_diff <= 1 && diff_pixels <= 8);
+            const bool pass = (ok1 && ok2 && max_diff == 0 && diff_pixels == 0 && l2_zone_diff_pixels == 0);
             Check(pass, label);
         };
 
@@ -924,6 +967,19 @@ int main() {
         };
         verify_cutout_equiv(panels_150_cut, 1.5f, false,
                             "L0 4-strip cutout is bit-identical to unclipped L0 (1.5x DPI)");
+        const std::array<pulse::ui::GlassPanelSpec, 3> panels_150_multi = {
+            pulse::ui::MakeL1FloatingGlassPanelPx(
+                D2D1::RectF(8.0f, 24.0f, 64.0f, 150.0f), 1.5f,
+                pulse::ui::GlassZoneId::DetailsPanel, 10.0f),
+            pulse::ui::MakeL2FrostedPanePanelPx(
+                D2D1::RectF(70.0f, 24.0f, 158.0f, 150.0f), 1.5f,
+                pulse::ui::GlassZoneId::FilePane, 10.0f),
+            pulse::ui::MakeL2FrostedPanePanelPx(
+                D2D1::RectF(164.0f, 24.0f, 248.0f, 150.0f), 1.5f,
+                pulse::ui::GlassZoneId::FilePane2, 10.0f),
+        };
+        verify_cutout_equiv(panels_150_multi, 1.5f, true,
+                            "L0 multi-panel cutout is bit-identical to unclipped L0 (1.5x dark, L1+2xL2)");
     }
 
     //    8c. HLSL frost_mix >= 0.998 short-circuit (Balanced L2 + Frosted L0/L2) renders valid
@@ -949,17 +1005,41 @@ int main() {
               "Balanced L2 frost_mix==1.0 short-circuit produces pure smooth 1/4-res Gaussian frost");
     }
 
-    //    8d. FrostCache source_gen dedupe (UI-only repaints skip Scale+Blur) & TrimCaches shrink.
+    //    8d. Clear/Prism zero frost bake fast path + Frosted FrostCache source_gen dedupe & TrimCaches shrink.
     {
+        // Clear (5) and Prism (2) match desktop organizer (frost_mix == 0) and skip 1/4-res frost bakes entirely.
+        for (int clear_preset : {5, 2}) {
+            pulse::ui::WindowGlassSettings sc = settings;
+            sc.ApplyPreset(clear_preset);
+            sc.pointer = false;
+            pulse::ui::WindowRefractedUnderlay u_clr;
+            pulse::ui::WindowGlassLumaGrid g_clr;
+            g_clr.BeginFrame(5500, sc, false);
+            dc->SetTarget(target.Get());
+            dc->BeginDraw();
+            const bool ok_clr = u_clr.DrawLayers(
+                dc.Get(), source.Get(), src_screen, {src_screen.left, src_screen.top}, win_px,
+                panels_cardless_sidebar, 1.5f, false, sc, &g_clr, gpu.Get(), nullptr, 0, 1);
+            const HRESULT hr_clr = dc->EndDraw();
+            dc->SetTarget(nullptr);
+            Check(ok_clr && SUCCEEDED(hr_clr) && u_clr.FrostBakeCountForTest() == 0 && g_clr.Valid(),
+                  clear_preset == 5
+                      ? "Clear(5) skips 1/4-res frost bake (bakes==0) while populating 16x16 luma"
+                      : "Prism(2) skips 1/4-res frost bake (bakes==0) while populating 16x16 luma");
+        }
+
+        pulse::ui::WindowGlassSettings s_frost = settings;
+        s_frost.ApplyPreset(3);
+        s_frost.pointer = false;
         pulse::ui::WindowRefractedUnderlay u_gen;
         pulse::ui::WindowGlassLumaGrid g_gen;
         auto draw_gen = [&](ID2D1Bitmap1* bmp, RECT scr, D2D1_RECT_F win_r, uint64_t sgen) {
-            g_gen.BeginFrame(6000, settings, false);
+            g_gen.BeginFrame(6000, s_frost, false);
             dc->SetTarget(target.Get());
             dc->BeginDraw();
             const bool ok = u_gen.DrawLayers(
                 dc.Get(), bmp, scr, {scr.left, scr.top}, win_r, panels_cardless_sidebar,
-                1.0f, false, settings, &g_gen, gpu.Get(), nullptr, 0, sgen);
+                1.0f, false, s_frost, &g_gen, gpu.Get(), nullptr, 0, sgen);
             const HRESULT hr = dc->EndDraw();
             dc->SetTarget(nullptr);
             return ok && SUCCEEDED(hr);

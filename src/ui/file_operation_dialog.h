@@ -175,6 +175,7 @@ private:
     uint64_t pending_locate_task_ = 0;
     bool closing_ = false;
     bool opening_ = false;
+    bool rendering_ = false;
     // When the running zoom ends. WM_TIMER only arrives once the queue is
     // empty, and the main window's frame pump keeps it busy while a task
     // runs, so Update (every UI tick) also ends a zoom that is due.

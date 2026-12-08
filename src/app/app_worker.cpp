@@ -186,6 +186,15 @@ bool WorkerPool::EnqueueIo(std::function<void()> task) {
     return true;
 }
 
+bool WorkerPool::EnqueuePriorityIo(std::function<void()> task) {
+    if (!task) return false;
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!running_ || stopped_) return false;
+    io_queue_.PushPriority(std::move(task));
+    cv_.notify_one();
+    return true;
+}
+
 void WorkerPool::EnqueueSerialIo(std::function<void()> task) {
     if (!task) return;
     std::lock_guard<std::mutex> lock(mutex_);
@@ -528,8 +537,9 @@ void WorkerPool::WorkerThread() {
                     std::any_of(queue_.begin(), queue_.end(), eligible);
             });
             if (!running_ || stopped_) return;
-            const auto next = std::find_if(queue_.begin(), queue_.end(), eligible);
-            if (next != queue_.end()) {
+            if (io_queue_.HasPriority()) {
+                io_job = io_queue_.PopPriority();
+            } else if (const auto next = std::find_if(queue_.begin(), queue_.end(), eligible); next != queue_.end()) {
                 item = std::move(*next);
                 queue_.erase(next);
                 network_job = item.network_job;

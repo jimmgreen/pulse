@@ -7,8 +7,8 @@
 #include <vector>
 
 namespace pulse::setup {
-HRESULT LaunchFromDesktop(const std::wstring& executable, const std::wstring& arguments,
-                          const std::wstring& directory) {
+static HRESULT Launch(const std::wstring& executable, const std::wstring& arguments,
+                      const std::wstring& directory, bool maintenance) {
     using Microsoft::WRL::ComPtr;
     const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (FAILED(initialized)) return initialized;
@@ -39,7 +39,7 @@ HRESULT LaunchFromDesktop(const std::wstring& executable, const std::wstring& ar
     const PSID sid = reinterpret_cast<TOKEN_MANDATORY_LABEL*>(label)->Label.Sid;
     const UCHAR count = *GetSidSubAuthorityCount(sid);
     if (!count || *GetSidSubAuthority(sid, count - 1) != SECURITY_MANDATORY_MEDIUM_RID || elevation.TokenIsElevated ||
-        user.empty() || user != CurrentUserSidString() || !ProcessIdToSessionId(pid, &session) ||
+        user.empty() || (!maintenance && user != CurrentUserSidString()) || !ProcessIdToSessionId(pid, &session) ||
         !ProcessIdToSessionId(GetCurrentProcessId(), &own_session) || session != own_session) return E_ACCESSDENIED;
     ComPtr<IServiceProvider> services;
     if (FAILED(hr = desktop.As(&services))) return hr;
@@ -60,10 +60,16 @@ HRESULT LaunchFromDesktop(const std::wstring& executable, const std::wstring& ar
     args.vt = working.vt = verb.vt = VT_BSTR;
     args.bstrVal = SysAllocString(arguments.c_str());
     working.bstrVal = SysAllocString(directory.c_str());
-    verb.bstrVal = SysAllocString(L"open"); show.vt = VT_I4; show.lVal = SW_SHOWNORMAL;
+    verb.bstrVal = SysAllocString(L"open"); show.vt = VT_I4; show.lVal = maintenance ? SW_HIDE : SW_SHOWNORMAL;
     hr = file && args.bstrVal && working.bstrVal && verb.bstrVal
         ? shell->ShellExecute(file, args, working, verb, show) : E_OUTOFMEMORY;
     SysFreeString(file); VariantClear(&args); VariantClear(&working); VariantClear(&verb);
     return hr;
+}
+HRESULT LaunchFromDesktop(const std::wstring& executable, const std::wstring& arguments, const std::wstring& directory) {
+    return Launch(executable, arguments, directory, false);
+}
+HRESULT LaunchMaintenanceFromDesktop(const std::wstring& executable, const std::wstring& directory) {
+    return Launch(executable, L"--after-install", directory, true);
 }
 }

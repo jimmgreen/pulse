@@ -1,4 +1,5 @@
 #include "../../app/extensions/icon_registry.h"
+#include "../../app/extension_settings_target.h"
 #include "../../app/extensions/manifest.h"
 #include "../../app/extensions/package_revision.h"
 #include "../../app/extensions/package_store.h"
@@ -580,6 +581,30 @@ void TestThemeWallpaperAndMaterialLosslessRestore() {
           "Switching back to default theme restores user wallpaper & material losslessly");
 }
 
+// 设置 on a store card: a theme pack has no plugin settings page (that page lists native
+// packages only), so it must not be sent there; it opened 7-Zip's page instead.
+void TestPackageSettingsTarget() {
+    using pulse::app::PackageSettingsTarget;
+    using pulse::app::PackageSettingsTargetFor;
+    const auto collection = ParseManifest(WrapManifest(
+        R"(,"contributes":{"themes":[{"id":"t","name":"T","material":{"effect":"mica"}}],)"
+        R"("iconThemes":[{"id":"ic","name":"IC","base":"fallback","defaultFile":"icons/file.svg"}]})"));
+    Check(collection && !collection.manifest->native &&
+              PackageSettingsTargetFor(*collection.manifest) == PackageSettingsTarget::ThemePacks,
+          "a theme pack's 设置 opens 外观 › 主题包, not the plugin settings page", collection.error);
+    const auto icons = ParseManifest(WrapManifest(
+        R"(,"contributes":{"iconThemes":[{"id":"ic","name":"IC","base":"fallback","defaultFile":"icons/file.svg"}]})"));
+    Check(icons && PackageSettingsTargetFor(*icons.manifest) == PackageSettingsTarget::IconThemes,
+          "an icon-theme-only pack's 设置 opens 外观 › 图标主题", icons.error);
+    Manifest native_pkg;
+    native_pkg.native = NativeRuntime{};
+    native_pkg.themes.push_back({});
+    Check(PackageSettingsTargetFor(native_pkg) == PackageSettingsTarget::PluginPage,
+          "a native package keeps its plugin settings page, themes or not");
+    Check(PackageSettingsTargetFor(Manifest{}) == PackageSettingsTarget::None,
+          "a pack with neither code nor themes offers no 设置");
+}
+
 }  // namespace
 
 int main() {
@@ -588,6 +613,7 @@ int main() {
     TestPackageStoreVisualAssetsHashVerification();
     TestIconThemeRulePriorityAndAsyncCache();
     TestThemeWallpaperAndMaterialLosslessRestore();
+    TestPackageSettingsTarget();
 
     std::printf("\nSummary: %d PASS, %d FAIL\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

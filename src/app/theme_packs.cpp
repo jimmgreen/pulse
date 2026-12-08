@@ -134,6 +134,8 @@ std::unique_ptr<ui::ThemePalette> ThemePaletteFrom(
     palette->key = std::move(key);
     palette->has_accent = theme.has_accent;
     palette->accent = ui::HexColor(theme.accent_rgb);
+    palette->has_accent_dark = theme.has_accent && theme.has_accent_dark;
+    palette->accent_dark = ui::HexColor(theme.accent_dark_rgb);
     for (const auto& color : theme.light) {
         if (color.token >= ui::kThemeTokenCount) continue;
         palette->light_set[color.token] = true;

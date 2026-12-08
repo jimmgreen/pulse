@@ -298,6 +298,14 @@ std::wstring ResolveDialogInstallRoot() {
     return {};
 }
 
+bool DialogBridgeShippedWithSetup() {
+    static const bool shipped = [] {
+        const std::wstring root = ResolveDialogInstallRoot();
+        return !root.empty() && packs::IsRegularFile(root + L"\\PulseDialogAdminAuto.exe");
+    }();
+    return shipped;
+}
+
 DWORD ProvisionDialogBridgeFromVerifiedPack() {
     const std::wstring install_root = ResolveDialogInstallRoot();
     if (install_root.empty()) return ERROR_PATH_NOT_FOUND;

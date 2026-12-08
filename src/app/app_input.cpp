@@ -106,6 +106,7 @@
 #include <unordered_set>
 #include <utility>
 #include "extensions/statusbar_registry.h"
+#include "extension_status_items.h"
 
 using namespace pulse;
 
@@ -126,8 +127,10 @@ namespace {
 // Target cells already match hit geometry during view feedback. Input ends
 // only the contained artwork settle; it never reinterprets a travelling row.
 void FinishContentMotionForInput(AppState* state) {
-    if (state && state->renderer.FinishContentMotion() && state->hwnd)
-        RedrawWindow(state->hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    if (state && state->renderer.FinishContentMotion() && state->hwnd) {
+        state->uiDirty = true;
+        InvalidateRect(state->hwnd, nullptr, FALSE);
+    }
 }
 
 constexpr int kTabListClose = 100000;   // + tab index + 1: the row's × (trailing_command)
@@ -1401,6 +1404,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             return 0;
         }
         if (AiAssistantMouseMove(*s, mx, my)) {   // Pulse 助手 owns its panel
+            s->uiDirty = true;
             if (s->hoverRegion != 0 || s->hoverRow >= 0 || !s->tooltipText.empty())
                 HandleMouseLeave(s, hwnd, WM_MOUSELEAVE, 0, 0);
             return 0;
@@ -1425,14 +1429,16 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         }
         s->hoverPoint = POINT{ mx, my };
         s->bloom_accent.SetPointer(static_cast<float>(mx), static_cast<float>(my), true);
-        if (static_cast<float>(my) >= s->renderer.TitleBarHeight() && s->renderer.ReleaseTabWidths())
+        if (static_cast<float>(my) >= s->renderer.TitleBarHeight() && s->renderer.ReleaseTabWidths()) {
+            s->uiDirty = true;
             InvalidateRect(hwnd, nullptr, FALSE);
+        }
         if (s->paneSizeDragging) {
             if (!(wParam & MK_LBUTTON)) {
                 EndPaneSizeDrag(*s);  // capture lost without WM_LBUTTONUP
             } else {
                 DragPaneSize(*s, mx);
-                InvalidateRect(hwnd, nullptr, FALSE);
+                RequestInteractiveDragFrame(*s, false);
                 return 0;
             }
         }
@@ -1446,7 +1452,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                                                      (float)s->compositor.Height());
                 if (s->settings.SliderValue(which,
                         s->renderer.SettingsSliderValueAt(vm, rect, which, (float)mx)))
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                    RequestInteractiveDragFrame(*s, false);
                 return 0;
             }
         }
@@ -1471,7 +1477,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             } else {
                 const bool horizontal = s->settings.menu_drag_item() < kSettingsTitleDragBase && s->settings.ContextTab() == 2;
                 if (s->settings.MenuDragMove(static_cast<float>(horizontal ? mx : my)))
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                    RequestInteractiveDragFrame(*s, false);
                 // Captured: no WM_SETCURSOR arrives, so set the drag cursor here.
                 if (s->settings.menu_drag_live())
                     SetCursor(LoadCursorW(nullptr, horizontal ? IDC_SIZEWE : IDC_SIZENS));
@@ -1517,7 +1523,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     return 0;
                 }
             }
-            InvalidateRect(hwnd, nullptr, FALSE);
+            RequestInteractiveDragFrame(*s, false);
             return 0;
         }
 
@@ -1563,7 +1569,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 s->hoverControlIndex = s->columnResizeIndex;
                 s->hoverPaneIndex = s->columnResizePane;
                 if (s->renameIndex >= 0) LayoutRenameOverlay(*s);
-                InvalidateRect(hwnd, nullptr, FALSE);
+                RequestInteractiveDragFrame(*s, false);
             }
             return 0;
         }
@@ -1583,7 +1589,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     ui::kDetailsMinHeightDip, (std::max)(ui::kDetailsMinHeightDip, s->renderer.DetailsMaxHeightDip(window_w, window_h)));
                 s->appPrefs.details_bottom_height = static_cast<int>(std::lround(height));
                 s->renderer.SetDetailsPanelHeight(static_cast<float>(s->appPrefs.details_bottom_height));
-                InvalidateRect(hwnd, nullptr, FALSE);
+                RequestInteractiveDragFrame(*s, false);
             } else {
                 const float window_w = static_cast<float>(s->compositor.Width());
                 const float width = (window_w - s->renderer.Margin() -
@@ -1593,15 +1599,19 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     static_cast<float>(s->compositor.Width()));
                 s->detailsPanelWidth = std::clamp(width, ui::kDetailsMinWidthDip, max_width);
                 s->renderer.SetDetailsPanelWidth(s->detailsPanelWidth);
-                InvalidateRect(hwnd, nullptr, FALSE);
+                RequestInteractiveDragFrame(*s, false);
             }
             return 0;
         }
 
         if (s->splitterDragging) {
             if (UpdateSplitterDrag(*s, mx, my)) {
-                if (!s->splitterDragging && GetCapture() == hwnd) ReleaseCapture();
-                InvalidateRect(hwnd, nullptr, FALSE);
+                if (!s->splitterDragging) {
+                    if (GetCapture() == hwnd) ReleaseCapture();
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                } else {
+                    RequestInteractiveDragFrame(*s, false);
+                }
                 return 0;
             }
         }
@@ -1628,29 +1638,29 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                             dragVm, static_cast<float>(s->compositor.Width()),
                             static_cast<float>(s->compositor.Height()), track, thumb, maxScroll)) {
                         s->settings.SetScroll(dragV(), maxScroll);
-                        InvalidateRect(hwnd, nullptr, FALSE);
+                        RequestInteractiveDragFrame(*s, false);
                     }
                 } else if (s->scrollbarFavorites && s->renderer.SidebarFavoritesScrollbarGeometry(
                                dragVm, static_cast<float>(s->compositor.Width()),
                                static_cast<float>(s->compositor.Height()), track, thumb, maxScroll)) {
                     s->sidebarFavoritesScroll = dragV();
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                    RequestInteractiveDragFrame(*s, false);
                 } else if (s->scrollbarSidebar && !s->scrollbarFavorites && s->renderer.SidebarScrollbarGeometry(
                         dragVm, static_cast<float>(s->compositor.Width()),
                         static_cast<float>(s->compositor.Height()), track, thumb, maxScroll)) {
                     s->sidebarScroll = dragV();
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                    RequestInteractiveDragFrame(*s, false);
                 } else if (!s->scrollbarSidebar && s->scrollbarHorizontal &&
                     HorizontalScrollbarGeometry(*s, dragVm.pane, track, thumb, maxScroll)) {
                     tab->scroll_x = ui::fluent::ScrollbarDragOffset(track.left, track.right - track.left,
                         thumb.right - thumb.left, maxScroll, static_cast<float>(mx), s->scrollbarGrabOffset);
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                    RequestInteractiveDragFrame(*s, false);
                 } else if (!s->scrollbarSidebar && !s->scrollbarHorizontal &&
                            ScrollbarGeometry(*s, dragVm.pane, track, thumb, maxScroll)) {
                     tab->scroll_y = dragV();
                     s->scrollTargetY = tab->scroll_y;
                     MaybePrefetchSearchPage(*s);
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                    RequestInteractiveDragFrame(*s, false);
                 }
                 return 0;
             }
@@ -1696,7 +1706,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     break;
                 }
                 s->tabDragFloatLeft = static_cast<float>(mx) - 18.0f * s->scale;
-                InvalidateRect(hwnd, nullptr, FALSE);
+                RequestInteractiveDragFrame(*s, false);
                 return 0;
             }
         }
@@ -1771,7 +1781,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                                 }
                             }
                         }
-                        // Uniform pitch excludes group-chip offsets; rest
+                        // Slot pitch (the active tab) excludes group-chip offsets; rest
                         // rects come from TabItemRect where chips matter.
                         s->tabPitch = s->renderer.TabPitchPx(vm0, w0);
                         s->tabDragPressLeft = self.left;
@@ -1947,16 +1957,19 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                             }();
                             float adjRest = s->tabFlowLeft
                                 + static_cast<float>(siblingPos) * s->tabPitch;
+                            float adjW = s->tabSlotW;  // tabs fit their titles: the neighbor's own width
                             {
                                 ui::WindowViewModel vmNow = BuildVm(*s);
                                 D2D1_RECT_F adjRc{};
                                 if (s->renderer.TabItemRect(vmNow,
                                         static_cast<float>(s->compositor.Width()),
-                                        siblingPos, &adjRc))
+                                        siblingPos, &adjRc)) {
                                     adjRest = adjRc.left;
+                                    adjW = adjRc.right - adjRc.left;
+                                }
                             }
                             const float adjCenter = adjRest + adjOff * s->tabPitch
-                                + s->tabSlotW * 0.5f;
+                                + adjW * 0.5f;
                             if (dx < 0 && s->tabDragFloatLeft < adjCenter) blockShift = -1;
                             else if (dx > 0 && s->tabDragFloatLeft
                                      + s->tabDragSlots * s->tabSlotW > adjCenter)
@@ -2005,7 +2018,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                                     const float adjOff = off != s->tabOffsets.end()
                                         ? off->second : 0.0f;
                                     const float adjCenter = adjRc.left + adjOff * s->tabPitch
-                                        + s->tabSlotW * 0.5f;
+                                        + (adjRc.right - adjRc.left) * 0.5f;
                                     const bool crossed = dx < 0
                                         ? s->tabDragFloatLeft < adjCenter
                                         : s->tabDragFloatLeft + s->tabSlotW > adjCenter;
@@ -2194,16 +2207,19 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                                 // extrapolating from the pitch.
                                 float adjRest = s->tabFlowLeft
                                     + static_cast<float>(adj) * s->tabPitch;
+                                float adjW = s->tabSlotW;  // the neighbor's own width
                                 {
                                     ui::WindowViewModel vmNow = BuildVm(*s);
                                     D2D1_RECT_F adjRc{};
                                     if (s->renderer.TabItemRect(vmNow,
                                             static_cast<float>(s->compositor.Width()),
-                                            adj, &adjRc))
+                                            adj, &adjRc)) {
                                         adjRest = adjRc.left;
+                                        adjW = adjRc.right - adjRc.left;
+                                    }
                                 }
                                 const float adjCenter = adjRest + adjOff * s->tabPitch
-                                    + s->tabSlotW * 0.5f;
+                                    + adjW * 0.5f;
                                 if ((dx < 0 && s->tabDragFloatLeft < adjCenter) ||
                                     (dx > 0 && s->tabDragFloatLeft + s->tabSlotW > adjCenter))
                                     swapWith = adj;
@@ -2228,7 +2244,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                             }
                         }
                     }
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                    RequestInteractiveDragFrame(*s, false);
                     return 0;
                 }
             }
@@ -2245,12 +2261,14 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 FinishListBand(*s, POINT{mx, my});
                 if (GetCapture() == hwnd) ReleaseCapture();
             } else {
+                const bool was_active = s->listSelection.BandActive();
+                const bool moved = (s->listSelection.current.x != mx || s->listSelection.current.y != my);
                 s->listSelection.current = POINT{ mx, my };
                 if ((GetKeyState(VK_CONTROL) & 0x8000) != 0 ||
                     (GetKeyState(VK_SHIFT) & 0x8000) != 0 ||
                     (GetKeyState(VK_MENU) & 0x8000) != 0)
                     s->blankClickTab = nullptr;
-                if (!s->listSelection.BandActive() &&
+                if (!was_active &&
                     (std::abs(mx - s->listSelection.start.x) >= ListDragSlop(*s, SM_CXDRAG, false) ||
                      std::abs(my - s->listSelection.start.y) >= ListDragSlop(*s, SM_CYDRAG, false))) {
                     s->listSelection.ActivateBand();
@@ -2263,9 +2281,12 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     }
                 }
                 // Applied once per frame in Render (UpdateMarqueeFrame).
-                if (s->listSelection.BandActive()) s->listSelection.dirty = true;
+                const bool now_active = s->listSelection.BandActive();
+                if (now_active && (!was_active || moved)) s->listSelection.dirty = true;
                 UpdateMarqueeAutoScroll(*s);
-                InvalidateRect(hwnd, nullptr, FALSE);
+                if (now_active && (!was_active || moved)) {
+                    RequestInteractiveDragFrame(*s, /*marquee_only=*/was_active);
+                }
             }
             return 0;
         }
@@ -2344,7 +2365,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     if (PreviewShortcutCrossDrop(*s, source, s->starDragPath, target, {mx, my}) ||
                         source != ShortcutDragSource::FavoriteFolder ||
                         target.sidebar_section != static_cast<int>(app::SidebarSectionId::Starred)) {
-                        InvalidateRect(hwnd, nullptr, FALSE);
+                        RequestInteractiveDragFrame(*s, false);
                         return 0;
                     }
                     const app::StarredItem* item = s->places.FindStarred(target.path);
@@ -2369,7 +2390,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     } else {
                         s->dropSidebar = -1;
                     }
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                    RequestInteractiveDragFrame(*s, false);
                     return 0;
                 }
             }
@@ -2391,7 +2412,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 }
                 if (s->groupDragActive) {
                     UpdateSidebarGroupDrag(*s, my);
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                    RequestInteractiveDragFrame(*s, false);
                 }
             }
         }
@@ -2410,7 +2431,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 }
                 if (s->pinDragActive) {
                     UpdateSidebarPinDrag(*s, {mx, my});
-                    InvalidateRect(hwnd, nullptr, FALSE);
+                    RequestInteractiveDragFrame(*s, false);
                 }
             }
         }
@@ -2420,7 +2441,9 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 
         ui::HitTestResult hit;
         const POINT pointer{mx, my};
-        if (wParam || !ConsumeCursorRow(hwnd, pointer, hit)) {
+        bool multi_pane = false;
+        const bool hit_cached = !wParam && ConsumeCursorHit(hwnd, pointer, hit, &multi_pane, s->uiDirty);
+        if (!hit_cached) {
             const auto vm = BuildVm(*s, false);
             const auto rect = D2D1::RectF(0, 0, static_cast<float>(s->compositor.Width()),
                                           static_cast<float>(s->compositor.Height()));
@@ -2428,9 +2451,13 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             HoverPaneLayoutControls(*s, hit);
             UpdatePaneHoverActivation(*s, vm, hit, pointer, wParam);
         } else {
-            // The handoff only spans a single pane and the same plain row, so it
-            // cannot start a pane activation or move a layout control.
             HoverPaneLayoutControls(*s, hit);
+            if (multi_pane && hit.pane_index >= 0 && PaneAtSlot(*s, hit.pane_index) != s->pane) {
+                const auto vm = BuildVm(*s, false);
+                UpdatePaneHoverActivation(*s, vm, hit, pointer, wParam);
+            } else {
+                CancelPaneHoverActivation(hwnd);
+            }
         }
         const bool target_changed = static_cast<int>(hit.region) != s->hoverRegion ||
             hit.index != s->hoverControlIndex || hit.sub_index != s->hoverSubIndex ||
@@ -2453,6 +2480,7 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         const int prev_crumb = s->breadcrumbHover;
         const bool prev_sidebar_hot = s->sidebarScrollbarHot;
         if (UpdatePointerHover(*s, hit, POINT{mx, my})) {
+            s->uiDirty = true;
             D2D1_RECT_F rows{};
             if (row_region(prev_region) && row_region(s->hoverRegion) && prev_pane == s->hoverPaneIndex &&
                 prev_crumb == s->breadcrumbHover && prev_sidebar_hot == s->sidebarScrollbarHot &&
@@ -2827,9 +2855,8 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
             return 0;
         }
         if (hit.region == ui::HitTestResult::StatusBarExtension) {   // pulse.statusbar item
-            const auto items = ::pulse::extensions::statusbar::Registry::Instance().Visible(
-                ::pulse::extensions::statusbar::WindowKeyFromHandle(hwnd));
-            if (hit.index >= 0 && static_cast<size_t>(hit.index) < items.size())
+            const auto items = ExtensionStatusItems(*s);  // as drawn (a declared placeholder has no click)
+            if (hit.index >= 0 && static_cast<size_t>(hit.index) < items.size() && items[static_cast<size_t>(hit.index)].handle != 0)
                 ::pulse::extensions::statusbar::Registry::Instance().Click(items[static_cast<size_t>(hit.index)].handle);
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
@@ -4114,6 +4141,11 @@ LRESULT HandleLButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 }
 
 LRESULT HandleCaptureChanged(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+        if (s && reinterpret_cast<HWND>(lParam) != hwnd && s->renderer.AiPanel().ScrollDragging()) {
+            s->renderer.AiPanel().EndScrollDrag();
+            s->aiAssistant.captured = false;
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
         if (s && reinterpret_cast<HWND>(lParam) != hwnd) CancelButtonPress(*s);
         (void)msg;
         (void)wParam;
@@ -4538,36 +4570,38 @@ LRESULT HandleMouseWheel(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         {
             // Mouse wheel over the horizontal tab strip: vertical wheel selects
             // tabs sequentially at any tab count; horizontal wheel pans an overflowing strip.
+            // Guard BuildVm behind TitleBarHeight so normal file-list wheels pay 0 extra BuildVm.
             POINT tp{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
             ScreenToClient(hwnd, &tp);
-            const ui::WindowViewModel stripVm = BuildVm(*s, false);
-            const float winW = static_cast<float>(s->compositor.Width());
-            if (msg == WM_MOUSEWHEEL &&
-                s->renderer.PointInTabStrip(stripVm, winW, static_cast<float>(tp.x), static_cast<float>(tp.y))) {
-                if ((GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL) == 0 && !s->tabDragging) {
-                    const int steps = app::ConsumeTabWheelSteps(
-                        GET_WHEEL_DELTA_WPARAM(wParam), GetTickCount64(),
-                        s->tabWheelRemainder, s->tabWheelTick);
-                    if (const auto target = app::TabWheelTarget(s->window_tabs, -steps)) {
-                        if (s->renameIndex >= 0) HideRenameOverlay(*s, false);
-                        if (!s->tagRenameId.empty()) HideTagRenameOverlay(*s, false);
-                        if (s->filterEditing) HideFilterEditor(*s, true);
-                        HideAddressEditor(*s, false);
-                        SwitchTab(*s, *target);
-                        s->renderer.UpdateTabLayout(BuildVm(*s, false), winW);
-                        RefreshScrolledHover(*s);
-                        InvalidateRect(hwnd, nullptr, FALSE);
+            if (tp.y >= 0 && static_cast<float>(tp.y) < s->renderer.TitleBarHeight()) {
+                const ui::WindowViewModel stripVm = BuildVm(*s, false);
+                const float winW = static_cast<float>(s->compositor.Width());
+                if (msg == WM_MOUSEWHEEL &&
+                    s->renderer.PointInTabStrip(stripVm, winW, static_cast<float>(tp.x), static_cast<float>(tp.y))) {
+                    if ((GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL) == 0 && !s->tabDragging) {
+                        const int steps = app::ConsumeTabWheelSteps(
+                            GET_WHEEL_DELTA_WPARAM(wParam), GetTickCount64(),
+                            s->tabWheelRemainder, s->tabWheelTick);
+                        if (const auto target = app::TabWheelTarget(s->window_tabs, -steps)) {
+                            if (s->renameIndex >= 0) HideRenameOverlay(*s, false);
+                            if (!s->tagRenameId.empty()) HideTagRenameOverlay(*s, false);
+                            if (s->filterEditing) HideFilterEditor(*s, true);
+                            HideAddressEditor(*s, false);
+                            SwitchTab(*s, *target);
+                            s->renderer.UpdateTabLayout(BuildVm(*s, false), winW);
+                            RefreshScrolledHover(*s);
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                        }
                     }
+                    return 0;
                 }
-                return 0;
-            }
-            if (msg == WM_MOUSEHWHEEL &&
-                tp.y >= 0 && static_cast<float>(tp.y) < s->renderer.TitleBarHeight() &&
-                s->renderer.ScrollTabStrip(stripVm, winW,
-                    static_cast<float>(tp.x), static_cast<float>(tp.y),
-                    -static_cast<float>(GET_WHEEL_DELTA_WPARAM(wParam)) / static_cast<float>(WHEEL_DELTA))) {
-                InvalidateRect(hwnd, nullptr, FALSE);
-                return 0;
+                if (msg == WM_MOUSEHWHEEL &&
+                    s->renderer.ScrollTabStrip(stripVm, winW,
+                        static_cast<float>(tp.x), static_cast<float>(tp.y),
+                        -static_cast<float>(GET_WHEEL_DELTA_WPARAM(wParam)) / static_cast<float>(WHEEL_DELTA))) {
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
             }
         }
         if (msg == WM_MOUSEHWHEEL) return DefWindowProcW(hwnd, msg, wParam, lParam);
@@ -4575,7 +4609,7 @@ LRESULT HandleMouseWheel(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         CancelFileClick(*s);
         if (IsSettingsTab(ActiveTab(*s))) {
             const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-            ui::WindowViewModel svm = BuildVm(*s);
+            ui::WindowViewModel svm = BuildVm(*s, false);
             // A package's settings page: its header scrolls with the page, so the wheel over it scrolls the page.
             if (svm.settings_page == ui::kSettingsPageNativeExtensions && svm.native_settings_header.present &&
                 extensions::native::ForwardSettingsHeaderWheel(hwnd, wParam, s->scale))
@@ -4583,13 +4617,15 @@ LRESULT HandleMouseWheel(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             const float max_scroll = s->renderer.SettingsMaxScroll(
                 svm, static_cast<float>(s->compositor.Width()),
                 static_cast<float>(s->compositor.Height()));
-            s->settings.ScrollBy(static_cast<float>(delta), s->scale, max_scroll);
-            InvalidateRect(hwnd, nullptr, FALSE);
+            const bool animate = ui::motion::SystemAnimationsEnabled();
+            s->settings.ScrollTowardBy(static_cast<float>(delta), s->scale, max_scroll, animate);
+            if (s->settings.scroll_animating() && s->framePump.Running()) s->framePump.Arm();
+            else InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
         POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
         ScreenToClient(hwnd, &pt);
-        ui::WindowViewModel wheelVm = BuildVm(*s);
+        ui::WindowViewModel wheelVm = BuildVm(*s, false);
         D2D1_RECT_F wheelRect = D2D1::RectF(0, 0, (float)s->compositor.Width(), (float)s->compositor.Height());
         ui::HitTestResult wheelHit = s->renderer.HitTest(wheelVm, wheelRect, (float)pt.x, (float)pt.y);
         if (HandleColumnStripWheel(*s, wheelVm, wheelHit, GET_WHEEL_DELTA_WPARAM(wParam))) {

@@ -319,7 +319,11 @@ def package_app_runtime_only(root: Path, build: Path, output: Path, version: str
         shutil.copyfileobj(src, dst)
     if dialog_pack.digest(output / "pulse.exe") != launcher_record["sha256"]:
         raise dialog_pack.PackageError("launcher changed during copy")
-    pointer = dialog_pack.package_app_runtime(build, output, version, arch, root, items)
+    # Only the new machine bridge retires per-user delivery bundles. Put its
+    # maintenance entry in the addressed generation, never next to uninstall.exe.
+    maintenance = "pulse_user_maintenance.exe"
+    pointer = dialog_pack.package_app_runtime(build, output, version, arch, root,
+                                             [*items, (build / maintenance, maintenance)])
     dialog_pack.verify_app_pointer(output)
     return pointer
 
@@ -334,11 +338,16 @@ def main() -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--channel", choices=sorted(CHANNELS), default="windows",
                     help="release channel: windows (10/11) or win81")
+    ap.add_argument("--dialog-pack", action="store_true",
+                    help="omit the dialog takeover binaries from setup; Pulse downloads them as the "
+                         "on-demand dialog pack when the user turns takeover on")
     ap.add_argument("--include-dialog-bridge", action="store_true",
-                    help="bundle DialogBridgeStage inside setup (default: off, downloaded on demand)")
+                    help="(default) bundle DialogBridgeStage and the admin helper inside setup")
     ap.add_argument("--legacy-dialog-bundle", action="store_true",
                     help="bundle legacy per-install DialogBridge closure")
     args = ap.parse_args()
+    if args.dialog_pack and args.include_dialog_bridge:
+        ap.error("--dialog-pack and --include-dialog-bridge are mutually exclusive")
 
     root = Path(args.root).resolve()
     build = Path(args.build)
@@ -353,10 +362,21 @@ def main() -> int:
         dialog_x86 = root / dialog_x86
     with tempfile.TemporaryDirectory(prefix="pulse-dialog-") as staging:
         bundle = Path(staging) / "installed"
-        dialog_stage = collect_dialog_bridge_stage(actual_build, dialog_x86) if args.include_dialog_bridge else []
+        # Setup carries the dialog takeover binaries and deploys them at install
+        # (DialogBridgeStage -> Common Files, plus the admin helper at the install
+        # root). --dialog-pack leaves them to the on-demand pack instead.
+        bundle_dialogs = not args.dialog_pack
+        dialog_stage = collect_dialog_bridge_stage(actual_build, dialog_x86) if bundle_dialogs else []
+        if bundle_dialogs:
+            if not has_decoupled_dialog_bridge_stage(dialog_stage):
+                raise SystemExit("dialog takeover stage is incomplete (Stub64/Core64/Broker); "
+                                 "build the dialog targets or pass --dialog-pack")
+            helper = actual_build / "PulseDialogAdminAuto.exe"
+            if not helper.is_file():
+                raise SystemExit(f"missing file: {helper}")
+            dialog_stage.append((helper, "PulseDialogAdminAuto.exe"))
         if not args.legacy_dialog_bundle:
-            # Clean AppRuntime-only layout; dialog takeover binaries are excluded from
-            # the default installer to avoid AV false positives and fetched via dialog-pack on demand.
+            # Clean AppRuntime-only layout; the dialog binaries ride alongside it.
             package_app_runtime_only(root, actual_build, bundle, args.version + "-compact1", items)
         else:
             package_installed_dual(root, actual_build, bundle, args.version + "-compact1", items, dialog_x86,

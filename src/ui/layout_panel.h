@@ -10,6 +10,7 @@
 
 #include <array>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -25,10 +26,11 @@ inline constexpr int kLayoutPanelToggleCount = static_cast<int>(LayoutPanelToggl
 // Panes (the window's split): 0 single, 1 side by side, 2 stacked; -1 for
 // another layout (three, four, a custom split), which selects no option.
 // ExtDock (扩展面板): 0 right of the panes, 1 under them. Favorites (收藏栏):
-// 0 off, 1 shown. SidebarFull (侧边栏通顶): 0 off, 1 on. Those three are
-// rows of the 编辑布局 sheet only.
+// 0 off, 1 shown. SidebarFull (侧边栏通顶), PanelCards (面板做成卡片) and
+// AddressTitle (标题式地址栏): 0 off, 1 on. Those are rows of the 编辑布局 sheet only.
 // The panel lists them in its own order (layout_panel.cpp kRowOrder, kSheetRows).
-enum class LayoutPanelSegment : int { Sidebar, Commands, Address, Density, DetailsDock, Panes, ExtDock, Favorites, SidebarFull, Count };
+enum class LayoutPanelSegment : int { Sidebar, Commands, Address, Density, DetailsDock, Panes, ExtDock, Favorites, SidebarFull,
+                                      PanelCards, AddressTitle, Count };
 inline constexpr int kLayoutPanelSegmentCount = static_cast<int>(LayoutPanelSegment::Count);
 inline constexpr int kLayoutPanelMaxOptions = 4;  // options in the widest row
 
@@ -195,6 +197,10 @@ public:
     ULONGLONG LastHideTick() const noexcept { return hide_tick_; }
     // Draws the open panel and writes it to a PNG (--shot verification hook).
     bool SaveSnapshot(const wchar_t* path);
+    // Verification hook: the window and the client-pixel centre of the open
+    // flyout's 隐藏的区块 chip for `part`, or nullopt when it offers none.
+    HWND Window() const noexcept { return hwnd_; }
+    std::optional<POINT> HiddenPartPoint(LayoutPart part);
 
 private:
     enum class HitKind : uint8_t { None, Restore, Preset, Toggle, Segment, MoreSettings, Edit, Done, Size, Part, Tool, AllTools, Title, Section, Status, ExportPack, Chip, SaveLayout, ThemeTab, ThemeCard, Tune, Install, Mix };
@@ -227,6 +233,10 @@ private:
     float Measure(std::wstring_view text, IDWriteTextFormat* format) const;
     float PanelHeightDip() const;
     float FlowChips(float left, float right, float top, std::vector<D2D1_RECT_F>* out, D2D1_RECT_F* save) const;
+    // The flyout's 隐藏的区块: + chips for the parts its 位置 rows cannot bring back
+    // (标签页, 状态栏), under a head. Returns the height, 0 when none is hidden.
+    float FlowFlyoutParts(float left, float right, float top, std::array<D2D1_RECT_F, kLayoutPartCount>* out,
+                          std::array<LayoutPart, kLayoutPartCount>* parts, int* count) const;
     float PanelWidthDip() const noexcept { return theme_ ? 452.0f : 388.0f; }
     void ShowFlyout(HWND owner, POINT anchor, bool dark, D2D1_COLOR_F accent, LayoutPanelCallbacks callbacks);
     // Theme flyout (theme_panel.cpp).
@@ -287,6 +297,7 @@ private:
     // v6 flyout: 来自主题包的布局 heading, its chips (state_.chips order) and 存当前.
     float chips_head_y_ = 0.0f;
     float position_head_y_ = 0.0f;
+    float hidden_head_y_ = -1.0f;  // the flyout's 隐藏的区块 head; -1 when nothing is hidden
     std::vector<D2D1_RECT_F> chip_rc_;
     D2D1_RECT_F save_rc_{};
     // Theme flyout.
@@ -332,6 +343,9 @@ private:
     std::array<float, 3> hover_t_{};
     ULONGLONG hover_step_tick_ = 0;
     bool closing_ = false;
+    bool frame_optical_ = false;
+    bool frame_ink_dark_ = false;
+    bool rendering_ = false;
     ULONGLONG hide_tick_ = 0;
 };
 

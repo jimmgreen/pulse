@@ -2,7 +2,13 @@
 
 主题包、图标主题包和布局包都可以是**只有一个 manifest.json（外加可选的壁纸图片和 SVG 图标）的声明式包**：不运行代码，只描述配色、图标和窗口布局；也可以写进已有原生扩展的 manifest（见文末「规则」）。它们与原生包共用同一套 manifest、打包、签名、安装和商店流程（见[打包与签名](native-packages.md)）。manifest 的字段以 [`schemas/extensions/manifest.schema.json`](../schemas/extensions/manifest.schema.json) 为准，TypeScript 类型见 [`sdk/typescript/manifest.generated.d.ts`](../sdk/typescript/manifest.generated.d.ts)（`ThemeContribution`、`LayoutContribution`）。
 
-完整示例：[`examples/themes/graphite/manifest.json`](../examples/themes/graphite/manifest.json)，一个主题（青灰）加上一套随主题提供的布局。青灰、燕麦、夜灯、夜潮还各带一套文件图标（`iconTheme`）。其余示例各有不同的颜色、圆角、材质、外观和布局：[`finder-style`](../examples/themes/finder-style/manifest.json)（燕麦：暖米色、大圆角、胶囊标签页、图标视图、牛皮纸文件夹）、[`mist`](../examples/themes/mist/manifest.json)（晨雾：浅蓝灰、云母、柔和对比度）、[`ink`](../examples/themes/ink/manifest.json)（夜灯：近黑深色、琥珀强调色、亚克力、单色图标）、[`abyss`](../examples/themes/abyss/manifest.json)（夜潮：墨青深色、海玻璃强调色、柔和对比度、胶囊标签页、侧边栏通顶的单栏布局）。
+完整示例是 Pulse 的三套官方主题，每套都同时有浅色和深色外观（`accentDark`、`variantNames`），并各带一张按外观区分的壁纸、一套文件图标（`iconTheme`）和一套随主题提供的布局：
+
+- [`tide`](../examples/themes/tide/manifest.json)（雾潮：晨雾 / 夜潮，雾蓝与深海、壁纸铺底加半透明磨砂面板（`effect: none` + `panelTransparency` + `wallpaperBlur`）、柔和对比度、胶囊标签页，侧栏通顶的单栏布局）
+- [`oat`](../examples/themes/oat/manifest.json)（燕麦：燕麦 / 可可，纸面实色、描边选中、牛皮纸文件夹，无标签页、一行标题栏、图标网格、大字号）
+- [`aurora`](../examples/themes/aurora/manifest.json)（极光：晨曦 / 极夜，冷光亚克力透出极光壁纸、下划线标签页，分栏视图 `column_view`、底部命令行和暂存架）
+
+更早的单外观示例（`graphite`、`finder-style`、`mist`、`ink`、`abyss`）仍然可以照着写，但官方主题已由上面三套取代。
 
 ## 最快的开始方式
 
@@ -47,10 +53,12 @@
 | `name` | 是 | 纯文本，或 `{ "zh", "en", "tw" }`。繁体留空时由简体自动转换。 |
 | `base` | 否 | `system`（默认，跟随 Windows）、`light` 或 `dark`。选 `light`/`dark` 时，用户选中这个主题会同时切换到对应的浅色或深色。 |
 | `accent` | 否 | `#RRGGBB`。主题生效期间替换强调色（按钮、选中、指示条）。 |
+| `accentDark` | 否 | `#RRGGBB`。深色外观下的强调色；浅色外观继续用 `accent`。必须同时写 `accent`。Pulse 1.0.63 起支持，旧版本会拒绝写了这一项的主题。 |
+| `variantNames` | 否 | `{ "light": …, "dark": … }`，两项都要写，各自是纯文本或 `{ "zh", "en", "tw" }`。`base` 为 `system` 的主题在主题弹窗的卡片上显示这两个名字（如“晨雾 · 夜潮”），代替“浅色和深色”。Pulse 1.0.63 起支持。 |
 | `light` / `dark` | 否 | 各外观下的颜色令牌，`#RRGGBB` 或带透明度的 `#RRGGBBAA`。没写的令牌沿用 Pulse 自己的颜色，所以可以只改几项。 |
 | `metrics` | 否 | 可选几何指标（100% 缩放 DIP）：`radiusWindow`（0–24）、`radiusControl`（0–16）、`radiusFlyout`（0–20）、`focusRing`（1–4）、`scrollbarWidth`（2–12）；省略字段保持默认。 |
 | `wallpaper` | 否 | 包内的相对路径（`.png` / `.jpg` / `.jpeg` / `.webp`），或 `{ "light": …, "dark": … }` 按外观分开。主题生效期间替换窗口背景图，切回其他主题后恢复用户自己的设置。 |
-| `material` | 否 | 窗口材质预设：`effect`（`none` / `acrylic-material` / `mica` / `mica-alt` / `liquid-glass`）、`panelTransparency`（0–90）、`wallpaperBlur`（0–40）、`frameTransparency`（0–100），只写要改的几项。 |
+| `material` | 否 | 窗口材质预设：`effect`（`none` / `acrylic-material` / `mica` / `mica-alt` / `liquid-glass`）、`panelTransparency`（0–90）、`wallpaperBlur`（0–40）、`frameTransparency`（0–100；壁纸铺底时，主题写了大于 10 的值会让标题栏和工具栏这几行的遮罩变薄、向下渐变到正文，壁纸从窗口顶部透出来；用户为其他材质调的值不影响壁纸铺底），只写要改的几项。 |
 | `appearance` | 否 | 主题的外观默认值，即 **主题弹窗 › 微调** 的起点：`contrast`（`soft` / `standard` / `high`）、`selection`（`bar` 色条 / `fill` 填充 / `outline` 描边）、`tabs`（`card` 卡片 / `line` 下划线 / `pill` 胶囊）、`icons`（`twoTone` 双色或单色，`stroke` 命令图标线宽 1.25–2.25，按 0.25 取整）。只写要改的几项；用户在微调里改过的项优先，重新选这个主题时回到主题的默认值。 |
 | `layout` | 否 | 同一个包里 `contributes.layouts` 某一项的 id。用户选中主题时，Pulse 会说明这套布局会改变几项设置，确认后才应用。 |
 | `iconTheme` | 否 | 同一个包里 `contributes.iconThemes` 某一项的 id。选中主题时文件和文件夹图标随之换成这一套；换到别的主题时恢复，除非用户之后在 **主题弹窗 › 组合 › 文件图标** 里另选了图标。主题图标覆盖到的文件夹不再显示内容预览缩略图。 |
@@ -91,7 +99,7 @@
 
 ## contributes.iconThemes
 
-图标主题替换文件和文件夹图标，用户在 **设置 › 外观 › 图标主题** 里选择（与配色主题互相独立）。每个包最多 4 个。
+图标主题替换文件和文件夹图标，用户在 **设置 › 外观 › 图标主题** 里选择（与配色主题互相独立）。每个包最多 8 个（与主题个数上限相同，合集里每个主题可以各带一套）。
 
 ```json
 "iconThemes": [{
@@ -129,9 +137,15 @@
 - `profile.pulseUiProfile` 必须为 1，`base` 是起点（`zen` 专注、`standard` 标准、`pro` 工作台）。其余键与导出方案的键相同，可以只写要改的几项。宿主会校正每个值的范围，并忽略不认识的键。
 - 全部键、取值范围和说明见 `schemas/extensions/layout-profile.schema.json`（TypeScript 里是 `LayoutProfile`，编辑器可以补全）。常用的有：
   - `panes`：`single` 单栏、`two-vertical` 左右双栏、`two-horizontal` 上下双栏；不写就保持当前分栏。
+  - `column_view`：窗口里的文件夹按分栏视图显示（`true`）或不按分栏（`false`）；从这些标签页打开的新标签页跟着它们。不写就保持当前视图。Pulse 1.0.63 起支持。
+  - `default_group`：文件夹打开时的分组，`none` / `name` / `date` / `type` / `size`，与 **分组 › 应用到所有文件夹** 相同；`date` 时文件夹单独成组排在前面，文件按修改时间分组。Pulse 1.0.63 起支持，旧版本保持原来的分组。
+  - `ui_address_title`：地址栏并入标题栏（`ui_address_in_title`，且不显示标签页）时，当前文件夹显示为大标题，路径以小字排在下面；路径各段照常可以点击、拖放，点标题进入路径编辑。Pulse 1.0.63 起支持，旧版本忽略这一项。
+  - `ui_panel_cards`：壁纸铺底（`material.effect` 为 `none` 且有壁纸）时，侧边栏、地址栏、文件列表和详情各成一张卡片，卡片之间透出壁纸；`ui_sidebar_full` 同时打开时侧边栏卡片从窗口顶端开始。Pulse 1.0.63 起支持，旧版本忽略这一项。
+  - `default_view`：文件夹打开时的视图，`details` 详细信息、`icons` 中图标、`large-icons` 大图标（`large-icons` 从 Pulse 1.0.63 起支持，旧版本保持当前视图）。
+  - `ui_font_scale`：界面字号百分比，`90` / `100` / `112` / `125`，与 **设置 › 界面字号** 相同。Pulse 1.0.63 起支持。
   - `favorites_bar` / `favorites_bar_icon_only`：命令栏下方的收藏栏，以及是否只显示图标。
   - `ui_extension_dock`：扩展面板（`pulse.ui.mount` 的 SIDEBAR）放在窗格右侧（0）或下方（1）。
-  - `ui_status_items`：内置状态栏项目 `ai`、`count`、`git`、`sel`、`undo`，前面加 `-` 表示隐藏。扩展用 `pulse.statusbar` 添加的项目排在它们后面。
+  - `ui_status_items`：内置状态栏项目 `ai`、`count`、`git`、`sel`、`undo`，前面加 `-` 表示隐藏。扩展的项目（`pulse.statusbar` 添加的，或 `contributes.statusItems` 声明的）排在它们后面：`ext:<项目 id>`（最多 8 个）按列出的顺序排在前面，`-ext:<项目 id>` 隐藏它，没列出的照常显示在最后。例如 `count,sel,git,ext:git.ahead,ext:words,undo,-ai`。
 - `optionalExtensions`（可选，最多 8 个包 id）：布局为这些扩展的按钮、状态项和面板留了位置。应用对话框会列出每个扩展已启用还是未启用；Pulse 不会因此安装或启用它们，扩展启用后由它自己添加内容。
 - `profile` 序列化后不超过 16384 字节，每个包最多 8 个布局。
 - 也可以单独发布布局包（`showcase.category` 设为 `layout`）。**设置 › 界面布局 › 导入** 能直接读取这种包的 manifest。

@@ -3,9 +3,11 @@
 // preview_properties.cpp; this file only runs the request loop.
 
 #include "../ipc/preview_protocol.h"
+#include "../ipc/preview_shared_channel.h"
 #include "../common/current_user_security.h"
 #include "../common/crash_reporter.h"
 #include "preview_decoders.h"
+#include "request_cancel.h"
 #include "gif_decoder.h"
 #include "decode_budget.h"
 #include "folder_thumbnail.h"
@@ -54,10 +56,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
     if (__argc < 2) return 2;
     const DWORD owner = wcstoul(__wargv[1], nullptr, 10);
-    const bool process_pipe = __argc > 2 && wcscmp(__wargv[2], L"--process-pipe") == 0;
+    bool process_pipe = false;
+    bool use_shared_slot = false;
+    for (int i = 2; i < __argc; ++i) {
+        if (wcscmp(__wargv[i], L"--process-pipe") == 0) process_pipe = true;
+        else if (wcscmp(__wargv[i], L"--shared-slot") == 0) use_shared_slot = true;
+    }
     const std::wstring pipeName = ipc::PreviewPipeName(owner, process_pipe ? GetCurrentProcessId() : 0);
     CurrentUserSecurityAttributes pipeSecurity;
     if (!pipeSecurity) return 3;
+    ipc::PreviewSharedSlot shared_slot;
+    if (use_shared_slot) {
+        shared_slot.Create(ipc::PreviewSharedSlotName(owner, GetCurrentProcessId()), pipeSecurity.get());
+    }
     HANDLE pipe = CreateNamedPipeW(pipeName.c_str(),
         PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
@@ -68,6 +79,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     uint64_t request_count = 0;
     size_t peak_pixels = 0;
     std::vector<uint8_t> send_buffer;
+    std::vector<uint8_t> reusable_pixels;
     for (;;) {
         ipc::PreviewRequest req;
         if (!ipc::ReadAll(pipe, &req, sizeof(req)) || (req.magic!=ipc::kPreviewMagic && req.magic!=ipc::kPreviewBudgetRequestMagic) ||
@@ -79,6 +91,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         preview::DecodeBudgetSession budget_session{pipe, req.request_id, req.generation, pregranted};
         preview::DecodeBudgetScope budget_scope(req.magic == ipc::kPreviewBudgetRequestMagic &&
             req.kind == ipc::PreviewRequestKind::Content ? &budget_session : nullptr);
+        preview::RequestCancelScope cancel_scope(
+            shared_slot.IsOpen() ? &shared_slot.Control()->cancel_request_id : nullptr, req.request_id);
         const auto request_started = GetTickCount64();
         const auto path_id = preview::DiagnosticPathId(path);
         if (!(req.flags & ipc::kPreviewRequestFlagGrid)) diagnostics::runtime::TextEvent("preview_host_request",
@@ -93,7 +107,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
                 {"path_id", path_id}, {"pixels", req.pixel_size},
                 {"kind", static_cast<uint32_t>(req.kind)}}, level);
         };
-        std::vector<uint8_t> pixels;
+        std::vector<uint8_t> pixels = std::move(reusable_pixels);
+        pixels.clear();
         std::wstring previewText;
         std::wstring errorText;
         std::vector<PreviewPropertyValue> properties;
@@ -214,11 +229,30 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
                 (req.flags & ipc::kPreviewRequestFlagGrid) != 0 && !IsOfflinePlaceholder(req.attrs))
                 response.duration_ms = decoded_duration_ms ? decoded_duration_ms : ReadMediaDurationMs(path);
         }
+        if (preview::IsCurrentRequestCancelled()) {
+            made = false;
+            pixels.clear();
+            previewText.clear();
+            errorText = L"cancelled";
+            properties.clear();
+            w = h = stride = source_w = source_h = 0;
+            response.kind = ipc::PreviewContentKind::Unsupported;
+            response.status = ERROR_CANCELLED;
+            response.mapping_chars = 0;
+            response.text_chars = 0;
+            response.error_chars = static_cast<uint32_t>(errorText.size());
+            response.property_count = 0;
+            response.flags = 0;
+            response.bytes_read = 0;
+            response.integrity.state = preview::IntegrityState::Failed;
+            response.integrity.reason = preview::IntegrityReason::Unavailable;
+        }
         response.width=w; response.height=h; response.stride=stride;
         response.source_width = source_w;
         response.source_height = source_h;
         HANDLE mapping=nullptr; void* view=nullptr; std::wstring mappingName;
         bool use_inline_bitmap = false;
+        bool use_shared_slot_bitmap = false;
         if (made && response.kind == ipc::PreviewContentKind::Bitmap) {
             peak_pixels = (std::max)(peak_pixels, pixels.size());
 #ifdef PULSE_PREVIEW_MAPPING_TEST
@@ -227,12 +261,24 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
 #else
             constexpr bool fail_create = false, fail_view = false;
 #endif
+            const uint64_t expected_bytes = static_cast<uint64_t>(stride) * h;
+            const bool size_valid = !pixels.empty() && expected_bytes == pixels.size() && expected_bytes <= 0xFFFFFFFFull;
             use_inline_bitmap = (req.flags & ipc::kPreviewRequestFlagInlineBitmap) != 0 &&
                 response.status == 0 && !fail_create && !fail_view &&
-                !pixels.empty() && pixels.size() <= ipc::kPreviewMaxInlineBitmapBytes &&
-                static_cast<uint64_t>(stride) * h == pixels.size();
-            if (use_inline_bitmap) {
+                size_valid && pixels.size() <= ipc::kPreviewMaxInlineBitmapBytes;
+            if (!size_valid) {
+                response.status = 2;
+                response.integrity.state = preview::IntegrityState::Failed;
+                response.integrity.reason = preview::IntegrityReason::Unavailable;
+            } else if (use_inline_bitmap) {
                 response.flags |= ipc::kPreviewFlagInlineBitmap;
+            } else if ((req.flags & ipc::kPreviewRequestFlagSharedSlot) != 0 &&
+                       shared_slot.IsOpen() && response.status == 0 && !fail_create && !fail_view &&
+                       pixels.size() <= shared_slot.Capacity() && shared_slot.EnsureCommitted(pixels.size())) {
+                std::memcpy(shared_slot.Payload(), pixels.data(), pixels.size());
+                shared_slot.PublishPayload(req.request_id, static_cast<uint32_t>(pixels.size()));
+                use_shared_slot_bitmap = true;
+                response.flags |= ipc::kPreviewFlagSharedSlot;
             } else {
                 mappingName=L"Local\\PulsePreviewMap-"+std::to_wstring(GetCurrentProcessId())+L"-"+
                             std::to_wstring(req.request_id)+L"-"+std::to_wstring(GetTickCount64());
@@ -253,6 +299,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
                 else memcpy(view,pixels.data(),pixels.size());
             }
         }
+        (void)use_shared_slot_bitmap;
         response.mapping_chars=static_cast<uint32_t>(mappingName.size());
         const size_t inline_bytes = use_inline_bitmap ? pixels.size() : 0;
         const size_t text_bytes = static_cast<size_t>(response.text_chars) * sizeof(wchar_t);
@@ -311,11 +358,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
                 response.status ? diagnostics::runtime::Level::Error : diagnostics::runtime::Level::Info);
         if (view) UnmapViewOfFile(view); if (mapping) CloseHandle(mapping);
         if (!ok) break;
+        if (pixels.capacity() <= (16u << 20)) {
+            reusable_pixels = std::move(pixels);
+            reusable_pixels.clear();
+        }
         ++request_count;
-        if (peak_pixels >= (1u << 20) || (request_count % 16) == 0) {
+        if (peak_pixels >= (32u << 20) || (request_count % 64) == 0) {
             DWORD queued = 0;
             if (PeekNamedPipe(pipe, nullptr, 0, nullptr, &queued, nullptr) && queued == 0) {
-                pixels = {};
+                reusable_pixels = {};
                 send_buffer = {};
                 _heapmin();
                 HeapCompact(GetProcessHeap(), 0);

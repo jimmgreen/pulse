@@ -15,6 +15,7 @@
 #include "../common/localization.h"
 #include "../ui/folder_picker_view.h"
 #include "../ui/empty_state_layout.h"
+#include "../ui/glass_adaptive_ink.h"
 
 #include <cmath>
 #include <algorithm>
@@ -1039,6 +1040,114 @@ int wmain(int argc, wchar_t** argv) {
                     else ++written;
                 }
             }
+        }
+        {
+            // Frosted Liquid Glass split-backdrop 2D adaptive contrast & visual verification
+            // matching the Weixin Open File split dark/bright scenario.
+            constexpr float gscale = 1.5f;
+            constexpr float gw_dip = 900.0f, gh_dip = 600.0f;
+            const UINT gw_px = static_cast<UINT>(gw_dip * gscale);
+            const UINT gh_px = static_cast<UINT>(gh_dip * gscale);
+            fluent::Painter painter(&compositor);
+            compositor.Resize(gw_px, gh_px);
+            compositor.RecreateTextFormats(gscale);
+            painter.SetScale(gscale);
+
+            uint32_t split_grid[256]{};
+            for (int y = 0; y < 16; ++y) {
+                for (int x = 0; x < 16; ++x) {
+                    uint8_t r = 0, g = 0, b = 0;
+                    if (x < 7 && y < 9) {
+                        r = 244; g = 245; b = 247; // Bright white window top-left
+                    } else if (x < 7) {
+                        r = 42; g = 46; b = 52;    // Dark slate bottom-left under sidebar & 文件名(N):
+                    } else if (y >= 4 && y <= 11 && x >= 8 && x <= 12) {
+                        r = 74; g = 148; b = 114;  // Muted green accent blur behind center
+                    } else {
+                        r = 56; g = 60; b = 66;    // Dark charcoal right side
+                    }
+                    split_grid[y * 16 + x] = (0xFFu << 24) | (uint32_t(r) << 16) | (uint32_t(g) << 8) | uint32_t(b);
+                }
+            }
+            AdaptiveGlassInkField adaptive;
+            const RECT full_rc{0, 0, static_cast<LONG>(gw_px), static_cast<LONG>(gh_px)};
+            const GlassOpticalModel opt_model{1.78f, D2D1::ColorF(0.08f, 0.09f, 0.12f, 0.28f), 2, true};
+            adaptive.Update(split_grid, 16, full_rc, full_rc, opt_model, 100u, true, false);
+
+            auto gc = MakeChrome(PickerMode::File);
+            gc.app_name = L"Weixin";
+            gc.title = L"选择文件";
+            gc.strip_caption = L"已打开的文件夹";
+            gc.strip_top = 80.0f;
+            gc.strip_right = gw_dip;
+            gc.open_folders = {
+                {L"Desktop", L"", L"C:\\Users\\SS\\Desktop", true, false},
+                {L"Downloads", L"Explorer", L"C:\\Users\\SS\\Downloads", false, true}
+            };
+            gc.new_folder_text = L"新建文件夹";
+            gc.new_folder_key = L"Ctrl+Shift+N";
+            gc.context_top = 128.0f;
+            gc.context_left = 190.0f;
+            gc.context_right = 760.0f;
+            gc.filter_tools_visible = true;
+            gc.preview_toggle_visible = true;
+            gc.context_filters = {
+                {kPickContextFilterBase + 0, L"全部", false, true, true, false, {}, false, false, 34},
+                {kPickContextFilterBase + 1, L"文档", false, false, true, false, {}, false, false, 2},
+                {kPickContextFilterBase + 2, L"压缩包", false, false, true, false, {}, false, false, 1},
+                {kPickContextFilterBase + 3, L"其他", false, false, true, false, {}, false, false, 31},
+                {kPickContextFilterBase + 4, L"时间", false, false, true, true, {}, false, false, -1}
+            };
+            gc.filter_text = L"All Files";
+            gc.filter_static = true;
+            gc.primary_enabled = false;
+            gc.primary_text = L"打开";
+            gc.cancel_text = L"取消";
+            gc.filename_text = L"输入文件名，或从上方选择";
+            gc.summary.clear();
+            gc.frame_title_alpha = 0.0f;
+            gc.frame_sheet_alpha = 0.0f;
+            D2D1_COLOR_F fn_scrim{};
+            gc.adaptive_ink = &adaptive;
+            gc.adaptive_hint_light = false;
+            gc.optical_glass = true;
+            gc.out_filename_scrim = &fn_scrim;
+
+            const auto gl = LayoutPickerChrome(static_cast<float>(gw_px), static_cast<float>(gh_px), gc, painter, gscale);
+            const Theme gtheme = MakeTheme(false, HexColor(0x0078D4));
+            auto* gdc = compositor.Dc();
+            gdc->BeginDraw();
+            gdc->Clear(D2D1::ColorF(0, 0, 0, 1));
+            painter.BeginFrame(gtheme, false);
+            for (int y = 0; y < 16; ++y) {
+                for (int x = 0; x < 16; ++x) {
+                    const uint32_t px = split_grid[y * 16 + x];
+                    const float r = ((px >> 16) & 255u) / 255.0f;
+                    const float g = ((px >> 8) & 255u) / 255.0f;
+                    const float b = (px & 255u) / 255.0f;
+                    painter.FillRoundedRect(
+                        D2D1::RectF(x * static_cast<float>(gw_px) / 16.0f, y * static_cast<float>(gh_px) / 16.0f,
+                                    (x + 1) * static_cast<float>(gw_px) / 16.0f, (y + 1) * static_cast<float>(gh_px) / 16.0f),
+                        0.0f, D2D1::ColorF(r, g, b, 1.0f));
+                }
+            }
+            painter.SetGlassMode(true);
+            DrawPickerChrome(compositor, painter, gtheme, gc, gl, false);
+            const bool drew_split = SUCCEEDED(gdc->EndDraw());
+            CreateDirectoryW(L"bench_data", nullptr);
+            const bool saved_split = compositor.SaveSnapshot(L"bench_data\\picker-glass-split-adaptive.png");
+            if (saved_split) ++written;
+
+            const auto top_left_ink = adaptive.ResolveText({45, 6, 160, 32}, {gw_dip, gh_dip},
+                AdaptiveInkRole::Primary, gtheme.accent, false);
+            const auto top_right_ink = adaptive.ResolveText({gw_dip - 46, 6, gw_dip - 4, 32}, {gw_dip, gh_dip},
+                AdaptiveInkRole::Primary, gtheme.accent, false);
+            const auto bot_left_ink = adaptive.ResolveText({16, gh_dip - 72, 110, gh_dip - 42}, {gw_dip, gh_dip},
+                AdaptiveInkRole::Secondary, gtheme.accent, false);
+            Check(adaptive.Valid() && !top_left_ink.light_ink && top_right_ink.light_ink &&
+                  bot_left_ink.light_ink && drew_split && saved_split,
+                  "frosted Liquid Glass picker chrome adapts opposite 2D polarity across split corners",
+                  gscale, 9);
         }
         compositor.Shutdown();
     }

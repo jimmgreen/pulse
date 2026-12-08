@@ -451,8 +451,42 @@ void AiPanelView::DrawContent(Compositor* compositor, const AiPanelViewModel& vm
     c.dc->PopAxisAlignedClip();
     DrawComposer(compositor, vm, pal, box, s, now_ms);
     DrawSelectionBar(compositor, vm, pal, s);
+    workflow_rows_.clear();
+    if (!hist_shown && !vm.menu_open) DrawWorkflowChoices(compositor, vm, pal, box, s);
     if (hist_shown) c.dc->PopAxisAlignedClip();
     DrawHistory(compositor, vm, pal, panel, s, now_ms);
+}
+
+void AiPanelView::DrawWorkflowChoices(Compositor* compositor, const AiPanelViewModel& vm, const Palette& pal,
+                                      const D2D1_RECT_F& box, float s) {
+    const int count = static_cast<int>(vm.workflow_names.size());
+    if (!count && vm.workflow_hint.empty()) return;
+    const float row_h = 30.0f * s;
+    const float bottom = box.top - 4.0f * s;
+    const int capacity = std::clamp(static_cast<int>((bottom - conversation_rect_.top - 8.0f * s) / row_h), 0, 5);
+    const int rows = (std::min)(capacity, count ? count : 1);
+    if (!rows) return;
+    const int first = std::clamp(vm.workflow_selected - rows + 1, 0, (std::max)(0, count - rows));
+    const auto popup = D2D1::RectF(box.left, bottom - rows * row_h - 8.0f * s, box.right, bottom);
+    Ctx c{compositor, compositor->Dc(), brush_, s};
+    c.Shadow(popup, 8.0f * s, 8.0f * s, 2.0f * s, pal.shadow);
+    c.Fill(popup, 8.0f * s, pal.card);
+    c.Stroke(popup, 8.0f * s, pal.line);
+    // Absorb presses on the popup padding as well as on its rows.
+    workflow_rows_.push_back({popup, -1});
+    for (int n = 0; n < rows; ++n) {
+        const int i = first + n;
+        const float y = popup.top + 4.0f * s + row_h * n;
+        auto rect = D2D1::RectF(popup.left + 4.0f * s, y, popup.right - 4.0f * s, y + row_h);
+        if (count) {
+            workflow_rows_.push_back({rect, i});
+            if (i == vm.workflow_selected) c.Fill(rect, 5.0f * s, pal.accent_soft);
+            else if (vm.hover == AiPanelHit{AiPanelPart::WorkflowChoice, i}) c.Fill(rect, 5.0f * s, pal.hover);
+        }
+        rect.left += 8.0f * s;
+        rect.right -= 8.0f * s;
+        c.Text(count ? L"/" + vm.workflow_names[i] : vm.workflow_hint, formats_.body, rect, count ? pal.text : pal.text2);
+    }
 }
 
 void AiPanelView::DrawHeader(Compositor* compositor, const AiPanelViewModel& vm, const Palette& pal,
@@ -1244,6 +1278,8 @@ AiPanelHit AiPanelView::HitTest(float x, float y) const {
     if (hist_k_ > 0.001f && In(hist_rect_, x, y)) return HistoryHitTest(x, y);
     if (In(mode_button_, x, y)) return {AiPanelPart::Mode, -1};
     if (In(close_button_, x, y)) return {AiPanelPart::Close, -1};
+    for (auto it = workflow_rows_.rbegin(); it != workflow_rows_.rend(); ++it)
+        if (In(it->first, x, y)) return {AiPanelPart::WorkflowChoice, it->second};
     if (jump_shown_ && In(jump_rect_, x, y)) return {AiPanelPart::JumpLatest, -1};
     if (In(conversation_rect_, x, y)) {
         if (In(go_settings_, x, y)) return {AiPanelPart::GoSettings, -1};
@@ -1315,17 +1351,21 @@ int AiPanelView::BarAt(float x, float y) const {
 
 bool AiPanelView::BeginScrollDrag(float x, float y) {
     const int which = BarAt(x, y);
-    if (which == 0) return false;
+    if (which == 0) {
+        const auto hit = HitTest(x, y);
+        return hit.part == AiPanelPart::BoxScrollbar && BeginBoxScroll(hit.index, x);
+    }
     const Bar& b = bars_[static_cast<size_t>(which - 1)];
     const D2D1_RECT_F thumb = fluent::ScrollbarThumbRect(b.spec, bar_scale_);
     drag_grab_ = fluent::ScrollbarGrabOffset(thumb.top, thumb.bottom - thumb.top, y);
     scroll_drag_ = which;
     scroll_hot_ = which;
-    DragScroll(y);
+    DragScroll(x, y);
     return true;
 }
 
-bool AiPanelView::DragScroll(float y) {
+bool AiPanelView::DragScroll(float x, float y) {
+    if (scroll_drag_ == 2) return DragBoxScroll(x);
     if (scroll_drag_ == 0) return false;
     const Bar& b = bars_[static_cast<size_t>(scroll_drag_ - 1)];
     if (!b.drawn) {

@@ -107,6 +107,7 @@ public:
                        FolderSortMode folders = DefaultFolderSortMode());
 
     bool EnqueueIo(std::function<void()> task);
+    bool EnqueuePriorityIo(std::function<void()> task);
     void EnqueueSerialIo(std::function<void()> task);
 
 private:

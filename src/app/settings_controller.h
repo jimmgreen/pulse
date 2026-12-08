@@ -4,6 +4,7 @@
 #include "pack_installer.h"
 #include "context_menu_prefs.h"
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -153,6 +154,12 @@ public:
     float scroll() const noexcept { return scroll_; }
     void SetScroll(float value, float maximum) noexcept;
     void ScrollBy(float delta, float scale, float maximum) noexcept;
+    // A wheel step eases to its place as the file list's does (AppState's
+    // kScrollResponseMs curve); with animations off it lands at once.
+    void ScrollTowardBy(float delta, float scale, float maximum, bool animate) noexcept;
+    // One displayed frame of that easing; false once the page has arrived.
+    bool StepScroll() noexcept;
+    bool scroll_animating() const noexcept { return scroll_animating_; }
 
     // Settings > 预览增强包 (page 5). The disk is read at most every 2 s while
     // the page is shown; actions write packs.json and re-read at once.
@@ -383,6 +390,9 @@ private:
     std::wstring global_search_error_;
     int page_ = 0;
     float scroll_ = 0.0f;
+    float scroll_target_ = 0.0f;      // where an easing wheel scroll is heading
+    bool scroll_animating_ = false;
+    std::chrono::steady_clock::time_point scroll_step_at_{};
     float page_scroll_[32]{};   // where each page was left (this session)
     PackState packs_;
     uint64_t packs_checked_ = 0;

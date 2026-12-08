@@ -31,7 +31,7 @@ use std::sync::atomic::AtomicBool;
 
 pub use zip::{Entry, Options, Outcome};
 
-pub const ABI_VERSION: u32 = 7;
+pub const ABI_VERSION: u32 = 8;
 
 pub(crate) const ERROR_CANCELLED: u32 = 1223;
 pub(crate) const ERROR_INTERNAL_ERROR: u32 = 1359;
@@ -339,6 +339,104 @@ pub unsafe extern "C" fn pulse_unzip_extract(
 pub unsafe extern "C" fn pulse_unzip_close(archive: *mut PulseUnzip) {
     if !archive.is_null() {
         drop(Box::from_raw(archive));
+    }
+}
+
+pub type PulseUnzipWrite = Option<unsafe extern "C" fn(*mut c_void, *const u8, usize) -> u32>;
+
+/// # Safety
+/// `archive` as for `pulse_unzip_count`; `write` is callable synchronously with `context`;
+/// `truncated` is null or valid for one write.
+#[no_mangle]
+pub unsafe extern "C" fn pulse_unzip_read_member(
+    archive: *const PulseUnzip,
+    index: usize,
+    max_bytes: usize,
+    allow_prefix: u32,
+    write: PulseUnzipWrite,
+    context: *mut c_void,
+    truncated: *mut u32,
+) -> u32 {
+    if let Some(slot) = truncated.as_mut() {
+        *slot = 0;
+    }
+    let (Some(a), Some(write)) = (archive.as_ref(), write) else { return 87 };
+    match catch_unwind(AssertUnwindSafe(|| {
+        a.0.read_member(index, max_bytes, allow_prefix != 0, |chunk| {
+            if chunk.is_empty() || write(context, chunk.as_ptr(), chunk.len()) != 0 {
+                Ok(())
+            } else {
+                Err(ERROR_CANCELLED)
+            }
+        })
+    })) {
+        Ok(Ok(is_truncated)) => {
+            if let Some(slot) = truncated.as_mut() {
+                *slot = if is_truncated { 1 } else { 0 };
+            }
+            0
+        }
+        Ok(Err(code)) => code,
+        Err(_) => ERROR_INTERNAL_ERROR,
+    }
+}
+
+pub struct PulseUnzipStream(unzip::MemberStream);
+
+/// # Safety
+/// `archive` as for `pulse_unzip_count`; `stream` is valid for one write.
+#[no_mangle]
+pub unsafe extern "C" fn pulse_unzip_stream_open(
+    archive: *const PulseUnzip,
+    index: usize,
+    stream: *mut *mut PulseUnzipStream,
+) -> u32 {
+    let Some(slot) = stream.as_mut() else { return 87 };
+    *slot = std::ptr::null_mut();
+    let Some(a) = archive.as_ref() else { return 87 };
+    match catch_unwind(AssertUnwindSafe(|| unzip::MemberStream::open(&a.0, index))) {
+        Ok(Ok(s)) => {
+            *slot = Box::into_raw(Box::new(PulseUnzipStream(s)));
+            0
+        }
+        Ok(Err(code)) => code,
+        Err(_) => ERROR_INTERNAL_ERROR,
+    }
+}
+
+/// # Safety
+/// `stream` is from `pulse_unzip_stream_open`; `buffer` is valid for `capacity` bytes;
+/// `bytes_read` is valid for one write.
+#[no_mangle]
+pub unsafe extern "C" fn pulse_unzip_stream_read(
+    stream: *mut PulseUnzipStream,
+    buffer: *mut u8,
+    capacity: usize,
+    bytes_read: *mut usize,
+) -> u32 {
+    let Some(out) = bytes_read.as_mut() else { return 87 };
+    *out = 0;
+    let Some(s) = stream.as_mut() else { return 87 };
+    if (buffer.is_null() && capacity != 0) || capacity > isize::MAX as usize {
+        return 87;
+    }
+    let slice = if capacity == 0 { &mut [][..] } else { std::slice::from_raw_parts_mut(buffer, capacity) };
+    match catch_unwind(AssertUnwindSafe(|| s.0.read(slice))) {
+        Ok(Ok(n)) => {
+            *out = n;
+            0
+        }
+        Ok(Err(code)) => code,
+        Err(_) => ERROR_INTERNAL_ERROR,
+    }
+}
+
+/// # Safety
+/// `stream` is null or from `pulse_unzip_stream_open`, closed once.
+#[no_mangle]
+pub unsafe extern "C" fn pulse_unzip_stream_close(stream: *mut PulseUnzipStream) {
+    if !stream.is_null() {
+        drop(Box::from_raw(stream));
     }
 }
 

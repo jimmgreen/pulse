@@ -27,6 +27,7 @@
 #include "../common/menu_icon.h"
 
 #include <dwrite_3.h>
+#include <array>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -212,10 +213,23 @@ public:
     }
     using MaterialPainter = std::function<bool(ID2D1DeviceContext*, const D2D1_RECT_F&,
         POINT, float, bool)>;
+    static constexpr size_t kPopupInkBands = 16;
+    struct PopupBandInk {
+        bool valid = false;
+        bool light_ink = false;
+        float veil_alpha = 0.0f;
+    };
+    using PopupInkProvider = std::function<bool(size_t slot, const RECT& card_screen_rect,
+                                                bool dark, PopupBandInk out_bands[kPopupInkBands])>;
     // Draws only the supplied wallpaper material, in physical pixels at 96 DPI.
     void SetMaterialPainter(MaterialPainter painter) {
         material_painter_ = std::move(painter);
         ResetMaterialRefresh();
+    }
+    // Provides real-time per-vertical-band ink polarity for live/native glass popups
+    // (works both inside owner window and overhanging onto the desktop / live video).
+    void SetPopupInkProvider(PopupInkProvider provider) {
+        popup_ink_provider_ = std::move(provider);
     }
     // A GPU-backed material can become ready after the first paint. Retry without
     // blocking input, and stop after a bounded number of attempts on device failure.
@@ -224,8 +238,26 @@ public:
     void SetMaterialTracking(std::function<void(bool)> track) { material_tracking_ = std::move(track); }
     size_t MaterialLevel() const { return material_level_; }
     HWND MaterialWindow() const { return material_level_ && sub_ ? sub_->hwnd : hwnd_; }
-    bool HasSampledMaterialInk() const { return IsOpen() && material_light_ink_ >= 0; }
-    void SetMaterialInk(bool light) { material_light_ink_ = light ? 1 : 0; }
+    bool HasSampledMaterialInk() const { return IsOpen() && (material_light_ink_ >= 0 || material_bands_valid_); }
+    void SetMaterialInk(bool light) {
+        material_light_ink_ = light ? 1 : 0;
+        for (auto& b : material_bands_) b = {true, light, 0.0f};
+        material_bands_valid_ = true;
+    }
+    void SetMaterialInkBands(const PopupBandInk bands[kPopupInkBands]) {
+        if (!bands) return;
+        int light_cnt = 0;
+        bool any = false;
+        for (size_t i = 0; i < kPopupInkBands; ++i) {
+            material_bands_[i] = bands[i];
+            if (bands[i].valid) {
+                any = true;
+                if (bands[i].light_ink) ++light_cnt;
+            }
+        }
+        material_bands_valid_ = any;
+        if (any) material_light_ink_ = (light_cnt * 2 >= static_cast<int>(kPopupInkBands)) ? 1 : 0;
+    }
     // Corner radius in DIPs (0: the theme's flyout radius) and the hover highlight's radius and side inset.
     void SetCornerRadiusDip(float dip) { corner_radius_dip_ = dip; }
     void SetHoverPlate(float radius_dip, float inset_dip) { plate_radius_dip_ = radius_dip; plate_inset_dip_ = inset_dip; }
@@ -470,6 +502,7 @@ private:
     std::function<void(bool)> material_tracking_;
     size_t material_level_ = 0;
     MaterialPainter material_painter_;
+    PopupInkProvider popup_ink_provider_;
     unsigned material_retries_left_ = 16;
     bool material_retry_pending_ = false;
     float corner_radius_dip_ = 0.0f;
@@ -480,6 +513,8 @@ private:
     bool native_acrylic_requested_ = false;
     bool native_acrylic_active_ = false;
     int material_light_ink_ = -1;
+    std::array<PopupBandInk, kPopupInkBands> material_bands_{};
+    bool material_bands_valid_ = false;
     bool glass_surface_ = false;
     bool acrylic_active_ = false;  // decided when a popup opens
     HWND external_edit_ = nullptr; // borrowed; never moved, hidden or destroyed

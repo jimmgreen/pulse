@@ -1,6 +1,6 @@
 #include "companion_bar.h"
 
-#include "../ui/window_glass_optics.h"
+#include "../ui/window_live_glass.h"
 #include "../ui/high_contrast_state.h"
 #include "../ui/window_material.h"
 #include <windowsx.h>
@@ -178,7 +178,9 @@ void CompanionBar::UpdateMaterial(bool force) noexcept {
         ResetMaterial(); return;
     }
     const float scale = static_cast<float>(dpi) / 96.f;
-    auto options = ui::LiveGlassOptions(appearance_.glass, scale);
+    auto options = ui::LiveGlassOptions(ui::FrostedPopupGlassSettings(appearance_.glass), scale);
+    // CompanionBar checks CenterSamplesBackdrop() to confirm its behind-buttons backdrop layer is active.
+    options.frost_px = std::max(options.frost_px, 0.5f * scale);
     options.corner_radius_px = 6.f * scale;
     DWORD light = 1, size = sizeof(light);
     if (appearance_.theme != 1 && appearance_.theme != 2)

@@ -340,7 +340,7 @@ int Run(DWORD parent_id, const Nonce& nonce) {
             Writer result;
             result.Number<HRESULT>(!sent ? HRESULT_FROM_WIN32(ERROR_BUFFER_OVERFLOW) :
                 cancelled.load() ? HRESULT_FROM_WIN32(ERROR_CANCELLED) :
-                status.phase == ops::OpPhase::Failed ? HRESULT_FROM_WIN32(ERROR_GEN_FAILURE) : S_OK);
+                status.phase == ops::OpPhase::Failed ? (FAILED(status.last_error_hr) ? status.last_error_hr : E_FAIL) : S_OK);
             result.Number<uint32_t>(cancelled.load() ? 1 : 0);
             result.Number<uint32_t>(1); // Conservative refresh even after partial directory mutations.
             result.Text(sent ? status.last_error : L"The operation completed too many items to report safely.");

@@ -21,7 +21,7 @@ struct Session {
     void Reset() { pipe.Reset(); process.Reset(); }
 };
 Session& Shared() { static Session session; return session; }
-HRESULT LastFailure() { const DWORD error = GetLastError(); return HRESULT_FROM_WIN32(error ? error : ERROR_GEN_FAILURE); }
+HRESULT LastFailure() { const DWORD error = GetLastError(); return error ? HRESULT_FROM_WIN32(error) : E_FAIL; }
 HRESULT StartSession(Session& session, HWND owner, const std::function<void(bool)>& authorization) {
     if (session.pipe && session.process && WaitForSingleObject(session.process.Get(), 0) == WAIT_TIMEOUT) return S_OK;
     session.Reset();

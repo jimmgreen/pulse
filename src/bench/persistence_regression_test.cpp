@@ -705,6 +705,28 @@ int main(int argc, char** argv) {
             pulse::app::ApplyUiPreset(full, L"pro");
             Check(full_hidden_quiet && full_zen_quiet && !full.ui_sidebar_full,
                   "UILAYOUT-35 without a docked sidebar it is not counted; a preset puts the sidebar back under the rows");
+            // 面板做成卡片: off by default, one changed option, round trips; a preset turns it off.
+            AppPrefs cards;
+            AppPrefs cards_again;
+            Check(!cards.ui_panel_cards && cards.FromJson(L"{}") && !cards.ui_panel_cards,
+                  "UILAYOUT-44 panels share one sheet in fresh and old profiles");
+            cards.ui_panel_cards = true;
+            Check(pulse::app::UiLayoutDiff(cards) == std::vector<UiLayoutKey>{UiLayoutKey::PanelCards} &&
+                  cards_again.FromJson(cards.ToJson()) && cards_again.ui_panel_cards,
+                  "UILAYOUT-45 panel cards are one changed option and round trip");
+            pulse::app::ApplyUiPreset(cards, L"standard");
+            Check(!cards.ui_panel_cards, "UILAYOUT-46 choosing a starting point puts the panels back on one sheet");
+            // 标题式地址栏: off by default, one changed option, round trips; a preset turns it off.
+            AppPrefs titled;
+            AppPrefs titled_again;
+            Check(!titled.ui_address_title && titled.FromJson(L"{}") && !titled.ui_address_title,
+                  "UILAYOUT-47 the address is a field in fresh and old profiles");
+            titled.ui_address_title = true;
+            Check(pulse::app::UiLayoutDiff(titled) == std::vector<UiLayoutKey>{UiLayoutKey::AddressTitle} &&
+                  titled_again.FromJson(titled.ToJson()) && titled_again.ui_address_title,
+                  "UILAYOUT-48 the title-style address is one changed option and round trips");
+            pulse::app::ApplyUiPreset(titled, L"zen");
+            Check(!titled.ui_address_title, "UILAYOUT-49 choosing a starting point puts the address field back");
             // 圆角 and 间距 (编辑布局 › 尺寸).
             AppPrefs shape;
             AppPrefs shape_again;

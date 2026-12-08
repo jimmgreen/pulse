@@ -16,6 +16,7 @@ inline std::wstring PreviewNotice(const std::wstring& error, const std::wstring&
     using pulse::l10n::StringId;
     // Cloud placeholders get their own card (download and preview), not a failure notice.
     if (error == L"offline-placeholder") return {};
+    if (error == L"doc-encrypted") return Get(StringId::PreviewDocEncrypted);
     if (error == L"archive-plugin-required") return Get(StringId::ArchivePluginRequired);
     if (error == L"docx-reading")
         return Get(StringId::ReadingPreviewNotWordLayoutImagesInTablesHeadersFootersAndSo).c_str();
@@ -73,36 +74,4 @@ inline std::wstring PreviewNotice(const std::wstring& error, const std::wstring&
     return {};
 }
 
-inline float DrawPreviewNotice(ID2D1DeviceContext* dc, IDWriteFactory* factory,
-    IDWriteTextFormat* format, const std::wstring& text, const D2D1_RECT_F& rect,
-    float scale, const D2D1_COLOR_F& foreground, const D2D1_COLOR_F& background) {
-    if (text.empty() || !factory || !format || rect.bottom <= rect.top || rect.right <= rect.left) return 0;
-    const float pad = 10.0f * scale;
-    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
-    if (FAILED(factory->CreateTextLayout(text.data(), static_cast<UINT32>(text.size()), format,
-        (std::max)(1.0f, rect.right - rect.left - pad * 2), 1000.0f, &layout))) return 0;
-    layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-    layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-    layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-    DWRITE_TEXT_METRICS metrics{};
-    layout->GetMetrics(&metrics);
-    const float height = (std::min)(metrics.height + pad * 2, rect.bottom - rect.top);
-    layout->SetMaxHeight((std::max)(1.0f, height - pad * 2));
-    Microsoft::WRL::ComPtr<IDWriteInlineObject> ellipsis;
-    factory->CreateEllipsisTrimmingSign(format, &ellipsis);
-    const DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
-    layout->SetTrimming(&trimming, ellipsis.Get());
-    if (dc) {
-        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> fill, ink;
-        dc->CreateSolidColorBrush(background, &fill);
-        dc->CreateSolidColorBrush(foreground, &ink);
-        if (fill && ink) {
-            dc->PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            dc->FillRectangle(D2D1::RectF(rect.left, rect.top, rect.right, rect.top + height), fill.Get());
-            dc->DrawTextLayout(D2D1::Point2F(rect.left + pad, rect.top + pad), layout.Get(), ink.Get());
-            dc->PopAxisAlignedClip();
-        }
-    }
-    return height;
-}
 } // namespace pulse::ui

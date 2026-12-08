@@ -17,6 +17,8 @@
 
 namespace pulse::ui {
 
+class AdaptiveGlassInkField;
+
 enum PickerControl : int {
     kPickNone = 0,
     kPickOverwriteBack,
@@ -208,6 +210,10 @@ struct FolderPickerChrome {
     int pressed = kPickNone;
     int focus = kPickNone;
     bool show_focus = false;
+    const AdaptiveGlassInkField* adaptive_ink = nullptr;
+    bool adaptive_hint_light = false;
+    bool optical_glass = false;
+    D2D1_COLOR_F* out_filename_scrim = nullptr;
 };
 
 struct FolderPickerChromeLayout {

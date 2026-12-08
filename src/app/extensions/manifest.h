@@ -178,6 +178,17 @@ struct ManifestLayoutContribution {
     std::vector<std::string> optional_extensions;
 };
 
+// contributes.statusItems: up to 2 status bar items declared up front (as
+// pulse.statusbar allows per package). The bar shows each, quietly and with this
+// text, while the package's native runtime is not loaded; a layout places them
+// as "ext:<id>" in ui_status_items. The runtime then adds the live item by id.
+struct ManifestStatusItemContribution {
+    std::string id;
+    ManifestLocalizedText text;
+    std::string icon;               // as PulseStatusItemDesc::icon; empty for none
+    ManifestLocalizedText tooltip;  // empty: the text
+};
+
 // contributes.themes (theme packs): colors for the light and dark looks by
 // ui/theme_tokens.h name, an optional accent, optional geometry metrics, the
 // look the theme is made for, and optionally one of the same package's layouts.
@@ -251,6 +262,11 @@ struct ManifestThemeContribution {
     ManifestThemeBase base = ManifestThemeBase::System;
     bool has_accent = false;
     uint32_t accent_rgb = 0;  // 0xRRGGBB
+    bool has_accent_dark = false;   // accentDark: the accent in the dark look
+    uint32_t accent_dark_rgb = 0;   // 0xRRGGBB
+    // variantNames: what the light and dark looks are called (晨雾 / 夜潮); both or neither.
+    ManifestLocalizedText variant_light;
+    ManifestLocalizedText variant_dark;
     std::vector<ManifestThemeColor> light;
     std::vector<ManifestThemeColor> dark;
     ManifestThemeMetrics metrics;
@@ -261,7 +277,7 @@ struct ManifestThemeContribution {
     std::string icon_theme;   // contributes.iconThemes id, or empty
 };
 
-// contributes.iconThemes (icon theme packs, 1..4): maps file extensions, file
+// contributes.iconThemes (icon theme packs, 1..8): maps file extensions, file
 // names, folder names and defaults to package-relative .svg files or "icon:<id>"
 // references reusing contributes.icons / built-in icons. Allowed without native.
 enum class ManifestIconThemeBase : uint8_t { Fallback, Replace };
@@ -322,6 +338,7 @@ struct Manifest {
     std::vector<ManifestCommandContribution> command_contributions;
     std::vector<ManifestFileHandlerContribution> file_handlers;
     std::vector<ManifestLayoutContribution> layouts;
+    std::vector<ManifestStatusItemContribution> status_items;
     std::vector<ManifestThemeContribution> themes;
     std::vector<ManifestIconThemeContribution> icon_themes;
     std::optional<ManifestShowcase> showcase;

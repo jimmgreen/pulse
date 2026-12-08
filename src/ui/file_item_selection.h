@@ -31,8 +31,12 @@ public:
         dc_->CreateSolidColorBrush(stroke_color, &outline_brush_);
         dc_->CreateSolidColorBrush(theme.fill_hover, &hover_);
         // 选中样式 描边: an accent ring instead of the fill (dimmed while inactive).
-        if (style_ == LookSelection::Outline)
-            dc_->CreateSolidColorBrush(active ? accent_ink : WithAlpha(theme.text, 0.30f), &ring_);
+        if (style_ == LookSelection::Outline) {
+            dc_->CreateSolidColorBrush(active ? WithAlpha(accent_ink, 0.85f) : WithAlpha(theme.text, 0.30f), &ring_);
+            // The ring stands on a faint accent ground, as the 效果图 draws 描边.
+            dc_->CreateSolidColorBrush(active ? WithAlpha(accent_ink, dark ? 0.12f : 0.08f)
+                                              : WithAlpha(theme.text, dark ? 0.06f : 0.04f), &ring_fill_);
+        }
         if (active && !high_contrast && !split_mode && style_ == LookSelection::Bar) {
             const D2D1_GRADIENT_STOP stops[] = {{0, theme.list_selected_start}, {1, theme.list_selected_end}};
             Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> collection;
@@ -56,6 +60,7 @@ public:
         const float radius = (split_mode_ ? 6.0f : theme_.radius_control) * scale_;
         const auto rr = D2D1::RoundedRect(sel, radius, radius);
         if (style_ == LookSelection::Outline && ring_) {
+            if (ring_fill_) dc_->FillRoundedRectangle(rr, ring_fill_.Get());
             const float half = 0.75f * scale_;
             const float in_r = (std::max)(0.0f, radius - half);
             dc_->DrawRoundedRectangle(D2D1::RoundedRect({sel.left + half, sel.top + half,
@@ -93,7 +98,7 @@ private:
     float scale_;
     bool active_, outline_, split_mode_ = false;
     LookSelection style_ = LookSelection::Bar;
-    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> fill_, accent_, outline_brush_, hover_, ring_;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> fill_, accent_, outline_brush_, hover_, ring_, ring_fill_;
     Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> gradient_;
 };
 }

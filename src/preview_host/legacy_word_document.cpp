@@ -17,10 +17,23 @@ bool MakeLegacyWordDocument(const std::wstring& path, std::wstring& payload,
         return MakeDocxDocument(path, payload, bytes_read, truncated);
     DocModel model;
     bool cut = false;
+    std::wstring doc_error;
     if (format == WordFileFormat::Binary) {
-        if (!ReadDocBinaryModel(path, model, nullptr, &cut)) return false;
+        if (!ReadDocBinaryModel(path, model, &doc_error, &cut)) {
+            const bool can_filter_fallback =
+                doc_error == L"doc-legacy-format" || doc_error == L"doc-no-text" ||
+                doc_error == L"doc-no-table-stream" || doc_error == L"doc-empty";
+            if (!can_filter_fallback || IsEncryptedOfficeCompoundFile(path) ||
+                !ReadFilterTextModel(path, model, nullptr)) {
+                return false;
+            }
+        }
     } else if (format == WordFileFormat::Rtf) {
         if (!ReadRtfModel(path, model, nullptr, &cut)) return false;
+    } else if (format == WordFileFormat::WordXml) {
+        if (!ReadWordXmlModel(path, model, nullptr, &cut)) return false;
+    } else if (format == WordFileFormat::Html) {
+        if (!ReadHtmlDocModel(path, model, nullptr, &cut)) return false;
     } else return false;
     DocPayload out(ipc::kPreviewMaxTableChars - 256);
     size_t words = 0;

@@ -15,12 +15,33 @@ DWORD Integrity() {
     return *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1);
 }
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && wcscmp(argv[1], L"--after-install") == 0) {
+        // Only a freshly created fixture directory opts in to writing a report.
+        if (!std::filesystem::exists(L".maintenance-probe")) return 2;
+        std::ofstream report("child-integrity.txt", std::ios::trunc);
+        report << Integrity();
+        return report.good() ? 0 : 1;
+    }
     if (argc >= 2 && wcscmp(argv[1], L"--child") == 0) {
         const DWORD integrity = Integrity();
         if (argc == 3) { std::ofstream report(std::filesystem::path(argv[2]), std::ios::trunc); report << integrity; }
         return static_cast<int>(integrity);
     }
     wchar_t exe[32768]{}; GetModuleFileNameW(nullptr, exe, 32768);
+    if (argc == 3 && wcscmp(argv[1], L"--maintenance") == 0) {
+        const auto folder = std::filesystem::absolute(argv[2]);
+        if (!std::filesystem::create_directory(folder)) return 2;
+        { std::ofstream enable(folder / L".maintenance-probe"); if (!enable) return 2; }
+        const HRESULT hr = pulse::setup::LaunchMaintenanceFromDesktop(exe, folder.wstring());
+        DWORD level = 0;
+        for (const auto end = GetTickCount64() + 30000; SUCCEEDED(hr) && GetTickCount64() < end;) {
+            std::ifstream input(folder / L"child-integrity.txt");
+            if (input >> level) break;
+            Sleep(50);
+        }
+        std::printf("maintenance_desktop_hr=%08lX child_integrity=%lu expected=8192\n", static_cast<unsigned long>(hr), level);
+        return SUCCEEDED(hr) && level == SECURITY_MANDATORY_MEDIUM_RID ? 0 : 1;
+    }
     if (argc == 2 && wcscmp(argv[1], L"--baseline-low") == 0) {
         HANDLE own = nullptr, low = nullptr; PSID sid = nullptr;
         if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &own)) return 2;

@@ -610,7 +610,9 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
             };
             // The header scrolls away with the page, as on the store detail page (概览, 关于): the page's
             // first header-height of scrolling moves the header up and the page into the freed space.
-            const float head_top = l.content.top + 16.0f*scale;
+            // Where the store detail page starts it (page top + 20): switching 常用设置 ↔ 概览
+            // keeps the header and the tabs in place.
+            const float head_top = l.content.top + pad;
             float hy = layout_head(head_top);
             l.native_header_scroll_max = (std::max)(0.0f, (std::min)(bottom, hy - tree_y) - l.content.top);
             const float head_scroll = (std::clamp)(h.scroll, 0.0f, l.native_header_scroll_max);

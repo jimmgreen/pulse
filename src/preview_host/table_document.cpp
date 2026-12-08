@@ -1,5 +1,6 @@
 // table_document.cpp — see table_document.h.
 #include "table_document.h"
+#include "rich_preview_serialization.h"
 #include "xlsx_parts.h"
 #include "utf32_text.h"
 
@@ -64,11 +65,8 @@ struct SheetExtras {
     std::vector<CellExtra> cell_attrs;
     size_t frozen_rows = 0, frozen_cols = 0;
 };
-size_t SafePrefix(std::wstring_view text, size_t limit) {
-    size_t count = (std::min)(text.size(), limit);
-    if (count < text.size() && count && text[count - 1] >= 0xD800 && text[count - 1] <= 0xDBFF &&
-        text[count] >= 0xDC00 && text[count] <= 0xDFFF) --count;
-    return count;
+inline size_t SafePrefix(std::wstring_view text, size_t limit) noexcept {
+    return rich_serialization::SafePrefix(text, limit);
 }
 
 void AppendEscaped(std::wstring& out, std::wstring_view text) {
@@ -162,23 +160,6 @@ bool AppendSheet(std::wstring& out, const wchar_t* kind, std::wstring_view name,
     return truncated;
 }
 
-bool LooksNumeric(std::wstring_view s) {
-    size_t i = 0;
-    while (i < s.size() && s[i] == L' ') ++i;
-    if (i < s.size() && (s[i] == L'-' || s[i] == L'+')) ++i;
-    if (i < s.size() && (s[i] == L'$' || s[i] == L'\x00A5' || s[i] == L'\x20AC')) ++i;
-    bool digit = false;
-    for (; i < s.size(); ++i) {
-        const wchar_t c = s[i];
-        if (c >= L'0' && c <= L'9') digit = true;
-        else if (c != L'.' && c != L',' && c != L'%' && c != L' ' && c != L'e' && c != L'E')
-            return false;
-    }
-    return digit;
-}
-
-// ---------------------------------------------------------------- CSV ----
-
 bool DecodeBytes(std::vector<char>& bytes, bool cut, std::wstring& text,
                  ipc::PreviewTextEncoding& encoding) {
     encoding = ipc::PreviewTextEncoding::Utf8;
@@ -234,127 +215,18 @@ bool DecodeBytes(std::vector<char>& bytes, bool cut, std::wstring& text,
     return true;
 }
 
-wchar_t DetectDelimiter(std::wstring_view text, std::wstring_view extension) {
-    if (extension == L".tsv" || extension == L".tab") return L'\t';
-    if (extension == L".psv") return L'|';
-    const wchar_t candidates[] = {L',', L';', L'\t', L'|'};
-    size_t best_score = 0;
-    wchar_t best = L',';
-    std::array<std::map<size_t, size_t>, 4> histograms;
-    std::array<size_t, 4> counts{};
-    auto finish = [&] {
-        for (size_t i = 0; i < counts.size(); ++i)
-            if (counts[i]) ++histograms[i][counts[i]];
-        counts.fill(0);
-    };
-    size_t lines = 0;
-    bool quoted = false;
-    for (size_t i = 0; i < text.size() && lines < 30; ++i) {
-        const wchar_t c = text[i];
-        if (c == L'"') quoted = !quoted;
-        else if (!quoted) {
-            switch (c) {
-            case L',': ++counts[0]; break;
-            case L';': ++counts[1]; break;
-            case L'\t': ++counts[2]; break;
-            case L'|': ++counts[3]; break;
-            case L'\r':
-                if (i + 1 < text.size() && text[i + 1] == L'\n') ++i;
-                [[fallthrough]];
-            case L'\n': finish(); ++lines; break;
-            }
-        }
-    }
-    finish();
-    for (size_t i = 0; i < histograms.size(); ++i) {
-        const wchar_t d = candidates[i];
-        const auto& histogram = histograms[i];
-        size_t mode = 0, freq = 0;
-        for (const auto& [n, f] : histogram) if (f > freq) { mode = n; freq = f; }
-        const size_t score = freq * 1000 + mode;
-        if (mode && score > best_score) { best_score = score; best = d; }
-    }
-    return best;
+inline wchar_t DetectDelimiter(std::wstring_view text, std::wstring_view extension) {
+    return rich_serialization::DetectTableDelimiter(text, extension);
 }
 
-bool ParseCsv(std::wstring_view text, wchar_t delimiter, std::vector<Row>& rows,
-              size_t& columns, bool& truncated) {
-    Row row;
-    std::wstring cell;
-    bool quoted = false, cell_started = false, capped = false;
-    auto end_cell = [&] {
-        if (row.size() < kMaxColumns) row.push_back(std::move(cell));
-        else truncated = true;
-        cell.clear();
-        cell_started = false;
-        capped = false;
-    };
-    auto end_row = [&] {
-        // A quoted empty field is a record; only skip physically empty lines.
-        const bool blank = row.empty() && !cell_started;
-        end_cell();
-        if (!blank) {
-            columns = (std::max)(columns, row.size());
-            rows.push_back(std::move(row));
-        }
-        row.clear();
-        return rows.size() < kMaxRows;
-    };
-    auto push = [&](wchar_t c) {
-        if (c == L'\x0001') return;  // reserved for the bold marker
-        if (cell.size() < kMaxCellChars) cell += c;
-        else if (!capped) {
-            if (!cell.empty() && cell.back() >= 0xD800 && cell.back() <= 0xDBFF &&
-                c >= 0xDC00 && c <= 0xDFFF) cell.pop_back();
-            cell += L'\x2026'; capped = true; truncated = true;
-        }
-    };
-    size_t i = 0;
-    for (; i < text.size(); ++i) {
-        const wchar_t c = text[i];
-        if (quoted) {
-            if (c == L'"') {
-                if (i + 1 < text.size() && text[i + 1] == L'"') { push(L'"'); ++i; }
-                else quoted = false;
-            } else if (c == L'\r') {
-                if (i + 1 < text.size() && text[i + 1] == L'\n') ++i;
-                push(L'\n');
-            } else {
-                push(c);
-            }
-            continue;
-        }
-        if (c == L'"' && !cell_started) { quoted = true; cell_started = true; }
-        else if (c == delimiter) end_cell();
-        else if (c == L'\r' || c == L'\n') {
-            if (c == L'\r' && i + 1 < text.size() && text[i + 1] == L'\n') ++i;
-            if (!end_row()) { ++i; break; }
-        } else { push(c); cell_started = true; }
-    }
-    if (i < text.size()) {
-        // Stopped at the row cap: anything but trailing blank lines means more rows.
-        for (; i < text.size(); ++i)
-            if (text[i] != L'\r' && text[i] != L'\n' && text[i] != L' ') { truncated = true; break; }
-    } else if (!cell.empty() || !row.empty() || cell_started) {
-        end_row();
-    }
-    return !rows.empty();
+inline bool ParseCsv(std::wstring_view text, wchar_t delimiter, std::vector<Row>& rows,
+                     size_t& columns, bool& truncated) {
+    return rich_serialization::ParseDelimitedTable(text, delimiter, kMaxRows, kMaxColumns, kMaxCellChars,
+                                                   rows, columns, truncated);
 }
 
-bool GuessHeader(const std::vector<Row>& rows) {
-    if (rows.size() < 2) return false;
-    size_t filled = 0;
-    for (const auto& cell : rows[0]) {
-        if (LooksNumeric(cell)) return false;
-        if (!cell.empty()) ++filled;
-    }
-    if (filled * 2 < rows[0].size()) return false;
-    // Header when some column is numeric below the first row, or every
-    // first-row cell is filled.
-    for (size_t r = 1; r < (std::min)(rows.size(), size_t{20}); ++r)
-        for (const auto& cell : rows[r])
-            if (LooksNumeric(cell)) return true;
-    return filled == rows[0].size();
+inline bool GuessHeader(const std::vector<Row>& rows) noexcept {
+    return rich_serialization::GuessTableHeader(rows);
 }
 
 // --------------------------------------------------------------- XLSX ----

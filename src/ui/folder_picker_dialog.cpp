@@ -1,4 +1,6 @@
 #include "local_menu_glass_link.h"
+#include "glass_adaptive_ink.h"
+#include "window_live_glass.h"
 #include "view_zoom.h"
 #include "picker_legacy_child.h"
 #include "picker_navigation_root.h"
@@ -192,6 +194,7 @@ constexpr UINT kNavigationRootListingMessage = WM_APP + 14;
 constexpr UINT kGitRootMessage = WM_APP + 15;
 constexpr UINT kTreeListingMessage = WM_APP + 16;
 constexpr UINT kVirtualDropReloadMessage = WM_APP + 17;
+constexpr UINT kPickerGlassLumaMessage = WM_APP + 18;
 constexpr int kLegacyChildFocus = -100;
 constexpr int kCustomFocusBase = 1000;
 // Open filter bar chips beside the type chips (kPickContextFilterBase + type).
@@ -3906,7 +3909,9 @@ private:
         vm_.window_effect = picker_material_ != PickerWindowGlass::Mode::Solid ? WindowEffect::LiquidGlass :
             !backdrop_enabled_ ? WindowEffect::None : IsAcrylicBackdrop(hwnd_) ? WindowEffect::Acrylic :
             spec_.window_effect == WindowEffect::Mica ? WindowEffect::Mica : WindowEffect::MicaAlt;
-        vm_.window_glass = spec_.window_glass;
+        vm_.window_glass = picker_material_ != PickerWindowGlass::Mode::Solid
+            ? FrostedPopupGlassSettings(spec_.window_glass)
+            : spec_.window_glass;
         // 搜索或跳转: one box. Idle it is the search field right of the breadcrumb;
         // active (Ctrl+K/F/E/L, a click) it spans the address row with the folder as
         // its scope chip, and the hosted path edit takes the input.
@@ -4317,6 +4322,34 @@ private:
 
     D2D1_COLOR_F EditForeground() const { return ColorFromRef(EditTextColor(dark_)); }
     D2D1_COLOR_F EditBackground() const { return ColorFromRef(EditBackColor(dark_)); }
+    D2D1_COLOR_F EditForegroundFor(HWND edit) const {
+        if (picker_material_ != PickerWindowGlass::Mode::Solid && adaptive_glass_active_ && !IsHighContrast()) {
+            const float inv_s = 1.0f / std::max(0.1f, scale_);
+            const D2D1_SIZE_F win_dip{std::max(1.0f, Width() * inv_s), std::max(1.0f, Height() * inv_s)};
+            if (edit == filename_edit_ && chrome_layout_.filename.right > chrome_layout_.filename.left) {
+                const D2D1_RECT_F fn_dip{
+                    chrome_layout_.filename.left * inv_s, chrome_layout_.filename.top * inv_s,
+                    chrome_layout_.filename.right * inv_s, chrome_layout_.filename.bottom * inv_s};
+                return adaptive_ink_.ResolveText(fn_dip, win_dip, AdaptiveInkRole::Primary,
+                    accent_, adaptive_hint_light_, filename_scrim_).color;
+            }
+            RECT rc{};
+            if (edit && hwnd_ && GetClientRect(edit, &rc) &&
+                MapWindowPoints(edit, hwnd_, reinterpret_cast<POINT*>(&rc), 2) &&
+                rc.right > rc.left && rc.bottom > rc.top) {
+                const D2D1_RECT_F rc_dip{rc.left * inv_s, rc.top * inv_s, rc.right * inv_s, rc.bottom * inv_s};
+                return adaptive_ink_.ResolveText(rc_dip, win_dip, AdaptiveInkRole::Primary,
+                    accent_, adaptive_hint_light_).color;
+            }
+        }
+        return EditForeground();
+    }
+    D2D1_COLOR_F EditBackgroundFor(HWND) const {
+        if (picker_material_ != PickerWindowGlass::Mode::Solid && !IsHighContrast()) {
+            return D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
+        }
+        return EditBackground();
+    }
     HBRUSH EditBrush() const { return EditBackBrush(edit_brush_); }
     IDWriteTextFormat* EditFormat(HWND) {
         return compositor_.FileNameFormat() ? compositor_.FileNameFormat() : compositor_.TextFormat();
@@ -4425,7 +4458,7 @@ private:
         if (!CheckPaintedEdits()) return;
         for (HWND edit : AllEdits()) {
             if (edit && IsWindowVisible(edit) &&
-                !PresentChildEdit(compositor_, EditFormat(edit), EditForeground(), EditBackground(), edit) &&
+                !PresentChildEdit(compositor_, EditFormat(edit), EditForegroundFor(edit), EditBackgroundFor(edit), edit) &&
                 spec_.pulse_painted_plain_child) { FailPaintedEdit(PulsePaintedChildEditError(edit), "present-edit"); return; }
         }
     }
@@ -4494,7 +4527,7 @@ private:
             MapWindowPoints(edit, hwnd_, reinterpret_cast<POINT*>(&rect), 2);
             const auto bounds = D2D1::RectF(static_cast<float>(rect.left), static_cast<float>(rect.top),
                 static_cast<float>(rect.right), static_cast<float>(rect.bottom));
-            if (!DrawPulsePaintedChildEdit(compositor_, EditFormat(edit), EditForeground(), EditBackground(), edit, bounds)) {
+            if (!DrawPulsePaintedChildEdit(compositor_, EditFormat(edit), EditForegroundFor(edit), EditBackgroundFor(edit), edit, bounds)) {
                 FailPaintedEdit(PulsePaintedChildEditError(edit), "present-edit"); return;
             }
         }
@@ -4845,10 +4878,10 @@ private:
         if(msg==WM_CHAR)PickerProofPhase("edit-char-dispatch-before");
         LRESULT result = 0;
         if (!HandleChildEditMessage(self->compositor_, self->EditFormat(hwnd),
-                                    self->EditForeground(), self->EditBackground(),
+                                    self->EditForegroundFor(hwnd), self->EditBackgroundFor(hwnd),
                                     self->EditBrush(), hwnd, msg, wparam, lparam, result)) {
             result = DefPresentedChildEditProc(self->compositor_, self->EditFormat(hwnd),
-                                               self->EditForeground(), self->EditBackground(),
+                                               self->EditForegroundFor(hwnd), self->EditBackgroundFor(hwnd),
                                                hwnd, msg, wparam, lparam);
         }
         if(msg==WM_CHAR)PickerProofPhase("edit-char-dispatch-after");
@@ -6538,6 +6571,53 @@ private:
             ? picker_glass_.Draw(compositor_, spec_.window_glass, spec_.glass_background_image, scale_, dark_, hc, spec_.pulse_painted_plain_child)
             : PickerWindowGlass::Mode::Solid;
         const bool optical = picker_material_ != PickerWindowGlass::Mode::Solid;
+        renderer_.SetExternalGlassBackdrop(optical);
+        if (optical) {
+            PickerWindowGlass::SampledLuma luma{};
+            const WindowGlassSettings frosted_s = FrostedPopupGlassSettings(spec_.window_glass);
+            if (picker_glass_.CopySampledLuma(luma) && luma.valid) {
+                const float total_w = std::max(1.0f, Width());
+                const float ren_w = std::clamp(RendererWidth(), 1.0f, total_w);
+                if (ren_w < total_w - 0.5f) {
+                    uint32_t sub32[PickerWindowGlass::SampledLuma::kGrid32Pixels]{};
+                    const float ratio = ren_w / total_w;
+                    for (size_t y = 0; y < 32; ++y) {
+                        for (size_t x = 0; x < 32; ++x) {
+                            const size_t sx = std::min<size_t>(31u, static_cast<size_t>((float(x) + 0.5f) * ratio));
+                            sub32[y * 32u + x] = luma.grid32[y * 32u + sx];
+                        }
+                    }
+                    renderer_.ApplyExternalGlassLuma(sub32, dark_, frosted_s, picker_dragging_);
+                } else {
+                    renderer_.ApplyExternalGlassLuma(luma.grid32, dark_, frosted_s, picker_dragging_);
+                }
+                const auto live_opt = LiveGlassOptions(frosted_s, scale_);
+                const bool frosted = live_opt.frost_px > 0.0f;
+                GlassOpticalModel opt_model{};
+                opt_model.saturation = frosted ? live_opt.saturation : 1.0f;
+                opt_model.glass_tint = TintGlass(
+                    luma.resolved_light_ink ? D2D1::ColorF(20 / 255.f, 23 / 255.f, 31 / 255.f)
+                                            : D2D1::ColorF(251 / 255.f, 253 / 255.f, 1.f),
+                    luma.resolved_light_ink);
+                opt_model.glass_tint.a = luma.resolved_light_ink
+                    ? std::min(0.46f, live_opt.tint_opacity * 1.45f) : live_opt.tint_opacity;
+                opt_model.blur_passes = frosted ? 2 : 1;
+                opt_model.active = true;
+                adaptive_glass_active_ = adaptive_ink_.Update(
+                    luma.grid16, PickerWindowGlass::SampledLuma::kGrid16Side,
+                    luma.sampled_rect, luma.window_rect, opt_model,
+                    motion::NowMs(), picker_dragging_, luma.resolved_light_ink);
+                adaptive_hint_light_ = luma.resolved_light_ink;
+            } else {
+                adaptive_glass_active_ = false;
+                adaptive_hint_light_ = dark_;
+            }
+        } else {
+            adaptive_ink_.Reset();
+            adaptive_glass_active_ = false;
+            adaptive_hint_light_ = dark_;
+            filename_scrim_ = {};
+        }
         SyncVm();
         vm_.backdrop_enabled = optical || (!hc && compositor_.UsesTransparentComposition() && backdrop_enabled_);
         // The main window's layer opacities over the same material.
@@ -6572,6 +6652,10 @@ private:
         RefreshChromeLayout();
         if (filename_edit_ && (IsWindowVisible(filename_edit_) != FALSE) != (chrome_.selected_names.empty())) PlaceEdits();
         DrawIncomingDropzone(theme, hc);
+        chrome_.adaptive_ink = adaptive_glass_active_ ? &adaptive_ink_ : nullptr;
+        chrome_.adaptive_hint_light = adaptive_hint_light_;
+        chrome_.optical_glass = optical;
+        chrome_.out_filename_scrim = &filename_scrim_;
         DrawPickerChrome(compositor_, painter_, theme, chrome_, chrome_layout_, hc);
         DrawCustom(theme);
         PULSE_PICKER_TRACE_POINT("chrome-after");
@@ -6621,7 +6705,14 @@ private:
         }
 #endif
         PULSE_PICKER_TRACE_POINT("main-present-before");
+        if (!spec_.pulse_painted_plain_child) {
+            compositor_.SetSyncInterval(marquee_.active ? 0u : 1u);
+        }
         const HRESULT present_hr = compositor_.Present();
+        if (!spec_.pulse_painted_plain_child && marquee_.active &&
+            compositor_.LastPresentSkippedStillDrawing()) {
+            Invalidate();
+        }
 #ifdef PULSE_WITH_TEST_HOOKS
         if (SUCCEEDED(present_hr) && SUCCEEDED(end_hr)) {
             presented_picker_material_ = static_cast<int>(picker_material_);
@@ -6909,6 +7000,8 @@ private:
         SyncVm();
         const auto list = renderer_.PaneListRect(vm_.pane, PaneBounds());
         if (scroll_tick) {
+            const float prev_scroll = scroll_;
+            const float prev_scroll_x = scroll_x_;
             const float edge = 16 * scale_;
             const float overflow = y < list.top + edge ? y - list.top - edge :
                 y > list.bottom - edge ? y - list.bottom + edge : 0;
@@ -6918,7 +7011,9 @@ private:
                     x > list.right - edge ? x - list.right + edge : 0;
                 if (side != 0) ScrollPaneXTo(scroll_x_ + std::clamp(side * 0.3f, -48 * scale_, 48 * scale_));
             }
-            SyncVm();
+            if (scroll_ != prev_scroll || scroll_x_ != prev_scroll_x) {
+                SyncVm();
+            }
         }
         marquee_.hits.clear();
         renderer_.ItemsInRectInPane(vm_.pane, PaneBounds(), marquee_.Rect(scroll_, list, ScrollX()), marquee_.hits);
@@ -9271,6 +9366,7 @@ private:
 #endif
         case WM_CREATE: {
             scale_ = static_cast<float>(pulse::compat::WindowDpi(hwnd_)) / 96.0f;
+            picker_glass_.SetLumaReadyMessage(kPickerGlassLumaMessage);
             ApplyPickerMaterialPolicy();
             compositor_.SetCompositionAboveChildren(spec_.pulse_painted_plain_child);
             PickerProofPhase("compositor-init-before");
@@ -9334,14 +9430,33 @@ private:
             return 0;
         }
         case WM_SIZE:
-            if (compositor_.Dc()) compositor_.Resize(LOWORD(lparam), HIWORD(lparam));
+            if (compositor_.Dc() && wparam != SIZE_MINIMIZED) compositor_.Resize(LOWORD(lparam), HIWORD(lparam));
             Relayout();
-            Invalidate();
+            picker_glass_.NotifyWindowMoved(hwnd_);
+            if (wparam != SIZE_MINIMIZED && IsWindowVisible(hwnd_) && !IsIconic(hwnd_) && !rendering_frame_) {
+                RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
+            } else {
+                Invalidate();
+            }
             return 0;
         case WM_MOVE:
             compositor_.UpdateTextRenderingParams(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST));
+            picker_glass_.NotifyWindowMoved(hwnd_);
             PlaceEdits();
             SyncDetailsPreview();
+            return 0;
+        case WM_ENTERSIZEMOVE:
+            picker_dragging_ = true;
+            picker_glass_.SetInteractiveDrag(true);
+            return 0;
+        case WM_EXITSIZEMOVE:
+            picker_dragging_ = false;
+            picker_glass_.SetInteractiveDrag(false);
+            picker_glass_.NotifyWindowMoved(hwnd_);
+            Invalidate();
+            return 0;
+        case kPickerGlassLumaMessage:
+            Invalidate();
             return 0;
         case WM_SETTINGCHANGE:
             if (known_folders::IsSettingsArea(reinterpret_cast<const wchar_t*>(lparam))) {
@@ -10124,6 +10239,11 @@ private:
     HBRUSH edit_brush_ = nullptr;
     Compositor compositor_;
     PickerWindowGlass picker_glass_;
+    AdaptiveGlassInkField adaptive_ink_;
+    bool adaptive_glass_active_ = false;
+    bool adaptive_hint_light_ = false;
+    bool picker_dragging_ = false;
+    D2D1_COLOR_F filename_scrim_{};
     WindowEffect applied_picker_effect_ = WindowEffect::None;
 #ifdef PULSE_WITH_TEST_HOOKS
     int presented_picker_material_ = -1;

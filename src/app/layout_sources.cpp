@@ -120,7 +120,8 @@ int LayoutBaseChanges(const AppState& s) {
         const auto k = static_cast<app::UiLayoutKey>(key);
         if (k == app::UiLayoutKey::View && view.empty()) continue;  // the folder view is the user's unless the layout sets it
         if (k == app::UiLayoutKey::View)
-            changes += (now_layout.view == ui::ViewMode::Details) != (view == L"details");
+            changes += view == L"large-icons" ? now_layout.view != ui::ViewMode::LargeIcons
+                                              : (now_layout.view == ui::ViewMode::Details) != (view == L"details");
         else if (app::UiLayoutKeyDiffers(now_layout, base_layout, k))
             ++changes;
     }

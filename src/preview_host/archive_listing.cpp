@@ -1,6 +1,7 @@
 // archive_listing.cpp — see archive_listing.h.
 #include "archive_listing.h"
 #include "archive_serialization.h"
+#include "preview_codec_utils.h"
 #include "udf_listing.h"
 #if PULSE_HAS_RUST_ARCHIVE
 #include "zip_directory_stream.h"
@@ -247,60 +248,9 @@ bool ListZip(HANDLE file, uint64_t file_size, Listing& listing, uint32_t& bytes_
 
 // ---- libarchive (Windows' archiveint.dll) ----------------------------------
 
-struct archive;
-struct archive_entry;
-
-struct LibArchive {
-    HMODULE module = nullptr;
-    archive* (*read_new)() = nullptr;
-    int (*support_filter_all)(archive*) = nullptr;
-    int (*support_format_all)(archive*) = nullptr;
-    int (*support_format_raw)(archive*) = nullptr;
-    int (*format)(archive*) = nullptr;
-    const char* (*format_name)(archive*) = nullptr;
-    int (*filter_code)(archive*, int) = nullptr;
-    intptr_t (*read_data)(archive*, void*, size_t) = nullptr;
-    int (*open_filename_w)(archive*, const wchar_t*, size_t) = nullptr;
-    int (*next_header)(archive*, archive_entry**) = nullptr;
-    int (*data_skip)(archive*) = nullptr;
-    int (*read_free)(archive*) = nullptr;
-    const wchar_t* (*pathname_w)(archive_entry*) = nullptr;
-    const char* (*pathname_utf8)(archive_entry*) = nullptr;
-    int64_t (*entry_size)(archive_entry*) = nullptr;
-    int (*size_is_set)(archive_entry*) = nullptr;
-    int64_t (*entry_mtime)(archive_entry*) = nullptr;   // time_t is 64-bit here
-    unsigned short (*filetype)(archive_entry*) = nullptr;  // __LA_MODE_T on Windows
-    int (*is_encrypted)(archive_entry*) = nullptr;
-    bool ready = false;
-
-    LibArchive() {
-        module = LoadLibraryExW(L"archiveint.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!module) return;
-        auto load = [&](auto& fn, const char* name) {
-            fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(GetProcAddress(module, name));
-            return fn != nullptr;
-        };
-        load(support_format_raw, "archive_read_support_format_raw");
-        load(format, "archive_format");
-        load(format_name, "archive_format_name");
-        load(filter_code, "archive_filter_code");
-        load(read_data, "archive_read_data");
-        ready = load(read_new, "archive_read_new") &&
-            load(support_filter_all, "archive_read_support_filter_all") &&
-            load(support_format_all, "archive_read_support_format_all") &&
-            load(open_filename_w, "archive_read_open_filename_w") &&
-            load(next_header, "archive_read_next_header") &&
-            load(data_skip, "archive_read_data_skip") &&
-            load(read_free, "archive_read_free") &&
-            load(pathname_w, "archive_entry_pathname_w") &&
-            load(pathname_utf8, "archive_entry_pathname_utf8") &&
-            load(entry_size, "archive_entry_size") &&
-            load(size_is_set, "archive_entry_size_is_set") &&
-            load(entry_mtime, "archive_entry_mtime") &&
-            load(filetype, "archive_entry_filetype") &&
-            load(is_encrypted, "archive_entry_is_encrypted");
-    }
-};
+using codec_utils::archive;
+using codec_utils::archive_entry;
+using codec_utils::LibArchiveApi;
 
 const wchar_t* FormatLabel(std::wstring_view ext) {
     if (ext == L".7z") return L"7Z";
@@ -316,15 +266,15 @@ const wchar_t* FormatLabel(std::wstring_view ext) {
 
 bool ListWithLibarchive(const std::wstring& path, std::wstring_view ext, uint64_t file_size,
                         Listing& listing, uint32_t& bytes_read, std::wstring* error, bool compressed) {
-    static LibArchive lib;
-    if (!lib.ready) {
+    LibArchiveApi& lib = codec_utils::SharedLibArchiveApi();
+    if (!lib.ready_listing) {
         if (error) *error = L"libarchive-unavailable";
         return false;
     }
     listing.format = FormatLabel(ext);
     archive* a = lib.read_new();
     if (!a) return false;
-    struct Owner { LibArchive& lib; archive* a; ~Owner() { lib.read_free(a); } } owner{lib, a};
+    struct Owner { LibArchiveApi& lib; archive* a; ~Owner() { lib.read_free(a); } } owner{lib, a};
     lib.support_filter_all(a);
     lib.support_format_all(a);
     // Raw is a last-resort bidder and must never turn arbitrary input into an archive.
@@ -361,15 +311,7 @@ bool ListWithLibarchive(const std::wstring& path, std::wstring_view ext, uint64_
         }
         if (listing.entries.size() < kMaxEntries) {
             Entry item;
-            if (const wchar_t* w = lib.pathname_w(entry)) item.path = w;
-            else if (const char* u = lib.pathname_utf8(entry)) {
-                const int n = MultiByteToWideChar(CP_UTF8, 0, u, -1, nullptr, 0);
-                if (n > 1) {
-                    item.path.resize(static_cast<size_t>(n));
-                    MultiByteToWideChar(CP_UTF8, 0, u, -1, item.path.data(), n);
-                    item.path.resize(static_cast<size_t>(n - 1));
-                }
-            }
+            item.path = codec_utils::DecodeArchiveEntryNameWide(lib, entry);
             item.dir = (lib.filetype(entry) & 0170000) == 0040000;
             if (lib.size_is_set(entry)) item.size = static_cast<uint64_t>((std::max<int64_t>)(0, lib.entry_size(entry)));
             item.encrypted = lib.is_encrypted(entry) != 0;

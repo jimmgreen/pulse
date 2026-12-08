@@ -1273,6 +1273,12 @@ enum class PackAction : int {
     StoreDetailBack = 70030, StoreDetailTabBase = 70031,   // + tab 0..3
     StoreDetailEnable = 70040, StoreDetailMore = 70041,
     StoreDetailInstall = 70042, StoreDetailOpenSettings = 70043, StoreDetailOpenMenu = 70044,
+    // 发现's 精选 banner (one catalog item at a time, as its own card): ‹ › and the dots
+    // move it; the card's controls keep their own actions. The rest of it (StoreFeaturedCard)
+    // is no click, only a place where the pointer holds it.
+    StoreFeaturedCard = 70050, StoreFeaturedPrev = 70051, StoreFeaturedNext = 70052,
+    StoreFeaturedDotBase = 70060,   // + slide 0..7
+    StoreFeaturedLast = 70069,
     SzHistoryRollback = 70110,      // detail About history: roll back to the previous registry revision
     SzSource = 70400,               // detail facts/About: open the package source link
     StoreDetailHomepage = 70401,
@@ -1475,6 +1481,9 @@ struct WindowViewModel {
     int wallpaper_look = 50; // interface transparency 0..90 (AppPrefs::wallpaper_look)
     int wallpaper_blur = 14; // wallpaper blur in DIPs 0..40
     int frame_transparency = 10; // 侧边栏与标题栏 0..100 (AppPrefs::frame_transparency)
+    // Over a wallpaper only a theme pack's own frameTransparency thins the top
+    // rows (a value the user set for Mica / glass does not carry over); else 10.
+    int wallpaper_frame = 10;
     uint64_t theme_material_generation = 0;
     bool safe_mode = false;
     bool address_editing = false;
@@ -1641,6 +1650,9 @@ struct WindowViewModel {
     std::array<int, 5> settings_uil_seg{};           // sidebar, commands, address, density, view
     int settings_uil_side = 0;                       // 侧边栏位置: 0 left, 1 right
     int settings_uil_full = 0;                       // 侧边栏通顶: 0 off, 1 on
+    int settings_uil_cards = 0;                      // 面板做成卡片: 0 off, 1 on
+    int settings_uil_addr_title = 0;                 // 标题式地址栏: 0 off, 1 on
+    bool settings_uil_addr_title_on = false;         // ... and it applies (address in the title bar, no tabs)
     int settings_uil_details = 0;                    // 详情窗格位置: 0 right, 1 bottom
     int settings_uil_ext_dock = 0;                   // 扩展面板位置: 0 right, 1 bottom
     int settings_uil_cmd_dock = 0;                   // 命令栏位置: 0 top, 1 bottom
@@ -2012,6 +2024,8 @@ struct HitTestResult {
         SettingsUiExtDock,  // 扩展面板位置: 0 右侧, 1 底部
         SettingsUiCmdDock,  // 命令栏位置: 0 顶部, 1 底部
         SettingsUiFull,  // 侧边栏通顶: 0 关, 1 开
+        SettingsUiCards,  // 面板做成卡片: 0 关, 1 开
+        SettingsUiAddrTitle,  // 标题式地址栏: 0 关, 1 开
         SettingsUiSidebarWidth,  // 尺寸 sliders; index = value under the pointer
         SettingsUiRowHeight,
         SettingsUiSearchWidth,

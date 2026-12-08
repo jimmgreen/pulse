@@ -64,6 +64,12 @@ bool DialogSetupStillRunning() noexcept;
 // Resolves the Pulse installation root from the running pulse.exe path (empty in portable/uninstalled runs).
 std::wstring ResolveDialogInstallRoot();
 
+// True when this installation's setup carried the takeover binaries and deployed the
+// bridge itself (the admin helper sits at the install root). The bridge then belongs
+// to the installation: turning takeover on never downloads the pack, and turning it
+// off leaves the bridge for uninstall to remove. Reads the disk once and caches.
+bool DialogBridgeShippedWithSetup();
+
 // Runs elevated {app}\uninstall.exe /PROVISION-DIALOG-BRIDGE while holding read
 // locks on the verified dialog pack files. Safe to call on a background worker thread.
 DWORD ProvisionDialogBridgeFromVerifiedPack();

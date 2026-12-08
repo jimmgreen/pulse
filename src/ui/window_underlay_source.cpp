@@ -1,11 +1,13 @@
 #include "window_underlay_source.h"
-#include "window_glass_backdrop.h"
+#include "../common/desktop_video_glass_ipc.h"
+#include "../common/json_utils.h"
 #include "../common/os_version.h"
 #include <d2d1_1.h>
-#include <d2d1effects.h>
-#include <d3d11.h>
+#include <d3d11_1.h>
+#include <d3d11_4.h>
 #include <dwmapi.h>
 #include <dxgi.h>
+#include <wincodec.h>
 #include <wrl/client.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -15,1512 +17,1541 @@
 #include <windows.graphics.capture.interop.h>
 #include <windows.graphics.directx.direct3d11.interop.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <cstring>
 #include <mutex>
+#include <span>
 #include <string>
-#include <thread>
+#include <string_view>
 #include <vector>
 
 namespace pulse::ui {
-namespace {
 
+namespace detail {
+// Thread-safe wakeup sink: when configured via SetWakeEvent(), duplicates the event handle so
+// async WGC/video/wallpaper threadpool callbacks can safely call SetEvent() even if the caller
+// resets or closes its handle concurrently; otherwise falls back to PostMessageW(owner, msg).
+struct UnderlayWakeTarget {
+    struct Handle {
+        HANDLE h = nullptr;
+        explicit Handle(HANDLE dup) noexcept : h(dup) {}
+        ~Handle() { if (h) CloseHandle(h); }
+    };
+    std::mutex mtx;
+    std::shared_ptr<Handle> handle;
+    std::atomic<bool> has_event{false};
+
+    void Set(HANDLE raw) noexcept {
+        std::shared_ptr<Handle> next;
+        if (raw && raw != INVALID_HANDLE_VALUE) {
+            HANDLE dup = nullptr;
+            if (DuplicateHandle(GetCurrentProcess(), raw, GetCurrentProcess(), &dup,
+                                0, FALSE, DUPLICATE_SAME_ACCESS) && dup) {
+                try { next = std::make_shared<Handle>(dup); }
+                catch (...) { CloseHandle(dup); }
+            }
+        }
+        std::lock_guard lk(mtx);
+        handle = std::move(next);
+        has_event.store(handle != nullptr, std::memory_order_release);
+    }
+
+    bool HasEvent() const noexcept { return has_event.load(std::memory_order_acquire); }
+
+    bool Signal(HWND owner, UINT msg) noexcept {
+        if (has_event.load(std::memory_order_acquire)) {
+            std::shared_ptr<Handle> h;
+            { std::lock_guard lk(mtx); h = handle; }
+            if (h && h->h) return SetEvent(h->h) != FALSE;
+        }
+        return owner && msg && PostMessageW(owner, msg, 0, 0) != FALSE;
+    }
+};
+} // namespace detail
+
+namespace {
 namespace wc = winrt::Windows::Graphics::Capture;
 namespace dx = winrt::Windows::Graphics::DirectX;
 using Microsoft::WRL::ComPtr;
 using ::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess;
 
-// Cap simultaneous live underlay captures to 3 overlapping windows (covers multi-window
-// left/center/right splits while keeping 4K GPU memory and WGC session setup lean).
-constexpr size_t kMaxUnderlayWindows = 3;
+constexpr size_t kMaxUnderlayWindows = 4;
 constexpr UINT kMaxCompositeEdge = 4096;
-constexpr LONG kCropMarginPx = 64;
-constexpr LONG kDirtyHaloPadPx = 64;
-constexpr LONG kRoundedCornerInsetPx = 8;
+constexpr LONG kCropMarginPx = 256, kVideoCropMarginPx = 64, kDirtyHaloPadPx = 64, kRoundedCornerInsetPx = 8;
+constexpr ULONGLONG kDragScanIntervalMs = 200u, kIdleScanIntervalMs = 500u;
+
+inline LONG RectW(const RECT& r) noexcept { return r.right - r.left; }
+inline LONG RectH(const RECT& r) noexcept { return r.bottom - r.top; }
+inline bool RectValid(const RECT& r) noexcept { return r.right > r.left && r.bottom > r.top; }
+inline bool RectContains(const RECT& o, const RECT& i) noexcept {
+    return o.left <= i.left && o.top <= i.top && o.right >= i.right && o.bottom >= i.bottom;
+}
 
 int64_t QpcNowUs() noexcept {
-    static const int64_t kFreq = []() noexcept {
-        LARGE_INTEGER f{};
-        QueryPerformanceFrequency(&f);
-        return f.QuadPart > 0 ? f.QuadPart : 1000000LL;
-    }();
-    LARGE_INTEGER now{};
-    QueryPerformanceCounter(&now);
-    const int64_t sec = now.QuadPart / kFreq;
-    const int64_t rem = now.QuadPart % kFreq;
-    return sec * 1000000LL + (rem * 1000000LL) / kFreq;
+    static const int64_t kFreq = []() noexcept { LARGE_INTEGER f{}; QueryPerformanceFrequency(&f); return f.QuadPart > 0 ? f.QuadPart : 1000000LL; }();
+    LARGE_INTEGER now{}; QueryPerformanceCounter(&now);
+    return (now.QuadPart / kFreq) * 1000000LL + ((now.QuadPart % kFreq) * 1000000LL) / kFreq;
+}
+
+inline void CloseFrame(wc::Direct3D11CaptureFrame& f) noexcept {
+    if (f) { try { f.Close(); } catch (...) {} f = nullptr; }
+}
+
+wc::Direct3D11CaptureFrame DrainLatestFrame(const wc::Direct3D11CaptureFramePool& pool, bool* multi = nullptr) {
+    wc::Direct3D11CaptureFrame latest{nullptr};
+    while (auto next = pool.TryGetNextFrame()) {
+        if (latest) { if (multi) *multi = true; CloseFrame(latest); }
+        latest = std::move(next);
+    }
+    return latest;
+}
+
+bool HasWinRtProp(const wchar_t* type_name, const wchar_t* prop_name) noexcept {
+    try { return winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(type_name, prop_name); }
+    catch (...) { return false; }
+}
+
+D2D1_BITMAP_PROPERTIES1 BgraProps(D2D1_BITMAP_OPTIONS opts, D2D1_ALPHA_MODE alpha) noexcept {
+    return D2D1::BitmapProperties1(opts, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, alpha), 96.f, 96.f);
+}
+
+void CopySubbox(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, ID3D11Texture2D* src, UINT x, UINT y, UINT w, UINT h) noexcept {
+    const D3D11_BOX box{x, y, 0, x + w, y + h, 1};
+    ctx->CopySubresourceRegion(dst, 0, 0, 0, 0, src, 0, &box);
+}
+
+FILETIME MakeRelativeDueTime(int64_t delay_100ns) noexcept {
+    const int64_t due = -delay_100ns;
+    return {static_cast<DWORD>(due & 0xFFFFFFFFULL), static_cast<DWORD>((static_cast<uint64_t>(due) >> 32) & 0xFFFFFFFFULL)};
+}
+
+void CloseThreadpoolTimerSync(std::mutex& mtx, PTP_TIMER& timer) noexcept {
+    PTP_TIMER t = nullptr;
+    { std::lock_guard lk(mtx); t = std::exchange(timer, nullptr); }
+    if (!t) return;
+    SetThreadpoolTimer(t, nullptr, 0, 0);
+    WaitForThreadpoolTimerCallbacks(t, TRUE);
+    CloseThreadpoolTimer(t);
+}
+
+bool CreateBgraGpuSurface(ID3D11Device* gpu, ID2D1DeviceContext* dc, UINT w, UINT h, D2D1_ALPHA_MODE alpha,
+                          ComPtr<ID3D11Texture2D>& out_tex, ComPtr<ID2D1Bitmap1>& out_bmp) noexcept {
+    out_tex.Reset(); out_bmp.Reset();
+    if (!gpu || !dc || !w || !h) return false;
+    D3D11_TEXTURE2D_DESC td{w, h, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    ComPtr<IDXGISurface> surf;
+    const auto bp = BgraProps(D2D1_BITMAP_OPTIONS_NONE, alpha);
+    if (FAILED(gpu->CreateTexture2D(&td, nullptr, &out_tex)) || FAILED(out_tex.As(&surf)) ||
+        FAILED(dc->CreateBitmapFromDxgiSurface(surf.Get(), &bp, &out_bmp)) || !out_bmp) {
+        out_tex.Reset(); out_bmp.Reset();
+        return false;
+    }
+    return true;
+}
+
+bool ResolveOwnerScreenRect(HWND owner, const RECT* override_rect, RECT& out) noexcept {
+    out = {};
+    if (!owner || !IsWindowVisible(owner) || IsIconic(owner) || GetAncestor(owner, GA_ROOT) != owner) return false;
+    if (override_rect) {
+        if (!RectValid(*override_rect)) return false;
+        out = *override_rect;
+        return true;
+    }
+    RECT rc{}; POINT org{};
+    if (!GetClientRect(owner, &rc) || IsRectEmpty(&rc) || !ClientToScreen(owner, &org)) return false;
+    OffsetRect(&rc, org.x, org.y);
+    return RectValid(rc) ? (out = rc, true) : false;
+}
+
+HMONITOR ResolveMonitor(HWND owner, const RECT& owner_screen) noexcept {
+    if (RectValid(owner_screen)) {
+        if (HMONITOR m = MonitorFromRect(&owner_screen, MONITOR_DEFAULTTONEAREST)) return m;
+    }
+    return owner ? MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST) : nullptr;
+}
+
+RECT InflateClamped(const RECT& rc, LONG m, const RECT& b) noexcept {
+    const LONG l = std::max(b.left, rc.left - m), t = std::max(b.top, rc.top - m);
+    return {l, t, std::max(l, std::min(b.right, rc.right + m)), std::max(t, std::min(b.bottom, rc.bottom + m))};
+}
+
+void ClampAxis(LONG& lo, LONG& hi, LONG owner_lo, LONG b_lo, LONG b_hi) noexcept {
+    if (hi - lo > static_cast<LONG>(kMaxCompositeEdge)) {
+        lo = std::clamp(owner_lo, b_lo, b_hi);
+        hi = std::min(b_hi, lo + static_cast<LONG>(kMaxCompositeEdge));
+    }
 }
 
 struct UnderlayTarget {
-    HWND hwnd{};
-    DWORD pid{};
-    RECT frame{}; // DWMWA_EXTENDED_FRAME_BOUNDS (or GetWindowRect fallback) in screen px
-    bool opaque_full{};
-    bool translucent_layered{};
+    HWND hwnd{}; DWORD pid{}; RECT frame{};
+    bool opaque_full{}, translucent_layered{};
+    bool SameId(const UnderlayTarget& o) const noexcept { return hwnd == o.hwnd && pid == o.pid; }
+    bool SameBounds(const UnderlayTarget& o) const noexcept { return SameId(o) && EqualRect(&frame, &o.frame); }
+};
 
-    bool SameIdentity(const UnderlayTarget& o) const noexcept {
-        return hwnd == o.hwnd && pid == o.pid;
-    }
-    bool SameBounds(const UnderlayTarget& o) const noexcept {
-        return hwnd == o.hwnd && pid == o.pid && EqualRect(&frame, &o.frame);
+struct TargetList {
+    std::array<UnderlayTarget, kMaxUnderlayWindows> items{}; size_t count = 0;
+    void Push(const UnderlayTarget& t) noexcept { if (count < kMaxUnderlayWindows) items[count++] = t; }
+    bool SameBoundsAs(const TargetList& o) const noexcept {
+        return count == o.count && std::equal(items.begin(), items.begin() + static_cast<ptrdiff_t>(count),
+            o.items.begin(), [](const auto& a, const auto& b) noexcept { return a.SameBounds(b); });
     }
 };
 
-bool RectContains(const RECT& outer, const RECT& inner) noexcept {
-    return outer.left <= inner.left && outer.top <= inner.top &&
-           outer.right >= inner.right && outer.bottom >= inner.bottom;
-}
-
-RECT InflateClamped(const RECT& rc, LONG margin, const RECT& bounds) noexcept {
-    RECT out{
-        std::max(bounds.left, rc.left - margin),
-        std::max(bounds.top, rc.top - margin),
-        std::min(bounds.right, rc.right + margin),
-        std::min(bounds.bottom, rc.bottom + margin),
-    };
-    if (out.right < out.left) out.right = out.left;
-    if (out.bottom < out.top) out.bottom = out.top;
-    return out;
-}
-
-// Tracks exact uncovered sub-rectangles inside `owner_screen` so 2+ split opaque windows
-// immediately cull occluded lower windows (saving 95-190 MiB VRAM in WGC pools + textures).
+// Stack-allocated uncovered sub-rectangle tracker (0 heap allocs per Z-order scan).
 struct RectRemainder {
-    std::vector<RECT> rects;
-
-    explicit RectRemainder(const RECT& r) {
-        if (r.right > r.left && r.bottom > r.top) rects.push_back(r);
-    }
-
-    bool Empty() const noexcept { return rects.empty(); }
-
+    static constexpr size_t kCap = 32;
+    std::array<RECT, kCap> rects{}; size_t count = 0;
+    explicit RectRemainder(const RECT& r) noexcept { if (RectValid(r)) rects[count++] = r; }
+    bool Empty() const noexcept { return count == 0; }
     bool Intersects(const RECT& r) const noexcept {
-        for (const auto& cur : rects) {
-            RECT inter{};
-            if (IntersectRect(&inter, &cur, &r)) return true;
-        }
+        for (size_t i = 0; i < count; ++i) if (RECT x{}; IntersectRect(&x, &rects[i], &r)) return true;
         return false;
     }
-
-    void SubtractRect(const RECT& cut) {
-        if (rects.empty() || cut.right <= cut.left || cut.bottom <= cut.top) return;
-        std::vector<RECT> next;
-        next.reserve(rects.size() + 4);
-        for (const auto& cur : rects) {
-            RECT inter{};
-            if (!IntersectRect(&inter, &cur, &cut)) {
-                next.push_back(cur);
-                continue;
-            }
-            if (inter.top > cur.top)
-                next.push_back(RECT{cur.left, cur.top, cur.right, inter.top});
-            if (inter.bottom < cur.bottom)
-                next.push_back(RECT{cur.left, inter.bottom, cur.right, cur.bottom});
-            if (inter.left > cur.left)
-                next.push_back(RECT{cur.left, inter.top, inter.left, inter.bottom});
-            if (inter.right < cur.right)
-                next.push_back(RECT{inter.right, inter.top, cur.right, inter.bottom});
+    void SubtractRect(const RECT& cut) noexcept {
+        if (!count || !RectValid(cut)) return;
+        std::array<RECT, kCap> next{}; size_t n = 0; bool overflow = false;
+        auto push = [&](const RECT& r) noexcept { if (n < 24) next[n++] = r; else overflow = true; };
+        for (size_t i = 0; i < count; ++i) {
+            const RECT& c = rects[i]; RECT x{};
+            if (!IntersectRect(&x, &c, &cut)) { push(c); continue; }
+            if (x.top > c.top) push({c.left, c.top, c.right, x.top});
+            if (x.bottom < c.bottom) push({c.left, x.bottom, c.right, c.bottom});
+            if (x.left > c.left) push({c.left, x.top, x.left, x.bottom});
+            if (x.right < c.right) push({x.right, x.top, c.right, x.bottom});
         }
-        if (next.size() > 24) {
-            RECT bbox = next[0];
-            for (size_t i = 1; i < next.size(); ++i) {
-                bbox.left = std::min(bbox.left, next[i].left);
-                bbox.top = std::min(bbox.top, next[i].top);
-                bbox.right = std::max(bbox.right, next[i].right);
-                bbox.bottom = std::max(bbox.bottom, next[i].bottom);
-            }
-            rects.assign(1, bbox);
-        } else {
-            rects = std::move(next);
-        }
+        if (overflow) {
+            RECT bb = next[0];
+            auto grow = [&](const RECT& r) noexcept {
+                bb = {std::min(bb.left, r.left), std::min(bb.top, r.top), std::max(bb.right, r.right), std::max(bb.bottom, r.bottom)};
+            };
+            for (size_t i = 1; i < n; ++i) grow(next[i]);
+            for (size_t i = 0; i < count; ++i) grow(rects[i]);
+            rects[0] = bb; count = 1;
+        } else { rects = next; count = n; }
     }
-
-    // Subtracts an opaque window while preserving Windows 11 8px rounded corners when
-    // both a horizontal and vertical edge fall inside the tracked area. Maximized and
-    // side-by-side snapped split windows still subtract 100% cleanly with zero gap.
-    void SubtractOpaqueWindow(const RECT& frame) {
-        const LONG w = frame.right - frame.left;
-        const LONG h = frame.bottom - frame.top;
-        if (w <= 0 || h <= 0) return;
-        if (h > kRoundedCornerInsetPx * 2) {
-            SubtractRect(RECT{frame.left, frame.top + kRoundedCornerInsetPx,
-                              frame.right, frame.bottom - kRoundedCornerInsetPx});
-        }
-        if (w > kRoundedCornerInsetPx * 2) {
-            SubtractRect(RECT{frame.left + kRoundedCornerInsetPx, frame.top,
-                              frame.right - kRoundedCornerInsetPx, frame.bottom});
-        }
+    void SubtractOpaqueWindow(const RECT& f) noexcept {
+        if (RectH(f) > kRoundedCornerInsetPx * 2) SubtractRect({f.left, f.top + kRoundedCornerInsetPx, f.right, f.bottom - kRoundedCornerInsetPx});
+        if (RectW(f) > kRoundedCornerInsetPx * 2) SubtractRect({f.left + kRoundedCornerInsetPx, f.top, f.right - kRoundedCornerInsetPx, f.bottom});
     }
 };
 
-bool GetWindowFrameBounds(HWND win, const RECT& rough_rect, RECT& out) noexcept {
-    if (SUCCEEDED(DwmGetWindowAttribute(win, DWMWA_EXTENDED_FRAME_BOUNDS, &out, sizeof(out))) &&
-        out.right > out.left && out.bottom > out.top) {
-        return true;
+bool HasLiveWallpaperChild(HWND host, DWORD explorer_pid, const RectRemainder& rem, int depth = 0) noexcept {
+    unsigned guard = 0;
+    for (HWND c = GetWindow(host, GW_CHILD); c && ++guard < 64; c = GetWindow(c, GW_HWNDNEXT)) {
+        if (!IsWindowVisible(c) || IsIconic(c)) continue;
+        wchar_t cls[64]{}; DWORD cloak = 0, cpid = 0; RECT cr{};
+        if (!GetClassNameW(c, cls, static_cast<int>(std::size(cls))) || !wcscmp(cls, L"SHELLDLL_DefView")) continue;
+        if (!wcscmp(cls, L"WorkerW")) { if (depth < 1 && HasLiveWallpaperChild(c, explorer_pid, rem, depth + 1)) return true; continue; }
+        if (SUCCEEDED(DwmGetWindowAttribute(c, DWMWA_CLOAKED, &cloak, sizeof(cloak))) && cloak) continue;
+        GetWindowThreadProcessId(c, &cpid);
+        if (cpid && cpid != explorer_pid && GetWindowRect(c, &cr) && RectW(cr) >= 64 && RectH(cr) >= 64 && rem.Intersects(cr)) return true;
     }
-    out = rough_rect;
-    return out.right > out.left && out.bottom > out.top;
+    return false;
 }
 
-bool HasCustomWindowRegion(HWND win) noexcept {
-    RECT rgn_box{};
-    return GetWindowRgnBox(win, &rgn_box) != ERROR;
-}
-
-bool IsIgnoredShellClass(const wchar_t* cls) noexcept {
-    return !wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW") ||
-           !wcscmp(cls, L"ApplicationFrameInputSinkWindow");
-}
-
-// Fast-path enumeration of up to kMaxUnderlayWindows visible overlapping windows beneath
-// `owner` in back-to-front painter's order, with exact multi-window occlusion culling
-// and top-window full-occlusion detection. Rejects non-overlapping windows via cheap
-// GetWindowRect before issuing DWM/kernel queries.
-bool CollectUnderlayTargets(HWND owner,
-                            RECT& owner_screen,
-                            std::vector<UnderlayTarget>& out,
-                            bool& out_all_opaque_covered,
-                            bool& out_occluded_above) noexcept {
-    out.clear();
-    owner_screen = {};
-    out_all_opaque_covered = false;
-    out_occluded_above = false;
-    if (!owner || !IsWindowVisible(owner) || IsIconic(owner) || GetAncestor(owner, GA_ROOT) != owner) {
-        return false;
-    }
-    RECT client{};
-    POINT origin{};
-    if (!GetClientRect(owner, &client) || IsRectEmpty(&client) || !ClientToScreen(owner, &origin)) {
-        return false;
-    }
-    OffsetRect(&client, origin.x, origin.y);
-    if (client.right <= client.left || client.bottom <= client.top) return false;
-    owner_screen = client;
+bool CollectUnderlayTargets(HWND owner, bool allow_wgc, const RECT* override_owner_screen, RECT& owner_screen,
+                            TargetList& out, bool& all_opaque, bool& uncapturable, bool& occluded_above,
+                            UnderlaySelfPolicy self_policy = UnderlaySelfPolicy::Block) noexcept {
+    out.count = 0; all_opaque = uncapturable = occluded_above = false;
+    if (!ResolveOwnerScreenRect(owner, override_owner_screen, owner_screen)) return false;
 
     const DWORD self_pid = GetCurrentProcessId();
-    const HWND shell_win = GetShellWindow();
-    const HWND desktop_win = GetDesktopWindow();
-
-    RectRemainder above_rem(owner_screen);
-    RectRemainder below_rem(owner_screen);
-
+    const HWND shell = GetShellWindow(), desk = GetDesktopWindow();
+    RectRemainder above_rem(owner_screen), below_rem(owner_screen);
     bool below = false;
     unsigned guard = 0;
     for (HWND win = GetTopWindow(nullptr); win && ++guard < 2048; win = GetWindow(win, GW_HWNDNEXT)) {
         if (win == owner) {
             below = true;
-            out_occluded_above = above_rem.Empty();
+            occluded_above = above_rem.Empty();
+            if (!allow_wgc) break;
             continue;
         }
-        if (win == shell_win || win == desktop_win) continue;
-        if (!IsWindowVisible(win) || IsIconic(win)) continue;
+        if (win == shell || win == desk || !IsWindowVisible(win) || IsIconic(win)) continue;
+        RECT rough{}, hit{}, frame{};
+        if (!GetWindowRect(win, &rough) || !IntersectRect(&hit, &rough, &owner_screen)) continue;
 
-        // Cheap spatial early-out skips ~95% of unrelated desktop windows in one call.
-        RECT rough{};
-        RECT rough_hit{};
-        if (!GetWindowRect(win, &rough) || !IntersectRect(&rough_hit, &rough, &owner_screen)) continue;
+        const LONG_PTR style = GetWindowLongPtrW(win, GWL_STYLE), ex = GetWindowLongPtrW(win, GWL_EXSTYLE);
+        if ((style & WS_CHILD) || (!below && (ex & (WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW)))) continue;
 
-        const LONG_PTR style = GetWindowLongPtrW(win, GWL_STYLE);
-        const LONG_PTR ex = GetWindowLongPtrW(win, GWL_EXSTYLE);
-        if (style & WS_CHILD) continue;
-        if (!below && (ex & (WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW))) continue;
-
-        bool is_translucent_layered = false;
+        bool translucent = (ex & WS_EX_NOREDIRECTIONBITMAP) != 0;
         if (ex & WS_EX_LAYERED) {
-            DWORD flags{};
-            BYTE opacity = 255;
-            COLORREF key{};
-            if (GetLayeredWindowAttributes(win, &key, &opacity, &flags)) {
-                if ((flags & LWA_ALPHA) && opacity < 16) continue;
-                if (((flags & LWA_ALPHA) && opacity < 255) || (flags & LWA_COLORKEY)) {
-                    is_translucent_layered = true;
-                }
-            } else {
-                // Per-pixel alpha layered window (UpdateLayeredWindow) — never treat as opaque occluder.
-                is_translucent_layered = true;
-            }
+            DWORD fl{}; BYTE op = 255; COLORREF key{};
+            if (GetLayeredWindowAttributes(win, &key, &op, &fl)) {
+                if ((fl & LWA_ALPHA) && op < 16) continue;
+                if (((fl & LWA_ALPHA) && op < 255) || (fl & LWA_COLORKEY)) translucent = true;
+            } else translucent = true;
         }
-
         DWORD cloak = 0;
-        if (SUCCEEDED(DwmGetWindowAttribute(win, DWMWA_CLOAKED, &cloak, sizeof(cloak))) && cloak != 0) {
-            continue;
-        }
-
-        RECT frame{};
-        RECT intersect{};
-        if (!GetWindowFrameBounds(win, rough, frame) || !IntersectRect(&intersect, &frame, &owner_screen)) {
-            continue;
-        }
-
-        wchar_t cls[128]{};
-        if (!GetClassNameW(win, cls, static_cast<int>(std::size(cls)))) continue;
-        if (IsIgnoredShellClass(cls)) {
-            if (below && below_rem.Intersects(frame)) break;
-            continue;
-        }
-
-        DWORD pid = 0;
-        GetWindowThreadProcessId(win, &pid);
-        if (!pid || pid == self_pid || (ex & (WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP))) {
-            if (below && below_rem.Intersects(frame)) break;
-            continue;
-        }
+        if (SUCCEEDED(DwmGetWindowAttribute(win, DWMWA_CLOAKED, &cloak, sizeof(cloak))) && cloak) continue;
+        if (FAILED(DwmGetWindowAttribute(win, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame))) || !RectValid(frame)) frame = rough;
+        if (!RectValid(frame) || !IntersectRect(&hit, &frame, &owner_screen)) continue;
 
         if (!below) {
-            if (!is_translucent_layered && !HasCustomWindowRegion(win) && !above_rem.Empty()) {
-                above_rem.SubtractOpaqueWindow(frame);
-            }
+            RECT rgn{};
+            if (!translucent && (GetWindowRgnBox(win, &rgn) == ERROR) && !above_rem.Empty()) above_rem.SubtractOpaqueWindow(frame);
             continue;
         }
-
-        DWORD affinity = WDA_NONE;
-        if (GetWindowDisplayAffinity(win, &affinity) && affinity != WDA_NONE) {
-            if (below_rem.Intersects(frame)) break;
-            continue;
-        }
-
-        // Skip any lower window 100% occluded by opaque window(s) already above it.
         if (!below_rem.Intersects(frame)) continue;
 
-        const bool shaped = HasCustomWindowRegion(win);
-        const bool opaque_occluder = !is_translucent_layered && !shaped;
-        const bool covers_all = opaque_occluder && RectContains(frame, owner_screen);
-        out.push_back(UnderlayTarget{win, pid, frame, covers_all, is_translucent_layered});
+        wchar_t cls[128]{}; DWORD pid = 0;
+        if (!GetClassNameW(win, cls, static_cast<int>(std::size(cls)))) continue;
+        GetWindowThreadProcessId(win, &pid);
 
-        if (opaque_occluder) {
-            if (covers_all) {
-                below_rem.rects.clear();
+        if (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW")) {
+            if (HasLiveWallpaperChild(win, pid, below_rem)) { uncapturable = true; break; }
+            continue;
+        }
+        if (!wcscmp(cls, L"ApplicationFrameInputSinkWindow") ||
+            !wcscmp(cls, L"PulseDesktopSurfaceWindow") || !wcscmp(cls, L"PulseDesktopSecondaryVideoLayer")) continue;
+        const bool shell_chrome = !wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"Shell_SecondaryTrayWnd") ||
+                                  !wcscmp(cls, L"NotifyIconOverflowWindow") || !wcscmp(cls, L"Windows.UI.Core.CoreWindow") ||
+                                  !wcscmp(cls, L"Xaml_WindowedPopupClass");
+        if (shell_chrome) {
+            if (self_policy != UnderlaySelfPolicy::Block) continue;
+            uncapturable = true; break;
+        }
+        if (pid == self_pid && !(ex & WS_EX_TRANSPARENT)) {
+            if (self_policy == UnderlaySelfPolicy::IgnoreSelfPid) continue;
+            if (self_policy == UnderlaySelfPolicy::CaptureOtherSelfWindows) {
+                if (GetWindow(win, GW_OWNER) == owner) continue;
             } else {
-                below_rem.SubtractOpaqueWindow(frame);
+                uncapturable = true; break;
             }
         }
-        if (below_rem.Empty()) {
-            out_all_opaque_covered = true;
-            break;
+        if (!pid || (ex & (WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW))) continue;
+
+        DWORD aff = WDA_NONE;
+        if (GetWindowDisplayAffinity(win, &aff) && aff != WDA_NONE) {
+            if (self_policy == UnderlaySelfPolicy::CaptureOtherSelfWindows) continue;
+            uncapturable = true; break;
         }
-        if (out.size() >= kMaxUnderlayWindows) {
-            break;
+
+        RECT rgn{};
+        const bool opaque = !translucent && (GetWindowRgnBox(win, &rgn) == ERROR);
+        const bool covers_all = opaque && RectContains(frame, owner_screen);
+        out.Push({win, pid, frame, covers_all, translucent});
+        if (opaque) { if (covers_all) below_rem.count = 0; else below_rem.SubtractOpaqueWindow(frame); }
+        if (below_rem.Empty()) { all_opaque = true; break; }
+        if (out.count >= kMaxUnderlayWindows) break;
+    }
+    std::reverse(out.items.begin(), out.items.begin() + static_cast<ptrdiff_t>(out.count));
+    return true;
+}
+
+std::wstring ParseVideoWallpaperPoster(std::string_view utf8, bool& parsed_ok) {
+    parsed_ok = false;
+    if (utf8.size() >= 3 && static_cast<unsigned char>(utf8[0]) == 0xEF &&
+        static_cast<unsigned char>(utf8[1]) == 0xBB && static_cast<unsigned char>(utf8[2]) == 0xBF)
+        utf8.remove_prefix(3);
+    const int n = utf8.empty() ? 0 : MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (n <= 0) return {};
+    std::wstring w(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), static_cast<int>(utf8.size()), w.data(), n);
+    if (!pulse::json::ConfigSyntax(w, false).Object()) return {};
+    parsed_ok = true;
+    const std::wstring vw = pulse::json::ExtractObject(w, L"video_wallpaper");
+    if (vw.empty() || !pulse::json::ExtractBool(vw, L"active", false)) return {};
+    return pulse::json::ExtractString(vw, L"poster_path");
+}
+
+bool IsDesktopSurfaceVisible() noexcept {
+    HWND surf = FindWindowW(L"PulseDesktopSurfaceWindow", nullptr);
+    return surf && IsWindowVisible(surf);
+}
+
+bool HasTestUnderlayOverride() noexcept {
+#ifdef PULSE_WITH_SELFTEST
+    wchar_t buf[8]{};
+    return GetEnvironmentVariableW(L"PULSE_TEST_UNDERLAY_IMAGE", buf, static_cast<DWORD>(std::size(buf))) > 0;
+#else
+    return false;
+#endif
+}
+
+std::wstring VideoGlassMetaName() noexcept {
+#ifdef PULSE_WITH_SELFTEST
+    wchar_t buf[256]{};
+    if (const DWORD n = GetEnvironmentVariableW(L"PULSE_TEST_VIDEO_GLASS_META", buf, static_cast<DWORD>(std::size(buf)));
+        n > 0 && n < std::size(buf)) return std::wstring(buf, n);
+#endif
+    return pulse::ipc::kDesktopVideoGlassMetaName;
+}
+
+std::wstring VideoGlassTexPrefix() noexcept {
+#ifdef PULSE_WITH_SELFTEST
+    wchar_t buf[256]{};
+    if (const DWORD n = GetEnvironmentVariableW(L"PULSE_TEST_VIDEO_GLASS_TEX_PREFIX", buf, static_cast<DWORD>(std::size(buf)));
+        n > 0 && n < std::size(buf)) return std::wstring(buf, n);
+#endif
+    return pulse::ipc::kDesktopVideoGlassTexPrefix;
+}
+
+bool QueryDeviceAdapterLuid(ID3D11Device* gpu, LUID& out) noexcept {
+    out = {};
+    if (!gpu) return false;
+    ComPtr<IDXGIDevice> dxgi; ComPtr<IDXGIAdapter> adapter; DXGI_ADAPTER_DESC desc{};
+    if (FAILED(gpu->QueryInterface(IID_PPV_ARGS(&dxgi))) || !dxgi ||
+        FAILED(dxgi->GetAdapter(&adapter)) || !adapter || FAILED(adapter->GetDesc(&desc))) return false;
+    out = desc.AdapterLuid;
+    return true;
+}
+
+std::wstring QueryVideoWallpaperPosterPath() noexcept {
+    try {
+        if (!IsDesktopSurfaceVisible()) return {};
+        wchar_t appdata[MAX_PATH * 2]{};
+        const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", appdata, static_cast<DWORD>(std::size(appdata)));
+        if (!n || n >= std::size(appdata)) return {};
+        std::wstring jp(appdata, n);
+        if (!jp.empty() && jp.back() != L'\\' && jp.back() != L'/') jp.push_back(L'\\');
+        jp += L"Pulse\\desktop_layout_state.json";
+
+        WIN32_FILE_ATTRIBUTE_DATA st{};
+        if (!GetFileAttributesExW(jp.c_str(), GetFileExInfoStandard, &st)) return {};
+        const uint64_t mtime = (uint64_t(st.ftLastWriteTime.dwHighDateTime) << 32) | st.ftLastWriteTime.dwLowDateTime;
+        const uint64_t fsize = (uint64_t(st.nFileSizeHigh) << 32) | st.nFileSizeLow;
+        if (!fsize || fsize > 8u * 1024u * 1024u) return {};
+
+        static struct { std::mutex mtx; std::wstring path, poster; uint64_t mtime = 0, size = 0; bool valid = false; } cache;
+        std::wstring poster; bool hit = false;
+        {
+            std::lock_guard lk(cache.mtx);
+            if (cache.valid && cache.mtime == mtime && cache.size == fsize && cache.path == jp) { poster = cache.poster; hit = true; }
+        }
+        if (!hit) {
+            HANDLE fh = CreateFileW(jp.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                    nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (fh == INVALID_HANDLE_VALUE) return {};
+            std::string raw(static_cast<size_t>(fsize), '\0');
+            size_t total = 0;
+            while (total < raw.size()) {
+                DWORD rd = 0;
+                if (!ReadFile(fh, raw.data() + total, static_cast<DWORD>(std::min<size_t>(raw.size() - total, 1u << 20)), &rd, nullptr) || !rd) break;
+                total += rd;
+            }
+            CloseHandle(fh);
+            if (total != raw.size()) return {};
+            bool parsed_ok = false;
+            poster = ParseVideoWallpaperPoster(raw, parsed_ok);
+            if (parsed_ok) {
+                std::lock_guard lk(cache.mtx);
+                cache.path = std::move(jp); cache.mtime = mtime; cache.size = fsize; cache.poster = poster; cache.valid = true;
+            }
+        }
+        if (!poster.empty()) {
+            const DWORD attr = GetFileAttributesW(poster.c_str());
+            if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) return poster;
+        }
+    } catch (...) {}
+    return {};
+}
+
+struct WallpaperKey {
+    std::wstring path; uint64_t mtime = 0, size = 0; bool test_override = false;
+    bool operator==(const WallpaperKey&) const = default;
+};
+
+WallpaperKey QueryWallpaperKey() noexcept {
+    WallpaperKey k{};
+#ifdef PULSE_WITH_SELFTEST
+    wchar_t buf[MAX_PATH * 2]{};
+    if (const DWORD n = GetEnvironmentVariableW(L"PULSE_TEST_UNDERLAY_IMAGE", buf, static_cast<DWORD>(std::size(buf)));
+        n > 0 && n < std::size(buf)) { k.path.assign(buf, n); k.test_override = true; }
+#endif
+    if (k.path.empty()) k.path = ResolveDesktopWallpaperPath();
+    if (WIN32_FILE_ATTRIBUTE_DATA st{}; !k.path.empty() && GetFileAttributesExW(k.path.c_str(), GetFileExInfoStandard, &st)) {
+        k.mtime = (uint64_t(st.ftLastWriteTime.dwHighDateTime) << 32) | st.ftLastWriteTime.dwLowDateTime;
+        k.size = (uint64_t(st.nFileSizeHigh) << 32) | st.nFileSizeLow;
+    }
+    return k;
+}
+
+bool DecodeWallpaperPixels(const std::wstring& path, UINT mon_w, UINT mon_h,
+                           std::vector<uint8_t>& out_px, UINT& out_w, UINT& out_h) noexcept {
+    out_px.clear(); out_w = out_h = 0;
+    if (path.empty()) return false;
+    ComPtr<IWICImagingFactory> wic; ComPtr<IWICBitmapDecoder> dec; ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) ||
+        FAILED(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec)) ||
+        FAILED(dec->GetFrame(0, &frame))) return false;
+    UINT w = 0, h = 0;
+    if (FAILED(frame->GetSize(&w, &h)) || !w || !h) return false;
+    const UINT cw = std::clamp<UINT>(mon_w ? mon_w : 3840u, 640u, 3840u), ch = std::clamp<UINT>(mon_h ? mon_h : 2160u, 480u, 3840u);
+    const double sc = std::min({1.0, std::max(double(cw) / w, double(ch) / h), std::min(3840.0 / w, 3840.0 / h)});
+    ComPtr<IWICBitmapSource> src = frame;
+    if (sc < 0.999) {
+        const UINT nw = std::max(1u, static_cast<UINT>(std::lround(w * sc))), nh = std::max(1u, static_cast<UINT>(std::lround(h * sc)));
+        ComPtr<IWICBitmapScaler> scaler;
+        if (SUCCEEDED(wic->CreateBitmapScaler(&scaler)) && SUCCEEDED(scaler->Initialize(src.Get(), nw, nh, WICBitmapInterpolationModeLinear))) {
+            src = scaler; w = nw; h = nh;
         }
     }
-
-    // Reverse into back-to-front painter's order so topmost underlying window paints last.
-    std::reverse(out.begin(), out.end());
+    ComPtr<IWICFormatConverter> conv;
+    if (FAILED(wic->CreateFormatConverter(&conv)) ||
+        FAILED(conv->Initialize(src.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) return false;
+    std::vector<uint8_t> px(size_t(w) * h * 4u);
+    if (FAILED(conv->CopyPixels(nullptr, w * 4u, static_cast<UINT>(px.size()), px.data()))) return false;
+    out_px = std::move(px); out_w = w; out_h = h;
     return true;
+}
+
+struct AsyncWallpaperJob {
+    WallpaperKey key; UINT mon_w = 3840, mon_h = 2160; HWND owner{}; UINT msg{};
+    std::shared_ptr<detail::UnderlayWakeTarget> wake;
+    std::atomic<bool> cancelled{false}, ready{false}, failed{false};
+    std::mutex mtx; std::vector<uint8_t> pixels; UINT width = 0, height = 0;
+};
+
+VOID CALLBACK WallpaperDecodeCallback(PTP_CALLBACK_INSTANCE, PVOID ctx) noexcept {
+    std::unique_ptr<std::shared_ptr<AsyncWallpaperJob>> holder(static_cast<std::shared_ptr<AsyncWallpaperJob>*>(ctx));
+    if (!holder || !*holder || (*holder)->cancelled.load(std::memory_order_acquire)) return;
+    auto& job = **holder;
+    const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    std::vector<uint8_t> px; UINT w = 0, h = 0;
+    const bool ok = DecodeWallpaperPixels(job.key.path, job.mon_w, job.mon_h, px, w, h);
+    if (!job.cancelled.load(std::memory_order_acquire)) {
+        if (ok && !px.empty()) {
+            { std::lock_guard lk(job.mtx); job.pixels = std::move(px); job.width = w; job.height = h; }
+            job.ready.store(true, std::memory_order_release);
+        } else job.failed.store(true, std::memory_order_release);
+        if (job.wake) job.wake->Signal(job.owner, job.msg);
+        else if (job.owner && job.msg) PostMessageW(job.owner, job.msg, 0, 0);
+    }
+    if (SUCCEEDED(co)) CoUninitialize();
+}
+
+bool ComputeWallpaperRect(HWND owner, const RECT& owner_screen, ID2D1Bitmap1* bmp, uint32_t fill_mode, RECT& out) noexcept {
+    MONITORINFO mi{sizeof(mi)};
+    if (!bmp || !GetMonitorInfoW(ResolveMonitor(owner, owner_screen), &mi)) return false;
+    const auto sz = bmp->GetPixelSize();
+    return detail::ComputeFittedRect(mi.rcMonitor, sz.width, sz.height, fill_mode, out);
+}
+
+bool DirtyRegionsMissWatch(const wc::Direct3D11CaptureFrame& frame, const winrt::Windows::Graphics::SizeInt32& csz,
+                           const RECT& tf, const RECT& watch) noexcept {
+    if constexpr (requires(const wc::Direct3D11CaptureFrame& f) { f.DirtyRegions(); }) {
+        try {
+            static const bool kDirty = HasWinRtProp(L"Windows.Graphics.Capture.Direct3D11CaptureFrame", L"DirtyRegions");
+            if (!kDirty) return false;
+            const auto dirty = frame.DirtyRegions();
+            if (dirty.Size() == 0) return false;
+            const float sx = static_cast<float>(csz.Width) / static_cast<float>(std::max<LONG>(1, RectW(tf)));
+            const float sy = static_cast<float>(csz.Height) / static_cast<float>(std::max<LONG>(1, RectH(tf)));
+            const RECT wloc{static_cast<LONG>(std::floor((watch.left - tf.left) * sx)), static_cast<LONG>(std::floor((watch.top - tf.top) * sy)),
+                            static_cast<LONG>(std::ceil((watch.right - tf.left) * sx)), static_cast<LONG>(std::ceil((watch.bottom - tf.top) * sy))};
+            for (const auto& d : dirty) {
+                const RECT rc{d.X, d.Y, d.X + d.Width, d.Y + d.Height};
+                if (RECT x{}; IntersectRect(&x, &rc, &wloc)) return false;
+            }
+            return true;
+        } catch (...) {}
+    }
+    return false;
 }
 
 struct Signal;
 VOID CALLBACK DeferredTimerCallback(PTP_CALLBACK_INSTANCE, PVOID ctx, PTP_TIMER) noexcept;
 
 struct Signal {
-    HWND owner{};
-    UINT msg{};
-    std::atomic<bool> alive{true};
-    std::atomic<bool> closed{false};
+    HWND owner{}; UINT msg{};
+    std::shared_ptr<detail::UnderlayWakeTarget> wake;
+    std::atomic<bool> alive{true}, closed{false};
     detail::UnderlayPacingGate gate{};
-
-    // Latest WGC frame drained immediately inside FrameArrived (zero 2-frame FIFO lag).
-    std::mutex frame_mtx;
+    std::mutex frame_mtx, timer_mtx;
     wc::Direct3D11CaptureFrame latest_frame{nullptr};
-    bool has_ever_delivered_frame = false;
-    bool force_full_dirty = true;
-    int32_t last_content_w = 0;
-    int32_t last_content_h = 0;
-    RECT target_frame_px{};
-    RECT watch_rect_screen{};
-
-    // One-shot threadpool timer waking deferred tail frames at the exact QPC beat.
-    std::mutex timer_mtx;
+    bool has_delivered = false, force_full_dirty = true;
+    int32_t last_w = 0, last_h = 0;
+    RECT target_frame_px{}, watch_rect_screen{};
     PTP_TIMER deferred_timer = nullptr;
 
-    ~Signal() {
-        ShutdownTimer();
-        ClearLatestFrame();
-    }
-
+    ~Signal() { ShutdownTimer(); ClearLatestFrame(); }
     void ClearLatestFrame() noexcept {
         wc::Direct3D11CaptureFrame old{nullptr};
-        {
-            std::lock_guard<std::mutex> lk(frame_mtx);
-            old = std::move(latest_frame);
-            latest_frame = nullptr;
-        }
-        if (old) {
-            try { old.Close(); } catch (...) {}
-        }
+        { std::lock_guard lk(frame_mtx); old = std::move(latest_frame); }
+        CloseFrame(old);
     }
-
-    bool HasPendingFrame() noexcept {
-        std::lock_guard<std::mutex> lk(frame_mtx);
-        return latest_frame != nullptr;
-    }
-
+    bool HasPendingFrame() noexcept { std::lock_guard lk(frame_mtx); return latest_frame != nullptr; }
     wc::Direct3D11CaptureFrame TakeLatestFrame() noexcept {
-        std::lock_guard<std::mutex> lk(frame_mtx);
-        wc::Direct3D11CaptureFrame out = std::move(latest_frame);
-        latest_frame = nullptr;
-        if (out) {
-            gate.deferred_frame.store(false, std::memory_order_release);
-        }
+        std::lock_guard lk(frame_mtx);
+        auto out = std::move(latest_frame);
+        if (out) gate.deferred_frame.store(false, std::memory_order_release);
         return out;
     }
-
-    void UpdateWatchGeometry(const RECT& target_frame, const RECT& owner_screen, bool mark_dirty) noexcept {
-        std::lock_guard<std::mutex> lk(frame_mtx);
-        const RECT next_watch{
-            owner_screen.left - kDirtyHaloPadPx,
-            owner_screen.top - kDirtyHaloPadPx,
-            owner_screen.right + kDirtyHaloPadPx,
-            owner_screen.bottom + kDirtyHaloPadPx,
-        };
-        const bool changed = !EqualRect(&target_frame_px, &target_frame) ||
-                             !EqualRect(&watch_rect_screen, &next_watch);
-        target_frame_px = target_frame;
-        watch_rect_screen = next_watch;
-        if (mark_dirty || changed) {
-            force_full_dirty = true;
-        }
+    void UpdateWatchGeometry(const RECT& tf, const RECT& owner_screen, bool mark_dirty) noexcept {
+        std::lock_guard lk(frame_mtx);
+        const RECT next{owner_screen.left - kDirtyHaloPadPx, owner_screen.top - kDirtyHaloPadPx,
+                        owner_screen.right + kDirtyHaloPadPx, owner_screen.bottom + kDirtyHaloPadPx};
+        if (mark_dirty || !EqualRect(&target_frame_px, &tf) || !EqualRect(&watch_rect_screen, &next)) force_full_dirty = true;
+        target_frame_px = tf; watch_rect_screen = next;
     }
-
-    void ShutdownTimer() noexcept {
-        PTP_TIMER t = nullptr;
-        {
-            std::lock_guard<std::mutex> lk(timer_mtx);
-            t = deferred_timer;
-            deferred_timer = nullptr;
-        }
-        if (t) {
-            SetThreadpoolTimer(t, nullptr, 0, 0);
-            WaitForThreadpoolTimerCallbacks(t, TRUE);
-            CloseThreadpoolTimer(t);
-        }
-    }
-
+    void ShutdownTimer() noexcept { CloseThreadpoolTimerSync(timer_mtx, deferred_timer); }
     void ArmDeferredTimer(int64_t delay_us) noexcept {
         if (!alive.load(std::memory_order_acquire)) return;
-        std::lock_guard<std::mutex> lk(timer_mtx);
+        std::lock_guard lk(timer_mtx);
         if (!alive.load(std::memory_order_acquire)) return;
-        if (!deferred_timer) {
-            deferred_timer = CreateThreadpoolTimer(DeferredTimerCallback, this, nullptr);
-        }
+        if (!deferred_timer) deferred_timer = CreateThreadpoolTimer(DeferredTimerCallback, this, nullptr);
         if (!deferred_timer) return;
-        const int64_t clamped_us = std::clamp<int64_t>(delay_us, 100LL, 1000000LL);
-        const int64_t due_100ns = -(clamped_us * 10LL);
-        FILETIME ft{};
-        ft.dwLowDateTime = static_cast<DWORD>(static_cast<uint64_t>(due_100ns) & 0xFFFFFFFFULL);
-        ft.dwHighDateTime = static_cast<DWORD>((static_cast<uint64_t>(due_100ns) >> 32) & 0xFFFFFFFFULL);
+        FILETIME ft = MakeRelativeDueTime(std::clamp<int64_t>(delay_us, 100LL, 1000000LL) * 10LL);
         SetThreadpoolTimer(deferred_timer, &ft, 0, 1);
     }
-
-    void DispatchArriveResult(const detail::UnderlayPacingGate::ArriveResult& res) noexcept {
+    void Dispatch(const detail::UnderlayPacingGate::ArriveResult& res) noexcept {
         if (!alive.load(std::memory_order_acquire)) return;
         if (res.action == detail::UnderlayPacingGate::ArriveAction::PostNow) {
-            if (!PostMessageW(owner, msg, 0, 0)) {
-                gate.OnPostFailed();
-            }
-        } else if (res.action == detail::UnderlayPacingGate::ArriveAction::DeferTimer) {
-            ArmDeferredTimer(res.defer_delay_us);
-        }
+            const bool ok = wake ? wake->Signal(owner, msg) : (owner && msg && PostMessageW(owner, msg, 0, 0) != FALSE);
+            if (!ok) gate.OnPostFailed();
+        } else if (res.action == detail::UnderlayPacingGate::ArriveAction::DeferTimer) ArmDeferredTimer(res.defer_delay_us);
     }
-
-    void Notify(bool force) noexcept {
-        if (!alive.load(std::memory_order_acquire)) return;
-        const auto res = gate.OnFrameArrived(QpcNowUs(), force);
-        DispatchArriveResult(res);
-    }
+    void Notify(bool force) noexcept { if (alive.load(std::memory_order_acquire)) Dispatch(gate.OnFrameArrived(QpcNowUs(), force)); }
 };
 
 VOID CALLBACK DeferredTimerCallback(PTP_CALLBACK_INSTANCE, PVOID ctx, PTP_TIMER) noexcept {
-    auto* s = static_cast<Signal*>(ctx);
-    if (!s || !s->alive.load(std::memory_order_acquire)) return;
-    const auto res = s->gate.OnDeferredTimer(QpcNowUs());
-    s->DispatchArriveResult(res);
+    if (auto* s = static_cast<Signal*>(ctx); s && s->alive.load(std::memory_order_acquire)) s->Dispatch(s->gate.OnDeferredTimer(QpcNowUs()));
 }
 
-// Offloads agile free-threaded WGC session/pool/timer teardown onto the Windows threadpool so
-// WM_CLOSE / Reset() / occlusion-pause returns in < 0.1ms and never blocks the UI pump.
-struct WgcCleanupJob {
-    ComPtr<ID3D11Device> keep_gpu;
-    std::shared_ptr<Signal> keep_signal;
-    wc::GraphicsCaptureItem item{nullptr};
-    wc::Direct3D11CaptureFramePool pool{nullptr};
-    wc::GraphicsCaptureSession session{nullptr};
-    winrt::event_token arrived{};
-    winrt::event_token closed{};
+struct WgcSession {
+    ComPtr<ID3D11Device> gpu; std::shared_ptr<Signal> signal;
+    wc::GraphicsCaptureItem item{nullptr}; wc::Direct3D11CaptureFramePool pool{nullptr}; wc::GraphicsCaptureSession session{nullptr};
+    winrt::event_token arrived{}, closed{}; int32_t pool_w = 0, pool_h = 0;
 
-    void Run() noexcept {
+    void Close() noexcept {
         try { if (pool && arrived.value) pool.FrameArrived(arrived); } catch (...) {}
         try { if (item && closed.value) item.Closed(closed); } catch (...) {}
-        if (keep_signal) {
-            keep_signal->ShutdownTimer();
-            keep_signal->ClearLatestFrame();
-        }
+        if (signal) { signal->ShutdownTimer(); signal->ClearLatestFrame(); }
         try { if (session) session.Close(); } catch (...) {}
         try { if (pool) pool.Close(); } catch (...) {}
-        session = nullptr;
-        pool = nullptr;
-        item = nullptr;
-        keep_signal.reset();
-        keep_gpu.Reset();
+        session = nullptr; pool = nullptr; item = nullptr; signal.reset(); gpu.Reset();
     }
 };
 
 VOID CALLBACK WgcCleanupCallback(PTP_CALLBACK_INSTANCE, PVOID ctx) noexcept {
-    std::unique_ptr<WgcCleanupJob> job(static_cast<WgcCleanupJob*>(ctx));
-    if (!job) return;
+    std::unique_ptr<WgcSession> s(static_cast<WgcSession*>(ctx));
+    if (!s) return;
     const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    job->Run();
-    job.reset();
+    s->Close(); s.reset();
     if (SUCCEEDED(co)) CoUninitialize();
 }
 
 struct CaptureSlot {
     UnderlayTarget target{};
-    bool wgc_attempted = false;
-    bool wgc_mode = false;
-    bool wgc_failed = false;
-    bool has_frame = false;
+    bool wgc_attempted{}, wgc_failed{}, has_frame{}, fast_exact_size{};
+    std::unique_ptr<WgcSession> wgc;
+    uint64_t consumed_gen = 0; int64_t copy_us = 0; ULONGLONG last_retrigger_ms = 0, retry_wgc_at = 0;
+    ComPtr<ID3D11Texture2D> gpu_tex; ComPtr<ID2D1Bitmap1> bitmap;
+    UINT tex_w = 0, tex_h = 0, bmp_w = 0, bmp_h = 0; RECT crop_screen{};
 
-    // WGC state
-    ComPtr<ID3D11Device> gpu_ref;
-    wc::GraphicsCaptureItem item{nullptr};
-    wc::Direct3D11CaptureFramePool pool{nullptr};
-    wc::GraphicsCaptureSession session{nullptr};
-    std::shared_ptr<Signal> signal;
-    winrt::event_token arrived{};
-    winrt::event_token closed{};
-    int32_t pool_w = 0, pool_h = 0;
-    uint64_t consumed_gen = 0;
-    int64_t copy_us = 0;
-    ULONGLONG last_retrigger_ms = 0;
-
-    // GPU texture & D2D bitmap backing this window's latest cropped frame
-    ComPtr<ID3D11Texture2D> gpu_tex;
-    ComPtr<ID2D1Bitmap1> bitmap;
-    UINT tex_w = 0, tex_h = 0;
-    UINT bmp_w = 0, bmp_h = 0;
-    RECT crop_screen{};     // exact screen rect represented by [0..bmp_w, 0..bmp_h]
-    bool fast_exact_size = false; // true iff bitmap pixel size == crop_screen size (1:1 zero-composite eligible)
-
-    ULONGLONG retry_wgc_at = 0;
-
-    ~CaptureSlot() {
-        CloseWgc();
-    }
+    ~CaptureSlot() { CloseWgc(); }
+    bool Active() const noexcept { return wgc != nullptr; }
+    bool Drawable() const noexcept { return Active() && has_frame && bitmap && bmp_w && bmp_h; }
 
     void CloseWgc() noexcept {
-        if (signal) signal->alive.store(false, std::memory_order_release);
-        wgc_mode = false;
-        if (!item && !pool && !session && !signal) {
-            arrived = {};
-            closed = {};
-            gpu_ref.Reset();
-            return;
-        }
-        auto job = std::make_unique<WgcCleanupJob>();
-        job->keep_gpu = std::move(gpu_ref);
-        job->keep_signal = std::move(signal);
-        job->item = std::move(item);
-        job->pool = std::move(pool);
-        job->session = std::move(session);
-        job->arrived = arrived;
-        job->closed = closed;
-        arrived = {};
-        closed = {};
-        WgcCleanupJob* raw = job.release();
-        if (!TrySubmitThreadpoolCallback(WgcCleanupCallback, raw, nullptr)) {
-            std::unique_ptr<WgcCleanupJob> fallback(raw);
-            fallback->Run();
-        }
+        if (!wgc) return;
+        if (wgc->signal) wgc->signal->alive.store(false, std::memory_order_release);
+        if (auto* raw = wgc.release(); !TrySubmitThreadpoolCallback(WgcCleanupCallback, raw, nullptr)) std::unique_ptr<WgcSession>(raw)->Close();
     }
+    void FailWgc() noexcept { CloseWgc(); wgc_failed = true; retry_wgc_at = GetTickCount64() + 15000u; }
 
     void SetRate(unsigned fps) noexcept {
-        if (!signal || !session) return;
-        signal->gate.fps.store(fps, std::memory_order_relaxed);
-        try {
-            using winrt::Windows::Foundation::Metadata::ApiInformation;
-            if (ApiInformation::IsPropertyPresent(
-                    L"Windows.Graphics.Capture.GraphicsCaptureSession", L"MinUpdateInterval")) {
-                session.MinUpdateInterval(
-                    std::chrono::microseconds(detail::UnderlayPacingGate::WgcMinUpdateIntervalUs(fps)));
-            }
-        } catch (...) {}
+        if (!wgc || !wgc->signal || !wgc->session) return;
+        wgc->signal->gate.fps.store(fps, std::memory_order_relaxed);
+        static const bool kMin = HasWinRtProp(L"Windows.Graphics.Capture.GraphicsCaptureSession", L"MinUpdateInterval");
+        if (kMin) { try { wgc->session.MinUpdateInterval(std::chrono::microseconds(detail::UnderlayPacingGate::WgcMinUpdateIntervalUs(fps))); } catch (...) {} }
     }
 
-    bool AllocateGpuSurface(ID3D11Device* gpu, ID2D1DeviceContext* dc, UINT alloc_w, UINT alloc_h) noexcept {
-        gpu_tex.Reset();
-        bitmap.Reset();
+    bool AllocateGpuSurface(ID3D11Device* gpu, ID2D1DeviceContext* dc, UINT w, UINT h) noexcept {
         tex_w = tex_h = 0;
-        if (!gpu || !dc || alloc_w == 0 || alloc_h == 0) return false;
-
-        D3D11_TEXTURE2D_DESC local{};
-        local.Width = alloc_w;
-        local.Height = alloc_h;
-        local.MipLevels = 1;
-        local.ArraySize = 1;
-        local.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        local.SampleDesc.Count = 1;
-        local.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        if (FAILED(gpu->CreateTexture2D(&local, nullptr, &gpu_tex)) || !gpu_tex) {
+        if (!CreateBgraGpuSurface(gpu, dc, w, h,
+                target.translucent_layered ? D2D1_ALPHA_MODE_PREMULTIPLIED : D2D1_ALPHA_MODE_IGNORE, gpu_tex, bitmap))
             return false;
-        }
-        ComPtr<IDXGISurface> surface;
-        if (FAILED(gpu_tex.As(&surface))) {
-            gpu_tex.Reset();
-            return false;
-        }
-        const auto alpha_mode = target.translucent_layered
-            ? D2D1_ALPHA_MODE_PREMULTIPLIED
-            : D2D1_ALPHA_MODE_IGNORE;
-        const auto props = D2D1::BitmapProperties1(
-            D2D1_BITMAP_OPTIONS_NONE,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, alpha_mode),
-            96.0f, 96.0f);
-        if (FAILED(dc->CreateBitmapFromDxgiSurface(surface.Get(), &props, &bitmap)) || !bitmap) {
-            gpu_tex.Reset();
-            return false;
-        }
-        tex_w = alloc_w;
-        tex_h = alloc_h;
+        tex_w = w; tex_h = h;
         return true;
     }
 
-    bool StartWgc(ID3D11Device* gpu, HWND owner, UINT msg, unsigned fps, const RECT& owner_screen) noexcept {
-        CloseWgc();
-        wgc_attempted = true;
+    bool StartWgc(ID3D11Device* gpu, const dx::Direct3D11::IDirect3DDevice& winrt_dev,
+                  HWND owner, UINT msg, unsigned fps, const RECT& owner_screen,
+                  const std::shared_ptr<detail::UnderlayWakeTarget>& wake) noexcept {
+        CloseWgc(); wgc_attempted = true;
+        auto sess = std::make_unique<WgcSession>();
         try {
-            if (!gpu || !wc::GraphicsCaptureSession::IsSupported()) {
-                wgc_failed = true;
-                retry_wgc_at = GetTickCount64() + 15000u;
-                return false;
-            }
-            ComPtr<IDXGIDevice> dxgi;
-            winrt::check_hresult(gpu->QueryInterface(IID_PPV_ARGS(&dxgi)));
-            winrt::com_ptr<::IInspectable> inspectable;
-            winrt::check_hresult(CreateDirect3D11DeviceFromDXGIDevice(dxgi.Get(), inspectable.put()));
-            auto d3d_dev = inspectable.as<dx::Direct3D11::IDirect3DDevice>();
+            if (!gpu || !winrt_dev || !wc::GraphicsCaptureSession::IsSupported()) { FailWgc(); return false; }
             auto factory = winrt::get_activation_factory<wc::GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
-            winrt::check_hresult(factory->CreateForWindow(
-                target.hwnd, winrt::guid_of<wc::GraphicsCaptureItem>(), winrt::put_abi(item)));
-            const auto sz = item.Size();
-            if (sz.Width <= 0 || sz.Height <= 0) {
-                CloseWgc();
-                wgc_failed = true;
-                retry_wgc_at = GetTickCount64() + 15000u;
-                return false;
-            }
-            gpu_ref = gpu;
-            pool_w = sz.Width;
-            pool_h = sz.Height;
-            pool = wc::Direct3D11CaptureFramePool::CreateFreeThreaded(
-                d3d_dev, dx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, sz);
-            session = pool.CreateCaptureSession(item);
-            using winrt::Windows::Foundation::Metadata::ApiInformation;
-            if (ApiInformation::IsPropertyPresent(
-                    L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsCursorCaptureEnabled")) {
-                try { session.IsCursorCaptureEnabled(false); } catch (...) {}
-            }
-            if (ApiInformation::IsPropertyPresent(
-                    L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsBorderRequired")) {
-                try { session.IsBorderRequired(false); } catch (...) {}
-            }
-            // Win11 24H2+ ReportOnly dirty-region metadata (always keeps full frame pixels valid;
-            // wrapped in if constexpr + ApiInformation + try/catch for Win11 22H2/23H2 safety).
-            if constexpr (requires(wc::GraphicsCaptureSession& s) {
-                s.DirtyRegionMode(wc::GraphicsCaptureDirtyRegionMode::ReportOnly);
-            }) {
-                try {
-                    if (ApiInformation::IsPropertyPresent(
-                            L"Windows.Graphics.Capture.GraphicsCaptureSession", L"DirtyRegionMode")) {
-                        session.DirtyRegionMode(wc::GraphicsCaptureDirtyRegionMode::ReportOnly);
-                    }
-                } catch (...) {}
+            winrt::check_hresult(factory->CreateForWindow(target.hwnd, winrt::guid_of<wc::GraphicsCaptureItem>(), winrt::put_abi(sess->item)));
+            const auto sz = sess->item.Size();
+            if (sz.Width <= 0 || sz.Height <= 0) { FailWgc(); return false; }
+
+            sess->gpu = gpu; sess->pool_w = sz.Width; sess->pool_h = sz.Height;
+            sess->pool = wc::Direct3D11CaptureFramePool::CreateFreeThreaded(winrt_dev, dx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, sz);
+            sess->session = sess->pool.CreateCaptureSession(sess->item);
+            static constexpr wchar_t kSess[] = L"Windows.Graphics.Capture.GraphicsCaptureSession";
+            static const bool kCursor = HasWinRtProp(kSess, L"IsCursorCaptureEnabled"), kBorder = HasWinRtProp(kSess, L"IsBorderRequired");
+            if (kCursor) { try { sess->session.IsCursorCaptureEnabled(false); } catch (...) {} }
+            if (kBorder) { try { sess->session.IsBorderRequired(false); } catch (...) {} }
+            if constexpr (requires(wc::GraphicsCaptureSession& s) { s.DirtyRegionMode(wc::GraphicsCaptureDirtyRegionMode::ReportOnly); }) {
+                static const bool kDirty = HasWinRtProp(kSess, L"DirtyRegionMode");
+                if (kDirty) { try { sess->session.DirtyRegionMode(wc::GraphicsCaptureDirtyRegionMode::ReportOnly); } catch (...) {} }
             }
 
-            signal = std::make_shared<Signal>();
-            signal->owner = owner;
-            signal->msg = msg;
-            signal->UpdateWatchGeometry(target.frame, owner_screen, /*mark_dirty=*/true);
-            SetRate(fps);
-
-            arrived = pool.FrameArrived([s = signal](auto const& active_pool, auto const&) {
+            sess->signal = std::make_shared<Signal>();
+            sess->signal->owner = owner; sess->signal->msg = msg; sess->signal->wake = wake;
+            sess->signal->UpdateWatchGeometry(target.frame, owner_screen, true);
+            sess->arrived = sess->pool.FrameArrived([s = sess->signal](auto const& ap, auto const&) {
                 if (!s || !s->alive.load(std::memory_order_acquire)) return;
                 try {
-                    // Drain WGC pool immediately on the free-threaded callback, closing older
-                    // frames so the 2-buffer pool never builds FIFO lag or drops tail frames.
-                    wc::Direct3D11CaptureFrame latest{nullptr};
-                    bool saw_multiple = false;
-                    while (auto next = active_pool.TryGetNextFrame()) {
-                        if (latest) {
-                            saw_multiple = true;
-                            try { latest.Close(); } catch (...) {}
-                        }
-                        latest = std::move(next);
-                    }
+                    bool multi = false;
+                    auto latest = DrainLatestFrame(ap, &multi);
                     if (!latest) return;
-
                     const auto csz = latest.ContentSize();
-                    if (csz.Width <= 0 || csz.Height <= 0) {
-                        try { latest.Close(); } catch (...) {}
-                        return;
-                    }
-
-                    bool skip_frame = false;
-                    wc::Direct3D11CaptureFrame old{nullptr};
+                    if (csz.Width <= 0 || csz.Height <= 0) { CloseFrame(latest); return; }
+                    bool skip = false; wc::Direct3D11CaptureFrame old{nullptr};
                     {
-                        std::lock_guard<std::mutex> lk(s->frame_mtx);
-                        const bool size_changed =
-                            (csz.Width != s->last_content_w || csz.Height != s->last_content_h);
-                        const bool can_prune =
-                            s->has_ever_delivered_frame && !s->force_full_dirty &&
-                            !size_changed && !saw_multiple && !s->latest_frame &&
-                            (s->watch_rect_screen.right > s->watch_rect_screen.left) &&
-                            (s->watch_rect_screen.bottom > s->watch_rect_screen.top);
-                        if (can_prune) {
-                            if constexpr (requires(wc::Direct3D11CaptureFrame& f) { f.DirtyRegions(); }) {
-                                try {
-                                    static const bool kHasDirtyRegions =
-                                        winrt::Windows::Foundation::Metadata::ApiInformation::IsPropertyPresent(
-                                            L"Windows.Graphics.Capture.Direct3D11CaptureFrame", L"DirtyRegions");
-                                    if (kHasDirtyRegions) {
-                                        const auto dirty = latest.DirtyRegions();
-                                        if (dirty.Size() > 0) {
-                                            const LONG fw = std::max<LONG>(
-                                                1, s->target_frame_px.right - s->target_frame_px.left);
-                                            const LONG fh = std::max<LONG>(
-                                                1, s->target_frame_px.bottom - s->target_frame_px.top);
-                                            const float sx = static_cast<float>(csz.Width) / static_cast<float>(fw);
-                                            const float sy = static_cast<float>(csz.Height) / static_cast<float>(fh);
-                                            const RECT watch_local{
-                                                static_cast<LONG>(std::floor((s->watch_rect_screen.left - s->target_frame_px.left) * sx)),
-                                                static_cast<LONG>(std::floor((s->watch_rect_screen.top - s->target_frame_px.top) * sy)),
-                                                static_cast<LONG>(std::ceil((s->watch_rect_screen.right - s->target_frame_px.left) * sx)),
-                                                static_cast<LONG>(std::ceil((s->watch_rect_screen.bottom - s->target_frame_px.top) * sy)),
-                                            };
-                                            bool any_hit = false;
-                                            for (const auto& dr : dirty) {
-                                                const RECT dr_rc{dr.X, dr.Y, dr.X + dr.Width, dr.Y + dr.Height};
-                                                RECT inter{};
-                                                if (IntersectRect(&inter, &dr_rc, &watch_local)) {
-                                                    any_hit = true;
-                                                    break;
-                                                }
-                                            }
-                                            if (!any_hit) skip_frame = true;
-                                        }
-                                    }
-                                } catch (...) {}
-                            }
-                        }
-
-                        if (!skip_frame) {
-                            old = std::move(s->latest_frame);
-                            s->latest_frame = std::move(latest);
-                            s->last_content_w = csz.Width;
-                            s->last_content_h = csz.Height;
-                            s->has_ever_delivered_frame = true;
-                            s->force_full_dirty = false;
+                        std::lock_guard lk(s->frame_mtx);
+                        const bool prune = s->has_delivered && !s->force_full_dirty && !multi && !s->latest_frame &&
+                            csz.Width == s->last_w && csz.Height == s->last_h && RectValid(s->watch_rect_screen);
+                        if (prune && DirtyRegionsMissWatch(latest, csz, s->target_frame_px, s->watch_rect_screen)) skip = true;
+                        else {
+                            old = std::move(s->latest_frame); s->latest_frame = std::move(latest);
+                            s->last_w = csz.Width; s->last_h = csz.Height; s->has_delivered = true; s->force_full_dirty = false;
                         }
                     }
-
-                    if (old) {
-                        try { old.Close(); } catch (...) {}
-                    }
-                    if (skip_frame) {
-                        try { latest.Close(); } catch (...) {}
-                        return;
-                    }
-                    s->Notify(/*force=*/false);
+                    CloseFrame(old);
+                    if (skip) { CloseFrame(latest); return; }
+                    s->Notify(false);
                 } catch (...) {}
             });
-
-            closed = item.Closed([s = signal](auto const&, auto const&) {
-                if (!s) return;
-                s->closed.store(true, std::memory_order_release);
-                s->Notify(/*force=*/true);
+            sess->closed = sess->item.Closed([s = sess->signal](auto const&, auto const&) {
+                if (s) { s->closed.store(true, std::memory_order_release); s->Notify(true); }
             });
-            session.StartCapture();
-            wgc_mode = true;
-            wgc_failed = false;
+            wgc = std::move(sess); SetRate(fps); wgc->session.StartCapture(); wgc_failed = false;
             return true;
-        } catch (...) {
-            CloseWgc();
-            wgc_failed = true;
-            retry_wgc_at = GetTickCount64() + 15000u;
-            return false;
-        }
+        } catch (...) { if (sess) sess->Close(); FailWgc(); return false; }
     }
 
-    void RetriggerStaticWgcFrameIfNeeded(ID3D11Device* gpu, const RECT& owner_screen) noexcept {
-        if (!wgc_mode || !pool || !gpu || !signal) return;
-        if (has_frame && RectContains(crop_screen, owner_screen)) return;
-        if (signal->HasPendingFrame()) return;
-        const ULONGLONG now_ms = GetTickCount64();
-        if (now_ms - last_retrigger_ms < 120u) return;
-        last_retrigger_ms = now_ms;
+    void RetriggerStatic(const dx::Direct3D11::IDirect3DDevice& dev, const RECT& owner_screen) noexcept {
+        if (!wgc || !dev || wgc->pool_w <= 0 || wgc->pool_h <= 0) return;
+        if ((has_frame && RectContains(crop_screen, owner_screen)) || wgc->signal->HasPendingFrame()) return;
+        const ULONGLONG now = GetTickCount64();
+        if (now - last_retrigger_ms < 120u) return;
+        last_retrigger_ms = now;
         try {
-            ComPtr<IDXGIDevice> dxgi;
-            if (SUCCEEDED(gpu->QueryInterface(IID_PPV_ARGS(&dxgi)))) {
-                winrt::com_ptr<::IInspectable> inspectable;
-                if (SUCCEEDED(CreateDirect3D11DeviceFromDXGIDevice(dxgi.Get(), inspectable.put()))) {
-                    const winrt::Windows::Graphics::SizeInt32 sz{pool_w, pool_h};
-                    if (sz.Width > 0 && sz.Height > 0) {
-                        signal->UpdateWatchGeometry(target.frame, owner_screen, /*mark_dirty=*/true);
-                        pool.Recreate(inspectable.as<dx::Direct3D11::IDirect3DDevice>(),
-                                      dx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, sz);
-                    }
-                }
-            }
+            wgc->signal->UpdateWatchGeometry(target.frame, owner_screen, true);
+            wgc->pool.Recreate(dev, dx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, {wgc->pool_w, wgc->pool_h});
         } catch (...) {}
     }
 
-    // Drains latest WGC frame into a cropped `gpu_tex`/`bitmap` (strictly covering `owner_screen`
-    // + drag margin on 1:1 aligned windows). Clears `posted` BEFORE pacing checks so `posted`
-    // can NEVER deadlock; arms `deferred_timer` if throttled with a pending frame.
-    bool PumpWgcFrame(ID3D11Device* gpu,
-                      ID2D1DeviceContext* dc,
-                      unsigned fps,
-                      const RECT& owner_screen,
-                      bool single_fast_candidate) noexcept {
-        if (!wgc_mode || !pool || !gpu || !dc || !signal) return false;
-        if (signal->closed.load(std::memory_order_acquire)) {
-            CloseWgc();
-            wgc_failed = true;
-            retry_wgc_at = GetTickCount64() + 15000u;
-            return false;
-        }
+    bool PumpWgcFrame(ID3D11Device* gpu, ID3D11DeviceContext* d3d_ctx, const dx::Direct3D11::IDirect3DDevice& winrt_dev,
+                      ID2D1DeviceContext* dc, unsigned fps, const RECT& owner_screen, bool single_fast) noexcept {
+        if (!wgc || !gpu || !d3d_ctx || !dc) return false;
+        auto& sig = *wgc->signal;
+        if (sig.closed.load(std::memory_order_acquire)) { FailWgc(); return false; }
 
         const int64_t now_us = QpcNowUs();
-        signal->gate.fps.store(fps, std::memory_order_relaxed);
-        const bool has_pending = signal->HasPendingFrame();
+        sig.gate.fps.store(fps, std::memory_order_relaxed);
         int64_t defer_us = 0;
-        if (!signal->gate.BeginConsume(now_us, has_frame, copy_us, has_pending, defer_us)) {
-            if (defer_us > 0) {
-                signal->ArmDeferredTimer(defer_us);
-            }
+        if (!sig.gate.BeginConsumeWith(now_us, has_frame, copy_us, [&]() noexcept { return sig.HasPendingFrame(); }, defer_us)) {
+            if (defer_us > 0) sig.ArmDeferredTimer(defer_us);
             return false;
         }
-
         try {
-            consumed_gen = signal->gate.generation.load(std::memory_order_acquire);
-            wc::Direct3D11CaptureFrame frame = signal->TakeLatestFrame();
-            if (!frame) {
-                frame = pool.TryGetNextFrame();
-                if (!frame) return false;
-                while (auto newer = pool.TryGetNextFrame()) {
-                    try { frame.Close(); } catch (...) {}
-                    frame = std::move(newer);
-                }
-            }
-            struct FrameCloser {
-                wc::Direct3D11CaptureFrame& f;
-                ~FrameCloser() {
-                    if (f) {
-                        try { f.Close(); } catch (...) {}
-                    }
-                }
-            } close_guard{frame};
+            consumed_gen = sig.gate.generation.load(std::memory_order_acquire);
+            wc::Direct3D11CaptureFrame frame = sig.TakeLatestFrame();
+            if (!frame) frame = DrainLatestFrame(wgc->pool);
+            if (!frame) return false;
+            struct Guard { wc::Direct3D11CaptureFrame& f; ~Guard() { CloseFrame(f); } } guard{frame};
 
             const auto csz = frame.ContentSize();
             if (csz.Width <= 0 || csz.Height <= 0) return false;
-
-            if (csz.Width != pool_w || csz.Height != pool_h) {
-                ComPtr<IDXGIDevice> dxgi;
-                if (SUCCEEDED(gpu->QueryInterface(IID_PPV_ARGS(&dxgi)))) {
-                    winrt::com_ptr<::IInspectable> inspectable;
-                    if (SUCCEEDED(CreateDirect3D11DeviceFromDXGIDevice(dxgi.Get(), inspectable.put()))) {
-                        pool.Recreate(inspectable.as<dx::Direct3D11::IDirect3DDevice>(),
-                                      dx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, csz);
-                        pool_w = csz.Width;
-                        pool_h = csz.Height;
-                        signal->UpdateWatchGeometry(target.frame, owner_screen, /*mark_dirty=*/true);
-                    }
-                }
+            if ((csz.Width != wgc->pool_w || csz.Height != wgc->pool_h) && winrt_dev) {
+                wgc->pool.Recreate(winrt_dev, dx::DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, csz);
+                wgc->pool_w = csz.Width; wgc->pool_h = csz.Height;
+                sig.UpdateWatchGeometry(target.frame, owner_screen, true);
             }
-
-            auto access = frame.Surface().as<IDirect3DDxgiInterfaceAccess>();
             ComPtr<ID3D11Texture2D> input;
-            if (FAILED(access->GetInterface(IID_PPV_ARGS(&input))) || !input) return false;
+            if (FAILED(frame.Surface().as<IDirect3DDxgiInterfaceAccess>()->GetInterface(IID_PPV_ARGS(&input))) || !input) return false;
+            D3D11_TEXTURE2D_DESC desc{}; input->GetDesc(&desc);
+            const UINT fw = std::min(desc.Width, static_cast<UINT>(csz.Width)), fh = std::min(desc.Height, static_cast<UINT>(csz.Height));
+            if (desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM || !fw || !fh) return false;
 
-            D3D11_TEXTURE2D_DESC desc{};
-            input->GetDesc(&desc);
-            if (desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) return false;
-
-            const UINT full_w = std::min(desc.Width, static_cast<UINT>(csz.Width));
-            const UINT full_h = std::min(desc.Height, static_cast<UINT>(csz.Height));
-            if (full_w == 0 || full_h == 0) return false;
-
-            // Check 1:1 pixel alignment against DWMWA_EXTENDED_FRAME_BOUNDS or GetWindowRect
-            // (matching live_wallpaper_source.cpp:905-910).
             RECT wgc_rect = target.frame;
-            bool exact_1to1 = (static_cast<LONG>(full_w) == (target.frame.right - target.frame.left) &&
-                               static_cast<LONG>(full_h) == (target.frame.bottom - target.frame.top));
-            if (!exact_1to1) {
-                RECT wr{};
-                if (GetWindowRect(target.hwnd, &wr) &&
-                    static_cast<LONG>(full_w) == (wr.right - wr.left) &&
-                    static_cast<LONG>(full_h) == (wr.bottom - wr.top)) {
-                    wgc_rect = wr;
-                    exact_1to1 = true;
-                }
-            }
+            auto match_dim = [&](const RECT& rc) noexcept { return static_cast<LONG>(fw) == RectW(rc) && static_cast<LONG>(fh) == RectH(rc); };
+            bool exact = match_dim(wgc_rect);
+            if (!exact) { if (RECT wr{}; GetWindowRect(target.hwnd, &wr) && match_dim(wr)) { wgc_rect = wr; exact = true; } }
 
-            UINT src_x = 0, src_y = 0, copy_w = 0, copy_h = 0;
-            RECT next_crop_screen = target.frame;
-            bool next_fast_exact = false;
-
-            if (exact_1to1) {
-                // Keep existing crop rect on the single-window fast path while `owner_screen`
-                // stays comfortably inside it (zero texture realloc during steady video or
-                // small drags); otherwise crop strictly to `owner_screen + 64px` clamped to
-                // the captured surface bounds.
-                RECT desired_crop{};
-                if (single_fast_candidate && fast_exact_size && gpu_tex && bitmap &&
-                    RectContains(crop_screen, owner_screen) &&
-                    RectContains(wgc_rect, crop_screen)) {
-                    const UINT prev_w = static_cast<UINT>(crop_screen.right - crop_screen.left);
-                    const UINT prev_h = static_cast<UINT>(crop_screen.bottom - crop_screen.top);
-                    if (prev_w == tex_w && prev_h == tex_h && prev_w <= kMaxCompositeEdge && prev_h <= kMaxCompositeEdge) {
-                        desired_crop = crop_screen;
-                    } else {
-                        desired_crop = InflateClamped(owner_screen, kCropMarginPx, wgc_rect);
-                    }
-                } else {
-                    desired_crop = InflateClamped(owner_screen, kCropMarginPx, wgc_rect);
-                }
-
-                // Clamp desired_crop width/height to kMaxCompositeEdge while keeping owner_screen covered.
-                if (desired_crop.right - desired_crop.left > static_cast<LONG>(kMaxCompositeEdge)) {
-                    desired_crop.left = std::clamp(owner_screen.left, wgc_rect.left, wgc_rect.right);
-                    desired_crop.right = std::min(wgc_rect.right, desired_crop.left + static_cast<LONG>(kMaxCompositeEdge));
-                }
-                if (desired_crop.bottom - desired_crop.top > static_cast<LONG>(kMaxCompositeEdge)) {
-                    desired_crop.top = std::clamp(owner_screen.top, wgc_rect.top, wgc_rect.bottom);
-                    desired_crop.bottom = std::min(wgc_rect.bottom, desired_crop.top + static_cast<LONG>(kMaxCompositeEdge));
-                }
-
-                if (desired_crop.right > desired_crop.left && desired_crop.bottom > desired_crop.top) {
-                    src_x = static_cast<UINT>(desired_crop.left - wgc_rect.left);
-                    src_y = static_cast<UINT>(desired_crop.top - wgc_rect.top);
-                    copy_w = std::min(static_cast<UINT>(desired_crop.right - desired_crop.left), full_w - src_x);
-                    copy_h = std::min(static_cast<UINT>(desired_crop.bottom - desired_crop.top), full_h - src_y);
-                    next_crop_screen = RECT{
-                        wgc_rect.left + static_cast<LONG>(src_x),
-                        wgc_rect.top + static_cast<LONG>(src_y),
-                        wgc_rect.left + static_cast<LONG>(src_x + copy_w),
-                        wgc_rect.top + static_cast<LONG>(src_y + copy_h),
-                    };
-                    if (single_fast_candidate && RectContains(next_crop_screen, owner_screen)) {
-                        next_fast_exact = true;
+            UINT sx = 0, sy = 0, cw = std::min(fw, kMaxCompositeEdge), ch = std::min(fh, kMaxCompositeEdge);
+            RECT next_crop = target.frame; bool next_fast = false;
+            if (exact) {
+                RECT des = InflateClamped(owner_screen, kCropMarginPx, wgc_rect);
+                if (single_fast && gpu_tex && bitmap && tex_w <= fw && tex_h <= fh &&
+                    tex_w <= kMaxCompositeEdge && tex_h <= kMaxCompositeEdge) {
+                    if (fast_exact_size && RectContains(crop_screen, owner_screen) && RectContains(wgc_rect, crop_screen) &&
+                        static_cast<UINT>(RectW(crop_screen)) == tex_w && static_cast<UINT>(RectH(crop_screen)) == tex_h) {
+                        des = crop_screen;
+                    } else if (static_cast<UINT>(std::max<LONG>(1, RectW(owner_screen))) <= tex_w &&
+                               static_cast<UINT>(std::max<LONG>(1, RectH(owner_screen))) <= tex_h) {
+                        // Reuse existing grow-only GPU backing by re-centering a (tex_w x tex_h) crop over owner_screen.
+                        const LONG tw = static_cast<LONG>(tex_w), th = static_cast<LONG>(tex_h);
+                        const LONG mid_x = (owner_screen.left + owner_screen.right) / 2;
+                        const LONG mid_y = (owner_screen.top + owner_screen.bottom) / 2;
+                        const LONG cl = std::clamp(mid_x - tw / 2,
+                            std::max(wgc_rect.left, owner_screen.right - tw),
+                            std::min(wgc_rect.right - tw, owner_screen.left));
+                        const LONG ct = std::clamp(mid_y - th / 2,
+                            std::max(wgc_rect.top, owner_screen.bottom - th),
+                            std::min(wgc_rect.bottom - th, owner_screen.top));
+                        if (cl >= wgc_rect.left && ct >= wgc_rect.top &&
+                            cl + tw <= wgc_rect.right && ct + th <= wgc_rect.bottom) {
+                            des = {cl, ct, cl + tw, ct + th};
+                        }
                     }
                 }
-            }
-
-            if (copy_w == 0 || copy_h == 0) {
-                // Non-1:1 scaled window fallback: copy full content surface and let Composite() scale.
-                src_x = 0;
-                src_y = 0;
-                copy_w = std::min(full_w, kMaxCompositeEdge);
-                copy_h = std::min(full_h, kMaxCompositeEdge);
-                next_crop_screen = target.frame;
-                next_fast_exact = false;
-            }
-            if (copy_w == 0 || copy_h == 0) return false;
-
-            if (next_fast_exact) {
-                // Single-covering-window zero-composite fast path requires exact 1:1 bitmap pixel size
-                // matching `next_crop_screen` so WindowRefractedUnderlay samples with zero stretch.
-                if (!gpu_tex || !bitmap || tex_w != copy_w || tex_h != copy_h) {
-                    if (!AllocateGpuSurface(gpu, dc, copy_w, copy_h)) return false;
-                }
-            } else {
-                // Multi-window / scaled slot: grow-only allocation (shrunk via TrimOversizedBuffers).
-                if (!gpu_tex || !bitmap || copy_w > tex_w || copy_h > tex_h) {
-                    const UINT alloc_w = std::max(copy_w, tex_w);
-                    const UINT alloc_h = std::max(copy_h, tex_h);
-                    if (!AllocateGpuSurface(gpu, dc, alloc_w, alloc_h)) return false;
+                ClampAxis(des.left, des.right, owner_screen.left, wgc_rect.left, wgc_rect.right);
+                ClampAxis(des.top, des.bottom, owner_screen.top, wgc_rect.top, wgc_rect.bottom);
+                if (RectValid(des)) {
+                    sx = static_cast<UINT>(des.left - wgc_rect.left); sy = static_cast<UINT>(des.top - wgc_rect.top);
+                    cw = std::min(static_cast<UINT>(RectW(des)), fw - sx); ch = std::min(static_cast<UINT>(RectH(des)), fh - sy);
+                    next_crop = {wgc_rect.left + static_cast<LONG>(sx), wgc_rect.top + static_cast<LONG>(sy),
+                                 wgc_rect.left + static_cast<LONG>(sx + cw), wgc_rect.top + static_cast<LONG>(sy + ch)};
+                    next_fast = single_fast && RectContains(next_crop, owner_screen);
                 }
             }
+            if (!cw || !ch) return false;
+            const bool need_alloc = !gpu_tex || !bitmap || (next_fast ? (tex_w != cw || tex_h != ch) : (cw > tex_w || ch > tex_h));
+            if (need_alloc && !AllocateGpuSurface(gpu, dc, next_fast ? cw : std::max(cw, tex_w), next_fast ? ch : std::max(ch, tex_h))) return false;
 
-            D3D11_BOX box{src_x, src_y, 0, src_x + copy_w, src_y + copy_h, 1};
-            ComPtr<ID3D11DeviceContext> ctx;
-            gpu->GetImmediateContext(&ctx);
-            if (!ctx) return false;
-            ctx->CopySubresourceRegion(gpu_tex.Get(), 0, 0, 0, 0, input.Get(), 0, &box);
-            bmp_w = copy_w;
-            bmp_h = copy_h;
-            crop_screen = next_crop_screen;
-            fast_exact_size = next_fast_exact && (tex_w == copy_w && tex_h == copy_h);
-            has_frame = true;
-            copy_us = now_us;
+            CopySubbox(d3d_ctx, gpu_tex.Get(), input.Get(), sx, sy, cw, ch);
+            bmp_w = cw; bmp_h = ch; crop_screen = next_crop;
+            fast_exact_size = next_fast && tex_w == cw && tex_h == ch; has_frame = true; copy_us = now_us;
             return true;
-        } catch (...) {
-            CloseWgc();
-            wgc_failed = true;
-            retry_wgc_at = GetTickCount64() + 15000u;
-            return false;
-        }
+        } catch (...) { FailWgc(); return false; }
     }
 
-    // Shrinks oversized grow-only GPU texture when allocated area > 1.5x required area,
-    // preserving active frame pixels via GPU-to-GPU CopySubresourceRegion (zero flash!).
-    bool TrimIfOversized(ID3D11Device* gpu, ID2D1DeviceContext* dc, const RECT& owner_screen) noexcept {
-        if (!gpu || !dc || !gpu_tex || !bitmap || tex_w == 0 || tex_h == 0) return false;
-
-        UINT req_w = bmp_w;
-        UINT req_h = bmp_h;
-        RECT new_crop = crop_screen;
-        UINT copy_src_x = 0, copy_src_y = 0;
-
-        const bool is_1to1_crop =
-            (crop_screen.right > crop_screen.left && crop_screen.bottom > crop_screen.top &&
-             static_cast<UINT>(crop_screen.right - crop_screen.left) == bmp_w &&
-             static_cast<UINT>(crop_screen.bottom - crop_screen.top) == bmp_h);
-        if (is_1to1_crop) {
-            const RECT tight = InflateClamped(owner_screen, 32, crop_screen);
-            if (tight.right > tight.left && tight.bottom > tight.top) {
-                req_w = static_cast<UINT>(tight.right - tight.left);
-                req_h = static_cast<UINT>(tight.bottom - tight.top);
-                copy_src_x = static_cast<UINT>(tight.left - crop_screen.left);
-                copy_src_y = static_cast<UINT>(tight.top - crop_screen.top);
-                new_crop = tight;
+    bool TrimIfOversized(ID3D11Device* gpu, ID3D11DeviceContext* d3d_ctx, ID2D1DeviceContext* dc, const RECT& owner_screen) noexcept {
+        if (!gpu || !d3d_ctx || !dc || !gpu_tex || !bitmap || !tex_w || !tex_h) return false;
+        UINT rw = bmp_w, rh = bmp_h, sx = 0, sy = 0; RECT next_crop = crop_screen;
+        if (RectValid(crop_screen) && static_cast<UINT>(RectW(crop_screen)) == bmp_w && static_cast<UINT>(RectH(crop_screen)) == bmp_h) {
+            if (const RECT t = InflateClamped(owner_screen, 32, crop_screen); RectValid(t)) {
+                rw = static_cast<UINT>(RectW(t)); rh = static_cast<UINT>(RectH(t));
+                sx = static_cast<UINT>(t.left - crop_screen.left); sy = static_cast<UINT>(t.top - crop_screen.top); next_crop = t;
             }
         }
-        if (req_w == 0 || req_h == 0) return false;
-
-        const uint64_t alloc_area = static_cast<uint64_t>(tex_w) * tex_h;
-        const uint64_t req_area = static_cast<uint64_t>(req_w) * req_h;
-        if (alloc_area * 2u <= req_area * 3u) return false; // within 1.5x budget
-
-        ComPtr<ID3D11Texture2D> old_tex = gpu_tex;
-        const UINT old_bmp_w = bmp_w;
-        const UINT old_bmp_h = bmp_h;
-        if (!AllocateGpuSurface(gpu, dc, req_w, req_h)) {
-            return false;
-        }
-        if (has_frame && old_tex && copy_src_x + req_w <= old_bmp_w && copy_src_y + req_h <= old_bmp_h) {
-            ComPtr<ID3D11DeviceContext> ctx;
-            gpu->GetImmediateContext(&ctx);
-            if (ctx) {
-                D3D11_BOX box{copy_src_x, copy_src_y, 0, copy_src_x + req_w, copy_src_y + req_h, 1};
-                ctx->CopySubresourceRegion(gpu_tex.Get(), 0, 0, 0, 0, old_tex.Get(), 0, &box);
-                bmp_w = req_w;
-                bmp_h = req_h;
-                crop_screen = new_crop;
-                if (fast_exact_size) {
-                    fast_exact_size = (tex_w == bmp_w && tex_h == bmp_h);
-                }
-                return true;
-            }
-        }
-        has_frame = false;
-        bmp_w = bmp_h = 0;
-        fast_exact_size = false;
+        if (!rw || !rh || static_cast<uint64_t>(tex_w) * tex_h * 2u <= static_cast<uint64_t>(rw) * rh * 3u) return false;
+        ComPtr<ID3D11Texture2D> old = gpu_tex; const UINT ow = bmp_w, oh = bmp_h;
+        if (!AllocateGpuSurface(gpu, dc, rw, rh)) return false;
+        if (has_frame && old && sx + rw <= ow && sy + rh <= oh) {
+            CopySubbox(d3d_ctx, gpu_tex.Get(), old.Get(), sx, sy, rw, rh);
+            bmp_w = rw; bmp_h = rh; crop_screen = next_crop;
+            if (fast_exact_size) fast_exact_size = (tex_w == bmp_w && tex_h == bmp_h);
+        } else { has_frame = false; bmp_w = bmp_h = 0; fast_exact_size = false; }
         return true;
     }
-
 };
+
+struct SharedVideoUnderlay;
+VOID CALLBACK VideoWakeCallback(PTP_CALLBACK_INSTANCE, PVOID ctx, PTP_TIMER) noexcept;
+
+// Consumes live video wallpaper frames published by pulse_desktop_host via named DXGI shared texture
+// + lock-free DesktopVideoGlassMeta IPC. Copies only the window's clamped sub-region (grow-only)
+// inside non-blocking AcquireSync(0, 0), auto-disarms wake timer when idle, and falls back to poster.
+struct SharedVideoUnderlay {
+    pulse::ipc::DesktopVideoGlassReader reader;
+    std::shared_ptr<detail::UnderlayWakeTarget> wake_target;
+    ComPtr<ID3D11Texture2D> shared_tex, local_tex;
+    ComPtr<IDXGIKeyedMutex> shared_km;
+    ComPtr<ID2D1Bitmap1> local_bmp;
+    uint32_t opened_pid = 0, opened_epoch = 0, shared_w = 0, shared_h = 0, alloc_w = 0, alloc_h = 0, fill_mode = 0;
+    uint32_t checked_pid = 0, failed_pid = 0, failed_epoch = 0;
+    uint64_t last_copied_frame_id = 0;
+    int64_t last_copy_us = 0;
+    ULONGLONG last_heartbeat_ms = 0, last_open_attempt_ms = 0, last_pid_check_ms = 0, failed_retry_ms = 0;
+    RECT crop_screen{};
+    bool producer_alive_cached = false, has_frame = false;
+
+    std::mutex timer_mtx;
+    PTP_TIMER wake_timer = nullptr;
+    std::atomic<bool> timer_alive{true}, timer_armed{false}, wake_posted{false}, has_frame_atomic{false};
+    std::atomic<uint64_t> watched_frame_id{0};
+    std::atomic<uint32_t> idle_ticks{0};
+    std::atomic<unsigned> target_fps{60};
+    std::atomic<HWND> wake_owner{nullptr};
+    std::atomic<UINT> wake_msg{0};
+
+    ~SharedVideoUnderlay() { Release(); }
+    bool Drawable() const noexcept { return has_frame && local_bmp != nullptr && RectValid(crop_screen); }
+    ID2D1Bitmap1* Bitmap() const noexcept { return local_bmp.Get(); }
+    uint32_t FillMode() const noexcept { return fill_mode; }
+    bool GetScreenRect(RECT& out) const noexcept { if (!Drawable()) return false; out = crop_screen; return true; }
+
+    void DisarmTimer() noexcept {
+        std::lock_guard lk(timer_mtx);
+        if (wake_timer && timer_armed.exchange(false, std::memory_order_acq_rel))
+            SetThreadpoolTimer(wake_timer, nullptr, 0, 0);
+    }
+    void ShutdownTimer() noexcept {
+        timer_alive.store(false, std::memory_order_release);
+        timer_armed.store(false, std::memory_order_release);
+        CloseThreadpoolTimerSync(timer_mtx, wake_timer);
+    }
+    bool SignalWake(HWND owner, UINT msg) const noexcept {
+        return wake_target ? wake_target->Signal(owner, msg)
+                           : (owner && msg && PostMessageW(owner, msg, 0, 0) != FALSE);
+    }
+    void ArmTimer(HWND owner, UINT msg, unsigned fps) noexcept {
+        const bool has_wake = (wake_target && wake_target->HasEvent());
+        if (!reader.IsOpen() || (!has_wake && (!owner || !msg))) return;
+        fps = detail::UnderlayPacingGate::NormalizeRate(fps);
+        const unsigned prev_fps = target_fps.exchange(fps, std::memory_order_relaxed);
+        const DWORD period_ms = std::clamp<DWORD>(static_cast<DWORD>(1000u / fps), 6u, 33u);
+        std::lock_guard lk(timer_mtx);
+        timer_alive.store(true, std::memory_order_release);
+        if (wake_owner.load(std::memory_order_relaxed) == owner && wake_msg.load(std::memory_order_relaxed) == msg &&
+            prev_fps == fps && wake_timer && timer_armed.load(std::memory_order_acquire)) return;
+        wake_owner.store(owner, std::memory_order_release);
+        wake_msg.store(msg, std::memory_order_release);
+        idle_ticks.store(0u, std::memory_order_relaxed);
+        if (!wake_timer) wake_timer = CreateThreadpoolTimer(VideoWakeCallback, this, nullptr);
+        if (!wake_timer) return;
+        FILETIME ft = MakeRelativeDueTime(static_cast<int64_t>(period_ms) * 10000LL);
+        timer_armed.store(true, std::memory_order_release);
+        SetThreadpoolTimer(wake_timer, &ft, period_ms, 1u);
+    }
+    void ReleaseTexture() noexcept {
+        DisarmTimer();
+        shared_km.Reset(); shared_tex.Reset(); local_tex.Reset(); local_bmp.Reset();
+        opened_pid = opened_epoch = shared_w = shared_h = alloc_w = alloc_h = fill_mode = 0;
+        last_copied_frame_id = 0; last_copy_us = 0; crop_screen = {};
+        has_frame = false; has_frame_atomic.store(false, std::memory_order_release);
+        watched_frame_id.store(0u, std::memory_order_release);
+        wake_posted.store(false, std::memory_order_release);
+    }
+    void Release() noexcept {
+        ShutdownTimer();
+        ReleaseTexture();
+        reader.Close();
+        checked_pid = failed_pid = failed_epoch = 0;
+        last_heartbeat_ms = last_open_attempt_ms = last_pid_check_ms = failed_retry_ms = 0;
+        producer_alive_cached = false;
+    }
+    void StampHeartbeatIfDue(ULONGLONG now, bool force = false) noexcept {
+        if (reader.IsOpen() && (force || !last_heartbeat_ms || now - last_heartbeat_ms >= 500u)) {
+            reader.StampHeartbeat(now); last_heartbeat_ms = now;
+        }
+    }
+    bool CheckProducerAlive(uint32_t pid, ULONGLONG now) noexcept {
+        if (!pid) return false;
+        if (pid != checked_pid || !last_pid_check_ms || now - last_pid_check_ms >= 1000u) {
+            checked_pid = pid; last_pid_check_ms = now;
+            producer_alive_cached = pulse::ipc::IsDesktopVideoGlassProducerAlive(pid);
+        }
+        return producer_alive_cached;
+    }
+    enum class ReadStatus { NoReader, JustOpened, Invalid, Valid };
+    ReadStatus EnsureReaderAndRead(const LUID& adapter_luid, ULONGLONG now, pulse::ipc::DesktopVideoGlassSnapshot& snap) noexcept {
+        if (!reader.IsOpen()) {
+            if (last_open_attempt_ms && now - last_open_attempt_ms < 1000u) return ReadStatus::NoReader;
+            last_open_attempt_ms = now;
+            const std::wstring mname = VideoGlassMetaName();
+            if (!reader.Open(mname.c_str())) return ReadStatus::NoReader;
+            StampHeartbeatIfDue(now, true);
+            if (!reader.Read(snap) || !pulse::ipc::IsDesktopVideoGlassSnapshotValid(snap, adapter_luid) ||
+                !CheckProducerAlive(snap.producer_pid, now)) return ReadStatus::JustOpened;
+            return ReadStatus::Valid;
+        }
+        StampHeartbeatIfDue(now);
+        if (!reader.Read(snap) || !pulse::ipc::IsDesktopVideoGlassSnapshotValid(snap, adapter_luid) ||
+            !CheckProducerAlive(snap.producer_pid, now)) return ReadStatus::Invalid;
+        return ReadStatus::Valid;
+    }
+    bool OpenSharedTexture(ID3D11Device* gpu, uint32_t pid, uint32_t epoch) noexcept {
+        ReleaseTexture();
+        if (!gpu || !pid || !epoch) return false;
+        ComPtr<ID3D11Device1> dev1;
+        if (FAILED(gpu->QueryInterface(IID_PPV_ARGS(&dev1))) || !dev1) return false;
+        wchar_t name[160]{};
+        const std::wstring prefix = VideoGlassTexPrefix();
+        pulse::ipc::FormatDesktopVideoGlassTexName(pid, epoch, name, std::size(name), prefix.c_str());
+        ComPtr<ID3D11Texture2D> sh;
+        HRESULT hr = dev1->OpenSharedResourceByName(name, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, IID_PPV_ARGS(&sh));
+        if (FAILED(hr) || !sh) hr = dev1->OpenSharedResourceByName(name, DXGI_SHARED_RESOURCE_READ, IID_PPV_ARGS(&sh));
+        if (FAILED(hr) || !sh) return false;
+        ComPtr<IDXGIKeyedMutex> km;
+        if (FAILED(sh.As(&km)) || !km) return false;
+        D3D11_TEXTURE2D_DESC sd{}; sh->GetDesc(&sd);
+        if (sd.Format != DXGI_FORMAT_B8G8R8A8_UNORM || !sd.Width || !sd.Height ||
+            sd.Width > pulse::ipc::kDesktopVideoGlassMaxDim || sd.Height > pulse::ipc::kDesktopVideoGlassMaxDim) return false;
+        shared_tex = std::move(sh); shared_km = std::move(km);
+        opened_pid = pid; opened_epoch = epoch; shared_w = sd.Width; shared_h = sd.Height;
+        failed_pid = failed_epoch = 0; failed_retry_ms = 0;
+        return true;
+    }
+    bool PollChanged(const LUID* adapter_luid) noexcept {
+        if (!adapter_luid || !IsDesktopSurfaceVisible()) return reader.IsOpen() || has_frame;
+        const ULONGLONG now = GetTickCount64();
+        pulse::ipc::DesktopVideoGlassSnapshot snap{};
+        const ReadStatus st = EnsureReaderAndRead(*adapter_luid, now, snap);
+        if (st == ReadStatus::NoReader) return false;
+        if (st == ReadStatus::JustOpened) return true;
+        if (st == ReadStatus::Invalid) return has_frame;
+        if (!has_frame) return !(snap.producer_pid == failed_pid && snap.texture_epoch == failed_epoch && now < failed_retry_ms);
+        return snap.producer_pid != opened_pid || snap.texture_epoch != opened_epoch ||
+               snap.fill_mode != fill_mode || snap.frame_id != last_copied_frame_id;
+    }
+    bool Update(ID3D11Device* gpu, ID3D11DeviceContext* d3d_ctx, ID2D1DeviceContext* dc,
+                const LUID* adapter_luid, HWND owner, const RECT& owner_screen, UINT msg, unsigned fps) noexcept {
+        wake_posted.store(false, std::memory_order_release);
+        if (!gpu || !d3d_ctx || !dc || !adapter_luid || !IsDesktopSurfaceVisible()) {
+            const bool had = has_frame; Release(); return had;
+        }
+        const ULONGLONG now = GetTickCount64();
+        pulse::ipc::DesktopVideoGlassSnapshot snap{};
+        const ReadStatus st = EnsureReaderAndRead(*adapter_luid, now, snap);
+        if (st == ReadStatus::NoReader) return false;
+        if (st != ReadStatus::Valid) { const bool had = has_frame; ReleaseTexture(); return had; }
+
+        if (!shared_tex || opened_pid != snap.producer_pid || opened_epoch != snap.texture_epoch) {
+            if (snap.producer_pid == failed_pid && snap.texture_epoch == failed_epoch && now < failed_retry_ms) return false;
+            if (!OpenSharedTexture(gpu, snap.producer_pid, snap.texture_epoch)) {
+                failed_pid = snap.producer_pid; failed_epoch = snap.texture_epoch; failed_retry_ms = now + 2000u;
+                return false;
+            }
+        }
+        const bool fill_changed = (fill_mode != snap.fill_mode);
+        bool changed = fill_changed;
+        fill_mode = snap.fill_mode;
+
+        MONITORINFO mi{sizeof(mi)};
+        if (!GetMonitorInfoW(ResolveMonitor(owner, owner_screen), &mi)) return false;
+        const auto plan = detail::ComputeVideoSubregion(
+            shared_w, shared_h, mi.rcMonitor, fill_mode, owner_screen, alloc_w, alloc_h, kVideoCropMarginPx, kMaxCompositeEdge);
+        if (!plan.valid) return false;
+
+        const bool region_miss = !has_frame || fill_changed || plan.need_alloc ||
+                                 (RectValid(plan.clipped_owner) && !RectContains(crop_screen, plan.clipped_owner));
+        const bool frame_new = snap.frame_id != last_copied_frame_id;
+        const int64_t now_us = QpcNowUs();
+        const int64_t iv = detail::UnderlayPacingGate::IntervalUs(fps);
+        const int64_t min_us = iv - (iv / 7 < 2000 ? iv / 7 : 2000);
+        const bool paced_ok = region_miss || last_copy_us == 0 || now_us < last_copy_us || (now_us - last_copy_us) >= min_us;
+
+        if ((frame_new || region_miss) && paced_ok) {
+            if (plan.need_alloc || !local_tex || !local_bmp) {
+                if (!CreateBgraGpuSurface(gpu, dc, plan.cw, plan.ch, D2D1_ALPHA_MODE_IGNORE, local_tex, local_bmp)) {
+                    alloc_w = alloc_h = 0; has_frame = false; has_frame_atomic.store(false, std::memory_order_release);
+                    return false;
+                }
+                alloc_w = plan.cw; alloc_h = plan.ch;
+            }
+            const HRESULT acq = shared_km->AcquireSync(0, 0);
+            if (acq == S_OK) {
+                CopySubbox(d3d_ctx, local_tex.Get(), shared_tex.Get(), plan.sx, plan.sy, plan.cw, plan.ch);
+                shared_km->ReleaseSync(0);
+                crop_screen = plan.screen_rect;
+                last_copied_frame_id = snap.frame_id;
+                watched_frame_id.store(snap.frame_id, std::memory_order_release);
+                last_copy_us = now_us;
+                has_frame = true;
+                has_frame_atomic.store(true, std::memory_order_release);
+                idle_ticks.store(0u, std::memory_order_relaxed);
+                changed = true;
+            } else if (acq == WAIT_ABANDONED) {
+                const bool had = has_frame; ReleaseTexture();
+                failed_pid = snap.producer_pid; failed_epoch = snap.texture_epoch; failed_retry_ms = now + 2000u;
+                return had;
+            }
+        }
+        if (changed || !has_frame || timer_armed.load(std::memory_order_acquire)) ArmTimer(owner, msg, fps);
+        return changed;
+    }
+    bool TrimIfOversized(ID3D11Device* gpu, ID3D11DeviceContext* d3d_ctx, ID2D1DeviceContext* dc,
+                         HWND owner, const RECT& owner_screen) noexcept {
+        if (!shared_tex || !local_tex || !alloc_w || !alloc_h) return false;
+        MONITORINFO mi{sizeof(mi)};
+        if (!GetMonitorInfoW(ResolveMonitor(owner, owner_screen), &mi)) return false;
+        const auto tight = detail::ComputeVideoSubregion(
+            shared_w, shared_h, mi.rcMonitor, fill_mode, owner_screen, 0u, 0u, kVideoCropMarginPx, kMaxCompositeEdge);
+        if (!tight.valid || static_cast<uint64_t>(alloc_w) * alloc_h * 2u <= static_cast<uint64_t>(tight.cw) * tight.ch * 3u)
+            return false;
+        if (!CreateBgraGpuSurface(gpu, dc, tight.cw, tight.ch, D2D1_ALPHA_MODE_IGNORE, local_tex, local_bmp)) {
+            alloc_w = alloc_h = 0; has_frame = false; has_frame_atomic.store(false, std::memory_order_release);
+            return true;
+        }
+        alloc_w = tight.cw; alloc_h = tight.ch;
+        if (shared_km && shared_km->AcquireSync(0, 0) == S_OK) {
+            CopySubbox(d3d_ctx, local_tex.Get(), shared_tex.Get(), tight.sx, tight.sy, tight.cw, tight.ch);
+            shared_km->ReleaseSync(0);
+            crop_screen = tight.screen_rect;
+            has_frame = true; has_frame_atomic.store(true, std::memory_order_release);
+        } else {
+            crop_screen = {};
+            has_frame = false; has_frame_atomic.store(false, std::memory_order_release);
+        }
+        return true;
+    }
+};
+
+VOID CALLBACK VideoWakeCallback(PTP_CALLBACK_INSTANCE, PVOID ctx, PTP_TIMER) noexcept {
+    auto* v = static_cast<SharedVideoUnderlay*>(ctx);
+    if (!v || !v->timer_alive.load(std::memory_order_acquire) || !v->reader.IsOpen()) return;
+    const HWND owner = v->wake_owner.load(std::memory_order_acquire);
+    const UINT msg = v->wake_msg.load(std::memory_order_acquire);
+    if (!v->reader.IsActive()) {
+        if (v->has_frame_atomic.load(std::memory_order_acquire) && !v->wake_posted.exchange(true, std::memory_order_acq_rel)) {
+            if (!v->SignalWake(owner, msg)) v->wake_posted.store(false, std::memory_order_release);
+        }
+        v->DisarmTimer();
+        return;
+    }
+    const uint64_t fid = v->reader.PeekFrameId();
+    if (!v->has_frame_atomic.load(std::memory_order_acquire) || fid != v->watched_frame_id.load(std::memory_order_acquire)) {
+        v->idle_ticks.store(0u, std::memory_order_relaxed);
+        if (!v->wake_posted.exchange(true, std::memory_order_acq_rel)) {
+            if (!v->SignalWake(owner, msg)) v->wake_posted.store(false, std::memory_order_release);
+        }
+        return;
+    }
+    const unsigned fps = detail::UnderlayPacingGate::NormalizeRate(v->target_fps.load(std::memory_order_relaxed));
+    const uint32_t idle_limit = std::max<uint32_t>(12u, (fps * 3u) / 5u);
+    if (v->idle_ticks.fetch_add(1u, std::memory_order_relaxed) + 1u >= idle_limit) v->DisarmTimer();
+}
 
 } // namespace
 
 struct WindowUnderlaySource::Impl {
-    ComPtr<ID3D11Device> gpu;
-    ComPtr<ID2D1DeviceContext> caller_dc;
-    ComPtr<ID2D1DeviceContext> comp_dc;
-    ComPtr<ID2D1Bitmap1> composite_bmp;
-    UINT comp_w = 0, comp_h = 0;
+    ComPtr<ID3D11Device> gpu; ComPtr<ID3D11DeviceContext> d3d_ctx;
+    dx::Direct3D11::IDirect3DDevice winrt_d3d{nullptr};
+    ComPtr<ID2D1DeviceContext> caller_dc, comp_dc; ComPtr<ID2D1Bitmap1> composite_bmp;
+    UINT comp_w = 0, comp_h = 0; ID2D1Bitmap1* active_output_bmp = nullptr;
+    RECT active_output_screen{}, last_owner_screen{}; uint64_t frame_generation = 0;
+    std::array<std::unique_ptr<CaptureSlot>, kMaxUnderlayWindows> slots{}; size_t slot_count = 0;
+    TargetList last_targets{}; ULONGLONG last_scan_tick = 0;
+    bool targets_dirty = true, all_opaque_covered = false, uncapturable = false, paused_by_occlusion = false, valid = false;
+    unsigned occluded_poll_strikes = 0, last_fps = 60; HWND last_owner{}; UINT last_msg{};
+    UnderlaySelfPolicy last_self_policy = UnderlaySelfPolicy::Block;
+    HMONITOR last_monitor = nullptr;
 
-    // Active output bitmap (either zero-composite single-window slot bitmap or composite_bmp)
-    ID2D1Bitmap1* active_output_bmp = nullptr;
-    RECT active_output_screen{};
-    uint64_t frame_generation = 0;
+    WallpaperKey wallpaper_key{}; ComPtr<ID2D1Bitmap1> wallpaper_bmp;
+    std::shared_ptr<AsyncWallpaperJob> wallpaper_job;
+    ULONGLONG wallpaper_checked_tick = 0; bool wallpaper_dirty = false, wallpaper_failed = false;
+    LUID adapter_luid{}; bool has_adapter_luid = false;
+    std::shared_ptr<detail::UnderlayWakeTarget> wake_target;
+    SharedVideoUnderlay shared_video;
 
-    // Active underlying window capture slots (up to kMaxUnderlayWindows)
-    std::vector<std::unique_ptr<CaptureSlot>> slots;
-    std::vector<UnderlayTarget> last_targets;
-    RECT last_owner_screen{};
-    ULONGLONG last_scan_tick = 0;
-    bool targets_dirty = true;
-    bool all_opaque_covered = false;
-    bool paused_by_occlusion = false;
-    unsigned occluded_poll_strikes = 0;
-    HWND last_owner{};
-    UINT last_msg{};
-    unsigned last_fps = 60;
-    bool valid = false;
+    ~Impl() { shared_video.Release(); ReleaseWallpaper(); ClearSlots(); }
+    void ReleaseSharedVideo() noexcept {
+        if (active_output_bmp && active_output_bmp == shared_video.Bitmap()) active_output_bmp = nullptr;
+        shared_video.Release();
+    }
+    std::span<std::unique_ptr<CaptureSlot>> ActiveSlots() noexcept { return {slots.data(), slot_count}; }
+    void ClearSlots() noexcept { for (auto& s : ActiveSlots()) s.reset(); slot_count = 0; }
+    void DropComposite() noexcept { composite_bmp.Reset(); comp_w = comp_h = 0; }
 
-    // Internal 16x16 luma grid for legacy LightInk() callers
-    WindowGlassLumaGrid legacy_grid;
-    ComPtr<ID2D1Bitmap1> legacy_grid_rt;
-    ComPtr<ID2D1Bitmap1> legacy_grid_cpu;
-    ULONGLONG legacy_grid_tick = 0;
+    void ReleaseWallpaper() noexcept {
+        if (wallpaper_job) { wallpaper_job->cancelled.store(true, std::memory_order_release); wallpaper_job.reset(); }
+        if (active_output_bmp && active_output_bmp == wallpaper_bmp.Get()) active_output_bmp = nullptr;
+        wallpaper_bmp.Reset(); wallpaper_key = {}; wallpaper_checked_tick = 0; wallpaper_dirty = wallpaper_failed = false;
+    }
 
-    bool EnsureCompositeTarget(UINT w, UINT h) noexcept {
-        if (!comp_dc || w == 0 || h == 0 || w > kMaxCompositeEdge || h > kMaxCompositeEdge) {
-            return false;
+    bool UploadWallpaper(const std::vector<uint8_t>& px, UINT w, UINT h) noexcept {
+        const auto bp = BgraProps(D2D1_BITMAP_OPTIONS_NONE, D2D1_ALPHA_MODE_PREMULTIPLIED);
+        ComPtr<ID2D1Bitmap1> bmp;
+        if (!comp_dc || px.empty() || !w || !h || FAILED(comp_dc->CreateBitmap(D2D1::SizeU(w, h), px.data(), w * 4u, &bp, &bmp)) || !bmp) {
+            wallpaper_failed = true; return false;
         }
-        if (composite_bmp && comp_w == w && comp_h == h) return true;
-        composite_bmp.Reset();
-        const auto props = D2D1::BitmapProperties1(
-            D2D1_BITMAP_OPTIONS_TARGET,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-            96.0f, 96.0f);
-        if (FAILED(comp_dc->CreateBitmap(D2D1::SizeU(w, h), nullptr, 0, &props, &composite_bmp)) || !composite_bmp) {
-            comp_w = comp_h = 0;
-            return false;
-        }
-        comp_w = w;
-        comp_h = h;
+        wallpaper_bmp = std::move(bmp); wallpaper_dirty = true; wallpaper_failed = false;
         return true;
     }
 
-    void SyncSlots(const std::vector<UnderlayTarget>& targets,
-                   const RECT& owner_screen,
-                   bool moved_or_resized,
-                   HWND owner,
-                   UINT msg,
-                   unsigned fps) noexcept {
-        std::vector<std::unique_ptr<CaptureSlot>> next;
-        next.reserve(targets.size());
-        for (const auto& t : targets) {
-            std::unique_ptr<CaptureSlot> found;
-            for (auto& existing : slots) {
-                if (existing && existing->target.SameIdentity(t)) {
-                    found = std::move(existing);
-                    break;
-                }
+    void RefreshWallpaper(HWND owner, const RECT& owner_screen, UINT msg, bool force) noexcept {
+        if (wallpaper_job) {
+            if (wallpaper_job->ready.exchange(false, std::memory_order_acq_rel)) {
+                std::vector<uint8_t> px; UINT w = 0, h = 0; WallpaperKey dk;
+                { std::lock_guard lk(wallpaper_job->mtx); px = std::move(wallpaper_job->pixels); w = wallpaper_job->width; h = wallpaper_job->height; dk = wallpaper_job->key; }
+                wallpaper_job.reset();
+                if (dk == wallpaper_key) UploadWallpaper(px, w, h);
+            } else if (wallpaper_job->failed.exchange(false, std::memory_order_acq_rel)) {
+                wallpaper_job.reset(); wallpaper_failed = true;
             }
-            if (!found) {
-                found = std::make_unique<CaptureSlot>();
-                found->target = t;
-            } else {
-                const bool target_moved = !EqualRect(&found->target.frame, &t.frame);
-                found->target = t;
-                if (found->wgc_mode && found->signal) {
-                    if (found->signal->gate.fps.load(std::memory_order_relaxed) != fps) {
-                        found->SetRate(fps);
-                    }
-                    if (moved_or_resized || target_moved) {
-                        found->signal->UpdateWatchGeometry(t.frame, owner_screen, /*mark_dirty=*/true);
-                    }
-                }
-            }
-            next.push_back(std::move(found));
         }
-        slots = std::move(next);
-
-        // Stagger WGC session creation: start at most 1 new WGC session per WM_PAINT
-        // (topmost underlying window first, i.e. back of vector), posting a follow-up frame
-        // message if additional slots still need initialization. Keeps every WM_PAINT < 16ms!
-        int started_this_frame = 0;
-        bool more_pending = false;
         const ULONGLONG now = GetTickCount64();
-        for (auto it = slots.rbegin(); it != slots.rend(); ++it) {
-            auto& slot = *it;
-            if (!slot || slot->wgc_mode) continue;
-            const bool need_start = !slot->wgc_attempted || (slot->wgc_failed && now >= slot->retry_wgc_at);
-            if (!need_start) continue;
-            if (started_this_frame >= 1) {
-                more_pending = true;
-                break;
-            }
-            ++started_this_frame;
-            slot->StartWgc(gpu.Get(), owner, msg, fps, owner_screen);
+        if (!force && wallpaper_checked_tick && now - wallpaper_checked_tick < 3000u) return;
+        wallpaper_checked_tick = now;
+
+        const WallpaperKey cur = QueryWallpaperKey();
+        if (cur == wallpaper_key && (cur.path.empty() || wallpaper_bmp || wallpaper_job || wallpaper_failed)) return;
+
+        ReleaseWallpaper(); wallpaper_checked_tick = now; wallpaper_key = cur; wallpaper_dirty = true;
+        if (cur.path.empty()) return;
+
+        UINT mw = 3840u, mh = 2160u; MONITORINFO mi{sizeof(mi)};
+        if (GetMonitorInfoW(ResolveMonitor(owner, owner_screen), &mi)) {
+            mw = static_cast<UINT>(std::max(640L, RectW(mi.rcMonitor))); mh = static_cast<UINT>(std::max(480L, RectH(mi.rcMonitor)));
         }
-        if (more_pending && owner && msg) {
-            PostMessageW(owner, msg, 0, 0);
+        if (cur.test_override) {
+            std::vector<uint8_t> px; UINT w = 0, h = 0;
+            if (!DecodeWallpaperPixels(cur.path, mw, mh, px, w, h) || !UploadWallpaper(px, w, h)) wallpaper_failed = true;
+            return;
+        }
+        auto job = std::make_shared<AsyncWallpaperJob>();
+        job->key = cur; job->mon_w = mw; job->mon_h = mh; job->owner = owner; job->msg = msg; job->wake = wake_target;
+        wallpaper_job = job;
+        auto* raw = new (std::nothrow) std::shared_ptr<AsyncWallpaperJob>(job);
+        if (!raw || !TrySubmitThreadpoolCallback(WallpaperDecodeCallback, raw, nullptr)) { delete raw; wallpaper_job.reset(); wallpaper_failed = true; }
+    }
+
+    bool EnsureWinRtDevice() noexcept {
+        if (winrt_d3d) return true;
+        if (!gpu) return false;
+        try {
+            ComPtr<ID3D11Multithread> mt;
+            if (SUCCEEDED(gpu->QueryInterface(IID_PPV_ARGS(&mt))) && mt) mt->SetMultithreadProtected(TRUE);
+            ComPtr<IDXGIDevice> dxgi; winrt::check_hresult(gpu->QueryInterface(IID_PPV_ARGS(&dxgi)));
+            winrt::com_ptr<::IInspectable> insp;
+            winrt::check_hresult(CreateDirect3D11DeviceFromDXGIDevice(dxgi.Get(), insp.put()));
+            winrt_d3d = insp.as<dx::Direct3D11::IDirect3DDevice>();
+            return winrt_d3d != nullptr;
+        } catch (...) { winrt_d3d = nullptr; return false; }
+    }
+
+    void StartPendingWgc(const RECT& owner_screen, HWND owner, UINT msg, unsigned fps) noexcept {
+        // Off-UI-thread dedicated glass worker (wake_target->HasEvent()) batches pending WGC
+        // slots within a 25 ms per-call budget so heavy multi-window cold starts never blow
+        // past Frame 1's sync budget while 1-2 light windows still start in a single pass;
+        // UI-thread callers keep strict 1-at-a-time throttling.
+        const bool batch_all = (wake_target && wake_target->HasEvent());
+        bool started = false, more = false; const ULONGLONG now = GetTickCount64();
+        for (size_t i = slot_count; i-- > 0;) {
+            auto& s = slots[i];
+            if (!s || s->Active() || (s->wgc_attempted && (!s->wgc_failed || now < s->retry_wgc_at))) continue;
+            if (started && (!batch_all || (GetTickCount64() - now) >= 25u)) { more = true; break; }
+            started = true;
+            if (EnsureWinRtDevice()) s->StartWgc(gpu.Get(), winrt_d3d, owner, msg, fps, owner_screen, wake_target); else s->FailWgc();
+        }
+        if (more) {
+            if (wake_target) wake_target->Signal(owner, msg);
+            else if (owner && msg) PostMessageW(owner, msg, 0, 0);
         }
     }
 
-    bool Composite(const RECT& owner_screen) noexcept {
-        const UINT cw = static_cast<UINT>(owner_screen.right - owner_screen.left);
-        const UINT ch = static_cast<UINT>(owner_screen.bottom - owner_screen.top);
-        if (!EnsureCompositeTarget(cw, ch)) return false;
-
-        comp_dc->SetTarget(composite_bmp.Get());
-        comp_dc->SetDpi(96.0f, 96.0f);
-        comp_dc->SetTransform(D2D1::Matrix3x2F::Identity());
-        comp_dc->BeginDraw();
-
-        comp_dc->Clear(D2D1::ColorF(0, 0.0f));
-        for (const auto& slot : slots) {
-            if (!slot || !slot->has_frame || !slot->bitmap || slot->bmp_w == 0 || slot->bmp_h == 0) {
-                continue;
+    void SyncSlots(const TargetList& targets, const RECT& owner_screen, bool moved, HWND owner, UINT msg, unsigned fps) noexcept {
+        std::array<std::unique_ptr<CaptureSlot>, kMaxUnderlayWindows> next{}; size_t n = 0;
+        for (size_t ti = 0; ti < targets.count; ++ti) {
+            const auto& t = targets.items[ti]; std::unique_ptr<CaptureSlot> slot;
+            for (auto& old : ActiveSlots()) if (old && old->target.SameId(t)) { slot = std::move(old); break; }
+            if (!slot) { slot = std::make_unique<CaptureSlot>(); slot->target = t; }
+            else {
+                const bool t_moved = !EqualRect(&slot->target.frame, &t.frame);
+                slot->target = t;
+                if (slot->Active()) {
+                    if (slot->wgc->signal->gate.fps.load(std::memory_order_relaxed) != fps) slot->SetRate(fps);
+                    if (moved || t_moved) slot->wgc->signal->UpdateWatchGeometry(t.frame, owner_screen, true);
+                }
             }
-            const RECT& f = (slot->crop_screen.right > slot->crop_screen.left &&
-                             slot->crop_screen.bottom > slot->crop_screen.top)
-                ? slot->crop_screen
-                : slot->target.frame;
-            const D2D1_RECT_F dst = D2D1::RectF(
-                static_cast<float>(f.left - owner_screen.left),
-                static_cast<float>(f.top - owner_screen.top),
-                static_cast<float>(f.right - owner_screen.left),
-                static_cast<float>(f.bottom - owner_screen.top));
-            const D2D1_RECT_F src = D2D1::RectF(
-                0.0f, 0.0f,
-                static_cast<float>(slot->bmp_w),
-                static_cast<float>(slot->bmp_h));
-            comp_dc->DrawBitmap(slot->bitmap.Get(), dst, 1.0f,
-                                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &src);
+            next[n++] = std::move(slot);
         }
+        ClearSlots(); slots = std::move(next); slot_count = n;
+        StartPendingWgc(owner_screen, owner, msg, fps);
+    }
 
-        const HRESULT hr = comp_dc->EndDraw();
-        comp_dc->SetTarget(nullptr);
+    bool Composite(HWND owner, const RECT& owner_screen, ID2D1Bitmap1* bg_bmp, uint32_t bg_fill, bool bg_is_video,
+                   const RECT* bg_screen_override, RECT& out_comp_screen) noexcept {
+        const UINT cw = static_cast<UINT>(RectW(owner_screen)), ch = static_cast<UINT>(RectH(owner_screen));
+        if (!comp_dc || !cw || !ch || cw > kMaxCompositeEdge || ch > kMaxCompositeEdge) return false;
+        // Grow-only composite backing (clamped within monitor right/bottom slack) avoids per-pixel reallocation on WM_SIZING.
+        UINT max_slack_x = 0, max_slack_y = 0;
+        MONITORINFO mi{sizeof(mi)};
+        if (GetMonitorInfoW(ResolveMonitor(owner, owner_screen), &mi)) {
+            max_slack_x = static_cast<UINT>(std::clamp<LONG>(mi.rcMonitor.right - owner_screen.right, 0L, 128L));
+            max_slack_y = static_cast<UINT>(std::clamp<LONG>(mi.rcMonitor.bottom - owner_screen.bottom, 0L, 128L));
+        }
+        const bool oversized = composite_bmp && (comp_w > cw + max_slack_x || comp_h > ch + max_slack_y ||
+                               static_cast<uint64_t>(comp_w) * comp_h > static_cast<uint64_t>(cw) * ch * 2u);
+        if (!composite_bmp || cw > comp_w || ch > comp_h || oversized) {
+            DropComposite();
+            const UINT nw = std::min(kMaxCompositeEdge, cw + max_slack_x);
+            const UINT nh = std::min(kMaxCompositeEdge, ch + max_slack_y);
+            const auto bp = BgraProps(D2D1_BITMAP_OPTIONS_TARGET, D2D1_ALPHA_MODE_PREMULTIPLIED);
+            if (FAILED(comp_dc->CreateBitmap(D2D1::SizeU(nw, nh), nullptr, 0, &bp, &composite_bmp)) || !composite_bmp) return false;
+            comp_w = nw; comp_h = nh;
+        }
+        out_comp_screen = {owner_screen.left, owner_screen.top,
+                           owner_screen.left + static_cast<LONG>(comp_w), owner_screen.top + static_cast<LONG>(comp_h)};
+        comp_dc->SetTarget(composite_bmp.Get()); comp_dc->SetDpi(96.f, 96.f); comp_dc->SetTransform(D2D1::Matrix3x2F::Identity());
+        comp_dc->BeginDraw();
+        if (!all_opaque_covered) {
+            if (bg_is_video) comp_dc->Clear(D2D1::ColorF(0.f, 0.f, 0.f, 1.f));
+            else {
+                const COLORREF bg = GetSysColor(COLOR_DESKTOP);
+                comp_dc->Clear(D2D1::ColorF(GetRValue(bg) / 255.f, GetGValue(bg) / 255.f, GetBValue(bg) / 255.f, 1.f));
+            }
+            RECT c{};
+            const bool have_c = bg_bmp && (bg_screen_override ? (c = *bg_screen_override, RectValid(c))
+                                                              : ComputeWallpaperRect(owner, owner_screen, bg_bmp, bg_fill, c));
+            if (have_c) {
+                comp_dc->DrawBitmap(bg_bmp, {float(c.left - owner_screen.left), float(c.top - owner_screen.top),
+                    float(c.right - owner_screen.left), float(c.bottom - owner_screen.top)}, 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            }
+        } else comp_dc->Clear(D2D1::ColorF(0, 0.f));
+        for (const auto& s : ActiveSlots()) {
+            if (!s || !s->Drawable()) continue;
+            const RECT& f = RectValid(s->crop_screen) ? s->crop_screen : s->target.frame;
+            const D2D1_RECT_F dst{float(f.left - owner_screen.left), float(f.top - owner_screen.top), float(f.right - owner_screen.left), float(f.bottom - owner_screen.top)};
+            const D2D1_RECT_F src{0.f, 0.f, float(s->bmp_w), float(s->bmp_h)};
+            comp_dc->DrawBitmap(s->bitmap.Get(), dst, 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &src);
+        }
+        const HRESULT hr = comp_dc->EndDraw(); comp_dc->SetTarget(nullptr);
         return SUCCEEDED(hr);
     }
 
-    void UpdateLegacyGridIfNeeded() noexcept {
-        ID2D1Bitmap1* src_bmp = active_output_bmp ? active_output_bmp : composite_bmp.Get();
-        if (!comp_dc || !src_bmp) return;
-        const ULONGLONG now = GetTickCount64();
-        if (legacy_grid.Valid() && (now - legacy_grid_tick) < 120u) return;
-
-        constexpr UINT kSide = static_cast<UINT>(WindowGlassLumaGrid::kGridSide);
-        if (!legacy_grid_rt) {
-            const auto bp = D2D1::BitmapProperties1(
-                D2D1_BITMAP_OPTIONS_TARGET,
-                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-                96.0f, 96.0f);
-            if (FAILED(comp_dc->CreateBitmap(D2D1::SizeU(kSide, kSide), nullptr, 0, &bp, &legacy_grid_rt))) return;
-        }
-        if (!legacy_grid_cpu) {
-            const auto cp = D2D1::BitmapProperties1(
-                D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-                96.0f, 96.0f);
-            if (FAILED(comp_dc->CreateBitmap(D2D1::SizeU(kSide, kSide), nullptr, 0, &cp, &legacy_grid_cpu))) return;
-        }
-
-        comp_dc->SetTarget(legacy_grid_rt.Get());
-        comp_dc->SetDpi(96.0f, 96.0f);
-        comp_dc->SetTransform(D2D1::Matrix3x2F::Identity());
-        comp_dc->BeginDraw();
-        comp_dc->DrawBitmap(
-            src_bmp,
-            D2D1::RectF(0.0f, 0.0f, static_cast<float>(kSide), static_cast<float>(kSide)),
-            1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-        const HRESULT hr = comp_dc->EndDraw();
-        comp_dc->SetTarget(nullptr);
-        if (FAILED(hr)) return;
-
-        if (SUCCEEDED(legacy_grid_cpu->CopyFromBitmap(nullptr, legacy_grid_rt.Get(), nullptr))) {
-            D2D1_MAPPED_RECT map{};
-            if (SUCCEEDED(legacy_grid_cpu->Map(D2D1_MAP_OPTIONS_READ, &map))) {
-                legacy_grid.UpdateGridPbgra16x16(map.bits, map.pitch);
-                legacy_grid_cpu->Unmap();
-                legacy_grid_tick = now;
-            }
-        }
+    ID2D1Bitmap1* Publish(ID2D1Bitmap1* bmp, const RECT& out_rc, const RECT& owner_rc, bool bump, RECT& res) noexcept {
+        active_output_bmp = bmp; active_output_screen = out_rc; last_owner_screen = owner_rc; valid = true;
+        if (bump || frame_generation == 0) ++frame_generation;
+        res = out_rc; return bmp;
     }
 };
 
-WindowUnderlaySource::WindowUnderlaySource() = default;
-WindowUnderlaySource::~WindowUnderlaySource() = default;
-
-void WindowUnderlaySource::Reset() noexcept {
-    impl_.reset();
+bool BorderlessWindowCaptureSupported() noexcept {
+    static const bool kSupported = []() noexcept {
+        const unsigned build = os::TrueWindowsBuild();
+        if (build < 19043u) return false;
+        bool wgc_ok = false;
+        try { wgc_ok = wc::GraphicsCaptureSession::IsSupported(); } catch (...) {}
+        const bool border_ok = HasWinRtProp(L"Windows.Graphics.Capture.GraphicsCaptureSession", L"IsBorderRequired");
+        return BorderlessWgcEligible(build, wgc_ok, border_ok);
+    }();
+    return kSupported;
 }
 
-uint64_t WindowUnderlaySource::FrameGeneration() const noexcept {
-    return impl_ ? impl_->frame_generation : 0u;
+std::wstring ResolveDesktopWallpaperPath() noexcept {
+    if (auto poster = QueryVideoWallpaperPosterPath(); !poster.empty()) return poster;
+    try {
+        wchar_t buf[MAX_PATH * 2]{};
+        if (SystemParametersInfoW(SPI_GETDESKWALLPAPER, static_cast<UINT>(std::size(buf)), buf, 0) && buf[0]) {
+            return std::wstring(buf);
+        }
+    } catch (...) {}
+    return {};
+}
+
+WindowUnderlaySource::WindowUnderlaySource() = default;
+WindowUnderlaySource::~WindowUnderlaySource() = default;
+void WindowUnderlaySource::Reset() noexcept { impl_.reset(); }
+uint64_t WindowUnderlaySource::FrameGeneration() const noexcept { return impl_ ? impl_->frame_generation : 0u; }
+bool WindowUnderlaySource::WallpaperLoaded() const noexcept { return impl_ && (impl_->wallpaper_bmp != nullptr || impl_->shared_video.Drawable()); }
+
+void WindowUnderlaySource::SetWakeEvent(HANDLE event) noexcept {
+    try {
+        if (!event || event == INVALID_HANDLE_VALUE) {
+            if (wake_target_) wake_target_->Set(nullptr);
+            return;
+        }
+        if (!wake_target_) wake_target_ = std::make_shared<detail::UnderlayWakeTarget>();
+        wake_target_->Set(event);
+    } catch (...) {}
 }
 
 void WindowUnderlaySource::TrimOversizedBuffers() noexcept {
     if (!impl_) return;
     auto& p = *impl_;
-
-    // Release composite_bmp if not currently the active output (e.g. single-window fast path).
-    if (p.composite_bmp && p.active_output_bmp != p.composite_bmp.Get()) {
-        p.composite_bmp.Reset();
-        p.comp_w = p.comp_h = 0;
-    }
-
-    bool any_trimmed = false;
-    for (auto& slot : p.slots) {
-        if (!slot) continue;
-        const bool was_active = (p.active_output_bmp == slot->bitmap.Get());
-        if (slot->TrimIfOversized(p.gpu.Get(), p.comp_dc.Get(), p.last_owner_screen)) {
-            any_trimmed = true;
+    if (p.composite_bmp && p.active_output_bmp != p.composite_bmp.Get()) p.DropComposite();
+    bool trimmed = false;
+    {
+        ID2D1Bitmap1* prev_vid = p.shared_video.Bitmap();
+        const bool was_active = prev_vid && p.active_output_bmp == prev_vid;
+        if (p.shared_video.TrimIfOversized(p.gpu.Get(), p.d3d_ctx.Get(), p.comp_dc.Get(), p.last_owner, p.last_owner_screen)) {
+            trimmed = true;
             if (was_active) {
-                p.active_output_bmp = slot->has_frame ? slot->bitmap.Get() : nullptr;
-                p.active_output_screen = slot->crop_screen;
+                p.active_output_bmp = p.shared_video.Drawable() ? p.shared_video.Bitmap() : nullptr;
+                p.shared_video.GetScreenRect(p.active_output_screen);
             }
         }
     }
-    if (any_trimmed) {
-        ++p.frame_generation;
-    }
-
-    // Release idle legacy LightInk staging bitmaps if unused for > 5 seconds.
-    if (p.legacy_grid_rt || p.legacy_grid_cpu) {
-        const ULONGLONG now = GetTickCount64();
-        if (p.legacy_grid_tick == 0 || (now - p.legacy_grid_tick) > 5000u) {
-            p.legacy_grid_rt.Reset();
-            p.legacy_grid_cpu.Reset();
+    for (auto& s : p.ActiveSlots()) {
+        if (!s) continue;
+        const bool was_active = (p.active_output_bmp == s->bitmap.Get());
+        if (s->TrimIfOversized(p.gpu.Get(), p.d3d_ctx.Get(), p.comp_dc.Get(), p.last_owner_screen)) {
+            trimmed = true;
+            if (was_active) { p.active_output_bmp = s->has_frame ? s->bitmap.Get() : nullptr; p.active_output_screen = s->crop_screen; }
         }
     }
+    if (trimmed) ++p.frame_generation;
 }
 
-bool WindowUnderlaySource::LightInk(unsigned region, RECT screen, bool theme_dark, bool& mixed) noexcept {
-    mixed = false;
-    if (!impl_ || !impl_->valid) return theme_dark;
-    auto& p = *impl_;
-    p.UpdateLegacyGridIfNeeded();
-    if (!p.legacy_grid.Valid()) return theme_dark;
-
-    const RECT& ref_screen = (p.active_output_screen.right > p.active_output_screen.left &&
-                              p.active_output_screen.bottom > p.active_output_screen.top)
-        ? p.active_output_screen
-        : p.last_owner_screen;
-    const D2D1_RECT_F win_rc = D2D1::RectF(
-        static_cast<float>(ref_screen.left),
-        static_cast<float>(ref_screen.top),
-        static_cast<float>(ref_screen.right),
-        static_cast<float>(ref_screen.bottom));
-    const D2D1_RECT_F zone_rc = D2D1::RectF(
-        static_cast<float>(screen.left),
-        static_cast<float>(screen.top),
-        static_cast<float>(screen.right),
-        static_cast<float>(screen.bottom));
-    const int zone_id = (region < 16u) ? static_cast<int>(region) : -1;
-    const auto metrics = p.legacy_grid.SampleZonePx(zone_rc, win_rc, theme_dark, zone_id);
-    mixed = metrics.mixed;
-    return metrics.light_ink;
+bool WindowUnderlaySource::HasPendingFirstFrame() const noexcept {
+    if (!impl_ || impl_->uncapturable || impl_->paused_by_occlusion || impl_->active_output_bmp) {
+        return false;
+    }
+    const auto& p = *impl_;
+    for (size_t i = 0; i < p.slot_count; ++i) {
+        const auto* s = p.slots[i].get();
+        if (s && !s->Drawable() && (s->Active() || !s->wgc_attempted)) return true;
+    }
+    if (!p.all_opaque_covered && !p.shared_video.Drawable() && p.wallpaper_job) {
+        return true;
+    }
+    return false;
 }
 
-bool WindowUnderlaySource::PollChanged(HWND owner) noexcept {
+bool WindowUnderlaySource::PollChanged(HWND owner, const RECT* override_window_rect) noexcept {
     if (!owner) return impl_ != nullptr;
-    RECT owner_screen{};
-    std::vector<UnderlayTarget> targets;
-    bool all_opaque_covered = false;
-    bool occluded_above = false;
-    if (!CollectUnderlayTargets(owner, owner_screen, targets, all_opaque_covered, occluded_above)) {
-        return impl_ != nullptr;
-    }
-    if (!impl_) return !occluded_above;
+    const auto policy = impl_ ? impl_->last_self_policy : UnderlaySelfPolicy::Block;
+    RECT owner_screen{}; TargetList targets{}; bool all_opaque = false, uncapt = false, occluded = false;
+    if (!CollectUnderlayTargets(owner, BorderlessWindowCaptureSupported(), override_window_rect, owner_screen, targets, all_opaque, uncapt, occluded, policy)) return impl_ != nullptr;
+    if (!impl_) return !occluded;
 
     auto& p = *impl_;
-
-    // Top-window full-occlusion pause: if an opaque window above Pulse solidly covers 100%
-    // of Pulse across >= 2 consecutive polls (~250-500ms), pause WGC sessions to drop VRAM
-    // and GPU usage to 0 until uncovered.
-    if (occluded_above) {
-        if (p.occluded_poll_strikes < 2u) ++p.occluded_poll_strikes;
-        if (p.occluded_poll_strikes >= 2u && !p.paused_by_occlusion) {
-            for (auto& slot : p.slots) {
-                if (slot && slot->wgc_mode) {
-                    slot->CloseWgc();
-                    slot->wgc_attempted = false;
-                    slot->wgc_failed = false;
-                }
-            }
+    if (occluded) {
+        if (++p.occluded_poll_strikes >= 2u && !p.paused_by_occlusion) {
+            for (auto& s : p.ActiveSlots()) if (s && s->Active()) { s->CloseWgc(); s->wgc_attempted = s->wgc_failed = false; }
+            p.ReleaseSharedVideo();
             p.paused_by_occlusion = true;
         }
         return false;
     }
     p.occluded_poll_strikes = 0;
-    if (p.paused_by_occlusion) {
-        p.paused_by_occlusion = false;
-        p.targets_dirty = true;
-        return true;
+    if (p.paused_by_occlusion) { p.paused_by_occlusion = false; p.targets_dirty = true; return true; }
+    if (!EqualRect(&owner_screen, &p.last_owner_screen) || all_opaque != p.all_opaque_covered ||
+        uncapt != p.uncapturable || !targets.SameBoundsAs(p.last_targets)) { p.targets_dirty = true; return true; }
+    const ULONGLONG now = GetTickCount64();
+    p.last_scan_tick = now; // PollChanged just verified Z-order cleanly; suppress redundant Update() rescan overlap.
+    if (!all_opaque && !uncapt && !HasTestUnderlayOverride() &&
+        p.shared_video.PollChanged(p.has_adapter_luid ? &p.adapter_luid : nullptr)) return true;
+    if (p.wallpaper_job && (p.wallpaper_job->ready.load(std::memory_order_acquire) || p.wallpaper_job->failed.load(std::memory_order_acquire))) return true;
+    if (!all_opaque && !uncapt && !p.shared_video.Drawable() && p.wallpaper_checked_tick && now - p.wallpaper_checked_tick >= 3000u) {
+        if (QueryWallpaperKey() != p.wallpaper_key) return true;
+        p.wallpaper_checked_tick = now;
     }
-
-    if (!EqualRect(&owner_screen, &p.last_owner_screen)) {
-        p.targets_dirty = true;
-        return true;
+    for (const auto& s : p.ActiveSlots()) {
+        if (!s) continue;
+        if (s->Active()) {
+            const auto& sig = *s->wgc->signal;
+            if (sig.closed.load(std::memory_order_acquire) || sig.gate.deferred_frame.load(std::memory_order_acquire) ||
+                sig.gate.generation.load(std::memory_order_acquire) != s->consumed_gen) return true;
+        } else if (s->wgc_failed && now >= s->retry_wgc_at) return true;
     }
-    if (all_opaque_covered != p.all_opaque_covered || targets.size() != p.last_targets.size()) {
-        p.targets_dirty = true;
-        return true;
-    }
-    for (size_t i = 0; i < targets.size(); ++i) {
-        if (!targets[i].SameBounds(p.last_targets[i])) {
-            p.targets_dirty = true;
-            return true;
-        }
-    }
-    for (const auto& slot : p.slots) {
-        if (!slot) continue;
-        if (slot->wgc_mode && slot->signal) {
-            if (slot->signal->closed.load(std::memory_order_acquire) ||
-                slot->signal->gate.deferred_frame.load(std::memory_order_acquire) ||
-                slot->signal->gate.generation.load(std::memory_order_acquire) != slot->consumed_gen) {
-                return true;
-            }
-        } else if (slot->wgc_failed && GetTickCount64() >= slot->retry_wgc_at) {
-            return true;
-        }
-    }
-    // Completely static underlying desktop/windows -> 0 idle redraws (idle_presents == 0).
     return false;
 }
 
 ID2D1Bitmap1* WindowUnderlaySource::Update(HWND owner, ID3D11Device* gpu, ID2D1DeviceContext* dc,
-                                           UINT message, unsigned fps, bool active, RECT& result) noexcept {
+                                           UINT message, unsigned fps, bool active, RECT& result,
+                                           const RECT* override_window_rect, bool ignore_self_windows) noexcept {
+    return Update(owner, gpu, dc, message, fps, active, result, override_window_rect,
+                  ignore_self_windows ? UnderlaySelfPolicy::IgnoreSelfPid : UnderlaySelfPolicy::Block);
+}
+
+ID2D1Bitmap1* WindowUnderlaySource::Update(HWND owner, ID3D11Device* gpu, ID2D1DeviceContext* dc,
+                                           UINT message, unsigned fps, bool active, RECT& result,
+                                           const RECT* override_window_rect, UnderlaySelfPolicy self_policy) noexcept {
     result = {};
     try {
-        if (!active || !owner || !gpu || !dc || !message || os::TrueWindowsBuild() < 22000) {
-            Reset();
-            return nullptr;
-        }
-        if (!IsWindowVisible(owner) || IsIconic(owner) || GetAncestor(owner, GA_ROOT) != owner) {
-            Reset();
-            return nullptr;
-        }
+        const bool has_wake = (wake_target_ && wake_target_->HasEvent());
         RECT owner_screen{};
-        POINT origin{};
-        if (!GetClientRect(owner, &owner_screen) || IsRectEmpty(&owner_screen) ||
-            !ClientToScreen(owner, &origin)) {
-            Reset();
-            return nullptr;
-        }
-        OffsetRect(&owner_screen, origin.x, origin.y);
-        const UINT req_w = static_cast<UINT>(owner_screen.right - owner_screen.left);
-        const UINT req_h = static_cast<UINT>(owner_screen.bottom - owner_screen.top);
-        if (req_w == 0 || req_h == 0 || req_w > kMaxCompositeEdge || req_h > kMaxCompositeEdge) {
-            Reset();
-            return nullptr;
-        }
+        if (!active || !gpu || !dc || (!message && !has_wake) || !UnderlaySupportedOnBuild(os::TrueWindowsBuild()) ||
+            !ResolveOwnerScreenRect(owner, override_window_rect, owner_screen)) { Reset(); return nullptr; }
+        const UINT rw = static_cast<UINT>(RectW(owner_screen)), rh = static_cast<UINT>(RectH(owner_screen));
+        if (!rw || !rh || rw > kMaxCompositeEdge || rh > kMaxCompositeEdge) { Reset(); return nullptr; }
 
         fps = detail::UnderlayPacingGate::NormalizeRate(fps);
-
-        if (impl_ && (impl_->gpu.Get() != gpu || impl_->caller_dc.Get() != dc ||
-                      impl_->last_owner != owner || impl_->last_msg != message)) {
-            Reset();
-        }
+        if (impl_ && (impl_->gpu.Get() != gpu || impl_->caller_dc.Get() != dc || impl_->last_owner != owner ||
+                      impl_->last_msg != message || impl_->last_self_policy != self_policy)) Reset();
         if (!impl_) {
+            if (!wake_target_) wake_target_ = std::make_shared<detail::UnderlayWakeTarget>();
             auto p = std::make_unique<Impl>();
-            p->gpu = gpu;
-            p->caller_dc = dc;
-            p->last_owner = owner;
-            p->last_msg = message;
-            p->last_fps = fps;
-            ComPtr<ID2D1Device> d2d_dev;
-            dc->GetDevice(&d2d_dev);
-            if (!d2d_dev || FAILED(d2d_dev->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &p->comp_dc))) {
-                return nullptr;
-            }
+            p->gpu = gpu; gpu->GetImmediateContext(&p->d3d_ctx); p->caller_dc = dc; p->last_owner = owner; p->last_msg = message; p->last_fps = fps;
+            p->last_self_policy = self_policy;
+            p->wake_target = wake_target_;
+            p->shared_video.wake_target = wake_target_;
+            p->has_adapter_luid = QueryDeviceAdapterLuid(gpu, p->adapter_luid);
+            ComPtr<ID2D1Device> d2d_dev; dc->GetDevice(&d2d_dev);
+            if (!p->d3d_ctx || !d2d_dev || FAILED(d2d_dev->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &p->comp_dc))) return nullptr;
             impl_ = std::move(p);
         }
 
         auto& p = *impl_;
-        p.last_fps = fps;
-        p.paused_by_occlusion = false;
+        const bool fps_changed = (p.last_fps != fps);
+        p.last_fps = fps; p.paused_by_occlusion = false; p.occluded_poll_strikes = 0;
 
         const ULONGLONG now = GetTickCount64();
-        const bool moved_or_resized = !p.valid || !EqualRect(&owner_screen, &p.last_owner_screen);
-        const bool need_scan = moved_or_resized || p.targets_dirty || (now - p.last_scan_tick >= 120u);
-
-        std::vector<UnderlayTarget> targets;
-        bool all_opaque_covered = p.all_opaque_covered;
+        const HMONITOR cur_mon = ResolveMonitor(owner, owner_screen);
+        const bool monitor_changed = (cur_mon != p.last_monitor);
+        const bool moved = !p.valid || !EqualRect(&owner_screen, &p.last_owner_screen);
+        bool layout_changed = moved;
+        const bool need_scan = !p.valid || p.targets_dirty || monitor_changed ||
+                               (moved && (now - p.last_scan_tick >= kDragScanIntervalMs)) ||
+                               (!moved && (now - p.last_scan_tick >= kIdleScanIntervalMs));
         if (need_scan) {
-            RECT scanned_screen{};
-            bool occluded_above = false;
-            if (!CollectUnderlayTargets(owner, scanned_screen, targets, all_opaque_covered, occluded_above)) {
-                Reset();
-                return nullptr;
+            TargetList targets{}; RECT scanned{}; bool all_opaque = false, uncapt = false, occluded = false;
+            if (!CollectUnderlayTargets(owner, BorderlessWindowCaptureSupported(), override_window_rect, scanned, targets, all_opaque, uncapt, occluded, self_policy)) { Reset(); return nullptr; }
+            owner_screen = scanned;
+            layout_changed = moved || all_opaque != p.all_opaque_covered || uncapt != p.uncapturable || !targets.SameBoundsAs(p.last_targets);
+            p.last_scan_tick = now; p.last_monitor = cur_mon; p.targets_dirty = false;
+            p.all_opaque_covered = all_opaque; p.uncapturable = uncapt; p.last_targets = targets;
+            if (!uncapt) p.SyncSlots(p.last_targets, owner_screen, moved, owner, message, fps); else p.ClearSlots();
+        } else if (!p.uncapturable) {
+            for (auto& s : p.ActiveSlots()) {
+                if (!s || !s->Active()) continue;
+                if (fps_changed) s->SetRate(fps);
+                if (moved) s->wgc->signal->UpdateWatchGeometry(s->target.frame, owner_screen, false);
             }
-            owner_screen = scanned_screen;
-            p.last_scan_tick = now;
-            p.targets_dirty = false;
-            p.all_opaque_covered = all_opaque_covered;
-        } else {
-            targets = p.last_targets;
+            p.StartPendingWgc(owner_screen, owner, message, fps);
         }
 
-        bool layout_changed = moved_or_resized || targets.size() != p.last_targets.size();
-        if (!layout_changed) {
-            for (size_t i = 0; i < targets.size(); ++i) {
-                if (!targets[i].SameBounds(p.last_targets[i])) {
-                    layout_changed = true;
-                    break;
-                }
-            }
+        if (p.uncapturable) { p.ReleaseSharedVideo(); p.ReleaseWallpaper(); p.DropComposite(); p.last_owner_screen = owner_screen; p.valid = true; p.active_output_bmp = nullptr; return nullptr; }
+        bool video_updated = false;
+        if (p.all_opaque_covered) { p.ReleaseSharedVideo(); p.ReleaseWallpaper(); }
+        else {
+            ID2D1Bitmap1* prev_vid = p.shared_video.Bitmap();
+            if (!HasTestUnderlayOverride()) {
+                video_updated = p.shared_video.Update(gpu, p.d3d_ctx.Get(), p.comp_dc.Get(),
+                    p.has_adapter_luid ? &p.adapter_luid : nullptr, owner, owner_screen, message, fps);
+            } else p.ReleaseSharedVideo();
+            if (p.active_output_bmp && prev_vid && p.active_output_bmp == prev_vid && p.shared_video.Bitmap() != prev_vid) p.active_output_bmp = nullptr;
+            if (p.shared_video.Drawable()) p.ReleaseWallpaper();
+            else p.RefreshWallpaper(owner, owner_screen, message, !p.valid || (!p.wallpaper_bmp && !p.wallpaper_job && !p.wallpaper_failed && !p.wallpaper_key.path.empty()));
         }
 
-        if (all_opaque_covered) p.SyncSlots(targets, owner_screen, moved_or_resized, owner, message, fps);
-        else p.slots.clear();
-
-        const bool single_fast_candidate =
-            (p.slots.size() == 1u && p.slots[0] && p.slots[0]->target.opaque_full && p.slots[0]->wgc_mode);
-
-        bool any_frame_updated = false;
-        for (auto& slot : p.slots) {
-            if (!slot) continue;
-            if (slot->wgc_mode) {
-                if (slot->PumpWgcFrame(gpu, p.comp_dc.Get(), fps, owner_screen, single_fast_candidate)) {
-                    any_frame_updated = true;
-                } else if (moved_or_resized && slot->has_frame && !RectContains(slot->crop_screen, owner_screen)) {
-                    // Static underlying window dragged past crop margin: re-trigger 1 fresh WGC frame.
-                    slot->RetriggerStaticWgcFrameIfNeeded(gpu, owner_screen);
-                }
+        const bool single_fast = (p.all_opaque_covered && p.slot_count == 1u && p.slots[0] && p.slots[0]->target.opaque_full && p.slots[0]->Active());
+        bool updated = std::exchange(p.wallpaper_dirty, false) || video_updated, required_ready = true;
+        size_t drawable_slots = 0;
+        for (auto& s : p.ActiveSlots()) {
+            if (s && s->Active()) {
+                if (s->PumpWgcFrame(gpu, p.d3d_ctx.Get(), p.winrt_d3d, p.comp_dc.Get(), fps, owner_screen, single_fast)) updated = true;
+                else if (moved && s->has_frame && !RectContains(s->crop_screen, owner_screen) && p.EnsureWinRtDevice()) s->RetriggerStatic(p.winrt_d3d, owner_screen);
             }
+            if (!s) continue;
+            if (s->Drawable()) ++drawable_slots; else required_ready = false;
         }
-
-        // A capture bitmap is usable only if it explains every pixel of the owner.
-        // Otherwise let DWM sample the actual desktop, including other Pulse HWNDs.
-        if (!all_opaque_covered || p.slots.empty() || std::any_of(p.slots.begin(), p.slots.end(),
-                [](const auto& slot) { return !slot || !slot->wgc_mode || !slot->has_frame || !slot->bitmap; })) {
-            p.last_owner_screen = owner_screen;
-            p.last_targets = std::move(targets);
-            p.valid = true;
-            p.active_output_bmp = nullptr;
-            p.composite_bmp.Reset();
-            p.comp_w = p.comp_h = 0;
+        const bool bg_is_video = p.shared_video.Drawable();
+        ID2D1Bitmap1* bg_bmp = bg_is_video ? p.shared_video.Bitmap() : p.wallpaper_bmp.Get();
+        const uint32_t bg_fill = bg_is_video ? p.shared_video.FillMode() : 0u;
+        const bool wall_ready = p.all_opaque_covered || bg_bmp != nullptr || (p.wallpaper_key.path.empty() && !p.wallpaper_job && !p.wallpaper_failed);
+        if (!required_ready || !wall_ready || (p.all_opaque_covered && drawable_slots == 0)) {
+            p.last_owner_screen = owner_screen; p.valid = true; p.active_output_bmp = nullptr; p.DropComposite();
             return nullptr;
         }
-
-        // Single-covering-window zero-composite GPU fast path:
-        // When 1 opaque WGC window covers 100% of Pulse with exact 1:1 pixel alignment,
-        // return its cropped GPU texture directly (bypassing comp_dc BeginDraw/EndDraw,
-        // wallpaper blit, and composite_bmp -> -35~55 MiB VRAM and -0.47ms GPU!).
-        if (single_fast_candidate && p.slots[0]->has_frame && p.slots[0]->bitmap && p.slots[0]->fast_exact_size) {
-            auto& slot = *p.slots[0];
-            if (slot.crop_screen.right > slot.crop_screen.left &&
-                slot.crop_screen.bottom > slot.crop_screen.top) {
-                if (p.composite_bmp) {
-                    p.composite_bmp.Reset();
-                    p.comp_w = p.comp_h = 0;
-                }
-                const bool output_changed =
-                    any_frame_updated ||
-                    (p.active_output_bmp != slot.bitmap.Get()) ||
-                    !EqualRect(&p.active_output_screen, &slot.crop_screen);
-                p.active_output_bmp = slot.bitmap.Get();
-                p.active_output_screen = slot.crop_screen;
-                p.last_owner_screen = owner_screen;
-                p.last_targets = std::move(targets);
-                p.valid = true;
-                if (output_changed || p.frame_generation == 0) {
-                    ++p.frame_generation;
-                }
-                result = p.active_output_screen;
-                return p.active_output_bmp;
+        if (single_fast && p.slots[0]->fast_exact_size && RectValid(p.slots[0]->crop_screen)) {
+            auto& s = *p.slots[0]; p.DropComposite();
+            return p.Publish(s.bitmap.Get(), s.crop_screen, owner_screen, updated || p.active_output_bmp != s.bitmap.Get() || !EqualRect(&p.active_output_screen, &s.crop_screen), result);
+        }
+        RECT video_screen{};
+        const bool have_video_screen = bg_is_video && p.shared_video.GetScreenRect(video_screen);
+        if (!p.all_opaque_covered && drawable_slots == 0 && bg_bmp) {
+            RECT c{};
+            const bool have_c = bg_is_video ? (have_video_screen ? (c = video_screen, true) : false)
+                                            : ComputeWallpaperRect(owner, owner_screen, bg_bmp, bg_fill, c);
+            if (have_c && RectContains(c, owner_screen)) {
+                p.DropComposite();
+                return p.Publish(bg_bmp, c, owner_screen, updated || p.active_output_bmp != bg_bmp || !EqualRect(&p.active_output_screen, &c), result);
             }
         }
-
-        // Fully covered multi-window or DPI-scaled WGC frames.
-        if (layout_changed || any_frame_updated || !p.composite_bmp ||
-            p.active_output_bmp != p.composite_bmp.Get()) {
-            if (!p.Composite(owner_screen)) {
-                return nullptr;
-            }
-            p.active_output_bmp = p.composite_bmp.Get();
-            p.active_output_screen = owner_screen;
-            p.last_owner_screen = owner_screen;
-            p.last_targets = std::move(targets);
-            p.valid = true;
-            ++p.frame_generation;
+        if (layout_changed || updated || !p.composite_bmp || p.active_output_bmp != p.composite_bmp.Get()) {
+            RECT comp_screen{};
+            if (!p.Composite(owner, owner_screen, bg_bmp, bg_fill, bg_is_video,
+                             have_video_screen ? &video_screen : nullptr, comp_screen)) return nullptr;
+            return p.Publish(p.composite_bmp.Get(), comp_screen, owner_screen, true, result);
         }
-
-        if (p.valid && p.composite_bmp) {
-            result = p.active_output_screen;
-            return p.composite_bmp.Get();
-        }
-    } catch (...) {
-        Reset();
-    }
+        if (p.valid && p.composite_bmp) { result = p.active_output_screen; return p.composite_bmp.Get(); }
+    } catch (...) { Reset(); }
     return nullptr;
 }
 

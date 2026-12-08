@@ -377,6 +377,32 @@ int wmain(int argc, wchar_t** argv) {
             Check(!fs::exists(destination / L"Perf" / L"frame-1000.log"), "oldest evidence yields to newer evidence");
             Check(Read(destination / L"diagnostics-manifest.json").find("\"complete\":false") != std::string::npos,
                 "manifest retains incomplete status");
+        } else if (argc == 2 && std::wstring_view(argv[1]) == L"--crash-priority") {
+            const auto source = root / L"source";
+            const auto diag = source / L"Diagnostics";
+            for (const auto* folder : {L"Crashes", L"Runtime", L"Perf"}) fs::create_directories(diag / folder);
+            Write(diag / L"Crashes" / L"test.dmp", "fixture-dump");
+            Write(diag / L"Crashes" / L"test.json", "{}");
+            Write(diag / L"Runtime" / L"app-1.jsonl", "{\"event\":\"process_start\",\"data\":{}}\n");
+            for (int i = 0; i < 256; ++i)
+                Write(diag / L"Perf" / (L"frame-" + std::to_wstring(i) + L".log"), "");
+            for (const bool dumps : {true, false}) {
+                const auto dest = root / (dumps ? L"with-dumps" : L"without-dumps");
+                fs::create_directory(dest);
+                pulse::diagnostics::ExportOptions options;
+                options.source_root = source.wstring();
+                options.destination = dest.wstring();
+                options.support_report = true;
+                options.include_dumps = dumps;
+                Check(!pulse::diagnostics::Export(options), "file cap still reports partial export");
+                if (dumps) {
+                    Check(Read(dest / L"Crashes" / L"test.dmp") == "fixture-dump" &&
+                        Read(dest / L"Crashes" / L"test.json") == "{}", "requested crash evidence survives a full Perf directory");
+                } else {
+                    Check(!fs::exists(dest / L"Crashes"), "support export excludes crash artifacts without opt-in");
+                }
+                Check(fs::exists(dest / L"Runtime" / L"app-1.jsonl"), "runtime evidence still included");
+            }
         } else if (argc == 2 && std::wstring_view(argv[1]) == L"--frame-perf") {
             const auto source = root / L"source";
             const auto perf = source / L"Diagnostics" / L"Perf";

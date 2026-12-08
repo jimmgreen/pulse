@@ -36,7 +36,7 @@ inline bool HandleSidebarResize(AppState* s, HWND hwnd, UINT message, LPARAM lp)
             static_cast<int>(ui::kSidebarMinWidthDip), max_width);
         s->appPrefs.sidebar_width = width;
         s->renderer.SetSidebarWidthDip(static_cast<float>(width));
-        InvalidateRect(hwnd, nullptr, FALSE);
+        RequestInteractiveDragFrame(*s, false);
         return true;
     }
     if (message == WM_LBUTTONUP || message == WM_CAPTURECHANGED || message == WM_CANCELMODE) {

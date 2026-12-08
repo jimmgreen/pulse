@@ -249,7 +249,8 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
             if (x < tabLeft || x >= tabLeft + tabW) return false;
             r.index = i;
             const bool icon_only = static_cast<size_t>(i) < strip.icon_only.size() && strip.icon_only[static_cast<size_t>(i)];
-            const bool show_close = !icon_only && TabCloseVisible(vm, i, tabW, scale_);
+            const bool show_close = !icon_only && (TabCloseVisible(vm, i, tabW, scale_) ||
+                                                   strip.AtFitWidth(static_cast<size_t>(i)));
             const float close_hit = (kTabClosePadDip + kTabCloseSizeDip) * scale_;
             r.region = show_close && x >= tabLeft + tabW - close_hit
                 ? HitTestResult::TabClose : HitTestResult::Tab;
@@ -363,6 +364,8 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 for(int v=0;v<2;++v) {
                     if(vm.settings_uil_seg[0]!=2 && ContainsPt(lay.uil_side[v],x,y)) {r.region=HitTestResult::SettingsUiSide;r.index=v;return r;}
                     if(vm.settings_uil_seg[0]==0 && ContainsPt(lay.uil_full[v],x,y)) {r.region=HitTestResult::SettingsUiFull;r.index=v;return r;}
+                    if(ContainsPt(lay.uil_cards[v],x,y)) {r.region=HitTestResult::SettingsUiCards;r.index=v;return r;}
+                    if(vm.settings_uil_addr_title_on && ContainsPt(lay.uil_addr_title[v],x,y)) {r.region=HitTestResult::SettingsUiAddrTitle;r.index=v;return r;}
                     if(vm.settings_uil_seg[0]!=2 && ContainsPt(lay.uil_lite[v],x,y)) {r.region=HitTestResult::SettingsUiLite;r.index=v;return r;}
                     if(ContainsPt(lay.uil_tray[v],x,y)) {r.region=HitTestResult::SettingsUiTray;r.index=v;return r;}
                     if(ContainsPt(lay.uil_details[v],x,y)) {r.region=HitTestResult::SettingsUiDetails;r.index=v;return r;}
@@ -2234,8 +2237,11 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                             ? D2D1::RectF(columns.Left(ColumnKind::Size), cell.top,
                                 columns.Left(ColumnKind::Size) + columns.Width(ColumnKind::Size), cell.bottom)
                             : layout.FolderSizeRect(viewRow);
-                        if (ShowsFolderSize(paneVm.view_mode) && paneVm.folder_size_actions.contains(idx) &&
-                            ContainsPt(folder_size_rect, x, y)) {
+                        const ItemArtworkKey size_key{paneVm.view_generation, idx, static_cast<int>(paneVm.view_mode),
+                            entry.path, entry.name, entry.modified_value, entry.size_value, cell};
+                        const bool on_size = paneVm.view_mode != ViewMode::Details && folder_size_hits_.Known(size_key)
+                            ? folder_size_hits_.Contains(size_key, x, y) : ContainsPt(folder_size_rect, x, y);
+                        if (ShowsFolderSize(paneVm.view_mode) && paneVm.folder_size_actions.contains(idx) && on_size) {
                             out.region = HitTestResult::RowFolderSize; out.index = idx; return out;
                         }
                         const std::vector<int>* tagIndices = paneVm.tag_catalog

@@ -1,3 +1,4 @@
+#include <cmath>
 #include <future>
 #include <map>
 // ui_renderer.h — Full-window Fluent renderer (title bar, toolbar, sidebar, pane, tray).
@@ -5,6 +6,7 @@
 #include "ui_view_model.h"
 #include "address_search_layout.h"
 #include "ui_compositor.h"
+#include "embedded_surface.h"
 #include "shell_icons.h"
 #include "open_with_icons.h"
 #include "panel_metrics.h"
@@ -38,6 +40,9 @@ class MainLiveGlass;
 class WindowUnderlaySource;
 class WindowRefractedUnderlay;
 class WindowGlassPreviewThumbs;
+#ifdef PULSE_WINDOW_GLASS
+struct WindowGlassScene;
+#endif
 
 class MainRenderer {
     friend struct TitleLayoutTestAccess;
@@ -181,6 +186,8 @@ public:
         int sidebar_mode = 0;
         int sidebar_side = 0;           // 侧边栏位置: 0 left, 1 right
         bool sidebar_full = false;      // 侧边栏通顶: a docked sidebar runs up to the title bar
+        bool panel_cards = false;       // 面板做成卡片 (over a wallpaper)
+        bool address_title = false;     // 标题式地址栏 (with the address in the title bar)
         int details_dock = 0;           // 详情窗格位置: 0 right, 1 bottom
         int extension_dock = 0;         // 扩展面板位置: 0 right, 1 bottom
         bool selection_float = false;   // no command row: the selection chip floats over the list
@@ -265,9 +272,12 @@ public:
         return effective == 1;
     }
     bool ExtensionDockAtBottom() const { return ExtensionDockAtBottomFor(extension_dock_override_); }
-    // The title brand lines up with a docked sidebar (vertical tabs); a sidebar
-    // on the right leaves the brand at its own width.
-    bool BrandAligned() const { return vertical_tabs_ && !SidebarUndocked() && !SidebarOnRight(); }
+    // The title brand lines up with a docked sidebar (vertical tabs, or 侧边栏通顶,
+    // whose column then runs from the window top); a sidebar on the right
+    // leaves the brand at its own width.
+    bool BrandAligned() const {
+        return (vertical_tabs_ || SidebarFullHeight()) && !SidebarUndocked() && !SidebarOnRight();
+    }
     bool StatusBarShown() const { return embedded_ || ui_chrome_.status_bar; }
     float StatusHeightDip() const { return embedded_ ? embedded_bottom_dip_ : ui_chrome_.status_bar ? 28.0f : 0.0f; }
     // 收藏栏: one more row under the command row (never in embedded hosts).
@@ -297,6 +307,14 @@ public:
     // from the title bar down; the address, command and favorites rows, and a
     // bottom command row, stand over the panes only (concept v5 sidebar_full).
     bool SidebarFullHeight() const { return !embedded_ && ui_chrome_.sidebar_full && ui_chrome_.sidebar_mode == 0; }
+    // 面板做成卡片 (ui_panel_cards); it takes effect over a wallpaper (DrawPanelCards).
+    bool PanelCardsShown() const { return !embedded_ && ui_chrome_.panel_cards; }
+    // This frame draws the sidebar card up through the title bar (DrawPanelCards):
+    // the brand and the sidebar toggle keep a gap from its edges.
+    bool panel_cards_through_ = false;
+    // 标题式地址栏: the address in the title bar (tabs off) reads as the folder's
+    // title over small crumbs; vertical tabs keep the field.
+    bool AddressTitleStyle() const { return ui_chrome_.address_title && TitleAddress() && !vertical_tabs_; }
     // The main window's chrome rows run the full width, the sidebar below
     // them (ui_modes_mockup); the picker does the same; other embedded hosts,
     // and 侧边栏通顶, keep the rows beside the sidebar.
@@ -422,6 +440,8 @@ public:
     void SetToolbarRightFrom(int slot) { pin_right_from_ = slot; }
     void SetToolbarSeparators(uint64_t mask) { pin_separators_ = mask; }
     void SetToolbarHiddenPins(uint64_t mask) { pin_hidden_ = mask; }
+    // The pinned actions' names (empty for toggles), for labelled pins in a bottom command row.
+    void SetToolbarPinNames(std::vector<std::wstring> names) { pin_names_ = std::move(names); }
     float ToolbarPinLabelWidth() const;
     // Selection chip input for the toolbar layout (the row reserves its room).
     // `names`: the actions' bare names, for the two bands' labelled floating chip.
@@ -685,6 +705,9 @@ public:
     bool HoverRowDamage(int pane_index, int old_source, int new_source, D2D1_RECT_F* out) const;
     // A frame while only hover plates glide: their paths. False otherwise.
     bool HoverMotionDamage(D2D1_RECT_F* out) const;
+    // Steady marquee box drag (unchanged selection, scroll, list viewport, and glass luma):
+    // tight union of previous & current marquee rects clipped to the active pane list.
+    bool MarqueePartialDamage(const WindowViewModel& vm, D2D1_RECT_F* out) const;
     // The frame about to render redraws only `damage` (client px; null: all).
     void SetFrameDamage(const D2D1_RECT_F* damage) {
         frame_partial_ = damage != nullptr;
@@ -861,6 +884,8 @@ public:
     void SetThumbnailBadges(bool on) { thumbnail_badges_ = on; }
     // Icon grids draw folders as cards (cover picture or tint); off = shell folder icons.
     void SetFolderCardStyle(bool on) { folder_card_style_ = on; }
+    // Shots: lets the icon theme's pending SVG loads land before the frame is taken.
+    bool WaitIconThemeIdle(uint32_t timeout_ms) { return icon_theme_cache_.WaitIdle(timeout_ms); }
     // 卡片封面 (0 mix, 1..7 a texture) and the card options under it.
     void SetFolderCardLook(int preset, bool photos, bool tags, bool fan, int glass) {
         folder_card_preset_ = preset; folder_card_photos_ = photos; folder_card_tags_ = tags; folder_card_fan_ = fan;
@@ -1029,6 +1054,7 @@ public:
         std::wstring path;
         bool alias = false;
         bool ghost = false;  // past the current folder, to a selected tree row's folder
+        bool current = false;  // the folder shown (semibold in the address bar)
     };
     // Shared by DrawToolbar, HitTest and the drop-target logic so the three
     // can never disagree about segment positions.
@@ -1053,21 +1079,27 @@ public:
     void Render(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
     void PauseWindowUnderlay(HWND hwnd);
     bool WindowUnderlayChanged(HWND hwnd);
-    void SetWindowDragging(bool dragging) noexcept;
     void TrimGlassCaches() noexcept;
     void OnMinimize(HWND hwnd);
-    void ReleaseFgCache() noexcept;
     void FinishFlyoutMaterials();
     bool DrawInFrameFlyout(const D2D1_RECT_F& card, float radius, Theme& theme, float opacity = 1.0f);
     bool HasFlyoutBackdropPixels() const noexcept { return flyout_backdrop_pixels_; }
-    bool HasFgCache() const noexcept { return fg_cache_bmp_.get() != nullptr; }
-    uint64_t FgCacheIdleRemainingMs(uint64_t now_ms) const noexcept;
-    void SetUnderlayOnlyFrame(bool underlay_only) noexcept { underlay_only_frame_ = underlay_only; }
-    bool CanUseUnderlayFastPath(const D2D1_RECT_F& rect, bool dark,
-                                const WindowGlassSettings& settings) const noexcept;
-    bool TryRenderUnderlayFastPath(const D2D1_RECT_F& rect, bool dark,
-                                   const WindowGlassSettings& settings);
-    void InvalidateWallpaper() { material_.Invalidate(); glass_wallpaper_.reset(); fg_cache_valid_ = false; }
+    void SetExternalGlassBackdrop(bool active) noexcept;
+    bool ExternalGlassBackdrop() const noexcept { return external_glass_backdrop_; }
+    void SetWindowDragging(bool dragging) noexcept { window_dragging_ = dragging; }
+    ExternalLumaResult ApplyExternalGlassLuma(const uint32_t* pbgra, bool dark,
+                                              const WindowGlassSettings& settings,
+                                              bool dragging = false) noexcept;
+    bool SampleScreenRectBands(const RECT& win_client_screen, const RECT& popup_screen,
+                               bool dark, const WindowGlassSettings& settings,
+                               GlassBackdropZoneMetrics out_bands[16]) const noexcept;
+    bool ApplyExternalEmbeddedBackdrop(HANDLE shared_handle, const RECT& area, uint64_t gen) noexcept;
+    static bool GlassPopupsUseLiveBackdrop(const WindowGlassSettings& settings) noexcept;
+#ifdef PULSE_WINDOW_GLASS
+    void BuildWindowGlassScene(const WindowViewModel& vm, const D2D1_RECT_F& rect,
+                               WindowGlassScene& out) const;
+#endif
+    void InvalidateWallpaper() { material_.Invalidate(); glass_wallpaper_.reset(); }
 
     HitTestResult HitTest(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                           float x, float y) const;
@@ -1126,7 +1158,9 @@ public:
     // Group chip rect (title-bar space); false when the group has no chip.
     bool TabGroupChipRect(const WindowViewModel& vm, float window_w, int group_index,
                           D2D1_RECT_F* out) const;
-    // Uniform tab pitch (excludes group-chip offsets); used by drag math.
+    // Drag slot: the active tab's width plus the gap (tabs fit their titles,
+    // and pressing a tab activates it, so a sibling a drag passes moves by
+    // exactly this); excludes group-chip offsets.
     float TabPitchPx(const WindowViewModel& vm, float window_w) const;
     // Overflowing tab strip: wheel over the strip (`steps` = wheel notches,
     // positive = toward the first tab) and arrow pages. False when the strip
@@ -1145,7 +1179,18 @@ public:
     // The layers this window paints over its backdrop below the title bar, as one straight-alpha colour.
     // DWM leaves a docked child window's area out of this window's composition, so an embedded child
     // paints the same wash itself to sit on the page instead of on bare Mica.
-    D2D1_COLOR_F EmbeddedBackdropWash() const { return embedded_wash_; }
+    // What a plugin page docked in the settings sits on (ExtensionPanel::SetEmbeddedSurface).
+    EmbeddedSurface EmbeddedPageSurface() const {
+        return {embedded_wash_, embedded_theme_, embedded_theme_ ? embedded_backdrop_ : nullptr};
+    }
+    // After EndDraw, before Present: returns false only when a fresh embedded GPU backdrop
+    // requires one full frame (a partial frame cannot capture outside its damage rect).
+    // The GPU copy itself runs inside Render() right after the glass backdrop and before
+    // DrawSettings() draws the page header, locked to the stationary settings content rect.
+    bool CaptureEmbeddedBackdrop(bool full_frame);
+    // True when the current frame updated the embedded GPU backdrop (or cleared it), so the
+    // host can push the fresh EmbeddedPageSurface() to the active visible panel immediately.
+    bool EmbeddedBackdropUpdatedThisFrame() const noexcept { return embedded_backdrop_updated_this_frame_; }
     float SettingsMaxScroll(const WindowViewModel& vm, float window_w, float window_h) const;
     // The settings page's scrollbar as drawn (false: the page fits, no bar).
     bool SettingsScrollbarGeometry(const WindowViewModel& vm, float window_w, float window_h,
@@ -1182,7 +1227,8 @@ private:
         float h = 0.0f;
         float pitch = 0.0f;
         float end_x = 0.0f;
-        std::vector<float> extra; // per tab: px shift from group chips before it
+        std::vector<float> extra; // per tab: left minus x0 + i * pitch
+        std::vector<float> widths; // per tab when they fit their titles; 0 = use w
         struct Chip {
             float top = 0.0f;
             float left = 0.0f;
@@ -1196,6 +1242,8 @@ private:
         int active = -1;          // visible, unpinned active tab, or -1
         float active_w = 0.0f;
         float pinned_w = 0.0f;
+        float cap = 0.0f;         // widest a fitted tab may be right now
+        bool capped = false;      // some titles are cut short by the cap
         bool overflow = false;
         float view_left = 0.0f, view_right = 0.0f; // tab clip span when overflowing
         float arrow_w = 0.0f;
@@ -1210,7 +1258,13 @@ private:
         float Width(const WindowViewModel& vm, size_t i) const {
             if (i < item_rects.size()) return item_rects[i].right - item_rects[i].left;
             if (vm.tabs[i].pinned) return pinned_w;
+            if (i < widths.size() && widths[i] > 0.0f) return widths[i];
             return static_cast<int>(i) == active ? active_w : w;
+        }
+        // While every title fits, every tab shows its close button (效果图 v3
+        // .tab .x); squeezed, they go back to showing it on hover.
+        bool AtFitWidth(size_t i) const {
+            return !capped && i < widths.size() && widths[i] > 0.0f;
         }
         D2D1_RECT_F ItemRect(const WindowViewModel& vm, size_t i) const {
             if (i < item_rects.size()) return item_rects[i];
@@ -1220,6 +1274,11 @@ private:
         }
     };
     TabStripMetrics ComputeTabStrip(const WindowViewModel& vm, float window_w) const;
+    // The width a tab's title needs (icon, title, close), kTabMinW to kTabMaxW.
+    float TabFitWidth(const TabView& tab) const;
+    mutable std::unordered_map<std::wstring, float> tab_fit_widths_;  // title -> measured width
+    mutable float tab_fit_scale_ = 0.0f;
+    mutable const IDWriteTextFormat* tab_fit_format_ = nullptr;
     void DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
     void DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
     // Toolbar icon colours from the theme: the resting ink, and each tone's
@@ -1348,6 +1407,8 @@ private:
 
     void UpdateBrushes(const Theme& theme);
     void ApplyZoneSurface(const Theme& theme, bool glass_active, float veil_alpha = 0.0f);
+    // 面板做成卡片: the sidebar, address row and details cards under their content.
+    void DrawPanelCards(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
     void DrawButton(const D2D1_RECT_F& rc, const Theme& theme, const D2D1_COLOR_F& bg,
                     const std::wstring& glyph, const std::wstring& fallback,
                     const D2D1_COLOR_F& fg, bool round_right = false, bool round_left = false,
@@ -1499,32 +1560,136 @@ private:
     std::shared_ptr<WindowGlassPreviewThumbs> glass_preview_thumbs_;
     std::optional<std::wstring> glass_wallpaper_;
     WindowGlassLumaGrid glass_luma_grid_;
+    GlassBrushCache glass_brushes_;
     bool glass_backdrop_active_ = false;
+    bool external_glass_backdrop_ = false;
+    bool window_dragging_ = false;
+    bool sharp_underlay_active_ = false;
     bool flyout_backdrop_pixels_ = false;
     bool flyout_native_backdrop_ = false;
     bool last_settings_open_ = false;
-    bool window_dragging_ = false;
-    bool underlay_only_frame_ = false;
-    ComPtr<ID2D1Bitmap1> fg_cache_bmp_;
-    ID2D1DeviceContext* fg_cache_dc_ = nullptr;
-    D2D1_RECT_F fg_cache_rect_{};
-    float fg_cache_scale_ = 0.0f;
-    bool fg_cache_dark_ = false;
-    bool fg_cache_valid_ = false;
-    uint64_t fg_cache_ink_sig_ = 0;
-    uint64_t fg_last_underlay_ms_ = 0;
-    uint32_t fg_underlay_streak_ = 0;
-    WindowGlassSettings fg_cache_settings_{};
-    std::vector<GlassPanelSpec> fg_cache_panels_;
+    bool external_embedded_active_ = false;
+    HANDLE external_embedded_handle_ = nullptr;
+    uint64_t external_embedded_gen_ = 0;
+#ifdef PULSE_WINDOW_GLASS
+    size_t CollectGlassPanels(const WindowViewModel& vm, const D2D1_RECT_F& rect,
+                              std::array<GlassPanelSpec, 8>& out,
+                              D2D1_RECT_F* settings_content_rect = nullptr,
+                              float* settings_content_radius = nullptr) const;
+#endif
+    struct GlassZoneCacheContext {
+        uint64_t luma_gen = 0;
+        uint64_t tint_key = 0;
+        uint64_t sig = 0;
+        bool settled = false;
+    };
+    GlassZoneCacheContext glass_zone_cache_ctx_{};
     struct PaneGlassColumns {
         static constexpr int kMax = 6;
+        static constexpr int kRowBands = 8;
         bool active = false;
         bool split_polarity = false;
         int count = 0;
+        float rows_top = 0.0f;
+        float rows_bottom = 0.0f;
+        bool cache_valid = false;
+        uint64_t cache_luma_gen = 0;
+        uint64_t cache_tint_key = 0;
+        uint64_t cache_key = 0;
         std::array<Theme, kMax> themes{};
         std::array<float, kMax> veils{};
+        std::array<std::array<Theme, kMax>, kRowBands> row_themes{};
+        std::array<std::array<float, kMax>, kRowBands> row_veils{};
+        int BandForY(float cy) const noexcept {
+            const float span = rows_bottom - rows_top;
+            if (span <= 1.0f) return 0;
+            const float t = std::clamp((cy - rows_top) / span, 0.0f, 0.9999f);
+            return std::clamp(static_cast<int>(t * static_cast<float>(kRowBands)), 0, kRowBands - 1);
+        }
+        const Theme& RowTheme(int band, int col) const noexcept {
+            const int b = std::clamp(band, 0, kRowBands - 1);
+            const int c = std::clamp(col, 0, (std::max)(0, count - 1));
+            return row_themes[static_cast<size_t>(b)][static_cast<size_t>(c)];
+        }
+        float RowVeil(int band, int col) const noexcept {
+            const int b = std::clamp(band, 0, kRowBands - 1);
+            const int c = std::clamp(col, 0, (std::max)(0, count - 1));
+            return row_veils[static_cast<size_t>(b)][static_cast<size_t>(c)];
+        }
     };
-    PaneGlassColumns active_pane_glass_cols_{};
+    struct SidebarGlassBandsCache {
+        static constexpr int kBands = 12;
+        struct Band {
+            Theme theme{};
+            float veil = 0.0f;
+            bool dark = false;
+            D2D1_COLOR_F accent{};
+        };
+        bool valid = false;
+        uint64_t luma_gen = 0;
+        uint64_t tint_key = 0;
+        uint64_t key = 0;
+        std::array<Band, kBands> bands{};
+    };
+    struct ToolbarGlassZonesCache {
+        bool valid = false;
+        uint64_t luma_gen = 0;
+        uint64_t tint_key = 0;
+        uint64_t key = 0;
+        float split_x = 0.0f;
+        float cmd_split_x = 0.0f;
+        Theme nav_theme{};
+        Theme left_theme{};
+        Theme right_theme{};
+        Theme addr_r_theme{};
+        Theme refresh_theme{};
+        Theme cmd_left_theme{};
+        Theme cmd_right_theme{};
+        GlassBackdropZoneMetrics nav_m{};
+        GlassBackdropZoneMetrics left_m{};
+        GlassBackdropZoneMetrics right_m{};
+        GlassBackdropZoneMetrics addr_r_m{};
+        GlassBackdropZoneMetrics refresh_m{};
+        GlassBackdropZoneMetrics cmd_left_m{};
+        GlassBackdropZoneMetrics cmd_right_m{};
+    };
+    std::array<std::unique_ptr<PaneGlassColumns>, 8> pane_glass_cols_cache_{};
+    const PaneGlassColumns* active_pane_glass_cols_ = nullptr;
+    std::unique_ptr<SidebarGlassBandsCache> sidebar_glass_bands_cache_;
+    std::unique_ptr<ToolbarGlassZonesCache> toolbar_glass_zones_cache_;
+    void InvalidateGlassZoneCaches() noexcept {
+        for (auto& p : pane_glass_cols_cache_) {
+            if (p) p->cache_valid = false;
+        }
+        if (sidebar_glass_bands_cache_) sidebar_glass_bands_cache_->valid = false;
+        if (toolbar_glass_zones_cache_) toolbar_glass_zones_cache_->valid = false;
+    }
+    static uint64_t GlassCacheHashMix(uint64_t h, uint64_t v) noexcept {
+        return h ^ (v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2));
+    }
+    static uint64_t GlassCacheHashFloat(uint64_t h, float f) noexcept {
+        uint32_t u = 0;
+        std::memcpy(&u, &f, sizeof(u));
+        return GlassCacheHashMix(h, u);
+    }
+    static uint64_t GlassCacheHashRect(uint64_t h, const D2D1_RECT_F& r) noexcept {
+        h = GlassCacheHashFloat(h, r.left);
+        h = GlassCacheHashFloat(h, r.top);
+        h = GlassCacheHashFloat(h, r.right);
+        return GlassCacheHashFloat(h, r.bottom);
+    }
+    static uint64_t GlassCacheHashColor(uint64_t h, const D2D1_COLOR_F& c) noexcept {
+        h = GlassCacheHashFloat(h, c.r);
+        h = GlassCacheHashFloat(h, c.g);
+        h = GlassCacheHashFloat(h, c.b);
+        return GlassCacheHashFloat(h, c.a);
+    }
+    static bool RectIntersects(const D2D1_RECT_F& a, const D2D1_RECT_F& b) noexcept {
+        return a.right > a.left && a.bottom > a.top &&
+               b.right > b.left && b.bottom > b.top &&
+               a.left < b.right && a.right > b.left &&
+               a.top < b.bottom && a.bottom > b.top;
+    }
     Theme glass_base_theme_{};
     D2D1_RECT_F frame_rect_{};
     Compositor* compositor_ = nullptr;
@@ -1539,6 +1704,7 @@ private:
     IconThemeCache& icon_theme_cache_ = caches_.icon_themes;
     ItemArtworkHitCache item_artwork_hits_;
     ItemArtworkHitCache row_star_hits_;
+    ItemArtworkHitCache folder_size_hits_;  // icon grids: where each folder size line was drawn
     OpenWithIconCache& open_with_icons_ = caches_.open_with_icons;
     std::unordered_map<ID2D1Bitmap*, ComPtr<ID2D1Effect>> tray_shadows_;
     ThumbnailCache& thumbnail_cache_ = caches_.thumbnails;
@@ -1589,6 +1755,20 @@ private:
     int pin_right_from_ = -1;
     uint64_t pin_separators_ = 0;
     uint64_t pin_hidden_ = 0;
+    std::vector<std::wstring> pin_names_;
+    ComPtr<IDWriteTextFormat> address_title_format_;  // 标题式地址栏's title, made at address_title_scale_
+    float address_title_scale_ = 0.0f;
+    // The address bar's face in semibold, for the current folder's crumb (made from AddressFormat).
+    mutable ComPtr<IDWriteTextFormat> address_current_format_;
+    mutable const IDWriteTextFormat* address_current_base_ = nullptr;
+    IDWriteTextFormat* AddressCurrentFormat() const;
+    // FileNameFormat in semibold: the column view's path rows.
+    mutable ComPtr<IDWriteTextFormat> file_name_semibold_;
+    mutable const IDWriteTextFormat* file_name_semibold_base_ = nullptr;
+    IDWriteTextFormat* FileNameSemiboldFormat() const;
+    IDWriteTextFormat* AddressTitleFormat();
+    mutable std::vector<std::pair<std::wstring, float>> pin_name_widths_;  // measured at pin_name_scale_
+    mutable float pin_name_scale_ = 0.0f;
     bool pin_drop_mode_ = false;
     std::wstring pin_drop_label_;
     // Device bitmaps of the pinned apps' icons, keyed by their pixel buffers.
@@ -1729,7 +1909,7 @@ private:
     uint64_t crumb_scroll_tick_ = 0;     // last eased frame (motion clock)
     uint64_t crumb_hover_left_ = 0;      // GetTickCount64 when the pointer left (0: over it)
     uint64_t crumb_drag_tick_ = 0;       // drag paging pace
-    float tab_freeze_w_ = 0.0f, tab_freeze_active_w_ = 0.0f;
+    float tab_freeze_w_ = 0.0f;  // frozen width cap after a close
     size_t tab_freeze_count_ = 0;
     std::array<uint64_t, 8> folder_size_pending_since_{};
     bool folder_size_anim_active_ = false;
@@ -1837,6 +2017,21 @@ private:
     D2D1_RECT_F frame_damage_{};
     FramePerf frame_perf_{};
     bool last_frame_overlay_ = true;     // the last frame drew a floating overlay
+    bool last_marquee_active_ = false;
+    D2D1_RECT_F last_marquee_rect_{};
+    D2D1_RECT_F last_marquee_list_rect_{};
+    float last_marquee_scroll_x_ = 0.0f;
+    float last_marquee_scroll_y_ = 0.0f;
+    ViewMode last_marquee_view_mode_ = ViewMode::Details;
+    uint64_t last_marquee_luma_gen_ = 0;
+    const PaneViewModel* ActiveMarqueePane(const WindowViewModel& vm) const noexcept {
+        if (!vm.pane_slots.empty()) {
+            for (const auto& slot : vm.pane_slots) {
+                if (slot.focused) return &slot.pane;
+            }
+        }
+        return &vm.pane;
+    }
     struct PaintedSelection {
         const void* owner = nullptr;
         const void* snapshot = nullptr;
@@ -1909,6 +2104,34 @@ private:
     // Per-frame layer opacity (see ComputeLayerAlphas); 1 when opaque.
     float sheet_alpha_ = 1.0f;
     D2D1_COLOR_F embedded_wash_{0, 0, 0, 0};
+    std::optional<Theme> embedded_theme_;  // the settings page's glass theme while on glass
+    RECT embedded_backdrop_area_{};        // a docked plugin page's place on glass, this frame
+    bool embedded_backdrop_dark_ = false;
+    bool embedded_backdrop_glass_ = false;  // the window is on glass this frame
+    // What the glass under a docked plugin page depends on: its place, the window's, the look,
+    // the glass settings and the wallpaper. A live backdrop changes without any of them.
+    struct EmbeddedBackdropKey {
+        RECT area{}; POINT origin{}; int width = 0, height = 0; bool dark = false;
+        WindowGlassSettings glass{}; std::wstring image;
+        ID2D1Device* d2d_device = nullptr;
+    };
+    WindowGlassSettings embedded_backdrop_settings_{};
+    std::wstring embedded_backdrop_image_;
+    bool embedded_backdrop_live_ = false;
+    bool embedded_backdrop_recheck_ = false;  // one more GPU copy once the glass veil settles
+    bool embedded_backdrop_needs_full_frame_ = false;
+    bool embedded_backdrop_updated_this_frame_ = false;
+    EmbeddedBackdropKey embedded_backdrop_key_{};
+    ULONGLONG embedded_backdrop_at_ = 0;
+    uint64_t embedded_backdrop_generation_ = 0;
+    uint64_t embedded_backdrop_source_gen_ = 0;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> embedded_backdrop_gpu_;
+    ID2D1Device* embedded_backdrop_gpu_device_ = nullptr;
+    std::shared_ptr<const EmbeddedBackdrop> embedded_backdrop_;
+    void ResetEmbeddedBackdrop() noexcept;
+    void UpdateEmbeddedBackdropInRender(const WindowViewModel& vm, const D2D1_RECT_F& content_rect,
+                                        float content_radius, bool has_pixels,
+                                        uint64_t source_gen);
     float card_alpha_ = 1.0f;
     // Pane cards over DWM material: copy-blended with pane_color_ (alpha
     // pane_alpha_); pane_alpha_ < 0 when they blend with card_alpha_.

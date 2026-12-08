@@ -14,6 +14,7 @@
 
 #include "../ipc/preview_protocol.h"
 #include "doc_payload.h"
+#include "preview_codec_utils.h"
 
 namespace pulse::preview {
 namespace {
@@ -34,13 +35,6 @@ std::string TrimAscii(std::string_view s) {
     while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) ++a;
     while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) --b;
     return std::string(s.substr(a, b - a));
-}
-
-int HexVal(char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
 }
 
 UINT CodePageFromCharset(std::string_view raw) {
@@ -75,64 +69,11 @@ std::wstring DecodeCharset(std::string_view bytes, std::string_view charset) {
 }
 
 std::string DecodeBase64(std::string_view in) {
-    std::string out;
-    out.reserve(in.size() * 3 / 4);
-    uint32_t bits = 0;
-    int count = 0;
-    for (char c : in) {
-        int v = -1;
-        if (c >= 'A' && c <= 'Z') v = c - 'A';
-        else if (c >= 'a' && c <= 'z') v = c - 'a' + 26;
-        else if (c >= '0' && c <= '9') v = c - '0' + 52;
-        else if (c == '+') v = 62;
-        else if (c == '/') v = 63;
-        else if (c == '=') break;
-        else continue;
-        bits = (bits << 6) | static_cast<uint32_t>(v);
-        if (++count == 4) {
-            out.push_back(static_cast<char>((bits >> 16) & 0xFF));
-            out.push_back(static_cast<char>((bits >> 8) & 0xFF));
-            out.push_back(static_cast<char>(bits & 0xFF));
-            bits = 0;
-            count = 0;
-        }
-    }
-    if (count == 3) {
-        out.push_back(static_cast<char>((bits >> 10) & 0xFF));
-        out.push_back(static_cast<char>((bits >> 2) & 0xFF));
-    } else if (count == 2) {
-        out.push_back(static_cast<char>((bits >> 4) & 0xFF));
-    }
-    return out;
+    return codec_utils::DecodeBase64String(in);
 }
 
 std::string DecodeQuotedPrintable(std::string_view in, bool header_q_mode) {
-    std::string out;
-    out.reserve(in.size());
-    for (size_t i = 0; i < in.size(); ++i) {
-        const char c = in[i];
-        if (header_q_mode && c == '_') {
-            out.push_back(' ');
-        } else if (c == '=') {
-            if (!header_q_mode && i + 1 < in.size() && in[i + 1] == '\n') {
-                ++i;
-            } else if (!header_q_mode && i + 2 < in.size() && in[i + 1] == '\r' && in[i + 2] == '\n') {
-                i += 2;
-            } else if (i + 2 < in.size()) {
-                const int hi = HexVal(in[i + 1]);
-                const int lo = HexVal(in[i + 2]);
-                if (hi >= 0 && lo >= 0) {
-                    out.push_back(static_cast<char>((hi << 4) | lo));
-                    i += 2;
-                } else {
-                    out.push_back(c);
-                }
-            }
-        } else {
-            out.push_back(c);
-        }
-    }
-    return out;
+    return codec_utils::DecodeQuotedPrintable(in, header_q_mode);
 }
 
 // Decodes RFC 2047 encoded-words (`=?charset?B|Q?text?=`) in mail headers.

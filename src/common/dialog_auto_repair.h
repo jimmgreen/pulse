@@ -18,10 +18,15 @@ struct RebindResult {
 // still names the old version, and once that version is cleaned up every
 // non-injected CoCreateInstance(FileOpenDialog) fails with 0x8007007E. Moves
 // an enabled registration owned by this installed root (or orphaned because
-// its DLL is gone) to the current bundle. Foreign, disabled and conflicting
-// registrations are left untouched; enabled state is never turned on.
+// its DLL is gone) to the current bundle. The historical per-user delivery is
+// separately authenticated against the recorded release manifest, and moves only
+// to its protected same-architecture Common Files stub. Unknown live deliveries,
+// disabled and conflicting registrations are left untouched.
 RebindResult RebindStaleRegistration(const std::wstring& install_root,
     const std::vector<InstalledDialogDll>& current, const RegistrationApi& api = {}) noexcept;
+// Medium-token maintenance after an over-the-shoulder install. Handles only
+// known per-user deliveries, never other installations or orphaned journals.
+RebindResult RebindLegacyDeliveriesForCurrentUser(const std::wstring& install_root) noexcept;
 // DialogBridge digests that enabled registrations of either architecture name
 // under install_root: COM loads those DLLs, so version cleanup must keep them.
 std::vector<std::wstring> RegisteredBundleDigests(const std::wstring& install_root,

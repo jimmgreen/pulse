@@ -4,12 +4,15 @@
 #include "../ui/quick_preview_command.h"
 #include <optional>
 
-namespace pulse::ui { struct ToolbarCustomizeSpec; struct ToolbarPickerTile; struct FluentMenuItem;
+namespace pulse::ui { struct ToolbarCustomizeSpec; struct ToolbarPickerTile; struct FluentMenuItem; class FluentMenu;
                       struct LayoutPanelState; enum class LayoutPanelSegment : int; enum class LayoutPart : int; }
 namespace pulse::app { struct SelectionCaps; struct DriveVerbResult; }
 
 namespace pulse {
 bool EnsureMenu(AppState& s);
+// Liquid-glass plate for a menu; frame_material: the caller also samples the
+// main window's frame under it. Returns whether the menu is optical glass.
+bool BindPopupMenuGlass(AppState& s, ui::FluentMenu& menu, bool frame_material);
 void CopySelectedPath(AppState& s);
 void CreateNewItem(AppState& s, bool folder);
 void QueueTagAds(AppState& s, std::vector<app::TagAdsUpdate> updates);

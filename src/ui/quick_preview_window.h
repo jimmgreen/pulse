@@ -563,6 +563,8 @@ private:
     std::wstring preview_notice_;
     float preview_notice_height_ = 0;
     uint64_t generation_ = 1;
+    uint64_t native_office_failed_gen_ = 0;
+    bool rendering_ = false;
     bool dark_ = false;
     WindowEffect effect_ = WindowEffect::MicaAlt;
     bool safe_mode_ = false;
@@ -737,8 +739,26 @@ private:
     bool waiting_for_frame_ = false;
     bool animation_started_ = false;
     // Paged document state; pages_count_ > 1 switches Render to DrawPages.
+    struct PdfOutlineEntry {
+        uint32_t depth = 0;
+        uint32_t page = 0;
+        std::wstring title;
+    };
+    struct PdfTextMatch {
+        uint32_t page = 0;
+        uint32_t offset = 0;
+    };
+    void EnsurePdfTextIndex();
+    bool CopyCurrentPdfPageText() const;
     uint32_t pages_count_ = 0;
     std::vector<float> page_aspect_;   // height / width per page, 0 = not yet known
+    std::vector<PdfOutlineEntry> pdf_outline_;
+    std::vector<std::wstring> pdf_page_text_;
+    std::vector<PdfTextMatch> pdf_find_matches_;
+    uint32_t pdf_find_index_ = 0;
+    bool pdf_text_loaded_ = false;
+    bool pdf_text_failed_ = false;
+    bool pdf_outline_mode_ = false;
     float pages_scroll_ = 0.0f;        // pixels from the top of the document
     float pages_pan_x_ = 0.0f;         // horizontal offset when zoomed wider than the view
     float pages_zoom_ = 1.0f;          // 1 = fit width
@@ -767,7 +787,7 @@ private:
     int hex_hover_ = -1;            // byte under the pointer in the hex view
     int hex_selected_ = -1;         // byte last clicked in the hex view
     int HexFocus() const noexcept { return hex_hover_ >= 0 ? hex_hover_ : hex_selected_; }
-    float HexRulerHeight() const noexcept { return text_layout_hex_ ? 22.0f * scale_ : 0.0f; }
+    float HexRulerHeight() const noexcept { return text_layout_hex_ ? 44.0f * scale_ : 0.0f; }
     int HexByteAt(uint32_t index) const noexcept;
     void DrawHexRuler(ID2D1DeviceContext* dc, const D2D1_RECT_F& content, float origin_x);
     bool toc_hidden_ = false;       // session-wide: contents sidebar hidden

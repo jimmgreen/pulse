@@ -705,7 +705,9 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
     // Close.
     if (close_hover_) {
         ComPtr<ID2D1SolidColorBrush> red;
-        CreateUiBrush(dc, p.high_contrast ? p.hover : HexColor(0xC42B1C), &red);
+        // As the main title bar's close: the theme pack's danger when white reads on it.
+        CreateUiBrush(dc, p.high_contrast ? p.hover
+                          : CaptionCloseFill(ThemePackColorOr("danger", dark_, HexColor(0xC42B1C))), &red);
         if (red.get()) dc->FillRectangle(header_.close, red.get());
     }
     ComPtr<ID2D1SolidColorBrush> close_ink;

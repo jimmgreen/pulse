@@ -471,57 +471,132 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                           frame_rect_.right > frame_rect_.left && frame_rect_.bottom > frame_rect_.top;
     const float saved_tb_veil = painter_.GlassVeilAlpha();
     Theme theme = in_theme;
-    Theme left_theme = in_theme;
-    Theme right_theme = in_theme;
-    Theme addr_r_theme = in_theme;
-    Theme refresh_theme = in_theme;
-    GlassBackdropZoneMetrics left_m{};
-    GlassBackdropZoneMetrics right_m{};
-    GlassBackdropZoneMetrics addr_r_m{};
-    GlassBackdropZoneMetrics refresh_m{};
+    const ToolbarGlassZonesCache* tb_cache_ptr = nullptr;
     float split_x = (rect.left + rect.right) * 0.5f;
+    float cmd_split_x = split_x;
     if (tb_glass) {
+        if (!toolbar_glass_zones_cache_) {
+            toolbar_glass_zones_cache_ = std::make_unique<ToolbarGlassZonesCache>();
+        }
+        auto& tb_cache = *toolbar_glass_zones_cache_;
         const D2D1_RECT_F tb_rc = ToolbarRect(rect.right);
-        split_x = (layout.search.left > tb_rc.left + 8.0f * scale_)
-            ? layout.search.left
-            : (layout.sort.left > tb_rc.left + 8.0f * scale_ ? layout.sort.left : (tb_rc.left + tb_rc.right) * 0.65f);
-        const float left_span_r = (std::min)(split_x, tb_rc.left + 380.0f * scale_);
-        left_m = glass_luma_grid_.SampleZonePx(
-            D2D1::RectF(tb_rc.left, tb_rc.top, (std::max)(tb_rc.left + 1.0f, left_span_r), tb_rc.bottom),
-            frame_rect_, vm.dark, static_cast<int>(GlassZoneId::CustomBase) + 11);
-        right_m = glass_luma_grid_.SampleZonePx(
-            D2D1::RectF(split_x, tb_rc.top, tb_rc.right, tb_rc.bottom),
-            frame_rect_, vm.dark, static_cast<int>(GlassZoneId::CustomBase) + 12);
-        // Sample the exact trailing end of the address bar (favorites star ☆v)
-        // and the standalone refresh button ↻ independently so asymmetric splits
-        // (e.g. 70% light Edge + 30% dark window) adapt them to the true pixels
-        // directly underneath each control.
+        const D2D1_RECT_F cmd_rc = CommandToolbarRect(rect.right);
         const D2D1_RECT_F fb_rc = AddressFavoritesRect(rect.right);
-        const D2D1_RECT_F addr_tail_rc = (fb_rc.right > fb_rc.left)
-            ? D2D1::RectF((std::max)(layout.address.left, fb_rc.left - 16.0f * scale_),
-                          layout.address.top,
-                          (std::min)(layout.address.right, fb_rc.right + 8.0f * scale_),
-                          layout.address.bottom)
-            : D2D1::RectF((std::max)(layout.address.left, layout.address.right - 96.0f * scale_),
-                          layout.address.top, layout.address.right, layout.address.bottom);
-        addr_r_m = (layout.address.right > layout.address.left + 8.0f * scale_)
-            ? glass_luma_grid_.SampleZonePx(
-                addr_tail_rc, frame_rect_, vm.dark, static_cast<int>(GlassZoneId::CustomBase) + 15)
-            : left_m;
         const D2D1_RECT_F ref_rc = layout.navigation[3];
-        refresh_m = (ref_rc.right > ref_rc.left)
-            ? glass_luma_grid_.SampleZonePx(
-                D2D1::RectF((std::max)(tb_rc.left, ref_rc.left - 12.0f * scale_), ref_rc.top,
-                            (std::min)(tb_rc.right, ref_rc.right + 12.0f * scale_), ref_rc.bottom),
-                frame_rect_, vm.dark, static_cast<int>(GlassZoneId::CustomBase) + 43)
-            : right_m;
-        left_theme = MakeGlassZoneTheme(glass_base_theme_, left_m, true, GlassZoneRole::Chrome);
-        right_theme = MakeGlassZoneTheme(glass_base_theme_, right_m, true, GlassZoneRole::Chrome);
-        addr_r_theme = MakeGlassZoneTheme(glass_base_theme_, addr_r_m, true, GlassZoneRole::Chrome);
-        refresh_theme = MakeGlassZoneTheme(glass_base_theme_, refresh_m, true, GlassZoneRole::Chrome);
-        theme = left_theme;
-        ApplyZoneSurface(theme, true, left_m.recommended_veil_alpha);
+        uint64_t tb_key = glass_zone_cache_ctx_.sig;
+        tb_key = GlassCacheHashRect(tb_key, tb_rc);
+        tb_key = GlassCacheHashRect(tb_key, cmd_rc);
+        tb_key = GlassCacheHashRect(tb_key, layout.address);
+        tb_key = GlassCacheHashRect(tb_key, layout.search);
+        tb_key = GlassCacheHashRect(tb_key, layout.sort);
+        tb_key = GlassCacheHashRect(tb_key, layout.filter);
+        tb_key = GlassCacheHashRect(tb_key, layout.create);
+        tb_key = GlassCacheHashRect(tb_key, fb_rc);
+        tb_key = GlassCacheHashRect(tb_key, ref_rc);
+        const bool cache_hit = tb_cache.valid && glass_zone_cache_ctx_.settled &&
+            tb_cache.luma_gen == glass_zone_cache_ctx_.luma_gen &&
+            tb_cache.tint_key == glass_zone_cache_ctx_.tint_key &&
+            tb_cache.key == tb_key;
+        if (!cache_hit) {
+            const float addr_top = (layout.address.bottom > layout.address.top) ? layout.address.top : tb_rc.top;
+            const float addr_bot = (layout.address.bottom > layout.address.top)
+                ? layout.address.bottom
+                : (std::min)(tb_rc.bottom, tb_rc.top + NavigationHeightDip() * scale_);
+            const float cmd_top = (cmd_rc.bottom > cmd_rc.top)
+                ? cmd_rc.top
+                : ((layout.create.bottom > layout.create.top) ? layout.create.top : addr_top);
+            const float cmd_bot = (cmd_rc.bottom > cmd_rc.top)
+                ? cmd_rc.bottom
+                : ((layout.create.bottom > layout.create.top) ? layout.create.bottom : tb_rc.bottom);
+
+            tb_cache.split_x = (layout.search.left > tb_rc.left + 8.0f * scale_)
+                ? layout.search.left
+                : (layout.sort.left > tb_rc.left + 8.0f * scale_ ? layout.sort.left : (tb_rc.left + tb_rc.right) * 0.65f);
+            tb_cache.cmd_split_x = (layout.sort.left > tb_rc.left + 8.0f * scale_)
+                ? layout.sort.left
+                : ((layout.filter.left > tb_rc.left + 8.0f * scale_) ? layout.filter.left : tb_cache.split_x);
+
+            // Separate Address Row (top) from Command Row (bottom) so a dark mountain or
+            // title/content horizon under the Command Row never poisons Address Bar & Nav arrows.
+            const float nav_r = (layout.address.left > tb_rc.left + 4.0f * scale_)
+                ? layout.address.left
+                : (std::min)(tb_rc.right, tb_rc.left + 108.0f * scale_);
+            tb_cache.nav_m = glass_luma_grid_.SampleZonePx(
+                D2D1::RectF(tb_rc.left, addr_top, (std::max)(tb_rc.left + 1.0f, nav_r), addr_bot),
+                frame_rect_, vm.dark, static_cast<int>(GlassZoneId::CustomBase) + 44);
+            const float addr_l = (layout.address.right > layout.address.left + 8.0f * scale_) ? layout.address.left : tb_rc.left;
+            const float addr_r = (layout.address.right > layout.address.left + 8.0f * scale_) ? layout.address.right : tb_cache.split_x;
+            const float left_span_r = (std::min)(addr_r, addr_l + 360.0f * scale_);
+            tb_cache.left_m = glass_luma_grid_.SampleZonePx(
+                D2D1::RectF(addr_l, addr_top, (std::max)(addr_l + 1.0f, left_span_r), addr_bot),
+                frame_rect_, vm.dark, static_cast<int>(GlassZoneId::CustomBase) + 11);
+            const D2D1_RECT_F search_rc = (layout.search.right > layout.search.left + 8.0f * scale_)
+                ? layout.search
+                : D2D1::RectF(tb_cache.split_x, addr_top, tb_rc.right, addr_bot);
+            tb_cache.right_m = glass_luma_grid_.SampleZonePx(
+                search_rc, frame_rect_, vm.dark, static_cast<int>(GlassZoneId::CustomBase) + 12);
+
+            const float cmd_left_r = (std::min)(tb_cache.cmd_split_x, tb_rc.left + 380.0f * scale_);
+            tb_cache.cmd_left_m = glass_luma_grid_.SampleZonePx(
+                D2D1::RectF(tb_rc.left, cmd_top, (std::max)(tb_rc.left + 1.0f, cmd_left_r), cmd_bot),
+                frame_rect_, vm.dark, static_cast<int>(GlassZoneId::CustomBase) + 45);
+            tb_cache.cmd_right_m = glass_luma_grid_.SampleZonePx(
+                D2D1::RectF((std::min)(tb_cache.cmd_split_x, tb_rc.right - 1.0f), cmd_top, tb_rc.right, cmd_bot),
+                frame_rect_, vm.dark, static_cast<int>(GlassZoneId::CustomBase) + 46);
+
+            // Sample the exact trailing end of the address bar (favorites star ☆v)
+            // and the standalone refresh button ↻ independently so asymmetric splits
+            // adapt them to the true pixels directly underneath each control.
+            const D2D1_RECT_F addr_tail_rc = (fb_rc.right > fb_rc.left)
+                ? D2D1::RectF((std::max)(layout.address.left, fb_rc.left - 16.0f * scale_),
+                              layout.address.top,
+                              (std::min)(layout.address.right, fb_rc.right + 8.0f * scale_),
+                              layout.address.bottom)
+                : D2D1::RectF((std::max)(layout.address.left, layout.address.right - 96.0f * scale_),
+                              layout.address.top, layout.address.right, layout.address.bottom);
+            tb_cache.addr_r_m = (layout.address.right > layout.address.left + 8.0f * scale_)
+                ? glass_luma_grid_.SampleZonePx(
+                    addr_tail_rc, frame_rect_, vm.dark, static_cast<int>(GlassZoneId::CustomBase) + 15)
+                : tb_cache.left_m;
+            tb_cache.refresh_m = (ref_rc.right > ref_rc.left)
+                ? glass_luma_grid_.SampleZonePx(
+                    D2D1::RectF((std::max)(tb_rc.left, ref_rc.left - 12.0f * scale_), ref_rc.top,
+                                (std::min)(tb_rc.right, ref_rc.right + 12.0f * scale_), ref_rc.bottom),
+                    frame_rect_, vm.dark, static_cast<int>(GlassZoneId::CustomBase) + 43)
+                : tb_cache.right_m;
+            tb_cache.nav_theme = MakeGlassZoneTheme(glass_base_theme_, tb_cache.nav_m, true, GlassZoneRole::Chrome);
+            tb_cache.left_theme = MakeGlassZoneTheme(glass_base_theme_, tb_cache.left_m, true, GlassZoneRole::Chrome);
+            tb_cache.right_theme = MakeGlassZoneTheme(glass_base_theme_, tb_cache.right_m, true, GlassZoneRole::Chrome);
+            tb_cache.addr_r_theme = MakeGlassZoneTheme(glass_base_theme_, tb_cache.addr_r_m, true, GlassZoneRole::Chrome);
+            tb_cache.refresh_theme = MakeGlassZoneTheme(glass_base_theme_, tb_cache.refresh_m, true, GlassZoneRole::Chrome);
+            tb_cache.cmd_left_theme = MakeGlassZoneTheme(glass_base_theme_, tb_cache.cmd_left_m, true, GlassZoneRole::Chrome);
+            tb_cache.cmd_right_theme = MakeGlassZoneTheme(glass_base_theme_, tb_cache.cmd_right_m, true, GlassZoneRole::Chrome);
+            tb_cache.luma_gen = glass_zone_cache_ctx_.luma_gen;
+            tb_cache.tint_key = glass_zone_cache_ctx_.tint_key;
+            tb_cache.key = tb_key;
+            tb_cache.valid = glass_luma_grid_.Valid() && !glass_luma_grid_.HasUnconvergedPolarity();
+        }
+        tb_cache_ptr = &tb_cache;
+        split_x = tb_cache.split_x;
+        cmd_split_x = tb_cache.cmd_split_x;
+        theme = tb_cache.left_theme;
+        ApplyZoneSurface(theme, true, tb_cache.left_m.recommended_veil_alpha);
     }
+    const GlassBackdropZoneMetrics empty_tb_m{};
+    const Theme& nav_theme = tb_cache_ptr ? tb_cache_ptr->nav_theme : in_theme;
+    const Theme& left_theme = tb_cache_ptr ? tb_cache_ptr->left_theme : in_theme;
+    const Theme& right_theme = tb_cache_ptr ? tb_cache_ptr->right_theme : in_theme;
+    const Theme& addr_r_theme = tb_cache_ptr ? tb_cache_ptr->addr_r_theme : in_theme;
+    const Theme& refresh_theme = tb_cache_ptr ? tb_cache_ptr->refresh_theme : in_theme;
+    const Theme& cmd_left_theme = tb_cache_ptr ? tb_cache_ptr->cmd_left_theme : in_theme;
+    const Theme& cmd_right_theme = tb_cache_ptr ? tb_cache_ptr->cmd_right_theme : in_theme;
+    const GlassBackdropZoneMetrics& nav_m = tb_cache_ptr ? tb_cache_ptr->nav_m : empty_tb_m;
+    const GlassBackdropZoneMetrics& left_m = tb_cache_ptr ? tb_cache_ptr->left_m : empty_tb_m;
+    const GlassBackdropZoneMetrics& right_m = tb_cache_ptr ? tb_cache_ptr->right_m : empty_tb_m;
+    const GlassBackdropZoneMetrics& addr_r_m = tb_cache_ptr ? tb_cache_ptr->addr_r_m : empty_tb_m;
+    const GlassBackdropZoneMetrics& refresh_m = tb_cache_ptr ? tb_cache_ptr->refresh_m : empty_tb_m;
+    const GlassBackdropZoneMetrics& cmd_left_m = tb_cache_ptr ? tb_cache_ptr->cmd_left_m : empty_tb_m;
+    const GlassBackdropZoneMetrics& cmd_right_m = tb_cache_ptr ? tb_cache_ptr->cmd_right_m : empty_tb_m;
     struct ToolbarGlassRestore {
         MainRenderer* self;
         const Theme* base;
@@ -574,7 +649,9 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             fluent::ControlState address_state{};
             address_state.focused = vm.address_editing && !vm.address_searching;
             address_state.hovered = !vm.address_editing && IsHovered(vm, HitTestResult::AddressBar);
-            if (tb_glass && left_m.light_ink != addr_r_m.light_ink && !address_state.focused) {
+            if (AddressTitleStyle() && !address_state.focused) {
+                // 标题式地址栏: a title, not a field; the crumbs keep their own hover.
+            } else if (tb_glass && left_m.light_ink != addr_r_m.light_ink && !address_state.focused) {
                 const float r = 6.0f * scale_;
                 const D2D1_COLOR_F c_l = address_state.hovered ? left_theme.fill_input_hover : left_theme.fill_input;
                 const D2D1_COLOR_F c_r = address_state.hovered ? addr_r_theme.fill_input_hover : addr_r_theme.fill_input;
@@ -639,13 +716,15 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             }
             button.state.hovered = !plates && enabled && IsHovered(vm, nav_hits[i]);
             // DrawCommandButton's look, with the toolbar's icon size.
-            const bool is_refresh_glass = (i == 3) && tb_glass;
-            if (is_refresh_glass) set_tb_zone(refresh_theme, refresh_m.recommended_veil_alpha);
+            if (tb_glass) {
+                if (i == 3) set_tb_zone(refresh_theme, refresh_m.recommended_veil_alpha);
+                else set_tb_zone(nav_theme, nav_m.recommended_veil_alpha);
+            }
             if (button.state.hovered)
                 painter_.FillRoundedRect(r, theme.radius_control * scale_, theme.fill_hover);
             DrawIconText(r.left, r.top, r.right - r.left, r.bottom - r.top, nav_glyphs[i], L"",
                          enabled ? ink : theme.text_disabled);
-            if (is_refresh_glass) set_tb_zone(left_theme, left_m.recommended_veil_alpha);
+            if (tb_glass) set_tb_zone(left_theme, left_m.recommended_veil_alpha);
         }
     }
     if (!searchOverlay) {
@@ -786,15 +865,26 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                         seg.rc.right - seg.rc.left, seg.rc.bottom - seg.rc.top,
                         theme.radius_control * scale_);
                 }
-                bool seg_right = false;
-                if (tb_glass && left_m.light_ink != addr_r_m.light_ink && seg.rc.right > seg.rc.left) {
+                bool seg_override = false;
+                Theme seg_local_theme{};
+                float seg_local_veil = left_m.recommended_veil_alpha;
+                if (tb_glass && seg.rc.right > seg.rc.left) {
                     const auto seg_m = glass_luma_grid_.SampleZonePx(seg.rc, frame_rect_, vm.dark, -1);
-                    seg_right = (seg_m.light_ink == addr_r_m.light_ink);
+                    if (seg_m.valid && seg_m.light_ink != left_m.light_ink) {
+                        seg_override = true;
+                        if (seg_m.light_ink == addr_r_m.light_ink) {
+                            seg_local_theme = addr_r_theme;
+                            seg_local_veil = addr_r_m.recommended_veil_alpha;
+                        } else {
+                            seg_local_theme = MakeGlassZoneTheme(glass_base_theme_, seg_m, true, GlassZoneRole::Chrome);
+                            seg_local_veil = seg_m.recommended_veil_alpha;
+                        }
+                    }
                 }
-                const Theme& seg_theme = seg_right ? addr_r_theme : theme;
-                if (seg_right) {
+                const Theme& seg_theme = seg_override ? seg_local_theme : theme;
+                if (seg_override) {
                     text_background_ = seg_theme.bg;
-                    painter_.SetGlassMode(true, addr_r_m.recommended_veil_alpha);
+                    painter_.SetGlassMode(true, seg_local_veil);
                 }
                 if (i + 1 < placed.size() || (!vm.pane.is_query_search &&
                     (vm.pane.path.empty() || !fs::IsVirtualPath(vm.pane.path)))) {
@@ -804,7 +894,9 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                         FillRoundedRect(dc, brFillHover_.get(), chX, seg.rc.top,
                             14.0f * scale_, seg.rc.bottom - seg.rc.top, seg_theme.radius_control * scale_);
                     }
-                    DrawIconText(chX, addrRc.top, 14.0f * scale_, addrRc.bottom - addrRc.top,
+                    const bool crumb_line = AddressTitleStyle();
+                    DrawIconText(chX, crumb_line ? seg.rc.top : addrRc.top, 14.0f * scale_,
+                        crumb_line ? seg.rc.bottom - seg.rc.top : addrRc.bottom - addrRc.top,
                         kIconChevronRight, L">", seg.ghost ? WithAlpha(seg_theme.text_secondary, 0.55f)
                                                            : seg_theme.text_secondary, kIconSmall);
                 }
@@ -828,23 +920,39 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                     text_left += kCrumbAliasMarkDip * scale_;
                 }
                 // A faint tail segment comes forward under the pointer.
-                MakeBrush(dc, !seg.ghost || (int)i == vm.breadcrumb_hover ? seg_theme.text
-                              : WithAlpha(seg_theme.text_secondary, 0.85f), brText_);
+                // 标题式地址栏: the path under the title is quiet until pointed at.
+                const bool quiet_crumb = AddressTitleStyle() && (int)i != vm.breadcrumb_hover;
+                MakeBrush(dc, seg.ghost && (int)i != vm.breadcrumb_hover ? WithAlpha(seg_theme.text_secondary, 0.85f)
+                              : quiet_crumb ? seg_theme.text_secondary : seg_theme.text, brText_);
                 // Width measured exactly; let the ink use the right padding as slack
                 // so the trailing glyph is not shaved by the clip rect.
                 IDWriteTextFormat* crumb_fmt = EmbeddedPickerLayout()
                     ? (i + 1 == placed.size() ? compositor_->TabActiveFormat() : compositor_->FileNameFormat())
-                    : compositor_->AddressFormat();
+                    : AddressTitleStyle() ? compositor_->SmallFormat()
+                    : seg.current ? AddressCurrentFormat() : compositor_->AddressFormat();
                 DrawGlassTextEndEllipsis(crumb_fmt, brText_.get(), seg.text,
                     text_left, seg.rc.top, (std::max)(0.0f, seg.rc.right - text_left),
                     seg.rc.bottom - seg.rc.top);
-                if (seg_right) {
+                if (seg_override) {
                     text_background_ = theme.bg;
                     painter_.SetGlassMode(true, left_m.recommended_veil_alpha);
                 }
             }
             if (strip_scope.layer) { dc->PopLayer(); strip_scope.layer = false; }
             if (strip_scope.clip) { dc->PopAxisAlignedClip(); strip_scope.clip = false; }
+            if (AddressTitleStyle() && !placed.empty()) {
+                // 标题式地址栏: the folder's name large over its path; a click there
+                // edits the path, as the field's empty space does.
+                IDWriteTextFormat* title_fmt = AddressTitleFormat();
+                const float title_left = strip.view.left + 8.0f * scale_;
+                const float title_bottom = placed.back().rc.top + 1.0f * scale_;
+                const float title_right = addrRc.right - (FavoritesButtonShown() ? 36.0f : 8.0f) * scale_;
+                if (title_fmt && title_right > title_left) {
+                    MakeBrush(dc, theme.text, brText_);
+                    DrawGlassTextEndEllipsis(title_fmt, brText_.get(), placed.back().text, title_left, addrRc.top,
+                                             title_right - title_left, title_bottom - addrRc.top);
+                }
+            }
             if (strip.overflow > 0.0f && addr_hot && strip.width > 0.0f) {
                 // Where in the path the bar is: a short thumb along its foot.
                 const float track = 120.0f * scale_;
@@ -903,7 +1011,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     }
     if (tb_glass) set_tb_zone(right_theme, right_m.recommended_veil_alpha);
     DrawAddressSearchChrome(vm, rect.right, theme);
-    if (tb_glass) set_tb_zone(left_theme, left_m.recommended_veil_alpha);
+    if (tb_glass) set_tb_zone(cmd_left_theme, cmd_left_m.recommended_veil_alpha);
     if (layout.tab_list.right > layout.tab_list.left) {
         const D2D1_RECT_F& tl = layout.tab_list;
         const bool hot = IsHovered(vm, HitTestResult::TabScroll, 0);
@@ -1077,15 +1185,15 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     if (layout.overflow.right > layout.overflow.left) {
         // The customize button (prototype #custBtn, T5): sliders, accent
         // while the popover is open.
-        const bool ov_right = tb_glass && layout.overflow.left >= split_x;
-        if (ov_right) set_tb_zone(right_theme, right_m.recommended_veil_alpha);
+        const bool ov_right = tb_glass && layout.overflow.left >= cmd_split_x;
+        if (ov_right) set_tb_zone(cmd_right_theme, cmd_right_m.recommended_veil_alpha);
         const bool open=ToolbarPickerOpen();
         icon_tones_=!open;
         DrawButton(layout.overflow,theme,!plates && IsHovered(vm,HitTestResult::ToolbarMore) ? theme.fill_hover
                    : open ? theme.fill_selected : kTransparent,
             L"\xE9E9",L"",open ? theme.accent : ink,true,true);
         icon_tones_=false;
-        if (ov_right) set_tb_zone(left_theme, left_m.recommended_veil_alpha);
+        if (ov_right) set_tb_zone(cmd_left_theme, cmd_left_m.recommended_veil_alpha);
     }
     // Pinned commands (自定义工具栏), after a divider.
     const ToolbarPinDragState& pin_drag=PinDragFor(this);
@@ -1139,6 +1247,21 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             D2D1_COLOR_F faint=theme.text_secondary;
             faint.a*=0.5f;
             DrawIconText(b.left,b.top,b.right-b.left,b.bottom-b.top,pin.glyph,L"",faint);
+        } else if (slot.right-slot.left > 31.0f*scale_ && !pin.name.empty() && !split_pin) {
+            // A labelled pin (命令栏在底部 with 按钮文字): icon and name, as 排序 draws them.
+            if (bg.a > 0.0f) painter_.FillRoundedRect(b,theme.radius_control*scale_,bg);
+            fluent::ButtonSpec named;
+            named.bounds=b;
+            named.text=pin.name;
+            named.glyph=pin.glyph;
+            named.kind=fluent::ButtonKind::Transparent;
+            named.bordered=false;
+            named.skip_glyph=true;
+            named.state.enabled=pin.enabled;
+            painter_.DrawButton(named);
+            icon_tones_=resting;
+            DrawIconText(b.left+8*scale_,b.top,20*scale_,b.bottom-b.top,pin.glyph,L"",fg);
+            icon_tones_=false;
         } else if (turn==0.0f && glyph_scale==1.0f) {
             icon_tones_=resting;
             DrawButton(b,theme,bg,split_pin ? L"" : pin.glyph.c_str(),L"",fg,true,true);
@@ -1282,7 +1405,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     // in step with its open/close fade.
     const float picker_open=group_wheel_.OpenAmount();
     const bool sort_picker=group_wheel_.IsSortPicker();
-    if (tb_glass) set_tb_zone(right_theme, right_m.recommended_veil_alpha);
+    if (tb_glass) set_tb_zone(cmd_right_theme, cmd_right_m.recommended_veil_alpha);
     if (layout.sort.right > layout.sort.left && !InlineCommands())
         command(layout.sort,L"\xE8CB",l10n::StringId::ToolbarSort,HitTestResult::ToolbarSort,true,
             sort_picker ? picker_open : 0.0f);

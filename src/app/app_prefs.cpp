@@ -158,6 +158,7 @@ void AppPrefs::ResetToDefaults() {
     preview_remember_size = true;
     preview_rect_x = preview_rect_y = preview_rect_w = preview_rect_h = 0;
     preview_space_closes = true;
+    global_quick_look_space = true;
     preview_loop = kPreviewLoopAnimations;
     hold_preview_ms = 0;
     preview_key_hint_left = 3;
@@ -173,6 +174,8 @@ void AppPrefs::ResetToDefaults() {
     ui_sidebar_mode = 0;
     ui_sidebar_side = 0;
     ui_sidebar_full = false;
+    ui_panel_cards = false;
+    ui_address_title = false;
     ui_details_dock = 0;
     details_bottom_height = 240;
     ui_extension_dock = 0;
@@ -477,6 +480,8 @@ std::wstring AppPrefs::ToJson() const {
     out += L",\n  \"preview_rect_h\":" + std::to_wstring((std::max)(0, preview_rect_h));
     out += L",\n  \"preview_space_closes\":";
     out += preview_space_closes ? L"true" : L"false";
+    out += L",\n  \"global_quick_look_space\":";
+    out += global_quick_look_space ? L"true" : L"false";
     out += L",\n  \"preview_loop\":" + std::to_wstring(NormalizePreviewLoop(preview_loop));
     out += L",\n  \"hold_preview_ms\":" + std::to_wstring(NormalizeHoldPreview(hold_preview_ms));
     out += L",\n  \"preview_key_hint_left\":" + std::to_wstring(std::clamp(preview_key_hint_left, 0, 3));
@@ -499,6 +504,8 @@ std::wstring AppPrefs::ToJson() const {
     out += L",\n  \"ui_sidebar\":" + std::to_wstring(ui_sidebar_mode);
     out += L",\n  \"ui_sidebar_side\":" + std::to_wstring(ui_sidebar_side);
     out += L",\n  \"ui_sidebar_full\":" + std::wstring(ui_sidebar_full ? L"true" : L"false");
+    out += L",\n  \"ui_panel_cards\":" + std::wstring(ui_panel_cards ? L"true" : L"false");
+    out += L",\n  \"ui_address_title\":" + std::wstring(ui_address_title ? L"true" : L"false");
     out += L",\n  \"ui_details_dock\":" + std::to_wstring(ui_details_dock);
     out += L",\n  \"details_bottom_height\":" + std::to_wstring(details_bottom_height);
     out += L",\n  \"ui_extension_dock\":" + std::to_wstring(ui_extension_dock);
@@ -513,7 +520,7 @@ std::wstring AppPrefs::ToJson() const {
     out += L",\n  \"ui_rounded\":" + std::wstring(ui_radius > 0 ? L"true" : L"false");
     out += L",\n  \"ui_radius\":" + std::to_wstring(ui_radius);
     out += L",\n  \"ui_title_buttons\":\"" + NormalizeTitleButtons(ui_title_buttons) + L"\"";  // ids, commas, '-', '|' only
-    out += L",\n  \"ui_status_items\":\"" + NormalizeStatusItems(ui_status_items) + L"\"";  // ids, commas, '-' only
+    out += L",\n  \"ui_status_items\":\"" + NormalizeStatusItems(ui_status_items) + L"\"";  // ids, commas, '-', "ext:" ids only
     {
         std::wstring escaped_theme;
         pulse::json::Escape(ui_theme, escaped_theme);
@@ -933,6 +940,7 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     preview_rect_w = (std::max)(0, pulse::json::ExtractInt(json, L"preview_rect_w", 0));
     preview_rect_h = (std::max)(0, pulse::json::ExtractInt(json, L"preview_rect_h", 0));
     preview_space_closes = pulse::json::ExtractBool(json, L"preview_space_closes", true);
+    global_quick_look_space = pulse::json::ExtractBool(json, L"global_quick_look_space", true);
     preview_loop = NormalizePreviewLoop(pulse::json::ExtractInt(json, L"preview_loop", kPreviewLoopAnimations));
     hold_preview_ms = NormalizeHoldPreview(pulse::json::ExtractInt(json, L"hold_preview_ms", 0));
     preview_key_hint_left = std::clamp(pulse::json::ExtractInt(json, L"preview_key_hint_left", 3), 0, 3);
@@ -952,6 +960,8 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     ui_sidebar_mode = std::clamp(pulse::json::ExtractInt(json, L"ui_sidebar", 0), 0, 2);
     ui_sidebar_side = std::clamp(pulse::json::ExtractInt(json, L"ui_sidebar_side", 0), 0, 1);
     ui_sidebar_full = pulse::json::ExtractBool(json, L"ui_sidebar_full", false);
+    ui_panel_cards = pulse::json::ExtractBool(json, L"ui_panel_cards", false);
+    ui_address_title = pulse::json::ExtractBool(json, L"ui_address_title", false);
     ui_details_dock = std::clamp(pulse::json::ExtractInt(json, L"ui_details_dock", 0), 0, 1);
     details_bottom_height = std::clamp(pulse::json::ExtractInt(json, L"details_bottom_height", 240), 140, 4000);
     ui_extension_dock = std::clamp(pulse::json::ExtractInt(json, L"ui_extension_dock", 0), 0, 1);

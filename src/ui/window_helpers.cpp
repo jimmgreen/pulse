@@ -4,6 +4,7 @@
 #include "dialog_dpi_placement.h"
 #include "surface_capture.h"
 #include "dialog_glass_link.h"
+#include "glass_adaptive_ink.h"
 
 #include <algorithm>
 #include <cmath>
@@ -616,8 +617,31 @@ void BeginSurface(Compositor& compositor, fluent::Painter& painter,
     const auto area = D2D1::RectF(0, 0, static_cast<float>(compositor.Width()), static_cast<float>(compositor.Height()));
     if (!allowed && !surface_capture_path) dialog_glass::Reset(compositor.Hwnd());
     const bool optical = allowed && dialog_glass::Draw(compositor, area, scale, dark, light_ink);
+    D2D1_COLOR_F optical_veil{};
     ID2D1Bitmap1* plate = !optical && allowed && DrawsOwnCorners() ? DialogAcrylicPlate(compositor, dark, scale) : nullptr;
+    const float width = static_cast<float>(compositor.Width());
+    const float height = static_cast<float>(compositor.Height());
+    const float inv_scale = 1.0f / (std::max)(0.1f, scale);
     if (optical) {
+        dialog_glass::SampledGrid grid{};
+        if (dialog_glass::CopySampledGrid(compositor.Hwnd(), grid) && grid.valid) {
+            AdaptiveGlassInkField field;
+            GlassOpticalModel opt_model{};
+            opt_model.saturation = grid.saturation;
+            opt_model.glass_tint = grid.glass_tint;
+            opt_model.blur_passes = grid.frosted ? 2 : 1;
+            opt_model.active = true;
+            if (field.Update(grid.pixels, dialog_glass::SampledGrid::kSide, grid.sampled_rect,
+                             grid.window_rect, opt_model, 1u, false, light_ink)) {
+                const D2D1_SIZE_F win_dip{(std::max)(1.0f, width * inv_scale), (std::max)(1.0f, height * inv_scale)};
+                const auto surf = field.ResolveSurface({0.0f, 0.0f, win_dip.width, win_dip.height}, win_dip, light_ink, 0.14f, 0.46f, 5.2f);
+                light_ink = surf.light_ink;
+                optical_veil = surf.veil_color;
+            }
+        }
+        if (optical_veil.a <= 0.001f) {
+            optical_veil = AdaptiveGlassInkField::MakeSurfaceVeilColor(light_ink, 0.16f);
+        }
         theme = MakeTheme(light_ink, theme.accent);
         ApplyGlass(theme, light_ink);
         // The ordinary theme's focused-field token is opaque white/#1e1e1e.
@@ -634,8 +658,6 @@ void BeginSurface(Compositor& compositor, fluent::Painter& painter,
     tint.a = high_contrast || surface_capture_path || !backdrop_enabled || !allowed ? 1.0f
            : IsAcrylicBackdrop(compositor.Hwnd()) ? 0.42f
            : (dark ? 0.76f : 0.82f);
-    const float width = static_cast<float>(compositor.Width());
-    const float height = static_cast<float>(compositor.Height());
     const float inset = 0.5f;
     const float radius = kCornerRadiusDip * scale;
     g_own_corner_frame = {};
@@ -656,12 +678,14 @@ void BeginSurface(Compositor& compositor, fluent::Painter& painter,
         g_own_corner_frame.color.a = (std::max)(g_own_corner_frame.color.a, dark ? 0.16f : 0.14f);
         if (plate) dc->DrawBitmap(plate, D2D1::RectF(0, 0, width, height), 1.0f,
                                    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
-        else if (!optical) painter.FillRoundedRect(D2D1::RectF(0, 0, width, height), 0, tint);
+        else if (optical) painter.FillRoundedRect(D2D1::RectF(0, 0, width, height), 0, optical_veil);
+        else painter.FillRoundedRect(D2D1::RectF(0, 0, width, height), 0, tint);
         return;
     }
     if (plate) dc->DrawBitmap(plate, D2D1::RectF(0, 0, width, height), 1.0f,
                                    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
-    else if (!optical) painter.FillRoundedRect(D2D1::RectF(0, 0, width, height), 0, tint);
+    else if (optical) painter.FillRoundedRect(D2D1::RectF(0, 0, width, height), radius, optical_veil);
+    else painter.FillRoundedRect(D2D1::RectF(0, 0, width, height), 0, tint);
     // DWM rounds the window by 8 px and draws its own edge: ours follows the
     // same curve, or the two part at the corners.
     painter.StrokeRoundedRect(D2D1::RectF(inset, inset, width - inset, height - inset),

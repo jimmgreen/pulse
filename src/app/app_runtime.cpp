@@ -1,6 +1,8 @@
 #include "status_items.h"
+#include "extension_status_items.h"
 #include "theme_packs.h"
 #include "../common/runtime_log.h"
+#include "extensions/runtime.h"
 #include "extensions/native/settings_pages_host.h"
 #include "extension_store_ui.h"
 #include "extensions/native/previews_adapter.h"
@@ -783,19 +785,81 @@ void FillPaneSlots(AppState& s, ui::WindowViewModel& vm) {
                     for (size_t k = 1; k < focused.plugin_tabs.size(); ++k) {
                         h.extra_tabs.push_back(focused.plugin_tabs[k].title);
                     }
-                    ui::WindowViewModel store_vm;
-                    FillExtensionStoreView(s, store_vm);
-                    for (const auto& item : store_vm.settings_store_view.items) {
-                        if (item.id != focused.package_id) continue;
-                        h.summary = item.summary;
-                        h.version = item.version + (item.size.empty() ? std::wstring{} : L" · " + item.size);
-                        h.icon = item.icon;
-                        h.icon_color = item.icon_color;
-                        h.custom_icon = item.custom_icon;
+                    // Cache the focused package's store metadata instead of building a full
+                    // WindowViewModel + FillExtensionStoreView on every frame/scroll tick.
+                    struct NativeHeaderMetaCache {
+                        std::string package_id;
+                        std::wstring language;
+                        size_t package_count = 0;
+                        uint64_t package_gen = 0;
+                        bool package_enabled = false;
+                        ULONGLONG captured_at = 0;
+                        bool found = false;
+                        std::wstring summary;
+                        std::wstring version;
+                        ui::StoreIcon icon = ui::StoreIcon::Puzzle;
+                        uint32_t icon_color = 0;
+                        uint32_t custom_icon = 0;
+                        bool official = false;
+                        bool enabled = false;
+                    };
+                    static std::unordered_map<HWND, NativeHeaderMetaCache> meta_caches;
+                    if (meta_caches.size() > 8) {
+                        std::erase_if(meta_caches, [](const auto& kv) { return !IsWindow(kv.first); });
+                    }
+                    auto& meta_cache = meta_caches[s.hwnd];
+                    const size_t pkg_count = extensions::PackageCount();
+                    uint64_t pkg_gen = 0;
+                    bool pkg_enabled = false;
+                    for (size_t i = 0; i < pkg_count; ++i) {
+                        const auto* m = extensions::PackageManifest(i);
+                        if (m && m->id == focused.package_id) {
+                            pkg_gen = extensions::PackageGeneration(i);
+                            pkg_enabled = extensions::PackageEnabled(i);
+                            break;
+                        }
+                    }
+                    const ULONGLONG now = GetTickCount64();
+                    const ULONGLONG ttl_ms = meta_cache.found ? 2000ull : 500ull;
+                    const bool cache_hit = meta_cache.package_id == focused.package_id &&
+                                           meta_cache.language == s.appPrefs.language &&
+                                           meta_cache.package_count == pkg_count &&
+                                           meta_cache.package_gen == pkg_gen &&
+                                           meta_cache.package_enabled == pkg_enabled &&
+                                           meta_cache.captured_at != 0 &&
+                                           (now - meta_cache.captured_at) < ttl_ms;
+                    if (!cache_hit) {
+                        meta_cache = {};
+                        meta_cache.package_id = focused.package_id;
+                        meta_cache.language = s.appPrefs.language;
+                        meta_cache.package_count = pkg_count;
+                        meta_cache.package_gen = pkg_gen;
+                        meta_cache.package_enabled = pkg_enabled;
+                        meta_cache.captured_at = now;
+                        ui::WindowViewModel store_vm;
+                        FillExtensionStoreView(s, store_vm);
+                        for (const auto& item : store_vm.settings_store_view.items) {
+                            if (item.id != focused.package_id) continue;
+                            meta_cache.found = true;
+                            meta_cache.summary = item.summary;
+                            meta_cache.version = item.version + (item.size.empty() ? std::wstring{} : L" · " + item.size);
+                            meta_cache.icon = item.icon;
+                            meta_cache.icon_color = item.icon_color;
+                            meta_cache.custom_icon = item.custom_icon;
+                            meta_cache.official = item.official;
+                            meta_cache.enabled = item.enabled;
+                            break;
+                        }
+                    }
+                    if (meta_cache.found) {
+                        h.summary = meta_cache.summary;
+                        h.version = meta_cache.version;
+                        h.icon = meta_cache.icon;
+                        h.icon_color = meta_cache.icon_color;
+                        h.custom_icon = meta_cache.custom_icon;
                         h.has_about_tab = true;
-                        h.official = item.official;
-                        h.enabled = item.enabled;
-                        break;
+                        h.official = meta_cache.official;
+                        h.enabled = meta_cache.enabled;
                     }
                 }
             }
@@ -3194,8 +3258,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     vm.status.can_undo = ops_snap.can_undo;
     vm.status.hidden_items = app::StatusItemsHiddenMask(s.appPrefs.ui_status_items);  // 状态栏项目
     vm.status.extension_items.clear();
-    for (const auto& item : ::pulse::extensions::statusbar::Registry::Instance().Visible(
-             ::pulse::extensions::statusbar::WindowKeyFromHandle(s.hwnd))) {
+    for (const auto& item : ExtensionStatusItems(s)) {  // the layout's order; declared ones until loaded
         vm.status.extension_items.push_back(ui::StatusExtensionItemView{
             item.text, item.tooltip, item.icon, item.tone, item.clickable, item.handle});
     }
@@ -3866,6 +3929,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     vm.wallpaper_look = eff.panel_transparency;
     vm.wallpaper_blur = eff.wallpaper_blur;
     vm.frame_transparency = eff.frame_transparency;
+    vm.wallpaper_frame = eff.frame_from_theme ? eff.frame_transparency : 10;
     vm.theme_material_generation = eff.theme_generation;
     vm.window_glass = eff.glass;
     // Also set here (not only when painting) so hit testing sees the
@@ -3929,6 +3993,10 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     for (size_t k = 0; k < vm.toolbar_pins.size() && k < 64; ++k)
         if (!vm.toolbar_pins[k].visible) hidden_pins |= uint64_t{1} << k;
     s.renderer.SetToolbarHiddenPins(hidden_pins);
+    std::vector<std::wstring> pin_names;
+    pin_names.reserve(vm.toolbar_pins.size());
+    for (const auto& pin : vm.toolbar_pins) pin_names.push_back(pin.name);
+    s.renderer.SetToolbarPinNames(std::move(pin_names));
     uint64_t separators = app::ToolbarSeparatorMask(s.appPrefs.toolbar_tools);
     // The apps' own separators (bit: before the app after the marked one).
     const size_t app_from = vm.toolbar_pins.size();
@@ -4233,8 +4301,7 @@ std::wstring TooltipForHover(AppState& s) {
     case R::DetailsSecurityChange: return text(I::SystemAttributes);
     case R::StatusBarGit: return text(s.appPrefs.git_plain_terms ? I::GitBranchMenuTipPlain : I::GitBranchMenuTipGit);
     case R::StatusBarExtension: {
-        const auto items = ::pulse::extensions::statusbar::Registry::Instance().Visible(
-            ::pulse::extensions::statusbar::WindowKeyFromHandle(s.hwnd));
+        const auto items = ExtensionStatusItems(s);
         if (s.hoverControlIndex < 0 || static_cast<size_t>(s.hoverControlIndex) >= items.size()) return L"";
         const auto& item = items[static_cast<size_t>(s.hoverControlIndex)];
         return item.tooltip.empty() ? item.text : item.tooltip;

@@ -53,4 +53,17 @@ private:
     void* handle_ = nullptr;
 };
 
+struct WordPackageParts {
+    std::string document = "word/document.xml";
+    std::string rels = "word/_rels/document.xml.rels";
+    std::string base_dir = "word/";
+    std::string styles = "word/styles.xml";
+    std::string numbering = "word/numbering.xml";
+};
+
+bool FindOpcRelationshipTarget(const std::wstring& path, std::string_view rels_entry,
+                               std::string_view base_dir, std::string_view type_suffix,
+                               std::string& target_out);
+WordPackageParts ResolveWordPackageParts(const std::wstring& path);
+
 } // namespace pulse::preview

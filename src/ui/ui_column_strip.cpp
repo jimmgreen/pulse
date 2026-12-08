@@ -382,13 +382,11 @@ void MainRenderer::DrawColumnStripColumn(const WindowViewModel& vm, const PaneVi
         const D2D1_RECT_F plate = cm.highlight.Update(std::hash<std::wstring>{}(column.path), column.highlight_row,
                                                       target, motion_frame_, motion_now_, motion::spring::Snappy);
         if (cm.highlight.Active(motion_now_)) pm.moving = true;
-        MakeBrush(dc, WithAlpha(theme.accent, 0.26f), brFillSelected_);
+        // The path to the folder shown: a neutral ground and semibold names
+        // (效果图 v3 .ci.path); the accent stays with the selection in the list.
+        MakeBrush(dc, theme.fill_selected_inactive, brFillSelected_);
         FillRoundedRect(dc, brFillSelected_.get(), plate.left, plate.top, plate.right - plate.left,
                         plate.bottom - plate.top, theme.radius_control * scale_);
-        MakeBrush(dc, theme.accent, brAccent_);
-        const float bar_h = (plate.bottom - plate.top) * 0.5f;
-        FillRoundedRect(dc, brAccent_.get(), plate.left + 1.0f * scale_,
-                        plate.top + (plate.bottom - plate.top - bar_h) * 0.5f, 3.0f * scale_, bar_h, 1.5f * scale_);
     } else {
         cm.highlight.Hide();
     }
@@ -422,8 +420,8 @@ void MainRenderer::DrawColumnStripColumn(const WindowViewModel& vm, const PaneVi
         }
         const bool own_highlight = highlighted && !glide_highlight;
         if (own_highlight || hovered) {
-            // The navigation path is tinted with the accent so it reads at a
-            // glance against wallpaper backgrounds.
+            // The path (high contrast): the selection colours with their bar,
+            // so it reads against the system palette.
             ComPtr<ID2D1SolidColorBrush>& br = own_highlight ? brFillSelected_ : brFillHover_;
             MakeBrush(dc, own_highlight ? WithAlpha(theme.accent, 0.26f) : theme.fill_hover, br);
             FillRoundedRect(dc, br.get(), cell.left, cell.top, cell.right - cell.left,
@@ -450,7 +448,9 @@ void MainRenderer::DrawColumnStripColumn(const WindowViewModel& vm, const PaneVi
         const bool empty_folder = entry.is_dir && column.empty_sources.contains(source);
         if (empty_folder) {
             DrawEmptyFolderIcon(ix, iy, icon, theme, hidden_alpha);
-        } else if (!icon_cache_.Draw(dc, dest, full, entry.name, entry.is_dir, entry.attrs, hidden_alpha)) {
+        } else if (!icon_theme_cache_.TryDraw(dc, dest, entry.name, entry.is_dir, false, theme, hidden_alpha) &&
+                   !icon_cache_.Draw(dc, dest, full, entry.name, entry.is_dir, entry.attrs, hidden_alpha)) {
+            // As the list: an icon theme's icon first, then the shell's.
             if (entry.is_dir) DrawFolderIcon(ix, iy, icon, theme, hidden_alpha);
             else DrawFileIcon(ix, iy, icon, theme, hidden_alpha);
         }
@@ -463,7 +463,8 @@ void MainRenderer::DrawColumnStripColumn(const WindowViewModel& vm, const PaneVi
         MakeBrush(dc, WithAlpha(name_color, name_color.a * fade), brText_);
         const float tx = ix + icon + 8.0f * scale_;
         const float chevron_w = entry.is_dir && !empty_folder ? 18.0f * scale_ : 0.0f;
-        DrawTextEndEllipsis(compositor_, compositor_->FileNameFormat(), brText_.get(), entry.name,
+        DrawTextEndEllipsis(compositor_, highlighted && !hc ? FileNameSemiboldFormat() : compositor_->FileNameFormat(),
+                            brText_.get(), entry.name,
                             tx, top, std::max(0.0f, cell.right - tx - chevron_w - 4.0f * scale_),
                             row_height_);
         if (entry.is_dir && !empty_folder) {

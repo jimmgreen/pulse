@@ -9,6 +9,7 @@
 #include "shell_command_template.h"
 // ops_manager.cpp — See ops_manager.h for the contract.
 #include "ops_manager.h"
+#include "ops_error.h"
 #include "path_prefix_set.h"
 #include "archive_open_fallback.h"
 #include "controlled_transfer_probe.h"
@@ -252,9 +253,7 @@ std::wstring JoinPath(const std::wstring& dir, const std::wstring& name) {
 // Long paths get the \\?\ form so Win32 calls accept deep trees. Short
 // paths and paths already in that form pass through unchanged.
 std::wstring LongPathForApi(const std::wstring& path) {
-    if (path.size() < 240 || path.starts_with(L"\\\\?\\") || path.starts_with(L"\\\\.\\")) return path;
-    if (path.starts_with(L"\\\\")) return L"\\\\?\\UNC\\" + path.substr(2);
-    return L"\\\\?\\" + path;
+    return path::ExtendForApi(path);
 }
 
 std::wstring DisplayPath(const std::wstring& path) {
@@ -365,78 +364,13 @@ std::wstring RenameNameText(const std::wstring& name) {
 // The reason a rename failed, in the user's words; never a bare error number.
 // "目标名称已存在" stays the key the UI maps to its own localized text.
 std::wstring RenameFailureText(DWORD code) {
-    switch (code) {
-    case ERROR_ACCESS_DENIED:
-    case ERROR_PRIVILEGE_NOT_HELD:
-    case ERROR_ELEVATION_REQUIRED:
-        return l10n::Get(l10n::StringId::YouMayNeedAdministratorPermissionOrAnotherProgramMayBeUsingT).c_str();
-    case ERROR_SHARING_VIOLATION:
-    case ERROR_LOCK_VIOLATION:
-        return l10n::Get(l10n::StringId::TheItemIsInUseByAnotherProgramCloseItAndTryAgain).c_str();
-    case ERROR_FILE_NOT_FOUND:
-    case ERROR_PATH_NOT_FOUND:
-        return l10n::Get(l10n::StringId::TheItemCanTBeFoundItMayHaveBeenMovedRenamedOrDeletedRefreshA).c_str();
-    case ERROR_ALREADY_EXISTS:
-    case ERROR_FILE_EXISTS:
-        return l10n::Get(l10n::StringId::TheTargetNameAlreadyExists).c_str();
-    case ERROR_INVALID_NAME:
-    case ERROR_BAD_PATHNAME:
-    case ERROR_DIRECTORY:
-        return l10n::Get(l10n::StringId::ThisLocationDoesnTAcceptThatNameChooseADifferentName).c_str();
-    case ERROR_FILENAME_EXCED_RANGE:
-        return l10n::Get(l10n::StringId::TheNameIsTooLongOrTheFullPathExceedsTheSystemLimitUseAShorte).c_str();
-    case ERROR_WRITE_PROTECT:
-        return l10n::Get(l10n::StringId::TheDiskIsWriteProtected).c_str();
-    case ERROR_NOT_READY:
-    case ERROR_DEV_NOT_EXIST:
-    case ERROR_BAD_NETPATH:
-    case ERROR_NETNAME_DELETED:
-    case ERROR_UNEXP_NET_ERR:
-    case ERROR_NETWORK_UNREACHABLE:
-        return l10n::Get(l10n::StringId::ThisLocationIsnTAvailableTheDeviceMayBeDisconnectedOrTheNetw).c_str();
-    case ERROR_DISK_FULL:
-    case ERROR_HANDLE_DISK_FULL:
-        return l10n::Get(l10n::StringId::ThereIsnTEnoughDiskSpace).c_str();
-    case ERROR_NOT_SUPPORTED:
-    case ERROR_INVALID_FUNCTION:
-        return l10n::Get(l10n::StringId::ThisLocationDoesnTSupportRenaming).c_str();
-    case ERROR_CANT_ACCESS_FILE:
-#ifdef ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING
-    case ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING:
-#endif
-#ifdef ERROR_CLOUD_FILE_IN_USE
-    case ERROR_CLOUD_FILE_IN_USE:
-#endif
-#ifdef ERROR_CLOUD_FILE_UNSUCCESSFUL
-    case ERROR_CLOUD_FILE_UNSUCCESSFUL:
-#endif
-        return l10n::Get(l10n::StringId::ThisCloudFileCanTBeChangedRightNowMakeSureTheSyncAppIsRunnin).c_str();
-    default:
-        // The system's own sentence, in the system language, without the number.
-        return Win32Message(code);
-    }
+    return FormatWin32OpFailureText(OpFailureContext::Rename, code);
 }
 
 // Why one item of a copy or move failed, in the user's words, without the
 // path (the dialog shows the name beside it).
 std::wstring TransferFailureText(HRESULT hr) {
-    const DWORD code = HRESULT_CODE(hr);
-    switch (code) {
-    case ERROR_ACCESS_DENIED:
-    case ERROR_PRIVILEGE_NOT_HELD:
-    case ERROR_ELEVATION_REQUIRED:
-    case ERROR_SHARING_VIOLATION:
-    case ERROR_LOCK_VIOLATION:
-    case ERROR_FILE_NOT_FOUND:
-    case ERROR_PATH_NOT_FOUND:
-    case ERROR_FILENAME_EXCED_RANGE:
-    case ERROR_CANT_ACCESS_FILE:
-        if (std::wstring text = RenameFailureText(code); !text.empty()) return text;
-        break;
-    default:
-        break;
-    }
-    return Win32Message(code);
+    return FormatOpFailureText(OpFailureContext::Transfer, hr);
 }
 
 // A catalog prefix such as "无法创建目标目录：" as a reason on its own,
@@ -473,23 +407,7 @@ std::wstring ErrorWithoutPath(const std::wstring& error) {
 // Why a new folder or text file could not be created. "没有权限" is the key
 // the UI maps to its write-permission message.
 std::wstring CreateFailureText(DWORD code) {
-    switch (code) {
-    case ERROR_ACCESS_DENIED:
-    case ERROR_PRIVILEGE_NOT_HELD:
-    case ERROR_ELEVATION_REQUIRED:
-        return l10n::Get(l10n::StringId::YouDonTHavePermissionToCreateItemsHere).c_str();
-    case ERROR_FILE_NOT_FOUND:
-    case ERROR_PATH_NOT_FOUND:
-        return l10n::Get(l10n::StringId::ThisFolderNoLongerExistsItMayHaveBeenMovedOrDeletedRefreshAn).c_str();
-    case ERROR_ALREADY_EXISTS:
-    case ERROR_FILE_EXISTS:
-        return l10n::Get(l10n::StringId::AnItemWithThisNameAlreadyExists).c_str();
-    case ERROR_NOT_SUPPORTED:
-    case ERROR_INVALID_FUNCTION:
-        return l10n::Get(l10n::StringId::ThisLocationDoesnTSupportCreatingItems).c_str();
-    default:
-        return RenameFailureText(code);
-    }
+    return FormatWin32OpFailureText(OpFailureContext::Create, code);
 }
 
 // New folder / new text file: the same plain Win32 creation the Shell host
@@ -500,23 +418,25 @@ std::wstring CreateFailureText(DWORD code) {
 // file stays empty like NullFile.
 bool CreateInProcess(const OpRequest& req, std::wstring* error, DWORD* failure_code) {
     const std::wstring path = req.sources.empty() ? std::wstring{} : req.sources.front();
+    const std::wstring api_path = LongPathForApi(path);
     DWORD code = ERROR_SUCCESS;
     if (path.empty()) {
         code = ERROR_INVALID_NAME;
-    } else if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    } else if (GetFileAttributesW(api_path.c_str()) != INVALID_FILE_ATTRIBUTES) {
         code = ERROR_FILE_EXISTS;
     } else if (req.type == OpType::CreateFolder) {
-        if (!CreateDirectoryW(path.c_str(), nullptr)) code = GetLastError();
+        if (!CreateDirectoryW(api_path.c_str(), nullptr)) code = GetLastError();
     } else if (!req.template_file.empty()) {
-        if (!CopyFileW(req.template_file.c_str(), path.c_str(), TRUE)) {
+        const std::wstring api_template = LongPathForApi(req.template_file);
+        if (!CopyFileW(api_template.c_str(), api_path.c_str(), TRUE)) {
             code = GetLastError();
         } else {
             // Templates under Program Files are often read-only, and CopyFile
             // keeps the template's date; a new file is read-write and new.
-            const DWORD attrs = GetFileAttributesW(path.c_str());
+            const DWORD attrs = GetFileAttributesW(api_path.c_str());
             if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_READONLY))
-                SetFileAttributesW(path.c_str(), attrs & ~FILE_ATTRIBUTE_READONLY);
-            HANDLE file = CreateFileW(path.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                SetFileAttributesW(api_path.c_str(), attrs & ~FILE_ATTRIBUTE_READONLY);
+            HANDLE file = CreateFileW(api_path.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                       nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
             if (file != INVALID_HANDLE_VALUE) {
                 FILETIME now{};
@@ -526,7 +446,7 @@ bool CreateInProcess(const OpRequest& req, std::wstring* error, DWORD* failure_c
             }
         }
     } else {
-        HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+        HANDLE file = CreateFileW(api_path.c_str(), GENERIC_WRITE, 0, nullptr,
                                   CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file == INVALID_HANDLE_VALUE) {
             code = GetLastError();
@@ -537,7 +457,7 @@ bool CreateInProcess(const OpRequest& req, std::wstring* error, DWORD* failure_c
                            &written, nullptr) && written == req.template_data.size());
             if (!ok) code = GetLastError() ? GetLastError() : ERROR_WRITE_FAULT;
             CloseHandle(file);
-            if (!ok) DeleteFileW(path.c_str());
+            if (!ok) DeleteFileW(api_path.c_str());
         }
     }
     if (code != ERROR_SUCCESS && error) *error = CreateFailureText(code);
@@ -558,10 +478,12 @@ RenameResult RenameInProcess(const std::wstring& source, const std::wstring& new
         if (error) *error = l10n::Get(l10n::StringId::InvalidName_2).c_str();
         return RenameResult::Rejected;
     }
+    const std::wstring api_source = LongPathForApi(source);
+    const std::wstring api_target = LongPathForApi(target);
     // The current shell host suppresses confirmation UI, so sending an existing
     // target there could silently overwrite it. Reject that conflict here.
     if (CompareStringOrdinal(source.c_str(), -1, target.c_str(), -1, TRUE) != CSTR_EQUAL &&
-        GetFileAttributesW(target.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        GetFileAttributesW(api_target.c_str()) != INVALID_FILE_ATTRIBUTES) {
         if (code) *code = ERROR_ALREADY_EXISTS;
         if (error) *error = l10n::Get(l10n::StringId::TheTargetNameAlreadyExists).c_str();
         return RenameResult::Rejected;
@@ -572,8 +494,16 @@ RenameResult RenameInProcess(const std::wstring& source, const std::wstring& new
         if (error) *error = l10n::Get(l10n::StringId::Canceled);
         return RenameResult::Rejected;
     }
+    if (!identity && CompareStringOrdinal(source.c_str(), -1, target.c_str(), -1, FALSE) == CSTR_EQUAL) {
+        if (GetFileAttributesW(api_source.c_str()) != INVALID_FILE_ATTRIBUTES)
+            return RenameResult::Completed;
+        const DWORD missing = GetLastError() ? GetLastError() : ERROR_FILE_NOT_FOUND;
+        if (code) *code = missing;
+        if (error) *error = RenameFailureText(missing);
+        return RenameResult::Rejected;
+    }
     const DWORD failure = identity ? RenameIdentified(source, new_name, *identity)
-        : MoveFileW(source.c_str(), target.c_str()) ? ERROR_SUCCESS : GetLastError();
+        : MoveFileW(api_source.c_str(), api_target.c_str()) ? ERROR_SUCCESS : GetLastError();
     if (failure != ERROR_SUCCESS) {
         if (code) *code = failure;
         if (error) *error = RenameFailureText(failure);
@@ -617,7 +547,8 @@ std::wstring DriveLabelFromRename(std::wstring name, wchar_t letter) {
 // SetNameOf sets the volume label (asking for elevation the way Explorer
 // does) or the Shell's label of a mapped network drive. A drive root cannot
 // be moved, so the file rename path always failed for it.
-bool RenameDriveLabel(const std::wstring& root, const std::wstring& typed, HWND owner, std::wstring* error) {
+bool RenameDriveLabel(const std::wstring& root, const std::wstring& typed, HWND owner,
+                      std::wstring* error, HRESULT* out_hr = nullptr) {
     const std::wstring label = DriveLabelFromRename(typed, root.front());
     PIDLIST_ABSOLUTE pidl = nullptr;
     HRESULT hr = SHParseDisplayName(root.c_str(), nullptr, &pidl, 0, nullptr);
@@ -631,12 +562,36 @@ bool RenameDriveLabel(const std::wstring& root, const std::wstring& typed, HWND 
         parent->Release();
     }
     if (pidl) CoTaskMemFree(pidl);
-    if (SUCCEEDED(hr)) return true;
+    if (SUCCEEDED(hr)) {
+        if (out_hr) *out_hr = S_OK;
+        return true;
+    }
+    if (out_hr) *out_hr = hr;
     if (error) {
-        *error = hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) ? l10n::Get(l10n::StringId::Canceled).c_str()
-            : RenameFailureText(HRESULT_FACILITY(hr) == FACILITY_WIN32 ? HRESULT_CODE(hr) : ERROR_GEN_FAILURE);
+        *error = hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)
+            ? l10n::Get(l10n::StringId::Canceled).c_str()
+            : FormatOpFailureText(OpFailureContext::Rename, hr);
     }
     return false;
+}
+
+const wchar_t* RenamePathKind(const std::wstring& path) {
+    std::wstring root;
+    if (DriveRootOf(path, root)) return L"drive_root";
+    if (path.starts_with(L"\\\\?\\UNC\\") ||
+        (path.starts_with(L"\\\\") && !path.starts_with(L"\\\\?\\") && !path.starts_with(L"\\\\.\\")))
+        return L"unc";
+    if (path.size() >= 240) return L"long";
+    return L"local";
+}
+
+void LogRenameFailure(const wchar_t* stage, HRESULT hr, const std::wstring& path) {
+    diagnostics::runtime::TextEvent("rename_failed", {
+        {"stage", stage},
+        {"path_kind", RenamePathKind(path)},
+    }, {
+        {"hresult", static_cast<uint64_t>(static_cast<uint32_t>(hr))},
+    }, diagnostics::runtime::Level::Warning);
 }
 
 struct TransferEntry {
@@ -751,14 +706,7 @@ bool PathExists(const std::wstring& path, bool* directory = nullptr) {
 }
 
 std::wstring Win32Message(DWORD code) {
-    wchar_t* raw = nullptr;
-    FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
-                       FORMAT_MESSAGE_IGNORE_INSERTS,
-                   nullptr, code, 0, reinterpret_cast<wchar_t*>(&raw), 0, nullptr);
-    std::wstring text = raw ? raw : l10n::Get(l10n::StringId::FileOperationFailed).c_str();
-    if (raw) LocalFree(raw);
-    while (!text.empty() && (text.back() == L'\r' || text.back() == L'\n')) text.pop_back();
-    return text;
+    return Win32MessageCached(code);
 }
 
 bool IsEmptyPlainDirectory(const std::wstring& dir) {
@@ -2329,6 +2277,7 @@ bool OpsManager::PrepareLockRetry(OpRequest& req, uint64_t task_id) {
             st.percent = -1.0f;
             st.summary = l10n::Get(l10n::StringId::EndingTheProcessesThatAreUsingTheFiles).c_str();
             st.last_error.clear();
+            st.last_error_hr = S_OK;
             st.locked_path.clear();
             st.lock_owners.clear();
         });
@@ -2369,6 +2318,7 @@ bool OpsManager::PrepareLockRetry(OpRequest& req, uint64_t task_id) {
             st.phase = OpPhase::Completed;
             st.percent = 100.0f;
             st.last_error.clear();
+            st.last_error_hr = S_OK;
             st.summary = summary + l10n::Get(l10n::StringId::Completed).c_str();
         } else {
             st.phase = OpPhase::Failed;
@@ -3451,11 +3401,11 @@ void OpsManager::RecordShellDone(uint32_t id, uint32_t hr, bool cancelled, std::
         }
         if (ConsumeCtxInvokeDone(id)) {
             if (FAILED(static_cast<HRESULT>(hr)) && !cancelled) {
-                const DWORD code = HRESULT_FACILITY(hr) == FACILITY_WIN32 ? HRESULT_CODE(hr) : hr;
                 wchar_t code_text[16]{};
                 swprintf_s(code_text, L"0x%08X", static_cast<unsigned>(hr));
                 error = std::wstring(l10n::Get(l10n::StringId::OpFailed).c_str()) + L" | " +
-                    Win32Message(code) + L" (" + code_text + L")";
+                    FormatOpFailureText(OpFailureContext::Transfer, static_cast<HRESULT>(hr)) +
+                    L" (" + code_text + L")";
                 std::lock_guard<std::mutex> lock(menu_mutex_);
                 shell_verb_error_ = std::move(error);
             }
@@ -4202,6 +4152,7 @@ void OpsManager::RunShellTransfer(const OpRequest& req, uint64_t task_id) {
             ? std::wstring(l10n::Cn(L"正在准备")) + OpVerb(req.type) + L"…"
             : std::wstring(OpGerund(req.type)) + L" \u2014 preparing\u2026";
         st.last_error.clear();
+        st.last_error_hr = S_OK;
         st.locked_path.clear();
         st.lock_owners.clear();
         st.source_label.clear();
@@ -4233,6 +4184,7 @@ void OpsManager::RunShellTransfer(const OpRequest& req, uint64_t task_id) {
                 st.completed_items = (std::max)(st.completed_items, st.total_items);
                 st.summary = Describe(shown) + l10n::Get(l10n::StringId::Completed).c_str();
                 st.last_error.clear();
+                st.last_error_hr = S_OK;
             } else if (error.empty()) {
                 st.last_error = l10n::Get(l10n::StringId::Canceled).c_str();
                 st.summary = std::wstring(OpVerb(req.type)) + l10n::Get(l10n::StringId::Canceled_2).c_str();
@@ -4256,7 +4208,7 @@ void OpsManager::RunShellTransfer(const OpRequest& req, uint64_t task_id) {
     if (FAILED(hr)) {
         diagnostics::runtime::Event("shell_transfer_failed", {{"stage", 1},
             {"hresult", static_cast<uint32_t>(hr)}, {"dest_shell", dest_shell}});
-        finish(OpPhase::Failed, Win32Message(static_cast<DWORD>(HRESULT_CODE(hr))));
+        finish(OpPhase::Failed, FormatOpFailureText(OpFailureContext::Transfer, hr));
         return;
     }
     shown.dest_dir = dest_shell ? ShellItemName(dest.get(), SIGDN_DESKTOPABSOLUTEEDITING) : req.dest_dir;
@@ -4303,7 +4255,7 @@ void OpsManager::RunShellTransfer(const OpRequest& req, uint64_t task_id) {
         if (FAILED(hr)) {
             diagnostics::runtime::Event("shell_transfer_failed", {{"stage", 2},
                 {"hresult", static_cast<uint32_t>(hr)}, {"dest_shell", dest_shell}});
-            finish(OpPhase::Failed, Win32Message(static_cast<DWORD>(HRESULT_CODE(hr))) + L" | " +
+            finish(OpPhase::Failed, FormatOpFailureText(OpFailureContext::Transfer, hr) + L" | " +
                                         (IsShellItemId(source) ? std::wstring() : source));
             return;
         }
@@ -4550,6 +4502,7 @@ void OpsManager::RunShellItemOp(const OpRequest& req, uint64_t task_id) {
         st.percent = 0.0f;
         st.summary = Describe(shown);
         st.last_error.clear();
+        st.last_error_hr = S_OK;
         st.failures.clear();
         st.failed_items = 0;
         st.locked_path.clear();
@@ -4685,6 +4638,7 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id) {
             ? std::wstring(l10n::Cn(L"正在准备")) + OpVerb(req.type) + L"…"
             : std::wstring(OpGerund(req.type)) + L" \u2014 preparing\u2026";
         st.last_error.clear();
+        st.last_error_hr = S_OK;
         st.locked_path.clear();
         st.lock_owners.clear();
         st.source_label = req.sources.empty() ? L"" : FileName(req.sources.front());
@@ -5180,6 +5134,7 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id) {
             st.percent = 100.0f;
             st.summary.clear();
             st.last_error.clear();
+            st.last_error_hr = S_OK;
             st.current_item.clear();
             st.total_bytes = st.transferred_bytes = 0;
             st.total_items = st.completed_items = 0;
@@ -7264,6 +7219,7 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id) {
             st.completed_items = st.total_items;
             st.summary = Describe(req) + l10n::Get(l10n::StringId::Completed).c_str();
             st.last_error.clear();
+            st.last_error_hr = S_OK;
         }
     });
     transfer_active_.store(false);
@@ -7311,6 +7267,7 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
         st.percent = 0.0f;
         st.summary = Describe(req);
         st.last_error.clear();
+        st.last_error_hr = S_OK;
         st.failures.clear();
         st.failed_items = 0;
         st.locked_path.clear();
@@ -7442,8 +7399,11 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
     std::wstring drive_root;
     if (req.type == OpType::Rename && req.sources.size() == 1 && DriveRootOf(req.sources.front(), drive_root)) {
         std::wstring error;
+        HRESULT drive_hr = S_OK;
         const bool renamed = !shell_cancel_requested_.load() && !stopping_.load() &&
-            RenameDriveLabel(drive_root, req.new_name, ui_hwnd_.load(), &error);
+            RenameDriveLabel(drive_root, req.new_name, ui_hwnd_.load(), &error, &drive_hr);
+        if (!renamed && FAILED(drive_hr) && drive_hr != HRESULT_FROM_WIN32(ERROR_CANCELLED))
+            LogRenameFailure(L"drive_label", drive_hr, drive_root);
         SetStatus([&](OpStatus& st) {
             st.active = false;
             st.percent = -1.0f;
@@ -7453,9 +7413,11 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
                 shown.new_name = DriveLabelFromRename(req.new_name, drive_root.front());
                 st.completed_items = st.total_items;
                 st.phase = OpPhase::Completed;
+                st.last_error_hr = S_OK;
                 st.summary = Describe(shown) + l10n::Get(l10n::StringId::Completed).c_str();
             } else {
                 st.phase = OpPhase::Failed;
+                st.last_error_hr = drive_hr;
                 st.last_error = error.empty() ? l10n::Get(l10n::StringId::Canceled).c_str() : error;
             }
         });
@@ -7483,9 +7445,13 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
                 item.state = cancelled ? ControlledTransferState::Cancelled : ControlledTransferState::Failed;
                 item.error = rename_result.error;
             }
+            const HRESULT reject_hr = HRESULT_FROM_WIN32(rename_result.error);
+            if (!cancelled)
+                LogRenameFailure(L"validation", reject_hr, req.sources.empty() ? std::wstring{} : req.sources.front());
             SetStatus([&](OpStatus& st) {
                 st.active = false; st.phase = OpPhase::Failed; st.percent = -1.0f;
                 ++st.completed_ops;
+                st.last_error_hr = reject_hr;
                 st.last_error = cancelled ? l10n::Get(l10n::StringId::Canceled).c_str()
                     : !invalid_reason.empty() ? invalid_reason : l10n::Get(l10n::StringId::InvalidName_2).c_str();
             });
@@ -7495,11 +7461,12 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
 
     std::wstring rename_handoff;
     const auto rename_item = [&](const std::wstring& source, const std::wstring& name,
-                                 std::wstring* error, DWORD* code, size_t index = 0) {
+                                 std::wstring* error, DWORD* code, HRESULT* out_hr = nullptr, size_t index = 0) {
         if (shell_cancel_requested_.load() || stopping_.load() ||
             (req.rename_authorized && !req.rename_authorized())) {
             *error = l10n::Get(l10n::StringId::Canceled);
             *code = ERROR_CANCELLED;
+            if (out_hr) *out_hr = HRESULT_FROM_WIN32(ERROR_CANCELLED);
             return RenameResult::Rejected;
         }
         auto result = RenameInProcess(source, name, error, code,
@@ -7507,6 +7474,8 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
             req.authorized_rename_identity ? &*req.authorized_rename_identity : nullptr,
             [&] { return shell_cancel_requested_.load() || stopping_.load() ||
                           (req.rename_authorized && !req.rename_authorized()); });
+        HRESULT item_hr = result == RenameResult::Completed ? S_OK
+            : HRESULT_FROM_WIN32(*code ? *code : ERROR_INVALID_NAME);
 #ifndef PULSE_ELEVATED_HOST
         // The legacy elevation helper captures fresh path identities. A caller-bound
         // reviewed batch must not replace its confirmed identities with those objects.
@@ -7525,15 +7494,27 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
                 std::move(callbacks), name, true);
             if (elevated.mutated && elevated.sources.size() == 1 && elevated.destinations.size() == 1) {
                 *code = ERROR_SUCCESS;
+                if (out_hr) *out_hr = S_OK;
                 return RenameResult::Completed;
             }
             if (!elevated.cancelled && rename_handoff.empty()) rename_handoff = ParentOf(source);
-            *code = elevated.cancelled ? ERROR_CANCELLED : FAILED(elevated.hr) ? HRESULT_CODE(elevated.hr) : ERROR_GEN_FAILURE;
+            const NormalizedError norm = NormalizeHResult(elevated.hr);
+            item_hr = elevated.cancelled ? HRESULT_FROM_WIN32(ERROR_CANCELLED)
+                : (FAILED(elevated.hr) ? elevated.hr : E_FAIL);
+            *code = elevated.cancelled ? ERROR_CANCELLED : norm.win32;
             if (elevated.cancelled) shell_cancel_requested_.store(true);
             *error = elevated.cancelled ? l10n::Get(l10n::StringId::Canceled)
-                : elevated.error.empty() ? RenameFailureText(*code) : elevated.error;
+                : elevated.error.empty() ? FormatOpFailureText(OpFailureContext::Rename, norm) : elevated.error;
+            if (!elevated.cancelled) LogRenameFailure(L"elevated_rename", item_hr, source);
+        } else if (result == RenameResult::Rejected && *code != ERROR_CANCELLED) {
+            LogRenameFailure(L"in_process_rename", item_hr, source);
+        }
+#else
+        if (result == RenameResult::Rejected && *code != ERROR_CANCELLED) {
+            LogRenameFailure(L"elevated_host_rename", item_hr, source);
         }
 #endif
+        if (out_hr) *out_hr = item_hr;
         return result;
     };
 
@@ -7543,6 +7524,7 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
         std::vector<std::wstring> ok_names;
         std::vector<std::wstring> ok_destinations;
         std::wstring last_error;
+        HRESULT last_hr = S_OK;
         bool cancelled = false;
         for (size_t i = 0; i < req.sources.size(); ++i) {
             if (stopping_.load() || shell_cancel_requested_.load()) { cancelled = true; break; }
@@ -7557,17 +7539,19 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
             // Each item uses the same no-overwrite filesystem rename.
             std::wstring local_error;
             DWORD local_code = ERROR_SUCCESS;
-            const auto local = rename_item(req.sources[i], name, &local_error, &local_code, i);
+            HRESULT local_hr = S_OK;
+            const auto local = rename_item(req.sources[i], name, &local_error, &local_code, &local_hr, i);
             if (i < rename_result.items.size()) {
                 auto& outcome = rename_result.items[i];
                 outcome.state = local == RenameResult::Completed ? ControlledTransferState::Moved :
                     local_code == ERROR_CANCELLED ? ControlledTransferState::Cancelled : ControlledTransferState::Failed;
-                outcome.error = local_code;
-                if (local != RenameResult::Completed) rename_result.error = local_code;
+                outcome.error = local_code ? local_code : (FAILED(local_hr) ? static_cast<DWORD>(local_hr) : ERROR_SUCCESS);
+                if (local != RenameResult::Completed) rename_result.error = outcome.error;
             }
             if (local_code == ERROR_CANCELLED) { cancelled = true; break; }
             if (local == RenameResult::Rejected) {
                 last_error = local_error;
+                last_hr = local_hr;
                 if (req.rename_authorized) break;
                 continue;
             }
@@ -7606,15 +7590,20 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
             if (!cancelled) st.native_handoff_directory = rename_handoff;
             if (cancelled) {
                 st.phase = OpPhase::Failed;
+                st.last_error_hr = HRESULT_FROM_WIN32(ERROR_CANCELLED);
                 st.last_error = l10n::Get(l10n::StringId::Canceled).c_str();
             } else if (ok_sources.empty() || (req.rename_authorized && !last_error.empty())) {
                 st.phase = OpPhase::Failed;
-                st.last_error = last_error.empty() ? l10n::Get(l10n::StringId::OpFailed).c_str() : last_error;
+                st.last_error_hr = last_hr;
+                st.last_error = last_error.empty() ? FormatOpFailureText(OpFailureContext::Rename, last_hr) : last_error;
             } else {
                 st.phase = OpPhase::Completed;
+                st.last_error_hr = S_OK;
                 st.summary = Describe(req) + l10n::Get(l10n::StringId::Completed).c_str();
-                if (ok_sources.size() != req.sources.size())
+                if (ok_sources.size() != req.sources.size()) {
                     st.last_error = last_error;
+                    st.last_error_hr = last_hr;
+                }
             }
         });
         return;
@@ -7624,11 +7613,12 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
     if (req.type == OpType::Rename && req.sources.size() == 1) {
         std::wstring local_error;
         DWORD local_code = ERROR_SUCCESS;
+        HRESULT local_hr = S_OK;
         OpRequest completed = req;
-        auto local = rename_item(completed.sources.front(), completed.new_name, &local_error, &local_code);
+        auto local = rename_item(completed.sources.front(), completed.new_name, &local_error, &local_code, &local_hr);
         if (local == RenameResult::Rejected && req.collision_policy == CollisionPolicy::KeepBoth &&
             (local_code == ERROR_ALREADY_EXISTS || local_code == ERROR_FILE_EXISTS)) {
-            const DWORD src_attrs = GetFileAttributesW(completed.sources.front().c_str());
+            const DWORD src_attrs = GetFileAttributesW(LongPathForApi(completed.sources.front()).c_str());
             const bool is_dir = src_attrs != INVALID_FILE_ATTRIBUTES && (src_attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
             const size_t dot = is_dir ? std::wstring::npos : req.new_name.find_last_of(L'.');
             const bool has_ext = dot != std::wstring::npos && dot > 0;
@@ -7638,23 +7628,26 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
                  (local_code == ERROR_ALREADY_EXISTS || local_code == ERROR_FILE_EXISTS); ++n) {
                 if (shell_cancel_requested_.load() || stopping_.load()) {
                     local_code = ERROR_CANCELLED;
+                    local_hr = HRESULT_FROM_WIN32(ERROR_CANCELLED);
                     local_error = l10n::Get(l10n::StringId::Canceled);
                     break;
                 }
                 completed.new_name = stem + L" (" + std::to_wstring(n) + L")" + ext;
                 local_error.clear();
                 local_code = ERROR_SUCCESS;
-                local = rename_item(completed.sources.front(), completed.new_name, &local_error, &local_code);
+                local_hr = S_OK;
+                local = rename_item(completed.sources.front(), completed.new_name, &local_error, &local_code, &local_hr);
             }
         }
         if (local == RenameResult::Rejected) {
             // A handle held elsewhere: name the program and offer the retry,
             // like delete and move (the folder case probes files inside it).
-            const LockReport lock_report = local_code != ERROR_SUCCESS
-                ? ProbeLock(req, task_id, HRESULT_FROM_WIN32(local_code), local_error) : LockReport{};
+            const LockReport lock_report = FAILED(local_hr)
+                ? ProbeLock(req, task_id, local_hr, local_error) : LockReport{};
             SetStatus([&](OpStatus& st) {
                 st.active = false; st.phase = OpPhase::Failed; st.percent = -1.0f;
                 ++st.completed_ops; st.last_error = local_error;
+                st.last_error_hr = local_hr;
                 st.native_handoff_directory = rename_handoff;
                 st.locked_path = lock_report.path;
                 st.lock_owners = lock_report.owners;
@@ -7669,6 +7662,7 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
                 st.completed_ops++;
                 st.completed_items = st.total_items;
                 st.phase = OpPhase::Completed;
+                st.last_error_hr = S_OK;
                 st.summary = Describe(completed) + l10n::Get(l10n::StringId::Completed).c_str();
             });
             return;
@@ -7678,9 +7672,11 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
     if (req.type == OpType::CreateFolder || req.type == OpType::CreateTextFile) {
         std::wstring local_error;
         DWORD create_error = ERROR_SUCCESS;
+        HRESULT create_hr = S_OK;
         bool cancelled = shell_cancel_requested_.load() || stopping_.load();
         OpRequest completed = req;
         bool created = !cancelled && CreateInProcess(completed, &local_error, &create_error);
+        if (!created && !cancelled) create_hr = HRESULT_FROM_WIN32(create_error);
         if (!created && !req.sources.empty() && req.collision_policy == CollisionPolicy::KeepBoth) {
             const auto& original = req.sources.front();
             const auto leaf = FileName(original);
@@ -7694,6 +7690,7 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
                 completed.sources.front() = original.substr(0, split) + L" (" +
                     std::to_wstring(suffix) + L")" + original.substr(split);
                 created = CreateInProcess(completed, &local_error, &create_error);
+                create_hr = created ? S_OK : HRESULT_FROM_WIN32(create_error);
             }
         }
 #ifndef PULSE_ELEVATED_HOST
@@ -7714,9 +7711,13 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
             const auto result = create(completed.sources.front(), UiWindow(), shell_cancel_requested_, std::move(callbacks));
             created = result.mutated && result.destinations.size() == 1;
             cancelled = result.cancelled;
-            if (created) completed.sources = result.destinations;
-            else if (!cancelled && FAILED(result.hr)) local_error = result.error.empty()
-                ? CreateFailureText(HRESULT_CODE(result.hr)) : result.error;
+            if (created) {
+                completed.sources = result.destinations;
+                create_hr = S_OK;
+            } else if (!cancelled && FAILED(result.hr)) {
+                create_hr = result.hr;
+                local_error = result.error.empty() ? FormatOpFailureText(OpFailureContext::Create, result.hr) : result.error;
+            }
         }
 #endif
         if (created) PushUndo(completed, task_id);
@@ -7728,9 +7729,11 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
             if (created) {
                 st.completed_items = st.total_items;
                 st.phase = OpPhase::Completed;
+                st.last_error_hr = S_OK;
                 st.summary = Describe(req) + l10n::Get(l10n::StringId::Completed).c_str();
             } else {
                 st.phase = OpPhase::Failed;
+                st.last_error_hr = cancelled ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : create_hr;
                 st.last_error = cancelled ? l10n::Get(l10n::StringId::Canceled) : local_error;
                 if (!cancelled && !req.sources.empty() && (create_error == ERROR_ACCESS_DENIED ||
                     create_error == ERROR_PRIVILEGE_NOT_HELD || create_error == ERROR_ELEVATION_REQUIRED))

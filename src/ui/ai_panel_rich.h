@@ -96,7 +96,14 @@ struct AiPanelView::RichCache {
     std::unordered_map<uint32_t, int> ordinal;   // id -> index
     std::vector<AiBlockKind> kinds;       // every block's kind by index
     std::vector<AiRichSpot> spots;
-    std::unordered_map<uint64_t, float> box_scroll;   // (id << 16 | box) -> px
+    std::unordered_map<uint64_t, float> box_scroll;   // (block id, box index) -> px
+    struct BoxBar {
+        uint64_t key;
+        D2D1_RECT_F frame;
+        float left, width, thumb, max_offset;
+    };
+    std::vector<BoxBar> box_bars;
+    uint64_t dragged_box = 0;
     // Drawing effects the layouts carry (links, code); recolored each frame.
     ID2D1DeviceContext* dc = nullptr;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> link, text2;

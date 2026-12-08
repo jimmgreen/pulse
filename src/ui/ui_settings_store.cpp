@@ -245,6 +245,125 @@ void DrawExtensionDetailHeader(StorePainter& p, const SettingsLayout::DetailHead
         p.Button(d.more,L" ",A::StoreDetailMore);p.Icon(StoreIcon::More,Inset(d.more,8*s,8*s),p.t.text_secondary);
     }
 }
+// The sketches of 发现's showcase cards (store_view::ShowcaseKind): what a plugin does, drawn with
+// shapes only (nothing to translate), in the plugin's own colour where it has one.
+// 桌面整理: a wallpaper in the plugin's colour, two groups of icons, one icon still loose, a dock.
+void DrawShowcaseDesktop(StorePainter& p, D2D1_RECT_F r, D2D1_COLOR_F tint) {
+    const float s = p.s, w = r.right - r.left, h = r.bottom - r.top;
+    const bool dark = p.vm.dark;
+    {
+        const D2D1_GRADIENT_STOP stops[] = {
+            {0, dark ? MixColor(tint, HexColor(0x000000), .45f) : MixColor(tint, HexColor(0xFFFFFF), .62f)},
+            {1, dark ? MixColor(tint, HexColor(0x000000), .72f) : MixColor(tint, HexColor(0xFFFFFF), .24f)}};
+        ComPtr<ID2D1GradientStopCollection> collection;
+        ComPtr<ID2D1LinearGradientBrush> brush;
+        if (SUCCEEDED(p.dc->CreateGradientStopCollection(stops, 2, &collection)) &&
+            SUCCEEDED(p.dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({r.left, r.top}, {r.right, r.bottom}),
+                                                      collection.get(), &brush)))
+            p.dc->FillRoundedRectangle(D2D1::RoundedRect(r, 10*s, 10*s), brush.get());
+    }
+    static constexpr uint32_t icons[] = {0x5B8DEF, 0xE58A9B, 0x6E9F90, 0xD29455, 0x9A86E0, 0x4D9DBD, 0xC9A23A};
+    const D2D1_COLOR_F pane = dark ? D2D1::ColorF(1, 1, 1, .12f) : D2D1::ColorF(1, 1, 1, .62f);
+    const D2D1_COLOR_F edge = dark ? D2D1::ColorF(1, 1, 1, .22f) : D2D1::ColorF(1, 1, 1, .88f);
+    const D2D1_COLOR_F ink = dark ? D2D1::ColorF(1, 1, 1, .38f) : D2D1::ColorF(0, 0, 0, .16f);
+    auto tile = [&](D2D1_RECT_F t, size_t color) {
+        p.p.FillRoundedRect(t, (t.right - t.left) * .26f, WithAlpha(HexColor(icons[color % std::size(icons)]), .92f));
+    };
+    auto group = [&](float x, float y, float gw, float gh, int cols, int rows, size_t first) {
+        const D2D1_RECT_F g{r.left + x*w, r.top + y*h, r.left + (x + gw)*w, r.top + (y + gh)*h};
+        p.p.FillRoundedRect(g, 8*s, pane);
+        p.p.StrokeRoundedRect(g, 8*s, edge);
+        p.p.FillRoundedRect({g.left + 10*s, g.top + 9*s, g.left + 10*s + (g.right - g.left)*.36f, g.top + 14*s}, 2.5f*s, ink);
+        const float top = g.top + 22*s, iw = g.right - g.left - 20*s, ih = g.bottom - 10*s - top;
+        const float cell = (std::min)((iw - static_cast<float>(cols - 1)*8*s) / static_cast<float>(cols),
+                                      (ih - static_cast<float>(rows - 1)*8*s) / static_cast<float>(rows));
+        if (cell <= 2*s) return;
+        for (int row = 0; row < rows; ++row)
+            for (int col = 0; col < cols; ++col) {
+                const float tx = g.left + 10*s + static_cast<float>(col)*(cell + 8*s), ty = top + static_cast<float>(row)*(cell + 8*s);
+                tile({tx, ty, tx + cell, ty + cell}, first + static_cast<size_t>(row*cols + col));
+            }
+    };
+    group(.06f, .09f, .46f, .58f, 3, 2, 0);
+    group(.58f, .09f, .36f, .36f, 2, 1, 4);
+    const float loose = (std::min)(h*.14f, 26*s);
+    tile({r.left + .66f*w, r.top + .54f*h, r.left + .66f*w + loose, r.top + .54f*h + loose}, 6);
+    const float dock_h = (std::min)(h*.16f, 30*s), dock_w = w*.5f;
+    const D2D1_RECT_F dock{r.left + (w - dock_w)/2, r.bottom - .06f*h - dock_h, r.left + (w + dock_w)/2, r.bottom - .06f*h};
+    p.p.FillRoundedRect(dock, dock_h/2, pane);
+    p.p.StrokeRoundedRect(dock, dock_h/2, edge);
+    const float d = dock_h*.62f, step = (dock_w - 2*dock_h*.5f) / 5.0f;
+    for (int i = 0; i < 5; ++i) {
+        const float cx = dock.left + dock_h*.5f + step*(static_cast<float>(i) + .5f), cy = (dock.top + dock.bottom)/2;
+        tile({cx - d/2, cy - d/2, cx + d/2, cy + d/2}, static_cast<size_t>(i) + 1);
+    }
+}
+// 主题合集: three windows, each in one of the collection's looks (潮汐, 燕麦, 极光).
+void DrawShowcaseThemes(StorePainter& p, D2D1_RECT_F r) {
+    struct Look { uint32_t bg, bar, side, line, accent; bool dark; };
+    static constexpr Look looks[] = {{0xEEF4F8, 0xDCE7EF, 0xE3ECF3, 0xC4D4E1, 0x2F7FB8, false},
+                                     {0xF7F2EA, 0xECE2D4, 0xF0E7DA, 0xD9CBB8, 0xB9784D, false},
+                                     {0x1D2330, 0x272F3E, 0x232B39, 0x3B4659, 0x8B7CF6, true}};
+    const float s = p.s, gap = 10*s;
+    const float ww = (r.right - r.left - 2*gap) / 3.0f, wh = (std::min)(r.bottom - r.top - 6*s, ww * 1.18f);
+    const float top = r.top + (r.bottom - r.top - wh) / 2;
+    for (int i = 0; i < 3; ++i) {
+        const auto& k = looks[i];
+        const float x = r.left + static_cast<float>(i)*(ww + gap);
+        const D2D1_RECT_F win{x, top, x + ww, top + wh};
+        p.p.FillRoundedRect({win.left, win.top + 2*s, win.right, win.bottom + 3*s}, 8*s, D2D1::ColorF(0, 0, 0, p.vm.dark ? .24f : .07f));
+        p.p.FillRoundedRect(win, 8*s, HexColor(k.bg));
+        const float bar_h = 16*s;
+        p.dc->PushAxisAlignedClip({win.left, win.top, win.right, win.top + bar_h}, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        p.p.FillRoundedRect(win, 8*s, HexColor(k.bar));
+        p.dc->PopAxisAlignedClip();
+        p.p.StrokeRoundedRect(win, 8*s, k.dark ? D2D1::ColorF(1, 1, 1, .10f) : D2D1::ColorF(0, 0, 0, .08f));
+        for (int dot = 0; dot < 3; ++dot) {
+            const float cx = win.left + 9*s + static_cast<float>(dot)*7*s, cy = win.top + bar_h/2;
+            p.p.FillRoundedRect({cx - 2.2f*s, cy - 2.2f*s, cx + 2.2f*s, cy + 2.2f*s}, 2.2f*s, HexColor(k.line));
+        }
+        const D2D1_RECT_F side{win.left + 6*s, win.top + bar_h + 6*s, win.left + ww*.33f, win.bottom - 6*s};
+        p.p.FillRoundedRect(side, 4*s, HexColor(k.side));
+        for (int line = 0; line < 4; ++line) {
+            const float ly = side.top + 8*s + static_cast<float>(line)*12*s;
+            if (ly + 5*s > side.bottom - 4*s) break;
+            const float lw = (side.right - side.left - 12*s) * (line == 1 ? .9f : .7f);
+            p.p.FillRoundedRect({side.left + 6*s, ly, side.left + 6*s + lw, ly + 5*s}, 2.5f*s,
+                                line == 1 ? WithAlpha(HexColor(k.accent), .9f) : HexColor(k.line));
+        }
+        const float cl = side.right + 7*s, cr = win.right - 7*s;
+        if (cr - cl < 12*s) continue;
+        const D2D1_RECT_F card{cl, side.top, cr, side.top + 24*s};
+        p.p.FillRoundedRect(card, 5*s, WithAlpha(HexColor(k.accent), k.dark ? .26f : .16f));
+        p.p.FillRoundedRect({card.left + 6*s, card.top + 9.5f*s, card.left + 6*s + (cr - cl)*.45f, card.top + 14.5f*s}, 2.5f*s,
+                            WithAlpha(HexColor(k.accent), .9f));
+        static constexpr float widths[] = {.92f, .7f, .84f, .58f, .76f};
+        for (int line = 0; line < 5; ++line) {
+            const float ly = card.bottom + 10*s + static_cast<float>(line)*12*s;
+            if (ly + 5*s > win.bottom - 8*s) break;
+            p.p.FillRoundedRect({cl, ly, cl + (cr - cl)*widths[line], ly + 5*s}, 2.5f*s, HexColor(k.line));
+        }
+    }
+}
+// Any other plugin: its tile in a soft glow of its colour, and two of its highlights.
+void DrawShowcaseFeatures(StorePainter& p, D2D1_RECT_F r, const ExtensionStoreItem& item) {
+    const float s = p.s;
+    const D2D1_COLOR_F tint = HexColor(item.icon_color);
+    const float cx = (r.left + r.right) / 2, cy = r.top + (r.bottom - r.top) * .36f;
+    for (int i = 3; i >= 1; --i) {
+        const float rad = 30*s + static_cast<float>(i)*14*s;
+        p.p.FillRoundedRect({cx - rad, cy - rad, cx + rad, cy + rad}, rad, WithAlpha(tint, p.vm.dark ? .07f : .05f));
+    }
+    const float t = 64*s;
+    p.Tile(item.icon, {cx - t/2, cy - t/2, cx + t/2, cy + t/2}, tint, true, item.custom_icon);
+    float py = cy + t/2 + 18*s;
+    for (size_t k = 0; k < item.highlights.size() && k < 2; ++k) {
+        if (py + 24*s > r.bottom) break;
+        const float pw = (std::min)(r.right - r.left, p.p.MeasureBadgeWidth(item.highlights[k]) + 20*s);
+        p.Pill({cx - pw/2, py, cx + pw/2, py + 24*s}, item.highlights[k], MixColor(tint, p.t.text, p.vm.dark ? .45f : .35f));
+        py += 30*s;
+    }
+}
 void DrawExtensionDetailTabs(StorePainter& p, const SettingsLayout::DetailHeader& d, int count, int selected, A action) {
     if (count <= 0) return;
     selected = (std::clamp)(selected, 0, count - 1);
@@ -369,9 +488,8 @@ void MainRenderer::DrawSettingsStore(const WindowViewModel& vm,const D2D1_RECT_F
     }
     p.Text(l10n::Get(I::StoreOfficial),l.store_section);p.Text(l10n::Get(I::StoreOfficialHint),l.store_official_hint,true);
     p.Text(l10n::Get(I::StoreCommunity),l.store_community_section);p.Text(l10n::Get(I::StoreNoMatch),l.store_no_match,true);
-    auto draw_catalog_card = [&](const SettingsLayout::StoreCard& c,size_t i) {
-        if(i>=v.items.size()||!Present(c.bounds))return;
-        const auto& item=v.items[i];
+    // A catalog card in two parts: its surface, then what is on it (精选 moves only the latter).
+    auto draw_card_surface = [&](const SettingsLayout::StoreCard& c,size_t i) {
         p.Card(c.bounds,12);
         if(!c.feature&&p.Hot(Offset(A::StoreItemDetailBase,i)))
             painter_.StrokeRoundedRect(c.bounds,12*s,WithAlpha(theme.accent,.48f));
@@ -380,6 +498,9 @@ void MainRenderer::DrawSettingsStore(const WindowViewModel& vm,const D2D1_RECT_F
             ComPtr<ID2D1GradientStopCollection> collection;ComPtr<ID2D1LinearGradientBrush> brush;
             if(SUCCEEDED(p.dc->CreateGradientStopCollection(stops,2,&collection))&&SUCCEEDED(p.dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({c.bounds.left,c.bounds.top},{c.bounds.right,c.publisher.bottom}),collection.get(),&brush)))p.dc->FillRoundedRectangle(D2D1::RoundedRect(c.bounds,12*s,12*s),brush.get());
         }
+    };
+    auto draw_card_content = [&](const SettingsLayout::StoreCard& c,size_t i) {
+        const auto& item=v.items[i];
         p.Tile(item.icon,c.icon,HexColor(item.icon_color),true,item.custom_icon);
         if(c.feature&&Present(c.name)) {
             ComPtr<IDWriteTextLayout> hero_title;
@@ -404,14 +525,56 @@ void MainRenderer::DrawSettingsStore(const WindowViewModel& vm,const D2D1_RECT_F
             p.Icon(StoreIcon::ChevronRight,{c.settings.right-20*s,cy-6*s,c.settings.right-8*s,cy+6*s},theme.text_secondary);
         } else p.Button(c.settings,l10n::Get(I::Settings),Offset(A::StoreItemSettingsBase,i));
     };
+    auto draw_catalog_card = [&](const SettingsLayout::StoreCard& c,size_t i) {
+        if(i>=v.items.size()||!Present(c.bounds))return;
+        draw_card_surface(c,i);
+        draw_card_content(c,i);
+    };
     for(size_t i=0;i<l.store_items.size()&&i<v.items.size();++i)draw_catalog_card(l.store_items[i],i);
+    // 精选: its slide is the item's own card, drawn with the cards below. On a move the card's
+    // surface stays and what is on it slides in a little and fades in (ease-out), clipped to it.
+    const auto& featured=l.store_featured;
+    const int featured_n=static_cast<int>(v.featured.size());
+    const int featured_cur=featured_n>0?std::clamp(v.featured_index,0,featured_n-1):0;
+    float slide_opacity=1.0f,slide_dx=0.0f;
+    if(featured.on&&v.featured_from>=0&&v.featured_from<featured_n&&v.featured_from!=featured_cur&&v.featured_progress<1.0f) {
+        const float lin=std::clamp(v.featured_progress,0.0f,1.0f);
+        const float eased=1.0f-(1.0f-lin)*(1.0f-lin)*(1.0f-lin);
+        slide_opacity=eased;
+        slide_dx=36*s*static_cast<float>(v.featured_direction)*(1.0f-eased);
+    }
+    ComPtr<ID2D1RoundedRectangleGeometry> slide_clip;
+    D2D1_MATRIX_3X2_F slide_base{};
+    // A full-width card's surface and header; true when it pushed the moving slide's layers,
+    // which end_card pops once the rest of the card is drawn.
+    auto begin_card=[&](const SettingsLayout::StoreCard& c,size_t i,bool banner) {
+        if(i>=v.items.size()||!Present(c.bounds))return false;
+        draw_card_surface(c,i);
+        const bool moving=banner&&slide_opacity<1.0f;
+        if(moving) {
+            ComPtr<ID2D1Factory> factory;p.dc->GetFactory(&factory);
+            if(factory.get())factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(c.bounds,12*s,12*s),&slide_clip);
+            if(slide_clip.get())p.dc->PushLayer(D2D1::LayerParameters1(c.bounds,slide_clip.get()),nullptr);
+            p.dc->GetTransform(&slide_base);
+            p.dc->SetTransform(D2D1::Matrix3x2F::Translation(slide_dx,0)*slide_base);
+            p.dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(),nullptr,D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,D2D1::IdentityMatrix(),slide_opacity),nullptr);
+        }
+        draw_card_content(c,i);
+        return moving;
+    };
+    auto end_card=[&](bool pushed) {
+        if(!pushed)return;
+        p.dc->PopLayer();
+        p.dc->SetTransform(slide_base);
+        if(slide_clip.get()){p.dc->PopLayer();slide_clip.reset();}
+    };
     settings_store_quick_controls_.clear();
     for(const auto& gq:l.store_generic_quick) {
         if(gq.item_index<0||static_cast<size_t>(gq.item_index)>=v.items.size())continue;
         if(gq.quick_index<0||static_cast<size_t>(gq.quick_index)>=v.quick_cards.size())continue;
         const auto& qc=v.quick_cards[static_cast<size_t>(gq.quick_index)];
         const auto& item=v.items[static_cast<size_t>(gq.item_index)];
-        draw_catalog_card(gq.card,static_cast<size_t>(gq.item_index));
+        const bool slide_layers=begin_card(gq.card,static_cast<size_t>(gq.item_index),gq.banner);
         p.Line(gq.section.left,gq.section.right,gq.section.top,theme.stroke_divider);
         p.Heading(qc.title.empty()?l10n::Get(I::StoreQuickTitle):qc.title,gq.title);
         auto saved_color=qc.status.empty()?(v.saved?green:theme.text_secondary):green;
@@ -466,6 +629,68 @@ void MainRenderer::DrawSettingsStore(const WindowViewModel& vm,const D2D1_RECT_F
                 p.Text(qc.preview_caption.empty()?l10n::Get(I::StorePreviewArchiveCaption):qc.preview_caption,cap,true);
                 p.Menu(gq.preview_menu,qc.preview_rows,qc.preview_submenu,true,item.name);
             }
+        }
+        end_card(slide_layers);
+    }
+    // Plugins without quick settings to show: their description and highlights, and a sketch.
+    for(const auto& sc:l.store_showcases) {
+        if(sc.item_index<0||static_cast<size_t>(sc.item_index)>=v.items.size())continue;
+        const auto& item=v.items[static_cast<size_t>(sc.item_index)];
+        const bool slide_layers=begin_card(sc.card,static_cast<size_t>(sc.item_index),sc.banner);
+        p.Line(sc.section.left,sc.section.right,sc.section.top,theme.stroke_divider);
+        p.Heading(l10n::Get(I::StoreDetailDescription),sc.intro_title);
+        p.Summary(item.description.empty()?item.summary:item.description,sc.intro);
+        if(Present(sc.highlights_title)) {
+            p.Heading(l10n::Get(I::StoreDetailHighlights),sc.highlights_title);
+            for(size_t k=0;k<sc.highlights.size()&&k<item.highlights.size();++k) {
+                auto r=sc.highlights[k];
+                const float cy=(r.top+r.bottom)/2;
+                p.Icon(StoreIcon::Check,{r.left,cy-6.5f*s,r.left+13*s,cy+6.5f*s},green);
+                r.left+=21*s;
+                p.Text(item.highlights[k],r);
+            }
+        }
+        painter_.FillRoundedRect(sc.stage,8*s,WithAlpha(theme.text,vm.dark?.045f:.03f));
+        painter_.StrokeRoundedRect(sc.stage,8*s,theme.stroke_divider);
+        const auto kind=static_cast<store_view::ShowcaseKind>(sc.kind);
+        auto cap=sc.stage_caption;
+        if(Present(cap)&&(cap.right-cap.left)>36*s) {
+            const float cy=(cap.top+cap.bottom)/2;
+            p.Icon(kind==store_view::ShowcaseKind::Menu?StoreIcon::Lines:StoreIcon::Eye,{cap.left,cy-6.5f*s,cap.left+13*s,cy+6.5f*s},theme.text_secondary);
+            cap.left+=18*s;
+        }
+        p.Text(l10n::Get(kind==store_view::ShowcaseKind::Menu?I::StorePreviewArchiveCaption:I::StoreShowcaseCaption),cap,true);
+        switch(kind) {
+        case store_view::ShowcaseKind::Menu: p.Menu(sc.art,store_view::ShowcaseMenuRows(),false,true,item.name); break;
+        case store_view::ShowcaseKind::Desktop: DrawShowcaseDesktop(p,sc.art,HexColor(item.icon_color)); break;
+        case store_view::ShowcaseKind::Themes: DrawShowcaseThemes(p,sc.art); break;
+        default: DrawShowcaseFeatures(p,sc.art,item); break;
+        }
+        end_card(slide_layers);
+    }
+    // 精选's foot, over its card: its place, ‹, a dot per slide (the shown one a pill in the accent), ›.
+    if(featured.on&&featured_n>0) {
+        auto accent=theme.accent;
+        std::wstring place=l10n::Get(I::StoreFeatured);
+        if(featured_n>1)place+=L" · "+std::to_wstring(featured_cur+1)+L" / "+std::to_wstring(featured_n);
+        p.Text(place,featured.label,true,&accent);
+        auto arrow=[&](D2D1_RECT_F r,StoreIcon icon,A a) {
+            if(!Present(r))return;
+            const bool hot=p.Hot(a);
+            painter_.FillRoundedRect(r,(r.bottom-r.top)/2,hot?theme.fill_hover:theme.surface_card);
+            painter_.StrokeRoundedRect(r,(r.bottom-r.top)/2,theme.stroke_card);
+            const float c=(r.left+r.right)/2,m=(r.top+r.bottom)/2;
+            p.Icon(icon,{c-6*s,m-6*s,c+6*s,m+6*s},hot?theme.text:theme.text_secondary);
+        };
+        arrow(featured.prev,StoreIcon::ChevronLeft,A::StoreFeaturedPrev);
+        arrow(featured.next,StoreIcon::ChevronRight,A::StoreFeaturedNext);
+        for(size_t i=0;i<featured.dots.size();++i) {
+            const auto& r=featured.dots[i];
+            const float c=(r.left+r.right)/2,m=(r.top+r.bottom)/2;
+            const bool on=static_cast<int>(i)==featured_cur;
+            const bool hot=p.Hot(Offset(A::StoreFeaturedDotBase,i));
+            const float half=on?8*s:3*s;
+            painter_.FillRoundedRect({c-half,m-3*s,c+half,m+3*s},3*s,on?theme.accent:WithAlpha(theme.text,hot?.45f:.22f));
         }
     }
     for(const auto& c:l.store_packs) {

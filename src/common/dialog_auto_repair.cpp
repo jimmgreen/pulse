@@ -3,7 +3,6 @@
 #include "dialog_admin_trust.h"
 #include "dialog_bridge_paths.h"
 #include "dialog_legacy_delivery.h"
-#include "dialog_registration_mutex.h"
 #include <shlobj.h>
 #include <cwctype>
 #include <cstring>
@@ -15,7 +14,8 @@ Status InspectWith(const RegistrationApi& api, Architecture architecture) {
     return api.inspect ? api.inspect(architecture) : Inspect(architecture);
 }
 bool SamePath(const std::wstring& a, const std::wstring& b) {
-    return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_EQUAL;
+    return a.size() == b.size() && a.size() < 32768 && CompareStringOrdinal(a.c_str(),
+        static_cast<int>(a.size()), b.c_str(), static_cast<int>(b.size()), TRUE) == CSTR_EQUAL;
 }
 std::wstring Root(std::wstring root) {
     while (root.size() > 3 && root.back() == L'\\') root.pop_back();
@@ -40,28 +40,18 @@ std::wstring LocalAppData() {
 }
 DWORD MoveDeliveryToStub(const RegistrationApi& api, Architecture arch,
     const std::wstring& old_path, const std::wstring& stub) {
-    if (api.inspect && (!api.disable_for || !api.enable_if_disabled_for)) return ERROR_INVALID_PARAMETER;
-    struct Lock {
-        HANDLE handle = CreateRegistrationMutex();
-        bool locked = false;
-        ~Lock() { if (locked) ReleaseMutex(handle); if (handle) CloseHandle(handle); }
-    } lock;
-    if (!lock.handle) return GetLastError();
-    const DWORD wait = WaitForSingleObject(lock.handle, 30000);
-    lock.locked = wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED;
-    if (!lock.locked) return wait == WAIT_TIMEOUT ? ERROR_TIMEOUT : GetLastError();
-    const auto state = InspectWith(api, arch);
-    if (state.error) return state.error;
-    if (!state.enabled || state.conflict || !SamePath(state.dll_path, old_path)) return ERROR_REVISION_MISMATCH;
-    // Only the protected stub is ever enabled, including on failure. Re-enabling
-    // the old user-writable path would reintroduce it after the lease is dropped.
-    const DWORD disabled = api.inspect ? api.disable_for(arch, old_path) : DisableFor(arch, old_path);
-    if (disabled) return disabled;
-    const DWORD enabled = api.inspect ? api.enable_if_disabled_for(arch, old_path, stub) : EnableIfDisabledFor(arch, old_path, stub);
-    if (enabled) return enabled;
-    const auto after = InspectWith(api, arch);
-    if (after.error) return after.error;
-    return after.enabled && !after.conflict && SamePath(after.dll_path, stub) ? ERROR_SUCCESS : ERROR_INVALID_DATA;
+    if (!api.inspect) return RebindActiveRegistration(arch, old_path, stub);
+    return api.rebind_active ? api.rebind_active(arch, old_path, stub) : ERROR_INVALID_PARAMETER;
+}
+DWORD RebindVerifiedDelivery(const std::wstring& local, const std::wstring& common,
+    const InstalledDialogDll& installed, const Status& status, const RegistrationApi& api) {
+    const auto* stub = StubDllNameFor(installed.architecture);
+    if (common.empty() || !stub || !SamePath(installed.dll_path, common + L"\\" + stub)) return ERROR_BAD_PATHNAME;
+    if (const DWORD e = dialog_admin::VerifyProtectedPath(installed.dll_path, false)) return e;
+    dialog_bundle::BundleLease lease;
+    DWORD e = ERROR_INVALID_DATA;
+    if (!TryLeaseLegacyDelivery(local, installed.architecture, status.dll_path, lease, &e)) return e;
+    return MoveDeliveryToStub(api, installed.architecture, status.dll_path, installed.dll_path);
 }
 bool IsNonReparseDirectory(const std::wstring& path) noexcept {
     const DWORD attrs = GetFileAttributesW(path.c_str());
@@ -76,7 +66,7 @@ RebindResult RebindStaleRegistration(const std::wstring& install_root,
     RebindResult result;
     try {
         if (!api.inspect && (api.enable || api.disable_for || api.enable_if_unclaimed ||
-            api.enable_if_disabled_for || api.enable_if_retired_disabled_for)) {
+            api.enable_if_disabled_for || api.enable_if_retired_disabled_for || api.rebind_active)) {
             result.error = ERROR_INVALID_PARAMETER; return result;
         }
         const auto root = Root(install_root);
@@ -90,13 +80,11 @@ RebindResult RebindStaleRegistration(const std::wstring& install_root,
             if (InLegacyDeliveryTree(local, status.dll_path)) {
                 const auto common = dialog_bridge_paths::CommonDialogBridgeRoot();
                 const auto* stub_name = StubDllNameFor(installed.architecture);
-                dialog_bundle::BundleLease lease;
                 if (common.empty() || !stub_name || !SamePath(installed.dll_path, common + L"\\" + stub_name) ||
-                    dialog_admin::VerifyProtectedPath(installed.dll_path, false) != ERROR_SUCCESS ||
-                    !TryLeaseLegacyDelivery(local, installed.architecture, status.dll_path, lease)) {
+                    !InNamedLegacyDelivery(local, status.dll_path)) {
                     ++result.skipped; continue;
                 }
-                if (const DWORD e = MoveDeliveryToStub(api, installed.architecture, status.dll_path, installed.dll_path)) {
+                if (const DWORD e = RebindVerifiedDelivery(local, common, installed, status, api)) {
                     result.error = e; return result;
                 }
                 ++result.rebound;
@@ -122,6 +110,45 @@ RebindResult RebindStaleRegistration(const std::wstring& install_root,
         result.error = enabled.error;
         result.rollback_error = enabled.rollback_error;
         if (!enabled.error) result.rebound += static_cast<unsigned>(targets.size());
+    } catch (...) {
+        result.error = ERROR_NOT_ENOUGH_MEMORY;
+    }
+    return result;
+}
+
+RebindResult RebindLegacyDeliveriesForCurrentUser(const std::wstring& install_root) noexcept {
+    RebindResult result;
+    try {
+        const auto local = LocalAppData(), common = dialog_bridge_paths::CommonDialogBridgeRoot();
+        if (local.empty() || common.empty()) { result.error = ERROR_PATH_NOT_FOUND; return result; }
+        // The install root is only an identity, not a source of executable paths.
+        // Compare it to the machine-protected pointer rather than trusting an
+        // environment variable or requiring a custom install volume to be C:.
+        bool verified_root = false;
+        for (const auto arch : {Architecture::X64, Architecture::X86}) {
+            const auto status = Inspect(arch);
+            if (arch == Architecture::X64 && status.error == ERROR_NOT_SUPPORTED) {
+                ++result.skipped; continue;  // native x86 has no x64 view
+            }
+            if (status.error) { result.error = status.error; return result; }
+            if (!InNamedLegacyDelivery(local, status.dll_path)) { ++result.skipped; continue; }
+            if (status.conflict) { result.error = ERROR_ALREADY_EXISTS; return result; }
+            if (!status.enabled) { ++result.skipped; continue; }
+            if (!verified_root) {
+                const auto file = common + L"\\" + dialog_bridge_paths::kActivePointerFile;
+                dialog_bridge_paths::ActiveBridgePointer active;
+                if ((result.error = dialog_admin::VerifyProtectedPath(file, false)) ||
+                    (result.error = dialog_bridge_paths::ReadActiveBridgePointer(common, active))) return result;
+                if (active.disabled || !active.generation || active.install_root.empty() || install_root.empty() ||
+                    !SamePath(active.install_root, install_root)) {
+                    result.error = ERROR_REVISION_MISMATCH; return result;
+                }
+                verified_root = true;
+            }
+            const InstalledDialogDll target{arch, common + L"\\" + StubDllNameFor(arch)};
+            if ((result.error = RebindVerifiedDelivery(local, common, target, status, {}))) return result;
+            ++result.rebound;
+        }
     } catch (...) {
         result.error = ERROR_NOT_ENOUGH_MEMORY;
     }

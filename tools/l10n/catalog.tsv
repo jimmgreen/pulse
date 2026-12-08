@@ -2974,7 +2974,7 @@ AiAsstSugDupDetail	IDS_AI_ASST_SUG_DUP_DETAIL	4147	只比较内容，不会删�
 AiAsstSugPhotoTitle	IDS_AI_ASST_SUG_PHOTO_TITLE	4148	把照片按拍摄日期重命名	Rename photos by date taken	把照片按拍攝日期重新命名
 AiAsstSugPhotoDetail	IDS_AI_ASST_SUG_PHOTO_DETAIL	4149	例如 2026-10-09 旅行 01.jpg	For example 2026-10-09 Trip 01.jpg	例如 2026-10-09 旅行 01.jpg
 AiAsstSafe	IDS_AI_ASST_SAFE	4150	所有修改都会先在 Pulse 里让你确认，做完可以撤销。	Every change is confirmed in Pulse first and can be undone.	所有修改都會先在 Pulse 裡讓你確認，做完可以復原。
-AiAsstPlaceholder	IDS_AI_ASST_PLACEHOLDER	4151	让 Pulse 助手帮你找文件、整理文件夹…	Ask Pulse Assistant to find files, tidy folders…	讓 Pulse 助手幫你找檔案、整理資料夾…
+AiAsstPlaceholder	IDS_AI_ASST_PLACEHOLDER	4151	输入消息，或用 / 调用工作流…	Type a message, or use / for workflows…	輸入訊息，或用 / 呼叫工作流程…
 AiAsstContext	IDS_AI_ASST_CONTEXT	4152	{folder} · {n} 项	{folder} · {n} items	{folder} · {n} 項
 AiAsstAddFiles	IDS_AI_ASST_ADD_FILES	4153	添加文件	Add files	新增檔案
 AiAsstModelHeading	IDS_AI_ASST_MODEL_HEADING	4154	模型	Model	模型
@@ -6884,6 +6884,7 @@ FolderCoverSet	IDS_FOLDER_COVER_SET	8249	设为文件夹封面	Set as folder cov
 FolderCoverSetDone	IDS_FOLDER_COVER_SET_DONE	8250	已设为文件夹封面	Set as the folder cover	
 FolderCoverClear	IDS_FOLDER_COVER_CLEAR	8251	取消文件夹封面	Remove folder cover	
 FolderCoverClearDone	IDS_FOLDER_COVER_CLEAR_DONE	8252	已取消文件夹封面	Folder cover removed	
+AiWorkflowEmpty	IDS_AI_WORKFLOW_EMPTY	8253	还没有已保存的工作流	No saved workflows yet	還沒有已儲存的工作流程
 EffectLiquidGlass	IDS_EFFECT_LIQUID_GLASS	8284	液态玻璃	Liquid Glass	液態玻璃
 GlassStyle	IDS_GLASS_STYLE	8285	液态玻璃风格	Liquid glass style	液態玻璃風格
 GlassStyleDesc	IDS_GLASS_STYLE_DESC	8286	选择光学预设	Choose an optical preset	選擇光學預設
@@ -6927,6 +6928,8 @@ StartupDialogsDownloading	IDS_STARTUP_DIALOGS_DOWNLOADING	8323	正在下载 Puls
 StartupDialogsInstalling	IDS_STARTUP_DIALOGS_INSTALLING	8324	正在安装。Windows 请求管理员权限时，请选择「是」。	Installing. When Windows asks for administrator permission, select Yes.	
 StartupDialogsRemoving	IDS_STARTUP_DIALOGS_REMOVING	8325	正在移除后台文件。Windows 请求管理员权限时，请选择「是」。	Removing background files. When Windows asks for administrator permission, select Yes.	
 GlassRateAuto	IDS_GLASS_RATE_AUTO	8326	跟随屏幕	Auto	跟隨螢幕
+StoreFeatured	IDS_STORE_FEATURED	8327	精选	Featured	
+StoreShowcaseCaption	IDS_STORE_SHOWCASE_CAPTION	8328	效果预览	Preview	
 DockPowerSlotTip	IDS_DOCK_POWER_SLOT_TIP	8329	锁定、睡眠、注销、重启或关机	Lock, sleep, sign out, restart or shut down	鎖定、睡眠、登出、重新啟動或關機
 DockPowerTitle	IDS_DOCK_POWER_TITLE	8330	电源	Power	電源
 DockPowerLock	IDS_DOCK_POWER_LOCK	8331	锁定	Lock	鎖定
@@ -6950,6 +6953,7 @@ StageFullscreenHotkey	IDS_STAGE_FULLSCREEN_HOTKEY	8348	全屏应用中：仅快�
 StageFullscreenOff	IDS_STAGE_FULLSCREEN_OFF	8349	全屏应用中：不唤出	Fullscreen apps: never	全螢幕應用程式中：不喚出
 StageCardFullscreen	IDS_STAGE_CARD_FULLSCREEN	8350	全屏	Fullscreen	全螢幕
 StageCardWindows	IDS_STAGE_CARD_WINDOWS	8351	%d 个窗口	%d windows	%d 個視窗
+PreviewDocEncrypted	IDS_PREVIEW_DOC_ENCRYPTED	8352	此文档已加密，无法预览正文	This document is password-protected and cannot be previewed	
 StageMenuShow	IDS_STAGE_MENU_SHOW	8353	显示	Show	顯示
 StageMenuJoin	IDS_STAGE_MENU_JOIN	8354	加入当前舞台	Add to the stage	加入目前舞台
 StageMenuShiftClick	IDS_STAGE_MENU_SHIFT_CLICK	8355	Shift+单击	Shift+click	Shift+按一下
@@ -6967,3 +6971,10 @@ StageSeatsMany	IDS_STAGE_SEATS_MANY	8412	舞台同时放 %d 个应用	Stage hold
 StageStripApps	IDS_STAGE_STRIP_APPS	8413	侧栏最多显示 %d 个应用	Strip shows up to %d apps	側欄最多顯示 %d 個應用程式
 StageMenuLock	IDS_STAGE_MENU_LOCK	8414	把舞台上的应用锁成组合	Lock the stage's apps together	把舞台上的應用程式鎖成組合
 StageMenuSplit	IDS_STAGE_MENU_SPLIT	8415	拆开组合	Split into separate apps	
+DeviceOrDriverRefusedOperation	IDS_DEVICE_OR_DRIVER_REFUSED_OPERATION	8359	无法完成操作，可能是设备连接异常、云盘/挂载工具未就绪，或被安全软件拦截。请检查后重试。	The operation couldn't be completed. Check the device connection, sync or mount app, or security software, then try again.	
+RenameItemChangedExternally	IDS_RENAME_ITEM_CHANGED_EXTERNALLY	8360	此项在操作期间已被其他程序更改，未执行重命名。请刷新后重试。	This item was changed by another program during the operation, so it wasn't renamed. Refresh and try again.	
+RenameFailedGeneric	IDS_RENAME_FAILED_GENERIC	8361	无法完成重命名。请检查磁盘连接、位置权限或同步状态后重试。	Couldn't rename this item. Check the drive connection, permissions, or sync status and try again.	
+UilPanelCards	IDS_UIL_PANEL_CARDS	8400	面板做成卡片	Panels as cards	
+UilPanelCardsDesc	IDS_UIL_PANEL_CARDS_DESC	8401	壁纸铺底时，侧边栏、地址栏、文件列表和详情各成一张卡片，卡片之间透出壁纸	Over a wallpaper, the sidebar, address row, file list and details each sit on a card with the wallpaper between them	
+UilAddressTitle	IDS_UIL_ADDRESS_TITLE	8402	标题式地址栏	Address as a title	
+UilAddressTitleDesc	IDS_UIL_ADDRESS_TITLE_DESC	8403	地址栏并入标题栏时，当前文件夹显示为大标题，路径以小字排在下面	With the address in the title bar, the current folder shows as a large title with its path in small type below	

@@ -1,4 +1,5 @@
 #include "extension_store_ui.h"
+#include "extension_settings_target.h"
 #include "extension_store_item_state.h"
 #include "extension_store_permissions.h"
 #include "extension_store_review.h"
@@ -12,10 +13,12 @@
 #include "extensions/store/install_service.h"
 #include "extensions/native/settings_pages_host.h"
 #include "extension_store_quick.h"
+#include "extension_store_featured.h"
 #include "extension_store_actions.h"
 #include "extension_store_edits.h"
 #include "extension_developer_mode.h"
 #include "app_navigation.h"
+#include "app_runtime.h"
 #include "../ui/settings_page_ids.h"
 #include "../ui/ui_view_model.h"
 #include "../ui/form_dialog.h"
@@ -32,6 +35,7 @@ namespace pulse {
 namespace {
 // Catalog icon/category fallback for the official archive extension (not a UI surface).
 constexpr char kSevenZipExtensionId[] = "pulse.7zip";
+constexpr char kThemeCollectionId[] = "pulse.themes.official";
 using Id = l10n::StringId;
 namespace store = extensions::store;
 using Phase = store::InstallServicePhase;
@@ -193,6 +197,7 @@ public:
         }
         if (decl.id == kSevenZipExtensionId) { tile = ui::StoreIcon::Box; tile_color = 0x527D70; }
         else if (decl.id == "pulse.desktop") { tile = ui::StoreIcon::Pc; tile_color = 0x3F6AD8; }
+        else if (decl.id == kThemeCollectionId) { tile = ui::StoreIcon::Palette; tile_color = 0xC75F76; }
         spec.subject_tile_icon = static_cast<int>(tile);
         spec.subject_tile_color = tile_color;
         std::wstring detail_line;
@@ -297,11 +302,16 @@ public:
 };
 }
 namespace {
-// The running, enabled package of a catalog extension, or -1.
+using app::PackageSettingsTarget;
+PackageSettingsTarget SettingsTargetOf(size_t package) {
+    const auto* manifest = extensions::PackageManifest(package);
+    return manifest ? app::PackageSettingsTargetFor(*manifest) : PackageSettingsTarget::None;
+}
+// The running, enabled package of a catalog extension that has settings to open, or -1.
 int SettingsPackage(const std::string& id) {
     for (size_t p = 0; p < extensions::PackageCount() && p < 10000; ++p)
         if (const auto* manifest = extensions::PackageManifest(p); manifest && manifest->id == id && extensions::PackageEnabled(p))
-            return static_cast<int>(p);
+            return SettingsTargetOf(p) == PackageSettingsTarget::None ? -1 : static_cast<int>(p);
     return -1;
 }
 const extensions::Manifest* PackageManifestById(const std::string& id) {
@@ -522,6 +532,8 @@ void FillExtensionStoreView(AppState& s, ui::WindowViewModel& vm) {
         if (extension.id == kSevenZipExtensionId) { item.icon = ui::StoreIcon::Box; item.icon_color = 0x527D70; }
         // 桌面整理: a desktop (monitor), not the generic extension piece the catalog entry carries.
         if (extension.id == "pulse.desktop") { item.icon = ui::StoreIcon::Pc; item.icon_color = 0x3F6AD8; }
+        // 主题合集: its own product tile, not the catalog entry's picture glyph.
+        if (extension.id == kThemeCollectionId) { item.icon = ui::StoreIcon::Palette; item.icon_color = 0xC75F76; }
         for (const auto& publisher : catalog.result->catalog.publishers)
             if (publisher.id == extension.publisher) { item.publisher = json::Wide(publisher.name); item.official = publisher.official; break; }
         if (extension.versions.empty()) { EnrichItemFromManifest(s, item); view.items.push_back(std::move(item)); continue; }
@@ -572,6 +584,7 @@ void FillExtensionStoreView(AppState& s, ui::WindowViewModel& vm) {
         item.icon = ui::StoreIcon::Puzzle;
         if (id == kSevenZipExtensionId) { item.category=L"archive";item.icon=ui::StoreIcon::Box; }
         else if (id == "pulse.desktop") { item.icon=ui::StoreIcon::Pc;item.icon_color=0x3F6AD8; }
+        else if (id == kThemeCollectionId) { item.icon=ui::StoreIcon::Palette;item.icon_color=0xC75F76; }
         if (installed.enabled) item.settings_package=SettingsPackage(id);
         EnrichItemFromManifest(s, item);
         if (!item.official && item.summary.empty()) item.summary = installed.publisher;
@@ -585,6 +598,7 @@ void FillExtensionStoreView(AppState& s, ui::WindowViewModel& vm) {
     // Every package, 7-Zip included, uses the manifest quick settings card and the
     // shared detail/settings pages; the store has no per-extension surfaces.
     FillGenericQuickCards(s, view);
+    FillStoreFeatured(s, view);
     if (view.detail) {
         if (!s.store_detail_id.empty()) {
             for (size_t i = 0; i < view.items.size(); ++i) {
@@ -696,6 +710,23 @@ std::vector<std::string> DeveloperTakenIds(AppState& s) {
             ids.push_back(manifest->id);
     return ids;
 }
+bool PackageHasPluginSettings(size_t package) {
+    return SettingsTargetOf(package) == PackageSettingsTarget::PluginPage;
+}
+bool OpenPackageSettings(AppState& s, size_t package) {
+    switch (SettingsTargetOf(package)) {
+    case PackageSettingsTarget::PluginPage:
+        // Opening a package's settings starts on its first tab (常用设置).
+        extensions::native::RequestSettingsPagesPackage(s.hwnd, package);
+        OpenSettingsTab(s, ui::kSettingsPageNativeExtensions);
+        InvalidateRect(s.hwnd, nullptr, FALSE);
+        return true;
+    case PackageSettingsTarget::ThemePacks: return OpenSettingsDestination(s, Id::SettingsThemePack);
+    case PackageSettingsTarget::IconThemes: return OpenSettingsDestination(s, Id::SettingsIconTheme);
+    case PackageSettingsTarget::None: break;
+    }
+    return false;
+}
 bool ExtensionStoreAction(AppState& s, int action) {
     using Action = ui::PackAction;
     if (action == static_cast<int>(Action::StoreRestartNow)) {
@@ -751,25 +782,21 @@ bool ExtensionStoreAction(AppState& s, int action) {
     }
     if (ExtensionStoreDetailAction(s, action)) return true;
     if (action >= static_cast<int>(Action::StoreItemSettingsBase) && action < static_cast<int>(Action::StoreItemSettingsBase) + 10000) {
-        // 设置 on a card: the plugin settings page, opened on that package. The view
-        // as last built names the package; a stale index just opens the page.
+        // 设置 on a card: what that package's settings are (OpenPackageSettings). The view as last
+        // built names the package; a stale index just opens the plugin settings page.
         const auto index = static_cast<size_t>(action - static_cast<int>(Action::StoreItemSettingsBase));
         const auto catalog = Controller(s)->catalog.GetSnapshot();
-        if (catalog.revision == s.store_view_generation && catalog.result && index < catalog.result->catalog.extensions.size()) {
-            const int package = SettingsPackage(catalog.result->catalog.extensions[index].id);
-            if (package >= 0) extensions::native::RequestSettingsPagesPackage(s.hwnd, static_cast<size_t>(package));
-        }
+        int package = -1;
+        if (catalog.revision == s.store_view_generation && catalog.result && index < catalog.result->catalog.extensions.size())
+            package = SettingsPackage(catalog.result->catalog.extensions[index].id);
         const size_t catalog_count=catalog.result ? catalog.result->catalog.extensions.size() : 0;
         if(catalog.revision==s.store_view_generation && index>=catalog_count) {
             ui::WindowViewModel current;
             FillExtensionStoreView(s,current);
-            if(index<current.settings_store_view.items.size()) {
-                const auto& item=current.settings_store_view.items[index];
-                if(item.settings_package>=0)
-                    extensions::native::RequestSettingsPagesPackage(s.hwnd,static_cast<size_t>(item.settings_package));
-            }
+            if(index<current.settings_store_view.items.size()) package=current.settings_store_view.items[index].settings_package;
         }
-        OpenSettingsTab(s, ui::kSettingsPageNativeExtensions);
+        if (package < 0 || !OpenPackageSettings(s, static_cast<size_t>(package)))
+            OpenSettingsTab(s, ui::kSettingsPageNativeExtensions);
         return true;
     }
     if (action == static_cast<int>(Action::StoreBrowse) || action == static_cast<int>(Action::StoreManage) || action == static_cast<int>(Action::StoreInstalled)) {
@@ -848,6 +875,7 @@ void TickExtensionStoreUi(AppState& s) {
         const bool visible = StorePageVisible(s);
         const bool opened = visible && !s.store_catalog_visible;
         s.store_catalog_visible = visible;
+        TickStoreFeatured(s);  // 发现's 精选 banner: its next slide, or hold
         const bool installing = Busy(installation.phase) || installation.phase == Phase::AwaitingInstall ||
             installation.phase == Phase::AwaitingPublisherTrust || (controller->management && controller->management->Active());
         if (visible && !loading && !installing) {

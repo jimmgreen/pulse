@@ -1,11 +1,12 @@
 #ifdef PULSE_WINDOW_GLASS
-#include "window_glass_plate.h"
+#include "window_glass_surface.h"
+#include "window_glass_thread.h"
 #include "in_frame_flyout_glass.h"
 #include "in_frame_probe_sink.h"
 #include "main_live_glass.h"
 #include "window_underlay_source.h"
-#include "window_refracted_underlay.h"
 #include "window_underlay_messages.h"
+#include "../common/os_version.h"
 #endif
 #include "window_glass_preview_thumbs.h"
 #include "tab_width_fit.h"
@@ -53,6 +54,7 @@
 #include <cmath>
 #include <cwchar>
 #include <cwctype>
+#include <limits>
 #include <string_view>
 
 namespace pulse::ui {
@@ -97,12 +99,13 @@ MockupInk MakeMockupInk(const Theme& theme, bool dark) {
         ink.ok_soft = ink.warn_soft = ink.danger_soft = theme.fill_hover;
         return ink;
     }
-    ink.ok = dark ? HexColor(0x6CCB5F) : HexColor(0x0F7B0F);
-    ink.ok_soft = dark ? HexColor(0x6CCB5F, 0.14f) : HexColor(0x0F7B0F, 0.10f);
-    ink.warn = dark ? HexColor(0xFCE100) : HexColor(0x9D5D00);
-    ink.warn_soft = dark ? HexColor(0xFCE100, 0.12f) : HexColor(0x9D5D00, 0.10f);
-    ink.danger = dark ? HexColor(0xFF99A4) : HexColor(0xC42B1C);
-    ink.danger_soft = dark ? HexColor(0xFF99A4, 0.12f) : HexColor(0xC42B1C, 0.09f);
+    // A theme pack's success / warning / danger, else the Fluent inks.
+    ink.ok = SuccessInk(dark);
+    ink.ok_soft = WithAlpha(ink.ok, ink.ok.a * (dark ? 0.14f : 0.10f));
+    ink.warn = WarningInk(dark);
+    ink.warn_soft = WithAlpha(ink.warn, ink.warn.a * (dark ? 0.12f : 0.10f));
+    ink.danger = DangerInk(dark);
+    ink.danger_soft = WithAlpha(ink.danger, ink.danger.a * (dark ? 0.12f : 0.09f));
     return ink;
 }
 // --shadow of the mockups: 0 8px 24px (dark 28px) plus 0 1px 3px. Not with a
@@ -130,14 +133,14 @@ MainRendererPtr MakeMainRenderer(RenderCaches& caches) {
 }
 
 void MainRenderer::PauseWindowUnderlay(HWND hwnd) {
-    ReleaseFgCache();
+    sharp_underlay_active_ = false;
 #ifdef PULSE_WINDOW_GLASS
     if (underlay_source_) {
         KillTimer(hwnd, kWindowUnderlayPoll);
         underlay_source_->Reset();
         underlay_source_.reset();
-        underlay_pass_.reset();
     }
+    underlay_pass_.reset();
 #else
     (void)hwnd;
 #endif
@@ -145,36 +148,244 @@ void MainRenderer::PauseWindowUnderlay(HWND hwnd) {
 
 bool MainRenderer::WindowUnderlayChanged(HWND hwnd) {
 #ifdef PULSE_WINDOW_GLASS
-    return underlay_source_ && underlay_source_->PollChanged(hwnd);
+    if (external_glass_backdrop_) return false;
+    return underlay_source_ &&
+        (underlay_source_->PollChanged(hwnd) ||
+         (underlay_pass_ && underlay_pass_->NeedsLumaSettle(underlay_source_->FrameGeneration(), &glass_luma_grid_)));
 #else
     (void)hwnd;
     return false;
 #endif
 }
 
-void MainRenderer::SetWindowDragging(bool dragging) noexcept {
-    window_dragging_ = dragging;
-    glass_luma_grid_.SetDragging(dragging);
-    if (dragging) fg_cache_valid_ = false;
+void MainRenderer::SetExternalGlassBackdrop(bool active) noexcept {
+    if (external_glass_backdrop_ == active) return;
+    external_glass_backdrop_ = active;
+    if (active) {
+#ifdef PULSE_WINDOW_GLASS
+        if (compositor_) PauseWindowUnderlay(compositor_->Hwnd());
+        else underlay_pass_.reset();
+        if (live_glass_) {
+            if (compositor_) live_glass_->Detach(*compositor_);
+            live_glass_.reset();
+        }
+        window_glass_.reset();
+#endif
+    } else if (external_embedded_active_) {
+        external_embedded_active_ = false;
+        external_embedded_handle_ = nullptr;
+        external_embedded_gen_ = 0;
+        ResetEmbeddedBackdrop();
+    }
 }
 
-void MainRenderer::ReleaseFgCache() noexcept {
-    fg_cache_bmp_.reset();
-    fg_cache_dc_ = nullptr;
-    fg_cache_valid_ = false;
-    fg_cache_ink_sig_ = 0;
-    fg_underlay_streak_ = 0;
-    fg_last_underlay_ms_ = 0;
-    fg_cache_panels_.clear();
+ExternalLumaResult MainRenderer::ApplyExternalGlassLuma(const uint32_t* pbgra, bool dark,
+                                                        const WindowGlassSettings& settings,
+                                                        bool dragging) noexcept {
+    (void)dark;
+#ifdef PULSE_WINDOW_GLASS
+    if (!pbgra) return {};
+    WindowGlassSettings eff = settings;
+    eff.Normalize();
+    if (MainLiveGlass::IsBatteryStatic(eff.battery)) {
+        eff.custom = true;
+        eff.dispersion = 0;
+        eff.frost = (std::max)(eff.frost, 58);
+    }
+    return glass_luma_grid_.UpdateExternalGrid(pbgra, motion::NowMs(), eff, dragging);
+#else
+    (void)pbgra; (void)settings; (void)dragging;
+    return {};
+#endif
 }
 
-uint64_t MainRenderer::FgCacheIdleRemainingMs(uint64_t now_ms) const noexcept {
-    constexpr uint64_t kFgCacheIdleMs = 1500u;
-    if (!fg_cache_bmp_.get()) return 0u;
-    if (fg_last_underlay_ms_ == 0u || now_ms < fg_last_underlay_ms_) return 0u;
-    const uint64_t elapsed = now_ms - fg_last_underlay_ms_;
-    return elapsed >= kFgCacheIdleMs ? 0u : (kFgCacheIdleMs - elapsed);
+bool MainRenderer::SampleScreenRectBands(const RECT& win_client_screen, const RECT& popup_screen,
+                                         bool dark, const WindowGlassSettings& settings,
+                                         GlassBackdropZoneMetrics out_bands[16]) const noexcept {
+    if (!out_bands) return false;
+    const LONG win_w = win_client_screen.right - win_client_screen.left;
+    const LONG win_h = win_client_screen.bottom - win_client_screen.top;
+    if (!glass_luma_grid_.Valid() || win_w <= 0 || win_h <= 0 ||
+        popup_screen.right <= popup_screen.left || popup_screen.bottom <= popup_screen.top) {
+        ComputePopupBandMetrics(nullptr, 0, dark, settings, out_bands, nullptr, false);
+        return false;
+    }
+    const D2D1_RECT_F norm{
+        static_cast<float>(popup_screen.left - win_client_screen.left) / static_cast<float>(win_w),
+        static_cast<float>(popup_screen.top - win_client_screen.top) / static_cast<float>(win_h),
+        static_cast<float>(popup_screen.right - win_client_screen.left) / static_cast<float>(win_w),
+        static_cast<float>(popup_screen.bottom - win_client_screen.top) / static_cast<float>(win_h)
+    };
+    return glass_luma_grid_.SampleRectBands(norm, dark, settings, out_bands);
 }
+
+bool MainRenderer::ApplyExternalEmbeddedBackdrop(HANDLE shared_handle, const RECT& area, uint64_t gen) noexcept {
+#ifdef PULSE_WINDOW_GLASS
+    if (!shared_handle || area.right <= area.left || area.bottom <= area.top) {
+        if (!external_embedded_active_) return false;
+        external_embedded_active_ = false;
+        external_embedded_handle_ = nullptr;
+        external_embedded_gen_ = 0;
+        ResetEmbeddedBackdrop();
+        return true;
+    }
+    if (!compositor_ || !compositor_->D2DDevice() || !compositor_->Dc() || !compositor_->GlassSourceDevice()) {
+        return false;
+    }
+    ID2D1Device* const d2d_device = compositor_->D2DDevice();
+    const bool same_handle = external_embedded_active_ &&
+        external_embedded_handle_ == shared_handle &&
+        embedded_backdrop_gpu_ != nullptr &&
+        embedded_backdrop_gpu_device_ == d2d_device;
+    const bool same_area =
+        embedded_backdrop_area_.left == area.left &&
+        embedded_backdrop_area_.top == area.top &&
+        embedded_backdrop_area_.right == area.right &&
+        embedded_backdrop_area_.bottom == area.bottom;
+    if (same_handle && same_area && external_embedded_gen_ == gen && embedded_backdrop_) {
+        return false;
+    }
+    if (!same_handle) {
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> shared_tex;
+        if (FAILED(compositor_->GlassSourceDevice()->OpenSharedResource(
+                shared_handle, IID_PPV_ARGS(&shared_tex))) || !shared_tex) {
+            return false;
+        }
+        Microsoft::WRL::ComPtr<IDXGISurface> surface;
+        if (FAILED(shared_tex.As(&surface)) || !surface) {
+            return false;
+        }
+        const auto props = D2D1::BitmapProperties1(
+            D2D1_BITMAP_OPTIONS_NONE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+            96.0f, 96.0f);
+        Microsoft::WRL::ComPtr<ID2D1Bitmap1> bmp;
+        if (FAILED(compositor_->Dc()->CreateBitmapFromDxgiSurface(
+                surface.Get(), &props, &bmp)) || !bmp) {
+            return false;
+        }
+        embedded_backdrop_gpu_ = std::move(bmp);
+        embedded_backdrop_gpu_device_ = d2d_device;
+        external_embedded_handle_ = shared_handle;
+    }
+    external_embedded_active_ = true;
+    external_embedded_gen_ = gen;
+    embedded_backdrop_area_ = area;
+    auto backdrop = std::make_shared<EmbeddedBackdrop>();
+    backdrop->bitmap = embedded_backdrop_gpu_;
+    backdrop->d2d_device = d2d_device;
+    backdrop->area = area;
+    backdrop->generation = ++embedded_backdrop_generation_;
+    embedded_backdrop_ = std::move(backdrop);
+    embedded_backdrop_updated_this_frame_ = true;
+    return true;
+#else
+    (void)shared_handle; (void)area; (void)gen;
+    return false;
+#endif
+}
+
+bool MainRenderer::GlassPopupsUseLiveBackdrop(const WindowGlassSettings& settings) noexcept {
+#ifdef PULSE_WINDOW_GLASS
+    return os::TrueWindowsBuild() >= 22000u &&
+           settings.rate != 0 &&
+           !MainLiveGlass::IsBatteryStatic(settings.battery);
+#else
+    (void)settings;
+    return false;
+#endif
+}
+
+#ifdef PULSE_WINDOW_GLASS
+size_t MainRenderer::CollectGlassPanels(const WindowViewModel& vm, const D2D1_RECT_F& rect,
+                                        std::array<GlassPanelSpec, 8>& out,
+                                        D2D1_RECT_F* settings_content_rect,
+                                        float* settings_content_radius) const {
+    size_t count = 0;
+    const auto push_glass_panel = [&](const GlassPanelSpec& spec) {
+        if (count < out.size()) out[count++] = spec;
+    };
+    if (vm.settings_open) {
+        const SettingsLayout slay = MakeSettingsLayout(
+            vm, rect, scale_, title_bar_height_, status_height_, &painter_);
+        if (settings_content_rect) *settings_content_rect = slay.content;
+        if (settings_content_radius) *settings_content_radius = slay.content_radius;
+        // Settings left navigation sits directly on the unified L0 crystal
+        // glass shell (no extra glass box), matching the main sidebar.
+        if (slay.content_radius > 0.0f) {
+            push_glass_panel(MakeL2FrostedPanePanelPx(
+                slay.content, scale_, GlassZoneId::SettingsPage, slay.content_radius / scale_));
+        }
+    } else {
+        // Main sidebar sits directly on the clean, unified L0 liquid glass
+        // shell (no extra SidebarCard glass box or drop shadow); only the
+        // file list pane(s) and optional details inspector get preset-adaptive
+        // crystal panels so the window breathes at maximum clarity.
+        const bool split_panes = vm.pane_slots.size() > 1 || vm.layout_controls.pane_names.size() > 1;
+        const auto push_pane = [&](const D2D1_RECT_F& pr, int idx) {
+            const float card_top = split_panes ? pr.top : (std::min)(pr.bottom, pr.top + pane_header_height_);
+            const D2D1_RECT_F card = D2D1::RectF(pr.left, card_top, pr.right, pr.bottom);
+            if (card.right - card.left > 24.0f * scale_ &&
+                card.bottom - card.top > 24.0f * scale_) {
+                const GlassZoneId zone = idx == 0 ? GlassZoneId::FilePane : GlassZoneId::FilePane2;
+                push_glass_panel(MakeL2FrostedPanePanelPx(card, scale_, zone, 12.0f));
+            }
+        };
+        if (vm.pane_slots.empty()) {
+            push_pane(ContentRect(rect.right, rect.bottom), 0);
+        } else {
+            for (size_t i = 0; i < vm.pane_slots.size(); ++i) {
+                push_pane(vm.pane_slots[i].rect, static_cast<int>(i));
+            }
+        }
+        if (vm.details_visible) {
+            const D2D1_RECT_F det = DetailsPanelRect(rect.right, rect.bottom);
+            if (det.right - det.left > 24.0f * scale_ &&
+                det.bottom - det.top > 24.0f * scale_) {
+                push_glass_panel(MakeL1FloatingGlassPanelPx(
+                    det, scale_, GlassZoneId::DetailsPanel, 12.0f));
+            }
+        }
+    }
+    return count;
+}
+
+void MainRenderer::BuildWindowGlassScene(const WindowViewModel& vm, const D2D1_RECT_F& rect,
+                                         WindowGlassScene& out) const {
+    out = WindowGlassScene{};
+    out.width = (std::max)(1, static_cast<int>(std::lround(rect.right - rect.left)));
+    out.height = (std::max)(1, static_cast<int>(std::lround(rect.bottom - rect.top)));
+    out.scale = scale_;
+    const HWND hwnd = compositor_ ? compositor_->Hwnd() : nullptr;
+    const bool win11 = os::TrueWindowsBuild() >= 22000u;
+    out.shell_radius_dip = ((hwnd && IsZoomed(hwnd)) || !win11) ? 0.0f : 8.0f;
+    out.dark = vm.dark;
+    out.is_settings = vm.settings_open;
+    out.battery_static = MainLiveGlass::IsBatteryStatic(vm.window_glass.battery);
+    out.settings = vm.window_glass;
+    out.settings.Normalize();
+    out.background_image = vm.background_image;
+    out.material_generation = vm.theme_material_generation;
+    out.tint_key = GlassTintKey();
+
+    D2D1_RECT_F settings_content_rect{};
+    float settings_content_radius = 0.0f;
+    out.panel_count = CollectGlassPanels(vm, rect, out.panels,
+                                         &settings_content_rect, &settings_content_radius);
+    if (vm.settings_open && vm.settings_page == kSettingsPageNativeExtensions &&
+        vm.settings_search_query.empty() &&
+        settings_content_rect.right > settings_content_rect.left &&
+        settings_content_rect.bottom > settings_content_rect.top) {
+        const float pad_x = (settings_content_radius <= 0.0f) ? (4.0f * scale_) : 0.0f;
+        out.embedded_capture_rect = RECT{
+            (std::max)(0L, static_cast<LONG>(std::floor(settings_content_rect.left - pad_x))),
+            (std::max)(0L, static_cast<LONG>(std::floor(settings_content_rect.top))),
+            (std::min)(static_cast<LONG>(out.width), static_cast<LONG>(std::ceil(settings_content_rect.right + pad_x))),
+            (std::min)(static_cast<LONG>(out.height), static_cast<LONG>(std::ceil(settings_content_rect.bottom))),
+        };
+    }
+}
+#endif
 
 void MainRenderer::TrimGlassCaches() noexcept {
     const uint32_t target_w = compositor_ ? static_cast<uint32_t>((std::max)(0, compositor_->Width())) : 0u;
@@ -186,17 +397,19 @@ void MainRenderer::TrimGlassCaches() noexcept {
 #else
     (void)target_w; (void)target_h;
 #endif
-    if (fg_cache_bmp_.get()) {
-        const auto sz = fg_cache_bmp_->GetPixelSize();
-        if (!fg_cache_valid_ || sz.width != target_w || sz.height != target_h) {
-            ReleaseFgCache();
-        }
+    if (!glass_backdrop_active_ || !last_settings_open_) {
+        ResetEmbeddedBackdrop();
     }
+    InvalidateGlassZoneCaches();
 }
 
 void MainRenderer::OnMinimize(HWND hwnd) {
-    ReleaseFgCache();
+    glass_brushes_.Reset();
     glass_preview_thumbs_.reset();
+    for (auto& p : pane_glass_cols_cache_) p.reset();
+    active_pane_glass_cols_ = nullptr;
+    sidebar_glass_bands_cache_.reset();
+    toolbar_glass_zones_cache_.reset();
     material_.ReleaseIfLoaded();
 #ifdef PULSE_WINDOW_GLASS
     PauseWindowUnderlay(hwnd);
@@ -206,120 +419,14 @@ void MainRenderer::OnMinimize(HWND hwnd) {
     }
     window_glass_.reset();
     in_frame_flyout_.reset();
-    glass_luma_grid_.Invalidate();
+    // Keep glass_luma_grid_'s 4 KB CPU cells warm across minimize so restore Frame 1
+    // never flashes wrong default text polarity before fresh luma arrives.
 #else
     (void)hwnd;
 #endif
     if (compositor_) {
         compositor_->TrimThreadGraphicsForBackground();
     }
-}
-
-bool MainRenderer::CanUseUnderlayFastPath(const D2D1_RECT_F& rect, bool dark,
-                                          const WindowGlassSettings& settings) const noexcept {
-#ifdef PULSE_WINDOW_GLASS
-    if (!compositor_ || !fg_cache_valid_ || !fg_cache_bmp_.get() ||
-        !underlay_source_ || !underlay_pass_) {
-        return false;
-    }
-    if (embedded_ || IsHighContrast() || window_dragging_ || last_frame_overlay_) {
-        return false;
-    }
-    if (fg_cache_dc_ != compositor_->Dc()) return false;
-    if (fg_cache_dark_ != dark || fg_cache_scale_ != scale_) return false;
-    if (fg_cache_rect_.left != rect.left || fg_cache_rect_.top != rect.top ||
-        fg_cache_rect_.right != rect.right || fg_cache_rect_.bottom != rect.bottom) {
-        return false;
-    }
-    WindowGlassSettings norm = settings;
-    norm.Normalize();
-    if (!(fg_cache_settings_ == norm)) return false;
-    if (norm.rate == 0 || MainLiveGlass::IsBatteryStatic(norm.battery)) return false;
-    if (NonHoverMotionActive()) return false;
-    const uint64_t m = motion::NowMs();
-    for (const auto& hm : list_hover_motion_) {
-        if (hm.Active(m)) return false;
-    }
-    if (pane_zoom_motion_.start != 0 || ai_panel_.Visible() || caret_due_ms_ != 0 ||
-        hover_frame_ms_ != 0 || hover_card_rect_.right > hover_card_rect_.left) {
-        return false;
-    }
-    if (group_wheel_.Visible() || window_overview_.IsOpen() ||
-        window_switcher_.IsOpen() || tab_mru_.IsOpen()) {
-        return false;
-    }
-    if (compositor_->HeldFrame() != nullptr) return false;
-    return true;
-#else
-    (void)rect; (void)dark; (void)settings;
-    return false;
-#endif
-}
-
-bool MainRenderer::TryRenderUnderlayFastPath(const D2D1_RECT_F& rect, bool dark,
-                                             const WindowGlassSettings& settings) {
-#ifdef PULSE_WINDOW_GLASS
-    if (!CanUseUnderlayFastPath(rect, dark, settings)) return false;
-    ID2D1DeviceContext* dc = compositor_->Dc();
-    const HWND hwnd = compositor_->Hwnd();
-    if (!dc || !hwnd || !IsWindowVisible(hwnd) || IsIconic(hwnd)) return false;
-
-    const uint64_t now_ms = motion::NowMs();
-    WindowGlassSettings norm = settings;
-    norm.Normalize();
-    glass_luma_grid_.BeginFrame(now_ms, norm, window_dragging_);
-
-    RECT source_screen{};
-    ID2D1Bitmap1* sharp = underlay_source_->Update(
-        hwnd, compositor_->GlassSourceDevice(), dc, kWindowUnderlayFrame,
-        GlassDisplayRate(hwnd, norm.rate), true, source_screen);
-    POINT origin{};
-    if (!sharp || !ClientToScreen(hwnd, &origin)) {
-        fg_cache_valid_ = false;
-        return false;
-    }
-    const auto clip = WindowRefractedUnderlay::Coverage(source_screen, origin, rect);
-    const bool full = clip.left == rect.left && clip.top == rect.top &&
-                      clip.right == rect.right && clip.bottom == rect.bottom;
-    if (!full) {
-        fg_cache_valid_ = false;
-        return false;
-    }
-    if (live_glass_) {
-        live_glass_->Detach(*compositor_);
-        live_glass_.reset();
-    }
-
-    dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
-    const uint64_t source_gen = underlay_source_->FrameGeneration();
-    const bool native_optics = underlay_pass_->DrawLayers(
-        dc, sharp, source_screen, origin, rect, fg_cache_panels_, scale_, dark, norm,
-        &glass_luma_grid_, compositor_->GlassSourceDevice(), hwnd, kWindowUnderlayFrame,
-        source_gen);
-    if (!native_optics) {
-        fg_cache_valid_ = false;
-        return false;
-    }
-
-    const uint64_t new_sig = glass_luma_grid_.ComputeInkSignature();
-    if (new_sig != fg_cache_ink_sig_) {
-        fg_cache_valid_ = false;
-        return false;
-    }
-
-    dc->SetTransform(D2D1::Matrix3x2F::Identity());
-    dc->DrawBitmap(fg_cache_bmp_.get(), rect, 1.0f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
-    fg_last_underlay_ms_ = now_ms;
-    ++fg_underlay_streak_;
-#ifdef PULSE_WITH_SELFTEST
-    if (GetEnvironmentVariableW(L"PULSE_TEST_GLASS_TRACE", nullptr, 0))
-        fwprintf(stderr, L"glass-input=SharpWindow settings=0 drawn=1 refracting=1 wallpaper_reads=0 fast_fg=1\n");
-#endif
-    return true;
-#else
-    (void)rect; (void)dark; (void)settings;
-    return false;
-#endif
 }
 
 bool MainRenderer::DrawWindowEffectThumb(const D2D1_RECT_F& preview, int effect_index, bool dark_wall,
@@ -400,13 +507,19 @@ void MainRenderer::SetCompositor(Compositor* comp) {
     hover_frame_device_.reset();
     wall_gradient_.reset();
     wall_gradient_device_.reset();
+    glass_brushes_.Reset();
 #ifdef PULSE_WINDOW_GLASS
     if (compositor_) PauseWindowUnderlay(compositor_->Hwnd());
+    else underlay_pass_.reset();
     if (live_glass_ && compositor_) live_glass_->Detach(*compositor_);
     live_glass_.reset();
 #endif
     compositor_ = comp;
-    ReleaseFgCache();
+    external_glass_backdrop_ = false;
+    external_embedded_active_ = false;
+    external_embedded_handle_ = nullptr;
+    external_embedded_gen_ = 0;
+    ResetEmbeddedBackdrop();
     window_glass_.reset();
     in_frame_flyout_.reset();
     glass_preview_thumbs_.reset();
@@ -441,7 +554,6 @@ void MainRenderer::InvalidateTypography() {
     preview_mono_format_.reset();
     details_mono_format_.reset();
     painter_.InvalidateTypography();
-    fg_cache_valid_ = false;
 }
 void MainRenderer::SetIconNotifyWindow(HWND hwnd) {
     // The caches may be shared by every Pulse window (RenderCaches): each
@@ -475,7 +587,6 @@ void MainRenderer::SetScale(float scale) {
         details_mono_format_.reset();
         sized_icon_formats_.clear();
         ClearTextWidthCache();
-        ReleaseFgCache();
     }
     scale_ = scale;
     title_bar_height_ = (embedded_ ? embedded_top_dip_ : kTitleBarHeight) * scale;
@@ -807,6 +918,26 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
     pins.separators = pins.drop_mode ? 0 : pin_separators_;
     pins.hidden = pins.drop_mode ? 0 : pin_hidden_;
     pins.label_width = pins.drop_mode ? ToolbarPinLabelWidth() : 0.0f;
+    // 命令栏在底部 with 按钮文字: the pinned actions carry their names too
+    // (效果图 v3 极光), when the row has room for all of them (MakeToolbarLayout).
+    if (!pins.drop_mode && CommandRowAtBottom() && ui_chrome_.toolbar_labels && !ToolbarCompact(w) && format) {
+        if (pin_name_scale_ != scale_) {
+            pin_name_widths_.clear();
+            pin_name_scale_ = scale_;
+        }
+        for (size_t i = 0; i < pin_names_.size() && i < pins.widths.size(); ++i) {
+            const std::wstring& name = pin_names_[i];
+            if (name.empty()) continue;
+            auto known = std::find_if(pin_name_widths_.begin(), pin_name_widths_.end(),
+                                      [&](const auto& e) { return e.first == name; });
+            if (known == pin_name_widths_.end()) {
+                if (pin_name_widths_.size() >= 64) pin_name_widths_.clear();
+                pin_name_widths_.emplace_back(name, painter_.MeasureButtonWidth(name, L"\xE8C8", false));
+                known = std::prev(pin_name_widths_.end());
+            }
+            pins.widths[i] = known->second;
+        }
+    }
     if (InlineCommands()) {
         // v7 tool row: <- -> ^ | address (star inside) | New v | [Details Icons Sort] | search | details pane.
         // Paste stays on Ctrl+V and the context menus, not the row.
@@ -1040,7 +1171,7 @@ D2D1_RECT_F MainRenderer::SidebarToggleRect(float w) const {
         const float left = (kSidebarRailWidthDip * scale_ - size) * 0.5f;
         return D2D1::RectF(left, top, left + size, top + size);
     }
-    const float right = TitleSidebarWidth(w) - 8.0f * scale_;
+    const float right = TitleSidebarWidth(w) - 8.0f * scale_ - (panel_cards_through_ ? 4.0f * scale_ : 0.0f);
     return D2D1::RectF(right - size, top, right, top + size);
 }
 
@@ -1391,12 +1522,13 @@ bool MainRenderer::DrawInFrameFlyout(const D2D1_RECT_F& card, float radius, Them
     auto* dc = compositor_->Dc();
     ComPtr<ID2D1Image> target;
     dc->GetTarget(&target);
-    if (!target.get() || target.get() == fg_cache_bmp_.get()) return false;
+    if (!target.get()) return false;
     if (!in_frame_flyout_) in_frame_flyout_ = std::make_shared<InFrameFlyoutGlass>();
     bool light = ThemeIsDark(theme);
     WindowGlassOverlay lens{};
+    const WindowGlassSettings popup_settings = FrostedPopupGlassSettings(flyout_settings_);
     if (!in_frame_flyout_->Draw(dc, compositor_->GlassSourceDevice(), card, radius, scale_,
-                                light, flyout_settings_, light, opacity, native ? &lens : nullptr)) return false;
+                                light, popup_settings, light, opacity, native ? &lens : nullptr)) return false;
     if (native) live_glass_->AddOverlay({lens.left, lens.top, lens.right, lens.bottom}, lens.radius, lens.opacity);
     auto metrics = glass_luma_grid_.SampleZonePx(card, frame_rect_, light, GlassZoneId::FloatingPill);
     if (flyout_probe::painted) flyout_probe::painted(card);
@@ -1580,6 +1712,13 @@ void MainRenderer::BreadcrumbLayout(const PaneViewModel& vm, float w,
     }
     if (segments.empty()) return;
     D2D1_RECT_F addr = ToolbarLayoutAt(w, 0).address_text;
+    // 标题式地址栏: the crumbs sit under the folder's title (DrawToolbar draws it).
+    const bool title_style = AddressTitleStyle() && !EmbeddedPickerLayout();
+    if (title_style) {
+        const float h = addr.bottom - addr.top;
+        addr.top += std::round(h * 0.55f) - 3.0f * scale_;
+        addr.bottom += 2.0f * scale_;
+    }
     const float segPad = 8.0f * scale_;
     const float chevronW = 14.0f * scale_;
     const float hint = FavoritesButtonShown() ? 28.0f * scale_ : 0.0f;   // the ★⌄ button
@@ -1587,8 +1726,10 @@ void MainRenderer::BreadcrumbLayout(const PaneViewModel& vm, float w,
 
     IDWriteFactory2* dwrite = compositor_ ? compositor_->DwriteFactory() : nullptr;
     IDWriteTextFormat* fmt = compositor_
-        ? (EmbeddedPickerLayout() ? compositor_->FileNameFormat() : compositor_->AddressFormat())
+        ? (EmbeddedPickerLayout() ? compositor_->FileNameFormat()
+           : title_style ? compositor_->SmallFormat() : compositor_->AddressFormat())
         : nullptr;
+    IDWriteTextFormat* current_fmt = !EmbeddedPickerLayout() && !title_style ? AddressCurrentFormat() : fmt;
 
     const auto navigation = ToolbarLayoutAt(w, 0);
     const size_t keep = navigation.merged_search ? 1 : navigation.navigation_tier == NavigationTier::Narrow ? 2 : 0;
@@ -1610,12 +1751,14 @@ void MainRenderer::BreadcrumbLayout(const PaneViewModel& vm, float w,
             x += more_width + chevronW;
         }
         for (size_t i = first; i < segments.size(); ++i) {
-            const float natural = MeasureTextWidth(dwrite, fmt, segments[i].text) + segPad * 2 +
+            const bool current = i + 1 == segments.size();
+            const float natural = MeasureTextWidth(dwrite, current ? current_fmt : fmt, segments[i].text) + segPad * 2 +
                 (segments[i].alias ? kCrumbAliasMarkDip * scale_ : 0);
             const float cap = i + 1 < segments.size() ? remaining * 0.45f : remaining;
             const float item_width = (std::min)(natural, cap);
             BreadcrumbPlaced item;
             item.text = segments[i].text; item.path = segments[i].path; item.alias = segments[i].alias;
+            item.current = current;
             item.rc = {x, addr.top + 2 * scale_, x + item_width, addr.bottom - 2 * scale_};
             out.push_back(std::move(item));
             remaining -= item_width; x += item_width + chevronW;
@@ -1632,8 +1775,8 @@ void MainRenderer::BreadcrumbLayout(const PaneViewModel& vm, float w,
     std::vector<float> widths(segments.size(), 0.0f);
     float total = 0.0f;
     for (size_t i = 0; i < segments.size(); ++i) {
-        widths[i] = MeasureTextWidth(dwrite, fmt, segments[i].text) + segPad * 2 +
-                    (segments[i].alias ? kCrumbAliasMarkDip * scale_ : 0.0f);
+        widths[i] = MeasureTextWidth(dwrite, i + 1 == segments.size() ? current_fmt : fmt, segments[i].text) +
+                    segPad * 2 + (segments[i].alias ? kCrumbAliasMarkDip * scale_ : 0.0f);
         total += widths[i] + (i ? chevronW : 0.0f);
     }
     // The faint tail only shows when all of it fits next to the whole path.
@@ -1683,6 +1826,7 @@ void MainRenderer::BreadcrumbLayout(const PaneViewModel& vm, float w,
         p.text = segments[i].text;
         p.path = segments[i].path;
         p.alias = segments[i].alias;
+        p.current = i + 1 == segments.size();
         out.push_back(p);
         x += widths[i];
     }
@@ -1755,12 +1899,15 @@ void MainRenderer::DrawTextRect(ID2D1DeviceContext* dc, IDWriteTextFormat* fmt,
                     D2D1_COLOR_F sh = prot.color;
                     sh.a *= std::clamp(ink.a, 0.0f, 1.0f);
                     if (sh.a >= 0.015f) {
-                        MakeBrush(dc, sh, brGlassTextShadow_);
-                        if (brGlassTextShadow_.get()) {
-                            const D2D1_RECT_F s_rc = D2D1::RectF(rc.left, rc.top + prot.offset_y_dip * scale_,
-                                                                 rc.right, rc.bottom + prot.offset_y_dip * scale_);
-                            dc->DrawText(text.data(), static_cast<UINT32>(text.size()), fmt, &s_rc,
-                                         brGlassTextShadow_.get(), opts, DWRITE_MEASURING_MODE_NATURAL);
+                        const float dy = GlassShadowOffsetPx(prot.offset_y_dip, scale_);
+                        const D2D1_RECT_F s_rc = D2D1::RectF(rc.left, rc.top + dy, rc.right, rc.bottom + dy);
+                        if (!compositor_ || dc != compositor_->Dc() ||
+                            !compositor_->DrawLumaText(text, fmt, s_rc, sh, text_background_, fmt->GetTextAlignment())) {
+                            MakeBrush(dc, sh, brGlassTextShadow_);
+                            if (brGlassTextShadow_.get()) {
+                                dc->DrawText(text.data(), static_cast<UINT32>(text.size()), fmt, &s_rc,
+                                             brGlassTextShadow_.get(), opts, DWRITE_MEASURING_MODE_NATURAL);
+                            }
                         }
                     }
                 }
@@ -1791,11 +1938,18 @@ void MainRenderer::DrawGlassTextEndEllipsis(IDWriteTextFormat* fmt,
                     D2D1_COLOR_F sh = prot.color;
                     sh.a *= std::clamp(ink.a, 0.0f, 1.0f);
                     if (sh.a >= 0.015f) {
-                        ID2D1DeviceContext* dc = compositor_->Dc();
-                        MakeBrush(dc, sh, brGlassTextShadow_);
-                        if (brGlassTextShadow_.get()) {
-                            DrawTextEndEllipsis(dc, compositor_->DwriteFactory(), fmt, brGlassTextShadow_.get(),
-                                                text, x, y + prot.offset_y_dip * scale_, w, h);
+                        const float dy = GlassShadowOffsetPx(prot.offset_y_dip, scale_);
+                        const bool luma_drawn =
+                            fmt->GetParagraphAlignment() == DWRITE_PARAGRAPH_ALIGNMENT_CENTER &&
+                            compositor_->DrawLumaText(text, fmt, D2D1::RectF(x, y + dy, x + w, y + dy + h),
+                                                      sh, text_background_, fmt->GetTextAlignment());
+                        if (!luma_drawn) {
+                            ID2D1DeviceContext* dc = compositor_->Dc();
+                            MakeBrush(dc, sh, brGlassTextShadow_);
+                            if (brGlassTextShadow_.get()) {
+                                DrawTextEndEllipsis(compositor_, fmt, brGlassTextShadow_.get(),
+                                                    text, x, y + dy, w, h);
+                            }
                         }
                     }
                 }
@@ -1804,6 +1958,100 @@ void MainRenderer::DrawGlassTextEndEllipsis(IDWriteTextFormat* fmt,
     }
     DrawTextEndEllipsis(compositor_, fmt, br, text, x, y, w, h);
 }
+
+namespace {
+// `base` in semibold (same family, size, locale and alignment); null on failure.
+ComPtr<IDWriteTextFormat> SemiboldCopy(IDWriteFactory* factory, IDWriteTextFormat* base) {
+    ComPtr<IDWriteTextFormat> out;
+    wchar_t family[128]{};
+    wchar_t locale[LOCALE_NAME_MAX_LENGTH]{};
+    if (!factory || !base || FAILED(base->GetFontFamilyName(family, ARRAYSIZE(family))) ||
+        FAILED(base->GetLocaleName(locale, ARRAYSIZE(locale))) ||
+        FAILED(factory->CreateTextFormat(family, nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, base->GetFontStyle(),
+                                         base->GetFontStretch(), base->GetFontSize(), locale, &out)) || !out.get())
+        return {};
+    out->SetTextAlignment(base->GetTextAlignment());
+    out->SetParagraphAlignment(base->GetParagraphAlignment());
+    out->SetWordWrapping(base->GetWordWrapping());
+    return out;
+}
+}  // namespace
+
+IDWriteTextFormat* MainRenderer::AddressCurrentFormat() const {
+    IDWriteTextFormat* base = compositor_ ? compositor_->AddressFormat() : nullptr;
+    if (!base) return nullptr;
+    if (address_current_base_ != base || !address_current_format_.get()) {
+        address_current_format_ = SemiboldCopy(compositor_->DwriteFactory(), base);
+        address_current_base_ = base;
+    }
+    return address_current_format_.get() ? address_current_format_.get() : base;
+}
+
+IDWriteTextFormat* MainRenderer::FileNameSemiboldFormat() const {
+    IDWriteTextFormat* base = compositor_ ? compositor_->FileNameFormat() : nullptr;
+    if (!base) return nullptr;
+    if (file_name_semibold_base_ != base || !file_name_semibold_.get()) {
+        file_name_semibold_ = SemiboldCopy(compositor_->DwriteFactory(), base);
+        file_name_semibold_base_ = base;
+    }
+    return file_name_semibold_.get() ? file_name_semibold_.get() : base;
+}
+
+IDWriteTextFormat* MainRenderer::AddressTitleFormat() {
+    if (!compositor_ || !compositor_->DwriteFactory()) return nullptr;
+    if (!address_title_format_.get() || address_title_scale_ != scale_) {
+        address_title_format_.reset();
+        address_title_scale_ = scale_;
+        typography::CreateTextFormat(compositor_->DwriteFactory(),
+            {typography::FontRole::Display, 17.0f * scale_, DWRITE_FONT_WEIGHT_SEMI_BOLD}, &address_title_format_);
+        if (address_title_format_.get()) {
+            address_title_format_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            address_title_format_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        }
+    }
+    return address_title_format_.get();
+}
+
+void MainRenderer::DrawPanelCards(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme) {
+    ID2D1DeviceContext* dc = compositor_ ? compositor_->Dc() : nullptr;
+    if (!dc) return;
+    const float w = rect.right, h = rect.bottom;
+    const float radius = theme.radius_control * scale_;
+    const D2D1_COLOR_F fill = WithAlpha(theme.surface_card, card_alpha_);
+    // On a dark wallpaper the theme's card stroke all but vanishes: a faint
+    // white rim keeps each card's edge (效果图 v3 .fp --edge).
+    const D2D1_COLOR_F frame = vm.dark && !IsHighContrast() ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f)
+                                                            : CardFrameColor(theme, vm.dark, card_alpha_);
+    // The list draws its own card (DrawPane) with the same fill and radius.
+    const auto card = [&](D2D1_RECT_F r, bool outline) {
+        if (r.right - r.left < 2.0f * radius || r.bottom - r.top < 2.0f * radius) return;
+        MakeBrush(dc, fill, brBg_);
+        dc->FillRoundedRectangle(D2D1::RoundedRect(r, radius, radius), brBg_.get());
+        if (!outline) return;
+        const float half = 0.5f * scale_;
+        MakeBrush(dc, frame, brBg_);
+        dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(r.left + half, r.top + half, r.right - half, r.bottom - half),
+                                                   radius - half, radius - half), brBg_.get(), scale_);
+    };
+    // The sidebar: from the window top when it runs through the title bar.
+    if (!SidebarUndocked() && !SidebarPeekVisible(w)) {
+        const D2D1_RECT_F sb = SidebarRect(w, h);
+        // The icon rail is too narrow to lose a whole gap at its outer edge.
+        const float outer = user_sidebar_collapsed_ || SidebarAutoCollapsed(w) ? 3.0f * scale_ : gap_;
+        D2D1_RECT_F c = SidebarOnRight() ? D2D1::RectF(sb.left, sb.top, sb.right - outer, sb.bottom)
+                                         : D2D1::RectF(sb.left + outer, sb.top, sb.right, sb.bottom);
+        if (SidebarFullHeight() && BrandAligned()) c.top = rect.top + gap_;
+        card(c, true);
+    }
+    // The address (and command / favorites) rows, lined up with the panes.
+    if (toolbar_height_ > 0.0f) {
+        const D2D1_RECT_F tb = ToolbarRect(w);
+        card(D2D1::RectF(tb.left + gap_, tb.top, tb.right - gap_, tb.bottom), true);
+    }
+    // The details card (it shared the sheet before; its own outline stays on top).
+    if (vm.details_visible) card(DetailsPanelRect(w, h), true);
+}
+
 void MainRenderer::ApplyZoneSurface(const Theme& theme, bool glass_active, float veil_alpha) {
     UpdateBrushes(theme);
     text_background_ = theme.bg;
@@ -1817,16 +2065,6 @@ D2D1_COLOR_F MainRenderer::GlassPaneTitleInk(D2D1_RECT_F area, bool dark, D2D1_C
         return m.light_ink ? D2D1::ColorF(0.973f, 0.980f, 0.996f, 0.98f)
                            : D2D1::ColorF(0.043f, 0.059f, 0.086f, 0.96f);
     }
-#ifdef PULSE_WINDOW_GLASS
-    POINT origin{};
-    if (underlay_pass_ && underlay_source_ && ClientToScreen(compositor_->Hwnd(), &origin)) {
-        RECT screen{origin.x+LONG(area.left), origin.y+LONG(area.top), origin.x+LONG(area.right), origin.y+LONG(area.bottom)};
-        bool mixed{};
-        return underlay_source_->LightInk(4,screen,dark,mixed) ? D2D1::ColorF(0xffffff) : D2D1::ColorF(0x1b2028);
-    }
-#else
-    (void)area; (void)dark;
-#endif
     return fallback;
 }
 void MainRenderer::UpdateBrushes(const Theme& theme) {
@@ -2040,7 +2278,8 @@ void UnionInto(D2D1_RECT_F& r, bool& any, const D2D1_RECT_F& a) {
 
 bool MainRenderer::OverlayUp(const WindowViewModel& vm) const {
     // Everything the tail of Render floats over the window, and the hover card.
-    return vm.settings_open || vm.pane.marquee_active || vm.content_drop || vm.drag_ghost.on ||
+    // Marquee box drags are handled by PartialRedrawSafe / MarqueePartialDamage.
+    return vm.settings_open || vm.content_drop || vm.drag_ghost.on ||
            !vm.drag_badge.empty() || vm.change_popover.visible ||
            (vm.address_editing && !vm.address_suggestions.empty()) ||
            !vm.filter_tag_suggestions.empty() || vm.teach.visible || !vm.tooltip_text.empty() ||
@@ -2083,13 +2322,16 @@ std::vector<MainRenderer::PaintedSelection> MainRenderer::FrameSelections(const 
 bool MainRenderer::PartialRedrawSafe(const WindowViewModel& vm) const {
     // Hover damage does not cover rows deselected elsewhere in the pane.
     // Compare values captured for the previous frame, never the live set pointer.
+    const PaneViewModel* marquee_pane = ActiveMarqueePane(vm);
+    const bool cur_marquee = marquee_pane && marquee_pane->marquee_active;
     return painted_selections_ == FrameSelections(vm) &&
+        last_marquee_active_ == cur_marquee &&
         !last_frame_overlay_ && !OverlayUp(vm) && !NonHoverMotionActive();
 }
 
 bool MainRenderer::HoverRowDamage(int pane_index, int old_source, int new_source,
                                   D2D1_RECT_F* out) const {
-    if (!out || pane_index < 0 || pane_index >= static_cast<int>(drawn_rows_.size())) return false;
+    if (!out || last_marquee_active_ || pane_index < 0 || pane_index >= static_cast<int>(drawn_rows_.size())) return false;
     if (tree_guides_drawn_[static_cast<size_t>(pane_index)]) return false;
     const auto& rows = drawn_rows_[static_cast<size_t>(pane_index)];
     if (rows.empty()) return false;
@@ -2110,7 +2352,7 @@ bool MainRenderer::HoverRowDamage(int pane_index, int old_source, int new_source
 }
 
 bool MainRenderer::HoverMotionDamage(D2D1_RECT_F* out) const {
-    if (!out) return false;
+    if (!out || last_marquee_active_) return false;
     const uint64_t m = motion::NowMs();
     D2D1_RECT_F r{};
     bool any = false;
@@ -2125,15 +2367,155 @@ bool MainRenderer::HoverMotionDamage(D2D1_RECT_F* out) const {
     return true;
 }
 
+bool MainRenderer::MarqueePartialDamage(const WindowViewModel& vm, D2D1_RECT_F* out) const {
+    if (!out || !last_marquee_active_) return false;
+    const PaneViewModel* pane = ActiveMarqueePane(vm);
+    if (!pane || !pane->marquee_active) return false;
+    if (!PartialRedrawSafe(vm)) return false;
+    if (pane->scroll_x != last_marquee_scroll_x_ ||
+        pane->scroll_y != last_marquee_scroll_y_ ||
+        pane->view_mode != last_marquee_view_mode_) return false;
+    if (glass_luma_grid_.Generation() != last_marquee_luma_gen_) return false;
+    if (last_marquee_list_rect_.right <= last_marquee_list_rect_.left ||
+        last_marquee_list_rect_.bottom <= last_marquee_list_rect_.top) return false;
+    D2D1_RECT_F u{};
+    bool any = false;
+    UnionInto(u, any, last_marquee_rect_);
+    UnionInto(u, any, pane->marquee_rect);
+    if (!any) return false;
+    const float pad = std::ceil(3.0f * scale_);
+    u.left = (std::max)(last_marquee_list_rect_.left, u.left - pad);
+    u.top = (std::max)(last_marquee_list_rect_.top, u.top - pad);
+    u.right = (std::min)(last_marquee_list_rect_.right, u.right + pad);
+    u.bottom = (std::min)(last_marquee_list_rect_.bottom, u.bottom + pad);
+    if (u.right <= u.left || u.bottom <= u.top) return false;
+    *out = u;
+    return true;
+}
+
+void MainRenderer::ResetEmbeddedBackdrop() noexcept {
+    if (embedded_backdrop_ || embedded_backdrop_gpu_) {
+        embedded_backdrop_updated_this_frame_ = true;
+    }
+    embedded_backdrop_.reset();
+    embedded_backdrop_gpu_.Reset();
+    embedded_backdrop_gpu_device_ = nullptr;
+    embedded_backdrop_key_ = {};
+    embedded_backdrop_source_gen_ = 0;
+    embedded_backdrop_recheck_ = false;
+    embedded_backdrop_needs_full_frame_ = false;
+    external_embedded_active_ = false;
+    external_embedded_handle_ = nullptr;
+    external_embedded_gen_ = 0;
+}
+
+void MainRenderer::UpdateEmbeddedBackdropInRender(const WindowViewModel& vm,
+                                                  const D2D1_RECT_F& content_rect,
+                                                  float content_radius,
+                                                  bool has_pixels,
+                                                  uint64_t source_gen) {
+    embedded_backdrop_needs_full_frame_ = false;
+    embedded_backdrop_area_ = {};
+    if (!vm.settings_open || !embedded_backdrop_glass_ || !has_pixels) {
+        // Not in settings, not on Liquid Glass, or WUC HostBackdrop (transparent backbuffer):
+        // drop GPU backdrop cleanly and never request a full-frame ReadPixels retry.
+        ResetEmbeddedBackdrop();
+        return;
+    }
+    if (vm.settings_page != kSettingsPageNativeExtensions || !vm.settings_search_query.empty()) {
+        // Another settings tab (e.g. 概览 / 关于): keep cached GPU backdrop for instant return
+        // unless the D2D device changed.
+        if (compositor_ && embedded_backdrop_gpu_device_ &&
+            embedded_backdrop_gpu_device_ != compositor_->D2DDevice()) {
+            ResetEmbeddedBackdrop();
+        }
+        return;
+    }
+    if (!compositor_ || !compositor_->D2DDevice()) {
+        ResetEmbeddedBackdrop();
+        return;
+    }
+    ID2D1Device* const d2d_device = compositor_->D2DDevice();
+    if (embedded_backdrop_gpu_device_ && embedded_backdrop_gpu_device_ != d2d_device) {
+        ResetEmbeddedBackdrop();
+    }
+    // Lock capture to the scroll-invariant settings content rect (captured before DrawSettings
+    // draws header text/tabs) so header_scroll never shifts `area` or triggers recaptures.
+    const float pad_x = (content_radius <= 0.0f) ? (4.0f * scale_) : 0.0f;
+    RECT area{
+        (std::max)(0L, static_cast<LONG>(std::floor(content_rect.left - pad_x))),
+        (std::max)(0L, static_cast<LONG>(std::floor(content_rect.top))),
+        (std::min)(static_cast<LONG>(compositor_->Width()), static_cast<LONG>(std::ceil(content_rect.right + pad_x))),
+        (std::min)(static_cast<LONG>(compositor_->Height()), static_cast<LONG>(std::ceil(content_rect.bottom))),
+    };
+    embedded_backdrop_area_ = area;
+    if (area.right <= area.left || area.bottom <= area.top) return;
+
+    POINT origin{};
+    ClientToScreen(compositor_->Hwnd(), &origin);
+    const std::wstring& effective_image =
+        (vm.background_image.empty() && glass_wallpaper_) ? *glass_wallpaper_ : vm.background_image;
+    const auto& last = embedded_backdrop_key_;
+    const bool same = embedded_backdrop_ && embedded_backdrop_->CanDrawOn(d2d_device) &&
+        last.area.left == area.left && last.area.top == area.top &&
+        last.area.right == area.right && last.area.bottom == area.bottom &&
+        last.origin.x == origin.x && last.origin.y == origin.y &&
+        last.width == compositor_->Width() && last.height == compositor_->Height() &&
+        last.dark == embedded_backdrop_dark_ && last.glass == embedded_backdrop_settings_ &&
+        last.image == effective_image && last.d2d_device == d2d_device;
+
+    const ULONGLONG now = GetTickCount64();
+    if (same) {
+        const bool source_changed = embedded_backdrop_live_ && (source_gen != embedded_backdrop_source_gen_);
+        const bool live_due = source_changed && (now - embedded_backdrop_at_ >= 66u);
+        const bool settle_due = embedded_backdrop_recheck_ && (now - embedded_backdrop_at_ >= 300u);
+        if ((!live_due && !settle_due) || frame_partial_) return;
+        embedded_backdrop_recheck_ = false;
+    } else {
+        if (frame_partial_) {
+            embedded_backdrop_needs_full_frame_ = true;
+            return;
+        }
+        embedded_backdrop_recheck_ = true;
+    }
+
+    RECT clamped = area;
+    if (!compositor_->CopyTargetRegionToBitmap(clamped, embedded_backdrop_gpu_, /*flush_dc=*/true)) {
+        ResetEmbeddedBackdrop();
+        return;
+    }
+    embedded_backdrop_gpu_device_ = d2d_device;
+    embedded_backdrop_key_ = EmbeddedBackdropKey{
+        area, origin, compositor_->Width(), compositor_->Height(),
+        embedded_backdrop_dark_, embedded_backdrop_settings_, effective_image, d2d_device};
+    embedded_backdrop_at_ = now;
+    embedded_backdrop_source_gen_ = source_gen;
+
+    auto backdrop = std::make_shared<EmbeddedBackdrop>();
+    backdrop->bitmap = embedded_backdrop_gpu_;
+    backdrop->d2d_device = d2d_device;
+    backdrop->area = clamped;
+    backdrop->generation = ++embedded_backdrop_generation_;
+    embedded_backdrop_ = std::move(backdrop);
+    embedded_backdrop_updated_this_frame_ = true;
+}
+
+bool MainRenderer::CaptureEmbeddedBackdrop(bool full_frame) {
+    if (embedded_backdrop_needs_full_frame_ && !full_frame) return false;
+    embedded_backdrop_needs_full_frame_ = false;
+    return true;
+}
+
 void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                           const Theme& base_theme) {
-    const bool underlay_only = underlay_only_frame_;
-    underlay_only_frame_ = false;
     frame_height_ = rect.bottom;
     frame_rect_ = rect;
     glass_backdrop_active_ = false;
+    sharp_underlay_active_ = false;
     flyout_backdrop_pixels_ = false;
     flyout_native_backdrop_ = false;
+    embedded_backdrop_updated_this_frame_ = false;
+    embedded_backdrop_needs_full_frame_ = false;
 #ifdef PULSE_WINDOW_GLASS
     if (live_glass_) live_glass_->BeginOverlays();
 #endif
@@ -2141,7 +2523,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     flyout_settings_.menus = flyout_settings_.menus && !vm.safe_mode;
     if (vm.window_effect != WindowEffect::LiquidGlass) in_frame_flyout_.reset();
     Theme theme = base_theme;
-    const bool glass_text = !embedded_ && vm.window_effect == WindowEffect::LiquidGlass && !IsHighContrast();
+    const bool glass_text = (!embedded_ || external_glass_backdrop_) && vm.window_effect == WindowEffect::LiquidGlass && !IsHighContrast();
     if (vm.button_pressed) theme.fill_hover = theme.fill_pressed;
     if (corner_extra_dip_ > 0.0f) {
         theme.radius_control += corner_extra_dip_;
@@ -2149,10 +2531,11 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         theme.radius_window += corner_extra_dip_;
     }
     if (!compositor_ || !compositor_->Dc()) return;
+    ScopedGlassBrushCache glass_brush_scope{&glass_brushes_};
     if (last_settings_open_ != vm.settings_open) {
         last_settings_open_ = vm.settings_open;
         if (!vm.settings_open) glass_preview_thumbs_.reset();
-        glass_luma_grid_.Reset();
+        if (!external_glass_backdrop_) glass_luma_grid_.Reset();
     } else if (!vm.settings_open && glass_preview_thumbs_) {
         glass_preview_thumbs_.reset();
     }
@@ -2171,27 +2554,19 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     asst_drawn_ = false;   // DrawSettingsAssistant sets it again
     last_frame_overlay_ = OverlayUp(vm);
     painted_selections_ = FrameSelections(vm);
-    bool fg_capture_ok = false;
-    struct FgCaptureFinalizer {
-        MainRenderer* self;
-        bool* capture_ok;
-        bool overlay_up;
-        ~FgCaptureFinalizer() {
-            if (!*capture_ok) return;
-            const bool clean = !self->motion_frame_wanted_ &&
-                               !self->list_loading_active_ &&
-                               !self->folder_size_anim_active_ &&
-                               !self->task_pill_spinning_ &&
-                               self->caret_due_ms_ == 0 &&
-                               !overlay_up;
-            if (clean) {
-                self->fg_cache_ink_sig_ = self->glass_luma_grid_.ComputeInkSignature();
-                self->fg_cache_valid_ = true;
-            } else {
-                self->fg_cache_valid_ = false;
-            }
+    last_marquee_list_rect_ = {};
+    {
+        const PaneViewModel* mp = ActiveMarqueePane(vm);
+        last_marquee_active_ = mp && mp->marquee_active;
+        if (last_marquee_active_) {
+            last_marquee_rect_ = mp->marquee_rect;
+            last_marquee_scroll_x_ = mp->scroll_x;
+            last_marquee_scroll_y_ = mp->scroll_y;
+            last_marquee_view_mode_ = mp->view_mode;
+        } else {
+            last_marquee_rect_ = {};
         }
-    } fg_capture_finalizer{this, &fg_capture_ok, false};
+    }
     thumbnail_cache_.AdvanceFrame(notify_hwnd_, !frame_partial_);
     folder_thumbnail_cache_.BeginFrame(notify_hwnd_, !frame_partial_);
     struct FolderFrameScope {
@@ -2207,19 +2582,6 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     } folder_frame{folder_thumbnail_cache_, thumbnail_cache_, motion_frame_wanted_};
     // One timestamp per frame: every glide and the sidebar width agree.
     motion_now_ = motion::NowMs();
-    if (!underlay_only || frame_partial_) {
-        fg_cache_valid_ = false;
-        fg_underlay_streak_ = 0;
-    } else {
-        fg_cache_valid_ = false;
-        if (fg_last_underlay_ms_ != 0 && motion_now_ >= fg_last_underlay_ms_ &&
-            (motion_now_ - fg_last_underlay_ms_) <= 250u) {
-            ++fg_underlay_streak_;
-        } else {
-            fg_underlay_streak_ = 1;
-        }
-        fg_last_underlay_ms_ = motion_now_;
-    }
     uintptr_t active_tab = 0;
     for (const auto& tab : vm.tabs) if (tab.active) { active_tab = tab.id; break; }
     if (active_tab != content_tab_identity_) {
@@ -2280,62 +2642,80 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     // stack over it with the opacities from ComputeLayerAlphas.
     const bool image_mode = vm.window_effect == WindowEffect::None &&
                             !vm.background_image.empty() && !IsHighContrast();
-    if (vm.window_effect != WindowEffect::LiquidGlass) window_glass_.reset();
+    if (vm.window_effect != WindowEffect::LiquidGlass) {
+        window_glass_.reset();
+        InvalidateGlassZoneCaches();
+    }
     bool backdrop_drawn = false;
+    D2D1_RECT_F settings_content_rect{};
+    float settings_content_radius = 0.0f;
 #ifdef PULSE_WINDOW_GLASS
+    const bool use_external_glass = external_glass_backdrop_ && glass_text && !image_mode;
     bool realtime = false, battery_static = false;
     bool sharp_native_optics = false;
     bool sharp_full_coverage = false;
+    bool plate_fallback = false;
+    std::array<GlassPanelSpec, 8> glass_panels_buf{};
+    size_t glass_panel_count = 0;
     if (glass_text) {
         battery_static = MainLiveGlass::IsBatteryStatic(vm.window_glass.battery);
         realtime = vm.window_glass.rate != 0 && !battery_static;
-        glass_luma_grid_.BeginFrame(motion_now_, vm.window_glass, window_dragging_);
+        WindowGlassSettings luma_settings = vm.window_glass;
+        luma_settings.Normalize();
+        if (battery_static) {
+            luma_settings.custom = true;
+            luma_settings.dispersion = 0;
+            luma_settings.frost = (std::max)(luma_settings.frost, 58);
+        }
+        glass_luma_grid_.BeginFrame(motion_now_, luma_settings, window_dragging_);
+        glass_panel_count = CollectGlassPanels(vm, rect, glass_panels_buf,
+                                               &settings_content_rect, &settings_content_radius);
     }
-    std::vector<GlassPanelSpec> glass_panels;
-    if (glass_text) {
-        glass_panels.reserve(5);
-        if (vm.settings_open) {
-            const SettingsLayout slay = MakeSettingsLayout(
-                vm, rect, scale_, title_bar_height_, status_height_, &painter_);
-            // Settings left navigation sits directly on the unified L0 crystal
-            // glass shell (no extra glass box), matching the main sidebar.
-            if (slay.content_radius > 0.0f) {
-                glass_panels.push_back(MakeL2FrostedPanePanelPx(
-                    slay.content, scale_, GlassZoneId::SettingsPage, slay.content_radius / scale_));
+    const std::span<const GlassPanelSpec> glass_panels(glass_panels_buf.data(), glass_panel_count);
+    const bool win11 = os::TrueWindowsBuild() >= 22000u;
+    const float shell_radius_dip = (IsZoomed(compositor_->Hwnd()) || !win11) ? 0.0f : 8.0f;
+    const float shell_radius_px = shell_radius_dip * scale_;
+    const auto draw_static_plate = [&](bool force_battery_frost, bool log_trace) -> bool {
+        if (vm.background_image.empty()) {
+            static thread_local uint64_t s_wall_checked_ms = 0;
+            static thread_local std::wstring s_resolved_wall;
+            if (!glass_wallpaper_ || motion_now_ < s_wall_checked_ms ||
+                motion_now_ - s_wall_checked_ms >= 3000u) {
+                s_resolved_wall = ResolveDesktopWallpaperPath();
+                s_wall_checked_ms = motion_now_;
             }
-        } else {
-            // Main sidebar sits directly on the clean, unified L0 liquid glass
-            // shell (no extra SidebarCard glass box or drop shadow); only the
-            // file list pane(s) and optional details inspector get preset-adaptive
-            // crystal panels so the window breathes at maximum clarity.
-            const bool split_panes = vm.pane_slots.size() > 1 || vm.layout_controls.pane_names.size() > 1;
-            const auto push_pane = [&](const D2D1_RECT_F& pr, int idx) {
-                const float card_top = split_panes ? pr.top : (std::min)(pr.bottom, pr.top + pane_header_height_);
-                const D2D1_RECT_F card = D2D1::RectF(pr.left, card_top, pr.right, pr.bottom);
-                if (card.right - card.left > 24.0f * scale_ &&
-                    card.bottom - card.top > 24.0f * scale_) {
-                    const GlassZoneId zone = idx == 0 ? GlassZoneId::FilePane : GlassZoneId::FilePane2;
-                    glass_panels.push_back(MakeL2FrostedPanePanelPx(card, scale_, zone, 12.0f));
-                }
-            };
-            if (vm.pane_slots.empty()) {
-                push_pane(ContentRect(rect.right, rect.bottom), 0);
-            } else {
-                for (size_t i = 0; i < vm.pane_slots.size(); ++i) {
-                    push_pane(vm.pane_slots[i].rect, static_cast<int>(i));
-                }
-            }
-            if (vm.details_visible) {
-                const D2D1_RECT_F det = DetailsPanelRect(rect.right, rect.bottom);
-                if (det.right - det.left > 24.0f * scale_ &&
-                    det.bottom - det.top > 24.0f * scale_) {
-                    glass_panels.push_back(MakeL1FloatingGlassPanelPx(
-                        det, scale_, GlassZoneId::DetailsPanel, 12.0f));
-                }
+            if (!glass_wallpaper_ || *glass_wallpaper_ != s_resolved_wall) {
+                glass_wallpaper_ = s_resolved_wall;
             }
         }
-    }
-    if (!realtime) {
+        const auto& path = vm.background_image.empty() ? *glass_wallpaper_ : vm.background_image;
+        auto* source = path.empty() ? nullptr : material_.SourceBitmap(path);
+        Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
+        bool ok = false;
+        if (source && SUCCEEDED(source->QueryInterface(IID_PPV_ARGS(bitmap.GetAddressOf())))) {
+            if (!window_glass_) window_glass_ = std::make_shared<WindowGlassPlate>();
+            auto settings = vm.window_glass;
+            if (force_battery_frost) {
+                settings.custom = true;
+                settings.dispersion = 0;
+                settings.frost = (std::max)(settings.frost, 58);
+            }
+            ok = window_glass_->DrawLayers(
+                compositor_->Hwnd(), dc, bitmap.Get(), rect, glass_panels, scale_, vm.dark, settings,
+                &glass_luma_grid_, shell_radius_dip);
+        }
+        if (!ok) glass_luma_grid_.Invalidate();
+#ifdef PULSE_WITH_SELFTEST
+        if (log_trace && GetEnvironmentVariableW(L"PULSE_TEST_GLASS_TRACE", nullptr, 0))
+            fwprintf(stderr, L"glass settings=%d rect=%.0f,%.0f,%.0f,%.0f source=%d drawn=%d path=%ls\n",
+                vm.settings_open, rect.left, rect.top, rect.right, rect.bottom,
+                source != nullptr, ok, path.c_str());
+#else
+        (void)log_trace;
+#endif
+        return ok;
+    };
+    if (!realtime || use_external_glass) {
         PauseWindowUnderlay(compositor_->Hwnd());
         if (live_glass_) {
             live_glass_->Detach(*compositor_);
@@ -2343,15 +2723,40 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         }
     }
 #endif
-    if (embedded_) {
+    if (embedded_ && !use_external_glass) {
         // The host window owns the backdrop; only the shared sheet is tinted.
     } else if (image_mode) {
         backdrop_drawn = material_.DrawSourceCover(dc, rect, vm.background_image,
                                                    WallpaperBlurDip(vm.wallpaper_blur) * scale_);
 #ifdef PULSE_WINDOW_GLASS
-    } else if (realtime) {
+    } else if (use_external_glass) {
+        // Dedicated WindowGlassThread (or PickerWindowGlass) owns the WUC backdrop below us.
+        // UI swapchain stays transparent (0 ms glass HLSL/WGC/video cost on the UI thread);
+        // keep shell & panel veils synced on glass_luma_grid_ (< 5 us CPU) for exact zone ink.
+        WindowGlassSettings eff = vm.window_glass;
+        eff.Normalize();
+        if (battery_static) {
+            eff.custom = true;
+            eff.dispersion = 0;
+            eff.frost = (std::max)(eff.frost, 58);
+        }
+        detail::SyncLumaPanels(&glass_luma_grid_, eff, glass_panels);
+        (void)detail::ComputeGlassLayerPlan(
+            rect, scale_, shell_radius_dip, vm.dark, glass_panels, eff, &glass_luma_grid_);
+        if (embedded_) {
+            DrawGlassFallbackPanels(dc, rect, glass_panels, scale_, vm.dark,
+                                    eff.opacity, glass_luma_grid_, &eff, &glass_brushes_);
+        }
         window_glass_.reset();
         if (vm.background_image.empty()) material_.ReleaseIfLoaded();
+        backdrop_drawn = true;
+        sharp_underlay_active_ = realtime;
+#ifdef PULSE_WITH_SELFTEST
+        if (GetEnvironmentVariableW(L"PULSE_TEST_GLASS_TRACE", nullptr, 0))
+            fwprintf(stderr, L"glass-input=ExternalThread settings=%d drawn=1 refracting=1 wallpaper_reads=0\n",
+                     vm.settings_open);
+#endif
+    } else if (realtime) {
         const HWND hwnd = compositor_->Hwnd();
         const bool visible = IsWindowVisible(hwnd) && !IsIconic(hwnd);
         if (visible && !underlay_source_) {
@@ -2359,11 +2764,13 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             SetTimer(hwnd, kWindowUnderlayPoll, 250, nullptr);
         }
         RECT source_screen{};
-        auto* sharp = visible && underlay_source_ ? underlay_source_->Update(hwnd,
+        POINT origin{};
+        ID2D1Bitmap1* sharp = visible && underlay_source_ ? underlay_source_->Update(hwnd,
             compositor_->GlassSourceDevice(), dc, kWindowUnderlayFrame,
             GlassDisplayRate(hwnd, vm.window_glass.rate), true, source_screen) : nullptr;
-        POINT origin{};
+        const uint64_t source_gen = underlay_source_ ? underlay_source_->FrameGeneration() : 0u;
         bool native_optics = false;
+        bool wuc_drawn = false;
         if (sharp && ClientToScreen(hwnd, &origin)) {
             const auto clip = WindowRefractedUnderlay::Coverage(source_screen, origin, rect);
             const bool full = clip.left == rect.left && clip.top == rect.top &&
@@ -2375,40 +2782,61 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                     live_glass_.reset();
                 }
             } else {
-                // Noncaptured pixels remain the live compositor backdrop, never a stretched edge texel.
-                if (!live_glass_) live_glass_ = std::make_shared<MainLiveGlass>();
-                backdrop_drawn = live_glass_->Update(*compositor_, vm.window_glass, scale_, vm.dark);
+                // Noncaptured pixels remain the live compositor backdrop on Win11, or
+                // the static glass plate on Win10, never a stretched edge texel.
+                if (win11) {
+                    if (!live_glass_) live_glass_ = std::make_shared<MainLiveGlass>();
+                    wuc_drawn = live_glass_->Update(*compositor_, vm.window_glass, scale_, vm.dark, nullptr, shell_radius_px);
+                    backdrop_drawn = wuc_drawn;
+                } else {
+                    plate_fallback = draw_static_plate(false, false);
+                    backdrop_drawn = plate_fallback;
+                }
                 if (!backdrop_drawn) {
                     MakeBrush(dc, theme.bg, brBg_);
                     dc->FillRectangle(rect, brBg_.get());
                 }
             }
             if (!underlay_pass_) underlay_pass_ = std::make_shared<WindowRefractedUnderlay>();
-            const uint64_t source_gen = underlay_source_ ? underlay_source_->FrameGeneration() : 0u;
             native_optics = underlay_pass_->DrawLayers(
                 dc, sharp, source_screen, origin, rect, glass_panels, scale_, vm.dark, vm.window_glass,
                 &glass_luma_grid_, compositor_->GlassSourceDevice(), hwnd, kWindowUnderlayFrame,
-                source_gen);
+                source_gen, shell_radius_dip, /*opaque_copy=*/full && !frame_partial_);
         }
         if (!native_optics) {
-            underlay_pass_.reset();
-            glass_luma_grid_.Invalidate();
-            if (!live_glass_) live_glass_ = std::make_shared<MainLiveGlass>();
-            const bool live_ok = live_glass_->Update(*compositor_, vm.window_glass, scale_, vm.dark);
-            backdrop_drawn = backdrop_drawn || live_ok;
-            if (backdrop_drawn) {
+            // Keep underlay_pass_ resident across transient desktop-fallback edges
+            // (released on minimize, device reset, or leaving realtime LiquidGlass).
+            if (win11) {
+                if (!live_glass_) live_glass_ = std::make_shared<MainLiveGlass>();
+                wuc_drawn = wuc_drawn || live_glass_->Update(*compositor_, vm.window_glass, scale_, vm.dark, nullptr, shell_radius_px);
+            }
+            if (wuc_drawn) {
+                backdrop_drawn = true;
+                window_glass_.reset();
+                if (vm.background_image.empty()) material_.ReleaseIfLoaded();
+                glass_luma_grid_.Invalidate();
                 DrawGlassFallbackPanels(dc, rect, glass_panels, scale_, vm.dark,
-                                        vm.window_glass.opacity, glass_luma_grid_, &vm.window_glass);
+                                        vm.window_glass.opacity, glass_luma_grid_, &vm.window_glass, &glass_brushes_);
+            } else {
+                // Win10 (<22000) has no HostBackdropBrush; fall back to WindowGlassPlate
+                // before ever dropping to solid theme.bg.
+                if (!plate_fallback) plate_fallback = draw_static_plate(false, false);
+                backdrop_drawn = plate_fallback;
             }
         } else {
+            window_glass_.reset();
+            if (vm.background_image.empty()) material_.ReleaseIfLoaded();
             backdrop_drawn = true;
             sharp_native_optics = true;
+            sharp_underlay_active_ = true;
         }
 #ifdef PULSE_WITH_SELFTEST
         if (GetEnvironmentVariableW(L"PULSE_TEST_GLASS_TRACE", nullptr, 0))
-            fwprintf(stderr, L"glass-input=%ls settings=%d drawn=%d refracting=%d wallpaper_reads=0\n",
-                     native_optics ? L"SharpWindow" : L"HostBackdrop", vm.settings_open, backdrop_drawn,
-                     native_optics || (live_glass_ && live_glass_->Refracting()));
+            fwprintf(stderr, L"glass-input=%ls settings=%d drawn=%d refracting=%d wallpaper_reads=%d\n",
+                     native_optics ? L"SharpWindow" : (plate_fallback ? L"StaticPlate" : L"HostBackdrop"),
+                     vm.settings_open, backdrop_drawn,
+                     native_optics || plate_fallback || (live_glass_ && live_glass_->Refracting()),
+                     plate_fallback ? 1 : 0);
 #else
         (void)native_optics;
 #endif
@@ -2418,33 +2846,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             dc->FillRectangle(rect, brBg_.get());
         }
     } else if (vm.window_effect == WindowEffect::LiquidGlass && !IsHighContrast()) {
-        if (vm.background_image.empty() && !glass_wallpaper_) {
-            wchar_t path[MAX_PATH]{};
-            SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, path, 0);
-            glass_wallpaper_ = path;
-        }
-        const auto& path = vm.background_image.empty() ? *glass_wallpaper_ : vm.background_image;
-        auto* source = path.empty() ? nullptr : material_.SourceBitmap(path);
-        Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
-        if (source && SUCCEEDED(source->QueryInterface(IID_PPV_ARGS(bitmap.GetAddressOf())))) {
-            if (!window_glass_) window_glass_ = std::make_shared<WindowGlassPlate>();
-            auto settings = vm.window_glass;
-            if (battery_static) {
-                settings.custom = true;
-                settings.dispersion = 0;
-                settings.frost = std::max(settings.frost, 58);
-            }
-            backdrop_drawn = window_glass_->DrawLayers(
-                compositor_->Hwnd(), dc, bitmap.Get(), rect, glass_panels, scale_, vm.dark, settings,
-                &glass_luma_grid_);
-        }
-        if (!backdrop_drawn) glass_luma_grid_.Invalidate();
-#ifdef PULSE_WITH_SELFTEST
-        if (GetEnvironmentVariableW(L"PULSE_TEST_GLASS_TRACE", nullptr, 0))
-            fwprintf(stderr, L"glass settings=%d rect=%.0f,%.0f,%.0f,%.0f source=%d drawn=%d path=%ls\n",
-                vm.settings_open, rect.left, rect.top, rect.right, rect.bottom,
-                source != nullptr, backdrop_drawn, path.c_str());
-#endif
+        backdrop_drawn = draw_static_plate(battery_static, true);
 #endif
     } else {
         backdrop_drawn = material_.DrawBackdrop(
@@ -2458,17 +2860,30 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     if (glass_text && backdrop_drawn) {
         layers = ClearGlassFrameLayers(layers);
         glass_backdrop_active_ = true;
-        // A WUC HostBackdrop is composed behind this bitmap, not captured in it.
-        flyout_backdrop_pixels_ = !embedded_ && (!realtime || (sharp_native_optics && sharp_full_coverage));
-        // Unlike the painter's temporary glass flag, late hover / notification overlays
-        // use this binding after Render() and before the swapchain is presented.
-        flyout_native_backdrop_ = !flyout_backdrop_pixels_ && !embedded_ && live_glass_ && live_glass_->Attached();
+        if (use_external_glass) {
+            // Backdrop lives on a dedicated DirectComposition swapchain below us, not in our pixels.
+            flyout_backdrop_pixels_ = false;
+            flyout_native_backdrop_ = false;
+        } else {
+            // A WUC HostBackdrop is composed behind this bitmap, not captured in it.
+            flyout_backdrop_pixels_ = !embedded_ && (!realtime || (sharp_native_optics && sharp_full_coverage) || plate_fallback);
+            // Unlike the painter's temporary glass flag, late hover / notification overlays
+            // use this binding after Render() and before the swapchain is presented.
+            flyout_native_backdrop_ = !flyout_backdrop_pixels_ && !embedded_ && live_glass_ && live_glass_->Attached();
+        }
     }
 #endif
     // Embedded pickers own their HWND lens / static plate. Keep the main layout
     // embedded without painting a second title/sheet/pane over the verified material.
     if (embedded_ && vm.window_effect == WindowEffect::LiquidGlass && vm.backdrop_enabled)
         layers = ClearGlassFrameLayers(layers);
+    // 面板做成卡片: over a wallpaper the panels float apart with the wallpaper
+    // between them (no shared sheet; the cards carry its cover).
+    const bool panel_cards = PanelCardsShown() && image_mode && backdrop_drawn && !glass_backdrop_active_ &&
+                             !vm.settings_open && !IsHighContrast();
+    if (panel_cards) layers = PanelCardLayers(layers, vm.dark);
+    panel_cards_through_ = panel_cards && SidebarFullHeight() && BrandAligned() &&
+                           !(user_sidebar_collapsed_ || SidebarAutoCollapsed(rect.right));
     if (!backdrop_drawn && !vm.backdrop_enabled) {
         // Lower pane opacity must reveal the theme canvas when no material or
         // wallpaper exists, instead of exposing an unpainted transparent base.
@@ -2493,20 +2908,62 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         MakeBrush(dc, WithAlpha(color, alpha), brBg_);
         dc->FillRectangle(bounds, brBg_.get());
     };
+    // 框架透明度 over a wallpaper (material.frameTransparency above 10): the
+    // title and toolbar rows thin out and fade into the body's scrim below
+    // them, so the wallpaper shows at the top of the window (效果图 v3 极光).
+    const float frame_fade = image_mode && backdrop_drawn && !vm.settings_open && !IsHighContrast()
+        ? FrameFadeOverWallpaper(vm.wallpaper_frame) : 0.0f;
+    const float fade_band = std::round(title_bar_height_ + toolbar_height_);
+    const float fade_ramp = std::round(48.0f * scale_);
+    auto tint_faded = [&](D2D1_RECT_F bounds, D2D1_COLOR_F color, float alpha) {
+        if (frame_fade <= 0.0f || alpha <= 0.0f) {
+            tint_background(bounds, color, alpha);
+            return;
+        }
+        const float top_alpha = alpha * (1.0f - frame_fade);
+        const float band_bottom = std::clamp(fade_band, bounds.top, bounds.bottom);
+        const float ramp_bottom = std::clamp(fade_band + fade_ramp, bounds.top, bounds.bottom);
+        tint_background({bounds.left, bounds.top, bounds.right, band_bottom}, color, top_alpha);
+        if (ramp_bottom > band_bottom) {
+            const D2D1_GRADIENT_STOP stops[2] = {{0.0f, WithAlpha(color, top_alpha)}, {1.0f, WithAlpha(color, alpha)}};
+            ComPtr<ID2D1GradientStopCollection> collection;
+            ComPtr<ID2D1LinearGradientBrush> ramp;
+            if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 2, &collection)) && collection.get() &&
+                SUCCEEDED(dc->CreateLinearGradientBrush(
+                    D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, fade_band),
+                                                        D2D1::Point2F(0.0f, fade_band + fade_ramp)),
+                    collection.get(), &ramp)) && ramp.get())
+                dc->FillRectangle(D2D1::RectF(bounds.left, band_bottom, bounds.right, ramp_bottom), ramp.get());
+            else
+                tint_background({bounds.left, band_bottom, bounds.right, ramp_bottom}, color, alpha);
+        }
+        tint_background({bounds.left, ramp_bottom, bounds.right, bounds.bottom}, color, alpha);
+    };
     if (layers.title > 0.0f) {
-        tint_background(rect, theme.surface_title, layers.title);
+        tint_faded(rect, theme.surface_title, layers.title);
     }
     // One sheet below the title strip carries the toolbar, sidebar and status
     // bar; the active tab uses the same fill and meets it on a whole pixel so
     // translucent layers never double up into a seam.
     if (sheet_alpha_ > 0.0f) {
         const float sheetTop = std::round(title_bar_height_);
-        tint_background({rect.left, sheetTop, rect.right, rect.bottom}, theme.surface_sheet, sheet_alpha_);
+        tint_faded({rect.left, sheetTop, rect.right, rect.bottom}, theme.surface_sheet, sheet_alpha_);
+        // 侧边栏通顶: the sidebar's column is sheet up to the window top, the
+        // brand standing on it, so the column reads as one piece.
+        if (SidebarFullHeight() && BrandAligned())
+            tint_background({rect.left, rect.top, rect.left + std::round(TitleSidebarWidth(rect.right)), sheetTop},
+                            theme.surface_sheet, sheet_alpha_);
     }
-    {
+    if (panel_cards) {
+        sheet_alpha_ = card_alpha_;  // what used the sheet (the active tab) is a card too
+        DrawPanelCards(vm, rect, theme);
+    }
+    if (!embedded_) {
         // Premultiplied stack of what was just painted under the content: the canvas (when no backdrop),
-        // the title layer and the sheet. A backdrop this renderer drew itself cannot be repeated by a
-        // child window, so that case falls back to the opaque canvas under the same layers.
+        // the title layer and the sheet. A backdrop this renderer drew itself cannot show through a
+        // child window (DWM shows it opaque), so that case falls back to the opaque canvas under the
+        // same layers; on liquid glass the child then draws this window's glass itself from a capture
+        // (CaptureEmbeddedBackdrop), the wash only until the first one.
         float r = 0, g = 0, b = 0, a = 0;
         const auto over = [&](D2D1_COLOR_F c, float alpha) {
             r = c.r * alpha + r * (1 - alpha); g = c.g * alpha + g * (1 - alpha);
@@ -2516,82 +2973,60 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         if (layers.title > 0.0f) over(theme.surface_title, layers.title);
         if (sheet_alpha_ > 0.0f) over(theme.surface_sheet, sheet_alpha_);
         embedded_wash_ = a > 0.0f ? D2D1::ColorF(r / a, g / a, b / a, a) : D2D1::ColorF(0, 0.0f);
+        embedded_backdrop_dark_ = vm.dark;
+        embedded_backdrop_glass_ = glass_backdrop_active_;
+        embedded_backdrop_settings_ = vm.window_glass;
+        if (embedded_backdrop_image_ != vm.background_image) embedded_backdrop_image_ = vm.background_image;
+        uint64_t embedded_source_gen = 0;
+#ifdef PULSE_WINDOW_GLASS
+        embedded_backdrop_live_ = realtime;
+        if (use_external_glass) {
+            // External WindowGlassThread delivers the embedded GPU backdrop via shared texture.
+            if (!vm.settings_open || !glass_backdrop_active_) {
+                ResetEmbeddedBackdrop();
+            } else if (compositor_ && embedded_backdrop_gpu_device_ &&
+                       embedded_backdrop_gpu_device_ != compositor_->D2DDevice()) {
+                ResetEmbeddedBackdrop();
+            }
+        } else {
+            if (sharp_native_optics && underlay_source_) embedded_source_gen = underlay_source_->FrameGeneration();
+            UpdateEmbeddedBackdropInRender(vm, settings_content_rect, settings_content_radius,
+                                           flyout_backdrop_pixels_, embedded_source_gen);
+        }
+#else
+        UpdateEmbeddedBackdropInRender(vm, settings_content_rect, settings_content_radius,
+                                       flyout_backdrop_pixels_, embedded_source_gen);
+#endif
     }
 
-    // Demand-allocated transparent foreground UI retention (P0-2): allocate only
-    // after >= 3 consecutive underlay-only ticks within 250ms so static browsing
-    // pays 0 MB VRAM.
-    bool capture_fg = false;
-    ComPtr<ID2D1Image> fg_saved_target;
+    glass_zone_cache_ctx_ = {};
+    if (glass_backdrop_active_) {
+        const WindowGlassSettings& gs = glass_luma_grid_.GlassSettings();
+        uint64_t sig = 0xcbf29ce484222325ULL;
+        sig = GlassCacheHashMix(sig, vm.dark ? 1ULL : 0ULL);
+        sig = GlassCacheHashMix(sig, window_dragging_ ? 1ULL : 0ULL);
+        sig = GlassCacheHashMix(sig, (uint64_t(uint32_t(gs.preset)) << 32) | uint32_t(gs.opacity));
+        sig = GlassCacheHashMix(sig, (uint64_t(uint32_t(gs.frost)) << 32) | uint32_t(gs.thickness));
+        sig = GlassCacheHashMix(sig, gs.custom ? 1ULL : 0ULL);
+        sig = GlassCacheHashColor(sig, glass_base_theme_.bg);
+        sig = GlassCacheHashColor(sig, glass_base_theme_.accent);
+        sig = GlassCacheHashColor(sig, glass_base_theme_.fill_hover);
+        sig = GlassCacheHashFloat(sig, corner_extra_dip_);
+        sig = GlassCacheHashFloat(sig, scale_);
+        sig = GlassCacheHashRect(sig, frame_rect_);
 #ifdef PULSE_WINDOW_GLASS
-    if (!realtime || vm.settings_open || IsHighContrast()) {
-        ReleaseFgCache();
-    } else if (underlay_only && fg_underlay_streak_ >= 3u &&
-               sharp_native_optics && sharp_full_coverage &&
-               glass_backdrop_active_ && backdrop_drawn &&
-               layers.title <= 0.0f && layers.sheet <= 0.0f &&
-               !embedded_ && !frame_partial_ && !window_dragging_ &&
-               !OverlayUp(vm) && !vm.status.history_open &&
-               !vm.address_editing && !vm.filter_editing &&
-               !vm.tray_deck.zipping && !vm.tray_deck.cmp_shown &&
-               vm.tray_deck.prev_stage < 0 && !vm.tray_deck.comparing &&
-               vm.tray_deck.puffs.empty() &&
-               !ai_panel_.Visible() && !vm.ai_panel.peek.on && !ai_panel_.PeekVisible() && !SidebarPeekVisible(rect.right) &&
-               !pane_zoom_motion_.start && !NonHoverMotionActive() &&
-               !(SelectionChipFloats() && !vm.toolbar_drop_mode && vm.pane.selected_count > 0) &&
-               !(PaneLayoutControlsVisible(vm, embedded_ || !StatusBarShown()) &&
-                 (vm.layout_controls.preview_preset >= 0 || vm.layout_controls.peek_index >= 0 || vm.layout_controls.tray_open)) &&
-               compositor_->HeldFrame() == nullptr) {
-        bool any_rename = vm.pane.rename_index >= 0;
-        for (const auto& slot : vm.pane_slots) {
-            if (slot.pane.rename_index >= 0) { any_rename = true; break; }
+        sig = GlassCacheHashMix(sig, glass_panel_count);
+        for (size_t i = 0; i < glass_panel_count; ++i) {
+            sig = GlassCacheHashRect(sig, glass_panels_buf[i].rect_dip);
+            sig = GlassCacheHashMix(sig, static_cast<uint64_t>(glass_panels_buf[i].zone_id));
         }
-        bool hover_moving = false;
-        for (const auto& hm : list_hover_motion_) {
-            if (hm.Active(motion_now_)) { hover_moving = true; break; }
-        }
-        if (!any_rename && !hover_moving) {
-            const UINT32 bw = static_cast<UINT32>((std::max)(0L, std::lround(rect.right - rect.left)));
-            const UINT32 bh = static_cast<UINT32>((std::max)(0L, std::lround(rect.bottom - rect.top)));
-            if (bw > 0 && bh > 0 && bw <= 8192 && bh <= 8192) {
-                const bool need_alloc =
-                    !fg_cache_bmp_.get() || fg_cache_dc_ != dc ||
-                    fg_cache_bmp_->GetPixelSize().width != bw ||
-                    fg_cache_bmp_->GetPixelSize().height != bh;
-                if (need_alloc) {
-                    fg_cache_bmp_.reset();
-                    fg_cache_dc_ = nullptr;
-                    const auto props = D2D1::BitmapProperties1(
-                        D2D1_BITMAP_OPTIONS_TARGET,
-                        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-                        96.0f, 96.0f);
-                    if (SUCCEEDED(dc->CreateBitmap(D2D1::SizeU(bw, bh), nullptr, 0, &props, &fg_cache_bmp_))) {
-                        fg_cache_dc_ = dc;
-                    }
-                }
-                if (fg_cache_bmp_.get()) {
-                    dc->GetTarget(&fg_saved_target);
-                    if (fg_saved_target.get()) {
-                        dc->SetTarget(fg_cache_bmp_.get());
-                        dc->SetTransform(D2D1::Matrix3x2F::Identity());
-                        dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
-                        capture_fg = true;
-                    }
-                }
-            }
-        }
-    }
 #endif
-    struct FgTargetGuard {
-        ID2D1DeviceContext* dc = nullptr;
-        ID2D1Image* target = nullptr;
-        ~FgTargetGuard() {
-            if (dc && target) {
-                dc->SetTarget(target);
-                dc->SetTransform(D2D1::Matrix3x2F::Identity());
-            }
-        }
-    } fg_target_guard{capture_fg ? dc : nullptr, fg_saved_target.get()};
+        glass_zone_cache_ctx_.luma_gen = glass_luma_grid_.Generation();
+        glass_zone_cache_ctx_.tint_key = GlassTintKey();
+        glass_zone_cache_ctx_.sig = sig;
+        glass_zone_cache_ctx_.settled = glass_luma_grid_.Valid() && !glass_luma_grid_.HasUnconvergedPolarity();
+    }
+    last_marquee_luma_gen_ = glass_luma_grid_.Generation();
 
     auto draw_chrome = [&](unsigned trace_region, GlassZoneId zone, D2D1_RECT_F r,
                            GlassZoneRole role, auto&& draw,
@@ -2615,10 +3050,16 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         draw(zone_theme);
         ApplyZoneSurface(theme, false, 0.0f);
     };
+    const auto touches_damage = [&](const D2D1_RECT_F& r) noexcept {
+        return !frame_partial_ || RectIntersects(r, frame_damage_);
+    };
     if (!embedded_) {
-        draw_chrome(0, GlassZoneId::TitleTabBar, {rect.left, rect.top, rect.right, title_bar_height_},
-                    GlassZoneRole::Chrome,
-                    [&](const Theme& t) { DrawTitleBar(vm, rect, t); });
+        const D2D1_RECT_F title_rc{rect.left, rect.top, rect.right, title_bar_height_};
+        if (touches_damage(title_rc)) {
+            draw_chrome(0, GlassZoneId::TitleTabBar, title_rc,
+                        GlassZoneRole::Chrome,
+                        [&](const Theme& t) { DrawTitleBar(vm, rect, t); });
+        }
     }
     PULSE_SCENE_MARK("scene_title");
     // Over a wallpaper or Mica the docked AI panel is a card like the pane.
@@ -2646,23 +3087,32 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                     GlassZoneRole::Chrome,
                     [&](const Theme& t) { DrawStatusBar(vm, rect, t); });
     } else {
-        draw_chrome(1, GlassZoneId::Toolbar, ToolbarRect(rect.right),
-                    GlassZoneRole::Chrome,
-                    [&](const Theme& t) { DrawToolbar(vm, rect, t); });
+        const D2D1_RECT_F tb_rc = ToolbarRect(rect.right);
+        const D2D1_RECT_F cmd_rc = CommandToolbarRect(rect.right);
+        if (touches_damage(tb_rc) || touches_damage(cmd_rc)) {
+            draw_chrome(1, GlassZoneId::Toolbar, tb_rc,
+                        GlassZoneRole::Chrome,
+                        [&](const Theme& t) { DrawToolbar(vm, rect, t); });
+        }
         PULSE_SCENE_MARK("scene_toolbar");
         if (favorites_bar_) {
             const float fb_bottom = title_bar_height_ + toolbar_height_;
             const float fb_top = fb_bottom - kFavoritesBarHeightDip * scale_;
-            draw_chrome(4, GlassZoneId::FavoritesBar,
-                        D2D1::RectF(ToolbarLeft(rect.right), fb_top, ToolbarRight(rect.right), fb_bottom),
-                        GlassZoneRole::Chrome,
-                        [&](const Theme& t) { DrawFavoritesBar(vm, rect, t); });
+            const D2D1_RECT_F fb_rc = D2D1::RectF(ToolbarLeft(rect.right), fb_top, ToolbarRight(rect.right), fb_bottom);
+            if (touches_damage(fb_rc)) {
+                draw_chrome(4, GlassZoneId::FavoritesBar, fb_rc,
+                            GlassZoneRole::Chrome,
+                            [&](const Theme& t) { DrawFavoritesBar(vm, rect, t); });
+            }
         }
         const bool peek = SidebarPeekVisible(rect.right);
         if (!peek && !SidebarUndocked()) {
-            draw_chrome(2, GlassZoneId::SidebarCard, SidebarRect(rect.right, rect.bottom),
-                        GlassZoneRole::Chrome,
-                        [&](const Theme& t) { DrawSidebar(vm, rect, t); });
+            const D2D1_RECT_F sb_rc = SidebarRect(rect.right, rect.bottom);
+            if (touches_damage(sb_rc)) {
+                draw_chrome(2, GlassZoneId::SidebarCard, sb_rc,
+                            GlassZoneRole::Chrome,
+                            [&](const Theme& t) { DrawSidebar(vm, rect, t); });
+            }
         }
         PULSE_SCENE_MARK("scene_sidebar");
         const auto pane_start = std::chrono::steady_clock::now();
@@ -2676,41 +3126,62 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             std::chrono::steady_clock::now() - pane_start).count());
         PULSE_SCENE_MARK("scene_panes");
         if (vm.details_visible) {
-            draw_chrome(5, GlassZoneId::DetailsPanel, DetailsPanelRect(rect.right, rect.bottom),
-                        GlassZoneRole::DetailsPanel,
-                        [&](const Theme& t) { DrawDetailsPanel(vm, rect, t); });
+            const D2D1_RECT_F det_rc = DetailsPanelRect(rect.right, rect.bottom);
+            if (touches_damage(det_rc)) {
+                draw_chrome(5, GlassZoneId::DetailsPanel, det_rc,
+                            GlassZoneRole::DetailsPanel,
+                            [&](const Theme& t) { DrawDetailsPanel(vm, rect, t); });
+            }
         } else details_preview_bounds_ = {};
         if (vm.extension_dock.Visible() && vm.extension_dock.ShowTabStrip()) {
             DrawExtensionDockTabStrip(vm, rect, theme);
         }
         if (ai_panel_.Visible()) {
-            ai_panel_.Draw(compositor_, vm.ai_panel, theme, AiColumnRect(rect.right, rect.bottom),
-                           AiPanelView::DockTargetWidth(rect.right, kSidebarRailWidthDip * scale_, scale_),
-                           AiFloatingArea(rect.right, rect.bottom), scale_, motion_now_);
+            const D2D1_RECT_F ai_rc = AiColumnRect(rect.right, rect.bottom);
+            if (touches_damage(ai_rc)) {
+                ai_panel_.Draw(compositor_, vm.ai_panel, theme, ai_rc,
+                               AiPanelView::DockTargetWidth(rect.right, kSidebarRailWidthDip * scale_, scale_),
+                               AiFloatingArea(rect.right, rect.bottom), scale_, motion_now_);
+            }
         }
         if (SelectionChipFloats() && !vm.toolbar_drop_mode) {
             const auto chip = FloatingSelectionChip(rect.right, rect.bottom, vm.pane.selected_count,
                                                     static_cast<int>(vm.selection_actions.size()));
-            draw_chrome(7, GlassZoneId::FloatingPill, chip.chip,
-                        GlassZoneRole::SidebarCard,
-                        [&](const Theme& t) { DrawSelectionChip(vm, chip, t, true); });
+            if (touches_damage(chip.chip)) {
+                draw_chrome(7, GlassZoneId::FloatingPill, chip.chip,
+                            GlassZoneRole::SidebarCard,
+                            [&](const Theme& t) { DrawSelectionChip(vm, chip, t, true); });
+            }
         }
         if (peek) DrawSidebarPeek(vm, rect, theme);
         else if (SidebarUndocked() && ui_chrome_.sidebar_mode == 1) DrawSidebarEdgeHint(rect, theme);
         if (!embedded_ && StatusBarShown()) {
-            draw_chrome(3, GlassZoneId::StatusBar, {rect.left, rect.bottom - status_height_, rect.right, rect.bottom},
-                        GlassZoneRole::Chrome,
-                        [&](const Theme& t) { DrawStatusBar(vm, rect, t); });
+            const D2D1_RECT_F status_rc{rect.left, rect.bottom - status_height_, rect.right, rect.bottom};
+            if (touches_damage(status_rc)) {
+                draw_chrome(3, GlassZoneId::StatusBar, status_rc,
+                            GlassZoneRole::Chrome,
+                            [&](const Theme& t) { DrawStatusBar(vm, rect, t); });
+            }
         } else if (!embedded_) {
             const D2D1_RECT_F content = ContentRect(rect.right, rect.bottom);
-            draw_chrome(8, GlassZoneId::FloatingPill,
-                        D2D1::RectF(content.left, content.bottom - 48.0f * scale_, content.right, content.bottom),
-                        GlassZoneRole::SidebarCard,
-                        [&](const Theme& t) { DrawFloatingTaskPill(vm, rect, t); });
+            const D2D1_RECT_F pill_rc = D2D1::RectF(content.left, content.bottom - 48.0f * scale_, content.right, content.bottom);
+            if (touches_damage(pill_rc)) {
+                draw_chrome(8, GlassZoneId::FloatingPill, pill_rc,
+                            GlassZoneRole::SidebarCard,
+                            [&](const Theme& t) { DrawFloatingTaskPill(vm, rect, t); });
+            }
         }
-        if (!peek) DrawTrayCompareCard(vm, theme);
-        DrawWorkspacePreview(vm, rect, theme);
+        if (!peek && !frame_partial_) DrawTrayCompareCard(vm, theme);
+        if (!frame_partial_) DrawWorkspacePreview(vm, rect, theme);
     }
+
+#ifdef PULSE_WINDOW_GLASS
+    // G1: only request motion frames while an active text polarity/veil EMA is actually
+    // interpolating — never spin for a throttled/in-flight live-stream luma refresh.
+    if (glass_backdrop_active_ && !window_dragging_ && glass_luma_grid_.HasUnconvergedPolarity()) {
+        RequestMotionFrame();
+    }
+#endif
 
     if (hosted_edit_draw_) hosted_edit_draw_(hosted_edit_owner_, glass_text && !vm.safe_mode);
 
@@ -3262,23 +3733,6 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     if (tab_mru_.IsOpen())
         tab_mru_.Draw(dc, compositor_->DwriteFactory(), compositor_->TextFormat(), theme, optical_plate);
 
-    if (capture_fg) {
-        dc->SetTarget(fg_saved_target.get());
-        fg_target_guard.dc = nullptr;
-        dc->SetTransform(D2D1::Matrix3x2F::Identity());
-        dc->DrawBitmap(fg_cache_bmp_.get(), rect, 1.0f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
-#ifdef PULSE_WINDOW_GLASS
-        fg_cache_rect_ = rect;
-        fg_cache_scale_ = scale_;
-        fg_cache_dark_ = vm.dark;
-        fg_cache_settings_ = vm.window_glass;
-        fg_cache_settings_.Normalize();
-        fg_cache_panels_ = std::move(glass_panels);
-        fg_capture_finalizer.overlay_up = OverlayUp(vm);
-        fg_capture_ok = true;
-#endif
-    }
-
     frame_perf_.render_us = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now() - perf_start).count());
 
@@ -3359,7 +3813,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
 
     const float brand_width = TitleBrandWidth(vm, right);
     // Product mark: the packaged app icon; the monogram is the fallback.
-    float x = (brand_width <= 54.0f*scale_ ? 2.0f : 12.0f) * scale_;
+    float x = (brand_width <= 54.0f*scale_ ? 2.0f : 12.0f) * scale_ + (panel_cards_through_ ? gap_ : 0.0f);
     const float mark = 24.0f * scale_;
     const float markY = (h - mark) * 0.5f;
     const D2D1_RECT_F toggleRc = SidebarToggleRect(right);
@@ -3702,23 +4156,24 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
         const float markerReserve = vm.tabs[i].marker_rgb != 0 ? 12.0f * scale_ : 0.0f;
         if (markerReserve > 0.0f) {
             MakeBrush(dc, HexColor(vm.tabs[i].marker_rgb), brAccent_);
-            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(left + 10.0f * scale_,
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(left + 14.0f * scale_,
                 tabY + tabH * 0.5f), 3.0f * scale_, 3.0f * scale_), brAccent_.get());
         }
-        DrawIconText(left + 6.0f * scale_ + markerReserve, tabY, 16.0f * scale_, tabH,
+        DrawIconText(left + kTabIconLeftDip * scale_ + markerReserve, tabY, 16.0f * scale_, tabH,
             vm.tabs[i].title == pulse::l10n::Get(pulse::l10n::StringId::Settings)
                 ? kIconSettings : kIconFolder, L"[]",
             active ? theme.icon_folder : theme.text_secondary, 0.85f);
         // .tab / .tab.on: inactive titles step back to the secondary text in
         // both themes and come forward on hover; the active one is full text.
         MakeBrush(dc, active || hovered ? theme.text : theme.text_secondary, brText_);
-        const bool show_close = TabCloseVisible(vm, static_cast<int>(i), tabW, scale_);
+        const bool show_close = TabCloseVisible(vm, static_cast<int>(i), tabW, scale_) ||
+                                strip.AtFitWidth(i);
         const float closeSz = kTabCloseSizeDip * scale_;
         const float closePad = kTabClosePadDip * scale_;
         const float closeReserve = show_close ? (closePad + closeSz + 6.0f * scale_)
                                               : 6.0f * scale_;
-        const float titleLeft = left + 24.0f * scale_ + markerReserve;
-        const float titleW = std::max(0.0f, tabW - 24.0f * scale_ - markerReserve - closeReserve);
+        const float titleLeft = left + kTabTitleLeftDip * scale_ + markerReserve;
+        const float titleW = std::max(0.0f, tabW - kTabTitleLeftDip * scale_ - markerReserve - closeReserve);
         IDWriteTextFormat* tab_fmt = active ? compositor_->TabActiveFormat() : compositor_->TabFormat();
         if (glass_mode && !IsHighContrast() && tab_fmt && !vm.tabs[i].title.empty() && titleW > 1.0f) {
             const D2D1_COLOR_F ink = brText_->GetColor();
@@ -3966,12 +4421,12 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                                              D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(),
                                              1.0f - k, nullptr, D2D1_LAYER_OPTIONS1_NONE), nullptr);
         const float gw = g.right - g.left;
-        DrawIconText(g.left + 6.0f * scale_, tabY, 16.0f * scale_, tabH, kIconFolder, L"[]",
+        DrawIconText(g.left + kTabIconLeftDip * scale_, tabY, 16.0f * scale_, tabH, kIconFolder, L"[]",
                      theme.text_secondary, 0.85f);
         MakeBrush(dc, theme.text, brText_);
         DrawTabTitle(compositor_, compositor_->TabFormat(), brText_.get(),
-                     it->title, g.left + 24.0f * scale_, tabY,
-                     (std::max)(0.0f, gw - 30.0f * scale_), tabH, scale_);
+                     it->title, g.left + kTabTitleLeftDip * scale_, tabY,
+                     (std::max)(0.0f, gw - (kTabTitleLeftDip + 6.0f) * scale_), tabH, scale_);
         dc->PopLayer();
         dc->SetTransform(old);
         ++it;
@@ -3996,8 +4451,10 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
         D2D1_MATRIX_3X2_F old{};
         dc->GetTransform(&old);
         if (sc != 1.0f) {
-            const float runW = static_cast<float>((std::max)(0, runN - 1)) * strip.pitch +
-                               strip.Width(vm, static_cast<size_t>(dragI));
+            float runW = -control_gap_;
+            for (int k = 0; k < dragN && dragI + k < static_cast<int>(vm.tabs.size()); ++k)
+                if (!vm.tabs[static_cast<size_t>(dragI + k)].hidden)
+                    runW += strip.Width(vm, static_cast<size_t>(dragI + k)) + control_gap_;
             dc->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc, D2D1::Point2F(vm.tab_drag_x + runW * 0.5f,
                                                                            tabY + tabH * 0.5f)) *
                              *D2D1::Matrix3x2F::ReinterpretBaseType(&old));
@@ -4208,7 +4665,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
             const float group_r = (std::min)((theme.radius_control + 2.0f) * scale_, groupHalf);
             const D2D1_RECT_F pill_rc = D2D1::RectF(chrome.group_left, groupTop, chrome.group_right, groupBottom);
             painter_.StrokeRoundedRect(pill_rc, group_r, theme.stroke_card, 1.0f);
-            DrawGlassCapsuleSpecularRim(dc, pill_rc, group_r, scale_, dark_ui, false);
+            DrawGlassCapsuleSpecularRim(dc, pill_rc, group_r, scale_, dark_ui, false, &glass_brushes_);
         }
     }
     MakeBrush(dc, IsHighContrast() ? theme.stroke_divider : WithAlpha(theme.text, 0.12f), brStrokeDivider_);
@@ -4247,7 +4704,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
             break;
         }
         case kTitleButtonTheme: {
-            // The solid half shows the current theme: right in light, left in dark (two shapes, no rotation).
+            // A palette (pulse_refined.html); both glyph ids draw it, so the dark one needs no special case.
             DrawButton(rc, theme, IsHovered(vm, HitTestResult::ThemeToggle) ? theme.fill_hover : kTransparent,
                 vm.dark ? command_icons::kGlyphTitleThemeDark : command_icons::kGlyphTitleTheme, L"T", theme.text,
                 true, true);
@@ -4296,7 +4753,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
     cx -= ctrlW;
     D2D1_RECT_F closeRc = D2D1::RectF(cx, ctrlY, cx + ctrlW, ctrlY + ctrlH);
     if (IsHovered(vm, HitTestResult::Close)) {
-        MakeBrush(dc, vm.button_pressed ? theme.danger_hover : theme.danger, brDanger_);
+        MakeBrush(dc, CaptionCloseFill(theme.danger, theme.danger_hover, vm.button_pressed), brDanger_);
         FillRect(dc, brDanger_.get(), closeRc.left, closeRc.top, ctrlW, ctrlH);
     }
     DrawIconText(closeRc.left, closeRc.top, ctrlW, ctrlH, command_icons::kGlyphCapClose, L"x",
@@ -5020,7 +5477,7 @@ MainRenderer::TabStripMetrics MainRenderer::ComputeTabStrip(
         int active = -1;
         for (size_t i = 0; i < vm.tabs.size(); ++i) {
             const auto& tab = vm.tabs[i];
-            const float width = tab.pinned ? (vm.show_pinned_tab_names ? kTabPinnedNamedW : 36.0f) : 52.0f +
+            const float width = tab.pinned ? (vm.show_pinned_tab_names ? kTabPinnedNamedW : 36.0f) : 56.0f +
                 MeasureTextWidth(compositor_->DwriteFactory(), compositor_->SmallFormat(), tab.title) / scale_;
             if (tab.group >= 0 && (i == 0 || vm.tabs[i - 1].group != tab.group) && chip_index < m.chips.size()) {
                 chip_slots.push_back(items.size());
@@ -5094,15 +5551,58 @@ MainRenderer::TabStripMetrics MainRenderer::ComputeTabStrip(
     const float minW = kTabMinW * scale_;
     const float normalW = visibleCount == 0 ? 0.0f
         : spare / static_cast<float>(visibleCount) - control_gap_;
-    if (tab_freeze_w_ > 0.0f && visibleCount > 0 && visibleCount <= tab_freeze_count_ &&
-        static_cast<float>(visibleCount) * (tab_freeze_w_ + control_gap_) +
-            (m.active >= 0 ? tab_freeze_active_w_ - tab_freeze_w_ : 0.0f) <= spare + 0.5f) {
-        // Recently closed: keep the widths the pointer was aiming at.
-        m.w = tab_freeze_w_;
-        m.active_w = tab_freeze_active_w_;
-    } else if (visibleCount == 0 || normalW >= minW) {
-        m.w = visibleCount == 0 ? 0.0f : std::min(kTabMaxW * scale_, normalW);
-        m.active_w = m.w;
+    if (visibleCount == 0 || normalW >= minW) {
+        // Each tab as wide as its own title needs (效果图 v3). When they do
+        // not all fit, the widest give way first: one cap shared by the
+        // long titles, short ones keep their size (water filling).
+        std::vector<float> fit;
+        fit.reserve(visibleCount);
+        m.widths.assign(vm.tabs.size(), 0.0f);
+        for (size_t i = 0; i < vm.tabs.size(); ++i) {
+            if (vm.tabs[i].hidden || vm.tabs[i].pinned) continue;
+            m.widths[i] = TabFitWidth(vm.tabs[i]);
+            fit.push_back(m.widths[i]);
+        }
+        const float budget = spare - static_cast<float>(visibleCount) * control_gap_;
+        const auto capFor = [](std::vector<float> titles, float room) {
+            float cap = std::numeric_limits<float>::max();
+            std::sort(titles.begin(), titles.end());
+            float below = 0.0f;  // sum of the titles narrower than the cap
+            for (size_t k = 0; k < titles.size(); ++k) {
+                const float share = (room - below) / static_cast<float>(titles.size() - k);
+                if (titles[k] > share) return share;
+                below += titles[k];
+            }
+            return cap;
+        };
+        float cap = capFor(fit, budget);
+        // Squeezed, the active tab still keeps its whole title when the
+        // others can give it that room without dropping below the minimum.
+        float activeW = 0.0f;
+        if (cap < kTabMaxW * scale_ && m.active >= 0 && visibleCount > 1) {
+            const float own = m.widths[static_cast<size_t>(m.active)];
+            std::vector<float> others;
+            for (size_t i = 0; i < m.widths.size(); ++i)
+                if (m.widths[i] > 0.0f && static_cast<int>(i) != m.active) others.push_back(m.widths[i]);
+            const float rest = capFor(others, budget - own);
+            if (rest >= minW) { activeW = own; cap = rest; }
+        }
+        cap = std::clamp(cap, minW, kTabMaxW * scale_);
+        if (tab_freeze_w_ > 0.0f && tab_freeze_w_ < cap && visibleCount <= tab_freeze_count_)
+            cap = tab_freeze_w_;  // recently closed: keep the widths the pointer was aiming at
+        m.capped = false;
+        m.w = 0.0f;
+        for (size_t i = 0; i < m.widths.size(); ++i) {
+            float& w = m.widths[i];
+            if (w <= 0.0f) continue;
+            if (static_cast<int>(i) == m.active && activeW > 0.0f) continue;
+            if (w > cap + 0.5f) m.capped = true;
+            w = std::floor((std::min)(w, cap));
+            m.w = (std::max)(m.w, w);
+        }
+        if (m.w <= 0.0f) m.w = minW;
+        m.cap = cap;
+        m.active_w = m.active >= 0 ? m.widths[static_cast<size_t>(m.active)] : m.w;
     } else {
         // Crowded: tabs stop shrinking at the minimum and keep their titles;
         // the strip scrolls instead (Edge's scrollable tab strip). The active
@@ -5115,7 +5615,9 @@ MainRenderer::TabStripMetrics MainRenderer::ComputeTabStrip(
     m.y = 4.0f * scale_;
     m.new_y = m.y;
     m.h = !TitleAddress() && !embedded_ ? (kTabRowHeight - 4.0f) * scale_ : title_bar_height_ - 8.0f * scale_;
-    m.pitch = m.w + control_gap_;
+    // Drag math counts in slots of the active tab (see TabPitchPx).
+    m.pitch = (active_any >= 0 && vm.tabs[static_cast<size_t>(active_any)].pinned ? pinnedW
+               : m.active_w > 0.0f ? m.active_w : m.w) + control_gap_;
     const float stripLeft = m.x0;
     if (m.overflow && vm.tab_overflow_list && !embedded_) {
         // 收进列表 (mockup tabLayout 'list'): one row that never scrolls. The
@@ -5198,6 +5700,7 @@ MainRenderer::TabStripMetrics MainRenderer::ComputeTabStrip(
         m.new_y = m.y;
         m.end_x = x;
         m.overflow = false;
+        m.widths.clear();
         m.pitch = m.w + control_gap_;
         tab_scroll_ = 0.0f;
         tab_scroll_active_ = active_any;
@@ -5211,10 +5714,10 @@ MainRenderer::TabStripMetrics MainRenderer::ComputeTabStrip(
         m.x0 = m.view_left;
     }
 
-    // Final pass: per-tab extra offset + definitive chip positions. Collapsed
-    // members contribute zero width (chip stays visible at the fold point);
-    // pinned tabs use the fixed narrow slot, the active tab its own width.
-    float acc = 0.0f;
+    // Final pass: each tab's left from the widths before it + definitive chip
+    // positions. Collapsed members take no room (the chip stays visible at
+    // the fold point).
+    float pos = 0.0f;
     size_t chipIdx = 0;
     for (size_t i = 0; i < vm.tabs.size(); ++i) {
         const int g = vm.tabs[i].group;
@@ -5222,17 +5725,13 @@ MainRenderer::TabStripMetrics MainRenderer::ComputeTabStrip(
         if (runStart && chipIdx < m.chips.size()) {
             TabStripMetrics::Chip& chip = m.chips[chipIdx++];
             chip.top = m.y;
-            chip.left = m.x0 + static_cast<float>(i) * m.pitch + acc;
-            acc += chip.width + chipGap;
+            chip.left = m.x0 + pos;
+            pos += chip.width + chipGap;
         }
-        m.extra[i] = acc;
-        if (vm.tabs[i].hidden) acc -= m.pitch;
-        else if (vm.tabs[i].pinned) acc += pinnedW - m.w;
-        else if (static_cast<int>(i) == m.active) acc += m.active_w - m.w;
+        m.extra[i] = pos - static_cast<float>(i) * m.pitch;
+        if (!vm.tabs[i].hidden) pos += m.Width(vm, i) + control_gap_;
     }
-    m.end_x = m.x0 + chipsTotal + static_cast<float>(pinnedCount) *
-        (pinnedW + control_gap_) + static_cast<float>(visibleCount) * m.pitch +
-        (m.active >= 0 ? m.active_w - m.w : 0.0f);
+    m.end_x = m.x0 + pos;
     if (m.overflow) {
         const float view = m.view_right - m.view_left;
         m.max_scroll = std::max(0.0f, m.end_x - control_gap_ - m.view_left - view);
@@ -5240,7 +5739,7 @@ MainRenderer::TabStripMetrics MainRenderer::ComputeTabStrip(
             // A newly active tab (click, keyboard, wheel, new tab) scrolls into view.
             const size_t a = static_cast<size_t>(active_any);
             const float left = static_cast<float>(a) * m.pitch + m.extra[a];
-            const float active_slot_w = vm.tabs[a].pinned ? pinnedW : m.active_w;
+            const float active_slot_w = m.Width(vm, a);
             const float margin = std::min(m.w, view * 0.25f);
             if (left - margin < tab_scroll_) tab_scroll_ = left - margin;
             if (left + active_slot_w + margin > tab_scroll_ + view) tab_scroll_ = left + active_slot_w + margin - view;
@@ -5257,6 +5756,26 @@ MainRenderer::TabStripMetrics MainRenderer::ComputeTabStrip(
     }
     tab_scroll_active_ = active_any;
     return m;
+}
+
+float MainRenderer::TabFitWidth(const TabView& tab) const {
+    IDWriteTextFormat* fmt = compositor_ ? compositor_->TabActiveFormat() : nullptr;
+    if (!fmt || !compositor_->DwriteFactory()) return kTabMaxW * scale_;
+    if (tab_fit_scale_ != scale_ || tab_fit_format_ != fmt || tab_fit_widths_.size() > 256) {
+        tab_fit_widths_.clear();
+        tab_fit_scale_ = scale_;
+        tab_fit_format_ = fmt;
+    }
+    // The title in the active (semibold) face, so switching tabs never changes
+    // a width; the icon in front and close behind (always shown at this
+    // width, like .tab .x in 效果图 v3).
+    auto known = tab_fit_widths_.find(tab.title);
+    if (known == tab_fit_widths_.end())
+        known = tab_fit_widths_.emplace(tab.title, MeasureTextWidth(compositor_->DwriteFactory(), fmt, tab.title)).first;
+    const float close = kTabClosePadDip + kTabCloseSizeDip + 6.0f;
+    const float w = std::ceil(known->second) +
+        (kTabTitleLeftDip + close + (tab.marker_rgb ? 12.0f : 0.0f)) * scale_;
+    return std::clamp(w, kTabMinW * scale_, kTabMaxW * scale_);
 }
 
 std::vector<int> MainRenderer::HiddenTitleTabs(const WindowViewModel& vm, float width) const {
@@ -5292,7 +5811,7 @@ bool MainRenderer::ScrollTabStrip(const WindowViewModel& vm, float window_w, flo
         return m.total_rows > m.rows;
     }
     if (!m.overflow || x < m.view_left - m.arrow_w || x >= m.view_right + m.arrow_w) return false;
-    tab_scroll_ = std::clamp(tab_scroll_ - steps * 2.0f * m.pitch, 0.0f, m.max_scroll);
+    tab_scroll_ = std::clamp(tab_scroll_ - steps * 2.0f * (m.w + control_gap_), 0.0f, m.max_scroll);
     return true;
 }
 
@@ -5303,20 +5822,19 @@ void MainRenderer::ScrollTabStripPage(const WindowViewModel& vm, float window_w,
         return;
     }
     if (!m.overflow) return;
-    const float page = std::max(m.pitch, (m.view_right - m.view_left) * 0.6f);
+    const float page = std::max(m.w + control_gap_, (m.view_right - m.view_left) * 0.6f);
     tab_scroll_ = std::clamp(tab_scroll_ + static_cast<float>(direction) * page, 0.0f, m.max_scroll);
 }
 
 void MainRenderer::FreezeTabWidths(const WindowViewModel& vm, float window_w) {
     tab_freeze_w_ = 0.0f;
     const TabStripMetrics m = ComputeTabStrip(vm, window_w);
-    // Scrolling strips already keep their geometry; tabs at full width
-    // simply grow back.
-    if (m.overflow || m.w <= 0.0f || m.w >= kTabMaxW * scale_ - 0.5f) return;
+    // Scrolling strips already keep their geometry; tabs that fit their
+    // titles have nothing to grow into.
+    if (m.overflow || !m.capped) return;
     size_t count = 0;
     for (const auto& t : vm.tabs) if (!t.hidden && !t.pinned) ++count;
-    tab_freeze_w_ = m.w;
-    tab_freeze_active_w_ = m.active_w;
+    tab_freeze_w_ = m.cap;
     tab_freeze_count_ = count;
 }
 

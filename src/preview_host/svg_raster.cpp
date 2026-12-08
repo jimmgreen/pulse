@@ -15,6 +15,7 @@
 #include <objbase.h>
 #include <wrl/client.h>
 #include <xmllite.h>
+#include "preview_codec_utils.h"
 
 #include <algorithm>
 #include <cmath>
@@ -74,24 +75,9 @@ void ResetStack() {
 using D3D11CreateDeviceFn = HRESULT(WINAPI*)(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE,
     UINT, const D3D_FEATURE_LEVEL*, UINT, UINT, ID3D11Device**,
     D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
-using D2D1CreateFactoryFn = HRESULT(WINAPI*)(D2D1_FACTORY_TYPE, REFIID,
-    const D2D1_FACTORY_OPTIONS*, void**);
-
 D3D11CreateDeviceFn D3D11CreateDeviceProc() {
-    static const D3D11CreateDeviceFn proc = [] {
-        const HMODULE module = LoadLibraryW(L"d3d11.dll");
-        return module ? reinterpret_cast<D3D11CreateDeviceFn>(
-            GetProcAddress(module, "D3D11CreateDevice")) : nullptr;
-    }();
-    return proc;
-}
-
-D2D1CreateFactoryFn D2D1CreateFactoryProc() {
-    static const D2D1CreateFactoryFn proc = [] {
-        const HMODULE module = LoadLibraryW(L"d2d1.dll");
-        return module ? reinterpret_cast<D2D1CreateFactoryFn>(
-            GetProcAddress(module, "D2D1CreateFactory")) : nullptr;
-    }();
+    static const D3D11CreateDeviceFn proc =
+        codec_utils::ResolveSystemDll<D3D11CreateDeviceFn>(L"d3d11.dll", "D3D11CreateDevice");
     return proc;
 }
 
@@ -126,7 +112,8 @@ bool EnsureStack() {
     ComPtr<IDXGIDevice> dxgi;
     if (FAILED(d3d.As(&dxgi))) return false;
 
-    const D2D1CreateFactoryFn create_factory = D2D1CreateFactoryProc();
+    const auto create_factory =
+        codec_utils::ResolveSystemDll<codec_utils::D2D1CreateFactoryFn>(L"d2d1.dll", "D2D1CreateFactory");
     if (!create_factory) return false;
     D2D1_FACTORY_OPTIONS options{};
     ComPtr<ID2D1Factory1> factory;
@@ -228,9 +215,7 @@ bool IntrinsicSize(ID2D1SvgDocument* document, float& width, float& height) {
 } // namespace
 
 bool IsSvgSupportedForDirect2D(const std::vector<unsigned char>& bytes, std::wstring& error) {
-    using CreateReader = HRESULT(WINAPI*)(REFIID, void**, IMalloc*);
-    static const HMODULE module = LoadLibraryExW(L"xmllite.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    static const auto create_reader = module ? reinterpret_cast<CreateReader>(GetProcAddress(module, "CreateXmlReader")) : nullptr;
+    const auto create_reader = codec_utils::CreateXmlReaderProc();
     const auto fail = [&error](std::wstring reason) { error = std::move(reason); return false; };
     if (bytes.size() > kMaxSvgBytes) return fail(L"svg-budget-exceeded");
     if (!create_reader) return fail(L"svg-validation-unavailable");

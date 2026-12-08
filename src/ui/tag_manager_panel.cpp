@@ -310,7 +310,7 @@ void DrawRow(State& s, ID2D1DeviceContext* dc, int position, const D2D1_RECT_F& 
     swprintf_s(count, L"%d", item.count);
     // Missing items (找不到的文件): the count in the Fluent danger red.
     const bool dark = s.theme.text.r > 0.5f;
-    const D2D1_COLOR_F count_ink = item.missing > 0 ? D2D1::ColorF(dark ? 0xFF99A4 : 0xC42B1C) : s.theme.text_secondary;
+    const D2D1_COLOR_F count_ink = item.missing > 0 ? DangerInk(dark) : s.theme.text_secondary;
     s.painter.DrawText(count, D2D1::RectF(count_left, row.top, count_right, row.bottom),
                        s.compositor->SmallFormat(), count_ink,
                        fluent::HorizontalAlignment::Right, background);

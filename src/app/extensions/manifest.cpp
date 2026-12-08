@@ -530,6 +530,45 @@ bool ParseContributedLayouts(const json::Value& layouts_val, Manifest& manifest,
     return true;
 }
 
+constexpr size_t kMaxContributedStatusItems = 2;  // what pulse.statusbar lets one package add
+constexpr size_t kMaxStatusIconBytes = 96;
+
+// contributes.statusItems: 1..2 of {id, text, icon?, tooltip?}.
+bool ParseContributedStatusItems(const json::Value& items, Manifest& manifest, std::string& error) {
+    if (!items.is_array() || items.size() == 0 || items.size() > kMaxContributedStatusItems) {
+        error = "contributes.statusItems: expected an array of 1-2 items";
+        return false;
+    }
+    std::set<std::string> seen_ids;
+    for (size_t i = 0; i < items.size(); ++i) {
+        const auto& item = items.at(i);
+        const std::string at = "contributes.statusItems[" + std::to_string(i) + "]: ";
+        if (!HasOnlyFields(item, {"id", "text", "icon", "tooltip"}) || !item.find("text")) {
+            error = at + "expected id, text and optionally icon and tooltip";
+            return false;
+        }
+        ManifestStatusItemContribution status;
+        if (!ReadId(item, status.id) || !seen_ids.insert(status.id).second) {
+            error = at + "invalid or duplicate status item id";
+            return false;
+        }
+        if (!ReadLocalizedOrPlain(item.find("text"), kMaxLabelBytes, false, status.text) ||
+            !ReadLocalizedOrPlain(item.find("tooltip"), kMaxLabelBytes, true, status.tooltip)) {
+            error = at + "invalid text or tooltip";
+            return false;
+        }
+        if (const auto* icon = item.find("icon")) {
+            if (!icon->is_string() || icon->as_string().empty() || icon->as_string().size() > kMaxStatusIconBytes) {
+                error = at + "icon must be 1..96 bytes";
+                return false;
+            }
+            status.icon = icon->as_string();
+        }
+        manifest.status_items.push_back(std::move(status));
+    }
+    return true;
+}
+
 constexpr size_t kMaxContributedThemes = 8;
 
 // One look's colors: {token name: "#RRGGBB" | "#RRGGBBAA"}, known tokens only.
@@ -807,7 +846,8 @@ bool ParseThemeAppearance(const json::Value& value, const std::string& at, ui::T
     return true;
 }
 
-// contributes.themes: 1..8 of {id, name, base?, accent?, light?, dark?, metrics?, wallpaper?, material?, appearance?, layout?, iconTheme?}.
+// contributes.themes: 1..8 of {id, name, base?, accent?, accentDark?, variantNames?, light?, dark?, metrics?,
+// wallpaper?, material?, appearance?, layout?, iconTheme?}.
 // A layout or iconTheme reference must name one of the package's contributes.layouts / iconThemes.
 bool ParseContributedThemes(const json::Value& themes_val, Manifest& manifest, std::string& error) {
     if (!themes_val.is_array() || themes_val.size() == 0 || themes_val.size() > kMaxContributedThemes) {
@@ -818,8 +858,8 @@ bool ParseContributedThemes(const json::Value& themes_val, Manifest& manifest, s
     for (size_t i = 0; i < themes_val.size(); ++i) {
         const auto& item = themes_val.at(i);
         const std::string at = "contributes.themes[" + std::to_string(i) + "]: ";
-        if (!HasOnlyFields(item, {"id", "name", "base", "accent", "light", "dark", "metrics",
-                                  "wallpaper", "material", "appearance", "layout", "iconTheme"})) {
+        if (!HasOnlyFields(item, {"id", "name", "base", "accent", "accentDark", "variantNames", "light", "dark",
+                                  "metrics", "wallpaper", "material", "appearance", "layout", "iconTheme"})) {
             error = at + "unexpected or malformed field";
             return false;
         }
@@ -846,6 +886,29 @@ bool ParseContributedThemes(const json::Value& themes_val, Manifest& manifest, s
             }
             theme.has_accent = true;
             theme.accent_rgb = rgba >> 8;
+        }
+        if (const auto* accent_dark = item.find("accentDark")) {
+            uint32_t rgba = 0;
+            if (!accent_dark->is_string() || accent_dark->as_string().size() != 7 ||
+                !ui::ParseThemeColor(accent_dark->as_string(), rgba)) {
+                error = at + "accentDark must be #RRGGBB";
+                return false;
+            }
+            if (!theme.has_accent) {
+                error = at + "accentDark needs accent";
+                return false;
+            }
+            theme.has_accent_dark = true;
+            theme.accent_dark_rgb = rgba >> 8;
+        }
+        if (const auto* variants = item.find("variantNames")) {
+            if (!variants->is_object() || !HasOnlyFields(*variants, {"light", "dark"}) ||
+                !ReadLocalizedOrPlain(variants->find("light"), kMaxLabelBytes, false, theme.variant_light) ||
+                !ReadLocalizedOrPlain(variants->find("dark"), kMaxLabelBytes, false, theme.variant_dark) ||
+                theme.variant_light.zh.empty() || theme.variant_dark.zh.empty()) {
+                error = at + "variantNames must set both light and dark names";
+                return false;
+            }
         }
         if (const auto* light = item.find("light"); light && !ParseThemeColors(*light, at + "light: ", theme.light, error))
             return false;
@@ -1058,9 +1121,12 @@ bool ParseContributedIconThemes(const json::Value& themes_val, Manifest& manifes
 
 bool ParseContributedCommands(const json::Value& contributes, Manifest& manifest,
                               std::set<std::string>& declared_icons, std::string& error) {
-    if (!HasOnlyFields(contributes, {"icons", "commands", "fileHandlers", "layouts", "themes", "iconThemes"})) {
-        error = "contributes: expected only icons, commands, fileHandlers, layouts, themes, and iconThemes";
+    if (!HasOnlyFields(contributes, {"icons", "commands", "fileHandlers", "layouts", "themes", "iconThemes", "statusItems"})) {
+        error = "contributes: expected only icons, commands, fileHandlers, layouts, themes, iconThemes, and statusItems";
         return false;
+    }
+    if (const auto* status_val = contributes.find("statusItems")) {
+        if (!ParseContributedStatusItems(*status_val, manifest, error)) return false;
     }
     if (const auto* layouts_val = contributes.find("layouts")) {
         if (!ParseContributedLayouts(*layouts_val, manifest, error)) return false;

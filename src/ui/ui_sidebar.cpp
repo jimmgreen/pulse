@@ -433,41 +433,49 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
     // vertical resolution) so every section header, quick-access row, workspace
     // card, tag row, and badge matches the exact backdrop brightness behind it
     // with rock-steady temporal hysteresis while scrolling or moving.
-    constexpr int kSidebarBands = 12;
-    struct SidebarBand {
-        Theme theme{};
-        float veil = 0.0f;
-        bool dark = false;
-        D2D1_COLOR_F accent{};
-    };
-    std::array<SidebarBand, kSidebarBands> bands{};
+    constexpr int kSidebarBands = SidebarGlassBandsCache::kBands;
     const bool per_band_glass = glass_mode && !IsHighContrast() && !SidebarPeekVisible(rect.right) &&
                                 frame_rect_.right > frame_rect_.left && frame_rect_.bottom > frame_rect_.top &&
                                 sb.bottom > sb.top + 8.0f;
     if (per_band_glass) {
-        const float band_h = (sb.bottom - sb.top) / static_cast<float>(kSidebarBands);
-        for (int b = 0; b < kSidebarBands; ++b) {
-            const D2D1_RECT_F brc = D2D1::RectF(
-                sb.left, sb.top + static_cast<float>(b) * band_h,
-                sb.right, sb.top + static_cast<float>(b + 1) * band_h);
-            const auto bm = glass_luma_grid_.SampleZonePx(
-                brc, frame_rect_, vm.dark, static_cast<int>(GlassZoneId::CustomBase) + 16 + b);
-            auto& bd = bands[static_cast<size_t>(b)];
-            bd.theme = MakeGlassZoneTheme(glass_base_theme_, bm, true, GlassZoneRole::Chrome);
-            bd.veil = bm.recommended_veil_alpha;
-            bd.dark = bm.light_ink;
-            bd.accent = GlassAccentInk(bd.theme.accent, bd.dark);
+        if (!sidebar_glass_bands_cache_) {
+            sidebar_glass_bands_cache_ = std::make_unique<SidebarGlassBandsCache>();
+        }
+        auto& sb_cache = *sidebar_glass_bands_cache_;
+        const uint64_t sb_key = GlassCacheHashRect(glass_zone_cache_ctx_.sig, sb);
+        const bool cache_hit = sb_cache.valid && glass_zone_cache_ctx_.settled &&
+            sb_cache.luma_gen == glass_zone_cache_ctx_.luma_gen &&
+            sb_cache.tint_key == glass_zone_cache_ctx_.tint_key &&
+            sb_cache.key == sb_key;
+        if (!cache_hit) {
+            const float band_h = (sb.bottom - sb.top) / static_cast<float>(kSidebarBands);
+            for (int b = 0; b < kSidebarBands; ++b) {
+                const D2D1_RECT_F brc = D2D1::RectF(
+                    sb.left, sb.top + static_cast<float>(b) * band_h,
+                    sb.right, sb.top + static_cast<float>(b + 1) * band_h);
+                const auto bm = glass_luma_grid_.SampleZonePx(
+                    brc, frame_rect_, vm.dark, static_cast<int>(GlassZoneId::CustomBase) + 16 + b);
+                auto& bd = sb_cache.bands[static_cast<size_t>(b)];
+                bd.theme = MakeGlassZoneTheme(glass_base_theme_, bm, true, GlassZoneRole::Chrome);
+                bd.veil = bm.recommended_veil_alpha;
+                bd.dark = bm.light_ink;
+                bd.accent = GlassAccentInk(bd.theme.accent, bd.dark);
+            }
+            sb_cache.luma_gen = glass_zone_cache_ctx_.luma_gen;
+            sb_cache.tint_key = glass_zone_cache_ctx_.tint_key;
+            sb_cache.key = sb_key;
+            sb_cache.valid = glass_luma_grid_.Valid() && !glass_luma_grid_.HasUnconvergedPolarity();
         }
     }
     int active_band = -1;
     auto apply_band = [&](const D2D1_RECT_F& item_rc) {
-        if (!per_band_glass) return;
+        if (!per_band_glass || !sidebar_glass_bands_cache_) return;
         const float cy = (item_rc.top + item_rc.bottom) * 0.5f;
         const float t = std::clamp((cy - sb.top) / (std::max)(1.0f, sb.bottom - sb.top), 0.0f, 0.9999f);
         const int b = std::clamp(static_cast<int>(t * static_cast<float>(kSidebarBands)), 0, kSidebarBands - 1);
         if (b == active_band) return;
         active_band = b;
-        const auto& bd = bands[static_cast<size_t>(b)];
+        const auto& bd = sidebar_glass_bands_cache_->bands[static_cast<size_t>(b)];
         theme = bd.theme;
         dark_ui = bd.dark;
         accent_fg = bd.accent;

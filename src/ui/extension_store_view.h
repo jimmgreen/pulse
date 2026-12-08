@@ -104,5 +104,14 @@ struct ExtensionStoreView {
     int detail_tab = 0;        // 0 overview, 1 about
     bool saved = false;        // "已保存" flashes after an edit
     std::vector<ExtensionQuickCardView> quick_cards;
+    // 发现's 精选 banner: the catalog items it cycles through (indices into items,
+    // at most kMaxFeatured), the one shown, the one it is leaving and how far
+    // (0..1, eased by the renderer) the move has got; 1 = settled.
+    static constexpr int kMaxFeatured = 8;
+    std::vector<int> featured;
+    int featured_index = 0;
+    int featured_from = -1;
+    float featured_progress = 1.0f;
+    int featured_direction = 1;  // +1 the next slides in from the right, -1 from the left
 };
 } // namespace pulse::ui

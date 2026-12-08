@@ -107,6 +107,27 @@ struct SettingsPagesAdapter::AdapterState : std::enable_shared_from_this<Adapter
         return nullptr;
     }
     bool Has(uint64_t id) const { return FindTab(id) != nullptr; }
+    // A tab's places in bounds: its settings, and its side preview beside them when it has one and
+    // there is room. The preview column sits right beside the settings (8 DIP; both trees add their
+    // own inset), at its declared width, narrowed down to 260 DIP before the settings drop under
+    // 480 DIP. Without room for both the preview steps aside: a clipped split of two scroll views
+    // reads worse than the settings alone (the 右键菜单 tab carries its own live preview).
+    struct Places { RECT main{}; RECT preview{}; bool split = false; };
+    Places PlacesFor(const TabEntry& tab, RECT bounds, float sc) const {
+        Places places;
+        places.main = bounds;
+        if (tab.preview_id == 0 || !tab.preview_ui || !tab.preview_ui->HasPanel(tab.preview_id)) return places;
+        const LONG width = bounds.right - bounds.left;
+        const LONG gap = static_cast<LONG>(8.0f * sc);
+        const LONG min_main = static_cast<LONG>(480.0f * sc);
+        const LONG declared = static_cast<LONG>(static_cast<float>(tab.preview_width_dip) * sc);
+        const LONG preview_w = (std::min)(declared, width - min_main - gap);
+        if (preview_w < static_cast<LONG>(260.0f * sc)) return places;
+        places.main = RECT{bounds.left, bounds.top, bounds.right - preview_w - gap, bounds.bottom};
+        places.preview = RECT{bounds.right - preview_w, bounds.top, bounds.right, bounds.bottom};
+        places.split = true;
+        return places;
+    }
     PulseStatus Fail(PulseStatus status, std::string_view op, std::string_view field, std::string_view msg) const {
         if (diagnostics) diagnostics->Record(status, PULSE_SETTINGS_PAGES_INTERFACE_NAME, op, "", field, msg);
         return status;
@@ -367,41 +388,75 @@ bool SettingsPagesAdapter::HasSidePreview(uint64_t page) const {
     const auto* tab = state_->FindTab(page);
     return tab && tab->preview_id != 0 && tab->preview_ui && tab->preview_ui->HasPanel(tab->preview_id);
 }
-bool SettingsPagesAdapter::Show(uint64_t page, RECT bounds, bool dark, D2D1_COLOR_F accent, float scale, D2D1_COLOR_F wash) {
+bool SettingsPagesAdapter::Mount(uint64_t page, RECT bounds, bool dark, D2D1_COLOR_F accent, float scale,
+                                 const ui::EmbeddedSurface& surface, const RECT* parked_bounds, bool mount_parked) {
+    state_->dark = dark;
+    state_->accent = accent;
+    state_->scale = scale;
+    const RECT inactive_bounds = parked_bounds ? *parked_bounds : bounds;
+    bool found = false, ready = true;
+    for (auto& tab : state_->tabs) {
+        auto* ui = state_->TabUi(tab);
+        if (!ui || !ui->HasPanel(tab.desc.id)) continue;
+        const bool is_active = tab.desc.id == page;
+        if (!is_active && !mount_parked) continue;
+        const RECT tab_bounds = is_active ? bounds : inactive_bounds;
+        const auto places = state_->PlacesFor(tab, tab_bounds, scale);
+        bool tab_ready = ui->MountEmbedded(places.main, dark, accent, scale, surface);
+        if (places.split) tab_ready = tab.preview_ui->MountEmbedded(places.preview, dark, accent, scale, surface) && tab_ready;
+        if (is_active) { found = true; ready = tab_ready; }
+    }
+    return !found || ready;
+}
+void SettingsPagesAdapter::UpdateActiveSurface(uint64_t page, const ui::EmbeddedSurface& surface) {
+    auto* active = state_->FindTab(page);
+    if (!active) return;
+    if (auto* main_ui = state_->TabUi(*active)) main_ui->SetEmbeddedSurface(surface);
+    if (active->preview_ui && active->preview_id != 0 && active->preview_ui->HasPanel(active->preview_id)) {
+        active->preview_ui->SetEmbeddedSurface(surface);
+    }
+}
+bool SettingsPagesAdapter::IsActiveScrolling(uint64_t page) const noexcept {
+    const auto* active = state_->FindTab(page);
+    if (!active) return false;
+    if (const auto* main_ui = state_->TabUi(*active); main_ui && main_ui->IsEmbeddedScrolling()) return true;
+    return active->preview_ui && active->preview_id != 0 &&
+           active->preview_ui->HasPanel(active->preview_id) &&
+           active->preview_ui->IsEmbeddedScrolling();
+}
+bool SettingsPagesAdapter::Show(uint64_t page, RECT bounds, bool dark, D2D1_COLOR_F accent, float scale, const ui::EmbeddedSurface& surface) {
     state_->dark = dark;
     state_->accent = accent;
     state_->scale = scale;
     auto* active = state_->FindTab(page);
     if (!active) return false;
-    for (auto& tab : state_->tabs) {
-        if (tab.desc.id == page) continue;
-        if (auto* ui = state_->TabUi(tab)) ui->HideEmbedded();
-        if (tab.preview_ui) tab.preview_ui->HideEmbedded();
-    }
     auto* main_ui = state_->TabUi(*active);
     if (!main_ui) return false;
-    if (active->preview_id != 0 && active->preview_ui && active->preview_ui->HasPanel(active->preview_id)) {
-        // The preview column sits right beside the settings (8 DIP; both trees add their own inset), at
-        // its declared width, narrowed down to 260 DIP before the settings drop under 480 DIP. Without
-        // room for both the preview steps aside: a clipped split of two scroll views reads worse than
-        // the settings alone (the 右键菜单 tab carries its own live preview).
-        const LONG width = bounds.right - bounds.left;
-        const LONG gap = static_cast<LONG>(8.0f * scale);
-        const LONG min_main = static_cast<LONG>(480.0f * scale);
-        const LONG declared = static_cast<LONG>(static_cast<float>(active->preview_width_dip) * scale);
-        const LONG preview_w = (std::min)(declared, width - min_main - gap);
-        if (preview_w >= static_cast<LONG>(260.0f * scale)) {
-            RECT main_rc{bounds.left, bounds.top, bounds.right - preview_w - gap, bounds.bottom};
-            RECT prev_rc{bounds.right - preview_w, bounds.top, bounds.right, bounds.bottom};
-            const bool shown_main = main_ui->ShowEmbedded(main_rc, dark, accent, scale, wash);
-            active->preview_ui->ShowEmbedded(prev_rc, dark, accent, scale, wash);
-            return shown_main;
-        }
-        active->preview_ui->HideEmbedded();
+    const auto places = state_->PlacesFor(*active, bounds, scale);
+    const bool shown = main_ui->ShowEmbedded(places.main, dark, accent, scale, surface);
+    const UiAdapter* shown_preview = nullptr;
+    if (places.split) {
+        active->preview_ui->ShowEmbedded(places.preview, dark, accent, scale, surface);
+        shown_preview = active->preview_ui.get();
     } else if (active->preview_ui) {
-        active->preview_ui->HideEmbedded();
+        active->preview_ui->ParkEmbedded();
     }
-    return main_ui->ShowEmbedded(bounds, dark, accent, scale, wash);
+    // The other tabs' views move out once this tab's are in (parked: still shown, so their frames
+    // stay valid for the next switch). Tabs may share the primary view.
+    for (auto& tab : state_->tabs) {
+        if (tab.desc.id == page) continue;
+        if (auto* ui = state_->TabUi(tab); ui && ui != main_ui && ui != shown_preview) ui->ParkEmbedded();
+        if (tab.preview_ui && tab.preview_ui.get() != main_ui && tab.preview_ui.get() != shown_preview)
+            tab.preview_ui->ParkEmbedded();
+    }
+    return shown;
+}
+void SettingsPagesAdapter::Park() {
+    state_->primary_ui.ParkEmbedded();
+    for (auto& tab : state_->tabs) {
+        if (tab.owned_ui) tab.owned_ui->ParkEmbedded();
+        if (tab.preview_ui) tab.preview_ui->ParkEmbedded();
+    }
 }
 void SettingsPagesAdapter::Hide() {
     state_->primary_ui.HideEmbedded();

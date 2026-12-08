@@ -4,6 +4,7 @@
 #include "typography.h"
 #include "tabular_digits.h"
 #include "edit_word_range.h"
+#include "edit_choice_navigation.h"
 #include "file_name_breaks.h"
 
 #include <windows.h>
@@ -144,8 +145,6 @@ struct LumaTextRenderer::Impl {
         // whole rows, so the vertical position is an integer, not a phase.
         std::int32_t baseline_px = 0;
         std::uint32_t foreground = 0;
-        std::uint32_t background = 0;
-        bool dark = false;
 
         bool operator==(const SurfaceKey&) const = default;
     };
@@ -161,10 +160,8 @@ struct LumaTextRenderer::Impl {
             combine(std::hash<std::int32_t>{}(key.height_64));
             combine(std::hash<std::uint32_t>{}(
                 static_cast<std::uint32_t>(key.x_phase_8) << 24 |
-                static_cast<std::uint32_t>(key.baseline_px & 0xFFFF) << 8 |
-                (key.dark ? 1u : 0u)));
+                static_cast<std::uint32_t>(key.baseline_px & 0xFFFF) << 8));
             combine(std::hash<std::uint32_t>{}(key.foreground));
-            combine(std::hash<std::uint32_t>{}(key.background));
             return value;
         }
     };
@@ -356,7 +353,7 @@ struct LumaTextRenderer::Impl {
     // evicts every command-list surface that references it, so a tiny layout
     // limit turns an otherwise warm frame into repeated rasterization.
     static constexpr size_t kLayoutCacheLimit = 512;
-    static constexpr size_t kSurfaceCountLimit = 512;
+    static constexpr size_t kSurfaceCountLimit = 1024;
     static constexpr std::uint64_t kSurfaceCacheLimit = 8ull * 1024ull * 1024ull;
     static constexpr std::uint64_t kGlyphCacheLimit = 512ull * 1024ull;
     static constexpr std::uint64_t kMaxCachedSurfaceBytes = 64ull * 1024ull;
@@ -871,13 +868,9 @@ struct LumaTextRenderer::Impl {
             (color_byte(foreground.g) << 8) |
             (color_byte(foreground.b) << 16) |
             (color_byte(foreground.a) << 24);
-        const std::uint32_t packed_background =
-            color_byte(background.r) |
-            (color_byte(background.g) << 8) |
-            (color_byte(background.b) << 16) |
-            (color_byte(background.a) << 24);
-        const bool dark = 0.2126f * background.r + 0.7152f * background.g +
-                          0.0722f * background.b < 0.5f;
+        // DrawOn always records LT_BACKGROUND_TRANSPARENT with ApplySharpConfig(foreground)
+        // and no KNOWN_BACKGROUND/profile, so background does not affect the command list.
+        (void)background;
         const SurfaceKey surface_key{
             layout->get(),
             std::hash<std::wstring_view>{}(text),
@@ -886,8 +879,6 @@ struct LumaTextRenderer::Impl {
             x_phase_8,
             baseline_px,
             packed_foreground,
-            packed_background,
-            dark,
         };
         if (auto cached = surfaces.find(surface_key); cached != surfaces.end()) {
                 TouchSurface(cached);
@@ -930,7 +921,7 @@ struct LumaTextRenderer::Impl {
                      cached_phase_x + width, std::max(1.0f, std::round(height))};
         draw.clip_enabled = true;
         draw.foreground = {foreground.r, foreground.g, foreground.b, foreground.a};
-        draw.background = {background.r, background.g, background.b, background.a};
+        draw.background = {0.0f, 0.0f, 0.0f, 0.0f};
         draw.background_type = LT_BACKGROUND_TRANSPARENT;
         draw.render_config = LumaText::Descriptor<lt_render_config>();
         ApplySharpConfig(draw.render_config, foreground);
@@ -1867,8 +1858,9 @@ struct LumaTextRenderer::Impl {
             blit_staging->Unmap();
         }
 
-        HIMC imc = ImmGetContext(hwnd);
-        if (imc) {
+        // Sibling edits can share the UI thread's input context. Painting the
+        // inactive save filename must not move the folder editor's IME windows.
+        if (HIMC imc = GetFocus() == hwnd ? ImmGetContext(hwnd) : nullptr) {
             COMPOSITIONFORM form{};
             form.dwStyle = CFS_POINT;
             form.ptCurrentPos = {static_cast<LONG>(pad + caret_x - scroll),
@@ -1926,7 +1918,7 @@ LRESULT CALLBACK LumaTextRenderer::EditSelectionProc(HWND hwnd, UINT message, WP
     }
     if (message == WM_KEYDOWN && (wparam == VK_UP || wparam == VK_DOWN) && self->impl_ &&
         (GetKeyState(VK_CONTROL) & 0x8000) == 0 &&
-        self->impl_->MoveEditLine(hwnd, wparam == VK_DOWN, (GetKeyState(VK_SHIFT) & 0x8000) != 0))
+        !EditChoicesHandleArrow(hwnd) && self->impl_->MoveEditLine(hwnd, wparam == VK_DOWN, (GetKeyState(VK_SHIFT) & 0x8000) != 0))
         return 0;
     if (message == WM_KEYDOWN &&
         (wparam == VK_LEFT || wparam == VK_RIGHT || wparam == VK_HOME || wparam == VK_END) &&

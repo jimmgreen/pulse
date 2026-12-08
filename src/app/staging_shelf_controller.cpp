@@ -386,7 +386,7 @@ private:
     void Appearance(AppState& s) {
         window_.SetAppearance(s.darkMode, s.safeMode || s.shot_high_contrast ? ui::WindowEffect::None : EffectiveWindowEffect(s.appPrefs),
                               s.accentColor, s.appPrefs.shelf_view_grid, s.appPrefs.wallpaper_look,
-                              s.hwnd, EffectiveWindowGlass(s.appPrefs));
+                              s.hwnd, ui::FrostedPopupGlassSettings(EffectiveWindowGlass(s.appPrefs)));
     }
 
     void UpdateWatcher() {

@@ -219,20 +219,18 @@ inline bool GuessTableHeader(const std::vector<std::vector<std::wstring>>& rows)
 
 } // namespace detail
 
-// Serializes UTF-16 delimited text (CSV/TSV/PSV/semicolon) into PULSETBL\t1.
-inline bool SerializeTable(std::wstring_view text, std::wstring_view sheet_name,
-                           std::wstring_view format_hint, bool& out_truncated,
-                           std::wstring& out_payload) {
-    out_truncated = false;
-    out_payload.clear();
-    if (!text.empty() && text.front() == L'\xFEFF') text.remove_prefix(1);
-    if (text.empty()) return false;
+inline wchar_t DetectTableDelimiter(std::wstring_view text, std::wstring_view format_hint) {
+    return detail::DetectTableDelimiter(text, format_hint);
+}
 
-    const wchar_t delimiter = detail::DetectTableDelimiter(text, format_hint);
-    std::vector<std::vector<std::wstring>> rows;
-    size_t columns = 0;
-    bool truncated = false;
+inline bool GuessTableHeader(const std::vector<std::vector<std::wstring>>& rows) noexcept {
+    return detail::GuessTableHeader(rows);
+}
 
+inline bool ParseDelimitedTable(std::wstring_view text, wchar_t delimiter,
+                                size_t max_rows, size_t max_columns, size_t max_cell_chars,
+                                std::vector<std::vector<std::wstring>>& rows,
+                                size_t& columns, bool& truncated) {
     std::vector<std::wstring> row;
     std::wstring cell;
     bool quoted = false;
@@ -240,7 +238,7 @@ inline bool SerializeTable(std::wstring_view text, std::wstring_view sheet_name,
     bool capped = false;
 
     auto end_cell = [&] {
-        if (row.size() < kMaxTableColumns) row.push_back(std::move(cell));
+        if (row.size() < max_columns) row.push_back(std::move(cell));
         else truncated = true;
         cell.clear();
         cell_started = false;
@@ -254,11 +252,11 @@ inline bool SerializeTable(std::wstring_view text, std::wstring_view sheet_name,
             rows.push_back(std::move(row));
         }
         row.clear();
-        return rows.size() < kMaxTableRows;
+        return rows.size() < max_rows;
     };
     auto push_char = [&](wchar_t c) {
         if (c == L'\x0001') return;
-        if (cell.size() < kMaxTableCellChars) {
+        if (cell.size() < max_cell_chars) {
             cell.push_back(c);
         } else if (!capped) {
             if (!cell.empty() && cell.back() >= 0xD800 && cell.back() <= 0xDBFF &&
@@ -316,8 +314,27 @@ inline bool SerializeTable(std::wstring_view text, std::wstring_view sheet_name,
     } else if (!cell.empty() || !row.empty() || cell_started) {
         end_row();
     }
+    return !rows.empty();
+}
 
-    if (rows.empty() || columns == 0) return false;
+// Serializes UTF-16 delimited text (CSV/TSV/PSV/semicolon) into PULSETBL\t1.
+inline bool SerializeTable(std::wstring_view text, std::wstring_view sheet_name,
+                           std::wstring_view format_hint, bool& out_truncated,
+                           std::wstring& out_payload) {
+    out_truncated = false;
+    out_payload.clear();
+    if (!text.empty() && text.front() == L'\xFEFF') text.remove_prefix(1);
+    if (text.empty()) return false;
+
+    const wchar_t delimiter = DetectTableDelimiter(text, format_hint);
+    std::vector<std::vector<std::wstring>> rows;
+    size_t columns = 0;
+    bool truncated = false;
+    if (!ParseDelimitedTable(text, delimiter, kMaxTableRows, kMaxTableColumns, kMaxTableCellChars,
+                             rows, columns, truncated) ||
+        columns == 0) {
+        return false;
+    }
 
     const wchar_t* detail_name = delimiter == L'\t' ? L"tab"
                                : delimiter == L';'  ? L"semicolon"
@@ -427,11 +444,13 @@ inline bool IsJsonNumber(std::wstring_view word) noexcept {
 
 class JsonTreeParser {
 public:
-    JsonTreeParser(std::wstring_view text, std::vector<TreeNode>& nodes) : s_(text), nodes_(nodes) {}
+    JsonTreeParser(std::wstring_view text, std::vector<TreeNode>& nodes,
+                   size_t max_nodes = kMaxTreeNodes, int max_depth = kMaxTreeDepth)
+        : s_(text), nodes_(nodes), max_nodes_(max_nodes), max_depth_(max_depth) {}
 
-    bool Parse(TreeFailure& failure, bool& truncated) {
+    bool Parse(TreeFailure& failure, bool& truncated, int start_depth = 0) {
         Skip();
-        if (!Value(0, {}, failure)) return false;
+        if (!Value(start_depth, {}, failure)) return false;
         Skip();
         if (pos_ < s_.size() && ok_) {
             Fail(L"trailing", failure);
@@ -470,7 +489,7 @@ private:
     }
 
     size_t Emit(int depth, wchar_t type, std::wstring key, std::wstring value) {
-        if (nodes_.size() >= kMaxTreeNodes) {
+        if (nodes_.size() >= max_nodes_) {
             truncated_ = true;
             return static_cast<size_t>(-1);
         }
@@ -529,7 +548,7 @@ private:
     }
 
     bool Value(int depth, std::wstring key, TreeFailure& failure) {
-        if (depth > kMaxTreeDepth) {
+        if (depth > max_depth_) {
             Fail(L"depth", failure);
             return false;
         }
@@ -607,6 +626,8 @@ private:
 
     std::wstring_view s_;
     std::vector<TreeNode>& nodes_;
+    size_t max_nodes_ = kMaxTreeNodes;
+    int max_depth_ = kMaxTreeDepth;
     size_t pos_ = 0;
     bool ok_ = true;
     bool truncated_ = false;
@@ -686,7 +707,19 @@ inline std::wstring XmlUnescape(std::wstring_view s) {
     return out;
 }
 
-inline bool ParseXmlTree(std::wstring_view s, std::vector<TreeNode>& nodes, TreeFailure& failure, bool& truncated) {
+inline std::wstring XmlAttributeValue(std::wstring_view source) {
+    std::wstring normalized;
+    normalized.reserve(source.size());
+    for (size_t i = 0; i < source.size(); ++i) {
+        const wchar_t c = source[i];
+        if (c == L'\r' && i + 1u < source.size() && source[i + 1u] == L'\n') ++i;
+        normalized.push_back((c == L'\r' || c == L'\n' || c == L'\t') ? L' ' : c);
+    }
+    return XmlUnescape(normalized);
+}
+
+inline bool ParseXmlTree(std::wstring_view s, std::vector<TreeNode>& nodes, TreeFailure& failure, bool& truncated,
+                         size_t max_nodes = kMaxTreeNodes, int max_depth = kMaxTreeDepth) {
     size_t pos = 0;
     auto skip_ws = [&]() noexcept {
         while (pos < s.size() && (s[pos] == L' ' || s[pos] == L'\t' || s[pos] == L'\r' ||
@@ -771,7 +804,7 @@ inline bool ParseXmlTree(std::wstring_view s, std::vector<TreeNode>& nodes, Tree
                 auto& parent = stack.back();
                 ++parent.children;
                 ++parent.text_children;
-                if (nodes.size() < kMaxTreeNodes) {
+                if (nodes.size() < max_nodes) {
                     const size_t idx = nodes.size();
                     nodes.push_back(TreeNode{static_cast<int>(stack.size()), L't', {}, std::move(decoded), {}, 0u, {}});
                     if (parent.children == 1u && parent.text_children == 1u) parent.sole_text_node = idx;
@@ -794,7 +827,7 @@ inline bool ParseXmlTree(std::wstring_view s, std::vector<TreeNode>& nodes, Tree
                 ClipTreeText(comment);
                 ++stack.back().children;
                 stack.back().sole_text_node = static_cast<size_t>(-1);
-                if (nodes.size() < kMaxTreeNodes) {
+                if (nodes.size() < max_nodes) {
                     nodes.push_back(TreeNode{static_cast<int>(stack.size()), L'c', {}, std::move(comment), {}, 0u, {}});
                 } else {
                     truncated = true;
@@ -817,7 +850,7 @@ inline bool ParseXmlTree(std::wstring_view s, std::vector<TreeNode>& nodes, Tree
             ClipTreeText(data);
             ++stack.back().children;
             stack.back().sole_text_node = static_cast<size_t>(-1);
-            if (nodes.size() < kMaxTreeNodes) {
+            if (nodes.size() < max_nodes) {
                 nodes.push_back(TreeNode{static_cast<int>(stack.size()), L'd', {}, std::move(data), {}, 0u, {}});
             } else {
                 truncated = true;
@@ -869,7 +902,7 @@ inline bool ParseXmlTree(std::wstring_view s, std::vector<TreeNode>& nodes, Tree
             failure = {L"trailing", pos};
             return false;
         }
-        if (static_cast<int>(stack.size()) > kMaxTreeDepth) {
+        if (static_cast<int>(stack.size()) > max_depth) {
             failure = {L"depth", pos};
             return false;
         }
@@ -925,7 +958,7 @@ inline bool ParseXmlTree(std::wstring_view s, std::vector<TreeNode>& nodes, Tree
                 failure = {L"attr", val_start};
                 return false;
             }
-            std::wstring decoded = XmlUnescape(s.substr(val_start, val_end - val_start));
+            std::wstring decoded = XmlAttributeValue(s.substr(val_start, val_end - val_start));
             pos = val_end + 1u;
             if (!attr_summary.empty()) attr_summary.push_back(L' ');
             attr_summary += attr_name + L"=\"" + XmlAttributeEscape(decoded) + L'"';
@@ -942,7 +975,7 @@ inline bool ParseXmlTree(std::wstring_view s, std::vector<TreeNode>& nodes, Tree
             stack.back().sole_text_node = static_cast<size_t>(-1);
         }
         size_t node_index = static_cast<size_t>(-1);
-        if (nodes.size() < kMaxTreeNodes) {
+        if (nodes.size() < max_nodes) {
             ClipTreeText(attr_summary);
             node_index = nodes.size();
             nodes.push_back(TreeNode{static_cast<int>(stack.size()), L'e', tag, std::move(attr_summary), {}, 0u, std::move(attrs)});
@@ -1105,9 +1138,20 @@ inline bool ParseIndentedTree(std::wstring_view text, std::vector<TreeNode>& out
 
 } // namespace detail
 
-// Serializes UTF-16 JSON/JSONC, XML, or indented tree text into PULSETREE\t1.
-inline bool SerializeTree(std::wstring_view text, std::wstring_view format_hint,
-                          bool& out_truncated, std::wstring& out_payload) {
+struct TreeSerializeOptions {
+    size_t max_nodes = kMaxTreeNodes;
+    int max_depth = kMaxTreeDepth;
+    size_t max_payload_chars = kMaxTreePayloadChars;
+    bool allow_indented = true;
+    bool ndjson = false;
+    bool input_cut = false;
+    bool force_json = false;
+    bool force_xml = false;
+};
+
+inline bool SerializeTreeWithOptions(std::wstring_view text, std::wstring_view format_hint,
+                                     const TreeSerializeOptions& opts,
+                                     bool& out_truncated, std::wstring& out_payload) {
     out_truncated = false;
     out_payload.clear();
     size_t first = 0;
@@ -1116,27 +1160,61 @@ inline bool SerializeTree(std::wstring_view text, std::wstring_view format_hint,
                                    text[first] == L'\xFEFF')) {
         ++first;
     }
-    if (first >= text.size()) return false;
+    if (first >= text.size() && !opts.ndjson) return false;
 
     const std::wstring hint = AsciiLower(format_hint);
-    const wchar_t first_ch = text[first];
-    const bool explicit_json = (hint == L"json" || hint == L"jsonc" || hint == L".json" || hint == L".jsonc");
-    const bool explicit_xml = (hint == L"xml" || hint == L".xml");
-    const bool explicit_indent = (hint == L"tree" || hint == L"indent" || hint == L"outline" || hint == L"yaml");
+    const wchar_t first_ch = first < text.size() ? text[first] : L'\0';
+    const bool explicit_json = opts.force_json || (hint == L"json" || hint == L"jsonc" || hint == L".json" || hint == L".jsonc");
+    const bool explicit_xml = opts.force_xml || (hint == L"xml" || hint == L".xml");
+    const bool explicit_indent = opts.allow_indented && (hint == L"tree" || hint == L"indent" || hint == L"outline" || hint == L"yaml");
 
-    const bool use_xml = explicit_xml || (!explicit_json && !explicit_indent && first_ch == L'<');
-    const bool use_json = explicit_json || (!use_xml && !explicit_indent && (first_ch == L'{' || first_ch == L'['));
+    const bool use_xml = !opts.ndjson && (explicit_xml || (!explicit_json && !explicit_indent && first_ch == L'<'));
+    const bool use_json = opts.ndjson || explicit_json || (!use_xml && !explicit_indent && (first_ch == L'{' || first_ch == L'['));
+    if (!opts.allow_indented && !use_json && first_ch != L'<') return false;
 
     std::vector<detail::TreeNode> nodes;
     detail::TreeFailure failure;
     bool more = false;
     bool parsed = false;
 
-    if (use_xml) {
-        parsed = detail::ParseXmlTree(text, nodes, failure, more);
+    if (opts.ndjson) {
+        nodes.push_back({0, L'a', {}, {}, {}, 0u, {}});
+        parsed = true;
+        more = opts.input_cut;
+        for (size_t pos = 0; pos < text.size();) {
+            const size_t end = text.find(L'\n', pos);
+            if (end == std::wstring_view::npos && opts.input_cut) break;  // Never present a partial record.
+            const std::wstring_view record =
+                text.substr(pos, end == std::wstring_view::npos ? std::wstring_view::npos : end - pos);
+            if (record.find_first_not_of(L" \t\r") != std::wstring_view::npos) {
+                if (nodes.front().children >= 512u) {
+                    more = true;
+                    break;
+                }
+                detail::JsonTreeParser parser(record, nodes, opts.max_nodes, opts.max_depth);
+                bool limited = false;
+                if (!parser.Parse(failure, limited, 1)) {
+                    failure.offset += pos;
+                    parsed = false;
+                    break;
+                }
+                ++nodes.front().children;
+                if (limited) {
+                    more = true;
+                    break;
+                }
+            }
+            if (end == std::wstring_view::npos) break;
+            pos = end + 1u;
+        }
+    } else if (opts.input_cut) {
+        failure.reason = L"too-large";
+        failure.offset = text.size();
+    } else if (use_xml) {
+        parsed = detail::ParseXmlTree(text, nodes, failure, more, opts.max_nodes, opts.max_depth);
     } else if (use_json) {
-        detail::JsonTreeParser parser(text, nodes);
-        parsed = parser.Parse(failure, more);
+        detail::JsonTreeParser parser(text, nodes, opts.max_nodes, opts.max_depth);
+        parsed = parser.Parse(failure, more, 0);
     } else {
         parsed = detail::ParseIndentedTree(text, nodes, more);
         if (!parsed) return false;
@@ -1147,7 +1225,7 @@ inline bool SerializeTree(std::wstring_view text, std::wstring_view format_hint,
     std::wstring source;
     AppendTreeEscaped(source, text.substr(0, SafePrefix(text, kMaxSourceChars)));
     const size_t body_budget =
-        kMaxTreePayloadChars > source.size() + 256u ? kMaxTreePayloadChars - source.size() - 256u : 0u;
+        opts.max_payload_chars > source.size() + 256u ? opts.max_payload_chars - source.size() - 256u : 0u;
 
     std::wstring body;
     size_t written = 0;
@@ -1189,8 +1267,14 @@ inline bool SerializeTree(std::wstring_view text, std::wstring_view format_hint,
     out_payload += L"X\t";
     out_payload += source;
     out_payload.push_back(L'\n');
-    out_truncated = more;
+    out_truncated = more || opts.input_cut;
     return true;
+}
+
+// Serializes UTF-16 JSON/JSONC, XML, or indented tree text into PULSETREE\t1.
+inline bool SerializeTree(std::wstring_view text, std::wstring_view format_hint,
+                          bool& out_truncated, std::wstring& out_payload) {
+    return SerializeTreeWithOptions(text, format_hint, TreeSerializeOptions{}, out_truncated, out_payload);
 }
 
 } // namespace pulse::preview::rich_serialization

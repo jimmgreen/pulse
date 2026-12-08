@@ -29,6 +29,7 @@ public:
         if (items_.size() >= 4096) items_.erase(items_.begin());
         items_.emplace(std::move(key), artwork);
     }
+    bool Known(const ItemArtworkKey& key) const { return items_.contains(key); }
     bool Contains(const ItemArtworkKey& key, float x, float y) const {
         if (auto it=items_.find(key); it!=items_.end()) {
             const auto& r=it->second;

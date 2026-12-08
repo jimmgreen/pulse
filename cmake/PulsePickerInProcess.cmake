@@ -22,7 +22,7 @@ set(PULSE_PICKER_INPROCESS_SOURCES
     src/common/json_value.cpp
     src/app/frame_pump.cpp
     src/picker_inprocess/picker_ui.rc
-    src/ui/folder_picker_dialog.cpp src/ui/picker_window_glass.cpp src/ui/window_live_glass.cpp src/common/picker_owner_guard.cpp
+    src/ui/folder_picker_dialog.cpp src/ui/picker_window_glass.cpp src/ui/window_live_glass.cpp src/ui/window_underlay_source.cpp src/common/picker_owner_guard.cpp
     src/common/picker_layout_settings.cpp src/common/menu_icon.cpp
     src/ui/folder_picker_loader.cpp
     src/ui/folder_picker_model.cpp src/ui/picker_format_segments.cpp src/ui/picker_sidebar_model.cpp
@@ -190,7 +190,8 @@ set_property(SOURCE src/picker_inprocess/picker_ui.rc APPEND PROPERTY OBJECT_DEP
     "${CMAKE_CURRENT_SOURCE_DIR}/src/common/strings_zh_tw.rcinc"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/picker_inprocess/picker_ui.manifest")
 set_target_properties(pulse_picker_ui_proof PROPERTIES OUTPUT_NAME PulsePickerUiProof)
-target_compile_definitions(pulse_picker_ui_proof PRIVATE MD4C_USE_UTF16)
+target_compile_definitions(pulse_picker_ui_proof PRIVATE MD4C_USE_UTF16 PULSE_WINDOW_GLASS=1)
+target_include_directories(pulse_picker_ui_proof PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/extensions/desktop")
 set_property(SOURCE src/ui/picker_window_glass.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/extensions/desktop")
 target_link_libraries(pulse_picker_ui_proof PRIVATE
     pulse_liquid_glass windowsapp runtimeobject dxguid

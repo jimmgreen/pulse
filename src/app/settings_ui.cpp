@@ -491,17 +491,9 @@ void FillSettingsSearchVm(AppState& s, ui::WindowViewModel& vm) {
         vm.settings_search_results.push_back({item.text, item.shortcut, destinations[item.command-1].page, item.command});
     }
 }
-void OpenSettingsSearchResult(AppState& s, int index) {
-    const auto items = FilterSettings(s.settingsSearchQuery);
-    if (index < 0 || index >= static_cast<int>(items.size()) || items[index].command <= 0) return;
-    const auto target = destinations[items[index].command-1];
-    if (s.hwndSettingsSearchEdit) {
-        SetWindowTextW(s.hwndSettingsSearchEdit, L"");
-        ShowWindow(s.hwndSettingsSearchEdit, SW_HIDE);
-    }
-    SetFocus(s.hwnd);
-    s.settingsSearchQuery.clear();
-    s.settingsSearchSelected = 0;
+namespace {
+// Opens the page a destination is on, scrolled to it, and flashes its row (as a search result does).
+void RevealSettingsDestination(AppState& s, const SettingDestination& target) {
     s.settingsSearchTarget = static_cast<int>(target.title);
     s.settingsSearchTargetUntil = GetTickCount64()+1500;
     SetTimer(s.hwnd, 0x5352, 40, [](HWND hwnd, UINT, UINT_PTR id, DWORD) {
@@ -516,6 +508,30 @@ void OpenSettingsSearchResult(AppState& s, int index) {
     s.settings.SetScroll(s.renderer.SettingsDestinationOffset(vm, static_cast<int>(target.title), width, height),
                          s.renderer.SettingsMaxScroll(vm, width, height));
     InvalidateRect(s.hwnd, nullptr, FALSE);
+}
+} // namespace
+
+void OpenSettingsSearchResult(AppState& s, int index) {
+    const auto items = FilterSettings(s.settingsSearchQuery);
+    if (index < 0 || index >= static_cast<int>(items.size()) || items[index].command <= 0) return;
+    const auto target = destinations[items[index].command-1];
+    if (s.hwndSettingsSearchEdit) {
+        SetWindowTextW(s.hwndSettingsSearchEdit, L"");
+        ShowWindow(s.hwndSettingsSearchEdit, SW_HIDE);
+    }
+    SetFocus(s.hwnd);
+    s.settingsSearchQuery.clear();
+    s.settingsSearchSelected = 0;
+    RevealSettingsDestination(s, target);
+}
+
+bool OpenSettingsDestination(AppState& s, l10n::StringId title) {
+    for (const auto& target : destinations) {
+        if (target.title != title) continue;
+        RevealSettingsDestination(s, target);
+        return true;
+    }
+    return false;
 }
 
 #if defined(PULSE_WITH_SELFTEST) || defined(PULSE_WITH_TEST_HOOKS)
@@ -553,6 +569,8 @@ bool HandleSettingsControl(AppState& s,const H& hit) {
     case H::SettingsUiExtDock: HandleUiLayoutSetting(s,44+hit.index);break;
     case H::SettingsUiCmdDock: HandleUiLayoutSetting(s,46+hit.index);break;
     case H::SettingsUiFull: HandleUiLayoutSetting(s,48+hit.index);break;
+    case H::SettingsUiCards: HandleUiLayoutSetting(s,50+hit.index);break;
+    case H::SettingsUiAddrTitle: HandleUiLayoutSetting(s,52+hit.index);break;
     case H::SettingsUiTabLayout: HandleUiLayoutSetting(s,36+hit.index);break;
     case H::SettingsUiTray: HandleUiLayoutSetting(s,32+hit.index);break;
     case H::SettingsUiLabels: HandleUiLayoutSetting(s,34+hit.index);break;

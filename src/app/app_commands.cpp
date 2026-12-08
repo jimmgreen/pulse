@@ -1,6 +1,5 @@
 #ifdef PULSE_WINDOW_GLASS
-#include "../ui/menu_flyout_glass.h"
-#include "../ui/popup_live_glass.h"
+#include "../ui/popup_glass_bridge.h"
 #endif
 #include "../ui/settings_page_ids.h"
 #include "folder_look.h"
@@ -172,6 +171,26 @@ std::wstring TagLabel(l10n::StringId id, const std::wstring& name, size_t count 
 }
 } // namespace
 
+bool BindPopupMenuGlass(AppState& s, ui::FluentMenu& menu, bool frame_material) {
+#ifdef PULSE_WINDOW_GLASS
+    const bool liquid = !s.safeMode && EffectiveWindowEffect(s.appPrefs) == ui::WindowEffect::LiquidGlass;
+    const ui::WindowGlassSettings glass = ui::FrostedPopupGlassSettings(EffectiveWindowGlass(s.appPrefs));
+    const bool optical = liquid && glass.menus && !ui::IsHighContrast() && ui::SystemAllowsPopupAcrylic();
+    const bool live = optical && glass.rate != 0 && !ui::MainLiveGlass::IsBatteryStatic(glass.battery);
+    if (live) ui::BindNativeMenuGlass(menu, glass, s.darkMode);
+    else menu.SetNativeAcrylic(false);
+    const bool translucent = live || (frame_material && optical && !s.renderer.ExternalGlassBackdrop());
+    menu.SetGlassSurface(translucent);
+    // Liquid glass replaces acrylic: without a lens (or the window frame to
+    // sample) the menu takes the solid plate, never the old acrylic one.
+    menu.SetSolidBackdrop(liquid && !translucent);
+    return optical;
+#else
+    (void)s; (void)menu; (void)frame_material;
+    return false;
+#endif
+}
+
 bool EnsureMenu(AppState& s) {
     if (!s.menu) {
         s.menu = std::make_unique<ui::FluentMenu>();
@@ -182,20 +201,79 @@ bool EnsureMenu(AppState& s) {
     }
     s.menu->SetScale(s.scale);
 #ifdef PULSE_WINDOW_GLASS
-    const bool liquid = !s.safeMode && EffectiveWindowEffect(s.appPrefs) == ui::WindowEffect::LiquidGlass;
-    const ui::WindowGlassSettings glass = EffectiveWindowGlass(s.appPrefs);
-    const bool optical = liquid && glass.menus && !ui::IsHighContrast() && ui::SystemAllowsPopupAcrylic();
-    s.menu->SetSolidBackdrop(liquid && !optical);
-    if (optical && glass.rate != 0 && !ui::MainLiveGlass::IsBatteryStatic(glass.battery))
-        ui::BindNativeMenuGlass(*s.menu, glass, s.darkMode);
-    else s.menu->SetNativeAcrylic(false);
-    if (optical) {
-        s.menu->SetMaterialTracking([&s, glass](bool opening) {
+    const ui::WindowGlassSettings glass = ui::FrostedPopupGlassSettings(EffectiveWindowGlass(s.appPrefs));
+    if (BindPopupMenuGlass(s, *s.menu, true)) {
+        const bool live = glass.rate != 0 && !ui::MainLiveGlass::IsBatteryStatic(glass.battery);
+        struct PopupBandState {
+            uint16_t prev_mask[ui::WindowGlassThread::kPopupSampleSlots]{};
+            bool has_prev[ui::WindowGlassThread::kPopupSampleSlots]{};
+            bool tracked_flyout = false;
+        };
+        auto pstate = std::make_shared<PopupBandState>();
+        s.menu->SetPopupInkProvider([&s, glass, pstate](
+                size_t slot, const RECT& card_screen, bool dark,
+                ui::FluentMenu::PopupBandInk out_bands[ui::FluentMenu::kPopupInkBands]) -> bool {
+            const size_t clamped_slot = (std::min)(slot, ui::WindowGlassThread::kPopupSampleSlots - 1u);
+            ui::GlassBackdropZoneMetrics m[ui::FluentMenu::kPopupInkBands]{};
+            // 1. Live screen-space 16x16 popup luma from WindowGlassThread (handles both
+            //    inside-window and overhang onto desktop / live 60 Hz video wallpaper).
+            if (s.glassThread.Running() && !s.glassThread.Paused()) {
+                s.glassThread.SetPopupSampleRect(clamped_slot, card_screen);
+                uint32_t pbgra[ui::WindowGlassThread::kPopupGridPixels]{};
+                RECT sampled_rc{};
+                uint64_t gen = 0;
+                if (s.glassThread.CopyPopupLumaGrid(clamped_slot, pbgra, sampled_rc, gen) &&
+                    gen != 0 && EqualRect(&sampled_rc, &card_screen)) {
+                    ui::ComputePopupBandMetrics(
+                        pbgra, static_cast<int>(ui::WindowGlassThread::kPopupGridSide),
+                        dark, glass, m, &pstate->prev_mask[clamped_slot], pstate->has_prev[clamped_slot]);
+                    pstate->has_prev[clamped_slot] = true;
+                    for (size_t b = 0; b < ui::FluentMenu::kPopupInkBands; ++b) {
+                        out_bands[b] = {m[b].valid, m[b].light_ink, m[b].recommended_veil_alpha};
+                    }
+                    return true;
+                }
+            }
+            // 2. Instant 0.00 ms Frame-1 seed from MainRenderer's live 32x32 luma grid
+            //    (overhang clamps to nearest MainWindow edge cell -> zero black-on-dark flash).
+            POINT org{};
+            RECT client{};
+            if (GetClientRect(s.hwnd, &client) && ClientToScreen(s.hwnd, &org)) {
+                const RECT win_screen{org.x, org.y, org.x + client.right, org.y + client.bottom};
+                if (s.renderer.SampleScreenRectBands(win_screen, card_screen, dark, glass, m)) {
+                    uint16_t seed_mask = 0;
+                    for (size_t b = 0; b < ui::FluentMenu::kPopupInkBands; ++b) {
+                        if (m[b].light_ink) seed_mask |= static_cast<uint16_t>(1u << b);
+                        out_bands[b] = {m[b].valid, m[b].light_ink, m[b].recommended_veil_alpha};
+                    }
+                    pstate->prev_mask[clamped_slot] = seed_mask;
+                    pstate->has_prev[clamped_slot] = true;
+                    return true;
+                }
+            }
+            return false;
+        });
+        s.menu->SetMaterialTracking([&s, glass, live, pstate](bool opening) {
             if (!opening) {
                 s.menu->SetMaterialPainter({});
-                s.compositor.TrackFlyoutFrames(false);
+                s.glassThread.SetPopupSampleRect(0u, RECT{});
+                s.glassThread.SetPopupSampleRect(1u, RECT{});
+                pstate->has_prev[0] = pstate->has_prev[1] = false;
+                if (pstate->tracked_flyout) {
+                    pstate->tracked_flyout = false;
+                    s.compositor.TrackFlyoutFrames(false);
+                }
                 return;
             }
+            // When 2-layer WindowGlassThread is active with native WUC live popups, skip
+            // TrackFlyoutFrames(true) and RedrawWindow(RDW_UPDATENOW) (saves 8 MB frameCopy_
+            // and synchronous full-window redraw on every right-click).
+            if (live && s.renderer.ExternalGlassBackdrop()) {
+                pstate->tracked_flyout = false;
+                s.menu->SetMaterialPainter({});
+                return;
+            }
+            pstate->tracked_flyout = true;
             s.compositor.TrackFlyoutFrames(true);
             s.uiDirty = true;
             RedrawWindow(s.hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
@@ -214,15 +292,23 @@ bool EnsureMenu(AppState& s) {
                 auto& material = (*levels)[depth];
                 if (!material) material = std::make_unique<ui::MenuFlyoutGlass>();
                 bool light{};
+                ui::GlassBackdropZoneMetrics bands[ui::FluentMenu::kPopupInkBands]{};
                 if (!material->Draw(dc, s.compositor.GlassSourceDevice(), s.compositor.FrameCopy(),
-                    s.compositor.FrameCopySerial(), origin, popup, card, radius, s.menu->Scale(), dark, glass, light))
+                    s.compositor.FrameCopySerial(), origin, popup, card, radius, s.menu->Scale(), dark, glass, light, 1.0f, bands))
                     return false;
+                ui::FluentMenu::PopupBandInk out_bands[ui::FluentMenu::kPopupInkBands]{};
+                for (size_t b = 0; b < ui::FluentMenu::kPopupInkBands; ++b) {
+                    out_bands[b] = {bands[b].valid, bands[b].light_ink, bands[b].recommended_veil_alpha};
+                }
                 s.menu->SetMaterialInk(light);
+                s.menu->SetMaterialInkBands(out_bands);
                 if (material->NeedsSettle()) s.menu->RequestMaterialRefresh();
                 return true;
             });
         });
     } else {
+        s.menu->SetGlassSurface(false);
+        s.menu->SetPopupInkProvider({});
         s.menu->SetMaterialTracking({});
     }
 #endif
@@ -5428,6 +5514,8 @@ std::vector<ui::SelectionChipAction> ToolbarPinActions(AppState& s) {
             out.push_back(std::move(action));
             continue;
         }
+        // Actions (not switches) can show their name beside the icon (SetToolbarPinNames).
+        action.name = WithoutEllipsis(std::wstring(l10n::Get(def.label)));
         switch (def.command) {
         case app::CmdNewTextFile: case app::CmdNewMarkdownFile: action.enabled = CanCreateHere(tab); break;
         case app::CmdCopyPath: action.enabled = has_selection || !tab->current_path.empty(); break;
@@ -6701,7 +6789,7 @@ D2D1_COLOR_F ResolveAccentColor(const app::AppPrefs& prefs, bool dark) {
     // accent if one was picked, else the pack's (theme_packs.h).
     uint32_t rgb = 0;
     if (const ui::ThemePalette* palette = ui::ActiveThemePalette(); palette && palette->has_accent)
-        return app::ParseAccentRgb(prefs.ui_theme_accent, rgb) ? ui::HexColor(rgb) : palette->accent;
+        return app::ParseAccentRgb(prefs.ui_theme_accent, rgb) ? ui::HexColor(rgb) : ui::ThemePaletteAccent(*palette, dark);
     if (app::ParseAccentRgb(prefs.accent_rgb, rgb))
         return ui::HexColor(rgb);
     return dark || prefs.accent_follow_system ? ui::GetAccentColor() : ui::HexColor(0x527D70);
@@ -7246,6 +7334,11 @@ ui::LayoutPanelState LayoutPanelStateOf(const AppState& s) {
         : preset == app::LayoutPreset::TwoVertical ? 1 : preset == app::LayoutPreset::TwoHorizontal ? 2 : -1;
     st.segments[static_cast<size_t>(G::ExtDock)] = std::clamp(p.ui_extension_dock, 0, 1);
     st.segments[static_cast<size_t>(G::SidebarFull)] = p.ui_sidebar_full ? 1 : 0;
+    st.segments[static_cast<size_t>(G::PanelCards)] = p.ui_panel_cards ? 1 : 0;
+    st.segments[static_cast<size_t>(G::AddressTitle)] = p.ui_address_title ? 1 : 0;
+    // Only an address in the title bar without the tab strip reads as a title.
+    if (!p.ui_address_in_title || p.ui_show_tabs || p.vertical_tabs)
+        st.disabled[static_cast<size_t>(G::AddressTitle)] = 0b11;
     // 命令按钮: the commands not on the command row, actions before switches.
     constexpr size_t kSpareToolsShown = 11;
     for (const bool toggles : {false, true})
@@ -7410,6 +7503,14 @@ void SetLayoutSegment(AppState& s, ui::LayoutPanelSegment segment, int value) {
         if (p.ui_sidebar_full == (value == 1)) return;
         p.ui_sidebar_full = value == 1;
         break;
+    case G::PanelCards:  // takes effect over a wallpaper (MainRenderer::DrawPanelCards)
+        if (p.ui_panel_cards == (value == 1)) return;
+        p.ui_panel_cards = value == 1;
+        break;
+    case G::AddressTitle:  // with the address in the title bar (MainRenderer::AddressTitleStyle)
+        if (p.ui_address_title == (value == 1)) return;
+        p.ui_address_title = value == 1;
+        break;
     case G::Favorites:  // the Ctrl+Shift+B switch (it saves and repaints)
         if (p.favorites_bar == (value == 1)) return;
         ToggleFavoritesBar(s);
@@ -7458,6 +7559,16 @@ void SetDefaultView(AppState& s, int value) {
     ApplyDefaultViewEverywhere(s);
     CommitUiLayout(s, app::SettingsEffect::ListStyle);
 }
+
+namespace {
+// A 界面方案's default_view: "details", "icons" (medium) or "large-icons".
+void SetDefaultViewMode(AppState& s, ui::ViewMode mode) {
+    if (s.appPrefs.folder_views.Default() == mode) return;
+    s.appPrefs.folder_views.ApplyToAll(mode);
+    ApplyDefaultViewEverywhere(s);
+    CommitUiLayout(s, app::SettingsEffect::ListStyle);
+}
+}  // namespace
 
 // A press on a 标题栏按钮 row arms the settings menu drag (app_input follows
 // the pointer, drops, or treats a release without travel as a click).
@@ -7540,6 +7651,8 @@ std::wstring BuildUiProfile(const AppState& s) {
     o += L",\n  \"ui_sidebar\": " + std::to_wstring(p.ui_sidebar_mode);
     o += L",\n  \"ui_sidebar_side\": " + std::to_wstring(p.ui_sidebar_side);
     o += L",\n  \"ui_sidebar_full\": " + b(p.ui_sidebar_full);
+    o += L",\n  \"ui_panel_cards\": " + b(p.ui_panel_cards);
+    o += L",\n  \"ui_address_title\": " + b(p.ui_address_title);
     o += L",\n  \"ui_details_dock\": " + std::to_wstring(p.ui_details_dock);
     o += L",\n  \"ui_extension_dock\": " + std::to_wstring(p.ui_extension_dock);
     o += L",\n  \"ui_sidebar_lite\": " + b(p.ui_sidebar_lite);
@@ -7557,7 +7670,15 @@ std::wstring BuildUiProfile(const AppState& s) {
     o += L",\n  \"ui_status_bar\": " + b(p.ui_status_bar);
     o += L",\n  \"ui_rounded\": " + b(p.ui_radius > 0);
     o += L",\n  \"ui_radius\": " + std::to_wstring(p.ui_radius);
-    o += L",\n  \"default_view\": \"" + std::wstring(p.folder_views.Default() == ui::ViewMode::Details ? L"details" : L"icons") + L"\"";
+    const ui::ViewMode default_view = p.folder_views.Default();
+    o += L",\n  \"default_view\": \"" + std::wstring(default_view == ui::ViewMode::Details ? L"details"
+                                                    : default_view == ui::ViewMode::LargeIcons ? L"large-icons"
+                                                                                               : L"icons") + L"\"";
+    if (const auto group = p.folder_groups.Default()) {
+        static constexpr const wchar_t* kGroupIds[] = {L"none", L"name", L"date", L"type", L"size"};
+        const size_t index = static_cast<size_t>(*group);
+        if (index < std::size(kGroupIds)) o += L",\n  \"default_group\": \"" + std::wstring(kGroupIds[index]) + L"\"";
+    }
     o += L",\n  \"row_height\": " + std::to_wstring(p.row_height);
     o += L",\n  \"list_zebra_rows\": " + b(p.list_zebra_rows);
     o += L",\n  \"list_mtime_other_views\": " + b(p.list_mtime_other_views);
@@ -7565,6 +7686,8 @@ std::wstring BuildUiProfile(const AppState& s) {
     o += L",\n  \"show_file_extensions\": " + b(p.show_file_extensions);
     o += L",\n  \"favorites_bar\": " + b(p.favorites_bar);
     o += L",\n  \"favorites_bar_icon_only\": " + b(p.favorites_bar_icon_only);
+    o += L",\n  \"ui_font_scale\": " + std::to_wstring(p.ui_font_scale);
+    o += L",\n  \"column_view\": " + b(WindowColumnLayout(s));
     if (const wchar_t* panes = UiProfilePanesName(LayoutOf(s))) o += L",\n  \"panes\": \"" + std::wstring(panes) + L"\"";
     o += L",\n  \"toolbar_show_sort\": " + b(p.toolbar_show_sort);
     o += L",\n  \"toolbar_show_filter\": " + b(p.toolbar_show_filter);
@@ -7673,6 +7796,8 @@ bool ReadUiProfileInto(app::AppPrefs& p, uint32_t& sidebar_hidden, const std::ws
     p.ui_sidebar_mode = std::clamp(J::ExtractInt(text, L"ui_sidebar", p.ui_sidebar_mode), 0, 2);
     p.ui_sidebar_side = std::clamp(J::ExtractInt(text, L"ui_sidebar_side", p.ui_sidebar_side), 0, 1);
     p.ui_sidebar_full = J::ExtractBool(text, L"ui_sidebar_full", p.ui_sidebar_full);
+    p.ui_panel_cards = J::ExtractBool(text, L"ui_panel_cards", p.ui_panel_cards);
+    p.ui_address_title = J::ExtractBool(text, L"ui_address_title", p.ui_address_title);
     p.ui_details_dock = std::clamp(J::ExtractInt(text, L"ui_details_dock", p.ui_details_dock), 0, 1);
     p.ui_extension_dock = std::clamp(J::ExtractInt(text, L"ui_extension_dock", p.ui_extension_dock), 0, 1);
     p.ui_sidebar_lite = J::ExtractBool(text, L"ui_sidebar_lite", p.ui_sidebar_lite);
@@ -7718,6 +7843,15 @@ bool ReadUiProfileInto(app::AppPrefs& p, uint32_t& sidebar_hidden, const std::ws
     }
     if (has(L"ui_spacing")) p.ui_spacing = ui::SnapUiMetric(4, J::ExtractInt(text, L"ui_spacing", p.ui_spacing));
     if (has(L"ui_bar_height")) p.ui_bar_height = ui::SnapUiMetric(5, J::ExtractInt(text, L"ui_bar_height", p.ui_bar_height));
+    if (has(L"ui_font_scale")) {
+        // 界面字号's four sizes; anything else snaps to the nearest.
+        static constexpr int kScales[] = {90, 100, 112, 125};
+        const int want = J::ExtractInt(text, L"ui_font_scale", p.ui_font_scale);
+        int best = kScales[0];
+        for (const int v : kScales)
+            if (std::abs(v - want) < std::abs(best - want)) best = v;
+        p.ui_font_scale = best;
+    }
     if (has(L"toolbar_tools")) {
         auto tools = app::NormalizeToolbarTools(J::ExtractStringArray(text, L"toolbar_tools"));
         if (J::ExtractInt(text, L"toolbar_tools_v", 1) < app::kToolbarToolsVersion) tools = app::UpgradeToolbarTools(tools);
@@ -7737,7 +7871,8 @@ constexpr l10n::StringId kUiLayoutKeyNames[] = {l10n::StringId::LayoutRowSidebar
     l10n::StringId::UilCommandDock, l10n::StringId::UilToolbarLabels, l10n::StringId::LayoutTglStatus,
     l10n::StringId::LayoutTglTray, l10n::StringId::LayoutTglSelection, l10n::StringId::LayoutRowDensity, l10n::StringId::UilView,
     l10n::StringId::LayoutTglZebra, l10n::StringId::UilMinimalColumns, l10n::StringId::ListThumbnailBadges,
-    l10n::StringId::UilSizeRadius, l10n::StringId::UilSecTitle, l10n::StringId::UilStatusItems};
+    l10n::StringId::UilSizeRadius, l10n::StringId::UilSecTitle, l10n::StringId::UilStatusItems,
+    l10n::StringId::UilPanelCards, l10n::StringId::UilAddressTitle};
 static_assert(std::size(kUiLayoutKeyNames) == static_cast<size_t>(app::kUiLayoutKeyCount));
 
 // A profile's "panes": the split presets 界面 › 窗格 offers.
@@ -7758,6 +7893,24 @@ std::optional<app::LayoutPreset> UiProfilePanes(const std::wstring& text) {
     for (const auto& [name, preset] : kProfilePanes)
         if (value == name) return preset;
     return std::nullopt;
+}
+
+// A profile's "default_group": none / name / date / type / size; absent (or
+// another value) leaves every folder's grouping alone.
+std::optional<app::GroupBy> UiProfileGroup(const std::wstring& text) {
+    const std::wstring group = pulse::json::ExtractString(text, L"default_group", L"");
+    if (group == L"none") return app::GroupBy::None;
+    if (group == L"name") return app::GroupBy::Name;
+    if (group == L"date") return app::GroupBy::Date;
+    if (group == L"type") return app::GroupBy::Type;
+    if (group == L"size") return app::GroupBy::Size;
+    return std::nullopt;
+}
+
+// A profile's "column_view": this window's folders as columns; absent leaves them alone.
+std::optional<bool> UiProfileColumnView(const std::wstring& text) {
+    if (text.find(L"\"column_view\"") == std::wstring::npos) return std::nullopt;
+    return pulse::json::ExtractBool(text, L"column_view", false);
 }
 
 std::vector<std::wstring> UiProfileChangeNames(const AppState& s, const std::wstring& text) {
@@ -7784,6 +7937,11 @@ std::vector<std::wstring> UiProfileChangeNames(const AppState& s, const std::wst
     name_if(p.favorites_bar != after.favorites_bar || p.favorites_bar_icon_only != after.favorites_bar_icon_only,
             l10n::StringId::FavoritesBar);
     name_if(s.sidebarHiddenMask != mask, l10n::StringId::UilSidebarContent);
+    name_if(p.ui_font_scale != after.ui_font_scale, l10n::StringId::SettingsUiFontSize);
+    const auto columns = UiProfileColumnView(text);
+    name_if(columns && *columns != WindowColumnLayout(s), l10n::StringId::ColumnLayout);
+    const auto group = UiProfileGroup(text);
+    name_if(group && p.folder_groups.Default() != group, l10n::StringId::ToolbarGroup);
     const auto panes = UiProfilePanes(text);
     name_if(panes && *panes != LayoutOf(s), l10n::StringId::LayoutRowPanes);
     return names;
@@ -7797,16 +7955,29 @@ void ApplyUiProfile(AppState& s, const std::wstring& text) {
     namespace J = pulse::json;
     app::AppPrefs& p = s.appPrefs;
     const int old_details_dock = p.ui_details_dock;
+    const int old_font_scale = p.ui_font_scale;
     if (!ReadUiProfileInto(p, s.sidebarHiddenMask, text)) return;
     if (p.ui_details_dock != old_details_dock) s.detailsScroll = 0;  // the column's layout changes under the scroll
     if (!p.favorites_bar)  // as ToggleFavoritesBar: leaving the bar brings 收藏夹 back in the sidebar
         s.sidebarHiddenMask &= ~(1u << static_cast<int>(app::SidebarSectionId::Starred));
     app::ForEachWindowSharingCore(s, [&p](AppState& window) {
-        window.renderer.SetFavoritesBar(p.favorites_bar && !window.renderer.Embedded());
+        window.renderer.SetFavoritesBar(FavoritesBarShown(window));
     });
-    CommitUiLayout(s, app::SettingsEffect::ListStyle | app::SettingsEffect::RowHeight | app::SettingsEffect::LayoutMetrics);
+    app::SettingsEffect effects = app::SettingsEffect::ListStyle | app::SettingsEffect::RowHeight |
+                                  app::SettingsEffect::LayoutMetrics;
+    if (p.ui_font_scale != old_font_scale) effects = effects | app::SettingsEffect::UiFontSize;
+    CommitUiLayout(s, effects);
     const std::wstring view = J::ExtractString(text, L"default_view", L"");
     if (view == L"details" || view == L"icons") SetDefaultView(s, view == L"details" ? 0 : 1);
+    else if (view == L"large-icons") SetDefaultViewMode(s, ui::ViewMode::LargeIcons);
+    if (const auto group = UiProfileGroup(text)) {
+        // As 分组 › 应用到所有文件夹 (ApplyGroupToAll): ApplyToAll also drops the
+        // entry SetGroupBy writes, so this folder follows the default later.
+        SetGroupBy(s, static_cast<int>(*group));
+        s.appPrefs.folder_groups.ApplyToAll(*group);
+        s.appPrefs.Save();
+    }
+    if (const auto columns = UiProfileColumnView(text)) SetWindowColumnLayout(s, *columns);
     // "panes": this window's split, as 界面 › 窗格 sets it; absent leaves the panes alone.
     if (const auto preset = UiProfilePanes(text); preset && LayoutOf(s) != *preset) {
         ApplyLayoutPreset(s, *preset);
@@ -7857,6 +8028,14 @@ void HandleUiLayoutSetting(AppState& s, int index) {
     }
     if (index == 48 || index == 49) {                            // 侧边栏通顶: 关 / 开 (as 编辑布局's row)
         SetLayoutSegment(s, ui::LayoutPanelSegment::SidebarFull, index - 48);
+        return;
+    }
+    if (index == 50 || index == 51) {                            // 面板做成卡片: 关 / 开 (as 编辑布局's row)
+        SetLayoutSegment(s, ui::LayoutPanelSegment::PanelCards, index - 50);
+        return;
+    }
+    if (index == 52 || index == 53) {                            // 标题式地址栏: 关 / 开 (as 编辑布局's row)
+        SetLayoutSegment(s, ui::LayoutPanelSegment::AddressTitle, index - 52);
         return;
     }
     if (index == 40 || index == 41) {                            // 侧边栏位置: 左侧 / 右侧
@@ -7944,6 +8123,9 @@ void FillUiLayoutSettingsVm(const AppState& s, ui::WindowViewModel& vm) {
     vm.settings_uil_seg[3] = app::DensityOfRowHeight(p.row_height);  // 行距 is the list row alone here
     vm.settings_uil_cmd_dock = std::clamp(p.ui_command_dock, 0, 1);
     vm.settings_uil_full = p.ui_sidebar_full ? 1 : 0;
+    vm.settings_uil_cards = p.ui_panel_cards ? 1 : 0;
+    vm.settings_uil_addr_title = p.ui_address_title ? 1 : 0;
+    vm.settings_uil_addr_title_on = p.ui_address_in_title && !p.ui_show_tabs && !p.vertical_tabs;
     vm.settings_uil_sidebar_w = p.sidebar_width;
     vm.settings_uil_search_w = p.ui_search_width;
     vm.settings_uil_seg[4] = p.folder_views.Default() == ui::ViewMode::Details ? 0 : 1;
@@ -8012,6 +8194,7 @@ void ToggleLayoutPanel(AppState& s, const POINT* anchor) {
     cb.on_save_layout = [&s] { SaveCurrentLayout(s); };
     cb.on_toggle = [&s](ui::LayoutPanelToggle t) { FlipLayoutToggle(s, t); };
     cb.on_segment = [&s](ui::LayoutPanelSegment g, int v) { SetLayoutSegment(s, g, v); };
+    cb.on_restore = [&s](ui::LayoutPart part) { RestoreLayoutPart(s, part); };  // 隐藏的区块: 标签页 / 状态栏
     cb.on_more_settings = [&s] { OpenSettingsTab(s, ui::kSettingsPageUiLayout); };
     cb.on_closed = [hwnd = s.hwnd] { if (IsWindow(hwnd)) InvalidateRect(hwnd, nullptr, FALSE); };
     cb.on_edit = [&s] { if (!s.layoutSheet || !s.layoutSheet->IsOpen()) ToggleLayoutSheet(s); };
@@ -8122,8 +8305,8 @@ void ShowLayoutSidebarSection(AppState& s, int section) {
 
 void ToggleStatusItem(AppState& s, int item) {
     if (item < 0 || static_cast<size_t>(item) >= app::kStatusItemIds.size()) return;
-    s.appPrefs.ui_status_items =
-        app::FormatStatusItems(app::StatusItemsHiddenMask(s.appPrefs.ui_status_items) ^ (1u << item));
+    s.appPrefs.ui_status_items = app::WithStatusItemsHidden(
+        s.appPrefs.ui_status_items, app::StatusItemsHiddenMask(s.appPrefs.ui_status_items) ^ (1u << item));
     CommitUiLayout(s, app::SettingsEffect::None);
     app::ForEachWindowSharingCore(s, [](AppState& window) { InvalidateRect(window.hwnd, nullptr, FALSE); });
 }

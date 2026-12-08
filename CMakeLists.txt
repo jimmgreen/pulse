@@ -463,6 +463,17 @@ add_executable(pulse_file_picker_view_test src/bench/file_picker_view_test.cpp
     src/ui/window_helpers.cpp)
 target_link_libraries(pulse_file_picker_view_test PRIVATE d3d11 d2d1 dwrite dxgi dcomp
     dwmapi shcore ole32 windowscodecs comctl32 uxtheme shell32 shlwapi uuid pulse_localization)
+target_include_directories(pulse_file_picker_view_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/extensions/desktop")
+set_property(SOURCE
+    src/ui/window_helpers.cpp
+    src/ui/folder_picker_view.cpp
+    src/ui/folder_picker_dialog.cpp
+    src/ui/picker_window_glass.cpp
+    src/ui/ui_sidebar.cpp
+    src/ui/ui_pane_list.cpp
+    src/ui/ui_address_search.cpp
+    src/bench/file_picker_view_test.cpp
+    APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/extensions/desktop")
 target_link_options(pulse_file_picker_view_test PRIVATE /MANIFEST:NO)
 pulse_enable_lumatext(pulse_file_picker_view_test)
 # Picker archive selection reuses the isolated 7-Zip worker protocol, never the decoder in process.
@@ -719,10 +730,22 @@ if(PULSE_APP_SOURCES)
     target_compile_definitions(pulse_window_refracted_underlay_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_include_directories(pulse_window_refracted_underlay_test PRIVATE "${PULSE_GLASS_DIR}")
     target_link_libraries(pulse_window_refracted_underlay_test PRIVATE pulse_liquid_glass d3d11 user32)
-    set_property(SOURCE src/ui/ui_renderer.cpp src/ui/ui_settings_layout.cpp src/app/app_commands.cpp src/app/dialog_glass_owner.cpp APPEND PROPERTY COMPILE_DEFINITIONS
-        "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,pulse>:PULSE_WINDOW_GLASS=1>")
+    add_executable(pulse_window_glass_property_test EXCLUDE_FROM_ALL
+        src/bench/window_glass_property_test.cpp
+        src/ui/window_live_glass.cpp
+        src/ui/window_underlay_source.cpp
+        src/ui/window_glass_thread.cpp)
+    target_compile_features(pulse_window_glass_property_test PRIVATE cxx_std_20)
+    target_compile_options(pulse_window_glass_property_test PRIVATE /W4 /permissive- /utf-8)
+    target_compile_definitions(pulse_window_glass_property_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE PULSE_WINDOW_GLASS=1)
+    target_include_directories(pulse_window_glass_property_test PRIVATE "${PULSE_GLASS_DIR}")
+    target_link_libraries(pulse_window_glass_property_test PRIVATE pulse_liquid_glass d3d11 dxgi dxguid dcomp dwmapi user32 gdi32 ole32 windowscodecs runtimeobject windowsapp)
+    # The whole pulse target, not a list of its sources: AppState (app_state.h) carries the window
+    # glass thread under this define, so every translation unit that includes it must agree on its
+    # layout, and app_main.cpp drives that thread. Other targets compiling these sources stay without.
+    target_compile_definitions(pulse PRIVATE PULSE_WINDOW_GLASS=1)
     target_link_libraries(pulse PRIVATE pulse_liquid_glass dxguid runtimeobject dwmapi)
-    set_property(SOURCE src/ui/ui_renderer.cpp src/app/app_commands.cpp src/app/dialog_glass_owner.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${PULSE_GLASS_DIR}")
+    set_property(SOURCE src/ui/ui_renderer.cpp src/ui/window_glass_thread.cpp src/app/app_commands.cpp src/app/dialog_glass_owner.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${PULSE_GLASS_DIR}")
     target_sources(pulse PRIVATE extensions/7zip/text.cpp)
     target_link_libraries(pulse PRIVATE pulse_picker_archive_client)
     # The assistant's answers are Markdown, parsed by the same md4c as Quick Look.
@@ -980,6 +1003,12 @@ add_executable(pulse_rename_ops_test src/bench/rename_ops_test.cpp
     src/ops/ops_manager.cpp src/ops/external_tasks.cpp src/ops/file_lock_owner.cpp src/ipc/shell_client.cpp)
 target_link_libraries(pulse_rename_ops_test PRIVATE ole32 shell32 uuid bcrypt advapi32 pulse_localization pulse_fs_watch)
 
+add_executable(pulse_rename_error_property_test src/bench/rename_error_property_test.cpp
+    src/bench/localization_test.rc
+    src/ops/duplicate_cleanup_guard.cpp
+    src/ops/ops_manager.cpp src/ops/external_tasks.cpp src/ops/file_lock_owner.cpp src/ipc/shell_client.cpp)
+target_link_libraries(pulse_rename_error_property_test PRIVATE ole32 shell32 uuid bcrypt advapi32 rstrtmgr pulse_localization pulse_fs_watch)
+
 add_executable(pulse_create_rename_intent_test src/bench/create_rename_intent_test.cpp
     src/app/create_rename_intent.cpp src/ops/duplicate_cleanup_guard.cpp
     src/ops/ops_manager.cpp src/ops/external_tasks.cpp src/ops/file_lock_owner.cpp src/ipc/shell_client.cpp)
@@ -1055,7 +1084,7 @@ add_dependencies(pulse_start_pin_bridge_test pulse_shell)
 
 add_executable(pulse_preview WIN32 src/preview_host/main.cpp src/preview_host/video_codec.cpp
     src/preview_host/media_pack.cpp src/preview_host/image_pack.cpp
-    src/preview_host/raw_pack.cpp src/common/ffmpeg_tool.cpp
+    src/preview_host/raw_pack.cpp src/preview_host/raw_preview.cpp src/common/ffmpeg_tool.cpp
     src/preview_host/folder_thumbnail.cpp
     src/preview_host/svg_raster.cpp src/preview_host/metafile_raster.cpp
     src/preview_host/pdf_raster.cpp src/preview_host/dwg_thumb.cpp
@@ -1072,7 +1101,9 @@ add_executable(pulse_preview WIN32 src/preview_host/main.cpp src/preview_host/vi
     src/preview_host/tree_document.cpp src/preview_host/notebook_document.cpp
     src/preview_host/doc_payload.cpp src/preview_host/docx_document.cpp src/preview_host/epub_document.cpp
     src/preview_host/sqlite_document.cpp src/preview_host/email_document.cpp
-    src/preview_host/image_frames.cpp src/preview_host/archive_member.cpp)
+    src/preview_host/image_frames.cpp src/preview_host/archive_member.cpp
+    src/preview_host/gif_decoder.cpp src/preview_host/legacy_word_document.cpp
+    src/preview_host/presentation_document.cpp)
 set_target_properties(pulse_preview PROPERTIES OUTPUT_NAME "Pulse.Preview")
 # md4c (MIT, third_party/md4c) parses Markdown for Quick Look, on UTF-16 text.
 target_compile_definitions(pulse_preview PRIVATE MD4C_USE_UTF16)
@@ -1127,6 +1158,14 @@ add_dependencies(pulse_raw_pack_test pulse_preview)
 add_executable(pulse_raw_pack_host_test src/bench/raw_pack_host_test.cpp)
 target_link_libraries(pulse_raw_pack_host_test PRIVATE user32)
 add_dependencies(pulse_raw_pack_host_test pulse_preview)
+
+add_executable(pulse_raw_preview_property_test src/bench/raw_preview_property_test.cpp
+    src/preview_host/raw_preview.cpp src/preview_host/raw_pack.cpp src/preview_host/image_pack.cpp
+    src/preview_host/jpeg_embedded_preview.cpp src/preview_host/preview_properties.cpp
+    src/preview_host/preview_file_utils.cpp src/preview_host/media_pack.cpp
+    src/preview_host/video_codec.cpp src/common/ffmpeg_tool.cpp)
+target_link_libraries(pulse_raw_preview_property_test PRIVATE pulse_runtime_log ole32 propsys shell32 shlwapi advapi32 uuid windowscodecs user32)
+add_dependencies(pulse_raw_preview_property_test pulse_preview)
 
 add_executable(pulse_preview_regression_test src/bench/preview_regression_test.cpp
     src/preview_host/doc_payload.cpp src/preview_host/archive_listing.cpp src/preview_host/udf_listing.cpp)
@@ -1816,6 +1855,9 @@ add_executable(pulse_preview_resource_probe src/bench/preview_resource_probe.cpp
 target_link_libraries(pulse_preview_resource_probe PRIVATE psapi)
 add_executable(pulse_pdf_budget_test src/bench/pdf_budget_test.cpp src/preview_host/pdf_raster.cpp)
 target_link_libraries(pulse_pdf_budget_test PRIVATE psapi)
+add_executable(pulse_preview_perf_property_test src/bench/preview_perf_property_test.cpp src/preview_host/pdf_raster.cpp)
+target_link_libraries(pulse_preview_perf_property_test PRIVATE psapi ole32 gdi32 shlwapi advapi32)
+add_dependencies(pulse_preview_perf_property_test pulse_preview)
 target_link_libraries(pulse_runtime_log_test PRIVATE pulse_crash_reporter)
 add_executable(pulse_diagnostics_export_test src/bench/diagnostics_export_test.cpp)
 target_link_libraries(pulse_diagnostics_export_test PRIVATE pulse_crash_reporter)
@@ -1917,7 +1959,10 @@ add_executable(pulse_archive_integrity_test src/bench/archive_integrity_test.cpp
 add_dependencies(pulse_archive_integrity_test pulse_preview)
 add_executable(pulse_document_completeness_test src/bench/document_completeness_test.cpp
     src/preview_host/table_document.cpp src/preview_host/epub_document.cpp
-    src/preview_host/docx_document.cpp src/preview_host/doc_payload.cpp src/preview_host/zip_entry.cpp)
+    src/preview_host/docx_document.cpp src/preview_host/legacy_word_document.cpp
+    src/preview_host/office_doc_model.cpp src/preview_host/office_model.cpp
+    src/preview_host/doc_payload.cpp src/preview_host/zip_entry.cpp)
+target_link_libraries(pulse_document_completeness_test PRIVATE ole32 shell32 shlwapi uuid)
 add_dependencies(pulse_document_completeness_test pulse_preview)
 add_executable(pulse_preview_command_test src/bench/preview_command_test.cpp src/bench/preview_integrity_strings.rc)
 add_executable(pulse_selection_input_test src/bench/selection_input_test.cpp)
@@ -1979,7 +2024,8 @@ target_link_libraries(pulse_image_preview_integrity_test PRIVATE ole32 windowsco
 add_dependencies(pulse_image_preview_integrity_test pulse_preview)
 add_executable(pulse_preview_integrity_ui_test src/bench/preview_integrity_ui_test.cpp
     src/bench/preview_integrity_strings.rc
-    src/ui/archive_preview.cpp src/ui/view_layout.cpp src/ui/table_view.cpp src/ui/typography.cpp src/ui/ui_compositor.cpp)
+    src/ui/archive_preview.cpp src/ui/view_layout.cpp src/ui/table_view.cpp src/ui/typography.cpp src/ui/ui_compositor.cpp
+    src/ui/fluent_components.cpp src/ui/tab_shape.cpp src/ui/window_helpers.cpp)
 target_link_libraries(pulse_preview_integrity_ui_test PRIVATE dwrite d2d1 d3d11 dxgi dcomp dwmapi shcore
     windowscodecs ole32 shell32 shlwapi user32 gdi32 comctl32 pulse_localization)
 pulse_enable_lumatext(pulse_preview_integrity_ui_test)
@@ -2017,7 +2063,7 @@ add_executable(pulse_preview_format_audit_test src/bench/preview_format_audit_te
     src/preview_host/archive_listing.cpp src/preview_host/udf_listing.cpp
     src/preview_host/zip_entry.cpp src/preview_host/markdown_document.cpp
     src/preview_host/doc_payload.cpp src/preview_host/office_model.cpp
-    src/preview_host/gif_frames.cpp src/preview_host/preview_file_utils.cpp third_party/md4c/md4c.c)
+    src/preview_host/preview_file_utils.cpp third_party/md4c/md4c.c)
 target_compile_definitions(pulse_preview_format_audit_test PRIVATE MD4C_USE_UTF16)
 target_link_libraries(pulse_preview_format_audit_test PRIVATE ole32 windowscodecs uuid shell32 shlwapi advapi32)
 # Keep every target that compiles the built-in ZIP listing on the same backend.
@@ -2029,10 +2075,9 @@ if(TARGET pulse_archive)
         add_dependencies(${_zip_preview_target} pulse_native_cargo)
     endforeach()
 endif()
-target_sources(pulse_preview PRIVATE src/preview_host/gif_frames.cpp)
 
 add_executable(pulse_preview_pipeline_audit_test src/bench/preview_pipeline_audit_test.cpp
-    src/preview_host/gif_frames.cpp src/preview_host/folder_listing.cpp src/preview_host/preview_file_utils.cpp)
+    src/preview_host/gif_decoder.cpp src/preview_host/folder_listing.cpp src/preview_host/preview_file_utils.cpp)
 target_link_libraries(pulse_preview_pipeline_audit_test PRIVATE ole32 windowscodecs uuid shlwapi)
 add_executable(pulse_tray_metadata_audit_test src/bench/tray_metadata_audit_test.cpp src/app/tray_compare_metadata.cpp)
 add_executable(pulse_paste_source_test src/bench/paste_source_test.cpp src/app/paste_source.cpp)
@@ -2092,7 +2137,8 @@ add_executable(pulse_audit_preview_test src/bench/audit_preview_test.cpp
     src/bench/thumbnail_cache_test.cpp src/ui/thumbnail_cache.cpp
     src/preview_host/preview_properties.cpp src/preview_host/preview_file_utils.cpp
     src/preview_host/video_codec.cpp src/preview_host/media_pack.cpp
-    src/preview_host/image_pack.cpp src/preview_host/raw_pack.cpp src/common/ffmpeg_tool.cpp)
+    src/preview_host/image_pack.cpp src/preview_host/raw_pack.cpp src/preview_host/raw_preview.cpp
+    src/preview_host/jpeg_embedded_preview.cpp src/common/ffmpeg_tool.cpp)
 target_link_libraries(pulse_audit_preview_test PRIVATE pulse_runtime_log ole32 propsys shell32 shlwapi advapi32 uuid
     gdi32 d3d11 d2d1 dxgi)
 
@@ -2466,7 +2512,6 @@ add_executable(pulse_zip_eocd_test src/bench/zip_eocd_test.cpp src/preview_host/
 target_link_libraries(pulse_zip_eocd_test PRIVATE ole32 shell32 shlwapi)
 
 # M15: bounded GIF composition and same-connection preview mapping ACK regression.
-target_sources(pulse_preview PRIVATE src/preview_host/gif_decoder.cpp)
 add_executable(pulse_gif_decode_test src/bench/gif_decode_test.cpp src/preview_host/gif_decoder.cpp)
 target_link_libraries(pulse_gif_decode_test PRIVATE ole32 windowscodecs uuid)
 add_executable(pulse_gif_switch_memory_test src/bench/gif_switch_memory_test.cpp)
@@ -2595,9 +2640,6 @@ foreach(unified_target IN LISTS unified_targets)
     get_target_property(unified_sources ${unified_target} SOURCES)
     if("${unified_sources}" MATCHES "markdown_view[.]cpp" AND NOT "${unified_sources}" MATCHES "markdown_image_metadata[.]cpp")
         target_sources(${unified_target} PRIVATE src/ui/markdown_image_metadata.cpp)
-    endif()
-    if("${unified_sources}" MATCHES "preview_decoders[.]cpp" AND NOT "${unified_sources}" MATCHES "gif_decoder[.]cpp")
-        target_sources(${unified_target} PRIVATE src/preview_host/gif_decoder.cpp)
     endif()
 endforeach()
 
@@ -3335,6 +3377,22 @@ target_link_options(pulse_extension_tree_test PRIVATE /MANIFEST:NO)
 pulse_enable_lumatext(pulse_extension_tree_test)
 target_compile_options(pulse_extension_tree_test PRIVATE /W4 /permissive- /utf-8)
 
+add_executable(pulse_ext_settings_glass_test EXCLUDE_FROM_ALL
+    src/bench/ext_settings_glass_test.cpp src/bench/child_edit_test.rc
+    ${PULSE_EXTENSION_PANEL_RENDER_SOURCES}
+    src/ui/ui_settings_layout.cpp src/ui/preview_format_catalog.cpp src/app/builtin_menu_items.cpp
+    src/app/extensions/ui_tree.cpp src/common/json_value.cpp)
+target_compile_features(pulse_ext_settings_glass_test PRIVATE cxx_std_20)
+target_compile_definitions(pulse_ext_settings_glass_test PRIVATE
+    NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE PULSE_WINDOW_GLASS=1)
+target_include_directories(pulse_ext_settings_glass_test PRIVATE "${PULSE_GLASS_DIR}")
+target_link_libraries(pulse_ext_settings_glass_test PRIVATE
+    d3d11 d2d1 dwrite dxgi dcomp dwmapi shcore ole32 windowscodecs comctl32
+    uxtheme oleacc oleaut32 imm32 shell32 advapi32 pulse_localization)
+target_link_options(pulse_ext_settings_glass_test PRIVATE /MANIFEST:NO /OPT:REF)
+pulse_enable_lumatext(pulse_ext_settings_glass_test)
+target_compile_options(pulse_ext_settings_glass_test PRIVATE /W4 /permissive- /utf-8 /Gy)
+
 add_executable(pulse_extension_control_identity_test
     src/bench/extension_control_identity_test.cpp src/bench/child_edit_test.rc
     ${PULSE_EXTENSION_PANEL_RENDER_SOURCES} src/app/extensions/ui_tree.cpp src/common/json_value.cpp)
@@ -3801,14 +3859,19 @@ target_link_libraries(pulse_xls_native_view_test PRIVATE dwrite d2d1 d3d11 dxgi 
 pulse_enable_lumatext(pulse_xls_native_view_test)
 
 # Native Office content reading in the isolated preview worker.
-target_sources(pulse_preview PRIVATE src/preview_host/legacy_word_document.cpp
-    src/preview_host/presentation_document.cpp)
 
 add_executable(pulse_legacy_word_document_test EXCLUDE_FROM_ALL src/bench/legacy_word_document_test.cpp
     src/preview_host/legacy_word_document.cpp src/preview_host/office_doc_model.cpp
     src/preview_host/office_model.cpp src/preview_host/docx_document.cpp
     src/preview_host/doc_payload.cpp src/preview_host/zip_entry.cpp)
 target_link_libraries(pulse_legacy_word_document_test PRIVATE ole32 shell32 shlwapi uuid)
+
+add_executable(pulse_word_preview_property_test EXCLUDE_FROM_ALL src/bench/word_preview_property_test.cpp
+    src/preview_host/legacy_word_document.cpp
+    src/preview_host/office_doc_model.cpp src/preview_host/office_model.cpp
+    src/preview_host/docx_document.cpp src/preview_host/doc_payload.cpp
+    src/preview_host/zip_entry.cpp)
+target_link_libraries(pulse_word_preview_property_test PRIVATE ole32 shell32 shlwapi uuid)
 
 get_target_property(office_native_view_sources pulse_preview_interaction_test SOURCES)
 list(REMOVE_ITEM office_native_view_sources src/bench/preview_interaction_test.cpp)
@@ -3885,7 +3948,7 @@ foreach(pulse_package_target IN ITEMS
         pulse_dialog_launcher pulse_file_dialog_ui_proof_runtime pulse_picker_ui_proof
         pulse_file_dialog_auto_entry_runtime pulse_dialog_auto pulse_dialog_auto_control
         pulse_dialog_admin_auto pulse_dialog_stub pulse_dialog_core pulse_dialog_broker
-        pulse_dialog_inject32 pulse_dialog_overlay pulse_dialog_pack pulse_setup pulse_launcher)
+        pulse_dialog_inject32 pulse_dialog_overlay pulse_dialog_pack pulse_setup pulse_launcher pulse_user_maintenance)
     if(TARGET ${pulse_package_target})
         add_dependencies(pulse_package ${pulse_package_target})
     endif()
@@ -4015,8 +4078,6 @@ get_target_property(_picker_archive_loader_libraries pulse_file_picker_model_tes
 add_executable(pulse_picker_archive_loader_test EXCLUDE_FROM_ALL src/bench/picker_archive_loader_test.cpp ${_picker_archive_loader_sources})
 target_link_libraries(pulse_picker_archive_loader_test PRIVATE ${_picker_archive_loader_libraries})
 
-include(cmake/RenameOverlayTests.cmake OPTIONAL)
-
 # Save follow-up observes real writes after picker result delivery.
 add_library(pulse_picker_save_watch STATIC EXCLUDE_FROM_ALL src/common/picker_save_watch.cpp)
 target_include_directories(pulse_picker_save_watch PUBLIC src)
@@ -4029,6 +4090,10 @@ foreach(_save_watch_target IN LISTS _save_watch_targets)
         target_link_libraries(${_save_watch_target} PRIVATE pulse_picker_save_watch)
     endif()
 endforeach()
+
+# After pulse's last link library: the rename overlay test copies pulse's list.
+include(cmake/RenameOverlayTests.cmake OPTIONAL)
+
 add_executable(pulse_picker_save_watch_test EXCLUDE_FROM_ALL src/bench/picker_save_watch_test.cpp)
 target_link_libraries(pulse_picker_save_watch_test PRIVATE pulse_picker_save_watch)
 get_target_property(_picker_saved_toast_sources pulse_file_picker_view_test SOURCES)
@@ -4062,6 +4127,19 @@ add_executable(pulse_picker_details_tree_test EXCLUDE_FROM_ALL
     src/bench/picker_details_tree_test.cpp src/ui/folder_picker_model.cpp)
 
 include(cmake/CalcSearchTests.cmake)
+
+# Any target compiling zip_entry.cpp links pulse_archive so OOXML/ODF/EPUB/ZIP
+# member reading works on every Windows version without archiveint.dll.
+if(TARGET pulse_archive)
+    get_property(_all_zip_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(_zip_target IN LISTS _all_zip_targets)
+        get_target_property(_zip_srcs ${_zip_target} SOURCES)
+        if("${_zip_srcs}" MATCHES "zip_entry\\.cpp")
+            target_link_libraries(${_zip_target} PRIVATE pulse_archive)
+            add_dependencies(${_zip_target} pulse_native_cargo)
+        endif()
+    endforeach()
+endif()
 
 # pulse_dup_scan_bench <folder>: the duplicate finder's compare with the
 # byte-by-byte C++ engine and the Rust BLAKE3 one; checks both find the same.

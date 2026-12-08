@@ -6867,6 +6867,7 @@ enum class StringId : UINT {
     FolderCoverSetDone = IDS_FOLDER_COVER_SET_DONE,
     FolderCoverClear = IDS_FOLDER_COVER_CLEAR,
     FolderCoverClearDone = IDS_FOLDER_COVER_CLEAR_DONE,
+    AiWorkflowEmpty = IDS_AI_WORKFLOW_EMPTY,
     EffectLiquidGlass = IDS_EFFECT_LIQUID_GLASS,
     GlassStyle = IDS_GLASS_STYLE,
     GlassStyleDesc = IDS_GLASS_STYLE_DESC,
@@ -6910,6 +6911,8 @@ enum class StringId : UINT {
     StartupDialogsInstalling = IDS_STARTUP_DIALOGS_INSTALLING,
     StartupDialogsRemoving = IDS_STARTUP_DIALOGS_REMOVING,
     GlassRateAuto = IDS_GLASS_RATE_AUTO,
+    StoreFeatured = IDS_STORE_FEATURED,
+    StoreShowcaseCaption = IDS_STORE_SHOWCASE_CAPTION,
     DockPowerSlotTip = IDS_DOCK_POWER_SLOT_TIP,
     DockPowerTitle = IDS_DOCK_POWER_TITLE,
     DockPowerLock = IDS_DOCK_POWER_LOCK,
@@ -6933,6 +6936,7 @@ enum class StringId : UINT {
     StageFullscreenOff = IDS_STAGE_FULLSCREEN_OFF,
     StageCardFullscreen = IDS_STAGE_CARD_FULLSCREEN,
     StageCardWindows = IDS_STAGE_CARD_WINDOWS,
+    PreviewDocEncrypted = IDS_PREVIEW_DOC_ENCRYPTED,
     StageMenuShow = IDS_STAGE_MENU_SHOW,
     StageMenuJoin = IDS_STAGE_MENU_JOIN,
     StageMenuShiftClick = IDS_STAGE_MENU_SHIFT_CLICK,
@@ -6950,6 +6954,13 @@ enum class StringId : UINT {
     StageStripApps = IDS_STAGE_STRIP_APPS,
     StageMenuLock = IDS_STAGE_MENU_LOCK,
     StageMenuSplit = IDS_STAGE_MENU_SPLIT,
+    DeviceOrDriverRefusedOperation = IDS_DEVICE_OR_DRIVER_REFUSED_OPERATION,
+    RenameItemChangedExternally = IDS_RENAME_ITEM_CHANGED_EXTERNALLY,
+    RenameFailedGeneric = IDS_RENAME_FAILED_GENERIC,
+    UilPanelCards = IDS_UIL_PANEL_CARDS,
+    UilPanelCardsDesc = IDS_UIL_PANEL_CARDS_DESC,
+    UilAddressTitle = IDS_UIL_ADDRESS_TITLE,
+    UilAddressTitleDesc = IDS_UIL_ADDRESS_TITLE_DESC,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

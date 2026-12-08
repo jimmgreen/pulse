@@ -29,5 +29,10 @@ bool HandleColumnStripWheel(AppState& s, const ui::WindowViewModel& vm,
 // Left/Right in the column view: go to the parent / enter the selected folder.
 bool HandleColumnArrowKey(AppState& s, bool right);
 void ToggleColumnLayout(AppState& s, int pane_index);
+// A layout profile's column_view: every pane of this window on (or off) at
+// once; new tabs follow the tab they are opened from. Returns true on change.
+bool SetWindowColumnLayout(AppState& s, bool on);
+// Whether the focused pane's folder shows as columns (what a profile exports).
+bool WindowColumnLayout(const AppState& s);
 
 } // namespace pulse

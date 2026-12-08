@@ -7,6 +7,15 @@
 namespace pulse { struct AppState; namespace ui { struct WindowViewModel; } }
 namespace pulse::extensions::native {
 void SyncSettingsPagesHost(AppState& owner, const ui::WindowViewModel& vm);
+// Pushes the freshly rendered/captured EmbeddedSurface to only the currently visible
+// native settings panel(s) in the same frame (no Mount, no parked tabs).
+void SyncActiveSettingsSurface(AppState& owner);
+// True while a native extension settings page is visible on `owner` (not hiding/parked).
+bool NativeSettingsPageVisible(HWND owner);
+// True while the visible native extension settings page's tree is actively smooth-scrolling.
+bool NativeSettingsPageScrolling(HWND owner);
+// The owner presented a frame: views of a page it left move out now, over the frame that replaces them.
+void SettingsPagesFramePresented(HWND owner);
 void CloseSettingsPagesHost(HWND owner);
 // The store's 设置 button: show this runtime package's page the next time the
 // plugin settings page is synced (ignored if the package has no page).

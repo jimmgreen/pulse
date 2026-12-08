@@ -181,6 +181,38 @@ int main(int argc, char** argv) {
         CloseHandle(gate);
     }
     Check(app::raw_listing_batches_created == 2, "shared batch allocated only when second compatible presentation queues");
+    {
+        // Priority I/O (used by extension settings_get/set) must run ahead of queued navigation
+        // and bulk I/O tasks so cold-start activity cannot starve extension settings loads.
+        HANDLE gate = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        HANDLE priority_done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        std::atomic<unsigned> parked{0};
+        std::atomic<int> bulk_ran{0};
+        std::atomic<bool> priority_ran_before_bulk{false};
+        app::WorkerPool worker;
+        worker.Start([](app::WorkResult) {});
+        const unsigned count = std::min(4u, std::max(2u, std::thread::hardware_concurrency()));
+        for (unsigned i = 0; i < count; ++i) worker.EnqueueIo([&] { ++parked; WaitForSingleObject(gate, 5000); });
+        const auto deadline = GetTickCount64() + 2000;
+        while (parked < count && GetTickCount64() < deadline) Sleep(1);
+        Check(parked == count, "all workers parked before priority I/O ordering check");
+        for (int i = 0; i < 8; ++i) {
+            worker.EnqueueIo([&] {
+                Sleep(15);
+                ++bulk_ran;
+            });
+        }
+        const bool queued = worker.EnqueuePriorityIo([&] {
+            priority_ran_before_bulk.store(bulk_ran.load() == 0);
+            SetEvent(priority_done);
+        });
+        SetEvent(gate);
+        Check(queued && WaitForSingleObject(priority_done, 2000) == WAIT_OBJECT_0 && priority_ran_before_bulk.load(),
+              "EnqueuePriorityIo preempts queued bulk I/O tasks");
+        worker.Stop();
+        CloseHandle(gate);
+        CloseHandle(priority_done);
+    }
     CloseHandle(blocked); CloseHandle(release_io); CloseHandle(delivered);
     return failures ? 1 : 0;
 }

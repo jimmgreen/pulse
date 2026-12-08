@@ -10,6 +10,7 @@
 #include <windows.h>
 #include "../ui_tree.h"
 #include "../../../ui/extension_dock_types.h"
+#include "../../../ui/embedded_surface.h"
 #include <optional>
 namespace pulse::extensions::native {
 class DiagnosticsSink;
@@ -78,8 +79,15 @@ class UiAdapter {
     static bool ActivateDockTab(HWND owner, size_t index);
     static bool CloseDockTab(HWND owner, size_t index);
     bool Embed();
-    bool ShowEmbedded(RECT bounds, bool dark, D2D1_COLOR_F accent, float scale, D2D1_COLOR_F wash = {0, 0, 0, 0});
+    bool ShowEmbedded(RECT bounds, bool dark, D2D1_COLOR_F accent, float scale, const ui::EmbeddedSurface& surface = {});
     void HideEmbedded();
+    // Parked: shown outside the owner and drawn (ExtensionPanel::MountDocked), so ShowEmbedded
+    // only moves it in. Returns whether it can move in without a black frame.
+    bool MountEmbedded(RECT bounds, bool dark, D2D1_COLOR_F accent, float scale, const ui::EmbeddedSurface& surface);
+    // Updates only the embedded surface on an already-open docked panel (no resize/MountDocked).
+    void SetEmbeddedSurface(const ui::EmbeddedSurface& surface);
+    bool IsEmbeddedScrolling() const noexcept;
+    void ParkEmbedded();
     bool HasPanel(uint64_t id) const;
     // Embedded page, host side: read a state, commit one as the user would, or
     // click a node (its click subscribers run). False when no page is open.

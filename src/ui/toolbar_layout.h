@@ -30,6 +30,9 @@ struct ToolbarPinOptions {
     uint64_t separators = 0;    // bit i: the user's separator before pin i (app::ToolbarSeparatorMask)
     std::array<int, 3> view_order{0, 1, 2}; // sort, filter, group identities
     uint64_t hidden = 0;        // saved slots that must not occupy space or take a hit
+    // Labelled pins (命令栏在底部 with 按钮文字): a pin's icon + name width, 0 = icon only.
+    // Used only when every shown pin fits with its name; otherwise all are icons.
+    std::array<float, kToolbarPinSlots> widths{};
 };
 struct ToolbarLayout {
     std::array<D2D1_RECT_F, 4> navigation{};
@@ -146,6 +149,17 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
                 px+=w+6*scale;left_end=px+8*scale;
             }
         };
+        bool labels = false;
+        for (int i=0;i<count;++i) labels = labels || pin_options.widths[static_cast<size_t>(i)] > 0.0f;
+        if (labels) {
+            float need = 0.0f;
+            for (int i=0;i<count;++i) {
+                if (pin_options.hidden >> i & 1) continue;
+                const float w = pin_options.widths[static_cast<size_t>(i)];
+                need += (w > 0.0f ? w : 30*scale) + 4*scale + ((pin_options.separators >> i & 1) ? 9*scale : 0.0f);
+            }
+            labels = px + need + 8*scale + view_min <= view_end;
+        }
         bool pending_divider = false;
         bool placed_pin = false;
         for (int i=0;i<count;++i) {
@@ -155,13 +169,15 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
             // The user's separators take the same 9 DIP as the gap before the apps.
             const bool divider = placed_pin && pending_divider;
             const float lead = (placed_pin && gap && i == pin_options.app_from) || divider ? 9*scale : 0.0f;
-            if (px+lead+30*scale+8*scale+view_min > view_end) break;
+            const float pw = labels && pin_options.widths[static_cast<size_t>(i)] > 0.0f
+                ? pin_options.widths[static_cast<size_t>(i)] : 30*scale;
+            if (px+lead+pw+8*scale+view_min > view_end) break;
             px += lead;
             if (divider) out.pin_dividers |= uint64_t{1} << i;
-            out.pins[i] = {px,command_top,px+30*scale,command_bottom};
+            out.pins[i] = {px,command_top,px+pw,command_bottom};
             placed_pin = true;
             pending_divider = false;
-            px += 34*scale;
+            px += pw + 4*scale;
             left_end = px + 8*scale;
         }
         insert_views(count);

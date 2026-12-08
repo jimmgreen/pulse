@@ -5,6 +5,9 @@
 #include "../common/path_utils.h"
 
 #include "../ui/ui_compositor.h"
+#ifdef PULSE_WINDOW_GLASS
+#include "../ui/window_glass_thread.h"
+#endif
 #include "../ui/notification_toast.h"
 #include "../ui/ui_view_model.h"
 #include "../ui/fluent_menu.h"
@@ -372,13 +375,41 @@ struct AppState : AppCoreOwner {
     int store_detail_tab = 0;
     std::string store_detail_id;
     uint64_t store_saved_at = 0; // GetTickCount64 of the last edit, for "已保存"
+    // 发现's 精选 banner (extension_store_featured.cpp): the catalog id shown (so a
+    // catalog refresh keeps it), the one being left, and the ticks the slide
+    // started / the move began.
+    std::string store_featured_id;
+    std::string store_featured_from_id;
+    std::vector<std::string> store_featured_ids;  // the slides, as the last view was filled
+    // The slide on screen as that view had it: its index in the view's items and its
+    // quick-settings card (-1: a showcase), whose controls a pointer holds it on.
+    int store_featured_item = -1;
+    int store_featured_quick = -1;
+    int store_featured_direction = 1;
+    uint64_t store_featured_since = 0;
+    uint64_t store_featured_move_at = 0;
     float scale = 1.0f;
     bool maximized = false;
+    bool wasMinimized = false;
     bool backdropActive = true;
-    // Live Liquid Glass underlay retention & resize lifecycle (P0-1 / P0-2 / P1-2).
     bool uiDirty = true;
-    bool underlayOnlyRepaint = false;
+    bool interactiveDragDirty = false;
+    bool interactiveDragMarqueeOnly = false;
+    ULONGLONG lastPointerMoveTick = 0;
+    ULONGLONG frameSlotDeferSince = 0;
     bool windowSizeMoving = false;
+#ifdef PULSE_WINDOW_GLASS
+    ui::WindowGlassThread glassThread;
+    ui::WindowGlassScene lastGlassScene{};
+    bool hasLastGlassScene = false;
+    IDXGISwapChain1* boundGlassSwapChain = nullptr;
+    uint64_t glassSceneHash = 0;
+    uint64_t glassLumaGen = 0;
+    bool glassScenePublished = false;
+    bool glassLastSettings = false;
+    bool glassLastDetails = false;
+    bool glassLastNativeSettings = false;
+#endif
 
     bool showFps = false;
     bool forceStatusPerformance = false; // --fps for this process only
@@ -1177,6 +1208,43 @@ struct DetailsMetaResult {
 
 inline AppState* GetAppState(HWND hwnd) {
     return reinterpret_cast<AppState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+}
+
+inline bool InteractivePointerDragActive(const AppState& s) noexcept {
+    return s.listSelection.BandActive() ||
+           s.scrollbarDragging ||
+           s.columnResizing ||
+           s.columnHeaderDrag.active ||
+           s.stripResizing ||
+           s.stripHScrolling ||
+           s.splitterDragging ||
+           s.sidebarResizing ||
+           s.detailsPanelResizing ||
+           s.tabDragging ||
+           s.paneSizeDragging ||
+           s.trayDrag.active ||
+           s.starDragActive ||
+           s.groupDragActive ||
+           s.pinDragActive ||
+           s.dragGhost.on ||
+           s.settings.slider_drag() >= 0 ||
+           s.settings.menu_drag_live() ||
+           (s.hwnd && GetCapture() == s.hwnd && (GetKeyState(VK_LBUTTON) & 0x8000) != 0);
+}
+
+inline void RequestInteractiveDragFrame(AppState& s, bool marquee_only = false) noexcept {
+    s.interactiveDragDirty = true;
+    if (!marquee_only) {
+        s.uiDirty = true;
+        s.interactiveDragMarqueeOnly = false;
+    } else if (!s.uiDirty) {
+        s.interactiveDragMarqueeOnly = true;
+    }
+    if (s.framePump.Running()) {
+        s.framePump.Arm();
+    } else if (s.hwnd) {
+        InvalidateRect(s.hwnd, nullptr, FALSE);
+    }
 }
 
 inline std::wstring ClipboardPath(const std::wstring& p) {

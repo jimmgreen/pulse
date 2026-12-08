@@ -95,7 +95,8 @@ std::vector<View> Registry::Visible(uintptr_t window_key) const {
     for (const auto& item : items_) {
         if (!item.visible) continue;
         if (window_key != 0 && item.window_key != window_key && item.window_key != 0) continue;
-        out.push_back({item.text, item.tooltip, item.icon, item.tone, static_cast<bool>(item.click), item.handle});
+        out.push_back({item.text, item.tooltip, item.icon, item.tone, static_cast<bool>(item.click), item.handle,
+                       item.package_id, item.id});
     }
     return out;
 }

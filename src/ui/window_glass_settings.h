@@ -52,4 +52,23 @@ struct WindowGlassSettings {
     }
 };
 
+// Popups, context menus, flyouts, and dialogs stacked above a Liquid Glass window
+// always use frosted Liquid Glass so underlying window text blurs cleanly instead of
+// double-exposing through two clear glass layers.
+inline WindowGlassSettings FrostedPopupGlassSettings(const WindowGlassSettings& base) noexcept {
+    WindowGlassSettings s = base;
+    s.Normalize();
+    constexpr int kMinPopupCustomFrost = 76; // maps to ~10.6 DIP WUC blur, slightly stronger than preset 3 (10 DIP)
+    constexpr int kMinPopupOpacity = 70;     // gives ~28% light / ~41% dark frosted veil
+    if (!s.custom) {
+        const int keep_opacity = s.opacity;
+        if (s.preset != 3) s.ApplyPreset(3);
+        s.opacity = std::max(keep_opacity, kMinPopupOpacity);
+    } else {
+        s.frost = std::max(s.frost, kMinPopupCustomFrost);
+        s.opacity = std::max(s.opacity, kMinPopupOpacity);
+    }
+    return s;
+}
+
 } // namespace pulse::ui

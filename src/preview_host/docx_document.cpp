@@ -12,6 +12,8 @@
 
 #include "../ipc/preview_protocol.h"
 #include "doc_payload.h"
+#include "legacy_word_document.h"
+#include "office_doc_model.h"
 #include "zip_entry.h"
 
 namespace pulse::preview {
@@ -20,10 +22,23 @@ namespace {
 constexpr size_t kMaxPartBytes = 64u * 1024u * 1024u;
 constexpr size_t kMaxColumns = 64;
 
-std::wstring ReadXmlPart(const std::wstring& path, const std::wstring& name) {
+std::wstring FromUtf8(std::string_view s) {
+    if (s.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (n <= 0) return {};
+    std::wstring out(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
+    return out;
+}
+
+std::wstring ReadXmlPartUtf8(const std::wstring& path, const std::string& name) {
     std::vector<unsigned char> bytes;
-    if (!ReadZipEntry(path, ToUtf8(name), kMaxPartBytes, bytes, nullptr)) return {};
+    if (!ReadZipEntry(path, name, kMaxPartBytes, bytes, nullptr)) return {};
     return DecodeDocumentText(bytes);
+}
+
+std::wstring ReadXmlPart(const std::wstring& path, const std::wstring& name) {
+    return ReadXmlPartUtf8(path, ToUtf8(name));
 }
 
 std::wstring Lower(std::wstring s) {
@@ -52,16 +67,17 @@ bool On(const XmlPull& x) {
 
 struct Relationship { std::wstring target; bool external = false; };
 
-std::map<std::wstring, Relationship> ReadRelationships(const std::wstring& path) {
+std::map<std::wstring, Relationship> ReadRelationships(const std::wstring& path, const std::string& rels_part,
+                                                       const std::wstring& base_dir) {
     std::map<std::wstring, Relationship> rels;
-    const std::wstring text = ReadXmlPart(path, L"word/_rels/document.xml.rels");
+    const std::wstring text = ReadXmlPartUtf8(path, rels_part);
     XmlPull x(text, false);
     for (XmlPull::Kind k; (k = x.Next()) != XmlPull::Eof;) {
         if (k != XmlPull::Open || x.name() != L"Relationship") continue;
         Relationship r;
         r.external = Lower(x.Attr(L"TargetMode")) == L"external";
         const std::wstring target = x.Attr(L"Target");
-        r.target = r.external ? target : ResolvePartName(L"word/", target);
+        r.target = r.external ? target : ResolvePartName(base_dir, target);
         rels[x.Attr(L"Id")] = r;
     }
     return rels;
@@ -74,9 +90,9 @@ struct Style {
     std::wstring based_on;
 };
 
-std::map<std::wstring, Style> ReadStyles(const std::wstring& path) {
+std::map<std::wstring, Style> ReadStyles(const std::wstring& path, const std::string& styles_part) {
     std::map<std::wstring, Style> styles;
-    const std::wstring text = ReadXmlPart(path, L"word/styles.xml");
+    const std::wstring text = ReadXmlPartUtf8(path, styles_part);
     XmlPull x(text, false);
     Style* cur = nullptr;
     for (XmlPull::Kind k; (k = x.Next()) != XmlPull::Eof;) {
@@ -124,9 +140,9 @@ struct Numbering {
     }
 };
 
-Numbering ReadNumbering(const std::wstring& path) {
+Numbering ReadNumbering(const std::wstring& path, const std::string& numbering_part) {
     Numbering numbering;
-    const std::wstring text = ReadXmlPart(path, L"word/numbering.xml");
+    const std::wstring text = ReadXmlPartUtf8(path, numbering_part);
     XmlPull x(text, false);
     std::vector<Level>* abstract = nullptr;
     Level* level = nullptr;
@@ -178,8 +194,8 @@ struct Cell { std::vector<Piece> pieces; };
 
 class Converter {
 public:
-    Converter(const std::wstring& path, std::wstring_view document, DocPayload& out)
-        : path_(path), x_(document, false), out_(out) {}
+    Converter(const std::wstring& path, const WordPackageParts& parts, std::wstring_view document, DocPayload& out)
+        : path_(path), parts_(parts), base_dir_w_(FromUtf8(parts.base_dir)), x_(document, false), out_(out) {}
 
     void Run() {
         for (XmlPull::Kind k; !out_.full() && (k = x_.Next()) != XmlPull::Eof;) {
@@ -208,7 +224,7 @@ private:
     // One Style lookup through basedOn.
     Style Resolve(const std::wstring& id) {
         if (id.empty()) return {};
-        if (!styles_) styles_.emplace(ReadStyles(path_));
+        if (!styles_) styles_.emplace(ReadStyles(path_, parts_.styles));
         Style result;
         bool heading = false, quote = false, num = false;
         std::wstring cur = id;
@@ -236,7 +252,7 @@ private:
     }
 
     const std::map<std::wstring, Relationship>& Relationships() {
-        if (!rels_) rels_.emplace(ReadRelationships(path_));
+        if (!rels_) rels_.emplace(ReadRelationships(path_, parts_.rels, base_dir_w_));
         return *rels_;
     }
 
@@ -408,7 +424,7 @@ private:
         int indent = 0;
         if (num_id > 0 && !heading) {
             ilvl = (std::clamp)(ilvl, 0, 8);
-            if (!numbering_) numbering_.emplace(ReadNumbering(path_));
+            if (!numbering_) numbering_.emplace(ReadNumbering(path_, parts_.numbering));
             const Level* level = numbering_->Find(num_id, ilvl);
             if (level && !level->none) {
                 indent = ilvl + 1;
@@ -536,6 +552,8 @@ private:
     }
 
     const std::wstring& path_;
+    WordPackageParts parts_;
+    std::wstring base_dir_w_;
     XmlPull x_;
     DocPayload& out_;
     std::optional<std::map<std::wstring, Relationship>> rels_;
@@ -787,13 +805,25 @@ void SplitDocxIntoChunks(const std::wstring& full_payload, const std::wstring& f
 
 bool MakeDocxDocument(const std::wstring& path, std::wstring& payload, uint32_t& bytes_read,
                       bool& truncated) {
-    const std::wstring document = ReadXmlPart(path, L"word/document.xml");
+    payload.clear();
+    bytes_read = 0;
+    truncated = false;
+    const WordFileFormat fmt = SniffWordFile(path);
+    if (fmt == WordFileFormat::Binary) {
+        if (IsEncryptedOfficeCompoundFile(path)) return false;
+        return MakeLegacyWordDocument(path, payload, bytes_read, truncated);
+    }
+    if (fmt == WordFileFormat::Rtf || fmt == WordFileFormat::WordXml || fmt == WordFileFormat::Html) {
+        return MakeLegacyWordDocument(path, payload, bytes_read, truncated);
+    }
+    const WordPackageParts parts = ResolveWordPackageParts(path);
+    const std::wstring document = ReadXmlPartUtf8(path, parts.document);
     if (document.empty() || document.find(L"document") == std::wstring::npos) return false;
     std::error_code ec;
     const auto size = std::filesystem::file_size(std::filesystem::path(path), ec);
     bytes_read = ec ? 0u : static_cast<uint32_t>((std::min)(static_cast<std::uintmax_t>(size), std::uintmax_t{0xFFFFFFFFu}));
     DocPayload out(ipc::kPreviewMaxTableChars - 256);
-    Converter converter(path, document, out);
+    Converter converter(path, parts, document, out);
     converter.Run();
     const bool payload_full = out.full();
     if (out.blocks() == 0 && !payload_full) return false;  // nothing we can show

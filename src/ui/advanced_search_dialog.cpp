@@ -26,7 +26,7 @@
 #pragma comment(lib, "uxtheme.lib")
 
 // Advanced search, in the dialog family of batch rename / confirm / progress:
-//   52-dip title bar (tile, title, scope subtitle, names | contents switch)
+//   52-dip title bar (icon, title, scope subtitle, names | contents switch)
 //   -> one keyword box -> "try" recipe chips -> a card of type/date/size/
 //   location rows -> collapsible expert options -> a footer band with a
 //   plain-language summary and the live result count.
@@ -1251,6 +1251,8 @@ private:
     }
 
     void Render() {
+        if (rendering_) return;
+        struct RenderGuard { bool& f; explicit RenderGuard(bool& r) : f(r) { f = true; } ~RenderGuard() { f = false; } } guard(rendering_);
         if (compositor_.NeedsRecovery()) {
             const auto now = GetTickCount64();
             if (now < next_recovery_) {
@@ -1292,18 +1294,18 @@ private:
         BeginSurface(compositor_, painter_, theme, dark_, IsHighContrast(), backdrop_, scale_);
 
         EnsureFormats();
-        pal_ = MakePal(dark_, IsHighContrast(), theme, backdrop_ && IsAcrylicBackdrop(hwnd_));
+        const bool eff_dark = !IsHighContrast() && dialog_glass::HasOpticalPixels(hwnd_)
+            ? (0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f) : dark_;
+        pal_ = MakePal(eff_dark, IsHighContrast(), theme, backdrop_ && IsAcrylicBackdrop(hwnd_));
         ID2D1DeviceContext* dc = compositor_.Dc();
         if (FAILED(dc->CreateSolidColorBrush(pal_.text, &brush_))) brush_ = nullptr;
         if (brush_) {
             const float s = scale_;
             const float W = kDlgW * s;
 
-            // Title bar: tile, title, scope, mode switch, close.
-            const D2D1_RECT_F tile = R(18, 12, 28, 28);
-            Fill(tile, X(8), pal_.accent_soft);
-            Icon(kIcoTile, 16, tile.left + X(6), tile.top + X(6), X(16), pal_.accent);
-            float x = X(56);
+            // Title bar: icon (no plate behind it), title, scope, mode switch, close.
+            Icon(kIcoTile, 16, X(20), X(17), X(18), pal_.accent);
+            float x = X(48);
             x += Text(l10n::Get(I::AdvancedSearch), kF15b, D2D1::RectF(x, 0, seg_rect_.left - X(12), X(kTitleH)),
                       pal_.text) + X(10);
             if (x < seg_rect_.left - X(24))
@@ -1336,7 +1338,10 @@ private:
                 fluent::TextFieldSpec spec;
                 spec.bounds = bounds;
                 spec.hosted_edit = !dialog_glass::HasOpticalPixels(hwnd_);
-                spec.suppress_text = !EditText(edit).empty();
+                // The EDIT draws its own text and cue banner (natively, or through
+                // LumaText on glass); a second placeholder here doubled the hint
+                // a pixel apart and read as a shadow. Same as quick pick.
+                spec.suppress_text = true;
                 spec.placeholder = l10n::Get(placeholder);
                 spec.leading_glyph = edit == edit_kw_ ? L"\xE721" : L"";
                 spec.state.focused = GetFocus() == edit;
@@ -1506,9 +1511,13 @@ private:
             return 0;
         }
         case WM_SIZE:
-            if (compositor_.Dc()) compositor_.Resize(LOWORD(lparam), HIWORD(lparam));
+            if (compositor_.Dc() && wparam != SIZE_MINIMIZED) compositor_.Resize(LOWORD(lparam), HIWORD(lparam));
             LayoutEdits();
-            InvalidateRect(hwnd_, nullptr, FALSE);
+            if (wparam != SIZE_MINIMIZED && IsWindowVisible(hwnd_) && !IsIconic(hwnd_) && !rendering_) {
+                RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
+            } else {
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
             return 0;
         case WM_MOVE:
             compositor_.UpdateTextRenderingParams(
@@ -1661,6 +1670,7 @@ private:
     bool dark_ = true;
     bool backdrop_ = false;
     bool done_ = false;
+    bool rendering_ = false;
     bool edits_ready_ = false;
     bool scope_error_ = false;
     bool regex_error_ = false;

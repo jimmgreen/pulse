@@ -44,4 +44,15 @@ inline std::wstring StripExtendedPathPrefix(std::wstring_view p) {
     return std::wstring(p);
 }
 
+// Long paths get the \\?\ form so Win32 file APIs accept deep trees (>240 chars).
+inline std::wstring ExtendForApi(std::wstring_view p) {
+    if (p.size() < 240 || p.starts_with(L"\\\\?\\") || p.starts_with(L"\\??\\") || p.starts_with(L"\\\\.\\"))
+        return std::wstring(p);
+    if (p.starts_with(L"\\\\")) return std::wstring(L"\\\\?\\UNC\\") + std::wstring(p.substr(2));
+    if (p.size() >= 3 && p[1] == L':' && p[2] == L'\\' &&
+        ((p[0] >= L'A' && p[0] <= L'Z') || (p[0] >= L'a' && p[0] <= L'z')))
+        return std::wstring(L"\\\\?\\") + std::wstring(p);
+    return std::wstring(p);
+}
+
 } // namespace pulse::path

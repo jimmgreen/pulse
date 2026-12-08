@@ -36,6 +36,10 @@
       "type": "boolean",
       "description": "A docked sidebar runs up to the title bar."
     },
+    "ui_panel_cards": {
+      "type": "boolean",
+      "description": "Over a wallpaper (material effect none with a wallpaper), the sidebar, address row, file list and details each sit on a card with the wallpaper between them. Pulse 1.0.63 and later; older versions ignore it."
+    },
     "ui_sidebar_lite": {
       "type": "boolean",
       "description": "The sidebar keeps only quick access, favorites, cloud and drives."
@@ -104,6 +108,10 @@
       "type": "boolean",
       "description": "The address bar moves into the title bar."
     },
+    "ui_address_title": {
+      "type": "boolean",
+      "description": "With the address in the title bar (ui_address_in_title, tabs off), the current folder shows as a large title with its path in small crumbs below. Pulse 1.0.63 and later; older versions ignore it."
+    },
     "ui_commands": {
       "type": "integer",
       "minimum": 0,
@@ -157,9 +165,9 @@
     },
     "ui_status_items": {
       "type": "string",
-      "maxLength": 128,
-      "pattern": "^[a-z,|-]*$",
-      "description": "Built-in status bar items, comma separated, \"-\" before an id hides it: ai, count, git, sel, undo. Extension items (pulse.statusbar) follow them."
+      "maxLength": 640,
+      "pattern": "^[A-Za-z0-9.,:_|-]*$",
+      "description": "Built-in status bar items, comma separated, \"-\" before an id hides it: ai, count, git, sel, undo. Extension items (pulse.statusbar, contributes.statusItems) follow them; \"ext:<item id>\" (up to 8) puts them in that order and \"-ext:<item id>\" hides one."
     },
     "ui_title_buttons": {
       "type": "string",
@@ -174,6 +182,19 @@
     "favorites_bar_icon_only": {
       "type": "boolean",
       "description": "Favorites bar items show only their icons."
+    },
+    "ui_font_scale": {
+      "enum": [
+        90,
+        100,
+        112,
+        125
+      ],
+      "description": "Interface font size in percent (Settings > Interface font size). Pulse 1.0.63 and later."
+    },
+    "column_view": {
+      "type": "boolean",
+      "description": "The window's folders show as columns (column view); tabs opened from them follow. Absent leaves the window's view alone. Pulse 1.0.63 and later."
     },
     "ui_radius": {
       "type": "integer",
@@ -209,9 +230,20 @@
     "default_view": {
       "enum": [
         "details",
-        "icons"
+        "icons",
+        "large-icons"
       ],
-      "description": "The view folders open in."
+      "description": "The view folders open in: details, medium icons, or large icons (large-icons: Pulse 1.0.63 and later; older versions leave the view alone)."
+    },
+    "default_group": {
+      "enum": [
+        "none",
+        "name",
+        "date",
+        "type",
+        "size"
+      ],
+      "description": "The grouping every folder opens with, as Group > Apply to all folders sets it (date: folders first in their own group, then files by when they changed). Pulse 1.0.63 and later; older versions leave the grouping alone."
     },
     "row_height": {
       "type": "integer",

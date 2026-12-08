@@ -199,8 +199,9 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
     const float left = card_rc.left + kPadDip * s, right = card_rc.right - kPadDip * s;
     const float line_w = (std::max)(1.0f, std::floor(s));
     const auto lead = DWRITE_TEXT_ALIGNMENT_LEADING;
+    const bool ink_dark = frame_optical_ ? frame_ink_dark_ : dark_;
     const D2D1_COLOR_F stroke = hc ? theme.text : theme.stroke_card;
-    const D2D1_COLOR_F sel = hc ? theme.fill_selected : Alpha(theme.accent, dark_ ? .20f : .11f);
+    const D2D1_COLOR_F sel = hc ? theme.fill_selected : Alpha(theme.accent, ink_dark ? .20f : .11f);
     const auto fill = [&](const D2D1_RECT_F& r, D2D1_COLOR_F col, float radius) {
         brush_->SetColor(col);
         dc->FillRoundedRectangle(D2D1::RoundedRect(r, radius, radius), brush_.get());
@@ -308,7 +309,7 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
                     Alpha(c.text, selected_row ? .78f : .48f));
                 bar(pane.right - 18.0f * s, ly + 0.25f * s, pane.right - 7.0f * s, 3.0f, Alpha(c.secondary, selected_row ? .55f : .35f));
             }
-            ring(pv, dark_ ? D2D1::ColorF(1, 1, 1, .08f) : D2D1::ColorF(0, 0, 0, .08f), pr, line_w);
+            ring(pv, ink_dark ? D2D1::ColorF(1, 1, 1, .08f) : D2D1::ColorF(0, 0, 0, .08f), pr, line_w);
 
             // Name, what the theme is, the layout it brings; text that does not fit ends in "…".
             float ty = pv.bottom + 7.0f * s;
@@ -370,7 +371,7 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
                 fill(D2D1::RectF(x0, cy - th / 2, x1, cy + th / 2), Alpha(theme.text, hc ? 0.6f : 0.16f), th / 2);
                 if (x > x0) fill(D2D1::RectF(x0, cy - th / 2, x, cy + th / 2), theme.accent, th / 2);
                 const bool hot = hover_.kind == HitKind::Size || pressed_.kind == HitKind::Size;
-                brush_->SetColor(hc ? theme.bg : dark_ ? D2D1::ColorF(0x454545) : D2D1::ColorF(0xFFFFFF));
+                brush_->SetColor(hc ? theme.bg : ink_dark ? D2D1::ColorF(0x454545) : D2D1::ColorF(0xFFFFFF));
                 dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, cy), knob, knob), brush_.get());
                 brush_->SetColor(stroke);
                 dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x, cy), knob - line_w * 0.5f, knob - line_w * 0.5f), brush_.get(), line_w);
@@ -400,7 +401,10 @@ void LayoutPanel::RenderTheme(ID2D1DeviceContext* dc, const Theme& theme,
                 const float radius = (rc.bottom - rc.top) * 0.5f;
                 const bool hot = hover_.kind == HitKind::Mix && hover_.index == r && hover_.value == static_cast<int>(i);
                 if (chip.selected) {
-                    fill(rc, theme.surface_card, radius);
+                    const D2D1_COLOR_F chip_fill = frame_optical_
+                        ? (ink_dark ? Alpha(D2D1::ColorF(1, 1, 1, 1), 0.14f) : Alpha(D2D1::ColorF(1, 1, 1, 1), 0.55f))
+                        : theme.surface_card;
+                    fill(rc, chip_fill, radius);
                     ring(rc, stroke, radius, line_w);
                 } else if (hot) {
                     fill(rc, theme.fill_hover, radius);

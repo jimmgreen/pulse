@@ -1,6 +1,7 @@
 // thumbnail_disk_cache.cpp - see thumbnail_disk_cache.h.
 #include "thumbnail_disk_cache.h"
 #include "thumbnail_decode_policy.h"
+#include "../common/preview_extensions.h"
 #include <algorithm>
 #include <cstring>
 #include <cwchar>
@@ -82,8 +83,8 @@ bool AlwaysKept(const std::wstring& path) {
     static const wchar_t* const kSlow[] = {
         L"mp4", L"m4v", L"mkv", L"mov", L"avi", L"wmv", L"webm", L"flv", L"mpg", L"mpeg", L"vob",
         L"ts", L"mts", L"m2ts", L"3gp", L"3g2", L"ogv", L"asf", L"rm", L"rmvb",
-        L"heic", L"heif", L"hif", L"avif", L"jxl", L"psd", L"psb", L"pdf", L"tif", L"tiff",
-        L"cr2", L"cr3", L"nef", L"arw", L"dng", L"orf", L"rw2", L"raf", L"pef", L"srw", L"rwl", L"srf", L"sr2"};
+        L"heic", L"heif", L"hif", L"avif", L"jxl", L"psd", L"psb", L"pdf", L"tif", L"tiff"};
+    if (preview::IsFamilyExtension(preview::PreviewFamily::Raw, L"." + ext) || ext == L"srf") return true;
     for (const wchar_t* slow : kSlow)
         if (ext == slow) return true;
     return false;

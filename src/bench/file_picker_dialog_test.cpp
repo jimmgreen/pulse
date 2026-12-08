@@ -5,6 +5,9 @@
 #include "../ui/folder_picker_dialog.h"
 #include "picker_interaction_test_api.h"
 
+#include <commctrl.h>
+#include <imm.h>
+#pragma comment(lib, "imm32.lib")
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -174,6 +177,7 @@ bool HasPaths(const Outcome& outcome, const std::vector<std::wstring>& expected)
         if (!SamePickerPath(outcome.result.paths[i], expected[i])) return false;
     return true;
 }
+#include "picker_save_ime_test.inc"
 } // namespace
 
 #include "picker_view_switch_test.h"
@@ -188,15 +192,16 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
     const bool mockup_panels = argc == 2 && std::wstring_view(argv[1]) == L"--mockup-panels";
     const bool blank_click = argc == 2 && std::wstring_view(argv[1]) == L"--blank-click";
     const bool create_selection = argc == 2 && std::wstring_view(argv[1]) == L"--create-selection";
+    const bool save_ime = argc == 2 && std::wstring_view(argv[1]) == L"--save-ime";
     const bool input_surfaces = argc == 2 && std::wstring_view(argv[1]) == L"--input-surfaces";
     const bool glass = argc == 2 && std::wstring_view(argv[1]) == L"--glass";
     const bool checkboxes = argc == 2 && std::wstring_view(argv[1]) == L"--checkboxes";
-    if (!glass && !checkboxes && !create_selection && !blank_click && !mockup_panels && !owner_focus && !save && !outcomes && !input_surfaces && (argc != 2 || std::wstring_view(argv[1]) != L"--interaction")) {
+    if (!glass && !save_ime && !checkboxes && !create_selection && !blank_click && !mockup_panels && !owner_focus && !save && !outcomes && !input_surfaces && (argc != 2 || std::wstring_view(argv[1]) != L"--interaction")) {
         std::puts("Use --interaction, --input-surfaces, --checkboxes, --outcomes or --owner-focus for scoped file picker regression cases.");
         return 2;
     }
     // Surface regression runs without activating any window on the user's desktop.
-    if (glass || (owner_focus && !owner_focus_interactive) || checkboxes || create_selection || blank_click || input_surfaces || outcomes || (save && !save_interactive)) {
+    if (glass || save_ime || (owner_focus && !owner_focus_interactive) || checkboxes || create_selection || blank_click || input_surfaces || outcomes || (save && !save_interactive)) {
         const auto name = L"PulsePickerInputs_" + std::to_wstring(GetCurrentProcessId());
         HDESK desktop = CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
         if (!desktop || !SetThreadDesktop(desktop)) return 3;
@@ -212,6 +217,7 @@ int RunFilePickerDialogTest(int argc, wchar_t** argv) {
         if (!pass) ++failures;
     };
     try {
+        if (save_ime) { const int result = SaveFolderImeCase(); CoUninitialize(); return result; }
         Fixture fixture(glass || create_selection || blank_click || owner_focus || outcomes || save || mockup_panels);
         if (glass) {
             const auto image = fixture.root / L"known-static.bmp";

@@ -5,6 +5,7 @@
 #include <shlwapi.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include "preview_codec_utils.h"
 #include <algorithm>
 #include <cstdint>
 #include <type_traits>
@@ -13,13 +14,12 @@ namespace pulse::preview {
 namespace {
 
 using Microsoft::WRL::ComPtr;
-
-struct archive;
-struct archive_entry;
-
-constexpr int kArchiveOk = 0;
-constexpr int kArchiveEof = 1;
-constexpr int kArchiveWarn = -20;
+using codec_utils::archive;
+using codec_utils::archive_entry;
+using codec_utils::kArchiveEof;
+using codec_utils::kArchiveOk;
+using codec_utils::kArchiveWarn;
+using codec_utils::LibArchiveApi;
 // Pictures only; anything bigger is not worth a tile.
 constexpr size_t kMaxMemberBytes = 48u << 20;
 constexpr UINT kMaxPictureEdge = 16384;
@@ -28,49 +28,6 @@ constexpr UINT kMaxPictureEdge = 16384;
 constexpr size_t kMaxCoverBytes = 24u << 20;
 constexpr size_t kMaxCoverMembers = 4000;
 constexpr ULONGLONG kCoverScanMs = 900;
-
-struct Api {
-    HMODULE module = nullptr;
-    archive* (*read_new)() = nullptr;
-    int (*support_format_zip_seekable)(archive*) = nullptr;
-    int (*support_format_all)(archive*) = nullptr;
-    int (*support_filter_all)(archive*) = nullptr;
-    int (*open_filename_w)(archive*, const wchar_t*, size_t) = nullptr;
-    int (*next_header)(archive*, archive_entry**) = nullptr;
-    int64_t (*read_data)(archive*, void*, size_t) = nullptr;  // la_ssize_t on x64
-    int (*read_free)(archive*) = nullptr;
-    const wchar_t* (*pathname_w)(archive_entry*) = nullptr;
-    const char* (*pathname_utf8)(archive_entry*) = nullptr;
-    int64_t (*entry_size)(archive_entry*) = nullptr;
-    int (*size_is_set)(archive_entry*) = nullptr;
-    bool ready = false;
-
-    Api() {
-        module = LoadLibraryExW(L"archiveint.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!module) return;
-        auto load = [&](auto& fn, const char* name) {
-            fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(GetProcAddress(module, name));
-            return fn != nullptr;
-        };
-        ready = load(read_new, "archive_read_new") &&
-            load(support_format_zip_seekable, "archive_read_support_format_zip_seekable") &&
-            load(support_format_all, "archive_read_support_format_all") &&
-            load(support_filter_all, "archive_read_support_filter_all") &&
-            load(open_filename_w, "archive_read_open_filename_w") &&
-            load(next_header, "archive_read_next_header") &&
-            load(read_data, "archive_read_data") &&
-            load(read_free, "archive_read_free") &&
-            load(pathname_w, "archive_entry_pathname_w") &&
-            load(pathname_utf8, "archive_entry_pathname_utf8") &&
-            load(entry_size, "archive_entry_size") &&
-            load(size_is_set, "archive_entry_size_is_set");
-    }
-};
-
-Api& GetApi() {
-    static Api api;
-    return api;
-}
 
 void SetError(std::wstring* error, const wchar_t* text) {
     if (error) *error = text;
@@ -89,17 +46,6 @@ std::wstring Key(std::wstring_view name) {
     return out;
 }
 
-std::wstring EntryName(const Api& api, archive_entry* entry) {
-    if (const wchar_t* wide = api.pathname_w(entry)) return wide;
-    const char* utf8 = api.pathname_utf8(entry);
-    if (!utf8) return {};
-    const int n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, nullptr, 0);
-    if (n <= 1) return {};
-    std::wstring out(static_cast<size_t>(n - 1), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, utf8, -1, out.data(), n);
-    return out;
-}
-
 bool LooksLikeZip(const std::wstring& path) {
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -113,7 +59,7 @@ bool LooksLikeZip(const std::wstring& path) {
 
 // Opens `path` for a forward scan: ZIP seekably (its central directory),
 // anything else through every libarchive format and filter.
-bool OpenForScan(Api& api, archive* a, const std::wstring& path) {
+bool OpenForScan(LibArchiveApi& api, archive* a, const std::wstring& path) {
     if (LooksLikeZip(path)) {
         api.support_format_zip_seekable(a);
     } else {
@@ -125,7 +71,7 @@ bool OpenForScan(Api& api, archive* a, const std::wstring& path) {
 
 // Reads the current member; false (and nothing kept) on a read error or when
 // it grows past max_bytes.
-bool ReadCurrent(Api& api, archive* a, size_t max_bytes, std::vector<unsigned char>& data) {
+bool ReadCurrent(LibArchiveApi& api, archive* a, size_t max_bytes, std::vector<unsigned char>& data) {
     data.clear();
     unsigned char buffer[64 * 1024];
     for (;;) {
@@ -167,11 +113,11 @@ bool DecodePicture(const std::vector<unsigned char>& encoded, UINT max_edge, boo
     if (encoded.empty() || encoded.size() > MAXDWORD) { SetError(error, L"entry-read-failed"); return false; }
     ComPtr<IStream> stream;
     stream.Attach(SHCreateMemStream(encoded.data(), static_cast<UINT>(encoded.size())));
-    ComPtr<IWICImagingFactory> factory;
+    IWICImagingFactory* const factory = codec_utils::SharedWicFactory();
     ComPtr<IWICBitmapDecoder> decoder;
     ComPtr<IWICBitmapFrameDecode> frame;
     UINT fw = 0, fh = 0;
-    if (!stream || FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) ||
+    if (!stream || !factory ||
         FAILED(factory->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) ||
         FAILED(decoder->GetFrame(0, &frame)) || FAILED(frame->GetSize(&fw, &fh)) ||
         !fw || !fh || fw > kMaxPictureEdge || fh > kMaxPictureEdge) {
@@ -221,11 +167,11 @@ bool SplitArchiveMemberPath(std::wstring_view spec, std::wstring& archive, std::
 bool ReadArchiveMember(const std::wstring& path, std::wstring_view member, size_t max_bytes,
                        std::vector<unsigned char>& data, std::wstring* error) {
     data.clear();
-    Api& api = GetApi();
-    if (!api.ready) { SetError(error, L"libarchive-unavailable"); return false; }
+    LibArchiveApi& api = codec_utils::SharedLibArchiveApi();
+    if (!api.ready_member) { SetError(error, L"libarchive-unavailable"); return false; }
     archive* a = api.read_new();
     if (!a) { SetError(error, L"libarchive-unavailable"); return false; }
-    struct Free { Api& api; archive* a; ~Free() { api.read_free(a); } } release{api, a};
+    struct Free { LibArchiveApi& api; archive* a; ~Free() { api.read_free(a); } } release{api, a};
     if (LooksLikeZip(path)) {
         api.support_format_zip_seekable(a);
     } else {
@@ -243,7 +189,7 @@ bool ReadArchiveMember(const std::wstring& path, std::wstring_view member, size_
         const int r = api.next_header(a, &entry);
         if (r == kArchiveEof) break;
         if (r < kArchiveWarn || !entry) { SetError(error, L"entry-read-failed"); return false; }
-        if (Key(EntryName(api, entry)) != wanted) continue;
+        if (Key(codec_utils::DecodeArchiveEntryNameWide(api, entry)) != wanted) continue;
         if (api.size_is_set(entry) && api.entry_size(entry) >= 0 &&
             static_cast<uint64_t>(api.entry_size(entry)) > max_bytes) {
             SetError(error, L"entry-too-large");
@@ -278,11 +224,11 @@ bool DecodeArchiveMemberThumbnail(std::wstring_view spec, UINT max_edge, std::ve
 
 bool DecodeArchiveCoverThumbnail(const std::wstring& path, UINT max_edge, std::vector<uint8_t>& pixels,
                                  UINT& width, UINT& height, UINT& stride, std::wstring* error) {
-    Api& api = GetApi();
-    if (!api.ready) { SetError(error, L"libarchive-unavailable"); return false; }
+    LibArchiveApi& api = codec_utils::SharedLibArchiveApi();
+    if (!api.ready_member) { SetError(error, L"libarchive-unavailable"); return false; }
     archive* a = api.read_new();
     if (!a) { SetError(error, L"libarchive-unavailable"); return false; }
-    struct Free { Api& api; archive* a; ~Free() { api.read_free(a); } } release{api, a};
+    struct Free { LibArchiveApi& api; archive* a; ~Free() { api.read_free(a); } } release{api, a};
     if (!OpenForScan(api, a, path)) { SetError(error, L"archive-open-failed"); return false; }
     // One forward pass that inflates at most two members: the first picture,
     // kept as a fallback, and a named cover, which ends the scan.
@@ -293,7 +239,7 @@ bool DecodeArchiveCoverThumbnail(const std::wstring& path, UINT max_edge, std::v
         archive_entry* entry = nullptr;
         const int r = api.next_header(a, &entry);
         if (r == kArchiveEof || r < kArchiveWarn || !entry) break;
-        const int rank = CoverRank(Key(EntryName(api, entry)));
+        const int rank = CoverRank(Key(codec_utils::DecodeArchiveEntryNameWide(api, entry)));
         if (rank < 0 || (rank == 1 && !plain.empty())) continue;
         if (api.size_is_set(entry) && (api.entry_size(entry) <= 0 ||
                                        static_cast<uint64_t>(api.entry_size(entry)) > kMaxCoverBytes))

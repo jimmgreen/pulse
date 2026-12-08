@@ -803,15 +803,34 @@ bool UiAdapter::Embed() {
     if (GetCurrentThreadId() != state_->thread || state_->stopped || state_->panel.IsOpen()) return false;
     state_->embedded = true; return true;
 }
-bool UiAdapter::ShowEmbedded(RECT bounds, bool dark, D2D1_COLOR_F accent, float scale, D2D1_COLOR_F wash) {
+bool UiAdapter::ShowEmbedded(RECT bounds, bool dark, D2D1_COLOR_F accent, float scale, const ui::EmbeddedSurface& surface) {
     const auto self = state_;
     if (!self->embedded || !self->Panel(self->panel_id) || bounds.right <= bounds.left || bounds.bottom <= bounds.top ||
         !std::isfinite(scale) || scale <= 0) return false;
     self->dark = dark; self->accent = accent; self->scale = std::clamp(scale, 0.75f, 4.0f);
-    self->panel.SetEmbeddedWash(wash);
+    self->panel.SetEmbeddedSurface(surface);
     self->panel.UpdateDocked(bounds, dark, accent, self->scale);
     if (!(GetWindowLongPtrW(self->panel.Hwnd(), GWL_STYLE) & WS_VISIBLE)) ShowWindow(self->panel.Hwnd(), SW_SHOWNOACTIVATE);
     self->CaptureMount(); return true;
+}
+bool UiAdapter::MountEmbedded(RECT bounds, bool dark, D2D1_COLOR_F accent, float scale, const ui::EmbeddedSurface& surface) {
+    const auto self = state_;
+    if (!self->embedded || GetCurrentThreadId() != self->thread || !self->Panel(self->panel_id) ||
+        bounds.right <= bounds.left || bounds.bottom <= bounds.top || !std::isfinite(scale) || scale <= 0) return false;
+    self->dark = dark; self->accent = accent; self->scale = std::clamp(scale, 0.75f, 4.0f);
+    self->panel.SetEmbeddedSurface(surface);
+    return self->panel.MountDocked(bounds, dark, accent, self->scale);
+}
+void UiAdapter::SetEmbeddedSurface(const ui::EmbeddedSurface& surface) {
+    if (state_->embedded && GetCurrentThreadId() == state_->thread && state_->panel.IsOpen())
+        state_->panel.SetEmbeddedSurface(surface);
+}
+bool UiAdapter::IsEmbeddedScrolling() const noexcept {
+    return state_->embedded && GetCurrentThreadId() == state_->thread &&
+           state_->panel.IsOpen() && state_->panel.IsTreeScrolling();
+}
+void UiAdapter::ParkEmbedded() {
+    if (state_->embedded && GetCurrentThreadId() == state_->thread && state_->panel.IsOpen()) state_->panel.ParkDocked();
 }
 void UiAdapter::HideEmbedded() {
     if (state_->embedded && GetCurrentThreadId() == state_->thread && state_->panel.IsOpen() &&

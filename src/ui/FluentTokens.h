@@ -288,6 +288,7 @@ struct EffectiveMaterialConfig {
     int panel_transparency = 50;  // 0..90 (AppPrefs::wallpaper_look)
     int wallpaper_blur = 14;      // 0..40 (AppPrefs::wallpaper_blur)
     int frame_transparency = 10;  // 0..100 (AppPrefs::frame_transparency)
+    bool frame_from_theme = false;  // frame_transparency is the theme pack's own (material.frameTransparency)
     WindowGlassSettings glass;    // AppPrefs::window_glass, or the theme's recipe on top
     uint64_t theme_generation = 0;
     bool from_theme_pack = false;
@@ -297,6 +298,8 @@ struct ThemePalette {
     std::wstring key;  // "package.id/theme.id"
     bool has_accent = false;
     D2D1_COLOR_F accent{};
+    bool has_accent_dark = false;  // accentDark; else the dark look uses accent too
+    D2D1_COLOR_F accent_dark{};
     std::array<bool, kThemeTokenCount> light_set{}, dark_set{};
     std::array<D2D1_COLOR_F, kThemeTokenCount> light{}, dark{};
     ThemeMetrics metrics{};
@@ -335,6 +338,7 @@ inline EffectiveMaterialConfig ResolveEffectiveMaterial(
     }
     if (ov.frame_transparency.has_value()) {
         out.frame_transparency = std::clamp(*ov.frame_transparency, 0, 100);
+        out.frame_from_theme = true;
         out.from_theme_pack = true;
     }
     if (ov.glass.preset.has_value() || ov.glass.opacity.has_value() || ov.glass.HasOptics()) {
@@ -561,10 +565,49 @@ inline D2D1_COLOR_F ThemePackColorOr(std::string_view token, bool dark, D2D1_COL
     const size_t i = static_cast<size_t>(ThemeTokenIndex(token));
     return dark ? palette->dark[i] : palette->light[i];
 }
+// A pack's accent for one look: accentDark in the dark look when it sets one.
+inline D2D1_COLOR_F ThemePaletteAccent(const ThemePalette& palette, bool dark) noexcept {
+    return dark && palette.has_accent_dark ? palette.accent_dark : palette.accent;
+}
 // The pack's accent when it sets one, else fallback (for fixed-accent chrome).
-inline D2D1_COLOR_F ThemePackAccentOr(D2D1_COLOR_F fallback) noexcept {
+inline D2D1_COLOR_F ThemePackAccentOr(bool dark, D2D1_COLOR_F fallback) noexcept {
     const ThemePalette* palette = ActiveThemePalette();
-    return palette && palette->has_accent ? palette->accent : fallback;
+    return palette && palette->has_accent ? ThemePaletteAccent(*palette, dark) : fallback;
+}
+inline D2D1_COLOR_F ThemePackAccentOr(D2D1_COLOR_F fallback) noexcept {
+    return ThemePackAccentOr(false, fallback);
+}
+
+// Status colours used as ink (text, glyphs, counts, progress and capacity bars,
+// badges) rather than as a button fill. Theme::danger doubles as the danger
+// button and close-button fill, so Pulse's own dark look keeps #C42B1C there
+// and draws its ink lifted (#C42B1C reads under 3:1 on #202020). A theme pack's
+// token wins, so its semantic colours reach every surface, not only the ones
+// that read Theme. `own_dark` keeps a surface's own dark shade for Pulse's look.
+inline D2D1_COLOR_F DangerInk(bool dark, D2D1_COLOR_F own_dark = HexColor(0xFF99A4)) noexcept {
+    return ThemePackColorOr("danger", dark, dark ? own_dark : HexColor(0xC42B1C));
+}
+inline D2D1_COLOR_F SuccessInk(bool dark) noexcept {
+    return ThemePackColorOr("success", dark, dark ? HexColor(0x6CCB5F) : HexColor(0x0F7B0F));
+}
+inline D2D1_COLOR_F WarningInk(bool dark) noexcept {
+    return ThemePackColorOr("warning", dark, dark ? HexColor(0xFCE100) : HexColor(0x9D5D00));
+}
+
+// The caption close button's fill under the pointer (`hover`) and pressed. Its
+// glyph is always white, so a danger colour too light to carry white text (dark
+// theme packs set a pale danger to read as ink on dark surfaces) falls back to
+// Windows' own close red instead of a pale fill with a white cross on it.
+inline bool DangerTooLightForWhite(D2D1_COLOR_F danger) noexcept {
+    return AutoAccentText(danger).r < 0.5f;  // black text reads better on it
+}
+inline D2D1_COLOR_F CaptionCloseFill(D2D1_COLOR_F danger, D2D1_COLOR_F danger_pressed, bool pressed) noexcept {
+    if (DangerTooLightForWhite(danger))
+        return pressed ? WithAlpha(HexColor(0xC42B1C), 0.85f) : HexColor(0xC42B1C);
+    return pressed ? danger_pressed : danger;
+}
+inline D2D1_COLOR_F CaptionCloseFill(D2D1_COLOR_F danger) noexcept {
+    return DangerTooLightForWhite(danger) ? HexColor(0xC42B1C) : danger;
 }
 
 inline Theme MakeThemeWith(bool dark, D2D1_COLOR_F accent, const ThemePalette* palette) noexcept {
@@ -618,10 +661,14 @@ inline Theme MakeThemeWith(bool dark, D2D1_COLOR_F accent, const ThemePalette* p
         t.hover_bg = t.fill_hover;
         t.selection_bg = t.fill_selected;
         t.scrollbar_thumb = WithAlpha(HexColor(0xFFFFFF), 0.35f);
-        t.tab_bg = HexColor(0x1E1E1E);
-        t.tab_active_bg = HexColor(0x2C2C2C);
-        t.address_bg = HexColor(0x202020);
-        t.status_bg = HexColor(0x151515);
+        // As the light look: the tab strip sits on the title bar, and one sheet
+        // is shared by the active tab, toolbar and status bar (#2C2C2C left a
+        // seam under a card tab; #151515 a band darker than the title bar).
+        // The address bar is the input fill (white 6%) laid on that sheet.
+        t.tab_bg = t.surface_title;
+        t.tab_active_bg = t.surface_sheet;
+        t.address_bg = HexColor(0x2D2D2D);
+        t.status_bg = t.surface_sheet;
         t.icon_folder = HexColor(0xFFCD70);
         t.icon_file = HexColor(0x78B0E8);
         t.fps_bg = WithAlpha(HexColor(0x000000), 0.60f);

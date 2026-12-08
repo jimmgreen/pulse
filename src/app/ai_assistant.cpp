@@ -10,6 +10,7 @@
 #include "ai_settings.h"
 #include "ai_tools_fs.h"
 #include "ai_vision.h"
+#include "ai_workflow_shortcut.h"
 #include "app_internal.h"
 #include "app_commands.h"
 #include "app_navigation.h"
@@ -18,6 +19,7 @@
 #include "../common/json_value.h"
 #include "../common/localization.h"
 #include "../ui/edit_host.h"
+#include "../ui/edit_choice_navigation.h"
 #include "../ui/fluent_menu.h"
 #include "../ui/settings_page_ids.h"
 #include "../ui/typography.h"
@@ -274,6 +276,7 @@ bool Submit(AppState& s, const std::wstring& text) {
 }
 
 void SubmitComposer(AppState& s) {
+    if (workflow_shortcut::Key(s, VK_RETURN)) return;
     AiAssistantState& a = s.aiAssistant;
     std::wstring text = ComposerText(a);
     while (!text.empty() && (text.back() == L'\n' || text.back() == L'\r' || text.back() == L' ')) text.pop_back();
@@ -330,7 +333,22 @@ LRESULT CALLBACK ComposerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
     switch (msg) {
     case WM_GETDLGCODE:
         return DefSubclassProc(hwnd, msg, wp, lp) | DLGC_WANTALLKEYS;
+    case workflow_shortcut::kLoaded:
+        workflow_shortcut::Loaded(s);
+        return 0;
+    case WM_IME_STARTCOMPOSITION:
+        a.workflow_composing = true;
+        ui::SetEditChoiceNavigation(hwnd, false);
+        Redraw(s);
+        break;
+    case WM_IME_ENDCOMPOSITION:
+        a.workflow_composing = false;
+        Redraw(s);   // a cancelled composition can restore the same candidate list
+        break;
     case WM_KEYDOWN:
+        if (a.workflow_composing) break;
+        if (GetKeyState(VK_SHIFT) >= 0 && GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_MENU) >= 0 &&
+            workflow_shortcut::Key(s, wp)) return 0;
         if (wp == VK_RETURN && (GetKeyState(VK_SHIFT) & 0x8000) == 0) {
             SubmitComposer(s);
             return 0;
@@ -409,6 +427,7 @@ LRESULT CALLBACK ComposerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
         LRESULT r = 0;
         if (!presented(r)) r = DefSubclassProc(hwnd, msg, wp, lp);
         a.focused = msg == WM_SETFOCUS;
+        if (!a.focused) workflow_shortcut::Dismiss(s);
         Redraw(s);
         return r;
     }
@@ -425,6 +444,7 @@ LRESULT CALLBACK ComposerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
         RemovePropW(hwnd, L"Pulse.EditMultiline");
         RemovePropW(hwnd, L"Pulse.EditCue");
         RemovePropW(hwnd, L"Pulse.EditCueColor");
+        workflow_shortcut::Dismiss(s);
         RemoveWindowSubclass(hwnd, ComposerProc, kComposerSubclass);
         break;
     }
@@ -437,8 +457,15 @@ LRESULT CALLBACK ComposerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
     const LRESULT r = ui::DefPresentedChildEditProc(s.compositor, format, fore, back, hwnd, msg, wp, lp);
     switch (msg) {
     case WM_CHAR: case WM_KEYDOWN: case WM_PASTE: case WM_CUT: case WM_CLEAR: case WM_UNDO:
+    case WM_IME_ENDCOMPOSITION: case WM_IME_COMPOSITION:
     case EM_UNDO: case WM_SETTEXT: case EM_REPLACESEL: case WM_SIZE:
         SyncComposer(s);
+        if (msg != WM_SIZE && (msg != WM_KEYDOWN || wp == VK_DELETE) && !a.workflow_composing) {
+            wchar_t first[2]{};
+            if (a.text_len > 0) GetWindowTextW(hwnd, first, 2);
+            if (*first == L'/') workflow_shortcut::Update(s, ComposerText(a));
+            else workflow_shortcut::Dismiss(s);
+        }
         break;
     default:
         break;
@@ -1295,6 +1322,9 @@ void Activate(AppState& s, const ui::AiPanelHit& hit) {
         return;
     }
     switch (hit.part) {
+    case P::WorkflowChoice:
+        workflow_shortcut::Choose(s, hit.index);
+        break;
     case P::History:
         OpenHistory(s, !a.hist_open);
         break;
@@ -1622,6 +1652,7 @@ void AiAssistantClose(AppState& s, bool animate) {
     AiAssistantState& a = s.aiAssistant;
     if (!a.open) return;
     a.open = false;
+    workflow_shortcut::Dismiss(s);
     AiVoiceStop(s);
     a.menu_open = false;
     a.hover = {};
@@ -1754,6 +1785,7 @@ void FillAiAssistantVm(AppState& s, ui::WindowViewModel& vm) {
     p.attach_notice = a.attachments.empty() ? std::wstring() : Text(I::AiAsstAttachNotice);
     p.drop_hot = a.drop_hot;
     p.composer_focused = a.focused && a.edit_visible;
+    workflow_shortcut::Fill(s, p);
     p.composer_empty = a.text_len == 0;
     p.composer_lines = a.lines;
     p.composer_line_px = static_cast<float>(a.line_px);
@@ -1960,11 +1992,10 @@ bool AiAssistantMouseMove(AppState& s, int x, int y) {
     AiAssistantState& a = s.aiAssistant;
     ui::AiPanelView& view = s.renderer.AiPanel();
     if (view.ScrollDragging() != 0) {
-        if ((GetKeyState(VK_LBUTTON) & 0x8000) == 0) {   // the release went elsewhere
+        if (GetCapture() != s.hwnd) {
             view.EndScrollDrag();
             a.captured = false;
-            if (GetCapture() == s.hwnd) ReleaseCapture();
-        } else if (view.DragScroll(static_cast<float>(y))) {
+        } else if (view.DragScroll(static_cast<float>(x), static_cast<float>(y))) {
             Redraw(s);
         }
         return true;
@@ -2028,7 +2059,11 @@ bool AiAssistantMouseDown(AppState& s, int x, int y) {
     AiAssistantState& a = s.aiAssistant;
     if (!Reachable(s)) return false;
     ui::AiPanelView& view = s.renderer.AiPanel();
-    if (a.open && !view.HistoryCovers(static_cast<float>(x), static_cast<float>(y)) &&
+    const auto hit = HitAt(s, x, y);
+    const bool over_workflows = hit.part == ui::AiPanelPart::WorkflowChoice;
+    if (!over_workflows && hit.part != ui::AiPanelPart::Input && hit.part != ui::AiPanelPart::Send)
+        workflow_shortcut::Dismiss(s);
+    if (!over_workflows && a.open && !view.HistoryCovers(static_cast<float>(x), static_cast<float>(y)) &&
         view.BeginScrollDrag(static_cast<float>(x), static_cast<float>(y))) {
         // The conversation's bar is outside the menus: they fold like for any click there.
         if (view.ScrollDragging() == 1 && (a.menu_open || AiVoiceMenuOpen(s))) CloseMenu(s);
@@ -2038,7 +2073,6 @@ bool AiAssistantMouseDown(AppState& s, int x, int y) {
         Redraw(s);
         return true;
     }
-    const ui::AiPanelHit hit = HitAt(s, x, y);
     if (hit.part == ui::AiPanelPart::MenuSlider && view.BeginSliderDrag(static_cast<float>(x), static_cast<float>(y))) {
         // The knob jumps under the press and follows the drag.
         a.pressed = hit;
@@ -2097,6 +2131,7 @@ bool AiAssistantMouseUp(AppState& s, int x, int y) {
     AiAssistantState& a = s.aiAssistant;
     ui::AiPanelView& view = s.renderer.AiPanel();
     if (view.ScrollDragging() != 0) {
+        view.DragScroll(static_cast<float>(x), static_cast<float>(y));
         view.EndScrollDrag();
         a.captured = false;
         if (GetCapture() == s.hwnd) ReleaseCapture();
@@ -2158,6 +2193,10 @@ bool AiAssistantWheel(AppState& s, int x, int y, int delta, bool horizontal) {
     if (!AiAssistantMouseOther(s, x, y)) return false;
     if (s.renderer.AiPanel().PeekHitTest(static_cast<float>(x), static_cast<float>(y)).part != ui::AiPanelPart::None)
         return true;   // over the bubble: nothing to scroll
+    if (s.renderer.AiPanel().HitTest(static_cast<float>(x), static_cast<float>(y)).part == ui::AiPanelPart::WorkflowChoice) {
+        if (delta && !horizontal) workflow_shortcut::Key(s, delta > 0 ? VK_UP : VK_DOWN);
+        return true;
+    }
     if (delta != 0 && (horizontal || GetKeyState(VK_SHIFT) < 0)) {
         // Sideways (a tilt or Shift + wheel): the code block or table under it.
         const float dx = static_cast<float>(horizontal ? delta : -delta) / WHEEL_DELTA * 48.0f * s.scale;
@@ -2204,7 +2243,8 @@ bool AiAssistantSetCursor(AppState& s, int x, int y) {
     using P = ui::AiPanelPart;
     LPCWSTR cursor = IDC_ARROW;
     if (hit.part == P::Input) cursor = IDC_IBEAM;
-    else if (hit.part == P::RichLink || hit.part == P::RichPath) cursor = IDC_HAND;
+    else if (hit.part == P::RichLink || hit.part == P::RichPath ||
+             (hit.part == P::WorkflowChoice && hit.index >= 0)) cursor = IDC_HAND;
     else if (a.selecting || (hit.part == P::Conversation && view.OverText(static_cast<float>(x), static_cast<float>(y))))
         cursor = IDC_IBEAM;
     SetCursor(LoadCursorW(nullptr, cursor));
