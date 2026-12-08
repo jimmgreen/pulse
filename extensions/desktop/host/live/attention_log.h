@@ -3,7 +3,9 @@
 // (shell_attention.h) only knows who is asking right now. This log keeps one row per app: the last request's
 // window title, how often it asked, and whether the user has looked since. The toasts' own text is the other
 // source (toast_listener.h, once the user allows notification access): it fills the row's second line with
-// what the app said; an app that both flashes and shows a toast for one message counts it once.
+// what the app said; an app that both flashes and shows a toast for one message counts it once. WeChat's chat
+// list (chat_sources.h) is the third: one row per chat with its unread messages, and while it reads WeChat's
+// own window requests make no row of their own.
 #pragma once
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -38,6 +40,15 @@ struct DockNotice {
     std::wstring app_id;     // the last toast's AppUserModelID (opens a sender without a program)
     int64_t flash_unix_ms = 0;  // the last window request
     int64_t toast_unix_ms = 0;  // the last toast
+    bool messages = false;      // a chat's row: `count` is its unread messages, not requests
+};
+
+// One chat as its app lists it (SyncChats).
+struct ChatUnread {
+    std::wstring chat;
+    std::wstring summary;
+    int unread = 0;
+    bool alerting = true;   // false: muted (免打扰) or an official account, never a row of its own
 };
 
 struct ToastRequest {
@@ -59,6 +70,14 @@ public:
     // that app within kSameMessageMs is the same message and is not counted again (either order).
     bool AddToast(const ToastRequest& toast, int64_t now_unix_ms);
     static constexpr int64_t kSameMessageMs = 8000;
+    // An app's chat list now (`chats` as it shows them; chats it does not show now are left as they are): a chat
+    // with more unread messages, or a new newest message while unread, is an unread row at the top named
+    // "app · chat" with the count and summary; a chat with none left is read. Returns true when the rows changed.
+    bool SyncChats(const std::wstring& source, const std::wstring& app, const std::wstring& exe_path,
+                   const std::vector<ChatUnread>& chats, int64_t now_unix_ms);
+    // While an app's chats are read one by one, its window requests make no row (and its plain row goes).
+    bool SetChatsCover(const std::wstring& exe_path, bool covered);
+    static std::wstring ChatKey(const std::wstring& source, const std::wstring& chat);
     // The user is looking at that app (its window came to the front, or it was opened from the Dock).
     bool MarkRead(const std::wstring& exe_path);   // also takes a row's key
     bool Remove(size_t index);
@@ -73,6 +92,7 @@ public:
 private:
     void Order();
     std::vector<HWND> asking_;
+    std::vector<std::wstring> covered_;   // keys of apps whose chats are rows (SetChatsCover)
     std::vector<DockNotice> items_;
 };
 

@@ -28,7 +28,7 @@ bool AttentionLog::Sync(const std::vector<AttentionRequest>& asking, int64_t now
         now.push_back(r.hwnd);
         if (std::find(asking_.begin(), asking_.end(), r.hwnd) != asking_.end()) continue;
         const std::wstring key = KeyOf(r.exe_path.empty() ? r.app : r.exe_path);
-        if (key.empty()) continue;
+        if (key.empty() || std::find(covered_.begin(), covered_.end(), key) != covered_.end()) continue;
         auto it = std::find_if(items_.begin(), items_.end(), [&](const DockNotice& n) { return n.key == key; });
         if (it == items_.end()) {
             items_.push_back({});
@@ -81,6 +81,63 @@ bool AttentionLog::AddToast(const ToastRequest& toast, int64_t now_unix_ms) {
     it->toast_unix_ms = now_unix_ms;
     Order();
     return true;
+}
+
+std::wstring AttentionLog::ChatKey(const std::wstring& source, const std::wstring& chat) {
+    return L"chat:" + KeyOf(source) + L":" + chat;   // the chat's name as the app shows it (case kept)
+}
+
+bool AttentionLog::SyncChats(const std::wstring& source, const std::wstring& app, const std::wstring& exe_path,
+                             const std::vector<ChatUnread>& chats, int64_t now_unix_ms) {
+    bool changed = false, moved = false;
+    for (const auto& c : chats) {
+        if (c.chat.empty()) continue;
+        const std::wstring key = ChatKey(source, c.chat);
+        auto it = std::find_if(items_.begin(), items_.end(), [&](const DockNotice& n) { return n.key == key; });
+        if (!c.alerting || c.unread <= 0) {
+            if (it != items_.end() && it->unread) {   // read in the app (or on the phone), or muted since
+                it->unread = false;
+                it->count = 0;
+                changed = moved = true;
+            }
+            continue;
+        }
+        if (it == items_.end()) {
+            items_.push_back({});
+            it = items_.end() - 1;
+            it->key = key;
+            it->unread = false;
+        }
+        const bool news = !it->unread || c.unread > it->count || (c.summary != it->detail && !c.summary.empty());
+        if (!news && c.unread == it->count) continue;
+        it->app = app.empty() ? c.chat : app + L" · " + c.chat;
+        it->exe_path = exe_path;
+        it->messages = true;
+        it->count = c.unread;
+        if (!c.summary.empty()) it->detail = c.summary;
+        if (news) {
+            it->unread = true;
+            it->last_unix_ms = now_unix_ms;
+            moved = true;
+        }
+        changed = true;
+    }
+    if (moved) Order();
+    return changed;
+}
+
+bool AttentionLog::SetChatsCover(const std::wstring& exe_path, bool covered) {
+    const std::wstring key = KeyOf(exe_path);
+    if (key.empty()) return false;
+    const auto at = std::find(covered_.begin(), covered_.end(), key);
+    if (!covered) {
+        if (at != covered_.end()) covered_.erase(at);
+        return false;
+    }
+    if (at == covered_.end()) covered_.push_back(key);
+    const size_t before = items_.size();
+    std::erase_if(items_, [&](const DockNotice& n) { return n.key == key; });   // its plain "asked N times" row
+    return items_.size() != before;
 }
 
 bool AttentionLog::MarkRead(const std::wstring& exe_path) {

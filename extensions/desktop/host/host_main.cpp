@@ -52,6 +52,7 @@
 #include "host/live/shell_attention.h"
 #include "host/live/attention_log.h"
 #include "host/live/toast_listener.h"
+#include "host/live/chat_sources.h"
 #include "host/live/holiday_updater.h"
 #include "host/model/cn_calendar.h"
 #include "host/live/system_power.h"
@@ -215,6 +216,7 @@ constexpr UINT kMsgDeviceUseChanged = WM_APP + 57; // an app started or stopped 
 constexpr UINT kMsgDownloadsChanged = WM_APP + 58; // a browser download grew, finished or was cancelled
 constexpr UINT kMsgDockPowerFailed = WM_APP + 59;  // ⏻ 睡眠 was refused (it runs off the UI thread)
 constexpr UINT kMsgStageWindows = WM_APP + 60;     // 台前调度: a top-level window appeared, hid or went away
+constexpr UINT kMsgChatsReady = WM_APP + 63;       // 通知: WeChat's chat list or a Feishu popup was read
 constexpr UINT kMsgToastsReady = WM_APP + 62;      // 通知: new Windows notifications, or their access changed
 constexpr UINT kMsgHolidaysReady = WM_APP + 61;    // 节假日: year files read or downloaded (HolidayUpdater)
 constexpr UINT_PTR kTimerGroupInteraction = 109;
@@ -1760,6 +1762,7 @@ public:
             holiday_updater_.Start(mount_.Hwnd(), kMsgHolidaysReady,
                                    (std::filesystem::path(mount::DefaultLayoutStateFilePath()).parent_path() / L"holidays").wstring());
             toast_listener_.Start(mount_.Hwnd(), kMsgToastsReady);   // 通知: what the notifications say
+            chat_reader_.Start(mount_.Hwnd(), kMsgChatsReady);       // 通知: WeChat's chats, Feishu's popups
         }
         if (model::BoardHasKind(state_.tiles, model::TileKind::Battery)) {
             live_data_.battery = live::SampleBatteryPower(true);
@@ -2408,8 +2411,10 @@ private:
         const int trash_override = dock_trash_state_ ? dock_trash_state_->cached.load() : -1;
         const double now_ms = NowAnimMs();
         live_data_.dock.apps_stack_enabled = state_.settings.dock_apps_stack;
-        const bool changed = live_data_.dock.RefreshSystemItems(
+        const auto chat_badges = ChatBadgesNow();
+        bool changed = live_data_.dock.RefreshSystemItems(
             state_.settings.dock_pinned_paths, GetCurrentProcessId(), trash_override, now_ms);
+        changed |= ApplyChatBadges(chat_badges);   // WeChat's unread messages (ChatReader)
         if (request_trash_async) {
             RequestDockTrashRefreshAsync();
         }
@@ -2582,6 +2587,7 @@ private:
         std::vector<live::AttentionRequest> asking;
         for (const auto& e : shell_attention_.Entries()) {
             if (!e.hwnd || !IsWindow(e.hwnd)) continue;
+            if (IsWeChatProgram(e.exe_path)) chat_reader_.WakeWeChat();   // a new message: its chat list says which
             wchar_t title[256]{};
             GetWindowTextW(e.hwnd, title, ARRAYSIZE(title));   // a top-level window's caption: no message sent
             asking.push_back({e.hwnd, e.exe_path, NoticeAppName(e.hwnd, e.exe_path), title});
@@ -2634,6 +2640,84 @@ private:
         if (exe.empty()) exe = program(t.app_id);
         if (!id.empty() && !exe.empty() && toast_sender_cache_.size() < 256) toast_sender_cache_[id] = exe;
         return exe;
+    }
+
+    static bool IsWeChatProgram(const std::wstring& path) {
+        const std::wstring name = std::filesystem::path(path).filename().wstring();
+        return _wcsicmp(name.c_str(), L"Weixin.exe") == 0 || _wcsicmp(name.c_str(), L"WeChat.exe") == 0;
+    }
+
+    // A Dock icon that is WeChat (its shortcut's or program's file name), remembered per icon.
+    bool IsWeChatDockItem(const render::DockBarItem& it) {
+        if (it.kind != render::DockBarItemKind::App) return false;
+        if (const auto hit = chat_badge_items_.find(it.key); hit != chat_badge_items_.end()) return hit->second;
+        bool yes = IsWeChatProgram(it.launch_path);
+        if (!yes && it.launch_path.size() > 4 && _wcsicmp(it.launch_path.c_str() + it.launch_path.size() - 4, L".lnk") == 0 &&
+            !live::IsRemotePath(it.launch_path))
+            yes = IsWeChatProgram(live::ResolveShortcutProgram(it.launch_path));
+        for (HWND w : it.windows) {
+            if (yes) break;
+            DWORD pid = 0;
+            std::wstring exe;
+            yes = live::ResolveWindowProcess(w, pid, exe) && IsWeChatProgram(exe);
+        }
+        if (chat_badge_items_.size() > 256) chat_badge_items_.clear();
+        chat_badge_items_[it.key] = yes;
+        return yes;
+    }
+
+    // WeChat's icon shows its unread messages in chats that alert (its window title carries no count).
+    bool ApplyChatBadges(const std::vector<std::pair<std::wstring, int>>& before) {
+        bool changed = false;
+        for (auto& it : live_data_.dock.items) {
+            if (!IsWeChatDockItem(it)) continue;
+            if (wechat_badge_ > it.badge_count) it.badge_count = wechat_badge_;
+            const auto was = std::find_if(before.begin(), before.end(), [&](const auto& b) { return b.first == it.key; });
+            if (was == before.end() || was->second != it.badge_count) changed = true;
+        }
+        return changed;
+    }
+
+    std::vector<std::pair<std::wstring, int>> ChatBadgesNow() {
+        std::vector<std::pair<std::wstring, int>> out;
+        for (const auto& it : live_data_.dock.items)
+            if (IsWeChatDockItem(it)) out.emplace_back(it.key, it.badge_count);
+        return out;
+    }
+
+    // ChatReader: WeChat's chats as rows of their own (one per chat with unread messages), Feishu's popups as
+    // rows like a notification's.
+    void OnChatsReady() {
+        live::ChatBatch b = chat_reader_.TakeBatch();
+        const int64_t now = NowUnixMs();
+        bool changed = false;
+        if (b.wechat_read) {
+            const int badge_before = wechat_badge_;
+            if (!b.wechat_rows.empty() && !b.wechat_exe.empty()) {
+                if (!wechat_exe_.empty() && live::AttentionLog::KeyOf(wechat_exe_) != live::AttentionLog::KeyOf(b.wechat_exe))
+                    attention_log_.SetChatsCover(wechat_exe_, false);
+                wechat_exe_ = b.wechat_exe;
+                changed |= attention_log_.SetChatsCover(wechat_exe_, true);
+                std::vector<live::ChatUnread> chats;
+                chats.reserve(b.wechat_rows.size());
+                for (const auto& r : b.wechat_rows) chats.push_back({r.chat, r.summary, r.unread, !r.muted && !r.official});
+                changed |= attention_log_.SyncChats(L"wechat", NoticeAppName(nullptr, wechat_exe_), wechat_exe_, chats, now);
+                wechat_badge_ = live::AlertingUnread(b.wechat_rows);
+            } else {   // WeChat ended: its requests are rows again, its icon has no count
+                if (!wechat_exe_.empty()) attention_log_.SetChatsCover(wechat_exe_, false);
+                wechat_exe_.clear();
+                wechat_badge_ = 0;
+            }
+            if (wechat_badge_ != badge_before) RefreshLiquidDockBar(true, false);
+        }
+        for (const auto& p : b.feishu_popups) {
+            live::ToastRequest r;
+            r.exe_path = b.feishu_exe;
+            r.app = NoticeAppName(nullptr, b.feishu_exe);
+            r.detail = live::ToastDetail(r.app, p.sender, p.message);
+            changed |= attention_log_.AddToast(r, now);
+        }
+        if (changed) PushDockNotices();
     }
 
     // Windows notifications (ToastListener): each one is its app's 通知 row with what it said.
@@ -11068,6 +11152,12 @@ private:
             overlays_.SetAppDrawerApps(app_drawer_scanner_.CachedApps(), app_drawer_scanner_.IsScanning());
             return 0;
 
+        case kMsgChatsReady: {
+            handled = true;
+            OnChatsReady();
+            return 0;
+        }
+
         case kMsgToastsReady: {
             handled = true;
             OnToastsReady();
@@ -13428,6 +13518,10 @@ private:
     live::AttentionLog attention_log_;        // the 日历 panel's 通知
     live::HolidayUpdater holiday_updater_;
     live::ToastListener toast_listener_;      // the Windows notifications' text for the 通知 rows
+    live::ChatReader chat_reader_;            // WeChat's chats and Feishu's popups (UI Automation, read only)
+    std::wstring wechat_exe_;                 // WeChat's program while its chats read
+    int wechat_badge_ = 0;                    // its unread messages in chats that alert (the Dock icon's badge)
+    std::map<std::wstring, bool> chat_badge_items_;   // Dock item key -> is WeChat
     std::map<std::wstring, std::wstring> toast_sender_cache_;   // AppUserModelID -> program
     live::CapabilityUsageMonitor device_use_monitor_;
     live::DownloadWatcher download_watch_;

@@ -6976,6 +6976,7 @@ BEGIN
     IDS_DOCK_JUMP_TASKS "任务"
     IDS_NOTICE_ACCESS_TITLE "显示通知内容"
     IDS_NOTICE_ACCESS_HINT "在 设置 › 隐私和安全性 › 通知 中允许访问通知"
+    IDS_NOTICE_MESSAGES "%d 条新消息"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13951,6 +13952,7 @@ BEGIN
     IDS_DOCK_JUMP_TASKS "Tasks"
     IDS_NOTICE_ACCESS_TITLE "Show what notifications say"
     IDS_NOTICE_ACCESS_HINT "Allow notification access in Settings › Privacy & security › Notifications"
+    IDS_NOTICE_MESSAGES "%d new messages"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

@@ -6996,5 +6996,6 @@
 #define IDS_DOCK_JUMP_TASKS                                                              8438
 #define IDS_NOTICE_ACCESS_TITLE                                                          8439
 #define IDS_NOTICE_ACCESS_HINT                                                           8440
+#define IDS_NOTICE_MESSAGES                                                              8441
 
 #endif  // PULSE_STRING_IDS_H

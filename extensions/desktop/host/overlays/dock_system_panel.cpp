@@ -1467,7 +1467,8 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
             }
             text(n.app, fmt_body_semi_.Get(), 50.0f, rt + 2.0f, w - 86.0f, rt + 19.0f, n.unread ? pri : sec);
             std::wstring detail = n.detail;
-            if (n.count > 1) detail = fmt(Id::NoticeAsked, n.count) + (detail.empty() ? L"" : L" · " + detail);
+            if (n.messages && n.count > 0) detail = fmt(Id::NoticeMessages, n.count) + (detail.empty() ? L"" : L" · " + detail);
+            else if (n.count > 1) detail = fmt(Id::NoticeAsked, n.count) + (detail.empty() ? L"" : L" · " + detail);
             text(detail, fmt_small_.Get(), 50.0f, rt + 19.0f, w - 30.0f, rt + 34.0f, sec);
             right_aligned(ago(n.last_unix_ms), fmt_small_right_.Get(), w - 110.0f, rt + 3.0f, w - 18.0f, rt + 19.0f, sec);
             if (n.unread) dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ox + w - 22.0f, oy + rt + 26.0f), 3.2f, 3.2f), Brush(dc, red));

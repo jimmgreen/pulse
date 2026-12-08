@@ -6986,6 +6986,7 @@ enum class StringId : UINT {
     DockJumpTasks = IDS_DOCK_JUMP_TASKS,
     NoticeAccessTitle = IDS_NOTICE_ACCESS_TITLE,
     NoticeAccessHint = IDS_NOTICE_ACCESS_HINT,
+    NoticeMessages = IDS_NOTICE_MESSAGES,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;
