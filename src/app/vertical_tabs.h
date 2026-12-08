@@ -11,6 +11,11 @@ namespace pulse {
 inline constexpr int kVerticalTabsSectionId = 30;
 
 bool IsVerticalTabPath(const std::wstring& path, size_t* index = nullptr);
+// 拖动落点: 指针在侧边栏矩形内 (侧边栏隐藏时恒 false)。
+bool PointOverSidebar(const AppState& s, POINT client);
+// 反向落点: 指针落在侧栏以外的头部区域 (标题栏 + 带区), 用于把侧栏里的
+// 竖排标签 / 收藏夹拖回头部。
+bool PointOverChromeHeader(const AppState& s, POINT client);
 // Pushes the renderer flags and prepends the tabs section. Called by BuildVm.
 void ApplyVerticalTabs(AppState& s, ui::WindowViewModel& vm);
 void ToggleSidebarCollapsed(AppState& s);

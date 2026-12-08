@@ -5101,7 +5101,7 @@ DragDropCancelledFormat	IDS_DRAG_DROP_CANCELLED_FORMAT	6344	文件还在「%s」
 DragDropReturn	IDS_DRAG_DROP_RETURN	6345	回去	Go back	
 ToolbarDragRestore	IDS_TOOLBAR_DRAG_RESTORE	6346	还原	Restore	
 ToolbarDragChanged	IDS_TOOLBAR_DRAG_CHANGED	6347	工具栏已更新	Toolbar updated	
-ToolbarDragReleaseMore	IDS_TOOLBAR_DRAG_RELEASE_MORE	6348	松手收进「更多」	Release to move to More	
+ToolbarDragReleaseMore	IDS_TOOLBAR_DRAG_RELEASE_MORE	6348	松手移出工具栏	Release to remove it from the toolbar	
 HistoryNow	IDS_HISTORY_NOW	6349	现在	Now	
 HistoryUndoTo	IDS_HISTORY_UNDO_TO	6350	撤销到这里	Undo to here	
 HistoryRedoTo	IDS_HISTORY_REDO_TO	6351	重做到这里	Redo to here	
@@ -6692,3 +6692,9 @@ QuickPreviewUnavailable	IDS_QUICK_PREVIEW_UNAVAILABLE	8065	无法预览此文件
 QuickPreviewUnavailableHint	IDS_QUICK_PREVIEW_UNAVAILABLE_HINT	8066	按 Enter 用默认应用打开	Press Enter to open it in its default app	按 Enter 用預設應用程式開啟
 StoreSwitchToStoreBuild	IDS_STORE_SWITCH_TO_STORE_BUILD	8067	换成商店版	Switch to store build	換成商店版
 StoreInstallStoreBuild	IDS_STORE_INSTALL_STORE_BUILD	8068	安装商店版	Install store build	安裝商店版
+SettingsTitleBrand	IDS_SETTINGS_TITLE_BRAND	8069	显示产品图标	Show product icon	顯示產品圖示
+SettingsTitleBrandDesc	IDS_SETTINGS_TITLE_BRAND_DESC	8070	标题栏左上角显示应用图标和名称；关闭后标签页从最左侧开始排列	Shows the app icon and name at the top left of the title bar; off, the tab strip starts at the far left	標題列左上角顯示應用程式圖示和名稱；關閉後分頁從最左側開始排列
+ChromeRowLayoutTitle	IDS_CHROME_ROW_LAYOUT_TITLE	8071	头部布局	Header layout	頭部佈局
+SidebarMenuDocked	IDS_SIDEBAR_MENU_DOCKED	8072	固定侧栏	Docked sidebar	固定側欄
+SidebarMenuFloating	IDS_SIDEBAR_MENU_FLOATING	8073	浮动侧栏	Floating sidebar	浮動側欄
+SidebarMenuHidden	IDS_SIDEBAR_MENU_HIDDEN	8074	隐藏侧栏	Hidden sidebar	隱藏側欄

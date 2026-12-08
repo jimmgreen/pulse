@@ -928,26 +928,166 @@ int RunToolbarInteractionTest(AppState& s, const wchar_t* output) {
         RestoreToolbarDrag(s);
         check(s.appPrefs.toolbar_tools==original, "restore snack action restores prior order");
         Render(s);
+        // The drop target used to be re-decided on every mouse move against the
+        // live layout, so a pin held on a slot border swapped places with its
+        // neighbour back and forth — the shaking felt while dragging. It now
+        // keeps its zone for the whole drag and needs a clear margin to swap.
+        {
+            s.appPrefs.toolbar_tools = original; Render(s);
+            auto slot_index = [&] {
+                const auto it = std::find(s.appPrefs.toolbar_tools.begin(), s.appPrefs.toolbar_tools.end(), L"copy_path");
+                return it == s.appPrefs.toolbar_tools.end() ? -1
+                    : static_cast<int>(it - s.appPrefs.toolbar_tools.begin());
+            };
+            BeginToolbarPinDrag(s, 0, first);
+            MoveToolbarPinDrag(s, POINT{first.x + static_cast<LONG>(8 * s.scale), first.y});
+            const auto row = layout();
+            const float mid = ((row.pins[0].left + row.pins[0].right) +
+                               (row.pins[1].left + row.pins[1].right)) * 0.25f;
+            const POINT border{static_cast<LONG>(mid), first.y};
+            MoveToolbarPinDrag(s, border);
+            auto last = s.appPrefs.toolbar_tools;
+            int swaps = 0;
+            for (int i = 0; i < 10; ++i) {
+                MoveToolbarPinDrag(s, POINT{border.x - 1, border.y});
+                if (s.appPrefs.toolbar_tools != last) { ++swaps; last = s.appPrefs.toolbar_tools; }
+                MoveToolbarPinDrag(s, POINT{border.x + 1, border.y});
+                if (s.appPrefs.toolbar_tools != last) { ++swaps; last = s.appPrefs.toolbar_tools; }
+            }
+            check(swaps == 0, "a 1 DIP tremor on a slot border does not swap the pins (drag jitter)");
+            int previous = slot_index(), drops = 0;
+            for (int dx = 0; dx <= 160; dx += 2) {
+                MoveToolbarPinDrag(s, POINT{border.x + static_cast<LONG>(dx * s.scale), border.y});
+                const int now = slot_index();
+                if (now < 0) break;
+                if (now < previous) ++drops;
+                previous = now;
+            }
+            check(drops == 0, "a rightwards drag never backs a pin up (no oscillation)");
+            check(previous > 0, "the sweep moves the pin rightwards");
+            SendMessageW(s.hwnd, WM_KEYDOWN, VK_ESCAPE, 0);
+            check(s.appPrefs.toolbar_tools == original, "Escape after the sweep restores the order");
+            Render(s);
+        }
+        // the view controls are a neutral strip — a pin dragged over
+        // 排序/筛选/分组 keeps its zone and its place. They end the middle zone,
+        // so grazing them used to re-flow the row and throw the pin into the
+        // right zone; the right zone's own target also sat on 更多, which is the
+        // "let go and it leaves" button.
+        {
+            s.appPrefs.toolbar_tools = original; Render(s);
+            BeginToolbarPinDrag(s, 0, first);
+            MoveToolbarPinDrag(s, POINT{first.x + static_cast<LONG>(8 * s.scale), first.y});
+            MoveToolbarPinDrag(s, center(layout().filter));
+            check(s.appPrefs.toolbar_tools == original,
+                  "dragging over the view controls leaves the toolbar order alone");
+            check(app::ToolbarPinZone(s.appPrefs.toolbar_view_left_tools,
+                                      s.appPrefs.toolbar_view_right_tools, L"copy_path") == app::kToolbarZoneLeft,
+                  "dragging over the view controls keeps the pin in its zone");
+            const auto row = layout();
+            check(row.zone_slots[2].right > row.zone_slots[2].left &&
+                  row.zone_slots[2].right <= row.overflow.left + 0.5f,
+                  "the empty third zone shows a slot beside 更多 instead of on it");
+            MoveToolbarPinDrag(s, center(row.zone_slots[2]));
+            check(s.appPrefs.toolbar_tools == original,
+                  "the slot beside 更多 is reached without taking the pin off");
+            check(app::ToolbarPinZone(s.appPrefs.toolbar_view_left_tools,
+                                      s.appPrefs.toolbar_view_right_tools, L"copy_path") == app::kToolbarZoneViewRight,
+                  "letting go in the slot beside 更多 joins the third zone");
+            SendMessageW(s.hwnd, WM_KEYDOWN, VK_ESCAPE, 0);
+            check(s.appPrefs.toolbar_tools == original &&
+                  app::ToolbarPinZone(s.appPrefs.toolbar_view_left_tools,
+                                      s.appPrefs.toolbar_view_right_tools, L"copy_path") == app::kToolbarZoneLeft,
+                  "Escape after the third zone restores the order and the zone");
+            Render(s);
+        }
+        // 更多 is the row's fold target and the way off the toolbar — a
+        // pin let go on it leaves, the strip on either side of it puts the pin
+        // next to it instead. The undo toast puts a removed pin back.
         BeginToolbarPinDrag(s,0,first);MoveToolbarPinDrag(s,center(layout().overflow));EndToolbarPinDrag(s,false);
-        check(std::find(s.appPrefs.toolbar_tools.begin(),s.appPrefs.toolbar_tools.end(),L"copy_path")==s.appPrefs.toolbar_tools.end(), "drop on More removes the visible pin");
-        bool found=false;
-        for (const auto& item:BuildToolbarMoreItems(s)) found=found || item.drag_command==app::ToolbarToolIndex(L"copy_path")+1;
-        check(found, "removed command remains runnable and draggable in More");
+        check(std::find(s.appPrefs.toolbar_tools.begin(),s.appPrefs.toolbar_tools.end(),L"copy_path")==s.appPrefs.toolbar_tools.end(),
+              "a pin let go on More leaves the toolbar");
+        RestoreToolbarDrag(s);Render(s);
+        check(std::find(s.appPrefs.toolbar_tools.begin(),s.appPrefs.toolbar_tools.end(),L"copy_path")!=s.appPrefs.toolbar_tools.end(),
+              "the undo toast puts the pin back on the toolbar");
+        const auto seam_row=layout();
+        const POINT seam_pt{static_cast<LONG>(seam_row.overflow.left-2*s.scale),first.y};
+        BeginToolbarPinDrag(s,0,first);MoveToolbarPinDrag(s,seam_pt);EndToolbarPinDrag(s,false);Render(s);
+        check(std::find(s.appPrefs.toolbar_tools.begin(),s.appPrefs.toolbar_tools.end(),L"copy_path")!=s.appPrefs.toolbar_tools.end(),
+              "the strip beside More keeps the pin on the toolbar");
+        check(app::ToolbarPinZone(s.appPrefs.toolbar_view_left_tools,s.appPrefs.toolbar_view_right_tools,L"copy_path")==app::kToolbarZoneViewRight,
+              "the strip left of More puts the pin in the third zone, beside it");
+        RestoreToolbarDrag(s);Render(s);
         auto screen=third;ClientToScreen(s.hwnd,&screen);
         BeginToolbarMenuDrag(s,app::ToolbarToolIndex(L"copy_path"),screen);
         MoveToolbarPinDrag(s,first);EndToolbarPinDrag(s,false);
         check(std::find(s.appPrefs.toolbar_tools.begin(),s.appPrefs.toolbar_tools.end(),L"copy_path")!=s.appPrefs.toolbar_tools.end(), "drag from More pins command again");
         RestoreToolbarDrag(s);
         s.appPrefs.toolbar_tools=original;Render(s);
-        const auto before_right=layout();
-        POINT right_drop{static_cast<LONG>(before_right.sort.left-16*s.scale),first.y};
-        BeginToolbarPinDrag(s,0,first);MoveToolbarPinDrag(s,right_drop);EndToolbarPinDrag(s,false);Render(s);
-        check(app::ToolbarRightFrom(s.appPrefs.toolbar_tools)>=0, "drop across central gap persists right tool group");
+        // a pin beside 更多 sits in the third zone — right of the view
+        // controls and packed against 更多 at the row's right end.
+        const auto far_before=layout();
+        POINT far_drop{static_cast<LONG>(far_before.overflow.left-2*s.scale),first.y};
+        BeginToolbarPinDrag(s,0,first);MoveToolbarPinDrag(s,far_drop);EndToolbarPinDrag(s,false);Render(s);
+        check(app::ToolbarPinZone(s.appPrefs.toolbar_view_left_tools,s.appPrefs.toolbar_view_right_tools,L"copy_path")==app::kToolbarZoneViewRight,
+              "a pin let go beside 更多 joins the third zone");
         const auto grouped=layout();
-        const int right_slot=app::ToolbarRightFrom(s.appPrefs.toolbar_tools);
-        check(right_slot>=0 && grouped.pins[right_slot].left>grouped.create.right+80*s.scale,
-              "right tool group is visibly aligned beside view controls");
+        bool far_ok=false;
+        for(const auto& r:grouped.pins)
+            if(r.right>r.left && r.left>grouped.view_zone_right && r.right<=grouped.overflow.left+0.5f) far_ok=true;
+        check(far_ok,"third-zone pins sit right of the view controls, left of 更多");
         RestoreToolbarDrag(s);Render(s);
+        // The third zone begins at the border you can see: the view group's
+        // right edge. Requiring another 10 DIP past it left the first stretch of
+        // that zone inside zone 2, so aiming at the left edge snapped the pin
+        // back to the right end of zone 2 instead of reaching zone 3's leftmost.
+        {
+            s.appPrefs.toolbar_tools=original;Render(s);
+            BeginToolbarPinDrag(s,0,first);
+            MoveToolbarPinDrag(s,POINT{first.x+static_cast<LONG>(8*s.scale),first.y});
+            const auto edge_row=layout();
+            MoveToolbarPinDrag(s,POINT{static_cast<LONG>(edge_row.view_zone_right+6*s.scale),first.y});
+            check(app::ToolbarPinZone(s.appPrefs.toolbar_view_left_tools,s.appPrefs.toolbar_view_right_tools,L"copy_path")==app::kToolbarZoneViewRight,
+                  "the third zone starts at the view group's right edge, no dead strip");
+            SendMessageW(s.hwnd,WM_KEYDOWN,VK_ESCAPE,0);
+            Render(s);
+        }
+        // the empty stretch between the two blocks of icons is not a drop
+        // area. A pin dragged into it keeps the place it last had — no re-zone,
+        // no re-flow under a pointer that is only passing through.
+        {
+            s.appPrefs.toolbar_tools=original;Render(s);
+            const auto void_row=layout();
+            const float mid=(void_row.left_pins_end+void_row.view_zone_right)*0.5f;
+            check(void_row.left_pins_end>0.0f && void_row.view_zone_right>mid+40*s.scale,
+                  "the stretch between the two drop areas is empty and wide");
+            POINT void_drop{static_cast<LONG>(mid),first.y};
+            BeginToolbarPinDrag(s,0,first);MoveToolbarPinDrag(s,void_drop);EndToolbarPinDrag(s,false);Render(s);
+            check(s.appPrefs.toolbar_tools==original,
+                  "letting go in the empty stretch moves nothing");
+            check(app::ToolbarPinZone(s.appPrefs.toolbar_view_left_tools,s.appPrefs.toolbar_view_right_tools,L"copy_path")==app::kToolbarZoneLeft,
+                  "the empty stretch leaves the pin in the first area");
+            RestoreToolbarDrag(s);Render(s);
+            // The first area reaches exactly one icon past its last icon: that
+            // free slot is a drop target too (a pin let go there becomes the
+            // last one), which is what "拖到左区最右边那一格" means.
+            const auto apron_row=layout();
+            check(apron_row.zone_slots[0].right>apron_row.left_pins_end,
+                  "the first area keeps one free slot after its last icon");
+            POINT apron_drop{static_cast<LONG>(apron_row.zone_slots[0].left+2*s.scale),first.y};
+            BeginToolbarPinDrag(s,0,first);MoveToolbarPinDrag(s,apron_drop);EndToolbarPinDrag(s,false);Render(s);
+            check(app::ToolbarPinZone(s.appPrefs.toolbar_view_left_tools,s.appPrefs.toolbar_view_right_tools,L"copy_path")==app::kToolbarZoneLeft,
+                  "the free slot after the last icon stays in the first area");
+            const auto apron_only=app::ToolbarToolsOnly(s.appPrefs.toolbar_tools);
+            int apron_at=-1,apron_last=-1;
+            for(int i=0;i<static_cast<int>(apron_only.size());++i){
+                if(app::ToolbarPinZone(s.appPrefs.toolbar_view_left_tools,s.appPrefs.toolbar_view_right_tools,apron_only[i])!=app::kToolbarZoneLeft)continue;
+                apron_last=i;
+                if(apron_only[i]==L"copy_path")apron_at=i;
+            }
+            check(apron_at>=0&&apron_at==apron_last,"a drop in the free slot puts the pin last");
+            RestoreToolbarDrag(s);Render(s);
+        }
         const auto split=layout().pins[2];
         POINT separator{static_cast<LONG>(split.left-6*s.scale),first.y};
         check(BeginToolbarSeparatorDrag(s,separator), "separator has independent drag target");
@@ -964,13 +1104,16 @@ int RunToolbarInteractionTest(AppState& s, const wchar_t* output) {
         check(layout().sort.left<layout().pins[2].left,"sort is rendered between left tool pins");
         check(app::NormalizeToolbarTools(s.appPrefs.toolbar_tools)==s.appPrefs.toolbar_tools, "layout markers survive preference normalization");
         const auto marker_tools=s.appPrefs.toolbar_tools;
+        const auto marker_left=s.appPrefs.toolbar_view_left_tools;
+        const auto marker_right=s.appPrefs.toolbar_view_right_tools;
         const auto marker_slot=app::ToolbarViewSlots(marker_tools);
         const auto sep_pin=layout().pins[2];
         BeginToolbarSeparatorDrag(s,POINT{static_cast<LONG>(sep_pin.left-6*s.scale),first.y});
         MoveToolbarPinDrag(s,center(layout().pins[1]));EndToolbarPinDrag(s,false);
         check(app::ToolbarViewSlots(s.appPrefs.toolbar_tools)==marker_slot &&
-              app::ToolbarRightFrom(s.appPrefs.toolbar_tools)==app::ToolbarRightFrom(marker_tools),
-              "separator drag preserves view and right-group position markers");
+              s.appPrefs.toolbar_view_left_tools==marker_left &&
+              s.appPrefs.toolbar_view_right_tools==marker_right,
+              "separator drag preserves the view slots and the zone pins");
         s.appPrefs.toolbar_tools=marker_tools;Render(s);
         const auto left_png=std::filesystem::path(output).parent_path()/L"toolbar-sort-left.png";
         settle();

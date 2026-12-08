@@ -47,6 +47,7 @@ const SetDef kSettingDefs[] = {
      +[](AppState& s, int i) { static constexpr const wchar_t* ids[] = {L"system", L"zh-CN", L"zh-TW", L"en-US"}; s.settings.Language(ids[i]); },
      {{{"system", I::LanguageSystem, 0}, {"zh-CN", I::LanguageZhCN, 1}, {"zh-TW", I::LanguageZhTW, 2}, {"en-US", I::LanguageEnUS, 3}}}},
     SET_SW("menu_acrylic", MenuAcrylic, 0, 0, 36, menu_acrylic),
+    SET_SW("title_brand", SettingsTitleBrand, 0, 0, 48, show_title_brand),
     // 文件列表
     {"row_height", I::SettingsRowHeight, 9, 0, -1, SET_GET(s.appPrefs.row_height),
      +[](AppState& s, int i) { s.settings.RowHeight(i); },

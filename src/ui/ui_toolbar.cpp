@@ -131,7 +131,14 @@ struct PinMotions {
         if (!m.placed) {
             m.placed = true;
             m.visual = b.left;
-        } else if ((index != m.index || m.dragged) && animate && primed && std::fabs(m.visual - b.left) > 0.5f) {
+        } else if (primed && animate && std::fabs(m.visual - b.left) > 0.5f &&
+                   (index != m.index || m.dragged || drag.index >= 0) &&
+                   (drag.index < 0 || !m.slide_at)) {
+            // A pin in the air re-lays the row out on every landing (a neighbour
+            // gives way, a zone takes one more place), so any place that moved
+            // slides there — not only the one whose index changed. While a slide
+            // is running it is left alone: restarting it from the live offset
+            // every frame would hold the pin still until the drag ended.
             m.slide_from = m.visual - b.left;
             m.slide_at = now ? now : 1;
         }
@@ -145,6 +152,37 @@ struct PinMotions {
         }
         m.visual = b.left + off;
         return D2D1::RectF(b.left + off, b.top, b.right + off, b.bottom);
+    }
+    // Offset for a control the pin order does not describe — the view group
+    // (排序/筛选/分组). It sits on the row's right anchor, so a pin joining or
+    // leaving the last zone pushes the whole block one step sideways, and that
+    // used to happen in a single frame next to app icons that slid. Same 240 ms
+    // slide, but with no index to compare: any movement slides, except while the
+    // row is being resized — the edge moves them then, and sliding would leave
+    // them chasing it a frame behind for as long as the pointer keeps going.
+    float Glide(PinMotion& m, float x, uint64_t now, bool animate, bool allow) {
+        if (!m.placed) {
+            m.placed = true;
+            m.visual = x;
+            return 0.0f;
+        }
+        if (!allow) {
+            m.slide_at = 0;
+            m.visual = x;
+            return 0.0f;
+        }
+        if (primed && animate && !m.slide_at && std::fabs(m.visual - x) > 0.5f) {
+            m.slide_from = m.visual - x;
+            m.slide_at = now ? now : 1;
+        }
+        float off = 0.0f;
+        if (m.slide_at) {
+            const float t = static_cast<float>(now - m.slide_at) / kPinSlideMs;
+            if (t >= 1.0f) m.slide_at = 0;
+            else { off = m.slide_from * (1.0f - motion::EaseOutCubic(t)); moving = true; }
+        }
+        m.visual = x + off;
+        return off;
     }
     // Glyph turn and scale while a toggle flips.
     void Turn(PinMotion& m, uint64_t now, float& degrees, float& scale) {
@@ -186,6 +224,9 @@ struct ToolbarMotion {
     uint64_t folded_born = 0;
     bool animations = true;
     uint64_t animations_checked = 0;
+    // The row's width last frame: the view group only slides at a steady width
+    // (see PinMotions::Glide).
+    float row_width = -1.0f;
 };
 
 ToolbarMotion& ToolbarMotionFor(const void* renderer) {
@@ -239,7 +280,7 @@ std::wstring SelectionChipLabel(int count) {
 }
 float MainRenderer::SelectionChipLabelWidth(float width, int selected) const {
     // Narrow windows show the buttons only, as in the prototype.
-    if (selected <= 0 || width-ToolbarLeft(width) < 700*scale_ || !compositor_ || !compositor_->SmallFormat())
+    if (selected <= 0 || width-CommandLeft(width) < 700*scale_ || !compositor_ || !compositor_->SmallFormat())
         return 0.0f;
     return std::ceil(typography::MeasureLine(compositor_,compositor_->SmallFormat(),SelectionChipLabel(selected)));
 }
@@ -416,7 +457,6 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     // command colour. Pressed, toggled-on, disabled and dragged buttons, and
     // the accent-filled New button, draw the whole icon in one colour.
     const D2D1_COLOR_F ink=IsHighContrast() ? theme.text_secondary : PrepareIconTones(theme,vm.dark);
-    const float left = ToolbarLeft(rect.right);
     const bool compact = ToolbarCompact(rect.right);
     auto layout = ToolbarLayoutAt(rect.right,NewButtonWidthPx(compact),vm.pane.filter_expand);
     const bool searchOverlay=vm.address_searching && layout.merged_search;
@@ -735,10 +775,12 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
         DrawIconText(tl.right - 18 * scale_, tl.top, 12 * scale_, h, L"\xE70D", L"", theme.text_secondary, kIconSmall);
     }
     MakeBrush(dc,theme.stroke_divider,brStrokeDivider_);
-    // Under the address row, or under the command row when the address row
-    // moved into the title bar (nothing to separate when both are gone).
-    if (embedded_ || !TitleAddress() || ui_chrome_.command_row)
-        FillRect(dc,brStrokeDivider_.get(),left+margin_,title_bar_height_+NavigationHeightDip()*scale_,rect.right-left-2*margin_,scale_);
+    const float header_rule_y = embedded_ ? title_bar_height_ + NavigationHeightDip() * scale_
+                                          : title_bar_height_ + toolbar_height_;
+    const float rule_left = embedded_ ? ToolbarLeft(rect.right)
+                                      : ChromeBandLeft(ui_chrome_.chrome_row_order[2], rect.right);
+    if (embedded_ || !TitleAddress() || ui_chrome_.command_row || favorites_bar_)
+        FillRect(dc,brStrokeDivider_.get(),rule_left+margin_,header_rule_y,rect.right-rule_left-2*margin_,scale_);
     // Embedded hosts (the file picker) keep the address row only; 命令行 off
     // (界面布局) drops the command row.
     if (embedded_ || (!ui_chrome_.command_row && !InlineCommands())) return;
@@ -759,7 +801,8 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             if (!hot && hovered && r.right > r.left) { hot=&r; hot_key=key; hot_radius=radius; }
         };
         const float rc=theme.radius_control*scale_;
-        consider(layout.overflow,IsHovered(vm,HitTestResult::ToolbarMore),PlateKey(HitTestResult::ToolbarMore,0),rc);
+        if (layout.overflow_shown && layout.overflow_pin < 0)
+            consider(layout.overflow,IsHovered(vm,HitTestResult::ToolbarMore),PlateKey(HitTestResult::ToolbarMore,0),rc);
         const size_t from=vm.toolbar_pins.size();
         for (size_t i=0;i<layout.pins.size();++i) {
             const int idx=static_cast<int>(i);
@@ -839,9 +882,10 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             PaneHeaderIcon::SplitStacked,PaneHeaderIcon::SplitThree,PaneHeaderIcon::SplitFour};
         return kIcons[preset];
     };
-    if (layout.overflow.right > layout.overflow.left) {
-        // The customize button (prototype #custBtn, T5): sliders, accent
-        // while the popover is open.
+    if (layout.overflow_shown && layout.overflow_pin < 0) {
+        // A fold entry with no pin of its own (a legacy row, the narrow tier on
+        // an older build): the sliders cell, accent while the popover is open.
+        // When the 更多 pin stands for it, the pins below draw it like any icon.
         const bool open=ToolbarPickerOpen();
         icon_tones_=!open;
         DrawButton(layout.overflow,theme,!plates && IsHovered(vm,HitTestResult::ToolbarMore) ? theme.fill_hover
@@ -851,24 +895,29 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     }
     // Pinned commands (自定义工具栏), after a divider.
     const ToolbarPinDragState& pin_drag=PinDragFor(this);
-    bool first_pin=true;
-    for (size_t i=0;i<layout.pins.size() && i<vm.toolbar_pins.size();++i) {
+    // The divider after 新建 opens the command pins: the leftmost pin of the
+    // first zone carries it. A pin in another zone gets none, so no line
+    // floats in the middle of the row.
+    int divider_at = -1;
+    {
+        float divider_left = 1e9f;
+        for (size_t i = 0; i < layout.pins.size() && i < vm.toolbar_pins.size(); ++i) {
+            const D2D1_RECT_F& slot = layout.pins[i];
+            if (slot.right <= slot.left) continue;
+            if (layout.near_zone_left > 0.0f && slot.left >= layout.near_zone_left - 1.0f) continue;
+            if (slot.left < divider_left) { divider_left = slot.left; divider_at = static_cast<int>(i); }
+        }
+    }
+    const auto draw_pin = [&](size_t i) {
         const D2D1_RECT_F slot=layout.pins[i];
-        if (slot.right <= slot.left) continue;
+        if (slot.right <= slot.left) return;
         const SelectionChipAction& pin=vm.toolbar_pins[i];
         const bool split_pin=pin.glyph==kToolbarSplitGlyph;
-        if (first_pin) {
+        if (divider_at == static_cast<int>(i)) {
             MakeBrush(dc,theme.stroke_divider,brStrokeDivider_);
             FillRect(dc,brStrokeDivider_.get(),slot.left-7*scale_,slot.top+7*scale_,scale_,18*scale_);
-            first_pin=false;
         }
         const bool dragged=pin_drag.index==static_cast<int>(i);
-        if (dragged) {
-            ComPtr<ID2D1SolidColorBrush> target_brush;
-            dc->CreateSolidColorBrush(pin_drag.out ? theme.danger : theme.accent, &target_brush);
-            if (target_brush.get()) dc->DrawRoundedRectangle(D2D1::RoundedRect(slot, 4*scale_, 4*scale_),
-                target_brush.get(), scale_, PreviewDashes(dc));
-        }
         const bool preview=pin_drag.preview_command!=0 && pin.command==pin_drag.preview_command;
         // Toggle tools that are on look like the selected pane buttons.
         const bool hovered=pin.enabled && IsHovered(vm,HitTestResult::ToolbarPin,static_cast<int>(i));
@@ -930,9 +979,29 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                               compositor_->SmallFormat(), theme.accent_text, fluent::HorizontalAlignment::Center,
                               pin.enabled ? theme.accent : theme.text_disabled);
         }
-    }
+    };
+    for (size_t i = 0; i < layout.pins.size() && i < vm.toolbar_pins.size(); ++i)
+        if (pin_drag.index != static_cast<int>(i)) draw_pin(i);
+    // The one under the pointer last, above its neighbours.
+    if (pin_drag.index >= 0 && static_cast<size_t>(pin_drag.index) < layout.pins.size() &&
+        static_cast<size_t>(pin_drag.index) < vm.toolbar_pins.size())
+        draw_pin(static_cast<size_t>(pin_drag.index));
     DrawToolbarApps(vm,layout,theme);
-    if (pin_drag.out) {
+    // the drop target — the slot the dragged pin would take in whichever
+    // zone it is over. Taken from the app's answer rather than the pin's own
+    // slot, so a zone with nothing pinned in it still shows where it would go.
+    if (pin_drag.index >= 0 && pin_drag.slot.right > pin_drag.slot.left) {
+        D2D1_COLOR_F target = pin_drag.out ? theme.danger : theme.accent;
+        D2D1_COLOR_F wash = target;
+        wash.a *= 0.10f;
+        painter_.FillRoundedRect(pin_drag.slot, 4*scale_, wash);
+        ComPtr<ID2D1SolidColorBrush> target_brush;
+        dc->CreateSolidColorBrush(target, &target_brush);
+        if (target_brush.get())
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(pin_drag.slot, 4*scale_, 4*scale_),
+                target_brush.get(), 1.25f*scale_, PreviewDashes(dc));
+    }
+    if (pin_drag.out && layout.overflow_shown) {
         painter_.StrokeRoundedRect(layout.overflow, 4*scale_, theme.danger, 1.5f*scale_);
         const std::wstring release_label = l10n::Get(l10n::StringId::ToolbarDragReleaseMore);
         const float width = MeasureTextWidth(compositor_->DwriteFactory(), compositor_->SmallFormat(), release_label);
@@ -966,7 +1035,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     }
     // Pins with no room (narrow window, open filter) are in More: a small
     // count on it says how many.
-    if (layout.overflow.right > layout.overflow.left) {
+    if (layout.overflow_shown) {
         const size_t total=vm.toolbar_pins.size()+vm.toolbar_apps.size();
         int folded=0;
         for (size_t i=0;i<total;++i) {
@@ -1002,6 +1071,21 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
         }
     } else {
         tm.folded=0;
+    }
+    // The view group's slide has to be taken before Sweep: a control touched
+    // after it would be forgotten again every frame and never keep its place.
+    float view_shift=0.0f;
+    {
+        const float row_width=rect.right-rect.left;
+        const D2D1_RECT_F* anchor=layout.sort.right>layout.sort.left ? &layout.sort
+            : layout.filter.right>layout.filter.left ? &layout.filter
+            : layout.group.right>layout.group.left ? &layout.group : nullptr;
+        if (anchor) {
+            PinMotion& m=tm.pins.Touch(L"v",false,motion_frame_,motion_now_,tm.animations);
+            view_shift=tm.pins.Glide(m,anchor->left,motion_now_,tm.animations,
+                                     tm.row_width>0.0f && std::fabs(tm.row_width-row_width)<0.5f);
+        }
+        tm.row_width=row_width;
     }
     tm.pins.Sweep(motion_frame_);
     if (tm.pins.moving) toolbar_moving=true;
@@ -1043,6 +1127,17 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     // The shared drum picker turns the chevron of the button that opened it,
     // in step with its open/close fade.
     const float picker_open=group_wheel_.OpenAmount();
+    if (view_shift!=0.0f) {
+        // Drawn where the slide has got to; the hit rectangles stay on the slot,
+        // so a click during the 240 ms still lands on the control (same trade the
+        // pins make while they slide).
+        const auto shifted=[&](const D2D1_RECT_F& r) {
+            return D2D1::RectF(r.left+view_shift,r.top,r.right+view_shift,r.bottom);
+        };
+        layout.sort=shifted(layout.sort);
+        layout.filter=shifted(layout.filter);
+        layout.group=shifted(layout.group);
+    }
     const bool sort_picker=group_wheel_.IsSortPicker();
     if (layout.sort.right > layout.sort.left)
         command(layout.sort,L"\xE8CB",l10n::StringId::ToolbarSort,HitTestResult::ToolbarSort,true,
@@ -1200,11 +1295,17 @@ void SetToolbarPinDrag(const void* renderer, const ToolbarPinDragState& state) {
 // 收藏栏 (toolbar redesign §8): the row under the command row, as wide as the
 // toolbar; icons only when the toolbar is narrower than 820 DIP.
 FavoritesBarLayout MainRenderer::FavoritesBarLayoutAt(const WindowViewModel& vm, float w) const {
-    const float left=ToolbarLeft(w);
-    const float bottom=title_bar_height_+toolbar_height_;
-    const D2D1_RECT_F band=D2D1::RectF(left+margin_-10*scale_,bottom-kFavoritesBarHeightDip*scale_,
-                                       w-margin_+8*scale_,bottom);
-    const bool icon_only=vm.favorites_bar_icon_only || w-left < kFavoritesBarIconOnlyBelowDip*scale_;
+    const float left=ChromeBandLeft(1,w);
+    const float top=FavoritesBandTop();
+    const bool in_title=ChromeBandOrderIndex(1)==ChromeTitleBandSlot();
+    const float right=in_title
+        ? MakeTitleChrome(w,scale_,title_bar_height_,ui_chrome_.title_buttons).windows_left-4*scale_
+        : w+8*scale_;
+    // 收藏栏按开关决定是否让位；让位时第一项贴侧栏右缘，否则贴窗口最左。
+    // 左右各留的 10 / 8 DIP 内边距在这里抵消。槽位多高就填多高。
+    const D2D1_RECT_F band=D2D1::RectF(left-10*scale_,top,right,
+                                       top+ChromeBandHeightDip(1)*scale_);
+    const bool icon_only=vm.favorites_bar_icon_only || right-left < kFavoritesBarIconOnlyBelowDip*scale_;
     std::vector<float> widths;
     std::vector<bool> separators;
     widths.reserve(vm.favorites_bar.size());
@@ -1218,7 +1319,7 @@ FavoritesBarLayout MainRenderer::FavoritesBarLayoutAt(const WindowViewModel& vm,
         else if (!icon_only && !f.separator) tw=CellTextWidth(f.label,true)+(f.folder && !f.offline ? 12*scale_ : 0.0f);
         widths.push_back(tw);
     }
-    return MakeFavoritesBarLayout(band,scale_,widths,icon_only,separators,true);
+    return MakeFavoritesBarLayout(band,scale_,widths,icon_only,separators,true,in_title);
 }
 
 void MainRenderer::DrawFavoritesBar(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme) {
@@ -1228,8 +1329,8 @@ void MainRenderer::DrawFavoritesBar(const WindowViewModel& vm, const D2D1_RECT_F
     } icon_scope{&icon_stroke_px_,&icon_box_dip_};
     icon_stroke_px_=kIconStrokeDip*scale_;
     icon_box_dip_=kIconBoxDip;
-    const float bottom=title_bar_height_+toolbar_height_;
-    const float top=bottom-kFavoritesBarHeightDip*scale_;
+    const float top=FavoritesBandTop();
+    const bool in_title=ChromeBandOrderIndex(1)==ChromeTitleBandSlot();
     const FavoritesBarLayout lay=FavoritesBarLayoutAt(vm,rect.right);
     if (lay.dock.right>lay.dock.left) {
         // 放回侧边栏: the list goes back to the sidebar (Ctrl+Shift+B).
@@ -1240,11 +1341,13 @@ void MainRenderer::DrawFavoritesBar(const WindowViewModel& vm, const D2D1_RECT_F
     }
     if (vm.favorites_bar.empty()) {
         // Nothing starred yet: say how to add something.
-        const float x=ToolbarLeft(rect.right)+margin_;
+        const float x=ChromeBandLeft(1,rect.right);
         const float h=30*scale_;
+        const float hint_top=in_title
+            ? top+(ChromeBandHeightDip(1)*scale_-h)*0.5f : top;
         const float text_right=lay.dock.right>lay.dock.left ? lay.dock.left-6*scale_ : rect.right-margin_;
-        DrawIconText(x,top,20*scale_,h,L"\xE734",L"",theme.text_secondary,kIconField);
-        painter_.DrawText(vm.favorites_bar_hint,D2D1::RectF(x+26*scale_,top,text_right,top+h),
+        DrawIconText(x,hint_top,20*scale_,h,L"\xE734",L"",theme.text_secondary,kIconField);
+        painter_.DrawText(vm.favorites_bar_hint,D2D1::RectF(x+26*scale_,hint_top,text_right,hint_top+h),
                           compositor_->SmallFormat(),theme.text_secondary);
         return;
     }
@@ -1274,6 +1377,11 @@ void MainRenderer::DrawFavoritesBar(const WindowViewModel& vm, const D2D1_RECT_F
         const bool dragged=drag.index==static_cast<int>(i);
         PinMotion& pm=tm.favorites.Touch(L"f"+f.path,false,motion_frame_,motion_now_,tm.animations);
         const D2D1_RECT_F b=tm.favorites.Place(pm,slot,static_cast<int>(i),drag,motion_now_,tm.animations);
+        // 标题栏里的收藏栏按整行居中: 文本行在 28 DIP 项目框里再居中一次,
+        // 否则文字仍贴在项目框上沿, 看起来偏上。
+        const float text_h=(std::min)(b.bottom-b.top,16.0f*scale_);
+        const float text_top=in_title ? b.top+((b.bottom-b.top)-text_h)*0.5f : b.top;
+        const float text_bottom=in_title ? text_top+text_h : b.bottom;
         if (f.separator) {
             // 收藏夹's separator: the toolbar's short divider line.
             MakeBrush(dc,theme.stroke_divider,brStrokeDivider_);
@@ -1316,8 +1424,8 @@ void MainRenderer::DrawFavoritesBar(const WindowViewModel& vm, const D2D1_RECT_F
                 const float count_left=chevron_left-count_w-2*scale_;
                 const float text_left=b.left+29*scale_;
                 painter_.DrawText(FitEndEllipsis(f.label,count_left-6*scale_-text_left,measure),
-                                  D2D1::RectF(text_left,b.top,count_left-4*scale_,b.bottom),compositor_->SmallFormat(),ink);
-                painter_.DrawText(count,D2D1::RectF(count_left,b.top,chevron_left+2*scale_,b.bottom),
+                                  D2D1::RectF(text_left,text_top,count_left-4*scale_,text_bottom),compositor_->SmallFormat(),ink);
+                painter_.DrawText(count,D2D1::RectF(count_left,text_top,chevron_left+2*scale_,text_bottom),
                                   compositor_->SmallFormat(),theme.text_secondary);
                 DrawIconText(chevron_left,b.top,17*scale_,b.bottom-b.top,L"\xE70D",L"",theme.text_secondary,kIconSmall);
             }
@@ -1335,7 +1443,7 @@ void MainRenderer::DrawFavoritesBar(const WindowViewModel& vm, const D2D1_RECT_F
             const float text_left=b.left+29*scale_;
             const float text_right=b.right-(chevron ? 20 : 8)*scale_;
             painter_.DrawText(FitEndEllipsis(f.label,text_right-text_left,measure),
-                              D2D1::RectF(text_left,b.top,text_right+2*scale_,b.bottom),
+                              D2D1::RectF(text_left,text_top,text_right+2*scale_,text_bottom),
                               compositor_->SmallFormat(),ink);
             if (chevron) {
                 if (chevron_hot) {
@@ -1364,7 +1472,7 @@ void MainRenderer::DrawFavoritesBar(const WindowViewModel& vm, const D2D1_RECT_F
     tm.favorites.moving=false;
     if (vm.favorites_bar_drop_add) {
         // Items over the bar's empty part: where they would land, after the last.
-        float x=ToolbarLeft(rect.right)+8*scale_;
+        float x=ChromeBandLeft(1,rect.right)+8*scale_;
         for (const auto& item : lay.items) if (item.right>item.left) x=std::max(x,item.right);
         painter_.FillRoundedRect(D2D1::RectF(x+3*scale_,top+7*scale_,x+5*scale_,top+27*scale_),scale_,theme.accent);
     }

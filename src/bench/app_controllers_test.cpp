@@ -973,11 +973,16 @@ bool TestToolbarApps() {
     ToolbarPinOptions mixed;
     mixed.app_from = 2;
     const auto wide = MakeToolbarLayout(1300, 1, 46, 8, 96, 224, 0, 0, 0, 88, 88, 5, 0, mixed);
+    // the apps dock at the row's right end, just before the view controls,
+    // so the command pins' right zone ends at the divider before them.
+    const float controls_left = std::min({wide.sort.left, wide.filter.left, wide.overflow.left});
     const bool spaced = wide.pins[0].right > wide.pins[0].left && wide.pins[4].right > wide.pins[4].left &&
         std::abs(wide.pins[1].left - wide.pins[0].left - 34) < 0.01f &&
-        std::abs(wide.pins[2].left - wide.pins[1].left - 43) < 0.01f &&   // 9 DIP gap before the apps
-        std::abs(wide.pins[3].left - wide.pins[2].left - 34) < 0.01f;
-    ok &= Report("toolbar apps: pinned after the commands, a short gap between the two", spaced);
+        std::abs(wide.pins[3].left - wide.pins[2].left - 34) < 0.01f &&
+        wide.apps_left > wide.pins[1].right + 100.0f &&
+        std::abs(wide.apps_left - wide.pins[2].left) < 0.01f &&
+        wide.pins[4].right <= controls_left - 7.9f;
+    ok &= Report("toolbar apps: docked at the right end, just before the view controls", spaced);
     ToolbarPinOptions drop;
     drop.app_from = 0;
     drop.drop_mode = true;
@@ -1052,10 +1057,13 @@ bool TestToolbarApps() {
     // the row is full of them.
     const float chip = pulse::ui::SelectionChipSpan(1, 60, 6);
     constexpr int kFullRow = 16;
-    const auto closed = MakeToolbarLayout(1000, 1, 46, 8, 96, 224, 0, 0, 108, 88, 80, kFullRow, 0, mixed);
-    const auto opening = MakeToolbarLayout(1000, 1, 46, 8, 96, 224, 0.05f, 0, 108, 88, 80, kFullRow, 0, mixed);
-    const auto open = MakeToolbarLayout(1000, 1, 46, 8, 96, 224, 1, 0, 108, 88, 80, kFullRow, 0, mixed);
-    const auto selected = MakeToolbarLayout(1000, 1, 46, 8, 96, 224, 1, 0, 108, 88, 80, kFullRow, chip, mixed);
+    // A full row of commands only (no app group: it docks at the right and
+    // would eat the room this case is about).
+    ToolbarPinOptions commands_only;
+    const auto closed = MakeToolbarLayout(1000, 1, 46, 8, 96, 224, 0, 0, 108, 88, 80, kFullRow, 0, commands_only);
+    const auto opening = MakeToolbarLayout(1000, 1, 46, 8, 96, 224, 0.05f, 0, 108, 88, 80, kFullRow, 0, commands_only);
+    const auto open = MakeToolbarLayout(1000, 1, 46, 8, 96, 224, 1, 0, 108, 88, 80, kFullRow, 0, commands_only);
+    const auto selected = MakeToolbarLayout(1000, 1, 46, 8, 96, 224, 1, 0, 108, 88, 80, kFullRow, chip, commands_only);
     const auto width_of = [](const D2D1_RECT_F& r) { return r.right - r.left; };
     const auto pins_shown = [&](const pulse::ui::ToolbarLayout& l) {
         int n = 0;

@@ -17,6 +17,8 @@
 
 namespace pulse::ui {
 
+class Compositor;
+
 struct ToolbarPickerTile {
     std::wstring glyph;          // tools: the command icon
     std::wstring label;
@@ -116,7 +118,12 @@ struct ToolbarCustomizeSpec {
 
 // Runs until the popover closes (Esc, Done, a click elsewhere). Returns at
 // once when a picker is already open.
-void ShowToolbarPicker(HWND owner, ToolbarCustomizeSpec& spec, bool dark, D2D1_COLOR_F accent);
+// app_compositor: the owner window's compositor. When menu acrylic is on,
+// the card's plate is baked from the owner frame under the card — the exact
+// material context menus paint — instead of the solid fill. Null (probes,
+// snapshots) keeps the solid plate.
+void ShowToolbarPicker(HWND owner, ToolbarCustomizeSpec& spec, bool dark, D2D1_COLOR_F accent,
+                       Compositor* app_compositor = nullptr);
 bool ToolbarPickerOpen() noexcept;
 // The owner is done with a press kept by keep_open: resync and take the
 // activation back.

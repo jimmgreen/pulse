@@ -2878,6 +2878,8 @@ add_executable(pulse_native_delete_stream_test src/bench/native_delete_stream_te
 
 add_executable(pulse_toolbar_view_order_test EXCLUDE_FROM_ALL src/bench/toolbar_view_order_test.cpp)
 
+add_executable(pulse_toolbar_drag_semantics_test EXCLUDE_FROM_ALL src/bench/toolbar_drag_semantics_test.cpp)
+
 add_executable(pulse_delete_preflight_test EXCLUDE_FROM_ALL
     src/bench/delete_preflight_test.cpp src/app/delete_preflight.cpp src/ops/elevated_delete.cpp)
 target_link_libraries(pulse_delete_preflight_test PRIVATE ole32 shell32 uuid)

@@ -31,6 +31,20 @@ bool IsVerticalTabPath(const std::wstring& path, size_t* index) {
     return true;
 }
 
+bool PointOverSidebar(const AppState& s, POINT client) {
+    const D2D1_RECT_F sb = s.renderer.SidebarRect(static_cast<float>(s.compositor.Width()),
+                                                 static_cast<float>(s.compositor.Height()));
+    if (sb.right - sb.left <= 0.0f) return false;
+    return static_cast<float>(client.x) >= sb.left && static_cast<float>(client.x) < sb.right &&
+           static_cast<float>(client.y) >= sb.top && static_cast<float>(client.y) < sb.bottom;
+}
+
+bool PointOverChromeHeader(const AppState& s, POINT client) {
+    if (PointOverSidebar(s, client) || client.y < 0) return false;
+    const float bottom = s.renderer.TitleBarHeight() + s.renderer.ToolbarHeight();
+    return static_cast<float>(client.y) < bottom;
+}
+
 void ApplyVerticalTabs(AppState& s, ui::WindowViewModel& vm) {
     // Settings replaces the sidebar with its own navigation, so the tab strip
     // comes back there. Read the active tab directly: BuildVm calls this before
@@ -51,6 +65,17 @@ void ApplyVerticalTabs(AppState& s, ui::WindowViewModel& vm) {
         chrome.status_bar = s.appPrefs.ui_status_bar;
         chrome.sidebar_mode = std::clamp(s.appPrefs.ui_sidebar_mode, 0, 2);
         chrome.selection_float = s.appPrefs.ui_selection_float;
+        int slot = 0;
+        for (int row : s.appPrefs.chrome_row_order) {
+            if (row < 0 || row >= app::kChromeBandCount || slot >= app::kChromeBandCount) continue;
+            chrome.chrome_row_order[slot++] = row;
+        }
+        for (int row = 0; row < app::kChromeBandCount && slot < app::kChromeBandCount; ++row) {
+            bool found = false;
+            for (int k = 0; k < slot; ++k) if (chrome.chrome_row_order[k] == row) found = true;
+            if (!found) chrome.chrome_row_order[slot++] = row;
+        }
+        chrome.chrome_row_yield = app::NormalizeChromeBandYield(s.appPrefs.chrome_row_order, s.appPrefs.chrome_row_yield);
     }
     // 标题栏按钮 (everywhere, settings included).
     chrome.title_buttons.clear();

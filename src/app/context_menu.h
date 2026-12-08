@@ -117,6 +117,7 @@ enum MenuCmd : int {
     CmdApplyViewToAllFolders = 194, // view menu: this view + sort become every folder's default
     CmdApplyGroupToAllFolders = 195, // group menu: this grouping becomes every folder's default (#75)
     CmdCustomizeToolbar = 197,  // toolbar More / New menu: 自定义工具栏 sheet
+    CmdToolbarMore = 199,       // toolbar 更多 pin: what has no room on the row, then 自定义工具栏
     CmdNewMarkdownFile = 198,   // New menu: 新建 Markdown 文档
     CmdExitPulse = 196,         // palette: quit even when closing keeps Pulse running (#57)
     CmdRecentBase = 200,

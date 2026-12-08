@@ -35,7 +35,8 @@ struct TabRowsLayout {
 // subsequent rows use the complete strip. Hidden group members take no space.
 inline TabRowsLayout ComputeTabRows(const std::vector<TabRowItem>& items,
     float width, float first_left, float first_right, bool aligned,
-    int max_rows, int requested_first, int active, bool reveal_active) {
+    int max_rows, int requested_first, int active, bool reveal_active,
+    float below_left = -1.0f) {
     TabRowsLayout result;
     result.slots.resize(items.size());
     width = (std::max)(1.0f, width);
@@ -43,6 +44,13 @@ inline TabRowsLayout ComputeTabRows(const std::vector<TabRowItem>& items,
     first_right = std::clamp(first_right, first_left + 1.0f, width);
     max_rows = std::clamp(max_rows, 2, 4);
     const float padding=(std::min)({8.0f,width*0.25f,(width-1.0f)*0.5f});
+    const bool below_title = below_left >= 0.0f;
+    const float row_left = below_title
+        ? (std::min)(below_left, width - padding - 1.0f) : padding;
+    // 标签条搬到标题栏以下: 每一行都从整行左缘 (让位则让出侧栏列) 铺满,
+    // 不沿用标题栏里品牌之后的起点, 也不按标题栏的列网格吸附。
+    if (below_title) first_left = row_left;
+    const float row_right = width - padding;
     const int columns = (std::max)(1, static_cast<int>((width-2*padding) / 120.0f));
     const float column_width = (std::min)(240.0f, (width-2*padding) / static_cast<float>(columns));
     int row = 0;
@@ -50,15 +58,18 @@ inline TabRowsLayout ComputeTabRows(const std::vector<TabRowItem>& items,
     for (size_t i = 0; i < items.size(); ++i) {
         const auto& item = items[i];
         if (item.hidden) continue;
-        float right = row == 0 ? first_right : width-padding;
+        float right = row == 0 ? first_right : row_right;
         float desired = item.pinned ? item.width : aligned ? column_width
             : std::clamp(item.width, 120.0f, 240.0f);
-        if (aligned && !item.pinned) x = padding + std::ceil((x-padding) / column_width - 0.0001f) * column_width;
-        const float left = row == 0 ? first_left : padding;
+        if (aligned && !below_title && !item.pinned) {
+            const float snap = row == 0 ? padding : row_left;
+            x = snap + std::ceil((x-snap) / column_width - 0.0001f) * column_width;
+        }
+        const float left = row == 0 ? first_left : row_left;
         if (x > left && x + desired > right) {
             ++row;
-            x = padding;
-            right = width-padding;
+            x = row_left;
+            right = row_right;
         }
         desired = std::clamp(desired, 1.0f, (std::max)(1.0f, right - x));
         result.slots[i] = {x, desired, row};
@@ -71,9 +82,9 @@ inline TabRowsLayout ComputeTabRows(const std::vector<TabRowItem>& items,
             used+=result.slots[i].width;
             if(!items[i].pinned) ++stretch;
         }
-        const float available=(line==0 ? first_right-first_left : width-2*padding);
+        const float available=(line==0 ? first_right-first_left : row_right-row_left);
         const float extra=stretch ? (std::max)(0.0f,available-used)/stretch : 0;
-        float left=line==0 ? first_left : padding;
+        float left=line==0 ? first_left : row_left;
         for(size_t i=0;i<items.size();++i) if(result.slots[i].row==line) {
             auto& slot=result.slots[i];slot.x=left;
             if(!items[i].pinned) slot.width+=extra;

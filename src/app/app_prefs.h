@@ -6,6 +6,7 @@
 #include "../ui/details_column_set.h"
 #include "toolbar_selection.h"
 #include "toolbar_tools.h"
+#include "chrome_layout.h"
 #include "toolbar_view_order.h"
 #include "title_buttons.h"
 #include <algorithm>
@@ -56,6 +57,8 @@ struct AppPrefs {
     bool verify_copies = false;
     bool show_status_performance = false;
     bool show_pinned_tab_names = true;
+    // 标题栏左上角的产品图标与名称; off, the tabs start at the far left.
+    bool show_title_brand = false;
     // Details list presentation.
     bool list_smart_date = true;
     bool list_zebra_rows = true;
@@ -122,6 +125,10 @@ struct AppPrefs {
     bool sidebar_collapsed = false;   // sidebar folded to its icon rail (Ctrl+B)
     bool favorites_bar = false;       // 收藏栏 under the command row (Ctrl+Shift+B)
     bool favorites_bar_icon_only = false;
+    // 三行（地址/收藏/命令）的上下顺序，以及哪些行向右让位给侧边栏。
+    // order 存 top→bottom 的 ChromeBand 数值；yield 是 ChromeBandBit 掩码。
+    std::vector<int> chrome_row_order = std::vector<int>(app::kDefaultChromeBandOrder.begin(), app::kDefaultChromeBandOrder.end());
+    int chrome_row_yield = app::kDefaultChromeBandYield;
     // 0 folders first, 1 folders last, 2 mixed with files
     int folder_sort_mode = 0;
     // Optional Details columns for every folder (ui/details_column_set.h bits).
@@ -282,6 +289,18 @@ struct AppPrefs {
     // Saved as json toolbar_tools (+ toolbar_tools_v); older prefs had the
     // toolbar_pins mask. A fresh install gets the prototype's default.
     std::vector<std::wstring> toolbar_tools = DefaultToolbarTools();
+    // the pins that sit left of 排序/筛选/分组 (packed rightwards against
+    // the pinned apps), and the ones that sit right of them (packed against the
+    // row's right margin), as ids (sets: their row order is the one in
+    // toolbar_tools). A pin in neither sits in the default zone, right of 新建.
+    // Older prefs kept toolbar_right_tools / toolbar_center_tools, and
+    // older builds kept a ::right marker in the list.
+    std::vector<std::wstring> toolbar_view_left_tools;
+    std::vector<std::wstring> toolbar_view_right_tools;
+    // where 更多 sits in the right zone — the slot of toolbar_tools it
+    // comes before, counting every pinned tool. -1 (or past the end) puts it
+    // after them all: the row's right end, as before.
+    int toolbar_more_gap = -1;
     // Plugin commands already pinned once for PULSE_COMMAND_TOOLBAR ("native:<pkg>:<cmd>"):
     // a command the user unpinned is not pinned again.
     std::vector<std::wstring> toolbar_suggested;

@@ -3041,6 +3041,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
         vm.window_identity_rgb = app::kWindowColors[s.identity.color];
     }
     vm.show_pinned_tab_names = s.appPrefs.show_pinned_tab_names;
+    vm.show_title_brand = s.appPrefs.show_title_brand;
     vm.settings_list_smart_date = s.appPrefs.list_smart_date;
     vm.settings_list_zebra_rows = s.appPrefs.list_zebra_rows;
     FillUiLayoutSettingsVm(s, vm);
@@ -3122,6 +3123,14 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
         if (s.hwnd && GetCursorPos(&cursor) && ScreenToClient(s.hwnd, &cursor))
             vm.sidebar_pin_drag_dy = static_cast<float>(cursor.y - s.pinDragStartPt.y);
     }
+    // 外框布局就地编辑: the AppState drag must survive BuildVm.
+    vm.chrome_layout_open = s.chromeLayoutOpen;
+    vm.chrome_layout_active = s.chromeLayoutActive;
+    vm.chrome_layout_drag_row = s.chromeLayoutDragActive() ? s.chromeLayoutRow : -1;
+    vm.chrome_layout_drag_y = s.chromeLayoutDragY;
+    vm.chrome_layout_target = s.chromeLayoutTarget;
+    vm.chrome_layout_merge = s.chromeLayoutActive && s.chromeLayoutMergeArm;
+    vm.chrome_layout_dock = s.chromeLayoutActive && s.chromeLayoutDock;
     if (app::Tab* sel_tab = ActiveTab(s); sel_tab && sel_tab->content_results && sel_tab->SelectedCount() > 1) {
         wchar_t count[64]{};
         swprintf_s(count, l10n::Get(l10n::StringId::SelectedCountFormat).c_str(), sel_tab->SelectedCount());
@@ -3873,7 +3882,11 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
             app::ToolbarAppBreakAfter(s.appPrefs.toolbar_app_breaks, s.appPrefs.toolbar_apps[k]))
             separators |= uint64_t{1} << (app_from + k + 1);
     s.renderer.SetToolbarSeparators(drop_mode ? 0 : separators);
-    s.renderer.SetToolbarRightFrom(drop_mode ? -1 : app::ToolbarRightFrom(s.appPrefs.toolbar_tools));
+    s.renderer.SetToolbarViewLeftPins(drop_mode ? 0 : app::ToolbarZoneMask(s.appPrefs.toolbar_tools, s.appPrefs.toolbar_view_left_tools));
+    s.renderer.SetToolbarViewRightPins(drop_mode ? 0 : app::ToolbarZoneMask(s.appPrefs.toolbar_tools, s.appPrefs.toolbar_view_right_tools));
+    // 更多 is a pin; the row's fold entry is its cell (none when hidden).
+    const int more_pin = ToolbarMorePin(s);
+    s.renderer.SetToolbarMore(more_pin, more_pin >= 0);
     s.renderer.SetToolbarViewSlots(drop_mode ? std::array<int, 3>{-1, -1, -1} : app::ToolbarViewSlots(s.appPrefs.toolbar_tools));
     FillSettingsSearchVm(s, vm);
     if (s.undoHistoryOpen && s.hoverRegion == ui::HitTestResult::UndoHistoryRow && s.hoverControlIndex >= 0 &&

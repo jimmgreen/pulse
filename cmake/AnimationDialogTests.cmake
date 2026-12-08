@@ -36,6 +36,7 @@ foreach(animation_dialog_variant IN ITEMS baseline modified)
     set(animation_picker_target pulse_animation_picker_${animation_dialog_variant})
     add_executable(${animation_picker_target} EXCLUDE_FROM_ALL src/bench/animation_picker_test.cpp
         src/bench/child_edit_test.rc ${animation_picker_source} src/ui/typography.cpp src/ui/ui_compositor.cpp
+        src/ui/window_material.cpp
         src/ui/fluent_components.cpp src/ui/tab_shape.cpp src/ui/window_helpers.cpp src/ui/store_icons.cpp src/ui/product_tiles.cpp)
     target_compile_definitions(${animation_picker_target} PRIVATE PULSE_WITH_TEST_HOOKS=1)
     target_include_directories(${animation_picker_target} PRIVATE "${CMAKE_BINARY_DIR}/generated" src/ui)

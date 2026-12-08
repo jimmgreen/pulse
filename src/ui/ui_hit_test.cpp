@@ -9,6 +9,7 @@
 #include "bloom_accent_picker.h"
 #include "typography.h"
 #include "../app/resource.h"
+#include "../app/chrome_layout.h"
 #include "../app/places.h"
 #include "../common/text_format.h"
 #include <windowsx.h>
@@ -165,17 +166,76 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
             return r;
         }
     }
+    // 外框布局就地编辑: only the overlay tiles (and their yield switches)
+    // above the real rows are ours. The docked sidebar keeps its yield column
+    // hit-testable, so the sidebar under the tiles stays clickable. Returning
+    // CLIENT here also fixes the old double-click-maximize trap (the strip was
+    // reported as HTCAPTION because no region claimed it).
+    if (vm.chrome_layout_open) {
+        const ChromeLayoutEditorGeom eg = ChromeLayoutEditorGeometry(vm, rect);
+        const bool docked = !SidebarUndocked();
+        const bool sidebar_column = docked &&
+            y >= SidebarRect(rect.right, rect.bottom).top &&
+            x >= rect.left && x < EffectiveSidebarWidth(rect.right);
+        // 并入态下地址行尾部的命令胶囊: 优先于底层 tile 判中, 拖出即分离。
+        if (InlineCommands() && eg.capsule_rect.bottom > eg.capsule_rect.top &&
+            ContainsPt(eg.capsule_rect, x, y)) {
+            r.region = HitTestResult::ChromeLayoutEditorCapsule;
+            r.index = static_cast<int>(app::ChromeBand::Command);
+            return r;
+        }
+        // 让位开关画在每行最左侧，未让位的行它正好压在侧栏列上方。
+        // 必须比侧栏列先判，否则下面三行的开关会被当成侧栏点击吞掉。
+        for (int slot = 0; slot < app::kChromeBandCount; ++slot) {
+            const D2D1_RECT_F& sw = eg.items[slot].toggle;
+            if (sw.right > sw.left && ContainsPt(sw, x, y)) {
+                r.region = HitTestResult::ChromeLayoutEditorToggle;
+                r.index = eg.slot_row[slot];
+                return r;
+            }
+        }
+        if (!sidebar_column) {
+            // 四块积木都在同一个循环里: 标签条可能位于标题栏内, 不再单独判。
+            for (int slot = 0; slot < app::kChromeBandCount; ++slot) {
+                const D2D1_RECT_F& tile = eg.items[slot].surface;
+                if (y >= tile.top && y < tile.bottom && x >= tile.left && x < tile.right) {
+                    r.region = HitTestResult::ChromeLayoutEditorTile;
+                    r.index = eg.slot_row[slot];
+                    return r;
+                }
+            }
+        }
+        // Only the strip below the title bar is ours; the rest of the title bar
+        // keeps its own hit testing (window buttons still work, dragging moves).
+        if (y >= title_bar_height_ && y < eg.strip_bottom) {
+            r.region = HitTestResult::ChromeLayoutEditorSurface;
+            r.index = 0;
+            return r;
+        }
+    }
     // Title bar. With vertical tabs the address row sits up here; those
     // points fall through to the toolbar branch below.
     bool titleToolbar = false;
-    if (TitleAddress() && y < title_bar_height_) {
+    if (AddressInTitleBand() && y < title_bar_height_) {
         const float sbw = EffectiveSidebarWidth(rect.right);
         const auto row = ToolbarLayoutAt(rect.right, NewButtonWidthPx(rect.right - sbw < 600 * scale_));
         for (const auto& nav : row.navigation) titleToolbar = titleToolbar || ContainsPt(nav, x, y);
         titleToolbar = titleToolbar || ContainsPt(row.address, x, y) || ContainsPt(row.search, x, y) ||
+            (InlineCommands() && (ContainsPt(row.create, x, y) || ContainsPt(row.sort, x, y) ||
+                                  ContainsPt(row.overflow, x, y))) ||
             (vm.address_searching && ContainsPt(SearchBarRect(rect.right), x, y));
     }
-    if (y < title_bar_height_ && !titleToolbar) {
+    // 标签条排到地址栏下方后，它的命中区也跟着搬下来；标题栏的分支不能只
+    // 看 y < title_bar_height_，否则下移的标签页没有任何分支接住。
+    const bool tab_below = TabStripShown() && !embedded_ && tab_band_top_ > 0.0f &&
+        y >= tab_band_top_ &&
+        y < tab_band_top_ + (tab_band_height_ > 0.0f ? tab_band_height_ : title_bar_height_);
+    // 标签行让位给侧栏后, 它左侧那条竖栏属于侧栏。标题/标签分支不能先吞掉
+    // 这些点击, 否则下面的 Sidebar 分支永远到不了。
+    const bool tab_sidebar_col = tab_below && !SidebarUndocked() &&
+        x >= rect.left && x < EffectiveSidebarWidth(rect.right) &&
+        y >= SidebarRect(rect.right, rect.bottom).top;
+    if ((y < title_bar_height_ || (tab_below && !tab_sidebar_col)) && !titleToolbar) {
         const float ctrlW = 46.0f * scale_;
         const TitleChrome chrome = MakeTitleChrome(rect.right, scale_, title_bar_height_, ui_chrome_.title_buttons);
         TitleBrandWidth(vm, rect.right);
@@ -202,7 +262,8 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
             return r;
         }
         if (strip_on && !strip.item_rects.empty() && strip.total_rows > strip.rows) {
-            const auto pager = MakeTabPagerLayout(rect.right, kTabRowHeight * scale_, strip.rows, scale_);
+            const auto pager = MakeTabPagerLayout(rect.right, kTabRowHeight * scale_, strip.rows,
+                                                  scale_, tab_band_top_);
             if (tab_first_row_ > 0 && ContainsPt(pager.up, x, y)) {
                 r.region = HitTestResult::TabScroll; r.index = -1; return r;
             }
@@ -399,6 +460,7 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
             }
             if(ContainsPt(lay.performance_row,x,y)) {r.region=HitTestResult::SettingsToggle;r.index=4;return r;}
             if(ContainsPt(lay.menu_acrylic_row,x,y)) {r.region=HitTestResult::SettingsToggle;r.index=36;return r;}
+            if(ContainsPt(lay.title_brand_row,x,y)) {r.region=HitTestResult::SettingsToggle;r.index=48;return r;}
             if(vm.settings_folder_card_style)
                 for(int i=0;i<8;++i) if(ContainsPt(lay.folder_look_tile[i],x,y)) {r.region=HitTestResult::SettingsFolderLook;r.index=i;return r;}
             if(vm.settings_folder_card_style && lay.folder_glass_card.bottom>lay.folder_glass_card.top) {
@@ -1143,10 +1205,11 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
             return r;
         }
     }
-    // 收藏栏: the row under the command row; its empty part still belongs to it.
-    if (favorites_bar_ && !inPeek && x >= ToolbarLeft(rect.right) &&
-        y >= title_bar_height_ + toolbar_height_ - kFavoritesBarHeightDip * scale_ &&
-        y < title_bar_height_ + toolbar_height_) {
+    // 收藏栏: 常规模式移到命令行的上方（地址行与命令行之间），其余模式仍在行块底部。
+    // 整行铺满，左缘贴窗口最左；空白部分也属于它。
+    const float fav_top = FavoritesBandTop();
+    if (favorites_bar_ && !inPeek && x >= ChromeBandLeft(1, rect.right) &&
+        y >= fav_top && y < fav_top + ChromeBandHeightDip(1) * scale_) {
         const FavoritesBarLayout bar = FavoritesBarLayoutAt(vm, rect.right);
         if (bar.dock.right > bar.dock.left && ContainsPt(bar.dock, x, y)) {
             r.region = HitTestResult::FavoritesBarDock;
@@ -1178,10 +1241,15 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
         }
         return r;
     }
-    if (!inPeek && x >= ToolbarLeft(rect.right) && y < title_bar_height_ +
+    // 侧栏列: 让位行使位后从行块顶部露出的竖条属于侧栏, 工具栏命中让开,
+    // 否则点击在 Sidebar 分支到达之前就被工具栏分支吞掉 (侧栏点不动)。
+    const bool sidebar_col = !SidebarUndocked() &&
+        y >= SidebarRect(rect.right, rect.bottom).top &&
+        x >= rect.left && x < EffectiveSidebarWidth(rect.right);
+    if (!inPeek && !sidebar_col && x >= 0.0f && y < title_bar_height_ +
         (embedded_ ? NavigationHeightDip() * scale_ : toolbar_height_)) {
         const auto toolbar = ToolbarLayoutAt(rect.right,
-            NewButtonWidthPx(rect.right-ToolbarLeft(rect.right) < 600 * scale_), vm.pane.filter_expand);
+            NewButtonWidthPx(rect.right-CommandLeft(rect.right) < 600 * scale_), vm.pane.filter_expand);
         const HitTestResult::Region nav[] = {HitTestResult::NavBack, HitTestResult::NavForward,
             HitTestResult::NavUp, HitTestResult::NavRefresh};
         const bool searchOverlay=vm.address_searching && toolbar.merged_search;
@@ -1251,7 +1319,6 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 ? HitTestResult::ToolbarGroupClear : HitTestResult::ToolbarGroup;
             return r;
         }
-        if (ContainsPt(toolbar.overflow,x,y)) {r.region=HitTestResult::ToolbarMore; return r;}
         if (toolbar.filter.right>toolbar.filter.left && ContainsPt(toolbar.filter,x,y)) {
             r.region = !vm.pane.filter_text.empty() && vm.pane.filter_expand >= 0.985f &&
                 ContainsPt(FilterClearRect(rect,vm.pane.filter_expand),x,y)
@@ -1278,6 +1345,9 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
         for (size_t i=0;i<toolbar.pins.size();++i) if (ContainsPt(toolbar.pins[i],x,y)) {
             r.region=HitTestResult::ToolbarPin; r.index=static_cast<int>(i); return r;
         }
+        // 更多 is a pin, so the row above claims it first; only a fold
+        // entry without a pin of its own (a legacy row) reports ToolbarMore.
+        if (toolbar.overflow_shown && ContainsPt(toolbar.overflow,x,y)) {r.region=HitTestResult::ToolbarMore; return r;}
         if (ContainsPt(toolbar.pin_label,x,y)) { r.region=HitTestResult::ToolbarPinLabel; return r; }
         const HitTestResult::Region commands[]={HitTestResult::Cut,HitTestResult::Copy,HitTestResult::Paste,
             HitTestResult::Rename,HitTestResult::Delete,HitTestResult::SplitButton,HitTestResult::DetailsToggle,HitTestResult::PaneColumnLayout};

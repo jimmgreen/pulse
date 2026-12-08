@@ -32,6 +32,7 @@ struct LayoutPanelCallbacks {
     std::function<void(int mode)> on_preset;          // a card, 恢复, Alt+Shift+1..3
     std::function<void(LayoutPanelToggle)> on_toggle;
     std::function<void(LayoutPanelSegment, int value)> on_segment;
+    std::function<void()> on_header_layout;           // 外框布局 (the row above 侧边栏)
     std::function<void()> on_more_settings;           // 更多界面设置 (the panel is closed first)
     std::function<void()> on_closed;
 };
@@ -59,7 +60,7 @@ public:
     ULONGLONG LastHideTick() const noexcept { return hide_tick_; }
 
 private:
-    enum class HitKind : uint8_t { None, Restore, Preset, Toggle, Segment, MoreSettings };
+    enum class HitKind : uint8_t { None, Restore, Preset, Toggle, Segment, HeaderLayout, MoreSettings };
     struct Hit {
         HitKind kind = HitKind::None;
         int index = -1;
@@ -112,6 +113,7 @@ private:
     std::array<D2D1_RECT_F, kLayoutPanelToggleCount> toggle_rc_{};
     std::array<std::array<D2D1_RECT_F, 3>, kLayoutPanelSegmentCount> segment_rc_{};
     std::array<float, kLayoutPanelSegmentCount> segment_y_{};
+    D2D1_RECT_F header_layout_rc_{};   // 外框布局 row, above the first segment
     float section_y_ = 0.0f;
     float footer_y_ = 0.0f;
     D2D1_RECT_F more_rc_{};
