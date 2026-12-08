@@ -169,6 +169,10 @@ public:
     // place, the menu grows downwards and widens only for a longer new label.
     // False, changing nothing, for any other shape.
     bool PatchGrow(std::vector<FluentMenuItem> src, IDWriteFactory2* dwrite);
+    // Takes src whatever its shape at the shown width (a longer label
+    // ellipsizes): rows pinned from the context menu's 「更多」 join or leave
+    // the first level. FluentMenu animates the move.
+    bool Reflow(std::vector<FluentMenuItem> src, IDWriteFactory2* dwrite);
     // Content y (px) of row i's top edge.
     float RowTopPx(int i) const;
     int HitTestRow(float y_px) const;                 // -1 = not on a row
@@ -258,7 +262,10 @@ public:
     // appended below them (PatchGrow). No shown row ever moves, unless the
     // grown menu no longer fits below its top edge and is lifted to stay on
     // screen. Never shrinks an open menu. False, changing nothing, for another
-    // shape or when a visible flyout's rows would change.
+    // shape or when a visible flyout's rows would change. Rows inserted or
+    // removed elsewhere (a row pinned from 「更多」) reflow with motion: the
+    // shown rows slide, a new one grows in with an accent glow, the card
+    // follows and a changed flyout count bumps; the open flyout stays put.
     bool ReplaceItems(std::vector<FluentMenuItem> items);
     // A clicked command the handler accepts runs with the menu kept open (the
     // context menu's 📌); the handler may call ReplaceItems. One popup only.
@@ -571,6 +578,24 @@ private:
     ::pulse::ui::motion::SpringRectMotion plate_;
     uint64_t plate_frame_ = 0;
     uint64_t plate_context_ = 0;   // bumped per TrackPopup
+
+    // ReplaceItems' reflow (see there). Positions are final at once for
+    // hit-testing; only drawing interpolates, from what was on screen.
+    struct ReflowMotion {
+        bool active = false;
+        std::chrono::steady_clock::time_point start;
+        std::vector<float> from_dy;          // per row: on-screen top - new top (px)
+        std::vector<unsigned char> born;     // per row: just inserted
+        float from_body = 0.0f;              // body height on screen at the start
+        int bump_row = -1;                   // row whose shortcut (count) changed
+    };
+    ReflowMotion reflow_;
+    bool TryReflow(std::vector<FluentMenuItem>& items);  // true: taken
+    float ReflowMs() const;
+    float ReflowSlide() const;          // 0..1, Smooth spring
+    float ReflowShiftPx(int row) const;
+    float ReflowBodyPx() const;
+    bool TickReflow();                  // true while it runs, plus one settled frame
 };
 
 } // namespace pulse::ui

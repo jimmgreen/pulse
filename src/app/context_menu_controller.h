@@ -239,6 +239,7 @@ private:
     std::function<std::vector<ui::FluentMenuItem>()> deferred_base_items_;
     bool deferred_base_items_pending_ = false;
     std::vector<ui::FluentMenuItem> shown_;  // rows on screen (BuildOpenDisplay)
+    std::vector<ui::FluentMenuItem> ShownWithPinnedHere(const std::vector<ui::FluentMenuItem>& fresh) const;
     // Folded menu: placements and 「最近用过」 frozen at the open, the pin
     // slots and command->row table of the menu on screen.
     ContextMenuPrefs fold_layout_;

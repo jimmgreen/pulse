@@ -633,7 +633,8 @@ std::vector<ui::FluentMenuItem> ContextMenuController::ReconcileDisplay(
     ContextMenuPrefs& prefs, bool& prefs_changed, uint64_t now) {
     if (shown_.empty()) return {};  // not a menu BuildOpenDisplay made
     const auto fresh = BuildDisplay(prefs, base_items_, prefs_changed);
-    auto out = ReconcileCtxDisplay(shown_, fresh, &pending_stats_);
+    const auto shown = ShownWithPinnedHere(fresh);
+    auto out = ReconcileCtxDisplay(shown, fresh, &pending_stats_);
     if (pending_stats_.late == 0 || AnswersComplete()) {
         late_since_ = 0;
         return out;
@@ -645,7 +646,56 @@ std::vector<ui::FluentMenuItem> ContextMenuController::ReconcileDisplay(
     }
     // More answers are coming: patch the shown rows, keep the late ones for
     // a single growth step.
-    return ReconcileCtxDisplay(shown_, fresh, &pending_stats_, false);
+    return ReconcileCtxDisplay(shown, fresh, &pending_stats_, false);
+}
+
+// The shown first level with the rows pinned from 「更多」 since the open in
+// their fresh places, and those unpinned there again taken out. Every other
+// row stays where it is (ReconcileCtxDisplay maps the fresh contents).
+std::vector<ui::FluentMenuItem> ContextMenuController::ShownWithPinnedHere(
+    const std::vector<ui::FluentMenuItem>& fresh) const {
+    std::vector<ui::FluentMenuItem> shown = shown_;
+    if (!fold_layout_valid_) return shown;
+    // The key of a row pinned from 「更多」 (folded at the open), else null.
+    const auto moved_key = [&](const ui::FluentMenuItem& row) -> const std::wstring* {
+        if (!IsCtxPinCommand(row.context_command)) return nullptr;
+        const size_t slot = CtxPinSlot(row.context_command);
+        if (slot >= fold_.pin_keys.size()) return nullptr;
+        const std::wstring& key = fold_.pin_keys[slot];
+        const bool folded = FoldEffectivePlacement(fold_layout_, key, fold_.pin_groups[slot],
+                                                   fold_.pin_open_with[slot] != 0) == MenuPlacement::More;
+        return folded ? &key : nullptr;
+    };
+    const auto lower = [](const std::wstring& text) {
+        std::wstring out = text;
+        for (auto& c : out) c = static_cast<wchar_t>(std::towlower(c));
+        return out;
+    };
+    for (size_t i = shown.size(); i-- > 0;) {
+        const std::wstring* key = moved_key(shown[i]);
+        if (!key || fold_.here.contains(*key)) continue;
+        if (shown[i].separator_after && i > 0) shown[i - 1].separator_after = true;
+        shown.erase(shown.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+    if (fold_.here.empty()) return shown;
+    const auto find_shown = [&](const std::wstring& text) {
+        const std::wstring want = lower(text);
+        for (size_t i = 0; i < shown.size(); ++i)
+            if (!shown[i].text.empty() && lower(shown[i].text) == want) return i;
+        return shown.size();
+    };
+    for (size_t j = 0; j < fresh.size(); ++j) {
+        const std::wstring* key = moved_key(fresh[j]);
+        if (!key || !fold_.here.contains(*key) || fresh[j].text.empty()) continue;
+        if (find_shown(fresh[j].text) < shown.size()) continue;
+        size_t before = shown.size();
+        for (size_t k = j; k-- > 0 && before == shown.size();)
+            if (!fresh[k].text.empty()) before = find_shown(fresh[k].text);
+        if (before == shown.size()) continue;
+        shown[before].separator_after = fresh[j - 1].separator_after;
+        shown.insert(shown.begin() + static_cast<std::ptrdiff_t>(before + 1), fresh[j]);
+    }
+    return shown;
 }
 
 bool ContextMenuController::TryReplaceBaseFlyout(const std::wstring& text,
@@ -1358,7 +1408,7 @@ void ContextMenuController::OpenMenu(std::vector<ui::FluentMenuItem> base_items)
 bool ContextMenuController::PinState(const ContextMenuPrefs& prefs, int command, std::wstring& text,
                                      bool& now_top) const {
     if (!IsCtxPinCommand(command)) return false;
-    const size_t slot = static_cast<size_t>(command - kCtxPinCommandBase);
+    const size_t slot = CtxPinSlot(command);
     if (slot >= fold_.pin_keys.size()) return false;
     text = fold_.pin_texts[slot];
     now_top = FoldEffectivePlacement(prefs, fold_.pin_keys[slot], fold_.pin_groups[slot],
@@ -1369,12 +1419,18 @@ bool ContextMenuController::PinState(const ContextMenuPrefs& prefs, int command,
 bool ContextMenuController::TogglePin(ContextMenuPrefs& prefs, int command, std::wstring& text, bool& now_top) {
     bool was_top = false;
     if (!PinState(prefs, command, text, was_top)) return false;
-    const size_t slot = static_cast<size_t>(command - kCtxPinCommandBase);
+    const size_t slot = CtxPinSlot(command);
     const std::wstring& key = fold_.pin_keys[slot];
     fold_.hidden_now.erase(key);
     const bool default_top = FoldDefaultTop(key, fold_.pin_groups[slot], fold_.pin_open_with[slot] != 0,
                                             prefs.menu_layout);
     now_top = !was_top;
+    // From 「更多」 the row joins (or leaves) the first level at once; from the
+    // first level it keeps its place until the next open.
+    if (CtxPinFromMore(command)) {
+        if (now_top) fold_.here.insert(key);
+        else fold_.here.erase(key);
+    }
     // A choice equal to the preset's is no choice: the preset keeps owning it.
     prefs.SetRowPlacement(key, now_top == default_top ? MenuPlacement::Default
                                                       : now_top ? MenuPlacement::Top : MenuPlacement::More);
@@ -1384,7 +1440,7 @@ bool ContextMenuController::TogglePin(ContextMenuPrefs& prefs, int command, std:
 bool ContextMenuController::HidePinRow(ContextMenuPrefs& prefs, int command, std::wstring& text) {
     bool top = false;
     if (!PinState(prefs, command, text, top)) return false;
-    const size_t slot = static_cast<size_t>(command - kCtxPinCommandBase);
+    const size_t slot = CtxPinSlot(command);
     const std::wstring& key = fold_.pin_keys[slot];
     BuiltinMenuItem builtin = BuiltinMenuItem::Count;
     if (key.rfind(L"b:", 0) == 0) {
@@ -1395,6 +1451,7 @@ bool ContextMenuController::HidePinRow(ContextMenuPrefs& prefs, int command, std
     if (builtin != BuiltinMenuItem::Count) prefs.SetBuiltinVisible(builtin, false);
     else prefs.SetRowPlacement(key, MenuPlacement::Hidden);
     fold_.hidden_now.insert(key);
+    fold_.here.erase(key);
     return true;
 }
 

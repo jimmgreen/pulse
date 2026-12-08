@@ -5,7 +5,9 @@
 // 「最近用过」, the Pulse / Windows / 软件与扩展 groups and 管理右键菜单….
 // Every movable row carries a 📌 (trailing command kCtxPinCommandBase + slot)
 // that toggles it between the first level and 「更多」 with the menu kept
-// open; the change shows as a row state and takes effect at the next open.
+// open; the change shows as a row state and takes effect at the next open,
+// except that a row pinned from 「更多」 also joins the first level at once
+// (FoldSession::here) - the level under the pointer never moves.
 #pragma once
 #include "context_menu_prefs.h"
 #include "../ui/fluent_menu.h"
@@ -34,8 +36,16 @@ inline FoldBuiltinOfFn g_fold_builtin_of = nullptr;
 
 constexpr int kCtxPinCommandBase = 0x7E000000;
 constexpr int kCtxPinCommandLimit = 0x7E000400;
+// A 📌 (or row popover) inside 「更多」 carries this bit on top of its slot.
+constexpr int kCtxPinFromMore = 0x200;
 inline bool IsCtxPinCommand(int command) {
     return command >= kCtxPinCommandBase && command < kCtxPinCommandLimit;
+}
+inline size_t CtxPinSlot(int command) {
+    return static_cast<size_t>((command - kCtxPinCommandBase) & (kCtxPinFromMore - 1));
+}
+inline bool CtxPinFromMore(int command) {
+    return ((command - kCtxPinCommandBase) & kCtxPinFromMore) != 0;
 }
 
 // Session tables the fold fills: pin slots and the row a command belongs to.
@@ -47,6 +57,7 @@ struct FoldSession {
     std::vector<char> pin_open_with;        // slot -> Explorer's 打开方式
     std::unordered_map<int, std::wstring> command_keys;  // row/child command -> row key
     std::unordered_set<std::wstring> hidden_now;          // hidden while this menu is open
+    std::unordered_set<std::wstring> here;                // pinned from 「更多」 while open: on the first level too
     int Slot(const std::wstring& key, const std::wstring& text, const std::wstring& node,
              FoldGroup group, bool open_with);
 };

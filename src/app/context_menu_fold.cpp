@@ -115,7 +115,7 @@ int FoldSession::Slot(const std::wstring& key, const std::wstring& text, const s
                       FoldGroup group, bool open_with) {
     const auto it = std::find(pin_keys.begin(), pin_keys.end(), key);
     if (it != pin_keys.end()) return static_cast<int>(it - pin_keys.begin());
-    if (pin_keys.size() >= static_cast<size_t>(kCtxPinCommandLimit - kCtxPinCommandBase)) return -1;
+    if (pin_keys.size() >= static_cast<size_t>(kCtxPinFromMore)) return -1;
     pin_keys.push_back(key);
     pin_texts.push_back(text);
     pin_nodes.push_back(node);
@@ -237,7 +237,9 @@ std::vector<ui::FluentMenuItem> FoldContextMenu(std::vector<ui::FluentMenuItem> 
         rows.push_back(std::move(row));
     }
 
-    // Placement as of the open decides the shape; nothing moves while open.
+    // Placement as of the open decides the shape; nothing moves while open,
+    // except that a row pinned from 「更多」 joins the first level at once
+    // (and stays in 「更多」 too, where the pointer is).
     std::vector<size_t> top, more, tail;
     for (size_t i = 0; i < rows.size(); ++i) {
         Row& row = rows[i];
@@ -245,7 +247,9 @@ std::vector<ui::FluentMenuItem> FoldContextMenu(std::vector<ui::FluentMenuItem> 
         if (row.kind == Row::Tail) { tail.push_back(i); continue; }
         const MenuPlacement placement = FoldEffectivePlacement(layout, row.key, row.group, row.open_with);
         if (placement == MenuPlacement::Hidden && !session.hidden_now.contains(row.key)) continue;
-        (placement == MenuPlacement::More ? more : top).push_back(i);
+        if (placement != MenuPlacement::More) { top.push_back(i); continue; }
+        more.push_back(i);
+        if (session.here.contains(row.key) && !session.hidden_now.contains(row.key)) top.push_back(i);
     }
 
     // One 📌 per row key (标签's swatch strip and 标签… share one; the strip
@@ -263,7 +267,7 @@ std::vector<ui::FluentMenuItem> FoldContextMenu(std::vector<ui::FluentMenuItem> 
         if (pinned.contains(row.key)) return;
         const int slot = session.Slot(row.key, item.text, row.node, row.group, row.open_with);
         if (slot < 0) return;
-        const int command = kCtxPinCommandBase + slot;
+        const int command = kCtxPinCommandBase + slot + (in_more ? kCtxPinFromMore : 0);
         item.context_command = command;
         if (!item.quick_swatches.empty()) return;
         pinned.insert(row.key);
@@ -297,9 +301,9 @@ std::vector<ui::FluentMenuItem> FoldContextMenu(std::vector<ui::FluentMenuItem> 
     out.reserve(top.size() + tail.size() + 2);
     std::unordered_set<std::wstring> keyed;
     const auto push_top = [&](size_t index) {
-        Row& row = rows[index];
+        Row row = rows[index];  // a row pinned from 「更多」 is decorated there too
         if (row.kind == Row::Foldable) decorate(row, false, keyed);
-        out.push_back(row.item);
+        out.push_back(std::move(row.item));
     };
 
     ui::FluentMenuItem manage;
@@ -339,7 +343,9 @@ std::vector<ui::FluentMenuItem> FoldContextMenu(std::vector<ui::FluentMenuItem> 
     more_row.instant_flyout = true;
     std::unordered_set<std::wstring> more_keys;
     for (size_t i : more) more_keys.insert(rows[i].key);
-    more_row.shortcut = std::to_wstring(more_keys.size()) + (context.pending ? L" \x2026" : L"");
+    size_t folded = 0;  // rows pinned from 「更多」 while open no longer count
+    for (const auto& key : more_keys) folded += session.here.contains(key) ? 0 : 1;
+    more_row.shortcut = std::to_wstring(folded) + (context.pending ? L" \x2026" : L"");
 
     std::vector<ui::FluentMenuItem>& children = more_row.children;
     std::unordered_set<std::wstring> in_recent;
