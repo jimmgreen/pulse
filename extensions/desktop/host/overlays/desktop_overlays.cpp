@@ -1116,13 +1116,13 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
 
         if (menu_spec_.target_is_folder && menu_spec_.selected_count == 1) {
             if (menu_spec_.current_group_can_map_folder) {
-                MenuRow map_cur = mk_row("map-folder-to-current-group", L'\xE8B7', L"将此文件夹内容作为本组显示");
+                MenuRow map_cur = mk_row("map-folder-to-current-group", L'\xE8B7', L"映射到本分组");
                 map_cur.is_accent_primary = true;
                 menu_rows_.push_back(std::move(map_cur));
             }
             if (!menu_spec_.target_folder_already_mapped) {
                 MenuRow new_mapped = mk_row("create-mapped-group-from-folder", L'\xE8F4',
-                                            L"展开为文件夹分组卡片", {}, true);
+                                            L"映射为新分组", {}, true);
                 if (!menu_spec_.current_group_can_map_folder) {
                     new_mapped.is_accent_primary = true;
                 }
@@ -1248,7 +1248,7 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
             }
             menu_rows_.push_back(mk_row("health-check", L'\xE7EF', L"桌面体检", std::move(h_badge)));
         }
-        menu_rows_.push_back(mk_row("new-mapped-group", L'\xE8B7', L"从文件夹创建分组…"));
+        menu_rows_.push_back(mk_row("new-mapped-group", L'\xE8B7', L"映射文件夹为新分组…"));
         {
             MenuRow at = mk_row("sub:add-tile", L'\xE710', L"添加小组件");
             MenuRow gal = mk_row("widget-gallery", L'\xE71D', L"打开小组件库…", {}, !menu_spec_.widget_catalog.empty());
@@ -1408,10 +1408,10 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
                                     false, menu_spec_.group_locked));
         menu_rows_.push_back(mk_row("map-real-folder", L'\xE8B7',
                                     menu_spec_.group_mapped_folder_path.empty()
-                                        ? L"对应到真实文件夹…"
-                                        : L"更换关联文件夹…"));
+                                        ? L"映射文件夹…"
+                                        : L"更换映射文件夹…"));
         if (!menu_spec_.group_mapped_folder_path.empty()) {
-            menu_rows_.push_back(mk_row("unmap-real-folder", L'\xE711', L"解除文件夹关联"));
+            menu_rows_.push_back(mk_row("unmap-real-folder", L'\xE711', L"解除文件夹映射"));
         }
         menu_rows_.push_back(mk_row("open-group-pulse", L'\xEC50',
                                     menu_spec_.group_mapped_folder_path.empty()

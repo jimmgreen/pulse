@@ -1473,7 +1473,7 @@ GroupHeaderHitZone DesktopRenderer::HitTestGroupCard(const model::DesktopGroup& 
             return GroupHeaderHitZone::MapSingleFolderChip;
         }
     } else if (group_hovered && !group.mapped_folder_path.empty() && frame.w >= 260) {
-        const std::wstring chip_txt = L"目录 · " + MappedFolderLeafName(group.mapped_folder_path);
+        const std::wstring chip_txt = L"映射 · " + MappedFolderLeafName(group.mapped_folder_path);
         const float txt_w = std::min(152.0f, MeasureSingleLineWidth(chip_txt, fmt_pill_.Get(), 152.0f));
         const float chip_w = txt_w + 28.0f;
         if (px >= static_cast<int>(chip_right - chip_w) && px <= static_cast<int>(chip_right) &&
@@ -4753,6 +4753,13 @@ void DesktopRenderer::DrawGroupCard(const model::DesktopGroup& group,
                       Brush(text_sec, 0.85f));
             after_count = count_rc.right + 20.0f;
         }
+        if (!group.mapped_folder_path.empty()) {   // 映射文件夹: a link after the count (a warning when it is gone)
+            const wchar_t link_glyph[2] = {group.mapped_folder_missing ? L'\xE7BA' : L'\xE71B', 0};
+            DrawGlyph(d2d_dc_.Get(), link_glyph, 1, fmt_fluent_12_.Get(),
+                      D2D1::RectF(after_count + 4.0f, rc.top, after_count + 20.0f, hdr_bottom),
+                      group.mapped_folder_missing ? Brush(dark ? 0xFFFFC857u : 0xFFB45309u) : Brush(text_sec, 0.85f));
+            after_count += 20.0f;
+        }
         const float filter_room = rc.right - static_cast<float>(GroupHeaderActionsWidth(actual_frame.w)) - after_count - 24.0f;
         if (filtered && filter_room > 24.0f) {
             const wchar_t funnel[2] = {L'\xE71C', 0};
@@ -4838,7 +4845,7 @@ void DesktopRenderer::DrawGroupCard(const model::DesktopGroup& group,
                               D2D1::RectF(chip_rc.left + 20.0f, chip_rc.top, chip_rc.right - 6.0f, chip_rc.bottom),
                               Brush(accent_fg));
         } else if (group_hovered && !group.mapped_folder_path.empty() && actual_frame.w >= 260) {
-            const std::wstring chip_txt = L"目录 · " + MappedFolderLeafName(group.mapped_folder_path);
+            const std::wstring chip_txt = L"映射 · " + MappedFolderLeafName(group.mapped_folder_path);
             const float txt_w = std::min(152.0f, MeasureSingleLineWidth(chip_txt, fmt_pill_.Get(), 152.0f));
             const float chip_w = txt_w + 28.0f;
             const D2D1_RECT_F chip_rc = D2D1::RectF(chip_right - chip_w, rc.top + 8.0f, chip_right, rc.top + 30.0f);
@@ -4890,9 +4897,8 @@ void DesktopRenderer::DrawGroupCard(const model::DesktopGroup& group,
             if (!group.filter_text.empty()) {
                 empty_msg = l10n::Get(l10n::StringId::DesktopGroupFilterNoMatch).c_str();
             } else if (!group.mapped_folder_path.empty()) {
-                const DWORD attrs = GetFileAttributesW(group.mapped_folder_path.c_str());
-                empty_msg = (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0)
-                                ? L"关联的文件夹不存在或已移动"
+                empty_msg = group.mapped_folder_missing
+                                ? L"映射的文件夹不存在或已移动 · 右键标题可重新选择"
                                 : L"文件夹为空 · 拖入文件将存入此目录";
             }
             DrawWidgetText(empty_msg, static_cast<UINT32>(std::wcslen(empty_msg)), fmt_empty_hint_.Get(),

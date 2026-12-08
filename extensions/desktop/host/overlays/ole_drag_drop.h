@@ -42,6 +42,7 @@ struct DropZoneQueryResult {
     std::wstring target_path;       // destination folder path when applicable
     std::wstring hint;              // the pill text when the host words it (DockApp: 用「…」打开)
     std::wstring hint_copy;         // DockFolder: the pill for a copy (`hint` is the move)
+    bool map_folder = false;        // set by the drop target: Alt + one folder on a group / the desktop = 映射
 };
 
 struct DropTargetCallbacks {
@@ -83,6 +84,7 @@ private:
     HWND hwnd_ = nullptr;
     DropTargetCallbacks callbacks_;
     bool has_hdrop_ = false;
+    bool single_folder_ = false;    // exactly one folder is dragged (it can be mapped with Alt)
     std::vector<std::wstring> cached_paths_;
 };
 

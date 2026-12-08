@@ -123,6 +123,52 @@
         "minSelection": 1,
         "maxSelection": 1,
         "extensions": [".mp4", ".mov", ".mkv", ".m4v", ".webm", ".wmv"]
+      },
+      {
+        "id": "desktop-map-folder",
+        "title": {
+          "zh": "映射到桌面格子",
+          "en": "Map to a desktop group",
+          "tw": "對應到桌面格子"
+        },
+        "detail": {
+          "zh": "在桌面新建一个格子，实时显示这个文件夹的内容",
+          "en": "Add a desktop group that shows this folder's content live",
+          "tw": "在桌面新增一個格子，即時顯示這個資料夾的內容"
+        },
+        "group": {
+          "zh": "桌面整理",
+          "en": "Desktop Organizer",
+          "tw": "桌面整理"
+        },
+        "submenu": false,
+        "icon": "folder",
+        "kinds": ["directories"],
+        "minSelection": 1,
+        "maxSelection": 1
+      },
+      {
+        "id": "desktop-map-current-folder",
+        "title": {
+          "zh": "将此文件夹映射到桌面格子",
+          "en": "Map this folder to a desktop group",
+          "tw": "將此資料夾對應到桌面格子"
+        },
+        "detail": {
+          "zh": "在桌面新建一个格子，实时显示当前文件夹的内容",
+          "en": "Add a desktop group that shows the current folder's content live",
+          "tw": "在桌面新增一個格子，即時顯示目前資料夾的內容"
+        },
+        "group": {
+          "zh": "桌面整理",
+          "en": "Desktop Organizer",
+          "tw": "桌面整理"
+        },
+        "submenu": false,
+        "icon": "folder",
+        "kinds": ["background"],
+        "minSelection": 0,
+        "maxSelection": 4096
       }
     ]
   }

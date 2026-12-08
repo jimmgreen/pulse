@@ -6676,8 +6676,12 @@ private:
 
         const std::wstring leaf = MappedFolderLeafName(clean_dir);
         const std::wstring target_key = NormalizeFolderKey(clean_dir);
+        if (IsDesktopFolderKey(target_key)) {
+            ShowUndoToast(L"桌面本身无法映射为分组");
+            return;
+        }
         if (push_undo) {
-            PushUndo(L"关联文件夹");
+            PushUndo(L"映射文件夹");
         }
         if (state_.groups[group_idx].rule.fallback_catch_all) {
             model::DesktopGroup ng{};
@@ -6691,6 +6695,8 @@ private:
         }
         auto& g = state_.groups[group_idx];
         g.mapped_folder_path = clean_dir;
+        g.mapped_folder_missing = false;
+        if (const auto fid = QueryFolderIdentity(clean_dir)) mapped_folder_ids_[g.id] = *fid;
         g.collapsed = false;
         if (g.title.empty() || g.title == L"新建分组") {
             g.title = leaf;
@@ -6712,7 +6718,106 @@ private:
         RecomputeLayout();
         SaveModel();
         renderer_.InvalidateAll();
-        ShowUndoToast(L"已将「" + leaf + L"」内容显示到此分组");
+        ShowUndoToast(L"已将「" + leaf + L"」映射到此分组");
+    }
+
+    bool IsDesktopFolderKey(const std::wstring& key) const {
+        for (const KNOWNFOLDERID* kf : {&FOLDERID_Desktop, &FOLDERID_PublicDesktop}) {
+            const std::wstring desk = mount::ResolveKnownFolder(*kf);
+            if (!desk.empty() && NormalizeFolderKey(desk) == key) return true;
+        }
+        return false;
+    }
+
+    // 映射文件夹 (#24): a folder's identity (volume + file index) so a rename or move inside the same parent
+    // can be followed. Kept in memory only; the first check after start records it.
+    struct FolderIdentity {
+        DWORD volume = 0;
+        uint64_t index = 0;
+        bool operator==(const FolderIdentity&) const = default;
+    };
+    static std::optional<FolderIdentity> QueryFolderIdentity(const std::wstring& dir) {
+        if (dir.empty()) return std::nullopt;
+        HANDLE h = CreateFileW(dir.c_str(), FILE_READ_ATTRIBUTES,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                               FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return std::nullopt;
+        BY_HANDLE_FILE_INFORMATION info{};
+        const BOOL ok = GetFileInformationByHandle(h, &info);
+        CloseHandle(h);
+        if (!ok || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) return std::nullopt;
+        return FolderIdentity{info.dwVolumeSerialNumber,
+                              (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow};
+    }
+
+    static std::wstring FindFolderByIdentity(const std::wstring& parent, const FolderIdentity& want) {
+        if (parent.empty()) return {};
+        std::wstring base = parent;
+        if (base.back() != L'\\' && base.back() != L'/') base += L'\\';
+        WIN32_FIND_DATAW fd{};
+        HANDLE fh = FindFirstFileExW((base + L"*").c_str(), FindExInfoBasic, &fd, FindExSearchLimitToDirectories,
+                                     nullptr, FIND_FIRST_EX_LARGE_FETCH);
+        if (fh == INVALID_HANDLE_VALUE) return {};
+        std::wstring found;
+        int budget = 4000;
+        do {
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) continue;
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) continue;
+            if (std::wcscmp(fd.cFileName, L".") == 0 || std::wcscmp(fd.cFileName, L"..") == 0) continue;
+            const std::wstring cand = base + fd.cFileName;
+            if (const auto id = QueryFolderIdentity(cand); id && *id == want) {
+                found = cand;
+                break;
+            }
+        } while (--budget > 0 && FindNextFileW(fh, &fd));
+        FindClose(fh);
+        return found;
+    }
+
+    // A mapped folder that vanished: a rename beside where it was is followed; otherwise the group shows a
+    // warning glyph and its empty state points at 右键标题 (one toast when it goes missing). `periodic` skips
+    // network shares, which may stall the UI thread; folder-change events still check them.
+    void CheckMappedFolders(bool periodic) {
+        bool relink = false;
+        for (auto& g : state_.groups) {
+            if (g.mapped_folder_path.empty()) continue;
+            if (periodic && g.mapped_folder_path.starts_with(L"\\\\")) continue;
+            if (const auto id = QueryFolderIdentity(g.mapped_folder_path)) {
+                mapped_folder_ids_[g.id] = *id;
+                if (g.mapped_folder_missing) {
+                    g.mapped_folder_missing = false;
+                    relink = true;   // back (a drive plugged in again, a share online)
+                }
+                continue;
+            }
+            if (g.mapped_folder_missing) continue;
+            std::wstring found;
+            if (const auto it = mapped_folder_ids_.find(g.id); it != mapped_folder_ids_.end()) {
+                std::wstring parent = g.mapped_folder_path;
+                const size_t cut = parent.find_last_of(L"\\/");
+                parent = cut == std::wstring::npos ? std::wstring{} : parent.substr(0, cut <= 2 ? cut + 1 : cut);
+                found = FindFolderByIdentity(parent, it->second);
+            }
+            if (!found.empty()) {
+                const std::wstring old_leaf = MappedFolderLeafName(g.mapped_folder_path);
+                const std::wstring new_leaf = MappedFolderLeafName(found);
+                g.mapped_folder_path = found;
+                if (g.title == old_leaf) g.title = new_leaf;
+                relink = true;
+                ShowUndoToast(L"文件夹已改名，分组跟随为「" + new_leaf + L"」");
+                continue;
+            }
+            g.mapped_folder_missing = true;
+            relink = true;   // its items go: the folder's watcher will not say so
+            ShowUndoToast(L"分组「" + g.title + L"」映射的文件夹不见了 · 右键标题可重新选择或解除映射");
+        }
+        if (relink) {
+            SyncWatcherDirectories();
+            RefreshDesktopItems();
+            RecomputeLayout();
+            SaveModel();
+        }
+        if (relink) renderer_.InvalidateAll();
     }
 
     void FillGroupContextMenuSpec(size_t group_idx, overlays::ContextMenuSpec& spec) {
@@ -7473,6 +7578,70 @@ private:
         }
         std::vector<std::wstring> paths;
         CreateNewGroupNear(x, y, paths);
+    }
+
+    // 映射文件夹 (#24): a new group showing `raw_dir` live, placed at the nearest free spot to (x, y). Shared by
+    // the desktop's 「从文件夹创建分组…」 / 「将此文件夹转为分组」 and Pulse's 「映射到桌面格子」. A folder that
+    // is already mapped is not mapped twice: its group is brought back into view instead.
+    void CreateMappedGroupAt(const std::wstring& raw_dir, int x, int y, const std::wstring& undo_label) {
+        std::wstring dir = raw_dir;
+        while (dir.size() > 3 && (dir.back() == L'\\' || dir.back() == L'/')) dir.pop_back();
+        const DWORD attrs = dir.empty() ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(dir.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            ShowUndoToast(L"所选路径不是有效文件夹");
+            return;
+        }
+        const std::wstring key = NormalizeFolderKey(dir);
+        if (IsDesktopFolderKey(key)) {
+            ShowUndoToast(L"桌面本身无法映射为分组");
+            return;
+        }
+        for (size_t gi = 0; gi < state_.groups.size(); ++gi) {
+            auto& og = state_.groups[gi];
+            if (og.mapped_folder_path.empty() || NormalizeFolderKey(og.mapped_folder_path) != key) continue;
+            const bool turned_on = !state_.settings.organize_enabled;
+            state_.settings.organize_enabled = true;
+            og.collapsed = false;
+            RecomputeLayout();
+            SaveModel();
+            if (turned_on) SyncSettingsToPlugin();
+            renderer_.InvalidateAll();
+            ShowUndoToast(L"「" + MappedFolderLeafName(dir) + L"」已映射在分组「" + og.title + L"」中");
+            return;
+        }
+        PushUndo(undo_label);
+        model::DesktopGroup g{};
+        g.id = "grp_" + std::to_string(NowUnixMs());
+        while (std::any_of(state_.groups.begin(), state_.groups.end(),
+                           [&](const model::DesktopGroup& o) { return o.id == g.id; })) g.id += "x";
+        g.title = MappedFolderLeafName(dir);
+        g.icon_glyph = L'\xE8B7';
+        g.x = x;
+        g.y = y;
+        state_.groups.push_back(std::move(g));
+        const size_t gi = state_.groups.size() - 1;
+        const auto obstacles = CurrentTileObstacles();
+        if (const auto spot = model::FindNearestFreeGroupSpot(state_.groups, gi, x, y, PrimaryWorkAreaClient(),
+                                                              model::RectI{}, state_.settings.icon_size, obstacles)) {
+            state_.groups[gi].x = spot->x;
+            state_.groups[gi].y = spot->y;
+        }
+        const bool turned_on = !state_.settings.organize_enabled;  // a group is only seen with 整理 on
+        state_.settings.organize_enabled = true;
+        if (turned_on) SyncSettingsToPlugin();
+        BindGroupToFolder(gi, dir, /*push_undo=*/false);
+    }
+
+    // Pulse's 「映射到桌面格子」: near the pointer when it is on this desktop, else the work area's top-left.
+    void CreateMappedGroupFromPulse(const std::wstring& dir) {
+        POINT screen{};
+        const model::RectI wa = PrimaryWorkAreaClient();
+        int x = wa.x + 24, y = wa.y + 24;
+        if (GetCursorPos(&screen) && mount_.Hwnd()) {
+            const POINT client = mount_.ScreenPxToClientDip(screen);
+            if (wa.contains(client.x, client.y)) { x = client.x; y = client.y; }
+        }
+        CreateMappedGroupAt(dir, x, y, L"映射文件夹到桌面格子");
     }
 
     // 任意拖动 — while files are dragged over group `gi`: where they would land (caret + index), and whether
@@ -8404,6 +8573,19 @@ private:
         dcb.on_drop_files = [this](const overlays::DropZoneQueryResult& zone, model::PointI pt,
                                    const std::vector<std::wstring>& paths, DWORD key_state, DWORD& /*eff*/) {
             spring_key_.clear();
+            if (zone.map_folder && paths.size() == 1) {   // Alt + one folder: 映射, the folder stays put
+                if (zone.kind == overlays::DropZoneKind::BareDesktop) {
+                    CreateMappedGroupAt(paths.front(), pt.x, pt.y, L"拖放映射文件夹");
+                    return;
+                }
+                for (size_t gi = 0; gi < state_.groups.size(); ++gi) {
+                    if (state_.groups[gi].id == zone.target_id) {
+                        BindGroupToFolder(gi, paths.front(), /*push_undo=*/true);
+                        break;
+                    }
+                }
+                return;
+            }
             if (zone.kind == overlays::DropZoneKind::DockFolder) {
                 const DWORD eff = overlays::DockStackDropEffect(paths, zone.target_path, key_state);
                 if (dock_stack_.IsSpringLoaded()) dock_stack_.Close(true);
@@ -9020,19 +9202,11 @@ private:
             mount_.ScreenDipToClient(&cpt);
             CreateNewGroupNear(cpt.x, cpt.y);
         } else if (cmd == "new-mapped-group") {
-            const std::wstring dir = PickFolderDialog(L"选择要作为分组显示的文件夹");
+            const std::wstring dir = PickFolderDialog(L"选择要映射为新分组的文件夹");
             if (!dir.empty()) {
-                PushUndo(L"从文件夹创建分组");
-                model::DesktopGroup g{};
-                g.id = "grp_" + std::to_string(NowUnixMs());
-                g.title = MappedFolderLeafName(dir);
-                g.icon_glyph = L'\xE8B7';
                 POINT cpt = spec.screen_anchor;
                 mount_.ScreenDipToClient(&cpt);
-                g.x = cpt.x;
-                g.y = cpt.y;
-                state_.groups.push_back(std::move(g));
-                BindGroupToFolder(state_.groups.size() - 1, dir, /*push_undo=*/false);
+                CreateMappedGroupAt(dir, cpt.x, cpt.y, L"从文件夹创建分组");
             }
         } else if (cmd == "map-folder-to-current-group" && !spec.target_path.empty() && !spec.current_group_id.empty()) {
             for (size_t gi = 0; gi < state_.groups.size(); ++gi) {
@@ -9042,17 +9216,9 @@ private:
                 }
             }
         } else if (cmd == "create-mapped-group-from-folder" && !spec.target_path.empty()) {
-            PushUndo(L"将文件夹转为分组");
-            model::DesktopGroup g{};
-            g.id = "grp_" + std::to_string(NowUnixMs());
-            g.title = MappedFolderLeafName(spec.target_path);
-            g.icon_glyph = L'\xE8B7';
             POINT cpt = spec.screen_anchor;
             mount_.ScreenDipToClient(&cpt);
-            g.x = cpt.x;
-            g.y = cpt.y;
-            state_.groups.push_back(std::move(g));
-            BindGroupToFolder(state_.groups.size() - 1, spec.target_path, /*push_undo=*/false);
+            CreateMappedGroupAt(spec.target_path, cpt.x, cpt.y, L"将文件夹转为分组");
         } else if (cmd == "new-group-with-sel" && !target_paths.empty()) {
             POINT cpt = spec.screen_anchor;
             mount_.ScreenDipToClient(&cpt);
@@ -9739,20 +9905,21 @@ private:
                         return;
                     }
                 } else if (cmd == "map-real-folder") {
-                    const std::wstring dir = PickFolderDialog(L"选择要作为此分组内容显示的文件夹");
+                    const std::wstring dir = PickFolderDialog(L"选择要映射到此分组的文件夹");
                     if (!dir.empty()) {
                         BindGroupToFolder(i, dir, /*push_undo=*/true);
                     }
                     return;
                 } else if (cmd == "unmap-real-folder") {
                     if (!g.mapped_folder_path.empty()) {
-                        PushUndo(L"解除文件夹关联");
+                        PushUndo(L"解除文件夹映射");
                         g.mapped_folder_path.clear();
+                        g.mapped_folder_missing = false;
                         interaction_.group_pages.erase(g.id);
                         SyncWatcherDirectories();
                         RefreshDesktopItems();
                         RefreshHealthStats();
-                        ShowUndoToast(L"已恢复仅显示分组内引用，不再直接映射文件夹内容");
+                        ShowUndoToast(L"已解除文件夹映射，原文件夹未改动");
                     }
                 } else if (cmd == "delete-group") {
                     PushUndo(L"删除分组");
@@ -11668,6 +11835,11 @@ private:
                     if (ipc::JsonFindWide(json, "path", vpath) && !vpath.empty()) {
                         SetVideoWallpaperPath(vpath);
                     }
+                } else if (act == "map-folder-to-new-group") {
+                    std::wstring dir;
+                    if (ipc::JsonFindWide(json, "path", dir) && !dir.empty()) {
+                        CreateMappedGroupFromPulse(dir);
+                    }
                 } else if (act == "pick-video-wallpaper") {
                     PickAndSetVideoWallpaper();
                 } else if (act == "cancel-video-optimize") {
@@ -12015,6 +12187,7 @@ private:
             return 0;
         case kMsgFolderChanged:
             handled = true;
+            CheckMappedFolders(/*periodic=*/false);
             RefreshDesktopItems();
             RefreshLiveTileData();
             RefreshHealthStats();
@@ -12188,6 +12361,7 @@ private:
                     return 0;
                 }
                 ++heartbeat_tick_;
+                if (heartbeat_tick_ % 15 == 1) CheckMappedFolders(/*periodic=*/true);
                 if (pipe_.IsConnected() && (items_paths_dirty_ || (heartbeat_tick_ % 3 == 0))) {
                     if (items_paths_dirty_) {
                         pipe_.Send(ipc::MessageType::Ping, ++next_req_id_, BuildWatchedPathsPayload());
@@ -14361,6 +14535,7 @@ private:
     size_t stage_glass_size_ = 0;
     bool items_paths_dirty_ = true;
     uint32_t heartbeat_tick_ = 0;
+    std::unordered_map<std::string, FolderIdentity> mapped_folder_ids_;  // group id -> its mapped folder (#24)
     uint64_t weather_fetched_tick_ = 0;
     std::wstring weather_fetched_city_;
     uint32_t live_tick_ = 0;

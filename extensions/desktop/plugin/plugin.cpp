@@ -406,6 +406,38 @@ private:
         if (commands_.register_command(commands_.context, &vd, &vcid) == PULSE_OK && vcid != 0) {
             registered_commands_.push_back({vcid, "desktop-set-video-wallpaper"});
         }
+
+        // Folder mapping (#24): right-click a folder in Pulse -> 「映射到桌面格子」 creates a desktop group that
+        // shows that folder's content; right-click the blank area of a folder -> the same for the folder shown.
+        struct MapSpec {
+            const char* id;
+            const char* title;
+            uint32_t kinds;
+            uint32_t min_sel;
+            uint32_t max_sel;
+        };
+        static constexpr MapSpec kMapSpecs[] = {
+            {"desktop-map-folder", "映射到桌面格子", PULSE_COMMAND_DIRECTORIES, 1, 1},
+            {"desktop-map-current-folder", "将此文件夹映射到桌面格子", PULSE_COMMAND_BACKGROUND, 0, 4096},
+        };
+        for (const auto& ms : kMapSpecs) {
+            PulseCommandDescriptor md{};
+            md.size = sizeof(md);
+            md.id = Sv(ms.id);
+            md.title = Sv(ms.title);
+            md.icon = PULSE_ICON_FOLDER;
+            md.kinds = ms.kinds;
+            md.min_selection = ms.min_sel;
+            md.max_selection = ms.max_sel;
+            md.invoke = &OnCommandInvoked;
+            md.user = this;
+            md.group = Sv("桌面整理");
+            md.icon_name = Sv("folder");
+            PulseCommandId mcid = 0;
+            if (commands_.register_command(commands_.context, &md, &mcid) == PULSE_OK && mcid != 0) {
+                registered_commands_.push_back({mcid, ms.id});
+            }
+        }
     }
 
     void UnregisterStaticCommands() noexcept {
@@ -428,6 +460,15 @@ private:
                             sel->entries[0].path.length > 0) {
                             const std::string path_utf8 = CopySv(sel->entries[0].path);
                             self->DispatchHostActionWithPath("set-video-wallpaper", path_utf8);
+                        }
+                    } else if (name == "desktop-map-folder") {
+                        if (sel && sel->entry_count == 1 && sel->entries && sel->entries[0].path.data &&
+                            sel->entries[0].path.length > 0) {
+                            self->DispatchHostActionWithPath("map-folder-to-new-group", CopySv(sel->entries[0].path));
+                        }
+                    } else if (name == "desktop-map-current-folder") {
+                        if (sel && sel->directory.data && sel->directory.length > 0) {
+                            self->DispatchHostActionWithPath("map-folder-to-new-group", CopySv(sel->directory));
                         }
                     } else {
                         self->DispatchHostAction(name);

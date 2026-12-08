@@ -367,7 +367,8 @@ struct DesktopGroup {
     std::wstring title;
     wchar_t icon_glyph = L'\xE8B7';            // Segoe Fluent Icons glyph
     std::wstring rule_summary;                 // e.g. L"最近 7 天改过的文档"
-    std::wstring mapped_folder_path;           // optional synced directory ("对应到真实文件夹")
+    std::wstring mapped_folder_path;           // optional synced directory (映射文件夹)
+    bool mapped_folder_missing = false;        // transient: the mapped folder is gone (deleted / moved / offline)
     uint32_t accent_argb = 0;                  // 0 = inherit desktop accent
     CardMaterial material = CardMaterial::FollowHost;
     GroupSortBy sort_by = GroupSortBy::ModifiedTime;
