@@ -183,6 +183,8 @@ struct BeautifySettings {
     uint8_t dock_position = 0;        // 0=Bottom, 1=Left, 2=Right
     bool dock_system_area = true;     // Show unified .dk-sys tray & system status capsule on Dock
     bool dock_hide_taskbar = true;    // While the Dock is on, the Windows taskbar is hidden (no edge reveal)
+    uint8_t dock_display_mode = 0;    // 程序坞显示在: 0=跟随, 1=仅主屏, 2=固定 (dock_display_id), 3=所有屏幕
+    std::wstring dock_display_id;     // 固定: the screen's monitor device-interface ID, kept while it is unplugged
     // Dock stacks (叠放): how a Dock folder opens when clicked, and its order.
     uint8_t dock_stack_view = 0;      // 0=Automatic, 1=Fan, 2=Grid, 3=List (overlays::DockStackView)
     uint8_t dock_stack_sort = 0;      // 0=Date created, 1=Name, 2=Date modified, 3=Kind
@@ -219,6 +221,7 @@ inline DockPrefs ExtractDockPrefs(const BeautifySettings& s) noexcept {
     d.max_scale_x100 = std::clamp<uint16_t>(s.dock_max_scale_x100, 100, 195);
     d.system_area = s.dock_system_area;
     d.hide_taskbar = s.dock_hide_taskbar;
+    d.display_mode = std::min<uint8_t>(s.dock_display_mode, 3);
     return d;
 }
 
@@ -232,6 +235,7 @@ inline void ApplyDockPrefs(const DockPrefs& d, BeautifySettings& s) noexcept {
     s.dock_max_scale_x100 = std::clamp<uint16_t>(d.max_scale_x100, 100, 195);
     s.dock_system_area = d.system_area;
     s.dock_hide_taskbar = d.hide_taskbar;
+    s.dock_display_mode = std::min<uint8_t>(d.display_mode, 3);
 }
 
 inline uint8_t GlassPresetToModeIndex(uint8_t preset) noexcept {

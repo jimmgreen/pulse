@@ -102,6 +102,7 @@ add_library(pulse_desktop_mount_gfx STATIC
     host/live/dock_attention.cpp
     host/live/dock_now_playing.cpp
     host/live/app_volume.cpp
+    host/live/dock_displays.cpp
     host/live/jump_list.cpp
     host/live/toast_listener.cpp
     host/live/chat_sources.cpp
@@ -763,6 +764,13 @@ target_compile_options(pulse_desktop_app_processes_test PRIVATE /W4 /WX /permiss
 target_compile_definitions(pulse_desktop_app_processes_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_include_directories(pulse_desktop_app_processes_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
 target_link_libraries(pulse_desktop_app_processes_test PRIVATE ole32 shell32 uuid)
+
+add_executable(pulse_desktop_dock_display_test tests/dock_display_test.cpp host/live/dock_displays.cpp)
+target_compile_features(pulse_desktop_dock_display_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_dock_display_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_dock_display_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_dock_display_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+target_link_libraries(pulse_desktop_dock_display_test PRIVATE user32)
 
 add_executable(pulse_desktop_toast_listener_test tests/toast_listener_test.cpp host/live/attention_log.cpp)
 target_compile_features(pulse_desktop_toast_listener_test PRIVATE cxx_std_20)

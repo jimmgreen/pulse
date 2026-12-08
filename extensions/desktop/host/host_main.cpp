@@ -43,6 +43,7 @@
 #include "host/live/widget_live_extras.h"
 #include "host/live/dock_attention.h"
 #include "host/live/app_volume.h"
+#include "host/live/dock_displays.h"
 #include "host/live/jump_list.h"
 #include "host/live/app_processes.h"
 #include "host/live/dock_device_use.h"
@@ -239,6 +240,7 @@ constexpr UINT_PTR kTimerDockAttention = 117; // an app asks for attention: re-c
 constexpr UINT_PTR kTimerDockHolds = 119;     // 稍后提醒 / 免打扰 on a Dock app: end them on time
 constexpr UINT_PTR kTimerStage = 120;         // 台前调度: while windows settle after a switch
 constexpr UINT_PTR kTimerEdgeDock = 121;      // the Dock over a fullscreen app: its frames while it is up
+constexpr UINT_PTR kTimerScreenDock = 122;    // 所有屏幕: a secondary screen's Dock while the pointer is on it
 constexpr UINT_PTR kTimerDockNowPlaying = 118; // the player's progress ring on the Dock moves: repaint once a second
 constexpr UINT_PTR kTimerDragPageFlip = 113;  // a dragged file held on a group's 上一页/下一页 turns the page  // the city is still being typed in settings: fetch when it settles
 
@@ -1641,6 +1643,7 @@ public:
         };
         mcb.on_geometry_changed = [this](const model::RectI& bounds, uint32_t dpi) {
             state_.monitors = MonitorsInDip();
+            RefreshDockDisplays();
             RecomputeLayout();
             renderer_.Resize(static_cast<uint32_t>(bounds.w), static_cast<uint32_t>(bounds.h));
             renderer_.SetSurfaceGeometry(dpi, PrimaryMonitorPx(), bounds);
@@ -1676,6 +1679,7 @@ public:
         };
 
         const bool isolated_instance = !instance_id_.empty();
+        if (isolated_instance) ApplyDockDisplayTestEnv();
         // A test or isolated instance shares the desktop's windows with the user: 台前调度 would tuck the user's
         // windows away. There it starts only when turned on explicitly (the stage: command).
         stage_auto_start_ = !isolated_instance && !host::IsHeadlessTestMode();
@@ -1696,6 +1700,8 @@ public:
 
         const model::RectI sb = mount_.SurfaceBounds();
         state_.monitors = MonitorsInDip();
+        RefreshDockDisplays();
+        if (DockDisplayIndex() != live::PrimaryDockDisplay(dock_displays_)) RecomputeLayout();
         renderer_.SetSurfaceGeometry(mount_.CurrentDpi(), PrimaryMonitorPx(), sb);
         if (!renderer_.InitializeForHwnd(mount_.Hwnd(),
                                          static_cast<uint32_t>(sb.w),
@@ -2021,6 +2027,191 @@ private:
             }
         }
         return model::RectI{0, 0, std::max(1280, surf.w), std::max(720, surf.h - 48)};
+    }
+
+    // ---- 程序坞显示在: which screen the Dock is on (live/dock_displays.h) ----
+    // dock_displays_ are in physical pixels; these turn them into the desktop's client DIPs with the rounding
+    // MonitorsInDip uses, so the primary screen comes out exactly as PrimaryWorkAreaClient().
+    model::RectI ScreenPxToClientDipRect(const RECT& r) const noexcept {
+        uint32_t dpi = 96;
+        for (const auto& m : state_.monitors) {
+            if (m.primary && m.dpi) dpi = m.dpi;
+        }
+        const float s = dpi / 96.0f;
+        const model::RectI surf = mount_.SurfaceBoundsDip();
+        return model::RectI{static_cast<int>(std::lround(r.left / s)) - surf.x, static_cast<int>(std::lround(r.top / s)) - surf.y,
+                            static_cast<int>(std::lround((r.right - r.left) / s)),
+                            static_cast<int>(std::lround((r.bottom - r.top) / s))};
+    }
+
+    // The screens again (start, a display change): a Dock on a screen that went away is on the primary for now
+    // and goes back when that screen returns, as its id is still saved.
+    void RefreshDockDisplays() {
+        std::vector<live::MonitorRects> rects;
+        for (const auto& m : mount::QueryMonitorWorkAreas()) {
+            rects.push_back({m.device_name, RECT{m.bounds.x, m.bounds.y, m.bounds.right(), m.bounds.bottom()},
+                             RECT{m.work_area.x, m.work_area.y, m.work_area.right(), m.work_area.bottom()}, m.primary});
+        }
+        std::vector<live::DockDisplay> next = live::DockDisplaysFor(rects);
+        if (test_split_screen_) next = live::SplitForTest(next);
+        bool same = next.size() == dock_displays_.size();
+        for (size_t i = 0; same && i < next.size(); ++i) {
+            same = next[i].id == dock_displays_[i].id && next[i].primary == dock_displays_[i].primary &&
+                   EqualRect(&next[i].bounds, &dock_displays_[i].bounds) && EqualRect(&next[i].work, &dock_displays_[i].work);
+        }
+        dock_displays_ = std::move(next);
+        dock_follow_ = {};
+        if (test_fixed_pick_ > 0 && static_cast<size_t>(test_fixed_pick_) <= dock_displays_.size()) {
+            state_.settings.dock_display_id = dock_displays_[static_cast<size_t>(test_fixed_pick_ - 1)].id;
+            test_fixed_pick_ = 0;
+        }
+        if (!same) {
+            screen_docks_.clear();   // rebuilt at the new places on the next tick
+            if (edge_dock_.Window()) CloseEdgeDock();
+        }
+    }
+
+    // The screen the desktop's Dock is on (index into dock_displays_), -1 when the screens are unknown.
+    int DockDisplayIndex() const noexcept {
+        if (dock_display_override_ >= 0 && static_cast<size_t>(dock_display_override_) < dock_displays_.size())
+            return dock_display_override_;
+        const uint8_t mode = state_.settings.dock_display_mode;
+        return live::ResolveDockDisplay(dock_displays_, mode == live::kDockDisplayAll ? live::kDockDisplayPrimary : mode,
+                                        state_.settings.dock_display_id, dock_follow_id_);
+    }
+
+    model::RectI DisplayWorkAreaClient(int idx) const noexcept {
+        if (idx < 0 || static_cast<size_t>(idx) >= dock_displays_.size()) idx = DockDisplayIndex();
+        if (idx < 0) return PrimaryWorkAreaClient();
+        const auto& d = dock_displays_[static_cast<size_t>(idx)];
+        if (d.primary && !test_split_screen_) return PrimaryWorkAreaClient();
+        return ScreenPxToClientDipRect(d.work);
+    }
+
+    model::RectI DockWorkAreaClient() const noexcept { return DisplayWorkAreaClient(DockDisplayIndex()); }
+
+    RECT DockWorkAreaScreen() const noexcept {
+        const int idx = DockDisplayIndex();
+        if (idx < 0 || (dock_displays_[static_cast<size_t>(idx)].primary && !test_split_screen_)) return PrimaryWorkAreaScreen();
+        const model::RectI c = ScreenPxToClientDipRect(dock_displays_[static_cast<size_t>(idx)].work);
+        const model::RectI surf = mount_.SurfaceBoundsDip();
+        return RECT{c.x + surf.x, c.y + surf.y, c.x + surf.x + c.w, c.y + surf.y + c.h};
+    }
+
+    RECT DisplayPx(int idx) const noexcept {
+        if (idx >= 0 && static_cast<size_t>(idx) < dock_displays_.size()) return dock_displays_[static_cast<size_t>(idx)].bounds;
+        return DockMonitorPx();
+    }
+    RECT EdgeMonitorPx() const noexcept { return DisplayPx(edge_display_ >= 0 ? edge_display_ : DockDisplayIndex()); }
+
+    // The screen whose edge calls the edge Dock up over a fullscreen app: any screen while it follows the pointer
+    // or is on every screen, otherwise only its own.
+    int EdgeDisplayFor(POINT cursor) const noexcept {
+        const uint8_t mode = state_.settings.dock_display_mode;
+        if (dock_displays_.size() > 1 && (mode == live::kDockDisplayFollow || mode == live::kDockDisplayAll)) {
+            for (size_t i = 0; i < dock_displays_.size(); ++i) {
+                if (PtInRect(&dock_displays_[i].bounds, cursor)) return static_cast<int>(i);
+            }
+        }
+        return DockDisplayIndex();
+    }
+
+    // What settings shows: the chosen screen as its place in the list (1-based), 0 when it is not connected.
+    pulse::desktop::DockPrefs CurrentDockPrefs() const {
+        pulse::desktop::DockPrefs d = model::ExtractDockPrefs(state_.settings);
+        const int i = live::FindDockDisplay(dock_displays_, state_.settings.dock_display_id);
+        d.display_pick = static_cast<uint8_t>(i >= 0 ? std::min(i + 1, 9) : 0);
+        return d;
+    }
+
+    // 固定到某块屏: the screen picked in settings, or (just switched to 固定 without picking one) the screen the
+    // Dock is on now.
+    void ApplyDockDisplayChoice(uint8_t pick, uint8_t prev_mode) {
+        if (state_.settings.dock_display_mode != live::kDockDisplayFixed) return;
+        if (pick > 0 && pick <= dock_displays_.size()) {
+            state_.settings.dock_display_id = dock_displays_[pick - 1u].id;
+            return;
+        }
+        if (prev_mode == live::kDockDisplayFixed && !state_.settings.dock_display_id.empty()) return;
+        const int cur = live::ResolveDockDisplay(dock_displays_,
+                                                 prev_mode == live::kDockDisplayAll ? live::kDockDisplayPrimary : prev_mode,
+                                                 state_.settings.dock_display_id, dock_follow_id_);
+        if (cur >= 0) state_.settings.dock_display_id = dock_displays_[static_cast<size_t>(cur)].id;
+    }
+
+    // Test instances only: PULSE_DESKTOP_TEST_SCREENS=split shows the one monitor as two side by side, and
+    // PULSE_DESKTOP_TEST_DOCK_DISPLAY=follow|primary|all|fixed:N picks 程序坞显示在, to try the screens on one monitor.
+    void ApplyDockDisplayTestEnv() {
+        wchar_t v[64]{};
+        if (GetEnvironmentVariableW(L"PULSE_DESKTOP_TEST_SCREENS", v, ARRAYSIZE(v)) && _wcsicmp(v, L"split") == 0)
+            test_split_screen_ = true;
+        v[0] = 0;
+        if (!GetEnvironmentVariableW(L"PULSE_DESKTOP_TEST_DOCK_DISPLAY", v, ARRAYSIZE(v))) return;
+        const std::wstring s = v;
+        if (s == L"follow") state_.settings.dock_display_mode = live::kDockDisplayFollow;
+        else if (s == L"primary") state_.settings.dock_display_mode = live::kDockDisplayPrimary;
+        else if (s == L"all") state_.settings.dock_display_mode = live::kDockDisplayAll;
+        else if (s.rfind(L"fixed:", 0) == 0) {
+            state_.settings.dock_display_mode = live::kDockDisplayFixed;
+            test_fixed_pick_ = std::clamp(_wtoi(s.c_str() + 6), 1, 9);
+        }
+    }
+
+    // 跟随: resting the pointer on another screen's Dock edge for a moment calls the Dock over to that screen.
+    // Never while a button is held (a drag, a window being moved) or a Dock popup is open.
+    void TickDockFollow(POINT cursor) {
+        if (state_.settings.dock_display_mode != live::kDockDisplayFollow || dock_displays_.size() < 2 ||
+            !state_.settings.dock_enabled || state_.settings.active_scene == model::DesktopScene::Present ||
+            (GetAsyncKeyState(VK_LBUTTON) & 0x8000) || (GetAsyncKeyState(VK_RBUTTON) & 0x8000) ||
+            (GetAsyncKeyState(VK_MBUTTON) & 0x8000) || interaction_.dock_bar_drag.active || dock_bar_resizing_ ||
+            interaction_.side_drawer_open || overlays_.IsOpen() || dock_stack_.IsOpen() || dock_preview_.IsOpen()) {
+            dock_follow_ = {};
+            return;
+        }
+        const LONG margin = std::max(2, MulDiv(3, static_cast<int>(mount_.CurrentDpi()), 96));
+        const int to = live::StepDockFollow(dock_displays_, DockDisplayIndex(), cursor, state_.settings.dock_position,
+                                            margin, GetTickCount64(), live::kDockFollowDelayMs, dock_follow_);
+        if (to < 0) return;
+        dock_follow_id_ = dock_displays_[static_cast<size_t>(to)].id;
+        DockScreenChanged();
+    }
+
+    // The desktop's Dock is on another screen now: hover state from the old place goes, the layout follows.
+    void DockScreenChanged() {
+        dock_bar_pointer_inside_ = false;
+        dock_bar_hover_presence_ = 0.0f;
+        dock_bar_target_x_ = -1.0f;
+        dock_bar_smooth_x_ = -1.0f;
+        dock_bar_hovered_idx_ = -1;
+        interaction_.dock_bar_hovered = false;
+        interaction_.dock_bar_tooltip_index = -1;
+        interaction_.dock_bar_tooltip_alpha = 0.0f;
+        dock_bar_should_hide_ = false;
+        dock_bar_last_reveal_touch_ms_ = NowAnimMs();
+        RecomputeLayout();
+        renderer_.InvalidateAll();
+        renderer_.Tick(state_, group_views_, tile_board_rect_, live_data_, interaction_);
+        SyncDockNameTip();
+    }
+
+    // The top of the desktop's own layer: the window holding the desktop icons' view, or the surface the desktop
+    // is drawn on when that sits higher. A screen's Dock rests right above it.
+    HWND DesktopLayerTop() const noexcept {
+        const HWND surface = mount_.Hwnd() ? GetAncestor(mount_.Hwnd(), GA_ROOT) : nullptr;
+        HWND icons = nullptr;
+        if (const HWND progman = FindWindowW(L"Progman", nullptr);
+            progman && FindWindowExW(progman, nullptr, L"SHELLDLL_DefView", nullptr))
+            icons = progman;
+        for (HWND w = nullptr; !icons && (w = FindWindowExW(nullptr, w, L"WorkerW", nullptr)) != nullptr;) {
+            if (FindWindowExW(w, nullptr, L"SHELLDLL_DefView", nullptr)) icons = w;
+        }
+        if (!surface) return icons;
+        if (!icons || icons == surface) return surface;
+        for (HWND w = GetTopWindow(nullptr); w; w = GetWindow(w, GW_HWNDNEXT)) {
+            if (w == surface) return surface;
+            if (w == icons) return icons;
+        }
+        return surface;
     }
 
     model::RectI TileDragWorkAreaClient(model::PointI point) const noexcept {
@@ -2356,7 +2547,7 @@ private:
 
     void InvalidateDockBar(const model::RectI& extra = {}) noexcept {
         SyncDockNameTip();
-        const model::RectI wa = PrimaryWorkAreaClient();
+        const model::RectI wa = DockWorkAreaClient();
         model::RectI dmg = live_data_.dock.DamageRect(wa);
         if (!extra.empty()) {
             if (dmg.empty()) {
@@ -2407,7 +2598,7 @@ private:
         if (!state_.settings.dock_enabled) return;
         // Avoid shuffling items mid-drag while the user is actively reordering the Dock.
         if (interaction_.dock_bar_drag.active) return;
-        const model::RectI wa = PrimaryWorkAreaClient();
+        const model::RectI wa = DockWorkAreaClient();
         const model::RectI old_dmg = live_data_.dock.DamageRect(wa);
         const int trash_override = dock_trash_state_ ? dock_trash_state_->cached.load() : -1;
         const double now_ms = NowAnimMs();
@@ -2535,7 +2726,7 @@ private:
         if (pk == PK::Volume) live_data_.dock.sys_snap.audio_apps = live::ListAudioApps(live::kDockAudioAppRows);
         dock_sys_monitor_.SetAudioAppsWanted(pk == PK::Volume);
         dock_sys_monitor_.RequestRefresh(true);
-        const RECT wa_dip = PrimaryWorkAreaScreen();
+        const RECT wa_dip = DockWorkAreaScreen();
         const RECT anchor = DockSysSlotScreenRect(slot);
         overlays_.SetAppearance(state_.settings.dark_mode, EffectiveAccentArgb());
         overlays_.SetBeautifySettings(state_.settings);
@@ -2849,7 +3040,7 @@ private:
             overlays_.SetAppearance(state_.settings.dark_mode, EffectiveAccentArgb());
             overlays_.SetBeautifySettings(state_.settings);
             overlays_.SetDockPanelLightInk(state_.settings.dark_mode);
-            overlays_.ShowDockVolumeOsd(PrimaryWorkAreaScreen(), RECT{tl.x, tl.y, br.x, br.y},
+            overlays_.ShowDockVolumeOsd(DockWorkAreaScreen(), RECT{tl.x, tl.y, br.x, br.y},
                                         state_.settings.dock_position, r.pct, r.muted, 1200);
         }
         return true;
@@ -2887,7 +3078,7 @@ private:
         overlays_.SetAppearance(state_.settings.dark_mode, EffectiveAccentArgb());
         overlays_.SetBeautifySettings(state_.settings);
         overlays_.SetDockPanelLightInk(state_.settings.dark_mode);
-        overlays_.ShowDockVolumeOsd(PrimaryWorkAreaScreen(), RECT{tl.x, tl.y, br.x, br.y},
+        overlays_.ShowDockVolumeOsd(DockWorkAreaScreen(), RECT{tl.x, tl.y, br.x, br.y},
                                     state_.settings.dock_position, pct, muted, 1200);
     }
 
@@ -3012,8 +3203,8 @@ private:
     }
 
     void RecomputeDockSysLayout() {
-        const model::RectI old_dmg = live_data_.dock.DamageRect(PrimaryWorkAreaClient());
-        live_data_.dock.ComputeGeometry(PrimaryWorkAreaClient(), state_.settings, dock_bar_smooth_x_,
+        const model::RectI old_dmg = live_data_.dock.DamageRect(DockWorkAreaClient());
+        live_data_.dock.ComputeGeometry(DockWorkAreaClient(), state_.settings, dock_bar_smooth_x_,
                                         dock_bar_hover_presence_, NowAnimMs(), nullptr, 0.016f, dock_bar_reveal_);
         StartAnimClock();
         InvalidateDockBar(old_dmg);
@@ -3121,8 +3312,8 @@ private:
                 state_.settings.dock_tray_pinned_keys.push_back(L"@none");
             }
             dock_sys_monitor_.SetPinnedTrayKeys(state_.settings.dock_tray_pinned_keys);
-            const model::RectI old_dmg = live_data_.dock.DamageRect(PrimaryWorkAreaClient());
-            live_data_.dock.ComputeGeometry(PrimaryWorkAreaClient(), state_.settings, dock_bar_smooth_x_,
+            const model::RectI old_dmg = live_data_.dock.DamageRect(DockWorkAreaClient());
+            live_data_.dock.ComputeGeometry(DockWorkAreaClient(), state_.settings, dock_bar_smooth_x_,
                                             dock_bar_hover_presence_, NowAnimMs(), nullptr, 0.016f, dock_bar_reveal_);
             SaveModel();
             InvalidateDockBar(old_dmg);
@@ -3289,7 +3480,8 @@ private:
             CloseEdgeDock();
             return;
         }
-        const RECT monitor = DockMonitorPx();
+        if (!edge_dock_.Window()) edge_display_ = EdgeDisplayFor(cursor);
+        const RECT monitor = EdgeMonitorPx();
         const unsigned side = state_.settings.dock_position;
         const bool at_edge = overlays::EdgeDock::AtEdge(cursor, monitor, side,
             std::max(2, MulDiv(3, static_cast<int>(mount_.CurrentDpi()), 96)));
@@ -3321,20 +3513,37 @@ private:
         const uint64_t serial = edge_motion_.back_serial;
         edge_motion_ = {};
         edge_motion_.back_serial = serial;
+        edge_display_ = -1;
     }
 
+    struct EdgeDockMotion;
+    struct ScreenDock;
+
     void OpenEdgeDock(double now, POINT cursor, HWND fg) {
+        if (edge_display_ < 0) edge_display_ = EdgeDisplayFor(cursor);
         RefreshLiquidDockBar(false, false);
         // A passive frame before the capsule obscures any of the fullscreen app.
         SampleSettledForegroundSnapshot(now, render::WindowCaptureMode::PassiveScreenOnly);
         edge_dock_layout_ = live_data_.dock;
         edge_dock_next_draw_ = now + 1000;
         auto& dock = edge_dock_layout_;
-        const model::RectI wa = PrimaryWorkAreaClient();
+        const model::RectI wa = DisplayWorkAreaClient(edge_display_);
         dock.ComputeGeometry(wa, state_.settings, -1, 0, now, nullptr, 0.016f, 1);
         if (!dock.HasItems()) { CloseEdgeDock(); return; }
         auto& m = edge_motion_;
-        const RECT monitor = DockMonitorPx();
+        if (!PlaceDockWindow(dock, wa, EdgeMonitorPx(), m)) { CloseEdgeDock(); return; }
+        GrabScreenBehind(m);
+        m.reveal = 0.0f;
+        m.last_ms = now;
+        m.fg = fg;
+        if (!EdgeDockFrame(now, &cursor, true)) { CloseEdgeDock(); return; }
+        SetTimer(mount_.Hwnd(), kTimerEdgeDock, 15, nullptr);
+    }
+
+    // Where a Dock in a window of its own goes (the edge Dock, a screen's Dock): the window holds all the Dock does
+    // (the fisheye, the name tip and its shadow above, the slide from the edge) and reaches the screen edge on the
+    // Dock's side. `dock` is laid out in `wa` already.
+    bool PlaceDockWindow(render::LiquidDockBarState& dock, const model::RectI& wa, const RECT& monitor, EdgeDockMotion& m) {
         const unsigned side = state_.settings.dock_position;
         {   // where the capsule rests, for the corridor
             const auto& r = dock.pill_rect;
@@ -3342,7 +3551,6 @@ private:
             const auto b = mount_.ClientDipToScreenPx({static_cast<LONG>(std::ceil(r.right)), static_cast<LONG>(std::ceil(r.bottom))});
             m.pill_px = {a.x, a.y, b.x, b.y};
         }
-        // The window holds all the Dock does: the fisheye, the name tip and its shadow above, the slide from the edge.
         const model::RectI env = dock.DamageRect(wa);
         POINT origin{env.x, env.y};
         POINT far_corner{env.right(), env.bottom()};
@@ -3351,11 +3559,16 @@ private:
         POINT br = mount_.ClientDipToScreenPx(far_corner);
         if (side == 0) br.y = monitor.bottom;
         else if (side == 2) br.x = monitor.right;
-        RECT win{tl.x, tl.y, br.x, br.y};
-        if (win.right - win.left < 8 || win.bottom - win.top < 8) { CloseEdgeDock(); return; }
+        const RECT win{tl.x, tl.y, br.x, br.y};
+        if (win.right - win.left < 8 || win.bottom - win.top < 8) return false;
         m.origin_dip = origin;
         m.window_px = win;
-        // What the glass bends: the screen behind the window, before the window exists.
+        return true;
+    }
+
+    // What the glass bends: the screen behind the window, before the window exists.
+    static void GrabScreenBehind(EdgeDockMotion& m) {
+        const RECT win = m.window_px;
         m.back.clear();
         m.back_w = m.back_h = 0;
         const int bw = win.right - win.left, bh = win.bottom - win.top;
@@ -3382,11 +3595,6 @@ private:
             }
             ReleaseDC(nullptr, scr);
         }
-        m.reveal = 0.0f;
-        m.last_ms = now;
-        m.fg = fg;
-        if (!EdgeDockFrame(now, &cursor, true)) { CloseEdgeDock(); return; }
-        SetTimer(mount_.Hwnd(), kTimerEdgeDock, 15, nullptr);
     }
 
     // One frame of the edge Dock: the same motion the desktop's Dock has (reveal slide, fisheye, name tip, press),
@@ -3401,15 +3609,14 @@ private:
         POINT cursor{};
         if (cursor_in) cursor = *cursor_in;
         else if (!GetCursorPos(&cursor)) cursor = {-100000, -100000};
-        const POINT pt = mount_.ScreenPxToClientDip(cursor);
-        const float x = static_cast<float>(pt.x), y = static_cast<float>(pt.y);
         bool changed = force;
         if (now >= edge_dock_next_draw_) {   // running dots, the clock, badges: as the desktop's Dock has them
             edge_dock_layout_ = live_data_.dock;
             edge_dock_next_draw_ = now + 1000;
             // The copy carries the desktop Dock's geometry (hidden there): put it back where this one is before
             // anything hit-tests it.
-            dock.ComputeGeometry(PrimaryWorkAreaClient(), state_.settings, m.smooth_x, m.presence, now, nullptr, 0.001f, m.reveal);
+            dock.ComputeGeometry(DisplayWorkAreaClient(edge_display_), state_.settings, m.smooth_x, m.presence, now, nullptr,
+                                 0.001f, m.reveal);
             changed = true;
         }
         const bool leaving = edge_dock_.Leaving();
@@ -3420,13 +3627,22 @@ private:
             changed = true;
         }
         if (leaving && m.reveal <= 0.001f) { CloseEdgeDock(); return true; }
+        return StepDockWindow(edge_dock_, dock, m, edge_display_, now, dt, cursor, changed, leaving);
+    }
+
+    // Hover, fisheye, name tip, press and paint of a Dock in a window of its own, and its clicks and menus: the
+    // edge Dock over a fullscreen app and a screen's own Dock (所有屏幕) alike. `display` is the screen it is on.
+    bool StepDockWindow(overlays::EdgeDock& win, render::LiquidDockBarState& dock, EdgeDockMotion& m, int display,
+                        double now, float dt, POINT cursor, bool changed, bool leaving) {
+        const POINT pt = mount_.ScreenPxToClientDip(cursor);
+        const float x = static_cast<float>(pt.x), y = static_cast<float>(pt.y);
         const bool was_inside = m.inside;
         m.inside = !leaving && m.reveal > 0.7f && dock.HitTestBar(x, y, was_inside);
         const auto* slot = m.inside ? dock.HitTestSysSlot(x, y) : nullptr;
         const auto sys_kind = slot ? slot->kind : render::DockSysSlotKind::None;
         const int sys_tray = slot ? slot->tray_index : -1;
         const int hovered = m.inside && !slot ? dock.HitTestItem(x, y) : -1;
-        const int pressed = edge_dock_.Pressed() ? hovered : -1;
+        const int pressed = win.Pressed() ? hovered : -1;
         if (m.inside != was_inside || sys_kind != m.sys_kind || sys_tray != m.sys_tray || hovered != m.hovered || pressed != m.pressed)
             changed = true;
         m.sys_hover = slot != nullptr;
@@ -3462,8 +3678,8 @@ private:
             dock.HasActiveAttentionPulse(now))
             changed = true;
         if (!changed) return true;
-        dock.ComputeGeometry(PrimaryWorkAreaClient(), state_.settings, m.smooth_x, m.presence, now, nullptr, std::max(dt, 0.001f),
-                             m.reveal);
+        dock.ComputeGeometry(DisplayWorkAreaClient(display), state_.settings, m.smooth_x, m.presence, now, nullptr,
+                             std::max(dt, 0.001f), m.reveal);
         render::DesktopInteractionState in{};
         in.transparency_enabled = interaction_.transparency_enabled;
         in.host_material = interaction_.host_material;
@@ -3482,33 +3698,131 @@ private:
         const double t0 = NowAnimMs();
         const POINT origin = m.origin_dip;
         const HWND fg_at_open = m.fg;
-        const bool ok = edge_dock_.Show(m.window_px, [&](void* pixels, UINT w, UINT h) {
+        overlays::EdgeDock* const wp = &win;
+        render::LiquidDockBarState* const lp = &dock;
+        const bool ok = win.Show(m.window_px, [&](void* pixels, UINT w, UINT h) {
             return renderer_.RenderEdgeDock(dock, state_.settings, in, back, origin, mount_.CurrentDpi(), pixels, w, h);
-        }, [this, fg_at_open](POINT screen, bool menu) {
+        }, [this, fg_at_open, wp, lp, display](POINT screen, bool menu) {
             const POINT p = mount_.ScreenPxToClientDip(screen);
             const float cx = static_cast<float>(p.x), cy = static_cast<float>(p.y);
-            if (const auto* s = edge_dock_layout_.HitTestSysSlot(cx, cy)) {
+            if (const auto* s = lp->HitTestSysSlot(cx, cy)) {
+                // Its panel opens on the screen this Dock is on.
+                const int prev = dock_display_override_;
+                dock_display_override_ = display;
                 OpenDockSystemPanelForSlot(*s, menu);
+                dock_display_override_ = prev;
                 return;
             }
-            const int hit = edge_dock_layout_.HitTestItem(cx, cy);
-            const int live = hit < 0 ? -1 : live_data_.dock.FindItemIndexByKey(
-                edge_dock_layout_.items[static_cast<size_t>(hit)].key);
+            const int hit = lp->HitTestItem(cx, cy);
+            const int live = hit < 0 ? -1 : live_data_.dock.FindItemIndexByKey(lp->items[static_cast<size_t>(hit)].key);
             if (menu) {
                 POINT dip = p;
                 mount_.ClientToScreenDip(&dip);
                 OpenDockBarContextMenu(live, dip);
             } else if (live >= 0) {
-                last_external_fg_hwnd_ = fg_at_open;
+                // A screen's Dock never takes the foreground: the app in front is still the one the user was in.
+                const HWND fg = fg_at_open ? fg_at_open : GetForegroundWindow();
+                last_external_fg_hwnd_ = fg;
                 // Only the explicit click takes foreground rights, never the dwell/hover.
-                if (edge_dock_layout_.items[static_cast<size_t>(hit)].kind == render::DockBarItemKind::App)
-                    SetForegroundWindow(edge_dock_.Window());
-                ActivateDockBarItem(static_cast<size_t>(live), (GetKeyState(VK_SHIFT) & 0x8000) != 0, true, fg_at_open);
+                if (lp->items[static_cast<size_t>(hit)].kind == render::DockBarItemKind::App)
+                    SetForegroundWindow(wp->Window());
+                ActivateDockBarItem(static_cast<size_t>(live), (GetKeyState(VK_SHIFT) & 0x8000) != 0, true, fg);
             }
         });
         m.frame_ms_sum += NowAnimMs() - t0;
         ++m.frames;
         return ok;
+    }
+
+    // 所有屏幕: every screen but the primary gets a Dock of its own, resting at the desktop layer under every app
+    // window (the edge Dock still comes up over a fullscreen app there). It paints, magnifies, clicks and opens
+    // menus as the edge Dock does; the primary keeps the desktop's own Dock.
+    bool WantScreenDocks() const noexcept {
+        return state_.settings.dock_enabled && state_.settings.dock_display_mode == live::kDockDisplayAll &&
+               dock_displays_.size() > 1 && !session_locked_ && !display_off_ &&
+               state_.settings.active_scene != model::DesktopScene::Present;
+    }
+
+    void SyncScreenDocks(double now) {
+        if (!WantScreenDocks()) {
+            if (!screen_docks_.empty()) {
+                screen_docks_.clear();
+                if (const HWND host = mount_.Hwnd()) KillTimer(host, kTimerScreenDock);
+            }
+            return;
+        }
+        // Retire the Docks of screens that went away or became the primary.
+        screen_docks_.erase(std::remove_if(screen_docks_.begin(), screen_docks_.end(), [this](const std::unique_ptr<ScreenDock>& sd) {
+            const int i = live::FindDockDisplay(dock_displays_, sd->id);
+            return i < 0 || dock_displays_[static_cast<size_t>(i)].primary;
+        }), screen_docks_.end());
+        if (now >= desktop_layer_due_ || !desktop_layer_top_ || !IsWindow(desktop_layer_top_)) {
+            desktop_layer_top_ = DesktopLayerTop();
+            desktop_layer_due_ = now + 1000;
+        }
+        for (const auto& d : dock_displays_) {
+            if (d.primary) continue;
+            const bool have = std::any_of(screen_docks_.begin(), screen_docks_.end(),
+                                          [&](const std::unique_ptr<ScreenDock>& sd) { return sd->id == d.id; });
+            if (have) continue;
+            auto sd = std::make_unique<ScreenDock>();
+            sd->id = d.id;
+            sd->win.SetResident(true, desktop_layer_top_);
+            screen_docks_.push_back(std::move(sd));
+        }
+        POINT cursor{-100000, -100000};
+        GetCursorPos(&cursor);
+        bool hot = false;
+        for (auto& sd : screen_docks_) {
+            sd->win.SetDesktopLayer(desktop_layer_top_);
+            sd->win.KeepAtDesktopLayer();
+            ScreenDockFrame(*sd, now, cursor);
+            if (sd->win.Window() && PtInRect(&sd->m.window_px, cursor)) hot = true;
+        }
+        if (hot && mount_.Hwnd()) SetTimer(mount_.Hwnd(), kTimerScreenDock, 15, nullptr);
+    }
+
+    // The fast frames while the pointer is on a screen's Dock (or it is still settling).
+    void FrameScreenDocks(double now) {
+        POINT cursor{-100000, -100000};
+        GetCursorPos(&cursor);
+        bool busy = false;
+        for (auto& sd : screen_docks_) {
+            ScreenDockFrame(*sd, now, cursor);
+            const auto& m = sd->m;
+            if ((sd->win.Window() && PtInRect(&m.window_px, cursor)) || m.presence > 0.001f || m.tip_alpha > 0.01f ||
+                sd->win.Pressed())
+                busy = true;
+        }
+        if (!busy && mount_.Hwnd()) KillTimer(mount_.Hwnd(), kTimerScreenDock);
+    }
+
+    void ScreenDockFrame(ScreenDock& sd, double now, POINT cursor) {
+        const int display = live::FindDockDisplay(dock_displays_, sd.id);
+        if (display < 0) return;
+        auto& m = sd.m;
+        const bool first = !sd.win.Window();
+        const float dt = first ? 0.016f : static_cast<float>(std::clamp((now - m.last_ms) / 1000.0, 0.0, 0.05));
+        if (!first && dt <= 0.0f) return;
+        m.last_ms = now;
+        bool changed = first;
+        if (first || now >= sd.next_draw) {   // running dots, the clock, badges, items coming and going
+            sd.layout = live_data_.dock;
+            sd.next_draw = now + 1000;
+            m.reveal = 1.0f;
+            const model::RectI wa = DisplayWorkAreaClient(display);
+            if (!m.inside && !sd.win.Pressed()) {
+                sd.layout.ComputeGeometry(wa, state_.settings, -1.0f, 0.0f, now, nullptr, 0.016f, 1.0f);
+                if (!sd.layout.HasItems() ||
+                    !PlaceDockWindow(sd.layout, wa, dock_displays_[static_cast<size_t>(display)].bounds, m)) {
+                    sd.win.Close();
+                    return;
+                }
+            }
+            sd.layout.ComputeGeometry(wa, state_.settings, m.smooth_x, m.presence, now, nullptr, 0.001f, 1.0f);
+            changed = true;
+        }
+        if (!StepDockWindow(sd.win, sd.layout, m, display, now, dt, cursor, changed, false)) sd.win.Close();
     }
 
     // Evaluates macOS / WacOS Auto-Hide & Smart-Hide policy and kicks the VSync reveal/collapse slide.
@@ -3523,7 +3837,7 @@ private:
         } else {
             POINT pt{};
             GetCursorPos(&pt);
-            const RECT wa_px = PrimaryWorkAreaScreen();
+            const RECT wa_px = DockWorkAreaScreen();
             const model::RectI rest = live_data_.dock.RestingObstacleRect();
             const POINT left_px = mount_.Hwnd() ? mount_.ClientDipToScreenPx(POINT{rest.x, rest.y}) : POINT{wa_px.left, wa_px.bottom - 80};
             const POINT right_px = mount_.Hwnd() ? mount_.ClientDipToScreenPx(POINT{rest.right(), rest.bottom()}) : POINT{wa_px.right, wa_px.bottom};
@@ -4326,7 +4640,7 @@ private:
 
     void PinPathsToDock(const std::vector<std::wstring>& raw_paths) {
         if (raw_paths.empty()) return;
-        const model::RectI wa = PrimaryWorkAreaClient();
+        const model::RectI wa = DockWorkAreaClient();
         const model::RectI old_dmg = live_data_.dock.DamageRect(wa);
         if (state_.settings.dock_pinned_paths.empty()) {
             state_.settings.dock_pinned_paths = render::LiquidDockBarState::DiscoverDefaultPinnedApps();
@@ -4361,7 +4675,7 @@ private:
                             const std::wstring& fallback_key = {},
                             bool show_toast = true) {
         if (path.empty() && fallback_key.empty()) return;
-        const model::RectI wa = PrimaryWorkAreaClient();
+        const model::RectI wa = DockWorkAreaClient();
         const model::RectI old_dmg = live_data_.dock.DamageRect(wa);
         if (state_.settings.dock_pinned_paths.empty()) {
             state_.settings.dock_pinned_paths = render::LiquidDockBarState::DiscoverDefaultPinnedApps();
@@ -4449,7 +4763,7 @@ private:
                                        true);
         }
 
-        const RECT wa_dip = PrimaryWorkAreaScreen();
+        const RECT wa_dip = DockWorkAreaScreen();
         RECT anchor = wa_dip;
         if (dock_idx >= 0 && static_cast<size_t>(dock_idx) < live_data_.dock.items.size()) {
             const model::RectI rc = DockItemClientRect(dock_idx);
@@ -4473,7 +4787,7 @@ private:
 
     void ReorderOrInsertDockPin(const std::wstring& path, int target_slot) {
         if (path.empty()) return;
-        const model::RectI wa = PrimaryWorkAreaClient();
+        const model::RectI wa = DockWorkAreaClient();
         const model::RectI old_dmg = live_data_.dock.DamageRect(wa);
         if (state_.settings.dock_pinned_paths.empty()) {
             state_.settings.dock_pinned_paths = render::LiquidDockBarState::DiscoverDefaultPinnedApps();
@@ -5416,7 +5730,7 @@ private:
         }
         if ((state_.settings.dock_enabled || dock_bar_reveal_ > 0.002f) && HasActiveDockBarMotion(now_ms)) {
             const float dt_sec = static_cast<float>(dt_ms / 1000.0);
-            const model::RectI wa = PrimaryWorkAreaClient();
+            const model::RectI wa = DockWorkAreaClient();
             const model::RectI before_dmg = live_data_.dock.DamageRect(wa);
             bool bar_changed = false;
 
@@ -5701,6 +6015,7 @@ private:
     void StopTimersAndHooksForExit() noexcept {
         // Every window 台前调度 tucked away comes back before the host goes.
         try { stage_.SetEnabled(false, DockMonitorPx(), GetTickCount64()); } catch (...) {}
+        screen_docks_.clear();
         interaction_.external_dock_name_tip = false;
         dock_name_tip_.Hide();
         g_console_close_target.store(nullptr);
@@ -5744,6 +6059,7 @@ private:
 
     void LoadOrInitModel() {
         state_.monitors = MonitorsInDip();
+        RefreshDockDisplays();
 #ifdef PULSE_DESKTOP_PERSISTENCE_TEST
         std::string saved = test_model_input_;
 #else
@@ -5771,6 +6087,7 @@ private:
         }
         if (parsed) {
             state_.monitors = MonitorsInDip();
+            RefreshDockDisplays();
             if (state_.groups.empty()) {
                 state_.groups = model::MakeDefaultGroups(PrimaryWorkAreaClient());
             }
@@ -6655,7 +6972,7 @@ private:
                 live_data_.dock.apps_stack_enabled = state_.settings.dock_apps_stack;
                 live_data_.dock.RefreshSystemItems(state_.settings.dock_pinned_paths, GetCurrentProcessId(), -1, NowAnimMs());
             }
-            live_data_.dock.ComputeGeometry(wa, state_.settings, dock_bar_smooth_x_,
+            live_data_.dock.ComputeGeometry(DockWorkAreaClient(), state_.settings, dock_bar_smooth_x_,
                                             dock_bar_hover_presence_, NowAnimMs(), nullptr, 0.016f, dock_bar_reveal_);
         }
         model::UpdateAppsTileMembership(state_);
@@ -8759,7 +9076,7 @@ private:
         } else if (cmd == "dock-toggle-widgets") {
             SetDesktopViewMode(state_.settings.organize_enabled, !state_.settings.tiles_enabled, true);
         } else if (cmd == "dock-mag-toggle") {
-            const model::RectI old_dmg = live_data_.dock.DamageRect(PrimaryWorkAreaClient());
+            const model::RectI old_dmg = live_data_.dock.DamageRect(DockWorkAreaClient());
             state_.settings.dock_magnification = !state_.settings.dock_magnification;
             RefreshLiquidDockBar(false, false);
             SaveModel();
@@ -8768,7 +9085,7 @@ private:
             renderer_.InvalidateAll();
             ShowUndoToast(state_.settings.dock_magnification ? L"已开启程序坞悬停放大" : L"已关闭程序坞悬停放大");
         } else if (cmd == "dock-sys-toggle") {
-            const model::RectI old_dmg = live_data_.dock.DamageRect(PrimaryWorkAreaClient());
+            const model::RectI old_dmg = live_data_.dock.DamageRect(DockWorkAreaClient());
             state_.settings.dock_system_area = !state_.settings.dock_system_area;
             RefreshLiquidDockBar(false, false);
             RecomputeLayout();
@@ -8778,7 +9095,7 @@ private:
             renderer_.InvalidateAll();
             ShowUndoToast(state_.settings.dock_system_area ? L"已开启程序坞系统状态与托盘区" : L"已隐藏程序坞系统状态与托盘区");
         } else if (cmd.starts_with("dock-pos:")) {
-            const model::RectI old_dmg = live_data_.dock.DamageRect(PrimaryWorkAreaClient());
+            const model::RectI old_dmg = live_data_.dock.DamageRect(DockWorkAreaClient());
             const int pos = std::clamp(std::atoi(cmd.c_str() + 9), 0, 2);
             state_.settings.dock_position = static_cast<uint8_t>(pos);
             if (stage_.Enabled()) ApplyStageSettings();   // a Dock on the left sends the strip to the right
@@ -8802,7 +9119,7 @@ private:
             ShowUndoToast(pos == 1 ? L"程序坞位置：屏幕左侧"
                           : (pos == 2 ? L"程序坞位置：屏幕右侧" : L"程序坞位置：屏幕底部"));
         } else if (cmd.starts_with("dock-size:")) {
-            const model::RectI old_dmg = live_data_.dock.DamageRect(PrimaryWorkAreaClient());
+            const model::RectI old_dmg = live_data_.dock.DamageRect(DockWorkAreaClient());
             const int sz = std::clamp(std::atoi(cmd.c_str() + 10), 36, 64);
             state_.settings.dock_icon_size = static_cast<uint8_t>(sz);
             RefreshLiquidDockBar(false, false);
@@ -8813,7 +9130,7 @@ private:
             renderer_.InvalidateAll();
             ShowUndoToast(L"程序坞图标大小：" + std::to_wstring(sz));
         } else if (cmd.starts_with("dock-scale:")) {
-            const model::RectI old_dmg = live_data_.dock.DamageRect(PrimaryWorkAreaClient());
+            const model::RectI old_dmg = live_data_.dock.DamageRect(DockWorkAreaClient());
             const int sc = std::clamp(std::atoi(cmd.c_str() + 11), 100, 195);
             state_.settings.dock_max_scale_x100 = static_cast<uint16_t>(sc);
             state_.settings.dock_magnification = true;
@@ -10674,7 +10991,7 @@ private:
             ",\"glass_blur_edge\":" + (state_.settings.glass_blur_edge ? "true" : "false") +
             ",\"weather_city\":" + ipc::JsonQuoteWide(state_.settings.weather_city) +
             ",\"widgets\":" + ipc::JsonQuoteWide(EncodeWidgetPrefs(state_.settings.widgets)) +
-            ",\"dock\":" + ipc::JsonQuoteWide(EncodeDockPrefs(model::ExtractDockPrefs(state_.settings))) +
+            ",\"dock\":" + ipc::JsonQuoteWide(EncodeDockPrefs(CurrentDockPrefs())) +
             ",\"wallpaper_kind\":" + std::to_string(video_ctrl_.IsVideoActive() ? 1 : 0) +
             ",\"video_fill\":" + std::to_string(static_cast<unsigned>(video_ctrl_.PersistedState().fill_mode)) +
             ",\"video_name\":" + ipc::JsonQuote(video_ctrl_.DisplayNameUtf8()) +
@@ -10812,13 +11129,18 @@ private:
                     }
                 }
                 if (std::wstring enc; ipc::JsonFindWide(json, "dock", enc)) {
-                    pulse::desktop::DockPrefs next = model::ExtractDockPrefs(state_.settings);
+                    pulse::desktop::DockPrefs next = CurrentDockPrefs();
                     if (pulse::desktop::DecodeDockPrefs(enc, next) &&
-                        !(next == model::ExtractDockPrefs(state_.settings))) {
-                        const model::RectI old_dmg = live_data_.dock.DamageRect(PrimaryWorkAreaClient());
+                        !(next == CurrentDockPrefs())) {
+                        const model::RectI old_dmg = live_data_.dock.DamageRect(DockWorkAreaClient());
                         const uint8_t prev_pos = state_.settings.dock_position;
                         const bool prev_en = state_.settings.dock_enabled;
+                        const int prev_display = DockDisplayIndex();
+                        const uint8_t prev_display_mode = state_.settings.dock_display_mode;
                         model::ApplyDockPrefs(next, state_.settings);
+                        ApplyDockDisplayChoice(next.display_pick, prev_display_mode);
+                        if (DockDisplayIndex() != prev_display) DockScreenChanged();
+                        SyncScreenDocks(NowAnimMs());
                         if (prev_pos != state_.settings.dock_position) {
                             dock_bar_pointer_inside_ = false;
                             dock_bar_hover_presence_ = 0.0f;
@@ -11166,7 +11488,7 @@ private:
                 return 0;
             }
             if (state_.settings.dock_enabled && state_.settings.dock_system_area) {
-                const model::RectI old_dmg = live_data_.dock.DamageRect(PrimaryWorkAreaClient());
+                const model::RectI old_dmg = live_data_.dock.DamageRect(DockWorkAreaClient());
                 const size_t prev_slots = live_data_.dock.sys_slots.size();
                 live_data_.dock.sys_snap = dock_sys_monitor_.Snapshot();
                 SyncDockAttention(); // tray icons came, went or changed pid
@@ -11176,7 +11498,7 @@ private:
                 if (overlays_.ActiveKind() == overlays::OverlayKind::DockSystemPanel) {
                     overlays_.UpdateDockSystemPanel(live_data_.dock.sys_snap);
                 }
-                live_data_.dock.ComputeGeometry(PrimaryWorkAreaClient(), state_.settings,
+                live_data_.dock.ComputeGeometry(DockWorkAreaClient(), state_.settings,
                                                 dock_bar_smooth_x_, dock_bar_hover_presence_, NowAnimMs(),
                                                 interaction_.dock_bar_drag.active ? &interaction_.dock_bar_drag : nullptr,
                                                 0.016f, dock_bar_reveal_);
@@ -11672,6 +11994,11 @@ private:
                 SampleSettledForegroundSnapshot(NowAnimMs());
                 return 0;
             }
+            if (wp == kTimerScreenDock) {
+                handled = true;
+                FrameScreenDocks(NowAnimMs());
+                return 0;
+            }
             if (wp == kTimerEdgeDock) {
                 handled = true;
                 if (session_locked_ || display_off_) CloseEdgeDock();
@@ -11692,10 +12019,14 @@ private:
                     ResampleForegroundOnZoomChange(NowAnimMs());
                 }
                 POINT cursor{};
-                if (!session_locked_ && !display_off_ && GetCursorPos(&cursor))
+                if (!session_locked_ && !display_off_ && GetCursorPos(&cursor)) {
                     UpdateEdgeDock(GetForegroundWindow(), cursor, NowAnimMs());
-                else
+                    TickDockFollow(cursor);
+                } else {
                     CloseEdgeDock();
+                    dock_follow_ = {};
+                }
+                SyncScreenDocks(NowAnimMs());
                 if (renderer_.ActivitySuspended()) { handled = true; return 0; }
                 handled = true;
                 const double now_ms = NowAnimMs();
@@ -12183,7 +12514,7 @@ private:
                 if (TrackMouseEvent(&tme)) tracking_mouse_leave_ = true;
             }
             if (dock_bar_resizing_) {
-                const model::RectI wa = PrimaryWorkAreaClient();
+                const model::RectI wa = DockWorkAreaClient();
                 const model::RectI old_dmg = live_data_.dock.DamageRect(wa);
                 int delta = dock_bar_resize_start_y_ - y; // Bottom: upward = larger
                 if (state_.settings.dock_position == 1) {
@@ -12224,7 +12555,7 @@ private:
                         }
                     }
                     if (interaction_.dock_bar_drag.active) {
-                        const model::RectI wa = PrimaryWorkAreaClient();
+                        const model::RectI wa = DockWorkAreaClient();
                         const model::RectI before_dmg = live_data_.dock.DamageRect(wa);
                         interaction_.dock_bar_drag.cursor_x = static_cast<float>(x);
                         interaction_.dock_bar_drag.cursor_y = static_cast<float>(y);
@@ -12494,7 +12825,7 @@ private:
                 state_.settings.active_scene != model::DesktopScene::Present &&
                 !dragging_tile_idx_ && !resizing_tile_idx_ && !group_drag_session_.Active() &&
                 !interaction_.marquee_active && !interaction_.dragging_items) {
-                const model::RectI wa_dock = PrimaryWorkAreaClient();
+                const model::RectI wa_dock = DockWorkAreaClient();
                 const bool edge_wake = (state_.settings.dock_position == 1) ? (x <= wa_dock.x + 12)
                                      : (state_.settings.dock_position == 2) ? (x >= wa_dock.right() - 12)
                                                                             : (y >= wa_dock.bottom() - 12);
@@ -12795,7 +13126,7 @@ private:
                                 ShowUndoToast(L"已固定到程序坞");
                             }
                         } else {
-                            live_data_.dock.ComputeGeometry(PrimaryWorkAreaClient(), state_.settings,
+                            live_data_.dock.ComputeGeometry(DockWorkAreaClient(), state_.settings,
                                                             dock_bar_smooth_x_, dock_bar_hover_presence_, NowAnimMs());
                         }
                     }
@@ -13179,7 +13510,7 @@ private:
                 dock_bar_resizing_ = false;
                 interaction_.dock_bar_pressed_index = -1;
                 interaction_.dock_bar_drag = {};
-                live_data_.dock.ComputeGeometry(PrimaryWorkAreaClient(), state_.settings,
+                live_data_.dock.ComputeGeometry(DockWorkAreaClient(), state_.settings,
                                                 dock_bar_smooth_x_, dock_bar_hover_presence_, NowAnimMs());
                 renderer_.InvalidateAll();
             }
@@ -13255,7 +13586,7 @@ private:
                     overlays_.SetAppearance(state_.settings.dark_mode, EffectiveAccentArgb());
                     overlays_.SetBeautifySettings(state_.settings);
                     overlays_.SetDockPanelLightInk(state_.settings.dark_mode);
-                    overlays_.ShowDockVolumeOsd(PrimaryWorkAreaScreen(), DockSysSlotScreenRect(*slot),
+                    overlays_.ShowDockVolumeOsd(DockWorkAreaScreen(), DockSysSlotScreenRect(*slot),
                                                 state_.settings.dock_position, new_pct, new_muted, 1200);
                     InvalidateDockBar();
                     return 0;
@@ -13811,6 +14142,24 @@ private:
         double frame_ms_sum = 0;
         uint32_t frames = 0;
     } edge_motion_;
+    int edge_display_ = -1;                              // the screen the edge Dock came up on (dock_displays_)
+    // 程序坞显示在 (live/dock_displays.h): the screens in physical pixels, in QueryMonitorWorkAreas order.
+    std::vector<live::DockDisplay> dock_displays_;
+    std::wstring dock_follow_id_;                        // 跟随: the screen the pointer last called the Dock to
+    live::DockFollowState dock_follow_{};
+    int dock_display_override_ = -1;                     // a panel opened from a Dock on another screen
+    bool test_split_screen_ = false;                     // test instances: the one monitor as two
+    int test_fixed_pick_ = 0;
+    struct ScreenDock {                                  // 所有屏幕: a secondary screen's own Dock
+        std::wstring id;
+        overlays::EdgeDock win;
+        render::LiquidDockBarState layout;
+        EdgeDockMotion m;
+        double next_draw = 0;
+    };
+    std::vector<std::unique_ptr<ScreenDock>> screen_docks_;
+    HWND desktop_layer_top_ = nullptr;
+    double desktop_layer_due_ = 0;
     bool dock_bar_should_hide_ = false;
     double dock_bar_last_reveal_touch_ms_ = 0.0;
     HWINEVENTHOOK dock_min_hook_ = nullptr;

@@ -57,7 +57,7 @@ public:
             wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
             wc.lpszClassName = L"PulseDesktopEdgeDock";
             if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
-            hwnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            hwnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | (resident_ ? 0 : WS_EX_TOPMOST),
                 wc.lpszClassName, L"", WS_POPUP, rc.left, rc.top, w, h, nullptr, nullptr, wc.hInstance, this);
             if (!hwnd_) return false;
         }
@@ -82,7 +82,7 @@ public:
             ok = UpdateLayeredWindow(hwnd_, nullptr, &dst, &size, mem_dc_, &src, 0, &blend, ULW_ALPHA) != FALSE;
         }
         if (ok && !IsWindowVisible(hwnd_))
-            ok = SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
+            ok = SetWindowPos(hwnd_, resident_ ? DesktopLayerInsertAfter() : HWND_TOPMOST, 0, 0, 0, 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) != FALSE;
         if (!ok) { Close(); return false; }
         click_ = std::move(click);
@@ -100,11 +100,34 @@ public:
         click_ = {};
         pressed_ = 0;
     }
+    // A screen's own Dock (所有屏幕) lives at the desktop layer, just above `desktop_layer` and under every app
+    // window, instead of on top.
+    void SetResident(bool resident, HWND desktop_layer) noexcept {
+        resident_ = resident;
+        desktop_layer_ = desktop_layer;
+    }
+    void SetDesktopLayer(HWND desktop_layer) noexcept { desktop_layer_ = desktop_layer; }
+    // Back just above the desktop when something moved it: it never comes up over a window.
+    void KeepAtDesktopLayer() noexcept {
+        if (!hwnd_ || !resident_ || !desktop_layer_ || !IsWindow(desktop_layer_)) return;
+        if (GetWindow(hwnd_, GW_HWNDNEXT) == desktop_layer_) return;
+        SetWindowPos(hwnd_, DesktopLayerInsertAfter(), 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
     HWND Window() const { return hwnd_; }
     RECT Bounds() const { return bounds_; }
     // The left button is down on the Dock (the icon under it sinks, as on the desktop's Dock).
     bool Pressed() const noexcept { return hwnd_ && pressed_ == WM_LBUTTONDOWN; }
 private:
+    // The window to go under so this one sits right above the desktop layer.
+    HWND DesktopLayerInsertAfter() const noexcept {
+        if (!desktop_layer_ || !IsWindow(desktop_layer_)) return HWND_BOTTOM;
+        HWND above = GetWindow(desktop_layer_, GW_HWNDPREV);
+        while (above && above == hwnd_) above = GetWindow(above, GW_HWNDPREV);
+        // Nothing but topmost windows above the desktop: the top of the normal band is right above it.
+        if (!above || (GetWindowLongW(above, GWL_EXSTYLE) & WS_EX_TOPMOST)) return HWND_NOTOPMOST;
+        return above;
+    }
     void FreeDib() noexcept {
         if (mem_dc_ && old_) SelectObject(mem_dc_, old_);
         if (dib_) DeleteObject(dib_);
@@ -151,6 +174,8 @@ private:
     unsigned side_ = 0;
     double since_ = -1, last_inside_ = 0;
     bool leaving_ = false;
+    bool resident_ = false;
+    HWND desktop_layer_ = nullptr;
     RECT bounds_{};
     Click click_;
     UINT pressed_ = 0;

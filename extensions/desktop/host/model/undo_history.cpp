@@ -1007,6 +1007,8 @@ std::string SerializeModelStateJson(const DesktopModelState& state) {
     w.Key("dock_position"); w.WriteUint64(std::min<uint8_t>(state.settings.dock_position, 2));
     w.Key("dock_system_area"); w.WriteBool(state.settings.dock_system_area);
     w.Key("dock_hide_taskbar"); w.WriteBool(state.settings.dock_hide_taskbar);
+    w.Key("dock_display_mode"); w.WriteUint64(std::min<uint8_t>(state.settings.dock_display_mode, 3));
+    w.Key("dock_display_id"); w.WriteWideStringLiteral(state.settings.dock_display_id);
     w.Key("dock_stack_view"); w.WriteUint64(std::min<uint8_t>(state.settings.dock_stack_view, 3));
     w.Key("dock_stack_sort"); w.WriteUint64(std::min<uint8_t>(state.settings.dock_stack_sort, 3));
     w.Key("dock_apps_stack"); w.WriteBool(state.settings.dock_apps_stack);
@@ -1373,6 +1375,15 @@ bool DeserializeModelStateJson(std::string_view utf8, DesktopModelState& out_sta
         }
         if (s->Find("dock_hide_taskbar")) {
             if (!ReadBoolField(*s, "dock_hide_taskbar", parsed.settings.dock_hide_taskbar)) return false;
+        }
+        // 程序坞显示在 came later: optional, and an unknown mode means 跟随.
+        if (s->Find("dock_display_mode")) {
+            uint32_t v = 0;
+            if (!ReadUint32Field(*s, "dock_display_mode", v)) return false;
+            parsed.settings.dock_display_mode = static_cast<uint8_t>(v <= 3u ? v : 0u);
+        }
+        if (s->Find("dock_display_id")) {
+            if (!ReadWideField(*s, "dock_display_id", parsed.settings.dock_display_id)) return false;
         }
         // Dock stacks (叠放) arrived later still: optional as well.
         if (s->Find("dock_stack_view")) {

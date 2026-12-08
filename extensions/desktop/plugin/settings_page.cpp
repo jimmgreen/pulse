@@ -746,6 +746,7 @@ void DesktopPrefs::ApplyJson(std::string_view json) {
     if (std::wstring enc; ipc::JsonFindWide(json, "dock", enc)) DecodeDockPrefs(enc, dock);
     if (ipc::JsonFindBool(json, "dock_enabled", b)) dock.enabled = b;
     if (ipc::JsonFindUint64(json, "dock_position", u)) dock.position = static_cast<uint8_t>(std::min<uint64_t>(u, 2));
+    if (ipc::JsonFindUint64(json, "dock_display_mode", u)) dock.display_mode = static_cast<uint8_t>(std::min<uint64_t>(u, 3));
     if (ipc::JsonFindUint64(json, "dock_hide_mode", u)) dock.hide_mode = static_cast<uint8_t>(std::min<uint64_t>(u, 2));
     if (ipc::JsonFindUint64(json, "dock_minimize_effect", u)) dock.minimize_effect = static_cast<uint8_t>(std::min<uint64_t>(u, 2));
     if (ipc::JsonFindUint64(json, "dock_icon_size", u)) dock.icon_size = static_cast<uint8_t>(std::clamp<uint64_t>(u, 36, 68));
@@ -1036,6 +1037,42 @@ void DesktopSettingsPage::BuildTree(ModelArena& a, PulseUiModelTree& tree) {
     auto dock_pos_row = srow("dock-pos", "dock-pos", "停靠位置", "支持底部横排或左侧、右侧竖排停靠",
                              {make_segmented("dock-pos-seg", "dock_pos", {"底部", "左侧", "右侧"}, 210)});
     dock_pos_row.visible_binding = a.OptStr("state.dock_enabled");
+    // 程序坞显示在 (several screens). The screens as the Dock host lists them: primary first, then left to right.
+    auto dock_screen_labels = []() {
+        struct Mon {
+            RECT r;
+            bool primary;
+        };
+        std::vector<Mon> mons;
+        EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR m, HDC, LPRECT, LPARAM lp) -> BOOL {
+            MONITORINFO mi{};
+            mi.cbSize = sizeof(mi);
+            if (GetMonitorInfoW(m, &mi))
+                reinterpret_cast<std::vector<Mon>*>(lp)->push_back({mi.rcMonitor, (mi.dwFlags & MONITORINFOF_PRIMARY) != 0});
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&mons));
+        std::sort(mons.begin(), mons.end(), [](const Mon& x, const Mon& y) {
+            if (x.primary != y.primary) return x.primary;
+            if (x.r.left != y.r.left) return x.r.left < y.r.left;
+            return x.r.top < y.r.top;
+        });
+        std::vector<std::string> out;
+        for (size_t i = 0; i < mons.size() && i < 4; ++i)
+            out.push_back("屏幕 " + std::to_string(i + 1) + (mons[i].primary ? "（主）" : ""));
+        if (out.empty()) out.push_back("屏幕 1（主）");
+        return out;
+    };
+    auto dock_display_row = srow("dock-display", "dock-pos", "程序坞显示在",
+                                 "跟随：在另一块屏幕的停靠边停留片刻，程序坞移到那块屏幕；屏幕断开时暂回主屏，重新接上后回到原处",
+                                 {make_segmented("dock-display-seg", "dock_display", {"跟随", "仅主屏", "固定", "所有屏幕"}, 300)});
+    dock_display_row.visible_binding = a.OptStr("state.dock_enabled");
+    auto dock_screen_seg = a.MakeNode(PULSE_UI_MODEL_SEGMENTED, "dock-screen-seg");
+    dock_screen_seg.state = a.OptStr("dock_screen");
+    dock_screen_seg.options = a.OptOptionsV(dock_screen_labels());
+    dock_screen_seg.min_width = a.OptInt(300);
+    dock_screen_seg.max_width = a.OptInt(300);
+    auto dock_screen_row = srow("dock-screen", "dock-pos", "固定到", "程序坞只显示在这块屏幕上", {dock_screen_seg});
+    dock_screen_row.visible_binding = a.OptStr("state.dock_fixed");
     auto dock_hide_row = srow("dock-hide", "dock-hide", "隐藏方式", "智能隐藏仅在有窗口遮挡程序坞时收回；自动隐藏需鼠标贴边唤出",
                               {make_segmented("dock-hide-seg", "dock_hide", {"常驻", "智能隐藏", "自动隐藏"}, 240)});
     dock_hide_row.visible_binding = a.OptStr("state.dock_enabled");
@@ -1059,6 +1096,8 @@ void DesktopSettingsPage::BuildTree(ModelArena& a, PulseUiModelTree& tree) {
         srow("dock-en", "dock", "显示液态玻璃程序坞", "在桌面边缘停靠常用应用、运行窗口、回收站与系统状态区",
              {make_switch("dock-en-sw", "dock_enabled")}),
         dock_pos_row,
+        dock_display_row,
+        dock_screen_row,
         dock_hide_row,
         dock_taskbar_row,
         dock_minfx_row,
@@ -1348,6 +1387,9 @@ void DesktopSettingsPage::BuildTree(ModelArena& a, PulseUiModelTree& tree) {
     a.AddState("weather_city", "");
     a.AddState("dock_enabled", prefs_.dock.enabled ? "true" : "false");
     a.AddState("dock_pos", std::to_string(std::min<uint8_t>(prefs_.dock.position, 2)));
+    a.AddState("dock_display", std::to_string(std::min<uint8_t>(prefs_.dock.display_mode, 3)));
+    a.AddState("dock_screen", std::to_string(prefs_.dock.display_pick ? prefs_.dock.display_pick - 1 : 0));
+    a.AddState("dock_fixed", prefs_.dock.enabled && prefs_.dock.display_mode == 2 ? "true" : "false");
     a.AddState("dock_hide", std::to_string(std::min<uint8_t>(prefs_.dock.hide_mode, 2)));
     a.AddState("dock_minfx", prefs_.dock.minimize_effect == 1 ? "0" : (prefs_.dock.minimize_effect == 2 ? "1" : "2"));
     a.AddState("dock_size", prefs_.dock.icon_size <= 44 ? "0" : (prefs_.dock.icon_size >= 53 ? "2" : "1"));
@@ -1639,6 +1681,9 @@ void DesktopSettingsPage::PushStatesToUi() {
     const std::string opacity_str = std::to_string((std::min<uint8_t>(prefs_.opacity_percent, 100) + 10) / 20);
     const std::string city_utf8 = ipc::WideToUtf8(prefs_.weather_city);
     const std::string dock_pos_str = std::to_string(std::min<uint8_t>(prefs_.dock.position, 2));
+    const std::string dock_display_str = std::to_string(std::min<uint8_t>(prefs_.dock.display_mode, 3));
+    const std::string dock_screen_str = std::to_string(prefs_.dock.display_pick ? prefs_.dock.display_pick - 1 : 0);
+    const bool dock_fixed = prefs_.dock.enabled && prefs_.dock.display_mode == 2;
     const std::string dock_hide_str = std::to_string(std::min<uint8_t>(prefs_.dock.hide_mode, 2));
     const std::string dock_minfx_str =
         prefs_.dock.minimize_effect == 1 ? "0" : (prefs_.dock.minimize_effect == 2 ? "1" : "2");
@@ -1673,6 +1718,9 @@ void DesktopSettingsPage::PushStatesToUi() {
         {Sv("weather_city"), Sv(city_utf8)},
         {Sv("dock_enabled"), Sv(prefs_.dock.enabled ? "true" : "false")},
         {Sv("dock_pos"), Sv(dock_pos_str)},
+        {Sv("dock_display"), Sv(dock_display_str)},
+        {Sv("dock_screen"), Sv(dock_screen_str)},
+        {Sv("dock_fixed"), Sv(dock_fixed ? "true" : "false")},
         {Sv("dock_hide"), Sv(dock_hide_str)},
         {Sv("dock_minfx"), Sv(dock_minfx_str)},
         {Sv("dock_size"), Sv(dock_size_str)},
@@ -1983,6 +2031,12 @@ void DesktopSettingsPage::HandleStateBatch(const PulseUiStateBatch& batch) {
             changed = true;
         } else if (k == "dock_pos" && v.size() == 1 && v[0] >= '0' && v[0] <= '2') {
             next.dock.position = static_cast<uint8_t>(v[0] - '0');
+            changed = true;
+        } else if (k == "dock_display" && v.size() == 1 && v[0] >= '0' && v[0] <= '3') {
+            next.dock.display_mode = static_cast<uint8_t>(v[0] - '0');
+            changed = true;
+        } else if (k == "dock_screen" && v.size() == 1 && v[0] >= '0' && v[0] <= '8') {
+            next.dock.display_pick = static_cast<uint8_t>(v[0] - '0' + 1);
             changed = true;
         } else if (k == "dock_hide" && v.size() == 1 && v[0] >= '0' && v[0] <= '2') {
             next.dock.hide_mode = static_cast<uint8_t>(v[0] - '0');
