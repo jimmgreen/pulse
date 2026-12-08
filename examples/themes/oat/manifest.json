@@ -35,7 +35,7 @@
           "ui_spacing": 8,
           "ui_radius": 0,
           "row_height": 40,
-          "ui_font_scale": 112,
+          "ui_font_scale": 90,
           "tray_hide_when_empty": true,
           "list_mtime_other_views": false
         }

@@ -33,6 +33,7 @@
           "ui_status_bar": false,
           "ui_radius": 0,
           "row_height": 32,
+          "ui_font_scale": 90,
           "ui_bar_height": 44
         }
       }
