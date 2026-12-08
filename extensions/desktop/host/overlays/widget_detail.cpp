@@ -4,6 +4,7 @@
 #include "host/overlays/lunar_calendar.h"
 #include "host/render/vector_glyphs.h"
 #include "host/render/widget_painters.h"
+#include "../../../../src/common/localization.h"
 
 #include <algorithm>
 #include <cmath>
@@ -302,12 +303,23 @@ void DesktopOverlayController::DrawWidgetDetail(ID2D1DeviceContext* dc, float ox
             for (const wchar_t* q = act_buf; *q; ++q) act.push_back(static_cast<char>(*q));
             const bool hot = hovered_action_id_ == act;
             const D2D1_RECT_F plate = D2D1::RectF(ox + cl + 3.0f, oy + ct + 2.0f, ox + cl + cw - 3.0f, oy + ct + ch - 2.0f);
+            // 法定节假日: days off tinted with 休, adjusted working days marked 班 (and not red on a weekend).
+            const auto mark = model::SharedCnHolidays().Lookup({year, month, d});
+            const bool off_day = mark.kind == model::HolidayKind::Off, work_day = mark.kind == model::HolidayKind::Work;
+            if (off_day && !today) dc->FillRoundedRectangle(D2D1::RoundedRect(plate, 9.0f, 9.0f), Brush(dc, dark_mode_ ? 0x2234C759u : 0x1A34C759u));
             if (today) dc->FillRoundedRectangle(D2D1::RoundedRect(plate, 9.0f, 9.0f), Brush(dc, red));
             else if (chosen) dc->FillRoundedRectangle(D2D1::RoundedRect(plate, 9.0f, 9.0f), Brush(dc, accent_argb_, 0.22f));
             else if (hot) dc->FillRoundedRectangle(D2D1::RoundedRect(plate, 9.0f, 9.0f), Brush(dc, dark_mode_ ? 0x14FFFFFFu : 0x0C000000u));
             if (chosen) StrokeCrispRoundedRect(dc, plate, 9.0f, Brush(dc, accent_argb_, 0.85f), 1.0f);
-            const uint32_t num_ink = today ? 0xFFFFFFFFu : weekend ? red : pri;
+            const uint32_t num_ink = today ? 0xFFFFFFFFu : ((weekend && !work_day) || off_day) ? red : pri;
             centered(std::to_wstring(d), today || chosen ? fmt_body_semi_.Get() : fmt_body_.Get(), cl, ct + 4.0f, cl + cw, ct + 24.0f, num_ink);
+            if (off_day || work_day) {
+                const std::wstring& badge = l10n::Get(off_day ? l10n::StringId::CalOffBadge : l10n::StringId::CalWorkBadge);
+                const uint32_t badge_ink = today ? 0xFFFFFFFFu
+                                         : off_day ? (dark_mode_ ? 0xFF4CD98Au : 0xFF1F9D57u)
+                                                   : (dark_mode_ ? 0xFFFFB340u : 0xFFD9770Bu);
+                text(badge, fmt_small_right_.Get(), cl, ct + 2.0f, cl + cw - 5.0f, ct + 16.0f, badge_ink);
+            }
             bool festival = false;
             const std::wstring sub = LunarCellLabel(year, month, d, &festival);
             if (!sub.empty())
@@ -326,6 +338,13 @@ void DesktopOverlayController::DrawWidgetDetail(ID2D1DeviceContext* dc, float ox
             if (!lunar.empty()) line_text += L"  " + lunar;
             const std::wstring fest = FestivalName(sel_y, sel_m, sel_d);
             if (!fest.empty()) line_text += L" · " + fest;
+            if (const int term = model::SolarTermOn({sel_y, sel_m, sel_d}); term >= 0)
+                line_text += L" · " + std::wstring(model::SolarTermName(term));
+            if (const auto smark = model::SharedCnHolidays().Lookup({sel_y, sel_m, sel_d}); smark.kind != model::HolidayKind::None) {
+                const bool off = smark.kind == model::HolidayKind::Off;
+                line_text += L" · " + (off ? smark.name + L" " : std::wstring{}) +
+                             l10n::Get(off ? l10n::StringId::CalOffBadge : l10n::StringId::CalWorkBadge);
+            }
             text(line_text, fmt_body_.Get(), 20.0f, iy, w - 96.0f, iy + 22.0f, pri);
             // Whole days between today and the chosen day.
             auto serial = [](int y, int m, int d) {

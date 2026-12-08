@@ -17,8 +17,10 @@
 #include <wrl/client.h>
 
 #include "host/ai/desktop_ai_organizer.h"
+#include "host/live/attention_log.h"
 #include "host/live/dock_system_provider.h"
 #include "host/live/system_power.h"
+#include "host/model/cn_calendar.h"
 #include "host/model/desktop_model.h"
 #include "host/overlays/desktop_menu_policy.h"
 #include "host/overlays/dock_app_drawer.h"
@@ -469,6 +471,10 @@ public:
                              uint8_t battery_low_pct = 20,
                              const std::vector<model::TodoItem>& todos = {});
     void UpdateDockSystemPanel(const live::DockSystemSnapshot& snap);
+    // The 日历 panel's 通知 (who asked for attention) and whether 专注模式 is on; redraws an open 日历 panel.
+    void SetDockNotices(std::vector<live::DockNotice> notices, bool focus_mode);
+    // Snapshots: pin "now" for the rows' times (0 = the real clock).
+    void SetDockPanelClockForTest(int64_t unix_ms) noexcept { dock_panel_now_unix_ms_ = unix_ms; }
     // Tray apps asking for attention (DockTrayApp::key): the ⌃ panel lists them first with a red dot.
     void SetDockPanelAttention(std::vector<std::wstring> tray_keys);
     bool ShowDockVolumeOsd(const RECT& work_area,
@@ -483,7 +489,9 @@ public:
                                bool dark,
                                uint8_t week_start = 1,
                                uint8_t battery_low_pct = 20,
-                               std::optional<live::SystemPowerAction> power_confirm = std::nullopt);
+                               std::optional<live::SystemPowerAction> power_confirm = std::nullopt,
+                               int cal_month_offset = 0,
+                               model::CivilDate cal_selected = {});
     DockPanelKind ActiveDockPanelKind() const noexcept {
         return active_kind_ == OverlayKind::DockSystemPanel ? dock_panel_kind_ : DockPanelKind::None;
     }
@@ -695,6 +703,8 @@ private:
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_small_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_small_center_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_small_right_;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_cal_num_;    // the 日历 panel's day numbers
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_cal_tiny_;   // its lunar line and 休 / 班 badges
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_mono_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_fluent_12_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_fluent_15_;
@@ -811,6 +821,13 @@ private:
     std::vector<std::wstring> dock_panel_attention_keys_;
     std::vector<model::TodoItem> dock_panel_todos_;
     int dock_panel_month_offset_ = 0;
+    // 日历 panel: the day picked in the grid ({} = today), the 通知 rows, 专注模式, and the clock the rows'
+    // times are measured from (0 = now; snapshots pin it).
+    model::CivilDate dock_cal_selected_{};
+    std::vector<live::DockNotice> dock_panel_notices_;
+    bool dock_panel_focus_ = false;
+    int64_t dock_panel_now_unix_ms_ = 0;
+    int ClockPanelHeight() const;
     bool dock_panel_light_ink_ = true;
     bool dock_panel_drew_live_glass_ = false;
     RECT dock_vol_track_{};

@@ -611,6 +611,36 @@ int wmain(int argc, wchar_t** argv) {
                         failures += !pok;
                         std::printf("[%s] %s\n", pok ? "PASS" : "FAIL", pfile.filename().string().c_str());
                     }
+                    // The 日历 panel on months with holidays: 春节 2026 with its 班 days (02-14 picked), and 国庆 /
+                    // 中秋 (10-03 picked), with three 通知 rows (unread first) and the clock pinned for their times.
+                    {
+                        SYSTEMTIME st{};
+                        GetLocalTime(&st);
+                        const int64_t now_ms = 1796000000000;   // fixed, so the rows read "刚刚 / 12 分钟前 / 3 小时前"
+                        ov.SetDockPanelClockForTest(now_ms);
+                        std::vector<live::DockNotice> notices(3);
+                        notices[0] = {L"c:\\windows\\explorer.exe", L"微信", L"文件传输助手", L"C:\\Windows\\explorer.exe", nullptr,
+                                      now_ms - 20000, 3, true};
+                        notices[1] = {L"c:\\windows\\notepad.exe", L"QQ", L"产品讨论群", L"C:\\Windows\\notepad.exe", nullptr,
+                                      now_ms - 12 * 60000, 1, true};
+                        notices[2] = {L"c:\\windows\\system32\\mspaint.exe", L"钉钉", L"", L"C:\\Windows\\System32\\mspaint.exe",
+                                      nullptr, now_ms - 3 * 3600000, 2, false};
+                        ov.SetDockNotices(notices, false);
+                        struct CalView { int y, m, d; const char* name; };
+                        const CalView views[] = {{2026, 2, 14, "clock-spring"}, {2026, 10, 3, "clock-national"}};
+                        for (const auto& v : views) {
+                            const int offset = (v.y - st.wYear) * 12 + (v.m - st.wMonth);
+                            const auto pfile = out / (std::string("dock-panel-") + v.name + (dark ? "-dark.png" : "-light.png"));
+                            const bool pok = ov.SaveDockPanelSnapshot(pfile.wstring().c_str(), overlays::DockPanelKind::Clock,
+                                                                      live.dock.sys_snap, dark, 1, 20, std::nullopt, offset,
+                                                                      model::CivilDate{v.y, v.m, v.d});
+                            ++frames;
+                            failures += !pok;
+                            std::printf("[%s] %s\n", pok ? "PASS" : "FAIL", pfile.filename().string().c_str());
+                        }
+                        ov.SetDockNotices({}, false);
+                        ov.SetDockPanelClockForTest(0);
+                    }
                     // The ⌃ panel while a hidden tray app asks for attention: listed first, red dot, named in the header.
                     ov.SetDockPanelAttention({L"demo:everything"});
                     const auto afile = out / (dark ? "dock-panel-tray-attention-dark.png" : "dock-panel-tray-attention-light.png");

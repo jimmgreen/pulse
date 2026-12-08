@@ -33,6 +33,9 @@ struct WeatherResult {
 // Geocodes `city` (Open-Meteo geocoding API, first match) and fetches the forecast. Blocking.
 WeatherResult FetchWeather(const std::wstring& city);
 
+// One HTTPS GET (status 200, at most 1 MB): the body as bytes. Blocking; worker threads only.
+bool HttpsGetText(const wchar_t* host, const std::wstring& path, std::string& body);
+
 struct SystemSample {
     bool valid = false;
     int cpu_pct = 0;

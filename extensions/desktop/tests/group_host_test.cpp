@@ -229,6 +229,22 @@ struct DesktopGroupHostTestPeer {
         host.OnSurfaceMessage(nullptr, kMsgAnimFrame, 0, 0, handled);
         host.dock_genie_.Tick(NowAnimMs()+2000);
         check(!host.dock_genie_.IsActive() && IsIconic(cover), "Genie completes with target minimized");
+        // 通知 in the 日历 panel: the host's own shell-hook path, with the fixture as the app asking.
+        {
+            host.OnShellAttentionHook(live::kShellHookFlash, cover);
+            const auto& items = host.attention_log_.Items();
+            check(items.size() == 1 && items[0].unread && items[0].count == 1 && items[0].hwnd == cover &&
+                      items[0].app == L"pulse_desktop_group_host_test",
+                  "notices: a window asking for attention is an unread row, named after its app");
+            host.OnShellAttentionHook(live::kShellHookFlash, cover);
+            check(host.attention_log_.Items().size() == 1 && host.attention_log_.Items()[0].count == 1,
+                  "notices: the same window asking again is the same request");
+            host.MarkForegroundNoticeRead(cover);
+            check(host.attention_log_.Unread() == 0 && host.attention_log_.Items().size() == 1,
+                  "notices: bringing that app to the front marks it read");
+            host.HandleDockSystemPanelAction("notice-clear");
+            check(host.attention_log_.Items().empty(), "notices: 清除 empties the list");
+        }
         PostMessageW(cover, WM_CLOSE, 0, 0);
         WaitForSingleObject(pi.hProcess, 2000);
         CloseHandle(pi.hProcess);

@@ -23,6 +23,14 @@ constexpr UINT_PTR kTimerDockOsd = 8804;
 constexpr UINT_PTR kTimerDockPowerCountdown = 8805;  // desktop_overlays.cpp's WM_TIMER ticks it
 constexpr uint64_t kPowerCountdownMs = 60000;         // macOS's 60 s before it signs out / restarts / shuts down
 
+// 日历 panel: a 7 x 6 grid of two-line days, three lines on the picked day, three 通知 rows.
+constexpr int kClockPanelW = 340;
+constexpr float kClockGridTop = 72.0f;
+constexpr float kClockCellH = 38.0f;
+constexpr float kClockDetailH = 66.0f;
+constexpr size_t kClockNoticeRows = 3;
+constexpr float kClockNoticeRowH = 38.0f;
+
 std::wstring CurrentUserName() {
     wchar_t name[UNLEN + 1]{};
     DWORD len = ARRAYSIZE(name);
@@ -362,8 +370,8 @@ void ComputeDockPanelDimensions(DockPanelKind kind, const live::DockSystemSnapsh
         out_h = 224 + (BatteryReportingDevices(snap).empty() ? 0 : 108);
         break;
     case DockPanelKind::Clock:
-        out_w = 324;
-        out_h = 376;
+        out_w = kClockPanelW;   // the height: DesktopOverlayController::ClockPanelHeight
+        out_h = 566;
         break;
     case DockPanelKind::Power:
         // Header 44, 锁定 (睡眠) | 注销 重启 关机 at 38 each with an 8 px divider, footer 50.
@@ -491,6 +499,10 @@ bool DesktopOverlayController::OpenDockSystemPanel(const RECT& work_area,
 
     int w = 312, h = 220;
     ComputeDockPanelDimensions(kind, snap, w, h, dock_power_sleep_);
+    if (kind == DockPanelKind::Clock) {
+        dock_cal_selected_ = {};
+        h = ClockPanelHeight();
+    }
     int x = 0, y = 0;
     AnchorDockPopup(work_area, anchor_screen_rc, dock_position, w, h, x, y);
     const model::CardMaterial eff_mat = (beautify_settings_.default_material == model::CardMaterial::FollowHost)
@@ -511,6 +523,21 @@ void DesktopOverlayController::UpdateDockSystemPanel(const live::DockSystemSnaps
     if (active_kind_ != OverlayKind::DockSystemPanel) return;
     dock_panel_snap_ = snap;
     Render();
+}
+
+int DesktopOverlayController::ClockPanelHeight() const {
+    // Grid, the picked day's lines, 通知 header + rows, then 待办 only when some are left, and the footer link.
+    float y = kClockGridTop + kClockCellH * 6.0f + kClockDetailH + 36.0f + kClockNoticeRowH * static_cast<float>(kClockNoticeRows);
+    int pending = 0;
+    for (const auto& td : dock_panel_todos_) pending += (!td.done && !td.text.empty()) ? 1 : 0;
+    if (pending > 0) y += 28.0f + 20.0f * static_cast<float>(std::min(pending, 2));
+    return static_cast<int>(std::ceil(y + 50.0f));
+}
+
+void DesktopOverlayController::SetDockNotices(std::vector<live::DockNotice> notices, bool focus_mode) {
+    dock_panel_notices_ = std::move(notices);
+    dock_panel_focus_ = focus_mode;
+    if (active_kind_ == OverlayKind::DockSystemPanel && dock_panel_kind_ == DockPanelKind::Clock && hwnd_) Render();
 }
 
 void DesktopOverlayController::SetDockPanelAttention(std::vector<std::wstring> tray_keys) {
@@ -581,7 +608,33 @@ bool DesktopOverlayController::HandleDockPanelAction(const std::string& act) {
     const std::string cmd = act.substr(3);
     if (cmd == "cal-prev" || cmd == "cal-next" || cmd == "cal-today") {
         dock_panel_month_offset_ = (cmd == "cal-today") ? 0 : (dock_panel_month_offset_ + (cmd == "cal-next" ? 1 : -1));
+        if (cmd == "cal-today") dock_cal_selected_ = {};
         Render();
+        return true;
+    }
+    if (cmd.starts_with("cal-day:") && cmd.size() == 16) {
+        // A day of this month or, dimmed, of a neighbour: pick it (and turn to its month).
+        const int v = std::atoi(cmd.c_str() + 8);
+        const model::CivilDate day{v / 10000, (v / 100) % 100, v % 100};
+        if (day.m >= 1 && day.m <= 12 && day.d >= 1) {
+            SYSTEMTIME now{};
+            GetLocalTime(&now);
+            dock_cal_selected_ = day;
+            dock_panel_month_offset_ = (day.y - now.wYear) * 12 + (day.m - now.wMonth);
+            Render();
+        }
+        return true;
+    }
+    if (cmd == "notice-clear" || cmd == "focus-toggle") {
+        if (cmd == "notice-clear") dock_panel_notices_.clear();
+        else dock_panel_focus_ = !dock_panel_focus_;
+        if (callbacks_.on_dock_panel_action) callbacks_.on_dock_panel_action(cmd);
+        Render();
+        return true;
+    }
+    if (cmd.starts_with("notice-open:")) {
+        Dismiss();
+        if (callbacks_.on_dock_panel_action) callbacks_.on_dock_panel_action(cmd);
         return true;
     }
     if (cmd.starts_with("power:")) {
@@ -1174,25 +1227,42 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
     }
 
     case DockPanelKind::Clock: {
+        using Id = l10n::StringId;
+        using model::CivilDate;
+        using model::HolidayKind;
+        auto fmt = [](Id id, auto... args) {
+            wchar_t buf[256]{};
+            std::swprintf(buf, ARRAYSIZE(buf), l10n::Get(id).c_str(), args...);
+            return std::wstring(buf);
+        };
+        // Names from the data (holidays, solar terms, festivals) are Simplified Chinese.
+        auto cn = [](const std::wstring& s) { return l10n::HantText(s); };
         SYSTEMTIME now{};
         GetLocalTime(&now);
+        const CivilDate today{now.wYear, now.wMonth, now.wDay};
         int year = now.wYear;
         int month = now.wMonth + dock_panel_month_offset_;
         while (month < 1) { month += 12; --year; }
         while (month > 12) { month -= 12; ++year; }
-        const bool this_month = (dock_panel_month_offset_ == 0);
+        const CivilDate selected = dock_cal_selected_.y ? dock_cal_selected_ : today;
+        const bool on_today = dock_panel_month_offset_ == 0 && selected == today;
         const uint32_t red = 0xFFFF3B30u;
+        const uint32_t off_ink = light_ink ? 0xFF4CD98Au : 0xFF1F9D57u;      // 休
+        const uint32_t off_bg = light_ink ? 0x2234C759u : 0x1A34C759u;
+        const uint32_t work_ink = light_ink ? 0xFFFFB340u : 0xFFD9770Bu;     // 班
+        const uint32_t named_ink = light_ink ? 0xFFFF7A70u : 0xFFD7372Cu;    // festivals and solar terms
+        auto& holidays = model::SharedCnHolidays();
 
-        wchar_t hdr[32]{};
-        std::swprintf(hdr, ARRAYSIZE(hdr), L"%d年%d月", year, month);
-        text(hdr, fmt_title_.Get(), 16.0f, 12.0f, 160.0f, 38.0f, pri);
-        click_regions_.push_back({"dk:cal-today", RECT{12, 10, 150, 38}});
-
-        const std::wstring lunar = LunarFullText(now.wYear, now.wMonth, now.wDay);
-        if (!lunar.empty()) {
-            text(lunar, fmt_small_.Get(), 16.0f, 38.0f, 220.0f, 54.0f, sec);
-        }
-
+        // Header: the month, this month's lunar year, ‹ 今天 ›.
+        text(fmt(Id::CalMonthTitle, year, month), fmt_title_.Get(), 16.0f, 10.0f, 150.0f, 34.0f, pri);
+        click_regions_.push_back({"dk:cal-today", RECT{12, 8, 140, 34}});
+        // The month's lunar year; both when 春节 falls in this month (乙巳蛇年 · 丙午马年).
+        const CivilDate month_last = model::AddDays(CivilDate{month == 12 ? year + 1 : year, month == 12 ? 1 : month + 1, 1}, -1);
+        std::wstring lunar_year = LunarYearText(year, month, 1);
+        if (const std::wstring end_year = LunarYearText(month_last.y, month_last.m, month_last.d);
+            !end_year.empty() && end_year != lunar_year)
+            lunar_year += L" · " + end_year;
+        if (!lunar_year.empty()) text(cn(lunar_year), fmt_small_.Get(), 16.0f, 33.0f, 200.0f, 50.0f, sec);
         for (const bool next : {false, true}) {
             const float cx = w - (next ? 26.0f : 56.0f);
             const float cy = 24.0f;
@@ -1206,53 +1276,215 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
             dc->DrawLine(D2D1::Point2F(ox + cx + dx, oy + cy), D2D1::Point2F(ox + cx - dx, oy + cy + 4.5f), Brush(dc, pri), 1.5f, round.Get());
             click_regions_.push_back({act, RECT{static_cast<LONG>(cx - 13.0f), 12, static_cast<LONG>(cx + 13.0f), 36}});
         }
+        if (!on_today) {   // 今天: back to this month and today
+            const D2D1_RECT_F chip = D2D1::RectF(w - 124.0f, 13.0f, w - 74.0f, 35.0f);
+            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + chip.left, oy + chip.top, ox + chip.right, oy + chip.bottom), 11.0f, 11.0f),
+                                     Brush(dc, hovered_action_id_ == "dk:cal-today" ? hover_bg : chip_bg));
+            centered(l10n::Get(Id::CalToday), fmt_small_.Get(), chip.left, chip.top, chip.right, chip.bottom, pri);
+            click_regions_.push_back({"dk:cal-today", RECT{static_cast<LONG>(chip.left), static_cast<LONG>(chip.top),
+                                                           static_cast<LONG>(chip.right), static_cast<LONG>(chip.bottom)}});
+        }
 
-        // 7-column month grid respecting WidgetPrefs::week_start (1=Mon, 0=Sun)
-        static constexpr const wchar_t* kHeadSun[7] = {L"日", L"一", L"二", L"三", L"四", L"五", L"六"};
+        // Weekdays, then six weeks: the month's days and, dimmed, its neighbours'.
+        std::vector<std::wstring> wd;
+        {
+            const std::wstring& all = l10n::Get(Id::CalWeekdays);
+            size_t s = 0;
+            for (size_t e; (e = all.find(L',', s)) != std::wstring::npos; s = e + 1) wd.push_back(all.substr(s, e - s));
+            wd.push_back(all.substr(s));
+            while (wd.size() < 7) wd.emplace_back();
+        }
         const int ws = dock_panel_week_start_ ? 1 : 0;
-        const float gx = 12.0f;
-        const float cw = (w - 24.0f) / 7.0f;
-        const float ch = 28.0f;
-        const float gy = 80.0f;
+        const float gx = 12.0f, cw = (w - 24.0f) / 7.0f, ch = kClockCellH, gy = kClockGridTop;
         for (int c = 0; c < 7; ++c) {
             const int dow = (c + ws) % 7;
-            const bool wknd = (dow == 0 || dow == 6);
-            centered(kHeadSun[dow], fmt_small_.Get(), gx + cw * static_cast<float>(c), 58.0f,
-                     gx + cw * static_cast<float>(c + 1), 75.0f, wknd ? red : sec);
+            centered(wd[static_cast<size_t>(dow)].size() > 1 && l10n::IsChinese() ? wd[static_cast<size_t>(dow)].substr(1)
+                                                                                  : wd[static_cast<size_t>(dow)],
+                     fmt_small_.Get(), gx + cw * static_cast<float>(c), gy - 19.0f, gx + cw * static_cast<float>(c + 1),
+                     gy - 3.0f, (dow == 0 || dow == 6) ? red : sec);
         }
-        const int first_dow = DayOfWeek(year, month, 1);
-        const int offset = (first_dow - ws + 7) % 7;
-        const int days = DaysInMonth(year, month);
-        for (int d = 1; d <= days; ++d) {
-            const int slot = offset + d - 1;
-            const int col = slot % 7;
-            const int row = slot / 7;
-            const float cx = gx + cw * (static_cast<float>(col) + 0.5f);
-            const float cy = gy + ch * (static_cast<float>(row) + 0.5f);
-            const bool today = this_month && (d == now.wDay);
-            if (today) {
-                dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ox + cx, oy + cy), 11.5f, 11.5f), Brush(dc, red));
+        const CivilDate first{year, month, 1};
+        const int lead = (model::DayOfWeekOf(first) - ws + 7) % 7;
+        const CivilDate start = model::AddDays(first, -lead);
+        for (int slot = 0; slot < 42; ++slot) {
+            const CivilDate day = model::AddDays(start, slot);
+            const bool in_month = day.m == month;
+            const int col = slot % 7, row = slot / 7;
+            const float l = gx + cw * static_cast<float>(col), t = gy + ch * static_cast<float>(row);
+            const D2D1_RECT_F cell = D2D1::RectF(ox + l + 1.5f, oy + t + 1.0f, ox + l + cw - 1.5f, oy + t + ch - 1.0f);
+            const auto mark = holidays.Lookup(day);
+            const bool is_today = day == today;
+            const bool is_sel = day == selected && !is_today;
+            char act_buf[32]{};
+            std::snprintf(act_buf, sizeof(act_buf), "dk:cal-day:%04d%02d%02d", day.y, day.m, day.d);
+            const std::string act = act_buf;
+            const float fade = in_month ? 1.0f : 0.38f;
+            auto faded = [&](uint32_t argb) {
+                const uint32_t a = static_cast<uint32_t>(static_cast<float>(argb >> 24) * fade);
+                return (a << 24) | (argb & 0x00FFFFFFu);
+            };
+            if (mark.kind == HolidayKind::Off && !is_today)
+                dc->FillRoundedRectangle(D2D1::RoundedRect(cell, 8.0f, 8.0f), Brush(dc, faded(off_bg)));
+            if (is_today) dc->FillRoundedRectangle(D2D1::RoundedRect(cell, 8.0f, 8.0f), Brush(dc, faded(red)));
+            else if (hovered_action_id_ == act) dc->FillRoundedRectangle(D2D1::RoundedRect(cell, 8.0f, 8.0f), Brush(dc, hover_bg));
+            if (is_sel) {
+                const D2D1_RECT_F ring = D2D1::RectF(cell.left + 0.75f, cell.top + 0.75f, cell.right - 0.75f, cell.bottom - 0.75f);
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(ring, 7.5f, 7.5f), Brush(dc, red), 1.5f);
             }
-            centered(std::to_wstring(d), today ? fmt_body_semi_.Get() : fmt_small_.Get(),
-                     cx - cw * 0.5f, cy - 8.5f, cx + cw * 0.5f, cy + 9.5f, today ? 0xFFFFFFFFu : pri);
+            const int dow = model::DayOfWeekOf(day);
+            const bool rest = mark.kind == HolidayKind::Off || ((dow == 0 || dow == 6) && mark.kind != HolidayKind::Work);
+            const uint32_t num_ink = is_today ? 0xFFFFFFFFu : faded(rest ? red : pri);
+            centered(std::to_wstring(day.d), fmt_cal_num_.Get(), l, t + 3.0f, l + cw, t + 21.0f, num_ink);
+            bool named = false;
+            const std::wstring sub = LunarCellLabel(day.y, day.m, day.d, &named);
+            centered(cn(sub), fmt_cal_tiny_.Get(), l + 1.0f, t + 21.0f, l + cw - 1.0f, t + ch - 4.0f,
+                     is_today ? 0xE6FFFFFFu : faded(named ? named_ink : sec));
+            if (mark.kind != HolidayKind::None) {
+                const bool off = mark.kind == HolidayKind::Off;
+                const std::wstring& badge = l10n::Get(off ? Id::CalOffBadge : Id::CalWorkBadge);
+                const float bw = l10n::IsChinese() ? 12.0f : 22.0f;
+                text(badge, fmt_cal_tiny_.Get(), l + cw - bw - 3.0f, t + 2.0f, l + cw - 1.0f, t + 13.0f,
+                     is_today ? 0xFFFFFFFFu : faded(off ? off_ink : work_ink));
+            }
+            click_regions_.push_back({act, RECT{static_cast<LONG>(l), static_cast<LONG>(t), static_cast<LONG>(l + cw),
+                                                static_cast<LONG>(t + ch)}});
         }
 
-        const float ny = gy + ch * 6.0f + 6.0f;
-        hline(ny);
-        text(L"今日待办", fmt_small_.Get(), 16.0f, ny + 8.0f, w - 16.0f, ny + 24.0f, sec);
-        float ty = ny + 28.0f;
-        int shown = 0;
-        for (const auto& td : dock_panel_todos_) {
-            if (td.done || td.text.empty()) continue;
-            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ox + 20.0f, oy + ty + 8.0f), 2.8f, 2.8f), Brush(dc, red));
-            text(td.text, fmt_small_.Get(), 30.0f, ty, w - 16.0f, ty + 18.0f, pri);
-            ty += 20.0f;
-            if (++shown >= 2) break;
+        // The picked day (today unless another was clicked): its date and lunar day, what it is, the next holiday.
+        float y = gy + ch * 6.0f + 6.0f;
+        {
+            const std::wstring& weekday = wd[static_cast<size_t>(model::DayOfWeekOf(selected))];
+            std::wstring day_line = fmt(Id::CalDayLine, selected.m, selected.d, weekday.c_str());
+            const std::wstring lunar = LunarFullText(selected.y, selected.m, selected.d);
+            if (!lunar.empty()) day_line += L"  " + cn(lunar);
+            text(day_line, fmt_body_semi_.Get(), 16.0f, y, w - 16.0f, y + 18.0f, pri);
+            y += 20.0f;
+            std::wstring what;
+            uint32_t what_ink = named_ink;
+            const auto mark = holidays.Lookup(selected);
+            if (mark.kind == HolidayKind::Off) {
+                if (const auto block = holidays.BlockOf(selected)) {
+                    const int nth = static_cast<int>(model::DaysFromCivil(selected) - model::DaysFromCivil(block->first)) + 1;
+                    what = fmt(Id::CalHolidayDay, cn(block->name).c_str(), nth, block->days);
+                    what_ink = off_ink;
+                }
+            } else if (mark.kind == HolidayKind::Work) {
+                what = fmt(Id::CalMakeupDay, cn(mark.name).c_str());
+                what_ink = work_ink;
+            }
+            const std::wstring festival = FestivalName(selected.y, selected.m, selected.d);
+            const int term = model::SolarTermOn(selected);
+            std::wstring named_day = festival;
+            if (term >= 0) named_day += (named_day.empty() ? L"" : L" · ") + std::wstring(model::SolarTermName(term));
+            if (!named_day.empty()) {
+                if (what.empty()) what = cn(named_day);
+                else if (mark.kind == HolidayKind::Off && festival.empty()) what += L" · " + cn(named_day);
+            }
+            if (!what.empty()) {
+                text(what, fmt_small_.Get(), 16.0f, y, w - 16.0f, y + 17.0f, what_ink);
+                y += 19.0f;
+            }
+            if (const auto next = holidays.NextAfter(today)) {
+                const int in_days = static_cast<int>(model::DaysFromCivil(next->first) - model::DaysFromCivil(today));
+                const std::wstring countdown = fmt(Id::CalNextHoliday, cn(next->name).c_str(), in_days) + L" · " +
+                                               fmt(Id::CalNextHolidaySpan, next->first.m, next->first.d, next->days);
+                text(countdown, fmt_small_.Get(), 16.0f, y, w - 16.0f, y + 17.0f, sec);
+            }
         }
-        if (shown == 0) {
-            text(L"今天没有未完成的待办", fmt_small_.Get(), 16.0f, ty, w - 16.0f, ty + 18.0f, sec);
+
+        // 通知: who asked for attention, newest unread first; 专注模式 and 清除 on the right.
+        y = gy + ch * 6.0f + kClockDetailH;
+        hline(y);
+        y += 8.0f;
+        const auto& notices = dock_panel_notices_;
+        int unread = 0;
+        for (const auto& n : notices) unread += n.unread ? 1 : 0;
+        text(l10n::Get(Id::NoticeTitle), fmt_body_semi_.Get(), 16.0f, y, 120.0f, y + 20.0f, pri);
+        if (unread > 0) {
+            const std::wstring count = std::to_wstring(unread);
+            const float px = 16.0f + (l10n::IsChinese() ? 30.0f : 92.0f);
+            const float pw = 8.0f + 6.5f * static_cast<float>(count.size());
+            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + px, oy + y + 3.0f, ox + px + pw, oy + y + 17.0f), 7.0f, 7.0f),
+                                     Brush(dc, red));
+            centered(count, fmt_cal_tiny_.Get(), px, y + 3.0f, px + pw, y + 17.0f, 0xFFFFFFFFu);
         }
-        footer_link(L"打开系统通知中心…", "dk:notif-center");
+        {
+            const std::wstring focus = l10n::Get(dock_panel_focus_ ? Id::NoticeFocusOn : Id::NoticeFocusOff);
+            const D2D1_RECT_F chip = D2D1::RectF(w - 16.0f - 74.0f, y, w - 16.0f, y + 21.0f);
+            const uint32_t focus_bg = dock_panel_focus_ ? 0xFF5E5CE6u : (hovered_action_id_ == "dk:focus-toggle" ? hover_bg : chip_bg);
+            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + chip.left, oy + chip.top, ox + chip.right, oy + chip.bottom), 10.5f, 10.5f),
+                                     Brush(dc, focus_bg));
+            centered(focus, fmt_small_.Get(), chip.left, chip.top, chip.right, chip.bottom, dock_panel_focus_ ? 0xFFFFFFFFu : pri);
+            click_regions_.push_back({"dk:focus-toggle", RECT{static_cast<LONG>(chip.left), static_cast<LONG>(chip.top),
+                                                              static_cast<LONG>(chip.right), static_cast<LONG>(chip.bottom)}});
+            if (!notices.empty()) {
+                const float cr = chip.left - 8.0f, cl = cr - 40.0f;
+                if (hovered_action_id_ == "dk:notice-clear")
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + cl, oy + y, ox + cr, oy + y + 21.0f), 10.5f, 10.5f),
+                                             Brush(dc, hover_bg));
+                centered(l10n::Get(Id::NoticeClear), fmt_small_.Get(), cl, y, cr, y + 21.0f, sec);
+                click_regions_.push_back({"dk:notice-clear", RECT{static_cast<LONG>(cl), static_cast<LONG>(y),
+                                                                  static_cast<LONG>(cr), static_cast<LONG>(y + 21.0f)}});
+            }
+        }
+        y += 28.0f;
+        const int64_t now_ms = dock_panel_now_unix_ms_ ? dock_panel_now_unix_ms_ : [] {
+            FILETIME ft{};
+            GetSystemTimeAsFileTime(&ft);
+            const uint64_t t = (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+            return static_cast<int64_t>(t / 10000 - 11644473600000ull);
+        }();
+        auto ago = [&](int64_t when) {
+            const int64_t m = std::max<int64_t>(0, now_ms - when) / 60000;
+            if (m < 1) return l10n::Get(Id::NoticeJustNow);
+            if (m < 60) return fmt(Id::NoticeMinutesAgo, static_cast<int>(m));
+            if (m < 24 * 60) return fmt(Id::NoticeHoursAgo, static_cast<int>(m / 60));
+            return l10n::Get(Id::NoticeYesterday);
+        };
+        if (notices.empty()) {
+            centered(l10n::Get(Id::NoticeEmpty), fmt_small_.Get(), 16.0f, y + 30.0f, w - 16.0f, y + 50.0f, sec);
+        }
+        for (size_t i = 0; i < notices.size() && i < kClockNoticeRows; ++i) {
+            const auto& n = notices[i];
+            const float rt = y + kClockNoticeRowH * static_cast<float>(i);
+            const std::string act = "dk:notice-open:" + std::to_string(i);
+            const D2D1_RECT_F row = D2D1::RectF(ox + 8.0f, oy + rt, ox + w - 8.0f, oy + rt + kClockNoticeRowH - 2.0f);
+            if (hovered_action_id_ == act) dc->FillRoundedRectangle(D2D1::RoundedRect(row, 9.0f, 9.0f), Brush(dc, hover_bg));
+            if (ID2D1Bitmap* icon = GetOrLoadDockTrayIcon(dc, n.exe_path, n.hwnd)) {
+                dc->DrawBitmap(icon, D2D1::RectF(ox + 16.0f, oy + rt + 6.0f, ox + 40.0f, oy + rt + 30.0f), n.unread ? 1.0f : 0.6f,
+                               D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            } else {
+                dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + 16.0f, oy + rt + 6.0f, ox + 40.0f, oy + rt + 30.0f), 6.0f, 6.0f),
+                                         Brush(dc, chip_bg));
+            }
+            text(n.app, fmt_body_semi_.Get(), 50.0f, rt + 2.0f, w - 86.0f, rt + 19.0f, n.unread ? pri : sec);
+            std::wstring detail = n.detail;
+            if (n.count > 1) detail = fmt(Id::NoticeAsked, n.count) + (detail.empty() ? L"" : L" · " + detail);
+            text(detail, fmt_small_.Get(), 50.0f, rt + 19.0f, w - 30.0f, rt + 34.0f, sec);
+            right_aligned(ago(n.last_unix_ms), fmt_small_right_.Get(), w - 110.0f, rt + 3.0f, w - 18.0f, rt + 19.0f, sec);
+            if (n.unread) dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ox + w - 22.0f, oy + rt + 26.0f), 3.2f, 3.2f), Brush(dc, red));
+            click_regions_.push_back({act, RECT{8, static_cast<LONG>(rt), static_cast<LONG>(w - 8.0f), static_cast<LONG>(rt + kClockNoticeRowH - 2.0f)}});
+        }
+        y += kClockNoticeRowH * static_cast<float>(kClockNoticeRows);
+
+        // 待办, when there is any left for today.
+        int pending = 0;
+        for (const auto& td : dock_panel_todos_) pending += (!td.done && !td.text.empty()) ? 1 : 0;
+        if (pending > 0) {
+            hline(y);
+            y += 8.0f;
+            text(l10n::Get(Id::TodoSection), fmt_small_.Get(), 16.0f, y, w - 16.0f, y + 16.0f, sec);
+            y += 20.0f;
+            int shown = 0;
+            for (const auto& td : dock_panel_todos_) {
+                if (td.done || td.text.empty()) continue;
+                dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ox + 20.0f, oy + y + 8.0f), 2.8f, 2.8f), Brush(dc, red));
+                text(td.text, fmt_small_.Get(), 30.0f, y, w - 16.0f, y + 18.0f, pri);
+                y += 20.0f;
+                if (++shown >= 2) break;
+            }
+        }
+        footer_link(l10n::Get(Id::NotifCenterLink), "dk:notif-center");
         break;
     }
 
@@ -1356,7 +1588,9 @@ bool DesktopOverlayController::SaveDockPanelSnapshot(const wchar_t* path,
                                                      bool dark,
                                                      uint8_t week_start,
                                                      uint8_t battery_low_pct,
-                                                     std::optional<live::SystemPowerAction> power_confirm) {
+                                                     std::optional<live::SystemPowerAction> power_confirm,
+                                                     int cal_month_offset,
+                                                     model::CivilDate cal_selected) {
     if (!path || !*path || kind == DockPanelKind::None) return false;
     if (!EnsureRenderDevices() || !d2d_factory_) return false;
     dark_mode_ = dark;
@@ -1374,6 +1608,11 @@ bool DesktopOverlayController::SaveDockPanelSnapshot(const wchar_t* path,
     dock_power_sleep_ = true;
     dock_power_user_ = CurrentUserName();
     ComputeDockPanelDimensions(kind, snap, card_w_, card_h_, dock_power_sleep_);
+    if (kind == DockPanelKind::Clock) {
+        dock_cal_selected_ = cal_selected;
+        dock_panel_month_offset_ = cal_month_offset;
+        card_h_ = ClockPanelHeight();
+    }
 
     const UINT pad = 20;
     const UINT img_w = static_cast<UINT>(card_w_) + pad * 2;

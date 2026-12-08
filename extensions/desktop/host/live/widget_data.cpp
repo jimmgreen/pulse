@@ -209,6 +209,10 @@ int Round(const Json* v) { return v && v->kind == Json::Kind::Number ? static_ca
 
 } // namespace
 
+bool HttpsGetText(const wchar_t* host, const std::wstring& path, std::string& body) {
+    return HttpsGet(host, path, body);
+}
+
 WeatherResult FetchWeather(const std::wstring& city) {
     WeatherResult r;
     if (city.empty()) { r.error = L"在设置里选一个城市"; return r; }

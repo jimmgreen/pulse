@@ -647,6 +647,8 @@ bool DesktopOverlayController::EnsureRenderDevices() {
         !mk(11.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, false, true, fmt_small_) ||
         !mk(11.0f, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_CENTER, false, false, fmt_small_center_) ||
         !mk(11.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, false, false, fmt_small_right_) ||
+        !mk(14.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, false, false, fmt_cal_num_) ||
+        !mk(9.5f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, false, true, fmt_cal_tiny_) ||
         !mk_fluent(12.0f, fmt_fluent_12_) ||
         !mk_fluent(15.0f, fmt_fluent_15_) ||
         !mk_fluent(20.0f, fmt_fluent_20_)) {

@@ -30,6 +30,7 @@ add_library(pulse_desktop_model STATIC
     host/model/rules_and_health.cpp
     host/model/undo_history.cpp
     host/model/app_drawer_catalog.cpp
+    host/model/cn_calendar.cpp
     host/ai/desktop_ai_organizer.cpp
 )
 set_source_files_properties(host/model/app_drawer_catalog.cpp PROPERTIES COMPILE_OPTIONS "/WX")
@@ -96,6 +97,8 @@ add_library(pulse_desktop_mount_gfx STATIC
     host/stage/stage_view.cpp
     host/stage/stage_capture.cpp
     host/live/shell_attention.cpp
+    host/live/attention_log.cpp
+    host/live/holiday_updater.cpp
     host/live/dock_attention.cpp
     host/live/dock_now_playing.cpp
     host/live/app_volume.cpp
@@ -731,6 +734,26 @@ target_compile_options(pulse_desktop_jump_list_test PRIVATE /W4 /WX /permissive-
 target_compile_definitions(pulse_desktop_jump_list_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_include_directories(pulse_desktop_jump_list_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
 target_link_libraries(pulse_desktop_jump_list_test PRIVATE ole32 shell32 shlwapi propsys uuid)
+
+add_executable(pulse_desktop_attention_log_test tests/attention_log_test.cpp host/live/attention_log.cpp)
+target_compile_features(pulse_desktop_attention_log_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_attention_log_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_attention_log_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_attention_log_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+
+add_executable(pulse_desktop_holiday_updater_test tests/holiday_updater_test.cpp host/live/widget_data.cpp)
+target_compile_features(pulse_desktop_holiday_updater_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_holiday_updater_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_holiday_updater_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_holiday_updater_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+target_link_libraries(pulse_desktop_holiday_updater_test PRIVATE pulse_desktop_mount_gfx pulse_desktop_model pdh)
+
+add_executable(pulse_desktop_cn_calendar_test tests/cn_calendar_test.cpp)
+target_compile_features(pulse_desktop_cn_calendar_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_cn_calendar_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_cn_calendar_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_cn_calendar_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+target_link_libraries(pulse_desktop_cn_calendar_test PRIVATE pulse_desktop_mount_gfx pulse_desktop_model)
 
 add_executable(pulse_desktop_app_catalog_cache_test tests/app_catalog_cache_test.cpp)
 target_compile_features(pulse_desktop_app_catalog_cache_test PRIVATE cxx_std_20)

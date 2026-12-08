@@ -6971,6 +6971,28 @@ StageSeatsMany	IDS_STAGE_SEATS_MANY	8412	舞台同时放 %d 个应用	Stage hold
 StageStripApps	IDS_STAGE_STRIP_APPS	8413	侧栏最多显示 %d 个应用	Strip shows up to %d apps	側欄最多顯示 %d 個應用程式
 StageMenuLock	IDS_STAGE_MENU_LOCK	8414	把舞台上的应用锁成组合	Lock the stage's apps together	把舞台上的應用程式鎖成組合
 StageMenuSplit	IDS_STAGE_MENU_SPLIT	8415	拆开组合	Split into separate apps	
+CalToday	IDS_CAL_TODAY	8416	今天	Today	
+CalOffBadge	IDS_CAL_OFF_BADGE	8417	休	Off	
+CalWorkBadge	IDS_CAL_WORK_BADGE	8418	班	Work	
+CalMonthTitle	IDS_CAL_MONTH_TITLE	8419	%d年%d月	%d / %d	
+CalWeekdays	IDS_CAL_WEEKDAYS	8420	周日,周一,周二,周三,周四,周五,周六	Sun,Mon,Tue,Wed,Thu,Fri,Sat	
+CalDayLine	IDS_CAL_DAY_LINE	8421	%d月%d日 %s	%d/%d %s	
+CalHolidayDay	IDS_CAL_HOLIDAY_DAY	8422	%s · 放假第 %d 天，共 %d 天	%s · day %d of %d off	
+CalMakeupDay	IDS_CAL_MAKEUP_DAY	8423	补班 · %s调休	Working day · made up for %s	
+CalNextHoliday	IDS_CAL_NEXT_HOLIDAY	8424	下个假期 %s · 还有 %d 天	Next: %s in %d days	
+CalNextHolidaySpan	IDS_CAL_NEXT_HOLIDAY_SPAN	8425	%d月%d日起放 %d 天	From %d/%d, %d days off	
+NoticeTitle	IDS_NOTICE_TITLE	8426	通知	Notifications	
+NoticeEmpty	IDS_NOTICE_EMPTY	8427	没有新通知	No new notifications	
+NoticeClear	IDS_NOTICE_CLEAR	8428	清除	Clear	
+NoticeFocusOn	IDS_NOTICE_FOCUS_ON	8429	专注中	Focusing	
+NoticeFocusOff	IDS_NOTICE_FOCUS_OFF	8430	专注模式	Focus	
+NoticeJustNow	IDS_NOTICE_JUST_NOW	8431	刚刚	Just now	
+NoticeMinutesAgo	IDS_NOTICE_MINUTES_AGO	8432	%d 分钟前	%d min ago	
+NoticeHoursAgo	IDS_NOTICE_HOURS_AGO	8433	%d 小时前	%d h ago	
+NoticeYesterday	IDS_NOTICE_YESTERDAY	8434	昨天	Yesterday	
+NoticeAsked	IDS_NOTICE_ASKED	8435	提醒 %d 次	%d alerts	
+TodoSection	IDS_TODO_SECTION	8436	待办	To-do	
+NotifCenterLink	IDS_NOTIF_CENTER_LINK	8437	打开系统通知中心…	Open the Windows notification center…	
 DeviceOrDriverRefusedOperation	IDS_DEVICE_OR_DRIVER_REFUSED_OPERATION	8359	无法完成操作，可能是设备连接异常、云盘/挂载工具未就绪，或被安全软件拦截。请检查后重试。	The operation couldn't be completed. Check the device connection, sync or mount app, or security software, then try again.	
 RenameItemChangedExternally	IDS_RENAME_ITEM_CHANGED_EXTERNALLY	8360	此项在操作期间已被其他程序更改，未执行重命名。请刷新后重试。	This item was changed by another program during the operation, so it wasn't renamed. Refresh and try again.	
 RenameFailedGeneric	IDS_RENAME_FAILED_GENERIC	8361	无法完成重命名。请检查磁盘连接、位置权限或同步状态后重试。	Couldn't rename this item. Check the drive connection, permissions, or sync status and try again.	

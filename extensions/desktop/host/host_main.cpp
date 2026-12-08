@@ -50,6 +50,9 @@
 #include "host/live/download_watch.h"
 #include "host/live/dock_now_playing.h"
 #include "host/live/shell_attention.h"
+#include "host/live/attention_log.h"
+#include "host/live/holiday_updater.h"
+#include "host/model/cn_calendar.h"
 #include "host/live/system_power.h"
 #include "host/stage/stage_manager.h"
 #include "host/model/desktop_model.h"
@@ -211,6 +214,7 @@ constexpr UINT kMsgDeviceUseChanged = WM_APP + 57; // an app started or stopped 
 constexpr UINT kMsgDownloadsChanged = WM_APP + 58; // a browser download grew, finished or was cancelled
 constexpr UINT kMsgDockPowerFailed = WM_APP + 59;  // ⏻ 睡眠 was refused (it runs off the UI thread)
 constexpr UINT kMsgStageWindows = WM_APP + 60;     // 台前调度: a top-level window appeared, hid or went away
+constexpr UINT kMsgHolidaysReady = WM_APP + 61;    // 节假日: year files read or downloaded (HolidayUpdater)
 constexpr UINT_PTR kTimerGroupInteraction = 109;
 constexpr UINT_PTR kTimerHoverGlass = 110;
 constexpr UINT_PTR kTimerDockFollowup = 111;
@@ -1749,6 +1753,11 @@ public:
         dock_sys_monitor_.SetEnabled(state_.settings.dock_enabled && state_.settings.dock_system_area);
         StartShellAttention();
         if (!host::IsHeadlessTestMode()) live::StartJumpListIndex();  // the Dock menus' jump lists
+        // 节假日: the built-in notices at once, then cached and downloaded years (never in tests: no network).
+        if (!host::IsHeadlessTestMode()) {
+            holiday_updater_.Start(mount_.Hwnd(), kMsgHolidaysReady,
+                                   (std::filesystem::path(mount::DefaultLayoutStateFilePath()).parent_path() / L"holidays").wstring());
+        }
         if (model::BoardHasKind(state_.tiles, model::TileKind::Battery)) {
             live_data_.battery = live::SampleBatteryPower(true);
             last_battery_sample_ms_ = GetTickCount64();
@@ -2521,6 +2530,7 @@ private:
         // Dock popups use DrawMenuMaterial (theme-locked frost + body veil across LiquidGlass,
         // Acrylic, Mica, MicaAlt, and Solid), so foreground ink tracks state_.settings.dark_mode directly.
         overlays_.SetDockPanelLightInk(state_.settings.dark_mode);
+        if (pk == PK::Clock) PushDockNotices();
         if (overlays_.OpenDockSystemPanel(wa_dip, anchor, state_.settings.dock_position, pk,
                                           live_data_.dock.sys_snap, slot.tray_index,
                                           state_.settings.widgets.week_start,
@@ -2547,6 +2557,48 @@ private:
         if (shell_attention_.OnShellHook(code, hwnd, GetTickCount64(), pid, exe)) SyncDockAttention();
     }
 
+    // The app behind a window, as the Dock names it: its Dock icon's title, else its tray icon's, else the
+    // executable's name. No file is read on the UI thread.
+    std::wstring NoticeAppName(HWND hwnd, const std::wstring& exe) const {
+        for (const auto& it : live_data_.dock.items)
+            if (!it.title.empty() && std::find(it.windows.begin(), it.windows.end(), hwnd) != it.windows.end()) return it.title;
+        const std::wstring key = live::AttentionLog::KeyOf(exe);
+        for (const auto& it : live_data_.dock.items)
+            if (!it.title.empty() && !it.launch_path.empty() && live::AttentionLog::KeyOf(it.launch_path) == key) return it.title;
+        for (const auto& t : live_data_.dock.sys_snap.tray_apps) {
+            if (t.title.empty() || live::AttentionLog::KeyOf(t.exe_path) != key) continue;
+            const size_t cut = t.title.find_first_of(L":：\r\n(（");   // "QQ: 昵称(1234)" -> "QQ"
+            return cut == std::wstring::npos ? t.title : t.title.substr(0, cut);
+        }
+        std::wstring stem = std::filesystem::path(exe).stem().wstring();
+        return stem.empty() ? exe : stem;
+    }
+
+    // 通知: every window asking right now, with its app and title; a window that newly asks is a new row.
+    void FeedAttentionLog() {
+        std::vector<live::AttentionRequest> asking;
+        for (const auto& e : shell_attention_.Entries()) {
+            if (!e.hwnd || !IsWindow(e.hwnd)) continue;
+            wchar_t title[256]{};
+            GetWindowTextW(e.hwnd, title, ARRAYSIZE(title));   // a top-level window's caption: no message sent
+            asking.push_back({e.hwnd, e.exe_path, NoticeAppName(e.hwnd, e.exe_path), title});
+        }
+        if (attention_log_.Sync(asking, NowUnixMs())) PushDockNotices();
+    }
+
+    void PushDockNotices() {
+        attention_log_.Prune(NowUnixMs());
+        overlays_.SetDockNotices(attention_log_.Items(), live_data_.dock.focus_mode);
+    }
+
+    // The user is looking at that app now: its rows are read.
+    void MarkForegroundNoticeRead(HWND fg) {
+        if (!fg || attention_log_.Items().empty()) return;
+        DWORD pid = 0;
+        std::wstring exe;
+        if (live::ResolveWindowProcess(fg, pid, exe) && attention_log_.MarkRead(exe)) PushDockNotices();
+    }
+
     // 专注模式: marks stay but turn into still grey dots; when it ends the user hears who asked.
     void SetDockFocusMode(bool on) {
         auto& dock = live_data_.dock;
@@ -2561,9 +2613,11 @@ private:
         RecomputeDockSysLayout(); // the slot's tint and tooltip follow
         StartAnimClock();
         InvalidateDockBar();
+        PushDockNotices();   // the 日历 panel's 专注模式 switch
     }
 
     void SyncDockAttention() {
+        FeedAttentionLog();   // after every change of the tracker, so a window that asks again counts again
         auto& dock = live_data_.dock;
         if (!live::ResolveDockAttention(shell_attention_, dock, NowAnimMs())) return;
         if (dock.focus_mode) focus_log_.Note(dock);
@@ -2835,6 +2889,24 @@ private:
             live::OpenWindowsSettingsUri(uri.c_str());
         } else if (cmd == "notif-center") {
             live::OpenWindowsNotificationCenter();
+        } else if (cmd == "notice-clear") {
+            attention_log_.Clear();
+            PushDockNotices();
+        } else if (cmd == "focus-toggle") {
+            SetDockFocusMode(!live_data_.dock.focus_mode);
+        } else if (cmd.starts_with("notice-open:")) {
+            // Bring that app's window up (restored if minimised); its row is read once it is in front.
+            const size_t i = static_cast<size_t>(std::atoi(cmd.c_str() + 12));
+            if (i < attention_log_.Items().size()) {
+                const live::DockNotice n = attention_log_.Items()[i];
+                attention_log_.MarkRead(n.exe_path);
+                PushDockNotices();
+                if (n.hwnd && IsWindow(n.hwnd)) {
+                    ActivateWindowReliably(n.hwnd);
+                } else if (!n.exe_path.empty()) {
+                    LaunchFromDock(n.exe_path);
+                }
+            }
         } else if (cmd == "vol-mute") {
             int p = live_data_.dock.sys_snap.volume_pct;
             bool m = live_data_.dock.sys_snap.muted;
@@ -10907,6 +10979,7 @@ private:
             handled = true;
             dock_handoff_.Tick(GetForegroundWindow(), GetTickCount64());
             SyncStage();
+            MarkForegroundNoticeRead(GetForegroundWindow());
             g_fg_change_posted.store(false, std::memory_order_release);
             if (IsWindowVisible(dock_name_tip_.Hwnd())) SyncDockNameTip();
             if (HWND h = mount_.Hwnd()) SetTimer(h, kTimerFgSnapshot, 700, nullptr);   // restarts on each change
@@ -10922,6 +10995,18 @@ private:
             handled = true;
             overlays_.SetAppDrawerApps(app_drawer_scanner_.CachedApps(), app_drawer_scanner_.IsScanning());
             return 0;
+
+        case kMsgHolidaysReady: {
+            handled = true;
+            bool merged = false;
+            for (const auto& json : holiday_updater_.TakeReady()) merged |= model::SharedCnHolidays().MergeYearJson(json);
+            if (merged) {
+                // The 日历 panel, the calendar widgets and their detail card show 休 / 班 from the new notice.
+                overlays_.UpdateDockSystemPanel(live_data_.dock.sys_snap);
+                renderer_.InvalidateAll();
+            }
+            return 0;
+        }
 
         case kMsgVideoWallpaper: {
             handled = true;
@@ -13262,6 +13347,8 @@ private:
     live::DockSystemMonitor dock_sys_monitor_;
     live::ShellHookWindow shell_hook_window_;
     live::ShellAttentionTracker shell_attention_;
+    live::AttentionLog attention_log_;        // the 日历 panel's 通知
+    live::HolidayUpdater holiday_updater_;
     live::CapabilityUsageMonitor device_use_monitor_;
     live::DownloadWatcher download_watch_;
     size_t downloads_seen_finished_ = 0;
