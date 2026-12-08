@@ -151,7 +151,7 @@ int main() {
         d.display_pick = 3;
         pd::DockPrefs back;
         Check(pd::DecodeDockPrefs(pd::EncodeDockPrefs(d), back) && back == d, "round trip keeps mode and screen");
-        Check(pd::EncodeDockPrefs(d).ends_with(L",2,3"), "appended after the old fields");
+        Check(pd::EncodeDockPrefs(d).find(L",1,2,3") == pd::EncodeDockPrefs(d).size() - 8, "appended after the old fields");
         pd::DockPrefs clamp;
         Check(pd::DecodeDockPrefs(L"d1;1,0,0,1,48,1,152,1,1,7,42", clamp) && clamp.display_mode == 3 && clamp.display_pick == 9,
               "out-of-range values are clamped");

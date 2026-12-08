@@ -185,6 +185,7 @@ struct BeautifySettings {
     bool dock_hide_taskbar = true;    // While the Dock is on, the Windows taskbar is hidden (no edge reveal)
     uint8_t dock_display_mode = 0;    // 程序坞显示在: 0=跟随, 1=仅主屏, 2=固定 (dock_display_id), 3=所有屏幕
     std::wstring dock_display_id;     // 固定: the screen's monitor device-interface ID, kept while it is unplugged
+    bool dock_win_numbers = true;     // Win+1…9 opens or switches to the Dock's n-th app (live/win_key.h)
     // Dock stacks (叠放): how a Dock folder opens when clicked, and its order.
     uint8_t dock_stack_view = 0;      // 0=Automatic, 1=Fan, 2=Grid, 3=List (overlays::DockStackView)
     uint8_t dock_stack_sort = 0;      // 0=Date created, 1=Name, 2=Date modified, 3=Kind
@@ -222,6 +223,7 @@ inline DockPrefs ExtractDockPrefs(const BeautifySettings& s) noexcept {
     d.system_area = s.dock_system_area;
     d.hide_taskbar = s.dock_hide_taskbar;
     d.display_mode = std::min<uint8_t>(s.dock_display_mode, 3);
+    d.win_numbers = s.dock_win_numbers;
     return d;
 }
 
@@ -236,6 +238,7 @@ inline void ApplyDockPrefs(const DockPrefs& d, BeautifySettings& s) noexcept {
     s.dock_system_area = d.system_area;
     s.dock_hide_taskbar = d.hide_taskbar;
     s.dock_display_mode = std::min<uint8_t>(d.display_mode, 3);
+    s.dock_win_numbers = d.win_numbers;
 }
 
 inline uint8_t GlassPresetToModeIndex(uint8_t preset) noexcept {

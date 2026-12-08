@@ -140,6 +140,7 @@ struct DockPrefs {
     bool hide_taskbar = true;       // 程序坞开启时隐藏 Windows 任务栏（贴边也不弹出），退出或异常结束时恢复
     uint8_t display_mode = 0;       // 程序坞显示在: 0=跟随, 1=仅主屏, 2=固定到某块屏, 3=所有屏幕
     uint8_t display_pick = 0;       // 固定到: the n-th screen (1-based; primary first, then left to right); 0 = as it is
+    bool win_numbers = true;        // Win+1…9 打开或切换程序坞上的第 n 个应用（关闭后交还 Windows 任务栏）
     bool operator==(const DockPrefs&) const noexcept = default;
 };
 
@@ -156,6 +157,7 @@ inline std::wstring EncodeDockPrefs(const DockPrefs& d) {
         d.hide_taskbar ? 1u : 0u,
         std::min<uint8_t>(d.display_mode, 3),
         std::min<uint8_t>(d.display_pick, 9),
+        d.win_numbers ? 1u : 0u,
     };
     std::wstring out = L"d1;";
     for (size_t i = 0; i < std::size(nums); ++i) {
@@ -193,6 +195,7 @@ inline bool DecodeDockPrefs(std::wstring_view s, DockPrefs& d) {
     q.hide_taskbar = num(8, 0, 1, q.hide_taskbar) != 0;  // absent in older encodings: keeps d's value (default on)
     q.display_mode = static_cast<uint8_t>(num(9, 0, 3, q.display_mode));  // older encodings: as it was (default 跟随)
     q.display_pick = static_cast<uint8_t>(num(10, 0, 9, q.display_pick));
+    q.win_numbers = num(11, 0, 1, q.win_numbers) != 0;  // older encodings: as it was (default on)
     d = q;
     return true;
 }

@@ -44,6 +44,16 @@ public:
         return true;
     }
     bool Leaving() const noexcept { return hwnd_ && leaving_; }
+    // Hands a Dock brought up some other way (the Windows key) to the edge logic: it stays while the pointer is
+    // on it and slides away as usual once it is not.
+    void Adopt(HWND foreground, unsigned side, double now) noexcept {
+        if (!hwnd_) return;
+        candidate_ = foreground;
+        side_ = side;
+        last_inside_ = now;
+        since_ = now;
+        leaving_ = false;
+    }
 
     using Paint = std::function<bool(void* pixels, unsigned w, unsigned h)>;
     using Click = std::function<void(POINT screen, bool menu)>;

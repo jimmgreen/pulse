@@ -44,6 +44,7 @@
 #include "host/live/dock_attention.h"
 #include "host/live/app_volume.h"
 #include "host/live/dock_displays.h"
+#include "host/live/win_key.h"
 #include "host/live/jump_list.h"
 #include "host/live/app_processes.h"
 #include "host/live/dock_device_use.h"
@@ -218,6 +219,7 @@ constexpr UINT kMsgDeviceUseChanged = WM_APP + 57; // an app started or stopped 
 constexpr UINT kMsgDownloadsChanged = WM_APP + 58; // a browser download grew, finished or was cancelled
 constexpr UINT kMsgDockPowerFailed = WM_APP + 59;  // ⏻ 睡眠 was refused (it runs off the UI thread)
 constexpr UINT kMsgStageWindows = WM_APP + 60;     // 台前调度: a top-level window appeared, hid or went away
+constexpr UINT kMsgWinKey = WM_APP + 64;          // the Windows key: wParam 0 alone, 1..9 Win + that digit (WinKeyHook)
 constexpr UINT kMsgChatsReady = WM_APP + 63;       // 通知: WeChat's chat list or a Feishu popup was read
 constexpr UINT kMsgToastsReady = WM_APP + 62;      // 通知: new Windows notifications, or their access changed
 constexpr UINT kMsgHolidaysReady = WM_APP + 61;    // 节假日: year files read or downloaded (HolidayUpdater)
@@ -1785,6 +1787,7 @@ public:
                                            &OnSystemForegroundEvent, 0, 0,
                                            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
 #endif
+        SyncWinKeyHook();
         stage_.SetNotify(mount_.Hwnd(), kMsgStageWindows);
         stage_.SetWake([this]() { KickStageTimer(); });
         stage_.SetSnapshotFallback([this](HWND w, stage::StageImage& out) { return StageSnapshotFallback(w, out); });
@@ -2146,6 +2149,11 @@ private:
         if (GetEnvironmentVariableW(L"PULSE_DESKTOP_TEST_SCREENS", v, ARRAYSIZE(v)) && _wcsicmp(v, L"split") == 0)
             test_split_screen_ = true;
         v[0] = 0;
+        if (GetEnvironmentVariableW(L"PULSE_DESKTOP_TEST_INJECTED_KEYS", v, ARRAYSIZE(v)) && v[0] == L'1') test_injected_keys_ = true;
+        v[0] = 0;
+        if (GetEnvironmentVariableW(L"PULSE_DESKTOP_TEST_DOCK_HIDE", v, ARRAYSIZE(v)) && v[0] >= L'0' && v[0] <= L'2')
+            state_.settings.dock_hide_mode = static_cast<uint8_t>(v[0] - L'0');
+        v[0] = 0;
         if (!GetEnvironmentVariableW(L"PULSE_DESKTOP_TEST_DOCK_DISPLAY", v, ARRAYSIZE(v))) return;
         const std::wstring s = v;
         if (s == L"follow") state_.settings.dock_display_mode = live::kDockDisplayFollow;
@@ -2192,6 +2200,81 @@ private:
         renderer_.InvalidateAll();
         renderer_.Tick(state_, group_views_, tile_board_rect_, live_data_, interaction_);
         SyncDockNameTip();
+    }
+
+    // ---- The Windows key (live/win_key.h) ----
+    // One hook while the Dock is on and it has a use: Win + 1..9 (the setting), or the reveal (auto/smart hide).
+    void SyncWinKeyHook() {
+        const bool on = state_.settings.dock_enabled && !host::IsHeadlessTestMode() && mount_.Hwnd() != nullptr;
+        const bool numbers = on && state_.settings.dock_win_numbers;
+        const bool alone = on && state_.settings.dock_hide_mode != 0;
+        if (!numbers && !alone) {
+            win_key_.reset();
+            win_reveal_since_ = -1;
+            return;
+        }
+        if (win_key_ && win_key_->Numbers() == numbers && win_key_->Alone() == alone) return;
+        win_key_.reset();
+        win_key_ = std::make_unique<live::WinKeyHook>(mount_.Hwnd(), kMsgWinKey, numbers, alone, test_injected_keys_);
+    }
+
+    void OnWinKey(WPARAM wp) {
+        if (!state_.settings.dock_enabled || session_locked_ || display_off_) return;
+        if (wp == 0) BeginWinReveal();
+        else if (wp <= 9) ActivateDockNumber(static_cast<int>(wp));
+    }
+
+    // Win + n: the Dock's n-th app (apps only, left to right) opens, comes to the front, or (already in front)
+    // minimizes or shows its next window, as a click on its icon does.
+    void ActivateDockNumber(int n) {
+        std::vector<live::DockNumberItem> items;
+        items.reserve(live_data_.dock.items.size());
+        for (const auto& it : live_data_.dock.items) {
+            items.push_back({it.kind == render::DockBarItemKind::App && it.key.rfind(L"special:", 0) != 0, it.is_ghost});
+        }
+        const int idx = live::DockItemForNumber(items.data(), items.size(), n);
+        if (idx < 0) return;
+        live::TapForegroundKey();
+        const HWND fg = GetForegroundWindow();
+        // The keys went to the app in front: share its input state so Windows lets the switch happen.
+        const DWORD fg_thread = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+        const DWORD me = GetCurrentThreadId();
+        const bool attached = fg_thread && fg_thread != me && AttachThreadInput(me, fg_thread, TRUE);
+        AllowSetForegroundWindow(ASFW_ANY);
+        if (fg && fg != mount_.Hwnd()) last_external_fg_hwnd_ = fg;
+        ActivateDockBarItem(static_cast<size_t>(idx), false, true, fg);
+        if (attached) AttachThreadInput(me, fg_thread, FALSE);
+    }
+
+    bool WinRevealActive() const noexcept { return win_reveal_since_ >= 0; }
+
+    // The Windows key alone (the Start menu opening): an auto-hidden Dock comes up with it, over the app in front
+    // when that covers the desktop, and goes again once the Start menu closes.
+    void BeginWinReveal() {
+        if (state_.settings.dock_hide_mode == 0) return;
+        const HWND fg = GetForegroundWindow();
+        if (live::IsSystemStartMenuWindow(fg)) return;   // the Windows key closing the Start menu
+        const double now = NowAnimMs();
+        win_reveal_since_ = now;
+        win_reveal_seen_start_ = false;
+        win_reveal_fg_ = fg;
+        win_reveal_covered_ = fg && video::IsWindowCoveringDesktop(fg, mount_.Hwnd(), overlays_.OverlayHwnd(), GetCurrentProcessId());
+        EvaluateDockAutoHide(now);
+        POINT cursor{};
+        GetCursorPos(&cursor);
+        UpdateEdgeDock(fg, cursor, now);
+    }
+
+    void TickWinReveal(double now) {
+        if (!WinRevealActive()) return;
+        const bool start = live::IsSystemStartMenuWindow(GetForegroundWindow());
+        if (start) win_reveal_seen_start_ = true;
+        if (start || (!win_reveal_seen_start_ && now - win_reveal_since_ < 1200.0)) return;
+        win_reveal_since_ = -1;
+        dock_bar_last_reveal_touch_ms_ = now;   // the usual grace before it hides again
+        // The edge Dock stays while the pointer is on it and slides away as usual once it is not.
+        if (edge_dock_.Window()) edge_dock_.Adopt(GetForegroundWindow(), state_.settings.dock_position, now);
+        EvaluateDockAutoHide(now);
     }
 
     // The top of the desktop's own layer: the window holding the desktop icons' view, or the surface the desktop
@@ -3480,6 +3563,13 @@ private:
             CloseEdgeDock();
             return;
         }
+        if (WinRevealActive()) {   // the Windows key: up with the Start menu, over the app covering the desktop
+            if (win_reveal_covered_ && !edge_dock_.Window()) {
+                edge_display_ = DockDisplayIndex();
+                OpenEdgeDock(now, cursor, win_reveal_fg_);
+            }
+            return;   // its frame timer runs it meanwhile
+        }
         if (!edge_dock_.Window()) edge_display_ = EdgeDisplayFor(cursor);
         const RECT monitor = EdgeMonitorPx();
         const unsigned side = state_.settings.dock_position;
@@ -3830,7 +3920,7 @@ private:
         const bool prev_hide = dock_bar_should_hide_;
         if (!state_.settings.dock_enabled || state_.settings.dock_hide_mode == 0) {
             dock_bar_should_hide_ = false;
-        } else if (dock_bar_pointer_inside_ || dock_bar_pressed_idx_ >= 0 || dock_sys_pressed_ ||
+        } else if (WinRevealActive() || dock_bar_pointer_inside_ || dock_bar_pressed_idx_ >= 0 || dock_sys_pressed_ ||
                    interaction_.dock_bar_drag.active || dock_bar_resizing_ || overlays_.IsOpen()) {
             dock_bar_should_hide_ = false;
             dock_bar_last_reveal_touch_ms_ = now_ms;
@@ -6016,6 +6106,7 @@ private:
         // Every window 台前调度 tucked away comes back before the host goes.
         try { stage_.SetEnabled(false, DockMonitorPx(), GetTickCount64()); } catch (...) {}
         screen_docks_.clear();
+        win_key_.reset();
         interaction_.external_dock_name_tip = false;
         dock_name_tip_.Hide();
         g_console_close_target.store(nullptr);
@@ -11141,6 +11232,7 @@ private:
                         ApplyDockDisplayChoice(next.display_pick, prev_display_mode);
                         if (DockDisplayIndex() != prev_display) DockScreenChanged();
                         SyncScreenDocks(NowAnimMs());
+                        SyncWinKeyHook();
                         if (prev_pos != state_.settings.dock_position) {
                             dock_bar_pointer_inside_ = false;
                             dock_bar_hover_presence_ = 0.0f;
@@ -11626,6 +11718,11 @@ private:
             UpdateDesktopActivity();
             break;
 
+        case kMsgWinKey:
+            handled = true;
+            OnWinKey(wp);
+            return 0;
+
         case kMsgForegroundChanged:
             handled = true;
             dock_handoff_.Tick(GetForegroundWindow(), GetTickCount64());
@@ -12019,6 +12116,7 @@ private:
                     ResampleForegroundOnZoomChange(NowAnimMs());
                 }
                 POINT cursor{};
+                TickWinReveal(NowAnimMs());
                 if (!session_locked_ && !display_off_ && GetCursorPos(&cursor)) {
                     UpdateEdgeDock(GetForegroundWindow(), cursor, NowAnimMs());
                     TickDockFollow(cursor);
@@ -14160,6 +14258,12 @@ private:
     std::vector<std::unique_ptr<ScreenDock>> screen_docks_;
     HWND desktop_layer_top_ = nullptr;
     double desktop_layer_due_ = 0;
+    bool test_injected_keys_ = false;                    // test instances: synthetic keys count (smoke tests)
+    std::unique_ptr<live::WinKeyHook> win_key_;          // Win + 1..9 and the Windows key alone (live/win_key.h)
+    double win_reveal_since_ = -1;                       // the Windows key alone brought the auto-hidden Dock up
+    HWND win_reveal_fg_ = nullptr;                       // the app in front when it did
+    bool win_reveal_seen_start_ = false;                 // the Start menu has been in front since
+    bool win_reveal_covered_ = false;                    // that app covers the desktop: the edge Dock comes up
     bool dock_bar_should_hide_ = false;
     double dock_bar_last_reveal_touch_ms_ = 0.0;
     HWINEVENTHOOK dock_min_hook_ = nullptr;

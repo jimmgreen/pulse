@@ -754,6 +754,7 @@ void DesktopPrefs::ApplyJson(std::string_view json) {
     if (ipc::JsonFindUint64(json, "dock_max_scale_x100", u)) dock.max_scale_x100 = static_cast<uint16_t>(std::clamp<uint64_t>(u, 100, 195));
     if (ipc::JsonFindBool(json, "dock_system_area", b)) dock.system_area = b;
     if (ipc::JsonFindBool(json, "dock_hide_taskbar", b)) dock.hide_taskbar = b;
+    if (ipc::JsonFindBool(json, "dock_win_numbers", b)) dock.win_numbers = b;
     if (std::wstring city; ipc::JsonFindWide(json, "weather_city", city)) {
         weather_city = city.substr(0, 40);
     }
@@ -1092,6 +1093,10 @@ void DesktopSettingsPage::BuildTree(ModelArena& a, PulseUiModelTree& tree) {
     auto dock_sys_row = srow("dock-sys", "dock-sys", "系统状态与托盘区", "右侧统一显示托盘图标、输入法、Wi-Fi、音量、蓝牙、电池与时间面板",
                              {make_switch("dock-sys-sw", "dock_sys")});
     dock_sys_row.visible_binding = a.OptStr("state.dock_enabled");
+    auto dock_winnum_row = srow("dock-winnum", "dock", "Win+数字打开程序坞应用",
+                                "Win+1…9 依次打开或切换程序坞上的应用（只算应用图标，从左往右）；关闭后交还 Windows 任务栏",
+                                {make_switch("dock-winnum-sw", "dock_winnum")});
+    dock_winnum_row.visible_binding = a.OptStr("state.dock_enabled");
     auto dock_card = make_card("dock-card", {
         srow("dock-en", "dock", "显示液态玻璃程序坞", "在桌面边缘停靠常用应用、运行窗口、回收站与系统状态区",
              {make_switch("dock-en-sw", "dock_enabled")}),
@@ -1104,6 +1109,7 @@ void DesktopSettingsPage::BuildTree(ModelArena& a, PulseUiModelTree& tree) {
         dock_size_row,
         dock_mag_row,
         dock_sys_row,
+        dock_winnum_row,
     });
 
     auto organize_card = make_card("organize-card", {
@@ -1388,6 +1394,7 @@ void DesktopSettingsPage::BuildTree(ModelArena& a, PulseUiModelTree& tree) {
     a.AddState("dock_enabled", prefs_.dock.enabled ? "true" : "false");
     a.AddState("dock_pos", std::to_string(std::min<uint8_t>(prefs_.dock.position, 2)));
     a.AddState("dock_display", std::to_string(std::min<uint8_t>(prefs_.dock.display_mode, 3)));
+    a.AddState("dock_winnum", prefs_.dock.win_numbers ? "true" : "false");
     a.AddState("dock_screen", std::to_string(prefs_.dock.display_pick ? prefs_.dock.display_pick - 1 : 0));
     a.AddState("dock_fixed", prefs_.dock.enabled && prefs_.dock.display_mode == 2 ? "true" : "false");
     a.AddState("dock_hide", std::to_string(std::min<uint8_t>(prefs_.dock.hide_mode, 2)));
@@ -1719,6 +1726,7 @@ void DesktopSettingsPage::PushStatesToUi() {
         {Sv("dock_enabled"), Sv(prefs_.dock.enabled ? "true" : "false")},
         {Sv("dock_pos"), Sv(dock_pos_str)},
         {Sv("dock_display"), Sv(dock_display_str)},
+        {Sv("dock_winnum"), Sv(prefs_.dock.win_numbers ? "true" : "false")},
         {Sv("dock_screen"), Sv(dock_screen_str)},
         {Sv("dock_fixed"), Sv(dock_fixed ? "true" : "false")},
         {Sv("dock_hide"), Sv(dock_hide_str)},
@@ -2031,6 +2039,9 @@ void DesktopSettingsPage::HandleStateBatch(const PulseUiStateBatch& batch) {
             changed = true;
         } else if (k == "dock_pos" && v.size() == 1 && v[0] >= '0' && v[0] <= '2') {
             next.dock.position = static_cast<uint8_t>(v[0] - '0');
+            changed = true;
+        } else if (k == "dock_winnum" && (v == "true" || v == "false")) {
+            next.dock.win_numbers = (v == "true");
             changed = true;
         } else if (k == "dock_display" && v.size() == 1 && v[0] >= '0' && v[0] <= '3') {
             next.dock.display_mode = static_cast<uint8_t>(v[0] - '0');
