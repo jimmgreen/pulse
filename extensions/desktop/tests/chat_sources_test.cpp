@@ -15,7 +15,7 @@ void Check(bool ok, const char* name) {
     if (!ok) ++g_failed;
     std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", name);
 }
-ChatUnread U(const ChatRow& r) { return {r.chat, r.summary, r.unread, !r.muted && !r.official}; }
+ChatUnread U(const ChatRow& r) { return {r.chat, r.summary, r.unread, ChatAlerts(r)}; }
 } // namespace
 
 int main() {
@@ -28,8 +28,8 @@ int main() {
     {
         const ChatRow r = ParseWeChatCell(L"服务号\n[1条] \n武汉公安: 净网专项行动｜公安部网安局公布典型案例\n22:28\n");
         Check(r.chat == L"服务号" && r.unread == 1 && r.summary == L"武汉公安: 净网专项行动｜公安部网安局公布典型案例" && !r.muted &&
-                  !r.official,
-              "a count on a line of its own takes the next line as the message");
+                  r.official,
+              "a count on a line of its own takes the next line as the message; 服务号 is no person");
     }
     {
         const ChatRow r = ParseWeChatCell(L"公众号\n[3条] 上海发布: 上海市委主要负责同志职务调整\n20:34\n");
@@ -105,6 +105,49 @@ int main() {
           "a chat read in WeChat (or on the phone) is read here");
     chats.erase(chats.begin() + 1);
     Check(!log.SyncChats(L"wechat", L"微信", wx, chats, 6000), "a chat scrolled out of WeChat's list is left as it is");
+
+    // The row's ×: gone while WeChat lists the same unread messages, back with a newer one.
+    {
+        AttentionLog g;
+        std::vector<ChatUnread> c = {U(ParseWeChatCell(L"王五\n[1条] 明天见\n22:40"))};
+        g.SyncChats(L"wechat", L"微信", wx, c, 100);
+        Check(g.Remove(0) && g.Items().empty(), "the row's x removes it");
+        Check(!g.SyncChats(L"wechat", L"微信", wx, c, 200) && g.Items().empty(), "the same unread message does not bring it back");
+        c[0] = U(ParseWeChatCell(L"王五\n[2条] 几点？\n22:41"));
+        Check(g.SyncChats(L"wechat", L"微信", wx, c, 300) && g.Items().size() == 1 && g.Items()[0].count == 2 &&
+                  g.Items()[0].detail == L"几点？",
+              "a newer message brings it back");
+        g.Clear();
+        Check(!g.SyncChats(L"wechat", L"微信", wx, c, 400) && g.Items().empty(), "清除 keeps chats' rows away the same way");
+        c[0] = U(ParseWeChatCell(L"王五\n几点？\n22:41"));
+        g.SyncChats(L"wechat", L"微信", wx, c, 500);
+        c[0] = U(ParseWeChatCell(L"王五\n[1条] 几点？\n22:45"));
+        Check(g.SyncChats(L"wechat", L"微信", wx, c, 600) && g.Items().size() == 1,
+              "once read in WeChat, even the same text unread again is news");
+    }
+    // WeChat still loading its list (after it started or signed in): an unread count without its message is no row.
+    {
+        AttentionLog g;
+        Check(ParseWeChatCell(L"泛泰云媒\n[1条] \n18:02").summary.empty(), "an unread count with only its time has no message");
+        std::vector<ChatUnread> c = {U(ParseWeChatCell(L"泛泰云媒\n[1条] \n18:02"))};
+        Check(!g.SyncChats(L"wechat", L"微信", wx, c, 100) && g.Items().empty(), "no row for a count without its message");
+        c[0] = U(ParseWeChatCell(L"泛泰云媒\n[1条] \n行政—王祎: 好滴\n18:02"));
+        Check(g.SyncChats(L"wechat", L"微信", wx, c, 200) && g.Items().size() == 1 && g.Items()[0].detail == L"行政—王祎: 好滴",
+              "the row comes with the message");
+        c[0] = U(ParseWeChatCell(L"泛泰云媒\n[1条] \n行政—王祎: 好滴\n18:02\n消息免打扰"));
+        Check(g.SyncChats(L"wechat", L"微信", wx, c, 300) && !g.Items()[0].unread, "muted since: read");
+    }
+    {
+        const ChatRow svc = ParseWeChatCell(L"服务号\n武汉公安: 净网专项行动\n22:28");
+        const ChatRow pay = ParseWeChatCell(L"微信支付\n[1条] 已支付¥12.00\n09:12");
+        Check(svc.official && pay.official && pay.unread == 1, "服务号 and WeChat's own service notices are no person");
+        const ChatRow joined = ParseWeChatCell(L"广联达交流群2\n[1条] \n\"严义蔚\"邀请\"陈晴\"加入了群聊\n22:37");
+        Check(joined.unread == 1 && !ChatAlerts(joined) && AlertingUnread({joined}) == 0,
+              "someone joining a group is WeChat's line: no row, no badge");
+        const ChatRow loading = ParseWeChatCell(L"李四\n[2条] \n22:50");
+        const ChatRow person = ParseWeChatCell(L"李四\n[2条] \n文件收到了\n22:50");
+        Check(AlertingUnread({loading}) == 0 && AlertingUnread({person}) == 2, "the badge counts once the message shows");
+    }
 
     // WeChat's own window requests make no plain row while its chats are rows.
     AttentionLog log2;

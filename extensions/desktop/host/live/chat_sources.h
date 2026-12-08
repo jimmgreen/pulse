@@ -132,10 +132,16 @@ inline bool IsPinLine(std::wstring_view line) {
 
 } // namespace chat_detail
 
-// WeChat's official-account rows: it does not alert for them, and they are not people.
+// WeChat's rows that are no person: the official accounts' folders (公众号 / 订阅号 / 服务号) and its own service
+// notices. WeChat itself does not alert for the folders, and none of them is someone writing to the user.
 inline bool IsOfficialWeChatChat(std::wstring_view chat) {
-    return chat == L"公众号" || chat == L"订阅号" || chat == L"订阅号消息" || chat == L"Official Accounts" ||
-           chat == L"Subscriptions";
+    static constexpr std::wstring_view kNotPeople[] = {
+        L"公众号", L"订阅号", L"订阅号消息", L"服务号", L"服务号消息", L"服务通知", L"微信支付", L"微信团队", L"微信运动",
+        L"腾讯新闻", L"Official Accounts", L"Subscriptions", L"Service Accounts", L"Service Notifications",
+        L"WeChat Pay", L"WeChat Team", L"WeRun"};
+    for (const auto& n : kNotPeople)
+        if (chat == n) return true;
+    return false;
 }
 
 // A row's UI Automation name -> the chat (an empty chat when the name is not a chat row).
@@ -171,8 +177,9 @@ inline ChatRow ParseWeChatCell(std::wstring_view name) {
             continue;
         }
         if (IsPinLine(line)) continue;
-        // The time comes after the summary; a summary that looks like a time ("12:30") is taken while none is.
-        if (have_summary && IsTimeLine(line)) continue;
+        // The time comes after the summary; a summary that looks like a time ("12:30") is taken while none is. After
+        // an unread prefix with nothing on its line, a time is the time: the message has not shown yet.
+        if ((have_summary || row.unread > 0) && IsTimeLine(line)) continue;
         if (!have_summary) {
             row.summary = line;
             have_summary = true;
@@ -213,11 +220,29 @@ inline bool IsFeishuPopupRect(const RECT& r, const RECT& work, float scale, bool
     return right && edge;
 }
 
-// The rows that should alert: neither muted nor an official account, with unread messages.
+// WeChat's own lines in a chat (someone joined, a message was taken back, a friend added…): nobody wrote them.
+inline bool IsWeChatSystemTip(std::wstring_view s) {
+    static constexpr std::wstring_view kTips[] = {
+        L"加入了群聊", L"移出了群聊", L"退出了群聊", L"撤回了一条消息", L"修改群名为", L"成为新群主", L"你已添加了",
+        L"以上是打招呼的内容", L"开启了朋友验证", L"现在可以开始聊天了", L"joined the group chat", L"recalled a message",
+        L"removed from the group chat", L"You have added", L"can now chat"};
+    for (const auto& t : kTips)
+        if (s.find(t) != std::wstring_view::npos) return true;
+    return false;
+}
+
+// Whether a chat's unread messages alert: from a person, not muted (免打扰), not an official account, and its newest
+// message not one of WeChat's own lines.
+inline bool ChatAlerts(const ChatRow& r) {
+    return !r.muted && !r.official && !IsWeChatSystemTip(r.summary);
+}
+
+// The Dock badge: unread messages of the chats that alert and whose newest message shows (a count WeChat is still
+// loading the list for is not counted yet).
 inline int AlertingUnread(const std::vector<ChatRow>& rows) {
     int total = 0;
     for (const auto& r : rows)
-        if (!r.muted && !r.official && r.unread > 0) total += r.unread;
+        if (ChatAlerts(r) && r.unread > 0 && !r.summary.empty()) total += r.unread;
     return total;
 }
 

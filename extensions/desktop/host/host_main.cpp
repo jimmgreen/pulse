@@ -2154,6 +2154,10 @@ private:
         if (GetEnvironmentVariableW(L"PULSE_DESKTOP_TEST_DOCK_HIDE", v, ARRAYSIZE(v)) && v[0] >= L'0' && v[0] <= L'2')
             state_.settings.dock_hide_mode = static_cast<uint8_t>(v[0] - L'0');
         v[0] = 0;
+        // PULSE_DESKTOP_TEST_DOCK_POS=0|1|2 (bottom / left / right): clear of the installed Dock's bar.
+        if (GetEnvironmentVariableW(L"PULSE_DESKTOP_TEST_DOCK_POS", v, ARRAYSIZE(v)) && v[0] >= L'0' && v[0] <= L'2')
+            state_.settings.dock_position = static_cast<uint8_t>(v[0] - L'0');
+        v[0] = 0;
         if (!GetEnvironmentVariableW(L"PULSE_DESKTOP_TEST_DOCK_DISPLAY", v, ARRAYSIZE(v))) return;
         const std::wstring s = v;
         if (s == L"follow") state_.settings.dock_display_mode = live::kDockDisplayFollow;
@@ -2516,6 +2520,7 @@ private:
                interaction_.dock_bar_drag.active ||
                live_data_.dock.HasActiveBounce(now_ms) ||
                live_data_.dock.HasActivePoof(now_ms) ||
+               live_data_.dock.HasActiveBadgeDrag(now_ms) ||
                live_data_.dock.HasActiveSlotMotion(now_ms) ||
                live_data_.dock.HasActiveSysMotion() ||
                live_data_.dock.HasActiveAttentionPulse(now_ms) ||
@@ -2690,6 +2695,7 @@ private:
         bool changed = live_data_.dock.RefreshSystemItems(
             state_.settings.dock_pinned_paths, GetCurrentProcessId(), trash_override, now_ms);
         changed |= ApplyChatBadges(chat_badges);   // WeChat's unread messages (ChatReader)
+        changed |= ApplyDismissedBadges();          // badges pulled off into a poof
         if (request_trash_async) {
             RequestDockTrashRefreshAsync();
         }
@@ -2956,6 +2962,127 @@ private:
         return changed;
     }
 
+    // A badge pulled off its icon stays gone while the count is what it was then (or less); a rise brings it back,
+    // and once the count is gone the next one is news again.
+    bool ApplyDismissedBadges() {
+        if (badge_dismissed_.empty()) return false;
+        bool changed = false;
+        for (auto d = badge_dismissed_.begin(); d != badge_dismissed_.end();) {
+            const int idx = live_data_.dock.FindItemIndexByKey(d->first);
+            if (idx < 0) {   // the app closed
+                d = badge_dismissed_.erase(d);
+                continue;
+            }
+            auto& it = live_data_.dock.items[static_cast<size_t>(idx)];
+            if (it.badge_count <= 0 || it.badge_count > d->second) {
+                d = badge_dismissed_.erase(d);
+                continue;
+            }
+            it.badge_count = 0;
+            changed = true;
+            ++d;
+        }
+        return changed;
+    }
+
+    // The red count badge held on a Dock icon: pressed, it is a click on the icon unless pulled.
+    bool BeginDockBadgePress(int x, int y) {
+        auto& dock = live_data_.dock;
+        for (size_t i = 0; i < dock.items.size(); ++i) {
+            D2D1_RECT_F r{};
+            float d = 0.0f;
+            if (!dock.BadgePillRect(static_cast<int>(i), &r, &d)) continue;
+            if (static_cast<float>(x) < r.left - 3.0f || static_cast<float>(x) > r.right + 3.0f ||
+                static_cast<float>(y) < r.top - 3.0f || static_cast<float>(y) > r.bottom + 3.0f)
+                continue;
+            dock.badge_drag = {};
+            dock.badge_drag.key = dock.items[i].key;
+            dock.badge_drag.count = dock.items[i].badge_count;
+            dock.badge_drag.d = d;
+            dock.badge_drag.origin_x = dock.badge_drag.x = dock.badge_drag.release_x = (r.left + r.right) * 0.5f;
+            dock.badge_drag.origin_y = dock.badge_drag.y = dock.badge_drag.release_y = (r.top + r.bottom) * 0.5f;
+            dock_badge_press_ = true;
+            dock_badge_press_pt_ = {x, y};
+            return true;
+        }
+        return false;
+    }
+
+    // Pulling it: the pill follows the pointer, clinging by a neck until pulled past about an icon's length.
+    bool UpdateDockBadgeDrag(int x, int y) {
+        auto& bd = live_data_.dock.badge_drag;
+        if (!dock_badge_press_ || bd.key.empty()) return false;
+        if (!bd.active) {
+            if (std::abs(x - dock_badge_press_pt_.x) + std::abs(y - dock_badge_press_pt_.y) < 6) return false;
+            bd.active = true;
+            dock_bar_pressed_idx_ = -1;   // no longer a click, nor the icon's drag
+            interaction_.dock_bar_pressed_index = -1;
+            interaction_.dock_bar_tooltip_alpha = 0.0f;
+            interaction_.dock_bar_tooltip_index = -1;
+        }
+        const model::RectI wa = DockWorkAreaClient();
+        const model::RectI before = live_data_.dock.DamageRect(wa);
+        bd.x = bd.origin_x + static_cast<float>(x - dock_badge_press_pt_.x);
+        bd.y = bd.origin_y + static_cast<float>(y - dock_badge_press_pt_.y);
+        const float dist = std::hypot(bd.x - bd.origin_x, bd.y - bd.origin_y);
+        if (dist > live_data_.dock.effective_base_icon * 1.15f) bd.torn = true;
+        StartAnimClock();
+        InvalidateDockBar(before);
+        InvalidateDockBar(live_data_.dock.DamageRect(wa));
+        renderer_.InvalidateAll();   // the pill can be anywhere on the desktop, like a dragged icon
+        return true;
+    }
+
+    // Let go: torn off and away from the icon, it goes up in a poof; otherwise it springs back.
+    bool EndDockBadgeDrag() {
+        auto& bd = live_data_.dock.badge_drag;
+        const bool was_drag = bd.active;
+        dock_badge_press_ = false;
+        if (!was_drag) {
+            bd = {};
+            return false;
+        }
+        const model::RectI wa = DockWorkAreaClient();
+        const model::RectI before = live_data_.dock.DamageRect(wa);
+        const double now = NowAnimMs();
+        const float dist = std::hypot(bd.x - bd.origin_x, bd.y - bd.origin_y);
+        if (bd.torn && dist > live_data_.dock.effective_base_icon * 0.7f) {
+            badge_dismissed_[bd.key] = bd.count;
+            live_data_.dock.TriggerPoof(bd.x, bd.y, now);
+            interaction_.dock_now_ms = now;
+            const int idx = live_data_.dock.FindItemIndexByKey(bd.key);
+            if (idx >= 0) live_data_.dock.items[static_cast<size_t>(idx)].badge_count = 0;
+            bd = {};
+        } else {
+            bd.active = false;
+            bd.release_ms = now;
+            bd.release_x = bd.x;
+            bd.release_y = bd.y;
+        }
+        StartAnimClock();
+        InvalidateDockBar(before);
+        InvalidateDockBar(live_data_.dock.DamageRect(wa));
+        renderer_.InvalidateAll();
+        return true;
+    }
+
+    // Capture taken away mid-pull: the badge springs back.
+    void CancelDockBadgeDrag() {
+        auto& bd = live_data_.dock.badge_drag;
+        dock_badge_press_ = false;
+        if (!bd.active) {
+            bd = {};
+            return;
+        }
+        bd.active = false;
+        bd.torn = false;
+        bd.release_ms = NowAnimMs();
+        bd.release_x = bd.x;
+        bd.release_y = bd.y;
+        StartAnimClock();
+        renderer_.InvalidateAll();
+    }
+
     std::vector<std::pair<std::wstring, int>> ChatBadgesNow() {
         std::vector<std::pair<std::wstring, int>> out;
         for (const auto& it : live_data_.dock.items)
@@ -2978,7 +3105,7 @@ private:
                 changed |= attention_log_.SetChatsCover(wechat_exe_, true);
                 std::vector<live::ChatUnread> chats;
                 chats.reserve(b.wechat_rows.size());
-                for (const auto& r : b.wechat_rows) chats.push_back({r.chat, r.summary, r.unread, !r.muted && !r.official});
+                for (const auto& r : b.wechat_rows) chats.push_back({r.chat, r.summary, r.unread, live::ChatAlerts(r)});
                 changed |= attention_log_.SyncChats(L"wechat", NoticeAppName(nullptr, wechat_exe_), wechat_exe_, chats, now);
                 wechat_badge_ = live::AlertingUnread(b.wechat_rows);
             } else {   // WeChat ended: its requests are rows again, its icon has no count
@@ -3413,6 +3540,9 @@ private:
         } else if (cmd == "notice-clear") {
             attention_log_.Clear();
             PushDockNotices();
+        } else if (cmd.starts_with("notice-remove:")) {
+            // A row's ×: that notification alone (a chat's comes back with its next message).
+            if (attention_log_.Remove(static_cast<size_t>(std::atoi(cmd.c_str() + 14)))) PushDockNotices();
         } else if (cmd == "focus-toggle") {
             SetDockFocusMode(!live_data_.dock.focus_mode);
         } else if (cmd.starts_with("notice-open:")) {
@@ -3425,7 +3555,7 @@ private:
                 if (n.hwnd && IsWindow(n.hwnd)) {
                     ActivateWindowReliably(n.hwnd);
                 } else if (!n.exe_path.empty()) {
-                    LaunchFromDock(n.exe_path);
+                    OpenRunningAppOrLaunch(n.exe_path);
                 } else if (!n.app_id.empty()) {
                     LaunchDetached(L"shell:AppsFolder\\" + n.app_id);   // a sender known only by its id
                 }
@@ -4989,6 +5119,60 @@ private:
         if (stage_.NeedsTick() && mount_.Hwnd()) SetTimer(mount_.Hwnd(), kTimerStage, 50, nullptr);
     }
 
+    // A chat's notification (WeChat, QQ…) knows the app, not its window. A running app is brought up the way its
+    // own tray icon would: starting its exe again is no way to reach it — WeChat 4 answers a second start with a
+    // fresh sign-in window for another account, QQ likewise. Only an app that is not running is started.
+    void OpenRunningAppOrLaunch(const std::wstring& exe_path) {
+        int score = 0;
+        const HWND win = live::FindDockTrayAppWindow(0, exe_path, &score);
+        if (win && score >= 2) {   // a window of it on screen (or minimised)
+            ActivateWindowReliably(win);
+            return;
+        }
+        if (OpenFromItsTrayIcon(exe_path)) return;   // its tray icon's click: the app shows its own main window
+        if (win) {   // hidden in the tray with no icon we can click: its hidden main window
+            ShowWindowAsync(win, SW_SHOW);
+            ActivateWindowReliably(win);
+            return;
+        }
+        if (IsExeRunning(exe_path)) return;   // running with nothing to show: never a second instance
+        LaunchFromDock(exe_path);
+    }
+
+    // An app living in the tray (WeChat, QQ… closed to it): open it as a click on its tray icon would.
+    bool OpenFromItsTrayIcon(const std::wstring& exe_path) {
+        if (exe_path.empty()) return false;
+        const std::wstring want = ToLowerCopy(exe_path);
+        const std::wstring want_file = ToLowerCopy(std::filesystem::path(exe_path).filename().wstring());
+        for (const auto& t : live_data_.dock.sys_snap.tray_apps) {
+            if (t.exe_path.empty()) continue;
+            if (ToLowerCopy(t.exe_path) != want && ToLowerCopy(std::filesystem::path(t.exe_path).filename().wstring()) != want_file)
+                continue;
+            POINT scr{};
+            GetCursorPos(&scr);
+            return live::ActivateDockTrayApp(t, false, scr);
+        }
+        return false;
+    }
+
+    static std::wstring ToLowerCopy(std::wstring s) {
+        for (auto& c : s) c = static_cast<wchar_t>(towlower(c));
+        return s;
+    }
+
+    static bool IsExeRunning(const std::wstring& exe_path) noexcept {
+        const std::wstring want_file = ToLowerCopy(std::filesystem::path(exe_path).filename().wstring());
+        bool found = false;
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == INVALID_HANDLE_VALUE) return false;
+        PROCESSENTRY32W pe{};
+        pe.dwSize = sizeof(pe);
+        for (BOOL ok = Process32FirstW(snap, &pe); ok && !found; ok = Process32NextW(snap, &pe))
+            found = ToLowerCopy(pe.szExeFile) == want_file;
+        CloseHandle(snap);
+        return found;
+    }
+
     void LaunchFromDock(const std::wstring& path, const std::wstring& args = {}, HWND source = nullptr) {
         if (path.empty()) return;
         auto receipt = dock_handoff_.Begin(source ? source : DockActionSource(), GetTickCount64());
@@ -5327,6 +5511,9 @@ private:
             } else if (IsExplorerExePath(launch_path)) {
                 args = L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
             }
+            // Running with no window but a tray icon (WeChat, QQ closed to the tray): starting its exe again would be
+            // a second instance (WeChat 4 then asks to sign in another account). Its tray icon opens it instead.
+            if (!force_new_instance && !IsExplorerExePath(launch_path) && OpenFromItsTrayIcon(launch_path)) return;
             LaunchFromDock(launch_path, args, source);
             if (mount_.Hwnd()) {
                 SetTimer(mount_.Hwnd(), kTimerDockFollowup, 450, nullptr);
@@ -5886,6 +6073,7 @@ private:
             const bool slots_moving = live_data_.dock.HasActiveSlotMotion(now_ms);
             if (live_data_.dock.HasActiveBounce(now_ms) ||
                 live_data_.dock.HasActivePoof(now_ms) ||
+                live_data_.dock.HasActiveBadgeDrag(now_ms) ||
                 slots_moving ||
                 live_data_.dock.HasActiveSysMotion() ||
                 live_data_.dock.HasActiveAttentionPulse(now_ms) ||
@@ -12265,20 +12453,23 @@ private:
             }
 
             // 0.5. Bottom-center Liquid Glass Dock bar divider resize, .dk-sys system slot, or icon press
-            if (state_.settings.dock_enabled && !interaction_.side_drawer_open &&
-                state_.settings.active_scene != model::DesktopScene::Present &&
-                live_data_.dock.HitTestBar(static_cast<float>(x), static_cast<float>(y), dock_bar_pointer_inside_)) {
-                if (const auto* sys_slot = live_data_.dock.HitTestSysSlot(static_cast<float>(x), static_cast<float>(y))) {
+            // The count badge sits on the icon's corner, partly past the capsule: it is found before the bar is.
+            const bool dock_can_press = state_.settings.dock_enabled && !interaction_.side_drawer_open &&
+                                        state_.settings.active_scene != model::DesktopScene::Present;
+            const bool on_badge = dock_can_press && BeginDockBadgePress(x, y);   // a click on the icon unless pulled
+            if (dock_can_press &&
+                (on_badge || live_data_.dock.HitTestBar(static_cast<float>(x), static_cast<float>(y), dock_bar_pointer_inside_))) {
+                if (const auto* sys_slot = on_badge ? nullptr : live_data_.dock.HitTestSysSlot(static_cast<float>(x), static_cast<float>(y))) {
                     const bool closes = dock_panel_was_open && open_sys_kind == sys_slot->kind &&
                                         (sys_slot->kind != render::DockSysSlotKind::PinnedTrayApp ||
                                          open_sys_tray == sys_slot->tray_index);
                     BeginDockSysPress(*sys_slot, x, y, closes);
                     return 0;
                 }
-                if (live_data_.dock.IsPointInSysArea(static_cast<float>(x), static_cast<float>(y))) {
+                if (!on_badge && live_data_.dock.IsPointInSysArea(static_cast<float>(x), static_cast<float>(y))) {
                     return 0;
                 }
-                if (live_data_.dock.HitTestDivider(static_cast<float>(x), static_cast<float>(y)) >= 0) {
+                if (!on_badge && live_data_.dock.HitTestDivider(static_cast<float>(x), static_cast<float>(y)) >= 0) {
                     dock_bar_resizing_ = true;
                     dock_bar_resize_start_x_ = x;
                     dock_bar_resize_start_y_ = y;
@@ -12286,14 +12477,15 @@ private:
                     SetCapture(hwnd);
                     return 0;
                 }
-                const int hit = live_data_.dock.HitTestItem(static_cast<float>(x), static_cast<float>(y));
+                int hit = live_data_.dock.HitTestItem(static_cast<float>(x), static_cast<float>(y));
+                if (on_badge && hit < 0) hit = live_data_.dock.FindItemIndexByKey(live_data_.dock.badge_drag.key);
                 dock_bar_pressed_idx_ = hit;
                 dock_bar_press_pt_ = {x, y};
                 dock_bar_pressed_key_ = (hit >= 0 && static_cast<size_t>(hit) < live_data_.dock.items.size())
                     ? live_data_.dock.items[static_cast<size_t>(hit)].key
                     : std::wstring{};
                 interaction_.dock_bar_pressed_index = hit;
-                if (hit >= 0) {
+                if (hit >= 0 || on_badge) {   // one SetCapture: a second one would cancel the press (WM_CAPTURECHANGED)
                     SetCapture(hwnd);
                     InvalidateDockBar();
                 }
@@ -12633,6 +12825,8 @@ private:
                 if ((wp & MK_LBUTTON) != 0) UpdateDockSysPress(x, y);
                 return 0;
             }
+
+            if (dock_badge_press_ && (wp & MK_LBUTTON) != 0 && UpdateDockBadgeDrag(x, y)) return 0;
 
             if (dock_bar_pressed_idx_ >= 0) {
                 if ((wp & MK_LBUTTON) != 0) {
@@ -13197,6 +13391,8 @@ private:
                 FinishDockSysPress(x, y);
                 return 0;
             }
+            const bool tapped_badge = dock_badge_press_;   // a press on the badge that was not pulled: the icon's click
+            if (dock_badge_press_ && EndDockBadgeDrag()) return 0;
             if (dock_bar_pressed_idx_ >= 0) {
                 const int prev = dock_bar_pressed_idx_;
                 const std::wstring prev_key = dock_bar_pressed_key_;
@@ -13239,7 +13435,7 @@ private:
                 const bool in_bar = live_data_.dock.HitTestBar(static_cast<float>(x), static_cast<float>(y), true);
                 InvalidateDockBar();
                 if (resolved >= 0 && static_cast<size_t>(resolved) < live_data_.dock.items.size() &&
-                    (hit == resolved || (move_dist <= 14.0f && in_bar))) {
+                    (hit == resolved || (move_dist <= 14.0f && (in_bar || tapped_badge)))) {
                     const bool shift_new = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
                     const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
                     if (ctrl && !shift_new && ToggleDockAppMute(static_cast<size_t>(resolved))) return 0;
@@ -13602,6 +13798,7 @@ private:
         case WM_CANCELMODE:
             CancelHoverPreview();
             if (dock_sys_pressed_ || live_data_.dock.sys_drag.active) CancelDockSysPress();
+            if (dock_badge_press_) CancelDockBadgeDrag();
             if (dock_bar_pressed_idx_ >= 0 || interaction_.dock_bar_drag.active || dock_bar_resizing_) {
                 dock_bar_pressed_idx_ = -1;
                 dock_bar_pressed_key_.clear();
@@ -13630,6 +13827,7 @@ private:
             if (!releasing_capture_) {
                 bool need_recompute = false;
                 if (dock_sys_pressed_ || live_data_.dock.sys_drag.active) CancelDockSysPress();
+                if (dock_badge_press_) CancelDockBadgeDrag();
                 if (dock_bar_pressed_idx_ >= 0 || interaction_.dock_bar_drag.active || dock_bar_resizing_) {
                     dock_bar_pressed_idx_ = -1;
                     dock_bar_pressed_key_.clear();
@@ -13789,10 +13987,13 @@ private:
             POINT scr{x, y};
             mount_.ClientToScreenDip(&scr);
 
-            if (state_.settings.dock_enabled && !interaction_.side_drawer_open &&
-                state_.settings.active_scene != model::DesktopScene::Present &&
-                live_data_.dock.HitTestBar(static_cast<float>(x), static_cast<float>(y), dock_bar_pointer_inside_)) {
-                if (const auto* sys_slot = live_data_.dock.HitTestSysSlot(static_cast<float>(x), static_cast<float>(y))) {
+            // The count badge sits on the icon's corner, partly past the capsule: it is found before the bar is.
+            const bool dock_can_press = state_.settings.dock_enabled && !interaction_.side_drawer_open &&
+                                        state_.settings.active_scene != model::DesktopScene::Present;
+            const bool on_badge = dock_can_press && BeginDockBadgePress(x, y);   // a click on the icon unless pulled
+            if (dock_can_press &&
+                (on_badge || live_data_.dock.HitTestBar(static_cast<float>(x), static_cast<float>(y), dock_bar_pointer_inside_))) {
+                if (const auto* sys_slot = on_badge ? nullptr : live_data_.dock.HitTestSysSlot(static_cast<float>(x), static_cast<float>(y))) {
                     if (sys_slot->kind == render::DockSysSlotKind::Ime ||
                         sys_slot->kind == render::DockSysSlotKind::PinnedTrayApp) {
                         OpenDockSystemPanelForSlot(*sys_slot, /*right_click=*/true);
@@ -14207,6 +14408,9 @@ private:
     int dock_bar_hovered_idx_ = -1;
     int dock_bar_pressed_idx_ = -1;
     std::wstring dock_bar_pressed_key_;
+    bool dock_badge_press_ = false;                   // the press began on an icon's count badge
+    POINT dock_badge_press_pt_{};
+    std::unordered_map<std::wstring, int> badge_dismissed_;   // item key -> count when its badge was pulled off
     model::PointI dock_bar_press_pt_{};
     bool dock_sys_pressed_ = false;            // a .dk-sys slot is pressed (click on release, or drag)
     bool dock_sys_press_closes_panel_ = false; // the press closed that slot's own open panel

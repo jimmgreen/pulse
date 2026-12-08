@@ -717,6 +717,15 @@ bool DesktopOverlayController::HandleDockPanelAction(const std::string& act) {
         Render();
         return true;
     }
+    if (cmd.starts_with("notice-remove:")) {
+        // One notification goes; the panel stays open on the rest.
+        const size_t i = static_cast<size_t>(std::atoi(cmd.c_str() + 14));
+        if (i < dock_panel_notices_.size()) dock_panel_notices_.erase(dock_panel_notices_.begin() + static_cast<std::ptrdiff_t>(i));
+        if (callbacks_.on_dock_panel_action) callbacks_.on_dock_panel_action(cmd);
+        hovered_action_id_.clear();
+        Render();
+        return true;
+    }
     if (cmd.starts_with("notice-open:")) {
         Dismiss();
         if (callbacks_.on_dock_panel_action) callbacks_.on_dock_panel_action(cmd);
@@ -1606,8 +1615,10 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
             const auto& n = notices[i];
             const float rt = y + kClockNoticeRowH * static_cast<float>(i);
             const std::string act = "dk:notice-open:" + std::to_string(i);
+            const std::string close_act = "dk:notice-remove:" + std::to_string(i);
+            const bool row_hot = hovered_action_id_ == act || hovered_action_id_ == close_act;
             const D2D1_RECT_F row = D2D1::RectF(ox + 8.0f, oy + rt, ox + w - 8.0f, oy + rt + kClockNoticeRowH - 2.0f);
-            if (hovered_action_id_ == act) dc->FillRoundedRectangle(D2D1::RoundedRect(row, 9.0f, 9.0f), Brush(dc, hover_bg));
+            if (row_hot) dc->FillRoundedRectangle(D2D1::RoundedRect(row, 9.0f, 9.0f), Brush(dc, hover_bg));
             if (ID2D1Bitmap* icon = GetOrLoadDockTrayIcon(dc, n.exe_path, n.hwnd)) {
                 dc->DrawBitmap(icon, D2D1::RectF(ox + 16.0f, oy + rt + 6.0f, ox + 40.0f, oy + rt + 30.0f), n.unread ? 1.0f : 0.6f,
                                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
@@ -1620,8 +1631,22 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
             if (n.messages && n.count > 0) detail = fmt(Id::NoticeMessages, n.count) + (detail.empty() ? L"" : L" · " + detail);
             else if (n.count > 1) detail = fmt(Id::NoticeAsked, n.count) + (detail.empty() ? L"" : L" · " + detail);
             text(detail, fmt_small_.Get(), 50.0f, rt + 19.0f, w - 30.0f, rt + 34.0f, sec);
-            right_aligned(ago(n.last_unix_ms), fmt_small_right_.Get(), w - 110.0f, rt + 3.0f, w - 18.0f, rt + 19.0f, sec);
+            // Hovered, the time gives way to the row's own ×: that notification alone goes.
+            if (row_hot) {
+                const float cx = w - 26.0f, cy = rt + 11.0f, r = 8.5f;
+                const bool x_hot = hovered_action_id_ == close_act;
+                dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ox + cx, oy + cy), r, r), Brush(dc, x_hot ? chip_bg : hover_bg));
+                if (x_hot) dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(ox + cx, oy + cy), r, r), Brush(dc, sec, 0.35f), 0.8f);
+                const float a = 3.2f;
+                dc->DrawLine(D2D1::Point2F(ox + cx - a, oy + cy - a), D2D1::Point2F(ox + cx + a, oy + cy + a), Brush(dc, x_hot ? pri : sec), 1.4f, round.Get());
+                dc->DrawLine(D2D1::Point2F(ox + cx - a, oy + cy + a), D2D1::Point2F(ox + cx + a, oy + cy - a), Brush(dc, x_hot ? pri : sec), 1.4f, round.Get());
+            } else {
+                right_aligned(ago(n.last_unix_ms), fmt_small_right_.Get(), w - 110.0f, rt + 3.0f, w - 18.0f, rt + 19.0f, sec);
+            }
             if (n.unread) dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ox + w - 22.0f, oy + rt + 26.0f), 3.2f, 3.2f), Brush(dc, red));
+            // The × first: the first region under the pointer wins.
+            click_regions_.push_back({close_act, RECT{static_cast<LONG>(w - 38.0f), static_cast<LONG>(rt),
+                                                      static_cast<LONG>(w - 14.0f), static_cast<LONG>(rt + 22.0f)}});
             click_regions_.push_back({act, RECT{8, static_cast<LONG>(rt), static_cast<LONG>(w - 8.0f), static_cast<LONG>(rt + kClockNoticeRowH - 2.0f)}});
         }
         if (dock_panel_notice_access_) {

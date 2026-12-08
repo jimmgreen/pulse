@@ -80,6 +80,8 @@ public:
     static std::wstring ChatKey(const std::wstring& source, const std::wstring& chat);
     // The user is looking at that app (its window came to the front, or it was opened from the Dock).
     bool MarkRead(const std::wstring& exe_path);   // also takes a row's key
+    // The row's × (or 清除 for all): it goes. A chat's row stays gone while its app still lists the same unread
+    // messages; a newer message (more unread, or another newest message) brings it back.
     bool Remove(size_t index);
     void Clear();
     // Unread first, then the most recent; read rows older than a day are dropped.
@@ -94,6 +96,13 @@ private:
     std::vector<HWND> asking_;
     std::vector<std::wstring> covered_;   // keys of apps whose chats are rows (SetChatsCover)
     std::vector<DockNotice> items_;
+    struct Dismissed {
+        std::wstring key;
+        int count = 0;
+        std::wstring detail;
+    };
+    std::vector<Dismissed> dismissed_;   // chats' rows the user removed (Remove / Clear)
+    void Dismiss(const DockNotice& n);
 };
 
 } // namespace pulse::desktop::live

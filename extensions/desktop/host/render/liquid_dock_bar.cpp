@@ -1839,6 +1839,42 @@ void LiquidDockBarState::TriggerPoof(float x_dip, float y_dip, double now_ms) no
     poof.start_ms = now_ms;
 }
 
+bool LiquidDockBarState::BadgePillRect(int idx, D2D1_RECT_F* out_rect, float* out_d) const noexcept {
+    if (idx < 0 || static_cast<size_t>(idx) >= items.size() || focus_mode) return false;
+    const auto& it = items[static_cast<size_t>(idx)];
+    if (it.is_ghost || it.badge_count <= 0 || it.key == L"special:downloads" || it.draw_size <= 0.0f) return false;
+    if (std::find(muted_item_keys.begin(), muted_item_keys.end(), it.key) != muted_item_keys.end()) return false;
+    // DrawDockBadgePill's geometry on the icon at rest.
+    const float sz = it.draw_size;
+    const float d = std::clamp(sz * 0.36f, 15.0f, 24.0f);
+    const size_t len = it.badge_count > 99 ? 3 : std::to_wstring(it.badge_count).size();
+    const float pill_w = len <= 1 ? d : std::max(d, d + static_cast<float>(len - 1) * (d * 0.36f));
+    const float bx = it.draw_cx + sz * 0.5f - d * 0.22f;
+    const float by = it.draw_cy - sz * 0.5f + d * 0.22f;
+    if (out_rect) *out_rect = D2D1::RectF(bx - pill_w * 0.5f, by - d * 0.5f, bx + pill_w * 0.5f, by + d * 0.5f);
+    if (out_d) *out_d = d;
+    return true;
+}
+
+bool LiquidDockBarState::HasActiveBadgeDrag(double now_ms) const noexcept {
+    return badge_drag.active ||
+           (badge_drag.release_ms > 0.0 && now_ms - badge_drag.release_ms >= 0.0 && now_ms - badge_drag.release_ms < kBadgeSpringMs);
+}
+
+bool LiquidDockBarState::BadgeDragHides(const std::wstring& key, double now_ms) const noexcept {
+    return !key.empty() && key == badge_drag.key && HasActiveBadgeDrag(now_ms);
+}
+
+D2D1_POINT_2F LiquidDockBarState::BadgeDragPos(double now_ms) const noexcept {
+    if (badge_drag.active) return D2D1::Point2F(badge_drag.x, badge_drag.y);
+    // Spring back: ease-out with a small overshoot, like a rubber band letting go.
+    const float u = std::clamp(static_cast<float>((now_ms - badge_drag.release_ms) / kBadgeSpringMs), 0.0f, 1.0f);
+    const float c1 = 1.70158f, c3 = c1 + 1.0f;
+    const float e = 1.0f + c3 * std::pow(u - 1.0f, 3.0f) + c1 * std::pow(u - 1.0f, 2.0f);
+    return D2D1::Point2F(badge_drag.release_x + (badge_drag.origin_x - badge_drag.release_x) * e,
+                         badge_drag.release_y + (badge_drag.origin_y - badge_drag.release_y) * e);
+}
+
 int LiquidDockBarState::FindItemIndexByKey(const std::wstring& key) const noexcept {
     if (key.empty()) return -1;
     for (size_t i = 0; i < items.size(); ++i) {
@@ -1923,6 +1959,14 @@ model::RectI LiquidDockBarState::DamageRect(const model::RectI& work_area) const
     int y0 = std::max(work_area.y, static_cast<int>(std::floor(pill_rect.top - pad_t)));
     int x1 = std::min(work_area.right(), static_cast<int>(std::ceil(pill_rect.right + pad_r)));
     int y1 = std::min(work_area.bottom(), static_cast<int>(std::ceil(pill_rect.bottom + pad_b)));
+    if (badge_drag.active || badge_drag.release_ms > 0.0) {   // the pulled badge, wherever it is
+        const float bx0 = std::min(badge_drag.x, badge_drag.release_x) - 40.0f, bx1 = std::max(badge_drag.x, badge_drag.release_x) + 40.0f;
+        const float by0 = std::min(badge_drag.y, badge_drag.release_y) - 40.0f, by1 = std::max(badge_drag.y, badge_drag.release_y) + 40.0f;
+        x0 = std::max(work_area.x, std::min(x0, static_cast<int>(std::floor(bx0))));
+        y0 = std::max(work_area.y, std::min(y0, static_cast<int>(std::floor(by0))));
+        x1 = std::min(work_area.right(), std::max(x1, static_cast<int>(std::ceil(bx1))));
+        y1 = std::min(work_area.bottom(), std::max(y1, static_cast<int>(std::ceil(by1))));
+    }
     if (poof.start_ms > 0.0) {
         x0 = std::max(work_area.x, std::min(x0, static_cast<int>(std::floor(poof.x - 84.0f))));
         y0 = std::max(work_area.y, std::min(y0, static_cast<int>(std::floor(poof.y - 84.0f))));
@@ -3267,18 +3311,11 @@ void DrawDockItemArtwork(ID2D1DeviceContext* dc,
     }
 }
 
-void DrawDockBadgePill(ID2D1DeviceContext* dc,
-                       ID2D1SolidColorBrush* br,
-                       const D2D1_RECT_F& icon_rect,
-                       int count,
-                       const DockBarTextFn& draw_text) noexcept {
+void DrawDockBadgePillAt(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, float bx, float by, float d, int count,
+                         const DockBarTextFn& draw_text) noexcept {
     if (!dc || !br || count <= 0) return;
-    const float sz = icon_rect.right - icon_rect.left;
-    const float d = std::clamp(sz * 0.36f, 15.0f, 24.0f);
     const std::wstring label = (count > 99) ? L"99+" : std::to_wstring(count);
     const float pill_w = (label.size() <= 1) ? d : std::max(d, d + static_cast<float>(label.size() - 1) * (d * 0.36f));
-    const float bx = icon_rect.right - d * 0.22f;
-    const float by = icon_rect.top + d * 0.22f;
     const D2D1_RECT_F r{bx - pill_w * 0.5f, by - d * 0.5f, bx + pill_w * 0.5f, by + d * 0.5f};
 
     br->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.24f));
@@ -3291,6 +3328,54 @@ void DrawDockBadgePill(ID2D1DeviceContext* dc,
         draw_text(label, D2D1::RectF(r.left, r.top - 0.5f, r.right, r.bottom - 0.5f),
                   std::max(9.5f, d * 0.56f), true, 0xFFFFFFFFu, 1.0f);
     }
+}
+
+void DrawDockBadgePill(ID2D1DeviceContext* dc,
+                       ID2D1SolidColorBrush* br,
+                       const D2D1_RECT_F& icon_rect,
+                       int count,
+                       const DockBarTextFn& draw_text) noexcept {
+    const float sz = icon_rect.right - icon_rect.left;
+    const float d = std::clamp(sz * 0.36f, 15.0f, 24.0f);
+    DrawDockBadgePillAt(dc, br, icon_rect.right - d * 0.22f, icon_rect.top + d * 0.22f, d, count, draw_text);
+}
+
+// The badge pulled off its icon (QQ's 拖拽消除 with macOS's poof): while it still clings, a red neck tapers from a
+// shrinking drop on the icon to the pill; torn free, the pill alone follows the pointer, a little larger.
+void DrawDockBadgeDrag(ID2D1Factory* factory, ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br,
+                       const LiquidDockBarState& dock, const DockBarTextFn& draw_text, double now_ms) noexcept {
+    const auto& bd = dock.badge_drag;
+    if (!dc || !br || bd.count <= 0) return;
+    const D2D1_POINT_2F p = dock.BadgeDragPos(now_ms);
+    const float dx = p.x - bd.origin_x, dy = p.y - bd.origin_y;
+    const float dist = std::sqrt(dx * dx + dy * dy);
+    const float stretch = dock.effective_base_icon * 1.15f;
+    const float r_pill = bd.d * 0.5f;
+    if (bd.active && !bd.torn && dist > 1.0f && factory) {
+        const float k = std::clamp(1.0f - dist / stretch, 0.0f, 1.0f);
+        const float r0 = r_pill * (0.30f + 0.62f * k);   // the drop left on the icon shrinks as the neck thins
+        const float nx = -dy / dist, ny = dx / dist;      // across the neck
+        const float r1 = r_pill * 0.92f;
+        const float mx = (bd.origin_x + p.x) * 0.5f, my = (bd.origin_y + p.y) * 0.5f;
+        const float waist = std::min(r0, r1) * (0.25f + 0.55f * k);
+        ComPtr<ID2D1PathGeometry> geo;
+        ComPtr<ID2D1GeometrySink> sink;
+        if (SUCCEEDED(factory->CreatePathGeometry(&geo)) && SUCCEEDED(geo->Open(&sink))) {
+            sink->BeginFigure(D2D1::Point2F(bd.origin_x + nx * r0, bd.origin_y + ny * r0), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(mx + nx * waist, my + ny * waist),
+                                                                  D2D1::Point2F(p.x + nx * r1, p.y + ny * r1)));
+            sink->AddLine(D2D1::Point2F(p.x - nx * r1, p.y - ny * r1));
+            sink->AddQuadraticBezier(D2D1::QuadraticBezierSegment(D2D1::Point2F(mx - nx * waist, my - ny * waist),
+                                                                  D2D1::Point2F(bd.origin_x - nx * r0, bd.origin_y - ny * r0)));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink->Close();
+            br->SetColor(D2D1::ColorF(1.0f, 0.231f, 0.188f, 0.98f));
+            dc->FillGeometry(geo.Get(), br);
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(bd.origin_x, bd.origin_y), r0, r0), br);
+        }
+    }
+    const float lift = bd.torn ? 1.12f : 1.0f;
+    DrawDockBadgePillAt(dc, br, p.x, p.y, bd.d * lift, bd.count, draw_text);
 }
 
 D2D1_COLOR_F ArgbToColorF(uint32_t argb, float mul_alpha = 1.0f) noexcept {
@@ -4271,7 +4356,7 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
         } else if (is_downloads && dock.downloads.unseen_finished > 0) {
             DrawDockBadgePill(dc, br.Get(), icon_rect, dock.downloads.unseen_finished, draw_text);
         } else if (it.badge_count > 0) {
-            DrawDockBadgePill(dc, br.Get(), icon_rect, it.badge_count, draw_text);
+            if (!dock.BadgeDragHides(it.key, now_ms)) DrawDockBadgePill(dc, br.Get(), icon_rect, it.badge_count, draw_text);
         } else if (attention) {
             DrawDockAttentionDot(dc, br.Get(), icon_rect, item_alpha);
         }
@@ -4317,6 +4402,9 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
     // 2.5. macOS "Poof" smoke cloud animation when unpinning an icon by dragging out
     if (dock.HasActivePoof(now_ms)) {
         DrawDockPoofEffect(dc, br.Get(), dock.poof, dock.effective_base_icon, dark_ink, now_ms);
+    }
+    if (dock.HasActiveBadgeDrag(now_ms)) {
+        DrawDockBadgeDrag(factory, dc, br.Get(), dock, draw_text, now_ms);
     }
 
     // 2.8. Floating icon being dragged (reorder or drag-out-to-unpin with "移除" pill)

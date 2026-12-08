@@ -94,11 +94,27 @@ bool AttentionLog::SyncChats(const std::wstring& source, const std::wstring& app
         if (c.chat.empty()) continue;
         const std::wstring key = ChatKey(source, c.chat);
         auto it = std::find_if(items_.begin(), items_.end(), [&](const DockNotice& n) { return n.key == key; });
+        const auto gone = std::find_if(dismissed_.begin(), dismissed_.end(), [&](const Dismissed& d) { return d.key == key; });
         if (!c.alerting || c.unread <= 0) {
+            if (gone != dismissed_.end()) dismissed_.erase(gone);   // read: the next message is news again
             if (it != items_.end() && it->unread) {   // read in the app (or on the phone), or muted since
                 it->unread = false;
                 it->count = 0;
                 changed = moved = true;
+            }
+            continue;
+        }
+        // Removed by the user: gone until a newer message.
+        if (gone != dismissed_.end()) {
+            if (c.unread <= gone->count && (c.summary.empty() || c.summary == gone->detail)) continue;
+            dismissed_.erase(gone);
+        }
+        // No newest message yet (WeChat still loading its list after it started or signed in): "N条新消息" alone is
+        // no notification. An unread row only follows its count; a row is made once the message shows.
+        if (c.summary.empty()) {
+            if (it != items_.end() && it->unread && it->count != c.unread && it->messages) {
+                it->count = c.unread;
+                changed = true;
             }
             continue;
         }
@@ -153,13 +169,22 @@ bool AttentionLog::MarkRead(const std::wstring& exe_path) {
     return changed;
 }
 
+void AttentionLog::Dismiss(const DockNotice& n) {
+    if (!n.messages || !n.unread || n.count <= 0) return;   // only a chat's unread messages come back by themselves
+    std::erase_if(dismissed_, [&](const Dismissed& d) { return d.key == n.key; });
+    if (dismissed_.size() >= 64) dismissed_.erase(dismissed_.begin());
+    dismissed_.push_back({n.key, n.count, n.detail});
+}
+
 bool AttentionLog::Remove(size_t index) {
     if (index >= items_.size()) return false;
+    Dismiss(items_[index]);
     items_.erase(items_.begin() + static_cast<std::ptrdiff_t>(index));
     return true;
 }
 
 void AttentionLog::Clear() {
+    for (const auto& n : items_) Dismiss(n);
     items_.clear();
 }
 

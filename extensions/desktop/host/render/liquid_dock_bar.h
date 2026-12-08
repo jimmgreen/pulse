@@ -171,6 +171,20 @@ struct DockBarPoof {
     double start_ms = -10000.0;
 };
 
+// An app's red count badge held and pulled off its icon: let go far enough and it goes up in a poof (the count
+// stays hidden until it rises), let go near and it springs back.
+struct DockBadgeDrag {
+    bool active = false;            // held
+    bool torn = false;              // pulled past the stretch: free of the icon, release dismisses
+    std::wstring key;               // the item's key
+    int count = 0;
+    float d = 18.0f;                // pill height at press
+    float origin_x = 0.0f, origin_y = 0.0f;   // pill centre on the icon
+    float x = 0.0f, y = 0.0f;                 // pill centre now
+    double release_ms = -10000.0;   // spring-back start
+    float release_x = 0.0f, release_y = 0.0f;
+};
+
 // Complete live state & computed geometry of the bottom-center macOS Liquid Glass Dock bar.
 struct LiquidDockBarState {
     std::vector<DockBarItem> items;
@@ -179,6 +193,7 @@ struct LiquidDockBarState {
     bool apps_stack_enabled = true; // 应用程序 stack item (settings.dock_apps_stack)
     bool trash_not_empty = false;
     DockBarPoof poof{};
+    DockBadgeDrag badge_drag{};
     // Smooth icon enter/exit slot expand & collapse state (WacOS dock.cpp:98-119).
     bool built_once = false;
     std::vector<DockBarItem> prev_snapshot;
@@ -229,6 +244,14 @@ struct LiquidDockBarState {
     bool HasActivePoof(double now_ms) const noexcept;
     bool HasActiveSlotMotion(double now_ms) const noexcept;
     void TriggerPoof(float x_dip, float y_dip, double now_ms) noexcept;
+    // The count badge drawn on item `idx` (red pill, not the focus / muted dot): its rect and height. False if none.
+    bool BadgePillRect(int idx, D2D1_RECT_F* out_rect, float* out_d) const noexcept;
+    // Held, or springing back after a short pull: the item's own pill is not drawn meanwhile.
+    bool HasActiveBadgeDrag(double now_ms) const noexcept;
+    bool BadgeDragHides(const std::wstring& key, double now_ms) const noexcept;
+    // Where the dragged pill is drawn now (spring-back eased in).
+    D2D1_POINT_2F BadgeDragPos(double now_ms) const noexcept;
+    static constexpr double kBadgeSpringMs = 280.0;
     int FindItemIndexByKey(const std::wstring& key) const noexcept;
     int FindItemIndexForHwnd(HWND target) const noexcept;
     model::RectI RestingObstacleRect() const noexcept;
