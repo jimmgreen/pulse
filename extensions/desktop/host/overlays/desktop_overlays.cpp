@@ -2,7 +2,6 @@
 #include "host/overlays/desktop_overlays.h"
 #include "host/overlays/widget_icons.h"
 #include "host/render/vector_glyphs.h"
-#include "host/render/desktop_appearance.h"
 #include "host/render/liquid_dock_bar.h"
 #include "../../../../src/common/localization.h"
 
@@ -504,9 +503,9 @@ bool DesktopOverlayController::EnsureWindowCreated() {
 void DesktopOverlayController::ReleaseRenderDevices() noexcept {
     detail_text_.Reset();
     dock_tray_icon_cache_.clear();
-    dock_tray_icon_dc_ = nullptr;
     app_drawer_.ClearGpuIcons();
     app_drawer_.ReleaseTextFormats();
+    dock_tray_icon_dc_ = nullptr;
     beautify_img_cache_.clear();
     beautify_live_bmp_.Reset();
     beautify_bmp_dc_ = nullptr;
@@ -888,7 +887,6 @@ void DesktopOverlayController::DestroySwapChain() noexcept {
     if (d2d_dc_) {
         d2d_dc_->SetTarget(nullptr);
     }
-    quicklook_bitmap_.Reset();
     target_bitmap_.Reset();
     // Keep the target and visual: the window can take a target only once (see EnsureSwapChain).
     if (dcomp_visual_) dcomp_visual_->SetContent(nullptr);
@@ -920,12 +918,6 @@ void DesktopOverlayController::Dismiss() noexcept {
     if (active_kind_ == OverlayKind::DockAppDrawer) {
         app_drawer_.last_dismiss_ms = GetTickCount64();
         app_drawer_.ClearGpuIcons();
-        if (app_drawer_.rail_dragging) {
-            app_drawer_.rail_dragging = false;
-            if (hwnd_ && IsWindow(hwnd_) && GetCapture() == hwnd_) ReleaseCapture();
-        }
-        app_drawer_.rail_bubble_key = 0;
-        app_drawer_.rail_bubble_y = -1.0f;
         app_drawer_.inline_mode = AppDrawerInlineMode::None;
     }
     DestroyHostedPopupEdit();
@@ -938,9 +930,11 @@ void DesktopOverlayController::Dismiss() noexcept {
     if (hwnd_ && IsWindow(hwnd_)) {
         KillTimer(hwnd_, kToastTimerId);
         KillTimer(hwnd_, 8804);
+        KillTimer(hwnd_, 8805);  // the ⏻ countdown: closing the panel cancels it
         ShowWindow(hwnd_, SW_HIDE);
     }
     dock_panel_kind_ = DockPanelKind::None;
+    dock_power_confirm_.reset();
     dock_panel_tray_index_ = -1;
     dock_vol_dragging_ = false;
     dock_vol_track_ = {};
@@ -1456,6 +1450,19 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
                 if (menu_spec_.target_path.size() >= 3 && menu_spec_.target_path[1] == L':') {
                     menu_rows_.push_back(mk_row("dock-reveal", L'\xE8B7', L"在文件夹中显示"));
                 }
+                // QQ / 微信 and other apps that ask for attention: put a request off, or mute the app.
+                if (menu_spec_.dock_item_attention || !menu_spec_.dock_item_muted_until.empty() ||
+                    menu_spec_.dock_item_running) {
+                    if (menu_spec_.dock_item_attention && menu_spec_.dock_item_muted_until.empty()) {
+                        menu_rows_.push_back(mk_row("dock-snooze", L'\xE823', L"稍后提醒（15 分钟）"));
+                    }
+                    if (!menu_spec_.dock_item_muted_until.empty()) {
+                        menu_rows_.push_back(mk_row("dock-unmute", L'\xEA8F',
+                                                    L"结束免打扰（" + menu_spec_.dock_item_muted_until + L" 恢复）", {}, true));
+                    } else {
+                        menu_rows_.push_back(mk_row("dock-mute", L'\xE7ED', L"免打扰 1 小时", {}, true));
+                    }
+                }
                 const bool can_pin_toggle = menu_spec_.dock_item_pinned || !menu_spec_.target_path.empty();
                 if (can_pin_toggle) {
                     menu_rows_.push_back(mk_row("dock-pin-toggle", menu_spec_.dock_item_pinned ? L'\xE77A' : L'\xE718',
@@ -1528,6 +1535,46 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
             }
         }
         {
+            // 台前调度: its own submenu (the Dock's settings were already a long list): on / off, how many apps the
+            // stage holds, how many the strip lists, and how it behaves over fullscreen apps.
+            MenuRow stage = mk_row("sub:stage-settings", L'\xE7C4', std::wstring(l10n::Get(l10n::StringId::StageSettings)));
+            stage.submenu_rows.push_back(mk_row(settings.stage_manager ? "stage:0" : "stage:1", 0,
+                                                std::wstring(l10n::Get(l10n::StringId::StageManager)), {}, settings.stage_manager,
+                                                settings.stage_manager));
+            if (settings.stage_manager) {
+                wchar_t text[256]{};
+                for (int seats = 1; seats <= 4; ++seats) {
+                    if (seats == 1) wcscpy_s(text, l10n::Get(l10n::StringId::StageSeatsOne).c_str());
+                    else swprintf_s(text, l10n::Get(l10n::StringId::StageSeatsMany).c_str(), seats);
+                    stage.submenu_rows.push_back(mk_row("stage-seats:" + std::to_string(seats), 0, text, {}, seats == 4,
+                                                        settings.stage_seats == seats));
+                }
+                for (const int apps : {6, 12, 20}) {
+                    swprintf_s(text, l10n::Get(l10n::StringId::StageStripApps).c_str(), apps);
+                    stage.submenu_rows.push_back(mk_row("stage-apps:" + std::to_string(apps), 0, text, {}, apps == 20,
+                                                        settings.stage_strip_apps == apps));
+                }
+                stage.submenu_rows.push_back(mk_row(settings.stage_auto_hide ? "stage-autohide:0" : "stage-autohide:1", 0,
+                                                    std::wstring(l10n::Get(l10n::StringId::StageAutoHide)), {}, true,
+                                                    settings.stage_auto_hide));
+                const l10n::StringId fs_names[] = {l10n::StringId::StageFullscreenPush, l10n::StringId::StageFullscreenHotkey,
+                                                   l10n::StringId::StageFullscreenOff};
+                for (int fi = 0; fi < 3; ++fi) {
+                    stage.submenu_rows.push_back(mk_row("stage-fs:" + std::to_string(fi), 0, std::wstring(l10n::Get(fs_names[fi])),
+                                                        {}, fi == 2 && !settings.stage_excluded_apps.empty(),
+                                                        settings.stage_fullscreen_reveal == fi));
+                }
+                // Apps left out from a card's menu, each one click from coming back.
+                for (size_t ei = 0; ei < settings.stage_excluded_apps.size(); ++ei) {
+                    const std::wstring& name = ei < settings.stage_excluded_names.size() && !settings.stage_excluded_names[ei].empty()
+                                                   ? settings.stage_excluded_names[ei] : settings.stage_excluded_apps[ei];
+                    swprintf_s(text, l10n::Get(l10n::StringId::StageMenuInclude).c_str(), name.c_str());
+                    stage.submenu_rows.push_back(mk_row("stage-include:" + std::to_string(ei), 0, text, {}, false));
+                }
+            }
+            menu_rows_.push_back(std::move(stage));
+        }
+        {
             MenuRow sub = mk_row("sub:dock-settings", L'\xE713', L"液态玻璃程序坞设置");
             sub.submenu_rows.push_back(mk_row("dock-mag-toggle", 0, L"启用鼠标悬停放大", {}, false,
                                               settings.dock_magnification));
@@ -1535,7 +1582,7 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
                                               std::wstring(l10n::Get(l10n::StringId::DockStackShowApps)), {}, false,
                                               settings.dock_apps_stack));
             sub.submenu_rows.push_back(mk_row(settings.dock_window_preview ? "dock-preview:0" : "dock-preview:1", 0,
-                                              std::wstring(l10n::Get(l10n::StringId::DockPreviewSetting)), {}, false,
+                                              std::wstring(l10n::Get(l10n::StringId::DockPreviewSetting)), {}, true,
                                               settings.dock_window_preview));
             sub.submenu_rows.push_back(mk_row("dock-sys-toggle", 0, L"显示系统状态与托盘区", {}, true,
                                               settings.dock_system_area));
@@ -2134,50 +2181,6 @@ void DesktopOverlayController::UpdateRemoteSearchHits(std::vector<SearchHitEntry
 }
 
 // ---------------------------------------------------------------------------
-// 3. Space Quick Look Overlay
-// ---------------------------------------------------------------------------
-bool DesktopOverlayController::OpenQuickLook(const RECT& work_area, const model::DesktopItem& item,
-                                             const ipc::PreviewPayloadData* preview) {
-    Dismiss();
-    active_kind_ = OverlayKind::QuickLook;
-    work_area_ = work_area;
-    ql_item_ = item;
-    ql_has_preview_ = false;
-    quicklook_bitmap_.Reset();
-
-    const int w = 680;
-    const int h = 468;
-    const int x = work_area.left + ((work_area.right - work_area.left) - w) / 2;
-    const int y = work_area.top + ((work_area.bottom - work_area.top) - h) / 2;
-    RepositionAndShow(x, y, w, h, true);
-    if (preview) {
-        UpdateQuickLookPreview(*preview);
-    }
-    return true;
-}
-
-void DesktopOverlayController::UpdateQuickLookPreview(const ipc::PreviewPayloadData& preview) {
-    if (active_kind_ != OverlayKind::QuickLook || !d2d_dc_) return;
-    ql_preview_ = preview;
-    ql_has_preview_ = true;
-    quicklook_bitmap_.Reset();
-
-    if (preview.thumb_width > 0 && preview.thumb_height > 0 &&
-        preview.thumb_stride >= preview.thumb_width * 4u &&
-        preview.thumb_bgra.size() >= static_cast<size_t>(preview.thumb_stride) * preview.thumb_height) {
-        const D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
-            D2D1_BITMAP_OPTIONS_NONE,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-            96.0f, 96.0f);
-        d2d_dc_->CreateBitmap(
-            D2D1::SizeU(preview.thumb_width, preview.thumb_height),
-            preview.thumb_bgra.data(),
-            preview.thumb_stride,
-            &bp,
-            &quicklook_bitmap_);
-    }
-    Render();
-}
 
 // ---------------------------------------------------------------------------
 // 4. Side Drawers (Health Check & Beautify Desktop)
@@ -2827,8 +2830,7 @@ void DesktopOverlayController::DrawPopupCardBackground(ID2D1DeviceContext* dc, c
     const model::CardMaterial eff_mat = (beautify_settings_.default_material == model::CardMaterial::FollowHost)
                                             ? host_material_
                                             : beautify_settings_.default_material;
-    // The dock's panels and the widgets' own popups follow the active desktop Windows effect:
-    // Acrylic by default (following Windows Light/Dark theme), or LiquidGlass/Mica/Solid when selected.
+    // The dock's panels and the widgets' own popups wear the same glass as the widgets.
     const bool is_dock_popup = (active_kind_ == OverlayKind::DockSystemPanel ||
                                 active_kind_ == OverlayKind::DockVolumeOsd ||
                                 active_kind_ == OverlayKind::DockAppDrawer);
@@ -2841,12 +2843,11 @@ void DesktopOverlayController::DrawPopupCardBackground(ID2D1DeviceContext* dc, c
                                 active_kind_ == OverlayKind::DockVolumeOsd)
                                    ? dock_panel_light_ink_ : dark_mode_;
         bool drew_live_glass = false;
-        const bool use_menu_material =
-            (eff_mat == model::CardMaterial::LiquidGlass ||
-             eff_mat == model::CardMaterial::Mica ||
-             eff_mat == model::CardMaterial::MicaAlt);
-        if (backdrop_ != nullptr && use_menu_material) {
-            const model::CardMaterial sample_mat = eff_mat;
+        if (backdrop_ != nullptr && eff_mat != model::CardMaterial::Solid) {
+            const model::CardMaterial sample_mat =
+                (eff_mat == model::CardMaterial::Mica || eff_mat == model::CardMaterial::MicaAlt)
+                    ? eff_mat
+                    : model::CardMaterial::LiquidGlass;
             float dpi_x = 96.0f, dpi_y = 96.0f;
             dc->GetDpi(&dpi_x, &dpi_y);
             const float eff_scale = (dpi_x > 1.0f) ? (dpi_x / 96.0f) : std::max(0.5f, scale_);
@@ -2883,37 +2884,34 @@ void DesktopOverlayController::DrawPopupCardBackground(ID2D1DeviceContext* dc, c
             dc->SetDpi(dpi_x, dpi_y);
         }
 
-        dock_panel_drew_live_glass_ =
-            (drew_live_glass && eff_mat == model::CardMaterial::LiquidGlass);
+        dock_panel_drew_live_glass_ = drew_live_glass;
         if (drew_live_glass && is_widget_popup) {
             // DrawMenuMaterial already applies the adaptive theme veil; add only a subtle lift.
             dc->FillRoundedRectangle(rr, Brush(dc, light_ink ? 0x14101218u : 0x16FFFFFFu));
         }
         if (!drew_live_glass) {
-            if (eff_mat == model::CardMaterial::Solid) {
-                const uint32_t solid_bg = light_ink ? 0xFF202226u : 0xFFF3F3F3u;
-                dc->FillRoundedRectangle(rr, Brush(dc, solid_bg));
-            } else {
-                // Acrylic (and FollowHost resolved to Acrylic): frosted Fluent tint following
-                // Windows Light/Dark theme + monochrome snow-grain + crisp 1px border.
-                if (backdrop_ != nullptr && dc == backdrop_owner_dc_ && backdrop_->AcrylicBrush() != nullptr) {
-                    dc->FillRoundedRectangle(rr, backdrop_->AcrylicBrush());
-                }
-                const auto profile = render::CardSurfaceProfile(light_ink, beautify_settings_.card_opacity_percent);
-                const D2D1_COLOR_F tint_c = render::CardMaterialTint(light_ink);
-                const float tint_a = std::clamp(profile.luminosity_opacity + 0.14f, 0.78f, 0.94f);
-                const uint32_t acrylic_bg =
-                    (static_cast<uint32_t>(std::lround(tint_a * 255.0f)) << 24) |
-                    (static_cast<uint32_t>(std::lround(std::clamp(tint_c.r, 0.0f, 1.0f) * 255.0f)) << 16) |
-                    (static_cast<uint32_t>(std::lround(std::clamp(tint_c.g, 0.0f, 1.0f) * 255.0f)) << 8) |
-                    static_cast<uint32_t>(std::lround(std::clamp(tint_c.b, 0.0f, 1.0f) * 255.0f));
-                dc->FillRoundedRectangle(rr, Brush(dc, acrylic_bg));
-                if (backdrop_ != nullptr) {
-                    ID2D1BitmapBrush* nb = (dc == backdrop_owner_dc_ && backdrop_->NoiseBrush() != nullptr)
-                                               ? backdrop_->NoiseBrush()
-                                               : backdrop_->MenuNoiseBrush(dc);
-                    if (nb != nullptr) dc->FillRoundedRectangle(rr, nb);
-                }
+            const uint32_t glass_bg = light_ink ? 0xD2181C28u : 0xCCF2F6FCu;
+            dc->FillRoundedRectangle(rr, Brush(dc, glass_bg));
+            if (backdrop_ != nullptr) {
+                ID2D1BitmapBrush* nb = (dc == backdrop_owner_dc_ && backdrop_->NoiseBrush() != nullptr)
+                                           ? backdrop_->NoiseBrush()
+                                           : backdrop_->MenuNoiseBrush(dc);
+                if (nb != nullptr) dc->FillRoundedRectangle(rr, nb);
+            }
+            const D2D1_GRADIENT_STOP stops[3] = {
+                {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)},
+                {0.5f, D2D1::ColorF(1.0f, 1.0f, 1.0f, light_ink ? 0.34f : 0.56f)},
+                {1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)},
+            };
+            ComPtr<ID2D1GradientStopCollection> sc;
+            ComPtr<ID2D1LinearGradientBrush> lg;
+            if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 3, &sc)) && sc &&
+                SUCCEEDED(dc->CreateLinearGradientBrush(
+                    D2D1::LinearGradientBrushProperties(D2D1::Point2F(s_rc.left + radius, 0.0f),
+                                                        D2D1::Point2F(s_rc.right - radius, 0.0f)),
+                    sc.Get(), &lg)) && lg) {
+                dc->DrawLine(D2D1::Point2F(s_rc.left + radius * 0.85f, s_rc.top + 1.0f),
+                             D2D1::Point2F(s_rc.right - radius * 0.85f, s_rc.top + 1.0f), lg.Get(), 1.1f);
             }
         }
         return;
@@ -3013,11 +3011,6 @@ void DesktopOverlayController::CompositeOnto(ID2D1DeviceContext* dc, int origin_
     if (!dc || active_kind_ == OverlayKind::None) return;
     EnsureRenderDevices();
 
-    if (active_kind_ == OverlayKind::QuickLook) {
-        D2D1_SIZE_F tsz = dc->GetSize();
-        dc->FillRectangle(D2D1::RectF(0.0f, 0.0f, tsz.width, tsz.height), Brush(dc, 0x48000000u));
-    }
-
     click_regions_.clear();
     DrawMainContent(dc, static_cast<float>(card_screen_x_ - origin_x),
                     static_cast<float>(card_screen_y_ - origin_y), true);
@@ -3081,8 +3074,6 @@ void DesktopOverlayController::DrawMainContent(ID2D1DeviceContext* dc, float ox,
     case OverlayKind::SearchPopup:
         DrawSearchPopup(dc, ox, oy);
         break;
-    case OverlayKind::QuickLook:
-        DrawQuickLook(dc, ox, oy);
         break;
     case OverlayKind::HealthDrawer:
         DrawHealthDrawer(dc, ox, oy);
@@ -3423,83 +3414,6 @@ void DesktopOverlayController::DrawSearchPopup(ID2D1DeviceContext* dc, float ox,
     const wchar_t* hints = L"↑↓ 选择     Enter 打开     Ctrl+Enter 在 Pulse 中显示";
     dc->DrawText(hints, static_cast<UINT32>(std::wcslen(hints)), fmt_small_.Get(),
                  D2D1::RectF(ox + 18.0f, fy, ox + w - 18.0f, oy + h), Brush(dc, sec));
-}
-
-void DesktopOverlayController::DrawQuickLook(ID2D1DeviceContext* dc, float ox, float oy) {
-    const uint32_t pri = dark_mode_ ? 0xF8FFFFFFu : 0xF8181E28u;
-    const uint32_t sec = dark_mode_ ? 0x92FFFFFFu : 0x92303846u;
-    const float w = static_cast<float>(card_w_);
-    const float h = static_cast<float>(card_h_);
-
-    ComPtr<ID2D1Factory> fac;
-    dc->GetFactory(&fac);
-
-    render::DrawVectorFileIcon(fac.Get(), dc, dwrite_.Get(),
-                               D2D1::RectF(ox + 16.0f, oy + 13.0f, ox + 38.0f, oy + 35.0f),
-                               ql_item_.extension.empty() ? std::wstring_view(ql_item_.name) : std::wstring_view(ql_item_.extension),
-                               ql_item_.is_folder);
-    dc->DrawText(ql_item_.name.c_str(), static_cast<UINT32>(ql_item_.name.size()), fmt_title_.Get(),
-                 D2D1::RectF(ox + 44.0f, oy + 10.0f, ox + w - 180.0f, oy + 40.0f), Brush(dc, pri));
-
-    const D2D1_RECT_F open_rc = D2D1::RectF(ox + w - 166.0f, oy + 11.0f, ox + w - 50.0f, oy + 37.0f);
-    click_regions_.push_back({"ql-open", RECT{static_cast<LONG>(w - 166), 11, static_cast<LONG>(w - 50), 37}});
-    dc->FillRoundedRectangle(D2D1::RoundedRect(open_rc, 7.0f, 7.0f), Brush(dc, accent_argb_, 0.22f));
-    dc->DrawText(L"打开 (Enter)", 10, fmt_small_center_.Get(), open_rc, Brush(dc, accent_argb_));
-
-    const D2D1_RECT_F cls_rc = D2D1::RectF(ox + w - 42.0f, oy + 11.0f, ox + w - 14.0f, oy + 37.0f);
-    click_regions_.push_back({"close-overlay", RECT{static_cast<LONG>(w - 42), 11, static_cast<LONG>(w - 14), 37}});
-    const wchar_t x_g[2] = {L'\xE711', 0};
-    DrawGlyph(dc, x_g, 1, fmt_fluent_12_.Get(), cls_rc, Brush(dc, sec));
-
-    const D2D1_RECT_F body = D2D1::RectF(ox + 16.0f, oy + 48.0f, ox + w - 16.0f, oy + h - 42.0f);
-    dc->FillRoundedRectangle(D2D1::RoundedRect(body, 10.0f, 10.0f),
-                             Brush(dc, dark_mode_ ? 0x26000000u : 0x0C000000u));
-
-    if (quicklook_bitmap_ && dc == d2d_dc_.Get()) {
-        const D2D1_SIZE_F sz = quicklook_bitmap_->GetSize();
-        const float avail_w = body.right - body.left - 24.0f;
-        const float avail_h = body.bottom - body.top - 24.0f;
-        const float scale = (sz.width > 0 && sz.height > 0)
-                                ? std::min({1.0f, avail_w / sz.width, avail_h / sz.height})
-                                : 1.0f;
-        const float dw = sz.width * scale;
-        const float dh = sz.height * scale;
-        const float cx = (body.left + body.right) * 0.5f;
-        const float cy = (body.top + body.bottom) * 0.5f;
-        dc->DrawBitmap(quicklook_bitmap_.Get(),
-                       D2D1::RectF(cx - dw * 0.5f, cy - dh * 0.5f, cx + dw * 0.5f, cy + dh * 0.5f));
-    } else if (ql_item_.extension == L".png" || ql_item_.extension == L".jpg" ||
-               ql_item_.extension == L".jpeg" || ql_item_.extension == L".webp") {
-        render::WallpaperBackdrop::DrawPhotoTileScene(
-            fac.Get(), dc,
-            D2D1::RectF(body.left + 20.0f, body.top + 16.0f, body.right - 20.0f, body.bottom - 16.0f),
-            0, dark_mode_);
-    } else if (ql_has_preview_ && !ql_preview_.text_excerpt.empty()) {
-        dc->DrawText(ql_preview_.text_excerpt.c_str(),
-                     static_cast<UINT32>(ql_preview_.text_excerpt.size()),
-                     fmt_mono_.Get(),
-                     D2D1::RectF(body.left + 16.0f, body.top + 14.0f, body.right - 16.0f, body.bottom - 14.0f),
-                     Brush(dc, pri));
-    } else {
-        render::DrawVectorFileIcon(fac.Get(), dc, dwrite_.Get(),
-                                   D2D1::RectF((body.left + body.right) * 0.5f - 36.0f, body.top + 88.0f,
-                                               (body.left + body.right) * 0.5f + 36.0f, body.top + 160.0f),
-                                   ql_item_.extension.empty() ? std::wstring_view(ql_item_.name) : std::wstring_view(ql_item_.extension),
-                                   ql_item_.is_folder);
-        const wchar_t* msg = L"按 Enter 用默认应用打开，或 ← / → 快速切换相邻桌面项目";
-        dc->DrawText(msg, static_cast<UINT32>(std::wcslen(msg)), fmt_small_center_.Get(),
-                     D2D1::RectF(body.left + 20.0f, body.top + 180.0f, body.right - 20.0f, body.top + 210.0f),
-                     Brush(dc, sec));
-    }
-
-    const uint64_t sz_bytes = ql_has_preview_ && ql_preview_.size_bytes > 0 ? ql_preview_.size_bytes : ql_item_.size_bytes;
-    std::wstring meta = FormatSizeShort(sz_bytes);
-    if (ql_has_preview_ && !ql_preview_.display_type.empty()) {
-        meta = ql_preview_.display_type + L" · " + meta;
-    }
-    meta += L"     ← / → 切换 · 空格关闭";
-    dc->DrawText(meta.c_str(), static_cast<UINT32>(meta.size()), fmt_small_.Get(),
-                 D2D1::RectF(ox + 18.0f, oy + h - 34.0f, ox + w - 18.0f, oy + h - 8.0f), Brush(dc, sec));
 }
 
 void DesktopOverlayController::DrawHealthDrawer(ID2D1DeviceContext* dc, float ox, float oy) {
@@ -6291,6 +6205,10 @@ void DesktopOverlayController::DrawToastCapsule(ID2D1DeviceContext* dc, float ox
 // Input & Window Dispatch
 // ---------------------------------------------------------------------------
 void DesktopOverlayController::HandleMouseMove(int card_x, int card_y) {
+    if (active_kind_ == OverlayKind::DockAppDrawer) {
+        HandleAppDrawerMouseMove(card_x, card_y);
+        return;
+    }
     if (active_kind_ == OverlayKind::ContextMenu) {
         int new_row = -1;
         int new_icon = -1;
@@ -6323,11 +6241,6 @@ void DesktopOverlayController::HandleMouseMove(int card_x, int card_y) {
                 DestroySubmenu();
             }
         }
-        return;
-    }
-
-    if (active_kind_ == OverlayKind::DockAppDrawer) {
-        HandleAppDrawerMouseMove(card_x, card_y);
         return;
     }
 
@@ -6656,12 +6569,6 @@ void DesktopOverlayController::HandleLeftClick(int card_x, int card_y) {
             auto fn = std::move(toast_on_action_);
             Dismiss();
             if (fn) fn();
-            return;
-        }
-        if (act == "ql-open") {
-            const std::wstring p = ql_item_.path;
-            Dismiss();
-            if (callbacks_.on_open_path) callbacks_.on_open_path(p);
             return;
         }
         if (act.starts_with("search-chip:")) {
@@ -7129,21 +7036,6 @@ void DesktopOverlayController::HandleKeyDown(WPARAM vk) {
         return;
     }
 
-    if (active_kind_ == OverlayKind::QuickLook) {
-        if (vk == VK_SPACE) {
-            Dismiss();
-        } else if (vk == VK_LEFT && callbacks_.on_cycle_quick_look) {
-            callbacks_.on_cycle_quick_look(-1);
-        } else if (vk == VK_RIGHT && callbacks_.on_cycle_quick_look) {
-            callbacks_.on_cycle_quick_look(+1);
-        } else if (vk == VK_RETURN) {
-            const std::wstring p = ql_item_.path;
-            Dismiss();
-            if (callbacks_.on_open_path) callbacks_.on_open_path(p);
-        }
-        return;
-    }
-
     if (active_kind_ == OverlayKind::SearchPopup) {
         const int n_loc = static_cast<int>(std::min<size_t>(4, local_hits_.size()));
         const int n_rem = static_cast<int>(std::min<size_t>(3, remote_hits_.size()));
@@ -7315,10 +7207,6 @@ LRESULT DesktopOverlayController::HandleWndProc(UINT msg, WPARAM wparam, LPARAM 
         }
         break;
     case WM_LBUTTONUP:
-        if (active_kind_ == OverlayKind::DockAppDrawer && app_drawer_.rail_dragging) {
-            HandleAppDrawerLeftUp();
-            return 0;
-        }
         if (dock_vol_dragging_) {
             dock_vol_dragging_ = false;
             if (hwnd_ && GetCapture() == hwnd_) ReleaseCapture();
@@ -7336,10 +7224,6 @@ LRESULT DesktopOverlayController::HandleWndProc(UINT msg, WPARAM wparam, LPARAM 
         }
         return 0;
     case WM_CAPTURECHANGED:
-        if (active_kind_ == OverlayKind::DockAppDrawer && app_drawer_.rail_dragging &&
-            reinterpret_cast<HWND>(lparam) != hwnd_) {
-            HandleAppDrawerLeftUp();
-        }
         if (dock_vol_dragging_ && reinterpret_cast<HWND>(lparam) != hwnd_) {
             dock_vol_dragging_ = false;
             if (callbacks_.on_dock_volume_changed) {
@@ -7475,6 +7359,18 @@ LRESULT DesktopOverlayController::HandleWndProc(UINT msg, WPARAM wparam, LPARAM 
     case WM_TIMER:
         if (wparam == kToastTimerId || (wparam == 8804 && active_kind_ == OverlayKind::DockVolumeOsd)) {
             Dismiss();
+            return 0;
+        }
+        if (wparam == 8805) {
+            if (active_kind_ != OverlayKind::DockSystemPanel || dock_panel_kind_ != DockPanelKind::Power ||
+                !dock_power_confirm_) {
+                KillTimer(hwnd_, 8805);
+            } else if (const int left = DockPowerSecondsLeft(); left <= 0) {
+                KillTimer(hwnd_, 8805);
+                RunDockPowerAction(*dock_power_confirm_);
+            } else if (left != dock_power_drawn_left_) {
+                Render();
+            }
             return 0;
         }
         break;

@@ -1,6 +1,6 @@
-// dock_app_drawer.h - Flagship Android-style Dock Applications Drawer:
-// pure layout/hit-test engine, native Fluent context menu builders, inline category editor,
-// A-Z quick-jump index rail + floating letter bubble, and offscreen 150%-DPI snapshot renderer.
+// dock_app_drawer.h - Flagship Dock Applications Drawer: pure layout/hit-test engine (search header,
+// category sidebar, frequent row, best-match card, continuous grid, slim footer), native Fluent context
+// menu builders, inline category editor, and offscreen 150%-DPI snapshot renderer.
 #pragma once
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -28,7 +28,7 @@
 namespace pulse::desktop::overlays {
 
 // ---------------------------------------------------------------------------
-// Command IDs for the 3 in-drawer Fluent context menus & header dropdowns
+// Command IDs for the in-drawer Fluent context menus & the header "more" menu
 // ---------------------------------------------------------------------------
 enum AppDrawerMenuCmd : int {
     kAppCmdNone = 0,
@@ -45,7 +45,7 @@ enum AppDrawerMenuCmd : int {
     kAppCmdResetAutoCat = 1010,
     kAppCmdMoveToNewCat = 1011,
 
-    // Category pill right-click commands
+    // Category right-click commands
     kAppCmdRenameCat = 1101,
     kAppCmdDeleteCat = 1102,
     kAppCmdNewCat = 1103,
@@ -79,7 +79,7 @@ enum class AppDrawerInlineMode : uint8_t {
     RenameCategory = 2,
 };
 
-// Pure testable Fluent menu builders (all 3 in-drawer menus + 2 header dropdowns).
+// Pure testable Fluent menu builders.
 std::vector<ui::FluentMenuItem> BuildAppDrawerItemMenu(
     const model::AppDrawerItem& item,
     const model::AppDrawerCatalog& catalog,
@@ -100,112 +100,123 @@ std::vector<ui::FluentMenuItem> BuildAppDrawerViewManageMenu(
 
 // ---------------------------------------------------------------------------
 // Deterministic Layout Engine (shared by renderer, hit-testing, & unit tests)
+// All rects are card-local DIP unless a field says "content-space" (Y relative to the
+// scrolling content viewport; card Y = grid_viewport.top + content_y - scroll_y).
 // ---------------------------------------------------------------------------
-struct AppDrawerCategoryPillBox {
-    std::string id;
+struct AppDrawerSideRow {
+    std::string id;       // category id ("all", builtin:*, custom:*); empty for the add row
     std::wstring label;
     wchar_t glyph = 0;
-    size_t count = 0;
     bool active = false;
     bool custom = false;
-    D2D1_RECT_F rect{}; // card-local DIP coordinates (already offset by -cat_scroll_x)
+    bool is_add = false;
+    D2D1_RECT_F rect{};   // already offset by -side_scroll_y
 };
 
 struct AppDrawerSectionBox {
-    size_t section_idx = 0;
-    std::string id;
+    std::string id;           // "frequent", "all", "others", "cat:<id>", "pinned", "alpha:X", ...
     std::wstring title;
-    wchar_t alpha_key = 0;
+    std::wstring count_text;  // muted text right after the title, e.g. L"107 个"
+    std::wstring hint;        // muted right-aligned text
     wchar_t glyph = 0;
-    size_t count = 0;
     float content_y = 0.0f;
     float height = 28.0f;
-    bool visible_header = true;
+};
+
+enum class AppDrawerBoxKind : uint8_t {
+    Grid = 0,
+    Frequent = 1,
+    Best = 2,
 };
 
 struct AppDrawerItemBox {
     size_t item_idx = 0;    // index into query.items
-    size_t section_idx = 0; // index into query.sections
+    size_t section_idx = 0; // index into AppDrawerLayout::sections (header), or npos when headerless
+    AppDrawerBoxKind kind = AppDrawerBoxKind::Grid;
     int row_in_section = 0;
     int col = 0;
     float content_x = 0.0f; // card-local X
-    float content_y = 0.0f; // content-space Y (card Y = grid_viewport.top + content_y - scroll_y)
-    float w = 102.0f;
-    float h = 94.0f;
+    float content_y = 0.0f; // content-space Y
+    float w = 86.0f;
+    float h = 106.0f;
+    float icon_size = 52.0f;
+    float icon_top = 10.0f; // offset from content_y
+    float label_top = 68.0f; // offset from content_y
+    float label_h = 29.0f;   // room for two lines
 };
 
-struct AppDrawerRailSlot {
-    wchar_t key = 0;
-    bool enabled = false;
-    bool active = false;
-    D2D1_RECT_F rect{}; // card-local DIP coordinates
+struct AppDrawerBestCard {
+    bool present = false;
+    D2D1_RECT_F rect{};        // card-local X, content-space Y
+    D2D1_RECT_F icon_rect{};
+    D2D1_RECT_F name_rect{};
+    D2D1_RECT_F sub_rect{};
+    D2D1_RECT_F admin_btn{};
+    D2D1_RECT_F location_btn{};
+    D2D1_RECT_F open_btn{};
+    bool show_enter_hint = true;
+    int highlight_begin = 0;   // matched part of the display name (accent coloured)
+    int highlight_len = 0;
 };
+
+inline constexpr size_t kAppDrawerNoSection = static_cast<size_t>(-1);
 
 struct AppDrawerLayout {
     int card_w = 700;
     int card_h = 560;
+    bool compact = false; // narrow card: smaller sidebar, fewer columns
 
-    // Header (0..56 DIP)
+    // Header: search field + "more" button
+    float header_h = 68.0f;
     D2D1_RECT_F search_rect{};
     D2D1_RECT_F search_edit_rect{};
     D2D1_RECT_F search_clear_rect{};
-    D2D1_RECT_F sort_btn_rect{};
-    D2D1_RECT_F view_btn_rect{};
-    bool compact_header = false;
+    D2D1_RECT_F search_esc_rect{};
+    D2D1_RECT_F more_btn_rect{};
 
-    // Category pill strip / summary bar (56..94 DIP)
-    D2D1_RECT_F cat_bar_rect{};
-    D2D1_RECT_F cat_pills_clip_rect{};
-    D2D1_RECT_F cat_add_btn_rect{};
-    D2D1_RECT_F cat_left_arrow_rect{};
-    D2D1_RECT_F cat_right_arrow_rect{};
-    bool cat_can_scroll_left = false;
-    bool cat_can_scroll_right = false;
-    float cat_content_w = 0.0f;
-    float cat_max_scroll_x = 0.0f;
-    std::vector<AppDrawerCategoryPillBox> category_pills;
-
-    // Optional inline category editor bar (94..136 DIP when open)
+    // Optional inline category editor bar (below the header when open)
     bool inline_editor_open = false;
     D2D1_RECT_F inline_bar_rect{};
     D2D1_RECT_F inline_edit_rect{};
     D2D1_RECT_F inline_ok_rect{};
     D2D1_RECT_F inline_cancel_rect{};
 
-    // Grid & footer
-    float divider_y = 94.0f;
+    // Body
+    float body_top = 68.0f;
+
+    // Left category sidebar
+    float side_w = 156.0f;
+    D2D1_RECT_F side_rect{};
+    float side_separator_y = 0.0f; // card-local Y of the hairline above "+ 新建分类"
+    float side_content_h = 0.0f;
+    float side_max_scroll_y = 0.0f;
+    std::vector<AppDrawerSideRow> side_rows;
+
+    // Scrolling content (right of the sidebar) & slim footer
     D2D1_RECT_F grid_viewport{};
     D2D1_RECT_F footer_rect{};
-    D2D1_RECT_F footer_hidden_chip_rect{};
+    D2D1_RECT_F footer_hidden_chip_rect{}; // "隐藏的应用 (N)" link, empty when nothing is hidden
     D2D1_RECT_F empty_action_rect{};
+    bool empty_search = false;             // searching with zero hits
 
     int grid_cols = 6;
-    float cell_w = 102.0f;
-    float cell_h = 94.0f;
+    float content_left = 0.0f;  // card-local X span the grid is laid out in
+    float content_right = 0.0f;
+    float cell_w = 86.0f;
+    float cell_h = 106.0f;
     float content_h = 0.0f;
     float max_scroll_y = 0.0f;
     std::vector<AppDrawerSectionBox> sections;
-    std::vector<AppDrawerItemBox> items;
+    std::vector<AppDrawerItemBox> items; // navigation order: best match / frequent row first, then the grid
+    AppDrawerBestCard best;
 
-    // Right-edge Android A-Z quick-jump index rail
-    bool show_rail = false;
-    D2D1_RECT_F rail_rect{};
-    std::vector<AppDrawerRailSlot> rail_slots;
-
-    // Floating accent letter bubble (44x44 DIP)
-    bool show_bubble = false;
-    wchar_t bubble_key = 0;
-    D2D1_RECT_F bubble_rect{};
-
-    // Hit-test helpers (card-local DIP coordinates)
+    // Hit-test helpers (card-local DIP coordinates). HitTestItem returns an index into `items`.
     int HitTestItem(float card_x, float card_y, float scroll_y) const noexcept;
-    int HitTestCategoryPill(float card_x, float card_y) const noexcept;
-    wchar_t HitTestRailKey(float card_x, float card_y, bool clamp_y = false) const noexcept;
-    // Computes target scroll_y for jumping to an A-Z / ★ bucket (exact or nearest active).
-    bool ResolveRailJumpScrollY(wchar_t key, const model::AppDrawerQueryResult& query,
-                                float& out_scroll_y, wchar_t& out_resolved_key) const noexcept;
-    // Returns the active alpha bucket currently visible at the top of the grid viewport.
-    wchar_t ActiveAlphaKeyAtScroll(float scroll_y, const model::AppDrawerQueryResult& query) const noexcept;
+    int HitTestSideRow(float card_x, float card_y) const noexcept;
+    // 1 = run as administrator, 2 = open file location, 3 = open; 0 = none.
+    int HitTestBestButton(float card_x, float card_y, float scroll_y) const noexcept;
+    // Content-space Y of the section header with this id, or -1.
+    float SectionContentY(std::string_view section_id) const noexcept;
 };
 
 struct AppDrawerLayoutInput {
@@ -214,11 +225,8 @@ struct AppDrawerLayoutInput {
     std::string active_category = "all";
     std::wstring search_query;
     bool inline_editor_open = false;
-    float cat_scroll_x = 0.0f;
     float scroll_y = 0.0f;
-    wchar_t hovered_rail_key = 0;
-    wchar_t active_bubble_key = 0;
-    float bubble_anchor_y = -1.0f;
+    float side_scroll_y = 0.0f;
 };
 
 // Computes responsive drawer dimensions clamped safely inside work_area (DIP).
@@ -229,13 +237,13 @@ void AnchorDockAppDrawer(const RECT& work_area, const RECT& anchor_screen_rc,
                          uint8_t dock_position, int w, int h,
                          int& out_x, int& out_y) noexcept;
 
-// Computes full deterministic layout for rendering, hit-testing, and keyboard nav.
-// Pass optional IDWriteFactory* for exact pill width measurement (falls back to accurate heuristic when null).
+// Computes the full deterministic layout for rendering, hit-testing, and keyboard nav.
+// Pass an optional IDWriteFactory*/format for exact text measurement (accurate heuristic when null).
 AppDrawerLayout ComputeAppDrawerLayout(const model::AppDrawerCatalog& catalog,
                                        const model::AppDrawerQueryResult& query,
                                        const AppDrawerLayoutInput& input,
                                        IDWriteFactory* dwrite = nullptr,
-                                       IDWriteTextFormat* pill_fmt = nullptr);
+                                       IDWriteTextFormat* small_fmt = nullptr);
 
 // ---------------------------------------------------------------------------
 // Snapshot Rendering Options (used by app_drawer_ui_test --dump-dir)
@@ -252,11 +260,11 @@ struct AppDrawerSnapshotOptions {
     bool inline_editor_open = false;
     AppDrawerInlineMode inline_mode = AppDrawerInlineMode::CreateCategory;
     std::wstring inline_text;
-    wchar_t active_rail_bubble_key = 0;
-    int hovered_item_idx = -1;
-    int selected_item_idx = -1;
+    int hovered_box = -1;  // index into AppDrawerLayout::items
+    int selected_box = -1; // index into AppDrawerLayout::items
     float scroll_y = 0.0f;
     bool scanning = false;
+    bool best_running = false; // draw the best match as running ("正在运行")
 };
 
 // ---------------------------------------------------------------------------
@@ -275,24 +283,20 @@ struct AppDrawerRuntimeState {
 
     std::string active_category = "all";
     std::wstring search_query;
-    float cat_scroll_x = 0.0f;
     float scroll_y = 0.0f;
-    int selected_item_idx = -1;
-    int hovered_item_idx = -1;
-    int hovered_cat_pill_idx = -1;
-    std::string hovered_control_id; // "sort", "view", "clear", "add-cat", "cat-l", "cat-r", "inline-ok", "inline-cancel", "empty-clear", "footer-hidden"
+    float side_scroll_y = 0.0f;
+    int selected_box = -1; // index into layout.items
+    int hovered_box = -1;
+    int hovered_side_idx = -1;
+    std::string hovered_control_id; // "more", "clear", "inline-ok", "inline-cancel", "empty-clear",
+                                    // "footer-hidden", "best-admin", "best-location", "best-open"
+    bool best_running = false;      // cached per draw (host callback or snapshot option)
 
     // Inline category editor
     AppDrawerInlineMode inline_mode = AppDrawerInlineMode::None;
     std::string inline_target_cat_id;
     std::wstring inline_pending_move_app_id;
     std::wstring inline_text;
-
-    // A-Z rail scrubbing
-    bool rail_dragging = false;
-    wchar_t rail_hovered_key = 0;
-    wchar_t rail_bubble_key = 0;
-    float rail_bubble_y = -1.0f;
 
     // Transient footer feedback (e.g. "已复制路径")
     std::wstring status_notice;
@@ -318,8 +322,13 @@ struct AppDrawerRuntimeState {
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_app_label;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_pill;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_pill_bold;
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_rail;
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_bubble;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_side;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_side_bold;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_hint;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_hint_right;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_best_name;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_btn;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_kbd;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_badge_initial;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_section;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_search_cue;
@@ -334,8 +343,13 @@ struct AppDrawerRuntimeState {
         fmt_app_label.Reset();
         fmt_pill.Reset();
         fmt_pill_bold.Reset();
-        fmt_rail.Reset();
-        fmt_bubble.Reset();
+        fmt_side.Reset();
+        fmt_side_bold.Reset();
+        fmt_hint.Reset();
+        fmt_hint_right.Reset();
+        fmt_best_name.Reset();
+        fmt_btn.Reset();
+        fmt_kbd.Reset();
         fmt_badge_initial.Reset();
         fmt_section.Reset();
         fmt_search_cue.Reset();

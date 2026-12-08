@@ -266,6 +266,34 @@ LRESULT CALLBACK BenchWindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+constexpr UINT kMsgEndTestMenu = WM_APP + 10;
+
+LRESULT CALLBACK CaptureGuardTestWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCCREATE) {
+        const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lp);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+    } else if (msg == kMsgEndTestMenu || (msg == WM_TIMER && wp == 1)) {
+        EndMenu();
+        PostMessageW(hwnd, WM_NULL, 0, 0);
+        return 0;
+    } else if (msg == WM_PRINT || msg == WM_PRINTCLIENT) {
+        if (auto* cnt = reinterpret_cast<std::atomic<int>*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA))) {
+            cnt->fetch_add(1, std::memory_order_relaxed);
+        }
+    } else if (msg == WM_PAINT) {
+        PAINTSTRUCT ps{};
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        HBRUSH bg = CreateSolidBrush(RGB(230, 236, 245));
+        FillRect(dc, &rc, bg);
+        DeleteObject(bg);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
 HWND CreateBenchWindow(HINSTANCE hinst, const wchar_t* cls_name, int x, int y, int w, int h) {
     WNDCLASSEXW wc{sizeof(wc)};
     if (!GetClassInfoExW(hinst, cls_name, &wc)) {
@@ -643,6 +671,171 @@ int RunFunctionalAndPerfRegression(VramQuerier& vram) {
         if (target) DestroyWindow(target);
     }
 
+    // 1b) Modal menu and popup-class policy predicates.
+    {
+        const bool flags_ok =
+            IsGuiThreadInModalMenuOrMoveSize(GUI_INMENUMODE) &&
+            IsGuiThreadInModalMenuOrMoveSize(GUI_POPUPMENUMODE) &&
+            IsGuiThreadInModalMenuOrMoveSize(GUI_SYSTEMMENUMODE) &&
+            IsGuiThreadInModalMenuOrMoveSize(GUI_INMOVESIZE) &&
+            !IsGuiThreadInModalMenuOrMoveSize(0) &&
+            !IsGuiThreadInModalMenuOrMoveSize(GUI_CARETBLINKING);
+        const bool cls_ok =
+            IsPopupMenuWindowClass(L"#32768") &&
+            IsPopupMenuWindowClass(L"DropDown") &&
+            IsPopupMenuWindowClass(L"dropdown") &&
+            !IsPopupMenuWindowClass(L"EVERYTHING") &&
+            !IsPopupMenuWindowClass(L"CabinetWClass") &&
+            !IsPopupMenuWindowClass(L"tooltips_class32") &&
+            !IsPopupMenuWindowClass(L"");
+        check(flags_ok && cls_ok,
+              "Modal menu flags and popup menu window class predicates classify cleanly");
+    }
+
+    // 1c) Blocked UI thread under screen-edge PrintWindow fallback must fail fast without sending WM_PRINT.
+    {
+        const wchar_t* const kTargetCls = L"PulseGenieBlockedTargetCls";
+        WNDCLASSEXW wc_t{sizeof(wc_t)};
+        wc_t.lpfnWndProc = &CaptureGuardTestWndProc;
+        wc_t.hInstance = hinst;
+        wc_t.lpszClassName = kTargetCls;
+        wc_t.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+        RegisterClassExW(&wc_t);
+
+        std::atomic<int> wm_print_count{0};
+        std::atomic<HWND> blocked_hwnd{nullptr};
+        HANDLE ready_ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        HANDLE release_ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+
+        std::thread worker([&]() {
+            const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            HWND target = CreateWindowExW(
+                WS_EX_APPWINDOW, kTargetCls, L"PulseBlockedTarget",
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                vx - 40, 120, 240, 180, nullptr, nullptr, hinst, &wm_print_count);
+            if (target) {
+                ShowWindow(target, SW_SHOWNOACTIVATE);
+                UpdateWindow(target);
+            }
+            MSG m{};
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+            blocked_hwnd.store(target, std::memory_order_release);
+            if (ready_ev) SetEvent(ready_ev);
+            if (release_ev) WaitForSingleObject(release_ev, 1500);
+            if (target) DestroyWindow(target);
+        });
+
+        if (ready_ev) WaitForSingleObject(ready_ev, 2000);
+        HWND target = blocked_hwnd.load(std::memory_order_acquire);
+        DockWindowSnapshot cap{};
+        const double t0 = NowMs();
+        const bool ok = target && CaptureWindowSnapshotForDock(
+            target, cap, 1280, WindowCaptureMode::PreferScreenFallbackPrint);
+        const double elapsed_ms = NowMs() - t0;
+        if (release_ev) SetEvent(release_ev);
+        if (worker.joinable()) worker.join();
+        if (ready_ev) CloseHandle(ready_ev);
+        if (release_ev) CloseHandle(release_ev);
+        UnregisterClassW(kTargetCls, hinst);
+
+        char msg[200];
+        std::snprintf(msg, sizeof(msg),
+                      "Blocked UI window aborts PrintWindow fallback quickly (elapsed=%.1fms, wm_print=%d)",
+                      elapsed_ms, wm_print_count.load());
+        check(target != nullptr && !ok && elapsed_ms < 300.0 && wm_print_count.load() == 0, msg);
+    }
+
+    // 1d) Live #32768 popup menu loop skips PrintWindow and returns false cleanly.
+    {
+        const wchar_t* const kMenuCls = L"PulseGenieModalMenuCls";
+        WNDCLASSEXW wc{sizeof(wc)};
+        wc.lpfnWndProc = &CaptureGuardTestWndProc;
+        wc.hInstance = hinst;
+        wc.lpszClassName = kMenuCls;
+        wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+        RegisterClassExW(&wc);
+
+        std::atomic<int> wm_print_count{0};
+        std::atomic<HWND> menu_hwnd{nullptr};
+        std::atomic<DWORD> worker_tid{0};
+        HANDLE ready_ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+
+        std::thread worker([&]() {
+            worker_tid.store(GetCurrentThreadId(), std::memory_order_release);
+            HWND target = CreateWindowExW(
+                WS_EX_APPWINDOW, kMenuCls, L"PulseModalMenuTarget",
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                160, 140, 320, 220, nullptr, nullptr, hinst, &wm_print_count);
+            if (target) {
+                ShowWindow(target, SW_SHOW);
+                SetForegroundWindow(target);
+                UpdateWindow(target);
+            }
+            MSG m{};
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+            HMENU popup = CreatePopupMenu();
+            if (popup) {
+                AppendMenuW(popup, MF_STRING, 1001, L"Item A");
+                AppendMenuW(popup, MF_STRING, 1002, L"Item B");
+            }
+            menu_hwnd.store(target, std::memory_order_release);
+            if (ready_ev) SetEvent(ready_ev);
+            if (target && popup) {
+                SetTimer(target, 1, 1500, nullptr);
+                TrackPopupMenuEx(popup, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_NONOTIFY | TPM_RETURNCMD,
+                                 240, 220, target, nullptr);
+                KillTimer(target, 1);
+            }
+            if (popup) DestroyMenu(popup);
+            if (target) DestroyWindow(target);
+        });
+
+        if (ready_ev) WaitForSingleObject(ready_ev, 2000);
+        const DWORD wtid = worker_tid.load(std::memory_order_acquire);
+        HWND target = menu_hwnd.load(std::memory_order_acquire);
+
+        bool entered_menu = false;
+        const double poll_start = NowMs();
+        while ((NowMs() - poll_start) < 500.0 && wtid != 0) {
+            GUITHREADINFO gti{sizeof(gti)};
+            if (GetGUIThreadInfo(wtid, &gti) &&
+                (gti.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE)) != 0) {
+                entered_menu = true;
+                break;
+            }
+            Sleep(5);
+        }
+
+        bool cap_ok = true;
+        if (entered_menu && target) {
+            DockWindowSnapshot cap{};
+            cap_ok = CaptureWindowSnapshotForDock(
+                target, cap, 1280, WindowCaptureMode::PreferScreenFallbackPrint);
+        }
+
+        if (target) {
+            DWORD_PTR unused = 0;
+            SendMessageTimeoutW(target, kMsgEndTestMenu, 0, 0, SMTO_ABORTIFHUNG, 500, &unused);
+            SendMessageTimeoutW(target, WM_CANCELMODE, 0, 0, SMTO_ABORTIFHUNG, 500, &unused);
+            PostMessageW(target, WM_NULL, 0, 0);
+        }
+        if (worker.joinable()) worker.join();
+        if (ready_ev) CloseHandle(ready_ev);
+        UnregisterClassW(kMenuCls, hinst);
+
+        char msg[200];
+        std::snprintf(msg, sizeof(msg),
+                      "Live #32768 context menu mode skips PrintWindow (entered_menu=%d, cap_ok=%d, wm_print=%d)",
+                      entered_menu ? 1 : 0, cap_ok ? 1 : 0, wm_print_count.load());
+        check(entered_menu && !cap_ok && wm_print_count.load() == 0, msg);
+    }
+
     // 2) Live playback regression: smooth pacing, zero double-submits, instant ForceComplete, 0 MB VRAM retention.
     DockGenieAnimator genie{};
     const bool init_ok = genie.Initialize(hinst);
@@ -799,6 +992,7 @@ int RunFunctionalAndPerfRegression(VramQuerier& vram) {
 } // namespace
 
 int main(int argc, char** argv) {
+    setvbuf(stdout, nullptr, _IONBF, 0);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
     bool run_bench = false;

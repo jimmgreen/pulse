@@ -69,6 +69,20 @@ std::wstring FriendlyMediaSourceName(std::wstring_view raw_aumid) {
     return clean.empty() ? L"媒体" : clean;
 }
 
+// The position only "changes" when it leaves where steady playback would have put it (a seek, a
+// stall); normal progress is extrapolated by the UI, so it does not wake the UI every poll.
+bool MediaTimelinesAgree(const MediaSessionSnapshot& a, const MediaSessionSnapshot& b) noexcept {
+    if ((a.duration_s > 0.0) != (b.duration_s > 0.0)) return false;
+    if (a.duration_s <= 0.0) return true;
+    if (std::fabs(a.duration_s - b.duration_s) > 0.75) return false;
+    double expected = a.position_s;
+    if (a.playing && b.sampled_tick_ms >= a.sampled_tick_ms) {
+        expected += static_cast<double>(b.sampled_tick_ms - a.sampled_tick_ms) / 1000.0;
+    }
+    expected = std::min(expected, a.duration_s);
+    return std::fabs(b.position_s - expected) <= 2.0;
+}
+
 bool MediaSnapshotsEqual(const MediaSessionSnapshot& a, const MediaSessionSnapshot& b) noexcept {
     return a.active == b.active &&
            a.playing == b.playing &&
@@ -76,7 +90,9 @@ bool MediaSnapshotsEqual(const MediaSessionSnapshot& a, const MediaSessionSnapsh
            a.artist == b.artist &&
            a.album == b.album &&
            a.source_app == b.source_app &&
-           a.cover_hash == b.cover_hash;
+           a.source_aumid == b.source_aumid &&
+           a.cover_hash == b.cover_hash &&
+           MediaTimelinesAgree(a, b);
 }
 
 uint8_t ClassifyBluetoothDevice(std::wstring_view name) noexcept {
@@ -317,7 +333,30 @@ struct MediaSessionMonitor::Impl {
                     const auto status = pb.PlaybackStatus();
                     snap.active = (status != wmc::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Closed);
                     snap.playing = (status == wmc::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
-                    snap.source_app = FriendlyMediaSourceName(sess.SourceAppUserModelId().c_str());
+                    snap.source_aumid = sess.SourceAppUserModelId().c_str();
+                    snap.source_app = FriendlyMediaSourceName(snap.source_aumid);
+
+                    // Timeline: Position is a snapshot taken at LastUpdatedTime, so while playing it is
+                    // moved forward by the time since then. Players that never refresh the timestamp
+                    // (it is then older than the whole track, or in the future) keep the raw position.
+                    try {
+                        const auto tl = sess.GetTimelineProperties();
+                        const double start = std::chrono::duration<double>(tl.StartTime()).count();
+                        const double end = std::chrono::duration<double>(tl.EndTime()).count();
+                        const double length = end - start;
+                        if (length > 1.0 && length < 24.0 * 3600.0) {
+                            double pos = std::chrono::duration<double>(tl.Position()).count() - start;
+                            if (snap.playing) {
+                                double rate = 1.0;
+                                if (const auto r = pb.PlaybackRate()) rate = std::clamp(r.Value(), 0.25, 4.0);
+                                const double age = std::chrono::duration<double>(winrt::clock::now() - tl.LastUpdatedTime()).count();
+                                if (age > 0.0 && age < length) pos += age * rate;
+                            }
+                            snap.duration_s = length;
+                            snap.position_s = std::clamp(pos, 0.0, length);
+                        }
+                    } catch (...) {}
+                    snap.sampled_tick_ms = GetTickCount64();
 
                     auto props = sess.TryGetMediaPropertiesAsync().get();
                     if (props) {

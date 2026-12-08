@@ -1414,6 +1414,9 @@ bool DesktopSettingsPage::HandleWidgetCommand(std::string_view id) {
     }
     if (!(next == prefs_)) {
         prefs_ = next;
+        has_authoritative_prefs_ = true;
+        pending_hello_sync_ = false;
+        deferred_host_sync_json_.clear();
         SavePersisted();
         if (on_changed_) on_changed_(prefs_, false);
     }
@@ -1424,7 +1427,8 @@ bool DesktopSettingsPage::HandleWidgetCommand(std::string_view id) {
 PulseStatus DesktopSettingsPage::Open(const PulseHostV1* host,
                                       ChangedCallback on_changed,
                                       CommandCallback on_command,
-                                      bool ai_organize_enabled) {
+                                      bool ai_organize_enabled,
+                                      RequestHostSyncCallback on_request_host_sync) {
     Close();
     if (!host || !host->query_interface) return PULSE_ERROR_ARGUMENT;
     HMODULE strings_module = nullptr;
@@ -1433,6 +1437,7 @@ PulseStatus DesktopSettingsPage::Open(const PulseHostV1* host,
     l10n::Initialize(strings_module, L"system");
     on_changed_ = std::move(on_changed);
     on_command_ = std::move(on_command);
+    on_request_host_sync_ = std::move(on_request_host_sync);
     ai_organize_enabled_ = ai_organize_enabled;
 
     if (host->query_interface(host->context, Sv(PULSE_RESOURCES_INTERFACE_NAME),
@@ -1446,6 +1451,7 @@ PulseStatus DesktopSettingsPage::Open(const PulseHostV1* host,
         !pages_.create) {
         // Headless host without settings UI: still load persisted settings via PulseResourcesV1.
         if (has_resources_) LoadPersisted();
+        else initial_load_done_ = true;
         return PULSE_OK;
     }
     has_pages_ = true;
@@ -1458,6 +1464,7 @@ PulseStatus DesktopSettingsPage::Open(const PulseHostV1* host,
     if (st != PULSE_OK) {
         page_id_ = 0;
         if (has_resources_) LoadPersisted();
+        else initial_load_done_ = true;
         return st;
     }
 
@@ -1489,6 +1496,8 @@ PulseStatus DesktopSettingsPage::Open(const PulseHostV1* host,
 
     if (has_resources_) {
         LoadPersisted();
+    } else {
+        initial_load_done_ = true;
     }
     return PULSE_OK;
 }
@@ -1527,11 +1536,54 @@ void DesktopSettingsPage::Close() noexcept {
     pumping_persistence_ = false;
     reload_requested_ = false;
     save_requested_ = false;
+    initial_load_done_ = false;
+    has_authoritative_prefs_ = false;
+    pending_hello_sync_ = false;
+    deferred_host_sync_json_.clear();
+    on_request_host_sync_ = {};
+}
+
+std::string DesktopSettingsPage::OnHostHello() {
+    if (!initial_load_done_) {
+        pending_hello_sync_ = true;
+        return {};
+    }
+    pending_hello_sync_ = false;
+    if (has_authoritative_prefs_) {
+        return prefs_.ToJson();
+    }
+    return "{\"request_host_sync\":true}";
+}
+
+void DesktopSettingsPage::ResetHostHandshake() noexcept {
+    pending_hello_sync_ = false;
+    deferred_host_sync_json_.clear();
+}
+
+bool DesktopSettingsPage::ApplySyncFromHost(std::string_view json) {
+    if (!initial_load_done_) {
+        // Initial async settings_get is still in flight: do not mark dirty_while_busy_
+        // (which would discard persisted extension-settings). Keep the latest host
+        // snapshot only as fallback if extension-settings turns out empty/unreadable.
+        deferred_host_sync_json_.assign(json);
+        return false;
+    }
+    DesktopPrefs updated = prefs_;
+    updated.ApplyJson(json);
+    updated.enabled = prefs_.enabled;
+    if (has_authoritative_prefs_ && updated == prefs_) {
+        return false;
+    }
+    UpdateFromHostProcess(updated);
+    return true;
 }
 
 void DesktopSettingsPage::UpdateFromHostProcess(const DesktopPrefs& updated) {
     const bool enabled_changed = (updated.enabled != prefs_.enabled);
     prefs_ = updated;
+    has_authoritative_prefs_ = true;
+    pending_hello_sync_ = false;
+    deferred_host_sync_json_.clear();
     RebuildTree();
     SavePersisted();
     if (enabled_changed && on_changed_) {
@@ -1677,10 +1729,23 @@ void DesktopSettingsPage::PumpPersisted() {
             break;
         }
         if (status != PULSE_OK) {
+            const bool failed_initial_load = loading_ && !initial_load_done_;
             if (saving_) dirty_while_busy_ = true;
             loading_ = false;
             saving_ = false;
             pending_req_ = 0;
+            if (failed_initial_load) {
+                initial_load_done_ = true;
+                const std::string deferred_host = std::move(deferred_host_sync_json_);
+                deferred_host_sync_json_.clear();
+                if (!has_authoritative_prefs_ && !deferred_host.empty()) {
+                    pending_hello_sync_ = false;
+                    ApplySyncFromHost(deferred_host);
+                } else if (!has_authoritative_prefs_ && pending_hello_sync_) {
+                    pending_hello_sync_ = false;
+                    if (on_request_host_sync_) on_request_host_sync_();
+                }
+            }
             break;
         }
         pending_req_ = (loading_ || saving_) ? request : 0;
@@ -1700,11 +1765,16 @@ void DesktopSettingsPage::HandleResourcesReply(const PulseResourcesReply& reply)
     const bool was_saving = saving_;
     loading_ = false;
     saving_ = false;
+    const bool finished_initial_load = was_loading && !initial_load_done_;
+    if (finished_initial_load) {
+        initial_load_done_ = true;
+    }
 
     if (reply.status == PULSE_OK) {
         settings_version_ = reply.settings.version;
         if (was_loading && !dirty_while_busy_) {
             const bool prev_enabled = prefs_.enabled;
+            bool loaded_key = false;
             for (uint32_t i = 0; i < reply.settings.count; ++i) {
                 if (CopySv(reply.settings.values[i].key) == kSettingsKey) {
                     const std::string stored = CopySv(reply.settings.values[i].value);
@@ -1712,12 +1782,18 @@ void DesktopSettingsPage::HandleResourcesReply(const PulseResourcesReply& reply)
                     std::string expanded;
                     if (ipc::JsonFindUint64(stored, "prefs_schema", schema) &&
                         (schema != 1 || !ExpandPersistedJson(stored, expanded))) break;
-                    prefs_ = DesktopPrefs::FromJson(stored);
+                    prefs_ = DesktopPrefs::FromJson(expanded.empty() ? stored : expanded);
+                    loaded_key = true;
                     break;
                 }
             }
+            if (loaded_key) {
+                has_authoritative_prefs_ = true;
+                deferred_host_sync_json_.clear();
+            }
             RebuildTree();
-            if (on_changed_) {
+            if (on_changed_ && (loaded_key || prefs_.enabled != prev_enabled)) {
+                pending_hello_sync_ = false;
                 on_changed_(prefs_, prefs_.enabled != prev_enabled);
             }
         }
@@ -1732,6 +1808,23 @@ void DesktopSettingsPage::HandleResourcesReply(const PulseResourcesReply& reply)
         if (CopySv(reply.error) == "version_conflict") {
             dirty_while_busy_ = true;
             LoadPersisted();
+        }
+    }
+
+    if (finished_initial_load) {
+        const std::string deferred_host = std::move(deferred_host_sync_json_);
+        deferred_host_sync_json_.clear();
+        if (!has_authoritative_prefs_) {
+            if (!deferred_host.empty()) {
+                pending_hello_sync_ = false;
+                ApplySyncFromHost(deferred_host);
+            } else if (pending_hello_sync_) {
+                pending_hello_sync_ = false;
+                if (on_request_host_sync_) on_request_host_sync_();
+            }
+        } else if (pending_hello_sync_) {
+            pending_hello_sync_ = false;
+            if (on_changed_) on_changed_(prefs_, false);
         }
     }
 }
@@ -1925,6 +2018,9 @@ void DesktopSettingsPage::HandleStateBatch(const PulseUiStateBatch& batch) {
         const bool enabled_toggled = (next.enabled != prefs_.enabled);
         if(next.glass_preview && !prefs_.glass_preview) { glass_edit_start_=prefs_;has_glass_edit_start_=true; }
         prefs_ = next;
+        has_authoritative_prefs_ = true;
+        pending_hello_sync_ = false;
+        deferred_host_sync_json_.clear();
         if(!prefs_.glass_preview)has_glass_edit_start_=false;
         if (sync_sliders) PushStatesToUi();
         SavePersisted();
@@ -1950,6 +2046,9 @@ void PULSE_CALL DesktopSettingsPage::OnUiCommandClicked(
             if(id=="glass-reference-reset")self->prefs_.ApplyGlassPreset(5);
             else if(!self->prefs_.glass_preview)return;
             self->prefs_.glass_preview=false;self->has_glass_edit_start_=false;
+            self->has_authoritative_prefs_ = true;
+            self->pending_hello_sync_ = false;
+            self->deferred_host_sync_json_.clear();
             self->PushStatesToUi();self->SavePersisted();
             if(self->on_changed_)self->on_changed_(self->prefs_,false);
         } else if (self->on_command_) self->on_command_(id);

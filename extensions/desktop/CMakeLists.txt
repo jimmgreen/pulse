@@ -88,6 +88,22 @@ add_library(pulse_desktop_mount_gfx STATIC
     host/live_wallpaper_detector.cpp
     host/live/widget_live_extras.cpp
     host/live/dock_system_provider.cpp
+    host/live/system_power.cpp
+    host/stage/stage_model.cpp
+    host/stage/stage_windows.cpp
+    host/stage/stage_manager.cpp
+    host/stage/stage_strip_render.cpp
+    host/stage/stage_view.cpp
+    host/stage/stage_capture.cpp
+    host/live/shell_attention.cpp
+    host/live/dock_attention.cpp
+    host/live/dock_now_playing.cpp
+    host/live/app_volume.cpp
+    host/live/capability_usage.cpp
+    host/live/dock_device_use.cpp
+    host/live/dock_downloads.cpp
+    host/live/dock_focus.cpp
+    host/live/download_watch.cpp
     host/render/wallpaper_backdrop.cpp
     host/render/desktop_renderer.cpp
     host/render/desktop_text_renderer.cpp
@@ -100,12 +116,15 @@ add_library(pulse_desktop_mount_gfx STATIC
     host/video/video_wallpaper_controller.cpp
     host/render/vector_glyphs.cpp
     host/render/widget_painters.cpp
+    host/render/weather_icons.cpp
+    host/render/widget_symbols.cpp
     host/render/widget_faces.cpp
     host/render/dock_tile.cpp
     host/render/liquid_dock_bar.cpp
     host/render/dock_genie.cpp
     host/overlays/desktop_overlays.cpp
     host/overlays/app_drawer_scanner.cpp
+    host/overlays/app_catalog_disk_cache.cpp
     host/overlays/dock_app_drawer.cpp
     host/overlays/dock_stack_popup.cpp
     host/overlays/dock_name_tip.cpp
@@ -385,7 +404,21 @@ target_compile_definitions(pulse_desktop_tray_probe PRIVATE UNICODE _UNICODE NOM
 target_include_directories(pulse_desktop_tray_probe PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${PULSE_SDK_INCLUDE}")
 target_link_libraries(pulse_desktop_tray_probe PRIVATE pulse_desktop_model pulse_desktop_ipc windowsapp runtimeobject
     shlwapi shell32 ole32 oleaut32 uuid user32 gdi32 advapi32 psapi iphlpapi ws2_32 wlanapi powrprof imm32 comctl32
-    bthprops version)
+    bthprops version dwmapi)
+
+# Diagnostic: the Dock's grouping of this machine's windows against ResolveWindowApp (read-only).
+add_executable(pulse_desktop_dock_group_probe EXCLUDE_FROM_ALL tests/dock_group_probe.cpp)
+target_compile_features(pulse_desktop_dock_group_probe PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_dock_group_probe PRIVATE /W4 /permissive- /utf-8)
+target_link_libraries(pulse_desktop_dock_group_probe PRIVATE pulse_desktop_mount_gfx)
+
+# 台前调度 on the real desktop with fixture apps only (screenshots, flights frame by frame, the edge with injected
+# input). Run by hand: it shows windows and moves the cursor for about 20 seconds, then puts both back.
+add_executable(pulse_desktop_stage_live_check EXCLUDE_FROM_ALL tests/stage_live_check.cpp "${PULSE_SHARED_SRC}/common/localization.cpp")
+target_compile_features(pulse_desktop_stage_live_check PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_stage_live_check PRIVATE /W4 /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_stage_live_check PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(pulse_desktop_stage_live_check PRIVATE pulse_desktop_mount_gfx d3d11 dxgi windowscodecs)
 
 add_executable(pulse_desktop_edit_test tests/hosted_edit_test.cpp)
 target_compile_features(pulse_desktop_edit_test PRIVATE cxx_std_20)
@@ -424,6 +457,26 @@ target_compile_features(pulse_desktop_drag_render_bench PRIVATE cxx_std_20)
 target_compile_options(pulse_desktop_drag_render_bench PRIVATE /W4 /permissive- /utf-8)
 target_link_libraries(pulse_desktop_drag_render_bench PRIVATE pulse_desktop_mount_gfx)
 
+# Property tests: past bug fixes and invariants over generated inputs (pure code, fixed seeds).
+add_executable(pulse_desktop_property_test tests/property_test.cpp)
+target_compile_features(pulse_desktop_property_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_property_test PRIVATE /W4 /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_property_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(pulse_desktop_property_test PRIVATE pulse_desktop_mount_gfx pulse_desktop_model)
+
+# Liquid-glass GPU / CPU cost per frame on the hardware path, with a pixel dump for before/after checks.
+add_executable(pulse_desktop_glass_gpu_bench EXCLUDE_FROM_ALL tests/glass_gpu_bench.cpp)
+target_compile_features(pulse_desktop_glass_gpu_bench PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_glass_gpu_bench PRIVATE /W4 /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_glass_gpu_bench PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(pulse_desktop_glass_gpu_bench PRIVATE pulse_desktop_mount_gfx pulse_desktop_model d3d11 dxgi psapi)
+
+# Dock CPU cost per hover frame, pointer move and window event (p50 / p95 per call).
+add_executable(pulse_desktop_dock_frame_bench EXCLUDE_FROM_ALL tests/dock_frame_bench.cpp)
+target_compile_features(pulse_desktop_dock_frame_bench PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_dock_frame_bench PRIVATE /W4 /permissive- /utf-8)
+target_link_libraries(pulse_desktop_dock_frame_bench PRIVATE pulse_desktop_mount_gfx)
+
 add_executable(pulse_desktop_drag_pixels_test tests/drag_pixels_test.cpp)
 target_compile_features(pulse_desktop_drag_pixels_test PRIVATE cxx_std_20)
 target_compile_options(pulse_desktop_drag_pixels_test PRIVATE /W4 /permissive- /utf-8)
@@ -448,6 +501,21 @@ add_executable(pulse_desktop_menu_policy_test tests/menu_policy_test.cpp)
 target_compile_features(pulse_desktop_menu_policy_test PRIVATE cxx_std_20)
 target_compile_options(pulse_desktop_menu_policy_test PRIVATE /W4 /permissive- /utf-8)
 target_link_libraries(pulse_desktop_menu_policy_test PRIVATE pulse_desktop_mount_gfx)
+
+# 台前调度: stage / strip rules and the strip's reveal gates (pure, no desktop needed).
+add_executable(pulse_desktop_stage_model_test tests/stage_model_test.cpp host/stage/stage_model.cpp)
+target_compile_features(pulse_desktop_stage_model_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_stage_model_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_include_directories(pulse_desktop_stage_model_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+
+# 台前调度 card layout and drawing, rendered offscreen to PNG (Direct2D on WARP, no window). It links the host's
+# graphics library so its text goes through the same DesktopTextRenderer (LumaText) as the live strip.
+add_executable(pulse_desktop_stage_strip_render_test tests/stage_strip_render_test.cpp)
+target_compile_features(pulse_desktop_stage_strip_render_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_stage_strip_render_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_stage_strip_render_test PRIVATE UNICODE _UNICODE)
+target_include_directories(pulse_desktop_stage_strip_render_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+target_link_libraries(pulse_desktop_stage_strip_render_test PRIVATE pulse_desktop_mount_gfx d3d11 dxgi d2d1 dwrite windowscodecs ole32 dxguid)
 
 add_executable(pulse_desktop_host_job_test tests/host_job_test.cpp)
 target_compile_features(pulse_desktop_host_job_test PRIVATE cxx_std_20)
@@ -518,6 +586,10 @@ target_compile_options(pulse_desktop_group_menu_test PRIVATE /W4 /WX /permissive
 target_link_libraries(pulse_desktop_group_menu_test PRIVATE pulse_desktop_mount_gfx)
 
 add_executable(pulse_desktop_group_host_test tests/group_host_test.cpp host/live/widget_data.cpp)
+add_executable(pulse_desktop_dock_front_fixture WIN32 EXCLUDE_FROM_ALL tests/dock_front_fixture.cpp)
+target_compile_features(pulse_desktop_dock_front_fixture PRIVATE cxx_std_20)
+target_compile_definitions(pulse_desktop_dock_front_fixture PRIVATE UNICODE _UNICODE)
+add_dependencies(pulse_desktop_group_host_test pulse_desktop_dock_front_fixture)
 target_compile_features(pulse_desktop_group_host_test PRIVATE cxx_std_20)
 target_compile_options(pulse_desktop_group_host_test PRIVATE /W4 /WX /permissive- /utf-8)
 target_compile_definitions(pulse_desktop_group_host_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
@@ -625,6 +697,12 @@ target_compile_options(pulse_desktop_menu_material_retry_test PRIVATE /W4 /WX /p
 target_include_directories(pulse_desktop_menu_material_retry_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../src")
 target_link_libraries(pulse_desktop_menu_material_retry_test PRIVATE pulse_desktop_mount_gfx)
 
+add_executable(pulse_desktop_download_watch_test tests/download_watch_test.cpp)
+target_compile_features(pulse_desktop_download_watch_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_download_watch_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_include_directories(pulse_desktop_download_watch_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${CMAKE_CURRENT_LIST_DIR}/../../src")
+target_link_libraries(pulse_desktop_download_watch_test PRIVATE pulse_desktop_mount_gfx)
+
 add_executable(pulse_desktop_genie_test tests/genie_perf_test.cpp)
 target_compile_features(pulse_desktop_genie_test PRIVATE cxx_std_20)
 target_compile_options(pulse_desktop_genie_test PRIVATE /W4 /WX /permissive- /utf-8)
@@ -645,6 +723,13 @@ target_compile_options(pulse_desktop_app_drawer_ui_test PRIVATE /W4 /WX /permiss
 target_compile_definitions(pulse_desktop_app_drawer_ui_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_include_directories(pulse_desktop_app_drawer_ui_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
 target_link_libraries(pulse_desktop_app_drawer_ui_test PRIVATE pulse_desktop_mount_gfx pulse_desktop_model)
+
+add_executable(pulse_desktop_app_catalog_cache_test tests/app_catalog_cache_test.cpp)
+target_compile_features(pulse_desktop_app_catalog_cache_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_app_catalog_cache_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_app_catalog_cache_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_app_catalog_cache_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+target_link_libraries(pulse_desktop_app_catalog_cache_test PRIVATE pulse_desktop_mount_gfx pulse_desktop_model)
 
 add_executable(pulse_desktop_single_instance_test tests/single_instance_test.cpp)
 target_compile_features(pulse_desktop_single_instance_test PRIVATE cxx_std_20)

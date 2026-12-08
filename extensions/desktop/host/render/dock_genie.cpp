@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <string_view>
 #include <thread>
 
 namespace pulse::desktop::render {
@@ -242,13 +243,53 @@ double QueryMonitorFramePeriodMs(const RECT& win_rect) noexcept {
     return ResolveGenieFramePeriodMs(mon_hz, dwm_period_ms);
 }
 
-bool IsWindowUnobstructedOnScreen(HWND target, const RECT& ext, HWND ignore_above_hwnd) noexcept {
+bool EqualsIgnoreCase(std::wstring_view a, std::wstring_view b) noexcept {
+    if (a.size() != b.size()) return false;
+    if (a.empty()) return true;
+    return CompareStringOrdinal(a.data(), static_cast<int>(a.size()),
+                                b.data(), static_cast<int>(b.size()), TRUE) == CSTR_EQUAL;
+}
+
+bool IsTooltipWindowClass(std::wstring_view class_name) noexcept {
+    return EqualsIgnoreCase(class_name, L"tooltips_class32");
+}
+
+bool IsTargetInModalMenuOrMoveSize(HWND hwnd) noexcept {
+    DWORD target_pid = 0;
+    const DWORD target_tid = GetWindowThreadProcessId(hwnd, &target_pid);
+    if (target_tid != 0) {
+        GUITHREADINFO gti{sizeof(gti)};
+        if (GetGUIThreadInfo(target_tid, &gti) && IsGuiThreadInModalMenuOrMoveSize(gti.flags)) {
+            return true;
+        }
+    }
+    GUITHREADINFO fg_gti{sizeof(fg_gti)};
+    if (GetGUIThreadInfo(0, &fg_gti) && IsGuiThreadInModalMenuOrMoveSize(fg_gti.flags) && target_pid != 0) {
+        auto same_pid = [target_pid](HWND w) noexcept -> bool {
+            if (!w || !IsWindow(w)) return false;
+            DWORD pid = 0;
+            GetWindowThreadProcessId(w, &pid);
+            return pid == target_pid;
+        };
+        if (fg_gti.hwndActive == hwnd || same_pid(fg_gti.hwndActive) || same_pid(fg_gti.hwndMenuOwner)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+struct ScreenOcclusion {
+    bool unobstructed = true;
+    bool covered_by_menu = false;
+};
+
+ScreenOcclusion InspectWindowOcclusionOnScreen(HWND target, const RECT& ext, HWND ignore_above_hwnd) noexcept {
     const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
     const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
     const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
     const int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
     if (ext.left < vx || ext.top < vy || ext.right > vx + vw || ext.bottom > vy + vh) {
-        return false;
+        return {false, false};
     }
 
     const DWORD self_pid = GetCurrentProcessId();
@@ -280,14 +321,36 @@ bool IsWindowUnobstructedOnScreen(HWND target, const RECT& ext, HWND ignore_abov
         RECT inter{};
         if (IntersectRect(&inter, &ext, &wext)) {
             if ((inter.right - inter.left) > 12 && (inter.bottom - inter.top) > 12) {
-                return false;
+                wchar_t cls[64]{};
+                const int cls_len = GetClassNameW(w, cls, ARRAYSIZE(cls));
+                if (cls_len > 0) {
+                    const std::wstring_view cls_view(cls, static_cast<size_t>(cls_len));
+                    if (IsPopupMenuWindowClass(cls_view)) {
+                        return {false, true};
+                    }
+                    if (IsTooltipWindowClass(cls_view)) {
+                        continue;
+                    }
+                }
+                return {false, false};
             }
         }
     }
-    return true;
+    return {true, false};
 }
 
 } // namespace
+
+bool IsGuiThreadInModalMenuOrMoveSize(DWORD gui_flags) noexcept {
+    constexpr DWORD kModalFlags =
+        GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE | GUI_INMOVESIZE;
+    return (gui_flags & kModalFlags) != 0;
+}
+
+bool IsPopupMenuWindowClass(std::wstring_view class_name) noexcept {
+    return EqualsIgnoreCase(class_name, L"#32768") ||
+           EqualsIgnoreCase(class_name, L"DropDown");
+}
 
 double ResolveGenieFramePeriodMs(double mon_hz, double dwm_period_ms) noexcept {
     constexpr double kDefaultHz = 60.0;
@@ -343,8 +406,15 @@ bool CaptureWindowSnapshotForDock(HWND hwnd,
     if (full_w < 8 || full_h < 8 || vis_w < 8 || vis_h < 8) return false;
     if (full_w > 8192 || full_h > 8192) return false;
 
-    const bool unobstructed = IsWindowUnobstructedOnScreen(hwnd, ext, ignore_above_hwnd);
-    if (mode == WindowCaptureMode::PassiveScreenOnly && !unobstructed) {
+    if (IsTargetInModalMenuOrMoveSize(hwnd)) {
+        return false;
+    }
+
+    const ScreenOcclusion occ = InspectWindowOcclusionOnScreen(hwnd, ext, ignore_above_hwnd);
+    if (occ.covered_by_menu) {
+        return false;
+    }
+    if (mode == WindowCaptureMode::PassiveScreenOnly && !occ.unobstructed) {
         return false;
     }
 
@@ -376,7 +446,7 @@ bool CaptureWindowSnapshotForDock(HWND hwnd,
         return valid;
     };
 
-    if (unobstructed && capture_passive_screen()) {
+    if (occ.unobstructed && capture_passive_screen()) {
         return true;
     }
     if (mode == WindowCaptureMode::PassiveScreenOnly) {
@@ -386,6 +456,17 @@ bool CaptureWindowSnapshotForDock(HWND hwnd,
     // Never send synchronous WM_PRINT / PrintWindow to an unresponsive window (prevents UI deadlock).
     if (IsHungAppWindow(hwnd)) {
         return false;
+    }
+    const DWORD target_tid = GetWindowThreadProcessId(hwnd, nullptr);
+    if (target_tid != 0 && target_tid != GetCurrentThreadId()) {
+        DWORD_PTR probe_res = 0;
+        if (SendMessageTimeoutW(hwnd, WM_NULL, 0, 0,
+                                SMTO_ABORTIFHUNG | SMTO_BLOCK, 50, &probe_res) == 0) {
+            return false;
+        }
+        if (IsTargetInModalMenuOrMoveSize(hwnd)) {
+            return false;
+        }
     }
 
     // Fallback when target is occluded behind another window (only during explicit minimize requests).

@@ -186,6 +186,18 @@ struct Host {
         PulseResourcesReply reply{}; reply.status = PULSE_OK; reply.settings = {version, &setting, 1, 0};
         cb(user, &reply);
     }
+    void LoadEmpty(uint64_t version) {
+        stored.clear();
+        auto cb = get; auto* user = get_user; get = nullptr;
+        PulseResourcesReply reply{}; reply.status = PULSE_OK; reply.settings = {version, nullptr, 0, 0};
+        cb(user, &reply);
+    }
+    void LoadError(const char* err) {
+        auto cb = get; auto* user = get_user; get = nullptr;
+        const std::string code = err ? err : "io_error";
+        PulseResourcesReply reply{}; reply.status = PULSE_ERROR_STATE; reply.error = Sv(code);
+        cb(user, &reply);
+    }
     void SaveReply(bool conflict, uint64_t version) {
         if (!set) return;
         if(!conflict)stored=inflight_value;
@@ -532,6 +544,106 @@ int main(int argc, char** argv) {
         const auto persisted = big.ToPersistedJson();
         std::printf("[INFO] largest persisted prefs: %zu/1024 bytes\n", persisted.size());
         check(persisted.size() <= 1024, "the largest persisted prefs stay within the SDK's 1024-byte value limit");
+        page.Close();
+    }
+    {
+        // Reinstall/restart preservation regressions:
+        // (1) Hello + host status sync arriving before async settings_get must never push defaults
+        //     or poison dirty_while_busy_ and overwrite saved Liquid Glass + video wallpaper.
+        pulse::desktop::plugin::DesktopPrefs saved{};
+        saved.material = 5;
+        saved.glass_preset = 4;
+        saved.glass_live_rate = 2;
+        saved.glass_options.thickness = 32.5;
+        saved.glass_options.ior = 1.62;
+        saved.glass_options.dispersion = 14.0;
+        saved.glass_options.glare_factor = 77.0;
+        saved.wallpaper_kind = 1;
+        saved.video_fill = 1;
+        const std::string saved_persisted = saved.ToPersistedJson();
+
+        Host h_race; PulseHostV1 host_race{sizeof(PulseHostV1), 1, &h_race, Host::Query};
+        std::vector<pulse::desktop::plugin::DesktopPrefs> pushed_to_host;
+        int sync_requests = 0;
+        check(page.Open(&host_race,
+                        [&](const pulse::desktop::plugin::DesktopPrefs& p, bool) { pushed_to_host.push_back(p); },
+                        {}, true,
+                        [&]() { ++sync_requests; }) == PULSE_OK,
+              "reinstall race: open page with pending async settings_get");
+        check(!page.InitialLoadComplete() && !page.HasAuthoritativePrefs(),
+              "reinstall race: page reports initial load incomplete before settings_get completes");
+        check(page.OnHostHello().empty(),
+              "reinstall race: Hello before settings_get defers SettingsSync instead of sending defaults");
+        // Simulate host sending a status/settings echo while settings_get is still in flight.
+        check(!page.ApplySyncFromHost("{\"material\":1,\"wallpaper_kind\":0,\"video_fill\":0}"),
+              "reinstall race: host sync during initial load does not mutate prefs or trigger save");
+        check(h_race.saves == 0 && pushed_to_host.empty(),
+              "reinstall race: zero saves or default pushes while settings_get is pending");
+        h_race.Load(saved_persisted.c_str(), 42);
+        check(page.InitialLoadComplete() && page.HasAuthoritativePrefs() &&
+              page.Prefs().material == 5 && page.Prefs().glass_live_rate == 2 &&
+              page.Prefs().glass_options == saved.glass_options &&
+              page.Prefs().wallpaper_kind == 1 && page.Prefs().video_fill == 1 &&
+              pushed_to_host.size() == 1 && pushed_to_host.back().material == 5 &&
+              pushed_to_host.back().wallpaper_kind == 1 && h_race.saves == 0 && sync_requests == 0,
+              "reinstall race: delayed settings_get restores Liquid Glass + video wallpaper and pushes real prefs");
+        // No-op status echo after load must not spam extension-settings writes.
+        check(!page.ApplySyncFromHost(saved.ToJson()) && h_race.saves == 0,
+              "reinstall race: identical host status echo does not rewrite extension-settings");
+        page.Close();
+
+        // (2) Empty extension-settings on reinstall/upgrade must request host sync instead of
+        //     overwriting desktop_layout_state.json with compile-time defaults.
+        Host h_empty; PulseHostV1 host_empty{sizeof(PulseHostV1), 1, &h_empty, Host::Query};
+        pushed_to_host.clear();
+        sync_requests = 0;
+        check(page.Open(&host_empty,
+                        [&](const pulse::desktop::plugin::DesktopPrefs& p, bool) { pushed_to_host.push_back(p); },
+                        {}, true,
+                        [&]() { ++sync_requests; }) == PULSE_OK,
+              "empty store: open page with pending async settings_get");
+        check(page.OnHostHello().empty(), "empty store: Hello deferred while loading");
+        h_empty.LoadEmpty(0);
+        check(page.InitialLoadComplete() && !page.HasAuthoritativePrefs() &&
+              pushed_to_host.empty() && sync_requests == 1,
+              "empty store: empty settings_get does not push defaults and requests host sync");
+        check(page.ApplySyncFromHost(saved.ToJson()) && page.HasAuthoritativePrefs() &&
+              page.Prefs().material == 5 && page.Prefs().glass_live_rate == 2 &&
+              page.Prefs().glass_options == saved.glass_options &&
+              page.Prefs().wallpaper_kind == 1 && page.Prefs().video_fill == 1 &&
+              h_empty.saves == 1 &&
+              pulse::desktop::plugin::DesktopPrefs::FromJson(h_empty.written).material == 5 &&
+              pulse::desktop::plugin::DesktopPrefs::FromJson(h_empty.written).wallpaper_kind == 1,
+              "empty store: host sync response adopts and persists Liquid Glass + video wallpaper");
+        h_empty.SaveReply(false, 1);
+        check(!page.ApplySyncFromHost(saved.ToJson()) && h_empty.saves == 1,
+              "empty store: subsequent identical host sync does not write again");
+        page.Close();
+
+        // (3) settings_get error before Hello must request host sync (never push defaults).
+        Host h_err; PulseHostV1 host_err{sizeof(PulseHostV1), 1, &h_err, Host::Query};
+        pushed_to_host.clear();
+        check(page.Open(&host_err,
+                        [&](const pulse::desktop::plugin::DesktopPrefs& p, bool) { pushed_to_host.push_back(p); },
+                        {}) == PULSE_OK,
+              "load error: open page");
+        h_err.LoadError("io_error");
+        check(page.InitialLoadComplete() && !page.HasAuthoritativePrefs() &&
+              pushed_to_host.empty() &&
+              page.OnHostHello() == "{\"request_host_sync\":true}",
+              "load error: Hello requests host sync instead of overwriting host with defaults");
+        page.Close();
+
+        // (4) Fast settings_get completing before Hello sends persisted Liquid Glass + video on Hello.
+        Host h_fast; PulseHostV1 host_fast{sizeof(PulseHostV1), 1, &h_fast, Host::Query};
+        check(page.Open(&host_fast, {}, {}) == PULSE_OK, "fast load: open page");
+        h_fast.Load(saved_persisted.c_str(), 99);
+        const std::string hello_sync = page.OnHostHello();
+        const auto hello_prefs = pulse::desktop::plugin::DesktopPrefs::FromJson(hello_sync);
+        check(!hello_sync.empty() && hello_prefs.material == 5 && hello_prefs.glass_live_rate == 2 &&
+              hello_prefs.glass_options == saved.glass_options &&
+              hello_prefs.wallpaper_kind == 1 && hello_prefs.video_fill == 1,
+              "fast load: Hello sends persisted Liquid Glass + video wallpaper");
         page.Close();
     }
     for (const auto& e : g_validator_errors) std::printf("[INFO] validator: %s\n", e.c_str());

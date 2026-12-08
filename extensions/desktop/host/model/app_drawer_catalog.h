@@ -120,7 +120,11 @@ struct AppDrawerQueryResult {
     std::vector<wchar_t> active_alpha_keys; // non-empty buckets for right-edge A-Z rail
     size_t total_visible = 0;
     size_t hidden_count = 0;
+    // QueryDrawer only: indices into `items` of the "frequent" row (pinned first, then by use).
+    std::vector<size_t> frequent_indices;
 };
+
+inline constexpr size_t kAppDrawerFrequentCount = 6;
 
 // ---------------------------------------------------------------------------
 // Pure Helpers: Pinyin, Alpha Bucket, Classification, Noise & Path
@@ -209,6 +213,13 @@ public:
     AppDrawerQueryResult Query(std::string_view active_category_id,
                                std::wstring_view search_query = {},
                                int64_t now_utc = 0) const;
+
+    // Drawer-shaped query. Searching ranks hits by relevance (best match first). The default
+    // category-tab view returns one continuous grid (name order in "all", sort-mode order in a
+    // category) plus `frequent_indices` for the "all" view. Grouped views defer to Query().
+    AppDrawerQueryResult QueryDrawer(std::string_view active_category_id,
+                                     std::wstring_view search_query = {},
+                                     int64_t now_utc = 0) const;
 
     // State mutations (return true iff state actually changed).
     bool SetSortMode(AppDrawerSortMode mode);

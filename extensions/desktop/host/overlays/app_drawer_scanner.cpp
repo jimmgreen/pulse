@@ -1,6 +1,7 @@
 // app_drawer_scanner.cpp - Background STA scanner for FOLDERID_AppsFolder + Start Menu .lnk
 // trees and visible-first async icon decoder (premultiplied BGRA8, zero UI-thread blocking).
 #include "host/overlays/app_drawer_scanner.h"
+#include "host/overlays/app_catalog_disk_cache.h"
 
 #include <commctrl.h>
 #include <commoncontrols.h>
@@ -527,33 +528,148 @@ void AppDrawerScanner::ScanWorkerLoop() {
     for (;;) {
         HWND notify_hwnd = nullptr;
         UINT notify_msg = 0;
+        bool load_disk = false;
         {
             std::unique_lock<std::mutex> lk(scan_mu_);
-            scan_cv_.wait(lk, [&]() { return scan_stop_ || scan_requested_; });
+            scan_cv_.wait(lk, [&]() { return scan_stop_ || scan_requested_ || disk_load_requested_; });
             if (scan_stop_) break;
-            scan_requested_ = false;
+            // The saved catalog first: the drawer can show it while the scan that follows refreshes it.
+            if (disk_load_requested_) {
+                disk_load_requested_ = false;
+                load_disk = true;
+            } else {
+                scan_requested_ = false;
+            }
             notify_hwnd = scan_notify_hwnd_;
             notify_msg = scan_notify_msg_;
+        }
+        if (load_disk) {
+            LoadDiskCacheOnWorker();
+            continue;
         }
 
         auto scanned = ScanInstalledAppsSta(stop_flag_);
         uint32_t gen = 0;
+        bool catalog_changed = false;
+        std::vector<std::wstring> stale_icons;
         {
             std::lock_guard<std::mutex> lk(scan_mu_);
             if (scan_stop_) break;
-            cached_apps_ = std::move(scanned);
+            // An app whose shortcut, exe or install time moved may have a new icon: decode it again.
+            std::unordered_map<std::wstring, const model::AppDrawerRawItem*> before;
+            before.reserve(cached_apps_.size());
+            for (const auto& a : cached_apps_) before.emplace(a.app_id, &a);
+            catalog_changed = scanned.size() != cached_apps_.size();
+            for (const auto& a : scanned) {
+                const auto it = before.find(a.app_id);
+                if (it == before.end()) {
+                    catalog_changed = true;
+                    continue;
+                }
+                const auto& b = *it->second;
+                if (b.launch_uri != a.launch_uri || b.target_path != a.target_path || b.shortcut_path != a.shortcut_path ||
+                    b.installed_utc != a.installed_utc) {
+                    stale_icons.push_back(a.app_id);
+                    catalog_changed = true;
+                } else if (b.display_name != a.display_name || b.aumid != a.aumid || b.start_menu_folder != a.start_menu_folder ||
+                           b.is_uwp != a.is_uwp) {
+                    catalog_changed = true;
+                }
+            }
+            if (!scanned.empty() || cached_apps_.empty()) cached_apps_ = std::move(scanned);
+            else catalog_changed = false;   // a failed scan never wipes a good catalog
             cache_tick_ms_ = GetTickCount64();
             gen = scan_generation_.fetch_add(1, std::memory_order_acq_rel) + 1u;
             if (!scan_requested_) {
                 scanning_.store(false, std::memory_order_release);
             }
         }
+        if (!stale_icons.empty()) {
+            std::lock_guard<std::mutex> lk(icon_mu_);
+            for (const auto& id : stale_icons) {
+                if (auto it = icon_cpu_cache_.find(id); it != icon_cpu_cache_.end()) {
+                    icon_lru_order_.erase(it->second.lru_it);
+                    icon_cpu_cache_.erase(it);
+                }
+            }
+        }
 
         if (notify_hwnd && notify_msg != 0 && IsWindow(notify_hwnd)) {
             PostMessageW(notify_hwnd, notify_msg, static_cast<WPARAM>(gen), 0);
         }
+        if (catalog_changed) SaveDiskCache();
     }
     if (SUCCEEDED(com)) CoUninitialize();
+}
+
+void AppDrawerScanner::UseDiskCache(std::wstring path) {
+    if (path.empty()) return;
+    std::lock_guard<std::mutex> lk(scan_mu_);
+    if (scan_stop_ || !disk_path_.empty()) return;
+    disk_path_ = std::move(path);
+    disk_load_requested_ = true;
+    if (!scan_thread_.joinable()) {
+        scan_thread_ = std::thread(&AppDrawerScanner::ScanWorkerLoop, this);
+    }
+    scan_cv_.notify_one();
+}
+
+void AppDrawerScanner::LoadDiskCacheOnWorker() {
+    std::wstring path;
+    {
+        std::lock_guard<std::mutex> lk(scan_mu_);
+        path = disk_path_;
+    }
+    AppCatalogDiskCache disk;
+    if (path.empty() || !ReadAppCatalogCacheFile(path, disk) || disk.apps.empty()) return;
+    HWND notify_hwnd = nullptr;
+    UINT notify_msg = 0;
+    uint32_t gen = 0;
+    {
+        std::lock_guard<std::mutex> lk(scan_mu_);
+        if (scan_stop_ || !cached_apps_.empty()) return;   // a scan got there first: it is newer
+        cached_apps_ = std::move(disk.apps);
+        cache_tick_ms_ = 0;   // stale by definition: the next RequestScan still refreshes it
+        gen = scan_generation_.fetch_add(1, std::memory_order_acq_rel) + 1u;
+        notify_hwnd = scan_notify_hwnd_;
+        notify_msg = scan_notify_msg_;
+    }
+    {
+        std::lock_guard<std::mutex> lk(icon_mu_);
+        // Saved most recent first; put them back oldest first so the LRU order survives.
+        for (auto it = disk.icons.rbegin(); it != disk.icons.rend(); ++it) {
+            if (!icon_cpu_cache_.contains(it->app_id)) PutCachedIconLocked(std::move(*it));
+        }
+    }
+    if (notify_hwnd && notify_msg != 0 && IsWindow(notify_hwnd)) {
+        PostMessageW(notify_hwnd, notify_msg, static_cast<WPARAM>(gen), 0);
+    }
+}
+
+void AppDrawerScanner::SaveDiskCache() {
+    AppCatalogDiskCache snapshot;
+    std::wstring path;
+    {
+        std::lock_guard<std::mutex> lk(scan_mu_);
+        if (disk_path_.empty() || cached_apps_.empty()) return;
+        path = disk_path_;
+        snapshot.apps = cached_apps_;
+    }
+    icons_dirty_.store(false, std::memory_order_release);
+    {
+        std::unordered_set<std::wstring> listed;
+        listed.reserve(snapshot.apps.size());
+        for (const auto& a : snapshot.apps) listed.insert(a.app_id);
+        std::lock_guard<std::mutex> lk(icon_mu_);
+        snapshot.icons.reserve(icon_cpu_cache_.size());
+        for (const auto& id : icon_lru_order_) {
+            const auto it = icon_cpu_cache_.find(id);
+            if (it == icon_cpu_cache_.end() || it->second.icon.failed || !listed.contains(id)) continue;
+            snapshot.icons.push_back(it->second.icon);
+        }
+    }
+    std::lock_guard<std::mutex> lk(save_mu_);
+    WriteAppCatalogCacheFile(path, snapshot);
 }
 
 void AppDrawerScanner::IconWorkerLoop() {
@@ -578,19 +694,24 @@ void AppDrawerScanner::IconWorkerLoop() {
 
         DecodedAppIcon decoded = ExtractIconSta(req, px);
         bool should_post = false;
+        bool drained = false;
         {
             std::lock_guard<std::mutex> lk(icon_mu_);
             if (icon_stop_) break;
+            if (!decoded.failed) icons_dirty_.store(true, std::memory_order_release);
             PutCachedIconLocked(decoded);
             ready_icons_.push_back(std::move(decoded));
             if (notify_hwnd && notify_msg != 0 &&
                 !icon_notify_posted_.exchange(true, std::memory_order_acq_rel)) {
                 should_post = true;
             }
+            drained = icon_queue_.empty();
         }
         if (should_post && IsWindow(notify_hwnd)) {
             PostMessageW(notify_hwnd, notify_msg, 0, 0);
         }
+        // Once a batch is decoded, keep it for the next start (one write per batch, never per icon).
+        if (drained && icons_dirty_.load(std::memory_order_acquire)) SaveDiskCache();
     }
     if (SUCCEEDED(com)) CoUninitialize();
 }

@@ -7,7 +7,12 @@
 // Generated at build time by fxc.exe from host/render/shaders/tile_liquid_glass.hlsl:
 #include "tile_liquid_glass_ps.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <execution>
+#include <thread>
+#include <vector>
 #include <cstring>
 #include <mutex>
 #include <new>
@@ -29,15 +34,21 @@ struct alignas(16) TileGlassShaderConstants {
     float rect_x, rect_y, rect_w, rect_h;
     float radius_px, bezel_px, ior, bezel_slope;
     float dmax_px, inv_snell_max, chromatic_spread, dpi_scale;
-    float sigma_px, frost_amount, vibrancy, overall_opacity;
+    float sigma_px, frost_mix, vibrancy, overall_opacity;
     float tint_r, tint_g, tint_b, tint_a;
-    float white_veil_alpha, dither_alpha, rim_gain, has_frost_tex;
+    float veil_eff, dither_alpha, rim_gain, has_frost_tex;
     float bounds_min_x, bounds_min_y, bounds_max_x, bounds_max_y;
     float sharp_scale_x, sharp_scale_y, frost_scale_x, frost_scale_y;
     float sharp_max_x, sharp_max_y, frost_max_x, frost_max_y;
-    float light_norm_x, light_norm_y, rim_stroke_strength, rim_flags;
+    float key_dir_x, key_dir_y, rim_band_px, rim_stroke_strength;
+    float key_pt_x, key_pt_y, fill_pt_x, fill_pt_y;
+    float inv_span_diag, dark_outer_a, corner_gain_mul, amb_a;
 };
-static_assert(sizeof(TileGlassShaderConstants) == 160);
+static_assert(sizeof(TileGlassShaderConstants) == 192);
+
+inline float SafeFinite(float v, float fallback) noexcept {
+    return std::isfinite(v) ? v : fallback;
+}
 
 struct TileGlassEffectPayload {
     TileGlassShaderConstants constants{};
@@ -48,6 +59,7 @@ struct TileGlassEffectPayload {
     int32_t frost_w = 1;
     int32_t frost_h = 1;
     int32_t sample_pad_px = 16;
+    int32_t pin_full_input = 0;
 };
 
 class TileLiquidGlassDrawTransform final : public ID2D1DrawTransform {
@@ -101,9 +113,10 @@ public:
                                              UINT32 input_rects_count) const override {
         if (!output_rect || !input_rects || input_rects_count != 2) return E_INVALIDARG;
         const int32_t pad = std::clamp(payload_.sample_pad_px, 4, kGlassMaxInputHalo);
-        const auto bounded = BoundedGlassInputRect(
-            {output_rect->left, output_rect->top, output_rect->right, output_rect->bottom},
-            payload_.input_bounds_px, pad);
+        const GlassIntRect query = payload_.pin_full_input
+            ? payload_.output_rect_px
+            : GlassIntRect{output_rect->left, output_rect->top, output_rect->right, output_rect->bottom};
+        const auto bounded = BoundedGlassInputRect(query, payload_.input_bounds_px, pad);
 
         auto map_to_native = [](const GlassIntRect& scene_r,
                                 float bx, float by,
@@ -281,12 +294,17 @@ private:
 std::mutex g_tile_reg_mtx;
 std::vector<ID2D1Factory1*> g_tile_registered_factories;
 
-bool EnsureTileLiquidGlassEffectRegistered(ID2D1Factory1* factory) noexcept {
+bool EnsureTileLiquidGlassEffectRegistered(ID2D1Factory1* factory, bool force_reregister = false) noexcept {
     if (!factory) return false;
     std::lock_guard<std::mutex> lock(g_tile_reg_mtx);
+    bool seen = false;
     for (ID2D1Factory1* existing : g_tile_registered_factories) {
-        if (existing == factory) return true;
+        if (existing == factory) {
+            seen = true;
+            break;
+        }
     }
+    if (seen && !force_reregister) return true;
     static constexpr PCWSTR kEffectXml =
         L"<?xml version='1.0'?>"
         L"<Effect>"
@@ -305,14 +323,15 @@ bool EnsureTileLiquidGlassEffectRegistered(ID2D1Factory1* factory) noexcept {
     const D2D1_PROPERTY_BINDING bindings[] = {
         {L"Params", &TileLiquidGlassEffectImpl::SetParamsThunk, &TileLiquidGlassEffectImpl::GetParamsThunk},
     };
-    if (FAILED(factory->RegisterEffectFromString(
-            CLSID_PulseTileLiquidGlass, kEffectXml, bindings, ARRAYSIZE(bindings),
-            &TileLiquidGlassEffectImpl::CreateEffect))) {
-        return false;
+    const HRESULT hr = factory->RegisterEffectFromString(
+        CLSID_PulseTileLiquidGlass, kEffectXml, bindings, ARRAYSIZE(bindings),
+        &TileLiquidGlassEffectImpl::CreateEffect);
+    if (FAILED(hr)) return false;
+    if (!seen) {
+        try {
+            g_tile_registered_factories.push_back(factory);
+        } catch (...) {}
     }
-    try {
-        g_tile_registered_factories.push_back(factory);
-    } catch (...) {}
     return true;
 }
 
@@ -579,7 +598,10 @@ TileLiquidGlassRenderer::EffectSlot* TileLiquidGlassRenderer::AcquireSlot(
     }
 
     EffectSlot s{};
-    const HRESULT hr = dc->CreateEffect(CLSID_PulseTileLiquidGlass, &s.tile_glass);
+    HRESULT hr = dc->CreateEffect(CLSID_PulseTileLiquidGlass, &s.tile_glass);
+    if (FAILED(hr) && EnsureTileLiquidGlassEffectRegistered(factory, true)) {
+        hr = dc->CreateEffect(CLSID_PulseTileLiquidGlass, &s.tile_glass);
+    }
     if (FAILED(hr) || !s.tile_glass) {
         unavailable_ = true;
         return nullptr;
@@ -593,26 +615,9 @@ TileLiquidGlassRenderer::EffectSlot* TileLiquidGlassRenderer::AcquireSlot(
     }
 }
 
-ID2D1Bitmap1* TileLiquidGlassRenderer::EnsureAmbientShadow(ID2D1DeviceContext* dc, int w_dip, int h_dip,
-                                                          float radius_dip, float blur_dip, float offset_y_dip) {
-    if (!dc || w_dip <= 0 || h_dip <= 0) return nullptr;
-    const float clamped_r = std::min({std::max(0.0f, radius_dip),
-                                      static_cast<float>(w_dip) * 0.5f,
-                                      static_cast<float>(h_dip) * 0.5f});
-    const int radius_q = static_cast<int>(std::lround(clamped_r * 2.0f));
-    const int blur_q = static_cast<int>(std::lround(std::clamp(blur_dip, 4.0f, 30.0f) * 4.0f));
-    const int offset_q = static_cast<int>(std::lround(std::clamp(offset_y_dip, 0.0f, 24.0f) * 4.0f));
-    ++shadow_clock_;
-    for (auto& e : shadow_cache_) {
-        if (e.w == w_dip && e.h == h_dip && e.radius_q == radius_q &&
-            e.blur_q == blur_q && e.offset_q == offset_q) {
-            e.last_use = shadow_clock_;
-            return e.bitmap.Get();
-        }
-    }
-
-    // Separable erf Gaussian ambient + tight contact shadow with the rounded-rect interior baked
-    // directly to alpha = 0 (eliminates per-frame D2D PushLayer + 3 COM geometries per card!).
+bool BuildAmbientShadowTexels(int w_dip, int h_dip, int radius_q, int blur_q, int offset_q,
+                              int& out_tw, int& out_th, std::vector<uint32_t>& px) {
+    if (w_dip <= 0 || h_dip <= 0 || radius_q < 0 || blur_q <= 0) return false;
     const float kSigma = static_cast<float>(blur_q) * 0.25f;
     const float kOffsetY = static_cast<float>(offset_q) * 0.25f;
     const float kRad = static_cast<float>(radius_q) * 0.5f;
@@ -622,7 +627,7 @@ ID2D1Bitmap1* TileLiquidGlassRenderer::EnsureAmbientShadow(ID2D1DeviceContext* d
     const float ext_h = h + static_cast<float>(kShadowPadTopDip + kShadowPadBottomDip);
     const int tw = static_cast<int>(std::ceil(ext_w / kShadowTexelDip));
     const int th = static_cast<int>(std::ceil(ext_h / kShadowTexelDip));
-    if (tw <= 0 || th <= 0 || tw > 8192 || th > 8192) return nullptr;
+    if (tw <= 0 || th <= 0 || tw > 8192 || th > 8192) return false;
     const float step_x = ext_w / static_cast<float>(tw), step_y = ext_h / static_cast<float>(th);
     const float aa_span = std::max(step_x, step_y);
 
@@ -648,20 +653,69 @@ ID2D1Bitmap1* TileLiquidGlassRenderer::EnsureAmbientShadow(ID2D1DeviceContext* d
                                               std::erf((fy - h - kOffsetY * 0.25f) * inv_sig2));
         fade_y[static_cast<size_t>(y)] = std::clamp(std::min(ey, ext_h - ey) / 4.0f, 0.0f, 1.0f);
     }
-    std::vector<uint32_t> px(static_cast<size_t>(tw) * static_cast<size_t>(th), 0u);
-    for (int y = 0; y < th; ++y) {
+    px.assign(static_cast<size_t>(tw) * static_cast<size_t>(th), 0u);
+    // One texel exactly as before; false when it lies in the hollow (alpha 0, left untouched).
+    auto texel = [&](size_t yi, size_t xi) {
+        const float sdf = RoundedRectSdf(local_x[xi], local_y[yi], hw, hh, kRad);
+        if (sdf <= -0.5f * aa_span) return false;
+        const float outside = std::clamp((sdf + 0.5f * aa_span) / aa_span, 0.0f, 1.0f);
+        const float a = std::clamp((ax1[xi] * ay1[yi] + 0.45f * ax2[xi] * ay2[yi]) *
+                                   fade_x[xi] * fade_y[yi] * outside, 0.0f, 1.0f);
+        px[yi * static_cast<size_t>(tw) + xi] = static_cast<uint32_t>(std::lround(a * 255.0f)) << 24;
+        return true;
+    };
+    // Along a row local_x increases, so |local_x| falls then rises, and every float operation in
+    // RoundedRectSdf is monotone in |local_x|: the hollow texels of a row form one run. Walking in
+    // from both ends until the first hollow texel computes everything outside it; the run between
+    // the two stops is hollow throughout and keeps alpha 0.
+    auto row = [&](int y) {
         const size_t yi = static_cast<size_t>(y);
-        const float ly = local_y[yi];
-        for (int x = 0; x < tw; ++x) {
-            const size_t xi = static_cast<size_t>(x);
-            const float sdf = RoundedRectSdf(local_x[xi], ly, hw, hh, kRad);
-            if (sdf <= -0.5f * aa_span) continue;
-            const float outside = std::clamp((sdf + 0.5f * aa_span) / aa_span, 0.0f, 1.0f);
-            const float a = std::clamp((ax1[xi] * ay1[yi] + 0.45f * ax2[xi] * ay2[yi]) *
-                                       fade_x[xi] * fade_y[yi] * outside, 0.0f, 1.0f);
-            px[yi * static_cast<size_t>(tw) + xi] = static_cast<uint32_t>(std::lround(a * 255.0f)) << 24;
+        int left = 0;
+        while (left < tw && texel(yi, static_cast<size_t>(left))) ++left;
+        if (left >= tw) return;
+        for (int right = tw - 1; right > left && texel(yi, static_cast<size_t>(right)); --right) {}
+    };
+    // Rows are independent: spread bands of rows over the system thread pool for large textures.
+    const unsigned cores = std::max(1u, std::min(8u, std::thread::hardware_concurrency()));
+    const int bands = (th >= 64 && cores > 1) ? static_cast<int>(cores) : 1;
+    if (bands == 1) {
+        for (int y = 0; y < th; ++y) row(y);
+    } else {
+        std::vector<int> ids(static_cast<size_t>(bands));
+        for (int b = 0; b < bands; ++b) ids[static_cast<size_t>(b)] = b;
+        std::for_each(std::execution::par, ids.begin(), ids.end(), [&](int b) {
+            const int y0 = th * b / bands, y1 = th * (b + 1) / bands;
+            for (int y = y0; y < y1; ++y) row(y);
+        });
+    }
+    out_tw = tw;
+    out_th = th;
+    return true;
+}
+
+ID2D1Bitmap1* TileLiquidGlassRenderer::EnsureAmbientShadow(ID2D1DeviceContext* dc, int w_dip, int h_dip,
+                                                          float radius_dip, float blur_dip, float offset_y_dip) {
+    if (!dc || w_dip <= 0 || h_dip <= 0) return nullptr;
+    const float clamped_r = std::min({std::max(0.0f, radius_dip),
+                                      static_cast<float>(w_dip) * 0.5f,
+                                      static_cast<float>(h_dip) * 0.5f});
+    const int radius_q = static_cast<int>(std::lround(clamped_r * 2.0f));
+    const int blur_q = static_cast<int>(std::lround(std::clamp(blur_dip, 4.0f, 30.0f) * 4.0f));
+    const int offset_q = static_cast<int>(std::lround(std::clamp(offset_y_dip, 0.0f, 24.0f) * 4.0f));
+    ++shadow_clock_;
+    for (auto& e : shadow_cache_) {
+        if (e.w == w_dip && e.h == h_dip && e.radius_q == radius_q &&
+            e.blur_q == blur_q && e.offset_q == offset_q) {
+            e.last_use = shadow_clock_;
+            return e.bitmap.Get();
         }
     }
+
+    // Separable erf Gaussian ambient + tight contact shadow with the rounded-rect interior baked
+    // directly to alpha = 0 (eliminates per-frame D2D PushLayer + 3 COM geometries per card!).
+    int tw = 0, th = 0;
+    std::vector<uint32_t>& px = shadow_texels_;
+    if (!BuildAmbientShadowTexels(w_dip, h_dip, radius_q, blur_q, offset_q, tw, th, px)) return nullptr;
     const D2D1_BITMAP_PROPERTIES1 bp = D2D1::BitmapProperties1(
         D2D1_BITMAP_OPTIONS_NONE,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
@@ -714,31 +768,38 @@ bool TileLiquidGlassRenderer::DrawTile(ID2D1Factory1* factory,
                                        float light_norm_y,
                                        ID2D1Bitmap1* frost_bmp,
                                        uint32_t frost_w,
-                                       uint32_t frost_h) {
+                                       uint32_t frost_h,
+                                       std::span<const D2D1_RECT_F> clip_strips_px,
+                                       bool opaque_copy) {
     if (!factory || !dc || !source_bmp || src_w == 0 || src_h == 0 || logical_w == 0 || logical_h == 0) {
+        return false;
+    }
+    if (!std::isfinite(rect_dip.left) || !std::isfinite(rect_dip.top) ||
+        !std::isfinite(rect_dip.right) || !std::isfinite(rect_dip.bottom) ||
+        !std::isfinite(origin_px_x) || !std::isfinite(origin_px_y)) {
         return false;
     }
     const float w_dip = rect_dip.right - rect_dip.left;
     const float h_dip = rect_dip.bottom - rect_dip.top;
     if (w_dip < 4.0f || h_dip < 4.0f) return true;
-    const float op = std::clamp(overall_opacity, 0.0f, 1.0f);
+    const float op = std::clamp(SafeFinite(overall_opacity, 0.0f), 0.0f, 1.0f);
     if (op <= 1e-4f) return true;
 
     EffectSlot* slot = AcquireSlot(factory, dc);
     if (!slot) return false;
 
-    const float safe_scale = std::max(0.5f, dip_scale);
-    const float rad_dip = std::min({cfg.corner_radius_dip, w_dip * 0.5f, h_dip * 0.5f});
+    const float safe_scale = std::clamp(SafeFinite(dip_scale, 1.0f), 0.5f, 4.0f);
+    const float rad_dip = std::clamp(SafeFinite(cfg.corner_radius_dip, 0.0f), 0.0f, std::min(w_dip, h_dip) * 0.5f);
 
     // 1. Hollowed ambient + contact drop shadow strictly outside rounded rect interior (in scene DIPs).
-    if (cfg.enable_drop_shadow && cfg.shadow_opacity > 0.004f) {
-        DrawHollowedAmbientShadow(dc, rect_dip, rad_dip, cfg.shadow_opacity * op, cfg.shadow_blur_dip, cfg.shadow_offset_y_dip);
+    const float sh_op = std::clamp(SafeFinite(cfg.shadow_opacity, 0.0f), 0.0f, 1.0f);
+    if (cfg.enable_drop_shadow && sh_op > 0.004f) {
+        DrawHollowedAmbientShadow(dc, rect_dip, rad_dip, sh_op * op,
+                                  SafeFinite(cfg.shadow_blur_dip, 20.0f),
+                                  SafeFinite(cfg.shadow_offset_y_dip, 14.0f));
     }
 
-    // 2. Map card bounds through dc's active transform (VirtualSurface atlas shift, jiggle rotation,
-    //    press scale, offscreen capture). Decompose into center-preserving scale, rotation around the
-    //    transformed card center, and pure translation atlas shift so rotating/scaling a tile never
-    //    pollutes the shader's rect or wallpaper sampling origin with ±cx*sin(theta) drift.
+    // 2. Map card bounds through dc's active transform.
     D2D1_MATRIX_3X2_F prev_xf{};
     dc->GetTransform(&prev_xf);
     const D2D1_UNIT_MODE prev_unit = dc->GetUnitMode();
@@ -768,21 +829,26 @@ bool TileLiquidGlassRenderer::DrawTile(ID2D1Factory1* factory,
     const float bottom_px = cy_px + half_h_px;
     const float w_f = std::max(2.0f, right_px - left_px);
     const float h_f = std::max(2.0f, bottom_px - top_px);
-    const float rad_px = rad_dip * std::min(sx, sy) * safe_scale;
+    const float rad_px = std::clamp(rad_dip * std::min(sx, sy) * safe_scale, 0.0f, std::min(half_w_px, half_h_px));
 
-    // 3. Optical parameters aligned 1:1 to reference Tahoe Liquid Glass.
+    // 3. Optical parameters aligned 1:1 to reference Tahoe Liquid Glass (with full finite/bound guards).
     const float H = std::min(w_f, h_f);
-    const float k = std::clamp(cfg.refraction_strength, 0.0f, 1.0f);
-    const float bezel = std::clamp(H * cfg.bezel_ratio,
-                                   cfg.bezel_min_dip * safe_scale,
-                                   cfg.bezel_max_dip * safe_scale);
-    const float dmax = std::min(H * 0.8f, cfg.max_displacement_dip * safe_scale) * (0.4f + 1.0f * k);
-    const float sigma = cfg.sharp_sampling ? 0.0f :
-        std::max(0.6f + 11.0f * std::clamp(cfg.frost_amount, 0.0f, 1.0f), cfg.min_blur_dip) * safe_scale;
-    const float spread = (cfg.enable_chromatic_aberration && cfg.chromatic_spread > 0.001f)
-        ? std::clamp(cfg.chromatic_spread, 0.0f, 0.5f) : 0.0f;
+    const float k = std::clamp(SafeFinite(cfg.refraction_strength, 0.0f), 0.0f, 1.0f);
+    const float bezel_min_px = std::clamp(SafeFinite(cfg.bezel_min_dip, 0.0f) * safe_scale, 0.0f, H * 0.5f);
+    const float bezel_max_px = std::clamp(SafeFinite(cfg.bezel_max_dip, 0.0f) * safe_scale, bezel_min_px, H * 0.5f);
+    const float bezel = std::clamp(H * std::clamp(SafeFinite(cfg.bezel_ratio, 0.25f), 0.0f, 0.5f),
+                                   bezel_min_px, bezel_max_px);
+    const float spread = (cfg.enable_chromatic_aberration && SafeFinite(cfg.chromatic_spread, 0.0f) > 0.001f)
+        ? std::clamp(SafeFinite(cfg.chromatic_spread, 0.0f), 0.0f, 0.5f) : 0.0f;
+    const float raw_dmax = (k <= 1e-5f) ? 0.0f
+        : std::min(H * 0.8f, std::max(0.0f, SafeFinite(cfg.max_displacement_dip, 0.0f)) * safe_scale) * (0.4f + k);
+    const float dmax = std::min(raw_dmax, static_cast<float>(kGlassMaxInputHalo - 8) / (1.0f + spread));
+    const float frost_amt = std::clamp(SafeFinite(cfg.frost_amount, 0.0f), 0.0f, 1.0f);
+    const float min_blur = std::max(0.0f, SafeFinite(cfg.min_blur_dip, 0.0f));
+    const float sigma = cfg.sharp_sampling ? 0.0f : std::max(0.6f + 11.0f * frost_amt, min_blur) * safe_scale;
+    const float frost_mix = std::clamp((sigma - 2.6f * safe_scale) / (7.5f * safe_scale), 0.0f, 1.0f);
 
-    const bool has_frost = (frost_bmp != nullptr && frost_w > 0 && frost_h > 0);
+    const bool has_frost = (frost_bmp != nullptr && frost_w > 0 && frost_h > 0 && frost_mix > 0.002f);
     ID2D1Bitmap1* eff_frost = has_frost ? frost_bmp : source_bmp;
     const uint32_t eff_fw = has_frost ? frost_w : src_w;
     const uint32_t eff_fh = has_frost ? frost_h : src_h;
@@ -790,10 +856,31 @@ bool TileLiquidGlassRenderer::DrawTile(ID2D1Factory1* factory,
     const auto m_sharp = ComputeGlassSourceMatrix(
         src_w, src_h, logical_w, logical_h, origin_px_x, origin_px_y, atlas_shift_x, atlas_shift_y);
 
-    // Bind native sharp & frost bitmaps directly to the custom pixel shader (ZERO D2D12DAffineTransform
-    // intermediate 4K upscale surfaces!).
     slot->tile_glass->SetInput(0, source_bmp);
     slot->tile_glass->SetInput(1, eff_frost);
+
+    const float rim_int = std::max(0.0f, SafeFinite(cfg.rim_intensity, 0.0f));
+    const float white_veil = std::clamp(SafeFinite(cfg.white_veil_alpha, 0.0f), 0.0f, 0.5f);
+    const float veil_eff = white_veil * std::min(1.0f, 2.0f * std::max(0.15f, frost_amt));
+    const float lx = SafeFinite(light_norm_x, -1.0f);
+    const float ly = SafeFinite(light_norm_y, -1.0f);
+    float key_dx = -0.70710678f, key_dy = -0.70710678f, spec_mul = 0.70f;
+    if (lx >= 0.0f && ly >= 0.0f) {
+        const float vx = (lx - 0.5f) * w_f;
+        const float vy = (ly - 0.5f) * h_f;
+        const float vlen = std::hypot(vx, vy);
+        if (vlen > 0.5f) {
+            key_dx = vx / vlen;
+            key_dy = vy / vlen;
+        }
+        spec_mul = 1.0f;
+    }
+    const float rim_stroke = (draw_rim && rim_int > 0.001f) ? (rim_int * op) : 0.0f;
+    const bool clear_style = (frost_amt < 0.30f);
+    const float span = std::min(w_f, h_f) * 0.50f + std::max(w_f, h_f) * 0.18f;
+    const float t_edge = std::min(half_w_px / std::max(std::fabs(key_dx), 1e-4f),
+                                  half_h_px / std::max(std::fabs(key_dy), 1e-4f));
+    const float rim_band = std::clamp(H * 0.08f, 2.5f * safe_scale, 7.0f * safe_scale);
 
     TileGlassEffectPayload payload{};
     auto& c = payload.constants;
@@ -803,25 +890,26 @@ bool TileLiquidGlassRenderer::DrawTile(ID2D1Factory1* factory,
     c.rect_h = h_f;
     c.radius_px = rad_px;
     c.bezel_px = bezel;
-    c.ior = std::max(1.01f, cfg.index_of_refraction);
-    c.bezel_slope = std::max(0.1f, cfg.bezel_slope);
+    c.ior = std::max(1.01f, SafeFinite(cfg.index_of_refraction, 1.50f));
+    c.bezel_slope = std::max(0.1f, SafeFinite(cfg.bezel_slope, 2.50f));
     c.dmax_px = dmax;
     c.inv_snell_max = 1.0f / ComputeSnellPeakValue(c.ior, c.bezel_slope);
     c.chromatic_spread = spread;
     c.dpi_scale = safe_scale;
     c.sigma_px = sigma;
-    c.frost_amount = std::clamp(cfg.frost_amount, 0.0f, 1.0f);
-    c.vibrancy = std::clamp(cfg.vibrancy, 0.0f, 3.0f);
+    c.frost_mix = frost_mix;
+    c.vibrancy = std::clamp(SafeFinite(cfg.vibrancy, 1.0f), 0.0f, 3.0f);
     c.overall_opacity = op;
-    c.tint_r = cfg.tint.r;
-    c.tint_g = cfg.tint.g;
-    c.tint_b = cfg.tint.b;
-    c.tint_a = std::clamp(cfg.tint.a, 0.0f, 1.0f);
-    c.white_veil_alpha = std::clamp(cfg.white_veil_alpha, 0.0f, 0.5f);
-    c.dither_alpha = std::clamp(cfg.dither_noise_alpha, 0.0f, 0.25f);
-    c.rim_gain = (cfg.enable_surface_rim && draw_rim && cfg.rim_intensity > 0.001f)
-        ? ((cfg.dark_appearance ? 0.88f : 0.95f) * cfg.rim_intensity) : 0.0f;
-    c.has_frost_tex = has_frost ? 1.0f : 0.0f;
+    c.tint_r = std::clamp(SafeFinite(cfg.tint.r, 0.0f), 0.0f, 1.0f);
+    c.tint_g = std::clamp(SafeFinite(cfg.tint.g, 0.0f), 0.0f, 1.0f);
+    c.tint_b = std::clamp(SafeFinite(cfg.tint.b, 0.0f), 0.0f, 1.0f);
+    c.tint_a = std::clamp(SafeFinite(cfg.tint.a, 0.0f), 0.0f, 1.0f);
+    c.veil_eff = veil_eff;
+    c.dither_alpha = std::clamp(SafeFinite(cfg.dither_noise_alpha, 0.0f), 0.0f, 0.25f);
+    const bool has_rot = (std::fabs(prev_xf.m12) > 1e-5f || std::fabs(prev_xf.m21) > 1e-5f);
+    c.rim_gain = (cfg.enable_surface_rim && draw_rim && rim_int > 0.001f)
+        ? ((cfg.dark_appearance ? 0.88f : 0.95f) * rim_int) : 0.0f;
+    c.has_frost_tex = (has_frost ? 1.0f : 0.0f) + (has_rot ? 0.0f : 2.0f);
 
     c.bounds_min_x = m_sharp.dx;
     c.bounds_min_y = m_sharp.dy;
@@ -837,11 +925,19 @@ bool TileLiquidGlassRenderer::DrawTile(ID2D1Factory1* factory,
     c.frost_max_x = std::max(0.5f, static_cast<float>(eff_fw) - 0.5f);
     c.frost_max_y = std::max(0.5f, static_cast<float>(eff_fh) - 0.5f);
 
-    const bool clear_style = (cfg.frost_amount < 0.30f);
-    c.light_norm_x = light_norm_x;
-    c.light_norm_y = light_norm_y;
-    c.rim_stroke_strength = (draw_rim && cfg.rim_intensity > 0.001f) ? (cfg.rim_intensity * op) : 0.0f;
-    c.rim_flags = static_cast<float>((cfg.dark_appearance ? 1 : 0) | (clear_style ? 2 : 0));
+    c.key_dir_x = key_dx;
+    c.key_dir_y = key_dy;
+    c.rim_band_px = rim_band;
+    c.rim_stroke_strength = rim_stroke;
+    c.key_pt_x = cx_px + key_dx * t_edge;
+    c.key_pt_y = cy_px + key_dy * t_edge;
+    c.fill_pt_x = cx_px - key_dx * t_edge;
+    c.fill_pt_y = cy_px - key_dy * t_edge;
+    c.inv_span_diag = 1.0f / std::max(1.0f, span * 0.70710678f);
+    c.dark_outer_a = clear_style ? 0.0f : ((cfg.dark_appearance ? 0.30f : 0.10f) * rim_stroke);
+    c.corner_gain_mul = (cfg.dark_appearance ? 0.75f : 0.95f) * rim_stroke * spec_mul;
+    c.amb_a = (clear_style ? (cfg.dark_appearance ? 0.24f : 0.42f)
+                           : (cfg.dark_appearance ? 0.16f : 0.22f)) * rim_stroke;
 
     payload.output_rect_px = {
         static_cast<int32_t>(std::floor(left_px)) - 1,
@@ -862,6 +958,7 @@ bool TileLiquidGlassRenderer::DrawTile(ID2D1Factory1* factory,
     payload.sample_pad_px = std::clamp(
         static_cast<int32_t>(std::ceil(dmax * (1.0f + spread) + std::min(sigma, 4.0f) * 2.0f + 4.0f)),
         4, kGlassMaxInputHalo);
+    payload.pin_full_input = clip_strips_px.empty() ? 0 : 1;
 
     const auto requested = BoundedGlassInputRect(payload.output_rect_px, payload.input_bounds_px,
                                                  payload.sample_pad_px + 2);
@@ -873,9 +970,7 @@ bool TileLiquidGlassRenderer::DrawTile(ID2D1Factory1* factory,
         return false;
     }
 
-    // 4. Single-pass GPU pixel shader draw in target physical pixel space (includes refraction,
-    //    dispersion, frost, vibrancy, tint, dither, and interactive cursor specular rim).
-    const bool has_rot = (std::fabs(prev_xf.m12) > 1e-5f || std::fabs(prev_xf.m21) > 1e-5f);
+    // 4. Single-pass GPU pixel shader draw in target physical pixel space.
     D2D1_MATRIX_3X2_F draw_xf = D2D1::Matrix3x2F::Identity();
     if (has_rot) {
         const float cos_a = prev_xf.m11 / sx;
@@ -890,7 +985,18 @@ bool TileLiquidGlassRenderer::DrawTile(ID2D1Factory1* factory,
     dc->SetDpi(96.0f, 96.0f);
     dc->SetUnitMode(D2D1_UNIT_MODE_PIXELS);
     dc->SetTransform(draw_xf);
-    dc->DrawImage(slot->tile_glass.Get(), D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+    const D2D1_COMPOSITE_MODE comp = (opaque_copy && !has_rot && op >= 0.999f && !(cfg.enable_drop_shadow && sh_op > 0.004f))
+        ? D2D1_COMPOSITE_MODE_SOURCE_COPY : D2D1_COMPOSITE_MODE_SOURCE_OVER;
+    if (clip_strips_px.empty()) {
+        dc->DrawImage(slot->tile_glass.Get(), D2D1_INTERPOLATION_MODE_LINEAR, comp);
+    } else {
+        for (const auto& strip : clip_strips_px) {
+            if (strip.right <= strip.left || strip.bottom <= strip.top) continue;
+            dc->PushAxisAlignedClip(strip, D2D1_ANTIALIAS_MODE_ALIASED);
+            dc->DrawImage(slot->tile_glass.Get(), D2D1_INTERPOLATION_MODE_LINEAR, comp);
+            dc->PopAxisAlignedClip();
+        }
+    }
     dc->SetTransform(prev_xf);
     dc->SetUnitMode(prev_unit);
     dc->SetDpi(prev_dpi_x, prev_dpi_y);

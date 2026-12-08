@@ -25,6 +25,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -41,6 +42,8 @@ enum class DockSysSlotKind : uint8_t {
     Bluetooth = 6,     // Bluetooth icon & panel
     Battery = 7,       // Battery icon & power mode (hidden on desktop PCs!)
     Clock = 8,         // HH:MM + M/D clock & calendar/notifications panel
+    Focus = 9,         // 专注模式: attention is kept but shown quietly until the user ends it
+    Power = 10,        // ⏻ lock / sleep / sign out / restart / shut down panel
 };
 
 struct DockSysSlotRect {
@@ -48,6 +51,17 @@ struct DockSysSlotRect {
     int tray_index = -1; // index into sys_snap.tray_apps when kind == PinnedTrayApp
     D2D1_RECT_F rect{};  // desktop client DIP coordinates
     std::wstring tooltip;
+    std::wstring order_key; // stable key in settings.dock_sys_order ("tray:<key>", "volume", "clock", ...)
+    bool lifted = false;    // being dragged: follows the pointer, drawn above its neighbours
+};
+
+// Drag-to-reorder inside .dk-sys. The lifted slot follows the pointer along the Dock axis and the
+// others slide apart to open its landing place; release stores the order in settings.dock_sys_order.
+struct DockSysDragState {
+    bool active = false;
+    std::wstring order_key;
+    float cursor_axis = 0.0f; // pointer along the Dock axis (x for a bottom Dock, y for a side Dock)
+    float grab_offset = 0.0f; // pointer minus the slot's leading edge when it was picked up
 };
 
 enum class DockBarItemKind : uint8_t {
@@ -81,6 +95,57 @@ struct DockBarItem {
     bool is_ghost = false;    // Transient shrinking ghost while slot closes after removal/exit
     double bounce_start_ms = -10000.0;
 };
+
+// A Dock icon or .dk-sys tray icon whose app asked for attention.
+struct DockAttentionMark {
+    std::wstring key;
+    double since_ms = 0.0; // animation clock when the mark appeared; drives the short pulse
+    bool quiet = false;    // tray icon of an app the Dock also shows: dot only, the Dock icon glows
+    bool muted = false;    // 免打扰 on that app: a still grey dot, no ring, no glow, no bounce
+    bool operator==(const DockAttentionMark&) const noexcept = default;
+};
+
+inline constexpr double kDockAttentionPulsePeriodMs = 1400.0;
+inline constexpr int kDockAttentionPulseCount = 4;
+
+// 0..1 breathing glow of an attention mark for its first kDockAttentionPulseCount periods; 0 after.
+float DockAttentionPulse(double since_ms, double now_ms) noexcept;
+
+// What the system media session plays, shown on its player's Dock icon: the cover art, a
+// progress ring and a still equaliser mark under the icon.
+struct DockNowPlaying {
+    std::wstring item_key;   // DockBarItem::key of the player; empty when no Dock icon matched
+    bool playing = false;
+    double position_s = 0.0; // at sampled_ms on the animation clock
+    double duration_s = 0.0; // 0: the player gives no timeline, so there is no progress ring
+    double sampled_ms = 0.0;
+    uint64_t cover_hash = 0; // 0: no cover art; the app icon stays
+    std::shared_ptr<const std::vector<uint8_t>> cover; // encoded PNG / JPEG from the player
+    // 0..1 through the track at `now_ms`; -1 without a timeline.
+    float Progress(double now_ms) const noexcept;
+};
+
+// Browser downloads arriving in the Downloads folder, shown on the Dock's 下载 icon.
+struct DockDownloads {
+    int active = 0;             // files still being written (.crdownload / .part ...)
+    uint64_t bytes = 0;         // written so far, all of them together
+    uint64_t total_bytes = 0;   // 0: some size is unknown, so the bar shows motion, not a fraction
+    double bytes_per_sec = 0.0;
+    int unseen_finished = 0;    // finished since the 下载 stack was last opened
+    uint32_t pulse_step = 0;    // advances per update; moves the indeterminate bar's segment
+    // 0..1 when every size is known; -1 otherwise.
+    float Fraction() const noexcept;
+};
+
+// "下载 · 2 个进行中 · 1.2 MB/s · 45%"; plain "下载" when nothing is going on.
+std::wstring DockDownloadsLabel(const DockDownloads& d);
+
+// True when a media session's SourceAppUserModelId belongs to this Dock app: the same package AUMID,
+// or the same executable ("Spotify.exe", "cloudmusic.exe", a browser's "MSEdge" / "Chrome").
+bool MediaSourceMatchesDockItem(std::wstring_view source_aumid, const DockBarItem& item) noexcept;
+
+// A Bluetooth device that reports a level at or under the low-battery threshold.
+bool DockDeviceBatteryLow(const live::DockBluetoothDevice& d, uint8_t low_pct) noexcept;
 
 struct DockBarLeavingGhost {
     DockBarItem item{};
@@ -135,6 +200,28 @@ struct LiquidDockBarState {
     D2D1_RECT_F sys_divider_rect{};
     D2D1_RECT_F sys_capsule_rect{};
     std::vector<DockSysSlotRect> sys_slots;
+    DockSysDragState sys_drag{};
+    // Animated slot offsets from the capsule's first slot, so reordered slots glide into place.
+    std::unordered_map<std::wstring, float> sys_slot_offsets;
+    double sys_anim_ms = 0.0;
+    bool sys_slots_moving = false;
+    // Apps asking for attention (Windows' HSHELL_FLASH, e.g. QQ / 微信 on a new message). A Dock icon
+    // gets a ring in its own colour and one bounce; a .dk-sys tray icon a red dot. Both breathe for a
+    // few cycles after the flash starts, then hold still (no endless repaint while nobody answers).
+    std::vector<DockAttentionMark> item_attention; // DockBarItem::key
+    std::vector<DockAttentionMark> sys_attention;  // DockTrayApp::key
+    DockNowPlaying now_playing;
+    // 专注模式: attention marks, unread badges and tray dots turn into still grey dots, nothing glows
+    // or bounces; the host collects who asked and tells the user when it ends.
+    bool focus_mode = false;
+    // Per-app holds from the Dock icon's menu (the host times them out): 免打扰 keeps the app's marks
+    // as grey dots; 稍后提醒 hides its current request until the snooze ends.
+    std::vector<std::wstring> muted_item_keys;   // DockBarItem::key
+    std::vector<std::wstring> snoozed_item_keys; // DockBarItem::key
+    DockDownloads downloads;
+    // Apps using the microphone (orange dot) or the camera (green dot), as Windows' privacy indicator.
+    std::vector<std::wstring> mic_item_keys; // DockBarItem::key
+    std::vector<std::wstring> cam_item_keys;
 
     bool IsVertical() const noexcept { return dock_position == 1 || dock_position == 2; }
     bool HasItems() const noexcept { return !items.empty(); }
@@ -150,12 +237,33 @@ struct LiquidDockBarState {
     // Live visibility check before bringing a running window to foreground (filters cloaked UWP hosts).
     static bool IsWindowLiveForActivation(HWND hwnd) noexcept;
 
+    // Which Dock app a top-level window belongs to, by the same rules the Dock groups its icons with
+    // (AppUserModelID, UWP frame hosts, folder windows of Explorer). `ok` is false for windows the Dock
+    // leaves out. Shared with 台前调度, which groups the stage and its cards the same way.
+    struct DockWindowApp {
+        bool ok = false;
+        std::wstring key;          // the Dock item key
+        std::wstring launch_path;
+        std::wstring exe;
+        std::wstring aumid;
+        std::wstring family;
+        std::wstring title;        // the window title
+        DWORD pid = 0;
+        bool is_afh = false;       // an ApplicationFrameHost (UWP) frame
+    };
+    static DockWindowApp ResolveWindowApp(HWND hwnd, DWORD own_pid);
+
     // Discovers default Windows apps matching liquid_dock.cpp (Explorer, Chrome/Edge, Terminal, Notepad, Calc, Settings).
     static std::vector<std::wstring> DiscoverDefaultPinnedApps();
 
     // Resolves a dropped shortcut (.lnk) or file path for non-destructive pinning to the Dock.
     static std::wstring NormalizePathForPin(const std::wstring& raw_path);
+    // The name shown for an app path. Shell display names cost about a millisecond each and the Dock
+    // asks for every running app on every refresh, so they are remembered per path and file version
+    // (an updated or replaced executable is asked again).
     static std::wstring FriendlyAppName(const std::wstring& path);
+    // The same answer without the memo (what the memo stores).
+    static std::wstring FriendlyAppNameUncached(const std::wstring& path);
 
     // Rebuilds pinned + [divider] + live running taskbar apps + divider + Downloads + Widgets + Trash.
     // Returns true if visible item set or running/active/trash/badge state changed.
@@ -188,6 +296,24 @@ struct LiquidDockBarState {
     const DockSysSlotRect* HitTestSysSlot(float x_dip, float y_dip) const noexcept;
     const DockSysSlotRect* FindSysSlot(DockSysSlotKind kind, int tray_index = -1) const noexcept;
     bool IsPointInSysArea(float x_dip, float y_dip) const noexcept;
+    const DockSysSlotRect* FindSysSlotByKey(const std::wstring& order_key) const noexcept;
+    bool HasActiveSysMotion() const noexcept { return sys_drag.active || sys_slots_moving; }
+    bool TrayAppNeedsAttention(const std::wstring& tray_key) const noexcept;
+    const DockAttentionMark* TrayAttention(const std::wstring& tray_key) const noexcept;
+    const DockAttentionMark* ItemAttention(const std::wstring& item_key) const noexcept;
+    // The Dock app that owns a media session (running apps first); -1 when none.
+    int FindMediaSourceItem(std::wstring_view source_aumid) const noexcept;
+    bool IsNowPlayingItem(const DockBarItem& item) const noexcept {
+        return !now_playing.item_key.empty() && !item.is_ghost && item.key == now_playing.item_key;
+    }
+    // An attention mark is still breathing, so the Dock needs animation frames.
+    bool HasActiveAttentionPulse(double now_ms) const noexcept;
+    // The .dk-sys keys in on-screen order (while dragging: the order a release would keep).
+    std::vector<std::wstring> SysSlotOrder() const;
+    // Folds the visible order into the stored one; hidden keys (an unplugged battery, an unpinned
+    // tray icon) stay right after the key they followed, so they come back where the user left them.
+    static std::vector<std::wstring> MergeSysSlotOrder(const std::vector<std::wstring>& stored,
+                                                       const std::vector<std::wstring>& visible);
 };
 
 // Dedicated high-res SHIL_JUMBO + WIC auto-cropped icon cache for Liquid Glass Dock items.
@@ -202,11 +328,19 @@ public:
     ID2D1Bitmap* GetOrLoad(ID2D1DeviceContext* dc, const DockBarItem& item, bool trash_not_empty) noexcept;
     ID2D1Bitmap* GetOrLoadExeIcon(ID2D1DeviceContext* dc, const std::wstring& exe_path,
                                   HWND fallback_hwnd = nullptr) noexcept;
+    // The icon's own colour (vivid pixels averaged when it was loaded); 0 when unknown or grey.
+    uint32_t ItemAccent(const DockBarItem& item) const noexcept;
+    uint32_t ExeAccent(const std::wstring& exe_path, HWND fallback_hwnd = nullptr) const noexcept;
+    // The now-playing cover, decoded once per track (older covers are dropped).
+    ID2D1Bitmap* GetOrLoadCover(ID2D1DeviceContext* dc, const DockNowPlaying& np) noexcept;
 
 private:
     Microsoft::WRL::ComPtr<IWICImagingFactory> wic_;
     ID2D1DeviceContext* bound_dc_ = nullptr;
     std::unordered_map<std::wstring, Microsoft::WRL::ComPtr<ID2D1Bitmap>> cache_;
+    std::unordered_map<std::wstring, uint32_t> accent_;
+    uint64_t cover_hash_ = 0;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> cover_;
 };
 
 // Text callback routed through Pulse's LumaText engine (zero D2D DrawText fallback).
@@ -244,6 +378,10 @@ void DrawDockWidgetsVectorIcon(ID2D1DeviceContext* dc, const D2D1_RECT_F& r) noe
 void DrawDockSettingsVectorIcon(ID2D1DeviceContext* dc, const D2D1_RECT_F& r) noexcept;
 void DrawDockTerminalVectorIcon(ID2D1DeviceContext* dc, const D2D1_RECT_F& r) noexcept;
 void DrawDockCalculatorVectorIcon(ID2D1DeviceContext* dc, const D2D1_RECT_F& r) noexcept;
+// 日历: today's weekday and day of the month (the Windows Calendar app's Dock icon).
+void DrawDockCalendarVectorIcon(ID2D1DeviceContext* dc, const D2D1_RECT_F& r, const SYSTEMTIME& today,
+                                float alpha, const DockBarTextFn& draw_text) noexcept;
+bool IsDockCalendarApp(const DockBarItem& it) noexcept;
 // Fallback icons (used when the shell cannot supply a bitmap) and the Apps stack tile.
 void DrawDockAppsVectorIcon(ID2D1DeviceContext* dc, const D2D1_RECT_F& r) noexcept;
 void DrawDockTrashVectorIcon(ID2D1DeviceContext* dc, const D2D1_RECT_F& r, bool full) noexcept;

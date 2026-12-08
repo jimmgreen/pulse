@@ -296,7 +296,21 @@ public:
     bool InitializeForHwnd(HWND hwnd, uint32_t width, uint32_t height, bool prefer_dcomp = true,
                            bool load_default_wallpaper = true);
 
-    // Initializes hardware D3D11 + D2D1.1 composition swapchain without requiring an explorer-attached HWND.
+    // What is on the screen behind the edge Dock (the fullscreen app, grabbed before the Dock came up), for its
+    // glass. `origin_x/y`: the Dock window's (0, 0) in this picture's pixels. `serial` changes with the picture.
+    struct EdgeDockBackdrop {
+        const uint32_t* bgra = nullptr;
+        UINT w = 0, h = 0;
+        float origin_x = 0, origin_y = 0;
+        uint64_t serial = 0;
+    };
+    // Paint just the Dock to a caller-owned premultiplied BGRA buffer while the desktop is asleep: the same material
+    // as the desktop's Dock (Liquid Glass over what is behind it), with its hover, press and name tip.
+    bool RenderEdgeDock(const LiquidDockBarState& dock, const model::BeautifySettings& settings,
+                        const DesktopInteractionState& interaction, const EdgeDockBackdrop& backdrop,
+                        POINT origin_dip, UINT dpi, void* pixels, UINT w, UINT h);
+    void ResetEdgeDock() noexcept;
+    // Initializes hardware D3D11 + D2D1.1 composition swapchain without requiring an Explorer HWND.
     bool InitializeOffscreen(uint32_t width, uint32_t height);
 
     void Shutdown() noexcept;
@@ -451,6 +465,8 @@ public:
 
 private:
     friend struct DesktopContrastTestPeer;
+    void DrawDockContents(const LiquidDockBarState& dock, const model::BeautifySettings& settings,
+                          const DesktopInteractionState& interaction, bool dark_ink);
     bool CreateCoreDevices();
     bool CreateSwapChainResources(HWND hwnd, uint32_t width, uint32_t height, bool prefer_dcomp);
     bool BindSwapChainTargetBitmap();
@@ -696,6 +712,12 @@ private:
     Microsoft::WRL::ComPtr<IDCompositionDevice> shared_dcomp_;
     HostBackdropLayer host_backdrop_;
     TileLiquidGlassRenderer tile_glass_;
+    // The edge Dock's own glass slots and buffers: drawing it between desktop frames must not evict the desktop's.
+    TileLiquidGlassRenderer edge_glass_;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> edge_back_bmp_, edge_frost_bmp_, edge_target_, edge_readback_;
+    uint64_t edge_back_serial_ = 0;
+    float edge_back_luma_ = -1.0f;
+    bool edge_light_ink_ = false, edge_light_ink_valid_ = false;
     DockBarIconCache dock_icon_cache_;
     LiveWallpaperSource live_wallpaper_;
     host::LiveWallpaperDecision live_decision_{};

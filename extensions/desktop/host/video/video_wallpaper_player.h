@@ -45,6 +45,7 @@ struct VideoPlayerStats {
     uint64_t frames_shown = 0;
     uint64_t frames_dropped = 0;
     uint64_t glass_frames_published = 0;
+    uint64_t external_glass_frames_published = 0;
     uint64_t loop_count = 0;
     uint32_t video_input_views = 0;
     uint32_t glass_input_views = 0;
@@ -126,6 +127,11 @@ public:
     // Keeps live 1/4-res frames publishing (~20Hz) while BeautifyDrawer preview is visible,
     // even when glass_live_rate == 0 (Static refraction).
     void SetPreviewConsumerActive(bool active) noexcept;
+    // Enables named shared DXGI texture IPC for external main-window Liquid Glass consumers.
+    void SetExternalGlassIpc(bool enabled,
+                             const wchar_t* meta_name = nullptr,
+                             const wchar_t* tex_prefix = nullptr);
+    void SetFillMode(VideoFillMode fill) noexcept;
 
     // Force-publishes the current frame into the shared glass texture (e.g. when glass becomes visible).
     void RequestGlassRefresh();
@@ -177,6 +183,9 @@ private:
     bool EnsureVideoProcessorAndSwapChain(Pipeline& p);
     bool EnsureGlassSharedTexture(Pipeline& p);
     bool PublishGlassFrame(Pipeline& p, ID3D11Texture2D* decoded_tex, UINT slice, bool force);
+    bool EnsureExternalGlassTexture(Pipeline& p);
+    void ReleaseExternalGlassTexture(Pipeline& p) noexcept;
+    bool PublishExternalGlassFrame(Pipeline& p, ID3D11Texture2D* decoded_tex, UINT slice, bool force);
     bool CaptureFrozenSnapshot(Pipeline& p, FrozenFrameSnapshot& out);
     bool PresentSample(Pipeline& p, struct IMFSample* sample, bool force_glass);
     void UpdateStatsLocked(const Pipeline& p);
@@ -190,9 +199,13 @@ private:
     std::atomic<uint8_t> glass_live_rate_{1};
     std::atomic<bool> glass_consumer_active_{false};
     std::atomic<bool> preview_consumer_active_{false};
+    std::atomic<uint8_t> fill_mode_{0};
+    std::atomic<bool> ext_ipc_enabled_{false};
 
     mutable std::mutex cmd_mtx_;
     std::vector<Command> cmd_queue_;
+    std::wstring ext_meta_name_;
+    std::wstring ext_tex_prefix_;
 
     mutable std::mutex stats_mtx_;
     VideoPlayerStats stats_{};

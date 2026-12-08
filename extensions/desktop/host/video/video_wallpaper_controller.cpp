@@ -164,6 +164,8 @@ void VideoWallpaperController::EnsurePlayerStarted() {
 
     const LUID luid = renderer_ ? renderer_->AdapterLuid() : LUID{};
     ID3D11Device* fallback = renderer_ ? renderer_->D3DDevice() : nullptr;
+    player_.SetExternalGlassIpc(external_glass_ipc_enabled_);
+    player_.SetFillMode(persisted_.fill_mode);
     player_started_ = player_.Start(luid, std::move(pcb), fallback, false);
     if (player_started_) {
         player_.SetGlassLiveRate(glass_live_rate_);
@@ -666,6 +668,7 @@ void VideoWallpaperController::ToggleManualPause() {
 void VideoWallpaperController::SetFillMode(VideoFillMode fill) {
     if (persisted_.fill_mode == fill) return;
     persisted_.fill_mode = fill;
+    player_.SetFillMode(fill);
     if (renderer_ && renderer_->IsVideoWallpaperActive()) {
         renderer_->UpdateVideoWallpaperFillMode(fill);
     }

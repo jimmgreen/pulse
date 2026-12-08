@@ -30,6 +30,552 @@ struct DesktopDragHostTestPeer {
         host.interaction_.dragging_tile = true;
         host.interaction_.dragging_tile_id = "0";
     }
+    // .dk-sys (the Dock's tray & status area), driven through the real host message path.
+    template <class Check>
+    static void DockSysCases(DesktopHostSession& dock_host, const model::RectI& wa, Check&& check) {
+        auto send_dock = [&](UINT msg, WPARAM wp, int x, int y) {
+            bool h = false;
+            dock_host.OnSurfaceMessage(nullptr, msg, wp, MAKELPARAM(x, y), h);
+        };
+        // 11b2) .dk-sys: a tray icon opens on release (not on press); dragging a slot reorders
+        //       the area, persists the order, and the lifted slot glides home after release.
+        {
+            auto& dk = dock_host.live_data_.dock;
+            auto center = [](const render::DockSysSlotRect& s) {
+                return POINT{static_cast<LONG>(std::lround((s.rect.left + s.rect.right) * 0.5f)),
+                             static_cast<LONG>(std::lround((s.rect.top + s.rect.bottom) * 0.5f))};
+            };
+            auto index_of = [](const std::vector<std::wstring>& v, const wchar_t* k) {
+                const auto it = std::find(v.begin(), v.end(), std::wstring(k));
+                return it == v.end() ? -1 : static_cast<int>(it - v.begin());
+            };
+            const size_t acts_before = dock_host.test_dock_activations_.size();
+            const auto* wechat = dk.FindSysSlotByKey(L"tray:demo:wechat");
+            check(wechat != nullptr && dk.SysSlotOrder().front() == L"tray:demo:wechat",
+                  ".dk-sys slots carry stable order keys (pinned tray icon first by default)");
+            if (wechat) {
+                const POINT wc = center(*wechat);
+                send_dock(WM_LBUTTONDOWN, MK_LBUTTON, wc.x, wc.y);
+                const bool none_on_press = dock_host.test_dock_activations_.size() == acts_before;
+                send_dock(WM_LBUTTONUP, 0, wc.x + 2, wc.y);
+                check(none_on_press && dock_host.test_dock_activations_.size() == acts_before + 1 &&
+                      dock_host.test_dock_activations_.back() == L"tray:demo:wechat",
+                      ".dk-sys tray icon opens its app on release, not on press");
+            }
+
+            wechat = dk.FindSysSlotByKey(L"tray:demo:wechat");
+            const auto* volume = dk.FindSysSlotByKey(L"volume");
+            if (wechat && volume) {
+                const POINT wc = center(*wechat);
+                const POINT vc = center(*volume);
+                dock_host.test_saved_model_.clear();
+                send_dock(WM_LBUTTONDOWN, MK_LBUTTON, wc.x, wc.y);
+                send_dock(WM_MOUSEMOVE, MK_LBUTTON, wc.x + 10, wc.y);
+                send_dock(WM_MOUSEMOVE, MK_LBUTTON, vc.x + 8, wc.y);
+                const auto* lifted = dk.FindSysSlotByKey(L"tray:demo:wechat");
+                const auto live_order = dk.SysSlotOrder();
+                check(dk.sys_drag.active && lifted && lifted->lifted &&
+                      std::fabs((lifted->rect.left + lifted->rect.right) * 0.5f - static_cast<float>(vc.x + 8)) < 1.5f &&
+                      index_of(live_order, L"tray:demo:wechat") > index_of(live_order, L"volume") &&
+                      dock_host.interaction_.dock_sys_hovered_kind == render::DockSysSlotKind::None,
+                      ".dk-sys drag lifts the slot under the pointer and opens its landing place past Volume");
+                send_dock(WM_LBUTTONUP, 0, vc.x + 8, wc.y);
+                const auto& stored = dock_host.state_.settings.dock_sys_order;
+                model::DesktopModelState reloaded;
+                const bool order_saved = model::DeserializeModelStateJson(dock_host.test_saved_model_, reloaded) &&
+                                       reloaded.settings.dock_sys_order == stored;
+                check(!dk.sys_drag.active && dock_host.test_dock_activations_.size() == acts_before + 1 &&
+                      index_of(stored, L"tray:demo:wechat") == index_of(stored, L"volume") + 1 && order_saved,
+                      ".dk-sys drop stores the new order (no app opened) and it survives save/reload");
+                check(dk.HasActiveSysMotion(), ".dk-sys released slot glides into its new place");
+                const double t0 = NowAnimMs();
+                for (int f = 1; f <= 40; ++f) {
+                    dk.ComputeGeometry(wa, dock_host.state_.settings, -1.0f, 0.0f, t0 + f * 16.0);
+                }
+                const auto* w2 = dk.FindSysSlotByKey(L"tray:demo:wechat");
+                const auto* v2 = dk.FindSysSlotByKey(L"volume");
+                check(!dk.HasActiveSysMotion() && w2 && v2 && !w2->lifted && w2->rect.left > v2->rect.right,
+                      ".dk-sys glide settles with the moved slot right after Volume");
+            }
+
+            // Capture lost mid-drag (Alt+Tab, a dialog) restores the order instead of committing.
+            const auto order_before = dock_host.state_.settings.dock_sys_order;
+            const auto live_before = dk.SysSlotOrder();
+            if (const auto* clock = dk.FindSysSlotByKey(L"clock")) {
+                const POINT cc = center(*clock);
+                send_dock(WM_LBUTTONDOWN, MK_LBUTTON, cc.x, cc.y);
+                send_dock(WM_MOUSEMOVE, MK_LBUTTON, cc.x - 120, cc.y);
+                send_dock(WM_CANCELMODE, 0, 0, 0);
+                send_dock(WM_LBUTTONUP, 0, cc.x - 120, cc.y);
+                check(!dk.sys_drag.active && dock_host.state_.settings.dock_sys_order == order_before &&
+                      dk.SysSlotOrder() == live_before,
+                      ".dk-sys drag cancelled by WM_CANCELMODE keeps the previous order");
+            }
+
+            const auto sys_merged = render::LiquidDockBarState::MergeSysSlotOrder(
+                {L"a", L"hidden", L"b", L"c"}, {L"c", L"a", L"b"});
+            check(sys_merged == std::vector<std::wstring>{L"c", L"a", L"hidden", L"b"},
+                  ".dk-sys order keeps a hidden slot (unpinned tray icon, battery) after the slot it followed");
+        }
+    }
+
+    static int RunDockSys() {
+        int count = 0, failed = 0;
+        auto check = [&](bool ok, const char* label) {
+            ++count; failed += !ok;
+            std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", label);
+        };
+        DesktopHostSession dock_host({}, 0);
+        dock_host.state_.monitors = {{L"primary", {0, 0, 1920, 1080}, {0, 0, 1920, 1032}, 96, true}};
+        dock_host.state_.settings.dock_enabled = true;
+        dock_host.state_.settings.dock_system_area = true;
+        dock_host.state_.settings.dock_icon_size = 48;
+        dock_host.live_data_.dock.BuildDemoItems(true);
+        dock_host.live_data_.dock.BuildDemoSystemSnapshot(true);
+        const model::RectI wa = dock_host.PrimaryWorkAreaClient();
+        dock_host.live_data_.dock.ComputeGeometry(wa, dock_host.state_.settings, -1.0f, 0.0f, NowAnimMs());
+        DockSysCases(dock_host, wa, check);
+
+        // A side Dock reorders along y: drag 时钟 above 音量.
+        dock_host.state_.settings.dock_position = 2;
+        dock_host.state_.settings.dock_sys_order.clear();
+        auto& dk = dock_host.live_data_.dock;
+        dk.sys_slot_offsets.clear();
+        dk.ComputeGeometry(wa, dock_host.state_.settings, -1.0f, 0.0f, 0.0);
+        const auto* clock = dk.FindSysSlotByKey(L"clock");
+        const auto* volume = dk.FindSysSlotByKey(L"volume");
+        if (clock && volume) {
+            auto send_dock = [&](UINT msg, WPARAM wp, int x, int y) {
+                bool h = false;
+                dock_host.OnSurfaceMessage(nullptr, msg, wp, MAKELPARAM(x, y), h);
+            };
+            const int cx = static_cast<int>(std::lround((clock->rect.left + clock->rect.right) * 0.5f));
+            const int cy = static_cast<int>(std::lround((clock->rect.top + clock->rect.bottom) * 0.5f));
+            const int vy = static_cast<int>(std::lround(volume->rect.top + 2.0f));
+            send_dock(WM_LBUTTONDOWN, MK_LBUTTON, cx, cy);
+            send_dock(WM_MOUSEMOVE, MK_LBUTTON, cx, cy - 10);
+            send_dock(WM_MOUSEMOVE, MK_LBUTTON, cx, vy);
+            send_dock(WM_LBUTTONUP, 0, cx, vy);
+            const auto& order = dock_host.state_.settings.dock_sys_order;
+            const auto ci = std::find(order.begin(), order.end(), L"clock");
+            const auto vi = std::find(order.begin(), order.end(), L"volume");
+            check(dk.IsVertical() && ci != order.end() && vi != order.end() && ci < vi &&
+                  dock_host.test_dock_activations_.size() == 1,
+                  ".dk-sys on a side Dock reorders along y (时钟 dropped above 音量, nothing opened)");
+        } else {
+            check(false, ".dk-sys on a side Dock lays out 时钟 and 音量");
+        }
+
+        // Attention blink, end to end: a window of a tray app calls FlashWindowEx (what QQ / 微信 do on
+        // a new message), Windows delivers HSHELL_FLASH to the host's shell-hook window, and that app's
+        // .dk-sys icon blinks until it is opened or stops flashing.
+        {
+            dock_host.state_.settings.dock_position = 0;
+            live::DockTrayApp self_app{};
+            self_app.key = L"demo:self";
+            self_app.title = L"闪烁测试";
+            self_app.pid = GetCurrentProcessId();
+            self_app.pinned = true;
+            dk.sys_snap.tray_apps.insert(dk.sys_snap.tray_apps.begin(), self_app);
+            dk.ComputeGeometry(wa, dock_host.state_.settings, -1.0f, 0.0f, 0.0);
+
+            WNDCLASSW wc{};
+            wc.lpfnWndProc = DefWindowProcW;
+            wc.hInstance = GetModuleHandleW(nullptr);
+            wc.lpszClassName = L"PulseAttentionFixture";
+            RegisterClassW(&wc);
+            HWND fixture = CreateWindowExW(0, wc.lpszClassName, L"Pulse attention fixture", WS_OVERLAPPEDWINDOW,
+                                           -32000, -32000, 240, 160, nullptr, nullptr, wc.hInstance, nullptr);
+            ShowWindow(fixture, SW_SHOWMINNOACTIVE);
+            dock_host.StartShellAttention();
+            check(dock_host.shell_hook_window_.Running(), "attention: host registers a shell-hook window");
+
+            auto pump_until = [&](auto&& done, DWORD ms) {
+                const ULONGLONG end = GetTickCount64() + ms;
+                MSG msg;
+                while (!done() && GetTickCount64() < end) {
+                    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+                    Sleep(10);
+                }
+                return done();
+            };
+            auto blinking = [&] { return dk.TrayAppNeedsAttention(L"demo:self"); };
+            FLASHWINFO fi{sizeof(fi), fixture, FLASHW_TRAY | FLASHW_TIMERNOFG, 0, 0};
+            FlashWindowEx(&fi);
+            check(pump_until(blinking, 3000) && !dk.TrayAppNeedsAttention(L"demo:wechat"),
+                  "attention: FlashWindowEx reaches the host as HSHELL_FLASH and marks only that tray app");
+
+            // The icon never disappears (no Windows-style on/off blink): it breathes for a few periods
+            // after the flash starts, then holds still with its red dot until answered.
+            {
+                const auto* mark = dk.TrayAttention(L"demo:self");
+                const double since = mark ? mark->since_ms : 0.0;
+                const double total = render::kDockAttentionPulsePeriodMs * render::kDockAttentionPulseCount;
+                dock_host.TickDockAttention();
+                dock_host.TickDockAttention();
+                const auto* still = dk.TrayAttention(L"demo:self");
+                check(mark && !mark->quiet && since > 0.0 && still && still->since_ms == since &&
+                          dk.HasActiveAttentionPulse(since + render::kDockAttentionPulsePeriodMs * 0.5) &&
+                          render::DockAttentionPulse(since, since + render::kDockAttentionPulsePeriodMs * 0.5) > 0.9f &&
+                          !dk.HasActiveAttentionPulse(since + total + 1.0) &&
+                          render::DockAttentionPulse(since, since + total + 1.0) == 0.0f,
+                      "attention: the tray mark keeps its start across ticks, breathes for a few periods, then holds still");
+            }
+
+            if (const auto* slot = dk.FindSysSlotByKey(L"tray:demo:self")) {
+                const int sx = static_cast<int>(std::lround((slot->rect.left + slot->rect.right) * 0.5f));
+                const int sy = static_cast<int>(std::lround((slot->rect.top + slot->rect.bottom) * 0.5f));
+                bool h = false;
+                dock_host.OnSurfaceMessage(nullptr, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(sx, sy), h);
+                dock_host.OnSurfaceMessage(nullptr, WM_LBUTTONUP, 0, MAKELPARAM(sx, sy), h);
+                check(!blinking() && dock_host.test_dock_activations_.back() == L"tray:demo:self",
+                      "attention: opening the app from its tray icon stops the blink");
+            } else {
+                check(false, "attention: the pinned fixture app has a .dk-sys slot");
+            }
+
+            // A later flash that the app stops by itself fades out once it has stayed dark.
+            FlashWindowEx(&fi);
+            const bool again = pump_until(blinking, 3000);
+            FLASHWINFO stop{sizeof(stop), fixture, FLASHW_STOP, 0, 0};
+            FlashWindowEx(&stop);
+            pump_until([] { return false; }, 300);
+            dock_host.shell_attention_.Prune(GetTickCount64() + live::ShellAttentionTracker::kSettleMs + 100, nullptr);
+            dock_host.SyncDockAttention();
+            check(again && !blinking(), "attention: a flash the app stops itself ends the blink");
+
+            // An unpinned app (only in the ⌃ overflow) still flags attention there.
+            FlashWindowEx(&fi);
+            pump_until(blinking, 3000);
+            dk.sys_snap.tray_apps.front().pinned = false;
+            dk.ComputeGeometry(wa, dock_host.state_.settings, -1.0f, 0.0f, 0.0);
+            check(blinking() && !dk.FindSysSlotByKey(L"tray:demo:self") &&
+                      dk.FindSysSlotByKey(L"overflow") != nullptr,
+                  "attention: an app hidden in ⌃ keeps its attention for the overflow mark");
+
+            // The same app also on the Dock: its Dock icon gets the ring and one bounce, the tray icon
+            // keeps only a quiet dot, and opening the app from the Dock answers both.
+            {
+                dk.sys_snap.tray_apps.front().pinned = true;
+                render::DockBarItem self_item{};
+                self_item.kind = render::DockBarItemKind::App;
+                self_item.key = L"demo:selfdock";
+                self_item.title = L"闪烁测试";
+                self_item.running = true;
+                self_item.windows = {fixture};
+                dk.items.push_back(self_item);
+                dk.ComputeGeometry(wa, dock_host.state_.settings, -1.0f, 0.0f, 0.0);
+                dock_host.SyncDockAttention();
+                const int ii = dk.FindItemIndexByKey(L"demo:selfdock");
+                const auto* im = dk.ItemAttention(L"demo:selfdock");
+                const auto* tm = dk.TrayAttention(L"demo:self");
+                check(ii >= 0 && im && !im->quiet && tm && tm->quiet &&
+                          dk.items[static_cast<size_t>(ii)].bounce_start_ms > 0.0 &&
+                          !dk.ItemAttention(L"demo:wechat"),
+                      "attention: a flashing app on the Dock bounces once with a ring; its tray icon stays a quiet dot");
+                const double first_bounce = ii >= 0 ? dk.items[static_cast<size_t>(ii)].bounce_start_ms : 0.0;
+                dock_host.SyncDockAttention();
+                check(ii >= 0 && dk.items[static_cast<size_t>(ii)].bounce_start_ms == first_bounce,
+                      "attention: a later sync does not bounce the same request again");
+                if (ii >= 0) dock_host.ActivateDockBarItem(static_cast<size_t>(ii), false);
+                check(!dk.ItemAttention(L"demo:selfdock") && !blinking() &&
+                          dock_host.test_dock_activations_.back() == L"act:demo:selfdock",
+                      "attention: opening the app from its Dock icon answers it on the Dock and in the tray");
+                const int left = dk.FindItemIndexByKey(L"demo:selfdock");
+                if (left >= 0) dk.items.erase(dk.items.begin() + left);
+            }
+
+            // 专注模式: a click on the moon turns it on; a new flash meanwhile stays a still grey mark with
+            // no pulse, and ending it tells the user who asked.
+            {
+                FlashWindowEx(&stop);
+                pump_until([] { return false; }, 200);
+                dock_host.shell_attention_.Prune(GetTickCount64() + live::ShellAttentionTracker::kSettleMs + 100, nullptr);
+                dock_host.SyncDockAttention();
+                auto click_focus = [&] {
+                    const auto* f = dk.FindSysSlotByKey(L"focus");
+                    if (!f) return false;
+                    const int fx = static_cast<int>(std::lround((f->rect.left + f->rect.right) * 0.5f));
+                    const int fy = static_cast<int>(std::lround((f->rect.top + f->rect.bottom) * 0.5f));
+                    bool h = false;
+                    dock_host.OnSurfaceMessage(nullptr, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(fx, fy), h);
+                    dock_host.OnSurfaceMessage(nullptr, WM_LBUTTONUP, 0, MAKELPARAM(fx, fy), h);
+                    return true;
+                };
+                const std::wstring off_tip = dk.FindSysSlotByKey(L"focus") ? dk.FindSysSlotByKey(L"focus")->tooltip : L"";
+                const size_t toasts_before = dock_host.test_info_toasts_.size();
+                const bool clicked = click_focus();
+                const auto* on_slot = dk.FindSysSlotByKey(L"focus");
+                check(clicked && dk.focus_mode && on_slot && on_slot->tooltip != off_tip &&
+                          dock_host.test_info_toasts_.size() == toasts_before + 1 &&
+                          dock_host.test_info_toasts_.back() == L"专注模式已开启：提醒会安静地收起来",
+                      "focus: clicking the moon turns 专注模式 on, says so, and the slot's tooltip changes");
+                FlashWindowEx(&fi);
+                const bool flagged = pump_until(blinking, 3000);
+                const auto* fm = dk.TrayAttention(L"demo:self");
+                check(flagged && fm && !dk.HasActiveAttentionPulse(fm->since_ms + render::kDockAttentionPulsePeriodMs * 0.5),
+                      "focus: a flash during 专注模式 is kept, but nothing breathes");
+                dock_host.SyncDockAttention(); // a repeat sync of the same request does not count twice
+                click_focus();
+                check(!dk.focus_mode && dock_host.test_info_toasts_.size() == toasts_before + 2 &&
+                          dock_host.test_info_toasts_.back() == L"专注期间：闪烁测试 1 次" && blinking(),
+                      "focus: ending it reports 闪烁测试 1 次, and the mark is still there to answer");
+                click_focus();
+                click_focus();
+                check(!dk.focus_mode && dock_host.test_info_toasts_.back() == L"专注期间没有新的提醒",
+                      "focus: a mark already showing when focus starts is not counted as missed");
+            }
+
+            // 免打扰 / 稍后提醒 from the Dock icon's menu: a muted app keeps a still grey mark (no ring, no
+            // bounce, its tray icon too); a snoozed request disappears and comes back when the snooze ends.
+            {
+                render::DockBarItem self_item{};
+                self_item.kind = render::DockBarItemKind::App;
+                self_item.key = L"demo:selfdock";
+                self_item.title = L"闪烁测试";
+                self_item.running = true;
+                self_item.windows = {fixture};
+                dk.items.push_back(self_item);
+                dk.ComputeGeometry(wa, dock_host.state_.settings, -1.0f, 0.0f, 0.0);
+                overlays::ContextMenuSpec ms{};
+                ms.target_kind = overlays::ContextMenuTargetKind::DockBar;
+                ms.dock_item_key = L"demo:selfdock";
+                ms.dock_item_kind = static_cast<uint8_t>(render::DockBarItemKind::App);
+                ms.target_name = L"闪烁测试";
+                auto item_idx = [&] { return dk.FindItemIndexByKey(L"demo:selfdock"); };
+                dock_host.ExecuteContextMenuCommand("dock-mute", ms);
+                const bool muted_listed = dk.muted_item_keys == std::vector<std::wstring>{L"demo:selfdock"} &&
+                                          dock_host.test_info_toasts_.back().starts_with(L"闪烁测试 已免打扰，") &&
+                                          !dock_host.DockMutedUntilText(L"demo:selfdock").empty();
+                const double bounce0 = item_idx() >= 0 ? dk.items[static_cast<size_t>(item_idx())].bounce_start_ms : 0.0;
+                FlashWindowEx(&fi);
+                const bool got = pump_until([&] { return dk.ItemAttention(L"demo:selfdock") != nullptr; }, 3000);
+                const auto* im = dk.ItemAttention(L"demo:selfdock");
+                const auto* tm = dk.TrayAttention(L"demo:self");
+                check(muted_listed && got && im && im->muted && tm && tm->muted && tm->quiet &&
+                          !dk.HasActiveAttentionPulse(im->since_ms + render::kDockAttentionPulsePeriodMs * 0.5) &&
+                          item_idx() >= 0 && dk.items[static_cast<size_t>(item_idx())].bounce_start_ms == bounce0,
+                      "mute: 免打扰 keeps the request as a still mark on the Dock and in the tray, with no bounce");
+                dock_host.ExecuteContextMenuCommand("dock-unmute", ms);
+                im = dk.ItemAttention(L"demo:selfdock");
+                check(dk.muted_item_keys.empty() && im && !im->muted && dock_host.DockMutedUntilText(L"demo:selfdock").empty() &&
+                          dock_host.test_info_toasts_.back() == L"闪烁测试 已结束免打扰",
+                      "mute: ending 免打扰 brings the ring back at once");
+                dock_host.ExecuteContextMenuCommand("dock-snooze", ms);
+                check(!dk.ItemAttention(L"demo:selfdock") && !dk.TrayAttention(L"demo:self") &&
+                          dock_host.test_info_toasts_.back().starts_with(L"闪烁测试 的提醒先收起，"),
+                      "snooze: 稍后提醒 hides the request on the Dock and in the tray");
+                for (auto& h : dock_host.dock_snooze_until_) h.second = GetTickCount64() - 1; // the 15 minutes are up
+                dock_host.SyncDockHolds();
+                check(dk.snoozed_item_keys.empty() && dk.ItemAttention(L"demo:selfdock") && dk.TrayAttention(L"demo:self"),
+                      "snooze: when it ends, a request still pending shows again");
+                dock_host.ExecuteContextMenuCommand("dock-snooze", ms);
+                if (item_idx() >= 0) dock_host.ActivateDockBarItem(static_cast<size_t>(item_idx()), false);
+                check(dock_host.dock_snooze_until_.empty() && dk.snoozed_item_keys.empty(),
+                      "snooze: opening the app ends its snooze, so the next message shows at once");
+                if (item_idx() >= 0) dk.items.erase(dk.items.begin() + item_idx());
+                dk.ComputeGeometry(wa, dock_host.state_.settings, -1.0f, 0.0f, 0.0);
+            }
+            FlashWindowEx(&stop);
+            dock_host.shell_hook_window_.Stop();
+            DestroyWindow(fixture);
+        }
+
+        // Downloads: a .crdownload growing shows a bar on 下载 (a fraction only when the size is known),
+        // a finish bounces the icon once and counts it until the stack is opened.
+        {
+            int di = dk.FindItemIndexByKey(L"special:downloads");
+            if (di < 0) {
+                render::DockBarItem dl{};
+                dl.kind = render::DockBarItemKind::Folder;
+                dl.key = L"special:downloads";
+                dl.title = L"下载";
+                dk.items.push_back(dl);
+                dk.ComputeGeometry(wa, dock_host.state_.settings, -1.0f, 0.0f, 0.0);
+                di = dk.FindItemIndexByKey(L"special:downloads");
+            }
+            dock_host.downloads_seen_finished_ = 0;
+            dk.downloads = {};
+            live::DownloadSnapshot s;
+            live::DownloadProgress a{};
+            a.temp_path = L"C:\\x\\a.zip.crdownload";
+            a.final_name = L"a.zip";
+            a.bytes = 50;
+            a.total_bytes = 200;
+            a.bytes_per_sec = 2.5 * 1024 * 1024;
+            s.active.push_back(a);
+            dock_host.OnDownloadsChanged(s);
+            check(dk.downloads.active == 1 && std::fabs(dk.downloads.Fraction() - 0.25f) < 1e-6f &&
+                      render::DockDownloadsLabel(dk.downloads) == L"下载 · 1 个进行中 · 2.5 MB/s · 25%",
+                  "downloads: a known size gives a 25% bar and a tooltip with speed");
+            live::DownloadProgress b = a;
+            b.temp_path = L"C:\\x\\b.bin.part";
+            b.total_bytes = 0;
+            s.active.push_back(b);
+            const uint32_t step = dk.downloads.pulse_step;
+            dock_host.OnDownloadsChanged(s);
+            check(dk.downloads.active == 2 && dk.downloads.Fraction() < 0.0f && dk.downloads.pulse_step == step + 1 &&
+                      render::DockDownloadsLabel(dk.downloads).find(L'%') == std::wstring::npos,
+                  "downloads: one unknown size turns the bar into motion, with no made-up percentage");
+            const double bounce_before = di >= 0 ? dk.items[static_cast<size_t>(di)].bounce_start_ms : 0.0;
+            s.active.erase(s.active.begin());
+            s.finished.push_back({L"C:\\x\\a.zip", 200, GetTickCount64()});
+            dock_host.OnDownloadsChanged(s);
+            check(di >= 0 && dk.downloads.unseen_finished == 1 && dk.downloads.active == 1 &&
+                      dk.items[static_cast<size_t>(di)].bounce_start_ms > bounce_before,
+                  "downloads: a finish bounces 下载 once and counts one new file");
+            const double bounced = di >= 0 ? dk.items[static_cast<size_t>(di)].bounce_start_ms : 0.0;
+            dock_host.OnDownloadsChanged(s);
+            check(dk.downloads.unseen_finished == 1 && di >= 0 && dk.items[static_cast<size_t>(di)].bounce_start_ms == bounced,
+                  "downloads: the same snapshot again neither counts nor bounces twice");
+            if (di >= 0) dock_host.ActivateDockBarItem(static_cast<size_t>(di), false);
+            check(dk.downloads.unseen_finished == 0, "downloads: opening the 下载 stack clears the count");
+            dk.focus_mode = true;
+            s.finished.push_back({L"C:\\x\\b.bin", 9, GetTickCount64()});
+            const double before_focus = di >= 0 ? dk.items[static_cast<size_t>(di)].bounce_start_ms : 0.0;
+            dock_host.OnDownloadsChanged(s);
+            check(dk.downloads.unseen_finished == 1 && di >= 0 && dk.items[static_cast<size_t>(di)].bounce_start_ms == before_focus,
+                  "downloads: during 专注模式 a finish is counted but does not bounce");
+            dk.focus_mode = false;
+            live::DownloadSnapshot restarted;
+            restarted.finished.push_back({L"C:\\x\\c.iso", 1, GetTickCount64()});
+            dock_host.OnDownloadsChanged(restarted);
+            check(dk.downloads.unseen_finished == 2 && dk.downloads.active == 0 &&
+                      render::DockDownloadsLabel(dk.downloads) == L"下载 · 2 个新文件",
+                  "downloads: a restarted watcher (shorter list) counts its finish instead of going negative");
+            dk.downloads = {};
+            dock_host.downloads_seen_finished_ = 0;
+        }
+
+        // Now playing: the media session's SourceAppUserModelId finds its player on the Dock.
+        {
+            auto app = [](const wchar_t* key, const wchar_t* launch, const wchar_t* aumid) {
+                render::DockBarItem it{};
+                it.kind = render::DockBarItemKind::App;
+                it.key = key;
+                it.launch_path = launch;
+                it.aumid = aumid;
+                return it;
+            };
+            const auto spotify = app(L"c:\\program files\\spotify\\spotify.exe", L"C:\\Program Files\\Spotify\\Spotify.exe", L"");
+            const auto edge = app(L"msedge", L"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", L"");
+            const auto store = app(L"aumid:spotifyab.spotifymusic_zpdnekdrzrea0!spotify", L"shell:AppsFolder\\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify",
+                                   L"SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify");
+            check(render::MediaSourceMatchesDockItem(L"Spotify.exe", spotify) &&
+                      render::MediaSourceMatchesDockItem(L"spotify", spotify) &&
+                      render::MediaSourceMatchesDockItem(L"MSEdge", edge) &&
+                      !render::MediaSourceMatchesDockItem(L"cloudmusic.exe", spotify) &&
+                      !render::MediaSourceMatchesDockItem(L"", spotify),
+                  "now playing: a Win32 player matches its Dock icon by executable (Spotify.exe, MSEdge)");
+            check(render::MediaSourceMatchesDockItem(L"SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", store) &&
+                      render::MediaSourceMatchesDockItem(L"SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Other", store) &&
+                      !render::MediaSourceMatchesDockItem(L"SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", spotify) &&
+                      !render::MediaSourceMatchesDockItem(L"Spotify.exe", store),
+                  "now playing: a packaged player matches by package, never a Win32 icon of the same name");
+
+            render::DockBarItem player = spotify;
+            player.title = L"Spotify";
+            player.running = true;
+            dk.items.push_back(player);
+            dk.ComputeGeometry(wa, dock_host.state_.settings, -1.0f, 0.0f, 0.0);
+            live::MediaSessionSnapshot m{};
+            m.active = true;
+            m.playing = true;
+            m.title = L"Track";
+            m.source_aumid = L"Spotify.exe";
+            m.duration_s = 200.0;
+            m.position_s = 50.0;
+            const uint64_t tick = 1'000'000;
+            m.sampled_tick_ms = tick - 1000; // sampled a second ago
+            const double anim = 5000.0;
+            const bool first = live::ApplyDockNowPlaying(dk, m, true, anim, tick);
+            const float p = dk.now_playing.Progress(anim);
+            check(first && dk.now_playing.item_key == player.key && std::fabs(p - 51.0f / 200.0f) < 0.002f &&
+                      std::fabs(dk.now_playing.Progress(anim + 10000.0) - 61.0f / 200.0f) < 0.002f &&
+                      live::DockNowPlayingNeedsTicks(dk),
+                  "now playing: the player's icon gets the session, its ring advances from the sample time");
+            m.position_s = 52.0;
+            m.sampled_tick_ms = tick + 1000;
+            const bool steady = live::ApplyDockNowPlaying(dk, m, true, anim + 2000.0, tick + 2000);
+            m.position_s = 120.0;
+            const bool seek = live::ApplyDockNowPlaying(dk, m, true, anim + 2000.0, tick + 2000);
+            m.playing = false;
+            const bool paused = live::ApplyDockNowPlaying(dk, m, true, anim + 2000.0, tick + 2000);
+            check(!steady && seek && paused && !live::DockNowPlayingNeedsTicks(dk) &&
+                      std::fabs(dk.now_playing.Progress(anim + 60000.0) - 120.0f / 200.0f) < 0.002f,
+                  "now playing: steady playback repaints nothing new; a seek or a pause does, and a paused ring stays put");
+
+            const int pi = dk.FindItemIndexByKey(player.key);
+            if (pi >= 0) {
+                const auto& it = dk.items[static_cast<size_t>(pi)];
+                const int px = static_cast<int>(std::lround(it.draw_cx)), py = static_cast<int>(std::lround(it.draw_cy));
+                const size_t before = dock_host.test_dock_activations_.size();
+                bool h = false;
+                dock_host.OnSurfaceMessage(nullptr, WM_MBUTTONUP, 0, MAKELPARAM(px, py), h);
+                check(h && dock_host.test_dock_activations_.size() == before + 1 &&
+                          dock_host.test_dock_activations_.back() == L"media:playpause",
+                      "now playing: the middle button on the player plays / pauses instead of opening a new window");
+                // The wheel: whole notches step the app's volume by 5%, touchpad slivers add up first.
+                const size_t vi = static_cast<size_t>(pi);
+                const bool up = dock_host.StepNowPlayingVolume(vi, WHEEL_DELTA);
+                const std::wstring after_up = dock_host.test_dock_activations_.back();
+                dock_host.StepNowPlayingVolume(vi, -40);
+                const std::wstring sliver = dock_host.test_dock_activations_.back();
+                dock_host.StepNowPlayingVolume(vi, -40);
+                dock_host.StepNowPlayingVolume(vi, -40);
+                const std::wstring whole = dock_host.test_dock_activations_.back();
+                const int other = dk.FindItemIndexByKey(L"demo:selfdock") >= 0 ? dk.FindItemIndexByKey(L"demo:selfdock") : 0;
+                const bool not_player = !dock_host.StepNowPlayingVolume(static_cast<size_t>(other), WHEEL_DELTA);
+                check(up && after_up == L"media:volume:5" && sliver == L"media:volume:0" && whole == L"media:volume:-5" &&
+                          not_player,
+                      "now playing: the wheel on the player sets its own volume 5% a notch; other icons keep their wheel");
+            } else {
+                check(false, "now playing: the player is on the Dock");
+            }
+            m.active = false;
+            check(live::ApplyDockNowPlaying(dk, m, true, anim + 3000.0, tick + 3000) && dk.now_playing.item_key.empty(),
+                  "now playing: a closed session leaves the icon");
+            const int left = dk.FindItemIndexByKey(player.key);
+            if (left >= 0) dk.items.erase(dk.items.begin() + left);
+        }
+        // Microphone / camera in use: Windows' own usage records, matched to Dock icons.
+        {
+            check(live::CapabilityRecordInUse(200, 0) && live::CapabilityRecordInUse(200, 100) &&
+                      !live::CapabilityRecordInUse(200, 300) && !live::CapabilityRecordInUse(0, 0),
+                  "device use: a record is in use while its last start is later than its last stop");
+            render::DockBarItem meet{};
+            meet.kind = render::DockBarItemKind::App;
+            meet.key = L"c:\\program files\\tencent\\wemeet\\wemeetapp.exe";
+            meet.launch_path = L"C:\\Program Files\\Tencent\\WeMeet\\wemeetapp.exe";
+            render::DockBarItem store{};
+            store.kind = render::DockBarItemKind::App;
+            store.key = L"aumid:microsoft.windowscamera_8wekyb3d8bbwe!app";
+            store.aumid = L"Microsoft.WindowsCamera_8wekyb3d8bbwe!App";
+            const live::CapabilityUse same{L"c:\\program files\\tencent\\wemeet\\wemeetapp.exe", L"", true, false};
+            const live::CapabilityUse moved{L"C:\\Program Files\\Tencent\\WeMeet\\3.20.1\\wemeetapp.exe", L"", true, false};
+            const live::CapabilityUse other{L"C:\\Program Files\\Zoom\\bin\\Zoom.exe", L"", true, false};
+            const live::CapabilityUse cam{L"", L"Microsoft.WindowsCamera_8wekyb3d8bbwe", false, true};
+            check(live::CapabilityUseMatchesDockItem(same, meet) && live::CapabilityUseMatchesDockItem(moved, meet) &&
+                      !live::CapabilityUseMatchesDockItem(other, meet) && live::CapabilityUseMatchesDockItem(cam, store) &&
+                      !live::CapabilityUseMatchesDockItem(cam, meet),
+                  "device use: records match Dock apps by exe path or file name, packaged apps by package");
+            const size_t base_items = dk.items.size();
+            dk.items.push_back(meet);
+            dk.items.push_back(store);
+            const bool on = live::ApplyDockCapabilityUse(dk, {same, cam});
+            const bool again = live::ApplyDockCapabilityUse(dk, {same, cam});
+            const bool mic_ok = dk.mic_item_keys == std::vector<std::wstring>{meet.key} &&
+                                dk.cam_item_keys == std::vector<std::wstring>{store.key};
+            const bool off = live::ApplyDockCapabilityUse(dk, {});
+            check(on && !again && mic_ok && off && dk.mic_item_keys.empty() && dk.cam_item_keys.empty(),
+                  "device use: the meeting app gets the microphone dot, the camera app the camera dot, both clear when done");
+            dk.items.resize(base_items);
+        }
+        std::printf("Host dock .dk-sys: %d cases, %d failures\n", count, failed);
+        std::fflush(stdout); // the report must survive a crash in host teardown
+        return failed ? 1 : 0;
+    }
+
     static int RunEdges() {
         int count=0,failed=0;
         auto check=[&](bool ok,const char* name){++count;failed+=!ok;std::printf("[%s] %s\n",ok?"PASS":"FAIL",name);};
@@ -508,6 +1054,8 @@ struct DesktopDragHostTestPeer {
                           dock_host.interaction_.dock_sys_hovered_kind == render::DockSysSlotKind::Volume,
                           "hovering .dk-sys Volume slot tracks hovered slot and calms icon fisheye");
                 }
+
+                DockSysCases(dock_host, wa, check);
                 dock_host.ExecuteContextMenuCommand("dock-sys-toggle", dspec);
                 check(!dock_host.state_.settings.dock_system_area && dock_host.live_data_.dock.sys_slots.empty(),
                       "dock right-click dock-sys-toggle hides .dk-sys system area cleanly");
@@ -844,7 +1392,10 @@ struct DesktopDragHostTestPeer {
 }
 int main(int argc, char** argv) {
     CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
-    const int result = argc > 1 && std::string_view(argv[1]) == "--edges" ? DesktopDragHostTestPeer::RunEdges() : DesktopDragHostTestPeer::Run();
+    const std::string_view mode = argc > 1 ? std::string_view(argv[1]) : std::string_view();
+    const int result = mode == "--edges"    ? DesktopDragHostTestPeer::RunEdges()
+                     : mode == "--dock-sys" ? DesktopDragHostTestPeer::RunDockSys()
+                                            : DesktopDragHostTestPeer::Run();
     CoUninitialize();
     return result;
 }

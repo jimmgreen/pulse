@@ -1011,6 +1011,22 @@ std::string SerializeModelStateJson(const DesktopModelState& state) {
     w.Key("dock_stack_sort"); w.WriteUint64(std::min<uint8_t>(state.settings.dock_stack_sort, 3));
     w.Key("dock_apps_stack"); w.WriteBool(state.settings.dock_apps_stack);
     w.Key("dock_window_preview"); w.WriteBool(state.settings.dock_window_preview);
+    w.Key("stage_schema"); w.WriteUint64(2);
+    w.Key("stage_manager"); w.WriteBool(state.settings.stage_manager);
+    w.Key("stage_auto_hide"); w.WriteBool(state.settings.stage_auto_hide);
+    w.Key("stage_fullscreen_reveal"); w.WriteUint64(std::min<uint8_t>(state.settings.stage_fullscreen_reveal, 2));
+    w.Key("stage_seats"); w.WriteUint64(std::clamp<uint8_t>(state.settings.stage_seats, 1, 4));
+    w.Key("stage_strip_apps"); w.WriteUint64(state.settings.stage_strip_apps);
+    for (const auto& [key, list] : {std::pair<const char*, const std::vector<std::wstring>*>{"stage_excluded_apps", &state.settings.stage_excluded_apps},
+                                    std::pair<const char*, const std::vector<std::wstring>*>{"stage_excluded_names", &state.settings.stage_excluded_names}}) {
+        w.Key(key);
+        w.BeginArray();
+        for (const auto& v : *list) {
+            w.Elem();
+            w.WriteWideStringLiteral(v);
+        }
+        w.EndArray();
+    }
     w.Key("dock_pinned_paths");
     w.BeginArray();
     for (const auto& dp : state.settings.dock_pinned_paths) {
@@ -1026,6 +1042,15 @@ std::string SerializeModelStateJson(const DesktopModelState& state) {
         if (!tk.empty()) {
             w.Elem();
             w.WriteWideStringLiteral(tk);
+        }
+    }
+    w.EndArray();
+    w.Key("dock_sys_order");
+    w.BeginArray();
+    for (const auto& ok : state.settings.dock_sys_order) {
+        if (!ok.empty()) {
+            w.Elem();
+            w.WriteWideStringLiteral(ok);
         }
     }
     w.EndArray();
@@ -1366,6 +1391,44 @@ bool DeserializeModelStateJson(std::string_view utf8, DesktopModelState& out_sta
         if (s->Find("dock_window_preview")) {
             if (!ReadBoolField(*s, "dock_window_preview", parsed.settings.dock_window_preview)) return false;
         }
+        // 台前调度 arrived later: optional. Before stage_schema 2 it was off by default and every save wrote that
+        // default down, so an older `false` is not a choice: the new default (on) stands.
+        const JsonValue* stage_schema = s->Find("stage_schema");
+        const bool stage_chosen = stage_schema && stage_schema->kind == JsonValue::Kind::Number && stage_schema->uint_val >= 2;
+        if (stage_chosen && s->Find("stage_manager")) {
+            if (!ReadBoolField(*s, "stage_manager", parsed.settings.stage_manager)) return false;
+        }
+        if (s->Find("stage_auto_hide")) {
+            if (!ReadBoolField(*s, "stage_auto_hide", parsed.settings.stage_auto_hide)) return false;
+        }
+        if (s->Find("stage_fullscreen_reveal")) {
+            uint32_t v = 0;
+            if (!ReadUint32Field(*s, "stage_fullscreen_reveal", v)) return false;
+            parsed.settings.stage_fullscreen_reveal = static_cast<uint8_t>(std::min<uint32_t>(v, 2u));
+        }
+        if (s->Find("stage_seats")) {
+            uint32_t v = 0;
+            if (!ReadUint32Field(*s, "stage_seats", v)) return false;
+            parsed.settings.stage_seats = static_cast<uint8_t>(std::clamp<uint32_t>(v, 1u, 4u));
+        }
+        if (s->Find("stage_strip_apps")) {
+            uint32_t v = 0;
+            if (!ReadUint32Field(*s, "stage_strip_apps", v)) return false;
+            parsed.settings.stage_strip_apps = static_cast<uint8_t>(v <= 6 ? 6u : v <= 12 ? 12u : 20u);   // the menu's three
+        }
+        for (const auto& [key, list] : {std::pair<const char*, std::vector<std::wstring>*>{"stage_excluded_apps", &parsed.settings.stage_excluded_apps},
+                                        std::pair<const char*, std::vector<std::wstring>*>{"stage_excluded_names", &parsed.settings.stage_excluded_names}}) {
+            if (const JsonValue* arr = s->Find(key)) {
+                if (arr->kind != JsonValue::Kind::Array) return false;
+                list->clear();
+                for (const JsonValue& v : arr->array_vals) {
+                    if (v.kind != JsonValue::Kind::String) return false;
+                    list->push_back(v.str_utf16);
+                }
+            }
+        }
+        // Names are only for the menu; keep the two lists the same length.
+        parsed.settings.stage_excluded_names.resize(parsed.settings.stage_excluded_apps.size());
         if (const JsonValue* dtp = s->Find("dock_tray_pinned_keys")) {
             if (dtp->kind != JsonValue::Kind::Array) return false;
             parsed.settings.dock_tray_pinned_keys.clear();
@@ -1373,6 +1436,15 @@ bool DeserializeModelStateJson(std::string_view utf8, DesktopModelState& out_sta
             for (const JsonValue& pv : dtp->array_vals) {
                 if (pv.kind != JsonValue::Kind::String) return false;
                 if (!pv.str_utf16.empty()) parsed.settings.dock_tray_pinned_keys.push_back(pv.str_utf16);
+            }
+        }
+        if (const JsonValue* dso = s->Find("dock_sys_order")) {
+            if (dso->kind != JsonValue::Kind::Array) return false;
+            parsed.settings.dock_sys_order.clear();
+            parsed.settings.dock_sys_order.reserve(dso->array_vals.size());
+            for (const JsonValue& ov : dso->array_vals) {
+                if (ov.kind != JsonValue::Kind::String) return false;
+                if (!ov.str_utf16.empty()) parsed.settings.dock_sys_order.push_back(ov.str_utf16);
             }
         }
         if (s->Find("widgets")) {

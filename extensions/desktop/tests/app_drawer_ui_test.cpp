@@ -5,7 +5,9 @@
 #include "host/render/liquid_dock_bar.h"
 
 #include <shellapi.h>
+#include <algorithm>
 #include <cmath>
+#include <ctime>
 #include <cstdio>
 #include <cwchar>
 #include <filesystem>
@@ -43,7 +45,7 @@ std::vector<model::AppDrawerRawItem> BuildRealisticSampleApps() {
     apps.push_back(MakeApp(L"Alibaba.DingTalk", L"钉钉", L"C:\\Program Files (x86)\\DingDing\\DingtalkLauncher.exe", L"钉钉", 1740500000));
     apps.push_back(MakeApp(L"ByteDance.Feishu", L"飞书", L"C:\\Users\\Dev\\AppData\\Local\\Feishu\\Feishu.exe", L"飞书", 1740900000));
     apps.push_back(MakeApp(L"Microsoft.VisualStudio", L"Visual Studio 2022", L"C:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\Common7\\IDE\\devenv.exe", L"Visual Studio 2022", 1740200000));
-    apps.push_back(MakeApp(L"Google.Antigravity", L"Antigravity", L"C:\\Program Files\\Antigravity\\Antigravity.exe", L"Developer Tools", 1743500000));
+    apps.push_back(MakeApp(L"Google.Antigravity", L"Antigravity", L"C:\\Program Files\\Antigravity\\Antigravity.exe", L"Developer Tools", static_cast<int64_t>(std::time(nullptr)) - 2 * 86400));
     apps.push_back(MakeApp(L"Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", L"Windows 终端", L"", L"", 1741200000, true));
     apps.push_back(MakeApp(L"Docker.Desktop", L"Docker Desktop", L"C:\\Program Files\\Docker\\Docker\\Docker Desktop.exe", L"Docker", 1739500000));
     apps.push_back(MakeApp(L"Microsoft.Edge", L"Microsoft Edge", L"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", L"", 1741800000));
@@ -281,55 +283,178 @@ struct DesktopAppDrawerUiTestPeer {
                   "Right Dock anchor places drawer cleanly to the left of special:apps icon");
         }
 
-        // 2. Layout math (700px standard 6-col & 500px narrow 4-col, zero overlap/clipping)
+        // 2. Layout math: sidebar + 常用 row + continuous grid, best-match card, empty state; zero overlap/clipping
         {
-            const auto q = cat.Query(model::kAppCatAll, L"");
+            const int64_t now_utc = static_cast<int64_t>(std::time(nullptr));
+            const auto q = cat.QueryDrawer(model::kAppCatAll, L"", now_utc);
             AppDrawerLayoutInput in;
             in.card_w = 700;
             in.card_h = 560;
             in.active_category = std::string(model::kAppCatAll);
             const auto lo = ComputeAppDrawerLayout(cat, q, in);
-            const bool no_header_overlap =
-                !RectsOverlap(lo.search_rect, lo.sort_btn_rect) &&
-                !RectsOverlap(lo.sort_btn_rect, lo.view_btn_rect) &&
-                lo.search_rect.left >= 12.0f && lo.view_btn_rect.right <= 700.0f - 12.0f;
+
+            const bool header_ok =
+                !RectsOverlap(lo.search_rect, lo.more_btn_rect) &&
+                lo.search_rect.left >= 12.0f && lo.more_btn_rect.right <= 700.0f - 12.0f &&
+                lo.search_rect.bottom <= lo.header_h && lo.more_btn_rect.bottom <= lo.header_h &&
+                lo.side_rect.right <= lo.grid_viewport.left + 0.5f &&
+                std::abs((lo.side_rect.right - lo.side_rect.left) - 156.0f) < 1.0f;
+            check(header_ok, "700x560 layout: one search field + one more button in the header, ~156 DIP sidebar left of the content");
+
             bool items_in_bounds = !lo.items.empty();
-            for (const auto& b : lo.items) {
-                if (b.content_x < lo.grid_viewport.left - 0.5f ||
-                    b.content_x + b.w > lo.grid_viewport.right + 0.5f) {
+            bool no_item_overlap = true;
+            bool two_line_labels = true;
+            size_t frequent_boxes = 0, grid_boxes = 0;
+            for (size_t i = 0; i < lo.items.size(); ++i) {
+                const auto& b = lo.items[i];
+                if (b.content_x < lo.grid_viewport.left - 0.5f || b.content_x + b.w > lo.grid_viewport.right + 0.5f) {
                     items_in_bounds = false;
                 }
+                // Two 14.5 DIP lines must fit under the icon inside the cell.
+                if (b.label_h < 29.0f - 0.5f || b.label_top + b.label_h > b.h + 0.5f ||
+                    b.icon_top + b.icon_size > b.label_top + 0.5f) {
+                    two_line_labels = false;
+                }
+                if (b.kind == AppDrawerBoxKind::Frequent) ++frequent_boxes;
+                if (b.kind == AppDrawerBoxKind::Grid) ++grid_boxes;
+                for (size_t j = i + 1; j < lo.items.size(); ++j) {
+                    const auto& c = lo.items[j];
+                    const D2D1_RECT_F ra = D2D1::RectF(b.content_x, b.content_y, b.content_x + b.w, b.content_y + b.h);
+                    const D2D1_RECT_F rb = D2D1::RectF(c.content_x, c.content_y, c.content_x + c.w, c.content_y + c.h);
+                    if (RectsOverlap(ra, rb)) no_item_overlap = false;
+                }
             }
-            check(lo.grid_cols == 6 && no_header_overlap && items_in_bounds &&
-                      lo.show_rail && !lo.rail_slots.empty() &&
-                      lo.rail_rect.left > lo.grid_viewport.right,
-                  "700x560 layout computes 6 columns, non-overlapping header, and right-edge A-Z rail");
+            check(lo.grid_cols == 6 && items_in_bounds && no_item_overlap,
+                  "700x560 layout: 6-column grid, every cell inside the content area, no cell overlaps another");
+            check(two_line_labels,
+                  "Every cell reserves room for a two-line name below the icon (label 29+ DIP, inside the cell)");
 
-            // Pinned tab present iff PinnedCount() > 0
-            bool has_all_pill = false, has_pinned_pill = false, has_custom_pill = false;
-            for (const auto& p : lo.category_pills) {
-                if (p.id == model::kAppCatAll && p.active) has_all_pill = true;
-                if (p.id == model::kAppCatPinned) has_pinned_pill = true;
-                if (p.id == custom_ai) has_custom_pill = true;
+            bool has_frequent_sec = false, has_all_sec = false, frequent_before_all = false;
+            size_t frequent_sec_idx = 0, all_sec_idx = 0;
+            for (size_t i = 0; i < lo.sections.size(); ++i) {
+                if (lo.sections[i].id == "frequent") { has_frequent_sec = true; frequent_sec_idx = i; }
+                if (lo.sections[i].id == "all") { has_all_sec = true; all_sec_idx = i; }
             }
-            check(has_all_pill && has_pinned_pill && has_custom_pill,
-                  "Category pill strip includes active All tab, Pinned tab, built-in and custom categories");
+            frequent_before_all = has_frequent_sec && has_all_sec && frequent_sec_idx < all_sec_idx;
+            const size_t visible_total = q.total_visible;
+            check(frequent_before_all && frequent_boxes == q.frequent_indices.size() && frequent_boxes == 4 &&
+                      grid_boxes == visible_total && lo.sections[all_sec_idx].count_text.find(L"个") != std::wstring::npos &&
+                      lo.sections[frequent_sec_idx].title == L"常用",
+                  "Home view: 常用 row (4 pinned/used apps) precedes one continuous 全部应用 grid with an 'N 个' count");
 
-            // Narrow 500px wrap
+            bool frequent_icon_58 = true, grid_icon_52 = true;
+            for (const auto& b : lo.items) {
+                if (b.kind == AppDrawerBoxKind::Frequent && std::abs(b.icon_size - 58.0f) > 0.5f) frequent_icon_58 = false;
+                if (b.kind == AppDrawerBoxKind::Grid && std::abs(b.icon_size - 52.0f) > 0.5f) grid_icon_52 = false;
+            }
+            check(frequent_icon_58 && grid_icon_52 && !lo.best.present && !lo.empty_search,
+                  "常用 icons are 58 DIP, grid icons 52 DIP, and no best-match card without a query");
+
+            // Sidebar: 全部, built-in categories that have apps, custom categories, then "+ 新建分类"
+            bool side_ok = lo.side_rows.size() >= 4 && lo.side_rows.front().id == model::kAppCatAll &&
+                           lo.side_rows.front().active && lo.side_rows.back().is_add;
+            bool has_dev = false, has_custom = false, no_pinned_row = true;
+            for (const auto& r : lo.side_rows) {
+                if (r.id == model::kAppCatDev) has_dev = true;
+                if (r.id == custom_ai) has_custom = true;
+                if (r.id == model::kAppCatPinned) no_pinned_row = false;
+            }
+            check(side_ok && has_dev && has_custom && no_pinned_row && lo.side_separator_y > 0.0f,
+                  "Sidebar lists 全部, built-in and custom categories (no 已固定 tab) and ends with the + 新建分类 row");
+
+            // Footer link toggles hidden apps
+            check(lo.footer_hidden_chip_rect.right > lo.footer_hidden_chip_rect.left &&
+                      lo.footer_hidden_chip_rect.left >= lo.grid_viewport.left &&
+                      lo.footer_hidden_chip_rect.top >= lo.footer_rect.top - 0.5f &&
+                      lo.footer_hidden_chip_rect.bottom <= lo.footer_rect.bottom + 0.5f,
+                  "Footer exposes the 隐藏的应用 (N) link inside the slim footer when apps are hidden");
+
+            // Hit testing
+            const int hit_item = lo.items.empty() ? -1 :
+                lo.HitTestItem(lo.items[5].content_x + lo.items[5].w * 0.5f,
+                               lo.grid_viewport.top + lo.items[5].content_y + lo.items[5].h * 0.5f, 0.0f);
+            const auto& side1 = lo.side_rows[1].rect;
+            const int hit_side = lo.HitTestSideRow((side1.left + side1.right) * 0.5f, (side1.top + side1.bottom) * 0.5f);
+            check(hit_item == 5 && hit_side == 1 && lo.HitTestItem(2.0f, 2.0f, 0.0f) < 0,
+                  "Hit testing maps card points to the cell / sidebar row under them and nothing in the header");
+
+            // Search layout: best-match card + remaining results
+            const auto qs = cat.QueryDrawer(model::kAppCatAll, L"w", now_utc);
+            AppDrawerLayoutInput in_s = in;
+            in_s.search_query = L"w";
+            const auto los = ComputeAppDrawerLayout(cat, qs, in_s);
+            bool best_box_first = !los.items.empty() && los.items[0].kind == AppDrawerBoxKind::Best;
+            size_t others_boxes = 0;
+            bool has_others_sec = false;
+            for (const auto& b : los.items) if (b.kind == AppDrawerBoxKind::Grid) ++others_boxes;
+            for (const auto& s : los.sections) if (s.id == "others") has_others_sec = true;
+            const auto& bc = los.best;
+            const bool best_ok = bc.present && best_box_first && has_others_sec &&
+                                 others_boxes + 1 == qs.items.size() && bc.highlight_len > 0 &&
+                                 std::abs((bc.icon_rect.right - bc.icon_rect.left) - 64.0f) < 0.5f &&
+                                 !RectsOverlap(bc.admin_btn, bc.location_btn) &&
+                                 !RectsOverlap(bc.location_btn, bc.open_btn) &&
+                                 bc.admin_btn.left >= bc.rect.left && bc.open_btn.right <= bc.rect.right &&
+                                 !RectsOverlap(bc.icon_rect, bc.name_rect);
+            check(best_ok, "Search layout: 最佳匹配 card (64 DIP icon, highlighted name, 3 non-overlapping buttons) above 其他结果 grid");
+            const int btn_open = los.HitTestBestButton((bc.open_btn.left + bc.open_btn.right) * 0.5f,
+                                                       los.grid_viewport.top + (bc.open_btn.top + bc.open_btn.bottom) * 0.5f, 0.0f);
+            const int btn_admin = los.HitTestBestButton((bc.admin_btn.left + bc.admin_btn.right) * 0.5f,
+                                                        los.grid_viewport.top + (bc.admin_btn.top + bc.admin_btn.bottom) * 0.5f, 0.0f);
+            check(btn_open == 3 && btn_admin == 1, "Best-match card button hit testing returns admin=1 / open=3");
+
+            // Empty search
+            const auto qe = cat.QueryDrawer(model::kAppCatAll, L"zzzqq", now_utc);
+            AppDrawerLayoutInput in_e = in;
+            in_e.search_query = L"zzzqq";
+            const auto loe = ComputeAppDrawerLayout(cat, qe, in_e);
+            check(loe.empty_search && loe.items.empty() && !loe.best.present &&
+                      loe.empty_action_rect.right > loe.empty_action_rect.left,
+                  "Zero-hit search lays out the empty state (no cells, no best card, clear-search action)");
+
+            // Narrow card
             in.card_w = 500;
             in.card_h = 520;
             const auto narrow = ComputeAppDrawerLayout(cat, q, in);
-            const bool narrow_ok =
-                narrow.grid_cols == 4 &&
-                narrow.compact_header &&
-                !RectsOverlap(narrow.search_rect, narrow.sort_btn_rect) &&
-                !RectsOverlap(narrow.sort_btn_rect, narrow.view_btn_rect) &&
-                (narrow.search_rect.right - narrow.search_rect.left) >= 200.0f &&
-                narrow.grid_viewport.right < narrow.rail_rect.left;
-            check(narrow_ok, "500px narrow layout scales smoothly to 4 columns with compact header and zero overlap");
+            bool narrow_in_bounds = !narrow.items.empty();
+            bool narrow_labels = true;
+            for (const auto& b : narrow.items) {
+                if (b.content_x < narrow.grid_viewport.left - 0.5f || b.content_x + b.w > narrow.grid_viewport.right + 0.5f) {
+                    narrow_in_bounds = false;
+                }
+                if (b.label_h < 29.0f - 0.5f || b.label_top + b.label_h > b.h + 0.5f) narrow_labels = false;
+            }
+            check(narrow.compact && narrow.grid_cols >= 3 && narrow.grid_cols < 6 && narrow_in_bounds && narrow_labels &&
+                      !RectsOverlap(narrow.search_rect, narrow.more_btn_rect) &&
+                      (narrow.side_rect.right - narrow.side_rect.left) < (lo.side_rect.right - lo.side_rect.left) &&
+                      (narrow.search_rect.right - narrow.search_rect.left) >= 200.0f &&
+                      narrow.side_rect.right <= narrow.grid_viewport.left + 0.5f,
+                  "500x520 narrow layout: compact sidebar, 3-5 columns, search + more button clear, two-line labels intact");
+
+            // The + 新建分类 row stays visible (pinned under a separator) even when the category list must scroll.
+            const auto& add_r = narrow.side_rows.back();
+            check(narrow.side_max_scroll_y > 0.0f && add_r.is_add && add_r.rect.top >= narrow.side_separator_y &&
+                      add_r.rect.bottom <= narrow.side_rect.bottom &&
+                      narrow.HitTestSideRow((add_r.rect.left + add_r.rect.right) * 0.5f,
+                                            (add_r.rect.top + add_r.rect.bottom) * 0.5f) ==
+                          static_cast<int>(narrow.side_rows.size()) - 1,
+                      "Narrow sidebar scrolls its category list while + 新建分类 stays pinned and clickable");
+
+            in_s.card_w = 500;
+            in_s.card_h = 520;
+            const auto narrow_s = ComputeAppDrawerLayout(cat, qs, in_s);
+            const auto& nb = narrow_s.best;
+            check(nb.present && nb.rect.right <= narrow_s.grid_viewport.right + 0.5f &&
+                      nb.rect.left >= narrow_s.grid_viewport.left - 0.5f &&
+                      nb.admin_btn.left >= nb.rect.left - 0.5f && nb.open_btn.right <= nb.rect.right + 0.5f &&
+                      nb.admin_btn.bottom <= nb.rect.bottom + 0.5f && nb.open_btn.bottom <= nb.rect.bottom + 0.5f &&
+                      !RectsOverlap(nb.admin_btn, nb.location_btn) && !RectsOverlap(nb.location_btn, nb.open_btn) &&
+                      !RectsOverlap(nb.admin_btn, nb.open_btn) && !RectsOverlap(nb.name_rect, nb.open_btn) &&
+                      !RectsOverlap(nb.name_rect, nb.admin_btn),
+                  "500px narrow best-match card keeps all three buttons and the name inside the card without overlap");
         }
 
-        // 3. Interactive Controller Tests (category switch, A-Z jump & drag bubble, search, keyboard, inline editor)
+        // 3. Interactive Controller Tests (sidebar, 常用 -> grid keyboard nav, footer link, view modes, search, inline editor)
         {
             DesktopOverlayController ctrl;
             std::wstring launched_id;
@@ -344,6 +469,9 @@ struct DesktopAppDrawerUiTestPeer {
             cb.on_app_drawer_state_changed = [&](const model::AppDrawerState&) {
                 ++state_saves;
             };
+            cb.on_app_drawer_is_running = [](const model::AppDrawerRawItem& app) {
+                return app.display_name == L"微信";
+            };
             ctrl.Initialize(std::move(cb));
             ctrl.card_w_ = 700;
             ctrl.card_h_ = 560;
@@ -351,84 +479,195 @@ struct DesktopAppDrawerUiTestPeer {
             ctrl.SetAppDrawerState(cat.State());
             ctrl.SetAppDrawerApps(sample_apps, false);
 
-            // Switch to GroupedByAlpha & test A-Z rail click + drag bubble
-            ctrl.ExecuteAppDrawerMenuCommand(kAppCmdViewGroupedByAlpha, nullptr, {}, {});
-            check(ctrl.CurrentAppDrawerState().view_mode == model::AppDrawerViewMode::GroupedByAlpha &&
-                      ctrl.app_drawer_.layout.show_rail && ctrl.app_drawer_.layout.max_scroll_y > 0.0f,
-                  "Switching to GroupedByAlpha exposes scrollable sections and right-edge A-Z rail");
+            auto center_x = [](const D2D1_RECT_F& r) { return static_cast<int>(std::lround((r.left + r.right) * 0.5f)); };
+            auto center_y = [](const D2D1_RECT_F& r) { return static_cast<int>(std::lround((r.top + r.bottom) * 0.5f)); };
 
-            // Find 'W' slot in rail and press-drag on it
-            float wx = 0.0f, wy = 0.0f;
-            for (const auto& sl : ctrl.app_drawer_.layout.rail_slots) {
-                if (sl.key == L'W') {
-                    wx = (sl.rect.left + sl.rect.right) * 0.5f;
-                    wy = (sl.rect.top + sl.rect.bottom) * 0.5f;
-                    break;
-                }
+            // Home view
+            {
+                const auto& lo_h = ctrl.app_drawer_.layout;
+                size_t freq = 0;
+                for (const auto& b : lo_h.items) if (b.kind == AppDrawerBoxKind::Frequent) ++freq;
+                check(ctrl.app_drawer_.active_category == model::kAppCatAll && freq == 4 &&
+                          ctrl.app_drawer_.selected_box < 0 && !lo_h.side_rows.empty() && !lo_h.empty_search,
+                      "Opening the drawer shows the home view: 全部 selected, 常用 row populated, nothing selected yet");
             }
-            ctrl.HandleAppDrawerLeftDown(static_cast<int>(std::lround(wx)), static_cast<int>(std::lround(wy)));
+
+            // Keyboard: arrows start at the first 常用 icon, walk it, then Down drops into the grid, Up returns
+            ctrl.HandleAppDrawerKeyDown(VK_RIGHT, false);
+            const int sel0 = ctrl.app_drawer_.selected_box;
+            ctrl.HandleAppDrawerKeyDown(VK_RIGHT, false);
+            const int sel1 = ctrl.app_drawer_.selected_box;
+            check(sel0 == 0 && sel1 == 1 &&
+                      ctrl.app_drawer_.layout.items[0].kind == AppDrawerBoxKind::Frequent &&
+                      ctrl.app_drawer_.layout.items[1].kind == AppDrawerBoxKind::Frequent,
+                  "Keyboard Right walks the 常用 row from the first icon");
+            ctrl.HandleAppDrawerKeyDown(VK_DOWN, false);
+            const int sel_down = ctrl.app_drawer_.selected_box;
+            const bool down_in_grid = sel_down >= 0 &&
+                ctrl.app_drawer_.layout.items[static_cast<size_t>(sel_down)].kind == AppDrawerBoxKind::Grid &&
+                ctrl.app_drawer_.layout.items[static_cast<size_t>(sel_down)].row_in_section == 0;
+            ctrl.HandleAppDrawerKeyDown(VK_UP, false);
+            const int sel_up = ctrl.app_drawer_.selected_box;
+            check(down_in_grid && sel_up >= 0 &&
+                      ctrl.app_drawer_.layout.items[static_cast<size_t>(sel_up)].kind == AppDrawerBoxKind::Frequent,
+                  "Keyboard Down moves from the 常用 row into the first grid row and Up returns to 常用");
+            for (int i = 0; i < 8; ++i) ctrl.HandleAppDrawerKeyDown(VK_DOWN, false);
+            check(ctrl.app_drawer_.selected_box >= 0 &&
+                      ctrl.app_drawer_.layout.items[static_cast<size_t>(ctrl.app_drawer_.selected_box)].kind == AppDrawerBoxKind::Grid &&
+                      ctrl.app_drawer_.scroll_y > 0.0f,
+                  "Keyboard Down through the grid scrolls the selected cell into view");
+            ctrl.app_drawer_.scroll_y = 0.0f;
+            ctrl.app_drawer_.selected_box = -1;
             ctrl.RecomputeAppDrawerLayout();
-            const bool drag_jumped =
-                ctrl.app_drawer_.rail_dragging &&
-                ctrl.app_drawer_.layout.show_bubble &&
-                ctrl.app_drawer_.layout.bubble_key == L'W' &&
-                ctrl.app_drawer_.scroll_y > 0.0f &&
-                ctrl.app_drawer_.layout.bubble_rect.right <= ctrl.app_drawer_.layout.grid_viewport.right - 8.0f &&
-                std::abs((ctrl.app_drawer_.layout.bubble_rect.right - ctrl.app_drawer_.layout.bubble_rect.left) - 44.0f) < 0.5f;
-            check(drag_jumped, "A-Z rail press/drag scrolls to 'W' section and positions 44x44 floating letter bubble cleanly clear of scrollbar");
 
-            ctrl.HandleAppDrawerLeftUp();
-            ctrl.RecomputeAppDrawerLayout();
-            check(!ctrl.app_drawer_.rail_dragging && !ctrl.app_drawer_.layout.show_bubble,
-                  "Releasing A-Z rail drag hides floating letter bubble cleanly");
-
-            // GroupedByCat intentionally hides A-Z rail so grid reclaims full symmetric width
-            ctrl.ExecuteAppDrawerMenuCommand(kAppCmdViewGroupedByCat, nullptr, {}, {});
-            check(ctrl.CurrentAppDrawerState().view_mode == model::AppDrawerViewMode::GroupedByCat &&
-                      !ctrl.app_drawer_.layout.show_rail,
-                  "GroupedByCat hides A-Z rail and gives grid full symmetric width");
-
-            // Switch back to CategoryTabs & click category pill
-            ctrl.ExecuteAppDrawerMenuCommand(kAppCmdViewCategoryTabs, nullptr, {}, {});
-            int dev_pill_idx = -1;
-            for (size_t i = 0; i < ctrl.app_drawer_.layout.category_pills.size(); ++i) {
-                if (ctrl.app_drawer_.layout.category_pills[i].id == model::kAppCatDev) {
-                    dev_pill_idx = static_cast<int>(i);
-                    break;
-                }
+            // Sidebar category click
+            int dev_row = -1, all_row = -1, add_row = -1;
+            for (size_t i = 0; i < ctrl.app_drawer_.layout.side_rows.size(); ++i) {
+                const auto& r = ctrl.app_drawer_.layout.side_rows[i];
+                if (r.id == model::kAppCatDev) dev_row = static_cast<int>(i);
+                if (r.id == model::kAppCatAll) all_row = static_cast<int>(i);
+                if (r.is_add) add_row = static_cast<int>(i);
             }
             bool cat_switch_ok = false;
-            if (dev_pill_idx >= 0) {
-                const auto& pr = ctrl.app_drawer_.layout.category_pills[static_cast<size_t>(dev_pill_idx)].rect;
-                ctrl.HandleAppDrawerLeftDown(static_cast<int>(std::lround((pr.left + pr.right) * 0.5f)),
-                                             static_cast<int>(std::lround((pr.top + pr.bottom) * 0.5f)));
-                cat_switch_ok = (ctrl.app_drawer_.active_category == model::kAppCatDev &&
-                                 !ctrl.app_drawer_.query.items.empty());
+            if (dev_row >= 0) {
+                const auto pr = ctrl.app_drawer_.layout.side_rows[static_cast<size_t>(dev_row)].rect;
+                ctrl.HandleAppDrawerLeftDown(center_x(pr), center_y(pr));
+                bool only_dev = !ctrl.app_drawer_.query.items.empty();
+                for (const auto& it : ctrl.app_drawer_.query.items) {
+                    if (it.category_id != model::kAppCatDev) only_dev = false;
+                }
+                bool no_frequent = true;
+                for (const auto& b : ctrl.app_drawer_.layout.items) if (b.kind == AppDrawerBoxKind::Frequent) no_frequent = false;
+                const bool header_ok = !ctrl.app_drawer_.layout.sections.empty() &&
+                                       ctrl.app_drawer_.layout.sections[0].id.rfind("cat:", 0) == 0 &&
+                                       !ctrl.app_drawer_.layout.sections[0].hint.empty();
+                cat_switch_ok = ctrl.app_drawer_.active_category == model::kAppCatDev && only_dev && no_frequent && header_ok;
             }
-            check(cat_switch_ok, "Clicking a category pill switches active category and filters displayed apps");
+            check(cat_switch_ok, "Clicking a sidebar category filters to it: category header + 按使用习惯排序, no 常用 row");
+            bool all_back_ok = false;
+            if (all_row >= 0) {
+                const auto pr = ctrl.app_drawer_.layout.side_rows[static_cast<size_t>(all_row)].rect;
+                ctrl.HandleAppDrawerLeftDown(center_x(pr), center_y(pr));
+                all_back_ok = ctrl.app_drawer_.active_category == model::kAppCatAll &&
+                              ctrl.app_drawer_.layout.side_rows[static_cast<size_t>(all_row)].active;
+            }
+            check(all_back_ok, "Clicking 全部 returns to the home view and marks its sidebar row active");
 
-            // Search with Chinese Pinyin initials ("wx" -> 微信 across all categories!)
+            // Footer "隐藏的应用 (N)" link
+            {
+                const size_t before = ctrl.app_drawer_.query.total_visible;
+                const auto chip = ctrl.app_drawer_.layout.footer_hidden_chip_rect;
+                const bool had_chip = chip.right > chip.left;
+                if (had_chip) ctrl.HandleAppDrawerLeftDown(center_x(chip), center_y(chip));
+                const bool shown = ctrl.CurrentAppDrawerState().show_hidden && ctrl.app_drawer_.query.total_visible == before + 1;
+                const auto chip2 = ctrl.app_drawer_.layout.footer_hidden_chip_rect;
+                if (chip2.right > chip2.left) ctrl.HandleAppDrawerLeftDown(center_x(chip2), center_y(chip2));
+                const bool restored = !ctrl.CurrentAppDrawerState().show_hidden && ctrl.app_drawer_.query.total_visible == before;
+                check(had_chip && shown && restored,
+                      "Footer 隐藏的应用 (N) link toggles show-hidden (+1 visible app) and toggles back");
+            }
+
+            // View modes: no A-Z rail any more; grouped modes still produce sections
+            ctrl.ExecuteAppDrawerMenuCommand(kAppCmdViewGroupedByAlpha, nullptr, {}, {});
+            bool alpha_ok = ctrl.CurrentAppDrawerState().view_mode == model::AppDrawerViewMode::GroupedByAlpha &&
+                            ctrl.app_drawer_.layout.sections.size() > 3 && ctrl.app_drawer_.layout.max_scroll_y > 0.0f;
+            for (const auto& s : ctrl.app_drawer_.layout.sections) {
+                // Pinned apps keep their own leading section; everything else is one section per letter.
+                if (s.id.rfind("alpha:", 0) != 0 && s.id != "pinned") alpha_ok = false;
+            }
+            check(alpha_ok, "Group-by-letter view mode still yields scrollable alpha sections (without a rail or bubble)");
+            if (dev_row >= 0) {
+                const auto pr = ctrl.app_drawer_.layout.side_rows[static_cast<size_t>(dev_row)].rect;
+                ctrl.HandleAppDrawerLeftDown(center_x(pr), center_y(pr));
+            }
+            check(ctrl.CurrentAppDrawerState().view_mode == model::AppDrawerViewMode::CategoryTabs &&
+                      ctrl.app_drawer_.active_category == model::kAppCatDev,
+                  "Clicking a sidebar category while grouped by letter switches back to the category view");
+
+            ctrl.ExecuteAppDrawerMenuCommand(kAppCmdViewGroupedByCat, nullptr, {}, {});
+            bool grouped_cat_ok = ctrl.CurrentAppDrawerState().view_mode == model::AppDrawerViewMode::GroupedByCat &&
+                                  ctrl.app_drawer_.layout.sections.size() >= 3;
+            {
+                int target_row = -1;
+                float target_y = -1.0f;
+                for (size_t i = 0; i < ctrl.app_drawer_.layout.side_rows.size(); ++i) {
+                    const auto& r = ctrl.app_drawer_.layout.side_rows[i];
+                    if (r.is_add || r.id == model::kAppCatAll) continue;
+                    const float sy = ctrl.app_drawer_.layout.SectionContentY("cat:" + r.id);
+                    if (sy > target_y) {
+                        target_y = sy;
+                        target_row = static_cast<int>(i);
+                    }
+                }
+                if (target_row >= 0) {
+                    const auto pr = ctrl.app_drawer_.layout.side_rows[static_cast<size_t>(target_row)].rect;
+                    ctrl.HandleAppDrawerLeftDown(center_x(pr), center_y(pr));
+                    const float expect = std::clamp(target_y - 6.0f, 0.0f, ctrl.app_drawer_.layout.max_scroll_y);
+                    grouped_cat_ok = grouped_cat_ok && target_y > 0.0f && std::abs(ctrl.app_drawer_.scroll_y - expect) < 1.0f;
+                } else {
+                    grouped_cat_ok = false;
+                }
+            }
+            check(grouped_cat_ok, "Group-by-category view: clicking a sidebar category scrolls to that category's section");
+
+            // Back to the category view and the home category
+            ctrl.ExecuteAppDrawerMenuCommand(kAppCmdViewCategoryTabs, nullptr, {}, {});
+            if (all_row >= 0) {
+                const auto pr = ctrl.app_drawer_.layout.side_rows[static_cast<size_t>(all_row)].rect;
+                ctrl.HandleAppDrawerLeftDown(center_x(pr), center_y(pr));
+            }
+
+            // Search with Chinese Pinyin initials ("wx" -> 微信), best match first, running state from the host callback
             ctrl.SyncAppDrawerEditChanged(L"wx");
             bool found_wechat = false;
             for (const auto& it : ctrl.app_drawer_.query.items) {
                 if (it.raw.display_name == L"微信") found_wechat = true;
             }
-            check(found_wechat && ctrl.app_drawer_.selected_item_idx == 0 &&
-                      !ctrl.app_drawer_.layout.show_rail &&
-                      ctrl.app_drawer_.layout.search_clear_rect.right > ctrl.app_drawer_.layout.search_clear_rect.left,
-                  "Search 'wx' matches WeChat cross-category, hides A-Z rail, selects first result, and shows clear 'x' button");
+            const auto& lo_w = ctrl.app_drawer_.layout;
+            const bool best_is_wechat = lo_w.best.present && !lo_w.items.empty() &&
+                lo_w.items[0].kind == AppDrawerBoxKind::Best &&
+                ctrl.app_drawer_.query.items[lo_w.items[0].item_idx].raw.display_name == L"微信";
+            check(found_wechat && best_is_wechat && ctrl.app_drawer_.selected_box == 0 && ctrl.app_drawer_.best_running &&
+                      lo_w.search_clear_rect.right > lo_w.search_clear_rect.left,
+                  "Search 'wx' puts WeChat in the best-match card (running via host callback), selects it, and shows the clear button");
 
-            // Esc clears non-empty search first (keeping drawer open!)
+            // Best-match "以管理员身份运行" button launches elevated and closes the drawer; re-open for the rest
+            {
+                const auto ab = ctrl.app_drawer_.layout.best.admin_btn;
+                ctrl.HandleAppDrawerLeftDown(center_x(ab), static_cast<int>(std::lround(ctrl.app_drawer_.layout.grid_viewport.top + (ab.top + ab.bottom) * 0.5f - ctrl.app_drawer_.scroll_y)));
+                check(launched_id == model::NormalizeAppId(L"Tencent.WeChat") && launched_admin && ctrl.active_kind_ == OverlayKind::None,
+                      "Best-match 以管理员身份运行 button launches the app elevated and closes the drawer");
+                launched_id.clear();
+                launched_admin = false;
+                ctrl.active_kind_ = OverlayKind::DockAppDrawer;
+                ctrl.SyncAppDrawerEditChanged(L"wx");
+            }
+
+            // Esc clears non-empty search first (keeping drawer open!), a second Esc closes
             ctrl.HandleAppDrawerKeyDown(VK_ESCAPE, false);
-            check(ctrl.app_drawer_.search_query.empty() && ctrl.active_kind_ == OverlayKind::DockAppDrawer,
+            check(ctrl.app_drawer_.search_query.empty() && ctrl.active_kind_ == OverlayKind::DockAppDrawer &&
+                      !ctrl.app_drawer_.layout.best.present,
                   "Pressing Escape with active search clears search without closing drawer");
+            ctrl.HandleAppDrawerKeyDown(VK_ESCAPE, false);
+            check(ctrl.active_kind_ == OverlayKind::None, "A second Escape (empty search) closes the drawer");
+            ctrl.active_kind_ = OverlayKind::DockAppDrawer;
 
-            // Keyboard arrow navigation & Enter launch
-            ctrl.HandleAppDrawerKeyDown(VK_RIGHT, false);
-            const int sel0 = ctrl.app_drawer_.selected_item_idx;
-            ctrl.HandleAppDrawerKeyDown(VK_RIGHT, false);
-            const int sel1 = ctrl.app_drawer_.selected_item_idx;
-            check(sel0 == 0 && sel1 == 1, "Keyboard navigation advances grid selection ring cleanly");
+            // Sidebar "+ 新建分类" row toggles the inline editor
+            {
+                bool add_ok = false;
+                if (add_row >= 0) {
+                    const auto pr = ctrl.app_drawer_.layout.side_rows[static_cast<size_t>(add_row)].rect;
+                    ctrl.HandleAppDrawerLeftDown(center_x(pr), center_y(pr));
+                    const bool opened = ctrl.app_drawer_.inline_mode == AppDrawerInlineMode::CreateCategory &&
+                                        ctrl.app_drawer_.layout.inline_editor_open &&
+                                        ctrl.app_drawer_.layout.grid_viewport.top >= ctrl.app_drawer_.layout.inline_bar_rect.bottom - 0.5f &&
+                                        ctrl.app_drawer_.layout.inline_ok_rect.right > ctrl.app_drawer_.layout.inline_ok_rect.left;
+                    ctrl.CancelAppDrawerInlineCategoryEdit();
+                    add_ok = opened && ctrl.app_drawer_.inline_mode == AppDrawerInlineMode::None &&
+                             !ctrl.app_drawer_.layout.inline_editor_open;
+                }
+                check(add_ok, "Sidebar + 新建分类 opens the inline editor bar under the header and Cancel closes it");
+            }
 
             // Inline category creation & move-to-new-category workflow
             const auto first_item = ctrl.app_drawer_.query.items[0];
@@ -436,7 +675,7 @@ struct DesktopAppDrawerUiTestPeer {
             const bool inline_opened =
                 ctrl.app_drawer_.inline_mode == AppDrawerInlineMode::CreateCategory &&
                 ctrl.app_drawer_.layout.inline_editor_open &&
-                ctrl.app_drawer_.layout.divider_y > 130.0f;
+                ctrl.app_drawer_.layout.inline_edit_rect.right > ctrl.app_drawer_.layout.inline_edit_rect.left;
             if (ctrl.popup_edit_hwnd_ && IsWindow(ctrl.popup_edit_hwnd_)) {
                 SetWindowTextW(ctrl.popup_edit_hwnd_, L"设计创作组");
             }
@@ -459,14 +698,21 @@ struct DesktopAppDrawerUiTestPeer {
             ctrl.SyncAppDrawerEditChanged(L"核心开发组");
             ctrl.CommitAppDrawerInlineCategoryEdit();
             const auto renamed = ctrl.app_drawer_.catalog.FindCategory(new_cat_id);
-            check(renamed.has_value() && renamed->name == L"核心开发组",
-                  "Inline category rename updates custom category label in place");
+            bool renamed_in_side = false;
+            for (const auto& r : ctrl.app_drawer_.layout.side_rows) {
+                if (r.id == new_cat_id && r.label == L"核心开发组") renamed_in_side = true;
+            }
+            check(renamed.has_value() && renamed->name == L"核心开发组" && renamed_in_side,
+                  "Inline category rename updates the custom category label in place (catalog and sidebar)");
 
-            // Enter launches selected app and closes drawer
-            ctrl.app_drawer_.selected_item_idx = 0;
+            // Enter opens the best match
+            launched_id.clear();
+            launched_admin = false;
+            ctrl.active_kind_ = OverlayKind::DockAppDrawer;
+            ctrl.SyncAppDrawerEditChanged(L"wx");
             ctrl.HandleAppDrawerKeyDown(VK_RETURN, false);
-            check(!launched_id.empty() && !launched_admin && ctrl.active_kind_ == OverlayKind::None,
-                  "Pressing Enter launches selected app, records usage, and closes drawer");
+            check(launched_id == model::NormalizeAppId(L"Tencent.WeChat") && !launched_admin && ctrl.active_kind_ == OverlayKind::None,
+                  "Pressing Enter on a search opens the best match, records usage, and closes the drawer");
 
             ctrl.Shutdown();
         }
@@ -580,6 +826,50 @@ struct DesktopAppDrawerUiTestPeer {
             }
             check(has_apps_open && has_apps_refresh && has_apps_remove,
                   "Dock special:apps icon right-click menu exposes Open Drawer, Refresh Apps, and Remove from Dock");
+
+            // 4f. 台前调度 has its own submenu: seats and the strip's length as radios, nothing of it left in the Dock's.
+            {
+                pulse::desktop::model::BeautifySettings st{};
+                st.stage_manager = true;
+                st.stage_seats = 2;
+                st.stage_strip_apps = 20;
+                DesktopOverlayController stage_ctrl;
+                stage_ctrl.menu_spec_.target_kind = ContextMenuTargetKind::DockBar;
+                stage_ctrl.BuildMenuRows(st);
+                using RowPtr = decltype(stage_ctrl.menu_rows_)::const_pointer;
+                RowPtr stage_sub = nullptr;
+                RowPtr dock_sub = nullptr;
+                for (const auto& r : stage_ctrl.menu_rows_) {
+                    if (r.command_id == "sub:stage-settings") stage_sub = &r;
+                    if (r.command_id == "sub:dock-settings") dock_sub = &r;
+                }
+                int seat_rows = 0, app_rows = 0;
+                bool seats_checked = false, apps_checked = false, other_checked = false, dock_has_stage = false;
+                if (stage_sub)
+                    for (const auto& r : stage_sub->submenu_rows) {
+                        if (r.command_id.starts_with("stage-seats:")) {
+                            ++seat_rows;
+                            if (r.checked) (r.command_id == "stage-seats:2" ? seats_checked : other_checked) = true;
+                        }
+                        if (r.command_id.starts_with("stage-apps:")) {
+                            ++app_rows;
+                            if (r.checked) (r.command_id == "stage-apps:20" ? apps_checked : other_checked) = true;
+                        }
+                    }
+                if (dock_sub)
+                    for (const auto& r : dock_sub->submenu_rows)
+                        if (r.command_id.starts_with("stage")) dock_has_stage = true;
+                check(stage_sub && dock_sub && seat_rows == 4 && app_rows == 3 && seats_checked && apps_checked && !other_checked && !dock_has_stage,
+                      "Dock menu: 台前调度 submenu with 4 seat and 3 strip-length radios, the current ones checked");
+                st.stage_manager = false;
+                DesktopOverlayController off_ctrl;
+                off_ctrl.menu_spec_.target_kind = ContextMenuTargetKind::DockBar;
+                off_ctrl.BuildMenuRows(st);
+                size_t off_rows = 99;
+                for (const auto& r : off_ctrl.menu_rows_)
+                    if (r.command_id == "sub:stage-settings") off_rows = r.submenu_rows.size();
+                check(off_rows == 1, "Dock menu: with 台前调度 off its submenu is just the switch");
+            }
         }
 
         // 5. High-DPI (150% DPI) Visual Snapshots (--dump-dir <dir>)
@@ -602,26 +892,26 @@ struct DesktopAppDrawerUiTestPeer {
 
             const model::AppDrawerState base_state = cat.State();
 
-            // 1. drawer_light_acrylic_tabs.png
+            // 1. drawer_light_home.png
             {
                 AppDrawerSnapshotOptions o;
                 o.width = 700; o.height = 560; o.scale = 1.5f;
                 o.dark = false; o.material = model::CardMaterial::Acrylic;
                 o.accent_argb = 0xFF0067C0u;
-                o.hovered_item_idx = 5;
-                save_case(L"drawer_light_acrylic_tabs.png", o, base_state,
-                          "Snapshot 1: drawer_light_acrylic_tabs.png (Light Acrylic, Category Tabs, 150% DPI)");
+                o.hovered_box = 7;
+                save_case(L"drawer_light_home.png", o, base_state,
+                          "Snapshot 1: drawer_light_home.png (Light, 全部 with 常用 row + continuous grid, 150% DPI)");
             }
-            // 2. drawer_dark_acrylic_tabs.png
+            // 2. drawer_dark_home.png
             {
                 AppDrawerSnapshotOptions o;
                 o.width = 700; o.height = 560; o.scale = 1.5f;
                 o.dark = true; o.material = model::CardMaterial::Acrylic;
                 o.accent_argb = 0xFF4CC2FFu;
-                o.selected_item_idx = 1;
-                o.hovered_item_idx = 6;
-                save_case(L"drawer_dark_acrylic_tabs.png", o, base_state,
-                          "Snapshot 2: drawer_dark_acrylic_tabs.png (Dark Acrylic, Category Tabs, 150% DPI)");
+                o.selected_box = 1;
+                o.hovered_box = 8;
+                save_case(L"drawer_dark_home.png", o, base_state,
+                          "Snapshot 2: drawer_dark_home.png (Dark, keyboard selection + hover, 150% DPI)");
             }
             // 3. drawer_dark_liquidglass.png
             {
@@ -629,37 +919,54 @@ struct DesktopAppDrawerUiTestPeer {
                 o.width = 700; o.height = 560; o.scale = 1.5f;
                 o.dark = true; o.material = model::CardMaterial::LiquidGlass;
                 o.accent_argb = 0xFF4CC2FFu;
-                o.hovered_item_idx = 0;
+                o.hovered_box = 0;
                 save_case(L"drawer_dark_liquidglass.png", o, base_state,
                           "Snapshot 3: drawer_dark_liquidglass.png (Dark Liquid Glass refraction over vivid Bloom, 150% DPI)");
             }
-            // 4. drawer_light_grouped_cat.png
+            // 4. drawer_light_category.png
             {
-                model::AppDrawerState st = base_state;
-                st.view_mode = model::AppDrawerViewMode::GroupedByCat;
                 AppDrawerSnapshotOptions o;
                 o.width = 700; o.height = 560; o.scale = 1.5f;
                 o.dark = false; o.material = model::CardMaterial::Acrylic;
                 o.accent_argb = 0xFF0067C0u;
-                o.hovered_item_idx = 2;
-                save_case(L"drawer_light_grouped_cat.png", o, st,
-                          "Snapshot 4: drawer_light_grouped_cat.png (Light Grouped by Category view, 150% DPI)");
+                o.active_category = std::string(model::kAppCatDev);
+                o.hovered_box = 1;
+                save_case(L"drawer_light_category.png", o, base_state,
+                          "Snapshot 4: drawer_light_category.png (Light category view: header + 按使用习惯排序, 150% DPI)");
             }
-            // 5. drawer_dark_grouped_alpha_bubble.png
+            // 5. drawer_light_search_best.png
             {
-                model::AppDrawerState st = base_state;
-                st.view_mode = model::AppDrawerViewMode::GroupedByAlpha;
-                st.sort_mode = model::AppDrawerSortMode::NameAsc;
+                AppDrawerSnapshotOptions o;
+                o.width = 700; o.height = 560; o.scale = 1.5f;
+                o.dark = false; o.material = model::CardMaterial::Acrylic;
+                o.accent_argb = 0xFF0067C0u;
+                o.search_query = L"vs";
+                o.selected_box = 0;
+                o.best_running = true;
+                save_case(L"drawer_light_search_best.png", o, base_state,
+                          "Snapshot 5: drawer_light_search_best.png (Light search: 最佳匹配 card + 其他结果, 150% DPI)");
+            }
+            // 6. drawer_dark_search_empty.png
+            {
                 AppDrawerSnapshotOptions o;
                 o.width = 700; o.height = 560; o.scale = 1.5f;
                 o.dark = true; o.material = model::CardMaterial::Acrylic;
                 o.accent_argb = 0xFF4CC2FFu;
-                o.active_rail_bubble_key = L'W';
-                o.scroll_y = 0.0f; // auto-jumps directly to 'W' section!
-                save_case(L"drawer_dark_grouped_alpha_bubble.png", o, st,
-                          "Snapshot 5: drawer_dark_grouped_alpha_bubble.png (Dark Grouped by Alpha + active A-Z bubble, 150% DPI)");
+                o.search_query = L"zzqx";
+                save_case(L"drawer_dark_search_empty.png", o, base_state,
+                          "Snapshot 6: drawer_dark_search_empty.png (Dark empty search state + pinyin suggestion, 150% DPI)");
             }
-            // 6. drawer_light_inline_cat_edit.png
+            // 7. drawer_narrow_home.png
+            {
+                AppDrawerSnapshotOptions o;
+                o.width = 500; o.height = 520; o.scale = 1.5f;
+                o.dark = true; o.material = model::CardMaterial::Acrylic;
+                o.accent_argb = 0xFF4CC2FFu;
+                o.hovered_box = 2;
+                save_case(L"drawer_narrow_home.png", o, base_state,
+                          "Snapshot 7: drawer_narrow_home.png (Narrow 500px compact sidebar, two-line names, 150% DPI)");
+            }
+            // 8. drawer_light_inline_cat_edit.png
             {
                 AppDrawerSnapshotOptions o;
                 o.width = 700; o.height = 560; o.scale = 1.5f;
@@ -669,32 +976,24 @@ struct DesktopAppDrawerUiTestPeer {
                 o.inline_mode = AppDrawerInlineMode::CreateCategory;
                 o.inline_text = L"前端开发";
                 save_case(L"drawer_light_inline_cat_edit.png", o, base_state,
-                          "Snapshot 6: drawer_light_inline_cat_edit.png (Light Inline New Category bar open, 150% DPI)");
+                          "Snapshot 8: drawer_light_inline_cat_edit.png (Light inline New Category bar open, 150% DPI)");
             }
-            // 7. drawer_light_search_filtered.png
-            {
-                AppDrawerSnapshotOptions o;
-                o.width = 700; o.height = 560; o.scale = 1.5f;
-                o.dark = false; o.material = model::CardMaterial::Acrylic;
-                o.accent_argb = 0xFF0067C0u;
-                o.search_query = L"w";
-                o.selected_item_idx = 0;
-                save_case(L"drawer_light_search_filtered.png", o, base_state,
-                          "Snapshot 7: drawer_light_search_filtered.png (Light Search active with Pinyin match + clear button, 150% DPI)");
-            }
-            // 8. drawer_narrow_wrap.png
+            // 9. drawer_narrow_search_best.png
             {
                 AppDrawerSnapshotOptions o;
                 o.width = 500; o.height = 520; o.scale = 1.5f;
-                o.dark = true; o.material = model::CardMaterial::Acrylic;
-                o.accent_argb = 0xFF4CC2FFu;
-                o.hovered_item_idx = 2;
-                save_case(L"drawer_narrow_wrap.png", o, base_state,
-                          "Snapshot 8: drawer_narrow_wrap.png (Narrow 500px 4-column layout, zero clipping, 150% DPI)");
+                o.dark = false; o.material = model::CardMaterial::Acrylic;
+                o.accent_argb = 0xFF0067C0u;
+                o.search_query = L"w";
+                o.selected_box = 0;
+                o.best_running = true;
+                save_case(L"drawer_narrow_search_best.png", o, base_state,
+                          "Snapshot 9: drawer_narrow_search_best.png (Narrow best-match card with wrapped buttons, 150% DPI)");
             }
 
             snap_ctrl.Shutdown();
         }
+
 
         std::printf("AppDrawer UI Test: %d cases, %d failures\n", total, failed);
         return failed ? 1 : 0;

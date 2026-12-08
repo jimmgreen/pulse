@@ -1,7 +1,7 @@
-// dock_app_drawer.cpp - Flagship Android-style Dock Applications Drawer inside DesktopOverlayController:
-// responsive 4-6 column grid, horizontal scrollable category pills, inline category create/rename bar,
-// right-edge A-Z quick-jump rail with press-and-drag floating letter bubble, async icon upload budget
-// (<= 12/frame, LRU 256), full keyboard navigation, and 3 native Fluent right-click context menus.
+// dock_app_drawer.cpp - Dock Applications Drawer inside DesktopOverlayController: one search header with a
+// "more" menu, a left category sidebar, a "frequent" row + continuous name-ordered grid (or a best-match
+// card while searching), a slim footer, inline category create/rename bar, async icon upload budget
+// (<= 12/frame, LRU 256), full keyboard navigation, and native Fluent right-click context menus.
 #include "host/overlays/dock_app_drawer.h"
 #include "host/overlays/desktop_overlays.h"
 #include "host/render/wallpaper_backdrop.h"
@@ -24,17 +24,20 @@ using Microsoft::WRL::ComPtr;
 constexpr UINT kMsgAppDrawerIconsReady = WM_APP + 74;
 
 constexpr float kPadX = 16.0f;
-constexpr float kHeaderH = 56.0f;
-constexpr float kCatBarH = 38.0f;
+constexpr float kHeaderH = 68.0f;
 constexpr float kInlineBarH = 42.0f;
-constexpr float kFooterH = 28.0f;
-constexpr float kRailW = 22.0f;
-constexpr float kRailGap = 8.0f;
-constexpr float kGridGapX = 6.0f;
-constexpr float kGridGapY = 6.0f;
-constexpr float kCellH = 94.0f;
+constexpr float kFooterH = 36.0f;
+constexpr float kSideW = 156.0f;
+constexpr float kSideWCompact = 132.0f;
+constexpr float kSideRowH = 34.0f;
+constexpr float kSideRowGap = 2.0f;
 constexpr float kSectionHeaderH = 28.0f;
-constexpr float kSectionGapY = 8.0f;
+constexpr float kGridCellH = 106.0f;
+constexpr float kFrequentCellH = 112.0f;
+constexpr float kGridIcon = 52.0f;
+constexpr float kFrequentIcon = 58.0f;
+constexpr float kBestIcon = 64.0f;
+constexpr float kNewInstallSeconds = 7.0f * 86400.0f;
 
 int64_t NowUtcSeconds() noexcept {
     const auto now = std::chrono::system_clock::now().time_since_epoch();
@@ -189,7 +192,7 @@ void DrawFallbackSquircleIcon(ID2D1DeviceContext* dc, const D2D1_RECT_F& icon_rc
     const float inset = 1.0f;
     const D2D1_RECT_F rc = D2D1::RectF(icon_rc.left + inset, icon_rc.top + inset,
                                        icon_rc.right - inset, icon_rc.bottom - inset);
-    const float rad = 11.0f;
+    const float rad = std::max(6.0f, (rc.right - rc.left) * 0.23f);
     const auto [top_col, bot_col] = FallbackBadgeGradient(item);
 
     D2D1_GRADIENT_STOP stops[2] = {
@@ -259,6 +262,7 @@ bool SaveWicBitmapToPng(IWICImagingFactory* wic, IWICBitmapSource* source, UINT 
 }
 
 } // namespace
+
 
 // ---------------------------------------------------------------------------
 // Pure Testable Native Fluent Context Menu Builders
@@ -562,397 +566,362 @@ void AnchorDockAppDrawer(const RECT& work_area, const RECT& anchor_screen_rc,
     out_y = std::clamp(out_y, wa_t, std::max(wa_t, wa_b - h));
 }
 
+
+namespace {
+
+bool HasSearchText(std::wstring_view s) noexcept {
+    for (wchar_t c : s) {
+        if (!std::iswspace(c)) return true;
+    }
+    return false;
+}
+
+std::wstring LowerCopy(std::wstring_view s) {
+    std::wstring out(s);
+    for (auto& c : out) c = static_cast<wchar_t>(std::towlower(c));
+    return out;
+}
+
+std::wstring FirstSearchToken(std::wstring_view q) {
+    size_t i = 0;
+    while (i < q.size() && std::iswspace(q[i])) ++i;
+    size_t j = i;
+    while (j < q.size() && !std::iswspace(q[j])) ++j;
+    return std::wstring(q.substr(i, j - i));
+}
+
+// Matched part of the display name for the best-match card: a literal hit of the first search token, or
+// the run of Hanzi whose Pinyin initials matched.
+void ComputeBestHighlight(const model::AppDrawerItem& item, std::wstring_view query, int& begin, int& len) {
+    begin = 0;
+    len = 0;
+    const std::wstring tok = LowerCopy(FirstSearchToken(query));
+    if (tok.empty()) return;
+    const std::wstring name = LowerCopy(item.raw.display_name);
+    if (const size_t p = name.find(tok); p != std::wstring::npos) {
+        begin = static_cast<int>(p);
+        len = static_cast<int>(tok.size());
+        return;
+    }
+    std::vector<size_t> pos;
+    for (size_t i = 0; i < item.raw.display_name.size(); ++i) {
+        const wchar_t c = item.raw.display_name[i];
+        if (model::ComputePinyinInitial(c) == 0) continue;
+        if (c < 0x2E80) return;
+        pos.push_back(i);
+    }
+    if (pos.empty() || pos.size() != item.pinyin_initials.size()) return;
+    const size_t p = item.pinyin_initials.find(tok);
+    if (p == std::wstring::npos || p + tok.size() > pos.size()) return;
+    begin = static_cast<int>(pos[p]);
+    len = static_cast<int>(pos[p + tok.size() - 1] + 1) - begin;
+}
+
+} // namespace
+
 int AppDrawerLayout::HitTestItem(float card_x, float card_y, float scroll_y) const noexcept {
     if (!PtInRectF(grid_viewport, card_x, card_y)) return -1;
     const float cy = (card_y - grid_viewport.top) + scroll_y;
-    for (const auto& box : items) {
+    for (size_t i = 0; i < items.size(); ++i) {
+        const auto& box = items[i];
         if (card_x >= box.content_x && card_x < box.content_x + box.w &&
             cy >= box.content_y && cy < box.content_y + box.h) {
-            return static_cast<int>(box.item_idx);
-        }
-    }
-    return -1;
-}
-
-int AppDrawerLayout::HitTestCategoryPill(float card_x, float card_y) const noexcept {
-    if (!PtInRectF(cat_pills_clip_rect, card_x, card_y)) return -1;
-    for (size_t i = 0; i < category_pills.size(); ++i) {
-        if (PtInRectF(category_pills[i].rect, card_x, card_y)) {
             return static_cast<int>(i);
         }
     }
     return -1;
 }
 
-wchar_t AppDrawerLayout::HitTestRailKey(float card_x, float card_y, bool clamp_y) const noexcept {
-    if (!show_rail || rail_slots.empty()) return 0;
-    if (!clamp_y && !PtInRectF(rail_rect, card_x, card_y)) return 0;
-    const float y = std::clamp(card_y, rail_rect.top, rail_rect.bottom - 0.1f);
-    for (const auto& sl : rail_slots) {
-        if (y >= sl.rect.top && y < sl.rect.bottom) return sl.key;
+int AppDrawerLayout::HitTestSideRow(float card_x, float card_y) const noexcept {
+    if (!PtInRectF(side_rect, card_x, card_y)) return -1;
+    for (size_t i = 0; i < side_rows.size(); ++i) {
+        // Scrolled category rows are clipped above the pinned "+ 新建分类" row.
+        if (!side_rows[i].is_add && card_y >= side_separator_y) continue;
+        if (PtInRectF(side_rows[i].rect, card_x, card_y)) return static_cast<int>(i);
     }
-    return rail_slots.back().key;
+    return -1;
 }
 
-bool AppDrawerLayout::ResolveRailJumpScrollY(wchar_t key, const model::AppDrawerQueryResult& query,
-                                             float& out_scroll_y, wchar_t& out_resolved_key) const noexcept {
-    if (key == 0 || query.items.empty()) return false;
-
-    auto find_exact = [&](wchar_t target) -> std::optional<float> {
-        for (const auto& sec : sections) {
-            if (sec.alpha_key == target) {
-                return std::clamp(sec.content_y, 0.0f, max_scroll_y);
-            }
-        }
-        // Fallback for non-alpha sections: first item matching alpha_bucket (or pinned for ★)
-        for (const auto& box : items) {
-            if (box.item_idx >= query.items.size()) continue;
-            const auto& it = query.items[box.item_idx];
-            if ((target == model::kAppAlphaPinned && it.pinned) ||
-                (target != model::kAppAlphaPinned && it.alpha_bucket == target)) {
-                return std::clamp(std::max(0.0f, box.content_y - 4.0f), 0.0f, max_scroll_y);
-            }
-        }
-        return std::nullopt;
+int AppDrawerLayout::HitTestBestButton(float card_x, float card_y, float scroll_y) const noexcept {
+    if (!best.present || !PtInRectF(grid_viewport, card_x, card_y)) return 0;
+    const float cy = (card_y - grid_viewport.top) + scroll_y;
+    auto hit = [&](const D2D1_RECT_F& r) {
+        return card_x >= r.left && card_x < r.right && cy >= r.top && cy < r.bottom;
     };
-
-    if (auto exact = find_exact(key)) {
-        out_scroll_y = *exact;
-        out_resolved_key = key;
-        return true;
-    }
-
-    // Nearest enabled slot in the rail so scrubbing smoothly tracks through sparse letters.
-    int target_idx = -1;
-    for (size_t i = 0; i < rail_slots.size(); ++i) {
-        if (rail_slots[i].key == key) {
-            target_idx = static_cast<int>(i);
-            break;
-        }
-    }
-    if (target_idx < 0) return false;
-    int best_dist = 999;
-    wchar_t best_key = 0;
-    for (size_t i = 0; i < rail_slots.size(); ++i) {
-        if (!rail_slots[i].enabled) continue;
-        const int d = std::abs(static_cast<int>(i) - target_idx);
-        if (d < best_dist) {
-            best_dist = d;
-            best_key = rail_slots[i].key;
-        }
-    }
-    if (best_key != 0) {
-        if (auto nearest = find_exact(best_key)) {
-            out_scroll_y = *nearest;
-            out_resolved_key = best_key;
-            return true;
-        }
-    }
-    return false;
+    if (hit(best.admin_btn)) return 1;
+    if (hit(best.location_btn)) return 2;
+    if (hit(best.open_btn)) return 3;
+    return 0;
 }
 
-wchar_t AppDrawerLayout::ActiveAlphaKeyAtScroll(float scroll_y,
-                                                const model::AppDrawerQueryResult& query) const noexcept {
-    if (!show_rail || query.items.empty()) return 0;
-    const float probe_y = scroll_y + 10.0f;
-    wchar_t last_sec_key = 0;
-    for (const auto& sec : sections) {
-        if (sec.alpha_key != 0) {
-            if (sec.content_y <= probe_y) {
-                last_sec_key = sec.alpha_key;
-            } else {
-                break;
-            }
-        }
+float AppDrawerLayout::SectionContentY(std::string_view section_id) const noexcept {
+    for (const auto& sb : sections) {
+        if (sb.id == section_id) return sb.content_y;
     }
-    if (last_sec_key != 0) return last_sec_key;
-    for (const auto& box : items) {
-        if (box.content_y + box.h >= probe_y && box.item_idx < query.items.size()) {
-            const auto& it = query.items[box.item_idx];
-            return it.pinned ? model::kAppAlphaPinned : it.alpha_bucket;
-        }
-    }
-    return 0;
+    return -1.0f;
 }
 
 AppDrawerLayout ComputeAppDrawerLayout(const model::AppDrawerCatalog& catalog,
                                        const model::AppDrawerQueryResult& query,
-                                       const AppDrawerLayoutInput& input,
+                                       const AppDrawerLayoutInput& in,
                                        IDWriteFactory* dwrite,
-                                       IDWriteTextFormat* pill_fmt) {
+                                       IDWriteTextFormat* small_fmt) {
     AppDrawerLayout lo;
-    lo.card_w = std::max(440, input.card_w);
-    lo.card_h = std::max(340, input.card_h);
+    lo.card_w = std::max(in.card_w, 320);
+    lo.card_h = std::max(in.card_h, 280);
     const float w = static_cast<float>(lo.card_w);
     const float h = static_cast<float>(lo.card_h);
+    lo.compact = w < 560.0f;
     const auto& state = catalog.State();
+    const bool tabs = state.view_mode == model::AppDrawerViewMode::CategoryTabs;
+    const bool searching = HasSearchText(in.search_query);
 
-    // 1. Header controls (y = 11..45, height 34 DIP, pill radius 17 DIP)
-    const float ctrl_top = 11.0f;
-    const float ctrl_bot = 45.0f;
-    lo.compact_header = (lo.card_w < 540);
+    // Header: search field + "more" button
+    lo.header_h = kHeaderH;
+    lo.more_btn_rect = D2D1::RectF(w - kPadX - 40.0f, 14.0f, w - kPadX, 54.0f);
+    lo.search_rect = D2D1::RectF(kPadX, 14.0f, lo.more_btn_rect.left - 10.0f, 54.0f);
+    lo.search_esc_rect = D2D1::RectF(lo.search_rect.right - 10.0f - 32.0f, 24.0f, lo.search_rect.right - 10.0f, 44.0f);
+    lo.search_clear_rect = D2D1::RectF(lo.search_esc_rect.left - 6.0f - 22.0f, 25.0f,
+                                       lo.search_esc_rect.left - 6.0f, 47.0f);
+    lo.search_edit_rect = D2D1::RectF(lo.search_rect.left + 38.0f, 21.0f, lo.search_clear_rect.left - 6.0f, 47.0f);
 
-    const float view_w = lo.compact_header ? 46.0f : 78.0f;
-    const std::wstring sort_lbl(model::AppDrawerSortModeLabel(state.sort_mode));
-    const float sort_text_w = MeasureLabelWidth(sort_lbl, 12.0f, dwrite, pill_fmt);
-    const float sort_max_w = lo.compact_header ? 118.0f : 142.0f;
-    const float sort_w = std::clamp(std::ceil(sort_text_w) + 52.0f, 96.0f, sort_max_w);
-
-    lo.view_btn_rect = D2D1::RectF(w - kPadX - view_w, ctrl_top, w - kPadX, ctrl_bot);
-    lo.sort_btn_rect = D2D1::RectF(lo.view_btn_rect.left - 8.0f - sort_w, ctrl_top,
-                                   lo.view_btn_rect.left - 8.0f, ctrl_bot);
-    lo.search_rect = D2D1::RectF(kPadX, ctrl_top, std::max(kPadX + 140.0f, lo.sort_btn_rect.left - 8.0f), ctrl_bot);
-
-    const bool has_query = !input.search_query.empty();
-    if (has_query) {
-        const float cx = lo.search_rect.right - 17.0f;
-        const float cy = (ctrl_top + ctrl_bot) * 0.5f;
-        lo.search_clear_rect = D2D1::RectF(cx - 11.0f, cy - 11.0f, cx + 11.0f, cy + 11.0f);
-    }
-    lo.search_edit_rect = D2D1::RectF(
-        lo.search_rect.left + 34.0f, ctrl_top + 4.0f,
-        lo.search_rect.right - (has_query ? 32.0f : 12.0f), ctrl_bot - 4.0f);
-
-    // 2. Category Pill Strip / Grouped Mode Summary Bar (y = 56..94)
-    const float pill_top = 60.0f;
-    const float pill_bot = 88.0f;
-    if (state.view_mode == model::AppDrawerViewMode::CategoryTabs) {
-        const float add_w = 30.0f;
-        lo.cat_add_btn_rect = D2D1::RectF(w - kPadX - add_w, pill_top, w - kPadX, pill_bot);
-        lo.cat_bar_rect = D2D1::RectF(kPadX, kHeaderH, lo.cat_add_btn_rect.left - 8.0f, kHeaderH + kCatBarH);
-
-        struct PillSpec {
-            std::string id;
-            std::wstring label;
-            wchar_t glyph;
-            size_t count;
-            bool custom;
-        };
-        std::vector<PillSpec> specs;
-        specs.push_back({std::string(model::kAppCatAll), L"全部", L'\xE71D',
-                         catalog.CategoryCount(model::kAppCatAll, state.show_hidden), false});
-        if (catalog.PinnedCount() > 0) {
-            specs.push_back({std::string(model::kAppCatPinned), L"已固定", L'\xE735',
-                             catalog.PinnedCount(), false});
-        }
-        const auto cats = catalog.Categories(/*include_empty_builtin=*/false);
-        for (const auto& c : cats) {
-            specs.push_back({c.id, c.name, c.glyph,
-                             catalog.CategoryCount(c.id, state.show_hidden), !c.builtin});
-        }
-
-        // Compute total strip width first to know whether scroll arrows are needed.
-        float total_w = 0.0f;
-        std::vector<float> pill_widths;
-        pill_widths.reserve(specs.size());
-        for (size_t i = 0; i < specs.size(); ++i) {
-            const float lbl_w = MeasureLabelWidth(specs[i].label, 12.0f, dwrite, pill_fmt);
-            const std::wstring cnt_s = specs[i].count > 0 ? std::to_wstring(specs[i].count) : std::wstring{};
-            const float cnt_w = cnt_s.empty() ? 0.0f : (MeasureLabelWidth(cnt_s, 10.0f, dwrite, nullptr) + 12.0f);
-            const float pw = std::round(10.0f + 16.0f + 5.0f + lbl_w + (cnt_w > 0.0f ? (5.0f + cnt_w) : 0.0f) + 10.0f);
-            pill_widths.push_back(pw);
-            total_w += pw + (i + 1 < specs.size() ? 6.0f : 0.0f);
-        }
-        lo.cat_content_w = total_w;
-        const float full_strip_w = std::max(1.0f, lo.cat_bar_rect.right - lo.cat_bar_rect.left);
-        const bool overflows = (total_w > full_strip_w + 1.0f);
-
-        // Reserve dedicated non-overlapping scroll chevron slots outside the clipped pill viewport when overflowing.
-        const float arrow_w = 24.0f;
-        const float arrow_gap = 4.0f;
-        float clip_l = lo.cat_bar_rect.left;
-        float clip_r = lo.cat_bar_rect.right;
-        if (overflows) {
-            const float provisional_max = std::max(0.0f, total_w - std::max(1.0f, full_strip_w - (arrow_w + arrow_gap)));
-            const bool need_left = (input.cat_scroll_x > 1.0f);
-            const bool need_right = (input.cat_scroll_x < provisional_max - 1.0f);
-            if (need_left) {
-                lo.cat_can_scroll_left = true;
-                lo.cat_left_arrow_rect = D2D1::RectF(lo.cat_bar_rect.left, pill_top, lo.cat_bar_rect.left + arrow_w, pill_bot);
-                clip_l = lo.cat_left_arrow_rect.right + arrow_gap;
-            }
-            if (need_right) {
-                lo.cat_can_scroll_right = true;
-                lo.cat_right_arrow_rect = D2D1::RectF(lo.cat_bar_rect.right - arrow_w, pill_top, lo.cat_bar_rect.right, pill_bot);
-                clip_r = lo.cat_right_arrow_rect.left - arrow_gap;
-            }
-        }
-        lo.cat_pills_clip_rect = D2D1::RectF(clip_l, kHeaderH, std::max(clip_l + 40.0f, clip_r), kHeaderH + kCatBarH);
-        const float visible_strip_w = std::max(1.0f, lo.cat_pills_clip_rect.right - lo.cat_pills_clip_rect.left);
-        lo.cat_max_scroll_x = std::max(0.0f, total_w - visible_strip_w);
-        const float scroll_x = std::clamp(input.cat_scroll_x, 0.0f, lo.cat_max_scroll_x);
-
-        const bool search_active = !input.search_query.empty();
-        float x = lo.cat_pills_clip_rect.left - scroll_x;
-        lo.category_pills.reserve(specs.size());
-        for (size_t i = 0; i < specs.size(); ++i) {
-            AppDrawerCategoryPillBox pb;
-            pb.id = specs[i].id;
-            pb.label = specs[i].label;
-            pb.glyph = specs[i].glyph;
-            pb.count = specs[i].count;
-            pb.custom = specs[i].custom;
-            pb.active = !search_active && (pb.id == input.active_category);
-            pb.rect = D2D1::RectF(x, pill_top, x + pill_widths[i], pill_bot);
-            lo.category_pills.push_back(std::move(pb));
-            x += pill_widths[i] + 6.0f;
-        }
-    } else {
-        const float add_w = 88.0f;
-        lo.cat_add_btn_rect = D2D1::RectF(w - kPadX - add_w, pill_top + 1.0f, w - kPadX, pill_bot - 1.0f);
-        lo.cat_bar_rect = D2D1::RectF(kPadX, kHeaderH, lo.cat_add_btn_rect.left - 8.0f, kHeaderH + kCatBarH);
-        lo.cat_pills_clip_rect = lo.cat_bar_rect;
-    }
-
-    // 3. Optional Inline Category Editor Bar (y = 94..138 when open)
-    lo.inline_editor_open = input.inline_editor_open;
-    float body_top = kHeaderH + kCatBarH;
+    lo.body_top = kHeaderH;
+    lo.inline_editor_open = in.inline_editor_open;
     if (lo.inline_editor_open) {
-        lo.inline_bar_rect = D2D1::RectF(kPadX, body_top + 4.0f, w - kPadX, body_top + kInlineBarH - 2.0f);
-        const float btn_h = 26.0f;
-        const float btn_y0 = std::round((lo.inline_bar_rect.top + lo.inline_bar_rect.bottom - btn_h) * 0.5f);
-        const float btn_y1 = btn_y0 + btn_h;
-        lo.inline_cancel_rect = D2D1::RectF(lo.inline_bar_rect.right - 6.0f - 54.0f, btn_y0,
-                                            lo.inline_bar_rect.right - 6.0f, btn_y1);
-        lo.inline_ok_rect = D2D1::RectF(lo.inline_cancel_rect.left - 6.0f - 54.0f, btn_y0,
-                                        lo.inline_cancel_rect.left - 6.0f, btn_y1);
-        lo.inline_edit_rect = D2D1::RectF(lo.inline_bar_rect.left + 88.0f, btn_y0,
-                                          std::max(lo.inline_bar_rect.left + 160.0f, lo.inline_ok_rect.left - 8.0f),
-                                          btn_y1);
-        body_top += kInlineBarH + 4.0f;
+        lo.inline_bar_rect = D2D1::RectF(kPadX, kHeaderH + 4.0f, w - kPadX, kHeaderH + 4.0f + kInlineBarH);
+        const auto& bar = lo.inline_bar_rect;
+        lo.inline_cancel_rect = D2D1::RectF(bar.right - 8.0f - 52.0f, bar.top + 7.0f, bar.right - 8.0f, bar.bottom - 7.0f);
+        lo.inline_ok_rect = D2D1::RectF(lo.inline_cancel_rect.left - 6.0f - 52.0f, bar.top + 7.0f,
+                                        lo.inline_cancel_rect.left - 6.0f, bar.bottom - 7.0f);
+        lo.inline_edit_rect = D2D1::RectF(bar.left + 92.0f, bar.top + 6.0f, lo.inline_ok_rect.left - 8.0f, bar.bottom - 6.0f);
+        lo.body_top = bar.bottom + 4.0f;
+    }
+    lo.footer_rect = D2D1::RectF(0.0f, h - kFooterH, w, h);
+
+    // Left category sidebar
+    lo.side_w = lo.compact ? kSideWCompact : kSideW;
+    lo.side_rect = D2D1::RectF(0.0f, lo.body_top, lo.side_w, lo.footer_rect.top);
+    const std::string eff_cat = (in.active_category.empty() || in.active_category == model::kAppCatPinned)
+                                    ? std::string(model::kAppCatAll)
+                                    : in.active_category;
+    const std::string highlighted = tabs ? eff_cat : std::string(model::kAppCatAll);
+    {
+        const auto cats = catalog.Categories(false);
+        const float row_pitch = kSideRowH + kSideRowGap;
+        const float rows_n = static_cast<float>(cats.size() + 1);
+        // "+ 新建分类" stays pinned at the bottom of the sidebar; only the category list above it scrolls.
+        const float add_bottom = lo.side_rect.bottom - 8.0f;
+        const float add_top = add_bottom - kSideRowH;
+        lo.side_separator_y = add_top - 6.0f;
+        lo.side_content_h = 8.0f + rows_n * row_pitch + 4.0f;
+        const float side_vh = std::max(1.0f, lo.side_separator_y - lo.side_rect.top);
+        lo.side_max_scroll_y = std::max(0.0f, lo.side_content_h - side_vh);
+        const float sscroll = std::clamp(in.side_scroll_y, 0.0f, lo.side_max_scroll_y);
+
+        float y = lo.body_top + 8.0f - sscroll;
+        auto push_row = [&](std::string id, std::wstring label, wchar_t glyph, bool custom, bool is_add) {
+            AppDrawerSideRow row;
+            row.active = !is_add && id == highlighted;
+            row.id = std::move(id);
+            row.label = std::move(label);
+            row.glyph = glyph;
+            row.custom = custom;
+            row.is_add = is_add;
+            row.rect = D2D1::RectF(10.0f, y, lo.side_w - 8.0f, y + kSideRowH);
+            lo.side_rows.push_back(std::move(row));
+            y += row_pitch;
+        };
+        push_row(std::string(model::kAppCatAll), L"全部", L'\xE71D', false, false);
+        for (const auto& c : cats) {
+            push_row(c.id, c.name, c.glyph, !c.builtin, false);
+        }
+        y = add_top;
+        push_row({}, L"新建分类", L'\xE710', false, true);
     }
 
-    lo.divider_y = body_top;
-    const float footer_top = h - kFooterH;
-    lo.footer_rect = D2D1::RectF(kPadX, footer_top, w - kPadX, h);
+    // Scrolling content area & footer link
+    const float ax0 = lo.side_w + 14.0f;
+    const float ax1 = w - 18.0f;
+    const float aw = std::max(120.0f, ax1 - ax0);
+    const int cols = std::clamp(static_cast<int>(std::floor(aw / 80.0f)), 3, 6);
+    lo.grid_cols = cols;
+    lo.content_left = ax0;
+    lo.content_right = ax1;
+    lo.cell_w = aw / static_cast<float>(cols);
+    lo.cell_h = kGridCellH;
+    lo.grid_viewport = D2D1::RectF(lo.side_w + 1.0f, lo.body_top, w, lo.footer_rect.top);
 
-    // 4. Right-edge Android A-Z Quick-Jump Index Rail (strictly honors query.active_alpha_keys)
-    std::unordered_set<wchar_t> enabled_keys;
-    for (wchar_t k : query.active_alpha_keys) {
-        enabled_keys.insert(k);
-    }
-    const bool has_pinned_bucket = enabled_keys.contains(model::kAppAlphaPinned);
-    lo.show_rail = !query.items.empty() && !enabled_keys.empty();
-    if (lo.show_rail) {
-        lo.rail_rect = D2D1::RectF(w - 8.0f - kRailW, body_top + 8.0f, w - 8.0f, footer_top - 8.0f);
-        std::vector<wchar_t> rail_chars;
-        rail_chars.reserve(28);
-        if (has_pinned_bucket) rail_chars.push_back(model::kAppAlphaPinned);
-        for (wchar_t ch = L'A'; ch <= L'Z'; ++ch) rail_chars.push_back(ch);
-        rail_chars.push_back(L'#');
-
-        const float rail_h = std::max(1.0f, lo.rail_rect.bottom - lo.rail_rect.top);
-        const float slot_h = rail_h / static_cast<float>(rail_chars.size());
-        lo.rail_slots.reserve(rail_chars.size());
-        for (size_t i = 0; i < rail_chars.size(); ++i) {
-            AppDrawerRailSlot sl;
-            sl.key = rail_chars[i];
-            sl.enabled = enabled_keys.contains(sl.key);
-            sl.rect = D2D1::RectF(lo.rail_rect.left, lo.rail_rect.top + slot_h * static_cast<float>(i),
-                                  lo.rail_rect.right, lo.rail_rect.top + slot_h * static_cast<float>(i + 1));
-            lo.rail_slots.push_back(sl);
-        }
+    const size_t hidden_n = catalog.HiddenCount();
+    if (hidden_n > 0) {
+        const std::wstring link = L"隐藏的应用 (" + std::to_wstring(hidden_n) + L")";
+        const float tw = MeasureLabelWidth(link, 12.0f, dwrite, small_fmt);
+        lo.footer_hidden_chip_rect = D2D1::RectF(w - kPadX - tw - 16.0f, lo.footer_rect.top + 6.0f,
+                                                 w - kPadX, lo.footer_rect.bottom - 6.0f);
     }
 
-    // 5. Responsive App Grid Viewport & Content Layout
-    const float grid_left = kPadX;
-    const float grid_right = lo.show_rail ? (lo.rail_rect.left - kRailGap) : (w - kPadX);
-    lo.grid_viewport = D2D1::RectF(grid_left, body_top + 4.0f, std::max(grid_left + 200.0f, grid_right), footer_top - 4.0f);
-
-    const float avail_grid_w = std::max(200.0f, (lo.grid_viewport.right - lo.grid_viewport.left) - 6.0f);
-    lo.grid_cols = std::clamp(static_cast<int>(std::floor((avail_grid_w + kGridGapX) / 102.0f)), 4, 6);
-    lo.cell_w = std::floor((avail_grid_w - kGridGapX * static_cast<float>(lo.grid_cols - 1)) /
-                           static_cast<float>(lo.grid_cols));
-    lo.cell_h = kCellH;
-
-    float cy = 4.0f;
-    const bool multi_section = query.sections.size() > 1;
-    lo.sections.reserve(query.sections.size());
-    lo.items.reserve(query.items.size());
-    for (size_t si = 0; si < query.sections.size(); ++si) {
-        const auto& sec = query.sections[si];
-        const bool show_hdr = multi_section || (sec.id != "all" && !sec.title.empty());
-
-        AppDrawerSectionBox sb;
-        sb.section_idx = si;
-        sb.id = sec.id;
-        sb.title = sec.title;
-        sb.alpha_key = sec.alpha_key;
-        sb.glyph = SectionGlyphFor(catalog, sec);
-        sb.count = sec.item_indices.size();
-        sb.content_y = cy;
-        sb.height = show_hdr ? kSectionHeaderH : 0.0f;
-        sb.visible_header = show_hdr;
-        lo.sections.push_back(std::move(sb));
-
-        if (show_hdr) {
-            cy += kSectionHeaderH + 4.0f;
-        }
-
-        const size_t n = sec.item_indices.size();
-        const int rows = static_cast<int>((n + static_cast<size_t>(lo.grid_cols) - 1u) /
-                                          static_cast<size_t>(lo.grid_cols));
-        for (size_t k = 0; k < n; ++k) {
-            const int r = static_cast<int>(k) / lo.grid_cols;
-            const int c = static_cast<int>(k) % lo.grid_cols;
-            AppDrawerItemBox ib;
-            ib.item_idx = sec.item_indices[k];
-            ib.section_idx = si;
-            ib.row_in_section = r;
-            ib.col = c;
-            ib.content_x = lo.grid_viewport.left + static_cast<float>(c) * (lo.cell_w + kGridGapX);
-            ib.content_y = cy + static_cast<float>(r) * (lo.cell_h + kGridGapY);
-            ib.w = lo.cell_w;
-            ib.h = lo.cell_h;
-            lo.items.push_back(ib);
-        }
-        if (rows > 0) {
-            cy += static_cast<float>(rows) * lo.cell_h + static_cast<float>(rows - 1) * kGridGapY;
-        }
-        if (si + 1 < query.sections.size()) {
-            cy += kSectionGapY;
-        }
-    }
-    cy += 8.0f;
-
-    lo.content_h = cy;
     const float vp_h = std::max(1.0f, lo.grid_viewport.bottom - lo.grid_viewport.top);
-    lo.max_scroll_y = std::max(0.0f, lo.content_h - vp_h);
+    if (query.items.empty()) {
+        lo.empty_search = searching;
+        const float cx = (lo.grid_viewport.left + lo.grid_viewport.right) * 0.5f;
+        const float cy = (lo.grid_viewport.top + lo.grid_viewport.bottom) * 0.5f;
+        if (searching) {
+            lo.empty_action_rect = D2D1::RectF(cx - 46.0f, cy + 48.0f, cx + 46.0f, cy + 76.0f);
+        }
+        lo.content_h = 0.0f;
+        lo.max_scroll_y = 0.0f;
+        return lo;
+    }
 
-    // 6. Active rail highlight & floating 44x44 DIP letter bubble
-    if (lo.show_rail) {
-        const wchar_t active_k = input.active_bubble_key != 0
-                                     ? input.active_bubble_key
-                                     : (input.hovered_rail_key != 0
-                                            ? input.hovered_rail_key
-                                            : lo.ActiveAlphaKeyAtScroll(std::clamp(input.scroll_y, 0.0f, lo.max_scroll_y), query));
-        float slot_cy = (lo.rail_rect.top + lo.rail_rect.bottom) * 0.5f;
-        for (auto& sl : lo.rail_slots) {
-            sl.active = (sl.key == active_k);
-            if (sl.key == input.active_bubble_key) {
-                slot_cy = (sl.rect.top + sl.rect.bottom) * 0.5f;
+    float y = 6.0f;
+    auto add_section = [&](std::string id, std::wstring title, std::wstring count_text, std::wstring hint,
+                           wchar_t glyph) -> size_t {
+        AppDrawerSectionBox sb;
+        sb.id = std::move(id);
+        sb.title = std::move(title);
+        sb.count_text = std::move(count_text);
+        sb.hint = std::move(hint);
+        sb.glyph = glyph;
+        sb.content_y = y;
+        sb.height = kSectionHeaderH;
+        lo.sections.push_back(std::move(sb));
+        y += kSectionHeaderH + 4.0f;
+        return lo.sections.size() - 1;
+    };
+    auto add_grid = [&](size_t sec_idx, const std::vector<size_t>& idxs, size_t first) {
+        int n = 0;
+        for (size_t k = first; k < idxs.size(); ++k, ++n) {
+            AppDrawerItemBox box;
+            box.item_idx = idxs[k];
+            box.section_idx = sec_idx;
+            box.kind = AppDrawerBoxKind::Grid;
+            box.row_in_section = n / cols;
+            box.col = n % cols;
+            box.content_x = ax0 + static_cast<float>(box.col) * lo.cell_w;
+            box.content_y = y + static_cast<float>(box.row_in_section) * kGridCellH;
+            box.w = lo.cell_w;
+            box.h = kGridCellH;
+            box.icon_size = kGridIcon;
+            box.icon_top = 10.0f;
+            box.label_top = 68.0f;
+            box.label_h = 30.0f;
+            lo.items.push_back(box);
+        }
+        const int rows = (n + cols - 1) / cols;
+        y += static_cast<float>(rows) * kGridCellH;
+    };
+    auto count_text = [](size_t n) { return std::to_wstring(n) + L" 个"; };
+
+    const bool best_mode = searching && query.sections.size() == 1 && !query.sections[0].item_indices.empty();
+    if (best_mode) {
+        const auto& idxs = query.sections[0].item_indices;
+        add_section("best", L"最佳匹配", {}, {}, 0);
+
+        AppDrawerBestCard& bc = lo.best;
+        bc.present = true;
+        bc.show_enter_hint = !lo.compact;
+        const float bx0 = ax0;
+        const float bx1 = ax1;
+        const float text_left = bx0 + 16.0f + kBestIcon + 14.0f;
+        const float by = y;
+        bc.icon_rect = D2D1::RectF(bx0 + 16.0f, by + 16.0f, bx0 + 16.0f + kBestIcon, by + 16.0f + kBestIcon);
+        bc.name_rect = D2D1::RectF(text_left, by + 18.0f, bx1 - 16.0f, by + 42.0f);
+        bc.sub_rect = D2D1::RectF(text_left, by + 44.0f, bx1 - 16.0f, by + 62.0f);
+
+        constexpr float kBtnH = 30.0f;
+        constexpr float kBtnGap = 8.0f;
+        float admin_w = MeasureLabelWidth(L"以管理员身份运行", 12.0f, dwrite, small_fmt) + 28.0f;
+        float loc_w = MeasureLabelWidth(L"打开文件位置", 12.0f, dwrite, small_fmt) + 28.0f;
+        float open_w = MeasureLabelWidth(L"打开", 12.0f, dwrite, small_fmt) + 28.0f + (bc.show_enter_hint ? 46.0f : 0.0f);
+        const float total_w = admin_w + loc_w + open_w + 2.0f * kBtnGap;
+        float btn_left = text_left;
+        float btn_top = by + 70.0f;
+        float card_h = 116.0f;
+        if (total_w > (bx1 - 16.0f) - text_left) {
+            btn_left = bx0 + 16.0f;
+            btn_top = bc.icon_rect.bottom + 12.0f;
+            card_h = (btn_top - by) + kBtnH + 16.0f;
+            const float avail = (bx1 - 16.0f) - btn_left;
+            if (total_w > avail) {
+                const float f = std::max(0.5f, (avail - 2.0f * kBtnGap) / (total_w - 2.0f * kBtnGap));
+                admin_w *= f;
+                loc_w *= f;
+                open_w *= f;
             }
         }
-        if (input.active_bubble_key != 0) {
-            lo.show_bubble = true;
-            lo.bubble_key = input.active_bubble_key;
-            const float by_center = (input.bubble_anchor_y >= 0.0f) ? input.bubble_anchor_y : slot_cy;
-            const float bsize = 44.0f;
-            const float btop = std::clamp(by_center - bsize * 0.5f,
-                                          lo.grid_viewport.top + 6.0f,
-                                          std::max(lo.grid_viewport.top + 6.0f, lo.grid_viewport.bottom - 6.0f - bsize));
-            const float bright = lo.rail_rect.left - 22.0f;
-            lo.bubble_rect = D2D1::RectF(bright - bsize, btop, bright, btop + bsize);
+        bc.admin_btn = D2D1::RectF(btn_left, btn_top, btn_left + admin_w, btn_top + kBtnH);
+        bc.location_btn = D2D1::RectF(bc.admin_btn.right + kBtnGap, btn_top, bc.admin_btn.right + kBtnGap + loc_w, btn_top + kBtnH);
+        bc.open_btn = D2D1::RectF(bc.location_btn.right + kBtnGap, btn_top, bc.location_btn.right + kBtnGap + open_w, btn_top + kBtnH);
+        bc.rect = D2D1::RectF(bx0, by, bx1, by + card_h);
+        if (idxs[0] < query.items.size()) {
+            ComputeBestHighlight(query.items[idxs[0]], in.search_query, bc.highlight_begin, bc.highlight_len);
+        }
+
+        AppDrawerItemBox box;
+        box.item_idx = idxs[0];
+        box.section_idx = lo.sections.size() - 1;
+        box.kind = AppDrawerBoxKind::Best;
+        box.content_x = bx0;
+        box.content_y = by;
+        box.w = bx1 - bx0;
+        box.h = card_h;
+        box.icon_size = kBestIcon;
+        lo.items.push_back(box);
+        y = by + card_h + 14.0f;
+
+        if (idxs.size() > 1) {
+            const size_t sec = add_section("others", L"其他结果", count_text(idxs.size() - 1), {}, 0);
+            add_grid(sec, idxs, 1);
+        }
+    } else if (tabs && !searching) {
+        const auto& sec0 = query.sections.empty() ? model::AppDrawerSection{} : query.sections[0];
+        const bool is_all = (sec0.id == "all");
+        if (is_all && !query.frequent_indices.empty()) {
+            const size_t fsec = add_section("frequent", L"常用", {}, L"固定的在前，其余按使用习惯", 0);
+            const size_t n = std::min<size_t>(query.frequent_indices.size(), static_cast<size_t>(cols));
+            for (size_t k = 0; k < n; ++k) {
+                AppDrawerItemBox box;
+                box.item_idx = query.frequent_indices[k];
+                box.section_idx = fsec;
+                box.kind = AppDrawerBoxKind::Frequent;
+                box.row_in_section = 0;
+                box.col = static_cast<int>(k);
+                box.content_x = ax0 + static_cast<float>(k) * lo.cell_w;
+                box.content_y = y;
+                box.w = lo.cell_w;
+                box.h = kFrequentCellH;
+                box.icon_size = kFrequentIcon;
+                box.icon_top = 10.0f;
+                box.label_top = 74.0f;
+                box.label_h = 30.0f;
+                lo.items.push_back(box);
+            }
+            y += kFrequentCellH + 12.0f;
+        }
+        std::wstring hint;
+        if (state.sort_mode != model::AppDrawerSortMode::Smart) {
+            hint = std::wstring(model::AppDrawerSortModeLabel(state.sort_mode));
+        } else if (!is_all) {
+            hint = L"按使用习惯排序";
+        }
+        wchar_t glyph = 0;
+        if (!is_all) {
+            if (auto cat = catalog.FindCategory(eff_cat)) glyph = cat->glyph;
+        }
+        const size_t sec = add_section(sec0.id.empty() ? "all" : sec0.id, sec0.title.empty() ? L"全部应用" : sec0.title,
+                                       count_text(sec0.item_indices.size()), hint, glyph);
+        add_grid(sec, sec0.item_indices, 0);
+    } else {
+        for (const auto& qs : query.sections) {
+            if (qs.item_indices.empty()) continue;
+            if (!lo.sections.empty()) y += 8.0f;
+            const size_t sec = add_section(qs.id, qs.title, count_text(qs.item_indices.size()), {},
+                                           SectionGlyphFor(catalog, qs));
+            add_grid(sec, qs.item_indices, 0);
         }
     }
 
-    // 7. Empty-state quick clear button (when search returns 0 hits)
-    if (query.items.empty() && has_query) {
-        const float cx = (lo.grid_viewport.left + lo.grid_viewport.right) * 0.5f;
-        const float cy_mid = (lo.grid_viewport.top + lo.grid_viewport.bottom) * 0.5f;
-        lo.empty_action_rect = D2D1::RectF(cx - 52.0f, cy_mid + 34.0f, cx + 52.0f, cy_mid + 64.0f);
-    }
-
+    lo.content_h = y + 12.0f;
+    lo.max_scroll_y = std::max(0.0f, lo.content_h - vp_h);
     return lo;
 }
 
@@ -996,6 +965,7 @@ bool DesktopOverlayController::WasAppDrawerRecentlyDismissed(uint64_t within_ms)
     return now >= app_drawer_.last_dismiss_ms && (now - app_drawer_.last_dismiss_ms) <= within_ms;
 }
 
+
 void DesktopOverlayController::EnsureAppDrawerTextFormats() {
     if (!dwrite_ || app_drawer_.fmt_app_label) return;
 
@@ -1034,22 +1004,33 @@ void DesktopOverlayController::EnsureAppDrawerTextFormats() {
         }
     };
 
+    // App labels wrap to two lines; the line cap and the ellipsis are applied by the drawer itself.
     mk(body_family, 11.5f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER,
-       DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true, true, app_drawer_.fmt_app_label);
+       DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true, false, app_drawer_.fmt_app_label);
     if (app_drawer_.fmt_app_label) {
-        app_drawer_.fmt_app_label->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 14.0f, 11.2f);
+        app_drawer_.fmt_app_label->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 14.5f, 11.4f);
     }
     mk(body_family, 12.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING,
        DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, true, app_drawer_.fmt_pill);
     mk(body_family, 12.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING,
        DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, true, app_drawer_.fmt_pill_bold);
-    mk(body_family, 9.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER,
-       DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, false, app_drawer_.fmt_rail);
-    mk(display_family, 22.0f, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER,
-       DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, false, app_drawer_.fmt_bubble);
-    mk(display_family, 18.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER,
-       DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, false, app_drawer_.fmt_badge_initial);
+    mk(body_family, 12.5f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING,
+       DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, true, app_drawer_.fmt_side);
     mk(body_family, 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING,
+       DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, true, app_drawer_.fmt_side_bold);
+    mk(body_family, 11.5f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING,
+       DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, true, app_drawer_.fmt_hint);
+    mk(body_family, 11.5f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING,
+       DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, true, app_drawer_.fmt_hint_right);
+    mk(display_family, 17.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING,
+       DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, true, app_drawer_.fmt_best_name);
+    mk(body_family, 12.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER,
+       DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, true, app_drawer_.fmt_btn);
+    mk(body_family, 10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER,
+       DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, false, app_drawer_.fmt_kbd);
+    mk(display_family, 20.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER,
+       DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, false, app_drawer_.fmt_badge_initial);
+    mk(body_family, 13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING,
        DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, true, app_drawer_.fmt_section);
     mk(body_family, 13.0f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING,
        DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false, true, app_drawer_.fmt_search_cue);
@@ -1057,38 +1038,60 @@ void DesktopOverlayController::EnsureAppDrawerTextFormats() {
 
 void DesktopOverlayController::RefreshAppDrawerQuery(bool reset_scroll, bool keep_selection) {
     std::wstring prev_selected_id;
-    if (keep_selection && app_drawer_.selected_item_idx >= 0 &&
-        static_cast<size_t>(app_drawer_.selected_item_idx) < app_drawer_.query.items.size()) {
-        prev_selected_id = app_drawer_.query.items[static_cast<size_t>(app_drawer_.selected_item_idx)].raw.app_id;
+    AppDrawerBoxKind prev_kind = AppDrawerBoxKind::Grid;
+    if (keep_selection && app_drawer_.selected_box >= 0 &&
+        static_cast<size_t>(app_drawer_.selected_box) < app_drawer_.layout.items.size()) {
+        const auto& sb = app_drawer_.layout.items[static_cast<size_t>(app_drawer_.selected_box)];
+        if (sb.item_idx < app_drawer_.query.items.size()) {
+            prev_selected_id = app_drawer_.query.items[sb.item_idx].raw.app_id;
+            prev_kind = sb.kind;
+        }
     }
 
-    // Validate active_category still exists (e.g. after deleting a custom category or unpinning last item).
-    if (app_drawer_.active_category == model::kAppCatPinned && app_drawer_.catalog.PinnedCount() == 0) {
+    // The old "已固定" tab is gone (pinned apps lead the 常用 row); also drop categories that no longer exist.
+    if (app_drawer_.active_category == model::kAppCatPinned) {
         app_drawer_.active_category = std::string(model::kAppCatAll);
     } else if (app_drawer_.active_category != model::kAppCatAll &&
-               app_drawer_.active_category != model::kAppCatPinned &&
                !app_drawer_.catalog.FindCategory(app_drawer_.active_category).has_value()) {
         app_drawer_.active_category = std::string(model::kAppCatAll);
     }
 
-    app_drawer_.query = app_drawer_.catalog.Query(app_drawer_.active_category, app_drawer_.search_query, 0);
+    app_drawer_.query = app_drawer_.catalog.QueryDrawer(app_drawer_.active_category, app_drawer_.search_query, 0);
     if (reset_scroll) {
         app_drawer_.scroll_y = 0.0f;
     }
 
-    app_drawer_.selected_item_idx = -1;
+    app_drawer_.selected_box = -1;
+    app_drawer_.hovered_box = -1;
+    RecomputeAppDrawerLayout();
+
     if (!prev_selected_id.empty()) {
-        for (size_t i = 0; i < app_drawer_.query.items.size(); ++i) {
-            if (app_drawer_.query.items[i].raw.app_id == prev_selected_id) {
-                app_drawer_.selected_item_idx = static_cast<int>(i);
+        int any_match = -1;
+        for (size_t i = 0; i < app_drawer_.layout.items.size(); ++i) {
+            const auto& box = app_drawer_.layout.items[i];
+            if (box.item_idx >= app_drawer_.query.items.size() ||
+                app_drawer_.query.items[box.item_idx].raw.app_id != prev_selected_id) {
+                continue;
+            }
+            if (box.kind == prev_kind) {
+                any_match = static_cast<int>(i);
+                break;
+            }
+            if (any_match < 0) any_match = static_cast<int>(i);
+        }
+        app_drawer_.selected_box = any_match;
+    }
+
+    // The "正在运行" sub line is resolved once per query change, not per frame.
+    app_drawer_.best_running = false;
+    if (callbacks_.on_app_drawer_is_running && app_drawer_.layout.best.present) {
+        for (const auto& box : app_drawer_.layout.items) {
+            if (box.kind == AppDrawerBoxKind::Best && box.item_idx < app_drawer_.query.items.size()) {
+                app_drawer_.best_running = callbacks_.on_app_drawer_is_running(app_drawer_.query.items[box.item_idx].raw);
                 break;
             }
         }
     }
-    if (app_drawer_.hovered_item_idx >= static_cast<int>(app_drawer_.query.items.size())) {
-        app_drawer_.hovered_item_idx = -1;
-    }
-    RecomputeAppDrawerLayout();
 }
 
 void DesktopOverlayController::RecomputeAppDrawerLayout() {
@@ -1099,16 +1102,16 @@ void DesktopOverlayController::RecomputeAppDrawerLayout() {
     in.active_category = app_drawer_.active_category;
     in.search_query = app_drawer_.search_query;
     in.inline_editor_open = (app_drawer_.inline_mode != AppDrawerInlineMode::None);
-    in.cat_scroll_x = app_drawer_.cat_scroll_x;
     in.scroll_y = app_drawer_.scroll_y;
-    in.hovered_rail_key = app_drawer_.rail_hovered_key;
-    in.active_bubble_key = app_drawer_.rail_bubble_key;
-    in.bubble_anchor_y = app_drawer_.rail_bubble_y;
+    in.side_scroll_y = app_drawer_.side_scroll_y;
 
     app_drawer_.layout = ComputeAppDrawerLayout(
         app_drawer_.catalog, app_drawer_.query, in, dwrite_.Get(), app_drawer_.fmt_pill.Get());
-    app_drawer_.cat_scroll_x = std::clamp(app_drawer_.cat_scroll_x, 0.0f, app_drawer_.layout.cat_max_scroll_x);
+    app_drawer_.side_scroll_y = std::clamp(app_drawer_.side_scroll_y, 0.0f, app_drawer_.layout.side_max_scroll_y);
     app_drawer_.scroll_y = std::clamp(app_drawer_.scroll_y, 0.0f, app_drawer_.layout.max_scroll_y);
+    const int box_n = static_cast<int>(app_drawer_.layout.items.size());
+    if (app_drawer_.selected_box >= box_n) app_drawer_.selected_box = -1;
+    if (app_drawer_.hovered_box >= box_n) app_drawer_.hovered_box = -1;
 
     // Keep hosted EDIT cleanly aligned if active.
     if (active_kind_ == OverlayKind::DockAppDrawer && popup_edit_hwnd_ && IsWindow(popup_edit_hwnd_)) {
@@ -1124,7 +1127,7 @@ void DesktopOverlayController::AttachAppDrawerEditToSearch() {
     const int qlen = static_cast<int>(app_drawer_.search_query.size());
     AttachHostedPopupEdit(app_drawer_.layout.search_edit_rect,
                           app_drawer_.search_query,
-                          L"搜索应用、拼音首字母…",
+                          L"搜索应用，支持拼音首字母（如 wx）",
                           /*multiline=*/false, /*use_13px=*/true, qlen, qlen, 96);
 }
 
@@ -1246,14 +1249,12 @@ bool DesktopOverlayController::OpenDockAppDrawer(const RECT& work_area,
     app_drawer_.inline_pending_move_app_id.clear();
     app_drawer_.inline_text.clear();
     app_drawer_.scroll_y = 0.0f;
-    app_drawer_.selected_item_idx = -1;
-    app_drawer_.hovered_item_idx = -1;
-    app_drawer_.hovered_cat_pill_idx = -1;
+    app_drawer_.side_scroll_y = 0.0f;
+    app_drawer_.selected_box = -1;
+    app_drawer_.hovered_box = -1;
+    app_drawer_.hovered_side_idx = -1;
+    app_drawer_.best_running = false;
     app_drawer_.hovered_control_id.clear();
-    app_drawer_.rail_dragging = false;
-    app_drawer_.rail_hovered_key = 0;
-    app_drawer_.rail_bubble_key = 0;
-    app_drawer_.rail_bubble_y = -1.0f;
     app_drawer_.status_notice.clear();
     app_drawer_.status_notice_until_ms = 0;
     app_drawer_.active_category = app_drawer_.catalog.State().last_category;
@@ -1404,7 +1405,7 @@ void DesktopOverlayController::QueueVisibleAppDrawerIcons() {
         if (reqs.size() >= 48) break;
     }
     if (!reqs.empty()) {
-        const uint32_t want_px = static_cast<uint32_t>(std::clamp(static_cast<int>(std::ceil(48.0f * scale_)), 48, 80));
+        const uint32_t want_px = static_cast<uint32_t>(std::clamp(static_cast<int>(std::ceil(64.0f * scale_)), 64, 128));
         app_drawer_.scanner->RequestIcons(hwnd_, kMsgAppDrawerIconsReady, reqs, want_px);
     }
 }
@@ -1452,7 +1453,7 @@ void DesktopOverlayController::DrainAppDrawerReadyIcons() {
 }
 
 // ---------------------------------------------------------------------------
-// Rendering: Apple / Google / Windows 11 Fluent 2 Flagship Craft
+// Rendering
 // ---------------------------------------------------------------------------
 
 void DesktopOverlayController::DrawDockAppDrawer(ID2D1DeviceContext* dc, float ox, float oy) {
@@ -1460,7 +1461,6 @@ void DesktopOverlayController::DrawDockAppDrawer(ID2D1DeviceContext* dc, float o
     RecomputeAppDrawerLayout();
 
     const auto& lo = app_drawer_.layout;
-    const auto& state = app_drawer_.catalog.State();
     const float w = static_cast<float>(lo.card_w);
     const float h = static_cast<float>(lo.card_h);
 
@@ -1484,40 +1484,51 @@ void DesktopOverlayController::DrawDockAppDrawer(ID2D1DeviceContext* dc, float o
     const uint32_t ctrl_bg = dark_mode_ ? 0x14FFFFFFu : 0xB8FFFFFFu;
     const uint32_t ctrl_hot = dark_mode_ ? 0x24FFFFFFu : 0xE6FFFFFFu;
     const uint32_t ctrl_border = dark_mode_ ? 0x22FFFFFFu : 0x19000000u;
-
-    const uint32_t pill_bg = dark_mode_ ? 0x11FFFFFFu : 0x8CFFFFFFu;
-    const uint32_t pill_hot = dark_mode_ ? 0x22FFFFFFu : 0xD8FFFFFFu;
-    const uint32_t pill_border = dark_mode_ ? 0x1CFFFFFFu : 0x15000000u;
-
     const uint32_t card_hot_bg = dark_mode_ ? 0x1AFFFFFFu : 0xBCFFFFFFu;
-    const uint32_t card_hot_border = dark_mode_ ? 0x2CFFFFFFu : 0x1C000000u;
-
-    const uint32_t pin_gold = dark_mode_ ? 0xFFFFC13Bu : 0xFFD97706u;
+    const uint32_t kbd_bg = dark_mode_ ? 0x16FFFFFFu : 0x10000000u;
+    const uint32_t side_active_bg = dark_mode_ ? 0x2AFFFFFFu : 0xF0FFFFFFu;
 
     auto off_rect = [&](const D2D1_RECT_F& r) {
         return D2D1::RectF(ox + r.left, oy + r.top, ox + r.right, oy + r.bottom);
     };
+    auto fill_rr = [&](const D2D1_RECT_F& r, float rad, uint32_t argb, float opacity = 1.0f) {
+        dc->FillRoundedRectangle(D2D1::RoundedRect(r, rad, rad), Brush(dc, argb, opacity));
+    };
+    auto draw_glyph = [&](wchar_t g, const D2D1_RECT_F& r, IDWriteTextFormat* fmt, uint32_t argb, float opacity = 1.0f) {
+        const wchar_t s[2] = {g, 0};
+        dc->DrawText(s, 1, fmt, r, Brush(dc, argb, opacity));
+    };
+    auto draw_text = [&](std::wstring_view t, const D2D1_RECT_F& r, IDWriteTextFormat* fmt, uint32_t argb,
+                         float opacity = 1.0f) {
+        if (t.empty() || !fmt) return;
+        dc->DrawText(t.data(), static_cast<UINT32>(t.size()), fmt, r, Brush(dc, argb, opacity),
+                     D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    };
+    auto draw_kbd = [&](const D2D1_RECT_F& r, std::wstring_view t) {
+        fill_rr(r, 6.0f, kbd_bg);
+        StrokeCrispRR(dc, r, 6.0f, Brush(dc, ctrl_border), 1.0f);
+        if (!t.empty()) {
+            dc->DrawText(t.data(), static_cast<UINT32>(t.size()), app_drawer_.fmt_kbd.Get(), r, Brush(dc, sec));
+        }
+    };
 
     // -----------------------------------------------------------------------
-    // 1. Header Bar: Search Capsule + Sort Pill + View/Manage Pill
+    // 1. Header: one search field + "more" button
     // -----------------------------------------------------------------------
     const bool search_focused = (app_drawer_.inline_mode == AppDrawerInlineMode::None) &&
                                 (!popup_edit_hwnd_ || GetFocus() == popup_edit_hwnd_ || !app_drawer_.search_query.empty());
     {
         const D2D1_RECT_F sr = off_rect(lo.search_rect);
-        const float srad = 17.0f;
-        dc->FillRoundedRectangle(D2D1::RoundedRect(sr, srad, srad), Brush(dc, input_bg));
+        const float srad = 14.0f;
+        fill_rr(sr, srad, input_bg);
         StrokeCrispRR(dc, sr, srad,
-                      Brush(dc, search_focused ? accent_fill : input_border, search_focused ? 0.72f : 1.0f),
-                      search_focused ? 1.25f : 1.0f);
+                      Brush(dc, search_focused ? accent_fill : input_border, search_focused ? 0.80f : 1.0f),
+                      search_focused ? 1.5f : 1.0f);
 
-        // Magnifying glass glyph
-        const wchar_t search_g[2] = {L'\xE721', 0};
-        dc->DrawText(search_g, 1, fmt_fluent_12_.Get(),
-                     D2D1::RectF(sr.left + 11.0f, sr.top, sr.left + 30.0f, sr.bottom),
-                     Brush(dc, search_focused ? accent_text : sec));
+        draw_glyph(L'\xE721', D2D1::RectF(sr.left + 12.0f, sr.top, sr.left + 32.0f, sr.bottom),
+                   fmt_fluent_12_.Get(), search_focused ? accent_text : sec);
 
-        // Render search text / cue when hosted child EDIT is not painting live (e.g. offscreen snapshot)
+        // Search text / cue when the hosted child EDIT is not painting live (e.g. offscreen snapshot)
         const bool hosted_edit_live =
             (dc == d2d_dc_.Get() && app_drawer_.inline_mode == AppDrawerInlineMode::None &&
              popup_edit_hwnd_ && IsWindow(popup_edit_hwnd_) &&
@@ -1525,265 +1536,46 @@ void DesktopOverlayController::DrawDockAppDrawer(ID2D1DeviceContext* dc, float o
         if (!hosted_edit_live) {
             const D2D1_RECT_F tr = off_rect(lo.search_edit_rect);
             if (app_drawer_.search_query.empty()) {
-                const wchar_t* cue = L"搜索应用、拼音首字母…";
-                dc->DrawText(cue, static_cast<UINT32>(std::wcslen(cue)), app_drawer_.fmt_search_cue.Get(),
-                             tr, Brush(dc, mut), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                draw_text(L"搜索应用，支持拼音首字母（如 wx）", tr, app_drawer_.fmt_search_cue.Get(), mut);
             } else {
-                dc->DrawText(app_drawer_.search_query.c_str(), static_cast<UINT32>(app_drawer_.search_query.size()),
-                             app_drawer_.fmt_search_cue.Get(), tr, Brush(dc, pri), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                draw_text(app_drawer_.search_query, tr, app_drawer_.fmt_search_cue.Get(), pri);
             }
         }
 
-        // Clear '×' button when query is non-empty
         if (!app_drawer_.search_query.empty()) {
             const D2D1_RECT_F cr = off_rect(lo.search_clear_rect);
             const bool hot = (app_drawer_.hovered_control_id == "clear");
-            dc->FillRoundedRectangle(D2D1::RoundedRect(cr, 11.0f, 11.0f),
-                                     Brush(dc, hot ? (dark_mode_ ? 0x32FFFFFFu : 0x20000000u)
-                                                   : (dark_mode_ ? 0x1AFFFFFFu : 0x10000000u)));
-            const wchar_t clr_g[2] = {L'\xE711', 0};
-            dc->DrawText(clr_g, 1, fmt_fluent_12_.Get(), cr, Brush(dc, hot ? pri : sec));
+            fill_rr(cr, 11.0f, hot ? (dark_mode_ ? 0x32FFFFFFu : 0x20000000u) : kbd_bg);
+            draw_glyph(L'\xE711', cr, fmt_fluent_12_.Get(), hot ? pri : sec);
         }
+        draw_kbd(off_rect(lo.search_esc_rect), L"Esc");
     }
-
-    // Sort pill button
     {
-        const D2D1_RECT_F br = off_rect(lo.sort_btn_rect);
-        const bool hot = (app_drawer_.hovered_control_id == "sort");
-        dc->FillRoundedRectangle(D2D1::RoundedRect(br, 17.0f, 17.0f), Brush(dc, hot ? ctrl_hot : ctrl_bg));
-        StrokeCrispRR(dc, br, 17.0f, Brush(dc, ctrl_border), 1.0f);
-
-        const wchar_t sg[2] = {L'\xE8CB', 0};
-        dc->DrawText(sg, 1, fmt_fluent_12_.Get(), D2D1::RectF(br.left + 8.0f, br.top, br.left + 25.0f, br.bottom),
-                     Brush(dc, accent_text));
-
-        const std::wstring sort_lbl(model::AppDrawerSortModeLabel(state.sort_mode));
-        dc->DrawText(sort_lbl.c_str(), static_cast<UINT32>(sort_lbl.size()), app_drawer_.fmt_pill.Get(),
-                     D2D1::RectF(br.left + 26.0f, br.top, br.right - 20.0f, br.bottom),
-                     Brush(dc, pri), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-
-        const wchar_t chv[2] = {L'\xE70D', 0};
-        dc->DrawText(chv, 1, fmt_fluent_12_.Get(), D2D1::RectF(br.right - 20.0f, br.top, br.right - 6.0f, br.bottom),
-                     Brush(dc, sec));
-    }
-
-    // View/Manage pill button
-    {
-        const D2D1_RECT_F br = off_rect(lo.view_btn_rect);
-        const bool hot = (app_drawer_.hovered_control_id == "view");
-        dc->FillRoundedRectangle(D2D1::RoundedRect(br, 17.0f, 17.0f), Brush(dc, hot ? ctrl_hot : ctrl_bg));
-        StrokeCrispRR(dc, br, 17.0f, Brush(dc, ctrl_border), 1.0f);
-
-        const wchar_t vg[2] = {L'\xE8A9', 0};
-        if (lo.compact_header) {
-            dc->DrawText(vg, 1, fmt_fluent_12_.Get(), D2D1::RectF(br.left + 7.0f, br.top, br.left + 25.0f, br.bottom),
-                         Brush(dc, pri));
-            const wchar_t chv[2] = {L'\xE70D', 0};
-            dc->DrawText(chv, 1, fmt_fluent_12_.Get(), D2D1::RectF(br.right - 19.0f, br.top, br.right - 5.0f, br.bottom),
-                         Brush(dc, sec));
-        } else {
-            dc->DrawText(vg, 1, fmt_fluent_12_.Get(), D2D1::RectF(br.left + 9.0f, br.top, br.left + 26.0f, br.bottom),
-                         Brush(dc, pri));
-            const wchar_t* vlbl = L"视图";
-            dc->DrawText(vlbl, 2, app_drawer_.fmt_pill.Get(),
-                         D2D1::RectF(br.left + 27.0f, br.top, br.right - 19.0f, br.bottom),
-                         Brush(dc, pri), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            const wchar_t chv[2] = {L'\xE70D', 0};
-            dc->DrawText(chv, 1, fmt_fluent_12_.Get(), D2D1::RectF(br.right - 20.0f, br.top, br.right - 6.0f, br.bottom),
-                         Brush(dc, sec));
-        }
+        const D2D1_RECT_F br = off_rect(lo.more_btn_rect);
+        const bool hot = (app_drawer_.hovered_control_id == "more");
+        fill_rr(br, 14.0f, hot ? ctrl_hot : ctrl_bg);
+        StrokeCrispRR(dc, br, 14.0f, Brush(dc, ctrl_border), 1.0f);
+        draw_glyph(L'\xE712', br, fmt_fluent_15_.Get(), pri);
     }
 
     // -----------------------------------------------------------------------
-    // 2. Category Pill Bar (CategoryTabs) OR Summary Bar (Grouped modes)
-    // -----------------------------------------------------------------------
-    if (state.view_mode == model::AppDrawerViewMode::CategoryTabs) {
-        const D2D1_RECT_F clip_cat = off_rect(lo.cat_pills_clip_rect);
-        const bool need_edge_fade = lo.cat_can_scroll_left || lo.cat_can_scroll_right;
-        ComPtr<ID2D1LinearGradientBrush> fade_mask;
-        if (need_edge_fade && clip_cat.right > clip_cat.left + 8.0f) {
-            const float cw = clip_cat.right - clip_cat.left;
-            const float fade_frac = std::clamp(22.0f / cw, 0.04f, 0.25f);
-            std::vector<D2D1_GRADIENT_STOP> stops;
-            if (lo.cat_can_scroll_left) {
-                stops.push_back({0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)});
-                stops.push_back({fade_frac, D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f)});
-            } else {
-                stops.push_back({0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f)});
-            }
-            if (lo.cat_can_scroll_right) {
-                stops.push_back({1.0f - fade_frac, D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f)});
-                stops.push_back({1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)});
-            } else {
-                stops.push_back({1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f)});
-            }
-            ComPtr<ID2D1GradientStopCollection> sc;
-            if (SUCCEEDED(dc->CreateGradientStopCollection(stops.data(), static_cast<UINT32>(stops.size()), &sc)) && sc) {
-                dc->CreateLinearGradientBrush(
-                    D2D1::LinearGradientBrushProperties(
-                        D2D1::Point2F(clip_cat.left, clip_cat.top),
-                        D2D1::Point2F(clip_cat.right, clip_cat.top)),
-                    sc.Get(), &fade_mask);
-            }
-        }
-        if (fade_mask) {
-            dc->PushLayer(
-                D2D1::LayerParameters1(clip_cat, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                                       D2D1::IdentityMatrix(), 1.0f, fade_mask.Get(), D2D1_LAYER_OPTIONS1_NONE),
-                nullptr);
-        } else {
-            dc->PushAxisAlignedClip(clip_cat, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        }
-
-        for (size_t i = 0; i < lo.category_pills.size(); ++i) {
-            const auto& pb = lo.category_pills[i];
-            if (pb.rect.right < lo.cat_pills_clip_rect.left - 4.0f || pb.rect.left > lo.cat_pills_clip_rect.right + 4.0f) continue;
-
-            const D2D1_RECT_F pr = off_rect(pb.rect);
-            const bool hot = (static_cast<int>(i) == app_drawer_.hovered_cat_pill_idx);
-            const float prad = 14.0f;
-
-            if (pb.active) {
-                dc->FillRoundedRectangle(D2D1::RoundedRect(pr, prad, prad), Brush(dc, accent_fill));
-                StrokeCrispRR(dc, pr, prad, Brush(dc, 0x30FFFFFFu), 1.0f);
-            } else {
-                dc->FillRoundedRectangle(D2D1::RoundedRect(pr, prad, prad), Brush(dc, hot ? pill_hot : pill_bg));
-                StrokeCrispRR(dc, pr, prad, Brush(dc, pill_border), 1.0f);
-            }
-
-            const uint32_t fg = pb.active ? accent_on_fill : pri;
-            const uint32_t glyph_fg = pb.active
-                                          ? accent_on_fill
-                                          : (pb.id == model::kAppCatPinned ? pin_gold : sec);
-
-            float cx = pr.left + 10.0f;
-            if (pb.glyph != 0) {
-                const wchar_t gs[2] = {pb.glyph, 0};
-                dc->DrawText(gs, 1, fmt_fluent_12_.Get(), D2D1::RectF(cx, pr.top, cx + 15.0f, pr.bottom),
-                             Brush(dc, glyph_fg));
-                cx += 20.0f;
-            }
-
-            const std::wstring cnt_s = pb.count > 0 ? std::to_wstring(pb.count) : std::wstring{};
-            const float cnt_pill_w = cnt_s.empty()
-                                         ? 0.0f
-                                         : (MeasureLabelWidth(cnt_s, 10.0f, dwrite_.Get(), nullptr) + 10.0f);
-            const float text_right = pr.right - 9.0f - (cnt_pill_w > 0.0f ? (cnt_pill_w + 5.0f) : 0.0f);
-
-            dc->DrawText(pb.label.c_str(), static_cast<UINT32>(pb.label.size()),
-                         pb.active ? app_drawer_.fmt_pill_bold.Get() : app_drawer_.fmt_pill.Get(),
-                         D2D1::RectF(cx, pr.top, std::max(cx + 8.0f, text_right), pr.bottom),
-                         Brush(dc, fg), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-
-            if (!cnt_s.empty()) {
-                const D2D1_RECT_F badge_rc = D2D1::RectF(pr.right - 8.0f - cnt_pill_w, pr.top + 5.0f,
-                                                         pr.right - 8.0f, pr.bottom - 5.0f);
-                const uint32_t badge_bg = pb.active
-                                              ? (accent_on_fill == 0xFFFFFFFFu ? 0x2EFFFFFFu : 0x22000000u)
-                                              : (dark_mode_ ? 0x16FFFFFFu : 0x12000000u);
-                dc->FillRoundedRectangle(D2D1::RoundedRect(badge_rc, 9.0f, 9.0f), Brush(dc, badge_bg));
-                dc->DrawText(cnt_s.c_str(), static_cast<UINT32>(cnt_s.size()), fmt_small_center_.Get(),
-                             badge_rc, Brush(dc, pb.active ? accent_on_fill : sec), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-            }
-        }
-
-        if (fade_mask) {
-            dc->PopLayer();
-        } else {
-            dc->PopAxisAlignedClip();
-        }
-
-        // Dedicated non-overlapping left / right scroll chevrons outside the clipped pill strip
-        if (lo.cat_can_scroll_left) {
-            const D2D1_RECT_F ar = off_rect(lo.cat_left_arrow_rect);
-            const bool hot = (app_drawer_.hovered_control_id == "cat-l");
-            dc->FillRoundedRectangle(D2D1::RoundedRect(ar, 12.0f, 12.0f), Brush(dc, hot ? ctrl_hot : ctrl_bg));
-            StrokeCrispRR(dc, ar, 12.0f, Brush(dc, ctrl_border), 1.0f);
-            const wchar_t lg[2] = {L'\xE76B', 0};
-            dc->DrawText(lg, 1, fmt_fluent_12_.Get(), ar, Brush(dc, pri));
-        }
-        if (lo.cat_can_scroll_right) {
-            const D2D1_RECT_F ar = off_rect(lo.cat_right_arrow_rect);
-            const bool hot = (app_drawer_.hovered_control_id == "cat-r");
-            dc->FillRoundedRectangle(D2D1::RoundedRect(ar, 12.0f, 12.0f), Brush(dc, hot ? ctrl_hot : ctrl_bg));
-            StrokeCrispRR(dc, ar, 12.0f, Brush(dc, ctrl_border), 1.0f);
-            const wchar_t rg[2] = {L'\xE76C', 0};
-            dc->DrawText(rg, 1, fmt_fluent_12_.Get(), ar, Brush(dc, pri));
-        }
-
-        // Pinned right-side '+' New Category pill button
-        {
-            const D2D1_RECT_F ar = off_rect(lo.cat_add_btn_rect);
-            const bool hot = (app_drawer_.hovered_control_id == "add-cat") ||
-                             (app_drawer_.inline_mode == AppDrawerInlineMode::CreateCategory);
-            dc->FillRoundedRectangle(D2D1::RoundedRect(ar, 14.0f, 14.0f),
-                                     Brush(dc, hot ? accent_fill : ctrl_bg, hot ? 0.90f : 1.0f));
-            StrokeCrispRR(dc, ar, 14.0f, Brush(dc, hot ? accent_fill : ctrl_border), 1.0f);
-            const wchar_t pg[2] = {L'\xE710', 0};
-            dc->DrawText(pg, 1, fmt_fluent_12_.Get(), ar, Brush(dc, hot ? accent_on_fill : pri));
-        }
-    } else {
-        // GroupedByCat / GroupedByAlpha compact summary bar
-        const D2D1_RECT_F bar = off_rect(lo.cat_bar_rect);
-        const std::wstring mode_lbl(model::AppDrawerViewModeLabel(state.view_mode));
-        const float badge_w = MeasureLabelWidth(mode_lbl, 12.0f, dwrite_.Get(), app_drawer_.fmt_pill_bold.Get()) + 34.0f;
-        const D2D1_RECT_F mode_rc = D2D1::RectF(bar.left, bar.top + 5.0f,
-                                                std::min(bar.right, bar.left + badge_w), bar.bottom - 5.0f);
-        dc->FillRoundedRectangle(D2D1::RoundedRect(mode_rc, 14.0f, 14.0f), Brush(dc, accent_fill, 0.18f));
-        StrokeCrispRR(dc, mode_rc, 14.0f, Brush(dc, accent_fill, 0.45f), 1.0f);
-        const wchar_t mg[2] = {state.view_mode == model::AppDrawerViewMode::GroupedByAlpha ? L'\xE8CB' : L'\xE8A9', 0};
-        dc->DrawText(mg, 1, fmt_fluent_12_.Get(), D2D1::RectF(mode_rc.left + 8.0f, mode_rc.top, mode_rc.left + 24.0f, mode_rc.bottom),
-                     Brush(dc, accent_text));
-        dc->DrawText(mode_lbl.c_str(), static_cast<UINT32>(mode_lbl.size()), app_drawer_.fmt_pill_bold.Get(),
-                     D2D1::RectF(mode_rc.left + 26.0f, mode_rc.top, mode_rc.right - 8.0f, mode_rc.bottom),
-                     Brush(dc, accent_text), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-
-        std::wstring summary = L"共 " + std::to_wstring(app_drawer_.query.total_visible) + L" 个应用 · " +
-                               std::wstring(model::AppDrawerSortModeLabel(state.sort_mode));
-        if (app_drawer_.query.sections.size() > 1) {
-            summary += L" · " + std::to_wstring(app_drawer_.query.sections.size()) + L" 组";
-        }
-        dc->DrawText(summary.c_str(), static_cast<UINT32>(summary.size()), fmt_small_.Get(),
-                     D2D1::RectF(mode_rc.right + 10.0f, bar.top, bar.right, bar.bottom),
-                     Brush(dc, sec), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-
-        // Right-side "+ 新建分类" button
-        const D2D1_RECT_F ar = off_rect(lo.cat_add_btn_rect);
-        const bool hot = (app_drawer_.hovered_control_id == "add-cat") ||
-                         (app_drawer_.inline_mode == AppDrawerInlineMode::CreateCategory);
-        dc->FillRoundedRectangle(D2D1::RoundedRect(ar, 13.0f, 13.0f),
-                                 Brush(dc, hot ? ctrl_hot : ctrl_bg));
-        StrokeCrispRR(dc, ar, 13.0f, Brush(dc, ctrl_border), 1.0f);
-        const wchar_t pg[2] = {L'\xE710', 0};
-        dc->DrawText(pg, 1, fmt_fluent_12_.Get(), D2D1::RectF(ar.left + 8.0f, ar.top, ar.left + 22.0f, ar.bottom),
-                     Brush(dc, accent_text));
-        const wchar_t* add_lbl = L"新建分类";
-        dc->DrawText(add_lbl, 4, app_drawer_.fmt_pill.Get(),
-                     D2D1::RectF(ar.left + 24.0f, ar.top, ar.right - 8.0f, ar.bottom),
-                     Brush(dc, pri), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-    }
-
-    // -----------------------------------------------------------------------
-    // 3. Inline Category Editor Bar (collapsible, 42 DIP)
+    // 2. Inline category editor bar
     // -----------------------------------------------------------------------
     if (lo.inline_editor_open) {
         const D2D1_RECT_F bar = off_rect(lo.inline_bar_rect);
-        dc->FillRoundedRectangle(D2D1::RoundedRect(bar, 10.0f, 10.0f),
-                                 Brush(dc, accent_fill, dark_mode_ ? 0.14f : 0.10f));
+        fill_rr(bar, 10.0f, accent_fill, dark_mode_ ? 0.14f : 0.10f);
         StrokeCrispRR(dc, bar, 10.0f, Brush(dc, accent_fill, 0.45f), 1.0f);
 
-        const wchar_t fg[2] = {app_drawer_.inline_mode == AppDrawerInlineMode::RenameCategory ? L'\xE8AC' : L'\xE8EC', 0};
-        dc->DrawText(fg, 1, fmt_fluent_12_.Get(), D2D1::RectF(bar.left + 10.0f, bar.top, bar.left + 26.0f, bar.bottom),
-                     Brush(dc, accent_text));
+        draw_glyph(app_drawer_.inline_mode == AppDrawerInlineMode::RenameCategory ? L'\xE8AC' : L'\xE8EC',
+                   D2D1::RectF(bar.left + 10.0f, bar.top, bar.left + 26.0f, bar.bottom),
+                   fmt_fluent_12_.Get(), accent_text);
         const wchar_t* mode_txt = (app_drawer_.inline_mode == AppDrawerInlineMode::RenameCategory)
                                       ? L"重命名" : L"新建分类";
-        dc->DrawText(mode_txt, static_cast<UINT32>(std::wcslen(mode_txt)), app_drawer_.fmt_pill_bold.Get(),
-                     D2D1::RectF(bar.left + 28.0f, bar.top, bar.left + 84.0f, bar.bottom),
-                     Brush(dc, pri), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        draw_text(mode_txt, D2D1::RectF(bar.left + 28.0f, bar.top, bar.left + 86.0f, bar.bottom),
+                  app_drawer_.fmt_pill_bold.Get(), pri);
 
         const D2D1_RECT_F er = off_rect(lo.inline_edit_rect);
-        dc->FillRoundedRectangle(D2D1::RoundedRect(er, 8.0f, 8.0f),
-                                 Brush(dc, dark_mode_ ? 0x260F141Eu : 0xF2FFFFFFu));
+        fill_rr(er, 8.0f, dark_mode_ ? 0x260F141Eu : 0xF2FFFFFFu);
         StrokeCrispRR(dc, er, 8.0f, Brush(dc, accent_fill, 0.82f), 1.25f);
 
         const bool hosted_inline_live =
@@ -1792,13 +1584,11 @@ void DesktopOverlayController::DrawDockAppDrawer(ID2D1DeviceContext* dc, float o
         if (!hosted_inline_live) {
             const D2D1_RECT_F tr = D2D1::RectF(er.left + 8.0f, er.top, er.right - 8.0f, er.bottom);
             if (app_drawer_.inline_text.empty()) {
-                const wchar_t* cue = (app_drawer_.inline_mode == AppDrawerInlineMode::RenameCategory)
-                                         ? L"输入分类名称…" : L"输入新分类名称…";
-                dc->DrawText(cue, static_cast<UINT32>(std::wcslen(cue)), app_drawer_.fmt_search_cue.Get(),
-                             tr, Brush(dc, mut), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                draw_text(app_drawer_.inline_mode == AppDrawerInlineMode::RenameCategory ? L"输入分类名称…"
+                                                                                         : L"输入新分类名称…",
+                          tr, app_drawer_.fmt_search_cue.Get(), mut);
             } else {
-                dc->DrawText(app_drawer_.inline_text.c_str(), static_cast<UINT32>(app_drawer_.inline_text.size()),
-                             app_drawer_.fmt_search_cue.Get(), tr, Brush(dc, pri), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                draw_text(app_drawer_.inline_text, tr, app_drawer_.fmt_search_cue.Get(), pri);
                 const float tw = MeasureLabelWidth(app_drawer_.inline_text, 13.0f, dwrite_.Get(),
                                                    app_drawer_.fmt_search_cue.Get());
                 const float caret_x = std::min(tr.right - 2.0f, tr.left + tw + 1.0f);
@@ -1806,53 +1596,93 @@ void DesktopOverlayController::DrawDockAppDrawer(ID2D1DeviceContext* dc, float o
                              Brush(dc, accent_text), 1.5f);
             }
         }
-
-        // OK accent button
         {
             const D2D1_RECT_F okr = off_rect(lo.inline_ok_rect);
             const bool hot = (app_drawer_.hovered_control_id == "inline-ok");
-            dc->FillRoundedRectangle(D2D1::RoundedRect(okr, 8.0f, 8.0f),
-                                     Brush(dc, hot ? BlendTowardWhite(accent_fill, 0.10f) : accent_fill));
+            fill_rr(okr, 8.0f, hot ? BlendTowardWhite(accent_fill, 0.10f) : accent_fill);
             dc->DrawText(L"确定", 2, fmt_small_center_.Get(), okr, Brush(dc, accent_on_fill));
         }
-        // Cancel subtle button
         {
             const D2D1_RECT_F ccr = off_rect(lo.inline_cancel_rect);
             const bool hot = (app_drawer_.hovered_control_id == "inline-cancel");
-            dc->FillRoundedRectangle(D2D1::RoundedRect(ccr, 8.0f, 8.0f), Brush(dc, hot ? ctrl_hot : ctrl_bg));
+            fill_rr(ccr, 8.0f, hot ? ctrl_hot : ctrl_bg);
             StrokeCrispRR(dc, ccr, 8.0f, Brush(dc, ctrl_border), 1.0f);
             dc->DrawText(L"取消", 2, fmt_small_center_.Get(), ccr, Brush(dc, pri));
         }
     }
 
-    // Top divider hairline
-    const float div_y = std::round(oy + lo.divider_y) + 0.5f;
-    dc->DrawLine(D2D1::Point2F(ox + kPadX, div_y), D2D1::Point2F(ox + w - kPadX, div_y), Brush(dc, divider), 1.0f);
+    // Header hairline
+    {
+        const float y = std::round(oy + lo.header_h) - 0.5f;
+        dc->DrawLine(D2D1::Point2F(ox, y), D2D1::Point2F(ox + w, y), Brush(dc, divider), 1.0f);
+    }
 
     // -----------------------------------------------------------------------
-    // 4. Scrollable App Grid (or Clean Empty / Loading States)
+    // 3. Category sidebar
+    // -----------------------------------------------------------------------
+    {
+        const D2D1_RECT_F side = off_rect(lo.side_rect);
+        const D2D1_RECT_F side_list = D2D1::RectF(side.left, side.top, side.right,
+                                                  std::min(side.bottom, std::round(oy + lo.side_separator_y)));
+        dc->PushAxisAlignedClip(side_list, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        bool list_clip_active = true;
+        for (size_t i = 0; i < lo.side_rows.size(); ++i) {
+            const auto& row = lo.side_rows[i];
+            if (row.is_add && list_clip_active) {
+                dc->PopAxisAlignedClip();
+                list_clip_active = false;
+            }
+            const D2D1_RECT_F rr = off_rect(row.rect);
+            if (rr.bottom < side.top || rr.top > side.bottom) continue;
+            const bool hot = (static_cast<int>(i) == app_drawer_.hovered_side_idx);
+            const bool add_open = row.is_add && app_drawer_.inline_mode == AppDrawerInlineMode::CreateCategory;
+            if (row.active) {
+                fill_rr(rr, 10.0f, side_active_bg);
+                StrokeCrispRR(dc, rr, 10.0f, Brush(dc, ctrl_border), 1.0f);
+            } else if (hot || add_open) {
+                fill_rr(rr, 10.0f, ctrl_bg);
+            }
+            const uint32_t glyph_fg = (row.active || row.is_add) ? accent_text : sec;
+            draw_glyph(row.glyph, D2D1::RectF(rr.left + 10.0f, rr.top, rr.left + 28.0f, rr.bottom),
+                       fmt_fluent_12_.Get(), glyph_fg);
+            draw_text(row.label, D2D1::RectF(rr.left + 36.0f, rr.top, rr.right - 8.0f, rr.bottom),
+                      row.active ? app_drawer_.fmt_side_bold.Get() : app_drawer_.fmt_side.Get(),
+                      row.is_add ? sec : pri);
+        }
+        if (list_clip_active) dc->PopAxisAlignedClip();
+
+        const float sy = std::round(oy + lo.side_separator_y) + 0.5f;
+        if (sy > side.top && sy < side.bottom) {
+            dc->DrawLine(D2D1::Point2F(ox + 14.0f, sy), D2D1::Point2F(ox + lo.side_w - 12.0f, sy),
+                         Brush(dc, divider), 1.0f);
+        }
+        const float vx = std::round(ox + lo.side_w) + 0.5f;
+        dc->DrawLine(D2D1::Point2F(vx, side.top), D2D1::Point2F(vx, side.bottom), Brush(dc, divider), 1.0f);
+    }
+
+    // -----------------------------------------------------------------------
+    // 4. Scrolling content (or empty / loading state)
     // -----------------------------------------------------------------------
     const D2D1_RECT_F vp = off_rect(lo.grid_viewport);
     dc->PushAxisAlignedClip(vp, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    const auto& qry = app_drawer_.query;
 
-    if (app_drawer_.query.items.empty()) {
+    if (qry.items.empty()) {
         const float cx = (vp.left + vp.right) * 0.5f;
         const float cy = (vp.top + vp.bottom) * 0.5f;
         const D2D1_RECT_F circle = D2D1::RectF(cx - 26.0f, cy - 64.0f, cx + 26.0f, cy - 12.0f);
-        dc->FillRoundedRectangle(D2D1::RoundedRect(circle, 26.0f, 26.0f),
-                                 Brush(dc, accent_fill, dark_mode_ ? 0.16f : 0.12f));
-        const wchar_t eg[2] = {
-            app_drawer_.scanning ? L'\xE71D' : (!app_drawer_.search_query.empty() ? L'\xE721' : L'\xE8EC'), 0};
-        dc->DrawText(eg, 1, fmt_fluent_20_.Get(), circle, Brush(dc, accent_text));
+        fill_rr(circle, 26.0f, accent_fill, dark_mode_ ? 0.16f : 0.12f);
+        draw_glyph(app_drawer_.scanning ? L'\xE71D' : (lo.empty_search ? L'\xE721' : L'\xE8EC'), circle,
+                   fmt_fluent_20_.Get(), accent_text);
 
         std::wstring title;
         std::wstring sub;
         if (app_drawer_.scanning && !app_drawer_.has_loaded_apps) {
             title = L"正在扫描应用程序…";
             sub = L"正在后台加载已安装的桌面与应用商店程序";
-        } else if (!app_drawer_.search_query.empty()) {
-            title = L"未找到匹配「" + app_drawer_.search_query + L"」的应用";
-            sub = L"试试更换关键词，或输入中文拼音首字母（如 wx、vsc）";
+        } else if (lo.empty_search) {
+            title = L"没有找到 “" + app_drawer_.search_query + L"”";
+            sub = L"试试输入拼音首字母，如 wx、vsc";
         } else {
             title = L"此分类下暂无应用";
             sub = L"右键任意应用可将其移动到此分类，或切换到「全部」查看";
@@ -1868,244 +1698,269 @@ void DesktopOverlayController::DrawDockAppDrawer(ID2D1DeviceContext* dc, float o
                 center_title->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
             }
         }
-        dc->DrawText(title.c_str(), static_cast<UINT32>(title.size()),
-                     center_title ? center_title.Get() : fmt_title_.Get(),
-                     D2D1::RectF(vp.left + 20.0f, cy - 4.0f, vp.right - 20.0f, cy + 20.0f),
-                     Brush(dc, pri), D2D1_DRAW_TEXT_OPTIONS_CLIP);
-        dc->DrawText(sub.c_str(), static_cast<UINT32>(sub.size()), fmt_small_center_.Get(),
-                     D2D1::RectF(vp.left + 20.0f, cy + 18.0f, vp.right - 20.0f, cy + 36.0f),
-                     Brush(dc, sec), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        draw_text(title, D2D1::RectF(vp.left + 20.0f, cy - 4.0f, vp.right - 20.0f, cy + 20.0f),
+                  center_title ? center_title.Get() : fmt_title_.Get(), pri);
+        draw_text(sub, D2D1::RectF(vp.left + 20.0f, cy + 18.0f, vp.right - 20.0f, cy + 36.0f),
+                  fmt_small_center_.Get(), sec);
 
-        if (!app_drawer_.search_query.empty() && lo.empty_action_rect.right > lo.empty_action_rect.left) {
+        if (lo.empty_search && lo.empty_action_rect.right > lo.empty_action_rect.left) {
             const D2D1_RECT_F er = off_rect(lo.empty_action_rect);
             const bool hot = (app_drawer_.hovered_control_id == "empty-clear");
-            dc->FillRoundedRectangle(D2D1::RoundedRect(er, 15.0f, 15.0f),
-                                     Brush(dc, hot ? BlendTowardWhite(accent_fill, 0.10f) : accent_fill));
+            fill_rr(er, 14.0f, hot ? BlendTowardWhite(accent_fill, 0.10f) : accent_fill);
             dc->DrawText(L"清空搜索", 4, fmt_small_center_.Get(), er, Brush(dc, accent_on_fill));
         }
     } else {
         const float scroll_y = app_drawer_.scroll_y;
         const float vp_h = vp.bottom - vp.top;
+        const float dy = vp.top - scroll_y; // content-space Y -> screen Y
+        const int64_t now_utc = NowUtcSeconds();
 
-        // Section headers
-        for (const auto& sb : lo.sections) {
-            if (!sb.visible_header) continue;
-            const float sy = vp.top + sb.content_y - scroll_y;
-            if (sy + sb.height < vp.top - 8.0f || sy > vp.bottom + 8.0f) continue;
-
-            float label_right_x = vp.left;
-            if (sb.id.starts_with("alpha:")) {
-                const D2D1_RECT_F badge = D2D1::RectF(vp.left + 2.0f, sy + 3.0f, vp.left + 24.0f, sy + 25.0f);
-                dc->FillRoundedRectangle(D2D1::RoundedRect(badge, 6.0f, 6.0f),
-                                         Brush(dc, accent_fill, dark_mode_ ? 0.22f : 0.14f));
-                dc->DrawText(sb.title.c_str(), static_cast<UINT32>(sb.title.size()), fmt_small_center_.Get(),
-                             badge, Brush(dc, accent_text));
-                const std::wstring cnt_s = std::to_wstring(sb.count) + L" 项";
-                dc->DrawText(cnt_s.c_str(), static_cast<UINT32>(cnt_s.size()), fmt_small_.Get(),
-                             D2D1::RectF(badge.right + 8.0f, sy, badge.right + 60.0f, sy + sb.height),
-                             Brush(dc, mut));
-                label_right_x = badge.right + 12.0f + MeasureLabelWidth(cnt_s, 11.0f, dwrite_.Get(), fmt_small_.Get());
-            } else {
-                float tx = vp.left + 2.0f;
-                if (sb.glyph != 0) {
-                    const wchar_t gs[2] = {sb.glyph, 0};
-                    dc->DrawText(gs, 1, fmt_fluent_12_.Get(), D2D1::RectF(tx, sy, tx + 16.0f, sy + sb.height),
-                                 Brush(dc, sb.id == "pinned" ? pin_gold : accent_text));
-                    tx += 20.0f;
-                }
-                const float tw = MeasureLabelWidth(sb.title, 12.5f, dwrite_.Get(), app_drawer_.fmt_section.Get());
-                dc->DrawText(sb.title.c_str(), static_cast<UINT32>(sb.title.size()), app_drawer_.fmt_section.Get(),
-                             D2D1::RectF(tx, sy, tx + tw + 6.0f, sy + sb.height), Brush(dc, pri),
-                             D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                const std::wstring cnt_s = std::to_wstring(sb.count);
-                const float cw = MeasureLabelWidth(cnt_s, 10.5f, dwrite_.Get(), nullptr) + 12.0f;
-                const D2D1_RECT_F badge = D2D1::RectF(tx + tw + 8.0f, sy + 5.0f, tx + tw + 8.0f + cw, sy + sb.height - 5.0f);
-                dc->FillRoundedRectangle(D2D1::RoundedRect(badge, 9.0f, 9.0f),
-                                         Brush(dc, dark_mode_ ? 0x16FFFFFFu : 0x10000000u));
-                dc->DrawText(cnt_s.c_str(), static_cast<UINT32>(cnt_s.size()), fmt_small_center_.Get(),
-                             badge, Brush(dc, sec));
-                label_right_x = badge.right + 10.0f;
-            }
-
-            const float line_y = std::round(sy + sb.height * 0.5f) + 0.5f;
-            if (label_right_x + 20.0f < vp.right - 8.0f) {
-                dc->DrawLine(D2D1::Point2F(label_right_x, line_y), D2D1::Point2F(vp.right - 8.0f, line_y),
-                             Brush(dc, divider), 1.0f);
-            }
-        }
-
-        // App item cards
-        for (const auto& box : lo.items) {
-            if (box.item_idx >= app_drawer_.query.items.size()) continue;
-            const float cy_card = vp.top + box.content_y - scroll_y;
-            if (cy_card + box.h < vp.top - 4.0f || cy_card > vp.bottom + 4.0f) continue;
-
-            const auto& item = app_drawer_.query.items[box.item_idx];
-            const bool is_hovered = (static_cast<int>(box.item_idx) == app_drawer_.hovered_item_idx);
-            const bool is_selected = (static_cast<int>(box.item_idx) == app_drawer_.selected_item_idx);
-            const D2D1_RECT_F card = D2D1::RectF(ox + box.content_x, cy_card,
-                                                 ox + box.content_x + box.w, cy_card + box.h);
-
-            if (is_selected) {
-                dc->FillRoundedRectangle(D2D1::RoundedRect(card, 12.0f, 12.0f),
-                                         Brush(dc, accent_fill, dark_mode_ ? 0.22f : 0.14f));
-                StrokeCrispRR(dc, card, 12.0f, Brush(dc, accent_fill, 0.85f), 1.5f);
-            } else if (is_hovered) {
-                dc->FillRoundedRectangle(D2D1::RoundedRect(card, 12.0f, 12.0f), Brush(dc, card_hot_bg));
-                StrokeCrispRR(dc, card, 12.0f, Brush(dc, card_hot_border), 1.0f);
-            }
-
-            const float item_opacity = item.hidden ? 0.52f : 1.0f;
-
-            // Crisp 44x44 DIP icon centered near top
-            const float icon_sz = 44.0f;
-            const float icon_x = std::round((card.left + card.right - icon_sz) * 0.5f);
-            const float icon_y = std::round(card.top + 11.0f);
-            const D2D1_RECT_F icon_rc = D2D1::RectF(icon_x, icon_y, icon_x + icon_sz, icon_y + icon_sz);
-
+        auto draw_icon = [&](const model::AppDrawerItem& item, const D2D1_RECT_F& icon_rc, float opacity) {
+            const float sz = icon_rc.right - icon_rc.left;
             if (ID2D1Bitmap* bmp = GetOrUploadAppDrawerIcon(dc, item.raw.app_id)) {
                 const D2D1_SIZE_F bsz = bmp->GetSize();
                 D2D1_RECT_F draw_rc = icon_rc;
                 if (bsz.width > 0.0f && bsz.height > 0.0f) {
-                    const float ratio = std::min(icon_sz / bsz.width, icon_sz / bsz.height);
-                    const float dw = bsz.width * ratio;
-                    const float dh = bsz.height * ratio;
-                    draw_rc = D2D1::RectF(icon_x + (icon_sz - dw) * 0.5f, icon_y + (icon_sz - dh) * 0.5f,
-                                          icon_x + (icon_sz + dw) * 0.5f, icon_y + (icon_sz + dh) * 0.5f);
+                    const float ratio = std::min(sz / bsz.width, sz / bsz.height);
+                    const float bw = bsz.width * ratio;
+                    const float bh = bsz.height * ratio;
+                    draw_rc = D2D1::RectF(icon_rc.left + (sz - bw) * 0.5f, icon_rc.top + (sz - bh) * 0.5f,
+                                          icon_rc.left + (sz + bw) * 0.5f, icon_rc.top + (sz + bh) * 0.5f);
                 }
-                dc->DrawBitmap(bmp, draw_rc, item_opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                dc->DrawBitmap(bmp, draw_rc, opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
             } else {
-                DrawFallbackSquircleIcon(dc, icon_rc, item, app_drawer_.fmt_badge_initial.Get(), item_opacity);
+                DrawFallbackSquircleIcon(dc, icon_rc, item, app_drawer_.fmt_badge_initial.Get(), opacity);
             }
-
-            // Subtle top-right ★ pin badge
-            if (item.pinned) {
-                const D2D1_RECT_F prc = D2D1::RectF(card.right - 22.0f, card.top + 6.0f,
-                                                    card.right - 6.0f, card.top + 22.0f);
-                dc->FillRoundedRectangle(D2D1::RoundedRect(prc, 8.0f, 8.0f),
-                                         Brush(dc, dark_mode_ ? 0x38000000u : 0xCCFFFFFFu));
-                const wchar_t star[2] = {L'\xE735', 0};
-                dc->DrawText(star, 1, fmt_fluent_12_.Get(), prc, Brush(dc, pin_gold, item_opacity));
+        };
+        auto draw_new_dot = [&](const model::AppDrawerItem& item, const D2D1_RECT_F& icon_rc) {
+            const int64_t inst = item.raw.installed_utc;
+            if (inst <= 0 || now_utc - inst > static_cast<int64_t>(kNewInstallSeconds)) return;
+            const D2D1_POINT_2F c = D2D1::Point2F(icon_rc.right - 2.0f, icon_rc.top + 3.0f);
+            dc->FillEllipse(D2D1::Ellipse(c, 6.5f, 6.5f), Brush(dc, dark_mode_ ? 0xC8202531u : 0xD8F4F6FAu));
+            dc->FillEllipse(D2D1::Ellipse(c, 4.5f, 4.5f), Brush(dc, accent_fill));
+        };
+        // Two-line centred label: wraps, and ellipsizes the second line instead of the first.
+        auto draw_label = [&](const std::wstring& text, const D2D1_RECT_F& r, uint32_t argb, float opacity) {
+            IDWriteTextFormat* fmt = app_drawer_.fmt_app_label.Get();
+            if (!dwrite_ || !fmt || text.empty()) return;
+            const float lw = std::max(8.0f, r.right - r.left);
+            auto make = [&](const std::wstring& s) {
+                ComPtr<IDWriteTextLayout> l;
+                dwrite_->CreateTextLayout(s.c_str(), static_cast<UINT32>(s.size()), fmt, lw, 200.0f, &l);
+                return l;
+            };
+            auto lines_of = [](IDWriteTextLayout* l) -> UINT32 {
+                DWRITE_TEXT_METRICS m{};
+                return SUCCEEDED(l->GetMetrics(&m)) ? m.lineCount : 1u;
+            };
+            ComPtr<IDWriteTextLayout> layout = make(text);
+            if (!layout) return;
+            if (lines_of(layout.Get()) > 2) {
+                size_t lo_n = 1;
+                size_t hi_n = text.size();
+                while (lo_n < hi_n) {
+                    const size_t mid = (lo_n + hi_n + 1) / 2;
+                    auto cand = make(TrimWhitespace(std::wstring_view(text).substr(0, mid)) + L"…");
+                    if (cand && lines_of(cand.Get()) <= 2) lo_n = mid; else hi_n = mid - 1;
+                }
+                if (auto fit = make(TrimWhitespace(std::wstring_view(text).substr(0, lo_n)) + L"…")) {
+                    layout = fit;
+                }
             }
+            dc->DrawTextLayout(D2D1::Point2F(r.left, r.top), layout.Get(), Brush(dc, argb, opacity),
+                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        };
 
-            // Subtle top-left hidden eye-slash badge when viewing hidden apps
-            if (item.hidden) {
-                const D2D1_RECT_F hrc = D2D1::RectF(card.left + 6.0f, card.top + 6.0f,
-                                                    card.left + 22.0f, card.top + 22.0f);
-                dc->FillRoundedRectangle(D2D1::RoundedRect(hrc, 8.0f, 8.0f),
-                                         Brush(dc, dark_mode_ ? 0x30FFFFFFu : 0x1A000000u));
-                const wchar_t hg[2] = {L'\xED1A', 0};
-                dc->DrawText(hg, 1, fmt_fluent_12_.Get(), hrc, Brush(dc, sec));
+        // Section headers
+        for (const auto& sb : lo.sections) {
+            const float sy = dy + sb.content_y;
+            if (sy + sb.height < vp.top - 8.0f || sy > vp.bottom + 8.0f) continue;
+            float tx = ox + lo.content_left;
+            if (sb.glyph != 0) {
+                draw_glyph(sb.glyph, D2D1::RectF(tx, sy, tx + 16.0f, sy + sb.height), fmt_fluent_12_.Get(), accent_text);
+                tx += 22.0f;
             }
-
-            // Crisp centered 2-line trimmed label
-            const D2D1_RECT_F lbl_rc = D2D1::RectF(card.left + 4.0f, card.top + 59.0f,
-                                                   card.right - 4.0f, card.bottom - 5.0f);
-            dc->DrawText(item.raw.display_name.c_str(), static_cast<UINT32>(item.raw.display_name.size()),
-                         app_drawer_.fmt_app_label.Get(), lbl_rc, Brush(dc, pri, item_opacity),
-                         D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            const float tw = MeasureLabelWidth(sb.title, 13.5f, dwrite_.Get(), app_drawer_.fmt_section.Get());
+            draw_text(sb.title, D2D1::RectF(tx, sy, tx + tw + 6.0f, sy + sb.height), app_drawer_.fmt_section.Get(), pri);
+            tx += tw + 10.0f;
+            if (!sb.count_text.empty()) {
+                const float cw = MeasureLabelWidth(sb.count_text, 11.5f, dwrite_.Get(), app_drawer_.fmt_hint.Get());
+                draw_text(sb.count_text, D2D1::RectF(tx, sy, tx + cw + 6.0f, sy + sb.height), app_drawer_.fmt_hint.Get(), mut);
+                tx += cw + 10.0f;
+            }
+            if (!sb.hint.empty() && ox + lo.content_right - tx > 40.0f) {
+                draw_text(sb.hint, D2D1::RectF(tx, sy, ox + lo.content_right, sy + sb.height),
+                          app_drawer_.fmt_hint_right.Get(), mut);
+            }
         }
 
-        // Sleek thin scrollbar at right edge of viewport
+        // Grid cells and the 常用 row
+        for (size_t bi = 0; bi < lo.items.size(); ++bi) {
+            const auto& box = lo.items[bi];
+            if (box.kind == AppDrawerBoxKind::Best || box.item_idx >= qry.items.size()) continue;
+            const float top = dy + box.content_y;
+            if (top + box.h < vp.top - 4.0f || top > vp.bottom + 4.0f) continue;
+
+            const auto& item = qry.items[box.item_idx];
+            const bool is_hot = static_cast<int>(bi) == app_drawer_.hovered_box;
+            const bool is_sel = static_cast<int>(bi) == app_drawer_.selected_box;
+            const D2D1_RECT_F cell = D2D1::RectF(ox + box.content_x + 2.0f, top + 2.0f,
+                                                 ox + box.content_x + box.w - 2.0f, top + box.h - 2.0f);
+            if (is_sel) {
+                fill_rr(cell, 12.0f, accent_fill, dark_mode_ ? 0.22f : 0.15f);
+                StrokeCrispRR(dc, cell, 12.0f, Brush(dc, accent_fill, 0.55f), 1.0f);
+            } else if (is_hot) {
+                fill_rr(cell, 12.0f, card_hot_bg);
+            }
+
+            const float opacity = item.hidden ? 0.52f : 1.0f;
+            const float isz = box.icon_size;
+            const float ix = std::round(ox + box.content_x + (box.w - isz) * 0.5f);
+            const float iy = std::round(top + box.icon_top);
+            const D2D1_RECT_F icon_rc = D2D1::RectF(ix, iy, ix + isz, iy + isz);
+            draw_icon(item, icon_rc, opacity);
+            draw_new_dot(item, icon_rc);
+
+            if (item.hidden) {
+                const D2D1_RECT_F hrc = D2D1::RectF(cell.left + 6.0f, cell.top + 6.0f, cell.left + 22.0f, cell.top + 22.0f);
+                fill_rr(hrc, 8.0f, dark_mode_ ? 0x30FFFFFFu : 0x1A000000u);
+                draw_glyph(L'\xED1A', hrc, fmt_fluent_12_.Get(), sec);
+            }
+
+            draw_label(item.raw.display_name,
+                       D2D1::RectF(ox + box.content_x + 5.0f, top + box.label_top,
+                                   ox + box.content_x + box.w - 5.0f, top + box.label_top + box.label_h),
+                       pri, opacity);
+        }
+
+        // Best-match card
+        if (lo.best.present) {
+            const auto& bc = lo.best;
+            int best_box = -1;
+            for (size_t bi = 0; bi < lo.items.size(); ++bi) {
+                if (lo.items[bi].kind == AppDrawerBoxKind::Best) { best_box = static_cast<int>(bi); break; }
+            }
+            const float ctop = dy + bc.rect.top;
+            if (best_box >= 0 && ctop + (bc.rect.bottom - bc.rect.top) > vp.top - 4.0f && ctop < vp.bottom + 4.0f) {
+                const auto& item = qry.items[lo.items[static_cast<size_t>(best_box)].item_idx];
+                const bool sel = app_drawer_.selected_box == best_box;
+                const D2D1_RECT_F card = D2D1::RectF(ox + bc.rect.left, ctop, ox + bc.rect.right,
+                                                     ctop + (bc.rect.bottom - bc.rect.top));
+                fill_rr(card, 16.0f, dark_mode_ ? 0x1EFFFFFFu : 0xD0FFFFFFu);
+                StrokeCrispRR(dc, card, 16.0f, Brush(dc, sel ? accent_fill : ctrl_border, sel ? 0.75f : 1.0f),
+                              sel ? 1.5f : 1.0f);
+
+                const D2D1_RECT_F icon_rc = D2D1::RectF(std::round(ox + bc.icon_rect.left), std::round(dy + bc.icon_rect.top),
+                                                        std::round(ox + bc.icon_rect.right), std::round(dy + bc.icon_rect.bottom));
+                draw_icon(item, icon_rc, 1.0f);
+                draw_new_dot(item, icon_rc);
+
+                const D2D1_RECT_F nr = D2D1::RectF(ox + bc.name_rect.left, dy + bc.name_rect.top,
+                                                   ox + bc.name_rect.right, dy + bc.name_rect.bottom);
+                const std::wstring& nm = item.raw.display_name;
+                ComPtr<IDWriteTextLayout> nl;
+                if (dwrite_ && app_drawer_.fmt_best_name) {
+                    dwrite_->CreateTextLayout(nm.c_str(), static_cast<UINT32>(nm.size()), app_drawer_.fmt_best_name.Get(),
+                                              std::max(8.0f, nr.right - nr.left), nr.bottom - nr.top, &nl);
+                }
+                if (nl) {
+                    if (bc.highlight_len > 0 && static_cast<size_t>(bc.highlight_begin + bc.highlight_len) <= nm.size()) {
+                        ComPtr<ID2D1SolidColorBrush> hb;
+                        dc->CreateSolidColorBrush(ArgbToColorF(accent_text), &hb);
+                        if (hb) {
+                            nl->SetDrawingEffect(hb.Get(), DWRITE_TEXT_RANGE{static_cast<UINT32>(bc.highlight_begin),
+                                                                             static_cast<UINT32>(bc.highlight_len)});
+                        }
+                    }
+                    dc->DrawTextLayout(D2D1::Point2F(nr.left, nr.top), nl.Get(), Brush(dc, pri),
+                                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
+
+                std::wstring sub;
+                if (auto cat = app_drawer_.catalog.FindCategory(item.category_id)) sub = cat->name;
+                if (app_drawer_.best_running) sub += (sub.empty() ? L"正在运行" : L" · 正在运行");
+                draw_text(sub, D2D1::RectF(ox + bc.sub_rect.left, dy + bc.sub_rect.top,
+                                           ox + bc.sub_rect.right, dy + bc.sub_rect.bottom),
+                          app_drawer_.fmt_hint.Get(), sec);
+
+                auto draw_btn = [&](const D2D1_RECT_F& r, const wchar_t* label, bool primary, const char* id) {
+                    const D2D1_RECT_F br = D2D1::RectF(ox + r.left, dy + r.top, ox + r.right, dy + r.bottom);
+                    const bool hot = (app_drawer_.hovered_control_id == id);
+                    if (primary) {
+                        fill_rr(br, 8.0f, hot ? BlendTowardWhite(accent_fill, 0.10f) : accent_fill);
+                    } else {
+                        fill_rr(br, 8.0f, hot ? ctrl_hot : ctrl_bg);
+                        StrokeCrispRR(dc, br, 8.0f, Brush(dc, ctrl_border), 1.0f);
+                    }
+                    const uint32_t fg = primary ? accent_on_fill : pri;
+                    D2D1_RECT_F tr = br;
+                    if (primary && bc.show_enter_hint) {
+                        const D2D1_RECT_F kr = D2D1::RectF(br.right - 46.0f, br.top + 6.0f, br.right - 8.0f, br.bottom - 6.0f);
+                        fill_rr(kr, 5.0f, accent_on_fill, 0.20f);
+                        dc->DrawText(L"Enter", 5, app_drawer_.fmt_kbd.Get(), kr, Brush(dc, fg));
+                        tr.right = br.right - 44.0f;
+                    }
+                    dc->DrawText(label, static_cast<UINT32>(std::wcslen(label)), app_drawer_.fmt_btn.Get(), tr,
+                                 Brush(dc, fg), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                };
+                draw_btn(bc.admin_btn, L"以管理员身份运行", false, "best-admin");
+                draw_btn(bc.location_btn, L"打开文件位置", false, "best-location");
+                draw_btn(bc.open_btn, L"打开", true, "best-open");
+            }
+        }
+
+        // Thin scrollbar
         if (lo.max_scroll_y > 1.0f) {
             const float track_h = std::max(24.0f, vp_h - 12.0f);
             const float thumb_h = std::clamp(track_h * (vp_h / std::max(vp_h, lo.content_h)), 28.0f, track_h);
             const float t = scroll_y / lo.max_scroll_y;
             const float ty = vp.top + 6.0f + (track_h - thumb_h) * t;
-            const D2D1_RECT_F sbr = D2D1::RectF(vp.right - 4.0f, ty, vp.right - 1.0f, ty + thumb_h);
-            dc->FillRoundedRectangle(D2D1::RoundedRect(sbr, 1.5f, 1.5f),
-                                     Brush(dc, dark_mode_ ? 0x44FFFFFFu : 0x36000000u));
+            fill_rr(D2D1::RectF(vp.right - 5.0f, ty, vp.right - 2.0f, ty + thumb_h), 1.5f,
+                    dark_mode_ ? 0x44FFFFFFu : 0x36000000u);
         }
     }
 
     dc->PopAxisAlignedClip();
 
     // -----------------------------------------------------------------------
-    // 5. Right-Edge Android A-Z Quick-Jump Index Rail + Floating 44x44 Bubble
+    // 5. Slim footer: status on the left, hidden-apps link on the right
     // -----------------------------------------------------------------------
-    if (lo.show_rail && !lo.rail_slots.empty()) {
-        const D2D1_RECT_F rr = off_rect(lo.rail_rect);
-        const bool rail_hot = app_drawer_.rail_dragging || (app_drawer_.rail_hovered_key != 0);
-        dc->FillRoundedRectangle(
-            D2D1::RoundedRect(rr, 11.0f, 11.0f),
-            Brush(dc, dark_mode_ ? (rail_hot ? 0x1EFFFFFFu : 0x10FFFFFFu)
-                                 : (rail_hot ? 0xBAFFFFFFu : 0x76FFFFFFu)));
-        StrokeCrispRR(dc, rr, 11.0f, Brush(dc, dark_mode_ ? 0x18FFFFFFu : 0x14000000u), 1.0f);
+    {
+        const float fy = std::round(oy + lo.footer_rect.top) - 0.5f;
+        dc->DrawLine(D2D1::Point2F(ox, fy), D2D1::Point2F(ox + w, fy), Brush(dc, divider), 1.0f);
 
-        for (const auto& sl : lo.rail_slots) {
-            const D2D1_RECT_F sr = off_rect(sl.rect);
-            const float rcx = (sr.left + sr.right) * 0.5f;
-            const float rcy = (sr.top + sr.bottom) * 0.5f;
-            if (sl.active) {
-                const float r = std::min(8.0f, (sr.bottom - sr.top) * 0.48f + 1.5f);
-                dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(rcx, rcy), r, r), Brush(dc, accent_fill));
-            }
-            const wchar_t ch_s[2] = {sl.key, 0};
-            const uint32_t fg = sl.active ? accent_on_fill : (sl.enabled ? pri : mut);
-            const float alpha = sl.active ? 1.0f : (sl.enabled ? 0.94f : 0.62f);
-            dc->DrawText(ch_s, 1, app_drawer_.fmt_rail.Get(), sr, Brush(dc, fg, alpha));
+        const D2D1_RECT_F fr = off_rect(lo.footer_rect);
+        const uint64_t now_ms = GetTickCount64();
+        const bool notice = !app_drawer_.status_notice.empty() && now_ms < app_drawer_.status_notice_until_ms;
+        std::wstring left_status;
+        if (notice) {
+            left_status = app_drawer_.status_notice;
+        } else if (app_drawer_.scanning) {
+            left_status = L"正在刷新应用列表…";
+        } else if (lo.empty_search || !app_drawer_.search_query.empty()) {
+            left_status = std::to_wstring(app_drawer_.query.total_visible) + L" 个结果";
+        } else {
+            left_status = std::to_wstring(app_drawer_.query.total_visible) + L" 个应用";
         }
 
-        // Sleek floating accent 44x44 DIP letter bubble immediately left of rail
-        if (lo.show_bubble && lo.bubble_key != 0) {
-            const D2D1_RECT_F br = off_rect(lo.bubble_rect);
-            const float brad = 14.0f;
-            // Soft ambient drop shadow behind floating bubble
-            for (int si = 2; si >= 0; --si) {
-                const float exp = static_cast<float>(si + 1) * 2.2f;
-                const D2D1_RECT_F sh = D2D1::RectF(br.left - exp, br.top - exp + 2.0f,
-                                                   br.right + exp, br.bottom + exp + 2.0f);
-                dc->FillRoundedRectangle(D2D1::RoundedRect(sh, brad + exp * 0.5f, brad + exp * 0.5f),
-                                         Brush(dc, 0x14000000u));
-            }
-            dc->FillRoundedRectangle(D2D1::RoundedRect(br, brad, brad), Brush(dc, accent_fill));
-            StrokeCrispRR(dc, br, brad, Brush(dc, 0x48FFFFFFu), 1.0f);
+        const bool has_link = lo.footer_hidden_chip_rect.right > lo.footer_hidden_chip_rect.left;
+        const float text_right = has_link ? ox + lo.footer_hidden_chip_rect.left - 8.0f : fr.right - kPadX;
+        draw_text(left_status, D2D1::RectF(fr.left + kPadX + 2.0f, fr.top, std::max(fr.left + 80.0f, text_right), fr.bottom),
+                  app_drawer_.fmt_hint.Get(), notice ? accent_text : sec);
 
-            const wchar_t bs[2] = {lo.bubble_key, 0};
-            dc->DrawText(bs, 1, app_drawer_.fmt_bubble.Get(), br, Brush(dc, accent_on_fill));
+        if (has_link) {
+            const D2D1_RECT_F cr = off_rect(lo.footer_hidden_chip_rect);
+            const bool hot = (app_drawer_.hovered_control_id == "footer-hidden");
+            if (hot) fill_rr(cr, 8.0f, ctrl_bg);
+            const std::wstring link = L"隐藏的应用 (" + std::to_wstring(app_drawer_.catalog.HiddenCount()) + L")";
+            draw_text(link, D2D1::RectF(cr.left + 8.0f, cr.top, cr.right - 8.0f, cr.bottom),
+                      app_drawer_.fmt_hint_right.Get(), accent_text);
         }
     }
-
-    // -----------------------------------------------------------------------
-    // 6. Quiet Anchored Footer Bar (status / hidden count / keyboard hints)
-    // -----------------------------------------------------------------------
-    const float foot_div_y = std::round(oy + lo.footer_rect.top) + 0.5f;
-    dc->DrawLine(D2D1::Point2F(ox + kPadX, foot_div_y), D2D1::Point2F(ox + w - kPadX, foot_div_y),
-                 Brush(dc, divider), 1.0f);
-
-    const D2D1_RECT_F fr = off_rect(lo.footer_rect);
-    const uint64_t now_ms = GetTickCount64();
-    std::wstring left_status;
-    if (!app_drawer_.status_notice.empty() && now_ms < app_drawer_.status_notice_until_ms) {
-        left_status = app_drawer_.status_notice;
-    } else if (app_drawer_.scanning) {
-        left_status = L"正在刷新应用列表…";
-    } else if (!app_drawer_.search_query.empty()) {
-        left_status = L"找到 " + std::to_wstring(app_drawer_.query.total_visible) + L" 个匹配应用";
-    } else {
-        left_status = L"共 " + std::to_wstring(app_drawer_.query.total_visible) + L" 个应用";
-        if (app_drawer_.query.hidden_count > 0) {
-            left_status += L" · 已隐藏 " + std::to_wstring(app_drawer_.query.hidden_count) + L" 个";
-        }
-    }
-
-    const wchar_t* right_hint = (lo.card_w < 540)
-                                    ? L"右键管理 · Enter 打开"
-                                    : L"右键应用管理分类/固定 · 方向键选择 · Enter 打开";
-    const float hint_w = MeasureLabelWidth(right_hint, 11.0f, dwrite_.Get(), fmt_small_right_.Get()) + 10.0f;
-
-    dc->DrawText(left_status.c_str(), static_cast<UINT32>(left_status.size()), fmt_small_.Get(),
-                 D2D1::RectF(fr.left, fr.top, std::max(fr.left + 80.0f, fr.right - hint_w - 8.0f), fr.bottom),
-                 Brush(dc, (!app_drawer_.status_notice.empty() && now_ms < app_drawer_.status_notice_until_ms)
-                               ? accent_text : sec),
-                 D2D1_DRAW_TEXT_OPTIONS_CLIP);
-    dc->DrawText(right_hint, static_cast<UINT32>(std::wcslen(right_hint)), fmt_small_right_.Get(),
-                 D2D1::RectF(fr.right - hint_w, fr.top, fr.right, fr.bottom),
-                 Brush(dc, mut), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
 // ---------------------------------------------------------------------------
-// Input & Interaction: Mouse, Scroll, A-Z Drag, Keyboard, & Fluent Menus
+// Input & Interaction
 // ---------------------------------------------------------------------------
 
 void DesktopOverlayController::HandleAppDrawerMouseMove(int card_x, int card_y) {
@@ -2113,58 +1968,34 @@ void DesktopOverlayController::HandleAppDrawerMouseMove(int card_x, int card_y) 
     const float fy = static_cast<float>(card_y);
     const auto& lo = app_drawer_.layout;
 
-    // Press-and-drag scrubbing on right-edge Android A-Z index rail
-    if (app_drawer_.rail_dragging && lo.show_rail) {
-        const wchar_t key = lo.HitTestRailKey(fx, fy, /*clamp_y=*/true);
-        if (key != 0) {
-            float target_y = app_drawer_.scroll_y;
-            wchar_t resolved = key;
-            if (lo.ResolveRailJumpScrollY(key, app_drawer_.query, target_y, resolved)) {
-                app_drawer_.scroll_y = target_y;
-            }
-            app_drawer_.rail_hovered_key = key;
-            app_drawer_.rail_bubble_key = key;
-            app_drawer_.rail_bubble_y = std::clamp(fy, lo.rail_rect.top, lo.rail_rect.bottom);
-            QueueVisibleAppDrawerIcons();
-            Render();
-        }
-        return;
-    }
-
-    int new_item = lo.HitTestItem(fx, fy, app_drawer_.scroll_y);
-    int new_cat = lo.HitTestCategoryPill(fx, fy);
-    wchar_t new_rail = lo.HitTestRailKey(fx, fy, /*clamp_y=*/false);
+    int new_box = lo.HitTestItem(fx, fy, app_drawer_.scroll_y);
+    const int new_side = lo.HitTestSideRow(fx, fy);
     std::string new_ctrl;
-    if (!app_drawer_.search_query.empty() && PtInRectF(lo.search_clear_rect, fx, fy)) {
+    if (PtInRectF(lo.more_btn_rect, fx, fy)) {
+        new_ctrl = "more";
+    } else if (!app_drawer_.search_query.empty() && PtInRectF(lo.search_clear_rect, fx, fy)) {
         new_ctrl = "clear";
-    } else if (PtInRectF(lo.sort_btn_rect, fx, fy)) {
-        new_ctrl = "sort";
-    } else if (PtInRectF(lo.view_btn_rect, fx, fy)) {
-        new_ctrl = "view";
-    } else if (PtInRectF(lo.cat_add_btn_rect, fx, fy)) {
-        new_ctrl = "add-cat";
-    } else if (lo.cat_can_scroll_left && PtInRectF(lo.cat_left_arrow_rect, fx, fy)) {
-        new_ctrl = "cat-l";
-        new_cat = -1;
-    } else if (lo.cat_can_scroll_right && PtInRectF(lo.cat_right_arrow_rect, fx, fy)) {
-        new_ctrl = "cat-r";
-        new_cat = -1;
     } else if (lo.inline_editor_open && PtInRectF(lo.inline_ok_rect, fx, fy)) {
         new_ctrl = "inline-ok";
     } else if (lo.inline_editor_open && PtInRectF(lo.inline_cancel_rect, fx, fy)) {
         new_ctrl = "inline-cancel";
-    } else if (app_drawer_.query.items.empty() && !app_drawer_.search_query.empty() &&
-               PtInRectF(lo.empty_action_rect, fx, fy)) {
+    } else if (lo.empty_search && PtInRectF(lo.empty_action_rect, fx, fy)) {
         new_ctrl = "empty-clear";
+    } else if (PtInRectF(lo.footer_hidden_chip_rect, fx, fy)) {
+        new_ctrl = "footer-hidden";
+    } else {
+        switch (lo.HitTestBestButton(fx, fy, app_drawer_.scroll_y)) {
+        case 1: new_ctrl = "best-admin"; break;
+        case 2: new_ctrl = "best-location"; break;
+        case 3: new_ctrl = "best-open"; break;
+        default: break;
+        }
     }
 
-    if (new_item != app_drawer_.hovered_item_idx ||
-        new_cat != app_drawer_.hovered_cat_pill_idx ||
-        new_rail != app_drawer_.rail_hovered_key ||
+    if (new_box != app_drawer_.hovered_box || new_side != app_drawer_.hovered_side_idx ||
         new_ctrl != app_drawer_.hovered_control_id) {
-        app_drawer_.hovered_item_idx = new_item;
-        app_drawer_.hovered_cat_pill_idx = new_cat;
-        app_drawer_.rail_hovered_key = new_rail;
+        app_drawer_.hovered_box = new_box;
+        app_drawer_.hovered_side_idx = new_side;
         app_drawer_.hovered_control_id = std::move(new_ctrl);
         Render();
     }
@@ -2175,11 +2006,17 @@ void DesktopOverlayController::HandleAppDrawerLeftDown(int card_x, int card_y) {
     const float fy = static_cast<float>(card_y);
     const auto lo = app_drawer_.layout; // snapshot copy before mutations
 
-    // 1. Search clear button
-    if (!app_drawer_.search_query.empty() && PtInRectF(lo.search_clear_rect, fx, fy)) {
+    auto clear_search_text = [&]() {
         app_drawer_.search_query.clear();
         if (app_drawer_.inline_mode == AppDrawerInlineMode::None && popup_edit_hwnd_ && IsWindow(popup_edit_hwnd_)) {
             SetWindowTextW(popup_edit_hwnd_, L"");
+        }
+    };
+
+    // 1. Search clear button
+    if (!app_drawer_.search_query.empty() && PtInRectF(lo.search_clear_rect, fx, fy)) {
+        clear_search_text();
+        if (popup_edit_hwnd_ && IsWindow(popup_edit_hwnd_) && app_drawer_.inline_mode == AppDrawerInlineMode::None) {
             SetFocus(popup_edit_hwnd_);
         }
         RefreshAppDrawerQuery(true, false);
@@ -2188,7 +2025,7 @@ void DesktopOverlayController::HandleAppDrawerLeftDown(int card_x, int card_y) {
         return;
     }
 
-    // 2. Search capsule focus
+    // 2. Search field focus
     if (PtInRectF(lo.search_rect, fx, fy)) {
         if (app_drawer_.inline_mode != AppDrawerInlineMode::None) {
             CancelAppDrawerInlineCategoryEdit();
@@ -2198,30 +2035,19 @@ void DesktopOverlayController::HandleAppDrawerLeftDown(int card_x, int card_y) {
         return;
     }
 
-    // 3. Sort dropdown pill button -> Fluent radio menu
-    if (PtInRectF(lo.sort_btn_rect, fx, fy)) {
-        POINT anchor{ToPx(card_screen_x_ + static_cast<int>(std::lround(lo.sort_btn_rect.left))),
-                     ToPx(card_screen_y_ + static_cast<int>(std::lround(lo.sort_btn_rect.bottom + 4.0f)))};
-        const int cmd = TrackOverlayFluentMenu(anchor, BuildAppDrawerSortMenu(app_drawer_.catalog.State().sort_mode));
-        if (cmd != kAppCmdNone) {
-            ExecuteAppDrawerMenuCommand(cmd, nullptr, {}, {});
-        }
-        return;
-    }
-
-    // 4. View/Manage dropdown pill button -> Fluent menu
-    if (PtInRectF(lo.view_btn_rect, fx, fy)) {
-        POINT anchor{ToPx(card_screen_x_ + static_cast<int>(std::lround(lo.view_btn_rect.left))),
-                     ToPx(card_screen_y_ + static_cast<int>(std::lround(lo.view_btn_rect.bottom + 4.0f)))};
+    // 3. "more" button -> sort / view / manage menu
+    if (PtInRectF(lo.more_btn_rect, fx, fy)) {
+        POINT anchor{ToPx(card_screen_x_ + static_cast<int>(std::lround(lo.more_btn_rect.left))),
+                     ToPx(card_screen_y_ + static_cast<int>(std::lround(lo.more_btn_rect.bottom + 4.0f)))};
         const int cmd = TrackOverlayFluentMenu(
-            anchor, BuildAppDrawerViewManageMenu(app_drawer_.catalog.State(), app_drawer_.catalog.HiddenCount()));
+            anchor, BuildAppDrawerEmptyMenu(app_drawer_.catalog.State(), app_drawer_.catalog.HiddenCount()));
         if (cmd != kAppCmdNone) {
             ExecuteAppDrawerMenuCommand(cmd, nullptr, {}, {});
         }
         return;
     }
 
-    // 5. Inline category editor controls
+    // 4. Inline category editor controls
     if (lo.inline_editor_open) {
         if (PtInRectF(lo.inline_ok_rect, fx, fy)) {
             CommitAppDrawerInlineCategoryEdit();
@@ -2237,78 +2063,59 @@ void DesktopOverlayController::HandleAppDrawerLeftDown(int card_x, int card_y) {
         }
     }
 
-    // 6. Category '+' button (or '+ 新建分类')
-    if (PtInRectF(lo.cat_add_btn_rect, fx, fy)) {
-        if (app_drawer_.inline_mode == AppDrawerInlineMode::CreateCategory) {
-            CancelAppDrawerInlineCategoryEdit();
-        } else {
-            BeginAppDrawerInlineCategoryEdit(AppDrawerInlineMode::CreateCategory);
+    // 5. Footer "隐藏的应用 (N)" link
+    if (PtInRectF(lo.footer_hidden_chip_rect, fx, fy)) {
+        ExecuteAppDrawerMenuCommand(kAppCmdToggleShowHidden, nullptr, {}, {});
+        return;
+    }
+
+    // 6. Sidebar rows
+    const int side_idx = lo.HitTestSideRow(fx, fy);
+    if (side_idx >= 0 && static_cast<size_t>(side_idx) < lo.side_rows.size()) {
+        const auto& row = lo.side_rows[static_cast<size_t>(side_idx)];
+        if (row.is_add) {
+            if (app_drawer_.inline_mode == AppDrawerInlineMode::CreateCategory) {
+                CancelAppDrawerInlineCategoryEdit();
+            } else {
+                BeginAppDrawerInlineCategoryEdit(AppDrawerInlineMode::CreateCategory);
+            }
+            return;
         }
-        return;
-    }
-
-    // 7. Category bar overflow arrows
-    if (lo.cat_can_scroll_left && PtInRectF(lo.cat_left_arrow_rect, fx, fy)) {
-        app_drawer_.cat_scroll_x = std::max(0.0f, app_drawer_.cat_scroll_x - 160.0f);
-        RecomputeAppDrawerLayout();
-        Render();
-        return;
-    }
-    if (lo.cat_can_scroll_right && PtInRectF(lo.cat_right_arrow_rect, fx, fy)) {
-        app_drawer_.cat_scroll_x = std::min(lo.cat_max_scroll_x, app_drawer_.cat_scroll_x + 160.0f);
-        RecomputeAppDrawerLayout();
-        Render();
-        return;
-    }
-
-    // 8. Category pill selection
-    const int cat_idx = lo.HitTestCategoryPill(fx, fy);
-    if (cat_idx >= 0 && static_cast<size_t>(cat_idx) < lo.category_pills.size()) {
-        const std::string chosen = lo.category_pills[static_cast<size_t>(cat_idx)].id;
-        // Selecting a category tab while search is active clears search so user sees that category immediately.
+        const std::string chosen = row.id;
         if (!app_drawer_.search_query.empty()) {
-            app_drawer_.search_query.clear();
-            if (app_drawer_.inline_mode == AppDrawerInlineMode::None && popup_edit_hwnd_ && IsWindow(popup_edit_hwnd_)) {
-                SetWindowTextW(popup_edit_hwnd_, L"");
+            clear_search_text();
+        }
+        const auto view_mode = app_drawer_.catalog.State().view_mode;
+        if (view_mode == model::AppDrawerViewMode::GroupedByAlpha) {
+            if (app_drawer_.catalog.SetViewMode(model::AppDrawerViewMode::CategoryTabs)) {
+                NotifyAppDrawerStateChanged();
             }
         }
-        app_drawer_.active_category = chosen;
-        if (app_drawer_.catalog.SetLastCategory(chosen)) {
-            NotifyAppDrawerStateChanged();
+        const bool grouped_cat = view_mode == model::AppDrawerViewMode::GroupedByCat;
+        if (!grouped_cat) {
+            app_drawer_.active_category = chosen;
+            if (app_drawer_.catalog.SetLastCategory(chosen)) {
+                NotifyAppDrawerStateChanged();
+            }
         }
         RefreshAppDrawerQuery(true, false);
+        if (grouped_cat && chosen != model::kAppCatAll) {
+            const float sy = app_drawer_.layout.SectionContentY("cat:" + chosen);
+            if (sy >= 0.0f) {
+                app_drawer_.scroll_y = std::clamp(sy - 6.0f, 0.0f, app_drawer_.layout.max_scroll_y);
+                RecomputeAppDrawerLayout();
+            }
+        }
         EnsureAppDrawerCategoryVisible(chosen);
         QueueVisibleAppDrawerIcons();
         Render();
         return;
     }
 
-    // 9. Right-edge A-Z quick-jump index rail (click OR press-and-drag)
-    if (lo.show_rail && PtInRectF(lo.rail_rect, fx, fy)) {
-        const wchar_t key = lo.HitTestRailKey(fx, fy, /*clamp_y=*/true);
-        if (key != 0) {
-            app_drawer_.rail_dragging = true;
-            if (hwnd_) SetCapture(hwnd_);
-            float target_y = app_drawer_.scroll_y;
-            wchar_t resolved = key;
-            if (lo.ResolveRailJumpScrollY(key, app_drawer_.query, target_y, resolved)) {
-                app_drawer_.scroll_y = target_y;
-            }
-            app_drawer_.rail_hovered_key = key;
-            app_drawer_.rail_bubble_key = key;
-            app_drawer_.rail_bubble_y = std::clamp(fy, lo.rail_rect.top, lo.rail_rect.bottom);
-            QueueVisibleAppDrawerIcons();
-            Render();
-        }
-        return;
-    }
-
-    // 10. Empty state "清空搜索" button
-    if (app_drawer_.query.items.empty() && !app_drawer_.search_query.empty() &&
-        PtInRectF(lo.empty_action_rect, fx, fy)) {
-        app_drawer_.search_query.clear();
-        if (app_drawer_.inline_mode == AppDrawerInlineMode::None && popup_edit_hwnd_ && IsWindow(popup_edit_hwnd_)) {
-            SetWindowTextW(popup_edit_hwnd_, L"");
+    // 7. Empty-search "清空搜索" button
+    if (lo.empty_search && PtInRectF(lo.empty_action_rect, fx, fy)) {
+        clear_search_text();
+        if (popup_edit_hwnd_ && IsWindow(popup_edit_hwnd_) && app_drawer_.inline_mode == AppDrawerInlineMode::None) {
             SetFocus(popup_edit_hwnd_);
         }
         RefreshAppDrawerQuery(true, false);
@@ -2317,22 +2124,30 @@ void DesktopOverlayController::HandleAppDrawerLeftDown(int card_x, int card_y) {
         return;
     }
 
-    // 11. App card left-click -> launch app + record usage + dismiss
-    const int hit_idx = lo.HitTestItem(fx, fy, app_drawer_.scroll_y);
-    if (hit_idx >= 0 && static_cast<size_t>(hit_idx) < app_drawer_.query.items.size()) {
-        const model::AppDrawerItem item_copy = app_drawer_.query.items[static_cast<size_t>(hit_idx)];
-        LaunchAppDrawerItem(item_copy, /*run_as_admin=*/false);
-        return;
+    // 8. Best-match card buttons
+    const int btn = lo.HitTestBestButton(fx, fy, app_drawer_.scroll_y);
+    if (btn != 0) {
+        for (const auto& box : lo.items) {
+            if (box.kind != AppDrawerBoxKind::Best || box.item_idx >= app_drawer_.query.items.size()) continue;
+            const model::AppDrawerItem item_copy = app_drawer_.query.items[box.item_idx];
+            if (btn == 2) {
+                ExecuteAppDrawerMenuCommand(kAppCmdOpenLocation, &item_copy, {}, {});
+            } else {
+                LaunchAppDrawerItem(item_copy, /*run_as_admin=*/btn == 1);
+            }
+            return;
+        }
     }
-}
 
-void DesktopOverlayController::HandleAppDrawerLeftUp() {
-    if (!app_drawer_.rail_dragging) return;
-    app_drawer_.rail_dragging = false;
-    app_drawer_.rail_bubble_key = 0;
-    app_drawer_.rail_bubble_y = -1.0f;
-    if (hwnd_ && GetCapture() == hwnd_) ReleaseCapture();
-    Render();
+    // 9. App cell / best card click -> launch + record usage + dismiss
+    const int hit = lo.HitTestItem(fx, fy, app_drawer_.scroll_y);
+    if (hit >= 0 && static_cast<size_t>(hit) < lo.items.size()) {
+        const size_t item_idx = lo.items[static_cast<size_t>(hit)].item_idx;
+        if (item_idx < app_drawer_.query.items.size()) {
+            const model::AppDrawerItem item_copy = app_drawer_.query.items[item_idx];
+            LaunchAppDrawerItem(item_copy, /*run_as_admin=*/false);
+        }
+    }
 }
 
 void DesktopOverlayController::HandleAppDrawerRightClick(int card_x, int card_y) {
@@ -2345,11 +2160,12 @@ void DesktopOverlayController::HandleAppDrawerRightClick(int card_x, int card_y)
     };
 
     // 1. App item right-click
-    const int hit_idx = lo.HitTestItem(fx, fy, app_drawer_.scroll_y);
-    if (hit_idx >= 0 && static_cast<size_t>(hit_idx) < app_drawer_.query.items.size()) {
-        app_drawer_.selected_item_idx = hit_idx;
+    const int hit = lo.HitTestItem(fx, fy, app_drawer_.scroll_y);
+    if (hit >= 0 && static_cast<size_t>(hit) < lo.items.size() &&
+        lo.items[static_cast<size_t>(hit)].item_idx < app_drawer_.query.items.size()) {
+        app_drawer_.selected_box = hit;
         Render();
-        const model::AppDrawerItem item_copy = app_drawer_.query.items[static_cast<size_t>(hit_idx)];
+        const model::AppDrawerItem item_copy = app_drawer_.query.items[lo.items[static_cast<size_t>(hit)].item_idx];
         const bool pinned_dock = callbacks_.on_app_drawer_is_pinned_to_dock
                                      ? callbacks_.on_app_drawer_is_pinned_to_dock(item_copy.raw)
                                      : false;
@@ -2362,10 +2178,11 @@ void DesktopOverlayController::HandleAppDrawerRightClick(int card_x, int card_y)
         return;
     }
 
-    // 2. Category pill right-click
-    const int cat_idx = lo.HitTestCategoryPill(fx, fy);
-    if (cat_idx >= 0 && static_cast<size_t>(cat_idx) < lo.category_pills.size()) {
-        const std::string cat_id = lo.category_pills[static_cast<size_t>(cat_idx)].id;
+    // 2. Sidebar category right-click
+    const int side_idx = lo.HitTestSideRow(fx, fy);
+    if (side_idx >= 0 && static_cast<size_t>(side_idx) < lo.side_rows.size() &&
+        !lo.side_rows[static_cast<size_t>(side_idx)].is_add) {
+        const std::string cat_id = lo.side_rows[static_cast<size_t>(side_idx)].id;
         auto menu_items = BuildAppDrawerCategoryMenu(cat_id);
         const int cmd = TrackOverlayFluentMenu(screen_px, std::move(menu_items));
         if (cmd != kAppCmdNone) {
@@ -2383,35 +2200,32 @@ void DesktopOverlayController::HandleAppDrawerRightClick(int card_x, int card_y)
 }
 
 void DesktopOverlayController::HandleAppDrawerContextMenuKey() {
-    if (app_drawer_.selected_item_idx >= 0 &&
-        static_cast<size_t>(app_drawer_.selected_item_idx) < app_drawer_.query.items.size()) {
-        for (const auto& box : app_drawer_.layout.items) {
-            if (static_cast<int>(box.item_idx) == app_drawer_.selected_item_idx) {
-                const int cx = static_cast<int>(std::lround(box.content_x + box.w * 0.5f));
-                const int cy = static_cast<int>(std::lround(
-                    app_drawer_.layout.grid_viewport.top + box.content_y - app_drawer_.scroll_y + box.h * 0.5f));
-                HandleAppDrawerRightClick(cx, cy);
-                return;
-            }
-        }
+    const auto& lo = app_drawer_.layout;
+    if (app_drawer_.selected_box >= 0 && static_cast<size_t>(app_drawer_.selected_box) < lo.items.size()) {
+        const auto& box = lo.items[static_cast<size_t>(app_drawer_.selected_box)];
+        const int cx = static_cast<int>(std::lround(box.content_x + box.w * 0.5f));
+        const int cy = static_cast<int>(std::lround(lo.grid_viewport.top + box.content_y - app_drawer_.scroll_y + box.h * 0.5f));
+        HandleAppDrawerRightClick(cx, cy);
+        return;
     }
     HandleAppDrawerRightClick(card_w_ / 2, card_h_ / 2);
 }
 
 void DesktopOverlayController::HandleAppDrawerMouseWheel(int delta, bool horizontal, int card_x, int card_y) {
+    if (horizontal) return;
     const float fx = static_cast<float>(card_x);
     const float fy = static_cast<float>(card_y);
     const auto& lo = app_drawer_.layout;
 
-    // Horizontal scrolling on Category Pill Bar
-    if ((horizontal || PtInRectF(lo.cat_bar_rect, fx, fy)) && lo.cat_max_scroll_x > 0.0f) {
-        const float step = static_cast<float>(delta) * 0.55f;
-        const float next = std::clamp(app_drawer_.cat_scroll_x + (horizontal ? step : -step),
-                                      0.0f, lo.cat_max_scroll_x);
-        if (std::abs(next - app_drawer_.cat_scroll_x) > 0.5f) {
-            app_drawer_.cat_scroll_x = next;
-            RecomputeAppDrawerLayout();
-            Render();
+    if (PtInRectF(lo.side_rect, fx, fy)) {
+        if (lo.side_max_scroll_y > 0.0f) {
+            const float next = std::clamp(app_drawer_.side_scroll_y - static_cast<float>(delta) * 0.55f,
+                                          0.0f, lo.side_max_scroll_y);
+            if (std::abs(next - app_drawer_.side_scroll_y) > 0.5f) {
+                app_drawer_.side_scroll_y = next;
+                RecomputeAppDrawerLayout();
+                Render();
+            }
         }
         return;
     }
@@ -2429,36 +2243,36 @@ void DesktopOverlayController::HandleAppDrawerMouseWheel(int delta, bool horizon
 }
 
 void DesktopOverlayController::EnsureAppDrawerSelectedVisible() {
-    if (app_drawer_.selected_item_idx < 0) return;
     const auto& lo = app_drawer_.layout;
+    if (app_drawer_.selected_box < 0 || static_cast<size_t>(app_drawer_.selected_box) >= lo.items.size()) return;
+    const auto& box = lo.items[static_cast<size_t>(app_drawer_.selected_box)];
     const float vp_h = std::max(1.0f, lo.grid_viewport.bottom - lo.grid_viewport.top);
-    for (const auto& box : lo.items) {
-        if (static_cast<int>(box.item_idx) != app_drawer_.selected_item_idx) continue;
-        if (box.content_y < app_drawer_.scroll_y) {
-            app_drawer_.scroll_y = std::max(0.0f, box.content_y - 8.0f);
-        } else if (box.content_y + box.h > app_drawer_.scroll_y + vp_h) {
-            app_drawer_.scroll_y = std::clamp(box.content_y + box.h - vp_h + 8.0f, 0.0f, lo.max_scroll_y);
+    if (box.content_y < app_drawer_.scroll_y) {
+        // Reaching a section's first row brings its header back into view.
+        float target = box.content_y - 8.0f;
+        if (box.row_in_section == 0 && box.section_idx < lo.sections.size()) {
+            target = lo.sections[box.section_idx].content_y - 6.0f;
         }
-        RecomputeAppDrawerLayout();
-        QueueVisibleAppDrawerIcons();
-        return;
+        app_drawer_.scroll_y = std::max(0.0f, target);
+    } else if (box.content_y + box.h > app_drawer_.scroll_y + vp_h) {
+        app_drawer_.scroll_y = std::clamp(box.content_y + box.h - vp_h + 8.0f, 0.0f, lo.max_scroll_y);
     }
+    RecomputeAppDrawerLayout();
+    QueueVisibleAppDrawerIcons();
 }
 
 void DesktopOverlayController::EnsureAppDrawerCategoryVisible(std::string_view cat_id) {
     const auto& lo = app_drawer_.layout;
-    if (lo.cat_max_scroll_x <= 0.0f) return;
-    for (const auto& pb : lo.category_pills) {
-        if (pb.id != cat_id) continue;
-        const float left_edge = lo.cat_pills_clip_rect.left + 4.0f;
-        const float right_edge = lo.cat_pills_clip_rect.right - 4.0f;
-        if (pb.rect.left < left_edge) {
-            app_drawer_.cat_scroll_x = std::clamp(app_drawer_.cat_scroll_x - (left_edge - pb.rect.left),
-                                                  0.0f, lo.cat_max_scroll_x);
+    if (lo.side_max_scroll_y <= 0.0f) return;
+    for (const auto& row : lo.side_rows) {
+        if (row.id != cat_id) continue;
+        const float top_edge = lo.side_rect.top + 4.0f;
+        const float bottom_edge = lo.side_separator_y - 4.0f;
+        if (row.rect.top < top_edge) {
+            app_drawer_.side_scroll_y -= (top_edge - row.rect.top);
             RecomputeAppDrawerLayout();
-        } else if (pb.rect.right > right_edge) {
-            app_drawer_.cat_scroll_x = std::clamp(app_drawer_.cat_scroll_x + (pb.rect.right - right_edge),
-                                                  0.0f, lo.cat_max_scroll_x);
+        } else if (row.rect.bottom > bottom_edge) {
+            app_drawer_.side_scroll_y += (row.rect.bottom - bottom_edge);
             RecomputeAppDrawerLayout();
         }
         return;
@@ -2499,80 +2313,55 @@ bool DesktopOverlayController::HandleAppDrawerKeyDown(WPARAM vk, bool from_edit)
         return true;
     }
 
-    const int total = static_cast<int>(app_drawer_.query.items.size());
+    const auto& boxes = app_drawer_.layout.items;
+    const int total = static_cast<int>(boxes.size());
     if (vk == VK_RETURN) {
         if (total > 0) {
-            const int idx = (app_drawer_.selected_item_idx >= 0 && app_drawer_.selected_item_idx < total)
-                                ? app_drawer_.selected_item_idx
-                                : 0;
-            const model::AppDrawerItem item_copy = app_drawer_.query.items[static_cast<size_t>(idx)];
-            LaunchAppDrawerItem(item_copy, /*run_as_admin=*/false);
+            const int idx = (app_drawer_.selected_box >= 0 && app_drawer_.selected_box < total) ? app_drawer_.selected_box : 0;
+            const size_t item_idx = boxes[static_cast<size_t>(idx)].item_idx;
+            if (item_idx < app_drawer_.query.items.size()) {
+                const model::AppDrawerItem item_copy = app_drawer_.query.items[item_idx];
+                LaunchAppDrawerItem(item_copy, /*run_as_admin=*/false);
+            }
         }
         return true;
     }
 
-    // When typing inside search box with non-empty text, keep Left/Right for text caret movement!
+    // Typing inside the search box: keep Left/Right for the text caret.
     if (from_edit && !app_drawer_.search_query.empty() && (vk == VK_LEFT || vk == VK_RIGHT)) {
         return false;
     }
 
     if (vk == VK_LEFT || vk == VK_RIGHT || vk == VK_UP || vk == VK_DOWN) {
         if (total <= 0) return true;
-        const int cols = std::max(1, app_drawer_.layout.grid_cols);
-        int cur = app_drawer_.selected_item_idx;
+        int cur = app_drawer_.selected_box;
         if (cur < 0 || cur >= total) {
             cur = 0;
         } else if (vk == VK_RIGHT) {
             cur = std::min(total - 1, cur + 1);
         } else if (vk == VK_LEFT) {
             cur = std::max(0, cur - 1);
-        } else if (vk == VK_DOWN) {
-            // Find visually below item in layout (respects section row breaks cleanly!)
-            const auto& boxes = app_drawer_.layout.items;
-            int best = std::min(total - 1, cur + cols);
-            const AppDrawerItemBox* cur_box = nullptr;
-            for (const auto& b : boxes) {
-                if (static_cast<int>(b.item_idx) == cur) { cur_box = &b; break; }
-            }
-            if (cur_box) {
-                float best_dy = 1e9f;
-                float best_dx = 1e9f;
-                for (const auto& b : boxes) {
-                    const float dy = b.content_y - cur_box->content_y;
-                    if (dy <= 10.0f) continue;
-                    const float dx = std::abs(b.content_x - cur_box->content_x);
-                    if (dy < best_dy - 10.0f || (std::abs(dy - best_dy) <= 10.0f && dx < best_dx)) {
-                        best_dy = dy;
-                        best_dx = dx;
-                        best = static_cast<int>(b.item_idx);
-                    }
-                }
-            }
-            cur = best;
-        } else if (vk == VK_UP) {
-            const auto& boxes = app_drawer_.layout.items;
-            int best = std::max(0, cur - cols);
-            const AppDrawerItemBox* cur_box = nullptr;
-            for (const auto& b : boxes) {
-                if (static_cast<int>(b.item_idx) == cur) { cur_box = &b; break; }
-            }
-            if (cur_box) {
-                float best_dy = 1e9f;
-                float best_dx = 1e9f;
-                for (const auto& b : boxes) {
-                    const float dy = cur_box->content_y - b.content_y;
-                    if (dy <= 10.0f) continue;
-                    const float dx = std::abs(b.content_x - cur_box->content_x);
-                    if (dy < best_dy - 10.0f || (std::abs(dy - best_dy) <= 10.0f && dx < best_dx)) {
-                        best_dy = dy;
-                        best_dx = dx;
-                        best = static_cast<int>(b.item_idx);
-                    }
+        } else {
+            // Nearest box in the row above/below, then the closest column.
+            const float sign = (vk == VK_DOWN) ? 1.0f : -1.0f;
+            const auto& cb = boxes[static_cast<size_t>(cur)];
+            float best_dy = 1e9f;
+            float best_dx = 1e9f;
+            int best = cur;
+            for (int i = 0; i < total; ++i) {
+                const auto& b = boxes[static_cast<size_t>(i)];
+                const float dy = (b.content_y - cb.content_y) * sign;
+                if (dy <= 10.0f) continue;
+                const float dx = std::abs((b.content_x + b.w * 0.5f) - (cb.content_x + cb.w * 0.5f));
+                if (dy < best_dy - 10.0f || (std::abs(dy - best_dy) <= 10.0f && dx < best_dx)) {
+                    best_dy = dy;
+                    best_dx = dx;
+                    best = i;
                 }
             }
             cur = best;
         }
-        app_drawer_.selected_item_idx = cur;
+        app_drawer_.selected_box = cur;
         EnsureAppDrawerSelectedVisible();
         Render();
         return true;
@@ -2603,8 +2392,8 @@ void DesktopOverlayController::SyncAppDrawerEditChanged(const std::wstring& curr
     if (current != app_drawer_.search_query) {
         app_drawer_.search_query = current;
         RefreshAppDrawerQuery(/*reset_scroll=*/true, /*keep_selection=*/false);
-        if (!app_drawer_.search_query.empty() && !app_drawer_.query.items.empty()) {
-            app_drawer_.selected_item_idx = 0;
+        if (!app_drawer_.search_query.empty() && !app_drawer_.layout.items.empty()) {
+            app_drawer_.selected_box = 0;
         }
         QueueVisibleAppDrawerIcons();
         Render();
@@ -2854,33 +2643,27 @@ bool DesktopOverlayController::SaveAppDrawerSnapshot(
     app_drawer_.search_query = opts.search_query;
     app_drawer_.inline_mode = opts.inline_editor_open ? opts.inline_mode : AppDrawerInlineMode::None;
     app_drawer_.inline_text = opts.inline_text;
-    app_drawer_.hovered_item_idx = opts.hovered_item_idx;
-    app_drawer_.selected_item_idx = opts.selected_item_idx;
-    app_drawer_.hovered_cat_pill_idx = -1;
+    app_drawer_.hovered_box = -1;
+    app_drawer_.selected_box = -1;
+    app_drawer_.hovered_side_idx = -1;
     app_drawer_.hovered_control_id.clear();
-    app_drawer_.rail_dragging = (opts.active_rail_bubble_key != 0);
-    app_drawer_.rail_hovered_key = opts.active_rail_bubble_key;
-    app_drawer_.rail_bubble_key = opts.active_rail_bubble_key;
-    app_drawer_.rail_bubble_y = -1.0f;
-    app_drawer_.cat_scroll_x = 0.0f;
+    app_drawer_.side_scroll_y = 0.0f;
     app_drawer_.scroll_y = opts.scroll_y;
     app_drawer_.status_notice.clear();
     app_drawer_.status_notice_until_ms = 0;
 
     EnsureAppDrawerTextFormats();
     RefreshAppDrawerQuery(false, false);
-    if (opts.selected_item_idx >= 0 &&
-        static_cast<size_t>(opts.selected_item_idx) < app_drawer_.query.items.size()) {
-        app_drawer_.selected_item_idx = opts.selected_item_idx;
+    app_drawer_.best_running = opts.best_running;
+    if (opts.selected_box >= 0 &&
+        static_cast<size_t>(opts.selected_box) < app_drawer_.layout.items.size()) {
+        app_drawer_.selected_box = opts.selected_box;
     }
-    if (opts.active_rail_bubble_key != 0 && opts.scroll_y <= 0.0f) {
-        float jump_y = 0.0f;
-        wchar_t resolved = opts.active_rail_bubble_key;
-        if (app_drawer_.layout.ResolveRailJumpScrollY(opts.active_rail_bubble_key, app_drawer_.query, jump_y, resolved)) {
-            app_drawer_.scroll_y = jump_y;
-            RecomputeAppDrawerLayout();
-        }
-    } else if (opts.scroll_y > 0.0f) {
+    if (opts.hovered_box >= 0 &&
+        static_cast<size_t>(opts.hovered_box) < app_drawer_.layout.items.size()) {
+        app_drawer_.hovered_box = opts.hovered_box;
+    }
+    if (opts.scroll_y > 0.0f) {
         app_drawer_.scroll_y = std::clamp(opts.scroll_y, 0.0f, app_drawer_.layout.max_scroll_y);
         RecomputeAppDrawerLayout();
     }
@@ -2968,3 +2751,4 @@ bool DesktopOverlayController::SaveAppDrawerSnapshot(
 }
 
 } // namespace pulse::desktop::overlays
+

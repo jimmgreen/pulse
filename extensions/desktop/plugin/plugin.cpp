@@ -221,7 +221,12 @@ public:
             [this](std::string_view cmd) {
                 OnSettingsCommand(cmd);
             },
-            assistant_enabled);
+            assistant_enabled,
+            [this]() {
+                if (pipe_.IsConnected()) {
+                    pipe_.Send(ipc::MessageType::SettingsSync, ++next_req_id_, "{\"request_host_sync\":true}");
+                }
+            });
         if (page_st != PULSE_OK) {
             return page_st;
         }
@@ -625,6 +630,7 @@ private:
     void StopHostProcess(bool graceful) noexcept {
         stopping_host_.store(true, std::memory_order_release);
         ++host_generation_;
+        settings_page_.ResetHostHandshake();
 
         if (process_wait_handle_) {
             UnregisterWaitEx(process_wait_handle_, INVALID_HANDLE_VALUE);
@@ -766,8 +772,22 @@ private:
             if (json.find("\"paths\"") != std::string_view::npos) {
                 watched_desktop_paths_ = ParseJsonStringArray(json, "paths");
             }
+            {
+                std::string vname, vstatus;
+                const bool has_vname = ipc::JsonFindString(json, "video_name", vname);
+                const bool has_vstatus = ipc::JsonFindString(json, "video_status", vstatus);
+                if (has_vname || has_vstatus) {
+                    settings_page_.SetVideoWallpaperStatus(vname, vstatus);
+                }
+            }
             last_tag_sync_hash_ = 0;
-            pipe_.Send(ipc::MessageType::SettingsSync, ++next_req_id_, settings_page_.Prefs().ToJson());
+            // Never push compile-time default prefs before initial async settings_get finishes:
+            // OnHostHello() returns empty while loading, full prefs once loaded, or request_host_sync
+            // when extension-settings is missing/empty so host's desktop_layout_state.json survives.
+            const std::string sync_payload = settings_page_.OnHostHello();
+            if (!sync_payload.empty()) {
+                pipe_.Send(ipc::MessageType::SettingsSync, ++next_req_id_, sync_payload);
+            }
             SendCurrentAppearance();
             SendCurrentTraySnapshot();
             SyncTagsToDesktop(true);
@@ -791,16 +811,13 @@ private:
         }
 
         case ipc::MessageType::SettingsSync: {
-            DesktopPrefs updated = settings_page_.Prefs();
-            updated.ApplyJson(json);
-            updated.enabled = settings_page_.Prefs().enabled;
-            settings_page_.UpdateFromHostProcess(updated);
             std::string vname, vstatus;
             const bool has_vname = ipc::JsonFindString(json, "video_name", vname);
             const bool has_vstatus = ipc::JsonFindString(json, "video_status", vstatus);
             if (has_vname || has_vstatus) {
                 settings_page_.SetVideoWallpaperStatus(vname, vstatus);
             }
+            settings_page_.ApplySyncFromHost(json);
             break;
         }
 

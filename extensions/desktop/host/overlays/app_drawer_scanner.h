@@ -44,13 +44,19 @@ struct DecodedAppIcon {
 
 class AppDrawerScanner {
 public:
-    static constexpr size_t kMaxCachedIcons = 256;
+    // Every app's icon fits (a Start menu rarely lists more), so reopening never decodes one again.
+    static constexpr size_t kMaxCachedIcons = 640;
     static constexpr uint64_t kCacheTtlMs = 90000;
 
     AppDrawerScanner() = default;
     ~AppDrawerScanner();
     AppDrawerScanner(const AppDrawerScanner&) = delete;
     AppDrawerScanner& operator=(const AppDrawerScanner&) = delete;
+
+    // Keeps the catalog and the decoded icons in `path` across restarts: it is read on the scan thread before
+    // any scan (the drawer then opens at once and refreshes in the background) and rewritten off the UI thread
+    // whenever the catalog changes or new icons are decoded. Call once, before the first scan.
+    void UseDiskCache(std::wstring path);
 
     // Starts or reuses an asynchronous background STA scan.
     // Returns true if a new background scan was queued/started; false if fresh cache is already ready.
@@ -83,6 +89,8 @@ private:
     void ScanWorkerLoop();
     void IconWorkerLoop();
     void PutCachedIconLocked(DecodedAppIcon icon);
+    void LoadDiskCacheOnWorker();
+    void SaveDiskCache();
 
     static std::vector<model::AppDrawerRawItem> ScanInstalledAppsSta(const std::atomic<bool>& stop_flag);
     static DecodedAppIcon ExtractIconSta(const AppIconRequest& req, uint32_t icon_px);
@@ -100,6 +108,10 @@ private:
     std::atomic<bool> scanning_{false};
     std::atomic<uint32_t> scan_generation_{0};
     std::atomic<bool> stop_flag_{false};
+    std::wstring disk_path_;           // under scan_mu_
+    bool disk_load_requested_ = false; // under scan_mu_
+    std::mutex save_mu_;               // one writer at a time (the scan and icon threads both save)
+    std::atomic<bool> icons_dirty_{false};
 
     // Icon worker state
     mutable std::mutex icon_mu_;

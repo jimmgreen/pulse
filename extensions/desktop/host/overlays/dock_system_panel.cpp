@@ -3,8 +3,11 @@
 #include "host/overlays/desktop_overlays.h"
 
 #include "host/overlays/lunar_calendar.h"
+#include "host/render/text_contrast.h"
+#include "../../../../src/common/localization.h"
 
 #include <commoncontrols.h>
+#include <lmcons.h>
 #include <shellapi.h>
 #include <wincodec.h>
 #include <algorithm>
@@ -17,6 +20,120 @@ namespace {
 using Microsoft::WRL::ComPtr;
 
 constexpr UINT_PTR kTimerDockOsd = 8804;
+constexpr UINT_PTR kTimerDockPowerCountdown = 8805;  // desktop_overlays.cpp's WM_TIMER ticks it
+constexpr uint64_t kPowerCountdownMs = 60000;         // macOS's 60 s before it signs out / restarts / shuts down
+
+std::wstring CurrentUserName() {
+    wchar_t name[UNLEN + 1]{};
+    DWORD len = ARRAYSIZE(name);
+    return GetUserNameW(name, &len) ? std::wstring(name) : std::wstring();
+}
+
+// The ⏻ panel's row glyphs, about 14 px across, centred on (cx, cy).
+void DrawPowerActionGlyph(ID2D1Factory* fac, ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br,
+                          ID2D1StrokeStyle* round, float cx, float cy, live::SystemPowerAction action) noexcept {
+    using PA = live::SystemPowerAction;
+    if (!fac) return;
+    ComPtr<ID2D1PathGeometry> geo;
+    ComPtr<ID2D1GeometrySink> sk;
+    if (FAILED(fac->CreatePathGeometry(&geo)) || FAILED(geo->Open(&sk))) return;
+    switch (action) {
+    case PA::Lock:
+        // Shackle; the body is drawn below.
+        sk->BeginFigure(D2D1::Point2F(cx - 3.4f, cy - 0.8f), D2D1_FIGURE_BEGIN_HOLLOW);
+        sk->AddLine(D2D1::Point2F(cx - 3.4f, cy - 3.4f));
+        sk->AddArc(D2D1::ArcSegment(D2D1::Point2F(cx + 3.4f, cy - 3.4f), D2D1::SizeF(3.4f, 3.4f), 0.0f,
+                                    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+        sk->AddLine(D2D1::Point2F(cx + 3.4f, cy - 0.8f));
+        sk->EndFigure(D2D1_FIGURE_END_OPEN);
+        break;
+    case PA::Sleep: {
+        // Crescent moon: the outline of a disc with an offset disc taken out.
+        ComPtr<ID2D1EllipseGeometry> outer, bite;
+        if (FAILED(fac->CreateEllipseGeometry(D2D1::Ellipse(D2D1::Point2F(cx, cy), 6.6f, 6.6f), &outer)) ||
+            FAILED(fac->CreateEllipseGeometry(D2D1::Ellipse(D2D1::Point2F(cx + 4.0f, cy - 3.0f), 5.4f, 5.4f), &bite)) ||
+            FAILED(outer->CombineWithGeometry(bite.Get(), D2D1_COMBINE_MODE_EXCLUDE, nullptr, sk.Get()))) {
+            return;
+        }
+        break;
+    }
+    case PA::SignOut:
+        // A door frame open on the right, with an arrow leaving through it.
+        sk->BeginFigure(D2D1::Point2F(cx + 0.8f, cy - 6.4f), D2D1_FIGURE_BEGIN_HOLLOW);
+        sk->AddLine(D2D1::Point2F(cx - 5.6f, cy - 6.4f));
+        sk->AddLine(D2D1::Point2F(cx - 5.6f, cy + 6.4f));
+        sk->AddLine(D2D1::Point2F(cx + 0.8f, cy + 6.4f));
+        sk->EndFigure(D2D1_FIGURE_END_OPEN);
+        break;
+    case PA::Restart: {
+        // A ring that ends in an arrowhead just short of where it starts.
+        constexpr float r = 6.0f, a0 = 0.62f, a1 = -0.30f;
+        sk->BeginFigure(D2D1::Point2F(cx + r * std::sin(a0), cy - r * std::cos(a0)), D2D1_FIGURE_BEGIN_HOLLOW);
+        sk->AddArc(D2D1::ArcSegment(D2D1::Point2F(cx + r * std::sin(a1), cy - r * std::cos(a1)), D2D1::SizeF(r, r), 0.0f,
+                                    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_LARGE));
+        sk->EndFigure(D2D1_FIGURE_END_OPEN);
+        break;
+    }
+    case PA::Shutdown: {
+        constexpr float r = 6.3f, gap = 0.66f;
+        const float ccy = cy + 0.8f;
+        sk->BeginFigure(D2D1::Point2F(cx + r * std::sin(gap), ccy - r * std::cos(gap)), D2D1_FIGURE_BEGIN_HOLLOW);
+        sk->AddArc(D2D1::ArcSegment(D2D1::Point2F(cx - r * std::sin(gap), ccy - r * std::cos(gap)), D2D1::SizeF(r, r),
+                                    0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_LARGE));
+        sk->EndFigure(D2D1_FIGURE_END_OPEN);
+        break;
+    }
+    }
+    if (FAILED(sk->Close())) return;
+    dc->DrawGeometry(geo.Get(), br, 1.5f, round);
+    switch (action) {
+    case PA::Lock:
+        dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - 5.6f, cy - 0.8f, cx + 5.6f, cy + 6.6f), 1.8f, 1.8f),
+                                 br, 1.5f);
+        dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy + 2.9f), 1.1f, 1.1f), br);
+        break;
+    case PA::SignOut:
+        dc->DrawLine(D2D1::Point2F(cx - 1.6f, cy), D2D1::Point2F(cx + 6.4f, cy), br, 1.5f, round);
+        dc->DrawLine(D2D1::Point2F(cx + 3.4f, cy - 3.0f), D2D1::Point2F(cx + 6.4f, cy), br, 1.5f, round);
+        dc->DrawLine(D2D1::Point2F(cx + 6.4f, cy), D2D1::Point2F(cx + 3.4f, cy + 3.0f), br, 1.5f, round);
+        break;
+    case PA::Restart: {
+        // Arrowhead along the clockwise tangent at the ring's end.
+        constexpr float r = 6.0f, a1 = -0.30f;
+        const D2D1_POINT_2F end{cx + r * std::sin(a1), cy - r * std::cos(a1)};
+        const float tx = std::cos(a1), ty = std::sin(a1);
+        const float nx = -ty, ny = tx;
+        ComPtr<ID2D1PathGeometry> head;
+        ComPtr<ID2D1GeometrySink> hs;
+        if (SUCCEEDED(fac->CreatePathGeometry(&head)) && SUCCEEDED(head->Open(&hs))) {
+            hs->BeginFigure(D2D1::Point2F(end.x + tx * 2.6f, end.y + ty * 2.6f), D2D1_FIGURE_BEGIN_FILLED);
+            hs->AddLine(D2D1::Point2F(end.x - tx * 1.2f + nx * 2.8f, end.y - ty * 1.2f + ny * 2.8f));
+            hs->AddLine(D2D1::Point2F(end.x - tx * 1.2f - nx * 2.8f, end.y - ty * 1.2f - ny * 2.8f));
+            hs->EndFigure(D2D1_FIGURE_END_CLOSED);
+            if (SUCCEEDED(hs->Close())) dc->FillGeometry(head.Get(), br);
+        }
+        break;
+    }
+    case PA::Shutdown:
+        dc->DrawLine(D2D1::Point2F(cx, cy - 6.5f), D2D1::Point2F(cx, cy - 0.8f), br, 1.5f, round);
+        break;
+    default:
+        break;
+    }
+}
+
+const std::wstring& PowerActionLabel(live::SystemPowerAction action) {
+    using PA = live::SystemPowerAction;
+    using Id = l10n::StringId;
+    switch (action) {
+    case PA::Lock: return l10n::Get(Id::DockPowerLock);
+    case PA::Sleep: return l10n::Get(Id::DockPowerSleep);
+    case PA::SignOut: return l10n::Get(Id::DockPowerSignOut);
+    case PA::Restart: return l10n::Get(Id::DockPowerRestart);
+    case PA::Shutdown: break;
+    }
+    return l10n::Get(Id::DockPowerShutdown);
+}
 
 std::wstring ToLowerW(std::wstring s) {
     for (auto& ch : s) ch = static_cast<wchar_t>(std::towlower(ch));
@@ -191,8 +308,17 @@ void DrawSmallCheck(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* br, ID2D1Strok
     dc->DrawLine(D2D1::Point2F(cx - 1.2f, cy + 3.4f), D2D1::Point2F(cx + 4.6f, cy - 3.2f), br, 1.8f, round);
 }
 
+// Connected Bluetooth devices that report a battery level, at most four (one row of rings).
+std::vector<const live::DockBluetoothDevice*> BatteryReportingDevices(const live::DockSystemSnapshot& snap) {
+    std::vector<const live::DockBluetoothDevice*> out;
+    for (const auto& d : snap.bt_devices) {
+        if (d.connected && d.battery_pct >= 0 && out.size() < 4) out.push_back(&d);
+    }
+    return out;
+}
+
 void ComputeDockPanelDimensions(DockPanelKind kind, const live::DockSystemSnapshot& snap,
-                                int& out_w, int& out_h) noexcept {
+                                int& out_w, int& out_h, bool power_sleep_row = true) noexcept {
     out_w = 312;
     switch (kind) {
     case DockPanelKind::TrayOverflow: {
@@ -233,17 +359,38 @@ void ComputeDockPanelDimensions(DockPanelKind kind, const live::DockSystemSnapsh
         break;
     }
     case DockPanelKind::Battery:
-        out_h = 224;
+        out_h = 224 + (BatteryReportingDevices(snap).empty() ? 0 : 108);
         break;
     case DockPanelKind::Clock:
         out_w = 324;
         out_h = 376;
+        break;
+    case DockPanelKind::Power:
+        // Header 44, 锁定 (睡眠) | 注销 重启 关机 at 38 each with an 8 px divider, footer 50.
+        out_w = 264;
+        out_h = power_sleep_row ? 298 : 260;
         break;
     default:
         out_w = 280;
         out_h = 180;
         break;
     }
+}
+
+// The short form of a device name that fits under its ring (CJK counts double).
+std::wstring ShortDeviceName(const std::wstring& name, int max_units = 11) {
+    int units = 0;
+    std::wstring out;
+    for (wchar_t ch : name) {
+        const int u = (ch >= 0x2E80) ? 2 : 1;
+        if (units + u > max_units) {
+            if (!out.empty()) out.back() = L'\u2026';
+            return out;
+        }
+        units += u;
+        out.push_back(ch);
+    }
+    return out;
 }
 
 void AnchorDockPopup(const RECT& work_area, const RECT& anchor, uint8_t dock_pos,
@@ -335,9 +482,15 @@ bool DesktopOverlayController::OpenDockSystemPanel(const RECT& work_area,
     dock_panel_month_offset_ = 0;
     dock_vol_dragging_ = false;
     dock_vol_track_ = {};
+    dock_power_confirm_.reset();
+    dock_power_drawn_left_ = -1;
+    if (kind == DockPanelKind::Power) {
+        dock_power_sleep_ = live::SystemSleepAvailable();
+        dock_power_user_ = CurrentUserName();
+    }
 
     int w = 312, h = 220;
-    ComputeDockPanelDimensions(kind, snap, w, h);
+    ComputeDockPanelDimensions(kind, snap, w, h, dock_power_sleep_);
     int x = 0, y = 0;
     AnchorDockPopup(work_area, anchor_screen_rc, dock_position, w, h, x, y);
     const model::CardMaterial eff_mat = (beautify_settings_.default_material == model::CardMaterial::FollowHost)
@@ -358,6 +511,14 @@ void DesktopOverlayController::UpdateDockSystemPanel(const live::DockSystemSnaps
     if (active_kind_ != OverlayKind::DockSystemPanel) return;
     dock_panel_snap_ = snap;
     Render();
+}
+
+void DesktopOverlayController::SetDockPanelAttention(std::vector<std::wstring> tray_keys) {
+    if (tray_keys == dock_panel_attention_keys_) return;
+    dock_panel_attention_keys_ = std::move(tray_keys);
+    if (active_kind_ == OverlayKind::DockSystemPanel && dock_panel_kind_ == DockPanelKind::TrayOverflow && hwnd_) {
+        Render();
+    }
 }
 
 bool DesktopOverlayController::ShowDockVolumeOsd(const RECT& work_area,
@@ -423,6 +584,32 @@ bool DesktopOverlayController::HandleDockPanelAction(const std::string& act) {
         Render();
         return true;
     }
+    if (cmd.starts_with("power:")) {
+        const auto action = live::ParseSystemPowerAction(std::string_view(cmd).substr(6));
+        if (!action) return true;
+        if (live::SystemPowerActionNeedsConfirm(*action)) {
+            dock_power_confirm_ = *action;
+            dock_power_deadline_ms_ = GetTickCount64() + kPowerCountdownMs;
+            if (hwnd_) SetTimer(hwnd_, kTimerDockPowerCountdown, 250, nullptr);
+            hovered_action_id_.clear();
+            Render();
+        } else {
+            RunDockPowerAction(*action);
+        }
+        return true;
+    }
+    if (cmd == "power-cancel") {
+        // Back to the list; closing the panel cancels as well.
+        dock_power_confirm_.reset();
+        if (hwnd_) KillTimer(hwnd_, kTimerDockPowerCountdown);
+        hovered_action_id_.clear();
+        Render();
+        return true;
+    }
+    if (cmd == "power-confirm") {
+        if (dock_power_confirm_) RunDockPowerAction(*dock_power_confirm_);
+        return true;
+    }
     if (cmd == "vol-mute") {
         dock_panel_snap_.muted = !dock_panel_snap_.muted;
         if (callbacks_.on_dock_panel_action) callbacks_.on_dock_panel_action(cmd);
@@ -455,6 +642,19 @@ bool DesktopOverlayController::HandleDockPanelAction(const std::string& act) {
     if (callbacks_.on_dock_panel_action) callbacks_.on_dock_panel_action(cmd);
     if (!dismiss_after && active_kind_ == OverlayKind::DockSystemPanel) Render();
     return true;
+}
+
+int DesktopOverlayController::DockPowerSecondsLeft() const noexcept {
+    const uint64_t now = GetTickCount64();
+    if (dock_power_deadline_ms_ <= now) return 0;
+    return static_cast<int>((dock_power_deadline_ms_ - now + 999) / 1000);
+}
+
+// The panel closes first, then the host runs it ("power-run:<key>").
+void DesktopOverlayController::RunDockPowerAction(live::SystemPowerAction action) {
+    const std::string cmd = "power-run:" + std::string(live::SystemPowerActionKey(action));
+    Dismiss();
+    if (callbacks_.on_dock_panel_action) callbacks_.on_dock_panel_action(cmd);
 }
 
 void DesktopOverlayController::DrawDockVolumeOsd(ID2D1DeviceContext* dc, float ox, float oy) {
@@ -561,8 +761,28 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
 
     switch (dock_panel_kind_) {
     case DockPanelKind::TrayOverflow: {
+        // Apps asking for attention come first (their click actions keep the real tray index), and
+        // the header says who they are instead of the pinning hint.
+        auto wants_attention = [&](const live::DockTrayApp& a) {
+            return !a.key.empty() && std::find(dock_panel_attention_keys_.begin(), dock_panel_attention_keys_.end(),
+                                               a.key) != dock_panel_attention_keys_.end();
+        };
+        std::vector<size_t> order(snap.tray_apps.size());
+        for (size_t k = 0; k < order.size(); ++k) order[k] = k;
+        std::stable_partition(order.begin(), order.end(), [&](size_t k) { return wants_attention(snap.tray_apps[k]); });
+        std::wstring callers;
+        int caller_count = 0;
+        for (size_t k : order) {
+            if (!wants_attention(snap.tray_apps[k])) break;
+            if (++caller_count <= 2) callers += (callers.empty() ? L"" : L"、") + snap.tray_apps[k].title;
+        }
         text(L"托盘图标", fmt_body_semi_.Get(), 16.0f, 14.0f, 140.0f, 36.0f, pri);
-        text(L"点右上角圆点固定到程序坞", fmt_small_right_.Get(), 130.0f, 16.0f, w - 16.0f, 34.0f, sec);
+        if (caller_count > 0) {
+            if (caller_count > 2) callers += L" 等";
+            text(callers + L" 有新消息", fmt_small_right_.Get(), 104.0f, 16.0f, w - 16.0f, 34.0f, 0xFFFF453Au);
+        } else {
+            text(L"点右上角圆点固定到程序坞", fmt_small_right_.Get(), 130.0f, 16.0f, w - 16.0f, 34.0f, sec);
+        }
         hline(42.0f);
 
         const size_t n = std::min<size_t>(snap.tray_apps.size(), 12);
@@ -573,10 +793,11 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
             const float gy = 50.0f;
             const float cw = (w - 24.0f) / 4.0f;
             const float ch = 68.0f;
-            for (size_t i = 0; i < n; ++i) {
+            for (size_t pos = 0; pos < n; ++pos) {
+                const size_t i = order[pos];
                 const auto& app = snap.tray_apps[i];
-                const int col = static_cast<int>(i % 4);
-                const int row = static_cast<int>(i / 4);
+                const int col = static_cast<int>(pos % 4);
+                const int row = static_cast<int>(pos / 4);
                 const float cl = gx + cw * static_cast<float>(col) + 2.0f;
                 const float ct = gy + ch * static_cast<float>(row) + 2.0f;
                 const float cr = cl + cw - 4.0f;
@@ -601,9 +822,12 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
                              icx - 13.0f, icy - 9.0f, icx + 13.0f, icy + 11.0f, 0xFFFFFFFFu);
                 }
 
-                if (app.badge_count > 0) {
+                if (app.badge_count > 0 || wants_attention(app)) {
                     const D2D1_RECT_F br_rc{ir.right - 6.0f, ir.top - 4.0f, ir.right + 6.0f, ir.top + 8.0f};
-                    dc->FillRoundedRectangle(D2D1::RoundedRect(br_rc, 6.0f, 6.0f), Brush(dc, 0xFFFF3B30u));
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(br_rc, 6.0f, 6.0f), Brush(dc, 0xFFFFFFFFu));
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(br_rc.left + 1.5f, br_rc.top + 1.5f, br_rc.right - 1.5f,
+                                                                           br_rc.bottom - 1.5f), 4.5f, 4.5f),
+                                             Brush(dc, 0xFFFF3B30u));
                 }
 
                 centered(app.title, fmt_small_.Get(), cl + 2.0f, ct + 42.0f, cr - 2.0f, cb - 2.0f, pri);
@@ -910,6 +1134,41 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
             centered(kModes[m], fmt_body_semi_.Get(), mx, 133.0f, mx + sw, 155.0f, sel ? 0xFFFFFFFFu : pri);
             click_regions_.push_back({act, RECT{static_cast<LONG>(mx), 126, static_cast<LONG>(mx + sw), 160}});
         }
+        // 设备电量: connected Bluetooth devices that report a level, as rings (low ones in red).
+        if (const auto devices = BatteryReportingDevices(snap); !devices.empty()) {
+            hline(172.0f);
+            text(L"设备电量", fmt_small_.Get(), 16.0f, 180.0f, w - 16.0f, 198.0f, sec);
+            const float cell = (w - 32.0f) / 4.0f;
+            for (size_t i = 0; i < devices.size(); ++i) {
+                const auto& d = *devices[i];
+                const float cx = 16.0f + cell * (static_cast<float>(i) + 0.5f), cy = 226.0f, r = 19.0f;
+                const bool low = d.battery_pct <= static_cast<int>(dock_panel_battery_low_pct_);
+                const uint32_t ring = low ? 0xFFFF453Au : pri;
+                dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(ox + cx, oy + cy), r, r), Brush(dc, dim), 3.4f);
+                const float level = std::clamp(static_cast<float>(d.battery_pct) / 100.0f, 0.0f, 1.0f);
+                if (level >= 0.999f) {
+                    dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(ox + cx, oy + cy), r, r), Brush(dc, ring), 3.4f);
+                } else if (level > 0.0f && fac) {
+                    ComPtr<ID2D1PathGeometry> arc;
+                    ComPtr<ID2D1GeometrySink> sink;
+                    if (SUCCEEDED(fac->CreatePathGeometry(&arc)) && SUCCEEDED(arc->Open(&sink))) {
+                        const float a = level * 6.2831853f;
+                        sink->BeginFigure(D2D1::Point2F(ox + cx, oy + cy - r), D2D1_FIGURE_BEGIN_HOLLOW);
+                        sink->AddArc(D2D1::ArcSegment(D2D1::Point2F(ox + cx + r * std::sin(a), oy + cy - r * std::cos(a)),
+                                                      D2D1::SizeF(r, r), 0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                                                      level > 0.5f ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL));
+                        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                        if (SUCCEEDED(sink->Close())) dc->DrawGeometry(arc.Get(), Brush(dc, ring), 3.4f, round.Get());
+                    }
+                }
+                const wchar_t* badge = (d.kind == 1) ? L"耳" : (d.kind == 2) ? L"鼠" : (d.kind == 3) ? L"键" : (d.kind == 4) ? L"柄" : L"蓝";
+                centered(badge, fmt_small_.Get(), cx - 12.0f, cy - 9.0f, cx + 12.0f, cy + 9.0f, sec);
+                centered(std::to_wstring(d.battery_pct) + L"%", fmt_body_semi_.Get(), cx - cell * 0.5f, cy + r + 3.0f,
+                         cx + cell * 0.5f, cy + r + 21.0f, low ? 0xFFFF453Au : pri);
+                centered(ShortDeviceName(d.name), fmt_small_.Get(), cx - cell * 0.5f, cy + r + 21.0f, cx + cell * 0.5f,
+                         cy + r + 37.0f, sec);
+            }
+        }
         footer_link(L"电源和电池设置…", "dk:uri:ms-settings:powersleep");
         break;
     }
@@ -997,6 +1256,95 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
         break;
     }
 
+    case DockPanelKind::Power: {
+        using PA = live::SystemPowerAction;
+        using Id = l10n::StringId;
+        if (dock_power_confirm_) {
+            // 要现在关机吗？, the seconds left as text and a draining bar, a reminder to save, then
+            // 取消 and the action itself; the block is centred above the buttons.
+            const PA a = *dock_power_confirm_;
+            const float by0 = h - 58.0f, by1 = h - 22.0f;
+            const float top = std::max(14.0f, (by0 - 162.0f) * 0.5f);
+            const float cx = w * 0.5f, cy = top + 26.0f;
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ox + cx, oy + cy), 26.0f, 26.0f), Brush(dc, chip_bg));
+            D2D1_MATRIX_3X2_F prev{};
+            dc->GetTransform(&prev);
+            dc->SetTransform(D2D1::Matrix3x2F::Scale(1.7f, 1.7f, D2D1::Point2F(ox + cx, oy + cy)) * prev);
+            DrawPowerActionGlyph(fac.Get(), dc, Brush(dc, pri), round.Get(), ox + cx, oy + cy, a);
+            dc->SetTransform(prev);
+            const Id ask = a == PA::SignOut ? Id::DockPowerAskSignOut
+                         : a == PA::Restart ? Id::DockPowerAskRestart : Id::DockPowerAskShutdown;
+            const Id count = a == PA::SignOut ? Id::DockPowerCountSignOut
+                           : a == PA::Restart ? Id::DockPowerCountRestart : Id::DockPowerCountShutdown;
+            centered(l10n::Get(ask), fmt_title_.Get(), 16.0f, top + 66.0f, w - 16.0f, top + 92.0f, pri);
+            dock_power_drawn_left_ = DockPowerSecondsLeft();
+            wchar_t left[128]{};
+            swprintf_s(left, l10n::Get(count).c_str(), dock_power_drawn_left_);
+            centered(left, fmt_body_.Get(), 16.0f, top + 96.0f, w - 16.0f, top + 114.0f, sec);
+            const D2D1_RECT_F bar{ox + cx - 80.0f, oy + top + 126.0f, ox + cx + 80.0f, oy + top + 130.0f};
+            dc->FillRoundedRectangle(D2D1::RoundedRect(bar, 2.0f, 2.0f), Brush(dc, chip_bg));
+            const float frac = std::clamp(static_cast<float>(dock_power_drawn_left_) * 1000.0f /
+                                              static_cast<float>(kPowerCountdownMs), 0.0f, 1.0f);
+            if (frac > 0.0f) {
+                dc->FillRoundedRectangle(
+                    D2D1::RoundedRect(D2D1::RectF(bar.left, bar.top, bar.left + (bar.right - bar.left) * frac, bar.bottom),
+                                      2.0f, 2.0f),
+                    Brush(dc, accent_argb_));
+            }
+            centered(l10n::Get(Id::DockPowerSaveHint), fmt_small_.Get(), 16.0f, top + 142.0f, w - 16.0f, top + 160.0f, sec);
+            // The action button's label in whichever of white or near-black reads better on the accent.
+            namespace tc = render::text_contrast;
+            constexpr uint32_t kDarkInk = 0xFF09131Fu;
+            const float fill_l = tc::RelativeLuminance(tc::FromArgb(accent_argb_));
+            const uint32_t on_accent = tc::ContrastRatio(fill_l, 1.0f) >=
+                                               tc::ContrastRatio(fill_l, tc::RelativeLuminance(tc::FromArgb(kDarkInk)))
+                                           ? 0xFFFFFFFFu
+                                           : kDarkInk;
+            const float bw = (w - 32.0f - 10.0f) * 0.5f;
+            for (const bool go : {false, true}) {
+                const float bx = 16.0f + (go ? bw + 10.0f : 0.0f);
+                const std::string act = go ? "dk:power-confirm" : "dk:power-cancel";
+                const bool hot = (hovered_action_id_ == act);
+                const D2D1_RECT_F btn{ox + bx, oy + by0, ox + bx + bw, oy + by1};
+                dc->FillRoundedRectangle(D2D1::RoundedRect(btn, 10.0f, 10.0f),
+                                         Brush(dc, go ? accent_argb_ : (hot ? hover_bg : chip_bg),
+                                               go ? (hot ? 1.0f : 0.92f) : 1.0f));
+                centered(go ? PowerActionLabel(a) : l10n::Get(Id::Cancel), fmt_body_semi_.Get(), bx, by0 + 7.0f,
+                         bx + bw, by1 - 7.0f, go ? on_accent : pri);
+                click_regions_.push_back({act, RECT{static_cast<LONG>(bx), static_cast<LONG>(by0),
+                                                    static_cast<LONG>(bx + bw), static_cast<LONG>(by1)}});
+            }
+            break;
+        }
+        text(l10n::Get(Id::DockPowerTitle), fmt_body_semi_.Get(), 16.0f, 14.0f, 140.0f, 36.0f, pri);
+        right_aligned(dock_power_user_, fmt_small_.Get(), 120.0f, 16.0f, w - 16.0f, 34.0f, sec);
+        hline(44.0f);
+        float y = 50.0f;
+        auto row = [&](PA a, const wchar_t* hint) {
+            const std::string act = "dk:power:" + std::string(live::SystemPowerActionKey(a));
+            if (hovered_action_id_ == act) {
+                dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + 8.0f, oy + y, ox + w - 8.0f, oy + y + 38.0f),
+                                                           9.0f, 9.0f),
+                                         Brush(dc, hover_bg));
+            }
+            DrawPowerActionGlyph(fac.Get(), dc, Brush(dc, pri), round.Get(), ox + 30.0f, oy + y + 19.0f, a);
+            text(PowerActionLabel(a), fmt_body_.Get(), 50.0f, y + 9.0f, w - 76.0f, y + 29.0f, pri);
+            if (hint) right_aligned(hint, fmt_small_.Get(), w - 90.0f, y + 10.0f, w - 20.0f, y + 28.0f, sec);
+            click_regions_.push_back({act, RECT{8, static_cast<LONG>(y), static_cast<LONG>(w - 8.0f),
+                                                static_cast<LONG>(y + 38.0f)}});
+            y += 38.0f;
+        };
+        row(PA::Lock, L"Win+L");
+        if (dock_power_sleep_) row(PA::Sleep, nullptr);
+        hline(y + 4.0f);
+        y += 8.0f;
+        row(PA::SignOut, nullptr);
+        row(PA::Restart, nullptr);
+        row(PA::Shutdown, nullptr);
+        footer_link(l10n::Get(Id::DockPowerSettings), "dk:uri:ms-settings:powersleep");
+        break;
+    }
+
     default:
         break;
     }
@@ -1007,7 +1355,8 @@ bool DesktopOverlayController::SaveDockPanelSnapshot(const wchar_t* path,
                                                      const live::DockSystemSnapshot& snap,
                                                      bool dark,
                                                      uint8_t week_start,
-                                                     uint8_t battery_low_pct) {
+                                                     uint8_t battery_low_pct,
+                                                     std::optional<live::SystemPowerAction> power_confirm) {
     if (!path || !*path || kind == DockPanelKind::None) return false;
     if (!EnsureRenderDevices() || !d2d_factory_) return false;
     dark_mode_ = dark;
@@ -1020,7 +1369,11 @@ bool DesktopOverlayController::SaveDockPanelSnapshot(const wchar_t* path,
     dock_panel_battery_low_pct_ = battery_low_pct;
     dock_panel_month_offset_ = 0;
     dock_panel_todos_ = {{L"15:00 项目评审", false}, {L"整理桌面小组件", false}};
-    ComputeDockPanelDimensions(kind, snap, card_w_, card_h_);
+    dock_power_confirm_ = power_confirm;
+    dock_power_deadline_ms_ = GetTickCount64() + kPowerCountdownMs;
+    dock_power_sleep_ = true;
+    dock_power_user_ = CurrentUserName();
+    ComputeDockPanelDimensions(kind, snap, card_w_, card_h_, dock_power_sleep_);
 
     const UINT pad = 20;
     const UINT img_w = static_cast<UINT>(card_w_) + pad * 2;
@@ -1066,6 +1419,7 @@ bool DesktopOverlayController::SaveDockPanelSnapshot(const wchar_t* path,
                     SUCCEEDED(frame->Commit()) &&
                     SUCCEEDED(enc->Commit());
     active_kind_ = OverlayKind::None;
+    dock_power_confirm_.reset();
     return ok;
 }
 

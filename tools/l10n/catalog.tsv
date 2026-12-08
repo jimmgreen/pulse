@@ -6927,3 +6927,43 @@ StartupDialogsDownloading	IDS_STARTUP_DIALOGS_DOWNLOADING	8323	正在下载 Puls
 StartupDialogsInstalling	IDS_STARTUP_DIALOGS_INSTALLING	8324	正在安装。Windows 请求管理员权限时，请选择「是」。	Installing. When Windows asks for administrator permission, select Yes.	
 StartupDialogsRemoving	IDS_STARTUP_DIALOGS_REMOVING	8325	正在移除后台文件。Windows 请求管理员权限时，请选择「是」。	Removing background files. When Windows asks for administrator permission, select Yes.	
 GlassRateAuto	IDS_GLASS_RATE_AUTO	8326	跟随屏幕	Auto	跟隨螢幕
+DockPowerSlotTip	IDS_DOCK_POWER_SLOT_TIP	8329	锁定、睡眠、注销、重启或关机	Lock, sleep, sign out, restart or shut down	鎖定、睡眠、登出、重新啟動或關機
+DockPowerTitle	IDS_DOCK_POWER_TITLE	8330	电源	Power	電源
+DockPowerLock	IDS_DOCK_POWER_LOCK	8331	锁定	Lock	鎖定
+DockPowerSleep	IDS_DOCK_POWER_SLEEP	8332	睡眠	Sleep	睡眠
+DockPowerSignOut	IDS_DOCK_POWER_SIGN_OUT	8333	注销	Sign out	登出
+DockPowerRestart	IDS_DOCK_POWER_RESTART	8334	重启	Restart	重新啟動
+DockPowerShutdown	IDS_DOCK_POWER_SHUTDOWN	8335	关机	Shut down	關機
+DockPowerAskSignOut	IDS_DOCK_POWER_ASK_SIGN_OUT	8336	要现在注销吗？	Sign out now?	要現在登出嗎？
+DockPowerAskRestart	IDS_DOCK_POWER_ASK_RESTART	8337	要现在重启吗？	Restart now?	要現在重新啟動嗎？
+DockPowerAskShutdown	IDS_DOCK_POWER_ASK_SHUTDOWN	8338	要现在关机吗？	Shut down now?	要現在關機嗎？
+DockPowerCountSignOut	IDS_DOCK_POWER_COUNT_SIGN_OUT	8339	%d 秒后自动注销	Signing out in %d seconds	%d 秒後自動登出
+DockPowerCountRestart	IDS_DOCK_POWER_COUNT_RESTART	8340	%d 秒后自动重启	Restarting in %d seconds	%d 秒後自動重新啟動
+DockPowerCountShutdown	IDS_DOCK_POWER_COUNT_SHUTDOWN	8341	%d 秒后自动关机	Shutting down in %d seconds	%d 秒後自動關機
+DockPowerSettings	IDS_DOCK_POWER_SETTINGS	8342	电源和睡眠设置…	Power & sleep settings…	電源和睡眠設定…
+DockPowerFailed	IDS_DOCK_POWER_FAILED	8343	Windows 拒绝了这次操作	Windows refused the request	Windows 拒絕了這次操作
+DockPowerSaveHint	IDS_DOCK_POWER_SAVE_HINT	8344	请先保存正在编辑的内容	Save your work first	請先儲存正在編輯的內容
+StageManager	IDS_STAGE_MANAGER	8345	台前调度	Stage Manager	幕前調度
+StageAutoHide	IDS_STAGE_AUTO_HIDE	8346	自动隐藏最近使用的应用	Hide recent apps until the edge	自動隱藏最近使用的應用程式
+StageFullscreenPush	IDS_STAGE_FULLSCREEN_PUSH	8347	全屏应用中：推过左缘唤出	Fullscreen apps: push past the edge	全螢幕應用程式中：推過左緣喚出
+StageFullscreenHotkey	IDS_STAGE_FULLSCREEN_HOTKEY	8348	全屏应用中：仅快捷键	Fullscreen apps: shortcut only	全螢幕應用程式中：僅快速鍵
+StageFullscreenOff	IDS_STAGE_FULLSCREEN_OFF	8349	全屏应用中：不唤出	Fullscreen apps: never	全螢幕應用程式中：不喚出
+StageCardFullscreen	IDS_STAGE_CARD_FULLSCREEN	8350	全屏	Fullscreen	全螢幕
+StageCardWindows	IDS_STAGE_CARD_WINDOWS	8351	%d 个窗口	%d windows	%d 個視窗
+StageMenuShow	IDS_STAGE_MENU_SHOW	8353	显示	Show	顯示
+StageMenuJoin	IDS_STAGE_MENU_JOIN	8354	加入当前舞台	Add to the stage	加入目前舞台
+StageMenuShiftClick	IDS_STAGE_MENU_SHIFT_CLICK	8355	Shift+单击	Shift+click	Shift+按一下
+StageMenuClose	IDS_STAGE_MENU_CLOSE	8356	关闭 %d 个窗口	Close %d windows	關閉 %d 個視窗
+StageMenuExclude	IDS_STAGE_MENU_EXCLUDE	8357	不让「%s」参与台前调度	Keep %s out of Stage Manager	不讓「%s」參與幕前調度
+StageMenuInclude	IDS_STAGE_MENU_INCLUDE	8358	让「%s」重新参与台前调度	Bring %s back into Stage Manager	讓「%s」重新參與幕前調度
+StageBarTitle	IDS_STAGE_BAR_TITLE	8404	舞台	Stage	舞台
+StageBarSeats	IDS_STAGE_BAR_SEATS	8405	%d/%d 席	%d of %d	
+StageMenuSolo	IDS_STAGE_MENU_SOLO	8407	只看它	Only this	
+StageMenuCtrlClick	IDS_STAGE_MENU_CTRL_CLICK	8408	Ctrl+单击	Ctrl+click	Ctrl+按一下
+StageMenuBack	IDS_STAGE_MENU_BACK	8409	退回侧栏	Back to the strip	
+StageSettings	IDS_STAGE_SETTINGS	8410	台前调度设置	Stage Manager settings	幕前調度設定
+StageSeatsOne	IDS_STAGE_SEATS_ONE	8411	舞台只放 1 个应用（单击即换台）	Stage holds 1 app (a click swaps it)	舞台只放 1 個應用程式（按一下即換台）
+StageSeatsMany	IDS_STAGE_SEATS_MANY	8412	舞台同时放 %d 个应用	Stage holds %d apps	舞台同時放 %d 個應用程式
+StageStripApps	IDS_STAGE_STRIP_APPS	8413	侧栏最多显示 %d 个应用	Strip shows up to %d apps	側欄最多顯示 %d 個應用程式
+StageMenuLock	IDS_STAGE_MENU_LOCK	8414	把舞台上的应用锁成组合	Lock the stage's apps together	把舞台上的應用程式鎖成組合
+StageMenuSplit	IDS_STAGE_MENU_SPLIT	8415	拆开组合	Split into separate apps	

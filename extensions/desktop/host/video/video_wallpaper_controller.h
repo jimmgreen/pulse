@@ -69,6 +69,7 @@ public:
     void SetFillMode(VideoFillMode fill);
     void SetGlassLiveRate(uint8_t rate_mode);
     void SetGlassConsumers(bool desktop_glass_active, bool overlay_active) noexcept;
+    void SetExternalGlassIpcEnabled(bool enabled) noexcept { external_glass_ipc_enabled_ = enabled; }
     void SetIconTakeoverActive(bool active);
     void ConfirmHeavyOptimize();
     void CancelOptimize();
@@ -167,6 +168,7 @@ private:
     WallpaperCacheManager cache_;
     VideoWallpaperPlayer player_;
     bool player_started_ = false;
+    bool external_glass_ipc_enabled_ = false;
     TranscodeManager transcoder_;
     VideoPauseStateMachine pause_sm_;
 

@@ -535,6 +535,93 @@ void TestCrossCategorySearchAndFilters() {
     CHECK(catalog.Query(kAppCatAll, L"micro chrome").total_visible == 0);
 }
 
+void TestQueryDrawerHomeAndSearch() {
+    AppDrawerCatalog catalog;
+    catalog.SetApps({
+        MakeApp(L"wx", L"微信", L"C:\\Tencent\\WeChat.exe"),
+        MakeApp(L"vsc", L"VS Code", L"C:\\VSCode\\Code.exe"),
+        MakeApp(L"vs", L"Visual Studio", L"C:\\VS\\devenv.exe"),
+        MakeApp(L"edge", L"Microsoft Edge", L"C:\\Edge\\msedge.exe"),
+        MakeApp(L"pt", L"PowerToys", L"C:\\PowerToys\\PowerToys.exe"),
+        MakeApp(L"zip", L"7-Zip", L"C:\\7z\\7zFM.exe"),
+        MakeApp(L"hid", L"Hidden App", L"C:\\Hidden\\hid.exe"),
+    });
+    catalog.SetHidden(L"hid", true);
+
+    // Nothing pinned or launched yet: the home view has an empty frequent row and one name-ordered section.
+    {
+        const auto res = catalog.QueryDrawer(kAppCatAll, L"", 1800000000);
+        VerifyQueryInvariants(res);
+        CHECK(res.frequent_indices.empty());
+        CHECK(res.sections.size() == 1);
+        CHECK(res.sections[0].id == "all");
+        CHECK(res.total_visible == 6);
+        CHECK(res.hidden_count == 1);
+    }
+
+    // Pinned apps lead the frequent row, then used apps by usage; unused apps never appear.
+    catalog.SetPinned(L"pt", true);
+    catalog.RecordLaunch(L"vsc", 1799990000);
+    catalog.RecordLaunch(L"vsc", 1799990100);
+    catalog.RecordLaunch(L"wx", 1799990200);
+    {
+        const auto res = catalog.QueryDrawer(kAppCatAll, L"", 1800000000);
+        VerifyQueryInvariants(res);
+        CHECK(res.frequent_indices.size() == 3);
+        CHECK(res.frequent_indices.size() <= kAppDrawerFrequentCount);
+        if (res.frequent_indices.size() == 3) {
+            CHECK(res.items[res.frequent_indices[0]].raw.app_id == L"pt");
+            CHECK(res.items[res.frequent_indices[1]].raw.app_id == L"vsc");
+            CHECK(res.items[res.frequent_indices[2]].raw.app_id == L"wx");
+        }
+        // The grid still contains every visible app exactly once.
+        CHECK(res.sections.size() == 1 && res.sections[0].item_indices.size() == 6);
+    }
+
+    // A category view has no frequent row and keeps the category section id.
+    {
+        const auto res = catalog.QueryDrawer(kAppCatDev, L"", 1800000000);
+        VerifyQueryInvariants(res);
+        CHECK(res.frequent_indices.empty());
+        CHECK(res.sections.size() == 1);
+        CHECK(res.sections[0].id == std::string("cat:") + std::string(kAppCatDev));
+    }
+
+    // Search: one section, relevance ranked (exact/prefix before substring), best hit first.
+    {
+        const auto res = catalog.QueryDrawer(kAppCatAll, L"vs", 1800000000);
+        VerifyQueryInvariants(res);
+        CHECK(res.frequent_indices.empty());
+        CHECK(res.sections.size() == 1);
+        CHECK(res.total_visible >= 2);
+        if (!res.sections.empty() && !res.sections[0].item_indices.empty()) {
+            CHECK(res.sections[0].item_indices[0] == 0);
+            // "VS Code" and "Visual Studio" both begin with "vs"; "Microsoft Edge" must not outrank them.
+            const auto& first = res.items[0].raw.app_id;
+            CHECK(first == L"vsc" || first == L"vs");
+        }
+        const auto wx = catalog.QueryDrawer(kAppCatDev, L"wx", 1800000000);
+        CHECK(wx.total_visible == 1 && wx.items[0].raw.app_id == L"wx");
+        const auto none = catalog.QueryDrawer(kAppCatAll, L"zzzqq", 1800000000);
+        CHECK(none.total_visible == 0 && none.items.empty());
+    }
+
+    // Search surfaces hidden apps only when show_hidden is enabled, same as Query().
+    {
+        const auto res = catalog.QueryDrawer(kAppCatAll, L"hidden", 1800000000);
+        CHECK(res.total_visible == catalog.Query(kAppCatAll, L"hidden", 1800000000).total_visible);
+    }
+
+    // Grouped view modes defer to Query().
+    {
+        catalog.SetViewMode(AppDrawerViewMode::GroupedByAlpha);
+        const auto res = catalog.QueryDrawer(kAppCatAll, L"", 1800000000);
+        VerifyQueryInvariants(res);
+        CHECK(res.frequent_indices.empty());
+        CHECK(!res.active_alpha_keys.empty());
+    }
+}
+
 void TestCustomCategoriesPinHideReset() {
     AppDrawerCatalog catalog;
     catalog.SetApps({
@@ -757,6 +844,7 @@ int main() {
     RunCase("NoiseFilter", TestNoiseFilter);
     RunCase("SortModesAndViewModes", TestSortModesAndViewModes);
     RunCase("CrossCategorySearchAndFilters", TestCrossCategorySearchAndFilters);
+    RunCase("QueryDrawerHomeAndSearch", TestQueryDrawerHomeAndSearch);
     RunCase("CustomCategoriesPinHideReset", TestCustomCategoriesPinHideReset);
     RunCase("JsonPersistenceAndRecovery", TestJsonPersistenceAndRecovery);
     RunCase("NormalizationAndDeduplication", TestNormalizationAndDeduplication);

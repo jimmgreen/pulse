@@ -63,6 +63,15 @@ int wmain(int argc, wchar_t** argv) {
     for (const auto& a : apps) {
         out << (IconLoads(a.exe_path) ? "[icon]     " : "[fallback] ") << U8(a.title) << " | " << U8(a.exe_path)
             << " | pid " << a.pid << (a.from_toolbar ? " | toolbar" : "") << "\n";
+        // What a Dock click would bring up (read-only: nothing is shown or activated here).
+        int score = 0;
+        const HWND w = FindDockTrayAppWindow(a.pid, a.exe_path, &score);
+        wchar_t cls[96]{}, title[128]{};
+        if (w) {
+            GetClassNameW(w, cls, ARRAYSIZE(cls));
+            GetWindowTextW(w, title, ARRAYSIZE(title));
+        }
+        out << "           click target score " << score << " | class " << U8(cls) << " | title " << U8(title) << "\n";
     }
     CoUninitialize();
     return 0;

@@ -188,8 +188,20 @@ struct BeautifySettings {
     uint8_t dock_stack_sort = 0;      // 0=Date created, 1=Name, 2=Date modified, 3=Kind
     bool dock_apps_stack = true;      // 应用程序 stack (Start menu apps in a grid) beside 下载
     bool dock_window_preview = true;  // 窗口预览: live thumbnails of a running app's windows on hover
+    // 台前调度 (Stage Manager): the apps in use stay on the desktop, the rest wait as cards on the left.
+    bool stage_manager = true;             // 台前调度 (on unless turned off; see stage_schema in undo_history.cpp)
+    bool stage_auto_hide = false;          // 最近使用的应用: only at the edge, never just sitting there
+    uint8_t stage_fullscreen_reveal = 0;   // over a fullscreen app: 0 rest + push past the edge, 1 shortcut only, 2 never
+    uint8_t stage_seats = 3;               // apps on the stage at once, 1-4 (1: a click swaps the stage, as on the Mac)
+    uint8_t stage_strip_apps = 12;         // the strip lists this many waiting apps: 6, 12 or 20
+    // Apps left out of 台前调度 (their card's menu): app keys, and the names the Dock menu shows to bring them back.
+    std::vector<std::wstring> stage_excluded_apps;
+    std::vector<std::wstring> stage_excluded_names;
     std::vector<std::wstring> dock_pinned_paths;     // empty => auto-discover default Windows apps
     std::vector<std::wstring> dock_tray_pinned_keys; // tray icons pinned directly inside Dock .dk-sys
+    // The user's slot order inside .dk-sys ("tray:<key>", "ime", "network", "volume", "clock", ...);
+    // empty => the built-in order. Keys of slots that are hidden right now keep their place.
+    std::vector<std::wstring> dock_sys_order;
     // 天气: the city picked in settings (no location API); coordinates come from Open-Meteo's geocoder.
     std::wstring weather_city;
     WidgetPrefs widgets{};             // 小组件 (plugin settings › 小组件), ipc/widget_prefs.h

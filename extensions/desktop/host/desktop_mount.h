@@ -179,6 +179,7 @@ public:
     const NativeIconSnapshot& InitialSnapshot() const noexcept { return initial_snapshot_; }
 
 private:
+    friend struct DesktopMountTestAccess;
     static LRESULT CALLBACK StaticWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) noexcept;
     LRESULT HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam) noexcept;
     void ComputeBounds();

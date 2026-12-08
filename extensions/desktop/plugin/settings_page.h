@@ -70,6 +70,7 @@ class DesktopSettingsPage {
 public:
     using ChangedCallback = std::function<void(const DesktopPrefs& prefs, bool enabled_toggled)>;
     using CommandCallback = std::function<void(std::string_view command_id)>;
+    using RequestHostSyncCallback = std::function<void()>;
 
     DesktopSettingsPage() = default;
     ~DesktopSettingsPage();
@@ -79,10 +80,20 @@ public:
     PulseStatus Open(const PulseHostV1* host,
                      ChangedCallback on_changed,
                      CommandCallback on_command,
-                     bool ai_organize_enabled = true);
+                     bool ai_organize_enabled = true,
+                     RequestHostSyncCallback on_request_host_sync = {});
     void Close() noexcept;
 
     const DesktopPrefs& Prefs() const noexcept { return prefs_; }
+    bool InitialLoadComplete() const noexcept { return initial_load_done_; }
+    bool HasAuthoritativePrefs() const noexcept { return has_authoritative_prefs_; }
+    // Called when pulse_desktop_host sends Hello. Returns the SettingsSync payload to send,
+    // or empty when initial async settings_get is still in flight (deferred until completion).
+    std::string OnHostHello();
+    void ResetHostHandshake() noexcept;
+    // Handles SettingsSync received from pulse_desktop_host. Defers while initial load is in
+    // flight (never poisoning dirty_while_busy_) and ignores no-op echoes once authoritative.
+    bool ApplySyncFromHost(std::string_view json);
     void UpdateFromHostProcess(const DesktopPrefs& updated);
     void SetStatusText(std::string_view utf8_status);
     void SetVideoWallpaperStatus(std::string_view file_utf8, std::string_view status_utf8);
@@ -126,6 +137,10 @@ private:
     bool pumping_persistence_ = false;
     bool reload_requested_ = false;
     bool save_requested_ = false;
+    bool initial_load_done_ = false;
+    bool has_authoritative_prefs_ = false;
+    bool pending_hello_sync_ = false;
+    std::string deferred_host_sync_json_;
 
     DesktopPrefs prefs_{};
     std::string video_file_name_;
@@ -135,6 +150,7 @@ private:
     bool has_glass_edit_start_ = false;
     ChangedCallback on_changed_;
     CommandCallback on_command_;
+    RequestHostSyncCallback on_request_host_sync_;
 };
 
 } // namespace pulse::desktop::plugin

@@ -2578,6 +2578,145 @@ AppDrawerQueryResult AppDrawerCatalog::Query(std::string_view active_category_id
     return res;
 }
 
+namespace {
+
+// Lower is better: exact name, name prefix, initials prefix, word prefix, name substring,
+// initials substring, then any other field (target file name, AUMID, category).
+int SearchRelevanceRank(const AppDrawerItem& item, const std::vector<std::wstring>& tokens) {
+    const std::wstring name_l = LowerWide(item.raw.display_name);
+    int worst = 0;
+    for (const auto& tok : tokens) {
+        int rank = 6;
+        if (name_l == tok) {
+            rank = 0;
+        } else if (name_l.compare(0, tok.size(), tok) == 0) {
+            rank = 1;
+        } else if (item.pinyin_initials.compare(0, tok.size(), tok) == 0) {
+            rank = 2;
+        } else {
+            bool word_prefix = false;
+            for (size_t pos = name_l.find(tok); pos != std::wstring::npos; pos = name_l.find(tok, pos + 1)) {
+                if (pos == 0 || IsSpaceChar(name_l[pos - 1]) || name_l[pos - 1] == L'-' ||
+                    name_l[pos - 1] == L'_' || name_l[pos - 1] == L'.') {
+                    word_prefix = true;
+                    break;
+                }
+            }
+            if (word_prefix) {
+                rank = 3;
+            } else if (ContainsSubstr(name_l, tok)) {
+                rank = 4;
+            } else if (ContainsSubstr(item.pinyin_initials, tok)) {
+                rank = 5;
+            }
+        }
+        worst = std::max(worst, rank);
+    }
+    return worst;
+}
+
+} // namespace
+
+AppDrawerQueryResult AppDrawerCatalog::QueryDrawer(std::string_view active_category_id,
+                                                   std::wstring_view search_query,
+                                                   int64_t now_utc) const {
+    const int64_t effective_now = (now_utc > 0) ? now_utc : static_cast<int64_t>(std::time(nullptr));
+    const std::vector<std::wstring> tokens = SplitSearchTokens(search_query);
+
+    if (!tokens.empty()) {
+        AppDrawerQueryResult res = Query(active_category_id, search_query, effective_now);
+        if (res.sections.size() != 1) return res;
+        std::vector<size_t> order(res.items.size());
+        std::vector<int> ranks(res.items.size());
+        for (size_t i = 0; i < order.size(); ++i) {
+            order[i] = i;
+            ranks[i] = SearchRelevanceRank(res.items[i], tokens);
+        }
+        std::stable_sort(order.begin(), order.end(),
+                         [&ranks](size_t a, size_t b) { return ranks[a] < ranks[b]; });
+        std::vector<AppDrawerItem> sorted;
+        sorted.reserve(res.items.size());
+        for (size_t idx : order) sorted.push_back(std::move(res.items[idx]));
+        res.items = std::move(sorted);
+        auto& sec = res.sections[0];
+        for (size_t i = 0; i < sec.item_indices.size(); ++i) sec.item_indices[i] = i;
+        return res;
+    }
+
+    if (state_.view_mode != AppDrawerViewMode::CategoryTabs) {
+        return Query(active_category_id, search_query, effective_now);
+    }
+
+    AppDrawerQueryResult res;
+    res.hidden_count = HiddenCount();
+
+    std::string effective_cat(active_category_id);
+    if (effective_cat.empty() ||
+        (effective_cat != kAppCatAll && effective_cat != kAppCatPinned &&
+         !IsValidCategoryId(effective_cat))) {
+        effective_cat = std::string(kAppCatAll);
+    }
+    const bool is_all = (effective_cat == kAppCatAll);
+
+    std::vector<SortableItemView> views;
+    for (size_t i = 0; i < items_.size(); ++i) {
+        const AppDrawerItem& it = items_[i];
+        if (!state_.show_hidden && it.hidden) continue;
+        if (effective_cat == kAppCatPinned) {
+            if (!it.pinned) continue;
+        } else if (!is_all && it.category_id != effective_cat) {
+            continue;
+        }
+        views.push_back(SortableItemView{i, &it, BuildNameSortKey(it.raw.display_name),
+                                         ComputeSmartScore(it, effective_now)});
+    }
+
+    // The "all" grid is a plain name-ordered list (pins live in the frequent row);
+    // an explicit non-Smart sort mode is still honoured.
+    const AppDrawerSortMode grid_mode =
+        (is_all && state_.sort_mode == AppDrawerSortMode::Smart) ? AppDrawerSortMode::NameAsc
+                                                                 : state_.sort_mode;
+    std::vector<SortableItemView> grid = views;
+    SortViewsByMode(grid, grid_mode, !is_all);
+
+    std::vector<size_t> source_to_result(items_.size(), static_cast<size_t>(-1));
+    if (!grid.empty()) {
+        AppDrawerSection sec;
+        if (is_all) {
+            sec.id = "all";
+            sec.title = L"全部应用";
+        } else if (effective_cat == kAppCatPinned) {
+            sec.id = "pinned";
+            sec.title = L"已固定";
+        } else {
+            sec.id = "cat:" + effective_cat;
+            const auto cat = FindCategory(effective_cat);
+            sec.title = cat ? cat->name : L"";
+        }
+        sec.item_indices.reserve(grid.size());
+        for (const auto& v : grid) {
+            source_to_result[v.source_index] = res.items.size();
+            sec.item_indices.push_back(res.items.size());
+            res.items.push_back(*v.item);
+        }
+        res.sections.push_back(std::move(sec));
+    }
+
+    if (is_all) {
+        std::vector<SortableItemView> by_use = views;
+        SortViewsByMode(by_use, AppDrawerSortMode::Smart, true);
+        for (const auto& v : by_use) {
+            if (res.frequent_indices.size() >= kAppDrawerFrequentCount) break;
+            const bool used = v.item->launch_count > 0 || v.item->last_launched_utc > 0;
+            if (!v.item->pinned && !used) break; // used apps sort ahead of unused ones
+            res.frequent_indices.push_back(source_to_result[v.source_index]);
+        }
+    }
+
+    res.total_visible = res.items.size();
+    return res;
+}
+
 // ---------------------------------------------------------------------------
 // State Mutations
 // ---------------------------------------------------------------------------

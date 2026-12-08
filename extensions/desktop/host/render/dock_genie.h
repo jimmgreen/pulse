@@ -14,9 +14,17 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <string_view>
 #include <vector>
 
 namespace pulse::desktop::render {
+
+// Returns true when GUITHREADINFO::flags indicates a modal menu or move/size loop.
+bool IsGuiThreadInModalMenuOrMoveSize(DWORD gui_flags) noexcept;
+
+// Returns true for transient Win32 popup menu classes (e.g. "#32768", "DropDown")
+// whose presence over a window must never trigger synchronous PrintWindow fallback.
+bool IsPopupMenuWindowClass(std::wstring_view class_name) noexcept;
 
 enum class DockMinimizeEffect : uint8_t {
     Off = 0,

@@ -157,6 +157,40 @@ struct DesktopPersistenceHostTestPeer {
             check(host.test_saved_model_=="not-written","invalid load never overwrites source automatically");
         }
         load({});check(!host.state_.tiles.empty(),"missing model still creates initial tile board");
+        {
+            model::DesktopModelState glass_video;
+            glass_video.widget_defaults_applied = true;
+            glass_video.tiles = model::MakeDefaultTiles();
+            glass_video.settings.default_material = model::CardMaterial::LiquidGlass;
+            glass_video.settings.glass_preset = 4;
+            glass_video.settings.glass_live_rate = 2;
+            glass_video.settings.glass_options.thickness = 34.0;
+            glass_video.settings.glass_options.ior = 1.65;
+            glass_video.video_wallpaper.active = true;
+            glass_video.video_wallpaper.source_path = L"C:\\Videos\\summer.mp4";
+            glass_video.video_wallpaper.fill_mode = video::VideoFillMode::Fit;
+            load(model::SerializeModelStateJson(glass_video));
+            check(host.state_.settings.default_material == model::CardMaterial::LiquidGlass &&
+                  host.state_.settings.glass_live_rate == 2 &&
+                  host.state_.settings.glass_options == glass_video.settings.glass_options &&
+                  host.state_.video_wallpaper.active &&
+                  host.state_.video_wallpaper.source_path == L"C:\\Videos\\summer.mp4" &&
+                  host.state_.video_wallpaper.fill_mode == video::VideoFillMode::Fit,
+                  "Liquid Glass and active video wallpaper survive host model load");
+            ipc::Frame req{};
+            req.type = ipc::MessageType::SettingsSync;
+            req.request_id = 1;
+            const std::string body = "{\"request_host_sync\":true}";
+            req.payload.assign(body.begin(), body.end());
+            host.ipc_inbox_.push_back(std::move(req));
+            host.DrainIpcInbox();
+            check(host.state_.settings.default_material == model::CardMaterial::LiquidGlass &&
+                  host.state_.settings.glass_live_rate == 2 &&
+                  host.state_.settings.glass_options == glass_video.settings.glass_options &&
+                  host.state_.video_wallpaper.active &&
+                  host.test_saved_model_ == "not-written",
+                  "request_host_sync leaves persisted Liquid Glass and active video wallpaper untouched");
+        }
         std::printf("Tile persistence host: %d cases, %d failures\n",cases,failed);
         return failed?1:0;
     }

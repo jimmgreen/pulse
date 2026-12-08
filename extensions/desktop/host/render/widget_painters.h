@@ -35,8 +35,12 @@ struct WorldClockCityEntry {
     std::wstring offset_label;  // "+0 时" / "+1 时" / "−13 时"
 };
 
-// SF-Symbols-style vector weather icon (Boolean-combined cloud, crescent moon, glowing sun,
-// rain/drizzle/snow/fog/thunderstorm). Adapts colors for light vs dark card ink.
+// The condition a WMO weather code shows as (icon and sky colour).
+enum class WeatherGlyphKind { Sun, Moon, PartlyDay, PartlyNight, Cloud, Fog, Drizzle, Rain, Snow, Thunder };
+WeatherGlyphKind WeatherGlyphFromWmo(int code, bool is_day) noexcept;
+
+// SF-Symbols-style multicolour weather icon (weather_icons.cpp): round shapes, soft gradients and
+// cut-out gaps between overlapping parts. Adapts colours for light vs dark card ink.
 void DrawTahoeWeatherIcon(ID2D1Factory* factory,
                           ID2D1DeviceContext* dc,
                           ID2D1SolidColorBrush* brush,
