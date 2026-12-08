@@ -14,7 +14,8 @@ namespace {
 constexpr const wchar_t* kGlyphMore = L"\xE712";
 constexpr const wchar_t* kGlyphPin = L"\xE718";
 constexpr const wchar_t* kGlyphUnpin = L"\xE77A";
-constexpr const wchar_t* kGlyphPinned = L"\xE840";
+constexpr const wchar_t* kGlyphPinned = L"\xE841";    // solid: 已固定
+constexpr const wchar_t* kGlyphFrequent = L"\xE840";  // tinted: 常用 · N 次
 
 std::wstring Lower(std::wstring s) {
     for (auto& c : s) c = static_cast<wchar_t>(std::towlower(c));
@@ -280,7 +281,7 @@ std::vector<ui::FluentMenuItem> FoldContextMenu(std::vector<ui::FluentMenuItem> 
             item.trailing_glyph_always = true;
         } else if (in_more && uses >= 3) {
             item.detail = FoldFormat(l10n::Get(l10n::StringId::CtxMenuStateFrequent), L"", uses);
-            item.trailing_glyph = kGlyphPinned;
+            item.trailing_glyph = kGlyphFrequent;
             item.trailing_lit = true;
         }
     };

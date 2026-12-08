@@ -39,13 +39,18 @@ namespace {
 
 // The pin at a row's end (#ctx-pin-plus) uses the plain drawn pin, the same
 // outline as the 第一层 取消固定 icon without its slash, rather than the
-// two-tone design: both levels of the menu show one pin. `filled` (固定 /
-// 常用) adds the translucent body.
+// two-tone design: both levels of the menu show one pin. The states:
+// E718 未固定 = outline, E841 已固定 = solid, E840 常用 = outline with a light
+// body; E77A (取消固定, outline with a slash) stays the command icon.
 bool IsRowPinGlyph(const std::wstring& glyph) {
-    return glyph == L"\xE718" || glyph == L"\xE840";
+    return glyph == L"\xE718" || glyph == L"\xE840" || glyph == L"\xE841";
 }
 
-void DrawRowPin(ID2D1DeviceContext* dc, D2D1_RECT_F bounds, const D2D1_COLOR_F& color, bool filled) {
+float RowPinFill(const std::wstring& glyph) {
+    return glyph == L"\xE841" ? 1.0f : glyph == L"\xE840" ? 0.22f : 0.0f;
+}
+
+void DrawRowPin(ID2D1DeviceContext* dc, D2D1_RECT_F bounds, const D2D1_COLOR_F& color, float fill) {
     namespace ci = command_icons;
     if (!dc) return;
     ID2D1PathGeometry* geometry = ci::GeometryFor(dc, ci::Icon::Pin);
@@ -60,10 +65,28 @@ void DrawRowPin(ID2D1DeviceContext* dc, D2D1_RECT_F bounds, const D2D1_COLOR_F& 
     dc->SetTransform(D2D1::Matrix3x2F::Scale(side / ci::kCanvas, side / ci::kCanvas) *
         D2D1::Matrix3x2F::Translation((bounds.left + bounds.right - side) * 0.5f,
                                       (bounds.top + bounds.bottom - side) * 0.5f) * previous);
-    if (filled) {
-        brush->SetOpacity(0.35f);
-        dc->FillGeometry(geometry, brush);
-        brush->SetOpacity(1.0f);
+    if (fill > 0.0f) {
+        // The command icon's figures are hollow (stroked only): the body is
+        // its own filled figure on the same outline.
+        ID2D1Factory* factory = nullptr;
+        dc->GetFactory(&factory);
+        ID2D1PathGeometry* body = nullptr;
+        ID2D1GeometrySink* sink = nullptr;
+        if (factory && SUCCEEDED(factory->CreatePathGeometry(&body)) && SUCCEEDED(body->Open(&sink))) {
+            static constexpr D2D1_POINT_2F kBody[] = {{16, 3}, {15, 9}, {19, 13}, {19, 15},
+                                                      {5, 15}, {5, 13}, {9, 9}};
+            sink->BeginFigure(D2D1::Point2F(8, 3), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddLines(kBody, ARRAYSIZE(kBody));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            if (SUCCEEDED(sink->Close())) {
+                brush->SetOpacity(fill);
+                dc->FillGeometry(body, brush);
+                brush->SetOpacity(1.0f);
+            }
+        }
+        if (sink) sink->Release();
+        if (body) body->Release();
+        if (factory) factory->Release();
     }
     dc->DrawGeometry(geometry, brush, ci::kStroke, stroke);
     dc->SetTransform(previous);
@@ -1444,7 +1467,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                     const float size = format ? (std::min)(20.0f * scale_, format->GetFontSize() * 1.2f)
                                               : 18.0f * scale_;
                     DrawRowPin(dc, command_icons::CenteredBounds(glyph_box, size), ink,
-                               it->trailing_glyph == L"\xE840");
+                               RowPinFill(it->trailing_glyph));
                 } else {
                     painter_.DrawGlyph(it->trailing_glyph, glyph_box, ink);
                 }
