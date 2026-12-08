@@ -2,6 +2,8 @@
 #include <map>
 // ui_renderer.h — Full-window Fluent renderer (title bar, toolbar, sidebar, pane, tray).
 #pragma once
+#include <array>
+#include "../app/chrome_layout.h"
 #include "ui_view_model.h"
 #include "ui_compositor.h"
 #include "shell_icons.h"
@@ -161,6 +163,10 @@ public:
         bool status_bar = true;
         int sidebar_mode = 0;
         bool selection_float = false;   // no command row: the selection chip floats over the list
+        // Top-to-bottom band ids (app::ChromeBand), plus a bit mask of bands
+        // that yield their left edge to the sidebar (bit = band id).
+        std::array<int, app::kChromeBandCount> chrome_row_order{3, 0, 2, 1};
+        int chrome_row_yield = 0;
         // The title button group, left to right (app::kTitleButtonIds order:
         // 0 win, 1 layout, 2 settings, 3 theme, 4 ai; -1 a divider).
         // 5 the tray button (ui_modes_mockup pillHTML): first, only without a docked sidebar.
@@ -177,13 +183,36 @@ public:
         status_height_ = StatusHeightDip() * scale_;
     }
     const UiChromeFlags& UiChrome() const { return ui_chrome_; }
-    // The address row sits in the title bar: vertical tabs, or 地址栏并入标题栏
-    // while the tab strip is off (with tabs on it keeps its own row for now).
+    // The address row sits in the title bar only while it is also the band
+    // occupying that slot; vertical tabs / 地址栏并入标题栏 alone no longer
+    // pull it back up after another band moves into the title slot.
     bool TitleAddress() const {
-        return vertical_tabs_ || (!embedded_ && ui_chrome_.address_in_title && !ui_chrome_.show_tabs);
+        if (embedded_) return false;
+        if (!vertical_tabs_ && !(ui_chrome_.address_in_title && !ui_chrome_.show_tabs)) return false;
+        const int slot = ChromeTitleBandSlot();
+        return slot >= 0 && ui_chrome_.chrome_row_order[slot] == static_cast<int>(app::ChromeBand::Address);
     }
     // The horizontal tab strip is drawn / hit-tested in the title bar.
-    bool TabStripShown() const { return !TitleAddress() && (ui_chrome_.show_tabs || embedded_); }
+    bool TabStripShown() const { return !vertical_tabs_ && (ui_chrome_.show_tabs || embedded_); }
+    // The band sharing the title bar: the tab strip while it stays on top,
+    // otherwise the first visible band (the address row once tabs move down).
+    int ChromeTitleBandSlot() const {
+        for (int i = 0; i < app::kChromeBandCount; ++i) {
+            const int band = ui_chrome_.chrome_row_order[i];
+            if (band == static_cast<int>(app::ChromeBand::Address) ||
+                (band == static_cast<int>(app::ChromeBand::Favorites) && favorites_bar_) ||
+                (band == static_cast<int>(app::ChromeBand::Command) && ui_chrome_.command_row) ||
+                (band == static_cast<int>(app::ChromeBand::Tabs) && TabStripShown()))
+                return i;
+        }
+        return -1;
+    }
+    bool AddressInTitleBand() const {
+        if (embedded_) return false;
+        if (TitleAddress()) return true;
+        const int slot = ChromeTitleBandSlot();
+        return slot >= 0 && ui_chrome_.chrome_row_order[slot] == static_cast<int>(app::ChromeBand::Address);
+    }
     bool CommandRowShown() const { return !embedded_ && ui_chrome_.command_row; }
     bool SelectionChipFloats() const { return !embedded_ && !CommandRowShown() && ui_chrome_.selection_float; }
     // The floating selection chip (empty unless SelectionChipFloats and something is selected).
@@ -193,7 +222,7 @@ public:
         return D2D1::RectF(chip.left - 6.0f * scale_, chip.top - 4.0f * scale_, chip.right + 2.0f * scale_, chip.bottom + 4.0f * scale_);
     }
     // 并入地址栏: only while the address row has its own row.
-    bool InlineCommands() const { return !embedded_ && !ui_chrome_.command_row && ui_chrome_.inline_commands && !TitleAddress(); }
+    bool InlineCommands() const { return !embedded_ && !ui_chrome_.command_row && ui_chrome_.inline_commands; }
     // 侧边栏 浮起 / 隐藏: no docked column; the full sidebar only as the peek overlay.
     bool SidebarUndocked() const { return !embedded_ && ui_chrome_.sidebar_mode != 0; }
     // The title brand lines up with a docked sidebar (vertical tabs).
@@ -219,15 +248,76 @@ public:
     // them (ui_modes_mockup); the picker does the same; other embedded hosts
     // keep the rows right of their sidebar.
     bool FullWidthRows() const { return !embedded_ || EmbeddedPickerLayout(); }
-    float ToolbarLeft(float width) const { return FullWidthRows() ? 0.0f : EffectiveSidebarWidth(width); }
+    // Band ids (app::ChromeBand) in top-to-bottom order.
+    int ChromeBandOrderIndex(int band) const {
+        for (int i = 0; i < app::kChromeBandCount; ++i)
+            if (ui_chrome_.chrome_row_order[i] == band) return i;
+        return band;
+    }
+    bool ChromeBandYields(int band) const {
+        if (ChromeBandOrderIndex(band) == ChromeTitleBandSlot()) return false;
+        return FullWidthRows() && band >= 0 && band < app::kChromeBandCount &&
+               (ui_chrome_.chrome_row_yield & (1 << band));
+    }
+    float ChromeBandRight(int band, float width) const;
+    // 高度跟着内容走，槽位只决定宽度和顺序：地址/命令 44，收藏栏 34，标签按行数。
+    // 顶栏例外：那一格固定为标题栏高度，收藏栏搬进去就拉伸，离开后恢复 34。
+    float ChromeSlotHeightDip(int slot) const {
+        if (slot < 0 || slot >= app::kChromeBandCount) return 0.0f;
+        const int band = ui_chrome_.chrome_row_order[slot];
+        const bool visible = band == static_cast<int>(app::ChromeBand::Address)
+                                 ? true
+                                 : band == static_cast<int>(app::ChromeBand::Favorites)
+                                       ? favorites_bar_
+                                       : band == static_cast<int>(app::ChromeBand::Command)
+                                             ? ui_chrome_.command_row
+                                             : TabStripShown();
+        if (!visible) return 0.0f;
+        if (slot == ChromeTitleBandSlot()) return title_bar_height_ / scale_;
+        if (band == static_cast<int>(app::ChromeBand::Tabs))
+            return (std::max)(44.0f, static_cast<float>(tab_band_rows_) * kTabRowHeight);
+        if (band == static_cast<int>(app::ChromeBand::Favorites)) return kFavoritesBarHeightDip;
+        return 44.0f;
+    }
+    float ChromeSlotTop(int slot) const {
+        const int title_slot = ChromeTitleBandSlot();
+        if (title_slot < 0) return title_bar_height_;
+        if (slot == title_slot) return 0.0f;
+        if (slot < title_slot) return title_bar_height_;
+        float top = title_bar_height_;
+        for (int i = title_slot + 1; i < slot; ++i)
+            top += ChromeSlotHeightDip(i) * scale_;
+        return top;
+    }
+    float ChromeBandHeightDip(int band) const { return ChromeSlotHeightDip(ChromeBandOrderIndex(band)); }
+    float ChromeBandTop(int band) const {
+        if (band == 0 && TitleAddress()) return title_bar_height_ - NavigationHeightDip() * scale_;
+        return ChromeSlotTop(ChromeBandOrderIndex(band));
+    }
+    float ChromeBandLeft(int band, float width) const {
+        const int slot = ChromeBandOrderIndex(band);
+        if (embedded_ && !EmbeddedPickerLayout())
+            return slot == 0 ? EffectiveSidebarWidth(width) : 0.0f;
+        if (ChromeTitleBandSlot() == slot) return BrandLead();
+        return ChromeBandYields(band) ? EffectiveSidebarWidth(width) : 0.0f;
+    }
+    float ToolbarLeft(float width) const { return ChromeBandLeft(0, width); }
+    float CommandLeft(float width) const { return ChromeBandLeft(2, width); }
+    float FavoritesBandTop() const {
+        if (favorites_bar_) return ChromeBandTop(1);
+        return title_bar_height_ + (ToolbarHeightDip() - kFavoritesBarHeightDip) * scale_;
+    }
     // New / Sort / Filter fold to icons (narrow toolbar, or 按钮文字 off).
-    bool ToolbarCompact(float width) const { return !ui_chrome_.toolbar_labels || width - ToolbarLeft(width) < 600.0f * scale_; }
+    bool ToolbarCompact(float width) const { return !ui_chrome_.toolbar_labels || width - CommandLeft(width) < 600.0f * scale_; }
     float ToolbarHeightDip() const {
-        // Address row (44, unless it moved into the title bar) + command row (44).
-        return (embedded_ ? NavigationHeightDip()
-                          : (TitleAddress() ? 0.0f : 44.0f) + (ui_chrome_.command_row ? 44.0f : 0.0f)) +
-               (favorites_bar_ ? kFavoritesBarHeightDip : 0.0f) +
-               (embedded_ ? embedded_band_dip_ : 0.0f);
+        if (embedded_)
+            return NavigationHeightDip() + (favorites_bar_ ? kFavoritesBarHeightDip : 0.0f) +
+                   embedded_band_dip_;
+        float dip = 0.0f;
+        const int title_slot = ChromeTitleBandSlot();
+        for (int i = 0; i < app::kChromeBandCount; ++i)
+            if (i != title_slot) dip += ChromeSlotHeightDip(i);
+        return dip;
     }
     // Embedded only: an empty band under the address row that the host draws
     // (the picker's jump strip). The panes start below it.
@@ -287,6 +377,16 @@ public:
     float SidebarFullWidth(float window_width) const;
     // Toolbar geometry honoring the vertical-tabs split (row 1 in the title bar).
     ToolbarLayout ToolbarLayoutAt(float w, float create_width, float filter_expand = 0.0f) const;
+    // 命令栏并入地址栏 (InlineCommands) 时地址行右尾的命令组宽度协议:
+    // | 9 divider + New(create_width) + 4 + Sort(32) + 4 + More(32) |,
+    // 整组右缘为窗口右缘减边距。ToolbarLayoutAt 用它收窄地址行并放置命令
+    // 按钮, ChromeLayoutEditorGeometry 用它对齐磁吸槽与胶囊 —— 这份几何两处
+    // 共用, 数值只在 InlineCommandGroupAt 里写一次, 调整即同步。
+    struct InlineCommandGroup {
+        float gap = 0.0f, button = 0.0f, divider = 0.0f, tail = 0.0f;
+        float left = 0.0f, right = 0.0f;  // New 左缘到窗口右缘减边距的整组水平带
+    };
+    InlineCommandGroup InlineCommandGroupAt(float w, float create_width, float band_right = -1.0f) const;
     // Selection chip of the toolbar (empty while nothing is selected).
     ToolbarSelectionChip SelectionChipAt(const ToolbarLayout& layout, float width, int selected,
                                          int action_count) const;
@@ -882,6 +982,34 @@ public:
     D2D1_RECT_F RenameFieldRect(const PaneViewModel& vm, const D2D1_RECT_F& list,
                                 int source_index);
     D2D1_RECT_F SidebarRect(float w, float h) const;
+    // ---- 外框布局就地编辑 ---------------------------------------------------
+    // Each slot mirrors one real chrome row's surface (from UiChromeFlags).
+    // The overlay floats over the real rows while they keep rendering, so a
+    // drag simply swaps chrome_row_order and the rows re-layout underneath.
+    struct ChromeLayoutEditorItem {
+        D2D1_RECT_F surface{};  // the real row's rect (tile follows it exactly)
+        D2D1_RECT_F toggle{};   // yield switch (left, inside the tile)
+    };
+    struct ChromeLayoutEditorGeom {
+        ChromeLayoutEditorItem items[app::kChromeBandCount];  // by slot (chrome_row_order)
+        int slot_row[app::kChromeBandCount] = {-1, -1, -1, -1}; // ChromeBand id of each slot
+        float strip_bottom = 0.0f;
+        // 命令栏并入地址栏: 地址行右尾的合并磁吸槽。拖动命令栏放进这里,
+        // 松手即切到 ui_command_mode=1。合并态下同一位置换成合并胶囊
+        // (capsule_rect), 拖出胶囊即还原独立命令栏。
+        D2D1_RECT_F merge_rect{};       // valid only while the command row is dragged standalone
+        D2D1_RECT_F capsule_rect{};     // valid only while ui_command_mode == 1
+        // Slot a pointer y maps to (the real row band it is inside).
+        int SlotAtY(float y) const;
+    };
+    // Tile geometry for the current wm state: the overlay mirrors the real
+    // rows (ChromeBandTop/HeightDip/Left); the dragged row already sits at the
+    // slot the drag moved it to. Only meaningful while chrome_layout_open;
+    // the caller may rely on strip_bottom always.
+    ChromeLayoutEditorGeom ChromeLayoutEditorGeometry(const WindowViewModel& vm,
+                                                const D2D1_RECT_F& rect) const;
+    bool ChromeLayoutEditorOpen() const { return chrome_row_editor_; }
+    void SetChromeLayoutEditor(bool on) { chrome_row_editor_ = on; }
     D2D1_RECT_F StagingTrayRect(const WindowViewModel& vm, float w, float h) const;
     D2D1_RECT_F TitleBarRect(float w) const;
     D2D1_RECT_F ToolbarRect(float w) const;
@@ -1090,6 +1218,9 @@ private:
     };
     TabStripMetrics ComputeTabStrip(const WindowViewModel& vm, float window_w) const;
     void DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
+    void DrawChromeLayoutEditor(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
+    // 拖动中的积木悬在侧边栏上: 侧边栏亮起来, 中间写一句落点含义。
+    void DrawChromeEditorDock(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
     void DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
     // Toolbar icon colours from the theme: the resting ink, and each tone's
     // accent colour into icon_tone_colors_.
@@ -1368,12 +1499,17 @@ private:
     float embedded_band_dip_ = 0.0f;
     float scale_ = 1.0f;
     float title_bar_height_ = kTitleBarHeight;
+    // The tab strip is a band too: at slot 0 it lives in the title bar, otherwise
+    // it gets its own strip below it. Both are refreshed by UpdateTabLayout.
+    float tab_band_top_ = 0.0f;
+    float tab_band_height_ = 0.0f;
     float toolbar_height_ = 88.0f;
     float status_height_ = 28.0f;
     float sidebar_width_ = 224.0f;
     float sidebar_width_dip_ = 224.0f;
     bool vertical_tabs_ = false;
     UiChromeFlags ui_chrome_{};
+    bool chrome_row_editor_ = false;  // 外框布局就地编辑: overlay tiles over the real rows
     float search_min_dip_ = 0.0f;
     bool navigation_can_forward_ = false;
     mutable float title_brand_width_ = 0.0f;
@@ -1525,6 +1661,7 @@ private:
     mutable int tab_scroll_active_ = -1;
     mutable float tab_rows_width_ = 0;
     mutable int tab_rows_mode_ = -1, tab_rows_limit_ = 0;
+    mutable int tab_band_rows_ = 1;
     // Address bar scroll (see ScrollBreadcrumb): target and shown offsets,
     // eased per frame; a new path starts at its end again.
     mutable float crumb_scroll_ = 0.0f;

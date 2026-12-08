@@ -6694,3 +6694,7 @@ StoreSwitchToStoreBuild	IDS_STORE_SWITCH_TO_STORE_BUILD	8067	换成商店版	Swi
 StoreInstallStoreBuild	IDS_STORE_INSTALL_STORE_BUILD	8068	安装商店版	Install store build	安裝商店版
 SettingsTitleBrand	IDS_SETTINGS_TITLE_BRAND	8069	显示产品图标	Show product icon	顯示產品圖示
 SettingsTitleBrandDesc	IDS_SETTINGS_TITLE_BRAND_DESC	8070	标题栏左上角显示应用图标和名称；关闭后标签页从最左侧开始排列	Shows the app icon and name at the top left of the title bar; off, the tab strip starts at the far left	標題列左上角顯示應用程式圖示和名稱；關閉後分頁從最左側開始排列
+ChromeRowLayoutTitle	IDS_CHROME_ROW_LAYOUT_TITLE	8071	头部布局	Header layout	頭部佈局
+SidebarMenuDocked	IDS_SIDEBAR_MENU_DOCKED	8072	固定侧栏	Docked sidebar	固定側欄
+SidebarMenuFloating	IDS_SIDEBAR_MENU_FLOATING	8073	浮动侧栏	Floating sidebar	浮動側欄
+SidebarMenuHidden	IDS_SIDEBAR_MENU_HIDDEN	8074	隐藏侧栏	Hidden sidebar	隱藏側欄

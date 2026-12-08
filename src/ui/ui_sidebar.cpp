@@ -188,11 +188,24 @@ D2D1_RECT_F SidebarHoverPositionForTest(const MainRenderer* renderer) {
 }
 
 D2D1_RECT_F MainRenderer::SidebarRect(float w, float h) const {
+    const float right = SidebarPeekVisible(w) ? SidebarFullWidth(w) : SidebarOwnWidth(w);
+    const float bottom = h - status_height_ - margin_;
     float top = title_bar_height_ + (EmbeddedPickerLayout()
         ? (NavigationHeightDip() + embedded_picker_strip_dip_) * scale_
         : (FullWidthRows() ? toolbar_height_ : 0.0f) + margin_);
-    float bottom = h - status_height_ - margin_;
-    const float right = SidebarPeekVisible(w) ? SidebarFullWidth(w) : SidebarOwnWidth(w);
+    // 侧边栏从最上面那条让位行开始；开关已归一化为从下往上连续，
+    // 所以这里得到的始终是一整条，不会断成几段。就地编辑时行序/高低
+    // 跟随真实行，此逻辑同样成立（侧边栏顶到让位区域）。
+    if (!embedded_ && FullWidthRows()) {
+        bool any_yield = false;
+        for (int id : ui_chrome_.chrome_row_order) {
+            if (!ChromeBandYields(id)) continue;
+            top = (std::max)(title_bar_height_, ChromeBandTop(id));
+            any_yield = true;
+            break;
+        }
+        if (!any_yield) top = title_bar_height_ + toolbar_height_ + margin_;
+    }
     return D2D1::RectF(0.0f, top, right, bottom);
 }
 

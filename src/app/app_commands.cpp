@@ -5617,6 +5617,27 @@ void ShowToolbarCustomize(AppState& s, int page) {
     PushToolbarPinDrag(s);
 }
 
+// right-clicking the sidebar's fold button enters the in-place 外框布局
+// editor: the toolbar rows are drawn in the main window as three draggable
+// tiles, each with a yield switch on its left. No popover window involved.
+// The same menu entry toggles it off again.
+void ShowChromeLayoutEditor(AppState& s) {
+    if (ui::ToolbarPickerOpen()) return;
+    if (s.chromeLayoutOpen) {
+        s.chromeLayoutOpen = false;
+        ResetChromeLayoutEditor(s);
+        s.renderer.SetChromeLayoutEditor(false);
+        InvalidateRect(s.hwnd, nullptr, FALSE);
+        return;
+    }
+    s.tooltipText.clear();
+    s.hoverSince = 0;
+    ResetChromeLayoutEditor(s);
+    s.chromeLayoutOpen = true;
+    s.renderer.SetChromeLayoutEditor(true);
+    InvalidateRect(s.hwnd, nullptr, FALSE);
+}
+
 // ---- T3c: dragging a toolbar pin while the picker is open -------------------
 // Along the row it reorders (tools among tools, apps among apps; the others
 // slide out of the way); let go more than 34 DIP below the row it leaves the
@@ -7477,6 +7498,7 @@ void ToggleLayoutPanel(AppState& s, const POINT* anchor) {
     cb.on_preset = [&s](int mode) { SwitchUiMode(s, mode); };
     cb.on_toggle = [&s](ui::LayoutPanelToggle t) { FlipLayoutToggle(s, t); };
     cb.on_segment = [&s](ui::LayoutPanelSegment g, int v) { SetLayoutSegment(s, g, v); };
+    cb.on_header_layout = [&s] { ShowChromeLayoutEditor(s); };
     cb.on_more_settings = [&s] { OpenSettingsTab(s, ui::kSettingsPageUiLayout); };
     cb.on_closed = [hwnd = s.hwnd] { if (IsWindow(hwnd)) InvalidateRect(hwnd, nullptr, FALSE); };
     s.layoutPanel->Show(s.hwnd, at, s.darkMode, s.accentColor, LayoutPanelStateOf(s), std::move(cb));

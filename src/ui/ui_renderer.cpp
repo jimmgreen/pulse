@@ -25,6 +25,7 @@
 #include "bloom_accent_picker.h"
 #include "typography.h"
 #include "../app/resource.h"
+#include "../app/chrome_layout.h"
 #include "../app/toolbar_tools.h"
 #ifdef PULSE_STARTUP_TRACE_DIAGNOSTICS
 #include "../app/startup_trace.h"
@@ -396,7 +397,7 @@ float ToolbarCommandWidth(const fluent::Painter& painter, IDWriteTextFormat* for
 float MainRenderer::ToolbarGroupWidth(float w) const {
     if (toolbar_group_ < 0 || !toolbar_show_group_) return 0.0f;
     // Narrow windows: icon only, like Sort and Filter.
-    if (w - ToolbarLeft(w) < 700.0f * scale_) return 32.0f * scale_;
+    if (w - CommandLeft(w) < 700.0f * scale_) return 32.0f * scale_;
     if (!ui_chrome_.toolbar_labels && toolbar_group_ == 0) return 32.0f * scale_;
     if (toolbar_group_ > 0) {
         // Icon 30 + label + 6 + clear button 28 DIP, so the x sits next to the
@@ -411,6 +412,28 @@ float MainRenderer::ToolbarGroupWidth(float w) const {
 }
 
 namespace { constexpr float kTabSwitcherDip = 60.0f; }  // .tsw: 8 + icon 16 + 4 + count + chevron 12 + 8
+
+float MainRenderer::ChromeBandRight(int band, float width) const {
+    if (ChromeBandOrderIndex(band) == ChromeTitleBandSlot())
+        return MakeTitleChrome(width, scale_, title_bar_height_, ui_chrome_.title_buttons).windows_left -
+               4.0f * scale_;
+    return width;
+}
+
+// 并入态命令组的唯一几何来源 (见 ui_renderer.h InlineCommandGroup)。
+MainRenderer::InlineCommandGroup MainRenderer::InlineCommandGroupAt(float w, float create_width,
+                                                                    float band_right) const {
+    InlineCommandGroup g;
+    g.divider = 9.0f * scale_;
+    g.gap = 4.0f * scale_;
+    g.button = 32.0f * scale_;
+    // | 9 divider + New(create_width) + 4 + Sort(32) + 4 + More(32) |.
+    g.tail = g.divider + create_width + g.gap + g.button + g.gap + g.button;
+    g.right = band_right >= 0.0f ? band_right : w - margin_;
+    // New 左缘 = 整组右缘 - (New + gap + button + gap + button)。
+    g.left = g.right - (g.tail - g.divider);
+    return g;
+}
 
 ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float filter_expand) const {
     const float left = ToolbarLeft(w);
@@ -439,11 +462,15 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
     if (InlineCommands()) {
         // The address row, shortened by | New v, Sort, More at its end; the
         // command row's other controls are not offered here.
-        const float gap = 4.0f * scale_, button = 32.0f * scale_, divider = 9.0f * scale_;
-        const float tail = divider + create_width + gap + button + gap + button;
-        const ToolbarLayout row = MakeToolbarLayout(w - tail, scale_, title_bar_height_, margin_, create_width, left, 0.0f,
+        const float band_right = ChromeBandRight(0, w);
+        const InlineCommandGroup g = InlineCommandGroupAt(w, create_width, band_right);
+        // nav 顶部同非并入分支: 地址行可排在收藏栏下方, ChromeBandTop(0) 给出
+        // 真实行顶, 否则收藏栏在地址行上方时地址栏会与收藏栏重叠。
+        const ToolbarLayout row = MakeToolbarLayout(band_right + margin_ - g.tail, scale_, title_bar_height_, margin_, create_width, left, 0.0f,
                                                     search_hidden_ ? -1.0f : search_min_dip_, 0, 0, 0, 0, 0, {},
-                                                    navigation_can_forward_);
+                                                    navigation_can_forward_,
+                                                    0.0f, -1.0f,
+                                                    ChromeBandTop(0) - title_bar_height_);
         ToolbarLayout out;
         out.navigation = row.navigation;
         out.address = row.address;
@@ -454,14 +481,14 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
         out.merged_search = row.merged_search;
         out.narrow = true;
         const float cy = row.search.bottom > row.search.top ? (row.search.top + row.search.bottom) * 0.5f
-                                                            : title_bar_height_ + 22.0f * scale_;
-        const float top = cy - 16.0f * scale_, bottom = cy + 16.0f * scale_;
-        float x = w - tail - margin_ + divider;
+                                                            : ChromeBandTop(0) + 22.0f * scale_;
+        const float top = cy - g.button * 0.5f, bottom = cy + g.button * 0.5f;
+        float x = g.left;
         out.create = {x, top, x + create_width, bottom};
-        x = out.create.right + gap;
-        if (toolbar_show_sort_) out.sort = {x, top, x + button, bottom};
-        x += button + gap;
-        out.overflow = {x, top, x + button, bottom};
+        x = out.create.right + g.gap;
+        if (toolbar_show_sort_) out.sort = {x, top, x + g.button, bottom};
+        x += g.button + g.gap;
+        out.overflow = {x, top, x + g.button, bottom};
         if (!embedded_ && !TabStripShown()) {
             const float t = (title_bar_height_ - 32.0f * scale_) * 0.5f;
             const float bx = BrandLead();
@@ -469,10 +496,15 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
         }
         return out;
     }
-    if (!TitleAddress()) {
+    if (!AddressInTitleBand()) {
+        const bool cmd_in_title = !embedded_ && ChromeBandOrderIndex(2) == ChromeTitleBandSlot();
+        const float cmd_right = cmd_in_title ? ChromeBandRight(2, w) : -1.0f;
         auto out = MakeToolbarLayout(w, scale_, title_bar_height_, margin_, create_width, left, filter_expand,
                                      search_hidden_ ? -1.0f : search_min_dip_, group_width, sort_width, filter_width, pin_count_,
-                                     selection_span, pins, navigation_can_forward_);
+                                     selection_span, pins, navigation_can_forward_,
+                                     ChromeBandTop(2) - title_bar_height_ - 46.0f * scale_,
+                                     !embedded_ ? CommandLeft(w) : -1.0f,
+                                     ChromeBandTop(0) - title_bar_height_, cmd_right);
         if (!embedded_ && !TabStripShown()) {
             const float top = (title_bar_height_ - 32.0f * scale_) * 0.5f;
             const float x = BrandLead();
@@ -495,12 +527,14 @@ ToolbarLayout MainRenderer::ToolbarLayoutAt(float w, float create_width, float f
     // stopping short of the settings button.
     ToolbarLayout out = MakeToolbarLayout(w, scale_, title_bar_height_ - 46.0f * scale_, margin_,
                                           create_width, left, filter_expand, 0.0f, group_width, sort_width,
-                                          filter_width, pin_count_, selection_span, pins);
+                                          filter_width, pin_count_, selection_span, pins, navigation_can_forward_,
+                                          ChromeBandTop(2) - title_bar_height_,
+                                          CommandLeft(w), 0.0f);
     const TitleChrome chrome = MakeTitleChrome(w, scale_, title_bar_height_, ui_chrome_.title_buttons);
     const float row_top = (title_bar_height_ - 36.0f * scale_) * 0.5f - 4.0f * scale_;
     // After the brand: aligned with the sidebar (vertical tabs) or right after
     // the compact mark + name + toggle (地址栏并入标题栏).
-    const float row_left = BrandAligned() ? TitleSidebarWidth(w) : BrandLead();
+    const float row_left = (BrandAligned() && !title_brand_hidden_) ? TitleSidebarWidth(w) : BrandLead();
     const ToolbarLayout row = MakeToolbarLayout(chrome.windows_left - 4.0f * scale_, scale_, row_top,
                                                 margin_, create_width, row_left, 0.0f, search_hidden_ ? -1.0f : search_min_dip_,
                                                 0, 0, 0, 0, 0, {}, navigation_can_forward_);
@@ -557,7 +591,12 @@ float MainRenderer::TitleBrandWidth(const WindowViewModel& vm, float w) const {
     // 隐藏产品图标 (设置 › 外观): the mark and the product name give the row up.
     title_brand_hidden_ = !embedded_ && !vm.show_title_brand;
     if (BrandAligned() || embedded_ || !compositor_) {
-        if (title_brand_hidden_) title_brand_name_ = false;
+        if (title_brand_hidden_) {
+            title_brand_name_ = false;
+            // 垂直标签页 + 品牌隐藏: 品牌位只留侧栏开关，地址行紧跟其后顶到最左。
+            if (BrandAligned() && !embedded_)
+                return title_brand_width_ = SidebarToggleSize(w) + 12.0f * scale_;  // 8 + toggle + 4
+        }
         return aligned;
     }
     if (title_brand_hidden_)
@@ -606,9 +645,13 @@ float MainRenderer::TitleBrandWidth(const WindowViewModel& vm, float w) const {
 D2D1_RECT_F MainRenderer::SidebarToggleRect(float w) const {
     const float size = SidebarToggleSize(w);
     const float top = (TitleControlsHeight() - size) * 0.5f;
-    if (!BrandAligned() && !embedded_ && title_brand_width_ > 0) {
+    if (title_brand_hidden_ && !embedded_ && title_brand_width_ > 0) {
         // 隐藏产品图标: the toggle keeps the corner on its own.
-        const float left = title_brand_hidden_ ? 8.0f * scale_ : title_brand_width_ - 4 * scale_ - size;
+        const float left = 8.0f * scale_;
+        return D2D1::RectF(left, top, left + size, top + size);
+    }
+    if (!BrandAligned() && !embedded_ && title_brand_width_ > 0) {
+        const float left = title_brand_width_ - 4 * scale_ - size;
         return D2D1::RectF(left, top, left + size, top + size);
     }
     if (user_sidebar_collapsed_ || SidebarAutoCollapsed(w)) {
@@ -670,8 +713,97 @@ D2D1_RECT_F MainRenderer::ToolbarRect(float w) const {
 
 D2D1_RECT_F MainRenderer::CommandToolbarRect(float w) const {
     if (embedded_ || !ui_chrome_.command_row) return {};
-    const float top = title_bar_height_ + (TitleAddress() ? 0.0f : 44.0f * scale_);
-    return D2D1::RectF(ToolbarLeft(w), top, w, top + 44.0f * scale_);
+    const bool in_title = ChromeBandOrderIndex(2) == ChromeTitleBandSlot();
+    const float right = in_title
+        ? MakeTitleChrome(w, scale_, title_bar_height_, ui_chrome_.title_buttons).windows_left - 4.0f * scale_
+        : w;
+    const float top = ChromeBandTop(2);
+    return D2D1::RectF(CommandLeft(w), top, right, top + ChromeBandHeightDip(2) * scale_);
+}
+
+// The overlay follows the real rows (ChromeBandTop/HeightDip/Left), so a
+// pointer y falls into whichever real row band it is inside.
+int MainRenderer::ChromeLayoutEditorGeom::SlotAtY(float y) const {
+    if (strip_bottom <= 0.0f) return 0;
+    int last_visible = 0;
+    for (int slot = 0; slot < app::kChromeBandCount; ++slot) {
+        const D2D1_RECT_F& srf = items[slot].surface;
+        if (srf.bottom <= srf.top) continue;  // hidden row: no band
+        last_visible = slot;
+        if (y < srf.bottom) return slot;
+    }
+    return last_visible;
+}
+
+// Overlay geometry: each tile mirrors its real row; the dragged row already
+// lives at its new slot (the drag updates chrome_row_order live), so nothing
+// floats — the real rows simply re-layout under the pointer.
+MainRenderer::ChromeLayoutEditorGeom MainRenderer::ChromeLayoutEditorGeometry(
+    const WindowViewModel& vm, const D2D1_RECT_F& rect) const {
+    ChromeLayoutEditorGeom g;
+    const float width = rect.right;
+    const float inset = 4.0f * scale_;
+    const int title_slot = ChromeTitleBandSlot();
+    g.strip_bottom = title_bar_height_;
+    for (int slot = 0; slot < app::kChromeBandCount; ++slot) {
+        const int row = ui_chrome_.chrome_row_order[slot];
+        g.slot_row[slot] = row;
+        if (row == static_cast<int>(app::ChromeBand::Tabs) && TabStripShown() && !embedded_) {
+            // 标题栏里的那块只占品牌到窗口按钮那一段; 排在下面时按槽位铺满,
+            // 和其他行一样可以带让位开关。
+            const float left = slot == title_slot ? TitleBrandWidth(vm, width) + margin_
+                                                  : ChromeBandLeft(row, width);
+            const float right = (std::max)(left, ChromeBandRight(row, width));
+            const float top = slot == title_slot ? tab_band_top_ : ChromeBandTop(row);
+            const float bottom = slot == title_slot ? title_bar_height_ : top + tab_band_height_;
+            g.items[slot].surface = D2D1::RectF(left, top, right, bottom);
+            g.items[slot].toggle = slot == title_slot ? D2D1::RectF() : D2D1::RectF(
+                left + kChromeEditorToggleGapDip * scale_, top + inset,
+                left + (kChromeEditorToggleGapDip + kChromeEditorToggleWDip) * scale_, bottom - inset);
+            g.strip_bottom = (std::max)(g.strip_bottom, bottom);
+            continue;
+        }
+        const float height_dip = ChromeBandHeightDip(row);
+        if (height_dip <= 0.0f) {
+            g.items[slot].surface = D2D1::RectF(0.0f, title_bar_height_, 0.0f, title_bar_height_);
+            g.items[slot].toggle = g.items[slot].surface;
+            continue;
+        }
+        const float top = ChromeBandTop(row);
+        const float height = height_dip * scale_;
+        const float left = slot == title_slot ? BrandLead() : ChromeBandLeft(row, width);
+        const float right = (std::max)(left, ChromeBandRight(row, width));
+        g.items[slot].surface = D2D1::RectF(left, top, right, top + height);
+        if (slot == title_slot) {
+            g.items[slot].toggle = D2D1::RectF();
+        } else {
+            g.items[slot].toggle = D2D1::RectF(
+                g.items[slot].surface.left + kChromeEditorToggleGapDip * scale_,
+                g.items[slot].surface.top + inset,
+                g.items[slot].surface.left + (kChromeEditorToggleGapDip + kChromeEditorToggleWDip) * scale_,
+                g.items[slot].surface.bottom - inset);
+        }
+        g.strip_bottom = (std::max)(g.strip_bottom, g.items[slot].surface.bottom);
+    }
+    // 命令栏并入地址栏: 在地址行右尾开出合并磁吸槽; 并入后同一位置是胶囊。
+    for (int slot = 0; slot < app::kChromeBandCount; ++slot) {
+        if (g.slot_row[slot] != static_cast<int>(app::ChromeBand::Address)) continue;
+        const D2D1_RECT_F a = g.items[slot].surface;
+        if (a.right <= a.left || a.bottom <= a.top) break;
+        // 并入态命令组与 ToolbarLayoutAt 的 InlineCommands 分支同源, 右缘跟随
+        // 地址行的槽位；地址行在标题栏时不会压到右侧窗口按钮。
+        const InlineCommandGroup tail = InlineCommandGroupAt(
+            width, NewButtonWidthPx(ToolbarCompact(width)), ChromeBandRight(g.slot_row[slot], width));
+        // 胶囊垂直以地址行中心为基准, 高度与并入按钮组一致 (tail.button);
+        // 行高 44 时上下缩进恰为 6, 与 ToolbarLayoutAt 的 cy±button/2 同构。
+        const float ctop = (a.top + a.bottom) * 0.5f - tail.button * 0.5f;
+        // 磁吸槽与并入后的胶囊在水平位置上完全对正、宽度一致, 高亮引导区
+        // 即实际的合并区域; 上下保留全高以便拖拽命中。
+        g.merge_rect = D2D1::RectF(tail.left, a.top, tail.right, a.bottom);
+        g.capsule_rect = D2D1::RectF(tail.left, ctop, tail.right, ctop + tail.button);
+        break;
+    }
+    return g;
 }
 
 D2D1_RECT_F MainRenderer::AddressBarRect(float w) const {
@@ -679,6 +811,202 @@ D2D1_RECT_F MainRenderer::AddressBarRect(float w) const {
 }
 D2D1_RECT_F MainRenderer::SearchBarRect(float w) const {
     return ToolbarLayoutAt(w,NewButtonWidthPx(ToolbarCompact(w))).search;
+}
+
+// 虚线段长以线宽为单位: 默认 (3.0, 2.5) 在 1 DIP 线宽下约 3 DIP 划 / 2.5 DIP 空。
+ComPtr<ID2D1StrokeStyle> MakeDashStroke(ID2D1DeviceContext* dc, float dash = 3.0f, float gap = 2.5f) {
+    ComPtr<ID2D1StrokeStyle> style;
+    ID2D1Factory* factory = nullptr;
+    dc->GetFactory(&factory);
+    if (!factory) return style;
+    const float dashes[] = {dash, gap};
+    factory->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT,
+                                                           D2D1_CAP_STYLE_FLAT, D2D1_LINE_JOIN_ROUND,
+                                                           10.0f, D2D1_DASH_STYLE_CUSTOM),
+                               dashes, 2, &style);
+    factory->Release();
+    return style;
+}
+
+void MainRenderer::DrawChromeLayoutEditor(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme) {
+    ID2D1DeviceContext* dc = compositor_->Dc();
+    if (!dc) return;
+    const ChromeLayoutEditorGeom g = ChromeLayoutEditorGeometry(vm, rect);
+    const float radius = theme.radius_control * scale_;
+
+    const ComPtr<ID2D1StrokeStyle> dash_soft = MakeDashStroke(dc);
+    const ComPtr<ID2D1StrokeStyle> dash_live = MakeDashStroke(dc, 3.5f, 2.0f);
+
+    using pulse::l10n::Get;
+    using pulse::l10n::StringId;
+
+    // SmallFormat is shared and immutable by convention; set the alignment for
+    // the merge-slot label, then restore it like the sidebar badges do.
+    IDWriteTextFormat* label_fmt = compositor_->SmallFormat();
+    const DWRITE_PARAGRAPH_ALIGNMENT saved_para =
+        label_fmt ? label_fmt->GetParagraphAlignment() : DWRITE_PARAGRAPH_ALIGNMENT_NEAR;
+    const DWRITE_TEXT_ALIGNMENT saved_align =
+        label_fmt ? label_fmt->GetTextAlignment() : DWRITE_TEXT_ALIGNMENT_LEADING;
+    if (label_fmt) label_fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    if (label_fmt) label_fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    const float stroke = 1.25f * scale_;
+
+    for (int slot = 0; slot < app::kChromeBandCount; ++slot) {
+        const int row = g.slot_row[slot];
+        const D2D1_RECT_F& tile = g.items[slot].surface;
+        if (tile.bottom <= tile.top) continue;  // hidden row: no overlay tile
+        const bool dragging = vm.chrome_layout_active && row == vm.chrome_layout_drag_row;
+        const bool hovered = IsHovered(vm, HitTestResult::ChromeLayoutEditorTile, row);
+
+        // 四态全靠描边与填充表达: 静止一圈很淡的虚线 (可搬的暗示), 悬停加亮, 拖动中
+        // 换强调色虚线 + 4% 淡填充, 落点整行 8% 填充并在上下压两条 2px 实线。
+        const bool landing = vm.chrome_layout_active && !dragging &&
+                             slot == vm.chrome_layout_target;
+        const float inset_edge = 0.75f * scale_;
+        const D2D1_RECT_F edge = D2D1::RectF(tile.left + inset_edge, tile.top + inset_edge,
+                                             tile.right - inset_edge, tile.bottom - inset_edge);
+        if (landing) {
+            MakeBrush(dc, WithAlpha(theme.accent, 0.08f), brFillPressed_);
+            FillRoundedRect(dc, brFillPressed_.get(), tile.left, tile.top, tile.right - tile.left,
+                            tile.bottom - tile.top, radius);
+            MakeBrush(dc, theme.accent, brAccent_);
+            const float gap = 8.0f * scale_, line = 2.0f * scale_;
+            dc->DrawLine({tile.left + gap, tile.top + line * 0.5f},
+                         {tile.right - gap, tile.top + line * 0.5f}, brAccent_.get(), line);
+            dc->DrawLine({tile.left + gap, tile.bottom - line * 0.5f},
+                         {tile.right - gap, tile.bottom - line * 0.5f}, brAccent_.get(), line);
+        } else if (dragging) {
+            MakeBrush(dc, WithAlpha(theme.accent, 0.04f), brFillHover_);
+            FillRoundedRect(dc, brFillHover_.get(), tile.left, tile.top, tile.right - tile.left,
+                            tile.bottom - tile.top, radius);
+            MakeBrush(dc, theme.accent, brAccent_);
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(edge, radius, radius), brAccent_.get(),
+                                     1.5f * scale_, dash_live.get());
+        } else {
+            MakeBrush(dc, WithAlpha(theme.text_secondary, hovered ? 0.55f : 0.25f), brAccentText_);
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(edge, radius, radius), brAccentText_.get(),
+                                     1.0f * scale_, dash_soft.get());
+        }
+
+        // 标题栏那一段保持完整, 没有让位开关。
+        if (slot == ChromeTitleBandSlot()) continue;
+        // Yield switch: pressed/accent when the row yields to the sidebar.
+        const bool yields = ChromeBandYields(row);
+        const bool switch_hover = IsHovered(vm, HitTestResult::ChromeLayoutEditorToggle, row);
+        const D2D1_RECT_F& sw = g.items[slot].toggle;
+        if (yields) {
+            MakeBrush(dc, switch_hover ? WithAlpha(theme.accent, 0.88f) : theme.accent, brFillPressed_);
+            FillRoundedRect(dc, brFillPressed_.get(), sw.left, sw.top, sw.right - sw.left,
+                            sw.bottom - sw.top, 5.0f * scale_);
+        } else {
+            // 行上没有卡片底色了, 抓手自己带一层很淡的底, 压在任何行内容上都看得见。
+            MakeBrush(dc, WithAlpha(theme.fill_hover, switch_hover ? 1.0f : 0.7f), brFillPressed_);
+            FillRoundedRect(dc, brFillPressed_.get(), sw.left, sw.top, sw.right - sw.left,
+                            sw.bottom - sw.top, 5.0f * scale_);
+        }
+        // The glyph: a frame whose divider shows the sidebar's presence.
+        const float x0 = (sw.left + sw.right) * 0.5f;
+        const float y0 = (sw.top + sw.bottom) * 0.5f;
+        const float fw = 18.0f * scale_, fh = 15.0f * scale_;
+        const D2D1_RECT_F frame = D2D1::RectF(x0 - fw * 0.5f, y0 - fh * 0.5f, x0 + fw * 0.5f, y0 + fh * 0.5f);
+        MakeBrush(dc, yields ? theme.accent_text : theme.text_secondary, brAccentText_);
+        dc->DrawRoundedRectangle(D2D1::RoundedRect(frame, 2.5f * scale_, 2.5f * scale_),
+                                 brAccentText_.get(), stroke);
+        const float inset = 3.5f * scale_;
+        const float bar_w = 5.5f * scale_;
+        // yields: sidebar on the left (long left bar); otherwise the content
+        // spans the row (tall right bar) with a stub left of it.
+        const float left_bar = frame.left + inset;
+        const float right_bar = frame.right - inset - bar_w;
+        if (yields) {
+            dc->DrawLine({left_bar, frame.top + inset}, {left_bar, frame.bottom - inset},
+                         brAccentText_.get(), stroke);
+            dc->DrawLine({right_bar, frame.top + inset}, {right_bar, y0 - 0.5f * scale_},
+                         brAccentText_.get(), stroke);
+            dc->DrawLine({right_bar, y0 + 0.5f * scale_}, {right_bar, frame.bottom - inset},
+                         brAccentText_.get(), stroke);
+        } else {
+            dc->DrawLine({left_bar, y0 - fh * 0.22f}, {left_bar, frame.bottom - inset},
+                         brAccentText_.get(), stroke);
+            dc->DrawLine({right_bar, frame.top + inset}, {right_bar, frame.bottom - inset},
+                         brAccentText_.get(), stroke);
+        }
+    }
+
+    // 命令栏并入地址栏: 拖动命令栏悬停在地址行右尾时, 高亮合并磁吸槽。
+    if (vm.chrome_layout_merge && vm.chrome_layout_active &&
+        vm.chrome_layout_drag_row == static_cast<int>(app::ChromeBand::Command) &&
+        g.merge_rect.bottom > g.merge_rect.top) {
+        MakeBrush(dc, WithAlpha(theme.accent, 0.08f), brFillPressed_);
+        FillRoundedRect(dc, brFillPressed_.get(), g.merge_rect.left, g.merge_rect.top,
+                        g.merge_rect.right - g.merge_rect.left, g.merge_rect.bottom - g.merge_rect.top, radius);
+        MakeBrush(dc, theme.accent, brAccent_);
+        dc->DrawRoundedRectangle(D2D1::RoundedRect(g.merge_rect, radius, radius), brAccent_.get(),
+                                 1.5f * scale_, dash_live.get());
+        if (label_fmt && g.merge_rect.right - g.merge_rect.left > 60.0f * scale_) {
+            MakeBrush(dc, theme.accent, brAccentText_);
+            DrawTextRect(dc, label_fmt, brAccentText_.get(), Get(StringId::LayoutSegInlineCommands),
+                         g.merge_rect.left, g.merge_rect.top,
+                         g.merge_rect.right - g.merge_rect.left,
+                         g.merge_rect.bottom - g.merge_rect.top);
+        }
+    }
+
+    // 并入态下地址行尾部的命令胶囊: 卡片加名字, 拖出来即还原独立命令栏。
+    if (InlineCommands() && g.capsule_rect.bottom > g.capsule_rect.top) {
+        const bool cap_hover = IsHovered(vm, HitTestResult::ChromeLayoutEditorCapsule,
+                                         static_cast<int>(app::ChromeBand::Command));
+        MakeBrush(dc, WithAlpha(theme.surface_card, 0.9f), brFillHover_);
+        FillRoundedRect(dc, brFillHover_.get(), g.capsule_rect.left, g.capsule_rect.top,
+                        g.capsule_rect.right - g.capsule_rect.left,
+                        g.capsule_rect.bottom - g.capsule_rect.top, radius);
+        if (cap_hover) {
+            MakeBrush(dc, WithAlpha(theme.fill_hover, 0.6f), brFillPressed_);
+            FillRoundedRect(dc, brFillPressed_.get(), g.capsule_rect.left, g.capsule_rect.top,
+                            g.capsule_rect.right - g.capsule_rect.left,
+                            g.capsule_rect.bottom - g.capsule_rect.top, radius);
+        }
+        MakeBrush(dc, WithAlpha(theme.accent, 0.8f), brAccent_);
+        dc->DrawRoundedRectangle(D2D1::RoundedRect(g.capsule_rect, radius, radius), brAccent_.get(), 1.0f * scale_);
+    }
+
+    if (label_fmt) label_fmt->SetTextAlignment(saved_align);
+    if (label_fmt) label_fmt->SetParagraphAlignment(saved_para);
+}
+// 侧边栏作为落点: 亮起整块, 中间一句说明放下去会变成什么。
+void MainRenderer::DrawChromeEditorDock(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme) {
+    ID2D1DeviceContext* dc = compositor_->Dc();
+    if (!dc) return;
+    const D2D1_RECT_F sb = SidebarRect(rect.right, rect.bottom);
+    if (sb.right - sb.left < 24.0f * scale_ || sb.bottom - sb.top < 24.0f * scale_) return;
+    const D2D1_RECT_F dock = D2D1::RectF(sb.left + 4.0f * scale_, sb.top + 4.0f * scale_,
+                                         sb.right - 4.0f * scale_, sb.bottom - 4.0f * scale_);
+    const float radius = theme.radius_control * scale_;
+    // 侧边栏作为落点: 虚线框住整块, 顶部一句说明放下去会变成什么。
+    const ComPtr<ID2D1StrokeStyle> dash = MakeDashStroke(dc, 4.0f, 2.5f);
+    MakeBrush(dc, WithAlpha(theme.accent, 0.08f), brFillPressed_);
+    FillRoundedRect(dc, brFillPressed_.get(), dock.left, dock.top, dock.right - dock.left,
+                    dock.bottom - dock.top, radius);
+    MakeBrush(dc, theme.accent, brAccent_);
+    dc->DrawRoundedRectangle(D2D1::RoundedRect(dock, radius, radius), brAccent_.get(),
+                             1.5f * scale_, dash.get());
+
+    IDWriteTextFormat* fmt = compositor_->SmallFormat();
+    if (!fmt) return;
+    const DWRITE_PARAGRAPH_ALIGNMENT saved_para = fmt->GetParagraphAlignment();
+    const DWRITE_TEXT_ALIGNMENT saved_align = fmt->GetTextAlignment();
+    fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+    fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    using pulse::l10n::Get;
+    using pulse::l10n::StringId;
+    const std::wstring label = vm.chrome_layout_drag_row == static_cast<int>(app::ChromeBand::Tabs)
+        ? Get(StringId::SettingsVerticalTabs) : Get(StringId::FavoritesBarMoveToSidebar);
+    MakeBrush(dc, theme.accent, brAccentText_);
+    DrawTextRect(dc, fmt, brAccentText_.get(), label, dock.left + 8.0f * scale_,
+                 dock.top + 10.0f * scale_, dock.right - dock.left - 16.0f * scale_,
+                 26.0f * scale_);
+    fmt->SetTextAlignment(saved_align);
+    fmt->SetParagraphAlignment(saved_para);
 }
 D2D1_RECT_F MainRenderer::NewCommandRect(float w) const {
     return ToolbarLayoutAt(w,NewButtonWidthPx(ToolbarCompact(w))).create;
@@ -1700,11 +2028,15 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         }
         DrawStatusBar(vm, rect, theme);
     } else {
+        // The real rows always render; the editor is a translucent overlay on
+        // top of them, so the layout under the tiles is live while editing.
         DrawToolbar(vm, rect, theme);
         PULSE_SCENE_MARK("scene_toolbar");
         if (favorites_bar_) DrawFavoritesBar(vm, rect, theme);
+        if (vm.chrome_layout_open) DrawChromeLayoutEditor(vm, rect, theme);
         const bool peek = SidebarPeekVisible(rect.right);
         if (!peek && !SidebarUndocked()) DrawSidebar(vm, rect, theme);
+        if (vm.chrome_layout_dock) DrawChromeEditorDock(vm, rect, theme);
         PULSE_SCENE_MARK("scene_sidebar");
         const auto pane_start = std::chrono::steady_clock::now();
         const bool layoutPreview=PaneLayoutControlsVisible(vm, embedded_ || !StatusBarShown()) && vm.layout_controls.preview_preset>=0;
@@ -2375,7 +2707,11 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
         const bool hovered = IsHovered(vm, HitTestResult::Tab, static_cast<int>(i)) ||
                              IsHovered(vm, HitTestResult::TabClose, static_cast<int>(i));
         if (!strip.item_rects.empty() && strip.Width(vm, i) <= 0.0f) return;
-        const bool connect = (active || raised) && (strip.item_rects.empty() || strip.ItemRect(vm, i).bottom + 12.0f * scale_ >= title_bar_height_);
+        // 标签条排在下面的行时, 它与内容区的接缝是该行底边, 不是标题栏底边。
+        const float strip_band_bottom = tab_band_height_ > 0.0f
+            ? tab_band_top_ + tab_band_height_ : title_bar_height_;
+        const bool connect = (active || raised) &&
+            (strip.item_rects.empty() || strip.ItemRect(vm, i).bottom + 12.0f * scale_ >= strip_band_bottom);
         ChromeTabShape shape;
         shape.top_radius = (strip.item_rects.empty() ? theme.radius_control : 8.0f) * scale_;
         // Concentric with the neighboring inactive tab: outer radius = inner + gap.
@@ -2384,7 +2720,9 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
         const float tabY = strip.ItemRect(vm, i).top;
         const float tabTop = tabY;
         // Use the same sheet edge for both opacity modes; overlap shifts the arc center.
-        const float rowBottom = strip.item_rects.empty() ? h : connect ? title_bar_height_ : tabY + tabH;
+        const float rowBottom = strip.item_rects.empty() ? h
+            : connect ? (tab_band_height_ > 0.0f ? strip_band_bottom : title_bar_height_)
+                      : tabY + tabH;
         const float tabBottom = connect ? std::round(rowBottom)
                                         : (std::round(rowBottom) - (strip.item_rects.empty() ? control_gap_ : 0.0f));
         const D2D1_RECT_F tabRc = D2D1::RectF(left, tabTop, left + tabW, tabBottom);
@@ -2418,10 +2756,9 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                 const auto shadow=D2D1::RectF(tabRc.left,tabRc.top+2*scale_,tabRc.right,tabRc.bottom+2*scale_);
                 FillChromeTab(dc,brFillPressed_.get(),shadow,shape);
             }
-            if (connect && !IsHighContrast() && !style_b) {
-                // tab_active_mockup C: a soft halo lifts the tab off the title
-                // bar. Stacked widenings stand in for a blur; the bottom stays
-                // on the sheet edge, so the toolbar row below is never darkened.
+            if (!IsHighContrast() && !style_b) {
+                // tab_active_mockup C: a soft halo lifts the active tab off
+                // its row. Stacked widenings stand in for a blur.
                 for (int k = 3; k >= 1; --k) {
                     const float grow = static_cast<float>(k) * scale_;
                     ChromeTabShape halo = shape;
@@ -2451,15 +2788,10 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
             FillChromeTab(dc, brFillHover_.get(), tabRc, shape);
         }
         if (active && !strip.item_rects.empty() && !connect && part != 2) {
-            if (style_b && !IsHighContrast() && vm.window_active) {
-                const D2D1_GRADIENT_STOP stops[] = {{0.0f, WithAlpha(active_tint, vm.dark ? 0.30f : 0.24f)},
-                                                    {1.0f, WithAlpha(active_tint, 0.0f)}};
-                if (auto wash = vertical(stops, 2); wash.get()) FillChromeTab(dc, wash.get(), tabRc, shape);
-            }
-            MakeBrush(dc, (style_b && !IsHighContrast() && vm.window_active) ? WithAlpha(active_tint, 0.45f) : theme.stroke_card, brStrokeCard_);
+            MakeBrush(dc, theme.stroke_card, brStrokeCard_);
             dc->DrawRoundedRectangle(D2D1::RoundedRect(tabRc, 8 * scale_, 8 * scale_), brStrokeCard_.get(), scale_);
         }
-        if ((active || raised) && connect && part != 2 && !IsHighContrast()) {
+        if ((active || raised) && part != 2 && !IsHighContrast()) {
             const float edge_w = (std::max)(1.0f, std::round(scale_));
             if (active && !raised && style_b) {
                 // tab_active_mockup B: full-height accent gradient fill fading into the
@@ -2967,7 +3299,8 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
         }
     }
     if (!strip.item_rects.empty() && strip.total_rows > strip.rows) {
-        const auto pager = MakeTabPagerLayout(right, kTabRowHeight * scale_, strip.rows, scale_);
+        const auto pager = MakeTabPagerLayout(right, kTabRowHeight * scale_, strip.rows, scale_,
+                                              tab_band_top_);
         for (const int direction : {-1, 1}) {
             const bool enabled = direction < 0 ? tab_first_row_ > 0 : tab_first_row_ < strip.total_rows - strip.rows;
             const auto button = direction < 0 ? pager.up : pager.down;
@@ -3661,10 +3994,29 @@ void MainRenderer::DrawTaskPill(const WindowViewModel& vm, const D2D1_RECT_F& ar
 
 void MainRenderer::UpdateTabLayout(const WindowViewModel& vm, float width) {
     const auto strip = ComputeTabStrip(vm, width);
+    tab_band_rows_ = strip.rows;
     tab_rows_mode_ = vm.tab_layout;
-    title_bar_height_ = (embedded_ ? embedded_top_dip_ :
-        TitleAddress() ? kTitleBarHeight :
-        TabStripShown() ? kTabRowHeight * static_cast<float>(strip.rows) : kTabRowHeight) * scale_;
+    const int tabs = static_cast<int>(app::ChromeBand::Tabs);
+    const float strip_px = kTabRowHeight * static_cast<float>(strip.rows) * scale_;
+    if (embedded_) {
+        title_bar_height_ = embedded_top_dip_ * scale_;
+        tab_band_top_ = 0.0f;
+        tab_band_height_ = 0.0f;
+    } else if (TitleAddress()) {
+        title_bar_height_ = kTitleBarHeight * scale_;
+        tab_band_top_ = 0.0f;
+        tab_band_height_ = 0.0f;
+    } else if (TabStripShown() && ChromeBandOrderIndex(tabs) == 0) {
+        title_bar_height_ = strip_px;
+        tab_band_top_ = 0.0f;
+        tab_band_height_ = 0.0f;
+    } else {
+        title_bar_height_ = kTabRowHeight * scale_;
+        tab_band_top_ = TabStripShown() ? ChromeBandTop(tabs) : 0.0f;
+        tab_band_height_ = TabStripShown()
+                               ? ChromeSlotHeightDip(ChromeBandOrderIndex(tabs)) * scale_ : 0.0f;
+    }
+    toolbar_height_ = ToolbarHeightDip() * scale_;
 }
 
 MainRenderer::TabStripMetrics MainRenderer::ComputeTabStrip(
@@ -3672,12 +4024,18 @@ MainRenderer::TabStripMetrics MainRenderer::ComputeTabStrip(
     TabStripMetrics m;
 
     const TitleChrome chrome = MakeTitleChrome(window_w, scale_, title_bar_height_, ui_chrome_.title_buttons);
-    m.x0 = TitleBrandWidth(vm, window_w) + margin_;
+    const int tabs_band = static_cast<int>(app::ChromeBand::Tabs);
+    const bool in_title = TabStripShown() && ChromeBandOrderIndex(tabs_band) == ChromeTitleBandSlot();
+    m.x0 = in_title || !TabStripShown()
+               ? TitleBrandWidth(vm, window_w) + margin_
+               : ChromeBandLeft(tabs_band, window_w) + margin_;
     // However many tabs are open, a stretch of title bar right of the "+"
     // button stays empty so the window can still be grabbed there; tabs
     // compact that much earlier instead.
     constexpr float kTabDragReserveDip = 56.0f;
-    const float tabsRight = chrome.windows_left - (8.0f + kTabDragReserveDip) * scale_;
+    const float tabsRight = in_title || !TabStripShown()
+                                ? chrome.windows_left - (8.0f + kTabDragReserveDip) * scale_
+                                : window_w - margin_;
 
     // Group chips: one at the start of each consecutive same-group run. Their
     // widths come out of the strip budget before tabs are sized; positions
@@ -3687,7 +4045,8 @@ MainRenderer::TabStripMetrics MainRenderer::ComputeTabStrip(
     IDWriteTextFormat* chipFmt = compositor_ ? compositor_->SmallFormat() : nullptr;
     for (size_t i = 0; i < vm.tabs.size(); ++i) {
         const int g = vm.tabs[i].group;
-        const bool runStart = g >= 0 && (i == 0 || vm.tabs[i - 1].group != g);
+        const bool runStart = g >= 0 && g < static_cast<int>(vm.tab_groups.size()) &&
+            (i == 0 || vm.tabs[i - 1].group != g);
         if (!runStart) continue;
         float cw = 8.0f * scale_; // unnamed group: slim color bar
         if (g < static_cast<int>(vm.tab_groups.size()) &&
@@ -3715,7 +4074,8 @@ MainRenderer::TabStripMetrics MainRenderer::ComputeTabStrip(
             const auto& tab = vm.tabs[i];
             const float width = tab.pinned ? (vm.show_pinned_tab_names ? kTabPinnedNamedW : 36.0f) : 52.0f +
                 MeasureTextWidth(compositor_->DwriteFactory(), compositor_->SmallFormat(), tab.title) / scale_;
-            if (tab.group >= 0 && (i == 0 || vm.tabs[i - 1].group != tab.group) && chip_index < m.chips.size()) {
+            if (tab.group >= 0 && tab.group < static_cast<int>(vm.tab_groups.size()) &&
+                (i == 0 || vm.tabs[i - 1].group != tab.group) && chip_index < m.chips.size()) {
                 chip_slots.push_back(items.size());
                 items.push_back({m.chips[chip_index++].width / scale_ + 4.0f, true, false});
             }
@@ -3727,13 +4087,15 @@ MainRenderer::TabStripMetrics MainRenderer::ComputeTabStrip(
         const auto layout = ComputeTabRows(items, (window_w - 32.0f * scale_) / scale_,
             m.x0 / scale_, tabsRight / scale_, vm.tab_layout == 1,
             vm.tab_max_rows, tab_first_row_, active, active != tab_scroll_active_ ||
-                window_w != tab_rows_width_ || vm.tab_layout != tab_rows_mode_ || vm.tab_max_rows != tab_rows_limit_);
+                window_w != tab_rows_width_ || vm.tab_layout != tab_rows_mode_ || vm.tab_max_rows != tab_rows_limit_,
+            in_title ? -1.0f
+                     : ChromeBandYields(tabs_band) ? m.x0 / scale_ : 0.0f);
         tab_rows_width_ = window_w; tab_rows_mode_ = vm.tab_layout; tab_rows_limit_ = vm.tab_max_rows;
         tab_first_row_ = layout.first_row;
         tab_scroll_active_ = active;
         m.rows = layout.visible_rows;
         m.total_rows = layout.rows;
-        m.y = 4.0f * scale_;
+        m.y = tab_band_top_ + 4.0f * scale_;
         m.h = (kTabRowHeight - 4.0f) * scale_;
         m.pitch = 120.0f * scale_;
         for (size_t i = 0; i < chip_slots.size(); ++i) {
@@ -3805,7 +4167,7 @@ MainRenderer::TabStripMetrics MainRenderer::ComputeTabStrip(
         m.overflow = true;
     }
     if (m.active < 0) m.active_w = m.w;
-    m.y = 4.0f * scale_;
+    m.y = tab_band_top_ + 4.0f * scale_;
     m.new_y = m.y;
     m.h = !TitleAddress() && !embedded_ ? (kTabRowHeight - 4.0f) * scale_ : title_bar_height_ - 8.0f * scale_;
     m.pitch = m.w + control_gap_;
@@ -3970,7 +4332,8 @@ D2D1_RECT_F MainRenderer::TitleTabListRect(const WindowViewModel& vm, float widt
 }
 
 bool MainRenderer::PointInTabStrip(const WindowViewModel& vm, float window_w, float x, float y) const {
-    if (!TabStripShown() || embedded_ || y < 0.0f || y >= title_bar_height_) return false;
+    if (!TabStripShown() || embedded_ || y < tab_band_top_ ||
+        y >= tab_band_top_ + (tab_band_height_ > 0.0f ? tab_band_height_ : title_bar_height_)) return false;
     const TitleChrome chrome = MakeTitleChrome(window_w, scale_, title_bar_height_, ui_chrome_.title_buttons);
     const float left = TitleBrandWidth(vm, window_w);
     return x >= left && x < chrome.group_left;
@@ -3978,7 +4341,8 @@ bool MainRenderer::PointInTabStrip(const WindowViewModel& vm, float window_w, fl
 
 bool MainRenderer::ScrollTabStrip(const WindowViewModel& vm, float window_w, float x, float y,
                                   float steps) {
-    if (!TabStripShown() || y < 0.0f || y >= title_bar_height_) return false;
+    if (!TabStripShown() || y < tab_band_top_ ||
+        y >= tab_band_top_ + (tab_band_height_ > 0.0f ? tab_band_height_ : title_bar_height_)) return false;
     const TabStripMetrics m = ComputeTabStrip(vm, window_w);
     if (!m.item_rects.empty() && vm.tab_layout != 0) {
         tab_first_row_ = std::clamp(tab_first_row_ - static_cast<int>(steps), 0, m.total_rows - m.rows);

@@ -179,6 +179,7 @@ bool ToolbarNewCreatesFolder(const AppState& s);
 // The 自定义工具栏 sheet; Done saves app.json.
 // The 自定义工具栏 popover; page 0 tools, 1 apps.
 void ShowToolbarCustomize(AppState& s, int page = 0);
+void ShowChromeLayoutEditor(AppState& s);
 // Toolbar picker T3c: a toolbar pin pressed while the picker is open.
 void BeginToolbarViewDrag(AppState& s, int view, POINT pt);
 bool BeginToolbarSeparatorDrag(AppState& s, POINT pt);

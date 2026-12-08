@@ -3123,6 +3123,14 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
         if (s.hwnd && GetCursorPos(&cursor) && ScreenToClient(s.hwnd, &cursor))
             vm.sidebar_pin_drag_dy = static_cast<float>(cursor.y - s.pinDragStartPt.y);
     }
+    // 外框布局就地编辑: the AppState drag must survive BuildVm.
+    vm.chrome_layout_open = s.chromeLayoutOpen;
+    vm.chrome_layout_active = s.chromeLayoutActive;
+    vm.chrome_layout_drag_row = s.chromeLayoutDragActive() ? s.chromeLayoutRow : -1;
+    vm.chrome_layout_drag_y = s.chromeLayoutDragY;
+    vm.chrome_layout_target = s.chromeLayoutTarget;
+    vm.chrome_layout_merge = s.chromeLayoutActive && s.chromeLayoutMergeArm;
+    vm.chrome_layout_dock = s.chromeLayoutActive && s.chromeLayoutDock;
     if (app::Tab* sel_tab = ActiveTab(s); sel_tab && sel_tab->content_results && sel_tab->SelectedCount() > 1) {
         wchar_t count[64]{};
         swprintf_s(count, l10n::Get(l10n::StringId::SelectedCountFormat).c_str(), sel_tab->SelectedCount());

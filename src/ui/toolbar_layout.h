@@ -132,10 +132,20 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
                                       float group_width = 0.0f, float sort_width = 0.0f,
                                       float filter_width = 0.0f, int pin_count = 0,
                                       float selection_span = 0.0f, const ToolbarPinOptions& pin_options = {},
-                                      bool can_forward = true) {
+                                      bool can_forward = true, float command_top_offset = 0.0f,
+                                      float command_left = -1.0f, float navigation_top_offset = 0.0f,
+                                      float command_right = -1.0f) {
     ToolbarLayout out;
-    const float available = width - left;
-    const auto navigation = MakeResponsiveNavigation(width, left, top, margin, scale, can_forward, search_min_dip);
+    // 地址行仍从 left 算起；命令行按钮单独用 command_left 内收。
+    // command_left < 0 时与 left 相同（内嵌宿主、测试的老调用）。
+    const float cmd_left = command_left < 0.0f ? left : command_left;
+    // 命令行排进标题栏时右缘只到窗口按钮之前；地址行仍按整窗宽。
+    const float cmd_right = command_right < 0.0f ? width : command_right;
+    // 地址行与命令行可各自排在任意上下位置，两个偏移分别给出。
+    const float cmd = top + command_top_offset;
+    const float nav = top + navigation_top_offset;
+    const float available = cmd_right - cmd_left;
+    const auto navigation = MakeResponsiveNavigation(width, left, nav, margin, scale, can_forward, search_min_dip);
     out.navigation = navigation.navigation;
     out.address = navigation.address;
     out.search = navigation.search;
@@ -144,8 +154,8 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
     out.refresh_inside = navigation.refresh_inside;
     out.merged_search = navigation.merged;
     const bool overflow = available < 540*scale;
-    float x = left + margin;
-    out.create = {left+margin,top+50*scale,left+margin+create_width,top+82*scale};
+    float x = cmd_left + margin;
+    out.create = {cmd_left+margin,cmd+50*scale,cmd_left+margin+create_width,cmd+82*scale};
     out.narrow = overflow;
     // Toolbar picker T3d: cut .. delete and split / details / columns are
     // tools like any other now (toolbar_tools), drawn as pins; `commands`
@@ -157,8 +167,8 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
     // 更多 is always there (prototype note 5). It is a slot of the row's last
     // zone, so this rect is only the fallback: the row's right end, used when no
     // zone is laid out.
-    const float row_right = width - margin;
-    out.overflow = {row_right-32*scale,top+50*scale,row_right,top+82*scale};
+    const float row_right = cmd_right - margin;
+    out.overflow = {row_right-32*scale,cmd+50*scale,row_right,cmd+82*scale};
     float view_end = out.overflow.left-8*scale;
     // three drop zones for the command pins, left to right — 0 the row
     // right of 新建 (it flows rightwards), 1 the space left of 排序/筛选/分组
@@ -284,7 +294,7 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
         if (drop_mode && pin_options.label_width > 0.0f) {
             const float all = pin_options.label_width + 4*scale + static_cast<float>(count)*kPinStep*scale;
             if (px+all+8*scale+view_min <= view_end) {
-                out.pin_label = {px,top+50*scale,px+pin_options.label_width,top+82*scale};
+                out.pin_label = {px,cmd+50*scale,px+pin_options.label_width,cmd+82*scale};
                 px = out.pin_label.right + 4*scale;
                 left_end = px + 4*scale;
             }
@@ -294,7 +304,7 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
                 if(view<0 || view>=3 || !left_view[view] || std::min(pin_options.view_slots[view],count)!=slot)continue;
                 const float w=left_width[view];
                 if(px+w+8*scale+view_min+reserved>view_end)continue;
-                left_rects[view]={px,top+50*scale,px+w,top+82*scale};
+                left_rects[view]={px,cmd+50*scale,px+w,cmd+82*scale};
                 px+=w+6*scale;left_end=px+8*scale;
             }
         };
@@ -313,7 +323,7 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
             if (px+lead+kPinIcon*scale+8*scale+view_min+reserved > view_end) break;
             px += lead;
             if (divider) out.pin_dividers |= uint64_t{1} << i;
-            out.pins[i] = {px,top+50*scale,px+kPinIcon*scale,top+82*scale};
+            out.pins[i] = {px,cmd+50*scale,px+kPinIcon*scale,cmd+82*scale};
             placed_pin = true;
             pending_divider = false;
             px += kPinStep*scale;
@@ -322,7 +332,7 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
         if (!drop_mode) insert_views(apps_from);
         insert_views(count);
         // The zone's next free slot: where a pin let go past the last one lands.
-        out.zone_slots[0] = {px, top+50*scale, px+kPinIcon*scale, top+82*scale};
+        out.zone_slots[0] = {px, cmd+50*scale, px+kPinIcon*scale, cmd+82*scale};
     }
     // Where the first zone ends: the first pin outside it starts here.
     out.left_pins_end = left_end > 0.0f ? left_end - 8.0f * scale : 0.0f;
@@ -372,7 +382,7 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
         placed[index] = true;
         const float w = widths[index];
         if (w > 0.0f && shown) x += 6*scale;
-        *rects[index] = {x, top+50*scale, x+w, top+82*scale};
+        *rects[index] = {x, cmd+50*scale, x+w, cmd+82*scale};
         x += w;
         shown = shown || w > 0.0f;
     };
@@ -420,7 +430,7 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
                     ax += kPinStep*scale + (divider ? kPinDivider*scale : 0.0f);
                     if (divider) out.pin_dividers |= uint64_t{1} << i;
                 }
-                out.pins[i] = {ax, top+50*scale, ax+kPinIcon*scale, top+82*scale};
+                out.pins[i] = {ax, cmd+50*scale, ax+kPinIcon*scale, cmd+82*scale};
                 ++placed_apps;
             }
         }
@@ -447,8 +457,8 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
         }
         if (take > 0) {
             out.near_zone_left = near_right - (span + kPinIcon*scale);
-            out.zone_slots[1] = {out.near_zone_left, top+50*scale,
-                                 out.near_zone_left+kPinIcon*scale, top+82*scale};
+            out.zone_slots[1] = {out.near_zone_left, cmd+50*scale,
+                                 out.near_zone_left+kPinIcon*scale, cmd+82*scale};
             float nx = out.near_zone_left;
             int placed_near = 0;
             for (int i = 0; i < pin_total && placed_near < take; ++i) {
@@ -458,14 +468,14 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
                     nx += kPinStep*scale + (divider ? kPinDivider*scale : 0.0f);
                     if (divider) out.pin_dividers |= uint64_t{1} << i;
                 }
-                out.pins[i] = {nx, top+50*scale, nx+kPinIcon*scale, top+82*scale};
+                out.pins[i] = {nx, cmd+50*scale, nx+kPinIcon*scale, cmd+82*scale};
                 ++placed_near;
             }
         } else {
             // Nothing pinned here yet: its first slot sits against the apps
             // (the chip / the views), so a drop there has a place to show.
             const float nx = std::max(floor_x, near_right - kPinIcon*scale);
-            out.zone_slots[1] = {nx, top+50*scale, nx+kPinIcon*scale, top+82*scale};
+            out.zone_slots[1] = {nx, cmd+50*scale, nx+kPinIcon*scale, cmd+82*scale};
         }
         // Zone 2, packed against the row's right margin (更多 is one of its slots).
         float fx = row_right - far_span;
@@ -476,7 +486,7 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
         for (int e = 0; e <= far_last && !far_has_pin; ++e)
             far_has_pin = far_keep[static_cast<size_t>(e)] && far_entry_pin(e) >= 0;
         const float spare = far_has_pin ? 0.0f : kPinStep*scale;
-        out.zone_slots[2] = {fx - spare, top+50*scale, fx - spare + kPinIcon*scale, top+82*scale};
+        out.zone_slots[2] = {fx - spare, cmd+50*scale, fx - spare + kPinIcon*scale, cmd+82*scale};
         int n = 0;
         for (int e = 0; e <= far_last; ++e) {
             if (!far_keep[static_cast<size_t>(e)]) continue;
@@ -486,7 +496,7 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
                 fx += kPinStep*scale + (divider ? kPinDivider*scale : 0.0f);
                 if (divider) out.pin_dividers |= uint64_t{1} << p;
             }
-            const D2D1_RECT_F slot{fx, top+50*scale, fx+kPinIcon*scale, top+82*scale};
+            const D2D1_RECT_F slot{fx, cmd+50*scale, fx+kPinIcon*scale, cmd+82*scale};
             if (p < 0) out.overflow = slot;
             else out.pins[static_cast<size_t>(p)] = slot;
             ++n;
@@ -499,7 +509,7 @@ inline ToolbarLayout MakeToolbarLayout(float width, float scale, float top, floa
         if ((!zones_shown || drop_mode) && pin_options.more_shown &&
             !(pin_options.hidden >> pin_options.more_pin & 1))
             out.pins[static_cast<size_t>(pin_options.more_pin)] =
-                {row_right - kPinIcon*scale, top+50*scale, row_right, top+82*scale};
+                {row_right - kPinIcon*scale, cmd+50*scale, row_right, cmd+82*scale};
         out.overflow = out.pins[static_cast<size_t>(pin_options.more_pin)];
         if (out.overflow.right > out.overflow.left) out.overflow_pin = pin_options.more_pin;
     }

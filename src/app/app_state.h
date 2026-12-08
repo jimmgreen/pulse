@@ -1,4 +1,4 @@
-#include "pane_close.h"
+﻿#include "pane_close.h"
 // app_state.h — Window process state, shot request, and WM_APP message ids.
 #pragma once
 #include "tray_compare_metadata.h"
@@ -905,6 +905,22 @@ struct AppState : AppCoreOwner {
     int pinDragToIndex = -1;             // target position among the pins
     float pinGapLineY = 0.0f;
     bool pinGapVisible = false;
+
+    // 外框布局就地编辑 (the sidebar-toggle right-click menu): pressing a tile
+    // arms chromeLayoutPending; moving past the slop activates and the tile
+    // floats under the cursor (chromeLayoutDragY); release commits the new
+    // order. The yield switch on each tile toggles appPrefs.chrome_row_yield.
+    bool chromeLayoutOpen = false;        // the in-place strip is live
+    bool chromeLayoutPending = false;
+    bool chromeLayoutActive = false;
+    POINT chromeLayoutStartPt{};
+    int chromeLayoutRow = -1;             // ChromeBand pinned down (0..2)
+    float chromeLayoutDragY = 0.0f;       // cursor y, px, while dragging
+    int chromeLayoutTarget = -1;          // target slot index, or -1
+    bool chromeLayoutFromCapsule = false; // this drag started on the merged capsule
+    bool chromeLayoutMergeArm = false;    // dragging the command row over the address row's merge zone: release merges the rows
+    bool chromeLayoutDock = false;        // the dragged block is over the sidebar: release moves it there
+    bool chromeLayoutDragActive() const   { return chromeLayoutActive && chromeLayoutRow >= 0; }
 
     // Staging tray card stack: per-card animation state keyed by item path.
     // TickTrayDeck advances it on the 16 ms UI timer; the renderer receives

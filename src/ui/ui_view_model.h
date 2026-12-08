@@ -1453,6 +1453,16 @@ struct WindowViewModel {
     float column_drag_grab_dx = 0.0f;   // pointer x minus the column's left edge
     int hover_pane_index = -1;
     bool toolbar_hovered = false;
+    // 外框布局就地编辑: the three chrome rows become draggable tiles under
+    // the title bar. drag_row = ChromeBand being dragged; drag_y follows the
+    // cursor; target = the insertion slot (0..2, -1 keeps the row where it is).
+    bool chrome_layout_open = false;
+    bool chrome_layout_active = false;
+    int chrome_layout_drag_row = -1;
+    float chrome_layout_drag_y = 0.0f;
+    int chrome_layout_target = -1;
+    bool chrome_layout_merge = false;   // command row over the address row's merge zone
+    bool chrome_layout_dock = false;    // dragged block over the sidebar: release docks it there
 
     struct ContentFolderView { std::wstring path, status; bool error = false; };
     std::vector<ContentFolderView> settings_content_folders;
@@ -2019,6 +2029,10 @@ struct HitTestResult {
         TitleLayoutButton,     // title button group: 界面 (界面布局)
         TitleAiButton,         // title button group: Pulse 助手
         TitleTrayButton,       // title button group: 暂存区 (no docked sidebar, tray not empty)
+        ChromeLayoutEditorTile,      // 外框布局就地编辑: a row tile (index = ChromeBand)
+        ChromeLayoutEditorToggle,    // 外框布局就地编辑: a tile's yield switch (index = ChromeBand)
+        ChromeLayoutEditorSurface,   // 外框布局就地编辑: the tile strip's blank space
+        ChromeLayoutEditorCapsule,   // 外框布局就地编辑: the merged command capsule (index = ChromeBand::Command)
         StatusBarExtension,    // plugin status-bar item (pulse.statusbar): index = extension_items
     } region = None;
     SidebarAddAction sidebar_action = SidebarAddAction::None;

@@ -6667,6 +6667,10 @@ BEGIN
     IDS_STORE_INSTALL_STORE_BUILD "安装商店版"
     IDS_SETTINGS_TITLE_BRAND "显示产品图标"
     IDS_SETTINGS_TITLE_BRAND_DESC "标题栏左上角显示应用图标和名称；关闭后标签页从最左侧开始排列"
+    IDS_CHROME_ROW_LAYOUT_TITLE "外框布局"
+    IDS_SIDEBAR_MENU_DOCKED "固定侧栏"
+    IDS_SIDEBAR_MENU_FLOATING "浮动侧栏"
+    IDS_SIDEBAR_MENU_HIDDEN "隐藏侧栏"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13333,6 +13337,10 @@ BEGIN
     IDS_STORE_INSTALL_STORE_BUILD "Install store build"
     IDS_SETTINGS_TITLE_BRAND "Show product icon"
     IDS_SETTINGS_TITLE_BRAND_DESC "Shows the app icon and name at the top left of the title bar; off, the tab strip starts at the far left"
+    IDS_CHROME_ROW_LAYOUT_TITLE "Outer frame layout"
+    IDS_SIDEBAR_MENU_DOCKED "Docked sidebar"
+    IDS_SIDEBAR_MENU_FLOATING "Floating sidebar"
+    IDS_SIDEBAR_MENU_HIDDEN "Hidden sidebar"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

@@ -30,6 +30,7 @@
 #include "app_prompts.h"
 #include "vertical_tabs.h"
 #include "favorites_bar.h"
+#include "app_commands.h"
 #include "tab_detach.h"
 #include "tab_spring.h"
 #include "tab_shortcuts.h"
@@ -710,6 +711,122 @@ void MoveKeyboardFocus(AppState& s, app::Tab& tab, const ui::PaneViewModel& pane
         tab.MoveFocus(index, shift, &pane);
     }
     EnsureRowVisible(s, tab, index);
+}
+
+// ---- 外框布局就地编辑 ------------------------------------------------------
+// The tile strip replaces the toolbar while it is open. A press on a tile arms
+// chromeLayoutPending; passing the deadzone activates it and the tile floats
+// under the cursor; release commits the strip order. The yield switch on each
+// tile flips appPrefs.chrome_row_yield on press, unrelated to the drag.
+constexpr int kChromeBandEditDeadzonePx = 6;
+
+void ResetChromeLayoutEditor(AppState& s) {
+    s.chromeLayoutPending = false;
+    s.chromeLayoutActive = false;
+    s.chromeLayoutStartPt = POINT{};
+    s.chromeLayoutRow = -1;
+    s.chromeLayoutDragY = 0.0f;
+    s.chromeLayoutTarget = -1;
+    s.chromeLayoutFromCapsule = false;
+    s.chromeLayoutMergeArm = false;
+    s.chromeLayoutDock = false;
+}
+
+// Commit: the drag already reordered chrome_row_order live, so only the
+// normalized prefs are persisted and the drag state is cleared. A command-row
+// drop inside the address row's merge zone switches to ui_command_mode=1 (the
+// bar is folded into the address row) instead of an order-only change.
+void CommitChromeLayoutEditor(AppState& s) {
+    if (!s.chromeLayoutDragActive()) { ResetChromeLayoutEditor(s); return; }
+    // 松手在侧边栏上: 这一块搬进侧边栏 (标签条 → 竖排标签页, 收藏栏 → 收藏夹)。
+    // 编辑模式留在原地: 搬走的那块不再出现在头部, 剩下还没搬的积木照旧能拖。
+    if (s.chromeLayoutDock) {
+        const bool tabs = s.chromeLayoutRow == static_cast<int>(app::ChromeBand::Tabs);
+        const bool favorites = s.chromeLayoutRow == static_cast<int>(app::ChromeBand::Favorites);
+        ResetChromeLayoutEditor(s);
+        if (tabs) {
+            s.appPrefs.vertical_tabs = true;
+            CommitUiLayout(s, app::SettingsEffect::None);
+        } else if (favorites && s.appPrefs.favorites_bar) {
+            ToggleFavoritesBar(s);
+        }
+        return;
+    }
+    if (s.chromeLayoutMergeArm && !s.chromeLayoutFromCapsule &&
+        s.chromeLayoutRow == static_cast<int>(app::ChromeBand::Command)) {
+        s.appPrefs.ui_command_mode = 1;   // 并入地址栏
+        // The command row keeps its slot in the order; ChromeBandHeightDip
+        // already reports 0 for the merged mode, so the row shows no bar.
+    }
+    s.appPrefs.chrome_row_order = app::NormalizeChromeBandOrder(s.appPrefs.chrome_row_order);
+    s.appPrefs.chrome_row_yield = app::NormalizeChromeBandYield(s.appPrefs.chrome_row_order, s.appPrefs.chrome_row_yield);
+    if (!s.isolatedTest) s.appPrefs.Save();
+    ResetChromeLayoutEditor(s);
+}
+
+// Follow the cursor: swapping the dragged row into the slot under the pointer
+// reorders appPrefs.chrome_row_order, so the next frame's real rows re-layout
+// live and the overlay tiles always mirror them. Nothing floats. A command
+// row parked over the address row's right merge zone arms the merge instead.
+void UpdateChromeLayoutEditor(AppState& s, int mx, int my) {
+    if (!s.chromeLayoutActive) return;
+    s.chromeLayoutDragY = static_cast<float>(my);
+    // 标签条是第四块积木: 拖进侧边栏就停靠, 落在别处照常参与行序重排。
+    if (s.chromeLayoutRow == static_cast<int>(app::ChromeBand::Tabs) &&
+        PointOverSidebar(s, POINT{mx, my})) {
+        s.chromeLayoutDock = true;
+        s.chromeLayoutTarget = -1;
+        s.chromeLayoutMergeArm = false;
+        return;
+    }
+    // 收藏栏拖到侧边栏上: 只等落点, 不按行序重排 (否则会在侧边栏边缘乱跳)。
+    if (s.chromeLayoutRow == static_cast<int>(app::ChromeBand::Favorites) &&
+        s.appPrefs.favorites_bar && PointOverSidebar(s, POINT{mx, my})) {
+        s.chromeLayoutDock = true;
+        s.chromeLayoutTarget = -1;
+        s.chromeLayoutMergeArm = false;
+        return;
+    }
+    s.chromeLayoutDock = false;
+    ui::WindowViewModel vm = BuildVm(s, false);
+    const float w = static_cast<float>(s.compositor.Width());
+    const float h = static_cast<float>(s.compositor.Height());
+    const ui::MainRenderer::ChromeLayoutEditorGeom g =
+        s.renderer.ChromeLayoutEditorGeometry(vm, D2D1::RectF(0.0f, 0.0f, w, h));
+    int cur = -1;
+    for (int slot = 0; slot < app::kChromeBandCount; ++slot)
+        if (g.slot_row[slot] == s.chromeLayoutRow) { cur = slot; break; }
+    if (cur < 0) return;
+    // 命令栏拖进地址行右尾合并槽: 只置合并目标, 不重排行序。
+    s.chromeLayoutMergeArm = false;
+    const D2D1_RECT_F& mr = g.merge_rect;
+    const float fx = static_cast<float>(mx), fy = static_cast<float>(my);
+    const bool in_merge = fx >= mr.left && fx < mr.right && fy >= mr.top && fy < mr.bottom;
+    if (!s.chromeLayoutFromCapsule &&
+        s.chromeLayoutRow == static_cast<int>(app::ChromeBand::Command) && in_merge) {
+        s.chromeLayoutMergeArm = true;
+        s.chromeLayoutTarget = -1;
+        return;
+    }
+    const int target = g.SlotAtY(static_cast<float>(my));
+    if (target < 0 || target >= app::kChromeBandCount || target == cur) return;
+    // 换位只改变各槽位装的行, 各槽位的左侧收起状态保留原位: 先把旧顺序
+    // 下每个槽位的让位态取出, 换好顺序再按槽位归还, 不做新顺序裁剪。
+    const std::vector<int> old_order = s.appPrefs.chrome_row_order;
+    bool slot_yield[app::kChromeBandCount] = {};
+    for (int slot = 0; slot < app::kChromeBandCount; ++slot)
+        slot_yield[slot] = ((s.appPrefs.chrome_row_yield >> old_order[slot]) & 1) != 0;
+    std::vector<int> rows;
+    rows.reserve(static_cast<size_t>(app::kChromeBandCount));
+    for (int row : old_order)
+        if (row != s.chromeLayoutRow) rows.push_back(row);
+    rows.insert(rows.begin() + target, s.chromeLayoutRow);
+    s.appPrefs.chrome_row_order = app::NormalizeChromeBandOrder(rows);
+    int new_yield = 0;
+    for (int slot = 0; slot < app::kChromeBandCount; ++slot)
+        if (slot_yield[slot]) new_yield |= 1 << s.appPrefs.chrome_row_order[slot];
+    s.appPrefs.chrome_row_yield = new_yield;
+    s.chromeLayoutTarget = target;
 }
 
 // ---- Sidebar section header drag: reorders the sections ---------------------
@@ -2396,6 +2513,24 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             }
         }
 
+        // 外框布局就地编辑 chrome-row drag.
+        if (s->chromeLayoutPending || s->chromeLayoutActive) {
+            if ((GetKeyState(VK_LBUTTON) & 0x8000) == 0) {
+                ResetChromeLayoutEditor(*s);
+                if (GetCapture() == hwnd) ReleaseCapture();
+                InvalidateRect(hwnd, nullptr, FALSE);
+            } else {
+                if (!s->chromeLayoutActive && s->chromeLayoutRow >= 0 &&
+                    std::abs(my - s->chromeLayoutStartPt.y) >= kChromeBandEditDeadzonePx) {
+                    s->chromeLayoutActive = true;
+                }
+                if (s->chromeLayoutActive) {
+                    UpdateChromeLayoutEditor(*s, mx, my);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            }
+        }
+
         TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
         TrackMouseEvent(&tme);
 
@@ -2598,6 +2733,46 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
             SetCapture(hwnd);
             if (GetCapture() != hwnd) { s->buttonPress.Cancel(); return 0; }
             UpdateButtonPressHover(*s, hit);
+            return 0;
+        }
+        // 外框布局就地编辑: a tile press arms its drag, the switch flips that
+        // row's yield; the overlay tiles mirror the real rows, so nothing else
+        // in the strip belongs to the editor (Esc leaves it). A pill on the
+        // address row (命令栏已并入) pulls the command bar back out.
+        if (s->chromeLayoutOpen &&
+            (hit.region == ui::HitTestResult::ChromeLayoutEditorTile ||
+             hit.region == ui::HitTestResult::ChromeLayoutEditorToggle ||
+             hit.region == ui::HitTestResult::ChromeLayoutEditorSurface ||
+             hit.region == ui::HitTestResult::ChromeLayoutEditorCapsule)) {
+            if (hit.region == ui::HitTestResult::ChromeLayoutEditorToggle) {
+                const int bit = app::ChromeBandBit(static_cast<app::ChromeBand>(hit.index));
+                s->appPrefs.chrome_row_yield ^= bit;
+                s->appPrefs.chrome_row_yield = app::NormalizeChromeBandYield(s->appPrefs.chrome_row_order, s->appPrefs.chrome_row_yield);
+                if (!s->isolatedTest) s->appPrefs.Save();
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (hit.region == ui::HitTestResult::ChromeLayoutEditorTile) {
+                s->chromeLayoutPending = true;
+                s->chromeLayoutRow = hit.index;
+                s->chromeLayoutStartPt = POINT{mx, my};
+                SetCapture(hwnd);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (hit.region == ui::HitTestResult::ChromeLayoutEditorCapsule) {
+                // 从合并胶囊拖出: 先还原独立命令栏, 拖拽按普通行序重排继续。
+                s->appPrefs.ui_command_mode = 0;
+                if (!s->isolatedTest) s->appPrefs.Save();
+                s->chromeLayoutFromCapsule = true;
+                s->chromeLayoutPending = true;
+                s->chromeLayoutRow = static_cast<int>(app::ChromeBand::Command);
+                s->chromeLayoutStartPt = POINT{mx, my};
+                SetCapture(hwnd);
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            // A row with no surface (hidden by its flags): swallow the press.
             return 0;
         }
         if (HandlePaneLayoutClick(*s, hit)) return 0;
@@ -3758,6 +3933,14 @@ LRESULT HandleLButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
+            if (s->chromeLayoutPending || s->chromeLayoutActive) {
+                const bool was_active = s->chromeLayoutActive;
+                if (was_active) CommitChromeLayoutEditor(*s);
+                else ResetChromeLayoutEditor(*s);
+                if (GetCapture() == hwnd) ReleaseCapture();
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             if (s->groupDragPending || s->groupDragActive) {
                 const bool was_active = s->groupDragActive;
                 const std::wstring path = s->groupDragPath;
@@ -3779,6 +3962,16 @@ LRESULT HandleLButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 const bool was_active = s->pinDragActive;
                 const std::wstring path = s->pinDragPath;
                 const bool tab_row = IsVerticalTabPath(path);
+                // 外框布局编辑态: 把侧栏里的竖排标签拖回头部 = 关掉垂直标签页。
+                // 标签带回它原先的带区位置 (order 里一直保留着 Tabs)。
+                if (s->chromeLayoutOpen && was_active && tab_row &&
+                    PointOverChromeHeader(*s, POINT{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)})) {
+                    s->appPrefs.vertical_tabs = false;
+                    ResetSidebarPinDrag(*s);
+                    if (GetCapture() == hwnd) ReleaseCapture();
+                    CommitUiLayout(*s, app::SettingsEffect::None);
+                    return 0;
+                }
                 const std::wstring qa_drag_key = s->pinDragKey;
                 const int workspace_parent = s->workspacePaneDragParent;
                 const int workspace_pane = s->workspacePaneDragFrom;
@@ -3827,6 +4020,14 @@ LRESULT HandleLButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             if (s->starDragPending || s->starDragActive) {
                 const bool was_active = s->starDragActive;
                 const std::wstring path = s->starDragPath;
+                // 外框布局编辑态: 收藏夹拖回头部 = 恢复横向收藏栏那块积木。
+                if (s->chromeLayoutOpen && was_active && !s->appPrefs.favorites_bar &&
+                    PointOverChromeHeader(*s, POINT{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)})) {
+                    ToggleFavoritesBar(*s);
+                    ResetSidebarStarDrag(*s);
+                    if (GetCapture() == hwnd) ReleaseCapture();
+                    return 0;
+                }
                 bool cross_drop = false;
                 if (was_active) {
                     const auto hit = HitShortcutCrossDrop(*s, {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
@@ -4101,6 +4302,10 @@ LRESULT HandleCaptureChanged(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LP
             }
             EndColumnStripResize(*s);
             s->fileClick.CaptureChanged();
+            if (s->chromeLayoutPending || s->chromeLayoutActive) {
+                ResetChromeLayoutEditor(*s);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
             if (s->starDragPending || s->starDragActive) {
                 ResetSidebarStarDrag(*s);
                 InvalidateRect(hwnd, nullptr, FALSE);
@@ -4727,6 +4932,13 @@ LRESULT HandleKeyDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         }
         if (wParam == VK_ESCAPE && CancelColumnHeaderPress(*s)) return 0;
         if (wParam == VK_ESCAPE && DismissPaneLayoutControls(*s)) return 0;
+        if (wParam == VK_ESCAPE && s->chromeLayoutOpen) {
+            s->chromeLayoutOpen = false;
+            ResetChromeLayoutEditor(*s);
+            s->renderer.SetChromeLayoutEditor(false);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
         if (wParam == VK_ESCAPE && s->undoHistoryOpen) { s->undoHistoryOpen = false; InvalidateRect(hwnd, nullptr, FALSE); return 0; }
         if (wParam == VK_ESCAPE && AiAssistantEscape(*s)) return 0;
         if (AiAssistantSelectionKey(*s, wParam)) return 0;   // Pulse 助手: Ctrl+C / Ctrl+A on its text

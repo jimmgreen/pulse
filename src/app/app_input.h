@@ -25,6 +25,12 @@ LRESULT HandleKeyDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
 LRESULT HandleKeyDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, PaneFocusCycle cycle);
 bool UpdateSplitterDrag(AppState& s, int mx, int my);
 void ClearDropFeedback(AppState& s);
+// 外框布局就地编辑: drag state for the tile strip that replaces the toolbar
+// while chromeLayoutOpen. ResetChromeLayoutEditor aborts, CommitChromeLayoutEditor
+// saves the (slipped) order, UpdateChromeLayoutEditor follows the floating tile.
+void ResetChromeLayoutEditor(AppState& s);
+void CommitChromeLayoutEditor(AppState& s);
+void UpdateChromeLayoutEditor(AppState& s, int mx, int my);
 bool TickDropEdgeScroll(AppState& s, POINT point);
 // 滚动到最后一项之后: a drag left the window or was cancelled; the panes it
 // scrolled glide back. TickDropScrollReturn steps them once per frame.

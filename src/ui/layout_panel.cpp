@@ -101,7 +101,7 @@ float LayoutPanel::PanelHeightDip() const {
     const float mini_h = (card_w - 12.0f) * 10.0f / 16.0f;
     const float card_h = 6.0f + mini_h + 7.0f + kCardLabelDip + 8.0f;
     return kPadDip + kHeaderDip + 12.0f + card_h + kSectionDip + 2 * kToggleDip + kToggleGapDip +
-           kLayoutPanelSegmentCount * kRowDip + 14.0f + kFooterDip;
+           kRowDip + kLayoutPanelSegmentCount * kRowDip + 14.0f + kFooterDip;
 }
 
 bool LayoutPanel::EnsureWindow(HWND owner) {
@@ -279,6 +279,12 @@ void LayoutPanel::Layout() {
         toggle_rc_[static_cast<size_t>(i)] = D2D1::RectF(x, ty, x + tile_w, ty + kToggleDip * s);
     }
     y += (2 * kToggleDip + kToggleGapDip) * s;
+    // 外框布局: a row of its own, right above 侧边栏.
+    {
+        const float top = y + 4.0f * s;
+        header_layout_rc_ = D2D1::RectF(left, top, right, top + 26.0f * s);
+        y += kRowDip * s;
+    }
     // Segment rows: options right-aligned, each 11 px padding around its text.
     for (int r = 0; r < kLayoutPanelSegmentCount; ++r) {
         const float top = y + 10.0f * s, bottom = top + 26.0f * s;
@@ -690,6 +696,18 @@ void LayoutPanel::Render() {
                 gy + 40.0f * s), small_.get(), fg, DWRITE_TEXT_ALIGNMENT_CENTER);
     }
 
+    // 外框布局: the in-place row editor. A row above 侧边栏, with a chevron so it
+    // reads as "opens something" rather than a value.
+    {
+        const D2D1_RECT_F rc = header_layout_rc_;
+        const bool hot = hover_.kind == HitKind::HeaderLayout;
+        if (hot) fill(rc, pressed_.kind == HitKind::HeaderLayout ? theme.fill_input : theme.fill_hover, 5.0f * s);
+        text_at(l10n::Get(Sid::ChromeBandLayoutTitle),
+                D2D1::RectF(rc.left + 6.0f * s, rc.top, rc.right - 24.0f * s, rc.bottom), body_.get(), theme.text);
+        painter_.DrawGlyph(L"\xE76C", D2D1::RectF(rc.right - 22.0f * s, rc.top + 5.0f * s, rc.right - 4.0f * s,
+                                                  rc.bottom - 5.0f * s), theme.text_secondary);
+    }
+
     // Segment rows.
     for (int r = 0; r < kLayoutPanelSegmentCount; ++r) {
         const float top = segment_y_[static_cast<size_t>(r)];
@@ -752,6 +770,7 @@ LayoutPanel::Hit LayoutPanel::HitTest(float x, float y) const {
         if (InsideRect(preset_rc_[static_cast<size_t>(i)], x, y)) return {HitKind::Preset, i, -1};
     for (int i = 0; i < kLayoutPanelToggleCount; ++i)
         if (InsideRect(toggle_rc_[static_cast<size_t>(i)], x, y)) return {HitKind::Toggle, i, -1};
+    if (InsideRect(header_layout_rc_, x, y)) return {HitKind::HeaderLayout, -1, -1};
     for (int r = 0; r < kLayoutPanelSegmentCount; ++r)
         for (int k = 0; k < kSegmentOptions[r]; ++k)
             if (InsideRect(segment_rc_[static_cast<size_t>(r)][static_cast<size_t>(k)], x, y))
@@ -772,6 +791,12 @@ void LayoutPanel::OnClick(const Hit& hit) {
     case HitKind::Segment:
         if (callbacks_.on_segment) callbacks_.on_segment(static_cast<LayoutPanelSegment>(hit.index), hit.value);
         break;
+    case HitKind::HeaderLayout: {
+        auto fn = callbacks_.on_header_layout;
+        Hide();
+        if (fn) fn();
+        break;
+    }
     case HitKind::MoreSettings: {
         auto fn = callbacks_.on_more_settings;
         Hide();

@@ -173,6 +173,8 @@ void AppPrefs::ResetToDefaults() {
     ui_toolbar_labels = true;
     ui_status_bar = true;
     ui_selection_float = false;
+    chrome_row_order = std::vector<int>(app::kDefaultChromeBandOrder.begin(), app::kDefaultChromeBandOrder.end());
+    chrome_row_yield = app::kDefaultChromeBandYield;
     ui_rounded = false;
     ui_title_buttons = L"win,layout,settings,|,theme,-ai";
     language = L"system";
@@ -328,6 +330,15 @@ std::wstring AppPrefs::ToJson() const {
     out += favorites_bar ? L"true" : L"false";
     out += L",\n  \"favorites_bar_icon_only\":";
     out += favorites_bar_icon_only ? L"true" : L"false";
+    out += L",\n  \"chrome_row_order\":[";
+    for (size_t i = 0; i < chrome_row_order.size(); ++i) {
+        if (i) out += L",";
+        std::wstring escaped_row;
+        pulse::json::Escape(app::ChromeBandId(static_cast<app::ChromeBand>(
+            std::clamp(chrome_row_order[i], 0, app::kChromeBandCount - 1))), escaped_row);
+        out += L"\"" + escaped_row + L"\"";
+    }
+    out += L"],\n  \"chrome_row_yield\":" + std::to_wstring(app::NormalizeChromeBandYield(chrome_row_order, chrome_row_yield));
     out += L",\n  \"tray_hide_when_empty\":";
     out += tray_hide_when_empty ? L"true" : L"false";
     out += L",\n  \"shelf_shake_enabled\":";
@@ -754,6 +765,14 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     tab_overflow_list = pulse::json::ExtractBool(json, L"tab_overflow_list", false);
     favorites_bar = pulse::json::ExtractBool(json, L"favorites_bar", false);
     favorites_bar_icon_only = pulse::json::ExtractBool(json, L"favorites_bar_icon_only", false);
+    {
+        const auto saved_order = pulse::json::ExtractStringArray(json, L"chrome_row_order");
+        chrome_row_order = saved_order.empty()
+            ? std::vector<int>(app::kDefaultChromeBandOrder.begin(), app::kDefaultChromeBandOrder.end())
+            : app::NormalizeChromeBandOrder(saved_order);
+        chrome_row_yield = pulse::json::ExtractInt(json, L"chrome_row_yield", app::kDefaultChromeBandYield);
+        chrome_row_yield = app::NormalizeChromeBandYield(chrome_row_order, chrome_row_yield);
+    }
     tray_hide_when_empty = pulse::json::ExtractBool(json, L"tray_hide_when_empty", false);
     shelf_shake_enabled = pulse::json::ExtractBool(json, L"shelf_shake_enabled", true);
     shelf_shake_sensitivity = std::clamp(pulse::json::ExtractInt(json, L"shelf_shake_sensitivity", 1), 0, 2);

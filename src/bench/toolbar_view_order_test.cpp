@@ -1,3 +1,4 @@
+#include "../app/chrome_layout.h"
 #include "../app/toolbar_view_order.h"
 #include "../ui/toolbar_layout.h"
 #include <cstdio>
@@ -153,6 +154,49 @@ int main() {
         check(legacy.overflow_shown && legacy.overflow.right > legacy.overflow.left,
             "the legacy nameless fold cell still takes the delete drop");
     }
+
+    // 收藏栏上移：命令行整体下移一行的高度，地址行不动；命令行左缘可单独内收，
+    // 与整行铺满的地址行左缘相互独立。
+    for (float scale : {1.0f, 1.5f, 2.0f}) {
+        const float w = 1400*scale, margin = 12*scale, fav = 34*scale;
+        const auto base = ui::MakeToolbarLayout(w, scale, 0, margin, 84*scale, 0*scale);
+        const auto raised = ui::MakeToolbarLayout(w, scale, 0, margin, 84*scale, 0*scale,
+            0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0, 0.0f, {}, true, fav, 160*scale);
+        ++cases;
+        check(std::fabs(raised.create.top - (base.create.top + fav)) < 0.01f &&
+              std::fabs(raised.create.bottom - (base.create.bottom + fav)) < 0.01f,
+            "command row drops by the favorites band height");
+        ++cases;
+        check(std::fabs(raised.address.top - base.address.top) < 0.01f &&
+              std::fabs(raised.navigation[0].top - base.navigation[0].top) < 0.01f,
+            "address row stays put when command row drops");
+        ++cases;
+        check(std::fabs(raised.create.left - (base.create.left + 160*scale)) < 0.01f &&
+              std::fabs(raised.navigation[0].left - base.navigation[0].left) < 0.01f,
+            "command left is independent from full-width address left");
+        ++cases;
+        check(raised.create.top >= raised.address.bottom &&
+              raised.overflow.top >= raised.address.bottom,
+            "address and command rows never overlap");
+    }
+
+    // 四块带区的顺序与让位开关。旧配置只有三行, 标签条补回顶部。
+    const std::vector<std::wstring> saved_rows{L"command", L"invalid", L"command"};
+    const std::vector<int> expected_rows{3, 2, 0, 1};
+    check(app::NormalizeChromeBandOrder(saved_rows) == expected_rows,
+        "old three-row configs get tabs back at the top");
+    check(app::NormalizeChromeBandYield({3, 0, 1, 2}, 1 << 0 | 1 << 2) == (1 << 2),
+        "a non-yielding lower row turns off every row above it");
+    check(app::NormalizeChromeBandYield({3, 2, 1, 0}, 1 << 2) == 0,
+        "reordering re-normalizes yields against the new bottom row");
+    check(app::NormalizeChromeBandYield({3, 1, 2, 0}, 1 << 0 | 1 << 1 | 1 << 2) == (1 << 0 | 1 << 1 | 1 << 2),
+        "a fully yielding stack stays fully yielding");
+    check(app::NormalizeChromeBandYield({3, 0, 1, 2}, (1 << 4) - 1) == (1 << 0 | 1 << 1 | 1 << 2),
+        "the top band (tabs by default) never yields");
+    check(app::NormalizeChromeBandYield({0, 3, 1, 2}, (1 << 4) - 1) == (1 << 3 | 1 << 1 | 1 << 2),
+        "a tab strip below the title band can yield with the rows beneath it");
+    check(app::NormalizeChromeBandYield({0, 3, 1, 2}, 1 << 3) == 0,
+        "a yielding tab strip still needs every lower row to yield");
 
     std::printf("[%s] toolbar order: %zu layout cases, failures=%d\n", failures ? "FAIL" : "PASS", cases, failures);
     return failures ? 1 : 0;

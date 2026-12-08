@@ -39,12 +39,15 @@ inline constexpr float kFavoritesBarSeparatorDip = 9.0f;
 // separators (empty: none). `dock`: keep the 放回侧边栏 button at the right end.
 inline FavoritesBarLayout MakeFavoritesBarLayout(const D2D1_RECT_F& band, float scale,
                                                  const std::vector<float>& text_widths, bool icon_only,
-                                                 const std::vector<bool>& separators = {}, bool dock = false) {
+                                                 const std::vector<bool>& separators = {}, bool dock = false,
+                                                 bool center_vertically = false) {
     FavoritesBarLayout out;
     out.icon_only = icon_only;
     out.items.assign(text_widths.size(), D2D1_RECT_F{});
     const float h = 28.0f * scale, gap = 2.0f * scale, more_w = 28.0f * scale;
-    const float top = std::round(band.top + std::max(0.0f, (band.bottom - band.top - 4.0f * scale - h) * 0.5f));
+    const float top = std::round(band.top + (center_vertically
+        ? (band.bottom - band.top - h) * 0.5f
+        : std::max(0.0f, (band.bottom - band.top - 4.0f * scale - h) * 0.5f)));
     const float left = band.left + 10.0f * scale;
     float right = band.right - 8.0f * scale;
     if (dock) {

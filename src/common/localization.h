@@ -6677,6 +6677,10 @@ enum class StringId : UINT {
     StoreInstallStoreBuild = IDS_STORE_INSTALL_STORE_BUILD,
     SettingsTitleBrand = IDS_SETTINGS_TITLE_BRAND,
     SettingsTitleBrandDesc = IDS_SETTINGS_TITLE_BRAND_DESC,
+    ChromeBandLayoutTitle = IDS_CHROME_ROW_LAYOUT_TITLE,
+    SidebarMenuDocked = IDS_SIDEBAR_MENU_DOCKED,
+    SidebarMenuFloating = IDS_SIDEBAR_MENU_FLOATING,
+    SidebarMenuHidden = IDS_SIDEBAR_MENU_HIDDEN,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

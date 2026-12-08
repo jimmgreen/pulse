@@ -6,6 +6,7 @@
 #include "../ui/details_column_set.h"
 #include "toolbar_selection.h"
 #include "toolbar_tools.h"
+#include "chrome_layout.h"
 #include "toolbar_view_order.h"
 #include "title_buttons.h"
 #include <algorithm>
@@ -124,6 +125,10 @@ struct AppPrefs {
     bool sidebar_collapsed = false;   // sidebar folded to its icon rail (Ctrl+B)
     bool favorites_bar = false;       // 收藏栏 under the command row (Ctrl+Shift+B)
     bool favorites_bar_icon_only = false;
+    // 三行（地址/收藏/命令）的上下顺序，以及哪些行向右让位给侧边栏。
+    // order 存 top→bottom 的 ChromeBand 数值；yield 是 ChromeBandBit 掩码。
+    std::vector<int> chrome_row_order = std::vector<int>(app::kDefaultChromeBandOrder.begin(), app::kDefaultChromeBandOrder.end());
+    int chrome_row_yield = app::kDefaultChromeBandYield;
     // 0 folders first, 1 folders last, 2 mixed with files
     int folder_sort_mode = 0;
     // Optional Details columns for every folder (ui/details_column_set.h bits).

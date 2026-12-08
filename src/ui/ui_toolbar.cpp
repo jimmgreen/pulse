@@ -280,7 +280,7 @@ std::wstring SelectionChipLabel(int count) {
 }
 float MainRenderer::SelectionChipLabelWidth(float width, int selected) const {
     // Narrow windows show the buttons only, as in the prototype.
-    if (selected <= 0 || width-ToolbarLeft(width) < 700*scale_ || !compositor_ || !compositor_->SmallFormat())
+    if (selected <= 0 || width-CommandLeft(width) < 700*scale_ || !compositor_ || !compositor_->SmallFormat())
         return 0.0f;
     return std::ceil(typography::MeasureLine(compositor_,compositor_->SmallFormat(),SelectionChipLabel(selected)));
 }
@@ -457,7 +457,6 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     // command colour. Pressed, toggled-on, disabled and dragged buttons, and
     // the accent-filled New button, draw the whole icon in one colour.
     const D2D1_COLOR_F ink=IsHighContrast() ? theme.text_secondary : PrepareIconTones(theme,vm.dark);
-    const float left = ToolbarLeft(rect.right);
     const bool compact = ToolbarCompact(rect.right);
     auto layout = ToolbarLayoutAt(rect.right,NewButtonWidthPx(compact),vm.pane.filter_expand);
     const bool searchOverlay=vm.address_searching && layout.merged_search;
@@ -776,10 +775,12 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
         DrawIconText(tl.right - 18 * scale_, tl.top, 12 * scale_, h, L"\xE70D", L"", theme.text_secondary, kIconSmall);
     }
     MakeBrush(dc,theme.stroke_divider,brStrokeDivider_);
-    // Under the address row, or under the command row when the address row
-    // moved into the title bar (nothing to separate when both are gone).
-    if (embedded_ || !TitleAddress() || ui_chrome_.command_row)
-        FillRect(dc,brStrokeDivider_.get(),left+margin_,title_bar_height_+NavigationHeightDip()*scale_,rect.right-left-2*margin_,scale_);
+    const float header_rule_y = embedded_ ? title_bar_height_ + NavigationHeightDip() * scale_
+                                          : title_bar_height_ + toolbar_height_;
+    const float rule_left = embedded_ ? ToolbarLeft(rect.right)
+                                      : ChromeBandLeft(ui_chrome_.chrome_row_order[2], rect.right);
+    if (embedded_ || !TitleAddress() || ui_chrome_.command_row || favorites_bar_)
+        FillRect(dc,brStrokeDivider_.get(),rule_left+margin_,header_rule_y,rect.right-rule_left-2*margin_,scale_);
     // Embedded hosts (the file picker) keep the address row only; 命令行 off
     // (界面布局) drops the command row.
     if (embedded_ || (!ui_chrome_.command_row && !InlineCommands())) return;
@@ -1294,11 +1295,17 @@ void SetToolbarPinDrag(const void* renderer, const ToolbarPinDragState& state) {
 // 收藏栏 (toolbar redesign §8): the row under the command row, as wide as the
 // toolbar; icons only when the toolbar is narrower than 820 DIP.
 FavoritesBarLayout MainRenderer::FavoritesBarLayoutAt(const WindowViewModel& vm, float w) const {
-    const float left=ToolbarLeft(w);
-    const float bottom=title_bar_height_+toolbar_height_;
-    const D2D1_RECT_F band=D2D1::RectF(left+margin_-10*scale_,bottom-kFavoritesBarHeightDip*scale_,
-                                       w-margin_+8*scale_,bottom);
-    const bool icon_only=vm.favorites_bar_icon_only || w-left < kFavoritesBarIconOnlyBelowDip*scale_;
+    const float left=ChromeBandLeft(1,w);
+    const float top=FavoritesBandTop();
+    const bool in_title=ChromeBandOrderIndex(1)==ChromeTitleBandSlot();
+    const float right=in_title
+        ? MakeTitleChrome(w,scale_,title_bar_height_,ui_chrome_.title_buttons).windows_left-4*scale_
+        : w+8*scale_;
+    // 收藏栏按开关决定是否让位；让位时第一项贴侧栏右缘，否则贴窗口最左。
+    // 左右各留的 10 / 8 DIP 内边距在这里抵消。槽位多高就填多高。
+    const D2D1_RECT_F band=D2D1::RectF(left-10*scale_,top,right,
+                                       top+ChromeBandHeightDip(1)*scale_);
+    const bool icon_only=vm.favorites_bar_icon_only || right-left < kFavoritesBarIconOnlyBelowDip*scale_;
     std::vector<float> widths;
     std::vector<bool> separators;
     widths.reserve(vm.favorites_bar.size());
@@ -1312,7 +1319,7 @@ FavoritesBarLayout MainRenderer::FavoritesBarLayoutAt(const WindowViewModel& vm,
         else if (!icon_only && !f.separator) tw=CellTextWidth(f.label,true)+(f.folder && !f.offline ? 12*scale_ : 0.0f);
         widths.push_back(tw);
     }
-    return MakeFavoritesBarLayout(band,scale_,widths,icon_only,separators,true);
+    return MakeFavoritesBarLayout(band,scale_,widths,icon_only,separators,true,in_title);
 }
 
 void MainRenderer::DrawFavoritesBar(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme) {
@@ -1322,8 +1329,8 @@ void MainRenderer::DrawFavoritesBar(const WindowViewModel& vm, const D2D1_RECT_F
     } icon_scope{&icon_stroke_px_,&icon_box_dip_};
     icon_stroke_px_=kIconStrokeDip*scale_;
     icon_box_dip_=kIconBoxDip;
-    const float bottom=title_bar_height_+toolbar_height_;
-    const float top=bottom-kFavoritesBarHeightDip*scale_;
+    const float top=FavoritesBandTop();
+    const bool in_title=ChromeBandOrderIndex(1)==ChromeTitleBandSlot();
     const FavoritesBarLayout lay=FavoritesBarLayoutAt(vm,rect.right);
     if (lay.dock.right>lay.dock.left) {
         // 放回侧边栏: the list goes back to the sidebar (Ctrl+Shift+B).
@@ -1334,11 +1341,13 @@ void MainRenderer::DrawFavoritesBar(const WindowViewModel& vm, const D2D1_RECT_F
     }
     if (vm.favorites_bar.empty()) {
         // Nothing starred yet: say how to add something.
-        const float x=ToolbarLeft(rect.right)+margin_;
+        const float x=ChromeBandLeft(1,rect.right);
         const float h=30*scale_;
+        const float hint_top=in_title
+            ? top+(ChromeBandHeightDip(1)*scale_-h)*0.5f : top;
         const float text_right=lay.dock.right>lay.dock.left ? lay.dock.left-6*scale_ : rect.right-margin_;
-        DrawIconText(x,top,20*scale_,h,L"\xE734",L"",theme.text_secondary,kIconField);
-        painter_.DrawText(vm.favorites_bar_hint,D2D1::RectF(x+26*scale_,top,text_right,top+h),
+        DrawIconText(x,hint_top,20*scale_,h,L"\xE734",L"",theme.text_secondary,kIconField);
+        painter_.DrawText(vm.favorites_bar_hint,D2D1::RectF(x+26*scale_,hint_top,text_right,hint_top+h),
                           compositor_->SmallFormat(),theme.text_secondary);
         return;
     }
@@ -1368,6 +1377,11 @@ void MainRenderer::DrawFavoritesBar(const WindowViewModel& vm, const D2D1_RECT_F
         const bool dragged=drag.index==static_cast<int>(i);
         PinMotion& pm=tm.favorites.Touch(L"f"+f.path,false,motion_frame_,motion_now_,tm.animations);
         const D2D1_RECT_F b=tm.favorites.Place(pm,slot,static_cast<int>(i),drag,motion_now_,tm.animations);
+        // 标题栏里的收藏栏按整行居中: 文本行在 28 DIP 项目框里再居中一次,
+        // 否则文字仍贴在项目框上沿, 看起来偏上。
+        const float text_h=(std::min)(b.bottom-b.top,16.0f*scale_);
+        const float text_top=in_title ? b.top+((b.bottom-b.top)-text_h)*0.5f : b.top;
+        const float text_bottom=in_title ? text_top+text_h : b.bottom;
         if (f.separator) {
             // 收藏夹's separator: the toolbar's short divider line.
             MakeBrush(dc,theme.stroke_divider,brStrokeDivider_);
@@ -1410,8 +1424,8 @@ void MainRenderer::DrawFavoritesBar(const WindowViewModel& vm, const D2D1_RECT_F
                 const float count_left=chevron_left-count_w-2*scale_;
                 const float text_left=b.left+29*scale_;
                 painter_.DrawText(FitEndEllipsis(f.label,count_left-6*scale_-text_left,measure),
-                                  D2D1::RectF(text_left,b.top,count_left-4*scale_,b.bottom),compositor_->SmallFormat(),ink);
-                painter_.DrawText(count,D2D1::RectF(count_left,b.top,chevron_left+2*scale_,b.bottom),
+                                  D2D1::RectF(text_left,text_top,count_left-4*scale_,text_bottom),compositor_->SmallFormat(),ink);
+                painter_.DrawText(count,D2D1::RectF(count_left,text_top,chevron_left+2*scale_,text_bottom),
                                   compositor_->SmallFormat(),theme.text_secondary);
                 DrawIconText(chevron_left,b.top,17*scale_,b.bottom-b.top,L"\xE70D",L"",theme.text_secondary,kIconSmall);
             }
@@ -1429,7 +1443,7 @@ void MainRenderer::DrawFavoritesBar(const WindowViewModel& vm, const D2D1_RECT_F
             const float text_left=b.left+29*scale_;
             const float text_right=b.right-(chevron ? 20 : 8)*scale_;
             painter_.DrawText(FitEndEllipsis(f.label,text_right-text_left,measure),
-                              D2D1::RectF(text_left,b.top,text_right+2*scale_,b.bottom),
+                              D2D1::RectF(text_left,text_top,text_right+2*scale_,text_bottom),
                               compositor_->SmallFormat(),ink);
             if (chevron) {
                 if (chevron_hot) {
@@ -1458,7 +1472,7 @@ void MainRenderer::DrawFavoritesBar(const WindowViewModel& vm, const D2D1_RECT_F
     tm.favorites.moving=false;
     if (vm.favorites_bar_drop_add) {
         // Items over the bar's empty part: where they would land, after the last.
-        float x=ToolbarLeft(rect.right)+8*scale_;
+        float x=ChromeBandLeft(1,rect.right)+8*scale_;
         for (const auto& item : lay.items) if (item.right>item.left) x=std::max(x,item.right);
         painter_.FillRoundedRect(D2D1::RectF(x+3*scale_,top+7*scale_,x+5*scale_,top+27*scale_),scale_,theme.accent);
     }
