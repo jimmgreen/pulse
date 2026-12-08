@@ -253,6 +253,13 @@ std::vector<ui::FluentMenuItem> FoldContextMenu(std::vector<ui::FluentMenuItem> 
     const auto decorate = [&](Row& row, bool in_more, std::unordered_set<std::wstring>& pinned) {
         ui::FluentMenuItem& item = row.item;
         item.detail_inline = true;
+        // Room for the longest state this row can show while open, so a pin
+        // toggle never ellipsizes it next to a shortcut.
+        for (const std::wstring& state : {l10n::Get(l10n::StringId::CtxMenuStatePinned),
+                                          l10n::Get(l10n::StringId::CtxMenuStateMore),
+                                          l10n::Get(l10n::StringId::CtxMenuStateHidden),
+                                          FoldFormat(l10n::Get(l10n::StringId::CtxMenuStateFrequent), L"", 99)})
+            if (state.size() > item.detail_reserve.size()) item.detail_reserve = state;
         if (pinned.contains(row.key)) return;
         const int slot = session.Slot(row.key, item.text, row.node, row.group, row.open_with);
         if (slot < 0) return;

@@ -80,6 +80,10 @@ struct FluentMenuItem {
     int trailing_command = 0;     // Optional hover-revealed close action at the right edge.
     bool trailing_on_hover = false; // the × takes the shortcut's place on hover; no column otherwise (tab list)
     bool detail_inline = false;   // detail follows the label on its line, grey; single-height row (tab list .pp)
+    // The widest inline detail this row may switch to while the menu is open
+    // (the pin states, #ctx-pin-plus). The width is fixed at the open, so it
+    // is reserved up front; such a menu may grow past the compact cap.
+    std::wstring detail_reserve;
     bool current = false;         // the selected entry: selection fill and a 3 DIP accent bar (tab list .on)
     std::wstring tooltip;
     // Keyboard access key like a native menu's "&X" (case-insensitive). 0 falls

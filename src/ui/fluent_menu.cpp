@@ -403,8 +403,10 @@ void FluentMenuModel::Layout(IDWriteFactory2* dwrite, float scale, float min_wid
             inline_label_width_ = std::max(inline_label_width_, text_w);
         float w = radio_col + left_chrome + text_w + right_chrome;
         // A detail line may widen the card too, within the same max width below.
-        if (!it.detail.empty()) {
-            const float detail_w = std::ceil(measurements.Width(it.detail, true) + 2.0f * scale_);
+        if (!it.detail.empty() || (it.detail_inline && !it.detail_reserve.empty())) {
+            float detail_w = it.detail.empty() ? 0.0f : std::ceil(measurements.Width(it.detail, true) + 2.0f * scale_);
+            if (it.detail_inline && !it.detail_reserve.empty())
+                detail_w = (std::max)(detail_w, std::ceil(measurements.Width(it.detail_reserve, true) + 2.0f * scale_));
             w = it.detail_inline ? w + 8.0f * scale_ + detail_w
                                  : (std::max)(w, radio_col + left_chrome + detail_w + right_chrome);
         }
@@ -429,7 +431,11 @@ void FluentMenuModel::Layout(IDWriteFactory2* dwrite, float scale, float min_wid
     }
     // Context menus stay compact; a long undo/file name ellipsizes instead of
     // stretching the flyout. Command palette passes a larger min_width_px.
-    const float max_w = (std::max)(min_width_px, 320.0f * scale_);
+    // Rows that reserve room for a pin state may need more than the compact cap.
+    const bool reserves = std::any_of(items_.begin(), items_.end(), [](const FluentMenuItem& item) {
+        return item.detail_inline && !item.detail_reserve.empty();
+    });
+    const float max_w = (std::max)(min_width_px, (reserves ? 420.0f : 320.0f) * scale_);
     const bool grouped = std::any_of(items_.begin(), items_.end(), [](const FluentMenuItem& item) {
         return item.group_tint || item.primary;
     });
