@@ -2,6 +2,7 @@
 #include "../common/localization.h"
 // fluent_menu.cpp — See fluent_menu.h for the contract.
 #include "fluent_menu.h"
+#include "command_icons.h"
 #include "anchored_popup_position.h"
 #include "window_layout_diagram.h"
 #include "FluentTokens.h"
@@ -35,6 +36,40 @@
 namespace pulse::ui {
 
 namespace {
+
+// The pin at a row's end (#ctx-pin-plus) uses the plain drawn pin, the same
+// outline as the 第一层 取消固定 icon without its slash, rather than the
+// two-tone design: both levels of the menu show one pin. `filled` (固定 /
+// 常用) adds the translucent body.
+bool IsRowPinGlyph(const std::wstring& glyph) {
+    return glyph == L"\xE718" || glyph == L"\xE840";
+}
+
+void DrawRowPin(ID2D1DeviceContext* dc, D2D1_RECT_F bounds, const D2D1_COLOR_F& color, bool filled) {
+    namespace ci = command_icons;
+    if (!dc) return;
+    ID2D1PathGeometry* geometry = ci::GeometryFor(dc, ci::Icon::Pin);
+    if (!geometry) return;
+    ID2D1SolidColorBrush* brush = nullptr;
+    if (FAILED(dc->CreateSolidColorBrush(color, &brush)) || !brush) return;
+    ID2D1StrokeStyle* stroke = nullptr;
+    ci::CreateStrokeStyle(dc, &stroke);
+    const float side = (std::min)(bounds.right - bounds.left, bounds.bottom - bounds.top);
+    D2D1_MATRIX_3X2_F previous{};
+    dc->GetTransform(&previous);
+    dc->SetTransform(D2D1::Matrix3x2F::Scale(side / ci::kCanvas, side / ci::kCanvas) *
+        D2D1::Matrix3x2F::Translation((bounds.left + bounds.right - side) * 0.5f,
+                                      (bounds.top + bounds.bottom - side) * 0.5f) * previous);
+    if (filled) {
+        brush->SetOpacity(0.35f);
+        dc->FillGeometry(geometry, brush);
+        brush->SetOpacity(1.0f);
+    }
+    dc->DrawGeometry(geometry, brush, ci::kStroke, stroke);
+    dc->SetTransform(previous);
+    if (stroke) stroke->Release();
+    brush->Release();
+}
 
 #if defined(PULSE_PICKER_JUMP_UI_TEST_HOOKS)
 bool SaveOwnedMenuBitmap(ID2D1DeviceContext* dc, ID2D1Bitmap1* bitmap, const wchar_t* path) {
@@ -1401,8 +1436,18 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                 const bool hot = i == hover_row && it->enabled;
                 if (hot) painter_.FillRoundedRect(button, 5.0f * scale_, theme.fill_hover);
                 const auto ink = !it->enabled ? theme.text_disabled : it->trailing_lit ? theme.accent : theme.text_secondary;
-                painter_.DrawGlyph(it->trailing_glyph, D2D1::RectF(button.left + 3.0f * scale_, top + 1.0f * scale_,
-                    right - 3.0f * scale_, top + 21.0f * scale_), ink);
+                const auto glyph_box = D2D1::RectF(button.left + 3.0f * scale_, top + 1.0f * scale_,
+                                                   right - 3.0f * scale_, top + 21.0f * scale_);
+                if (IsRowPinGlyph(it->trailing_glyph)) {
+                    // Sized like Painter::DrawGlyph sizes a drawn command icon.
+                    IDWriteTextFormat* format = compositor_ ? compositor_->IconFormat() : nullptr;
+                    const float size = format ? (std::min)(20.0f * scale_, format->GetFontSize() * 1.2f)
+                                              : 18.0f * scale_;
+                    DrawRowPin(dc, command_icons::CenteredBounds(glyph_box, size), ink,
+                               it->trailing_glyph == L"\xE840");
+                } else {
+                    painter_.DrawGlyph(it->trailing_glyph, glyph_box, ink);
+                }
             } else if (it->trailing_command && it->trailing_glyph.empty() && i == hover_row && it->enabled) {
                 const float right = static_cast<float>(ShadowMargin() + cw) - 8.0f * scale_;
                 const float glyph_top = y + (model.RowHeightPx(i) - 20.0f * scale_) * 0.5f;
