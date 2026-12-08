@@ -1727,6 +1727,11 @@ struct WindowViewModel {
     int settings_context_tab = 0;
     uint64_t settings_builtin_hidden = 0;
     size_t settings_builtin_first = 0;
+    // Folded menu: preset (0 精简 / 1 标准 / 2 完整), whether rows deviate
+    // from it, and the Pulse rows that sit in 「更多」 (BuiltinMenuBit).
+    int settings_menu_layout = 0;
+    bool settings_layout_custom = false;
+    uint64_t settings_builtin_more = 0;
     // Pulse menu order per BuiltinMenuSurface (normalized), and the preview
     // row being dragged: BuiltinMenuItem or -1, pointer position in px (y,
     // or x on the row-buttons tab) and where inside the row it was grabbed.

@@ -6669,5 +6669,23 @@
 #define IDS_UIL_EXPORT_PACK_FAIL                                                         8060
 #define IDS_UIL_PACK_NAME                                                                8061
 #define IDS_UIL_SIDEBAR_FULL_DESC                                                        8062
+#define IDS_CTX_MENU_MORE                                                                8063
+#define IDS_CTX_MENU_RECENT                                                              8064
+#define IDS_CTX_MENU_GROUP_SOFTWARE                                                      8065
+#define IDS_CTX_MENU_MORE_HINT                                                           8066
+#define IDS_CTX_MENU_HIDDEN_COUNT                                                        8067
+#define IDS_CTX_MENU_STATE_MORE                                                          8068
+#define IDS_CTX_MENU_STATE_PINNED                                                        8069
+#define IDS_CTX_MENU_STATE_FREQUENT                                                      8070
+#define IDS_CTX_MENU_STATE_HIDDEN                                                        8071
+#define IDS_CTX_MENU_TOAST_TITLE                                                         8072
+#define IDS_CTX_MENU_TOAST_PINNED                                                        8073
+#define IDS_CTX_MENU_TOAST_MORE                                                          8074
+#define IDS_CTX_MENU_TOAST_HIDDEN                                                        8075
+#define IDS_CTX_MENU_PIN_TOP                                                             8076
+#define IDS_CTX_MENU_UNPIN                                                               8077
+#define IDS_CTX_MENU_HIDE                                                                8078
+#define IDS_CTX_MENU_SHOW_IN_SETTINGS                                                    8079
+#define IDS_CTX_MENU_PLACE_TOP                                                           8080
 
 #endif  // PULSE_STRING_IDS_H

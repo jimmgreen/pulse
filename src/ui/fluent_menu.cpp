@@ -238,6 +238,8 @@ bool DisplayEqualItem(const FluentMenuItem& a, const FluentMenuItem& b) {
         a.heading != b.heading || a.match_start != b.match_start ||
         a.match_length != b.match_length || a.accent_glyph != b.accent_glyph ||
         a.separator_after != b.separator_after || a.tooltip != b.tooltip ||
+        a.detail != b.detail || a.trailing_glyph != b.trailing_glyph ||
+        a.trailing_glyph_always != b.trailing_glyph_always || a.trailing_lit != b.trailing_lit ||
         (a.trailing_command != 0) != (b.trailing_command != 0) ||
         a.children.size() != b.children.size() ||
         a.quick_swatches.size() != b.quick_swatches.size())
@@ -284,7 +286,8 @@ bool FluentMenuModel::PatchInPlace(std::vector<FluentMenuItem> src, IDWriteFacto
     if (src.size() != items_.size()) return false;
     for (size_t i = 0; i < src.size(); ++i)
         if (src[i].separator_after != items_[i].separator_after ||
-            src[i].group_tint != items_[i].group_tint || src[i].heading != items_[i].heading || src[i].detail.empty() != items_[i].detail.empty()) return false;
+            src[i].group_tint != items_[i].group_tint || src[i].heading != items_[i].heading ||
+            (src[i].detail.empty() != items_[i].detail.empty() && !(src[i].detail_inline && items_[i].detail_inline))) return false;
     const int height = height_;
     items_ = std::move(src);
     locked_width_ = width_;
@@ -775,6 +778,30 @@ LRESULT CALLBACK FluentMenu::MenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
             }
         }
         return 0; // press visual is skipped; invoke happens on release
+    case WM_RBUTTONUP: {
+        // 右键一行: the owner's row popover (固定 / 隐藏 / 在设置中查看).
+        if (!self->row_menu_fn_ || !self->open_ || self->animating_out_) return 0;
+        POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+        int context = 0;
+        if (is_sub) {
+            const float y = static_cast<float>(pt.y) - static_cast<float>(self->ShadowMargin());
+            const int row = y >= 0 && y < self->sub_->viewport_px
+                ? self->sub_->model.HitTestRow(y + self->sub_->scroll_y) : -1;
+            if (const FluentMenuItem* it = self->sub_->model.At(row)) context = it->context_command;
+        } else {
+            const float y = static_cast<float>(pt.y) - static_cast<float>(self->ShadowMargin()) - self->FilterHeaderPx();
+            const int row = y >= 0 && y < self->BodyHeightPx() ? self->model_.HitTestRow(y + self->scroll_y_) : -1;
+            if (const FluentMenuItem* it = self->model_.At(row)) context = it->context_command;
+        }
+        if (context == 0) return 0;
+        ClientToScreen(hwnd, &pt);
+        const int command = self->row_menu_fn_(context, pt);
+        if (command != 0 && self->open_) {
+            self->result_ = command;
+            self->Dismiss();
+        }
+        return 0;
+    }
     case WM_CAPTURECHANGED:
         if (is_sub && reinterpret_cast<HWND>(lParam) != hwnd) self->sub_->bar_drag = false;
         if (!is_sub && self->bar_drag_ && reinterpret_cast<HWND>(lParam) != hwnd) self->BarRelease();
@@ -1366,7 +1393,17 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                 const auto ink = !it->enabled ? theme.text_disabled : hot ? theme.accent : theme.text_secondary;
                 const auto icon = D2D1::RectF(button.left + 4*scale_, top + 3*scale_, right - 4*scale_, top + 19*scale_);
                 DrawStoreIcon(dc, it->trailing_vector_icon, icon, ink, 1.35f*scale_);
-            } else if (it->trailing_command && i == hover_row && it->enabled) {
+            } else if (it->trailing_command && !it->trailing_glyph.empty() &&
+                       ((i == hover_row && it->enabled) || it->trailing_glyph_always || it->trailing_lit)) {
+                const float right = static_cast<float>(ShadowMargin() + cw) - 6.0f * scale_;
+                const float top = y + (model.RowHeightPx(i) - 22.0f * scale_) * .5f;
+                const auto button = D2D1::RectF(right - 26.0f * scale_, top, right, top + 22.0f * scale_);
+                const bool hot = i == hover_row && it->enabled;
+                if (hot) painter_.FillRoundedRect(button, 5.0f * scale_, theme.fill_hover);
+                const auto ink = !it->enabled ? theme.text_disabled : it->trailing_lit ? theme.accent : theme.text_secondary;
+                painter_.DrawGlyph(it->trailing_glyph, D2D1::RectF(button.left + 3.0f * scale_, top + 1.0f * scale_,
+                    right - 3.0f * scale_, top + 21.0f * scale_), ink);
+            } else if (it->trailing_command && it->trailing_glyph.empty() && i == hover_row && it->enabled) {
                 const float right = static_cast<float>(ShadowMargin() + cw) - 8.0f * scale_;
                 const float glyph_top = y + (model.RowHeightPx(i) - 20.0f * scale_) * 0.5f;
                 painter_.DrawGlyph(L"\xE711", D2D1::RectF(right - 20.0f * scale_,
@@ -1789,7 +1826,7 @@ void FluentMenu::OpenSubmenu(int row, size_t depth) {
     const FluentMenuItem* it = parent_model.At(row);
     if (!it || !it->enabled || it->children.empty() || !compositor_) return;
     sub_ = SubmenuAt(depth);
-    if (row == sub_->parent_row) return; // already showing this row's children
+    if (row == sub_->parent_row && !refreshing_sub_) return; // already showing this row's children
     if (!EnsureSubWindow()) return;
     ResetMaterialRefresh();
     CloseSubmenusFrom(depth + 1);
@@ -1900,10 +1937,14 @@ void FluentMenu::OnSubMouse(POINT client_pt, bool button_up) {
     }
     const size_t depth = SubmenuDepth();
     const bool header = it && !it->children.empty();
+    // The pointer reached a flyout: the switch it was aiming past is off.
+    sub_close_pending_ = false;
+    if (depth == 0) sub_pending_row_ = -1;
     if (button_up) {
         if (header) { OpenSubmenu(row, depth + 1); return; }
         const int command = InvokeAt(sub_->model, row, static_cast<float>(client_pt.x));
         if (command != 0) {
+            if (KeepOpen(command)) return;
             result_ = command;
             Dismiss();
         }
@@ -1941,6 +1982,7 @@ void FluentMenu::OnMouse(POINT client_pt, bool button_up) {
         if (row >= 0) {
             int cmd = InvokeAt(row, static_cast<float>(client_pt.x));
             if (cmd != 0) {
+                if (KeepOpen(cmd)) return;
                 result_ = cmd;
                 Dismiss();
             }
@@ -1949,19 +1991,81 @@ void FluentMenu::OnMouse(POINT client_pt, bool button_up) {
     }
     UpdateHover(row, HitTestSwatch(row, static_cast<float>(client_pt.x)));
     UpdateTooltip(row);
-    // Flyout scheduling: dwell on a header opens it; moving to another row
-    // closes it. Leaving the window (towards the flyout) keeps it open.
+    // Flyout scheduling: a header opens after its delay (「更多」 at once,
+    // others 90 ms); another row closes the open flyout after 160 ms. While
+    // the pointer travels inside the triangle towards the open flyout, both
+    // wait 300 ms, so cutting across a neighbour row does not switch.
+    // Leaving the window (towards the flyout) keeps it open.
+    POINT screen = client_pt;
+    ClientToScreen(hwnd_, &screen);
+    const bool aiming = sub_->parent_row >= 0 && AimingAtFlyout(screen);
+    last_pointer_ = screen;
+    has_last_pointer_ = true;
+    const auto now = std::chrono::steady_clock::now();
     if (flyout_header) {
-        if (row != sub_->parent_row && sub_pending_row_ != row) {
+        if (row == sub_->parent_row) {
+            sub_pending_row_ = -1;
+            sub_close_pending_ = false;
+        } else if (sub_pending_row_ != row) {
             sub_pending_row_ = row;
-            sub_pending_since_ = std::chrono::steady_clock::now();
+            sub_pending_since_ = now;
+            sub_pending_delay_ms_ = aiming ? 300.0 : it->instant_flyout ? 0.0 : 90.0;
+        } else if (aiming) {
+            sub_pending_delay_ms_ = 300.0;
         }
     } else if (row >= 0) {
         sub_pending_row_ = -1;
-        if (sub_->parent_row >= 0) CloseSubmenu();
+        if (sub_->parent_row >= 0) {
+            if (!sub_close_pending_) {
+                sub_close_pending_ = true;
+                sub_close_since_ = now;
+            }
+            sub_close_delay_ms_ = aiming ? 300.0 : 160.0;
+        }
     } else {
         sub_pending_row_ = -1;
     }
+}
+
+// The pointer moves from its previous point into the triangle spanned by that
+// point and the open flyout's near edge (6 px beyond its top and bottom).
+bool FluentMenu::AimingAtFlyout(POINT p) const {
+    if (!has_last_pointer_ || first_sub_.parent_row < 0 || !first_sub_.hwnd) return false;
+    RECT r{};
+    if (!GetWindowRect(first_sub_.hwnd, &r)) return false;
+    const int margin = ShadowMargin();
+    r.left += margin; r.right -= margin; r.top += margin; r.bottom -= margin;
+    const POINT a = last_pointer_;
+    const LONG edge = a.x <= r.left ? r.left : a.x >= r.right ? r.right : -1;
+    if (edge < 0) return false;
+    const POINT b{ edge, r.top - 6 };
+    const POINT c{ edge, r.bottom + 6 };
+    auto cross = [](POINT o, POINT u, POINT v) {
+        return static_cast<double>(u.x - o.x) * (v.y - o.y) - static_cast<double>(u.y - o.y) * (v.x - o.x);
+    };
+    const double d1 = cross(a, b, p), d2 = cross(b, c, p), d3 = cross(c, a, p);
+    const bool neg = d1 < 0 || d2 < 0 || d3 < 0;
+    const bool pos = d1 > 0 || d2 > 0 || d3 > 0;
+    return !(neg && pos) && (p.x != a.x || p.y != a.y);
+}
+
+void FluentMenu::RefreshFirstSubmenu() {
+    const int row = first_sub_.parent_row;
+    const FluentMenuItem* it = model_.At(row);
+    if (row < 0 || !it || it->children.empty()) return;
+    const int hover = first_sub_.hover;
+    const float scroll = first_sub_.scroll_y;
+    sub_ = &first_sub_;
+    refreshing_sub_ = true;
+    OpenSubmenu(row, 0);
+    refreshing_sub_ = false;
+    sub_ = &first_sub_;
+    const int w = first_sub_.model.WidthPx() + ShadowMargin() * 2;
+    const int h = static_cast<int>(first_sub_.viewport_px) + ShadowMargin() * 2;
+    SetWindowPos(first_sub_.hwnd, nullptr, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    first_sub_.hover = hover < first_sub_.model.Count() ? hover : -1;
+    if (scroll > 0.0f) ScrollSubTo(scroll, true);
+    if (RenderSub()) PresentSub(255);
 }
 
 void FluentMenu::UpdateTooltip(int row) {
@@ -2682,7 +2786,7 @@ int FluentMenu::RunModalLoop() {
                 else if (sub_glide) PresentSub(255);
                 if (sub_glide) animating = true;
                 if (sub_->pending_row >= 0 && std::chrono::duration<double, std::milli>(
-                        std::chrono::steady_clock::now() - sub_->pending_since).count() >= 120.0) {
+                        std::chrono::steady_clock::now() - sub_->pending_since).count() >= 90.0) {
                     const int row = sub_->pending_row;
                     sub_->pending_row = -1;
                     if (row == sub_->hover) OpenSubmenu(row, depth + 1);
@@ -2695,10 +2799,25 @@ int FluentMenu::RunModalLoop() {
         if (open_ && !animating_out_ && sub_pending_row_ >= 0) {
             const double dwell = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - sub_pending_since_).count();
-            if (dwell >= 120.0) {
+            if (dwell >= sub_pending_delay_ms_) {
                 const int r = sub_pending_row_;
                 sub_pending_row_ = -1;
-                if (r == hover_row_) OpenSubmenu(r);
+                if (r == hover_row_) {
+                    sub_close_pending_ = false;
+                    sub_ = &first_sub_;
+                    OpenSubmenu(r);
+                }
+            }
+        }
+        if (open_ && !animating_out_ && sub_close_pending_) {
+            const double waited = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - sub_close_since_).count();
+            if (waited >= sub_close_delay_ms_) {
+                sub_close_pending_ = false;
+                if (first_sub_.parent_row >= 0 && hover_row_ != first_sub_.parent_row) {
+                    sub_ = &first_sub_;
+                    CloseSubmenu();
+                }
             }
         }
         if (open_ && !animating_out_ && Scrollable() && TickBar()) animating = true;
@@ -2863,6 +2982,10 @@ int FluentMenu::RunModalLoop() {
     HideSubWindow();
     HideRootWindow();
     HideFilterEdit();
+    keep_open_fn_ = nullptr;
+    row_menu_fn_ = nullptr;
+    sub_close_pending_ = false;
+    has_last_pointer_ = false;
     return result_;
 }
 
@@ -3118,11 +3241,20 @@ bool FluentMenu::ReplaceItems(std::vector<FluentMenuItem> items) {
     // A flyout owns a copy of its parent row's children (and the controller
     // keeps the display snapshot their IDs come from): while one is visible,
     // that row must stay exactly as shown.
+    bool refresh_sub = false;
     if (first_sub_.parent_row >= 0) {
         const FluentMenuItem* parent = model_.At(first_sub_.parent_row);
-        if (!parent || first_sub_.parent_row >= static_cast<int>(items.size()) ||
-            !SameFlyoutRow(*parent, items[static_cast<size_t>(first_sub_.parent_row)]))
-            return false;
+        if (!parent || first_sub_.parent_row >= static_cast<int>(items.size())) return false;
+        const FluentMenuItem& next = items[static_cast<size_t>(first_sub_.parent_row)];
+        if (!SameFlyoutRow(*parent, next)) {
+            // 「更多」 re-lays its open flyout (its 📌 toggles, late rows),
+            // unless a deeper flyout of it is open.
+            const bool deeper_open = !deeper_subs_.empty() && deeper_subs_.front()->parent_row >= 0;
+            if (!parent->instant_flyout || !next.instant_flyout || parent->text != next.text ||
+                next.children.empty() || deeper_open)
+                return false;
+            refresh_sub = true;
+        }
     }
     if (model_.PatchCommands(items)) {
         // Commands alone change nothing visible; icons that came with the
@@ -3165,6 +3297,7 @@ bool FluentMenu::ReplaceItems(std::vector<FluentMenuItem> items) {
     UpdateTooltip(-1);
     // The modal loop presents every frame (and owns the open fade).
     Render();
+    if (refresh_sub) RefreshFirstSubmenu();
     return true;
 }
 

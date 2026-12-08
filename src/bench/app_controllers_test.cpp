@@ -1368,6 +1368,7 @@ bool TestOpenWithFlyoutReplacesStatic() {
     bool ok = true;
     ContextMenuController controller;
     ContextMenuPrefs prefs;
+    prefs.menu_layout = pulse::app::MenuLayout::Full;  // these checks read the unfolded rows
     prefs.persist = false;
     prefs.ResetToDefaults();
     ContextMenuController::ShellOperations operations;
@@ -2391,6 +2392,7 @@ int wmain(int argc, wchar_t** argv) {
     pulse::app::ContextMenuPrefs context;
     prefs.persist = false;
     context.persist = false;
+    context.menu_layout = pulse::app::MenuLayout::Full;  // these checks read the unfolded rows
     SettingsController settings;
     settings.SelectPage(2);
     settings.ScrollBy(-120.0f, 1.0f, 100.0f);
@@ -2992,6 +2994,7 @@ int wmain(int argc, wchar_t** argv) {
             [](uint32_t) {}, [](uint32_t, uint32_t, std::wstring, std::wstring) {}, {}, {},
         });
         pulse::app::ContextMenuPrefs cache_prefs;
+        cache_prefs.menu_layout = pulse::app::MenuLayout::Full;
 
         // First right-click: complete answer, so this is what must be cached.
         cache_menu.CompleteStaticVerbs(L".zip", {}, cache_menu.cache_generation());

@@ -2,6 +2,7 @@
 #include "../common/windows_compat.h"
 #include "../common/localization.h"
 #include "settings_controller.h"
+#include "context_menu_fold.h"
 #include "blank_pane_click.h"
 #include "default_file_manager.h"
 #include "shell_integration_registry.h"
@@ -1513,11 +1514,9 @@ void SettingsController::ToggleUi(int index) {
         global_search_error_.clear();
         Apply(SettingsEffect::GlobalSearch);
     } else if (index >= 60 && index < 63) {
-        // Pulse menu presets (精简 / 标准 / 完整).
-        const auto row_bits = BuiltinMenuBit(BuiltinMenuItem::RowStar) |
-            BuiltinMenuBit(BuiltinMenuItem::RowNewTab) | BuiltinMenuBit(BuiltinMenuItem::RowMore);
-        context_->builtin_hidden = (context_->builtin_hidden & row_bits) |
-            BuiltinMenuPresetHidden(static_cast<BuiltinMenuPreset>(index - 60));
+        // Folded-menu presets (精简 / 标准 / 完整): which rows stay on the
+        // first level, the rest go to 「更多」. Rows the user hid stay hidden.
+        context_->ApplyMenuLayout(static_cast<MenuLayout>(index - 60));
         context_->Save();
         Apply(SettingsEffect::ListStyle);
     } else if (index >= 64 && index < 67) {
@@ -1526,6 +1525,8 @@ void SettingsController::ToggleUi(int index) {
         // The card's 恢复默认 resets Pulse's own rows only: shown and order.
         context_->builtin_hidden = 0;
         context_->ResetBuiltinOrder();
+        context_->menu_layout = MenuLayout::Compact;
+        std::erase_if(context_->row_place, [](const auto& kv) { return kv.first.rfind(L"b:", 0) == 0; });
         context_->Save();
         Apply(SettingsEffect::ListStyle);
     } else if (index == 68) {
@@ -1551,6 +1552,26 @@ void SettingsController::ToggleUi(int index) {
             const size_t builtin = item - legacy_count;
             if (builtin >= static_cast<size_t>(kBuiltinMenuItemCount)) return;
             const auto which = static_cast<BuiltinMenuItem>(builtin);
+            const bool row_button = which == BuiltinMenuItem::RowNewTab || which == BuiltinMenuItem::RowStar ||
+                                    which == BuiltinMenuItem::RowMore;
+            const bool tail = which == BuiltinMenuItem::Properties || which == BuiltinMenuItem::FolderProperties ||
+                              which == BuiltinMenuItem::Undo;
+            if (!row_button && !tail) {
+                // Folded menu: 第一层 → 更多 → 隐藏 → 第一层.
+                const std::wstring key = L"b:" + std::wstring(BuiltinMenuKey(which));
+                const bool default_top = FoldDefaultTop(key, FoldGroup::Pulse, false, context_->menu_layout);
+                if (!context_->BuiltinVisible(which)) {
+                    context_->SetBuiltinVisible(which, true);
+                    context_->SetRowPlacement(key, default_top ? MenuPlacement::Default : MenuPlacement::Top);
+                } else if (FoldEffectivePlacement(*context_, key, FoldGroup::Pulse, false) == MenuPlacement::Top) {
+                    context_->SetRowPlacement(key, default_top ? MenuPlacement::More : MenuPlacement::Default);
+                } else {
+                    context_->SetBuiltinVisible(which, false);
+                    context_->SetRowPlacement(key, MenuPlacement::Default);
+                }
+                context_->Save();
+                return;
+            }
             context_->SetBuiltinVisible(which, !context_->BuiltinVisible(which));
             context_->Save();
             if (which == BuiltinMenuItem::RowNewTab || which == BuiltinMenuItem::RowStar ||

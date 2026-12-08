@@ -1097,7 +1097,7 @@ add_dependencies(pulse_start_pin_menu_test pulse_shell)
 add_executable(pulse_ctx_parity_probe src/bench/ctx_parity_probe.cpp
     src/shell_host/isolated_start_pin.cpp
     src/shell_host/ctx_handlers.cpp src/shell_host/packaged_ctx_handlers.cpp src/app/shell_verbs.cpp src/common/menu_icon.cpp
-    src/app/context_menu_controller.cpp src/app/ctx_layout_cache.cpp src/app/context_menu_prefs.cpp
+    src/app/context_menu_controller.cpp src/app/context_menu_fold.cpp src/app/menu_usage.cpp src/app/ctx_layout_cache.cpp src/app/context_menu_prefs.cpp
     src/app/builtin_menu_items.cpp src/bench/localization_test.rc)
 # The localized string table: registry verbs without a label (print, runas,
 # 打开方式) take Pulse's text, as in the app.
@@ -1247,7 +1247,7 @@ add_executable(pulse_app_controllers_test
     src/app/pack_installer.cpp
     src/app/update_installer.cpp
     src/app/update_transport.cpp
-    src/app/context_menu_controller.cpp
+    src/app/context_menu_controller.cpp src/app/context_menu_fold.cpp src/app/menu_usage.cpp
     src/app/ctx_layout_cache.cpp
     src/app/session_tab_model.cpp
     src/app/tab_group_model.cpp
@@ -2188,7 +2188,7 @@ add_executable(pulse_context_menu_identity_test src/bench/context_menu_identity_
 target_link_libraries(pulse_context_menu_identity_test PRIVATE pulse_localization shell32 advapi32)
 
 add_executable(pulse_ctx_menu_controller_test src/bench/ctx_menu_controller_test.cpp
-    src/app/context_menu_controller.cpp src/app/ctx_layout_cache.cpp
+    src/app/context_menu_controller.cpp src/app/context_menu_fold.cpp src/app/menu_usage.cpp src/app/ctx_layout_cache.cpp
     src/app/context_menu_prefs.cpp src/app/builtin_menu_items.cpp)
 target_link_libraries(pulse_ctx_menu_controller_test PRIVATE pulse_localization shell32 shlwapi advapi32 ole32)
 

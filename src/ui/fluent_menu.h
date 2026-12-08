@@ -100,6 +100,15 @@ struct FluentMenuItem {
     bool group_tint = false, group_start = false, group_end = false;
     bool primary = false;
     StoreIcon trailing_vector_icon = StoreIcon::None; // always visible trailing action
+    // Context menu 📌: a Segoe glyph drawn for trailing_command instead of the
+    // hover ×; shown without hover when trailing_glyph_always, accent when lit.
+    std::wstring trailing_glyph;
+    bool trailing_glyph_always = false;
+    bool trailing_lit = false;
+    // Hover opens this row's flyout without the dwell (「更多」).
+    bool instant_flyout = false;
+    // Right-click on the row hands this id to the row-menu handler (0: none).
+    int context_command = 0;
 
 };
 
@@ -247,6 +256,14 @@ public:
     // screen. Never shrinks an open menu. False, changing nothing, for another
     // shape or when a visible flyout's rows would change.
     bool ReplaceItems(std::vector<FluentMenuItem> items);
+    // A clicked command the handler accepts runs with the menu kept open (the
+    // context menu's 📌); the handler may call ReplaceItems. One popup only.
+    using KeepOpenFn = std::function<bool(int command)>;
+    void SetKeepOpenHandler(KeepOpenFn fn) { keep_open_fn_ = std::move(fn); }
+    // Right-click on a row with context_command: returns a command that ends
+    // the menu, 0 keeps it open. One popup only.
+    using RowMenuFn = std::function<int(int context_command, POINT screen_pt)>;
+    void SetRowMenuHandler(RowMenuFn fn) { row_menu_fn_ = std::move(fn); }
     void SetFilterPlaceholder(std::wstring text) { filter_placeholder_ = std::move(text); }
     const std::wstring& LastFilterQuery() const { return filter_query_; }
     // True when the last TrackPopup closed because Enter was pressed with no
@@ -517,6 +534,21 @@ private:
     Surface tip_surf_;
     int sub_pending_row_ = -1;
     std::chrono::steady_clock::time_point sub_pending_since_;
+    // Hover timing: the pending flyout opens after sub_pending_delay_ms_
+    // (「更多」 0, flyouts 90, 300 while aiming); a plain row closes the open
+    // flyout after sub_close_delay_ms_ (160, 300 while aiming).
+    double sub_pending_delay_ms_ = 90.0;
+    bool sub_close_pending_ = false;
+    double sub_close_delay_ms_ = 160.0;
+    std::chrono::steady_clock::time_point sub_close_since_;
+    POINT last_pointer_{};          // screen px of the previous main-card move
+    bool has_last_pointer_ = false;
+    bool AimingAtFlyout(POINT screen_pt) const;
+    bool refreshing_sub_ = false;   // OpenSubmenu re-lays the open flyout in place
+    void RefreshFirstSubmenu();
+    KeepOpenFn keep_open_fn_;
+    RowMenuFn row_menu_fn_;
+    bool KeepOpen(int command) { return keep_open_fn_ && keep_open_fn_(command); }
     size_t SubmenuDepth() const;
     SubmenuState* SubmenuAt(size_t depth);
     void CloseSubmenusFrom(size_t depth);

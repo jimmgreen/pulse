@@ -1,5 +1,6 @@
 #include "context_menu_controller.h"
 #include "ctx_session_lease.h"
+#include "menu_usage.h"
 #include "../common/context_diagnostics.h"
 #include "../common/localization.h"
 
@@ -557,13 +558,35 @@ std::vector<ui::FluentMenuItem> ContextMenuController::BuildDisplay(
     // Compose already discovers identities. A default display needs only the
     // legacy filtering/grouping; do not allocate the same node keys twice.
     // Read choices on every build so a new hide/order takes effect immediately.
-    AppendShellSection(display, ApplyExplorerPrefsImpl(prefs, entries, HasNodeChoices(prefs)));
-    ui::FluentMenuItem manage;
-    manage.command = CmdSettingsContextMenu;
-    manage.text = pulse::l10n::Get(pulse::l10n::StringId::ManageContext);
-    manage.glyph = L"\xE713";
-    if (!display.empty()) display.back().separator_after = true;
-    display.push_back(std::move(manage));
+    const size_t shell_begin = display.size();
+    const auto shell_entries = ApplyExplorerPrefsImpl(prefs, entries, HasNodeChoices(prefs));
+    AppendShellSection(display, shell_entries);
+    std::vector<FoldShellInfo> shell;
+    shell.reserve(shell_entries.size());
+    for (const auto& entry : shell_entries) {
+        FoldShellInfo info;
+        info.text = entry.text;
+        info.node_key = entry.node_key;
+        info.group = ShellRowGroup(entry.verb, entry.clsid, entry.source_identity);
+        const std::wstring verb = ipc::ToLowerVerb(entry.verb);
+        info.open_with = verb == L"openas" ||
+            _wcsicmp(entry.clsid.c_str(), L"{09799AFB-AD67-11d1-ABCD-00C04FC30936}") == 0 ||
+            entry.text.rfind(L"\x6253\x5F00\x65B9\x5F0F", 0) == 0 ||   // 打开方式
+            entry.text.rfind(L"\x6253\x958B\x65B9\x5F0F", 0) == 0 ||   // 打開方式
+            _wcsnicmp(entry.text.c_str(), L"Open with", 9) == 0;
+        shell.push_back(std::move(info));
+    }
+    // Folded menu: the shape follows the placements frozen at the open; the
+    // live prefs only change row states. The manage row lands in 「更多」, or
+    // last when nothing folds.
+    FoldContext fold;
+    fold.layout = fold_layout_valid_ ? &fold_layout_ : &prefs;
+    fold.live = &prefs;
+    fold.surface = background_ ? BuiltinMenuSurface::Background : BuiltinMenuSurface::Item;
+    fold.recent = fold_recent_;
+    fold.uses = [](const std::wstring& key) { return MenuUsage::Instance().Count(key); };
+    fold.pending = !AnswersComplete() || deferred_base_items_pending_;
+    display = FoldContextMenu(std::move(display), shell_begin, shell, fold, fold_);
     for (const auto& row : display) {
         diagnostic.Row(row.enabled ? L"candidate-enabled" : L"candidate-disabled", row.text);
         for (const auto& child : row.children) diagnostic.Row(child.enabled ? L"candidate-child-enabled" : L"candidate-child-disabled", child.text);
@@ -591,6 +614,12 @@ bool ContextMenuController::MayGrowAfterOpen() const {
 std::vector<ui::FluentMenuItem> ContextMenuController::BuildOpenDisplay(
     ContextMenuPrefs& prefs, const std::vector<ui::FluentMenuItem>& base_items,
     bool& prefs_changed) {
+    fold_layout_ = ContextMenuPrefs{};
+    fold_layout_.persist = false;
+    fold_layout_.menu_layout = prefs.menu_layout;
+    fold_layout_.row_place = prefs.row_place;
+    fold_layout_valid_ = true;
+    fold_recent_ = MenuUsage::Instance().Recent(8, MenuUsage::Today());
     auto display = BuildDisplay(prefs, base_items, prefs_changed);
     reconcile_stats_ = {};
     pending_stats_ = {};
@@ -1322,6 +1351,62 @@ void ContextMenuController::OpenMenu(std::vector<ui::FluentMenuItem> base_items)
     menu_static_verbs_ = static_verbs_;
     display_snapshot_valid_ = true;
     menu_open_ = true;
+    fold_ = {};
+    fold_layout_valid_ = false;
+}
+
+bool ContextMenuController::PinState(const ContextMenuPrefs& prefs, int command, std::wstring& text,
+                                     bool& now_top) const {
+    if (!IsCtxPinCommand(command)) return false;
+    const size_t slot = static_cast<size_t>(command - kCtxPinCommandBase);
+    if (slot >= fold_.pin_keys.size()) return false;
+    text = fold_.pin_texts[slot];
+    now_top = FoldEffectivePlacement(prefs, fold_.pin_keys[slot], fold_.pin_groups[slot],
+                                     fold_.pin_open_with[slot] != 0) == MenuPlacement::Top;
+    return true;
+}
+
+bool ContextMenuController::TogglePin(ContextMenuPrefs& prefs, int command, std::wstring& text, bool& now_top) {
+    bool was_top = false;
+    if (!PinState(prefs, command, text, was_top)) return false;
+    const size_t slot = static_cast<size_t>(command - kCtxPinCommandBase);
+    const std::wstring& key = fold_.pin_keys[slot];
+    fold_.hidden_now.erase(key);
+    const bool default_top = FoldDefaultTop(key, fold_.pin_groups[slot], fold_.pin_open_with[slot] != 0,
+                                            prefs.menu_layout);
+    now_top = !was_top;
+    // A choice equal to the preset's is no choice: the preset keeps owning it.
+    prefs.SetRowPlacement(key, now_top == default_top ? MenuPlacement::Default
+                                                      : now_top ? MenuPlacement::Top : MenuPlacement::More);
+    return true;
+}
+
+bool ContextMenuController::HidePinRow(ContextMenuPrefs& prefs, int command, std::wstring& text) {
+    bool top = false;
+    if (!PinState(prefs, command, text, top)) return false;
+    const size_t slot = static_cast<size_t>(command - kCtxPinCommandBase);
+    const std::wstring& key = fold_.pin_keys[slot];
+    BuiltinMenuItem builtin = BuiltinMenuItem::Count;
+    if (key.rfind(L"b:", 0) == 0) {
+        for (int i = 0; i < kBuiltinMenuItemCount; ++i)
+            if (BuiltinMenuKey(static_cast<BuiltinMenuItem>(i)) == std::wstring_view(key).substr(2))
+                builtin = static_cast<BuiltinMenuItem>(i);
+    }
+    if (builtin != BuiltinMenuItem::Count) prefs.SetBuiltinVisible(builtin, false);
+    else prefs.SetRowPlacement(key, MenuPlacement::Hidden);
+    fold_.hidden_now.insert(key);
+    return true;
+}
+
+std::wstring ContextMenuController::UsageKeyForCommand(int command) const {
+    if (command == 0 || IsCtxPinCommand(command)) return {};
+    const auto it = fold_.command_keys.find(command);
+    return it == fold_.command_keys.end() ? std::wstring{} : it->second;
+}
+
+void ContextMenuController::RecordUsage(int command) const {
+    const std::wstring key = UsageKeyForCommand(command);
+    if (!key.empty()) MenuUsage::Instance().Record(key);
 }
 
 void ContextMenuController::DeferBaseItems(std::function<std::vector<ui::FluentMenuItem>()> resolve) {

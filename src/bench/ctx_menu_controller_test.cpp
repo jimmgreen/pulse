@@ -125,6 +125,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && std::wstring_view(argv[1]) == L"--cold-native-menu") {
         using namespace pulse;
         app::ContextMenuPrefs prefs;
+        prefs.menu_layout = pulse::app::MenuLayout::Full;  // these checks read the unfolded rows
         app::ContextMenuController controller;
         int resolves = 0;
         bool changed = false;
@@ -170,6 +171,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && std::wstring_view(argv[1]) == L"--shell-actions") return ShellActionRoutingTests();
     using namespace pulse;
     app::ContextMenuPrefs prefs;
+    prefs.menu_layout = pulse::app::MenuLayout::Full;  // these checks read the unfolded rows
     prefs.persist = false;
 
     auto start = [&](app::ContextMenuController& controller) {
@@ -1092,6 +1094,7 @@ int wmain(int argc, wchar_t** argv) {
         // Static verb multi-select: DelegateExecute (top + child), DropTarget, MultiSelectModel=Single.
         using namespace pulse;
         app::ContextMenuPrefs ms_prefs;
+        ms_prefs.menu_layout = pulse::app::MenuLayout::Full;  // these checks read the unfolded rows
         ms_prefs.persist = false;
         int shell_verb_calls = 0;
         std::vector<std::wstring> sent_paths;

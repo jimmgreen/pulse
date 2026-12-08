@@ -1,5 +1,6 @@
 // context_menu.cpp — See context_menu.h.
 #include "context_menu.h"
+#include "context_menu_fold.h"
 #include "folder_alias.h"
 #include "app_model.h"
 #include "../common/localization.h"
@@ -204,6 +205,14 @@ BuiltinMenuItem BuiltinItemForRow(const ui::FluentMenuItem& item) {
     if (item.glyph == kGlyphGroupMenu) return BuiltinMenuItem::Group;
     return BuiltinMenuItem::Count;
 }
+} // namespace
+
+BuiltinMenuItem BuiltinItemForMenuRow(const ui::FluentMenuItem& item) {
+    return BuiltinItemForRow(item);
+}
+
+namespace {
+const bool kFoldClassifierSet = (g_fold_builtin_of = &BuiltinItemForMenuRow, true);
 } // namespace
 
 namespace {
