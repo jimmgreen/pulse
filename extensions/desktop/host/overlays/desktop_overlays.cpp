@@ -1498,9 +1498,38 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
                     } else {
                         menu_rows_.push_back(mk_row("dock-restore-app", L'\xE922', L"展开并还原窗口"));
                     }
-                    MenuRow cls = mk_row("dock-close-app", L'\xE711', L"关闭窗口", {}, true);
+                    std::wstring close_label = L"关闭窗口";
+                    if (menu_spec_.dock_item_window_count > 1) {
+                        wchar_t text[96]{};
+                        swprintf_s(text, l10n::Get(l10n::StringId::DockCloseAllWindows).c_str(), menu_spec_.dock_item_window_count);
+                        close_label = text;
+                    }
+                    MenuRow cls = mk_row("dock-close-app", L'\xE711', close_label, {}, !menu_spec_.dock_item_can_force_quit);
                     cls.is_danger = true;
                     menu_rows_.push_back(std::move(cls));
+                    // 强制退出 asks first: its submenu says what is lost and what else ends, and only its own row acts.
+                    if (menu_spec_.dock_item_can_force_quit) {
+                        const std::wstring force_label(l10n::Get(l10n::StringId::DockForceQuit));
+                        MenuRow force = mk_row("sub:dock-force-quit", L'\xE7BA', force_label, {}, true);
+                        force.is_danger = true;
+                        MenuRow warn = mk_row("dock-force-note", 0, std::wstring(l10n::Get(l10n::StringId::DockForceQuitWarn)));
+                        warn.enabled = false;
+                        warn.is_header = true;
+                        force.submenu_rows.push_back(std::move(warn));
+                        if (menu_spec_.dock_item_force_helpers > 0) {
+                            wchar_t text[96]{};
+                            swprintf_s(text, l10n::Get(l10n::StringId::DockForceQuitHelpers).c_str(), menu_spec_.dock_item_force_helpers);
+                            MenuRow helpers = mk_row("dock-force-note", 0, text);
+                            helpers.enabled = false;
+                            helpers.is_header = true;
+                            force.submenu_rows.push_back(std::move(helpers));
+                        }
+                        force.submenu_rows.back().separator_after = true;
+                        MenuRow go = mk_row("dock-force-quit", L'\xE7BA', force_label);
+                        go.is_danger = true;
+                        force.submenu_rows.push_back(std::move(go));
+                        menu_rows_.push_back(std::move(force));
+                    }
                 }
             } else if (dk == render::DockBarItemKind::Trash) {
                 menu_rows_.push_back(mk_row("dock-open", L'\xE74D', L"打开回收站"));

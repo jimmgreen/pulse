@@ -6975,4 +6975,10 @@ BEGIN
     IDS_NOTICE_ACCESS_TITLE "顯示通知內容"
     IDS_NOTICE_ACCESS_HINT "在 設定 › 隱私權與安全性 › 通知 中允許存取通知"
     IDS_NOTICE_MESSAGES "%d 則新訊息"
+    IDS_DOCK_CLOSE_ALL_WINDOWS "關閉所有視窗（%d）"
+    IDS_DOCK_FORCE_QUIT "強制結束"
+    IDS_DOCK_FORCE_QUIT_WARN "未儲存的內容會遺失"
+    IDS_DOCK_FORCE_QUIT_HELPERS "還會結束 %d 個背景處理程序"
+    IDS_DOCK_FORCE_QUIT_DONE "已強制結束 %s"
+    IDS_DOCK_FORCE_QUIT_FAILED "%s 有處理程序未能結束（可能以系統管理員身分執行）"
 END

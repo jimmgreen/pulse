@@ -6977,6 +6977,12 @@ BEGIN
     IDS_NOTICE_ACCESS_TITLE "显示通知内容"
     IDS_NOTICE_ACCESS_HINT "在 设置 › 隐私和安全性 › 通知 中允许访问通知"
     IDS_NOTICE_MESSAGES "%d 条新消息"
+    IDS_DOCK_CLOSE_ALL_WINDOWS "关闭所有窗口（%d）"
+    IDS_DOCK_FORCE_QUIT "强制退出"
+    IDS_DOCK_FORCE_QUIT_WARN "未保存的内容会丢失"
+    IDS_DOCK_FORCE_QUIT_HELPERS "还会结束 %d 个后台进程"
+    IDS_DOCK_FORCE_QUIT_DONE "已强制退出 %s"
+    IDS_DOCK_FORCE_QUIT_FAILED "%s 有进程没能结束（可能以管理员身份运行）"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13953,6 +13959,12 @@ BEGIN
     IDS_NOTICE_ACCESS_TITLE "Show what notifications say"
     IDS_NOTICE_ACCESS_HINT "Allow notification access in Settings › Privacy & security › Notifications"
     IDS_NOTICE_MESSAGES "%d new messages"
+    IDS_DOCK_CLOSE_ALL_WINDOWS "Close All Windows (%d)"
+    IDS_DOCK_FORCE_QUIT "Force Quit"
+    IDS_DOCK_FORCE_QUIT_WARN "Unsaved changes will be lost"
+    IDS_DOCK_FORCE_QUIT_HELPERS "Also ends %d background processes"
+    IDS_DOCK_FORCE_QUIT_DONE "Force quit %s"
+    IDS_DOCK_FORCE_QUIT_FAILED "Some of %s could not be ended (it may be running as administrator)"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

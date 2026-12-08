@@ -6987,6 +6987,12 @@ enum class StringId : UINT {
     NoticeAccessTitle = IDS_NOTICE_ACCESS_TITLE,
     NoticeAccessHint = IDS_NOTICE_ACCESS_HINT,
     NoticeMessages = IDS_NOTICE_MESSAGES,
+    DockCloseAllWindows = IDS_DOCK_CLOSE_ALL_WINDOWS,
+    DockForceQuit = IDS_DOCK_FORCE_QUIT,
+    DockForceQuitWarn = IDS_DOCK_FORCE_QUIT_WARN,
+    DockForceQuitHelpers = IDS_DOCK_FORCE_QUIT_HELPERS,
+    DockForceQuitDone = IDS_DOCK_FORCE_QUIT_DONE,
+    DockForceQuitFailed = IDS_DOCK_FORCE_QUIT_FAILED,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

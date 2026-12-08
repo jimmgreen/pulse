@@ -7004,3 +7004,9 @@ DockJumpTasks	IDS_DOCK_JUMP_TASKS	8438	任务	Tasks	工作
 NoticeAccessTitle	IDS_NOTICE_ACCESS_TITLE	8439	显示通知内容	Show what notifications say	顯示通知內容
 NoticeAccessHint	IDS_NOTICE_ACCESS_HINT	8440	在 设置 › 隐私和安全性 › 通知 中允许访问通知	Allow notification access in Settings › Privacy & security › Notifications	在 設定 › 隱私權與安全性 › 通知 中允許存取通知
 NoticeMessages	IDS_NOTICE_MESSAGES	8441	%d 条新消息	%d new messages	%d 則新訊息
+DockCloseAllWindows	IDS_DOCK_CLOSE_ALL_WINDOWS	8442	关闭所有窗口（%d）	Close All Windows (%d)	關閉所有視窗（%d）
+DockForceQuit	IDS_DOCK_FORCE_QUIT	8443	强制退出	Force Quit	強制結束
+DockForceQuitWarn	IDS_DOCK_FORCE_QUIT_WARN	8444	未保存的内容会丢失	Unsaved changes will be lost	未儲存的內容會遺失
+DockForceQuitHelpers	IDS_DOCK_FORCE_QUIT_HELPERS	8445	还会结束 %d 个后台进程	Also ends %d background processes	還會結束 %d 個背景處理程序
+DockForceQuitDone	IDS_DOCK_FORCE_QUIT_DONE	8446	已强制退出 %s	Force quit %s	已強制結束 %s
+DockForceQuitFailed	IDS_DOCK_FORCE_QUIT_FAILED	8447	%s 有进程没能结束（可能以管理员身份运行）	Some of %s could not be ended (it may be running as administrator)	%s 有處理程序未能結束（可能以系統管理員身分執行）

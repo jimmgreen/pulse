@@ -234,6 +234,9 @@ struct ContextMenuSpec {
     std::vector<DockJumpSection> dock_jump_sections;
     bool dock_item_can_run_as = false;      // 以管理员身份运行: a local program or shortcut outside WindowsApps
     bool dock_item_has_properties = false;  // 属性: a local launch path
+    int dock_item_window_count = 0;         // its open windows: 关闭窗口 / 关闭所有窗口（N）
+    bool dock_item_can_force_quit = false;  // 强制退出: a running app that is not a shared Windows host
+    int dock_item_force_helpers = 0;        // the background helpers from its folder that end with it
     // 稍后提醒 / 免打扰 on a Dock app: it is asking for attention now; muted until this time ("16:30").
     bool dock_item_attention = false;
     std::wstring dock_item_muted_until;

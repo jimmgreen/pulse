@@ -44,6 +44,7 @@
 #include "host/live/dock_attention.h"
 #include "host/live/app_volume.h"
 #include "host/live/jump_list.h"
+#include "host/live/app_processes.h"
 #include "host/live/dock_device_use.h"
 #include "host/live/dock_downloads.h"
 #include "host/live/dock_focus.h"
@@ -4812,6 +4813,35 @@ private:
         }
     }
 
+    // 强制退出: the programs behind a Dock app (live/app_processes.h): its windows' programs and its package; with
+    // no window left (an app only in the tray), the program its shortcut starts.
+    std::vector<live::AppProcessIdentity> DockAppIdentities(const render::DockBarItem& it) const {
+        std::vector<live::AppProcessIdentity> apps;
+        const auto add = [&](std::wstring exe, std::wstring aumid) {
+            live::AppProcessIdentity id{std::move(exe), std::move(aumid)};
+            if (!live::CanTerminateApp(id)) return;
+            for (const auto& a : apps)
+                if (_wcsicmp(a.exe_path.c_str(), id.exe_path.c_str()) == 0 && _wcsicmp(a.aumid.c_str(), id.aumid.c_str()) == 0) return;
+            apps.push_back(std::move(id));
+        };
+        bool any_window = false;
+        for (HWND wh : it.windows) {
+            DWORD pid = 0;
+            std::wstring exe;
+            if (!wh || !IsWindow(wh) || !live::ResolveWindowProcess(wh, pid, exe) || exe.empty()) continue;
+            if (pid == GetCurrentProcessId()) continue;
+            any_window = true;
+            add(std::move(exe), {});
+        }
+        if (!it.aumid.empty()) add({}, it.aumid);
+        if (!any_window && !it.launch_path.empty() && !live::IsRemotePath(it.launch_path)) {
+            std::wstring program = live::ResolveShortcutProgram(it.launch_path);
+            if (program.size() > 4 && _wcsicmp(program.c_str() + program.size() - 4, L".exe") == 0 && !live::IsRemotePath(program))
+                add(std::move(program), {});
+        }
+        return apps;
+    }
+
     // The app's jump list for its Dock menu (live/jump_list.h): the program behind its shortcut or running window,
     // the AppUserModelID Windows files the list under, then the sections trimmed for a menu.
     void FillDockJumpList(const render::DockBarItem& it, overlays::ContextMenuSpec& spec) {
@@ -4926,6 +4956,7 @@ private:
             bool all_minimized = !it.windows.empty();
             for (HWND wh : it.windows) {
                 if (!render::LiquidDockBarState::IsWindowLiveForActivation(wh)) continue;
+                ++spec.dock_item_window_count;
                 if (IsIconic(wh)) {
                     // stays minimized
                 } else {
@@ -4984,6 +5015,15 @@ private:
                 }
             }
             if (it.kind == render::DockBarItemKind::App) FillDockJumpList(it, spec);
+            if (it.kind == render::DockBarItemKind::App && it.running) {
+                // 强制退出: what would end now (its submenu tells how many background helpers go with it).
+                const auto apps = DockAppIdentities(it);
+                if (!apps.empty()) {
+                    const live::AppTermination plan = live::PlanAppTermination(apps);
+                    spec.dock_item_can_force_quit = plan.app > 0;
+                    spec.dock_item_force_helpers = static_cast<int>(plan.helpers);
+                }
+            }
         }
         overlays_.SetAppearance(state_.settings.dark_mode, EffectiveAccentArgb());
         overlays_.SetHostMaterial(interaction_.host_material);
@@ -8583,6 +8623,19 @@ private:
                 ShowUndoToast(L"该窗口以管理员权限运行，请在窗口内关闭");
             } else if (sent > 0 && mount_.Hwnd()) {
                 SetTimer(mount_.Hwnd(), kTimerDockFollowup, 320, nullptr);
+            }
+        } else if (cmd == "dock-force-quit") {
+            // Confirmed in its submenu: end the app and the helpers from its folder, nothing it started elsewhere.
+            const int slot = ResolveLiveDockItemIndex(spec);
+            if (slot >= 0) {
+                const auto apps = DockAppIdentities(live_data_.dock.items[static_cast<size_t>(slot)]);
+                const live::AppTerminationResult done = live::TerminateAppProcesses(apps);
+                const std::wstring name = spec.target_name.empty() ? std::wstring(L"该应用") : spec.target_name;
+                wchar_t text[256]{};
+                swprintf_s(text, l10n::Get(done.failed > 0 ? l10n::StringId::DockForceQuitFailed : l10n::StringId::DockForceQuitDone).c_str(),
+                           name.c_str());
+                if (done.ended + done.failed > 0) ShowInfoToast(text);
+                if (done.ended > 0 && mount_.Hwnd()) SetTimer(mount_.Hwnd(), kTimerDockFollowup, 320, nullptr);
             }
         } else if (cmd == "dock-empty-trash") {
             EmptyRecycleBinAsync();

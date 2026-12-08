@@ -6997,5 +6997,11 @@
 #define IDS_NOTICE_ACCESS_TITLE                                                          8439
 #define IDS_NOTICE_ACCESS_HINT                                                           8440
 #define IDS_NOTICE_MESSAGES                                                              8441
+#define IDS_DOCK_CLOSE_ALL_WINDOWS                                                       8442
+#define IDS_DOCK_FORCE_QUIT                                                              8443
+#define IDS_DOCK_FORCE_QUIT_WARN                                                         8444
+#define IDS_DOCK_FORCE_QUIT_HELPERS                                                      8445
+#define IDS_DOCK_FORCE_QUIT_DONE                                                         8446
+#define IDS_DOCK_FORCE_QUIT_FAILED                                                       8447
 
 #endif  // PULSE_STRING_IDS_H
