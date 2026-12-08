@@ -343,8 +343,17 @@ std::vector<ui::FluentMenuItem> FoldContextMenu(std::vector<ui::FluentMenuItem> 
     more_row.instant_flyout = true;
     std::unordered_set<std::wstring> more_keys;
     for (size_t i : more) more_keys.insert(rows[i].key);
-    size_t folded = 0;  // rows pinned from 「更多」 while open no longer count
-    for (const auto& key : more_keys) folded += session.here.contains(key) ? 0 : 1;
+    // What 「更多」 holds as chosen now: a row pinned from it while open no
+    // longer counts (until it is unpinned again, on either level).
+    size_t folded = 0;
+    std::unordered_set<std::wstring> counted;
+    for (size_t i : more) {
+        const Row& row = rows[i];
+        if (!counted.insert(row.key).second) continue;
+        const bool pinned_here = session.here.contains(row.key) &&
+            FoldEffectivePlacement(live, row.key, row.group, row.open_with) == MenuPlacement::Top;
+        folded += pinned_here ? 0 : 1;
+    }
     more_row.shortcut = std::to_wstring(folded) + (context.pending ? L" \x2026" : L"");
 
     std::vector<ui::FluentMenuItem>& children = more_row.children;

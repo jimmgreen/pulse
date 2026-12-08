@@ -113,6 +113,9 @@ struct FluentMenuItem {
     bool instant_flyout = false;
     // Right-click on the row hands this id to the row-menu handler (0: none).
     int context_command = 0;
+    // The leading glyph is a pin glyph (E718 / E840 / E841) drawn as the
+    // context menu's 📌, not the two-tone command icon (its row popover).
+    bool glyph_row_pin = false;
 
 };
 
@@ -587,11 +590,14 @@ private:
         std::vector<float> from_dy;          // per row: on-screen top - new top (px)
         std::vector<unsigned char> born;     // per row: just inserted
         float from_body = 0.0f;              // body height on screen at the start
+        float lift = 0.0f;                   // the window rose this much (px) to stay on screen
         int bump_row = -1;                   // row whose shortcut (count) changed
+        std::chrono::steady_clock::time_point bump_start;
     };
     ReflowMotion reflow_;
     bool TryReflow(std::vector<FluentMenuItem>& items);  // true: taken
     float ReflowMs() const;
+    float BumpMs() const;
     float ReflowSlide() const;          // 0..1, Smooth spring
     float ReflowShiftPx(int row) const;
     float ReflowBodyPx() const;

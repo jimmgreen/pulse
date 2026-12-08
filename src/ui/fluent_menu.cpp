@@ -37,6 +37,9 @@ namespace pulse::ui {
 
 namespace {
 
+// A row pinned from 「更多」 glows once it has grown (#ctx-pin-plus).
+constexpr float kReflowGlowDelayMs = 320.0f;
+
 // The pin at a row's end (#ctx-pin-plus) uses the plain drawn pin, the same
 // outline as the 第一层 取消固定 icon without its slash, rather than the
 // two-tone design: both levels of the menu show one pin. The states:
@@ -1230,8 +1233,11 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
     // enough for both ends: nothing is reallocated or re-blurred per frame.
     const bool reflowing = main && reflow_.active;
     const float body_px = main ? BodyHeightPx() : sub_->viewport_px;
-    const int body = static_cast<int>(std::ceil(reflowing ? (std::max)(body_px, reflow_.from_body) : body_px));
+    const int body = static_cast<int>(std::ceil(reflowing ? (std::max)(body_px, reflow_.from_body + reflow_.lift) : body_px));
     const float shown_body = reflowing ? ReflowBodyPx() : static_cast<float>(body);
+    // When the window rose to keep a taller menu on screen, the card's top
+    // edge glides up from where it was instead of jumping.
+    const float card_drop = reflowing ? reflow_.lift * (1.0f - ReflowSlide()) : 0.0f;
     const float scroll = main ? scroll_y_ : sub_->scroll_y;
     const int ch = body + header;
     const int w = cw + ShadowMargin() * 2;
@@ -1283,8 +1289,8 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
     dc->BeginDraw();
     dc->Clear(D2D1::ColorF(0, 0, 0, 0));
 
-    const auto card = D2D1::RectF((float)ShadowMargin(), (float)ShadowMargin(),
-                                  (float)(ShadowMargin() + cw), (float)ShadowMargin() + (float)header + shown_body);
+    const auto card = D2D1::RectF((float)ShadowMargin(), (float)ShadowMargin() + card_drop,
+                                  (float)(ShadowMargin() + cw), (float)ShadowMargin() + card_drop + (float)header + shown_body);
     const auto drop = (anchor_to_rect_ && header > 0)
         ? D2D1::RectF(card.left, card.top + (float)header, card.right, card.bottom)
         : card;
@@ -1311,9 +1317,11 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
         : supplied_material && material_painter_(dc, drop, material_origin, radius, dark_);
     if (!plate && !supplied_material && !native_acrylic_requested_ && acrylic_active_ && !high_contrast && drop.right > drop.left && drop.bottom > drop.top) {
         const POINT origin = main ? POINT{ base_x_, base_y_ } : POINT{ sub_->x, sub_->y };
-        // Baked once for the reflow's taller end and clipped to the card.
-        plate = EnsurePlate(s, reflowing ? D2D1::RectF(drop.left, drop.top, drop.right, (float)(ShadowMargin() + ch)) : drop,
-                            origin, bmp);
+        // Baked once for the whole surface a reflow may use, clipped to the card.
+        const auto bake = reflowing
+            ? D2D1::RectF(drop.left, (float)(ShadowMargin() + header), drop.right, (float)(ShadowMargin() + ch))
+            : drop;
+        plate = EnsurePlate(s, bake, origin, bmp);
         ComPtr<ID2D1Factory> factory;
         dc->GetFactory(&factory);
         ComPtr<ID2D1RoundedRectangleGeometry> shape;
@@ -1322,7 +1330,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                 D2D1::RoundedRect(drop, radius, radius), &shape))) {
             dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), shape.get(),
                                                  D2D1_ANTIALIAS_MODE_PER_PRIMITIVE), nullptr);
-            dc->DrawImage(s.plate.get(), D2D1::Point2F(std::floor(drop.left), std::floor(drop.top)));
+            dc->DrawImage(s.plate.get(), D2D1::Point2F(std::floor(bake.left), std::floor(bake.top)));
             dc->PopLayer();
         } else {
             plate = false;
@@ -1338,7 +1346,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
             painter_.DrawTextFieldFrame(
                 D2D1::RectF(card.left, card.top, card.right, card.top + (float)header), bar);
         }
-        float y = (float)ShadowMargin();
+        float y = (float)ShadowMargin() + card_drop;
         if (header > 0 && draw_filter_field && !anchor_to_rect_) {
             fluent::TextFieldSpec field;
             field.bounds = D2D1::RectF(card.left + 8.0f * scale_, card.top + 6.0f * scale_,
@@ -1405,9 +1413,10 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                 pm.Hide();
             }
         }
-        if (reflowing && ReflowMs() < 1100.0f) {
-            // A row pinned here glows in the accent, fading over 1.1 s.
-            const float k = 1.0f - ::pulse::ui::motion::EaseOutCubic(ReflowMs() / 1100.0f);
+        if (reflowing && ReflowMs() >= kReflowGlowDelayMs && ReflowMs() < kReflowGlowDelayMs + 1100.0f) {
+            // A row pinned here glows in the accent once it has grown (the
+            // mockup's .grow holds the animation for 320 ms), fading over 1.1 s.
+            const float k = 1.0f - ::pulse::ui::motion::EaseOutCubic((ReflowMs() - kReflowGlowDelayMs) / 1100.0f);
             const float grown = (std::clamp)(ReflowSlide(), 0.0f, 1.0f);
             for (int i = 0; i < model.Count() && i < static_cast<int>(reflow_.born.size()); ++i) {
                 if (!reflow_.born[i]) continue;
@@ -1485,6 +1494,9 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
             if (it->icon) spec.icon_bitmap = IconBitmapFor(it->icon, dc);
             spec.detail_inline = it->detail_inline;
             spec.current = it->current;
+            // The row popover's 固定到第一层 draws the rows' 📌, not the two-tone icon.
+            const bool row_pin_lead = it->glyph_row_pin && IsRowPinGlyph(it->glyph);
+            if (row_pin_lead) spec.glyph = {};
             if (it->trailing_command && it->trailing_on_hover) {
                 // The × replaces the shortcut while hovered; the row keeps its full width.
                 if (i == hover_row && it->enabled) {
@@ -1493,8 +1505,8 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                 }
             } else if (it->trailing_command) spec.bounds.right -= 32.0f * scale_;
             float bump = 1.0f;
-            if (reflowing && i == reflow_.bump_row && ReflowMs() < 420.0f) {
-                const float u = ReflowMs() / 420.0f;
+            if (reflowing && i == reflow_.bump_row && BumpMs() < 420.0f) {
+                const float u = BumpMs() / 420.0f;
                 bump = u < 0.35f ? 1.0f + 0.4f * ::pulse::ui::motion::EaseOutCubic(u / 0.35f)
                                  : 1.4f - 0.4f * ::pulse::ui::motion::EaseOutCubic((u - 0.35f) / 0.65f);
             }
@@ -1529,6 +1541,15 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                 dc->PopAxisAlignedClip();
             } else {
                 painter_.DrawMenuItem(spec);
+            }
+            if (row_pin_lead) {
+                IDWriteTextFormat* format = compositor_ ? compositor_->IconFormat() : nullptr;
+                const float size = format ? (std::min)(20.0f * scale_, format->GetFontSize() * 1.2f) : 18.0f * scale_;
+                const float cx = spec.bounds.left + (6.0f + 10.0f + 8.0f + (it->radio_group ? 12.0f : 0.0f)) * scale_;
+                const float cy = (spec.bounds.top + spec.bounds.bottom) * 0.5f;
+                const auto box = D2D1::RectF(cx - 10.0f * scale_, cy - 10.0f * scale_, cx + 10.0f * scale_, cy + 10.0f * scale_);
+                DrawRowPin(dc, command_icons::CenteredBounds(box, size), it->enabled ? theme.text : theme.text_disabled,
+                           RowPinFill(it->glyph));
             }
             if (it->trailing_command && it->trailing_vector_icon != StoreIcon::None) {
                 const float right = static_cast<float>(ShadowMargin() + cw) - 6.0f * scale_;
@@ -3405,6 +3426,10 @@ float FluentMenu::ReflowMs() const {
     return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - reflow_.start).count();
 }
 
+float FluentMenu::BumpMs() const {
+    return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - reflow_.bump_start).count();
+}
+
 float FluentMenu::ReflowSlide() const {
     return ::pulse::ui::motion::SpringProgress(::pulse::ui::motion::spring::Smooth, ReflowMs());
 }
@@ -3423,7 +3448,8 @@ float FluentMenu::ReflowBodyPx() const {
 bool FluentMenu::TickReflow() {
     if (!reflow_.active) return false;
     const float settle = static_cast<float>(::pulse::ui::motion::SpringSettleMs(::pulse::ui::motion::spring::Smooth));
-    if (ReflowMs() >= (std::max)(1100.0f, settle)) reflow_ = {};  // this frame draws the settled menu
+    if (ReflowMs() >= (std::max)(kReflowGlowDelayMs + 1100.0f, settle) && (reflow_.bump_row < 0 || BumpMs() >= 420.0f))
+        reflow_ = {};  // this frame draws the settled menu
     return true;
 }
 
@@ -3477,6 +3503,7 @@ bool FluentMenu::TryReflow(std::vector<FluentMenuItem>& items) {
     for (size_t i = 0; i < n; ++i)
         was_top[i] = model_.RowTopPx(static_cast<int>(i)) + ReflowShiftPx(static_cast<int>(i));
     const float was_body = ReflowBodyPx();
+    const float was_drop = reflow_.active ? reflow_.lift * (1.0f - ReflowSlide()) : 0.0f;
     int bump = -1;
     for (size_t j = 0; j < m; ++j) {
         const int i = old_of_new[j];
@@ -3491,17 +3518,21 @@ bool FluentMenu::TryReflow(std::vector<FluentMenuItem>& items) {
     const int was_y = base_y_;
     model_.Reflow(std::move(items), compositor_->DwriteFactory());
     LayoutWindow(popup_pt_);
-    const float lifted = static_cast<float>(was_y - base_y_);
+    // The top edge stays: a shorter menu never drops (the next Present moves
+    // the window back); a taller one rises only to stay on the work area.
+    if (base_y_ > was_y) base_y_ = was_y;
+    reflow_.lift = static_cast<float>(was_y - base_y_) + was_drop;
     reflow_.from_dy.assign(m, 0.0f);
     reflow_.born.assign(m, 0);
     for (size_t j = 0; j < m; ++j) {
         const int i = old_of_new[j];
         if (i < 0) reflow_.born[j] = 1;
-        else reflow_.from_dy[j] = was_top[static_cast<size_t>(i)] + lifted - model_.RowTopPx(static_cast<int>(j));
+        else reflow_.from_dy[j] = was_top[static_cast<size_t>(i)] - model_.RowTopPx(static_cast<int>(j));
     }
     reflow_.from_body = was_body;
     reflow_.bump_row = bump;
     reflow_.start = std::chrono::steady_clock::now();
+    reflow_.bump_start = reflow_.start;
     reflow_.active = motion_ && !Scrollable();
     if (!reflow_.active) reflow_ = {};
     UpdateTooltip(-1);
@@ -3543,7 +3574,35 @@ bool FluentMenu::ReplaceItems(std::vector<FluentMenuItem> items) {
     // ones. The old in-place rebuild (#73) moved rows under the cursor; rows
     // the first frame could not place are now appended below the shown ones.
     if (items.size() == static_cast<size_t>(model_.Count())) {
+        // A flyout's count (「更多」) that changed bumps, as in a reflow; the
+        // pending "…" coming off is no change.
+        const auto count_of = [](const FluentMenuItem& row) {
+            std::wstring digits;
+            if (row.children.empty()) return digits;
+            for (const wchar_t c : row.shortcut) {
+                if (c < L'0' || c > L'9') break;
+                digits += c;
+            }
+            return digits;
+        };
+        std::vector<std::wstring> counts;
+        counts.reserve(model_.Items().size());
+        for (const auto& row : model_.Items()) counts.push_back(count_of(row));
         if (!model_.PatchInPlace(std::move(items), compositor_->DwriteFactory())) return false;
+        for (size_t i = 0; i < counts.size() && motion_ && !Scrollable(); ++i) {
+            const FluentMenuItem* row = model_.At(static_cast<int>(i));
+            if (!row || counts[i].empty() || count_of(*row).empty() || count_of(*row) == counts[i]) continue;
+            if (!reflow_.active) {
+                reflow_ = {};
+                reflow_.from_dy.assign(counts.size(), 0.0f);
+                reflow_.born.assign(counts.size(), 0);
+                reflow_.from_body = BodyHeightPx();
+                reflow_.start = std::chrono::steady_clock::now() - std::chrono::seconds(10);  // nothing slides
+                reflow_.active = true;
+            }
+            reflow_.bump_start = std::chrono::steady_clock::now();
+            reflow_.bump_row = static_cast<int>(i);
+        }
     } else {
         if (!model_.PatchGrow(std::move(items), compositor_->DwriteFactory())) return false;
         // The same placement as at open: the top edge stays unless the taller

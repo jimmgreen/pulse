@@ -113,6 +113,7 @@ int RowIndex(const std::vector<pulse::ui::FluentMenuItem>& rows, const wchar_t* 
 #include "shell_menu_icons_test.inc"
 #include "menu_cache_reuse_test.inc"
 #include "menu_tree_preferences_test.inc"
+#include "context_menu_fold_test.inc"
 
 int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && std::wstring_view(argv[1]) == L"--tree-cpu-bench") return MenuTreeCpuBench();
@@ -168,6 +169,11 @@ int wmain(int argc, wchar_t** argv) {
         return failures ? 1 : 0;
     }
     if (argc == 2 && std::wstring_view(argv[1]) == L"--nested-only") return NestedMenuControllerTests();
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--fold-only") {
+        ContextMenuFoldTests();
+        std::printf("%s\n", failures ? "FAILED" : "ALL PASSED");
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::wstring_view(argv[1]) == L"--shell-actions") return ShellActionRoutingTests();
     using namespace pulse;
     app::ContextMenuPrefs prefs;
@@ -1189,6 +1195,7 @@ int wmain(int argc, wchar_t** argv) {
               "MultiSelectModel=Single static verb remains visible on single selection");
     }
 
+    ContextMenuFoldTests();
     std::printf("%s\n", failures ? "FAILED" : "ALL PASSED");
     return failures ? 1 : 0;
 }

@@ -6687,5 +6687,7 @@
 #define IDS_CTX_MENU_HIDE                                                                8078
 #define IDS_CTX_MENU_SHOW_IN_SETTINGS                                                    8079
 #define IDS_CTX_MENU_PLACE_TOP                                                           8080
+#define IDS_CTX_MENU_TOAST_BACK_TO_MORE                                                  8081
+#define IDS_CTX_MENU_FOLDER_PROPERTIES                                                   8082
 
 #endif  // PULSE_STRING_IDS_H

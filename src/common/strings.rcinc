@@ -6667,6 +6667,8 @@ BEGIN
     IDS_CTX_MENU_HIDE "隐藏"
     IDS_CTX_MENU_SHOW_IN_SETTINGS "在设置中查看"
     IDS_CTX_MENU_PLACE_TOP "第一层"
+    IDS_CTX_MENU_TOAST_BACK_TO_MORE "「{x}」已收回「更多」"
+    IDS_CTX_MENU_FOLDER_PROPERTIES "文件夹属性"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13333,6 +13335,8 @@ BEGIN
     IDS_CTX_MENU_HIDE "Hide"
     IDS_CTX_MENU_SHOW_IN_SETTINGS "Show in Settings"
     IDS_CTX_MENU_PLACE_TOP "Top level"
+    IDS_CTX_MENU_TOAST_BACK_TO_MORE "“{x}” moved back to “More”"
+    IDS_CTX_MENU_FOLDER_PROPERTIES "Folder properties"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

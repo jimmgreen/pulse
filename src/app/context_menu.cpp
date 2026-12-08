@@ -575,7 +575,7 @@ void AppendBackgroundViewCommands(std::vector<ui::FluentMenuItem>& items,
     if (options.filesystem) {
         if (!items.empty()) items.back().separator_after = true;
         items.push_back(Item(CmdFolderProperties,
-            l10n::Get(l10n::StringId::Properties).c_str(), kGlyphProperties));
+            l10n::Get(l10n::StringId::CtxMenuFolderProperties).c_str(), kGlyphProperties));
     }
 }
 

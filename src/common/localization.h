@@ -6677,6 +6677,8 @@ enum class StringId : UINT {
     CtxMenuHide = IDS_CTX_MENU_HIDE,
     CtxMenuShowInSettings = IDS_CTX_MENU_SHOW_IN_SETTINGS,
     CtxMenuPlaceTop = IDS_CTX_MENU_PLACE_TOP,
+    CtxMenuToastBackToMore = IDS_CTX_MENU_TOAST_BACK_TO_MORE,
+    CtxMenuFolderProperties = IDS_CTX_MENU_FOLDER_PROPERTIES,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

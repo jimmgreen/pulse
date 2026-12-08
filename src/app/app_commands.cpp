@@ -2899,8 +2899,12 @@ static bool HandleCtxPinCommand(AppState& s, int cmd) {
     bool top = false;
     if (!s.context_menu.TogglePin(s.ctxMenuPrefs, cmd, text, top)) return false;
     s.ctxMenuPrefs.SaveAsync();
-    CtxPinToast(s, app::FoldFormat(l10n::Get(top ? l10n::StringId::CtxMenuToastPinned
-                                                  : l10n::StringId::CtxMenuToastMore), text));
+    // Unpinned inside 「更多」, a row pinned there while open leaves the first
+    // level at once; unpinned on the first level, it stays until the next open.
+    const l10n::StringId toast = top ? l10n::StringId::CtxMenuToastPinned
+        : app::CtxPinFromMore(cmd) ? l10n::StringId::CtxMenuToastBackToMore
+                                   : l10n::StringId::CtxMenuToastMore;
+    CtxPinToast(s, app::FoldFormat(l10n::Get(toast), text));
     RefreshOpenCtxMenu(s);
     return true;
 }
@@ -2924,6 +2928,7 @@ static int CtxRowPopover(AppState& s, int pin_cmd, POINT pt) {
     items.push_back(std::move(head));
     items.push_back(row(1, l10n::Get(top ? l10n::StringId::CtxMenuUnpin : l10n::StringId::CtxMenuPinTop),
                         top ? L"\xE77A" : L"\xE718"));
+    items.back().glyph_row_pin = true;  // the menu's own drawn pin, not the font's
     items.push_back(row(2, l10n::Get(l10n::StringId::CtxMenuHide), L"\xED1A"));
     items.back().separator_after = true;
     items.push_back(row(3, l10n::Get(l10n::StringId::CtxMenuShowInSettings), L"\xE713"));

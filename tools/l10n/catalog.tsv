@@ -6694,3 +6694,5 @@ CtxMenuUnpin	IDS_CTX_MENU_UNPIN	8077	收回「更多」	Move back to “More”	
 CtxMenuHide	IDS_CTX_MENU_HIDE	8078	隐藏	Hide	隱藏
 CtxMenuShowInSettings	IDS_CTX_MENU_SHOW_IN_SETTINGS	8079	在设置中查看	Show in Settings	在設定中檢視
 CtxMenuPlaceTop	IDS_CTX_MENU_PLACE_TOP	8080	第一层	Top level	第一層
+CtxMenuToastBackToMore	IDS_CTX_MENU_TOAST_BACK_TO_MORE	8081	「{x}」已收回「更多」	“{x}” moved back to “More”	「{x}」已收回「更多」
+CtxMenuFolderProperties	IDS_CTX_MENU_FOLDER_PROPERTIES	8082	文件夹属性	Folder properties	資料夾內容
