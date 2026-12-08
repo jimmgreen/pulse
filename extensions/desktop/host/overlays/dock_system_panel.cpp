@@ -534,6 +534,12 @@ int DesktopOverlayController::ClockPanelHeight() const {
     return static_cast<int>(std::ceil(y + 50.0f));
 }
 
+void DesktopOverlayController::SetDockNoticeAccess(bool need_access) {
+    if (dock_panel_notice_access_ == need_access) return;
+    dock_panel_notice_access_ = need_access;
+    if (active_kind_ == OverlayKind::DockSystemPanel && dock_panel_kind_ == DockPanelKind::Clock && hwnd_) Render();
+}
+
 void DesktopOverlayController::SetDockNotices(std::vector<live::DockNotice> notices, bool focus_mode) {
     dock_panel_notices_ = std::move(notices);
     dock_panel_focus_ = focus_mode;
@@ -1444,7 +1450,9 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
         if (notices.empty()) {
             centered(l10n::Get(Id::NoticeEmpty), fmt_small_.Get(), 16.0f, y + 30.0f, w - 16.0f, y + 50.0f, sec);
         }
-        for (size_t i = 0; i < notices.size() && i < kClockNoticeRows; ++i) {
+        // Without notification access the last row says where to allow it (the rows then only know who asked).
+        const size_t notice_rows = dock_panel_notice_access_ ? kClockNoticeRows - 1 : kClockNoticeRows;
+        for (size_t i = 0; i < notices.size() && i < notice_rows; ++i) {
             const auto& n = notices[i];
             const float rt = y + kClockNoticeRowH * static_cast<float>(i);
             const std::string act = "dk:notice-open:" + std::to_string(i);
@@ -1463,6 +1471,18 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
             text(detail, fmt_small_.Get(), 50.0f, rt + 19.0f, w - 30.0f, rt + 34.0f, sec);
             right_aligned(ago(n.last_unix_ms), fmt_small_right_.Get(), w - 110.0f, rt + 3.0f, w - 18.0f, rt + 19.0f, sec);
             if (n.unread) dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ox + w - 22.0f, oy + rt + 26.0f), 3.2f, 3.2f), Brush(dc, red));
+            click_regions_.push_back({act, RECT{8, static_cast<LONG>(rt), static_cast<LONG>(w - 8.0f), static_cast<LONG>(rt + kClockNoticeRowH - 2.0f)}});
+        }
+        if (dock_panel_notice_access_) {
+            const float rt = y + kClockNoticeRowH * static_cast<float>(kClockNoticeRows - 1);
+            const std::string act = "dk:uri:ms-settings:privacy-notifications";
+            const D2D1_RECT_F row = D2D1::RectF(ox + 8.0f, oy + rt, ox + w - 8.0f, oy + rt + kClockNoticeRowH - 2.0f);
+            if (hovered_action_id_ == act) dc->FillRoundedRectangle(D2D1::RoundedRect(row, 9.0f, 9.0f), Brush(dc, hover_bg));
+            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + 16.0f, oy + rt + 6.0f, ox + 40.0f, oy + rt + 30.0f), 6.0f, 6.0f),
+                                     Brush(dc, chip_bg));
+            centered(L"i", fmt_body_semi_.Get(), 16.0f, rt + 6.0f, 40.0f, rt + 30.0f, sec);
+            text(l10n::Get(Id::NoticeAccessTitle), fmt_body_semi_.Get(), 50.0f, rt + 2.0f, w - 30.0f, rt + 19.0f, pri);
+            text(l10n::Get(Id::NoticeAccessHint), fmt_small_.Get(), 50.0f, rt + 19.0f, w - 18.0f, rt + 34.0f, sec);
             click_regions_.push_back({act, RECT{8, static_cast<LONG>(rt), static_cast<LONG>(w - 8.0f), static_cast<LONG>(rt + kClockNoticeRowH - 2.0f)}});
         }
         y += kClockNoticeRowH * static_cast<float>(kClockNoticeRows);

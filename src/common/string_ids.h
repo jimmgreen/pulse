@@ -6994,5 +6994,7 @@
 #define IDS_UIL_ADDRESS_TITLE                                                            8402
 #define IDS_UIL_ADDRESS_TITLE_DESC                                                       8403
 #define IDS_DOCK_JUMP_TASKS                                                              8438
+#define IDS_NOTICE_ACCESS_TITLE                                                          8439
+#define IDS_NOTICE_ACCESS_HINT                                                           8440
 
 #endif  // PULSE_STRING_IDS_H

@@ -6984,6 +6984,8 @@ enum class StringId : UINT {
     UilAddressTitle = IDS_UIL_ADDRESS_TITLE,
     UilAddressTitleDesc = IDS_UIL_ADDRESS_TITLE_DESC,
     DockJumpTasks = IDS_DOCK_JUMP_TASKS,
+    NoticeAccessTitle = IDS_NOTICE_ACCESS_TITLE,
+    NoticeAccessHint = IDS_NOTICE_ACCESS_HINT,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

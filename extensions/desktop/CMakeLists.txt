@@ -103,6 +103,7 @@ add_library(pulse_desktop_mount_gfx STATIC
     host/live/dock_now_playing.cpp
     host/live/app_volume.cpp
     host/live/jump_list.cpp
+    host/live/toast_listener.cpp
     host/live/capability_usage.cpp
     host/live/dock_device_use.cpp
     host/live/dock_downloads.cpp
@@ -740,6 +741,12 @@ target_compile_features(pulse_desktop_attention_log_test PRIVATE cxx_std_20)
 target_compile_options(pulse_desktop_attention_log_test PRIVATE /W4 /WX /permissive- /utf-8)
 target_compile_definitions(pulse_desktop_attention_log_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_include_directories(pulse_desktop_attention_log_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+
+add_executable(pulse_desktop_toast_listener_test tests/toast_listener_test.cpp host/live/attention_log.cpp)
+target_compile_features(pulse_desktop_toast_listener_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_toast_listener_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_toast_listener_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_toast_listener_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
 
 add_executable(pulse_desktop_holiday_updater_test tests/holiday_updater_test.cpp host/live/widget_data.cpp)
 target_compile_features(pulse_desktop_holiday_updater_test PRIVATE cxx_std_20)

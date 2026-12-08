@@ -6974,6 +6974,8 @@ BEGIN
     IDS_TODO_SECTION "待办"
     IDS_NOTIF_CENTER_LINK "打开系统通知中心…"
     IDS_DOCK_JUMP_TASKS "任务"
+    IDS_NOTICE_ACCESS_TITLE "显示通知内容"
+    IDS_NOTICE_ACCESS_HINT "在 设置 › 隐私和安全性 › 通知 中允许访问通知"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13947,6 +13949,8 @@ BEGIN
     IDS_TODO_SECTION "To-do"
     IDS_NOTIF_CENTER_LINK "Open the Windows notification center…"
     IDS_DOCK_JUMP_TASKS "Tasks"
+    IDS_NOTICE_ACCESS_TITLE "Show what notifications say"
+    IDS_NOTICE_ACCESS_HINT "Allow notification access in Settings › Privacy & security › Notifications"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

@@ -473,6 +473,7 @@ public:
     void UpdateDockSystemPanel(const live::DockSystemSnapshot& snap);
     // The 日历 panel's 通知 (who asked for attention) and whether 专注模式 is on; redraws an open 日历 panel.
     void SetDockNotices(std::vector<live::DockNotice> notices, bool focus_mode);
+    void SetDockNoticeAccess(bool need_access);  // 通知: how to let Pulse read what the notifications say
     // Snapshots: pin "now" for the rows' times (0 = the real clock).
     void SetDockPanelClockForTest(int64_t unix_ms) noexcept { dock_panel_now_unix_ms_ = unix_ms; }
     // Tray apps asking for attention (DockTrayApp::key): the ⌃ panel lists them first with a red dot.
@@ -826,6 +827,7 @@ private:
     model::CivilDate dock_cal_selected_{};
     std::vector<live::DockNotice> dock_panel_notices_;
     bool dock_panel_focus_ = false;
+    bool dock_panel_notice_access_ = false;  // the toasts' text is off in 设置 › 隐私和安全性 › 通知
     int64_t dock_panel_now_unix_ms_ = 0;
     int ClockPanelHeight() const;
     bool dock_panel_light_ink_ = true;

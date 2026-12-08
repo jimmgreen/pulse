@@ -6972,4 +6972,6 @@ BEGIN
     IDS_TODO_SECTION "待辦"
     IDS_NOTIF_CENTER_LINK "開啟系統通知中心…"
     IDS_DOCK_JUMP_TASKS "工作"
+    IDS_NOTICE_ACCESS_TITLE "顯示通知內容"
+    IDS_NOTICE_ACCESS_HINT "在 設定 › 隱私權與安全性 › 通知 中允許存取通知"
 END

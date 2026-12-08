@@ -51,6 +51,7 @@
 #include "host/live/dock_now_playing.h"
 #include "host/live/shell_attention.h"
 #include "host/live/attention_log.h"
+#include "host/live/toast_listener.h"
 #include "host/live/holiday_updater.h"
 #include "host/model/cn_calendar.h"
 #include "host/live/system_power.h"
@@ -214,6 +215,7 @@ constexpr UINT kMsgDeviceUseChanged = WM_APP + 57; // an app started or stopped 
 constexpr UINT kMsgDownloadsChanged = WM_APP + 58; // a browser download grew, finished or was cancelled
 constexpr UINT kMsgDockPowerFailed = WM_APP + 59;  // ⏻ 睡眠 was refused (it runs off the UI thread)
 constexpr UINT kMsgStageWindows = WM_APP + 60;     // 台前调度: a top-level window appeared, hid or went away
+constexpr UINT kMsgToastsReady = WM_APP + 62;      // 通知: new Windows notifications, or their access changed
 constexpr UINT kMsgHolidaysReady = WM_APP + 61;    // 节假日: year files read or downloaded (HolidayUpdater)
 constexpr UINT_PTR kTimerGroupInteraction = 109;
 constexpr UINT_PTR kTimerHoverGlass = 110;
@@ -1757,6 +1759,7 @@ public:
         if (!host::IsHeadlessTestMode()) {
             holiday_updater_.Start(mount_.Hwnd(), kMsgHolidaysReady,
                                    (std::filesystem::path(mount::DefaultLayoutStateFilePath()).parent_path() / L"holidays").wstring());
+            toast_listener_.Start(mount_.Hwnd(), kMsgToastsReady);   // 通知: what the notifications say
         }
         if (model::BoardHasKind(state_.tiles, model::TileKind::Battery)) {
             live_data_.battery = live::SampleBatteryPower(true);
@@ -2586,6 +2589,73 @@ private:
         if (attention_log_.Sync(asking, NowUnixMs())) PushDockNotices();
     }
 
+    // The program behind a toast's sender, for its row's icon and to share the row of its window requests: a Dock
+    // icon with that AppUserModelID (its own, its shortcut's, or the one Windows derives from its path), else one
+    // or a tray icon of that name, else an id that is itself a program path. Remembered per id.
+    std::wstring ToastSenderExe(const live::ToastNotice& t) {
+        const std::wstring id = live::AttentionLog::KeyOf(t.app_id);
+        if (!id.empty())
+            if (const auto hit = toast_sender_cache_.find(id); hit != toast_sender_cache_.end()) return hit->second;
+        const auto program = [](std::wstring path) -> std::wstring {
+            // "{known folder id}\rest" (what Windows makes of a program run from the Start menu) -> a full path
+            if (path.size() > 39 && path[0] == L'{' && path[37] == L'}' && path[38] == L'\\') {
+                KNOWNFOLDERID folder{};
+                PWSTR base = nullptr;
+                if (SUCCEEDED(CLSIDFromString(path.substr(0, 38).c_str(), &folder)) &&
+                    SUCCEEDED(SHGetKnownFolderPath(folder, KF_FLAG_DONT_VERIFY, nullptr, &base)) && base)
+                    path = std::wstring(base) + path.substr(38);
+                CoTaskMemFree(base);
+            }
+            if (path.size() < 3 || path[1] != L':' || live::IsRemotePath(path)) return {};
+            std::wstring p = live::ResolveShortcutProgram(path);
+            return (p.size() > 4 && _wcsicmp(p.c_str() + p.size() - 4, L".exe") == 0) ? p : std::wstring{};
+        };
+        std::wstring exe;
+        for (int pass = 0; pass < 3 && exe.empty(); ++pass) {
+            for (const auto& it : live_data_.dock.items) {
+                if (it.kind != render::DockBarItemKind::App) continue;
+                bool match = false;
+                if (pass == 0) match = !id.empty() && live::AttentionLog::KeyOf(it.aumid) == id;
+                else if (pass == 1) match = !id.empty() && it.aumid.empty() &&
+                                            live::AttentionLog::KeyOf(live::ResolveJumpAppId(L"", it.launch_path, nullptr)) == id;
+                else match = !t.app.empty() && it.title == t.app;
+                if (match && !(exe = program(it.launch_path)).empty()) break;
+            }
+        }
+        if (exe.empty() && !t.app.empty()) {
+            for (const auto& tr : live_data_.dock.sys_snap.tray_apps) {
+                const size_t cut = tr.title.find_first_of(L":：\r\n(（");
+                if (!tr.exe_path.empty() && (cut == std::wstring::npos ? tr.title : tr.title.substr(0, cut)) == t.app) {
+                    exe = tr.exe_path;
+                    break;
+                }
+            }
+        }
+        if (exe.empty()) exe = program(t.app_id);
+        if (!id.empty() && !exe.empty() && toast_sender_cache_.size() < 256) toast_sender_cache_[id] = exe;
+        return exe;
+    }
+
+    // Windows notifications (ToastListener): each one is its app's 通知 row with what it said.
+    void OnToastsReady() {
+        overlays_.SetDockNoticeAccess(toast_listener_.Access() == live::ToastAccess::Denied);
+        bool changed = false;
+        for (const live::ToastNotice& t : toast_listener_.TakeNew()) {
+            live::ToastRequest r;
+            r.exe_path = ToastSenderExe(t);
+            r.app = t.app;
+            if (!r.exe_path.empty()) {
+                // The Dock's name for it when it has one (its window requests use the same), else the toast's.
+                const std::wstring dock_name = NoticeAppName(nullptr, r.exe_path);
+                if (r.app.empty() || dock_name != std::filesystem::path(r.exe_path).stem().wstring()) r.app = dock_name;
+            }
+            r.app_id = t.app_id;
+            r.detail = live::ToastDetail(r.app, t.title, t.body);
+            changed |= attention_log_.AddToast(r, NowUnixMs());
+        }
+        if (changed) PushDockNotices();
+    }
+
     void PushDockNotices() {
         attention_log_.Prune(NowUnixMs());
         overlays_.SetDockNotices(attention_log_.Items(), live_data_.dock.focus_mode);
@@ -2899,12 +2969,14 @@ private:
             const size_t i = static_cast<size_t>(std::atoi(cmd.c_str() + 12));
             if (i < attention_log_.Items().size()) {
                 const live::DockNotice n = attention_log_.Items()[i];
-                attention_log_.MarkRead(n.exe_path);
+                attention_log_.MarkRead(n.exe_path.empty() ? n.key : n.exe_path);
                 PushDockNotices();
                 if (n.hwnd && IsWindow(n.hwnd)) {
                     ActivateWindowReliably(n.hwnd);
                 } else if (!n.exe_path.empty()) {
                     LaunchFromDock(n.exe_path);
+                } else if (!n.app_id.empty()) {
+                    LaunchDetached(L"shell:AppsFolder\\" + n.app_id);   // a sender known only by its id
                 }
             }
         } else if (cmd == "vol-mute") {
@@ -10996,6 +11068,12 @@ private:
             overlays_.SetAppDrawerApps(app_drawer_scanner_.CachedApps(), app_drawer_scanner_.IsScanning());
             return 0;
 
+        case kMsgToastsReady: {
+            handled = true;
+            OnToastsReady();
+            return 0;
+        }
+
         case kMsgHolidaysReady: {
             handled = true;
             bool merged = false;
@@ -13349,6 +13427,8 @@ private:
     live::ShellAttentionTracker shell_attention_;
     live::AttentionLog attention_log_;        // the 日历 panel's 通知
     live::HolidayUpdater holiday_updater_;
+    live::ToastListener toast_listener_;      // the Windows notifications' text for the 通知 rows
+    std::map<std::wstring, std::wstring> toast_sender_cache_;   // AppUserModelID -> program
     live::CapabilityUsageMonitor device_use_monitor_;
     live::DownloadWatcher download_watch_;
     size_t downloads_seen_finished_ = 0;
