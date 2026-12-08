@@ -6614,6 +6614,13 @@
 #define IDS_QUICK_LOOK_FILTER_VIDEOS                                                     7996
 #define IDS_QUICK_LOOK_IMMERSIVE                                                         7997
 #define IDS_DOCK_STACK_REMOVE                                                            7993
+#define IDS_UIL_SIDEBAR_SIDE                                                             8008
+#define IDS_UIL_SIDEBAR_SIDE_DESC                                                        8009
+#define IDS_UIL_SEG_LEFT                                                                 8010
+#define IDS_UIL_SEG_RIGHT                                                                8011
+#define IDS_UIL_DETAILS_DOCK                                                             8012
+#define IDS_UIL_DETAILS_DOCK_DESC                                                        8013
+#define IDS_UIL_SEG_BOTTOM                                                               8014
 #define IDS_UIL_EXT_DOCK                                                                 8015
 #define IDS_UIL_EXT_DOCK_DESC                                                            8016
 #define IDS_LAYOUT_ROW_PANES                                                             8017
