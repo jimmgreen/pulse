@@ -2531,6 +2531,9 @@ private:
             return;
         }
 
+        // The volume panel's 应用 rows: read now, so it opens at its full size, then each second while open.
+        if (pk == PK::Volume) live_data_.dock.sys_snap.audio_apps = live::ListAudioApps(live::kDockAudioAppRows);
+        dock_sys_monitor_.SetAudioAppsWanted(pk == PK::Volume);
         dock_sys_monitor_.RequestRefresh(true);
         const RECT wa_dip = PrimaryWorkAreaScreen();
         const RECT anchor = DockSysSlotScreenRect(slot);
@@ -2852,6 +2855,95 @@ private:
         return true;
     }
 
+    // Which audio sessions are a Dock app's (live/app_volume.h): its windows' processes and programs, its
+    // package, and with no window the program its shortcut starts. Pulse's own sounds are never an app's.
+    live::AudioAppMatch DockAudioMatch(const render::DockBarItem& it) const {
+        live::AudioAppMatch m;
+        for (HWND wh : it.windows) {
+            DWORD pid = 0;
+            std::wstring exe;
+            if (!wh || !IsWindow(wh) || !live::ResolveWindowProcess(wh, pid, exe) || pid == GetCurrentProcessId()) continue;
+            m.pids.push_back(pid);
+            if (!exe.empty() && !live::IsSharedHostProgram(exe)) m.exe_paths.push_back(std::move(exe));
+        }
+        m.aumid = it.aumid;
+        if (m.pids.empty() && !it.launch_path.empty() && !live::IsRemotePath(it.launch_path)) {
+            std::wstring program = live::ResolveShortcutProgram(it.launch_path);
+            if (program.size() > 4 && _wcsicmp(program.c_str() + program.size() - 4, L".exe") == 0 &&
+                !live::IsRemotePath(program) && !live::IsSharedHostProgram(program)) {
+                m.exe_paths.push_back(std::move(program));
+            }
+        }
+        return m;
+    }
+
+    // The Dock volume pill above an app's icon.
+    void ShowDockAppVolumeOsd(const render::DockBarItem& it, int pct, bool muted) {
+        const float half = it.draw_size * 0.5f;
+        POINT tl{static_cast<LONG>(std::floor(it.draw_cx - half)), static_cast<LONG>(std::floor(it.draw_cy - half))};
+        POINT br{static_cast<LONG>(std::ceil(it.draw_cx + half)), static_cast<LONG>(std::ceil(it.draw_cy + half))};
+        mount_.ClientToScreenDip(&tl);
+        mount_.ClientToScreenDip(&br);
+        overlays_.SetAppearance(state_.settings.dark_mode, EffectiveAccentArgb());
+        overlays_.SetBeautifySettings(state_.settings);
+        overlays_.SetDockPanelLightInk(state_.settings.dark_mode);
+        overlays_.ShowDockVolumeOsd(PrimaryWorkAreaScreen(), RECT{tl.x, tl.y, br.x, br.y},
+                                    state_.settings.dock_position, pct, muted, 1200);
+    }
+
+    // The wheel on any other Dock app that sounds now: its own volume, 5% a notch (partial notches add up).
+    // False when it is silent, so the wheel keeps stepping through its windows.
+    bool StepPlayingAppVolume(size_t idx, int wheel_delta) {
+        auto& dock = live_data_.dock;
+        if (idx >= dock.items.size()) return false;
+        const auto& it = dock.items[idx];
+        if (!it.running || it.is_ghost) return false;
+#ifdef PULSE_DESKTOP_DRAG_TEST
+        if (!test_real_dock_app_) return false; // the tester's own apps keep their volume
+#endif
+        const uint64_t now = GetTickCount64();
+        if (dock_app_wheel_key_ != it.key || now - dock_app_wheel_tick_ > 400) dock_app_wheel_accum_ = 0;
+        const int accum = dock_app_wheel_accum_ + wheel_delta;
+        const int notches = accum / WHEEL_DELTA;
+        const live::AudioAppMatch match = DockAudioMatch(it);
+        if (match.empty()) return false;
+        const live::AppVolumeResult r = live::ChangeAppAudio(match, notches * 5, false, /*only_if_playing=*/true);
+        if (!r.found) {
+            dock_app_wheel_accum_ = 0;
+            return false;
+        }
+        dock_app_wheel_key_ = it.key;
+        dock_app_wheel_tick_ = now;
+        dock_app_wheel_accum_ = accum - notches * WHEEL_DELTA;
+        if (notches != 0) ShowDockAppVolumeOsd(it, r.pct, r.muted);
+        return true;
+    }
+
+    // Ctrl+click on a running Dock app: mute it, or unmute it. False for an app that is not running, which
+    // then opens as with a plain click.
+    bool ToggleDockAppMute(size_t idx) {
+        auto& dock = live_data_.dock;
+        if (idx >= dock.items.size()) return false;
+        const auto& it = dock.items[idx];
+        if (!it.running || it.is_ghost) return false;
+#ifdef PULSE_DESKTOP_DRAG_TEST
+        test_dock_activations_.push_back(L"app:mute");
+        if (!test_real_dock_app_) return true; // never mute the tester's own apps
+#endif
+        const live::AudioAppMatch match = DockAudioMatch(it);
+        const live::AppVolumeResult r = match.empty() ? live::AppVolumeResult{} : live::ChangeAppAudio(match, 0, true, false);
+        if (!r.found) {
+            wchar_t text[256]{};
+            swprintf_s(text, l10n::Get(l10n::StringId::DockNoAudioSession).c_str(),
+                       it.title.empty() ? L"该应用" : it.title.c_str());
+            ShowInfoToast(text);
+            return true;
+        }
+        ShowDockAppVolumeOsd(it, r.pct, r.muted);
+        if (overlays_.ActiveKind() == overlays::OverlayKind::DockSystemPanel) dock_sys_monitor_.RequestRefresh(false);
+        return true;
+    }
+
     // Answered or stopped flashes drop out. Nothing to repaint otherwise: the marks hold still once
     // their pulse ends, and the animation clock drives the pulse itself.
     // 稍后提醒 hides an app's current request for 15 minutes; 免打扰 keeps its marks grey for an hour.
@@ -3063,6 +3155,31 @@ private:
                 } else if (!n.app_id.empty()) {
                     LaunchDetached(L"shell:AppsFolder\\" + n.app_id);   // a sender known only by its id
                 }
+            }
+        } else if (cmd.starts_with("app-mute:")) {
+            // 应用 rows of the volume panel: an app's icon mutes or unmutes it.
+            const std::wstring key = ipc::Utf8ToWide(cmd.substr(9));
+            auto& apps = live_data_.dock.sys_snap.audio_apps;
+            const auto a = std::find_if(apps.begin(), apps.end(), [&](const live::AudioAppEntry& e) { return e.key == key; });
+            const bool mute = a == apps.end() || !a->muted;
+            if (live::SetAudioAppMute(key, mute) && a != apps.end()) a->muted = mute;
+            dock_sys_monitor_.RequestRefresh(false);
+        } else if (cmd.starts_with("app-vol:")) {
+            // ... and its slider sets its level ("app-vol:<pct>:<key>").
+            const std::string rest = cmd.substr(8);
+            const size_t colon = rest.find(':');
+            if (colon != std::string::npos) {
+                const int pct = std::clamp(std::atoi(rest.c_str()), 0, 100);
+                const std::wstring key = ipc::Utf8ToWide(rest.substr(colon + 1));
+                if (live::SetAudioAppVolume(key, pct)) {
+                    for (auto& e : live_data_.dock.sys_snap.audio_apps) {
+                        if (e.key == key) {
+                            e.pct = pct;
+                            e.muted = pct == 0;
+                        }
+                    }
+                }
+                dock_sys_monitor_.RequestRefresh(false);
             }
         } else if (cmd == "vol-mute") {
             int p = live_data_.dock.sys_snap.volume_pct;
@@ -11053,6 +11170,9 @@ private:
                 const size_t prev_slots = live_data_.dock.sys_slots.size();
                 live_data_.dock.sys_snap = dock_sys_monitor_.Snapshot();
                 SyncDockAttention(); // tray icons came, went or changed pid
+                // 应用 rows are sampled only while the volume panel is open.
+                dock_sys_monitor_.SetAudioAppsWanted(overlays_.ActiveKind() == overlays::OverlayKind::DockSystemPanel &&
+                                                     overlays_.ActiveDockPanelKind() == overlays::DockPanelKind::Volume);
                 if (overlays_.ActiveKind() == overlays::OverlayKind::DockSystemPanel) {
                     overlays_.UpdateDockSystemPanel(live_data_.dock.sys_snap);
                 }
@@ -12692,6 +12812,8 @@ private:
                 if (resolved >= 0 && static_cast<size_t>(resolved) < live_data_.dock.items.size() &&
                     (hit == resolved || (move_dist <= 14.0f && in_bar))) {
                     const bool shift_new = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                    const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                    if (ctrl && !shift_new && ToggleDockAppMute(static_cast<size_t>(resolved))) return 0;
                     ActivateDockBarItem(static_cast<size_t>(resolved), shift_new);
                 }
                 return 0;
@@ -12987,6 +13109,8 @@ private:
                 const int hit = live_data_.dock.HitTestItem(static_cast<float>(x), static_cast<float>(y));
                 if (hit >= 0) {
                     const bool shift_new = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                    const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                    if (ctrl && !shift_new && ToggleDockAppMute(static_cast<size_t>(hit))) return 0; // a second Ctrl+click
                     ActivateDockBarItem(static_cast<size_t>(hit), shift_new);
                 }
                 return 0;
@@ -13144,6 +13268,10 @@ private:
                 live_data_.dock.HitTestBar(static_cast<float>(c.x), static_cast<float>(c.y), dock_bar_pointer_inside_)) {
                 const int hit = live_data_.dock.HitTestItem(static_cast<float>(c.x), static_cast<float>(c.y));
                 if (hit >= 0 && StepNowPlayingVolume(static_cast<size_t>(hit), GET_WHEEL_DELTA_WPARAM(wp))) {
+                    handled = true;
+                    return 0;
+                }
+                if (hit >= 0 && StepPlayingAppVolume(static_cast<size_t>(hit), GET_WHEEL_DELTA_WPARAM(wp))) {
                     handled = true;
                     return 0;
                 }
@@ -13586,6 +13714,9 @@ private:
     std::vector<live::CapabilityUse> device_uses_; // apps using the microphone / camera now
     int dock_media_wheel_accum_ = 0;     // partial wheel notches over the now-playing icon
     uint64_t dock_media_wheel_tick_ = 0;
+    int dock_app_wheel_accum_ = 0;       // the same over another app that sounds now
+    uint64_t dock_app_wheel_tick_ = 0;
+    std::wstring dock_app_wheel_key_;
     bool dock_bar_sys_hover_ = false;
     uint64_t last_battery_sample_ms_ = 0;
     uint64_t last_bt_sample_ms_ = 0;

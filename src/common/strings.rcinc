@@ -6983,6 +6983,9 @@ BEGIN
     IDS_DOCK_FORCE_QUIT_HELPERS "还会结束 %d 个后台进程"
     IDS_DOCK_FORCE_QUIT_DONE "已强制退出 %s"
     IDS_DOCK_FORCE_QUIT_FAILED "%s 有进程没能结束（可能以管理员身份运行）"
+    IDS_DOCK_VOLUME_APPS "应用"
+    IDS_DOCK_SYSTEM_SOUNDS "系统声音"
+    IDS_DOCK_NO_AUDIO_SESSION "%s 没有声音"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13965,6 +13968,9 @@ BEGIN
     IDS_DOCK_FORCE_QUIT_HELPERS "Also ends %d background processes"
     IDS_DOCK_FORCE_QUIT_DONE "Force quit %s"
     IDS_DOCK_FORCE_QUIT_FAILED "Some of %s could not be ended (it may be running as administrator)"
+    IDS_DOCK_VOLUME_APPS "Apps"
+    IDS_DOCK_SYSTEM_SOUNDS "System sounds"
+    IDS_DOCK_NO_AUDIO_SESSION "%s has no sound"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

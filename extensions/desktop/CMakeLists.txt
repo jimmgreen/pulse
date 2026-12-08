@@ -750,6 +750,13 @@ target_compile_options(pulse_desktop_chat_sources_test PRIVATE /W4 /WX /permissi
 target_compile_definitions(pulse_desktop_chat_sources_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_include_directories(pulse_desktop_chat_sources_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
 
+add_executable(pulse_desktop_app_volume_test tests/app_volume_test.cpp host/live/app_volume.cpp)
+target_compile_features(pulse_desktop_app_volume_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_app_volume_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_app_volume_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_app_volume_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+target_link_libraries(pulse_desktop_app_volume_test PRIVATE ole32 shlwapi version uuid)
+
 add_executable(pulse_desktop_app_processes_test tests/app_processes_test.cpp host/live/app_processes.cpp)
 target_compile_features(pulse_desktop_app_processes_test PRIVATE cxx_std_20)
 target_compile_options(pulse_desktop_app_processes_test PRIVATE /W4 /WX /permissive- /utf-8)

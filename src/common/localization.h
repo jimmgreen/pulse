@@ -6993,6 +6993,9 @@ enum class StringId : UINT {
     DockForceQuitHelpers = IDS_DOCK_FORCE_QUIT_HELPERS,
     DockForceQuitDone = IDS_DOCK_FORCE_QUIT_DONE,
     DockForceQuitFailed = IDS_DOCK_FORCE_QUIT_FAILED,
+    DockVolumeApps = IDS_DOCK_VOLUME_APPS,
+    DockSystemSounds = IDS_DOCK_SYSTEM_SOUNDS,
+    DockNoAudioSession = IDS_DOCK_NO_AUDIO_SESSION,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

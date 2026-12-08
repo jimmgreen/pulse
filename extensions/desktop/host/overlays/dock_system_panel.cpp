@@ -325,6 +325,23 @@ std::vector<const live::DockBluetoothDevice*> BatteryReportingDevices(const live
     return out;
 }
 
+// The volume panel's 应用 block (its rule and label, then a row per program); nothing without sessions.
+constexpr float kAudioAppRowH = 36.0f;
+int DockAudioAppsBlockH(const live::DockSystemSnapshot& snap) noexcept {
+    const size_t m = std::min(snap.audio_apps.size(), live::kDockAudioAppRows);
+    return m == 0 ? 0 : static_cast<int>(30.0f + static_cast<float>(m) * kAudioAppRowH + 4.0f);
+}
+
+// A program's name cut to about `em` characters' width (CJK counts as one, Latin as about half) with an ellipsis.
+std::wstring FitAudioAppName(const std::wstring& s, float em) {
+    float used = 0.0f;
+    for (size_t i = 0; i < s.size(); ++i) {
+        used += s[i] >= 0x2E80 ? 1.0f : 0.56f;
+        if (used > em) return s.substr(0, i > 0 ? i - 1 : 0) + L"…";
+    }
+    return s;
+}
+
 void ComputeDockPanelDimensions(DockPanelKind kind, const live::DockSystemSnapshot& snap,
                                 int& out_w, int& out_h, bool power_sleep_row = true) noexcept {
     out_w = 312;
@@ -358,7 +375,7 @@ void ComputeDockPanelDimensions(DockPanelKind kind, const live::DockSystemSnapsh
     }
     case DockPanelKind::Volume: {
         const int n = std::max(1, static_cast<int>(std::min<size_t>(snap.audio_devices.size(), 5)));
-        out_h = 128 + n * 38 + 46;
+        out_h = 128 + DockAudioAppsBlockH(snap) + n * 38 + 46;
         break;
     }
     case DockPanelKind::Bluetooth: {
@@ -490,6 +507,10 @@ bool DesktopOverlayController::OpenDockSystemPanel(const RECT& work_area,
     dock_panel_month_offset_ = 0;
     dock_vol_dragging_ = false;
     dock_vol_track_ = {};
+    dock_app_tracks_.clear();
+    dock_app_drag_key_.clear();
+    dock_panel_anchor_ = anchor_screen_rc;
+    dock_panel_dock_pos_ = dock_position;
     dock_power_confirm_.reset();
     dock_power_drawn_left_ = -1;
     if (kind == DockPanelKind::Power) {
@@ -521,7 +542,22 @@ bool DesktopOverlayController::OpenDockSystemPanel(const RECT& work_area,
 
 void DesktopOverlayController::UpdateDockSystemPanel(const live::DockSystemSnapshot& snap) {
     if (active_kind_ != OverlayKind::DockSystemPanel) return;
+    // While an app's slider is held its rows stay as they are, under the pointer.
+    std::vector<live::AudioAppEntry> held;
+    if (!dock_app_drag_key_.empty()) held = dock_panel_snap_.audio_apps;
     dock_panel_snap_ = snap;
+    if (!dock_app_drag_key_.empty()) dock_panel_snap_.audio_apps = std::move(held);
+    if (dock_panel_kind_ == DockPanelKind::Volume && hwnd_) {
+        // Programs that start or stop having sound add or drop a row: the panel grows or shrinks.
+        int w = 312, h = 220;
+        ComputeDockPanelDimensions(DockPanelKind::Volume, dock_panel_snap_, w, h);
+        if (h != card_h_ || w != card_w_) {
+            int x = 0, y = 0;
+            AnchorDockPopup(work_area_, dock_panel_anchor_, dock_panel_dock_pos_, w, h, x, y);
+            RepositionAndShow(x, y, w, h, false);
+            return;
+        }
+    }
     Render();
 }
 
@@ -609,6 +645,49 @@ bool DesktopOverlayController::ApplyDockVolumeTrackAtX(int card_x, bool dragging
     return true;
 }
 
+bool DesktopOverlayController::ApplyDockAppTrackAtX(int card_x, bool dragging) noexcept {
+    const RECT tr = dock_app_drag_track_;
+    if (dock_app_drag_key_.empty() || tr.right <= tr.left) return false;
+    const float t = std::clamp(static_cast<float>(card_x - tr.left) / static_cast<float>(std::max<LONG>(1, tr.right - tr.left)),
+                               0.0f, 1.0f);
+    const int pct = std::clamp(static_cast<int>(std::lround(t * 100.0f)), 0, 100);
+    for (auto& a : dock_panel_snap_.audio_apps) {
+        if (a.key == dock_app_drag_key_) {
+            a.pct = pct;
+            a.muted = pct == 0;
+        }
+    }
+    if (pct != dock_app_drag_sent_pct_ && callbacks_.on_dock_panel_action) {
+        dock_app_drag_sent_pct_ = pct;
+        callbacks_.on_dock_panel_action("app-vol:" + std::to_string(pct) + ":" + ipc::WideToUtf8(dock_app_drag_key_));
+    }
+    (void)dragging;
+    Render();
+    return true;
+}
+
+bool DesktopOverlayController::BeginDockAppTrackDrag(int card_x, int card_y) noexcept {
+    if (active_kind_ != OverlayKind::DockSystemPanel || dock_panel_kind_ != DockPanelKind::Volume) return false;
+    for (const auto& t : dock_app_tracks_) {
+        // A little slack either side, so the ends are easy to grab.
+        if (card_x < t.track.left - 8 || card_x > t.track.right + 8 || card_y < t.track.top || card_y >= t.track.bottom) continue;
+        dock_app_drag_key_ = t.key;
+        dock_app_drag_track_ = t.track;
+        dock_app_drag_sent_pct_ = -1;
+        if (hwnd_) SetCapture(hwnd_);
+        ApplyDockAppTrackAtX(card_x, true);
+        return true;
+    }
+    return false;
+}
+
+bool DesktopOverlayController::EndDockAppTrackDrag() noexcept {
+    if (dock_app_drag_key_.empty()) return false;
+    dock_app_drag_key_.clear();
+    Render();
+    return true;
+}
+
 bool DesktopOverlayController::HandleDockPanelAction(const std::string& act) {
     if (!act.starts_with("dk:")) return false;
     const std::string cmd = act.substr(3);
@@ -667,6 +746,16 @@ bool DesktopOverlayController::HandleDockPanelAction(const std::string& act) {
     }
     if (cmd == "power-confirm") {
         if (dock_power_confirm_) RunDockPowerAction(*dock_power_confirm_);
+        return true;
+    }
+    if (cmd.starts_with("app-mute:")) {
+        // An app's icon in the 应用 rows: mute it, or unmute it.
+        const std::wstring key = ipc::Utf8ToWide(cmd.substr(9));
+        for (auto& a : dock_panel_snap_.audio_apps) {
+            if (a.key == key) a.muted = !a.muted;
+        }
+        if (callbacks_.on_dock_panel_action) callbacks_.on_dock_panel_action(cmd);
+        Render();
         return true;
     }
     if (cmd == "vol-mute") {
@@ -1098,10 +1187,71 @@ void DesktopOverlayController::DrawDockSystemPanel(ID2D1DeviceContext* dc, float
         click_regions_.push_back({"dk:vol-mute", RECT{static_cast<LONG>(bar_l), static_cast<LONG>(bar_t),
                                                       static_cast<LONG>(bar_l + 34.0f), static_cast<LONG>(bar_b)}});
 
-        hline(92.0f);
-        text(L"输出设备", fmt_small_.Get(), 16.0f, 100.0f, w - 16.0f, 118.0f, sec);
+        // 应用: each program with sound, its own level (a slider) and mute (its icon).
+        dock_app_tracks_.clear();
+        float sec_top = 92.0f;
+        const size_t apps_n = std::min(snap.audio_apps.size(), live::kDockAudioAppRows);
+        if (apps_n > 0) {
+            hline(sec_top);
+            text(l10n::Get(l10n::StringId::DockVolumeApps), fmt_small_.Get(), 16.0f, sec_top + 8.0f, w - 16.0f, sec_top + 26.0f, sec);
+            float ay = sec_top + 30.0f;
+            for (size_t i = 0; i < apps_n; ++i) {
+                const auto& app = snap.audio_apps[i];
+                const float cy = ay + kAudioAppRowH * 0.5f;
+                const std::string mute_act = "dk:app-mute:" + ipc::WideToUtf8(app.key);
+                const D2D1_RECT_F icon_hit{ox + 10.0f, oy + cy - 15.0f, ox + 40.0f, oy + cy + 15.0f};
+                if (hovered_action_id_ == mute_act) {
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(icon_hit, 8.0f, 8.0f), Brush(dc, hover_bg));
+                }
+                ID2D1Bitmap* bmp = app.system ? nullptr : GetOrLoadDockTrayIcon(dc, app.exe_path, nullptr);
+                if (bmp) {
+                    const D2D1_RECT_F ir{ox + 15.0f, oy + cy - 10.0f, ox + 35.0f, oy + cy + 10.0f};
+                    dc->DrawBitmap(bmp, &ir, app.muted ? 0.35f : 1.0f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, nullptr);
+                    if (app.muted) {
+                        // Muted: a red stroke across the icon.
+                        dc->DrawLine(D2D1::Point2F(ox + 15.5f, oy + cy + 9.5f), D2D1::Point2F(ox + 34.5f, oy + cy - 9.5f),
+                                     Brush(dc, 0xFFFF453Au), 2.0f, round.Get());
+                    }
+                } else {
+                    DrawSmallSpeaker(fac.Get(), dc, Brush(dc, pri), round.Get(), ox + 25.0f, oy + cy, app.pct, app.muted, pri, dim);
+                }
+                click_regions_.push_back({mute_act, RECT{10, static_cast<LONG>(cy - 15.0f), 40, static_cast<LONG>(cy + 15.0f)}});
 
-        float y = 122.0f;
+                const std::wstring name = app.system ? l10n::Get(l10n::StringId::DockSystemSounds) : app.name;
+                text(FitAudioAppName(name, 6.4f), fmt_body_.Get(), 46.0f, cy - 10.0f, 138.0f, cy + 10.0f, app.muted ? sec : pri);
+
+                // The slider: a thin track, filled up to the level, and a knob.
+                const float tl = 144.0f, tr = w - 58.0f;
+                // Muted keeps the knob at the level it returns to; the fill goes grey.
+                const float frac_a = std::clamp(static_cast<float>(app.pct) / 100.0f, 0.0f, 1.0f);
+                const float kx = tl + (tr - tl) * frac_a;
+                dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + tl, oy + cy - 2.0f, ox + tr, oy + cy + 2.0f), 2.0f, 2.0f),
+                                         Brush(dc, chip_bg));
+                dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + tl, oy + cy - 2.0f, ox + tr, oy + cy + 2.0f), 2.0f, 2.0f),
+                                         Brush(dc, line));
+                if (frac_a > 0.0f) {
+                    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(ox + tl, oy + cy - 2.0f, ox + kx, oy + cy + 2.0f), 2.0f, 2.0f),
+                                             app.muted ? Brush(dc, dim)
+                                                       : Brush(dc, light_ink ? 0xE6FFFFFFu : accent_argb_, light_ink ? 0.90f : 0.88f));
+                }
+                const bool held = dock_app_drag_key_ == app.key;
+                dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ox + kx, oy + cy), held ? 7.0f : 6.0f, held ? 7.0f : 6.0f),
+                                Brush(dc, light_ink ? 0xFFF5F5F7u : 0xFFFFFFFFu));
+                dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(ox + kx, oy + cy), held ? 7.0f : 6.0f, held ? 7.0f : 6.0f),
+                                Brush(dc, light_ink ? 0x33000000u : 0x2A000000u), 1.0f);
+                dock_app_tracks_.push_back({app.key, RECT{static_cast<LONG>(tl), static_cast<LONG>(ay + 2.0f),
+                                                          static_cast<LONG>(tr), static_cast<LONG>(ay + kAudioAppRowH - 2.0f)}});
+
+                right_aligned(app.muted ? std::wstring(L"静音") : (std::to_wstring(app.pct) + L"%"), fmt_small_right_.Get(),
+                              w - 54.0f, cy - 9.0f, w - 16.0f, cy + 9.0f, app.muted ? 0xFFFF453Au : sec);
+                ay += kAudioAppRowH;
+            }
+            sec_top = ay + 4.0f;
+        }
+        hline(sec_top);
+        text(L"输出设备", fmt_small_.Get(), 16.0f, sec_top + 8.0f, w - 16.0f, sec_top + 26.0f, sec);
+
+        float y = sec_top + 30.0f;
         const size_t n = std::min<size_t>(snap.audio_devices.size(), 5);
         for (size_t i = 0; i < n; ++i) {
             const auto& dev = snap.audio_devices[i];

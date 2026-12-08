@@ -940,6 +940,8 @@ void DesktopOverlayController::Dismiss() noexcept {
     dock_panel_tray_index_ = -1;
     dock_vol_dragging_ = false;
     dock_vol_track_ = {};
+    dock_app_tracks_.clear();
+    dock_app_drag_key_.clear();
     if (shell_session_id_ != 0 && callbacks_.on_close_shell_session) {
         callbacks_.on_close_shell_session(shell_session_id_);
     }
@@ -6303,6 +6305,10 @@ void DesktopOverlayController::HandleMouseMove(int card_x, int card_y) {
         ApplyDockVolumeTrackAtX(card_x, true);
         return;
     }
+    if (active_kind_ == OverlayKind::DockSystemPanel && !dock_app_drag_key_.empty()) {
+        ApplyDockAppTrackAtX(card_x, true);
+        return;
+    }
 
     if (active_kind_ == OverlayKind::BeautifyDrawer && !dragging_beautify_slider_.empty()) {
         if (ApplyBeautifySliderAtX(dragging_beautify_slider_, card_x)) {
@@ -6449,6 +6455,7 @@ void DesktopOverlayController::HandleLeftClick(int card_x, int card_y) {
         ApplyDockVolumeTrackAtX(card_x, true);
         return;
     }
+    if (BeginDockAppTrackDrag(card_x, card_y)) return;
 
     if (active_kind_ == OverlayKind::BeautifyDrawer) {
         for (const auto& sl : beautify_sliders_) {
@@ -7271,6 +7278,11 @@ LRESULT DesktopOverlayController::HandleWndProc(UINT msg, WPARAM wparam, LPARAM 
             Render();
             return 0;
         }
+        if (!dock_app_drag_key_.empty()) {
+            if (hwnd_ && GetCapture() == hwnd_) ReleaseCapture();
+            EndDockAppTrackDrag();
+            return 0;
+        }
         if (!dragging_beautify_slider_.empty()) {
             dragging_beautify_slider_.clear();
             if (hwnd_ && GetCapture() == hwnd_) ReleaseCapture();
@@ -7286,6 +7298,7 @@ LRESULT DesktopOverlayController::HandleWndProc(UINT msg, WPARAM wparam, LPARAM 
             }
             Render();
         }
+        if (!dock_app_drag_key_.empty() && reinterpret_cast<HWND>(lparam) != hwnd_) EndDockAppTrackDrag();
         if (!dragging_beautify_slider_.empty() && reinterpret_cast<HWND>(lparam) != hwnd_) {
             dragging_beautify_slider_.clear();
             NotifyBeautifyChanged(false);

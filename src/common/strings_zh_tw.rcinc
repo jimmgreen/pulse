@@ -6981,4 +6981,7 @@ BEGIN
     IDS_DOCK_FORCE_QUIT_HELPERS "還會結束 %d 個背景處理程序"
     IDS_DOCK_FORCE_QUIT_DONE "已強制結束 %s"
     IDS_DOCK_FORCE_QUIT_FAILED "%s 有處理程序未能結束（可能以系統管理員身分執行）"
+    IDS_DOCK_VOLUME_APPS "應用程式"
+    IDS_DOCK_SYSTEM_SOUNDS "系統音效"
+    IDS_DOCK_NO_AUDIO_SESSION "%s 沒有聲音"
 END

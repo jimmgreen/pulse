@@ -7010,3 +7010,6 @@ DockForceQuitWarn	IDS_DOCK_FORCE_QUIT_WARN	8444	未保存的内容会丢失	Unsa
 DockForceQuitHelpers	IDS_DOCK_FORCE_QUIT_HELPERS	8445	还会结束 %d 个后台进程	Also ends %d background processes	還會結束 %d 個背景處理程序
 DockForceQuitDone	IDS_DOCK_FORCE_QUIT_DONE	8446	已强制退出 %s	Force quit %s	已強制結束 %s
 DockForceQuitFailed	IDS_DOCK_FORCE_QUIT_FAILED	8447	%s 有进程没能结束（可能以管理员身份运行）	Some of %s could not be ended (it may be running as administrator)	%s 有處理程序未能結束（可能以系統管理員身分執行）
+DockVolumeApps	IDS_DOCK_VOLUME_APPS	8448	应用	Apps	應用程式
+DockSystemSounds	IDS_DOCK_SYSTEM_SOUNDS	8449	系统声音	System sounds	系統音效
+DockNoAudioSession	IDS_DOCK_NO_AUDIO_SESSION	8450	%s 没有声音	%s has no sound	%s 沒有聲音

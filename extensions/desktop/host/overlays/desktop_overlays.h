@@ -837,6 +837,20 @@ private:
     bool dock_panel_drew_live_glass_ = false;
     RECT dock_vol_track_{};
     bool dock_vol_dragging_ = false;
+    // Volume panel 应用 rows: each slider's track (left..right, the row's height), and the one held.
+    struct DockAppTrack {
+        std::wstring key;
+        RECT track{};
+    };
+    std::vector<DockAppTrack> dock_app_tracks_;
+    std::wstring dock_app_drag_key_;
+    RECT dock_app_drag_track_{};
+    int dock_app_drag_sent_pct_ = -1;
+    RECT dock_panel_anchor_{};       // where the open panel hangs from, to re-anchor it when it changes size
+    uint8_t dock_panel_dock_pos_ = 0;
+    bool ApplyDockAppTrackAtX(int card_x, bool dragging) noexcept;
+    bool BeginDockAppTrackDrag(int card_x, int card_y) noexcept;
+    bool EndDockAppTrackDrag() noexcept;
     int dock_osd_volume_pct_ = 50;
     bool dock_osd_muted_ = false;
     // ⏻ panel: the action waiting on its confirmation, when its countdown ends, and the rows shown.

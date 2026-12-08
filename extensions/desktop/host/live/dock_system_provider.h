@@ -13,6 +13,7 @@
 #include <shellapi.h>
 
 #include "host/live/widget_live_extras.h"
+#include "host/live/app_volume.h"
 
 #include <cstdint>
 #include <memory>
@@ -133,6 +134,9 @@ struct DockSystemSnapshot {
     std::wstring date_text;    // M/D
     int notification_count = 0;
 
+    // 8. Programs with an audio session (the volume panel's 应用 rows), only while that panel is open
+    std::vector<AudioAppEntry> audio_apps;
+
     bool operator==(const DockSystemSnapshot&) const noexcept = default;
 };
 
@@ -175,6 +179,8 @@ public:
     void SetPinnedTrayKeys(const std::vector<std::wstring>& keys);
     void SetForegroundHint(HWND hwnd) noexcept;
     void RequestRefresh(bool include_slow = true) noexcept;
+    // Sample DockSystemSnapshot::audio_apps (each second, like the volume) while the volume panel is open.
+    void SetAudioAppsWanted(bool wanted) noexcept;
     DockSystemSnapshot Snapshot() const;
 
 private:

@@ -7003,5 +7003,8 @@
 #define IDS_DOCK_FORCE_QUIT_HELPERS                                                      8445
 #define IDS_DOCK_FORCE_QUIT_DONE                                                         8446
 #define IDS_DOCK_FORCE_QUIT_FAILED                                                       8447
+#define IDS_DOCK_VOLUME_APPS                                                             8448
+#define IDS_DOCK_SYSTEM_SOUNDS                                                           8449
+#define IDS_DOCK_NO_AUDIO_SESSION                                                        8450
 
 #endif  // PULSE_STRING_IDS_H
