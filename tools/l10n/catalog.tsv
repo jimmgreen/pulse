@@ -6978,3 +6978,4 @@ UilPanelCards	IDS_UIL_PANEL_CARDS	8400	面板做成卡片	Panels as cards
 UilPanelCardsDesc	IDS_UIL_PANEL_CARDS_DESC	8401	壁纸铺底时，侧边栏、地址栏、文件列表和详情各成一张卡片，卡片之间透出壁纸	Over a wallpaper, the sidebar, address row, file list and details each sit on a card with the wallpaper between them	
 UilAddressTitle	IDS_UIL_ADDRESS_TITLE	8402	标题式地址栏	Address as a title	
 UilAddressTitleDesc	IDS_UIL_ADDRESS_TITLE_DESC	8403	地址栏并入标题栏时，当前文件夹显示为大标题，路径以小字排在下面	With the address in the title bar, the current folder shows as a large title with its path in small type below	
+DockJumpTasks	IDS_DOCK_JUMP_TASKS	8438	任务	Tasks	工作

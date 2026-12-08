@@ -214,6 +214,24 @@ struct ContextMenuSpec {
     uint64_t dock_active_hwnd = 0;
     std::vector<std::pair<uint64_t, std::wstring>> dock_item_windows;
     std::vector<std::pair<std::wstring, std::wstring>> dock_recent_downloads;
+    // DockBar, App: the app's jump list as the taskbar shows it (已固定, 最近使用, the app's own categories, 任务),
+    // each row carrying what the host starts for it.
+    struct DockJumpRow {
+        std::wstring label;
+        std::wstring program;   // empty: open `target`
+        std::wstring args;
+        std::wstring work_dir;
+        std::wstring target;
+        wchar_t glyph = 0;
+        bool folder = false;
+    };
+    struct DockJumpSection {
+        std::wstring title;
+        std::vector<DockJumpRow> rows;
+    };
+    std::vector<DockJumpSection> dock_jump_sections;
+    bool dock_item_can_run_as = false;      // 以管理员身份运行: a local program or shortcut outside WindowsApps
+    bool dock_item_has_properties = false;  // 属性: a local launch path
     // 稍后提醒 / 免打扰 on a Dock app: it is asking for attention now; muted until this time ("16:30").
     bool dock_item_attention = false;
     std::wstring dock_item_muted_until;
@@ -506,6 +524,7 @@ private:
         bool checked = false;
         bool is_icon_bar = false;
         bool is_tag_row = false;
+        bool is_header = false;  // a section title (a jump list's 最近使用 / 任务): small, grey, never clicked
         bool is_shell_verb = false;
         bool is_danger = false;
         bool is_accent_primary = false;

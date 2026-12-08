@@ -6971,5 +6971,6 @@
 #define IDS_UIL_PANEL_CARDS_DESC                                                         8401
 #define IDS_UIL_ADDRESS_TITLE                                                            8402
 #define IDS_UIL_ADDRESS_TITLE_DESC                                                       8403
+#define IDS_DOCK_JUMP_TASKS                                                              8438
 
 #endif  // PULSE_STRING_IDS_H

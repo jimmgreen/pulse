@@ -1447,8 +1447,29 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
                 if (can_new_win) {
                     menu_rows_.push_back(mk_row("dock-new-instance", L'\xE710', L"打开新窗口"));
                 }
+                // The app's jump list, as on the taskbar: pinned places, recent files and workspaces, its tasks.
+                if (!menu_spec_.dock_jump_sections.empty() && !menu_rows_.empty()) menu_rows_.back().separator_after = true;
+                for (size_t si = 0; si < menu_spec_.dock_jump_sections.size(); ++si) {
+                    const auto& section = menu_spec_.dock_jump_sections[si];
+                    MenuRow head = mk_row("dock-jump-head", 0, section.title);
+                    head.enabled = false;
+                    head.is_header = true;
+                    menu_rows_.push_back(std::move(head));
+                    for (size_t ri = 0; ri < section.rows.size(); ++ri) {
+                        menu_rows_.push_back(mk_row("dock-jump:" + std::to_string(si) + ":" + std::to_string(ri),
+                                                    section.rows[ri].glyph, section.rows[ri].label, {},
+                                                    ri + 1 == section.rows.size()));
+                    }
+                }
+                if (menu_spec_.dock_item_can_run_as) {
+                    menu_rows_.push_back(mk_row("dock-runas", L'\xE7EF', std::wstring(l10n::Get(l10n::StringId::ShellRunAs))));
+                }
                 if (menu_spec_.target_path.size() >= 3 && menu_spec_.target_path[1] == L':') {
                     menu_rows_.push_back(mk_row("dock-reveal", L'\xE8B7', L"在文件夹中显示"));
+                }
+                if (menu_spec_.dock_item_has_properties) {
+                    menu_rows_.push_back(mk_row("dock-properties", L'\xE946', std::wstring(l10n::Get(l10n::StringId::Properties)),
+                                                {}, true));
                 }
                 // QQ / 微信 and other apps that ask for attention: put a request off, or mute the app.
                 if (menu_spec_.dock_item_attention || !menu_spec_.dock_item_muted_until.empty() ||
@@ -1987,7 +2008,7 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
     int y = 6;
     const int menu_w = 264;
     for (auto& r : menu_rows_) {
-        const int row_h = r.is_icon_bar ? 38 : (r.is_tag_row ? 34 : 30);
+        const int row_h = r.is_icon_bar ? 38 : (r.is_tag_row ? 34 : (r.is_header ? 24 : 30));
         r.bounds = RECT{5, y, menu_w - 5, y + row_h};
         y += row_h;
         if (r.separator_after) y += 9;
@@ -3188,6 +3209,9 @@ void DesktopOverlayController::DrawMenuRowList(ID2D1DeviceContext* dc, float ox,
                          fmt_small_right_.Get(),
                          D2D1::RectF(rc.right - 56.0f, rc.top, rc.right - 10.0f, rc.bottom),
                          Brush(dc, sec));
+        } else if (row.is_header) {
+            dc->DrawText(row.label.c_str(), static_cast<UINT32>(row.label.size()), fmt_small_.Get(),
+                         D2D1::RectF(rc.left + 10.0f, rc.top + 5.0f, rc.right - 10.0f, rc.bottom), Brush(dc, sec));
         } else {
             const bool hot = (static_cast<int>(i) == hot_row) && row.enabled;
             if (hot) {

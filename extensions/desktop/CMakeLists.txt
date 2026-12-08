@@ -99,6 +99,7 @@ add_library(pulse_desktop_mount_gfx STATIC
     host/live/dock_attention.cpp
     host/live/dock_now_playing.cpp
     host/live/app_volume.cpp
+    host/live/jump_list.cpp
     host/live/capability_usage.cpp
     host/live/dock_device_use.cpp
     host/live/dock_downloads.cpp
@@ -723,6 +724,13 @@ target_compile_options(pulse_desktop_app_drawer_ui_test PRIVATE /W4 /WX /permiss
 target_compile_definitions(pulse_desktop_app_drawer_ui_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_include_directories(pulse_desktop_app_drawer_ui_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
 target_link_libraries(pulse_desktop_app_drawer_ui_test PRIVATE pulse_desktop_mount_gfx pulse_desktop_model)
+
+add_executable(pulse_desktop_jump_list_test tests/jump_list_test.cpp host/live/jump_list.cpp)
+target_compile_features(pulse_desktop_jump_list_test PRIVATE cxx_std_20)
+target_compile_options(pulse_desktop_jump_list_test PRIVATE /W4 /WX /permissive- /utf-8)
+target_compile_definitions(pulse_desktop_jump_list_test PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(pulse_desktop_jump_list_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+target_link_libraries(pulse_desktop_jump_list_test PRIVATE ole32 shell32 shlwapi propsys uuid)
 
 add_executable(pulse_desktop_app_catalog_cache_test tests/app_catalog_cache_test.cpp)
 target_compile_features(pulse_desktop_app_catalog_cache_test PRIVATE cxx_std_20)

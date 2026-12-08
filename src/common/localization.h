@@ -6961,6 +6961,7 @@ enum class StringId : UINT {
     UilPanelCardsDesc = IDS_UIL_PANEL_CARDS_DESC,
     UilAddressTitle = IDS_UIL_ADDRESS_TITLE,
     UilAddressTitleDesc = IDS_UIL_ADDRESS_TITLE_DESC,
+    DockJumpTasks = IDS_DOCK_JUMP_TASKS,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

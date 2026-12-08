@@ -6951,6 +6951,7 @@ BEGIN
     IDS_STAGE_STRIP_APPS "侧栏最多显示 %d 个应用"
     IDS_STAGE_MENU_LOCK "把舞台上的应用锁成组合"
     IDS_STAGE_MENU_SPLIT "拆开组合"
+    IDS_DOCK_JUMP_TASKS "任务"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13901,6 +13902,7 @@ BEGIN
     IDS_STAGE_STRIP_APPS "Strip shows up to %d apps"
     IDS_STAGE_MENU_LOCK "Lock the stage's apps together"
     IDS_STAGE_MENU_SPLIT "Split into separate apps"
+    IDS_DOCK_JUMP_TASKS "Tasks"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

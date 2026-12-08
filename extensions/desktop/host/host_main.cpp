@@ -43,6 +43,7 @@
 #include "host/live/widget_live_extras.h"
 #include "host/live/dock_attention.h"
 #include "host/live/app_volume.h"
+#include "host/live/jump_list.h"
 #include "host/live/dock_device_use.h"
 #include "host/live/dock_downloads.h"
 #include "host/live/dock_focus.h"
@@ -1747,6 +1748,7 @@ public:
         dock_sys_monitor_.Start(mount_.Hwnd(), kMsgDockSysReady);
         dock_sys_monitor_.SetEnabled(state_.settings.dock_enabled && state_.settings.dock_system_area);
         StartShellAttention();
+        if (!host::IsHeadlessTestMode()) live::StartJumpListIndex();  // the Dock menus' jump lists
         if (model::BoardHasKind(state_.tiles, model::TileKind::Battery)) {
             live_data_.battery = live::SampleBatteryPower(true);
             last_battery_sample_ms_ = GetTickCount64();
@@ -4582,6 +4584,91 @@ private:
         }
     }
 
+    // The app's jump list for its Dock menu (live/jump_list.h): the program behind its shortcut or running window,
+    // the AppUserModelID Windows files the list under, then the sections trimmed for a menu.
+    void FillDockJumpList(const render::DockBarItem& it, overlays::ContextMenuSpec& spec) {
+        const std::wstring& path = it.launch_path;
+        const bool local = path.size() >= 3 && path[1] == L':' && (path[2] == L'\\' || path[2] == L'/') &&
+                           !live::IsRemotePath(path);
+        std::wstring lower = path;
+        for (auto& ch : lower) ch = static_cast<wchar_t>(std::towlower(ch));
+        const bool is_program = lower.ends_with(L".exe") || lower.ends_with(L".lnk");
+        spec.dock_item_can_run_as = local && is_program && lower.find(L"\\windowsapps\\") == std::wstring::npos;
+        spec.dock_item_has_properties = local;
+        if (host::IsHeadlessTestMode()) return;  // tests see the menu, not this profile's jump lists
+        HWND window = nullptr;
+        for (HWND wh : it.windows) {
+            if (wh && IsWindow(wh)) {
+                window = wh;
+                break;
+            }
+        }
+        std::wstring exe = local && is_program ? live::ResolveShortcutProgram(path) : std::wstring{};
+        if (window && !(exe.size() > 4 && _wcsicmp(exe.c_str() + exe.size() - 4, L".exe") == 0)) {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(window, &pid);
+            if (HANDLE process = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr) {
+                wchar_t image[MAX_PATH * 2]{};
+                DWORD size = ARRAYSIZE(image);
+                if (QueryFullProcessImageNameW(process, 0, image, &size)) exe = image;
+                CloseHandle(process);
+            }
+        }
+        const std::wstring app_id = live::ResolveJumpAppId(it.aumid, local ? path : exe, window);
+        if (app_id.empty() && exe.empty()) return;
+        for (auto& section : live::LoadJumpSections(app_id, exe)) {
+            overlays::ContextMenuSpec::DockJumpSection out;
+            switch (section.kind) {
+            case live::JumpSectionKind::Pinned: out.title = std::wstring(l10n::Get(l10n::StringId::GroupNetworkPinned)); break;
+            case live::JumpSectionKind::Frequent: out.title = std::wstring(l10n::Get(l10n::StringId::ActPalCommon)); break;
+            case live::JumpSectionKind::Tasks: out.title = std::wstring(l10n::Get(l10n::StringId::DockJumpTasks)); break;
+            case live::JumpSectionKind::Folders: out.title = std::wstring(l10n::Get(l10n::StringId::GroupFolders)); break;
+            case live::JumpSectionKind::Workspaces: out.title = std::wstring(l10n::Get(l10n::StringId::SidebarWorkspaces)); break;
+            case live::JumpSectionKind::Custom: out.title = section.title; break;
+            case live::JumpSectionKind::Recent: break;
+            }
+            if (out.title.empty()) out.title = std::wstring(l10n::Get(l10n::StringId::Recent));
+            const bool tasks = section.kind == live::JumpSectionKind::Tasks;
+            for (live::JumpItem& item : section.items) {
+                if (out.rows.size() >= (tasks ? 8u : 6u)) break;
+                overlays::ContextMenuSpec::DockJumpRow row;
+                row.label = item.name.size() > 34 ? item.name.substr(0, 33) + L"…" : item.name;
+                row.glyph = tasks ? L'\xE8A7' : item.folder ? L'\xE8B7' : live::IsWorkspaceFile(item.target) ? L'\xE943' : L'\xE8A5';
+                row.program = std::move(item.program);
+                row.args = std::move(item.args);
+                row.work_dir = std::move(item.work_dir);
+                row.target = std::move(item.target);
+                row.folder = item.folder;
+                if (!row.label.empty()) out.rows.push_back(std::move(row));
+            }
+            if (!out.rows.empty()) spec.dock_jump_sections.push_back(std::move(out));
+        }
+    }
+
+    // 以管理员身份运行 from the Dock: a shortcut brings its own arguments and folder, a program starts in its own.
+    // The consent prompt blocks ShellExecuteEx until answered, so it runs off the UI thread.
+    static void RunDockItemAsAdmin(const std::wstring& path) {
+        if (path.empty()) return;
+        std::thread([path] {
+            const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            AllowSetForegroundWindow(ASFW_ANY);
+            const bool is_link = path.size() > 4 && _wcsicmp(path.c_str() + path.size() - 4, L".lnk") == 0;
+            std::wstring dir;
+            if (!is_link) {
+                const size_t slash = path.find_last_of(L"\\/");
+                if (slash != std::wstring::npos && slash > 2) dir = path.substr(0, slash);
+            }
+            SHELLEXECUTEINFOW info{sizeof(info)};
+            info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;  // declining the prompt is not an error to show
+            info.lpVerb = L"runas";
+            info.lpFile = path.c_str();
+            info.lpDirectory = dir.empty() ? nullptr : dir.c_str();
+            info.nShow = SW_SHOWNORMAL;
+            ShellExecuteExW(&info);
+            if (SUCCEEDED(com)) CoUninitialize();
+        }).detach();
+    }
+
     void OpenDockBarContextMenu(int hit_idx, POINT scr) {
         overlays::ContextMenuSpec spec{};
         spec.target_kind = overlays::ContextMenuTargetKind::DockBar;
@@ -4668,6 +4755,7 @@ private:
                     }
                 }
             }
+            if (it.kind == render::DockBarItemKind::App) FillDockJumpList(it, spec);
         }
         overlays_.SetAppearance(state_.settings.dark_mode, EffectiveAccentArgb());
         overlays_.SetHostMaterial(interaction_.host_material);
@@ -7906,6 +7994,30 @@ private:
         }
 
         // Handled ahead of the long else-if chain below, which is at the compiler's block nesting limit.
+        if (cmd.starts_with("dock-jump:")) {  // "dock-jump:<section>:<row>"
+            char* end = nullptr;
+            const size_t si = static_cast<size_t>(std::strtoull(cmd.c_str() + 10, &end, 10));
+            const size_t ri = (end && *end == ':') ? static_cast<size_t>(std::strtoull(end + 1, nullptr, 10)) : SIZE_MAX;
+            if (si < spec.dock_jump_sections.size() && ri < spec.dock_jump_sections[si].rows.size()) {
+                const auto& row = spec.dock_jump_sections[si].rows[ri];
+                if (!row.program.empty()) {
+                    LaunchDetached(row.program, row.args, live::IsRemotePath(row.work_dir) ? std::wstring{} : row.work_dir);
+                } else if (row.folder) {
+                    LaunchDetached(L"explorer.exe", L"\"" + row.target + L"\"");
+                } else {
+                    LaunchDetached(row.target);
+                }
+            }
+            return;
+        }
+        if (cmd == "dock-runas") {
+            RunDockItemAsAdmin(spec.target_path);
+            return;
+        }
+        if (cmd == "dock-properties") {
+            if (!spec.target_path.empty()) SHObjectProperties(mount_.Hwnd(), SHOP_FILEPATH, spec.target_path.c_str(), nullptr);
+            return;
+        }
         if (cmd == "dock-apps-open") {
             const int idx = live_data_.dock.FindItemIndexByKey(L"special:apps");
             OpenDockAppDrawerForItem(idx, /*force_refresh=*/false);
