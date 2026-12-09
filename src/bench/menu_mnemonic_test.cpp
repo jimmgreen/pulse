@@ -19,6 +19,59 @@
 
 namespace pulse::ui {
 struct FluentMenuTestPeer {
+    static bool PinHeaderFromMore(FluentMenu& menu, bool row_popover) {
+        const auto point = [&](const FluentMenuModel& model, int row, bool trailing) {
+            return POINT{menu.ShadowMargin() + (trailing ? model.WidthPx() - static_cast<int>(18 * menu.scale_) : 40),
+                         menu.ShadowMargin() + static_cast<int>(model.RowTopPx(row) + model.RowHeightPx(row) * 0.5f)};
+        };
+        menu.sub_ = &menu.first_sub_;
+        menu.OnMouse(point(menu.model_, 1, false), true);
+        if (menu.first_sub_.parent_row != 1) return false;
+        menu.sub_ = &menu.first_sub_;
+        menu.OnSubMouse(point(menu.first_sub_.model, 0, false), true);
+        if (menu.deeper_subs_.empty() || menu.deeper_subs_.front()->parent_row != 0) return false;
+        menu.sub_ = &menu.first_sub_;
+        if (row_popover) {
+            const auto pt = point(menu.first_sub_.model, 0, false);
+            SendMessageW(menu.first_sub_.hwnd, WM_RBUTTONUP, 0, MAKELPARAM(pt.x, pt.y));
+        } else {
+            menu.OnSubMouse(point(menu.first_sub_.model, 0, true), true);
+        }
+        if (menu.model_.Count() != 3 || menu.first_sub_.parent_row != 2 ||
+            menu.deeper_subs_.front()->parent_row >= 0) return false;
+        menu.sub_ = &menu.first_sub_;
+        menu.OnMouse(point(menu.model_, 1, false), true);
+        if (menu.first_sub_.parent_row != 1) return false;
+        menu.sub_ = &menu.first_sub_;
+        menu.OnSubMouse(point(menu.first_sub_.model, 0, false), true);
+        return menu.result_ == 8123;
+    }
+
+    static bool CompactStrip(float scale) {
+        FluentMenu menu;
+        menu.scale_ = scale;
+        FluentMenuItem strip;
+        for (int i = 0; i < 4; ++i) {
+            FluentMenuSwatch swatch;
+            swatch.command = 100 + i;
+            swatch.glyph = L"x";
+            strip.quick_swatches.push_back(swatch);
+        }
+        FluentMenuModel narrow, wide;
+        narrow.SetItems({strip});
+        wide.SetItems({strip});
+        narrow.Layout(nullptr, scale, 170.0f * scale);
+        wide.Layout(nullptr, scale, 320.0f * scale);
+        const auto first = [&](const FluentMenuModel& model, int wanted) {
+            for (int x = 0; x < model.WidthPx(); ++x)
+                if (menu.HitTestSwatch(model, 0, static_cast<float>(menu.ShadowMargin() + x)) == wanted) return x;
+            return -1;
+        };
+        const int a = first(narrow, 0), b = first(narrow, 3);
+        const int c = first(wide, 0), d = first(wide, 3);
+        return a >= 0 && b > a && b < narrow.WidthPx() &&
+            c >= 0 && d > c && d < wide.WidthPx() && d - c > b - a;
+    }
     static void HoverAt(FluentMenu& menu, HWND hwnd, POINT point) {
         auto* previous = menu.sub_;
         menu.sub_ = &menu.first_sub_;
@@ -127,6 +180,9 @@ void PureChecks() {
           "instruction headings have no mouse hit target");
     Check(model.HitTestRow(model.RowTopPx(0) + model.RowHeightPx(0)/2) == 0 &&
           model.NextEnabled(0, 1) == 2, "action hover remains available and keyboard skips headings");
+    for (float scale : {1.0f, 1.25f, 1.5f})
+        Check(pulse::ui::FluentMenuTestPeer::CompactStrip(scale),
+              "four quick actions fit the menu and their hit spacing adapts to actual width");
     using pulse::ipc::MenuMnemonic;
     Check(MenuMnemonic(L"&Edit") == L'E' && MenuMnemonic(L"Cu&t") == L'T' &&
           MenuMnemonic(L"e&x") == L'X', "raw label: access key follows a single ampersand, upper-cased");
@@ -193,6 +249,8 @@ int g_owner_keys = 0;
 int g_ime_probe = -1; // 1 = owner had an input context while the menu was open
 constexpr UINT_PTR kWatchdog = 77;
 constexpr UINT kImeProbe = WM_APP + 77;
+constexpr UINT kPinCascadeProbe = WM_APP + 78;
+bool g_pin_cascade_ok = false;
 constexpr UINT_PTR kMouseTreeTimer = 78;
 int g_mouse_stage = -1;
 int g_mouse_max_windows = 0;
@@ -247,6 +305,10 @@ LRESULT CALLBACK OwnerProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     }
     if (msg == WM_TIMER && wparam == kWatchdog && g_menu) g_menu->Dismiss(); // never hang the test
     if (msg == kImeProbe) g_ime_probe = HasInputContext(hwnd) ? 1 : 0;
+    if (msg == kPinCascadeProbe && g_menu) {
+        g_pin_cascade_ok = pulse::ui::FluentMenuTestPeer::PinHeaderFromMore(*g_menu, wparam != 0);
+        if (!g_pin_cascade_ok) g_menu->Dismiss();
+    }
     return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
@@ -296,6 +358,20 @@ void GuiChecks(bool nested_only = false, float scale = 1.0f, bool dark = false) 
         Check(g_owner && compositor.Init(g_owner), "create menu test compositor");
         if (!compositor.DwriteFactory()) return;
         compositor.RecreateTextFormats(scale);
+        for (const float dpi_scale : {1.0f, 1.25f, 1.5f}) {
+            auto brief = Row(1, L"Open");
+            auto verbose = Row(2, L"Undo rename: a very long document and folder name.docx");
+            verbose.shortcut = L"Ctrl+Z";
+            verbose.detail_inline = true;
+            verbose.detail_reserve = L"Pinned to the first level";
+            pulse::ui::FluentMenuModel compact, bounded;
+            compact.SetItems({brief});
+            bounded.SetItems({brief, verbose});
+            compact.Layout(compositor.DwriteFactory(), dpi_scale);
+            bounded.Layout(compositor.DwriteFactory(), dpi_scale);
+            Check(compact.WidthPx() < bounded.WidthPx() && bounded.WidthPx() <= static_cast<int>(320 * dpi_scale) &&
+                  bounded.Truncated(1), "width follows text, but long names and pin state are capped");
+        }
         FluentMenu menu;
         menu.SetTheme(dark, D2D1::ColorF(0.2f, 0.4f, 0.8f));
         g_menu = &menu;
@@ -369,6 +445,39 @@ void GuiChecks(bool nested_only = false, float scale = 1.0f, bool dark = false) 
               "disabled row's key does nothing");
         Check(Press(menu, at, { { WM_KEYDOWN, 'Z' }, { WM_KEYDOWN, VK_ESCAPE } }) == 0 && g_owner_keys == 0,
               "letters never leak to the window behind the menu");
+
+        auto vendor = Row(0, L"WinRAR");
+        vendor.children = {Row(8123, L"Add to archive")};
+        vendor.trailing_glyph = L"\xE718";
+        vendor.trailing_command = vendor.context_command = 9100;
+        vendor.trailing_glyph_always = true;
+        auto more = Row(0, L"More");
+        more.instant_flyout = true;
+        more.children = {vendor};
+        more.shortcut = L"1";
+        int pin_calls = 0;
+        const auto pin = [&](int command) {
+            if (command != 9100) return false;
+            ++pin_calls;
+            auto refreshed = more;
+            refreshed.shortcut = L"0";
+            refreshed.children[0].trailing_lit = true;
+            refreshed.children[0].detail = L"Pinned";
+            return menu.ReplaceItems({Row(1, L"Open"), vendor, std::move(refreshed)});
+        };
+        for (bool row_popover : {false, true}) {
+            menu.SetKeepOpenHandler(pin);
+            menu.SetRowMenuHandler([&](int command, POINT) { pin(command); return 0; });
+            g_pin_cascade_ok = false;
+            pin_calls = 0;
+            PostMessageW(g_owner, kPinCascadeProbe, row_popover ? 1 : 0, 0);
+            SetTimer(g_owner, kWatchdog, 3000, nullptr);
+            const int pinned_leaf = menu.TrackPopup(at, {Row(1, L"Open"), more});
+            KillTimer(g_owner, kWatchdog);
+            Check(g_pin_cascade_ok && pin_calls == 1 && pinned_leaf == 8123,
+                  row_popover ? "row popover pins a submenu with its child open" :
+                      "clicking a submenu header pin closes only its child, promotes the parent, then invokes the exact leaf");
+        }
 
         // A filter menu opens with its first row highlighted; when that is a
         // swatch strip, Enter after typing a name used to do nothing at all.

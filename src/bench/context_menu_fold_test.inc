@@ -138,6 +138,25 @@ int ContextMenuFoldTests() {
           "fold: the next open has Beta back in 「更多」 and nothing pinned from before");
     controller.CloseMenu();
 
+    // A vendor header is pinned as a whole; don't flatten the deck or lose
+    // either the current child command IDs or the placement on the next open.
+    auto vendor = FoldBase(0, L"WinRAR");
+    vendor.children = {FoldBase(8517, L"Add to archive"), FoldBase(8518, L"Extract here")};
+    controller.OpenMenu({base_rows.front(), vendor});
+    const auto vendor_open = controller.BuildOpenDisplay(prefs, controller.base_items(), changed);
+    const auto* vendor_more = FoldChild(FoldMoreRow(vendor_open), L"WinRAR");
+    const bool vendor_pin = vendor_more && controller.TogglePin(prefs, vendor_more->trailing_command, text, top) && top;
+    const auto promoted = controller.ReconcileDisplay(prefs, changed, 1000);
+    const int vendor_row = RowIndex(promoted, L"WinRAR");
+    Check(vendor_pin && vendor_row >= 0 && promoted[vendor_row].children.size() == 2 &&
+          promoted[vendor_row].children[0].command == 8517 && promoted[vendor_row].children[1].command == 8518,
+          "fold: pinning WinRAR promotes the whole submenu with exact child commands");
+    controller.CloseMenu();
+    controller.OpenMenu({base_rows.front(), vendor});
+    const auto vendor_reopen = controller.BuildOpenDisplay(prefs, controller.base_items(), changed);
+    Check(RowIndex(vendor_reopen, L"WinRAR") >= 0, "fold: pinned submenu also stays in the first layer on reopen");
+    controller.CloseMenu();
+
     // 常用: a row used three times or more in 「更多」 shows a lit tinted pin,
     // and the latest used rows lead 「更多」 under 「最近用过」.
     auto& usage = app::MenuUsage::Instance();

@@ -7029,7 +7029,7 @@ PreviewPdfUnreadable	IDS_PREVIEW_PDF_UNREADABLE	8460	无法读取此 PDF，文�
 CtxMenuMore	IDS_CTX_MENU_MORE	8500	更多	More	更多
 CtxMenuRecent	IDS_CTX_MENU_RECENT	8501	最近用过	Recently used	最近用過
 CtxMenuGroupSoftware	IDS_CTX_MENU_GROUP_SOFTWARE	8502	软件与扩展	Apps and extensions	軟體與擴充功能
-CtxMenuMoreHint	IDS_CTX_MENU_MORE_HINT	8503	点右侧图钉固定到第一层 · 亮着的是你常用的 · 点错原地再点一下	Click the pin to keep a row on the top level · lit pins are your frequent ones · misclicked? click again	點右側圖釘固定到第一層 · 亮著的是你常用的 · 點錯原地再點一下
+CtxMenuMoreHint	IDS_CTX_MENU_MORE_HINT	8503	点击图钉固定到第一层，再点取消	Click the pin to pin or unpin	點擊圖釘固定到第一層，再點取消
 CtxMenuHiddenCount	IDS_CTX_MENU_HIDDEN_COUNT	8504	已隐藏 {n} 项	{n} hidden	已隱藏 {n} 項
 CtxMenuStateMore	IDS_CTX_MENU_STATE_MORE	8505	已收进「更多」	Moved to “More”	已收進「更多」
 CtxMenuStatePinned	IDS_CTX_MENU_STATE_PINNED	8506	已固定到第一层	Pinned to the top level	已固定到第一層

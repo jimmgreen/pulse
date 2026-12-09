@@ -21,6 +21,8 @@ int NestedMenuControllerTests() {
     app::AppendShellSection(display, {root});
     Check(is_tree(display, 8123), "nested conversion retains four levels and leaf command");
     app::ContextMenuPrefs prefs; prefs.persist = false;
+    // This test inspects the raw vendor tree, not the extra More level.
+    prefs.menu_layout = app::MenuLayout::Full;
     app::ContextMenuController controller;
     uint32_t invoked = 0;
     app::ContextMenuController::ShellOperations operations;

@@ -211,19 +211,44 @@ bool HasLargeButtons(const FluentMenuItem& it) {
 }
 
 float SwatchSpacingDip(const FluentMenuItem& it) {
-    // Wide keeps the original comfortable layout (menu reaches its 320 DIP
-    // cap); Narrow fits four labelled buttons inside the normal menu width.
+    // Preferred widths for labelled tiles and color pickers. Compact icon
+    // actions don't impose a fixed gap or dictate the menu's full width.
     if (ButtonStyle(it) == SwatchButtonStyle::Wide) return 72.0f;
     if (ButtonStyle(it) == SwatchButtonStyle::Narrow) return 52.0f;
     if (HasLayoutTiles(it)) return 94.0f;
-    return SwatchStripHasGlyphs(it) ? 44.0f : 28.0f;
+    return SwatchStripHasGlyphs(it) ? 32.0f : 28.0f;
 }
 
 float SwatchHitRadiusDip(const FluentMenuItem& it) {
     if (ButtonStyle(it) == SwatchButtonStyle::Wide) return 36.0f;
     if (ButtonStyle(it) == SwatchButtonStyle::Narrow) return 26.0f;
     if (HasLayoutTiles(it)) return 44.0f;
-    return SwatchStripHasGlyphs(it) ? 20.0f : 13.0f;
+    return SwatchStripHasGlyphs(it) ? 26.0f : 13.0f;
+}
+
+struct SwatchGeometry {
+    float first, step, radius;
+    float Center(size_t index) const { return first + step * static_cast<float>(index); }
+};
+
+SwatchGeometry LayoutSwatches(const FluentMenuItem& item, float width, float inset, float scale) {
+    const float count = static_cast<float>(item.quick_swatches.size());
+    const float room = (std::max)(0.0f, width - 24.0f * scale);
+    const bool compact_icons = !HasLayoutTiles(item) && SwatchStripHasGlyphs(item);
+    const float preferred = compact_icons ?
+        std::clamp(width * 0.58f / count, 32.0f * scale, 52.0f * scale) :
+        SwatchSpacingDip(item) * scale;
+    const float step = (std::min)(preferred, room / count);
+    const float radius = (std::min)(SwatchHitRadiusDip(item) * scale,
+                                     (std::max)(0.0f, (step - scale) * 0.5f));
+    return {inset + (width - step * (count - 1.0f)) * 0.5f, step, radius};
+}
+
+int TrailingCommandAt(const FluentMenuItem* item, float x, float right, float scale) {
+    if (!item || !item->enabled || !item->trailing_command) return 0;
+    if (x >= right - (item->trailing_vector_icon != StoreIcon::None ? 30.0f : 36.0f) * scale &&
+        x < right - 6.0f * scale) return item->trailing_command;
+    return 0;
 }
 
 ComPtr<IDWriteTextFormat> MakeFormat(IDWriteFactory2* dwrite, float size) {
@@ -453,18 +478,15 @@ void FluentMenuModel::Layout(IDWriteFactory2* dwrite, float scale, float min_wid
                  measurements.Width(it.shortcut, true) + 8.0f * scale_;
         }
         if (!it.quick_swatches.empty())
-            w = (std::max)(w, (32.0f + SwatchSpacingDip(it) *
+            w = (std::max)(w, (24.0f + SwatchSpacingDip(it) *
                                static_cast<float>(it.quick_swatches.size())) * scale_);
         row_w.push_back(it.quick_swatches.empty() ? w : 0.0f);
         content_w = (std::max)(content_w, w);
     }
     // Context menus stay compact; a long undo/file name ellipsizes instead of
     // stretching the flyout. Command palette passes a larger min_width_px.
-    // Rows that reserve room for a pin state may need more than the compact cap.
-    const bool reserves = std::any_of(items_.begin(), items_.end(), [](const FluentMenuItem& item) {
-        return item.detail_inline && !item.detail_reserve.empty();
-    });
-    const float max_w = (std::max)(min_width_px, (reserves ? 420.0f : 320.0f) * scale_);
+    // Transient pin-state captions are measured but must not lift the cap.
+    const float max_w = (std::max)(min_width_px, 320.0f * scale_);
     const bool grouped = std::any_of(items_.begin(), items_.end(), [](const FluentMenuItem& item) {
         return item.group_tint || item.primary;
     });
@@ -948,6 +970,10 @@ LRESULT CALLBACK FluentMenu::MenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
             if (const FluentMenuItem* it = self->model_.At(row)) context = it->context_command;
         }
         if (context == 0) return 0;
+        // The row popover can pin/hide the same row as its trailing button.
+        // Its descendants must not hold the parent layout frozen while it runs.
+        if (is_sub) self->CloseSubmenusFrom(self->SubmenuDepth() + 1);
+        else self->HideSubWindow();
         ClientToScreen(hwnd, &pt);
         const int command = self->row_menu_fn_(context, pt);
         if (command != 0 && self->open_) {
@@ -1809,14 +1835,12 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                     glyph_top, right, glyph_top + 20.0f * scale_), active_row_theme->text_secondary);
             }
             if (!it->quick_swatches.empty()) {
-                const float spacing = SwatchSpacingDip(*it) * scale_;
-                const float strip_width = spacing * static_cast<float>(it->quick_swatches.size() - 1);
-                const float first = static_cast<float>(ShadowMargin()) +
-                    (static_cast<float>(cw) - strip_width) * 0.5f;
+                const auto strip = LayoutSwatches(*it, static_cast<float>(cw),
+                                                  static_cast<float>(ShadowMargin()), scale_);
                 const float center_y = (spec.bounds.top + spec.bounds.bottom) * 0.5f;
                 for (size_t swatch_index = 0; swatch_index < it->quick_swatches.size(); ++swatch_index) {
                     const auto& swatch = it->quick_swatches[swatch_index];
-                    const float center_x = first + spacing * static_cast<float>(swatch_index);
+                    const float center_x = strip.Center(swatch_index);
                     const bool hovered = i == hover_row &&
                                          static_cast<int>(swatch_index) == hover_swatch;
                     if (swatch.button_style != SwatchButtonStyle::None) {
@@ -1825,7 +1849,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                         // Narrow keeps the same glyph size but trims the tile
                         // and label padding so four buttons fit the menu width.
                         const bool narrow = swatch.button_style == SwatchButtonStyle::Narrow;
-                        const float half_w = (narrow ? 23.0f : 30.0f) * scale_;
+                        const float half_w = (std::min)((narrow ? 23.0f : 30.0f) * scale_, strip.radius);
                         const float glyph_half = (narrow ? 10.0f : 11.0f) * scale_;
                         const float pad = (narrow ? 1.0f : 2.0f) * scale_;
                         const auto tile = D2D1::RectF(center_x - half_w, center_y - 28*scale_,
@@ -1843,7 +1867,8 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                                             tile.right - pad, tile.bottom - 1*scale_),
                                 painter_.RampFormat(fluent::Painter::TextRamp::Caption), ink, fluent::HorizontalAlignment::Center);
                     } else if (!swatch.label.empty()) {
-                        const auto tile = D2D1::RectF(center_x - 43*scale_, center_y - 32*scale_, center_x + 43*scale_, center_y + 32*scale_);
+                        const float half_w = (std::min)(43.0f * scale_, strip.radius);
+                        const auto tile = D2D1::RectF(center_x - half_w, center_y - 32*scale_, center_x + half_w, center_y + 32*scale_);
                         if (hovered) {
                             painter_.FillRoundedRect(tile, 7*scale_, active_row_theme->fill_hover);
                             painter_.StrokeRoundedRect(tile, 7*scale_, active_row_theme->stroke_card);
@@ -1860,7 +1885,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                         painter_.DrawText(swatch.label, D2D1::RectF(tile.left+2*scale_, tile.top+43*scale_, tile.right-2*scale_, tile.bottom), painter_.RampFormat(fluent::Painter::TextRamp::Caption), ink, fluent::HorizontalAlignment::Center);
                     } else if (!swatch.glyph.empty()) {
                         // Icon button: hover pill + Fluent glyph in text color.
-                        const float half_w = 18.0f * scale_;
+                        const float half_w = (std::min)(18.0f * scale_, strip.radius);
                         const float half_h = 13.0f * scale_;
                         const D2D1_RECT_F pill = D2D1::RectF(
                             center_x - half_w, center_y - half_h,
@@ -2379,12 +2404,17 @@ void FluentMenu::OnSubMouse(POINT client_pt, bool button_up) {
         it = nullptr;
     }
     const size_t depth = SubmenuDepth();
-    const bool header = it && !it->children.empty();
+    const int trailing = TrailingCommandAt(it, static_cast<float>(client_pt.x),
+        static_cast<float>(ShadowMargin() + sub_->model.WidthPx()), scale_);
+    const bool header = it && !it->children.empty() && !trailing;
     // The pointer reached a flyout: the switch it was aiming past is off.
     sub_close_pending_ = false;
     if (depth == 0) sub_pending_row_ = -1;
     if (button_up) {
         if (header) { OpenSubmenu(row, depth + 1); return; }
+        // A flyout row can have a distinct pin (or other trailing action).
+        // Close only its descendants so the parent can reflow in place.
+        if (trailing && it && !it->children.empty()) CloseSubmenusFrom(depth + 1);
         const int command = InvokeAt(sub_->model, row, static_cast<float>(client_pt.x));
         if (command != 0) {
             if (KeepOpen(command)) return;
@@ -2416,10 +2446,13 @@ void FluentMenu::OnMouse(POINT client_pt, bool button_up) {
     const float body_h = BodyHeightPx();
     int row = y >= 0 && y < body_h ? model_.HitTestRow(y + scroll_y_) : -1;
     const FluentMenuItem* it = model_.At(row);
-    const bool flyout_header = it && it->enabled && !it->children.empty();
+    const int trailing = TrailingCommandAt(it, static_cast<float>(client_pt.x),
+        static_cast<float>(ShadowMargin() + model_.WidthPx()), scale_);
+    const bool flyout_header = it && it->enabled && !it->children.empty() && !trailing;
     if (button_up) {
+        if (trailing && it && !it->children.empty()) HideSubWindow();
         if (flyout_header) {
-            OpenSubmenu(row); // a header never returns a command
+            OpenSubmenu(row); // the row body only opens its children
             return;
         }
         if (row >= 0) {
@@ -2698,14 +2731,10 @@ int FluentMenu::HitTestSwatch(int row, float client_x) const {
 int FluentMenu::HitTestSwatch(const FluentMenuModel& model, int row, float client_x) const {
     const FluentMenuItem* item = model.At(row);
     if (!item || !item->enabled || item->quick_swatches.empty()) return -1;
-    const float spacing = SwatchSpacingDip(*item) * scale_;
-    const float radius = SwatchHitRadiusDip(*item) * scale_;
-    const float strip_width = spacing * static_cast<float>(item->quick_swatches.size() - 1);
-    const float first = static_cast<float>(ShadowMargin()) +
-        (static_cast<float>(model.WidthPx()) - strip_width) * 0.5f;
+    const auto strip = LayoutSwatches(*item, static_cast<float>(model.WidthPx()),
+                                     static_cast<float>(ShadowMargin()), scale_);
     for (size_t i = 0; i < item->quick_swatches.size(); ++i) {
-        const float center = first + spacing * static_cast<float>(i);
-        if (std::abs(client_x - center) <= radius)
+        if (std::abs(client_x - strip.Center(i)) <= strip.radius)
             return static_cast<int>(i);
     }
     return -1;
@@ -2723,11 +2752,8 @@ int FluentMenu::InvokeAt(int row, float client_x) const {
 
 int FluentMenu::InvokeAt(const FluentMenuModel& model, int row, float client_x) const {
     const FluentMenuItem* item = model.At(row);
-    if (item && item->enabled && item->trailing_command &&
-        client_x >= ShadowMargin() + model.WidthPx() -
-            (item->trailing_vector_icon != StoreIcon::None ? 30.0f : 36.0f) * scale_ &&
-        client_x < ShadowMargin() + model.WidthPx() - 6.0f * scale_)
-        return item->trailing_command;
+    if (const int trailing = TrailingCommandAt(item, client_x,
+            static_cast<float>(ShadowMargin() + model.WidthPx()), scale_)) return trailing;
     if (!item || !item->enabled || item->quick_swatches.empty())
         return item && item->enabled && !item->heading ? item->command : 0;
     const int swatch = HitTestSwatch(model, row, client_x);

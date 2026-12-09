@@ -7006,7 +7006,7 @@ BEGIN
     IDS_CTX_MENU_MORE "更多"
     IDS_CTX_MENU_RECENT "最近用過"
     IDS_CTX_MENU_GROUP_SOFTWARE "軟體與擴充功能"
-    IDS_CTX_MENU_MORE_HINT "點右側圖釘固定到第一層 · 亮著的是你常用的 · 點錯原地再點一下"
+    IDS_CTX_MENU_MORE_HINT "點擊圖釘固定到第一層，再點取消"
     IDS_CTX_MENU_HIDDEN_COUNT "已隱藏 {n} 項"
     IDS_CTX_MENU_STATE_MORE "已收進「更多」"
     IDS_CTX_MENU_STATE_PINNED "已固定到第一層"
