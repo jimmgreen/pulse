@@ -96,6 +96,7 @@ EXPECTED_EXPERIMENTAL_INTERFACES = (
     "pulse.columns",
     "pulse.statusbar",
     "pulse.fileevents",
+    "pulse.preview.viewport",
 )
 
 EXPECTED_STABILITY_TIERS = {
@@ -128,6 +129,7 @@ REQUIRED_INTERFACES = (
     "pulse.dispatch",
     "pulse.commands",
     "pulse.preview",
+    "pulse.preview.viewport",
     "pulse.tasks",
     "pulse.staging",
     "pulse.settings.pages",
@@ -261,7 +263,7 @@ def check_all(root=ROOT):
                 or tuple(experimental_meta.get("interfaces", ())) != EXPECTED_EXPERIMENTAL_INTERFACES
             ):
                 errors.append(
-                    "api-catalog.json stability.tiers.experimental does not match expected 11 experimental interfaces"
+                    f"api-catalog.json stability.tiers.experimental does not match expected {len(EXPECTED_EXPERIMENTAL_INTERFACES)} experimental interfaces"
                 )
 
         support_policy = catalog.get("supportPolicy")

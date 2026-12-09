@@ -52,6 +52,7 @@ Pulse partitions its public Native SDK surface (`sdk/native/include/pulse/*.h`) 
 | `pulse.columns` | `include/pulse/columns.h` | `1` | `PulseColumnsV1` | Owner UI thread (provider query batches on background worker) | `experimental` |
 | `pulse.statusbar` | `include/pulse/statusbar.h` | `1` | `PulseStatusBarV1` | Owner UI thread (click callbacks on the owner UI thread) | `experimental` |
 | `pulse.fileevents` | `include/pulse/fileevents.h` | `1` | `PulseFileEventsV1` | Owner UI thread (event callbacks on the owner UI thread) | `experimental` |
+| `pulse.preview.viewport` | `include/pulse/preview_viewport.h` | `1` | `PulsePreviewViewportV1` | Owner UI thread (marshal background worker updates via `pulse.dispatch`) | `experimental` |
 
 ### 1.2 Criteria for Promoting `PULSE_SDK_PREVIEW` (`3` → `0` GA `1.0`)
 
