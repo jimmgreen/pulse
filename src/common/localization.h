@@ -7029,6 +7029,12 @@ enum class StringId : UINT {
     CtxMenuPlaceTop = IDS_CTX_MENU_PLACE_TOP,
     CtxMenuToastBackToMore = IDS_CTX_MENU_TOAST_BACK_TO_MORE,
     CtxMenuFolderProperties = IDS_CTX_MENU_FOLDER_PROPERTIES,
+    OpRetryCopyRemainder = IDS_OP_COPY_REMAINDER_BUTTON,
+    OpCopyRemainderTargetUnavailable = IDS_OP_COPY_REMAINDER_TARGET,
+    OpCopyRemainderSourceChanged = IDS_OP_COPY_REMAINDER_SOURCE,
+    DupFRecycleChecking = IDS_DUP_F_RECYCLE_CHECKING,
+    DupFRecycleCancelling = IDS_DUP_F_RECYCLE_CANCELLING,
+    DupFRecycleUnknown = IDS_DUP_F_RECYCLE_UNKNOWN,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;
