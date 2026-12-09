@@ -1611,31 +1611,62 @@ void MainRenderer::DrawAddressSuggestions(const WindowViewModel& vm, const D2D1_
 
 namespace {
 constexpr float kTagSuggestRowDip = 30.0f;
+
+struct TagSuggestionViewport {
+    D2D1_RECT_F card{};
+    size_t first = 0;
+    size_t visible = 0;
+};
+
+TagSuggestionViewport LayoutTagSuggestions(const D2D1_RECT_F& anchor,
+                                           float w, float h, float scale, size_t count, int selected) {
+    const float margin = 8.0f * scale;
+    const float gap = 4.0f * scale;
+    const float pad = 2.0f * kSuggestPadDip * scale;
+    const float row = kTagSuggestRowDip * scale;
+    if (count == 0 || w <= 2.0f * margin || h <= 2.0f * margin || !(row > 0.0f))
+        return {};
+    const float width = (std::min)((std::max)(anchor.right - anchor.left, 240.0f * scale),
+                                   w - 2.0f * margin);
+    const float left = std::clamp(anchor.left, margin, (std::max)(margin, w - margin - width));
+    const float below = std::clamp(anchor.bottom + gap, margin, h - margin);
+    const float above = std::clamp(anchor.top - gap, margin, h - margin);
+    const auto fit = [&](float space) {
+        return (std::min)(count, static_cast<size_t>((std::max)(0.0f, (space - pad) / row)));
+    };
+    const size_t fits_down = fit(h - margin - below);
+    const size_t fits_up = fit(above - margin);
+    const bool opens_up = fits_up > fits_down;
+    const size_t visible = opens_up ? fits_up : fits_down;
+    if (visible == 0) return {};
+    const float height = pad + row * static_cast<float>(visible);
+    const float top = opens_up ? above - height : below;
+    // If the client is too short for the whole list, keyboard focus scrolls it.
+    const size_t active = (std::min)(count - 1, static_cast<size_t>((std::max)(0, selected)));
+    const size_t first = active >= visible ? active - visible + 1 : 0;
+    return {D2D1::RectF(left, top, left + width, top + height), first, visible};
+}
 }
 
-D2D1_RECT_F MainRenderer::FilterTagSuggestionsRect(const D2D1_RECT_F& anchor, float w, size_t count) const {
-    const float width = (std::max)(anchor.right - anchor.left, 240.0f * scale_);
-    const float margin = 8.0f * scale_;
-    float left = anchor.left;
-    if (left + width > w - margin) left = (std::max)(margin, w - margin - width);
-    const float top = anchor.bottom + 4.0f * scale_;
-    const float h = (2.0f * kSuggestPadDip + kTagSuggestRowDip * static_cast<float>(count)) * scale_;
-    return D2D1::RectF(left, top, left + width, top + h);
-}
-
-int MainRenderer::FilterTagSuggestionAt(const D2D1_RECT_F& anchor, float w, size_t count, float x, float y) const {
-    if (count == 0) return -1;
-    const D2D1_RECT_F rc = FilterTagSuggestionsRect(anchor, w, count);
-    if (x < rc.left || x >= rc.right || y < rc.top || y >= rc.bottom) return -1;
-    const int row = static_cast<int>((y - rc.top - kSuggestPadDip * scale_) / (kTagSuggestRowDip * scale_));
-    return y >= rc.top + kSuggestPadDip * scale_ && row >= 0 && row < static_cast<int>(count) ? row : -2;
+int MainRenderer::FilterTagSuggestionAt(const D2D1_RECT_F& anchor, float w, float h, size_t count,
+                                        int selected, float x, float y) const {
+    const auto view = LayoutTagSuggestions(anchor, w, h, scale_, count, selected);
+    const auto& rc = view.card;
+    if (!view.visible || x < rc.left || x >= rc.right || y < rc.top || y >= rc.bottom) return -1;
+    const float offset = y - rc.top - kSuggestPadDip * scale_;
+    if (offset < 0.0f) return -2;
+    const auto row = static_cast<size_t>(offset / (kTagSuggestRowDip * scale_));
+    return row < view.visible ? static_cast<int>(view.first + row) : -2;
 }
 
 void MainRenderer::DrawFilterTagSuggestions(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                                             const Theme& theme) {
     ID2D1DeviceContext* dc = compositor_->Dc();
-    const size_t count = vm.filter_tag_suggestions.size();
-    const D2D1_RECT_F card = FilterTagSuggestionsRect(vm.filter_tag_anchor, rect.right - rect.left, count);
+    const auto view = LayoutTagSuggestions(vm.filter_tag_anchor, rect.right - rect.left,
+                                           rect.bottom - rect.top, scale_, vm.filter_tag_suggestions.size(),
+                                           vm.filter_tag_selected);
+    if (view.visible == 0) return;
+    const D2D1_RECT_F& card = view.card;
     auto surface = theme;
     const bool optical = DrawInFrameFlyout(card, theme.radius_flyout * scale_, surface);
     const auto pal = MakeSnackPalette(surface, IsHighContrast());
@@ -1645,9 +1676,10 @@ void MainRenderer::DrawFilterTagSuggestions(const WindowViewModel& vm, const D2D
     IDWriteTextFormat* fmt = compositor_->TextFormat();
     IDWriteTextFormat* small_fmt = compositor_->SmallFormat();
     const float row_h = kTagSuggestRowDip * scale_;
-    for (size_t i = 0; i < count; ++i) {
+    for (size_t slot = 0; slot < view.visible; ++slot) {
+        const size_t i = view.first + slot;
         const FilterTagSuggestionView& item = vm.filter_tag_suggestions[i];
-        const float y = card.top + kSuggestPadDip * scale_ + row_h * static_cast<float>(i);
+        const float y = card.top + kSuggestPadDip * scale_ + row_h * static_cast<float>(slot);
         const D2D1_RECT_F row = D2D1::RectF(card.left + 5.0f * scale_, y, card.right - 5.0f * scale_, y + row_h);
         if (static_cast<int>(i) == vm.filter_tag_selected) {
             MakeBrush(dc, WithAlpha(theme.accent, 0.16f), brAccent_);

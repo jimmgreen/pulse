@@ -1031,9 +1031,9 @@ public:
     // The 别名 suggestion list under the path editor, and the row at (x, y) or -1.
     D2D1_RECT_F AddressSuggestionsRect(float w, size_t count) const;
     int AddressSuggestionAt(float w, size_t count, float x, float y) const;
-    // The # completion card under the filter box: a row, -2 its padding, -1 outside.
-    D2D1_RECT_F FilterTagSuggestionsRect(const D2D1_RECT_F& anchor, float w, size_t count) const;
-    int FilterTagSuggestionAt(const D2D1_RECT_F& anchor, float w, size_t count, float x, float y) const;
+    // The # completion card near the filter box: a row, -2 its padding, -1 outside.
+    int FilterTagSuggestionAt(const D2D1_RECT_F& anchor, float w, float h, size_t count,
+                              int selected, float x, float y) const;
     D2D1_RECT_F SearchBarRect(float w) const;
     D2D1_RECT_F NewCommandRect(float w) const;
     // Chevron segment of the split New button (opens the New menu); the rest creates a folder.
