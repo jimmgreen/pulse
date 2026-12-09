@@ -2457,9 +2457,6 @@
 #define IDS_OP_MOVE_PARTIAL_TITLE                                                        3628
 #define IDS_OP_PARTIAL_BADGE                                                             3629
 #define IDS_OP_PARTIAL_LINE                                                              3630
-#define IDS_OP_COPY_REMAINDER_BUTTON 8464
-#define IDS_OP_COPY_REMAINDER_TARGET 8465
-#define IDS_OP_COPY_REMAINDER_SOURCE 8466
 #define IDS_OP_RETRY_FAILED_ITEMS                                                        3631
 #define IDS_OP_OPEN_DESTINATION                                                          3632
 #define IDS_OP_FAILED_COUNT                                                              3633
@@ -4427,9 +4424,6 @@
 #define IDS_DUP_FS3_VAL                                                                  5655
 #define IDS_DUP_F_PROG                                                                   5656
 #define IDS_DUP_F_WAIT                                                                   5657
-#define IDS_DUP_F_RECYCLE_CHECKING 8480
-#define IDS_DUP_F_RECYCLE_CANCELLING 8481
-#define IDS_DUP_F_RECYCLE_UNKNOWN 8482
 #define IDS_DUP_F_BUSY                                                                   5658
 #define IDS_DUP_F_BUSY_PURGE                                                             5659
 #define IDS_DUP_F_BUSY_SUB                                                               5660
@@ -7025,5 +7019,25 @@
 #define IDS_PREVIEW_OFFICE_SYSTEM_LAYOUT                                                 8463
 #define IDS_PREVIEW_PDF_FIND_CONTINUE_HINT                                               8461
 #define IDS_PREVIEW_PDF_UNREADABLE                                                       8460
+#define IDS_CTX_MENU_MORE                                                                8464
+#define IDS_CTX_MENU_RECENT                                                              8465
+#define IDS_CTX_MENU_GROUP_SOFTWARE                                                      8466
+#define IDS_CTX_MENU_MORE_HINT                                                           8467
+#define IDS_CTX_MENU_HIDDEN_COUNT                                                        8468
+#define IDS_CTX_MENU_STATE_MORE                                                          8469
+#define IDS_CTX_MENU_STATE_PINNED                                                        8470
+#define IDS_CTX_MENU_STATE_FREQUENT                                                      8471
+#define IDS_CTX_MENU_STATE_HIDDEN                                                        8472
+#define IDS_CTX_MENU_TOAST_TITLE                                                         8473
+#define IDS_CTX_MENU_TOAST_PINNED                                                        8474
+#define IDS_CTX_MENU_TOAST_MORE                                                          8475
+#define IDS_CTX_MENU_TOAST_HIDDEN                                                        8476
+#define IDS_CTX_MENU_PIN_TOP                                                             8477
+#define IDS_CTX_MENU_UNPIN                                                               8478
+#define IDS_CTX_MENU_HIDE                                                                8479
+#define IDS_CTX_MENU_SHOW_IN_SETTINGS                                                    8480
+#define IDS_CTX_MENU_PLACE_TOP                                                           8481
+#define IDS_CTX_MENU_TOAST_BACK_TO_MORE                                                  8482
+#define IDS_CTX_MENU_FOLDER_PROPERTIES                                                   8483
 
 #endif  // PULSE_STRING_IDS_H

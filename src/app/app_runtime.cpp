@@ -1,6 +1,7 @@
 #include "status_items.h"
 #include "extension_status_items.h"
 #include "theme_packs.h"
+#include "context_menu_fold.h"
 #include "../common/runtime_log.h"
 #include "extensions/runtime.h"
 #include "extensions/native/settings_pages_host.h"
@@ -1281,6 +1282,16 @@ void FillPaneSlots(AppState& s, ui::WindowViewModel& vm) {
                 vm.settings_menu_drag = s.settings.menu_drag_item();
                 vm.settings_menu_drag_pos = s.settings.menu_drag_pos();
                 vm.settings_menu_drag_grab = s.settings.menu_drag_grab();
+            }
+            vm.settings_menu_layout = static_cast<int>(s.ctxMenuPrefs.menu_layout);
+            vm.settings_layout_custom = std::any_of(s.ctxMenuPrefs.row_place.begin(), s.ctxMenuPrefs.row_place.end(),
+                [](const auto& kv) { return kv.second != app::MenuPlacement::Hidden; });
+            vm.settings_builtin_more = 0;
+            for (int i = 0; i < app::kBuiltinMenuItemCount; ++i) {
+                const auto item = static_cast<app::BuiltinMenuItem>(i);
+                const std::wstring key = L"b:" + std::wstring(app::BuiltinMenuKey(item));
+                if (app::FoldEffectivePlacement(s.ctxMenuPrefs, key, app::FoldGroup::Pulse, false) == app::MenuPlacement::More)
+                    vm.settings_builtin_more |= app::BuiltinMenuBit(item);
             }
             for (int i = 0; i < app::kBuiltinMenuItemCount; ++i) {
                 const auto item = static_cast<app::BuiltinMenuItem>(i);

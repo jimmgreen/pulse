@@ -1,5 +1,6 @@
 // context_menu.cpp — See context_menu.h.
 #include "context_menu.h"
+#include "context_menu_fold.h"
 #include "folder_alias.h"
 #include "app_model.h"
 #include "../common/localization.h"
@@ -216,6 +217,14 @@ BuiltinMenuItem BuiltinItemForRow(const ui::FluentMenuItem& item) {
     if (item.glyph == kGlyphGroupMenu) return BuiltinMenuItem::Group;
     return BuiltinMenuItem::Count;
 }
+} // namespace
+
+BuiltinMenuItem BuiltinItemForMenuRow(const ui::FluentMenuItem& item) {
+    return BuiltinItemForRow(item);
+}
+
+namespace {
+const bool kFoldClassifierSet = (g_fold_builtin_of = &BuiltinItemForMenuRow, true);
 } // namespace
 
 namespace {
@@ -578,7 +587,7 @@ void AppendBackgroundViewCommands(std::vector<ui::FluentMenuItem>& items,
     if (options.filesystem) {
         if (!items.empty()) items.back().separator_after = true;
         items.push_back(Item(CmdFolderProperties,
-            l10n::Get(l10n::StringId::Properties).c_str(), kGlyphProperties));
+            l10n::Get(l10n::StringId::CtxMenuFolderProperties).c_str(), kGlyphProperties));
     }
 }
 

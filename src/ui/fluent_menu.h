@@ -88,6 +88,10 @@ struct FluentMenuItem {
     int trailing_command = 0;     // Optional hover-revealed close action at the right edge.
     bool trailing_on_hover = false; // the × takes the shortcut's place on hover; no column otherwise (tab list)
     bool detail_inline = false;   // detail follows the label on its line, grey; single-height row (tab list .pp)
+    // The widest inline detail this row may switch to while the menu is open
+    // (the pin states, #ctx-pin-plus). The width is fixed at the open, so it
+    // is reserved up front; such a menu may grow past the compact cap.
+    std::wstring detail_reserve;
     bool current = false;         // the selected entry: selection fill and a 3 DIP accent bar (tab list .on)
     std::wstring tooltip;
     // Keyboard access key like a native menu's "&X" (case-insensitive). 0 falls
@@ -108,6 +112,18 @@ struct FluentMenuItem {
     bool group_tint = false, group_start = false, group_end = false;
     bool primary = false;
     StoreIcon trailing_vector_icon = StoreIcon::None; // always visible trailing action
+    // Context menu 📌: a Segoe glyph drawn for trailing_command instead of the
+    // hover ×; shown without hover when trailing_glyph_always, accent when lit.
+    std::wstring trailing_glyph;
+    bool trailing_glyph_always = false;
+    bool trailing_lit = false;
+    // Hover opens this row's flyout without the dwell (「更多」).
+    bool instant_flyout = false;
+    // Right-click on the row hands this id to the row-menu handler (0: none).
+    int context_command = 0;
+    // The leading glyph is a pin glyph (E718 / E840 / E841) drawn as the
+    // context menu's 📌, not the two-tone command icon (its row popover).
+    bool glyph_row_pin = false;
 
 };
 
@@ -164,6 +180,10 @@ public:
     // place, the menu grows downwards and widens only for a longer new label.
     // False, changing nothing, for any other shape.
     bool PatchGrow(std::vector<FluentMenuItem> src, IDWriteFactory2* dwrite);
+    // Takes src whatever its shape at the shown width (a longer label
+    // ellipsizes): rows pinned from the context menu's 「更多」 join or leave
+    // the first level. FluentMenu animates the move.
+    bool Reflow(std::vector<FluentMenuItem> src, IDWriteFactory2* dwrite);
     // Content y (px) of row i's top edge.
     float RowTopPx(int i) const;
     int HitTestRow(float y_px) const;                 // -1 = not on a row
@@ -294,8 +314,19 @@ public:
     // appended below them (PatchGrow). No shown row ever moves, unless the
     // grown menu no longer fits below its top edge and is lifted to stay on
     // screen. Never shrinks an open menu. False, changing nothing, for another
-    // shape or when a visible flyout's rows would change.
+    // shape or when a visible flyout's rows would change. Rows inserted or
+    // removed elsewhere (a row pinned from 「更多」) reflow with motion: the
+    // shown rows slide, a new one grows in with an accent glow, the card
+    // follows and a changed flyout count bumps; the open flyout stays put.
     bool ReplaceItems(std::vector<FluentMenuItem> items);
+    // A clicked command the handler accepts runs with the menu kept open (the
+    // context menu's 📌); the handler may call ReplaceItems. One popup only.
+    using KeepOpenFn = std::function<bool(int command)>;
+    void SetKeepOpenHandler(KeepOpenFn fn) { keep_open_fn_ = std::move(fn); }
+    // Right-click on a row with context_command: returns a command that ends
+    // the menu, 0 keeps it open. One popup only.
+    using RowMenuFn = std::function<int(int context_command, POINT screen_pt)>;
+    void SetRowMenuHandler(RowMenuFn fn) { row_menu_fn_ = std::move(fn); }
     void SetFilterPlaceholder(std::wstring text) { filter_placeholder_ = std::move(text); }
     const std::wstring& LastFilterQuery() const { return filter_query_; }
     // True when the last TrackPopup closed because Enter was pressed with no
@@ -580,6 +611,21 @@ private:
     Surface tip_surf_;
     int sub_pending_row_ = -1;
     std::chrono::steady_clock::time_point sub_pending_since_;
+    // Hover timing: the pending flyout opens after sub_pending_delay_ms_
+    // (「更多」 0, flyouts 90, 300 while aiming); a plain row closes the open
+    // flyout after sub_close_delay_ms_ (160, 300 while aiming).
+    double sub_pending_delay_ms_ = 90.0;
+    bool sub_close_pending_ = false;
+    double sub_close_delay_ms_ = 160.0;
+    std::chrono::steady_clock::time_point sub_close_since_;
+    POINT last_pointer_{};          // screen px of the previous main-card move
+    bool has_last_pointer_ = false;
+    bool AimingAtFlyout(POINT screen_pt) const;
+    bool refreshing_sub_ = false;   // OpenSubmenu re-lays the open flyout in place
+    void RefreshFirstSubmenu();
+    KeepOpenFn keep_open_fn_;
+    RowMenuFn row_menu_fn_;
+    bool KeepOpen(int command) { return keep_open_fn_ && keep_open_fn_(command); }
     size_t SubmenuDepth() const;
     SubmenuState* SubmenuAt(size_t depth);
     void CloseSubmenusFrom(size_t depth);
@@ -598,6 +644,27 @@ private:
     ::pulse::ui::motion::SpringRectMotion plate_;
     uint64_t plate_frame_ = 0;
     uint64_t plate_context_ = 0;   // bumped per TrackPopup
+
+    // ReplaceItems' reflow (see there). Positions are final at once for
+    // hit-testing; only drawing interpolates, from what was on screen.
+    struct ReflowMotion {
+        bool active = false;
+        std::chrono::steady_clock::time_point start;
+        std::vector<float> from_dy;          // per row: on-screen top - new top (px)
+        std::vector<unsigned char> born;     // per row: just inserted
+        float from_body = 0.0f;              // body height on screen at the start
+        float lift = 0.0f;                   // the window rose this much (px) to stay on screen
+        int bump_row = -1;                   // row whose shortcut (count) changed
+        std::chrono::steady_clock::time_point bump_start;
+    };
+    ReflowMotion reflow_;
+    bool TryReflow(std::vector<FluentMenuItem>& items);  // true: taken
+    float ReflowMs() const;
+    float BumpMs() const;
+    float ReflowSlide() const;          // 0..1, Smooth spring
+    float ReflowShiftPx(int row) const;
+    float ReflowBodyPx() const;
+    bool TickReflow();                  // true while it runs, plus one settled frame
 };
 
 } // namespace pulse::ui

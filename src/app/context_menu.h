@@ -247,6 +247,9 @@ std::optional<native_explorer::Request> NativeExplorerMenuRequest(int command,
 // Which settings switch owns a built-in row (BuiltinMenuItem::Count: none,
 // the row always stays).
 BuiltinMenuItem BuiltinItemForCommand(int command);
+// The Pulse item a menu row belongs to (command-less flyout headers by their
+// glyph or first child), Count for none.
+BuiltinMenuItem BuiltinItemForMenuRow(const ui::FluentMenuItem& item);
 // Drops the built-in rows the user hid on the 右键菜单 page from an item or
 // background menu, before the Explorer section is appended. A dropped row's
 // separator moves to the row above it, so groups stay apart without doubling.

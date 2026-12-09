@@ -2,6 +2,7 @@
 
 #include "context_menu.h"
 #include "context_menu_prefs.h"
+#include "context_menu_fold.h"
 #include "ctx_layout_cache.h"
 #include "ctx_menu_timing.h"
 #include "shell_verbs.h"
@@ -171,6 +172,17 @@ public:
     std::map<std::wstring, std::vector<std::wstring>> ComHandlerLabels() const;
 
     void OpenMenu(std::vector<ui::FluentMenuItem> base_items);
+    // Folded menu (#ctx-pin-plus). A 📌 command of the open menu: flips the
+    // row between the first level and 「更多」 in `prefs` (shown as a row
+    // state; the menu changes shape at its next open). `text` gets the label.
+    bool TogglePin(ContextMenuPrefs& prefs, int command, std::wstring& text, bool& now_top);
+    // Its row's state for the row popover: false when `command` is no pin.
+    bool PinState(const ContextMenuPrefs& prefs, int command, std::wstring& text, bool& now_top) const;
+    // 隐藏 from the row popover: Pulse rows by their switch, others by placement.
+    bool HidePinRow(ContextMenuPrefs& prefs, int command, std::wstring& text);
+    // Counts the use of `command` for the row it belongs to (menu_usage).
+    void RecordUsage(int command) const;
+    std::wstring UsageKeyForCommand(int command) const;
     // A deferred provider may add rows, but may not reposition existing rows.
     void DeferBaseItems(std::function<std::vector<ui::FluentMenuItem>()> resolve);
     bool AppendDeferredBaseItems();
@@ -178,6 +190,7 @@ public:
     void NotePatchedDisplay() { menu_com_items_ = com_items_; menu_static_verbs_ = static_verbs_; }
     void CloseMenu() noexcept {
         menu_open_ = false;
+        fold_layout_valid_ = false;
         shown_.clear();
         may_grow_at_open_ = false;
         deferred_base_items_ = {};
@@ -226,6 +239,13 @@ private:
     std::function<std::vector<ui::FluentMenuItem>()> deferred_base_items_;
     bool deferred_base_items_pending_ = false;
     std::vector<ui::FluentMenuItem> shown_;  // rows on screen (BuildOpenDisplay)
+    std::vector<ui::FluentMenuItem> ShownWithPinnedHere(const std::vector<ui::FluentMenuItem>& fresh) const;
+    // Folded menu: placements and 「最近用过」 frozen at the open, the pin
+    // slots and command->row table of the menu on screen.
+    ContextMenuPrefs fold_layout_;
+    bool fold_layout_valid_ = false;
+    std::vector<std::wstring> fold_recent_;
+    mutable FoldSession fold_;
     bool may_grow_at_open_ = false;          // MayGrowAfterOpen at the first frame
     uint64_t late_since_ = 0;                // first withheld late row (0 = none)
     CtxReconcileStats reconcile_stats_;      // committed: late rows so far, greyed now

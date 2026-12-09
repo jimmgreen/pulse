@@ -14,6 +14,7 @@
 #include "../common/utf8_file.h"
 #include "win_e_fast_entry.h"
 #include "native_explorer.h"
+#include "menu_usage.h"
 #include "ops_notify_dispatch.h"
 #include "animation_input_budget.h"
 #include "animation_integration_hooks.h"
@@ -2261,6 +2262,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             };
             ProbePinnedNetworks(*s);
             s->ctxMenuPrefs.Load();
+            if (!s->isolatedTest) app::MenuUsage::Instance().SetPath(app::GetPulseDataDir() + L"\\menu_usage.json");
             if (s->isolatedTest) {
                 // GUI verification of the menu settings with a given hidden mask
                 // (decimal), without touching the user's context_menu.json.

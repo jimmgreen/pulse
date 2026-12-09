@@ -167,7 +167,7 @@ void MainRenderer::DrawSettingsPulseMenu(const WindowViewModel& vm,const D2D1_RE
                                 std::to_wstring(total-off)+l10n::Get(l10n::StringId::Shown).c_str()+std::to_wstring(off)+l10n::Get(l10n::StringId::Hidden_3).c_str();
         painter_.DrawText(keys,D2D1::RectF(h.left+24*s+title_w,h.top,l.pulse_restore.left-8*s,h.bottom),compositor_->SmallFormat(),theme.text_secondary);
         // 恢复默认: the page's quiet head button, live once something changed.
-        bool any=vm.settings_builtin_hidden!=0;
+        bool any=vm.settings_builtin_hidden!=0 || vm.settings_layout_custom;
         for(int i=0;i<static_cast<int>(app::BuiltinMenuSurface::Count);++i) any|=PulseMenuOrderCustom(vm,static_cast<app::BuiltinMenuSurface>(i));
         const auto& r=l.pulse_restore;
         if(any && hot_hit(67)) painter_.FillRoundedRect(r,6*s,theme.fill_hover);
@@ -178,8 +178,9 @@ void MainRenderer::DrawSettingsPulseMenu(const WindowViewModel& vm,const D2D1_RE
         hline(card_rc.left,card_rc.right,h.bottom,theme.stroke_divider);
     }
     {
-        // Presets as filter chips; 自定义 only reports a hand-made mix.
-        const auto active=app::BuiltinMenuPresetFor(vm.settings_builtin_hidden);
+        // Presets as filter chips (精简 / 标准 / 完整: which rows stay on the
+        // first level, the rest go to 「更多」); 自定义 reports a hand-made mix.
+        const int active=vm.settings_layout_custom ? 3 : std::clamp(vm.settings_menu_layout,0,2);
         static constexpr I kPresetName[]={I::ContextPresetSlim,I::ContextPresetStandard,I::ContextPresetFull,I::ContextPresetCustom};
         const auto& first=l.pulse_preset[0];
         painter_.DrawText(l10n::Get(l10n::StringId::Preset).c_str(),D2D1::RectF(card_rc.left+12*s,first.top,first.left,first.bottom),
@@ -242,6 +243,13 @@ void MainRenderer::DrawSettingsPulseMenu(const WindowViewModel& vm,const D2D1_RE
             painter_.DrawBadge(spec);
             badge_right-=w+6*s;
         };
+        // Where a shown row sits in the folded menu: 第一层 or 「更多」.
+        // Clicking the row walks 第一层 → 更多 → 隐藏.
+        if(hit>=0 && on && vm.settings_context_tab!=2 && row.item!=app::BuiltinMenuItem::Properties &&
+           row.item!=app::BuiltinMenuItem::FolderProperties && row.item!=app::BuiltinMenuItem::Undo) {
+            const bool in_more=(vm.settings_builtin_more & app::BuiltinMenuBit(row.item))!=0;
+            badge(l10n::Get(in_more ? I::CtxMenuMore : I::CtxMenuPlaceTop),in_more ? fluent::BadgeKind::Neutral : fluent::BadgeKind::Accent);
+        }
         if(row.shortcut && *row.shortcut) {
             const std::wstring key=app::ShownShortcut(row.shortcut);  // the user's key
             if(!key.empty()) badge(key,fluent::BadgeKind::Keycap);

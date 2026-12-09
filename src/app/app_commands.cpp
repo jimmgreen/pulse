@@ -3230,6 +3230,71 @@ void RefreshOpenCtxMenu(AppState& s) {
     }
 }
 
+// The folded menu's 📌 and row popover (#ctx-pin-plus): the menu stays open,
+// the row shows its new state, and a toast says when the change applies.
+static void CtxPinToast(AppState& s, const std::wstring& text) {
+    s.notification_toast.Show(s.hwnd, l10n::Get(l10n::StringId::CtxMenuToastTitle), text);
+}
+
+static bool HandleCtxPinCommand(AppState& s, int cmd) {
+    std::wstring text;
+    bool top = false;
+    if (!s.context_menu.TogglePin(s.ctxMenuPrefs, cmd, text, top)) return false;
+    s.ctxMenuPrefs.SaveAsync();
+    // Unpinned inside 「更多」, a row pinned there while open leaves the first
+    // level at once; unpinned on the first level, it stays until the next open.
+    const l10n::StringId toast = top ? l10n::StringId::CtxMenuToastPinned
+        : app::CtxPinFromMore(cmd) ? l10n::StringId::CtxMenuToastBackToMore
+                                   : l10n::StringId::CtxMenuToastMore;
+    CtxPinToast(s, app::FoldFormat(l10n::Get(toast), text));
+    RefreshOpenCtxMenu(s);
+    return true;
+}
+
+// Right-click on a row: 固定到第一层 / 收回「更多」, 隐藏, 在设置中查看.
+static int CtxRowPopover(AppState& s, int pin_cmd, POINT pt) {
+    std::wstring text;
+    bool top = false;
+    if (!s.context_menu.PinState(s.ctxMenuPrefs, pin_cmd, text, top)) return 0;
+    auto row = [](int command, const std::wstring& label, const wchar_t* glyph) {
+        ui::FluentMenuItem it;
+        it.command = command;
+        it.text = label;
+        it.glyph = glyph;
+        return it;
+    };
+    std::vector<ui::FluentMenuItem> items;
+    ui::FluentMenuItem head;
+    head.heading = true;
+    head.text = text;
+    items.push_back(std::move(head));
+    items.push_back(row(1, l10n::Get(top ? l10n::StringId::CtxMenuUnpin : l10n::StringId::CtxMenuPinTop),
+                        top ? L"\xE77A" : L"\xE718"));
+    items.back().glyph_row_pin = true;  // the menu's own drawn pin, not the font's
+    items.push_back(row(2, l10n::Get(l10n::StringId::CtxMenuHide), L"\xED1A"));
+    items.back().separator_after = true;
+    items.push_back(row(3, l10n::Get(l10n::StringId::CtxMenuShowInSettings), L"\xE713"));
+    ui::FluentMenu popover;
+    if (!popover.Create(s.hwnd, &s.compositor, s.scale)) return 0;
+    const int choice = popover.TrackPopup(pt, std::move(items));
+    if (choice == 1) {
+        HandleCtxPinCommand(s, pin_cmd);
+    } else if (choice == 2 && s.context_menu.HidePinRow(s.ctxMenuPrefs, pin_cmd, text)) {
+        s.ctxMenuPrefs.SaveAsync();
+        CtxPinToast(s, app::FoldFormat(l10n::Get(l10n::StringId::CtxMenuToastHidden), text));
+        RefreshOpenCtxMenu(s);
+    } else if (choice == 3) {
+        return app::CmdSettingsContextMenu;
+    }
+    return 0;
+}
+
+static void InstallCtxPinHandlers(AppState& s) {
+    s.menu->SetKeepOpenHandler([&s](int cmd) { return app::IsCtxPinCommand(cmd) && HandleCtxPinCommand(s, cmd); });
+    s.menu->SetRowMenuHandler([&s](int pin_cmd, POINT pt) { return CtxRowPopover(s, pin_cmd, pt); });
+}
+
+
 constexpr UINT_PTR kColdSevenZipMenuTimer = 0x375A;
 static void CALLBACK PollColdSevenZipMenu(HWND hwnd, UINT, UINT_PTR timer, DWORD) {
     auto* s = GetAppState(hwnd);
@@ -3302,7 +3367,9 @@ void ShowSidebarDriveMenu(AppState& s, std::wstring path, POINT screen_pt) {
     s.context_menu.OpenMenu(items);
     auto display = ExplorerMenu(s, s.context_menu.base_items());
     BeginCtxTiming(s, display.size(), seeded);
+    InstallCtxPinHandlers(s);
     const int cmd = s.menu->TrackPopup(screen_pt, std::move(display));
+    s.context_menu.RecordUsage(cmd);
     s.context_menu.CloseMenu();
     LogCtxTiming(s, cmd);
     if (HandleShellMenuCommand(s, cmd)) return;
@@ -3421,12 +3488,14 @@ void ShowItemContextMenu(AppState& s, POINT screen_pt, std::optional<RECT> chip_
     }
 
     if (!recycle_selection) BeginCtxTiming(s, display.size(), seeded);
+    if (!recycle_selection) InstallCtxPinHandlers(s);
     // The chip opens on press; its release must stay outside the active menu rows.
     if (chip_anchor) s.menu->SetDropdownRect(*chip_anchor);
     const int cmd = s.menu->TrackPopup(screen_pt, std::move(display));
     if (waiting_for_seven_zip) KillTimer(s.hwnd, kColdSevenZipMenuTimer);
     const int favorite_index = cmd >= app::CmdTagBase && cmd < app::CmdTagBase + app::kMaxFavoriteTags
         ? s.places.FavoriteTagIndex(cmd - app::CmdTagBase + 1) : -1;
+    s.context_menu.RecordUsage(cmd);
     s.context_menu.CloseMenu();
     LogCtxTiming(s, cmd);
     if (chip_anchor && RunToolbarAppMenuCommand(s, cmd)) return;
@@ -3578,9 +3647,11 @@ void ShowBackgroundContextMenu(AppState& s, POINT screen_pt) {
     auto display = ExplorerMenu(s, s.context_menu.base_items());
 
     BeginCtxTiming(s, display.size(), seeded);
+    InstallCtxPinHandlers(s);
     const int cmd = can_create_here
         ? TrackBackgroundNewMenu(s, screen_pt, std::move(display), new_templates)
         : s.menu->TrackPopup(screen_pt, std::move(display));
+    s.context_menu.RecordUsage(cmd);
     s.context_menu.CloseMenu();
     LogCtxTiming(s, cmd);
     if (HandleShellMenuCommand(s, cmd)) return;
