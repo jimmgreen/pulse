@@ -904,7 +904,8 @@ bool ProcessExcludedFromTakeover() noexcept {
         const DWORD n = GetModuleFileNameW(nullptr, image.data(), static_cast<DWORD>(image.size()));
         if (!n || n >= image.size()) return false;
         image.resize(n);
-        if (pulse::takeover_exclusions::IsBuiltInSecuritySoftware(image)) return true;
+        if (pulse::takeover_exclusions::RequiresNativeDialogs(image) ||
+            pulse::takeover_exclusions::IsBuiltInSecuritySoftware(image)) return true;
         std::vector<pulse::takeover_exclusions::Entry> list;
         (void)pulse::takeover_exclusions::Load(pulse::takeover_exclusions::ListPath(), list);
         return pulse::takeover_exclusions::Contains(list, image);

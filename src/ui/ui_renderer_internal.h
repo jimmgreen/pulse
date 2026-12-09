@@ -3121,6 +3121,7 @@ struct SettingsLayout {
     D2D1_RECT_F context_system_hint{};
     // Toggle under the left card's Windows hint: label the menu's icon strip.
     D2D1_RECT_F context_icon_style_row{};
+    D2D1_RECT_F context_open_with_mru_row{}, context_open_with_mru_choice{};
     D2D1_RECT_F duplicate_options{};
     D2D1_RECT_F section[8]{}, group[8]{}, footer{};
     // General pages (IsGeneralSettingsPage): the title of each section[i], the

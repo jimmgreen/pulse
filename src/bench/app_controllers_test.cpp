@@ -1375,7 +1375,12 @@ bool TestOpenWithFlyoutReplacesStatic() {
     controller.SetShellOperations(std::move(operations));
     StaticVerb edit{L"edit", L"Edit", L"", L"cmd-edit", {}};
     StaticVerb open_as{L"openas", L"Open with...", L"", L"", {}};
-    controller.CompleteStaticVerbs(L".dwg", {edit, open_as}, controller.cache_generation());
+    StaticVerb promoted{L"__openwith", L"Open with CAD Viewer", L"", L"", {}};
+    promoted.app_path = L"C:\\Apps\\Cad.exe";
+    StaticVerb second = promoted;
+    second.display = L"Open with Editor";
+    second.app_path = L"C:\\Apps\\Editor.exe";
+    controller.CompleteStaticVerbs(L".dwg", {edit, open_as, promoted, second}, controller.cache_generation());
     controller.StartQuery(prefs, nullptr, {L"C:\\a.dwg"}, false, L".dwg", false,
         [](const auto& path) { return path; }, {});
     auto find = [](const std::vector<pulse::ui::FluentMenuItem>& rows,
@@ -1415,6 +1420,40 @@ bool TestOpenWithFlyoutReplacesStatic() {
         if (item.key == pulse::ipc::HandlerCatalogKey(open_with_clsid))
             seen_local = !item.from_com && item.category == pulse::ipc::CtxMenuCategory::OpenWith;
     ok &= Report("the Open with flyout is catalogued under the Open with switch", seen_local);
+
+    ok &= Report("top-level suggestions are shown by default",
+        prefs.open_with_mru == -1 && find(rows, promoted.display) && find(rows, second.display));
+    ok &= Report("settings cap zero accepted", prefs.SetOpenWithMruCap(0));
+    rows = controller.BuildDisplay(prefs, {}, changed);
+    flyout = find(rows, L"Open with(H)");
+    ok &= Report("cap zero hides suggestions but preserves the Open with submenu and its choices",
+        !find(rows, promoted.display) && !find(rows, second.display) && flyout && flyout->children.size() == 2);
+    ok &= Report("settings cap one accepted", prefs.SetOpenWithMruCap(1));
+    rows = controller.BuildDisplay(prefs, {}, changed);
+    ok &= Report("positive cap limits only top-level suggestions",
+        find(rows, promoted.display) && !find(rows, second.display) && find(rows, L"Open with(H)"));
+    ContextMenuPrefs round_trip;
+    ok &= Report("settings cap round-trips and rejects invalid values",
+        round_trip.FromJson(prefs.ToJson()) && round_trip.open_with_mru == 1 &&
+        !prefs.SetOpenWithMruCap(-2) && !prefs.SetOpenWithMruCap(9) && prefs.open_with_mru == 1);
+    ok &= Report("settings cap can restore the unlimited default", prefs.SetOpenWithMruCap(-1));
+    ContextMenuPrefs unwritable;
+    unwritable.load_failed = true; // refuse writes to an unreadable settings file
+    ok &= Report("failed cap save preserves the last value",
+        !unwritable.SetOpenWithMruCap(0) && unwritable.open_with_mru == -1);
+    const auto catalog = prefs.NodeChildren(L"");
+    const auto promoted_node = std::find_if(catalog.begin(), catalog.end(),
+        [&](const auto& node) { return node.text == promoted.display; });
+    if (promoted_node != catalog.end()) prefs.SetNodeEnabled(promoted_node->key, false);
+    rows = controller.BuildDisplay(prefs, {}, changed);
+    ok &= Report("restoring All still respects per-extension suppression",
+        promoted_node != catalog.end() && !find(rows, promoted.display) && find(rows, second.display));
+    ContextMenuController folder_controller;
+    folder_controller.StartQuery(prefs, nullptr, {L"C:\\FixtureFolder"}, true, L"", false, {}, {});
+    const auto folder_default = folder_controller.BuildDisplay(prefs, {}, changed).size();
+    ok &= Report("folder commands are unaffected by the file shortcut cap",
+        prefs.SetOpenWithMruCap(0) && folder_default > 0 &&
+        folder_controller.BuildDisplay(prefs, {}, changed).size() == folder_default);
     prefs.open_with = false;
     rows = controller.BuildDisplay(prefs, {}, changed);
     ok &= Report("turning Open with off hides the COM flyout too",
@@ -1483,8 +1522,8 @@ bool TestHungPrefsMigration() {
     ContextMenuPrefs reloaded;
     reloaded.persist = false;
     const std::wstring v2 = prefs.ToJson();
-    ok &= Report("migrated prefs are written as version 4 and reload without migrating",
-        v2.find(L"\"version\":4") != std::wstring::npos && reloaded.FromJson(v2) &&
+    ok &= Report("migrated prefs are written as version 5 and reload without migrating",
+        v2.find(L"\"version\":5") != std::wstring::npos && reloaded.FromJson(v2) &&
         !reloaded.migrated && reloaded.HandlerEnabled(healthy) && !reloaded.HandlerEnabled(user_off));
     ok &= Report("old implicit open-with restrictions are removed", reloaded.open_with_com && reloaded.open_with_mru == -1);
     const std::wstring hung = L"h:{cccccccc-0000-0000-0000-000000000003}";
@@ -1908,6 +1947,7 @@ int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && std::wstring(argv[1]) == L"--shortcut-keymap") return TestShortcutKeymap() ? 0 : 1;
     if (argc == 2 && std::wstring(argv[1]) == L"--view-hit-bounds") return TestViewHitBounds() ? 0 : 1;
     if (argc == 2 && std::wstring(argv[1]) == L"--com-menu-identity") return TestComMenuIdentity() ? 0 : 1;
+    if (argc == 2 && std::wstring(argv[1]) == L"--open-with-mru") return TestOpenWithFlyoutReplacesStatic() ? 0 : 1;
     if (argc == 2 && std::wstring(argv[1]) == L"--explorer-parity") {
         const bool open_with = TestOpenWithFlyoutReplacesStatic();
         const bool migration = TestHungPrefsMigration();

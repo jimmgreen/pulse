@@ -1213,6 +1213,21 @@ bool EnsureOperationWindow(AppState& s) {
         if (AppState* state = GetAppState(hwnd)) spawns = state->ops.RetryFailedItems(task_id, items);
         return spawns;
     };
+    operation_callbacks.can_retry_copy_remainder = [hwnd](uint64_t task_id) {
+        const AppState* state = GetAppState(hwnd);
+        return state && state->ops.CanRetryCopyRemainder(task_id);
+    };
+    operation_callbacks.retry_copy_remainder = [hwnd](uint64_t task_id) {
+        AppState* state = GetAppState(hwnd);
+        if (!state) return;
+        const uint64_t retry = state->ops.RetryCopyRemainder(task_id);
+        if (!retry) return;
+        state->operationSelectedTaskId = retry;
+        state->operationUiTaskId = retry;
+        state->operationPinnedByUser = true;
+        state->operationDismissedTaskId = 0;
+        UpdateOperationWindow(*state, false);
+    };
     operation_callbacks.task_outcome = [hwnd](uint64_t task_id) -> std::optional<ops::OpStatus> {
         if (AppState* state = GetAppState(hwnd)) return state->ops.FinalStatus(task_id);
         return std::nullopt;

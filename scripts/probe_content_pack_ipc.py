@@ -30,6 +30,9 @@ QUERIES = {
     "word": (WHOLE, True, {"title.txt": 1}),
     "snippet": (MARK, False, {"long.txt": 1}),
     "absent": ("missing_unique_881", False, {}),
+    "limit_mixed": (PHRASE, False, {"exact.txt": 1, "exact.docx": None}),
+    "limit_zero_hits": ("only_above_limit_781", False, {}),
+    "limit_filtered": (PHRASE, False, {"exact.txt": 1, "exact.docx": None}),
 }
 U = lambda n: struct.pack("<I", n)
 Q = lambda n: struct.pack("<Q", n)
@@ -131,7 +134,9 @@ def parse(data):
     for hit in hits:
         hit["file_id"], = unpack("Q")
     sub_error, sub_reason = unpack("II") if s.tell() < len(data) else (None,None)
+    skipped_oversize, = unpack("Q") if s.tell() < len(data) else (0,)
     return dict(generation=g,scanned=scanned,bytes=bytes_,flags=flags,error=error,phase=phase,total=total,
+                skipped_oversize=skipped_oversize,
                 root=root,hits=hits,revision=rev,sub_error=sub_error,sub_reason=sub_reason,
                 trailing=s.read().hex())
 
@@ -149,14 +154,16 @@ def connect(token,proc):
     raise TimeoutError("agent did not create pipe")
 
 
-def run_query(proc,token,root,generation,key,start):
+def run_query(proc,token,root,generation,key,start,limits=None):
     needle,whole,expected = QUERIES[key]
+    maximum_text, maximum_document = limits or (64<<20,512<<20)
+    filename_filter = "exact" if key == "limit_filtered" else ""
     now = lambda: round((time.perf_counter()-start)*1000,3)
     with connect(token,proc) as pipe:
         connected = now()
-        payload = (Q(generation)+U(0)+U(1|32|(8 if whole else 0))+Q(64<<20)+U(0)+wire_string(str(root))+
-                   wire_string(needle)+Q(0)+U(0)+U(1)+U(0)+U(0)+U(0)+wire_string("")+U(0)+U(0)+U(1)+
-                   Q(generation)+Q(512<<20)+U(1))
+        payload = (Q(generation)+U(0)+U(1|32|(8 if whole else 0))+Q(maximum_text)+U(0)+wire_string(str(root))+
+                   wire_string(needle)+Q(0)+U(0)+U(1)+U(0)+U(0)+U(0)+wire_string(filename_filter)+U(0)+U(0)+U(1)+
+                   Q(generation)+Q(maximum_document)+U(1))
         transact(pipe,1,payload)
         batches = []
         results = []
@@ -194,6 +201,12 @@ def run_query(proc,token,root,generation,key,start):
     expected_errors = {"phrase": {11,32}, "locked": {32}, "corrupt": {11}}.get(key,{0})
     if b["error"] not in expected_errors or b["flags"] & 2:
         problems.append(f"unexpected terminal state: error={b['error']} flags={b['flags']}")
+    if limits:
+        expected_skipped = 0 if key == "limit_filtered" else 2
+        if b["skipped_oversize"] != expected_skipped or b["trailing"]:
+            problems.append(f"expected {expected_skipped} skipped, got {b['skipped_oversize']}")
+        if expected_skipped and (b["scanned"], b["total"]) != (2,4):
+            problems.append(f"oversize counted as scanned: {b['scanned']}/{b['total']}")
     return dict(key=key,generation=generation,pid=proc.pid,connected_ms=connected,
                 first_correct_snippet_ms=first,done_ms=ms,problems=problems,batches=batches)
 
@@ -227,6 +240,18 @@ def execute(args,run):
             raise ValueError("unexpected scope files")
         scopes[name] = dest
     scopes.update({k:scopes["text"] for k in ("word","snippet","absent")})
+    limits = None
+    if args.mode == "limits":
+        size_root = run/"limits"
+        size_root.mkdir()
+        plain = PHRASE.encode().ljust(96,b" ")
+        document_bytes = docx()
+        skipped_text = b"only_above_limit_781".ljust(len(plain)+1,b" ")
+        for leaf,data in {"exact.txt":plain,"exact.docx":document_bytes,
+                          "oversize.txt":skipped_text,"oversize.docx":document_bytes+b" "}.items():
+            (size_root/leaf).write_bytes(data)
+        limits = len(plain),len(document_bytes)
+        scopes.update({k:size_root for k in ("limit_mixed","limit_zero_hits","limit_filtered")})
     kernel = C.windll.kernel32
     kernel.CreateFileW.restype = C.c_void_p
     lock = kernel.CreateFileW(str(root/"locked.txt"),0x80000000,0,None,3,0,None)
@@ -244,9 +269,11 @@ def execute(args,run):
                 watchdog = threading.Timer(90,proc.kill)
                 watchdog.start()
                 try:
-                    keys = (["phrase","phrase","locked","corrupt"] if args.mode=="coverage" else ["text","text","word","snippet","absent"])
+                    keys = {"coverage":["phrase","phrase","locked","corrupt"],
+                            "text":["text","text","word","snippet","absent"],
+                            "limits":["limit_mixed","limit_zero_hits","limit_filtered"]}[args.mode]
                     for j,key in enumerate(keys):
-                        row = run_query(proc,token,scopes[key],100*i+j+1,key,started if j==0 else time.perf_counter())
+                        row = run_query(proc,token,scopes[key],100*i+j+1,key,started if j==0 else time.perf_counter(),limits)
                         row.update(cycle=i,condition="process-cold" if j==0 else "same-process")
                         out.write(json.dumps(row,ensure_ascii=False)+"\n")
                         out.flush()
@@ -288,7 +315,7 @@ def execute(args,run):
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--pack",required=True)
-    p.add_argument("--mode",choices=["coverage","text"],default="text")
+    p.add_argument("--mode",choices=["coverage","text","limits"],default="text")
     p.add_argument("--repeat",type=int,default=30)
     p.add_argument("--run",help=argparse.SUPPRESS)
     a = p.parse_args()

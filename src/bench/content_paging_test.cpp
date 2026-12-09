@@ -103,6 +103,17 @@ int wmain(int argc, wchar_t** argv) {
             update.progress.done=done; update.progress.delta=delta; update.hits=std::move(hits);
             return session.Accept(std::move(update));
         };
+        // Real task scans send periodic progress. The first batch must still be
+        // visible immediately; only subsequent ordinary batches may coalesce.
+        auto deliverAndWaitForPublish=[&](std::vector<index::ContentHit> hits) {
+            auto update=deliver(std::move(hits));
+            const auto deadline=GetTickCount64()+2000;
+            while (!update && GetTickCount64()<deadline) {
+                Sleep(5);
+                update=deliver({});
+            }
+            return update;
+        };
         auto make=[](const wchar_t* name,uint64_t size,uint64_t id) {
             index::ContentHit hit{L"C:\\fixture\\"+std::wstring(name),name,L"3d3s matching body",size,0,1}; hit.file_id=id; return hit;
         };
@@ -112,7 +123,7 @@ int wmain(int argc, wchar_t** argv) {
             "task publishes cached first batch in requested order before completion");
         const auto selected_order = store->OrderRevision();
         auto doc=make(L"a.xls",10,0),code=make(L"m.cpp",30,0);
-        update=deliver({doc,code});
+        update=deliverAndWaitForPublish({doc,code});
         Check(update && !session.Done() && store->Count()==4 && store->Get(0,row) && row.entry.name==doc.name,
             "document and code batches merge into visible global order without blank cached page");
         std::promise<index::ContentResultStore::Selection> stale_selection;
@@ -120,7 +131,7 @@ int wmain(int argc, wchar_t** argv) {
         store->Resolve({0}, false, 2, [&](auto value) { stale_selection.set_value(std::move(value)); }, selected_order);
         Check(stale_result.get().error == ERROR_CANCELLED, "selection from previous order cannot resolve to an inserted file");
         auto duplicate=doc; duplicate.path=L"c:\\FIXTURE\\A.XLS";
-        update=deliver({duplicate,doc});
+        update=deliverAndWaitForPublish({duplicate,doc});
         Check(update && store->Count()==4 && store->RawCount()==4,"same Windows path across both sources is admitted only once");
         auto sequence=[&](const std::wstring& path) {
             sqlite3* db=nullptr; sqlite3_stmt* statement=nullptr; sqlite3_int64 seq=-1;
@@ -134,7 +145,7 @@ int wmain(int argc, wchar_t** argv) {
         const auto before=sequence(doc.path);
         store->SetSort(index::ContentResultSort::Size,true);
         auto deadline=GetTickCount64()+5000; while(store->Sorting() && GetTickCount64()<deadline) Sleep(1);
-        auto newest=make(L"c.cpp",60,0); update=deliver({newest});
+        auto newest=make(L"c.cpp",60,0); update=deliverAndWaitForPublish({newest});
         Check(update && store->Count()==5 && store->Get(0,row) && row.entry.name==newest.name,
             "later task batches honor newest user sort instead of original query order");
         doc.file_id=101; update=deliver({doc},false,true);
@@ -142,7 +153,7 @@ int wmain(int argc, wchar_t** argv) {
         update=deliver({},true,true);
         Check(update && store->Count()==5 && before>=0 && sequence(doc.path)==before && store->Get(4,row) && row.file_id==101,
             "temporary identity upgrades preserve spool sequence and visible row position");
-        auto old_cached=y;old_cached.file_id=0;update=deliver({old_cached});
+        auto old_cached=y;old_cached.file_id=0;update=deliverAndWaitForPublish({old_cached});
         Check(update && store->Count()==5 && store->Get(2,row) && row.file_id==12,
             "late temporary duplicate cannot downgrade a cached identity");
         std::promise<int> identity;auto found=identity.get_future();store->FindIdentity(101,[&](int value){identity.set_value(value);});

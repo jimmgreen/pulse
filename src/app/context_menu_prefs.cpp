@@ -952,6 +952,16 @@ bool ContextMenuPrefs::Load() {
     return true;
 }
 
+bool ContextMenuPrefs::SetOpenWithMruCap(int cap) {
+    if (cap < -1 || cap > 8) return false;
+    if (cap == open_with_mru) return true;
+    const int previous = open_with_mru;
+    open_with_mru = cap;
+    if (Save()) return true;
+    open_with_mru = previous;
+    return false;
+}
+
 bool ContextMenuPrefs::Save() const {
     if (!persist) return true;
     if (load_failed) return false;

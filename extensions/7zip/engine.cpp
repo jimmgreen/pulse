@@ -588,7 +588,7 @@ private:
         for (int attempt = 0; attempt < 100 && path_.empty(); ++attempt) {
             auto candidate = root / (L".PulseZip-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
                                                std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(attempt));
-            if (CreateDirectoryW(candidate.c_str(), nullptr)) path_ = candidate;
+            if (CreateDirectoryW(LongPath(candidate.wstring()).c_str(), nullptr)) path_ = candidate;
             else if ((error = GetLastError()) != ERROR_ALREADY_EXISTS) break;
         }
         return error;
@@ -2599,8 +2599,8 @@ bool SerialReads(const std::vector<Item>& items) {
 }
 
 // Writes `items` to `target` (which must not exist, as 7-Zip's CREATE_NEW
-// requires): the Rust engine writes a hidden temporary beside it that then
-// takes the name without replacing anything. `tar`: a .tar (level 0) or a
+// requires): the Rust engine writes to a short name in a private, same-volume
+// temporary directory, then takes the destination name without replacing it. `tar`: a .tar (level 0) or a
 // .tar.gz instead of a ZIP. The tar is GNU style as 7-Zip writes it (UTF-8
 // names, long-name records); the gzip is one member deflated in pieces on
 // every core (pigz's way) where 7-Zip writes a temporary .tar first and then
@@ -2609,7 +2609,9 @@ Status WriteZipRust(const std::vector<Item>& items, uint64_t total, unsigned lev
                     std::vector<std::wstring>& outputs, std::string& error, const Cancelled& cancelled, const Report& report,
                     bool tar = false) {
     if (GetFileAttributesW(LongPath(target).c_str()) != INVALID_FILE_ATTRIBUTES) { error = "cannot create the archive file"; return Status::IoError; }
-    const std::wstring temp = target + L".pulse-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".tmp";
+    // Appending a suffix to the target can exceed the filesystem's component limit.
+    TempFolder staging;
+    const std::wstring temp = (staging.Create(fs::path(target).parent_path()) / L"archive.tmp").wstring();
     std::vector<std::wstring> paths(items.size()), names(items.size());
     std::vector<PulseZipEntry> entries(items.size());
     for (size_t i = 0; i < items.size(); ++i) {

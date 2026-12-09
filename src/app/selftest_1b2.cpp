@@ -20,6 +20,7 @@
 #include "keymap_input.h"
 #include "quick_access.h"
 #include "../common/windows_compat.h"
+#include "app_details_tree.h"
 #include "app_input.h"
 #include "app_hosted_edit.h"
 #include "app_navigation.h"
@@ -3273,6 +3274,50 @@ void TestTreeGuides() {
     t.rows[6].expandable = t.rows[6].expanded = true;
     const ui::TreeGuides ph = ui::BuildTreeGuides(t, 6, 7, -1);
     Check(ph.rows[1].join == 0 && ph.rows[1].last, L"tree guides: a loading row joins its folder's line");
+}
+
+void TestTreeRefreshScroll() {
+    auto state = std::make_unique<AppState>();
+    auto& s = *state;
+    const std::wstring path = L"Q:\\pulse-inert-910";
+    auto& layout = s.window_tabs.NewTab(path);
+    s.pane = layout.panes.front().get();
+    auto& tab = s.pane->view;
+    tab.current_path = path;
+    tab.view_mode = ui::ViewMode::Details;
+    // Fix the viewport without a live window, WSL mount or background worker.
+    auto& motion = s.paneLayoutMotion;
+    motion.start = 1;
+    motion.content = s.renderer.ContentRect(0, 0);
+    motion.last.emplace_back(s.pane, D2D1_RECT_F{0, 0, 900, 600});
+    auto base = std::make_shared<std::vector<fs::DirEntry>>(1);
+    (*base)[0].name = L"child";
+    (*base)[0].is_dir = true;
+    tab.SetSnapshot(base);
+    tab.tree = std::make_shared<DetailsTree>();
+    auto& folder = tab.tree->folders[L"q:\\pulse-inert-910\\child"];
+    folder.path = path + L"\\child";
+    folder.expanded = true;
+    folder.state = DetailsTreeFolder::State::Ready;
+    auto children = std::make_shared<std::vector<fs::DirEntry>>(80);
+    for (size_t i = 0; i < children->size(); ++i)
+        (*children)[i].name = L"file" + std::to_wstring(i);
+    folder.listing = children;
+    SyncDetailsTrees(s);
+    const float position = MaxScrollForActivePane(s) * 0.75f;
+    Check(tab.EntryCount() == 81 && position > 100, L"tree refresh: expanded fixture scrolls");
+    tab.scroll_y = s.scrollTargetY = position;
+    // Worker result installs a new root snapshot; clamp happens before paint.
+    tab.SetSnapshot(std::make_shared<std::vector<fs::DirEntry>>(*base));
+    ClampScroll(s);
+    SyncDetailsTrees(s);
+    Check(tab.EntryCount() == 81 && tab.scroll_y == position && s.scrollTargetY == position,
+          L"tree refresh: identical root relisting preserves scroll position and target");
+
+    tab.SetSnapshot(std::make_shared<std::vector<fs::DirEntry>>());
+    ClampScroll(s);
+    Check(tab.scroll_y == 0 && s.scrollTargetY == 0,
+          L"tree refresh: removing expanded folder clamps both offsets");
 }
 
 void TestTreeSticky() {
@@ -11424,6 +11469,7 @@ int RunSelfTest1B2() {
     TestBloomSpring();
     TestLayerAlphas();
     TestTreeGuides();
+    TestTreeRefreshScroll();
     TestTreeSticky();
     TestOpsThroughShell();
 

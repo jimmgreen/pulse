@@ -257,6 +257,192 @@ int NativeRecycleUnitTests() {
     return failures ? 1 : 0;
 }
 
+int AsyncQuotaTests() {
+    using namespace pulse::ops::native_recycle;
+    namespace fs = std::filesystem;
+    const auto base = fs::weakly_canonical(fs::absolute("bench_data"));
+    const auto root = base / (L"async-quota-run-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+    if (!fs::create_directory(root)) return 2;
+    int failed = 0;
+    const auto check = [&](bool b, const char* why) { printf("[%s] %s\n", b ? "PASS" : "FAIL", why); failed += !b; };
+    const auto pair = [&](const fs::path& bin, const std::wstring& name, unsigned age) {
+        const uint64_t when = QuotaClock() - age * 10000000ull;
+        FILETIME time{static_cast<DWORD>(when), static_cast<DWORD>(when >> 32)};
+        const auto idx = bin / (L"$I" + name);
+        const auto data = BuildIndexV2((root / name).wstring(), 600, time);
+        std::ofstream(idx, std::ios::binary).write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+        const auto payload = bin / (L"$R" + name);
+        std::ofstream(payload, std::ios::binary) << std::string(600, 'q');
+        HANDLE h = CreateFileW(idx.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (h == INVALID_HANDLE_VALUE) throw std::runtime_error("index fixture open");
+        const bool ok = SetFileTime(h, &time, nullptr, &time) != FALSE;
+        CloseHandle(h);
+        if (!ok) throw std::runtime_error("index fixture age");
+        return payload;
+    };
+    const auto wait_for = [](const auto& ready, DWORD timeout = 6000) {
+        const auto start = GetTickCount64();
+        while (!ready() && GetTickCount64() - start < timeout) Sleep(2);
+        return ready();
+    };
+    struct Events {
+        std::mutex gate;
+        std::vector<QuotaCompactionEvent> hits;
+        void Push(const QuotaCompactionEvent& e) { const std::lock_guard hold(gate); hits.push_back(e); }
+        size_t Size() { const std::lock_guard hold(gate); return hits.size(); }
+        QuotaCompactionEvent At(size_t i) {
+            const std::lock_guard hold(gate);
+            return i < hits.size() ? hits[i] : QuotaCompactionEvent{};
+        }
+    };
+    {
+        const auto bin = root / L"back-to-back";
+        fs::create_directory(bin);
+        const auto old = pair(bin, L"old.txt", 480);
+        const auto protected_old = pair(bin, L"protected.txt", 600);
+        Events results;
+        detail::BackgroundQuotaCompactor worker(false);
+        worker.SetEnabled(true);
+        worker.SetObserver([&](const auto& e) { results.Push(e); });
+        std::atomic<bool> entered{false}, release{false};
+        const auto began = GetTickCount64();
+        const uint64_t cutoff = QuotaClock();
+        const bool queued = ScheduleQuotaCompaction(bin.wstring(), 600, cutoff,
+            {detail::UpperFold(protected_old.wstring())}, [&] {
+                entered = true;
+                return wait_for([&] { return release.load(); });
+            }, worker);
+        const auto foreground_ms = GetTickCount64() - began;
+        const bool parked = wait_for([&] { return entered.load(); }) && results.Size() == 0;
+        check(queued && parked, "queue returns while the background quota job is still blocked before scanning");
+
+        const auto move_new = [&](const wchar_t* name) {
+            const auto file = root / name;
+            std::ofstream(file, std::ios::binary).put('x');
+            std::atomic<bool> cancelled{false};
+            return RecycleItemNative(file.wstring(), 600, cancelled, {}, false, bin.wstring());
+        };
+        const auto a = move_new(L"recent-a.txt"), b = move_new(L"recent-b.txt");
+        Sleep(250);
+        const bool queued_b = ScheduleQuotaCompaction(bin.wstring(), 600, QuotaClock(),
+            {detail::UpperFold(b.recycled_payload)}, {}, worker);
+        const bool queued_c = ScheduleQuotaCompaction(bin.wstring(), 600, QuotaClock(), {}, {}, worker);
+        std::wstring error;
+        const bool undone = a.mutated && pulse::recycle::RestoreSelectedRecyclePayload(a.recycled_payload, error, true);
+        release = true;
+        check(wait_for([&] { return results.Size() >= 2; }), "old and coalesced follow-up quota checks finish");
+        worker.Shutdown();
+        const auto first = results.At(0);
+        const auto followup = results.At(1);
+        check(queued_b && queued_c && results.Size() == 2, "two pending rolls on one bin coalesce into one scan");
+        printf("[STATE] old_removed=%u followup_removed=%u a=%d b=%d restored=%d old_exists=%d protected_exists=%d\n",
+               first.victims_removed, followup.victims_removed, a.mutated, b.mutated, undone,
+               fs::exists(old), fs::exists(protected_old));
+        check(first.victims_removed == 0 && first.stopped && followup.victims_removed == 1 &&
+              !fs::exists(old) && fs::exists(protected_old) &&
+              b.mutated && fs::exists(b.recycled_payload) && undone && fs::exists(root / L"recent-a.txt") &&
+              !fs::exists(a.recycled_payload),
+              "older plan and follow-up keep recent files, explicit protections, and completed Undo");
+        printf("[TIMING] enqueue_ms=%llu foreground_completed_before_scan=%d held_background_ms=%llu plan_ms=%llu\n",
+               foreground_ms, parked, GetTickCount64() - began, first.plan_ms);
+    }
+    {
+        const auto bin = root / L"stale-budget";
+        fs::create_directory(bin);
+        const auto first = pair(bin, L"evict-first.txt", 600);
+        const auto next = pair(bin, L"would-over-evict.txt", 480);
+        const auto restored = pair(bin, L"undo-last.txt", 360);
+        Events results;
+        detail::BackgroundQuotaCompactor worker(false);
+        worker.SetEnabled(true);
+        worker.SetObserver([&](const auto& e) { results.Push(e); });
+        std::atomic<unsigned> checks{0};
+        std::atomic<bool> undone{false};
+        check(ScheduleQuotaCompaction(bin.wstring(), 1000, QuotaClock(), {}, [&] {
+              if (++checks == 2) { // after selecting two victims but before their first irreversible step
+                  std::wstring error;
+                  undone = pulse::recycle::RestoreSelectedRecyclePayload(restored.wstring(), error, true);
+              }
+              return true;
+        }, worker), "queue a quota plan that is invalidated after planning");
+        const bool ready = wait_for([&] { return results.Size() == 1; });
+        worker.Shutdown();
+        const auto event = results.At(0);
+        check(ready && undone && event.stale_scans >= 1 && event.victims_removed == 1 &&
+              !fs::exists(first) && fs::exists(next) && fs::exists(root / L"undo-last.txt"),
+              "Undo after planning refreshes the budget instead of evicting an extra file");
+    }
+    {
+        const auto bin = root / L"changed-policy";
+        fs::create_directory(bin);
+        const auto old = pair(bin, L"policy-old.txt", 480);
+        Events results;
+        detail::BackgroundQuotaCompactor worker(false);
+        worker.SetEnabled(true);
+        worker.SetObserver([&](const auto& e) { results.Push(e); });
+        std::atomic<unsigned> checks{0};
+        const bool queued = ScheduleQuotaCompaction(bin.wstring(), 100, QuotaClock(), {}, [&] {
+            return ++checks < 2;
+        }, worker);
+        const bool ready = wait_for([&] { return results.Size() == 1; });
+        worker.Shutdown();
+        const auto event = results.At(0);
+        check(queued && ready && event.policy_changed && event.victims_planned == 1 && fs::exists(old),
+              "quota policy changing before the purge prevents it");
+    }
+    {
+        const auto bin = root / L"replacement";
+        fs::create_directory(bin);
+        const auto old = pair(bin, L"reused.txt", 480);
+        uint64_t used = 0, files = 0;
+        const auto victims = PlanQuotaCompaction(bin.wstring(), 100, {}, used);
+        const bool replaced = MoveFileW(old.c_str(), (root / L"retained-old.txt").c_str()) != FALSE;
+        std::ofstream(old, std::ios::binary) << std::string(600, 'q');
+        std::atomic<bool> stop{false};
+        DWORD err = ERROR_SUCCESS;
+        check(replaced && victims.size() == 1 && !detail::PurgeOneVictim(victims.front(), stop, files, err) &&
+              err == ERROR_FILE_INVALID && files == 0 && fs::exists(old) && fs::exists(root / L"retained-old.txt"),
+              "same-name same-content payload replacement fails the handle identity check");
+    }
+    {
+        const auto gate_bin = root / L"holding-bin", queued_bin = root / L"scheduled-bin";
+        fs::create_directory(gate_bin);
+        fs::create_directory(queued_bin);
+        const auto old = pair(queued_bin, L"old-volume.txt", 720);
+        Events results;
+        detail::BackgroundQuotaCompactor worker(false);
+        worker.SetEnabled(true);
+        worker.SetObserver([&](const auto& e) { results.Push(e); });
+        std::atomic<bool> entered{false}, release{false};
+        const bool gate = ScheduleQuotaCompaction(gate_bin.wstring(), 600, QuotaClock(), {}, [&] {
+            entered = true;
+            return wait_for([&] { return release.load(); });
+        }, worker);
+        const bool parked = wait_for([&] { return entered.load(); });
+        const bool queued = ScheduleQuotaCompaction(queued_bin.wstring(), 100, QuotaClock(), {}, {}, worker);
+        const auto retired = root / L"retired-bin";
+        const bool renamed = MoveFileW(queued_bin.c_str(), retired.c_str()) != FALSE;
+        fs::path replacement;
+        if (renamed && fs::create_directory(queued_bin))
+            replacement = pair(queued_bin, L"old-volume.txt", 720);
+        release = true;
+        const bool ready = wait_for([&] { return results.Size() == 2; });
+        worker.Shutdown();
+        check(gate && parked && queued && renamed && ready && fs::exists(replacement) &&
+              fs::exists(retired / old.filename()) && results.At(1).first_error == ERROR_FILE_INVALID,
+              "queued bin replacement fails the directory identity check before either bin is touched");
+    }
+    const auto safe = fs::weakly_canonical(root);
+    if (safe == root && safe.parent_path() == base && safe.filename().wstring().starts_with(L"async-quota-run-") &&
+        (GetFileAttributesW(root.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) == 0 &&
+        std::none_of(fs::recursive_directory_iterator(root), fs::recursive_directory_iterator{}, [](const auto& p) {
+            return GetFileAttributesW(p.path().c_str()) & FILE_ATTRIBUTE_REPARSE_POINT;
+        })) fs::remove_all(safe);
+    else ++failed;
+    printf("ASYNC_QUOTA failures=%d\n", failed);
+    return failed ? 1 : 0;
+}
+
 int StageTests() {
     using namespace pulse::ops;
     namespace fs = std::filesystem;
@@ -388,6 +574,7 @@ int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--preflight-scale") return PreflightScale(argv[2]);
     if (argc == 2 && std::string(argv[1]) == "--recycle-scale") return RecycleScale();
     if (argc == 2 && std::string(argv[1]) == "--stages-only") return StageTests();
+    if (argc == 2 && std::string(argv[1]) == "--async-quota") return AsyncQuotaTests();
     if (argc != 1) return 2;
     return NativeRecycleUnitTests();
 }

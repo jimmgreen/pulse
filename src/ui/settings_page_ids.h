@@ -16,4 +16,6 @@ inline constexpr int kSettingsPageNativeExtensions = 15;
 // general page listed right after 外观 (0).
 inline constexpr int kSettingsPageUiLayout = 16;
 
+inline constexpr int kSettingsDropdownOpenWithMru = 16;
+
 } // namespace pulse::ui

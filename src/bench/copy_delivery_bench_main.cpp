@@ -286,7 +286,20 @@ static int BufferPolicyTest() {
     return 0;
 }
 
+#if defined(PULSE_COPY_RECOVERY_TEST) && defined(_M_X64)
+#include "copy_recovery_probe.inl"
+#endif
+
 int wmain(int argc, wchar_t** argv) {
+#if defined(PULSE_COPY_RECOVERY_TEST)
+#ifdef _M_X64
+    if (argc == 2 && wcscmp(argv[1], L"--recovery-faults") == 0) return copy_recovery_probe::Run();
+    return 2;
+#else
+    fprintf(stderr, "recovery fault import hook is supported on Windows x64 only\n");
+    return 2;
+#endif
+#endif
     if (argc == 2 && wcscmp(argv[1], L"--buffer-policy-test") == 0) return BufferPolicyTest();
     int count = 16, size_mib = 65, size_kib = 0;
     unsigned timeout_seconds = 180;
@@ -294,6 +307,8 @@ int wmain(int argc, wchar_t** argv) {
     bool large = false, metadata_failure = false, tree = false, hold_enumeration = false, uncached_fixture = false;
     bool backup_file = false, backup_nonempty = false, backup_restore = false;
     bool mixed = false, control = false, tiny = false, conflict = false, selected = false;
+    bool tree_control = false, tree_merge = false, tree_merge_full = false;
+    auto merge_choice = ops::ConflictChoice::Cancel;
     bool directory_prefix = false, expect_pool = false, pool_upgrade = false, late_scan_failure = false;
     bool verify = false, stream = false, stream_cancel = false, directory_metadata = false, files_given = false;
     std::wstring logs, destination_base, existing_source;
@@ -360,6 +375,17 @@ int wmain(int argc, wchar_t** argv) {
         else if (wcscmp(argv[i], L"--control") == 0) control = true;
         else if (wcscmp(argv[i], L"--tiny") == 0) tiny = true;
         else if (wcscmp(argv[i], L"--tree") == 0) tree = true;
+        else if (wcscmp(argv[i], L"--tree-control") == 0) tree = tiny = tree_control = true;
+        else if (wcscmp(argv[i], L"--tree-merge") == 0) tree = tiny = tree_merge = true;
+        else if (wcscmp(argv[i], L"--tree-merge-full") == 0) tree = tiny = tree_merge = tree_merge_full = true;
+        else if (wcscmp(argv[i], L"--tree-merge-collisions") == 0 && i + 1 < argc) {
+            const std::wstring_view value = argv[++i];
+            if (value == L"skip") merge_choice = ops::ConflictChoice::Skip;
+            else if (value == L"keep") merge_choice = ops::ConflictChoice::KeepBoth;
+            else if (value == L"replace") merge_choice = ops::ConflictChoice::Replace;
+            else return 2;
+            tree = tiny = tree_merge = tree_merge_full = true;
+        }
         else if (wcscmp(argv[i], L"--hold-enumeration") == 0) hold_enumeration = true;
         else if (wcscmp(argv[i], L"--conflict") == 0) conflict = true;
         else if (wcscmp(argv[i], L"--selected") == 0) selected = true;
@@ -387,6 +413,9 @@ int wmain(int argc, wchar_t** argv) {
     if (!destination_base.empty() && (!fs::path(destination_base).is_absolute() || stream || conflict ||
         metadata_failure || directory_metadata)) return 2;
     if (tree && (selected || control || conflict || large || metadata_failure || mixed || stream_cancel)) return 2;
+    if (tree_control && (tree_merge || stream || count < 1024)) return 2;
+    if (tree_merge_full && (stream || count < 32 || !destination_base.empty())) return 2;
+    const bool exercise_controls = control || tree_control;
     if (metadata_failure) {
         if (stream || selected || control || conflict || tiny || mixed || large || directory_metadata || verify) return 2;
         if (files_given && count != 4) return 2;
@@ -549,6 +578,31 @@ int wmain(int argc, wchar_t** argv) {
                 if (!applied) throw std::runtime_error("directory metadata fixture times");
             }
         }
+        if (tree_merge && !fs::create_directories(target / L"source" / L"group-0"))
+            throw std::runtime_error("tree merge directory fixture");
+        const auto merge_root = target / L"source";
+        const auto merge_sentinel = merge_root / L"existing-only.bin";
+        const auto write_old = [](const fs::path& path) {
+            std::ofstream out(path, std::ios::binary);
+            out << "Existing destination data must not be silently overwritten.";
+            out.close();
+            if (!out) throw std::runtime_error("merge existing target content");
+        };
+        Digest merge_old_digest{};
+        std::vector<bool> merge_collision(static_cast<size_t>(count), false);
+        if (tree_merge_full) {
+            for (size_t group = 1; group < tree_directories; ++group)
+                if (!fs::create_directory(merge_root / (L"group-" + std::to_wstring(group))))
+                    throw std::runtime_error("full merge group fixture");
+            write_old(merge_sentinel);
+            merge_old_digest = Hash(merge_sentinel);
+            if (merge_choice != ops::ConflictChoice::Cancel) {
+                for (size_t i = 3; i < relative_paths.size(); i += 11) {
+                    write_old(merge_root / relative_paths[i]);
+                    merge_collision[i] = true;
+                }
+            }
+        }
         FixtureDirectoryDacl directory_acl;
         if (metadata_failure) {
             if (!fs::create_directory(target / L"source")) throw std::runtime_error("metadata failure directory fixture");
@@ -610,11 +664,28 @@ int wmain(int argc, wchar_t** argv) {
         const auto started = Clock::now();
         const auto task = manager.Submit(std::move(request));
         bool done = false, task_success = false, pause_requested = false, pause_observed = false;
-        bool early_stream_copy = false;
+        bool early_stream_copy = false, finishing_seen = false;
+        double pause_request_ms = 0, pause_ack_ms = 0;
         double first_copy_ms = -1.0;
+        uint64_t merge_token = 0;
+        unsigned merge_prompts = 0;
         while (task && !done && Ms(started) < static_cast<double>(timeout_seconds) * 1000) {
             const auto observed = manager.Status();
+            if (tree_merge_full && observed.phase == ops::OpPhase::WaitingForConflict) {
+                if (const auto pending = manager.PendingConflict();
+                    pending && pending->task_id == task && pending->token != merge_token) {
+                    if (merge_choice == ops::ConflictChoice::Cancel) throw std::runtime_error("unexpected merge conflict");
+                    merge_token = pending->token;
+                    ++merge_prompts;
+                    manager.ResolveConflict(merge_token, merge_choice, true);
+                }
+            }
             if (observed.task_id == task && observed.transferred_bytes > 0 && first_copy_ms < 0) first_copy_ms = Ms(started);
+            if (tree_control && observed.task_id == task && observed.active) {
+                if (observed.percent >= 100.0f) throw std::runtime_error("tree progress published 100% before terminal result");
+                if (observed.eta_detail.task_id == task && observed.eta_detail.stage == ops::EtaStage::Finishing &&
+                    observed.summary == l10n::Get(l10n::StringId::OpEtaFinishing).c_str()) finishing_seen = true;
+            }
             if (stream && observed.task_id == task && observed.active && !observed.enumeration_complete) {
                 if (observed.percent >= 0 || observed.eta_seconds != 0) throw std::runtime_error("unknown total published definite percentage or ETA");
                 early_stream_copy = early_stream_copy || observed.transferred_bytes > 0;
@@ -622,14 +693,16 @@ int wmain(int argc, wchar_t** argv) {
             for (const auto& finished : manager.DrainFinishedTasks()) {
                 if (finished.task_id == task) { done = true; task_success = finished.success; }
             }
-            if (control && !done) {
+            if (exercise_controls && !done) {
                 const auto current = manager.Status();
                 if (!pause_requested && current.task_id == task && current.active && current.transferred_bytes > 0 &&
                     (verify || current.transferred_bytes < current.total_bytes)) {
                     TraceStatus("pause_request", current);
+                    pause_request_ms = Ms(started);
                     manager.PauseCurrent(); pause_requested = true;
                 }
                 if (current.phase == ops::OpPhase::Paused && !pause_observed) {
+                    pause_ack_ms = Ms(started) - pause_request_ms;
                     Sleep(100);
                     const auto held = manager.Status();
                     if (!held.active || held.phase != ops::OpPhase::Paused) throw std::runtime_error("pause did not hold active task");
@@ -715,10 +788,12 @@ int wmain(int argc, wchar_t** argv) {
             TraceStatus("copy_failed_or_timeout", status);
             throw std::runtime_error("copy failed/timeout");
         }
-        if (control && !pause_observed) {
+        if (exercise_controls && !pause_observed) {
             TraceStatus(pause_requested ? "pause_requested_not_observed" : "pause_never_requested", status);
             throw std::runtime_error("pause not observed");
         }
+        if (tree_control && (!finishing_seen || status.percent != 100.0f))
+            throw std::runtime_error("tree completion must present finishing before the terminal 100%");
         if (late_scan_failure && (!done || task_success || status.phase != ops::OpPhase::Failed || status.transferred_bytes == 0))
             throw std::runtime_error("late enumeration failure did not preserve partial success");
         if (stream && !late_scan_failure && (!early_stream_copy || !status.enumeration_complete || status.percent != 100.0f))
@@ -736,7 +811,20 @@ int wmain(int argc, wchar_t** argv) {
                 if (Hash(source / relative_paths[i]) != expected[i]) throw std::runtime_error("late failure changed source");
                 continue;
             }
-            if ((!backup_restore && (fs::file_size(path) != sizes[i] || Hash(path) != expected[i])) || Hash(source / relative_paths[i]) != expected[i]) throw std::runtime_error("copied content mismatch");
+            if (Hash(source / relative_paths[i]) != expected[i]) throw std::runtime_error("source content changed");
+            if (merge_collision[i] && merge_choice != ops::ConflictChoice::Replace) {
+                if (Hash(path) != merge_old_digest) throw std::runtime_error("merge changed retained target");
+                if (merge_choice == ops::ConflictChoice::KeepBoth) {
+                    unsigned matches = 0;
+                    for (const auto& other : fs::directory_iterator(path.parent_path())) {
+                        if (other.path() != path && other.is_regular_file() &&
+                            fs::file_size(other.path()) == sizes[i] && Hash(other.path()) == expected[i]) ++matches;
+                    }
+                    if (matches != 1) throw std::runtime_error("merge keep-both did not create exactly one correct copy");
+                }
+            } else if (!backup_restore && (fs::file_size(path) != sizes[i] || Hash(path) != expected[i])) {
+                throw std::runtime_error("copied content mismatch");
+            }
         }
         if (late_scan_failure) printf("[PASS] late enumeration failure; partial outputs SHA verified; sources unchanged\n");
         if (count == 0) {
@@ -744,6 +832,19 @@ int wmain(int argc, wchar_t** argv) {
                 (!directory_metadata && (!fs::is_empty(source) || !fs::is_empty(output_folder))))
                 throw std::runtime_error("empty directory missing or unexpected copied content");
             printf("[PASS] empty source directory exists at destination; zero file payload\n");
+        }
+        if (tree_merge_full) {
+            const auto collisions = std::count(merge_collision.begin(), merge_collision.end(), true);
+            const auto added = merge_choice == ops::ConflictChoice::KeepBoth ? collisions : 0;
+            size_t actual_files = 0;
+            for (const auto& child : fs::recursive_directory_iterator(output_folder))
+                if (child.is_regular_file()) ++actual_files;
+            if (Hash(merge_sentinel) != merge_old_digest ||
+                actual_files != 1 + static_cast<size_t>(count + added) ||
+                merge_prompts != (collisions ? 1u : 0u))
+                throw std::runtime_error("merge file count, unrelated target or apply-to-all regression");
+            printf("[PASS] full merge preserves unrelated target, validates file count; conflicts=%zu prompts=%u\n",
+                   static_cast<size_t>(collisions), merge_prompts);
         }
         const auto copied_marked = backup_restore ? marked : output_folder / (pool_upgrade ? fs::path(L"00000000.bin") : fixture_prefix / L"0.bin");
         WIN32_FILE_ATTRIBUTE_DATA copied_metadata{};
@@ -773,7 +874,7 @@ int wmain(int argc, wchar_t** argv) {
             printf("[PASS] directory creation/write times and nested empty directory preserved\n");
         }
         const double verify_ms = Ms(checking);
-        if (control || stream_cancel) {
+        if (exercise_controls || stream_cancel) {
             const auto cancelled_target = (external_created ? external_root : root) / L"cancelled";
             fs::create_directory(cancelled_target);
             ops::OpRequest cancel_request;
@@ -782,6 +883,7 @@ int wmain(int argc, wchar_t** argv) {
             const auto cancel_started = Clock::now();
             const auto cancel_task = manager.Submit(std::move(cancel_request));
             bool ended = false, asked_pause = false, asked_cancel = false, succeeded = false;
+            double requested_cancel_at = 0;
             while (cancel_task && !ended && Ms(cancel_started) < 180000) {
                 const auto current = manager.Status();
                 if (stream_cancel && !asked_cancel && current.task_id == cancel_task && current.active &&
@@ -789,21 +891,23 @@ int wmain(int argc, wchar_t** argv) {
                     if (current.percent >= 0 || current.eta_seconds != 0) throw std::runtime_error("cancel enumeration totals were not unknown");
                     manager.CancelCurrent(); asked_cancel = true;
                 }
-                if (control && !asked_pause && current.task_id == cancel_task && current.active && current.transferred_bytes > 0 &&
+                if (exercise_controls && !asked_pause && current.task_id == cancel_task && current.active && current.transferred_bytes > 0 &&
                     (verify || current.transferred_bytes < current.total_bytes)) {
                     TraceStatus("cancel_pause_request", current);
                     manager.PauseCurrent(); asked_pause = true;
                 }
-                if (control && !asked_cancel && current.phase == ops::OpPhase::Paused) {
+                if (exercise_controls && !asked_cancel && current.phase == ops::OpPhase::Paused) {
                     Sleep(100);
                     const auto held = manager.Status();
                     if (!held.active || held.phase != ops::OpPhase::Paused) throw std::runtime_error("cancel pause did not hold active task");
+                    requested_cancel_at = Ms(cancel_started);
                     manager.CancelCurrent(); asked_cancel = true;
                 }
                 for (const auto& finished : manager.DrainFinishedTasks())
                     if (finished.task_id == cancel_task) { ended = true; succeeded = finished.success; }
                 if (!ended) Sleep(1);
             }
+            const double cancel_ack_ms = Ms(cancel_started) - requested_cancel_at;
             if (!ended || !asked_cancel || succeeded || manager.Status().phase == ops::OpPhase::Completed || Hash(marked) != expected.front()) {
                 TraceStatus("cancel_terminal_failure_or_timeout", manager.Status());
                 printf("[INFO] cancel_ended=%d pause_requested=%d cancel_requested=%d finished_success=%d\n",
@@ -821,7 +925,9 @@ int wmain(int argc, wchar_t** argv) {
                 if (!fs::is_regular_file(original) || fs::file_size(entry.path()) != fs::file_size(original) || Hash(entry.path()) != Hash(original))
                     throw std::runtime_error("cancel left partial or unexpected file");
             }
-            if (control) printf("[PASS] control %dx%dMiB pause/resume same task; paused cancellation terminal; all source SHA unchanged\n", count, large ? size_mib : 32);
+            if (tree_control) printf("[PASS] tree controls: pause_ack_ms=%.3f cancel_ack_ms=%.3f; finishing before 100%%; completed files and sources verified\n",
+                                     pause_ack_ms, cancel_ack_ms);
+            else if (control) printf("[PASS] control %dx%dMiB pause/resume same task; paused cancellation terminal; all source SHA unchanged\n", count, large ? size_mib : 32);
             else printf("[PASS] stream cancelled before enumeration EOF; terminal failure; all source SHA unchanged; outputs complete\n");
         }
         if (directory_acl.Restore() != ERROR_SUCCESS) throw std::runtime_error("fixture DACL restore");

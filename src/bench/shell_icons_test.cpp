@@ -60,6 +60,17 @@ static bool TestArtworkBounds() {
     geometry(100, 200, {}, true, 35, 20, 85, 120,
              "portrait thumbnail bottom alignment preserves horizontal centering");
 
+    const D2D1_RECT_F sidebar_slot = D2D1::RectF(10, 20, 26, 40);
+    const auto sidebar = [&](uint32_t w, uint32_t h, float left, float top,
+                             float right, float bottom, const char* name) {
+        const auto fitted = pulse::ui::ContainedThumbnailRect(sidebar_slot, w, h, {}, false);
+        check({fitted.left, fitted.top, fitted.right, fitted.bottom},
+              left, top, right, bottom, name);
+    };
+    sidebar(32, 32, 10, 22, 26, 38, "square sidebar icon is centered in a tall slot");
+    sidebar(32, 16, 10, 26, 26, 34, "wide sidebar icon keeps its aspect ratio");
+    sidebar(16, 32, 13, 20, 23, 40, "tall sidebar icon keeps its aspect ratio");
+
     // The 256-pixel list's frame around an icon that has only a small image.
     using pulse::ui::UndersizedIconSide;
     using pulse::ui::CropUndersizedIcon;

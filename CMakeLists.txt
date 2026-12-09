@@ -299,8 +299,8 @@ add_dependencies(pulse_content_search_test pulse_index pulse_content)
 add_executable(pulse_duplicate_scan_test
     src/bench/duplicate_scan_test.cpp
     src/ops/duplicate_cleanup_guard.cpp
-    src/app/duplicate_scan.cpp)
-target_link_libraries(pulse_duplicate_scan_test PRIVATE ole32)
+    src/app/duplicate_scan.cpp src/app/ai_dup_scan.cpp)
+target_link_libraries(pulse_duplicate_scan_test PRIVATE ole32 shell32)
 
 add_executable(pulse_drag_drop_test src/bench/drag_drop_test_main.cpp src/ui/bandizip_fast_drop.cpp src/ui/seven_zip_target_drop.cpp)
 target_link_libraries(pulse_drag_drop_test PRIVATE ole32 shell32 uuid user32)
@@ -2977,6 +2977,9 @@ get_target_property(copy_delivery_libraries pulse_ops_bench LINK_LIBRARIES)
 list(REMOVE_ITEM copy_delivery_sources src/bench/ops_bench_main.cpp)
 add_executable(pulse_copy_delivery_bench src/bench/copy_delivery_bench_main.cpp ${copy_delivery_sources})
 target_link_libraries(pulse_copy_delivery_bench PRIVATE ${copy_delivery_libraries})
+add_executable(pulse_copy_recovery_test EXCLUDE_FROM_ALL src/bench/copy_delivery_bench_main.cpp ${copy_delivery_sources})
+target_compile_definitions(pulse_copy_recovery_test PRIVATE PULSE_COPY_RECOVERY_TEST=1)
+target_link_libraries(pulse_copy_recovery_test PRIVATE ${copy_delivery_libraries})
 if(EXISTS "${CMAKE_BINARY_DIR}/copy_delivery_before/src/ops/ops_manager.cpp")
     set(copy_delivery_baseline_sources ${copy_delivery_sources})
     list(FILTER copy_delivery_baseline_sources EXCLUDE REGEX "(ops_manager|transfer_engine)\\.cpp$")
@@ -2995,6 +2998,7 @@ target_link_libraries(pulse_copy_security_compatibility_test PRIVATE ole32 advap
 
 add_executable(pulse_copy_pool_control_test EXCLUDE_FROM_ALL
     src/bench/copy_pool_control_test.cpp src/ops/transfer_engine.cpp)
+target_link_libraries(pulse_copy_pool_control_test PRIVATE pulse_runtime_log)
 
 add_executable(pulse_overwrite_authorization_contract_test EXCLUDE_FROM_ALL
     src/bench/overwrite_authorization_contract_test.cpp src/ops/undo_file_version.cpp)
@@ -3004,7 +3008,7 @@ add_executable(pulse_replacement_backup_test EXCLUDE_FROM_ALL src/bench/replacem
 target_link_libraries(pulse_replacement_backup_test PRIVATE ole32 bcrypt)
 
 add_executable(pulse_copy_fault_test EXCLUDE_FROM_ALL src/bench/copy_fault_test.cpp src/ops/transfer_engine.cpp)
-target_link_libraries(pulse_copy_fault_test PRIVATE ole32)
+target_link_libraries(pulse_copy_fault_test PRIVATE ole32 pulse_runtime_log)
 add_executable(pulse_resource_thread_test EXCLUDE_FROM_ALL src/bench/resource_thread_test.cpp src/ops/transfer_engine.cpp)
 target_compile_definitions(pulse_resource_thread_test PRIVATE PULSE_RESOURCE_REUSE_TEST=1)
 target_link_libraries(pulse_resource_thread_test PRIVATE ole32 shell32 advapi32 uuid)

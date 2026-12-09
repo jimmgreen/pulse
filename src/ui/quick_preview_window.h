@@ -738,7 +738,7 @@ private:
     uint64_t nav_start_ = 0;        // motion::NowMs
     bool waiting_for_frame_ = false;
     bool animation_started_ = false;
-    // Paged document state; pages_count_ > 1 switches Render to DrawPages.
+    // Paged document state; includes single-page PDFs for consistent find/copy.
     struct PdfOutlineEntry {
         uint32_t depth = 0;
         uint32_t page = 0;
@@ -749,6 +749,14 @@ private:
         uint32_t offset = 0;
     };
     void EnsurePdfTextIndex();
+    void AdvancePdfFindScan();
+    bool CanContinuePdfFind() const;
+    void AppendPdfPageMatches(uint32_t page, std::wstring_view text);
+    void RevealPdfFindMatch(uint32_t index);
+    bool DrawPdfFindHighlights(ID2D1DeviceContext*, const D2D1_RECT_F&, uint32_t, ID2D1SolidColorBrush*);
+    struct PdfCharBox { uint32_t offset; D2D1_RECT_F rect; };
+    uint32_t pdf_geometry_page_ = UINT32_MAX;
+    std::vector<PdfCharBox> pdf_geometry_;
     bool CopyCurrentPdfPageText() const;
     uint32_t pages_count_ = 0;
     std::vector<float> page_aspect_;   // height / width per page, 0 = not yet known
@@ -756,7 +764,16 @@ private:
     std::vector<std::wstring> pdf_page_text_;
     std::vector<PdfTextMatch> pdf_find_matches_;
     uint32_t pdf_find_index_ = 0;
+    uint32_t pdf_text_prefix_end_ = 0;
+    uint32_t pdf_find_scan_end_ = 0;
+    bool pdf_prefix_incomplete_ = false;
+    bool pdf_find_incomplete_ = false;
+    bool pdf_find_scan_active_ = false;
+    bool pdf_find_scan_failed_ = false;
+    bool pdf_find_any_text_ = false;
     bool pdf_text_loaded_ = false;
+    bool pdf_has_text_ = false;
+    bool pdf_text_partial_ = false;
     bool pdf_text_failed_ = false;
     bool pdf_outline_mode_ = false;
     float pages_scroll_ = 0.0f;        // pixels from the top of the document

@@ -74,6 +74,7 @@ struct ContentSearchProgress {
     bool live = false;
     bool delta = false;
     uint64_t scanned_files = 0;
+    uint64_t skipped_oversize_files = 0; // In scope and accepted by filters, but above the input limit.
     uint64_t scanned_bytes = 0;
     uint64_t total_files = 0;
     ContentSearchPhase phase = ContentSearchPhase::Enumerating;

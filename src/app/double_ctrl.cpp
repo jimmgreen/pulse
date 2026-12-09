@@ -9,12 +9,15 @@ bool IsCtrl(UINT key) { return key == VK_LCONTROL || key == VK_RCONTROL; }
 }
 bool DoubleCtrlDetector::Blocked(UINT except) const {
     for (UINT key = 0; key < pressed_.size(); ++key)
-        if ((key != except && pressed_[key]) || injected_[key]) return true;
+        if ((key != except && pressed_[key]) || injected_[key] || primed_[key]) return true;
     return false;
 }
 
 bool DoubleCtrlDetector::PhysicalKey(UINT key, bool down, uint64_t now, bool injected) {
     if (key >= pressed_.size()) { Interrupt(); return false; }
+    // Either source can release an unclassified startup hold. Never clear a
+    // known hold from the other source. Repeated downs remain blocked.
+    if (!down) primed_[key] = false;
     if (injected) {
         injected_[key] = down;
         Interrupt();

@@ -139,6 +139,26 @@ int wmain(int argc, wchar_t** argv) {
         fs::create_directories(root / L"Ignored folder");
         auto scan = ReadNetworkLocations(root.wstring());
         check(scan.discovery == Discovery::Unknown, "fixture scans do not read host firewall settings");
+        using Menu = pulse::app::NetworkSidebarMenu;
+        using pulse::app::PlanNetworkSidebarMenu;
+        check(scan.local_folder == root.wstring(), "manage action uses verified local NetHood root, not the UNC target");
+        check(PlanNetworkSidebarMenu(false, L"\\\\?\\UNC\\PULSE-OFFLINE.INVALID\\share\\", scan.items) ==
+                  Menu::WindowsLocation,
+            "#931: stored offline Windows UNC gets a right-click menu");
+        check(PlanNetworkSidebarMenu(false, (root / L"Local.lnk").wstring(), scan.items) ==
+                  Menu::WindowsLocation,
+            "#931: a Windows-local .lnk gets a right-click menu without opening it");
+        check(PlanNetworkSidebarMenu(false, (root / L"Portal.url").wstring(), scan.items) ==
+                  Menu::WindowsLocation,
+            "#931: a Windows .url gets a menu without contacting its target");
+        check(PlanNetworkSidebarMenu(true, L"\\\\pulse-offline.invalid\\share", scan.items) ==
+                  Menu::PulsePin &&
+              PlanNetworkSidebarMenu(true, L"\\\\pulse-test.invalid\\new", scan.items) == Menu::PulsePin,
+            "old and newly saved Pulse pins retain their original menu even when offline");
+        check(PlanNetworkSidebarMenu(false, L"\\\\pulse-offline.invalid\\missing", scan.items) ==
+                  Menu::None &&
+              PlanNetworkSidebarMenu(false, L"", scan.items) == Menu::None,
+            "unknown paths do not get imported shortcut actions");
         check(!scan.error && !scan.cancelled && scan.items.size() == 5, "enumerate supported shortcuts and skip malformed/irrelevant files");
         const auto* offline = Named(scan.items, L"Offline");
         check(offline && !offline->shell_link && offline->path == L"\\\\pulse-offline.invalid\\share",
@@ -180,7 +200,8 @@ int wmain(int argc, wchar_t** argv) {
         scan = ReadNetworkLocations((root / L"Broken.lnk").wstring());
         check(scan.error != 0 && scan.items.empty(), "invalid root reports an error");
         scan = ReadNetworkLocations(L"\\\\pulse-offline.invalid\\share");
-        check(scan.error == ERROR_BAD_PATHNAME && scan.items.empty(), "UNC scan roots are rejected before filesystem access");
+        check(scan.error == ERROR_BAD_PATHNAME && scan.items.empty() && scan.local_folder.empty(),
+            "UNC scan roots are rejected before filesystem access and are never offered for management");
 
         const auto extended_root = L"\\\\?\\" + root.wstring();
         scan = ReadNetworkLocations(extended_root);
@@ -201,7 +222,8 @@ int wmain(int argc, wchar_t** argv) {
             scan = ReadNetworkLocations(root.wstring());
             check(!scan.error && !Named(scan.items, L"Reparse folder"), "reparse directory is not followed");
             scan = ReadNetworkLocations(junction.wstring());
-            check(scan.error == ERROR_BAD_PATHNAME && scan.items.empty(), "reparse root is not followed");
+            check(scan.error == ERROR_BAD_PATHNAME && scan.items.empty() && scan.local_folder.empty(),
+                "reparse root is not followed or offered for management");
             fs::remove(junction);
         } else {
             std::cout << "[SKIP] reparse fixture creation unavailable (Win32 " << GetLastError() << ")\n";

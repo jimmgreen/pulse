@@ -87,6 +87,15 @@ inline bool ValidName(std::wstring_view name) noexcept {
     return true;
 }
 
+// Keep these hosts entirely on the native route. Restrict by exact basename,
+// so products with similar names and unrelated GUI processes are unaffected.
+inline bool RequiresNativeDialogs(std::wstring_view image_path) noexcept {
+    const auto name = Basename(image_path);
+    return detail::EqualNoCase(name, L"taskmgr.exe") ||
+           detail::EqualNoCase(name, L"acad.exe") ||
+           detail::EqualNoCase(name, L"Diablo IV.exe");
+}
+
 // Security software that must never be attached to or opened for writing.
 // Names are matched exactly, prefixes at the start of the file name, and
 // vendor folders anywhere in the path.
@@ -164,7 +173,7 @@ inline bool Contains(const std::vector<Entry>& entries, std::wstring_view image_
 
 // Every takeover path asks this before it touches a process.
 inline bool IsExcluded(std::wstring_view image_path, const std::vector<Entry>& user_list) noexcept {
-    return IsBuiltInSecuritySoftware(image_path) || Contains(user_list, image_path);
+    return RequiresNativeDialogs(image_path) || IsBuiltInSecuritySoftware(image_path) || Contains(user_list, image_path);
 }
 
 inline std::vector<Entry> Parse(std::string_view utf8) {

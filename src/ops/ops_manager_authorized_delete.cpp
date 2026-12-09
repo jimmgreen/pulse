@@ -139,7 +139,10 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
     transfer_cancel_.store(shell_cancel_requested_.load());
     transfer_pause_.store(false);
     transfer_active_.store(true);
-    SetStatus([](OpStatus& status) { status.can_pause = false; });
+    // Guarded cleanup may filter stale groups, but terminal counts must still cover the original selection.
+    const uint64_t requested_items = req.duplicate_cleanup ? ExecutionStatus().total_items : req.sources.size();
+    const auto unverified = requested_items > req.sources.size() ? requested_items - req.sources.size() : 0;
+    SetStatus([&](OpStatus& status) { status.can_pause = false; status.total_items = req.sources.size(); });
     const bool permanent = req.type == OpType::RealDelete;
     std::vector<std::wstring> completed;
     std::vector<std::wstring> recycle_payloads;
@@ -152,7 +155,7 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
     // listed, the rest go on, and the dialog can retry what failed. Items the
     // Recycle Bin refuses are left for the UI to offer a permanent delete.
     std::vector<OpFailure> item_failures;
-    bool request_replay_unsafe = false;
+    bool request_replay_unsafe = req.duplicate_cleanup; // an unbound retry must not outlive the byte-comparison guard
     uint64_t failed_items = 0;
     size_t failures_in_a_row = 0;
     std::vector<std::wstring> refused;
@@ -552,7 +555,7 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
             failures_in_a_row = 0;
             continue;
         }
-        if (!permanent && !result.mutated) {
+        if (!permanent && !req.duplicate_cleanup && !result.mutated) {
             if (const RecycleRefusal why = RecycleRefusalOf(result.hr, source); why != RecycleRefusal::None) {
                 refused.push_back(source);
                 // One reason covers them all, as DeletePaths asks it.
@@ -571,26 +574,23 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
             item_failures.push_back({source, {}, DeleteError(result), result.hr});
         ++failed_items;
     }
-    if (!permanent) {
-        const auto quota = FlushRecycleCache(recycle_cache);
-        if (quota.quota_check_ms > 0 || quota.victims_queued > 0 || quota.bin_used_bytes > 0 ||
-            quota.notified_parents > 0) {
-            diagnostics::runtime::Event("delete_recycle_quota_check", {
-                {"task", task_id},
-                {"notify_ms", quota.notify_ms},
-                {"notified_parents", quota.notified_parents},
-                {"quota_check_ms", quota.quota_check_ms},
-                {"bin_used_bytes", quota.bin_used_bytes},
-                {"bin_max_bytes", quota.bin_max_bytes},
-                {"victims_queued", quota.victims_queued},
-                {"victim_bytes", quota.victim_bytes}
-            });
-        }
-    }
     if (!completed.empty()) {
         OpRequest finished = req;
         finished.sources = completed;
         PushUndo(finished, task_id, permanent ? nullptr : &recycle_payloads);
+    }
+    if (!permanent) {
+        const auto quota = FlushRecycleCache(recycle_cache);
+        if (quota.queued_bins || quota.not_queued_bins || quota.notified_parents) {
+            diagnostics::runtime::Event("delete_recycle_quota_scheduled", {
+                {"task", task_id},
+                {"notify_ms", quota.notify_ms},
+                {"notified_parents", quota.notified_parents},
+                {"quota_enqueue_ms", quota.quota_enqueue_ms},
+                {"queued_bins", quota.queued_bins},
+                {"not_queued_bins", quota.not_queued_bins}
+            });
+        }
     }
     const bool cancelled = transfer_cancel_.load();
     if (req.sources.size() > diagnostics::deletion::kItemLimit)
@@ -633,6 +633,8 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
         failed_retries_.push_back(FailedItemsRetry{task_id, req, item_failures});
         while (failed_retries_.size() > 8) failed_retries_.pop_front();
     }
+    // Publish guarded receipts so the UI does not stat every scanned path again.
+    if (req.duplicate_cleanup) moved_sources_ = completed;
     // The worker publishes them with the finished task.
     recycle_refused_ = refused;
     recycle_refusal_ = refusal;
@@ -640,7 +642,7 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
     diagnostics::runtime::Event("file_delete_result", {{"task", task_id}, {"permanent", permanent},
         {"hresult", static_cast<uint32_t>(failure)}, {"cancelled", cancelled},
         {"completed", completed.size()}, {"skipped", skipped}, {"failed", failed_items},
-        {"refused", refused.size()}, {"elapsed_ms", GetTickCount64() - started}});
+        {"refused", refused.size()}, {"unverified", unverified}, {"elapsed_ms", GetTickCount64() - started}});
     SetStatus([&](OpStatus& status) {
         status.active = false;
         status.authorization = AuthorizationState::None;
@@ -648,6 +650,7 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
         status.can_pause = false;
         ++status.completed_ops;
         status.completed_items = completed.size();
+        status.total_items = requested_items;
         status.scanned_items = 0;
         status.scanned_bytes = 0;
         status.bytes_per_second = 0;
@@ -671,6 +674,13 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
             swprintf_s(text, l10n::Get(l10n::StringId::TransferItemsFailed).c_str(),
                        static_cast<int>((std::min<uint64_t>)(failed_items, INT_MAX)));
             status.summary = text;
+        } else if (unverified) {
+            status.phase = OpPhase::Failed;
+            status.percent = static_cast<float>(100.0 * status.completed_items / requested_items);
+            status.last_error_hr = HRESULT_FROM_WIN32(ERROR_FILE_INVALID);
+            status.last_error = l10n::Get(l10n::StringId::DuplicateFilesChangedOrCouldNotBeVerifiedScanAgainBeforeClea);
+            if (status.last_error.empty()) status.last_error = L"Some duplicate groups changed or could not be verified. Scan them again.";
+            status.summary = status.last_error;
         } else {
             status.phase = OpPhase::Completed;
             status.percent = 100;

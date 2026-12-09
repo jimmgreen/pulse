@@ -193,6 +193,10 @@ void Physical() {
     d.PhysicalKey(VK_LSHIFT, false, 160);
     Check(!tap(VK_LCONTROL, 200) && tap(VK_LCONTROL, 300), "released startup modifier permits fresh gesture");
     d = {};
+    d.Prime(VK_LSHIFT);
+    d.PhysicalKey(VK_LSHIFT, false, 10, true);
+    Check(!tap(VK_LCONTROL, 20) && tap(VK_LCONTROL, 120), "injected release clears unclassified startup hold");
+    d = {};
     d.Prime(VK_LCONTROL);
     d.PhysicalKey(VK_LCONTROL, false, 20);
     Check(!tap(VK_LCONTROL, 100), "startup held Ctrl release is not a tap");

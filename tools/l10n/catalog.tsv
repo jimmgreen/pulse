@@ -564,9 +564,9 @@ ListSizeBarDesc	IDS_LIST_SIZE_BAR_DESC	2005	在大小列下方用细条直观比
 // File list: folder ordering against files.
 SettingsFolderSort	IDS_SETTINGS_FOLDER_SORT	2007	文件夹位置	Folder placement	資料夾位置
 SettingsFolderSortDesc	IDS_SETTINGS_FOLDER_SORT_DESC	2008	默认位置；在某个文件夹里改过的会单独记住	The default; a folder you change keeps its own choice	預設位置；在某個資料夾裡改過的會單獨記住
-FolderSortTop	IDS_FOLDER_SORT_TOP	2009	置顶	Top	置頂
-FolderSortFollow	IDS_FOLDER_SORT_FOLLOW	2010	置底	Bottom	置底
-FolderSortMixed	IDS_FOLDER_SORT_MIXED	2011	混排	Mixed	混排
+FolderSortTop	IDS_FOLDER_SORT_TOP	2009	文件夹置顶	Folders first	資料夾置頂
+FolderSortFollow	IDS_FOLDER_SORT_FOLLOW	2010	文件夹置底	Folders last	資料夾置底
+FolderSortMixed	IDS_FOLDER_SORT_MIXED	2011	文件与文件夹混排	Mix files and folders	檔案與資料夾混排
 SettingsHomeFolder	IDS_SETTINGS_HOME_FOLDER	2361	默认位置	Default location	預設位置
 SettingsHomeFolderPick	IDS_SETTINGS_HOME_FOLDER_PICK	2362	选择文件夹…	Choose folder…	選擇資料夾…
 SettingsHomeFolderTitle	IDS_SETTINGS_HOME_FOLDER_TITLE	2363	选择默认位置	Choose the default location	選擇預設位置
@@ -7013,3 +7013,16 @@ DockForceQuitFailed	IDS_DOCK_FORCE_QUIT_FAILED	8447	%s 有进程没能结束（�
 DockVolumeApps	IDS_DOCK_VOLUME_APPS	8448	应用	Apps	應用程式
 DockSystemSounds	IDS_DOCK_SYSTEM_SOUNDS	8449	系统声音	System sounds	系統音效
 DockNoAudioSession	IDS_DOCK_NO_AUDIO_SESSION	8450	%s 没有声音	%s has no sound	%s 沒有聲音
+NetworkManageWindowsPlaces	IDS_NETWORK_MANAGE_WINDOWS_PLACES	8451	管理 Windows 网络位置	Manage Windows Network Locations	管理 Windows 網路位置
+SettingsOpenWithMru	IDS_SETTINGS_OPEN_WITH_MRU	8452	顶层「用 X 打开」	Top-level “Open with”	頂層「用 X 開啟」
+SettingsOpenWithMruDesc	IDS_SETTINGS_OPEN_WITH_MRU_DESC	8453	限制文件右键菜单顶层的「用 X 打开」应用数量，不影响「打开方式」子菜单。	Limit the app shortcuts at the top level of a file’s context menu. The Open with submenu is unchanged.	限制檔案右鍵選單頂層的「用 X 開啟」應用程式數量，不影響「開啟檔案」子選單。
+ContentSizeLimitTitle	IDS_CONTENT_SIZE_LIMIT_TITLE	8454	部分文件未搜索	Some files were not searched	部分檔案未搜尋
+ContentSkippedOversizeFormat	IDS_CONTENT_SKIPPED_OVERSIZE_FORMAT	8455	已跳过 %llu 个超过大小上限的文件	Files skipped because of the size limit: %llu	已略過 %llu 個超過大小上限的檔案
+PreviewPdfFindFailed	IDS_PREVIEW_PDF_FIND_FAILED	8456	无法读取文字	Text unavailable	無法讀取文字
+PreviewPdfFindPartial	IDS_PREVIEW_PDF_FIND_PARTIAL	8457	仅搜索部分文字	Partial text search	僅搜尋部分文字
+PreviewPdfFindNoText	IDS_PREVIEW_PDF_FIND_NO_TEXT	8458	无可搜索文字	No searchable text	無可搜尋文字
+PreviewPdfPassword	IDS_PREVIEW_PDF_PASSWORD	8459	此 PDF 需要密码，请用默认应用打开。	This PDF needs a password. Open it in your default app.	此 PDF 需要密碼，請用預設應用程式開啟。
+PreviewOfficeReading	IDS_PREVIEW_OFFICE_READING	8462	阅读版	Reading view	閱讀版
+PreviewOfficeSystemLayout	IDS_PREVIEW_OFFICE_SYSTEM_LAYOUT	8463	系统版式	System layout	系統版面
+PreviewPdfFindContinueHint	IDS_PREVIEW_PDF_FIND_CONTINUE_HINT	8461	按 Enter 继续查找	Enter to search more	按 Enter 繼續尋找
+PreviewPdfUnreadable	IDS_PREVIEW_PDF_UNREADABLE	8460	无法读取此 PDF，文件可能损坏或格式不受支持。	This PDF could not be read. It may be damaged or unsupported.	無法讀取此 PDF，檔案可能損毀或格式不受支援。

@@ -1279,7 +1279,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         // Hidden + system entries: File Explorer keeps these behind a second option.
         toggle(lay.protected_files_row,I::SettingsShowProtected,I::SettingsShowProtectedDesc,L"\xEA18",vm.settings_show_protected_os_files,16);
         {
-            const I folder_sorts[]={I::FolderSortTop,I::FolderSortFollow,I::FolderSortMixed};const int folder_sort_values[]={0,1,2};
+            const I folder_sorts[]={I::SortWheelFolderTop,I::SortWheelFolderFollow,I::SortWheelFolderMixed};const int folder_sort_values[]={0,1,2};
             segmented(lay.folder_sort_card,lay.folder_sort_row,folder_sorts,folder_sort_values,vm.settings_folder_sort,H::SettingsFolderSort,I::SettingsFolderSort,I::SettingsFolderSortDesc,3,L"\xE8CB");
         }
         toggle(lay.list_style_row[0],I::ListSmartDate,I::ListSmartDateDesc,L"\xE787",vm.settings_list_smart_date,17);

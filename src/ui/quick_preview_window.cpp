@@ -15,6 +15,7 @@
 #include "../app/folder_alias.h"
 #include "../common/archiver_temp.h"
 #include "../common/presentation_canvas.h"
+#include "../common/pdf_find_geometry.h"
 #include "preview_notice.h"
 #include "../common/file_placeholder.h"
 #include "../common/localization.h"
@@ -1000,7 +1001,8 @@ D2D1_RECT_F QuickPreviewWindow::FindEditCell() const {
     const float inset = 10.0f * scale_;
     const float icon = 18.0f * scale_;
     const float gap = 6.0f * scale_;
-    const float trail = find_query_.empty() ? inset : 72.0f * scale_;
+    const float fixed_trail = native_kind_ == NativeKind::Pages ? 128.0f : 72.0f;
+    const float trail = find_query_.empty() ? inset : (std::min)(fixed_trail * scale_, (field.right - field.left) * 0.45f);
     return D2D1::RectF(field.left + inset + icon + gap, field.top,
                        field.right - trail, field.bottom);
 }
@@ -2376,29 +2378,17 @@ void QuickPreviewWindow::UpdateFindMatches() {
     if (native_kind_ == NativeKind::Pages) {
         pdf_find_matches_.clear();
         pdf_find_index_ = 0;
-        if (find_query_.empty() || pdf_page_text_.empty()) return;
-        const size_t q = find_query_.size();
-        for (uint32_t p = 0; p < static_cast<uint32_t>(pdf_page_text_.size()) && pdf_find_matches_.size() < 5000; ++p) {
-            const std::wstring& page_txt = pdf_page_text_[p];
-            if (q > page_txt.size()) continue;
-            for (size_t i = 0; i + q <= page_txt.size(); ++i) {
-                bool match = true;
-                for (size_t j = 0; j < q; ++j) {
-                    if (std::towlower(page_txt[i + j]) != std::towlower(find_query_[j])) {
-                        match = false;
-                        break;
-                    }
-                }
-                if (match) {
-                    pdf_find_matches_.push_back({p, static_cast<uint32_t>(i)});
-                    i += q - 1;
-                    if (pdf_find_matches_.size() >= 5000) break;
-                }
-            }
+        pdf_find_scan_active_ = pdf_find_scan_failed_ = false;
+        pdf_find_scan_end_ = pdf_text_prefix_end_;
+        pdf_find_any_text_ = pdf_has_text_;
+        pdf_find_incomplete_ = pdf_prefix_incomplete_;
+        if (!find_query_.empty()) {
+            for (uint32_t p = 0; p < pdf_page_text_.size() && pdf_find_matches_.size() < kPdfFindMaxMatches; ++p)
+                AppendPdfPageMatches(p, pdf_page_text_[p]);
         }
-        if (find_open_ && !pdf_find_matches_.empty()) {
-            ScrollToPage(pdf_find_matches_[0].page);
-        }
+        pdf_text_partial_ = pdf_find_incomplete_ || pdf_find_scan_end_ < pages_count_ ||
+            pdf_find_matches_.size() >= kPdfFindMaxMatches;
+        if (find_open_ && !pdf_find_matches_.empty()) RevealPdfFindMatch(0);
         return;
     }
     if (find_query_.empty() || preview_text_.empty()) {
@@ -2419,6 +2409,36 @@ void QuickPreviewWindow::UpdateFindMatches() {
         if (match) find_matches_.push_back(static_cast<uint32_t>(i));
     }
     pending_search_reveal_ = !find_open_ && !search_query_.empty() && !find_matches_.empty();
+}
+
+void QuickPreviewWindow::AppendPdfPageMatches(uint32_t page, std::wstring_view text) {
+    if (find_query_.empty() || find_query_.size() > text.size()) return;
+    // A long repeated prefix must not turn a bounded PDF batch into a quadratic UI scan.
+    std::wstring needle = find_query_;
+    for (auto& c : needle) c = static_cast<wchar_t>(std::towlower(c));
+    std::vector<size_t> fallback(needle.size());
+    for (size_t i = 1, matched = 0; i < needle.size(); ++i) {
+        while (matched && needle[i] != needle[matched]) matched = fallback[matched - 1];
+        if (needle[i] == needle[matched]) ++matched;
+        fallback[i] = matched;
+    }
+    for (size_t i = 0, matched = 0; i < text.size(); ++i) {
+        const auto c = static_cast<wchar_t>(std::towlower(text[i]));
+        while (matched && c != needle[matched]) matched = fallback[matched - 1];
+        if (c != needle[matched]) continue;
+        if (++matched == needle.size()) {
+            pdf_find_matches_.push_back({page, static_cast<uint32_t>(i + 1 - matched)});
+            if (pdf_find_matches_.size() >= kPdfFindMaxMatches) return;
+            matched = 0;  // Match the viewer's existing non-overlapping navigation.
+        }
+    }
+}
+
+void QuickPreviewWindow::RevealPdfFindMatch(uint32_t index) {
+    pdf_find_index_ = index;
+    ScrollToPage(pdf_find_matches_[index].page);
+    pending_search_reveal_ = true;
+    InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 void QuickPreviewWindow::ScrollMatchIntoView(uint32_t start) {
@@ -2448,15 +2468,15 @@ void QuickPreviewWindow::ScrollMatchIntoView(uint32_t start) {
 
 void QuickPreviewWindow::FindNext(int direction) {
     if (native_kind_ == NativeKind::Pages) {
-        if (pdf_find_matches_.empty()) return;
-        if (direction >= 0) {
-            pdf_find_index_ = (pdf_find_index_ + 1) % static_cast<uint32_t>(pdf_find_matches_.size());
-        } else {
-            pdf_find_index_ = (pdf_find_index_ + static_cast<uint32_t>(pdf_find_matches_.size()) - 1) %
-                              static_cast<uint32_t>(pdf_find_matches_.size());
+        if (pdf_find_scan_active_) return;
+        const auto count = static_cast<uint32_t>(pdf_find_matches_.size());
+        if (direction >= 0 && (!count || pdf_find_index_ + 1 == count) && CanContinuePdfFind()) {
+            pdf_find_scan_active_ = true;
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            return;
         }
-        ScrollToPage(pdf_find_matches_[pdf_find_index_].page);
-        InvalidateRect(hwnd_, nullptr, FALSE);
+        if (!count) return;
+        RevealPdfFindMatch((pdf_find_index_ + (direction >= 0 ? 1 : count - 1)) % count);
         return;
     }
     if (find_matches_.empty()) return;
@@ -2505,18 +2525,24 @@ void QuickPreviewWindow::DrawFindBar(ID2D1DeviceContext* dc, const D2D1_RECT_F& 
         wchar_t count[48]{};
         if (native_kind_ == NativeKind::Archive) swprintf_s(count, L"%u", archive_.FilterHits());
         else if (native_kind_ == NativeKind::Pages) {
-            if (!pdf_find_matches_.empty()) {
-                swprintf_s(count, L"%u/%u (p.%u)", pdf_find_index_ + 1,
-                           static_cast<uint32_t>(pdf_find_matches_.size()),
-                           pdf_find_matches_[pdf_find_index_].page + 1);
+            using I = pulse::l10n::StringId;
+            if (pdf_find_scan_active_) count_text = pulse::l10n::Get(I::Searching);
+            else if (!pdf_find_matches_.empty()) {
+                swprintf_s(count, pdf_text_partial_ ? L"%u/%u+ (p.%u)" : L"%u/%u (p.%u)", pdf_find_index_ + 1,
+                           static_cast<uint32_t>(pdf_find_matches_.size()), pdf_find_matches_[pdf_find_index_].page + 1);
             } else {
-                swprintf_s(count, L"%s", pdf_text_loaded_ ? L"0/0" : L"...");
+                count_text = pdf_text_failed_ || pdf_find_scan_failed_ ? pulse::l10n::Get(I::PreviewPdfFindFailed)
+                    : !pdf_text_loaded_ ? pulse::l10n::Get(I::Searching)
+                    : CanContinuePdfFind() ? pulse::l10n::Get(I::PreviewPdfFindContinueHint)
+                    : pdf_text_partial_ ? pulse::l10n::Get(I::PreviewPdfFindPartial)
+                    : !pdf_find_any_text_ ? pulse::l10n::Get(I::PreviewPdfFindNoText)
+                    : pulse::l10n::Get(I::NoMatches);
             }
         }
         else if (find_matches_.empty()) swprintf_s(count, L"0/0");
         else swprintf_s(count, L"%u/%u", find_index_ + 1,
                         static_cast<uint32_t>(find_matches_.size()));
-        count_text = count;
+        if (count_text.empty()) count_text = count;
         field.trailing_badge = count_text;
     }
     find_painter_.DrawTextField(field);
@@ -3229,7 +3255,7 @@ void QuickPreviewWindow::Render() {
             status = pulse::l10n::Get(pulse::l10n::StringId::PreviewLoading);
         else if (handler_content == PreviewHandlerContent::Unavailable)
             status = pulse::l10n::Get(pulse::l10n::StringId::PreviewHostUnavailable);
-    } else if (pages_count_ > 1) {
+    } else if (pages_count_) {
         evidence.route = 4;
         native_kind_ = NativeKind::Pages;
         DrawPages(dc, secondary_brush.get());
@@ -3385,8 +3411,8 @@ void QuickPreviewWindow::Render() {
             }
         }
         bool committed_frame = false;
-        if (result == PreviewDrawResult::Bitmap && reported_frame_count > 1 &&
-            reported_delay_ms == 0) {
+        if (result == PreviewDrawResult::Bitmap && reported_frame_count && reported_delay_ms == 0 &&
+            (reported_frame_count > 1 || (!embedded_ && scalable_raster && ExtensionLabel(item_.path) == L"PDF"))) {
             // Paged document (PDF): switch to the page reader from the next frame.
             pages_count_ = reported_frame_count;
             page_aspect_.assign(pages_count_, 0.0f);
@@ -3700,6 +3726,11 @@ void QuickPreviewWindow::Render() {
                     }
                 }
                 SetTableFooter(text_encoding);
+                if (plugin_preview && native_preview_.HasResult()) {
+                    const auto extension = ExtensionLabel(item_.path);
+                    if (!extension.empty() && !footer_parts_.empty()) footer_parts_.front() = extension;
+                    if (truncated) footer_parts_.push_back(pulse::l10n::Get(pulse::l10n::StringId::Truncated_2));
+                }
             }
         } else if (result == PreviewDrawResult::Tree && tree_.SetPayload(shared_payload)) {
             // The Tree | Source pill only when there is a tree to go back to.
@@ -3870,7 +3901,7 @@ void QuickPreviewWindow::Render() {
             footer_parts_.push_back(pulse::l10n::Get(pulse::l10n::StringId::PreviewLoading));
         }
         if (embedded_ && system_allowed && can_host && office_content) {
-            AddFooterControl(kFooterSystemMode, pulse::l10n::Get(pulse::l10n::StringId::System));
+            AddFooterControl(kFooterSystemMode, pulse::l10n::Get(pulse::l10n::StringId::PreviewOfficeSystemLayout));
             footer_controls_.back().on = options_.prefer_system;
         }
         if (FooterHeight() > 0.0f) DrawFooter(dc, palette);
@@ -4163,6 +4194,12 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
             const D2D1_RECT_F bar = FindBarRect();
             if (point.x >= bar.left && point.x < bar.right &&
                 point.y >= bar.top && point.y < bar.bottom) {
+                if (CanContinuePdfFind()) {
+                    const auto cell = FindEditCell();
+                    const auto field = FindFieldRect();
+                    if (point.x >= cell.right && point.x < field.right &&
+                        point.y >= field.top && point.y < field.bottom) FindNext(1);
+                }
                 if (find_edit_) SetFocus(find_edit_);
                 return 0;
             }

@@ -103,7 +103,7 @@ constexpr SettingDestination destinations[]={
     {I::SettingsLanDiscovery,12,0},{I::SettingsLanCache,12,0},{I::SettingsNetworkRecent,12,0},{I::SettingsRecentItems,12,0},{I::NetworkShowHiddenShares,12,0},
     {I::SettingsClearNetwork,12,0},{I::SettingsChangeTracking,12,0},
     {I::GlobalSearch,1,0},{I::GlobalSearchHotkey,1,0},{I::GlobalSearchDoubleCtrl,1,0},{I::GlobalSearchDoubleCtrlGap,1,0},{I::GlobalSearchApps,1,0},{I::GlobalSearchAppsFirst,1,0},{I::DialogJumpBar,11,0},{I::DialogJumpAuto,11,0},{I::SearchPinyin,1,0},{I::JumpHistory,1,0},{I::ContentIndexManage,1,0},{I::IndexLocation,1,2},{I::LocalDrives,1,2},
-    {I::Exclusions,1,2},{I::ServerFolders,1,2},{I::SettingsContextMenu,2,0},{I::SettingsContextLargeIcons,2,0},{I::SettingsDuplicates,4,0},{I::QuickPreview,5,4},{I::PreviewPacks,8,0},{I::DownloadSourceTitle,8,0},
+    {I::Exclusions,1,2},{I::ServerFolders,1,2},{I::SettingsContextMenu,2,0},{I::SettingsContextLargeIcons,2,0},{I::SettingsOpenWithMru,2,0},{I::SettingsDuplicates,4,0},{I::QuickPreview,5,4},{I::PreviewPacks,8,0},{I::DownloadSourceTitle,8,0},
     {I::SettingsAboutDiagnostics,3,0},{I::SettingsShowPerformance,3,0},{I::SettingsHints,3,0},{I::SettingsHintsReset,3,0},{I::SettingsTransfer,3,0},{I::SettingsAutoUpdate,3,0},
 };
 std::vector<ui::FluentMenuItem> FilterSettings(const std::wstring& query) {
@@ -189,6 +189,7 @@ std::vector<ui::FluentMenuItem> FilterSettings(const std::wstring& query) {
         case I::SettingsSidebarNewTab: haystack += L" " + l10n::Get(I::SettingsSidebarNewTabDesc); break;
         case I::SettingsDimInactivePanes: haystack += L" " + l10n::Get(I::SettingsDimInactivePanesDesc); break;
         case I::SettingsContextLargeIcons: haystack += L" " + l10n::Get(I::SettingsContextLargeIconsDesc); break;
+        case I::SettingsOpenWithMru: haystack += L" " + l10n::Get(I::SettingsOpenWithMruDesc); break;
         case I::SettingsCloseLastTab: haystack += L" " + l10n::Get(I::SettingsCloseLastTabDesc); break;
         case I::SettingsDefaultManager: haystack += L" " + l10n::Get(I::SettingsDefaultManagerDesc); break;
         case I::SettingsOpenFolders: haystack += L" " + l10n::Get(I::SettingsOpenFoldersDesc); break;
@@ -766,7 +767,19 @@ bool HandleSettingsControl(AppState& s,const H& hit) {
     case H::SettingsTheme: SetThemeMode(s,hit.index);break;
     case H::SettingsDropdown: {
         std::vector<ui::FluentMenuItem> items;
-        if(hit.index==15) {
+        if(hit.index==ui::kSettingsDropdownOpenWithMru) {
+            const int active=s.ctxMenuPrefs.open_with_mru;
+            items.push_back(Item(1,I::ChangeAll,active==-1));
+            items.push_back(Item(2,I::Off,active==0));
+            for(int cap=1;cap<=8;++cap) {
+                ui::FluentMenuItem item;
+                item.command=cap+2; item.text=std::to_wstring(cap); item.checked=cap==active;
+                items.push_back(std::move(item));
+            }
+            const int command=Dropdown(s,hit.index,std::move(items));
+            if(command>=1 && command<=10 && !s.ctxMenuPrefs.SetOpenWithMruCap(command-2))
+                MessageBoxW(s.hwnd,l10n::Get(I::GlobalSearchSaveFailed).c_str(),l10n::Get(I::SettingsOpenWithMru).c_str(),MB_OK | MB_ICONWARNING);
+        } else if(hit.index==15) {
             // 图标主题: system icons, then each installed icon theme.
             const auto themes=InstalledIconThemes();
             const std::wstring active=s.appPrefs.ui_icon_theme;

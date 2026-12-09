@@ -310,6 +310,7 @@ struct State {
     // selection-echo: the caller echoes the selected file through SetFileName
     // (Excel Insert Picture sends the stem on selection, then the leaf in FileOk).
     bool selection_echo = false;
+    bool office_open_echo = false;
     PulsePickerUiV2UpdateText update = nullptr;
     std::wstring echo_file;
     std::atomic<unsigned> echo_selection{0};
@@ -520,6 +521,10 @@ HRESULT WINAPI Callback(void* opaque, const PulsePickerUiV2Event* event) {
                 static_cast<unsigned long>(queried), selection.data(), name.data(), candidate.data());
             std::fflush(stdout);
             if (queried == S_OK && state.echo_file == selection.data()) {
+                if (state.office_open_echo) {
+                    ++state.echo_selection;
+                    return S_OK;
+                }
                 const std::wstring stem = std::filesystem::path(state.echo_file).stem().wstring();
                 Check(state.update(state.session, event->show_id, PULSE_PICKER_UI_V2_TEXT_FILENAME, Text(stem)) == S_OK,
                     "caller stem echo through SetFileName accepted on selection");
@@ -529,9 +534,10 @@ HRESULT WINAPI Callback(void* opaque, const PulsePickerUiV2Event* event) {
         }
         if (state.selection_echo && event->kind == PULSE_PICKER_UI_V2_EVENT_FILE_OK) {
             ++state.file_ok_events;
-            const std::wstring leaf = std::filesystem::path(state.echo_file).filename().wstring();
-            Check(state.update(state.session, event->show_id, PULSE_PICKER_UI_V2_TEXT_FILENAME, Text(leaf)) == S_OK,
-                "caller leaf echo through SetFileName accepted inside FileOk");
+            const auto file = std::filesystem::path(state.echo_file);
+            const std::wstring echo = (state.office_open_echo ? file.stem() : file.filename()).wstring();
+            Check(state.update(state.session, event->show_id, PULSE_PICKER_UI_V2_TEXT_FILENAME, Text(echo)) == S_OK,
+                "caller filename echo through SetFileName accepted inside FileOk");
             state.echo_file_ok = true;
             return S_OK;
         }
@@ -1216,7 +1222,8 @@ int Run(const wchar_t* dll, const wchar_t* selected_case, bool interactive) {
     interactive = true;
 #endif
     const bool query = wcscmp(selected_case, L"query") == 0;
-    const bool selection_echo = wcscmp(selected_case, L"selection-echo") == 0;
+    const bool office_open_echo = wcscmp(selected_case, L"office-open-echo") == 0;
+    const bool selection_echo = office_open_echo || wcscmp(selected_case, L"selection-echo") == 0;
     const bool reentrant = wcscmp(selected_case, L"reentrant-owner") == 0;
     const bool cross_cancel = wcscmp(selected_case, L"cross-thread-cancel") == 0;
     const bool cross_owner = cross_cancel || cross_accept || wcscmp(selected_case, L"cross-thread-owner") == 0;
@@ -1230,7 +1237,7 @@ int Run(const wchar_t* dll, const wchar_t* selected_case, bool interactive) {
     std::filesystem::create_directories(directory.parent_path());
     if (!CreateDirectoryW(directory.c_str(), nullptr)) return 2;
     const bool list_ten=GetEnvironmentVariableW(L"PULSE_TEST_PICKER_TEN_JPG",nullptr,0)!=0;
-    const auto file = directory / (list_ten ? L"00.jpg" : L"owned.txt");
+    const auto file = directory / (list_ten ? L"00.jpg" : office_open_echo ? L"\u5BFC\u51FA\u62A5\u88682026.9.26.xls" : L"owned.txt");
     HANDLE created = folder_links ? INVALID_HANDLE_VALUE : CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (folder_links) { if (!CreateDirectoryW(file.c_str(),nullptr)) return 2; }
     else { if (created == INVALID_HANDLE_VALUE) { RemoveDirectoryW(directory.c_str()); return 2; } CloseHandle(created); }
@@ -1475,8 +1482,8 @@ int Run(const wchar_t* dll, const wchar_t* selected_case, bool interactive) {
                         config.access_policy=PULSE_PICKER_UI_V2_ACCESS_LOCAL_OPEN_V1;
                         config.open_options=PULSE_PICKER_UI_V2_OPEN_USE_DEFAULT_EXTENSION;config.default_extension=Text(open_extension);
                     }
-                    // Excel's first picture type starts with *.emf: a lost selection becomes "owned.emf".
-                    const std::wstring echo_label = L"All pictures", echo_pattern = L"*.emf;*.txt";
+                    // Office can echo the stem of a selected file even when it contains dots.
+                    const std::wstring echo_label = office_open_echo ? L"Excel files" : L"All pictures", echo_pattern = office_open_echo ? L"*.xlsx;*.xls" : L"*.emf;*.txt";
                     PulsePickerUiV2Filter echo_filter{}; echo_filter.size = sizeof(echo_filter);
                     echo_filter.label = Text(echo_label); echo_filter.pattern = Text(echo_pattern);
                     if (selection_echo) {
@@ -1580,7 +1587,7 @@ int Run(const wchar_t* dll, const wchar_t* selected_case, bool interactive) {
                         if (computer) state.screenshot = (directory.parent_path() / (L"picker-computer-" + std::to_wstring(GetCurrentProcessId()) + L".png")).wstring();
                         state.list_ten=list_ten;state.folder_single=folder_single;state.labels=labels;state.labels_empty=labels_empty;state.multi=multi;state.multi_close=multi_close;state.open_missing=open_missing;state.combo=combo;state.large_combo=large_combo;state.title=labels_empty ? L"" : title;
                         if(labels) state.screenshot=(directory.parent_path()/(L"picker-labels-"+std::to_wstring(GetCurrentProcessId())+(labels_empty ? L"-empty.png" : L"-long.png"))).wstring();
-                        state.selection_echo = selection_echo; state.update = update_text; state.echo_file = file.wstring();
+                        state.selection_echo = selection_echo; state.office_open_echo = office_open_echo; state.update = update_text; state.echo_file = file.wstring();
                         state.separators = separators;
                         state.caller_dpi = dpi.get_thread(); state.prominent = prominent; state.prominent_control = &prominent_controls[prominent_index]; state.prominent_parent = prominent_nested ? &prominent_controls[1] : nullptr;
                         if (separators) {
@@ -2048,7 +2055,7 @@ int wmain(int argc, wchar_t** argv) {
         return failures ? 1 : 0;
     }
 
-    if (argc != 3 && !(argc == 4 && wcscmp(argv[3], L"--interactive") == 0)) { std::printf("Usage: picker_inprocess_v2_test ABSOLUTE_UI_DLL property-edit|property-mutate|property-scroll|menu-open|computer-navigate|places-navigate|startup-visibility|startup-folder-visibility|startup-folder-close|startup-folder-cancel|startup-folder-error|startup-hidden-wait|startup-hidden-restore|startup-hidden-hide|startup-hidden-minimize-sync|ready-close|cross-thread-owner|cross-thread-accept|cross-thread-cancel|close-ok|query|reentrant-owner|custom-update|custom-inspect|initial-empty|open-extension|open-mask-sequence|labels|labels-empty|combo-select|multi-accept|multi-close|open-missing|selection-echo [--interactive]\n"); return 2; }
+    if (argc != 3 && !(argc == 4 && wcscmp(argv[3], L"--interactive") == 0)) { std::printf("Usage: picker_inprocess_v2_test ABSOLUTE_UI_DLL property-edit|property-mutate|property-scroll|menu-open|computer-navigate|places-navigate|startup-visibility|startup-folder-visibility|startup-folder-close|startup-folder-cancel|startup-folder-error|startup-hidden-wait|startup-hidden-restore|startup-hidden-hide|startup-hidden-minimize-sync|ready-close|cross-thread-owner|cross-thread-accept|cross-thread-cancel|close-ok|query|reentrant-owner|custom-update|custom-inspect|initial-empty|open-extension|open-mask-sequence|labels|labels-empty|combo-select|multi-accept|multi-close|open-missing|selection-echo|office-open-echo [--interactive]\n"); return 2; }
     HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!done) return 2;
     const DWORD watchdog_ms = wcscmp(argv[2], L"custom-inspect") == 0 ? 180000 : 30000;

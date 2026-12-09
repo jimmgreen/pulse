@@ -54,6 +54,10 @@ int main() {
           "allows full-trust Store desktop app under WindowsApps");
     check(adaptive::IsExcludedExecutable(L"C:\\Games\\Foo\\EasyAntiCheat_EOS.exe", win, pulse_root),
           "excludes EasyAntiCheat prefix");
+    check(adaptive::IsExcludedExecutable(L"D:\\CAD\\ACAD.EXE", win, pulse_root) &&
+          adaptive::IsExcludedExecutable(L"D:\\Games\\Diablo IV.exe", win, pulse_root) &&
+          !adaptive::IsExcludedExecutable(L"D:\\CAD\\AcadHelper.exe", win, pulse_root),
+          "Known incompatible hosts stay on native dialogs without matching lookalike names");
     check(!adaptive::IsExcludedExecutable(L"C:\\Tools\\MyLegacyApp\\editor.exe", win, pulse_root),
           "allows ordinary third-party desktop app");
 

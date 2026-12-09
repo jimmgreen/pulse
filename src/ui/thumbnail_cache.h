@@ -248,7 +248,7 @@ public:
     // batches, text/Markdown/DOCX continuation). Reuses the preview host and
     // automatically cancels stale chunks on file change.
     StreamChunkResult FetchStreamChunk(const std::wstring& path, DWORD attrs, uint64_t generation,
-                                       uint64_t modified, uint64_t size, uint32_t chunk_token);
+                                       uint64_t modified, uint64_t size, uint32_t chunk_token, bool consume = false);
     // In-memory dimensions of any cached thumbnail/content bitmap or micro-thumb
     // for this file (never blocks on disk or starts a decode).
     bool CachedDimensions(const std::wstring& path, uint64_t modified, uint64_t size,

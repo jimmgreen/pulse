@@ -66,6 +66,9 @@ int main() {
           "partial playable animation reports loaded and declared frame counts");
     check(PreviewNotice(L"offline-placeholder").empty(), "cloud placeholders show the download card, not a failure notice");
     check(!PreviewNotice(L"docx-reading").empty(), "DOCX reading limitations stay outside document text");
+    check(!PreviewNotice(L"pdf-password").empty() && !PreviewNotice(L"pdf-load-failed").empty() &&
+          PreviewNotice(L"pdf-password") != PreviewNotice(L"pdf-load-failed"),
+          "PDF password and unreadable file have distinct actionable notices");
     check(!PreviewNotice(L"udf-preview-unavailable").empty() &&
           !PreviewNotice(L"compressed-stream-preview-read-failed").empty(), "archive failures have explicit notices");
     return failed ? 1 : 0;

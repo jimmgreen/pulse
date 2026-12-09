@@ -182,6 +182,7 @@ NetworkLocationScan ReadNetworkLocations(const std::wstring& root, const std::fu
     std::stable_sort(result.items.begin(), result.items.end(), [](const auto& a, const auto& b) {
         return CompareStringOrdinal(a.name.c_str(), -1, b.name.c_str(), -1, TRUE) == CSTR_LESS_THAN;
     });
+    result.local_folder = std::move(normalized);
     return result;
 }
 

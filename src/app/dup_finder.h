@@ -42,6 +42,8 @@ std::wstring Summary(uint32_t id);
 bool IsDupTab(const std::wstring& path);
 // Per UI tick: follows the scans this window started. True: repaint.
 bool Tick(AppState& s);
+void RecycleProbeReady(AppState& s, uint32_t id);
+void CancelRecycleProbes(HWND owner);
 
 // The tab's banner buttons (取消, 保留规则 ▾, 把多出的 N 份移到回收站).
 void BannerPress(AppState& s, ui::PaneBannerAction action);

@@ -30,6 +30,7 @@ inline PaneBannerStyle ClassifyPaneBanner(const Tab& tab, bool can_go_up, bool c
         st.actions[1] = second;
         return st;
     };
+    if (is(I::ContentSizeLimitTitle)) return with(2, A::None);
     if (content_search) {
         // Content search banners keep the way to the index settings.
         if (is(I::SearchIncomplete)) return with(3, A::Retry, A::ManageIndex);

@@ -84,10 +84,16 @@ bool ShellVerbMayCreate(const std::wstring& verb) {
         L"runas", L"runasuser", L"find", L"explore", L"copy", L"cut", L"delete", L"rename",
         L"play", L"preview", L"pintohome", L"pintostartscreen", L"cast", L"share", L"refresh",
         L"copyaspath", L"opencontaining", L"opendevice", L"eject", L"format",
+        // Explorer rotates the source in place; its transient siblings are not results.
+        L"rotate90", L"rotate180", L"rotate270",
     };
     for (const wchar_t* name : kNoArrival)
         if (_wcsicmp(verb.c_str(), name) == 0) return false;
     return true;
+}
+
+void ArmArrivalForShellVerb(AppState& s, const std::wstring& verb) {
+    if (ShellVerbMayCreate(verb)) ArmArrivalSelection(s, nullptr, 0, 8000);
 }
 
 void ArmArrivalSelection(AppState& s, const app::Pane* pane, uint64_t task_id, uint32_t settle_ms) {

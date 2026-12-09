@@ -17,6 +17,8 @@ inline ipc::MsgHeader Header(uint32_t type, uint32_t size) {
 inline void PutSubscriptionStatus(ipc::PayloadWriter& writer, const ContentSearchProgress& progress) {
     writer.PutU32(progress.subscription_error);
     writer.PutU32(static_cast<uint32_t>(progress.subscription_failure));
+    // Optional batch trailer; a previous host's short reply still parses.
+    if (progress.skipped_oversize_files) writer.PutU64(progress.skipped_oversize_files);
 }
 inline bool GetSubscriptionStatus(ipc::PayloadReader& reader, ContentSearchProgress& progress) {
     if (!reader.remaining()) return true;
@@ -26,6 +28,7 @@ inline bool GetSubscriptionStatus(ipc::PayloadReader& reader, ContentSearchProgr
         ((error == 0) != (failure == 0))) return false;
     progress.subscription_error = error;
     progress.subscription_failure = static_cast<ContentSubscriptionFailure>(failure);
+    if (reader.remaining() && !reader.GetU64(progress.skipped_oversize_files)) return false;
     return reader.remaining() == 0;
 }
 inline void PutConfig(ipc::PayloadWriter& w, const ContentIndexConfig& c) {

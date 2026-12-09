@@ -52,6 +52,7 @@ struct SharedGraphics {
     ComPtr<ID2D1Device> d2d;
     ComPtr<IDCompositionDevice> dcomp;
     unsigned users = 0;
+    bool allow_lumatext = false;
 };
 thread_local SharedGraphics* t_shared_graphics = nullptr;
 
@@ -336,6 +337,15 @@ bool Compositor::InitD3D() {
         hr = created->d3d->QueryInterface(&created->dxgi);
         if (!CheckGraphics(hr, L"IDXGIDevice1")) return false;
 
+        // The bundled LumaText SDK does not yet pad A8 glyph-mask uploads.
+        // Use the existing DirectWrite route on the actual AMD render adapter
+        // (and when the adapter can't be identified), without disabling D2D.
+        ComPtr<IDXGIAdapter> adapter;
+        DXGI_ADAPTER_DESC desc{};
+        created->allow_lumatext = SUCCEEDED(created->dxgi->GetAdapter(&adapter)) && adapter.get() &&
+            SUCCEEDED(adapter->GetDesc(&desc)) && desc.VendorId != 0x1002u && desc.VendorId != 0;
+        if (!created->allow_lumatext) TraceGraphics("graphics_lumatext_adapter_fallback");
+
         D2D1_FACTORY_OPTIONS opts{};
 #ifdef _DEBUG
         opts.debugLevel = D2D1_DEBUG_LEVEL_INFORMATION;
@@ -374,8 +384,12 @@ bool Compositor::InitD3D() {
     TraceGraphics("graphics_dwrite_ready");
 
     UpdateTextRenderingParams(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST));
-    if (!lumaText_) lumaText_ = std::make_unique<LumaTextRenderer>();
-    lumaText_->Init(dwriteFactory_.get(), dc_.get());
+    if (shared->allow_lumatext) {
+        if (!lumaText_) lumaText_ = std::make_unique<LumaTextRenderer>();
+        lumaText_->Init(dwriteFactory_.get(), dc_.get());
+    } else if (lumaText_) {
+        lumaText_->Shutdown(); // Also cover device recovery onto a different adapter.
+    }
     TraceGraphics("graphics_lumatext_ready");
 
     return true;

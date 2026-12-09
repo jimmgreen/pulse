@@ -489,6 +489,8 @@ public:
         uint64_t task_id = 0;
         std::vector<size_t> items;
     };
+    bool CanRetryCopyRemainder(uint64_t task_id) const;
+    uint64_t RetryCopyRemainder(uint64_t task_id);
     std::vector<RetrySpawn> RetryFailedItems(uint64_t task_id, const std::vector<size_t>& indices = {});
     // How a recent task ended (the last 16). Status() only shows the newest
     // task, so retries that run back to back are looked up here.
@@ -685,7 +687,29 @@ private:
     void TrimControlledLocked();
     std::deque<std::shared_ptr<ControlledJob>> controlled_finished_;
     void RecordShellDone(uint32_t id, uint32_t hr, bool cancelled, std::wstring error);
+    struct CopyRemainder {
+        struct SourceVersion {
+            uint64_t bytes;
+            FILETIME created, modified, accessed{};
+            DWORD attributes = FILE_ATTRIBUTE_NORMAL;
+            bool directory = false;
+        };
+        std::wstring directory;
+        std::wstring volume_path;
+        GeneratedDirectoryReceipt directory_id;
+        std::vector<std::wstring> sources;
+        std::vector<SourceVersion> versions;
+        // Nonempty only for a fully enumerated plain tree. Replay the exact
+        // old paths, not the selected folder or an enumerable subtree.
+        std::wstring tree_source, tree_destination;
+        std::vector<std::wstring> tree_destinations;
+        std::vector<GeneratedDirectoryReceipt> tree_directories; // required prepared directories, parent first
+        bool verify = false;
+    };
+    using CopyRemainderPtr = std::shared_ptr<const CopyRemainder>;
+    std::deque<std::pair<uint64_t, CopyRemainderPtr>> copy_remainders_; // mutex_; session only
     struct QueueItem {
+        CopyRemainderPtr copy_remainder;
         OpRequest req;
         std::shared_ptr<ControlledJob> controlled;
         std::wstring open_path;   // non-empty => ShellExecuteEx instead
@@ -773,7 +797,7 @@ private:
     void EnqueueOpen(QueueItem item, bool front = false);
     void RunShellOp(const OpRequest& req, uint64_t task_id);
     bool WaitShellDone(uint32_t id, uint32_t& hr, bool& cancelled, std::wstring& error);
-    void RunTransfer(const OpRequest& req, uint64_t task_id);
+    void RunTransfer(const OpRequest& req, uint64_t task_id, const CopyRemainderPtr& remainder);
     void RunAuthorizedTransfer(const OpRequest& req, uint64_t task_id);
     void RunAuthorizedDelete(const OpRequest& req, uint64_t task_id);
     AuthorizationChoice WaitForAuthorization(uint64_t task_id, const std::wstring& error,

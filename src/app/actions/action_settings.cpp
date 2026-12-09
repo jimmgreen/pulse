@@ -66,7 +66,7 @@ const SetDef kSettingDefs[] = {
     SET_SW("show_protected", SettingsShowProtected, 9, 0, 16, show_protected_os_files),
     {"folders_first", I::SettingsFolderSort, 9, 0, -1, SET_GET(s.appPrefs.folder_sort_mode),
      +[](AppState& s, int i) { s.settings.FolderSort(i); },
-     {{{"top", I::FolderSortTop, 0}, {"bottom", I::FolderSortFollow, 1}, {"mixed", I::FolderSortMixed, 2}}}},
+     {{{"top", I::SortWheelFolderTop, 0}, {"bottom", I::SortWheelFolderFollow, 1}, {"mixed", I::SortWheelFolderMixed, 2}}}},
     SET_SW("smart_dates", ListSmartDate, 9, 0, 17, list_smart_date),
     SET_SW("zebra_rows", ListZebraRows, 9, 0, 18, list_zebra_rows),
     SET_SW("size_bars", ListSizeBar, 9, 0, 19, list_size_bar),

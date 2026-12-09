@@ -337,6 +337,8 @@ bool TestAiBroker() {
 using namespace pulse;
 namespace pulse {
 int RunRecycleSearchLiveTest(AppState&, const wchar_t*);
+bool RunRotationArrivalProbe(AppState&, const wchar_t*);
+bool RunColumnStripReturnProbe(AppState&);
 int RunVolumeRemovalLiveTest(AppState&, const wchar_t*);
 void DispatchMenuCommand(AppState& s, int cmd); // app_commands.cpp (--menushot PULSE_TEST_MENU_RUN)
 constexpr UINT_PTR kTimerDeviceHelpTest = 0xD2B1;  // PULSE_TEST_DEVICE_HELP_MS (test instances)
@@ -2576,12 +2578,12 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
                 [s](uint32_t token) { s->ops.CloseShellMenu(token); },
                 [s](uint32_t token, uint32_t command, std::wstring verb, std::wstring text) {
                     AllowSetForegroundWindow(ASFW_ANY);
-                    if (ShellVerbMayCreate(verb)) ArmArrivalSelection(app::CurrentWindow(*s), nullptr, 0, 8000);
+                    ArmArrivalForShellVerb(app::CurrentWindow(*s), verb);
                     s->ops.InvokeShellMenu(token, command, std::move(verb), std::move(text));
                 },
                 [s](const std::wstring& path, const std::wstring& verb) {
                     AllowSetForegroundWindow(ASFW_ANY);
-                    if (ShellVerbMayCreate(verb)) ArmArrivalSelection(app::CurrentWindow(*s), nullptr, 0, 8000);
+                    ArmArrivalForShellVerb(app::CurrentWindow(*s), verb);
                     s->ops.ExecuteVerb(path, verb);
                 },
                 [s](const std::wstring& app_path, const std::wstring& path) {
@@ -2593,7 +2595,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
                 },
                 [s](const std::vector<std::wstring>& paths, const std::wstring& verb, bool background) {
                     AllowSetForegroundWindow(ASFW_ANY);
-                    if (ShellVerbMayCreate(verb)) ArmArrivalSelection(app::CurrentWindow(*s), nullptr, 0, 8000);
+                    ArmArrivalForShellVerb(app::CurrentWindow(*s), verb);
                     s->ops.RunShellVerb(paths, verb, background, s->hwnd);
                 },
             });
@@ -3433,6 +3435,9 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
 
     case WM_UNDO_DELETE:
         if (s && s->ops.CanUndo()) s->ops.Undo();
+        return 0;
+    case WM_DUP_RECYCLE_READY:
+        if (s) app::dup::RecycleProbeReady(*s, static_cast<uint32_t>(wParam));
         return 0;
     case WM_RECYCLE_REFUSED:
         if (s) OfferPermanentDeleteForRefused(*s);
@@ -5227,6 +5232,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         if (s) UndoWorkspaceRemoval(*s);
         return 0;
     case WM_DESTROY: {
+        app::dup::CancelRecycleProbes(hwnd);
         ui::dialog_glass::RemoveOwner(hwnd);
         KillTimer(hwnd, kTimerGlassIdleTrim);
         ResetGlassDragState(hwnd, true);
@@ -7397,6 +7403,16 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
 #endif
     if (state.shot.active) {
 #ifdef PULSE_WITH_TEST_HOOKS
+        if (state.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_COLUMN_RETURN", nullptr, 0)) {
+            const bool ok = WaitForShotReady(state) && RunColumnStripReturnProbe(state);
+            DestroyWindow(hwnd); ReleaseWindowStatesAtExit(); OleUninitialize(); return ok ? 0 : 1;
+        }
+        std::vector<wchar_t> rotation_arrival_output(32768);
+        if (state.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_ROTATION_ARRIVAL", rotation_arrival_output.data(),
+                static_cast<DWORD>(rotation_arrival_output.size()))) {
+            const bool ok = WaitForShotReady(state) && RunRotationArrivalProbe(state, rotation_arrival_output.data());
+            DestroyWindow(hwnd); ReleaseWindowStatesAtExit(); OleUninitialize(); return ok ? 0 : 1;
+        }
         std::vector<wchar_t> layout_shortcut_output(32768);
         if (state.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", nullptr, 0) &&
             GetEnvironmentVariableW(L"PULSE_TEST_DOUBLE_CTRL_SETTINGS", layout_shortcut_output.data(),

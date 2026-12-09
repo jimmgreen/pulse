@@ -1645,11 +1645,16 @@ private:
         return ErrorText(error, path);
     }
 
-    void OpenEntry(int index) {
+    bool OpensArchive(const PickerEntry& entry, bool explicit_browse = false) const {
+        return entry.archive && options_.archive && (explicit_browse ||
+            (!(mode_ == PickerMode::File && options_.advisory_file_filters) && !PickerMatchesFilter(entry.name, mode_, options_)));
+    }
+
+    void OpenEntry(int index, bool explicit_browse = false) {
         if (TreePlaceholder(index)) return;
         if (index < 0 || index >= static_cast<int>(entries_.size())) return;
         const PickerEntry entry = entries_[static_cast<size_t>(index)];
-        if (entry.archive && options_.archive) {
+        if (OpensArchive(entry, explicit_browse)) {
             std::erase_if(last_file_picks_, [&](const auto& pick) { return SamePickerPath(pick.path, entry.path); });
             std::erase_if(basket_, [&](const auto& pick) { return SamePickerPath(pick.path, entry.path); });
             options_.archive->Register(entry.path);
@@ -7673,7 +7678,8 @@ private:
         if (index < 0 || index >= static_cast<int>(entries_.size())) return;
         if (selected_set_.find(index) == selected_set_.end()) Select(index);
         const PickerEntry entry = entries_[static_cast<size_t>(index)];
-        const bool container = entry.kind == PickerEntryKind::Folder || entry.kind == PickerEntryKind::Drive || entry.archive;
+        const bool enters_archive = OpensArchive(entry);
+        const bool container = entry.kind == PickerEntryKind::Folder || entry.kind == PickerEntryKind::Drive || enters_archive;
         if (InArchive()) {
             std::vector<FluentMenuItem> items;
             items.push_back(Item(1, l10n::Get(container ? l10n::StringId::Open : l10n::StringId::PickerSelect).c_str(), L"\xE838"));
@@ -7685,10 +7691,15 @@ private:
             return std::any_of(pulse_places_.starred_items.begin(), pulse_places_.starred_items.end(), [&](const auto& star) { return SamePickerPath(star.path, item.path); });
         });
         std::vector<FluentMenuItem> items;
-        items.push_back(Item(1, container ? l10n::Get(l10n::StringId::Open).c_str()
+        items.push_back(Item(1, enters_archive ? l10n::Get(l10n::StringId::PickerEnterArchive).c_str()
+                         : container ? l10n::Get(l10n::StringId::Open).c_str()
                                           : l10n::Get(l10n::StringId::PickerSelect).c_str(),
                              container ? L"\xE838" : L"\xE73E"));
-        if (!container) items.push_back(Item(2, l10n::Get(l10n::StringId::ShellOpenWith).c_str(), L"\xE7AC"));
+        if (entry.archive && !enters_archive) {
+            items.push_back(Item(22, l10n::Get(l10n::StringId::PickerEnterArchive).c_str(), L"\xE838"));
+        } else if (!container) {
+            items.push_back(Item(2, l10n::Get(l10n::StringId::ShellOpenWith).c_str(), L"\xE7AC"));
+        }
         items.back().separator_after = true;
         const bool editable = entry.kind != PickerEntryKind::Drive && !waiting_ && !validating_;
         items.push_back(Item(6, l10n::Get(l10n::StringId::Cut).c_str(), L"\xE8C6", editable));
@@ -7714,6 +7725,7 @@ private:
         if (done_ || command <= 0) return;
         switch (command) {
         case 1: OpenEntry(index); break;
+        case 22: OpenEntry(index, true); break;
         case 2: {
             OPENASINFO info{};
             info.pcszFile = entry.path.c_str();
@@ -8693,7 +8705,7 @@ private:
         switch (hit.region) {
         case R::DetailsOpen:
             if (selected_ >= 0 && static_cast<size_t>(selected_) < entries_.size() && entries_[selected_].archive)
-                OpenEntry(selected_);
+                OpenEntry(selected_, true);
             return;
         case R::DetailsCopyPath:
             if (const auto* entry = SelectedEntry()) CopyTextToClipboard(hwnd_, path::FriendlyPathText(entry->path));

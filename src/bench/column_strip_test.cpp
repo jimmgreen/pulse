@@ -40,5 +40,37 @@ int main() {
                   "a root folder alone is one column at the left");
         }
     }
+    for (float scale : {1.0f, 1.25f, 1.5f, 2.0f}) {
+        const auto pane = [&](float dip) { return D2D1::RectF(10, 20, 10 + dip * scale, 600 * scale); };
+        // Once an ancestor click returns to this depth, all its ancestors fit
+        // even with the selected-folder child column. The clicked column may
+        // have been almost flush left in the previous, longer strip.
+        const auto back = LayoutColumnStrip(pane(1200), 80 * scale, 3, true, {}, scale, 0.0f, 80.0f);
+        check(back.max_scroll_px < .01f && back.columns.size() == 4 &&
+                  back.columns.front().id == 0 && std::abs(back.columns.front().rect.left - pane(1200).left) < .01f &&
+                  std::abs(back.body.left - (pane(1200).left + 720 * scale)) < .01f,
+              "#930: a shallow mouse return restores the full ancestor strip when all columns fit");
+
+        const auto keyboard = LayoutColumnStrip(pane(960), 80 * scale, 3, false, {}, scale);
+        const auto no_child = LayoutColumnStrip(pane(960), 80 * scale, 3, false, {}, scale, 80.0f, 80.0f);
+        check(no_child.columns.size() == keyboard.columns.size() && no_child.columns.size() == 3 &&
+                  no_child.max_scroll_px < .01f && no_child.scroll_px < .01f &&
+                  std::abs(no_child.body.left - keyboard.body.left) < .01f,
+              "#930: a former mouse anchor does not differ from keyboard/history when every ancestor fits");
+
+        const auto narrow = LayoutColumnStrip(pane(640), 80 * scale, 2, true, {}, scale, 0.0f, 80.0f);
+        const auto narrow_left = LayoutColumnStrip(pane(640), 80 * scale, 2, true, {}, scale, 100000, 80.0f);
+        check(narrow.max_scroll_px > 0 && narrow.scroll_px == narrow.max_scroll_px &&
+                  std::abs(narrow.body.left - (pane(640).left + 80.0f * scale)) < .01f &&
+                  narrow_left.scroll_px == 0 && !narrow_left.columns.empty() && narrow_left.columns.front().id == 0,
+              "#623: a genuinely overflowing clicked pane preserves the anchor and can scroll to the root");
+
+        std::vector<float> widths(kColumnStripBodySlot + 1, 0);
+        widths[0] = 160; widths[1] = widths[2] = 120; widths[kColumnStripBodySlot] = 180;
+        const auto resized = LayoutColumnStrip(pane(640), 80 * scale, 2, true, widths, scale, 0.0f, 0.0f);
+        check(resized.max_scroll_px < .01f && resized.columns.size() == 3 &&
+                  resized.columns.front().id == 0 && std::abs(resized.body.left - (pane(640).left + 240 * scale)) < .01f,
+              "#930: fitted custom ancestor widths take precedence over a clipped old anchor");
+    }
     return failures ? 1 : 0;
 }

@@ -2457,6 +2457,9 @@
 #define IDS_OP_MOVE_PARTIAL_TITLE                                                        3628
 #define IDS_OP_PARTIAL_BADGE                                                             3629
 #define IDS_OP_PARTIAL_LINE                                                              3630
+#define IDS_OP_COPY_REMAINDER_BUTTON 8464
+#define IDS_OP_COPY_REMAINDER_TARGET 8465
+#define IDS_OP_COPY_REMAINDER_SOURCE 8466
 #define IDS_OP_RETRY_FAILED_ITEMS                                                        3631
 #define IDS_OP_OPEN_DESTINATION                                                          3632
 #define IDS_OP_FAILED_COUNT                                                              3633
@@ -4424,6 +4427,9 @@
 #define IDS_DUP_FS3_VAL                                                                  5655
 #define IDS_DUP_F_PROG                                                                   5656
 #define IDS_DUP_F_WAIT                                                                   5657
+#define IDS_DUP_F_RECYCLE_CHECKING 8480
+#define IDS_DUP_F_RECYCLE_CANCELLING 8481
+#define IDS_DUP_F_RECYCLE_UNKNOWN 8482
 #define IDS_DUP_F_BUSY                                                                   5658
 #define IDS_DUP_F_BUSY_PURGE                                                             5659
 #define IDS_DUP_F_BUSY_SUB                                                               5660
@@ -7006,5 +7012,18 @@
 #define IDS_DOCK_VOLUME_APPS                                                             8448
 #define IDS_DOCK_SYSTEM_SOUNDS                                                           8449
 #define IDS_DOCK_NO_AUDIO_SESSION                                                        8450
+#define IDS_NETWORK_MANAGE_WINDOWS_PLACES                                                8451
+#define IDS_SETTINGS_OPEN_WITH_MRU                                                       8452
+#define IDS_SETTINGS_OPEN_WITH_MRU_DESC                                                  8453
+#define IDS_CONTENT_SIZE_LIMIT_TITLE                                                     8454
+#define IDS_CONTENT_SKIPPED_OVERSIZE_FORMAT                                              8455
+#define IDS_PREVIEW_PDF_FIND_FAILED                                                      8456
+#define IDS_PREVIEW_PDF_FIND_PARTIAL                                                     8457
+#define IDS_PREVIEW_PDF_FIND_NO_TEXT                                                     8458
+#define IDS_PREVIEW_PDF_PASSWORD                                                         8459
+#define IDS_PREVIEW_OFFICE_READING                                                       8462
+#define IDS_PREVIEW_OFFICE_SYSTEM_LAYOUT                                                 8463
+#define IDS_PREVIEW_PDF_FIND_CONTINUE_HINT                                               8461
+#define IDS_PREVIEW_PDF_UNREADABLE                                                       8460
 
 #endif  // PULSE_STRING_IDS_H

@@ -4,6 +4,7 @@
 #include "ui_renderer.h"
 #include "address_search_layout.h"
 #include "ui_renderer_internal.h"
+#include "settings_page_ids.h"
 #include "../common/localization.h"
 #include "tab_shape.h"
 #include "bloom_accent_picker.h"
@@ -425,6 +426,9 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
             }
             if (ContainsPt(lay.context_icon_style_row, x, y)) {
                 r.region = HitTestResult::SettingsToggle; r.index = 69; return r;
+            }
+            if (ContainsPt(lay.context_open_with_mru_choice, x, y)) {
+                r.region = HitTestResult::SettingsDropdown; r.index = kSettingsDropdownOpenWithMru; return r;
             }
             for(int i=0;i<4;++i) if(ContainsPt(lay.disclosure[i],x,y)) {
                 r.region=HitTestResult::SettingsDisclosure;r.index=i;return r;

@@ -168,6 +168,11 @@ bool TargetNeedsElevation(const std::wstring& destination, DWORD required_access
 bool NeedsShellTransfer(const std::vector<std::wstring>& sources,
                         const std::wstring& destination, bool move, const std::wstring& target_name) {
     constexpr DWORD kAnyEntry = FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY;
+    // An actual grant of both rights covers every access mask the copy
+    // classifier can request. On denial, missing path, or any uncertainty,
+    // retain the narrower source-dependent probe (e.g. add-file-only ACL).
+    if (!move && sources.size() >= SourceListing::kMinSourcesPerFolder &&
+        ProbeAccess(destination, kAnyEntry) == ERROR_SUCCESS) return false;
     const SourceListing listing(sources);
     DWORD required_access = 0;
     for (const auto& source : sources) {

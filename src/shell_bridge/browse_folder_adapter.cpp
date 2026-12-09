@@ -73,11 +73,24 @@ template<class Input> bool Run(Input* input, const BrowseFolderFactory& create,
         bool owned = false;
         ~ApartmentGuard() { if (owned) CoUninitialize(); }
     } apartment_guard{own_apartment};
+    bool cross_thread_owner = false;
     if (input->hwndOwner) {
         DWORD process = 0;
         const DWORD thread = GetWindowThreadProcessId(input->hwndOwner, &process);
-        if (thread != GetCurrentThreadId() || process != GetCurrentProcessId()) {
-            report("browse-decline-owner"); return false;
+        if (!thread || !process) {
+            report("browse-decline-owner-invalid"); return false;
+        }
+        if (process != GetCurrentProcessId()) {
+            report("browse-decline-owner-cross-process"); return false;
+        }
+        cross_thread_owner = thread != GetCurrentThreadId();
+        if (cross_thread_owner) {
+            // Simple folder picks can use the picker's existing same-process
+            // owner guard. Do not extend this to legacy callbacks or special roots.
+            constexpr UINT simple = BIF_RETURNONLYFSDIRS | BIF_USENEWUI;
+            if (input->lpfn || input->pidlRoot || (input->ulFlags & ~simple)) {
+                report("browse-decline-owner-thread-contract"); return false;
+            }
         }
     }
     bool shown = false;
@@ -95,7 +108,7 @@ template<class Input> bool Run(Input* input, const BrowseFolderFactory& create,
         }
         bool use_original = false;
         const BrowseFolderPolicy policy{input->lpfn, input->lParam, !!root,
-            !!(input->ulFlags & BIF_NONEWFOLDERBUTTON), &use_original};
+            !!(input->ulFlags & BIF_NONEWFOLDERBUTTON), &use_original, cross_thread_owner};
         ComPtr<IFileDialog> dialog;
         HRESULT hr = create(policy, &dialog);
         if (FAILED(hr) || !dialog) { report("browse-decline-create", FAILED(hr) ? hr : E_UNEXPECTED); return false; }

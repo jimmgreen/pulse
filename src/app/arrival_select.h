@@ -28,6 +28,7 @@ void NoteArrivalFinished(AppState& s, const ops::FinishedTask& finished);
 // False for shell verbs that only open, show or remove things; true for the
 // rest, unnamed handler commands (archivers) included.
 bool ShellVerbMayCreate(const std::wstring& verb);
+void ArmArrivalForShellVerb(AppState& s, const std::wstring& verb);
 void CenterResultInPane(AppState& s, app::Pane& pane, app::Tab& tab, int index);
 // After a listing update of `tab`; true when it changed the selection.
 bool ApplyArrivalSelection(AppState& s, app::Pane& pane, app::Tab& tab, bool focused);

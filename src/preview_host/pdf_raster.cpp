@@ -4,6 +4,8 @@
 #include "../../third_party/pdfium/include/fpdfview.h"
 #include "../../third_party/pdfium/include/fpdf_progressive.h"
 #include "../../third_party/pdfium/include/fpdf_text.h"
+#include "../../third_party/pdfium/include/fpdf_searchex.h"
+#include "../common/pdf_find_geometry.h"
 #include "../../third_party/pdfium/include/fpdf_doc.h"
 #include <algorithm>
 #include <array>
@@ -71,6 +73,8 @@ struct PdfApi {
     PDF_FN(FPDFBitmap_GetStride); PDF_FN(FPDFBitmap_Destroy);
     PDF_FN(FPDFText_LoadPage); PDF_FN(FPDFText_ClosePage);
     PDF_FN(FPDFText_CountChars); PDF_FN(FPDFText_GetText);
+    PDF_FN(FPDFText_GetCharIndexFromTextIndex); PDF_FN(FPDFText_GetCharBox);
+    PDF_FN(FPDFText_GetUnicode); PDF_FN(FPDF_PageToDevice);
     PDF_FN(FPDFBookmark_GetFirstChild); PDF_FN(FPDFBookmark_GetNextSibling);
     PDF_FN(FPDFBookmark_GetTitle); PDF_FN(FPDFBookmark_GetDest);
     PDF_FN(FPDFBookmark_GetAction); PDF_FN(FPDFAction_GetDest);
@@ -106,6 +110,8 @@ struct PdfApi {
 #define PDF_OPT(name) name##_fn = reinterpret_cast<decltype(name##_fn)>(GetProcAddress(module, #name))
         PDF_OPT(FPDFText_LoadPage); PDF_OPT(FPDFText_ClosePage);
         PDF_OPT(FPDFText_CountChars); PDF_OPT(FPDFText_GetText);
+        PDF_OPT(FPDFText_GetCharIndexFromTextIndex); PDF_OPT(FPDFText_GetCharBox);
+        PDF_OPT(FPDFText_GetUnicode); PDF_OPT(FPDF_PageToDevice);
         PDF_OPT(FPDFBookmark_GetFirstChild); PDF_OPT(FPDFBookmark_GetNextSibling);
         PDF_OPT(FPDFBookmark_GetTitle); PDF_OPT(FPDFBookmark_GetDest);
         PDF_OPT(FPDFBookmark_GetAction); PDF_OPT(FPDFAction_GetDest);
@@ -503,16 +509,26 @@ bool AcquirePdfSession(PdfApi& api, const std::wstring& path, bool thumbnail,
     return true;
 }
 
-void AppendSanitizedField(std::wstring& dst, const std::wstring& src) {
+// Geometry offsets and the searchable field use exactly the same normalization.
+template<class Sink>
+void ForEachPdfSearchChar(std::wstring_view src, Sink sink) {
     bool prev_space = false;
-    for (wchar_t c : src) {
+    for (size_t i = 0; i < src.size(); ++i) {
+        const auto c = src[i];
         if (c == L'\t' || c == L'\r' || c == L'\n') {
-            if (!prev_space) { dst.push_back(L' '); prev_space = true; }
+            if (!prev_space) sink(L' ', i);
+            prev_space = true;
         } else {
-            dst.push_back(c);
-            prev_space = (c == L' ');
+            sink(c, i);
+            prev_space = c == L' ';
         }
     }
+}
+void AppendSanitizedField(std::wstring& dst, const std::wstring& src) {
+    ForEachPdfSearchChar(src, [&](wchar_t c, size_t) {
+        if (c == L'\\') dst.push_back(c);
+        dst.push_back(c);
+    });
 }
 
 void AppendBookmarkTree(PdfApi& api, FPDF_DOCUMENT doc, FPDF_BOOKMARK parent, uint32_t depth,
@@ -554,26 +570,61 @@ void AppendBookmarkTree(PdfApi& api, FPDF_DOCUMENT doc, FPDF_BOOKMARK parent, ui
     }
 }
 
-std::wstring ReadSinglePageText(PdfApi& api, FPDF_DOCUMENT doc, int page_index) {
+std::wstring ReadSinglePageText(PdfApi& api, FPDF_DOCUMENT doc, int page_index, bool* partial = nullptr,
+                                std::wstring* geometry = nullptr) {
+    const auto missing = [&] { if (partial) *partial = true; return std::wstring{}; };
     if (!api.FPDFText_LoadPage_fn || !api.FPDFText_ClosePage_fn ||
         !api.FPDFText_CountChars_fn || !api.FPDFText_GetText_fn) {
-        return {};
+        return missing();
     }
     FPDF_PAGE page = api.FPDF_LoadPage_fn(doc, page_index);
-    if (!page) return {};
+    if (!page) return missing();
     struct PageGuard { PdfApi& api; FPDF_PAGE p; ~PageGuard() { api.FPDF_ClosePage_fn(p); } } pg{api, page};
     FPDF_TEXTPAGE tp = api.FPDFText_LoadPage_fn(page);
-    if (!tp) return {};
+    if (!tp) return missing();
     struct TpGuard { PdfApi& api; FPDF_TEXTPAGE t; ~TpGuard() { api.FPDFText_ClosePage_fn(t); } } tg{api, tp};
     const int count = api.FPDFText_CountChars_fn(tp);
-    if (count <= 0) return {};
+    if (count < 0) return missing();
+    if (count == 0) return {};
     const int capped = (std::min)(count, 256 * 1024);
+    if (partial && capped != count) *partial = true;
     std::wstring buf(static_cast<size_t>(capped) + 2u, L'\0');
     const int written = api.FPDFText_GetText_fn(tp, 0, capped, reinterpret_cast<unsigned short*>(buf.data()));
-    if (written <= 0) return {};
+    if (written <= 0) return missing();
     size_t len = (std::min<size_t>)(static_cast<size_t>(written), buf.size());
     while (len > 0 && buf[len - 1] == L'\0') --len;
     buf.resize(len);
+    if (geometry && api.FPDFText_GetCharIndexFromTextIndex_fn && api.FPDFText_GetCharBox_fn &&
+        api.FPDFText_GetUnicode_fn && api.FPDF_PageToDevice_fn) {
+        uint32_t offset = 0;
+        ForEachPdfSearchChar(buf, [&](wchar_t c, size_t raw_offset) {
+            const uint32_t normalized_offset = offset++;
+            if (normalized_offset >= kPdfGeometryMaxChars || c <= L' ' || IsCurrentRequestCancelled()) return;
+            const int index = api.FPDFText_GetCharIndexFromTextIndex_fn(tp, static_cast<int>(raw_offset));
+            // If PDFium can't map the text unit (e.g. synthesized text or a
+            // ligature), let that result fall back rather than guessing a box.
+            if (index < 0 || api.FPDFText_GetUnicode_fn(tp, index) != static_cast<unsigned long>(c)) return;
+            double left, right, bottom, top;
+            if (!api.FPDFText_GetCharBox_fn(tp, index, &left, &right, &bottom, &top) ||
+                !std::isfinite(left) || !std::isfinite(right) || !std::isfinite(bottom) || !std::isfinite(top) ||
+                (std::max)({std::abs(left), std::abs(right), std::abs(bottom), std::abs(top)}) > 10000000.0)
+                return;
+            int x0 = kPdfGeometryUnits, y0 = kPdfGeometryUnits, x1 = 0, y1 = 0;
+            for (const double px : {left, right}) for (const double py : {bottom, top}) {
+                int x = 0, y = 0;
+                if (!api.FPDF_PageToDevice_fn(page, 0, 0, kPdfGeometryUnits, kPdfGeometryUnits, 0, px, py, &x, &y))
+                    return;
+                x0 = (std::min)(x0, x); y0 = (std::min)(y0, y);
+                x1 = (std::max)(x1, x); y1 = (std::max)(y1, y);
+            }
+            x0 = std::clamp(x0, 0, kPdfGeometryUnits); y0 = std::clamp(y0, 0, kPdfGeometryUnits);
+            x1 = std::clamp(x1, 0, kPdfGeometryUnits); y1 = std::clamp(y1, 0, kPdfGeometryUnits);
+            if (x1 <= x0 || y1 <= y0) return;
+            wchar_t line[96]{};
+            swprintf_s(line, L"%u\t%d\t%d\t%d\t%d\n", normalized_offset, x0, y0, x1, y1);
+            geometry->append(line);
+        });
+    }
     return buf;
 }
 
@@ -724,30 +775,54 @@ bool ExtractPdfTextPayload(const std::wstring& path, uint32_t token, std::wstrin
     if (!AcquirePdfSession(api, path, false, budget, trace, cancelled, sess, &err) || !sess.doc || sess.pages <= 0) {
         return false;
     }
-    if (token != 0x80000000u) {
+    if ((token & ~kPdfGeometryPageMask) == kPdfGeometryToken) {
+        const uint32_t page = token & kPdfGeometryPageMask;
+        if (page >= static_cast<uint32_t>(sess.pages)) return false;
+        out = L"PULSEPDFG\t1\n";
+        ReadSinglePageText(api, sess.doc, static_cast<int>(page), nullptr, &out);
+        if (cancelled()) { out.clear(); return false; }
+        return true;
+    }
+    const bool initial = token == kPdfTextIndexToken;
+    const bool continuation = (token & ~kPdfGeometryPageMask) == kPdfTextContinueToken;
+    if (!initial && !continuation) {
         const int idx = static_cast<int>((std::min)(token, static_cast<uint32_t>(sess.pages - 1)));
         out = ReadSinglePageText(api, sess.doc, idx);
         return true;
     }
 
+    const int start = initial ? 0 : static_cast<int>(token & kPdfGeometryPageMask);
+    if (start >= sess.pages) return false;
     out = L"PULSEPDFT\t1\n";
-    uint32_t emitted_bookmarks = 0;
-    AppendBookmarkTree(api, sess.doc, nullptr, 0, sess.pages, emitted_bookmarks, out);
-
-    constexpr int kMaxIndexedPages = 200;
-    constexpr size_t kMaxTotalChars = 1536u * 1024u;
-    const int limit_pages = (std::min)(sess.pages, kMaxIndexedPages);
-    for (int p = 0; p < limit_pages && out.size() < kMaxTotalChars; ++p) {
+    if (initial) {
+        uint32_t emitted_bookmarks = 0;
+        AppendBookmarkTree(api, sess.doc, nullptr, 0, sess.pages, emitted_bookmarks, out);
+    }
+    const int limit_pages = (std::min)(sess.pages, start + (initial ? 200 : static_cast<int>(kPdfTextContinuePages)));
+    const size_t limit_chars = (initial ? 1536u : 128u) * 1024u;
+    int p = start;
+    bool partial = false;
+    for (; p < limit_pages && (p == start || out.size() < limit_chars); ++p) {
         if (IsCurrentRequestCancelled()) {
             out.clear();
             return false;
         }
-        std::wstring page_text = ReadSinglePageText(api, sess.doc, p);
-        if (page_text.empty()) continue;
-        out += L"P\t" + std::to_wstring(p) + L"\t";
-        AppendSanitizedField(out, page_text);
-        out.push_back(L'\n');
+        bool page_incomplete = false;
+        const auto page_text = ReadSinglePageText(api, sess.doc, p, &page_incomplete);
+        if (!page_text.empty()) {
+            std::wstring row = L"P\t" + std::to_wstring(p) + L"\t";
+            AppendSanitizedField(row, page_text);
+            row.push_back(L'\n');
+            if (p != start && out.size() + row.size() > limit_chars) break;
+            out += row;
+        }
+        partial |= page_incomplete;
     }
+    if (cancelled()) { out.clear(); return false; }
+    // N is the first page not scanned, even when the text budget ends a batch early.
+    out += L"N\t" + std::to_wstring(p) + L"\n";
+    if (partial) out += L"U\t1\n";
+    if (partial || p < sess.pages) out += L"L\t1\n";
     return true;
 }
 

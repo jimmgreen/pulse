@@ -1,5 +1,6 @@
 #include "dialog_core_abi.h"
 #include "../common/json_value.h"
+#include "../common/takeover_exclusions.h"
 
 #include <windows.h>
 #include <shobjidl.h>
@@ -222,6 +223,19 @@ DWORD ReadPointer(const std::wstring& root, PointerInfo& out) noexcept {
     }
 }
 
+bool RequiresNativeDialogHost() noexcept {
+    // The executable identity is fixed for the lifetime of this DLL.
+    static const bool native = []() noexcept {
+        try {
+            std::wstring image(32768, L'\0');
+            const DWORD size = GetModuleFileNameW(nullptr, image.data(), static_cast<DWORD>(image.size()));
+            if (!size || size >= image.size()) return true;
+            return pulse::takeover_exclusions::RequiresNativeDialogs(std::wstring_view(image.data(), size));
+        } catch (...) { return true; }
+    }();
+    return native;
+}
+
 HRESULT NativeComDlgGetClassObject(REFCLSID clsid, REFIID iid, void** out) noexcept {
     wchar_t sysdir[MAX_PATH]{};
     const UINT len = GetSystemDirectoryW(sysdir, ARRAYSIZE(sysdir));
@@ -429,6 +443,7 @@ extern "C" HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID iid, void** o
     if (clsid != CLSID_FileOpenDialog && clsid != CLSID_FileSaveDialog) {
         return CLASS_E_CLASSNOTAVAILABLE;
     }
+    if (RequiresNativeDialogHost()) return NativeComDlgGetClassObject(clsid, iid, output);
     PinSelf();
     CoreGuard core = AcquireCurrentCore(false, PULSE_STUB_FLAG_COM_ONLY);
     if (core && core->table.dll_get_class_object) {
@@ -443,6 +458,7 @@ extern "C" HRESULT WINAPI DllCanUnloadNow() {
 }
 
 extern "C" DWORD WINAPI PulseStubActivate(uint32_t flags) {
+    if (RequiresNativeDialogHost()) return ERROR_NOT_SUPPORTED;
     PinSelf();
     const uint32_t requested_flags = flags ? flags
         : (PULSE_STUB_FLAG_INSTALL_SINK_HOOKS | PULSE_STUB_FLAG_WINRT_ENABLED | PULSE_STUB_FLAG_DIRECT_REVEAL);
@@ -488,6 +504,7 @@ extern "C" DWORD WINAPI PulseStubActivate(uint32_t flags) {
 }
 
 extern "C" DWORD WINAPI PulseStubHotReload() {
+    if (RequiresNativeDialogHost()) return ERROR_NOT_SUPPORTED;
     CoreGuard core = AcquireCurrentCore(true, 0);
     if (!core) {
         AcquireSRWLockShared(&g_slot_lock);
@@ -524,6 +541,7 @@ extern "C" HRESULT WINAPI PulseStubGetStatus(PulseStubStatusV1* out_status) {
 }
 
 extern "C" DWORD WINAPI PulseInitializeDirectReveal(void* diagnostic_out) {
+    if (RequiresNativeDialogHost()) return ERROR_NOT_SUPPORTED;
     PinSelf();
     CoreGuard core = AcquireCurrentCore(false, PULSE_STUB_FLAG_DIRECT_REVEAL);
     if (!core || !core->table.initialize_direct_reveal) return ERROR_NOT_READY;

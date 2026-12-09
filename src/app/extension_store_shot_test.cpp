@@ -442,6 +442,21 @@ void RecordStoreTabSwitchFrames(pulse::AppState& s, const std::filesystem::path&
 }
 }  // namespace
 
+// Test-only capture of a single verified HWND; no desktop capture or cursor.
+bool SaveOwnWindowCompositionProbe(HWND hwnd, const std::filesystem::path& path) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != GetCurrentProcessId() || !IsWindowVisible(hwnd)) return false;
+    CompositionRecorder recorder(1);
+    if (!recorder.Start(hwnd)) return false;
+    const auto started = GetTickCount64();
+    while (!recorder.Delivered() && GetTickCount64() - started < 4000) {
+        PumpStoreShot();
+        Sleep(15);
+    }
+    return recorder.Delivered() && SaveFramePng(path, recorder.Latest());
+}
+
 int RunExtensionStoreShotTest(pulse::AppState& s, const wchar_t* output_dir) {
     using namespace pulse;
     using A = ui::PackAction;

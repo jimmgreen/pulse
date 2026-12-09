@@ -374,23 +374,64 @@ static std::wstring RenameEditText(const AppState& s) {
 // second; past that the path opens as a folder and the listing says why.
 static DWORD QueryLaunchArgumentAttributes(const std::wstring& path);
 
+// Don't substitute a differently spelled sibling on case-sensitive directories.
+static bool LaunchParentIgnoresCase(const std::wstring& path) {
+    const auto parent = fs::ParentPath(path);
+    HANDLE dir = CreateFileW(parent.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (dir == INVALID_HANDLE_VALUE) return false;
+    FILE_CASE_SENSITIVE_INFO info{};
+    const bool insensitive = GetFileInformationByHandleEx(dir, FileCaseSensitiveInfo, &info, sizeof(info)) &&
+        !(info.Flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR);
+    CloseHandle(dir);
+    return insensitive;
+}
+
 // One external open asks up to three times (OpenExternalFolder, then
 // OpenFolderInNewTab and SelectLaunchedFile): the answer is kept for a few
 // seconds so a share that does not answer costs one wait, not three.
 // A drive root is a folder without asking: the first access to a sleeping
 // disk waits for it to spin up.
-static DWORD LaunchArgumentAttributes(const std::wstring& path) {
+static DWORD LaunchArgumentAttributes(const std::wstring& path, bool reveal, std::wstring* actual_leaf = nullptr) {
     if (path.empty()) return INVALID_FILE_ATTRIBUTES;
     if ((path.size() == 2 || (path.size() == 3 && (path[2] == L'\\' || path[2] == L'/'))) && path[1] == L':' &&
         (path[0] | 0x20) >= L'a' && (path[0] | 0x20) <= L'z')
         return FILE_ATTRIBUTE_DIRECTORY;
-    struct Cached { std::wstring path; DWORD attrs = INVALID_FILE_ATTRIBUTES; ULONGLONG tick = 0; };
+    struct Cached {
+        std::wstring path, leaf;
+        DWORD attrs = INVALID_FILE_ATTRIBUTES;
+        ULONGLONG tick = 0;
+        bool reveal = false;
+    };
     thread_local Cached cached;
     const ULONGLONG now = GetTickCount64();
-    if (cached.tick && now - cached.tick < 3000 && cached.path == path) return cached.attrs;
-    const DWORD attrs = QueryLaunchArgumentAttributes(path);
-    cached = {path, attrs, GetTickCount64()};
-    return attrs;
+    if (!cached.tick || now - cached.tick >= 3000 || cached.path != path || cached.reveal != reveal) {
+        Cached next;
+        next.path = path;
+        next.reveal = reveal;
+        // A new or stale listing restores by exact name. Ask the local filesystem for
+        // the item's stored spelling instead of guessing from the caller's case.
+        const auto slash = path.find_last_of(L"\\/");
+        const auto leaf = std::wstring_view(path).substr(slash == path.npos ? 0 : slash + 1);
+        if (reveal && !leaf.empty() && leaf.find_first_of(L"*?") == leaf.npos &&
+            !fs::IsUncPath(path) && !fs::IsRemoteLikeDrive(path)) {
+            WIN32_FIND_DATAW data{};
+            HANDLE find = FindFirstFileExW(path.c_str(), FindExInfoBasic, &data, FindExSearchNameMatch, nullptr, 0);
+            if (find != INVALID_HANDLE_VALUE) {
+                FindClose(find);
+                if (leaf == data.cFileName || LaunchParentIgnoresCase(path)) {
+                    next.attrs = data.dwFileAttributes;
+                    next.leaf = data.cFileName;
+                }
+            }
+        }
+        if (next.attrs == INVALID_FILE_ATTRIBUTES) next.attrs = QueryLaunchArgumentAttributes(path);
+        next.tick = GetTickCount64();
+        cached = std::move(next);
+    }
+    if (actual_leaf) *actual_leaf = cached.leaf;
+    return cached.attrs;
 }
 
 static DWORD QueryLaunchArgumentAttributes(const std::wstring& path) {
@@ -427,7 +468,7 @@ std::wstring ResolveOpenFolderPath(std::wstring path, bool reveal) {
         while (path.size() > 1 && (path.back() == L'\\' || path.back() == L'/') &&
                path[path.size() - 2] != L':') path.pop_back();
     }
-    const DWORD attrs = LaunchArgumentAttributes(path);
+    const DWORD attrs = LaunchArgumentAttributes(path, reveal);
     if (reveal && attrs == INVALID_FILE_ATTRIBUTES) return {};
     if (attrs != INVALID_FILE_ATTRIBUTES &&
         (reveal || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0)) {
@@ -447,12 +488,14 @@ void SelectLaunchedFile(AppState& s, const std::wstring& raw, bool reveal) {
         while (path.size() > 1 && (path.back() == L'\\' || path.back() == L'/') &&
                path[path.size() - 2] != L':') path.pop_back();
     }
-    const DWORD attrs = LaunchArgumentAttributes(path);
+    std::wstring actual_leaf;
+    const DWORD attrs = LaunchArgumentAttributes(path, reveal, &actual_leaf);
     if (attrs == INVALID_FILE_ATTRIBUTES || (!reveal && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0)) return;
     const size_t slash = path.find_last_of(L"\\/");
     const std::wstring leaf = slash == std::wstring::npos ? path : path.substr(slash + 1);
     if (leaf.empty()) return;
-    if (app::Tab* tab = ActiveTab(s)) SelectNameInTab(s, *tab, leaf);
+    if (app::Tab* tab = ActiveTab(s))
+        SelectNameInTab(s, *tab, !actual_leaf.empty() ? actual_leaf : leaf);
 }
 
 void OpenFolderInNewTab(AppState& s, const std::wstring& raw, bool reveal) {
@@ -3215,6 +3258,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     vm.settings_sidebar_new_tab = s.appPrefs.sidebar_new_tab;
     vm.settings_dim_inactive_panes = s.appPrefs.dim_inactive_panes;
     vm.settings_context_icon_style = s.appPrefs.context_menu_icon_style;
+    vm.settings_open_with_mru = s.ctxMenuPrefs.open_with_mru;
     vm.settings_confirm_delete = s.appPrefs.confirm_recycle_delete;
     vm.settings_home_folder = s.appPrefs.home_folder;
     vm.settings_text_render = s.appPrefs.text_render;

@@ -15,7 +15,7 @@ public:
         return PhysicalKey(ctrl ? VK_LCONTROL : 'A', down, now);
     }
     bool PhysicalKey(UINT key, bool down, uint64_t now, bool injected = false);
-    void Prime(UINT key) { if (key < pressed_.size()) { pressed_[key] = true; Interrupt(); } }
+    void Prime(UINT key) { if (key < pressed_.size()) { primed_[key] = true; Interrupt(); } }
     void Interrupt();
     bool Pending(uint64_t now) const {
         return phase_ == Phase::FirstDown || phase_ == Phase::SecondDown ||
@@ -25,6 +25,8 @@ private:
     enum class Phase : uint8_t { Idle, FirstDown, FirstUp, SecondDown, Spoiled };
     bool Blocked(UINT except) const;
     Phase phase_ = Phase::Idle;
+    // Startup snapshots do not identify physical vs injected ownership.
+    std::array<bool, 256> primed_{};
     std::array<bool, 256> pressed_{};
     std::array<bool, 256> injected_{};
     UINT tap_key_ = 0;

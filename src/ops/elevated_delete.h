@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include "elevated_transfer.h"
 #include "native_recycle.h"
 #include <shobjidl.h>
@@ -87,11 +87,8 @@ ShellTransferResult DeleteWithCurrentToken(const std::vector<std::wstring>& sour
 // Finalizes native recycle batch notifications (icon/folder refresh) and
 // schedules background Recycle Bin quota compaction if any bin exceeded limits.
 struct RecycleBatchQuotaSummary {
-    uint64_t quota_check_ms = 0;
-    uint64_t bin_used_bytes = 0;
-    uint64_t bin_max_bytes = 0;
-    uint32_t victims_queued = 0;
-    uint64_t victim_bytes = 0;
+    uint64_t quota_enqueue_ms = 0;
+    uint32_t queued_bins = 0, not_queued_bins = 0;
     uint64_t notify_ms = 0;          // batched Shell notifications at the end
     uint32_t notified_parents = 0;   // folders told about in that final batch
 };

@@ -6,6 +6,7 @@
 #include "../ipc/preview_protocol.h"
 #include "../ipc/preview_shared_channel.h"
 #include "../preview_host/pdf_raster.h"
+#include "../common/pdf_find_geometry.h"
 #include "../preview_host/request_cancel.h"
 #include "../preview_host/text_stream_index.h"
 #include <windows.h>
@@ -695,7 +696,8 @@ void TestPhase2AProperties(PipeHost& host, const fs::path& dir, LARGE_INTEGER fr
         Check(pulse::preview::ExtractPdfTextPayload(search_pdf.wstring(), 0x80000000u, pdft_payload) &&
                   pdft_payload.rfind(L"PULSEPDFT\t1\n", 0) == 0 &&
                   pdft_payload.find(L"O\t0\t1\tChapter Two") != std::wstring::npos &&
-                  pdft_payload.find(L"P\t1\tNeedleGammaTarget") != std::wstring::npos,
+                  pdft_payload.find(L"P\t1\tNeedleGammaTarget") != std::wstring::npos &&
+                   pdft_payload.find(L"\nL\t1\n") == std::wstring::npos,
               "ExtractPdfTextPayload extracts PULSEPDFT bookmark outline & page search index");
         Check(pulse::preview::ExtractPdfTextPayload(search_pdf.wstring(), 1u, page1_txt) &&
                   page1_txt.find(L"NeedleGammaTarget") != std::wstring::npos,
@@ -716,6 +718,20 @@ void TestPhase2AProperties(PipeHost& host, const fs::path& dir, LARGE_INTEGER fr
                   rp_idx.text.find(L"O\t0\t1\tChapter Two") != std::wstring::npos &&
                   rp_idx.text.find(L"NeedleGammaTarget") != std::wstring::npos,
               "live Pulse.Preview.exe serves PDF search index & outline via StreamChunk");
+        PipeHost::Reply continuation;
+        Check(host.Request(search_pdf.wstring(), 1024, pulse::ipc::kPreviewRequestFlagStreamChunk,
+                           pulse::kPdfTextContinueToken | 1u, continuation) &&
+                  continuation.hdr.status == 0 &&
+                  continuation.text.find(L"\nP\t1\tNeedleGammaTarget\n") != std::wstring::npos &&
+                  continuation.text.find(L"\nN\t3\n") != std::wstring::npos &&
+                  continuation.text.find(L"\nO\t") == std::wstring::npos &&
+                  continuation.text.find(L"\nP\t0\t") == std::wstring::npos,
+              "live PDF continuation returns only requested pages and advances the cursor");
+        PipeHost::Reply glyphs;
+        Check(host.Request(search_pdf.wstring(), 1024, pulse::ipc::kPreviewRequestFlagStreamChunk,
+                           pulse::kPdfGeometryToken | 1u, glyphs) && glyphs.hdr.status == 0 &&
+                  glyphs.text.starts_with(L"PULSEPDFG\t1\n0\t"),
+              "live host returns normalized glyph boxes for the requested PDF page");
         pulse::preview::ClearPdfDocumentCache();
         Check(fs::remove(search_pdf, ec) && !ec, "searchable PDF deleted cleanly with 0 open handles");
     }
@@ -964,6 +980,13 @@ int wmain() {
     const auto big_md = dir / L"large_2mb.md";
 
     Check(WriteMultiPagePdf(pdf_20p, 20, false), "generate 20-page PDF fixture");
+    const auto limited_pdf = dir / L"limited-search.pdf";
+    std::wstring limited_index;
+    Check(WriteMultiPagePdf(limited_pdf, 201) &&
+              pulse::preview::ExtractPdfTextPayload(limited_pdf.wstring(), 0x80000000u, limited_index) &&
+              limited_index.find(L"\nL\t1\n") != std::wstring::npos &&
+              limited_index.find(L"\nN\t200\n") != std::wstring::npos,
+          "PDF search marks omitted pages beyond its 200-page budget");
     Check(WriteHeavyPdf(pdf_heavy, 45000), "generate heavy vector PDF fixture for cooperative cancel");
     Check(Write24BitBmp(bmp_1080, 1920, 1080), "generate 1920x1080 24-bit BMP fixture");
     Check(WriteLargeText(big_txt, 2u * 1024u * 1024u, false), "generate 2 MiB text fixture");

@@ -16,6 +16,8 @@ inline std::wstring PreviewNotice(const std::wstring& error, const std::wstring&
     using pulse::l10n::StringId;
     // Cloud placeholders get their own card (download and preview), not a failure notice.
     if (error == L"offline-placeholder") return {};
+    if (error == L"pdf-password") return Get(StringId::PreviewPdfPassword);
+    if (error == L"pdf-load-failed") return Get(StringId::PreviewPdfUnreadable);
     if (error == L"doc-encrypted") return Get(StringId::PreviewDocEncrypted);
     if (error == L"archive-plugin-required") return Get(StringId::ArchivePluginRequired);
     if (error == L"docx-reading")

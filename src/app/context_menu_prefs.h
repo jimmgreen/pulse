@@ -138,6 +138,7 @@ struct ContextMenuPrefs {
     bool Load();
     bool Save() const;
     bool SaveAsync() const;
+    bool SetOpenWithMruCap(int cap);
 
 private:
     void CoalesceCompressCatalog();

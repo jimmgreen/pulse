@@ -3,7 +3,7 @@
 // word/document.xml becomes the Markdown payload (doc_payload.h): headings
 // (from paragraph styles / outline levels), paragraphs with bold, italic,
 // underline, strike and web links, bullet and numbered lists, tables and
-// inline pictures. Headers, footers, comments, footnotes and text boxes are
+// inline pictures. Headers, footers, comments and precise page layout are
 // left out. M record: "docx" and the word count.
 #pragma once
 

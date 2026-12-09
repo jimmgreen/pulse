@@ -330,7 +330,8 @@ bool IsExcludedExecutable(const std::wstring& image_path,
         if (IsExcludedWindowsAppsPackage(image_path)) return true;
         if (ContainsCaseInsensitive(image_path, L"\\Windows Defender\\")) return true;
         // Antivirus / endpoint protection: never attached, scanned or opened for writing.
-        if (takeover_exclusions::IsBuiltInSecuritySoftware(image_path)) return true;
+        if (takeover_exclusions::RequiresNativeDialogs(image_path) ||
+            takeover_exclusions::IsBuiltInSecuritySoftware(image_path)) return true;
 
         const auto name = BasenameLower(image_path);
         static constexpr std::wstring_view kExactExcluded[] = {

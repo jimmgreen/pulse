@@ -2,6 +2,7 @@
 #include <winnetwk.h>
 #include "../index/network_index.h"
 #include "../app/search_snapshot_hint.h"
+#include "../app/mapped_search_scope.h"
 #include "../index/index_config.h"
 #include <filesystem>
 #include <fstream>
@@ -165,6 +166,35 @@ int main(int argc, char** argv) {
         if (!ok) ++failures;
     };
     using namespace pulse::index;
+    if (argc == 2 && std::string_view(argv[1]) == "--mapped-scope") {
+        NetworkRootInfo root;
+        root.path = LR"(\\srv\share\team)";
+        root.online = true; root.indexed_items = 1;
+        const auto scope = [&](std::wstring path, std::wstring device) {
+            return pulse::app::NetworkProviderScope(path, {root}, [&](const wchar_t*, wchar_t* dst, DWORD cap) {
+                if (device.empty() || device.size() + 2 >= cap) return DWORD{0};
+                std::copy(device.begin(), device.end(), dst); return static_cast<DWORD>(device.size() + 2);
+            });
+        };
+        const std::wstring mapping = LR"(\Device\LanmanRedirector\;Z:123456\Srv\share\team)";
+        check(scope(LR"(Z:\docs\2026)", mapping) == LR"(\\Srv\share\team\docs\2026)", "mapped subtree retains all components in indexed provider prefix");
+        check(scope(LR"(Z:\)", mapping) == LR"(\\Srv\share\team)", "mapped drive root resolves to exact nested share");
+        check(scope(LR"(Z:\docs)", LR"(\Device\LanmanRedirector\;Z:123456\Srv\share\team2)") == LR"(Z:\docs)", "sibling share prefix cannot borrow coverage");
+        check(scope(LR"(Z:\docs)", LR"(\Device\WebDavRedirector\;Z:1\Srv\share\team)") == LR"(Z:\docs)", "unknown provider not aliased to SMB");
+        check(scope(LR"(Z:\docs)", {}) == LR"(Z:\docs)", "unresolved drive retains live walk");
+        check(scope(LR"(Z:docs)", mapping) == LR"(Z:docs)", "drive-relative scope is not expanded");
+        check(scope(LR"(Z:\..\private)", mapping) == LR"(Z:\..\private)", "parent traversal never broadens scope");
+        const auto provider = scope(LR"(Z:\docs)", mapping);
+        check(StartsWithPath(LR"(\\srv\share\team\docs\invoice.txt)", provider) &&
+            !StartsWithPath(LR"(\\srv\share\team\docs2\invoice.txt)", provider) &&
+            !StartsWithPath(LR"(\\srv\other\team\docs\invoice.txt)", provider), "actual shard row matcher admits in-scope row only");
+        check(scope(LR"(Z:\docs)", LR"(\Device\Mup\;LanmanRedirector\;Z:1\Srv\share\team)") == provider, "provider-tagged MUP SMB target");
+        check(scope(LR"(Z:\docs)", LR"(\Device\Mup\;WebDavRedirector\;Z:1\Srv\share\team)") == LR"(Z:\docs)", "MUP non-SMB provider excluded");
+        check(scope(LR"(Z:\docs)", LR"(\Device\LanmanRedirector\;Q:1\Srv\share\team)") == LR"(Z:\docs)", "different mapped device tag excluded");
+        root.online = false;
+        check(scope(LR"(Z:\docs)", mapping) == LR"(Z:\docs)", "offline shard retains live path");
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--snapshot-banner") {
         NetworkRootInfo root;
         root.path = L"\\\\fixture.invalid\\share";

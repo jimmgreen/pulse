@@ -3,6 +3,7 @@
 #include "current_user_security.h"
 #include "path_utils.h"
 #include "recycle_index.h"
+#include "recycle_mutation_fence.h"
 #include "../shell_host/recycle_restore_index.h"
 #include <shellapi.h>
 #include <shlobj.h>
@@ -82,6 +83,7 @@ inline std::wstring FreeSiblingName(const std::wstring& path, bool folder) {
 // restoring under the next free "name (N)" name.
 inline bool RestoreSelectedRecyclePayload(const std::wstring& payload, std::wstring& error, bool exact_destination = false,
                                           std::wstring* restored_path = nullptr, const std::wstring* expected_original = nullptr) {
+    const BinMutation mutation;
     std::wstring index = payload;
     const size_t slash = index.find_last_of(L"\\/");
     if (slash == std::wstring::npos || slash + 2 >= index.size()) return false;

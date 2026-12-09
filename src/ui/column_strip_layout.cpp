@@ -42,9 +42,11 @@ ColumnStripLayout LayoutColumnStrip(const D2D1_RECT_F& pane_bounds, float top,
         if (body_w + w <= width) trail_w = w;
         else if (width - body_w >= min_w) trail_w = width - body_w;
     }
-    float viewport_w = std::max(0.0f, std::min(content, width - body_w - trail_w));
-    if (ancestor_viewport_limit_dip) {
-        // Keep a usable strip for ancestors that were clipped at the left edge.
+    const float available = std::max(0.0f, width - body_w - trail_w);
+    float viewport_w = std::min(content, available);
+    if (ancestor_viewport_limit_dip && content > available) {
+        // Preserve the click position when the ancestors still overflow, but
+        // never let a previous, deeper viewport hide ancestors that now fit.
         const float limit = std::max(kColumnStripMinAnchorViewportDip, *ancestor_viewport_limit_dip);
         viewport_w = std::min(viewport_w, limit * unit);
     }

@@ -136,6 +136,26 @@ try {
         $same = Wait-Result { Presented $folder $packageName $primary.Id }
         if ($same -ne $hwnd) { throw 'Warm reveal changed the target window.' }
         Write-Host "[PASS] warm: same primary and window, selected=$packageName"
+        # A running Pulse must preserve the target through a brand-new tab's first enumeration.
+        $coldParent = Join-Path $profile 'unopened directory'
+        [void][IO.Directory]::CreateDirectory($coldParent)
+        $spelling = 'MixedCase target.txt'
+        [IO.File]::WriteAllText((Join-Path $coldParent $spelling), 'reveal fixture')
+        $alternate = Join-Path $coldParent $spelling.ToUpperInvariant()
+        if (!(Test-Path -LiteralPath $alternate)) { throw 'Fixture requires a case-insensitive directory.' }
+        Check-Exit (Launch "--reveal-item `"$alternate`"") 0
+        [void](Wait-Result { Presented $coldParent $spelling $primary.Id })
+        Write-Host '[PASS] unseen folder: mixed-case reveal selects the real file'
+        # The inactive parent tab still has its old snapshot when a new file arrives.
+        $lateName = 'late newly arrived.txt'
+        [IO.File]::WriteAllText((Join-Path $folder $lateName), 'warm reveal fixture')
+        $alternate = Join-Path $folder $lateName.ToUpperInvariant()
+        Check-Exit (Launch "--reveal-item `"$alternate`"") 0
+        $same = Wait-Result { Presented $folder $lateName $primary.Id }
+        if ($same -ne $hwnd) { throw 'Warm stale-tab reveal changed the target window.' }
+        Write-Host '[PASS] warm stale tab: newly created file selected with its stored spelling'
+        Check-Exit (Launch "--reveal-item `"$package`"") 0
+        [void](Wait-Result { Presented $folder $packageName $primary.Id })
         $missing = Join-Path $folder 'missing reveal item.txt'
         if (Test-Path -LiteralPath $missing) { throw "Unexpected fixture: $missing" }
         Check-Exit (Launch "--reveal-item `"$missing`"") 2

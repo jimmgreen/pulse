@@ -74,9 +74,11 @@
 #include "batch_rename.h"
 #include "search_query.h"
 #include "search_snapshot_hint.h"
+#include "mapped_search_scope.h"
 #include "search_refresh_log.h"
 #include "link_resolve.h"
 #include "content_pack_ui.h"
+#include "content_size_notice.h"
 #include "startup_location.h"
 #include "last_tab_close.h"
 #include "folder_move_remap.h"
@@ -310,12 +312,12 @@ index::Query MakeSearchPageQuery(const app::Tab& tab, const std::wstring& rest,
 // answers for roots added in Settings whose crawl has finished. A name search
 // scoped anywhere else on the network walks the folder live, like Explorer.
 static app::LiveFolderSearchKind ClassifyLiveFolderSearchForApp(
-    const AppState& s, const index::Query& query) {
+    const AppState& s, const index::Query& query, const std::vector<index::NetworkRootInfo>& roots) {
     std::vector<index::VolumeInfo> volumes;
     std::vector<std::wstring> excluded;
     const bool scope_known = s.index.GetScope(volumes, excluded);
     return app::ClassifyLiveFolderSearch(
-        s.index.Ready(), scope_known, volumes, excluded, s.networkIndex.Roots(),
+        s.index.Ready(), scope_known, volumes, excluded, roots,
         query.path_prefix, s.isolatedTest);
 }
 
@@ -487,11 +489,14 @@ void DispatchIndexSearch(AppState& s, const index::Query& query, uint32_t id) {
     std::erase_if(s.pendingIndexSearches, [&](const auto& item) { if (item.second.query.session_id != query.session_id) return false; if (item.second.recycle_cancel) *item.second.recycle_cancel = true; return true; });
     AppState::PendingIndexSearch pending;
     pending.query = query;
-    const auto live_kind = ClassifyLiveFolderSearchForApp(s, query);
+    const auto roots = s.networkIndex.Roots();
+    auto network_query = provider_query;
+    network_query.path_prefix = app::NetworkProviderScope(query.path_prefix, roots);
+    const auto live_kind = ClassifyLiveFolderSearchForApp(s, network_query, roots);
     const bool live_walk = live_kind != app::LiveFolderSearchKind::None;
     pending.live_walk_kind = live_kind;
-    pending.network_snapshot = app::UsesNetworkSnapshot(s.networkIndex.Roots(), query, live_walk);
-    pending.network_expected = live_walk || !s.networkIndex.Roots().empty();
+    pending.network_snapshot = app::UsesNetworkSnapshot(roots, network_query, live_walk);
+    pending.network_expected = live_walk || !roots.empty();
     pending.network_ready = !pending.network_expected;
     if (live_kind == app::LiveFolderSearchKind::Local) pending.local_ready = true;
     if (live_walk) pending.live_network_root = query.path_prefix;
@@ -511,7 +516,7 @@ void DispatchIndexSearch(AppState& s, const index::Query& query, uint32_t id) {
     if (live_walk) StartLiveNetworkSearch(s, provider_query, id);
     else {
         DropLiveNetworkSearch(s, query.session_id);
-        s.networkIndex.SearchAsync(provider_query, id);
+        s.networkIndex.SearchAsync(network_query, id);
     }
 }
 
@@ -679,6 +684,10 @@ void ApplySearchHits(app::Tab& tab, const std::wstring& rest,
 }
 
 void RequestSavedSearch(AppState& s, app::Tab& tab, size_t saved_index) {
+    if (tab.banner_title == l10n::Get(l10n::StringId::ContentSizeLimitTitle)) {
+        tab.banner_title.clear();
+        tab.banner_message.clear();
+    }
     tab.search_content_stopped = false;
     tab.content_subscription_error = ERROR_SUCCESS;
     tab.content_subscription_failure = index::ContentSubscriptionFailure::None;
@@ -808,7 +817,7 @@ void ApplyContentSearchUpdate(AppState& s, index::ContentSearchUpdate update) {
         target->pending_generation = 0;
         target->search_content_active = false;
         target->loading = false;
-        const auto scan_message = target->content_scan_error ? target->banner_title + L" · " + target->banner_message : std::wstring{};
+        const auto scan_message = (target->content_scan_error || target->banner_title == l10n::Get(l10n::StringId::ContentSizeLimitTitle)) ? target->banner_title + L" · " + target->banner_message : std::wstring{};
         target->banner_title = l10n::Get(l10n::StringId::ContentUpdatesPaused);
         target->banner_message = l10n::Get(l10n::StringId::ContentUpdatesPausedDesc);
         if (!scan_message.empty()) target->banner_message += L" · " + scan_message;
@@ -827,7 +836,7 @@ void ApplyContentSearchUpdate(AppState& s, index::ContentSearchUpdate update) {
             target->search_preserve_selection = target->EntryAt(static_cast<size_t>(target->selected_index)).full_path;
         target->content_results=update.results;
         if(!update.progress.delta)
-            target->content_count_final=update.progress.done && update.progress.error==ERROR_SUCCESS && !update.progress.truncated;
+            target->content_count_final=update.progress.done && update.progress.error==ERROR_SUCCESS && !update.progress.truncated && !update.progress.skipped_oversize_files;
         target->search_total=update.results->Count();
         target->search_retaining_results=false;
         target->loading=!update.progress.done && target->search_total==0;
@@ -887,7 +896,9 @@ void ApplyContentSearchUpdate(AppState& s, index::ContentSearchUpdate update) {
         target->search_retaining_results = false;
         target->search_content_active = false;
         target->pending_generation = 0;
-        if(!update.progress.delta && !update.progress.error && target->banner_title==l10n::Get(l10n::StringId::SearchIncomplete)) {
+        if (!update.progress.delta && !update.progress.error &&
+            (target->banner_title == l10n::Get(l10n::StringId::SearchIncomplete) ||
+             target->banner_title == l10n::Get(l10n::StringId::ContentSizeLimitTitle))) {
             target->banner_title.clear();target->banner_message.clear();
         }
         if (target->banner_title == l10n::Get(l10n::StringId::ContentIndexScanRunning)) {
@@ -905,6 +916,17 @@ void ApplyContentSearchUpdate(AppState& s, index::ContentSearchUpdate update) {
             swprintf_s(error, l10n::Get(l10n::StringId::ErrorCodeFormat).c_str(),
                        update.progress.error);
             target->banner_message = error;
+        }
+        if (!update.progress.delta && update.progress.skipped_oversize_files &&
+            update.progress.error != ERROR_CANCELLED) {
+            auto notice = app::ContentSizeLimitNotice(update.progress.skipped_oversize_files);
+            if (target->banner_title.empty()) {
+                target->banner_title = l10n::Get(l10n::StringId::ContentSizeLimitTitle);
+                target->banner_message = std::move(notice);
+            } else {
+                if (!target->banner_message.empty()) target->banner_message += L" · ";
+                target->banner_message += notice;
+            }
         }
         // A live delta is a refresh, not a new result list: never invent a
         // selection (and never pre-empt a pending path restore).

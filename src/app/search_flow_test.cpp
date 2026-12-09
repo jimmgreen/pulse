@@ -18,6 +18,7 @@
 #include "vertical_tabs.h"
 #include "../ui/toolbar_picker.h"
 #include "search_query.h"
+#include "content_size_notice.h"
 #include "../ui/address_search_layout.h"
 #include "../ui/toolbar_layout.h"
 #include "../ui/ui_renderer.h"
@@ -1568,7 +1569,62 @@ static int RunAddressContextMenuTest(AppState& s, const wchar_t* output) {
     return failures ? 1 : 0;
 }
 
+// Deliver production updates to a real pane without starting a crawler or reading user files.
+int RunContentSizeLimitUiTest(AppState& s, const wchar_t* output) {
+    std::ofstream log{std::filesystem::path(output)};
+    int failures = 0;
+    const auto check = [&](bool ok, const char* label) {
+        log << (ok ? "[PASS] " : "[FAIL] ") << label << std::endl;
+        if (!ok) ++failures;
+    };
+    s.contentSearch.Stop();
+    s.appPrefs.persist = false;
+    auto* tab = ActiveTab(s);
+    *tab = app::Tab{};
+    app::AdvancedSearchSpec spec;
+    spec.content = L"search-size-qa";
+    tab->current_path = app::MakeSearchPath(app::CompileSearchQuery(spec));
+    uint64_t gen = 70001;
+    const auto begin = [&] {
+        tab->pending_generation = tab->search_live_generation = ++gen;
+        tab->search_content_active = true;
+        tab->search_total = 0;
+        tab->search_entries = std::make_shared<std::vector<fs::DirEntry>>();
+        tab->SetSnapshot(tab->search_entries);
+        tab->content_scan_error = 0;
+    };
+    const auto emit = [&](uint64_t skipped, bool hit, DWORD error, bool delta = false) {
+        index::ContentSearchUpdate u;
+        u.progress.generation = gen; u.progress.done = true; u.progress.delta = delta;
+        u.progress.skipped_oversize_files = skipped; u.progress.error = error;
+        if (hit) u.hits.push_back({L"C:\\fixture\\found.txt", L"found.txt", L"search-size-qa", 10, 0, 1});
+        ApplyContentSearchUpdate(s, std::move(u));
+    };
+    begin(); emit(2, false, 0);
+    auto vm = BuildVm(s, false);
+    check(tab->banner_title == l10n::Get(l10n::StringId::ContentSizeLimitTitle) &&
+          tab->banner_message == app::ContentSizeLimitNotice(2) && !tab->loading &&
+          vm.pane.search_retaining_results, "zero hits with skipped files has coverage warning, not a complete empty state");
+    emit(0, false, 0, true);
+    check(tab->banner_message == app::ContentSizeLimitNotice(2), "live delta does not erase original scan warning");
+    begin(); emit(0, false, 0);
+    vm = BuildVm(s, false);
+    check(tab->banner_title.empty() && tab->banner_message.empty() && !vm.pane.search_retaining_results,
+          "next complete no-match generation removes the old warning");
+    begin(); emit(1, true, 0);
+    vm = BuildVm(s, false);
+    check(tab->EntryCount() == 1 && tab->selected_index == 0 && !vm.pane.search_retaining_results &&
+          tab->banner_message == app::ContentSizeLimitNotice(1), "usable selected hit survives size warning");
+    begin(); emit(3, false, ERROR_ACCESS_DENIED);
+    check(tab->banner_title == l10n::Get(l10n::StringId::SearchIncomplete) &&
+          tab->banner_message.find(app::ContentSizeLimitNotice(3)) != std::wstring::npos,
+          "read error keeps priority while reporting skipped count");
+    log << "failures=" << failures << std::endl;
+    return failures ? 1 : 0;
+}
+
 int RunSearchFlowTest(AppState& s, const wchar_t* output) {
+    if (GetEnvironmentVariableW(L"PULSE_TEST_CONTENT_SIZE_LIMIT", nullptr, 0)) return RunContentSizeLimitUiTest(s, output);
     if (GetEnvironmentVariableW(L"PULSE_TEST_ADDRESS_CONTEXT_MENU", nullptr, 0)) return RunAddressContextMenuTest(s, output);
     if (GetEnvironmentVariableW(L"PULSE_TEST_TOOLBAR_INTERACTION_ONLY", nullptr, 0)) return RunToolbarInteractionTest(s, output);
     if (GetEnvironmentVariableW(L"PULSE_TEST_TOOLBAR_LAYOUT", nullptr, 0)) return RunToolbarLayoutTest(s, output);

@@ -63,8 +63,16 @@ int wmain() {
           metadata_error == ERROR_SUCCESS, "directory timestamps and attributes apply successfully");
     WIN32_FILE_ATTRIBUTE_DATA data{};
     Check(GetFileAttributesExW(folder.c_str(), GetFileExInfoStandard, &data) &&
-          (data.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) && CompareFileTime(&data.ftLastWriteTime, &now) == 0,
-          "successful metadata writes are visible on the destination");
+          (data.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) &&
+          CompareFileTime(&data.ftCreationTime, &now) == 0 && CompareFileTime(&data.ftLastWriteTime, &now) == 0,
+          "combined metadata write preserves both times and attributes");
+    const FILETIME unchanged{};
+    Check(pulse::ops::ApplyDirectoryMetadata(folder, unchanged, unchanged, unchanged,
+                                              FILE_ATTRIBUTE_READONLY, metadata_error) &&
+          GetFileAttributesExW(folder.c_str(), GetFileExInfoStandard, &data) &&
+          (data.dwFileAttributes & FILE_ATTRIBUTE_READONLY) && !(data.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) &&
+          CompareFileTime(&data.ftCreationTime, &now) == 0 && CompareFileTime(&data.ftLastWriteTime, &now) == 0,
+          "zero timestamps leave directory times intact while changing attributes");
     Check(!pulse::ops::ApplyDirectoryMetadata(folder + L"\\missing-directory", now, now, now, 0, metadata_error) &&
           metadata_error != ERROR_SUCCESS, "missing directory returns the actual metadata error");
     Check(!pulse::ops::ApplyDirectoryMetadata(existing, now, now, now, 0, metadata_error) &&

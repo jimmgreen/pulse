@@ -400,13 +400,13 @@ void QuickPreviewWindow::ToggleLabels(const wchar_t* (&labels)[2]) const {
     else if (toggle_kind_ == ToggleKind::NotebookSource)
         labels[0] = pulse::l10n::Get(StringId::Notebook).c_str();
     else if (toggle_kind_ == ToggleKind::DocHandler)
-        labels[0] = pulse::l10n::Get(StringId::Document).c_str();
+        labels[0] = pulse::l10n::Get(StringId::PreviewOfficeReading).c_str();
     else if (toggle_kind_ == ToggleKind::TextReading) {
         labels[0] = pulse::l10n::Get(StringId::PreviewReadingMode).c_str();
         labels[1] = pulse::l10n::Get(StringId::PreviewMonospaceMode).c_str();
     }
     if (toggle_kind_ == ToggleKind::TableHandler || toggle_kind_ == ToggleKind::DocHandler)
-        labels[1] = pulse::l10n::Get(StringId::System).c_str();
+        labels[1] = pulse::l10n::Get(StringId::PreviewOfficeSystemLayout).c_str();
 }
 
 float QuickPreviewWindow::ToggleSegmentWidth(int segment) const {

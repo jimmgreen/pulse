@@ -3,10 +3,15 @@
 #include "../common/localization.h"
 
 namespace pulse::ui {
+inline bool TransferIsFinishingCopy(const ops::OpStatus& status) {
+    return !status.external && status.active && status.task_id != 0 && status.type == ops::OpType::Copy &&
+        status.eta_detail.task_id == status.task_id && status.eta_detail.stage == ops::EtaStage::Finishing;
+}
 inline bool TransferHasAdvisoryEta(const ops::OpStatus& status) {
     return !status.external && status.active && status.task_id != 0 &&
         status.eta_detail.task_id == status.task_id && status.eta_detail.stage != ops::EtaStage::Legacy &&
-        (status.type == ops::OpType::RealDelete || status.type == ops::OpType::RecycleDelete);
+        (status.type == ops::OpType::RealDelete || status.type == ops::OpType::RecycleDelete ||
+         TransferIsFinishingCopy(status));
 }
 inline ops::EtaStage TransferEtaStage(const ops::OpStatus& status, uint64_t now) {
     if (!TransferHasAdvisoryEta(status)) return ops::EtaStage::Legacy;
@@ -38,6 +43,10 @@ std::optional<std::wstring> TransferAdvisoryEtaText(const ops::OpStatus& status,
 }
 inline bool TransferHasChildWork(const ops::OpStatus& status) {
     return TransferHasAdvisoryEta(status) && status.eta_detail.has_processed_items;
+}
+inline bool TransferStoppedWithError(const ops::OpStatus& status) {
+    return !status.external && !status.active && status.phase == ops::OpPhase::Failed &&
+        (status.type == ops::OpType::Copy || status.type == ops::OpType::Move) && FAILED(status.last_error_hr);
 }
 inline bool TransferTerminal(const ops::OpStatus& status) {
     return !status.active && (status.phase == ops::OpPhase::Completed || status.phase == ops::OpPhase::Failed);

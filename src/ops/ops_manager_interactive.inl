@@ -452,7 +452,7 @@ bool OpsManager::InteractiveBlocksLocked(const QueueItem& item) const {
     // of them): it then cannot touch what they touch. Otherwise a queued item
     // waiting for one lane would also wait for every lane started after it.
     if (!AnyLaneBusyLocked()) return false;
-    if (item.seq == 0 || item.seq != primary_cleared_seq_ || item.cancel_requested) return true;
+    if (item.copy_remainder || item.seq == 0 || item.seq != primary_cleared_seq_ || item.cancel_requested) return true;
     for (const auto& lane : lanes_)
         if (lane.item && std::find(primary_cleared_lanes_.begin(), primary_cleared_lanes_.end(), lane.item->seq) ==
             primary_cleared_lanes_.end()) return true;
@@ -488,6 +488,9 @@ void OpsManager::InteractiveThread() {
         executor.finished_tasks_.clear();
         for (auto& retry : executor.failed_retries_) failed_retries_.push_back(std::move(retry));
         executor.failed_retries_.clear();
+        for (auto& retry : executor.copy_remainders_) copy_remainders_.push_back(std::move(retry));
+        executor.copy_remainders_.clear();
+        while (copy_remainders_.size() > 4) copy_remainders_.pop_front();
         while (failed_retries_.size() > 8) failed_retries_.pop_front();
         if (executor.lock_retry_) lock_retry_ = std::move(executor.lock_retry_);
         executor.lock_retry_.reset();
@@ -535,13 +538,13 @@ void OpsManager::InteractiveThread() {
                 }
                 if (now.empty() || history_replay_ || recovery_cleanup_active_ || !recovery_cleanup_roots_.empty())
                     return false;
-                if (active_item_ && (active_item_->controlled || active_item_->cancel_requested ||
+                if (active_item_ && (active_item_->controlled || active_item_->copy_remainder || active_item_->cancel_requested ||
                     active_item_->transfer_cancelled)) return false;
                 // The main worker is idle only because lanes run: see whether the
                 // head of the queue may start on it beside them.
                 if (!active_item_ && !queue_.empty()) {
                     const auto& head = queue_.front();
-                    if (head.seq != primary_checked_seq_ && head.seq != primary_cleared_seq_ && !head.cancel_requested &&
+                    if (head.seq != primary_checked_seq_ && head.seq != primary_cleared_seq_ && !head.cancel_requested && !head.copy_remainder &&
                         head.open_path.empty() && head.open_paths.empty()) { for_primary = true; return true; }
                 }
                 free_lane = lanes_.size();
@@ -551,7 +554,7 @@ void OpsManager::InteractiveThread() {
                 // comes after it may still start when it cannot touch what the
                 // undo will (its scope is checked as a predecessor).
                 for (const auto& item : queue_) {
-                    if (!item.controlled && !item.cancel_requested && !item.transfer_paused &&
+                    if (!item.controlled && !item.copy_remainder && !item.cancel_requested && !item.transfer_paused &&
                         !interactive_serial_only_.contains(item.seq) && InteractiveRequestShape(item.req)) return true;
                 }
                 return false;
@@ -563,7 +566,7 @@ void OpsManager::InteractiveThread() {
             } else if (!merge) {
                 auto it = queue_.begin();
                 for (; it != queue_.end(); ++it)
-                    if (!it->controlled && !it->cancel_requested && !it->transfer_paused &&
+                    if (!it->controlled && !it->copy_remainder && !it->cancel_requested && !it->transfer_paused &&
                         !interactive_serial_only_.contains(it->seq) && InteractiveRequestShape(it->req)) break;
                 if (it == queue_.end()) continue;
                 candidate = *it;
@@ -772,7 +775,7 @@ void OpsManager::InteractiveThread() {
                 return std::any_of(running.begin(), running.end(), [&](const QueueItem& item) { return item.seq == seq; });
             };
             if (active_item_ && !checked(active_item_->seq)) unchanged = false;
-            if (active_item_ && (active_item_->controlled || active_item_->cancel_requested || active_item_->transfer_cancelled))
+            if (active_item_ && (active_item_->controlled || active_item_->copy_remainder || active_item_->cancel_requested || active_item_->transfer_cancelled))
                 unchanged = false;
             for (const auto& lane : lanes_) if (lane.item && !checked(lane.item->seq)) unchanged = false;
             if (!unchanged) continue;

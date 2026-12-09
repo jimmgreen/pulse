@@ -599,26 +599,43 @@ void ShowWorkspacePaneMenu(AppState& s, int workspace, int pane, POINT point) {
     }
 }
 
-void ShowNetworkPlaceMenu(AppState& s, const std::wstring& unc, POINT point) {
-    if (!EnsureMenu(s)) return;
-    ui::FluentMenuItem open;
-    open.command = app::CmdOpen;
-    open.text = l10n::Get(l10n::StringId::Open);
-    open.glyph = L"\xE8B7";
-    ui::FluentMenuItem rename;
-    rename.command = app::CmdRenameNetwork;
-    rename.text = l10n::Get(l10n::StringId::Rename);
-    rename.glyph = L"\xE8AC";
-    ui::FluentMenuItem unpin;
-    unpin.command = app::CmdUnpinQuickAccess;
-    unpin.text = l10n::Get(l10n::StringId::Unpin);
-    unpin.glyph = L"\xE77A";
-    const int command = s.menu->TrackPopup(point, {open, rename, unpin});
+bool ShowNetworkPlaceMenu(AppState& s, const std::wstring& path, POINT point) {
+    using Menu = app::NetworkSidebarMenu;
+    const auto kind = SidebarNetworkPlaceMenu(s, path);
+    if (kind == Menu::None) return false;
+    if (!EnsureMenu(s)) return true;
+
+    // Imported rows represent Windows shortcuts. Their target is not ours to
+    // rename or delete. The scan already verified the folder managed by Windows.
+    constexpr int kManageWindowsLocations = 0x7E01;
+    const auto local_folder = kind == Menu::WindowsLocation ? SystemNetworkLocationsFolder(s) : std::wstring{};
+    std::vector<ui::FluentMenuItem> items;
+    auto append = [&](int id, l10n::StringId label, const wchar_t* glyph) {
+        ui::FluentMenuItem item;
+        item.command = id;
+        item.text = l10n::Get(label);
+        item.glyph = glyph;
+        items.push_back(std::move(item));
+    };
+    append(app::CmdOpen, l10n::StringId::Open, L"\xE8B7");
+    if (kind == Menu::PulsePin) {
+        append(app::CmdRenameNetwork, l10n::StringId::Rename, L"\xE8AC");
+        append(app::CmdUnpinQuickAccess, l10n::StringId::Unpin, L"\xE77A");
+    } else if (!local_folder.empty()) {
+        append(kManageWindowsLocations, l10n::StringId::NetworkManageWindowsPlaces, L"\xE8B7");
+    }
+
+    const int command = s.menu->TrackPopup(point, items);
     if (command == app::CmdOpen) {
-        NavigateTo(s, unc);
-    } else if (command == app::CmdRenameNetwork) {
-        RenameNetworkPin(s, unc);  // 重命名: Pulse's name only
-    } else if (command == app::CmdUnpinQuickAccess && s.places.UnpinNetwork(unc)) {
+        NavigateTo(s, path);
+    } else if (command == kManageWindowsLocations && !local_folder.empty() &&
+               SidebarNetworkPlaceMenu(s, path) == Menu::WindowsLocation &&
+               SystemNetworkLocationsFolder(s) == local_folder) {
+        // The modal menu pumps messages; a refresh may have retired this source.
+        NavigateTo(s, local_folder);
+    } else if (kind == Menu::PulsePin && command == app::CmdRenameNetwork) {
+        RenameNetworkPin(s, path);
+    } else if (kind == Menu::PulsePin && command == app::CmdUnpinQuickAccess && s.places.UnpinNetwork(path)) {
         // The Network view lists the pins too.
         ForEachPane(s, [&](app::Pane& pane) {
             if (auto* tab = pane.ActiveTab(); tab && tab->current_path == kNetworkLocationsPath)
@@ -626,5 +643,6 @@ void ShowNetworkPlaceMenu(AppState& s, const std::wstring& unc, POINT point) {
         });
         InvalidateRect(s.hwnd, nullptr, FALSE);
     }
+    return true;
 }
 }

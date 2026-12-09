@@ -226,7 +226,7 @@ bool RunContentTaskSupplement(const ContentIndexConfig &config, const ContentSea
     std::array<RootFairQueue, 3> queues;
     std::deque<Result> results;
     std::vector<std::jthread> threads;
-    uint64_t queued_bytes = 0, total = 0, scanned = 0, read_bytes = 0;
+    uint64_t queued_bytes = 0, total = 0, scanned = 0, skipped_oversize = 0, read_bytes = 0;
     bool enumeration_done = false, enumeration_complete = false;
     DWORD error = progress.error;
     std::wstring current_root;
@@ -284,6 +284,7 @@ bool RunContentTaskSupplement(const ContentIndexConfig &config, const ContentSea
     TraceSearch("content_task_scan_start", request.generation);
     TraceSearch("content_task_workers", slots);
     progress.scanned_files = 0;
+    progress.skipped_oversize_files = 0;
     progress.scanned_bytes = 0;
     progress.total_files = 0;
     progress.done = false;
@@ -326,6 +327,7 @@ bool RunContentTaskSupplement(const ContentIndexConfig &config, const ContentSea
                             TraceSearch("content_task_file_start", request.generation, job.path);
                             uint64_t bytes = 0;
                             DWORD read_error = 0;
+                            bool oversize = false;
                             Result result;
                             DocumentReadMetrics document_metrics;
                             try {
@@ -342,8 +344,10 @@ bool RunContentTaskSupplement(const ContentIndexConfig &config, const ContentSea
                                 read = read && !(data.dwFileAttributes & unsafe);
                                 job.size = (uint64_t(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
                                 job.modified = Time(data.ftLastWriteTime);
-                                read = read && job.size >= request.minimum_file_bytes && job.size <= job.maximum &&
+                                read = read && job.size >= request.minimum_file_bytes &&
                                     MatchContentFilename(job.path, job.size, job.modified, filename);
+                                oversize = read && job.size > job.maximum;
+                                read = read && !oversize;
                                 const bool literal_text = default_reader && !hint.empty() &&
                                     !IsExtractedDocumentExtension(std::filesystem::path(job.path).extension().wstring());
                                 const bool handle_preflight = literal_text && cache.native_version;
@@ -379,6 +383,11 @@ bool RunContentTaskSupplement(const ContentIndexConfig &config, const ContentSea
                                         if (text_result.skipped) read = false;
                                     } else {
                                         read = text_reader.Read(native, job.maximum, text_result, &read_error, job.encoding, interrupted);
+                                    }
+                                    // The file may grow between enumeration and opening the read handle.
+                                    if (!read && read_error == ERROR_FILE_TOO_LARGE) {
+                                        oversize = true;
+                                        read_error = ERROR_SUCCESS;
                                     }
                                     bytes = text_result.bytes_read;
                                     skipped_lines = text_result.skipped_lines;
@@ -432,6 +441,7 @@ bool RunContentTaskSupplement(const ContentIndexConfig &config, const ContentSea
                                     results.push_back(std::move(result));
                                 }
                                 ++scanned;
+                                if (oversize) ++skipped_oversize;
                                 read_bytes += bytes;
                             }
                             wake.notify_all();
@@ -683,7 +693,8 @@ bool RunContentTaskSupplement(const ContentIndexConfig &config, const ContentSea
                     results.pop_front();
                     have_result = true;
                 }
-                progress.scanned_files = scanned;
+                progress.scanned_files = scanned - skipped_oversize;
+                progress.skipped_oversize_files = skipped_oversize;
                 progress.scanned_bytes = read_bytes;
                 progress.total_files = enumeration_complete ? total : 0;
                 progress.current_root = current_root;
@@ -720,7 +731,8 @@ bool RunContentTaskSupplement(const ContentIndexConfig &config, const ContentSea
         std::lock_guard lock(mutex);
         progress.error = cancelled ? ERROR_CANCELLED : error;
         progress.total_files = enumeration_complete ? total : 0;
-        progress.scanned_files = scanned;
+        progress.scanned_files = scanned - skipped_oversize;
+        progress.skipped_oversize_files = skipped_oversize;
         progress.scanned_bytes = read_bytes;
     }
     progress.done = true;

@@ -456,6 +456,49 @@ int RunCopyAliasOnly() {
                   L"file symlink copy retains link payload and leaves referenced content unchanged");
         }
     }
+    const auto merge_source = root / L"merge-source";
+    const auto merge_parent = root / L"merge-target";
+    const auto merge_destination = merge_parent / merge_source.filename();
+    const auto link_target = root / L"owned-junction-target";
+    for (const auto& directory : {merge_source / L"ordinary", merge_source / L"junction",
+                                  merge_destination / L"ordinary", link_target}) {
+        std::filesystem::create_directories(directory, ec);
+        if (ec) { Check(false, L"isolated merge directories"); return finish(); }
+    }
+    const auto target_link = merge_destination / L"junction";
+    Check(MakeJunction(target_link.wstring(), link_target.wstring()), L"existing merge destination includes a real junction");
+    if (g_fail) return finish();
+    const auto target_link_before = reparse_bytes(target_link);
+    for (const auto& branch : {L"ordinary", L"junction"}) {
+        for (unsigned index = 0; index < 32; ++index) {
+            const auto path = merge_source / branch / (std::to_wstring(index) + L".bin");
+            if (!MakeFile(path.wstring(), payload, sizeof(payload))) {
+                Check(false, L"write merge topology fixture"); return finish();
+            }
+        }
+    }
+    const auto logs = root / L"merge-diagnostics";
+    Check(pulse::diagnostics::runtime::Initialize(logs.wstring(), "copy_merge_alias_test"),
+          L"initialize merge topology trace");
+    if (g_fail) return finish();
+    const auto merged = run(SimpleOp(ops::OpType::Copy, {merge_source.c_str()}, merge_parent.c_str()));
+    const bool metadata_refused = std::any_of(merged.failures.begin(), merged.failures.end(), [&](const auto& failure) {
+        return failure.destination == target_link.wstring() && failure.hr == HRESULT_FROM_WIN32(ERROR_DIRECTORY);
+    });
+    Check(merged.phase == ops::OpPhase::Failed && merged.failed_items == 1 && metadata_refused &&
+          !target_link_before.empty() && reparse_bytes(target_link) == target_link_before,
+          L"merge preserves the existing junction and the original partial metadata outcome");
+    bool merged_bytes_ok = true;
+    for (unsigned index = 0; index < 32; ++index) {
+        const auto name = std::to_wstring(index) + L".bin";
+        merged_bytes_ok = sha_matches(merge_source / L"ordinary" / name) &&
+            sha_matches(merge_source / L"junction" / name) &&
+            sha_matches(merge_destination / L"ordinary" / name) && sha_matches(link_target / name) && merged_bytes_ok;
+    }
+    Check(merged_bytes_ok, L"merge verifies both scratch branches and leaves sources unchanged");
+    Check(pulse::diagnostics::runtime::Flush(2000), L"flush isolated merge topology trace");
+    wprintf(L"[INFO] merge topology diagnostics: %ls\n", logs.c_str());
+    pulse::diagnostics::runtime::Shutdown();
     return finish();
 }
 

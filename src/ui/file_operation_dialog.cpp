@@ -264,6 +264,7 @@ bool StripShowsPaused(const ops::OpStatus& status) {
 
 bool SupportsItemSkip(const ops::OpStatus& status) {
     return status.active && status.authorization == ops::AuthorizationState::None &&
+        !TransferIsFinishingCopy(status) &&
         (status.type == ops::OpType::Copy || status.type == ops::OpType::Move ||
          status.type == ops::OpType::RealDelete || status.type == ops::OpType::RecycleDelete);
 }
@@ -303,6 +304,10 @@ TransferLabels MakeTransferLabels(const ops::OpStatus& status, bool detailed,
                (status.phase == ops::OpPhase::Completed || status.phase == ops::OpPhase::Failed)) {
         labels.show_open = true;
         labels.open = l10n::Get(l10n::StringId::OpOpenDestination);
+    }
+    if (partial.can_retry_copy_remainder) {
+        labels.show_retry = true;
+        labels.retry = labels.retry_reserve = l10n::Get(l10n::StringId::OpRetryCopyRemainder);
     }
     if (partial.native_handoff) {
         labels.show_open = true;
@@ -3049,7 +3054,7 @@ void FileOperationWindow::CreateCardFormats() {
 
 namespace {
 bool IsPartialFailure(const ops::OpStatus& status) {
-    return !status.active && status.phase == ops::OpPhase::Failed &&
+    return !status.active && status.phase == ops::OpPhase::Failed && !TransferStoppedWithError(status) &&
            (status.type == ops::OpType::Copy || status.type == ops::OpType::Move ||
             status.type == ops::OpType::RecycleDelete || status.type == ops::OpType::RealDelete) &&
            status.failed_items > 0 && !status.failures.empty();
@@ -3073,6 +3078,9 @@ TransferFailureView FileOperationWindow::FailureView() const {
          (status_.active && status_.authorization == ops::AuthorizationState::ActionRequired &&
           !status_.authorization_retrying && status_.phase != ops::OpPhase::Cancelling));
     view.can_open = !status_.destination_dir.empty() && callbacks_.open_folder != nullptr;
+    view.can_retry_copy_remainder = status_.type == ops::OpType::Copy && TransferStoppedWithError(status_) &&
+        callbacks_.can_retry_copy_remainder && callbacks_.retry_copy_remainder &&
+        callbacks_.can_retry_copy_remainder(status_.task_id);
     if (!board_) return view;
     view.on = true;
     if (callbacks_.retry_failed)
@@ -3111,7 +3119,7 @@ ops::OpStatus FileOperationWindow::BoardStatus() const {
     // A delete's title counts what is gone, the retried items included.
     if (status.type == ops::OpType::RecycleDelete || status.type == ops::OpType::RealDelete)
         status.completed_items += retried;
-    if (failed == 0) {
+    if (failed == 0 && !TransferStoppedWithError(status)) {
         status.phase = ops::OpPhase::Completed;
         status.last_error.clear();
     }
@@ -3946,6 +3954,7 @@ void FileOperationWindow::Render() {
         (status_.phase == ops::OpPhase::Scanning || !status_.enumeration_complete);
     const bool completed = status_.phase == ops::OpPhase::Completed && !failed;
     const bool cancelling = status_.phase == ops::OpPhase::Cancelling;
+    const bool finishing_copy = TransferIsFinishingCopy(status_);
     // Partial failure: the rest went through, the failed items are listed.
     const bool partial = failed && board_.has_value();
     const bool moving = status_.type == ops::OpType::Move;
@@ -4200,7 +4209,7 @@ void FileOperationWindow::Render() {
                 + pulse::format::ByteSize(left_bytes) + L")";
         else remain_text = pulse::format::GroupedInt(remain_items) + l10n::Get(l10n::StringId::OpCountSuffix);
     }
-    const std::wstring remain_line = child_work
+    const std::wstring remain_line = finishing_copy ? std::wstring() : child_work
         ? l10n::Get(l10n::StringId::OpProcessedItems) + L" " + pulse::format::GroupedInt(status_.eta_detail.processed_items) +
             l10n::Get(l10n::StringId::OpCountSuffix)
         : remain_text.empty() || (failed && remain_items == 0) ? std::wstring()
@@ -4388,6 +4397,7 @@ void FileOperationWindow::Render() {
             else if (pausing) state = l10n::Get(l10n::StringId::OpPausing);
             else if (paused) state = l10n::Get(l10n::StringId::OpPaused);
             else if (waiting) state = l10n::Get(l10n::StringId::OpWaiting);
+            else if (finishing_copy) state = time_text;
             else if (status_.external && status_.external_linked != 0)
                 painter_.DrawText(l10n::Get(l10n::StringId::OpTaskWritingPrefix) + pulse::format::GroupedInt(item_count) +
                                   items_suffix, right_box, speed_format_.get(), theme.text, fluent::HorizontalAlignment::Right);
@@ -4467,9 +4477,15 @@ void FileOperationWindow::Render() {
                                                                   : l10n::ServiceErrorText(status_.last_error);
             DrawEllipsizedText(compositor_, chip_format_.get(), Rect(s, kPadX, rows_top + 2, content_w, row_h),
                                error, theme.text);
-            if (!remain_line.empty())
+            std::wstring failure_detail = remain_line;
+            if (status_.type == ops::OpType::Copy && TransferStoppedWithError(status_) && status_.total_items > 0) {
+                failure_detail = l10n::Get(l10n::StringId::OpCopiedPrefix) +
+                    pulse::format::GroupedInt(status_.completed_items) + items_suffix;
+                if (status_.total_bytes > 0) failure_detail += dot + pulse::format::ByteSize(status_.transferred_bytes);
+            }
+            if (!failure_detail.empty())
                 DrawEllipsizedText(compositor_, label_format_.get(),
-                                   Rect(s, kPadX, rows_top + 2 + row_h, content_w, row_h), remain_line,
+                                   Rect(s, kPadX, rows_top + 2 + row_h, content_w, row_h), failure_detail,
                                    theme.text_secondary);
         } else if (completed) {
             const std::wstring result = !status_.destination_label.empty()
@@ -4483,7 +4499,10 @@ void FileOperationWindow::Render() {
                                line, theme.text_secondary);
         } else {
             std::wstring item_line;
-            if (TransferShowsEmptyingSubtitle(status_) && status_.current_item.empty())
+            if (finishing_copy)
+                item_line = status_.destination_label.empty() ? std::wstring() :
+                    l10n::Get(l10n::StringId::OpDestination) + L": " + status_.destination_label;
+            else if (TransferShowsEmptyingSubtitle(status_) && status_.current_item.empty())
                 item_line = l10n::Get(l10n::StringId::OpEmptyingSub);
             else if (!status_.external || !status_.current_item.empty() || !status_.source_label.empty())
                 item_line = l10n::Get(l10n::StringId::OpItemPrefix) +
@@ -5102,6 +5121,8 @@ LRESULT FileOperationWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM l
                     if (callbacks_.pause_task) callbacks_.pause_task(status_.task_id);
                     else if (callbacks_.pause) callbacks_.pause();
                 }
+            } else if (hit == 6 && FailureView().can_retry_copy_remainder) {
+                callbacks_.retry_copy_remainder(status_.task_id);
             } else if ((hit == 6 || hit == 7) && status_.active &&
                        status_.authorization == ops::AuthorizationState::ActionRequired &&
                        status_.phase != ops::OpPhase::Cancelling) {

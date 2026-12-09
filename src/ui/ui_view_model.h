@@ -1724,6 +1724,7 @@ struct WindowViewModel {
     bool settings_sidebar_new_tab = false;
     bool settings_dim_inactive_panes = true;
     int settings_context_icon_style = 0; // Settings > 右键菜单: 0 original, 1 wide, 2 narrow
+    int settings_open_with_mru = -1; // Settings > 右键菜单: -1 all, 0 off, 1-8 maximum
     bool settings_confirm_delete = false;
     std::wstring settings_home_folder; // default location; empty = This PC
     int settings_text_render = 0; // 0 auto, 1 sharp, 2 smooth

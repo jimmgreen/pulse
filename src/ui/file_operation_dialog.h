@@ -33,6 +33,8 @@ struct FileOperationCallbacks {
     // Partial failure: re-queue failed items (OpsManager::RetryFailedItems)
     // and open the destination folder.
     std::function<std::vector<ops::OpsManager::RetrySpawn>(uint64_t, const std::vector<size_t>&)> retry_failed;
+    std::function<bool(uint64_t)> can_retry_copy_remainder;
+    std::function<void(uint64_t)> retry_copy_remainder;
     std::function<void(const std::wstring&)> open_folder;
     std::function<void(const std::wstring&)> open_native_folder;
     std::function<void(uint64_t)> locate_results;
@@ -59,6 +61,7 @@ struct TransferFailureView {
     bool native_handoff = false;
     bool on = false;
     bool can_retry = false;   // a listed item can be retried
+    bool can_retry_copy_remainder = false;
     bool can_open = false;    // the destination folder is known
 };
 

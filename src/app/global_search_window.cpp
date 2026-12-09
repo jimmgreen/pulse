@@ -15,6 +15,7 @@
 #include "global_search_arrange.h"
 #include "entry_group.h"
 #include "live_folder_scope.h"
+#include "mapped_search_scope.h"
 #include "app_catalog.h"
 #include "folder_alias.h"
 #include "../fs/fs_enum.h"
@@ -44,6 +45,7 @@
 #include "../index/content_search_client.h"
 #include "content_scope_mode.h"
 #include "content_pack_ui.h"
+#include "content_size_notice.h"
 #include "../index/network_agent_client.h"
 #include "../index/search_kinds.h"
 #include <d2d1.h>
@@ -337,6 +339,7 @@ struct GlobalSearchWindow::Impl {
     std::vector<Row> app_rows;   // Start menu programs matching the query (应用)
     size_t app_count = 0;
     wchar_t swallow_char = 0;
+    uint64_t content_skipped_oversize = 0;
     bool stale = false, stale_content_mode = false;
     bool showing_recent = false, keyboard_nav = false, preview_open = false, animations = true;
     std::vector<float> row_top;
@@ -733,7 +736,7 @@ struct GlobalSearchWindow::Impl {
             Arrange();
             selected = 0;
         }
-        total = 0; error.clear(); truncated = false;
+        total = 0; error.clear(); truncated = false; content_skipped_oversize = 0;
         local_result = {}; network_result = {}; recycle_result = {}; providers = {};
         if (CountsKey() != counts_key) for (auto& item : scopes) item.counted = false;
         showing_recent = !HasSearchQuery();
@@ -862,8 +865,11 @@ struct GlobalSearchWindow::Impl {
             std::vector<index::VolumeInfo> volumes;
             std::vector<std::wstring> excluded;
             const bool scope_known = filenames.GetScope(volumes, excluded);
+            const auto roots = network.Roots();
+            auto network_request = request;
+            network_request.path_prefix = app::NetworkProviderScope(folder, roots);
             const auto live_kind = app::ClassifyLiveFolderSearch(
-                filenames.Ready(), scope_known, volumes, excluded, network.Roots(), folder, false);
+                filenames.Ready(), scope_known, volumes, excluded, roots, network_request.path_prefix, false);
             if (live_kind != app::LiveFolderSearchKind::None) {
                 providers.Accept(false, 0);
                 providers.ExpectNetwork(true);
@@ -886,9 +892,9 @@ struct GlobalSearchWindow::Impl {
                 }).detach();
             } else {
                 filenames.SearchAsync(request, generation);
-                const bool network_scope = folder.empty() || IsNetworkPath(folder);
-                providers.ExpectNetwork(network_scope && !network.Roots().empty());
-                if (network_scope) network.SearchAsync(request, generation);
+                const bool network_scope = folder.empty() || IsNetworkPath(network_request.path_prefix);
+                providers.ExpectNetwork(network_scope && !roots.empty());
+                if (network_scope) network.SearchAsync(network_request, generation);
                 SetTimer(hwnd, kConnectTimeout, 10000, nullptr);
             }
         }
@@ -2100,6 +2106,11 @@ struct GlobalSearchWindow::Impl {
     }
     std::wstring FooterStatus() const {
         if (!error.empty()) return rows.empty() ? L"" : error;
+        if (content_mode && !busy && content_skipped_oversize) {
+            if (rows.empty()) return Text(StringId::ContentSizeLimitTitle);
+            return std::to_wstring(total) + Text(StringId::GlobalSearchResults) + L" · " +
+                app::ContentSizeLimitNotice(content_skipped_oversize);
+        }
         return busy ? Text(StringId::GlobalSearchLoading)
                     : std::to_wstring(total) + Text(StringId::GlobalSearchResults);
     }
@@ -2496,6 +2507,11 @@ struct GlobalSearchWindow::Impl {
         }
         if (!error.empty()) {
             LabelC(error, {left + 16, y, right - 16, y + 40}, 14, p.muted, false, L"Segoe UI", false, DWRITE_TEXT_ALIGNMENT_CENTER);
+            return;
+        }
+        if (content_mode && content_skipped_oversize) {
+            LabelC(app::ContentSizeLimitNotice(content_skipped_oversize), {left + 16, y, right - 16, y + 40}, 14,
+                p.muted, false, L"Segoe UI", false, DWRITE_TEXT_ALIGNMENT_CENTER);
             return;
         }
         if (!HasSearchQuery() && browse_folder.empty()) {
@@ -3152,7 +3168,7 @@ struct GlobalSearchWindow::Impl {
         float x = 20;
         const bool waiting = busy || (providers.network_expected && !providers.network_ready && !content_mode && HasSearchQuery());
         if (HasSearchQuery() || !browse_folder.empty()) {
-            FillC({x, mid - 3, x + 6, mid + 3}, waiting ? D2D1::ColorF(0xe6b44c) : D2D1::ColorF(0x46c27a), 3);
+            FillC({x, mid - 3, x + 6, mid + 3}, (waiting || (content_mode && content_skipped_oversize)) ? D2D1::ColorF(0xe6b44c) : D2D1::ColorF(0x46c27a), 3);
             x += 14;
         }
         std::wstring status = !HasSearchQuery() && browse_folder.empty() ? std::wstring{} : FooterStatus();
@@ -3843,6 +3859,8 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
                 for (size_t i = 0; i < rows.size(); ++i) if (!selected_path.empty() && rows[i].path == selected_path) { selected = static_cast<int>(i); break; }
                 total = merged_rows.size(); truncated = update.progress.truncated;
                 busy = !update.progress.done;
+                if (!update.progress.delta && update.progress.done)
+                    content_skipped_oversize = update.progress.error == ERROR_CANCELLED ? 0 : update.progress.skipped_oversize_files;
                 std::wstring pack_title, pack_message;
                 if (ContentPackBanner(update.progress.error, pack_title, pack_message)) error = std::move(pack_title);
                 else if (update.progress.error && update.progress.error != ERROR_CANCELLED) error = Text(StringId::GlobalSearchFailed);

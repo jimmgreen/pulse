@@ -447,6 +447,7 @@ shell::FileDialogBridgeServices Services(Configuration* state, const char* entry
             shell::RemoteProviderTimings timings{};
             const HRESULT loaded = shell::LoadFileDialogRemoteProvider(host_path, provider, true, &timings);
             Log(*state, state->user_auto ? "user-auto-remote-provider" : "thin-companion-remote-provider", static_cast<unsigned>(loaded), 0, entry);
+#if defined(PULSE_DIALOG_HISTORY_GLOBAL)
             pulse::diagnostics::runtime::Event("remote_provider", {
                 {"hr", static_cast<unsigned>(loaded)},
                 {"features", provider ? provider->api.implemented_features : 0},
@@ -455,6 +456,7 @@ shell::FileDialogBridgeServices Services(Configuration* state, const char* entry
                 {"accept_ms", timings.accept_ms},
                 {"hello_ms", timings.hello_ms},
                 {"total_ms", timings.total_ms}});
+#endif
             if (FAILED(loaded)) return std::shared_ptr<const shell::FileDialogInprocessProvider>{};
             auto retained = state->bundle ? shell::RetainCompanionProvider(std::move(provider), state->bundle) : std::move(provider);
             cached.host_path = host_path;
@@ -715,14 +717,17 @@ PIDLIST_ABSOLUTE RouteBrowse(Input* input, Original original, const char* entry)
                         services.prefer_bridge = false;
                         services.legacy_browse_policy = PULSE_PICKER_UI_V2_FOLDER_LEGACY_BROWSE |
                             (policy.hide_new_folder ? PULSE_PICKER_UI_V2_FOLDER_HIDE_NEW_FOLDER : 0u);
-                        // Modern native fallback loses the old BROWSEINFO/BFFM contract.
-                        // Return to RouteBrowse so the actual legacy API keeps it.
+                        if (policy.callback) services.legacy_browse_callback = [policy](HWND hwnd, UINT event, LPARAM value) {
+                            policy.callback(hwnd, event, value, policy.callback_data);
+                        };
+                    }
+                    if (policy.use_original && (policy.restricted || policy.hide_new_folder ||
+                        policy.callback || policy.cross_thread_owner)) {
+                        // Return to the legacy API if no Pulse UI was shown, instead
+                        // of letting the modern native dialog take over this contract.
                         services.show_native = [fallback = policy.use_original](IFileDialog*, HWND) {
                             *fallback = true;
                             return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
-                        };
-                        if (policy.callback) services.legacy_browse_callback = [policy](HWND hwnd, UINT event, LPARAM value) {
-                            policy.callback(hwnd, event, value, policy.callback_data);
                         };
                     }
                     if (policy.use_original) {

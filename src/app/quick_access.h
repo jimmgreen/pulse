@@ -44,6 +44,6 @@ std::vector<ui::FluentMenuItem> BuildWorkspaceMenuItems(AppState& s, int index);
 std::vector<ui::FluentMenuItem> BuildWorkspacePaneMenuItems(const AppState& s, int workspace, int pane);
 void ShowWorkspacePaneMenu(AppState& s, int workspace, int pane, POINT point);
 void ShowWorkspaceMenu(AppState& s, int index, POINT point);
-// Right-click on a pinned network location row: open, unpin (#236).
-void ShowNetworkPlaceMenu(AppState& s, const std::wstring& unc, POINT point);
+// Handle a right-click on a Pulse pin or a Windows-imported network location.
+bool ShowNetworkPlaceMenu(AppState& s, const std::wstring& path, POINT point);
 }

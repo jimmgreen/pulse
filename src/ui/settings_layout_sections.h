@@ -361,7 +361,7 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         section(I::SettingsSecVisibleItems);
         l.hidden_files_row=row(64);
         l.protected_files_row=row(64);
-        l.folder_sort_card=row(seg_h); fitted_segments(l.folder_sort_card,l.folder_sort_row,{I::FolderSortTop,I::FolderSortFollow,I::FolderSortMixed});
+        l.folder_sort_card=row(seg_h); fitted_segments(l.folder_sort_card,l.folder_sort_row,{I::SortWheelFolderTop,I::SortWheelFolderFollow,I::SortWheelFolderMixed});
 
         section(I::SettingsSecListLook);
         l.density_card=row(seg_h); fitted_segments(l.density_card,l.density_row,{I::SettingsDensityCompact,I::SettingsDensityStandard,I::SettingsDensityRoomy});

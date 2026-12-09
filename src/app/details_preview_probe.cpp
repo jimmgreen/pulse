@@ -14,6 +14,8 @@
 #include <psapi.h>
 #include "../common/windows_compat.h"
 
+bool SaveOwnWindowCompositionProbe(HWND hwnd, const std::filesystem::path& path);
+
 namespace pulse::ui {
 struct DetailsPreviewProbe {
 #include "details_preview_animation_probe.inc"
@@ -24,6 +26,445 @@ struct DetailsPreviewProbe {
                 static_cast<int>(preview.native_kind_), preview.markdown_.HasData(),
                 static_cast<unsigned long long>(preview.generation_), preview.item_.path.c_str());
         fflush(log);
+    }
+    static bool ShowFixture(QuickPreviewWindow& p, const std::filesystem::path& folder,
+                            const wchar_t* name, bool safe_mode = true, bool activate = false) {
+        const auto path = folder / name;
+        QuickPreviewItem item;
+        item.path = path.wstring();
+        item.name = name;
+        WIN32_FILE_ATTRIBUTE_DATA data{};
+        if (!GetFileAttributesExW(item.path.c_str(), GetFileExInfoStandard, &data)) return false;
+        item.attrs = data.dwFileAttributes;
+        item.size = (uint64_t{data.nFileSizeHigh} << 32) | data.nFileSizeLow;
+        item.modified = (uint64_t{data.ftLastWriteTime.dwHighDateTime} << 32) |
+                        data.ftLastWriteTime.dwLowDateTime;
+        p.Show(item, false, WindowEffect::None, safe_mode, nullptr, activate);
+        return true;
+    }
+    template<class Pump, class Check>
+    static void PdfFind(QuickPreviewWindow& p, const Pump& pump, const Check& check,
+                        const std::filesystem::path& folder, const wchar_t* name,
+                        uint32_t page_count, bool has_text, bool partial, size_t matches) {
+        const auto path = folder / name;
+        if (!ShowFixture(p, folder, name)) {
+            check(false, "PDF fixture exists");
+            return;
+        }
+        const auto start = GetTickCount64();
+        while (!p.pdf_text_loaded_ && !p.pdf_text_failed_ && GetTickCount64() - start < 8000) pump(15);
+        p.SetSearchQuery(L"PreviewNeedle");
+        BYTE previous_keys[256]{}, keys[256]{};
+        const bool keyboard_state = GetKeyboardState(previous_keys) != FALSE;
+        if (keyboard_state) memcpy(keys, previous_keys, sizeof(keys));
+        keys[VK_CONTROL] |= 0x80;
+        const bool ctrl_f = keyboard_state && SetKeyboardState(keys);
+        if (ctrl_f) {
+            SendMessageW(p.hwnd(), WM_KEYDOWN, 'F', 0);
+            SetKeyboardState(previous_keys);
+        }
+        const auto rendered = GetTickCount64();
+        while (!p.displayed_page_w_ && GetTickCount64() - rendered < 3000) pump(15);
+        while (matches && (p.pdf_geometry_page_ != 0 || p.pdf_geometry_.empty()) &&
+               GetTickCount64() - rendered < 3000) pump(15);
+        pump(100);
+        const bool first_glyph = !matches || (!p.pdf_geometry_.empty() && p.pdf_geometry_.front().offset == 0 &&
+             std::abs(p.pdf_geometry_.front().rect.left - 60.0f / 360.0f) < 0.025f &&
+             p.pdf_geometry_.front().rect.top > 0.45f && p.pdf_geometry_.front().rect.bottom < 0.62f);
+        const auto layout = p.ComputePagesLayout();
+        const bool whole_page = page_count > 1 || layout.page_w * p.PageAspect(0) + layout.margin * 2.0f <=
+            layout.view.bottom - layout.view.top + 1.0f;
+        check(ctrl_f && first_glyph && whole_page && p.displayed_page_w_ && p.find_open_ && !p.embedded_ && p.native_kind_ == QuickPreviewWindow::NativeKind::Pages &&
+              p.pages_count_ == page_count && p.pdf_text_loaded_ && !p.pdf_text_failed_ &&
+              p.pdf_has_text_ == has_text && p.pdf_text_partial_ == partial &&
+              p.pdf_find_matches_.size() == matches, "Quick Look PDF find state matches real host payload");
+        if (p.compositor_.Dc())
+            check(Capture(p, (path.wstring() + L".ui.png")), "capture rendered PDF find bar");
+        if (matches == 2) {
+            p.FindNext(1);
+            pump(200);
+            const auto second_offset = p.pdf_find_matches_.size() > 1 ? p.pdf_find_matches_[1].offset : UINT32_MAX;
+            const auto second = std::find_if(p.pdf_geometry_.begin(), p.pdf_geometry_.end(),
+                [=](const auto& box) { return box.offset == second_offset; });
+            check(p.pdf_find_index_ == 1 && second != p.pdf_geometry_.end() &&
+                  std::abs(second->rect.left - 230.0f / 360.0f) < 0.025f &&
+                  Capture(p, (path.wstring() + L".second.ui.png")),
+                  "next match on the same page uses its own glyph position");
+        }
+        if (page_count == 201) {
+            check(p.pdf_find_scan_end_ == 200 && !p.pdf_find_scan_active_, "page 201 is not searched before user asks");
+            const auto field = p.FindFieldRect();
+            SendMessageW(p.hwnd_, WM_LBUTTONDOWN, MK_LBUTTON,
+                MAKELPARAM(static_cast<int>(field.right - 24 * p.scale_), static_cast<int>((field.top + field.bottom) / 2)));
+            const auto started = GetTickCount64();
+            while ((p.pdf_find_scan_active_ || p.pdf_geometry_page_ != 200) &&
+                   GetTickCount64() - started < 7000) pump(15);
+            check(p.pdf_find_matches_.size() == 2 && p.pdf_find_matches_.front().page == 200 &&
+                  p.pdf_find_scan_end_ == 201 && !p.pdf_text_partial_ &&
+                  p.pdf_geometry_page_ == 200 && !p.pdf_geometry_.empty() &&
+                  Capture(p, (path.wstring() + L".continued.ui.png")),
+                  "clicking continuation finds page 201 and highlights the exact text");
+            SetWindowTextW(p.find_edit_, L"no-match-after-all-pages");
+            p.SyncFindFromEdit();
+            SendMessageW(p.find_edit_, WM_KEYDOWN, VK_RETURN, 0);
+            const auto no_match_start = GetTickCount64();
+            while (p.pdf_find_scan_active_ && GetTickCount64() - no_match_start < 7000) pump(15);
+            check(p.pdf_find_scan_end_ == 201 && !p.pdf_text_partial_ &&
+                  p.pdf_find_any_text_ && p.pdf_find_matches_.empty(),
+                  "searching all readable pages with zero results is not classified as a scan-only PDF");
+        }
+        p.Close();
+        pump(250);
+    }
+    template<class Pump, class Check>
+    static void PdfContinuation(QuickPreviewWindow& p, const Pump& pump, const Check& check,
+                                const std::filesystem::path& folder, FILE* log) {
+        const auto wait = [&](const auto& ready, DWORD timeout) {
+            const auto start = GetTickCount64();
+            while (!ready() && GetTickCount64() - start < timeout) pump(10);
+            return ready();
+        };
+        const auto search = [&](const wchar_t* value) {
+            if (!p.find_open_) p.OpenFind();
+            SetWindowTextW(p.find_edit_, value);
+            p.SyncFindFromEdit();
+        };
+        const auto key = [&](WPARAM value) { SendMessageW(p.find_edit_, WM_KEYDOWN, value, 0); };
+        const auto loaded = [&] { return p.pdf_text_loaded_; };
+        if (!ShowFixture(p, folder, L"thousand.pdf") || !wait(loaded, 8000)) {
+            check(false, "1000-page synthetic fixture loads");
+            return;
+        }
+        // Isolate local Ctrl+F from a file-search query inherited by the reusable preview window.
+        p.SetSearchQuery(L"");
+        search(L"PreviewNeedle");
+        key(VK_RETURN);
+        check(p.pdf_find_matches_.size() == 2 && p.pdf_find_index_ == 1 &&
+              p.pdf_find_scan_end_ == 200 && !p.pdf_find_scan_active_,
+              "Enter walks existing matches before scanning the remaining pages");
+        key(VK_RETURN);
+        p.Render(); // Submit a real batch before cancellation.
+        const bool entered = p.pdf_find_scan_active_ && p.pdf_find_scan_end_ < 1000;
+        key(VK_ESCAPE);
+        pump(250);
+        fprintf(log, "[STATE] after Escape: had_batch=%d open=%d active=%d cursor=%u matches=%zu inherited_query=%zu\n",
+            entered, p.find_open_, p.pdf_find_scan_active_, p.pdf_find_scan_end_,
+            p.pdf_find_matches_.size(), p.search_query_.size());
+        check(entered && !p.find_open_ && !p.pdf_find_scan_active_ && p.find_query_.empty() &&
+              p.pdf_find_scan_end_ == 200 && p.pdf_find_matches_.empty(),
+              "Escape closes find and stops advancing a requested PDF scan");
+        search(L"word absent from this PDF");
+        key(VK_RETURN);
+        p.Render();
+        const bool queued = p.pdf_find_scan_active_;
+        search(L"PreviewNeedle");
+        pump(250);
+        check(queued && !p.pdf_find_scan_active_ && p.pdf_find_scan_end_ == 200 &&
+              p.pdf_find_matches_.size() == 2 && p.pdf_find_matches_.back().page == 0,
+              "changing the query does not navigate to results of the old scan");
+
+        const auto memory = []() -> uint64_t {
+            PROCESS_MEMORY_COUNTERS_EX counter{};
+            counter.cb = sizeof(counter);
+            return GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counter),
+                sizeof(counter)) ? counter.PrivateUsage : 0;
+        };
+        const auto cpu = []() -> uint64_t {
+            FILETIME created{}, exited{}, kernel{}, user{};
+            if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return 0;
+            return ((uint64_t{kernel.dwHighDateTime} << 32) | kernel.dwLowDateTime) +
+                   ((uint64_t{user.dwHighDateTime} << 32) | user.dwLowDateTime);
+        };
+        const auto base = memory();
+        uint64_t peak = base;
+        const auto cpu_start = cpu();
+        const auto start = GetTickCount64();
+        key(VK_RETURN);
+        key(VK_RETURN);
+        const bool completed = wait([&] {
+            peak = (std::max)(peak, memory());
+            return !p.pdf_find_scan_active_ && p.pdf_geometry_page_ == 999 && p.displayed_page_ == 999;
+        }, 18000);
+        fprintf(log, "[MEASURE] 1000-page fixture | elapsed_ms=%llu | ui_process_cpu_ms=%.2f | ui_process_private_base=%llu | ui_process_private_sampled_peak=%llu | retained_text_pages=%zu\n",
+            GetTickCount64() - start, (cpu() - cpu_start) / 10000.0, base, peak, p.pdf_page_text_.size());
+        fflush(log);
+        check(completed && p.pdf_find_scan_end_ == 1000 && !p.pdf_text_partial_ &&
+              p.pdf_find_matches_.size() == 4 && p.pdf_find_index_ == 2 &&
+              p.pdf_find_matches_[2].page == 999 && !p.pdf_geometry_.empty(),
+              "1000-page document reaches its last match without wrapping early");
+        check(base > 0 && peak - base < 128ull * 1024 * 1024 && p.pdf_page_text_.size() <= 200,
+              "continuation does not accumulate all page text or exceed the UI memory guard");
+        search(L"still absent from every page");
+        key(VK_RETURN);
+        p.Render();
+        const auto generation = p.generation_;
+        const bool pending = p.pdf_find_scan_active_;
+        const bool switched = ShowFixture(p, folder, L"one-image.pdf") && wait(loaded, 8000);
+        pump(250);
+        check(pending && switched && p.generation_ != generation && p.pdf_find_scan_end_ == 1 &&
+              p.pdf_find_matches_.empty() && !p.pdf_find_scan_active_ && !p.pdf_find_any_text_,
+              "switching PDFs discards in-flight search and cannot reveal stale results");
+        p.Close();
+        pump(250);
+    }
+    template<class Pump, class Check>
+    static void OfficeReading(QuickPreviewWindow& p, const Pump& pump, const Check& check,
+                              const std::filesystem::path& folder, FILE* log) {
+        if (!ShowFixture(p, folder, L"word-fixture.docx", false, true)) {
+            check(false, "Office fidelity DOCX fixture exists");
+            return;
+        }
+        const auto wait = [&](const auto& ready, DWORD timeout) {
+            const auto start = GetTickCount64();
+            while (!ready() && GetTickCount64() - start < timeout) pump(15);
+            return ready();
+        };
+        const auto reading = [&] {
+            return p.native_kind_ == QuickPreviewWindow::NativeKind::Markdown && p.markdown_.HasData();
+        };
+        const bool rendered = wait(reading, 8000);
+        const auto& text = p.markdown_.PlainText();
+        const wchar_t* labels[2]{};
+        p.ToggleLabels(labels);
+        const std::wstring_view first(labels[0]), second(labels[1]);
+        const bool labels_ok = (first == L"阅读版" && second == L"系统版式") ||
+            (first == L"閱讀版" && second == L"系統版面") ||
+            (first == L"Reading view" && second == L"System layout");
+        check(rendered && !p.options_.prefer_system && labels_ok &&
+              text.find(L"FootnoteUniquePulseContent") != std::wstring::npos &&
+              text.find(L"BeforeManualBreak") < text.find(L"PageTwoAnchor") &&
+              Capture(p, (folder / L"word-reading.png").wstring()),
+              "Office reading view renders body order and recovered footnote with explicit mode labels");
+        const auto click_mode = [&](int index) {
+            const auto rect = p.MarkdownToggleRect(index);
+            const auto point = MAKELPARAM(static_cast<int>((rect.left + rect.right) / 2),
+                                          static_cast<int>((rect.top + rect.bottom) / 2));
+            SendMessageW(p.hwnd_, WM_LBUTTONDOWN, MK_LBUTTON, point);
+        };
+        const bool clickable = p.header_.tools_visible;
+        if (clickable) click_mode(1);
+        const bool requested = p.options_.prefer_system;
+        const bool can_host = PreviewHandlerHost::CanHost(p.item_.path);
+        if (requested && can_host)
+            wait([&] { return p.handler_.Presented() || p.handler_.state() == PreviewHandlerHost::State::Failed; }, 12000);
+        pump(140);
+        const bool system_shown = p.handler_.Presented();
+        const bool fallback_shown = !system_shown &&
+            (!can_host || p.handler_.state() == PreviewHandlerHost::State::Failed) &&
+            reading() && p.preview_notice_height_ > 0;
+        fprintf(log, "[STATE] system-layout requested=%d registered=%d presented=%d fallback=%d handler=%d\n",
+            requested, can_host, system_shown, fallback_shown, static_cast<int>(p.handler_.state()));
+        fflush(log);
+        check(clickable && requested && (system_shown || fallback_shown),
+              "system-layout control presents a handler or retains a readable, labelled fallback");
+        if (p.header_.tools_visible) click_mode(0);
+        check(wait(reading, 5000) && !p.options_.prefer_system &&
+              p.markdown_.PlainText().find(L"FootnoteUniquePulseContent") != std::wstring::npos,
+              "returning to reading view restores the recovered footnote");
+        p.Close();
+        pump(250);
+    }
+    // The independent Excel overlay is not in the Pulse D2D snapshot.
+    // Compare PrintWindow with the composed HWND: the former can omit GPU layers.
+    static bool CaptureProvider(HWND preview, const std::filesystem::path& path, FILE* log,
+                                bool composition = false) {
+        struct Target { HWND overlay = nullptr; } target;
+        if (!IsWindowVisible(preview)) return false;
+        EnumWindows([](HWND window, LPARAM context) -> BOOL {
+            DWORD pid = 0;
+            wchar_t name[64]{};
+            GetWindowThreadProcessId(window, &pid);
+            if (pid != GetCurrentProcessId() || !IsWindowVisible(window) ||
+                !GetClassNameW(window, name, ARRAYSIZE(name)) ||
+                wcscmp(name, L"PulsePreviewHandlerHost") != 0) return TRUE;
+            reinterpret_cast<Target*>(context)->overlay = window;
+            return FALSE;
+        }, reinterpret_cast<LPARAM>(&target));
+        RECT bounds{};
+        if (!target.overlay || !GetWindowRect(target.overlay, &bounds)) return false;
+        if (composition) {
+            auto composed_png = path;
+            composed_png.replace_extension(L".png");
+            if (SaveOwnWindowCompositionProbe(target.overlay, composed_png)) return true;
+        }
+        HDC screen = nullptr;
+        if (composition) {
+            // Where WGC is unavailable, sample only the verified, unobscured
+            // test surface. Never save a frame that might contain another app.
+            const RECT desktop{GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN) + GetSystemMetrics(SM_CYVIRTUALSCREEN)};
+            // Raise this disposable overlay only; don't move, hide, or capture
+            // any existing application. Suppress capture if occlusion remains.
+            SetWindowPos(target.overlay, HWND_TOPMOST, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+            Sleep(80);
+            InflateRect(&bounds, -6, -6);
+            if (bounds.left < desktop.left || bounds.top < desktop.top ||
+                bounds.right > desktop.right || bounds.bottom > desktop.bottom || IsRectEmpty(&bounds)) {
+                fprintf(log, "[STATE] composed capture unavailable: bounds=%ld,%ld,%ld,%ld\n",
+                    bounds.left, bounds.top, bounds.right, bounds.bottom);
+                return false;
+            }
+            for (HWND above = GetWindow(target.overlay, GW_HWNDPREV); above; above = GetWindow(above, GW_HWNDPREV)) {
+                if (!IsWindowVisible(above)) continue;
+                DWORD cloaked = 0;
+                if (SUCCEEDED(DwmGetWindowAttribute(above, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) continue;
+                RECT area{}, overlap{};
+                if (GetWindowRect(above, &area) && IntersectRect(&overlap, &bounds, &area)) {
+                    DWORD overlapping_pid = 0;
+                    GetWindowThreadProcessId(above, &overlapping_pid);
+                    fprintf(log, "[STATE] composed capture unavailable: overlapping window is %s (intersection %ld x %ld)\n",
+                        overlapping_pid == GetCurrentProcessId() ? "in the test process" : "external",
+                        overlap.right - overlap.left, overlap.bottom - overlap.top);
+                    return false;
+                }
+            }
+            const POINT center{(bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2};
+            if (GetAncestor(WindowFromPoint(center), GA_ROOT) != target.overlay) {
+                fprintf(log, "[STATE] composed capture unavailable: overlay is not visible at center\n");
+                return false;
+            }
+            DwmFlush();
+            screen = GetDC(nullptr);
+            if (!screen) return false;
+        }
+        const LONG w = bounds.right - bounds.left, h = bounds.bottom - bounds.top;
+        HDC memory = w > 0 && h > 0 && w <= 8192 && h <= 8192 ? CreateCompatibleDC(screen) : nullptr;
+        if (!memory) {
+            if (screen) ReleaseDC(nullptr, screen);
+            return false;
+        }
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        void* pixels = nullptr;
+        HBITMAP bitmap = CreateDIBSection(memory, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+        bool saved = false;
+        if (bitmap && pixels) {
+            const auto old = SelectObject(memory, bitmap);
+            const bool captured = screen
+                ? BitBlt(memory, 0, 0, w, h, screen, bounds.left, bounds.top, SRCCOPY | CAPTUREBLT) != FALSE
+                : PrintWindow(target.overlay, memory, 2u) != FALSE;
+            if (captured) {
+                FILE* output = nullptr;
+                if (_wfopen_s(&output, path.c_str(), L"wb") == 0) {
+                    const auto bytes = static_cast<DWORD>(w) * static_cast<DWORD>(h) * 4u;
+                    BITMAPFILEHEADER header{};
+                    header.bfType = 0x4d42;
+                    header.bfOffBits = sizeof(header) + sizeof(info.bmiHeader);
+                    header.bfSize = header.bfOffBits + bytes;
+                    saved = std::fwrite(&header, sizeof(header), 1, output) == 1 &&
+                            std::fwrite(&info.bmiHeader, sizeof(info.bmiHeader), 1, output) == 1 &&
+                            std::fwrite(pixels, bytes, 1, output) == 1;
+                    saved = std::fclose(output) == 0 && saved;
+                }
+            }
+            SelectObject(memory, old);
+        }
+        if (bitmap) DeleteObject(bitmap);
+        DeleteDC(memory);
+        if (screen) ReleaseDC(nullptr, screen);
+        return saved;
+    }
+    template<class Pump, class Check>
+    static void ExcelSystemLayout(QuickPreviewWindow& p, const Pump& pump, const Check& check,
+                                  const std::filesystem::path& folder, FILE* log) {
+        if (!ShowFixture(p, folder, L"chart-fixture.xlsx", false, true)) {
+            check(false, "Excel chart fixture exists");
+            return;
+        }
+        p.SetAlwaysOnTop(true);
+        RECT workspace{};
+        if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &workspace, 0))
+            SetWindowPos(p.hwnd_, nullptr, workspace.left + 40, workspace.top + 40,
+                         (std::min)(1280L, workspace.right - workspace.left - 80),
+                         (std::min)(820L, workspace.bottom - workspace.top - 80),
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+        const auto wait = [&](const auto& ready, DWORD timeout) {
+            const auto start = GetTickCount64();
+            while (!ready() && GetTickCount64() - start < timeout) pump(15);
+            return ready();
+        };
+        const auto cells = [&] {
+            return p.native_kind_ == QuickPreviewWindow::NativeKind::Table && p.table_.IsSpreadsheet() &&
+                p.table_.PlainText().find(L"SeriesAnchor") != std::wstring::npos;
+        };
+        const bool native = wait(cells, 8000);
+        check(native && p.table_.PlainText().find(L"ChartUniquePulseTitle") == std::wstring::npos &&
+            Capture(p, (folder / L"excel-table.png").wstring()), "native Excel table displays the sheet cells");
+        const auto click_mode = [&](int index) {
+            if (!p.header_.tools_visible) return false;
+            const auto rect = p.MarkdownToggleRect(index);
+            const auto point = MAKELPARAM(static_cast<int>((rect.left + rect.right) / 2),
+                                          static_cast<int>((rect.top + rect.bottom) / 2));
+            SendMessageW(p.hwnd_, WM_LBUTTONDOWN, MK_LBUTTON, point);
+            return true;
+        };
+        const bool clicked = click_mode(1);
+        const bool can_host = PreviewHandlerHost::CanHost(p.item_.path);
+        if (clicked && can_host) wait([&] {
+            return p.handler_.Presented() || p.handler_.state() == PreviewHandlerHost::State::Failed;
+        }, 12000);
+        pump(350);
+        const bool shown = p.handler_.Presented();
+        fprintf(log, "[STATE] Excel system-layout clicked=%d registered=%d presented=%d handler=%d\n",
+            clicked, can_host, shown, static_cast<int>(p.handler_.state()));
+        fflush(log);
+        check(clicked && p.options_.prefer_system && shown &&
+            CaptureProvider(p.hwnd_, folder / L"excel-system.bmp", log), "capture actual Excel provider surface");
+        if (shown) {
+            pump(1250);
+            check(CaptureProvider(p.hwnd_, folder / L"excel-system-composed.bmp", log, true),
+                  "capture the composed pixels of the isolated Excel overlay");
+        }
+        check(click_mode(0) && wait(cells, 5000) && !p.options_.prefer_system &&
+            !p.handler_.Presented(), "switch back restores the native Excel table");
+        p.Close();
+        pump(250);
+    }
+    template<class Pump, class Check>
+    static void ParquetSample(QuickPreviewWindow& p, const Pump& pump, const Check& check,
+                              const std::filesystem::path& folder, FILE* log) {
+        const auto wait = [&](const auto& ready, DWORD timeout) {
+            const auto start = GetTickCount64();
+            while (!ready() && GetTickCount64() - start < timeout) pump(15);
+            return ready();
+        };
+        if (!ShowFixture(p, folder, L"valid.parquet", false)) {
+            check(false, "Parquet fixture exists");
+            return;
+        }
+        const auto started = GetTickCount64();
+        const bool table = wait([&] {
+            return p.native_kind_ == QuickPreviewWindow::NativeKind::Table &&
+                p.native_preview_.HasResult() && p.table_.HasData();
+        }, 14000);
+        fprintf(log, "[STATE] parquet table=%d registered=%d native_result=%d kind=%u elapsed_ms=%llu\n",
+            table, p.native_preview_.Available(p.owner_, p.item_.path), p.native_preview_.HasResult(),
+            static_cast<unsigned>(p.native_kind_), GetTickCount64() - started);
+        const auto& text = p.table_.PlainText();
+        check(table && text.find(L"\u4E0A\u6D77") != std::wstring::npos &&
+            text.find(L"a,\"b\"\\nnext") != std::wstring::npos &&
+            text.find(L"\u2205") != std::wstring::npos &&
+            Capture(p, (folder / L"parquet-preview.png").wstring()),
+            "real SDK provider opens a Parquet sample as a Pulse table and preserves quoted Unicode cells");
+        check(table && text.find(L"\n63\t") != std::wstring::npos &&
+            text.find(L"\n64\t") == std::wstring::npos && std::any_of(p.footer_parts_.begin(), p.footer_parts_.end(),
+                [](const auto& part) { return part.find(L"PARQUET") != std::wstring::npos; }) &&
+            std::any_of(p.footer_parts_.begin(), p.footer_parts_.end(), [](const auto& part) {
+                return part.find(pulse::l10n::Get(pulse::l10n::StringId::Truncated_2)) != std::wstring::npos;
+            }), "native preview shows only the first 64 rows and labels them as a truncated Parquet table");
+        const bool stale_switch = ShowFixture(p, folder, L"bad.parquet", false);
+        pump(900);
+        check(stale_switch && p.native_kind_ != QuickPreviewWindow::NativeKind::Table &&
+              p.table_.PlainText().find(L"\u4E0A\u6D77") == std::wstring::npos,
+              "corrupt Parquet never shows the former file's rows");
+        p.Close();
+        pump(200);
     }
     static bool Playing(QuickPreviewWindow& preview) { return preview.video_.active(); }
     static bool Markdown(QuickPreviewWindow& preview) {
@@ -336,6 +777,34 @@ int RunDetailsPreviewProbe(pulse::AppState& s, const wchar_t* report) {
             Sleep(1);
         }
     };
+    if (GetEnvironmentVariableW(L"PULSE_TEST_PREVIEW_PDF_FIND", nullptr, 0)) {
+        ui::QuickPreviewWindow p;
+        if (!p.Initialize(s.hwnd, WM_APP + 801, WM_APP + 802)) { fclose(log); return 4; }
+        const auto folder = std::filesystem::path(report).parent_path();
+        ui::DetailsPreviewProbe::PdfFind(p, pump, check, folder, L"one-text.pdf", 1, true, false, 2);
+        ui::DetailsPreviewProbe::PdfFind(p, pump, check, folder, L"one-image.pdf", 1, false, false, 0);
+        ui::DetailsPreviewProbe::PdfFind(p, pump, check, folder, L"limited.pdf", 201, false, true, 0);
+        ui::DetailsPreviewProbe::PdfContinuation(p, pump, check, folder, log);
+        fclose(log); return failures ? 1 : 0;
+    }
+    if (GetEnvironmentVariableW(L"PULSE_TEST_PREVIEW_OFFICE_READING", nullptr, 0)) {
+        ui::QuickPreviewWindow p;
+        if (!p.Initialize(s.hwnd, WM_APP + 801, WM_APP + 802)) { fclose(log); return 4; }
+        ui::DetailsPreviewProbe::OfficeReading(p, pump, check, std::filesystem::path(report).parent_path(), log);
+        fclose(log); return failures ? 1 : 0;
+    }
+    if (GetEnvironmentVariableW(L"PULSE_TEST_PREVIEW_EXCEL_SYSTEM", nullptr, 0)) {
+        ui::QuickPreviewWindow p;
+        if (!p.Initialize(s.hwnd, WM_APP + 801, WM_APP + 802)) { fclose(log); return 4; }
+        ui::DetailsPreviewProbe::ExcelSystemLayout(p, pump, check, std::filesystem::path(report).parent_path(), log);
+        fclose(log); return failures ? 1 : 0;
+    }
+    if (GetEnvironmentVariableW(L"PULSE_TEST_PREVIEW_PARQUET_SAMPLE", nullptr, 0)) {
+        ui::QuickPreviewWindow p;
+        if (!p.Initialize(s.hwnd, WM_APP + 801, WM_APP + 802)) { fclose(log); return 4; }
+        ui::DetailsPreviewProbe::ParquetSample(p, pump, check, std::filesystem::path(report).parent_path(), log);
+        fclose(log); return failures ? 1 : 0;
+    }
     const bool occlusion_only = GetEnvironmentVariableW(L"PULSE_TEST_DETAILS_PREVIEW_OCCLUSION", nullptr, 0) != 0;
     const bool sync_only = GetEnvironmentVariableW(L"PULSE_TEST_DETAILS_PREVIEW_SYNC", nullptr, 0) != 0;
     auto* tab = ActiveTab(s);

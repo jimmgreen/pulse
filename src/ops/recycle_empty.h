@@ -466,9 +466,19 @@ inline DWORD ConfirmEmptyFolders(const std::vector<std::wstring>& folders) {
 }
 
 inline HRESULT FinalizeResult(const Result& native, HRESULT shell_result,
-                              const std::vector<std::wstring>& folders) {
+                              const std::vector<std::wstring>& folders,
+                              HRESULT verify_query = E_FAIL, LONGLONG verify_items = -1,
+                              DWORD verify_folders = ERROR_NOT_READY) {
     if (native.cancelled) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
-    if (FAILED(shell_result)) return shell_result;
+    if (FAILED(shell_result)) {
+        // The Shell can report an error after removing the last visible item.
+        // Require both its aggregate count and the original physical roots:
+        // either one alone can omit recycled entries.
+        if (shell_result != HRESULT_FROM_WIN32(ERROR_CANCELLED) && shell_result != E_ABORT &&
+            verify_query == S_OK && verify_items == 0 && verify_folders == ERROR_SUCCESS)
+            return S_OK;
+        return shell_result;
+    }
     if (!native.failed_entries) return shell_result;
     if (folders.empty()) return HRESULT_FROM_WIN32(native.first_error ? native.first_error : ERROR_GEN_FAILURE);
     const DWORD remaining = ConfirmEmptyFolders(folders);

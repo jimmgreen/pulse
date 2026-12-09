@@ -41,6 +41,57 @@ engine::AskPassword Answers(std::vector<std::wstring> answers, int* asked = null
 }
 
 static int Run();
+static void CheckArchiveOutputNames(const fs::path& root) {
+    const auto input = root / L"source.txt";
+    const auto out = root / L"output";
+    const std::string original(400 * 1024, 'a');
+    Write(input, original);
+    fs::create_directories(out);
+    for (const auto format : {engine::Format::Zip, engine::Format::TarGz}) {
+        engine::CreateOptions options;
+        options.format = format;
+        const auto extension = engine::FormatExtension(format);
+        for (const auto length : {size_t{12}, size_t{244}, size_t{255}}) {
+            const std::wstring name = std::wstring(length - extension.size(), L'a') + extension;
+            const auto output_path = fs::path(L"\\\\?\\" + (out / name).wstring());
+            const auto archive = engine::Create({input.wstring()}, out.wstring(), name, options, {}, {});
+            const auto contents = Read(output_path);
+            const std::string magic = format == engine::Format::Zip ? "PK\x03\x04" : "\x1f\x8b";
+            std::printf("  format=%d output_name_length=%zu status=%d error=%s\n",
+                        static_cast<int>(format), length, static_cast<int>(archive.status), archive.error.c_str());
+            Check(archive.status == engine::Status::Ok && archive.outputs.size() == 1 && contents.starts_with(magic),
+                  "valid archive name is accepted independently of the temporary name");
+            if (archive.status == engine::Status::Ok) {
+                const auto duplicate = engine::Create({input.wstring()}, out.wstring(), name, options, {}, {});
+                Check(duplicate.status != engine::Status::Ok && duplicate.outputs.empty() && Read(output_path) == contents,
+                      "duplicate archive creation does not overwrite the previous archive");
+            }
+        }
+    }
+    const auto unrelated = out / L".PulseZip-unrelated";
+    Write(unrelated / L"keep.txt", "must remain untouched");
+    const auto late = out / L"late.zip";
+    const std::string other = "created by another writer";
+    bool staged_beside_target = false;
+    engine::CreateOptions options;
+    options.format = engine::Format::Zip;
+    const auto collision = engine::Create({input.wstring()}, out.wstring(), late.filename().wstring(), options, {},
+        [&](const engine::Progress& progress) {
+            if (progress.completed_bytes == 0 || fs::exists(late)) return;
+            for (const auto& entry : fs::directory_iterator(out)) {
+                const auto leaf = entry.path().filename().wstring();
+                staged_beside_target |= entry.path() != unrelated &&
+                    (leaf.starts_with(L".PulseZip-") || leaf.starts_with(L"late.zip.pulse-"));
+            }
+            Write(late, other);
+        });
+    Check(staged_beside_target, "archive is staged beside its target before publication");
+    Check(collision.status != engine::Status::Ok && collision.outputs.empty() && Read(late) == other,
+          "late name collision does not replace existing data");
+    Check(std::distance(fs::directory_iterator(out), fs::directory_iterator()) == 8 &&
+          Read(unrelated / L"keep.txt") == "must remain untouched" && Read(input) == original,
+          "archive creation cleans only its own stage and preserves source bytes");
+}
 // --fixture DIR: sample archives for trying the extension in Pulse by hand.
 static int Fixture(const fs::path& dir) {
     const engine::Cancelled never = [] { return false; };
@@ -68,7 +119,16 @@ static int Fixture(const fs::path& dir) {
 int wmain(int argc, wchar_t** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc == 3 && std::wstring(argv[1]) == L"--fixture") return Fixture(argv[2]);
-    try { return Run(); } catch (const std::exception& e) { std::printf("exception: %s\n", e.what()); return 2; }
+    try {
+        if (argc == 2 && std::wstring_view(argv[1]) == L"--archive-output-names") {
+            const auto root = fs::temp_directory_path() /
+                (L"pulse-archive-names-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+            if (!fs::create_directory(root)) return 2;
+            CheckArchiveOutputNames(root);
+            return failures ? 1 : 0;
+        }
+        return Run();
+    } catch (const std::exception& e) { std::printf("exception: %s\n", e.what()); return 2; }
 }
 static int Run() {
     // Beside the executable: isolated from user files, and writable in sandboxed runs.
@@ -86,6 +146,7 @@ static int Run() {
     const engine::Cancelled never = [] { return false; };
     const engine::Report quiet = [](const engine::Progress&) {};
 
+    CheckArchiveOutputNames(root / L"output-names");
     Check(!engine::SupportedFormats().empty(), "7z.dll lists its formats");
     Check(engine::ArchiveExtensions().size() <= 32, "context menu extension list fits the SDK limit");
 

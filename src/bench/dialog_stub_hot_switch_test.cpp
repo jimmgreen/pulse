@@ -95,6 +95,23 @@ int wmain(int argc, wchar_t** argv) {
     check(p_gco && p_can_unload && p_activate && p_reload && p_status && p_reveal,
           "all Stub ABI exports resolved");
 
+    if (argc == 5 && wcscmp(argv[4], L"--native-only") == 0) {
+        if (failures) return 1;
+        ComPtr<IClassFactory> native_open, native_save;
+        const auto open_hr = p_gco(CLSID_FileOpenDialog, IID_PPV_ARGS(&native_open));
+        const auto save_hr = p_gco(CLSID_FileSaveDialog, IID_PPV_ARGS(&native_save));
+        check(SUCCEEDED(open_hr) && native_open, "exempt host gets Windows' own open dialog factory");
+        check(SUCCEEDED(save_hr) && native_save, "exempt host gets Windows' own save dialog factory");
+        check(p_activate(PULSE_STUB_FLAG_COM_ONLY) == ERROR_NOT_SUPPORTED &&
+              p_reload() == ERROR_NOT_SUPPORTED && p_reveal(nullptr) == ERROR_NOT_SUPPORTED,
+              "exempt host refuses every optional bridge entry");
+        PulseStubStatusV1 state{};
+        state.size = sizeof(state);
+        check(SUCCEEDED(p_status(&state)) && !state.core_loaded && p_can_unload() == S_OK &&
+              !fs::exists(bridge_root / L"init_101.txt"), "Core never loaded and Stub was not pinned");
+        return failures ? 1 : 0;
+    }
+
     // 3. Activate via Stub -> loads Core v1 and installs sink hooks.
     const DWORD act1 = p_activate(PULSE_STUB_FLAG_INSTALL_SINK_HOOKS);
     PulseStubStatusV1 st1{};

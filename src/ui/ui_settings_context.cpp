@@ -1,5 +1,6 @@
 #include "ui_renderer.h"
 #include "ui_renderer_internal.h"
+#include "settings_page_ids.h"
 
 #include "../app/keymap.h"
 #include <algorithm>
@@ -137,6 +138,19 @@ void MainRenderer::DrawSettingsPulseMenu(const WindowViewModel& vm,const D2D1_RE
             painter_.DrawText(l10n::Get(I::SettingsContextLargeIcons),D2D1::RectF(r.left+36*s,r.top,value.left-8*s,r.bottom),
                               compositor_->SmallFormat(),theme.text);
         }
+    }
+
+    if (const auto r=l.context_open_with_mru_row;r.bottom>r.top) {
+        painter_.DrawText(l10n::Get(I::SettingsOpenWithMru),D2D1::RectF(r.left+10*s,r.top,r.right-10*s,r.top+29*s),
+                          compositor_->SmallFormat(),theme.text);
+        const int cap=vm.settings_open_with_mru;
+        const std::wstring value=cap<0 ? l10n::Get(I::ChangeAll) : cap==0 ? l10n::Get(I::Off) : std::to_wstring(cap);
+        fluent::ButtonSpec choice{};
+        choice.bounds=l.context_open_with_mru_choice;
+        choice.text=value;
+        choice.drop_down=true;
+        choice.state.hovered=IsHovered(vm,HitTestResult::SettingsDropdown,kSettingsDropdownOpenWithMru);
+        painter_.DrawButton(choice);
     }
 
     // ---- middle card: head, presets, rows ----

@@ -1,4 +1,4 @@
-﻿#include <stdexcept>
+#include <stdexcept>
 #include <chrono>
 #include "thumbnail_cache.h"
 #include "thumbnail_pack_store.h"
@@ -1913,8 +1913,12 @@ PreviewDrawResult ThumbnailCache::DrawDocumentPage(ID2D1DeviceContext* dc, const
     // Prefer the exact bucket. On resize, the sharpest resident copy of this
     // page can fill a smaller target or stand in until a larger target arrives.
     const auto exact = items_.find(target);
+    const bool pdf_path = path.size() >= 4 && _wcsicmp(path.c_str() + path.size() - 4, L".pdf") == 0;
     const auto matches_page = [&](const Item& item) {
-        return item.kind == ipc::PreviewContentKind::Bitmap && item.frame_count > 1 &&
+        // A single-page PDF carries frame_count == 1. Only PDFium's scalable
+        // raster is admissible here, never a Shell placeholder or an ordinary still.
+        const bool native_single_pdf = pdf_path && item.scalable_raster && item.frame_count == 1 && page == 0;
+        return item.kind == ipc::PreviewContentKind::Bitmap && (item.frame_count > 1 || native_single_pdf) &&
             !item.frame_delay_ms && item.frame_index == page && item.animation_identity == identity;
     };
     const auto now = GetTickCount64();
@@ -2270,7 +2274,7 @@ bool ThumbnailCache::CachedProperties(const std::wstring& path, uint64_t modifie
 
 ThumbnailCache::StreamChunkResult ThumbnailCache::FetchStreamChunk(
     const std::wstring& path, DWORD attrs, uint64_t generation,
-    uint64_t modified, uint64_t size, uint32_t chunk_token) {
+    uint64_t modified, uint64_t size, uint32_t chunk_token, bool consume) {
     StreamChunkResult out;
     if (path.empty() || pulse::path::TransferScratchOwner(path)) {
         out.status = StreamChunkStatus::Failed;
@@ -2299,6 +2303,11 @@ ThumbnailCache::StreamChunkResult ThumbnailCache::FetchStreamChunk(
             out.truncated = it->second.truncated;
             out.bytes_read = it->second.bytes_read;
             out.text_encoding = it->second.text_encoding;
+            if (consume) {
+                cache_bytes_ -= it->second.cost;
+                lru_.erase(it->second.lru_position);
+                items_.erase(it);
+            }
             return out;
         }
     }

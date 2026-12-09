@@ -614,11 +614,18 @@ bool RunContentSearch(const ContentSearchRequest& request, const std::atomic<boo
             if(!callback(progress,std::move(batch))) return false;
             batch.clear();last_update=GetTickCount64();
         }
-        ++progress.scanned_files;
         const auto dot = file.name.find_last_of(L'.');
         const auto extension = dot == std::wstring::npos ? std::wstring_view{} : std::wstring_view(file.name).substr(dot);
         const auto maximum = IsExtractedDocumentExtension(extension) ? request.maximum_document_bytes : request.maximum_file_bytes;
-        if (file.size > maximum || !MatchContentFilename(file.path, file.size, file.modified, filename_query)) continue;
+        if (!MatchContentFilename(file.path, file.size, file.modified, filename_query)) {
+            ++progress.scanned_files;
+            continue;
+        }
+        if (file.size > maximum) {
+            ++progress.skipped_oversize_files;
+            continue;
+        }
+        ++progress.scanned_files;
         std::wstring content;
         uint64_t bytes = 0;
         DWORD read_error = ERROR_SUCCESS;

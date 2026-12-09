@@ -2,6 +2,7 @@
 #include "../common/windows_compat.h"
 #include "ui_renderer.h"
 #include "ui_renderer_internal.h"
+#include "settings_page_ids.h"
 #include "window_glass_theme.h"
 #include "store_icons.h"
 #include "ui_layout_icons.h"
@@ -1601,6 +1602,7 @@ D2D1_RECT_F MainRenderer::SettingsDropdownBounds(const WindowViewModel& vm, int 
     if(index==13) return l.double_click_interval_choice;
     if(index==14) return l.theme_pack_choice;
     if(index==15) return l.icon_theme_choice;
+    if(index==kSettingsDropdownOpenWithMru) return l.context_open_with_mru_choice;
     if(index>=10 && index<=12) return l.integration_choice[index-10];
     if(index==3) return l.assistant.model_choice;
     if(index==4) return l.assistant.voice_service;
@@ -1658,6 +1660,7 @@ float MainRenderer::SettingsDestinationOffset(const WindowViewModel& vm, int set
     case I::SettingsSidebarNewTab: target=l.sidebar_new_tab_row;break;
     case I::SettingsDimInactivePanes: target=l.dim_inactive_panes_row;break;
     case I::SettingsContextLargeIcons: target=l.context_icon_style_row;break;
+    case I::SettingsOpenWithMru: target=l.context_open_with_mru_row;break;
     case I::SettingsConfirmDelete: target=l.confirm_delete_row;break;
     case I::SettingsOpenFolders: target=l.integration_cover[0];break;
     case I::SettingsRowHeight: target=l.density_card;break;

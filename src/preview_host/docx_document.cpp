@@ -179,6 +179,60 @@ Numbering ReadNumbering(const std::wstring& path, const std::string& numbering_p
     return numbering;
 }
 
+constexpr size_t kFootnotePartBudget = 4u * 1024 * 1024;
+constexpr size_t kFootnoteCountBudget = 512;
+constexpr size_t kFootnoteTextBudget = 4096;
+
+bool IsNoteId(std::wstring_view id) {
+    if (!id.empty() && id.front() == L'-') id.remove_prefix(1);
+    return !id.empty() && id.size() <= 10 &&
+        std::all_of(id.begin(), id.end(), [](wchar_t c) { return c >= L'0' && c <= L'9'; });
+}
+
+std::map<std::wstring, std::wstring> ReadFootnotes(const std::wstring& path, const WordPackageParts& parts) {
+    std::string member;
+    if (!FindOpcRelationshipTarget(path, parts.rels, parts.base_dir, "/footnotes", member)) return {};
+    std::vector<unsigned char> bytes;
+    if (!ReadZipEntry(path, member, kFootnotePartBudget, bytes, nullptr)) return {};
+
+    const std::wstring xml = DecodeDocumentText(bytes);
+    XmlPull x(xml, false);
+    std::map<std::wstring, std::wstring> notes;
+    for (XmlPull::Kind k; notes.size() < kFootnoteCountBudget && (k = x.Next()) != XmlPull::Eof;) {
+        if (k != XmlPull::Open || x.name() != L"footnote" || x.self_closing()) continue;
+        const auto id = x.Attr(L"id");
+        const auto type = x.Attr(L"type");
+        if (!IsNoteId(id) || (!type.empty() && type != L"normal")) { x.SkipElement(); continue; }
+        std::wstring text;
+        bool in_text = false;
+        bool paragraph_break = false;
+        const auto append = [&](std::wstring_view value) {
+            text.append(value.substr(0, kFootnoteTextBudget - text.size()));
+        };
+        for (XmlPull::Kind t; (t = x.Next()) != XmlPull::Eof;) {
+            const auto& name = x.name();
+            if (t == XmlPull::Close) {
+                if (name == L"footnote") break;
+                if (name == L"p") paragraph_break = !text.empty();
+                if (name == L"t") in_text = false;
+            } else if (t == XmlPull::Open) {
+                if (name == L"del" || name == L"moveFrom" || name == L"Fallback")
+                    x.SkipElement();
+                else if (name == L"t" && !x.self_closing())
+                    in_text = true;
+                else if (name == L"tab" || name == L"br" || name == L"cr")
+                    append(L" ");
+            } else if (in_text) {
+                if (paragraph_break) { append(L"\n"); paragraph_break = false; }
+                append(x.text());
+            }
+        }
+        if (text.find_first_not_of(L" \t\r\n") != std::wstring::npos)
+            notes.try_emplace(id, std::move(text));
+    }
+    return notes;
+}
+
 struct Piece { std::wstring text; unsigned flags = 0; std::wstring target; };
 struct Picture { std::wstring path, alt; };
 struct Para {
@@ -214,6 +268,15 @@ public:
             } else if (n == L"sectPr" || n == L"Fallback" || n == L"del" ||
                        n == L"moveFrom") {
                 x_.SkipElement();
+            }
+        }
+        if (!note_order_.empty() && !out_.full()) {
+            out_.Rule();
+            for (size_t i = 0; i < note_order_.size() && !out_.full(); ++i) {
+                out_.Begin(L'p');
+                out_.Text(L"[" + std::to_wstring(i + 1) + L"] ", kDocBold);
+                out_.Text(notes_->at(note_order_[i]));
+                out_.End();
             }
         }
     }
@@ -268,6 +331,17 @@ private:
         if (!file.empty()) p.pictures.push_back({file, alt});
     }
 
+    void AddFootnote(Para& p) {
+        const auto id = x_.Attr(L"id");
+        if (!IsNoteId(id)) return;
+        if (!notes_) notes_.emplace(ReadFootnotes(path_, parts_));
+        if (!notes_->contains(id)) return;
+        const auto [it, inserted] = note_numbers_.try_emplace(id, note_order_.size() + 1);
+        if (inserted) note_order_.push_back(id);
+        // These labels link the reflowed copy to its note, not Word's page-specific numbering.
+        AddText(p, L" [" + std::to_wstring(it->second) + L"]", 0);
+    }
+
     void ParseRun(Para& p) {
         unsigned flags = 0;
         for (XmlPull::Kind k; (k = x_.Next()) != XmlPull::Eof;) {
@@ -306,7 +380,10 @@ private:
                 ParseDrawing(p, L"drawing");
             } else if (n == L"pict" || n == L"object") {
                 ParseDrawing(p, n == L"pict" ? L"pict" : L"object");
-            } else if (n == L"delText" || n == L"instrText" || n == L"footnoteReference" ||
+            } else if (n == L"footnoteReference") {
+                AddFootnote(p);
+                x_.SkipElement();
+            } else if (n == L"delText" || n == L"instrText" ||
                        n == L"endnoteReference" || n == L"commentReference" || n == L"Fallback") {
                 x_.SkipElement();
             }
@@ -558,6 +635,9 @@ private:
     DocPayload& out_;
     std::optional<std::map<std::wstring, Relationship>> rels_;
     std::optional<std::map<std::wstring, Style>> styles_;
+    std::optional<std::map<std::wstring, std::wstring>> notes_;
+    std::map<std::wstring, size_t> note_numbers_;
+    std::vector<std::wstring> note_order_;
     std::optional<Numbering> numbering_;
     std::map<int, std::vector<int>> counters_;
     PreviewImageCache images_;

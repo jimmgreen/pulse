@@ -665,6 +665,10 @@ float MaxScrollForActivePane(AppState& s, ui::PaneViewModel* out) {
 void ClampScroll(AppState& s) {
     app::Tab* tab = ActiveTab(s);
     if (!tab) return;
+    // A worker can replace the root snapshot before the next paint rebuilds
+    // inline children. Clamping against root rows alone loses both offsets.
+    if (tab->tree && tab->tree->base != tab->snapshot && !tab->tree->visible_folders.empty())
+        SyncDetailsTrees(s);
     ui::PaneViewModel pane;
     const float maxScroll = MaxScrollForActivePane(s, &pane);
     tab->scroll_y = std::clamp(tab->scroll_y, 0.0f, maxScroll);
@@ -4444,9 +4448,7 @@ LRESULT HandleRButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             shown = true;
         } else if (hit.region == ui::HitTestResult::SidebarItem &&
                    hit.sidebar_section == static_cast<int>(app::SidebarSectionId::Networks) &&
-                   s->places.FindNetwork(hit.path) >= 0) {
-            // Pinned network locations had no menu, so they could not be unpinned (#236).
-            ShowNetworkPlaceMenu(*s, hit.path, sp);
+                   ShowNetworkPlaceMenu(*s, hit.path, sp)) {
             shown = true;
         } else if (hit.region == ui::HitTestResult::SidebarItem &&
                    hit.sidebar_section == static_cast<int>(app::SidebarSectionId::Cloud)) {
