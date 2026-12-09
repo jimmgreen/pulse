@@ -131,6 +131,10 @@ void RegisterDialogGlassOwner(AppState& s) {
             }
             if (tracked_flyout) {
                 state.compositor.TrackFlyoutFrames(false);
+                if (state.renderer.ExternalGlassBackdrop() && !state.compositor.TrackingFlyoutFrames()) {
+                    state.compositor.ForceFullFrame();
+                    InvalidateRect(state.hwnd, nullptr, FALSE);
+                }
                 tracked_flyout = false;
             }
         }

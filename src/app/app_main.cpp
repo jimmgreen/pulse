@@ -2,6 +2,9 @@
 #include "desktop_preview_bridge.h"
 #include "app_hover.h"
 #include "../ui/window_glass_pointer.h"
+#ifdef PULSE_WINDOW_GLASS
+#include "../ui/main_live_glass.h"
+#endif
 #include "theme_pack_apply.h"
 #include "theme_packs.h"
 #include "../ui/confirm_dialog.h"
@@ -736,11 +739,13 @@ static bool ShouldUseExternalGlassThread(const AppState& s, bool hc, bool assume
         (!assume_visible && !IsWindowVisible(s.hwnd)) || IsIconic(s.hwnd)) {
         return false;
     }
-    // Static wallpaper glass (rate == 0 / battery static) and Win10 menus/dialogs rely on
-    // single-layer FrameCopy while a popup tracks frames (Win11 live glass uses HostBackdrop).
-    if (s.compositor.TrackingFlyoutFrames() &&
-        !ui::MainRenderer::GlassPopupsUseLiveBackdrop(EffectiveWindowGlass(s.appPrefs))) {
-        return false;
+    // Only legacy live glass needs to hand the running backdrop to the foreground.
+    // Static popup snapshots paint a wallpaper plate over the still-bound backdrop.
+    if (s.compositor.TrackingFlyoutFrames()) {
+        const auto glass = EffectiveWindowGlass(s.appPrefs);
+        const bool live = glass.rate != 0 && !ui::MainLiveGlass::IsBatteryStatic(glass.battery);
+        if (live && !ui::MainRenderer::GlassPopupsUseLiveBackdrop(glass))
+            return false;
     }
     return true;
 #else

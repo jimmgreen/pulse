@@ -262,6 +262,10 @@ bool EnsureMenu(AppState& s) {
                 if (pstate->tracked_flyout) {
                     pstate->tracked_flyout = false;
                     s.compositor.TrackFlyoutFrames(false);
+                    if (s.renderer.ExternalGlassBackdrop() && !s.compositor.TrackingFlyoutFrames()) {
+                        s.compositor.ForceFullFrame();
+                        InvalidateRect(s.hwnd, nullptr, FALSE);
+                    }
                 }
                 return;
             }

@@ -2650,7 +2650,6 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     D2D1_RECT_F settings_content_rect{};
     float settings_content_radius = 0.0f;
 #ifdef PULSE_WINDOW_GLASS
-    const bool use_external_glass = external_glass_backdrop_ && glass_text && !image_mode;
     bool realtime = false, battery_static = false;
     bool sharp_native_optics = false;
     bool sharp_full_coverage = false;
@@ -2671,11 +2670,18 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         glass_panel_count = CollectGlassPanels(vm, rect, glass_panels_buf,
                                                &settings_content_rect, &settings_content_radius);
     }
+    // A static popup samples FrameCopy(), which cannot see the composition
+    // layer below the foreground. Paint a complete plate for the snapshot,
+    // but leave that lower layer bound so no display frame loses its glass.
+    const bool can_use_external_glass = external_glass_backdrop_ && glass_text && !image_mode;
+    const bool needs_static_popup_plate = can_use_external_glass && !embedded_ && !realtime &&
+        compositor_->TrackingFlyoutFrames();
     const std::span<const GlassPanelSpec> glass_panels(glass_panels_buf.data(), glass_panel_count);
     const bool win11 = os::TrueWindowsBuild() >= 22000u;
     const float shell_radius_dip = (IsZoomed(compositor_->Hwnd()) || !win11) ? 0.0f : 8.0f;
     const float shell_radius_px = shell_radius_dip * scale_;
-    const auto draw_static_plate = [&](bool force_battery_frost, bool log_trace) -> bool {
+    const auto draw_static_plate = [&](bool force_battery_frost, bool log_trace,
+                                       bool invalidate_on_failure = true) -> bool {
         if (vm.background_image.empty()) {
             static thread_local uint64_t s_wall_checked_ms = 0;
             static thread_local std::wstring s_resolved_wall;
@@ -2704,7 +2710,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                 compositor_->Hwnd(), dc, bitmap.Get(), rect, glass_panels, scale_, vm.dark, settings,
                 &glass_luma_grid_, shell_radius_dip);
         }
-        if (!ok) glass_luma_grid_.Invalidate();
+        if (!ok && invalidate_on_failure) glass_luma_grid_.Invalidate();
 #ifdef PULSE_WITH_SELFTEST
         if (log_trace && GetEnvironmentVariableW(L"PULSE_TEST_GLASS_TRACE", nullptr, 0))
             fwprintf(stderr, L"glass settings=%d rect=%.0f,%.0f,%.0f,%.0f source=%d drawn=%d path=%ls\n",
@@ -2715,6 +2721,11 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
 #endif
         return ok;
     };
+    // On a cold decode, keep drawing over the existing glass. The wallpaper
+    // worker invalidates this window when its image is ready for a later frame.
+    const bool static_popup_plate_drawn = needs_static_popup_plate &&
+        draw_static_plate(battery_static, false, /*invalidate_on_failure=*/false);
+    const bool use_external_glass = can_use_external_glass && !static_popup_plate_drawn;
     if (!realtime || use_external_glass) {
         PauseWindowUnderlay(compositor_->Hwnd());
         if (live_glass_) {
@@ -2748,7 +2759,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
                                     eff.opacity, glass_luma_grid_, &eff, &glass_brushes_);
         }
         window_glass_.reset();
-        if (vm.background_image.empty()) material_.ReleaseIfLoaded();
+        if (vm.background_image.empty() && !needs_static_popup_plate) material_.ReleaseIfLoaded();
         backdrop_drawn = true;
         sharp_underlay_active_ = realtime;
 #ifdef PULSE_WITH_SELFTEST
@@ -2846,7 +2857,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             dc->FillRectangle(rect, brBg_.get());
         }
     } else if (vm.window_effect == WindowEffect::LiquidGlass && !IsHighContrast()) {
-        backdrop_drawn = draw_static_plate(battery_static, true);
+        backdrop_drawn = static_popup_plate_drawn || draw_static_plate(battery_static, true);
 #endif
     } else {
         backdrop_drawn = material_.DrawBackdrop(
