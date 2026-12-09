@@ -236,6 +236,8 @@ constexpr UINT_PTR kTimerLongPress = 103;    // a held tile enters 编辑磁贴�
 constexpr UINT_PTR kTimerEditJiggle = 104;   // the jiggle while editing (stops with edit mode)
 constexpr UINT_PTR kTimerWeatherCity = 105;
 constexpr UINT_PTR kTimerDockPreview = 114;   // 窗口预览: while a preview is pending or open
+constexpr int kHotkeyFlowNext = 0x5F31;       // 流转栏: Alt + ` - the next window of the app in front
+constexpr int kHotkeyFlowPrev = 0x5F32;       // ... Alt + Shift + ` - the one before
 constexpr UINT_PTR kTimerFgSnapshot = 116;    // 神奇效果: the window just brought forward, once it settles
 constexpr UINT_PTR kTimerSpringLoad = 115;    // 弹簧文件夹: a file drag resting on a Dock folder
 constexpr UINT_PTR kTimerDockAttention = 117; // an app asks for attention: re-check every 500 ms whether it was answered
@@ -1281,6 +1283,27 @@ int RunRenderSnapshotsMode(const std::wstring& out_dir_str) {
                 flow_inter.dock_bar_tooltip_index = focus_idx;
                 flow_inter.dock_bar_tooltip_alpha = 1.0f;
                 export_png(L"18_flow_bar_hover.png", flow_st, dock_gvs, dock_br, flow_inter, false);
+                // 18_flow_bar_pills.png: the app in front with three windows, its capsules out, the pointer on the second.
+                {
+                    std::vector<render::LiquidDockBarState::FlowPill> pills(3);
+                    pills[0].title = L"\u5B63\u5EA6\u62A5\u544A.docx";
+                    pills[1].title = L"Pulse \u8BBE\u8BA1\u7A3F";
+                    pills[2].title = L"Release notes 1.0.27 - draft for review";
+                    pills[1].focused = true;
+                    for (size_t i = 0; i < pills.size(); ++i) pills[i].hwnd = reinterpret_cast<HWND>(0x100 + i);
+                    live.dock.OpenFlowPills(live.dock.items[2].key, std::move(pills), 0.0);
+                    live.dock.flow_blob = {};
+                    live.dock.ComputeGeometry(wa, flow_st.settings, live.dock.items[2].rest_cx, 1.0f, 0.0);
+                    if (live.dock.flow_pills.size() > 1) {
+                        const auto& r = live.dock.flow_pills[1].rect;
+                        live.dock.flow_hot_pill = 1;
+                        live.dock.flow_blob = {};
+                        live.dock.ComputeGeometry(wa, flow_st.settings, (r.left + r.right) * 0.5f, 1.0f, 0.0);
+                    }
+                    flow_inter.dock_bar_tooltip_index = 2;
+                    flow_inter.dock_bar_tooltip_alpha = 0.0f;
+                    export_png(L"18_flow_bar_pills.png", flow_st, dock_gvs, dock_br, flow_inter, false);
+                }
             }
             live.dock = std::move(saved_dock);
         }
@@ -2236,6 +2259,7 @@ private:
     // ---- The Windows key (live/win_key.h) ----
     // One hook while the Dock is on and it has a use: Win + 1..9 (the setting), or the reveal (auto/smart hide).
     void SyncWinKeyHook() {
+        SyncFlowHotkeys();
         const bool on = state_.settings.dock_enabled && !host::IsHeadlessTestMode() && mount_.Hwnd() != nullptr;
         const bool numbers = on && state_.settings.dock_win_numbers;
         const bool alone = on && state_.settings.dock_hide_mode != 0;
@@ -2247,6 +2271,51 @@ private:
         if (win_key_ && win_key_->Numbers() == numbers && win_key_->Alone() == alone) return;
         win_key_.reset();
         win_key_ = std::make_unique<live::WinKeyHook>(mount_.Hwnd(), kMsgWinKey, numbers, alone, test_injected_keys_);
+    }
+
+    // 流转栏: Alt + ` (and Alt + Shift + `) step through the windows of the app in front, as ⌘` does on a Mac.
+    void SyncFlowHotkeys() {
+        HWND h = mount_.Hwnd();
+        const bool want = h && state_.settings.dock_enabled && state_.settings.dock_style == 1 &&
+                          !host::IsHeadlessTestMode();
+        if (want == flow_hotkeys_) return;
+        if (want) {
+            const bool a = RegisterHotKey(h, kHotkeyFlowNext, MOD_ALT | MOD_NOREPEAT, VK_OEM_3) != FALSE;
+            const bool b = RegisterHotKey(h, kHotkeyFlowPrev, MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_OEM_3) != FALSE;
+            flow_hotkeys_ = a || b;   // taken by another program: the next sync tries again
+        } else {
+            if (h) {
+                UnregisterHotKey(h, kHotkeyFlowNext);
+                UnregisterHotKey(h, kHotkeyFlowPrev);
+            }
+            flow_hotkeys_ = false;
+        }
+    }
+
+    void CycleSameAppWindows(bool back) {
+        if (!state_.settings.dock_enabled || session_locked_ || display_off_) return;
+        const HWND fg = GetForegroundWindow();
+        if (!fg) return;
+        const HWND root = GetAncestor(fg, GA_ROOTOWNER);
+        auto& dock = live_data_.dock;
+        for (size_t i = 0; i < dock.items.size(); ++i) {
+            const auto& it = dock.items[i];
+            if (it.kind != render::DockBarItemKind::App || it.is_ghost) continue;
+            const std::vector<HWND> wins = DockPreviewWindows(it);
+            auto pos = std::find(wins.begin(), wins.end(), fg);
+            if (pos == wins.end()) pos = std::find(wins.begin(), wins.end(), root);
+            if (pos == wins.end()) continue;
+            if (wins.size() < 2) return;
+            const size_t n = wins.size(), k = static_cast<size_t>(pos - wins.begin());
+            const HWND next = wins[back ? (k + n - 1) % n : (k + 1) % n];
+            if (IsIconic(next)) RestoreWindowWithGenie(next, static_cast<int>(i));
+            else ActivateWindowReliably(next);
+            if (dock.flow_open_key == it.key) {
+                for (auto& p : dock.flow_pills) p.focused = p.hwnd == next;
+                InvalidateDockBar();
+            }
+            return;
+        }
     }
 
     void OnWinKey(WPARAM wp) {
@@ -4785,6 +4854,21 @@ private:
         if (rq.windows.empty()) return false;
         const overlays::DockStackRequest geo = BuildDockStackRequest(idx);
         rq.icon_screen = geo.icon_screen;
+        if (dock_preview_one_) {   // 流转栏: a capsule previews its own window, large, right above it
+            if (std::find(rq.windows.begin(), rq.windows.end(), dock_preview_one_) == rq.windows.end()) return false;
+            rq.windows = {dock_preview_one_};
+            rq.key = FlowPreviewKey(item.key, dock_preview_one_);
+            rq.thumb_factor = 1.8f;
+            for (const auto& p : live_data_.dock.flow_pills) {
+                if (p.hwnd != dock_preview_one_) continue;
+                const POINT tl = mount_.ClientDipToScreenPx(POINT{static_cast<LONG>(p.rect.left),
+                                                                  static_cast<LONG>(live_data_.dock.pill_rect.top)});
+                const POINT br = mount_.ClientDipToScreenPx(POINT{static_cast<LONG>(p.rect.right),
+                                                                  static_cast<LONG>(live_data_.dock.pill_rect.bottom)});
+                rq.icon_screen = RECT{tl.x, tl.y, std::max(tl.x + 1, br.x), std::max(tl.y + 1, br.y)};
+                break;
+            }
+        }
         rq.work_screen = geo.work_screen;
         rq.scale = geo.scale;
         rq.dock_edge = geo.dock_edge;
@@ -4802,9 +4886,9 @@ private:
 #ifdef PULSE_DESKTOP_DRAG_TEST
         rq.headless = true;
 #endif
-        const std::wstring key = item.key;
-        dock_preview_.SetActivateHandler([this, key](HWND h) {
-            dock_preview_hover_.Dismissed(key);
+        const std::wstring key = item.key, hover_key = rq.key;
+        dock_preview_.SetActivateHandler([this, key, hover_key](HWND h) {
+            dock_preview_hover_.Dismissed(hover_key);
 #ifdef PULSE_DESKTOP_DRAG_TEST
             test_dock_activations_.push_back(L"preview:" + std::to_wstring(reinterpret_cast<uintptr_t>(h)));
 #else
@@ -4860,12 +4944,27 @@ private:
             dock_preview_hover_.Dismissed(dock_preview_hover_.Shown());   // its last window was closed from it
         }
         bool blocked = false;
-        const int idx = DockPreviewTargetIndex(&blocked);
+        int idx = DockPreviewTargetIndex(&blocked);
         if (blocked) {
             DismissDockPreview();
             return;
         }
-        const std::wstring key = idx >= 0 ? live_data_.dock.items[static_cast<size_t>(idx)].key : std::wstring{};
+        dock_preview_one_ = nullptr;
+        {
+            const auto& d = live_data_.dock;
+            const int open = d.flow_style ? d.FlowOpenItemIndex() : -1;
+            if (open >= 0 && d.flow_open_target) {
+                if (d.flow_hot_pill >= 0 && static_cast<size_t>(d.flow_hot_pill) < d.flow_pills.size() &&
+                    dock_bar_pointer_inside_ && state_.settings.dock_window_preview) {
+                    idx = open;
+                    dock_preview_one_ = d.flow_pills[static_cast<size_t>(d.flow_hot_pill)].hwnd;
+                } else if (idx == open) {
+                    idx = -1;   // the icon itself: its capsules are the list
+                }
+            }
+        }
+        std::wstring key = idx >= 0 ? live_data_.dock.items[static_cast<size_t>(idx)].key : std::wstring{};
+        if (dock_preview_one_) key = FlowPreviewKey(key, dock_preview_one_);
         switch (dock_preview_hover_.Update(key, dock_preview_.IsOpen() && PointerOverDockPreview(), now,
                                           dock_bar_reveal_ >= 0.85f)) {
         case overlays::DockPreviewHover::Action::Show: {
@@ -4884,7 +4983,111 @@ private:
         default:
             break;
         }
+        if (!dock_bar_pointer_inside_ && live_data_.dock.flow_open_target) SyncFlowPills(-100000, -100000);
         SetDockPreviewTimer(dock_preview_hover_.NeedsTick());
+    }
+
+    static std::wstring FlowPreviewKey(const std::wstring& key, HWND h) {
+        return key + L"\x1F" + std::to_wstring(reinterpret_cast<uintptr_t>(h));
+    }
+
+    // 流转栏 capsule titles: the window's own title, less a trailing " - App" (the icon already says which app).
+    std::vector<render::LiquidDockBarState::FlowPill> BuildFlowPills(const render::DockBarItem& item,
+                                                                     const std::vector<HWND>& wins) const {
+        std::vector<render::LiquidDockBarState::FlowPill> out;
+        const HWND fg = GetForegroundWindow();
+        for (HWND h : wins) {
+            if (out.size() >= render::LiquidDockBarState::kFlowMaxPills) break;
+            render::LiquidDockBarState::FlowPill p;
+            p.hwnd = h;
+#ifndef PULSE_DESKTOP_DRAG_TEST
+            wchar_t buf[256]{};
+            GetWindowTextW(h, buf, 256);
+            p.title = buf;
+#endif
+            for (const wchar_t* sep : {L" - ", L" \u2014 ", L" \u2013 "}) {
+                const size_t at = p.title.rfind(sep);
+                if (at != std::wstring::npos && at > 0 && p.title.size() - at <= 40) {
+                    p.title.resize(at);
+                    break;
+                }
+            }
+            while (!p.title.empty() && (p.title.back() == L' ' || p.title.back() == L'*')) p.title.pop_back();
+            if (p.title.empty()) p.title = item.title + L" " + std::to_wstring(out.size() + 1);
+            p.focused = h == fg;
+            out.push_back(std::move(p));
+        }
+        return out;
+    }
+
+    // 流转栏: pointing at an app with two or more windows unfolds them as capsules beside its icon; they stay
+    // while the pointer is on them (or on the big preview of one) and fold away when it leaves.
+    void SyncFlowPills(int x, int y) {
+        auto& d = live_data_.dock;
+        if (!d.flow_style && d.flow_open_key.empty()) return;
+        const int prev_hot = d.flow_hot_pill;
+        const bool prev_open = d.flow_open_target;
+        const std::wstring prev_key = d.flow_open_key;
+        const size_t prev_n = d.flow_pills.size();
+        const bool busy = session_locked_ || display_off_ || interaction_.side_drawer_open ||
+                          state_.settings.active_scene == model::DesktopScene::Present ||
+                          interaction_.dock_bar_drag.active || dock_bar_resizing_ || dock_sys_pressed_ ||
+                          dock_stack_.IsOpen() || interaction_.dragging_items ||
+                          (overlays_.IsOpen() && overlays_.ActiveKind() != overlays::OverlayKind::ToastCapsule &&
+                           overlays_.ActiveKind() != overlays::OverlayKind::DockVolumeOsd);
+        if (!d.flow_style || busy || !state_.settings.dock_enabled) {
+            if (d.flow_open_target) d.CloseFlowPills();
+        } else if (!dock_bar_pointer_inside_) {
+            if (d.flow_open_target && flow_pill_pressed_ < 0 && !(dock_preview_.IsOpen() && PointerOverDockPreview()))
+                d.CloseFlowPills();
+        } else {
+            const float fx = static_cast<float>(x), fy = static_cast<float>(y);
+            const int hot = d.HitTestFlowPill(fx, fy);
+            const D2D1_RECT_F& c = d.flow_pills_clip;
+            const bool in_row = d.flow_open_target && c.right > c.left && fx >= c.left && fx < c.right + 6.0f &&
+                                fy >= d.pill_rect.top - 4.0f && fy < d.pill_rect.bottom + 8.0f;
+            d.flow_hot_pill = hot;
+            if (!in_row && hot < 0) {
+                const int idx = dock_bar_hovered_idx_;
+                std::vector<HWND> wins;
+                if (idx >= 0 && static_cast<size_t>(idx) < d.items.size()) {
+                    const auto& it = d.items[static_cast<size_t>(idx)];
+                    if (it.kind == render::DockBarItemKind::App && !it.is_ghost) wins = DockPreviewWindows(it);
+                }
+                if (wins.size() >= 2) {
+                    const auto& it = d.items[static_cast<size_t>(idx)];
+                    bool same = d.flow_open_target && it.key == d.flow_open_key &&
+                                d.flow_pills.size() == std::min(wins.size(), render::LiquidDockBarState::kFlowMaxPills);
+                    for (size_t i = 0; same && i < d.flow_pills.size(); ++i) same = d.flow_pills[i].hwnd == wins[i];
+                    if (!same) d.OpenFlowPills(it.key, BuildFlowPills(it, wins), NowAnimMs());
+                } else if (d.flow_open_target) {
+                    d.CloseFlowPills();
+                }
+            }
+        }
+        if (prev_hot != d.flow_hot_pill || prev_open != d.flow_open_target || prev_key != d.flow_open_key ||
+            prev_n != d.flow_pills.size())
+            RecomputeDockSysLayout();
+    }
+
+    void ActivateFlowPill(int i) {
+        auto& d = live_data_.dock;
+        if (i < 0 || static_cast<size_t>(i) >= d.flow_pills.size()) return;
+        const HWND h = d.flow_pills[static_cast<size_t>(i)].hwnd;
+        const int slot = d.FlowOpenItemIndex();
+        const std::wstring key = slot >= 0 ? d.items[static_cast<size_t>(slot)].key : std::wstring{};
+        dock_preview_.Close();
+        dock_preview_hover_.Dismissed(FlowPreviewKey(key, h));   // no big preview again until another capsule
+        SetDockPreviewTimer(false);
+#ifdef PULSE_DESKTOP_DRAG_TEST
+        test_dock_activations_.push_back(L"pill:" + std::to_wstring(reinterpret_cast<uintptr_t>(h)));
+#else
+        if (!render::LiquidDockBarState::IsWindowLiveForActivation(h)) return;
+        if (IsIconic(h)) RestoreWindowWithGenie(h, slot);
+        else ActivateWindowReliably(h);
+#endif
+        for (auto& p : d.flow_pills) p.focused = p.hwnd == h;
+        InvalidateDockBar();
     }
 
     void PinPathsToDock(const std::vector<std::wstring>& raw_paths) {
@@ -9587,6 +9790,7 @@ private:
                     state_.settings.dock_position = 0;
                     if (stage_.Enabled()) ApplyStageSettings();
                 }
+                SyncFlowHotkeys();
                 dock_bar_hovered_idx_ = -1;
                 interaction_.dock_bar_tooltip_index = -1;
                 interaction_.dock_bar_tooltip_alpha = 0.0f;
@@ -12145,6 +12349,14 @@ private:
             OnWinKey(wp);
             return 0;
 
+        case WM_HOTKEY:
+            if (wp == kHotkeyFlowNext || wp == kHotkeyFlowPrev) {
+                handled = true;
+                CycleSameAppWindows(wp == kHotkeyFlowPrev);
+                return 0;
+            }
+            break;
+
         case kMsgForegroundChanged:
             handled = true;
             dock_handoff_.Tick(GetForegroundWindow(), GetTickCount64());
@@ -12712,6 +12924,17 @@ private:
                     dock_bar_resize_start_size_ = state_.settings.dock_icon_size;
                     SetCapture(hwnd);
                     return 0;
+                }
+                if (!on_badge) {
+                    const int pill = live_data_.dock.HitTestFlowPill(static_cast<float>(x), static_cast<float>(y));
+                    if (pill >= 0) {   // 流转栏 window capsule: brought forward on release
+                        flow_pill_pressed_ = pill;
+                        live_data_.dock.flow_hot_pill = pill;
+                        live_data_.dock.flow_pill_pressed = true;
+                        SetCapture(hwnd);
+                        InvalidateDockBar();
+                        return 0;
+                    }
                 }
                 int hit = live_data_.dock.HitTestItem(static_cast<float>(x), static_cast<float>(y));
                 if (on_badge && hit < 0) hit = live_data_.dock.FindItemIndexByKey(live_data_.dock.badge_drag.key);
@@ -13420,6 +13643,7 @@ private:
                 StartAnimClock();
             }
 
+            SyncFlowPills(x, y);
             if (dock_bar_pointer_inside_ || dock_preview_hover_.NeedsTick())
                 TickDockPreview(GetTickCount64());
             else
@@ -13609,6 +13833,7 @@ private:
             }
             if (dock_preview_hover_.NeedsTick()) TickDockPreview(GetTickCount64());
             else if (!dock_bar_pointer_inside_) dock_preview_hover_.Reset();
+            if (!dock_bar_pointer_inside_) SyncFlowPills(-100000, -100000);
             return 0;
         }
 
@@ -13620,6 +13845,16 @@ private:
             releasing_capture_ = true;
             if (GetCapture() == hwnd) ReleaseCapture();
             releasing_capture_ = false;
+            if (flow_pill_pressed_ >= 0) {
+                const int pressed = flow_pill_pressed_;
+                flow_pill_pressed_ = -1;
+                live_data_.dock.flow_pill_pressed = false;
+                if (live_data_.dock.HitTestFlowPill(static_cast<float>(x), static_cast<float>(y)) == pressed)
+                    ActivateFlowPill(pressed);
+                else
+                    InvalidateDockBar();
+                return 0;
+            }
             if (dock_bar_resizing_) {
                 dock_bar_resizing_ = false;
                 RecomputeLayout();
@@ -14722,6 +14957,9 @@ private:
     overlays::DockWindowPreview dock_preview_{};       // 窗口预览 above a running app
     overlays::DockPreviewHover dock_preview_hover_{};
     bool dock_preview_timer_armed_ = false;
+    HWND dock_preview_one_ = nullptr;   // 流转栏: the capsule's window the big preview is for
+    int flow_pill_pressed_ = -1;        // 流转栏: the window capsule held down
+    bool flow_hotkeys_ = false;         // Alt + ` registered
     std::wstring spring_key_;                          // 弹簧文件夹: the Dock folder a file drag rests on
     uint64_t spring_due_ = 0;
 #ifdef PULSE_DESKTOP_DRAG_TEST

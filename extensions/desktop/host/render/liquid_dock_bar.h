@@ -245,6 +245,7 @@ struct LiquidDockBarState {
     bool flow_style = false;
     struct FlowBlob {
         float x = 0.0f, w = 0.0f, vx = 0.0f, vw = 0.0f; // spring state, DIP
+        float h = 0.0f, vh = 0.0f;                      // its height (a capsule is lower than an icon cell)
         float alpha = 0.0f;                             // 0..1 shown
         float hot = 0.0f;                               // 0 = resting on the active app, 1 = following the pointer
         bool placed = false;
@@ -258,6 +259,34 @@ struct LiquidDockBarState {
     };
     FlowRipple flow_ripple{};
     static constexpr double kFlowRippleMs = 460.0;
+    // 流转栏 window capsules: hovering an app with two or more windows opens them inline right of its icon, pushing
+    // the apps after it aside; each pops in kFlowPillStaggerMs after the one before (flow-bar.html). Hovering a
+    // capsule previews that window big; clicking it brings the window forward.
+    struct FlowPill {
+        HWND hwnd = nullptr;
+        std::wstring title;
+        float width = 0.0f;   // at full size, DIP
+        D2D1_RECT_F rect{};   // laid out (full size; the pop-in animates around it)
+        bool focused = false; // the window in front
+    };
+    std::wstring flow_open_key;      // the app whose capsules are out (kept while they fold away)
+    bool flow_open_target = false;   // unfolding (true) or folding away
+    double flow_open_ms = 0.0;       // animation clock when they began to unfold
+    float flow_open_amt = 0.0f;      // 0..1 (springs a little past 1) how far the row is unfolded
+    float flow_open_vel = 0.0f;
+    double flow_open_step_ms = 0.0;
+    std::vector<FlowPill> flow_pills;
+    D2D1_RECT_F flow_pills_clip{};   // the unfolded part of the row
+    int flow_hot_pill = -1;          // capsule under the pointer
+    bool flow_pill_pressed = false;  // ... held down
+    static constexpr size_t kFlowMaxPills = 6;
+    static constexpr double kFlowPillStaggerMs = 22.0;
+    static constexpr double kFlowPillInMs = 440.0;
+    static float FlowPillWidth(const std::wstring& title) noexcept;
+    void OpenFlowPills(const std::wstring& key, std::vector<FlowPill> pills, double now_ms) noexcept;
+    void CloseFlowPills() noexcept { flow_open_target = false; flow_hot_pill = -1; }
+    int HitTestFlowPill(float x, float y) const noexcept;
+    int FlowOpenItemIndex() const noexcept;
     bool HasActiveFlowMotion(double now_ms) const noexcept;
     void UpdateFlowBlob(float cursor_x, float presence, float base, float bar_thick, double now_ms) noexcept;
     void StartFlowRipple(int index, float x, float y, double now_ms) noexcept {

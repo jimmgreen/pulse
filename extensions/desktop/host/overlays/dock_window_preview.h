@@ -39,7 +39,8 @@ constexpr float kDockPreviewMinFactor = 0.62f; // boxes shrink to this before wi
 // `source_sizes`: each window's size (only the aspect is used; 0×0 = unknown, laid out as 16:10).
 // `dock_edge`: 0 bottom (a row above the icon), 1 left / 2 right (a column beside it).
 DockPreviewLayout LayoutDockWindowPreview(const std::vector<SIZE>& source_sizes, const RECT& icon_screen,
-                                          const RECT& work_screen, float scale, uint8_t dock_edge);
+                                          const RECT& work_screen, float scale, uint8_t dock_edge,
+                                          float thumb_factor = 1.0f);
 
 // When the preview opens and closes (unit tested). The host feeds it pointer moves and an on-demand
 // tick: `target` is the key of the running app under the pointer ("" for none), `over_preview` whether
@@ -83,6 +84,7 @@ struct DockWindowPreviewRequest {
     bool dark = true;
     uint32_t accent_argb = 0xFF3B82F6u;
     bool headless = false;         // lay out only; never shown (tests)
+    float thumb_factor = 1.0f;     // >1: larger cards (流转栏's capsule preview shows one window big)
     // A minimised window's card shows this frame when the host has one (asked only for minimised windows);
     // otherwise DWM's own last frame of the window, and failing both the app icon with "已最小化".
     std::function<bool(HWND window, DockPreviewImage& out)> snapshot_fn;

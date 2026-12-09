@@ -1818,12 +1818,53 @@ bool LiquidDockBarState::HasActiveBounce(double now_ms) const noexcept {
     return false;
 }
 
+float LiquidDockBarState::FlowPillWidth(const std::wstring& title) noexcept {
+    float w = 18.0f;   // 9 DIP padding each side
+    for (const wchar_t c : title) w += (c >= 0x2E80) ? 11.0f : (c == L' ' ? 3.2f : 6.1f);
+    return std::clamp(w, 54.0f, 132.0f);
+}
+
+void LiquidDockBarState::OpenFlowPills(const std::wstring& key, std::vector<FlowPill> pills, double now_ms) noexcept {
+    if (pills.size() > kFlowMaxPills) pills.resize(kFlowMaxPills);
+    for (auto& p : pills) p.width = FlowPillWidth(p.title);
+    if (key != flow_open_key || !flow_open_target) {
+        if (key != flow_open_key) { flow_open_amt = 0.0f; flow_open_vel = 0.0f; }   // another app: start folded
+        flow_open_ms = now_ms;
+    }
+    flow_open_key = key;
+    flow_open_target = true;
+    flow_pills = std::move(pills);
+    if (flow_hot_pill >= static_cast<int>(flow_pills.size())) flow_hot_pill = -1;
+}
+
+int LiquidDockBarState::HitTestFlowPill(float x, float y) const noexcept {
+    if (!flow_style || !flow_open_target || flow_open_amt < 0.6f) return -1;
+    for (size_t i = 0; i < flow_pills.size(); ++i) {
+        const auto& r = flow_pills[i].rect;
+        if (x >= r.left - 1.5f && x < r.right + 1.5f && y >= pill_rect.top && y < pill_rect.bottom &&
+            x < flow_pills_clip.right)
+            return static_cast<int>(i);
+    }
+    return -1;
+}
+
+int LiquidDockBarState::FlowOpenItemIndex() const noexcept {
+    if (flow_open_key.empty() || flow_pills.empty()) return -1;
+    for (size_t i = 0; i < items.size(); ++i)
+        if (items[i].key == flow_open_key && !items[i].is_ghost) return static_cast<int>(i);
+    return -1;
+}
+
 bool LiquidDockBarState::HasActiveFlowMotion(double now_ms) const noexcept {
     if (!flow_style) return false;
+    if (!flow_open_key.empty() &&
+        (std::fabs(flow_open_vel) > 0.01f || (flow_open_target ? flow_open_amt < 0.999f : flow_open_amt > 0.0f) ||
+         (flow_open_target && now_ms - flow_open_ms < kFlowPillInMs + kFlowPillStaggerMs * kFlowMaxPills)))
+        return true;
     if (flow_ripple.index >= 0 && now_ms - flow_ripple.start_ms >= 0.0 && now_ms - flow_ripple.start_ms < kFlowRippleMs)
         return true;
     // Still gliding, stretching or fading: keep ticking until the spring settles (no idle frames after).
-    return std::fabs(flow_blob.vx) > 2.0f || std::fabs(flow_blob.vw) > 2.0f ||
+    return std::fabs(flow_blob.vx) > 2.0f || std::fabs(flow_blob.vw) > 2.0f || std::fabs(flow_blob.vh) > 2.0f ||
            (flow_blob.alpha > 0.004f && flow_blob.alpha < 0.996f) ||
            (flow_blob.hot > 0.004f && flow_blob.hot < 0.996f);
 }
@@ -2506,7 +2547,10 @@ void LiquidDockBarState::UpdateFlowBlob(float cursor_x, float presence, float ba
     // Target: the item under the pointer while hovering, else the app in front; nothing => fade out.
     int target = -1;
     const bool hovering = presence > 0.3f && cursor_x > pill_rect.left && cursor_x < pill_rect.right;
-    if (hovering) {
+    const FlowPill* hot_pill = (flow_hot_pill >= 0 && static_cast<size_t>(flow_hot_pill) < flow_pills.size() &&
+                                flow_open_target && hovering)
+        ? &flow_pills[static_cast<size_t>(flow_hot_pill)] : nullptr;
+    if (hovering && !hot_pill) {
         float best = base * 0.5f + 8.0f;
         for (size_t i = 0; i < items.size(); ++i) {
             const auto& it = items[i];
@@ -2515,8 +2559,8 @@ void LiquidDockBarState::UpdateFlowBlob(float cursor_x, float presence, float ba
             if (d < best) { best = d; target = static_cast<int>(i); }
         }
     }
-    const bool hot = target >= 0;
-    if (target < 0) {
+    const bool hot = target >= 0 || hot_pill;
+    if (target < 0 && !hot_pill) {
         for (size_t i = 0; i < items.size(); ++i) {
             const auto& it = items[i];
             if (it.active && it.running && !it.is_ghost && it.kind != DockBarItemKind::Divider) {
@@ -2527,15 +2571,23 @@ void LiquidDockBarState::UpdateFlowBlob(float cursor_x, float presence, float ba
     }
     const double step_ms = (flow_blob.ms > 0.0 && now_ms > flow_blob.ms) ? std::min(now_ms - flow_blob.ms, 48.0) : 0.0;
     if (now_ms > 0.0) flow_blob.ms = now_ms;
-    const float a_target = target >= 0 ? 1.0f : 0.0f;
+    const float a_target = (target >= 0 || hot_pill) ? 1.0f : 0.0f;
     const float h_target = hot ? 1.0f : 0.0f;
-    if (target >= 0) {
-        const auto& it = items[static_cast<size_t>(target)];
-        const float tx = it.draw_cx;
-        const float tw = base * it.slot_factor + 12.0f;
+    if (target >= 0 || hot_pill) {
+        float tx = 0.0f, tw = 0.0f, th = bar_thick - 8.0f;
+        if (hot_pill) {
+            tx = (hot_pill->rect.left + hot_pill->rect.right) * 0.5f;
+            tw = hot_pill->rect.right - hot_pill->rect.left + 4.0f;
+            th = 30.0f;
+        } else {
+            const auto& it = items[static_cast<size_t>(target)];
+            tx = it.draw_cx;
+            tw = base * it.slot_factor + 12.0f;
+        }
         if (!flow_blob.placed || flow_blob.alpha < 0.02f || step_ms <= 0.0) {
             // First showing (or no clock): appear in place, no flight across the bar.
             flow_blob.x = tx; flow_blob.w = tw; flow_blob.vx = 0.0f; flow_blob.vw = 0.0f;
+            flow_blob.h = th; flow_blob.vh = 0.0f;
             flow_blob.placed = true;
         } else {
             // flow-bar.html `snappy` spring (k 520, c 34), 4 ms sub-steps so long frames stay stable.
@@ -2546,14 +2598,18 @@ void LiquidDockBarState::UpdateFlowBlob(float cursor_x, float presence, float ba
                 flow_blob.x += flow_blob.vx * h;
                 flow_blob.vw += (520.0f * (tw - flow_blob.w) - 34.0f * flow_blob.vw) * h;
                 flow_blob.w += flow_blob.vw * h;
+                flow_blob.vh += (520.0f * (th - flow_blob.h) - 34.0f * flow_blob.vh) * h;
+                flow_blob.h += flow_blob.vh * h;
                 left -= 4.0;
             }
             if (std::fabs(tx - flow_blob.x) < 0.2f && std::fabs(flow_blob.vx) < 2.0f) { flow_blob.x = tx; flow_blob.vx = 0.0f; }
             if (std::fabs(tw - flow_blob.w) < 0.2f && std::fabs(flow_blob.vw) < 2.0f) { flow_blob.w = tw; flow_blob.vw = 0.0f; }
+            if (std::fabs(th - flow_blob.h) < 0.2f && std::fabs(flow_blob.vh) < 2.0f) { flow_blob.h = th; flow_blob.vh = 0.0f; }
         }
     } else {
         flow_blob.vx = 0.0f;
         flow_blob.vw = 0.0f;
+        flow_blob.vh = 0.0f;
     }
     if (step_ms > 0.0) {
         const float k = 1.0f - static_cast<float>(std::exp(-step_ms / 70.0));
@@ -2772,6 +2828,38 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
     if (sys_area_enabled) {
         rest_content_len += gap + sys_total_len;
     }
+    // 流转栏 capsules: the row's length at full unfold, and how far it is unfolded now (a soft spring).
+    const int flow_open_idx = flow_style ? FlowOpenItemIndex() : -1;
+    float flow_row_len = 0.0f;
+    if (flow_open_idx >= 0) {
+        flow_row_len = 8.0f;   // lead gap after the icon + a little air at the end
+        for (size_t i = 0; i < flow_pills.size(); ++i) flow_row_len += flow_pills[i].width + (i ? 3.0f : 0.0f);
+        flow_row_len += 4.0f;
+    }
+    if (flow_style && !flow_open_key.empty()) {
+        const double step = (flow_open_step_ms > 0.0 && now_ms > flow_open_step_ms) ? std::min(now_ms - flow_open_step_ms, 48.0) : 0.0;
+        if (now_ms > 0.0) flow_open_step_ms = now_ms;
+        const float target = (flow_open_target && flow_open_idx >= 0) ? 1.0f : 0.0f;
+        if (now_ms <= 0.0) {
+            flow_open_amt = target; flow_open_vel = 0.0f;
+        } else {
+            double left = step;
+            while (left > 0.0) {   // k 300 / c 30: settles in ~0.4 s with a small overshoot, like cubic-bezier(.34,1.36,.5,1)
+                const float h = static_cast<float>(std::min(left, 4.0)) * 0.001f;
+                flow_open_vel += (300.0f * (target - flow_open_amt) - 30.0f * flow_open_vel) * h;
+                flow_open_amt += flow_open_vel * h;
+                left -= 4.0;
+            }
+            if (std::fabs(target - flow_open_amt) < 0.002f && std::fabs(flow_open_vel) < 0.01f) {
+                flow_open_amt = target; flow_open_vel = 0.0f;
+            }
+        }
+        flow_open_amt = std::max(flow_open_amt, 0.0f);
+        if (target == 0.0f && flow_open_amt <= 0.0f) {   // folded away
+            flow_open_key.clear(); flow_pills.clear(); flow_hot_pill = -1;
+        }
+    }
+    const float flow_extra = (flow_open_idx >= 0 && !flow_pills.empty()) ? flow_row_len * flow_open_amt : 0.0f;
     const float rest_len = flow_style ? (wa_w - edge_margin * 2.0f) : (rest_content_len + pad_end * 2.0f);
     rest_pill_w = vertical ? pill_thick : rest_len;
     rest_pill_h = vertical ? rest_len : pill_thick;
@@ -2784,9 +2872,11 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
     // 流转栏 centres the apps on the bar (as the taskbar does), slid left only when they would run into the
     // system capsule at the right end.
     const float sys_reserve = sys_area_enabled ? (gap + sys_total_len) : 0.0f;
+    // Centred on the apps alone: the capsule row grows to the right, so the icon under the pointer stays put
+    // (unless the row would run into the system capsule).
     auto flow_start = [&](float items_len) {
         const float lo = wa_left + edge_margin + pad_end;
-        const float hi = wa_right - edge_margin - pad_end - sys_reserve - items_len;
+        const float hi = wa_right - edge_margin - pad_end - sys_reserve - items_len - flow_extra;
         return std::max(lo, std::min(axis_center - items_len * 0.5f, hi));
     };
     float ra = flow_style ? flow_start(rest_content_len - sys_reserve) : (axis_center - rest_content_len * 0.5f);
@@ -2800,6 +2890,7 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
             items[i].rest_cy = cross_rest_center;
         }
         ra += w + gap * items[i].slot_factor;
+        if (static_cast<int>(i) == flow_open_idx) ra += flow_extra;
     }
 
     // Check active drag-to-reorder / drag-out-to-unpin (modeled on WacOS dock.cpp:412-467)
@@ -2995,7 +3086,19 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
             }
         }
         pos += slot_len(it);
+        if (flow_extra > 0.0f && order[k] == flow_open_idx) {
+            // The capsule row: laid out at full size from the icon's right edge; the clip unfolds over it.
+            const float cy = (pill_rect.top + pill_rect.bottom) * 0.5f;
+            float px = pos + 8.0f;
+            for (auto& p : flow_pills) {
+                p.rect = D2D1::RectF(px, cy - 13.0f, px + p.width, cy + 13.0f);
+                px += p.width + 3.0f;
+            }
+            flow_pills_clip = D2D1::RectF(pos, pill_rect.top + 2.0f, pos + flow_extra, pill_rect.bottom - 2.0f);
+            pos += flow_extra;
+        }
     }
+    if (flow_extra <= 0.0f) flow_pills_clip = {};
     if (flow_style) UpdateFlowBlob(smooth_cursor_axis, presence, base, pill_thick, now_ms);
 
     // Pass 3: Lay out the quieter unified .dk-sys system status & tray capsule (no fisheye distortion)
@@ -3326,6 +3429,7 @@ int LiquidDockBarState::HitTestItem(float x_dip, float y_dip) const noexcept {
     if (reveal_progress < 0.25f) return -1;
     if (pill_rect.right <= pill_rect.left || pill_rect.bottom <= pill_rect.top) return -1;
     if (IsPointInSysArea(x_dip, y_dip)) return -1;
+    if (HitTestFlowPill(x_dip, y_dip) >= 0) return -1;   // a window capsule, not an app
 
     int best = -1;
     float best_dist = 1e9f;
@@ -4325,7 +4429,7 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
         const float a = b.alpha * std::clamp(dock.reveal_progress * 2.2f, 0.0f, 1.0f);
         const float sx = 1.0f + std::min(std::fabs(b.vx) / 2600.0f, 0.28f);
         const float sy = 1.0f / std::sqrt(sx);
-        const float bh = (pill.bottom - pill.top - 8.0f) * sy;
+        const float bh = std::min(b.h > 1.0f ? b.h : (pill.bottom - pill.top - 8.0f), pill.bottom - pill.top - 4.0f) * sy;
         const float bw = b.w * sx;
         const float cy = (pill.top + pill.bottom) * 0.5f;
         const D2D1_RECT_F br_rc = D2D1::RectF(b.x - bw * 0.5f, cy - bh * 0.5f, b.x + bw * 0.5f, cy + bh * 0.5f);
@@ -4544,6 +4648,60 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
                 dc->FillEllipse(D2D1::Ellipse(dot_pt, 2.1f, 2.1f), br.Get());
             }
         }
+    }
+
+    // 2.05. 流转栏 window capsules, popping in one after another inside the unfolding row.
+    if (dock.flow_style && !dock.flow_pills.empty() && dock.flow_pills_clip.right > dock.flow_pills_clip.left + 1.0f) {
+        const float bar_a = std::clamp(dock.reveal_progress * 2.2f, 0.0f, 1.0f);
+        dc->PushAxisAlignedClip(dock.flow_pills_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        for (size_t i = 0; i < dock.flow_pills.size(); ++i) {
+            const auto& p = dock.flow_pills[i];
+            float u = 1.0f;
+            if (now_ms > 0.0 && dock.flow_open_target) {
+                u = static_cast<float>((now_ms - dock.flow_open_ms - LiquidDockBarState::kFlowPillStaggerMs * static_cast<double>(i)) /
+                                       LiquidDockBarState::kFlowPillInMs);
+                u = std::clamp(u, 0.0f, 1.0f);
+            }
+            if (u <= 0.0f) continue;
+            // cubic-bezier(.34,1.36,.5,1)-like: a quick rise with a soft overshoot
+            const float c1 = 1.70158f * 0.9f, c3 = c1 + 1.0f, t = u - 1.0f;
+            const float e = 1.0f + c3 * t * t * t + c1 * t * t;
+            const float a = std::clamp(u * 2.4f, 0.0f, 1.0f) * bar_a;
+            const float s = 0.7f + 0.3f * e;
+            const float cx = (p.rect.left + p.rect.right) * 0.5f - 14.0f * (1.0f - e);
+            const float cy = (p.rect.top + p.rect.bottom) * 0.5f;
+            const float hw = (p.rect.right - p.rect.left) * 0.5f * s, hh = (p.rect.bottom - p.rect.top) * 0.5f * s;
+            const D2D1_RECT_F r = D2D1::RectF(cx - hw, cy - hh, cx + hw, cy + hh);
+            const bool hot = static_cast<int>(i) == dock.flow_hot_pill;
+            const bool pressed = hot && dock.flow_pill_pressed;
+            const D2D1_RECT_F rp = pressed ? D2D1::RectF(r.left + 2.0f, r.top + 1.0f, r.right - 2.0f, r.bottom - 1.0f) : r;
+            const float ink = dark_ink ? 1.0f : 0.0f;
+            br->SetColor(D2D1::ColorF(ink, ink, ink, ((dark_ink ? 0.08f : 0.06f) + (hot ? 0.07f : 0.0f) +
+                                                      (p.focused ? 0.04f : 0.0f)) * a));
+            dc->FillRoundedRectangle(D2D1::RoundedRect(rp, 7.0f * s, 7.0f * s), br.Get());
+            if (p.focused) {
+                br->SetColor(D2D1::ColorF(0.42f, 0.70f, 1.0f, 0.62f * a));
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(rp.left + 0.5f, rp.top + 0.5f, rp.right - 0.5f, rp.bottom - 0.5f),
+                                                           6.5f * s, 6.5f * s), br.Get(), 1.0f);
+            } else {
+                br->SetColor(D2D1::ColorF(ink, ink, ink, (dark_ink ? 0.10f : 0.08f) * a));
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(rp.left + 0.5f, rp.top + 0.5f, rp.right - 0.5f, rp.bottom - 0.5f),
+                                                           6.5f * s, 6.5f * s), br.Get(), 1.0f);
+            }
+            if (draw_text && a > 0.05f && !p.title.empty()) {
+                // Fit the title, ending in "…" when it is longer than the capsule.
+                const float room = (p.rect.right - p.rect.left) - 18.0f;
+                std::wstring t = p.title;
+                if (measure_text && measure_text(t, 11.0f) > room) {
+                    while (t.size() > 1 && measure_text(t + L"…", 11.0f) > room) t.pop_back();
+                    while (t.size() > 1 && (t.back() == L' ' || t.back() == L'-' || t.back() == L'.')) t.pop_back();
+                    t += L"…";
+                }
+                const uint32_t col = dark_ink ? 0xFFE9EEF7u : 0xFF1D2129u;
+                draw_text(t, D2D1::RectF(rp.left + 6.0f, rp.top, rp.right - 6.0f, rp.bottom), 11.0f * s, p.focused, col, a);
+            }
+        }
+        dc->PopAxisAlignedClip();
     }
 
     // 2.1. 流转栏 press ripple: a ring of light spreading from the press point through the item's cell.

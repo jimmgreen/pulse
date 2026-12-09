@@ -35,7 +35,8 @@ int Px(float v) { return static_cast<int>(std::lround(v)); }
 // ---------------------------------------------------------------------------------------------
 
 DockPreviewLayout LayoutDockWindowPreview(const std::vector<SIZE>& source_sizes, const RECT& icon_screen,
-                                          const RECT& work_screen, float scale, uint8_t dock_edge) {
+                                          const RECT& work_screen, float scale, uint8_t dock_edge,
+                                          float thumb_factor) {
     DockPreviewLayout out;
     const size_t n = source_sizes.size();
     if (n == 0) return out;
@@ -44,7 +45,8 @@ DockPreviewLayout LayoutDockWindowPreview(const std::vector<SIZE>& source_sizes,
     const bool vertical = dock_edge == 1 || dock_edge == 2;
     const float avail = vertical ? static_cast<float>(work_screen.bottom - work_screen.top) - 2.0f * margin
                                  : static_cast<float>(work_screen.right - work_screen.left) - 2.0f * margin;
-    const float box_w0 = kDockPreviewThumbW * s, box_h0 = kDockPreviewThumbH * s;
+    const float big = std::clamp(thumb_factor, 1.0f, 2.5f);
+    const float box_w0 = kDockPreviewThumbW * s * big, box_h0 = kDockPreviewThumbH * s * big;
     // Length of one card along the row (or column) for a box factor f.
     auto along = [&](float f) { return vertical ? title_h + box_h0 * f + 2.0f * cp : box_w0 * f + 2.0f * cp; };
     auto total = [&](size_t k, float f) {
@@ -281,7 +283,8 @@ struct DockWindowPreview::Impl {
                 }
             }
         }
-        layout = LayoutDockWindowPreview(sizes, req.icon_screen, req.work_screen, req.scale, req.dock_edge);
+        layout = LayoutDockWindowPreview(sizes, req.icon_screen, req.work_screen, req.scale, req.dock_edge,
+                                         req.thumb_factor);
         open = true;
         if (req.headless) return true;
         // Windows that did not fit give their thumbnails back.
