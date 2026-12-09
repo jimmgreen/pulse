@@ -200,7 +200,12 @@ ExternalLumaResult MainRenderer::ApplyExternalGlassLuma(const uint32_t* pbgra, b
         eff.dispersion = 0;
         eff.frost = (std::max)(eff.frost, 58);
     }
-    return glass_luma_grid_.UpdateExternalGrid(pbgra, motion::NowMs(), eff, dragging);
+    // Text-footprint ink is stateless, so a local change may be visible
+    // even if none of the wider, tracked UI zones flips.
+    const auto before = glass_luma_grid_.Generation();
+    auto result = glass_luma_grid_.UpdateExternalGrid(pbgra, motion::NowMs(), eff, dragging);
+    if (eff.rate != 0 && glass_luma_grid_.Generation() != before) result.any_changed = true;
+    return result;
 #else
     (void)pbgra; (void)settings; (void)dragging;
     return {};

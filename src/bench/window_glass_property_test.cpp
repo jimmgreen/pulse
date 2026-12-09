@@ -12,6 +12,7 @@
 
 #include "../ui/window_glass_surface.h"
 #include "../ui/window_glass_backdrop.h"
+#include "../ui/window_glass_sample_geometry.h"
 #include "../ui/window_glass_theme.h"
 #include "../ui/glass_adaptive_ink.h"
 #include "../ui/window_glass_tint.h"
@@ -1484,6 +1485,24 @@ void L0CutoutAndCoverageProperties(GpuEnv& gpu) {
 void LumaWcagAndThemeProperties(GpuEnv& gpu) {
     GlassTintGuard tint_guard;
     SplitMix64 rng(g_cfg.seed ^ 0x7777ULL);
+    {
+        using pulse::ui::detail::MapGlassLumaCrop;
+        const auto full = MapGlassLumaCrop({40.f, 20.f, 200.f, 140.f}, 240.f, 160.f, 32.f);
+        const auto partial = MapGlassLumaCrop({-80.f, -30.f, 80.f, 90.f}, 160.f, 120.f, 32.f);
+        const auto other = MapGlassLumaCrop({80.f, 60.f, 240.f, 180.f}, 160.f, 120.f, 32.f);
+        const auto absent = MapGlassLumaCrop({-200.f, 10.f, -100.f, 30.f}, 160.f, 120.f, 32.f);
+        Report(full.valid && full.grid.left == 0.f && full.grid.right == 32.f &&
+               full.grid.top == 0.f && full.grid.bottom == 32.f &&
+               partial.valid && partial.grid.left == 16.f && partial.grid.top == 8.f &&
+               partial.grid.right == 32.f && other.valid && other.grid.right == 16.f &&
+               other.grid.bottom == 16.f && !absent.valid,
+               "Partial glass capture clips the source and the same client-grid footprint", "");
+        uint32_t before[32 * 32]{}, after[32 * 32]{};
+        after[17] = 0xff1a1a1au;
+        Report(pulse::ui::detail::GlassLumaCellChanged(before, after) &&
+               !pulse::ui::detail::GlassLumaCellChanged(before, before),
+               "One changed luma cell is enough to refresh local ink, but identical grids are skipped", "");
+    }
 
     {
         constexpr size_t side = pulse::ui::WindowGlassLumaGrid::kGridSide;

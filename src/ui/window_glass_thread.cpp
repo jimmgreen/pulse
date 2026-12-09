@@ -1,5 +1,6 @@
 // window_glass_thread.cpp — Dedicated-thread DirectComposition Liquid Glass renderer.
 #include "window_glass_thread.h"
+#include "window_glass_sample_geometry.h"
 #include "../common/os_version.h"
 #include "glass_display_rate.h"
 #include "window_glass_surface.h"
@@ -789,17 +790,16 @@ struct WindowGlassThread::Impl {
     }
 
     void SampleLumaAsync(ID2D1Bitmap1* src_bmp, uint32_t sw, uint32_t sh,
-                         const D2D1_RECT_F& crop_px, uint64_t source_gen, bool force_sync) noexcept {
+                         const D2D1_RECT_F& crop_px, uint64_t source_gen, bool force_sync,
+                         bool dark, ID2D1Bitmap1* fallback = nullptr,
+                         const D2D1_RECT_F& fallback_crop = {}) noexcept {
         if (!src_bmp || !sw || !sh || !EnsureLumaStaging()) return;
-        D2D1_RECT_F sr{
-            std::clamp(crop_px.left, 0.f, float(sw)),
-            std::clamp(crop_px.top, 0.f, float(sh)),
-            std::clamp(crop_px.right, 0.f, float(sw)),
-            std::clamp(crop_px.bottom, 0.f, float(sh))
-        };
-        if (sr.right <= sr.left + 0.5f || sr.bottom <= sr.top + 0.5f) {
-            sr = {0.f, 0.f, float(sw), float(sh)};
-        }
+        constexpr float kS = float(WindowGlassLumaGrid::kGridSide);
+        const auto crop = detail::MapGlassLumaCrop(crop_px, float(sw), float(sh), kS);
+        const auto fallback_size = fallback ? fallback->GetPixelSize() : D2D1_SIZE_U{};
+        const auto fill = detail::MapGlassLumaCrop(fallback_crop, float(fallback_size.width),
+                                                  float(fallback_size.height), kS);
+        if (!crop.valid && !fill.valid) return;
 
         const uint64_t now = GetTickCount64();
         if (source_gen && source_gen != luma_seen_gen) {
@@ -810,17 +810,25 @@ struct WindowGlassThread::Impl {
             luma_live_stream = false;
         }
 
-        const bool crop_chg = std::fabs(sr.left - luma_last_crop.left) > 0.5f ||
-                              std::fabs(sr.top - luma_last_crop.top) > 0.5f ||
-                              std::fabs(sr.right - luma_last_crop.right) > 0.5f ||
-                              std::fabs(sr.bottom - luma_last_crop.bottom) > 0.5f;
+        const bool crop_chg = std::fabs(crop_px.left - luma_last_crop.left) > 0.5f ||
+                              std::fabs(crop_px.top - luma_last_crop.top) > 0.5f ||
+                              std::fabs(crop_px.right - luma_last_crop.right) > 0.5f ||
+                              std::fabs(crop_px.bottom - luma_last_crop.bottom) > 0.5f;
         const bool gen_chg = (source_gen == 0) || (source_gen != luma_sampled_gen);
-        constexpr uint32_t kS = static_cast<uint32_t>(WindowGlassLumaGrid::kGridSide);
-        const D2D1_RECT_F dst{0.f, 0.f, float(kS), float(kS)};
+        constexpr uint32_t kSide = static_cast<uint32_t>(WindowGlassLumaGrid::kGridSide);
 
-        auto draw_16 = [&]() noexcept {
+        auto draw_grid = [&]() noexcept {
             return detail::DrawOnTarget(luma_dc.Get(), luma_rt.Get(), [&] {
-                luma_dc->DrawBitmap(src_bmp, &dst, 1.f, D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR, &sr);
+                const bool full = crop.valid && crop.grid.left == 0.f && crop.grid.top == 0.f &&
+                                  crop.grid.right == kS && crop.grid.bottom == kS;
+                if (!full) {
+                    luma_dc->Clear(dark ? D2D1::ColorF(0.08f, 0.09f, 0.12f)
+                                        : D2D1::ColorF(0.96f, 0.97f, 0.99f));
+                    if (fill.valid) luma_dc->DrawBitmap(fallback, &fill.grid, 1.f,
+                        D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR, &fill.source);
+                }
+                if (crop.valid) luma_dc->DrawBitmap(src_bmp, &crop.grid, 1.f,
+                    D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR, &crop.source);
             });
         };
         auto harvest_slot = [&](unsigned slot, UINT map_flags) noexcept -> bool {
@@ -829,24 +837,24 @@ struct WindowGlassThread::Impl {
                 return false;
             }
             const auto* bytes = static_cast<const uint8_t*>(m.pData);
-            for (uint32_t y = 0; y < kS; ++y) {
-                std::memcpy(last_harvested_pbgra + y * kS, bytes + size_t(y) * m.RowPitch, kS * 4u);
+            for (uint32_t y = 0; y < kSide; ++y) {
+                std::memcpy(last_harvested_pbgra + y * kSide, bytes + size_t(y) * m.RowPitch, kSide * 4u);
             }
             d3d_ctx->Unmap(luma_stage[slot].Get(), 0);
             has_harvested_pbgra = true;
-            local_luma.UpdateGridPbgra(reinterpret_cast<const uint8_t*>(last_harvested_pbgra), kS * 4u, kS);
+            local_luma.UpdateGridPbgra(reinterpret_cast<const uint8_t*>(last_harvested_pbgra), kSide * 4u, kSide);
             return true;
         };
 
         if (force_sync || !local_luma.Valid()) {
             luma_pending = false;
             luma_deferred = false;
-            if (draw_16()) {
+            if (draw_grid()) {
                 d3d_ctx->CopyResource(luma_stage[0].Get(), luma_tex.Get());
                 if (harvest_slot(0, 0)) {
                     luma_rb_tick = now;
                     luma_sampled_gen = source_gen;
-                    luma_last_crop = sr;
+                    luma_last_crop = crop_px;
                 }
             }
             return;
@@ -856,14 +864,14 @@ struct WindowGlassThread::Impl {
         }
         if (!luma_pending && (gen_chg || crop_chg || luma_deferred)) {
             if (now - luma_rb_tick >= 33u) {
-                if (draw_16()) {
+                if (draw_grid()) {
                     luma_slot ^= 1u;
                     d3d_ctx->CopyResource(luma_stage[luma_slot].Get(), luma_tex.Get());
                     luma_pending = true;
                     luma_deferred = false;
                     luma_rb_tick = now;
                     luma_sampled_gen = source_gen;
-                    luma_last_crop = sr;
+                    luma_last_crop = crop_px;
                 }
             } else {
                 luma_deferred = true;
@@ -881,34 +889,24 @@ struct WindowGlassThread::Impl {
         const bool coarse_flipped = !luma_ever_posted || (coarse_mask != last_posted_coarse_mask);
         const uint64_t sig = local_luma.ComputeInkSignature();
 
-        if (dragging_now && luma_ever_posted && !force_notify) {
-            // A narrow spot can cover a filename without flipping one of the
-            // coarse 8x8 blocks. Compare the grid already published to the UI.
-            const bool live = fine_live_ink;
-            bool fine_flip = false;
-            if (live && !coarse_flipped) {
-                auto luma = [](uint32_t px) noexcept {
-                    return (54u * ((px >> 16) & 255u) + 183u * ((px >> 8) & 255u) + 19u * (px & 255u)) >> 8;
-                };
-                unsigned switched = 0;
-                for (size_t i = 0; i < WindowGlassLumaGrid::kGridPixels; ++i) {
-                    const auto was = luma(luma_pixels[i]), now = luma(last_harvested_pbgra[i]);
-                    if (((was < 108u && now > 130u) || (now < 108u && was > 130u)) && ++switched >= 4) {
-                        fine_flip = true;
-                        break;
-                    }
-                }
-            }
-            const uint64_t delay = live ? 50u : 90u;
-            if ((!coarse_flipped && !fine_flip) ||
-                (last_drag_luma_post_ms != 0 && now_ms >= last_drag_luma_post_ms &&
-                 (now_ms - last_drag_luma_post_ms) < delay)) {
-                luma_deferred_publish = true;
+        // A single grid cell can cover a glyph, even if the coarse 8x8
+        // mask and the tracked large zones do not change their ink.
+        const bool fine_delta = fine_live_ink && luma_ever_posted && !coarse_flipped &&
+            detail::GlassLumaCellChanged(luma_pixels, last_harvested_pbgra);
+        if (luma_ever_posted && !force_notify) {
+            if (!coarse_flipped && !fine_delta && (dragging_now || sig == last_posted_ink_sig)) {
+                if (dragging_now) luma_deferred_publish = true;
                 return;
             }
-            last_drag_luma_post_ms = now_ms;
-        } else if (!force_notify && luma_ever_posted && !coarse_flipped && sig == last_posted_ink_sig) {
-            return;
+            if (dragging_now || (!coarse_flipped && fine_delta)) {
+                const uint64_t delay = fine_live_ink ? 50u : 90u;
+                if (last_drag_luma_post_ms != 0 && now_ms >= last_drag_luma_post_ms &&
+                    (now_ms - last_drag_luma_post_ms) < delay) {
+                    luma_deferred_publish = true;
+                    return;
+                }
+                last_drag_luma_post_ms = now_ms;
+            }
         }
 
         // Lock-free seqlock write (CE-T1: release fence after odd store orders memcpy after odd seq).
@@ -1374,7 +1372,7 @@ struct WindowGlassThread::Impl {
             const float v0 = float(ky) / float(h);
             const float u1 = float(kx + LONG(std::ceil(win_px.right))) / float(w);
             const float v1 = float(ky + LONG(std::ceil(win_px.bottom))) / float(h);
-            SampleLumaAsync(ls, sw, sh, {u0 * sw, v0 * sh, u1 * sw, v1 * sh}, 1u, !local_luma.Valid());
+            SampleLumaAsync(ls, sw, sh, {u0 * sw, v0 * sh, u1 * sw, v1 * sh}, 1u, !local_luma.Valid(), sc.dark);
         }
         detail::SyncLumaPanels(&local_luma, eff_settings, panels);
         const auto plan = detail::ComputeGlassLayerPlan(win_px, s, sc.shell_radius_dip, sc.dark, panels, eff_settings, &local_luma);
@@ -1424,20 +1422,10 @@ struct WindowGlassThread::Impl {
         if (IsIconic(hwnd)) return false;
 
         POINT origin{};
-        bool have_origin = false;
-        if (move_valid.load(std::memory_order_acquire) && cur_move_seq != last_presented_move_seq) {
-            const LONG mx = move_x.load(std::memory_order_relaxed);
-            const LONG my = move_y.load(std::memory_order_relaxed);
-            if (mx > -10000 && my > -10000) {
-                origin.x = mx;
-                origin.y = my;
-                have_origin = true;
-            }
-        }
-        if (!have_origin) {
-            have_origin = ClientToScreen(hwnd, &origin) != FALSE;
-        }
-        if (!have_origin) return false;
+        // Read one actual client point for both the underlay and luma crop.
+        // A cached WM_MOVE from a different instant (or a torn x/y pair)
+        // must never advance the sample ahead of the presented window.
+        if (!ClientToScreen(hwnd, &origin)) return false;
         if ((origin.x <= -10000 || origin.y <= -10000) &&
             !(GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW)) {
             return false;
@@ -1643,9 +1631,10 @@ struct WindowGlassThread::Impl {
             const auto clip = WindowRefractedUnderlay::Coverage(source_screen, origin, win_px);
             const bool full = (clip.left == win_px.left && clip.top == win_px.top &&
                                clip.right == win_px.right && clip.bottom == win_px.bottom);
+            StaticPlateMeta overhang{};
             if (!full) {
                 // Paint static plate beneath non-captured overhang pixels so edges never stretch.
-                if (!RenderStaticPlate(sc, origin, win_px, panels, eff, true, false)) {
+                if (!RenderStaticPlate(sc, origin, win_px, panels, eff, true, false, &overhang)) {
                     dc->Clear(sc.dark ? D2D1::ColorF(0.08f, 0.09f, 0.12f, 0.80f)
                                       : D2D1::ColorF(0.96f, 0.97f, 0.99f, 0.80f));
                 }
@@ -1660,10 +1649,21 @@ struct WindowGlassThread::Impl {
                 ID2D1Bitmap1* ls = frost.bitmap ? frost.bitmap : sharp_bmp;
                 const uint32_t sw = frost.bitmap ? frost.width : src_sz.width;
                 const uint32_t sh = frost.bitmap ? frost.height : src_sz.height;
+                D2D1_RECT_F wall_crop{};
+                if (overhang.wall && overhang.src_lw && overhang.src_lh) {
+                    const auto sz = overhang.wall->GetPixelSize();
+                    const float wx = float(sz.width) / overhang.src_lw;
+                    const float wy = float(sz.height) / overhang.src_lh;
+                    wall_crop = {overhang.ox * wx, overhang.oy * wy,
+                                 (overhang.ox + lw) * wx, (overhang.oy + lh) * wy};
+                }
+                // Describe the entire client in source coordinates. The crop
+                // helper clips both ends together so a partial WGC footprint
+                // cannot stretch the black/white boundary across the window.
                 SampleLumaAsync(ls, sw, sh,
-                                {(clip.left + ox) / float(slw) * sw, (clip.top + oy) / float(slh) * sh,
-                                 (clip.right + ox) / float(slw) * sw, (clip.bottom + oy) / float(slh) * sh},
-                                source_gen, !local_luma.Valid());
+                                {ox / float(slw) * sw, oy / float(slh) * sh,
+                                 (float(lw) + ox) / float(slw) * sw, (float(lh) + oy) / float(slh) * sh},
+                                source_gen, !local_luma.Valid(), sc.dark, overhang.wall, wall_crop);
                 detail::SyncLumaPanels(&local_luma, eff, panels);
                 const auto plan = detail::ComputeGlassLayerPlan(win_px, s, sc.shell_radius_dip, sc.dark, panels, eff, &local_luma);
 
@@ -1924,7 +1924,7 @@ struct WindowGlassThread::Impl {
             if (luma_deferred_publish &&
                 (last_move_ms == 0 || now_ms < last_move_ms || (now_ms - last_move_ms) >= 120u)) {
                 luma_deferred_publish = false;
-                MaybePublishLumaToUi(false, false);
+                MaybePublishLumaToUi(false, false, cur_scene.settings.rate != 0 && !cur_scene.battery_static);
             }
             if (popup_any_active.load(std::memory_order_acquire) || popup_luma_tex) {
                 SamplePopupSlots(cur_scene, now_ms);

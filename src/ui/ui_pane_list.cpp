@@ -8333,14 +8333,40 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
             if (vm.view_mode == ViewMode::Details) {
                 D2D1_COLOR_F detail_bg = theme.bg;
                 float detail_veil = pane_veil_saved;
+                D2D1_COLOR_F plain_meta_ink{};
+                const bool local_meta_ink = col_glass && external_glass_backdrop_ && flyout_settings_.rate != 0 &&
+                                            !selected && !hover && !IsHighContrast();
                 const auto draw_detail_text = [&](std::wstring_view text, float left, float width,
                                                   DWRITE_TEXT_ALIGNMENT alignment) {
                     // Every metadata column centers in the row, independently of
                     // the filename's optional two-line name/snippet layout.
                     const auto text_bounds = D2D1::RectF(left, cell.top + scale_, left + width, cell.bottom - scale_);
                     auto* format = compositor_->FileNameFormat();
-                    const bool luma_fits = !IsHighContrast() && format && !text.empty() && width > 1.0f &&
-                        typography::MeasureLine(compositor_, format, text) <= width;
+                    const bool can_measure = !IsHighContrast() && format && !text.empty() && width > 1.0f;
+                    const float measured = can_measure ? typography::MeasureLine(compositor_, format, text) : 0.0f;
+                    const bool luma_fits = can_measure && measured <= width;
+                    const auto original = brTextSecondary_->GetColor();
+                    const bool adapt = local_meta_ink && luma_fits && measured > 0.f &&
+                        original.r == plain_meta_ink.r && original.g == plain_meta_ink.g && original.b == plain_meta_ink.b;
+                    struct RestoreMetaInk {
+                        ID2D1SolidColorBrush* brush;
+                        D2D1_COLOR_F ink;
+                        ~RestoreMetaInk() { if (brush) brush->SetColor(ink); }
+                    } restore{adapt ? brTextSecondary_.get() : nullptr, original};
+                    if (adapt) {
+                        // Reuse the measured line, not the column's rectangular
+                        // band. Leave semantic colors (status/capacity/plugins) alone.
+                        const float x = alignment == DWRITE_TEXT_ALIGNMENT_TRAILING ? left + width - measured
+                                      : alignment == DWRITE_TEXT_ALIGNMENT_CENTER ? left + (width - measured) * 0.5f
+                                                                                   : left;
+                        const float mid = (text_bounds.top + text_bounds.bottom) * 0.5f;
+                        const float half = (std::min)((text_bounds.bottom - text_bounds.top) * 0.5f, 8.0f * scale_);
+                        const bool light = glass_luma_grid_.PreferLightInkForText(
+                            {x + row_dx, mid - half + row_dy, x + measured + row_dx, mid + half + row_dy},
+                            frame_rect_, active_pane_glass_cols_->host_zone, GlassPerceivedLuma(original) > 0.55f);
+                        brTextSecondary_->SetColor(light ? D2D1::ColorF(0xE9EDF3, original.a)
+                                                        : D2D1::ColorF(0x20242C, original.a));
+                    }
                     if (!IsHighContrast() && painter_.GlassMode() && format && !text.empty() && width > 1.0f) {
                         const D2D1_COLOR_F ink = brTextSecondary_->GetColor();
                         if (ink.a >= 0.35f) {
@@ -8402,6 +8428,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     detail_bg = col_t.bg;
                     detail_veil = col_veil;
                     const D2D1_COLOR_F secondary = make_meta_ink(col_t);
+                    plain_meta_ink = secondary;
                     MakeBrush(dc, secondary, brTextSecondary_);
                     if (col_glass) {
                         text_background_ = col_t.bg;
