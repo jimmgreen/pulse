@@ -38,9 +38,9 @@ DirectoriesBackend Backend(AppState &owner) {
         return PULSE_OK;
     };
     // Accepts only the caller window's active tab, at the exact folder and
-    // pulse.context navigation revision the plugin observed. An in-flight
-    // background refresh is joined instead of restarted so rapid requests
-    // coalesce into one enumeration.
+    // pulse.context navigation revision the plugin observed. A queued pass may
+    // be joined; if enumeration already started, a fresh pass is required so a
+    // later caller cannot be satisfied by a listing older than its request.
     backend.refresh_current = [window](const CallerBinding &caller, const std::wstring &path,
                                        uint64_t *generation, uint64_t *tab_token) -> PulseStatus {
         if (!generation || !tab_token || !Caller(window, caller)) return PULSE_ERROR_STATE;
@@ -53,7 +53,13 @@ DirectoriesBackend Backend(AppState &owner) {
         const auto normalized = fs::NormalizePath(path);
         if (normalized.empty() || _wcsicmp(tab->current_path.c_str(), normalized.c_str()) != 0)
             return PULSE_ERROR_STATE;
-        if (tab->pending_generation == 0)
+        // Join only a pass that has not begun enumerating. Once a worker has
+        // started, a later request must start a fresh pass: joining would
+        // otherwise return a listing that predates the caller's change. The
+        // started marker persists until the UI consumes the result, covering
+        // the window between enumeration finishing and application.
+        const bool pass_started = tab->pending_generation != 0 && state->worker.HasStarted(tab->pending_generation);
+        if (tab->pending_generation == 0 || pass_started)
             RefreshPath(*state, tab->current_path, RefreshReason::Background);
         if (tab->pending_generation == 0) return PULSE_ERROR_STATE;
         if (!tab->native_refresh_token) tab->native_refresh_token = NewTabToken();

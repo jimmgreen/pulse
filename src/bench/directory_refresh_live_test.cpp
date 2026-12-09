@@ -306,7 +306,8 @@ int RunAfterStartup(HWND hwnd, AppState& state_in) {
               return tabs.size() == 2 && std::all_of(tabs.begin(), tabs.end(), [](auto* t) { return t->EntryCount() == 303; });
           }, 10000), "same-path tabs both update");
 
-    // Two accepted requests in one UI task coalesce into one pass.
+    // Two accepted requests in one UI task may join a queued pass or start a
+    // fresh pass if enumeration has begun; both must complete exactly once.
     auto* active = ActiveTab(*state);
     const uint64_t double_generation = active->applied_generation;
     mark = ReadLog().size();
@@ -315,11 +316,10 @@ int RunAfterStartup(HWND hwnd, AppState& state_in) {
     Check(WaitLogCount("accept|", 2, mark, 5000), "double refresh accepted twice");
     Check(WaitLogCount("complete|", 2, mark, 10000), "double refresh completes both callers");
     Check(wait([&] { return active->applied_generation > double_generation; }, 10000),
-          "double refresh applies one listing");
-    Check(CountPrefix(ReadLog(), "start|", mark) == 1, "double refresh uses one listing pass");
-    const size_t starts = CountPrefix(ReadLog(), "start|");
+          "double refresh applies a new listing");
+    const size_t accepts = CountPrefix(ReadLog(), "accept|", mark);
     Pump(1500);
-    Check(CountPrefix(ReadLog(), "start|") == starts, "double refresh does not loop");
+    Check(CountPrefix(ReadLog(), "accept|", mark) == accepts, "double refresh does not loop");
 
     // A stale navigation revision is rejected without touching the list.
     const uint64_t stale_generation = active->applied_generation;

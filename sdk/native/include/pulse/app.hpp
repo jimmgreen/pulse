@@ -737,9 +737,10 @@ public:
     // external change or cloud sync. PULSE_OK means accepted, not finished; `done`
     // runs later on the UI thread with PULSE_OK and the applied row count, or
     // PULSE_ERROR_STATE/LOAD and system_error. The host rejects stale contexts,
-    // coalesces concurrent requests, keeps history/sort/view, and restores
-    // selection/scroll where possible. Returns UNAVAILABLE on hosts without
-    // pulse.directories V2; keep a manual-refresh fallback for those.
+    // joins a queued pass but starts a fresh pass once enumeration is underway,
+    // keeps history/sort/view, and restores selection/scroll where possible.
+    // Returns UNAVAILABLE on hosts without pulse.directories V2; keep a
+    // manual-refresh fallback for those.
     using FolderRefreshFn = std::function<void(PulseStatus status, uint32_t system_error, uint64_t rows)>;
     PulseStatus RefreshCurrentFolder(const FolderContext& folder, FolderRefreshFn done, uint32_t flags = 0,
                                      uint64_t* request_id = nullptr) {
@@ -769,7 +770,8 @@ public:
         return status;
     }
     // Suppresses a pending RefreshCurrentFolder completion; OK even if it already
-    // finished, STATE when the host no longer knows the request.
+    // finished, STATE when the host no longer knows the request. A host-detected
+    // stale request still completes with STATE; Stop suppresses pending callbacks.
     PulseStatus CancelRefresh(uint64_t request_id) {
         if (!directories_) return PULSE_ERROR_UNAVAILABLE;
         const auto& api = directories_->Table();

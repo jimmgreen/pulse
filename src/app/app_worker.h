@@ -17,6 +17,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace pulse::app {
@@ -104,6 +105,12 @@ public:
 
     bool EnqueueIo(std::function<void()> task);
     void EnqueueSerialIo(std::function<void()> task);
+    // True once a worker has begun the generation and until the UI consumes
+    // its result. A queued generation may still be joined; a started one must
+    // not be treated as fresh.
+    bool HasStarted(uint64_t generation) const;
+    // Marks a delivered generation as consumed by the UI thread.
+    void MarkSettled(uint64_t generation);
 
 private:
     void WorkerThread();
@@ -121,6 +128,8 @@ private:
     bool stopped_ = false;
     uint64_t global_gen_ = 0;
     std::unordered_map<std::wstring, uint64_t> current_gen_;
+    mutable std::mutex started_mutex_;
+    std::unordered_set<uint64_t> started_;
 };
 
 } // namespace pulse::app

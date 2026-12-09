@@ -92,9 +92,12 @@ typedef struct PulseDirectoriesV1 {
    pulse.context snapshot the caller observed: a different path, tab, owner,
    thread or revision is rejected with STATE and starts no work. A tab that is
    still loading or has no applied listing is rejected with STATE as well.
-   flags is reserved (0). PULSE_OK means accepted (possibly joined to a refresh
-   already running), never that enumeration finished. The deferred reply carries
-   operation PULSE_DIRECTORY_REFRESH_CURRENT: PULSE_OK after the new listing is
+   flags is reserved (0). PULSE_OK means accepted (possibly joined to a pass
+   that has not begun enumerating), never that enumeration finished. If a pass
+   already began, the host starts a fresh pass so a later request cannot be
+   satisfied by a listing older than the request; all pending callers for the
+   tab complete on the latest applied pass. The deferred reply carries operation
+   PULSE_DIRECTORY_REFRESH_CURRENT: PULSE_OK after the new listing is
    applied and total is its row count; PULSE_ERROR_STATE when the tab, path or
    request became stale or the pass was cancelled; PULSE_ERROR_LOAD when
    enumeration failed, with system_error. directory_id/snapshot_id/rows are 0
@@ -102,8 +105,11 @@ typedef struct PulseDirectoriesV1 {
    and the active tab do not change; selection is restored by name where the
    item still exists and the scroll position is kept where the old order
    survives. Work runs off the UI thread, concurrent requests for one tab are
-   coalesced, and a refresh started from a completion callback is delivered by a
-   later poll rather than reentrantly. cancel suppresses the completion.
+   coalesced while the pass is still queued, and a refresh started from a
+   completion callback is delivered by a later poll rather than reentrantly.
+   Plugin cancel suppresses the completion; a request that becomes stale
+   because the tab, path or navigation revision changed completes with STATE;
+   extension stop/close suppresses pending completions.
    Requires files.readDirectory. */
 typedef struct PulseDirectoriesV2 {
     uint32_t size;

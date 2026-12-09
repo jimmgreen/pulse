@@ -2107,7 +2107,10 @@ void ApplyWorkerResult(AppState& s, app::WorkResult& res) {
     // then let every window that shares the core pick it up.
     bool has_panes = false;
     app::ForEachWindowSharingCore(s, [&](AppState& window) { has_panes = has_panes || !Panes(window).empty(); });
-    if (!has_panes) return;
+    if (!has_panes) {
+        s.worker.MarkSettled(res.generation);
+        return;
+    }
     app::ForEachWindowSharingCore(s, [&](AppState& window) {
         ForEachPane(window, [&](app::Pane& pane) {
             auto* tab = pane.ActiveTab();
@@ -2163,6 +2166,7 @@ void ApplyWorkerResult(AppState& s, app::WorkResult& res) {
             InvalidateRect(window.hwnd, nullptr, FALSE);
         });
     }
+    s.worker.MarkSettled(res.generation);
 }
 
 void ProcessPendingResults(AppState& s) {
