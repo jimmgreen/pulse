@@ -5912,6 +5912,45 @@ int main(int argc, char** argv) {
     if (SuiteSelected("MinimizeRestoreZeroFlash")) MinimizeRestoreZeroFlashProperties(gpu);
     if (SuiteSelected("ResizeAndPopupGlass")) ResizeAndPopupGlassProperties();
     if (SuiteSelected("Adaptive2DContrast")) Adaptive2DContrastAndPausePopupProperties();
+    if (SuiteSelected("StableLiveInk")) {
+        using namespace pulse::ui;
+        WindowGlassLumaGrid grid;
+        WindowGlassSettings settings;
+        grid.SetPinnedInk(true);
+        float minimum_primary = 21.0f, minimum_secondary = 21.0f;
+        bool fixed = true, rendered_plan_matches = true;
+        for (bool dark : {false, true}) for (int opacity : {0, 30, 60, 100}) {
+            settings.opacity = opacity;
+            grid.BeginFrame(100, settings);
+            const auto box = D2D1::RectF(0, 0, 900, 600);
+            const auto base = MakeTheme(dark, HexColor(0x2176FF));
+            auto first = grid.SampleZonePx(box, box, dark, GlassZoneId::Shell);
+            const auto theme = MakeGlassZoneTheme(base, first, true);
+            const auto pane = MakeL2FrostedPanePanelPx(box, 1.0f, GlassZoneId::FilePane, 12.0f);
+            const auto plan = detail::ComputeGlassLayerPlan(box, 1.0f, 8.0f, dark, {&pane, 1}, settings, &grid);
+            rendered_plan_matches &= plan.panel_count == 1 && plan.shell_cfg.tint.a == first.recommended_veil_alpha &&
+                plan.panels[0].cfg.tint.a == first.recommended_veil_alpha;
+            for (uint32_t backing : {0xFFFFFFu, 0x000000u, 0xFF0000u, 0x00FF00u, 0x0077FFu, 0xB5B5B5u}) {
+                grid.UpdateGridUniform(HexColor(backing));
+                const auto m = grid.SampleZonePx(box, box, dark, GlassZoneId::FilePane);
+                const auto plate = BlendOver(m.VeilTintColor(), HexColor(backing));
+                minimum_primary = std::min(minimum_primary, GlassContrastRatio(BlendOver(theme.text, plate), plate));
+                minimum_secondary = std::min(minimum_secondary, GlassContrastRatio(BlendOver(theme.text_secondary, plate), plate));
+                fixed &= m.light_ink == dark && m.pinned &&
+                    m.recommended_veil_alpha == first.recommended_veil_alpha &&
+                    !grid.HasUnconvergedPolarity();
+            }
+        }
+        Report(fixed, "StableLiveInk: changing desktop samples do not flip the chosen live ink");
+        Report(rendered_plan_matches, "StableLiveInk: independently drawn file tile retains the physical veil floor");
+        Report(minimum_primary >= 7.0f && minimum_secondary >= 4.5f,
+               "StableLiveInk: actual sRGB veil model keeps primary >=7:1 and secondary >=4.5:1");
+        grid.SetPinnedInk(false);
+        grid.UpdateGridUniform(HexColor(0xFFFFFF));
+        const auto adapted = grid.SampleZone(D2D1::RectF(0, 0, 120, 60), D2D1::SizeF(120, 60), true, -1);
+        Report(adapted.valid && !adapted.light_ink && !adapted.pinned,
+               "StableLiveInk: switching to static restores adaptive polarity");
+    }
 
     std::printf("Window Glass Properties: %d checks, %d failures (seed=0x%llx)\n",
                 g_total_checks, g_failed_checks, static_cast<unsigned long long>(g_cfg.seed));

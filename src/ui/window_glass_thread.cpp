@@ -872,7 +872,7 @@ struct WindowGlassThread::Impl {
     }
 
     void MaybePublishLumaToUi(bool force_notify = false, bool dragging_now = false) noexcept {
-        if (!has_harvested_pbgra || !local_luma.Valid()) return;
+        if (!has_harvested_pbgra || !local_luma.Valid() || local_luma.PinnedInk()) return;
         const uint64_t now_ms = GetTickCount64();
         const uint64_t coarse_mask = ComputeCoarsePolarityMask(
             last_harvested_pbgra, int(WindowGlassLumaGrid::kGridSide),
@@ -1439,6 +1439,13 @@ struct WindowGlassThread::Impl {
         const bool dragging_now = (cur_move_seq != last_presented_move_seq) ||
             (last_move_ms != 0 && now_ms >= last_move_ms && (now_ms - last_move_ms) < 120u) ||
             resizing_now;
+        if (realtime != local_luma.PinnedInk()) {
+            luma_pending = false;
+            luma_deferred = false;
+            luma_deferred_publish = false;
+            local_luma.Invalidate();
+        }
+        local_luma.SetPinnedInk(realtime);
         local_luma.BeginFrame(now_ms, eff, dragging_now);
 
         // ---------------------------------------------------------------------
@@ -1644,10 +1651,12 @@ struct WindowGlassThread::Impl {
                 ID2D1Bitmap1* ls = frost.bitmap ? frost.bitmap : sharp_bmp;
                 const uint32_t sw = frost.bitmap ? frost.width : src_sz.width;
                 const uint32_t sh = frost.bitmap ? frost.height : src_sz.height;
-                SampleLumaAsync(ls, sw, sh,
-                                {(clip.left + ox) / float(slw) * sw, (clip.top + oy) / float(slh) * sh,
-                                 (clip.right + ox) / float(slw) * sw, (clip.bottom + oy) / float(slh) * sh},
-                                source_gen, !local_luma.Valid());
+                if (!local_luma.PinnedInk()) {
+                    SampleLumaAsync(ls, sw, sh,
+                                   {(clip.left + ox) / float(slw) * sw, (clip.top + oy) / float(slh) * sh,
+                                    (clip.right + ox) / float(slw) * sw, (clip.bottom + oy) / float(slh) * sh},
+                                   source_gen, !local_luma.Valid());
+                }
                 detail::SyncLumaPanels(&local_luma, eff, panels);
                 const auto plan = detail::ComputeGlassLayerPlan(win_px, s, sc.shell_radius_dip, sc.dark, panels, eff, &local_luma);
 

@@ -30,15 +30,32 @@ inline D2D1_COLOR_F VeilBlend(float bg, float a, D2D1_COLOR_F v) noexcept {
 }
 struct GlassBackdropZoneMetrics {
     float mean_luma = 0.5f, p10_luma = 0.5f, p90_luma = 0.5f, spread = 0.0f, dark_t = 0.0f, recommended_veil_alpha = 0.36f;
-    bool light_ink = false, mixed = false, valid = false;
+    bool light_ink = false, mixed = false, valid = false, pinned = false;
     D2D1_COLOR_F VeilTintColor() const noexcept {
-        return TintGlassBlend({0.985f, 0.992f, 1.f, 1.f}, {0.078f, 0.090f, 0.122f, 1.f}, dark_t, std::clamp(recommended_veil_alpha, 0.f, 1.f));
+        constexpr D2D1_COLOR_F light{0.985f, 0.992f, 1.f, 1.f}, dark{0.078f, 0.090f, 0.122f, 1.f};
+        const float a = std::clamp(recommended_veil_alpha, 0.f, 1.f);
+        const auto tinted = TintGlassBlend(light, dark, dark_t, a);
+        if (!pinned) return tinted;
+        // Extreme custom tints should not erase the contrast floor.
+        const auto neutral = light_ink ? dark : light;
+        return {neutral.r * 0.85f + tinted.r * 0.15f, neutral.g * 0.85f + tinted.g * 0.15f,
+                neutral.b * 0.85f + tinted.b * 0.15f, a};
     }
     D2D1_COLOR_F EffectiveTextBackdrop() const noexcept {
         return VeilBlend(std::clamp(mean_luma, 0.f, 1.f), std::clamp(recommended_veil_alpha, 0.f, 1.f), VeilTintColor());
     }
 };
 using WindowGlassMetrics = GlassBackdropZoneMetrics;
+
+// The live desktop can change before the next luma readback. Hold one ink
+// polarity for the selected theme and reserve enough actual backing for text.
+// The base still transmits a quarter of the moving background at standard strength.
+inline GlassBackdropZoneMetrics StableLiveGlassInk(bool dark, const WindowGlassSettings& settings) noexcept {
+    const float strength = std::clamp(settings.opacity, 0, 100) / 100.0f;
+    const float neutral = dark ? 0.13f : 0.91f;
+    const float alpha = (dark ? 0.74f : 0.68f) + std::max(0.0f, strength - 0.6f) * 0.22f;
+    return {neutral, neutral, neutral, 0.0f, dark ? 1.0f : 0.0f, alpha, dark, false, true, true};
+}
 
 // Symmetric WCAG 2.1 linear-luminance hysteresis band centered at the equal-contrast
 // crossover Y* = sqrt(1.05 * 0.05269) - 0.05 = 0.1852 (sRGB [0.443, 0.490]).
@@ -352,6 +369,13 @@ public:
     void SetOpacityPercent(int op) noexcept { opacity_percent_ = std::clamp(op, 0, 100); settings_.opacity = opacity_percent_; sig_cache_valid_ = false; }
     void SetDragging(bool d) noexcept { if (dragging_ != d) { dragging_ = d; sig_cache_valid_ = false; } }
     bool Dragging() const noexcept { return dragging_; }
+    void SetPinnedInk(bool pinned) noexcept {
+        if (pinned != pinned_ink_) {
+            pinned_ink_ = pinned;
+            sig_cache_valid_ = false;
+        }
+    }
+    bool PinnedInk() const noexcept { return pinned_ink_; }
     void Invalidate() noexcept { valid_ = false; ClearShellVeil(); }
     void Reset() noexcept {
         valid_ = false; generation_ = 0; cells_.fill({}); lumas_.fill(0.5f); cell_lins_.fill(0.214f);
@@ -362,7 +386,7 @@ public:
     int OpacityPercent() const noexcept { return opacity_percent_; }
 
     bool HasUnconvergedPolarity() const noexcept {
-        if (!valid_) return false;
+        if (!valid_ || pinned_ink_) return false;
         for (size_t i = 0; i < kMaxTrackedZones; ++i) {
             const auto& st = zones_[i];
             if (!st.initialized || st.last_frame + 1u < frame_seq_) continue;
@@ -727,6 +751,7 @@ private:
 
     GlassBackdropZoneMetrics SampleZoneInternal(D2D1_RECT_F rect, D2D1_SIZE_F win, bool theme_dark,
                                                 int zone_id, float min_v, float max_v, int parent) noexcept {
+        if (pinned_ink_) return StableLiveGlassInk(theme_dark, settings_);
         namespace tc = desktop::render::text_contrast;
         if (min_v < 0.f || max_v < 0.f) {
             const auto r = DefaultRangeForZone(parent >= 0 ? parent : zone_id);
@@ -829,7 +854,7 @@ private:
     uint64_t frame_tick_ms_ = 0, generation_ = 0, frame_seq_ = 0;
     uint64_t last_external_coarse_mask_ = 0u;
     int opacity_percent_ = 60;
-    bool dragging_ = false, valid_ = false, has_external_coarse_mask_ = false;
+    bool dragging_ = false, valid_ = false, has_external_coarse_mask_ = false, pinned_ink_ = false;
     mutable uint64_t sig_cache_val_ = 0, sig_cache_tint_ = 0, sig_cache_tick_ = 0;
     mutable bool sig_cache_valid_ = false, sig_cache_time_dep_ = false;
 };
@@ -871,7 +896,8 @@ inline void DrawGlassOverlayCard(ID2D1DeviceContext* dc, const D2D1_RECT_F& r, f
 
 inline void DrawGlassFallbackPanels(ID2D1DeviceContext* dc, const D2D1_RECT_F& win_px, std::span<const GlassPanelSpec> panels,
                                     float scale, bool theme_dark, int opacity_percent, WindowGlassLumaGrid& grid,
-                                    const WindowGlassSettings* settings = nullptr, GlassBrushCache* cache = nullptr) noexcept {
+                                    const WindowGlassSettings* settings = nullptr, GlassBrushCache* cache = nullptr,
+                                    bool paint_stable_shell = true) noexcept {
     if (!dc || win_px.right <= win_px.left || win_px.bottom <= win_px.top) return;
     if (settings) grid.SetGlassSettings(*settings);
     grid.SetOpacityPercent(opacity_percent);
@@ -884,7 +910,10 @@ inline void DrawGlassFallbackPanels(ID2D1DeviceContext* dc, const D2D1_RECT_F& w
 
     const bool clear_like = (!eff.custom && (eff.preset == 5 || eff.preset == 2)) || (eff.custom && eff.frost <= 4);
     GlassBrushCache local; GlassBrushCache* bc = ActiveGlassBrushCache(cache); if (!bc) bc = &local;
-    if (!clear_like) {
+    if (grid.PinnedInk() && paint_stable_shell) {
+        const auto stable = StableLiveGlassInk(theme_dark, eff);
+        if (auto* br = bc->Solid(dc, stable.VeilTintColor())) dc->FillRectangle(win_px, br);
+    } else if (!grid.PinnedInk() && !clear_like) {
         const auto sr = WindowGlassShellVeilRange(eff);
         auto st = grid.SampleZone({0, 0, win_dip.width, win_dip.height}, win_dip, theme_dark, GlassZoneId::Shell, sr.min_veil, sr.max_veil).VeilTintColor();
         st.a *= 0.32f;
@@ -894,7 +923,8 @@ inline void DrawGlassFallbackPanels(ID2D1DeviceContext* dc, const D2D1_RECT_F& w
         if (panel.rect_dip.right <= panel.rect_dip.left || panel.rect_dip.bottom <= panel.rect_dip.top) continue;
         const auto res = ResolveGlassPanelSpec(panel, eff);
         auto m = grid.SampleZone(res.rect_dip, win_dip, theme_dark, res.zone_id, res.min_veil_alpha, res.max_veil_alpha);
-        if (clear_like) m.recommended_veil_alpha = std::clamp(m.recommended_veil_alpha * (m.light_ink ? 0.34f : 0.28f), 0.03f, m.light_ink ? 0.15f : 0.09f);
+        if (grid.PinnedInk()) m.recommended_veil_alpha = 0.09f;
+        else if (clear_like) m.recommended_veil_alpha = std::clamp(m.recommended_veil_alpha * (m.light_ink ? 0.34f : 0.28f), 0.03f, m.light_ink ? 0.15f : 0.09f);
         grid.SetPanelVeil(res.zone_id, m.VeilTintColor(), 1.0f);
         DrawGlassOverlayCard(dc, {win_px.left + res.rect_dip.left * s, win_px.top + res.rect_dip.top * s,
                                   win_px.left + res.rect_dip.right * s, win_px.top + res.rect_dip.bottom * s},

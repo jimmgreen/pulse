@@ -469,6 +469,8 @@ inline GlassLayerPlan ComputeGlassLayerPlan(const D2D1_RECT_F& window_px, float 
         if (plan.panel_count >= GlassLayerPlan::kMaxPanels) break;
         if (spec.rect_dip.right <= spec.rect_dip.left || spec.rect_dip.bottom <= spec.rect_dip.top) continue;
         const auto res = ResolveGlassPanelSpec(spec, settings);
+        // Optical tiles sample the source underlay independently; the shell's
+        // tint does not carry through into an overdrawn file/settings tile.
         const auto pm = luma_grid ? luma_grid->SampleZone(res.rect_dip, win_sz, theme_dark, res.zone_id, res.min_veil_alpha, res.max_veil_alpha)
                                   : StatelessFallbackMetrics(theme_dark, settings, res.min_veil_alpha, res.max_veil_alpha);
         const auto pcfg = WindowTileGlassPanelConfig(settings, pm, res);
@@ -615,6 +617,7 @@ class WindowRefractedUnderlay {
                     HWND notify_hwnd, UINT frame_msg, uint64_t source_gen, bool suppress_notify) noexcept {
         if (!luma_grid) return;
         detail::SyncLumaPanels(luma_grid, settings, panels);
+        if (luma_grid->PinnedInk()) return;
         ID2D1Bitmap1* ls = p.frost.bitmap ? p.frost.bitmap : p.source;
         const uint32_t sw = p.frost.bitmap ? p.frost.width : p.px.width, sh = p.frost.bitmap ? p.frost.height : p.px.height;
         eng_.frost.SampleLumaFromBitmap(dc, ls, sw, sh, *luma_grid,
@@ -720,7 +723,7 @@ class WindowGlassPlate {
         ID2D1Device* device = nullptr; ID2D1Bitmap1* bitmap = nullptr;
         LONG x = 0, y = 0, w = 0, h = 0; UINT width = 0, height = 0;
         float scale = 1.f, shell_radius = 8.f; bool dark = false; uint64_t tint_key = 0;
-        WindowGlassSettings settings{}; uint8_t panel_count = 0;
+        WindowGlassSettings settings{}; uint8_t panel_count = 0; bool pinned_ink = false;
         std::array<GlassPanelSpec, kMaxPanels> panels{};
         bool operator==(const Key&) const = default;
     };
@@ -762,12 +765,13 @@ public:
         const UINT ww = UINT(std::ceil(win_px.right)), wh = UINT(std::ceil(win_px.bottom));
         const float s = std::max(0.5f, scale);
 
-        Key key{dev.Get(), source, kx, ky, w, h, ww, wh, s, shell_radius_dip, theme_dark, GlassTintKey(), settings, uint8_t(std::min(panels.size(), kMaxPanels)), {}};
+        Key key{dev.Get(), source, kx, ky, w, h, ww, wh, s, shell_radius_dip, theme_dark, GlassTintKey(), settings, uint8_t(std::min(panels.size(), kMaxPanels)), luma_grid && luma_grid->PinnedInk(), {}};
         for (size_t i = 0; i < key.panel_count; ++i) key.panels[i] = panels[i];
 
         const bool stationary = (panels.size() <= kMaxPanels) && (key == last_);
         detail::SyncLumaPanels(luma_grid, settings, panels);
-        if (stationary && valid_ && cached_ && (!luma_grid || (luma_grid->Valid() && !luma_grid->HasUnconvergedPolarity()))) {
+        if (stationary && valid_ && cached_ && (!luma_grid || luma_grid->PinnedInk() ||
+            (luma_grid->Valid() && !luma_grid->HasUnconvergedPolarity()))) {
             veils_.ApplyTo(luma_grid);
             dc->DrawBitmap(cached_.Get(), win_px);
             return true;
@@ -775,7 +779,7 @@ public:
         if (!stationary) { valid_ = false; last_ = key; device_ = dev; source_ = source; }
 
         const auto frost = eng_.BakeIfNeeded(dc, source, s, settings, panels, false);
-        if (luma_grid) {
+        if (luma_grid && !luma_grid->PinnedInk()) {
             const uint64_t sig = Mix(Mix(Mix(Mix(0x14650fb0739d0383ULL, reinterpret_cast<uintptr_t>(source)),
                 (uint64_t(uint32_t(kx)) << 32) | uint32_t(ky)), (uint64_t(uint32_t(w)) << 32) | uint32_t(h)), (uint64_t(ww) << 32) | uint64_t(wh));
             if (!luma_grid->Valid() || sig != luma_sig_) {

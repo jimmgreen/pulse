@@ -195,6 +195,7 @@ ExternalLumaResult MainRenderer::ApplyExternalGlassLuma(const uint32_t* pbgra, b
     if (!pbgra) return {};
     WindowGlassSettings eff = settings;
     eff.Normalize();
+    if (eff.rate != 0 && !MainLiveGlass::IsBatteryStatic(eff.battery)) return {};
     if (MainLiveGlass::IsBatteryStatic(eff.battery)) {
         eff.custom = true;
         eff.dispersion = 0;
@@ -1538,10 +1539,22 @@ bool MainRenderer::DrawInFrameFlyout(const D2D1_RECT_F& card, float radius, Them
     if (!in_frame_flyout_->Draw(dc, compositor_->GlassSourceDevice(), card, radius, scale_,
                                 light, popup_settings, light, opacity, native ? &lens : nullptr)) return false;
     if (native) live_glass_->AddOverlay({lens.left, lens.top, lens.right, lens.bottom}, lens.radius, lens.opacity);
-    auto metrics = glass_luma_grid_.SampleZonePx(card, frame_rect_, light, GlassZoneId::FloatingPill);
     if (flyout_probe::painted) flyout_probe::painted(card);
-    metrics.light_ink = light;
-    theme = MakeGlassZoneTheme(theme, metrics, true, GlassZoneRole::SidebarCard);
+    if (glass_luma_grid_.PinnedInk()) {
+        // The native lens and copied foreground do not share the same sampling
+        // history as the main scene. Protect the actual popup after both have
+        // been drawn, using the same ink polarity as the owner.
+        auto metrics = StableLiveGlassInk(ThemeIsDark(glass_base_theme_), popup_settings);
+        metrics.recommended_veil_alpha = 0.83f;
+        auto veil = metrics.VeilTintColor();
+        veil.a *= std::clamp(opacity, 0.0f, 1.0f);
+        painter_.FillRoundedRect(card, radius, veil);
+        theme = MakeGlassZoneTheme(glass_base_theme_, metrics, true, GlassZoneRole::SidebarCard);
+    } else {
+        auto metrics = glass_luma_grid_.SampleZonePx(card, frame_rect_, light);
+        metrics.light_ink = light;
+        theme = MakeGlassZoneTheme(theme, metrics, true, GlassZoneRole::SidebarCard);
+    }
     return true;
 #else
     (void)card; (void)radius; (void)theme; (void)opacity;
@@ -2706,6 +2719,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             luma_settings.dispersion = 0;
             luma_settings.frost = (std::max)(luma_settings.frost, 58);
         }
+        glass_luma_grid_.SetPinnedInk(realtime);
         glass_luma_grid_.BeginFrame(motion_now_, luma_settings, window_dragging_);
         glass_panel_count = CollectGlassPanels(vm, rect, glass_panels_buf,
                                                &settings_content_rect, &settings_content_radius);
@@ -2796,7 +2810,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             rect, scale_, shell_radius_dip, vm.dark, glass_panels, eff, &glass_luma_grid_);
         if (embedded_) {
             DrawGlassFallbackPanels(dc, rect, glass_panels, scale_, vm.dark,
-                                    eff.opacity, glass_luma_grid_, &eff, &glass_brushes_);
+                                    eff.opacity, glass_luma_grid_, &eff, &glass_brushes_, false);
         }
         window_glass_.reset();
         if (vm.background_image.empty() && !needs_static_popup_plate) material_.ReleaseIfLoaded();
@@ -3056,6 +3070,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         uint64_t sig = 0xcbf29ce484222325ULL;
         sig = GlassCacheHashMix(sig, vm.dark ? 1ULL : 0ULL);
         sig = GlassCacheHashMix(sig, window_dragging_ ? 1ULL : 0ULL);
+        sig = GlassCacheHashMix(sig, glass_luma_grid_.PinnedInk() ? 1ULL : 0ULL);
         sig = GlassCacheHashMix(sig, (uint64_t(uint32_t(gs.preset)) << 32) | uint32_t(gs.opacity));
         sig = GlassCacheHashMix(sig, (uint64_t(uint32_t(gs.frost)) << 32) | uint32_t(gs.thickness));
         sig = GlassCacheHashMix(sig, gs.custom ? 1ULL : 0ULL);
@@ -3075,7 +3090,8 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         glass_zone_cache_ctx_.luma_gen = glass_luma_grid_.Generation();
         glass_zone_cache_ctx_.tint_key = GlassTintKey();
         glass_zone_cache_ctx_.sig = sig;
-        glass_zone_cache_ctx_.settled = glass_luma_grid_.Valid() && !glass_luma_grid_.HasUnconvergedPolarity();
+        glass_zone_cache_ctx_.settled = glass_luma_grid_.PinnedInk() ||
+            (glass_luma_grid_.Valid() && !glass_luma_grid_.HasUnconvergedPolarity());
     }
     last_marquee_luma_gen_ = glass_luma_grid_.Generation();
 

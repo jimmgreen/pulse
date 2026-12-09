@@ -3174,6 +3174,9 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
     case WM_ACTIVATE:
         if (s) s->detailsPreview.NotifyEmbeddedOwnerActive(LOWORD(wParam) != WA_INACTIVE);
         if (s && LOWORD(wParam) == WA_INACTIVE) {
+            // A hidden, animating filter edit is not allowed to take focus
+            // back after the user selected another taskbar thumbnail.
+            if (s->filterFocusPending) HideFilterEditor(*s, false);
             CancelButtonPress(*s);
             CancelFileClick(*s);
             pulse::CloseSidebarPeek(*s);
@@ -3912,15 +3915,18 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
                     dirty = true;
             }
             const float focusedExpand = s->pane ? s->pane->filter_expand : 0.0f;
+            if (s->filterFocusPending && GetForegroundWindow() != hwnd) {
+                HideFilterEditor(*s, false);
+                dirty = true;
+            }
             if (s->filterFocusPending && focusedExpand >= 1.0f &&
                 s->hwndFilterEdit) {
                 if (s->pane) s->pane->filter_expand = 1.0f;
                 LayoutFilterEditor(*s);
                 s->filterIgnoreKillFocus = true;
                 // Prepare the redirected surface before publishing the EDIT.
-                ShowWindow(s->hwndFilterEdit, SW_SHOW);
-                SetForegroundWindow(GetAncestor(s->hwndFilterEdit, GA_ROOT));
-                SetFocus(s->hwndFilterEdit);
+                ShowWindow(s->hwndFilterEdit, SW_SHOWNA);
+                if (GetForegroundWindow() == hwnd) SetFocus(s->hwndFilterEdit);
                 SendMessageW(s->hwndFilterEdit, EM_SETSEL, 0, -1);
                 RedrawWindow(s->hwndFilterEdit, nullptr, nullptr,
                     RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
