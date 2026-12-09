@@ -128,7 +128,7 @@ def validate(root):
     for name, filename in (("pulse.files", "files.h"), ("pulse.resources", "resources.h"),
                            ("pulse.ui.events", "ui_events.h"), ("pulse.dispatch", "dispatch.h"),
                            ("pulse.directories", "directories.h"), ("pulse.context", "context.h"),
-                           ("pulse.fileops", "fileops.h"), ("pulse.actions", "actions.h"), ("pulse.ui.mount", "ui_mount.h"), ("pulse.commands", "commands.h"), ("pulse.icons", "icons.h"), ("pulse.dialogs", "dialogs.h"), ("pulse.diagnostics", "diagnostics.h"), ("pulse.pickers", "pickers.h"), ("pulse.workbench", "workbench.h"), ("pulse.tray", "tray.h"), ("pulse.search", "search.h"), ("pulse.shell", "shell.h"), ("pulse.associations", "associations.h"), ("pulse.vfs", "vfs.h"), ("pulse.columns", "columns.h"), ("pulse.statusbar", "statusbar.h"), ("pulse.fileevents", "fileevents.h"), ("pulse.messaging", "messaging.h"), ("pulse.decorators", "decorators.h"), ("pulse.sidebar", "sidebar.h"), ("pulse.palette", "palette.h"), ("pulse.ai.tools", "ai_tools.h"), ("pulse.preview", "preview.h"), ("pulse.tasks", "tasks.h"), ("pulse.staging", "staging.h"), ("pulse.settings.pages", "settings_pages.h")):
+                           ("pulse.fileops", "fileops.h"), ("pulse.actions", "actions.h"), ("pulse.ui.mount", "ui_mount.h"), ("pulse.commands", "commands.h"), ("pulse.icons", "icons.h"), ("pulse.dialogs", "dialogs.h"), ("pulse.diagnostics", "diagnostics.h"), ("pulse.pickers", "pickers.h"), ("pulse.workbench", "workbench.h"), ("pulse.tray", "tray.h"), ("pulse.search", "search.h"), ("pulse.shell", "shell.h"), ("pulse.associations", "associations.h"), ("pulse.vfs", "vfs.h"), ("pulse.columns", "columns.h"), ("pulse.statusbar", "statusbar.h"), ("pulse.fileevents", "fileevents.h"), ("pulse.messaging", "messaging.h"), ("pulse.decorators", "decorators.h"), ("pulse.sidebar", "sidebar.h"), ("pulse.palette", "palette.h"), ("pulse.ai.tools", "ai_tools.h"), ("pulse.preview", "preview.h"), ("pulse.preview.viewport", "preview_viewport.h"), ("pulse.tasks", "tasks.h"), ("pulse.staging", "staging.h"), ("pulse.settings.pages", "settings_pages.h")):
         interface = next(item for item in catalog["interfaces"] if item["name"] == name)
         header_path = "sdk/native/include/pulse/" + filename
         if header_path not in manifest["files"]:
@@ -179,6 +179,7 @@ def main():
 #include <pulse/context.h>
 #include <pulse/commands.h>
 #include <pulse/preview.h>
+#include <pulse/preview_viewport.h>
 #include <pulse/tasks.h>
 #include <pulse/staging.h>
 #include <pulse/settings_pages.h>
@@ -307,6 +308,7 @@ static_assert(alignof(PulseAiToolsV1) == 8);
 static_assert(alignof(PulseAiToolDesc) == 8);
 static_assert(alignof(PulseAiContextRequest) == 8);
 static_assert(alignof(PulsePreviewV1) == 8);
+static_assert(alignof(PulsePreviewViewportV1) == 8);
 static_assert(alignof(PulseStagingV1) == 8);
 static_assert(alignof(PulseSettingsPagesV1) == 8);
 static_assert(sizeof(PulseSettingsPagesV1) == 40);

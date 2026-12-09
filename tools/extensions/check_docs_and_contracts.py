@@ -108,6 +108,7 @@ EXPECTED_EXPERIMENTAL_INTERFACES = (
     "pulse.sidebar",
     "pulse.ai.tools",
     "pulse.palette",
+    "pulse.preview.viewport",
 )
 
 EXPECTED_STABILITY_TIERS = {
@@ -146,6 +147,7 @@ REQUIRED_INTERFACES = (
     "pulse.dispatch",
     "pulse.commands",
     "pulse.preview",
+    "pulse.preview.viewport",
     "pulse.tasks",
     "pulse.staging",
     "pulse.settings.pages",

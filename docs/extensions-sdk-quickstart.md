@@ -4,7 +4,7 @@
 
 本指南使用 Windows x64、MSVC 和 C++20 编写、安装并启用 DLL。SDK 1.0.0 Release 使用 `PULSE_SDK_PREVIEW = 0`。配套宿主兼容已审查的 Preview 3 插件。各项限制见 [原生 SDK](../sdk/native/README.md)。
 
-> **稳定性分层（Frozen vs Experimental）**：当前公开契约共包含 **34 个可查询宿主服务接口**（加上核心入口 ABI），分为 **`frozen`**（核心入口 ABI 与 `pulse.files`、`pulse.resources`、`pulse.dispatch`、`pulse.directories`、`pulse.context`、`pulse.fileops`、`pulse.commands`、`pulse.preview`、`pulse.tasks`、`pulse.staging`、`pulse.settings.pages`、`pulse.dialogs` 共 12 个宿主服务接口）与 **`experimental`**（`pulse.ui.model`、`pulse.ui.events`、`pulse.ui.data`、`pulse.ui.mount`、`pulse.icons`、`pulse.diagnostics`、`pulse.pickers`、`pulse.workbench`、`pulse.tray`、`pulse.search`、`pulse.shell`、`pulse.associations`、`pulse.vfs`、`pulse.columns`、`pulse.statusbar`、`pulse.fileevents`、`pulse.messaging`、`pulse.actions`、`pulse.decorators`、`pulse.sidebar`、`pulse.ai.tools`、`pulse.palette` 共 22 个内置命令与设置、UI、矢量绘图、诊断、选择器、工作台、动作桥接、深度装饰、自定义侧栏、受控 AI 工具及宿主集成接口，调用方须支持 `PULSE_ERROR_UNAVAILABLE` / `PULSE_ERROR_ABI` 优雅降级）。完整 1.0 冻结标准、兼容矩阵、弃用窗口（至少 2 个次版本且满 180 天）及跨进程 worker 迁移指南见 [生命周期、支持窗口与迁移策略][lifecycle-policy]。
+> **稳定性分层（Frozen vs Experimental）**：当前公开契约共包含 **35 个可查询宿主服务接口**（加上核心入口 ABI），分为 **`frozen`**（核心入口 ABI 与 `pulse.files`、`pulse.resources`、`pulse.dispatch`、`pulse.directories`、`pulse.context`、`pulse.fileops`、`pulse.commands`、`pulse.preview`、`pulse.tasks`、`pulse.staging`、`pulse.settings.pages`、`pulse.dialogs` 共 12 个宿主服务接口）与 **`experimental`**（`pulse.ui.model`、`pulse.ui.events`、`pulse.ui.data`、`pulse.ui.mount`、`pulse.icons`、`pulse.diagnostics`、`pulse.pickers`、`pulse.workbench`、`pulse.tray`、`pulse.search`、`pulse.shell`、`pulse.associations`、`pulse.vfs`、`pulse.columns`、`pulse.statusbar`、`pulse.fileevents`、`pulse.messaging`、`pulse.actions`、`pulse.decorators`、`pulse.sidebar`、`pulse.ai.tools`、`pulse.palette`、`pulse.preview.viewport` 共 23 个内置命令与设置、UI、矢量绘图、诊断、选择器、工作台、动作桥接、深度装饰、自定义侧栏、受控 AI 工具及宿主集成接口，调用方须支持 `PULSE_ERROR_UNAVAILABLE` / `PULSE_ERROR_ABI` 优雅降级）。完整 1.0 冻结标准、兼容矩阵、弃用窗口（至少 2 个次版本且满 180 天）及跨进程 worker 迁移指南见 [生命周期、支持窗口与迁移策略][lifecycle-policy]。
 
 [lifecycle-policy]: extensions-sdk-lifecycle-and-support.md
 
@@ -103,7 +103,7 @@ python tools/extensions/native_author_mcp.py --workspace C:/PulseAuthor --sdk-ro
 
 | 工具 | 用途 |
 |---|---|
-| `native_sdk_describe` | 查询 34 个宿主服务、`cppWorkflows`、11 个可打包模板、ABI 示例和 8 个参考工程。按 `interface` 查询时可获取完整契约 |
+| `native_sdk_describe` | 查询 35 个宿主服务、`cppWorkflows`、11 个可打包模板、ABI 示例和 8 个参考工程。按 `interface` 查询时可获取完整契约 |
 | `native_project_create` | 基于 11 个可打包模板创建带唯一包 ID（支持可选 `id`/`displayName`，默认派生 `local.<name>`）的独立工程 |
 | `native_project_build` | 支持 `config`（`Debug` / `RelWithDebInfo` / `Release`），自动发现 MSVC/CMake/Ninja 并返回 DLL、`.pdb` 符号与调试器附加提示 |
 | `native_package_stage` | 计算哈希、生成 manifest、打包和校验 `.pulse-ext` |

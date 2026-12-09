@@ -26,6 +26,7 @@ class NativeBundleTests(unittest.TestCase):
             self.assertFalse(manifest["hostIncluded"])
             self.assertTrue(all(not name.startswith("src/") for name in manifest["files"]))
             for name in ("sdk/native/include/pulse/preview.h",
+                         "sdk/native/include/pulse/preview_viewport.h",
                          "sdk/native/include/pulse/settings_pages.h",
                          "sdk/native/samples/archive/archive_settings.h",
                          "sdk/native/samples/archive/archive_settings.cpp",
@@ -370,6 +371,7 @@ class NativeBundleTests(unittest.TestCase):
                 ("pulse.palette", "palette.h", 1, ["list", "invoke"]),
                 ("pulse.ai.tools", "ai_tools.h", 1, ["register_tool", "unregister_tool", "register_context_provider", "unregister_context_provider"]),
                 ("pulse.preview", "preview.h", 2, ["register_provider", "unregister_provider", "register_provider_v2", "set_states", "update_model"]),
+                ("pulse.preview.viewport", "preview_viewport.h", 1, ["register_provider", "unregister_provider"]),
                 ("pulse.tasks", "tasks.h", 1, ["create", "cancel", "get", "release"])):
             with self.subTest(interface=name):
                 interface = next(item for item in catalog["interfaces"] if item["name"] == name)

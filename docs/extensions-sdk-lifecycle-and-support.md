@@ -58,13 +58,14 @@ Pulse partitions its public Native SDK surface (`sdk/native/include/pulse/*.h`, 
 | `pulse.sidebar` | `include/pulse/sidebar.h` | `1` | `PulseSidebarV1` | Owner UI thread (`set_item_badge` is any-thread safe) | `experimental` |
 | `pulse.ai.tools` | `include/pulse/ai_tools.h` | `1` | `PulseAiToolsV1` | Owner UI thread (tool invoke & context providers on background workers) | `experimental` |
 | `pulse.palette` | `include/pulse/palette.h` | `1` | `PulsePaletteV1` | Owner UI thread | `experimental` |
+| `pulse.preview.viewport` | `include/pulse/preview_viewport.h` | `1` | `PulsePreviewViewportV1` | Owner UI thread (marshal background worker updates via `pulse.dispatch`) | `experimental` |
 
 ### 1.2 SDK 1.0.0 Release compatibility gates
 
 The Windows x64 MSVC release exports PulsePluginSdkPreview with marker 0.
 The host also accepts reviewed marker 3. A missing export, markers 1 or 2 and unknown future markers are rejected before entry.
 Each plugin opts in to optional tables by querying their exact versions. The 12 frozen services and core entry ABI carry the 1.x support policy.
-The 22 optional services ship in the same Release host. Their separate query and fallback rules continue to apply.
+The 23 optional services ship in the same Release host. Their separate query and fallback rules continue to apply.
 
 The new service **pulse.palette** V1 lists the host's own command palette including current settings, shortcuts, reasons and options.
 Its owner-thread list requires context.read. Invoke also requires operations.own. See additionalActionResources for the file action declarations. Missing declarations disable the row. Retain copied labels, never an expired token.

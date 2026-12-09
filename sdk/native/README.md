@@ -430,6 +430,10 @@ PulseStatus OnStart() override {
 
 `PreviewContext` 还提供 `PublishArchive(format, items)` 和 `PublishModel(tree)`。`App` 停止时自动注销；回调仍在运行时会短暂重试，仍未返回则保留回调数据，避免释放工作线程还在使用的内存。不使用 `App` 时可直接用 `PreviewClient::Register(ext, fn, flags, provider)`。
 
+## 交互式预览视口（pulse.preview.viewport，实验）
+
+`pulse.preview.viewport` V1（[公开头](include/pulse/preview_viewport.h)）允许原生插件通过共享 DirectComposition surface 句柄（由 `DCompositionCreateSurfaceHandle` 创建并绑定到 flip-model 交换链）在快速预览与详情预览内容区下方直接合成交互式视口（如 3D/CAD）。注册、注销及全部会话/宿主回调均在 owner UI 线程运行；后台线程更新须经 `pulse.dispatch` 切回 UI 线程。每实例最多 16 个提供者，可与 `pulse.preview` 共用扩展名；透明 DirectComposition 可用时宿主优先使用视口，不可用或会话创建失败时自动回退到 `pulse.preview`。
+
 ## 线程和生命周期
 
 **何时激活**：宿主只在需要时加载并激活 DLL（`activate`，SDK 里就是 `OnStart`）。
