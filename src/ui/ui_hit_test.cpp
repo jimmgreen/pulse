@@ -400,8 +400,10 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                 static constexpr HitTestResult::Region kSegRegions[]={HitTestResult::SettingsUiSidebar,HitTestResult::SettingsUiCommands,
                     HitTestResult::SettingsUiAddress,HitTestResult::SettingsUiDensity,HitTestResult::SettingsUiView};
                 static constexpr int kSegCounts[]={3,3,2,3,2};
-                for(int k=0;k<5;++k) for(int v=0;v<kSegCounts[k];++v)
+                for(int k=0;k<5;++k) for(int v=0;v<kSegCounts[k];++v) {
+                    if (k==2 && (vm.settings_vertical_tabs || (v==1 && vm.settings_uil_toggle[0]))) continue;
                     if(ContainsPt(lay.uil_seg[k][v],x,y)) {r.region=kSegRegions[k];r.index=v;return r;}
+                }
                 for(int t=0;t<9;++t) {
                     if((t==1 && vm.settings_uil_seg[0]==2) || (t==8 && vm.settings_uil_seg[1]!=0)) continue;  // faded, inert
                     if(ContainsPt(lay.uil_toggle_row[t],x,y)) {r.region=HitTestResult::SettingsToggle;r.index=300+t;return r;}

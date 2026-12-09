@@ -383,11 +383,24 @@ void ReentrantAndFallbackChecks(Attachment &b) {
     b.Sync();
     Check(b.Info().dpi == 144 && b.Set(PULSE_UI_MOUNT_WINDOW) == PULSE_OK && b.Info().dpi == 144,
         "injected WINDOW DPI change survives host sync and idempotent window mount");
+    Check(b.Set(PULSE_UI_MOUNT_SIDEBAR) == PULSE_OK, "request dock again after explicit WINDOW DPI check");
     b.host.Resize(1200, 800);
-    Check(b.Set(PULSE_UI_MOUNT_SIDEBAR) == PULSE_OK, "return from window fallback to available host sidebar");
     b.Sync();
-    Check(b.Info().dpi == 96 && b.adapter.Window() == window && b.adapter.NodeWindow("input") == input,
-        "docked DPI follows host again without replacing panel or input");
+    Check(b.Info().placement == PULSE_UI_MOUNT_SIDEBAR && ChildOf(window, b.host.hwnd) &&
+        b.host.renderer.sidebar && b.Info().dpi == 96 &&
+        b.adapter.Window() == window && b.adapter.NodeWindow("input") == input,
+        "temporary floating fallback automatically redocks the existing panel once space returns");
+
+    b.host.Resize(650, 700);
+    b.Sync();
+    Check(b.Info().placement == PULSE_UI_MOUNT_WINDOW &&
+        b.Set(PULSE_UI_MOUNT_WINDOW) == PULSE_OK, "explicit WINDOW takes precedence over a pending dock restore");
+    b.host.Resize(1200, 800);
+    b.Sync();
+    Check(b.Info().placement == PULSE_UI_MOUNT_WINDOW && OwnedBy(window, b.host.hwnd) &&
+        !b.host.renderer.sidebar, "explicit floating panel is not automatically docked on resize");
+    Check(b.Set(PULSE_UI_MOUNT_SIDEBAR) == PULSE_OK, "explicit dock remains available after cancelling a restore");
+    b.Sync();
     // V2 explicit dock-side overrides (SIDEBAR_RIGHT / BOTTOM) share the sidebar slot.
     PulseUiMountV2 b_v2{};
     Check(b.adapter.QueryMount(PULSE_UI_MOUNT_VERSION_2, &b_v2, sizeof(b_v2)) == PULSE_OK &&

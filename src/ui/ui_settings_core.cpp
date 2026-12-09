@@ -222,7 +222,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             (vm.settings_expanded&(1u<<id)) ? L"\xE70D" : L"\xE76C",L"",theme.text_secondary,0.75f);
     };
     auto section=[&](int i,I title) { text(l10n::Get(title),lay.section[i]); };
-    auto segmented=[&](D2D1_RECT_F card,D2D1_RECT_F const* choices,const I* labels,const int* values,int current,H::Region hit,I title,I desc,int count=3,const wchar_t* icon=L"\xE8A4") {
+    auto segmented=[&](D2D1_RECT_F card,D2D1_RECT_F const* choices,const I* labels,const int* values,int current,H::Region hit,I title,I desc,int count=3,const wchar_t* icon=L"\xE8A4",unsigned disabled=0) {
         if(card.bottom<=card.top) return;
         const bool stacked=choices[0].left<card.left+100*scale_;
         label(card,l10n::Get(title),title==desc ? L"" : l10n::Get(desc),icon,stacked ? card.right-16*scale_ : choices[0].left-12*scale_,title==I::GlassRate ? 53.0f : 21.0f);
@@ -237,7 +237,8 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         for(int i=0;i<count;++i) {
             fluent::SegmentedItemSpec item{};item.bounds=choices[i];item.text=l10n::Get(labels[i]);
             item.suppress_plate = current == values[i];
-            item.state.checked=current==values[i];item.state.hovered=IsHovered(vm,hit,hit==H::SettingsToggle ? values[i] : i);
+            item.state.enabled = (disabled & (1u << i)) == 0;
+            item.state.checked=current==values[i];item.state.hovered=item.state.enabled && IsHovered(vm,hit,hit==H::SettingsToggle ? values[i] : i);
             item.shared_track=true; item.position=i%columns==0 ? fluent::SegmentPosition::First : i%columns==columns-1 ? fluent::SegmentPosition::Last : fluent::SegmentPosition::Middle;
             painter_.DrawSegmentedItem(item);
         }
@@ -1541,7 +1542,8 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 segmented(lay.uil_tabrows_card,lay.uil_tabrows,kTabRowsLabels,kRowValues,vm.tab_max_rows,H::SettingsTabRows,I::SettingsTabRows,I::SettingsTabRowsDesc,3,UilG(UilIcon::Rows));
                 dim_end(rows_dim);
             }
-            segmented(lay.uil_seg_card[2],lay.uil_seg[2],kAddressLabels,kValues,seg[2],H::SettingsUiAddress,I::LayoutRowAddress,I::UilAddressDesc,2,UilG(UilIcon::Addr));
+            segmented(lay.uil_seg_card[2],lay.uil_seg[2],kAddressLabels,kValues,seg[2],H::SettingsUiAddress,I::LayoutRowAddress,I::UilAddressDesc,2,UilG(UilIcon::Addr),
+                      vm.settings_vertical_tabs ? 0b11 : on[0] ? 0b10 : 0);
             {
                 static constexpr I kAddrTitleLabels[]={I::LayoutSegOff,I::SetupOn};
                 const bool addr_title_dim=dim_begin(!vm.settings_uil_addr_title_on);  // a title only in the title bar, tabs off

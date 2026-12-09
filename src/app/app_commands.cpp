@@ -7332,7 +7332,10 @@ ui::LayoutPanelState LayoutPanelStateOf(const AppState& s) {
     st.segments[static_cast<size_t>(G::Commands)] = command_mode == 0 ? std::clamp(p.ui_command_dock, 0, 1)
         : command_mode == 1 && !title_address ? 2 : 3;
     if (title_address) st.disabled[static_cast<size_t>(G::Commands)] = 1u << 2;
-    st.segments[static_cast<size_t>(G::Address)] = p.ui_address_in_title ? 1 : 0;
+    st.segments[static_cast<size_t>(G::Address)] = title_address ? 1 : 0;
+    // Show the arrangement on screen, not a latent preference. Vertical
+    // tabs already use the title bar; horizontal tabs take that slot.
+    st.disabled[static_cast<size_t>(G::Address)] = p.vertical_tabs ? 0b11 : p.ui_show_tabs ? 0b10 : 0;
     st.segments[static_cast<size_t>(G::Density)] = LayoutDensity(s);  // v6 密度: bar, row and gap together
     st.segments[static_cast<size_t>(G::DetailsDock)] = s.showDetailsPanel ? std::clamp(p.ui_details_dock, 0, 1) + 1 : 0;
     // The window's own split; three or four panes and custom splits select nothing.
@@ -7467,7 +7470,10 @@ void SetLayoutSegment(AppState& s, ui::LayoutPanelSegment segment, int value) {
         p.ui_command_dock = dock;
         break;
     }
-    case G::Address: p.ui_address_in_title = value == 1; break;
+    case G::Address:
+        if (p.vertical_tabs || (value == 1 && p.ui_show_tabs) || p.ui_address_in_title == (value == 1)) return;
+        p.ui_address_in_title = value == 1;
+        break;
     case G::Density:  // the panel's 密度: toolbar row, list row and gap (SetLayoutSize saves and repaints)
         SetLayoutDensity(s, value);
         RefreshLayoutSurfaces(s);
@@ -7516,7 +7522,7 @@ void SetLayoutSegment(AppState& s, ui::LayoutPanelSegment segment, int value) {
         p.ui_panel_cards = value == 1;
         break;
     case G::AddressTitle:  // with the address in the title bar (MainRenderer::AddressTitleStyle)
-        if (p.ui_address_title == (value == 1)) return;
+        if (!p.ui_address_in_title || p.ui_show_tabs || p.vertical_tabs || p.ui_address_title == (value == 1)) return;
         p.ui_address_title = value == 1;
         break;
     case G::Favorites:  // the Ctrl+Shift+B switch (it saves and repaints)

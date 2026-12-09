@@ -100,6 +100,9 @@ struct UiAdapter::State : std::enable_shared_from_this<State> {
     std::function<RECT(uint32_t)> host_bounds;
     std::function<void(bool, int)> host_sidebar;
     PulseUiMountInfo mount_info{sizeof(PulseUiMountInfo), PULSE_UI_MOUNT_WINDOW, 0, 0, 96, 0, 0, 0, 0};
+    // Keep the requested dock when size forces a temporary owned window.
+    // An explicit WINDOW request (or closing the panel) clears the intent.
+    uint32_t requested_dock = PULSE_UI_MOUNT_WINDOW;
     bool mount_dispatching = false;
     static bool IsDockPlacement(uint32_t placement) noexcept {
         return placement == PULSE_UI_MOUNT_SIDEBAR ||
@@ -126,6 +129,11 @@ struct UiAdapter::State : std::enable_shared_from_this<State> {
                 static_cast<LONG>(std::lround(geom.content.top)),
                 static_cast<LONG>(std::lround(geom.content.right)),
                 static_cast<LONG>(std::lround(geom.content.bottom))};
+    }
+    size_t ProjectedDockCount() const {
+        auto& dock = DockContainer::Instance();
+        const auto key = OwnerKey();
+        return dock.PanelCount(key) + (dock.Contains(key, panel_id) ? 0u : 1u);
     }
     bool SlotAvailable(uint32_t placement) const {
         if (placement == PULSE_UI_MOUNT_WINDOW) return true;
@@ -164,7 +172,7 @@ struct UiAdapter::State : std::enable_shared_from_this<State> {
             const size_t count = DockContainer::Instance().PanelCount(self->OwnerKey());
             const RECT rect = self->ContentBoundsForDock(self->mount_info.placement, count);
             if (rect.right <= rect.left || rect.bottom <= rect.top) {
-                self->Mount(PULSE_UI_MOUNT_WINDOW, true);
+                self->Mount(PULSE_UI_MOUNT_WINDOW, true, false);
                 if (dispatch_mount) self->DispatchMount();
                 return;
             }
@@ -186,7 +194,7 @@ struct UiAdapter::State : std::enable_shared_from_this<State> {
             const size_t count = DockContainer::Instance().PanelCount(self->OwnerKey());
             const RECT rect = self->ContentBoundsForDock(self->mount_info.placement, count);
             if (rect.right <= rect.left || rect.bottom <= rect.top) {
-                self->Mount(PULSE_UI_MOUNT_WINDOW, true);
+                self->Mount(PULSE_UI_MOUNT_WINDOW, true, false);
                 return;
             }
             self->panel.UpdateDocked(rect, self->dark, self->accent, self->scale);
@@ -224,7 +232,7 @@ struct UiAdapter::State : std::enable_shared_from_this<State> {
             ++info.revision;
         mount_info = info;
     }
-    PulseStatus Mount(uint32_t placement, bool allow_v2) {
+    PulseStatus Mount(uint32_t placement, bool allow_v2, bool remember_request = true) {
         if (embedded) return PULSE_ERROR_UNAVAILABLE;
         const uint32_t max_placement = allow_v2 ? PULSE_UI_MOUNT_BOTTOM : PULSE_UI_MOUNT_WORKSPACE;
         if (placement > max_placement) return PULSE_ERROR_ARGUMENT;
@@ -235,10 +243,7 @@ struct UiAdapter::State : std::enable_shared_from_this<State> {
         if (placement != PULSE_UI_MOUNT_WINDOW) {
             if (!host_bounds || !host_sidebar) return PULSE_ERROR_UNAVAILABLE;
             if (IsDockPlacement(placement)) {
-                auto& dock = DockContainer::Instance();
-                const size_t existing_count = dock.PanelCount(OwnerKey());
-                const bool already_in_dock = dock.Contains(OwnerKey(), panel_id);
-                projected_dock_count = already_in_dock ? existing_count : (existing_count + 1);
+                projected_dock_count = ProjectedDockCount();
                 bounds = ContentBoundsForDock(placement, projected_dock_count);
             } else {
                 bounds = host_bounds(placement);
@@ -279,6 +284,8 @@ struct UiAdapter::State : std::enable_shared_from_this<State> {
                 }
             }
         }
+        if (remember_request)
+            requested_dock = IsDockPlacement(placement) ? placement : PULSE_UI_MOUNT_WINDOW;
         CaptureMount(previous != actual || placement != actual);
         return PULSE_OK;
     }
@@ -366,6 +373,7 @@ struct UiAdapter::State : std::enable_shared_from_this<State> {
         const bool notify_owner = embedded && panel_id != 0;
         ReleaseMount();
         mount_subscriptions.clear();
+        requested_dock = PULSE_UI_MOUNT_WINDOW;
         panel_id = 0;
         panel_title.clear();
         if (data)
@@ -762,12 +770,16 @@ void UiAdapter::SyncHostLayout(HWND owner, bool dark, D2D1_COLOR_F accent, float
         const size_t count = DockContainer::Instance().PanelCount(state->OwnerKey());
         state->panel.SetDockTabHosted(count >= 2);
         const auto rect = state->ContentBoundsForDock(state->mount_info.placement, count);
-        if (rect.right <= rect.left || rect.bottom <= rect.top) state->Mount(PULSE_UI_MOUNT_WINDOW, true);
+        if (rect.right <= rect.left || rect.bottom <= rect.top) state->Mount(PULSE_UI_MOUNT_WINDOW, true, false);
         else state->panel.UpdateDocked(rect, state->dark, state->accent, state->scale);
     } else if (state->mount_info.placement != PULSE_UI_MOUNT_WINDOW) {
         const auto rect = state->host_bounds(state->mount_info.placement);
-        if (rect.right <= rect.left || rect.bottom <= rect.top) state->Mount(PULSE_UI_MOUNT_WINDOW, true);
+        if (rect.right <= rect.left || rect.bottom <= rect.top) state->Mount(PULSE_UI_MOUNT_WINDOW, true, false);
         else state->panel.UpdateDocked(rect, state->dark, state->accent, state->scale);
+    } else if (State::IsDockPlacement(state->requested_dock) && state->SlotAvailable(state->requested_dock)) {
+        const auto rect = state->ContentBoundsForDock(state->requested_dock, state->ProjectedDockCount());
+        if (rect.right > rect.left && rect.bottom > rect.top)
+            state->Mount(state->requested_dock, true, false);
     }
     state->CaptureMount();
     state->DispatchMount();
