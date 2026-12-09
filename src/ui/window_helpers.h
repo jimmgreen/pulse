@@ -69,9 +69,11 @@ POINT OwnedWindowOrigin(HWND owner, int width, int height,
 UINT CenterOwnedWindowDip(HWND hwnd, HWND owner, float width_dip, float height_dip,
                           bool clamp_to_work_area = true);
 
+enum class DialogOpticalPlate { Adaptive, Stable };
 void BeginSurface(Compositor& compositor, fluent::Painter& painter,
                   Theme& theme, bool dark, bool high_contrast,
-                  bool backdrop_enabled, float scale);
+                  bool backdrop_enabled, float scale,
+                  DialogOpticalPlate optical_plate = DialogOpticalPlate::Adaptive);
 void EndSurface(Compositor& compositor);
 
 } // namespace pulse::ui

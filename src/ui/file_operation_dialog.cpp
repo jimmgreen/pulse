@@ -3926,7 +3926,7 @@ void FileOperationWindow::Render() {
     const bool high_contrast = IsHighContrast();
     Theme theme = high_contrast ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
     pulse::ui::BeginSurface(compositor_, painter_, theme, dark_, high_contrast, backdrop_enabled_,
-                 scale_);
+                 scale_, DialogOpticalPlate::Stable);
     const float s = scale_;
     const float width = static_cast<float>(compositor_.Width());
     const float height = static_cast<float>(compositor_.Height());

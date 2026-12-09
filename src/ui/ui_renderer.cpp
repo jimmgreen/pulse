@@ -108,6 +108,14 @@ MockupInk MakeMockupInk(const Theme& theme, bool dark) {
     ink.danger_soft = WithAlpha(ink.danger, ink.danger.a * (dark ? 0.12f : 0.09f));
     return ink;
 }
+// Prefer theme ink, but keep essential text readable against the actual plate.
+D2D1_COLOR_F OperationPlateInk(D2D1_COLOR_F ink, D2D1_COLOR_F plate) {
+    ink.a = 1.0f;
+    if (GlassContrastRatio(ink, plate) >= 4.5f) return ink;
+    const auto black = HexColor(0x000000);
+    const auto white = HexColor(0xFFFFFF);
+    return GlassContrastRatio(white, plate) >= GlassContrastRatio(black, plate) ? white : black;
+}
 // --shadow of the mockups: 0 8px 24px (dark 28px) plus 0 1px 3px. Not with a
 // layer or clip pushed (DrawElevationShadow retargets the context).
 void DrawFlyoutShadow(ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, float radius, float scale, bool dark) {
@@ -3207,7 +3215,10 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
             }
         } else if (!embedded_) {
             const D2D1_RECT_F content = ContentRect(rect.right, rect.bottom);
-            const D2D1_RECT_F pill_rc = D2D1::RectF(content.left, content.bottom - 48.0f * scale_, content.right, content.bottom);
+            const float lower_chrome_height = SelectionChipFloats() ? 96.0f : 48.0f;
+            const D2D1_RECT_F pill_rc = D2D1::RectF(content.left,
+                (std::max)(content.top, content.bottom - lower_chrome_height * scale_),
+                content.right, content.bottom);
             if (touches_damage(pill_rc)) {
                 draw_chrome(8, GlassZoneId::FloatingPill, pill_rc,
                             GlassZoneRole::SidebarCard,
@@ -3631,11 +3642,18 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         auto surface = theme;
         const bool optical = DrawInFrameFlyout(card, 10 * scale_, surface);
         const bool hist_dark = ThemeIsDark(surface);
-        const MockupInk mk = MakeMockupInk(surface, hist_dark);
+        const bool high_contrast = IsHighContrast();
+        const auto history_plate = WithAlpha(high_contrast ? surface.bg : surface.surface_flyout, 1.0f);
+        const auto history_text = high_contrast ? surface.text : OperationPlateInk(surface.text, history_plate);
+        const auto history_secondary = high_contrast ? surface.text
+            : OperationPlateInk(surface.text_secondary, history_plate);
+        MockupInk mk = MakeMockupInk(surface, hist_dark);
+        if (!high_contrast) mk.accent_fg = OperationPlateInk(mk.accent_fg, history_plate);
         if (!paneHeaderStroke_.get()) command_icons::CreateStrokeStyle(dc, &paneHeaderStroke_);
-        MakeBrush(dc, surface.text, brText_);
-        MakeBrush(dc, surface.text_secondary, brTextSecondary_);
-        MakeBrush(dc, surface.text_disabled, brTextDisabled_);
+        MakeBrush(dc, history_text, brText_);
+        MakeBrush(dc, history_secondary, brTextSecondary_);
+        // An undone or non-undoable action is still useful information.
+        MakeBrush(dc, history_secondary, brTextDisabled_);
         MakeBrush(dc, mk.accent_fg, brAccent_);
         MakeBrush(dc, surface.stroke_divider, brStrokeDivider_);
         IDWriteFactory2* const factory = compositor_->DwriteFactory();
@@ -3643,12 +3661,17 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         IDWriteTextFormat* const title_fmt = compositor_->FileNameFormat() ? compositor_->FileNameFormat() : small_fmt;
         if (!optical) {
             DrawFlyoutShadow(dc, card, 10 * scale_, scale_, hist_dark);
-            painter_.FillRoundedRect(card, 10 * scale_, surface.surface_flyout);
+            painter_.FillRoundedRect(card, 10 * scale_, history_plate);
             painter_.StrokeRoundedRect(card, 10 * scale_, surface.stroke_card);
+        } else {
+            // Keep the glass around the edge, but damp desktop contrast behind the rows.
+            painter_.FillRoundedRect(card, 10 * scale_, WithAlpha(history_plate, 0.93f));
         }
         const auto text = [&](const std::wstring& value, float x, float y, float width, ID2D1SolidColorBrush* brush,
                               IDWriteTextFormat* fmt = nullptr) {
-            DrawTextEndEllipsis(compositor_, fmt ? fmt : small_fmt, brush, value, x, y, std::max(0.0f, width), 20 * scale_);
+            // Explicit DWrite layout clips within this surface and never samples the owner sheet.
+            DrawTextEndEllipsis(dc, factory, fmt ? fmt : small_fmt, brush, value, x, y,
+                                std::max(0.0f, width), 20 * scale_);
         };
         // .hh: the title on the left, the counts on the right, one line.
         const unsigned undo_count = static_cast<unsigned>(std::count_if(vm.status.history.begin(), vm.status.history.end(), [](const auto& row) { return row.supported && !row.undone; }));
@@ -5252,22 +5275,11 @@ void MainRenderer::DrawFloatingTaskPill(const WindowViewModel& vm, const D2D1_RE
     const float h = 28.0f * scale_;
     const D2D1_RECT_F area = D2D1::RectF(content.left + pad, content.bottom - pad - h,
                                          content.right - pad, content.bottom - pad);
-    // A card under the pill so it reads over the file list; sized to the
-    // previous frame's pill (the width changes only with the text).
-    const D2D1_RECT_F last = task_pill_rect_;
-    if (last.right > last.left && last.top >= area.top - scale_ && last.bottom <= area.bottom + scale_) {
-        const float out = 3.0f * scale_;
-        const D2D1_RECT_F card = D2D1::RectF(last.left - out, last.top - out, last.right + out, last.bottom + out);
-        const float radius = (card.bottom - card.top) * 0.5f;
-        painter_.FillRoundedRect(card, radius, theme.stroke_card);
-        painter_.FillRoundedRect(D2D1::RectF(card.left + scale_, card.top + scale_, card.right - scale_, card.bottom - scale_),
-                                 radius - scale_, theme.surface_flyout);
-    }
-    DrawTaskPill(vm, area, theme);
+    DrawTaskPill(vm, area, theme, true);
 }
 
 void MainRenderer::DrawTaskPill(const WindowViewModel& vm, const D2D1_RECT_F& area,
-                                const Theme& theme) {
+                                const Theme& theme, bool floating) {
     ID2D1DeviceContext* dc = compositor_->Dc();
     IDWriteFactory2* factory = compositor_->DwriteFactory();
     IDWriteTextFormat* fmt = compositor_->SmallFormat();
@@ -5312,8 +5324,10 @@ void MainRenderer::DrawTaskPill(const WindowViewModel& vm, const D2D1_RECT_F& ar
         ? MeasureTextWidth(factory, fmt, open_label) + action_pad * 2.0f : 0.0f;
     float resume_w = active && vm.status.task_paused
         ? MeasureTextWidth(factory, fmt, resume_label) + action_pad * 2.0f : 0.0f;
-    // Drop complete buttons before they would overlap the state icon.
-    const float action_budget = std::max(0.0f, area.right - area.left - 36.0f * scale_);
+    // Keep room for a readable summary before optional actions. On a
+    // narrow strip the primary pill still opens details and those actions.
+    const float label_reserve = !compact && !vm.status.task_text.empty() ? 72.0f : 0.0f;
+    const float action_budget = std::max(0.0f, area.right - area.left - (44.0f + label_reserve) * scale_);
     if (undo_w + open_w + resume_w > action_budget) undo_w = 0.0f;
     if (open_w + resume_w > action_budget) open_w = 0.0f;
     if (resume_w > action_budget) resume_w = 0.0f;
@@ -5324,7 +5338,7 @@ void MainRenderer::DrawTaskPill(const WindowViewModel& vm, const D2D1_RECT_F& ar
 
     const std::wstring& text = vm.status.task_text;
     const float area_w = std::max(0.0f, area.right - area.left);
-    const float cy = (area.top + area.bottom) * 0.5f;
+    float cy = (area.top + area.bottom) * 0.5f;
     const float pill_h = std::min(area.bottom - area.top - 4.0f * scale_, 22.0f * scale_);
     // Completed operations retain a compact, clickable state icon.
     // file_ops_mockup .pill .ring: 14 DIP, a 2.5 DIP band.
@@ -5342,6 +5356,22 @@ void MainRenderer::DrawTaskPill(const WindowViewModel& vm, const D2D1_RECT_F& ar
     const float queued_room = queued_w > 0.0f ? queued_w + 7.0f * scale_ : 0.0f;
     const float pill_w = std::min(area_w, pad_l + ring_d + gap + text_w + queued_room + actions_w +
                                           (actions_w > 0.0f ? 4.0f * scale_ - pad_r : 0.0f) + pad_r + 1.0f);
+    if (floating && vm.pane.selected_count > 0 && !vm.toolbar_drop_mode) {
+        const float w = static_cast<float>(compositor_->Width());
+        const float h = static_cast<float>(compositor_->Height());
+        const auto selection = FloatingSelectionChip(w, h, vm.pane.selected_count,
+            static_cast<int>(vm.selection_actions.size()));
+        const float rim = 2.0f * scale_;
+        if (selection.chip.right > selection.chip.left) {
+            const auto plate = FloatingSelectionCard(selection.chip);
+            if (area.left + pill_w + rim > plate.left && area.left - rim < plate.right &&
+                cy - pill_h * 0.5f - rim < plate.bottom && cy + pill_h * 0.5f + rim > plate.top) {
+                const float above = plate.top - 8.0f * scale_ - pill_h * 0.5f;
+                const float min_y = ContentRect(w, h).top + 4.0f * scale_ + pill_h * 0.5f + rim;
+                if (above >= min_y) cy = above;
+            }
+        }
+    }
     // Right after the counts and the history capsule, like the mockup's
     // #pillSlot; the hint keeps the far right.
     const D2D1_RECT_F pill = D2D1::RectF(area.left, cy - pill_h * 0.5f,
@@ -5368,11 +5398,21 @@ void MainRenderer::DrawTaskPill(const WindowViewModel& vm, const D2D1_RECT_F& ar
                          saved_transform);
     }
 
+    const auto fill = bad ? mk.danger_soft : done ? mk.ok_soft : paused ? mk.warn_soft
+        : hovered ? theme.fill_pressed : theme.fill_hover;
+    const bool high_contrast = IsHighContrast();
+    const auto base = WithAlpha(high_contrast ? theme.bg : theme.surface_flyout, 1.0f);
+    const auto plate = high_contrast ? base : BlendOver(fill, base);
+    const auto label_ink = high_contrast ? theme.text : OperationPlateInk(theme.text, plate);
+    const auto button_ink = high_contrast ? theme.text : OperationPlateInk(mk.accent_fg, plate);
+    if (floating && pill_w > 0.0f && pill_h > 0.0f) {
+        const float out = 2.0f * scale_;
+        const auto rim = D2D1::RectF(pill.left - out, pill.top - out, pill.right + out, pill.bottom + out);
+        painter_.FillRoundedRect(rim, pill_h * 0.5f + out, theme.stroke_card);
+    }
     dc->PushAxisAlignedClip(pill, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     if (strength > 0.0f) {
-        const D2D1_COLOR_F fill = bad ? mk.danger_soft : done ? mk.ok_soft : paused ? mk.warn_soft
-            : hovered ? theme.fill_pressed : theme.fill_hover;
-        painter_.FillRoundedRect(pill, pill_h * 0.5f, fill);
+        painter_.FillRoundedRect(pill, pill_h * 0.5f, plate);
         // .pill:hover: a hairline ring on top of the wash.
         if (hovered) painter_.StrokeRoundedRect(pill, pill_h * 0.5f, theme.stroke_card);
         if (active && !paused && vm.status.task_progress >= 0.0f) {
@@ -5425,21 +5465,19 @@ void MainRenderer::DrawTaskPill(const WindowViewModel& vm, const D2D1_RECT_F& ar
     if (!compact && !text.empty()) {
         // .pill: the words in the normal text colour; state lives in the
         // icon and the wash.
-        D2D1_COLOR_F color = theme.text;
-        if (vm.status.task_failed && !active && !bad) color = theme.text_secondary;
-        MakeBrush(dc, color, brAccentText_);
+        MakeBrush(dc, label_ink, brAccentText_);
         const float text_right = (actions_w > 0.0f ? pill.right - actions_w
                                                    : pill.right - pad_r + 1.0f) - queued_room;
-        DrawTextEndEllipsis(compositor_, fmt, brAccentText_.get(), text, text_x, area.top,
-                            std::max(0.0f, text_right - text_x), status_height_);
+        DrawTextEndEllipsis(dc, factory, fmt, brAccentText_.get(), text, text_x, pill.top,
+                            std::max(0.0f, text_right - text_x), pill_h);
     }
     if (queued_w > 0.0f && pill_w > queued_room + pad_l + ring_d + pad_r) {
         const D2D1_RECT_F badge = D2D1::RectF(pill.right - pad_r - queued_w, cy - 8.0f * scale_,
                                               pill.right - pad_r, cy + 8.0f * scale_);
         painter_.FillRoundedRect(badge, 8.0f * scale_, theme.accent);
-        MakeBrush(dc, theme.accent_text, brAccentText_);
-        DrawTextEndEllipsis(compositor_, fmt, brAccentText_.get(), queued,
-                            badge.left + (queued_w - queued_text_w) * 0.5f, area.top, queued_text_w + 1.0f, status_height_);
+        MakeBrush(dc, high_contrast ? theme.accent_text : OperationPlateInk(theme.accent_text, theme.accent), brAccentText_);
+        DrawTextEndEllipsis(dc, factory, fmt, brAccentText_.get(), queued,
+                            badge.left + (queued_w - queued_text_w) * 0.5f, pill.top, queued_text_w + 1.0f, pill_h);
     }
     if (actions_w > 0.0f) {
         // .pill .act: accent text buttons at the right end, 定位 before 撤销
@@ -5456,9 +5494,9 @@ void MainRenderer::DrawTaskPill(const WindowViewModel& vm, const D2D1_RECT_F& ar
             task_action_rects_[i] = button;
             if (IsHovered(vm, HitTestResult::StatusBarTask, -1, i))
                 painter_.FillRoundedRect(button, (bottom - top) * 0.5f, theme.surface_card);
-            MakeBrush(dc, mk.accent_fg, brAccentText_);
-            DrawTextEndEllipsis(compositor_, fmt, brAccentText_.get(), *labels[i], x + action_pad, area.top,
-                                widths[i] - action_pad * 2.0f + 1.0f, status_height_);
+            MakeBrush(dc, button_ink, brAccentText_);
+            DrawTextEndEllipsis(dc, factory, fmt, brAccentText_.get(), *labels[i], x + action_pad, pill.top,
+                                widths[i] - action_pad * 2.0f + 1.0f, pill_h);
             x += widths[i];
         }
     }

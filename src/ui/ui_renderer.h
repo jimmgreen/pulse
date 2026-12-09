@@ -1337,7 +1337,7 @@ private:
     void DrawTeachBubble(const WindowViewModel& vm, const D2D1_RECT_F& rect, const Theme& theme);
     // File-operation capsule in the status bar: ring progress while running,
     // accent check on success, then settles back to plain summary text.
-    void DrawTaskPill(const WindowViewModel& vm, const D2D1_RECT_F& area, const Theme& theme);
+    void DrawTaskPill(const WindowViewModel& vm, const D2D1_RECT_F& area, const Theme& theme, bool floating = false);
     // Status bar off: the task pill floats over the content's bottom-left corner.
     void DrawFloatingTaskPill(const WindowViewModel& vm, const D2D1_RECT_F& full, const Theme& theme);
     void DrawSelectionChip(const WindowViewModel& vm, const ToolbarSelectionChip& sel, const Theme& theme, bool floating);

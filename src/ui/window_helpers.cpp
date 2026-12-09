@@ -606,23 +606,30 @@ UINT CenterOwnedWindowDip(HWND hwnd, HWND owner, float width_dip, float height_d
 
 void BeginSurface(Compositor& compositor, fluent::Painter& painter,
                   Theme& theme, bool dark, bool high_contrast,
-                  bool backdrop_enabled, float scale) {
+                  bool backdrop_enabled, float scale, DialogOpticalPlate optical_plate) {
     auto* dc = compositor.Dc();
     dc->BeginDraw();
+    const auto policy = dialog_glass::Mode(compositor.Hwnd());
     const bool allowed = !high_contrast && !surface_capture_path &&
         GetPropW(compositor.Hwnd(), L"Pulse.DialogBackdropAllowed") != nullptr &&
-        dialog_glass::Mode(compositor.Hwnd()) != dialog_glass::Policy::Solid;
+        policy != dialog_glass::Policy::Solid;
+    // Independent dialogs can start with native acrylic and receive optical
+    // pixels later. Their controls must keep one plate and ink polarity
+    // across that handoff, rather than flashing from light to dark.
+    const bool stable_optical_plate = allowed && policy == dialog_glass::Policy::Optical &&
+        optical_plate == DialogOpticalPlate::Stable;
     dc->Clear(D2D1::ColorF(0, 0.0f));
     bool light_ink = dark;
     const auto area = D2D1::RectF(0, 0, static_cast<float>(compositor.Width()), static_cast<float>(compositor.Height()));
     if (!allowed && !surface_capture_path) dialog_glass::Reset(compositor.Hwnd());
     const bool optical = allowed && dialog_glass::Draw(compositor, area, scale, dark, light_ink);
     D2D1_COLOR_F optical_veil{};
-    ID2D1Bitmap1* plate = !optical && allowed && DrawsOwnCorners() ? DialogAcrylicPlate(compositor, dark, scale) : nullptr;
+    ID2D1Bitmap1* plate = !optical && !stable_optical_plate && allowed && DrawsOwnCorners()
+        ? DialogAcrylicPlate(compositor, dark, scale) : nullptr;
     const float width = static_cast<float>(compositor.Width());
     const float height = static_cast<float>(compositor.Height());
     const float inv_scale = 1.0f / (std::max)(0.1f, scale);
-    if (optical) {
+    if (optical && !stable_optical_plate) {
         dialog_glass::SampledGrid grid{};
         if (dialog_glass::CopySampledGrid(compositor.Hwnd(), grid) && grid.valid) {
             AdaptiveGlassInkField field;
@@ -650,14 +657,21 @@ void BeginSurface(Compositor& compositor, fluent::Painter& painter,
         theme.fill_input_hover.a = 0.08f;
         theme.fill_input_focus.a = 0.0f;
     }
+    if (stable_optical_plate) {
+        // Keep the selected theme's text on the same palette on the hidden
+        // prepaint and visible frames. Glass remains visible under the plate.
+        optical_veil = theme.bg;
+        optical_veil.a = 0.90f;
+    }
     painter.BeginFrame(theme, high_contrast);
-    painter.SetGlassMode(optical);
+    painter.SetGlassMode(optical && !stable_optical_plate);
     D2D1_COLOR_F tint = theme.bg;
     // Acrylic carries its own frost, so the tint stays thin (效果图 ④); Mica
     // needs more to read as a dialog rather than the wallpaper.
     tint.a = high_contrast || surface_capture_path || !backdrop_enabled || !allowed ? 1.0f
            : IsAcrylicBackdrop(compositor.Hwnd()) ? 0.42f
            : (dark ? 0.76f : 0.82f);
+    if (stable_optical_plate) tint = optical_veil;
     const float inset = 0.5f;
     const float radius = kCornerRadiusDip * scale;
     g_own_corner_frame = {};
