@@ -632,6 +632,7 @@ void Render(AppState& s) {
     };
     const auto* luma_stats = s.compositor.GetLumaTextStats();
     const ui::LumaTextStats luma_before = luma_stats ? *luma_stats : ui::LumaTextStats{};
+    UpdateWallHint(s);
     dc->BeginDraw();
 
     const bool system_high_contrast = ui::IsHighContrast();

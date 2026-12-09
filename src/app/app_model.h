@@ -79,6 +79,8 @@ struct Tab {
     // Icon views shown as a photo wall (the header's wall button), kept per
     // folder; stays set in other views so returning to the icons brings it back.
     bool wall = false;
+    enum class AutoPhotoWall { Ready, Applied, Dismissed };
+    AutoPhotoWall auto_photo_wall = AutoPhotoWall::Ready;
     uint64_t view_generation = 1;
     std::vector<CreateRenameIntent> create_rename_intents;
     InlineRenameSelection inline_rename_selection;

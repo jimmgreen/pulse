@@ -1172,6 +1172,8 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         toggle(lay.list_style_row[3],I::ListTagNameColor,I::ListTagNameColorDesc,L"\xE8EC",vm.settings_list_tag_names,22);
         toggle(lay.list_style_row[4],I::ListSelectionOutline,I::ListSelectionOutlineDesc,L"\xE8B3",vm.settings_list_selection_outline,33);
         toggle(lay.list_style_row[5],I::ListThumbnailBadges,I::ListThumbnailBadgesDesc,L"\xE8B9",vm.settings_list_thumbnail_badges,34);
+        toggle(lay.auto_photo_wall_row, I::SettingsAutoPhotoWall, I::SettingsAutoPhotoWallDesc,
+            L"\xEB9F", vm.settings_auto_photo_wall, kSettingsAutoPhotoWallToggle);
         toggle(lay.list_style_row[6],I::MediaColumnsTitle,I::MediaColumnsDesc,L"\xE714",vm.settings_media_columns,80);
         toggle(lay.list_style_row[7],I::FolderCardStyle,I::FolderCardStyleDesc,L"\xE8B7",vm.settings_folder_card_style,87);
         {

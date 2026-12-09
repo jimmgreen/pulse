@@ -80,6 +80,7 @@ constexpr SettingDestination destinations[]={
     {I::SettingsShowHidden,9,0},{I::SettingsShowProtected,9,0},{I::SettingsFolderSort,9,0},
     {I::SettingsRowHeight,9,0},{I::ListZebraRows,9,0},{I::ListSmartDate,9,0},{I::ListSizeBar,9,0},{I::ListTagNameColor,9,0},
     {I::ListSelectionOutline,9,0},{I::ListThumbnailBadges,9,0},{I::MediaColumnsTitle,9,0},{I::FolderCardStyle,9,0},{I::FolderCardLook,9,0},{I::FolderCardPhotos,9,0},{I::FolderCardGlass,9,0},{I::FolderCardTags,9,0},{I::FolderCardFan,9,0},{I::ThumbCache,9,0},{I::AliasMark,9,0},{I::SettingsTreeSticky,9,0},{I::SettingsScrollPastEnd,9,0},
+    {I::SettingsAutoPhotoWall,9,0},
     {I::ListMtimeHint,9,0},{I::ListMtimeRange,9,0},{I::ListMtimePalette,9,0},{I::SyncOneDrive,9,0},{I::SyncSvn,9,0},
     // 10 标签页与窗口
     {I::SettingsOpenPulseIcon,10,0},
@@ -146,6 +147,7 @@ std::vector<ui::FluentMenuItem> FilterSettings(const std::wstring& query) {
         case I::ListTagNameColor: haystack += L" " + l10n::Get(I::ListTagNameColorDesc); break;
         case I::ListSelectionOutline: haystack += L" " + l10n::Get(I::ListSelectionOutlineDesc); break;
         case I::ListThumbnailBadges: haystack += L" " + l10n::Get(I::ListThumbnailBadgesDesc); break;
+        case I::SettingsAutoPhotoWall: haystack += L" " + l10n::Get(I::SettingsAutoPhotoWallDesc); break;
         case I::FolderCardStyle: haystack += L" " + l10n::Get(I::FolderCardStyleDesc); break;
         case I::FolderCardLook:
             haystack += L" " + l10n::Get(I::FolderCardLookDesc);

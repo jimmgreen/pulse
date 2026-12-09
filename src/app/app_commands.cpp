@@ -4286,22 +4286,29 @@ bool RestoreZoomAnchor(AppState& s, app::Tab& tab, const ZoomAnchor& a) {
 // SetViewMode with an icon size (0 = the mode's preset; other views keep the
 // tab's size for later). wall: 1 / 0 the header's photo wall / icons button
 // (kept for the folder), -1 keeps the tab's.
-void ApplyViewMode(AppState& s, ui::ViewMode mode, float icon_dip, const POINT* anchor_point, int wall = -1) {
+void ApplyViewMode(AppState& s, ui::ViewMode mode, float icon_dip, const POINT* anchor_point,
+                   int wall = -1, bool remember = true) {
     app::Tab* tab = ActiveTab(s);
     if (!tab) return;
     const bool icons = ui::IsZoomIconMode(mode);
     icon_dip = ui::NormalizeIconDip(mode, icon_dip, s.scale);
     const bool to_wall = wall < 0 ? tab->wall : wall != 0;
-    bool save = s.appPrefs.folder_views.Set(tab->current_path, mode);
+    if (remember) {
+        bool save = s.appPrefs.folder_views.Set(tab->current_path, mode);
+        if (icons) {
+            save = s.appPrefs.folder_views.SetIconDip(tab->current_path, icon_dip) || save;
+            if (wall >= 0) save = s.appPrefs.folder_views.SetWall(tab->current_path, to_wall) || save;
+            save = s.appPrefs.folder_views.SetLastIcon(tab->current_path, mode, icon_dip) || save;
+        }
+        if (save && s.paneSizeDragging) s.paneSizeSavePending = true;  // written on release
+        else if (save) s.appPrefs.Save();
+        if (wall >= 0 && tab->auto_photo_wall == app::Tab::AutoPhotoWall::Applied)
+            tab->auto_photo_wall = app::Tab::AutoPhotoWall::Dismissed;
+    }
     if (icons) {
-        save = s.appPrefs.folder_views.SetIconDip(tab->current_path, icon_dip) || save;
-        if (wall >= 0) save = s.appPrefs.folder_views.SetWall(tab->current_path, to_wall) || save;
-        save = s.appPrefs.folder_views.SetLastIcon(tab->current_path, mode, icon_dip) || save;
         tab->last_icon_mode = mode;
         tab->last_icon_dip = icon_dip;
     }
-    if (save && s.paneSizeDragging) s.paneSizeSavePending = true;  // written on release
-    else if (save) s.appPrefs.Save();
     if (tab->view_mode == mode && (!icons || (tab->icon_dip == icon_dip && tab->wall == to_wall))) return;
     if (s.renameIndex >= 0) HideRenameOverlay(s, false);
     const int old_group = tab->EffectiveGroup();
@@ -4353,6 +4360,15 @@ void ShowIconWall(AppState& s, bool wall, const POINT* anchor_point) {
     const bool known = ui::IsZoomIconMode(tab->last_icon_mode);
     ApplyViewMode(s, known ? tab->last_icon_mode : ui::ViewMode::MediumIcons,
                   known ? tab->last_icon_dip : 0.0f, anchor_point, wall ? 1 : 0);
+}
+
+void ShowAutoPhotoWall(AppState& s, bool wall) {
+    app::Tab* tab = ActiveTab(s);
+    if (!tab) return;
+    if (ui::IsZoomIconMode(tab->view_mode))
+        ApplyViewMode(s, tab->view_mode, tab->icon_dip, nullptr, wall ? 1 : 0, false);
+    else
+        tab->wall = wall;
 }
 
 void ChooseViewMode(AppState& s, ui::ViewMode mode) {

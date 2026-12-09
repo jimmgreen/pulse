@@ -137,6 +137,7 @@ void ShowLastIconSize(AppState& s, const POINT* anchor = nullptr);
 // The header's icons / photo wall buttons: that size as a grid or as a photo
 // wall, remembered with the folder.
 void ShowIconWall(AppState& s, bool wall, const POINT* anchor = nullptr);
+void ShowAutoPhotoWall(AppState& s, bool wall);
 // A view picked from the view menu or with Ctrl+Shift+1..8. An icon size
 // there means the plain grid, so it also leaves the photo wall; SetViewMode
 // keeps the wall (the size button returns to it).

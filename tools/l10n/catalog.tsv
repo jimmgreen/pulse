@@ -6694,3 +6694,5 @@ StoreSwitchToStoreBuild	IDS_STORE_SWITCH_TO_STORE_BUILD	8067	换成商店版	Swi
 StoreInstallStoreBuild	IDS_STORE_INSTALL_STORE_BUILD	8068	安装商店版	Install store build	安裝商店版
 ShortcutPreviousTab	IDS_SHORTCUT_PREVIOUS_TAB	8069	上一个标签页	Previous Tab	上一個分頁
 ShortcutNextTab	IDS_SHORTCUT_NEXT_TAB	8070	下一个标签页	Next Tab	下一個分頁
+SettingsAutoPhotoWall	IDS_SETTINGS_AUTO_PHOTO_WALL	8071	自动进入照片墙	Open Photo wall automatically	自動進入相片牆
+SettingsAutoPhotoWallDesc	IDS_SETTINGS_AUTO_PHOTO_WALL_DESC	8072	以照片为主的文件夹直接显示照片墙	Show photo folders in Photo wall directly	以相片為主的資料夾直接顯示相片牆

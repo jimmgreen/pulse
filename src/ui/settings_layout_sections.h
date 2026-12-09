@@ -329,7 +329,9 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         l.density_card=row(seg_h); fitted_segments(l.density_card,l.density_row,{I::SettingsDensityCompact,I::SettingsDensityStandard,I::SettingsDensityRoomy});
         l.list_style_row[1]=row(64);   // zebra rows
         l.list_style_row[0]=row(64);   // smart date
-        for(int i=2;i<8;++i) l.list_style_row[i]=row(64);
+        for(int i=2;i<6;++i) l.list_style_row[i]=row(64);
+        l.auto_photo_wall_row = row(64);
+        for(int i=6;i<8;++i) l.list_style_row[i]=row(64);
         {
             // 卡片封面 under 卡片式文件夹: the eight textures as tiles below the title.
             const float inner=right-left-child_inset-32*scale;
