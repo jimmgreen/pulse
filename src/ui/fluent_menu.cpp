@@ -1012,7 +1012,26 @@ LRESULT CALLBACK FluentMenu::MenuWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
             return MA_ACTIVATE;
         }
         break;
+    case WM_PAINT:
+        if (!is_sub && self->filter_parent_painted_ && self->filter_fn_ && !self->external_edit_) {
+            // The native edit invalidates its parent for caret/selection and
+            // IME updates. Consume the region even if rendering fails.
+            PAINTSTRUCT paint{};
+            BeginPaint(hwnd, &paint);
+            EndPaint(hwnd, &paint);
+            if (self->open_ && !self->animating_out_ && self->Render())
+                self->Present(self->present_alpha_, self->present_offset_);
+            return 0;
+        }
+        break;
     case WM_CTLCOLOREDIT: {
+        if (self->filter_parent_painted_ && reinterpret_cast<HWND>(lParam) == self->edit_) {
+            const auto& c = self->filter_painted_ink_;
+            const auto to_byte = [](float v) { return static_cast<BYTE>(std::lround(std::clamp(v, 0.f, 1.f) * 255.f)); };
+            if (SetEditRasterMatte(self->edit_, reinterpret_cast<HDC>(wParam),
+                                  RGB(to_byte(c.r), to_byte(c.g), to_byte(c.b))))
+                return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
+        }
         const bool dark = self->dark_;
         HDC hdc = reinterpret_cast<HDC>(wParam);
         SetTextColor(hdc, EditTextColor(dark));
@@ -1578,10 +1597,13 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
             painter_.DrawTextFieldFrame(
                 D2D1::RectF(card.left, card.top, card.right, card.top + (float)header), bar);
         }
+        const bool parent_draws_edit = main && header > 0 && filter_parent_painted_ && edit_ && !external_edit_;
+        bool input_light_ink = dark_;
         float y = (float)ShadowMargin() + card_drop;
         if (header > 0 && draw_filter_field && !anchor_to_rect_) {
             if (use_glass_rows) {
                 const PopupBandInk hb = band_for_y(card.top + (float)header * 0.5f);
+                input_light_ink = hb.light_ink;
                 painter_.SetGlassRowTheme(hb.light_ink ? light_row_theme : dark_row_theme, hb.veil_alpha);
             }
             fluent::TextFieldSpec field;
@@ -1594,6 +1616,21 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
             field.state.focused = true;
             field.suppress_text = edit_ != nullptr;
             painter_.DrawTextField(field);
+        }
+        if (parent_draws_edit) {
+            if (anchor_to_rect_ && use_glass_rows)
+                input_light_ink = band_for_y(card.top + (float)header * 0.5f).light_ink;
+            // Same polarity as the rounded input plate. The child provides
+            // editing and IME state, never its own opaque rectangle.
+            filter_painted_ink_ = ColorFromRef(EditTextColor(input_light_ink));
+            const RECT r = FilterEditBoundsPx(card_drop);
+            if (!animating_out_) PlacePaintedFilterEdit(r);
+            if (!DrawPulsePaintedChildEdit(*compositor_, painter_.RampFormat(fluent::Painter::TextRamp::Body),
+                    filter_painted_ink_, D2D1::ColorF(0, 0, 0, 0), edit_,
+                    D2D1::RectF(float(r.left), float(r.top), float(r.right), float(r.bottom)))) {
+                SetChildEditParentPainted(edit_, false);
+                filter_parent_painted_ = false;
+            }
         }
         if (header > 0) y += (float)header;
         dc->PushAxisAlignedClip(D2D1::RectF(static_cast<float>(ShadowMargin()), y,
@@ -2865,6 +2902,9 @@ bool FluentMenu::EnsureFilterEdit() {
         SendMessageW(edit_, WM_SETFONT, (WPARAM)edit_font_, TRUE);
         SetWindowSubclass(edit_, FilterEditProc, 1, reinterpret_cast<DWORD_PTR>(this));
     }
+    const bool on_glass = (glass_surface_ || native_acrylic_active_) && !IsHighContrast();
+    filter_parent_painted_ = on_glass && SetChildEditParentPainted(edit_, true);
+    if (!filter_parent_painted_) SetChildEditParentPainted(edit_, false);
     // The same edit is reused by popups with different prompts.
     const auto placeholder = FilterPlaceholder();
     SendMessageW(edit_, EM_SETCUEBANNER, TRUE,
@@ -2892,8 +2932,31 @@ void FluentMenu::ApplyFilterLead() {
     else SetPropW(edit_, L"Pulse.EditTail", const_cast<wchar_t*>(filter_lead_hint_.c_str()));
 }
 
+RECT FluentMenu::FilterEditBoundsPx(float card_drop) const {
+    const float s = scale_, margin = static_cast<float>(ShadowMargin());
+    const float header = FilterHeaderPx();
+    const float left = margin + (anchor_to_rect_ ? 12.0f : 42.0f) * s;
+    const float right = margin + model_.WidthPx() - (anchor_to_rect_ ? 8.0f : 16.0f) * s;
+    const float inset_top = anchor_to_rect_ ? 0.0f : 6.0f * s;
+    const float inset_bottom = anchor_to_rect_ ? 0.0f : 4.0f * s;
+    const int cell_h = (std::max)(18, static_cast<int>(std::lround(header - inset_top - inset_bottom)));
+    const int line_h = EditLineHeight(edit_, edit_font_, cell_h);
+    const LONG x = std::lround(left);
+    const LONG y = std::lround(margin + card_drop + inset_top) + (std::max)(0, (cell_h - line_h) / 2);
+    return {x, y, x + (std::max)(40L, std::lround(right - left)), y + line_h};
+}
+
+void FluentMenu::PlacePaintedFilterEdit(const RECT& bounds) {
+    RECT old{};
+    GetWindowRect(edit_, &old);
+    MapWindowPoints(nullptr, hwnd_, reinterpret_cast<POINT*>(&old), 2);
+    if (EqualRect(&bounds, &old) && (GetWindowLongPtrW(edit_, GWL_STYLE) & WS_VISIBLE)) return;
+    SetWindowPos(edit_, HWND_TOP, bounds.left, bounds.top, bounds.right - bounds.left,
+                 bounds.bottom - bounds.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
 void FluentMenu::PlaceFilterEdit(int y_offset_px) {
-    if (!edit_ || !filter_fn_ || external_edit_) return;
+    if (!edit_ || !filter_fn_ || external_edit_ || filter_parent_painted_) return;
     const float s = scale_;
     int x = 0, y = 0, w = 40, cell_h = 18;
     if (anchor_to_rect_) {
@@ -3609,9 +3672,15 @@ int FluentMenu::TrackPopup(POINT screen_pt, std::vector<FluentMenuItem> items,
         }
         morph_next_ = false;
     }
+    const bool own_filter_edit = !external_edit_ && filter_fn_ && EnsureFilterEdit();
+    if (own_filter_edit) {
+        ApplyFilterLead();
+        SetWindowTextW(edit_, filter_query_.c_str());
+    }
     if (!Render()) {
         external_edit_ = nullptr;
         max_visible_rows_ = 0;
+        HideFilterEdit();
         HideRootWindow();
         anchor_to_rect_ = false;
         dropdown_ = false;
@@ -3642,9 +3711,7 @@ int FluentMenu::TrackPopup(POINT screen_pt, std::vector<FluentMenuItem> items,
     if (external_edit_) {
         HideFilterEdit();
         SetWindowSubclass(external_edit_, ExternalFilterEditProc, 2, reinterpret_cast<DWORD_PTR>(this));
-    } else if (filter_fn_ && EnsureFilterEdit()) {
-        ApplyFilterLead();
-        SetWindowTextW(edit_, filter_query_.c_str());
+    } else if (own_filter_edit) {
         PlaceFilterEdit(0);
         SetForegroundWindow(GetAncestor(edit_, GA_ROOT));
         SetFocus(edit_);

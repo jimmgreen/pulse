@@ -418,6 +418,8 @@ private:
     bool EnsureFilterEdit();
     void ApplyFilterLead();   // SetFilterLead's props on edit_ (none: removed)
     void PlaceFilterEdit(int y_offset_px);
+    RECT FilterEditBoundsPx(float card_drop) const;
+    void PlacePaintedFilterEdit(const RECT& bounds);
     void HideFilterEdit();
     void HideRootWindow();
     void SyncFilterFromEdit();
@@ -520,6 +522,8 @@ private:
     bool hover_first_on_open_ = true;
     bool filter_committed_ = false;
     bool filter_composing_ = false;
+    bool filter_parent_painted_ = false;
+    D2D1_COLOR_F filter_painted_ink_{};
     bool forward_tab_key_ = false;
     RECT anchor_rect_{};
     bool anchor_to_rect_ = false;
