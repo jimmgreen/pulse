@@ -62,7 +62,9 @@ constexpr KeyActionInfo kActions[] = {
     {X::AdvancedSearch, "AdvancedSearch", G::Search, N::Normal, L"高级搜索", L"Advanced search", D(K(C | S, 'F')), 0, 0, 0, false},
     {X::NewTab, "NewTab", G::Tabs, N::Normal, L"新建标签页", L"New tab", D(K(C, 'T')), 0, 0, 0, false},
     {X::CloseTab, "CloseTab", G::Tabs, N::Normal, L"关闭标签页", L"Close tab", D(K(C, 'W')), 0, 0, 0, false},
-    {X::NextTab, "NextTab", G::Tabs, N::Normal, L"下一个标签页", L"Next tab", D(K(C, VK_TAB)), 0, 0, 0, true},
+    {X::NextTab, "NextTab", G::Tabs, N::Normal, L"", L"", D(K(C, VK_TAB)), 0, 0, 0, true},
+    {X::PreviousTabInOrder, "PreviousTabInOrder", G::Tabs, N::Normal, L"", L"", D(), 0, 0, 0, false},
+    {X::NextTabInOrder, "NextTabInOrder", G::Tabs, N::Normal, L"", L"", D(), 0, 0, 0, false},
     {X::TabNumber, "TabNumber", G::Tabs, N::Range, L"转到第 N 个标签页", L"Go to tab N", D(), C, 1, 9, false},
     {X::Layout, "Layout", G::Tabs, N::Range, L"分栏布局", L"Pane layout", D(), static_cast<uint8_t>(C | A), 1, 4, false},
     {X::ViewMode, "ViewMode", G::Tabs, N::Range, L"视图模式", L"View mode", D(), static_cast<uint8_t>(C | S), 1, 8, false},
@@ -163,6 +165,9 @@ const KeyActionInfo& ActionInfo(KeyAction action) noexcept {
 const wchar_t* ActionName(KeyAction action) {
     const auto& info = ActionInfo(action);
     switch (info.action) {
+    case KeyAction::NextTab: return l10n::Get(l10n::StringId::HelpSwitchTab).c_str();
+    case KeyAction::PreviousTabInOrder: return l10n::Get(l10n::StringId::ShortcutPreviousTab).c_str();
+    case KeyAction::NextTabInOrder: return l10n::Get(l10n::StringId::ShortcutNextTab).c_str();
     case KeyAction::CloseOtherTabs: return l10n::Get(l10n::StringId::TabCloseOthers).c_str();
     case KeyAction::OpenSettings: return l10n::Get(l10n::StringId::ActOpenSettings).c_str();
     case KeyAction::ArrangeSideBySide: return l10n::Get(l10n::StringId::ArrangeSideBySide).c_str();

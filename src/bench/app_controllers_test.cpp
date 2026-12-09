@@ -597,6 +597,12 @@ bool TestShortcutKeymap() {
     auto chord = [](const wchar_t* text) { KeyChord c{}; k::ParseChord(text, c); return c; };
     bool passed = true;
     k::Keymap fresh;
+    const auto old_tab_prefs = k::Keymap::FromPrefs({L"NextTab=Ctrl+PgDn"});
+    const auto old_tab_route = old_tab_prefs.Translate(chord(L"Ctrl+Shift+PgDn"));
+    passed &= Report("keymap: a legacy tab switch binding keeps its reverse chord",
+        old_tab_route.action == KeyAction::NextTab && old_tab_route.target == chord(L"Ctrl+Shift+Tab") &&
+        old_tab_prefs.Bindings(KeyAction::PreviousTabInOrder).empty() &&
+        old_tab_prefs.Bindings(KeyAction::NextTabInOrder).empty());
     passed &= Report("keymap: close others default and stable prefs ID",
         fresh.Find(chord(L"Ctrl+Alt+W")).action == KeyAction::CloseOtherTabs &&
         k::ActionFromId("CloseOtherTabs") == KeyAction::CloseOtherTabs);
