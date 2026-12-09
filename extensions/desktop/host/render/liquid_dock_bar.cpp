@@ -2781,7 +2781,15 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
         ? (wa_left + edge_margin + pill_thick * 0.5f)
         : ((dock_position == 2) ? (wa_right - edge_margin - pill_thick * 0.5f)
                                 : (wa_bottom - edge_margin - pill_thick * 0.5f));
-    float ra = flow_style ? (wa_left + edge_margin + pad_end) : (axis_center - rest_content_len * 0.5f);
+    // 流转栏 centres the apps on the bar (as the taskbar does), slid left only when they would run into the
+    // system capsule at the right end.
+    const float sys_reserve = sys_area_enabled ? (gap + sys_total_len) : 0.0f;
+    auto flow_start = [&](float items_len) {
+        const float lo = wa_left + edge_margin + pad_end;
+        const float hi = wa_right - edge_margin - pad_end - sys_reserve - items_len;
+        return std::max(lo, std::min(axis_center - items_len * 0.5f, hi));
+    };
+    float ra = flow_style ? flow_start(rest_content_len - sys_reserve) : (axis_center - rest_content_len * 0.5f);
     for (size_t i = 0; i < items.size(); ++i) {
         const float w = (items[i].kind == DockBarItemKind::Divider) ? div_len : (base * items[i].slot_factor);
         if (vertical) {
@@ -2933,7 +2941,7 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
     }
 
     const float slide_alpha = 1.0f - std::exp(-std::clamp(dt_sec, 0.001f, 0.05f) * 24.0f);
-    float pos = flow_style ? (pill_rect.left + pad_end) : (axis_center - live_content_len * 0.5f);
+    float pos = flow_style ? flow_start(live_content_len - sys_reserve) : (axis_center - live_content_len * 0.5f);
     for (size_t k = 0; k < order.size(); ++k) {
         auto& it = items[static_cast<size_t>(order[k])];
         if (k > 0) pos += slot_gap(items[static_cast<size_t>(order[k - 1])], it);
@@ -4610,7 +4618,14 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
             }
         } else if (tooltip_index >= 0 && tooltip_index < static_cast<int>(dock.items.size()) &&
                    dock.items[static_cast<size_t>(tooltip_index)].kind != DockBarItemKind::Divider) {
-            const DockBarItem& tip_item = dock.items[static_cast<size_t>(tooltip_index)];
+            DockBarItem tip_item = dock.items[static_cast<size_t>(tooltip_index)];
+            if (dock.flow_style) {
+                // 流转栏's icons sit inside the bar: anchor the name tip to the bar's top edge, not the icon's,
+                // so it floats clear of the glass instead of sitting on its rim.
+                const float icon_top = tip_item.draw_cy - tip_item.draw_size * 0.5f;
+                const float rim = pill.top - 3.0f;
+                if (icon_top > rim) tip_item.draw_cy -= icon_top - rim;
+            }
             if (tip_item.key == L"special:downloads" && (dock.downloads.active > 0 || dock.downloads.unseen_finished > 0)) {
                 DockBarItem labelled = tip_item;
                 labelled.title = DockDownloadsLabel(dock.downloads);

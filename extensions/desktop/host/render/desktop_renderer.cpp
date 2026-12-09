@@ -27,6 +27,15 @@ using Microsoft::WRL::ComPtr;
 
 constexpr float kPi = 3.14159265358979323846f;
 
+// The Dock bar's material: 流转栏 is Acrylic unless the user asked it to follow the cards (dock_flow_material);
+// with transparency off (or Solid picked for cards) it stays as resolved.
+model::CardMaterial DockBarMaterial(model::CardMaterial resolved, const model::BeautifySettings& s) noexcept {
+    if (s.dock_style == 1 && s.dock_position == 0 && s.dock_flow_material == 0 &&
+        resolved != model::CardMaterial::Solid)
+        return model::CardMaterial::Acrylic;
+    return resolved;
+}
+
 D2D1_COLOR_F ColorFromArgb(uint32_t argb, float opacity_mul = 1.0f) noexcept {
     const float a = (static_cast<float>((argb >> 24) & 0xFFu) / 255.0f) * opacity_mul;
     const float r = static_cast<float>((argb >> 16) & 0xFFu) / 255.0f;
@@ -3098,7 +3107,8 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
             !present_scene && !interaction.side_drawer_open &&
             live_data.dock.HasItems() &&
             live_data.dock.pill_rect.right > live_data.dock.pill_rect.left &&
-            ResolveMaterial(model::CardMaterial::FollowHost, state.settings, interaction) == model::CardMaterial::LiquidGlass) {
+            DockBarMaterial(ResolveMaterial(model::CardMaterial::FollowHost, state.settings, interaction), state.settings) ==
+                model::CardMaterial::LiquidGlass) {
             has_any_glass_card_ = true;
             const D2D1_RECT_F pill = live_data.dock.pill_rect;
             const model::RectI wa{0, 0, static_cast<int>(std::lround(width_ / std::max(0.5f, dip_scale_))),
@@ -3302,7 +3312,8 @@ bool DesktopRenderer::TickVirtual(const model::DesktopModelState& state,
                     !scene_present && !interaction.side_drawer_open &&
                     live_data.dock.HasItems() &&
                     live_data.dock.pill_rect.right > live_data.dock.pill_rect.left &&
-                    ResolveMaterial(model::CardMaterial::FollowHost, state.settings, interaction) == model::CardMaterial::Acrylic) {
+                    DockBarMaterial(ResolveMaterial(model::CardMaterial::FollowHost, state.settings, interaction),
+                                    state.settings) == model::CardMaterial::Acrylic) {
                     need_acrylic_full = true;
                 }
                 if (!need_acrylic_full && !interaction.banner_suppressed &&
@@ -3551,7 +3562,7 @@ bool DesktopRenderer::RenderEdgeDock(const LiquidDockBarState& dock, const model
         edge_light_ink_valid_ = false;
     }
 
-    const model::CardMaterial mat = ResolveMaterial(model::CardMaterial::FollowHost, settings, interaction);
+    const model::CardMaterial mat = DockBarMaterial(ResolveMaterial(model::CardMaterial::FollowHost, settings, interaction), settings);
     const bool glass = mat == model::CardMaterial::LiquidGlass && edge_back_bmp_ && !edge_glass_.Unavailable();
     // Ink as the desktop's glass picks it: from what is behind, with the same hysteresis, else from the theme.
     bool light_ink = settings.dark_mode;
@@ -4178,7 +4189,8 @@ void DesktopRenderer::DrawScene(const model::DesktopModelState& state,
         if (dock_dmg.empty() || interaction.dock_bar_drag.active || IntersectsActiveClip(dock_dmg, 24)) {
             const bool theme_dark = state.settings.dark_mode;
             const uint32_t accent = ResolveAccentArgb(0, state.settings, interaction);
-            const model::CardMaterial mat = ResolveMaterial(model::CardMaterial::FollowHost, state.settings, interaction);
+            const model::CardMaterial mat =
+                DockBarMaterial(ResolveMaterial(model::CardMaterial::FollowHost, state.settings, interaction), state.settings);
             const bool dark_ink = CardInkLight(live_data.dock.pill_rect, mat, state.settings.card_opacity_percent,
                                                theme_dark, "dock:bar");
             const float dock_op = std::clamp(interaction.dock_bar_reveal * 2.2f, 0.0f, 1.0f);

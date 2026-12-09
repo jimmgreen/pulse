@@ -195,6 +195,9 @@ struct BeautifySettings {
     // an app's windows open inline as capsules, a liquid indicator follows the pointer). 流转栏 is bottom-only; new
     // installs start with it, existing layouts keep the Dock (set where a fresh layout is made).
     uint8_t dock_style = 0;
+    // 流转栏的背景: 0 = 亚克力 (default, a calm frosted bar like the taskbar's), 1 = the desktop's card material
+    // (液态玻璃 when cards use it). The macOS Dock always follows the card material.
+    uint8_t dock_flow_material = 0;
     // 台前调度 (Stage Manager): the apps in use stay on the desktop, the rest wait as cards on the left.
     bool stage_manager = true;             // 台前调度 (on unless turned off; see stage_schema in undo_history.cpp)
     bool stage_auto_hide = false;          // 最近使用的应用: only at the edge, never just sitting there

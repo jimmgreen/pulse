@@ -9570,6 +9570,14 @@ private:
             InvalidateDockBar(old_dmg);
             renderer_.InvalidateAll();
             ShowUndoToast(state_.settings.dock_system_area ? L"已开启程序坞系统状态与托盘区" : L"已隐藏程序坞系统状态与托盘区");
+        } else if (cmd.starts_with("dock-flow-mat:")) {
+            const model::RectI old_dmg = live_data_.dock.DamageRect(DockWorkAreaClient());
+            state_.settings.dock_flow_material = static_cast<uint8_t>(std::clamp(std::atoi(cmd.c_str() + 14), 0, 1));
+            SaveModel();
+            SyncSettingsToPlugin();
+            InvalidateDockBar(old_dmg);
+            renderer_.InvalidateAll();
+            ShowUndoToast(state_.settings.dock_flow_material == 0 ? L"流转栏已换成亚克力背景" : L"流转栏背景已跟随卡片材质");
         } else if (cmd.starts_with("dock-style:")) {
             const model::RectI old_dmg = live_data_.dock.DamageRect(DockWorkAreaClient());
             const uint8_t style = static_cast<uint8_t>(std::clamp(std::atoi(cmd.c_str() + 11), 0, 1));
