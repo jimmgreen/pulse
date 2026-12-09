@@ -386,6 +386,21 @@ if(MSVC)
     set_target_properties(pulse_native_app_test PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
+add_executable(pulse_native_viewport_test
+    "${PULSE_NATIVE_ROOT}/src/bench/native_sdk/viewport_test.cpp"
+    "${PULSE_NATIVE_ROOT}/src/app/extensions/native/viewport_adapter.cpp"
+    "${PULSE_NATIVE_ROOT}/src/ui/ui_compositor.cpp"
+    "${PULSE_NATIVE_ROOT}/src/ui/typography.cpp")
+target_include_directories(pulse_native_viewport_test PRIVATE "${PULSE_NATIVE_ROOT}/sdk/native/include")
+target_compile_features(pulse_native_viewport_test PRIVATE cxx_std_20)
+target_compile_definitions(pulse_native_viewport_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+if(MSVC)
+    target_compile_options(pulse_native_viewport_test PRIVATE /W4 /WX /permissive- /utf-8 /EHsc)
+endif()
+target_link_libraries(pulse_native_viewport_test PRIVATE
+    user32 d3d11 d2d1 dwrite dxgi dcomp dwmapi shcore ole32 windowscodecs comctl32 shell32 pulse_localization)
+pulse_enable_lumatext(pulse_native_viewport_test)
+
 add_executable(pulse_native_tasks_test
     "${PULSE_NATIVE_ROOT}/src/bench/native_sdk/tasks_test.cpp"
     "${PULSE_NATIVE_ROOT}/src/app/extensions/native/worker_budget.cpp"
