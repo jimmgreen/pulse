@@ -231,6 +231,7 @@ inline DockPrefs ExtractDockPrefs(const BeautifySettings& s) noexcept {
     d.hide_taskbar = s.dock_hide_taskbar;
     d.display_mode = std::min<uint8_t>(s.dock_display_mode, 3);
     d.win_numbers = s.dock_win_numbers;
+    d.style = std::min<uint8_t>(s.dock_style, 1);
     return d;
 }
 
@@ -246,6 +247,8 @@ inline void ApplyDockPrefs(const DockPrefs& d, BeautifySettings& s) noexcept {
     s.dock_hide_taskbar = d.hide_taskbar;
     s.dock_display_mode = std::min<uint8_t>(d.display_mode, 3);
     s.dock_win_numbers = d.win_numbers;
+    if (d.style <= 1) s.dock_style = d.style;
+    if (s.dock_style == 1) s.dock_position = 0;   // 流转栏 runs along the bottom
 }
 
 inline uint8_t GlassPresetToModeIndex(uint8_t preset) noexcept {

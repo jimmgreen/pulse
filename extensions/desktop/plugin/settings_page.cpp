@@ -1035,7 +1035,11 @@ void DesktopSettingsPage::BuildTree(ModelArena& a, PulseUiModelTree& tree) {
         return r;
     };
 
-    auto dock_pos_row = srow("dock-pos", "dock-pos", "停靠位置", "支持底部横排或左侧、右侧竖排停靠",
+    auto dock_style_row = srow("dock-style", "dock", "样式",
+                               "流转栏：贴底的增强任务栏，悬停应用即展开它的各个窗口；macOS 程序坞：居中的液态玻璃程序坞，也可停靠在左右两侧",
+                               {make_segmented("dock-style-seg", "dock_style", {"流转栏", "macOS 程序坞"}, 240)});
+    dock_style_row.visible_binding = a.OptStr("state.dock_enabled");
+    auto dock_pos_row = srow("dock-pos", "dock-pos", "停靠位置", "支持底部横排或左侧、右侧竖排停靠（流转栏只在底部，选左右会换成 macOS 程序坞）",
                              {make_segmented("dock-pos-seg", "dock_pos", {"底部", "左侧", "右侧"}, 210)});
     dock_pos_row.visible_binding = a.OptStr("state.dock_enabled");
     // 程序坞显示在 (several screens). The screens as the Dock host lists them: primary first, then left to right.
@@ -1100,6 +1104,7 @@ void DesktopSettingsPage::BuildTree(ModelArena& a, PulseUiModelTree& tree) {
     auto dock_card = make_card("dock-card", {
         srow("dock-en", "dock", "显示液态玻璃程序坞", "在桌面边缘停靠常用应用、运行窗口、回收站与系统状态区",
              {make_switch("dock-en-sw", "dock_enabled")}),
+        dock_style_row,
         dock_pos_row,
         dock_display_row,
         dock_screen_row,
@@ -1395,6 +1400,7 @@ void DesktopSettingsPage::BuildTree(ModelArena& a, PulseUiModelTree& tree) {
     a.AddState("dock_pos", std::to_string(std::min<uint8_t>(prefs_.dock.position, 2)));
     a.AddState("dock_display", std::to_string(std::min<uint8_t>(prefs_.dock.display_mode, 3)));
     a.AddState("dock_winnum", prefs_.dock.win_numbers ? "true" : "false");
+    a.AddState("dock_style", prefs_.dock.style == 1 ? "0" : "1");
     a.AddState("dock_screen", std::to_string(prefs_.dock.display_pick ? prefs_.dock.display_pick - 1 : 0));
     a.AddState("dock_fixed", prefs_.dock.enabled && prefs_.dock.display_mode == 2 ? "true" : "false");
     a.AddState("dock_hide", std::to_string(std::min<uint8_t>(prefs_.dock.hide_mode, 2)));
@@ -1727,6 +1733,7 @@ void DesktopSettingsPage::PushStatesToUi() {
         {Sv("dock_pos"), Sv(dock_pos_str)},
         {Sv("dock_display"), Sv(dock_display_str)},
         {Sv("dock_winnum"), Sv(prefs_.dock.win_numbers ? "true" : "false")},
+        {Sv("dock_style"), Sv(prefs_.dock.style == 1 ? "0" : "1")},
         {Sv("dock_screen"), Sv(dock_screen_str)},
         {Sv("dock_fixed"), Sv(dock_fixed ? "true" : "false")},
         {Sv("dock_hide"), Sv(dock_hide_str)},
@@ -2039,6 +2046,11 @@ void DesktopSettingsPage::HandleStateBatch(const PulseUiStateBatch& batch) {
             changed = true;
         } else if (k == "dock_pos" && v.size() == 1 && v[0] >= '0' && v[0] <= '2') {
             next.dock.position = static_cast<uint8_t>(v[0] - '0');
+            if (next.dock.position != 0) next.dock.style = 0;   // a side: the Dock (流转栏 is bottom only)
+            changed = true;
+        } else if (k == "dock_style" && (v == "0" || v == "1")) {
+            next.dock.style = v == "0" ? 1 : 0;   // the segments read 流转栏, macOS 程序坞
+            if (next.dock.style == 1) next.dock.position = 0;
             changed = true;
         } else if (k == "dock_winnum" && (v == "true" || v == "false")) {
             next.dock.win_numbers = (v == "true");

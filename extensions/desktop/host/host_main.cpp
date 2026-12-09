@@ -11873,12 +11873,16 @@ private:
                         const bool prev_en = state_.settings.dock_enabled;
                         const int prev_display = DockDisplayIndex();
                         const uint8_t prev_display_mode = state_.settings.dock_display_mode;
+                        const uint8_t prev_style = state_.settings.dock_style;
                         model::ApplyDockPrefs(next, state_.settings);
+                        if (prev_style != state_.settings.dock_style && prev_pos != state_.settings.dock_position &&
+                            stage_.Enabled())
+                            ApplyStageSettings();   // 流转栏 brought the Dock to the bottom
                         ApplyDockDisplayChoice(next.display_pick, prev_display_mode);
                         if (DockDisplayIndex() != prev_display) DockScreenChanged();
                         SyncScreenDocks(NowAnimMs());
                         SyncWinKeyHook();
-                        if (prev_pos != state_.settings.dock_position) {
+                        if (prev_pos != state_.settings.dock_position || prev_style != state_.settings.dock_style) {
                             dock_bar_pointer_inside_ = false;
                             dock_bar_hover_presence_ = 0.0f;
                             dock_bar_target_x_ = -1.0f;

@@ -151,10 +151,24 @@ int main() {
         d.display_pick = 3;
         pd::DockPrefs back;
         Check(pd::DecodeDockPrefs(pd::EncodeDockPrefs(d), back) && back == d, "round trip keeps mode and screen");
-        Check(pd::EncodeDockPrefs(d).find(L",1,2,3") == pd::EncodeDockPrefs(d).size() - 8, "appended after the old fields");
+        Check(pd::EncodeDockPrefs(d).find(L",1,2,3") == pd::EncodeDockPrefs(d).size() - 10, "appended after the old fields");
         pd::DockPrefs clamp;
         Check(pd::DecodeDockPrefs(L"d1;1,0,0,1,48,1,152,1,1,7,42", clamp) && clamp.display_mode == 3 && clamp.display_pick == 9,
               "out-of-range values are clamped");
+    }
+
+    // 样式: the plugin does not know it until the host says, so its strings leave the host's choice alone.
+    {
+        pd::DockPrefs host;
+        host.style = 1;
+        Check(pd::DecodeDockPrefs(L"d1;1,0,0,1,48,1,152,1,1,0,0,1", host) && host.style == 1, "an older string keeps 流转栏");
+        Check(pd::DecodeDockPrefs(L"d1;1,0,0,1,48,1,152,1,1,0,0,1,2", host) && host.style == 1, "'as it is' keeps 流转栏");
+        Check(pd::DecodeDockPrefs(L"d1;1,0,0,1,48,1,152,1,1,0,0,1,0", host) && host.style == 0, "the Dock picked");
+        pd::DockPrefs d;
+        d.style = 1;
+        pd::DockPrefs back;
+        Check(pd::DecodeDockPrefs(pd::EncodeDockPrefs(d), back) && back.style == 1, "round trip keeps 流转栏");
+        Check(pd::DecodeDockPrefs(L"d1;1,0,0,1,48,1,152,1,1,0,0,1,9", back) && back.style == 1, "out of range: as it was");
     }
 
     std::printf("dock_display_test: %d/%d passed\n", g_total - g_fail, g_total);
