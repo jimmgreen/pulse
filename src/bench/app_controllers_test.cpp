@@ -936,6 +936,44 @@ bool TestSelectionTokens() {
 // This PC: the view mode is remembered on its own and drives keep letter order.
 // Pinned apps on the toolbar (toolbar_apps.h, AppPrefs::toolbar_apps and the
 // toolbar layout's app slots / drop mode).
+bool TestBookmarksBar() {
+    pulse::app::AppPrefs prefs;
+    prefs.persist = false;
+    bool ok = Report("bookmarks: fresh profiles show the row and folder names",
+                     prefs.favorites_bar && !prefs.favorites_bar_icon_only);
+    ok &= Report("bookmarks: existing profiles without a visibility setting show the row",
+                 prefs.FromJson(L"{}") && prefs.favorites_bar);
+    ok &= Report("bookmarks: explicit hide and icon-only choices are kept",
+                 prefs.FromJson(LR"({"favorites_bar":false,"favorites_bar_icon_only":true})") &&
+                 !prefs.favorites_bar && prefs.favorites_bar_icon_only);
+    prefs.ResetToDefaults();
+    ok &= Report("bookmarks: restoring defaults shows the row and folder names",
+                 prefs.favorites_bar && !prefs.favorites_bar_icon_only);
+    using pulse::ui::MakeFavoritesBarLayout;
+    for (float scale : {1.0f, 1.25f, 2.0f}) {
+        const std::vector<float> labels{38*scale, 66*scale, 31*scale, 72*scale, 42*scale};
+        const auto make = [&](float width) {
+            return MakeFavoritesBarLayout(D2D1::RectF(0, 0, width*scale, 34*scale), scale, labels,
+                                          false, {}, true, 52*scale);
+        };
+        const auto wide = make(800), compact = make(350), tiny = make(117);
+        const bool all = wide.first_hidden < 0 && wide.items.size() == labels.size() &&
+                         wide.heading.right > wide.heading.left && wide.items[0].left >= wide.heading.right &&
+                         wide.items.back().right < wide.dock.left;
+        bool ordered = true;
+        for (size_t i = 1; i < wide.items.size(); ++i) ordered &= wide.items[i].left > wide.items[i-1].right;
+        ok &= Report("bookmarks: caption and five named folders fit in saved order", all && ordered);
+        ok &= Report("bookmarks: narrow windows keep names and fold later items into more",
+                     !compact.icon_only && compact.first_hidden > 0 && compact.first_hidden < 5 &&
+                     compact.more.left >= compact.items[static_cast<size_t>(compact.first_hidden)-1].right &&
+                     compact.more.right < compact.dock.left);
+        ok &= Report("bookmarks: at minimum space the caption yields to the overflow button",
+                     tiny.heading.right <= tiny.heading.left && tiny.first_hidden == 0 &&
+                     tiny.more.right < tiny.dock.left);
+    }
+    return ok;
+}
+
 bool TestToolbarApps() {
     using namespace pulse::app;
     bool ok = true;
@@ -1829,6 +1867,7 @@ bool TestCompatibleFolderUpgrade() {
 }
 
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--bookmarks-bar") return TestBookmarksBar() ? 0 : 1;
     if (argc == 2 && std::wstring_view(argv[1]) == L"--pack-auto-update") {
         pulse::l10n::Initialize(GetModuleHandleW(nullptr), L"zh-CN");
         return TestPackAutoUpdate() ? 0 : 1;
@@ -3249,6 +3288,7 @@ int wmain(int argc, wchar_t** argv) {
     passed &= TestThisPc();
     passed &= TestLastIconView();
     passed &= TestToolbarApps();
+    passed &= TestBookmarksBar();
     passed &= TestPackAutoUpdate();
     passed &= Report("menu row height sits 4 DIP under list density (28/34/40 -> 26/30/36, clamped)",
         pulse::app::MenuRowHeightDip(28) == 26 && pulse::app::MenuRowHeightDip(34) == 30 &&
