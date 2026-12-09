@@ -52,6 +52,7 @@
 #include "app_column_view.h"
 #include "column_header_drag.h"
 #include "app_details_tree.h"
+#include "sidebar_tree.h"
 #include "details_column_menu.h"
 #include "../ui/lumatext_renderer.h"
 #include "../ui/fluent_menu.h"
@@ -4340,6 +4341,10 @@ LRESULT HandleRButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             } else {
                 ShowItemContextMenu(*s, sp);
             }
+            shown = true;
+        } else if (SidebarTreeRow(vm, hit)) {
+            // Folder-tree rows: the folder's own menu; placeholders have none.
+            if (!hit.path.empty()) ShowBreadcrumbMenu(*s, hit.path, sp);
             shown = true;
         } else if (hit.region == ui::HitTestResult::SidebarItem &&
                    hit.path.starts_with(L"pulse:tag:")) {

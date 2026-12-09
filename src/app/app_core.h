@@ -85,6 +85,9 @@ struct AppCore {
 
     fs::SnapshotStore store;
     app::WorkerPool worker;
+    // Generations the sidebar folder tree requested for itself: their
+    // listings stay out of `store` (sidebar_tree.h).
+    std::unordered_set<uint64_t> sidebarTreeReads;
     // Shared by all settings windows; destroyed after the live window loop ends.
     std::shared_ptr<app::ExtensionStoreController> extension_store;
     fs::DirWatchSet watches;
