@@ -894,12 +894,12 @@ struct WindowGlassThread::Impl {
         const bool fine_delta = fine_live_ink && luma_ever_posted && !coarse_flipped &&
             detail::GlassLumaCellChanged(luma_pixels, last_harvested_pbgra);
         if (luma_ever_posted && !force_notify) {
-            if (!coarse_flipped && !fine_delta && (dragging_now || sig == last_posted_ink_sig)) {
-                if (dragging_now) luma_deferred_publish = true;
+            if (!coarse_flipped && !fine_delta && ((!fine_live_ink && dragging_now) || sig == last_posted_ink_sig)) {
+                if (!fine_live_ink && dragging_now) luma_deferred_publish = true;
                 return;
             }
-            if (dragging_now || (!coarse_flipped && fine_delta)) {
-                const uint64_t delay = fine_live_ink ? 50u : 90u;
+            if (!fine_live_ink && dragging_now) {
+                constexpr uint64_t delay = 90u;
                 if (last_drag_luma_post_ms != 0 && now_ms >= last_drag_luma_post_ms &&
                     (now_ms - last_drag_luma_post_ms) < delay) {
                     luma_deferred_publish = true;
@@ -1941,8 +1941,10 @@ struct WindowGlassThread::Impl {
                     underlay_dirty = true;
                 }
             }
-            const bool luma_settle_due = !luma_live_stream &&
-                (luma_pending || (luma_deferred && (now_ms - luma_rb_tick >= 33u)) || local_luma.HasUnconvergedPolarity());
+            // A last asynchronous readback must be harvested even if the
+            // preceding captures were streaming and no new window frame arrives.
+            const bool luma_settle_due = luma_pending || (luma_deferred && now_ms - luma_rb_tick >= 33u) ||
+                (!luma_live_stream && local_luma.HasUnconvergedPolarity());
             const bool resume_bridge_pending = realtime &&
                 ((resume_bmp != nullptr && (!underlay_source || underlay_source->HasPendingFirstFrame())) ||
                  (underlay_source && !last_was_sharp_full && underlay_source->HasPendingFirstFrame()));

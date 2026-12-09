@@ -1516,7 +1516,23 @@ void LumaWcagAndThemeProperties(GpuEnv& gpu) {
         grid.UpdateGridPbgra(reinterpret_cast<const uint8_t*>(pixels.data()), side * 4, side);
         const bool split = grid.PreferLightInkForText(left, win, pulse::ui::GlassZoneId::FilePane, false) &&
             !grid.PreferLightInkForText(right, win, pulse::ui::GlassZoneId::FilePane, true);
+        using Grid = pulse::ui::WindowGlassLumaGrid;
+        Grid::TextInkRun runs[Grid::kMaxTextInkRuns]{};
+        constexpr auto pane = pulse::ui::GlassZoneId::FilePane;
+        const D2D1_RECT_F name{360, 60, 660, 92};
+        const size_t n = grid.TextInkRuns(name, win, pane, runs);
+        const bool first = n == 2 && runs[0].light && !runs[1].light &&
+            runs[0].right > 480.f && runs[0].right < 544.f && runs[1].right == name.right;
+        const size_t uniform = grid.TextInkRuns(left, win, pane, runs);
+        const bool one_draw = uniform == 1 && runs[0].light && runs[0].right == left.right;
         for (auto& px : pixels) px ^= 0x00ffffffu;
+        grid.UpdateGridPbgra(reinterpret_cast<const uint8_t*>(pixels.data()), side * 4, side);
+        const bool inverted = grid.TextInkRuns(name, win, pane, runs) == 2 &&
+            !runs[0].light && runs[1].light && runs[1].right == name.right;
+        Report(first && one_draw && inverted, "One shaped filename uses opposite ink on each side of a moving boundary", "");
+        std::fill(pixels.begin(), pixels.end(), 0xff101010u);
+        for (size_t y = 0; y < side; ++y)
+            for (size_t x = 0; x < side / 2; ++x) pixels[y * side + x] = 0xffe8e8e8u;
         grid.UpdateGridPbgra(reinterpret_cast<const uint8_t*>(pixels.data()), side * 4, side);
         Report(split && !grid.PreferLightInkForText(left, win, pulse::ui::GlassZoneId::FilePane, true) &&
                grid.PreferLightInkForText(right, win, pulse::ui::GlassZoneId::FilePane, false),

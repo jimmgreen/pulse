@@ -3081,7 +3081,15 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             uint32_t luma_px[ui::WindowGlassLumaGrid::kGridPixels]{};
             uint64_t luma_gen = 0;
             if (s->glassThread.CopyLatestLumaGrid(luma_px, luma_gen) && luma_gen != s->glassLumaGen) {
-                if (dragging && s->glassLumaGen != 0) {
+                const auto glass = EffectiveWindowGlass(s->appPrefs);
+                const bool live_ink = glass.rate != 0 && !ui::MainLiveGlass::IsBatteryStatic(glass.battery);
+                if (live_ink) {
+                    // Worker readbacks are already paced. Dropping a generation
+                    // here can leave the text stale until mouse-up.
+                    s->glassLumaGen = luma_gen;
+                    if (s->renderer.ApplyExternalGlassLuma(luma_px, s->darkMode, glass, dragging).any_changed)
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                } else if (dragging && s->glassLumaGen != 0) {
                     if (!s->windowSizeMoving && !drag.settle_timer_armed) {
                         drag.settle_timer_armed = true;
                         SetTimer(hwnd, kTimerGlassDragSettle, static_cast<UINT>(kGlassDragActiveWindowMs + 10), nullptr);

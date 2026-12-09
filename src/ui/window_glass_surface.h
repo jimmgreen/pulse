@@ -825,7 +825,7 @@ public:
     bool Draw(ID2D1DeviceContext* dc, ID3D11Device* gpu, ID2D1Bitmap1* source, uint64_t serial,
               POINT owner, POINT popup, const D2D1_RECT_F& card, float radius, float scale,
               bool dark, const WindowGlassSettings& settings, bool& light_ink, float opacity = 1.0f,
-              GlassBackdropZoneMetrics* out_bands16 = nullptr) {
+              GlassBackdropZoneMetrics* out_bands16 = nullptr, bool sample_ink = true) {
         if (!dc || !source || scale <= 0.f) return false;
         const auto sz = source->GetPixelSize();
         const float dx = float(popup.x - owner.x), dy = float(popup.y - owner.y);
@@ -836,15 +836,19 @@ public:
         const auto panel = ResolveGlassPanelSpec(MakeL1FloatingGlassPanelPx(card, scale, GlassZoneId::FloatingPill, radius / scale), settings);
         const auto blurred = eng_.BakeIfNeeded(dc, source, scale, settings, {&panel, 1}, false, serial);
         if (WindowGlassNeedsFrostTexture(settings, {&panel, 1}) && !blurred.bitmap) return false;
-        ID2D1Bitmap1* ls = blurred.bitmap ? blurred.bitmap : source;
-        const uint32_t sw = blurred.bitmap ? blurred.width : sz.width, sh = blurred.bitmap ? blurred.height : sz.height;
-        const float fx = float(sw) / sz.width, fy = float(sh) / sz.height;
-        if (serial_ != serial) { serial_ = serial; settle_frames_ = 0; }
-        luma_.BeginFrame(GetTickCount64(), settings);
-        eng_.frost.SampleLumaFromBitmap(dc, ls, sw, sh, luma_, {box.left * fx, box.top * fy, box.right * fx, box.bottom * fy}, true, gpu, nullptr, 0, serial);
-        const auto m = luma_.SampleZone({0, 0, 1, 1}, {1, 1}, dark, -1, panel.min_veil_alpha, panel.max_veil_alpha);
-        if (out_bands16) {
-            luma_.SampleRectBands({0.f, 0.f, 1.f, 1.f}, dark, settings, out_bands16);
+        GlassBackdropZoneMetrics m{};
+        if (sample_ink) {
+            ID2D1Bitmap1* ls = blurred.bitmap ? blurred.bitmap : source;
+            const uint32_t sw = blurred.bitmap ? blurred.width : sz.width, sh = blurred.bitmap ? blurred.height : sz.height;
+            const float fx = float(sw) / sz.width, fy = float(sh) / sz.height;
+            if (serial_ != serial) { serial_ = serial; settle_frames_ = 0; }
+            luma_.BeginFrame(GetTickCount64(), settings);
+            eng_.frost.SampleLumaFromBitmap(dc, ls, sw, sh, luma_, {box.left * fx, box.top * fy, box.right * fx, box.bottom * fy}, true, gpu, nullptr, 0, serial);
+            m = luma_.SampleZone({0, 0, 1, 1}, {1, 1}, dark, -1, panel.min_veil_alpha, panel.max_veil_alpha);
+            if (out_bands16) luma_.SampleRectBands({0.f, 0.f, 1.f, 1.f}, dark, settings, out_bands16);
+        } else {
+            m.light_ink = dark;
+            m.dark_t = dark ? 1.f : 0.f;
         }
         auto cfg = WindowTileGlassPanelConfig(settings, m, panel); cfg.enable_drop_shadow = false;
         detail::ScopedDcState g(dc); g.SetDips(scale);

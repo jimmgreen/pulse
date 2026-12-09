@@ -205,63 +205,15 @@ bool EnsureMenu(AppState& s) {
     const ui::WindowGlassSettings glass = ui::FrostedPopupGlassSettings(EffectiveWindowGlass(s.appPrefs));
     if (BindPopupMenuGlass(s, *s.menu, true)) {
         const bool live = glass.rate != 0 && !ui::MainLiveGlass::IsBatteryStatic(glass.battery);
-        struct PopupBandState {
-            uint16_t prev_mask[ui::WindowGlassThread::kPopupSampleSlots]{};
-            bool has_prev[ui::WindowGlassThread::kPopupSampleSlots]{};
-            bool tracked_flyout = false;
-        };
-        auto pstate = std::make_shared<PopupBandState>();
-        s.menu->SetPopupInkProvider([&s, glass, pstate](
-                size_t slot, const RECT& card_screen, bool dark,
-                ui::FluentMenu::PopupBandInk out_bands[ui::FluentMenu::kPopupInkBands]) -> bool {
-            const size_t clamped_slot = (std::min)(slot, ui::WindowGlassThread::kPopupSampleSlots - 1u);
-            ui::GlassBackdropZoneMetrics m[ui::FluentMenu::kPopupInkBands]{};
-            // 1. Live screen-space 16x16 popup luma from WindowGlassThread (handles both
-            //    inside-window and overhang onto desktop / live 60 Hz video wallpaper).
-            if (s.glassThread.Running() && !s.glassThread.Paused()) {
-                s.glassThread.SetPopupSampleRect(clamped_slot, card_screen);
-                uint32_t pbgra[ui::WindowGlassThread::kPopupGridPixels]{};
-                RECT sampled_rc{};
-                uint64_t gen = 0;
-                if (s.glassThread.CopyPopupLumaGrid(clamped_slot, pbgra, sampled_rc, gen) &&
-                    gen != 0 && EqualRect(&sampled_rc, &card_screen)) {
-                    ui::ComputePopupBandMetrics(
-                        pbgra, static_cast<int>(ui::WindowGlassThread::kPopupGridSide),
-                        dark, glass, m, &pstate->prev_mask[clamped_slot], pstate->has_prev[clamped_slot]);
-                    pstate->has_prev[clamped_slot] = true;
-                    for (size_t b = 0; b < ui::FluentMenu::kPopupInkBands; ++b) {
-                        out_bands[b] = {m[b].valid, m[b].light_ink, m[b].recommended_veil_alpha};
-                    }
-                    return true;
-                }
-            }
-            // 2. Instant 0.00 ms Frame-1 seed from MainRenderer's live 32x32 luma grid
-            //    (overhang clamps to nearest MainWindow edge cell -> zero black-on-dark flash).
-            POINT org{};
-            RECT client{};
-            if (GetClientRect(s.hwnd, &client) && ClientToScreen(s.hwnd, &org)) {
-                const RECT win_screen{org.x, org.y, org.x + client.right, org.y + client.bottom};
-                if (s.renderer.SampleScreenRectBands(win_screen, card_screen, dark, glass, m)) {
-                    uint16_t seed_mask = 0;
-                    for (size_t b = 0; b < ui::FluentMenu::kPopupInkBands; ++b) {
-                        if (m[b].light_ink) seed_mask |= static_cast<uint16_t>(1u << b);
-                        out_bands[b] = {m[b].valid, m[b].light_ink, m[b].recommended_veil_alpha};
-                    }
-                    pstate->prev_mask[clamped_slot] = seed_mask;
-                    pstate->has_prev[clamped_slot] = true;
-                    return true;
-                }
-            }
-            return false;
-        });
-        s.menu->SetMaterialTracking([&s, glass, live, pstate](bool opening) {
+        // Frosted menus use fixed theme ink at every level; there is no
+        // reason to sample the screen just to update their foreground.
+        s.menu->SetPopupInkProvider({});
+        auto tracked_flyout = std::make_shared<bool>(false);
+        s.menu->SetMaterialTracking([&s, glass, live, tracked_flyout](bool opening) {
             if (!opening) {
                 s.menu->SetMaterialPainter({});
-                s.glassThread.SetPopupSampleRect(0u, RECT{});
-                s.glassThread.SetPopupSampleRect(1u, RECT{});
-                pstate->has_prev[0] = pstate->has_prev[1] = false;
-                if (pstate->tracked_flyout) {
-                    pstate->tracked_flyout = false;
+                if (*tracked_flyout) {
+                    *tracked_flyout = false;
                     s.compositor.TrackFlyoutFrames(false);
                     if (s.renderer.ExternalGlassBackdrop() && !s.compositor.TrackingFlyoutFrames()) {
                         s.compositor.ForceFullFrame();
@@ -274,16 +226,16 @@ bool EnsureMenu(AppState& s) {
             // TrackFlyoutFrames(true) and RedrawWindow(RDW_UPDATENOW) (saves 8 MB frameCopy_
             // and synchronous full-window redraw on every right-click).
             if (live && s.renderer.ExternalGlassBackdrop()) {
-                pstate->tracked_flyout = false;
+                *tracked_flyout = false;
                 s.menu->SetMaterialPainter({});
                 return;
             }
-            pstate->tracked_flyout = true;
+            *tracked_flyout = true;
             s.compositor.TrackFlyoutFrames(true);
             s.uiDirty = true;
             RedrawWindow(s.hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
-            // Different menu levels sample different rectangles of the same frame.
-            // Keep their async luma readbacks independent until the root menu closes.
+            // Different levels still render the corresponding rectangle
+            // of the frame as material, with no text-luma readback.
             using Levels = std::vector<std::unique_ptr<ui::MenuFlyoutGlass>>;
             s.menu->SetMaterialPainter([&s, glass, levels=std::make_shared<Levels>()](
                     ID2D1DeviceContext* dc, const D2D1_RECT_F& card, POINT popup, float radius, bool dark) {
@@ -298,19 +250,10 @@ bool EnsureMenu(AppState& s) {
                 if (depth >= levels->size()) levels->resize(depth + 1);
                 auto& material = (*levels)[depth];
                 if (!material) material = std::make_unique<ui::MenuFlyoutGlass>();
-                bool light{};
-                ui::GlassBackdropZoneMetrics bands[ui::FluentMenu::kPopupInkBands]{};
-                if (!material->Draw(dc, s.compositor.GlassSourceDevice(), s.compositor.FrameCopy(),
-                    s.compositor.FrameCopySerial(), origin, popup, card, radius, s.menu->Scale(), dark, glass, light, 1.0f, bands))
-                    return false;
-                ui::FluentMenu::PopupBandInk out_bands[ui::FluentMenu::kPopupInkBands]{};
-                for (size_t b = 0; b < ui::FluentMenu::kPopupInkBands; ++b) {
-                    out_bands[b] = {bands[b].valid, bands[b].light_ink, bands[b].recommended_veil_alpha};
-                }
-                s.menu->SetMaterialInk(light);
-                s.menu->SetMaterialInkBands(out_bands);
-                if (material->NeedsSettle()) s.menu->RequestMaterialRefresh();
-                return true;
+                bool unused_ink{};
+                return material->Draw(dc, s.compositor.GlassSourceDevice(), s.compositor.FrameCopy(),
+                    s.compositor.FrameCopySerial(), origin, popup, card, radius, s.menu->Scale(), dark, glass,
+                    unused_ink, 1.0f, nullptr, /*sample_ink=*/false);
             });
         });
     } else {

@@ -38,7 +38,7 @@ bool GlassLumaCellChanged(const uint32_t (&previous)[N], const uint32_t (&curren
         return (54 * int((px >> 16) & 255u) + 183 * int((px >> 8) & 255u) + 19 * int(px & 255u)) >> 8;
     };
     for (size_t i = 0; i < N; ++i)
-        if (std::abs(perceived(previous[i]) - perceived(current[i])) >= 22) return true;
+        if (std::abs(perceived(previous[i]) - perceived(current[i])) >= 6) return true;
     return false;
 }
 

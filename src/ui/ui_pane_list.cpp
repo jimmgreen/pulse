@@ -5613,7 +5613,7 @@ IDWriteTextFormat* MainRenderer::NameSemiboldFormat() {
 
 bool MainRenderer::DrawTruncatedName(const std::wstring& name, float x, float y, float w, float h,
                                      const Theme& theme, bool selected, const std::vector<NameMatchRange>& matches,
-                                     bool dim_extension) {
+                                     bool dim_extension, bool live_ink) {
     ++frame_perf_.name_draws;
     (void)selected;
     if (!compositor_ || !compositor_->Dc() || !compositor_->DwriteFactory() ||
@@ -5681,55 +5681,36 @@ bool MainRenderer::DrawTruncatedName(const std::wstring& name, float x, float y,
     const D2D1_COLOR_F ext_color = WithAlpha(theme.text,
         painter_.GlassMode() ? (ThemeIsDark(theme) ? 0.74f : 0.72f)
                              : ((theme.bg.r < 0.5f) ? 0.58f : 0.62f));
-    // Crisp contrast-aware micro-protection behind filenames on ultra-clear glass.
-    if (!IsHighContrast() && painter_.GlassMode() && !shown.empty()) {
-        const D2D1_COLOR_F ink = brText_->GetColor();
-        if (ink.a >= 0.35f) {
-            const bool light_ink = GlassPerceivedLuma(ink) > 0.55f;
-            bool mixed_footprint = false;
-            if (active_pane_glass_cols_ && external_glass_backdrop_ && flyout_settings_.rate != 0) {
-                for (int part = 0; part < 3 && !mixed_footprint; ++part) {
-                    const float l = rc.left + (rc.right - rc.left) * (part / 3.0f);
-                    const float r = rc.left + (rc.right - rc.left) * ((part + 1) / 3.0f);
-                    mixed_footprint = glass_luma_grid_.PreferLightInkForText(
-                        {l, rc.top, r, rc.bottom}, frame_rect_, active_pane_glass_cols_->host_zone,
-                        light_ink) != light_ink;
-                }
-            }
-            if (mixed_footprint) {
-                // A dark/bright cliff can sit inside one word. Draw a thin,
-                // opposite-polarity glyph keyline, never a rectangular scrim.
-                const D2D1_COLOR_F halo = light_ink ? D2D1::ColorF(0x08090C, 0.70f * ink.a)
-                                                  : D2D1::ColorF(0xFAFCFF, 0.78f * ink.a);
-                constexpr D2D1_POINT_2F offsets[] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
-                MakeBrush(dc, halo, brGlassTextShadow_);
-                for (const auto d : offsets) {
-                    const D2D1_RECT_F edge{rc.left + d.x, rc.top + d.y, rc.right + d.x, rc.bottom + d.y};
-                    if (brGlassTextShadow_.get() &&
-                        !compositor_->DrawLumaText(shown, fmt, edge, halo, theme.bg, DWRITE_TEXT_ALIGNMENT_LEADING)) {
-                        dc->DrawText(shown.c_str(), static_cast<UINT32>(shown.size()), fmt, &edge,
-                                     brGlassTextShadow_.get(), D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                                     DWRITE_MEASURING_MODE_NATURAL);
+    if (live_ink && active_pane_glass_cols_ && visible_matches.empty() && !shown.empty()) {
+        // Draw the same shaped filename with disjoint clips, not duplicate
+        // offset glyphs. Includes DPI/row animation translation in sampling.
+        D2D1_MATRIX_3X2_F transform{};
+        dc->GetTransform(&transform);
+        if (transform._11 == 1.f && transform._22 == 1.f && transform._12 == 0.f && transform._21 == 0.f) {
+            WindowGlassLumaGrid::TextInkRun runs[WindowGlassLumaGrid::kMaxTextInkRuns]{};
+            const D2D1_RECT_F sample{rc.left + transform._31, rc.top + transform._32,
+                                      rc.right + transform._31, rc.bottom + transform._32};
+            const size_t count = glass_luma_grid_.TextInkRuns(sample, frame_rect_,
+                active_pane_glass_cols_->host_zone, runs);
+            if (count) {
+                float left = rc.left;
+                for (size_t i = 0; i < count; ++i) {
+                    const float right = runs[i].right - transform._31;
+                    const auto ink = runs[i].light ? D2D1::ColorF(0xF6F8FC, theme.text.a)
+                                                  : D2D1::ColorF(0x11151C, theme.text.a);
+                    if (count > 1) dc->PushAxisAlignedClip({left, rc.top, right, rc.bottom},
+                                                          D2D1_ANTIALIAS_MODE_ALIASED);
+                    if (!compositor_->DrawLumaText(shown, fmt, rc, ink, theme.bg, DWRITE_TEXT_ALIGNMENT_LEADING)) {
+                        MakeBrush(dc, ink, brText_);
+                        dc->DrawText(shown.c_str(), static_cast<UINT32>(shown.size()), fmt, &rc,
+                                     brText_.get(), D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                     }
+                    if (count > 1) dc->PopAxisAlignedClip();
+                    left = right;
                 }
-            }
-            const auto prot = MakeGlassTextProtection(light_ink, painter_.GlassVeilAlpha(), true);
-            if (prot.active && !mixed_footprint) {
-                D2D1_COLOR_F sh = prot.color;
-                sh.a *= std::clamp(ink.a, 0.0f, 1.0f);
-                if (sh.a >= 0.015f) {
-                    const float dy = GlassShadowOffsetPx(prot.offset_y_dip, scale_);
-                    const D2D1_RECT_F s_rc = D2D1::RectF(rc.left, rc.top + dy, rc.right, rc.bottom + dy);
-                    if (!compositor_->DrawLumaText(shown, fmt, s_rc, sh, theme.bg,
-                                                   DWRITE_TEXT_ALIGNMENT_LEADING)) {
-                        MakeBrush(dc, sh, brGlassTextShadow_);
-                        if (brGlassTextShadow_.get()) {
-                            dc->DrawText(shown.c_str(), static_cast<UINT32>(shown.size()), fmt, &s_rc,
-                                         brGlassTextShadow_.get(), D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                                         DWRITE_MEASURING_MODE_NATURAL);
-                        }
-                    }
-                }
+                frame_perf_.name_draw_us += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now() - name_draw_start).count());
+                return shown != name;
             }
         }
     }
@@ -7947,15 +7928,9 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     gitMark != GitMark::None,
                     has_ext_deco && ext_deco.has_name_color,
                     list_tag_names_ && tagDotCount > 0);
-                if (detailsView && col_glass && external_glass_backdrop_ && flyout_settings_.rate != 0 && !selected && !hover &&
-                    nameSrc == NameColorSource::DefaultText && !has_alias && !IsHighContrast()) {
-                    const float ink_w = (std::max)(1.0f, trail.name_w);
-                    const auto panel = active_pane_glass_cols_->host_zone;
-                    const bool light_ink = glass_luma_grid_.PreferLightInkForText(
-                        {trail.name_x + row_dx, textY + row_dy, trail.name_x + row_dx + ink_w, textY + row_dy + textH},
-                        frame_rect_, panel, ThemeIsDark(row_name_base));
-                    nameColor = light_ink ? D2D1::ColorF(0xF6F8FC, nameColor.a) : D2D1::ColorF(0x11151C, nameColor.a);
-                }
+                const bool name_live_ink = detailsView && col_glass && external_glass_backdrop_ &&
+                    flyout_settings_.rate != 0 && !selected && !hover &&
+                    nameSrc == NameColorSource::DefaultText && !has_alias && !IsHighContrast();
                 if (nameSrc == NameColorSource::TagTint) {
                     // First tag tints the name, pulled toward the text color so
                     // yellow on light and deep blue on dark stay readable.
@@ -8134,7 +8109,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                         dc->PopLayer();
                     } else {
                         name_truncated = DrawTruncatedName(shown_name, trail.name_x, textY, trail.name_w, textH, name_theme,
-                                                           selected, name_matches, detailsView && !e.is_dir && !e.hidden_ext);
+                                                           selected, name_matches, detailsView && !e.is_dir && !e.hidden_ext, name_live_ink);
                     }
                     name_semibold_ = false;
                     // Icon grids with tag dots keep the name on one line; the
@@ -8367,7 +8342,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                         brTextSecondary_->SetColor(light ? D2D1::ColorF(0xE9EDF3, original.a)
                                                         : D2D1::ColorF(0x20242C, original.a));
                     }
-                    if (!IsHighContrast() && painter_.GlassMode() && format && !text.empty() && width > 1.0f) {
+                    if (!adapt && !IsHighContrast() && painter_.GlassMode() && format && !text.empty() && width > 1.0f) {
                         const D2D1_COLOR_F ink = brTextSecondary_->GetColor();
                         if (ink.a >= 0.35f) {
                             const auto prot = MakeGlassTextProtection(GlassPerceivedLuma(ink) > 0.55f,
