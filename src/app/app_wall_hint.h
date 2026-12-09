@@ -14,7 +14,7 @@ struct AppState;
 
 constexpr UINT_PTR kTimerWallHint = 0x5748;  // 'WH': the suggestion's 9 s are up
 
-// Each frame before the models are built: offer or withdraw the card.
+// Before painting: switch to the wall automatically or update the suggestion.
 void UpdateWallHint(AppState& s);
 // Copies the card's timing into the model of the pane showing `tab`.
 void FillWallHint(const app::Tab& tab, ui::PaneViewModel& out);

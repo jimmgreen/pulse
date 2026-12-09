@@ -1586,6 +1586,7 @@ void StartLoadingPath(AppState& s, app::Tab& tab, const std::wstring& path, Path
     tab.filename_live_generation=0;
     tab.search_retaining_results = false;
     tab.current_path = normalized;
+    tab.auto_photo_wall = app::Tab::AutoPhotoWall::Ready;
     tab.group_by = FolderGroupFor(s, normalized);
     if (const auto git = s.gitRoots.find(normalized); git != s.gitRoots.end())
         tab.git_root = git->second;

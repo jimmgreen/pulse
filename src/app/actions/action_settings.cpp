@@ -73,6 +73,7 @@ const SetDef kSettingDefs[] = {
     SET_SW("tag_name_color", ListTagNameColor, 9, 0, 22, list_tag_name_color),
     SET_SW("selection_outline", ListSelectionOutline, 9, 0, 33, list_selection_outline),
     SET_SW("thumbnail_app_badges", ListThumbnailBadges, 9, 0, 34, list_thumbnail_badges),
+    SET_SW("auto_photo_wall", SettingsAutoPhotoWall, 9, 0, ui::kSettingsAutoPhotoWallToggle, auto_photo_wall),
     SET_SW("folder_cards", FolderCardStyle, 9, 0, 87, folder_card_style),
     SET_SW("folder_card_photos", FolderCardPhotos, 9, 0, 88, folder_card_photos),
     SET_SW("folder_card_tags", FolderCardTags, 9, 0, 89, folder_card_tags),

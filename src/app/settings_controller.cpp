@@ -1491,6 +1491,9 @@ void SettingsController::ToggleUi(int index) {
     } else if (index == 90) {
         prefs_->folder_card_fan = !prefs_->folder_card_fan;
         SaveAndApply(SettingsEffect::ListStyle);
+    } else if (index == ui::kSettingsAutoPhotoWallToggle) {
+        prefs_->auto_photo_wall = !prefs_->auto_photo_wall;
+        SaveAndApply(SettingsEffect::None);
     } else if (index == 80) {
         prefs_->media_columns = !prefs_->media_columns;
         SaveAndApply(SettingsEffect::ListStyle);

@@ -78,6 +78,7 @@ void AppPrefs::ResetToDefaults() {
     list_size_bar = false;
     folder_size_auto = true;
     photo_wall_hint = true;
+    auto_photo_wall = false;
     list_selection_outline = false;
     list_thumbnail_badges = true;
     folder_card_style = false;
@@ -274,6 +275,8 @@ std::wstring AppPrefs::ToJson() const {
     out += folder_size_auto ? L"true" : L"false";
     out += L",\n  \"photo_wall_hint\":";
     out += photo_wall_hint ? L"true" : L"false";
+    out += L",\n  \"auto_photo_wall\":";
+    out += auto_photo_wall ? L"true" : L"false";
     out += L",\n  \"list_tag_name_color\":";
     out += list_tag_name_color ? L"true" : L"false";
     out += L",\n  \"list_selection_outline\":";
@@ -688,6 +691,7 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     list_size_bar = pulse::json::ExtractBool(json, L"list_size_bar", false);
     folder_size_auto = pulse::json::ExtractBool(json, L"folder_size_auto", true);
     photo_wall_hint = pulse::json::ExtractBool(json, L"photo_wall_hint", true);
+    auto_photo_wall = pulse::json::ExtractBool(json, L"auto_photo_wall", false);
     list_tag_name_color = pulse::json::ExtractBool(json, L"list_tag_name_color", false);
     list_selection_outline = pulse::json::ExtractBool(json, L"list_selection_outline", false);
     list_thumbnail_badges = pulse::json::ExtractBool(json, L"list_thumbnail_badges", true);

@@ -23,6 +23,7 @@ struct WallHint {
     // Last listing counted, so a folder is counted once per snapshot.
     const app::Tab* counted_tab = nullptr;
     const void* counted_snapshot = nullptr;
+    bool counted_for_auto = false;
     std::unordered_set<std::wstring> offered;  // folders, lower case
 };
 
@@ -66,22 +67,43 @@ void UpdateWallHint(AppState& s) {
     const ULONGLONG now = GetTickCount64();
     if (h.tab && h.until && now >= h.until + kFadeMs) h.tab = nullptr;
     app::Tab* tab = ActiveTab(s);
+    using AutoPhotoWall = app::Tab::AutoPhotoWall;
+    const bool auto_wall = s.appPrefs.auto_photo_wall;
+    const bool suggest = !auto_wall && s.appPrefs.photo_wall_hint;
     if (h.tab && !h.until &&
-        (tab != h.tab || tab->current_path != h.folder || !GridView(*tab) || !s.appPrefs.photo_wall_hint))
+        (tab != h.tab || tab->current_path != h.folder || !GridView(*tab) || !suggest))
         Hide(s);
-    if (!s.appPrefs.photo_wall_hint || !ShotAllows(s) || !tab || tab->loading || !tab->snapshot ||
+    if (!tab || !ShotAllows(s)) return;
+    if (!auto_wall && tab->auto_photo_wall == AutoPhotoWall::Applied && s.renameIndex < 0) {
+        tab->auto_photo_wall = AutoPhotoWall::Ready;
+        ShowAutoPhotoWall(s, false);
+    }
+    if ((!auto_wall && !suggest) || tab->loading || !tab->snapshot ||
         !GridView(*tab) || tab->current_path.empty() || fs::IsVirtualPath(tab->current_path))
         return;
-    if (tab == h.counted_tab && tab->snapshot.get() == h.counted_snapshot) return;
+    if (auto_wall && (tab->auto_photo_wall != AutoPhotoWall::Ready || s.renameIndex >= 0)) return;
+    if (tab == h.counted_tab && tab->snapshot.get() == h.counted_snapshot &&
+        auto_wall == h.counted_for_auto)
+        return;
     h.counted_tab = tab;
     h.counted_snapshot = tab->snapshot.get();
-    std::wstring key = FolderKey(tab->current_path);
-    if (h.offered.contains(key)) return;
+    h.counted_for_auto = auto_wall;
+    std::wstring key;
+    if (!auto_wall) {
+        key = FolderKey(tab->current_path);
+        if (h.offered.contains(key)) return;
+    }
     const auto& entries = *tab->snapshot;
     size_t pictures = 0;
     for (const auto& e : entries)
         if (ui::IsWallPicture(e.name, e.is_dir)) ++pictures;
     if (pictures < kMinPictures || static_cast<double>(pictures) < entries.size() * kPhotoShare) return;
+    if (auto_wall) {
+        h.counted_tab = nullptr;  // A later visit can use the same cached listing.
+        tab->auto_photo_wall = AutoPhotoWall::Applied;
+        ShowAutoPhotoWall(s, true);
+        return;
+    }
     h.offered.insert(std::move(key));
     h.tab = tab;
     h.folder = tab->current_path;

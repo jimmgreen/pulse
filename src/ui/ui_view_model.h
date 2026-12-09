@@ -48,6 +48,7 @@ inline constexpr int kSidebarFavoritesScrollbar = 4;
 inline constexpr int kSettingsMenuFixedHit = 99990;
 inline constexpr int kSettingsMenuRowHit = 100000;
 inline constexpr int kSettingsMenuOrderReset = 68;
+inline constexpr int kSettingsAutoPhotoWallToggle = 91;
 enum class PaneHeaderIcon;
 
 inline constexpr unsigned kSettingsContextExpandedMask = 0x1f00u;
@@ -1584,6 +1585,7 @@ struct WindowViewModel {
     bool settings_list_tag_names = false;
     bool settings_list_selection_outline = false;
     bool settings_list_thumbnail_badges = true;
+    bool settings_auto_photo_wall = false;
     bool settings_folder_card_style = false;
     int settings_folder_card_preset = 0;
     bool settings_folder_card_photos = true;

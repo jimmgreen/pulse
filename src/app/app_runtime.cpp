@@ -2998,7 +2998,6 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     });
     SyncColumnStrips(s);
     SyncDetailsTrees(s);
-    UpdateWallHint(s);
     vm_phase(2);
     ui::WindowViewModel vm = app::BuildWindowViewModel(*s.pane, s.sidebar,
         s.pane->focused, s.maximized, s.darkMode, &s.places, s.sidebarCollapsedMask,
@@ -3051,6 +3050,7 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     vm.settings_list_tag_names = s.appPrefs.list_tag_name_color;
     vm.settings_list_selection_outline = s.appPrefs.list_selection_outline;
     vm.settings_list_thumbnail_badges = s.appPrefs.list_thumbnail_badges;
+    vm.settings_auto_photo_wall = s.appPrefs.auto_photo_wall;
     vm.settings_folder_card_style = s.appPrefs.folder_card_style;
     vm.settings_folder_card_preset = s.appPrefs.folder_card_preset;
     vm.settings_folder_card_photos = s.appPrefs.folder_card_photos;

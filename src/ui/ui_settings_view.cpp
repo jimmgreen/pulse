@@ -1534,6 +1534,7 @@ float MainRenderer::SettingsDestinationOffset(const WindowViewModel& vm, int set
         case I::ListTagNameColor: target=l.list_style_row[3];break;
     case I::ListSelectionOutline: target=l.list_style_row[4];break;
     case I::ListThumbnailBadges: target=l.list_style_row[5];break;
+    case I::SettingsAutoPhotoWall: target=l.auto_photo_wall_row;break;
     case I::MediaColumnsTitle: target=l.list_style_row[6];break;
     case I::FolderCardStyle: target=l.list_style_row[7];break;
     case I::FolderCardLook: target=l.folder_look_row;break;
