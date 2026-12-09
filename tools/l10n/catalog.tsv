@@ -6776,7 +6776,7 @@ UilPackName	IDS_UIL_PACK_NAME	8149	我的布局	My layout	我的版面
 UilSidebarFullDesc	IDS_UIL_SIDEBAR_FULL_DESC	8150	侧边栏占满窗口高度，地址栏和命令栏排在它旁边	The sidebar runs the full window height; the address and command rows sit beside it	側邊欄佔滿視窗高度，位址列和命令列排在它旁邊
 SettingsThemePack	IDS_SETTINGS_THEME_PACK	8151	主题包	Theme pack	
 SettingsThemePackDesc	IDS_SETTINGS_THEME_PACK_DESC	8152	用已安装的主题包替换界面配色和强调色；想自己做主题，可以从「导出当前配色」开始	Recolor Pulse and set its accent with an installed theme pack. To make your own, start from Export current colors	
-ThemePackBuiltin	IDS_THEME_PACK_BUILTIN	8153	Pulse 默认配色	Pulse colors	
+ThemePackBuiltin	IDS_THEME_PACK_BUILTIN	8153	Pulse 默认	Pulse default	Pulse 預設
 ThemePackNoneInstalled	IDS_THEME_PACK_NONE_INSTALLED	8154	还没有安装主题包	No theme packs installed	
 ThemePackExport	IDS_THEME_PACK_EXPORT	8155	导出当前配色为主题模板…	Export current colors as a theme template…	
 ThemePackExportFail	IDS_THEME_PACK_EXPORT_FAIL	8156	无法在这个文件夹里写入主题模板，请换一个位置。	Couldn't write the theme template in this folder. Choose another place.	
@@ -6800,7 +6800,7 @@ IconThemeBuiltin	IDS_ICON_THEME_BUILTIN	8173	系统图标	System icons
 IconThemeNoneInstalled	IDS_ICON_THEME_NONE_INSTALLED	8174	还没有安装图标主题	No icon themes installed	
 ThemeFlyTabPacks	IDS_THEME_FLY_TAB_PACKS	8175	主题包	Theme packs	
 ThemeFlyTabTune	IDS_THEME_FLY_TAB_TUNE	8176	微调	Fine-tune	
-ThemeFlyHint	IDS_THEME_FLY_HINT	8177	只换颜色和图标，不运行代码	Colours and icons only, no code	
+ThemeFlyHint	IDS_THEME_FLY_HINT	8177	配色、图标、布局；不执行代码	Colors, icons and layout. No code.	配色、圖示、版面配置；不執行程式碼
 ThemeFlyAccent	IDS_THEME_FLY_ACCENT	8178	强调色	Accent	
 ThemeFlyAccentFrom	IDS_THEME_FLY_ACCENT_FROM	8179	来自「{name}」	From {name}	
 ThemeFlyAccentCustom	IDS_THEME_FLY_ACCENT_CUSTOM	8180	自定义	Custom	

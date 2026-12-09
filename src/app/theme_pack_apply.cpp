@@ -70,8 +70,12 @@ void ApplyScoped(AppState& s, const ThemePackOffer& offer, const ThemeApplyScope
         }
     }
     // The colours bring their command icons; unticked, the earlier set stays.
-    ChooseCommandIconPack(s, scope.command_icons ? offer.key : command_icons_before);
+    ChooseCommandIconPack(s, scope.command_icons ? (offer.key.empty() ? L"pulse" : offer.key) : command_icons_before);
     if (!scope.layout || offer.layout_profile.empty()) return;
+    if (offer.key.empty()) {
+        ApplyFactoryThemeLayout(s);
+        return;
+    }
     // As 组合 › 布局: the pack's layout becomes the base 界面布局 › 恢复 returns to.
     const auto sources = AvailableLayoutSources(s);
     const bool listed = std::any_of(sources.begin(), sources.end(),
@@ -106,14 +110,21 @@ void StartTrial(AppState& s, const ThemePackOffer& offer, const ThemeApplyScope&
 }  // namespace
 
 void AskApplyThemePack(AppState& s, const std::wstring& key, std::function<void(HWND)> on_open) {
-    const auto offer = DescribeThemePack(key);
+    auto offer = DescribeThemePack(key);
+    const bool builtin = key.empty();
+    if (builtin) {
+        offer.emplace();
+        offer->name = L"Pulse";
+        offer->layout_name = l10n::Get(StringId::SetupModeStandard);
+        offer->layout_profile = BuildFactoryThemeLayoutProfile();
+    }
     if (!offer) return;
-    // One tick per part the pack has: 文件图标 and 界面布局 only when it brings them.
+    // The built-in tile brings the factory layout; the Colors mix skips this dialog.
     enum class Part { Colors, CommandIcons, FileIcons, Layout };
     std::vector<Part> parts{Part::Colors, Part::CommandIcons};
     if (!offer->icon_theme.empty()) parts.push_back(Part::FileIcons);
     const int changes = offer->layout_profile.empty() ? 0 : UiProfileChangeCount(s, offer->layout_profile);
-    if (changes > 0) parts.push_back(Part::Layout);
+    if (changes > 0 || builtin) parts.push_back(Part::Layout);
 
     ui::ConfirmDialogSpec spec;
     spec.title = Fill(StringId::ThemeApplyTitle, {{L"{theme}", offer->name}});
@@ -140,7 +151,7 @@ void AskApplyThemePack(AppState& s, const std::wstring& key, std::function<void(
             spec.message += L"\n" + Fill(StringId::ThemeApplyLayoutMore,
                                          {{L"{n}", std::to_wstring(changes - static_cast<int>(listed))}});
     } else {
-        spec.message = l10n::Get(StringId::ThemeApplyNoLayout);
+        spec.message = l10n::Get(builtin ? StringId::SetupModeStandardLine : StringId::ThemeApplyNoLayout);
     }
     for (const Part part : parts) {
         switch (part) {
@@ -148,7 +159,8 @@ void AskApplyThemePack(AppState& s, const std::wstring& key, std::function<void(
         case Part::CommandIcons: spec.items.push_back(l10n::Get(StringId::ThemeFlyMixCommandIcons)); break;
         case Part::FileIcons: spec.items.push_back(l10n::Get(StringId::ThemeFlyMixIcons)); break;
         case Part::Layout:
-            spec.items.push_back(Fill(StringId::ThemeApplyScopeLayout, {{L"{n}", std::to_wstring(changes)}}));
+            if (builtin) spec.items.push_back(l10n::Get(StringId::ThemeFlyMixLayout) + L" · " + offer->layout_name);
+            else spec.items.push_back(Fill(StringId::ThemeApplyScopeLayout, {{L"{n}", std::to_wstring(changes)}}));
             break;
         }
     }
@@ -162,7 +174,7 @@ void AskApplyThemePack(AppState& s, const std::wstring& key, std::function<void(
         spec.note += l10n::Get(StringId::ThemeApplyNote);
     }
     spec.confirm_text = l10n::Get(StringId::ThemeApplyConfirm);
-    spec.secondary_text = l10n::Get(StringId::ThemeApplyTry);
+    if (!builtin) spec.secondary_text = l10n::Get(StringId::ThemeApplyTry);
     spec.tone = ui::ConfirmTone::Question;
     spec.on_open = std::move(on_open);
     const ui::ConfirmChoice choice = ui::ShowConfirmDialogEx(s.hwnd, spec, s.darkMode, s.accentColor);

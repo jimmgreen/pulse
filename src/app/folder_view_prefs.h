@@ -50,6 +50,7 @@ public:
     bool SetLastIcon(const std::wstring& path, ui::ViewMode mode, float dip);
     // Mode for folders without a saved choice.
     ui::ViewMode Default() const { return default_; }
+    void SetDefault(ui::ViewMode mode) noexcept { default_ = mode; }
     // "Apply to all folders": `mode` becomes the default, per-folder choices go.
     // This PC is not a folder, so its own choice stays.
     void ApplyToAll(ui::ViewMode mode);

@@ -75,6 +75,7 @@
 #include "media_columns_ui.h"
 #include "extension_columns_ui.h"
 #include "session.h"
+#include "theme_pack_apply.h"
 #include "context_menu.h"
 #include "actions/action_registry.h"
 #include "ai_assistant.h"
@@ -7598,7 +7599,7 @@ void SetLayoutSegment(AppState& s, ui::LayoutPanelSegment segment, int value) {
     CommitUiLayout(s, effect);
 }
 // Open folders in every window take prefs' default view (SwitchUiMode, 默认视图).
-void ApplyDefaultViewEverywhere(AppState& s) {
+void ApplyDefaultViewEverywhere(AppState& s, bool keep_folder_overrides = false) {
     // The default view went to every folder: open folders take it now, as with
     // 应用到所有文件夹 (re-sorted where grouping turns on or off).
     const ui::ViewMode view = s.appPrefs.folder_views.Default();
@@ -7607,7 +7608,8 @@ void ApplyDefaultViewEverywhere(AppState& s) {
         ForEachPane(window, [&](app::Pane& pane) {
             app::Tab* tab = pane.ActiveTab();
             if (!tab || tab->current_path.empty() || fs::IsVirtualPath(tab->current_path) ||
-                tab->view_mode == view) return;
+                tab->view_mode == view ||
+                (keep_folder_overrides && s.appPrefs.folder_views.Find(tab->current_path))) return;
             const int old_group = tab->EffectiveGroup();
             tab->view_mode = view;
             if (ui::IsZoomIconMode(view)) {
@@ -7720,8 +7722,8 @@ bool g_uil_show_profile = false;  // 设置 › 界面布局 › 方案内容 ex
 // names), plus what 编辑布局 edits beside them — 尺寸, the command row's
 // buttons and the window's hidden sidebar groups — so a pack made from the
 // sheet brings all of it back.
-std::wstring BuildUiProfile(const AppState& s) {
-    const app::AppPrefs& p = s.appPrefs;
+static std::wstring FormatUiProfile(const app::AppPrefs& p, bool columns, const wchar_t* panes,
+                                    uint32_t sidebar_hidden) {
     auto b = [](bool v) { return std::wstring(v ? L"true" : L"false"); };
     std::wstring o = L"{\n  \"pulseUiProfile\": 1";
     o += L",\n  \"base\": \"" + p.ui_mode + L"\"";
@@ -7764,8 +7766,8 @@ std::wstring BuildUiProfile(const AppState& s) {
     o += L",\n  \"favorites_bar\": " + b(p.favorites_bar);
     o += L",\n  \"favorites_bar_icon_only\": " + b(p.favorites_bar_icon_only);
     o += L",\n  \"ui_font_scale\": " + std::to_wstring(p.ui_font_scale);
-    o += L",\n  \"column_view\": " + b(WindowColumnLayout(s));
-    if (const wchar_t* panes = UiProfilePanesName(LayoutOf(s))) o += L",\n  \"panes\": \"" + std::wstring(panes) + L"\"";
+    o += L",\n  \"column_view\": " + b(columns);
+    if (panes) o += L",\n  \"panes\": \"" + std::wstring(panes) + L"\"";
     o += L",\n  \"toolbar_show_sort\": " + b(p.toolbar_show_sort);
     o += L",\n  \"toolbar_show_filter\": " + b(p.toolbar_show_filter);
     o += L",\n  \"toolbar_show_group\": " + b(p.toolbar_show_group);
@@ -7783,9 +7785,28 @@ std::wstring BuildUiProfile(const AppState& s) {
     }
     o += L"]";
     o += L",\n  \"toolbar_tools_v\": " + std::to_wstring(app::kToolbarToolsVersion);
-    o += L",\n  \"sidebar_hidden\": " + std::to_wstring(s.sidebarHiddenMask & ((1u << app::kSidebarSectionCount) - 1u));
+    o += L",\n  \"sidebar_hidden\": " + std::to_wstring(sidebar_hidden & ((1u << app::kSidebarSectionCount) - 1u));
     o += L"\n}";
     return o;
+}
+
+std::wstring BuildUiProfile(const AppState& s) {
+    return FormatUiProfile(s.appPrefs, WindowColumnLayout(s), UiProfilePanesName(LayoutOf(s)), s.sidebarHiddenMask);
+}
+
+namespace {
+const app::AppPrefs& FactoryThemeLayout() {
+    static const app::AppPrefs defaults = [] {
+        app::AppPrefs prefs;
+        prefs.ApplyFirstRunLayout({}); // use the same defaults as a fresh profile
+        return prefs;
+    }();
+    return defaults;
+}
+}
+
+std::wstring BuildFactoryThemeLayoutProfile() {
+    return FormatUiProfile(FactoryThemeLayout(), false, L"single", 0);
 }
 
 namespace {
@@ -8061,6 +8082,36 @@ void ApplyUiProfile(AppState& s, const std::wstring& text) {
         RefreshLayoutSurfaces(s);
     }
     app::ForEachWindowSharingCore(s, [](AppState& window) { InvalidateRect(window.hwnd, nullptr, FALSE); });
+}
+
+void ApplyFactoryThemeLayout(AppState& s) {
+    const auto& defaults = FactoryThemeLayout();
+    auto& p = s.appPrefs;
+    p.ui_layout_source.clear();
+    p.list_thumbnail_badges = defaults.list_thumbnail_badges;
+    p.details_columns = defaults.details_columns;
+    // Restore the default for folders, not unrelated folder-specific settings.
+    const bool refresh_views = p.folder_views.Default() != defaults.folder_views.Default();
+    p.folder_views.SetDefault(defaults.folder_views.Default());
+    const bool refresh_groups = p.folder_groups.Default().has_value();
+    p.folder_groups.ClearDefault();
+    ApplyUiProfile(s, BuildFactoryThemeLayoutProfile());
+    if (refresh_views) ApplyDefaultViewEverywhere(s, /*keep_folder_overrides=*/true);
+    if (refresh_groups) {
+        app::ForEachWindowSharingCore(s, [&](AppState& window) {
+            std::vector<std::wstring> changed;
+            ForEachPane(window, [&](app::Pane& pane) {
+                auto* tab = pane.ActiveTab();
+                if (!tab || tab->current_path.empty() || fs::IsVirtualPath(tab->current_path)) return;
+                const int group = static_cast<int>(p.folder_groups.Resolve(tab->current_path));
+                if (tab->group_by == group) return;
+                const int previous = tab->EffectiveGroup();
+                tab->group_by = group;
+                if (tab->EffectiveGroup() != previous) changed.push_back(tab->current_path);
+            });
+            for (const auto& path : changed) RefreshPath(window, path, RefreshReason::Explicit);
+        });
+    }
 }
 
 namespace {

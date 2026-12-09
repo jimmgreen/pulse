@@ -9,6 +9,9 @@
 namespace pulse {
 struct AppState;
 
+std::wstring BuildFactoryThemeLayoutProfile();
+void ApplyFactoryThemeLayout(AppState& s);
+
 // Asks which parts of the pack to take (颜色 / 命令图标 / 文件图标 / 界面布局),
 // listing the layout's changes, then applies them or tries them for 15 seconds.
 // `on_open` (verification shots) gets the dialog once it shows.

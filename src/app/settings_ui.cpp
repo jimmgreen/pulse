@@ -807,7 +807,7 @@ bool HandleSettingsControl(AppState& s,const H& hit) {
             items.back().separator_after=true;
             items.push_back(Item(1001,I::ThemePackExport));
             const int command=Dropdown(s,hit.index,std::move(items));
-            if(command==1) ChooseThemePack(s,L"");
+            if(command==1) AskApplyThemePack(s,L"");
             else if(command>=2 && command<static_cast<int>(themes.size())+2) AskApplyThemePack(s,themes[static_cast<size_t>(command-2)].key);
             else if(command==1001) ExportThemeTemplate(s);
         } else if(hit.index==13) {

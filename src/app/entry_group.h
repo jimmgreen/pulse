@@ -193,6 +193,7 @@ public:
     // per-folder choices go. Virtual views (Recent, search, tags, recycle bin) keep theirs.
     void ApplyToAll(GroupBy by);
     std::optional<GroupBy> Default() const { return default_; }
+    void ClearDefault() noexcept { default_.reset(); }
     void Clear() { groups_.clear(); default_.reset(); }
     void AppendJson(std::wstring& out) const;
     void ReadJson(const std::wstring& json);

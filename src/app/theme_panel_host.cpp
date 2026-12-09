@@ -176,7 +176,7 @@ ui::ThemePanelState ThemePanelStateFor(const AppState& s) {
     const D2D1_COLOR_F settings_accent = SettingsAccent(p, dark);
     // 主题包: Pulse's colors, then each installed theme in its own colors.
     st.cards.push_back(CardFrom(ui::MakeThemeWith(dark, settings_accent, nullptr), l10n::Get(Sid::ThemePackBuiltin),
-                                l10n::Get(Sid::ThemeFlyBuiltin), {}, active == nullptr));
+                                l10n::Get(Sid::ThemeFlyBuiltin), l10n::Get(Sid::SetupModeStandard), active == nullptr));
     for (const auto& theme : InstalledThemes()) {
         const auto palette = ThemePaletteFrom(*theme.theme, theme.key);
         // A light or dark theme previews in the look it switches to; a system one in the current look.
@@ -252,7 +252,7 @@ void ToggleThemePanel(AppState& s, const POINT* anchor) {
     cb.on_theme_tab = [&s](int tab) { s.themePanelTab = tab; RefreshThemePanel(s); };
     cb.on_theme_card = [&s](int card) {
         const auto themes = InstalledThemes();
-        if (card == 0) ChooseThemePack(s, L"");
+        if (card == 0) AskApplyThemePack(s, L"");
         else if (card > 0 && card <= static_cast<int>(themes.size())) AskApplyThemePack(s, themes[static_cast<size_t>(card - 1)].key);
         RefreshThemePanel(s);
     };
