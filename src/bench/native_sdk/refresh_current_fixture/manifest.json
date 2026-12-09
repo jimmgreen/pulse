@@ -1,0 +1,9 @@
+{
+  "apiVersion": 1,
+  "id": "test.refresh-current",
+  "name": "Refresh current directory fixture",
+  "resources": [
+    "context.read",
+    "files.readDirectory"
+  ]
+}

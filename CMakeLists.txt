@@ -722,12 +722,15 @@ if(PULSE_APP_SOURCES)
     if(PULSE_TEST_HOOKS_EFFECTIVE)
         target_sources(pulse PRIVATE src/bench/operation_pill_probe.cpp)
         target_sources(pulse PRIVATE src/bench/quick_preview_audit_test.cpp src/bench/quick_preview_gallery_probe.cpp src/bench/playback_ui_test.cpp)
+        target_sources(pulse PRIVATE src/bench/directory_refresh_live_test.cpp)
+        set_property(SOURCE src/bench/directory_refresh_live_test.cpp APPEND PROPERTY COMPILE_DEFINITIONS PULSE_WITH_DIRECTORY_REFRESH_TEST=1)
         set_source_files_properties(src/bench/playback_ui_test.cpp PROPERTIES COMPILE_DEFINITIONS PULSE_WITH_TEST_HOOKS=1)
         # Scope the probe define to dispatch and its settings fixture helpers.
         set_source_files_properties(src/app/app_main.cpp src/app/settings_flow_test.cpp src/app/shortcut_flow_test.cpp src/app/settings_ui.cpp src/app/operation_intent_ui_test.cpp
             src/app/search_flow_test.cpp src/app/dialog_jump.cpp src/app/global_search_controller.cpp src/ui/toolbar_picker.cpp src/ui/folder_picker_dialog.cpp src/ui/drag_stack.cpp
             src/app/picker_host_mode.cpp src/app/picker_saved_followup.cpp
             PROPERTIES COMPILE_DEFINITIONS PULSE_WITH_TEST_HOOKS=1)
+        set_property(SOURCE src/app/app_main.cpp APPEND PROPERTY COMPILE_DEFINITIONS PULSE_WITH_DIRECTORY_REFRESH_TEST=1)
         target_sources(pulse PRIVATE src/bench/file_picker_dialog_test.cpp src/bench/file_picker_operations_test.cpp src/bench/picker_shared_places_ui_test.cpp)
     endif()
     # Settings pages, editors and dialogs are not on a hot path: build them
