@@ -4,7 +4,7 @@
 namespace pulse::folder_card_atlas {
 // Square v2 cards retain the old backing and blur strip. A negotiated portrait
 // atlas is one row shorter: the backing plane is now a transparent full-photo
-// overlay, composed above the flap. The blur strip remains below that plane.
+// overlay, composed inside the folder and behind the shallow front flap.
 constexpr bool IsPortrait(uint32_t width, uint32_t height) noexcept {
     return width >= 32 && height == width - 1;
 }

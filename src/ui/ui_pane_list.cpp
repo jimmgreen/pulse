@@ -2995,11 +2995,18 @@ void MainRenderer::DrawFolderCard(ID2D1DeviceContext* dc, const D2D1_RECT_F& des
         }
         dc->SetTransform(card);
     }
-    // Frosted front flap: a soft edge above it, the blurred cover, the glass
-    // veil, a specular glow that brightens on hover, and a lit rim.
-    dc->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, -2.5f) * card);
+    const bool portrait = portrait_source.right > 0.0f;
+    if (portrait)
+        dc->DrawBitmap(photo, D2D1::RectF(0.0f, 0.0f, 240.0f, 192.0f), 1.0f,
+                       D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &portrait_source);
+    // For portrait covers the picture sits IN the pocket. Anchor a shallower
+    // front flap to the same bottom edge so only its lip meets the photograph.
+    const auto front_card = portrait
+        ? D2D1::Matrix3x2F::Scale(1.0f, 0.20f, D2D1::Point2F(0.0f, 192.0f)) * card
+        : card;
+    dc->SetTransform(D2D1::Matrix3x2F::Translation(0.0f, -2.5f) * front_card);
     dc->FillGeometry(folder_card_front_.get(), solid(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.14f)));
-    dc->SetTransform(card);
+    dc->SetTransform(front_card);
     if (front_brush.get()) dc->FillGeometry(folder_card_front_.get(), front_brush.get());
     else {
         const D2D1_COLOR_F c = D2D1::ColorF(swatch);
@@ -3010,9 +3017,6 @@ void MainRenderer::DrawFolderCard(ID2D1DeviceContext* dc, const D2D1_RECT_F& des
     folder_card_spec_[tone]->SetOpacity(0.55f + 0.45f * std::clamp(t, 0.0f, 1.0f));
     dc->FillGeometry(folder_card_front_.get(), folder_card_spec_[tone].get());
     dc->DrawGeometry(folder_card_front_.get(), folder_card_rim_[tone].get(), 1.3f);
-    if (portrait_source.right > 0.0f)
-        dc->DrawBitmap(photo, D2D1::RectF(0.0f, 0.0f, 240.0f, 192.0f), 1.0f,
-                       D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &portrait_source);
     dc->SetTransform(box);
     if (layered) dc->PopLayer();
     dc->SetTransform(previous);

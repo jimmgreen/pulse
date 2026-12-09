@@ -148,7 +148,7 @@ int wmain(int argc, wchar_t** argv) {
                 if (!okay || w != cap || h != cap-1) continue;
                 const UINT rows = (cap*4+2)/5, x = cap/2;
                 const auto px = [&](UINT x, UINT y, int channel) { return pixels[size_t(y)*stride+4*x+channel]; };
-                Check(px(x, rows/5, 2) > 200 && px(x, rows*87/100, 1) > 175 &&
+                Check(px(x, rows/5, 2) > 200 && px(x, rows*82/100, 1) > 175 &&
                       px(0, rows/2, 3) == 0 && px(cap-1, rows/2, 3) == 0,
                       "both ends of the image survive; the foreground has transparent sides");
                 const auto staged = pixels;

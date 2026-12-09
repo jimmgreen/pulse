@@ -527,7 +527,7 @@ bool RenderCard(Picture& pic, UINT cap, std::vector<uint8_t>& out, bool allow_po
         if (portrait) {
             // Keep the whole image. The margins leave the folder silhouette
             // and tab visible and keep the image clear of the rounded bottom.
-            const float dst_h = cover_h * 0.77f, dst_w = dst_h * pw / ph;
+            const float dst_h = cover_h * 0.72f, dst_w = dst_h * pw / ph;
             const float left = (side - dst_w) * 0.5f, top = cover_h * 0.15f;
             g.DrawImage(&image, Gdiplus::RectF(left, top, dst_w, dst_h),
                         0.0f, 0.0f, pw, ph, Gdiplus::UnitPixel, &wrap);
@@ -622,7 +622,7 @@ bool DecodeFolderThumbnail(const std::wstring& path, UINT pixels, std::vector<ui
     uint64_t key = HashText(1469598103934665603ull, path);
     key = HashBytes(key, &cap, sizeof(cap)); key = HashBytes(key, &single, sizeof(single));
     constexpr unsigned style = 6; key = HashBytes(key, &style, sizeof(style));
-    if (card) { const unsigned card_style = portrait_atlas ? 3 : 2; key = HashBytes(key, &card_style, sizeof(card_style)); }
+    if (card) { const unsigned card_style = portrait_atlas ? 4 : 2; key = HashBytes(key, &card_style, sizeof(card_style)); }
     if (card && !cover.empty()) key = HashText(key, cover);
     uint64_t signature = HashBytes(key, &directory.ftLastWriteTime, sizeof(FILETIME));
     for (const auto& entry : entries) {
