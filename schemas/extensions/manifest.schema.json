@@ -1,0 +1,1424 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Pulse extension manifest v1",
+  "description": "Native package metadata. The host additionally checks UTF-8 byte limits and the 64 KiB file limit. Unknown and removed declarative fields are rejected.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "apiVersion",
+    "id",
+    "name"
+  ],
+  "properties": {
+    "apiVersion": {
+      "const": 1
+    },
+    "id": {
+      "$ref": "#/$defs/identifier"
+    },
+    "name": {
+      "$ref": "#/$defs/displayText"
+    },
+    "resources": {
+      "type": "array",
+      "maxItems": 15,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "context.read",
+          "files.readCurrentDirectory",
+          "operations.own",
+          "settings.own",
+          "audit.own",
+          "files.renameCurrentDirectory",
+          "files.readDirectory",
+          "files.watchDirectory",
+          "files.open",
+          "context.events",
+          "files.transferCurrentSelection",
+          "files.deleteCurrentSelection",
+          "files.transferToDirectory",
+          "files.transferFromDirectory",
+          "files.transferDirectoryTree"
+        ]
+      },
+      "description": "Capabilities disclosed at installation; declarations do not gate individual native calls. Instance lifecycle and handle ownership remain enforced."
+    },
+    "native": {
+      "$ref": "#/$defs/nativePackage",
+      "description": "Explicit trusted in-process Windows x64 DLL package. Mutually exclusive with runtime. Discovery grants no execution authority."
+    },
+    "activation": {
+      "enum": [
+        "onDemand",
+        "startup"
+      ],
+      "description": "When the native DLL is activated. onDemand: on first use of a contributed command, a preview or the settings page. startup: when each Pulse window opens, for status items, columns and folder/selection/file-operation hooks. Default: startup when no contributes.commands are declared or the context.events resource is declared, otherwise onDemand."
+    },
+    "contributes": {
+      "$ref": "#/$defs/contributions",
+      "description": "Optional static declarations used for zero-load command/shortcut discovery before the native DLL is activated on demand, as well as optional themes and window layouts (declarative-only or alongside a native runtime)."
+    },
+    "showcase": {
+      "$ref": "#/$defs/showcaseMetadata",
+      "description": "Optional local store showcase metadata (description, tags, highlights, icon, links)."
+    }
+  },
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9._-]+$"
+    },
+    "displayText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "At most 128 UTF-8 bytes after JSON decoding. JSON Schema maxLength counts characters, not bytes; the host enforces the byte limit."
+    },
+    "nativePackage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "architecture",
+        "library",
+        "sha256"
+      ],
+      "properties": {
+        "version": {
+          "type": "integer",
+          "const": 1
+        },
+        "architecture": {
+          "const": "windows-x64"
+        },
+        "library": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,123}\\.dll$",
+          "maxLength": 128,
+          "not": {
+            "pattern": "^(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Mm][1-9]|[Ll][Pp][Tt][1-9])\\."
+          }
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 63,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "sha256"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          },
+          "description": "Additional package files. Flat non-reserved ASCII filenames, no trailing dot or case-insensitive duplicates including the entry DLL. Each file <=64 MiB; whole package <=256 MiB."
+        }
+      }
+    },
+    "localizedText": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/displayText"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "zh",
+            "en"
+          ],
+          "properties": {
+            "zh": {
+              "$ref": "#/$defs/displayText"
+            },
+            "en": {
+              "$ref": "#/$defs/displayText"
+            },
+            "tw": {
+              "$ref": "#/$defs/displayText"
+            }
+          }
+        }
+      ]
+    },
+    "contributions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "icons": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/iconContribution"
+          }
+        },
+        "commands": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/commandContribution"
+          }
+        },
+        "fileHandlers": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/fileHandlerContribution"
+          }
+        },
+        "layouts": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/layoutContribution"
+          }
+        },
+        "themes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/themeContribution"
+          }
+        },
+        "statusItems": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "items": {
+            "$ref": "#/$defs/statusItemContribution"
+          }
+        },
+        "iconThemes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/iconThemeContribution"
+          }
+        }
+      }
+    },
+    "iconLayer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "stroke": {
+          "type": "boolean"
+        },
+        "fill": {
+          "type": "boolean"
+        },
+        "closed": {
+          "type": "boolean"
+        },
+        "color": {
+          "type": "string",
+          "pattern": "^(?:inherit|accent|success|warning|danger|#[0-9A-Fa-f]{6}|#[0-9A-Fa-f]{8})$"
+        },
+        "strokeWidth": {
+          "type": "number",
+          "minimum": 0.25,
+          "maximum": 8.0
+        },
+        "opacity": {
+          "type": "number",
+          "minimum": 0.01,
+          "maximum": 1.0
+        }
+      }
+    },
+    "iconContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "layers"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "viewBox": {
+          "type": "number",
+          "minimum": 4.0,
+          "maximum": 1024.0
+        },
+        "layers": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/iconLayer"
+          }
+        }
+      }
+    },
+    "commandContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "kinds",
+        "minSelection",
+        "maxSelection"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "title": {
+          "$ref": "#/$defs/localizedText"
+        },
+        "detail": {
+          "oneOf": [
+            {
+              "type": "string",
+              "maxLength": 160
+            },
+            {
+              "$ref": "#/$defs/localizedText"
+            }
+          ]
+        },
+        "group": {
+          "oneOf": [
+            {
+              "type": "string",
+              "maxLength": 32
+            },
+            {
+              "$ref": "#/$defs/localizedText"
+            }
+          ]
+        },
+        "groupIcon": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 130
+        },
+        "submenu": {
+          "type": "boolean"
+        },
+        "primary": {
+          "type": "boolean"
+        },
+        "separatorBefore": {
+          "type": "boolean"
+        },
+        "separatorAfter": {
+          "type": "boolean"
+        },
+        "hidden": {
+          "type": "boolean"
+        },
+        "checked": {
+          "type": "boolean"
+        },
+        "toolbar": {
+          "type": "boolean"
+        },
+        "icon": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 130
+        },
+        "kinds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "files",
+              "directories",
+              "background"
+            ]
+          }
+        },
+        "minSelection": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4096
+        },
+        "maxSelection": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4096
+        },
+        "extensions": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 32,
+            "pattern": "^\\.[a-z0-9._-]+$"
+          }
+        },
+        "excludeExtensions": {
+          "type": "boolean"
+        },
+        "shortcut": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "key"
+          ],
+          "properties": {
+            "key": {
+              "type": "string",
+              "pattern": "^(?:[A-Z0-9]|F(?:[1-9]|1[0-9]|2[0-4]))$"
+            },
+            "ctrl": {
+              "type": "boolean"
+            },
+            "shift": {
+              "type": "boolean"
+            },
+            "alt": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "fileHandlerContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "displayName",
+        "extensions",
+        "command"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "displayName": {
+          "$ref": "#/$defs/localizedText"
+        },
+        "verbLabel": {
+          "$ref": "#/$defs/localizedText"
+        },
+        "extensions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 32,
+            "pattern": "^\\.[a-z0-9][a-z0-9._-]{0,30}$"
+          }
+        },
+        "command": {
+          "$ref": "#/$defs/identifier"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "command",
+            "preview"
+          ]
+        },
+        "iconResource": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 140,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}(?:\\.ico|,-?[0-9]{1,6})$"
+        },
+        "fallbackOnUnassociated": {
+          "type": "boolean"
+        }
+      }
+    },
+    "layoutContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "profile"
+      ],
+      "description": "A window layout the package offers (declarative-only or alongside a native runtime). Applied only from Settings > Interface layout or via a paired theme after the user confirms the list of changes.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "name": {
+          "$ref": "#/$defs/localizedText"
+        },
+        "profile": {
+          "$ref": "layout-profile.schema.json"
+        },
+        "optionalExtensions": {
+          "type": "array",
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/identifier"
+          },
+          "description": "Package ids the layout leaves room for; listed when it is applied, never installed or enabled."
+        }
+      }
+    },
+    "statusItemContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "text"
+      ],
+      "description": "A status bar item declared up front. The bar shows it quietly with this text while the package's native runtime is not loaded, and a layout can place it as ext:<id> in ui_status_items; once loaded, the runtime adds the live item with the same id through pulse.statusbar.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "text": {
+          "$ref": "#/$defs/localizedText"
+        },
+        "icon": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96,
+          "description": "As PulseStatusItemDesc.icon: a built-in icon name, a package icon name, \"<package>/<name>\" or \"#<id>\"."
+        },
+        "tooltip": {
+          "$ref": "#/$defs/localizedText"
+        }
+      }
+    },
+    "themeColors": {
+      "type": "object",
+      "description": "Colors for one look by token name (#RRGGBB or #RRGGBBAA). Tokens left out keep Pulse's own color.",
+      "propertyNames": {
+        "enum": [
+          "background",
+          "text",
+          "textSecondary",
+          "textDisabled",
+          "fillHover",
+          "fillPressed",
+          "fillSelected",
+          "fillSelectedInactive",
+          "listSelectedStart",
+          "listSelectedEnd",
+          "listSelectedOutline",
+          "fillInput",
+          "fillInputHover",
+          "fillInputFocus",
+          "strokeCard",
+          "strokeDivider",
+          "strokeInputBottom",
+          "surfaceTitle",
+          "surfaceSheet",
+          "surfaceCard",
+          "surfaceFlyout",
+          "danger",
+          "iconFolder",
+          "iconFile",
+          "scrollbarThumb",
+          "headerBackground",
+          "tabBackground",
+          "tabActiveBackground",
+          "statusBackground",
+          "addressBackground",
+          "surfacePaneInactive",
+          "fillInputDisabled",
+          "accentHover",
+          "accentPressed",
+          "accentText",
+          "success",
+          "warning",
+          "info"
+        ]
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$"
+      }
+    },
+    "themeMetrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional geometry metrics in DIPs at 100% scale. Omitted fields keep Pulse's defaults.",
+      "properties": {
+        "radiusWindow": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 24
+        },
+        "radiusControl": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 16
+        },
+        "radiusFlyout": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 20
+        },
+        "focusRing": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 4
+        },
+        "scrollbarWidth": {
+          "type": "number",
+          "minimum": 2,
+          "maximum": 12
+        }
+      }
+    },
+    "wallpaperAssetPath": {
+      "type": "string",
+      "minLength": 5,
+      "maxLength": 256,
+      "pattern": "^[^/\\\\:<>\"|?*][^\\\\:<>\"|?*]*\\.(?:[Pp][Nn][Gg]|[Jj][Pp][Gg]|[Jj][Pp][Ee][Gg]|[Ww][Ee][Bb][Pp])$"
+    },
+    "themeWallpaper": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/wallpaperAssetPath"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "light": {
+              "$ref": "#/$defs/wallpaperAssetPath"
+            },
+            "dark": {
+              "$ref": "#/$defs/wallpaperAssetPath"
+            }
+          }
+        }
+      ]
+    },
+    "themeGlassTintColor": {
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?(?![\\s\\S])"
+    },
+    "themeGlass": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "style": {
+          "enum": [
+            "clear",
+            "balanced",
+            "frosted",
+            "prism"
+          ]
+        },
+        "opacity": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "thickness": {
+          "type": "integer",
+          "minimum": 6,
+          "maximum": 64
+        },
+        "ior": {
+          "type": "number",
+          "minimum": 1.05,
+          "maximum": 2.4
+        },
+        "dispersion": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50
+        },
+        "glare": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 120
+        },
+        "angle": {
+          "type": "integer",
+          "minimum": -180,
+          "maximum": 180
+        },
+        "frost": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "tint": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/themeGlassTintColor"
+            },
+            {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": false,
+              "properties": {
+                "light": {
+                  "$ref": "#/$defs/themeGlassTintColor"
+                },
+                "dark": {
+                  "$ref": "#/$defs/themeGlassTintColor"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "themeMaterial": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "effect": {
+          "enum": [
+            "none",
+            "acrylic-material",
+            "mica",
+            "mica-alt",
+            "liquid-glass"
+          ]
+        },
+        "panelTransparency": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 90
+        },
+        "wallpaperBlur": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 40
+        },
+        "frameTransparency": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "glass": {
+          "$ref": "#/$defs/themeGlass"
+        }
+      }
+    },
+    "themeAppearance": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The look 主题弹窗 › 微调 starts from while the theme is active (the user's own choices there win).",
+      "properties": {
+        "contrast": {
+          "enum": [
+            "soft",
+            "standard",
+            "high"
+          ]
+        },
+        "selection": {
+          "enum": [
+            "bar",
+            "fill",
+            "outline"
+          ]
+        },
+        "tabs": {
+          "enum": [
+            "card",
+            "line",
+            "pill"
+          ]
+        },
+        "icons": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "twoTone": {
+              "type": "boolean"
+            },
+            "stroke": {
+              "type": "number",
+              "minimum": 1.25,
+              "maximum": 2.25,
+              "description": "Command icon line width in DIPs, snapped to 0.25."
+            },
+            "tones": {
+              "type": "object",
+              "additionalProperties": false,
+              "minProperties": 1,
+              "description": "Accent-part colours of the two-tone command icons, by command category.",
+              "properties": {
+                "nav": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+                "clip": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+                "new": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+                "edit": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+                "danger": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+                "view": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+                "place": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "iconThemeRef": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 135,
+          "pattern": "^icon:[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)?$"
+        },
+        {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 256,
+          "pattern": "^[^/\\\\:<>\"|?*][^\\\\:<>\"|?*]*\\.[Ss][Vv][Gg]$"
+        }
+      ]
+    },
+    "iconThemeContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "name": {
+          "$ref": "#/$defs/localizedText"
+        },
+        "base": {
+          "enum": [
+            "fallback",
+            "replace"
+          ]
+        },
+        "defaultFile": {
+          "$ref": "#/$defs/iconThemeRef"
+        },
+        "defaultFolder": {
+          "$ref": "#/$defs/iconThemeRef"
+        },
+        "defaultFolderOpen": {
+          "$ref": "#/$defs/iconThemeRef"
+        },
+        "fileExtensions": {
+          "type": "object",
+          "maxProperties": 256,
+          "propertyNames": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 32,
+            "pattern": "^\\.[a-z0-9][a-z0-9._-]{0,30}$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/iconThemeRef"
+          }
+        },
+        "fileNames": {
+          "type": "object",
+          "maxProperties": 128,
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/iconThemeRef"
+          }
+        },
+        "folderNames": {
+          "type": "object",
+          "maxProperties": 128,
+          "propertyNames": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/iconThemeRef"
+          }
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "defaultFile"
+          ]
+        },
+        {
+          "required": [
+            "defaultFolder"
+          ]
+        },
+        {
+          "required": [
+            "defaultFolderOpen"
+          ]
+        },
+        {
+          "required": [
+            "fileExtensions"
+          ],
+          "properties": {
+            "fileExtensions": {
+              "minProperties": 1
+            }
+          }
+        },
+        {
+          "required": [
+            "fileNames"
+          ],
+          "properties": {
+            "fileNames": {
+              "minProperties": 1
+            }
+          }
+        },
+        {
+          "required": [
+            "folderNames"
+          ],
+          "properties": {
+            "folderNames": {
+              "minProperties": 1
+            }
+          }
+        }
+      ]
+    },
+    "themeContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name"
+      ],
+      "description": "A color theme (declarative-only or alongside a native runtime). The user picks it in Settings > Personalize > Theme pack; it recolors every Pulse window and can set the accent, geometry metrics, wallpaper and window material.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "name": {
+          "$ref": "#/$defs/localizedText"
+        },
+        "base": {
+          "enum": [
+            "system",
+            "light",
+            "dark"
+          ],
+          "description": "The look the theme is made for. light or dark switches Pulse to that look when the theme is chosen; system keeps following Windows."
+        },
+        "accent": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "description": "Replaces the accent color while the theme is active."
+        },
+        "accentDark": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "description": "The accent in the dark look (requires accent, which the light look keeps). Pulse 1.0.63 and later; older versions reject a theme that sets it."
+        },
+        "variantNames": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "light",
+            "dark"
+          ],
+          "description": "What a system theme calls its light and dark looks, shown on its card in the theme flyout. Pulse 1.0.63 and later; older versions reject a theme that sets it.",
+          "properties": {
+            "light": {
+              "$ref": "#/$defs/localizedText"
+            },
+            "dark": {
+              "$ref": "#/$defs/localizedText"
+            }
+          }
+        },
+        "light": {
+          "$ref": "#/$defs/themeColors"
+        },
+        "dark": {
+          "$ref": "#/$defs/themeColors"
+        },
+        "metrics": {
+          "$ref": "#/$defs/themeMetrics"
+        },
+        "wallpaper": {
+          "$ref": "#/$defs/themeWallpaper"
+        },
+        "material": {
+          "$ref": "#/$defs/themeMaterial"
+        },
+        "appearance": {
+          "$ref": "#/$defs/themeAppearance"
+        },
+        "layout": {
+          "$ref": "#/$defs/identifier",
+          "description": "The id of one of this package's contributes.layouts, offered (after confirmation) when the theme is chosen."
+        },
+        "iconTheme": {
+          "$ref": "#/$defs/identifier",
+          "description": "The id of one of this package's contributes.iconThemes, used for file and folder icons when the theme is chosen."
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "accent"
+          ]
+        },
+        {
+          "required": [
+            "light"
+          ],
+          "properties": {
+            "light": {
+              "minProperties": 1
+            }
+          }
+        },
+        {
+          "required": [
+            "dark"
+          ],
+          "properties": {
+            "dark": {
+              "minProperties": 1
+            }
+          }
+        },
+        {
+          "required": [
+            "metrics"
+          ],
+          "properties": {
+            "metrics": {
+              "minProperties": 1
+            }
+          }
+        },
+        {
+          "required": [
+            "wallpaper"
+          ]
+        },
+        {
+          "required": [
+            "material"
+          ],
+          "properties": {
+            "material": {
+              "minProperties": 1,
+              "not": {
+                "required": ["glass"],
+                "maxProperties": 1,
+                "properties": {
+                  "glass": { "maxProperties": 0 }
+                }
+              }
+            }
+          }
+        },
+        {
+          "required": [
+            "appearance"
+          ],
+          "properties": {
+            "appearance": {
+              "minProperties": 1
+            }
+          }
+        }
+      ]
+    },
+    "summaryText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "At most 256 UTF-8 bytes after JSON decoding."
+    },
+    "localizedSummary": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/summaryText"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "zh",
+            "en"
+          ],
+          "properties": {
+            "zh": {
+              "$ref": "#/$defs/summaryText"
+            },
+            "en": {
+              "$ref": "#/$defs/summaryText"
+            },
+            "tw": {
+              "$ref": "#/$defs/summaryText"
+            }
+          }
+        }
+      ]
+    },
+    "descriptionText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "description": "At most 4096 UTF-8 bytes after JSON decoding; newlines allowed."
+    },
+    "localizedDescription": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/descriptionText"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "zh",
+            "en"
+          ],
+          "properties": {
+            "zh": {
+              "$ref": "#/$defs/descriptionText"
+            },
+            "en": {
+              "$ref": "#/$defs/descriptionText"
+            },
+            "tw": {
+              "$ref": "#/$defs/descriptionText"
+            }
+          }
+        }
+      ]
+    },
+    "highlightText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 160,
+      "description": "At most 160 UTF-8 bytes after JSON decoding."
+    },
+    "localizedHighlight": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/highlightText"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "zh",
+            "en"
+          ],
+          "properties": {
+            "zh": {
+              "$ref": "#/$defs/highlightText"
+            },
+            "en": {
+              "$ref": "#/$defs/highlightText"
+            },
+            "tw": {
+              "$ref": "#/$defs/highlightText"
+            }
+          }
+        }
+      ]
+    },
+    "showcaseMetadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "summary": {
+          "$ref": "#/$defs/localizedSummary"
+        },
+        "description": {
+          "$ref": "#/$defs/localizedDescription"
+        },
+        "category": {
+          "enum": [
+            "archive",
+            "preview",
+            "search",
+            "ai",
+            "files",
+            "utility",
+            "layout",
+            "theme"
+          ]
+        },
+        "publisher": {
+          "$ref": "#/$defs/displayText"
+        },
+        "engine": {
+          "$ref": "#/$defs/localizedText"
+        },
+        "license": {
+          "$ref": "#/$defs/displayText"
+        },
+        "homepage": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^https?://"
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^https?://"
+        },
+        "icon": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 130
+        },
+        "iconColor": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "tags": {
+          "type": "array",
+          "maxItems": 12,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          }
+        },
+        "highlights": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/localizedHighlight"
+          }
+        },
+        "quickSettings": {
+          "$ref": "#/$defs/showcaseQuickSettings"
+        }
+      }
+    },
+    "quickSettingsOption": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "label"
+      ],
+      "properties": {
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "label": {
+          "$ref": "#/$defs/localizedText"
+        }
+      }
+    },
+    "quickSettingsCondition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "equals"
+      ],
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/identifier"
+        },
+        "equals": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        }
+      }
+    },
+    "quickSettingsControl": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "switch",
+            "select",
+            "button"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/identifier"
+        },
+        "command": {
+          "$ref": "#/$defs/identifier"
+        },
+        "label": {
+          "$ref": "#/$defs/localizedText"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 72,
+          "maximum": 240
+        },
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/quickSettingsOption"
+          }
+        },
+        "disabledWhen": {
+          "$ref": "#/$defs/quickSettingsCondition"
+        },
+        "disabledLabel": {
+          "$ref": "#/$defs/localizedText"
+        }
+      }
+    },
+    "quickSettingsRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "controls"
+      ],
+      "properties": {
+        "title": {
+          "$ref": "#/$defs/localizedText"
+        },
+        "description": {
+          "$ref": "#/$defs/localizedHighlight"
+        },
+        "controls": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "items": {
+            "$ref": "#/$defs/quickSettingsControl"
+          }
+        }
+      }
+    },
+    "quickSettingsMenuSample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "directory": {
+          "type": "boolean"
+        }
+      }
+    },
+    "quickSettingsMenuPreview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sampleEntries"
+      ],
+      "properties": {
+        "caption": {
+          "$ref": "#/$defs/localizedText"
+        },
+        "submenuState": {
+          "$ref": "#/$defs/identifier"
+        },
+        "sampleEntries": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/quickSettingsMenuSample"
+          }
+        }
+      }
+    },
+    "showcaseQuickSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rows"
+      ],
+      "properties": {
+        "title": {
+          "$ref": "#/$defs/localizedText"
+        },
+        "readyState": {
+          "$ref": "#/$defs/identifier"
+        },
+        "statusState": {
+          "$ref": "#/$defs/identifier"
+        },
+        "rows": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "$ref": "#/$defs/quickSettingsRow"
+          }
+        },
+        "menuPreview": {
+          "$ref": "#/$defs/quickSettingsMenuPreview"
+        }
+      }
+    }
+  }
+}

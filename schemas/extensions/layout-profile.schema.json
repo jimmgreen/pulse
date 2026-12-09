@@ -1,0 +1,272 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pulse.local/schemas/extensions/layout-profile.schema.json",
+  "title": "Pulse layout profile v1",
+  "type": "object",
+  "required": [
+    "pulseUiProfile",
+    "base"
+  ],
+  "description": "An interface profile as Settings > Interface layout > Export writes it: pulseUiProfile 1, base (the starting point) and the keys it changes; keys left out keep the base's value. At most 16384 bytes serialized. The host clamps every value and ignores keys it does not know, so a profile from a newer Pulse still applies.",
+  "properties": {
+    "pulseUiProfile": {
+      "const": 1
+    },
+    "base": {
+      "enum": [
+        "zen",
+        "standard",
+        "pro"
+      ],
+      "description": "The starting point the other keys change."
+    },
+    "ui_sidebar": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2,
+      "description": "Sidebar: 0 docked, 1 floating (appears at the window edge), 2 hidden."
+    },
+    "ui_sidebar_side": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Sidebar side: 0 left, 1 right."
+    },
+    "ui_sidebar_full": {
+      "type": "boolean",
+      "description": "A docked sidebar runs up to the title bar."
+    },
+    "ui_panel_cards": {
+      "type": "boolean",
+      "description": "Over a wallpaper (material effect none with a wallpaper), the sidebar, address row, file list and details each sit on a card with the wallpaper between them. Pulse 1.0.63 and later; older versions ignore it."
+    },
+    "ui_sidebar_lite": {
+      "type": "boolean",
+      "description": "The sidebar keeps only quick access, favorites, cloud and drives."
+    },
+    "sidebar_hidden": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 255,
+      "description": "Sidebar sections to hide, one bit each: 1 workspaces, 2 quick access, 4 saved searches, 8 drives, 16 tags, 32 network, 64 cloud, 128 favorites."
+    },
+    "sidebar_width": {
+      "type": "integer",
+      "minimum": 160,
+      "maximum": 4000,
+      "description": "Width of the open sidebar in DIP."
+    },
+    "ui_details_dock": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Details pane: 0 right, 1 bottom."
+    },
+    "ui_extension_dock": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Extension panels (pulse.ui.mount SIDEBAR): 0 right of the panes, 1 under them."
+    },
+    "panes": {
+      "enum": [
+        "single",
+        "two-vertical",
+        "two-horizontal"
+      ],
+      "description": "The window split: one pane, two side by side, or two stacked. Left out, the panes stay as they are."
+    },
+    "tray_hide_when_empty": {
+      "type": "boolean",
+      "description": "The staging tray hides while it is empty."
+    },
+    "ui_tabs": {
+      "type": "boolean",
+      "description": "Show the tab strip."
+    },
+    "vertical_tabs": {
+      "type": "boolean",
+      "description": "Tabs as a section at the top of the sidebar instead of the strip."
+    },
+    "tab_layout": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2,
+      "description": "When tabs do not fit: 0 one scrolling row, 1 several aligned rows, 2 several rows sized by title."
+    },
+    "tab_max_rows": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 4,
+      "description": "Most rows of tabs for tab_layout 1 and 2."
+    },
+    "tab_overflow_list": {
+      "type": "boolean",
+      "description": "With tab_layout 0: one row, the tabs that do not fit go into the tab list."
+    },
+    "ui_address_in_title": {
+      "type": "boolean",
+      "description": "The address bar moves into the title bar."
+    },
+    "ui_address_title": {
+      "type": "boolean",
+      "description": "With the address in the title bar (ui_address_in_title, tabs off), the current folder shows as a large title with its path in small crumbs below. Pulse 1.0.63 and later; older versions ignore it."
+    },
+    "ui_commands": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2,
+      "description": "Commands: 0 a full command row, 1 a few commands in the address row, 2 none."
+    },
+    "ui_command_dock": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Full command row: 0 under the address row, 1 above the status bar."
+    },
+    "ui_toolbar_labels": {
+      "type": "boolean",
+      "description": "Command buttons show their labels."
+    },
+    "toolbar_tools": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "string",
+        "maxLength": 64
+      },
+      "description": "The command buttons, in order, by tool id as Export writes them."
+    },
+    "toolbar_tools_v": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2,
+      "description": "Version of the toolbar_tools ids; older lists are upgraded."
+    },
+    "toolbar_show_sort": {
+      "type": "boolean",
+      "description": "Show the Sort button."
+    },
+    "toolbar_show_filter": {
+      "type": "boolean",
+      "description": "Show the Filter button."
+    },
+    "toolbar_show_group": {
+      "type": "boolean",
+      "description": "Show the Group button."
+    },
+    "ui_selection_float": {
+      "type": "boolean",
+      "description": "Selection commands float over the files instead of sitting in the command bar."
+    },
+    "ui_status_bar": {
+      "type": "boolean",
+      "description": "Show the status bar."
+    },
+    "ui_status_items": {
+      "type": "string",
+      "maxLength": 640,
+      "pattern": "^[A-Za-z0-9.,:_|-]*$",
+      "description": "Built-in status bar items, comma separated, \"-\" before an id hides it: ai, count, git, sel, undo. Extension items (pulse.statusbar, contributes.statusItems) follow them; \"ext:<item id>\" (up to 8) puts them in that order and \"-ext:<item id>\" hides one."
+    },
+    "ui_title_buttons": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^[a-z,|-]*$",
+      "description": "Title bar buttons in order, \"|\" for a divider, \"-\" before an id hides it: win, layout, settings, theme, ai."
+    },
+    "favorites_bar": {
+      "type": "boolean",
+      "description": "The favorites bar under the command row (the sidebar then leaves out its favorites)."
+    },
+    "favorites_bar_icon_only": {
+      "type": "boolean",
+      "description": "Favorites bar items show only their icons."
+    },
+    "ui_font_scale": {
+      "enum": [
+        90,
+        100,
+        112,
+        125
+      ],
+      "description": "Interface font size in percent (Settings > Interface font size). Pulse 1.0.63 and later."
+    },
+    "column_view": {
+      "type": "boolean",
+      "description": "The window's folders show as columns (column view); tabs opened from them follow. Absent leaves the window's view alone. Pulse 1.0.63 and later."
+    },
+    "ui_radius": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 12,
+      "multipleOf": 4,
+      "description": "Corner radius added to controls in DIP."
+    },
+    "ui_rounded": {
+      "type": "boolean",
+      "description": "Older profiles: true for 4 DIP corners. ui_radius wins when both are present."
+    },
+    "ui_spacing": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 8,
+      "multipleOf": 2,
+      "description": "Gap around and between the panes in DIP."
+    },
+    "ui_bar_height": {
+      "type": "integer",
+      "minimum": 36,
+      "maximum": 52,
+      "multipleOf": 4,
+      "description": "Height of the address and command rows in DIP."
+    },
+    "ui_search_width": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 360,
+      "description": "Search box width in DIP, 140-360 in steps of 10; 0 follows the window."
+    },
+    "default_view": {
+      "enum": [
+        "details",
+        "icons",
+        "large-icons"
+      ],
+      "description": "The view folders open in: details, medium icons, or large icons (large-icons: Pulse 1.0.63 and later; older versions leave the view alone)."
+    },
+    "default_group": {
+      "enum": [
+        "none",
+        "name",
+        "date",
+        "type",
+        "size"
+      ],
+      "description": "The grouping every folder opens with, as Group > Apply to all folders sets it (date: folders first in their own group, then files by when they changed). Pulse 1.0.63 and later; older versions leave the grouping alone."
+    },
+    "row_height": {
+      "type": "integer",
+      "minimum": 20,
+      "maximum": 64,
+      "description": "Height of a file row in DIP."
+    },
+    "list_zebra_rows": {
+      "type": "boolean",
+      "description": "Alternate row shading."
+    },
+    "list_mtime_other_views": {
+      "type": "boolean",
+      "description": "Recently-modified marks outside the details view."
+    },
+    "list_icon_folder_size": {
+      "type": "boolean",
+      "description": "Icon view shows a folder size line under folder names."
+    },
+    "show_file_extensions": {
+      "type": "boolean",
+      "description": "Show file name extensions."
+    }
+  },
+  "additionalProperties": true
+}
