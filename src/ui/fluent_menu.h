@@ -10,8 +10,8 @@
 // hover tracking, keyboard nav (Up/Down/Enter/Esc), click-outside dismiss,
 // open: the card grows from the anchor point (0.94 -> 1, Pop spring) while it
 // fades in over 90ms and the rows follow with a 9ms stagger (capped); the
-// hover plate glides between rows (Plate spring); flyouts fade/slide in and
-// glide to a new header instead of closing and reopening; close shrinks to
+// hover plate glides between rows (Plate spring); flyouts fade/slide in on
+// first reveal and snap to a sibling without shifting its hit target; close shrinks to
 // 0.97 while fading from the alpha on screen. Everything is instant when
 // Windows animation effects are off. Frames are paced by DwmFlush.
 // The same component serves the right-click menu and the toolbar "新建▾"
@@ -437,6 +437,7 @@ private:
     // Cascading flyouts share one modal loop and preserve each parent card.
     bool EnsureSubWindow();
     void OpenSubmenu(int row, size_t depth = 0);
+    void OpenPendingSubmenu(size_t depth, std::chrono::steady_clock::time_point now);
     void CloseSubmenu();
     void OnSubMouse(POINT client_pt, bool button_up);
     HWND SubmenuWheelTarget(POINT screen_pt) const;

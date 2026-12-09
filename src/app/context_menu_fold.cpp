@@ -253,9 +253,9 @@ std::vector<ui::FluentMenuItem> FoldContextMenu(std::vector<ui::FluentMenuItem> 
         ++aliases[row.legacy_key.empty() ? row.key : row.legacy_key];
     for (auto& row : rows) if (!row.legacy_key.empty() && aliases[row.legacy_key] != 1) row.legacy_key.clear();
 
-    // Placement as of the open decides the shape; nothing moves while open,
-    // except that a row pinned from 「更多」 joins the first level at once
-    // (and stays in 「更多」 too, where the pointer is).
+    // The opening layout freezes automatic moves. Explicit unpins update
+    // that shape; a row pinned from 「更多」 also stays in its flyout so
+    // the action does not move the row out from under the pointer.
     std::vector<size_t> top, more, tail;
     for (size_t i = 0; i < rows.size(); ++i) {
         Row& row = rows[i];

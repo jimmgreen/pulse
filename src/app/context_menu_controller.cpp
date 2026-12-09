@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cwctype>
+#include <iterator>
 #include <unordered_set>
 #include <windows.h>
 
@@ -680,8 +681,8 @@ std::vector<ui::FluentMenuItem> ContextMenuController::ReconcileDisplay(
     return ReconcileCtxDisplay(shown, fresh, &pending_stats_, false);
 }
 
-// The shown first level with the rows pinned from 「更多」 since the open in
-// their fresh places, and those unpinned there again taken out. Every other
+// Apply explicit moves in both directions without disturbing unrelated rows.
+// Newly pinned rows take their fresh places; unpinned rows leave at once. Every other
 // row stays where it is (ReconcileCtxDisplay maps the fresh contents).
 std::vector<ui::FluentMenuItem> ContextMenuController::ShownWithPinnedHere(
     const std::vector<ui::FluentMenuItem>& fresh) const {
@@ -702,13 +703,14 @@ std::vector<ui::FluentMenuItem> ContextMenuController::ShownWithPinnedHere(
         for (auto& c : out) c = static_cast<wchar_t>(std::towlower(c));
         return out;
     };
+    bool returned_to_more = false;
     for (size_t i = shown.size(); i-- > 0;) {
         const std::wstring* key = moved_key(shown[i]);
         if (!key || fold_.here.contains(*key)) continue;
         if (shown[i].separator_after && i > 0) shown[i - 1].separator_after = true;
         shown.erase(shown.begin() + static_cast<std::ptrdiff_t>(i));
+        returned_to_more = true;
     }
-    if (fold_.here.empty()) return shown;
     const auto find_shown = [&](const ui::FluentMenuItem& row) {
         const std::wstring want = lower(row.text);
         for (size_t i = 0; i < shown.size(); ++i) {
@@ -718,6 +720,22 @@ std::vector<ui::FluentMenuItem> ContextMenuController::ShownWithPinnedHere(
         }
         return shown.size();
     };
+    if (returned_to_more) {
+        const auto is_more = [](const ui::FluentMenuItem& row) { return row.placement_key == L"pulse:context-more"; };
+        const auto more = std::find_if(fresh.begin(), fresh.end(), is_more);
+        if (more != fresh.end() && std::none_of(shown.begin(), shown.end(), is_more)) {
+            // In an unfolded menu the very first unpin creates More. Insert it
+            // now, not with late provider rows; its footer replaces root Settings.
+            std::erase_if(shown, [](const auto& row) { return row.placement_key == L"pulse:context-settings"; });
+            size_t before = shown.size();
+            for (auto it = std::next(more); it != fresh.end(); ++it) {
+                before = find_shown(*it);
+                if (before < shown.size()) break;
+            }
+            if (before > 0) shown[before - 1].separator_after = true;
+            shown.insert(shown.begin() + static_cast<std::ptrdiff_t>(before), *more);
+        }
+    }
     for (size_t j = 0; j < fresh.size(); ++j) {
         const std::wstring* key = moved_key(fresh[j]);
         if (!key || !fold_.here.contains(*key) || fresh[j].text.empty()) continue;
@@ -725,9 +743,17 @@ std::vector<ui::FluentMenuItem> ContextMenuController::ShownWithPinnedHere(
         size_t before = shown.size();
         for (size_t k = j; k-- > 0 && before == shown.size();)
             if (!fresh[k].text.empty()) before = find_shown(fresh[k]);
-        if (before == shown.size()) continue;
-        shown[before].separator_after = fresh[j - 1].separator_after;
-        shown.insert(shown.begin() + static_cast<std::ptrdiff_t>(before + 1), fresh[j]);
+        if (before < shown.size()) {
+            shown[before].separator_after = fresh[j - 1].separator_after;
+            ++before;
+        } else {
+            // The first canonical row has no preceding anchor.
+            for (size_t k = j + 1; k < fresh.size(); ++k) {
+                before = find_shown(fresh[k]);
+                if (before < shown.size()) break;
+            }
+        }
+        shown.insert(shown.begin() + static_cast<std::ptrdiff_t>(before), fresh[j]);
     }
     return shown;
 }
@@ -1459,11 +1485,13 @@ bool ContextMenuController::TogglePin(ContextMenuPrefs& prefs, int command, std:
     const bool default_top = FoldDefaultTop(key, fold_.pin_groups[slot], fold_.pin_open_with[slot] != 0,
                                             prefs.menu_layout);
     now_top = !was_top;
-    // From 「更多」 the row joins (or leaves) the first level at once; from the
-    // first level it keeps its place until the next open.
-    if (CtxPinFromMore(command)) {
-        if (now_top) fold_.here.insert(key);
-        else fold_.here.erase(key);
+    if (now_top) {
+        if (CtxPinFromMore(command)) fold_.here.insert(key);
+    } else {
+        fold_.here.erase(key);
+        // Explicitly unpinning also changes the current menu's frozen shape.
+        // Without this, a row present on open cannot move until reopening.
+        if (fold_layout_valid_) fold_layout_.SetRowPlacement(key, MenuPlacement::More);
     }
     const auto& legacy_key = fold_.pin_legacy_keys[slot];
     if (!legacy_key.empty()) prefs.SetRowPlacement(legacy_key, MenuPlacement::Default);

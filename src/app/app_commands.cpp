@@ -3245,11 +3245,8 @@ static bool HandleCtxPinCommand(AppState& s, int cmd) {
     bool top = false;
     if (!s.context_menu.TogglePin(s.ctxMenuPrefs, cmd, text, top)) return false;
     s.ctxMenuPrefs.SaveAsync();
-    // Unpinned inside 「更多」, a row pinned there while open leaves the first
-    // level at once; unpinned on the first level, it stays until the next open.
     const l10n::StringId toast = top ? l10n::StringId::CtxMenuToastPinned
-        : app::CtxPinFromMore(cmd) ? l10n::StringId::CtxMenuToastBackToMore
-                                   : l10n::StringId::CtxMenuToastMore;
+                                  : l10n::StringId::CtxMenuToastBackToMore;
     CtxPinToast(s, app::FoldFormat(l10n::Get(toast), text));
     RefreshOpenCtxMenu(s, /*user_reflow=*/true);
     return true;

@@ -2275,6 +2275,15 @@ bool FluentMenu::SubBarDrag(float y) {
 
 // Opens a cascading flyout for a row, anchored to its parent card's right
 // edge (flips to the left when the work area runs out).
+void FluentMenu::OpenPendingSubmenu(size_t depth, std::chrono::steady_clock::time_point now) {
+    const auto* child = depth < deeper_subs_.size() ? deeper_subs_[depth].get() : nullptr;
+    const auto dwell = std::chrono::milliseconds(child && child->parent_row >= 0 ? 32 : 90);
+    if (sub_->pending_row < 0 || now - sub_->pending_since < dwell) return;
+    const int row = sub_->pending_row;
+    sub_->pending_row = -1;
+    if (row == sub_->hover) OpenSubmenu(row, depth + 1);
+}
+
 void FluentMenu::OpenSubmenu(int row, size_t depth) {
     MenuFirstFrameTimer first_frame("submenu");
     SubmenuState* parent = depth > 0 ? SubmenuAt(depth - 1) : nullptr;
@@ -2290,7 +2299,6 @@ void FluentMenu::OpenSubmenu(int row, size_t depth) {
     sub_->plate.SetAnimationsEnabled(motion_);
     const bool was_shown = sub_->parent_row >= 0 && IsWindowVisible(sub_->hwnd);
     const int shown_y = sub_->y + sub_->dy;
-    const int shown_x = sub_->x + sub_->dx;
     sub_->model.SetItems(it->children);
     sub_->model.Layout(compositor_->DwriteFactory(), scale_);
     sub_->parent_row = row;
@@ -2351,21 +2359,19 @@ void FluentMenu::OpenSubmenu(int row, size_t depth) {
     sub_->animating = false;
     sub_->dx = sub_->dy = 0;
     sub_->alpha = 255;
-    if (motion_) {
+    // The initial reveal can ease in. When replacing a sibling, present the
+    // new content directly at its own anchor; moving its hit target makes
+    // fast up/down tracking feel sticky.
+    sub_->plate.Hide();
+    if (motion_ && !was_shown) {
         sub_->anim_start = std::chrono::steady_clock::now();
         sub_->animating = true;
-        sub_->fade = !was_shown;
-        if (was_shown) {
-            sub_->from_dx = shown_x - x;
-            sub_->from_dy = shown_y - y;
-        } else {
-            const int travel = static_cast<int>(std::lround(6.0f * scale_));
-            sub_->from_dx = x < base_x_ ? travel : -travel; // slide away from the parent card
-            sub_->from_dy = 0;
-            sub_->alpha = 0;
-        }
+        sub_->fade = true;
+        const int travel = static_cast<int>(std::lround(6.0f * scale_));
+        sub_->from_dx = x < parent_x ? travel : -travel;
+        sub_->from_dy = 0;
         sub_->dx = sub_->from_dx;
-        sub_->dy = sub_->from_dy;
+        sub_->alpha = 0;
     }
     // Frame first, then show: a hidden flyout still holds the last child list
     // it presented, which would flash at full opacity for one frame.
@@ -2423,14 +2429,15 @@ void FluentMenu::OnSubMouse(POINT client_pt, bool button_up) {
         }
         return;
     }
-    if (header) {
+    const auto* child = depth < deeper_subs_.size() ? deeper_subs_[depth].get() : nullptr;
+    if (header && (!child || row != child->parent_row)) {
         if (sub_->pending_row != row) {
             sub_->pending_row = row;
             sub_->pending_since = std::chrono::steady_clock::now();
         }
     } else {
         sub_->pending_row = -1;
-        if (row >= 0) CloseSubmenusFrom(depth + 1);
+        if (!header && row >= 0) CloseSubmenusFrom(depth + 1);
     }
     const int swatch = HitTestSwatch(sub_->model, row, static_cast<float>(client_pt.x));
     if (row != sub_->hover || swatch != sub_->hover_swatch) {
@@ -3258,12 +3265,7 @@ int FluentMenu::RunModalLoop() {
                 if (TickSubMotion()) animating = true;
                 else if (sub_glide) PresentSub(255);
                 if (sub_glide) animating = true;
-                if (sub_->pending_row >= 0 && std::chrono::duration<double, std::milli>(
-                        std::chrono::steady_clock::now() - sub_->pending_since).count() >= 90.0) {
-                    const int row = sub_->pending_row;
-                    sub_->pending_row = -1;
-                    if (row == sub_->hover) OpenSubmenu(row, depth + 1);
-                }
+                OpenPendingSubmenu(depth, std::chrono::steady_clock::now());
             }
             sub_ = &first_sub_;
         }

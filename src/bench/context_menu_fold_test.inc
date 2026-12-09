@@ -1,7 +1,6 @@
 // context_menu_fold_test.inc - the folded menu's 📌 while the menu is open
 // (#ctx-pin-plus): a row pinned from 「更多」 joins the first level at once
-// and leaves it when unpinned there; a pin toggled on the first level only
-// changes the row's state; 「更多」's count follows.
+// and leaves it immediately when unpinned at either level; 「更多」's count follows.
 
 #include "../app/context_menu_fold.h"
 #include "../app/menu_usage.h"
@@ -84,19 +83,18 @@ int ContextMenuFoldTests() {
           "fold: 「更多」 keeps the row in place, marked pinned, and counts one less");
     controller.CommitDisplay(pinned);
 
-    // Unpinned on the first level: the row stays (the pointer is there), and
-    // 「更多」 counts it again; pinned there once more, it is back to one less.
+    // The root pin now returns the row immediately, in the same menu.
     if (at == 1) {
         Check(controller.TogglePin(prefs, pinned[1].trailing_command, text, top) && !top,
               "fold: unpinning the row on the first level");
         const auto parked = controller.ReconcileDisplay(prefs, changed, 1000);
-        Check(RowIndex(parked, L"Beta") == 1 && parked[1].secondary &&
-              parked[1].detail == l10n::Get(l10n::StringId::CtxMenuStateMore) &&
-              FoldMoreCount(controller.BuildDisplay(prefs, controller.base_items(), changed)) == L"2",
-              "fold: unpinned on the first level, the row keeps its place and 「更多」 counts it");
+        const auto* returned = FoldChild(FoldMoreRow(parked), L"Beta");
+        Check(RowIndex(parked, L"Beta") < 0 && parked.size() == open.size() &&
+              returned && !returned->trailing_lit && FoldMoreCount(parked) == L"2",
+              "fold: unpinning immediately returns the row and restores the More count");
         controller.CommitDisplay(parked);
-        Check(controller.TogglePin(prefs, parked[1].trailing_command, text, top) && top,
-              "fold: pinning it again on the first level");
+        Check(returned && controller.TogglePin(prefs, returned->trailing_command, text, top) && top,
+              "fold: pinning again from More works without reopening");
         const auto repinned = controller.ReconcileDisplay(prefs, changed, 1000);
         Check(RowIndex(repinned, L"Beta") == 1 &&
               FoldMoreCount(controller.BuildDisplay(prefs, controller.base_items(), changed)) == L"1",
@@ -114,6 +112,28 @@ int ContextMenuFoldTests() {
           FoldMoreCount(controller.BuildDisplay(prefs, controller.base_items(), changed)) == L"2",
           "fold: it leaves the first level, the separator goes back and the count is restored");
     controller.CommitDisplay(left);
+
+    // A row already pinned before opening has no entry in the session's
+    // promoted set. In Full mode its first unpin must also create More now.
+    {
+        app::ContextMenuPrefs full; full.persist = false; full.menu_layout = app::MenuLayout::Full;
+        app::ContextMenuController first;
+        first.OpenMenu(base_rows);
+        const auto shown = first.BuildOpenDisplay(full, first.base_items(), changed);
+        const int at_root = RowIndex(shown, L"Alpha");
+        Check(at_root >= 0 && !FoldMoreRow(shown) &&
+              first.TogglePin(full, shown[at_root].context_command, text, top) && !top,
+              "fold: can unpin an existing root row even when More is absent");
+        const auto demoted = first.ReconcileDisplay(full, changed, 1000, false);
+        Check(RowIndex(demoted, L"Alpha") < 0 && RowIndex(demoted, L"Beta") >= 0 &&
+              FoldChild(FoldMoreRow(demoted), L"Alpha") && FoldMoreCount(demoted) == L"1",
+              "fold: first unpin creates More without waiting for late providers");
+        first.CommitDisplay(demoted);
+        const auto* child = FoldChild(FoldMoreRow(demoted), L"Alpha");
+        Check(child && first.TogglePin(full, child->context_command, text, top) && top &&
+              RowIndex(first.ReconcileDisplay(full, changed, 1000, false), L"Alpha") == 0,
+              "fold: pinning a first-position item back does not need a preceding row or late growth");
+    }
 
     // Hidden from 「更多」 after pinning there: it leaves the first level too.
     const auto left_fresh = controller.BuildDisplay(prefs, controller.base_items(), changed);

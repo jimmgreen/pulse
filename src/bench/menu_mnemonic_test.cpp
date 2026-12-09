@@ -43,7 +43,27 @@ struct FluentMenuTestPeer {
         menu.OnMouse(point(menu.model_, 1, false), true);
         if (menu.first_sub_.parent_row != 1) return false;
         menu.sub_ = &menu.first_sub_;
+        menu.OnMouse(point(menu.model_, 1, true), true);
+        if (menu.model_.Count() != 2 || !menu.IsOpen()) return false;
+        menu.OnMouse(point(menu.model_, 1, false), true); // More, updated already
+        if (menu.first_sub_.parent_row != 1) return false;
+        menu.sub_ = &menu.first_sub_;
         menu.OnSubMouse(point(menu.first_sub_.model, 0, false), true);
+        if (menu.deeper_subs_.empty() || menu.deeper_subs_.front()->parent_row != 0) return false;
+        menu.sub_ = &menu.first_sub_;
+        menu.OnSubMouse(point(menu.first_sub_.model, 1, false), false);
+        const auto hover = menu.first_sub_.pending_since;
+        menu.OpenPendingSubmenu(0, hover + std::chrono::milliseconds(15));
+        auto& child = *menu.deeper_subs_.front();
+        if (child.parent_row != 0) return false;
+        menu.OpenPendingSubmenu(0, hover + std::chrono::milliseconds(35));
+        if (child.parent_row != 1 || child.animating || child.dx || child.dy) return false;
+        menu.sub_ = &menu.first_sub_;
+        menu.OnSubMouse(point(menu.first_sub_.model, 0, false), false);
+        menu.OpenPendingSubmenu(0, menu.first_sub_.pending_since + std::chrono::milliseconds(35));
+        if (child.parent_row != 0 || child.animating || child.dx || child.dy) return false;
+        menu.sub_ = &child;
+        menu.OnSubMouse(point(child.model, 0, false), true);
         return menu.result_ == 8123;
     }
 
@@ -557,14 +577,16 @@ void GuiChecks(bool nested_only = false, float scale = 1.0f, bool dark = false) 
         vendor.trailing_glyph_always = true;
         auto more = Row(0, L"More");
         more.instant_flyout = true;
-        more.children = {vendor};
-        more.shortcut = L"1";
+        auto sibling = Row(0, L"Zip tools");
+        sibling.children = {Row(8124, L"Extract here")};
+        more.children = {vendor, sibling};
+        more.shortcut = L"2";
         int pin_calls = 0;
         const auto pin = [&](int command) {
             if (command != 9100) return false;
-            ++pin_calls;
+            if (++pin_calls == 2) return menu.ReplaceItems({Row(1, L"Open"), more});
             auto refreshed = more;
-            refreshed.shortcut = L"0";
+            refreshed.shortcut = L"1";
             refreshed.children[0].trailing_lit = true;
             refreshed.children[0].detail = L"Pinned";
             return menu.ReplaceItems({Row(1, L"Open"), vendor, std::move(refreshed)});
@@ -578,9 +600,9 @@ void GuiChecks(bool nested_only = false, float scale = 1.0f, bool dark = false) 
             SetTimer(g_owner, kWatchdog, 3000, nullptr);
             const int pinned_leaf = menu.TrackPopup(at, {Row(1, L"Open"), more});
             KillTimer(g_owner, kWatchdog);
-            Check(g_pin_cascade_ok && pin_calls == 1 && pinned_leaf == 8123,
-                  row_popover ? "row popover pins a submenu with its child open" :
-                      "clicking a submenu header pin closes only its child, promotes the parent, then invokes the exact leaf");
+            Check(g_pin_cascade_ok && pin_calls == 2 && pinned_leaf == 8123,
+                  row_popover ? "popover pin and root unpin preserve exact nested commands" :
+                      "root unpin returns immediately; vertical sibling switches settle at the new anchor after a short dwell");
         }
 
         // A filter menu opens with its first row highlighted; when that is a
