@@ -371,7 +371,7 @@ HRESULT Prepare(const PulsePickerUiV2Config* input, pulse::ui::FolderPickerSpec&
         if (!pulse::picker_navigation::IsComputerPath(copied.path)) {
             if (save) {
                 std::wstring normalized;
-                if (!pulse::ui::NormalizeLocalSaveDirectory(copied.path, normalized))
+                if (!pulse::ui::NormalizeSaveDirectory(copied.path, normalized))
                     return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
                 copied.path = std::move(normalized);
             } else if (!UserFolderSyntax(copied.path, spec.native_options)) {
@@ -930,7 +930,7 @@ HRESULT WINAPI Navigate(PulsePickerUiV2Session id, uint64_t show, PulsePickerUiV
             return E_INVALIDARG;
         if (frame.local_save) {
             std::wstring normalized;
-            if (!pulse::ui::NormalizeLocalSaveDirectory(path, normalized)) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+            if (!pulse::ui::NormalizeSaveDirectory(path, normalized)) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
             path = std::move(normalized);
         }
         return pulse::ui::NavigatePickerFolder(frame.window, path);

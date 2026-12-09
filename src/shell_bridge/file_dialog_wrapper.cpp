@@ -625,6 +625,9 @@ public:
                 !services_.inprocess_provider && !bridge_request)
                 return ShowNative(owner);
             if (!eligible) return ShowNative(owner);
+            const auto& request = bridge_request ? *bridge_request : *decision.request;
+            save_without_filters_ = factory_ == DialogFactory::Save &&
+                std::get<wire::Request>(request.body).filters.empty();
             if (services_.inprocess_provider && !custom_group_ && !bridge_request) {
                 if (factory_ != DialogFactory::Open && !local_save)
                     return ShowNative(owner);
@@ -702,8 +705,8 @@ public:
                 // Only trust an index from a shown, validated cancellation.
                 if (local_save && shown == HRESULT_FROM_WIN32(ERROR_CANCELLED) &&
                     result.status == PULSE_PICKER_UI_V2_CANCELLED && (result.flags & PULSE_PICKER_UI_V2_UI_SHOWN)) {
-                    const auto& request = std::get<wire::Request>(decision.request->body);
-                    if (result.filter_index < request.filters.size()) result_index_ = result.filter_index + 1;
+                    const auto& filters = std::get<wire::Request>(request.body).filters;
+                    if (result.filter_index < filters.size()) result_index_ = result.filter_index + 1;
                 }
                 if (FAILED(shown) || result.status != PULSE_PICKER_UI_V2_ACCEPTED) {
                     if (FAILED(shown) && shown != HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
@@ -724,7 +727,8 @@ public:
                 }
                 readonly_properties_result_ = decision.require_unencrypted_save;
                 properties_accepted_ = properties_owned_;
-                result_count_ = inprocess_->AcceptedPaths().size(); result_index_ = result.filter_index + 1;
+                result_count_ = inprocess_->AcceptedPaths().size();
+                if (!save_without_filters_) result_index_ = result.filter_index + 1;
                 if (result_native_options_ & FOS_PICKFOLDERS) browsed_folder_ = inprocess_->AcceptedFolder();
                 const auto slash = path.find_last_of(L"\\/");
                 if (result_count_ == 1) returned_name_ = path.substr(slash == std::wstring::npos ? 0 : slash + 1);
@@ -750,7 +754,6 @@ public:
                 show_observation_.failure_phase = FileDialogShowFailurePhase::ProviderShowFailed;
                 return HRESULT_FROM_WIN32(GetLastError());
             }
-            const auto& request = bridge_request ? *bridge_request : *decision.request;
             show_observation_.provider_started = true;
             wire::PickerClientOutcome outcome;
             if (services_.run_bridge) {
@@ -812,7 +815,7 @@ public:
                 const auto slash = paths.front().find_last_of(L"\\/");
                 returned_name_ = paths.front().substr(slash == std::wstring::npos ? 0 : slash + 1);
             }
-            result_index_ = result.filter_index + 1;
+            if (!save_without_filters_) result_index_ = result.filter_index + 1;
             result_count_ = paths.size();
             items_ = std::move(items); item_ = std::move(item);
             if (bridge_request) {
@@ -880,6 +883,10 @@ public:
     HRESULT STDMETHODCALLTYPE GetFileTypeIndex(UINT* index) override {
         if (!index) return E_POINTER;
         if (FAILED(Thread())) return RPC_E_WRONG_THREAD;
+        // The picker uses index zero internally even without a filter list.
+        // The native getter distinguishes no type from the first caller-supplied type.
+        if (bridge_result_ && save_without_filters_)
+            return DiagnosticResult("getter-GetFileTypeIndex-no-filters", native_->GetFileTypeIndex(index));
         if (inprocess_) {
             FileDialogInprocessSnapshot snapshot; const HRESULT hr = inprocess_->Read(snapshot);
             if (FAILED(hr)) { *index = 0; return DiagnosticResult("getter-GetFileTypeIndex-snapshot", hr); }
@@ -2785,6 +2792,7 @@ private:
         return previous ? CallWindowProcW(previous, hwnd, message, wparam, lparam) : DefWindowProcW(hwnd, message, wparam, lparam);
     }
     UINT result_index_ = 0;
+    bool save_without_filters_ = false;
     size_t result_count_ = 0;
     HWND browse_proxy_window_ = nullptr;
     WNDPROC browse_proxy_prev_proc_ = nullptr;

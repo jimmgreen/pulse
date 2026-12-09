@@ -170,6 +170,22 @@ int main(int argc, char** argv) {
     const auto second = root / L"\u6587\U0001f600.txt";
     Check(CreateFixture(first) && CreateFixture(second), "isolated files created under bench_data");
     Check(SameObject(first, first) && !SameObject(first, second), "identity check distinguishes separate files with equal contents");
+    if (argc == 2 && std::string_view(argv[1]) == "--save-export-path") {
+        const auto target = root / L"Export_\u65e5\u5e38_2026-12-03_145927.xlsx";
+        ComPtr<IShellItem> item;
+        const HRESULT created = CreatePickerShellItem(Operation::SaveFile, target.wstring(), &item);
+        PWSTR result = nullptr;
+        const HRESULT displayed = item ? item->GetDisplayName(SIGDN_FILESYSPATH, &result) : E_FAIL;
+        const bool exact = created == S_OK && displayed == S_OK && result && target.wstring() == result;
+        Check(exact && Missing(target), "save returns the exact Unicode XLSX path before the caller writes");
+        const bool written = exact && CreateFixture(result);
+        Check(written && std::filesystem::file_size(target) == 9, "caller can create the file at the returned path");
+        CoTaskMemFree(result);
+        const bool cleaned = !written || DeleteFileW(target.c_str());
+        Check(cleaned && DeleteFileW(first.c_str()) && DeleteFileW(second.c_str()) && RemoveDirectoryW(root.c_str()),
+            "owned export fixtures cleaned");
+        CoUninitialize(); return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--save-no-test-create") {
         const auto parent = root / L"absent", deep = parent / L"missing.pdf";
         for (const auto& path : {first, root / L"missing.pdf", deep}) {
