@@ -88,7 +88,8 @@ inline void Presented(HWND owner) {
     for (const auto& [w, p] : popups) if (p.owner == owner && IsWindowVisible(w)) InvalidateRect(w, nullptr, FALSE);
 }
 inline bool Draw(Compositor& compositor, const D2D1_RECT_F& area, float scale, bool dark, bool& light,
-                 HWND anchor = nullptr, HWND actual_surface = nullptr, float radius = -1) {
+                 HWND anchor = nullptr, HWND actual_surface = nullptr, float radius = -1,
+                 bool prepare_hidden = false) {
     const HWND popup = actual_surface ? actual_surface : compositor.Hwnd();
     const HWND owner = Owner(popup, anchor);
     const auto it = owner ? hosts.find(owner) : hosts.end();
@@ -98,7 +99,7 @@ inline bool Draw(Compositor& compositor, const D2D1_RECT_F& area, float scale, b
         popups.erase(session);
         session = popups.end();
     }
-    if (!owner || mode != Policy::Optical || !IsWindowVisible(popup)) return false;
+    if (!owner || mode != Policy::Optical || (!prepare_hidden && !IsWindowVisible(popup))) return false;
     if (!it->second.realtime || !it->second.realtime(it->second.context)) {
         RECT client{}, box = FloorCeilRect(area);
         GetClientRect(owner, &client);

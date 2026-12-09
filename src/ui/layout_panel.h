@@ -227,6 +227,8 @@ private:
     void RecreateFormats();
     void Layout();
     void Render();
+    void PrepareShow();
+    void TryShowPrepared();
     void DrawMiniPreview(ID2D1DeviceContext* dc, const D2D1_RECT_F& box, int mode, const Theme& theme);
     Hit HitTest(float x, float y) const;
     void OnClick(const Hit& hit);
@@ -343,6 +345,9 @@ private:
     std::array<float, 3> hover_t_{};
     ULONGLONG hover_step_tick_ = 0;
     bool closing_ = false;
+    ULONGLONG glass_open_deadline_ = 0;
+    bool glass_open_ready_ = false;
+    bool glass_open_fallback_ = false;
     bool frame_optical_ = false;
     bool frame_ink_dark_ = false;
     bool rendering_ = false;

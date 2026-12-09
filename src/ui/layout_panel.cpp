@@ -28,6 +28,8 @@ constexpr float kToggleGapDip = 6.0f;
 constexpr float kRowDip = 36.0f;           // .orow: 10 margin + 26 segment
 constexpr int kShadowMarginPx = 20;          // = FluentMenu::kShadowMargin
 constexpr UINT_PTR kHoverTimer = 1;
+constexpr UINT_PTR kGlassOpenTimer = 2;
+constexpr ULONGLONG kGlassOpenBudgetMs = 110;
 constexpr float kHoverMs = 140.0f;
 // CLSID_D2D1Shadow (d2d1.lib does not export the effect CLSIDs), as in color_picker.cpp.
 constexpr GUID kLpShadowEffectClsid = {0xC67EA361, 0x1863, 0x4e69, {0x89, 0xDB, 0x69, 0x5D, 0x3E, 0x9D, 0x5B, 0x53}};
@@ -140,7 +142,7 @@ LayoutPanel::~LayoutPanel() {
 }
 
 bool LayoutPanel::IsOpen() const noexcept {
-    return hwnd_ && IsWindowVisible(hwnd_);
+    return hwnd_ && (glass_open_deadline_ || IsWindowVisible(hwnd_));
 }
 
 Theme LayoutPanel::CurrentTheme() const {
@@ -288,9 +290,7 @@ void LayoutPanel::ShowSheet(HWND owner, const RECT& bounds, bool dark, D2D1_COLO
         SetWindowLongPtrW(hwnd_, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(owner));
     MoveSheet(bounds);
     ApplyTheme();
-    // The window keeps the focus: the sheet edits it while it stays usable.
-    ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
-    InvalidateRect(hwnd_, nullptr, FALSE);
+    PrepareShow();
 }
 
 void LayoutPanel::MoveSheet(const RECT& bounds) {
@@ -366,9 +366,66 @@ void LayoutPanel::ShowFlyout(HWND owner, POINT anchor, bool dark, D2D1_COLOR_F a
     PositionPanel();
     ApplyTheme();
     Layout();
-    ShowWindow(hwnd_, SW_SHOW);
-    SetForegroundWindow(hwnd_);
-    SetFocus(hwnd_);
+    PrepareShow();
+}
+
+void LayoutPanel::PrepareShow() {
+    KillTimer(hwnd_, kGlassOpenTimer);
+    glass_open_fallback_ = false;
+    glass_open_ready_ = false;
+    const HWND z_after = owner_ && (GetWindowLongPtrW(owner_, GWL_EXSTYLE) & WS_EX_TOPMOST)
+        ? HWND_TOPMOST : HWND_TOP;
+    SetWindowPos(hwnd_, z_after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    const BOOL optical = !HighContrastOn() && compositor_.UsesTransparentComposition() &&
+        dialog_glass::Mode(hwnd_, owner_) == dialog_glass::Policy::Optical;
+    DwmSetWindowAttribute(hwnd_, DWMWA_TRANSITIONS_FORCEDISABLED, &optical, sizeof(optical));
+    const bool live = optical && dialog_glass::Realtime(hwnd_, owner_);
+    if (optical && !live) {
+        RECT owner_rect{}, panel{};
+        GetClientRect(owner_, &owner_rect);
+        GetClientRect(hwnd_, &panel);
+        MapWindowPoints(hwnd_, owner_, reinterpret_cast<POINT*>(&panel), 2);
+        // Static glass cannot sample beyond its owner; avoid waiting for an
+        // impossible frame when the panel straddles the window boundary.
+        const LONG margin = margin_;
+        if (panel.left + margin < 0 || panel.top + margin < 0 ||
+            panel.right - margin > owner_rect.right || panel.bottom - margin > owner_rect.bottom) {
+            glass_open_fallback_ = true;
+        }
+    }
+    glass_open_deadline_ = optical && !glass_open_fallback_ ? GetTickCount64() + kGlassOpenBudgetMs : 0;
+    if (live) {
+        // WUC binds to a visible HWND. Clear any swap-chain image from an
+        // earlier opening, expose only the transparent surface without focus,
+        // and don't paint fallback chrome while the sample arrives.
+        compositor_.Dc()->BeginDraw();
+        compositor_.Dc()->Clear(D2D1::ColorF(0, 0, 0, 0));
+        if (SUCCEEDED(compositor_.Dc()->EndDraw())) compositor_.Present();
+        SetWindowPos(hwnd_, z_after, 0, 0, 0, 0,
+                     SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if (SetTimer(hwnd_, kGlassOpenTimer, 15, nullptr)) return;
+    }
+    TryShowPrepared();
+}
+
+void LayoutPanel::TryShowPrepared() {
+    if (!hwnd_ || closing_) return;
+    Render();
+    if (glass_open_deadline_ && !glass_open_ready_) {
+        if (GetTickCount64() < glass_open_deadline_ && SetTimer(hwnd_, kGlassOpenTimer, 15, nullptr)) return;
+        Hide();  // The compositor could not produce even a fallback frame.
+        return;
+    }
+    KillTimer(hwnd_, kGlassOpenTimer);
+    // A queued first frame must not reclaim focus after the owner has lost it.
+    const bool activate = !sheet_ && (!glass_open_deadline_ ||
+        GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == GetAncestor(owner_, GA_ROOTOWNER));
+    glass_open_deadline_ = 0;
+    const HWND z_after = owner_ && (GetWindowLongPtrW(owner_, GWL_EXSTYLE) & WS_EX_TOPMOST)
+        ? HWND_TOPMOST : HWND_TOP;
+    SetWindowPos(hwnd_, z_after, 0, 0, 0, 0,
+                 SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | (activate ? 0 : SWP_NOACTIVATE));
+    if (activate) { SetForegroundWindow(hwnd_); SetFocus(hwnd_); }
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -389,6 +446,9 @@ void LayoutPanel::Hide() {
     if (drag_size_ != kNoDrag) EndSizeDrag();
     const bool was_visible = IsOpen();
     if (hwnd_) {
+        KillTimer(hwnd_, kGlassOpenTimer);
+        if (glass_open_deadline_) dialog_glass::Reset(hwnd_);
+        glass_open_deadline_ = 0;
         KillTimer(hwnd_, kHoverTimer);
         ShowWindow(hwnd_, SW_HIDE);
     }
@@ -908,7 +968,31 @@ void LayoutPanel::Render() {
     dc->Clear(margin_ > 0 ? D2D1::ColorF(0, 0, 0, 0) : theme.surface_flyout);
     if (!brush_.get()) dc->CreateSolidColorBrush(theme.text, &brush_);
     bool light = dark_;
-    const bool optical = !hc && dialog_glass::Draw(compositor_, card_rc, s, dark_, light, owner_, nullptr, card_radius);
+    bool optical = !hc && !glass_open_fallback_ &&
+        dialog_glass::Draw(compositor_, card_rc, s, dark_, light, owner_, nullptr, card_radius,
+                           glass_open_deadline_ != 0);
+    if (glass_open_deadline_) {
+        dialog_glass::SampledGrid sampled{};
+        const bool material_ready = optical && (dialog_glass::HasCompleteFrame(hwnd_) ||
+            (dialog_glass::CopySampledGrid(hwnd_, sampled) && sampled.valid));
+        if (!material_ready && GetTickCount64() < glass_open_deadline_) {
+            // Do not present a light fallback and then swap it for sampled
+            // glass. The owner renders normally while this window is hidden.
+            const HRESULT warm_hr = dc->EndDraw();
+            if (FAILED(warm_hr)) compositor_.NotifyDeviceLost(warm_hr);
+            return;
+        }
+        if (!material_ready && !optical) {
+            // Bounded fallback: no late material flip on this opening.
+            dc->EndDraw();
+            dialog_glass::Reset(hwnd_);
+            glass_open_fallback_ = true;
+            optical = false;
+            dc->BeginDraw();
+            dc->Clear(margin_ > 0 ? D2D1::ColorF(0, 0, 0, 0) : theme.surface_flyout);
+        }
+        glass_open_ready_ = true;
+    }
     const bool ink_dark = optical ? light : dark_;
     frame_optical_ = optical;
     frame_ink_dark_ = ink_dark;
@@ -1369,6 +1453,8 @@ LRESULT LayoutPanel::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
             }
         }
         return 0;
+    case WM_ERASEBKGND:
+        return 1;
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         BeginPaint(hwnd_, &ps);
@@ -1412,12 +1498,18 @@ LRESULT LayoutPanel::HandleMessage(UINT message, WPARAM wparam, LPARAM lparam) {
         }
         return 0;
     case WM_TIMER:
+        if (wparam == kGlassOpenTimer) {
+            if (glass_open_deadline_) TryShowPrepared();
+            else KillTimer(hwnd_, kGlassOpenTimer);
+            return 0;
+        }
         if (wparam == kHoverTimer) {
             StepHover(false);
             return 0;
         }
         break;
     case WM_NCHITTEST: {
+        if (glass_open_deadline_ && !glass_open_ready_) return HTTRANSPARENT;
         // The shadow border is click-through (to the owner below, which then
         // takes the activation and closes the panel).
         if (margin_ <= 0) break;
