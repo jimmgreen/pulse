@@ -490,9 +490,11 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
         ~SidebarBandRestore() {
             if (active) self->ApplyZoneSurface(*base, true, veil);
         }
-    } sidebar_band_restore{this, &in_theme, saved_glass_veil, per_band_glass};
+    } sidebar_band_restore{this, &in_theme, saved_glass_veil, glass_mode};
 
-    painter_.BeginFrame(theme, IsHighContrast());
+    // Painter borrows its theme. Keep it on the caller-owned palette for a
+    // solid sidebar; any temporary glass palette is restored before return.
+    painter_.BeginFrame(glass_mode ? theme : in_theme, IsHighContrast());
     // The scrolled rows end above the tray's gap: a row half past the edge is
     // cut there (as at the top), the tray itself drawn outside this clip.
     float content_bottom = 0.0f;

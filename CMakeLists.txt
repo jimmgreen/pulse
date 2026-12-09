@@ -956,6 +956,22 @@ pulse_add_version_resource(pulse_ai "Pulse AI and MCP host" "Pulse.AI" "Pulse.AI
 
 # ---- Stage 1B-1 ops self test (console; drives pulse_shell.exe over the pipe) ----
 add_executable(pulse_operation_presentation_test src/bench/operation_presentation_test.cpp)
+add_executable(pulse_group_wheel_placement_test src/bench/group_wheel_placement_test.cpp)
+add_executable(pulse_group_wheel_footer_test
+    src/bench/group_wheel_footer_test.cpp
+    src/ui/group_wheel.cpp
+    src/ui/snack_style.cpp
+    src/ui/window_material.cpp
+    src/ui/fluent_components.cpp
+    src/ui/tab_shape.cpp
+    src/ui/typography.cpp
+    src/ui/ui_compositor.cpp)
+target_compile_options(pulse_group_wheel_footer_test PRIVATE /W4 /permissive- /utf-8)
+target_link_libraries(pulse_group_wheel_footer_test PRIVATE
+    d3d11 d2d1 dwrite dxgi dcomp dwmapi shcore ole32 windowscodecs comctl32
+    uxtheme shell32 shlwapi uuid pulse_localization)
+pulse_enable_lumatext(pulse_group_wheel_footer_test)
+
 add_executable(pulse_column_strip_test src/bench/column_strip_test.cpp src/ui/column_strip_layout.cpp)
 add_executable(pulse_playback_controls_test src/bench/playback_controls_test.cpp src/ui/video_preview.cpp
     src/ui/ffmpeg_playback.cpp src/common/ffmpeg_tool.cpp)
