@@ -6,6 +6,7 @@
 #include "ui_compositor.h"
 #include "thumbnail_cache.h"
 #include "native_preview_view.h"
+#include "native_viewport_view.h"
 #include "archive_preview.h"
 #include "markdown_view.h"
 #include "table_view.h"
@@ -131,7 +132,7 @@ private:
     friend struct AnimationAuxProbe;
     friend struct PreviewDeadlineProbe;
     // Pages: multi-page PDF / AI read as a continuous scroll (quick_preview_pages.cpp).
-    enum class NativeKind { None, Bitmap, Text, Hex, Archive, Pages, Markdown, Table, Tree, Model };
+    enum class NativeKind { None, Bitmap, Text, Hex, Archive, Pages, Markdown, Table, Tree, Model, Viewport };
     enum class ChromeButton { None, Prev, Next, More, Open, Size, Pin, Rotate, Info };
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
@@ -485,6 +486,7 @@ private:
     // a smaller budget would evict an on-screen page and re-request it forever.
     // Room for a few full-window pictures (a 4K window's frame is ~32 MB).
     NativePreviewView native_preview_;
+    NativeViewportView native_viewport_;
     ThumbnailCache thumbnails_{160ull * 1024ull * 1024ull, 192};
     // Tiles of the archive / folder thumbnail view (ArchivePreview), kept
     // apart so they never evict the previewed file itself.
