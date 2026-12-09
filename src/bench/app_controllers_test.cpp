@@ -1368,9 +1368,9 @@ bool TestOpenWithFlyoutReplacesStatic() {
     bool ok = true;
     ContextMenuController controller;
     ContextMenuPrefs prefs;
-    prefs.menu_layout = pulse::app::MenuLayout::Full;  // these checks read the unfolded rows
     prefs.persist = false;
     prefs.ResetToDefaults();
+    prefs.menu_layout = pulse::app::MenuLayout::Full;  // these checks read the unfolded rows
     ContextMenuController::ShellOperations operations;
     operations.query = [](auto, HWND, bool, bool, auto) { return 17u; };
     controller.SetShellOperations(std::move(operations));
