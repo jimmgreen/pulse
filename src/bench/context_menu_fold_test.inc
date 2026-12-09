@@ -157,6 +157,59 @@ int ContextMenuFoldTests() {
     Check(RowIndex(vendor_reopen, L"WinRAR") >= 0, "fold: pinned submenu also stays in the first layer on reopen");
     controller.CloseMenu();
 
+    // A compression command's token, translated title, and output hint can
+    // all change when rebuilding a menu for another selection.
+    app::ContextMenuPrefs compression_prefs;
+    compression_prefs.persist = false;
+    compression_prefs.SetRowPlacement(L"p:alpha", app::MenuPlacement::Top);
+    auto quick = FoldBase(99001, L"Quick compress to 7z");
+    quick.placement_key = L"native:pulse.7zip:quick-compress";
+    quick.detail = L"Save as first.7z";
+    controller.OpenMenu({base_rows.front(), quick});
+    const auto quick_open = controller.BuildOpenDisplay(compression_prefs, controller.base_items(), changed);
+    const auto* quick_child = FoldChild(FoldMoreRow(quick_open), quick.text.c_str());
+    Check(quick_child && controller.TogglePin(compression_prefs, quick_child->trailing_command, text, top) && top,
+          "fold: quick compress pins by plugin command identity");
+    controller.CloseMenu();
+    app::ContextMenuPrefs reloaded_compression;
+    reloaded_compression.persist = false;
+    reloaded_compression.FromJson(compression_prefs.ToJson());
+    quick.command = 99002;
+    quick.text = L"Quick compress to zip";
+    quick.detail = L"Save as second.zip";
+    controller.OpenMenu({base_rows.front(), quick});
+    const auto quick_again = controller.BuildOpenDisplay(reloaded_compression, controller.base_items(), changed);
+    const int quick_row = RowIndex(quick_again, quick.text.c_str());
+    Check(quick_row >= 0 && quick_again[quick_row].command == 99002,
+          "fold: next file opens with its own live compression token pinned on the first level");
+    controller.CloseMenu();
+    controller.OpenMenu({base_rows.front()});
+    const auto unsupported = controller.BuildOpenDisplay(reloaded_compression, controller.base_items(), changed);
+    Check(RowIndex(unsupported, quick.text.c_str()) < 0,
+          "fold: unsupported selection does not acquire a stale compression command");
+    controller.CloseMenu();
+    app::ContextMenuPrefs legacy_compression;
+    legacy_compression.persist = false;
+    legacy_compression.SetRowPlacement(L"x:quick compress to zip", app::MenuPlacement::Top);
+    controller.OpenMenu({base_rows.front(), quick});
+    const auto migration = controller.BuildOpenDisplay(legacy_compression, controller.base_items(), changed);
+    const int inherited = RowIndex(migration, quick.text.c_str());
+    Check(inherited >= 0 && legacy_compression.RowPlacement(quick.placement_key) == app::MenuPlacement::Top &&
+          legacy_compression.RowPlacement(L"x:quick compress to zip") == app::MenuPlacement::Default,
+          "fold: matching older pin is migrated without requiring another click");
+    Check(inherited >= 0 && controller.TogglePin(legacy_compression, migration[inherited].context_command, text, top) &&
+          !top && legacy_compression.RowPlacement(quick.placement_key) == app::MenuPlacement::More &&
+          legacy_compression.RowPlacement(L"x:quick compress to zip") == app::MenuPlacement::Default,
+          "fold: a matching old title is preserved until explicitly unpinned");
+    controller.CloseMenu();
+    // Updating a placeholder must retain the row slot and update the action.
+    auto fresh_quick = quick;
+    fresh_quick.text = L"Compress this file";
+    fresh_quick.command = 99120;
+    const auto live_quick = app::ReconcileCtxDisplay({quick}, {fresh_quick}, nullptr);
+    Check(live_quick.size() == 1 && live_quick[0].command == 99120 && live_quick[0].enabled,
+          "fold: title changes in a live menu never retain the stale command token");
+
     // 常用: a row used three times or more in 「更多」 shows a lit tinted pin,
     // and the latest used rows lead 「更多」 under 「最近用过」.
     auto& usage = app::MenuUsage::Instance();

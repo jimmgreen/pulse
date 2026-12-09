@@ -323,7 +323,7 @@ namespace {
 // The row of a visible flyout: same label, state and children (with IDs).
 bool SameFlyoutRow(const FluentMenuItem& a, const FluentMenuItem& b) {
     if (a.group_tint != b.group_tint || a.group_start != b.group_start || a.group_end != b.group_end ||
-        a.primary != b.primary || a.trailing_vector_icon != b.trailing_vector_icon || a.vector_icon != b.vector_icon || a.custom_icon != b.custom_icon || a.text != b.text || a.detail != b.detail || a.enabled != b.enabled || a.children.size() != b.children.size())
+        a.primary != b.primary || a.trailing_vector_icon != b.trailing_vector_icon || a.vector_icon != b.vector_icon || a.custom_icon != b.custom_icon || a.text != b.text || a.placement_key != b.placement_key || a.detail != b.detail || a.enabled != b.enabled || a.children.size() != b.children.size())
         return false;
     for (size_t i = 0; i < a.children.size(); ++i) {
         const auto& x = a.children[i];
@@ -335,7 +335,7 @@ bool SameFlyoutRow(const FluentMenuItem& a, const FluentMenuItem& b) {
 
 bool DisplayEqualItem(const FluentMenuItem& a, const FluentMenuItem& b) {
     if (a.group_tint != b.group_tint || a.group_start != b.group_start || a.group_end != b.group_end ||
-        a.primary != b.primary || a.trailing_vector_icon != b.trailing_vector_icon || a.vector_icon != b.vector_icon || a.custom_icon != b.custom_icon || a.text != b.text || a.enabled != b.enabled ||
+        a.primary != b.primary || a.trailing_vector_icon != b.trailing_vector_icon || a.vector_icon != b.vector_icon || a.custom_icon != b.custom_icon || a.text != b.text || a.placement_key != b.placement_key || a.enabled != b.enabled ||
         a.toggle != b.toggle || a.secondary != b.secondary || a.checked != b.checked ||
         a.shortcut_inline != b.shortcut_inline || a.shortcut != b.shortcut ||
         a.heading != b.heading || a.match_start != b.match_start ||
@@ -3766,6 +3766,7 @@ bool FluentMenu::TryReflow(std::vector<FluentMenuItem>& items) {
     if (n == 0 || m == 0 || n * m > 40000) return false;
     // Rows match by label (longest common run); the rest were inserted or removed.
     const auto same = [](const FluentMenuItem& a, const FluentMenuItem& b) {
+        if (!a.placement_key.empty() || !b.placement_key.empty()) return a.placement_key == b.placement_key;
         return a.heading == b.heading && a.quick_swatches.empty() == b.quick_swatches.empty() && a.text == b.text;
     };
     std::vector<uint16_t> lcs((n + 1) * (m + 1), 0);

@@ -94,6 +94,8 @@ struct FluentMenuItem {
     std::wstring detail_reserve;
     bool current = false;         // the selected entry: selection fill and a 3 DIP accent bar (tab list .on)
     std::wstring tooltip;
+    // Persistent context-menu placement identity, never a title or a live command token.
+    std::wstring placement_key;
     // Keyboard access key like a native menu's "&X" (case-insensitive). 0 falls
     // back to a trailing "(X)" in text, which Explorer's CJK labels keep.
     wchar_t mnemonic = 0;

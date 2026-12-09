@@ -195,7 +195,8 @@ std::vector<CommandInfo> AllCommandEntries(AppState& owner, bool* waiting_for_se
         if (!manifest || !manifest->native || !PackageEnabled(pkg)) continue;
         if (!only_package.empty() && manifest->id != only_package) continue;
         const bool loaded = PackageSessionLoaded(owner.hwnd, pkg);
-        if (!loaded) {
+        // These titles and eligibility depend on the current compression settings.
+        if (!loaded && !(manifest->id == "pulse.7zip" && manifest->command_contributions_declared)) {
             if (const auto cached = command_projection::Lookup(
                     manifest->id, ProjectionRevision(*manifest), language_tag)) {
                 if (!selection_captured) {
@@ -278,6 +279,7 @@ std::vector<CommandInfo> AllCommandEntries(AppState& owner, bool* waiting_for_se
 ui::FluentMenuItem Row(const CommandInfo& info) {
     ui::FluentMenuItem row;
     row.command = info.token; row.text = Wide(info.title); row.tooltip = Wide(info.identity);
+    if (info.identity.starts_with("native:")) row.placement_key = Wide(info.identity);
     row.enabled = info.enabled;
     if (ui::IsCustomExtensionIcon(info.icon)) {
         row.custom_icon = info.icon;
@@ -557,6 +559,7 @@ std::vector<ui::FluentMenuItem> ContextMenuCommandRows(AppState& owner, bool* wa
             }
             ui::FluentMenuItem parent;
             parent.text = same_nonempty_group ? Wide(head.group) : PackageDisplayName(head.package);
+            parent.placement_key = L"native-group:" + Wide(head.package);
             AssignGroupIcon(parent, group_icon, head.package);
             parent.group_tint = parent.group_start = parent.group_end = true;
             if (const int command = SettingsCommand(owner, head.package)) {
@@ -592,6 +595,7 @@ std::vector<ui::FluentMenuItem> ContextMenuCommandRows(AppState& owner, bool* wa
         if (submenu) {
             ui::FluentMenuItem parent;
             parent.text = Wide(head.group);
+            parent.placement_key = L"native-group:" + Wide(head.package) + L":" + Wide(head.group);
             AssignGroupIcon(parent, group_icon, head.package);
             parent.group_tint = parent.group_start = parent.group_end = true;
             if (const int command = SettingsCommand(owner, head.package)) {

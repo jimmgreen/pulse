@@ -246,7 +246,8 @@ public:
     // The window of this thread whose frame copy shows right under `dialog`
     // (screen rect `area`); null when another program's window is in between
     // or nothing of ours is there.
-    static Compositor* FrameSourceUnder(HWND dialog, const RECT& area);
+    // A cascade can ignore only its own root and sibling/ancestor popup windows.
+    static Compositor* FrameSourceUnder(HWND dialog, const RECT& area, HWND menu_root = nullptr);
 
     // Theme reveal: the next Present() also keeps that frame in HeldFrame()
     // until ReleaseHeldFrame() (or a resize / device loss drops it).

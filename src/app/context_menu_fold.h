@@ -52,6 +52,7 @@ inline bool CtxPinFromMore(int command) {
 struct FoldSession {
     std::vector<std::wstring> pin_keys;     // slot -> row key
     std::vector<std::wstring> pin_texts;    // slot -> row label
+    std::vector<std::wstring> pin_legacy_keys; // older title-based pins
     std::vector<std::wstring> pin_nodes;    // slot -> Explorer node key (may be empty)
     std::vector<FoldGroup> pin_groups;      // slot -> group
     std::vector<char> pin_open_with;        // slot -> Explorer's 打开方式
@@ -59,7 +60,7 @@ struct FoldSession {
     std::unordered_set<std::wstring> hidden_now;          // hidden while this menu is open
     std::unordered_set<std::wstring> here;                // pinned from 「更多」 while open: on the first level too
     int Slot(const std::wstring& key, const std::wstring& text, const std::wstring& node,
-             FoldGroup group, bool open_with);
+             FoldGroup group, bool open_with, const std::wstring& legacy_key);
 };
 
 struct FoldContext {
@@ -74,7 +75,7 @@ struct FoldContext {
 // The first-level/「更多」 decision for a row with no explicit choice.
 bool FoldDefaultTop(const std::wstring& key, FoldGroup group, bool open_with, MenuLayout layout);
 MenuPlacement FoldEffectivePlacement(const ContextMenuPrefs& prefs, const std::wstring& key,
-                                     FoldGroup group, bool open_with);
+                                     FoldGroup group, bool open_with, const std::wstring& legacy_key = {});
 
 // `display`: base rows, then the Explorer rows from `shell_begin` on (no
 // manage row yet). Returns the folded first level with the manage row in

@@ -344,6 +344,48 @@ int Press(FluentMenu& menu, POINT at, std::initializer_list<std::pair<UINT, WPAR
     return command;
 }
 
+void GlassCascadeSource(HWND owner, pulse::ui::Compositor& compositor) {
+    RECT bounds{};
+    GetWindowRect(owner, &bounds);
+    ShowWindow(owner, SW_SHOWNOACTIVATE);
+    compositor.TrackFlyoutFrames(true);
+    auto* dc = compositor.Dc();
+    dc->BeginDraw();
+    dc->Clear(D2D1::ColorF(0x549aa2));
+    const bool frame = SUCCEEDED(dc->EndDraw());
+    if (frame) compositor.Present();
+    const int x = bounds.left + 80, y = bounds.top + 70;
+    const auto popup = [&](HWND parent, int left) {
+        const HWND result = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            L"STATIC", L"", WS_POPUP, left, y, 160, 120, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (result) SetWindowPos(result, HWND_TOP, left, y, 160, 120, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        return result;
+    };
+    const HWND root = popup(owner, x);
+    const HWND sub = root ? popup(root, x + 142) : nullptr;
+    const HWND nested = sub ? popup(root, x + 280) : nullptr;
+    const RECT sub_card{x + 150, y + 10, x + 290, y + 110};
+    const RECT nested_card{x + 288, y + 10, x + 430, y + 110};
+    const auto sample = &pulse::ui::Compositor::FrameSourceUnder;
+    Check(frame && compositor.FrameCopy() && root && sub && nested &&
+          sample(sub, sub_card, nullptr) == nullptr && sample(sub, sub_card, root) == &compositor &&
+          sample(nested, nested_card, root) == &compositor,
+          "frame material samples behind only the related cascade, at first and second child depth");
+    // An overlapping non-menu window must still make frame sampling fail.
+    const HWND obstruction = popup(nullptr, x + 151);
+    const bool obstruction_between = obstruction && sub &&
+        SetWindowPos(obstruction, sub, x + 151, y, 160, 120,
+                     SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW) &&
+        GetWindow(sub, GW_HWNDNEXT) == obstruction;
+    Check(obstruction_between && sample(sub, sub_card, root) == nullptr,
+          "frame material does not sample behind unrelated windows");
+    if (obstruction) DestroyWindow(obstruction);
+    if (nested) DestroyWindow(nested);
+    if (sub) DestroyWindow(sub);
+    if (root) DestroyWindow(root);
+    compositor.TrackFlyoutFrames(false);
+}
+
 void GuiChecks(bool nested_only = false, float scale = 1.0f, bool dark = false) {
     WNDCLASSW wc{};
     wc.lpfnWndProc = OwnerProc;
@@ -358,6 +400,7 @@ void GuiChecks(bool nested_only = false, float scale = 1.0f, bool dark = false) 
         Check(g_owner && compositor.Init(g_owner), "create menu test compositor");
         if (!compositor.DwriteFactory()) return;
         compositor.RecreateTextFormats(scale);
+        if (!nested_only) GlassCascadeSource(g_owner, compositor);
         for (const float dpi_scale : {1.0f, 1.25f, 1.5f}) {
             auto brief = Row(1, L"Open");
             auto verbose = Row(2, L"Undo rename: a very long document and folder name.docx");

@@ -97,6 +97,7 @@ struct Row {
     enum Kind { Fixed, Tail, Foldable } kind = Foldable;
     std::wstring key;
     std::wstring node;
+    std::wstring legacy_key;
     FoldGroup group = FoldGroup::Pulse;
     bool open_with = false;
 };
@@ -112,12 +113,13 @@ ui::FluentMenuItem Heading(const std::wstring& text) {
 } // namespace
 
 int FoldSession::Slot(const std::wstring& key, const std::wstring& text, const std::wstring& node,
-                      FoldGroup group, bool open_with) {
+                      FoldGroup group, bool open_with, const std::wstring& legacy_key) {
     const auto it = std::find(pin_keys.begin(), pin_keys.end(), key);
     if (it != pin_keys.end()) return static_cast<int>(it - pin_keys.begin());
     if (pin_keys.size() >= static_cast<size_t>(kCtxPinFromMore)) return -1;
     pin_keys.push_back(key);
     pin_texts.push_back(text);
+    pin_legacy_keys.push_back(legacy_key);
     pin_nodes.push_back(node);
     pin_groups.push_back(group);
     pin_open_with.push_back(open_with ? 1 : 0);
@@ -177,9 +179,13 @@ bool FoldDefaultTop(const std::wstring& key, FoldGroup group, bool open_with, Me
 }
 
 MenuPlacement FoldEffectivePlacement(const ContextMenuPrefs& prefs, const std::wstring& key,
-                                     FoldGroup group, bool open_with) {
+                                     FoldGroup group, bool open_with, const std::wstring& legacy_key) {
     const MenuPlacement explicit_place = prefs.RowPlacement(key);
     if (explicit_place != MenuPlacement::Default) return explicit_place;
+    if (!legacy_key.empty()) {
+        const auto previous = prefs.RowPlacement(legacy_key);
+        if (previous != MenuPlacement::Default) return previous;
+    }
     return FoldDefaultTop(key, group, open_with, prefs.menu_layout) ? MenuPlacement::Top : MenuPlacement::More;
 }
 
@@ -228,14 +234,24 @@ std::vector<ui::FluentMenuItem> FoldContextMenu(std::vector<ui::FluentMenuItem> 
             } else if (row.item.text.empty()) {
                 row.kind = Row::Fixed;  // nothing to name it by: leave it where it is
             } else {
-                const bool software = row.item.group_tint || (row.item.icon && row.item.glyph.empty());
+                const bool software = row.item.placement_key.starts_with(L"native:") ||
+                    row.item.placement_key.starts_with(L"native-group:") || row.item.group_tint ||
+                    (row.item.icon && row.item.glyph.empty());
                 row.group = software ? FoldGroup::Software : FoldGroup::Pulse;
                 row.key = (software ? L"x:" : L"p:") + lower;
             }
         }
+        if (row.kind == Row::Foldable && !row.item.placement_key.empty()) {
+            row.legacy_key = std::move(row.key);
+            row.key = row.item.placement_key;
+        }
         if (row.kind != Row::Fixed) CollectCommands(row.item, row.key, session);
         rows.push_back(std::move(row));
     }
+    std::unordered_map<std::wstring, size_t> aliases;
+    for (const auto& row : rows) if (row.kind == Row::Foldable)
+        ++aliases[row.legacy_key.empty() ? row.key : row.legacy_key];
+    for (auto& row : rows) if (!row.legacy_key.empty() && aliases[row.legacy_key] != 1) row.legacy_key.clear();
 
     // Placement as of the open decides the shape; nothing moves while open,
     // except that a row pinned from 「更多」 joins the first level at once
@@ -245,7 +261,7 @@ std::vector<ui::FluentMenuItem> FoldContextMenu(std::vector<ui::FluentMenuItem> 
         Row& row = rows[i];
         if (row.kind == Row::Fixed) { top.push_back(i); continue; }
         if (row.kind == Row::Tail) { tail.push_back(i); continue; }
-        const MenuPlacement placement = FoldEffectivePlacement(layout, row.key, row.group, row.open_with);
+        const MenuPlacement placement = FoldEffectivePlacement(layout, row.key, row.group, row.open_with, row.legacy_key);
         if (placement == MenuPlacement::Hidden && !session.hidden_now.contains(row.key)) continue;
         if (placement != MenuPlacement::More) { top.push_back(i); continue; }
         more.push_back(i);
@@ -256,6 +272,7 @@ std::vector<ui::FluentMenuItem> FoldContextMenu(std::vector<ui::FluentMenuItem> 
     // owns its row's width, so the pin goes to the next row of the key).
     const auto decorate = [&](Row& row, bool in_more, std::unordered_set<std::wstring>& pinned) {
         ui::FluentMenuItem& item = row.item;
+        if (item.heading) return; // keep the extension header's own gear
         item.detail_inline = true;
         // Room for the longest state this row can show while open, so a pin
         // toggle never ellipsizes it next to a shortcut.
@@ -265,13 +282,13 @@ std::vector<ui::FluentMenuItem> FoldContextMenu(std::vector<ui::FluentMenuItem> 
                                           FoldFormat(l10n::Get(l10n::StringId::CtxMenuStateFrequent), L"", 99)})
             if (state.size() > item.detail_reserve.size()) item.detail_reserve = state;
         if (pinned.contains(row.key)) return;
-        const int slot = session.Slot(row.key, item.text, row.node, row.group, row.open_with);
+        const int slot = session.Slot(row.key, item.text, row.node, row.group, row.open_with, row.legacy_key);
         if (slot < 0) return;
         const int command = kCtxPinCommandBase + slot + (in_more ? kCtxPinFromMore : 0);
         item.context_command = command;
         if (!item.quick_swatches.empty()) return;
         pinned.insert(row.key);
-        const MenuPlacement now = FoldEffectivePlacement(live, row.key, row.group, row.open_with);
+        const MenuPlacement now = FoldEffectivePlacement(live, row.key, row.group, row.open_with, row.legacy_key);
         const int uses = context.uses ? context.uses(row.key) : 0;
         item.trailing_command = command;
         item.trailing_glyph = in_more ? kGlyphPin : kGlyphUnpin;
@@ -315,7 +332,7 @@ std::vector<ui::FluentMenuItem> FoldContextMenu(std::vector<ui::FluentMenuItem> 
         // Nothing folds (完整, or every row pinned): the menu as before.
         for (size_t i = 0; i < rows.size(); ++i) {
             if (rows[i].kind == Row::Foldable &&
-                FoldEffectivePlacement(layout, rows[i].key, rows[i].group, rows[i].open_with) == MenuPlacement::Hidden &&
+                FoldEffectivePlacement(layout, rows[i].key, rows[i].group, rows[i].open_with, rows[i].legacy_key) == MenuPlacement::Hidden &&
                 !session.hidden_now.contains(rows[i].key)) {
                 if (rows[i].item.separator_after && !out.empty()) out.back().separator_after = true;
                 continue;
@@ -351,7 +368,7 @@ std::vector<ui::FluentMenuItem> FoldContextMenu(std::vector<ui::FluentMenuItem> 
         const Row& row = rows[i];
         if (!counted.insert(row.key).second) continue;
         const bool pinned_here = session.here.contains(row.key) &&
-            FoldEffectivePlacement(live, row.key, row.group, row.open_with) == MenuPlacement::Top;
+            FoldEffectivePlacement(live, row.key, row.group, row.open_with, row.legacy_key) == MenuPlacement::Top;
         folded += pinned_here ? 0 : 1;
     }
     more_row.shortcut = std::to_wstring(folded) + (context.pending ? L" \x2026" : L"");

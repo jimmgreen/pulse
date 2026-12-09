@@ -109,8 +109,10 @@ inline void ConfigureMaterial(FluentMenu& menu, Compositor& source, bool complet
             POINT origin{};
             if ((!complete && !dialog_glass::HasCompleteFrame(window)) || !ClientToScreen(window, &origin)) return false;
             const RECT area = dialog_glass::FloorCeilRect(card, popup.x, popup.y);
+            const HWND popup_window = menu.MaterialWindow();
+            const HWND menu_root = menu.MaterialLevel() ? GetWindow(popup_window, GW_OWNER) : nullptr;
             if ((dialog_glass::HasOpticalPixels(window) && !dialog_glass::HasCompleteFrame(window)) ||
-                Compositor::FrameSourceUnder(menu.MaterialWindow(), area) != &source ||
+                Compositor::FrameSourceUnder(popup_window, area, menu_root) != &source ||
                 (GetWindow(window, GW_CHILD) && State::ChildOverlaps(window, area))) return false;
             const auto level = menu.MaterialLevel();
             if (cache->levels.size() <= level) cache->levels.resize(level + 1);

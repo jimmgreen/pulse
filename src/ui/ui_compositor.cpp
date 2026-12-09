@@ -1014,12 +1014,15 @@ Compositor::AcrylicPlateBuilder Compositor::GetAcrylicPlateBuilder() noexcept {
     return g_acrylic_plate_builder.load(std::memory_order_relaxed);
 }
 
-Compositor* Compositor::FrameSourceUnder(HWND dialog, const RECT& area) {
+Compositor* Compositor::FrameSourceUnder(HWND dialog, const RECT& area, HWND menu_root) {
     if (!dialog || t_compositors.empty()) return nullptr;
     // Down the z-order from the dialog: the first window that overlaps it
     // decides. Ours lends its frame; anything else means no acrylic.
     int guard = 0;
     for (HWND w = GetWindow(dialog, GW_HWNDNEXT); w && guard < 1024; w = GetWindow(w, GW_HWNDNEXT), ++guard) {
+        // Layered popup bounds include a shadow and may overlap their child.
+        // They are not a foreign window: sample the frame behind this cascade.
+        if (menu_root && (w == menu_root || GetWindow(w, GW_OWNER) == menu_root)) continue;
         if (!IsWindowVisible(w) || IsIconic(w)) continue;
         const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
         if ((ex & WS_EX_LAYERED) && (ex & WS_EX_TRANSPARENT)) continue;  // click-through, e.g. dialog shadows

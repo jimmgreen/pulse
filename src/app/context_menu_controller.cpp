@@ -137,6 +137,7 @@ ui::FluentMenuItem ShellDisplayEntry(const ShellMenuEntry& entry) {
     ui::FluentMenuItem row;
     row.command = entry.command;
     row.text = entry.text;
+    if (entry.node_configurable) row.placement_key = entry.node_key;
     row.mnemonic = entry.mnemonic;
     row.enabled = entry.enabled;
     row.icon = entry.icon;
@@ -186,13 +187,13 @@ std::vector<ui::FluentMenuItem> ReconcileCtxDisplay(
     };
     std::vector<std::wstring> fresh_keys;
     fresh_keys.reserve(fresh.size());
-    for (const auto& row : fresh) fresh_keys.push_back(lower(row.text));
+    for (const auto& row : fresh) fresh_keys.push_back(row.placement_key.empty() ? lower(row.text) : row.placement_key);
     std::vector<char> used(fresh.size(), 0);
     CtxReconcileStats result;
     std::vector<ui::FluentMenuItem> out = shown;
     for (size_t i = 0; i < out.size(); ++i) {
         const bool separator = shown[i].separator_after;
-        const std::wstring key = lower(shown[i].text);
+        const std::wstring key = shown[i].placement_key.empty() ? lower(shown[i].text) : shown[i].placement_key;
         size_t match = fresh.size();
         if (!key.empty()) {
             for (size_t j = 0; j < fresh.size(); ++j) {
@@ -587,6 +588,18 @@ std::vector<ui::FluentMenuItem> ContextMenuController::BuildDisplay(
     fold.uses = [](const std::wstring& key) { return MenuUsage::Instance().Count(key); };
     fold.pending = !AnswersComplete() || deferred_base_items_pending_;
     display = FoldContextMenu(std::move(display), shell_begin, shell, fold, fold_);
+    // A title-based preference is imported only after the fold has found an
+    // exact, unambiguous live row for it. Future files need only the stable ID.
+    for (size_t slot = 0; slot < fold_.pin_keys.size(); ++slot) {
+        const auto& key = fold_.pin_keys[slot];
+        const auto& legacy = fold_.pin_legacy_keys[slot];
+        if (legacy.empty() || prefs.RowPlacement(key) != MenuPlacement::Default) continue;
+        const auto old = prefs.RowPlacement(legacy);
+        if (old == MenuPlacement::Default) continue;
+        prefs.SetRowPlacement(key, old);
+        prefs.SetRowPlacement(legacy, MenuPlacement::Default);
+        prefs_changed = true;
+    }
     for (const auto& row : display) {
         diagnostic.Row(row.enabled ? L"candidate-enabled" : L"candidate-disabled", row.text);
         for (const auto& child : row.children) diagnostic.Row(child.enabled ? L"candidate-child-enabled" : L"candidate-child-disabled", child.text);
@@ -663,7 +676,7 @@ std::vector<ui::FluentMenuItem> ContextMenuController::ShownWithPinnedHere(
         if (slot >= fold_.pin_keys.size()) return nullptr;
         const std::wstring& key = fold_.pin_keys[slot];
         const bool folded = FoldEffectivePlacement(fold_layout_, key, fold_.pin_groups[slot],
-                                                   fold_.pin_open_with[slot] != 0) == MenuPlacement::More;
+                                                   fold_.pin_open_with[slot] != 0, fold_.pin_legacy_keys[slot]) == MenuPlacement::More;
         return folded ? &key : nullptr;
     };
     const auto lower = [](const std::wstring& text) {
@@ -678,19 +691,22 @@ std::vector<ui::FluentMenuItem> ContextMenuController::ShownWithPinnedHere(
         shown.erase(shown.begin() + static_cast<std::ptrdiff_t>(i));
     }
     if (fold_.here.empty()) return shown;
-    const auto find_shown = [&](const std::wstring& text) {
-        const std::wstring want = lower(text);
-        for (size_t i = 0; i < shown.size(); ++i)
-            if (!shown[i].text.empty() && lower(shown[i].text) == want) return i;
+    const auto find_shown = [&](const ui::FluentMenuItem& row) {
+        const std::wstring want = lower(row.text);
+        for (size_t i = 0; i < shown.size(); ++i) {
+            if (!row.placement_key.empty()) {
+                if (shown[i].placement_key == row.placement_key) return i;
+            } else if (shown[i].placement_key.empty() && !shown[i].text.empty() && lower(shown[i].text) == want) return i;
+        }
         return shown.size();
     };
     for (size_t j = 0; j < fresh.size(); ++j) {
         const std::wstring* key = moved_key(fresh[j]);
         if (!key || !fold_.here.contains(*key) || fresh[j].text.empty()) continue;
-        if (find_shown(fresh[j].text) < shown.size()) continue;
+        if (find_shown(fresh[j]) < shown.size()) continue;
         size_t before = shown.size();
         for (size_t k = j; k-- > 0 && before == shown.size();)
-            if (!fresh[k].text.empty()) before = find_shown(fresh[k].text);
+            if (!fresh[k].text.empty()) before = find_shown(fresh[k]);
         if (before == shown.size()) continue;
         shown[before].separator_after = fresh[j - 1].separator_after;
         shown.insert(shown.begin() + static_cast<std::ptrdiff_t>(before + 1), fresh[j]);
@@ -1412,7 +1428,7 @@ bool ContextMenuController::PinState(const ContextMenuPrefs& prefs, int command,
     if (slot >= fold_.pin_keys.size()) return false;
     text = fold_.pin_texts[slot];
     now_top = FoldEffectivePlacement(prefs, fold_.pin_keys[slot], fold_.pin_groups[slot],
-                                     fold_.pin_open_with[slot] != 0) == MenuPlacement::Top;
+                                     fold_.pin_open_with[slot] != 0, fold_.pin_legacy_keys[slot]) == MenuPlacement::Top;
     return true;
 }
 
@@ -1431,9 +1447,13 @@ bool ContextMenuController::TogglePin(ContextMenuPrefs& prefs, int command, std:
         if (now_top) fold_.here.insert(key);
         else fold_.here.erase(key);
     }
-    // A choice equal to the preset's is no choice: the preset keeps owning it.
-    prefs.SetRowPlacement(key, now_top == default_top ? MenuPlacement::Default
-                                                      : now_top ? MenuPlacement::Top : MenuPlacement::More);
+    const auto& legacy_key = fold_.pin_legacy_keys[slot];
+    if (!legacy_key.empty()) prefs.SetRowPlacement(legacy_key, MenuPlacement::Default);
+    // Leave a stable override even if it equals the preset: another title's
+    // old pin should not resurrect an explicitly unpinned command.
+    const bool stable = key.starts_with(L"native:") || key.starts_with(L"native-group:") || key.starts_with(L"n:");
+    prefs.SetRowPlacement(key, !stable && now_top == default_top ? MenuPlacement::Default
+                  : now_top ? MenuPlacement::Top : MenuPlacement::More);
     return true;
 }
 

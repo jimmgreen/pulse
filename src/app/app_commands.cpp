@@ -286,7 +286,9 @@ bool EnsureMenu(AppState& s) {
                 if (!s.renderer.HasFlyoutBackdropPixels() || !ClientToScreen(s.hwnd, &origin)) return false;
                 RECT screen{popup.x + LONG(std::floor(card.left)), popup.y + LONG(std::floor(card.top)),
                             popup.x + LONG(std::ceil(card.right)), popup.y + LONG(std::ceil(card.bottom))};
-                if (ui::Compositor::FrameSourceUnder(s.menu->MaterialWindow(), screen) != &s.compositor) return false;
+                const HWND popup_window = s.menu->MaterialWindow();
+                const HWND menu_root = s.menu->MaterialLevel() ? GetWindow(popup_window, GW_OWNER) : nullptr;
+                if (ui::Compositor::FrameSourceUnder(popup_window, screen, menu_root) != &s.compositor) return false;
                 const auto depth = s.menu->MaterialLevel();
                 if (depth >= levels->size()) levels->resize(depth + 1);
                 auto& material = (*levels)[depth];
