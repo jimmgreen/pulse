@@ -3177,20 +3177,12 @@ void RefreshOpenCtxMenu(AppState& s, bool user_reflow) {
     }
 }
 
-// The folded menu's 📌 and row popover (#ctx-pin-plus): the menu stays open,
-// the row shows its new state, and a toast says when the change applies.
-static void CtxPinToast(AppState& s, const std::wstring& text) {
-    s.notification_toast.Show(s.hwnd, l10n::Get(l10n::StringId::CtxMenuToastTitle), text);
-}
-
+// Pinning and unpinning update the open menu as their confirmation.
 static bool HandleCtxPinCommand(AppState& s, int cmd) {
     std::wstring text;
     bool top = false;
     if (!s.context_menu.TogglePin(s.ctxMenuPrefs, cmd, text, top)) return false;
     s.ctxMenuPrefs.SaveAsync();
-    const l10n::StringId toast = top ? l10n::StringId::CtxMenuToastPinned
-                                  : l10n::StringId::CtxMenuToastBackToMore;
-    CtxPinToast(s, app::FoldFormat(l10n::Get(toast), text));
     RefreshOpenCtxMenu(s, /*user_reflow=*/true);
     return true;
 }
@@ -3225,7 +3217,8 @@ static int CtxRowPopover(AppState& s, int pin_cmd, POINT pt) {
         HandleCtxPinCommand(s, pin_cmd);
     } else if (choice == 2 && s.context_menu.HidePinRow(s.ctxMenuPrefs, pin_cmd, text)) {
         s.ctxMenuPrefs.SaveAsync();
-        CtxPinToast(s, app::FoldFormat(l10n::Get(l10n::StringId::CtxMenuToastHidden), text));
+        s.notification_toast.Show(s.hwnd, l10n::Get(l10n::StringId::CtxMenuToastTitle),
+                                  app::FoldFormat(l10n::Get(l10n::StringId::CtxMenuToastHidden), text));
         RefreshOpenCtxMenu(s, /*user_reflow=*/true);
     } else if (choice == 3) {
         return app::CmdSettingsContextMenu;
