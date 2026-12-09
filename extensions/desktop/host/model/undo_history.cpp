@@ -1014,6 +1014,7 @@ std::string SerializeModelStateJson(const DesktopModelState& state) {
     w.Key("dock_stack_sort"); w.WriteUint64(std::min<uint8_t>(state.settings.dock_stack_sort, 3));
     w.Key("dock_apps_stack"); w.WriteBool(state.settings.dock_apps_stack);
     w.Key("dock_window_preview"); w.WriteBool(state.settings.dock_window_preview);
+    w.Key("dock_style"); w.WriteUint64(std::min<uint8_t>(state.settings.dock_style, 1));
     w.Key("stage_schema"); w.WriteUint64(2);
     w.Key("stage_manager"); w.WriteBool(state.settings.stage_manager);
     w.Key("stage_auto_hide"); w.WriteBool(state.settings.stage_auto_hide);
@@ -1405,6 +1406,11 @@ bool DeserializeModelStateJson(std::string_view utf8, DesktopModelState& out_sta
         }
         if (s->Find("dock_window_preview")) {
             if (!ReadBoolField(*s, "dock_window_preview", parsed.settings.dock_window_preview)) return false;
+        }
+        if (s->Find("dock_style")) {   // arrived with 流转栏; older layouts keep the Dock (0)
+            uint32_t v = 0;
+            if (!ReadUint32Field(*s, "dock_style", v)) return false;
+            parsed.settings.dock_style = static_cast<uint8_t>(std::min<uint32_t>(v, 1u));
         }
         // 台前调度 arrived later: optional. Before stage_schema 2 it was off by default and every save wrote that
         // default down, so an older `false` is not a choice: the new default (on) stands.

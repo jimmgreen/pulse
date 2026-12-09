@@ -191,6 +191,10 @@ struct BeautifySettings {
     uint8_t dock_stack_sort = 0;      // 0=Date created, 1=Name, 2=Date modified, 3=Kind
     bool dock_apps_stack = true;      // 应用程序 stack (Start menu apps in a grid) beside 下载
     bool dock_window_preview = true;  // 窗口预览: live thumbnails of a running app's windows on hover
+    // 程序坞样式: 0 = macOS 程序坞 (centred capsule, fisheye), 1 = 流转栏 (a full-width glass bar along the bottom:
+    // an app's windows open inline as capsules, a liquid indicator follows the pointer). 流转栏 is bottom-only; new
+    // installs start with it, existing layouts keep the Dock (set where a fresh layout is made).
+    uint8_t dock_style = 0;
     // 台前调度 (Stage Manager): the apps in use stay on the desktop, the rest wait as cards on the left.
     bool stage_manager = true;             // 台前调度 (on unless turned off; see stage_schema in undo_history.cpp)
     bool stage_auto_hide = false;          // 最近使用的应用: only at the edge, never just sitting there

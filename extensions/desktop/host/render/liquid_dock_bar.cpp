@@ -1818,6 +1818,16 @@ bool LiquidDockBarState::HasActiveBounce(double now_ms) const noexcept {
     return false;
 }
 
+bool LiquidDockBarState::HasActiveFlowMotion(double now_ms) const noexcept {
+    if (!flow_style) return false;
+    if (flow_ripple.index >= 0 && now_ms - flow_ripple.start_ms >= 0.0 && now_ms - flow_ripple.start_ms < kFlowRippleMs)
+        return true;
+    // Still gliding, stretching or fading: keep ticking until the spring settles (no idle frames after).
+    return std::fabs(flow_blob.vx) > 2.0f || std::fabs(flow_blob.vw) > 2.0f ||
+           (flow_blob.alpha > 0.004f && flow_blob.alpha < 0.996f) ||
+           (flow_blob.hot > 0.004f && flow_blob.hot < 0.996f);
+}
+
 bool LiquidDockBarState::HasActivePoof(double now_ms) const noexcept {
     return poof.start_ms > 0.0 && (now_ms - poof.start_ms) >= 0.0 && (now_ms - poof.start_ms) < kPoofDurationMs;
 }
@@ -2490,6 +2500,74 @@ void LiquidDockBarState::BuildDemoSystemSnapshot(bool has_battery, bool wired_et
     sys_snap = std::move(s);
 }
 
+void LiquidDockBarState::UpdateFlowBlob(float cursor_x, float presence, float base, float bar_thick,
+                                        double now_ms) noexcept {
+    (void)bar_thick;
+    // Target: the item under the pointer while hovering, else the app in front; nothing => fade out.
+    int target = -1;
+    const bool hovering = presence > 0.3f && cursor_x > pill_rect.left && cursor_x < pill_rect.right;
+    if (hovering) {
+        float best = base * 0.5f + 8.0f;
+        for (size_t i = 0; i < items.size(); ++i) {
+            const auto& it = items[i];
+            if (it.kind == DockBarItemKind::Divider || it.is_ghost || it.slot_factor < 0.5f) continue;
+            const float d = std::fabs(cursor_x - it.draw_cx);
+            if (d < best) { best = d; target = static_cast<int>(i); }
+        }
+    }
+    const bool hot = target >= 0;
+    if (target < 0) {
+        for (size_t i = 0; i < items.size(); ++i) {
+            const auto& it = items[i];
+            if (it.active && it.running && !it.is_ghost && it.kind != DockBarItemKind::Divider) {
+                target = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    const double step_ms = (flow_blob.ms > 0.0 && now_ms > flow_blob.ms) ? std::min(now_ms - flow_blob.ms, 48.0) : 0.0;
+    if (now_ms > 0.0) flow_blob.ms = now_ms;
+    const float a_target = target >= 0 ? 1.0f : 0.0f;
+    const float h_target = hot ? 1.0f : 0.0f;
+    if (target >= 0) {
+        const auto& it = items[static_cast<size_t>(target)];
+        const float tx = it.draw_cx;
+        const float tw = base * it.slot_factor + 12.0f;
+        if (!flow_blob.placed || flow_blob.alpha < 0.02f || step_ms <= 0.0) {
+            // First showing (or no clock): appear in place, no flight across the bar.
+            flow_blob.x = tx; flow_blob.w = tw; flow_blob.vx = 0.0f; flow_blob.vw = 0.0f;
+            flow_blob.placed = true;
+        } else {
+            // flow-bar.html `snappy` spring (k 520, c 34), 4 ms sub-steps so long frames stay stable.
+            double left = step_ms;
+            while (left > 0.0) {
+                const float h = static_cast<float>(std::min(left, 4.0)) * 0.001f;
+                flow_blob.vx += (520.0f * (tx - flow_blob.x) - 34.0f * flow_blob.vx) * h;
+                flow_blob.x += flow_blob.vx * h;
+                flow_blob.vw += (520.0f * (tw - flow_blob.w) - 34.0f * flow_blob.vw) * h;
+                flow_blob.w += flow_blob.vw * h;
+                left -= 4.0;
+            }
+            if (std::fabs(tx - flow_blob.x) < 0.2f && std::fabs(flow_blob.vx) < 2.0f) { flow_blob.x = tx; flow_blob.vx = 0.0f; }
+            if (std::fabs(tw - flow_blob.w) < 0.2f && std::fabs(flow_blob.vw) < 2.0f) { flow_blob.w = tw; flow_blob.vw = 0.0f; }
+        }
+    } else {
+        flow_blob.vx = 0.0f;
+        flow_blob.vw = 0.0f;
+    }
+    if (step_ms > 0.0) {
+        const float k = 1.0f - static_cast<float>(std::exp(-step_ms / 70.0));
+        flow_blob.alpha += (a_target - flow_blob.alpha) * k;
+        flow_blob.hot += (h_target - flow_blob.hot) * k;
+        if (std::fabs(a_target - flow_blob.alpha) < 0.004f) flow_blob.alpha = a_target;
+        if (std::fabs(h_target - flow_blob.hot) < 0.004f) flow_blob.hot = h_target;
+    } else {
+        flow_blob.alpha = a_target;
+        flow_blob.hot = h_target;
+    }
+    if (flow_blob.alpha <= 0.0f) flow_blob.placed = false;
+}
+
 void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
                                          const model::BeautifySettings& settings,
                                          float smooth_cursor_axis,
@@ -2510,6 +2588,7 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
     }
 
     dock_position = std::min<uint8_t>(settings.dock_position, 2);
+    flow_style = settings.dock_style == 1 && dock_position == 0;
     const bool vertical = IsVertical();
     reveal_progress = std::clamp(reveal, 0.0f, 1.0f);
 
@@ -2630,8 +2709,10 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
     }
 
     float base = std::clamp(static_cast<float>(settings.dock_icon_size), 36.0f, 64.0f);
+    // 流转栏 is a working bar, not a shelf: icons a size smaller, the bar slimmer than the Dock.
+    if (flow_style) base = std::clamp(std::round(base * 0.78f), 30.0f, 46.0f);
     const float div_len = 14.0f;
-    const float pad_end = 14.0f;
+    const float pad_end = flow_style ? 10.0f : 14.0f;
     const float wa_span = vertical ? wa_h : wa_w;
     const float max_pill_len = std::max(180.0f, wa_span - 40.0f);
 
@@ -2658,9 +2739,9 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
     effective_base_icon = base;
 
     const float gap = std::round(base * 0.21f);
-    const float pill_thick = base + 20.0f;
+    const float pill_thick = base + (flow_style ? 16.0f : 20.0f);
     pill_radius = std::min(pill_thick * 0.31f, 22.0f);
-    const float edge_margin = 12.0f;
+    const float edge_margin = flow_style ? 8.0f : 12.0f;
     // Smooth macOS EaseInOutCubic edge slide for Dock collapse (reveal=0) <-> expand (reveal=1).
     const float hide_slide = (1.0f - EaseInOutCubic01(reveal_progress)) * (pill_thick + edge_margin + 18.0f);
 
@@ -2691,7 +2772,7 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
     if (sys_area_enabled) {
         rest_content_len += gap + sys_total_len;
     }
-    const float rest_len = rest_content_len + pad_end * 2.0f;
+    const float rest_len = flow_style ? (wa_w - edge_margin * 2.0f) : (rest_content_len + pad_end * 2.0f);
     rest_pill_w = vertical ? pill_thick : rest_len;
     rest_pill_h = vertical ? rest_len : pill_thick;
 
@@ -2700,7 +2781,7 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
         ? (wa_left + edge_margin + pill_thick * 0.5f)
         : ((dock_position == 2) ? (wa_right - edge_margin - pill_thick * 0.5f)
                                 : (wa_bottom - edge_margin - pill_thick * 0.5f));
-    float ra = axis_center - rest_content_len * 0.5f;
+    float ra = flow_style ? (wa_left + edge_margin + pad_end) : (axis_center - rest_content_len * 0.5f);
     for (size_t i = 0; i < items.size(); ++i) {
         const float w = (items[i].kind == DockBarItemKind::Divider) ? div_len : (base * items[i].slot_factor);
         if (vertical) {
@@ -2722,10 +2803,11 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
 
     // Pass 2: Smooth macOS raised-cosine fisheye magnification wave (paused during drag-reorder or collapse)
     const float presence = (dragging || reveal_progress < 0.7f) ? 0.0f : std::clamp(hover_presence, 0.0f, 1.0f);
-    const float max_scale = settings.dock_magnification
-        ? std::clamp(static_cast<float>(settings.dock_max_scale_x100) / 100.0f, 1.0f, 1.95f)
-        : 1.0f;
-    const float influence = base * 2.45f;
+    const float max_scale = flow_style ? 1.12f
+        : (settings.dock_magnification
+            ? std::clamp(static_cast<float>(settings.dock_max_scale_x100) / 100.0f, 1.0f, 1.95f)
+            : 1.0f);
+    const float influence = base * (flow_style ? 1.7f : 2.45f);
     const float axis_min = vertical ? wa_top : wa_left;
 
     for (size_t i = 0; i < items.size(); ++i) {
@@ -2809,23 +2891,34 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
         }
     }
 
+    // 流转栏 keeps the resting spacing: a lifted icon grows in place and never shoves its neighbours.
+    auto slot_len = [&](const DockBarItem& it) {
+        if (!flow_style) return it.draw_size;
+        return (it.kind == DockBarItemKind::Divider) ? div_len : base * it.slot_factor;
+    };
+    auto slot_gap = [&](const DockBarItem& prev, const DockBarItem& it) {
+        if (flow_style) return gap * std::max(prev.slot_factor, it.slot_factor);
+        const float pair_scale = 0.5f * (prev.scale + it.scale);
+        return gap * (0.72f + 0.28f * pair_scale);
+    };
     float live_content_len = 0.0f;
     for (size_t k = 0; k < order.size(); ++k) {
         const auto& it = items[static_cast<size_t>(order[k])];
-        if (k > 0) {
-            const auto& prev = items[static_cast<size_t>(order[k - 1])];
-            const float pair_scale = 0.5f * (prev.scale + it.scale);
-            live_content_len += gap * (0.72f + 0.28f * pair_scale);
-        }
-        live_content_len += it.draw_size;
+        if (k > 0) live_content_len += slot_gap(items[static_cast<size_t>(order[k - 1])], it);
+        live_content_len += slot_len(it);
     }
     if (sys_area_enabled) {
         live_content_len += gap + sys_total_len;
     }
 
     // Dynamically expand/contract the glass capsule around center along primary axis
-    const float pill_len = std::min(wa_span - 24.0f, live_content_len + pad_end * 2.0f);
-    if (dock_position == 1) {
+    const float pill_len = flow_style ? (wa_w - edge_margin * 2.0f)
+                                      : std::min(wa_span - 24.0f, live_content_len + pad_end * 2.0f);
+    if (flow_style) {
+        const float pill_top = wa_bottom - edge_margin - pill_thick + hide_slide;
+        const float pill_left = wa_left + edge_margin;
+        pill_rect = D2D1::RectF(pill_left, pill_top, pill_left + pill_len, pill_top + pill_thick);
+    } else if (dock_position == 1) {
         const float pill_left = wa_left + edge_margin - hide_slide;
         const float pill_top = center_y - pill_len * 0.5f;
         pill_rect = D2D1::RectF(pill_left, pill_top, pill_left + pill_thick, pill_top + pill_len);
@@ -2840,16 +2933,14 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
     }
 
     const float slide_alpha = 1.0f - std::exp(-std::clamp(dt_sec, 0.001f, 0.05f) * 24.0f);
-    float pos = axis_center - live_content_len * 0.5f;
+    float pos = flow_style ? (pill_rect.left + pad_end) : (axis_center - live_content_len * 0.5f);
     for (size_t k = 0; k < order.size(); ++k) {
         auto& it = items[static_cast<size_t>(order[k])];
-        if (k > 0) {
-            const auto& prev = items[static_cast<size_t>(order[k - 1])];
-            const float pair_scale = 0.5f * (prev.scale + it.scale);
-            pos += gap * (0.72f + 0.28f * pair_scale);
-        }
-        const float target_axis = pos + it.draw_size * 0.5f;
-        const float lift = (it.kind == DockBarItemKind::Divider) ? 0.0f : ((it.scale - 1.0f) * (base * 0.16f));
+        if (k > 0) pos += slot_gap(items[static_cast<size_t>(order[k - 1])], it);
+        const float target_axis = pos + slot_len(it) * 0.5f;
+        // 流转栏: up to 3 DIP of lift at the full 1.12 (the Dock lifts with its magnification).
+        const float lift = (it.kind == DockBarItemKind::Divider) ? 0.0f
+            : (flow_style ? (it.scale - 1.0f) * 25.0f : (it.scale - 1.0f) * (base * 0.16f));
 
         float bounce = 0.0f;
         if (it.bounce_start_ms > 0.0) {
@@ -2887,18 +2978,24 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
             }
             if (it.kind == DockBarItemKind::Divider) {
                 it.draw_cy = (pill_rect.top + pill_rect.bottom) * 0.5f;
+            } else if (flow_style) {
+                // Centred on the bar, a hair above the middle to leave room for the running mark.
+                it.draw_cy = (pill_rect.top + pill_rect.bottom) * 0.5f - 1.5f - lift - bounce * 0.6f;
             } else {
                 const float baseline_bottom = pill_rect.bottom - 12.5f;
                 it.draw_cy = baseline_bottom - it.draw_size * 0.5f - lift - bounce;
             }
         }
-        pos += it.draw_size;
+        pos += slot_len(it);
     }
+    if (flow_style) UpdateFlowBlob(smooth_cursor_axis, presence, base, pill_thick, now_ms);
 
     // Pass 3: Lay out the quieter unified .dk-sys system status & tray capsule (no fisheye distortion)
     sys_slots_moving = false;
     if (sys_area_enabled && !sys_specs.empty()) {
         pos += gap;
+        // 流转栏 holds the system capsule at the bar's right end.
+        if (flow_style) pos = std::max(pos, pill_rect.right - pad_end - sys_total_len);
         float cap_cross0 = 0.0f;
         float cap_cross1 = 0.0f;
         if (vertical) {
@@ -4213,6 +4310,43 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
             br.Get(), 2.0f);
     }
 
+    // 1.5. 流转栏's liquid indicator: a lens of brighter glass under the active / hovered item. It
+    // stretches along its flight and thins across it (volume kept), like a drop pulled over the bar.
+    if (dock.flow_style && dock.flow_blob.alpha > 0.003f && dock.flow_blob.w > 4.0f) {
+        const auto& b = dock.flow_blob;
+        const float a = b.alpha * std::clamp(dock.reveal_progress * 2.2f, 0.0f, 1.0f);
+        const float sx = 1.0f + std::min(std::fabs(b.vx) / 2600.0f, 0.28f);
+        const float sy = 1.0f / std::sqrt(sx);
+        const float bh = (pill.bottom - pill.top - 8.0f) * sy;
+        const float bw = b.w * sx;
+        const float cy = (pill.top + pill.bottom) * 0.5f;
+        const D2D1_RECT_F br_rc = D2D1::RectF(b.x - bw * 0.5f, cy - bh * 0.5f, b.x + bw * 0.5f, cy + bh * 0.5f);
+        const float r = std::min(14.0f, bh / 2.6f);
+        const float hot = b.hot;
+        // body: brighter on top (light enters the drop from above), fainter below
+        const D2D1_GRADIENT_STOP stops[3] = {
+            {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, (dark_ink ? 0.30f : 0.22f) + 0.10f * hot)},
+            {0.6f, D2D1::ColorF(1.0f, 1.0f, 1.0f, (dark_ink ? 0.12f : 0.08f) + 0.05f * hot)},
+            {1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, (dark_ink ? 0.08f : 0.05f) + 0.03f * hot)},
+        };
+        ComPtr<ID2D1GradientStopCollection> sc;
+        ComPtr<ID2D1LinearGradientBrush> lg;
+        if (SUCCEEDED(dc->CreateGradientStopCollection(stops, 3, &sc)) && sc &&
+            SUCCEEDED(dc->CreateLinearGradientBrush(
+                D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, br_rc.top), D2D1::Point2F(0.0f, br_rc.bottom)),
+                D2D1::BrushProperties(a), sc.Get(), &lg)) && lg) {
+            dc->FillRoundedRectangle(D2D1::RoundedRect(br_rc, r, r), lg.Get());
+        }
+        // rim: a fine inner edge and a bright top lip
+        br->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, (0.16f + 0.08f * hot) * a));
+        dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(br_rc.left + 0.5f, br_rc.top + 0.5f,
+                                                               br_rc.right - 0.5f, br_rc.bottom - 0.5f), r, r),
+                                 br.Get(), 1.0f);
+        br->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, (0.40f + 0.12f * hot) * a));
+        dc->DrawLine(D2D1::Point2F(br_rc.left + r, br_rc.top + 1.0f), D2D1::Point2F(br_rc.right - r, br_rc.top + 1.0f),
+                     br.Get(), 1.0f);
+    }
+
     // 2. Render dividers + icons + dynamic contact shadows + notification badges + running dots
     const float dot_bottom_y = pill.bottom - 5.2f;
     const float dot_side_x = left_dock ? (pill.left + 5.2f) : (pill.right - 5.2f);
@@ -4366,8 +4500,20 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
             if (mic || cam) DrawDockDeviceUseDots(dc, br.Get(), icon_rect, mic, cam, item_alpha);
         }
 
-        // Glowing running indicator dot on the outer edge (bottom / left / right)
-        if (it.running) {
+        // 流转栏: a short line under the icon, longer and in colour for the app in front.
+        if (it.running && dock.flow_style && !(is_now_playing && dock.now_playing.playing)) {
+            const float lw = it.active ? 16.0f : 6.0f;
+            const float ly = pill.bottom - 4.5f;
+            const D2D1_RECT_F lr = D2D1::RectF(it.draw_cx - lw * 0.5f, ly - 1.5f, it.draw_cx + lw * 0.5f, ly + 1.5f);
+            if (it.active) {
+                br->SetColor(D2D1::ColorF(0.42f, 0.82f, 1.0f, 0.95f * item_alpha));
+            } else {
+                // same ink rule as the Dock's running dots: `dark_ink` => light marks
+                br->SetColor(dark_ink ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.72f * item_alpha)
+                                      : D2D1::ColorF(0.12f, 0.14f, 0.20f, 0.62f * item_alpha));
+            }
+            dc->FillRoundedRectangle(D2D1::RoundedRect(lr, 1.5f, 1.5f), br.Get());
+        } else if (it.running) {
             const D2D1_POINT_2F dot_pt = vertical
                 ? D2D1::Point2F(dot_side_x, it.draw_cy)
                 : D2D1::Point2F(it.draw_cx, dot_bottom_y);
@@ -4389,6 +4535,26 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
                 br->SetColor(D2D1::ColorF(halo_r, halo_g, halo_b, 0.86f));
                 dc->FillEllipse(D2D1::Ellipse(dot_pt, 2.1f, 2.1f), br.Get());
             }
+        }
+    }
+
+    // 2.1. 流转栏 press ripple: a ring of light spreading from the press point through the item's cell.
+    if (dock.flow_style && dock.flow_ripple.index >= 0 &&
+        static_cast<size_t>(dock.flow_ripple.index) < dock.items.size() && now_ms > 0.0) {
+        const float u = static_cast<float>((now_ms - dock.flow_ripple.start_ms) / LiquidDockBarState::kFlowRippleMs);
+        if (u >= 0.0f && u < 1.0f) {
+            const auto& it = dock.items[static_cast<size_t>(dock.flow_ripple.index)];
+            const float half_w = dock.effective_base_icon * 0.5f + 6.0f;
+            const D2D1_RECT_F cell = D2D1::RectF(it.draw_cx - half_w, pill.top + 4.0f, it.draw_cx + half_w, pill.bottom - 4.0f);
+            const float e = EaseOutCubic01(u);
+            const float rr = std::max(cell.right - cell.left, cell.bottom - cell.top) * (0.15f + 0.95f * e);
+            const float a = 0.30f * (1.0f - u) * (1.0f - u);
+            dc->PushAxisAlignedClip(cell, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            br->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, a));
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dock.flow_ripple.x, dock.flow_ripple.y), rr, rr), br.Get());
+            br->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, a * 1.6f));
+            dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(dock.flow_ripple.x, dock.flow_ripple.y), rr, rr), br.Get(), 1.2f);
+            dc->PopAxisAlignedClip();
         }
     }
 

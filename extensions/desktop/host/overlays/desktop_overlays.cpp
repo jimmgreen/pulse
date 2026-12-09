@@ -1630,6 +1630,10 @@ void DesktopOverlayController::BuildMenuRows(const model::BeautifySettings& sett
         }
         {
             MenuRow sub = mk_row("sub:dock-settings", L'\xE713', L"液态玻璃程序坞设置");
+            sub.submenu_rows.push_back(mk_row("dock-style:1", 0, L"样式：流转栏（增强任务栏）", {}, false,
+                                              settings.dock_style == 1));
+            sub.submenu_rows.push_back(mk_row("dock-style:0", 0, L"样式：macOS 程序坞", {}, true,
+                                              settings.dock_style != 1));
             sub.submenu_rows.push_back(mk_row("dock-mag-toggle", 0, L"启用鼠标悬停放大", {}, false,
                                               settings.dock_magnification));
             sub.submenu_rows.push_back(mk_row(settings.dock_apps_stack ? "dock-apps-stack:0" : "dock-apps-stack:1", 0,

@@ -1255,6 +1255,33 @@ int RunRenderSnapshotsMode(const std::wstring& out_dir_str) {
             dock_inter.dock_bar_tooltip_index = focus_idx;
             dock_inter.dock_bar_tooltip_alpha = 1.0f;
             export_png(L"18_dock_hover.png", dock_st, dock_gvs, dock_br, dock_inter, false);
+
+            // 18_flow_bar*.png: the same items as 流转栏 — the full-width bar with the system capsule at
+            // the right end; resting (indicator on the app in front) and hovered (indicator on the pointer).
+            {
+                model::DesktopModelState flow_st = dock_st;
+                flow_st.settings.dock_style = 1;
+                flow_st.settings.dock_position = 0;
+                flow_st.settings.dock_system_area = true;
+                live.dock.BuildDemoSystemSnapshot(false, true);
+                for (size_t i = 0; i < live.dock.items.size(); ++i) {
+                    auto& it = live.dock.items[i];
+                    if (it.kind != render::DockBarItemKind::App) continue;
+                    if (i == 1 || i == 2 || i == 5) it.running = true;
+                    it.active = (i == 2);
+                }
+                live.dock.ComputeGeometry(wa, flow_st.settings, -1.0f, 0.0f, 0.0);
+                render::DesktopInteractionState flow_inter{};
+                flow_inter.force_opaque_wallpaper = true;
+                export_png(L"18_flow_bar.png", flow_st, dock_gvs, dock_br, flow_inter, false);
+                const float hover_x = live.dock.items[static_cast<size_t>(focus_idx)].rest_cx;
+                live.dock.flow_blob = {};
+                live.dock.ComputeGeometry(wa, flow_st.settings, hover_x, 1.0f, 0.0);
+                flow_inter.dock_bar_hovered = true;
+                flow_inter.dock_bar_tooltip_index = focus_idx;
+                flow_inter.dock_bar_tooltip_alpha = 1.0f;
+                export_png(L"18_flow_bar_hover.png", flow_st, dock_gvs, dock_br, flow_inter, false);
+            }
             live.dock = std::move(saved_dock);
         }
     }
@@ -2524,6 +2551,7 @@ private:
                live_data_.dock.HasActiveSlotMotion(now_ms) ||
                live_data_.dock.HasActiveSysMotion() ||
                live_data_.dock.HasActiveAttentionPulse(now_ms) ||
+               live_data_.dock.HasActiveFlowMotion(now_ms) ||
                dock_genie_.IsActive();
     }
 
@@ -2701,7 +2729,8 @@ private:
         }
         live_data_.dock.ComputeGeometry(wa, state_.settings, dock_bar_smooth_x_,
                                         dock_bar_hover_presence_, now_ms, nullptr, 0.016f, dock_bar_reveal_);
-        if (live_data_.dock.HasActiveSlotMotion(now_ms)) {
+        if (live_data_.dock.HasActiveSlotMotion(now_ms) ||
+            live_data_.dock.HasActiveFlowMotion(now_ms)) {   // 流转栏's indicator gliding to the new front app
             StartAnimClock();
         }
         if (!shell_attention_.Empty() || !live_data_.dock.item_attention.empty()) {
@@ -3895,7 +3924,7 @@ private:
             if (m.tip_alpha <= 0.01f) m.tip_index = -1;
         }
         if (dock.HasActiveBounce(now) || dock.HasActivePoof(now) || dock.HasActiveSlotMotion(now) ||
-            dock.HasActiveAttentionPulse(now))
+            dock.HasActiveAttentionPulse(now) || dock.HasActiveFlowMotion(now))
             changed = true;
         if (!changed) return true;
         dock.ComputeGeometry(DisplayWorkAreaClient(display), state_.settings, m.smooth_x, m.presence, now, nullptr,
@@ -6077,6 +6106,7 @@ private:
                 slots_moving ||
                 live_data_.dock.HasActiveSysMotion() ||
                 live_data_.dock.HasActiveAttentionPulse(now_ms) ||
+                live_data_.dock.HasActiveFlowMotion(now_ms) ||
                 interaction_.dock_bar_drag.active) {
                 bar_changed = true;
                 dock_bar_active = true;
@@ -6398,6 +6428,7 @@ private:
         state_.widget_defaults_applied = true;
 #ifndef PULSE_DESKTOP_PERSISTENCE_TEST
         state_.settings.dock_enabled = true;
+        state_.settings.dock_style = 1;   // a fresh layout starts with 流转栏; saved layouts keep their style
         MigrateLegacyAppsTileToDock();
 #endif
     }
@@ -9539,10 +9570,33 @@ private:
             InvalidateDockBar(old_dmg);
             renderer_.InvalidateAll();
             ShowUndoToast(state_.settings.dock_system_area ? L"已开启程序坞系统状态与托盘区" : L"已隐藏程序坞系统状态与托盘区");
+        } else if (cmd.starts_with("dock-style:")) {
+            const model::RectI old_dmg = live_data_.dock.DamageRect(DockWorkAreaClient());
+            const uint8_t style = static_cast<uint8_t>(std::clamp(std::atoi(cmd.c_str() + 11), 0, 1));
+            if (style != state_.settings.dock_style) {
+                state_.settings.dock_style = style;
+                if (style == 1 && state_.settings.dock_position != 0) {   // 流转栏 runs along the bottom
+                    state_.settings.dock_position = 0;
+                    if (stage_.Enabled()) ApplyStageSettings();
+                }
+                dock_bar_hovered_idx_ = -1;
+                interaction_.dock_bar_tooltip_index = -1;
+                interaction_.dock_bar_tooltip_alpha = 0.0f;
+                RefreshLiquidDockBar(false, false);
+                RecomputeLayout();
+                EvaluateDockAutoHide(NowAnimMs());
+                StartAnimClock();
+                SaveModel();
+                SyncSettingsToPlugin();
+                InvalidateDockBar(old_dmg);
+                renderer_.InvalidateAll();
+                ShowUndoToast(style == 1 ? L"程序坞已换成流转栏" : L"程序坞已换回 macOS 样式");
+            }
         } else if (cmd.starts_with("dock-pos:")) {
             const model::RectI old_dmg = live_data_.dock.DamageRect(DockWorkAreaClient());
             const int pos = std::clamp(std::atoi(cmd.c_str() + 9), 0, 2);
             state_.settings.dock_position = static_cast<uint8_t>(pos);
+            if (pos != 0) state_.settings.dock_style = 0;   // 流转栏 is bottom-only: a side Dock is the macOS style
             if (stage_.Enabled()) ApplyStageSettings();   // a Dock on the left sends the strip to the right
             dock_bar_pointer_inside_ = false;
             dock_bar_hover_presence_ = 0.0f;
@@ -12659,6 +12713,10 @@ private:
                     ? live_data_.dock.items[static_cast<size_t>(hit)].key
                     : std::wstring{};
                 interaction_.dock_bar_pressed_index = hit;
+                if (hit >= 0 && live_data_.dock.flow_style) {   // 流转栏: the press ripple
+                    live_data_.dock.StartFlowRipple(hit, static_cast<float>(x), static_cast<float>(y), NowAnimMs());
+                    StartAnimClock();
+                }
                 if (hit >= 0 || on_badge) {   // one SetCapture: a second one would cancel the press (WM_CAPTURECHANGED)
                     SetCapture(hwnd);
                     InvalidateDockBar();

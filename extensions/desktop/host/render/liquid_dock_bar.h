@@ -238,6 +238,32 @@ struct LiquidDockBarState {
     std::vector<std::wstring> mic_item_keys; // DockBarItem::key
     std::vector<std::wstring> cam_item_keys;
 
+    // 流转栏 (settings.dock_style == 1, bottom only; flow-bar.html): one glass bar across the work area,
+    // items from the left, the .dk-sys capsule held at the right end, a slight proximity lift (<= 1.12)
+    // instead of the fisheye, and a liquid indicator that rests on the active app and glides, stretching
+    // with its speed, to the hovered one. A press sends a ripple through the item's cell.
+    bool flow_style = false;
+    struct FlowBlob {
+        float x = 0.0f, w = 0.0f, vx = 0.0f, vw = 0.0f; // spring state, DIP
+        float alpha = 0.0f;                             // 0..1 shown
+        float hot = 0.0f;                               // 0 = resting on the active app, 1 = following the pointer
+        bool placed = false;
+        double ms = 0.0;                                // animation clock of the last step
+    };
+    FlowBlob flow_blob{};
+    struct FlowRipple {
+        int index = -1;
+        float x = 0.0f, y = 0.0f;
+        double start_ms = -10000.0;
+    };
+    FlowRipple flow_ripple{};
+    static constexpr double kFlowRippleMs = 460.0;
+    bool HasActiveFlowMotion(double now_ms) const noexcept;
+    void UpdateFlowBlob(float cursor_x, float presence, float base, float bar_thick, double now_ms) noexcept;
+    void StartFlowRipple(int index, float x, float y, double now_ms) noexcept {
+        flow_ripple = FlowRipple{index, x, y, now_ms};
+    }
+
     bool IsVertical() const noexcept { return dock_position == 1 || dock_position == 2; }
     bool HasItems() const noexcept { return !items.empty(); }
     bool HasActiveBounce(double now_ms) const noexcept;
