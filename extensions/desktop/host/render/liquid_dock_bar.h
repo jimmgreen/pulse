@@ -207,6 +207,7 @@ struct LiquidDockBarState {
     float rest_pill_h = 0.0f;
     float effective_base_icon = 48.0f;
     float reveal_progress = 1.0f; // 0=collapsed off edge, 1=fully expanded
+    bool reveal_rising = false;    // coming up (流转栏 springs in, a little past its rest) rather than going
     uint8_t dock_position = 0;    // 0=Bottom, 1=Left, 2=Right
 
     // Unified right/bottom-end .dk-sys system status & tray area (desktop_widgets_redesign.html)

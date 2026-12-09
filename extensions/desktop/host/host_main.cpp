@@ -244,6 +244,7 @@ constexpr UINT_PTR kTimerDockAttention = 117; // an app asks for attention: re-c
 constexpr UINT_PTR kTimerDockHolds = 119;     // 稍后提醒 / 免打扰 on a Dock app: end them on time
 constexpr UINT_PTR kTimerStage = 120;         // 台前调度: while windows settle after a switch
 constexpr UINT_PTR kTimerEdgeDock = 121;      // the Dock over a fullscreen app: its frames while it is up
+constexpr UINT_PTR kTimerEdgeLine = 123;      // 流转栏: the line of light while the pointer rests on the edge
 constexpr UINT_PTR kTimerScreenDock = 122;    // 所有屏幕: a secondary screen's Dock while the pointer is on it
 constexpr UINT_PTR kTimerDockNowPlaying = 118; // the player's progress ring on the Dock moves: repaint once a second
 constexpr UINT_PTR kTimerDragPageFlip = 113;  // a dragged file held on a group's 上一页/下一页 turns the page  // the city is still being typed in settings: fetch when it settles
@@ -3813,10 +3814,18 @@ private:
             CloseEdgeDock();
             return;
         }
+        // 流转栏: a shorter rest (250 ms), shown as a line of light growing from under the pointer.
+        const bool flow = state_.settings.dock_style == 1 && side == 0;
+        const double dwell = flow ? 250.0 : 420.0;
         const bool was_open = edge_dock_.Window() != nullptr;
-        const bool ready = edge_dock_.Ready(fg, side, at_edge, PtInRect(&corridor, cursor) != FALSE, now);
+        const bool ready = edge_dock_.Ready(fg, side, at_edge, PtInRect(&corridor, cursor) != FALSE, now, dwell);
         if (was_open && !edge_dock_.Window()) CloseEdgeDock();   // a new foreground app or edge closed it
-        if (!ready) return;
+        if (!ready) {
+            SyncEdgeLine(flow && at_edge && !edge_dock_.Window(),
+                         static_cast<float>(edge_dock_.DwellProgress(now, dwell)), cursor, monitor);
+            return;
+        }
+        SyncEdgeLine(false, 0.0f, cursor, monitor);
         if (edge_dock_.Window()) {
             EdgeDockFrame(now, &cursor);   // the frame timer drives it too; this keeps a stalled timer honest
             return;
@@ -3824,7 +3833,22 @@ private:
         OpenEdgeDock(now, cursor, fg);
     }
 
+    void SyncEdgeLine(bool dwelling, float progress, POINT cursor, const RECT& monitor) {
+        const HWND host = mount_.Hwnd();
+        if (!dwelling || !host) {
+            edge_line_.Hide();
+            if (edge_line_timer_ && host) KillTimer(host, kTimerEdgeLine);
+            edge_line_timer_ = false;
+            return;
+        }
+        BOOL anim = TRUE;   // "Show animations in Windows" off: the line appears whole, without growing
+        if (!SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &anim, 0)) anim = TRUE;
+        edge_line_.Show(monitor, cursor.x, progress, static_cast<float>(mount_.CurrentDpi()) / 96.0f, !anim);
+        if (!edge_line_timer_) edge_line_timer_ = SetTimer(host, kTimerEdgeLine, 16, nullptr) != 0;
+    }
+
     void CloseEdgeDock() {
+        SyncEdgeLine(false, 0.0f, POINT{}, RECT{});
         if (const HWND host = mount_.Hwnd()) KillTimer(host, kTimerEdgeDock);
         edge_dock_.Close();
         renderer_.ResetEdgeDock();
@@ -3940,7 +3964,7 @@ private:
         const bool leaving = edge_dock_.Leaving();
         const float target_reveal = leaving ? 0.0f : 1.0f;
         if (std::fabs(target_reveal - m.reveal) > 0.0005f) {
-            const float step = dt / 0.30f;   // the desktop Dock's 0.30 s slide
+            const float step = dt / (state_.settings.dock_style == 1 ? 0.36f : 0.30f);   // the desktop Dock's slide
             m.reveal = target_reveal > m.reveal ? std::min(target_reveal, m.reveal + step) : std::max(target_reveal, m.reveal - step);
             changed = true;
         }
@@ -12732,6 +12756,13 @@ private:
                 FrameScreenDocks(NowAnimMs());
                 return 0;
             }
+            if (wp == kTimerEdgeLine) {
+                handled = true;
+                POINT cursor{};
+                if (session_locked_ || display_off_ || !GetCursorPos(&cursor)) CloseEdgeDock();
+                else UpdateEdgeDock(GetForegroundWindow(), cursor, NowAnimMs());
+                return 0;
+            }
             if (wp == kTimerEdgeDock) {
                 handled = true;
                 if (session_locked_ || display_off_) CloseEdgeDock();
@@ -14901,6 +14932,8 @@ private:
     host::DockAppHandoff dock_handoff_;
     stage::StageManager stage_{[this](HWND target) { ActivateWindowReliably(target); }};
     overlays::EdgeDock edge_dock_;
+    overlays::EdgeLine edge_line_;      // 流转栏: the rest on the edge, as a growing line of light
+    bool edge_line_timer_ = false;
     render::LiquidDockBarState edge_dock_layout_;
     double edge_dock_next_draw_ = 0;
     // The edge Dock's own motion, as the desktop Dock's: slide, fisheye, the name tip, the pressed icon.

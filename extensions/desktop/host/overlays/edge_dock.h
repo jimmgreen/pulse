@@ -5,6 +5,8 @@
 #include <cstdlib>
 #include <functional>
 #include <cstring>
+#include <cmath>
+#include <cstdint>
 
 namespace pulse::desktop::overlays {
 
@@ -26,7 +28,7 @@ public:
 
     // True once the pointer has rested on the edge (or while the Dock is up). Leaving() says the pointer has
     // been away long enough for it to slide out; coming back before it is gone cancels that.
-    bool Ready(HWND foreground, unsigned side, bool at_edge, bool in_corridor, double now) {
+    bool Ready(HWND foreground, unsigned side, bool at_edge, bool in_corridor, double now, double dwell_ms = 420.0) {
         if (foreground != candidate_ || side != side_) Close();
         if (!foreground) return false;
         candidate_ = foreground;
@@ -38,12 +40,18 @@ public:
         }
         if (!at_edge) { since_ = -1; return false; }
         if (since_ < 0) since_ = now;
-        if (now - since_ < 420.0) return false;
+        if (now - since_ < dwell_ms) return false;
         last_inside_ = now;
         leaving_ = false;
         return true;
     }
     bool Leaving() const noexcept { return hwnd_ && leaving_; }
+    // How far along the rest on the edge is (0..1), before the Dock is up.
+    double DwellProgress(double now, double dwell_ms) const noexcept {
+        if (hwnd_ || since_ < 0 || dwell_ms <= 0.0) return 0.0;
+        const double p = (now - since_) / dwell_ms;
+        return p < 0.0 ? 0.0 : (p > 1.0 ? 1.0 : p);
+    }
     // Hands a Dock brought up some other way (the Windows key) to the edge logic: it stays while the pointer is
     // on it and slides away as usual once it is not.
     void Adopt(HWND foreground, unsigned side, double now) noexcept {
@@ -190,6 +198,116 @@ private:
     Click click_;
     UINT pressed_ = 0;
     POINT down_{};
+    HDC mem_dc_ = nullptr;
+    HBITMAP dib_ = nullptr;
+    HGDIOBJ old_ = nullptr;
+    void* bits_ = nullptr;
+    LONG dib_w_ = 0, dib_h_ = 0;
+};
+
+// 流转栏 over a fullscreen app: while the pointer rests on the bottom edge, a thin line of light grows out from under
+// it, so the short wait before the bar comes up reads as progress, not lag. Click-through, never activated.
+class EdgeLine {
+public:
+    EdgeLine() = default;
+    EdgeLine(const EdgeLine&) = delete;
+    EdgeLine& operator=(const EdgeLine&) = delete;
+    ~EdgeLine() { Close(); }
+    bool Visible() const noexcept { return hwnd_ && shown_; }
+
+    // `progress`: 0..1 of the rest; `cx`: the pointer's x; `scale`: pixels per DIP; `still`: no growth (animations off).
+    void Show(const RECT& monitor, LONG cx, float progress, float scale, bool still) {
+        const float s = scale < 0.5f ? 0.5f : (scale > 4.0f ? 4.0f : scale);
+        const LONG w = static_cast<LONG>(300.0f * s), h = static_cast<LONG>(12.0f * s);
+        if (w <= 0 || h <= 0 || monitor.right - monitor.left < w) return;
+        LONG left = cx - w / 2;
+        if (left < monitor.left) left = monitor.left;
+        if (left + w > monitor.right) left = monitor.right - w;
+        const LONG top = monitor.bottom - h;
+        if (!hwnd_) {
+            WNDCLASSW wc{};
+            wc.hInstance = GetModuleHandleW(nullptr);
+            wc.lpfnWndProc = DefWindowProcW;
+            wc.lpszClassName = L"PulseDesktopEdgeLine";
+            if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return;
+            hwnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                wc.lpszClassName, L"", WS_POPUP, left, top, w, h, nullptr, nullptr, wc.hInstance, nullptr);
+            if (!hwnd_) return;
+        }
+        if (!dib_ || dib_w_ != w || dib_h_ != h) {
+            FreeDib();
+            mem_dc_ = CreateCompatibleDC(nullptr);
+            BITMAPINFO bi{};
+            bi.bmiHeader = {sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB};
+            dib_ = mem_dc_ ? CreateDIBSection(mem_dc_, &bi, DIB_RGB_COLORS, &bits_, nullptr, 0) : nullptr;
+            if (!dib_ || !bits_) { FreeDib(); return; }
+            old_ = SelectObject(mem_dc_, dib_);
+            dib_w_ = w;
+            dib_h_ = h;
+        }
+        const float p = still ? 1.0f : (progress < 0.0f ? 0.0f : (progress > 1.0f ? 1.0f : progress));
+        const float eased = 1.0f - (1.0f - p) * (1.0f - p) * (1.0f - p);
+        const float half = (0.08f + 0.92f * eased) * (static_cast<float>(w) * 0.5f - 6.0f * s);
+        const float pcx = static_cast<float>(cx - left);
+        const float ly = static_cast<float>(h) - 3.0f * s;   // the line's centre, just above the screen's edge
+        const float fade = 18.0f * s, core = 1.1f * s, glow = 3.2f * s;
+        const float strength = still ? 0.9f : 0.35f + 0.65f * p;
+        auto* px = static_cast<uint32_t*>(bits_);
+        for (LONG y = 0; y < h; ++y) {
+            const float dy = std::fabs(static_cast<float>(y) + 0.5f - ly);
+            const float c = dy <= core ? 1.0f : (dy <= core + 1.0f ? core + 1.0f - dy : 0.0f);   // antialiased core
+            const float g = 0.55f * std::exp(-(dy * dy) / (glow * glow));
+            const float va = c > g ? c : g;
+            for (LONG x = 0; x < w; ++x) {
+                const float dx = std::fabs(static_cast<float>(x) + 0.5f - pcx);
+                float t = (half - dx) / fade;
+                t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+                const float ends = t * t * (3.0f - 2.0f * t);
+                const float centre = 0.7f + 0.3f * (1.0f - (half > 1.0f ? (dx < half ? dx / half : 1.0f) : 1.0f));
+                const float a = va * ends * centre * strength;
+                if (a <= 0.002f) { px[y * w + x] = 0; continue; }
+                // A blue glow around a near-white core: the glow still reads over a white fullscreen page.
+                const float r = 0.30f + 0.58f * c, gg = 0.58f + 0.36f * c, b = 1.0f;
+                const uint32_t A = static_cast<uint32_t>(a * 255.0f + 0.5f);
+                const uint32_t R = static_cast<uint32_t>(r * a * 255.0f + 0.5f);
+                const uint32_t G = static_cast<uint32_t>(gg * a * 255.0f + 0.5f);
+                const uint32_t B = static_cast<uint32_t>(b * a * 255.0f + 0.5f);
+                px[y * w + x] = (A << 24) | (R << 16) | (G << 8) | B;
+            }
+        }
+        POINT pos{left, top}, src{0, 0};
+        SIZE size{w, h};
+        BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+        UpdateLayeredWindow(hwnd_, nullptr, &pos, &size, mem_dc_, &src, 0, &blend, ULW_ALPHA);
+        if (!shown_) {
+            SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            shown_ = true;
+        }
+    }
+    void Hide() noexcept {
+        if (hwnd_ && shown_) ShowWindow(hwnd_, SW_HIDE);
+        shown_ = false;
+    }
+    void Close() noexcept {
+        if (hwnd_) DestroyWindow(hwnd_);
+        hwnd_ = nullptr;
+        shown_ = false;
+        FreeDib();
+    }
+
+private:
+    void FreeDib() noexcept {
+        if (mem_dc_ && old_) SelectObject(mem_dc_, old_);
+        if (dib_) DeleteObject(dib_);
+        if (mem_dc_) DeleteDC(mem_dc_);
+        mem_dc_ = nullptr;
+        dib_ = nullptr;
+        old_ = nullptr;
+        bits_ = nullptr;
+        dib_w_ = dib_h_ = 0;
+    }
+    HWND hwnd_ = nullptr;
+    bool shown_ = false;
     HDC mem_dc_ = nullptr;
     HBITMAP dib_ = nullptr;
     HGDIOBJ old_ = nullptr;

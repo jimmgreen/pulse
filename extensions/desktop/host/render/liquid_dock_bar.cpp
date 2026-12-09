@@ -2646,7 +2646,12 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
     dock_position = std::min<uint8_t>(settings.dock_position, 2);
     flow_style = settings.dock_style == 1 && dock_position == 0;
     const bool vertical = IsVertical();
-    reveal_progress = std::clamp(reveal, 0.0f, 1.0f);
+    {
+        const float r = std::clamp(reveal, 0.0f, 1.0f);
+        if (r > reveal_progress + 1e-4f) reveal_rising = true;
+        else if (r < reveal_progress - 1e-4f) reveal_rising = false;
+        reveal_progress = r;
+    }
 
     const float wa_left = static_cast<float>(work_area.x);
     const float wa_top = static_cast<float>(work_area.y);
@@ -2799,7 +2804,14 @@ void LiquidDockBarState::ComputeGeometry(const model::RectI& work_area,
     pill_radius = std::min(pill_thick * 0.31f, 22.0f);
     const float edge_margin = flow_style ? 8.0f : 12.0f;
     // Smooth macOS EaseInOutCubic edge slide for Dock collapse (reveal=0) <-> expand (reveal=1).
-    const float hide_slide = (1.0f - EaseInOutCubic01(reveal_progress)) * (pill_thick + edge_margin + 18.0f);
+    // 流转栏 comes up on the soft spring (flow-bar.html's cubic-bezier(.34,1.36,.5,1)): a few DIP past its rest, then back.
+    auto soft_spring = [](float t) {
+        const float c1 = 1.25f, c3 = c1 + 1.0f, u = t - 1.0f;
+        return 1.0f + c3 * u * u * u + c1 * u * u;
+    };
+    const float shown = (flow_style && reveal_rising && reveal_progress < 1.0f) ? soft_spring(reveal_progress)
+                                                                              : EaseInOutCubic01(reveal_progress);
+    const float hide_slide = (1.0f - shown) * (pill_thick + edge_margin + 18.0f);
 
     // Pass 1: Resting centers along primary axis + smooth enter/exit slot factor
     float rest_content_len = 0.0f;
@@ -4691,14 +4703,14 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
             if (draw_text && a > 0.05f && !p.title.empty()) {
                 // Fit the title, ending in "…" when it is longer than the capsule.
                 const float room = (p.rect.right - p.rect.left) - 18.0f;
-                std::wstring t = p.title;
-                if (measure_text && measure_text(t, 11.0f) > room) {
-                    while (t.size() > 1 && measure_text(t + L"…", 11.0f) > room) t.pop_back();
-                    while (t.size() > 1 && (t.back() == L' ' || t.back() == L'-' || t.back() == L'.')) t.pop_back();
-                    t += L"…";
+                std::wstring label = p.title;
+                if (measure_text && measure_text(label, 11.0f) > room) {
+                    while (label.size() > 1 && measure_text(label + L"…", 11.0f) > room) label.pop_back();
+                    while (label.size() > 1 && (label.back() == L' ' || label.back() == L'-' || label.back() == L'.')) label.pop_back();
+                    label += L"…";
                 }
                 const uint32_t col = dark_ink ? 0xFFE9EEF7u : 0xFF1D2129u;
-                draw_text(t, D2D1::RectF(rp.left + 6.0f, rp.top, rp.right - 6.0f, rp.bottom), 11.0f * s, p.focused, col, a);
+                draw_text(label, D2D1::RectF(rp.left + 6.0f, rp.top, rp.right - 6.0f, rp.bottom), 11.0f * s, p.focused, col, a);
             }
         }
         dc->PopAxisAlignedClip();
