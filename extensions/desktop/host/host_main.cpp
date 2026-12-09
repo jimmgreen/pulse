@@ -1292,6 +1292,8 @@ int RunRenderSnapshotsMode(const std::wstring& out_dir_str) {
                     pills[2].title = L"Release notes 1.0.27 - draft for review";
                     pills[1].focused = true;
                     for (size_t i = 0; i < pills.size(); ++i) pills[i].hwnd = reinterpret_cast<HWND>(0x100 + i);
+                    live.dock.items[2].windows.clear();
+                    for (const auto& p : pills) live.dock.items[2].windows.push_back(p.hwnd);   // three marks under it
                     live.dock.OpenFlowPills(live.dock.items[2].key, std::move(pills), 0.0);
                     live.dock.flow_blob = {};
                     live.dock.ComputeGeometry(wa, flow_st.settings, live.dock.items[2].rest_cx, 1.0f, 0.0);
@@ -3964,7 +3966,7 @@ private:
         const bool leaving = edge_dock_.Leaving();
         const float target_reveal = leaving ? 0.0f : 1.0f;
         if (std::fabs(target_reveal - m.reveal) > 0.0005f) {
-            const float step = dt / (state_.settings.dock_style == 1 ? 0.36f : 0.30f);   // the desktop Dock's slide
+            const float step = dt / (state_.settings.dock_style == 1 ? 0.46f : 0.30f);   // 流转栏: flow-bar.html's .5 s spring
             m.reveal = target_reveal > m.reveal ? std::min(target_reveal, m.reveal + step) : std::max(target_reveal, m.reveal - step);
             changed = true;
         }

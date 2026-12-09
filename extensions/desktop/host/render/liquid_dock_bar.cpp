@@ -4624,19 +4624,28 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
             if (mic || cam) DrawDockDeviceUseDots(dc, br.Get(), icon_rect, mic, cam, item_alpha);
         }
 
-        // 流转栏: a short line under the icon, longer and in colour for the app in front.
+        // 流转栏: a mark per window under the icon (up to 4, flow-bar.html's .dots); the app in front has its first
+        // one long and in colour.
         if (it.running && dock.flow_style && !(is_now_playing && dock.now_playing.playing)) {
-            const float lw = it.active ? 16.0f : 6.0f;
+            const int marks = std::clamp(static_cast<int>(it.windows.size()), 1, 4);
+            const float dot_w = 5.0f, lead_w = 14.0f, mgap = 3.0f;
             const float ly = pill.bottom - 4.5f;
-            const D2D1_RECT_F lr = D2D1::RectF(it.draw_cx - lw * 0.5f, ly - 1.5f, it.draw_cx + lw * 0.5f, ly + 1.5f);
-            if (it.active) {
-                br->SetColor(D2D1::ColorF(0.42f, 0.82f, 1.0f, 0.95f * item_alpha));
-            } else {
-                // same ink rule as the Dock's running dots: `dark_ink` => light marks
-                br->SetColor(dark_ink ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.72f * item_alpha)
-                                      : D2D1::ColorF(0.12f, 0.14f, 0.20f, 0.62f * item_alpha));
+            const float total = (it.active ? lead_w : dot_w) + static_cast<float>(marks - 1) * (dot_w + mgap);
+            float mx = it.draw_cx - total * 0.5f;
+            for (int k = 0; k < marks; ++k) {
+                const bool lead = it.active && k == 0;
+                const float lw = lead ? lead_w : dot_w;
+                const D2D1_RECT_F lr = D2D1::RectF(mx, ly - 1.5f, mx + lw, ly + 1.5f);
+                if (lead) {
+                    br->SetColor(D2D1::ColorF(0.42f, 0.82f, 1.0f, 0.95f * item_alpha));
+                } else {
+                    // same ink rule as the Dock's running dots: `dark_ink` => light marks
+                    br->SetColor(dark_ink ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.72f * item_alpha)
+                                          : D2D1::ColorF(0.12f, 0.14f, 0.20f, 0.62f * item_alpha));
+                }
+                dc->FillRoundedRectangle(D2D1::RoundedRect(lr, 1.5f, 1.5f), br.Get());
+                mx += lw + mgap;
             }
-            dc->FillRoundedRectangle(D2D1::RoundedRect(lr, 1.5f, 1.5f), br.Get());
         } else if (it.running) {
             const D2D1_POINT_2F dot_pt = vertical
                 ? D2D1::Point2F(dot_side_x, it.draw_cy)
@@ -4686,31 +4695,34 @@ void DrawLiquidDockBarContents(ID2D1Factory* factory,
             const D2D1_RECT_F r = D2D1::RectF(cx - hw, cy - hh, cx + hw, cy + hh);
             const bool hot = static_cast<int>(i) == dock.flow_hot_pill;
             const bool pressed = hot && dock.flow_pill_pressed;
-            const D2D1_RECT_F rp = pressed ? D2D1::RectF(r.left + 2.0f, r.top + 1.0f, r.right - 2.0f, r.bottom - 1.0f) : r;
+            // flow-bar.html: a press squeezes the capsule to 0.93.
+            const float pk = pressed ? 0.93f : 1.0f;
+            const float qcx = (r.left + r.right) * 0.5f, qcy = (r.top + r.bottom) * 0.5f;
+            const D2D1_RECT_F rp = D2D1::RectF(qcx - (r.right - r.left) * 0.5f * pk, qcy - (r.bottom - r.top) * 0.5f * pk,
+                                               qcx + (r.right - r.left) * 0.5f * pk, qcy + (r.bottom - r.top) * 0.5f * pk);
+            // Quiet glass chips (#ffffff12, hovered #ffffff26, the window in front #ffffff1c with a faint rim);
+            // on a light bar the same steps in dark ink.
             const float ink = dark_ink ? 1.0f : 0.0f;
-            br->SetColor(D2D1::ColorF(ink, ink, ink, ((dark_ink ? 0.08f : 0.06f) + (hot ? 0.07f : 0.0f) +
-                                                      (p.focused ? 0.04f : 0.0f)) * a));
-            dc->FillRoundedRectangle(D2D1::RoundedRect(rp, 7.0f * s, 7.0f * s), br.Get());
+            const float fill_a = hot ? (dark_ink ? 0.15f : 0.11f)
+                                     : (p.focused ? (dark_ink ? 0.11f : 0.085f) : (dark_ink ? 0.07f : 0.055f));
+            br->SetColor(D2D1::ColorF(ink, ink, ink, fill_a * a));
+            dc->FillRoundedRectangle(D2D1::RoundedRect(rp, 7.0f * s * pk, 7.0f * s * pk), br.Get());
             if (p.focused) {
-                br->SetColor(D2D1::ColorF(0.42f, 0.70f, 1.0f, 0.62f * a));
+                br->SetColor(D2D1::ColorF(ink, ink, ink, (dark_ink ? 0.22f : 0.16f) * a));
                 dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(rp.left + 0.5f, rp.top + 0.5f, rp.right - 0.5f, rp.bottom - 0.5f),
-                                                           6.5f * s, 6.5f * s), br.Get(), 1.0f);
-            } else {
-                br->SetColor(D2D1::ColorF(ink, ink, ink, (dark_ink ? 0.10f : 0.08f) * a));
-                dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(rp.left + 0.5f, rp.top + 0.5f, rp.right - 0.5f, rp.bottom - 0.5f),
-                                                           6.5f * s, 6.5f * s), br.Get(), 1.0f);
+                                                           6.5f * s * pk, 6.5f * s * pk), br.Get(), 1.0f);
             }
             if (draw_text && a > 0.05f && !p.title.empty()) {
                 // Fit the title, ending in "…" when it is longer than the capsule.
                 const float room = (p.rect.right - p.rect.left) - 18.0f;
                 std::wstring label = p.title;
-                if (measure_text && measure_text(label, 11.0f) > room) {
-                    while (label.size() > 1 && measure_text(label + L"…", 11.0f) > room) label.pop_back();
+                if (measure_text && measure_text(label, 10.5f) > room) {
+                    while (label.size() > 1 && measure_text(label + L"…", 10.5f) > room) label.pop_back();
                     while (label.size() > 1 && (label.back() == L' ' || label.back() == L'-' || label.back() == L'.')) label.pop_back();
                     label += L"…";
                 }
                 const uint32_t col = dark_ink ? 0xFFE9EEF7u : 0xFF1D2129u;
-                draw_text(label, D2D1::RectF(rp.left + 6.0f, rp.top, rp.right - 6.0f, rp.bottom), 11.0f * s, p.focused, col, a);
+                draw_text(label, D2D1::RectF(rp.left + 6.0f, rp.top, rp.right - 6.0f, rp.bottom), 10.5f * s, p.focused, col, a);
             }
         }
         dc->PopAxisAlignedClip();
