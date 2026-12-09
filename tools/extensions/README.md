@@ -51,6 +51,7 @@ python tools/extensions/pulse_ext.py --pulse C:/Pulse/pulse.exe --json stop-host
 Additional SDK samples (not `new` templates):
 
 - `examples/native/basic`: minimal ABI-only sample (`CMakeLists.txt` + `plugin.cpp`, no `manifest.json`), surfaced in MCP `native_sdk_describe.abiSamples`.
+- `examples/native/refresh-current`: `pulse.directories` V2 `refresh_current` sample that refreshes the current tab after an external sync and separates accepted, applied, stale and failed outcomes.
 - `sdk/native/samples/archive`: multi-file SDK reference sample (`native_sdk_describe.referenceSamples`) demonstrating `native.files` sidecar binding, `pulse.commands`, `pulse.preview`, `pulse.tasks`, `pulse.staging`, `pulse.settings.pages`, and local 7z/ZIP archive writer integration (`P1.10`). Distinct from the standalone official `extensions/7zip` candidate in the main repository, which additionally integrates `pulse.dialogs` modal password/compression/checksum workflows, encrypted archives, split volumes, and tar variants against official 7-Zip 26.00.
 - `sdk/native/samples/sandboxed-worker`: Stage D out-of-process reference sample (`native_sdk_describe.referenceSamples`) pairing a thin `pulse.commands` + `pulse.tasks` bridge DLL with a zero-GUI sidecar `sandboxed_worker.exe` (`native.files`) governed by a Win32 Job Object (`ActiveProcessLimit = 1`, memory cap, `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, `PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`, explicit pipe handle inheritance) and framed pipe IPC with cooperative cancellation.
 

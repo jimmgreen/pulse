@@ -261,6 +261,13 @@ struct DirectoriesAdapter::Impl {
         std::unique_ptr<fs::DirWatch> source;
         bool ready = false, failed = false;
     };
+    struct RefreshRequest {
+        PulseDirectoryCompletionFn callback = nullptr;
+        void *user = nullptr;
+        std::wstring path;
+        std::string utf8_path;
+        uint64_t generation = 0, tab_token = 0, navigation_revision = 0;
+    };
     CallerBinding caller;
     DirectoriesBackend backend;
     std::string package_id;
@@ -271,6 +278,8 @@ struct DirectoriesAdapter::Impl {
     std::unordered_map<uint64_t, Directory> directories;
     std::unordered_map<uint64_t, Request> requests;
     std::unordered_map<uint64_t, Watch> watches;
+    std::unordered_map<uint64_t, RefreshRequest> refreshes;
+    std::function<std::optional<uint64_t>()> navigation_source;
     Impl(CallerBinding value, DirectoriesBackend functions) : caller(std::move(value)), backend(std::move(functions)) {}
     ~Impl() { Close(); }
     PulseStatus Ready() {
@@ -358,6 +367,36 @@ struct DirectoriesAdapter::Impl {
         *output = job->id;
         return PULSE_OK;
     }
+    PulseStatus RefreshCurrent(PulseStringView path, uint64_t navigation_revision, uint32_t flags,
+                               PulseDirectoryCompletionFn callback, void *user, uint64_t *output) {
+        if (!output) return PULSE_ERROR_ARGUMENT;
+        *output = 0;
+        const auto status = Ready();
+        if (status != PULSE_OK) return status;
+        if (!backend.refresh_current || !backend.refresh_current_status) return PULSE_ERROR_UNAVAILABLE;
+        if (!callback || flags) return PULSE_ERROR_ARGUMENT;
+        if (!navigation_source) return PULSE_ERROR_UNAVAILABLE;
+        std::wstring copy;
+        if (!Path(path, copy)) return PULSE_ERROR_ARGUMENT;
+        if (requests.size() + refreshes.size() >= kPendingLimit) return PULSE_ERROR_STATE;
+        const auto navigation = navigation_source();
+        if (!navigation || *navigation != navigation_revision) return PULSE_ERROR_STATE;
+        const auto id = NewId();
+        if (!id) return PULSE_ERROR_STATE;
+        auto utf8 = Utf8(copy);
+        uint64_t generation = 0, tab_token = 0;
+        const auto accepted = backend.refresh_current(caller, copy, &generation, &tab_token);
+        if (accepted != PULSE_OK) return accepted;
+        if (!generation || !tab_token) return PULSE_ERROR_STATE;
+        RefreshRequest request;
+        request.callback = callback; request.user = user; request.path = std::move(copy);
+        request.utf8_path = std::move(utf8); request.generation = generation; request.tab_token = tab_token;
+        request.navigation_revision = navigation_revision;
+        refreshes.emplace(id, std::move(request));
+        *output = id;
+        workers->NotifyWake();
+        return PULSE_OK;
+    }
     PulseStatus SnapshotRequest(uint32_t operation, uint64_t id, uint64_t snapshot_id, uint64_t entry_id,
                                 uint32_t offset, uint32_t limit, PulseDirectoryCompletionFn callback, void *user,
                                 uint64_t *output) {
@@ -431,6 +470,7 @@ struct DirectoriesAdapter::Impl {
     PulseStatus Cancel(uint64_t id) {
         const auto status = Ready();
         if (status != PULSE_OK) return status;
+        if (refreshes.erase(id)) return PULSE_OK;
         const auto found = requests.find(id);
         if (found == requests.end()) return PULSE_ERROR_STATE;
         found->second.job->cancelled = true;
@@ -457,6 +497,7 @@ struct DirectoriesAdapter::Impl {
         workers->closed = true;
         for (auto &[id, request] : requests) { (void)id; request.job->cancelled = true; }
         requests.clear();
+        refreshes.clear();
         watches.clear();
         directories.clear();
         { std::lock_guard lock(workers->mutex); workers->results.clear(); workers->signals.clear(); }
@@ -536,6 +577,48 @@ struct DirectoriesAdapter::Impl {
         } catch (...) { Close(); }
         --callbacks;
     }
+    void CompleteRefreshes() {
+        if (refreshes.empty()) return;
+        struct Finished {
+            uint64_t id;
+            RefreshRequest request;
+            RefreshCurrentProgress progress;
+        };
+        std::vector<Finished> finished;
+        const auto current_navigation = navigation_source ? navigation_source() : std::nullopt;
+        for (auto it = refreshes.begin(); it != refreshes.end();) {
+            RefreshCurrentProgress progress;
+            const auto status = !current_navigation || *current_navigation != it->second.navigation_revision
+                ? PULSE_ERROR_STATE
+                : backend.refresh_current_status(caller, it->second.path, it->second.generation,
+                                                 it->second.tab_token, progress);
+            if (status != PULSE_OK) progress.state = RefreshCurrentState::Stale;
+            if (progress.state == RefreshCurrentState::Pending) { ++it; continue; }
+            finished.push_back({it->first, std::move(it->second), progress});
+            it = refreshes.erase(it);
+        }
+        for (auto &entry : finished) {
+            if (Ready() != PULSE_OK) return;
+            auto &request = entry.request;
+            PulseDirectoryReply reply{};
+            reply.size = sizeof(reply); reply.operation = PULSE_DIRECTORY_REFRESH_CURRENT;
+            reply.request_id = entry.id; reply.status = PULSE_OK;
+            reply.system_error = entry.progress.state == RefreshCurrentState::Completed ? 0 : entry.progress.system_error;
+            const char *error = nullptr;
+            if (entry.progress.state == RefreshCurrentState::Failed) { reply.status = PULSE_ERROR_LOAD; error = "refresh_failed"; }
+            else if (entry.progress.state == RefreshCurrentState::Stale) { reply.status = PULSE_ERROR_STATE; error = "stale_request"; }
+            if (error) reply.error = {error, static_cast<uint32_t>(std::strlen(error))};
+            reply.path = View(request.utf8_path);
+            reply.total = entry.progress.state == RefreshCurrentState::Completed ? entry.progress.rows : 0;
+            reply.next_offset = UINT32_MAX;
+            ++callbacks;
+            try {
+                const crash_guard::CallScope call_scope(package_id.c_str());
+                request.callback(request.user, &reply);
+            } catch (...) { Close(); }
+            --callbacks;
+        }
+    }
     void Poll() {
         if (polling || Ready() != PULSE_OK) return;
         polling = true;
@@ -551,6 +634,8 @@ struct DirectoriesAdapter::Impl {
             if (Ready() != PULSE_OK) return;
             Deliver(std::move(result));
         }
+        CompleteRefreshes();
+        if (Ready() != PULSE_OK) return;
         for (const auto &[id, signal] : signals) {
             if (Ready() != PULSE_OK) return;
             auto found = watches.find(id);
@@ -609,14 +694,40 @@ PulseDirectoriesV1 DirectoriesAdapter::Table() const noexcept {
     };
     return table;
 }
+PulseDirectoriesV2 DirectoriesAdapter::TableV2() const noexcept {
+    static_assert(offsetof(PulseDirectoriesV2, refresh_current) == sizeof(PulseDirectoriesV1));
+    static_assert(sizeof(PulseDirectoriesV2) == sizeof(PulseDirectoriesV1) + sizeof(void *));
+    PulseDirectoriesV2 table{};
+    const auto v1 = Table();
+    std::memcpy(&table, &v1, sizeof(v1));
+    table.size = sizeof(table); table.version = PULSE_DIRECTORIES_VERSION_2;
+    table.refresh_current = [](void *context, PulseStringView path, uint64_t navigation_revision, uint32_t flags,
+                               PulseDirectoryCompletionFn callback, void *user, uint64_t *output) {
+        return Boundary([&] {
+            return context ? static_cast<Impl *>(context)->RefreshCurrent(path, navigation_revision, flags, callback, user, output)
+                           : PULSE_ERROR_ARGUMENT;
+        });
+    };
+    return table;
+}
 PulseStatus DirectoriesAdapter::Query(uint32_t version, void *output, uint32_t size) const noexcept {
     return Boundary([&]() -> PulseStatus {
         if (!output) return PULSE_ERROR_ARGUMENT;
-        if (version != PULSE_DIRECTORIES_VERSION_1 || size < sizeof(PulseDirectoriesV1)) return PULSE_ERROR_ABI;
         const auto status = impl_->Ready();
         if (status != PULSE_OK) return status;
-        const auto table = Table(); std::memcpy(output, &table, sizeof(table));
-        return PULSE_OK;
+        if (version == PULSE_DIRECTORIES_VERSION_1) {
+            if (size < sizeof(PulseDirectoriesV1)) return PULSE_ERROR_ABI;
+            const auto table = Table();
+            std::memcpy(output, &table, sizeof(table));
+            return PULSE_OK;
+        }
+        if (version == PULSE_DIRECTORIES_VERSION_2) {
+            if (size < sizeof(PulseDirectoriesV2)) return PULSE_ERROR_ABI;
+            const auto table = TableV2();
+            std::memcpy(output, &table, sizeof(table));
+            return PULSE_OK;
+        }
+        return PULSE_ERROR_ABI;
     });
 }
 PulseStatus DirectoriesAdapter::Close() noexcept { return impl_ ? impl_->Close() : PULSE_OK; }
@@ -714,6 +825,13 @@ bool DirectoriesAdapter::HasPendingWatchStart() const noexcept {
         if (!watch.ready && !watch.failed) return true;
     }
     return false;
+}
+bool DirectoriesAdapter::HasPendingRefresh() const noexcept {
+    return impl_ && !impl_->closed && GetCurrentThreadId() == impl_->thread && !impl_->refreshes.empty();
+}
+void DirectoriesAdapter::SetNavigationSource(std::function<std::optional<uint64_t>()> navigation) noexcept {
+    if (!impl_ || GetCurrentThreadId() != impl_->thread) return;
+    impl_->navigation_source = std::move(navigation);
 }
 void DirectoriesAdapter::SetWake(std::function<void()> wake, std::string package_id) noexcept {
     if (!impl_ || GetCurrentThreadId() != impl_->thread) return;

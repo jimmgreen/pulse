@@ -148,6 +148,12 @@ struct Tab {
     uint64_t pending_generation = 0;
     uint64_t interactive_permission_generation = 0;
     uint64_t applied_generation = 0;
+    // Last background-listing outcome for pulse.directories refresh_current:
+    // 0 on success, Win32 error on failure, ERROR_CANCELLED when superseded.
+    uint32_t last_listing_error = 0;
+    // Lazily assigned owner/directory refresh identity; never reused, survives
+    // focus and layout moves, and scopes SDK refresh completion to this view.
+    uint64_t native_refresh_token = 0;
     fs::SnapshotPtr snapshot;
     std::wstring snapshot_path;
     size_t directory_count = 0;

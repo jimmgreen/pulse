@@ -1,9 +1,11 @@
 #include "../../app/extensions/native/directories_adapter.h"
 #include <windows.h>
 #include <algorithm>
+#include <cstddef>
 #include <cstdio>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -153,6 +155,15 @@ int wmain(int argc, wchar_t **argv) {
               adapter.Query(1, &api, sizeof(api) - 1) == PULSE_ERROR_ABI &&
               adapter.Query(1, nullptr, sizeof(api)) == PULSE_ERROR_ARGUMENT,
               "ABI version, output size and null table rejected");
+        PulseDirectoriesV2 api2{};
+        Check(adapter.Query(2, &api2, sizeof(api2)) == PULSE_OK && api2.size == sizeof(api2) &&
+              api2.version == PULSE_DIRECTORIES_VERSION_2 && api2.refresh_current &&
+              offsetof(PulseDirectoriesV2, refresh_current) == sizeof(PulseDirectoriesV1) &&
+              sizeof(PulseDirectoriesV2) == sizeof(PulseDirectoriesV1) + sizeof(void *),
+              "V2 appends refresh_current without moving any V1 field");
+        Check(adapter.Query(2, &api2, sizeof(api2) - 1) == PULSE_ERROR_ABI &&
+              adapter.Query(3, &api2, sizeof(api2)) == PULSE_ERROR_ABI,
+              "V2 rejects a short output and an unknown version");
         uint64_t request = 0;
         Capture rejected;
         bool invalid_paths = true;
@@ -478,6 +489,179 @@ int wmain(int argc, wchar_t **argv) {
                   names_over.error == "directory_name_limit_exceeded" && !names_over.total,
                   "over 16 MiB of real UTF-8 names fails atomically instead of truncating");
             bounds.Close();
+        }
+        {
+            struct RefreshProbe {
+                uint64_t navigation = 7, generation = 0, token = 0;
+                unsigned starts = 0, polls = 0, navigation_calls = 0;
+                DWORD poll_thread = 0;
+                RefreshCurrentProgress next;
+            } probe;
+            DirectoriesBackend refresh_functions;
+            refresh_functions.live = [&](const CallerBinding &binding) { return registry.ValidateBinding(binding); };
+            refresh_functions.open_item = [](const CallerBinding &, const std::wstring &, bool) { return PULSE_OK; };
+            refresh_functions.refresh_current = [&](const CallerBinding &, const std::wstring &path,
+                                                    uint64_t *generation, uint64_t *token) {
+                if (path != main_path) return PULSE_ERROR_STATE;
+                ++probe.starts;
+                if (probe.next.state != RefreshCurrentState::Pending || !probe.generation) {
+                    probe.generation += 10;
+                    probe.token = 1000 + probe.starts;
+                }
+                *generation = probe.generation;
+                *token = probe.token;
+                return PULSE_OK;
+            };
+            refresh_functions.refresh_current_status = [&](const CallerBinding &, const std::wstring &path,
+                uint64_t generation, uint64_t token, RefreshCurrentProgress &progress) {
+                ++probe.polls;
+                probe.poll_thread = GetCurrentThreadId();
+                if (path != main_path || generation != probe.generation || token != probe.token)
+                    return PULSE_ERROR_STATE;
+                progress = probe.next;
+                return PULSE_OK;
+            };
+            DirectoriesAdapter refresh(*caller, refresh_functions);
+            refresh.SetNavigationSource([&]() -> std::optional<uint64_t> {
+                ++probe.navigation_calls;
+                return probe.navigation;
+            });
+            PulseDirectoriesV2 rv2{};
+            Check(refresh.Query(2, &rv2, sizeof(rv2)) == PULSE_OK && rv2.refresh_current,
+                  "refresh-capable attachment publishes pulse.directories V2");
+            refresh.Poll();
+            Check(!probe.navigation_calls, "an idle poll does not probe context navigation");
+            uint64_t request_id = 0;
+            Capture refresh_reply;
+            Check(rv2.refresh_current(rv2.context, View(text), 6, 0, Capture::Done, &refresh_reply, &request_id) == PULSE_ERROR_STATE &&
+                  !request_id && !refresh_reply.calls && !probe.starts,
+                  "a stale pulse.context navigation revision is rejected before host work");
+            Check(rv2.refresh_current(rv2.context, View(text), 7, 1, Capture::Done, &refresh_reply, &request_id) == PULSE_ERROR_ARGUMENT &&
+                  rv2.refresh_current(rv2.context, View("relative"), 7, 0, Capture::Done, &refresh_reply, &request_id) == PULSE_ERROR_ARGUMENT &&
+                  rv2.refresh_current(rv2.context, View(text), 7, 0, nullptr, &refresh_reply, &request_id) == PULSE_ERROR_ARGUMENT &&
+                  rv2.refresh_current(rv2.context, View(text), 7, 0, Capture::Done, &refresh_reply, nullptr) == PULSE_ERROR_ARGUMENT &&
+                  !probe.starts, "flags, path, callback and output are validated before host work");
+            probe.next = {};
+            probe.next.state = RefreshCurrentState::Pending;
+            refresh_reply = {};
+            Check(rv2.refresh_current(rv2.context, View(text), 7, 0, Capture::Done, &refresh_reply, &request_id) == PULSE_OK &&
+                  request_id && probe.starts == 1 && !refresh_reply.calls && refresh.HasPendingRefresh(),
+                  "refresh_current accepts asynchronously and keeps the session timer armed");
+            probe.next.state = RefreshCurrentState::Completed;
+            probe.next.rows = 17;
+            Check(Pump(refresh, [&] { return refresh_reply.calls != 0; }) && refresh_reply.status == PULSE_OK &&
+                  refresh_reply.operation == PULSE_DIRECTORY_REFRESH_CURRENT && refresh_reply.total == 17 &&
+                  refresh_reply.path == text && !refresh_reply.directory && !refresh_reply.snapshot &&
+                  refresh_reply.rows.empty() && refresh_reply.next == UINT32_MAX &&
+                  refresh_reply.thread == GetCurrentThreadId() && probe.poll_thread == GetCurrentThreadId() &&
+                  !refresh.HasPendingRefresh(),
+                  "completion reports applied rows on the owner thread, distinct from acceptance");
+            probe.next = {};
+            probe.next.state = RefreshCurrentState::Failed;
+            probe.next.system_error = ERROR_ACCESS_DENIED;
+            refresh_reply = {};
+            Check(rv2.refresh_current(rv2.context, View(text), 7, 0, Capture::Done, &refresh_reply, &request_id) == PULSE_OK &&
+                  Pump(refresh, [&] { return refresh_reply.calls != 0; }) && refresh_reply.status == PULSE_ERROR_LOAD &&
+                  refresh_reply.system_error == ERROR_ACCESS_DENIED && refresh_reply.error == "refresh_failed" &&
+                  !refresh_reply.total,
+                  "enumeration failure is reported separately from stale or accepted");
+            probe.next = {};
+            probe.next.state = RefreshCurrentState::Stale;
+            refresh_reply = {};
+            Check(rv2.refresh_current(rv2.context, View(text), 7, 0, Capture::Done, &refresh_reply, &request_id) == PULSE_OK &&
+                  Pump(refresh, [&] { return refresh_reply.calls != 0; }) && refresh_reply.status == PULSE_ERROR_STATE &&
+                  refresh_reply.error == "stale_request",
+                  "a request whose tab/path moved reports a distinct stale failure");
+            probe.next = {};
+            probe.next.state = RefreshCurrentState::Completed;
+            probe.next.rows = 9;
+            refresh_reply = {};
+            Check(rv2.refresh_current(rv2.context, View(text), 7, 0, Capture::Done, &refresh_reply, &request_id) == PULSE_OK &&
+                  !refresh_reply.calls,
+                  "a refresh accepted at one navigation revision is still pending");
+            probe.navigation = 8;
+            Check(Pump(refresh, [&] { return refresh_reply.calls != 0; }) && refresh_reply.status == PULSE_ERROR_STATE &&
+                  refresh_reply.error == "stale_request",
+                  "a navigation revision change after acceptance makes the completion stale");
+            probe.navigation = 7;
+            probe.next = {};
+            probe.next.state = RefreshCurrentState::Pending;
+            probe.generation = 0;
+            const auto starts_before_join = probe.starts;
+            refresh_reply = {};
+            rv2.refresh_current(rv2.context, View(text), 7, 0, Capture::Done, &refresh_reply, &request_id);
+            const uint64_t joined_first = request_id;
+            const uint64_t first_generation = probe.generation;
+            rv2.refresh_current(rv2.context, View(text), 7, 0, Capture::Done, &refresh_reply, &request_id);
+            const uint64_t joined_second = request_id;
+            Check(joined_first && joined_second && joined_first != joined_second && probe.generation == first_generation &&
+                  probe.starts == starts_before_join + 2,
+                  "concurrent requests keep the host's joined generation but distinct request IDs");
+            probe.next.state = RefreshCurrentState::Completed;
+            probe.next.rows = 4;
+            Check(Pump(refresh, [&] { return refresh_reply.calls != 0; }),
+                  "joined requests complete together");
+            probe.next = {};
+            probe.next.state = RefreshCurrentState::Completed;
+            probe.next.rows = 3;
+            Capture chained;
+            bool chained_once = false;
+            uint64_t chained_id = 0;
+            chained.hook = [&] {
+                if (chained_once) return;
+                chained_once = true;
+                Check(rv2.refresh_current(rv2.context, View(text), 7, 0, Capture::Done, &chained, &chained_id) == PULSE_OK &&
+                      chained_id, "a completion callback may start a new refresh without recursing");
+            };
+            Check(rv2.refresh_current(rv2.context, View(text), 7, 0, Capture::Done, &chained, &request_id) == PULSE_OK &&
+                  Pump(refresh, [&] { return chained.calls == 2; }) && chained_once && chained.status == PULSE_OK,
+                  "the new request is delivered by a later poll, not reentrantly");
+            probe.next = {};
+            probe.next.state = RefreshCurrentState::Completed;
+            refresh_reply = {};
+            Check(rv2.refresh_current(rv2.context, View(text), 7, 0, Capture::Done, &refresh_reply, &request_id) == PULSE_OK &&
+                  rv2.cancel(rv2.context, request_id) == PULSE_OK,
+                  "cancel accepts an outstanding refresh request");
+            refresh.Poll();
+            Check(!refresh_reply.calls && !refresh.HasPendingRefresh(),
+                  "cancel suppresses the deferred refresh completion");
+            PulseStatus wrong_thread_refresh = PULSE_OK;
+            std::thread refresh_thread([&] {
+                wrong_thread_refresh = rv2.refresh_current(rv2.context, View(text), 7, 0, Capture::Done, &refresh_reply, &request_id);
+            });
+            refresh_thread.join();
+            Check(wrong_thread_refresh == PULSE_ERROR_STATE, "refresh_current is owner-thread only");
+            DirectoriesAdapter bounded_refresh(*caller, refresh_functions);
+            bounded_refresh.SetNavigationSource([&]() -> std::optional<uint64_t> { return probe.navigation; });
+            PulseDirectoriesV2 bounded_api{};
+            bounded_refresh.Query(2, &bounded_api, sizeof(bounded_api));
+            probe.next = {};
+            probe.next.state = RefreshCurrentState::Pending;
+            probe.generation = 0;
+            bool accepted = true;
+            std::vector<uint64_t> outstanding;
+            for (unsigned index = 0; index < 32; ++index) {
+                accepted = bounded_api.refresh_current(bounded_api.context, View(text), 7, 0, Capture::Done, &rejected,
+                                                        &request_id) == PULSE_OK && accepted;
+                outstanding.push_back(request_id);
+            }
+            Check(accepted && bounded_refresh.HasPendingRefresh() &&
+                  bounded_api.refresh_current(bounded_api.context, View(text), 7, 0, Capture::Done, &rejected, &request_id) == PULSE_ERROR_STATE,
+                  "32 pending refreshes are bounded without dropping accepted work");
+            for (const auto id : outstanding) bounded_api.cancel(bounded_api.context, id);
+            Check(!bounded_refresh.HasPendingRefresh(), "cancelling every refresh drains the pending set");
+            DirectoriesAdapter closing_refresh(*caller, refresh_functions);
+            closing_refresh.SetNavigationSource([&]() -> std::optional<uint64_t> { return probe.navigation; });
+            PulseDirectoriesV2 closing_api{};
+            closing_refresh.Query(2, &closing_api, sizeof(closing_api));
+            probe.next = {};
+            probe.next.state = RefreshCurrentState::Completed;
+            closing_api.refresh_current(closing_api.context, View(text), 7, 0, Capture::Done, &refresh_reply, &request_id);
+            Check(closing_refresh.Close() == PULSE_OK, "adapter close accepts a pending refresh");
+            closing_refresh.Poll();
+            Check(!refresh_reply.calls, "adapter close suppresses a pending refresh completion");
+            bounded_refresh.Close();
+            refresh.Close();
         }
 #if defined(PULSE_DIRECTORIES_TEST)
         {

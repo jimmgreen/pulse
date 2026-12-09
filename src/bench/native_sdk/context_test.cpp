@@ -56,6 +56,21 @@ int main() {
     Check(r.calls == 1 && r.directory == f.state.directory && r.mode == "details" && (r.changes & PULSE_CONTEXT_INITIAL), "initial loaded context uses borrowed typed snapshot");
     const auto initial = r.revision; adapter.Poll(); adapter.Poll();
     Check(r.calls == 1 && r.revision == initial, "unchanged ticks do not emit callbacks");
+    {
+        Fixture probe_fixture;
+        ContextAdapter probe_adapter(probe_fixture.caller, probe_fixture.Backend());
+        auto probe_api = probe_adapter.Table();
+        Receiver probe_receiver; uint64_t probe_id = 0;
+        probe_api.subscribe(probe_api.context, Receiver::Call, &probe_receiver, &probe_id);
+        probe_adapter.Poll();
+        const auto delivered_navigation = probe_receiver.navigation;
+        probe_fixture.state.directory = "C:\\other";
+        const auto probed = probe_adapter.NavigationRevision();
+        probe_adapter.Poll();
+        Check(probed && *probed == delivered_navigation + 1 &&
+            probe_receiver.navigation == *probed && (probe_receiver.changes & PULSE_CONTEXT_NAVIGATION),
+            "navigation probe does not consume pending subscriber delivery");
+    }
     f.state.selection_count = 2; ++f.state.selection_epoch; adapter.Poll();
     Check(r.calls == 2 && r.count == 2 && r.changes == PULSE_CONTEXT_SELECTION, "selection-only change has specific event mask");
     const auto selected = r.selection; ++f.state.selection_epoch; adapter.Poll();
@@ -90,10 +105,13 @@ int main() {
     for (auto token : subscriptions) api.unsubscribe(api.context, token);
     Receiver first, second; uint64_t a = 0, b = 0;
     api.subscribe(api.context, Receiver::Call, &first, &a); api.subscribe(api.context, Receiver::Call, &second, &b);
+    const auto nav_before = adapter.NavigationRevision();
+    bool nav_inside_ok = false;
     PulseStatus recursive = PULSE_OK;
-    first.during = [&] { recursive = api.get(api.context, Receiver::Call, &direct); api.unsubscribe(api.context, b); Check(adapter.CallbackActive(), "callback unload gate is active while DLL callback runs"); };
+    first.during = [&] { recursive = api.get(api.context, Receiver::Call, &direct); api.unsubscribe(api.context, b); const auto nav = adapter.NavigationRevision(); nav_inside_ok = nav && nav_before && *nav == *nav_before; Check(adapter.CallbackActive(), "callback unload gate is active while DLL callback runs"); };
     adapter.Poll();
     Check(first.calls == 1 && second.calls == 0 && recursive == PULSE_ERROR_STATE, "callback may remove later callback; nested callback reads rejected");
+    Check(nav_inside_ok, "navigation revision readable inside subscription callback");
     first.during = [&] { adapter.Poll(); adapter.Close(); };
     ++f.state.selection_epoch; adapter.Poll();
     const auto stopped_calls = first.calls; ++f.state.selection_epoch; adapter.Poll();

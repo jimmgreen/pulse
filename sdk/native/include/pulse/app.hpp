@@ -32,6 +32,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace pulse::sdk {
@@ -732,6 +733,50 @@ public:
         }, &out);
         return out;
     }
+    // Ask the host to re-enumerate the folder this context came from, after an
+    // external change or cloud sync. PULSE_OK means accepted, not finished; `done`
+    // runs later on the UI thread with PULSE_OK and the applied row count, or
+    // PULSE_ERROR_STATE/LOAD and system_error. The host rejects stale contexts,
+    // coalesces concurrent requests, keeps history/sort/view, and restores
+    // selection/scroll where possible. Returns UNAVAILABLE on hosts without
+    // pulse.directories V2; keep a manual-refresh fallback for those.
+    using FolderRefreshFn = std::function<void(PulseStatus status, uint32_t system_error, uint64_t rows)>;
+    PulseStatus RefreshCurrentFolder(const FolderContext& folder, FolderRefreshFn done, uint32_t flags = 0,
+                                     uint64_t* request_id = nullptr) {
+        if (request_id) *request_id = 0;
+        if (!active_) return PULSE_ERROR_STATE;
+        if (!directories_) return PULSE_ERROR_UNAVAILABLE;
+        if (folder.directory.empty()) return PULSE_ERROR_ARGUMENT;
+        std::erase_if(refresh_slots_, [](const auto& entry) { return entry.second->done; });
+        auto slot = std::make_unique<RefreshSlot>();
+        slot->fn = std::move(done);
+        const auto& api = directories_->Table();
+        uint64_t request = 0;
+        const auto status = api.refresh_current(api.context, View(folder.directory), folder.navigation_revision, flags,
+            [](void* user, const PulseDirectoryReply* reply) noexcept {
+                auto* self = static_cast<RefreshSlot*>(user);
+                self->done = true;
+                // Keep the callable alive: `done` may call RefreshCurrentFolder or
+                // CancelRefresh, which erases this slot while it is running.
+                auto fn = std::move(self->fn);
+                if (!reply || !fn) return;
+                try { fn(reply->status, reply->system_error, reply->total); } catch (...) {}
+            }, slot.get(), &request);
+        if (status == PULSE_OK) {
+            refresh_slots_.emplace(request, std::move(slot));
+            if (request_id) *request_id = request;
+        }
+        return status;
+    }
+    // Suppresses a pending RefreshCurrentFolder completion; OK even if it already
+    // finished, STATE when the host no longer knows the request.
+    PulseStatus CancelRefresh(uint64_t request_id) {
+        if (!directories_) return PULSE_ERROR_UNAVAILABLE;
+        const auto& api = directories_->Table();
+        const auto status = api.cancel(api.context, request_id);
+        if (status == PULSE_OK) refresh_slots_.erase(request_id);
+        return status;
+    }
 
     // ---- used by PULSE_APP; do not call ----
     PulseStatus StartInternal() {
@@ -749,6 +794,7 @@ public:
         columns_ = ColumnsClient::TryQuery(host_);
         statusbar_ = StatusBarClient::TryQuery(host_);
         context_ = ContextClient::TryQuery(host_);
+        directories_ = DirectoriesClient::TryQuery(host_);
         fileevents_ = FileEventsClient::TryQuery(host_);
         preview_ = PreviewClient::TryQuery(host_);
         (void)dialog_.Init(host_);
@@ -776,6 +822,15 @@ public:
         const bool was_active = active_;
         active_ = false;
         if (was_active) { try { OnStop(); } catch (...) {} }
+        if (directories_) {
+            const auto& api = directories_->Table();
+            for (const auto& [id, slot] : refresh_slots_) {
+                (void)slot;
+                (void)api.cancel(api.context, id);
+            }
+        }
+        refresh_slots_.clear();
+        directories_.reset();
         column_regs_.clear();   // waits for a running column callback
         status_items_.clear();
         context_subs_.clear();
@@ -792,6 +847,10 @@ public:
 
 private:
     friend class CommandBuilder;
+    struct RefreshSlot {
+        FolderRefreshFn fn;
+        bool done = false;
+    };
     struct CommandEntry {
         std::string id;
         CommandBuilder spec;
@@ -977,6 +1036,8 @@ private:
     std::optional<StatusBarClient> statusbar_;
     std::vector<std::pair<std::string, StatusBarClient::Item>> status_items_;
     std::optional<ContextClient> context_;
+    std::optional<DirectoriesClient> directories_;
+    std::unordered_map<uint64_t, std::unique_ptr<RefreshSlot>> refresh_slots_;
     std::vector<ContextClient::Subscription> context_subs_;
     std::optional<FileEventsClient> fileevents_;
     std::vector<FileEventsClient::Subscription> file_subs_;

@@ -3,6 +3,7 @@
 #include "../runtime.h"
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -36,6 +37,7 @@ class ContextAdapter {
     ContextAdapter &operator=(const ContextAdapter &) = delete;
     PulseContextV1 Table() const noexcept;
     PulseStatus Query(uint32_t version, void *table, uint32_t size) const noexcept;
+    std::optional<uint64_t> NavigationRevision() const noexcept;
     void SetWake(std::function<void()> wake, std::string package_id = {}) noexcept;
     void Poll() noexcept;
     void Close() noexcept;

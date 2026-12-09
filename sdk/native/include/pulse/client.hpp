@@ -7,6 +7,7 @@
 #include "ui_events.h"
 #include "ui_data.h"
 #include "dispatch.h"
+#include "directories.h"
 #include "commands.h"
 #include "diagnostics.h"
 #include "dialogs.h"
@@ -3048,6 +3049,26 @@ struct FolderContext {
     }
 };
 using FolderContextFn = std::function<void(const FolderContext&)>;
+
+// pulse.directories V2 (refresh_current). Querying V2 is optional: an older host
+// returns PULSE_ERROR_ABI/UNAVAILABLE and the caller keeps its manual refresh path.
+class DirectoriesClient {
+  public:
+    static std::optional<DirectoriesClient> TryQuery(const Host& host) {
+        PulseDirectoriesV2 api{};
+        if (host.Query(PULSE_DIRECTORIES_INTERFACE_NAME, PULSE_DIRECTORIES_VERSION_2, api) != PULSE_OK ||
+            api.version < PULSE_DIRECTORIES_VERSION_2 || api.size < sizeof(PulseDirectoriesV2) ||
+            !api.refresh_current)
+            return std::nullopt;
+        DirectoriesClient out;
+        out.api_ = api;
+        return out;
+    }
+    const PulseDirectoriesV2& Table() const noexcept { return api_; }
+
+  private:
+    PulseDirectoriesV2 api_{};
+};
 
 class ContextClient {
     PulseContextV1 api_{};

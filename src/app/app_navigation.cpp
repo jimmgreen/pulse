@@ -1890,6 +1890,7 @@ static bool ApplyWorkerResultToWindow(AppState& s, app::WorkResult& res, bool ag
             awaited = true;
             tab->loading = false;
             tab->pending_generation = 0;
+            tab->last_listing_error = res.listing_error;
             tab->net_readonly = fs::IsUncPath(res.path);
             if (tab->explorer_handoff) ExplorerTakeoverProbeNavigation(s, tab, "listing-failed", static_cast<unsigned>(res.generation));
             CompleteExplorerNavigation(*tab, res.generation, false);
@@ -2008,6 +2009,7 @@ static bool ApplyWorkerResultToWindow(AppState& s, app::WorkResult& res, bool ag
             tab->loading = false;
             tab->pending_generation = 0;
             tab->applied_generation = res.generation;
+            tab->last_listing_error = res.cancelled ? ERROR_CANCELLED : ERROR_SUCCESS;
             tab->net_readonly = false;
             tab->banner_title.clear();
             tab->banner_message.clear();

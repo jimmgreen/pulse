@@ -74,6 +74,24 @@ struct ContextAdapter::State : std::enable_shared_from_this<State> {
         initialized = true;
         return changes;
     }
+    std::optional<uint64_t> NavigationRevision() noexcept {
+        try {
+            if (closed || GetCurrentThreadId() != thread || !backend.capture) return std::nullopt;
+            // Inside a subscription callback the delivered snapshot already matches
+            // `navigation`; re-capturing here would mutate the state being observed.
+            if (active) return navigation;
+            if (!backend.live || !backend.live(caller)) { Close(); return std::nullopt; }
+            // Probe without committing: a real Capture() here would consume a
+            // pending navigation change before Poll() can deliver it to subscribers.
+            const auto value = backend.capture();
+            if (!ValidText(value.directory) || !ValidText(value.selection_name) || !ValidText(value.view_mode))
+                return std::nullopt;
+            const bool navigated = !initialized || value.tab_key != current.tab_key ||
+                value.directory != current.directory || value.loading != current.loading;
+            if (navigated && (revision == UINT64_MAX || navigation == UINT64_MAX)) return std::nullopt;
+            return navigation + (navigated ? 1u : 0u);
+        } catch (...) { return std::nullopt; }
+    }
     void Invoke(PulseContextChangeFn callback, void *user, uint32_t changes) {
         // Copy before calling the DLL: a callback may read/update host state or stop.
         const auto value = current;
@@ -204,6 +222,10 @@ void ContextAdapter::SetWake(std::function<void()> wake, std::string package_id)
 void ContextAdapter::Poll() noexcept {
     const auto self = state_;
     try { self->Poll(); } catch (...) { self->Close(); }
+}
+std::optional<uint64_t> ContextAdapter::NavigationRevision() const noexcept {
+    const auto self = state_;
+    try { return self ? self->NavigationRevision() : std::nullopt; } catch (...) { return std::nullopt; }
 }
 void ContextAdapter::Close() noexcept { state_->Close(); }
 bool ContextAdapter::CallbackActive() const noexcept { return state_->active; }

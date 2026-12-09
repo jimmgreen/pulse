@@ -347,8 +347,8 @@ def check_all(root=ROOT):
             creator_mod = _load_module_from(root, "project_creator.py", "_check_creator")
             if creator_mod.templates(root) != packable_templates:
                 errors.append("project_creator.templates() does not match examples/native/catalog.json")
-            if creator_mod.abi_samples(root) != ("basic",):
-                errors.append(f"project_creator.abi_samples() expected ('basic',), got {creator_mod.abi_samples(root)}")
+            if creator_mod.abi_samples(root) != ("basic", "refresh-current"):
+                errors.append(f"project_creator.abi_samples() expected ('basic', 'refresh-current'), got {creator_mod.abi_samples(root)}")
 
     # 5. Optional native-sdk-manifest.json compatibility metadata check (inside extracted SDK bundles)
     sdk_manifest_path = root / "native-sdk-manifest.json"

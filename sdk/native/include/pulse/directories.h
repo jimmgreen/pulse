@@ -6,6 +6,7 @@ extern "C" {
 #endif
 #define PULSE_DIRECTORIES_INTERFACE_NAME "pulse.directories"
 #define PULSE_DIRECTORIES_VERSION_1 1u
+#define PULSE_DIRECTORIES_VERSION_2 2u
 /* Additive native directory service. All calls and callbacks use the owner UI
    thread. Filesystem enumeration and watch I/O run on host workers. PULSE_OK
    accepts work; callbacks are deferred, and borrowed fields expire on return.
@@ -27,7 +28,8 @@ typedef uint64_t PulseDirectoryId;
 typedef uint64_t PulseDirectoryRequestId;
 typedef uint64_t PulseDirectoryWatchId;
 enum { PULSE_DIRECTORY_OPEN = 1u, PULSE_DIRECTORY_REFRESH = 2u,
-       PULSE_DIRECTORY_LIST = 3u, PULSE_DIRECTORY_OPEN_ENTRY = 4u };
+       PULSE_DIRECTORY_LIST = 3u, PULSE_DIRECTORY_OPEN_ENTRY = 4u,
+       PULSE_DIRECTORY_REFRESH_CURRENT = 5u };
 enum { PULSE_DIRECTORY_WATCH_READY = 1u, PULSE_DIRECTORY_INVALIDATED = 2u,
        PULSE_DIRECTORY_WATCH_ERROR = 3u };
 enum { PULSE_DIRECTORY_ENTRY_FOLDER = 1u, PULSE_DIRECTORY_ENTRY_REPARSE = 2u };
@@ -84,6 +86,42 @@ typedef struct PulseDirectoriesV1 {
     PulseStatus(PULSE_CALL *close)(void *, PulseDirectoryId);
     PulseStatus(PULSE_CALL *cancel)(void *, PulseDirectoryRequestId);
 } PulseDirectoriesV1;
+/* V2 preserves V1 unchanged and appends refresh_current. It asks the host to
+   re-enumerate the folder the caller's owner window shows now, without
+   navigating. path and navigation_revision bind the request to the
+   pulse.context snapshot the caller observed: a different path, tab, owner,
+   thread or revision is rejected with STATE and starts no work. A tab that is
+   still loading or has no applied listing is rejected with STATE as well.
+   flags is reserved (0). PULSE_OK means accepted (possibly joined to a refresh
+   already running), never that enumeration finished. The deferred reply carries
+   operation PULSE_DIRECTORY_REFRESH_CURRENT: PULSE_OK after the new listing is
+   applied and total is its row count; PULSE_ERROR_STATE when the tab, path or
+   request became stale or the pass was cancelled; PULSE_ERROR_LOAD when
+   enumeration failed, with system_error. directory_id/snapshot_id/rows are 0
+   and the reply path echoes the request. Navigation history, sort, view mode
+   and the active tab do not change; selection is restored by name where the
+   item still exists and the scroll position is kept where the old order
+   survives. Work runs off the UI thread, concurrent requests for one tab are
+   coalesced, and a refresh started from a completion callback is delivered by a
+   later poll rather than reentrantly. cancel suppresses the completion.
+   Requires files.readDirectory. */
+typedef struct PulseDirectoriesV2 {
+    uint32_t size;
+    uint32_t version;
+    void *context;
+    PulseStatus(PULSE_CALL *open)(void *, PulseStringView path, PulseDirectoryCompletionFn, void *, PulseDirectoryRequestId *);
+    PulseStatus(PULSE_CALL *refresh)(void *, PulseDirectoryId, PulseDirectoryCompletionFn, void *, PulseDirectoryRequestId *);
+    PulseStatus(PULSE_CALL *list)(void *, PulseDirectoryId, uint64_t snapshot_id, uint32_t offset, uint32_t limit,
+        PulseDirectoryCompletionFn, void *, PulseDirectoryRequestId *);
+    PulseStatus(PULSE_CALL *open_entry)(void *, PulseDirectoryId, uint64_t snapshot_id, uint64_t entry_id,
+        PulseDirectoryCompletionFn, void *, PulseDirectoryRequestId *);
+    PulseStatus(PULSE_CALL *watch)(void *, PulseDirectoryId, PulseDirectoryChangeFn, void *, PulseDirectoryWatchId *);
+    PulseStatus(PULSE_CALL *unwatch)(void *, PulseDirectoryWatchId);
+    PulseStatus(PULSE_CALL *close)(void *, PulseDirectoryId);
+    PulseStatus(PULSE_CALL *cancel)(void *, PulseDirectoryRequestId);
+    PulseStatus(PULSE_CALL *refresh_current)(void *, PulseStringView path, uint64_t navigation_revision,
+        uint32_t flags, PulseDirectoryCompletionFn, void *, PulseDirectoryRequestId *);
+} PulseDirectoriesV2;
 #pragma pack(pop)
 #ifdef __cplusplus
 }
