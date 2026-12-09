@@ -244,7 +244,21 @@ bool BorderlessWindowCaptureSupported() noexcept;
 // wallpaper poster frame when PulseDesktopSurfaceWindow is visible, else SPI_GETDESKWALLPAPER.
 std::wstring ResolveDesktopWallpaperPath() noexcept;
 
-namespace detail { struct UnderlayWakeTarget; }
+namespace detail {
+struct UnderlayWakeTarget;
+
+// Keep captured windows even if another candidate cannot provide a frame.
+// Still wait for a live first frame when candidates exist; the caller can
+// keep its startup bridge until a meaningful source becomes available.
+constexpr bool CanPublishUnderlay(size_t targets, unsigned ready_mask,
+                                  bool wallpaper_ready) noexcept {
+    return ready_mask != 0 || (targets == 0 && wallpaper_ready);
+}
+constexpr bool UseOpaqueCoverageWithoutBase(bool opaque_covered, unsigned ready_mask,
+                                           size_t targets) noexcept {
+    return opaque_covered && targets != 0 && ready_mask == ((1u << targets) - 1u);
+}
+} // namespace detail
 
 enum class UnderlaySelfPolicy : uint8_t {
     Block,

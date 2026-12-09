@@ -2121,6 +2121,23 @@ void WgcPacingAndOcclusionProperties(GpuEnv& gpu) {
     using Gate = ui::detail::UnderlayPacingGate;
     SplitMix64 rng(g_cfg.seed ^ 0x9999ULL);
 
+    {
+        using ui::detail::CanPublishUnderlay;
+        using ui::detail::UseOpaqueCoverageWithoutBase;
+        bool ok = CanPublishUnderlay(0, 0, true) && !CanPublishUnderlay(0, 0, false);
+        for (size_t targets = 1; targets <= 4; ++targets) {
+            const auto mask = (1u << targets) - 1u;
+            for (unsigned ready = 0; ready <= mask; ++ready) {
+                ok &= CanPublishUnderlay(targets, ready, false) == (ready != 0);
+                ok &= CanPublishUnderlay(targets, ready, true) == (ready != 0);
+                ok &= UseOpaqueCoverageWithoutBase(true, ready, targets) == (ready == mask);
+                ok &= !UseOpaqueCoverageWithoutBase(false, ready, targets);
+            }
+        }
+        Report(ok, "S9.0: a missing lower window cannot discard a ready live frame",
+               ok ? "" : "invalid partial-underlay publish or base coverage decision");
+    }
+
     // 9.1 Exhaustive rate bounds across all hz in 0..1200.
     {
         std::string cx;

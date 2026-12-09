@@ -1128,6 +1128,7 @@ struct WindowUnderlaySource::Impl {
     bool targets_dirty = true, all_opaque_covered = false, uncapturable = false, paused_by_occlusion = false, valid = false;
     unsigned occluded_poll_strikes = 0, last_fps = 60; HWND last_owner{}; UINT last_msg{};
     UnderlaySelfPolicy last_self_policy = UnderlaySelfPolicy::Block;
+    unsigned last_ready_mask = 0;
     HMONITOR last_monitor = nullptr;
 
     WallpaperKey wallpaper_key{}; ComPtr<ID2D1Bitmap1> wallpaper_bmp;
@@ -1254,7 +1255,8 @@ struct WindowUnderlaySource::Impl {
     }
 
     bool Composite(HWND owner, const RECT& owner_screen, ID2D1Bitmap1* bg_bmp, uint32_t bg_fill, bool bg_is_video,
-                   const RECT* bg_screen_override, RECT& out_comp_screen) noexcept {
+                   const RECT* bg_screen_override, bool fully_usable_opaque_coverage,
+                   RECT& out_comp_screen) noexcept {
         const UINT cw = static_cast<UINT>(RectW(owner_screen)), ch = static_cast<UINT>(RectH(owner_screen));
         if (!comp_dc || !cw || !ch || cw > kMaxCompositeEdge || ch > kMaxCompositeEdge) return false;
         // Grow-only composite backing (clamped within monitor right/bottom slack) avoids per-pixel reallocation on WM_SIZING.
@@ -1278,7 +1280,7 @@ struct WindowUnderlaySource::Impl {
                            owner_screen.left + static_cast<LONG>(comp_w), owner_screen.top + static_cast<LONG>(comp_h)};
         comp_dc->SetTarget(composite_bmp.Get()); comp_dc->SetDpi(96.f, 96.f); comp_dc->SetTransform(D2D1::Matrix3x2F::Identity());
         comp_dc->BeginDraw();
-        if (!all_opaque_covered) {
+        if (!fully_usable_opaque_coverage) {
             if (bg_is_video) comp_dc->Clear(D2D1::ColorF(0.f, 0.f, 0.f, 1.f));
             else {
                 const COLORREF bg = GetSysColor(COLOR_DESKTOP);
@@ -1511,31 +1513,37 @@ ID2D1Bitmap1* WindowUnderlaySource::Update(HWND owner, ID3D11Device* gpu, ID2D1D
         }
 
         const bool single_fast = (p.all_opaque_covered && p.slot_count == 1u && p.slots[0] && p.slots[0]->target.opaque_full && p.slots[0]->Active());
-        bool updated = std::exchange(p.wallpaper_dirty, false) || video_updated, required_ready = true;
-        size_t drawable_slots = 0;
+        bool updated = std::exchange(p.wallpaper_dirty, false) || video_updated;
+        unsigned ready_mask = 0, slot_index = 0;
         for (auto& s : p.ActiveSlots()) {
             if (s && s->Active()) {
                 if (s->PumpWgcFrame(gpu, p.d3d_ctx.Get(), p.winrt_d3d, p.comp_dc.Get(), fps, owner_screen, single_fast)) updated = true;
                 else if (moved && s->has_frame && !RectContains(s->crop_screen, owner_screen) && p.EnsureWinRtDevice()) s->RetriggerStatic(p.winrt_d3d, owner_screen);
             }
-            if (!s) continue;
-            if (s->Drawable()) ++drawable_slots; else required_ready = false;
+            if (s && s->Drawable()) ready_mask |= 1u << slot_index;
+            ++slot_index;
         }
+        // Invalidate the composite when any slot becomes drawable or loses its
+        // frame (even when the total number of usable slots stays unchanged).
+        updated |= ready_mask != std::exchange(p.last_ready_mask, ready_mask);
         const bool bg_is_video = p.shared_video.Drawable();
         ID2D1Bitmap1* bg_bmp = bg_is_video ? p.shared_video.Bitmap() : p.wallpaper_bmp.Get();
         const uint32_t bg_fill = bg_is_video ? p.shared_video.FillMode() : 0u;
         const bool wall_ready = p.all_opaque_covered || bg_bmp != nullptr || (p.wallpaper_key.path.empty() && !p.wallpaper_job && !p.wallpaper_failed);
-        if (!required_ready || !wall_ready || (p.all_opaque_covered && drawable_slots == 0)) {
+        // A ghost/protected/unresponsive lower window must not discard a
+        // valid frame from a closer window. Pending or failed slots retry
+        // normally and join this composite as soon as frames arrive.
+        if (!detail::CanPublishUnderlay(p.slot_count, ready_mask, wall_ready)) {
             p.last_owner_screen = owner_screen; p.valid = true; p.active_output_bmp = nullptr; p.DropComposite();
             return nullptr;
         }
-        if (single_fast && p.slots[0]->fast_exact_size && RectValid(p.slots[0]->crop_screen)) {
+        if (single_fast && ready_mask == 1u && p.slots[0]->fast_exact_size && RectValid(p.slots[0]->crop_screen)) {
             auto& s = *p.slots[0]; p.DropComposite();
             return p.Publish(s.bitmap.Get(), s.crop_screen, owner_screen, updated || p.active_output_bmp != s.bitmap.Get() || !EqualRect(&p.active_output_screen, &s.crop_screen), result);
         }
         RECT video_screen{};
         const bool have_video_screen = bg_is_video && p.shared_video.GetScreenRect(video_screen);
-        if (!p.all_opaque_covered && drawable_slots == 0 && bg_bmp) {
+        if (!p.all_opaque_covered && ready_mask == 0 && bg_bmp) {
             RECT c{};
             const bool have_c = bg_is_video ? (have_video_screen ? (c = video_screen, true) : false)
                                             : ComputeWallpaperRect(owner, owner_screen, bg_bmp, bg_fill, c);
@@ -1547,7 +1555,9 @@ ID2D1Bitmap1* WindowUnderlaySource::Update(HWND owner, ID3D11Device* gpu, ID2D1D
         if (layout_changed || updated || !p.composite_bmp || p.active_output_bmp != p.composite_bmp.Get()) {
             RECT comp_screen{};
             if (!p.Composite(owner, owner_screen, bg_bmp, bg_fill, bg_is_video,
-                             have_video_screen ? &video_screen : nullptr, comp_screen)) return nullptr;
+                             have_video_screen ? &video_screen : nullptr,
+                             detail::UseOpaqueCoverageWithoutBase(p.all_opaque_covered, ready_mask, p.slot_count),
+                             comp_screen)) return nullptr;
             return p.Publish(p.composite_bmp.Get(), comp_screen, owner_screen, true, result);
         }
         if (p.valid && p.composite_bmp) { result = p.active_output_screen; return p.composite_bmp.Get(); }
