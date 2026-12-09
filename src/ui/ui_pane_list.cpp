@@ -8,6 +8,7 @@
 #include "ui_renderer_internal.h"
 #include "window_glass_theme.h"
 #include "../common/localization.h"
+#include "../common/folder_card_atlas.h"
 #include "tab_shape.h"
 #include "bloom_accent_picker.h"
 #include "typography.h"
@@ -2908,6 +2909,7 @@ void MainRenderer::DrawFolderCard(ID2D1DeviceContext* dc, const D2D1_RECT_F& des
     dc->SetTransform(card);
     // Cover (back) and its blurred mini (front flap), both as clamped bitmap brushes.
     ComPtr<ID2D1BitmapBrush1> back_brush, front_brush;
+    D2D1_RECT_F portrait_source{};
     const auto bitmap_brush = [&](ID2D1Bitmap* bitmap, const D2D1_MATRIX_3X2_F& m, ComPtr<ID2D1BitmapBrush1>& out) {
         const auto props = D2D1::BitmapBrushProperties1(D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_CLAMP,
                                                         D2D1_INTERPOLATION_MODE_LINEAR);
@@ -2918,12 +2920,25 @@ void MainRenderer::DrawFolderCard(ID2D1DeviceContext* dc, const D2D1_RECT_F& des
         // blurred copy in the left quarter below it.
         const auto size = photo->GetPixelSize();
         const float w = static_cast<float>(std::max(1u, size.width)), h = static_cast<float>(std::max(1u, size.height));
-        const float cover_h = h * 0.8f, mini_top = cover_h + std::max(1.0f, h / 128.0f), mini_w = w * 0.25f;
-        bitmap_brush(photo, D2D1::Matrix3x2F::Scale(240.0f / w, 192.0f / cover_h), back_brush);
-        bitmap_brush(photo, D2D1::Matrix3x2F::Translation(0.0f, -mini_top) *
-                                D2D1::Matrix3x2F::Scale(252.0f / mini_w, 202.0f / std::max(1.0f, h - mini_top)) *
-                                D2D1::Matrix3x2F::Translation(-6.0f, -5.0f),
-                     front_brush);
+        if (folder_card_atlas::IsPortrait(size.width, size.height)) {
+            const float cover_h = static_cast<float>(folder_card_atlas::CoverRows(size.width));
+            const float mini_top = static_cast<float>(folder_card_atlas::MiniTop(size.width));
+            const float mini_w = static_cast<float>(folder_card_atlas::MiniWidth(size.width));
+            // The mini strip supplies both blurred sides; inset its sample
+            // edges so bilinear filtering cannot read the neighbouring plane.
+            const auto blur = D2D1::Matrix3x2F::Translation(-0.5f, -mini_top - 0.5f) *
+                D2D1::Matrix3x2F::Scale(240.0f / (mini_w - 1.0f), 192.0f / (h - mini_top - 1.0f));
+            bitmap_brush(photo, blur, back_brush);
+            bitmap_brush(photo, blur, front_brush);
+            portrait_source = D2D1::RectF(0.0f, 0.0f, w, cover_h);
+        } else {
+            const float cover_h = h * 0.8f, mini_top = cover_h + std::max(1.0f, h / 128.0f), mini_w = w * 0.25f;
+            bitmap_brush(photo, D2D1::Matrix3x2F::Scale(240.0f / w, 192.0f / cover_h), back_brush);
+            bitmap_brush(photo, D2D1::Matrix3x2F::Translation(0.0f, -mini_top) *
+                                    D2D1::Matrix3x2F::Scale(252.0f / mini_w, 202.0f / std::max(1.0f, h - mini_top)) *
+                                    D2D1::Matrix3x2F::Translation(-6.0f, -5.0f),
+                         front_brush);
+        }
     } else if (skin) {
         // Each folder shows its own crop of the texture (and maybe its mirror image).
         const float card_px = 240.0f * k;
@@ -2995,6 +3010,9 @@ void MainRenderer::DrawFolderCard(ID2D1DeviceContext* dc, const D2D1_RECT_F& des
     folder_card_spec_[tone]->SetOpacity(0.55f + 0.45f * std::clamp(t, 0.0f, 1.0f));
     dc->FillGeometry(folder_card_front_.get(), folder_card_spec_[tone].get());
     dc->DrawGeometry(folder_card_front_.get(), folder_card_rim_[tone].get(), 1.3f);
+    if (portrait_source.right > 0.0f)
+        dc->DrawBitmap(photo, D2D1::RectF(0.0f, 0.0f, 240.0f, 192.0f), 1.0f,
+                       D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &portrait_source);
     dc->SetTransform(box);
     if (layered) dc->PopLayer();
     dc->SetTransform(previous);

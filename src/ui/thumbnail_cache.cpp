@@ -1,6 +1,7 @@
 #include <stdexcept>
 #include <chrono>
 #include "thumbnail_cache.h"
+#include "../common/folder_card_atlas.h"
 #include "thumbnail_pack_store.h"
 #include "../ipc/overlapped_pipe.h"
 #include "../common/decode_memory_budget.h"
@@ -2427,6 +2428,10 @@ void ThumbnailCache::RememberFolder(const Request& req, const Item& result, Item
         revisit.still_by_identity_.erase(req.identity);
         return;
     }
+    // The portrait card is an atlas, not one image. Generic resampling
+    // would blur across planes and discard the negotiated height marker.
+    if ((req.flags & ipc::kPreviewRequestFlagFolderPortraitAtlas) &&
+        folder_card_atlas::IsPortrait(result.w, result.h)) return;
     if (compact.pixels.empty()) {
         // A later small-size decode must update an existing large-size fallback,
         // without reserving a duplicate tier for every tiny folder icon.
@@ -2451,7 +2456,9 @@ bool ThumbnailCache::StoreResult(const Request& source, Item result) {
     // Resample on the worker before taking the lock used by UI drawing.
     if (folder_revisit_ && (source.flags & ipc::kPreviewRequestFlagFolderThumbnail) &&
         !result.failed && result.kind == ipc::PreviewContentKind::Bitmap &&
-        (std::max)(result.w, result.h) > 128)
+        (std::max)(result.w, result.h) > 128 &&
+        (!(source.flags & ipc::kPreviewRequestFlagFolderPortraitAtlas) ||
+         !folder_card_atlas::IsPortrait(result.w, result.h)))
         CompactFolderPixels(result.pixels, result.w, result.h, result.stride,
             compact.pixels, compact.w, compact.h);
     std::lock_guard lock(mutex_);

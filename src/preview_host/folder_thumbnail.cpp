@@ -3,6 +3,7 @@
 #include "shared_image_file.h"
 #include "../common/fast_bmp_thumb.h"
 #include "../common/folder_card_pictures.h"
+#include "../common/folder_card_atlas.h"
 #include "../fs/cloud_state.h"
 #include <objidl.h>
 #include <gdiplus.h>
@@ -198,7 +199,8 @@ bool CachedPicture(IWICImagingFactory* factory, IThumbnailCache*& cache_slot, bo
     }
     return made;
 }
-bool ReadPicture(IWICImagingFactory* factory, const std::wstring& path, UINT cap, Picture& out) {
+bool ReadPicture(IWICImagingFactory* factory, const std::wstring& path, UINT cap, Picture& out,
+                 bool portrait_only = false) {
     const std::wstring ext = Extension(path);
     if (ext == L".bmp" || ext == L".dib") {
         std::vector<uint8_t> pbgra;
@@ -222,6 +224,35 @@ bool ReadPicture(IWICImagingFactory* factory, const std::wstring& path, UINT cap
     const HRESULT framed = decoder->GetFrame(0, &frame);
     Trace("wic_frame_end", static_cast<uint32_t>(framed));
     if (FAILED(framed)) return false;
+    unsigned orientation = 1;
+    if (portrait_only) {
+        UINT w = 0, h = 0;
+        if (FAILED(frame->GetSize(&w, &h)) || !w || !h) return false;
+        ComPtr<IWICMetadataQueryReader> metadata;
+        if (SUCCEEDED(frame->GetMetadataQueryReader(&metadata))) {
+            for (const auto* key : {L"/app1/ifd/{ushort=274}", L"/ifd/{ushort=274}"}) {
+                PROPVARIANT value{};
+                const bool valid = SUCCEEDED(metadata->GetMetadataByName(key, &value)) &&
+                    value.vt == VT_UI2 && value.uiVal >= 1 && value.uiVal <= 8;
+                if (valid) orientation = value.uiVal;
+                PropVariantClear(&value);
+                if (valid) break;
+            }
+        }
+        if (orientation >= 5) std::swap(w, h);
+        if (h <= w) return false;
+        ComPtr<IWICBitmapSource> thumbnail;
+        UINT tw = 0, th = 0;
+        // A cropped/square embedded thumbnail cannot stand in for the full photo.
+        if (orientation == 1 && SUCCEEDED(frame->GetThumbnail(&thumbnail)) &&
+            SUCCEEDED(thumbnail->GetSize(&tw, &th)) && tw && th > tw &&
+            tw * static_cast<double>(h) >= th * static_cast<double>(w) * 0.98 &&
+            tw * static_cast<double>(h) <= th * static_cast<double>(w) * 1.02 &&
+            Pixels(factory, thumbnail.Get(), cap, out)) return true;
+        if (!Pixels(factory, frame.Get(), cap, out)) return false;
+        uint32_t stride = out.width * 4;
+        return orientation == 1 || ApplyExifOrientationPbgra(out.data, out.width, out.height, stride, orientation);
+    }
     ComPtr<IWICBitmapSource> thumbnail;
     if (SUCCEEDED(frame->GetThumbnail(&thumbnail)) && Pixels(factory, thumbnail.Get(), cap, out)) return true;
     return Pixels(factory, frame.Get(), cap, out);
@@ -234,7 +265,8 @@ fs::path CacheDirectory() {
 }
 struct CacheHeader { uint64_t magic = 0x32544d4854465055ull, signature = 0, created = 0; uint32_t size = 0, bytes = 0; };
 uint64_t Now() { FILETIME time{}; GetSystemTimeAsFileTime(&time); return (uint64_t(time.dwHighDateTime) << 32) | time.dwLowDateTime; }
-bool LoadCache(const fs::path& file, uint64_t signature, UINT cap, std::vector<uint8_t>& out, bool& negative) {
+bool LoadCache(const fs::path& file, uint64_t signature, UINT cap, std::vector<uint8_t>& out, bool& negative,
+               bool allow_portrait) {
     HANDLE handle = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (handle == INVALID_HANDLE_VALUE) return false;
@@ -242,7 +274,7 @@ bool LoadCache(const fs::path& file, uint64_t signature, UINT cap, std::vector<u
     DWORD read = 0;
     bool ok = ReadFile(handle, &h, sizeof(h), &read, nullptr) && read == sizeof(h) &&
         h.magic == CacheHeader{}.magic && h.signature == signature && h.size == cap &&
-        (!h.bytes || h.bytes == cap * cap * 4);
+        (!h.bytes || h.bytes == cap * cap * 4 || (allow_portrait && h.bytes == cap * (cap - 1) * 4));
     if (ok && !h.bytes) {
         negative = true;
         const uint64_t now = Now();
@@ -470,27 +502,39 @@ bool Render(std::vector<Picture>& pictures, UINT cap, bool single, std::vector<u
 // frosted flap. MainRenderer::DrawFolderCard builds the glass card from the
 // two (bitmap brushes, no live blur). The gap rows repeat the cover's last
 // row, so sampling at the card's bottom edge never bleeds.
-bool RenderCard(Picture& pic, UINT cap, std::vector<uint8_t>& out) {
+bool RenderCard(Picture& pic, UINT cap, std::vector<uint8_t>& out, bool allow_portrait) {
     if (pic.data.empty() || !pic.width || !pic.height || cap < 32 || !EnsureGdiPlusStarted()) return false;
     const INT side = static_cast<INT>(cap);
-    const INT cover_h = (side * 4 + 2) / 5, mini_top = cover_h + 2;
-    const INT mini_w = std::max<INT>(8, side / 4), mini_h = side - mini_top;
+    const bool portrait = allow_portrait && pic.height > pic.width;
+    const INT rows = side - (portrait ? 1 : 0);
+    const INT cover_h = static_cast<INT>(folder_card_atlas::CoverRows(cap));
+    const INT mini_top = static_cast<INT>(folder_card_atlas::MiniTop(cap));
+    const INT mini_w = static_cast<INT>(folder_card_atlas::MiniWidth(cap)), mini_h = rows - mini_top;
     Gdiplus::Bitmap image(static_cast<INT>(pic.width), static_cast<INT>(pic.height),
         static_cast<INT>(pic.width * 4), PixelFormat32bppPARGB, pic.data.data());
     const float pw = static_cast<float>(pic.width), ph = static_cast<float>(pic.height);
     const float fit = std::max(static_cast<float>(side) / pw, static_cast<float>(cover_h) / ph);
     const float sw = static_cast<float>(side) / fit, sh = static_cast<float>(cover_h) / fit;
     const float sx = (pw - sw) / 2, sy = (ph - sh) / 2;
-    out.assign(size_t(cap) * cap * 4, 0);
+    out.assign(size_t(cap) * rows * 4, 0);
     {
-        Gdiplus::Bitmap bitmap(side, side, side * 4, PixelFormat32bppPARGB, out.data());
+        Gdiplus::Bitmap bitmap(side, rows, side * 4, PixelFormat32bppPARGB, out.data());
         Gdiplus::Graphics g(&bitmap);
         g.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
         g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
         g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
         Gdiplus::ImageAttributes wrap; wrap.SetWrapMode(Gdiplus::WrapModeTileFlipXY);
-        g.DrawImage(&image, Gdiplus::RectF(0.0f, 0.0f, static_cast<float>(side), static_cast<float>(cover_h)),
-            sx, sy, sw, sh, Gdiplus::UnitPixel, &wrap);
+        if (portrait) {
+            // Keep the whole image. The margins leave the folder silhouette
+            // and tab visible and keep the image clear of the rounded bottom.
+            const float dst_h = cover_h * 0.77f, dst_w = dst_h * pw / ph;
+            const float left = (side - dst_w) * 0.5f, top = cover_h * 0.15f;
+            g.DrawImage(&image, Gdiplus::RectF(left, top, dst_w, dst_h),
+                        0.0f, 0.0f, pw, ph, Gdiplus::UnitPixel, &wrap);
+        } else {
+            g.DrawImage(&image, Gdiplus::RectF(0.0f, 0.0f, static_cast<float>(side), static_cast<float>(cover_h)),
+                        sx, sy, sw, sh, Gdiplus::UnitPixel, &wrap);
+        }
         // A free blur: the picture shrunk to 24x19, stretched back bilinearly.
         Gdiplus::Bitmap tiny(24, 19, PixelFormat32bppPARGB);
         {
@@ -512,7 +556,8 @@ bool RenderCard(Picture& pic, UINT cap, std::vector<uint8_t>& out) {
 
 bool DecodeFolderThumbnail(const std::wstring& path, UINT pixels, std::vector<uint8_t>& bgra,
     UINT& width, UINT& height, UINT& stride, bool single, bool force_refresh, bool card,
-    const std::wstring& cover) {
+    const std::wstring& cover, bool portrait_atlas) {
+    portrait_atlas = card && portrait_atlas;
     SetLastError(ERROR_SUCCESS);
     bool timed_out = false;
     struct ResultError {
@@ -577,7 +622,7 @@ bool DecodeFolderThumbnail(const std::wstring& path, UINT pixels, std::vector<ui
     uint64_t key = HashText(1469598103934665603ull, path);
     key = HashBytes(key, &cap, sizeof(cap)); key = HashBytes(key, &single, sizeof(single));
     constexpr unsigned style = 6; key = HashBytes(key, &style, sizeof(style));
-    if (card) { constexpr unsigned card_style = 2; key = HashBytes(key, &card_style, sizeof(card_style)); }
+    if (card) { const unsigned card_style = portrait_atlas ? 3 : 2; key = HashBytes(key, &card_style, sizeof(card_style)); }
     if (card && !cover.empty()) key = HashText(key, cover);
     uint64_t signature = HashBytes(key, &directory.ftLastWriteTime, sizeof(FILETIME));
     for (const auto& entry : entries) {
@@ -590,10 +635,10 @@ bool DecodeFolderThumbnail(const std::wstring& path, UINT pixels, std::vector<ui
     const auto cache_file = root / (std::to_wstring(key)+L".ftc");
     bool negative = false;
     Trace("cache_load_begin");
-    if (!force_refresh && !root.empty() && LoadCache(cache_file, signature, cap, bgra, negative)) {
+    if (!force_refresh && !root.empty() && LoadCache(cache_file, signature, cap, bgra, negative, portrait_atlas)) {
         Trace("cache_load_hit", negative);
         if (negative) return false;
-        width=height=cap; stride=cap*4; return true;
+        width = cap; stride = cap * 4; height = static_cast<UINT>(bgra.size() / stride); return true;
     }
     Trace("cache_load_miss");
     bgra.clear();
@@ -620,8 +665,15 @@ bool DecodeFolderThumbnail(const std::wstring& path, UINT pixels, std::vector<ui
             const std::wstring ext = Extension(entry.name);
             const bool fast_local_bmp = entry.rank == 0 && (ext == L".bmp" || ext == L".dib") &&
                 !entry.data.nFileSizeHigh && entry.data.nFileSizeLow <= 32 * 1024 * 1024;
-            bool made = (!force_refresh && !fast_local_bmp) &&
-                CachedPicture(factory, raw_thumb_cache, thumb_cache_attempted, file, card_cap, picture);
+            // Shell cached thumbnails may already have cropped the picture.
+            // For the negotiated layout, detect/decode a bounded portrait first,
+            // based on the frame's dimensions after EXIF rotation.
+            bool made = portrait_atlas && entry.rank == 0 && !fast_local_bmp &&
+                !entry.data.nFileSizeHigh && entry.data.nFileSizeLow <= 32 * 1024 * 1024 &&
+                ReadPicture(factory, file, card_cap, picture, true);
+            if (!made && Expired()) return Timeout();
+            if (!made && !force_refresh && !fast_local_bmp)
+                made = CachedPicture(factory, raw_thumb_cache, thumb_cache_attempted, file, card_cap, picture);
             if (!thumb_cache && raw_thumb_cache) thumb_cache.Attach(raw_thumb_cache);
             if (!made && Expired()) return Timeout();
             if (!made && entry.rank == 0 && !entry.data.nFileSizeHigh && entry.data.nFileSizeLow <= 32*1024*1024)
@@ -646,11 +698,11 @@ bool DecodeFolderThumbnail(const std::wstring& path, UINT pixels, std::vector<ui
     }
     Trace("render_begin", pictures.size());
     const bool made = !pictures.empty() &&
-        (card ? RenderCard(pictures[0], cap, bgra) : Render(pictures,cap,single,bgra));
+        (card ? RenderCard(pictures[0], cap, bgra, portrait_atlas) : Render(pictures,cap,single,bgra));
     Trace("render_end", made);
     if (!made) bgra.clear();
     if (!root.empty()) SaveCache(cache_file,signature,cap,bgra);
-    if (made) { width=height=cap; stride=cap*4; }
+    if (made) { width = cap; stride = cap * 4; height = static_cast<UINT>(bgra.size() / stride); }
     return made;
 }
 void ShutdownFolderThumbnailResources() noexcept {
