@@ -1303,7 +1303,7 @@ void Painter::DrawButton(const ButtonSpec& spec) {
 }
 
 void Painter::DrawTextFieldFrame(const D2D1_RECT_F& bounds, const ControlState& state,
-                                 bool hosted_edit, D2D1_COLOR_F* edit_layer_fill) {
+                                 bool hosted_edit, D2D1_COLOR_F* edit_layer_fill, bool share_glass_surface) {
     if (!theme_ || !dc_ || Width(bounds) <= 0.0f || Height(bounds) <= 0.0f) {
         return;
     }
@@ -1313,7 +1313,9 @@ void Painter::DrawTextFieldFrame(const D2D1_RECT_F& bounds, const ControlState& 
         // A frosted input plate a step more solid than the glass cards, so the
         // field reads as the place to type instead of a see-through outline.
         const float plate = !state.enabled ? 0.0f : state.focused ? 2.0f : state.hovered ? 1.0f : 0.0f;
-        const D2D1_COLOR_F frosted = dark_ ? RgbaF(0x0E1117, 0.40f + 0.08f * plate)
+        const D2D1_COLOR_F frosted = share_glass_surface
+            ? (dark_ ? RgbaF(0x060910, 0.14f) : RgbaF(0x222B38, 0.07f))
+            : dark_ ? RgbaF(0x0E1117, 0.40f + 0.08f * plate)
                                            : RgbaF(0xFFFFFF, 0.70f + 0.08f * plate);
         const D2D1_COLOR_F fill = edit_layer_fill ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f) : hosted_edit
             ? (dark_ ? RgbaF(0x131822, 0.88f) : RgbaF(0xF6F8FC, 0.92f))
@@ -1325,7 +1327,7 @@ void Painter::DrawTextFieldFrame(const D2D1_RECT_F& bounds, const ControlState& 
                                           : RgbaF(0x0B1018, !state.enabled ? 0.08f : state.focused ? 0.16f : 0.12f);
         if (fill.a > 0.0f) FillRoundedRect(bounds, radius, fill);
         StrokeRoundedRect(bounds, radius, border, std::max(1.0f, std::round(scale_)));
-        if (state.enabled) {
+        if (state.enabled && !share_glass_surface) {
             DrawGlassCapsuleSpecularRim(dc_, bounds, radius, scale_, dark_, state.focused || state.hovered);
         }
         if (state.focused && state.enabled) {
@@ -1394,7 +1396,7 @@ void Painter::DrawTextField(const TextFieldSpec& spec) {
         return;
     }
 
-    DrawTextFieldFrame(spec.bounds, spec.state, spec.hosted_edit);
+    DrawTextFieldFrame(spec.bounds, spec.state, spec.hosted_edit, nullptr, spec.share_glass_surface);
 
     const D2D1_COLOR_F foreground = spec.state.enabled ? theme_->text : theme_->text_disabled;
     const D2D1_COLOR_F placeholder_color = theme_->text_secondary;

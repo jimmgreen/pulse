@@ -1615,6 +1615,9 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
             field.leading_glyph = L"\xE721";
             field.state.focused = true;
             field.suppress_text = edit_ != nullptr;
+            // An inset filter shares the menu material; layering a second
+            // near-opaque frost here hides the background of the popup.
+            field.share_glass_surface = parent_draws_edit && glass_surface_;
             painter_.DrawTextField(field);
         }
         if (parent_draws_edit) {

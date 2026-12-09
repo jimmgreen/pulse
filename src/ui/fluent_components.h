@@ -117,6 +117,7 @@ struct TextFieldSpec {
     // Opaque hosted EDIT/Luma overlay sits on the frame; rest fill must match it.
     bool hosted_edit = false;
     bool suppress_leading_glyph = false; // Reserve space for a caller-drawn vector icon.
+    bool share_glass_surface = false; // A field inset into an already frosted menu.
 };
 
 struct TabSpec {
@@ -577,7 +578,7 @@ public:
     // Main toolbar and file picker command buttons share 20-DIP vector icons.
     void DrawCommandButton(const ButtonSpec& spec);
     void DrawTextFieldFrame(const D2D1_RECT_F& bounds, const ControlState& state,
-                           bool hosted_edit = false, D2D1_COLOR_F* edit_layer_fill = nullptr);
+                           bool hosted_edit = false, D2D1_COLOR_F* edit_layer_fill = nullptr, bool share_glass_surface = false);
     void DrawTextField(const TextFieldSpec& spec);
     void DrawCheckBox(const D2D1_RECT_F& bounds, std::wstring_view text,
                       const ControlState& state);
