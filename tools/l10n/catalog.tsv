@@ -6512,7 +6512,7 @@ PickerSuggestDate	IDS_PICKER_SUGGEST_DATE	7838	加日期	Add date	加日期
 PickerSuggestOriginal	IDS_PICKER_SUGGEST_ORIGINAL	7839	原文件名	Original name	原檔名
 PickerSuggestRemoveCopy	IDS_PICKER_SUGGEST_REMOVE_COPY	7840	去掉副本	Remove copy suffix	移除副本字樣
 PickerSaveCheckContinue	IDS_PICKER_SAVE_CHECK_CONTINUE	7841	检查并保存	Check and save	檢查並儲存
-PickerLiveConflict	IDS_PICKER_LIVE_CONFLICT	7842	已有同名文件 {name}，请选择改名或继续检查保存。	{name} already exists. Rename or continue to check and save.	已有同名檔案 {name}，請選擇改名或繼續檢查儲存。
+PickerLiveConflict	IDS_PICKER_LIVE_CONFLICT	7842	已有同名文件 {name}，请选择「改名保存」或「替换」。	{name} already exists. Save with a new name or replace the existing file.	已有同名檔案 {name}，請選擇「重新命名並儲存」或「替換」。
 PickerLiveDirectoryConflict	IDS_PICKER_LIVE_DIRECTORY_CONFLICT	7843	同名文件夹已存在，请更换文件名。	A folder with this name exists. Choose another filename.	同名資料夾已存在，請更換檔名。
 PickerSaveNameInvalid	IDS_PICKER_SAVE_NAME_INVALID	7844	文件名无效：请检查非法字符、系统保留名称及末尾空格或句点。	Invalid filename: check reserved names, invalid characters, and trailing spaces or periods.	檔名無效：請檢查無效字元、系統保留名稱及結尾空格或句點。
 PickerSavePathInvalid	IDS_PICKER_SAVE_PATH_INVALID	7845	保存路径无效，请检查文件夹路径。	Invalid save path. Check the folder path.	儲存路徑無效，請檢查資料夾路徑。

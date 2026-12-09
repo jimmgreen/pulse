@@ -6436,7 +6436,7 @@ BEGIN
     IDS_PICKER_SUGGEST_ORIGINAL "原檔名"
     IDS_PICKER_SUGGEST_REMOVE_COPY "移除副本字樣"
     IDS_PICKER_SAVE_CHECK_CONTINUE "檢查並儲存"
-    IDS_PICKER_LIVE_CONFLICT "已有同名檔案 {name}，請選擇改名或繼續檢查儲存。"
+    IDS_PICKER_LIVE_CONFLICT "已有同名檔案 {name}，請選擇「重新命名並儲存」或「替換」。"
     IDS_PICKER_LIVE_DIRECTORY_CONFLICT "同名資料夾已存在，請更換檔名。"
     IDS_PICKER_SAVE_NAME_INVALID "檔名無效：請檢查無效字元、系統保留名稱及結尾空格或句點。"
     IDS_PICKER_SAVE_PATH_INVALID "儲存路徑無效，請檢查資料夾路徑。"

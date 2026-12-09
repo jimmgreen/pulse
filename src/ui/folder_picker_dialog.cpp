@@ -3779,6 +3779,59 @@ private:
         return std::clamp(group_id - 1, 0, 8);
     }
 
+    void SyncEntryDecorations(const SaveTargetResult& target) {
+        const std::wstring_view target_path = target.state == SaveTargetState::Resolved
+            ? std::wstring_view(target.path) : std::wstring_view{};
+        const auto language = l10n::effective_language();
+        // The listing snapshot owns the identity of the indexed row data.
+        // Hover, scroll and glass repainting don't change these decorations.
+        if (entry_decorations_ready_ && entry_decorations_snapshot_ == snapshot_ &&
+            entry_decorations_filter_ == options_.filter_index && entry_decorations_target_ == target_path &&
+            entry_decorations_language_ == language) return;
+        entry_decorations_ready_ = false;
+        auto& pane = vm_.pane;
+        pane.change_badges.clear();
+        pane.muted_indices.clear();
+        save_series_count_ = 0;
+        save_series_latest_index_ = save_clash_index_ = -1;
+        uint64_t latest_mtime = 0;
+        const auto series_key = target_path.empty() ? std::wstring{} : PickerSaveSeriesKey(target.path);
+        const auto parent = target_path.empty() ? std::wstring{} : PickerParent(target.path);
+        for (int i = 0; i < static_cast<int>(entries_.size()); ++i) {
+            const auto& entry = entries_[i];
+            const bool folder = entry.kind == PickerEntryKind::Folder || entry.kind == PickerEntryKind::Drive;
+            if (mode_ == PickerMode::Save && !folder && !PickerMatchesFilter(entry.name, mode_, options_))
+                pane.muted_indices.insert(i);
+            if (entry.is_new) {
+                ChangeBadge badge; badge.label = l10n::Get(l10n::StringId::PickerNewBadge);
+                badge.tooltip = l10n::Get(l10n::StringId::PickerNewFiles); badge.count = 1;
+                badge.last_change = (static_cast<uint64_t>(entry.modified.dwHighDateTime) << 32) | entry.modified.dwLowDateTime;
+                pane.change_badges.emplace(i, std::move(badge));
+            }
+            if (target_path.empty() || !SamePickerPath(PickerParent(entry.path), parent)) continue;
+            const bool exact_clash = !folder && SamePickerPath(entry.path, target.path);
+            if (exact_clash) save_clash_index_ = i;
+            if (!PickerSaveSeriesMatches(series_key, entry.name, folder)) continue;
+            ++save_series_count_;
+            const uint64_t mtime = (static_cast<uint64_t>(entry.modified.dwHighDateTime) << 32) | entry.modified.dwLowDateTime;
+            if (save_series_latest_index_ < 0 || mtime >= latest_mtime) {
+                latest_mtime = mtime;
+                save_series_latest_index_ = i;
+            }
+            if (TreePlaceholder(i)) continue;
+            ChangeBadge badge;
+            badge.label = l10n::Get(exact_clash ? l10n::StringId::PickerWillReplaceBadge : l10n::StringId::PickerSameNameSeries);
+            badge.tooltip = badge.label; badge.count = 1;
+            if (exact_clash) badge.status = 2;
+            pane.change_badges[i] = std::move(badge);
+        }
+        entry_decorations_snapshot_ = snapshot_;
+        entry_decorations_filter_ = options_.filter_index;
+        entry_decorations_target_ = target_path;
+        entry_decorations_language_ = language;
+        entry_decorations_ready_ = true;
+    }
+
     // The main window's view model, reduced to what the embedded renderer
     // draws: the address row, the sidebar and one pane.
     void SyncVm() {
@@ -3795,6 +3848,9 @@ private:
         vm_.tray_deck.hidden = true;
         vm_.details_visible = PreviewPaneShown();
         vm_.details = {};
+        const auto save_target = mode_ == PickerMode::Save && !filename_text_.empty()
+            ? ResolveSaveTarget(SaveDraftRequest()) : SaveTargetResult{};
+        SyncEntryDecorations(save_target);
         vm_.details.preview_only = true;
         vm_.details.preview_enabled = !InArchive() && mode_ != PickerMode::Save;
         if (vm_.details_visible && mode_ == PickerMode::Save) {
@@ -3803,45 +3859,20 @@ private:
             details.picker_save_mode = true;
             details.picker_save_to_tray = saving_to_tray_;
             details.save_tray_count = static_cast<int>(spec_.pulse_tray_total_count ? spec_.pulse_tray_total_count : spec_.pulse_tray_items.size());
-            const auto save_target = ResolveSaveTarget(SaveDraftRequest());
             const auto save_parent = save_target.state == SaveTargetState::Resolved ? PickerParent(save_target.path) : current_;
             details.save_folder_text = saving_to_tray_ ? L"Pulse\\shelf"
                 : (save_parent.empty() ? l10n::Get(l10n::StringId::ThisPc) : PickerLeafName(save_parent));
-            const PickerEntry* existing_target = nullptr;
-            // Expanded siblings can have the same names. Summarize only the
-            // actual save parent, which need not be the navigation root.
-            int series_count = 0;
-            std::wstring series_latest;
-            uint64_t latest_mtime = 0;
-            FILETIME latest_ft{};
-            if (!filename_text_.empty()) {
-                const auto target = ResolveSaveTarget(SaveDraftRequest());
-                if (target.state == SaveTargetState::Resolved) {
-                    const auto key = PickerSaveSeriesKey(target.path);
-                    for (const auto& entry : entries_) {
-                        if (!SamePickerPath(PickerParent(entry.path), save_parent)) continue;
-                        if (SamePickerPath(entry.path, target.path) && entry.kind != PickerEntryKind::Folder && entry.kind != PickerEntryKind::Drive)
-                            existing_target = &entry;
-                        if (!PickerSaveSeriesMatches(key, entry.name,
-                            entry.kind == PickerEntryKind::Folder || entry.kind == PickerEntryKind::Drive)) continue;
-                        ++series_count;
-                        const uint64_t mt = (static_cast<uint64_t>(entry.modified.dwHighDateTime) << 32) | entry.modified.dwLowDateTime;
-                        if (series_latest.empty() || mt >= latest_mtime) {
-                            latest_mtime = mt;
-                            latest_ft = entry.modified;
-                            series_latest = entry.name;
-                        }
-                    }
-                }
-            }
-            if (series_count > 0) {
+            const PickerEntry* existing_target = save_clash_index_ < 0 ? nullptr : &entries_[save_clash_index_];
+            const PickerEntry* latest = save_series_latest_index_ < 0 ? nullptr : &entries_[save_series_latest_index_];
+            if (latest) {
                 std::wstring items_str = l10n::Get(l10n::StringId::ItemsCountFormat);
-                if (const auto p = items_str.find(L"%d"); p != std::wstring::npos) items_str.replace(p, 2, std::to_wstring(series_count));
+                if (const auto p = items_str.find(L"%d"); p != std::wstring::npos) items_str.replace(p, 2, std::to_wstring(save_series_count_));
                 std::wstring st = l10n::Get(l10n::StringId::PickerSaveSeriesLatest);
                 if (const auto p = st.find(L"{items}"); p != std::wstring::npos) st.replace(p, 7, items_str);
-                if (const auto p = st.find(L"{latest}"); p != std::wstring::npos) st.replace(p, 8, series_latest);
+                if (const auto p = st.find(L"{latest}"); p != std::wstring::npos) st.replace(p, 8, latest->name);
                 if (const auto p = st.find(L"{time}"); p != std::wstring::npos) {
-                    const std::wstring tm = latest_mtime ? format::LocalFileTime(latest_ft) : std::wstring();
+                    const auto& ft = latest->modified;
+                    const std::wstring tm = ft.dwHighDateTime || ft.dwLowDateTime ? format::LocalFileTime(ft) : std::wstring();
                     if (!tm.empty()) st.replace(p, 6, tm);
                     else st.replace(p > 0 ? p - 1 : p, p > 0 ? 7 : 6, L"");
                 }
@@ -3960,41 +3991,6 @@ private:
                 tone = 0;
                 return !text.empty();
             };
-        }
-        pane.change_badges.clear();
-        pane.muted_indices.clear();
-        if (mode_ == PickerMode::Save) {
-            for (size_t i = 0; i < entries_.size(); ++i) {
-                const auto& entry = entries_[i];
-                if (entry.kind != PickerEntryKind::Folder && entry.kind != PickerEntryKind::Drive &&
-                    !PickerMatchesFilter(entry.name, mode_, options_)) pane.muted_indices.insert(static_cast<int>(i));
-            }
-        }
-        for (size_t i = 0; i < entries_.size(); ++i) if (entries_[i].is_new) {
-            ChangeBadge badge; badge.label = l10n::Get(l10n::StringId::PickerNewBadge);
-            badge.tooltip = l10n::Get(l10n::StringId::PickerNewFiles); badge.count = 1;
-            badge.last_change = (static_cast<uint64_t>(entries_[i].modified.dwHighDateTime) << 32) | entries_[i].modified.dwLowDateTime;
-            pane.change_badges.emplace(static_cast<int>(i), std::move(badge));
-        }
-        if (mode_ == PickerMode::Save && !filename_text_.empty()) {
-            const auto target = ResolveSaveTarget(SaveDraftRequest());
-            if (target.state == SaveTargetState::Resolved) {
-                const auto key = PickerSaveSeriesKey(target.path);
-                const auto parent = PickerParent(target.path);
-                for (size_t i = 0; i < entries_.size(); ++i) {
-                    const auto& entry = entries_[i];
-                    if (TreePlaceholder(static_cast<int>(i)) || !SamePickerPath(PickerParent(entry.path), parent)) continue;
-                    if (!PickerSaveSeriesMatches(key, entry.name,
-                        entry.kind == PickerEntryKind::Folder || entry.kind == PickerEntryKind::Drive)) continue;
-                    const bool exact_clash = SamePickerPath(entry.path, target.path) &&
-                        entry.kind != PickerEntryKind::Folder && entry.kind != PickerEntryKind::Drive;
-                    ChangeBadge badge;
-                    badge.label = l10n::Get(exact_clash ? l10n::StringId::PickerWillReplaceBadge : l10n::StringId::PickerSameNameSeries);
-                    badge.tooltip = badge.label; badge.count = 1;
-                    if (exact_clash) badge.status = 2;
-                    pane.change_badges[static_cast<int>(i)] = std::move(badge);
-                }
-            }
         }
         pane.entries.clear();
         pane.is_file_system = !current_.empty();
@@ -4146,7 +4142,7 @@ private:
                     chrome_.summary_warning = advisory.warning;
                 }
                 chrome_.live_rename_text = l10n::Get(l10n::StringId::PickerRenameSave);
-                chrome_.live_save_text = l10n::Get(l10n::StringId::PickerSaveCheckContinue);
+                chrome_.live_save_text = l10n::Get(l10n::StringId::Replace);
             }
             return;
         }
@@ -10361,6 +10357,12 @@ private:
     std::wstring current_;
     std::vector<PickerEntry> entries_;
     fs::SnapshotPtr snapshot_;
+    fs::SnapshotPtr entry_decorations_snapshot_;
+    std::wstring entry_decorations_target_;
+    size_t entry_decorations_filter_ = 0;
+    l10n::Language entry_decorations_language_{};
+    int save_series_count_ = 0, save_series_latest_index_ = -1, save_clash_index_ = -1;
+    bool entry_decorations_ready_ = false;
     std::unordered_set<int> selected_set_;
     PickerMarquee marquee_;
     PickerBlankClick blank_click_;

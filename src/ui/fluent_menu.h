@@ -313,14 +313,13 @@ public:
     // Patches the open menu in place: same rows and separators, while labels,
     // states and flyouts may change (the context menu maps late rows onto the
     // shown ones first, ReconcileCtxDisplay), or the shown rows plus rows
-    // appended below them (PatchGrow). No shown row ever moves, unless the
-    // grown menu no longer fits below its top edge and is lifted to stay on
-    // screen. Never shrinks an open menu. False, changing nothing, for another
-    // shape or when a visible flyout's rows would change. Rows inserted or
-    // removed elsewhere (a row pinned from 「更多」) reflow with motion: the
+    // appended below them (PatchGrow). Returns false for an incompatible shape
+    // or when an open flyout cannot be kept intact. Automatic insertions can
+    // use an immediate reflow; explicit pin/unpin keeps the row animation: the
     // shown rows slide, a new one grows in with an accent glow, the card
     // follows and a changed flyout count bumps; the open flyout stays put.
-    bool ReplaceItems(std::vector<FluentMenuItem> items);
+    bool ReplaceItems(std::vector<FluentMenuItem> items, bool animate_reflow = true);
+    bool CanPlaceLateRows() const noexcept;
     // A clicked command the handler accepts runs with the menu kept open (the
     // context menu's 📌); the handler may call ReplaceItems. One popup only.
     using KeepOpenFn = std::function<bool(int command)>;
@@ -622,6 +621,7 @@ private:
     std::chrono::steady_clock::time_point sub_close_since_;
     POINT last_pointer_{};          // screen px of the previous main-card move
     bool has_last_pointer_ = false;
+    bool keyboard_targeted_ = false;
     bool AimingAtFlyout(POINT screen_pt) const;
     bool refreshing_sub_ = false;   // OpenSubmenu re-lays the open flyout in place
     void RefreshFirstSubmenu();
@@ -660,7 +660,7 @@ private:
         std::chrono::steady_clock::time_point bump_start;
     };
     ReflowMotion reflow_;
-    bool TryReflow(std::vector<FluentMenuItem>& items);  // true: taken
+    bool TryReflow(std::vector<FluentMenuItem>& items, bool animate);  // true: taken
     float ReflowMs() const;
     float BumpMs() const;
     float ReflowSlide() const;          // 0..1, Smooth spring

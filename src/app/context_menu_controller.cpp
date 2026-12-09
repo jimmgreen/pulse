@@ -188,7 +188,8 @@ std::vector<ui::FluentMenuItem> ReconcileCtxDisplay(
     std::vector<std::wstring> fresh_keys;
     fresh_keys.reserve(fresh.size());
     for (const auto& row : fresh) fresh_keys.push_back(row.placement_key.empty() ? lower(row.text) : row.placement_key);
-    std::vector<char> used(fresh.size(), 0);
+    const size_t missing = shown.size();
+    std::vector<size_t> shown_at(fresh.size(), missing);
     CtxReconcileStats result;
     std::vector<ui::FluentMenuItem> out = shown;
     for (size_t i = 0; i < out.size(); ++i) {
@@ -197,13 +198,13 @@ std::vector<ui::FluentMenuItem> ReconcileCtxDisplay(
         size_t match = fresh.size();
         if (!key.empty()) {
             for (size_t j = 0; j < fresh.size(); ++j) {
-                if (!used[j] && fresh_keys[j] == key) { match = j; break; }
+                if (shown_at[j] == missing && fresh_keys[j] == key) { match = j; break; }
             }
         }
         if (match < fresh.size()) {
-            used[match] = 1;
+            shown_at[match] = i;
             out[i] = fresh[match];
-        } else if (!key.empty()) {
+        } else if (!key.empty() && out[i].command != CmdSettingsContextMenu) {
             // Predicted, but this selection does not have it: keep the place.
             out[i].enabled = false;
             for (auto& child : out[i].children) child.enabled = false;
@@ -211,18 +212,34 @@ std::vector<ui::FluentMenuItem> ReconcileCtxDisplay(
         }
         out[i].separator_after = separator;
     }
-    const size_t shown_count = out.size();
-    for (size_t j = 0; j < fresh.size(); ++j) {
-        if (used[j] || fresh[j].text.empty()) continue;
-        if (!append_late) {
-            ++result.withheld;
-            continue;
+    // Preserve existing siblings' relative order. Put new commands before
+    // the next already-visible row in the canonical display, not after the
+    // settings footer. The backward minimum keeps late siblings ordered even
+    // if an earlier partial response froze two existing rows in reverse.
+    std::vector<size_t> insert_before(fresh.size(), missing);
+    // A cold menu may exchange the standalone settings footer for a More
+    // submenu with its own Settings. Keep the visible footer as an anchor.
+    size_t anchor = !shown.empty() && shown.back().command == CmdSettingsContextMenu ? missing - 1 : missing;
+    for (size_t j = fresh.size(); j-- > 0;) {
+        if (shown_at[j] != missing) anchor = (std::min)(anchor, shown_at[j]);
+        else if (!fresh[j].text.empty()) {
+            if (append_late) {
+                insert_before[j] = anchor;
+                ++result.late;
+            } else ++result.withheld;
         }
-        ui::FluentMenuItem row = fresh[j];
-        row.separator_after = false;
-        if (result.late == 0 && shown_count > 0) out[shown_count - 1].separator_after = true;
-        out.push_back(std::move(row));
-        ++result.late;
+    }
+    if (result.late) {
+        std::vector<std::vector<size_t>> slots(out.size() + 1);
+        for (size_t j = 0; j < fresh.size(); ++j)
+            if (shown_at[j] == missing && !fresh[j].text.empty()) slots[insert_before[j]].push_back(j);
+        std::vector<ui::FluentMenuItem> merged;
+        merged.reserve(out.size() + result.late);
+        for (size_t i = 0; i <= out.size(); ++i) {
+            for (size_t j : slots[i]) merged.push_back(fresh[j]);
+            if (i < out.size()) merged.push_back(std::move(out[i]));
+        }
+        out = std::move(merged);
     }
     context_diagnostics::Batch diagnostic(L"reconcile");
     diagnostic.Number(L"greyed", result.greyed);
@@ -643,10 +660,11 @@ std::vector<ui::FluentMenuItem> ContextMenuController::BuildOpenDisplay(
 }
 
 std::vector<ui::FluentMenuItem> ContextMenuController::ReconcileDisplay(
-    ContextMenuPrefs& prefs, bool& prefs_changed, uint64_t now) {
+    ContextMenuPrefs& prefs, bool& prefs_changed, uint64_t now, bool allow_growth) {
     if (shown_.empty()) return {};  // not a menu BuildOpenDisplay made
     const auto fresh = BuildDisplay(prefs, base_items_, prefs_changed);
     const auto shown = ShownWithPinnedHere(fresh);
+    if (!allow_growth) return ReconcileCtxDisplay(shown, fresh, &pending_stats_, false);
     auto out = ReconcileCtxDisplay(shown, fresh, &pending_stats_);
     if (pending_stats_.late == 0 || AnswersComplete()) {
         late_since_ = 0;
@@ -1490,6 +1508,17 @@ void ContextMenuController::DeferBaseItems(std::function<std::vector<ui::FluentM
     deferred_base_items_ = std::move(resolve);
 }
 
+void InsertNativeContextRows(std::vector<ui::FluentMenuItem>& items,
+                             std::vector<ui::FluentMenuItem> rows) {
+    if (rows.empty()) return;
+    auto at = std::find_if(items.begin(), items.end(), [](const auto& row) { return row.command == CmdCopyPath; });
+    if (at == items.end())
+        at = std::find_if(items.begin(), items.end(), [](const auto& row) { return row.command == CmdProperties; });
+    if (at != items.begin()) std::prev(at)->separator_after = true;
+    if (at != items.end()) rows.back().separator_after = true;
+    items.insert(at, std::make_move_iterator(rows.begin()), std::make_move_iterator(rows.end()));
+}
+
 bool ContextMenuController::AppendDeferredBaseItems() {
     if (!menu_open_) return false;
     if (deferred_base_items_) {
@@ -1497,8 +1526,7 @@ bool ContextMenuController::AppendDeferredBaseItems() {
         deferred_base_items_ = {};
         auto rows = resolve();
         if (!rows.empty()) {
-            if (!base_items_.empty()) base_items_.back().separator_after = true;
-            for (auto& row : rows) base_items_.push_back(std::move(row));
+            InsertNativeContextRows(base_items_, std::move(rows));
             deferred_base_items_pending_ = true;
         }
     }

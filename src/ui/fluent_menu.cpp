@@ -3342,6 +3342,7 @@ int FluentMenu::RunModalLoop() {
                     break;
                 case WM_KEYDOWN:
                 case WM_SYSKEYDOWN:
+                    keyboard_targeted_ = true;
                     SelectDeepestSubmenu();
                     if (HandleFilterKey(msg.message, msg.wParam)) {
                         swallow = true;
@@ -3556,6 +3557,7 @@ int FluentMenu::TrackPopup(POINT screen_pt, std::vector<FluentMenuItem> items,
     model_.SetItems(std::move(items));
     model_.Layout(compositor_->DwriteFactory(), scale_, minW);
     hover_row_ = selected_row >= 0 ? selected_row : hover_first_on_open_ ? model_.FirstEnabled() : -1;
+    keyboard_targeted_ = false;
     hover_swatch_ = -1;
     result_ = 0;
     animating_out_ = false;
@@ -3760,7 +3762,7 @@ bool FluentMenu::TickReflow() {
     return true;
 }
 
-bool FluentMenu::TryReflow(std::vector<FluentMenuItem>& items) {
+bool FluentMenu::TryReflow(std::vector<FluentMenuItem>& items, bool animate) {
     const std::vector<FluentMenuItem>& old = model_.Items();
     const size_t n = old.size(), m = items.size();
     if (n == 0 || m == 0 || n * m > 40000) return false;
@@ -3791,7 +3793,7 @@ bool FluentMenu::TryReflow(std::vector<FluentMenuItem>& items) {
     const size_t matched = at(0, 0);
     if (matched == n && matched == m) return false;      // same rows: patched in place
     if (matched == n && new_of_old[n - 1] == static_cast<int>(n - 1)) return false;  // appended: PatchGrow
-    if ((n - matched) + (m - matched) > 4) return false;  // another menu, not a pin
+    if (matched != n && (n - matched) + (m - matched) > 4) return false;  // another menu
     const int parent = first_sub_.parent_row;
     const int new_parent = parent >= 0 && parent < static_cast<int>(n) ? new_of_old[static_cast<size_t>(parent)] : -1;
     bool refresh_sub = false;
@@ -3841,7 +3843,7 @@ bool FluentMenu::TryReflow(std::vector<FluentMenuItem>& items) {
     reflow_.bump_row = bump;
     reflow_.start = std::chrono::steady_clock::now();
     reflow_.bump_start = reflow_.start;
-    reflow_.active = motion_ && !Scrollable();
+    reflow_.active = animate && motion_ && !Scrollable();
     if (!reflow_.active) reflow_ = {};
     UpdateTooltip(-1);
     if (Render()) Present(present_alpha_, present_offset_);
@@ -3849,9 +3851,15 @@ bool FluentMenu::TryReflow(std::vector<FluentMenuItem>& items) {
     return true;
 }
 
-bool FluentMenu::ReplaceItems(std::vector<FluentMenuItem> items) {
+bool FluentMenu::CanPlaceLateRows() const noexcept {
+    return !keyboard_targeted_ && !(has_last_pointer_ && hover_row_ >= 0) &&
+        first_sub_.parent_row < 0 && !bar_drag_ && drag_row_ < 0 &&
+        !(GetAsyncKeyState(VK_LBUTTON) & 0x8000) && !(HIWORD(GetQueueStatus(QS_MOUSEBUTTON)) & QS_MOUSEBUTTON);
+}
+
+bool FluentMenu::ReplaceItems(std::vector<FluentMenuItem> items, bool animate_reflow) {
     if (!open_ || animating_out_ || filter_fn_ || !compositor_ || items.empty()) return false;
-    if (TryReflow(items)) return true;
+    if (TryReflow(items, animate_reflow)) return true;
     // A flyout owns a copy of its parent row's children (and the controller
     // keeps the display snapshot their IDs come from): while one is visible,
     // that row must stay exactly as shown.

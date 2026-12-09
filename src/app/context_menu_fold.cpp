@@ -325,6 +325,7 @@ std::vector<ui::FluentMenuItem> FoldContextMenu(std::vector<ui::FluentMenuItem> 
 
     ui::FluentMenuItem manage;
     manage.command = CmdSettingsContextMenu;
+    manage.placement_key = L"pulse:context-settings";
     manage.text = l10n::Get(l10n::StringId::ManageContext);
     manage.glyph = L"\xE713";
 
@@ -356,6 +357,7 @@ std::vector<ui::FluentMenuItem> FoldContextMenu(std::vector<ui::FluentMenuItem> 
     // 「更多」.
     ui::FluentMenuItem more_row;
     more_row.text = l10n::Get(l10n::StringId::CtxMenuMore);
+    more_row.placement_key = L"pulse:context-more";
     more_row.glyph = kGlyphMore;
     more_row.instant_flyout = true;
     std::unordered_set<std::wstring> more_keys;

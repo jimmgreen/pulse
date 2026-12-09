@@ -18,6 +18,9 @@
 
 namespace pulse::app {
 
+void InsertNativeContextRows(std::vector<ui::FluentMenuItem>& items,
+                             std::vector<ui::FluentMenuItem> rows);
+
 // What one reconciliation did to an open menu (ReconcileCtxDisplay).
 struct CtxReconcileStats {
     uint32_t late = 0;      // rows nobody predicted, appended below the shown ones
@@ -80,10 +83,11 @@ public:
     // The current rows mapped onto the open menu (ReconcileCtxDisplay). Pass
     // the result to CommitDisplay once the menu took it. Late rows wait for
     // the complete answer or kLateBatchMs after the first of them, so a cold
-    // menu grows in one step rather than once per partial answer.
+    // menu grows in one step rather than once per partial answer. An actively
+    // targeted menu can patch existing commands without inserting new rows.
     static constexpr uint64_t kLateBatchMs = 350;
     std::vector<ui::FluentMenuItem> ReconcileDisplay(ContextMenuPrefs& prefs, bool& prefs_changed,
-                                                     uint64_t now);
+                                                     uint64_t now, bool allow_growth = true);
     void CommitDisplay(std::vector<ui::FluentMenuItem> shown);
     bool TryReplaceBaseFlyout(const std::wstring& text,
         std::vector<ui::FluentMenuItem> children, ContextMenuPrefs& prefs,

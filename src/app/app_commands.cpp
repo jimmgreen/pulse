@@ -1804,25 +1804,21 @@ bool HandleNativeCommandPin(AppState& state, int command) {
     extensions::native::ToggleCommandPin(state, command - kNativePinCommandOffset);
     return true;
 }
-void AddNativePinSwatch(AppState& state, ui::FluentMenuItem& row) {
+void AddNativePinAction(AppState& state, ui::FluentMenuItem& row) {
     if (row.command < 0x20000000 || row.command >= 0x30000000) return;
-    ui::FluentMenuSwatch pin;
-    pin.command = row.command + kNativePinCommandOffset;
-    pin.checked = extensions::native::IsCommandPinned(state, row.command);
-    pin.glyph = ui::command_icons::kGlyphPinToolbar;
-    row.tooltip += L" · " + std::wstring(l10n::Get(pin.checked ? l10n::StringId::ToolbarRemoveTool : l10n::StringId::PinToToolbar));
-    row.quick_swatches.push_back(std::move(pin));
+    const bool pinned = extensions::native::IsCommandPinned(state, row.command);
+    row.trailing_command = row.command + kNativePinCommandOffset;
+    row.trailing_glyph = ui::command_icons::kGlyphPinToolbar;
+    row.trailing_glyph_always = true;
+    row.trailing_lit = pinned;
+    row.tooltip += L" · " + std::wstring(l10n::Get(pinned ? l10n::StringId::ToolbarRemoveTool : l10n::StringId::PinToToolbar));
 }
 }
 bool AppendNativeCommandRows(AppState& state, std::vector<ui::FluentMenuItem>& items) {
     bool waiting_for_seven_zip = false;
     auto rows = extensions::native::ContextMenuCommandRows(state, &waiting_for_seven_zip);
     if (rows.empty()) return waiting_for_seven_zip;
-    auto at = std::find_if(items.begin(), items.end(), [](const auto& row) { return row.command == app::CmdCopyPath; });
-    if (at == items.end()) at = std::find_if(items.begin(), items.end(), [](const auto& row) { return row.command == app::CmdProperties; });
-    if (at != items.begin()) std::prev(at)->separator_after = true;
-    if (at != items.end()) rows.back().separator_after = true;
-    items.insert(at, std::make_move_iterator(rows.begin()), std::make_move_iterator(rows.end()));
+    app::InsertNativeContextRows(items, std::move(rows));
     return waiting_for_seven_zip;
 }
 
@@ -3224,14 +3220,15 @@ std::vector<ui::FluentMenuItem> ExplorerMenu(
 // rows nobody predicted are appended at the bottom. ReplaceItems refuses
 // anything else (a visible flyout whose rows changed), and the next answer or
 // the next menu catches up.
-void RefreshOpenCtxMenu(AppState& s) {
+void RefreshOpenCtxMenu(AppState& s, bool user_reflow) {
     if (!s.context_menu.menu_open() || !s.menu || !s.menu->IsOpen()) return;
     bool changed = false;
-    auto display = s.context_menu.ReconcileDisplay(s.ctxMenuPrefs, changed, GetTickCount64());
+    const bool allow_growth = user_reflow || s.menu->CanPlaceLateRows();
+    auto display = s.context_menu.ReconcileDisplay(s.ctxMenuPrefs, changed, GetTickCount64(), allow_growth);
     if (changed) s.ctxMenuPrefs.SaveAsync();
     const size_t rows = display.size();
     auto shown = display;
-    if (s.menu->ReplaceItems(std::move(display))) {
+    if (s.menu->ReplaceItems(std::move(display), user_reflow)) {
         s.context_menu.CommitDisplay(std::move(shown));
         s.context_menu.NoteDisplayUpdate(rows, GetTickCount64());
     }
@@ -3254,7 +3251,7 @@ static bool HandleCtxPinCommand(AppState& s, int cmd) {
         : app::CtxPinFromMore(cmd) ? l10n::StringId::CtxMenuToastBackToMore
                                    : l10n::StringId::CtxMenuToastMore;
     CtxPinToast(s, app::FoldFormat(l10n::Get(toast), text));
-    RefreshOpenCtxMenu(s);
+    RefreshOpenCtxMenu(s, /*user_reflow=*/true);
     return true;
 }
 
@@ -3289,7 +3286,7 @@ static int CtxRowPopover(AppState& s, int pin_cmd, POINT pt) {
     } else if (choice == 2 && s.context_menu.HidePinRow(s.ctxMenuPrefs, pin_cmd, text)) {
         s.ctxMenuPrefs.SaveAsync();
         CtxPinToast(s, app::FoldFormat(l10n::Get(l10n::StringId::CtxMenuToastHidden), text));
-        RefreshOpenCtxMenu(s);
+        RefreshOpenCtxMenu(s, /*user_reflow=*/true);
     } else if (choice == 3) {
         return app::CmdSettingsContextMenu;
     }
@@ -3310,7 +3307,7 @@ static void CALLBACK PollColdSevenZipMenu(HWND hwnd, UINT, UINT_PTR timer, DWORD
         return;
     }
     if (!extensions::native::SevenZipMenuPreferencesReady()) return;
-    if (s->context_menu.AppendDeferredBaseItems()) RefreshOpenCtxMenu(*s);
+    if (s->context_menu.AppendDeferredBaseItems() && s->menu->CanPlaceLateRows()) RefreshOpenCtxMenu(*s);
     if (!s->context_menu.DeferredBaseItemsPending()) KillTimer(hwnd, timer);
 }
 
@@ -5263,7 +5260,7 @@ std::vector<ui::FluentMenuItem> BuildToolbarMoreItems(AppState& s) {
             ui::FluentMenuItem item;
             item.command = pins[slot].command; item.text = pins[slot].label;
             item.glyph = pins[slot].glyph; item.enabled = pins[slot].enabled;
-            AddNativePinSwatch(s, item);
+            AddNativePinAction(s, item);
             items.push_back(std::move(item));
             continue;
         }
@@ -5330,7 +5327,7 @@ std::vector<ui::FluentMenuItem> BuildToolbarMoreItems(AppState& s) {
     auto contributed = extensions::native::CommandRows(s);
     for (auto& row : contributed) {
         if (extensions::native::IsCommandPinned(s, row.command)) continue;
-        AddNativePinSwatch(s, row);
+        AddNativePinAction(s, row);
         items.push_back(std::move(row));
     }
     // Everything fits: the button is just 自定义工具栏 (prototype #custBtn).

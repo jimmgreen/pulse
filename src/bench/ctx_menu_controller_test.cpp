@@ -145,10 +145,11 @@ int wmain(int argc, wchar_t** argv) {
               "retries neither resolve the same menu twice nor duplicate archive rows");
         const auto after = controller.ReconcileDisplay(prefs, changed, 1000);
         Check(after.size() == first.size() + 1 &&
-              std::equal(first.begin(), first.end(), after.begin(), [](const auto& a, const auto& b) {
+              std::equal(first.begin(), std::prev(first.end()), after.begin(), [](const auto& a, const auto& b) {
                   return a.command == b.command && a.text == b.text;
-              }) && after.back().text == L"Quick compress to zip" && after.back().enabled,
-              "the first open menu gains the saved ZIP row without moving earlier commands");
+              }) && after[after.size()-2].text == L"Quick compress to zip" && after[after.size()-2].enabled &&
+              after.back().command == app::CmdSettingsContextMenu,
+              "the first open menu gains the saved ZIP row before the settings footer");
         controller.CommitDisplay(after);
         Check(!controller.DeferredBaseItemsPending(), "successful paint stops the cold-menu update");
         controller.DeferBaseItems(ready_rows);
@@ -687,7 +688,7 @@ int wmain(int argc, wchar_t** argv) {
               "selection size does not change the fingerprinted type");
     }
     {
-        // The shown rows keep their places; late rows are appended, flat.
+        // Previously shown commands retain their relative order; late rows join their canonical group.
         using app::CmdShellComBase;
         const int predicted = static_cast<int>(CmdShellComBase + 0x7F00);
         std::vector<ui::FluentMenuItem> shown_rows = {
@@ -702,19 +703,18 @@ int wmain(int argc, wchar_t** argv) {
         app::CtxReconcileStats stats;
         const auto out = app::ReconcileCtxDisplay(shown_rows, fresh, &stats);
         bool kept = out.size() == shown_rows.size() + 2;
-        for (size_t i = 0; kept && i + 1 < shown_rows.size(); ++i)
+        for (size_t i = 0; kept && i < 4; ++i)
             kept = out[i].separator_after == shown_rows[i].separator_after;
         Check(kept, "a reconciled menu keeps every shown row and separator");
         Check(out[2].text == L"Scan" && !out[2].enabled && out[2].command == predicted,
               "a predicted row the answer lacks stays in place, greyed");
         Check(out[3].children.size() == 2 && out[3].children[0].command == 8020 && out[3].enabled,
               "a matched row takes the live flyout (labels match case-insensitively)");
-        Check(out[4].command == 3 && out[4].separator_after && out[0].command == 1,
-              "built-in rows stay where they were; the last gains a separator");
-        Check(out[5].command == 8040 && out[5].enabled && out[6].text == L"Git" &&
-                  out[6].children.size() == 2 && out[6].children[1].command == 8101 &&
-                  !out[6].separator_after,
-              "late rows are appended flat below, a late flyout stays its own flyout");
+        Check(out.back().command == 3 && out[0].command == 1,
+              "the already-shown settings footer stays last");
+        Check(out[4].command == 8040 && out[4].enabled && out[5].text == L"Git" &&
+                  out[5].children.size() == 2 && out[5].children[1].command == 8101,
+              "late rows use canonical order before the footer, keeping their submenu");
         Check(stats.late == 2 && stats.greyed == 1,
               "the reconciliation counts late and greyed rows");
 
@@ -747,17 +747,18 @@ int wmain(int argc, wchar_t** argv) {
             part.back().separator_after = true;
             part.push_back(MenuRow(3, L"Manage"));
             auto step = app::ReconcileCtxDisplay(shown_rows, part, &stats);
-            for (size_t i = 0; i < shown_rows.size(); ++i)
-                prefix &= step[i].text == shown_rows[i].text &&
-                          (i + 1 == shown_rows.size() || step[i].separator_after == shown_rows[i].separator_after);
+            size_t i = 0;
+            for (const auto& row : step)
+                if (i < shown_rows.size() && row.text == shown_rows[i].text) ++i;
+            prefix &= i == shown_rows.size() && step.back().text == L"Manage";
             counted &= stats.late == unpredicted && step.size() == shown_rows.size() + unpredicted;
         }
-        Check(prefix, "under every partial answer the shown rows stay first, in place");
+        Check(prefix, "under every partial answer shown siblings keep relative order and footer stays last");
         Check(counted, "exactly the rows the first frame did not predict are appended");
     }
 
     {
-        // A cold type: rows arrive below the first frame, then sit in place.
+        // A cold type fills its ordinary shell section above the management footer.
         uint32_t token = 40;
         uint32_t invoked = 0;
         app::ContextMenuController::ShellOperations operations;
@@ -783,11 +784,13 @@ int wmain(int argc, wchar_t** argv) {
                                     1100, false, { Handler(L"{P}", true, 40, 1),
                                                    Handler(L"{Q}", true, 90, 1) });
         Check(controller.AnswersComplete(), "the complete answer settles the menu");
+        const auto locked = controller.ReconcileDisplay(prefs, changed, 1100, /*allow_growth=*/false);
+        Check(SameShape(locked, cold), "with an active target, new commands cannot displace any visible row");
         auto update = controller.ReconcileDisplay(prefs, changed, 1100);
         Check(update.size() == cold.size() + 2 && update[0].text == cold[0].text &&
-                  update[2].text == cold[2].text && update[2].separator_after &&
-                  update[3].text == L"Photoshop" && update[4].text == L"Scan",
-              "rows of a cold type are appended below the first frame");
+                  update.back().command == cold.back().command &&
+                  update[2].text == L"Photoshop" && update[3].text == L"Scan",
+              "rows of a cold type fill their normal group before the footer");
         controller.CommitDisplay(update);
         controller.NoteDisplayUpdate(update.size(), 1100);
         Check(controller.reconcile_stats().late == 2, "the committed late rows add up");
@@ -795,7 +798,7 @@ int wmain(int argc, wchar_t** argv) {
         controller.CommitDisplay(repeat);
         Check(repeat.size() == update.size() && controller.reconcile_stats().late == 2,
               "a later answer with the same rows appends nothing");
-        controller.ExecuteShellCommand(update[4].command, {}, {});
+        controller.ExecuteShellCommand(update[3].command, {}, {});
         Check(invoked == 71, "an appended row runs its live command");
         controller.CloseMenu();
         app::CtxMenuTiming timing;
@@ -840,8 +843,8 @@ int wmain(int argc, wchar_t** argv) {
         auto batch = controller.ReconcileDisplay(prefs, changed, 3050 + app::ContextMenuController::kLateBatchMs);
         controller.CommitDisplay(batch);
         controller.NoteDisplayUpdate(batch.size(), 3400);
-        Check(batch.size() == cdr.size() + 2 && RowIndex(batch, L"CorelDRAW") >= static_cast<int>(cdr.size()) &&
-                  RowIndex(batch, L"Trace") >= static_cast<int>(cdr.size()),
+        Check(batch.size() == cdr.size() + 2 && RowIndex(batch, L"CorelDRAW") == 2 &&
+                  RowIndex(batch, L"Trace") == 3 && batch.back().command == cdr.back().command,
               "after the batch time every late row arrives in one step");
         controller.CloseMenu();
         Check(controller.TakeTiming(false, timing) && timing.late == 2 && timing.grew == 1 &&

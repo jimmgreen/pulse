@@ -47,6 +47,46 @@ struct FluentMenuTestPeer {
         return menu.result_ == 8123;
     }
 
+    static bool TrailingAction(float scale) {
+        FluentMenu menu;
+        menu.scale_ = scale;
+        FluentMenuItem row;
+        row.text = L"显示/隐藏桌面图标";
+        row.command = 100;
+        row.trailing_command = 101;
+        row.trailing_glyph = L"\xE718";
+        row.trailing_glyph_always = true;
+        FluentMenuModel model, without;
+        model.SetItems({row});
+        row.trailing_command = 0;
+        without.SetItems({row});
+        model.Layout(nullptr, scale);
+        without.Layout(nullptr, scale);
+        const float left = static_cast<float>(menu.ShadowMargin());
+        const float right = left + model.WidthPx();
+        return model.WidthPx() >= without.WidthPx() &&
+            menu.InvokeAt(model, 0, left + model.WidthPx() * 0.55f) == 100 &&
+            menu.InvokeAt(model, 0, right - 18.0f * scale) == 101;
+    }
+    static bool LateSection(FluentMenu& menu, bool keyboard_targeted) {
+        menu.keyboard_targeted_ = keyboard_targeted;
+        if (menu.CanPlaceLateRows() == keyboard_targeted) return false;
+        if (keyboard_targeted) return menu.model_.Count() == 2;
+        auto items = menu.model_.Items();
+        for (int n = 0; n < 6; ++n) {
+            FluentMenuItem row;
+            row.command = 8020 + n;
+            row.text = L"Software " + std::to_wstring(n);
+            items.insert(std::prev(items.end()), std::move(row));
+        }
+        if (!menu.ReplaceItems(std::move(items), /*animate_reflow=*/false) ||
+            menu.reflow_.active || menu.model_.Count() != 8 || menu.model_.At(7)->command != 2) return false;
+        const POINT pt{menu.ShadowMargin() + 42,
+            menu.ShadowMargin() + static_cast<int>(menu.model_.RowTopPx(1) + menu.model_.RowHeightPx(1) * 0.5f)};
+        menu.OnMouse(pt, true);
+        return menu.result_ == 8020;
+    }
+
     static bool CompactStrip(float scale) {
         FluentMenu menu;
         menu.scale_ = scale;
@@ -180,9 +220,12 @@ void PureChecks() {
           "instruction headings have no mouse hit target");
     Check(model.HitTestRow(model.RowTopPx(0) + model.RowHeightPx(0)/2) == 0 &&
           model.NextEnabled(0, 1) == 2, "action hover remains available and keyboard skips headings");
-    for (float scale : {1.0f, 1.25f, 1.5f})
+    for (float scale : {1.0f, 1.25f, 1.5f}) {
+        Check(pulse::ui::FluentMenuTestPeer::TrailingAction(scale),
+              "plugin label and its trailing pin invoke different commands");
         Check(pulse::ui::FluentMenuTestPeer::CompactStrip(scale),
               "four quick actions fit the menu and their hit spacing adapts to actual width");
+    }
     using pulse::ipc::MenuMnemonic;
     Check(MenuMnemonic(L"&Edit") == L'E' && MenuMnemonic(L"Cu&t") == L'T' &&
           MenuMnemonic(L"e&x") == L'X', "raw label: access key follows a single ampersand, upper-cased");
@@ -250,6 +293,8 @@ int g_ime_probe = -1; // 1 = owner had an input context while the menu was open
 constexpr UINT_PTR kWatchdog = 77;
 constexpr UINT kImeProbe = WM_APP + 77;
 constexpr UINT kPinCascadeProbe = WM_APP + 78;
+constexpr UINT kLateSectionProbe = WM_APP + 79;
+bool g_late_section_ok = false;
 bool g_pin_cascade_ok = false;
 constexpr UINT_PTR kMouseTreeTimer = 78;
 int g_mouse_stage = -1;
@@ -305,6 +350,11 @@ LRESULT CALLBACK OwnerProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     }
     if (msg == WM_TIMER && wparam == kWatchdog && g_menu) g_menu->Dismiss(); // never hang the test
     if (msg == kImeProbe) g_ime_probe = HasInputContext(hwnd) ? 1 : 0;
+    if (msg == kLateSectionProbe && g_menu) {
+        g_late_section_ok = pulse::ui::FluentMenuTestPeer::LateSection(*g_menu, wparam != 0);
+        if (wparam || !g_late_section_ok) g_menu->Dismiss();
+        return 0;
+    }
     if (msg == kPinCascadeProbe && g_menu) {
         g_pin_cascade_ok = pulse::ui::FluentMenuTestPeer::PinHeaderFromMore(*g_menu, wparam != 0);
         if (!g_pin_cascade_ok) g_menu->Dismiss();
@@ -488,6 +538,17 @@ void GuiChecks(bool nested_only = false, float scale = 1.0f, bool dark = false) 
               "disabled row's key does nothing");
         Check(Press(menu, at, { { WM_KEYDOWN, 'Z' }, { WM_KEYDOWN, VK_ESCAPE } }) == 0 && g_owner_keys == 0,
               "letters never leak to the window behind the menu");
+
+        for (bool targeted : {false, true}) {
+            g_late_section_ok = false;
+            PostMessageW(g_owner, kLateSectionProbe, targeted ? 1 : 0, 0);
+            SetTimer(g_owner, kWatchdog, 3000, nullptr);
+            const int result = menu.TrackPopup(at, {Row(1, L"Open"), Row(2, L"Settings")});
+            KillTimer(g_owner, kWatchdog);
+            Check(g_late_section_ok && result == (targeted ? 0 : 8020),
+                  targeted ? "a keyboard target freezes positions of visible commands"
+                           : "six late commands join the section before Settings and hit testing follows the new rows");
+        }
 
         auto vendor = Row(0, L"WinRAR");
         vendor.children = {Row(8123, L"Add to archive")};

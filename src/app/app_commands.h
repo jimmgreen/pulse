@@ -106,7 +106,7 @@ void WaitForShellMenuReady(AppState& s);
 void ScheduleFolderRefresh(AppState& s);
 std::vector<ui::FluentMenuItem> ExplorerMenu(
     AppState& s, const std::vector<ui::FluentMenuItem>& base);
-void RefreshOpenCtxMenu(AppState& s);
+void RefreshOpenCtxMenu(AppState& s, bool user_reflow = false);
 bool HandleShellMenuCommand(AppState& s, int cmd);
 // from_chip: the selection chip's ⋯ (adds the pinned-app rows on top).
 bool IsDriveRootPath(std::wstring path);
