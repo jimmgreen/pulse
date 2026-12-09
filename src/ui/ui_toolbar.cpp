@@ -1468,11 +1468,13 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     // while something is selected and folds away with the selection.
     const ToolbarSelectionChip sel=SelectionChipAt(layout,rect.right,vm.toolbar_drop_mode ? 0 : vm.pane.selected_count,
         static_cast<int>(vm.selection_actions.size()));
-    if (tb_glass) {
-        const bool sel_right = sel.chip.right > sel.chip.left &&
-            ((sel.chip.left + sel.chip.right) * 0.5f) >= split_x;
-        set_tb_zone(sel_right ? right_theme : left_theme,
-                    sel_right ? right_m.recommended_veil_alpha : left_m.recommended_veil_alpha);
+    if (tb_glass && sel.chip.right > sel.chip.left) {
+        // Read the same backdrop grid as the command row, but at the
+        // capsule's actual position (including when commands are at the bottom).
+        const auto chip_m = glass_luma_grid_.SampleZonePx(
+            sel.chip, frame_rect_, vm.dark, static_cast<int>(GlassZoneId::CustomBase) + 47);
+        set_tb_zone(MakeGlassZoneTheme(glass_base_theme_, chip_m, true, GlassZoneRole::Chrome),
+                    chip_m.recommended_veil_alpha);
     }
     DrawSelectionChip(vm,sel,theme,false);
 }
@@ -1501,25 +1503,22 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
         FillRect(dc,brStrokeDivider_.get(),sel.chip.left-7*scale_,sel.chip.top+7*scale_,scale_,18*scale_);
         D2D1_COLOR_F fill=theme.accent;
         if (glass_chip) {
-            fill = dark_chip
-                ? BlendOver(WithAlpha(theme.accent, 0.28f), D2D1::ColorF(0.05f, 0.08f, 0.13f, 0.58f))
-                : BlendOver(WithAlpha(theme.accent, 0.16f), D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.62f));
+            // This chip sits in the window's glass already. A weak neutral
+            // tint groups the controls without hiding or recoloring the material.
+            fill = dark_chip ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.18f)
+                             : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f);
         } else {
             fill.a *= 0.10f;
         }
         const float chip_r=(std::min)(theme.radius_control*scale_,(sel.chip.bottom-sel.chip.top)*0.5f);
         painter_.FillRoundedRect(sel.chip,chip_r,fill);
-        D2D1_COLOR_F edge=theme.accent;
-        edge.a *= glass_chip ? (dark_chip ? 0.50f : 0.38f) : 0.28f;
-        ComPtr<ID2D1SolidColorBrush> edge_brush;
-        dc->CreateSolidColorBrush(edge,&edge_brush);
-        if (edge_brush.get()) {
+        const D2D1_COLOR_F edge = glass_chip ? WithAlpha(theme.text, dark_chip ? 0.19f : 0.16f)
+                                            : WithAlpha(theme.accent, theme.accent.a * 0.28f);
+        MakeBrush(dc, edge, brStrokeCard_);
+        if (brStrokeCard_.get()) {
             const float h=0.5f*scale_;
             dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(sel.chip.left+h,sel.chip.top+h,
-                sel.chip.right-h,sel.chip.bottom-h),chip_r,chip_r),edge_brush.get(),scale_);
-        }
-        if (glass_chip && sel.chip.right - sel.chip.left > 16.0f * scale_) {
-            DrawGlassCapsuleSpecularRim(dc, sel.chip, 7 * scale_, scale_, dark_chip, false);
+                sel.chip.right-h,sel.chip.bottom-h),chip_r,chip_r),brStrokeCard_.get(),scale_);
         }
         if (glass_chip) {
             text_background_ = BlendOver(fill, theme.bg);
@@ -1529,6 +1528,7 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
         D2D1_COLOR_F hot=theme.accent;
         hot.a*=0.22f;
         if (floating) hot=pal.hover;
+        else if (glass_chip) hot=WithAlpha(theme.text, 0.13f);
         const D2D1_COLOR_F chip_ink = floating ? pal.accent : (glass_chip ? theme.text : theme.accent);
         const D2D1_COLOR_F chip_btn_ink = floating ? pal.text : (glass_chip ? theme.text : theme.accent);
         if (sel.label.right > sel.label.left) {
