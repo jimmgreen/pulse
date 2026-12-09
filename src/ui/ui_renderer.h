@@ -1587,6 +1587,7 @@ private:
     struct PaneGlassColumns {
         static constexpr int kMax = 6;
         static constexpr int kRowBands = 8;
+        GlassZoneId host_zone = GlassZoneId::FilePane;
         bool active = false;
         bool split_polarity = false;
         int count = 0;

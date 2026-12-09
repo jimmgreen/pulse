@@ -411,7 +411,7 @@ constexpr UINT_PTR kTimerTaskPillDeadline = 0x54504C44; // 'TPLD'
 constexpr UINT_PTR kTimerGlassIdleTrim = 0x474C5452;    // 'GLTR' (800ms post-resize trim)
 constexpr UINT_PTR kTimerGlassDragSettle = 0x474C4453;  // 'GLDS' (post-drag luma settle)
 constexpr ULONGLONG kGlassDragActiveWindowMs = 150;
-constexpr ULONGLONG kGlassDragLumaCooldownMs = 90;
+constexpr ULONGLONG kGlassDragLumaCooldownMs = 50;
 constexpr UINT WM_GLASS_SWAPCHAIN_READY = WM_APP + 0x61e;
 constexpr UINT WM_GLASS_LUMA_READY = WM_APP + 0x61f;
 
@@ -3091,7 +3091,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
                         s->glassLumaGen = luma_gen;
                         const auto res = s->renderer.ApplyExternalGlassLuma(
                             luma_px, s->darkMode, EffectiveWindowGlass(s->appPrefs), true);
-                        if (res.polarity_flipped) {
+                        if (res.polarity_flipped || EffectiveWindowGlass(s->appPrefs).rate != 0) {
                             drag.last_drag_luma_paint_tick = now;
                             InvalidateRect(hwnd, nullptr, FALSE);
                         }

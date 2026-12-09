@@ -1485,6 +1485,25 @@ void LumaWcagAndThemeProperties(GpuEnv& gpu) {
     GlassTintGuard tint_guard;
     SplitMix64 rng(g_cfg.seed ^ 0x7777ULL);
 
+    {
+        constexpr size_t side = pulse::ui::WindowGlassLumaGrid::kGridSide;
+        std::array<uint32_t, side * side> pixels{};
+        pulse::ui::WindowGlassLumaGrid grid;
+        const D2D1_RECT_F win{0, 0, 1024, 1024};
+        const D2D1_RECT_F left{36, 60, 340, 92}, right{620, 60, 928, 92};
+        for (size_t y = 0; y < side; ++y)
+            for (size_t x = 0; x < side; ++x)
+                pixels[y * side + x] = x < side / 2 ? 0xff101010u : 0xffe8e8e8u;
+        grid.UpdateGridPbgra(reinterpret_cast<const uint8_t*>(pixels.data()), side * 4, side);
+        const bool split = grid.PreferLightInkForText(left, win, pulse::ui::GlassZoneId::FilePane, false) &&
+            !grid.PreferLightInkForText(right, win, pulse::ui::GlassZoneId::FilePane, true);
+        for (auto& px : pixels) px ^= 0x00ffffffu;
+        grid.UpdateGridPbgra(reinterpret_cast<const uint8_t*>(pixels.data()), side * 4, side);
+        Report(split && !grid.PreferLightInkForText(left, win, pulse::ui::GlassZoneId::FilePane, true) &&
+               grid.PreferLightInkForText(right, win, pulse::ui::GlassZoneId::FilePane, false),
+               "Local adaptive filename ink follows its text footprint on a split and inverted background", "");
+    }
+
     // 7.1 Hysteresis dead-band stability: 0 flips under arbitrary oscillation inside [dark_thr, light_thr].
     {
         std::string cx;
@@ -5912,45 +5931,6 @@ int main(int argc, char** argv) {
     if (SuiteSelected("MinimizeRestoreZeroFlash")) MinimizeRestoreZeroFlashProperties(gpu);
     if (SuiteSelected("ResizeAndPopupGlass")) ResizeAndPopupGlassProperties();
     if (SuiteSelected("Adaptive2DContrast")) Adaptive2DContrastAndPausePopupProperties();
-    if (SuiteSelected("StableLiveInk")) {
-        using namespace pulse::ui;
-        WindowGlassLumaGrid grid;
-        WindowGlassSettings settings;
-        grid.SetPinnedInk(true);
-        float minimum_primary = 21.0f, minimum_secondary = 21.0f;
-        bool fixed = true, rendered_plan_matches = true;
-        for (bool dark : {false, true}) for (int opacity : {0, 30, 60, 100}) {
-            settings.opacity = opacity;
-            grid.BeginFrame(100, settings);
-            const auto box = D2D1::RectF(0, 0, 900, 600);
-            const auto base = MakeTheme(dark, HexColor(0x2176FF));
-            auto first = grid.SampleZonePx(box, box, dark, GlassZoneId::Shell);
-            const auto theme = MakeGlassZoneTheme(base, first, true);
-            const auto pane = MakeL2FrostedPanePanelPx(box, 1.0f, GlassZoneId::FilePane, 12.0f);
-            const auto plan = detail::ComputeGlassLayerPlan(box, 1.0f, 8.0f, dark, {&pane, 1}, settings, &grid);
-            rendered_plan_matches &= plan.panel_count == 1 && plan.shell_cfg.tint.a == first.recommended_veil_alpha &&
-                plan.panels[0].cfg.tint.a == first.recommended_veil_alpha;
-            for (uint32_t backing : {0xFFFFFFu, 0x000000u, 0xFF0000u, 0x00FF00u, 0x0077FFu, 0xB5B5B5u}) {
-                grid.UpdateGridUniform(HexColor(backing));
-                const auto m = grid.SampleZonePx(box, box, dark, GlassZoneId::FilePane);
-                const auto plate = BlendOver(m.VeilTintColor(), HexColor(backing));
-                minimum_primary = std::min(minimum_primary, GlassContrastRatio(BlendOver(theme.text, plate), plate));
-                minimum_secondary = std::min(minimum_secondary, GlassContrastRatio(BlendOver(theme.text_secondary, plate), plate));
-                fixed &= m.light_ink == dark && m.pinned &&
-                    m.recommended_veil_alpha == first.recommended_veil_alpha &&
-                    !grid.HasUnconvergedPolarity();
-            }
-        }
-        Report(fixed, "StableLiveInk: changing desktop samples do not flip the chosen live ink");
-        Report(rendered_plan_matches, "StableLiveInk: independently drawn file tile retains the physical veil floor");
-        Report(minimum_primary >= 7.0f && minimum_secondary >= 4.5f,
-               "StableLiveInk: actual sRGB veil model keeps primary >=7:1 and secondary >=4.5:1");
-        grid.SetPinnedInk(false);
-        grid.UpdateGridUniform(HexColor(0xFFFFFF));
-        const auto adapted = grid.SampleZone(D2D1::RectF(0, 0, 120, 60), D2D1::SizeF(120, 60), true, -1);
-        Report(adapted.valid && !adapted.light_ink && !adapted.pinned,
-               "StableLiveInk: switching to static restores adaptive polarity");
-    }
 
     std::printf("Window Glass Properties: %d checks, %d failures (seed=0x%llx)\n",
                 g_total_checks, g_failed_checks, static_cast<unsigned long long>(g_cfg.seed));

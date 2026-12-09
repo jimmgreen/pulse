@@ -5117,6 +5117,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
                 cols_cache.cache_key == cols_key;
             if (!cache_hit) {
                 cols_cache.active = true;
+                cols_cache.host_zone = host_zone;
                 cols_cache.split_polarity = false;
                 cols_cache.count = col_count;
                 cols_cache.rows_top = rows_top;
@@ -5685,8 +5686,35 @@ bool MainRenderer::DrawTruncatedName(const std::wstring& name, float x, float y,
         const D2D1_COLOR_F ink = brText_->GetColor();
         if (ink.a >= 0.35f) {
             const bool light_ink = GlassPerceivedLuma(ink) > 0.55f;
+            bool mixed_footprint = false;
+            if (active_pane_glass_cols_ && external_glass_backdrop_ && flyout_settings_.rate != 0) {
+                for (int part = 0; part < 3 && !mixed_footprint; ++part) {
+                    const float l = rc.left + (rc.right - rc.left) * (part / 3.0f);
+                    const float r = rc.left + (rc.right - rc.left) * ((part + 1) / 3.0f);
+                    mixed_footprint = glass_luma_grid_.PreferLightInkForText(
+                        {l, rc.top, r, rc.bottom}, frame_rect_, active_pane_glass_cols_->host_zone,
+                        light_ink) != light_ink;
+                }
+            }
+            if (mixed_footprint) {
+                // A dark/bright cliff can sit inside one word. Draw a thin,
+                // opposite-polarity glyph keyline, never a rectangular scrim.
+                const D2D1_COLOR_F halo = light_ink ? D2D1::ColorF(0x08090C, 0.70f * ink.a)
+                                                  : D2D1::ColorF(0xFAFCFF, 0.78f * ink.a);
+                constexpr D2D1_POINT_2F offsets[] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+                MakeBrush(dc, halo, brGlassTextShadow_);
+                for (const auto d : offsets) {
+                    const D2D1_RECT_F edge{rc.left + d.x, rc.top + d.y, rc.right + d.x, rc.bottom + d.y};
+                    if (brGlassTextShadow_.get() &&
+                        !compositor_->DrawLumaText(shown, fmt, edge, halo, theme.bg, DWRITE_TEXT_ALIGNMENT_LEADING)) {
+                        dc->DrawText(shown.c_str(), static_cast<UINT32>(shown.size()), fmt, &edge,
+                                     brGlassTextShadow_.get(), D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                     DWRITE_MEASURING_MODE_NATURAL);
+                    }
+                }
+            }
             const auto prot = MakeGlassTextProtection(light_ink, painter_.GlassVeilAlpha(), true);
-            if (prot.active) {
+            if (prot.active && !mixed_footprint) {
                 D2D1_COLOR_F sh = prot.color;
                 sh.a *= std::clamp(ink.a, 0.0f, 1.0f);
                 if (sh.a >= 0.015f) {
@@ -7919,6 +7947,15 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     gitMark != GitMark::None,
                     has_ext_deco && ext_deco.has_name_color,
                     list_tag_names_ && tagDotCount > 0);
+                if (detailsView && col_glass && external_glass_backdrop_ && flyout_settings_.rate != 0 && !selected && !hover &&
+                    nameSrc == NameColorSource::DefaultText && !has_alias && !IsHighContrast()) {
+                    const float ink_w = (std::max)(1.0f, trail.name_w);
+                    const auto panel = active_pane_glass_cols_->host_zone;
+                    const bool light_ink = glass_luma_grid_.PreferLightInkForText(
+                        {trail.name_x + row_dx, textY + row_dy, trail.name_x + row_dx + ink_w, textY + row_dy + textH},
+                        frame_rect_, panel, ThemeIsDark(row_name_base));
+                    nameColor = light_ink ? D2D1::ColorF(0xF6F8FC, nameColor.a) : D2D1::ColorF(0x11151C, nameColor.a);
+                }
                 if (nameSrc == NameColorSource::TagTint) {
                     // First tag tints the name, pulled toward the text color so
                     // yellow on light and deep blue on dark stay readable.
