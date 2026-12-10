@@ -4319,7 +4319,11 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                 D2D1::LinearGradientBrushProperties(D2D1::Point2F(strip.view_left, 0.0f),
                                                     D2D1::Point2F(strip.view_right, 0.0f)),
                 collection.get(), &mask)) && mask.get()) {
-            dc->PushLayer(D2D1::LayerParameters1(D2D1::RectF(strip.view_left, 0.0f, strip.view_right, h),
+            // The active tab's inverted bottom corners reach past the view; the
+            // mask clamps to its edge stops, so they show at the scroll ends
+            // (first / last tab fully in view) and stay hidden while faded.
+            const float flare_pad = 20.0f * scale_;
+            dc->PushLayer(D2D1::LayerParameters1(D2D1::RectF(strip.view_left - flare_pad, 0.0f, strip.view_right + flare_pad, h),
                                                  nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                                                  D2D1::IdentityMatrix(), 1.0f, mask.get(),
                                                  D2D1_LAYER_OPTIONS1_NONE), nullptr);
