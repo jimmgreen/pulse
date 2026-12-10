@@ -1894,7 +1894,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                 auto ink = !it->enabled ? theme.text_disabled : it->trailing_lit ? theme.accent : theme.text_secondary;
                 // A column of 📌 reads as noise: idle pins stay faint until
                 // their row is hovered; pinned / lit ones keep full ink.
-                if (it->enabled && !hot && !it->trailing_lit && IsRowPinGlyph(it->trailing_glyph)) ink.a *= 0.38f;
+                if (it->enabled && !hot && !it->trailing_lit && IsRowPinGlyph(it->trailing_glyph)) ink.a *= 0.32f;
                 const auto glyph_box = D2D1::RectF(button.left + 3.0f * scale_, top + 1.0f * scale_,
                                                    right - 3.0f * scale_, top + 21.0f * scale_);
                 if (IsRowPinGlyph(it->trailing_glyph)) {
