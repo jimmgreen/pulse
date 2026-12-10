@@ -7044,6 +7044,17 @@
 #define IDS_OP_COPY_REMAINDER_SOURCE                                                     8466
 #define IDS_DUP_F_RECYCLE_CHECKING                                                       8480
 #define IDS_DUP_F_RECYCLE_CANCELLING                                                     8481
+#define IDS_SEL_CHIP_CUSTOMIZE                                                           8520
+#define IDS_SEL_CHIP_MOVE_LEFT                                                           8521
+#define IDS_SEL_CHIP_MOVE_RIGHT                                                          8522
+#define IDS_SEL_CHIP_REMOVE                                                              8523
+#define IDS_SEL_CHIP_MUTE                                                                8524
+#define IDS_SEL_CHIP_SHOW_COUNT                                                          8525
+#define IDS_SEL_CHIP_REMOVED                                                             8526
+#define IDS_SEL_CHIP_RESET_DONE                                                          8527
+#define IDS_SEL_CHIP_CAP_LABEL                                                           8528
+#define IDS_SEL_CHIP_CAP_HINT                                                            8529
+#define IDS_SEL_CHIP_FOLD_NOTE                                                           8530
 #define IDS_DUP_F_RECYCLE_UNKNOWN                                                        8482
 
 #endif  // PULSE_STRING_IDS_H

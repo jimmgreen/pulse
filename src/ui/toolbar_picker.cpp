@@ -81,7 +81,7 @@ struct Spring1 {
     }
 };
 
-enum class Part { None, Outside, Card, Done, Tab, Search, Tile, Switch, Add, Keys, Break };
+enum class Part { None, Outside, Card, Done, Tab, Search, Tile, Switch, Add, Keys, Break, Cap };
 struct Hit {
     Part part = Part::None;
     int index = -1;
@@ -322,6 +322,27 @@ public:
                     check(compositor_.SaveSnapshot(file.c_str()), "picker snapshot saved");
                 }
             }
+            // 选中时 at 150%: the cap row and the fold notes.
+            if (snapshot_prefix && *snapshot_prefix && dpi == 144 && !narrow) {
+                page_ = kSel;
+                scroll_ = 0.0f;
+                Layout(kSel, false);
+                grid_h_.Snap(TargetGridH());
+                tab_x_.Snap(TabRect(page_).left);
+                tab_w_.Snap(TabRect(page_).right - TabRect(page_).left);
+                const int saved_cap = spec_->selection_cap;
+                for (bool dark : {false, true}) {
+                    dark_ = dark;
+                    // Dark shows the smallest cap, so the fold notes and bar are visible.
+                    if (saved_cap > 0) spec_->selection_cap = dark ? spec_->selection_cap_min : saved_cap;
+                    Render();
+                    const std::wstring file = std::wstring(snapshot_prefix) + L"-sel-" + (dark ? L"dark.png" : L"light.png");
+                    check(compositor_.SaveSnapshot(file.c_str()), "selection page snapshot saved");
+                }
+                spec_->selection_cap = saved_cap;
+                check(!CapRow() || CapSegRect(spec_->selection_cap_max).right < KeysRect().right - S(40.0f), "cap row fits");
+                page_ = kTools;
+            }
         }
         scale_ = saved_scale;
         page_ = saved_page;
@@ -405,6 +426,34 @@ private:
         const int tool = spec_->selection[i].tool;
         return tool >= 0 && static_cast<size_t>(tool) < spec_->pins.size() && spec_->pins[static_cast<size_t>(tool)].checked;
     }
+    // 选中时: the footer row sets the chip's cap instead of opening 快捷键.
+    bool CapRow() const { return page_ == kSel && spec_->selection_cap > 0; }
+    D2D1_RECT_F CapSegRect(int n) const {
+        const D2D1_RECT_F kr = KeysRect();
+        const float cy = (kr.top + kr.bottom) * 0.5f;
+        const float x = kr.left + S(14.0f) + cap_label_w_ + S(30.0f) * static_cast<float>(n - spec_->selection_cap_min);
+        return D2D1::RectF(x, cy - S(11.0f), x + S(30.0f), cy + S(11.0f));
+    }
+    // A checked user action (not conditional, not already a tool) past the cap: the chip folds it into ⋯.
+    bool Folded(size_t i) const {
+        if (spec_->selection_cap <= 0 || i >= spec_->selection.size()) return false;
+        int n = 0;
+        for (size_t j : order_[kSel]) {
+            if (j >= spec_->selection.size()) continue;
+            const ToolbarPickerTile& t = spec_->selection[j];
+            if (!t.checked || !t.badge.empty() || OnToolbar(kSel, j)) continue;
+            if (j == i) return n >= spec_->selection_cap;
+            ++n;
+        }
+        return false;
+    }
+    void SetCap(int n) {
+        n = std::clamp(n, spec_->selection_cap_min, spec_->selection_cap_max);
+        if (n == spec_->selection_cap) return;
+        spec_->selection_cap = n;
+        if (spec_->on_selection_cap) spec_->on_selection_cap(n);
+        Frame();
+    }
     D2D1_RECT_F TileRect(int page, size_t i, float dx = 0.0f) const {
         const D2D1_POINT_2F o = GridOrigin();
         const TileAnim& t = pages_[page].tiles[i];
@@ -450,7 +499,8 @@ private:
         // and toggling must not resize rows or invalidate drag targets.
         for (int page = kTools; page <= kSel; ++page) {
             label_h_[page] = 34.0f;
-            note_h_[page] = page == kSel ? height(note_fmt_.get(), spec_->on_toolbar_text, TileW() - 8.0f) : 0.0f;
+            note_h_[page] = page == kSel ? std::max(height(note_fmt_.get(), spec_->on_toolbar_text, TileW() - 8.0f),
+                                                    height(note_fmt_.get(), spec_->fold_text, TileW() - 8.0f)) : 0.0f;
             for (const auto& tile : Tiles(page)) {
                 label_h_[page] = std::max(label_h_[page], height(tile_fmt_.get(), tile.label, TileW() - 10.0f));
                 note_h_[page] = std::max(note_h_[page], height(note_fmt_.get(), tile.badge, TileW() - 8.0f));
@@ -914,7 +964,12 @@ private:
         const D2D1_RECT_F card = Card();
         if (!Inside(card, x, y)) return Hit{ Part::Outside, -1 };
         if (Inside(DoneRect(), x, y)) return Hit{ Part::Done, -1 };
-        if (!spec_->keys_text.empty() && Inside(KeysRect(), x, y)) return Hit{ Part::Keys, -1 };
+        if (CapRow()) {
+            for (int n = spec_->selection_cap_min; n <= spec_->selection_cap_max; ++n)
+                if (Inside(CapSegRect(n), x, y)) return Hit{ Part::Cap, n };
+        } else if (!spec_->keys_text.empty() && Inside(KeysRect(), x, y)) {
+            return Hit{ Part::Keys, -1 };
+        }
         for (int i = 0; i < kPages; ++i)
             if (Inside(TabRect(i), x, y)) return Hit{ Part::Tab, i };
         if (page_ == kTools && Inside(SearchRect(), x, y)) return Hit{ Part::Search, -1 };
@@ -956,6 +1011,7 @@ private:
         case Part::Tile: ToggleTile(page_, static_cast<size_t>(hit.index)); break;
         case Part::Switch: FlipSwitch(static_cast<size_t>(hit.index)); break;
         case Part::Break: ToggleBreak(static_cast<size_t>(hit.index)); break;
+        case Part::Cap: SetCap(hit.index); break;
         case Part::Add: AddApp(); break;
         default: break;
         }
@@ -1213,7 +1269,9 @@ private:
                                        radius + S(1.5f), Alpha(pal.accent, alpha), S(2.0f));
 
         // Keep art/controls above the wrapped label and its optional note.
-        const std::wstring& note = on_toolbar ? spec_->on_toolbar_text : (t ? t->badge : spec_->add_app_text);
+        const bool folded = page == kSel && !on_toolbar && Folded(i);
+        const std::wstring& note = on_toolbar ? spec_->on_toolbar_text : folded ? spec_->fold_text
+            : (t ? t->badge : spec_->add_app_text);
         const bool has_note = t && !note.empty();
         const float art_cy = r.top + S(22.0f);
         const float label_top = r.top + S(kLabelY);
@@ -1239,7 +1297,7 @@ private:
                     tile_fmt_.get(), Alpha(label_color, alpha), DWRITE_TEXT_ALIGNMENT_CENTER);
         if (has_note)
             DrawWrapped(note, D2D1::RectF(r.left + S(4.0f), label_bottom, r.right - S(4.0f), label_bottom + S(note_h_[page])),
-                        note_fmt_.get(), Alpha(on_toolbar ? pal.faint : pal.accent, alpha), DWRITE_TEXT_ALIGNMENT_CENTER);
+                        note_fmt_.get(), Alpha(on_toolbar ? pal.faint : folded ? pal.sub : pal.accent, alpha), DWRITE_TEXT_ALIGNMENT_CENTER);
 
         // Check badge, top right: pops in (Pop spring), drops out quickly.
         if (t) {
@@ -1319,6 +1377,45 @@ private:
         }
         if (lifting && drag_.tile < ps.tiles.size())
             DrawTile(pal, page, drag_.tile, TileRect(page, drag_.tile, dx), alpha, now, 1.0f);
+        // 以下收进 ⋯: a dashed bar in the gap before the first folded action.
+        if (page == kSel && !lifting)
+            for (size_t i : order_[kSel]) {
+                if (i >= ps.tiles.size() || ps.tiles[i].gone.to > 0.5f || !Folded(i)) continue;
+                const D2D1_RECT_F r = TileRect(page, i, dx);
+                const float x = std::round(r.left - S(kTileGap) * 0.5f);
+                for (float y = r.top + S(6.0f); y < r.bottom - S(6.0f); y += S(6.0f))
+                    painter_.FillRoundedRect(D2D1::RectF(x - S(0.75f), y, x + S(0.75f), std::min(y + S(3.0f), r.bottom - S(6.0f))),
+                                             S(0.75f), Alpha(pal.acc_line, alpha));
+                break;
+            }
+    }
+
+    void DrawCapRow(const Palette& pal, const D2D1_RECT_F& card) {
+        const D2D1_RECT_F kr = KeysRect();
+        painter_.FillRoundedRect(D2D1::RectF(card.left + S(kPadX), kr.top - S(5.0f), card.right - S(kPadX),
+                                             kr.top - S(5.0f) + 0.75f), 0.0f, pal.line2);
+        cap_label_w_ = std::ceil(typography::MeasureLine(&compositor_, small_fmt_.get(), spec_->cap_text));
+        painter_.DrawText(spec_->cap_text, D2D1::RectF(kr.left + S(8.0f), kr.top, kr.left + S(12.0f) + cap_label_w_, kr.bottom),
+                          small_fmt_.get(), pal.sub);
+        const int lo = spec_->selection_cap_min, hi = spec_->selection_cap_max;
+        const D2D1_RECT_F a = CapSegRect(lo), z = CapSegRect(hi);
+        const D2D1_RECT_F track = D2D1::RectF(a.left - S(2.0f), a.top - S(2.0f), z.right + S(2.0f), z.bottom + S(2.0f));
+        painter_.FillRoundedRect(track, S(7.0f), pal.hover);
+        for (int n = lo; n <= hi; ++n) {
+            const D2D1_RECT_F r = CapSegRect(n);
+            const bool on = n == spec_->selection_cap;
+            const bool hot = hover_.part == Part::Cap && hover_.index == n;
+            if (on) {
+                painter_.FillRoundedRect(r, S(5.5f), pal.plate);
+                painter_.StrokeRoundedRect(r, S(5.5f), pal.line2, 1.0f);
+            } else if (hot) {
+                painter_.FillRoundedRect(r, S(5.5f), pal.hover);
+            }
+            if (show_focus_ && focus_.part == Part::Cap && focus_.index == n) painter_.StrokeRoundedRect(r, S(5.5f), pal.accent, S(1.5f));
+            painter_.DrawText(std::to_wstring(n), r, small_fmt_.get(), on || hot ? pal.text : pal.sub, fluent::HorizontalAlignment::Center);
+        }
+        painter_.DrawText(spec_->cap_hint, D2D1::RectF(track.right + S(12.0f), kr.top, kr.right - S(8.0f), kr.bottom),
+                          tiny_fmt_.get(), pal.faint);
     }
 
     void Render() {
@@ -1475,7 +1572,9 @@ private:
         }
 
         // Footer: 快捷键, a row that opens the shortcut list (replaces More's entry).
-        if (!spec_->keys_text.empty()) {
+        if (CapRow()) {
+            DrawCapRow(pal, card);
+        } else if (!spec_->keys_text.empty()) {
             const D2D1_RECT_F kr = KeysRect();
             painter_.FillRoundedRect(D2D1::RectF(card.left + S(kPadX), kr.top - S(5.0f), card.right - S(kPadX),
                                                  kr.top - S(5.0f) + 0.75f), 0.0f, pal.line2);
@@ -1815,6 +1914,7 @@ private:
     int page_ = 0;
     int from_page_ = 0;
     Hit hover_, pressed_, focus_;
+    float cap_label_w_ = 0.0f;   // 最多显示, measured as drawn (px)
     std::wstring query_;
     std::wstring caret_query_;
     DWORD caret_epoch_ = 0;

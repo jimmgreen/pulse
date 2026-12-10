@@ -3485,6 +3485,10 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
         if (s) SummonStagingShelf(*s);
         return 0;
 
+    case WM_SELCHIP_UNDO:
+        if (s) pulse::HandleSelectionChipUndo(*s);
+        return 0;
+
     case WM_AI_SNACK_UNDO:
     case WM_AI_SNACK_OPEN:
         if (s) pulse::HandleAiSnackMessage(*s, msg);
@@ -5474,10 +5478,33 @@ bool WaitForShotReady(AppState& s) {
                 if (shot_selected || !s.isolatedTest || pick_len == 0 || pick_len >= ARRAYSIZE(pick)) return;
                 app::Tab* shown = ActiveTab(s);
                 if (!shown || shown->loading || !shown->snapshot) return;
+                // "a|b": several rows (the selection chip's multi-select states).
+                std::vector<std::wstring> names;
+                for (std::wstring rest = pick; !rest.empty();) {
+                    const size_t bar = rest.find(L'|');
+                    names.push_back(rest.substr(0, bar));
+                    rest = bar == std::wstring::npos ? std::wstring() : rest.substr(bar + 1);
+                }
+                // PULSE_TEST_SHOT_CHIPDRAG=index,target,dx,dy,out: a frozen chip drag.
+                wchar_t drag[64]{};
+                if (GetEnvironmentVariableW(L"PULSE_TEST_SHOT_CHIPDRAG", drag, ARRAYSIZE(drag)) > 0) {
+                    ui::SelectionChipDragState d;
+                    int out = 0;
+                    if (swscanf_s(drag, L"%d,%d,%f,%f,%d", &d.index, &d.target, &d.dx, &d.dy, &out) == 5) {
+                        d.dx *= s.scale;
+                        d.dy *= s.scale;
+                        d.out = out != 0;
+                        ui::SetSelectionChipDrag(&s.renderer, d);
+                    }
+                }
+                std::vector<int> picked;
+                for (size_t j = 0; j < shown->EntryCount(); ++j)
+                    if (std::find(names.begin(), names.end(), shown->EntryAt(j).name) != names.end())
+                        picked.push_back(static_cast<int>(j));
                 for (size_t i = 0; i < shown->EntryCount(); ++i) {
-                    if (shown->EntryAt(i).name != pick) continue;
+                    if (picked.empty() || static_cast<int>(i) != picked.front()) continue;
                     shot_selected = true;
-                    shown->SelectIndices({static_cast<int>(i)});
+                    shown->SelectIndices(picked);
                     // PULSE_TEST_SHOT_DETAILS=0 keeps the panel as the layout has it.
                     wchar_t details[4]{};
                     const bool open_details = GetEnvironmentVariableW(L"PULSE_TEST_SHOT_DETAILS", details, 4) == 0 ||

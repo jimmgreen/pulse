@@ -441,7 +441,10 @@ int main(int argc, char** argv) {
         Check(suggested_none.FromJson(LR"({"toolbar_tools":[]})") && suggested_none.toolbar_suggested.empty(),
               "TOOLBAR-17 prefs without toolbar_suggested start empty");
         AppPrefs chip_none; chip_none.persist=false;
-        Check(chip_none.FromJson(LR"({"toolbar_selection":[]})") && chip_none.toolbar_selection.empty(), "TOOLBAR-07 an emptied chip list stays empty");
+        Check(chip_none.FromJson(LR"({"toolbar_selection":[],"selection_chip_cap":5})") && chip_none.toolbar_selection.empty(), "TOOLBAR-07 an emptied chip list stays empty");
+        AppPrefs chip_old; chip_old.persist=false;
+        Check(chip_old.FromJson(LR"({"toolbar_selection":["tags"]})") && chip_old.toolbar_selection==Tools{L"tags",L"pin_to"} &&
+              chip_old.selection_chip_cap==5, "TOOLBAR-18 1.0.62 prefs keep the pin-to slot as the last chip action");
         AppPrefs v1; v1.persist=false;
         Check(v1.FromJson(LR"({"toolbar_tools":["zebra","details"]})") &&
               v1.toolbar_tools==Tools{L"cut",L"copy",L"paste",L"rename",L"delete",L"zebra",L"details",L"split",L"columns"},

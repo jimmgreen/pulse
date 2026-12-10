@@ -265,29 +265,42 @@ struct SelectionChipAction {
     bool danger = false;  // 删除: the two bands' chip draws it in the danger colour
     bool enabled = true;
     bool checked = false; // toolbar toggle tools: the setting is on
-    bool situational = false; // offered because of the moment (split, two folders, ...): accent underline
+    bool situational = false; // offered because of the moment (split, two folders, ...): accent island
+    std::wstring why;         // situational: its condition (多选时), shown in the tooltip
     int badge_count = 0;
+    bool folded = false;   // the cap left actions out: ⋯ carries a dot
     bool visible = true; // a hidden toolbar pin preserves its saved slot, not its geometry
 };
 // Four parts (toolbar redesign §5): the count (a click opens the selection
 // menu), up to 2 situational actions, up to 4 of the user's actions, then
 // 固定到…, more and clear.
 constexpr int kSelChipSituational = 2;
-constexpr int kSelChipCommon = 4;
+constexpr int kSelChipCommon = 6;   // the most AppPrefs::selection_chip_cap allows
 constexpr int kSelChipMaxActions = kSelChipSituational + kSelChipCommon;
 constexpr int kSelChipPin = kSelChipMaxActions;
 constexpr int kSelChipMore = kSelChipMaxActions + 1;
 constexpr int kSelChipClear = kSelChipMaxActions + 2;
 constexpr int kSelChipSlots = kSelChipMaxActions + 3;
 constexpr int kSelChipLabel = kSelChipSlots;   // hit index of the count
+// A user action dragged in the toolbar chip: drawn at its slot + (dx, dy),
+// the others make room at `target`; `out` (off the chip) removes it on drop.
+struct SelectionChipDragState {
+    int index = -1, target = -1;
+    float dx = 0.0f, dy = 0.0f;
+    bool out = false;
+};
+void SetSelectionChipDrag(const void* renderer, const SelectionChipDragState& state);
 struct ToolbarSelectionChip {
     D2D1_RECT_F chip{}, label{};
     std::array<D2D1_RECT_F, kSelChipSlots> buttons{};   // quick actions, pin to, more, clear
 };
 // Chip width with `n` quick actions (label_width 0 = no label).
 inline float SelectionChipWidth(float scale, float label_width, int n) {
-    const float buttons = static_cast<float>((n + 3)*30 - 2)*scale + (n > 0 ? 7*scale : 0.0f);
-    return (label_width > 0.0f ? 10*scale + label_width + 4*scale : 4*scale) + buttons + 4*scale;
+    // More and clear (固定到… is one of the actions since 1.0.63); a divider
+    // after the count and one before More when there are actions.
+    const float buttons = static_cast<float>((n + 2)*30 - 2)*scale + (n > 0 ? 7*scale : 0.0f);
+    const float label = label_width > 0.0f ? 10*scale + label_width + 4*scale + (n > 0 ? 7*scale : 0.0f) : 4*scale;
+    return label + buttons + 4*scale;
 }
 // Room the chip asks of the toolbar row: the 13 DIP lead (divider) and the
 // 10 DIP gap before the view group included.
@@ -316,7 +329,7 @@ inline ToolbarSelectionChip MakeToolbarSelectionChip(const ToolbarLayout& l, flo
     float x = chip_x + 4*scale;
     if (label_width > 0.0f) {
         out.label = {chip_x + 10*scale, l.create.top, chip_x + 10*scale + label_width, l.create.bottom};
-        x = out.label.right + 4*scale;
+        x = out.label.right + 4*scale + (count > 0 ? 7*scale : 0.0f);   // count | actions
     }
     const auto place = [&](int slot) {
         out.buttons[static_cast<size_t>(slot)] = {x, l.create.top + 2*scale, x + 28*scale, l.create.bottom - 2*scale};
@@ -324,7 +337,6 @@ inline ToolbarSelectionChip MakeToolbarSelectionChip(const ToolbarLayout& l, flo
     };
     for (int i = 0; i < count; ++i) place(i);
     if (count > 0) x += 7*scale;   // room for a divider before pin to / more / clear
-    place(kSelChipPin);
     place(kSelChipMore);
     place(kSelChipClear);
     return out;

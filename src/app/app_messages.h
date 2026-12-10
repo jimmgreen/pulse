@@ -137,4 +137,5 @@ constexpr UINT WM_OPEN_FAILED = WM_APP + 152;
 constexpr UINT WM_THEME_TRIAL = WM_APP + 163;
 constexpr UINT WM_HOVER_ARCHIVE_COMMAND = WM_APP + 164;
 constexpr UINT WM_HOVER_ARCHIVE_KEY = WM_APP + 165;
-constexpr UINT WM_GLOBAL_SPACE_PREVIEW = WM_APP + 166;  // global Spacebar Quick Look trigger from Explorer/Desktop/Dialogs/Everything
+constexpr UINT WM_GLOBAL_SPACE_PREVIEW = WM_APP + 166;
+constexpr UINT WM_SELCHIP_UNDO = WM_APP + 168;  // the selection chip snack: undo its last change  // global Spacebar Quick Look trigger from Explorer/Desktop/Dialogs/Everything

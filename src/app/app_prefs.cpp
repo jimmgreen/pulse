@@ -236,6 +236,7 @@ void AppPrefs::ResetToDefaults() {
     toolbar_suggested.clear();
     toolbar_view_order = app::NormalizeToolbarViewOrder({});
     toolbar_selection = app::DefaultToolbarSelection();
+    selection_chip_cap = app::kSelectionChipCapDefault;
     toolbar_apps.clear();
     toolbar_app_breaks.clear();
     accent_rgb.clear();
@@ -618,6 +619,7 @@ std::wstring AppPrefs::ToJson() const {
         out += L"\"" + escaped_action + L"\"";
     }
     out += L"]";
+    out += L",\n  \"selection_chip_cap\":" + std::to_wstring(selection_chip_cap);
     out += L",\n  \"toolbar_apps\":[";
     for (size_t i = 0; i < toolbar_apps.size(); ++i) {
         std::wstring escaped_app;
@@ -1061,6 +1063,12 @@ bool AppPrefs::FromJson(const std::wstring& json) {
     toolbar_selection = json.find(L"\"toolbar_selection\"") != std::wstring::npos
         ? app::NormalizeToolbarSelection(pulse::json::ExtractStringArray(json, L"toolbar_selection"))
         : app::DefaultToolbarSelection();
+    // Before 1.0.63 固定到… was a fixed slot after the list: it stays there once.
+    if (json.find(L"\"selection_chip_cap\"") == std::wstring::npos &&
+        std::find(toolbar_selection.begin(), toolbar_selection.end(), L"pin_to") == toolbar_selection.end())
+        toolbar_selection.emplace_back(L"pin_to");
+    selection_chip_cap = std::clamp(pulse::json::ExtractInt(json, L"selection_chip_cap", app::kSelectionChipCapDefault),
+                                    app::kSelectionChipCapMin, app::kSelectionChipCapMax);
     shortcuts.clear();
     for (auto& line : pulse::json::ExtractStringArray(json, L"shortcuts"))
         if (!line.empty() && line.size() < 200 && shortcuts.size() < 128) shortcuts.push_back(std::move(line));

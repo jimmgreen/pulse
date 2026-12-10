@@ -347,6 +347,8 @@ struct AppPrefs {
     // Actions the selection chip may show, in chip order, by id
     // (toolbar_selection.h). Without the json key: all, default order.
     std::vector<std::wstring> toolbar_selection = DefaultToolbarSelection();
+    // How many of them the chip shows; the rest stay in its More menu.
+    int selection_chip_cap = kSelectionChipCapDefault;
     // Programs pinned to the toolbar (自定义工具栏 → 固定的软件), in toolbar
     // order: .exe paths or shortcuts to them, at most app::kMaxToolbarApps.
     std::vector<std::wstring> toolbar_apps;

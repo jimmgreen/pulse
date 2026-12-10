@@ -7034,6 +7034,17 @@ enum class StringId : UINT {
     OpCopyRemainderSourceChanged = IDS_OP_COPY_REMAINDER_SOURCE,
     DupFRecycleChecking = IDS_DUP_F_RECYCLE_CHECKING,
     DupFRecycleCancelling = IDS_DUP_F_RECYCLE_CANCELLING,
+    SelChipCustomize = IDS_SEL_CHIP_CUSTOMIZE,
+    SelChipMoveLeft = IDS_SEL_CHIP_MOVE_LEFT,
+    SelChipMoveRight = IDS_SEL_CHIP_MOVE_RIGHT,
+    SelChipRemove = IDS_SEL_CHIP_REMOVE,
+    SelChipMute = IDS_SEL_CHIP_MUTE,
+    SelChipShowCount = IDS_SEL_CHIP_SHOW_COUNT,
+    SelChipRemoved = IDS_SEL_CHIP_REMOVED,
+    SelChipResetDone = IDS_SEL_CHIP_RESET_DONE,
+    SelChipCapLabel = IDS_SEL_CHIP_CAP_LABEL,
+    SelChipCapHint = IDS_SEL_CHIP_CAP_HINT,
+    SelChipFoldNote = IDS_SEL_CHIP_FOLD_NOTE,
     DupFRecycleUnknown = IDS_DUP_F_RECYCLE_UNKNOWN,
 };
 

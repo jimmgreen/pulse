@@ -180,6 +180,19 @@ bool ToolbarNewCreatesFolder(const AppState& s);
 // The 自定义工具栏 sheet; Done saves app.json.
 // The 自定义工具栏 popover; page 0 tools, 1 apps.
 void ShowToolbarCustomize(AppState& s, int page = 0);
+// Right-click on the selection chip (hit index: an action, kSelChipLabel, -1 the body):
+// move / remove the action, 显示数量, 自定义选中区…, 恢复默认.
+void ShowSelectionChipContextMenu(AppState& s, POINT anchor, int index);
+// WM_SELCHIP_UNDO: 撤销 on the chip's snack.
+void HandleSelectionChipUndo(AppState& s);
+// The selection chip's user actions in the order they are drawn, after a drag.
+void ReorderSelectionChip(AppState& s, int from, int to);
+void RemoveSelectionChipAction(AppState& s, int index);
+// Press on a user action of the toolbar chip (hit index): click, or drag to reorder / remove.
+bool SelectionChipDragging();
+bool BeginSelectionChipDrag(AppState& s, int index, POINT pt);
+void MoveSelectionChipDrag(AppState& s, POINT pt);
+void EndSelectionChipDrag(AppState& s, bool cancel);
 // Toolbar picker T3c: a toolbar pin pressed while the picker is open.
 void BeginToolbarViewDrag(AppState& s, int view, POINT pt);
 bool BeginToolbarSeparatorDrag(AppState& s, POINT pt);

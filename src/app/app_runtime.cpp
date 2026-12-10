@@ -4300,7 +4300,10 @@ std::wstring TooltipForHover(AppState& s) {
         if (s.hoverControlIndex < 0) return L"";
         const auto actions = SelectionChipActions(s);
         return s.hoverControlIndex < static_cast<int>(actions.size())
-            ? actions[static_cast<size_t>(s.hoverControlIndex)].label : std::wstring{};
+            ? actions[static_cast<size_t>(s.hoverControlIndex)].label +
+                  (actions[static_cast<size_t>(s.hoverControlIndex)].why.empty() ? std::wstring()
+                      : L"  \u00B7  " + actions[static_cast<size_t>(s.hoverControlIndex)].why)
+            : std::wstring{};
     }
     case R::PaneColumnLayout: return text(I::ColumnLayout);
     case R::PaneExpand:

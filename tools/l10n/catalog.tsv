@@ -6816,7 +6816,7 @@ ThemeFlyAcrylic	IDS_THEME_FLY_ACRYLIC	8189	亚克力	Acrylic
 ThemeFlyFont	IDS_THEME_FLY_FONT	8190	字号	Text size	
 ThemeFlyFontSmall	IDS_THEME_FLY_FONT_SMALL	8191	小	Small	
 ThemeFlyFontLarge	IDS_THEME_FLY_FONT_LARGE	8192	大	Large	
-ThemeFlyInstall	IDS_THEME_FLY_INSTALL	8193	安装主题包…	Install theme pack…	
+ThemeFlyInstall	IDS_THEME_FLY_INSTALL	8193	获取更多主题	Browse themes	取得更多主題
 ThemeFlyLocked	IDS_THEME_FLY_LOCKED	8194	「{name}」固定为{look}	{name} is always {look}	
 ThemeFlyLookDark	IDS_THEME_FLY_LOOK_DARK	8195	深色	dark	
 ThemeFlyLookLight	IDS_THEME_FLY_LOOK_LIGHT	8196	浅色	light	
@@ -7051,4 +7051,15 @@ OpCopyRemainderTargetUnavailable	IDS_OP_COPY_REMAINDER_TARGET	8465	原目标文�
 OpCopyRemainderSourceChanged	IDS_OP_COPY_REMAINDER_SOURCE	8466	有未完成的源文件已更改。请检查源文件后重新发起复制。	An unfinished source has changed. Check the source files and start a new copy.	有未完成的來源檔案已變更。請檢查來源檔案後重新開始複製。
 DupFRecycleChecking	IDS_DUP_F_RECYCLE_CHECKING	8480	正在检查回收站	Checking Recycle Bin capacity	正在檢查資源回收筒
 DupFRecycleCancelling	IDS_DUP_F_RECYCLE_CANCELLING	8481	正在取消检查	Cancelling the check	正在取消檢查
+SelChipCustomize	IDS_SEL_CHIP_CUSTOMIZE	8520	自定义选中区…	Customize selection bar…	自訂選取區…
+SelChipMoveLeft	IDS_SEL_CHIP_MOVE_LEFT	8521	向左移动	Move left	向左移動
+SelChipMoveRight	IDS_SEL_CHIP_MOVE_RIGHT	8522	向右移动	Move right	向右移動
+SelChipRemove	IDS_SEL_CHIP_REMOVE	8523	从选中区移除	Remove from selection bar	從選取區移除
+SelChipMute	IDS_SEL_CHIP_MUTE	8524	不再自动出现	Stop suggesting this	不再自動出現
+SelChipShowCount	IDS_SEL_CHIP_SHOW_COUNT	8525	显示数量	Show up to	顯示數量
+SelChipRemoved	IDS_SEL_CHIP_REMOVED	8526	已从选中区移除「%s」	Removed “%s” from the selection bar	已從選取區移除「%s」
+SelChipResetDone	IDS_SEL_CHIP_RESET_DONE	8527	选中区已恢复默认	Selection bar reset to defaults	選取區已恢復預設
+SelChipCapLabel	IDS_SEL_CHIP_CAP_LABEL	8528	最多显示	Show up to	最多顯示
+SelChipCapHint	IDS_SEL_CHIP_CAP_HINT	8529	窗口变窄时从末尾收进 ⋯	Narrow windows fold the last ones into ⋯	視窗變窄時從末尾收進 ⋯
+SelChipFoldNote	IDS_SEL_CHIP_FOLD_NOTE	8530	收进 ⋯	In ⋯	收進 ⋯
 DupFRecycleUnknown	IDS_DUP_F_RECYCLE_UNKNOWN	8482	暂时无法确认回收站容量，没有删除任何文件。	Recycle Bin capacity couldn't be confirmed. No files were deleted.	目前無法確認資源回收筒容量，未刪除任何檔案。

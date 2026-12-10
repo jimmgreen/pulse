@@ -1417,6 +1417,11 @@ LRESULT HandleMouseMove(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         if (g_blank_deselect.armed && BlankDeselectMoved(g_blank_deselect.start, mx, my))
             g_blank_deselect = BlankDeselect{};   // a drag, not a click
         if (TryBlankWindowDrag(hwnd, wParam, mx, my)) return 0;  // blank chrome moves the window
+        if (SelectionChipDragging()) {
+            MoveSelectionChipDrag(*s, POINT{mx, my});
+            if (s->hoverRegion != 0 || !s->tooltipText.empty()) HandleMouseLeave(s, hwnd, WM_MOUSELEAVE, 0, 0);
+            return 0;
+        }
         if (ToolbarPinDragging()) {   // picker T3c: no hover plate or tooltip under the dragged pin
             MoveToolbarPinDrag(*s, POINT{mx, my});
             if (s->hoverRegion != 0 || !s->tooltipText.empty()) HandleMouseLeave(s, hwnd, WM_MOUSELEAVE, 0, 0);
@@ -2654,6 +2659,8 @@ static LRESULT DispatchLButtonDown(AppState* s, HWND hwnd, UINT msg, WPARAM wPar
             s->hoverControlIndex = hit.index;
             s->hoverSubIndex = hit.sub_index;
             s->hoverPaneIndex = hit.pane_index;
+        } else if (hit.region == ui::HitTestResult::ToolbarSelAction && BeginSelectionChipDrag(*s, hit.index, POINT{mx, my})) {
+            return 0;   // the chip's own actions: a click, or a drag that reorders them
         } else if (app::IsReleaseButton(hit)) {
             s->buttonPress.Begin(hit, ButtonContext(*s, hit));
             SetCapture(hwnd);
@@ -3740,6 +3747,10 @@ LRESULT HandleLButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             EndToolbarPinDrag(*s, false);
             return 0;
         }
+        if (s && SelectionChipDragging()) {
+            EndSelectionChipDrag(*s, false);
+            return 0;
+        }
         if (s && FavoritesBarDragging()) {   // 收藏栏: a click opens, a drag reorders
             EndFavoritesBarDrag(*s, false, {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
             return 0;
@@ -4156,6 +4167,7 @@ LRESULT HandleCaptureChanged(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LP
         (void)wParam;
         (void)lParam;
         if (s && ToolbarPinDragging() && reinterpret_cast<HWND>(lParam) != hwnd) EndToolbarPinDrag(*s, true);
+        if (s && SelectionChipDragging() && reinterpret_cast<HWND>(lParam) != hwnd) EndSelectionChipDrag(*s, true);
         if (s && FavoritesBarDragging() && reinterpret_cast<HWND>(lParam) != hwnd) EndFavoritesBarDrag(*s, true);
         if (s && reinterpret_cast<HWND>(lParam) != hwnd) CancelColumnHeaderPress(*s);
         if (s) {
@@ -4284,7 +4296,9 @@ LRESULT HandleRButtonUp(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         ClientToScreen(hwnd, &sp);
         // Toolbar selection chip: the same Pulse item menu as a right-clicked row.
         if (hit.region == ui::HitTestResult::ToolbarSelAction) {
-            ShowItemContextMenu(*s, sp);
+            // 1.0.63: the chip's own menu (move, remove, 显示数量, 自定义选中区…);
+            // the item menu stays one click away under its More button.
+            ShowSelectionChipContextMenu(*s, sp, hit.index);
             return 0;
         }
         // Column view: a row of another column is selected like a click, then
@@ -4809,6 +4823,7 @@ LRESULT HandleKeyDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
         if (!s) return DefWindowProcW(hwnd, msg, wParam, lParam);
         CancelFileClick(*s);
         if (wParam == VK_ESCAPE && ToolbarPinDragging()) { EndToolbarPinDrag(*s, true); return 0; }
+        if (wParam == VK_ESCAPE && SelectionChipDragging()) { EndSelectionChipDrag(*s, true); return 0; }
         if (wParam == VK_ESCAPE && FavoritesBarDragging()) { EndFavoritesBarDrag(*s, true); return 0; }
         if (wParam == VK_ESCAPE && (s->starDragPending || s->starDragActive ||
                                    (!s->pinDragKey.empty() && (s->pinDragPending || s->pinDragActive)))) {
@@ -5059,6 +5074,12 @@ LRESULT HandleKeyDown(AppState* s, HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
             if (!HandleDetailsTreeKey(*s, vm.pane, VK_RETURN)) OpenSelected(*s);
         } else if (alt && wParam == VK_UP) {
             GoUp(*s);
+        } else if (alt && (wParam == VK_LEFT || wParam == VK_RIGHT) &&
+                   s->hoverRegion == static_cast<int>(ui::HitTestResult::ToolbarSelAction) && s->hoverControlIndex >= 0 &&
+                   s->hoverControlIndex < ui::kSelChipPin) {
+            // Alt+←/→ over one of the chip's actions moves it (as its menu's 左移 / 右移).
+            const int from = s->hoverControlIndex, to = from + (wParam == VK_LEFT ? -1 : 1);
+            if (to >= 0 && to < ui::kSelChipPin) ReorderSelectionChip(*s, from, to);
         } else if (alt && wParam == VK_LEFT) {
             GoBack(*s);
         } else if (alt && wParam == VK_RIGHT) {

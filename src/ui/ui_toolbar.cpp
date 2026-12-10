@@ -238,12 +238,36 @@ std::wstring SelectionChipLabel(int count) {
     swprintf_s(buf,l10n::Get(l10n::StringId::SelectedCountFormat).c_str(),count);
     return buf;
 }
+// 1.0.63 selection bar: "已选中 %d 项" -> "已选中", "3" (on an accent badge), "项".
+struct SelectionChipParts { std::wstring before, number, after; };
+SelectionChipParts SplitSelectionChipLabel(int count) {
+    const std::wstring format=l10n::Get(l10n::StringId::SelectedCountFormat);
+    SelectionChipParts p;
+    const size_t at=format.find(L"%d");
+    if (at==std::wstring::npos) { p.before=SelectionChipLabel(count); return p; }
+    const auto trim=[](std::wstring t) {
+        while (!t.empty() && t.back()==L' ') t.pop_back();
+        while (!t.empty() && t.front()==L' ') t.erase(t.begin());
+        return t;
+    };
+    p.before=trim(format.substr(0,at));
+    p.number=std::to_wstring(count);
+    p.after=trim(format.substr(at+2));
+    return p;
+}
 }
 float MainRenderer::SelectionChipLabelWidth(float width, int selected) const {
     // Narrow windows show the buttons only, as in the prototype.
     if (selected <= 0 || ToolbarSpan(width) < 700*scale_ || !compositor_ || !compositor_->SmallFormat())
         return 0.0f;
-    return std::ceil(typography::MeasureLine(compositor_,compositor_->SmallFormat(),SelectionChipLabel(selected)));
+    // 已选中 [3] 项 ⌄: the words, the count on an accent badge, a chevron.
+    const SelectionChipParts p=SplitSelectionChipLabel(selected);
+    const auto measure=[this](const std::wstring& t) {
+        return t.empty() ? 0.0f : typography::MeasureLine(compositor_,compositor_->SmallFormat(),t);
+    };
+    const float badge=p.number.empty() ? 0.0f : std::max(20.0f*scale_,measure(p.number)+12.0f*scale_);
+    return std::ceil((p.before.empty() ? 0.0f : measure(p.before)+5*scale_)+badge+
+                     (p.after.empty() ? 0.0f : 5*scale_+measure(p.after))+14*scale_);
 }
 // Pinned apps: program icons after the pinned
 // commands. The dot under an icon says it opens every selected (or dragged)
@@ -1478,6 +1502,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     }
     DrawSelectionChip(vm,sel,theme,false);
 }
+namespace { SelectionChipDragState SelectionChipDragFor(const void* renderer); }
 void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSelectionChip& sel, const Theme& theme,
                                      bool floating) {
     ID2D1DeviceContext* dc=compositor_->Dc();
@@ -1508,12 +1533,14 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
             fill = dark_chip ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.18f)
                              : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f);
         } else {
-            fill.a *= 0.10f;
+            // A quiet neutral capsule: the accent is kept for the count and the
+            // situational actions (1.0.63 selection bar).
+            fill = dark_chip ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.055f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.72f);
         }
         const float chip_r=(std::min)(theme.radius_control*scale_,(sel.chip.bottom-sel.chip.top)*0.5f);
         painter_.FillRoundedRect(sel.chip,chip_r,fill);
         const D2D1_COLOR_F edge = glass_chip ? WithAlpha(theme.text, dark_chip ? 0.19f : 0.16f)
-                                            : WithAlpha(theme.accent, theme.accent.a * 0.28f);
+                                            : WithAlpha(theme.text, dark_chip ? 0.10f : 0.09f);
         MakeBrush(dc, edge, brStrokeCard_);
         if (brStrokeCard_.get()) {
             const float h=0.5f*scale_;
@@ -1525,25 +1552,98 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
         }
     }
     {
-        D2D1_COLOR_F hot=theme.accent;
-        hot.a*=0.22f;
+        D2D1_COLOR_F hot=WithAlpha(theme.text, glass_chip ? 0.13f : 0.08f);
         if (floating) hot=pal.hover;
-        else if (glass_chip) hot=WithAlpha(theme.text, 0.13f);
-        const D2D1_COLOR_F chip_ink = floating ? pal.accent : (glass_chip ? theme.text : theme.accent);
-        const D2D1_COLOR_F chip_btn_ink = floating ? pal.text : (glass_chip ? theme.text : theme.accent);
+        const D2D1_COLOR_F chip_ink = floating ? pal.text : theme.text;
+        const D2D1_COLOR_F chip_btn_ink = floating ? pal.text : theme.text;
+        const D2D1_COLOR_F sit_ink = floating ? pal.accent : theme.accent;
         if (sel.label.right > sel.label.left) {
             // The count opens the selection menu: it lights up like a button.
             if (IsHovered(vm,HitTestResult::ToolbarSelAction,kSelChipLabel))
                 painter_.FillRoundedRect(D2D1::RectF(sel.label.left-6*scale_,sel.label.top+2*scale_,
                     sel.label.right+4*scale_,sel.label.bottom-2*scale_),5*scale_,hot);
-            painter_.DrawText(SelectionChipLabel(vm.pane.selected_count),sel.label,compositor_->SmallFormat(),
-                              chip_ink);
+            // 已选中 [3] 项 ⌄
+            const SelectionChipParts p=SplitSelectionChipLabel(vm.pane.selected_count);
+            IDWriteTextFormat* fmt=compositor_->SmallFormat();
+            const auto measure=[&](const std::wstring& t) { return t.empty() ? 0.0f : typography::MeasureLine(compositor_,fmt,t); };
+            float x=sel.label.left;
+            if (!p.before.empty()) {
+                painter_.DrawText(p.before,D2D1::RectF(x,sel.label.top,sel.label.right,sel.label.bottom),fmt,chip_ink);
+                x+=measure(p.before)+5*scale_;
+            }
+            if (!p.number.empty()) {
+                const float num_w=measure(p.number);
+                const float badge_w=std::max(20.0f*scale_,num_w+12.0f*scale_);
+                const float cy=(sel.label.top+sel.label.bottom)*0.5f;
+                const D2D1_RECT_F badge=D2D1::RectF(x,cy-10*scale_,x+badge_w,cy+10*scale_);
+                const D2D1_COLOR_F badge_fill=floating ? pal.accent : theme.accent;
+                painter_.FillRoundedRect(badge,10*scale_,badge_fill);
+                const float lum=0.2126f*badge_fill.r+0.7152f*badge_fill.g+0.0722f*badge_fill.b;
+                const D2D1_COLOR_F on_badge=lum > 0.55f ? D2D1::ColorF(0.0f,0.0f,0.0f,0.88f) : D2D1::ColorF(1.0f,1.0f,1.0f,1.0f);
+                const D2D1_COLOR_F saved=text_background_;
+                text_background_=badge_fill;
+                painter_.DrawText(p.number,D2D1::RectF(x+(badge_w-num_w)*0.5f,sel.label.top,badge.right+4*scale_,sel.label.bottom),
+                                  fmt,on_badge);
+                text_background_=saved;
+                x+=badge_w;
+            }
+            if (!p.after.empty()) {
+                x+=5*scale_;
+                painter_.DrawText(p.after,D2D1::RectF(x,sel.label.top,sel.label.right+16*scale_,sel.label.bottom),fmt,chip_ink);
+                x+=measure(p.after);
+            }
+            // The count opens the selection menu: a small chevron says so.
+            DrawButton(D2D1::RectF(x+1*scale_,sel.label.top,x+15*scale_,sel.label.bottom),theme,kTransparent,
+                       L"\xE70D",L"",WithAlpha(chip_ink,0.55f),true,true,kIconSmall*0.75f);
+        }
+        bool any_action=false;
+        for (int i=0;i<kSelChipPin;++i)
+            any_action=any_action || sel.buttons[static_cast<size_t>(i)].right > sel.buttons[static_cast<size_t>(i)].left;
+        if (sel.label.right > sel.label.left && any_action)   // count | actions
+            FillRect(dc,brStrokeDivider_.get(),sel.label.right+7.5f*scale_,sel.label.top+9*scale_,scale_,
+                     sel.label.bottom-sel.label.top-18*scale_);
+        {
+            // Situational actions share one accent island with a dot (was a 2 DIP underline).
+            int first=-1,last=-1;
+            for (int i=0;i<kSelChipPin;++i) {
+                const D2D1_RECT_F b=sel.buttons[static_cast<size_t>(i)];
+                if (b.right<=b.left || static_cast<size_t>(i)>=vm.selection_actions.size() ||
+                    !vm.selection_actions[static_cast<size_t>(i)].situational) continue;
+                if (first<0) first=i;
+                last=i;
+            }
+            if (first>=0) {
+                const D2D1_RECT_F a=sel.buttons[static_cast<size_t>(first)], z=sel.buttons[static_cast<size_t>(last)];
+                const D2D1_RECT_F island=D2D1::RectF(a.left-1*scale_,a.top,z.right+1*scale_,z.bottom);
+                painter_.FillRoundedRect(island,7*scale_,WithAlpha(sit_ink,0.13f));
+                MakeBrush(dc,WithAlpha(sit_ink,0.30f),brStrokeCard_);
+                if (brStrokeCard_.get()) {
+                    const float h=0.5f*scale_;
+                    dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(island.left+h,island.top+h,island.right-h,island.bottom-h),
+                        7*scale_,7*scale_),brStrokeCard_.get(),scale_);
+                }
+                painter_.FillRoundedRect(D2D1::RectF(island.right-5*scale_,island.top-1*scale_,island.right+1*scale_,island.top+5*scale_),
+                                         3*scale_,sit_ink);
+            }
         }
         int last_action=-1;
+        // A dragged action (SetSelectionChipDrag): the others make room for it.
+        const SelectionChipDragState drag=floating ? SelectionChipDragState{} : SelectionChipDragFor(this);
+        const auto drag_shift=[&](int i) -> float {
+            if (drag.index<0 || i==drag.index || i>=kSelChipPin) return 0.0f;
+            const float step=30*scale_;
+            if (drag.out) return i>drag.index ? -step : 0.0f;
+            if (drag.index<drag.target && i>drag.index && i<=drag.target) return -step;
+            if (drag.index>drag.target && i<drag.index && i>=drag.target) return step;
+            return 0.0f;
+        };
         for (int i=0;i<kSelChipSlots;++i) {
-            const D2D1_RECT_F b=sel.buttons[static_cast<size_t>(i)];
+            D2D1_RECT_F b=sel.buttons[static_cast<size_t>(i)];
             if (b.right <= b.left) continue;
             if (i < kSelChipPin) last_action=i;
+            if (i==drag.index) continue;   // drawn last, lifted
+            b.left+=drag_shift(i);
+            b.right+=drag_shift(i);
             const bool action=i < kSelChipPin && static_cast<size_t>(i) < vm.selection_actions.size();
             const std::wstring glyph=i==kSelChipMore ? std::wstring(L"\xE712")
                 : i==kSelChipPin ? std::wstring(L"\xE718")
@@ -1563,19 +1663,46 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
             } else {
                 const bool danger=action && floating && vm.selection_actions[static_cast<size_t>(i)].danger;
                 DrawButton(b,theme,IsHovered(vm,HitTestResult::ToolbarSelAction,i) ? hot : kTransparent,
-                    glyph,L"",danger ? theme.danger : chip_btn_ink,true,true,
+                    glyph,L"",danger ? theme.danger
+                        : action && vm.selection_actions[static_cast<size_t>(i)].situational ? sit_ink : chip_btn_ink,true,true,
                     i==kSelChipClear ? kIconSmall : 1.0f);
             }
-            if (action && vm.selection_actions[static_cast<size_t>(i)].situational) {
-                // Offered because of the moment: an accent underline.
-                const float cx=(b.left+b.right)*0.5f;
-                painter_.FillRoundedRect(D2D1::RectF(cx-6*scale_,b.bottom-2.5f*scale_,cx+6*scale_,b.bottom-0.5f*scale_),
-                    scale_,theme.accent);
-                const bool next_common=static_cast<size_t>(i+1) < vm.selection_actions.size() && i+1 < kSelChipPin &&
-                    sel.buttons[static_cast<size_t>(i+1)].right > sel.buttons[static_cast<size_t>(i+1)].left &&
-                    !vm.selection_actions[static_cast<size_t>(i+1)].situational;
-                if (next_common)   // situational | the user's own
-                    FillRect(dc,brStrokeDivider_.get(),b.right+0.5f*scale_,b.top+8*scale_,scale_,b.bottom-b.top-16*scale_);
+        }
+        // Actions the cap folded into ⋯: a small dot on it says so.
+        if (!vm.selection_actions.empty() && vm.selection_actions.front().folded) {
+            const D2D1_RECT_F m=sel.buttons[static_cast<size_t>(kSelChipMore)];
+            if (m.right > m.left) {
+                const float cx=m.right-8*scale_, cy=m.top+8*scale_;
+                painter_.FillRoundedRect(D2D1::RectF(cx-2.5f*scale_,cy-2.5f*scale_,cx+2.5f*scale_,cy+2.5f*scale_),2.5f*scale_,
+                                         WithAlpha(theme.text,0.55f));
+            }
+        }
+        if (drag.index>=0 && drag.index<kSelChipPin && static_cast<size_t>(drag.index)<vm.selection_actions.size() &&
+            sel.buttons[static_cast<size_t>(drag.index)].right > sel.buttons[static_cast<size_t>(drag.index)].left) {
+            // Lifted on a flyout plate; off the chip it fades and shows a red minus (drop removes it).
+            const D2D1_RECT_F home=sel.buttons[static_cast<size_t>(drag.index)];
+            // Off the chip it stays in the toolbar row (the list paints over anything lower).
+            const float oy=drag.out ? std::clamp(drag.dy,-12*scale_,12*scale_) : drag.dy*0.35f;
+            const D2D1_RECT_F b=D2D1::RectF(home.left+drag.dx,home.top+oy,home.right+drag.dx,home.bottom+oy);
+            const D2D1_RECT_F plate=D2D1::RectF(b.left-2*scale_,b.top-1*scale_,b.right+2*scale_,b.bottom+1*scale_);
+            painter_.FillRoundedRect(D2D1::RectF(plate.left+1*scale_,plate.top+3*scale_,plate.right-1*scale_,plate.bottom+3*scale_),
+                                     8*scale_,D2D1::ColorF(0.0f,0.0f,0.0f,drag.out ? 0.08f : 0.16f));
+            D2D1_COLOR_F plate_fill=theme.surface_flyout;
+            plate_fill.a=drag.out ? 0.6f : 1.0f;
+            painter_.FillRoundedRect(plate,8*scale_,plate_fill);
+            MakeBrush(dc,WithAlpha(theme.text,0.14f),brStrokeCard_);
+            if (brStrokeCard_.get()) {
+                const float h=0.5f*scale_;
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(plate.left+h,plate.top+h,plate.right-h,plate.bottom-h),
+                    8*scale_,8*scale_),brStrokeCard_.get(),scale_);
+            }
+            DrawButton(b,theme,kTransparent,vm.selection_actions[static_cast<size_t>(drag.index)].glyph,L"",
+                       WithAlpha(chip_btn_ink,drag.out ? 0.5f : 1.0f),true,true,1.0f);
+            if (drag.out) {
+                const float cx=plate.right-1*scale_, cy=plate.top+1*scale_;
+                painter_.FillRoundedRect(D2D1::RectF(cx-7*scale_,cy-7*scale_,cx+7*scale_,cy+7*scale_),7*scale_,theme.danger);
+                painter_.FillRoundedRect(D2D1::RectF(cx-3.5f*scale_,cy-0.75f*scale_,cx+3.5f*scale_,cy+0.75f*scale_),
+                                         0.75f*scale_,D2D1::ColorF(1.0f,1.0f,1.0f,1.0f));
             }
         }
         if (last_action >= 0) {
@@ -1597,6 +1724,17 @@ std::wstring MainRenderer::ToolbarGroupLabel() const {
 
 void GulpToolbarApp(const void* renderer, int app) {
     Gulps()[renderer] = ToolbarGulp{app, 0};   // born on the next frame
+}
+namespace {
+struct ChipDragSlot { const void* renderer = nullptr; SelectionChipDragState state; };
+ChipDragSlot& ChipDrag() { static ChipDragSlot slot; return slot; }   // one drag at a time
+SelectionChipDragState SelectionChipDragFor(const void* renderer) {
+    return ChipDrag().renderer == renderer ? ChipDrag().state : SelectionChipDragState{};
+}
+} // namespace
+void SetSelectionChipDrag(const void* renderer, const SelectionChipDragState& state) {
+    if (state.index < 0) ChipDrag() = ChipDragSlot{};
+    else ChipDrag() = ChipDragSlot{renderer, state};
 }
 void SetToolbarPinDrag(const void* renderer, const ToolbarPinDragState& state) {
     if (state.index < 0 && state.preview_command == 0 && state.linked < 0) PinDrags().erase(renderer);

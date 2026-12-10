@@ -6789,7 +6789,7 @@ BEGIN
     IDS_THEME_FLY_FONT "字号"
     IDS_THEME_FLY_FONT_SMALL "小"
     IDS_THEME_FLY_FONT_LARGE "大"
-    IDS_THEME_FLY_INSTALL "安装主题包…"
+    IDS_THEME_FLY_INSTALL "获取更多主题"
     IDS_THEME_FLY_LOCKED "「{name}」固定为{look}"
     IDS_THEME_FLY_LOOK_DARK "深色"
     IDS_THEME_FLY_LOOK_LIGHT "浅色"
@@ -7025,6 +7025,17 @@ BEGIN
     IDS_CTX_MENU_PLACE_TOP "第一层"
     IDS_CTX_MENU_TOAST_BACK_TO_MORE "「{x}」已收回「更多」"
     IDS_CTX_MENU_FOLDER_PROPERTIES "文件夹属性"
+    IDS_SEL_CHIP_CUSTOMIZE "自定义选中区…"
+    IDS_SEL_CHIP_MOVE_LEFT "向左移动"
+    IDS_SEL_CHIP_MOVE_RIGHT "向右移动"
+    IDS_SEL_CHIP_REMOVE "从选中区移除"
+    IDS_SEL_CHIP_MUTE "不再自动出现"
+    IDS_SEL_CHIP_SHOW_COUNT "显示数量"
+    IDS_SEL_CHIP_REMOVED "已从选中区移除「%s」"
+    IDS_SEL_CHIP_RESET_DONE "选中区已恢复默认"
+    IDS_SEL_CHIP_CAP_LABEL "最多显示"
+    IDS_SEL_CHIP_CAP_HINT "窗口变窄时从末尾收进 ⋯"
+    IDS_SEL_CHIP_FOLD_NOTE "收进 ⋯"
 END
 
 LANGUAGE 0x09, 0x01
@@ -13813,7 +13824,7 @@ BEGIN
     IDS_THEME_FLY_FONT "Text size"
     IDS_THEME_FLY_FONT_SMALL "Small"
     IDS_THEME_FLY_FONT_LARGE "Large"
-    IDS_THEME_FLY_INSTALL "Install theme pack…"
+    IDS_THEME_FLY_INSTALL "Browse themes"
     IDS_THEME_FLY_LOCKED "{name} is always {look}"
     IDS_THEME_FLY_LOOK_DARK "dark"
     IDS_THEME_FLY_LOOK_LIGHT "light"
@@ -14049,6 +14060,17 @@ BEGIN
     IDS_CTX_MENU_PLACE_TOP "Top level"
     IDS_CTX_MENU_TOAST_BACK_TO_MORE "“{x}” moved back to “More”"
     IDS_CTX_MENU_FOLDER_PROPERTIES "Folder properties"
+    IDS_SEL_CHIP_CUSTOMIZE "Customize selection bar…"
+    IDS_SEL_CHIP_MOVE_LEFT "Move left"
+    IDS_SEL_CHIP_MOVE_RIGHT "Move right"
+    IDS_SEL_CHIP_REMOVE "Remove from selection bar"
+    IDS_SEL_CHIP_MUTE "Stop suggesting this"
+    IDS_SEL_CHIP_SHOW_COUNT "Show up to"
+    IDS_SEL_CHIP_REMOVED "Removed “%s” from the selection bar"
+    IDS_SEL_CHIP_RESET_DONE "Selection bar reset to defaults"
+    IDS_SEL_CHIP_CAP_LABEL "Show up to"
+    IDS_SEL_CHIP_CAP_HINT "Narrow windows fold the last ones into ⋯"
+    IDS_SEL_CHIP_FOLD_NOTE "In ⋯"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

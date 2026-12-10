@@ -3422,6 +3422,13 @@ void ShowItemContextMenu(AppState& s, POINT screen_pt, std::optional<RECT> chip_
             display.insert(display.begin(), std::make_move_iterator(apps.begin()),
                            std::make_move_iterator(apps.end()));
         }
+        // 自定义选中区… closes the chip's More menu.
+        if (!display.empty()) display.back().separator_after = true;
+        ui::FluentMenuItem customize;
+        customize.command = app::kCmdSelChipCustomize;
+        customize.text = l10n::Get(l10n::StringId::SelChipCustomize);
+        customize.glyph = L"\xE713";
+        display.push_back(std::move(customize));
     }
 
     if (!recycle_selection) BeginCtxTiming(s, display.size(), seeded);
@@ -3435,6 +3442,7 @@ void ShowItemContextMenu(AppState& s, POINT screen_pt, std::optional<RECT> chip_
     s.context_menu.RecordUsage(cmd);
     s.context_menu.CloseMenu();
     LogCtxTiming(s, cmd);
+    if (chip_anchor && cmd == app::kCmdSelChipCustomize) { ShowToolbarCustomize(s, 1); return; }
     if (chip_anchor && RunToolbarAppMenuCommand(s, cmd)) return;
     if (HandleShellMenuCommand(s, cmd)) return;
     if (HandleQuickAccessCommand(s, cmd, quick_paths)) return;
@@ -3682,6 +3690,7 @@ constexpr SelectionActionDef kSelectionActions[] = {
     {app::CmdViewRecentChanges, 0, L"\xE81C", l10n::StringId::ToolbarSelRecent, kSelHintNone, L"recent"},
     {app::CmdPinWorkspace, 0, ui::command_icons::kGlyphPinWorkspace, l10n::StringId::PinWorkspace, kSelHintNone, nullptr},
     {app::CmdPinNetwork, 0, ui::command_icons::kGlyphPinNetwork, l10n::StringId::PinNetwork, kSelHintNone, nullptr},
+    {app::kCmdSelChipPinTo, 0, L"\xE718", l10n::StringId::SelChipPinTo, kSelHintNone, nullptr},
 };
 static_assert(std::size(kSelectionActions) == app::kSelectionActionCount, "one catalog row per toolbar_selection.h id");
 
@@ -4767,6 +4776,7 @@ std::vector<ui::SelectionChipAction> SelectionChipActions(AppState& s) {
         std::vector<std::wstring> selection;
         app::BuiltinMenuOrder order;
         bool two_band = false;
+        int cap = 0;
         std::vector<ui::SelectionChipAction> actions;
     };
     static Cache cache;
@@ -4780,7 +4790,8 @@ std::vector<ui::SelectionChipAction> SelectionChipActions(AppState& s) {
     if (cache.state == &s && cache.two_band == two_band && cache.tab == tab && cache.path == tab->current_path &&
         cache.selected == selected && cache.snapshot == tab->snapshot.get() &&
         cache.hidden == s.ctxMenuPrefs.builtin_hidden && cache.order == order &&
-        cache.tools == s.appPrefs.toolbar_tools && cache.selection == s.appPrefs.toolbar_selection)
+        cache.tools == s.appPrefs.toolbar_tools && cache.selection == s.appPrefs.toolbar_selection &&
+        cache.cap == s.appPrefs.selection_chip_cap)
         return cache.actions;
     cache.state = &s;
     cache.tab = tab;
@@ -4792,6 +4803,7 @@ std::vector<ui::SelectionChipAction> SelectionChipActions(AppState& s) {
     cache.selection = s.appPrefs.toolbar_selection;
     cache.order = std::move(order);
     cache.two_band = two_band;
+    cache.cap = s.appPrefs.selection_chip_cap;
     // Place of each catalog action in the user's list (自定义工具栏 → 选中时); -1: left out.
     std::vector<int> kept(app::kSelectionActionCount, -1);
     for (size_t i = 0; i < cache.selection.size(); ++i) {
@@ -4843,6 +4855,16 @@ std::vector<ui::SelectionChipAction> SelectionChipActions(AppState& s) {
         action.name = action.label;
         if (!item.shortcut.empty()) action.label += L" (" + item.shortcut + L")";
         action.situational = SituationalSelectionCommand(item.command);
+        if (action.situational && listed >= 0) {
+            // The tooltip says why it is here (多选时, 两个文件夹时, ...).
+            switch (kSelectionActions[static_cast<size_t>(listed)].hint) {
+            case kSelHintMulti: action.why = l10n::Get(l10n::StringId::ToolbarSelHintMulti); break;
+            case kSelHintTwoFolders: action.why = l10n::Get(l10n::StringId::ToolbarSelHintTwoFolders); break;
+            case kSelHintFolders: action.why = l10n::Get(l10n::StringId::ToolbarSelHintFolders); break;
+            case kSelHintSearch: action.why = l10n::Get(l10n::StringId::ToolbarSelHintSearch); break;
+            default: break;
+            }
+        }
         cache.actions.push_back(std::move(action));
     }
     // Two bands: the item menu keeps cut / copy / rename / delete in its icon
@@ -4868,6 +4890,16 @@ std::vector<ui::SelectionChipAction> SelectionChipActions(AppState& s) {
         }
     }
     // Split: copy / move to the other pane (new rule, toolbar redesign §5).
+    // 固定到… opens the chip's pin menu, in the user's order (the two bands keep it in More).
+    if (const int pin_to = app::SelectionActionIndex(L"pin_to");
+        !two_band && pin_to >= 0 && kept[static_cast<size_t>(pin_to)] >= 0) {
+        ui::SelectionChipAction action;
+        action.command = app::kCmdSelChipPinTo;
+        action.glyph = L"\xE718";
+        action.label = l10n::Get(l10n::StringId::SelChipPinTo);
+        action.name = WithoutEllipsis(action.label);
+        cache.actions.push_back(std::move(action));
+    }
     if (LiveLayout(s).VisiblePanes().size() > 1 && !IsRecycleTab(tab) && SelectionCapsOf(s).copy) {
         const struct { int command; l10n::StringId label; const wchar_t* glyph; const wchar_t* key; } kTransfer[] = {
             {app::CmdCopyToTarget, l10n::StringId::CopyToTarget, ui::command_icons::kGlyphCopyToPane, L"Ctrl+Alt+C"},
@@ -4917,11 +4949,15 @@ std::vector<ui::SelectionChipAction> SelectionChipActions(AppState& s) {
     for (auto& action : cache.actions) {
         int& n = action.situational ? situational : common;
         if (static_cast<int>(chosen.size()) >= ui::kSelChipMaxActions) break;
-        const int common_cap = two_band ? ui::kSelChipMaxActions - situational : ui::kSelChipCommon;
+        const int common_cap = two_band ? 6 - situational
+            : std::clamp(s.appPrefs.selection_chip_cap, app::kSelectionChipCapMin, app::kSelectionChipCapMax);
         if (n >= (action.situational ? ui::kSelChipSituational : common_cap)) continue;
         ++n;
         chosen.push_back(std::move(action));
     }
+    // Anything left out sits in ⋯ (the chip marks it with a dot).
+    const bool folded = chosen.size() < cache.actions.size();
+    for (auto& action : chosen) action.folded = folded;
     std::stable_partition(chosen.begin(), chosen.end(),
                           [](const ui::SelectionChipAction& a) { return a.situational; });
     // Two bands (v7): 删除 closes the row, after 标签 and 链接, in the danger colour.
@@ -5144,8 +5180,237 @@ void RunToolbarSelectionAction(AppState& s, int action) {
     if (action >= static_cast<int>(actions.size())) return;
     const int cmd = actions[static_cast<size_t>(action)].command;
     if (HandleQuickAccessCommand(s, cmd, QuickAccessTargets(tab, false))) return;
-    if (cmd == app::CmdTags) ShowTagPicker(s, anchor);
+    if (cmd == app::kCmdSelChipPinTo) ShowSelectionPinMenu(s, anchor);
+    else if (cmd == app::CmdTags) ShowTagPicker(s, anchor);
     else DispatchMenuCommand(s, cmd);
+}
+
+namespace {
+// The chip change a snack's 撤销 restores (one level, like the other snacks).
+struct SelChipUndo { bool armed = false; std::vector<std::wstring> selection; int cap = 0; };
+SelChipUndo& SelChipUndoState() { static SelChipUndo undo; return undo; }
+void SaveSelectionChip(AppState& s) {
+    if (!s.isolatedTest) s.appPrefs.Save();
+    InvalidateRect(s.hwnd, nullptr, FALSE);
+}
+// The catalog id (toolbar_selection.h) of a drawn chip action; empty for
+// actions outside the user's list (drive verbs, copy / move to the other pane).
+std::wstring SelChipIdAt(const AppState& s, const std::vector<ui::SelectionChipAction>& actions, int i) {
+    if (i < 0 || i >= static_cast<int>(actions.size())) return {};
+    const int at = SelectionActionFor(actions[static_cast<size_t>(i)].command);
+    if (at < 0) return {};
+    const std::wstring id(app::kSelectionActionIds[static_cast<size_t>(at)]);
+    const auto& list = s.appPrefs.toolbar_selection;
+    return std::find(list.begin(), list.end(), id) != list.end() ? id : std::wstring();
+}
+void CommitSelectionChip(AppState& s, SelChipUndo before, std::wstring snack) {
+    if (s.appPrefs.toolbar_selection == before.selection && s.appPrefs.selection_chip_cap == before.cap) return;
+    SaveSelectionChip(s);
+    if (snack.empty()) return;
+    SelChipUndoState() = std::move(before);
+    s.notification_toast.ShowSnack(s.hwnd, ui::SnackIcon::Undo, std::move(snack), {},
+                                   {{l10n::Get(l10n::StringId::SnackUndo), WM_SELCHIP_UNDO}});
+}
+void RemoveSelChipId(AppState& s, const std::wstring& id, const std::wstring& name) {
+    auto& list = s.appPrefs.toolbar_selection;
+    const auto it = std::find(list.begin(), list.end(), id);
+    if (id.empty() || it == list.end()) return;
+    SelChipUndo before{true, list, s.appPrefs.selection_chip_cap};
+    list.erase(it);
+    std::wstring text = l10n::Get(l10n::StringId::SelChipRemoved);
+    if (const size_t at = text.find(L"%s"); at != std::wstring::npos) text.replace(at, 2, name);
+    CommitSelectionChip(s, std::move(before), std::move(text));
+}
+} // namespace
+
+void HandleSelectionChipUndo(AppState& s) {
+    SelChipUndo& undo = SelChipUndoState();
+    if (!undo.armed) return;
+    undo.armed = false;
+    s.appPrefs.toolbar_selection = undo.selection;
+    s.appPrefs.selection_chip_cap = undo.cap;
+    SaveSelectionChip(s);
+}
+
+// A drag in the chip moved drawn action `from` onto the slot of `to`: the
+// user's actions keep their drawn order, hidden ones keep their list slots.
+void ReorderSelectionChip(AppState& s, int from, int to) {
+    const auto actions = SelectionChipActions(s);
+    const std::wstring moved = SelChipIdAt(s, actions, from), target = SelChipIdAt(s, actions, to);
+    if (moved.empty() || target.empty() || moved == target) return;
+    std::vector<std::wstring> drawn;
+    for (int i = 0; i < static_cast<int>(actions.size()); ++i)
+        if (const std::wstring id = SelChipIdAt(s, actions, i); !id.empty() && !actions[static_cast<size_t>(i)].situational)
+            drawn.push_back(id);
+    const auto a = std::find(drawn.begin(), drawn.end(), moved), b = std::find(drawn.begin(), drawn.end(), target);
+    if (a == drawn.end() || b == drawn.end()) return;
+    const size_t ia = static_cast<size_t>(a - drawn.begin()), ib = static_cast<size_t>(b - drawn.begin());
+    drawn.erase(drawn.begin() + static_cast<std::ptrdiff_t>(ia));
+    drawn.insert(drawn.begin() + static_cast<std::ptrdiff_t>(ib), moved);
+    auto& list = s.appPrefs.toolbar_selection;
+    SelChipUndo before{true, list, s.appPrefs.selection_chip_cap};
+    size_t next = 0;
+    for (auto& id : list)
+        if (std::find(drawn.begin(), drawn.end(), id) != drawn.end() && next < drawn.size()) id = drawn[next++];
+    CommitSelectionChip(s, std::move(before), {});
+}
+
+void RemoveSelectionChipAction(AppState& s, int index) {
+    const auto actions = SelectionChipActions(s);
+    if (index < 0 || index >= static_cast<int>(actions.size())) return;
+    RemoveSelChipId(s, SelChipIdAt(s, actions, index), actions[static_cast<size_t>(index)].name);
+}
+
+// Right-click on the selection chip: move or drop the action under the
+// pointer (a situational one: stop suggesting it), 显示数量, 自定义选中区…
+// and 恢复默认.
+void ShowSelectionChipContextMenu(AppState& s, POINT anchor, int index) {
+    if (!EnsureMenu(s)) return;
+    constexpr int kLeft = 35121, kRight = 35122, kRemove = 35123, kReset = 35125, kCapBase = 35130;
+    const auto actions = SelectionChipActions(s);
+    const bool on_action = index >= 0 && index < ui::kSelChipPin && index < static_cast<int>(actions.size());
+    const std::wstring id = on_action ? SelChipIdAt(s, actions, index) : std::wstring();
+    const bool situational = on_action && actions[static_cast<size_t>(index)].situational;
+    const auto neighbour = [&](int step) -> int {
+        const int j = index + step;
+        if (j < 0 || j >= static_cast<int>(actions.size()) || actions[static_cast<size_t>(j)].situational ||
+            SelChipIdAt(s, actions, j).empty()) return -1;
+        return j;
+    };
+    const int left = !id.empty() && !situational ? neighbour(-1) : -1;
+    const int right = !id.empty() && !situational ? neighbour(1) : -1;
+    std::vector<ui::FluentMenuItem> items;
+    const auto row = [&items](int command, l10n::StringId text, const wchar_t* glyph) -> ui::FluentMenuItem& {
+        ui::FluentMenuItem item;
+        item.command = command;
+        item.text = l10n::Get(text);
+        item.glyph = glyph;
+        items.push_back(std::move(item));
+        return items.back();
+    };
+    if (!id.empty() && !situational) {
+        row(kLeft, l10n::StringId::SelChipMoveLeft, L"\xE76B").enabled = left >= 0;
+        row(kRight, l10n::StringId::SelChipMoveRight, L"\xE76C").enabled = right >= 0;
+        row(kRemove, l10n::StringId::SelChipRemove, L"\xE738").separator_after = true;
+    } else if (!id.empty()) {
+        row(kRemove, l10n::StringId::SelChipMute, L"\xE738").separator_after = true;
+    }
+    ui::FluentMenuItem cap;
+    cap.text = l10n::Get(l10n::StringId::SelChipShowCount);
+    cap.glyph = L"\xE8FD";
+    for (int n = app::kSelectionChipCapMin; n <= app::kSelectionChipCapMax; ++n) {
+        ui::FluentMenuItem choice;
+        choice.command = kCapBase + n;
+        choice.text = std::to_wstring(n);
+        choice.radio_group = true;
+        choice.radio = s.appPrefs.selection_chip_cap == n;
+        cap.children.push_back(std::move(choice));
+    }
+    items.push_back(std::move(cap));
+    row(app::kCmdSelChipCustomize, l10n::StringId::SelChipCustomize, L"\xE713");
+    row(kReset, l10n::StringId::RestoreDefaults, L"\xE72C");
+    const int cmd = s.menu->TrackPopup(anchor, std::move(items));
+    if (cmd == app::kCmdSelChipCustomize) { ShowToolbarCustomize(s, 1); return; }
+    if (cmd == kLeft && left >= 0) { ReorderSelectionChip(s, index, left); return; }
+    if (cmd == kRight && right >= 0) { ReorderSelectionChip(s, index, right); return; }
+    if (cmd == kRemove) { RemoveSelChipId(s, id, actions[static_cast<size_t>(index)].name); return; }
+    SelChipUndo before{true, s.appPrefs.toolbar_selection, s.appPrefs.selection_chip_cap};
+    if (cmd == kReset) {
+        s.appPrefs.toolbar_selection = app::DefaultToolbarSelection();
+        s.appPrefs.selection_chip_cap = app::kSelectionChipCapDefault;
+        CommitSelectionChip(s, std::move(before), l10n::Get(l10n::StringId::SelChipResetDone));
+    } else if (cmd > kCapBase && cmd <= kCapBase + app::kSelectionChipCapMax) {
+        s.appPrefs.selection_chip_cap = cmd - kCapBase;
+        CommitSelectionChip(s, std::move(before), {});
+    }
+}
+
+namespace {
+// A press on one of the user's chip actions: a click, or (past 5 DIP) a drag
+// that reorders them; dropped 28 DIP above or below the chip it is removed.
+struct SelChipDrag {
+    bool down = false, active = false, out = false;
+    int index = -1, target = -1, first = -1, last = -1;   // first / last: the user's drawn actions
+    POINT start{};
+    std::vector<D2D1_RECT_F> buttons;                      // the chip as drawn at the press
+};
+SelChipDrag g_chip_drag;
+void PushSelectionChipDrag(AppState& s, float dx, float dy) {
+    ui::SelectionChipDragState state;
+    if (g_chip_drag.active) {
+        state.index = g_chip_drag.index;
+        state.target = g_chip_drag.target;
+        state.dx = dx;
+        state.dy = dy;
+        state.out = g_chip_drag.out;
+    }
+    ui::SetSelectionChipDrag(&s.renderer, state);
+    InvalidateRect(s.hwnd, nullptr, FALSE);
+}
+} // namespace
+
+bool SelectionChipDragging() { return g_chip_drag.down; }
+
+bool BeginSelectionChipDrag(AppState& s, int index, POINT pt) {
+    const app::Tab* tab = ActiveTab(s);
+    if (!tab || index < 0 || index >= ui::kSelChipPin || s.renderer.SelectionChipFloats() || s.renameIndex >= 0) return false;
+    const auto actions = SelectionChipActions(s);
+    if (index >= static_cast<int>(actions.size()) || actions[static_cast<size_t>(index)].situational ||
+        SelChipIdAt(s, actions, index).empty()) return false;
+    const float width = static_cast<float>(s.compositor.Width());
+    const auto layout = s.renderer.ToolbarLayoutAt(width, s.renderer.NewButtonWidthPx(s.renderer.ToolbarCompact(width)),
+                                                   s.pane ? s.pane->filter_expand : 0.0f);
+    const auto chip = s.renderer.SelectionChipAt(layout, width, static_cast<int>(tab->SelectedCount()),
+                                                 static_cast<int>(actions.size()));
+    SelChipDrag d;
+    d.down = true;
+    d.index = d.target = index;
+    d.start = pt;
+    for (int i = 0; i < ui::kSelChipPin; ++i) {
+        const D2D1_RECT_F b = chip.buttons[static_cast<size_t>(i)];
+        d.buttons.push_back(b);
+        if (b.right <= b.left || i >= static_cast<int>(actions.size()) || actions[static_cast<size_t>(i)].situational ||
+            SelChipIdAt(s, actions, i).empty()) continue;
+        if (d.first < 0) d.first = i;
+        d.last = i;
+    }
+    const D2D1_RECT_F& own = d.buttons[static_cast<size_t>(index)];
+    if (d.first < 0 || own.right <= own.left) return false;
+    g_chip_drag = std::move(d);
+    SetCapture(s.hwnd);
+    return true;
+}
+
+void MoveSelectionChipDrag(AppState& s, POINT pt) {
+    SelChipDrag& d = g_chip_drag;
+    if (!d.down) return;
+    const float dx = static_cast<float>(pt.x - d.start.x), dy = static_cast<float>(pt.y - d.start.y);
+    if (!d.active) {
+        if (std::hypot(dx, dy) < 5.0f * s.scale) return;
+        d.active = true;
+    }
+    d.out = std::fabs(dy) > 28.0f * s.scale;
+    const D2D1_RECT_F& from = d.buttons[static_cast<size_t>(d.index)];
+    const float cx = (from.left + from.right) * 0.5f + dx;
+    int target = d.first;
+    for (int i = d.first; i <= d.last; ++i) {
+        const D2D1_RECT_F& b = d.buttons[static_cast<size_t>(i)];
+        if (b.right > b.left && cx > b.left) target = i;
+    }
+    d.target = d.out ? d.index : target;
+    PushSelectionChipDrag(s, dx, dy);
+}
+
+void EndSelectionChipDrag(AppState& s, bool cancel) {
+    const SelChipDrag d = g_chip_drag;
+    if (!d.down) return;
+    g_chip_drag = SelChipDrag{};
+    if (GetCapture() == s.hwnd) ReleaseCapture();
+    PushSelectionChipDrag(s, 0.0f, 0.0f);
+    if (cancel) return;
+    if (!d.active) RunToolbarSelectionAction(s, d.index);   // a click
+    else if (d.out) RemoveSelectionChipAction(s, d.index);
+    else if (d.target != d.index) ReorderSelectionChip(s, d.index, d.target);
 }
 
 std::vector<ui::FluentMenuItem> BuildToolbarMoreItems(AppState& s) {
@@ -5804,6 +6069,17 @@ void ShowToolbarCustomize(AppState& s, int page) {
         s.appPrefs.toolbar_selection = std::move(actions);
         save();
     };
+    spec.selection_cap = std::clamp(s.appPrefs.selection_chip_cap, app::kSelectionChipCapMin, app::kSelectionChipCapMax);
+    spec.selection_cap_min = app::kSelectionChipCapMin;
+    spec.selection_cap_max = app::kSelectionChipCapMax;
+    spec.cap_text = l10n::Get(l10n::StringId::SelChipCapLabel);
+    spec.cap_hint = l10n::Get(l10n::StringId::SelChipCapHint);
+    spec.fold_text = l10n::Get(l10n::StringId::SelChipFoldNote);
+    spec.on_selection_cap = [&s, save](int cap) {
+        if (cap == s.appPrefs.selection_chip_cap) return;
+        s.appPrefs.selection_chip_cap = cap;
+        save();
+    };
     spec.on_switch = [&s](size_t index) {
         FlipToolbarTool(s, index);
         InvalidateRect(s.hwnd, nullptr, FALSE);
@@ -5835,6 +6111,7 @@ void ShowToolbarCustomize(AppState& s, int page) {
         return s.renderer.HitTest(vm, rect, (float)screen.x, (float)screen.y).region == ui::HitTestResult::ToolbarPin;
     };
     spec.resync = [&s](ui::ToolbarCustomizeSpec& now) {
+        now.selection_cap = std::clamp(s.appPrefs.selection_chip_cap, app::kSelectionChipCapMin, app::kSelectionChipCapMax);
         now.pins_order = ToolbarPinsOrder(s);
         for (size_t i = 0; i < now.pins.size() && i < app::kToolbarToolCount; ++i) {
             now.pins[i].checked = ToolbarToolPinned(s, app::kToolbarToolIds[i]);

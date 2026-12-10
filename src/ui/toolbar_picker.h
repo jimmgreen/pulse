@@ -90,6 +90,12 @@ struct ToolbarCustomizeSpec {
     // Footer row 快捷键 (keys_text, keys_hint the chord): on_shortcuts runs
     // after the popover closes.
     std::wstring keys_text, keys_hint;
+    // 选中时 page (selection_cap > 0): the footer is 最多显示 [min..max] with
+    // cap_hint; checked actions past the cap say fold_text. on_selection_cap
+    // gets a new cap.
+    int selection_cap = 0, selection_cap_min = 3, selection_cap_max = 6;
+    std::wstring cap_text, cap_hint, fold_text;
+    std::function<void(int cap)> on_selection_cap;
     std::function<void()> on_shortcuts;
     // on_link: the hovered (or dragged) tile that is on the toolbar already,
     // so the toolbar can ring its pin (prototype: .tb.linked); page -1 none.
