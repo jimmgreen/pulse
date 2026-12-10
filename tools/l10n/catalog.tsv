@@ -6694,3 +6694,4 @@ StoreSwitchToStoreBuild	IDS_STORE_SWITCH_TO_STORE_BUILD	8067	换成商店版	Swi
 StoreInstallStoreBuild	IDS_STORE_INSTALL_STORE_BUILD	8068	安装商店版	Install store build	安裝商店版
 ShortcutPreviousTab	IDS_SHORTCUT_PREVIOUS_TAB	8069	上一个标签页	Previous Tab	上一個分頁
 ShortcutNextTab	IDS_SHORTCUT_NEXT_TAB	8070	下一个标签页	Next Tab	下一個分頁
+ListFolderCoverFull	IDS_LIST_FOLDER_COVER_FULL	8071	文件夹封面铺满	Folder shows its own cover art	資料夾封面鋪滿
