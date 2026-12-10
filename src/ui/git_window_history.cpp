@@ -868,10 +868,11 @@ void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool h
 
     if (total_rows == 0) {
         if (painter_ok) {
+            const std::wstring title = hist_loading_ ? Str(Sid::GitScLoading) : Str(Sid::GitHistNoCommits);
             fluent::EmptyStateSpec empty{};
             empty.bounds = hist_tl_rc_;
             empty.glyph = L"\xE81C";
-            empty.title = hist_loading_ ? Str(Sid::GitScLoading) : Str(Sid::GitHistNoCommits);
+            empty.title = title;
             painter_.DrawEmptyState(empty);
         }
     } else {
@@ -1026,9 +1027,10 @@ void GitWindow::RenderHistory(ID2D1DeviceContext* dc, const Theme& theme, bool h
                 auto draw_ref_tag = [&](const std::wstring& txt, const D2D1_COLOR_F& col) {
                     const float tw = (std::min)(110.0f * s, painter_.MeasureTagWidth(txt));
                     if (subj_right - tw < text_x0 + 80.0f * s) return;
+                    const std::wstring fitted = fit(txt, tw - 8.0f * s, small_.get());
                     fluent::TagSpec tag{};
                     tag.bounds = D2D1::RectF(subj_right - tw, y + 6.0f * s, subj_right, y + 24.0f * s);
-                    tag.text = fit(txt, tw - 8.0f * s, small_.get());
+                    tag.text = fitted;
                     tag.color = col;
                     tag.bordered = false;
                     painter_.DrawTag(tag);
