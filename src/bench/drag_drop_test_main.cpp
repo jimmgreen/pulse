@@ -120,6 +120,153 @@ private:
     DWORD preferred_;
 };
 
+class BandizipFastDataObject final : public IDataObject {
+public:
+    IFACEMETHODIMP QueryInterface(REFIID riid, void** out) override {
+        if (!out) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IDataObject) {
+            *out = static_cast<IDataObject*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    IFACEMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&ref_); }
+    IFACEMETHODIMP_(ULONG) Release() override {
+        const ULONG left = InterlockedDecrement(&ref_);
+        if (!left) delete this;
+        return left;
+    }
+    IFACEMETHODIMP QueryGetData(FORMATETC* format) override {
+        return format && format->cfFormat == CF_HDROP && format->lindex == -1 &&
+            (format->tymed & TYMED_HGLOBAL) ? S_OK : DV_E_FORMATETC;
+    }
+    IFACEMETHODIMP GetData(FORMATETC* format, STGMEDIUM* out) override {
+        if (!out) return E_POINTER;
+        *out = {};
+        if (FAILED(QueryGetData(format))) return DV_E_FORMATETC;
+        constexpr SIZE_T bytes = sizeof(DROPFILES) + sizeof(wchar_t);
+        HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
+        if (!memory) return E_OUTOFMEMORY;
+        auto* files = static_cast<DROPFILES*>(GlobalLock(memory));
+        if (!files) { GlobalFree(memory); return E_OUTOFMEMORY; }
+        files->pFiles = sizeof(DROPFILES);
+        files->fWide = TRUE;
+        GlobalUnlock(memory);
+        out->tymed = TYMED_HGLOBAL;
+        out->hGlobal = memory;
+        return S_OK;
+    }
+    IFACEMETHODIMP GetDataHere(FORMATETC*, STGMEDIUM*) override { return E_NOTIMPL; }
+    IFACEMETHODIMP GetCanonicalFormatEtc(FORMATETC*, FORMATETC* out) override {
+        if (out) out->ptd = nullptr;
+        return E_NOTIMPL;
+    }
+    IFACEMETHODIMP SetData(FORMATETC*, STGMEDIUM*, BOOL) override { return E_NOTIMPL; }
+    IFACEMETHODIMP EnumFormatEtc(DWORD direction, IEnumFORMATETC** out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (direction != DATADIR_GET) return E_NOTIMPL;
+        FORMATETC format{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+        return SHCreateStdEnumFmtEtc(1, &format, out);
+    }
+    IFACEMETHODIMP DAdvise(FORMATETC*, DWORD, IAdviseSink*, DWORD*) override {
+        return OLE_E_ADVISENOTSUPPORTED;
+    }
+    IFACEMETHODIMP DUnadvise(DWORD) override { return OLE_E_ADVISENOTSUPPORTED; }
+    IFACEMETHODIMP EnumDAdvise(IEnumSTATDATA**) override { return OLE_E_ADVISENOTSUPPORTED; }
+
+private:
+    LONG ref_ = 1;
+};
+
+class EmptyHdropVirtualDataObject final : public IDataObject {
+public:
+    EmptyHdropVirtualDataObject() {
+        descriptor_ = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_FILEDESCRIPTORW));
+        contents_ = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_FILECONTENTS));
+    }
+    IFACEMETHODIMP QueryInterface(REFIID riid, void** out) override {
+        if (!out) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IDataObject) {
+            *out = static_cast<IDataObject*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    IFACEMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&ref_); }
+    IFACEMETHODIMP_(ULONG) Release() override {
+        const ULONG left = InterlockedDecrement(&ref_);
+        if (!left) delete this;
+        return left;
+    }
+    IFACEMETHODIMP QueryGetData(FORMATETC* format) override {
+        if (!format || format->dwAspect != DVASPECT_CONTENT || format->ptd) return DV_E_FORMATETC;
+        if (format->cfFormat == CF_HDROP) return format->lindex == -1 && (format->tymed & TYMED_HGLOBAL) ? S_OK : DV_E_TYMED;
+        if (format->cfFormat == descriptor_) return format->lindex == -1 && (format->tymed & TYMED_HGLOBAL) ? S_OK : DV_E_TYMED;
+        if (format->cfFormat == contents_) return format->lindex == 0 && (format->tymed & (TYMED_ISTREAM | TYMED_HGLOBAL)) ? S_OK : DV_E_FORMATETC;
+        return DV_E_FORMATETC;
+    }
+    IFACEMETHODIMP GetData(FORMATETC* format, STGMEDIUM* out) override {
+        if (!out) return E_POINTER;
+        *out = {};
+        if (FAILED(QueryGetData(format))) return DV_E_FORMATETC;
+        if (format->cfFormat == CF_HDROP) {
+            constexpr SIZE_T bytes = sizeof(DROPFILES) + sizeof(wchar_t);
+            HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
+            if (!memory) return E_OUTOFMEMORY;
+            auto* files = static_cast<DROPFILES*>(GlobalLock(memory));
+            if (!files) { GlobalFree(memory); return E_OUTOFMEMORY; }
+            files->pFiles = sizeof(DROPFILES);
+            files->fWide = TRUE;
+            GlobalUnlock(memory);
+            out->tymed = TYMED_HGLOBAL;
+            out->hGlobal = memory;
+            return S_OK;
+        }
+        if (format->cfFormat == descriptor_) {
+            const size_t bytes = offsetof(FILEGROUPDESCRIPTORW, fgd) + sizeof(FILEDESCRIPTORW);
+            HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes);
+            if (!memory) return E_OUTOFMEMORY;
+            auto* group = static_cast<FILEGROUPDESCRIPTORW*>(GlobalLock(memory));
+            if (!group) { GlobalFree(memory); return E_OUTOFMEMORY; }
+            group->cItems = 1;
+            group->fgd[0].dwFlags = FD_ATTRIBUTES | static_cast<DWORD>(FD_UNICODE) |
+                static_cast<DWORD>(FD_FILESIZE);
+            group->fgd[0].dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+            group->fgd[0].nFileSizeLow = 1;
+            wcscpy_s(group->fgd[0].cFileName, L"virtual.txt");
+            GlobalUnlock(memory);
+            out->tymed = TYMED_HGLOBAL;
+            out->hGlobal = memory;
+            return S_OK;
+        }
+        return E_NOTIMPL;
+    }
+    IFACEMETHODIMP GetDataHere(FORMATETC*, STGMEDIUM*) override { return E_NOTIMPL; }
+    IFACEMETHODIMP GetCanonicalFormatEtc(FORMATETC*, FORMATETC* out) override {
+        if (out) out->ptd = nullptr;
+        return E_NOTIMPL;
+    }
+    IFACEMETHODIMP SetData(FORMATETC*, STGMEDIUM*, BOOL) override { return E_NOTIMPL; }
+    IFACEMETHODIMP EnumFormatEtc(DWORD, IEnumFORMATETC** out) override {
+        if (out) *out = nullptr;
+        return E_NOTIMPL;
+    }
+    IFACEMETHODIMP DAdvise(FORMATETC*, DWORD, IAdviseSink*, DWORD*) override {
+        return OLE_E_ADVISENOTSUPPORTED;
+    }
+    IFACEMETHODIMP DUnadvise(DWORD) override { return OLE_E_ADVISENOTSUPPORTED; }
+    IFACEMETHODIMP EnumDAdvise(IEnumSTATDATA**) override { return OLE_E_ADVISENOTSUPPORTED; }
+
+private:
+    LONG ref_ = 1;
+    CLIPFORMAT descriptor_ = 0;
+    CLIPFORMAT contents_ = 0;
+};
 // When set, the native loop drops on this target with these keys instead of
 // answering COPY, the way a Pulse window receives Pulse's own drag.
 IDropTarget* g_route_target = nullptr;
@@ -428,6 +575,60 @@ int wmain(int argc, wchar_t** argv) {
         data->Release();
     }
     const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    {
+        BandizipFastDataObject data;
+        unsigned over = 0, dropped = 0;
+        DropTargetCallbacks callbacks;
+        callbacks.fast_drop_drag_over = [&](POINT, DWORD, DWORD) {
+            ++over;
+            return DROPEFFECT_COPY;
+        };
+        callbacks.fast_drop = [&](IDataObject*, POINT, DWORD, DWORD) {
+            ++dropped;
+            return DROPEFFECT_COPY;
+        };
+        auto* target = new WindowDropTarget(nullptr, std::move(callbacks));
+        DWORD effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+        target->DragEnter(&data, MK_LBUTTON, POINTL{}, &effect);
+        Check(effect == DROPEFFECT_COPY && over == 1,
+              "empty Bandizip HDROP is recognized as a fast drop");
+        effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+        target->Drop(&data, 0, POINTL{}, &effect);
+        Check(effect == DROPEFFECT_COPY && dropped == 1,
+              "empty Bandizip HDROP reaches the fast drop callback");
+        target->Release();
+    }    {
+        EmptyHdropVirtualDataObject data;
+        unsigned fast_over = 0, fast_dropped = 0;
+        unsigned virtual_over = 0, virtual_dropped = 0;
+        DropTargetCallbacks callbacks;
+        callbacks.fast_drop_drag_over = [&](POINT, DWORD, DWORD) {
+            ++fast_over;
+            return DROPEFFECT_COPY;
+        };
+        callbacks.fast_drop = [&](IDataObject*, POINT, DWORD, DWORD) {
+            ++fast_dropped;
+            return DROPEFFECT_COPY;
+        };
+        callbacks.virtual_drag_over = [&](const auto&, POINT, DWORD, DWORD) {
+            ++virtual_over;
+            return DROPEFFECT_COPY;
+        };
+        callbacks.virtual_drop = [&](const auto&, std::vector<FILEDESCRIPTORW>, IDataObject*, POINT, DWORD, DWORD) {
+            ++virtual_dropped;
+            return DROPEFFECT_COPY;
+        };
+        auto* target = new WindowDropTarget(nullptr, std::move(callbacks));
+        DWORD effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+        target->DragEnter(&data, MK_LBUTTON, POINTL{}, &effect);
+        Check(effect == DROPEFFECT_COPY && virtual_over == 1 && fast_over == 0,
+              "virtual files take priority over an empty HDROP");
+        effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+        target->Drop(&data, 0, POINTL{}, &effect);
+        Check(effect == DROPEFFECT_COPY && virtual_dropped == 1 && fast_dropped == 0,
+              "mixed virtual/empty-HDROP data reaches the virtual drop path");
+        target->Release();
+    }
     const auto root = std::filesystem::current_path() / L"bench_data" / L"drag_drop_test" /
         std::to_wstring(GetCurrentProcessId());
     std::filesystem::create_directories(root);

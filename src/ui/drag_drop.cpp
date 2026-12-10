@@ -290,14 +290,31 @@ std::wstring DropLaunchArguments(const std::vector<std::wstring>& sources) {
 // ---------------------------------------------------------------------------
 // IDataObject inspection
 // ---------------------------------------------------------------------------
-bool ExtractHDropPaths(IDataObject* obj, std::vector<std::wstring>& out) {
+bool ExtractHDropPaths(IDataObject* obj, std::vector<std::wstring>& out, bool* empty) {
     out.clear();
+    if (empty) *empty = false;
     if (!obj) return false;
     FORMATETC fmt{ CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
     STGMEDIUM medium{};
-    if (FAILED(obj->GetData(&fmt, &medium)) || !medium.hGlobal) return false;
+    if (FAILED(obj->GetData(&fmt, &medium)) || medium.tymed != TYMED_HGLOBAL || !medium.hGlobal)
+        return false;
     HDROP hdrop = static_cast<HDROP>(medium.hGlobal);
     UINT count = DragQueryFileW(hdrop, 0xFFFFFFFF, nullptr, 0);
+    if (count == 0 && empty) {
+        const SIZE_T bytes = GlobalSize(medium.hGlobal);
+        if (bytes >= sizeof(DROPFILES) + sizeof(wchar_t)) {
+            const auto* files = static_cast<const DROPFILES*>(GlobalLock(medium.hGlobal));
+            if (files) {
+                const BYTE* raw = reinterpret_cast<const BYTE*>(files);
+                if (files->pFiles == sizeof(DROPFILES) && files->fWide &&
+                    files->pFiles + sizeof(wchar_t) <= bytes) {
+                    const auto* path = reinterpret_cast<const wchar_t*>(raw + files->pFiles);
+                    *empty = path[0] == L'\0';
+                }
+                GlobalUnlock(medium.hGlobal);
+            }
+        }
+    }
     for (UINT i = 0; i < count; ++i) {
         UINT len = DragQueryFileW(hdrop, i, nullptr, 0);
         std::wstring path(static_cast<size_t>(len) + 1, L'\0');
@@ -309,7 +326,9 @@ bool ExtractHDropPaths(IDataObject* obj, std::vector<std::wstring>& out) {
     ReleaseStgMedium(&medium);
     return !out.empty();
 }
-
+bool ExtractHDropPaths(IDataObject* obj, std::vector<std::wstring>& out) {
+    return ExtractHDropPaths(obj, out, nullptr);
+}
 bool IsShellItemId(const std::wstring& path) {
     return path.size() > 2 && path[0] == L':' && path[1] == L':';
 }
@@ -897,6 +916,11 @@ POINT WindowDropTarget::ClientPoint(POINTL pt) const {
 }
 
 DWORD WindowDropTarget::RouteDragOver(POINT pt, DWORD keys, DWORD allowed) const {
+    if (fast_drop_) {
+        allowed &= DROPEFFECT_COPY;
+        return allowed && cb_.fast_drop_drag_over ? cb_.fast_drop_drag_over(pt, keys, allowed) & allowed
+                                                  : DROPEFFECT_NONE;
+    }
     if (virtual_files_) {
         allowed &= DROPEFFECT_COPY;
         return allowed && cb_.virtual_drag_over ? cb_.virtual_drag_over(sources_, pt, keys, allowed) & allowed
@@ -914,17 +938,25 @@ HRESULT WindowDropTarget::DragEnter(IDataObject* obj, DWORD key_state, POINTL pt
     StopWheelHook();
     preferred_ = 0;
     virtual_files_ = false;
+    fast_drop_ = false;
     const DWORD allowed = *effect & (DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
-    if (!ExtractHDropPaths(obj, sources_) && !ExtractShellItemIds(obj, sources_)) {
+    bool empty_hdrop = false;
+    const bool has_paths = ExtractHDropPaths(obj, sources_, &empty_hdrop);
+    if (!has_paths && !ExtractShellItemIds(obj, sources_)) {
         std::vector<FILEDESCRIPTORW> files;
-        if (!(allowed & DROPEFFECT_COPY) || !cb_.virtual_drag_over || !cb_.virtual_drop ||
-            !ReadVirtualDrop(obj, sources_, files)) {
+        const bool has_virtual = (allowed & DROPEFFECT_COPY) && cb_.virtual_drag_over &&
+            cb_.virtual_drop && ReadVirtualDrop(obj, sources_, files);
+        if (has_virtual) {
+            virtual_files_ = true;
+        } else if (empty_hdrop && (allowed & DROPEFFECT_COPY) &&
+                   cb_.fast_drop_drag_over && cb_.fast_drop) {
+            fast_drop_ = true;
+        } else {
             *effect = DROPEFFECT_NONE;
             return S_OK;
         }
-        virtual_files_ = true;
     }
-    preferred_ = virtual_files_ ? DROPEFFECT_COPY : PreferredDropEffect(obj);
+    preferred_ = fast_drop_ || virtual_files_ ? DROPEFFECT_COPY : PreferredDropEffect(obj);
     allowed_ = allowed;
     if (allowed) StartWheelHook();
     keys_ = key_state;
@@ -936,7 +968,7 @@ HRESULT WindowDropTarget::DragEnter(IDataObject* obj, DWORD key_state, POINTL pt
 
 HRESULT WindowDropTarget::DragOver(DWORD key_state, POINTL pt, DWORD* effect) {
     if (!effect) return E_POINTER;
-    if (sources_.empty()) {
+    if (sources_.empty() && !fast_drop_) {
         *effect = DROPEFFECT_NONE;
         return S_OK;
     }
@@ -955,6 +987,7 @@ HRESULT WindowDropTarget::DragLeave() {
     StopScroll();
     sources_.clear();
     virtual_files_ = false;
+    fast_drop_ = false;
     preferred_ = 0;
     if (cb_.drag_leave) cb_.drag_leave();
     return S_OK;
@@ -971,13 +1004,24 @@ HRESULT WindowDropTarget::Drop(IDataObject* obj, DWORD key_state, POINTL pt, DWO
         DragLeave();
         return S_OK;
     }
-    if (!ExtractHDropPaths(obj, sources) && !ExtractShellItemIds(obj, sources)) {
+    if (fast_drop_) {
+        *effect = (allowed & DROPEFFECT_COPY) && cb_.fast_drop
+            ? cb_.fast_drop(obj, ClientPoint(pt), key_state, DROPEFFECT_COPY) & DROPEFFECT_COPY
+            : DROPEFFECT_NONE;
+        DragLeave();
+        return S_OK;
+    }
+    bool empty_hdrop = false;
+    if (!ExtractHDropPaths(obj, sources, &empty_hdrop) && !ExtractShellItemIds(obj, sources)) {
         std::vector<FILEDESCRIPTORW> files;
-        if ((allowed & DROPEFFECT_COPY) && cb_.virtual_drop && ReadVirtualDrop(obj, sources, files))
+        if ((allowed & DROPEFFECT_COPY) && cb_.virtual_drop && ReadVirtualDrop(obj, sources, files)) {
             *effect = cb_.virtual_drop(sources, std::move(files), obj, ClientPoint(pt), key_state, DROPEFFECT_COPY)
                        & DROPEFFECT_COPY;
-        else
+        } else if (empty_hdrop && (allowed & DROPEFFECT_COPY) && cb_.fast_drop) {
+            *effect = cb_.fast_drop(obj, ClientPoint(pt), key_state, DROPEFFECT_COPY) & DROPEFFECT_COPY;
+        } else {
             *effect = DROPEFFECT_NONE;
+        }
         DragLeave(); // reset feedback even when the worker rejected the request
         return S_OK;
     }
@@ -998,6 +1042,7 @@ HRESULT WindowDropTarget::Drop(IDataObject* obj, DWORD key_state, POINTL pt, DWO
     WriteDwordFormat(obj, (CLIPFORMAT)LogicalPerformedEffectFormat(), performed);
     sources_.clear();
     virtual_files_ = false;
+    fast_drop_ = false;
     return S_OK;
 }
 
