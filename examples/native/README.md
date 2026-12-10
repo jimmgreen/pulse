@@ -19,3 +19,4 @@
 - [file-operations](file-operations/README.md)：组合公开 UI 与 `pulse.fileops` 的当前选择复制/移动/回收站示例，展示原生确认、精确请求状态与取消。
 - [directory-transfer](directory-transfer/README.md)：组合公开 UI、目录 V1 和文件操作 V2，将当前普通文件选择复制/移动到手工输入并打开的显式目标目录，展示目标关闭与请求寿命分离。
 - [directory-workbench](directory-workbench/README.md)：独立 DLL 组合真实分组卡片、DataTable、目录 watch、CAS 设置与 `pulse.ui.mount`，可直接挂入窗口、侧栏或工作区；完整实际宿主验收入口见 [预览指南](../../sdk/native/README.md)。
+- [refresh-current](refresh-current/README.md)：用 `pulse.directories` V2 的 `refresh_current` 在外部同步后刷新当前标签页，区分“已接受/已完成/过期/失败”，并演示旧宿主降级到手动刷新。

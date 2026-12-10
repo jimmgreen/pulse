@@ -49,7 +49,9 @@ class NativeBundleTests(unittest.TestCase):
                          "sdk/native/include/pulse/fileevents.h",
                          "sdk/native/include/pulse/worker.hpp",
                          "tools/extensions/native_author_mcp.py", "examples/native/directory-workbench/plugin.cpp",
-                         "examples/native/directory-workbench/manifest.json", "examples/native/directory-workbench/README.md"):
+                         "examples/native/directory-workbench/manifest.json", "examples/native/directory-workbench/README.md",
+                         "examples/native/refresh-current/CMakeLists.txt", "examples/native/refresh-current/plugin.cpp",
+                         "examples/native/refresh-current/manifest.json", "examples/native/refresh-current/README.md"):
                 self.assertIn(name, manifest["files"])
                 self.assertEqual((extracted / name).read_bytes(), bundle_native_sdk.source_bytes(bundle_native_sdk.ROOT, name))
             result = subprocess.run([sys.executable, str(extracted / "tools/extensions/pulse_ext.py"), "--json", "native-manifest", "--help"],
@@ -233,7 +235,7 @@ class NativeBundleTests(unittest.TestCase):
     def test_native_directory_context_discovery_matches_public_contracts(self):
         catalog = bundle_native_sdk.catalog()
         for name, filename, expected_version, operations in (
-                ("pulse.directories", "directories.h", 1, ["open", "refresh", "list", "open_entry", "watch", "unwatch", "close", "cancel"]),
+                ("pulse.directories", "directories.h", 2, ["open", "refresh", "list", "open_entry", "watch", "unwatch", "close", "cancel", "refresh_current"]),
                 ("pulse.context", "context.h", 1, ["get", "subscribe", "unsubscribe", "get_selection"]),
                 ("pulse.commands", "commands.h", 2, ["register_command", "unregister_command", "update_command", "set_command_flags"]),
                 ("pulse.icons", "icons.h", 2, ["register_icon", "update_icon", "unregister_icon", "resolve_builtin", "resolve_icon"]),
@@ -260,7 +262,9 @@ class NativeBundleTests(unittest.TestCase):
                 self.assertEqual(interface["version"], expected_version)
                 self.assertEqual(interface["status"], "developer-preview")
         directories = next(item for item in catalog["interfaces"] if item["name"] == "pulse.directories")
-        self.assertEqual(directories["requestOperations"], {"PULSE_DIRECTORY_OPEN": 1, "PULSE_DIRECTORY_REFRESH": 2, "PULSE_DIRECTORY_LIST": 3, "PULSE_DIRECTORY_OPEN_ENTRY": 4})
+        self.assertEqual(directories["requestOperations"], {"PULSE_DIRECTORY_OPEN": 1, "PULSE_DIRECTORY_REFRESH": 2, "PULSE_DIRECTORY_LIST": 3, "PULSE_DIRECTORY_OPEN_ENTRY": 4, "PULSE_DIRECTORY_REFRESH_CURRENT": 5})
+        self.assertEqual([item["version"] for item in directories["supportedVersions"]], [1, 2])
+        self.assertEqual(directories["resourceDeclarations"]["refresh_current"], ["files.readDirectory"])
         self.assertEqual(directories["changeKinds"], {"PULSE_DIRECTORY_WATCH_READY": 1, "PULSE_DIRECTORY_INVALIDATED": 2, "PULSE_DIRECTORY_WATCH_ERROR": 3})
         self.assertEqual(directories["entryFlags"], {"PULSE_DIRECTORY_ENTRY_FOLDER": 1, "PULSE_DIRECTORY_ENTRY_REPARSE": 2})
         self.assertEqual(directories["limits"]["snapshotRows"], 65536)

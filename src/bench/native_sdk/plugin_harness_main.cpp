@@ -663,21 +663,40 @@ private:
             return WriteTable(table, out_table, out_size);
         }
         if (name == PULSE_DIRECTORIES_INTERFACE_NAME) {
-            if (version != PULSE_DIRECTORIES_VERSION_1) return PULSE_ERROR_ABI;
-            const PulseDirectoriesV1 table{
-                sizeof(PulseDirectoriesV1),
-                PULSE_DIRECTORIES_VERSION_1,
-                this,
-                &DirectoriesOpen,
-                &DirectoriesRefresh,
-                &DirectoriesList,
-                &DirectoriesOpenEntry,
-                &DirectoriesWatch,
-                &DirectoriesUnwatch,
-                &DirectoriesClose,
-                &DirectoriesCancel,
-            };
-            return WriteTable(table, out_table, out_size);
+            if (version == PULSE_DIRECTORIES_VERSION_1) {
+                const PulseDirectoriesV1 table{
+                    sizeof(PulseDirectoriesV1),
+                    PULSE_DIRECTORIES_VERSION_1,
+                    this,
+                    &DirectoriesOpen,
+                    &DirectoriesRefresh,
+                    &DirectoriesList,
+                    &DirectoriesOpenEntry,
+                    &DirectoriesWatch,
+                    &DirectoriesUnwatch,
+                    &DirectoriesClose,
+                    &DirectoriesCancel,
+                };
+                return WriteTable(table, out_table, out_size);
+            }
+            if (version == PULSE_DIRECTORIES_VERSION_2) {
+                const PulseDirectoriesV2 table{
+                    sizeof(PulseDirectoriesV2),
+                    PULSE_DIRECTORIES_VERSION_2,
+                    this,
+                    &DirectoriesOpen,
+                    &DirectoriesRefresh,
+                    &DirectoriesList,
+                    &DirectoriesOpenEntry,
+                    &DirectoriesWatch,
+                    &DirectoriesUnwatch,
+                    &DirectoriesClose,
+                    &DirectoriesCancel,
+                    &DirectoriesRefreshCurrent,
+                };
+                return WriteTable(table, out_table, out_size);
+            }
+            return PULSE_ERROR_ABI;
         }
         if (name == PULSE_UI_MODEL_INTERFACE) {
             if (version != PULSE_UI_MODEL_VERSION) return PULSE_ERROR_ABI;
@@ -1477,6 +1496,43 @@ private:
 
     static PulseStatus PULSE_CALL DirectoriesCancel(void* ctx, PulseDirectoryRequestId req) noexcept {
         return FilesCancelRequest(ctx, req);
+    }
+
+    static PulseStatus PULSE_CALL DirectoriesRefreshCurrent(
+        void* ctx,
+        PulseStringView path_view,
+        uint64_t navigation_revision,
+        uint32_t flags,
+        PulseDirectoryCompletionFn completion,
+        void* user,
+        PulseDirectoryRequestId* out_req) noexcept {
+        if (out_req) *out_req = 0;
+        auto* self = static_cast<HeadlessHostEnvironment*>(ctx);
+        if (!self || !completion || !out_req || path_view.length == 0 || flags != 0) return PULSE_ERROR_ARGUMENT;
+        if (!self->OnOwnerThread()) return PULSE_ERROR_STATE;
+        if (self->directory_.empty() || navigation_revision != 1) return PULSE_ERROR_STATE;
+        const std::string p = CopyView(path_view);
+        if (p != self->directory_) return PULSE_ERROR_STATE;
+        const uint64_t req = self->next_handle_++;
+        *out_req = req;
+        try {
+            self->pending_requests_.insert(req);
+            self->deferred_ui_callbacks_.push_back([self, req, p, completion, user]() {
+                if (!self->pending_requests_.erase(req)) return;
+                PulseDirectoryReply reply{};
+                reply.size = sizeof(PulseDirectoryReply);
+                reply.operation = PULSE_DIRECTORY_REFRESH_CURRENT;
+                reply.request_id = req;
+                reply.status = PULSE_OK;
+                reply.path = AsView(p);
+                reply.total = 0;
+                reply.next_offset = UINT32_MAX;
+                completion(user, &reply);
+            });
+            return PULSE_OK;
+        } catch (...) {
+            return PULSE_ERROR_UNAVAILABLE;
+        }
     }
 
     // --- pulse.ui.model / events / data / mount ---

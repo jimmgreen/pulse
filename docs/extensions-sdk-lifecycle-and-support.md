@@ -27,7 +27,7 @@ Pulse partitions its public Native SDK surface (`sdk/native/include/pulse/*.h`) 
 | `pulse.files` | `include/pulse/files.h` | `1` | `PulseFilesV1` | Owner UI thread (async callbacks on UI thread) | `frozen` |
 | `pulse.resources` | `include/pulse/resources.h` | `1` | `PulseResourcesV1` | Owner UI thread (async callbacks on UI thread) | `frozen` |
 | `pulse.dispatch` | `include/pulse/dispatch.h` | `1` | `PulseDispatchV1` | `post`/`cancel` any thread; `Query` & callbacks on owner UI thread | `frozen` |
-| `pulse.directories` | `include/pulse/directories.h` | `1` | `PulseDirectoriesV1` | Owner UI thread | `frozen` |
+| `pulse.directories` | `include/pulse/directories.h` | `1`, `2` | `PulseDirectoriesV1` ⊂ `PulseDirectoriesV2` | Owner UI thread | `frozen` |
 | `pulse.context` | `include/pulse/context.h` | `1` | `PulseContextV1` | Owner UI thread | `frozen` |
 | `pulse.fileops` | `include/pulse/fileops.h` | `1`, `2`, `3`, `4` | `PulseFileOpsV1` ⊂ `PulseFileOpsV2` ⊂ `PulseFileOpsV3` ⊂ `PulseFileOpsV4` | Owner UI thread (engine executes on host workers) | `frozen` |
 | `pulse.commands` | `include/pulse/commands.h` | `1`, `2` | `PulseCommandsV1` ⊂ `PulseCommandsV2` | Owner UI thread | `frozen` |

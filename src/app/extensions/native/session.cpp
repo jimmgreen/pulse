@@ -377,6 +377,7 @@ struct Session : std::enable_shared_from_this<Session> {
         if (associations && associations->HasPendingWork()) return true;
         if (tasks && tasks->CallbackActive()) return true;
         if (directories && directories->HasPendingWatchStart()) return true;
+        if (directories && directories->HasPendingRefresh()) return true;
         if (ui && (ui->IsSidebar() || ui->IsWorkspace() || IsWindow(ui->Window()))) return true;
         if (projection_eligible && projection_dirty) return true;
         return false;
@@ -770,6 +771,9 @@ bool Start(AppState& owner, size_t package, const std::wstring& path, bool activ
     session->staging = std::make_unique<StagingAdapter>(owner.hwnd, is_live, MakeStagingBackend(owner.hwnd, *binding), wake, manifest->id);
     session->directories = std::make_unique<DirectoriesAdapter>(owner, *binding);
     session->directories->SetWake(wake, manifest->id);
+    session->directories->SetNavigationSource([context = session->context.get()]() -> std::optional<uint64_t> {
+        return context ? context->NavigationRevision() : std::nullopt;
+    });
     session->fileops = std::make_unique<FileOpsAdapter>(owner, *binding, *session->directories);
     session->dispatch = std::make_unique<DispatchAdapter>(is_live, manifest->id);
     session->module = std::make_unique<Module>();

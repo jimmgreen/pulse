@@ -69,9 +69,14 @@ int main() {
         worker.Start([](app::WorkResult) { ++callbacks; SetEvent(delivered); });
         auto generation = worker.Refresh(L"\\\\server\\blocked", ui::SortColumn::Name, ui::SortDirection::Asc);
         Check(WaitForSingleObject(blocked, 2000) == WAIT_OBJECT_0, "WorkerPool reaches blocked enumeration");
+        Check(worker.HasStarted(generation) && !worker.HasStarted(generation + 1000),
+              "started generation is observable without waiting for completion");
         worker.CancelGeneration(generation);
-        worker.Refresh(L"C:\\healthy", ui::SortColumn::Name, ui::SortDirection::Asc);
+        const auto replacement = worker.Refresh(L"C:\\healthy", ui::SortColumn::Name, ui::SortDirection::Asc);
         Check(WaitForSingleObject(delivered, 1000) == WAIT_OBJECT_0, "replacement navigation completes while old provider blocked");
+        Check(worker.HasStarted(replacement), "started marker persists until the UI settles the result");
+        worker.MarkSettled(replacement);
+        Check(!worker.HasStarted(replacement), "settled generation is no longer treated as started");
         const auto start = GetTickCount64();
         worker.Stop();
         Check(GetTickCount64() - start < 1000, "Stop returns while provider ignores cancellation");

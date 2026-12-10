@@ -148,24 +148,31 @@ def outputs():
     }
     if data["operations"] != ["register_provider", "unregister_provider", "bind", "unbind", "request", "publish"]:
         raise ValueError("Unexpected public UI data operations")
-    directories = header_interface("directories.h", "pulse.directories", "PulseDirectoriesV1",
-                                   "PULSE_DIRECTORIES_INTERFACE_NAME", "PULSE_DIRECTORIES_VERSION_1",
-                                   ["open", "refresh", "list", "open_entry", "watch", "unwatch", "close", "cancel"])
+    directories_v1 = header_interface("directories.h", "pulse.directories", "PulseDirectoriesV1",
+                                      "PULSE_DIRECTORIES_INTERFACE_NAME", "PULSE_DIRECTORIES_VERSION_1",
+                                      ["open", "refresh", "list", "open_entry", "watch", "unwatch", "close", "cancel"])
+    directories = header_interface("directories.h", "pulse.directories", "PulseDirectoriesV2",
+                                   "PULSE_DIRECTORIES_INTERFACE_NAME", "PULSE_DIRECTORIES_VERSION_2",
+                                   ["open", "refresh", "list", "open_entry", "watch", "unwatch", "close", "cancel",
+                                    "refresh_current"], version=2)
     directories.update({
         "thread": "All calls and callbacks run on owner UI thread; filesystem enumeration and watch I/O run on host workers",
         "resourceDeclarationPolicy": "Installation disclosure only; not a per-call permission gate",
-        "resourceDeclarations": {"open": ["files.readDirectory"], "refresh": ["files.readDirectory"], "list": ["files.readDirectory"], "open_entry": ["files.readDirectory", "files.open"], "watch": ["files.readDirectory", "files.watchDirectory"]},
-        "requestOperations": {name: int(value) for name, value in re.findall(r"(PULSE_DIRECTORY_(?:OPEN|REFRESH|LIST|OPEN_ENTRY))\s*=\s*(\d+)u?", directories["headerContract"]["text"])},
+        "resourceDeclarations": {"open": ["files.readDirectory"], "refresh": ["files.readDirectory"], "list": ["files.readDirectory"], "open_entry": ["files.readDirectory", "files.open"], "watch": ["files.readDirectory", "files.watchDirectory"], "refresh_current": ["files.readDirectory"]},
+        "requestOperations": {name: int(value) for name, value in re.findall(r"(PULSE_DIRECTORY_(?:OPEN|REFRESH|LIST|OPEN_ENTRY|REFRESH_CURRENT))\s*=\s*(\d+)u?", directories["headerContract"]["text"])},
         "changeKinds": {name: int(value) for name, value in re.findall(r"(PULSE_DIRECTORY_(?:WATCH_READY|INVALIDATED|WATCH_ERROR))\s*=\s*(\d+)u?", directories["headerContract"]["text"])},
         "entryFlags": {name: int(value) for name, value in re.findall(r"(PULSE_DIRECTORY_ENTRY_(?:FOLDER|REPARSE))\s*=\s*(\d+)u?", directories["headerContract"]["text"])},
+        "supportedVersions": [{"version": 1, "table": "PulseDirectoriesV1", "operations": directories_v1["operations"]},
+                              {"version": 2, "table": "PulseDirectoriesV2", "operations": directories["operations"]}],
         "paths": "Absolute drive/UNC paths only; device, virtual and relative paths are rejected",
         "limits": {"directoriesPerAttachment": 4, "pendingRequestsPerAttachment": 32, "watchesPerAttachment": 8, "snapshotRows": 65536, "snapshotNamesUtf8Bytes": 16 * 1024 * 1024, "pageLimitMin": 1, "pageLimitMax": 256},
         "snapshots": "Immutable, never silently truncated. Successful refresh replaces the snapshot; failure preserves it. Snapshot and entry IDs are owner/directory/snapshot bound, not persistent file IDs. list uses explicit offset against the requested snapshot; next_offset UINT32_MAX marks exhaustion.",
         "callbacks": "PULSE_OK accepts work; completion callbacks are deferred. Reply strings and row arrays are borrowed only through callback return; copy them before returning.",
-        "errors": "Check immediate PulseStatus and deferred reply.status/system_error/error. Accepted work is not completed enumeration; stale snapshot/entry identities are rejected.",
+        "errors": "Check immediate PulseStatus and deferred reply.status/system_error/error. Accepted work is not completed enumeration; stale snapshot/entry identities are rejected. refresh_current immediate OK accepts a fresh pass or joins a queued one; once enumeration started, a later request starts a fresh pass so an older listing cannot satisfy it. Its deferred reply reports applied (OK, total = rows), stale (STATE), or enumeration failure (LOAD, system_error). Plugin cancel suppresses that request's completion; extension stop suppresses all pending refresh completions.",
         "watch": "Coalesced invalidations, not an exact change journal. After WATCH_READY refresh once, then refresh on INVALIDATED or overflow to avoid an arm gap. Sequence is notification ordering, not a lossless filesystem journal.",
         "openEntry": "Resolves a current snapshot entry and dispatches Pulse normal navigation/open routing. Success is route acceptance, not external application launch or document execution completion.",
-        "cancellation": "close/cancel/unwatch immediately suppress future callbacks; an on-stack callback may finish. Stop does not wait for filesystem I/O on UI thread.",
+        "refreshCurrent": "V2 only. Re-enumerates the caller owner window's active folder; path and navigation_revision must match the pulse.context snapshot the caller observed, and the tab must have finished its first listing. No navigation, history, sort or view change; selection/scroll are preserved where possible. A queued pass may be joined; once enumeration has started, a later request starts a fresh pass and all pending callers complete on the latest applied listing. Immediate OK is acceptance, not completion. Plugin cancel suppresses its completion; a stale tab/path/revision completes with STATE; extension stop suppresses pending completions.",
+        "cancellation": "close/cancel/unwatch immediately suppress future callbacks; an on-stack callback may finish. refresh_current cancel suppresses only that request's completion; stop suppresses all pending refresh completions. Stop does not wait for filesystem I/O on UI thread.",
         "shutdown": "No exceptions cross ABI. Context remains valid through plugin destroy and expires afterwards.",
         "documentation": "sdk/native/README.md",
         "validationStatus": "Author contract only; functional/UI acceptance requires separate host evidence"

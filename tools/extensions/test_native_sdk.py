@@ -125,6 +125,9 @@ def validate(root):
     if not {"examples/native/directory-transfer/" + name for name in
             ("CMakeLists.txt", "plugin.cpp", "manifest.json", "README.md")}.issubset(manifest["files"]):
         raise ValueError("Missing native directory transfer authoring files")
+    if not {"examples/native/refresh-current/" + name for name in
+            ("CMakeLists.txt", "plugin.cpp", "manifest.json", "README.md")}.issubset(manifest["files"]):
+        raise ValueError("Missing native directory refresh authoring files")
     permissions = json.loads((root / "schemas/extensions/manifest.schema.json").read_text(encoding="utf-8"))["properties"]["resources"]
     if catalog["resourceDeclarations"] != permissions:
         raise ValueError("Native resource declarations/schema mismatch")
@@ -217,6 +220,9 @@ static_assert(offsetof(PulseStagingV1, choose_destination) == 56);
 static_assert(alignof(PulseUiModelV1) == 8);
 static_assert(alignof(PulseFilesV1) == 8);
 static_assert(alignof(PulseDirectoriesV1) == 8);
+static_assert(alignof(PulseDirectoriesV2) == 8);
+static_assert(offsetof(PulseDirectoriesV2, refresh_current) == sizeof(PulseDirectoriesV1));
+static_assert(sizeof(PulseDirectoriesV2) == sizeof(PulseDirectoriesV1) + sizeof(void*));
 static_assert(alignof(PulseDirectoryRow) == 8);
 static_assert(alignof(PulseDirectoryReply) == 8);
 static_assert(alignof(PulseDirectoryChange) == 8);
@@ -254,14 +260,14 @@ int main() { return 0; }
             (abi / "CMakeLists.txt").write_text('cmake_minimum_required(VERSION 3.25)\nproject(NativeAbiCheck LANGUAGES CXX)\nadd_executable(abi_check main.cpp)\ntarget_include_directories(abi_check PRIVATE "${PULSE_SDK_INCLUDE}")\n', encoding="utf-8")
             for command in (["cmake", "-S", str(abi.resolve()), "-B", str((abi / "build").resolve()), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DPULSE_SDK_INCLUDE=" + str(root / "sdk/native/include")], ["cmake", "--build", str((abi / "build").resolve())]):
                 subprocess.run(command, check=True, stdout=log, stderr=subprocess.STDOUT)
-            for example in ("basic", "archive-dialog", "rename-panel", "inspector", "reactive-panel", "live-data", "directory-browser", "file-operations", "directory-transfer", "directory-workbench"):
+            for example in ("basic", "archive-dialog", "rename-panel", "inspector", "reactive-panel", "live-data", "directory-browser", "file-operations", "directory-transfer", "directory-workbench", "refresh-current"):
                 build = (args.work / ("build-" + example)).resolve()
                 for command in (["cmake", "-S", str(root / "examples/native" / example), "-B", str(build), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DPULSE_SDK_INCLUDE=" + str(root / "sdk/native/include")], ["cmake", "--build", str(build)]):
                     subprocess.run(command, check=True, stdout=log, stderr=subprocess.STDOUT)
             for name in ("pulse_rename_lower.dll", "pulse_rename_upper.dll"):
                 if not (args.work / "build-rename-panel" / name).is_file():
                     raise ValueError("Missing author DLL " + name)
-            for directory, name in (("basic", "pulse_native_example.dll"), ("archive-dialog", "pulse_archive_dialog.dll"), ("inspector", "pulse_inspector.dll"), ("reactive-panel", "pulse_reactive.dll"), ("live-data", "pulse_live_data.dll"), ("directory-browser", "pulse_directory_browser.dll"), ("file-operations", "pulse_file_operations.dll"), ("directory-transfer", "pulse_directory_transfer.dll"), ("directory-workbench", "pulse_directory_workbench.dll")):
+            for directory, name in (("basic", "pulse_native_example.dll"), ("archive-dialog", "pulse_archive_dialog.dll"), ("inspector", "pulse_inspector.dll"), ("reactive-panel", "pulse_reactive.dll"), ("live-data", "pulse_live_data.dll"), ("directory-browser", "pulse_directory_browser.dll"), ("file-operations", "pulse_file_operations.dll"), ("directory-transfer", "pulse_directory_transfer.dll"), ("directory-workbench", "pulse_directory_workbench.dll"), ("refresh-current", "pulse_refresh_current.dll")):
                 if not (args.work / ("build-" + directory) / name).is_file():
                     raise ValueError("Missing author DLL " + name)
             # Reference samples under sdk/native/samples: the out-of-process worker always,
@@ -284,7 +290,7 @@ int main() { return 0; }
                 subprocess.run([str((args.work / "build-directory-browser/pulse_directory_browser_test.exe").resolve())], check=True, stdout=test_log, stderr=subprocess.STDOUT)
         report["dllsCompiled"] = True
         report["abiPackingCompiled"] = True
-        report["dllCount"] = 12 + (1 if args.sevenzip_dir else 0)
+        report["dllCount"] = 13 + (1 if args.sevenzip_dir else 0)
         report["samplesCompiled"] = ["sandboxed-worker"] + (["archive"] if args.sevenzip_dir else [])
         report["directoryProviderTestsPassed"] = True
         report["dataProviderTestsPassed"] = True

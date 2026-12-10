@@ -186,6 +186,9 @@ namespace pulse::app { bool RunMediaColumnResizeCapture(); }
 #include "selftest_1b2.h"
 #include "../bench/startup_rollback_test.h"
 #endif
+#ifdef PULSE_WITH_DIRECTORY_REFRESH_TEST
+#include "../bench/directory_refresh_live_test.h"
+#endif
 #include "resource.h"
 #include "../index/index_client.h"
 #include "../index/network_index.h"
@@ -5968,6 +5971,18 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
         OleUninitialize();
         return 2;
     }
+#ifdef PULSE_WITH_DIRECTORY_REFRESH_TEST
+    wchar_t refresh_live_test[8]{};
+    if (GetEnvironmentVariableW(L"PULSE_DIRECTORY_REFRESH_LIVE_TEST", refresh_live_test,
+                                ARRAYSIZE(refresh_live_test)) == 1 &&
+        refresh_live_test[0] == L'1') {
+        const int rc = app::RunDirectoryRefreshLiveTest(state, hwnd);
+        DestroyWindow(hwnd);
+        ReleaseWindowStatesAtExit();
+        OleUninitialize();
+        return rc;
+    }
+#endif
     desktop_takeover::RecoverOrphanedTakeover(
         extensions::native::BackgroundPackageEnabled(),
         desktop_takeover::kDefaultRecordKey,

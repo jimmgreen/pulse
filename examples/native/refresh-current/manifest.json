@@ -1,0 +1,9 @@
+{
+  "apiVersion": 1,
+  "id": "sample.native-refresh-current",
+  "name": "Refresh current folder example",
+  "resources": [
+    "context.read",
+    "files.readDirectory"
+  ]
+}

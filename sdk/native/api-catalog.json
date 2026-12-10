@@ -441,7 +441,7 @@
     },
     {
       "name": "pulse.directories",
-      "version": 1,
+      "version": 2,
       "header": "include/pulse/directories.h",
       "status": "developer-preview",
       "operations": [
@@ -452,11 +452,12 @@
         "watch",
         "unwatch",
         "close",
-        "cancel"
+        "cancel",
+        "refresh_current"
       ],
       "headerContract": {
-        "sha256": "4c231ddd6c2e24bf0c5ece6cba08de1ecd4ed600bb4d63d057a2fed4a1756995",
-        "text": "#ifndef PULSE_NATIVE_DIRECTORIES_H\n#define PULSE_NATIVE_DIRECTORIES_H\n#include \"abi.h\"\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n#define PULSE_DIRECTORIES_INTERFACE_NAME \"pulse.directories\"\n#define PULSE_DIRECTORIES_VERSION_1 1u\n/* Additive native directory service. All calls and callbacks use the owner UI\n   thread. Filesystem enumeration and watch I/O run on host workers. PULSE_OK\n   accepts work; callbacks are deferred, and borrowed fields expire on return.\n   Requires files.readDirectory; watch also requires files.watchDirectory;\n   open_entry additionally requires files.open. A trusted DLL is not a sandbox.\n   open accepts absolute drive/UNC paths, not device/virtual/relative paths.\n   At most 4 directories, 32 pending requests and 8 watches per attachment.\n   Snapshots contain at most 65536 rows / 16 MiB UTF-8 names, never truncated.\n   Snapshot IDs and entry IDs are owner/directory/snapshot bound, not file IDs.\n   Successful refresh replaces the snapshot; failed refresh preserves it.\n   list pages use explicit offset (limit 1..256) against an immutable snapshot.\n   Watch notifications are coalesced invalidations, not an exact change journal.\n   After READY, refresh and repeat on INVALIDATED/overflow to avoid an arm gap.\n   close/cancel/unwatch suppress future callbacks immediately; an on-stack\n   callback may finish. Stop never waits for filesystem I/O on the UI thread.\n   No exception may cross this ABI. Context expires after plugin destroy. */\n#pragma pack(push, 8)\ntypedef uint64_t PulseDirectoryId;\ntypedef uint64_t PulseDirectoryRequestId;\ntypedef uint64_t PulseDirectoryWatchId;\nenum { PULSE_DIRECTORY_OPEN = 1u, PULSE_DIRECTORY_REFRESH = 2u,\n       PULSE_DIRECTORY_LIST = 3u, PULSE_DIRECTORY_OPEN_ENTRY = 4u };\nenum { PULSE_DIRECTORY_WATCH_READY = 1u, PULSE_DIRECTORY_INVALIDATED = 2u,\n       PULSE_DIRECTORY_WATCH_ERROR = 3u };\nenum { PULSE_DIRECTORY_ENTRY_FOLDER = 1u, PULSE_DIRECTORY_ENTRY_REPARSE = 2u };\ntypedef struct PulseDirectoryRow {\n    uint64_t entry_id;\n    PulseStringView name;\n    uint64_t size_bytes;\n    uint64_t modified_filetime;\n    uint32_t attributes;\n    uint32_t flags;\n} PulseDirectoryRow;\ntypedef struct PulseDirectoryReply {\n    uint32_t size;\n    uint32_t operation;\n    PulseDirectoryRequestId request_id;\n    PulseStatus status;\n    uint32_t system_error;\n    PulseStringView error;\n    PulseDirectoryId directory_id;\n    uint64_t snapshot_id;\n    PulseStringView path;\n    uint64_t total;\n    const PulseDirectoryRow *rows;\n    uint32_t count;\n    uint32_t next_offset; /* UINT32_MAX when the immutable snapshot is exhausted. */\n} PulseDirectoryReply;\ntypedef struct PulseDirectoryChange {\n    uint32_t size;\n    uint32_t kind;\n    PulseDirectoryWatchId watch_id;\n    PulseDirectoryId directory_id;\n    uint64_t sequence;\n    PulseStatus status;\n    uint32_t overflow;\n    PulseStringView error;\n} PulseDirectoryChange;\ntypedef void(PULSE_CALL *PulseDirectoryCompletionFn)(void *, const PulseDirectoryReply *);\ntypedef void(PULSE_CALL *PulseDirectoryChangeFn)(void *, const PulseDirectoryChange *);\ntypedef struct PulseDirectoriesV1 {\n    uint32_t size;\n    uint32_t version;\n    void *context;\n    PulseStatus(PULSE_CALL *open)(void *, PulseStringView path, PulseDirectoryCompletionFn, void *, PulseDirectoryRequestId *);\n    PulseStatus(PULSE_CALL *refresh)(void *, PulseDirectoryId, PulseDirectoryCompletionFn, void *, PulseDirectoryRequestId *);\n    PulseStatus(PULSE_CALL *list)(void *, PulseDirectoryId, uint64_t snapshot_id, uint32_t offset, uint32_t limit,\n        PulseDirectoryCompletionFn, void *, PulseDirectoryRequestId *);\n    /* Resolves an existing snapshot entry, then delegates to Pulse's normal\n       navigation/open routing. Success means dispatch accepted, not app launch\n       or document execution completed. Stale snapshot/entry is rejected. */\n    PulseStatus(PULSE_CALL *open_entry)(void *, PulseDirectoryId, uint64_t snapshot_id, uint64_t entry_id,\n        PulseDirectoryCompletionFn, void *, PulseDirectoryRequestId *);\n    PulseStatus(PULSE_CALL *watch)(void *, PulseDirectoryId, PulseDirectoryChangeFn, void *, PulseDirectoryWatchId *);\n    PulseStatus(PULSE_CALL *unwatch)(void *, PulseDirectoryWatchId);\n    PulseStatus(PULSE_CALL *close)(void *, PulseDirectoryId);\n    PulseStatus(PULSE_CALL *cancel)(void *, PulseDirectoryRequestId);\n} PulseDirectoriesV1;\n#pragma pack(pop)\n#ifdef __cplusplus\n}\n#endif\n#endif\n"
+        "sha256": "f91ef62b3cc37ba81a846446e011744629d4d8d3b8e418b100d61cb5959a46b4",
+        "text": "#ifndef PULSE_NATIVE_DIRECTORIES_H\n#define PULSE_NATIVE_DIRECTORIES_H\n#include \"abi.h\"\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n#define PULSE_DIRECTORIES_INTERFACE_NAME \"pulse.directories\"\n#define PULSE_DIRECTORIES_VERSION_1 1u\n#define PULSE_DIRECTORIES_VERSION_2 2u\n/* Additive native directory service. All calls and callbacks use the owner UI\n   thread. Filesystem enumeration and watch I/O run on host workers. PULSE_OK\n   accepts work; callbacks are deferred, and borrowed fields expire on return.\n   Requires files.readDirectory; watch also requires files.watchDirectory;\n   open_entry additionally requires files.open. A trusted DLL is not a sandbox.\n   open accepts absolute drive/UNC paths, not device/virtual/relative paths.\n   At most 4 directories, 32 pending requests and 8 watches per attachment.\n   Snapshots contain at most 65536 rows / 16 MiB UTF-8 names, never truncated.\n   Snapshot IDs and entry IDs are owner/directory/snapshot bound, not file IDs.\n   Successful refresh replaces the snapshot; failed refresh preserves it.\n   list pages use explicit offset (limit 1..256) against an immutable snapshot.\n   Watch notifications are coalesced invalidations, not an exact change journal.\n   After READY, refresh and repeat on INVALIDATED/overflow to avoid an arm gap.\n   close/cancel/unwatch suppress future callbacks immediately; an on-stack\n   callback may finish. Stop never waits for filesystem I/O on the UI thread.\n   No exception may cross this ABI. Context expires after plugin destroy. */\n#pragma pack(push, 8)\ntypedef uint64_t PulseDirectoryId;\ntypedef uint64_t PulseDirectoryRequestId;\ntypedef uint64_t PulseDirectoryWatchId;\nenum { PULSE_DIRECTORY_OPEN = 1u, PULSE_DIRECTORY_REFRESH = 2u,\n       PULSE_DIRECTORY_LIST = 3u, PULSE_DIRECTORY_OPEN_ENTRY = 4u,\n       PULSE_DIRECTORY_REFRESH_CURRENT = 5u };\nenum { PULSE_DIRECTORY_WATCH_READY = 1u, PULSE_DIRECTORY_INVALIDATED = 2u,\n       PULSE_DIRECTORY_WATCH_ERROR = 3u };\nenum { PULSE_DIRECTORY_ENTRY_FOLDER = 1u, PULSE_DIRECTORY_ENTRY_REPARSE = 2u };\ntypedef struct PulseDirectoryRow {\n    uint64_t entry_id;\n    PulseStringView name;\n    uint64_t size_bytes;\n    uint64_t modified_filetime;\n    uint32_t attributes;\n    uint32_t flags;\n} PulseDirectoryRow;\ntypedef struct PulseDirectoryReply {\n    uint32_t size;\n    uint32_t operation;\n    PulseDirectoryRequestId request_id;\n    PulseStatus status;\n    uint32_t system_error;\n    PulseStringView error;\n    PulseDirectoryId directory_id;\n    uint64_t snapshot_id;\n    PulseStringView path;\n    uint64_t total;\n    const PulseDirectoryRow *rows;\n    uint32_t count;\n    uint32_t next_offset; /* UINT32_MAX when the immutable snapshot is exhausted. */\n} PulseDirectoryReply;\ntypedef struct PulseDirectoryChange {\n    uint32_t size;\n    uint32_t kind;\n    PulseDirectoryWatchId watch_id;\n    PulseDirectoryId directory_id;\n    uint64_t sequence;\n    PulseStatus status;\n    uint32_t overflow;\n    PulseStringView error;\n} PulseDirectoryChange;\ntypedef void(PULSE_CALL *PulseDirectoryCompletionFn)(void *, const PulseDirectoryReply *);\ntypedef void(PULSE_CALL *PulseDirectoryChangeFn)(void *, const PulseDirectoryChange *);\ntypedef struct PulseDirectoriesV1 {\n    uint32_t size;\n    uint32_t version;\n    void *context;\n    PulseStatus(PULSE_CALL *open)(void *, PulseStringView path, PulseDirectoryCompletionFn, void *, PulseDirectoryRequestId *);\n    PulseStatus(PULSE_CALL *refresh)(void *, PulseDirectoryId, PulseDirectoryCompletionFn, void *, PulseDirectoryRequestId *);\n    PulseStatus(PULSE_CALL *list)(void *, PulseDirectoryId, uint64_t snapshot_id, uint32_t offset, uint32_t limit,\n        PulseDirectoryCompletionFn, void *, PulseDirectoryRequestId *);\n    /* Resolves an existing snapshot entry, then delegates to Pulse's normal\n       navigation/open routing. Success means dispatch accepted, not app launch\n       or document execution completed. Stale snapshot/entry is rejected. */\n    PulseStatus(PULSE_CALL *open_entry)(void *, PulseDirectoryId, uint64_t snapshot_id, uint64_t entry_id,\n        PulseDirectoryCompletionFn, void *, PulseDirectoryRequestId *);\n    PulseStatus(PULSE_CALL *watch)(void *, PulseDirectoryId, PulseDirectoryChangeFn, void *, PulseDirectoryWatchId *);\n    PulseStatus(PULSE_CALL *unwatch)(void *, PulseDirectoryWatchId);\n    PulseStatus(PULSE_CALL *close)(void *, PulseDirectoryId);\n    PulseStatus(PULSE_CALL *cancel)(void *, PulseDirectoryRequestId);\n} PulseDirectoriesV1;\n/* V2 preserves V1 unchanged and appends refresh_current. It asks the host to\n   re-enumerate the folder the caller's owner window shows now, without\n   navigating. path and navigation_revision bind the request to the\n   pulse.context snapshot the caller observed: a different path, tab, owner,\n   thread or revision is rejected with STATE and starts no work. A tab that is\n   still loading or has no applied listing is rejected with STATE as well.\n   flags is reserved (0). PULSE_OK means accepted (possibly joined to a pass\n   that has not begun enumerating), never that enumeration finished. If a pass\n   already began, the host starts a fresh pass so a later request cannot be\n   satisfied by a listing older than the request; all pending callers for the\n   tab complete on the latest applied pass. The deferred reply carries operation\n   PULSE_DIRECTORY_REFRESH_CURRENT: PULSE_OK after the new listing is\n   applied and total is its row count; PULSE_ERROR_STATE when the tab, path or\n   request became stale or the pass was cancelled; PULSE_ERROR_LOAD when\n   enumeration failed, with system_error. directory_id/snapshot_id/rows are 0\n   and the reply path echoes the request. Navigation history, sort, view mode\n   and the active tab do not change; selection is restored by name where the\n   item still exists and the scroll position is kept where the old order\n   survives. Work runs off the UI thread, concurrent requests for one tab are\n   coalesced while the pass is still queued, and a refresh started from a\n   completion callback is delivered by a later poll rather than reentrantly.\n   Plugin cancel suppresses the completion; a request that becomes stale\n   because the tab, path or navigation revision changed completes with STATE;\n   extension stop/close suppresses pending completions.\n   Requires files.readDirectory. */\ntypedef struct PulseDirectoriesV2 {\n    uint32_t size;\n    uint32_t version;\n    void *context;\n    PulseStatus(PULSE_CALL *open)(void *, PulseStringView path, PulseDirectoryCompletionFn, void *, PulseDirectoryRequestId *);\n    PulseStatus(PULSE_CALL *refresh)(void *, PulseDirectoryId, PulseDirectoryCompletionFn, void *, PulseDirectoryRequestId *);\n    PulseStatus(PULSE_CALL *list)(void *, PulseDirectoryId, uint64_t snapshot_id, uint32_t offset, uint32_t limit,\n        PulseDirectoryCompletionFn, void *, PulseDirectoryRequestId *);\n    PulseStatus(PULSE_CALL *open_entry)(void *, PulseDirectoryId, uint64_t snapshot_id, uint64_t entry_id,\n        PulseDirectoryCompletionFn, void *, PulseDirectoryRequestId *);\n    PulseStatus(PULSE_CALL *watch)(void *, PulseDirectoryId, PulseDirectoryChangeFn, void *, PulseDirectoryWatchId *);\n    PulseStatus(PULSE_CALL *unwatch)(void *, PulseDirectoryWatchId);\n    PulseStatus(PULSE_CALL *close)(void *, PulseDirectoryId);\n    PulseStatus(PULSE_CALL *cancel)(void *, PulseDirectoryRequestId);\n    PulseStatus(PULSE_CALL *refresh_current)(void *, PulseStringView path, uint64_t navigation_revision,\n        uint32_t flags, PulseDirectoryCompletionFn, void *, PulseDirectoryRequestId *);\n} PulseDirectoriesV2;\n#pragma pack(pop)\n#ifdef __cplusplus\n}\n#endif\n#endif\n"
       },
       "thread": "All calls and callbacks run on owner UI thread; filesystem enumeration and watch I/O run on host workers",
       "resourceDeclarationPolicy": "Installation disclosure only; not a per-call permission gate",
@@ -477,13 +478,17 @@
         "watch": [
           "files.readDirectory",
           "files.watchDirectory"
+        ],
+        "refresh_current": [
+          "files.readDirectory"
         ]
       },
       "requestOperations": {
         "PULSE_DIRECTORY_OPEN": 1,
         "PULSE_DIRECTORY_REFRESH": 2,
         "PULSE_DIRECTORY_LIST": 3,
-        "PULSE_DIRECTORY_OPEN_ENTRY": 4
+        "PULSE_DIRECTORY_OPEN_ENTRY": 4,
+        "PULSE_DIRECTORY_REFRESH_CURRENT": 5
       },
       "changeKinds": {
         "PULSE_DIRECTORY_WATCH_READY": 1,
@@ -494,6 +499,37 @@
         "PULSE_DIRECTORY_ENTRY_FOLDER": 1,
         "PULSE_DIRECTORY_ENTRY_REPARSE": 2
       },
+      "supportedVersions": [
+        {
+          "version": 1,
+          "table": "PulseDirectoriesV1",
+          "operations": [
+            "open",
+            "refresh",
+            "list",
+            "open_entry",
+            "watch",
+            "unwatch",
+            "close",
+            "cancel"
+          ]
+        },
+        {
+          "version": 2,
+          "table": "PulseDirectoriesV2",
+          "operations": [
+            "open",
+            "refresh",
+            "list",
+            "open_entry",
+            "watch",
+            "unwatch",
+            "close",
+            "cancel",
+            "refresh_current"
+          ]
+        }
+      ],
       "paths": "Absolute drive/UNC paths only; device, virtual and relative paths are rejected",
       "limits": {
         "directoriesPerAttachment": 4,
@@ -506,10 +542,11 @@
       },
       "snapshots": "Immutable, never silently truncated. Successful refresh replaces the snapshot; failure preserves it. Snapshot and entry IDs are owner/directory/snapshot bound, not persistent file IDs. list uses explicit offset against the requested snapshot; next_offset UINT32_MAX marks exhaustion.",
       "callbacks": "PULSE_OK accepts work; completion callbacks are deferred. Reply strings and row arrays are borrowed only through callback return; copy them before returning.",
-      "errors": "Check immediate PulseStatus and deferred reply.status/system_error/error. Accepted work is not completed enumeration; stale snapshot/entry identities are rejected.",
+      "errors": "Check immediate PulseStatus and deferred reply.status/system_error/error. Accepted work is not completed enumeration; stale snapshot/entry identities are rejected. refresh_current immediate OK accepts a fresh pass or joins a queued one; once enumeration started, a later request starts a fresh pass so an older listing cannot satisfy it. Its deferred reply reports applied (OK, total = rows), stale (STATE), or enumeration failure (LOAD, system_error). Plugin cancel suppresses that request's completion; extension stop suppresses all pending refresh completions.",
       "watch": "Coalesced invalidations, not an exact change journal. After WATCH_READY refresh once, then refresh on INVALIDATED or overflow to avoid an arm gap. Sequence is notification ordering, not a lossless filesystem journal.",
       "openEntry": "Resolves a current snapshot entry and dispatches Pulse normal navigation/open routing. Success is route acceptance, not external application launch or document execution completion.",
-      "cancellation": "close/cancel/unwatch immediately suppress future callbacks; an on-stack callback may finish. Stop does not wait for filesystem I/O on UI thread.",
+      "refreshCurrent": "V2 only. Re-enumerates the caller owner window's active folder; path and navigation_revision must match the pulse.context snapshot the caller observed, and the tab must have finished its first listing. No navigation, history, sort or view change; selection/scroll are preserved where possible. A queued pass may be joined; once enumeration has started, a later request starts a fresh pass and all pending callers complete on the latest applied listing. Immediate OK is acceptance, not completion. Plugin cancel suppresses its completion; a stale tab/path/revision completes with STATE; extension stop suppresses pending completions.",
+      "cancellation": "close/cancel/unwatch immediately suppress future callbacks; an on-stack callback may finish. refresh_current cancel suppresses only that request's completion; stop suppresses all pending refresh completions. Stop does not wait for filesystem I/O on UI thread.",
       "shutdown": "No exceptions cross ABI. Context remains valid through plugin destroy and expires afterwards.",
       "documentation": "sdk/native/README.md",
       "validationStatus": "Author contract only; functional/UI acceptance requires separate host evidence",

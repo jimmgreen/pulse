@@ -141,6 +141,8 @@ def main():
         described = client.tool('native_sdk_describe', {})
         assert any(item['name'] == 'pulse.ui.mount' for item in described['result']['interfaces'])
         assert 'basic' not in described['result']['templates'] and 'basic' in described['result']['abiSamples']
+        assert ('refresh-current' not in described['result']['templates'] and
+                'refresh-current' in described['result']['abiSamples'])
         project_result = client.tool('native_project_create', {'name': 'directory-workbench', 'template': 'directory-workbench'})
         assert project_result['ok'], project_result
         report['steps'].append(dict(name='describe-and-create', ok=True, packageId=project_result['result']['packageId']))

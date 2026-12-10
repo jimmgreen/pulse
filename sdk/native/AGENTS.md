@@ -84,6 +84,7 @@ Put user-visible text in `<project>/strings.tsv` (UTF-8, tab-separated, header `
 | `pulse.files` (`prepare_rename`, `commit_rename`) | `files.readCurrentDirectory`, `files.renameCurrentDirectory`, `operations.own` | `frozen` |
 | `pulse.files` (`task_get`, `task_cancel`) / `pulse.tasks` / `pulse.staging` | `operations.own` | `frozen` |
 | `pulse.directories` (`open`, `refresh`, `list`) | `files.readDirectory` | `frozen` |
+| `pulse.directories` V2 (`refresh_current`) | `files.readDirectory` (+ `context.read` for the context snapshot) | `frozen` |
 | `pulse.directories` (`watch`, `unwatch`) | `files.readDirectory`, `files.watchDirectory` | `frozen` |
 | `pulse.directories` (`open_entry`) | `files.readDirectory`, `files.open` | `frozen` |
 | `pulse.fileops` (`submit` copy/move) | `files.transferCurrentSelection`, `operations.own` | `frozen` |

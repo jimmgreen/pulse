@@ -83,6 +83,10 @@ void WorkerPool::Stop() {
     cv_.notify_all();
     for (auto& thread : threads_) if (thread.joinable()) thread.join();
     threads_.clear();
+    {
+        std::lock_guard<std::mutex> lock(started_mutex_);
+        started_.clear();
+    }
 }
 
 void WorkerPool::CancelGeneration(uint64_t generation) {
@@ -94,6 +98,16 @@ void WorkerPool::CancelGeneration(uint64_t generation) {
         queue_.pop_front();
     }
     queue_ = std::move(remaining);
+}
+
+bool WorkerPool::HasStarted(uint64_t generation) const {
+    std::lock_guard<std::mutex> lock(started_mutex_);
+    return started_.contains(generation);
+}
+
+void WorkerPool::MarkSettled(uint64_t generation) {
+    std::lock_guard<std::mutex> lock(started_mutex_);
+    started_.erase(generation);
 }
 
 uint64_t WorkerPool::Refresh(const std::wstring& path, ui::SortColumn col,
@@ -544,6 +558,10 @@ void WorkerPool::WorkerThread() {
         }
         const auto started = GetTickCount64();
         diagnostics::runtime::Event("navigation_start", {{"generation", item.generation}, {"load_paths", item.load_paths}});
+        {
+            std::lock_guard lock(started_mutex_);
+            started_.insert(item.generation);
+        }
         WorkResult res = Process(item);
         {
             std::lock_guard lock(mutex_);
@@ -565,9 +583,9 @@ void WorkerPool::WorkerThread() {
             if (cache_snapshot)
                 fs::SaveNetSnapshot(item.cache_write, cache_snapshot);
         }
-        // Completed generations no longer participate in cancellation checks.
-        // Remove only when no newer request replaced this key while we were
-        // processing, so a concurrent refresh remains authoritative.
+        // Completed generations remain marked until the UI consumes the result;
+        // a request arriving in that window must not join a listing that may
+        // already predate it. Stop clears the set after joining.
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (network_job) --active_network_jobs_;
