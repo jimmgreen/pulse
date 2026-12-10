@@ -88,7 +88,8 @@ struct DupScan {
 void FindDuplicates(DupScan& scan, uint64_t min_bytes, DupProgress& progress,
                     const std::atomic<bool>& cancel);
 
-// The file still has this size and time, and the same bytes as `keeper`.
+// The file still has this size and time, is distinct from `keeper`, and matches
+// sampled head/middle/tail content windows without re-reading the entire file.
 bool DupStillSame(const DupFile& keeper, const DupFile& extra, const std::atomic<bool>& cancel);
 
 // "图片 › 2026 杭州 › " for a file under root `r` (label = the root's name).

@@ -613,16 +613,85 @@ void FindDuplicates(DupScan& scan, uint64_t min_bytes, DupProgress& progress, co
 }
 
 bool DupStillSame(const DupFile& keeper, const DupFile& extra, const std::atomic<bool>& cancel) {
-    const auto unchanged = [](const DupFile& f) {
-        WIN32_FILE_ATTRIBUTE_DATA d{};
-        const std::wstring p = f.path.size() >= 3 && f.path[1] == L':' ? L"\\\\?\\" + f.path : f.path;
-        if (!GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &d)) return false;
-        const uint64_t bytes = (static_cast<uint64_t>(d.nFileSizeHigh) << 32) | d.nFileSizeLow;
-        return !(d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && bytes == f.bytes && Ticks(d.ftLastWriteTime) == f.mtime;
+    if (keeper.bytes != extra.bytes || cancel.load()) return false;
+    HANDLE hk = OpenRead(keeper.path);
+    if (hk == INVALID_HANDLE_VALUE) return false;
+    HANDLE he = OpenRead(extra.path);
+    if (he == INVALID_HANDLE_VALUE) {
+        CloseHandle(hk);
+        return false;
+    }
+    const auto close_both = [&]() {
+        CloseHandle(he);
+        CloseHandle(hk);
     };
-    if (!unchanged(keeper) || !unchanged(extra)) return false;
-    uint64_t read = 0;
-    return SameBytes(keeper.path, extra.path, cancel, read);
+
+    BY_HANDLE_FILE_INFORMATION ik{}, ie{};
+    const auto meta_ok = [](HANDLE h, const DupFile& f, BY_HANDLE_FILE_INFORMATION& info) {
+        if (!GetFileInformationByHandle(h, &info)) return false;
+        if (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+        const uint64_t bytes = (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+        return bytes == f.bytes && Ticks(info.ftLastWriteTime) == f.mtime;
+    };
+    if (!meta_ok(hk, keeper, ik) || !meta_ok(he, extra, ie)) {
+        close_both();
+        return false;
+    }
+    if (ik.dwVolumeSerialNumber == ie.dwVolumeSerialNumber &&
+        ik.nFileIndexHigh == ie.nFileIndexHigh &&
+        ik.nFileIndexLow == ie.nFileIndexLow) {
+        close_both();
+        return false;
+    }
+
+    constexpr size_t kMaxSamples = 3;
+    struct SampleWindow {
+        uint64_t offset = 0;
+        DWORD length = 0;
+    };
+    std::array<SampleWindow, kMaxSamples> windows{};
+    size_t sample_count = 0;
+    if (keeper.bytes > 0) {
+        if (keeper.bytes <= kHead * kMaxSamples) {
+            for (uint64_t off = 0; off < keeper.bytes && sample_count < kMaxSamples; off += kHead) {
+                const uint64_t rem = keeper.bytes - off;
+                windows[sample_count++] = {off, static_cast<DWORD>((std::min)(rem, kHead))};
+            }
+        } else {
+            windows[0] = {0, static_cast<DWORD>(kHead)};
+            windows[1] = {(keeper.bytes / 2) - (kHead / 2), static_cast<DWORD>(kHead)};
+            windows[2] = {keeper.bytes - kHead, static_cast<DWORD>(kHead)};
+            sample_count = 3;
+        }
+    }
+
+    const auto read_exact = [](HANDLE h, uint64_t offset, unsigned char* dst, DWORD len) {
+        LARGE_INTEGER pos{};
+        pos.QuadPart = static_cast<LONGLONG>(offset);
+        if (!SetFilePointerEx(h, pos, nullptr, FILE_BEGIN)) return false;
+        DWORD total = 0;
+        while (total < len) {
+            DWORD got = 0;
+            if (!ReadFile(h, dst + total, len - total, &got, nullptr) || got == 0) return false;
+            total += got;
+        }
+        return true;
+    };
+
+    std::vector<unsigned char> bk(static_cast<size_t>(kHead));
+    std::vector<unsigned char> be(static_cast<size_t>(kHead));
+    bool same = true;
+    for (size_t i = 0; i < sample_count; ++i) {
+        if (cancel.load() ||
+            !read_exact(hk, windows[i].offset, bk.data(), windows[i].length) ||
+            !read_exact(he, windows[i].offset, be.data(), windows[i].length) ||
+            memcmp(bk.data(), be.data(), windows[i].length) != 0) {
+            same = false;
+            break;
+        }
+    }
+    close_both();
+    return same;
 }
 
 std::wstring DupDirLabel(const DupScan& scan, const DupFile& f, const std::wstring& root_label) {
