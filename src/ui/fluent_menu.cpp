@@ -244,6 +244,15 @@ SwatchGeometry LayoutSwatches(const FluentMenuItem& item, float width, float ins
     return {inset + (width - step * (count - 1.0f)) * 0.5f, step, radius};
 }
 
+// When any row keeps a trailing button (pin, gear) at the card edge, every
+// submenu row puts its chevron in the column just left of it, so the arrows
+// line up whether or not their own row has a pin (root menu: 泛泰快传 / 更多).
+bool HasEdgeButtonColumn(const std::vector<FluentMenuItem>& items) {
+    for (const auto& item : items)
+        if (item.trailing_command && !item.trailing_on_hover) return true;
+    return false;
+}
+
 int TrailingCommandAt(const FluentMenuItem* item, float x, float right, float scale) {
     if (!item || !item->enabled || !item->trailing_command) return 0;
     const float edge = fluent::MenuTrailingActionRight(right, scale, !item->children.empty());
@@ -451,6 +460,7 @@ void FluentMenuModel::Layout(IDWriteFactory2* dwrite, float scale, float min_wid
     std::vector<float> row_w;
     row_w.reserve(items_.size());
     float content_w = 160.0f * scale_;
+    const bool edge_column = HasEdgeButtonColumn(items_);
     for (const auto& it : items_) {
         const float radio_col = it.radio_group ? 12.0f * scale_ : 0.0f;
         const float text_w = std::ceil(measurements.Width(it.text) + 2.0f * scale_);
@@ -468,6 +478,7 @@ void FluentMenuModel::Layout(IDWriteFactory2* dwrite, float scale, float min_wid
         if (it.trailing_command && !(it.trailing_on_hover && !it.shortcut.empty())) w += 32.0f * scale_;
         if (it.toggle) w += 52.0f * scale_;
         if (!it.children.empty()) w += (fluent::kMenuChevronWidthDip + fluent::kMenuChevronGapDip) * scale_; // 22px chevron column + 4px gap
+        if (!it.children.empty() && !it.trailing_command && edge_column) w += fluent::kMenuPinnedChevronInsetDip * scale_;
         if (it.children.empty() && !it.badge_text.empty()) {
             w += shortcut_gap + measurements.Width(it.badge_text, true) + 14.0f * scale_;
         } else if (!it.shortcut.empty()) {
@@ -1813,6 +1824,9 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                 // The 📌 owns the right edge on every row. A submenu row's
                 // chevron sits just left of it, so the pin column never jogs.
                 spec.bounds.right -= (spec.has_submenu ? fluent::kMenuPinnedChevronInsetDip : 32.0f) * scale_;
+            } else if (spec.has_submenu && HasEdgeButtonColumn(model.Items())) {
+                // No pin of its own, but the menu has a pin column: same arrow column.
+                spec.bounds.right -= fluent::kMenuPinnedChevronInsetDip * scale_;
             }
             float bump = 1.0f;
             if (reflowing && i == reflow_.bump_row && BumpMs() < 420.0f) {

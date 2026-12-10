@@ -48,9 +48,11 @@ struct FluentMenuTestPeer {
                 }
             return count ? float(sum_x) / count : -1.0f;
         };
-        const float open_with = measure(0, pinned_center), more = measure(1, edge_center);
+        // More has no pin of its own but shares the menu's arrow column.
+        const float open_with = measure(0, pinned_center), more = measure(1, pinned_center);
+        (void)edge_center;
         return open_with >= 0.f && more >= 0.f &&
-            std::abs((open_with - pinned_center) - (more - edge_center)) < 0.75f &&
+            std::abs(open_with - more) < 0.75f &&
             pinned_center + radius < fluent::MenuTrailingActionRight(static_cast<float>(right), scale, true) - 26.f * scale &&
             fluent::MenuTrailingActionRight(static_cast<float>(right), scale, true) ==
                 fluent::MenuTrailingActionRight(static_cast<float>(right), scale, false);
@@ -644,7 +646,7 @@ void GuiChecks(bool nested_only = false, float scale = 1.0f, bool dark = false, 
         SetTimer(g_owner, kWatchdog, 1500, nullptr);
         menu.TrackPopup(at, {open_with, more_row});
         KillTimer(g_owner, kWatchdog);
-        Check(g_arrow_ok, "pins share one edge column; a pinned submenu row's arrow sits left of its pin");
+        Check(g_arrow_ok, "pins share one edge column; every submenu arrow (pinned or not) sits in the column left of it");
         {
             auto send = Row(0, L"Send to a fairly long destination");
             send.children = {Row(421, L"Desktop (create shortcut)"), Row(422, L"Compressed (zipped) folder"),
