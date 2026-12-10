@@ -10,7 +10,7 @@ void SetIntegrationWriteHookForTesting(IntegrationWriteHook hook);
 #endif
 
 
-enum class ShellIntegrationKind { Folders, WinE, ThisPc, Directory, Drive, RecycleBin };
+enum class ShellIntegrationKind { Folders, WinE, ThisPc, Directory, Drive, RecycleBin, DirectoryExplore };
 
 // Uses HKCU (redirectable with RegOverridePredefKey in isolated tests).
 // A false restore result can mean that legacy registrations had no exact
@@ -27,6 +27,9 @@ bool HasShellIntegrationOwnership(ShellIntegrationKind kind, const std::wstring&
 // repair. Ordinary enable/disable must not infer ownership of arbitrary values.
 bool HasLegacyShellIntegrationResidue();
 bool RepairLegacyShellIntegrationResidue();
+// Best-effort once-per-profile upgrade for an already-enabled folder takeover.
+// No automatic retries or reassignment of an existing/changed Explore verb.
+bool ReconcileFolderExploreOnce(const std::wstring& exe);
 bool PrepareShellIntegrationUpgrade(ShellIntegrationKind kind, const std::wstring& exe);
 // Installer only: the selected group was owned immediately before the old
 // uninstaller ran. Missing values may have been removed by that old uninstaller.

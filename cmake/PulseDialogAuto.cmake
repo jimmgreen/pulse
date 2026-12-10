@@ -38,7 +38,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8 OR CMAKE_SIZEOF_VOID_P EQUAL 4)
         src/app/open_request_pipe.cpp ${_auto_def})
     set_target_properties(pulse_dialog_auto PROPERTIES OUTPUT_NAME ${_auto_name})
     target_link_libraries(pulse_dialog_auto PRIVATE pulse_detours pulse_dialog_sink_hooks pulse_dialog_bridge_state pulse_dialog_auto_registration pulse_runtime_log pulse_dialog_admin_trust pulse_dialog_bundle
-        shell32 ole32 uuid advapi32 bcrypt user32 propsys comctl32)
+        shell32 ole32 uuid advapi32 bcrypt user32 propsys)
 
     # Phase 1: Fixed-path thin Stub DLL (zero UI/shell32/user32 imports) + versioned Core DLL.
     if(CMAKE_SIZEOF_VOID_P EQUAL 8)
@@ -62,13 +62,13 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8 OR CMAKE_SIZEOF_VOID_P EQUAL 4)
         src/app/open_request_pipe.cpp ${_core_def})
     set_target_properties(pulse_dialog_core PROPERTIES OUTPUT_NAME ${_core_name})
     target_link_libraries(pulse_dialog_core PRIVATE pulse_detours pulse_dialog_sink_hooks pulse_dialog_bridge_state pulse_dialog_auto_registration pulse_runtime_log pulse_dialog_admin_trust pulse_dialog_bundle
-        shell32 ole32 uuid advapi32 bcrypt user32 propsys comctl32)
+        shell32 ole32 uuid advapi32 bcrypt user32 propsys)
 
     add_executable(pulse_file_dialog_auto_server_test EXCLUDE_FROM_ALL
         src/bench/file_dialog_auto_server_test.cpp src/shell_bridge/direct_reveal_hook.cpp
         src/app/open_request_pipe.cpp ${_auto_sources})
     target_link_libraries(pulse_file_dialog_auto_server_test PRIVATE pulse_detours pulse_dialog_sink_hooks pulse_dialog_bridge_state pulse_runtime_log pulse_dialog_admin_trust pulse_dialog_bundle
-        shell32 ole32 uuid advapi32 bcrypt user32 propsys comctl32)
+        shell32 ole32 uuid advapi32 bcrypt user32 propsys)
     add_executable(pulse_file_dialog_diagnostic_test EXCLUDE_FROM_ALL src/bench/file_dialog_diagnostic_test.cpp)
     add_executable(pulse_file_dialog_generation_test EXCLUDE_FROM_ALL src/bench/file_dialog_generation_test.cpp)
     target_link_libraries(pulse_file_dialog_generation_test PRIVATE pulse_dialog_bundle ole32)

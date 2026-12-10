@@ -101,7 +101,172 @@ void SetLegacyOrphans() {
 }
 }
 
-int wmain() {
+namespace {
+int TestPrivateDirectoryExplore(const wchar_t* user_file, const wchar_t* machine_file) {
+    using namespace pulse::app;
+    struct PrivateRoots {
+        HKEY user = nullptr, machine = nullptr;
+        bool user_override = false, machine_override = false;
+        ~PrivateRoots() {
+            if (machine_override) RegOverridePredefKey(HKEY_LOCAL_MACHINE, nullptr);
+            if (user_override) RegOverridePredefKey(HKEY_CURRENT_USER, nullptr);
+            if (machine) RegCloseKey(machine);
+            if (user) RegCloseKey(user);
+        }
+    } roots;
+    if (GetFileAttributesW(user_file) != INVALID_FILE_ATTRIBUTES ||
+        GetFileAttributesW(machine_file) != INVALID_FILE_ATTRIBUTES ||
+        CompareStringOrdinal(user_file, -1, machine_file, -1, TRUE) == CSTR_EQUAL) return 2;
+    if (RegLoadAppKeyW(user_file, &roots.user, KEY_ALL_ACCESS, REG_PROCESS_APPKEY, 0) != ERROR_SUCCESS ||
+        RegLoadAppKeyW(machine_file, &roots.machine, KEY_ALL_ACCESS, REG_PROCESS_APPKEY, 0) != ERROR_SUCCESS) return 3;
+    // Write sentinels via the private handles, never via a predefined root.
+    const auto sentinel = std::wstring(L"PulsePrivateHive-") + std::to_wstring(GetCurrentProcessId());
+    if (!Set(sentinel, L"User", L"private", REG_SZ, roots.user) ||
+        !Set(sentinel, L"Machine", L"private", REG_SZ, roots.machine)) return 4;
+    roots.user_override = RegOverridePredefKey(HKEY_CURRENT_USER, roots.user) == ERROR_SUCCESS;
+    roots.machine_override = RegOverridePredefKey(HKEY_LOCAL_MACHINE, roots.machine) == ERROR_SUCCESS;
+    HKEY marker = nullptr;
+    const bool machine_redirected = roots.machine_override &&
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE, sentinel.c_str(), 0, KEY_READ, &marker) == ERROR_SUCCESS;
+    if (marker) RegCloseKey(marker);
+    if (!roots.user_override || !machine_redirected || !Read(sentinel, L"User").exists) return 5;
+
+    const auto folders = ShellIntegrationKind::Folders;
+    const auto explore_kind = ShellIntegrationKind::DirectoryExplore;
+    const auto directory = ShellIntegrationKind::Directory;
+    const std::wstring exe = L"D:\\pulse-fixture\\pulse.exe", next = L"D:\\pulse-fixture-next\\pulse.exe";
+    const std::wstring shell = L"Software\\Classes\\Directory\\shell";
+    const std::wstring explore = shell + L"\\explore", explore_command = explore + L"\\command";
+    const std::wstring open = shell + L"\\open\\command";
+    const std::wstring inherited = L"Software\\Classes\\Folder\\shell\\explore\\command";
+    const std::wstring backups = L"Software\\Pulse\\ShellIntegration\\Backups\\v1\\";
+    const std::wstring stock = L"{11dbb47c-a525-400b-9e80-a54615a090c0}";
+
+    Check(!ApplyShellIntegration(explore_kind, exe, true) && !Read(explore_command).exists,
+          "requires active standard Directory takeover");
+    Check(ApplyShellIntegration(directory, exe, true) &&
+          ApplyShellIntegration(ShellIntegrationKind::Drive, exe, true) && ReadShellIntegration(folders, exe)
+          && !ReadShellIntegration(explore_kind, exe) && !Read(explore_command).exists,
+          "older registrations begin without the new companion");
+    const auto open_before = Read(open), default_before = Read(shell);
+    const auto snapshot_before = Read(backups + L"Directory", L"Snapshot");
+    Check(!ApplyShellIntegration(explore_kind, exe, true, true), "upgrade flag does not opt in");
+    Check(Set(explore_command, L"", L"other manager") &&
+          !ApplyShellIntegration(explore_kind, exe, true), "reject foreign user Directory explore");
+    RegDeleteTreeW(HKEY_CURRENT_USER, explore.c_str());
+    Check(Set(inherited, L"DelegateExecute", stock) &&
+          !ApplyShellIntegration(explore_kind, exe, true), "reject inherited user Folder explore");
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\Folder");
+    Check(Set(inherited, L"", L"other manager", REG_SZ, HKEY_LOCAL_MACHINE) &&
+          !ApplyShellIntegration(explore_kind, exe, true), "reject foreign machine Folder explore");
+    RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"Software\\Classes\\Folder");
+    Check(Set(explore_command, L"DelegateExecute", stock, REG_SZ, HKEY_LOCAL_MACHINE),
+          "set machine stock delegate in private hive");
+#ifdef PULSE_INTEGRATION_TEST
+    SetIntegrationWriteHookForTesting([](const std::wstring& key, const std::wstring& value) {
+        return key.find(L"Directory\\shell\\explore") == std::wstring::npos || value != L"ProgrammaticAccessOnly";
+    });
+    const bool write_failed = !ApplyShellIntegration(explore_kind, exe, true);
+    SetIntegrationWriteHookForTesting(nullptr);
+    Check(write_failed && !Read(explore_command).exists && !HasShellIntegrationOwnership(explore_kind, exe),
+          "failed write rolls back independently");
+#endif
+    Check(ApplyShellIntegration(explore_kind, exe, true) && ReadShellIntegration(explore_kind, exe) &&
+          HasShellIntegrationOwnership(explore_kind, exe) && Read(explore_command) == open_before &&
+          Read(explore, L"ProgrammaticAccessOnly").exists && Read(shell) == default_before &&
+          Read(backups + L"Directory", L"Snapshot") == snapshot_before && !Read(inherited).exists,
+          "explicit opt-in adds only the programmatic verb and separate ownership");
+    const auto existing = Read(backups + L"DirectoryExplore", L"Snapshot");
+    Check(ApplyShellIntegration(explore_kind, exe, true) && existing.exists &&
+          Read(backups + L"DirectoryExplore", L"Snapshot") == existing, "repeat enable keeps snapshot");
+    Check(PrepareShellIntegrationUpgrade(directory, exe) && UpgradeShellIntegration(directory, exe, next) &&
+          ReadShellIntegration(explore_kind, next) && !ReadShellIntegration(explore_kind, exe),
+          "installer Directory update brings existing optional verb forward");
+    Check(ApplyShellIntegration(folders, next, false) && !Read(explore_command).exists &&
+          !Read(explore, L"ProgrammaticAccessOnly").exists, "turning off folders releases optional verb");
+    Check(ApplyShellIntegration(folders, exe, true) && ApplyShellIntegration(explore_kind, exe, true) &&
+          PrepareShellIntegrationUpgrade(directory, exe), "prepare optional ownership for upgrade recovery");
+#ifdef PULSE_INTEGRATION_TEST
+    SetIntegrationWriteHookForTesting([](const std::wstring& key, const std::wstring& value) {
+        if (key.find(L"Directory\\shell\\explore\\command") != std::wstring::npos && value.empty())
+            throw InterruptedUpgrade{};
+        return true;
+    });
+    bool interrupted = false;
+    try { UpgradeShellIntegration(directory, exe, next); }
+    catch (const InterruptedUpgrade&) { interrupted = true; }
+    SetIntegrationWriteHookForTesting(nullptr);
+    Check(interrupted && Read(backups + L"DirectoryExplore", L"UpgradeJournal").exists &&
+          UpgradeShellIntegration(directory, exe, next) && ReadShellIntegration(explore_kind, next) &&
+          !Read(backups + L"DirectoryExplore", L"UpgradeJournal").exists,
+          "interrupted optional rebind resumes from its durable journal");
+#else
+    Check(UpgradeShellIntegration(directory, exe, next), "prepare next installation");
+#endif
+    DeleteValue(open, L"");
+    Check(PrepareShellIntegrationUpgrade(explore_kind, next) &&
+          UpgradeShellIntegration(explore_kind, next, exe) &&
+          !Read(explore_command).exists && !Read(open).exists,
+          "orphan-only installer cleanup never recreates a base association");
+    Clear();
+    Check(ApplyShellIntegration(folders, exe, true) && ApplyShellIntegration(explore_kind, exe, true) &&
+          Set(explore_command, L"", L"another app") && SetDword(explore_command, L"DelegateExecute", 77),
+          "write synthetic competing owner");
+    const auto foreign_command = Read(explore_command), foreign_delegate = Read(explore_command, L"DelegateExecute");
+    Check(!ApplyShellIntegration(explore_kind, exe, true) &&
+          ApplyShellIntegration(folders, exe, false) &&
+          Read(explore_command) == foreign_command &&
+          Read(explore_command, L"DelegateExecute") == foreign_delegate,
+          "foreign anchor and data survive enable and restore");
+    Clear();
+    Check(!ReconcileFolderExploreOnce(exe) && !Read(explore_command).exists,
+          "startup without base takeover cannot add Explore");
+    Check(ApplyShellIntegration(directory, exe, true) && ReconcileFolderExploreOnce(exe) &&
+          ReadShellIntegration(explore_kind, exe) && !ReconcileFolderExploreOnce(exe),
+          "startup upgrades older enabled profile once");
+    DeleteValue(explore_command, L"");
+    Check(!ReconcileFolderExploreOnce(exe) && !Read(explore_command).exists &&
+          ApplyShellIntegration(folders, exe, true) && !Read(explore_command).exists &&
+          UpgradeShellIntegration(directory, exe, next) && !Read(explore_command).exists,
+          "explicit retry/startup and non-prepared move do not reclaim lost ownership");
+    Clear();
+    Check(Set(explore_command, L"", L"foreign") &&
+          ApplyShellIntegration(folders, exe, true) && ReadShellIntegration(folders, exe) &&
+          !ReadShellIntegration(explore_kind, exe) &&
+          LastShellIntegrationFailure().kind == ShellIntegrationFailureKind::None &&
+          !ReconcileFolderExploreOnce(exe),
+          "foreign Explore is not a failure of the combined switch");
+    RegDeleteTreeW(HKEY_CURRENT_USER, explore.c_str());
+    Check(!ReconcileFolderExploreOnce(exe) &&
+          ApplyShellIntegration(folders, exe, true) && ReadShellIntegration(explore_kind, exe),
+          "startup does not retry the skipped takeover; explicit user reconcile can");
+    Check(ApplyShellIntegration(folders, exe, false) && !Read(explore_command).exists,
+          "combined switch rolls back the claimed Explore verb on disable");
+#ifdef PULSE_INTEGRATION_TEST
+    Clear();
+    SetIntegrationWriteHookForTesting([](const std::wstring& key, const std::wstring& value) {
+        return key.find(L"Directory\\shell\\explore") == std::wstring::npos || value != L"ProgrammaticAccessOnly";
+    });
+    const bool main_ok = ApplyShellIntegration(folders, exe, true);
+    SetIntegrationWriteHookForTesting(nullptr);
+    Check(main_ok && ReadShellIntegration(folders, exe) && !Read(explore_command).exists &&
+          LastShellIntegrationFailure().kind == ShellIntegrationFailureKind::None &&
+          ApplyShellIntegration(folders, exe, true) && ReadShellIntegration(explore_kind, exe),
+          "optional write failure leaves main state on and permits explicit retry");
+#endif
+    Clear();
+    Check(ApplyShellIntegration(folders, exe, true) &&
+          Set(explore_command, L"", L"\"" + exe + L"\" --different %1"),
+          "simulate another app changing arguments to the same executable");
+    const auto changed_args = Read(explore_command);
+    Check(ApplyShellIntegration(folders, exe, false) && Read(explore_command) == changed_args &&
+          !Read(open).exists, "disable reports success and preserves a changed command with same executable");
+    return failures ? 1 : 0;
+}
+}
+int wmain(int argc, wchar_t** argv) {
+    if (argc == 4 && std::wstring(argv[1]) == L"--directory-explore-private")
+        return TestPrivateDirectoryExplore(argv[2], argv[3]);
     const std::wstring sandbox = L"Software\\PulseTest\\IntegrationRegistry-" + std::to_wstring(GetCurrentProcessId());
     HKEY root = nullptr;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, sandbox.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &root, nullptr) != ERROR_SUCCESS) return 2;

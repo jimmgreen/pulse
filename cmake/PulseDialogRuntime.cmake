@@ -504,10 +504,7 @@ add_executable(pulse_legacy_hook_provider_test EXCLUDE_FROM_ALL
     src/shell_bridge/legacy_dialog_error.cpp src/shell_bridge/file_dialog_ui_provider.cpp)
 target_compile_definitions(pulse_legacy_hook_provider_test PRIVATE PULSE_LEGACY_HOOK_LOCAL_UI_TEST=1)
 target_link_libraries(pulse_legacy_hook_provider_test PRIVATE comdlg32 shell32 ole32 uuid advapi32 bcrypt user32 propsys)
-# Legacy child hook routing uses the standard common-controls subclass chain.
-target_link_libraries(pulse_file_dialog_runtime PRIVATE comctl32)
-target_link_libraries(pulse_file_dialog_ui_proof_runtime PRIVATE comctl32)
-target_link_libraries(pulse_file_dialog_auto_entry_runtime PRIVATE comctl32)
+# Injected legacy hook routing only uses Common Controls already loaded by the caller.
 target_link_libraries(pulse_legacy_com_provider_test PRIVATE comctl32)
 target_link_libraries(pulse_legacy_hook_provider_test PRIVATE comctl32)
 add_executable(pulse_legacy_template_contract_test EXCLUDE_FROM_ALL

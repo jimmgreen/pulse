@@ -72,6 +72,10 @@ HRESULT NativeMenuSurface::Initialize(HWND hwnd, ID2D1DeviceContext* dc, bool da
     SetWindowLongPtrW(hwnd, GWL_EXSTYLE,
         (original_ex_style_ & ~WS_EX_LAYERED) | WS_EX_NOREDIRECTIONBITMAP);
     ApplyWindowEffect(hwnd, WindowEffect::None, dark);
+    // DWM's own popup transition can temporarily substitute unsampled pixels
+    // for the host backdrop, even though the command surface was submitted.
+    const BOOL disable_transitions = TRUE;
+    DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &disable_transitions, sizeof(disable_transitions));
     try { backdrop_ = factory(hwnd); } catch (...) { backdrop_.reset(); }
     if (!backdrop_) {
         Reset();

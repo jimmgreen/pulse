@@ -289,6 +289,10 @@ void CheckSelectionSync(pulse::ui::Compositor& compositor, HWND edit) {
 }
 }
 LRESULT CALLBACK ClipHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if ((msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORSTATIC) &&
+        !GetPropW(hwnd, L"Pulse.Test.SkipEditMatte") &&
+        pulse::ui::SetEditRasterMatte(reinterpret_cast<HWND>(lp), reinterpret_cast<HDC>(wp), RGB(10, 15, 20)))
+        return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
     if (msg == WM_ERASEBKGND) return 1;
     if (msg == WM_NCCALCSIZE && wp) return 0;
     if (msg == WM_PAINT) {
@@ -331,7 +335,7 @@ void CheckClipChildrenParentPainted() {
         }
     };
 
-    auto capture_stats = [&](HWND edit, int& outer_bright, int& bright_bg, int& dark_ink, int& pure_black) -> bool {
+    auto capture_stats = [&](HWND edit, int& outer_bright, int& bright_bg, int& dark_ink, int& pure_black, int& pure_white) -> bool {
         auto* dc = compositor.Dc();
         dc->BeginDraw();
         dc->Clear(D2D1::ColorF(0.82f, 0.86f, 0.90f, 1.0f));
@@ -370,7 +374,7 @@ void CheckClipChildrenParentPainted() {
         HDC mem = CreateCompatibleDC(nullptr);
         HBITMAP bmp = CreateDIBSection(mem, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
         bool captured = false;
-        outer_bright = bright_bg = dark_ink = pure_black = 0;
+        outer_bright = bright_bg = dark_ink = pure_black = pure_white = 0;
         if (mem && bmp && pixels) {
             HGDIOBJ old = SelectObject(mem, bmp);
             captured = PrintWindow(host, mem, PW_RENDERFULLCONTENT) != FALSE;
@@ -389,6 +393,7 @@ void CheckClipChildrenParentPainted() {
                         const uint32_t p = data[y * w + x];
                         const int b = p & 255, g = (p >> 8) & 255, r = (p >> 16) & 255;
                         if (r == 0 && g == 0 && b == 0) ++pure_black;
+                        if (r == 255 && g == 255 && b == 255) ++pure_white;
                         if (r > 180 && g > 190 && b > 200) ++bright_bg;
                         if (r < 90 && g < 90 && b < 90) ++dark_ink;
                     }
@@ -408,11 +413,11 @@ void CheckClipChildrenParentPainted() {
         Check(!(ex & WS_EX_LAYERED) && (ex & WS_EX_TRANSPARENT),
             (std::string(label) + ": non-layered child sets WS_EX_TRANSPARENT").c_str());
 
-        int outer_bright = 0, bright_bg = 0, dark_ink = 0, pure_black = 0;
-        const bool captured = capture_stats(edit, outer_bright, bright_bg, dark_ink, pure_black);
-        std::printf("[CLIPCHILDREN] %s captured=%d outer_bright=%d bright_bg=%d dark_ink=%d pure_black=%d\n",
-            label, captured ? 1 : 0, outer_bright, bright_bg, dark_ink, pure_black);
-        Check(captured && outer_bright > 500 && pure_black == 0 && bright_bg > 1000 && dark_ink > 20,
+        int outer_bright = 0, bright_bg = 0, dark_ink = 0, pure_black = 0, pure_white = 0;
+        const bool captured = capture_stats(edit, outer_bright, bright_bg, dark_ink, pure_black, pure_white);
+        std::printf("[CLIPCHILDREN] %s captured=%d outer_bright=%d bright_bg=%d dark_ink=%d pure_black=%d pure_white=%d\n",
+            label, captured ? 1 : 0, outer_bright, bright_bg, dark_ink, pure_black, pure_white);
+        Check(captured && outer_bright > 500 && pure_black == 0 && pure_white == 0 && bright_bg > 1000 && dark_ink > 20,
             (std::string(label) + ": DWM-composed capture preserves parent glass background and glyphs").c_str());
 
         RECT er{};
@@ -430,8 +435,8 @@ void CheckClipChildrenParentPainted() {
         // Negative control: stripping WS_EX_TRANSPARENT reproduces the WS_CLIPCHILDREN hole.
         SetWindowLongPtrW(plain, GWL_EXSTYLE, GetWindowLongPtrW(plain, GWL_EXSTYLE) & ~static_cast<LONG_PTR>(WS_EX_TRANSPARENT));
         SetWindowPos(plain, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-        int outer_bright = 0, bright_bg = 0, dark_ink = 0, pure_black = 0;
-        const bool neg_captured = capture_stats(plain, outer_bright, bright_bg, dark_ink, pure_black);
+        int outer_bright = 0, bright_bg = 0, dark_ink = 0, pure_black = 0, pure_white = 0;
+        const bool neg_captured = capture_stats(plain, outer_bright, bright_bg, dark_ink, pure_black, pure_white);
         std::printf("[CLIPCHILDREN] negative-control captured=%d outer_bright=%d bright_bg=%d pure_black=%d\n",
             neg_captured ? 1 : 0, outer_bright, bright_bg, pure_black);
         Check(neg_captured && outer_bright > 500 && pure_black > 5000 && bright_bg == 0,
@@ -455,6 +460,21 @@ void CheckClipChildrenParentPainted() {
         Check(false, "CreateRedirectedChildEdit creates edit");
     }
 
+    if (!compositor.CustomEditEnabled()) {
+        // No cooperating WM_CTLCOLOR handling: the opaque native draws on
+        // both mattes. The parent must not publish that fitted rectangle.
+        if (HWND orphan = pulse::ui::CreatePulsePaintedChildEdit(host, L"unhandled matte", 0, true)) {
+            SetWindowSubclass(orphan, EditProc, 1, reinterpret_cast<DWORD_PTR>(&compositor));
+            SetWindowPos(orphan, nullptr, 20, 30, 320, 32, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            SetPropW(host, L"Pulse.Test.SkipEditMatte", reinterpret_cast<HANDLE>(1));
+            int outer_bright = 0, bright_bg = 0, dark_ink = 0, pure_black = 0, pure_white = 0;
+            const bool captured = capture_stats(orphan, outer_bright, bright_bg, dark_ink, pure_black, pure_white);
+            Check(!captured && pulse::ui::PulsePaintedChildEditError(orphan) != ERROR_SUCCESS,
+                "unhandled native text matte is rejected instead of publishing a black or white rectangle");
+            RemovePropW(host, L"Pulse.Test.SkipEditMatte");
+            DestroyWindow(orphan);
+        } else Check(false, "unhandled matte fixture creates edit");
+    }
     ShowWindow(host, SW_HIDE);
     DestroyWindow(host);
 }

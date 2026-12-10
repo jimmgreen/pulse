@@ -25,6 +25,7 @@ struct VirtualDropItem {
     bool has_write_time = false;
     uint64_t file_size = 0;
     FILETIME last_write_time{};
+    bool rewind_stream = false; // Selected provider uses an EOF-positioned FILECONTENTS stream.
 };
 
 inline std::wstring FoldVirtualPathKey(std::wstring_view path) {

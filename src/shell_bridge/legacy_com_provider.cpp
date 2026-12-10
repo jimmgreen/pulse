@@ -201,7 +201,9 @@ template<class O> class LegacyHookEvents final : public IFileDialogEvents {
 public:
     explicit LegacyHookEvents(O* input, bool save, UINT initial_filter_index = 0)
         : input_(input), save_(save), initial_filter_index_(initial_filter_index), host_(input) {}
+    void SetInitialFilterIndex(UINT index) noexcept { initial_filter_index_ = index; }
     DWORD TerminalError() const noexcept { return terminal_error_; }
+    HRESULT PrepareParentMessages() noexcept { return host_.PrepareParentMessages(); }
     HRESULT Prepare() { return host_.Prepare(); }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
         if (!out) return E_POINTER; *out = nullptr;
@@ -467,8 +469,17 @@ template<class O> bool Run(O* input, bool save, const LegacyDialogFactory& creat
         if (FAILED(initialized)) return decline("legacy-decline-apartment", initialized);
         struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
         ComPtr<IFileDialog> dialog;
+        ComPtr<IFileDialogEvents> hook_events;
+        LegacyHookEvents<O>* hook_state = nullptr;
+        HRESULT setup = S_OK;
+        if (customization) {
+            hook_state = new LegacyHookEvents<O>(input, save);
+            hook_events.Attach(hook_state);
+            if (FAILED(setup = hook_state->PrepareParentMessages())) return decline("legacy-decline-host-subclass", setup);
+            if (FAILED(setup = hook_state->Prepare())) return decline("legacy-decline-template-format", setup);
+        }
         stage = "legacy-decline-factory-exception";
-        HRESULT setup = create(save, &dialog);
+        setup = create(save, &dialog);
         if (FAILED(setup) || !dialog) return decline("legacy-decline-factory", FAILED(setup) ? setup : E_POINTER);
         DWORD options = FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR;
         const std::pair<DWORD, DWORD> mapped[]{
@@ -517,12 +528,8 @@ template<class O> bool Run(O* input, bool save, const LegacyDialogFactory& creat
             subscription.dialog = dialog.Get();
         }
         LegacySubscription hook_subscription;
-        ComPtr<IFileDialogEvents> hook_events;
-        LegacyHookEvents<O>* hook_state = nullptr;
-        if (customization) {
-            hook_state = new LegacyHookEvents<O>(input, save, initial_filter_index);
-            hook_events.Attach(hook_state);
-            if (FAILED(setup = hook_state->Prepare())) return decline("legacy-decline-template-format", setup);
+        if (hook_state) {
+            hook_state->SetInitialFilterIndex(initial_filter_index);
             if (FAILED(setup = dialog->Advise(hook_events.Get(), &hook_subscription.cookie))) return decline("legacy-decline-hook-events", setup);
             hook_subscription.dialog = dialog.Get();
         }

@@ -3290,9 +3290,10 @@ void TestTreeRefreshScroll() {
     motion.start = 1;
     motion.content = s.renderer.ContentRect(0, 0);
     motion.last.emplace_back(s.pane, D2D1_RECT_F{0, 0, 900, 600});
-    auto base = std::make_shared<std::vector<fs::DirEntry>>(1);
+    auto base = std::make_shared<std::vector<fs::DirEntry>>(2);
     (*base)[0].name = L"child";
     (*base)[0].is_dir = true;
+    (*base)[1].name = L"outside.txt";
     tab.SetSnapshot(base);
     tab.tree = std::make_shared<DetailsTree>();
     auto& folder = tab.tree->folders[L"q:\\pulse-inert-910\\child"];
@@ -3304,16 +3305,51 @@ void TestTreeRefreshScroll() {
         (*children)[i].name = L"file" + std::to_wstring(i);
     folder.listing = children;
     SyncDetailsTrees(s);
+    // Explicit child remains recoverable; inherited checks do not add paths.
+    tab.SelectIndices({0,2});
+    ui::PaneViewModel view;
+    app::FillPaneViewModel(view, *s.pane, &s.places);
+    Check(view.InheritsTreeCheck(2) && view.InheritsTreeCheck(3), L"tree: selected ancestor checks both listed descendants");
+    Check(SelectedFullPaths(tab).size()==2 && SelectedFullPaths(tab,true).size()==1,
+          L"tree: recursive operation suppresses covered child but ordinary operations still see explicit selection");
+    tab.ToggleSelect(0);
+    app::FillPaneViewModel(view, *s.pane, &s.places);
+    Check(tab.IsSelected(2) && !tab.IsSelected(3) && !view.InheritsTreeCheck(3),
+          L"tree: clearing parent leaves only the independently checked child");
+    tab.ClearSelection();
+    ui::DetailsTreeRows linked;
+    linked.ordinary_parent = {-1,0,-1,2};
+    Check(linked.InheritsCheck(1, [](int i) {return i==0;}) &&
+          !linked.InheritsCheck(3, [](int i) {return i==0;}), L"tree: reparse boundary ends check inheritance");
     const float position = MaxScrollForActivePane(s) * 0.75f;
-    Check(tab.EntryCount() == 81 && position > 100, L"tree refresh: expanded fixture scrolls");
+    Check(tab.EntryCount() == 82 && position > 100, L"tree refresh: expanded fixture scrolls");
     tab.scroll_y = s.scrollTargetY = position;
     // Worker result installs a new root snapshot; clamp happens before paint.
     tab.SetSnapshot(std::make_shared<std::vector<fs::DirEntry>>(*base));
     ClampScroll(s);
     SyncDetailsTrees(s);
-    Check(tab.EntryCount() == 81 && tab.scroll_y == position && s.scrollTargetY == position,
+    Check(tab.EntryCount() == 82 && tab.scroll_y == position && s.scrollTargetY == position,
           L"tree refresh: identical root relisting preserves scroll position and target");
 
+    tab.scroll_y = s.scrollTargetY = 0.0f;
+    tab.SelectIndices({1,2});
+    tab.selected_index = 2;
+    ui::WindowViewModel wvm;
+    app::FillPaneViewModel(wvm.pane,*s.pane,&s.places);
+    const auto rc = FocusedPaneRect(s);
+    const auto row0 = s.renderer.ItemRectInPane(wvm.pane, rc, 0);
+    const int y = static_cast<int>((row0.top+row0.bottom)*0.5f);
+    int x = static_cast<int>(row0.left);
+    while (x < static_cast<int>(row0.right) &&
+        s.renderer.TreeChevronAt(wvm.pane,rc,static_cast<float>(x),static_cast<float>(y)) != 0) ++x;
+    ui::HitTestResult chevron;
+    chevron.region = ui::HitTestResult::Row;
+    chevron.index = 0;
+    const bool collapsed = x < static_cast<int>(row0.right) &&
+        HandleDetailsTreeMouseDown(s,wvm,chevron,x,y,false);
+    SyncDetailsTrees(s);
+    Check(collapsed && tab.SelectedCount()==1 && tab.IsSelected(1) && !tab.IsSelected(0),
+          L"tree: clicking collapse retains unrelated selection and does not add parent as operation target");
     tab.SetSnapshot(std::make_shared<std::vector<fs::DirEntry>>());
     ClampScroll(s);
     Check(tab.scroll_y == 0 && s.scrollTargetY == 0,
@@ -11161,6 +11197,12 @@ int RunSelfTest1B2() {
             ::RunContentPatternSelectionTest() : ::RunContentHistoryOrderTest();
         if (g_log) { fclose(g_log); g_log = nullptr; }
         return passed ? 0 : 1;
+    }
+    if (GetEnvironmentVariableW(L"PULSE_SELFTEST_CASE", test_case, ARRAYSIZE(test_case)) &&
+        wcscmp(test_case, L"tree-selection") == 0) {
+        TestTreeRefreshScroll();
+        if (g_log) { fclose(g_log); g_log = nullptr; }
+        return g_fail ? 1 : 0;
     }
     if (GetEnvironmentVariableW(L"PULSE_SELFTEST_CASE", test_case, ARRAYSIZE(test_case)) &&
         wcscmp(test_case, L"listing-selection-restore") == 0) {

@@ -300,7 +300,8 @@ bool FfmpegPlayback::SelectTracks(int audio, int subtitle) {
     return true;
 }
 
-bool FfmpegPlayback::Start(int64_t position, float rate, SIZE box, bool playing, bool single_frame) {
+bool FfmpegPlayback::Start(int64_t position, float rate, SIZE box, bool playing, bool single_frame,
+                           bool keep_decode_size) {
     Stop();
     stop_.store(false);
     failed_ = false;
@@ -321,8 +322,11 @@ bool FfmpegPlayback::Start(int64_t position, float rate, SIZE box, bool playing,
     bool any = false;
 
     if (info_.video) {
-        frame_size_ = FfmpegFrameSize(info_.width, info_.height,
-                                      {(std::min)(box.cx, 1920L), (std::min)(box.cy, 1080L)});
+        // Same-media replay retains the exact dimensions already established
+        // by the decoder. The normal resize policy can still grow them later.
+        if (!keep_decode_size || frame_size_.cx <= 0 || frame_size_.cy <= 0)
+            frame_size_ = FfmpegFrameSize(info_.width, info_.height,
+                                         {(std::min)(box.cx, 1920L), (std::min)(box.cy, 1080L)});
         out_fps_ = FfmpegOutputRate(info_.fps);
         // FFmpeg normally drops non-discontinuous timestamps that jump more than
         // 30 hours. A sparse recording can legitimately span its entire duration.

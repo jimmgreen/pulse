@@ -514,6 +514,14 @@ void Tab::MoveFocus(int index, bool extend, const ui::PaneViewModel* view) {
     }
 }
 
+bool Tab::InheritsTreeSelection(int index) const {
+    if (!TreeEntries() || !tree->map || !tree->rows ||
+        index < 0 || tree->IsPlaceholder(static_cast<size_t>(index))) return false;
+    return tree->rows->InheritsCheck(tree->rows->ViewOf(index), [&](int parent) {
+        return parent >= 0 && static_cast<size_t>(parent) < tree->map->size() &&
+            IsSelected((*tree->map)[static_cast<size_t>(parent)]);
+    });
+}
 bool Tab::IsSelected(int index) const {
     if (index < 0 || index >= CountBound() || !EntryVisible(index)) return false;
     if (all_selected) return true;

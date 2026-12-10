@@ -511,6 +511,16 @@ struct PaneViewModel {
         return selected_indices && selected_indices->contains(index);
     }
 
+    bool InheritsTreeCheck(int source) const {
+        if (!tree) return false;
+        const int view = tree->ViewOf(source);
+        const auto* row = tree->At(view);
+        return row && row->kind == TreeRowKind::Entry && tree->InheritsCheck(view, [this](int parent) {
+            const int i = SourceIndex(parent);
+            return i >= 0 && (all_selected || (selected_indices && selected_indices->contains(i)));
+        });
+    }
+
     size_t SourceCount() const {
         if (content_results) return content_results->Count();
         return snapshot ? snapshot->size() : entries.size();

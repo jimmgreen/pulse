@@ -1570,6 +1570,31 @@ bool TestPulseOnlyVisibility() {
 bool TestComMenuIdentity() {
     using namespace pulse::app;
     bool ok = true;
+    {
+        ContextMenuController controller;
+        ContextMenuPrefs prefs;
+        prefs.persist = false;
+        uint32_t invoked_token = 0, invoked_id = 0;
+        int waits = 0; bool sent_label_fallback = false;
+        ContextMenuController::ShellOperations operations;
+        operations.query = [](auto, HWND, bool, bool, auto) { return 17u; };
+        operations.invoke = [&](uint32_t token, uint32_t id, auto verb, auto text) {
+            invoked_token = token;
+            invoked_id = id; sent_label_fallback = !verb.empty() || !text.empty();
+        };
+        controller.SetShellOperations(std::move(operations));
+        controller.StartQuery(prefs, nullptr, {L"C:\\synthetic.mp4"}, false, L".mp4", false, {}, {});
+        pulse::ops::ShellMenuItem leaf;
+        leaf.id = 10; leaf.text = L"Add to archive"; leaf.verb = L"review-add";
+        leaf.clsid = L"{5BDD1DD3-0FCA-460D-AA3A-FBA92F679235}";
+        leaf.child = true; leaf.enabled = true;
+        controller.CompleteComQuery(17, {leaf}, GetTickCount64(), true);
+        controller.OpenMenu({});
+        const bool handled = controller.ExecuteShellCommand(CmdShellComBase + 10,
+            [&] { ++waits; }, {});
+        ok &= Report("COM exact current partial leaf dispatches without blocking the UI",
+            handled && waits == 0 && invoked_token == 17 && invoked_id == 10 && !sent_label_fallback);
+    }
     for (int scenario = 0; scenario < 3; ++scenario) {
         ContextMenuController controller;
         ContextMenuPrefs prefs;

@@ -350,7 +350,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         Log(L"On-demand ProvisionDialogBridge: err=" + std::to_wstring(res.error) +
             L" gen=" + std::to_wstring(res.generation) +
             L" x86=" + std::to_wstring(res.core32_staged ? 1 : 0) +
-            L" running=" + std::to_wstring(res.service_running ? 1 : 0));
+            L" running=" + std::to_wstring(res.service_running ? 1 : 0) + DescribeBridgeProvisionSteps(res));
         return res.error == ERROR_SUCCESS ? kExitOk : kExitFatalInstall;
     }
     if (o.uninstall || EqualsNoCase(self_name, L"uninstall.exe")) return RunUninstaller(o, self);

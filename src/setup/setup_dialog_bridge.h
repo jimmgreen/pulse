@@ -23,7 +23,18 @@ struct BridgeStageRequest {
     bool register_hklm_com = false;
 };
 
+struct BrokerServiceDiagnostic {
+    const wchar_t* step = L"not_attempted";
+    DWORD state = 0;
+    DWORD win32_exit = 0;
+    DWORD service_exit = 0;
+    DWORD description_error = ERROR_SUCCESS;
+    DWORD recovery_error = ERROR_SUCCESS;
+};
+
 struct BridgeStageResult {
+    const wchar_t* step = L"resolve_root";
+    BrokerServiceDiagnostic broker;
     DWORD error = ERROR_SUCCESS;
     std::wstring bridge_root;
     std::wstring core_dir_x64;
@@ -42,6 +53,8 @@ struct BridgeStageResult {
     bool service_running = false;
 };
 
+std::wstring DescribeBridgeProvisionSteps(const BridgeStageResult& result);
+
 // Provisions the protected shared bridge root (C:\Program Files\Common Files\Pulse\DialogBridge),
 // stages fixed-path Stub/Broker/Inject32/Overlay binaries (lock-safe rename if running),
 // stages hash-addressed Core64/Core32 DLLs under v\<sha256>\, atomically updates active-bridge.json,
@@ -50,7 +63,7 @@ BridgeStageResult ProvisionDialogBridge(const BridgeStageRequest& request) noexc
 
 // Installs or updates and optionally starts the PulseDialogBroker SYSTEM service pointing to `broker_exe`.
 DWORD InstallOrUpdateDialogBrokerService(const std::wstring& broker_exe, bool start_now,
-                                         bool& running_out) noexcept;
+                                         bool& running_out, BrokerServiceDiagnostic* diagnostic = nullptr) noexcept;
 
 // Verifies every pinned file in `stage_dir` against `pins`, a
 // "name=sha256,name=sha256,..." list; the helper binary and the optional explorer

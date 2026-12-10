@@ -11,6 +11,7 @@ DWORD PulsePaintedChildEditError(HWND hwnd);
 // Switch a redirected main-window editor in place without replacing the native
 // input HWND (selection, IME context, undo and focus belong to that HWND).
 bool SetChildEditParentPainted(HWND edit, bool enabled);
+bool IsChildEditParentPainted(HWND edit);
 // During transparent native rasterization, route WM_CTLCOLOREDIT to the pass's matte.
 bool SetEditRasterMatte(HWND edit, HDC dc, COLORREF foreground);
 // Host invokes this within the main compositor's frame, using child-client

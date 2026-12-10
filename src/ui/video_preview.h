@@ -82,6 +82,8 @@ public:
     // corner_radius > 0 clips the video window to a rounded rectangle.
     void Layout(const RECT& bounds, bool visible, int corner_radius = 0);
     void Play(bool playing);
+    // Natural EOF auto-repeat, without resetting the preview layout.
+    void RestartAtEnd();
     void ToggleFromUser();
     void PlayFromUser(bool playing); // may reopen a file released for a completed file operation
     void Seek(double fraction, bool scrubbing = false);

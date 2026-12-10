@@ -1,4 +1,5 @@
 #include "app_input.h"
+#include "app_details_tree.h"
 #include "app_commands.h"
 #include "app_navigation.h"
 #include "app_sidebar_refresh.h"
@@ -835,9 +836,76 @@ int CheckKeyboardSelection(AppState& s, FILE* log) {
 // Runs only in an explicitly isolated --shot test instance with fixture files.
 int RunSelectionRefreshProbe(AppState& s, FILE* log);
 int RunBackgroundDragProbe(AppState& s, FILE* log);
+static int CheckTreeCheckboxGui(AppState& s, FILE* log) {
+    auto* tab = ActiveTab(s);
+    if (!s.isolatedTest || !tab || !s.hwnd) return 2;
+    int failed = 0;
+    const auto check = [&](bool passed,const char* name) {
+        std::fprintf(log,"[%s] %s\n",passed ? "PASS" : "FAIL",name);
+        failed += !passed;
+    };
+    tab->view_mode = ui::ViewMode::Details;
+    tab->ClearSelection();
+    tab->scroll_x = tab->scroll_y = 0;
+    auto base = std::make_shared<std::vector<fs::DirEntry>>(2);
+    (*base)[0].name = L"branch"; (*base)[0].is_dir = true; (*base)[0].attrs = FILE_ATTRIBUTE_DIRECTORY;
+    (*base)[1].name = L"outside.txt";
+    tab->SetSnapshot(base);
+    tab->tree = std::make_shared<app::DetailsTree>();
+    const auto full = EntryFullPath(*tab,0);
+    auto key = full;
+    std::transform(key.begin(),key.end(),key.begin(),[](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
+    auto& branch = tab->tree->folders[key];
+    branch.path = full; branch.expanded = true; branch.state = app::DetailsTreeFolder::State::Ready;
+    auto children = std::make_shared<std::vector<fs::DirEntry>>(1);
+    (*children)[0].name = L"child.txt"; branch.listing = children;
+    s.appPrefs.item_checkboxes = true;
+    s.renderer.SetItemClick(false,0,true);
+    SyncDetailsTrees(s);
+    if (!tab->TreeEntries() || tab->EntryCount() != 3) {
+        std::fprintf(log,"[FAIL] real tree fixture layout: %zu entries, scale=%.2f\n",tab->EntryCount(),s.scale);
+        return 2;
+    }
+    const auto vm = BuildVm(s);
+    const auto* visible = &vm.pane;
+    if (!vm.pane_slots.empty()) for (const auto& slot : vm.pane_slots) if (slot.focused) visible = &slot.pane;
+    const auto rc = FocusedPaneRect(s);
+    const auto frame = D2D1::RectF(0,0,float(s.compositor.Width()),float(s.compositor.Height()));
+    auto probe = [&](int source) {
+        const auto r = s.renderer.ItemRectInPane(*visible,rc,visible->ViewIndex(source));
+        const int middle = static_cast<int>((r.top+r.bottom)*0.5f);
+        for (int x=static_cast<int>(r.left); x < static_cast<int>(r.left+65*s.scale); ++x) {
+            const auto hit = s.renderer.HitTest(vm,frame,float(x),float(middle));
+            if (hit.region == ui::HitTestResult::RowCheck && hit.index==source) return POINT{x, static_cast<int>(r.top)+1};
+        }
+        return POINT{-1,-1};
+    };
+    const auto click = [&](POINT p) {
+        if (p.x < 0) return false;
+        SendMessageW(s.hwnd,WM_MOUSEMOVE,0,MAKELPARAM(p.x,p.y));
+        SendMessageW(s.hwnd,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(p.x,p.y));
+        SendMessageW(s.hwnd,WM_LBUTTONUP,0,MAKELPARAM(p.x,p.y));
+        return true;
+    };
+    const auto parent = probe(0), child = probe(2), outside = probe(1);
+    check(click(child) && tab->IsSelected(2), "upper edge click toggles nested child; not the adjacent row");
+    check(click(parent) && tab->IsSelected(0) && tab->IsSelected(2) && tab->InheritsTreeSelection(2),
+          "upper edge parent toggles and child remains an explicit plus inherited check");
+    check(click(child) && tab->IsSelected(0) && tab->IsSelected(2),
+          "an inherited checkbox cannot be removed from the selected parent");
+    check(click(parent) && !tab->IsSelected(0) && tab->IsSelected(2), "cancel parent restores child explicit check");
+    check(click(outside) && tab->IsSelected(1) && tab->IsSelected(2), "outside sibling also remains independently checkable");
+    std::fprintf(log,"renderer scale=%.2f\n",s.scale);
+    return failed ? 1 : 0;
+}
 int RunSelectionInputProbe(AppState& s, const wchar_t* output) {
     FILE* log = nullptr;
     if (_wfopen_s(&log, output, L"w") || !log) return 2;
+    if (GetEnvironmentVariableW(L"PULSE_TEST_TREE_CHECKBOX_GUI", nullptr, 0)) {
+        const int result = CheckTreeCheckboxGui(s, log);
+        std::fclose(log);
+        return result;
+    }
     if (GetEnvironmentVariableW(L"PULSE_TEST_BACKGROUND_DRAG_ONLY", nullptr, 0)) {
         const int result = RunBackgroundDragProbe(s, log);
         std::fclose(log);

@@ -1660,6 +1660,7 @@ void StartLoadingPath(AppState& s, app::Tab& tab, const std::wstring& path, Path
     tab.ClearSelection();
     tab.pending_selected_name.clear();
     tab.pending_preview_rename.clear();
+    tab.pending_external_reveal_name.clear();
     tab.pending_selected_names.clear();
     tab.pending_selection_revision = UINT64_MAX;
     tab.pending_ensure_selection_visible = false;
@@ -3386,7 +3387,7 @@ void TransferToTarget(AppState& s, bool move) {
     }
     if (fs::IsVirtualPath(dst->current_path) || dst->net_readonly ||
         app::IsUncServerRoot(dst->current_path)) return;
-    std::vector<std::wstring> paths = SelectedFullPaths(*src);
+    std::vector<std::wstring> paths = SelectedFullPaths(*src, true);
     if (paths.empty()) return;
     const auto destinations = TreeTransferDestinationsForTab(*dst);
     bool moved = false;
@@ -3470,7 +3471,7 @@ void TransferSelectionToFolder(AppState& s, const std::wstring& folder, bool mov
         return;
     }
     if (fs::IsVirtualPath(folder) || app::IsUncServerRoot(folder)) return;
-    std::vector<std::wstring> paths = SelectedFullPaths(*src);
+    std::vector<std::wstring> paths = SelectedFullPaths(*src, true);
     if (paths.empty()) return;
     ops::OpRequest req;
     req.type = move ? ops::OpType::Move : ops::OpType::Copy;
@@ -3987,22 +3988,29 @@ void OpenFolderTab(AppState& s, const std::wstring& path) {
     if (!ActivateExistingFolderTab(s, path)) NewTab(s, path);
 }
 
-void SelectNameInTab(AppState& s, app::Tab& tab, const std::wstring& name) {
+void SelectNameInTab(AppState& s, app::Tab& tab, const std::wstring& name, bool direct_reveal) {
+    tab.pending_external_reveal_name = direct_reveal ? name : std::wstring{};
     tab.pending_selected_names = {name};
     tab.pending_selected_name = name;
     tab.pending_selection_revision = tab.selection_revision;
     tab.pending_ensure_selection_visible = true;
     tab.pending_selection_revision = tab.selection_revision;
-    if (!tab.snapshot) return;
+    if (!tab.snapshot || (direct_reveal && tab.snapshot_path != tab.current_path)) return;
     const auto& entries = *tab.snapshot;
     for (size_t i = 0; i < entries.size(); ++i) {
         if (_wcsicmp(entries[i].name.c_str(), name.c_str()) != 0 ||
             !tab.EntryVisible(static_cast<int>(i))) continue;
         tab.SelectOnly(static_cast<int>(i));
         tab.pending_selection_revision = tab.selection_revision;
+        if (direct_reveal && !tab.pending_generation) tab.pending_external_reveal_name.clear();
         EnsureRowVisible(s, tab, static_cast<int>(i));
-        break;
+        return;
     }
+    // A warm tab may not yet include a newly created target. Start one
+    // listing if no request is already outstanding; the explicit one-shot
+    // survives changes of generation but not a deliberate user selection.
+    if (direct_reveal && !tab.pending_generation && !tab.current_path.empty() &&
+        !fs::IsVirtualPath(tab.current_path)) RefreshPath(s, tab.current_path, RefreshReason::FileChange);
 }
 
 void NewBackgroundTab(AppState& s, const std::wstring& path) {

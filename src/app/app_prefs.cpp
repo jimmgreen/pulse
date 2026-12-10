@@ -1364,6 +1364,9 @@ bool AppPrefs::Load() {
         integration_other_exe = ReadIntegrationOtherExe();
         MigrateIntegration();
         UpgradeCompatibleFolderOpen();
+        if (persist && integration_enabled && integration_folders && open_folders_in_pulse &&
+            ReconcileFolderExploreOnce(ExePath()))
+            SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
         return false;
     }
     std::wstring json;
@@ -1405,6 +1408,9 @@ bool AppPrefs::Load() {
     integration_other_exe = ReadIntegrationOtherExe();
     MigrateIntegration();
     UpgradeCompatibleFolderOpen();
+    if (persist && integration_enabled && integration_folders && open_folders_in_pulse &&
+        ReconcileFolderExploreOnce(ExePath()))
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
     return true;
 }
 

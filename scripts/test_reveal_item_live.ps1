@@ -1,6 +1,7 @@
 param(
     [string]$Pulse = (Join-Path $PSScriptRoot '..\build\pulse.exe'),
-    [switch]$Legacy
+    [switch]$Legacy,
+    [switch]$ShellOnly
 )
 $ErrorActionPreference = 'Stop'
 $Pulse = (Resolve-Path -LiteralPath $Pulse).Path
@@ -120,6 +121,19 @@ try {
     $env:TEMP = $profile
     $env:TMP = $profile
     if (![RevealItemWindows]::Start()) { throw 'Cannot observe window-show events.' }
+    if ($ShellOnly) {
+        $primary = Launch ("--shell-open {0}{1}{0}" -f [char]34, $target)
+        $first = Wait-Result { Presented $target '' $primary.Id }
+        Write-Host '[PASS] --shell-open cold process presents exact empty folder'
+        $warmFolder = Join-Path $profile 'second empty folder'
+        [void][IO.Directory]::CreateDirectory($warmFolder)
+        $forwarded = Launch ("--shell-open {0}{1}{0}" -f [char]34, $warmFolder)
+        Check-Exit $forwarded 0
+        $same = Wait-Result { Presented $warmFolder '' $primary.Id }
+        if ($same -ne $first) {throw 'Shell-open forwarding changed primary window'}
+        Write-Host '[PASS] --shell-open warm forwarding reuses its primary window and presents exact folder'
+        return
+    }
     $coldArgs = if ($Legacy) { "`"$target`"" } else { "--reveal-item `"$target`"" }
     $primary = Launch $coldArgs
     $hwnd = if ($Legacy) {

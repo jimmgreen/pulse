@@ -379,7 +379,6 @@ private:
     bool user_sized_ = false;     // resized by hand since Show: presets leave the size alone
     bool fit_pending_ = false;    // 适应内容 waits for the decoded picture / video size
     RECT size_move_start_{};
-    ULONGLONG video_loop_at_ = 0;
     uint32_t fit_w_ = 0, fit_h_ = 0;   // 适应内容 from the first frame (kFitTimer)
     // "Space closes · K pauses · L loops" in a video's footer, for the first
     // few videos after Space started closing them.

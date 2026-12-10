@@ -402,6 +402,7 @@ private:
         ComPtr<ID2D1Bitmap1> plate;
         RECT plate_key{};
         bool plate_dark = false;
+        bool glass_plate_painted = false;
         // Render targets reused across frames (hover glides and the open
         // transition redraw every frame; allocating per frame churned VRAM).
         const void* dc_key = nullptr;
@@ -610,6 +611,14 @@ private:
         BYTE alpha = 255;
         int pending_row = -1;
         std::chrono::steady_clock::time_point pending_since;
+        double pending_delay_ms = 90.0;
+        // The open child flyout closes close_delay_ms after the pointer
+        // settles on another row (300 while it travels towards the child).
+        bool close_pending = false;
+        double close_delay_ms = 160.0;
+        std::chrono::steady_clock::time_point close_since;
+        POINT last_pt{};            // screen px of the previous move on this level
+        bool has_last_pt = false;
     };
     SubmenuState first_sub_;
     std::vector<std::unique_ptr<SubmenuState>> deeper_subs_;
@@ -628,6 +637,7 @@ private:
     bool has_last_pointer_ = false;
     bool keyboard_targeted_ = false;
     bool AimingAtFlyout(POINT screen_pt) const;
+    bool AimingAtWindow(HWND flyout, POINT from, POINT screen_pt) const;
     bool refreshing_sub_ = false;   // OpenSubmenu re-lays the open flyout in place
     void RefreshFirstSubmenu();
     KeepOpenFn keep_open_fn_;

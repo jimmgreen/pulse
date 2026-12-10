@@ -208,6 +208,48 @@ int main(int argc, char** argv) {
         CoUninitialize();
         return plain && preserved ? 0 : 1;
     }
+    if (argc == 2 && std::string_view(argv[1]) == "--directory-handle-association") {
+        wchar_t tmp[MAX_PATH]{};
+        if (!GetTempPathW(MAX_PATH,tmp)) return 2;
+        const std::wstring folder=std::wstring(tmp)+L"pulse-association-fixture-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
+        if (!CreateDirectoryW(folder.c_str(),nullptr)) return 2;
+        using namespace pulse::shell_bridge::runtime;
+        unsigned fails=0;
+        const auto check=[&](bool pass,const char* what){
+            std::printf("[%s] %s\n",pass?"PASS":"FAIL",what); fails+=!pass;
+        };
+        const auto ascii=[](std::wstring_view path,std::string& out){
+            for (const auto c:path) {if(c>127) return false; out.push_back(static_cast<char>(c));} return true;
+        };
+        const auto last_before = native_error;
+        for (const auto* verb : {static_cast<const wchar_t*>(nullptr),L"open"}) {
+            SHELLEXECUTEINFOW info{}; info.cbSize=sizeof(info); info.fMask=SEE_MASK_NOCLOSEPROCESS;
+            info.lpFile=folder.c_str(); info.lpVerb=verb; info.nShow=SW_SHOWNORMAL;
+            const auto count=native;
+            const auto result=DispatchDirectShellExecuteExW(&info, Send, OpenFolder);
+            check(result==pulse::DirectRevealResult::Unsupported &&
+                  FallbackShellExecuteExW(result,&NativeExecuteEx,&info) && native==count+1 &&
+                  native_info==&info && native_file_w==folder && native_w_input.lpVerb==verb &&
+                  native_w_input.fMask==SEE_MASK_NOCLOSEPROCESS && native_scope &&
+                  info.hProcess==reinterpret_cast<HANDLE>(0x1234) && GetLastError()==last_before,
+                  verb?"explicit open preserves directory, contract and native handle":"reporter default verb preserves directory, contract and native handle");
+        }
+        std::string path;
+        if (ascii(folder,path)) {
+            SHELLEXECUTEINFOA info{}; info.cbSize=sizeof(info); info.fMask=SEE_MASK_NOCLOSEPROCESS;
+            info.lpFile=path.c_str();info.nShow=SW_SHOWNORMAL;
+            const auto count=native;
+            const auto result=DispatchDirectShellExecuteExA(&info,Send,OpenFolder);
+            check(result==pulse::DirectRevealResult::Unsupported &&
+                  FallbackShellExecuteExA(result,&NativeExecuteExA,&info) && native==count+1 &&
+                  native_info==&info && native_file_a==path && native_a_input.lpVerb==nullptr &&
+                  native_a_input.fMask==SEE_MASK_NOCLOSEPROCESS && native_scope &&
+                  info.hProcess==reinterpret_cast<HANDLE>(0x1234) && GetLastError()==last_before,
+                  "ANSI default verb preserves directory, contract and native handle");
+        }
+        RemoveDirectoryW(folder.c_str());
+        return fails ? 1 : 0;
+    }
     unsigned failures = 0;
     const auto check = [&](bool ok, const char* text) { std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", text); if (!ok) { ++failures; Diagnostic(text); } };
     wchar_t directory[32768]{}; GetWindowsDirectoryW(directory, 32768);
@@ -478,7 +520,7 @@ int main(int argc, char** argv) {
         association_folder = target_dir; association_explorer = file;
         simulate_folder_association = true;
         SHELLEXECUTEINFOW association{}; association.cbSize = sizeof(association);
-        association.lpVerb = L"open"; association.lpFile = target_dir.c_str(); association.nShow = SW_SHOWNORMAL;
+        association.lpFile = target_dir.c_str(); association.nShow = SW_SHOWNORMAL;
         association.fMask = SEE_MASK_NOCLOSEPROCESS;
         const auto association_before = associated_pulse;
         check(NativeExecuteEx(&association) && associated_pulse == association_before + 1,
@@ -488,15 +530,48 @@ int main(int argc, char** argv) {
               associated_pulse == association_before + 2 && native == bypass_native + 1 && native_info == &association,
               "NotHandled explicitly preserves the caller's directory association and original info pointer");
         const auto explicit_before = explicit_explorer;
-        prev_native = native;
-        association.hProcess = reinterpret_cast<HANDLE>(1);
-        const auto original_association_file = association.lpFile;
-        const auto original_association_parameters = association.lpParameters;
-        check(ShellExecuteExW(&association) && associated_pulse == association_before + 2 && explicit_explorer == explicit_before + 1 &&
-              native == prev_native + 1 && native_file_w == file && native_parameters_w == L"\"" + target_dir + L"\"" &&
-              native_w_input.fMask == SEE_MASK_NOCLOSEPROCESS && association.lpFile == original_association_file &&
-              association.lpParameters == original_association_parameters && association.hProcess == reinterpret_cast<HANDLE>(0x1234),
-              "known folder fallback bypasses the Pulse Directory association via explicit Explorer without replacing caller pointers");
+        for (const auto* verb : {static_cast<const wchar_t*>(nullptr), L"open"}) {
+            association.lpVerb = verb;
+            prev_native = native;
+            const auto default_hits = associated_pulse;
+            const auto sent_before = sent;
+            association.hProcess = reinterpret_cast<HANDLE>(1);
+            const auto original_association_file = association.lpFile;
+            check(ShellExecuteExW(&association) && associated_pulse == default_hits + 1 && explicit_explorer == explicit_before &&
+                  native == prev_native + 1 && sent == sent_before && native_info == &association && native_file_w == target_dir &&
+                  native_w_input.lpVerb == verb && native_w_input.fMask == SEE_MASK_NOCLOSEPROCESS &&
+                  association.lpFile == original_association_file && association.lpParameters == nullptr &&
+                  association.hProcess == reinterpret_cast<HANDLE>(0x1234),
+                  verb ? "handle-requesting physical folder open preserves its caller verb and output exactly once"
+                       : "reporter shape: handle-requesting default physical folder chooses its association without a forced Explorer redirect");
+        }
+        for (const ULONG extra : {ULONG(SEE_MASK_NOASYNC),
+                                  ULONG(SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI)}) {
+            association.lpVerb = nullptr;
+            association.fMask = SEE_MASK_NOCLOSEPROCESS | extra;
+            association.nShow = SW_SHOWDEFAULT;
+            const auto native_before = native;
+            const auto sent_before = sent;
+            check(ShellExecuteExW(&association) && native == native_before + 1 && sent == sent_before &&
+                  native_info == &association && native_file_w == target_dir && native_scope &&
+                  native_w_input.nShow == SW_SHOWDEFAULT && native_w_input.fMask == association.fMask &&
+                  association.hProcess == reinterpret_cast<HANDLE>(0x1234),
+                  "ProcessStart metadata flags preserve normal default directory association and handle");
+        }
+        std::string ansi_folder;
+        if (to_ansi(target_dir,ansi_folder)) {
+            SHELLEXECUTEINFOA ansi_association{};
+            ansi_association.cbSize=sizeof(ansi_association);
+            ansi_association.fMask=SEE_MASK_NOCLOSEPROCESS;
+            ansi_association.lpFile=ansi_folder.c_str();
+            ansi_association.nShow=SW_SHOWNORMAL;
+            const auto native_before = native;
+            const auto sent_before = sent;
+            check(ShellExecuteExA(&ansi_association) && native == native_before+1 && sent == sent_before &&
+                  native_info == &ansi_association && native_file_a == ansi_folder && native_a_input.lpVerb == nullptr &&
+                  native_a_input.fMask == SEE_MASK_NOCLOSEPROCESS && ansi_association.hProcess == reinterpret_cast<HANDLE>(0x1234),
+                  "ANSI reporter shape preserves original association semantics and caller process handle");
+        }
         simulate_folder_association = false;
         native_bool = FALSE; native_hr = E_ACCESSDENIED; native_instance = SE_ERR_ACCESSDENIED;
         const auto native_handle = reinterpret_cast<HANDLE>(0x1234);

@@ -77,7 +77,8 @@ public:
     // (Re)starts the decoders at `position` (100 ns). When paused, only the
     // first frame is shown and the audio waits, ready to resume at once.
     // An interim drag decodes one exact video frame and leaves audio unopened.
-    bool Start(int64_t position, float rate, SIZE box, bool playing, bool single_frame = false);
+    bool Start(int64_t position, float rate, SIZE box, bool playing, bool single_frame = false,
+               bool keep_decode_size = false);
     bool SelectTracks(int audio, int subtitle); // applied by the next Start
     void SetPlaying(bool playing);
     void SetVolume(float volume, bool muted);

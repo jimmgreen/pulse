@@ -63,6 +63,7 @@ int RunExtensionStoreFlowTest(pulse::AppState& s, const wchar_t* output_dir) {
     std::error_code error;
     std::filesystem::create_directories(output, error);
     if (error) return 2;
+    if (GetEnvironmentVariableW(L"PULSE_TEST_STAGING_PICKER_LAYOUT", nullptr, 0)) return RunExtensionStoreOperationsTest(s, output_dir);
     if (GetEnvironmentVariableW(L"PULSE_TEST_MORE_DIALOG_GLASS", nullptr, 0)) return RunRemainingDialogProbe(s, output);
     if (GetEnvironmentVariableW(L"PULSE_TEST_OWNED_DIALOG_GLASS", nullptr, 0)) return RunOwnedDialogGlassProbe(s, output);
     if (GetEnvironmentVariableW(L"PULSE_TEST_HOSTED_EDIT_COLORS", nullptr, 0)) return RunHostedEditGlassProbe(s, output);

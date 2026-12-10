@@ -13,15 +13,105 @@
 
 #include <cstdio>
 #include <initializer_list>
+#include <cmath>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace pulse::ui {
 struct FluentMenuTestPeer {
+    static bool ReadAlignedChevrons(FluentMenu& menu) {
+        menu.open_t_ms_ = -1.f;
+        menu.hover_row_ = -1;
+        if (!menu.Render() || !menu.surf_.bits) return false;
+        const auto* bits = static_cast<const uint32_t*>(menu.surf_.bits);
+        const int right = menu.ShadowMargin() + menu.model_.WidthPx();
+        const float scale = menu.scale_;
+        const auto column = [&](float row_right) {
+            return static_cast<int>(std::lround(
+                fluent::MenuChevronRight(row_right, scale) - fluent::kMenuChevronWidthDip * scale * 0.5f));
+        };
+        // The 📌 keeps the card edge on every row; a pinned submenu row moves
+        // its chevron just left of the pin, More keeps the edge column.
+        const int edge_center = column(static_cast<float>(right));
+        const int pinned_center = column(static_cast<float>(right) - fluent::kMenuPinnedChevronInsetDip * scale);
+        const int radius = static_cast<int>(std::ceil(8.f * scale));
+        const auto measure = [&](int row, int center) {
+            int count = 0, sum_x = 0;
+            const int mid = menu.ShadowMargin() + static_cast<int>(
+                menu.model_.RowTopPx(row) + menu.model_.RowHeightPx(row) * 0.5f);
+            for (int y = mid - radius; y <= mid + radius; ++y)
+                for (int x = center - radius; x <= center + radius; ++x) {
+                    const uint32_t pixel = bits[y * menu.surf_.w + x];
+                    const unsigned gray = (pixel >> 8) & 0xff;
+                    if (menu.dark_ ? gray > 145 : gray < 115) { ++count; sum_x += x; }
+                }
+            return count ? float(sum_x) / count : -1.0f;
+        };
+        const float open_with = measure(0, pinned_center), more = measure(1, edge_center);
+        return open_with >= 0.f && more >= 0.f &&
+            std::abs((open_with - pinned_center) - (more - edge_center)) < 0.75f &&
+            pinned_center + radius < fluent::MenuTrailingActionRight(static_cast<float>(right), scale, true) - 26.f * scale &&
+            fluent::MenuTrailingActionRight(static_cast<float>(right), scale, true) ==
+                fluent::MenuTrailingActionRight(static_cast<float>(right), scale, false);
+    }
+    // Cascade depth 2: the pointer leaves the open row towards its child
+    // flyout. Cutting across a neighbour row inside the aim triangle, or
+    // touching the open row's own pin, must not close the child; a pointer
+    // that settles elsewhere schedules the close instead of doing it at once.
+    static bool AimKeepsChildFlyout(FluentMenu& menu) {
+        const auto point = [&](const FluentMenuModel& model, int row, float from_right_dip) {
+            const float right = static_cast<float>(menu.ShadowMargin() + model.WidthPx());
+            return POINT{static_cast<LONG>(right - from_right_dip * menu.scale_),
+                         menu.ShadowMargin() + static_cast<int>(model.RowTopPx(row) + model.RowHeightPx(row) * 0.5f)};
+        };
+        menu.sub_ = &menu.first_sub_;
+        menu.OnMouse(POINT{menu.ShadowMargin() + 40, menu.ShadowMargin() +
+            static_cast<int>(menu.model_.RowTopPx(1) + menu.model_.RowHeightPx(1) * 0.5f)}, true);
+        if (menu.first_sub_.parent_row != 1) return false;
+        menu.sub_ = &menu.first_sub_;
+        menu.OnSubMouse(point(menu.first_sub_.model, 0, 120.f), true);
+        if (menu.deeper_subs_.empty() || menu.deeper_subs_.front()->parent_row != 0) return false;
+        const auto* child = menu.deeper_subs_.front().get();
+        RECT fly{}, card{};
+        if (!GetWindowRect(child->hwnd, &fly) || !GetWindowRect(menu.first_sub_.hwnd, &card) || fly.left < card.left)
+            return false; // the points below assume a right-hand cascade
+        menu.sub_ = &menu.first_sub_;
+        menu.OnSubMouse(point(menu.first_sub_.model, 0, 60.f), false);
+        menu.sub_ = &menu.first_sub_;
+        menu.OnSubMouse(point(menu.first_sub_.model, 1, 20.f), false); // diagonal towards the flyout
+        if (child->parent_row != 0 || !menu.first_sub_.close_pending || menu.first_sub_.close_delay_ms < 299.0)
+            return false;
+        menu.sub_ = &menu.first_sub_;
+        menu.OnSubMouse(point(menu.first_sub_.model, 0, 19.f), false); // the open row's own pin
+        if (child->parent_row != 0 || menu.first_sub_.close_pending) return false;
+        menu.sub_ = &menu.first_sub_;
+        menu.OnSubMouse(point(menu.first_sub_.model, 1, 150.f), false); // away from the flyout
+        return child->parent_row == 0 && menu.first_sub_.close_pending && menu.first_sub_.close_delay_ms < 161.0;
+    }
+    static bool MoveNativeBlock(FluentMenu& menu) {
+        menu.OpenSubmenu(1, 0);
+        if (menu.first_sub_.parent_row != 1 || !IsWindowVisible(menu.first_sub_.hwnd)) return false;
+        auto base = menu.model_.Items();
+        auto promoted = base;
+        auto group = promoted[1].children;
+        promoted.pop_back();
+        promoted.insert(promoted.end(), group.begin(), group.end());
+        if (!menu.ReplaceItems(std::move(promoted), true) || menu.first_sub_.parent_row >= 0 ||
+            IsWindowVisible(menu.first_sub_.hwnd)) return false;
+        const auto* caption = menu.model_.At(1);
+        const auto* last = menu.model_.At(7);
+        if (!caption || !caption->heading || !caption->group_start || !last || !last->group_end ||
+            menu.model_.Count() != 8) return false;
+        return menu.ReplaceItems(std::move(base), true) && menu.model_.Count() == 2;
+    }
     static bool PinHeaderFromMore(FluentMenu& menu, bool row_popover) {
         const auto point = [&](const FluentMenuModel& model, int row, bool trailing) {
-            return POINT{menu.ShadowMargin() + (trailing ? model.WidthPx() - static_cast<int>(18 * menu.scale_) : 40),
+            const auto* item = model.At(row);
+            const float right = static_cast<float>(menu.ShadowMargin() + model.WidthPx());
+            return POINT{trailing ? static_cast<LONG>(fluent::MenuTrailingActionRight(
+                right, menu.scale_, item && !item->children.empty()) - 12.f * menu.scale_)
+                                  : static_cast<LONG>(menu.ShadowMargin() + 40),
                          menu.ShadowMargin() + static_cast<int>(model.RowTopPx(row) + model.RowHeightPx(row) * 0.5f)};
         };
         menu.sub_ = &menu.first_sub_;
@@ -316,6 +406,12 @@ constexpr UINT kPinCascadeProbe = WM_APP + 78;
 constexpr UINT kLateSectionProbe = WM_APP + 79;
 bool g_late_section_ok = false;
 bool g_pin_cascade_ok = false;
+bool g_native_move_ok = false;
+constexpr UINT kNativeMoveProbe = WM_APP + 80;
+constexpr UINT kArrowProbe = WM_APP + 81;
+constexpr UINT kAimProbe = WM_APP + 82;
+bool g_aim_ok = false;
+bool g_arrow_ok = false;
 constexpr UINT_PTR kMouseTreeTimer = 78;
 int g_mouse_stage = -1;
 int g_mouse_max_windows = 0;
@@ -374,6 +470,18 @@ LRESULT CALLBACK OwnerProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
         g_late_section_ok = pulse::ui::FluentMenuTestPeer::LateSection(*g_menu, wparam != 0);
         if (wparam || !g_late_section_ok) g_menu->Dismiss();
         return 0;
+    }
+    if (msg == kArrowProbe && g_menu) {
+        g_arrow_ok = pulse::ui::FluentMenuTestPeer::ReadAlignedChevrons(*g_menu);
+        g_menu->Dismiss();
+    }
+    if (msg == kAimProbe && g_menu) {
+        g_aim_ok = pulse::ui::FluentMenuTestPeer::AimKeepsChildFlyout(*g_menu);
+        g_menu->Dismiss();
+    }
+    if (msg == kNativeMoveProbe && g_menu) {
+        g_native_move_ok = pulse::ui::FluentMenuTestPeer::MoveNativeBlock(*g_menu);
+        g_menu->Dismiss();
     }
     if (msg == kPinCascadeProbe && g_menu) {
         g_pin_cascade_ok = pulse::ui::FluentMenuTestPeer::PinHeaderFromMore(*g_menu, wparam != 0);
@@ -456,7 +564,7 @@ void GlassCascadeSource(HWND owner, pulse::ui::Compositor& compositor) {
     compositor.TrackFlyoutFrames(false);
 }
 
-void GuiChecks(bool nested_only = false, float scale = 1.0f, bool dark = false) {
+void GuiChecks(bool nested_only = false, float scale = 1.0f, bool dark = false, bool arrow_only = false) {
     WNDCLASSW wc{};
     wc.lpfnWndProc = OwnerProc;
     wc.hInstance = GetModuleHandleW(nullptr);
@@ -499,7 +607,66 @@ void GuiChecks(bool nested_only = false, float scale = 1.0f, bool dark = false) 
         const POINT at{ cursor.x < mid_x ? mi.rcWork.right - 420 : mi.rcWork.left + 40,
                         cursor.y < mid_y ? mi.rcWork.bottom - 480 : mi.rcWork.top + 40 };
 
-        if (nested_only) {
+        // Static owner frames can first become available after transparent
+        // warm-up. No mouse event or new owner frame should be necessary.
+        if (!nested_only) {
+            int misses = 0, recovered = 0;
+            const ULONGLONG start = GetTickCount64();
+            menu.SetMaterialPainter([&](ID2D1DeviceContext* dc, const D2D1_RECT_F& rect, POINT,
+                                        float radius, bool) {
+                if (GetTickCount64() - start < 96 || misses < 2) { ++misses; return false; }
+                ID2D1SolidColorBrush* brush = nullptr;
+                if (FAILED(dc->CreateSolidColorBrush(D2D1::ColorF(0.16f, 0.38f, 0.54f), &brush))) return false;
+                dc->FillRoundedRectangle(D2D1::RoundedRect(rect, radius, radius), brush);
+                brush->Release();
+                ++recovered;
+                return true;
+            });
+            SetTimer(g_owner, kWatchdog, 480, nullptr);
+            menu.TrackPopup(at, {Row(1, L"Open")});
+            KillTimer(g_owner, kWatchdog);
+            menu.SetMaterialPainter({});
+            Check(misses >= 2 && recovered > 0, "static root recovers if its sample misses both first-frame paints, without input");
+        }
+        // Test real raster positions and not just the shared layout constants.
+        // Native-looking (icon font) row owns a pin; More has icon and count.
+        auto open_with = Row(0, L"Open with a very long installed application label");
+        open_with.children = {Row(412, L"Open in test viewer")};
+        open_with.trailing_command = 502;
+        open_with.trailing_glyph = L"\xE718";
+        open_with.trailing_glyph_always = true;
+        auto more_row = Row(0, L"More");
+        more_row.children = {Row(413, L"Extra command")};
+        more_row.shortcut = L"19";
+        more_row.vector_icon = pulse::ui::StoreIcon::ChevronRight;
+        g_arrow_ok = false;
+        PostMessageW(g_owner, kArrowProbe, 0, 0);
+        SetTimer(g_owner, kWatchdog, 1500, nullptr);
+        menu.TrackPopup(at, {open_with, more_row});
+        KillTimer(g_owner, kWatchdog);
+        Check(g_arrow_ok, "pins share one edge column; a pinned submenu row's arrow sits left of its pin");
+        {
+            auto send = Row(0, L"Send to a fairly long destination");
+            send.children = {Row(421, L"Desktop (create shortcut)"), Row(422, L"Compressed (zipped) folder"),
+                             Row(423, L"Mail recipient")};
+            send.trailing_command = 503;
+            send.trailing_glyph = L"\xE718";
+            send.trailing_glyph_always = true;
+            auto more = Row(0, L"More");
+            more.children = {send, Row(424, L"Plain command with a long label"), Row(425, L"Another plain command")};
+            g_aim_ok = false;
+            PostMessageW(g_owner, kAimProbe, 0, 0);
+            SetTimer(g_owner, kWatchdog, 1500, nullptr);
+            menu.TrackPopup(at, {Row(426, L"Open"), more});
+            KillTimer(g_owner, kWatchdog);
+            Check(g_aim_ok, "second-level flyout: aiming across a row or over its pin keeps the child; settling elsewhere closes it after a delay");
+        }
+        wchar_t arrow_png[1024]{};
+        if (GetEnvironmentVariableW(L"PULSE_TEST_MENU_ARROW_SHOT", arrow_png, ARRAYSIZE(arrow_png)))
+            Check(menu.SaveDebugSnapshot(arrow_png, {open_with, more_row}), "save synthetic arrow layout PNG");
+        if (arrow_only) {
+            g_menu = nullptr;
+        } else if (nested_only) {
             menu.SetTopmost(true);
             auto leaf = Row(8123, L"Run", L'R');
             auto third = Row(0, L"Third", L'T'); third.children = {leaf};
@@ -605,6 +772,27 @@ void GuiChecks(bool nested_only = false, float scale = 1.0f, bool dark = false) 
                       "root unpin returns immediately; vertical sibling switches settle at the new anchor after a short dwell");
         }
 
+        {
+            auto block = Row(0, L"More");
+            block.placement_key = L"pulse:context-more";
+            block.instant_flyout = true;
+            auto caption = Row(0, L"7-Zip");
+            caption.heading = caption.group_tint = caption.group_start = true;
+            caption.placement_key = L"native-caption:3:zip7-Zip";
+            block.children.push_back(caption);
+            for (int i = 1; i <= 6; ++i) {
+                auto member = Row(8200 + i, (L"Zip " + std::to_wstring(i)).c_str());
+                member.group_tint = true;
+                member.group_end = i == 6;
+                block.children.push_back(member);
+            }
+            g_native_move_ok = false;
+            PostMessageW(g_owner, kNativeMoveProbe, 0, 0);
+            SetTimer(g_owner, kWatchdog, 1500, nullptr);
+            menu.TrackPopup(at, {Row(1, L"Open"), block});
+            KillTimer(g_owner, kWatchdog);
+            Check(g_native_move_ok, "group reflow: real visible More may collapse entirely on promotion, then return");
+        }
         // A filter menu opens with its first row highlighted; when that is a
         // swatch strip, Enter after typing a name used to do nothing at all.
         const auto naming = [](const std::wstring&) { return NamingMenu(); };
@@ -654,11 +842,12 @@ void GuiChecks(bool nested_only = false, float scale = 1.0f, bool dark = false) 
 
 int wmain(int argc, wchar_t** argv) {
     const bool nested_only = argc > 1 && std::wstring(argv[1]) == L"--nested-only";
-    if (!nested_only) PureChecks();
+    const bool arrow_only = argc > 1 && std::wstring(argv[1]) == L"--arrow-only";
+    if (!nested_only && !arrow_only) PureChecks();
     if (argc > 1 && std::wstring(argv[1]) == L"--pure-only") return failures ? 1 : 0;
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    GuiChecks(nested_only, argc > 2 ? static_cast<float>(_wtof(argv[2])) : 1.0f,
-              argc > 3 && std::wstring(argv[3]) == L"dark");
+    GuiChecks(nested_only || arrow_only, argc > 2 ? static_cast<float>(_wtof(argv[2])) : 1.0f,
+              argc > 3 && std::wstring(argv[3]) == L"dark", arrow_only);
     CoUninitialize();
     return failures ? 1 : 0;
 }

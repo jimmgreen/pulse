@@ -154,6 +154,7 @@ struct Tab {
     size_t file_count = 0;
     std::wstring pending_selected_name;
     std::wstring pending_preview_rename;
+    std::wstring pending_external_reveal_name; // One-shot request, not a snapshot of the current selection.
     std::vector<std::wstring> pending_selected_names;
     // Identity capture belongs to a refresh; explicit name intents remain separate.
     uint64_t pending_selection_key_revision = UINT64_MAX;
@@ -312,6 +313,7 @@ struct Tab {
     // The row keyboard navigation starts from.
     int FocusIndex() const { return HasCaret() ? caret_index : selected_index; }
     bool IsSelected(int index) const;
+    bool InheritsTreeSelection(int index) const;
     int SelectedCount() const;
     std::vector<int> SelectedIndices() const;
     // Sum of selected file sizes (folders counted, not sized). Cached per

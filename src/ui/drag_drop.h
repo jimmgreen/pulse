@@ -259,6 +259,7 @@ private:
     DWORD keys_ = 0;
     bool scrolling_ = false;
     bool virtual_files_ = false;
+    bool repository_urls_ = false;
     bool bandizip_fast_drop_ = false;
     STGMEDIUM hover_hdrop_{}; // Pins transient provider-owned paths between DragEnter and Drop.
     SevenZipDirectDropSession seven_zip_direct_;

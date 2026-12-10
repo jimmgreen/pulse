@@ -1737,7 +1737,7 @@ void StartDragOut(AppState& s) {
     const bool archive = caps.kind == app::SelectionKind::Vfs;
     std::vector<std::wstring> paths = archive ? VfsStageSelectionForDrag(s, *tab)
                                     : device  ? SelectedShellIds(*tab)
-                                              : SelectedFullPaths(*tab);
+                                              : SelectedFullPaths(*tab, true);
     if (paths.empty()) return;
     if (!device)
         for (auto& path : paths) path = ClipboardPath(path);

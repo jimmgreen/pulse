@@ -610,6 +610,8 @@ std::vector<ui::FluentMenuItem> ContextMenuCommandRows(AppState& owner, bool* wa
         } else {
             ui::FluentMenuItem caption;
             caption.heading = true; caption.text = Wide(head.group);
+            caption.placement_key = L"native-caption:" + std::to_wstring(head.package.size()) +
+                                    L":" + Wide(head.package) + Wide(head.group);
             caption.trailing_command = SettingsCommand(owner, head.package);
             caption.enabled = caption.trailing_command != 0;
             caption.trailing_vector_icon = ui::StoreIcon::Gear;

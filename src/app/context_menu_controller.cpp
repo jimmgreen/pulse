@@ -661,9 +661,23 @@ std::vector<ui::FluentMenuItem> ContextMenuController::BuildOpenDisplay(
 }
 
 std::vector<ui::FluentMenuItem> ContextMenuController::ReconcileDisplay(
-    ContextMenuPrefs& prefs, bool& prefs_changed, uint64_t now, bool allow_growth) {
+    ContextMenuPrefs& prefs, bool& prefs_changed, uint64_t now, bool allow_growth, bool explicit_reflow) {
     if (shown_.empty()) return {};  // not a menu BuildOpenDisplay made
     const auto fresh = BuildDisplay(prefs, base_items_, prefs_changed);
+    if (explicit_reflow) {
+        const auto captions = [](const auto& rows) {
+            std::vector<std::wstring> keys;
+            for (const auto& row : rows) if (row.placement_key.starts_with(L"native-caption:"))
+                keys.push_back(row.placement_key);
+            return keys;
+        };
+        if (captions(shown_) != captions(fresh)) {
+            // A full block needs a canonical reflow, including removing its
+            // old caption/More copy rather than greying either out.
+            pending_stats_ = {};
+            return fresh;
+        }
+    }
     const auto shown = ShownWithPinnedHere(fresh);
     if (!allow_growth) return ReconcileCtxDisplay(shown, fresh, &pending_stats_, false);
     auto out = ReconcileCtxDisplay(shown, fresh, &pending_stats_);
@@ -828,12 +842,37 @@ bool ContextMenuController::ExecuteShellCommand(
         };
         if (!capture_snapshot(menu_com_items_))
             capture_snapshot(com_items_);
-        if (!com_ready_ && wait_until_ready) wait_until_ready();
-        const uint32_t live = has_snapshot ? ResolveLiveComId(snapshot, snap_parent) : 0;
+        // A partial host answer already carries a stable wire route for each
+        // completed handler. Do not block input waiting for unrelated handlers
+        // when this exact, non-predicted leaf can already be dispatched.
+        uint32_t exact_partial_id = 0;
+        if (!com_ready_ && token_ && has_snapshot && snapshot.enabled &&
+            !snapshot.has_children && snapshot.id != 0 &&
+            !(snapshot.id >= kPredictedIdFirst && snapshot.id <= kPredictedIdLast)) {
+            const auto parents = ParentKeys(com_items_);
+            for (size_t i = 0; i < com_items_.size(); ++i) {
+                const auto& item = com_items_[i];
+                if (item.id == snapshot.id && item.enabled && !item.has_children &&
+                    item.clsid == snapshot.clsid && parents[i] == snap_parent &&
+                    item.child == snapshot.child && item.depth == snapshot.depth &&
+                    item.text == snapshot.text && item.verb == snapshot.verb) {
+                    exact_partial_id = item.id;
+                    break;
+                }
+            }
+        }
+        if (exact_partial_id == 0 && !com_ready_ && wait_until_ready) wait_until_ready();
+        const uint32_t live = exact_partial_id != 0 ? exact_partial_id :
+                              has_snapshot ? ResolveLiveComId(snapshot, snap_parent) : 0;
         // A recycled session-local ID cannot stand in for a missing action.
         if (token_ && (live != 0 ||
                        (!com_ready_ && (!snapshot.text.empty() || !snapshot.verb.empty())))) {
-            if (operations_.invoke) operations_.invoke(token_, live, snapshot.verb, snapshot.text);
+            if (operations_.invoke) {
+                // A live partial wire route is scoped to this host session.
+                // If it disappeared, never let the host guess by label/verb.
+                if (exact_partial_id != 0) operations_.invoke(token_, live, {}, {});
+                else operations_.invoke(token_, live, snapshot.verb, snapshot.text);
+            }
             token_ = 0;
         }
         Close();

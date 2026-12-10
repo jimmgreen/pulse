@@ -1878,7 +1878,12 @@ void Painter::DrawMenuItem(const MenuItemSpec& spec) {
     // 8-12 px for a 13 px body font at common DPI scales and clips CJK glyphs.
     auto content = item;
     content.left += spec.radio_group ? Px(4.0f) : Px(10.0f);
-    content.right -= Px(10.0f) + spec.trailing_reserve;
+    const float arrow_right = MenuChevronRight(spec.bounds.right, scale_);
+    const float arrow_left = arrow_right - Px(kMenuChevronWidthDip);
+    const auto arrow_bounds = D2D1::RectF(arrow_left, content.top, arrow_right, content.bottom);
+    if (spec.has_submenu) content.right = arrow_left - Px(kMenuChevronGapDip);
+    else content.right -= Px(10.0f);
+    content.right -= spec.trailing_reserve;
     if (spec.toggle) {
         auto state = spec.state;
         state.checked = spec.checked;
@@ -1958,22 +1963,13 @@ void Painter::DrawMenuItem(const MenuItemSpec& spec) {
     }
     content.left += icon_width + Px(spec.group_tint ? 10.0f : 8.0f);
     if (spec.has_submenu) {
-        // Fluent chevron in a 22px column — the old shortcut-column "›" was
-        // caption-sized and looked like a punctuation mark. 12px like WinUI's
-        // MenuFlyoutSubItem, in step with the 13px labels.
-        const float chevron = Px(22.0f);
-        const auto arrow_bounds = D2D1::RectF(content.right - chevron, content.top,
-                                              content.right, content.bottom);
-        if (spec.vector_icon != StoreIcon::None || spec.custom_icon != 0) {
-            const float side = Px(12.0f);
-            const float x = (arrow_bounds.left + arrow_bounds.right - side) * .5f;
-            const float y = (arrow_bounds.top + arrow_bounds.bottom - side) * .5f;
-            DrawStoreIcon(dc_, ScratchBrush(foreground), D2D1::RectF(x, y, x + side, y + side),
-                          StoreIcon::ChevronRight, Px(1.35f));
-        } else {
-            DrawGlyphWithFormat(kChevronRight, arrow_bounds, foreground, MenuChevronFormat());
-        }
-        content.right -= chevron + Px(4.0f);
+        // Keep the same geometry and icon on all submenu rows, regardless
+        // of the icon and actions on the left side of that row.
+        const float side = Px(12.0f);
+        const float x = (arrow_bounds.left + arrow_bounds.right - side) * .5f;
+        const float y = (arrow_bounds.top + arrow_bounds.bottom - side) * .5f;
+        DrawStoreIcon(dc_, ScratchBrush(foreground), D2D1::RectF(x, y, x + side, y + side),
+                      StoreIcon::ChevronRight, Px(1.35f));
     }
     // A flyout row may still show its current value before the chevron
     // (the command palette's 名称 ↑ ›): it takes the shortcut column.

@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include <commdlg.h>
+#include <commctrl.h>
 #include <functional>
 #include <vector>
 #include <span>
@@ -15,6 +16,8 @@ public:
     LegacyHookHost(const LegacyHookHost&) = delete;
     LegacyHookHost& operator=(const LegacyHookHost&) = delete;
     HRESULT Prepare();
+    // Before showing a custom picker; never load a host DLL to satisfy this.
+    HRESULT PrepareParentMessages() noexcept;
     static bool AppendTemplateSupported(std::span<const BYTE> bytes) noexcept;
     using ParentMessage = std::function<LRESULT(UINT, WPARAM, LPARAM)>;
     HRESULT Create(HWND parent, ParentMessage message = {});
@@ -34,6 +37,11 @@ private:
     static LRESULT CALLBACK ParentProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     void PopulateProxyControls(HWND host_parent) noexcept;
     ParentMessage parent_message_;
+    HMODULE subclass_module_ = nullptr;
+    decltype(&::SetWindowSubclass) set_subclass_ = nullptr;
+    decltype(&::RemoveWindowSubclass) remove_subclass_ = nullptr;
+    decltype(&::DefSubclassProc) default_subclass_ = nullptr;
+    bool subclass_attached_ = false;
     std::vector<BYTE> template_;
     bool prepared_ = false;
     void* input_ = nullptr;

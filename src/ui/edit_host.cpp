@@ -207,6 +207,7 @@ HWND CreatePulsePaintedChildEdit(HWND parent, const wchar_t* text, DWORD edit_st
     state.release();
     return edit;
 }
+bool IsChildEditParentPainted(HWND edit) { return PaintedState(edit) != nullptr; }
 bool SetChildEditParentPainted(HWND edit, bool enabled) {
     const auto state = PaintedState(edit);
     if (enabled == (state != nullptr)) return true;
@@ -248,7 +249,11 @@ constexpr wchar_t kRasterMatte[] = L"Pulse.EditRasterMatte";
 bool SetEditRasterMatte(HWND edit, HDC dc, COLORREF foreground) {
     const auto pass = reinterpret_cast<UINT_PTR>(GetPropW(edit, kRasterMatte));
     if (!pass || !dc) return false;
-    const COLORREF matte = pass == 1 ? RGB(0,0,0) : RGB(255,255,255);
+    // Mark this pass as handled. Without a cooperating WM_CTLCOLOR handler,
+    // the two rasters may contain the same opaque EDIT background.
+    if (!(pass & 4) &&
+        !SetPropW(edit, kRasterMatte, reinterpret_cast<HANDLE>(pass | 4))) return false;
+    const COLORREF matte = (pass & 3) == 1 ? RGB(0,0,0) : RGB(255,255,255);
     SetDCBrushColor(dc, matte);
     SetBkColor(dc, matte);
     SetBkMode(dc, OPAQUE);
@@ -298,9 +303,11 @@ bool DrawPulsePaintedChildEdit(Compositor& compositor, IDWriteTextFormat* format
         if (pass) std::fill_n(data, count, pass == 1 ? 0u : 0x00ffffffu);
         SendMessageW(hwnd, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(dc), PRF_CLIENT | PRF_ERASEBKGND);
         GdiFlush();
+        const bool handled = !pass ||
+            reinterpret_cast<UINT_PTR>(GetPropW(hwnd, kRasterMatte)) == (pass | 4);
         if (pass) RemovePropW(hwnd, kRasterMatte);
         RemovePropW(hwnd, L"Pulse.EditOffscreenPrint");
-        return true;
+        return handled;
     };
     if (ok && transparent) {
         ok = paint(1);

@@ -128,6 +128,22 @@ struct TabSpec {
     bool show_close = false;
 };
 
+inline constexpr float kMenuChevronWidthDip = 22.0f;
+inline constexpr float kMenuChevronOuterDip = 16.0f;
+inline constexpr float kMenuChevronGapDip = 4.0f;
+// A submenu row that also has a trailing 📌: the row ends this far before the
+// card edge, so its chevron lands just left of the pin column.
+inline constexpr float kMenuPinnedChevronInsetDip = 18.0f;
+
+inline float MenuChevronRight(float card_right, float scale) noexcept {
+    return card_right - kMenuChevronOuterDip * scale;
+}
+inline float MenuTrailingActionRight(float card_right, float scale, bool submenu) noexcept {
+    // The 📌 column keeps one x on every row; a submenu row moves its chevron
+    // to the left of the pin instead (kMenuPinnedChevronInsetDip).
+    (void)submenu;
+    return card_right - 6.0f * scale;
+}
 struct MenuItemSpec {
     D2D1_RECT_F bounds{};
     std::wstring_view text;

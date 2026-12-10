@@ -78,8 +78,8 @@ CLIPFORMAT CfFileContents() {
 // bytes_read on the final partial chunk, verifying stream drain semantics.
 class ChunkedMemoryStream final : public IStream {
 public:
-    explicit ChunkedMemoryStream(std::string data, size_t max_chunk = 4096)
-        : data_(std::move(data)), max_chunk_(max_chunk) {}
+    explicit ChunkedMemoryStream(std::string data, size_t max_chunk = 4096, bool at_end = false, bool seekable = false)
+        : data_(std::move(data)), pos_(at_end ? data_.size() : 0), max_chunk_(max_chunk), seekable_(seekable) {}
 
     IFACEMETHODIMP QueryInterface(REFIID riid, void** out) override {
         if (!out) return E_POINTER;
@@ -111,7 +111,13 @@ public:
         return (to_read < cb) ? S_FALSE : S_OK;
     }
     IFACEMETHODIMP Write(const void*, ULONG, ULONG*) override { return E_NOTIMPL; }
-    IFACEMETHODIMP Seek(LARGE_INTEGER, DWORD, ULARGE_INTEGER*) override { return E_NOTIMPL; }
+    IFACEMETHODIMP Seek(LARGE_INTEGER move, DWORD origin, ULARGE_INTEGER* where) override {
+        if (!seekable_) return E_NOTIMPL;
+        if (move.QuadPart || origin != STREAM_SEEK_SET) return STG_E_INVALIDFUNCTION;
+        pos_ = 0;
+        if (where) where->QuadPart = 0;
+        return S_OK;
+    }
     IFACEMETHODIMP SetSize(ULARGE_INTEGER) override { return E_NOTIMPL; }
     IFACEMETHODIMP CopyTo(IStream*, ULARGE_INTEGER, ULARGE_INTEGER*, ULARGE_INTEGER*) override { return E_NOTIMPL; }
     IFACEMETHODIMP Commit(DWORD) override { return E_NOTIMPL; }
@@ -126,6 +132,7 @@ private:
     std::string data_;
     size_t pos_ = 0;
     size_t max_chunk_ = 4096;
+    bool seekable_ = false;
 };
 
 enum class MockMediumKind { Stream, HGlobal, Storage };
@@ -147,6 +154,13 @@ class MockVirtualDataObject final : public IDataObject, public IDataObjectAsyncC
 public:
     std::vector<MockEntry> entries;
     bool ansi_only = false;
+    bool repository_shape = false, stream_at_end = false, stream_seekable = true;
+    bool no_repository_descriptor = false;
+    int missing_stream_index = -1;
+    int denied_get_index = -1;
+    DWORD advertised_preference = 0;
+    unsigned descriptor_reads = 0, stream_reads = 0;
+    std::vector<std::wstring> hdrop_names;
     bool expose_async_iface = false;
     BOOL async_mode = FALSE;
     bool reject_combined_tymed = false;
@@ -185,8 +199,10 @@ public:
     IFACEMETHODIMP QueryGetData(FORMATETC* fmt) override {
         if (!fmt) return E_POINTER;
         if (fmt->dwAspect != DVASPECT_CONTENT) return DV_E_DVASPECT;
+        if (repository_shape && fmt->cfFormat == RegisterClipboardFormatW(L"TSVN_SVNURL") &&
+            (fmt->tymed & TYMED_HGLOBAL)) return S_OK;
         if (fmt->cfFormat == CfDescriptorW()) {
-            if (ansi_only) return S_FALSE; // Mirrors zipfldr returning S_FALSE on unsupported format!
+            if (no_repository_descriptor || ansi_only) return S_FALSE; // Mirrors zipfldr returning S_FALSE on unsupported format!
             return (fmt->tymed & TYMED_HGLOBAL) ? S_OK : DV_E_TYMED;
         }
         if (fmt->cfFormat == CfDescriptorA()) {
@@ -194,6 +210,7 @@ public:
         }
         if (fmt->cfFormat == CfFileContents()) {
             if (fmt->lindex < 0 || static_cast<size_t>(fmt->lindex) >= entries.size()) return DV_E_LINDEX;
+            if (fmt->lindex == missing_stream_index) return DV_E_LINDEX;
             if (reject_combined_tymed && (fmt->tymed & (fmt->tymed - 1)) != 0) return DV_E_TYMED;
             const auto& e = entries[static_cast<size_t>(fmt->lindex)];
             if (e.is_dir) return S_OK; // Like zipfldr: QueryGetData says S_OK, GetData returns E_FAIL
@@ -210,9 +227,38 @@ public:
             ++destroyed_accesses;
             return E_FAIL;
         }
+        if (advertised_preference && fmt->cfFormat == RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT) &&
+            (fmt->tymed & TYMED_HGLOBAL)) {
+            HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DWORD));
+            DWORD* value = static_cast<DWORD*>(h ? GlobalLock(h) : nullptr);
+            if (!value) { if (h) GlobalFree(h); return E_OUTOFMEMORY; }
+            *value = advertised_preference;
+            GlobalUnlock(h);
+            out->tymed = TYMED_HGLOBAL; out->hGlobal = h;
+            return S_OK;
+        }
+        // The repository provider contradicts QueryGetData(CF_HDROP):
+        // GetData nevertheless materializes a DROPFILES array of URLs.
+        if (fmt->cfFormat == CF_HDROP && !hdrop_names.empty() && (fmt->tymed & TYMED_HGLOBAL)) {
+            size_t chars = 1;
+            for (const auto& name : hdrop_names) chars += name.size() + 1;
+            HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DROPFILES) + chars * sizeof(wchar_t));
+            auto* header = static_cast<DROPFILES*>(h ? GlobalLock(h) : nullptr);
+            if (!header) { if (h) GlobalFree(h); return E_OUTOFMEMORY; }
+            header->pFiles = sizeof(DROPFILES); header->fWide = TRUE;
+            auto* names = reinterpret_cast<wchar_t*>(header + 1);
+            for (const auto& name : hdrop_names) {
+                std::copy(name.begin(), name.end(), names);
+                names += name.size() + 1;
+            }
+            GlobalUnlock(h);
+            out->tymed = TYMED_HGLOBAL; out->hGlobal = h;
+            return S_OK;
+        }
         if (fmt->cfFormat == CfDescriptorW()) {
             if (ansi_only) return DV_E_FORMATETC;
             if (!(fmt->tymed & TYMED_HGLOBAL)) return DV_E_TYMED;
+            ++descriptor_reads;
             return RenderDescriptorW(*out);
         }
         if (fmt->cfFormat == CfDescriptorA()) {
@@ -227,10 +273,13 @@ public:
                 ++dir_contents_calls;
                 return E_FAIL;
             }
+            if (fmt->lindex == missing_stream_index) return DV_E_LINDEX;
             if (reject_combined_tymed && (fmt->tymed & (fmt->tymed - 1)) != 0) return DV_E_TYMED;
+            ++stream_reads;
+            if (fmt->lindex == denied_get_index) return STG_E_ACCESSDENIED;
             if (always_return_stream) {
                 out->tymed = TYMED_ISTREAM;
-                out->pstm = new ChunkedMemoryStream(e.payload, e.stream_chunk);
+                out->pstm = new ChunkedMemoryStream(e.payload, e.stream_chunk, stream_at_end, repository_shape && stream_seekable);
                 return S_OK;
             }
             const DWORD offered = OfferedTymed(e.medium);
@@ -308,7 +357,7 @@ private:
             fd.dwFileAttributes = (e.is_dir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL) | e.extra_attrs;
             if (e.set_size && !e.is_dir) {
                 fd.dwFlags |= FD_FILESIZE;
-                const uint64_t sz = e.payload.size();
+                const uint64_t sz = repository_shape ? 0 : e.payload.size();
                 fd.nFileSizeLow = static_cast<DWORD>(sz & 0xFFFFFFFFULL);
                 fd.nFileSizeHigh = static_cast<DWORD>(sz >> 32);
             }
@@ -343,7 +392,7 @@ private:
             fd.dwFileAttributes = (e.is_dir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL) | e.extra_attrs;
             if (e.set_size && !e.is_dir) {
                 fd.dwFlags |= FD_FILESIZE;
-                const uint64_t sz = e.payload.size();
+                const uint64_t sz = repository_shape ? 0 : e.payload.size();
                 fd.nFileSizeLow = static_cast<DWORD>(sz & 0xFFFFFFFFULL);
                 fd.nFileSizeHigh = static_cast<DWORD>(sz >> 32);
             }
@@ -359,10 +408,10 @@ private:
         return S_OK;
     }
 
-    static HRESULT RenderContents(const MockEntry& e, STGMEDIUM& out) {
+    HRESULT RenderContents(const MockEntry& e, STGMEDIUM& out) {
         if (e.medium == MockMediumKind::Stream) {
             out.tymed = TYMED_ISTREAM;
-            out.pstm = new ChunkedMemoryStream(e.payload, e.stream_chunk);
+            out.pstm = new ChunkedMemoryStream(e.payload, e.stream_chunk, stream_at_end, repository_shape && stream_seekable);
             return S_OK;
         }
         if (e.medium == MockMediumKind::HGlobal) {
@@ -893,6 +942,118 @@ void TestMockVirtualDrops(const fsys::path& root) {
           L"QueueVirtualFileDrop runs StartOperation -> worker STA extract -> EndOperation for async source");
 }
 
+void TestRepositoryVirtualDrop(const fsys::path& root) {
+    using namespace pulse::ui;
+    using namespace pulse::ops;
+    // Has a zip/XLSX signature, embedded NUL and multiple uneven stream reads.
+    const std::string bytes = std::string("PK", 2) + char(3) + char(4) + std::string(4303, 'A') + char(0) + "end";
+    FILETIME repository_time{};
+    SYSTEMTIME historical{};
+    historical.wYear = 2003; historical.wMonth = 2; historical.wDay = 10;
+    SystemTimeToFileTime(&historical, &repository_time);
+    const auto mod_in_window = [](const fsys::path& path, const FILETIME& before, const FILETIME& after) {
+        WIN32_FILE_ATTRIBUTE_DATA stats{};
+        return GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &stats) &&
+            CompareFileTime(&stats.ftLastWriteTime, &before) >= 0 &&
+            CompareFileTime(&stats.ftLastWriteTime, &after) <= 0 &&
+            CompareFileTime(&stats.ftCreationTime, &before) >= 0 &&
+            CompareFileTime(&stats.ftCreationTime, &after) <= 0;
+    };
+    for (int mode = 0; mode < 16; ++mode) {
+        const auto target_folder = root / (L"repository-" + std::to_wstring(mode));
+        fsys::create_directories(target_folder);
+        ComPtr<MockVirtualDataObject> data;
+        data.Attach(new MockVirtualDataObject);
+        data->repository_shape = mode < 14;
+        data->stream_at_end = mode < 14;
+        data->stream_seekable = mode != 6;
+        data->no_repository_descriptor = mode == 2;
+        data->hdrop_names = {L"https://svn.invalid/repo/Plan%20A.xlsx", L"svn+ssh://svn.invalid/repo/Summary.xlsx"};
+        std::replace(data->hdrop_names[0].begin(), data->hdrop_names[0].end(), L'/', static_cast<wchar_t>(92));
+        data->entries = {{L"Plan A.xlsx", false, 0, MockMediumKind::Stream, bytes},
+                         {L"Summary.xlsx", false, 0, MockMediumKind::Stream, bytes}};
+        if (mode == 13) {
+            data->hdrop_names = {L"https://svn.invalid/repo/exports"};
+            data->entries = {{L"exports", true, 0, MockMediumKind::Stream, "", false},
+                             {L"exports\\nested", true, 0, MockMediumKind::Stream, "", false},
+                             {L"exports\\nested\\Summary.xlsx", false, 0, MockMediumKind::Stream, bytes},
+                             {L"exports\\empty.txt", false, 0, MockMediumKind::Stream, ""}};
+        }
+        if (mode == 14) data->hdrop_names.clear(); // ordinary virtual provider, same descriptor dates
+        for (auto& item : data->entries) {
+            item.set_write_time = true;
+            item.write_time = repository_time;
+        }
+        if (mode == 3) data->entries.pop_back();            // Cannot silently copy half.
+        if (mode == 4) data->missing_stream_index = 1;     // Missing capability on the second file.
+        if (mode == 5) data->hdrop_names[0] = L"C:/synthetic/Plan A.xlsx"; // Mixed roots.
+        if (mode == 8) data->hdrop_names[0] = L"https://svn.invalid/repo/Plan%2FA.xlsx";
+        if (mode == 9) data->entries[0].name = L"Unrelated.xlsx";
+        if (mode == 10) data->denied_get_index = 1;
+        if (mode == 11) data->advertised_preference = DROPEFFECT_LINK;
+        unsigned physical = 0, virtual_calls = 0;
+        DropTargetCallbacks cb;
+        cb.drag_over = [&](const auto&, POINT, DWORD, DWORD, DWORD) { ++physical; return DWORD(DROPEFFECT_COPY); };
+        cb.drop = cb.drag_over;
+        cb.virtual_drag_over = [](const auto&, POINT, DWORD, DWORD) { return DWORD(DROPEFFECT_COPY); };
+        cb.virtual_drop = [&](const auto&, auto items, IDataObject* obj, POINT, DWORD, DWORD) {
+            ++virtual_calls;
+            return ExtractVirtualFileDropSync(obj, items, target_folder.wstring())
+                ? DWORD(DROPEFFECT_COPY) : DWORD(DROPEFFECT_NONE);
+        };
+        auto* target = new WindowDropTarget(nullptr, std::move(cb));
+        const DWORD keys = mode == 1 ? MK_SHIFT : mode == 7 ? MK_ALT : 0;
+        const DWORD allowed = mode == 2 ? (DROPEFFECT_COPY | DROPEFFECT_MOVE) :
+                              mode == 7 ? DROPEFFECT_LINK :
+                              mode == 12 ? DROPEFFECT_MOVE : (DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
+        DWORD enter = allowed, drop = allowed;
+        target->DragEnter(data.Get(), keys, {}, &enter);
+        if (mode != 14) Check(data->descriptor_reads == 0 && data->stream_reads == 0, L"repository hover never fetches descriptors or bytes");
+        FILETIME before{}, after{};
+        GetSystemTimeAsFileTime(&before);
+        target->Drop(data.Get(), keys, {}, &drop);
+        GetSystemTimeAsFileTime(&after);
+        Check(!physical, L"repository path never reaches ordinary Windows file route");
+        if (mode == 0) {
+            Check(enter == DROPEFFECT_COPY && drop == DROPEFFECT_COPY && virtual_calls == 1 &&
+                  data->descriptor_reads == 1 && data->stream_reads == 2 &&
+                  ReadFileBytes(target_folder / L"Plan A.xlsx") == bytes &&
+                  ReadFileBytes(target_folder / L"Summary.xlsx") == bytes,
+                  L"repository CF_HDROP URLs switch to complete copy-only byte-identical streams from EOF");
+            Check(mod_in_window(target_folder / L"Plan A.xlsx", before, after) &&
+                  mod_in_window(target_folder / L"Summary.xlsx", before, after),
+                  L"SVN files use local creation and write times from this drop");
+        } else if (mode == 13) {
+            const auto exported = target_folder / L"exports";
+            const auto nested = exported / L"nested";
+            Check(drop == DROPEFFECT_COPY && virtual_calls == 1 &&
+                  ReadFileBytes(nested / L"Summary.xlsx") == bytes &&
+                  fsys::is_regular_file(exported / L"empty.txt") && fsys::file_size(exported / L"empty.txt") == 0,
+                  L"nested SVN export preserves stream contents and zero-byte files");
+            Check(mod_in_window(exported, before, after) && mod_in_window(nested, before, after) &&
+                  mod_in_window(nested / L"Summary.xlsx", before, after) &&
+                  mod_in_window(exported / L"empty.txt", before, after),
+                  L"SVN directory, nested file and empty file dates reflect this local drop");
+        } else if (mode >= 14) {
+            WIN32_FILE_ATTRIBUTE_DATA stats{};
+            Check(drop == DROPEFFECT_COPY && virtual_calls == 1 &&
+                  ReadFileBytes(target_folder / L"Plan A.xlsx") == bytes &&
+                  GetFileAttributesExW((target_folder / L"Plan A.xlsx").c_str(), GetFileExInfoStandard, &stats) &&
+                  CompareFileTime(&stats.ftLastWriteTime, &repository_time) == 0,
+                  mode == 14 ? L"ordinary virtual Drop still writes exact data and preserves the descriptor date" : L"URL-shaped virtual Drop without TSVN marker also preserves the descriptor date");
+        } else {
+            if (mode == 10) {
+                Check(drop == DROPEFFECT_NONE && virtual_calls == 1 &&
+                      ReadFileBytes(target_folder / L"Plan A.xlsx") == bytes &&
+                      !fsys::exists(target_folder / L"Summary.xlsx"),
+                      L"provider refusing the second GetData is reported as failure, not a complete copy");
+            } else
+            Check(drop == DROPEFFECT_NONE && fsys::is_empty(target_folder),
+                  L"incomplete, unseekable, malformed, mixed, or non-copy repository batch is not reported or written");
+        }
+        target->Release();
+    }
+}
 void TestRealZipfldrComE2E(const fsys::path& root) {
     using namespace pulse;
     using namespace pulse::ops;
@@ -1007,6 +1168,7 @@ int wmain() {
     TestVirtualRelativePaths();
     TestArchiverTempMatchers(root);
     TestMockVirtualDrops(root);
+    TestRepositoryVirtualDrop(root);
     TestRealZipfldrComE2E(root);
 
     ForceRemove(root);

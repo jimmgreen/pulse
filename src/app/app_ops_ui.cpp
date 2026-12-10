@@ -673,7 +673,7 @@ void DeleteSelected(AppState& s, bool permanent) {
         DeleteDeviceSelection(s, *tab);
         return;
     }
-    std::vector<std::wstring> paths = SelectedFullPaths(*tab);
+    std::vector<std::wstring> paths = SelectedFullPaths(*tab, true);
     DeletePaths(s, std::move(paths), permanent);
 }
 
@@ -1042,7 +1042,7 @@ void CollectToTray(AppState& s, bool move_intent) {
         if (s.hwnd) InvalidateRect(s.hwnd, nullptr, FALSE);
         return;
     }
-    std::vector<std::wstring> paths = SelectedFullPaths(*tab);
+    std::vector<std::wstring> paths = SelectedFullPaths(*tab, true);
     CollectPathsToTray(s, paths, move_intent);
 }
 
@@ -1120,7 +1120,7 @@ void StageSelection(AppState& s) {
     // Same reach as Ctrl+C: drives and shares are not staged as a whole.
     // Phone items are not staged: the tray releases through Pulse's own copy.
     if (tab && tab->snapshot && !IsRecycleTab(tab) && !IsDeviceTab(tab) && SelectionCapsOf(s).copy)
-        paths = SelectedFullPaths(*tab);
+        paths = SelectedFullPaths(*tab, true);
     if (paths.empty()) {
         if (s.hwnd)
             s.notification_toast.ShowSnack(s.hwnd, ui::SnackIcon::Suggest, l10n::Get(l10n::StringId::TraySelectFirst),

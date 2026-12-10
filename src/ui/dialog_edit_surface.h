@@ -11,9 +11,12 @@ inline HBRUSH Matte(HWND edit, HDC dc) {
     return ink && SetEditRasterMatte(edit,dc,static_cast<COLORREF>(ink-1)) ?
         static_cast<HBRUSH>(GetStockObject(DC_BRUSH)) : nullptr;
 }
-inline void DrawIfOptical(Compositor& compositor, HWND edit, IDWriteTextFormat* format, D2D1_COLOR_F ink, bool optical) {
+inline void DrawIfOptical(Compositor& compositor, HWND edit, IDWriteTextFormat* format,
+                          D2D1_COLOR_F ink, bool optical, bool preparing_hidden_parent = false) {
     if (!edit) return;
-    const bool paint = optical && IsWindowVisible(edit) && IsWindowEnabled(edit);
+    const bool visible = preparing_hidden_parent
+        ? (GetWindowLongPtrW(edit, GWL_STYLE) & WS_VISIBLE) != 0 : IsWindowVisible(edit) != FALSE;
+    const bool paint = optical && visible && IsWindowEnabled(edit);
     if (!paint) RemovePropW(edit,L"Pulse.DialogFieldFailed");
     const bool active = paint && !GetPropW(edit,L"Pulse.DialogFieldFailed");
     if (!SetChildEditParentPainted(edit,active) || !active) return;
@@ -28,7 +31,10 @@ inline void DrawIfOptical(Compositor& compositor, HWND edit, IDWriteTextFormat* 
         D2D1::RectF(static_cast<float>(r.left),static_cast<float>(r.top),static_cast<float>(r.right),static_cast<float>(r.bottom)));
     RemovePropW(edit,L"Pulse.DialogFieldInk");
     if (!ok) {
-        SetPropW(edit,L"Pulse.DialogFieldFailed",reinterpret_cast<HANDLE>(1));
+        // USER can skip the native raster while the picker parent is still
+        // hidden. Do not turn that provisional failure into a session fallback.
+        if (!preparing_hidden_parent)
+            SetPropW(edit,L"Pulse.DialogFieldFailed",reinterpret_cast<HANDLE>(1));
         SetChildEditParentPainted(edit,false);
     }
 }

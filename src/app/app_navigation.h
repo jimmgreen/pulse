@@ -157,7 +157,7 @@ bool ShowsFolder(AppState& s, const std::wstring& path);
 // instead of duplicating it.
 void OpenFolderTab(AppState& s, const std::wstring& path);
 // Selects `name` in `tab` now when listed, else once its listing lands.
-void SelectNameInTab(AppState& s, app::Tab& tab, const std::wstring& name);
+void SelectNameInTab(AppState& s, app::Tab& tab, const std::wstring& name, bool direct_reveal = false);
 float TabFlashAmount(const AppState& s, const app::LayoutTab* key);
 // Publishes the tag catalog for tag grouping; true when it changed.
 bool SyncTagGroups(AppState& s);

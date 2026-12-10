@@ -465,17 +465,53 @@ inline DWORD ConfirmEmptyFolders(const std::vector<std::wstring>& folders) {
     return ERROR_SUCCESS;
 }
 
+inline bool IsCancellation(HRESULT hr) {
+    return hr == E_ABORT || hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) ||
+           hr == HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED);
+}
+
+struct EmptyVerification {
+    HRESULT query = E_FAIL;
+    LONGLONG items = -1;
+    unsigned attempts = 0;
+    DWORD physical = ERROR_NOT_READY;
+};
+
+// Recheck only the ambiguous state: every original physical root is empty,
+// but the aggregate still sees items. Shell refresh can lag direct cleanup.
+// Never retry the destructive operation, or interpret an unavailable query,
+// inaccessible volume, or remaining physical entries as success.
+template <class Query, class Confirm, class Cancel, class Wait>
+EmptyVerification VerifyAfterShellFailure(Query query, Confirm confirm, Cancel cancelled, Wait wait) {
+    EmptyVerification evidence;
+    if (cancelled()) return evidence;
+    evidence.physical = confirm();
+    if (evidence.physical != ERROR_SUCCESS || cancelled()) return evidence;
+    for (const DWORD delay : {0u, 50u, 100u, 150u}) {
+        if (delay) wait(delay);
+        if (cancelled()) break;
+        evidence.items = -1;
+        ++evidence.attempts;
+        evidence.query = query(evidence.items);
+        if (evidence.query != S_OK || evidence.items <= 0) {
+            // Reconfirm physical state after any wait, to avoid masking a
+            // payload that arrived concurrently and is not counted by Shell.
+            if (evidence.query == S_OK && evidence.items == 0) evidence.physical = confirm();
+            break;
+        }
+    }
+    return evidence;
+}
 inline HRESULT FinalizeResult(const Result& native, HRESULT shell_result,
                               const std::vector<std::wstring>& folders,
                               HRESULT verify_query = E_FAIL, LONGLONG verify_items = -1,
                               DWORD verify_folders = ERROR_NOT_READY) {
-    if (native.cancelled) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    if (native.cancelled || IsCancellation(shell_result)) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
     if (FAILED(shell_result)) {
         // The Shell can report an error after removing the last visible item.
         // Require both its aggregate count and the original physical roots:
         // either one alone can omit recycled entries.
-        if (shell_result != HRESULT_FROM_WIN32(ERROR_CANCELLED) && shell_result != E_ABORT &&
-            verify_query == S_OK && verify_items == 0 && verify_folders == ERROR_SUCCESS)
+        if (verify_query == S_OK && verify_items == 0 && verify_folders == ERROR_SUCCESS)
             return S_OK;
         return shell_result;
     }

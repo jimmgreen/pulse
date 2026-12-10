@@ -205,11 +205,17 @@ HRESULT AcquireFileContents(IDataObject* source, CLIPFORMAT cf_contents, LONG de
 }
 
 bool WriteStreamToFile(IStream* stream, const std::wstring& target_plain,
-                       bool has_write_time, const FILETIME& write_time,
-                       std::wstring* error_out) {
+                       const VirtualDropItem& item, std::wstring* error_out) {
     if (!stream) {
         if (error_out) *error_out = L"null IStream";
         return false;
+    }
+    if (item.rewind_stream) {
+        LARGE_INTEGER zero{};
+        if (stream->Seek(zero, STREAM_SEEK_SET, nullptr) != S_OK) {
+            if (error_out) *error_out = L"IStream::Seek failed";
+            return false;
+        }
     }
     const std::wstring ext = ToExtendedPath(target_plain);
     Handle file(CreateFileW(ext.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
@@ -219,6 +225,7 @@ bool WriteStreamToFile(IStream* stream, const std::wstring& target_plain,
         return false;
     }
     std::vector<BYTE> buffer(kStreamChunkBytes);
+    uint64_t total = 0;
     for (;;) {
         ULONG bytes_read = 0;
         const HRESULT hr = stream->Read(buffer.data(), static_cast<ULONG>(buffer.size()), &bytes_read);
@@ -229,6 +236,8 @@ bool WriteStreamToFile(IStream* stream, const std::wstring& target_plain,
             return false;
         }
         if (bytes_read == 0) break;
+        total += bytes_read;
+        if (item.rewind_stream && item.has_size && total > item.file_size) break;
         DWORD write_err = ERROR_SUCCESS;
         if (!WriteAllBytes(file.get(), buffer.data(), bytes_read, &write_err)) {
             file.reset();
@@ -237,8 +246,14 @@ bool WriteStreamToFile(IStream* stream, const std::wstring& target_plain,
             return false;
         }
     }
-    if (has_write_time) {
-        SetFileTime(file.get(), nullptr, nullptr, &write_time);
+    if (item.rewind_stream && item.has_size && total != item.file_size) {
+        file.reset();
+        DeleteFileW(ext.c_str());
+        if (error_out) *error_out = L"virtual stream length does not match descriptor";
+        return false;
+    }
+    if (item.has_write_time) {
+        SetFileTime(file.get(), nullptr, nullptr, &item.last_write_time);
     }
     return true;
 }
@@ -533,8 +548,7 @@ bool ExtractVirtualFileDropSync(IDataObject* source,
         bool written = false;
         switch (contents.medium.tymed) {
         case TYMED_ISTREAM:
-            written = WriteStreamToFile(contents.medium.pstm, target_plain,
-                                        item.has_write_time, item.last_write_time, error_out);
+            written = WriteStreamToFile(contents.medium.pstm, target_plain, item, error_out);
             break;
         case TYMED_HGLOBAL:
             written = WriteHGlobalToFile(contents.medium.hGlobal, item, target_plain, error_out);

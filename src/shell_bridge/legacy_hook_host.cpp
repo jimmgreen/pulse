@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <commctrl.h>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <cstring>
 #include <dlgs.h>
@@ -33,6 +34,48 @@ HWND CreateProxyChild(HWND parent, const wchar_t* class_name, DWORD style, int c
     return CreateWindowExW(0, class_name, L"", WS_CHILD | style,
         0, 0, 120, 24, parent, reinterpret_cast<HMENU>(static_cast<INT_PTR>(control_id)), nullptr, nullptr);
 }
+}
+HRESULT LegacyHookHost::PrepareParentMessages() noexcept {
+    if (GetCurrentThreadId() != thread_) return E_INVALIDARG;
+    if (subclass_module_) return S_OK;
+
+    // A static import here selects Common Controls during Core loading, even
+    // for applications that never open a picker. Do not load one on their behalf.
+    // With two versions mapped the basename lookup is ambiguous: in that case
+    // accept only a compatible Windows module, or let the native dialog run.
+    auto unsupported = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+    HMODULE module = nullptr;
+    if (!GetModuleHandleExW(0, L"comctl32.dll", &module)) return unsupported;
+    wchar_t path[MAX_PATH]{}, windows[MAX_PATH]{};
+    const DWORD path_len = GetModuleFileNameW(module, path, ARRAYSIZE(path));
+    const UINT windows_len = GetWindowsDirectoryW(windows, ARRAYSIZE(windows));
+    const bool system_module = windows_len && windows_len < ARRAYSIZE(windows) &&
+        path_len > windows_len && path_len < ARRAYSIZE(path) &&
+        CompareStringOrdinal(path, windows_len, windows, windows_len, TRUE) == CSTR_EQUAL &&
+        path[windows_len] == L'\\';
+    if (!system_module) { FreeLibrary(module); return unsupported; }
+    const std::wstring_view relative(path + windows_len + 1, path_len - windows_len - 1);
+    const auto same = [](std::wstring_view a, std::wstring_view b) {
+        return a.size() == b.size() && CompareStringOrdinal(a.data(), static_cast<int>(a.size()),
+            b.data(), static_cast<int>(b.size()), TRUE) == CSTR_EQUAL;
+    };
+    const bool in_system_directory = same(relative, L"System32\\comctl32.dll") ||
+        same(relative, L"SysWOW64\\comctl32.dll");
+    const bool in_component_store = relative.size() > 7 && same(relative.substr(0, 7), L"WinSxS\\");
+    if (!in_system_directory && !in_component_store) { FreeLibrary(module); return unsupported; }
+    const auto set = reinterpret_cast<decltype(set_subclass_)>(GetProcAddress(module, "SetWindowSubclass"));
+    const auto remove = reinterpret_cast<decltype(remove_subclass_)>(GetProcAddress(module, "RemoveWindowSubclass"));
+    const auto next = reinterpret_cast<decltype(default_subclass_)>(GetProcAddress(module, "DefSubclassProc"));
+    if (!set || !remove || !next || !GetProcAddress(module, "GetWindowSubclass") ||
+        !GetProcAddress(module, "TaskDialogIndirect")) {
+        FreeLibrary(module);
+        return unsupported;
+    }
+    subclass_module_ = module; // keep this exact dispatch table valid for the entire callback lifetime
+    set_subclass_ = set;
+    remove_subclass_ = remove;
+    default_subclass_ = next;
+    return S_OK;
 }
 INT_PTR CALLBACK LegacyHookHost::ProxyParentDialogProc(HWND, UINT, WPARAM, LPARAM) {
     return FALSE;
@@ -128,10 +171,14 @@ LegacyHookHost::~LegacyHookHost() {
     if (parent_ && GetCurrentThreadId() == thread_) {
         HWND owned = owns_parent_ ? parent_ : nullptr;
         owns_parent_ = false;
-        RemoveWindowSubclass(parent_, ParentProc, reinterpret_cast<UINT_PTR>(this));
+        if (subclass_attached_) {
+            if (remove_subclass_(parent_, ParentProc, reinterpret_cast<UINT_PTR>(this)))
+                subclass_attached_ = false;
+        }
         parent_ = nullptr;
         if (owned && IsWindow(owned)) DestroyWindow(owned);
     }
+    if (subclass_module_ && !subclass_attached_) FreeLibrary(subclass_module_);
 }
 INT_PTR CALLBACK LegacyHookHost::DialogProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
     auto* self = reinterpret_cast<LegacyHookHost*>(GetPropW(window, kProperty));
@@ -204,7 +251,8 @@ HRESULT LegacyHookHost::Prepare() {
 LRESULT CALLBACK LegacyHookHost::ParentProc(HWND window, UINT message, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
     auto* self = reinterpret_cast<LegacyHookHost*>(data);
     if (message == WM_NCDESTROY) {
-        RemoveWindowSubclass(window, ParentProc, id);
+        self->remove_subclass_(window, ParentProc, id);
+        self->subclass_attached_ = false;
         self->parent_ = nullptr;
         self->owns_parent_ = false;
     } else if (self->owns_parent_ &&
@@ -217,7 +265,7 @@ LRESULT CALLBACK LegacyHookHost::ParentProc(HWND window, UINT message, WPARAM wp
     } else if (message >= CDM_FIRST && message <= CDM_SETDEFEXT && self->parent_message_) {
         try { return self->parent_message_(message, wp, lp); } catch (...) { return -1; }
     }
-    return DefSubclassProc(window, message, wp, lp);
+    return self->default_subclass_(window, message, wp, lp);
 }
 HRESULT LegacyHookHost::Create(HWND parent, ParentMessage message) {
     if (!input_ || child_ || GetCurrentThreadId() != thread_ || !parent || !IsWindow(parent))
@@ -228,6 +276,10 @@ HRESULT LegacyHookHost::Create(HWND parent, ParentMessage message) {
     const HINSTANCE instance = ansi_ ? narrow->hInstance : wide->hInstance;
     if ((flags & OFN_ENABLEHOOK) && !hook_) return E_INVALIDARG;
     const bool has_template = (flags & (OFN_ENABLETEMPLATE | OFN_ENABLETEMPLATEHANDLE)) != 0;
+    if (message) {
+        const HRESULT ready = PrepareParentMessages();
+        if (FAILED(ready)) return ready;
+    }
     DWORD pid = 0;
     const DWORD tid = GetWindowThreadProcessId(parent, &pid);
     const bool same_thread = tid == thread_ && pid == GetCurrentProcessId();
@@ -262,7 +314,9 @@ HRESULT LegacyHookHost::Create(HWND parent, ParentMessage message) {
         ~ProxyGuard() {
             if (committed || !proxy) return;
             if (host->parent_ == proxy) {
-                RemoveWindowSubclass(proxy, ParentProc, reinterpret_cast<UINT_PTR>(host));
+                if (host->subclass_attached_ &&
+                    host->remove_subclass_(proxy, ParentProc, reinterpret_cast<UINT_PTR>(host)))
+                    host->subclass_attached_ = false;
                 host->parent_ = nullptr;
                 host->owns_parent_ = false;
             }
@@ -273,8 +327,11 @@ HRESULT LegacyHookHost::Create(HWND parent, ParentMessage message) {
     parent_message_ = std::move(message);
     parent_ = host_parent;
     owns_parent_ = created_proxy;
-    if (parent_message_ && !SetWindowSubclass(host_parent, ParentProc, reinterpret_cast<UINT_PTR>(this), reinterpret_cast<DWORD_PTR>(this))) {
-        parent_ = nullptr; owns_parent_ = false; return HRESULT_FROM_WIN32(ERROR_INVALID_WINDOW_HANDLE);
+    if (parent_message_) {
+        if (!set_subclass_(host_parent, ParentProc, reinterpret_cast<UINT_PTR>(this), reinterpret_cast<DWORD_PTR>(this))) {
+            parent_ = nullptr; owns_parent_ = false; return HRESULT_FROM_WIN32(ERROR_INVALID_WINDOW_HANDLE);
+        }
+        subclass_attached_ = true;
     }
     if (!prepared_) { const HRESULT ready=Prepare(); if(FAILED(ready)) return ready; }
     EmptyTemplate empty{};

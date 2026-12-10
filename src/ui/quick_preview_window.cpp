@@ -4762,21 +4762,14 @@ LRESULT QuickPreviewWindow::HandleMessage(UINT message, WPARAM wparam, LPARAM lp
             return 0;
         }
         if (wparam == 8 && video_.active()) {
-            if (fit_pending_ || VideoLoops()) {
+            if (fit_pending_) {
                 const auto state = video_.Snapshot();
-                if (fit_pending_ && state.ready && state.width && state.height) {
+                if (state.ready && state.width && state.height) {
                     fit_pending_ = false;
                     FitToContent(state.width, state.height);
                 }
-                // 循环播放: start again from the beginning once it ends.
-                const ULONGLONG now = GetTickCount64();
-                if (VideoLoops() && state.ready && state.ended && SUCCEEDED(state.error) &&
-                    now - video_loop_at_ > 500) {
-                    video_loop_at_ = now;
-                    video_.Seek(0.0);
-                    video_.Play(true);
-                }
             }
+            if (VideoLoops()) video_.RestartAtEnd();
             if (visible() && !IsIconic(hwnd_)) InvalidateRect(hwnd_, nullptr, FALSE);
             return 0;
         }

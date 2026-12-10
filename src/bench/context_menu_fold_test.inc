@@ -44,6 +44,65 @@ int ContextMenuFoldTests() {
           app::IsCtxPinCommand(base + 5 + app::kCtxPinFromMore),
           "fold: a 📌 inside 「更多」 carries its slot plus the from-更多 bit");
 
+    {
+        app::ContextMenuPrefs group_prefs;
+        group_prefs.persist = false;
+        group_prefs.menu_layout = app::MenuLayout::Compact;
+        app::ContextMenuController group_controller;
+        bool changed = false, top = false;
+        std::wstring label;
+        ui::FluentMenuItem caption;
+        caption.text = L"7-Zip";
+        caption.placement_key = L"native-caption:5:zip-a7-Zip";
+        caption.heading = caption.group_start = caption.group_tint = true;
+        caption.trailing_command = 701;
+        auto zip = FoldBase(7011, L"Quick Zip", true);
+        zip.placement_key = L"native:zip-a:quick";
+        zip.group_tint = true;
+        zip.detail = L"Creates a Zip archive";
+        auto add = FoldBase(0, L"Add to archive");
+        add.placement_key = L"native:zip-a:add";
+        add.group_tint = add.group_end = true;
+        add.children = {FoldBase(7012, L"Open archive options")};
+        auto other_caption = caption;
+        other_caption.placement_key = L"native-caption:5:zip-b7-Zip";
+        auto other = FoldBase(7020, L"Unrelated command");
+        other.placement_key = L"native:zip-b:unrelated";
+        other.group_tint = other.group_end = true;
+        const std::vector rows{caption, zip, add, other_caption, other};
+        group_controller.OpenMenu(rows);
+        auto view = group_controller.BuildOpenDisplay(group_prefs, rows, changed);
+        const auto toggle = [&](int cmd) {
+            if (!cmd || !group_controller.TogglePin(group_prefs, cmd, label, top)) return false;
+            view = group_controller.ReconcileDisplay(group_prefs, changed, 1000, true, true);
+            group_controller.CommitDisplay(view);
+            return true;
+        };
+        const auto* child = FoldChild(FoldMoreRow(view), L"Quick Zip");
+        Check(child && toggle(child->trailing_command), "native group: pin first inline plugin command");
+        int quick = RowIndex(view, L"Quick Zip");
+        Check(quick >= 0 && !view[quick].group_tint && RowIndex(view, L"7-Zip") < 0 &&
+            !FoldChild(FoldMoreRow(view), L"Quick Zip"), "native group: partial pin is a single unstyled root row");
+        child = FoldChild(FoldMoreRow(view), L"Add to archive");
+        Check(child && toggle(child->trailing_command), "native group: pin last command via More");
+        int at = RowIndex(view, L"7-Zip");
+        Check(at >= 0 && size_t(at + 2) < view.size() && view[at].group_start && view[at].trailing_command == 701 &&
+            view[at+1].text == L"Quick Zip" && view[at+1].group_tint && view[at+1].separator_after &&
+            view[at+1].detail == L"Creates a Zip archive" && view[at+2].group_end &&
+            view[at+2].children.size() == 1 && view[at+2].children[0].command == 7012 &&
+            FoldChild(FoldMoreRow(view), L"Unrelated command") && !FoldChild(FoldMoreRow(view), L"Add to archive"),
+            "native group: ordered full tinted block retains gear, detail, separator and child tree; namesakes stay separate");
+        group_controller.OpenMenu(rows);
+        view = group_controller.BuildOpenDisplay(group_prefs, rows, changed);
+        Check(RowIndex(view, L"7-Zip") >= 0, "native group: reopened menu restores the composite from row preferences");
+        const int add_at = RowIndex(view, L"Add to archive");
+        Check(add_at >= 0 && toggle(view[add_at].trailing_command), "native group: unpin after reopening");
+        quick = RowIndex(view, L"Quick Zip");
+        child = FoldChild(FoldMoreRow(view), L"Add to archive");
+        Check(RowIndex(view, L"7-Zip") < 0 && quick >= 0 && !view[quick].group_tint &&
+            child && child->group_tint && child->group_end,
+            "native group: unpin dismantles the root block and returns only the unpinned row");
+    }
     app::ContextMenuPrefs prefs;
     prefs.persist = false;
     prefs.menu_layout = app::MenuLayout::Compact;

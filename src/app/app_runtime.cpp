@@ -496,7 +496,7 @@ void SelectLaunchedFile(AppState& s, const std::wstring& raw, bool reveal) {
     const std::wstring leaf = slash == std::wstring::npos ? path : path.substr(slash + 1);
     if (leaf.empty()) return;
     if (app::Tab* tab = ActiveTab(s))
-        SelectNameInTab(s, *tab, !actual_leaf.empty() ? actual_leaf : leaf);
+        SelectNameInTab(s, *tab, !actual_leaf.empty() ? actual_leaf : leaf, reveal);
 }
 
 void OpenFolderInNewTab(AppState& s, const std::wstring& raw, bool reveal) {
@@ -4538,7 +4538,7 @@ std::wstring EntryFullPath(const app::Tab& tab, int index) {
     return full;
 }
 
-std::vector<std::wstring> SelectedFullPaths(const app::Tab& tab) {
+std::vector<std::wstring> SelectedFullPaths(const app::Tab& tab, bool recursive_operation) {
     std::vector<std::wstring> out;
     if (!tab.snapshot) return out;
     const auto indices = tab.SelectedIndices();
@@ -4548,6 +4548,7 @@ std::vector<std::wstring> SelectedFullPaths(const app::Tab& tab) {
     }
     out.reserve(indices.size());
     for (int index : indices) {
+        if (recursive_operation && tab.InheritsTreeSelection(index)) continue;
         std::wstring full = EntryFullPath(tab, index);
         if (!full.empty()) out.push_back(std::move(full));
     }

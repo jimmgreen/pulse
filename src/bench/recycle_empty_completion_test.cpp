@@ -35,6 +35,38 @@ int main(int argc, char** argv) {
         check(recycle::FinalizeResult({}, HRESULT_FROM_WIN32(ERROR_CANCELLED), {},
             S_OK, 0, ERROR_SUCCESS) == HRESULT_FROM_WIN32(ERROR_CANCELLED),
             "explicit Shell cancellation cannot be reconciled to success");
+        check(recycle::FinalizeResult({}, E_ABORT, {}, S_OK, 0, ERROR_SUCCESS) ==
+              HRESULT_FROM_WIN32(ERROR_CANCELLED), "Shell E_ABORT enters the explicit cancellation UI path");
+        const auto simulate = [&](std::initializer_list<std::pair<HRESULT, LONGLONG>> responses,
+                                  DWORD first_disk, DWORD next_disk = ERROR_SUCCESS, DWORD cancel_at = 999) {
+            auto response = responses.begin();
+            DWORD waited = 0;
+            unsigned disk_reads = 0;
+            return recycle::VerifyAfterShellFailure([&](LONGLONG& count) {
+                if (response == responses.end()) return E_UNEXPECTED;
+                count = response->second;
+                return (response++)->first;
+            }, [&] { return ++disk_reads == 1 ? first_disk : next_disk; },
+                [&] { return waited >= cancel_at; }, [&](DWORD delay) { waited += delay; });
+        };
+        const auto verdict = [&](const recycle::EmptyVerification& v) {
+            return recycle::FinalizeResult({}, E_FAIL, {}, v.query, v.items, v.physical);
+        };
+        auto stale = simulate({{S_OK, 2}, {S_OK, 1}, {S_OK, 0}}, ERROR_SUCCESS);
+        check(stale.attempts == 3 && verdict(stale) == S_OK, "stale positive Shell count settles to confirmed complete");
+        auto remaining = simulate({{S_OK, 1}, {S_OK, 1}, {S_OK, 1}, {S_OK, 1}}, ERROR_SUCCESS);
+        check(remaining.attempts == 4 && verdict(remaining) == E_FAIL, "persistent Shell contents keep original failure with bounded polling");
+        auto raced = simulate({{S_OK, 1}, {S_OK, 0}}, ERROR_SUCCESS, ERROR_DIR_NOT_EMPTY);
+        check(raced.attempts == 2 && verdict(raced) == E_FAIL, "new physical entry during retry prevents false success");
+        auto immediate_race = simulate({{S_OK, 0}}, ERROR_SUCCESS, ERROR_DIR_NOT_EMPTY);
+        check(immediate_race.attempts == 1 && verdict(immediate_race) == E_FAIL,
+            "even an immediate zero count is followed by physical confirmation");
+        auto blocked = simulate({{S_OK, 0}}, ERROR_ACCESS_DENIED);
+        check(blocked.attempts == 0 && verdict(blocked) == E_FAIL, "unreadable physical roots never reconcile");
+        auto unknown = simulate({{S_OK, 1}, {E_ACCESSDENIED, 0}, {S_OK, 0}}, ERROR_SUCCESS);
+        check(unknown.attempts == 2 && verdict(unknown) == E_FAIL, "unavailable follow-up query cannot accidentally clear failure");
+        auto cancel = simulate({{S_OK, 1}, {S_OK, 0}}, ERROR_SUCCESS, ERROR_SUCCESS, 50);
+        check(cancel.attempts == 1 && verdict(cancel) == E_FAIL, "cancellation during wait stops before the next query");
         return failures ? 1 : 0;
     }
     const auto root = fs::absolute(fs::path("bench_data") /

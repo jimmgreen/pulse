@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 namespace pulse::picker_layout {
@@ -17,6 +18,12 @@ struct State {
     wchar_t monitor[32]{};
     float x = 0, y = 0, width = 900, height = 650;
 };
+struct Store {
+    std::function<bool(int, State&)> load;
+    std::function<bool(int, const State&)> save;
+    explicit operator bool() const noexcept { return load && save; }
+};
+Store MakeStoreForIdentity(std::wstring identity);
 bool Load(int mode, State& state);
 bool Save(int mode, const State& state);
 bool LoadForIdentity(const std::wstring& root, const std::wstring& identity, int mode, State& state);

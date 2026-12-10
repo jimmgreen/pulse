@@ -491,19 +491,26 @@ void PruneStaleBridgeArtifacts(const std::wstring& bridge_root) noexcept {
 } // namespace
 
 DWORD InstallOrUpdateDialogBrokerService(const std::wstring& broker_exe, bool start_now,
-                                         bool& running_out) noexcept {
+                                         bool& running_out, BrokerServiceDiagnostic* diagnostic) noexcept {
+    BrokerServiceDiagnostic fallback;
+    auto& diag = diagnostic ? *diagnostic : fallback;
+    diag = {};
+    diag.step = L"validate_broker_binary";
     running_out = false;
     if (broker_exe.empty() || !ExistsFile(broker_exe)) return ERROR_FILE_NOT_FOUND;
 
+    diag.step = L"OpenSCManagerW";
     ScHandle scm{OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CREATE_SERVICE | SC_MANAGER_CONNECT)};
     if (!scm.h) return GetLastError();
 
     const std::wstring bin_cmd = L"\"" + broker_exe + L"\"";
+    diag.step = L"OpenServiceW";
     ScHandle svc{OpenServiceW(scm.h, kDialogBrokerServiceName,
                               SERVICE_CHANGE_CONFIG | SERVICE_START | SERVICE_STOP | SERVICE_QUERY_STATUS)};
     if (!svc.h) {
         const DWORD open_err = GetLastError();
         if (open_err != ERROR_SERVICE_DOES_NOT_EXIST) return open_err;
+        diag.step = L"CreateServiceW";
         svc.h = CreateServiceW(
             scm.h,
             kDialogBrokerServiceName,
@@ -519,6 +526,7 @@ DWORD InstallOrUpdateDialogBrokerService(const std::wstring& broker_exe, bool st
         if (!svc.h) return GetLastError();
     } else {
         StopService(kDialogBrokerServiceName, 10000);
+        diag.step = L"ChangeServiceConfigW";
         if (!ChangeServiceConfigW(
                 svc.h, SERVICE_WIN32_OWN_PROCESS, SERVICE_NO_CHANGE, SERVICE_ERROR_NORMAL,
                 bin_cmd.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr, L"Pulse Dialog Broker")) {
@@ -529,7 +537,7 @@ DWORD InstallOrUpdateDialogBrokerService(const std::wstring& broker_exe, bool st
     SERVICE_DESCRIPTIONW desc{};
     desc.lpDescription = const_cast<LPWSTR>(
         L"Coordinates Pulse native file dialog integration across desktop and elevated applications.");
-    ChangeServiceConfig2W(svc.h, SERVICE_CONFIG_DESCRIPTION, &desc);
+    if (!ChangeServiceConfig2W(svc.h, SERVICE_CONFIG_DESCRIPTION, &desc)) diag.description_error = GetLastError();
 
     // Configure automatic crash recovery: restart after 5s/15s, reset counter after 1 day.
     SC_ACTION actions[3]{
@@ -541,30 +549,55 @@ DWORD InstallOrUpdateDialogBrokerService(const std::wstring& broker_exe, bool st
     failure.dwResetPeriod = 86400;
     failure.cActions = 3;
     failure.lpsaActions = actions;
-    ChangeServiceConfig2W(svc.h, SERVICE_CONFIG_FAILURE_ACTIONS, &failure);
+    if (!ChangeServiceConfig2W(svc.h, SERVICE_CONFIG_FAILURE_ACTIONS, &failure)) diag.recovery_error = GetLastError();
 
     if (start_now) {
+        diag.step = L"StartServiceW";
         if (!StartServiceW(svc.h, 0, nullptr)) {
             const DWORD err = GetLastError();
             // A disabled service is an administrator opt-out, not a failed upgrade.
-            if (err == ERROR_SERVICE_DISABLED) return ERROR_SUCCESS;
+            if (err == ERROR_SERVICE_DISABLED) {
+                diag.step = L"disabled_by_admin";
+                return ERROR_SUCCESS;
+            }
             if (err != ERROR_SERVICE_ALREADY_RUNNING) return err;
         }
-        SERVICE_STATUS_PROCESS status{};
         for (int i = 0; i < 40; ++i) {
+            SERVICE_STATUS_PROCESS status{};
             DWORD needed = 0;
-            if (QueryServiceStatusEx(svc.h, SC_STATUS_PROCESS_INFO,
-                                     reinterpret_cast<BYTE*>(&status), sizeof(status), &needed)) {
-                if (status.dwCurrentState == SERVICE_RUNNING) {
-                    running_out = true;
-                    break;
-                }
-                if (status.dwCurrentState == SERVICE_STOPPED) break;
+            diag.step = L"QueryServiceStatusEx";
+            if (!QueryServiceStatusEx(svc.h, SC_STATUS_PROCESS_INFO,
+                                      reinterpret_cast<BYTE*>(&status), sizeof(status), &needed))
+                return GetLastError();
+            diag.state = status.dwCurrentState;
+            diag.win32_exit = status.dwWin32ExitCode;
+            diag.service_exit = status.dwServiceSpecificExitCode;
+            if (status.dwCurrentState == SERVICE_RUNNING) {
+                running_out = true;
+                diag.step = L"running";
+                return ERROR_SUCCESS;
+            }
+            if (status.dwCurrentState == SERVICE_STOPPED) {
+                diag.step = L"stopped_during_start";
+                return status.dwWin32ExitCode ? status.dwWin32ExitCode : ERROR_SERVICE_NOT_ACTIVE;
             }
             Sleep(100);
         }
+        diag.step = L"start_timeout";
+        return ERROR_SERVICE_REQUEST_TIMEOUT;
     }
+    diag.step = L"configured_without_start";
     return ERROR_SUCCESS;
+}
+
+std::wstring DescribeBridgeProvisionSteps(const BridgeStageResult& result) {
+    const auto& b = result.broker;
+    return std::wstring(L" step=") + result.step + L" broker_step=" + b.step +
+        L" broker_state=" + std::to_wstring(b.state) +
+        L" broker_win32_exit=" + std::to_wstring(b.win32_exit) +
+        L" broker_service_exit=" + std::to_wstring(b.service_exit) +
+        L" broker_description_error=" + std::to_wstring(b.description_error) +
+        L" broker_recovery_error=" + std::to_wstring(b.recovery_error);
 }
 
 BridgeStageResult ProvisionDialogBridge(const BridgeStageRequest& request) noexcept {
@@ -576,6 +609,7 @@ BridgeStageResult ProvisionDialogBridge(const BridgeStageRequest& request) noexc
             return out;
         }
 
+        out.step = L"prepare_bridge_root";
         // 1. Create (and optionally harden DACL with ALL APPLICATION PACKAGES read+execute).
         if (request.harden_dacl) {
             const DWORD dir_err = paths::EnsureProtectedBridgeDirectory(out.bridge_root, true);
@@ -608,6 +642,7 @@ BridgeStageResult ProvisionDialogBridge(const BridgeStageRequest& request) noexc
             return out;
         }
 
+        out.step = L"stage_fixed_components";
         // 2. Stage fixed-path Stub DLLs, Broker, Inject32, Overlay (stopping Broker first if updating it).
         const auto find = [&](const wchar_t* name) {
             return request.core_only ? std::wstring{} : FindSourceFile(request.stage_source_dir, request.app_dir, name);
@@ -682,12 +717,14 @@ BridgeStageResult ProvisionDialogBridge(const BridgeStageRequest& request) noexc
             return ERROR_SUCCESS;
         };
 
+        out.step = L"stage_core_x64";
         if (DWORD err = stage_core(src_core64, paths::kCoreDllName64, request.explorer_bridge_source_x64,
                 prev.core_dir_x64, prev.core_digest_x64, next.core_dir_x64, next.core_digest_x64,
                 next.explorer_bridge_sha256_x64, out.core64_staged, out.explorer_bridge64_staged)) {
             out.error = err;
             return out;
         }
+        out.step = L"stage_core_x86";
         if (DWORD err = stage_core(src_core32, paths::kCoreDllName32, request.explorer_bridge_source_x86,
                 prev.core_dir_x86, prev.core_digest_x86, next.core_dir_x86, next.core_digest_x86,
                 next.explorer_bridge_sha256_x86, out.core32_staged, out.explorer_bridge32_staged)) {
@@ -711,6 +748,7 @@ BridgeStageResult ProvisionDialogBridge(const BridgeStageRequest& request) noexc
         out.core_dir_x86 = next.core_dir_x86;
         out.generation = next.generation;
 
+        out.step = L"publish_active_pointer";
         // 4. Atomically publish active-bridge.json (triggers live Stub hot-switch & Broker state refresh).
         if (out.core64_staged || out.core32_staged || !next.core_dir_x64.empty() || !next.core_dir_x86.empty()) {
             const DWORD ptr_err = paths::WriteActiveBridgePointer(out.bridge_root, next);
@@ -737,10 +775,11 @@ BridgeStageResult ProvisionDialogBridge(const BridgeStageRequest& request) noexc
             }
         }
 
+        out.step = L"configure_broker";
         // 6. Install / update / start PulseDialogBroker SYSTEM service when staged.
         if (request.configure_service && out.broker_staged) {
             const DWORD svc_err = InstallOrUpdateDialogBrokerService(
-                out.bridge_root + L"\\" + paths::kBrokerExeName, request.start_service, out.service_running);
+                out.bridge_root + L"\\" + paths::kBrokerExeName, request.start_service, out.service_running, &out.broker);
             if (svc_err != ERROR_SUCCESS) {
                 out.error = svc_err;
                 return out;
@@ -748,6 +787,7 @@ BridgeStageResult ProvisionDialogBridge(const BridgeStageRequest& request) noexc
             out.service_configured = true;
         }
 
+        out.step = L"complete";
         return out;
     } catch (...) {
         out.error = ERROR_GEN_FAILURE;

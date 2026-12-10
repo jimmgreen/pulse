@@ -246,8 +246,9 @@ SwatchGeometry LayoutSwatches(const FluentMenuItem& item, float width, float ins
 
 int TrailingCommandAt(const FluentMenuItem* item, float x, float right, float scale) {
     if (!item || !item->enabled || !item->trailing_command) return 0;
-    if (x >= right - (item->trailing_vector_icon != StoreIcon::None ? 30.0f : 36.0f) * scale &&
-        x < right - 6.0f * scale) return item->trailing_command;
+    const float edge = fluent::MenuTrailingActionRight(right, scale, !item->children.empty());
+    if (x >= edge - (item->trailing_vector_icon != StoreIcon::None ? 24.0f : 30.0f) * scale &&
+        x < edge) return item->trailing_command;
     return 0;
 }
 
@@ -466,7 +467,7 @@ void FluentMenuModel::Layout(IDWriteFactory2* dwrite, float scale, float min_wid
         }
         if (it.trailing_command && !(it.trailing_on_hover && !it.shortcut.empty())) w += 32.0f * scale_;
         if (it.toggle) w += 52.0f * scale_;
-        if (!it.children.empty()) w += 26.0f * scale_; // 22px chevron column + 4px gap
+        if (!it.children.empty()) w += (fluent::kMenuChevronWidthDip + fluent::kMenuChevronGapDip) * scale_; // 22px chevron column + 4px gap
         if (it.children.empty() && !it.badge_text.empty()) {
             w += shortcut_gap + measurements.Width(it.badge_text, true) + 14.0f * scale_;
         } else if (!it.shortcut.empty()) {
@@ -1513,7 +1514,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
     bool plate = supplied_material && material_painter_(dc, drop, material_origin, radius, dark_);
     if (!plate && native_acrylic_active_ && !high_contrast)
         plate = s.native.PaintForeground(dc, drop, radius, dark_);
-    if (!plate && !supplied_material && !native_acrylic_requested_ && acrylic_active_ && !high_contrast && drop.right > drop.left && drop.bottom > drop.top) {
+    if (!plate && !material_painter_ && !native_acrylic_requested_ && acrylic_active_ && !high_contrast && drop.right > drop.left && drop.bottom > drop.top) {
         const POINT origin = main ? POINT{ base_x_, base_y_ } : POINT{ sub_->x, sub_->y };
         // Baked once for the whole surface a reflow may use, clipped to the card.
         const auto bake = reflowing
@@ -1535,6 +1536,23 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
         }
     }
 
+    s.glass_plate_painted = supplied_material && plate;
+    // Static menus may receive no more owner paints once the owner settles.
+    // Retry a missing sample on our bounded timer, not on the next mouse move.
+    if (supplied_material && !plate && open_) RequestMaterialRefresh();
+    // A missed host sample is not a change of material. Leave a tinted glass
+    // base instead of an opaque theme fill; the very next valid frame can
+    // restore the blur at any menu level, without reopening the menu.
+    bool glass_pending = false;
+    if (supplied_material && !plate && drop.right > drop.left && drop.bottom > drop.top) {
+        const auto tint = dark_ ? D2D1::ColorF(0x252932, 0.62f) : D2D1::ColorF(0xE3E8EF, 0.50f);
+        ComPtr<ID2D1SolidColorBrush> underlay;
+        if (SUCCEEDED(dc->CreateSolidColorBrush(tint, &underlay))) {
+            dc->FillRoundedRectangle(D2D1::RoundedRect(drop, radius, radius), underlay.get());
+            glass_pending = true;
+        }
+    }
+
     // Query real-time screen-space per-band ink polarity whenever native glass / live
     // popup backdrop is active (or material_painter_ didn't populate bands already).
     if (!high_contrast && !material_bands_valid_ && popup_ink_provider_ &&
@@ -1553,7 +1571,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
     }
 
     const bool sampled_ink = !high_contrast && (material_bands_valid_ || (plate && material_light_ink_ >= 0));
-    const bool use_glass_rows = !high_contrast && (sampled_ink || native_acrylic_active_ || glass_surface_);
+    const bool use_glass_rows = !high_contrast && (sampled_ink || native_acrylic_active_ || glass_surface_ || s.glass_plate_painted || glass_pending);
     auto make_glass_row_theme = [&](bool light_ink) -> Theme {
         Theme rt = MakeTheme(light_ink, accent_);
         if (light_ink) {
@@ -1586,7 +1604,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
     if (painter_.BeginFrame(theme, high_contrast)) {
         if (use_glass_rows) painter_.SetGlassMode(true, base_band.veil_alpha);
         if (drop.right > drop.left && drop.bottom > drop.top)
-            painter_.DrawMenuSurface(drop, plate);
+            painter_.DrawMenuSurface(drop, plate || glass_pending);
         if (anchor_to_rect_ && header > 0) {
             if (use_glass_rows) {
                 const PopupBandInk hb = band_for_y(card.top + (float)header * 0.5f);
@@ -1791,7 +1809,11 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                     spec.shortcut = {};
                     spec.trailing_reserve = 26.0f * scale_;
                 }
-            } else if (it->trailing_command) spec.bounds.right -= 32.0f * scale_;
+            } else if (it->trailing_command) {
+                // The 📌 owns the right edge on every row. A submenu row's
+                // chevron sits just left of it, so the pin column never jogs.
+                spec.bounds.right -= (spec.has_submenu ? fluent::kMenuPinnedChevronInsetDip : 32.0f) * scale_;
+            }
             float bump = 1.0f;
             if (reflowing && i == reflow_.bump_row && BumpMs() < 420.0f) {
                 const float u = BumpMs() / 420.0f;
@@ -1815,9 +1837,9 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                 count.toggle = false;
                 count.radio = false;
                 count.pictogram = fluent::MenuPictogram::None;
-                const float chevron_left = spec.bounds.right - (6.0f + 10.0f + 22.0f) * scale_;
+                const float chevron_left = fluent::MenuChevronRight(spec.bounds.right, scale_) - fluent::kMenuChevronWidthDip * scale_;
                 const float text_w = MenuMeasurements(compositor_->DwriteFactory(), scale_).Width(it->shortcut, true);
-                const auto center = D2D1::Point2F(chevron_left - 6.0f * scale_ - text_w * 0.5f,
+                const auto center = D2D1::Point2F(chevron_left - (fluent::kMenuChevronGapDip + 2.0f) * scale_ - spec.trailing_reserve - text_w * 0.5f,
                                                   (spec.bounds.top + spec.bounds.bottom) * 0.5f);
                 D2D1_MATRIX_3X2_F old_transform{};
                 dc->GetTransform(&old_transform);
@@ -1840,7 +1862,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                            RowPinFill(it->glyph));
             }
             if (it->trailing_command && it->trailing_vector_icon != StoreIcon::None) {
-                const float right = static_cast<float>(ShadowMargin() + cw) - 6.0f * scale_;
+                const float right = fluent::MenuTrailingActionRight(static_cast<float>(ShadowMargin() + cw), scale_, spec.has_submenu);
                 const float top = y + (model.RowHeightPx(i) - 22.0f * scale_) * .5f;
                 const auto button = D2D1::RectF(right - 24.0f * scale_, top, right, top + 22.0f * scale_);
                 const bool hot = i == hover_row && it->enabled;
@@ -1850,12 +1872,15 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                 DrawStoreIcon(dc, it->trailing_vector_icon, icon, ink, 1.35f*scale_);
             } else if (it->trailing_command && !it->trailing_glyph.empty() &&
                        ((i == hover_row && it->enabled) || it->trailing_glyph_always || it->trailing_lit)) {
-                const float right = static_cast<float>(ShadowMargin() + cw) - 6.0f * scale_;
+                const float right = fluent::MenuTrailingActionRight(static_cast<float>(ShadowMargin() + cw), scale_, spec.has_submenu);
                 const float top = y + (model.RowHeightPx(i) - 22.0f * scale_) * .5f;
                 const auto button = D2D1::RectF(right - 26.0f * scale_, top, right, top + 22.0f * scale_);
                 const bool hot = i == hover_row && it->enabled;
                 if (hot) painter_.FillRoundedRect(button, 5.0f * scale_, theme.fill_hover);
-                const auto ink = !it->enabled ? theme.text_disabled : it->trailing_lit ? theme.accent : theme.text_secondary;
+                auto ink = !it->enabled ? theme.text_disabled : it->trailing_lit ? theme.accent : theme.text_secondary;
+                // A column of 📌 reads as noise: idle pins stay faint until
+                // their row is hovered; pinned / lit ones keep full ink.
+                if (it->enabled && !hot && !it->trailing_lit && IsRowPinGlyph(it->trailing_glyph)) ink.a *= 0.38f;
                 const auto glyph_box = D2D1::RectF(button.left + 3.0f * scale_, top + 1.0f * scale_,
                                                    right - 3.0f * scale_, top + 21.0f * scale_);
                 if (IsRowPinGlyph(it->trailing_glyph)) {
@@ -1869,7 +1894,7 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                     painter_.DrawGlyph(it->trailing_glyph, glyph_box, ink);
                 }
             } else if (it->trailing_command && it->trailing_glyph.empty() && i == hover_row && it->enabled) {
-                const float right = static_cast<float>(ShadowMargin() + cw) - 8.0f * scale_;
+                const float right = fluent::MenuTrailingActionRight(static_cast<float>(ShadowMargin() + cw), scale_, spec.has_submenu) - 2.0f * scale_;
                 const float glyph_top = y + (model.RowHeightPx(i) - 20.0f * scale_) * 0.5f;
                 painter_.DrawGlyph(L"\xE711", D2D1::RectF(right - 20.0f * scale_,
                     glyph_top, right, glyph_top + 20.0f * scale_), active_row_theme->text_secondary);
@@ -2147,10 +2172,7 @@ void FluentMenu::PresentSub(BYTE alpha) {
 }
 
 bool FluentMenu::EnsureSubWindow() {
-    if (sub_->hwnd) {
-        return !native_acrylic_active_ || sub_->surf.native.Ready() ||
-            SUCCEEDED(sub_->surf.native.Initialize(sub_->hwnd, compositor_->Dc(), dark_, native_backdrop_factory_));
-    }
+    if (sub_->hwnd) return true;
     if (!hwnd_) return false;
     // Same class as the main popup (registered in EnsureWindow); the shared
     // wndproc routes by hwnd.
@@ -2159,14 +2181,6 @@ bool FluentMenu::EnsureSubWindow() {
                                 kMenuClass, L"PulseSubMenu", WS_POPUP,
                                 0, 0, 10, 10, hwnd_, nullptr,
                                 GetModuleHandleW(nullptr), this);
-    if (sub_->hwnd && native_acrylic_active_) {
-        const HRESULT hr = sub_->surf.native.Initialize(sub_->hwnd, compositor_->Dc(), dark_, native_backdrop_factory_);
-        if (FAILED(hr)) {
-            LogWindowMaterial("menu native sub Initialize hr=0x%08X", static_cast<unsigned>(hr));
-            DestroyWindow(sub_->hwnd);
-            sub_->hwnd = nullptr;
-        }
-    }
     return sub_->hwnd != nullptr;
 }
 
@@ -2194,6 +2208,8 @@ void FluentMenu::CloseSubmenusFrom(size_t depth) {
     for (size_t i = depth; i <= deeper_subs_.size(); ++i) {
         auto* state = SubmenuAt(i);
         state->parent_row = state->hover = state->hover_swatch = state->pending_row = -1;
+        state->close_pending = false;
+        state->has_last_pt = false;
         if (state->bar_drag && GetCapture() == state->hwnd) ReleaseCapture();
         state->bar_hot = state->bar_drag = false;
         state->scroll_y = 0.0f;
@@ -2316,9 +2332,9 @@ bool FluentMenu::SubBarDrag(float y) {
 // Opens a cascading flyout for a row, anchored to its parent card's right
 // edge (flips to the left when the work area runs out).
 void FluentMenu::OpenPendingSubmenu(size_t depth, std::chrono::steady_clock::time_point now) {
-    const auto* child = depth < deeper_subs_.size() ? deeper_subs_[depth].get() : nullptr;
-    const auto dwell = std::chrono::milliseconds(child && child->parent_row >= 0 ? 32 : 90);
-    if (sub_->pending_row < 0 || now - sub_->pending_since < dwell) return;
+    if (sub_->pending_row < 0 ||
+        std::chrono::duration<double, std::milli>(now - sub_->pending_since).count() < sub_->pending_delay_ms)
+        return;
     const int row = sub_->pending_row;
     sub_->pending_row = -1;
     if (row == sub_->hover) OpenSubmenu(row, depth + 1);
@@ -2333,6 +2349,9 @@ void FluentMenu::OpenSubmenu(int row, size_t depth) {
     sub_ = SubmenuAt(depth);
     if (row == sub_->parent_row && !refreshing_sub_) return; // already showing this row's children
     if (!EnsureSubWindow()) return;
+    if (GetEnvironmentVariableW(L"PULSE_MENU_LATENCY", nullptr, 0))
+        LogWindowMaterial("menu cascade depth=%zu row=%d more=%d root_plate=%d", depth, row,
+            it->placement_key == L"pulse:context-more", surf_.glass_plate_painted);
     ResetMaterialRefresh();
     CloseSubmenusFrom(depth + 1);
     sub_->model.SetRowHeightDip(model_.RowHeightPx() / scale_);
@@ -2417,12 +2436,27 @@ void FluentMenu::OpenSubmenu(int row, size_t depth) {
     // it presented, which would flash at full opacity for one frame.
     if (!was_shown) SetWindowPos(sub_->hwnd, nullptr, x + sub_->dx, y + sub_->dy, w, h,
                                  SWP_NOACTIVATE | SWP_NOZORDER);
-    if (RenderSub()) PresentSub(255);
+    if (native_acrylic_active_ && !sub_->surf.native.Ready()) {
+        const HRESULT hr = sub_->surf.native.Initialize(sub_->hwnd, compositor_->Dc(), dark_, native_backdrop_factory_);
+        if (FAILED(hr)) {
+            LogWindowMaterial("menu native sub Initialize hr=0x%08X", static_cast<unsigned>(hr));
+            sub_->parent_row = -1;
+            return;
+        }
+    }
+    if (!RenderSub()) {
+        if (!was_shown) sub_->parent_row = -1;
+        return;
+    }
+    PresentSub(255);
     if (!open_) return;
     SetWindowPos(sub_->hwnd, topmost_ ? HWND_TOPMOST : HWND_TOP, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     first_frame.Visible();
     if (Render()) Present(present_alpha_, present_offset_); // header row stays active
+    if (GetEnvironmentVariableW(L"PULSE_MENU_LATENCY", nullptr, 0))
+        LogWindowMaterial("menu cascade visible more=%d root_plate=%d child_plate=%d",
+            it->placement_key == L"pulse:context-more", surf_.glass_plate_painted, sub_->surf.glass_plate_painted);
 }
 
 void FluentMenu::CloseSubmenu() {
@@ -2455,7 +2489,14 @@ void FluentMenu::OnSubMouse(POINT client_pt, bool button_up) {
     const bool header = it && !it->children.empty() && !trailing;
     // The pointer reached a flyout: the switch it was aiming past is off.
     sub_close_pending_ = false;
-    if (depth == 0) sub_pending_row_ = -1;
+    if (depth == 0) {
+        sub_pending_row_ = -1;
+    } else {
+        // Reaching this level also cancels the parent's pending switch / close.
+        SubmenuState* parent = SubmenuAt(depth - 1);
+        parent->pending_row = -1;
+        parent->close_pending = false;
+    }
     if (button_up) {
         if (header) { OpenSubmenu(row, depth + 1); return; }
         // A flyout row can have a distinct pin (or other trailing action).
@@ -2470,14 +2511,37 @@ void FluentMenu::OnSubMouse(POINT client_pt, bool button_up) {
         return;
     }
     const auto* child = depth < deeper_subs_.size() ? deeper_subs_[depth].get() : nullptr;
-    if (header && (!child || row != child->parent_row)) {
+    const bool child_open = child && child->parent_row >= 0 && child->hwnd && IsWindowVisible(child->hwnd);
+    // Like the root card: while the pointer travels inside the triangle
+    // towards the open child flyout, crossing a neighbour row (or the open
+    // row's own 📌) neither switches nor closes it; a settled pointer on
+    // another row closes it after 160 ms instead of at once.
+    POINT screen = client_pt;
+    ClientToScreen(sub_->hwnd, &screen);
+    const bool aiming = child_open && sub_->has_last_pt && AimingAtWindow(child->hwnd, sub_->last_pt, screen);
+    sub_->last_pt = screen;
+    sub_->has_last_pt = true;
+    const auto now = std::chrono::steady_clock::now();
+    if (child_open && row == child->parent_row) {
+        sub_->pending_row = -1;
+        sub_->close_pending = false;
+    } else if (header) {
         if (sub_->pending_row != row) {
             sub_->pending_row = row;
-            sub_->pending_since = std::chrono::steady_clock::now();
+            sub_->pending_since = now;
+            sub_->pending_delay_ms = aiming ? 300.0 : child_open ? 32.0 : 90.0;
+        } else if (aiming) {
+            sub_->pending_delay_ms = 300.0;
         }
     } else {
         sub_->pending_row = -1;
-        if (!header && row >= 0) CloseSubmenusFrom(depth + 1);
+        if (child_open && row >= 0) {
+            if (!sub_->close_pending) {
+                sub_->close_pending = true;
+                sub_->close_since = now;
+            }
+            sub_->close_delay_ms = aiming ? 300.0 : 160.0;
+        }
     }
     const int swatch = HitTestSwatch(sub_->model, row, static_cast<float>(client_pt.x));
     if (row != sub_->hover || swatch != sub_->hover_swatch) {
@@ -2554,11 +2618,16 @@ void FluentMenu::OnMouse(POINT client_pt, bool button_up) {
 // point and the open flyout's near edge (6 px beyond its top and bottom).
 bool FluentMenu::AimingAtFlyout(POINT p) const {
     if (!has_last_pointer_ || first_sub_.parent_row < 0 || !first_sub_.hwnd) return false;
+    return AimingAtWindow(first_sub_.hwnd, last_pointer_, p);
+}
+
+// Same test for any cascade level; `from` is the previous pointer position.
+bool FluentMenu::AimingAtWindow(HWND flyout, POINT from, POINT p) const {
     RECT r{};
-    if (!GetWindowRect(first_sub_.hwnd, &r)) return false;
+    if (!flyout || !GetWindowRect(flyout, &r)) return false;
     const int margin = ShadowMargin();
     r.left += margin; r.right -= margin; r.top += margin; r.bottom -= margin;
-    const POINT a = last_pointer_;
+    const POINT a = from;
     const LONG edge = a.x <= r.left ? r.left : a.x >= r.right ? r.right : -1;
     if (edge < 0) return false;
     const POINT b{ edge, r.top - 6 };
@@ -3331,7 +3400,19 @@ int FluentMenu::RunModalLoop() {
                 if (TickSubMotion()) animating = true;
                 else if (sub_glide) PresentSub(255);
                 if (sub_glide) animating = true;
+                SubmenuState* level = sub_;
                 OpenPendingSubmenu(depth, std::chrono::steady_clock::now());
+                if (level->close_pending &&
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - level->close_since).count() >=
+                        level->close_delay_ms) {
+                    level->close_pending = false;
+                    const SubmenuState* child = depth < deeper_subs_.size() ? deeper_subs_[depth].get() : nullptr;
+                    if (child && child->parent_row >= 0 && level->hover != child->parent_row) {
+                        CloseSubmenusFrom(depth + 1);
+                        sub_ = level;
+                        if (RenderSub()) PresentSub(255);
+                    }
+                }
             }
             sub_ = &first_sub_;
         }
@@ -3567,12 +3648,8 @@ int FluentMenu::TrackPopup(POINT screen_pt, std::vector<FluentMenuItem> items,
         first_sub_.surf.native.Reset();
         for (const auto& state : deeper_subs_) state->surf.native.Reset();
     }
-    if (native_acrylic_requested_) {
-        const HRESULT hr = surf_.native.Initialize(hwnd_, compositor_->Dc(), dark_, native_backdrop_factory_);
-        native_acrylic_active_ = SUCCEEDED(hr);
-        LogWindowMaterial("menu native Initialize hr=0x%08X", static_cast<unsigned>(hr));
-        if (!native_acrylic_active_ && !EnsurePresentationWindow(false)) return 0;
-    }
+    // Lay out for the chosen presentation path before creating its lens.
+    native_acrylic_active_ = native_acrylic_requested_;
     drag_row_ = -1;
     dragged_command_ = 0;
     HideSubWindow(); // stale flyout state from the previous invocation
@@ -3630,6 +3707,15 @@ int FluentMenu::TrackPopup(POINT screen_pt, std::vector<FluentMenuItem> items,
     result_ = 0;
     animating_out_ = false;
     LayoutWindow(screen_pt);
+    if (native_acrylic_active_) {
+        const HRESULT hr = surf_.native.Initialize(hwnd_, compositor_->Dc(), dark_, native_backdrop_factory_);
+        native_acrylic_active_ = SUCCEEDED(hr);
+        LogWindowMaterial("menu native Initialize hr=0x%08X", static_cast<unsigned>(hr));
+        if (!native_acrylic_active_) {
+            if (!EnsurePresentationWindow(false)) return 0;
+            LayoutWindow(screen_pt);
+        }
+    }
     if (selected_row >= 0 && Scrollable()) {
         const float bottom = model_.RowTopPx(selected_row) + model_.RowHeightPx(selected_row);
         scroll_y_ = std::clamp(bottom - ViewportPx(), 0.0f, MaxScrollPx());
@@ -3680,7 +3766,25 @@ int FluentMenu::TrackPopup(POINT screen_pt, std::vector<FluentMenuItem> items,
         ApplyFilterLead();
         SetWindowTextW(edit_, filter_query_.c_str());
     }
-    if (!Render()) {
+    const bool first_ready = Render();
+    const bool trace_reveal = GetEnvironmentVariableW(L"PULSE_MENU_LATENCY", nullptr, 0) != 0;
+    if (trace_reveal) LogWindowMaterial("menu reveal native=%d callback=%d glass=%d painted=%d dib=%d",
+        native_acrylic_active_, !!material_painter_, glass_surface_, surf_.glass_plate_painted, surf_.bits != nullptr);
+    if (first_ready && !native_acrylic_active_ && material_painter_ && !IsHighContrast() &&
+        !surf_.glass_plate_painted && surf_.bits) {
+        // The owner copy or the popup's final z-order may not be established on
+        // the first cold open. Give it one preparation paint at its true z-order
+        // with zero window alpha: no flash and no focus or input during warm-up.
+        Present(0, 0);
+        if (SetWindowPos(hwnd_, topmost_ ? HWND_TOPMOST : HWND_TOP, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE)) {
+            if (owner_) RedrawWindow(owner_, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
+            open_t_ms_ = -1.0f;
+            Render();
+            if (trace_reveal) LogWindowMaterial("menu reveal warmup painted=%d", surf_.glass_plate_painted);
+        }
+    }
+    if (!first_ready) {
         external_edit_ = nullptr;
         max_visible_rows_ = 0;
         HideFilterEdit();
@@ -3692,6 +3796,7 @@ int FluentMenu::TrackPopup(POINT screen_pt, std::vector<FluentMenuItem> items,
         return 0;
     }
     open_ = true;
+    if (material_painter_ && !IsHighContrast() && !surf_.glass_plate_painted) RequestMaterialRefresh();
     anim_start_ = std::chrono::steady_clock::now();
     Present(255, 0);
     if (!open_) {
@@ -3865,12 +3970,20 @@ bool FluentMenu::TryReflow(std::vector<FluentMenuItem>& items, bool animate) {
     const size_t matched = at(0, 0);
     if (matched == n && matched == m) return false;      // same rows: patched in place
     if (matched == n && new_of_old[n - 1] == static_cast<int>(n - 1)) return false;  // appended: PatchGrow
-    if (matched != n && (n - matched) + (m - matched) > 4) return false;  // another menu
+    const auto is_native_caption = [](const FluentMenuItem& row) {
+        return row.placement_key.starts_with(L"native-caption:");
+    };
+    bool native_move = false;
+    if (animate) {
+        for (size_t i = 0; i < n; ++i) native_move |= new_of_old[i] < 0 && is_native_caption(old[i]);
+        for (size_t j = 0; j < m; ++j) native_move |= old_of_new[j] < 0 && is_native_caption(items[j]);
+    }
+    if (!native_move && matched != n && (n - matched) + (m - matched) > 4) return false;  // another menu
     const int parent = first_sub_.parent_row;
     const int new_parent = parent >= 0 && parent < static_cast<int>(n) ? new_of_old[static_cast<size_t>(parent)] : -1;
     bool refresh_sub = false;
-    if (parent >= 0) {
-        if (new_parent < 0) return false;
+    if (parent >= 0 && native_move && new_parent < 0) HideSubWindow();
+    if (parent >= 0 && new_parent >= 0) {
         const FluentMenuItem& next = items[static_cast<size_t>(new_parent)];
         const bool deeper_open = !deeper_subs_.empty() && deeper_subs_.front()->parent_row >= 0;
         if (!SameFlyoutRow(old[static_cast<size_t>(parent)], next)) {
@@ -3880,6 +3993,7 @@ bool FluentMenu::TryReflow(std::vector<FluentMenuItem>& items, bool animate) {
             refresh_sub = true;
         }
     }
+    if (parent >= 0 && new_parent < 0 && !native_move) return false;
     // Where every row is on screen now (a running reflow included).
     std::vector<float> was_top(n);
     for (size_t i = 0; i < n; ++i)
@@ -3896,7 +4010,7 @@ bool FluentMenu::TryReflow(std::vector<FluentMenuItem>& items, bool animate) {
     hover_row_ = remap(hover_row_);
     if (hover_row_ < 0) hover_swatch_ = -1;
     sub_pending_row_ = remap(sub_pending_row_);
-    if (parent >= 0) first_sub_.parent_row = new_parent;
+    if (parent >= 0 && new_parent >= 0) first_sub_.parent_row = new_parent;
     const int was_y = base_y_;
     model_.Reflow(std::move(items), compositor_->DwriteFactory());
     LayoutWindow(popup_pt_);

@@ -910,6 +910,7 @@ static bool HandleItemCheckPress(AppState& s, const ui::HitTestResult& hit) {
         return true;
     }
     if (hit.index < 0 || hit.index >= tab->CountBound()) return false;
+    if ((GetKeyState(VK_SHIFT) & 0x8000) == 0 && tab->InheritsTreeSelection(hit.index)) return false; // An inherited child cannot be excluded.
     if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) HandleListRowClick(s, hit.index, true, true);
     else tab->ToggleSelect(hit.index);
     return true;

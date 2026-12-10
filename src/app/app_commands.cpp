@@ -3167,7 +3167,7 @@ void RefreshOpenCtxMenu(AppState& s, bool user_reflow) {
     if (!s.context_menu.menu_open() || !s.menu || !s.menu->IsOpen()) return;
     bool changed = false;
     const bool allow_growth = user_reflow || s.menu->CanPlaceLateRows();
-    auto display = s.context_menu.ReconcileDisplay(s.ctxMenuPrefs, changed, GetTickCount64(), allow_growth);
+    auto display = s.context_menu.ReconcileDisplay(s.ctxMenuPrefs, changed, GetTickCount64(), allow_growth, user_reflow);
     if (changed) s.ctxMenuPrefs.SaveAsync();
     const size_t rows = display.size();
     auto shown = display;

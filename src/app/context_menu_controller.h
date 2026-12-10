@@ -87,7 +87,7 @@ public:
     // targeted menu can patch existing commands without inserting new rows.
     static constexpr uint64_t kLateBatchMs = 350;
     std::vector<ui::FluentMenuItem> ReconcileDisplay(ContextMenuPrefs& prefs, bool& prefs_changed,
-                                                     uint64_t now, bool allow_growth = true);
+                                                     uint64_t now, bool allow_growth = true, bool explicit_reflow = false);
     void CommitDisplay(std::vector<ui::FluentMenuItem> shown);
     bool TryReplaceBaseFlyout(const std::wstring& text,
         std::vector<ui::FluentMenuItem> children, ContextMenuPrefs& prefs,

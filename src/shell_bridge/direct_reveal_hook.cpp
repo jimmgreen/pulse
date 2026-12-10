@@ -679,6 +679,32 @@ bool NativeBrowseArgumentsA(pulse::DirectRevealResult result, LPCSTR verb, LPCST
             WideToAnsiLossless(image, explorer) && WideToAnsiLossless(command, arguments);
     } catch (...) { return false; }
 }
+// NOCLOSEPROCESS requires the real Shell association and its real hProcess,
+// even if that association already selects Pulse. There is no rejected Pulse
+// submission to exempt in this narrow case. A native-retention ticket before
+// the call could bind its new Explorer window before the call has even returned.
+bool KeepDirectoryAssociation(pulse::DirectRevealResult result, ULONG mask,
+                              LPCWSTR verb, LPCWSTR file, LPCWSTR parameters, INT show) noexcept {
+    constexpr ULONG tolerated = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
+    if (result != pulse::DirectRevealResult::Unsupported || !(mask & SEE_MASK_NOCLOSEPROCESS) ||
+        (mask & ~tolerated) || (show != SW_SHOWNORMAL && show != SW_SHOWDEFAULT) ||
+        (verb && *verb && _wcsicmp(verb,L"open") != 0) || (parameters && *parameters) ||
+        !file || !IsLocalDrivePath(file)) return false;
+    const wchar_t root[]{file[0],L':',L'\\',L'\0'};
+    const UINT drive = GetDriveTypeW(root);
+    if (drive != DRIVE_FIXED && drive != DRIVE_REMOVABLE && drive != DRIVE_RAMDISK) return false;
+    const DWORD attrs = GetFileAttributesW(file);
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) &&
+        !(attrs & FILE_ATTRIBUTE_REPARSE_POINT);
+}
+bool KeepDirectoryAssociationA(pulse::DirectRevealResult result, const SHELLEXECUTEINFOA& info) noexcept {
+    if (result != pulse::DirectRevealResult::Unsupported || !(info.fMask & SEE_MASK_NOCLOSEPROCESS)) return false;
+    try {
+        std::wstring verb,file,params;
+        if (!AnsiToWide(info.lpVerb,verb) || !AnsiToWide(info.lpFile,file) || !AnsiToWide(info.lpParameters,params)) return false;
+        return KeepDirectoryAssociation(result,info.fMask,verb.c_str(),file.c_str(),params.c_str(),info.nShow);
+    } catch (...) { return false; }
+}
 bool NativeBrowseExArguments(pulse::DirectRevealResult result, const SHELLEXECUTEINFOW* info,
     std::wstring& explorer, std::wstring& arguments, browse::Request& request) noexcept {
     if (!info || info->cbSize != sizeof(*info)) return false;
@@ -748,6 +774,14 @@ HINSTANCE FallbackShellExecuteA(pulse::DirectRevealResult result, decltype(&::Sh
 BOOL FallbackShellExecuteExW(pulse::DirectRevealResult result, decltype(&::ShellExecuteExW) original_call,
     SHELLEXECUTEINFOW* info) noexcept {
     NativeShellError error;
+    if (info && info->cbSize == sizeof(*info) &&
+        KeepDirectoryAssociation(result,info->fMask,info->lpVerb,info->lpFile,info->lpParameters,info->nShow)) {
+        native_browse::Scope bypass;
+        SetLastError(error.value);
+        const BOOL answer = original_call(info);
+        error.value = GetLastError();
+        return answer;
+    }
     native_browse::Launch native_fallback;
     browse::Request request;
     std::wstring image, arguments;
@@ -773,6 +807,13 @@ BOOL FallbackShellExecuteExW(pulse::DirectRevealResult result, decltype(&::Shell
 BOOL FallbackShellExecuteExA(pulse::DirectRevealResult result, decltype(&::ShellExecuteExA) original_call,
     SHELLEXECUTEINFOA* info) noexcept {
     NativeShellError error;
+    if (info && info->cbSize == sizeof(*info) && KeepDirectoryAssociationA(result,*info)) {
+        native_browse::Scope bypass;
+        SetLastError(error.value);
+        const BOOL answer = original_call(info);
+        error.value = GetLastError();
+        return answer;
+    }
     native_browse::Launch native_fallback;
     browse::Request request;
     std::string image, arguments;

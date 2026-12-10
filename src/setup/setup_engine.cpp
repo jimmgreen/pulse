@@ -110,11 +110,12 @@ struct UpgradePrefs {
     bool captured = false;
     std::wstring previous_exe;
     std::optional<std::wstring> startup;
-    bool directory = false, drive = false, win_e = false, this_pc = false, recycle_bin = false;
+    bool directory = false, drive = false, win_e = false, this_pc = false, recycle_bin = false, directory_explore = false;
 
     std::wstring Flags() const {
         std::wstring p;
         if (directory) p += L" --directory";
+        else if (directory_explore) p += L" --directory-explore";
         if (drive) p += L" --drive";
         if (win_e) p += L" --win-e";
         if (this_pc) p += L" --this-pc";
@@ -147,6 +148,7 @@ UpgradePrefs CaptureUpgradePrefs(const std::wstring& previous_exe) {
         return c && CommandTargetsExe(*c, previous_exe);
     };
     p.directory = targets(L"Software\\Classes\\Directory\\shell\\open\\command");
+    p.directory_explore = targets(L"Software\\Classes\\Directory\\shell\\explore\\command");
     p.drive = targets(L"Software\\Classes\\Drive\\shell\\open\\command");
     p.win_e = targets(kWinEVerbKey);
     p.this_pc = targets(kThisPcCommandKey);
@@ -671,7 +673,7 @@ InstallResult RunInstall(Payload& payload, const std::wstring& self_path, const 
                 L" helper64=" + std::to_wstring(bridge_res.explorer_bridge64_staged ? 1 : 0) +
                 L" helper32=" + std::to_wstring(bridge_res.explorer_bridge32_staged ? 1 : 0) +
                 L" strict_payload=" + std::to_wstring(strict_bridge_payload ? 1 : 0) +
-                L" broker_running=" + std::to_wstring(bridge_res.service_running ? 1 : 0));
+                L" broker_running=" + std::to_wstring(bridge_res.service_running ? 1 : 0) + DescribeBridgeProvisionSteps(bridge_res));
             strict_bridge_failed = strict_bridge_payload && (bridge_res.error != ERROR_SUCCESS ||
                 (main_helper64 ? !bridge_res.explorer_bridge64_staged : !bridge_res.explorer_bridge32_staged) ||
                 (helper32_payload && !bridge_res.explorer_bridge32_staged));

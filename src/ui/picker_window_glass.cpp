@@ -117,6 +117,10 @@ public:
         if (wake_) SetEvent(wake_);
     }
 
+    void LumaNotificationConsumed() noexcept {
+        luma_notification_pending_.store(false, std::memory_order_release);
+    }
+
     bool CopySampled(PickerWindowGlass::SampledLuma& out) const noexcept {
         std::lock_guard lk(pub_mtx_);
         if (!published_.valid) return false;
@@ -317,8 +321,9 @@ private:
                                     std::lock_guard lk(pub_mtx_);
                                     published_ = next;
                                 }
-                                if (visual_changed && luma_msg && IsWindow(hwnd)) {
-                                    PostMessageW(hwnd, luma_msg, 0, 0);
+                                if (visual_changed && luma_msg && IsWindow(hwnd) &&
+                                    !luma_notification_pending_.exchange(true, std::memory_order_acq_rel)) {
+                                    if (!PostMessageW(hwnd, luma_msg, 0, 0)) LumaNotificationConsumed();
                                 }
                             }
                         }
@@ -351,6 +356,7 @@ private:
     UINT luma_msg_ = 0;
     bool dirty_ = false;
     std::atomic<bool> dragging_{false};
+    std::atomic<bool> luma_notification_pending_{false};
     std::atomic<bool> stop_{false};
     HANDLE wake_ = nullptr;
     std::thread thread_;
@@ -360,6 +366,7 @@ private:
 
 struct PickerWindowGlass::Impl {
     PopupWindowLens live;
+    Compositor* image_compositor = nullptr;
     WindowMaterial image;
     WindowGlassPlate plate;
     WindowGlassLumaGrid static_grid;
@@ -401,6 +408,9 @@ void PickerWindowGlass::SetLumaReadyMessage(UINT msg) noexcept {
     impl_->luma_msg = msg;
     impl_->worker.SetLumaReadyMessage(msg);
 }
+void PickerWindowGlass::LumaNotificationConsumed() noexcept {
+    if (impl_) impl_->worker.LumaNotificationConsumed();
+}
 void PickerWindowGlass::NotifyWindowMoved(HWND hwnd) noexcept {
     if (impl_ && impl_->mode == Mode::Live) impl_->worker.NotifyWindowMoved(hwnd);
 }
@@ -419,9 +429,15 @@ bool PickerWindowGlass::CopySampledLuma(SampledLuma& out) const noexcept {
 PickerWindowGlass::Mode PickerWindowGlass::Draw(Compositor& c, const WindowGlassSettings& s,
         const std::wstring& image, float scale, bool dark, bool high_contrast, bool above_children) {
     if (!s.menus || high_contrast) { Reset(c); return Mode::Solid; }
-    if (!impl_) { impl_ = std::make_unique<Impl>(); impl_->image.SetCompositor(&c); }
+    if (!impl_) impl_ = std::make_unique<Impl>();
     auto& p = *impl_;
-    p.image.SetCompositor(&c);
+    // SetCompositor invalidates the image's GPU copy, even when called with
+    // the same object. Rebinding here each frame makes a loaded image vanish
+    // on the next paint until the decoder finishes another request.
+    if (p.image_compositor != &c) {
+        p.image.SetCompositor(&c);
+        p.image_compositor = &c;
+    }
     const auto now = GetTickCount64();
     if (!p.policy_at || now - p.policy_at >= 1000) { p.system_allowed = DialogTransparencyEnabled(); p.policy_at = now; }
     if (!p.system_allowed) { p.ReleaseOther(c, Mode::Solid); return p.mode = Mode::Solid; }

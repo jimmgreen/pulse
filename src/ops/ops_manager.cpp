@@ -4096,10 +4096,18 @@ void OpsManager::DispatchMenuJob(const MenuJob& job) {
         {
             std::lock_guard<std::mutex> lock(menu_mutex_);
             auto it = menu_session_by_token_.find(job.token);
-            if (it == menu_session_by_token_.end()) break;
-            session = it->second;
-            menu_session_by_token_.erase(it);
-            menu_token_by_session_.erase(session);
+            if (it == menu_session_by_token_.end()) {
+                shell_verb_error_ = std::wstring(l10n::Get(l10n::StringId::OpFailed).c_str()) + L" | " +
+                    FormatOpFailureText(OpFailureContext::Transfer, HRESULT_FROM_WIN32(ERROR_INVALID_HANDLE));
+            } else {
+                session = it->second;
+                menu_session_by_token_.erase(it);
+                menu_token_by_session_.erase(session);
+            }
+        }
+        if (session == 0) {
+            if (notify_) notify_();
+            break;
         }
         const uint32_t id = client.InvokeContextMenu(session, job.item_id,
             job.verb, job.text, [this](uint32_t request) {
@@ -4107,6 +4115,13 @@ void OpsManager::DispatchMenuJob(const MenuJob& job) {
                 ctx_invoke_ids_.insert(request);
             });
         if (id == 0) {
+            {
+                std::lock_guard<std::mutex> lock(menu_mutex_);
+                shell_verb_error_ = l10n::Get(l10n::StringId::TheFileOperationServiceIsNotRunning).c_str();
+                if (shell_verb_error_.empty())
+                    shell_verb_error_ = FormatOpFailureText(OpFailureContext::Transfer,
+                        HRESULT_FROM_WIN32(ERROR_SERVICE_NOT_ACTIVE));
+            }
             ctx_invoke_done_.fetch_add(1, std::memory_order_acq_rel);
             if (notify_) notify_();
         }
@@ -7988,42 +8003,56 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
         recycle_empty::Result result = recycle_empty::EmptyFolders(bin_folders, cancelled, progress);
         result.cancelled = result.cancelled || cancelled();
         HRESULT hr = S_OK;
+        HRESULT initial_query = E_PENDING;
+        bool attempted_shell_empty = false;
         uint64_t shell_items = 0;
         if (!result.cancelled) {
             SHQUERYRBINFO left{};
             left.cbSize = sizeof(left);
-            hr = SHQueryRecycleBinW(nullptr, &left);
+            initial_query = SHQueryRecycleBinW(nullptr, &left);
+            hr = initial_query == S_OK && left.i64NumItems >= 0 ? S_OK :
+                FAILED(initial_query) ? initial_query : E_UNEXPECTED;
             result.cancelled = result.cancelled || cancelled();
-            if (!result.cancelled && SUCCEEDED(hr) && left.i64NumItems > 0) {
+            if (!result.cancelled && initial_query == S_OK && left.i64NumItems > 0) {
                 shell_items = static_cast<uint64_t>(left.i64NumItems);
+                attempted_shell_empty = true;
                 hr = SHEmptyRecycleBinW(nullptr, nullptr,
                     SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND);
             }
         }
         result.cancelled = result.cancelled || cancelled();
-        HRESULT verify_query = E_FAIL;
-        LONGLONG verify_items = -1;
-        DWORD verify_folders = ERROR_NOT_READY;
-        if (!result.cancelled && FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_CANCELLED) &&
-            hr != E_ABORT && !bin_folders.empty()) {
-            SHQUERYRBINFO after{};
-            after.cbSize = sizeof(after);
-            verify_query = SHQueryRecycleBinW(nullptr, &after);
-            verify_items = after.i64NumItems;
-            result.cancelled = cancelled();
-            if (!result.cancelled && verify_query == S_OK && verify_items == 0)
-                verify_folders = recycle_empty::ConfirmEmptyFolders(bin_folders);
-            result.cancelled = result.cancelled || cancelled();
-        }
-        const HRESULT completion = recycle_empty::FinalizeResult(result, hr, bin_folders,
-            verify_query, verify_items, verify_folders);
+        // Tell the Shell to invalidate the view before a bounded read-only
+        // verification, so stale counts after the direct pass can settle.
         recycle_empty::NotifyShell();
+        recycle_empty::EmptyVerification verified;
+        if (!result.cancelled && FAILED(hr) &&
+            !recycle_empty::IsCancellation(hr) && !bin_folders.empty()) {
+            verified = recycle_empty::VerifyAfterShellFailure(
+                [](LONGLONG& items) {
+                    SHQUERYRBINFO after{};
+                    after.cbSize = sizeof(after);
+                    const HRESULT status = SHQueryRecycleBinW(nullptr, &after);
+                    if (status == S_OK) items = after.i64NumItems;
+                    return status;
+                },
+                [&] { return recycle_empty::ConfirmEmptyFolders(bin_folders); },
+                cancelled, [](DWORD delay) { Sleep(delay); });
+        }
+        result.cancelled = result.cancelled || cancelled() || recycle_empty::IsCancellation(hr);
+        const HRESULT completion = recycle_empty::FinalizeResult(result, hr, bin_folders,
+            verified.query, verified.items, verified.physical);
         diagnostics::runtime::Event("recycle_empty_result", {{"task", task_id},
             {"items", result.removed_items}, {"files", result.deleted_files},
             {"bytes", result.deleted_bytes}, {"failed", result.failed_entries},
             {"error", static_cast<uint32_t>(result.first_error)}, {"cancelled", result.cancelled},
             {"shell_items", shell_items}, {"shell_hresult", static_cast<uint32_t>(hr)},
             {"completion_hresult", static_cast<uint32_t>(completion)},
+            {"verify_hresult", static_cast<uint32_t>(verified.query)},
+            {"initial_query_hresult", static_cast<uint32_t>(initial_query)},
+            {"attempted_shell_empty", attempted_shell_empty}, {"verify_attempts", verified.attempts},
+            {"verify_items_known", verified.items >= 0},
+            {"verify_items", static_cast<uint64_t>(verified.items < 0 ? 0 : verified.items)},
+            {"verify_physical_error", verified.physical},
             {"elapsed_ms", GetTickCount64() - started}});
 
         SetStatus([&](OpStatus& st) {
@@ -8039,6 +8068,7 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
                 st.last_error = l10n::Get(l10n::StringId::Canceled).c_str();
                 st.summary = st.last_error;
             } else if (FAILED(completion)) {
+                st.last_error_hr = completion;
                 st.phase = OpPhase::Failed;
                 st.last_error = l10n::Get(l10n::StringId::CouldNotEmptyTheRecycleBin).c_str();
                 st.summary = st.last_error;

@@ -30,6 +30,14 @@ struct DetailsTreeRows {
     std::vector<DetailsTreeRow> rows;  // view row -> facts
     std::vector<int> view_of_source;   // source index -> view row, -1 when not listed
     uint64_t revision = 0;
+    std::vector<int> ordinary_parent;  // visible view row; -1 at root or a reparse boundary
+    template<class IsSelected> bool InheritsCheck(int view, IsSelected selected) const {
+        for (int p = view; p >= 0 && static_cast<size_t>(p) < ordinary_parent.size();) {
+            p = ordinary_parent[static_cast<size_t>(p)];
+            if (p >= 0 && selected(p)) return true;
+        }
+        return false;
+    }
 
     const DetailsTreeRow* At(int view_row) const {
         return view_row >= 0 && static_cast<size_t>(view_row) < rows.size()

@@ -202,6 +202,7 @@ struct VideoPreview::Shared {
     bool playing = true;
     bool seek_pending = false;
     bool seek_scrub = false;
+    bool seek_keep_decode_size = false;
     double seek_fraction = 0;
     unsigned steps = 0;
     bool audio_dirty = true;  // volume / mute / rate to apply on the player thread
@@ -508,9 +509,29 @@ void VideoPreview::Play(bool playing) {
     state_->snapshot.control_error = S_OK;
     if (playing && state_->snapshot.ended) {
         state_->seek_scrub = false;
+        state_->seek_keep_decode_size = true;
         state_->seek_fraction = 0;
         state_->seek_pending = true;
     }
+}
+void VideoPreview::RestartAtEnd() {
+    if (!state_ || state_->mutation_stop.load()) return;
+    {
+        std::lock_guard lock(state_->mutex);
+        const auto& snapshot = state_->snapshot;
+        if (!snapshot.ready || !snapshot.ended || !snapshot.can_seek || snapshot.duration <= 0 ||
+            snapshot.busy || FAILED(snapshot.error) || FAILED(snapshot.control_error) ||
+            state_->playing || state_->seek_pending) return;
+        // Queue one restart transaction. Separate seek and play wakeups can
+        // restart twice if the decoder observes the seek before play arrives.
+        state_->playing = true;
+        state_->seek_fraction = 0;
+        state_->seek_scrub = false;
+        state_->seek_keep_decode_size = true;
+        state_->seek_pending = true;
+        state_->steps = 0;
+    }
+    state_->Wake();
 }
 void VideoPreview::Seek(double fraction, bool scrubbing) {
     if (!state_) return;
@@ -519,6 +540,7 @@ void VideoPreview::Seek(double fraction, bool scrubbing) {
     if (!state_->snapshot.can_seek || state_->snapshot.duration <= 0) return;
     if (!std::isfinite(fraction)) return;
     state_->seek_scrub = scrubbing;
+    state_->seek_keep_decode_size = false;
     state_->seek_fraction = std::clamp(fraction, 0.0, 1.0);
     state_->seek_pending = true;
     state_->steps = 0;
@@ -1180,6 +1202,7 @@ bool VideoPreview::RunFfmpeg(const std::shared_ptr<Shared>& state, const std::ws
         bool want_play = false, seek = false, step = false, dirty = false, scrubbing = false;
         double fraction = 0;
         float wanted_rate = rate;
+        bool keep_decode_size = false;
         bool tracks_dirty = false;
         int wanted_audio = 0, wanted_subtitle = -1;
         {
@@ -1193,6 +1216,8 @@ bool VideoPreview::RunFfmpeg(const std::shared_ptr<Shared>& state, const std::ws
                 seek = true;
                 fraction = state->seek_fraction;
                 scrubbing = state->seek_scrub;
+                keep_decode_size = state->seek_keep_decode_size;
+                state->seek_keep_decode_size = false;
                 state->seek_pending = false;
             }
             if (state->steps && !want_play) {
@@ -1233,7 +1258,7 @@ bool VideoPreview::RunFfmpeg(const std::shared_ptr<Shared>& state, const std::ws
             const int64_t last = info.duration - (std::min)(info.duration / 2, int64_t{5'000'000});
             drag_frame = scrubbing && info.video && !want_play;
             player.Start((std::min)(last, static_cast<int64_t>(fraction * static_cast<double>(info.duration))),
-                         rate, box(), want_play, drag_frame);
+                         rate, box(), want_play, drag_frame, keep_decode_size);
             ended = false;
             stepped = 0;
         } else if (drag_frame && (want_play || step)) {

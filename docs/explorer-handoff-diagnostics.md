@@ -120,3 +120,24 @@ Win+E 不再使用前台窗口几何信息决定是否放行原生入口。是�
 按键回调只更新状态并写固定容量单生产者队列；进程/权限查询与文本日志均不在键盘线程执行。组合键路由仍使用当前异步快照，事件态只作诊断：其他 hook 也可能吞掉松开事件，不能永久把旧 Win 按下当成仍然按住，否则会误吞普通 E。实际恢复通过前台切换重新安装钩子，避免按键在更早的 hook 被截断。重复/松开继续归已接受的 E 周期，刷新 hook 不清空周期所有权。
 
 本机原生钩子链已复现：下游吞 Win 导致 async=false；后装钩子遮挡前一钩子；重新安装到链头恢复接收。它证明修复针对的机制，并不证明用户游戏一定使用了该机制。
+## Which folder route is being tested?
+
+Folder opening is separate from replacing an application's Open/Save dialog.
+For third-party actions you control, configure the installed `pulse.exe` as the program and pass the target as a separate quoted argument:
+
+```text
+pulse.exe --shell-open "C:\Work\Example"
+pulse.exe --reveal-item "C:\Work\Example\Example.txt"
+```
+
+The first command opens the directory. The second requests selection of an existing item; the current reveal entry accepts a drive-qualified absolute path, not a UNC or virtual Shell location. Use the installed executable's actual absolute path in launchers such as Quicker. Neither command relies on which product owns the Windows folder association.
+
+For support, run `scripts\diagnose_shell_integration.ps1 -OutputPath <new-json-file>` unelevated as the affected user. It captures both available registry views and three hives, with each class's configured default, `open`, `explore`, and any other explicitly configured default verb. The `ClassesRoot` section is merged registry evidence, not a trace of `ShellExecute`; class fallback, delegates and an already running shell can change the observed result. Inspect the report before sharing: registry commands and snapshots may contain installation paths.
+
+For a live desktop check, run `scripts\probe_folder_shell_routes.ps1` from an interactive Windows PowerShell session. It opens three fresh empty temp directories through the real default, `open`, and `explore` Shell routes, without editing associations. It separately records dispatch success and exact-path Explorer observations; it cannot attest to a Pulse window by itself. Compare its capture times against Pulse's `external_open` / `explorer_handoff` logs. It never closes windows or deletes files; remove the disposable directories yourself after reviewing the results.
+
+To reproduce the reported default-verb call exactly, run `scripts\probe_folder_shell_routes.ps1 -MatchReporter -Repeat 3 -SameDirectory -ObservationSeconds 2`. It uses `ShellExecuteExW` with a null verb, `SEE_MASK_NOCLOSEPROCESS` (`0x40`), and `SW_SHOWNORMAL`. When Windows returns a process handle, the probe reports its PID and executable basename, then closes the handle, not the process. A null handle can be valid for a route that reuses an existing process. This verifies what the existing associations do in the process running the probe; it does not reproduce a third-party caller that has a different interception path. Record the caller and OS build when comparing results.
+
+## Folder takeover coverage
+
+The folder takeover switch also covers the standard Windows Directory explore verb when the effective route is stock and unclaimed. Existing enabled profiles get one startup reconciliation. An unknown or third-party route is left alone and does not make the ordinary folder setting fail. Explorer-window compatibility remains separate. The registry transaction does not guarantee system fallback if the Pulse launcher is missing.

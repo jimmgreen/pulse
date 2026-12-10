@@ -1,4 +1,5 @@
 #pragma once
+#include "../common/picker_layout_settings.h"
 
 // Pulse's own open dialog: a modal window that replaces IFileOpenDialog for
 // folders, pictures and files. It hosts the main window's renderer in embedded
@@ -90,6 +91,7 @@ struct FolderPickerSpec {
     std::function<bool(const picker_places::ManagePlacesRequest&)> manage_shared_places;
     uint32_t native_options = 0; // Raw FILEOPENDIALOGOPTIONS; zero keeps standalone defaults.
     bool persist_layout = false; // In-process takeover remembers presentation per host and mode.
+    picker_layout::Store layout_store; // Optional instance-local layout, separate from shared places/order.
     PickerMode mode = PickerMode::Folder;
     std::wstring title;         // empty: "Choose a folder" / "Choose background image" / "Open"
     bool explicit_title = false, has_ok_button_label = false, has_file_name_label = false, has_cancel_button_label = false;

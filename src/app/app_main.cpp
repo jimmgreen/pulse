@@ -5937,6 +5937,10 @@ int RunPickerLive(int first) {
     std::wstring kind = first < __argc && __wargv[first][0] != L'-' ? __wargv[first] : L"file";
     bool dark = false, demo = false;
     std::wstring init, out, filename, app_name, orig_path;
+#if defined(PULSE_WITH_SELFTEST)
+    std::wstring glass_test_image;
+    int glass_test_rate = 0;
+#endif
     for (int i = first; i < __argc; ++i) {
         if (wcscmp(__wargv[i], L"--dark") == 0) dark = true;
         else if (wcscmp(__wargv[i], L"--demo") == 0) demo = true;
@@ -5945,12 +5949,27 @@ int RunPickerLive(int first) {
         else if (wcscmp(__wargv[i], L"--filename") == 0 && i + 1 < __argc) filename = __wargv[++i];
         else if (wcscmp(__wargv[i], L"--app") == 0 && i + 1 < __argc) app_name = __wargv[++i];
         else if (wcscmp(__wargv[i], L"--orig") == 0 && i + 1 < __argc) orig_path = __wargv[++i];
+#if defined(PULSE_WITH_SELFTEST)
+        else if (wcscmp(__wargv[i], L"--test-glass-image") == 0 && i + 1 < __argc) glass_test_image = __wargv[++i];
+        else if (wcscmp(__wargv[i], L"--test-glass-rate") == 0 && i + 1 < __argc) {
+            const std::wstring_view rate(__wargv[++i]);
+            if (rate == L"60") glass_test_rate = 60;
+            else if (rate == L"follow") glass_test_rate = ui::WindowGlassSettings::kFollowDisplay;
+        }
+#endif
     }
     ui::FolderPickerSpec spec;
     spec.mode = kind == L"folder" ? ui::PickerMode::Folder
               : kind == L"image" ? ui::PickerMode::Image
               : kind == L"save" ? ui::PickerMode::Save : ui::PickerMode::File;
     spec.initial_path = init;
+#if defined(PULSE_WITH_SELFTEST)
+    if (!glass_test_image.empty()) {
+        spec.window_effect = ui::WindowEffect::LiquidGlass;
+        spec.window_glass.rate = GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", nullptr, 0) ? glass_test_rate : 0;
+        spec.glass_background_image = std::move(glass_test_image);
+    }
+#endif
     spec.filename = filename;
     spec.host_app_name = app_name;
     spec.original_file_path = orig_path;
@@ -7516,11 +7535,19 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
         }
         std::vector<wchar_t> selection_probe(32768);
         std::vector<wchar_t> playback_probe(32768);
-        if (state.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_PLAYBACK_TRACKS", playback_probe.data(), static_cast<DWORD>(playback_probe.size()))) {
+        const bool loop_geometry_probe = state.isolatedTest &&
+            GetEnvironmentVariableW(L"PULSE_TEST_PLAYBACK_LOOP_GEOMETRY", playback_probe.data(),
+                                    static_cast<DWORD>(playback_probe.size())) > 0;
+        if (loop_geometry_probe || (state.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_PLAYBACK_TRACKS", playback_probe.data(), static_cast<DWORD>(playback_probe.size())))) {
             extern int PulsePlaybackUiMain(int, wchar_t**);
             wchar_t program[] = L"pulse";
-            wchar_t mode[] = L"--tracks-only";
-            wchar_t* args[] = {program, mode, playback_probe.data()};
+            wchar_t loop_mode[] = L"--loop-size";
+            wchar_t embedded_mode[] = L"--loop-size-embedded";
+            wchar_t tracks_mode[] = L"--tracks-only";
+            const bool embedded = loop_geometry_probe &&
+                GetEnvironmentVariableW(L"PULSE_TEST_PLAYBACK_LOOP_EMBEDDED", nullptr, 0) > 0;
+            wchar_t* args[] = {program, embedded ? embedded_mode : loop_geometry_probe ? loop_mode : tracks_mode,
+                               playback_probe.data()};
             const int result = PulsePlaybackUiMain(3, args);
             DestroyWindow(hwnd);
             OleUninitialize();
@@ -7569,11 +7596,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
             ShowAddressSearchHistory(state);
         }
         std::vector<wchar_t> store_flow(32768);
+#ifdef PULSE_WITH_TEST_HOOKS
         if (state.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_STORE_FLOW", store_flow.data(), static_cast<DWORD>(store_flow.size()))) {
             extern int RunExtensionStoreFlowTest(AppState&, const wchar_t*);
             const int result = RunExtensionStoreFlowTest(state, store_flow.data());
             DestroyWindow(hwnd); OleUninitialize(); return result;
         }
+#endif
         // 发现 page shots and scroll frame timings (extension_store_shot_test.cpp).
         if (state.isolatedTest && GetEnvironmentVariableW(L"PULSE_TEST_STORE_SHOT", store_flow.data(), static_cast<DWORD>(store_flow.size()))) {
             extern int RunExtensionStoreShotTest(AppState&, const wchar_t*);

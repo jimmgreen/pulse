@@ -1768,7 +1768,8 @@ int RunWindowManagementTest(AppState& original, const std::wstring& report_path)
         std::fclose(log.file);
         return log.failed ? 1 : 0;
     }
-    if (GetEnvironmentVariableW(L"PULSE_TEST_PICKER_OPEN_ONLY", nullptr, 0)) {
+    const bool direct_reveal_probe = GetEnvironmentVariableW(L"PULSE_TEST_REVEAL_REFRESH_ONLY", nullptr, 0) != 0;
+    if (direct_reveal_probe || GetEnvironmentVariableW(L"PULSE_TEST_PICKER_OPEN_ONLY", nullptr, 0)) {
         Report log;
         if (_wfopen_s(&log.file, report_path.c_str(), L"wb") != 0 || !log.file) return 2;
         wchar_t directory[32768]{};
@@ -1802,6 +1803,43 @@ int RunWindowManagementTest(AppState& original, const std::wstring& report_path)
             const int before_policy = original.appPrefs.external_open;
             const bool before_shot = original.shot.active;
             original.shot.active = false;
+            if (direct_reveal_probe) {
+                original.appPrefs.external_open = 1;
+                for (int pass = 0; pass < 4; ++pass) {
+                    // Fresh fixture process, then an unrelated open tab, then reuse.
+                    const auto parent = root / (pass == 0 ? L"cold Assets" : L"unseen Path") / L"Assets";
+                    std::filesystem::create_directories(parent);
+                    const auto chosen = parent / (pass == 3 ? L"ZZ freshly built.prefab" : L"Z chosen.prefab");
+                    for (const auto& f : {parent / L"A.prefab", chosen, parent / L"Z chosen.prefab.meta"}) {
+                        FILE* fp = _wfopen(f.c_str(), L"wb");
+                        if (fp) { std::fputs("synthetic asset",fp); std::fclose(fp); }
+                        log.Check(fp != nullptr, "fixture created without touching any user project");
+                    }
+                    const auto folder = fs::NormalizePath(parent.wstring());
+                    const auto target = fs::NormalizePath(chosen.wstring());
+                    log.Check(ShowsFolder(original,folder) == (pass >= 2),
+                        "target directory is absent before first call and present for warm control");
+                    if (pass == 3) {
+                        auto* existing = ActiveTab(original);
+                        log.Check(existing && existing->snapshot && std::none_of(existing->snapshot->begin(),existing->snapshot->end(),
+                            [&](const fs::DirEntry& entry) { return entry.name == chosen.filename().wstring(); }),
+                            "warm tab's stale snapshot does not yet contain the new target");
+                    }
+                    const auto result = OpenExternalFolder(original,chosen.wstring(),true);
+                    log.Check(result.status == ExternalOpenStatus::Dispatched && result.target == &original,
+                        "one real reveal receiver dispatch is accepted");
+                    RefreshPath(original,folder,RefreshReason::Background);
+                    RefreshPath(original,folder,RefreshReason::FileChange);
+                    const bool loaded = pump([&] {
+                        auto* tab = ActiveTab(original);
+                        return tab && tab->current_path == folder && !tab->loading && !tab->pending_generation && tab->snapshot;
+                    });
+                    auto* tab = ActiveTab(original);
+                    const auto selected = tab ? SelectedFullPaths(*tab) : std::vector<std::wstring>{};
+                    log.Check(loaded && selected.size() == 1 && selected.front() == target,
+                        "one dispatch selects the precise .prefab (not .meta) after replacement enumerations");
+                }
+            } else
             for (int policy = 0; fixture && policy != 3; ++policy) {
                 original.appPrefs.external_open = policy;
                 for (const bool select_file : {false, false, true}) {

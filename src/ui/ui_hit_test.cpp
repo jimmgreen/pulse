@@ -2048,8 +2048,8 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
             }
             const DetailsColumnLayout columns = DetailsColumns(paneRc, paneVm);
             if (CheckGutterDip(paneVm) > 0.0f && paneVm.EntryCount() > 0 && paneVm.checkable_count != 0) {
-                const D2D1_RECT_F box = HeaderCheckRect(columns.left, columnTop);
-                if (x >= box.left - 3.0f * scale_ && x < box.right + 3.0f * scale_) {
+                if (x >= columns.left && x < columns.left + CheckGutterDip(paneVm) * scale_ &&
+                    (columns.count < 2 || x < columns.DividerX(0) - 4.0f * scale_)) {
                     out.region = HitTestResult::HeaderCheck;
                     out.index = paneIndex;
                     out.pane_index = paneIndex;
@@ -2215,11 +2215,18 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
                         const int checkedOrSelected = paneVm.checked_count >= 0 ? paneVm.checked_count : paneVm.selected_count;
                         const bool checkVisible = paneVm.view_mode == ViewMode::Details ||
                             paneVm.hover_index == idx || paneVm.IsRowSelected(idx) || checkedOrSelected >= 2;
-                        if (const D2D1_RECT_F box = (checkVisible && paneVm.RowCheckable(idx))
-                                ? ItemCheckRect(paneVm, cell, layout.IconRect(viewRow).left)
-                                : D2D1_RECT_F{};
-                            box.right > box.left && x >= box.left - 3.0f * scale_ && x < box.right + 3.0f * scale_ &&
-                            y >= box.top - 3.0f * scale_ && y < box.bottom + 3.0f * scale_) {
+                        const D2D1_RECT_F box = (checkVisible && paneVm.RowCheckable(idx))
+                            ? ItemCheckRect(paneVm, cell, layout.IconRect(viewRow).left) : D2D1_RECT_F{};
+                        const bool detail_check = paneVm.view_mode == ViewMode::Details;
+                        const float box_base = layout.IconRect(viewRow).left;
+                        const float gutter_end = box_base + CheckGutterDip(paneVm) * scale_ -
+                            (treeRow && treeRow->expandable && treeRow->depth == 0 ? 3.0f * scale_ : 0.0f);
+                        const bool in_check = detail_check
+                            ? x >= box_base && x < gutter_end &&
+                              y >= cell.top && y < cell.bottom
+                            : x >= box.left - 3.0f * scale_ && x < box.right + 3.0f * scale_ &&
+                              y >= box.top - 3.0f * scale_ && y < box.bottom + 3.0f * scale_;
+                        if (box.right > box.left && in_check) {
                             out.region = HitTestResult::RowCheck;
                             out.index = idx;
                             out.pane_index = paneIndex;

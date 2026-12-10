@@ -22,26 +22,64 @@ bool EditableScalar(VARTYPE type) {
     return type == VT_LPWSTR || type == VT_I1 || type == VT_UI1 || type == VT_I2 || type == VT_UI2 ||
         type == VT_I4 || type == VT_UI4 || type == VT_I8 || type == VT_UI8 || type == VT_BOOL || property_text::ExactScalar(type);
 }
-bool Safe(const PROPVARIANT& value) {
+constexpr size_t kMaxTotalText = 262144;
+constexpr size_t kMaxTotalValues = 4096;
+constexpr unsigned kMaxDepth = 1; // Property-set variant vectors contain only scalars.
+struct Budget {
+    size_t text = kMaxTotalText, opaque = kMaxOpaqueBytes, values = kMaxTotalValues;
+    static bool Spend(size_t& remaining, size_t size) {
+        if (size > remaining) return false;
+        remaining -= size;
+        return true;
+    }
+    bool WideText(const wchar_t* value) {
+        const auto len = value ? wcsnlen_s(value, kMaxText + 1) : 0;
+        return len <= kMaxText && Spend(text, len);
+    }
+    bool NarrowText(const char* value) {
+        const auto len = value ? strnlen_s(value, kMaxText + 1) : 0;
+        return len <= kMaxText && Spend(text, len);
+    }
+};
+bool Safe(const PROPVARIANT& value, Budget& budget, unsigned depth = 0) {
+    if (depth > kMaxDepth || (depth && (value.vt & VT_VECTOR)) || !Budget::Spend(budget.values, 1)) return false;
     switch (value.vt) {
     case VT_EMPTY: case VT_NULL: case VT_I1: case VT_UI1: case VT_I2: case VT_UI2:
     case VT_I4: case VT_UI4: case VT_I8: case VT_UI8: case VT_R4: case VT_R8:
     case VT_BOOL: case VT_DATE: case VT_FILETIME: return true;
-    case VT_LPWSTR: return Text(value.pwszVal);
+    case VT_LPWSTR: return budget.WideText(value.pwszVal);
+    case VT_LPSTR: return budget.NarrowText(value.pszVal);
     // Preserve uncollected document payloads without exposing them as editable
     // text. Memory stores deep-copy these values; no COM object is retained.
-    case VT_BLOB: return value.blob.cbSize <= kMaxOpaqueBytes && (!value.blob.cbSize || value.blob.pBlobData);
-    case VT_VECTOR | VT_UI1: return value.caub.cElems <= kMaxOpaqueBytes && (!value.caub.cElems || value.caub.pElems);
+    case VT_BLOB: return (!value.blob.cbSize || value.blob.pBlobData) && Budget::Spend(budget.opaque, value.blob.cbSize);
+    case VT_VECTOR | VT_UI1: return (!value.caub.cElems || value.caub.pElems) && Budget::Spend(budget.opaque, value.caub.cElems);
     case VT_CF: return value.pclipdata && value.pclipdata->cbSize >= sizeof(value.pclipdata->ulClipFmt) &&
-        value.pclipdata->cbSize <= kMaxOpaqueBytes &&
-        (value.pclipdata->cbSize == sizeof(value.pclipdata->ulClipFmt) || value.pclipdata->pClipData);
+        (value.pclipdata->cbSize == sizeof(value.pclipdata->ulClipFmt) || value.pclipdata->pClipData) &&
+        Budget::Spend(budget.opaque, value.pclipdata->cbSize);
     case VT_CLSID: return value.puuid != nullptr;
     case VT_VECTOR | VT_LPWSTR:
-        if (value.calpwstr.cElems > kMaxItems || (value.calpwstr.cElems && !value.calpwstr.pElems)) return false;
-        for (ULONG i = 0; i < value.calpwstr.cElems; ++i) if (!Text(value.calpwstr.pElems[i])) return false;
+        if (value.calpwstr.cElems > kMaxItems || (value.calpwstr.cElems && !value.calpwstr.pElems) ||
+            !Budget::Spend(budget.values, value.calpwstr.cElems)) return false;
+        for (ULONG i = 0; i < value.calpwstr.cElems; ++i) if (!budget.WideText(value.calpwstr.pElems[i])) return false;
+        return true;
+    case VT_VECTOR | VT_LPSTR:
+        if (value.calpstr.cElems > kMaxItems || (value.calpstr.cElems && !value.calpstr.pElems) ||
+            !Budget::Spend(budget.values, value.calpstr.cElems)) return false;
+        for (ULONG i = 0; i < value.calpstr.cElems; ++i) if (!budget.NarrowText(value.calpstr.pElems[i])) return false;
+        return true;
+    case VT_VECTOR | VT_VARIANT:
+        // e.g. Office HeadingPairs. Preserve element types and order; the
+        // editable schema stays intentionally limited to scalar/text lists.
+        if (value.capropvar.cElems > kMaxItems || (value.capropvar.cElems && !value.capropvar.pElems)) return false;
+        for (ULONG i = 0; i < value.capropvar.cElems; ++i)
+            if (!Safe(value.capropvar.pElems[i], budget, depth + 1)) return false;
         return true;
     default: return false;
     }
+}
+bool Safe(const PROPVARIANT& value) {
+    Budget budget;
+    return Safe(value, budget);
 }
 }
 HRESULT FileDialogProperties::Clone(IPropertyStore* source, IPropertyStore** result, CaptureStatus* status) {
@@ -54,7 +92,7 @@ HRESULT FileDialogProperties::Clone(IPropertyStore* source, IPropertyStore** res
     if (source) { hr = source->GetCount(&count); if (FAILED(hr)) return hr; }
     if (status) status->count = count;
     if (count > kMaxStoreItems) return E_NOTIMPL;
-    size_t total_text = 0, total_opaque = 0;
+    Budget budget;
     for (DWORD i = 0; i < count; ++i) {
         PROPERTYKEY key{};
         Value value;
@@ -62,16 +100,7 @@ HRESULT FileDialogProperties::Clone(IPropertyStore* source, IPropertyStore** res
         hr = source->GetAt(i, &key); if (FAILED(hr)) return hr;
         hr = source->GetValue(key, &value.value); if (FAILED(hr)) return hr;
         if (status) status->type = value.value.vt;
-        if (!Safe(value.value)) return E_NOTIMPL;
-        if (value.value.vt == VT_LPWSTR && value.value.pwszVal) total_text += wcslen(value.value.pwszVal);
-        if (value.value.vt == (VT_VECTOR | VT_LPWSTR)) {
-            for (ULONG j = 0; j < value.value.calpwstr.cElems; ++j)
-                if (value.value.calpwstr.pElems[j]) total_text += wcslen(value.value.calpwstr.pElems[j]);
-        }
-        if (value.value.vt == VT_BLOB) total_opaque += value.value.blob.cbSize;
-        if (value.value.vt == (VT_VECTOR | VT_UI1)) total_opaque += value.value.caub.cElems;
-        if (value.value.vt == VT_CF) total_opaque += value.value.pclipdata->cbSize;
-        if (total_text > 262144 || total_opaque > kMaxOpaqueBytes) return E_NOTIMPL;
+        if (!Safe(value.value, budget)) return E_NOTIMPL;
         // Memory property stores own a deep PROPVARIANT copy after SetValue.
         hr = copy->SetValue(key, value.value); if (FAILED(hr)) return hr;
     }

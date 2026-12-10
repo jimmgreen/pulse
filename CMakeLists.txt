@@ -703,7 +703,7 @@ if(NOT PULSE_TEST_HOOKS_EFFECTIVE)
     # dispatches them under PULSE_WITH_TEST_HOOKS). cloud_sync_probe and
     # download_source_probe are product features and stay.
     list(FILTER PULSE_APP_SOURCES EXCLUDE REGEX "/app/(apply_all_sort|file_click|background_drag|ai_authorization|view_switch|details_preview)_probe\\.cpp$")
-    list(FILTER PULSE_APP_SOURCES EXCLUDE REGEX "/app/(window_management|settings_flow|column_resize|workspace_ui|recycle_search_live|hover_motion|settings_interaction|quicklook_settings)_test\\.cpp$")
+    list(FILTER PULSE_APP_SOURCES EXCLUDE REGEX "/app/(window_management|settings_flow|column_resize|workspace_ui|recycle_search_live|hover_motion|settings_interaction|quicklook_settings|extension_store_flow|extension_store_operations)_test\\.cpp$")
     # Extension UI/package probes (PULSE_TEST_EXTENSION_*_CAPTURE) are test
     # drivers; the shipped exe carries none of them.
     list(FILTER PULSE_APP_SOURCES EXCLUDE REGEX "/extensions/(native/)?[a-z_]+_probe\\.cpp$")

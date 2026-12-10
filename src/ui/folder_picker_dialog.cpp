@@ -79,6 +79,7 @@
 #include "ui_motion.h"
 #include "window_helpers.h"
 #include "layer_alphas.h"
+#include "dialog_edit_surface.h"
 #include "../common/archiver_temp.h"
 #include "../common/display_path.h"
 #include "../common/localization.h"
@@ -195,6 +196,9 @@ constexpr UINT kGitRootMessage = WM_APP + 15;
 constexpr UINT kTreeListingMessage = WM_APP + 16;
 constexpr UINT kVirtualDropReloadMessage = WM_APP + 17;
 constexpr UINT kPickerGlassLumaMessage = WM_APP + 18;
+#ifdef PULSE_WITH_TEST_HOOKS
+constexpr UINT kPickerClientPerfTestMessage = WM_APP + 108;
+#endif
 constexpr int kLegacyChildFocus = -100;
 constexpr int kCustomFocusBase = 1000;
 // Open filter bar chips beside the type chips (kPickContextFilterBase + type).
@@ -536,8 +540,12 @@ public:
         if (spec.enable_archive_selection && !spec.shell_item_filter && (mode_ == PickerMode::File || mode_ == PickerMode::Image))
             options_.archive = std::make_shared<PickerArchiveSession>([] { return picker_places::Read().archive_worker; });
         view_mode_ = g_last_view[mode_index_];
-        persist_layout_ = spec.persist_layout && GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR",nullptr,0)==0;
-        if (persist_layout_ && picker_layout::Load(static_cast<int>(mode_),layout_settings_)) {
+        // An explicit store owns presentation only; keep implicit host state separate.
+        persist_layout_ = spec.persist_layout && !spec.layout_store && GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR",nullptr,0)==0;
+        const int layout_mode = static_cast<int>(mode_);
+        const bool loaded_layout = spec.layout_store ? spec.layout_store.load(layout_mode, layout_settings_)
+            : persist_layout_ && picker_layout::Load(layout_mode, layout_settings_);
+        if (loaded_layout) {
             view_mode_ = static_cast<ViewMode>(layout_settings_.view_mode);
             icon_dip_ = NormalizeIconDip(view_mode_, layout_settings_.icon_dip, scale_);
             options_.sort = static_cast<PickerSort>(layout_settings_.sort);
@@ -632,7 +640,7 @@ public:
         // can differ from the owner's guess above.
         CenterOwnedWindow(hwnd_, owner_, static_cast<int>(kDefaultWidth * scale_),
                           static_cast<int>(kDefaultHeight * scale_));
-        if (persist_layout_) picker_layout::RestorePlacement(hwnd_,owner_,layout_settings_);
+        if (persist_layout_ || spec_.layout_store) picker_layout::RestorePlacement(hwnd_,owner_,layout_settings_);
         loader_ = std::make_unique<PickerLoader>(hwnd_, kListingMessage, kValidationMessage,
             spec_.on_dialog_event ? kFolderCommitMessage : 0, kSaveDirectoriesMessage, spec_.enable_save_followup);
         if (!spec_.navigation_root.empty()) navigation_root_.Set(hwnd_, kNavigationRootListingMessage, spec_.navigation_root, options_);
@@ -879,7 +887,9 @@ private:
         return 0;
     }
 
-    void Invalidate() { if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE); }
+    void InvalidateVisual() { if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE); }
+    void Invalidate() { hit_model_dirty_ = true; InvalidateVisual(); }
+    void EnsureHitModel() { if (hit_model_dirty_) SyncVm(); }
 
     // ---- navigation -------------------------------------------------------
 
@@ -960,6 +970,7 @@ private:
         }
         current_verified_ = verified;
         entries_.clear();
+        checkable_count_cache_ = -1;
         DismissHover();
         image_dimensions_.Reset();
         snapshot_.reset();
@@ -1118,6 +1129,7 @@ private:
             tree_rows_ = std::move(view.rows);
         }
         entries_ = std::move(listing->entries);
+        checkable_count_cache_ = -1;
         diagnostics::runtime::Event("picker_listing_published", {
             {"window", reinterpret_cast<uintptr_t>(hwnd_)}, {"generation", generation_},
             {"filter_ms", GetTickCount64() - listing_received_at}, {"rows", entries_.size()}});
@@ -2123,7 +2135,7 @@ private:
     }
 
     void CaptureLayoutForSave() noexcept {
-        if (!persist_layout_ || !layout_shown_ || layout_saved_ || layout_captured_ || !hwnd_ || !IsWindow(hwnd_)) return;
+        if ((!persist_layout_ && !spec_.layout_store) || !layout_shown_ || layout_saved_ || layout_captured_ || !hwnd_ || !IsWindow(hwnd_)) return;
         try {
             layout_settings_.view_mode=static_cast<int>(view_mode_);
             layout_settings_.icon_dip=icon_dip_;
@@ -2138,13 +2150,17 @@ private:
     }
 
     void PersistCapturedLayout() noexcept {
-        if (!persist_layout_ || !layout_shown_ || layout_saved_ || !layout_captured_) return;
+        if ((!persist_layout_ && !spec_.layout_store) || !layout_shown_ || layout_saved_ || !layout_captured_) return;
         layout_saved_ = true;
-        SaveUsedFormat();
-        if (opened_at_) { try { picker_layout::SaveLastOpened(static_cast<int>(mode_), opened_at_); } catch (...) { } }
-        if (picker_flags_ != saved_flags_) { try { picker_layout::SaveFlags(static_cast<int>(mode_), picker_flags_); } catch (...) { } }
+        if (persist_layout_) {
+            SaveUsedFormat();
+            if (opened_at_) { try { picker_layout::SaveLastOpened(static_cast<int>(mode_), opened_at_); } catch (...) { } }
+            if (picker_flags_ != saved_flags_) { try { picker_layout::SaveFlags(static_cast<int>(mode_), picker_flags_); } catch (...) { } }
+        }
         try {
-            const bool saved=picker_layout::Save(static_cast<int>(mode_),layout_settings_);
+            const int layout_mode = static_cast<int>(mode_);
+            const bool saved = spec_.layout_store ? spec_.layout_store.save(layout_mode, layout_settings_)
+                : picker_layout::Save(layout_mode, layout_settings_);
             diagnostics::runtime::Event("picker_layout_save",{{"success",saved?1u:0u},{"mode",static_cast<uint32_t>(mode_)}});
         } catch (...) { }
     }
@@ -2199,7 +2215,7 @@ private:
         RemoveClipboardFormatListener(hwnd_);
         KillTimer(hwnd_, kLoadTimer);
         KillTimer(hwnd_, kSearchTimer);
-        KillTimer(hwnd_, kMotionTimer);
+        SetPickerMotionTimer(false);
         KillTimer(hwnd_, kSharedPlacesTimer);
         KillTimer(hwnd_, kJumpContextTimer);
         KillTimer(hwnd_, kSaveDraftTimer);
@@ -3835,6 +3851,9 @@ private:
     // The main window's view model, reduced to what the embedded renderer
     // draws: the address row, the sidebar and one pane.
     void SyncVm() {
+#ifdef PULSE_WITH_TEST_HOOKS
+        if (client_perf_probing_) ++client_perf_syncs_;
+#endif
         chrome_.pulse_selection_enabled = IncomingFilesReady();
         chrome_.show_tray_remove = TrayConsumeAvailable() && (HasSelectedTrayItem() || (!BasketEnabled() && HasCompatibleTrayItem()));
         chrome_.tray_remove_checked = (picker_flags_ & picker_layout::kFlagRemoveTrayAfterOpen) != 0;
@@ -4011,12 +4030,23 @@ private:
         pane.checkable_count = pane.checked_count = -1;
         if (allow_multiselect_) {
             pane.row_checkable = [this](int source) { return RowCheckable(source); };
-            pane.checkable_count = pane.checked_count = 0;
-            for (int i = 0; i < static_cast<int>(entries_.size()); ++i) {
-                if (!RowCheckable(i)) continue;
-                ++pane.checkable_count;
-                if (selected_set_.contains(i)) ++pane.checked_count;
+            // Tree rebuilds can replace entries via the included controller.
+            // Weak owners distinguish allocator reuse without retaining old listings.
+            if (checkable_count_cache_ < 0 ||
+                checkable_snapshot_.owner_before(snapshot_) || snapshot_.owner_before(checkable_snapshot_) ||
+                checkable_tree_.owner_before(tree_rows_) || tree_rows_.owner_before(checkable_tree_)) {
+                checkable_snapshot_ = snapshot_;
+                checkable_tree_ = tree_rows_;
+#ifdef PULSE_WITH_TEST_HOOKS
+                if (client_perf_probing_) client_perf_count_visits_ += entries_.size();
+#endif
+                checkable_count_cache_ = 0;
+                for (int i = 0; i < static_cast<int>(entries_.size()); ++i)
+                    if (RowCheckable(i)) ++checkable_count_cache_;
             }
+            pane.checkable_count = checkable_count_cache_;
+            pane.checked_count = 0;
+            for (int index : selected_set_) if (RowCheckable(index)) ++pane.checked_count;
         }
         pane.rename_index = rename_path_.empty() ? -1 : rename_index_;
         pane.rename_text = rename_edit_ && !rename_path_.empty() ? ReadEdit(rename_edit_) : std::wstring();
@@ -4087,6 +4117,7 @@ private:
             filename_text_ == save_format_notice_filename_ ? save_format_notice_ : std::wstring();
         chrome_.filename_focused = focus_ == kPickFilename;
         chrome_.focus = focus_;
+        hit_model_dirty_ = false;
     }
 
     static std::wstring PickerLeafName(const std::wstring& path) {
@@ -4345,12 +4376,12 @@ private:
         }
         return EditForeground();
     }
-    D2D1_COLOR_F EditBackgroundFor(HWND) const {
-        if (picker_material_ != PickerWindowGlass::Mode::Solid && !IsHighContrast()) {
-            return D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f);
-        }
-        return EditBackground();
+    bool OpticalEditSurface() const {
+        return picker_material_ != PickerWindowGlass::Mode::Solid && !IsHighContrast();
     }
+    // Child HWND presentation is opaque. Only the parent compositor may
+    // combine transparent text pixels with the actual optical pixels below.
+    D2D1_COLOR_F EditBackgroundFor(HWND) const { return EditBackground(); }
     HBRUSH EditBrush() const { return EditBackBrush(edit_brush_); }
     IDWriteTextFormat* EditFormat(HWND) {
         return compositor_.FileNameFormat() ? compositor_.FileNameFormat() : compositor_.TextFormat();
@@ -4459,7 +4490,8 @@ private:
         if (!CheckPaintedEdits()) return;
         for (HWND edit : AllEdits()) {
             if (edit && IsWindowVisible(edit) &&
-                !PresentChildEdit(compositor_, EditFormat(edit), EditForegroundFor(edit), EditBackgroundFor(edit), edit) &&
+                (spec_.pulse_painted_plain_child || !IsChildEditParentPainted(edit)) &&
+                !PresentChildEdit(compositor_, EditFormat(edit), EditForeground(), EditBackgroundFor(edit), edit) &&
                 spec_.pulse_painted_plain_child) { FailPaintedEdit(PulsePaintedChildEditError(edit), "present-edit"); return; }
         }
     }
@@ -4484,6 +4516,13 @@ private:
         if (!spec_.pulse_painted_plain_child) return true;
         if(first_present_retrying_)return false;
         if (rendering_frame_) { FailPaintedEdit(ERROR_BUSY, "flush-busy"); return false; }
+        // Ready/FileOk require a newly submitted frame, not a paced retry.
+        struct SynchronousPresent {
+            bool& flag;
+            const bool previous;
+            explicit SynchronousPresent(bool& value) : flag(value), previous(value) { flag = true; }
+            ~SynchronousPresent() { flag = previous; }
+        } synchronous_present(picker_sync_present_);
         if (!CheckPaintedEdits()) return false;
         const auto previous = painted_frame_;
         PresentEdits();
@@ -4518,7 +4557,14 @@ private:
         return true;
     }
     void DrawPaintedEdits() {
-        if (!spec_.pulse_painted_plain_child || !CheckPaintedEdits()) return;
+        const bool optical = OpticalEditSurface();
+        if (!spec_.pulse_painted_plain_child) {
+            for (HWND edit : AllEdits())
+                if (edit) dialog_field::DrawIfOptical(compositor_, edit, EditFormat(edit), EditForegroundFor(edit),
+                    optical, preparing_first_frame_);
+            return;
+        }
+        if (!CheckPaintedEdits()) return;
         for (HWND edit : AllEdits()) {
             const bool visible = edit && (preparing_first_frame_
                 ? (GetWindowLongPtrW(edit, GWL_STYLE) & WS_VISIBLE) != 0
@@ -4528,7 +4574,9 @@ private:
             MapWindowPoints(edit, hwnd_, reinterpret_cast<POINT*>(&rect), 2);
             const auto bounds = D2D1::RectF(static_cast<float>(rect.left), static_cast<float>(rect.top),
                 static_cast<float>(rect.right), static_cast<float>(rect.bottom));
-            if (!DrawPulsePaintedChildEdit(compositor_, EditFormat(edit), EditForegroundFor(edit), EditBackgroundFor(edit), edit, bounds)) {
+            const auto foreground = EditForegroundFor(edit);
+            const auto background = optical ? D2D1::ColorF(0, 0, 0, 0) : EditBackground();
+            if (!DrawPulsePaintedChildEdit(compositor_, EditFormat(edit), foreground, background, edit, bounds)) {
                 FailPaintedEdit(PulsePaintedChildEditError(edit), "present-edit"); return;
             }
         }
@@ -4879,10 +4927,10 @@ private:
         if(msg==WM_CHAR)PickerProofPhase("edit-char-dispatch-before");
         LRESULT result = 0;
         if (!HandleChildEditMessage(self->compositor_, self->EditFormat(hwnd),
-                                    self->EditForegroundFor(hwnd), self->EditBackgroundFor(hwnd),
+                                    self->EditForeground(), self->EditBackgroundFor(hwnd),
                                     self->EditBrush(), hwnd, msg, wparam, lparam, result)) {
             result = DefPresentedChildEditProc(self->compositor_, self->EditFormat(hwnd),
-                                               self->EditForegroundFor(hwnd), self->EditBackgroundFor(hwnd),
+                                               self->EditForeground(), self->EditBackgroundFor(hwnd),
                                                hwnd, msg, wparam, lparam);
         }
         if(msg==WM_CHAR)PickerProofPhase("edit-char-dispatch-after");
@@ -6542,6 +6590,31 @@ private:
         } else backdrop_enabled_ = ApplyBackdrop(hwnd_, dark_, spec_.window_effect);
     }
 
+    void SetPickerMotionTimer(bool arm) {
+        if (arm) {
+            // Re-arming an existing timer restarts its deadline; sustained size
+            // messages must not starve the clock fallback.
+            if (!picker_motion_timer_armed_)
+                picker_motion_timer_armed_ = SetTimer(hwnd_, kMotionTimer, 16, nullptr) != 0;
+        } else if (picker_motion_timer_armed_) {
+            KillTimer(hwnd_, kMotionTimer);
+            picker_motion_timer_armed_ = false;
+        }
+    }
+
+    void RequestPickerFrame() {
+        if (frame_pump_.Running()) frame_pump_.Arm();
+        else SetPickerMotionTimer(true);
+    }
+
+    void PaintPickerClockFrame() {
+        if (rendering_frame_) return;
+        const bool previous_tick = picker_frame_tick_;
+        picker_frame_tick_ = true;
+        UpdateWindow(hwnd_);
+        picker_frame_tick_ = previous_tick;
+    }
+
     void Render() {
         if (rendering_frame_) return;
         struct FrameScope { bool& active; explicit FrameScope(bool& value) : active(value) { active = true; } ~FrameScope() { active = false; } } frame_scope(rendering_frame_);
@@ -6557,11 +6630,26 @@ private:
             painter_.SetScale(scale_);
         }
         if (!compositor_.Dc()) return;
+        const bool interactive_present = picker_dragging_ || picker_present_pending_;
+        const bool nonblocking_present = picker_has_visible_present_ && !picker_sync_present_ &&
+            !preparing_first_frame_ && compositor_.UsesTransparentComposition() &&
+            (interactive_present || (!spec_.pulse_painted_plain_child && marquee_.active));
+        compositor_.SetSyncInterval(nonblocking_present ? 0u : 1u);
+        // Waiting for or drawing into a full flip queue defeats input pacing.
+        if (nonblocking_present && !compositor_.TryAcquireFrameSlot(0)) {
+            picker_present_pending_ = true;
+            RequestPickerFrame();
+            return;
+        }
         RECT client{};
         GetClientRect(hwnd_, &client);
+        // A nested resize received while rendering may request another frame.
+        picker_size_pending_ = false;
+        picker_luma_pending_ = false;
         if (client.right != compositor_.Width() || client.bottom != compositor_.Height()) {
             compositor_.Resize(client.right, client.bottom);
             Relayout();
+            if (compositor_.NeedsRecovery()) { Invalidate(); return; }
         }
         ID2D1DeviceContext* dc = compositor_.Dc();
         dc->BeginDraw();
@@ -6706,14 +6794,13 @@ private:
         }
 #endif
         PULSE_PICKER_TRACE_POINT("main-present-before");
-        if (!spec_.pulse_painted_plain_child) {
-            compositor_.SetSyncInterval(marquee_.active ? 0u : 1u);
-        }
         const HRESULT present_hr = compositor_.Present();
-        if (!spec_.pulse_painted_plain_child && marquee_.active &&
-            compositor_.LastPresentSkippedStillDrawing()) {
-            Invalidate();
+        if (nonblocking_present && compositor_.LastPresentSkippedStillDrawing()) {
+            picker_present_pending_ = true;
+            RequestPickerFrame();
+            return;
         }
+        picker_present_pending_ = false;
 #ifdef PULSE_WITH_TEST_HOOKS
         if (SUCCEEDED(present_hr) && SUCCEEDED(end_hr)) {
             presented_picker_material_ = static_cast<int>(picker_material_);
@@ -6736,6 +6823,19 @@ private:
             if (FAILED(present_hr)) { failure_hr_ = present_hr; FailPaintedEdit(ERROR_FUNCTION_FAILED, "prepare-present"); }
             return;
         }
+        if (present_hr == S_OK && SUCCEEDED(end_hr)) {
+            if (!picker_has_visible_present_ && IsWindowVisible(hwnd_)) picker_has_visible_present_ = true;
+#if defined(PULSE_WITH_TEST_HOOKS) || defined(PULSE_PICKER_INPROCESS_PROOF)
+            if (picker_test_geometry_ && picker_has_visible_present_) {
+                SetPropW(hwnd_, L"Pulse.PickerTestPresentedGeometry",
+                    reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(MAKELONG(compositor_.Width(), compositor_.Height()))));
+                SetPropW(hwnd_, L"Pulse.PickerTestPresentedFrames",
+                    reinterpret_cast<HANDLE>(++picker_test_presented_frames_));
+                SetPropW(hwnd_, L"Pulse.PickerTestPresentedMode",
+                    reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(picker_material_) + 1));
+            }
+#endif
+        }
         if (spec_.pulse_painted_plain_child) {
             first_present_occluded_=present_hr==DXGI_STATUS_OCCLUDED && painted_frame_==0;
             if(first_present_occluded_){PickerProofPhase("first-present-occluded-retry");return;}
@@ -6752,13 +6852,14 @@ private:
 #ifdef PULSE_WITH_TEST_HOOKS
         use_frame_pump = use_frame_pump && !view_switch_test_.timer;
 #endif
+        const bool interactive_frame_pending = picker_size_pending_ || picker_present_pending_ || picker_luma_pending_;
         if (use_frame_pump) {
-            if (moving && IsWindowVisible(hwnd_) && !IsIconic(hwnd_)) {
-                if (filter_t >= 1.0f && renderer_.DecorativeMotionOnly()) frame_pump_.ArmPaced(1000.0 / 30.0);
+            SetPickerMotionTimer(false);
+            if ((moving || interactive_frame_pending) && IsWindowVisible(hwnd_) && !IsIconic(hwnd_)) {
+                if (!interactive_frame_pending && filter_t >= 1.0f && renderer_.DecorativeMotionOnly()) frame_pump_.ArmPaced(1000.0 / 30.0);
                 else frame_pump_.Arm();
             } else frame_pump_.Disarm();
-        } else if (moving) SetTimer(hwnd_, kMotionTimer, 16, nullptr);
-        else KillTimer(hwnd_, kMotionTimer);
+        } else SetPickerMotionTimer(moving || interactive_frame_pending);
     }
 
     // ---- hit testing -------------------------------------------------------
@@ -6769,7 +6870,7 @@ private:
         HitTestResult main;
     };
 
-    Hit HitAt(float x, float y) {
+    Hit HitAt(float x, float y, bool pointer_motion = false) {
         Hit hit;
         if (jump_.open) {
             const int forget = HitTestPickerJumpForget(jump_.rows, jump_layout_, x, y);
@@ -6801,7 +6902,8 @@ private:
         if (hit.chrome != kPickNone) return hit;
         // The title strip and the footer belong to the picker alone.
         if (y < renderer_.TitleBarHeight() || y >= chrome_layout_.footer.top) return hit;
-        SyncVm();
+        if (pointer_motion) EnsureHitModel();
+        else SyncVm();
         hit.main = renderer_.HitTest(vm_, RendererRect(), x, y);
         return hit;
     }
@@ -6829,6 +6931,7 @@ private:
     }
 
     void DismissHover(const char* reason = "hover-input") {
+        const bool was_visual = hover_preview_.view.visible || !vm_.tooltip_text.empty();
         if (!hover_preview_.view.path.empty()) PickerProofPhase(reason);
         if (hwnd_) KillTimer(hwnd_, kHoverTimer);
         hover_preview_.Cancel();
@@ -6836,7 +6939,7 @@ private:
         vm_.tooltip_text.clear();
         if (hwnd_ && compositor_.Dc()) {
             renderer_.DrawHoverPreview({}, RendererRect(), MakeTheme(dark_, accent_), IsHighContrast());
-            if (!done_ && IsWindowVisible(hwnd_)) Invalidate();
+            if (was_visual && !done_ && IsWindowVisible(hwnd_)) InvalidateVisual();
         }
     }
 
@@ -6871,12 +6974,14 @@ private:
         vm_.hover_pane_index = hit.main.pane_index;
         vm_.hover_control_index = hit.main.index;
         vm_.hover_sub_index = hit.main.sub_index;
+        vm_.pane.hover_index = (hit.main.region == HitTestResult::Row ||
+                                hit.main.region == HitTestResult::RowCheck) ? hit.main.index : -1;
         if (hit.main.region == HitTestResult::Row && hit.main.index >= 0 &&
             static_cast<size_t>(hit.main.index) < entries_.size() && !GetCapture() && !waiting_ && !InArchive()) {
             const auto& entry = entries_[static_cast<size_t>(hit.main.index)];
             if (hover_preview_.view.path != entry.path) {
                 DismissHover();
-                SyncVm();
+                EnsureHitModel();
                 const DWORD attrs = snapshot_ && static_cast<size_t>(hit.main.index) < snapshot_->size()
                     ? (*snapshot_)[static_cast<size_t>(hit.main.index)].attrs : 0;
                 hover_preview_.Candidate(entry, attrs, renderer_.ItemRectInPane(vm_.pane, PaneBounds(), hit.main.index),
@@ -6967,7 +7072,7 @@ private:
                 vm_.tooltip_x = static_cast<float>(hover_point_.x); vm_.tooltip_y = static_cast<float>(hover_point_.y);
             }
         }
-        if (changed) Invalidate();
+        if (changed) InvalidateVisual();
 
     }
 
@@ -7032,16 +7137,22 @@ private:
     }
 
     void ScrollPaneTo(float value) {
-        scroll_ = value;
-        ClampScroll();
-        Invalidate();
+        EnsureHitModel();
+        if (compositor_.Dc())
+            value = std::clamp(value, 0.0f, std::max(0.0f, renderer_.MaxScrollForPane(vm_.pane, PaneBounds())));
+        if (scroll_ == value) return;
+        scroll_ = vm_.pane.scroll_y = value;
+        InvalidateVisual();
     }
 
     void ScrollPaneXTo(float value) {
         if (view_mode_ != ViewMode::List) return;
-        scroll_x_ = value;
-        ClampScroll();
-        Invalidate();
+        EnsureHitModel();
+        if (compositor_.Dc())
+            value = std::clamp(value, 0.0f, std::max(0.0f, renderer_.MaxScrollXForPane(vm_.pane, PaneBounds())));
+        if (scroll_x_ == value) return;
+        scroll_x_ = vm_.pane.scroll_x = value;
+        InvalidateVisual();
     }
 
     // The List view's horizontal bar (as the main window's): the list's bottom
@@ -7060,10 +7171,12 @@ private:
     }
 
     void ScrollSidebarTo(float value) {
-        SyncVm();
+        EnsureHitModel();
         const float max_scroll = renderer_.SidebarMaxScroll(vm_, RendererWidth(), Height());
-        vm_.sidebar_scroll = std::clamp(value, 0.0f, std::max(0.0f, max_scroll));
-        Invalidate();
+        const float clamped = std::clamp(value, 0.0f, std::max(0.0f, max_scroll));
+        if (vm_.sidebar_scroll == clamped) return;
+        vm_.sidebar_scroll = clamped;
+        InvalidateVisual();
     }
 
     bool ScrollbarGeometry(bool sidebar, D2D1_RECT_F& track, D2D1_RECT_F& thumb, float& max_scroll) {
@@ -7969,6 +8082,7 @@ private:
             new_folder_draft_ = false;
             snapshot_ = std::move(new_folder_snapshot_);
             if (!entries_.empty()) entries_.erase(entries_.begin());
+            checkable_count_cache_ = -1;
             selected_ = -1; selected_set_.clear(); anchor_ = -1;
         }
         const bool owned_focus = rename_edit_ && GetFocus() == rename_edit_;
@@ -8073,6 +8187,7 @@ private:
         rows->insert(rows->begin(), std::move(row));
         snapshot_ = std::move(rows);
         entries_.insert(entries_.begin(), std::move(draft));
+        checkable_count_cache_ = -1;
         new_folder_draft_ = true;
         selected_ = anchor_ = 0; selected_set_.clear();
         rename_path_ = entries_.front().path; rename_index_ = 0;
@@ -9317,6 +9432,39 @@ private:
             return 0;
         }
 #ifdef PULSE_WITH_TEST_HOOKS
+        case kPickerClientPerfTestMessage: {
+            if (!GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", nullptr, 0) ||
+                !GetEnvironmentVariableW(L"PULSE_TEST_PICKER_CLIENT_PERF", nullptr, 0)) return FALSE;
+            if (waiting_ || !allow_multiselect_ || entries_.size() < 512 || !compositor_.Dc()) return 2;
+            ScrollPaneTo(0.0f);
+            ScrollPaneXTo(0.0f);
+            SyncVm();
+            const auto row = renderer_.ItemRectInPane(vm_.pane, PaneBounds(), 0);
+            const int x = static_cast<int>((row.left + row.right) * 0.5f);
+            const int y = static_cast<int>((row.top + row.bottom) * 0.5f);
+            if (HitAt(static_cast<float>(x), static_cast<float>(y), true).main.index != 0) return FALSE;
+            SendMessageW(hwnd_, WM_MOUSEMOVE, 0, MAKELPARAM(x, y));
+            client_perf_probing_ = true;
+            client_perf_syncs_ = client_perf_count_visits_ = 0;
+            for (unsigned i = 0; i < 256; ++i)
+                SendMessageW(hwnd_, WM_MOUSEMOVE, 0, MAKELPARAM(x + (i % 3), y));
+            DismissHover();
+            ValidateRect(hwnd_, nullptr);
+            POINT wheel{x, y};
+            ClientToScreen(hwnd_, &wheel);
+            const auto delta = MAKEWPARAM(0, WHEEL_DELTA);
+            for (unsigned i = 0; i < 32; ++i)
+                SendMessageW(hwnd_, WM_MOUSEWHEEL, delta, MAKELPARAM(wheel.x, wheel.y));
+            const bool repainted = GetUpdateRect(hwnd_, nullptr, FALSE) != FALSE;
+            client_perf_probing_ = false;
+            const auto previous_y = scroll_, previous_x = scroll_x_;
+            SendMessageW(hwnd_, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA), MAKELPARAM(wheel.x, wheel.y));
+            const bool moved = previous_y != scroll_ || previous_x != scroll_x_;
+            std::fprintf(stderr, "[picker-client] rows=%zu motions=256 edge_wheels=32 full_sync=%u visits=%zu redraw=%d moved=%d\n",
+                entries_.size(), client_perf_syncs_, client_perf_count_visits_, repainted, moved);
+            std::fflush(stderr);
+            return !client_perf_syncs_ && !client_perf_count_visits_ && !repainted && moved;
+        }
         case kPickerOleTestMessage: {
             auto* query = reinterpret_cast<PickerOleTestDrop*>(lparam);
             auto* target = ole_drop_.TestTarget();
@@ -9374,6 +9522,10 @@ private:
 #endif
         case WM_CREATE: {
             scale_ = static_cast<float>(pulse::compat::WindowDpi(hwnd_)) / 96.0f;
+#if defined(PULSE_WITH_TEST_HOOKS) || defined(PULSE_PICKER_INPROCESS_PROOF)
+            picker_test_geometry_ = GetEnvironmentVariableW(L"PULSE_PICKER_TEST_GEOMETRY", nullptr, 0) != 0 &&
+                GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", nullptr, 0) != 0;
+#endif
             picker_glass_.SetLumaReadyMessage(kPickerGlassLumaMessage);
             ApplyPickerMaterialPolicy();
             compositor_.SetCompositionAboveChildren(spec_.pulse_painted_plain_child);
@@ -9438,7 +9590,21 @@ private:
             return 0;
         }
         case WM_SIZE:
-            if (compositor_.Dc() && wparam != SIZE_MINIMIZED) compositor_.Resize(LOWORD(lparam), HIWORD(lparam));
+            if (wparam == SIZE_RESTORED && picker_dragging_ && picker_has_visible_present_ && !picker_sync_present_ &&
+                IsWindowVisible(hwnd_) && !IsIconic(hwnd_) && LOWORD(lparam) && HIWORD(lparam)) {
+                // The HWND already tracks the grip. Coalesce buffer resize/layout to
+                // the next display-clock frame, using the latest actual client rect.
+                picker_size_pending_ = true;
+                picker_glass_.NotifyWindowMoved(hwnd_);
+                RequestPickerFrame();
+                return 0;
+            }
+            picker_size_pending_ = false;
+            if (wparam == SIZE_MINIMIZED) picker_present_pending_ = false;
+            if (compositor_.Dc() && wparam != SIZE_MINIMIZED &&
+                (LOWORD(lparam) != compositor_.Width() || HIWORD(lparam) != compositor_.Height())) {
+                compositor_.Resize(LOWORD(lparam), HIWORD(lparam));
+            }
             Relayout();
             picker_glass_.NotifyWindowMoved(hwnd_);
             if (wparam != SIZE_MINIMIZED && IsWindowVisible(hwnd_) && !IsIconic(hwnd_) && !rendering_frame_) {
@@ -9461,10 +9627,15 @@ private:
             picker_dragging_ = false;
             picker_glass_.SetInteractiveDrag(false);
             picker_glass_.NotifyWindowMoved(hwnd_);
+            if (picker_size_pending_ || picker_present_pending_) RequestPickerFrame();
             Invalidate();
             return 0;
         case kPickerGlassLumaMessage:
-            Invalidate();
+            picker_glass_.LumaNotificationConsumed();
+            if (picker_dragging_) {
+                picker_luma_pending_ = true;
+                RequestPickerFrame();
+            } else InvalidateVisual();
             return 0;
         case WM_SETTINGCHANGE:
             if (known_folders::IsSettingsArea(reinterpret_cast<const wchar_t*>(lparam))) {
@@ -9487,9 +9658,14 @@ private:
             menu_.Create(hwnd_, &compositor_, scale_);
             CreateFonts();
             if (const auto* suggested = reinterpret_cast<RECT*>(lparam)) {
+                // DPI changes carry new text metrics as well as geometry;
+                // keep their normal synchronous layout transition.
+                const bool was_synchronous = picker_sync_present_;
+                picker_sync_present_ = true;
                 SetWindowPos(hwnd_, nullptr, suggested->left, suggested->top,
                              suggested->right - suggested->left, suggested->bottom - suggested->top,
                              SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+                picker_sync_present_ = was_synchronous;
             }
             Relayout();
             return 0;
@@ -9499,8 +9675,17 @@ private:
             else if (bandizip_reload_pending_) ConsumeBandizipReload(false);
             Invalidate();
             break;
+        case WM_CTLCOLORSTATIC:
         case WM_CTLCOLOREDIT: {
             const HDC hdc = reinterpret_cast<HDC>(wparam);
+            const HWND edit = reinterpret_cast<HWND>(lparam);
+            if (HBRUSH matte = dialog_field::Matte(edit, hdc)) return reinterpret_cast<LRESULT>(matte);
+            if (OpticalEditSurface() && edit) {
+                const auto fg = EditForegroundFor(edit);
+                if (SetEditRasterMatte(edit, hdc, RGB(std::lround(fg.r * 255), std::lround(fg.g * 255),
+                                                     std::lround(fg.b * 255))))
+                    return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
+            }
             SetTextColor(hdc, EditTextColor(dark_));
             SetBkColor(hdc, EditBackColor(dark_));
             return reinterpret_cast<LRESULT>(EditBrush());
@@ -9701,7 +9886,7 @@ private:
             if (!request) return FALSE;
             if (request->begin) {
                 frame_pump_.Disarm();
-                KillTimer(hwnd_, kMotionTimer);
+                SetPickerMotionTimer(false);
                 view_switch_test_ = *request;
                 view_switch_test_.count = 0;
                 SetViewMode(static_cast<ViewMode>(request->mode));
@@ -9717,10 +9902,12 @@ private:
                 frame_pump_.Disarm();
                 return 0;
             }
-            Invalidate();
+            InvalidateVisual();
             // Like the main window, paint on the compositor clock while giving
-            // queued input precedence over animation frames.
-            if (!rendering_frame_ && HIWORD(GetQueueStatus(QS_INPUT)) == 0) UpdateWindow(hwnd_);
+            // queued input precedence over cosmetic animation. A pending native
+            // resize still needs visible progress in the system modal loop.
+            if (!rendering_frame_ && (picker_size_pending_ || picker_present_pending_ || picker_luma_pending_ ||
+                HIWORD(GetQueueStatus(QS_INPUT)) == 0)) PaintPickerClockFrame();
             return 0;
         case kHoverListingMessage:
             hover_preview_.Receive(PickerLoader::Take(lparam));
@@ -9736,7 +9923,12 @@ private:
             if (wparam == kJumpContextTimer) { RefreshJumpContext(); return 0; }
             if (wparam == kMarqueeTimer) { UpdateMarquee(marquee_.cursor.x, marquee_.cursor.y, true); return 0; }
             if (wparam == kSearchTimer) { ApplySearchNow(); return 0; }
-            if (wparam == kMotionTimer) { Invalidate(); return 0; }
+            if (wparam == kMotionTimer) {
+                InvalidateVisual();
+                if (!rendering_frame_ && (picker_size_pending_ || picker_present_pending_ || picker_luma_pending_))
+                    PaintPickerClockFrame();
+                return 0;
+            }
             if (wparam == kLoadTimer) {
                 KillTimer(hwnd_, kLoadTimer);
                 // Fast folders never flash a spinner; slow ones show the
@@ -9779,7 +9971,7 @@ private:
             hover_point_ = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
             if (hover_preview_.view.visible && hover_preview_.view.folder &&
                 ContainsRect(renderer_.HoverCardRect(), static_cast<float>(hover_point_.x), static_cast<float>(hover_point_.y))) return 0;
-            UpdateHover(HitAt(lparam));
+            UpdateHover(HitAt(static_cast<float>(hover_point_.x), static_cast<float>(hover_point_.y), true));
             TRACKMOUSEEVENT track{ sizeof(track), TME_LEAVE, hwnd_, 0 };
             TrackMouseEvent(&track);
             return 0;
@@ -10174,6 +10366,13 @@ private:
                 PostMessageW(hwnd_, WM_TIMER, kSearchTimer, 0);
             }
             if (!initial_show_allowed_) { ValidateRect(hwnd_, nullptr); return 0; }
+            if (picker_dragging_ && picker_size_pending_ && !picker_frame_tick_ && !picker_sync_present_) {
+                // Win32 can invalidate newly exposed edges between clock ticks.
+                // Keep the current composition frame until the newest size can
+                // be drawn once on the scheduled frame.
+                ValidateRect(hwnd_, nullptr);
+                return 0;
+            }
             PAINTSTRUCT paint{};
             BeginPaint(hwnd_, &paint);
             Render();
@@ -10191,7 +10390,7 @@ private:
             queued_use_files_.clear();
             SaveLayout();
             menu_.Dismiss();
-            KillTimer(hwnd_, kMotionTimer);
+            SetPickerMotionTimer(false);
             KillTimer(hwnd_, kBandizipReloadTimer);
             bandizip_reload_pending_ = false;
             bandizip_reload_dir_.clear();
@@ -10251,6 +10450,17 @@ private:
     bool adaptive_glass_active_ = false;
     bool adaptive_hint_light_ = false;
     bool picker_dragging_ = false;
+    bool picker_size_pending_ = false;
+    bool picker_luma_pending_ = false;
+    bool picker_present_pending_ = false;
+    bool picker_has_visible_present_ = false;
+    bool picker_sync_present_ = false;
+    bool picker_frame_tick_ = false;
+    bool picker_motion_timer_armed_ = false;
+#if defined(PULSE_WITH_TEST_HOOKS) || defined(PULSE_PICKER_INPROCESS_PROOF)
+    bool picker_test_geometry_ = false;
+    ULONG_PTR picker_test_presented_frames_ = 0;
+#endif
     D2D1_COLOR_F filename_scrim_{};
     WindowEffect applied_picker_effect_ = WindowEffect::None;
 #ifdef PULSE_WITH_TEST_HOOKS
@@ -10261,6 +10471,14 @@ private:
     PickerWindowGlass::Mode picker_material_ = PickerWindowGlass::Mode::Solid;
     fluent::Painter painter_{&compositor_};
     MainRenderer renderer_;
+    bool hit_model_dirty_ = true;
+    int checkable_count_cache_ = -1;
+    std::weak_ptr<const void> checkable_snapshot_, checkable_tree_;
+#ifdef PULSE_WITH_TEST_HOOKS
+    bool client_perf_probing_ = false;
+    unsigned client_perf_syncs_ = 0;
+    size_t client_perf_count_visits_ = 0;
+#endif
     FluentMenu menu_;
     WindowViewModel vm_;
     FolderPickerChrome chrome_;

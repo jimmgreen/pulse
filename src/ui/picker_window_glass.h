@@ -31,6 +31,7 @@ public:
               float scale, bool dark, bool high_contrast, bool above_children);
     void ConfigureMenu(FluentMenu&, Compositor&, const WindowGlassSettings&, bool dark) const;
     void SetLumaReadyMessage(UINT msg) noexcept;
+    void LumaNotificationConsumed() noexcept;
     void NotifyWindowMoved(HWND hwnd) noexcept;
     void SetInteractiveDrag(bool dragging) noexcept;
     bool CopySampledLuma(SampledLuma& out) const noexcept;

@@ -596,90 +596,48 @@ public:
                                   {std::max(0.f, w.right - w.left), std::max(0.f, w.bottom - w.top)}, dk, sz, lo, hi, int(p));
     }
 
-    struct TextInkRun { float right; bool light; };
-    static constexpr size_t kMaxTextInkRuns = kGridSide + 2;
-    // Use the existing grid and existing pane tint. A single text layout can
-    // cross a contrast boundary; merge neighbouring samples of the same ink.
-    size_t TextInkRuns(D2D1_RECT_F text, D2D1_RECT_F window, GlassZoneId panel,
-                       TextInkRun (&runs)[kMaxTextInkRuns]) const noexcept {
-        namespace tc = desktop::render::text_contrast;
-        constexpr float kSwitch = 0.18f; // equal black/white WCAG contrast
-        const float w = window.right - window.left, h = window.bottom - window.top;
-        if (!valid_ || w <= 0.f || h <= 0.f || text.right <= text.left || text.bottom <= text.top) return 0;
-        const float cell = w / float(kGridSide);
-        const auto ov = ResolveZoneOverlay(-1, int(panel));
-        auto luminance = [&](float x) {
-            auto c = SampleBilinear((x - window.left) / cell,
-                ((text.top + text.bottom) * 0.5f - window.top) / h * float(kGridSide));
-            if (ov.active) {
-                const float l = tc::PerceivedLuma(c);
-                c = tc::SourceOver({tc::Unit(l + (c.r - l) * ov.vib),
-                                    tc::Unit(l + (c.g - l) * ov.vib),
-                                    tc::Unit(l + (c.b - l) * ov.vib)},
-                                   {ov.rgba.r, ov.rgba.g, ov.rgba.b}, ov.rgba.a);
-            }
-            return tc::RelativeLuminance(c);
-        };
-        float last_x = text.left, last_l = luminance(last_x), emitted = text.left;
-        bool light = last_l < kSwitch;
-        size_t count = 0;
-        auto visit = [&](float x) {
-            const float l = luminance(x);
-            const bool next = l < kSwitch;
-            if (next != light) {
-                const float t = std::clamp((kSwitch - last_l) / (l - last_l), 0.f, 1.f);
-                const float cut = std::clamp(std::round(last_x + (x - last_x) * t), emitted, text.right);
-                if (cut > emitted && cut < text.right) { runs[count++] = {cut, light}; emitted = cut; }
-                light = next;
-            }
-            last_x = x; last_l = l;
-        };
-        const int first = std::clamp(static_cast<int>(std::ceil((text.left - window.left) / cell - 0.5f)),
-                                     0, static_cast<int>(kGridSide));
-        for (int i = first; i < static_cast<int>(kGridSide); ++i) {
-            const float x = window.left + (float(i) + 0.5f) * cell;
-            if (x >= text.right) break;
-            if (x > text.left) visit(x);
-        }
-        visit(text.right);
-        runs[count++] = {text.right, light};
-        return count;
-    }
-
-    // Judge the actual text strip, not the empty half of its file-name column.
-    // Two short rows of bilinear samples include the pane's existing tint and
-    // reuse the backdrop readback; this path allocates nothing and draws no veil.
-    bool PreferLightInkForText(D2D1_RECT_F text, D2D1_RECT_F window, GlassZoneId panel,
-                               bool previous_light) const noexcept {
+    // A details pane shares one polarity across all ordinary filenames and
+    // metadata. Sample the actual pane overlay on the already-published
+    // refracted grid, not glyph boundaries or rows scrolling underneath it.
+    bool PreferLightInkForList(D2D1_RECT_F pane, D2D1_RECT_F window, GlassZoneId panel,
+                               bool previous_light, bool has_previous,
+                               int preferred_ink = 0) const noexcept {
         namespace tc = desktop::render::text_contrast;
         const float w = window.right - window.left, h = window.bottom - window.top;
-        if (!valid_ || w <= 0 || h <= 0 || text.right <= text.left || text.bottom <= text.top)
+        if (!valid_ || w <= 0.f || h <= 0.f || pane.right <= pane.left || pane.bottom <= pane.top)
             return previous_light;
         const auto ov = ResolveZoneOverlay(-1, int(panel));
-        float low = 1.0f, high = 0.0f, total = 0.0f;
-        for (int y = 0; y < 2; ++y) {
-            const float py = text.top + (text.bottom - text.top) * (y ? 0.65f : 0.35f);
-            for (int x = 0; x < 7; ++x) {
-                const float px = text.left + (text.right - text.left) * ((x + 0.5f) / 7.0f);
-                auto color = SampleBilinear((px - window.left) * kGridSide / w,
-                                           (py - window.top) * kGridSide / h);
+        constexpr int side = 9;
+        std::array<float, side * side> samples{};
+        for (int y = 0; y < side; ++y) {
+            for (int x = 0; x < side; ++x) {
+                const float px = pane.left + (pane.right - pane.left) * ((x + 0.5f) / side);
+                const float py = pane.top + (pane.bottom - pane.top) * ((y + 0.5f) / side);
+                auto c = SampleBilinear((px - window.left) * kGridSide / w,
+                                        (py - window.top) * kGridSide / h);
                 if (ov.active) {
-                    const float l = tc::PerceivedLuma(color);
-                    color = tc::SourceOver({tc::Unit(l + (color.r - l) * ov.vib),
-                                            tc::Unit(l + (color.g - l) * ov.vib),
-                                            tc::Unit(l + (color.b - l) * ov.vib)},
-                                           {ov.rgba.r, ov.rgba.g, ov.rgba.b}, ov.rgba.a);
+                    const float l = tc::PerceivedLuma(c);
+                    c = tc::SourceOver({tc::Unit(l + (c.r - l) * ov.vib),
+                                        tc::Unit(l + (c.g - l) * ov.vib),
+                                        tc::Unit(l + (c.b - l) * ov.vib)},
+                                       {ov.rgba.r, ov.rgba.g, ov.rgba.b}, ov.rgba.a);
                 }
-                const float l = tc::RelativeLuminance(color);
-                low = std::min(low, l); high = std::max(high, l); total += l;
+                samples[y * side + x] = tc::RelativeLuminance(c);
             }
         }
-        // Compare the weakest contrast for either ink first. Mean contrast
-        // breaks ties on split black/white patterns instead of flickering.
-        const float mean = total / 14.0f;
-        const float light = 0.72f * (0.99f / (high + 0.05f)) + 0.28f * (0.99f / (mean + 0.05f));
-        const float dark = 0.72f * ((low + 0.05f) / 0.058f) + 0.28f * ((mean + 0.05f) / 0.058f);
-        return std::fabs(light - dark) < 0.45f ? previous_light : light > dark;
+        std::sort(samples.begin(), samples.end());
+        // Broad tails matter more than median alone; mix in the median so a
+        // small hostile patch cannot anchor the ink to the wrong majority.
+        constexpr size_t last = samples.size() - 1;
+        const float middle = samples[last / 2];
+        const float low = samples[last * 15 / 100];
+        const float high = samples[last * 85 / 100];
+        const float dark_score = (0.72f * (low + 0.05f) / 0.057f +
+                                  0.28f * (middle + 0.05f) / 0.057f) * (preferred_ink < 0 ? 1.16f : 1.f);
+        const float light_score = (0.72f / (high + 0.05f) + 0.28f / (middle + 0.05f)) *
+                                  (preferred_ink > 0 ? 1.16f : 1.f);
+        const float margin = has_previous ? 1.16f : 1.f;
+        return previous_light ? !(dark_score > light_score * margin) : light_score > dark_score * margin;
     }
 
 private:

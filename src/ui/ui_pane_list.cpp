@@ -5122,6 +5122,29 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
                 cols_cache.count = col_count;
                 cols_cache.rows_top = rows_top;
                 cols_cache.rows_bottom = rows_bottom;
+                const bool use_group_ink = external_glass_backdrop_ && flyout_settings_.rate != 0 &&
+                    pane.view_mode == ViewMode::Details && !IsHighContrast() && glass_luma_grid_.Valid();
+                if (use_group_ink) {
+                    // Use stationary column geometry, not per-row text. The
+                    // filename's leading footprint must not be outvoted by
+                    // empty trailing space or the unrelated date/size columns.
+                    const float name_width = columns.widths[0];
+                    const float name_left = columns.left + (std::min)(name_width * 0.12f, 36.f * scale_);
+                    const float name_right = (std::min)(pane_rect.right, columns.left + (std::min)(name_width * 0.78f, 320.f * scale_));
+                    const D2D1_RECT_F name_area{name_left, rows_top, name_right, rows_bottom};
+                    const float meta_left = columns.left + name_width;
+                    const float meta_right = (std::min)(pane_rect.right,
+                        columns.DividerX(col_count - 2) + columns.widths[static_cast<size_t>(col_count - 1)]);
+                    const D2D1_RECT_F metadata_area{meta_left, rows_top, meta_right, rows_bottom};
+                    const bool previous = cols_cache.list_ink_valid ? cols_cache.list_light_ink : vm.dark;
+                    const bool previous_meta = cols_cache.list_ink_valid ? cols_cache.metadata_light_ink : vm.dark;
+                    cols_cache.list_light_ink = glass_luma_grid_.PreferLightInkForList(
+                        name_area, frame_rect_, host_zone, previous, cols_cache.list_ink_valid);
+                    cols_cache.metadata_light_ink = glass_luma_grid_.PreferLightInkForList(
+                        metadata_area, frame_rect_, host_zone, previous_meta, cols_cache.list_ink_valid,
+                        cols_cache.list_light_ink ? 1 : -1);
+                }
+                cols_cache.list_ink_valid = use_group_ink;
                 const int hdr_base_id = static_cast<int>(GlassZoneId::CustomBase) + 56 +
                                         (pane_index & 1) * PaneGlassColumns::kMax;
                 const int row_base_id = static_cast<int>(GlassZoneId::CustomBase) + 68 +
@@ -5613,7 +5636,7 @@ IDWriteTextFormat* MainRenderer::NameSemiboldFormat() {
 
 bool MainRenderer::DrawTruncatedName(const std::wstring& name, float x, float y, float w, float h,
                                      const Theme& theme, bool selected, const std::vector<NameMatchRange>& matches,
-                                     bool dim_extension, bool live_ink) {
+                                     bool dim_extension) {
     ++frame_perf_.name_draws;
     (void)selected;
     if (!compositor_ || !compositor_->Dc() || !compositor_->DwriteFactory() ||
@@ -5681,39 +5704,6 @@ bool MainRenderer::DrawTruncatedName(const std::wstring& name, float x, float y,
     const D2D1_COLOR_F ext_color = WithAlpha(theme.text,
         painter_.GlassMode() ? (ThemeIsDark(theme) ? 0.74f : 0.72f)
                              : ((theme.bg.r < 0.5f) ? 0.58f : 0.62f));
-    if (live_ink && active_pane_glass_cols_ && visible_matches.empty() && !shown.empty()) {
-        // Draw the same shaped filename with disjoint clips, not duplicate
-        // offset glyphs. Includes DPI/row animation translation in sampling.
-        D2D1_MATRIX_3X2_F transform{};
-        dc->GetTransform(&transform);
-        if (transform._11 == 1.f && transform._22 == 1.f && transform._12 == 0.f && transform._21 == 0.f) {
-            WindowGlassLumaGrid::TextInkRun runs[WindowGlassLumaGrid::kMaxTextInkRuns]{};
-            const D2D1_RECT_F sample{rc.left + transform._31, rc.top + transform._32,
-                                      rc.right + transform._31, rc.bottom + transform._32};
-            const size_t count = glass_luma_grid_.TextInkRuns(sample, frame_rect_,
-                active_pane_glass_cols_->host_zone, runs);
-            if (count) {
-                float left = rc.left;
-                for (size_t i = 0; i < count; ++i) {
-                    const float right = runs[i].right - transform._31;
-                    const auto ink = runs[i].light ? D2D1::ColorF(0xF6F8FC, theme.text.a)
-                                                  : D2D1::ColorF(0x11151C, theme.text.a);
-                    if (count > 1) dc->PushAxisAlignedClip({left, rc.top, right, rc.bottom},
-                                                          D2D1_ANTIALIAS_MODE_ALIASED);
-                    if (!compositor_->DrawLumaText(shown, fmt, rc, ink, theme.bg, DWRITE_TEXT_ALIGNMENT_LEADING)) {
-                        MakeBrush(dc, ink, brText_);
-                        dc->DrawText(shown.c_str(), static_cast<UINT32>(shown.size()), fmt, &rc,
-                                     brText_.get(), D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
-                    }
-                    if (count > 1) dc->PopAxisAlignedClip();
-                    left = right;
-                }
-                frame_perf_.name_draw_us += static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
-                    std::chrono::steady_clock::now() - name_draw_start).count());
-                return shown != name;
-            }
-        }
-    }
     // Shape colored filenames in one layout. Splitting at the extension gives
     // each substring its own clipping/ellipsis and loses glyph positioning
     // across the boundary (including the dot's ink and the stem's last glyph).
@@ -7736,8 +7726,9 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
             // Item check boxes: on the hovered and selected rows, on every row
             // while several are selected.
             const int checkedOrSelected = vm.checked_count >= 0 ? vm.checked_count : vm.selected_count;
+            const bool inherited_check = detailsView && item_checks_ && vm.InheritsTreeCheck(src);
             if (draw_shapes && item_checks_ && !morph_item && !morphing && src != vm.rename_index &&
-                (hover || selected || checkedOrSelected >= 2) && vm.RowCheckable(src)) {
+                (hover || selected || inherited_check || checkedOrSelected >= 2) && vm.RowCheckable(src)) {
                 const D2D1_RECT_F box = ItemCheckRect(vm, cell, checkBaseX);
                 if (box.right > box.left) {
                     if (!detailsView) {
@@ -7751,7 +7742,8 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     MakeBrush(dc, theme.accent, brTagDot_);
                     // Shown only because several are selected: faint until hovered.
                     DrawItemCheckBox(dc, brTagDot_.get(), roundCapStroke_.get(), box, scale_, theme, IsHighContrast(),
-                                     selected ? 1 : 0, hover, check_tick, !hover && !selected ? 0.5f : 1.0f);
+                                     (selected || inherited_check) ? 1 : 0, hover && !inherited_check, check_tick,
+                                     inherited_check && !selected ? 0.62f : !hover && !selected ? 0.5f : 1.0f);
                 }
             }
             // Text shares the same opaque pass as the short geometry transition.
@@ -7928,9 +7920,13 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     gitMark != GitMark::None,
                     has_ext_deco && ext_deco.has_name_color,
                     list_tag_names_ && tagDotCount > 0);
-                const bool name_live_ink = detailsView && col_glass && external_glass_backdrop_ &&
-                    flyout_settings_.rate != 0 && !selected && !hover &&
-                    nameSrc == NameColorSource::DefaultText && !has_alias && !IsHighContrast();
+                const bool grouped_name = col_glass && active_pane_glass_cols_->list_ink_valid &&
+                    !selected && nameSrc == NameColorSource::DefaultText;
+                if (grouped_name) {
+                    const bool light = active_pane_glass_cols_->list_light_ink;
+                    nameColor = light ? D2D1::ColorF(0xFBFCFE, dim_pane ? 0.90f : 1.0f)
+                                      : D2D1::ColorF(0x090B11, dim_pane ? 0.90f : 1.0f);
+                }
                 if (nameSrc == NameColorSource::TagTint) {
                     // First tag tints the name, pulled toward the text color so
                     // yellow on light and deep blue on dark stay readable.
@@ -8109,7 +8105,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                         dc->PopLayer();
                     } else {
                         name_truncated = DrawTruncatedName(shown_name, trail.name_x, textY, trail.name_w, textH, name_theme,
-                                                           selected, name_matches, detailsView && !e.is_dir && !e.hidden_ext, name_live_ink);
+                                                           selected, name_matches, detailsView && !e.is_dir && !e.hidden_ext);
                     }
                     name_semibold_ = false;
                     // Icon grids with tag dots keep the name on one line; the
@@ -8308,9 +8304,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
             if (vm.view_mode == ViewMode::Details) {
                 D2D1_COLOR_F detail_bg = theme.bg;
                 float detail_veil = pane_veil_saved;
-                D2D1_COLOR_F plain_meta_ink{};
-                const bool local_meta_ink = col_glass && external_glass_backdrop_ && flyout_settings_.rate != 0 &&
-                                            !selected && !hover && !IsHighContrast();
+                const bool grouped_meta_ink = col_glass && active_pane_glass_cols_->list_ink_valid && !selected;
                 const auto draw_detail_text = [&](std::wstring_view text, float left, float width,
                                                   DWRITE_TEXT_ALIGNMENT alignment) {
                     // Every metadata column centers in the row, independently of
@@ -8320,29 +8314,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     const bool can_measure = !IsHighContrast() && format && !text.empty() && width > 1.0f;
                     const float measured = can_measure ? typography::MeasureLine(compositor_, format, text) : 0.0f;
                     const bool luma_fits = can_measure && measured <= width;
-                    const auto original = brTextSecondary_->GetColor();
-                    const bool adapt = local_meta_ink && luma_fits && measured > 0.f &&
-                        original.r == plain_meta_ink.r && original.g == plain_meta_ink.g && original.b == plain_meta_ink.b;
-                    struct RestoreMetaInk {
-                        ID2D1SolidColorBrush* brush;
-                        D2D1_COLOR_F ink;
-                        ~RestoreMetaInk() { if (brush) brush->SetColor(ink); }
-                    } restore{adapt ? brTextSecondary_.get() : nullptr, original};
-                    if (adapt) {
-                        // Reuse the measured line, not the column's rectangular
-                        // band. Leave semantic colors (status/capacity/plugins) alone.
-                        const float x = alignment == DWRITE_TEXT_ALIGNMENT_TRAILING ? left + width - measured
-                                      : alignment == DWRITE_TEXT_ALIGNMENT_CENTER ? left + (width - measured) * 0.5f
-                                                                                   : left;
-                        const float mid = (text_bounds.top + text_bounds.bottom) * 0.5f;
-                        const float half = (std::min)((text_bounds.bottom - text_bounds.top) * 0.5f, 8.0f * scale_);
-                        const bool light = glass_luma_grid_.PreferLightInkForText(
-                            {x + row_dx, mid - half + row_dy, x + measured + row_dx, mid + half + row_dy},
-                            frame_rect_, active_pane_glass_cols_->host_zone, GlassPerceivedLuma(original) > 0.55f);
-                        brTextSecondary_->SetColor(light ? D2D1::ColorF(0xE9EDF3, original.a)
-                                                        : D2D1::ColorF(0x20242C, original.a));
-                    }
-                    if (!adapt && !IsHighContrast() && painter_.GlassMode() && format && !text.empty() && width > 1.0f) {
+                    if (!grouped_meta_ink && !IsHighContrast() && painter_.GlassMode() && format && !text.empty() && width > 1.0f) {
                         const D2D1_COLOR_F ink = brTextSecondary_->GetColor();
                         if (ink.a >= 0.35f) {
                             const auto prot = MakeGlassTextProtection(GlassPerceivedLuma(ink) > 0.55f,
@@ -8402,8 +8374,12 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                         : pane_veil_saved;
                     detail_bg = col_t.bg;
                     detail_veil = col_veil;
-                    const D2D1_COLOR_F secondary = make_meta_ink(col_t);
-                    plain_meta_ink = secondary;
+                    auto secondary = make_meta_ink(col_t);
+                    if (grouped_meta_ink) {
+                        const float opacity = (dim_pane ? 0.80f : 0.91f) * (cut ? 0.55f : 1.0f);
+                        secondary = active_pane_glass_cols_->metadata_light_ink
+                            ? D2D1::ColorF(0xF0F3F8, opacity) : D2D1::ColorF(0x191C24, opacity);
+                    }
                     MakeBrush(dc, secondary, brTextSecondary_);
                     if (col_glass) {
                         text_background_ = col_t.bg;

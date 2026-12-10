@@ -296,6 +296,13 @@ ScopedIdentity::~ScopedIdentity() {
     g_identity_override.swap(previous_);
     ReleaseSRWLockExclusive(&g_identity_lock);
 }
+Store MakeStoreForIdentity(std::wstring identity) {
+    if (identity.empty()) return {};
+    return {
+        [identity](int mode, State& state) { return LoadForIdentity(kRoot, identity, mode, state); },
+        [identity](int mode, const State& state) { return SaveForIdentity(kRoot, identity, mode, state); }
+    };
+}
 bool Load(int mode,State& s) { return LoadForIdentity(kRoot,Identity(),mode,s); }
 bool Save(int mode,const State& s) { return SaveForIdentity(kRoot,Identity(),mode,s); }
 bool RestorePlacement(HWND window,HWND owner,const State& s) {
