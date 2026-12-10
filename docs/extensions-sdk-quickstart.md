@@ -80,7 +80,7 @@ python tools/extensions/native_author_mcp.py --workspace C:/PulseAuthor --sdk-ro
 
 | 工具 | 用途 |
 |---|---|
-| `native_sdk_describe` | 发现接口（按 `interface` 读取完整公开头）、9 个可打包 `templates` 及 `abiSamples` (`["basic"]`) |
+| `native_sdk_describe` | 发现接口（按 `interface` 读取完整公开头）、9 个可打包 `templates` 及 `abiSamples` (`["basic", "refresh-current"]`) |
 | `native_project_create` | 基于可打包模板创建带唯一包 ID（支持可选 `id`/`displayName`，默认派生 `local.<name>`）的独立工程 |
 | `native_project_build` | 支持 `config`（`Debug` / `RelWithDebInfo` / `Release`），返回 DLL、`.pdb` 符号与调试器附加提示 |
 | `native_package_stage` | 计算哈希、生成 manifest、打包和校验 |
