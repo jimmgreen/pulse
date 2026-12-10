@@ -4176,9 +4176,14 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                     // into the sheet instead of ending on the address bar's row.
                     const D2D1_COLOR_F edge = glass_mode ? HexColor(0xFFFFFF) : (dark_ui ? HexColor(0xFFFFFF) : HexColor(0x303B50));
                     const float edge_a = glass_mode ? (dark_ui ? 0.34f : 0.72f) : (dark_ui ? 0.13f : 0.16f);
+                    // Liquid glass has no opaque sheet below for the tab to run
+                    // into, so a fading edge left its inverted bottom corners
+                    // invisible (worst over dark wallpapers): there the line
+                    // stays on down through both flares.
+                    const float flare_a = glass_mode ? edge_a * (dark_ui ? 0.9f : 0.62f) : 0.0f;
                     const D2D1_GRADIENT_STOP edge_stops[] = {{0.0f, WithAlpha(edge, edge_a)},
-                                                             {0.55f, WithAlpha(edge, edge_a * 0.72f)},
-                                                             {0.95f, WithAlpha(edge, 0.0f)}};
+                                                             {0.55f, WithAlpha(edge, glass_mode ? (std::max)(edge_a * 0.72f, flare_a) : edge_a * 0.72f)},
+                                                             {0.95f, WithAlpha(edge, flare_a)}};
                     if (auto fade = vertical(edge_stops, 3); fade.get())
                         StrokeChromeTabEdge(dc, fade.get(), tabRc, shape, edge_w);
                 }
