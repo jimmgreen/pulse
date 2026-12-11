@@ -6738,13 +6738,21 @@ private:
             painter_.SetScale(scale_);
         }
         if (!compositor_.Dc()) return;
-        const bool interactive_present = picker_dragging_ || picker_present_pending_;
+        // The frame pump already waits on the desktop compositor (WM_CREATE sets
+        // SyncInterval 0 for it). A vsync Present on top let hover and motion
+        // frames fill the flip queue and then block the pointer thread, which
+        // made list and sidebar hover stutter. Like the main window, frames on
+        // the pump clock never wait in Present: a full queue skips the frame
+        // and the next compositor tick draws the newest state.
+        const bool pump_paced = frame_pump_.Running() && picker_has_visible_present_ &&
+            !picker_sync_present_ && !preparing_first_frame_;
+        const bool interactive_present = picker_dragging_ || picker_present_pending_ || pump_paced;
         const bool nonblocking_present = picker_has_visible_present_ && !picker_sync_present_ &&
             !preparing_first_frame_ && compositor_.UsesTransparentComposition() &&
             (interactive_present || (!spec_.pulse_painted_plain_child && marquee_.active));
-        compositor_.SetSyncInterval(nonblocking_present ? 0u : 1u);
+        compositor_.SetSyncInterval(nonblocking_present || pump_paced ? 0u : 1u);
         // Waiting for or drawing into a full flip queue defeats input pacing.
-        if (nonblocking_present && !compositor_.TryAcquireFrameSlot(0)) {
+        if ((nonblocking_present || pump_paced) && !compositor_.TryAcquireFrameSlot(0)) {
             picker_present_pending_ = true;
             RequestPickerFrame();
             return;

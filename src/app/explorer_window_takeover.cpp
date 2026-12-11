@@ -1,5 +1,6 @@
 // explorer_window_takeover.cpp — see explorer_window_takeover.h.
 #include "explorer_window_takeover.h"
+#include "explorer_takeover_targets.h"
 #include "../common/native_browse_intent.h"
 #include "native_explorer.h"
 #include "explorer_source_lifetime.h"
@@ -38,7 +39,7 @@ struct ExplorerWindowTakeover::Shared : std::enable_shared_from_this<ExplorerWin
     std::shared_ptr<const ExplorerSourceScope> scope;
     std::shared_ptr<ExplorerSubmissionPort> port;
     std::atomic<bool> stopping{false};
-    std::atomic<bool> take_this_pc{true};
+    std::atomic<ExplorerTakeoverTargets> targets{};
     std::atomic<DWORD> thread_id{0};
     std::mutex handoffs_mutex;
     std::vector<std::weak_ptr<ExplorerHandoff>> handoffs;
@@ -51,9 +52,6 @@ constexpr UINT kScanMessage = WM_APP + 2;
 constexpr UINT kPollMessage = WM_APP + 3;
 constexpr UINT kPollMs = 50;
 constexpr UINT kDiscoveryMs = 1000;
-// A new Explorer window stays invisible at most this long while undecided or
-// pending handoff; past it the window shows and the takeover carries on.
-constexpr ULONGLONG kVeilMaxMs = 2500;
 // How far back a launcher observation may explain a reveal being taken.
 constexpr ULONGLONG kRevealOriginWindowMs = 15000;
 
@@ -95,14 +93,6 @@ int CountTabs(HWND root) {
         return TRUE;
     }, reinterpret_cast<LPARAM>(&tabs));
     return tabs;
-}
-
-bool IsThisPc(PCIDLIST_ABSOLUTE pidl) {
-    PIDLIST_ABSOLUTE computer = nullptr;
-    if (FAILED(SHGetKnownFolderIDList(FOLDERID_ComputerFolder, 0, nullptr, &computer))) return false;
-    const bool same = ILIsEqual(pidl, computer) != FALSE;
-    CoTaskMemFree(computer);
-    return same;
 }
 
 // DShellWindowsEvents sink. The scan runs from the message loop rather than
@@ -281,6 +271,7 @@ public:
         const size_t previous_candidates = candidates_.size();
         TraceExplorerScope(shared_.scope, "scan-enter");
         for (auto it = known_.begin(); it != known_.end();) it = IsWindow(*it) ? std::next(it) : known_.erase(it);
+        std::erase_if(veil_timed_out_, [](HWND hwnd) { return !IsWindow(hwnd); });
         std::erase_if(shift_windows_, [](const auto& entry) { return !entry.second->Matches(); });
         const bool complete = ForEachExplorerWindow([&](HWND hwnd, IWebBrowser2* browser) {
             if (shared_.scope && !ExplorerScopeWindow(*shared_.scope, hwnd)) return;
@@ -466,10 +457,8 @@ public:
             probe.selection_read = request.selection_read;
             probe.stable_age_ms = it->selection_stability.Observe(probe.age_ms,
                 probe.view_ready && probe.supported && request.selection_read, request.folder, request.names);
-            // This PC opened while 「此电脑」 is left to File Explorer: the user
-            // chose Explorer for it (the desktop icon, Win+E set to This PC).
-            const bool this_pc_retained = probe.supported && request.folder.empty() && !shared_.take_this_pc;
-            if (this_pc_retained) probe.supported = false;
+            const bool retained_by_setting = probe.supported && !shared_.targets.load().Allows(request.folder);
+            if (retained_by_setting) probe.supported = false;
             if (probe.view_ready && !it->view_ready_at) it->view_ready_at = now;
             probe.view_age_ms = it->view_ready_at ? static_cast<unsigned>(now - it->view_ready_at) : 0;
             const ExplorerTakeoverStep step = DecideExplorerTakeover(probe);
@@ -479,7 +468,7 @@ public:
             }
             diagnostics::runtime::Event("explorer_candidate", {{"candidate_id", it->diagnostic_id},
                 {"window", reinterpret_cast<uintptr_t>(it->hwnd)}, {"source_pid", it->process_id},
-                {"reason", this_pc_retained ? 8u : !probe.view_ready ? 9u : !probe.supported ?
+                {"reason", retained_by_setting ? (request.folder.empty() ? 8u : 13u) : !probe.view_ready ? 9u : !probe.supported ?
                     (request.folder.empty() ? 2u : 10u) : !request.selection_read ? 11u :
                     step == ExplorerTakeoverStep::Take ? 0u : 12u}, {"age_ms", probe.age_ms},
                 {"view_age_ms", probe.view_age_ms}, {"stable_age_ms", probe.stable_age_ms}, {"view_ready", probe.view_ready},
@@ -513,6 +502,7 @@ private:
             watcher->shift_windows_.erase(hwnd);
             watcher->known_.erase(hwnd);
             watcher->veiled_.erase(hwnd);
+            watcher->veil_timed_out_.erase(hwnd);
             // The callback can run during a COM call. Defer confirmation to
             // the message loop; Poll still verifies the original lifetime.
             if (std::any_of(watcher->candidates_.begin(), watcher->candidates_.end(),
@@ -527,6 +517,7 @@ private:
              !HasClass(hwnd, L"CabinetWClass") ||
             GetAncestor(hwnd, GA_ROOT) != hwnd) return;
         if (event == EVENT_OBJECT_SHOW) {
+            if (!watcher->known_.contains(hwnd)) PostThreadMessageW(GetCurrentThreadId(), kScanMessage, 0, 0);
             DWORD pid = 0;
             GetWindowThreadProcessId(hwnd, &pid);
             diagnostics::runtime::Event("explorer_window_shown", {
@@ -547,13 +538,13 @@ private:
     // Out-of-context events arrive asynchronously, but Explorer creates the
     // frame well before it first shows it; the style change is synchronous.
     void VeilNewWindow(HWND hwnd) {
-        if (native_explorer::ShouldDelayVeil(hwnd)) return;
-        if (shared_.scope || shared_.stopping || veiled_.contains(hwnd) || known_.contains(hwnd) ||
+        if (!shared_.targets.load().folders || shared_.scope || shared_.stopping ||
+            veiled_.contains(hwnd) || known_.contains(hwnd) || veil_timed_out_.contains(hwnd) ||
             !HasClass(hwnd, L"CabinetWClass") || GetAncestor(hwnd, GA_ROOT) != hwnd) return;
         DWORD pid = 0;
         GetWindowThreadProcessId(hwnd, &pid);
         if (!pid || pid == GetCurrentProcessId() || !IsExplorerProcess(pid)) return;
-        if (WaitNative(hwnd)) return;
+        if (native_explorer::ShouldDelayVeil(hwnd) || WaitNative(hwnd)) return;
         // Claim the entry before the cross-thread call can dispatch more events.
         veiled_[hwnd] = GetTickCount64();
         const bool was_visible = IsWindowVisible(hwnd) != FALSE;
@@ -583,7 +574,10 @@ private:
             if (handoff && state == HandoffState::Closing) reason = 0;   // closing now
             else if (handoff && state != HandoffState::Pending && state != HandoffState::Ready) reason = 1;
             else if (candidate == candidates_.end() && known_.contains(hwnd)) reason = 2;   // left to Explorer
-            else if (now - it->second >= kVeilMaxMs) reason = 3;
+            else if (now - it->second >= ExplorerVeilBudgetMs(candidate != candidates_.end() && candidate->view_ready_at)) {
+                reason = 3;
+                if (!known_.contains(hwnd)) veil_timed_out_.insert(hwnd); // a late SHOW must not veil it again
+            }
             if (!reason) { ++it; continue; }
             release.emplace_back(hwnd, reason);
             it = veiled_.erase(it);
@@ -598,7 +592,7 @@ private:
     // A reveal taken from Explorer: remember the application that launched it
     // so the reveal bridge loads into it and its next reveal opens Pulse directly.
     static void LearnRevealOrigin(const ExplorerTakeoverRequest& request, uint64_t candidate_id) {
-        if (request.folder.empty() || request.names.size() != 1) return;
+        if (ExplorerNamespaceSelection(request.folder) || request.names.size() != 1) return;
         std::wstring selected = request.folder;
         if (selected.back() != L'\\') selected += L'\\';
         selected += request.names.front();
@@ -677,7 +671,7 @@ private:
         return complete;
     }
 
-    static void Read(const Candidate& candidate, ExplorerWindowProbe& probe, ExplorerTakeoverRequest& request) {
+    void Read(const Candidate& candidate, ExplorerWindowProbe& probe, ExplorerTakeoverRequest& request) {
         ComPtr<IServiceProvider> provider;
         ComPtr<IShellBrowser> shell_browser;
         ComPtr<IShellView> view;
@@ -695,12 +689,14 @@ private:
         PWSTR path = nullptr;
         if (SUCCEEDED(SHGetNameFromIDList(pidl.get(), SIGDN_FILESYSPATH, &path)) && path) {
             // A real directory: not a .zip or other file shown as a folder.
-            const DWORD attributes = GetFileAttributesW(path);
-            probe.supported = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
             request.folder = path;
             CoTaskMemFree(path);
-        } else if (IsThisPc(pidl.get())) {
-            probe.supported = true;
+            // A namespace-only watcher need not probe an unrelated network share.
+            if (!shared_.targets.load().folders) return;
+            const DWORD attributes = GetFileAttributesW(request.folder.c_str());
+            probe.supported = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+        } else {
+            probe.supported = ExplorerNamespaceFolder(pidl.get(), request.folder);
         }
         if (!probe.supported) return;
         // GetSelection fails when nothing is selected, which is a valid (empty)
@@ -713,14 +709,16 @@ private:
         }
         ComPtr<IShellItemArray> items;
         DWORD count = 0;
-        if (folder_view->GetSelection(FALSE, &items) != S_OK || !items || FAILED(items->GetCount(&count))) return;
+        if (folder_view->GetSelection(FALSE, &items) != S_OK || !items || FAILED(items->GetCount(&count)) ||
+            !count || count != static_cast<DWORD>(selected)) return;
+        const bool namespace_selection = ExplorerNamespaceSelection(request.folder);
         for (DWORD i = 0; i < count; ++i) {
             ComPtr<IShellItem> item;
             PWSTR name = nullptr;
             if (FAILED(items->GetItemAt(i, &item)) ||
-                FAILED(item->GetDisplayName(SIGDN_PARENTRELATIVEPARSING, &name)) || !name)
+                FAILED(item->GetDisplayName(namespace_selection ? SIGDN_FILESYSPATH : SIGDN_PARENTRELATIVEPARSING, &name)) || !name)
                 return;
-            request.names.emplace_back(name);
+            request.names.push_back(namespace_selection ? ExplorerNamespaceItemKey(name) : std::wstring(name));
             CoTaskMemFree(name);
         }
         request.selection_read = true;
@@ -809,7 +807,8 @@ private:
             DWORD pid = 0;
             const DWORD tid = GetWindowThreadProcessId(candidate.hwnd, &pid);
             const int tabs = CountTabs(GetAncestor(candidate.hwnd, GA_ROOT));
-            if (shared_.stopping || native_explorer::IsExplicitNativeWindow(candidate.hwnd) || !candidate.identity->Matches() ||
+            if (shared_.stopping || !shared_.targets.load().Allows(candidate.submitted.folder) ||
+                native_explorer::IsExplicitNativeWindow(candidate.hwnd) || !candidate.identity->Matches() ||
                 pid != candidate.process_id || tid != candidate.thread_id ||
                 (tabs != 1 && (tabs != 0 || IsWindows11())) ||
                 !candidate.submitted.handoff->ClaimClose(GetTickCount64())) {
@@ -936,6 +935,7 @@ private:
     HWINEVENTHOOK window_events_ = nullptr;
     std::map<HWND, std::shared_ptr<WindowIdentity>> shift_windows_;
     std::set<HWND> known_;
+    std::set<HWND> veil_timed_out_;
     std::map<HWND, ULONGLONG> veiled_;   // veiled window -> veil tick
     std::vector<Candidate> candidates_;
     UINT_PTR timer_ = 0;
@@ -1011,8 +1011,10 @@ DWORD WINAPI TakeoverThread(void* param) {
 } // namespace
 
 ExplorerWindowTakeover::ExplorerWindowTakeover(std::shared_ptr<ExplorerSubmissionPort> port,
-                                             std::shared_ptr<const ExplorerSourceScope> scope)
+                                             std::shared_ptr<const ExplorerSourceScope> scope,
+                                             ExplorerTakeoverTargets targets)
     : shared_(std::make_shared<Shared>()) {
+    shared_->targets = targets;
     shared_->scope = std::move(scope);
     if (shared_->scope && !shared_->scope->evidence) return;
     shared_->port = std::move(port);
@@ -1032,7 +1034,7 @@ ExplorerWindowTakeover::ExplorerWindowTakeover(std::shared_ptr<ExplorerSubmissio
 
 ExplorerWindowTakeover::~ExplorerWindowTakeover() { Stop(); }
 
-void ExplorerWindowTakeover::SetTakeThisPc(bool on) { shared_->take_this_pc = on; }
+void ExplorerWindowTakeover::SetTargets(ExplorerTakeoverTargets targets) { shared_->targets = targets; }
 
 void ExplorerWindowTakeover::Stop(DWORD timeout_ms) {
     if (shared_->port) shared_->port->Revoke();

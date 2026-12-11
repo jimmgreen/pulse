@@ -33,6 +33,7 @@ inline uint64_t ShellPaneKey(const app::Pane& pane, HWND window) {
 void HandleShellSelect(AppState& s, const app::ShellSelectRequest& request);
 // Owned queue execution; Deferred has no navigation side effects. Presented alone authorizes Ready.
 ExternalOpenResult HandleExplorerTakeover(AppState& s, const app::ExplorerOpenContext& request);
+std::vector<std::wstring> ApplyExplorerListingSelection(app::Tab& tab);
 void CompleteExplorerNavigation(app::Tab& tab, uint64_t generation, bool success);
 ExplorerFrame CaptureExplorerFrame(AppState& s, const ui::WindowViewModel& vm);
 void CompleteExplorerFrame(AppState& s, const ExplorerFrame& frame, bool presented);

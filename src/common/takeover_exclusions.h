@@ -92,8 +92,25 @@ inline bool ValidName(std::wstring_view name) noexcept {
 inline bool RequiresNativeDialogs(std::wstring_view image_path) noexcept {
     const auto name = Basename(image_path);
     return detail::EqualNoCase(name, L"taskmgr.exe") ||
-           detail::EqualNoCase(name, L"acad.exe") ||
            detail::EqualNoCase(name, L"Diablo IV.exe");
+}
+
+// AutoCAD plug-ins such as 天正 TSAVEAS (#955) wrap the file dialog in their own
+// MFC flow: hook procedures, dialog templates, IFileDialog event sinks or custom
+// controls. Pulse still takes over AutoCAD's plain open/save dialogs; only those
+// customized dialogs stay native, decided per dialog before any UI is shown.
+inline bool KeepsCustomizedDialogsNative(std::wstring_view image_path) noexcept {
+    return detail::EqualNoCase(Basename(image_path), L"acad.exe");
+}
+
+inline bool CurrentProcessKeepsCustomizedDialogsNative() noexcept {
+    static const bool keep = []() noexcept {
+        wchar_t image[MAX_PATH * 4]{};
+        const DWORD n = GetModuleFileNameW(nullptr, image, static_cast<DWORD>(sizeof(image) / sizeof(image[0])));
+        return n != 0 && n < sizeof(image) / sizeof(image[0]) &&
+               KeepsCustomizedDialogsNative(std::wstring_view(image, n));
+    }();
+    return keep;
 }
 
 // Security software that must never be attached to or opened for writing.

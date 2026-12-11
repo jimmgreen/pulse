@@ -20,11 +20,23 @@
 
 namespace pulse::app {
 
+// One atomic snapshot is shared between the UI and the Shell observer.
+struct ExplorerTakeoverTargets {
+    unsigned folders : 1 = false;
+    unsigned this_pc : 1 = false;
+    unsigned recycle_bin : 1 = false;
+
+    bool Any() const { return folders || this_pc || recycle_bin; }
+    bool Allows(const std::wstring& folder) const {
+        return folder.empty() ? this_pc : folder == L"pulse:recycle" ? recycle_bin : folders;
+    }
+};
+
 struct ExplorerSourceScope;
 class ExplorerSubmissionPort;
 
 struct ExplorerTakeoverRequest {
-    std::wstring folder;               // file system folder; empty = This PC
+    std::wstring folder;               // file system path, empty for This PC, or pulse:recycle
     std::vector<std::wstring> names;   // items selected in the Explorer window
     std::shared_ptr<ExplorerHandoff> handoff;
     bool selection_read = false;
@@ -34,15 +46,15 @@ class ExplorerWindowTakeover {
 public:
     // The port owns queued immutable requests; messages only wake its consumer.
     ExplorerWindowTakeover(std::shared_ptr<ExplorerSubmissionPort> port,
-                           std::shared_ptr<const ExplorerSourceScope> scope = {});
+                           std::shared_ptr<const ExplorerSourceScope> scope,
+                           ExplorerTakeoverTargets targets);
     ~ExplorerWindowTakeover();
     ExplorerWindowTakeover(const ExplorerWindowTakeover&) = delete;
     ExplorerWindowTakeover& operator=(const ExplorerWindowTakeover&) = delete;
 
     // Ends the thread, waiting at most `timeout_ms`.
     void Stop(DWORD timeout_ms = 2000);
-    // Whether This PC windows are taken too (「此电脑」 is handed to Pulse).
-    void SetTakeThisPc(bool on);
+    void SetTargets(ExplorerTakeoverTargets targets);
 
     struct Shared;
 

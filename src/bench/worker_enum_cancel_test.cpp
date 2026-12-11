@@ -19,7 +19,7 @@ void EnumerateDirectory(const std::wstring& path, std::vector<DirEntry>&, const 
         WaitForSingleObject(release_io, INFINITE);
     }
 }
-void EnumerateRecycleBin(std::vector<DirEntry>&, RecycleBinInfo*, const std::function<bool()>& cancelled) {
+void EnumerateRecycleBin(std::vector<DirEntry>&, RecycleBinInfo*, const std::function<bool()>& cancelled, bool) {
     SetEvent(blocked);
     const uint64_t deadline = GetTickCount64() + 2000;
     while (!cancelled() && GetTickCount64() < deadline) Sleep(1);

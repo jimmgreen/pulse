@@ -35,6 +35,8 @@ bool EnumerateRecycleBinAtRoot(const std::wstring& recycle_root, std::vector<Dir
 void EnumerateRecycleBin(std::vector<DirEntry>& out, RecycleBinInfo* info = nullptr);
 void EnumerateRecycleBin(std::vector<DirEntry>& out, RecycleBinInfo* info,
     const std::function<bool()>& cancelled);
+void EnumerateRecycleBin(std::vector<DirEntry>& out, RecycleBinInfo* info,
+    const std::function<bool()>& cancelled, bool query_incomplete);
 
 inline bool IsRecycleViewPath(const std::wstring& path) {
     return path == L"pulse:recycle";

@@ -760,7 +760,15 @@ template<class Ofn, class Original>
 BOOL RouteLegacy(Ofn* input, Original original, bool save, const wchar_t* entry) {
     shell::legacy_dialog_error::UseNative();
     try {
-        if (LegacyEntryEligible(entry)) {
+        // AutoCAD (#955): hook/template dialogs belong to plug-in flows and stay
+        // on comdlg32; plain GetOpenFileName/GetSaveFileName dialogs are taken over.
+        const bool host_customized_native = input &&
+            (input->Flags & (OFN_ENABLEHOOK | OFN_ENABLETEMPLATE | OFN_ENABLETEMPLATEHANDLE)) != 0 &&
+            pulse::takeover_exclusions::CurrentProcessKeepsCustomizedDialogsNative();
+        if (host_customized_native)
+            log::TextEvent("legacy_route", {{"entry", entry}, {"reason", L"host-customized-legacy-native"}},
+                {{"flags", static_cast<unsigned>(input->Flags)}});
+        if (!host_customized_native && LegacyEntryEligible(entry)) {
             BOOL result = FALSE;
             bool use_original = false;
             const shell::LegacyDialogFactory create = [&use_original, entry](bool saving, IFileDialog** output) {

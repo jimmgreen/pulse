@@ -1,4 +1,6 @@
 #include "explorer_handoff.h"
+#include "explorer_window_takeover.h"
+#include "explorer_takeover_targets.h"
 #include "shell_window_plan.h"
 
 #include <cstdio>
@@ -54,6 +56,34 @@ bool TestWake() {
 
 int main() {
     bool ok = TestWake<ExplorerHandoff>();
+    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    ok &= Check(SUCCEEDED(initialized), "initialize Shell STA");
+    auto check_location = [&](const wchar_t* display, const wchar_t* expected) {
+        PIDLIST_ABSOLUTE pidl = nullptr;
+        if (FAILED(SHParseDisplayName(display, nullptr, &pidl, 0, nullptr)) || !pidl) return false;
+        std::wstring folder = L"unset";
+        const bool supported = ExplorerNamespaceFolder(pidl, folder);
+        CoTaskMemFree(pidl);
+        return expected ? supported && folder == expected : !supported;
+    };
+    ok &= Check(check_location(L"shell:MyComputerFolder", L""), "live Shell This PC PIDL routes to the drive view");
+    ok &= Check(check_location(L"shell:RecycleBinFolder", L"pulse:recycle"), "live Shell Recycle Bin PIDL routes to the recycle view");
+    ok &= Check(check_location(L"shell:ControlPanelFolder", nullptr), "live Shell Control Panel PIDL stays native");
+    if (SUCCEEDED(initialized)) CoUninitialize();
+    for (unsigned mask = 0; mask < 8; ++mask) {
+        ExplorerTakeoverTargets targets{(mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0};
+        ok &= Check(targets.Any() == (mask != 0) && targets.Allows(L"C:\\") == targets.folders &&
+            targets.Allows(L"") == targets.this_pc && targets.Allows(L"pulse:recycle") == targets.recycle_bin,
+            "folder, This PC and Recycle Bin obey independent settings");
+    }
+    ok &= Check(ExplorerVeilBudgetMs(false) <= 250 && ExplorerVeilBudgetMs(true) > ExplorerVeilBudgetMs(false),
+                "an unregistered or unidentified frame has a short veil budget");
+    ok &= Check(ExplorerNamespaceItemKey(L"\\\\?\\C:\\$Recycle.Bin\\sid\\$RA.txt") ==
+                ExplorerNamespaceItemKey(L"c:\\$recycle.bin\\SID\\$RA.txt") &&
+                ExplorerNamespaceItemKey(L"C:\\$Recycle.Bin\\sid\\$RA.txt") !=
+                ExplorerNamespaceItemKey(L"C:\\$Recycle.Bin\\sid\\$RB.txt"),
+                "same-name recycled rows are selected by distinct original payload identities");
+
     ExplorerSelectionStability stability;
     ExplorerWindowProbe probe;
     probe.view_ready = probe.supported = probe.selection_read = true;

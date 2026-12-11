@@ -125,8 +125,7 @@ void RunNativeExplorerLiveCheck(pulse::AppState& state, const std::filesystem::p
         const auto wake = RegisterWindowMessageW(L"Pulse.NativeExplorer.Acceptance.QueueReady");
         const auto port = coordinator.CreateExplorerSubmissionPort(state.hwnd, wake);
         check(port != nullptr, "production takeover has a real submission port rather than a mock sink");
-        ExplorerWindowTakeover watcher(port, scope);
-        watcher.SetTakeThisPc(true);
+        ExplorerWindowTakeover watcher(port, scope, {true, true, true});
         const auto retain_deadline = GetTickCount64() + 5000;
         while (!native_explorer::IsExplicitNativeWindow(window) && GetTickCount64() < retain_deadline)
             NativeLivePump(30);

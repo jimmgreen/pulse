@@ -168,7 +168,7 @@ bool EnumerateRecycleBinAtRoot(const std::wstring& recycle_root, std::vector<Dir
 }
 
 void EnumerateRecycleBin(std::vector<DirEntry>& out, RecycleBinInfo* info,
-    const std::function<bool()>& cancelled) {
+    const std::function<bool()>& cancelled, bool query_incomplete) {
     out.clear();
     if (cancelled && cancelled()) { if (info) *info = {}; return; }
     if (info) *info = {};
@@ -188,7 +188,7 @@ void EnumerateRecycleBin(std::vector<DirEntry>& out, RecycleBinInfo* info,
     if (!info) return;
     // Only an incomplete listing needs Shell's all-volume occupancy query.
     if (!complete) {
-        QueryRecycleBinInfo(*info);
+        if (query_incomplete) QueryRecycleBinInfo(*info);
         return;
     }
     uint64_t enum_bytes = 0;
@@ -196,6 +196,11 @@ void EnumerateRecycleBin(std::vector<DirEntry>& out, RecycleBinInfo* info,
     info->valid = true;
     info->items = out.size();
     info->bytes = enum_bytes;
+}
+
+void EnumerateRecycleBin(std::vector<DirEntry>& out, RecycleBinInfo* info,
+    const std::function<bool()>& cancelled) {
+    EnumerateRecycleBin(out, info, cancelled, true);
 }
 
 void EnumerateRecycleBin(std::vector<DirEntry>& out, RecycleBinInfo* info) {

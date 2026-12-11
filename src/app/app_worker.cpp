@@ -312,7 +312,8 @@ WorkResult WorkerPool::Process(const WorkItem& item) {
         }
     } else if (fs::IsRecycleViewPath(item.path)) {
         try {
-            fs::EnumerateRecycleBin(*entries, &res.recycle_info, cancelled);
+            // Occupancy fallback uses the shared asynchronous Shell query after display.
+            fs::EnumerateRecycleBin(*entries, &res.recycle_info, cancelled, false);
             if (cancelled()) {
                 res.cancelled = true;
                 return res;

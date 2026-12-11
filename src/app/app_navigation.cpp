@@ -2093,7 +2093,8 @@ static bool ApplyWorkerResultToWindow(AppState& s, app::WorkResult& res, bool ag
             tab->banner_message.clear();
             tab->cache_unix = 0;
             if (virtual_kind == L"recycle" || fs::IsRecycleViewPath(res.path)) {
-                ApplyQueriedRecycleInfo(s, res.recycle_info);
+                if (res.recycle_info.valid) ApplyQueriedRecycleInfo(s, res.recycle_info);
+                else RequestRecycleOccupancy(s);
                 ApplyRecycleOccupancy(s);
             }
 
@@ -2149,11 +2150,8 @@ static bool ApplyWorkerResultToWindow(AppState& s, app::WorkResult& res, bool ag
             }
             if (tab->explorer_handoff) ExplorerTakeoverProbeNavigation(s, tab, "listing-record-before", static_cast<unsigned>(res.generation));
             if (reconcile_lease && !res.cancelled && res.snapshot) {
-                std::vector<std::wstring> selected;
-                for (int index : tab->SelectedIndices())
-                    if (index >= 0 && static_cast<size_t>(index) < tab->EntryCount() && tab->EntryVisible(index)) selected.push_back(tab->EntryAt(index).name);
+                auto selected = ApplyExplorerListingSelection(*tab);
                 auto expected = tab->explorer_handoff->names;
-                if (expected.empty()) { tab->ClearSelection(); selected.clear(); }
                 std::sort(selected.begin(), selected.end()); std::sort(expected.begin(), expected.end());
                 if (selected == expected) {
                     tab->explorer_handoff->initial_selection_revision = tab->selection_revision;

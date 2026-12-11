@@ -11,6 +11,7 @@
 #include "file_dialog_properties.h"
 #include "save_as_item_model.h"
 #include "../common/picker_navigation.h"
+#include "../common/takeover_exclusions.h"
 #include "../ipc/picker_client.h"
 #include "../ui/file_save_model.h"
 
@@ -404,6 +405,11 @@ public:
                     MarkNativeOnly("deferred-contract-needs-inprocess");
                 ObserveNativeReason("deferred-services-bound-at-show");
             }
+            // AutoCAD (#955): event sinks and custom controls belong to plug-in
+            // flows that expect the native dialog; plain dialogs are taken over.
+            if ((!subscriptions_.empty() || !custom_controls_.empty() || custom_group_) &&
+                ::pulse::takeover_exclusions::CurrentProcessKeepsCustomizedDialogsNative())
+                MarkNativeOnly("host-customized-dialog-native");
             GUID guid{};
             HRESULT hr = CoCreateGuid(&guid);
             if (FAILED(hr)) return hr;

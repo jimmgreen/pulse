@@ -25,6 +25,7 @@
 #include "legacy_com_provider.h"
 #include "browse_folder_adapter.h"
 #include "legacy_dialog_error.h"
+#include "../common/takeover_exclusions.h"
 #include "file_dialog_ui_provider.h"
 #include "file_dialog_companion_provider.h"
 #include <mutex>
@@ -605,6 +606,13 @@ BOOL RouteLegacy(Ofn* input, Original original, bool save, const char* entry) {
 #if defined(PULSE_RUNTIME_ENTRY_TEST)
     if (state && legacy_test_services) enabled = true;
 #endif
+    // AutoCAD (#955): hook/template dialogs belong to plug-in flows and stay on
+    // comdlg32; plain GetOpenFileName/GetSaveFileName dialogs are taken over.
+    if (enabled && input && (input->Flags & (OFN_ENABLEHOOK | OFN_ENABLETEMPLATE | OFN_ENABLETEMPLATEHANDLE)) != 0 &&
+        ::pulse::takeover_exclusions::CurrentProcessKeepsCustomizedDialogsNative()) {
+        Log(*state, "host-customized-legacy-native", static_cast<unsigned>(input->Flags), save ? 1u : 0u, entry);
+        enabled = false;
+    }
     if (enabled) {
         BOOL result = FALSE;
         try {
