@@ -644,9 +644,9 @@ public:
         loader_ = std::make_unique<PickerLoader>(hwnd_, kListingMessage, kValidationMessage,
             spec_.on_dialog_event ? kFolderCommitMessage : 0, kSaveDirectoriesMessage, spec_.enable_save_followup);
         if (!spec_.navigation_root.empty()) navigation_root_.Set(hwnd_, kNavigationRootListingMessage, spec_.navigation_root, options_);
-        AddClipboardFormatListener(hwnd_);
+        if (!IsolatedPickerClipboard()) AddClipboardFormatListener(hwnd_);
         PickerProofPhase("clipboard-before");
-        ReadCutClipboard();
+        if (!IsolatedPickerClipboard()) ReadCutClipboard();
         PickerProofPhase("clipboard-after");
         initial_load_ = true;
         if (spec_.on_dialog_event) {
@@ -4397,7 +4397,7 @@ private:
     }
 
     HWND MakeEdit(int id, const wchar_t* text, DWORD style = 0) {
-        HWND edit = spec_.pulse_painted_plain_child ? CreatePulsePaintedChildEdit(hwnd_, text, style)
+        HWND edit = spec_.pulse_painted_plain_child && !basic_picker_rendering_ ? CreatePulsePaintedChildEdit(hwnd_, text, style)
             : CreateRedirectedChildEdit(hwnd_, text, style);
         if (!edit) {
             if (spec_.pulse_painted_plain_child) {
@@ -4415,6 +4415,15 @@ private:
             DestroyWindow(edit); return nullptr;
         }
         return edit;
+    }
+
+    bool IsolatedPickerClipboard() const noexcept {
+#ifdef PULSE_WITH_SELFTEST
+        return GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", nullptr, 0) != 0 &&
+            GetEnvironmentVariableW(L"PULSE_PICKER_TEST_NO_CLIPBOARD", nullptr, 0) != 0;
+#else
+        return false;
+#endif
     }
 
     std::vector<HWND> AllEdits() const {
@@ -4479,6 +4488,17 @@ private:
     }
     bool CheckPaintedEdits() {
         if (!spec_.pulse_painted_plain_child) return true;
+        if (basic_picker_rendering_) {
+            // EDIT is rendered by USER here, but these are still required
+            // Pulse controls.  Do not report Ready with a missing child.
+            for (const auto edit : {path_edit_, filename_edit_, search_edit_}) {
+                if (!edit || !IsWindow(edit)) {
+                    FailPaintedEdit(ERROR_INVALID_WINDOW_HANDLE, "basic-edit-check");
+                    return false;
+                }
+            }
+            return true;
+        }
         if (!compositor_.CustomEditEnabled()) { FailPaintedEdit(ERROR_NOT_SUPPORTED, "edit-check-disabled"); return false; }
         for (HWND edit : AllEdits()) {
             const DWORD error = edit ? PulsePaintedChildEditError(edit) : ERROR_SUCCESS;
@@ -4487,6 +4507,11 @@ private:
         return !done_;
     }
     void PresentEdits() {
+        if (basic_picker_rendering_) {
+            for (const auto edit : AllEdits()) if (edit && IsWindowVisible(edit))
+                RedrawWindow(edit, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+            return;
+        }
         if (!CheckPaintedEdits()) return;
         for (HWND edit : AllEdits()) {
             if (edit && IsWindowVisible(edit) &&
@@ -4557,6 +4582,7 @@ private:
         return true;
     }
     void DrawPaintedEdits() {
+        if (basic_picker_rendering_) return;
         const bool optical = OpticalEditSurface();
         if (!spec_.pulse_painted_plain_child) {
             for (HWND edit : AllEdits())
@@ -6584,7 +6610,9 @@ private:
         picker_glass_.Reset(compositor_);
         picker_material_ = PickerWindowGlass::Mode::Solid;
         applied_picker_effect_ = spec_.window_effect;
-        if (spec_.window_effect == WindowEffect::LiquidGlass) {
+        if (basic_picker_rendering_) {
+            backdrop_enabled_ = ApplyBackdrop(hwnd_, dark_, WindowEffect::None);
+        } else if (spec_.window_effect == WindowEffect::LiquidGlass) {
             ApplyWindowEffect(hwnd_, WindowEffect::LiquidGlass, dark_);
             backdrop_enabled_ = false;
         } else backdrop_enabled_ = ApplyBackdrop(hwnd_, dark_, spec_.window_effect);
@@ -6656,7 +6684,7 @@ private:
         dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
         const bool hc = IsHighContrast();
         const Theme theme = hc ? MakeHighContrastTheme() : MakeTheme(dark_, accent_);
-        picker_material_ = spec_.window_effect == WindowEffect::LiquidGlass
+        picker_material_ = !basic_picker_rendering_ && spec_.window_effect == WindowEffect::LiquidGlass
             ? picker_glass_.Draw(compositor_, spec_.window_glass, spec_.glass_background_image, scale_, dark_, hc, spec_.pulse_painted_plain_child)
             : PickerWindowGlass::Mode::Solid;
         const bool optical = picker_material_ != PickerWindowGlass::Mode::Solid;
@@ -9536,6 +9564,28 @@ private:
             if (spec_.pulse_painted_plain_child && !compositor_.UsesTransparentComposition()) {
                 native_error_ = ERROR_NOT_SUPPORTED; NoteFailure(native_error_, "create-unsupported"); return -1;
             }
+            if (spec_.pulse_painted_plain_child && !compositor_.CustomEditEnabled()) {
+#ifdef PULSE_WITH_SELFTEST
+                if (IsolatedPickerClipboard() &&
+                    GetEnvironmentVariableW(L"PULSE_PICKER_TEST_OLD_STRICT_EDITS", nullptr, 0) != 0) {
+                    native_error_ = ERROR_NOT_SUPPORTED;
+                    NoteFailure(native_error_, "create-unsupported"); return -1;
+                }
+#endif
+                // The window is hidden, with no EDITs or caller callbacks yet.
+                // Recreate the DComp target BELOW native child controls; a
+                // successful parent swap chain alone cannot present those
+                // controls above the old topmost target.
+                compositor_.Shutdown();
+                basic_picker_rendering_ = true;
+                ApplyPickerMaterialPolicy();
+                compositor_.SetCompositionAboveChildren(false);
+                if (!compositor_.Init(hwnd_) || !compositor_.UsesTransparentComposition()) {
+                    native_error_ = ERROR_NOT_SUPPORTED;
+                    NoteFailure(native_error_, "create-basic-composition"); return -1;
+                }
+                PickerProofPhase("basic-picker-rendering");
+            }
             compositor_.RecreateTextFormats(scale_);
             painter_.SetCompositor(&compositor_);
             painter_.SetScale(scale_);
@@ -9546,9 +9596,6 @@ private:
             ApplyRendererSettings();
             CreateFonts();
             edit_brush_ = CreateSolidBrush(dark_ ? RGB(30, 30, 30) : RGB(255, 255, 255));
-            if (spec_.pulse_painted_plain_child && !compositor_.CustomEditEnabled()) {
-                native_error_ = ERROR_NOT_SUPPORTED; NoteFailure(native_error_, "create-unsupported"); return -1;
-            }
             CreateEdits();
             if (spec_.pulse_painted_plain_child && (!path_edit_ || !search_edit_ ||
                 !filename_edit_)) {
@@ -9679,6 +9726,11 @@ private:
         case WM_CTLCOLOREDIT: {
             const HDC hdc = reinterpret_cast<HDC>(wparam);
             const HWND edit = reinterpret_cast<HWND>(lparam);
+            if (basic_picker_rendering_ && IsHighContrast()) {
+                SetTextColor(hdc, GetSysColor(COLOR_WINDOWTEXT));
+                SetBkColor(hdc, GetSysColor(COLOR_WINDOW));
+                return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
+            }
             if (HBRUSH matte = dialog_field::Matte(edit, hdc)) return reinterpret_cast<LRESULT>(matte);
             if (OpticalEditSurface() && edit) {
                 const auto fg = EditForegroundFor(edit);
@@ -9696,7 +9748,7 @@ private:
             if (HIWORD(wparam) == EN_CHANGE) InputChanged(reinterpret_cast<HWND>(lparam));
             return 0;
         case WM_CLIPBOARDUPDATE:
-            ReadCutClipboard();
+            if (!IsolatedPickerClipboard()) ReadCutClipboard();
             return 0;
         case kExternalNavigationMessage:
             if (!done_ && !embedded_callback_depth_ && !external_navigation_ && !waiting_ && !external_navigation_queue_.empty()) {
@@ -10420,6 +10472,7 @@ private:
     uint64_t painted_frame_ = 0;
     bool initial_show_allowed_ = false;
     bool preparing_first_frame_ = false;
+    bool basic_picker_rendering_ = false;
     bool initial_frame_prepared_ = false;
     bool first_present_occluded_=false;
     bool first_present_retrying_=false;

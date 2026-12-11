@@ -180,8 +180,21 @@ void Host::Dispatch(wire::Message message) {
         if (SUCCEEDED(hr)) hr = PulsePickerUiSetNavigationRootV2(session, {message.folder.data(), static_cast<uint32_t>(message.folder.size())});
     }
     else if (message.kind == wire::Kind::ValidateConfig || message.kind == wire::Kind::Show) {
+        // Diagnostic schema: append-only numeric stages; never log paths,
+        // pipe names, selections or window handles from the request.
+        enum class Stage : uint32_t { Busy = 1, Owner, Initialize, PeerConfig, ValidateConfig, Show, EncodeResult };
+        auto stage = Stage::Busy;
+        const bool show = message.kind == wire::Kind::Show;
+        const auto log_failure = [&](HRESULT error, bool ui_shown) {
+            pulse::diagnostics::runtime::Event("picker_remote_command_failure", {
+                {"caller_pid", GetProcessId(parent_process.Get())},
+                {"stage", static_cast<uint32_t>(stage)}, {"hr", static_cast<uint32_t>(error)},
+                {"show", show ? 1u : 0u}, {"ui_shown", ui_shown ? 1u : 0u}},
+                pulse::diagnostics::runtime::Level::Warning);
+        };
         if (showing) hr = HRESULT_FROM_WIN32(ERROR_BUSY);
         else {
+            stage = Stage::Owner;
             const HWND owner = reinterpret_cast<HWND>(static_cast<uintptr_t>(message.config.owner));
             const auto checked = ValidateRemotePickerOwner(owner, parent_process.Get(), message.kind == wire::Kind::Show);
             if (checked.error || (owner && checked.owner_pid != checked.caller_pid)) {
@@ -193,9 +206,11 @@ void Host::Dispatch(wire::Message message) {
             }
             if (checked.error) hr = HRESULT_FROM_WIN32(checked.error);
             else {
+                stage = Stage::Initialize;
                 if (!session) { PulsePickerUiV2Initialize init{sizeof(init), PULSE_PICKER_UI_V2_VERSION, {0,0}}; hr = api.Initialize(&init, &session); }
                 else hr = S_OK;
                 if (SUCCEEDED(hr) && !wire::ConfigSupportedByPeer(message.config, api.implemented_features, max_control_items)) {
+                    stage = Stage::PeerConfig;
                     pulse::diagnostics::runtime::TextEvent("picker_remote_config_unsupported", {
                         {"initial_folder", message.config.initial_folder},
                         {"filename", message.config.filename}}, {
@@ -213,6 +228,7 @@ void Host::Dispatch(wire::Message message) {
                     hr = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
                 }
                 if (SUCCEEDED(hr)) {
+                    stage = Stage::ValidateConfig;
                     wire::OwnedConfig config(message.config);
                     hr = api.ValidateConfig(session, &config.Get());
                     if (SUCCEEDED(hr) && message.kind == wire::Kind::Show) {
@@ -222,13 +238,20 @@ void Host::Dispatch(wire::Message message) {
                         result.paths = {paths.data(), static_cast<uint32_t>(paths.size()), 0};
                         PulsePickerUiV2Callbacks callbacks{sizeof(callbacks), 0, Callback, this, OverwriteCallback, ShareCallback};
                         showing = true; active_show = 0;
+                        stage = Stage::Show;
                         hr = api.Show(session, &config.Get(), &callbacks, &result);
                         showing = false; active_show = 0;
-                        if (!wire::FromAbi(result, reply.result)) { Fail(); return; }
+                        if (!wire::FromAbi(result, reply.result)) {
+                            stage = Stage::EncodeResult;
+                            log_failure(E_UNEXPECTED, (result.flags & PULSE_PICKER_UI_V2_UI_SHOWN) != 0);
+                            Fail(); return;
+                        }
                     }
                 }
             }
         }
+        if (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_CANCELLED))
+            log_failure(hr, (reply.result.flags & PULSE_PICKER_UI_V2_UI_SHOWN) != 0);
         if (message.kind == wire::Kind::Show) {
             reply.kind = wire::Kind::Terminal;
             if (!reply.result.show_id) { reply.result.status = PULSE_PICKER_UI_V2_FAILED; reply.result.terminal_hr = static_cast<uint32_t>(hr); }

@@ -887,6 +887,7 @@ struct DialogManagementController::State {
                     std::string(flushed?"true":"false")+"}}\n";
                 report+=dialog_diagnostics::CollectExplorerLogExcerpt(runtime_dir,cancelled,reproduction);
             }
+            report+=dialog_diagnostics::CollectPickerHostLogExcerpt(runtime_dir,cancelled,reproduction);
             dialog_diagnostics::RawLogCopy raw;
             unsigned started=0,finished=0,foreground_started=0,foreground_finished=0;
             const auto append=[&](const std::wstring& source,bool managed,const std::wstring& label){

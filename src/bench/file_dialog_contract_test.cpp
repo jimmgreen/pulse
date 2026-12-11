@@ -191,14 +191,16 @@ int main(int argc, char** argv) {
     }
 
     if (argc == 2 && std::string_view(argv[1]) == "--open-filter-separators") {
-        for (const auto* pattern : {u"*.txt;", u"*.txt;;", u";*.txt", u"*.txt;;*.zip;", u";;*.txt;;"}) {
+        for (const auto* pattern : {u"*.txt;", u"*.txt;;", u";*.txt", u"*.txt;;*.zip;", u";;*.txt;;",
+                                    u"*.txt;;*.?", u"*.txt;report*"}) {
             auto calls = Baseline(); auto types = Types(); types.filters = {{u"Generic", pattern}}; calls.push_back(types);
             const auto open = PrepareFileDialogContract(DialogFactory::Open, calls, Id(), AccessPolicy::LocalOpenV1);
             Check(open.request && std::get<wire::Request>(open.request->body).filters[0].pattern == pattern, "Open empty separators preserve literal filter list");
             calls = Baseline(DialogFactory::Save); calls.push_back(types);
             Check(NativeReasonIs(PrepareFileDialogContract(DialogFactory::Save, calls, Id(), AccessPolicy::LocalSaveV1), NativeReason::UnsupportedFilter), "Save filter contract remains unchanged");
         }
-        for (const auto* pattern : {u"", u";", u";;;", u"*.txt;;C:\\*", u"*.txt;;*.?", u"*.txt;;../*", u"*.txt;report*"}) {
+        for (const auto* pattern : {u"", u";", u";;;", u"*.txt;;C:\\*", u"*.txt;;../*",
+                                    u"*.txt;re**port", u"*.txt;re*port*"}) {
             auto calls = Baseline(); auto types = Types(); types.filters = {{u"Unsupported", pattern}}; calls.push_back(types);
             Check(!PrepareFileDialogContract(DialogFactory::Open, calls, Id(), AccessPolicy::LocalOpenV1).request, "empty-only and dangerous nonempty pieces rejected");
         }

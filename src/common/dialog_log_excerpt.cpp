@@ -277,7 +277,7 @@ std::string Filter(std::string_view line, bool managed, bool launcher, Summary& 
     }
     return result + "}}\n";
 }
-std::string FilterExplorer(std::string_view line, Summary& s, const ReproductionWindow* reproduction) {
+std::string FilterApp(std::string_view line, Summary& s, const ReproductionWindow* reproduction, bool picker) {
     static constexpr Policy policies[]{
         {"explorer_takeover_config", "enabled integration takeover compat this_pc isolated folders_requested folders_direct_desired folders_direct_active"},
         {"explorer_watcher_start", "phase hr baseline_windows window_hook"},
@@ -292,12 +292,19 @@ std::string FilterExplorer(std::string_view line, Summary& s, const Reproduction
         {"explorer_presentation_wake", "request_id posted"},
         {"external_open", "id_high id_low phase code entry handoff_id"},
     };
+    static constexpr Policy picker_policies[]{
+        {"picker_remote_host_ready", "parent_pid total_ms"},
+        {"picker_remote_host_connect_failed", "parent_pid error connect_ms"},
+        {"picker_remote_command_failure", "caller_pid stage hr show ui_shown"},
+    };
     json::Value value;
     if (!json::Parse(line, value, nullptr, {kLine, 8}) || !value.is_object()) { ++s.invalid; return {}; }
     const auto event = value.get_string("event");
-    const auto policy = std::find_if(std::begin(policies), std::end(policies),
+    const auto* begin = picker ? std::begin(picker_policies) : std::begin(policies);
+    const auto* end = picker ? std::end(picker_policies) : std::end(policies);
+    const auto policy = std::find_if(begin, end,
         [&](const Policy& item) { return item.event == event; });
-    if (policy == std::end(policies) || value.get_string("component") != "app") { ++s.ignored; return {}; }
+    if (policy == end || value.get_string("component") != "app") { ++s.ignored; return {}; }
     const auto fields = Fields(Trim(line));
     const auto pid = Get(fields, "pid"), seq = Get(fields, "seq"), session = Get(fields, "session");
     const auto utc = value.get_string("utc");
@@ -317,12 +324,15 @@ std::string FilterExplorer(std::string_view line, Summary& s, const Reproduction
         if (!when || when / 10000 > max / 10000 || (!state && when / 10000 < reproduction->start_filetime / 10000))
             return {};
     }
-    std::string result = "{\"schema\":1,\"kind\":\"explorer_log_excerpt\",\"source\":\"app\",\"event\":" +
-        Quote(event) + ",\"pid\":" + std::string(pid) + ",\"session\":" + Quote(session) +
+    std::string result = "{\"schema\":1,\"kind\":" + Quote(picker ? "picker_host_log_excerpt" : "explorer_log_excerpt") +
+        ",\"source\":\"app\",\"event\":" + Quote(event) + ",\"pid\":" + std::string(pid) + ",\"session\":" + Quote(session) +
         ",\"utc\":" + Quote(utc) + ",\"seq\":" + Quote(seq) + ",\"data\":{";
     bool first = true;
     for (const auto& [key, literal] : raw) {
-        if (!Word(key, policy->fields) || (!Unsigned(literal) && literal != "true" && literal != "false")) {
+        const bool valid = picker ?
+            Unsigned(literal, key == "stage" ? 7u : Word(key, "show ui_shown") ? 1u : 0xffffffffu) :
+            Unsigned(literal) || literal == "true" || literal == "false";
+        if (!Word(key, policy->fields) || !valid) {
             ++s.omitted;
             continue;
         }
@@ -354,10 +364,10 @@ std::wstring FinalName(HANDLE file) {
     if (!size || size >= value.size()) return {};
     value.resize(size); return value;
 }
-std::string Finish(std::string output, const Summary& s, bool explorer = false) {
+std::string Finish(std::string output, const Summary& s, bool explorer = false, bool picker = false) {
     auto value = json::Value::Object();
     value.set("schema", 1);
-    value.set("event", explorer ? "explorer_log_collection" : "dialog_log_collection");
+    value.set("event", picker ? "picker_host_log_collection" : explorer ? "explorer_log_collection" : "dialog_log_collection");
     value.set("scope", "direct_whitelisted_log_excerpt");
     value.set("no_entry_inference", true);
     value.set("process_snapshot_joined", false);
@@ -390,9 +400,9 @@ std::string Finish(std::string output, const Summary& s, bool explorer = false) 
 
 static std::string CollectExcerpt(const std::wstring& directory, const std::function<bool()>& cancelled,
                                   bool local, ExcerptCounts* counts = nullptr, bool verified_managed = false,
-                                  const ReproductionWindow* reproduction = nullptr, bool explorer = false) {
+                                  const ReproductionWindow* reproduction = nullptr, bool explorer = false, bool picker = false) {
     Summary s;
-    const auto finish = [&](std::string output) { return Finish(std::move(output), s, explorer); };
+    const auto finish = [&](std::string output) { return Finish(std::move(output), s, explorer, picker); };
     struct Publish { ExcerptCounts* out; const Summary& summary;
         ~Publish() { if (out) *out = summary.evidence; }
     } publish{counts, s};
@@ -418,7 +428,7 @@ static std::string CollectExcerpt(const std::wstring& directory, const std::func
             if(++s.entries>kDirectoryEntries){s.enumeration_limited=true;break;}
             bool managed=false,launcher=false;
             const bool decision=verified_managed && std::wstring_view(found.cFileName)==L"runtime-decisions.tsv";
-            if(!decision && !Name(found.cFileName,managed,launcher,local,explorer))continue;
+            if(!decision && !Name(found.cFileName,managed,launcher,local,explorer || picker))continue;
             if(found.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY)){++s.rejected_files;continue;}
             const uint64_t size=(static_cast<uint64_t>(found.nFileSizeHigh)<<32)|found.nFileSizeLow;
             if(size>kFileSize){++s.oversized_files;continue;}
@@ -465,7 +475,7 @@ static std::string CollectExcerpt(const std::wstring& directory, const std::func
                 if(line.size()>kLine){++s.oversized_lines;continue;}
                 if(line.empty())continue;
                 bool foreground=false;
-                auto record=explorer ? FilterExplorer(line,s,reproduction) :
+                auto record=explorer || picker ? FilterApp(line,s,reproduction,picker) :
                     file.decision ? FilterDecision(line,s) : Filter(line,file.managed,file.launcher,s,local,reproduction,foreground);
                 if(record.empty())continue;
                 if(s.records>=kRecords||output.size()+record_bytes+record.size()>kOutput-4096){s.output_limited=true;stop=true;break;}
@@ -494,6 +504,10 @@ std::string CollectLocalTakeoverExcerpt(const std::wstring& directory,const std:
 std::string CollectExplorerLogExcerpt(const std::wstring& directory,const std::function<bool()>& cancelled,
                                       const ReproductionWindow* reproduction) {
     return CollectExcerpt(directory,cancelled,false,nullptr,false,reproduction,true);
+}
+std::string CollectPickerHostLogExcerpt(const std::wstring& directory,const std::function<bool()>& cancelled,
+                                       const ReproductionWindow* reproduction) {
+    return CollectExcerpt(directory,cancelled,false,nullptr,false,reproduction,false,true);
 }
 
 void CopyDialogRawLogs(const std::wstring& source,const std::wstring& destination,bool managed,
