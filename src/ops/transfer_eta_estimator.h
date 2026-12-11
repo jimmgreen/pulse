@@ -39,6 +39,7 @@ public:
         normalized_ = {};
         relative_error_ = 0;
         byte_floor_cost_ = byte_floor_mix_ = 0;
+        max_item_density_ = 0;
         seconds_ = 0;
         initial_window_ = true;
         concurrent_ = false;
@@ -233,8 +234,13 @@ private:
         bool independent_bytes = false, directory_work = false, all_parallel = true;
         Vector weighted_work{};
         size_t usable = 0, directory_samples = 0;
+        double item_density = 0;
         const auto accumulate = [&](const Sample& sample) {
             all_parallel &= sample.concurrent;
+            // Items per MiB this window has actually seen (infinite for item-only work).
+            if (const double items = sample.work[1] + sample.work[2]; items > 0)
+                item_density = (std::max)(item_density, sample.work[0] > 0 ? items / sample.work[0]
+                                                           : std::numeric_limits<double>::infinity());
             const uint64_t age = tick - sample.tick;
             const double weight = std::exp(-static_cast<double>(age) / 3000.0) / sample.seconds;
             target += weight * sample.seconds * sample.seconds;
@@ -296,6 +302,7 @@ private:
         if (batch.seconds > 0) accumulate(batch);
         fitted_ = false;
         byte_floor_cost_ = byte_floor_mix_ = 0;
+        max_item_density_ = item_density;
         if (usable < 3 || target <= 0) return;
         // If files and directories advance together, their separate costs are
         // not identifiable. Pool metadata until the observations separate them.
@@ -432,6 +439,7 @@ private:
         relative_error_ = recent.relative_error_;
         byte_floor_cost_ = recent.byte_floor_cost_;
         byte_floor_mix_ = recent.byte_floor_mix_;
+        max_item_density_ = recent.max_item_density_;
     }
     void Predict(const TransferWorkProgress& work) { seconds_ = Estimate(Difference(work.total, work.completed)); }
     uint64_t Estimate(Vector remaining) const {
@@ -456,6 +464,17 @@ private:
         const double magnitude = Dot(scaled, scaled);
         if (magnitude > 0 && kRidge * kRidge * Dot(projected, projected) > magnitude * 0.09) return 0;
         double estimate = Dot(coefficients_, scaled);
+        // An item cost learned only among large files (their open/close/flush) does
+        // not carry over to a far denser stream of small files still to come: one
+        // 0.1 s close times 3,000 small files forecast minutes for seconds of work.
+        // Until the window has seen a comparable item density, charge those items a
+        // typical small-file cost instead (an upper bound on the fitted one).
+        if (const double items = remaining[1] + remaining[2]; items >= kUnseenMixItems) {
+            const double density = remaining[0] > 0 ? items / remaining[0] : std::numeric_limits<double>::infinity();
+            const double item_part = coefficients_[1] * scaled[1] + coefficients_[2] * scaled[2];
+            if (density > max_item_density_ * kUnseenMixRatio)
+                estimate -= item_part - (std::min)(item_part, items * kUnseenItemSeconds);
+        }
         if (concurrent_ && remaining[1] > 1 && remaining[2] == 0 && byte_floor_cost_ > 0 &&
             remaining[0] / remaining[1] > byte_floor_mix_ * 2.0)
             estimate = (std::max)(estimate, remaining[0] * byte_floor_cost_);
@@ -466,6 +485,9 @@ private:
     }
 
     static constexpr double kRidge = 0.001;
+    static constexpr double kUnseenMixItems = 16;
+    static constexpr double kUnseenMixRatio = 8;
+    static constexpr double kUnseenItemSeconds = 0.001;
     std::array<Sample, 48> samples_{};
     size_t head_ = 0, count_ = 0;
     std::array<double, 4> changed_ratios_{};
@@ -482,6 +504,7 @@ private:
     Matrix normalized_{};
     double relative_error_ = 0;
     double byte_floor_cost_ = 0, byte_floor_mix_ = 0;
+    double max_item_density_ = 0; // items per MiB seen by the current fit
     uint64_t seconds_ = 0;
 };
 

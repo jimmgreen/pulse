@@ -324,6 +324,7 @@ struct ProgressSpec {
     bool paused = false;
     bool error = false;
     float animation_progress = 0.0f;
+    bool muted = false;  // a stopped or failed task: secondary ink instead of the accent
 };
 
 struct BreadcrumbSegmentSpec {

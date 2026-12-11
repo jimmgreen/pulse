@@ -2425,6 +2425,7 @@ void Painter::DrawProgressBar(const ProgressSpec& spec) {
     if (!theme_) {
         return;
     }
+    // A thin capsule: a soft track and a rounded fill with a glass highlight, no knob.
     const float height = std::min(Height(spec.bounds), Px(4.0f));
     const float y = (spec.bounds.top + spec.bounds.bottom - height) * 0.5f;
     const auto track = D2D1::RectF(spec.bounds.left, y, spec.bounds.right, y + height);
@@ -2432,7 +2433,48 @@ void Painter::DrawProgressBar(const ProgressSpec& spec) {
                                        ? DangerInk(dark_)
                                    : spec.paused
                                        ? WarningInk(dark_)
+                                   : spec.muted
+                                       ? theme_->text_secondary
                                        : theme_->accent;
+    const float track_w = Width(track);
+    if (!high_contrast_ && track_w > 0.0f && height > 0.0f) {
+        const float radius = height * 0.5f;
+        FillRoundedRect(track, radius, dark_ ? Rgba(0xFFFFFF, 30) : Rgba(0x000000, 22));
+        // A segment narrower than the bar is tall stays a capsule (it squeezes in
+        // and out at the ends instead of being cut square).
+        auto segment = [&](float left, float right) {
+            left = std::max(left, track.left);
+            right = std::min(right, track.right);
+            if (right - left < 0.5f) return;
+            FillRoundedRect(D2D1::RectF(left, track.top, right, track.bottom),
+                            std::min(radius, (right - left) * 0.5f), bar_color);
+            if (height >= Px(3.0f) && right - left > height * 2.0f) {
+                const float shine = std::max(1.0f, height * 0.26f);
+                const float top = track.top + height * 0.16f;
+                FillRoundedRect(D2D1::RectF(left + radius, top, right - radius, top + shine), shine * 0.5f,
+                                Rgba(0xFFFFFF, dark_ ? 56 : 84));
+            }
+        };
+        if (spec.indeterminate) {
+            // One segment travels toward the end only (never back), stretching while it
+            // moves fast, then a short rest before the next one enters.
+            const float cycle = spec.animation_progress - std::floor(spec.animation_progress);
+            constexpr float kTravel = 0.86f;
+            if (cycle < kTravel) {
+                const float t = cycle / kTravel;
+                const float eased = t < 0.5f ? 4.0f * t * t * t
+                                             : 1.0f - std::pow(2.0f - 2.0f * t, 3.0f) * 0.5f;
+                const float length = track_w * (0.22f + 0.12f * std::sin(eased * 3.14159265f));
+                const float head = track.left + eased * (track_w + length);
+                segment(head - length, head);
+            }
+        } else {
+            const float value = Clamp01(spec.value);
+            if (value > 0.0f)
+                segment(track.left, track.left + std::max(track_w * value, height));
+        }
+        return;
+    }
     if (spec.indeterminate && !high_contrast_) {
         const float cycle_ms = motion::ProgressLongBar.delay_ms +
                                motion::ProgressLongBar.duration_ms;

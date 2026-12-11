@@ -2005,26 +2005,33 @@ void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
     }
 
     if (status.active) {
-        // Progress starts in the status-bar pill; a task still running after
-        // kOperationAutoShowDelay opens the details window once (without
-        // taking focus), unless it is nearly done. Closing that window keeps
-        // it closed for this task (operationDismissedTaskId above).
-        // Emptying the Recycle Bin starts from a menu with no row to watch, so
-        // its window opens sooner.
-        constexpr auto kOperationAutoShowDelay = std::chrono::milliseconds(2000);
+        // Progress starts in the status-bar pill. The details window opens once
+        // (without taking focus) only for work that still takes a while: after
+        // 1 s when the estimate left is at least 3 s (a delete range counts its
+        // lower bound), or after 3 s while there is no estimate yet and the task
+        // is not nearly done. Work that would end moments after the window
+        // appears stays in the pill, so short tasks never flash a window.
+        // Closing that window keeps it closed for this task
+        // (operationDismissedTaskId above). Emptying the Recycle Bin starts from
+        // a menu with no row to watch, so its window opens after 0.4 s.
+        constexpr auto kAutoShowEarliest = std::chrono::milliseconds(1000);
+        constexpr auto kAutoShowWithoutEstimate = std::chrono::milliseconds(3000);
+        constexpr double kAutoShowMinRemainingSeconds = 3.0;
         const bool quick_type = status.type == ops::OpType::Rename ||
                                 status.type == ops::OpType::CreateFolder ||
                                 status.type == ops::OpType::CreateTextFile;
         const bool emptying = status.type == ops::OpType::EmptyRecycle;
-        const auto delay = emptying ? std::chrono::milliseconds(400) : kOperationAutoShowDelay;
-        const bool nearly_done = ui::TransferNearDoneSuppressesAutoShow(status);
         // A modal prompt (for example an archive password or the write confirmation) must stay
         // above progress, and the delay restarts after it so the window does not pop up in the
         // short gap between two prompts.
         if (!IsWindowEnabled(s.hwnd)) s.operationAutoShowFrom = now;
-        if (!quick_type && !s.operationAutoShown && !nearly_done &&
-            status.phase != ops::OpPhase::WaitingForConflict &&
-            now - s.operationAutoShowFrom >= delay) {
+        const auto waited = now - s.operationAutoShowFrom;
+        const double remaining = ui::TransferAutoShowRemainingSeconds(status, GetTickCount64());
+        const bool due = emptying ? waited >= std::chrono::milliseconds(400)
+            : remaining >= 0.0 ? waited >= kAutoShowEarliest && remaining >= kAutoShowMinRemainingSeconds
+            : waited >= kAutoShowWithoutEstimate && !ui::TransferNearDoneSuppressesAutoShow(status);
+        if (!quick_type && !s.operationAutoShown && due &&
+            status.phase != ops::OpPhase::WaitingForConflict) {
             s.operationAutoShown = true;
             if (!OperationWindowVisible(s)) ShowOperationWindow(s, status, false);
         }

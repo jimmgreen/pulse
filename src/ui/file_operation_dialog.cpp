@@ -263,8 +263,9 @@ bool StripShowsPaused(const ops::OpStatus& status) {
 }
 
 bool SupportsItemSkip(const ops::OpStatus& status) {
+    // Nothing is being copied or deleted yet while the list is still being built.
     return status.active && status.authorization == ops::AuthorizationState::None &&
-        !TransferIsFinishingCopy(status) &&
+        status.phase != ops::OpPhase::Scanning && !TransferIsFinishingCopy(status) &&
         (status.type == ops::OpType::Copy || status.type == ops::OpType::Move ||
          status.type == ops::OpType::RealDelete || status.type == ops::OpType::RecycleDelete);
 }
@@ -3831,6 +3832,11 @@ bool FileOperationWindow::SampleGraph(ULONGLONG now) {
 
 bool FileOperationWindow::NeedsContinuousAnimation() const {
     if (success_dismiss_at_ != 0 && auto_close_) return true;
+    // A running task in the strip below without a percentage animates its bar.
+    for (const auto& task : other_tasks_)
+        if (task.active && task.phase != ops::OpPhase::Queued && !ShowsPaused(task) &&
+            OperationDisplayPercent(task) < 0.0f)
+            return true;
     if (!status_.active || ShowsPaused(status_)) return false;
     if (status_.phase == ops::OpPhase::WaitingForConflict ||
         status_.phase == ops::OpPhase::Cancelling ||
@@ -4170,6 +4176,13 @@ void FileOperationWindow::Render() {
         ? end_tick - task_start_tick_ : 0;
     const double elapsed_s = static_cast<double>(elapsed_ms) / 1000.0;
     const bool child_work = TransferHasChildWork(status_);
+    // A folder delete's percentage counts selected top-level items, so it can sit at
+    // 0% while thousands of children go. Until there is an estimate of the whole
+    // tree, the large number is the child count and the line below says what is left.
+    const bool count_hero = child_work && !completed && !failed && [&] {
+        const auto stage = TransferEtaStage(status_, now);
+        return stage == ops::EtaStage::Learning || stage == ops::EtaStage::Unknown;
+    }();
     const double done_amount = byte_basis ? static_cast<double>(status_.transferred_bytes)
         : static_cast<double>(child_work ? status_.eta_detail.processed_items : status_.completed_items);
     const double average = elapsed_s >= 0.25 ? done_amount / elapsed_s : 0.0;
@@ -4209,7 +4222,10 @@ void FileOperationWindow::Render() {
                 + pulse::format::ByteSize(left_bytes) + L")";
         else remain_text = pulse::format::GroupedInt(remain_items) + l10n::Get(l10n::StringId::OpCountSuffix);
     }
-    const std::wstring remain_line = finishing_copy ? std::wstring() : child_work
+    const std::wstring remain_line = finishing_copy ? std::wstring()
+        : count_hero ? (remain_text.empty() ? std::wstring()
+            : l10n::Get(l10n::StringId::OpRemainingShort) + L" " + remain_text)
+        : child_work
         ? l10n::Get(l10n::StringId::OpProcessedItems) + L" " + pulse::format::GroupedInt(status_.eta_detail.processed_items) +
             l10n::Get(l10n::StringId::OpCountSuffix)
         : remain_text.empty() || (failed && remain_items == 0) ? std::wstring()
@@ -4354,7 +4370,7 @@ void FileOperationWindow::Render() {
                                    ? (paused ? l10n::StringId::OpPaused : l10n::StringId::OpDeleting)
                                    : !status_.enumeration_complete ? l10n::StringId::OpScanningAndCopying :
                                    (scanning ? l10n::StringId::OpScanning : l10n::StringId::OpPreparing)),
-                               theme.text_secondary);
+                               theme.text);
             if (status_.scanned_items > 0) {
                 std::wstring found = pulse::format::GroupedInt(status_.scanned_items);
                 found += status_.scanned_bytes > 0
@@ -4372,6 +4388,16 @@ void FileOperationWindow::Render() {
             }
         } else {
             const bool muted = failed || paused || cancelling;
+            if (count_hero) {
+                const std::wstring count = pulse::format::GroupedInt(status_.eta_detail.processed_items);
+                std::wstring unit = l10n::Get(l10n::StringId::OpCountSuffix);
+                while (!unit.empty() && unit.front() == L' ') unit.erase(unit.begin());
+                const float count_w = TextWidth(factory, pct_format_.get(), count) / s;
+                painter_.DrawText(count, Rect(s, kPadX - 1, hero_y, count_w + 4, 44), pct_format_.get(),
+                                  muted ? theme.text_secondary : theme.text);
+                painter_.DrawText(unit, Rect(s, kPadX + count_w + 3, hero_y + 17, 80, 24), unit_format_.get(),
+                                  theme.text_secondary);
+            } else {
             const int whole = static_cast<int>(std::floor(fraction * 100.0f + (completed ? 0.5f : 0.0f)));
             const std::wstring pct = std::to_wstring(whole);
             const float pct_w = TextWidth(factory, pct_format_.get(), pct) / s;
@@ -4379,6 +4405,7 @@ void FileOperationWindow::Render() {
                               muted ? theme.text_secondary : theme.text);
             painter_.DrawText(L"%", Rect(s, kPadX + pct_w + 1, hero_y + 17, 20, 24), unit_format_.get(),
                               theme.text_secondary);
+            }
         }
         if (!indeterminate) {
             std::wstring state;
@@ -4402,15 +4429,21 @@ void FileOperationWindow::Render() {
                 painter_.DrawText(l10n::Get(l10n::StringId::OpTaskWritingPrefix) + pulse::format::GroupedInt(item_count) +
                                   items_suffix, right_box, speed_format_.get(), theme.text, fluent::HorizontalAlignment::Right);
             else if (status_.speed_basis == ops::OpSpeedBasis::None) state.clear();
-            else if (live_speed <= 0.0) state = l10n::Get(l10n::StringId::OpEstimating);
-            else painter_.DrawText(FormatSpeedText(shown_basis, live_speed), right_box, speed_format_.get(),
+            // A folder delete counts top-level folders in items_per_second; while the
+            // children are what is being counted, show their rate (as the details do).
+            else if ((child_work ? average : live_speed) <= 0.0) state = l10n::Get(l10n::StringId::OpEstimating);
+            else painter_.DrawText(FormatSpeedText(shown_basis, child_work ? average : live_speed), right_box, speed_format_.get(),
                                    theme.text, fluent::HorizontalAlignment::Right);
             if (!state.empty())
                 painter_.DrawText(state, right_box, value_format_.get(), paused ? warn_color : theme.text_secondary,
                                   fluent::HorizontalAlignment::Right);
             if (!completed && !failed && !cancelling && status_.speed_basis != ops::OpSpeedBasis::None) {
                 const std::wstring sub = status_.external && status_.external_linked != 0
-                    ? l10n::Get(l10n::StringId::OpTaskThroughPulse) : paused || waiting ? remain_line : time_text;
+                    ? l10n::Get(l10n::StringId::OpTaskThroughPulse) : paused || waiting ? std::wstring()
+                    // "Total unknown" under a large percentage reads as a contradiction; the
+                    // details panel still explains why there is no time.
+                    : child_work && TransferEtaStage(status_, now) == ops::EtaStage::Unknown ? std::wstring() : time_text;
+                // Paused or waiting: the remaining count is already the line under the graph.
                 if (!sub.empty() && sub != state) {
                     painter_.DrawText(sub, Rect(s, dip_w - kPadX - 220.0f, hero_y + 26.0f, 220.0f, 18.0f),
                                       label_format_.get(), theme.text_secondary, fluent::HorizontalAlignment::Right);
@@ -4421,20 +4454,25 @@ void FileOperationWindow::Render() {
         // --- Speed graph: a flat track, the area up to the progress ---------
         const auto plot = Rect(s, kPadX, graph_top, content_w, graph_h);
         const float radius = ScaleDip(s, compact_progress ? 2.0f : 4.0f);
-        painter_.FillRoundedRect(plot, radius, track);
+        // Without a speed graph the plate holds the same thin capsule bar as every
+        // progress bar, centred, so the change to a determinate bar does not jump.
+        const auto capsule = compact_progress
+            ? plot
+            : Rect(s, kPadX + 16.0f, graph_top + graph_h * 0.5f - 2.0f, (std::max)(content_w - 32.0f, 0.0f), 4.0f);
+        if (!compact_progress) painter_.FillRoundedRect(plot, radius, track);
         const bool clipped = PushRoundedClip(dc, plot, radius);
         if (indeterminate) {
-            // A short bar slides along the bottom edge.
-            const float t = static_cast<float>(now % 1600) / 1600.0f;
-            const float eased = t * t * (3.0f - 2.0f * t);
-            const float bar_w = content_w * 0.3f;
-            const float x = -bar_w + (content_w + bar_w) * eased;
-            painter_.FillRoundedRect(Rect(s, kPadX + x, graph_top + graph_h - 3.0f, bar_w, 3.0f),
-                                     ScaleDip(s, 1.5f), accent);
+            fluent::ProgressSpec bar{};
+            bar.bounds = capsule;
+            bar.indeterminate = true;
+            bar.animation_progress = static_cast<float>(now % 1700) / 1700.0f;
+            painter_.DrawProgressBar(bar);
         } else if (compact_progress) {
-            if (!unknown_terminal_progress && fraction > 0.0f)
-                painter_.FillRoundedRect(Rect(s, kPadX, graph_top, content_w * fraction, graph_h), radius,
-                    failed || cancelling ? text3 : accent);
+            fluent::ProgressSpec bar{};
+            bar.bounds = capsule;
+            bar.value = unknown_terminal_progress ? 0.0f : fraction;
+            bar.muted = failed || cancelling;
+            painter_.DrawProgressBar(bar);
         } else {
             double max_value = 0.0;
             for (const auto& point : graph_.points) max_value = (std::max)(max_value, point.v);
@@ -4461,10 +4499,12 @@ void FileOperationWindow::Render() {
                 if (SUCCEEDED(dc->CreateSolidColorBrush(completed ? ok_color : failed ? bad_color : line, &dot_brush)))
                     dc->FillEllipse(D2D1::Ellipse(points.back(), ScaleDip(s, 3.0f), ScaleDip(s, 3.0f)),
                                     dot_brush.get());
-            } else if (fraction > 0.0f && !unknown_terminal_progress) {
-                const bool grey = paused || waiting || failed || cancelling;
-                painter_.FillRoundedRect(Rect(s, kPadX, graph_top + graph_h - 3.0f, content_w * fraction, 3.0f),
-                                         ScaleDip(s, 1.5f), grey ? text3 : accent);
+            } else {
+                fluent::ProgressSpec bar{};
+                bar.bounds = capsule;
+                bar.value = unknown_terminal_progress ? 0.0f : fraction;
+                bar.muted = paused || waiting || failed || cancelling;
+                painter_.DrawProgressBar(bar);
             }
         }
         if (clipped) dc->PopLayer();
@@ -4505,8 +4545,11 @@ void FileOperationWindow::Render() {
             else if (TransferShowsEmptyingSubtitle(status_) && status_.current_item.empty())
                 item_line = l10n::Get(l10n::StringId::OpEmptyingSub);
             else if (!status_.external || !status_.current_item.empty() || !status_.source_label.empty())
+                // Just the name: the route above already says where. Some backends
+                // (permanent delete, authorization) report the full path, which the
+                // authorization prompt keeps.
                 item_line = l10n::Get(l10n::StringId::OpItemPrefix) +
-                (status_.current_item.empty() ? src : status_.current_item);
+                (status_.current_item.empty() ? src : status_.external ? status_.current_item : LeafName(status_.current_item));
             std::wstring counter;
             if (status_.total_items > 0 && !scanning && !child_work)
                 counter = pulse::format::GroupedInt(status_.completed_items) + L" / " +
@@ -4729,6 +4772,8 @@ void FileOperationWindow::Render() {
                 bar.bounds = Rect(s, name_x, y + 28.0f, (std::max)(right - name_x, 0.0f), 4.0f);
                 bar.value = pct < 0.0f ? 0.0f : std::clamp(pct / 100.0f, 0.0f, 1.0f);
                 bar.paused = task_paused || task_choice;
+                bar.indeterminate = pct < 0.0f && !bar.paused;
+                bar.animation_progress = static_cast<float>(GetTickCount64() % 1700) / 1700.0f;
                 painter_.DrawProgressBar(bar);
             }
         }

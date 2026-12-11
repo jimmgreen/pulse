@@ -378,6 +378,16 @@ std::wstring ParentOf(const std::wstring& path) {
     return prefix + temp;
 }
 
+// The route names one selected item by itself and several by their folder
+// ("del-many", not the first of 120 items).
+std::wstring SourceLabelFor(const std::vector<std::wstring>& sources) {
+    if (sources.empty()) return L"";
+    if (sources.size() == 1) return FileName(sources.front());
+    const std::wstring parent = ParentOf(sources.front());
+    const std::wstring name = FileName(parent);
+    return name.empty() ? parent : name;
+}
+
 
 bool IsVolumeRoot(const std::wstring& path) {
     std::wstring_view view = path;
@@ -3643,7 +3653,8 @@ void OpsManager::ConfigureShellCallbacks() {
         shell_activity_tick_ = GetTickCount64();
         SetStatus([&](OpStatus& st) {
             st.percent = pct;
-            st.current_item = item;
+            // The Shell reports full paths; the card names the item like other operations do.
+            st.current_item = item.empty() ? item : FileName(item);
             if (total_items > 0) st.total_items = total_items;
             st.completed_items = (std::min)(static_cast<uint64_t>(items_done),
                                              st.total_items);
@@ -4863,7 +4874,7 @@ void OpsManager::RunTransfer(const OpRequest& req, uint64_t task_id, const CopyR
         st.last_error_hr = S_OK;
         st.locked_path.clear();
         st.lock_owners.clear();
-        st.source_label = req.sources.empty() ? L"" : FileName(req.sources.front());
+        st.source_label = SourceLabelFor(req.sources);
         st.destination_label = FileName(req.dest_dir);
         if (st.destination_label.empty()) st.destination_label = req.dest_dir;
         st.destination_dir = req.dest_dir;
@@ -7897,10 +7908,10 @@ void OpsManager::RunShellOp(const OpRequest& req, uint64_t task_id) {
         st.failed_items = 0;
         st.locked_path.clear();
         st.lock_owners.clear();
-        st.source_label = req.sources.empty() ? L"" : FileName(req.sources.front());
+        st.source_label = SourceLabelFor(req.sources);
         st.destination_label.clear();
-        st.current_item = req.type == OpType::EmptyRecycle
-            ? OpVerb(OpType::EmptyRecycle) : st.source_label;
+        st.current_item = req.type == OpType::EmptyRecycle ? OpVerb(OpType::EmptyRecycle)
+            : req.sources.empty() ? std::wstring() : FileName(req.sources.front());
         st.total_bytes = st.transferred_bytes = 0;
         st.total_items = req.type == OpType::EmptyRecycle ? 0
             : (req.sources.empty() ? 1 : req.sources.size());

@@ -64,6 +64,27 @@ inline bool TransferNearDoneSuppressesAutoShow(const ops::OpStatus& status) {
         status.type != ops::OpType::RealDelete && status.type != ops::OpType::RecycleDelete &&
         (status.percent >= 90.0f || (status.external && status.percent >= 84.0f));
 }
+// Seconds the task still needs for the auto-show rule; a delete range counts its lower
+// bound. Negative while there is no estimate yet (scanning, learning, no speed).
+inline double TransferAutoShowRemainingSeconds(const ops::OpStatus& status, uint64_t now) {
+    if (TransferHasAdvisoryEta(status)) {
+        switch (TransferEtaStage(status, now)) {
+        case ops::EtaStage::Finishing: return 0.0;
+        case ops::EtaStage::Range:
+            return status.eta_detail.lower_seconds > 0 ? static_cast<double>(status.eta_detail.lower_seconds) : -1.0;
+        default: return -1.0;
+        }
+    }
+    if (status.external || TransferIndeterminate(status)) return -1.0;
+    if (status.eta_seconds > 0) return static_cast<double>(status.eta_seconds);
+    // The shown estimate waits for a steady rate; a rough one is enough to decide
+    // whether to open (it is checked again on every tick).
+    if (status.bytes_per_second > 0.0 && status.total_bytes > status.transferred_bytes)
+        return static_cast<double>(status.total_bytes - status.transferred_bytes) / status.bytes_per_second;
+    if (status.items_per_second > 0.0 && status.total_items > status.completed_items)
+        return static_cast<double>(status.total_items - status.completed_items) / status.items_per_second;
+    return -1.0;
+}
 inline bool TransferCanAutoClose(const ops::OpStatus& status) {
     return (!status.external || status.external_outcome == ops::ExternalOutcome::Completed) &&
         !status.active && status.phase == ops::OpPhase::Completed &&

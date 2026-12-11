@@ -81,7 +81,10 @@ int main() {
             check(!visible(), "new external task stays hidden before auto-show delay");
             state.operationAutoShowFrom = std::chrono::steady_clock::now() - std::chrono::milliseconds(2500);
             apply();
-            check(visible(), "external task auto-shows after 2s delay");
+            check(!visible(), "external task without an estimate stays in the pill at 2.5s");
+            state.operationAutoShowFrom = std::chrono::steady_clock::now() - std::chrono::milliseconds(3200);
+            apply();
+            check(visible(), "external task without an estimate auto-shows after 3s");
             pump_ms(320);
 
             status.active = false;
@@ -118,7 +121,7 @@ int main() {
             linger.started_tick = GetTickCount64();
             status = linger;
             apply();
-            state.operationAutoShowFrom = std::chrono::steady_clock::now() - std::chrono::milliseconds(2500);
+            state.operationAutoShowFrom = std::chrono::steady_clock::now() - std::chrono::milliseconds(3200);
             apply();
             pump_ms(320);
             status.active = false;

@@ -95,6 +95,22 @@ void Replays() {
         return result.samples > 0 && result.estimates * 10 >= result.samples * 7 &&
             result.error / static_cast<double>((std::max)(size_t{1}, result.estimates)) <= maximum_mean;
     };
+    {
+        // Measured in Pulse (12-11): a folder with five 1 GB files copied first, then
+        // 20 folders of 150 small files (~0.6 ms each there). Closing each large file costs ~0.1 s; that
+        // must not become the forecast for the 3,000 small files still to come.
+        std::vector<Item> items;
+        items.push_back({0, 0.001, 0, true});
+        items.push_back({0, 0.001, 0, true});
+        for (unsigned i = 0; i < 5; ++i) items.push_back({1ull << 30, 0.10, 5.1});
+        for (unsigned d = 0; d < 20; ++d) {
+            items.push_back({0, 0.001, 0, true});
+            items.insert(items.end(), 150, {8192, 0.0006, 0.00004});
+        }
+        const auto big_first = Replay("large-then-small-files", items, 3, 25);
+        Check(accurate(big_first, 4.0) && big_first.worst <= 8.0,
+            "a large-file close cost is not extrapolated to thousands of small files");
+    }
     std::vector<Item> items(240, {8ull << 20, 0.01, 0.25});
     Check(accurate(Replay("large-files", items, 4), 2.5), "large-file ETA preserves useful coverage and low mean error");
     items.assign(3000, {0, 0.01, 0});
