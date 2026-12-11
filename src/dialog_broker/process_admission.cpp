@@ -15,7 +15,7 @@ struct HandleGuard {
     ~HandleGuard() { if (h && h != INVALID_HANDLE_VALUE) CloseHandle(h); }
 };
 
-constexpr std::array<std::wstring_view, 71> kBuiltInExcluded = {
+constexpr std::array<std::wstring_view, 73> kBuiltInExcluded = {
     // Windows critical / core session processes
     L"system", L"registry", L"smss.exe", L"csrss.exe", L"wininit.exe",
     L"winlogon.exe", L"services.exe", L"lsass.exe", L"lsaiso.exe",
@@ -39,6 +39,11 @@ constexpr std::array<std::wstring_view, 71> kBuiltInExcluded = {
     L"pulse.preview.exe", L"pulse_7zip_worker.exe", L"pulse_hotkey_broker.exe",
     L"pulsedialogbroker.exe", L"pulsedialogoverlay.exe", L"pulsedialoglauncher.exe",
     L"pulsedialoginject32.exe", L"pulsedialogadminauto.exe",
+    // Engines that create small worker-thread stacks. UE 5.x builds
+    // FIOSDeviceHelper.QueryTask_* with a 128 KB stack (IOSDeviceHelper.cpp:487);
+    // the hook chain overflows that stack and the host dies with
+    // EXCEPTION_STACK_OVERFLOW about 20 s after startup.
+    L"unrealeditor.exe", L"unrealeditor-cmd.exe",
 };
 
 // Pure CLI shells, compilers, VCS, and network utilities that often transitively load
