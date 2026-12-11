@@ -652,6 +652,7 @@ BOOL RouteLegacy(Ofn* input, Original original, bool save, const char* entry) {
                 HRESULT hr = shell::CreateSystemLegacyDialog(saving, &native);
                 if (FAILED(hr)) return hr;
                 try { auto services = wants_hook ? hook_services : Services(state, entry);
+                    services.legacy_adapter = true;
 #if defined(PULSE_RUNTIME_ENTRY_TEST)
                     if (legacy_test_services) legacy_test_services(services);
 #endif

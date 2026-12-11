@@ -777,6 +777,7 @@ BOOL RouteLegacy(Ofn* input, Original original, bool save, const wchar_t* entry)
                 if (FAILED(hr)) return hr;
                 try {
                     auto services = Services(entry);
+                    services.legacy_adapter = true;
                     UseOriginalOnNativeFallback(services, &use_original);
                     UseOriginalOnFailureBeforeUi(services, &use_original);
                     hr = shell::WrapNativeFileDialog(saving ? shell::DialogFactory::Save : shell::DialogFactory::Open,

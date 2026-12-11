@@ -398,6 +398,7 @@ public:
                 resolved.resolve_on_show = {};
                 resolved.observe_show = std::move(services_.observe_show);
                 resolved.private_interface_passthrough = services_.private_interface_passthrough;
+                resolved.legacy_adapter = services_.legacy_adapter;
                 services_ = std::move(resolved);
                 // Deferred capture is not authorization. IPC cannot represent
                 // the retained event/custom-control contract.
@@ -407,7 +408,10 @@ public:
             }
             // AutoCAD (#955): event sinks and custom controls belong to plug-in
             // flows that expect the native dialog; plain dialogs are taken over.
-            if ((!subscriptions_.empty() || !custom_controls_.empty() || custom_group_) &&
+            // The legacy adapter's own sinks are not a caller customization; its
+            // hook/template dialogs were already kept native at the entry point.
+            if (!services_.legacy_adapter &&
+                (!subscriptions_.empty() || !custom_controls_.empty() || custom_group_) &&
                 ::pulse::takeover_exclusions::CurrentProcessKeepsCustomizedDialogsNative())
                 MarkNativeOnly("host-customized-dialog-native");
             GUID guid{};

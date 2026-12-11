@@ -70,6 +70,9 @@ struct FileDialogBridgeServices {
     // and reads results through this wrapper. true answers that query with the
     // native interface and keeps Pulse eligible; false keeps the native dialog.
     bool private_interface_passthrough = false;
+    // Set by the GetOpenFileName/GetSaveFileName adapter: its own event sinks
+    // (working-directory tracking, hook bridge) are not the caller's.
+    bool legacy_adapter = false;
     // Optional: load inprocess_provider only when a Show actually takes the
     // in-process route (a pulse.exe Show never loads it). Called on the Show
     // STA; null means the provider is unavailable and that Show stays native.
