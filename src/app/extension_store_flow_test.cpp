@@ -160,6 +160,24 @@ int RunExtensionStoreFlowTest(pulse::AppState& s, const wchar_t* output_dir) {
     auto action = [&](A base, int offset = 0) {
         return ExtensionStoreAction(s, static_cast<int>(base) + offset);
     };
+    if (GetEnvironmentVariableW(L"PULSE_TEST_STORE_THEMES", nullptr, 0)) {
+        s.settings_store_installed = true;
+        s.store_detail = true;
+        s.store_detail_id = "pulse.7zip";
+        s.store_search = L"stale search";
+        check(action(A::StoreBrowseThemes), "theme entry accepts the browse action");
+        const auto themes = read();
+        check(s.settings.page() == 8 && s.settings_store_browse && !s.settings_store_installed &&
+              !themes.detail && themes.search.empty() && themes.category == ui::ExtensionStoreView::kThemesCategory,
+              "theme entry opens the store and selects Themes without stale filters");
+        check(wait([](const auto& view) {
+            return std::any_of(view.items.begin(), view.items.end(), [](const auto& item) {
+                return item.id == "pulse.themes.official" && item.official && item.action_enabled &&
+                    std::find(item.tags.begin(), item.tags.end(), L"themes") != item.tags.end();
+            });
+        }, 35000), "verified live catalog offers the official collection for install");
+        return failures ? 1 : 0;
+    }
     // 7-Zip settings are the plugin's own SDK page; read and edit them there.
     using store_probe::SetSevenZipState;
     auto plugin_state = [&](const ui::ExtensionStoreView& view) { return store_probe::ReadSevenZip(s, view); };
@@ -255,10 +273,15 @@ int RunExtensionStoreFlowTest(pulse::AppState& s, const wchar_t* output_dir) {
         action(A::StoreDetailTabBase, tab);
         check(read().detail_tab == tab, "detail tab action updates view");
     }
-    for (int category = 0; category < 5; ++category) {
+    for (int category = 0; category < ui::ExtensionStoreView::kCategoryCount; ++category) {
         action(A::StoreChipBase, category);
         check(read().category == category, "category action updates view");
     }
+    s.store_search = L"stale search";
+    s.store_detail = true;
+    action(A::StoreBrowseThemes);
+    check(read().category == ui::ExtensionStoreView::kThemesCategory && read().search.empty() && !read().detail,
+          "browse themes opens the theme category without stale search or detail");
     s.store_detail = true;
     action(A::StoreDetailBack);
     check(!s.store_detail && !read().detail, "detail back returns to store");

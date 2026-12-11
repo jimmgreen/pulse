@@ -259,7 +259,7 @@ void ToggleThemePanel(AppState& s, const POINT* anchor) {
     cb.on_tune = [&s](int row, int value) { Tune(s, row, value); RefreshThemePanel(s); };
     cb.on_icon_stroke = [&s](int hundredths, bool done) { SetIconStroke(s, hundredths, done); RefreshThemePanel(s); };
     cb.on_mix = [&s](int row, int chip) { ChooseMix(s, row, chip); RefreshThemePanel(s); };
-    cb.on_install = [&s] { ExtensionStoreAction(s, static_cast<int>(ui::PackAction::StoreInstallFromFile)); };
+    cb.on_install = [&s] { ExtensionStoreAction(s, static_cast<int>(ui::PackAction::StoreBrowseThemes)); };
     cb.on_edit = [&s] { OpenSettingsTab(s, 0); };   // 更多外观设置: 设置 › 外观
     cb.on_closed = [hwnd = s.hwnd] { if (IsWindow(hwnd)) InvalidateRect(hwnd, nullptr, FALSE); };
     s.themePanel->ShowTheme(s.hwnd, at, s.darkMode, s.accentColor, ThemePanelStateFor(s), std::move(cb));

@@ -442,8 +442,9 @@ void MainRenderer::DrawSettingsStore(const WindowViewModel& vm,const D2D1_RECT_F
     auto green=painter_.StatusToneColor(fluent::InfoBarKind::Success);
     DrawStoreSearchFrame(l.store_search, theme);
     p.Icon(StoreIcon::Search,{l.store_search.left+10*s,l.store_search.top+9*s,l.store_search.left+26*s,l.store_search.top+25*s},theme.text_secondary);
-    constexpr StoreIcon chip_icons[]={StoreIcon::None,StoreIcon::Box,StoreIcon::Image,StoreIcon::TextSearch,StoreIcon::Sparkle};
-    for(int i=0;i<5;++i) {
+    constexpr StoreIcon chip_icons[ExtensionStoreView::kCategoryCount]={StoreIcon::None,StoreIcon::Box,StoreIcon::Image,
+        StoreIcon::TextSearch,StoreIcon::Sparkle,StoreIcon::Palette};
+    for(int i=0;i<ExtensionStoreView::kCategoryCount;++i) {
         auto r=l.store_chips[i];const bool active=v.category==i;
         if(active) {
             painter_.FillRoundedRect(r,(r.bottom-r.top)/2,WithAlpha(theme.accent,.11f));

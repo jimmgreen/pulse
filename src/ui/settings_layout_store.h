@@ -9,13 +9,19 @@ inline bool HasSettings(const ExtensionStoreView& view, const ExtensionStoreItem
     (void)view;
     return item.settings_package>=0;
 }
-// Chip of a catalog category: 1 archives, 2 preview, 3 search, 4 AI, 0 none of these.
+// Theme packages use the wire category "tools" and a "themes" tag so older clients can still parse the signed catalog.
 inline int CategoryChip(std::wstring_view category) {
     if (category == L"archive" || category == L"compress" || category == L"archives" || category == L"fileops") return 1;
     if (category == L"preview" || category == L"image" || category == L"media" || category == L"images") return 2;
     if (category == L"search" || category == L"find" || category == L"ocr") return 3;
     if (category == L"ai") return 4;
     return 0;
+}
+inline int CategoryChip(const ExtensionStoreItem& item) {
+    if (item.category == L"theme" || (item.category == L"tools" &&
+        std::find(item.tags.begin(), item.tags.end(), L"themes") != item.tags.end()))
+        return ExtensionStoreView::kThemesCategory;
+    return CategoryChip(item.category);
 }
 inline bool Contains(std::wstring_view text, std::wstring_view needle) {
     if (needle.empty()) return true;
@@ -34,8 +40,9 @@ inline bool Shown(const ExtensionStoreView& view, int chip, std::wstring_view na
 }
 inline const std::wstring& Chip(int index) {
     using I = l10n::StringId;
-    static constexpr I ids[] = {I::StoreCatAll, I::StoreCatArchive, I::StoreCatPreview, I::StoreCatSearch, I::StoreCatAi};
-    return l10n::Get(ids[index < 0 || index > 4 ? 0 : index]);
+    static constexpr I ids[ExtensionStoreView::kCategoryCount] = {I::StoreCatAll, I::StoreCatArchive, I::StoreCatPreview,
+        I::StoreCatSearch, I::StoreCatAi, I::SettingsTheme};
+    return l10n::Get(ids[index < 0 || index >= ExtensionStoreView::kCategoryCount ? 0 : index]);
 }
 inline const std::wstring& Tab(int index) {
     using I = l10n::StringId;
@@ -618,7 +625,7 @@ float LayoutSettingsStore(SettingsLayout& l, const WindowViewModel& vm, float s,
     {
         float cx = left;
         const float chip_h = 30*s*font;
-        for (int i = 0; i < 5; ++i) {
+        for (int i = 0; i < ExtensionStoreView::kCategoryCount; ++i) {
             const float cw = (painter ? painter->MeasureBadgeWidth(store_view::Chip(i)) : 64*s) + (i == 0 ? 20*s : 34*s);
             if (cx > left && cx + cw > right) { cx = left; y += chip_h + 8*s; }
             l.store_chips[i] = D2D1::RectF(cx, y, cx + cw, y + chip_h);
@@ -772,7 +779,7 @@ float LayoutSettingsStore(SettingsLayout& l, const WindowViewModel& vm, float s,
     for (size_t i = 0; i < view.items.size(); ++i) {
         const auto& item = view.items[i];
         if (!item.official || in_banner[i]) continue;  // 精选 shows it
-        if (!store_view::Shown(view, store_view::CategoryChip(item.category), item.name, item.summary)) continue;
+        if (!store_view::Shown(view, store_view::CategoryChip(item), item.name, item.summary)) continue;
         if (!official_any) { section(true); official_any = true; }
         place_plugin(i);
     }
@@ -807,12 +814,12 @@ float LayoutSettingsStore(SettingsLayout& l, const WindowViewModel& vm, float s,
         const auto& item = view.items[i];
         if (item.official) continue;
         if (in_banner[i]) { community_featured = true; continue; }
-        if (!store_view::Shown(view, store_view::CategoryChip(item.category), item.name, item.summary)) continue;
+        if (!store_view::Shown(view, store_view::CategoryChip(item), item.name, item.summary)) continue;
         if (!community_any) { section(false); community_any = true; }
         place_plugin(i);
     }
     if (community_any) row_bottom += 28*s;
-    else if (listed && !community_featured) {
+    else if (listed && !community_featured && !(view.category == ExtensionStoreView::kThemesCategory && official_any)) {
         section(false);
         const bool filtered = view.category != 0 || !view.search.empty();
         const auto& title = l10n::Get(view.items.empty() ? I::StoreEmpty : filtered ? I::StoreNoMatch : I::StoreCommunityEmpty);

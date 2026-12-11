@@ -1270,14 +1270,14 @@ enum class PackAction : int {
     StoreBrowse, StoreManage, StoreRefresh, StoreCancel,
     StoreItemBase = 10000, // plus the index in settings_store_view.items (stable)
     StoreInstalled = 1000, InstalledRefresh = 1001,
-    StoreInstallFromFile = 1002, StoreRestartNow = 1003, StoreDeveloper = 1004,
+    StoreInstallFromFile = 1002, StoreRestartNow = 1003, StoreDeveloper = 1004, StoreBrowseThemes = 1005,
     InstalledEnableBase = 20000, // plus displayed index in settings_store_view.installed
     InstalledDisableBase = 30000,
     InstalledUninstallBase = 40000,
     InstalledRollbackBase = 50000,
     StoreItemSettingsBase = 60000, // plus the index in settings_store_view.items: open its settings page
     // Store browse extras and the generic store detail page (settings_layout_store.h).
-    StoreChipBase = 70000,          // + chip 0..4
+    StoreChipBase = 70000,          // + category chip index
     StoreRetry = 70010, StoreSources = 70011,
     StoreNoticeRefresh = 70012,     // the catalog notice's inline 刷新
     StoreDetailBack = 70030, StoreDetailTabBase = 70031,   // + tab 0..3

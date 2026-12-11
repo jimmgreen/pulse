@@ -97,7 +97,9 @@ struct ExtensionStoreView {
     bool installed_busy = false; // Local mutation/review only; independent of catalog network loading.
     std::wstring installed_error;
     // Browse filters and the extension detail page.
-    int category = 0;          // chip: 0 all, 1 archives, 2 preview, 3 search, 4 AI
+    static constexpr int kThemesCategory = 5;
+    static constexpr int kCategoryCount = kThemesCategory + 1;
+    int category = 0;          // chip: 0 all, 1 archives, 2 preview, 3 search, 4 AI, 5 themes
     std::wstring search;       // the search box's text
     bool detail = false;       // an extension detail page replaces browse
     int detail_item = -1;      // index in items

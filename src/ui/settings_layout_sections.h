@@ -1487,7 +1487,7 @@ inline int HitTestSettingsStore(const SettingsLayout& l, const WindowViewModel& 
     }
     if (!vm.settings_store_browse) return -1;
     if (store_text::CanInstallFromFile(view) && ContainsPt(l.store_install_file,x,y)) return static_cast<int>(PackAction::StoreInstallFromFile);
-    for(int i=0;i<5;++i) if(ContainsPt(l.store_chips[i],x,y)) return static_cast<int>(PackAction::StoreChipBase)+i;
+    for(int i=0;i<ExtensionStoreView::kCategoryCount;++i) if(ContainsPt(l.store_chips[i],x,y)) return static_cast<int>(PackAction::StoreChipBase)+i;
     if(ContainsPt(l.store_failed_sources,x,y)) return static_cast<int>(PackAction::StoreSources);
     // A plugin's full-width card (quick settings or showcase), in its list or as the 精选 slide.
     const auto hit_plugin_cards = [&](float px, float py) -> int {

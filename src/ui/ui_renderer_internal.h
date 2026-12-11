@@ -3243,7 +3243,7 @@ struct SettingsLayout {
     std::vector<StoreCard> store_items;
     // Browse extras (settings_layout_store.h): search, chips, loading blocks, the
     // failed card and official pack cards.
-    D2D1_RECT_F store_search{}, store_chips[5]{}, store_skeleton[4]{}, store_failed{}, store_failed_retry{},
+    D2D1_RECT_F store_search{}, store_chips[ExtensionStoreView::kCategoryCount]{}, store_skeleton[4]{}, store_failed{}, store_failed_retry{},
         store_failed_sources{}, store_official_hint{}, store_community_card{}, store_no_match{};
     struct StorePack {
         int pack = 0; // 0 images, 1 RAW, 2 FFmpeg, 3 content search, 4 AI

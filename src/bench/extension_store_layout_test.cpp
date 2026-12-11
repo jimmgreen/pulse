@@ -437,7 +437,7 @@ int main(int argc, char** argv) {
                 vm.settings_store_view.category=3;
                 auto filtered=layout();
                 Check(filtered.store_packs.size()==1 && filtered.store_packs[0].pack==3,"search category contains only content search pack");
-                for(int chip=0;chip<5;++chip) Check(Hit(filtered,vm,filtered.store_chips[chip])==static_cast<int>(PackAction::StoreChipBase)+chip,"category chip remains reachable");
+                for(int chip=0;chip<ExtensionStoreView::kCategoryCount;++chip) Check(Hit(filtered,vm,filtered.store_chips[chip])==static_cast<int>(PackAction::StoreChipBase)+chip,"category chip remains reachable");
                 vm.settings_store_view.search=L"__no_matching_extension__";
                 Check(layout().store_packs.empty(),"unmatched search removes official cards");
                 vm.settings_store_view={}; vm.settings_store_view.state=S::Online;
@@ -450,6 +450,25 @@ int main(int argc, char** argv) {
                     Check(store_view::AboutValue(unknown,item,1)==l10n::Get(l10n::StringId::OpUnknown),"unknown installed version never becomes latest catalog version or manifest hash");
                 }
                 vm.settings_store_view.items.push_back(item);
+                {
+                    ExtensionStoreItem theme;
+                    theme.id="pulse.themes.official"; theme.category=L"tools"; theme.name=L"Official themes";
+                    theme.tags={L"themes",L"icons",L"layouts"}; theme.official=true;
+                    theme.action_enabled=true; theme.button_label=L"Install";
+                    ExtensionStoreItem tool;
+                    tool.id="pulse.utility"; tool.category=L"tools"; tool.name=L"Other tool";
+                    vm.settings_store_view.items.push_back(theme);
+                    vm.settings_store_view.items.push_back(tool);
+                    vm.settings_store_view.category=ExtensionStoreView::kThemesCategory;
+                    const auto themes=layout();
+                    Check(Has(ItemCard(themes,1).bounds) && !Has(ItemCard(themes,0).bounds) &&
+                          !Has(ItemCard(themes,2).bounds) && themes.store_packs.empty(),
+                          "theme filter shows the official collection tagged themes and no other cards");
+                    Check(Hit(themes,vm,ItemCard(themes,1).button)==static_cast<int>(PackAction::StoreItemBase)+1,
+                          "theme card uses the original store install index");
+                    vm.settings_store_view.category=0;
+                    vm.settings_store_view.items.resize(1);
+                }
                 // 7-Zip has no host-specific store surfaces: its quick-settings card and detail
                 // page are the generic ones, fed by its manifest quickSettings menu preview.
                 vm.settings_store_view.items[0].installed=true;

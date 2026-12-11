@@ -584,7 +584,7 @@ void FillExtensionStoreView(AppState& s, ui::WindowViewModel& vm) {
         item.icon = ui::StoreIcon::Puzzle;
         if (id == kSevenZipExtensionId) { item.category=L"archive";item.icon=ui::StoreIcon::Box; }
         else if (id == "pulse.desktop") { item.icon=ui::StoreIcon::Pc;item.icon_color=0x3F6AD8; }
-        else if (id == kThemeCollectionId) { item.icon=ui::StoreIcon::Palette;item.icon_color=0xC75F76; }
+        else if (id == kThemeCollectionId) { item.category=L"theme";item.icon=ui::StoreIcon::Palette;item.icon_color=0xC75F76; }
         if (installed.enabled) item.settings_package=SettingsPackage(id);
         EnrichItemFromManifest(s, item);
         if (!item.official && item.summary.empty()) item.summary = installed.publisher;
@@ -799,13 +799,18 @@ bool ExtensionStoreAction(AppState& s, int action) {
             OpenSettingsTab(s, ui::kSettingsPageNativeExtensions);
         return true;
     }
-    if (action == static_cast<int>(Action::StoreBrowse) || action == static_cast<int>(Action::StoreManage) || action == static_cast<int>(Action::StoreInstalled)) {
+    const bool themes = action == static_cast<int>(Action::StoreBrowseThemes);
+    if (themes || action == static_cast<int>(Action::StoreBrowse) || action == static_cast<int>(Action::StoreManage) || action == static_cast<int>(Action::StoreInstalled)) {
         s.store_detail = false;
         s.store_detail_id.clear();
-        s.settings_store_browse = action == static_cast<int>(Action::StoreBrowse);
+        s.settings_store_browse = themes || action == static_cast<int>(Action::StoreBrowse);
+        if (themes) {
+            s.store_category = ui::ExtensionStoreView::kThemesCategory;
+            s.store_search.clear();
+        }
         s.settings_store_installed = action == static_cast<int>(Action::StoreInstalled);
         // From the plugin settings page (its "‹ 扩展商店"), go back to the store itself.
-        if (s.settings.page() != 8) OpenSettingsTab(s, 8);
+        if (themes || s.settings.page() != 8) OpenSettingsTab(s, 8);
         s.settings.SetScroll(0, 0); InvalidateRect(s.hwnd, nullptr, FALSE); return true;
     }
     if (action != static_cast<int>(Action::StoreRefresh) && action != static_cast<int>(Action::StoreCancel) && action != static_cast<int>(Action::InstalledRefresh) && action < static_cast<int>(Action::StoreItemBase)) return false;

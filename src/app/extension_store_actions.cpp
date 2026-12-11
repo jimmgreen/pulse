@@ -102,7 +102,7 @@ bool ExtensionStoreDetailAction(AppState& s, int action) {
             ShowStoreFeatured(s, action - Value(Action::StoreFeaturedDotBase));
         return true;
     }
-    if (range(Action::StoreChipBase, 5)) {
+    if (range(Action::StoreChipBase, ui::ExtensionStoreView::kCategoryCount)) {
         s.store_category = action - Value(Action::StoreChipBase); s.settings.SetScroll(0, 0);
     } else if (action == Value(Action::StoreRetry)) return ExtensionStoreAction(s, Value(Action::StoreRefresh));
     else if (action == Value(Action::StoreNoticeRefresh)) return ExtensionStoreAction(s, Value(Action::StoreRefresh));
