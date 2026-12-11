@@ -7046,6 +7046,8 @@ enum class StringId : UINT {
     SelChipCapHint = IDS_SEL_CHIP_CAP_HINT,
     SelChipFoldNote = IDS_SEL_CHIP_FOLD_NOTE,
     DupFRecycleUnknown = IDS_DUP_F_RECYCLE_UNKNOWN,
+    TaskbarShowProgress = IDS_TASKBAR_SHOW_PROGRESS,
+    TaskbarTaskCount = IDS_TASKBAR_TASK_COUNT,
 };
 
 bool IsLanguageId(std::wstring_view id) noexcept;

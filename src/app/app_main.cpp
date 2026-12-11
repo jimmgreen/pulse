@@ -172,6 +172,7 @@ namespace pulse { void RegisterDialogGlassOwner(AppState&); }
 #include "window_jump_list.h"
 #include "open_routing.h"
 #include "window_identity_ui.h"
+#include "taskbar_progress.h"
 #include "tab_transfer.h"
 #include "tab_detach.h"
 #include "window_merge.h"
@@ -2116,9 +2117,15 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
     }
     // M7c: this window's taskbar button exists (again); give it its dot.
     if (s && msg != 0 && msg == TaskbarButtonCreatedMessage()) {
+        ResetTaskbarProgressButton(*s);
         SyncWindowOverlay(*s);
+        SyncTaskbarProgress(*s, true);  // file-operation progress, badge and thumbnail buttons
         return 0;
     }
+    // A thumbnail button of the taskbar progress (pause / show progress / cancel).
+    if (s && msg == WM_COMMAND && HandleTaskbarProgressCommand(*s, wParam)) return 0;
+    // In front again: a finished check or a failure cross on the button was seen.
+    if (s && msg == WM_ACTIVATE && LOWORD(wParam) != WA_INACTIVE) NoteTaskbarProgressActivated(*s);
 
     switch (msg) {
     case WM_NCACTIVATE:
@@ -5398,7 +5405,7 @@ LRESULT CALLBACK WndProcImpl(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, 
             s->renderer.SetCompositor(nullptr);
             if (last_window) ui::ResetRenderCaches(s->core.render_caches);
             s->compositor.Shutdown();
-            ReleaseWindowOverlay(*s);
+            ReleaseWindowOverlay(*s); ReleaseTaskbarProgress(*s);
             s->core.windows.Remove(hwnd);
             s->hwnd = nullptr;
             if (!last_window) {

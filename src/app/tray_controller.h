@@ -4,6 +4,7 @@
 #include <shellapi.h>
 
 #include <functional>
+#include <string>
 
 namespace pulse::app {
 
@@ -57,6 +58,9 @@ public:
     static UINT TaskbarCreatedMessage();
     void HandleTaskbarCreated();
     bool IconVisible() const { return icon_added_; }
+    // The icon's tip; empty: "Pulse". The taskbar progress uses it while the
+    // window is hidden here (“Pulse — 正在复制 42%”).
+    void SetTip(const std::wstring& tip);
     // Runs inside RestoreWindow() just before a hidden window is shown again
     // (tray click, tray "Open", a second launch), so the app can reset it first.
     void SetBeforeRestore(std::function<void()> hook) { before_restore_ = std::move(hook); }
@@ -67,6 +71,7 @@ public:
 
 private:
     NOTIFYICONDATAW IconData(UINT flags = 0) const;
+    std::wstring tip_;
 
     HWND hwnd_ = nullptr;
     HWND icon_window_ = nullptr;

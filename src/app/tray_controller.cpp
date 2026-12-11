@@ -68,8 +68,16 @@ NOTIFYICONDATAW TrayController::IconData(UINT flags) const {
         data.hIcon = LoadIconW(instance_, MAKEINTRESOURCEW(IDI_PULSE));
         if (!data.hIcon) data.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
     }
-    if (flags & NIF_TIP) wcscpy_s(data.szTip, L"Pulse");
+    if (flags & NIF_TIP) wcsncpy_s(data.szTip, tip_.empty() ? L"Pulse" : tip_.c_str(), _TRUNCATE);
     return data;
+}
+
+void TrayController::SetTip(const std::wstring& tip) {
+    if (tip == tip_) return;
+    tip_ = tip;
+    if (!icon_added_) return;
+    auto data = IconData(NIF_TIP);
+    Shell_NotifyIconW(NIM_MODIFY, &data);
 }
 
 bool TrayController::SetVisible(bool visible) {

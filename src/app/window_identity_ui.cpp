@@ -7,6 +7,7 @@
 #include "../ui/fluent_menu.h"
 #include "app_window_title.h"
 #include "window_identity.h"
+#include "taskbar_progress.h"
 #include "keymap.h"
 #include "window_overview_ui.h"
 #include "window_registry.h"
@@ -132,7 +133,8 @@ void SyncWindowOverlay(AppState& s) {
         Microsoft::WRL::ComPtr<ITaskbarList3> taskbar;
         if (SUCCEEDED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&taskbar))) &&
             SUCCEEDED(taskbar->HrInit()))
-            taskbar->SetOverlayIcon(s.hwnd, next, next ? label.c_str() : nullptr);
+            if (!TaskbarProgressOwnsOverlay(s))  // a file operation's badge has the slot meanwhile
+                taskbar->SetOverlayIcon(s.hwnd, next, next ? label.c_str() : nullptr);
     }
     ReleaseWindowOverlay(s);
     s.identity_overlay = next;

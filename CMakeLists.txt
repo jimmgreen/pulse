@@ -989,6 +989,9 @@ add_executable(pulse_cover_palette_test src/bench/cover_palette_test.cpp)
 add_executable(pulse_transfer_eta_test src/bench/transfer_eta_estimator_test.cpp)
 add_executable(pulse_recursive_eta_test src/bench/recursive_eta_test.cpp)
 add_executable(pulse_multi_root_eta_test src/bench/multi_root_eta_test.cpp)
+# Taskbar button progress: the model's rules and the badge / thumbnail icons.
+add_executable(pulse_taskbar_progress_test src/bench/taskbar_progress_test.cpp src/app/taskbar_badge_icon.cpp)
+target_link_libraries(pulse_taskbar_progress_test PRIVATE user32 gdi32 advapi32)
 add_executable(pulse_eta_reference_compare src/bench/eta_reference_compare.cpp)
 
 add_executable(pulse_ops_test

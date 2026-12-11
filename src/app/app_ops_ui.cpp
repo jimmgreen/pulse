@@ -2,6 +2,7 @@
 #include "tree_transfer_destination.h"
 #include "clipboard_copy_stage.h"
 #include "delete_preflight.h"
+#include "taskbar_progress.h"
 // app_ops_ui.cpp — extracted from app_main.cpp.
 #include "app_internal.h"
 #include "app_messages.h"
@@ -1836,6 +1837,7 @@ void UpdateOperationWindow(AppState& s, bool allow_conflict_dialog) {
     }
 
     const auto snap = s.ops.CaptureUiSnapshot(false);
+    SyncTaskbarProgress(s, false);  // the taskbar button follows the same tasks
     if (allow_conflict_dialog) {
         const auto conflict = s.ops.PendingConflict();
         if (!conflict) {

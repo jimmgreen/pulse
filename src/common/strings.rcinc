@@ -7036,6 +7036,8 @@ BEGIN
     IDS_SEL_CHIP_CAP_LABEL "最多显示"
     IDS_SEL_CHIP_CAP_HINT "窗口变窄时从末尾收进 ⋯"
     IDS_SEL_CHIP_FOLD_NOTE "收进 ⋯"
+    IDS_TASKBAR_SHOW_PROGRESS "显示进度"
+    IDS_TASKBAR_TASK_COUNT "%u 个任务"
 END
 
 LANGUAGE 0x09, 0x01
@@ -14071,6 +14073,8 @@ BEGIN
     IDS_SEL_CHIP_CAP_LABEL "Show up to"
     IDS_SEL_CHIP_CAP_HINT "Narrow windows fold the last ones into ⋯"
     IDS_SEL_CHIP_FOLD_NOTE "In ⋯"
+    IDS_TASKBAR_SHOW_PROGRESS "Show progress"
+    IDS_TASKBAR_TASK_COUNT "%u tasks"
 END
 
 // Traditional Chinese (Taiwan), generated from the Simplified entries above.

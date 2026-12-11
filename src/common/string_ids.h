@@ -7056,5 +7056,7 @@
 #define IDS_SEL_CHIP_CAP_HINT                                                            8529
 #define IDS_SEL_CHIP_FOLD_NOTE                                                           8530
 #define IDS_DUP_F_RECYCLE_UNKNOWN                                                        8482
+#define IDS_TASKBAR_SHOW_PROGRESS                                                        8531
+#define IDS_TASKBAR_TASK_COUNT                                                           8532
 
 #endif  // PULSE_STRING_IDS_H

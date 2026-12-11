@@ -7063,3 +7063,5 @@ SelChipCapLabel	IDS_SEL_CHIP_CAP_LABEL	8528	最多显示	Show up to	最多顯示
 SelChipCapHint	IDS_SEL_CHIP_CAP_HINT	8529	窗口变窄时从末尾收进 ⋯	Narrow windows fold the last ones into ⋯	視窗變窄時從末尾收進 ⋯
 SelChipFoldNote	IDS_SEL_CHIP_FOLD_NOTE	8530	收进 ⋯	In ⋯	收進 ⋯
 DupFRecycleUnknown	IDS_DUP_F_RECYCLE_UNKNOWN	8482	暂时无法确认回收站容量，没有删除任何文件。	Recycle Bin capacity couldn't be confirmed. No files were deleted.	目前無法確認資源回收筒容量，未刪除任何檔案。
+TaskbarShowProgress	IDS_TASKBAR_SHOW_PROGRESS	8531	显示进度	Show progress	顯示進度
+TaskbarTaskCount	IDS_TASKBAR_TASK_COUNT	8532	%u 个任务	%u tasks	%u 個任務
