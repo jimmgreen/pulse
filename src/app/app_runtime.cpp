@@ -58,6 +58,7 @@
 #include "../ui/quick_preview_window.h"
 #include "../fs/cloud_state.h"
 #include "cloud_download.h"
+#include "cloud_folder_watch.h"
 #include "cloud_roots.h"
 #include "../ui/typography.h"
 #include "../ui/ai_list_overlay.h"
@@ -296,13 +297,21 @@ void SyncVisibleWatches(AppState& s) {
     paths.erase(std::unique(paths.begin(), paths.end()), paths.end());
     AppCore& core = s.core;
     const HWND service = ServiceWindow(s);
-    s.watches.Sync(paths, [&core, service](const std::wstring& path, bool overflow, std::vector<fs::DirNotifyEvent> events) {
+    const auto queue = [&core, service](const std::wstring& path, bool overflow, std::vector<fs::DirNotifyEvent> events) {
         std::lock_guard<std::mutex> lock(core.notify_mu);
         const bool first = core.notify_queue.empty();
         app::QueueDirNotify(core.notify_queue, path, overflow, std::move(events), GetCurrentProcessId());
         // The tick drains the whole queue, so one wake per batch is enough.
         if (first && !core.notify_queue.empty()) PostMessageW(service, WM_UI_KICK, 0, 0);
-    });
+    };
+    s.watches.Sync(paths, queue);
+    std::erase_if(paths, [](const std::wstring& path) { return !app::IsUnderCloudFilesRoot(path); });
+    if (!paths.empty() && !core.cloud_folder_watches)
+        core.cloud_folder_watches = std::make_shared<app::CloudFolderWatchSet>();
+    if (core.cloud_folder_watches)
+        core.cloud_folder_watches->Sync(paths,
+            [&s](std::function<void()> job) { return s.worker.EnqueueIo(std::move(job)); },
+            [queue](const std::wstring& path) { queue(path, true, {}); });
 }
 
 void BindCurrentLayout(AppState& s) {

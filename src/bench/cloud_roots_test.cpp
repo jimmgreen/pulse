@@ -2,6 +2,7 @@
 // a private HKCU fixture (HKCU\Software\PulseTest\cloud_roots_<pid>). Never
 // writes Explorer's own keys; the fixture tree and temp folders are removed.
 #include "../app/cloud_roots.h"
+#include "../app/cloud_folder_watch.h"
 #include "../fs/cloud_state.h"
 #include "../app/cloud_sync_probe.h"
 #include "../fs/cloud_pin.h"
@@ -12,6 +13,7 @@
 #include <atomic>
 #include <vector>
 #include <objbase.h>
+#include <shlobj.h>
 #include <unordered_map>
 
 #include <windows.h>
@@ -72,6 +74,41 @@ int main() {
     const std::wstring gone = base + L"\\Gone";
     CreateDirectoryW(base.c_str(), nullptr);
     for (const auto* dir : {&wps, &baidu, &od}) CreateDirectoryW(dir->c_str(), nullptr);
+
+    {
+        CloudFolderWatchSet watches;
+        const std::wstring watch_path = L"\\\\?\\" + wps;
+        std::vector<std::function<void()>> jobs;
+        const auto enqueue = [&](std::function<void()> job) {
+            jobs.push_back(std::move(job));
+            return true;
+        };
+        unsigned received = 0;
+        const auto changed = [&](const std::wstring& path) { if (path == watch_path) ++received; };
+        const auto pump = [](const auto& done, ULONGLONG duration) {
+            const ULONGLONG end = GetTickCount64() + duration;
+            do {
+                MSG message{};
+                while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+                if (done()) return true;
+                MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT);
+            } while (GetTickCount64() < end);
+            return false;
+        };
+        watches.Sync({watch_path}, enqueue, changed);
+        watches.Sync({watch_path}, enqueue, changed);
+        Check(jobs.size() == 1, "shell refresh: unchanged visible folder reuses its subscription");
+        for (auto& job : jobs) job();
+        pump([] { return false; }, 50); // Deliver the resolved folder PIDL to the window.
+        SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, baidu.c_str(), nullptr);
+        Check(!pump([&] { return received > 0; }, 300), "shell refresh: unrelated folder notifications are ignored");
+        SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, wps.c_str(), nullptr);
+        Check(pump([&] { return received > 0; }, 3000), "shell refresh: folder-only notification reaches the extended watch path");
+        watches.Sync({}, enqueue, changed);
+        const unsigned previous = received;
+        SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, wps.c_str(), nullptr);
+        Check(!pump([&] { return received != previous; }, 300), "shell refresh: leaving the folder removes the subscription");
+    }
 
     const std::wstring ns = prefix + L"\\NameSpace\\";
     const std::wstring cls = prefix + L"\\CLSID\\";
@@ -206,6 +243,9 @@ int main() {
         SetEnvironmentVariableW(L"PULSE_TEST_CLOUD_REG", nullptr);
         SetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", nullptr);
         Check(current.size() == 3, "launchers: a test instance reads its fixture");
+        Check(ThisPcLauncherFolder(kThisPcLauncherPrefix + l_dir) == baidu &&
+                  ThisPcLauncherFolder(kThisPcLauncherPrefix + l_baidu).empty(),
+              "launchers: cached folder target available for drops, program-only launcher omitted");
     }
     const auto pane = ReadNavigationPaneCloudRoots(registry);
     const CloudRoot* ra = Find(pane, a);
@@ -264,6 +304,22 @@ int main() {
     MergeCloudRoots(account_roots, {{L"C:\\Users\\User\\OneDrive - Work", L"Work", {}, CloudRootSource::SyncRoot}}, {});
     Check(account_roots.size() == 2, "different account directories remain separate");
 
+    const std::wstring wps_alias = base + L"\\Legacy WPS";
+    const std::wstring link_command = L"cmd /c mklink /J \"" + wps_alias + L"\" \"" + wps + L"\" >nul 2>nul";
+    const bool alias_created = _wsystem(link_command.c_str()) == 0;
+    Check(alias_created, "create a real isolated directory alias for WPS");
+    if (alias_created) {
+        const std::wstring wps_label = L"WPS\u4e91\u76d8";
+        std::vector<CloudRoot> same_name{{wps_alias, wps_label, a, CloudRootSource::NavigationPane}};
+        MergeCloudRoots(same_name, {{wps, wps_label, dup_id, CloudRootSource::SyncRoot}}, is_dir);
+        Check(same_name.size() == 1 && same_name.front().path == wps && same_name.front().id == a,
+              "same WPS folder through two paths has one row with the sync root path and original icon");
+        MergeCloudRoots(same_name, {{baidu, wps_label, L"a second account", CloudRootSource::SyncRoot}}, is_dir);
+        Check(same_name.size() == 2 && same_name.back().path == baidu,
+              "same WPS label on a distinct folder remains a separate account");
+        Check(RemoveDirectoryW(wps_alias.c_str()) != FALSE, "remove only the isolated directory alias");
+    }
+
     Check(CurrentUserSidString().rfind(L"S-1-", 0) == 0, "process SID string");
     Check(CloudRootColor({L"", L"OneDrive - Personal", L"", CloudRootSource::Seed}) == 0x2B88D8 &&
               CloudRootColor({L"", L"WPS\x7F51\x76D8", a, CloudRootSource::NavigationPane}) == 0x2F6FD6 &&
@@ -294,6 +350,12 @@ int main() {
     Check(IsUnderCloudFilesRoot(L"\\\\?\\UNC\\nas\\share\\Sync\\a") &&
               IsUnderCloudFilesRoot(L"\\\\nas\\share\\Sync"),
           "long-path and UNC prefixes match the same root");
+    PublishCloudFilesRoots({L"C:\\Users\\User\\WPS Cloud\\WPSDrive\\Account\\WPS", L"\\\\nas\\share\\Sync"});
+    const std::wstring wps_file = L"C:\\Users\\User\\WPS Cloud\\WPSDrive\\Account\\WPS\\work.docx";
+    Check(AreCloudFilesPaths({wps_file, L"\\\\?\\UNC\\nas\\share\\Sync\\a"}) &&
+              !AreCloudFilesPaths({wps_file, L"C:\\Users\\User\\Downloads\\local.docx"}) &&
+              !AreCloudFilesPaths({wps_file, L"pulse:starred"}) && !AreCloudFilesPaths({}),
+          "cloud commands follow selected file paths and reject mixed cloud/local selections");
     PublishCloudFilesRoots({});
     Check(!IsUnderCloudFilesRoot(L"D:\\x"), "republishing replaces the set");
 
@@ -478,6 +540,10 @@ int main() {
                                 {L"D:\\", L"Disk"}});
         Check(CloudRootLabelFor(L"c:\\users\\user\\wpsdrive\\a.docx") == L"WPS\u7f51\u76d8", "label: file under a root");
         Check(CloudRootLabelFor(L"C:\\Users\\User\\WPSDrive\\Team\\x.txt") == L"Team", "label: the deepest root wins");
+        const auto breadcrumb = CloudRootForPath(L"\\\\?\\C:\\Users\\User\\WPSDrive\\Team\\Work");
+        Check(breadcrumb && breadcrumb->path == L"C:\\Users\\User\\WPSDrive\\Team" && breadcrumb->label == L"Team" &&
+                  !CloudRootForPath(L"C:\\Users\\User\\WPSDriveOld\\Work"),
+              "breadcrumb gets the deepest cloud root label and physical folder");
         Check(CloudRootLabelFor(L"C:\\Users\\User\\WPSDriveOld\\x").empty() && CloudRootLabelFor(L"C:\\Users").empty(),
               "label: name prefixes and parents are not inside");
         Check(CloudRootLabelFor(L"\\\\?\\C:\\Users\\User\\WPSDrive\\a") == L"WPS\u7f51\u76d8" &&

@@ -207,6 +207,36 @@ int wmain(int argc,wchar_t** argv){
         Sleep(20000);return 0;
     }
 
+    if (argc == 4 && std::wstring_view(argv[1]) == L"--user-data-link") {
+        diagnostics_test_data = argv[2];
+        const bool blocked = std::wstring_view(argv[3]) == L"--blocked";
+        const fs::path target(argv[3]);
+        if (!fs::path(diagnostics_test_data).is_absolute() || (!blocked && !target.is_absolute())) return 2;
+        {
+            DialogManagementController controller(nullptr, 0, {});
+            const auto refresh = Await(controller, controller.Refresh());
+            if (refresh) std::printf("refresh_error=%lu\n", refresh->error);
+            const auto expected_error = static_cast<DWORD>(blocked ? ERROR_REPARSE_TAG_INVALID : ERROR_SUCCESS);
+            Check(refresh && refresh->error == expected_error,
+                blocked ? "a link inside the management state is rejected" : "the settings controller initializes through the redirected user data root");
+            if (!blocked && refresh && !refresh->error) {
+                const auto selected = Await(controller, controller.SelectApplication(Self()));
+                Check(selected && !selected->error, "the settings controller accepts an application selection");
+                Check(fs::is_regular_file(target / L"DialogManagement" / L"configuration.bin") &&
+                    fs::is_directory(target / L"DialogManagement" / L"operations"),
+                    "configuration and operations use the real target directory");
+            }
+        }
+        if (!blocked && !failures) {
+            DialogManagementController reopened(nullptr, 0, {});
+            const auto result = Await(reopened, reopened.Refresh());
+            Check(result && !result->error && result->application_valid,
+                "reopening the settings controller reloads the application from redirected storage");
+        }
+        std::printf("Checks: %d, failures: %d\n", checks, failures);
+        return failures ? 1 : 0;
+    }
+
     if (argc == 2 && std::wstring_view(argv[1]) == L"--auto-path") {
         const auto expected = (fs::path(L"C:\\fixture\\current") / pulse::dialog_auto::DllName).wstring();
         Check(!DialogAutoPathMismatch(true, expected, L"C:\\fixture\\current"), "same registered component is not a mismatch");

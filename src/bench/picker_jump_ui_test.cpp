@@ -355,26 +355,16 @@ void SaveFollowupCases(PulsePickerUiV2Api& api, PulsePickerUiV2Session session,
                 Check(Capture(window, output / L"overwrite-timeout.png"), "capture failed overwrite stage without changing picker state");
             };
             if (existing) {
-                if (!Wait([&] { return Geometry(window, sender, q) && q.live_conflict &&
+                if (!Wait([&] { return Geometry(window, sender, q) && q.live_replace &&
                     q.live_save.right > q.live_save.left; }, state.done)) {
-                    diagnose_overwrite("wait-live-conflict"); return false;
-                }
-                std::puts("SAVE_FOLLOWUP_OVERWRITE stage=click-live-save"); std::fflush(stdout);
-                Click(window, Center(q.live_save));
-                if (!Wait([&] {
-                    q = {};
-                    return Send(window, pulse::ui::kPickerJumpUiTestMessage,
-                        reinterpret_cast<WPARAM>(sender), reinterpret_cast<LPARAM>(&q)) &&
-                        q.overwrite_replace.right > q.overwrite_replace.left;
-                }, state.done)) {
-                    diagnose_overwrite("wait-final-overwrite"); return false;
+                    diagnose_overwrite("wait-replace"); return false;
                 }
                 Check(state.file_ok == 0 && endpoint.Requests().empty() &&
                     std::filesystem::file_size(path) == expected_before.size,
-                    "live Check and save preserves final overwrite confirmation without writing or submitting follow-up");
+                    "showing Replace does not write the file or submit follow-up");
                 Check(Capture(window, output / L"save-followup-overwrite.png"),
-                    "capture actual dark save follow-up final overwrite confirmation");
-                Click(window, Center(q.overwrite_replace));
+                    "capture dark save follow-up with a direct Replace button");
+                Click(window, Center(q.live_save));
             } else if (!SendOnly(GetDlgItem(window, 102), WM_KEYDOWN, VK_RETURN)) return false;
             if (!Wait([&] { return state.file_ok == 1; }, state.done)) {
                 if (existing) diagnose_overwrite("wait-file-ok-after-replace");
@@ -1798,12 +1788,25 @@ int wmain(int argc,wchar_t** argv) {
         Check(std::filesystem::file_size(hidden)==9,"renaming save target leaves existing hidden file unchanged");
         const std::wstring existing=L"a.txt";config.filename=Text(existing);
         Run(api,session,config,[&](HWND w,HWND sender,State& state){
-            pulse::ui::PickerJumpUiTest q;if(!Wait([&]{return read(w,sender,q)&&q.live_conflict;},state.done))return false;
+            pulse::ui::PickerJumpUiTest q;if(!Wait([&]{return read(w,sender,q)&&q.live_replace;},state.done))return false;
             Click(w,Center(q.live_save));
-            if(!Wait([&]{return read(w,sender,q)&&q.overwrite_replace.right>q.overwrite_replace.left;},state.done))return false;
-            Check(state.file_ok==0&&std::filesystem::file_size(root/L"a.txt")==1,"live Check and save never bypasses final overwrite confirmation");
-            Click(w,Center(q.overwrite_replace));return Wait([&]{return state.file_ok==1;},state.done);
-        },"confirmed overwrite retains normal caller FileOk path",(root/L"a.txt").wstring());
+            return Wait([&]{return state.file_ok==1;},state.done) && std::filesystem::file_size(root/L"a.txt")==1;
+        },"one Replace click accepts the unchanged target through exactly one FileOk",(root/L"a.txt").wstring());
+        const std::wstring raced_name = L"replace-raced.txt";
+        const auto raced = root / raced_name;
+        std::ofstream(raced) << "original";
+        config.filename = Text(raced_name);
+        Run(api, session, config, [&](HWND w, HWND sender, State& state) {
+            pulse::ui::PickerJumpUiTest q;
+            if (!Wait([&]{ return read(w, sender, q) && q.live_replace; }, state.done)) return false;
+            if (!MoveFileW(raced.c_str(), (root / L"replace-raced-original.txt").c_str())) return false;
+            if (!(std::ofstream(raced) << "new object")) return false;
+            Click(w, Center(q.live_save));
+            if (!Wait([&]{ return read(w, sender, q) && q.overwrite_replace.right > q.overwrite_replace.left; }, state.done)) return false;
+            Check(state.file_ok == 0, "the first Replace click cannot authorize a different file at the same path");
+            Click(w, Center(q.overwrite_replace));
+            return Wait([&]{ return state.file_ok == 1; }, state.done);
+        }, "the new file is accepted after fresh consent", raced.wstring());
         config.filename=Text(initial);
         Run(api,session,config,[&](HWND w,HWND sender,State& state){
             pulse::ui::PickerJumpUiTest q;if(!Wait([&]{return read(w,sender,q)&&q.ready;},state.done))return false;

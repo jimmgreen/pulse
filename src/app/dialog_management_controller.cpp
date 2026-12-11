@@ -77,7 +77,7 @@ std::wstring Quote(const std::wstring& value) {
     }
     result.append(slashes*2,L'\\');result+=L'"';return result;
 }
-DWORD OrdinaryLaunchContext() {
+DWORD RequireUnelevatedProcess() {
     HANDLE raw=nullptr;
     if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&raw)) return GetLastError();
     Handle token{raw};TOKEN_ELEVATION elevation{};DWORD returned=0;
@@ -225,10 +225,25 @@ struct DialogManagementController::State {
     ULONGLONG restart_checked_at=0;
     std::vector<dialog_adaptive::PausedTarget> paused;
     bool Current(uint64_t value){std::lock_guard lock(mutex);return !stopping && generation==value;}
+    fs::path DataDirectory() const {
+        return requested_root.empty() ? root.parent_path() : fs::path(GetPulseDataDir());
+    }
     DWORD Initialize() {
         if(initialized) return ERROR_SUCCESS;
-        const auto requested=requested_root.empty()?GetPulseDataDir()+L"\\DialogManagement":requested_root;
-        fs::path path(requested);if(!path.is_absolute()) return ERROR_BAD_PATHNAME;
+        fs::path path(requested_root);
+        if (requested_root.empty()) {
+            fs::path data(GetPulseDataDir());
+            if (!data.is_absolute()) return ERROR_BAD_PATHNAME;
+            if (NoReparse(data) == ERROR_REPARSE_TAG_INVALID) {
+                // Follow user-data relocation in the ordinary desktop process.
+                // Checks below start from the physical directory and cover every state file.
+                if (const DWORD error = RequireUnelevatedProcess()) return error;
+                data = Plain(dialog_session::Canonical(data, true));
+                if (data.empty()) return ERROR_BAD_PATHNAME;
+            }
+            path = data / L"DialogManagement";
+        }
+        if(!path.is_absolute()) return ERROR_BAD_PATHNAME;
         auto ancestor=path;while(!fs::exists(ancestor) && ancestor!=ancestor.parent_path()) ancestor=ancestor.parent_path();
         if(const DWORD error=NoReparse(ancestor)) return error;
         std::error_code ec;fs::create_directories(path,ec);if(ec) return static_cast<DWORD>(ec.value());
@@ -667,8 +682,8 @@ struct DialogManagementController::State {
         // No PID-only historical joins. The collector requires producer identity.
         // New managed events also use the bounded global runtime log.
         auto next=history;
-        const auto data=GetPulseDataDir();
-        const auto observed=dialog_history::CollectTakeoverHistory(data.empty()?std::wstring{}:(fs::path(data)/L"Diagnostics"/L"Runtime").wstring(),{},next,
+        const auto data=DataDirectory();
+        const auto observed=dialog_history::CollectTakeoverHistory(data.empty()?std::wstring{}:(data/L"Diagnostics"/L"Runtime").wstring(),{},next,
             [&]{return !Current(command.generation);});
         result.history_error=history_load_error ? history_load_error : observed.error ? observed.error : paused_error;
         if(!observed.cancelled && Current(command.generation)) {
@@ -761,7 +776,7 @@ struct DialogManagementController::State {
         VerifyAdmin(result,launch_bundle);
         if(command.operation==DialogManagementOperation::PrepareLaunch) {
             if(!result.application_valid || !result.launch_bundle_verified) result.error=result.launch_bundle_error ? result.launch_bundle_error : ERROR_INVALID_DATA;
-            else if(const auto context_error=OrdinaryLaunchContext()) result.error=context_error;
+            else if(const auto context_error=RequireUnelevatedProcess()) result.error=context_error;
             else {
                 const auto observed=dialog_launcher::ScanExistingTarget(configuration.application,
                     [&]{return !Current(command.generation);});
@@ -774,7 +789,7 @@ struct DialogManagementController::State {
         }
         if(command.operation==DialogManagementOperation::Launch) {
             if(!result.application_valid || !result.launch_bundle_verified) result.error=result.launch_bundle_error ? result.launch_bundle_error : ERROR_INVALID_DATA;
-            else if(const auto context_error=OrdinaryLaunchContext()) result.error=context_error;
+            else if(const auto context_error=RequireUnelevatedProcess()) result.error=context_error;
             else result.error=Start(command,launch_bundle,result.launcher_started);
         }
         if(command.operation==DialogManagementOperation::PrepareAdminLaunch) {
@@ -878,8 +893,8 @@ struct DialogManagementController::State {
                     +",\"registration\":\""+registrations[static_cast<size_t>(status.registration)]+"\",\"component\":\""+components[static_cast<size_t>(status.component)]
                     +"\",\"registry_error\":"+std::to_string(status.registry_error)+",\"component_error\":"+std::to_string(status.component_error)+"}}\n";
             }
-            const auto data=GetPulseDataDir();
-            const auto runtime_dir=data.empty()?std::wstring{}:(fs::path(data)/L"Diagnostics"/L"Runtime").wstring();
+            const auto data=DataDirectory();
+            const auto runtime_dir=data.empty()?std::wstring{}:(data/L"Diagnostics"/L"Runtime").wstring();
             const auto cancelled=[&]{return !Current(command.generation);};
             if(include_raw) {
                 const bool flushed=diagnostics::runtime::Flush(1500);

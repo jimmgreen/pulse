@@ -988,6 +988,7 @@ add_executable(pulse_cover_palette_test src/bench/cover_palette_test.cpp)
 # Deterministic ETA replay and uniquely owned native-delete counter fixtures.
 add_executable(pulse_transfer_eta_test src/bench/transfer_eta_estimator_test.cpp)
 add_executable(pulse_recursive_eta_test src/bench/recursive_eta_test.cpp)
+add_executable(pulse_multi_root_eta_test src/bench/multi_root_eta_test.cpp)
 add_executable(pulse_eta_reference_compare src/bench/eta_reference_compare.cpp)
 
 add_executable(pulse_ops_test
@@ -1963,7 +1964,8 @@ add_executable(pulse_device_source_test src/bench/device_source_test.cpp src/fs/
     src/fs/device_fake.cpp src/fs/device_shell.cpp src/fs/device_worker.cpp)
 target_link_libraries(pulse_device_source_test PRIVATE shell32 ole32 uuid propsys cfgmgr32 shlwapi advapi32)
 add_executable(pulse_cloud_roots_test src/bench/cloud_roots_test.cpp src/app/cloud_roots.cpp
-    src/app/cloud_sync_probe.cpp src/fs/cloud_pin.cpp src/fs/cloud_hydrate.cpp src/app/cloud_download.cpp)
+    src/app/cloud_folder_watch.cpp src/app/cloud_sync_probe.cpp src/fs/cloud_pin.cpp
+    src/fs/cloud_hydrate.cpp src/app/cloud_download.cpp)
 target_link_libraries(pulse_cloud_roots_test PRIVATE advapi32 shell32 shlwapi ole32 uuid)
 # The preview host leaves cloud placeholders unread (thumbnail cache only).
 add_executable(pulse_cloud_preview_test src/bench/cloud_preview_test.cpp)

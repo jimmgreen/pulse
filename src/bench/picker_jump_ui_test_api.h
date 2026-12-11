@@ -153,6 +153,6 @@ struct PickerJumpUiTest {
     wchar_t address_text[1024]{}, list_search[256]{}, search_box_text[256]{};
     unsigned list_count = 0;
     wchar_t list_names[32][260]{};
-
+    bool live_replace = false;
 };
 }

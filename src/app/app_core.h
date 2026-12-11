@@ -6,7 +6,7 @@
 // migrate). One AppCore outlives every AppState that uses it.
 #pragma once
 #include "recycle_refresh_state.h"
-namespace pulse::app { class RecycleShellWatch; class ExtensionStoreController; }
+namespace pulse::app { class CloudFolderWatchSet; class RecycleShellWatch; class ExtensionStoreController; }
 #include "../fs/fs_recycle.h"
 #include "../fs/fs_snapshot.h"
 #include "../fs/fs_watch.h"
@@ -98,6 +98,7 @@ struct AppCore {
     };
     std::mutex notify_mu;
     std::vector<DirNotifyBatch> notify_queue;
+    std::shared_ptr<app::CloudFolderWatchSet> cloud_folder_watches;
     // Taken from notify_queue on the UI thread (DrainDirNotifies); holds the
     // batches of folders that were patched moments ago.
     app::DirNotifyPacer<DirNotifyBatch> notify_pacer;

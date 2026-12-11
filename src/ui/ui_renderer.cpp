@@ -27,6 +27,7 @@
 #include "device_crumbs.h"
 #include "vfs_crumbs.h"
 #include "../fs/device_path.h"
+#include "../app/cloud_roots.h"
 #include "../app/extensions/vfs_path.h"
 #include "snack_style.h"
 #include "command_icons.h"
@@ -1429,7 +1430,14 @@ std::vector<BreadcrumbSegment> SplitBreadcrumb(const std::wstring& path) {
 
     std::wstring prefix; // full path of the segments emitted so far
     size_t i = 0;
-    if (p.size() >= 2 && p[1] == L':') {
+    if (const auto root = app::CloudRootForPath(path)) {
+        prefix = root->path;
+        i = prefix.size();
+        BreadcrumbSegment seg;
+        seg.text = root->label;
+        seg.path = prefix;
+        out.push_back(std::move(seg));
+    } else if (p.size() >= 2 && p[1] == L':') {
         // Explorer-style: drives live under This PC.
         BreadcrumbSegment pc;
         pc.text = pulse::l10n::Get(pulse::l10n::StringId::ThisPc);
@@ -2338,6 +2346,10 @@ bool MainRenderer::NonHoverMotionActive() const {
     // TickMotion without the list hover plates.
     const uint64_t m = motion::NowMs();
     const ULONGLONG now = GetTickCount64();
+    // The size label can expire between frames. Until a full frame has
+    // erased the last visible label, row-only damage would leave it behind.
+    for (const auto& header : header_size_motion_)
+        if (header.dip > 0.0f && motion_now_ < header.label_until) return true;
     if (sidebar_pill_.Active(m) || settings_nav_pill_.Active(m) || settings_nav_hover_.Active(m) ||
         collapse_anim_ || details_anim_ || ai_panel_.Animating() || ai_panel_.WantsDecorFrame())
         return true;

@@ -23,10 +23,11 @@ struct DoubleCtrlWatcherTestAccess {
     static std::array<HANDLE, 3> Owned(DoubleCtrlWatcher& watcher) {
         return {watcher.ready_, watcher.stop_, watcher.thread_.joinable() ? watcher.thread_.native_handle() : nullptr};
     }
-    static void Key(DoubleCtrlWatcher& watcher, UINT key, bool down, DWORD flags = 0) {
+    static void Key(DoubleCtrlWatcher& watcher, UINT key, bool down, DWORD flags = 0, DWORD time = 0) {
         KBDLLHOOKSTRUCT event{};
         event.vkCode = key;
         event.flags = flags;
+        event.time = time;
         DoubleCtrlWatcher::current_ = &watcher;
         DoubleCtrlWatcher::KeyboardProc(HC_ACTION, down ? WM_KEYDOWN : WM_KEYUP,
             reinterpret_cast<LPARAM>(&event));
@@ -38,6 +39,17 @@ struct DoubleCtrlWatcherTestAccess {
         DoubleCtrlWatcher::current_ = &watcher;
         DoubleCtrlWatcher::MouseProc(HC_ACTION, message, reinterpret_cast<LPARAM>(&event));
         DoubleCtrlWatcher::current_ = nullptr;
+    }
+    static bool RenewRemovedHooks(DoubleCtrlWatcher& watcher) {
+        HHOOK keyboard = nullptr, mouse = nullptr;
+        if (!watcher.RenewHooks(keyboard, mouse)) return false;
+        const bool mouse_removed = UnhookWindowsHookEx(mouse) != FALSE;
+        const bool keyboard_removed = UnhookWindowsHookEx(keyboard) != FALSE;
+        if (!watcher.RenewHooks(keyboard, mouse)) return false;
+        const bool mouse_cleaned = UnhookWindowsHookEx(mouse) != FALSE;
+        const bool keyboard_cleaned = UnhookWindowsHookEx(keyboard) != FALSE;
+        return mouse_removed && keyboard_removed && mouse_cleaned && keyboard_cleaned &&
+            watcher.Running() && watcher.LastError() == ERROR_SUCCESS;
     }
 };
 }
@@ -140,7 +152,7 @@ bool OwnedClosed(const std::array<HANDLE, 3>& handles, HandleOwners& owners, int
     return closed;
 }
 #endif
-bool Tap(pulse::DoubleCtrlDetector& d, uint64_t at) {
+bool Tap(pulse::DoubleCtrlDetector& d, uint32_t at) {
     d.Key(true, true, at);
     return d.Key(true, false, at + 40);
 }
@@ -175,7 +187,7 @@ void Common() {
 void Physical() {
     using pulse::DoubleCtrlDetector;
     DoubleCtrlDetector d;
-    auto tap = [&](UINT key, uint64_t t) {
+    auto tap = [&](UINT key, uint32_t t) {
         d.PhysicalKey(key, true, t);
         return d.PhysicalKey(key, false, t + 40);
     };
@@ -228,6 +240,12 @@ void Physical() {
     d.PhysicalKey(VK_RCONTROL, false, 10);
     d.PhysicalKey(VK_LCONTROL, false, 40);
     Check(tap(VK_LCONTROL, 100), "unmatched opposite-side release cannot complete or cancel tap");
+    d = {};
+    Check(!tap(VK_LCONTROL, UINT32_MAX - 50) && tap(VK_LCONTROL, 30),
+          "a native timestamp wrap still recognizes a valid pair");
+    d = {};
+    d.PhysicalKey(VK_LCONTROL, true, 100);
+    Check(!d.Pending(100 + DoubleCtrlDetector::kHoldMs + 1), "an expired hold cannot defer hook renewal forever");
 }
 void Callbacks() {
     using Access = pulse::DoubleCtrlWatcherTestAccess;
@@ -276,6 +294,34 @@ void Callbacks() {
         tap(watcher);
         Check(count() == 1, "mouse movement does not spoil clean taps");
     }
+    {
+        pulse::DoubleCtrlWatcher watcher;
+        const auto tap_at = [&](DWORD t) {
+            Access::Key(watcher, VK_LCONTROL, true, 0, t);
+            Access::Key(watcher, VK_LCONTROL, false, 0, t + 40);
+        };
+        tap_at(10); tap_at(351);
+        Check(count() == 0, "hook callback uses input timestamps when delivery is backlogged");
+        tap_at(691);
+        Check(count() == 1, "backlogged callback accepts the exact native gap boundary");
+        int fired = 0;
+        for (DWORD i = 0; i < 10000; ++i) {
+            tap_at(2000 + 1000 * i);
+            tap_at(2100 + 1000 * i);
+            fired += count();
+        }
+        std::printf("clean_pairs=10000 triggered=%d\n", fired);
+        Check(fired == 10000, "one dispatch per clean pair through the real callback");
+    }
+    {
+        pulse::DoubleCtrlWatcher watcher;
+        Access::Key(watcher, VK_F24, true, 0, 100);
+        Access::Key(watcher, VK_LCONTROL, true, 0, 1000);
+        Access::Key(watcher, VK_LCONTROL, false, 0, 1040);
+        Access::Key(watcher, VK_LCONTROL, true, 0, 1100);
+        Access::Key(watcher, VK_LCONTROL, false, 0, 1140);
+        Check(count() == 1, "a missed blocker release is reconciled before the next clean pair");
+    }
 }
 std::vector<RAWINPUTDEVICE> Registrations() {
     UINT count = 0;
@@ -303,6 +349,10 @@ void Lifecycle(bool leak_fixture) {
     Check(RegisterRawInputDevices(sentinels, 2, sizeof(RAWINPUTDEVICE)) != FALSE,
         "test-only sentinel raw keyboard and mouse owners registered");
     const auto before = Registrations();
+    {
+        pulse::DoubleCtrlWatcher removed;
+        Check(Access::RenewRemovedHooks(removed), "renewal restores registrations after their handles are removed");
+    }
     pulse::DoubleCtrlWatcher watcher;
     HandleOwners owners;
     const auto startup_before = Snapshot();

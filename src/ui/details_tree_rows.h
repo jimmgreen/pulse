@@ -89,6 +89,7 @@ struct TreeGuideRow {
 struct TreeGuides {
     std::vector<TreeGuideRow> rows;  // view rows first..last
     int first = 0;
+    bool has_child_rows = false;
     // The focus row's folder: its line is highlighted on hi_first..hi_last.
     int hi_level = -1;
     int hi_first = -1, hi_last = -1;
@@ -123,6 +124,7 @@ inline TreeGuides BuildTreeGuides(const DetailsTreeRows& tree, int first, int la
     g.rows.resize(static_cast<size_t>(last - first + 1));
     for (int r = last; r >= first; --r) {
         const int d = tree.rows[static_cast<size_t>(r)].depth;
+        g.has_child_rows |= d > 0;
         TreeGuideRow& out = g.rows[static_cast<size_t>(r - first)];
         if (d >= 1 && d - 1 < kTreeGuideMaxLevels) {
             out.through = more & below(d - 1);

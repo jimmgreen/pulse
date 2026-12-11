@@ -18,6 +18,7 @@
 #include "startup_dialog_info.h"
 #include "../app/places.h"
 #include "../app/device_registry.h"
+#include "../app/cloud_roots.h"
 #include "../app/folder_alias.h"
 #include "../app/builtin_menu_items.h"
 #include "../app/search_query.h"
@@ -412,9 +413,13 @@ void ClearTextWidthCache() {
         entry.drive_mounted = source.drive_type != 0 && source.drive_remote_like;
         entry.net_kind = source.net_kind;
         if (source.pc_launcher) {
-            // 网盘程序入口: brand tint, and "打开百度网盘程序" as the type.
             entry.launcher_rgb = source.pc_launcher == 2 ? 0x2F8CF0u : source.pc_launcher == 3 ? 0x2F6FD6u : 0x60A5FAu;
-            std::wstring text = pulse::l10n::Get(pulse::l10n::StringId::ThisPcLauncherOpensApp);
+            const std::wstring folder = app::ThisPcLauncherFolder(source.full_path);
+            if (!folder.empty()) {
+                if (const auto root = app::CloudRootForPath(folder)) entry.thumb_path = root->icon_path;
+            }
+            std::wstring text = pulse::l10n::Get(folder.empty()
+                ? pulse::l10n::StringId::ThisPcLauncherOpensApp : pulse::l10n::StringId::OpenFolder);
             if (const size_t at = text.find(L"{name}"); at != std::wstring::npos) {
                 std::wstring name = source.name;
                 // CJK text around a Latin name gets a space ("打开 WPS网盘程序").

@@ -46,6 +46,7 @@ inline HINSTANCE CompleteDirectShellExecute(pulse::DirectRevealResult result) no
     return reinterpret_cast<HINSTANCE>(shell_error);
 }
 template<class Info> BOOL CompleteDirectShellExecuteEx(Info* info, pulse::DirectRevealResult result) noexcept {
+    // A successful Shell activation may complete without a new process handle.
     info->hProcess = nullptr;
     info->hInstApp = CompleteDirectShellExecute(result);
     return result == pulse::DirectRevealResult::Accepted ? TRUE : FALSE;

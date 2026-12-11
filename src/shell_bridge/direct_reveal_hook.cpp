@@ -251,9 +251,11 @@ bool ShiftHeld() noexcept {
     return (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
 }
 
-constexpr ULONG kSafeExecuteExMask =
-    SEE_MASK_IDLIST |
+constexpr ULONG kLegacyExecuteExIcon = 0x00000010; // Ignored by Windows Vista and later.
+constexpr ULONG kDirectExecuteExMask =
     SEE_MASK_INVOKEIDLIST |
+    kLegacyExecuteExIcon |
+    SEE_MASK_NOCLOSEPROCESS |
     SEE_MASK_NOASYNC |
     SEE_MASK_DOENVSUBST |
     SEE_MASK_FLAG_NO_UI |
@@ -264,6 +266,42 @@ constexpr ULONG kSafeExecuteExMask =
     SEE_MASK_WAITFORINPUTIDLE |
     SEE_MASK_FLAG_LOG_USAGE |
     SEE_MASK_NOZONECHECKS;
+
+bool SupportedExecuteExMask(ULONG mask) noexcept {
+    // INVOKEIDLIST includes IDLIST. The high bit on its own is not a documented flag.
+    return !(mask & ~kDirectExecuteExMask) &&
+        (mask & SEE_MASK_INVOKEIDLIST) != (SEE_MASK_INVOKEIDLIST & ~SEE_MASK_IDLIST);
+}
+
+bool ExpandExecuteExPath(ULONG mask, LPCWSTR& value, std::wstring& expanded) {
+    if (!(mask & SEE_MASK_DOENVSUBST) || !value || !wcschr(value, L'%')) return true;
+    if (!ExpandEnvIfNeeded(value, expanded)) return false;
+    value = expanded.c_str();
+    return true;
+}
+
+struct ExecuteExTarget {
+    LPCWSTR file = nullptr;
+    LPCWSTR directory = nullptr;
+    std::wstring file_storage, directory_storage;
+
+    bool Read(const SHELLEXECUTEINFOW& info) {
+        if (!SupportedExecuteExMask(info.fMask)) return false;
+        directory = info.lpDirectory;
+        if (!ExpandExecuteExPath(info.fMask, directory, directory_storage)) return false;
+        const ULONG idlist = info.fMask & SEE_MASK_INVOKEIDLIST;
+        if (idlist && info.lpIDList) {
+            file_storage.resize(32768);
+            if (!SHGetPathFromIDListEx(reinterpret_cast<PCIDLIST_ABSOLUTE>(info.lpIDList),
+                    file_storage.data(), static_cast<DWORD>(file_storage.size()), GPFIDL_DEFAULT)) return false;
+            file = file_storage.c_str();
+            return true;
+        }
+        if (idlist == SEE_MASK_IDLIST) return false;
+        file = info.lpFile;
+        return ExpandExecuteExPath(info.fMask, file, file_storage);
+    }
+};
 
 thread_local bool g_entering_direct_shell = false;
 struct ReentrancyGuard {
@@ -556,25 +594,9 @@ bool ResolveDirectShellExecuteExTarget(const SHELLEXECUTEINFOW& info,
     path.clear();
     try {
         if (info.cbSize != sizeof(info) || info.nShow == SW_HIDE) return false;
-        if ((info.fMask & ~kSafeExecuteExMask) != 0) return false;
-
-        if ((info.fMask & SEE_MASK_IDLIST) && info.lpIDList) {
-            std::wstring pidl_path(32768, L'\0');
-            const BOOL ok = SHGetPathFromIDListEx(reinterpret_cast<PCIDLIST_ABSOLUTE>(info.lpIDList),
-                pidl_path.data(), static_cast<DWORD>(pidl_path.size()), GPFIDL_DEFAULT);
-            if (!ok) return false;
-            pidl_path.resize(wcslen(pidl_path.c_str()));
-            return ResolveDirectShellTarget(info.lpVerb, pidl_path.c_str(), info.lpParameters, info.lpDirectory, action, path);
-        }
-
-        if (!info.lpFile || !*info.lpFile) return false;
-        std::wstring expanded;
-        const wchar_t* file = info.lpFile;
-        if ((info.fMask & SEE_MASK_DOENVSUBST) && wcschr(file, L'%')) {
-            if (!ExpandEnvIfNeeded(file, expanded)) return false;
-            file = expanded.c_str();
-        }
-        return ResolveDirectShellTarget(info.lpVerb, file, info.lpParameters, info.lpDirectory, action, path);
+        ExecuteExTarget target;
+        return target.Read(info) &&
+            ResolveDirectShellTarget(info.lpVerb, target.file, info.lpParameters, target.directory, action, path);
     } catch (...) {
         action = DirectShellAction::None;
         path.clear();
@@ -610,7 +632,7 @@ bool ResolveDirectShellExecuteExATarget(const SHELLEXECUTEINFOA& info,
     path.clear();
     try {
         if (info.cbSize != sizeof(info) || info.nShow == SW_HIDE) return false;
-        if ((info.fMask & ~kSafeExecuteExMask) != 0) return false;
+        if (!SupportedExecuteExMask(info.fMask)) return false;
         std::wstring wverb, wfile, wparams, wdir;
         if (!AnsiToWide(info.lpVerb, wverb) || !AnsiToWide(info.lpFile, wfile) ||
             !AnsiToWide(info.lpParameters, wparams) || !AnsiToWide(info.lpDirectory, wdir)) return false;
@@ -708,20 +730,12 @@ bool KeepDirectoryAssociationA(pulse::DirectRevealResult result, const SHELLEXEC
 bool NativeBrowseExArguments(pulse::DirectRevealResult result, const SHELLEXECUTEINFOW* info,
     std::wstring& explorer, std::wstring& arguments, browse::Request& request) noexcept {
     if (!info || info->cbSize != sizeof(*info)) return false;
-    // These masks override lpFile or its class. Keeping their native contract is
-    // incompatible with targeting a different image, even for a filesystem PIDL.
-    // Only rewrite contracts we understand; opaque flags can bind caller state
-    // to the original target. NOCLOSEPROCESS is handled by copying hProcess back.
-    if (info->fMask & ~(kSafeExecuteExMask | SEE_MASK_NOCLOSEPROCESS)) return false;
-    if (info->fMask & (SEE_MASK_IDLIST | SEE_MASK_CLASSNAME | SEE_MASK_CLASSKEY)) return false;
+    // Keep PIDL, class, site, and other target-specific inputs with the original call.
+    if (info->fMask & SEE_MASK_IDLIST) return false;
     try {
-        std::wstring expanded;
-        LPCWSTR file = info->lpFile;
-        if (file && (info->fMask & SEE_MASK_DOENVSUBST) && wcschr(file, L'%')) {
-            if (!ExpandEnvIfNeeded(file, expanded)) return false;
-            file = expanded.c_str();
-        }
-        return NativeBrowseArguments(result, info->lpVerb, file, info->lpParameters, info->lpDirectory, explorer, arguments, request);
+        ExecuteExTarget target;
+        return target.Read(*info) && NativeBrowseArguments(result, info->lpVerb, target.file,
+            info->lpParameters, target.directory, explorer, arguments, request);
     } catch (...) { return false; }
 }
 bool NativeBrowseExArgumentsA(pulse::DirectRevealResult result, const SHELLEXECUTEINFOA* info,
@@ -889,7 +903,7 @@ bool ExplicitBrowseIntent(const wchar_t* verb, const wchar_t* file, const wchar_
     return false;
 }
 pulse::DirectRevealResult DispatchWide(LPCWSTR verb, LPCWSTR file, LPCWSTR parameters, LPCWSTR directory,
-    INT show, bool supported_contract, DirectRevealSender reveal_sender, DirectRevealSender open_sender) noexcept {
+    INT show, DirectRevealSender reveal_sender, DirectRevealSender open_sender) noexcept {
     if (!BrowseVerb(verb)) return pulse::DirectRevealResult::NotHandled;
     DirectShellAction action = DirectShellAction::None;
     std::wstring path;
@@ -897,30 +911,31 @@ pulse::DirectRevealResult DispatchWide(LPCWSTR verb, LPCWSTR file, LPCWSTR param
         return action == DirectShellAction::Unsupported || ExplicitBrowseIntent(verb, file, parameters, directory)
             ? pulse::DirectRevealResult::Unsupported : pulse::DirectRevealResult::NotHandled;
     }
-    if (!supported_contract || show == SW_HIDE) return pulse::DirectRevealResult::Unsupported;
+    if (show == SW_HIDE) return pulse::DirectRevealResult::Unsupported;
     return SendAction(action, path, reveal_sender, open_sender);
 }
 pulse::DirectRevealResult DispatchExWide(const SHELLEXECUTEINFOW* info,
     DirectRevealSender reveal_sender, DirectRevealSender open_sender) noexcept {
     if (!info || info->cbSize != sizeof(*info) || !BrowseVerb(info->lpVerb)) return pulse::DirectRevealResult::NotHandled;
     try {
-        const bool supported_contract = (info->fMask & ~kSafeExecuteExMask) == 0;
-        if ((info->fMask & SEE_MASK_IDLIST) && info->lpIDList) {
-            std::wstring path(32768, L'\0');
-            if (!SHGetPathFromIDListEx(reinterpret_cast<PCIDLIST_ABSOLUTE>(info->lpIDList), path.data(),
-                    static_cast<DWORD>(path.size()), GPFIDL_DEFAULT)) return pulse::DirectRevealResult::Unsupported;
-            path.resize(wcslen(path.c_str()));
-            return DispatchWide(info->lpVerb, path.c_str(), info->lpParameters, info->lpDirectory,
-                info->nShow, supported_contract, reveal_sender, open_sender);
+        ExecuteExTarget target;
+        if (!target.Read(*info)) return pulse::DirectRevealResult::Unsupported;
+        const DWORD target_attributes = target.file && *target.file ? GetFileAttributesW(target.file) : INVALID_FILE_ATTRIBUTES;
+        if ((info->fMask & SEE_MASK_NOCLOSEPROCESS) && target_attributes != INVALID_FILE_ATTRIBUTES &&
+            (target_attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            // A caller asking for hProcess on a physical folder gets the real
+            // association and its real process (KeepDirectoryAssociation). A
+            // folder shortcut is still opened by Pulse, without a synthetic handle.
+            DirectShellAction action = DirectShellAction::None;
+            std::wstring path;
+            if (!ResolveDirectShellTarget(info->lpVerb, target.file, info->lpParameters, target.directory, action, path)) {
+                return action == DirectShellAction::Unsupported ||
+                        ExplicitBrowseIntent(info->lpVerb, target.file, info->lpParameters, target.directory)
+                    ? pulse::DirectRevealResult::Unsupported : pulse::DirectRevealResult::NotHandled;
+            }
+            return pulse::DirectRevealResult::Unsupported;
         }
-        std::wstring expanded;
-        const wchar_t* file = info->lpFile;
-        if (file && (info->fMask & SEE_MASK_DOENVSUBST) && wcschr(file, L'%')) {
-            if (!ExpandEnvIfNeeded(file, expanded)) return pulse::DirectRevealResult::Unsupported;
-            file = expanded.c_str();
-        }
-        return DispatchWide(info->lpVerb, file, info->lpParameters, info->lpDirectory,
-            info->nShow, supported_contract, reveal_sender, open_sender);
+        return DispatchWide(info->lpVerb, target.file, info->lpParameters, target.directory, info->nShow, reveal_sender, open_sender);
     } catch (...) { return pulse::DirectRevealResult::Rejected; }
 }
 }
@@ -937,7 +952,7 @@ pulse::DirectRevealResult DispatchDirectShellExecuteW(LPCWSTR verb, LPCWSTR file
     LPCWSTR directory, INT show, DirectRevealSender reveal_sender, DirectRevealSender open_sender) noexcept {
     ReentrancyGuard guard;
     if (explorer_process::NativeFallbackActive() || !guard.entered || ShiftHeld()) return pulse::DirectRevealResult::NotHandled;
-    return DispatchWide(verb, file, parameters, directory, show, true, reveal_sender, open_sender);
+    return DispatchWide(verb, file, parameters, directory, show, reveal_sender, open_sender);
 }
 pulse::DirectRevealResult DispatchDirectShellExecuteExW(const SHELLEXECUTEINFOW* info,
     DirectRevealSender reveal_sender, DirectRevealSender open_sender) noexcept {
@@ -954,7 +969,7 @@ pulse::DirectRevealResult DispatchDirectShellExecuteA(LPCSTR verb, LPCSTR file, 
         if (!AnsiToWide(verb, wverb) || !AnsiToWide(file, wfile) || !AnsiToWide(parameters, wparams) || !AnsiToWide(directory, wdir))
             return pulse::DirectRevealResult::NotHandled;
         return DispatchWide(verb ? wverb.c_str() : nullptr, file ? wfile.c_str() : nullptr,
-            parameters ? wparams.c_str() : nullptr, directory ? wdir.c_str() : nullptr, show, true, reveal_sender, open_sender);
+            parameters ? wparams.c_str() : nullptr, directory ? wdir.c_str() : nullptr, show, reveal_sender, open_sender);
     } catch (...) { return pulse::DirectRevealResult::Rejected; }
 }
 pulse::DirectRevealResult DispatchDirectShellExecuteExA(const SHELLEXECUTEINFOA* info,

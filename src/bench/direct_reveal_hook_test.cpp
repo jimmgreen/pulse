@@ -178,9 +178,133 @@ std::set<HWND> ExplorerWindows() {
 }
 }
 using pulse::shell_bridge::runtime::DirectRevealPath;
+static int TestExecuteExFlags(const std::filesystem::path& fixture) {
+    using pulse::DirectRevealResult;
+    using namespace pulse::shell_bridge::runtime;
+    const auto root = std::filesystem::absolute(fixture);
+    const auto folder = root / L"folder";
+    std::filesystem::create_directories(folder);
+    const auto target = folder.wstring();
+    if (!SetEnvironmentVariableW(L"PULSE_TEST_EXECUTEEX_ROOT", root.c_str())) return 2;
+    unsigned checks = 0, failures = 0;
+    const auto check = [&](bool ok, const char* name) {
+        ++checks;
+        if (!ok) ++failures;
+        std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", name);
+    };
+    constexpr ULONG process_mask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+    const auto sentinel = reinterpret_cast<HANDLE>(1);
+    SHELLEXECUTEINFOW wide{sizeof(wide)};
+    wide.lpFile = target.c_str();
+    wide.nShow = SW_SHOWNORMAL;
+    wide.hProcess = sentinel;
+    wide.fMask = process_mask;
+    auto result = DispatchDirectShellExecuteExW(&wide, Send, OpenFolder);
+    check(result == DirectRevealResult::Accepted && CompleteDirectShellExecuteEx(&wide, result) &&
+        !wide.hProcess && opened == 1 && opened_folder == target && !native,
+        "MousePlus .NET mask opens in Pulse without a native process handle");
+
+    struct MaskCase { ULONG mask; const char* name; };
+    const MaskCase direct_masks[] = {
+        {0x10, "legacy icon flag is ignored on supported Windows"},
+        {SEE_MASK_INVOKEIDLIST, "invoke IDLIST can use lpFile"},
+        {SEE_MASK_UNICODE, "Unicode flag keeps folder routing"},
+        {SEE_MASK_NO_CONSOLE, "console preference keeps folder routing"},
+        {SEE_MASK_ASYNCOK, "async preference keeps folder routing"},
+        {SEE_MASK_NOQUERYCLASSSTORE, "unused class store flag keeps folder routing"},
+        {SEE_MASK_WAITFORINPUTIDLE, "input idle flag keeps folder activation without a new process"},
+        {SEE_MASK_FLAG_LOG_USAGE, "log usage flag keeps folder routing"},
+        {SEE_MASK_NOZONECHECKS, "zone flag keeps folder routing"},
+    };
+    for (const auto& entry : direct_masks) {
+        wide.fMask = process_mask | entry.mask;
+        const auto before = opened;
+        check(DispatchDirectShellExecuteExW(&wide, Send, OpenFolder) == DirectRevealResult::Accepted &&
+            opened == before + 1 && opened_folder == target, entry.name);
+    }
+    wide.fMask = process_mask | SEE_MASK_IDLIST;
+    wide.lpIDList = ILCreateFromPathW(target.c_str());
+    wide.lpFile = L"other";
+    const auto before_pidl = opened;
+    check(wide.lpIDList && DispatchDirectShellExecuteExW(&wide, Send, OpenFolder) == DirectRevealResult::Accepted &&
+        opened == before_pidl + 1 && opened_folder == target, "explicit filesystem PIDL takes precedence over lpFile");
+    CoTaskMemFree(wide.lpIDList);
+    wide.lpIDList = nullptr;
+
+    SHELLEXECUTEINFOA ansi{sizeof(ansi)};
+    ansi.fMask = process_mask | SEE_MASK_DOENVSUBST;
+    ansi.nShow = SW_SHOWNORMAL;
+    ansi.lpFile = "%PULSE_TEST_EXECUTEEX_ROOT%\\folder";
+    ansi.hProcess = sentinel;
+    result = DispatchDirectShellExecuteExA(&ansi, Send, OpenFolder);
+    check(result == DirectRevealResult::Accepted && CompleteDirectShellExecuteEx(&ansi, result) &&
+        !ansi.hProcess && opened_folder == target, "ANSI process handle request expands environment variables in lpFile");
+    wide.fMask = ansi.fMask;
+    wide.lpFile = L"folder";
+    wide.lpDirectory = L"%PULSE_TEST_EXECUTEEX_ROOT%";
+    result = DispatchDirectShellExecuteExW(&wide, Send, OpenFolder);
+    check(result == DirectRevealResult::Accepted && opened_folder == target, "wide working directory expands before relative lookup");
+    ansi.lpFile = "folder";
+    ansi.lpDirectory = "%PULSE_TEST_EXECUTEEX_ROOT%";
+    result = DispatchDirectShellExecuteExA(&ansi, Send, OpenFolder);
+    check(result == DirectRevealResult::Accepted && opened_folder == target, "ANSI working directory expands before relative lookup");
+
+    reply = DirectRevealResult::Rejected;
+    result = DispatchDirectShellExecuteExW(&wide, Send, OpenFolder);
+    const auto before_fallback = native;
+    {
+        pulse::shell_bridge::explorer_process::NativeFallbackScope scope;
+        check(result == DirectRevealResult::Rejected && FallbackShellExecuteExW(result, NativeExecuteEx, &wide) &&
+            native == before_fallback + 1 && native_w_input.fMask == wide.fMask &&
+            native_w_input.lpDirectory == wide.lpDirectory && native_parameters_w == L"\"" + target + L"\"" &&
+            wide.hProcess == reinterpret_cast<HANDLE>(0x1234),
+            "failed direct open falls back with the expanded target and returns the native handle");
+    }
+    reply = DirectRevealResult::Accepted;
+
+    const MaskCase native_masks[] = {
+        {SEE_MASK_CLASSNAME, "class name stays with the native association"},
+        {SEE_MASK_CLASSKEY, "class key stays with the native association"},
+        {SEE_MASK_HOTKEY, "hotkey stays with the native launch"},
+        {SEE_MASK_CONNECTNETDRV, "network connection flag stays with Windows"},
+        {SEE_MASK_HMONITOR | 0x10, "monitor and icon mask reaches Windows intact"},
+        {SEE_MASK_FLAG_HINST_IS_SITE, "site pointer reaches Windows intact"},
+        {SEE_MASK_IDLIST, "an IDLIST without a PIDL reaches Windows intact"},
+        {0x08, "partial INVOKEIDLIST reaches Windows intact"},
+        {0x80000000u, "unknown mask reaches Windows intact"},
+    };
+    wide.lpDirectory = nullptr;
+    wide.lpFile = target.c_str();
+    for (const auto& entry : native_masks) {
+        wide.fMask = entry.mask | process_mask;
+        wide.hInstApp = reinterpret_cast<HINSTANCE>(1);
+        const auto before_open = opened;
+        const auto before_native = native;
+        result = DispatchDirectShellExecuteExW(&wide, Send, OpenFolder);
+        check(result == DirectRevealResult::Unsupported && FallbackShellExecuteExW(result, NativeExecuteEx, &wide) &&
+            opened == before_open && native == before_native + 1 && native_info == &wide &&
+            native_w_input.fMask == wide.fMask && native_w_input.lpFile == target.c_str() &&
+            native_w_input.hInstApp == reinterpret_cast<HINSTANCE>(1), entry.name);
+    }
+    ansi.fMask = process_mask | SEE_MASK_CONNECTNETDRV;
+    ansi.lpDirectory = nullptr;
+    ansi.lpFile = "\\\\pulse-fixture.invalid\\fixture";
+    result = DispatchDirectShellExecuteExA(&ansi, Send, OpenFolder);
+    check(result == DirectRevealResult::Unsupported && FallbackShellExecuteExA(result, NativeExecuteExA, &ansi) &&
+        native_info == &ansi && native_a_input.fMask == ansi.fMask && native_a_input.lpFile == ansi.lpFile,
+        "ANSI UNC reconnection preserves the original Shell request");
+    std::printf("RESULT checks=%u failures=%u\n", checks, failures);
+    return failures ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     Diagnostic("startup");
+    if (argc == 3 && std::strcmp(argv[1], "--shell-execute-flags") == 0) {
+        const int result = TestExecuteExFlags(argv[2]);
+        CoUninitialize();
+        return result;
+    }
     if (argc == 2 && std::strcmp(argv[1], "--module-diagnostics-only") == 0) {
         // No reveal dispatch or ShellExecute: diagnose COM/module entry without UI.
         ComPtr<IShellLinkW> link;
@@ -438,10 +562,10 @@ int main(int argc, char** argv) {
         SHELLEXECUTEINFOW proc_ex{}; proc_ex.cbSize = sizeof(proc_ex);
         proc_ex.fMask = SEE_MASK_NOCLOSEPROCESS; proc_ex.lpVerb = L"open"; proc_ex.lpFile = folder_lnk.c_str(); proc_ex.nShow = SW_SHOWNORMAL;
         proc_ex.hProcess = reinterpret_cast<HANDLE>(1);
-        check(ShellExecuteExW(&proc_ex) && reinterpret_cast<INT_PTR>(proc_ex.hInstApp) == 42 &&
-              proc_ex.hProcess == reinterpret_cast<HANDLE>(0x1234) && native == prev_native + 1 &&
-              native_w_input.hProcess == reinterpret_cast<HANDLE>(1) && native_w_input.fMask == SEE_MASK_NOCLOSEPROCESS && native_file_w == file,
-              "SEE_MASK_NOCLOSEPROCESS preserves native input and native output handle exactly once");
+        const auto before_handle_open = opened;
+        check(ShellExecuteExW(&proc_ex) && reinterpret_cast<INT_PTR>(proc_ex.hInstApp) > 32 &&
+               !proc_ex.hProcess && native == prev_native && opened == before_handle_open + 1,
+               "accepted SEE_MASK_NOCLOSEPROCESS opens the folder without a synthetic handle");
         proc_ex.fMask = 0x80000000u;
         prev_native = native;
         check(ShellExecuteExW(&proc_ex) && native_w_input.fMask == 0x80000000u && native == prev_native + 1,

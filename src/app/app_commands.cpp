@@ -1708,9 +1708,9 @@ void ApplyDriveVerbResult(AppState& s, const app::DriveVerbResult& result) {
 // watcher's attribute notifications redraw the rows as their state moves.
 static void RunCloudPin(AppState& s, fs::CloudPinAction action) {
     const app::Tab* tab = ActiveTab(s);
-    if (!tab || !app::IsUnderCloudFilesRoot(tab->current_path)) return;
+    if (!tab) return;
     std::vector<std::wstring> paths = SelectedFullPaths(*tab);
-    if (paths.empty()) return;
+    if (paths.size() != tab->SelectedCount() || !app::AreCloudFilesPaths(paths)) return;
     const HWND hwnd = s.hwnd;
     // Its own thread: a large pinned tree must not hold up folder loads queued
     // on the worker pool.
@@ -1964,7 +1964,8 @@ void DispatchMenuCommand(AppState& s, int cmd) {
         return;
     }
     const bool needs_files=cmd==app::CmdProperties || cmd==app::CmdOpenPath || cmd==app::CmdOpenInNewTab || cmd==app::CmdOpenNativeExplorer || cmd==app::CmdRename ||
-        cmd==app::CmdGroupIntoFolder || cmd==app::CmdDissolveFolder || cmd==app::CmdSetAlias;
+        cmd==app::CmdGroupIntoFolder || cmd==app::CmdDissolveFolder || cmd==app::CmdSetAlias ||
+        cmd==app::CmdCloudKeep || cmd==app::CmdCloudFree;
     if(needs_files && DeferContentSelection(s,[cmd](AppState& v){DispatchMenuCommand(v,cmd);})) return;
     if (cmd >= app::CmdViewBase && cmd < app::CmdViewBase + 8) {
         ChooseViewMode(s, ui::ViewModeFromIndex(cmd - app::CmdViewBase));
@@ -2533,11 +2534,12 @@ void AdaptItemMenu(AppState& s, std::vector<ui::FluentMenuItem>& items, const ap
     items.insert(open == items.end() ? items.begin() : open + 1, verbs.begin(), verbs.end());
 }
 
-// A selection inside a Cloud Files folder (OneDrive, WPS网盘, ...) gets
+// A selection of Cloud Files entries (OneDrive, WPS网盘, ...) gets
 // 始终保留在此设备上 / 释放空间 right after 打开, as Explorer does. Each greys
 // out when it would change nothing for any selected item.
-void AppendCloudPinCommands(const app::Tab& tab, std::vector<ui::FluentMenuItem>& items) {
-    if (!tab.snapshot || tab.SelectedCount() == 0 || !app::IsUnderCloudFilesRoot(tab.current_path)) return;
+void AppendCloudPinCommands(const app::Tab& tab, const std::vector<std::wstring>& paths,
+                            std::vector<ui::FluentMenuItem>& items) {
+    if (paths.size() != tab.SelectedCount() || !app::AreCloudFilesPaths(paths)) return;
     bool can_keep = false, can_free = false, all_remote_files = true;
     for (int index : tab.SelectedIndices()) {
         if (index < 0 || index >= static_cast<int>(tab.EntryCount())) continue;
@@ -2741,7 +2743,7 @@ std::vector<ui::FluentMenuItem> BuildFinderItemMenu(
         items.insert(items.begin() + 1, std::move(compare));
     }
     if (tab) AdaptItemMenu(s, items, app::ComputeSelectionCaps(*tab, &s.places));
-    if (tab) AppendCloudPinCommands(*tab, items);
+    if (tab) AppendCloudPinCommands(*tab, paths, items);
     return items;
 }
 

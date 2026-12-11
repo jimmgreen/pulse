@@ -411,10 +411,18 @@ void ToggleGlobalSearch(AppState& s, bool double_ctrl, WPARAM trigger_token) {
     // Queued input may arrive after the setting was disabled.
     if (double_ctrl && (!s.appPrefs.global_search_double_ctrl || !s.core.doubleCtrl.IsCurrentTrigger(trigger_token))) return;
     if (double_ctrl ? !s.core.doubleCtrl.Running() : !s.globalSearchHotkey.Registered()) return;
-    if (double_ctrl && DoubleCtrlWatcher::QuietMoment()) return;
+    if (double_ctrl && DoubleCtrlWatcher::PresentationActive()) {
+        diagnostics::runtime::Event("search_summon_presentation");
+        return;
+    }
     // Two Ctrl taps over an Open / Save dialog go to its jump bar.
-    if (double_ctrl && s.core.dialogJump.FocusSearch()) return;
-    if (s.globalSearchWindow.Visibility() != app::SearchVisibility::Hidden) {
+    if (double_ctrl && s.core.dialogJump.FocusSearch()) {
+        diagnostics::runtime::Event("search_summon_dialog_jump");
+        return;
+    }
+    const auto visibility = s.globalSearchWindow.Visibility();
+    if (visibility != app::SearchVisibility::Hidden &&
+        !(double_ctrl && visibility == app::SearchVisibility::VisibleUnfocused)) {
         s.globalSearchWindow.Hide();
         return;
     }

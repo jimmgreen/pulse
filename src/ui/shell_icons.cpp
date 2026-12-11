@@ -2,6 +2,7 @@
 #include "shell_icons.h"
 #include "../common/path_utils.h"
 #include "../common/shell_id.h"
+#include "../fs/cloud_state.h"
 #include "../fs/drive_kind.h"
 
 #include <commoncontrols.h>
@@ -287,7 +288,9 @@ int ShellIconCache::ImageListId(float desired_pixels) noexcept {
 
 bool ShellIconCache::NeedsExactIcon(const std::wstring& name, bool is_dir,
                                     const std::wstring& path, DWORD attrs) {
-    if (path.empty()) return false;
+    // A path-based icon handler can open a cloud placeholder. Its registered
+    // type icon is resolved by extension, shared by all files of that type.
+    if (path.empty() || fs::IsCloudPlaceholder(attrs)) return false;
     // On spinning HDDs, avoid per-file SHGetFileInfoW + third-party overlay COM
     // handler queries for ordinary files/folders (which contend for the single
     // disk head). Still resolve per-file icon types, drive roots, shell

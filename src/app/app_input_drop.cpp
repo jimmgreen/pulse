@@ -17,6 +17,7 @@
 #include "app_wall_hint.h"
 #include "app_vfs_ops.h"
 #include "arrival_select.h"
+#include "cloud_roots.h"
 #include "pane_column_input.h"
 #include "keymap.h"
 #include "../ui/breadcrumb_dropdown.h"
@@ -937,8 +938,12 @@ static DWORD ResolveDropTargetImpl(AppState& s, const std::vector<std::wstring>&
     }
 
     std::wstring destName;
-    const bool file_row = hit.region == ui::HitTestResult::Row && hit.index >= 0 &&
-        tab->snapshot && hit.index < (int)tab->EntryCount() && !tab->EntryAt(hit.index).is_dir;
+    const bool on_row = hit.region == ui::HitTestResult::Row && hit.index >= 0 &&
+        tab->snapshot && hit.index < static_cast<int>(tab->EntryCount());
+    const fs::DirEntry hit_entry = on_row ? tab->EntryAt(static_cast<size_t>(hit.index)) : fs::DirEntry{};
+    std::wstring launcher_folder;
+    if (hit_entry.pc_launcher) launcher_folder = app::ThisPcLauncherFolder(hit_entry.full_path);
+    const bool file_row = on_row && !hit_entry.is_dir && !hit_entry.pc_launcher;
     // A program opens the items only when they land on its icon or name;
     // the rest of its row takes them into the folder, like blank space.
     const std::wstring launch_program = file_sources && file_row && hit.on_name
@@ -983,14 +988,11 @@ static DWORD ResolveDropTargetImpl(AppState& s, const std::vector<std::wstring>&
         s.springRow = -1;
         destName = BaseName(s.dropDestDir);
         if (destName.empty()) destName = s.dropDestDir;
-    } else if (hit.region == ui::HitTestResult::Row && hit.index >= 0 &&
-        tab->snapshot && hit.index < (int)tab->EntryCount() &&
-        tab->EntryAt(hit.index).is_dir) {
+    } else if (on_row && (hit_entry.is_dir || !launcher_folder.empty())) {
         if (!file_sources && tab->net_readonly) return RejectDropTarget(s);
-        if (tab->EntryAt(hit.index).change_record_only ||
-            !tab->EntryAt(hit.index).recycle_path.empty())
+        if (hit_entry.change_record_only || !hit_entry.recycle_path.empty())
             return bandizip_fast ? RejectDropTarget(s) : DROPEFFECT_NONE;
-        std::wstring full = EntryFullPath(*tab, hit.index);
+        std::wstring full = launcher_folder.empty() ? EntryFullPath(*tab, hit.index) : std::move(launcher_folder);
         if (full.empty()) return bandizip_fast ? RejectDropTarget(s) : DROPEFFECT_NONE;
         // The dragged folder's own row neither accepts the drop nor
         // spring-opens: pausing on it right after the drag starts is common.
@@ -1003,7 +1005,7 @@ static DWORD ResolveDropTargetImpl(AppState& s, const std::vector<std::wstring>&
         s.dropDestDir = full;
         s.dropRow = hit.index;
         s.dropPaneIndex = hit.pane_index;
-        destName = tab->EntryAt(hit.index).name;
+        destName = hit_entry.name;
 
         // Spring-loaded: hover 800ms on a folder row enters it (ui.md §7.8).
         if (s.springRow != hit.index) {

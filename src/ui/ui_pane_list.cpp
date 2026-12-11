@@ -3582,7 +3582,8 @@ void MainRenderer::DrawEntryIcon(const ListEntryView& entry, float x, float y, f
     if (entry.launcher_rgb && compositor_ && compositor_->Dc()) {
         auto* dc = compositor_->Dc();
         // 网盘程序入口: the icon the program registered (as Explorer shows it).
-        if (ID2D1Bitmap* own = icon_cache_.ExactBitmapFor(entry.path, size)) {
+        const std::wstring& icon_path = entry.thumb_path.empty() ? entry.path : entry.thumb_path;
+        if (ID2D1Bitmap* own = icon_cache_.ExactBitmapFor(icon_path, size)) {
             if (ID2D1Effect* effect = saturation < 0.999f ? IconDesaturateEffect(saturation, opacity) : nullptr) {
                 const D2D1_SIZE_F bmp_size = own->GetSize();
                 if (bmp_size.width > 0.0f && bmp_size.height > 0.0f) {
@@ -6990,8 +6991,11 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
         }
         if (tree_guides.hi_level >= 0) tree_hi_row = tree_guides.hi_first - 1;
     }
-    if (pane_index >= 0 && pane_index < static_cast<int>(tree_guides_drawn_.size()))
-        tree_guides_drawn_[static_cast<size_t>(pane_index)] = !tree_guides.rows.empty();
+    if (pane_index >= 0 && pane_index < static_cast<int>(tree_guides_drawn_.size())) {
+        // BuildTreeGuides also emits an empty record for every top-level row.
+        // Only a visible branch or highlighted parent can change beyond the two hover rows.
+        tree_guides_drawn_[static_cast<size_t>(pane_index)] = tree_hi_row >= 0 || tree_guides.has_child_rows;
+    }
     const auto drawTreeChevron = [&](const DetailsTreeRow& tr, const D2D1_RECT_F& cell, float baseX,
                                      bool strong, bool accent) {
         const float cx = baseX + (static_cast<float>(tr.depth) * kTreeIndentDip +
@@ -7105,7 +7109,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
             if (frame_partial_) {
                 if (cell.right <= frame_damage_.left || cell.left >= frame_damage_.right ||
                     cell.bottom <= frame_damage_.top || cell.top >= frame_damage_.bottom) continue;
-            } else if (drawn_rows && detailsView) {
+            } else if (drawn_rows && (detailsView || EmbeddedPickerLayout())) {
                 drawn_rows->emplace_back(src, cell);
             }
             if(vm.content_results && !vm.content_results->Ready(static_cast<size_t>(src))) {

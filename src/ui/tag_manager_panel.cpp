@@ -191,13 +191,11 @@ void Layout(State& s) {
     // filter never resizes the card under the pointer.
     const size_t shown = (std::max)(size_t{1}, (std::min)(s.rows->size(), kMaxVisibleRows));
     const float list_h = kRowH * static_cast<float>(shown);
-    const float card_h = kPadTop + kTitleH + kHintH + kListGap + list_h + kFooterGap + 1.0f +
-                         kFooterGap + kFooterH + kPadBottom;
     const float m = static_cast<float>(kShadow);
     auto rect = [&](float l, float t, float r, float b) {
         return D2D1::RectF(m + Px(s, l), m + Px(s, t), m + Px(s, r), m + Px(s, b));
     };
-    s.r_card = rect(0.0f, 0.0f, kCardW, card_h);
+    s.r_card = rect(0.0f, 0.0f, kCardW, 0.0f);
     float y = kPadTop;
     const float title_top = m + Px(s, y);
     const float title_bottom = m + Px(s, y + kTitleH);
@@ -217,22 +215,33 @@ void Layout(State& s) {
     y += list_h + kFooterGap;
     s.r_divider = rect(kPadX, y, kCardW - kPadX, y + 1.0f);
     y += 1.0f + kFooterGap;
-    const float footer_top = m + Px(s, y);
-    const float footer_bottom = m + Px(s, y + kFooterH);
-    const float done_w = (std::max)(Px(s, 80.0f), s.painter.MeasureButtonWidth(s.text->done));
-    s.r_done = D2D1::RectF(s.r_card.right - Px(s, kPadX) - done_w, footer_top,
-                           s.r_card.right - Px(s, kPadX), footer_bottom);
-    float left = s.r_card.left + Px(s, kPadX);
-    const auto place = [&](D2D1_RECT_F& r, const std::wstring& label, const wchar_t* glyph) {
-        const float w = s.painter.MeasureButtonWidth(label, glyph);
-        r = D2D1::RectF(left, footer_top, left + w, footer_bottom);
-        left += w + Px(s, 6.0f);
+    const float row_left = s.r_divider.left;
+    const float row_right = s.r_divider.right;
+    const float gap = Px(s, 6.0f);
+    const float button_h = Px(s, kFooterH);
+    float top = m + Px(s, y);
+    float left = row_left;
+    const auto place = [&](D2D1_RECT_F& r, const std::wstring& label, const wchar_t* glyph,
+                           bool align_right = false) {
+        const float min_w = (std::min)(s.painter.MeasureButtonWidth(label, glyph), row_right - row_left);
+        if (left + min_w > row_right) {
+            left = row_left;
+            top += button_h + gap;
+        }
+        if (align_right) {
+            const float preferred_w = (std::max)(min_w, Px(s, 80.0f));
+            left = (std::max)(left, row_right - preferred_w);
+        }
+        r = D2D1::RectF(left, top, align_right ? row_right : left + min_w, top + button_h);
+        left = r.right + gap;
     };
     place(s.r_merge, s.text->merge, L"\xE8B8");
     place(s.r_group, s.text->group, L"\xE8B7");
     place(s.r_delete, s.text->remove, L"\xE74D");
+    place(s.r_done, s.text->done, L"", true);
+    s.r_card.bottom = s.r_done.bottom + Px(s, kPadBottom);
     s.win_w = static_cast<int>(std::lround(Px(s, kCardW))) + kShadow * 2;
-    s.win_h = static_cast<int>(std::lround(Px(s, card_h))) + kShadow * 2;
+    s.win_h = static_cast<int>(std::ceil(s.r_card.bottom)) + kShadow;
     ClampScroll(s);
 }
 
@@ -866,6 +875,7 @@ void Init(State& s, Compositor* compositor, float scale, const Theme& theme,
     s.max_favorites = max_favorites;
     s.painter.SetCompositor(compositor);
     s.painter.SetScale(s.scale);
+    s.painter.EnsureTextFormats();
     Filter(s);
     Layout(s);
     s.focus = PositionOf(s, view.focus);

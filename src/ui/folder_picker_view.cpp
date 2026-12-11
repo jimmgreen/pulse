@@ -1756,7 +1756,7 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
         painter.DrawButton({l.live_rename, FitEnd(compositor, compositor.TextFormat(), c.live_rename_text,
             std::max(0.0f, l.live_rename.right - l.live_rename.left - Dip(scale, 24.0f))), {}, fluent::ButtonKind::Standard,
             StateFor(c, kPickLiveRename, c.save_actions_enabled)});
-        painter.DrawButton({l.live_save, c.live_save_text, {}, fluent::ButtonKind::Standard,
+        painter.DrawButton({l.live_save, c.live_save_text, {}, c.live_replace ? fluent::ButtonKind::Danger : fluent::ButtonKind::Standard,
             StateFor(c, kPickLiveSave, c.save_actions_enabled)});
     }
     if (c.live_conflict && !c.overwrite_pending)

@@ -58,6 +58,15 @@ set(PULSE_PICKER_INPROCESS_SOURCES
     src/ui/ui_fluent_svg.cpp
     src/ui/ui_details_panel.cpp
     src/ui/ui_pane_list.cpp
+    src/ui/icon_theme_cache.cpp
+    src/ui/store_icons.cpp
+    src/app/extension_decorators_ui.cpp
+    src/app/extensions/decorator_registry.cpp
+    src/app/extensions/manifest.cpp
+    src/app/extensions/package_store.cpp
+    src/app/extensions/package_signature.cpp
+    src/app/extensions/native_image_verify.cpp
+    src/common/json_value.cpp
     src/ui/ui_tray_shelf.cpp
     src/ui/shelf_shared.cpp
     src/ui/ui_toolbar.cpp
@@ -198,7 +207,7 @@ target_link_libraries(pulse_picker_ui_proof PRIVATE
     pulse_localization pulse_runtime_log pulse_fs_watch pulse_text pulse_sqlite_core pulse_virtual_disk pulse_dialog_bundle
     d3d11 d2d1 dwrite dxgi dcomp dwmapi shcore ole32 oleaut32 shell32 uuid
     comctl32 advapi32 shlwapi version windowscodecs gdi32 gdiplus uxtheme
-    netapi32 mpr bcrypt propsys cfgmgr32 winhttp crypt32 secur32
+    netapi32 mpr bcrypt propsys cfgmgr32 winhttp crypt32 secur32 wintrust
     mf mfplat mfreadwrite mfuuid mfplay winmm psapi)
 target_link_options(pulse_picker_ui_proof PRIVATE /MANIFEST:NO)
 # Built for size like Release pulse.exe (PULSE_SIZE_DEFAULT in CMakeLists.txt).

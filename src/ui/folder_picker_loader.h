@@ -23,6 +23,7 @@ struct PickerValidation {
     DWORD error = ERROR_SUCCESS;
     std::wstring failed_path;
     bool overwrite_required = false;
+    bool overwrite_confirmed = false;
     bool save_access_checked = false;
     bool save_file_ok_checked = false;
     uint64_t save_ui_generation = 0;
@@ -52,7 +53,8 @@ public:
     void Validate(uint64_t generation, std::wstring current, std::vector<std::wstring> names,
                   PickerMode mode, PickerOptions options = {});
     void CreateFolder(uint64_t generation, std::wstring current, std::wstring name);
-    void ValidateSave(uint64_t generation, SaveTargetRequest request);
+    void ValidateSave(uint64_t generation, SaveTargetRequest request,
+                      std::optional<SaveConfirmationSnapshot> overwrite_consent = {});
     void PrepareSaveDirectories(uint64_t generation, SaveTargetRequest request, uint32_t native_options,
                                 std::optional<SaveDirectoryPlan> approved = {});
     static std::unique_ptr<PickerSaveDirectories> TakeSaveDirectories(LPARAM lparam);

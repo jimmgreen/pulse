@@ -183,6 +183,7 @@ struct FolderPickerChrome {
     bool summary_warning_error = false;
     bool overwrite_pending = false;
     bool live_conflict = false;
+    bool live_replace = false;
     std::wstring live_conflict_text, live_rename_text, live_save_text;
     std::vector<PickerOptionChip> save_suggestions;
     bool save_actions_enabled = false;

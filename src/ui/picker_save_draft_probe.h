@@ -1,5 +1,6 @@
 #pragma once
 
+#include "file_save_revalidation.h"
 #include "preview_resource_budget.h"
 #include "../fs/fs_enum.h"
 #include <condition_variable>
@@ -23,6 +24,7 @@ public:
         bool space_known = false;
         uint64_t free_bytes = 0;
         DWORD parent_attributes = INVALID_FILE_ATTRIBUTES;
+        std::optional<SaveConfirmationSnapshot> overwrite_candidate;
     };
     using Probe = std::function<void(Result&)>;
     explicit PickerSaveDraftProbe(Probe probe = ReadAttributes) : probe_(std::move(probe)) {}
@@ -48,7 +50,8 @@ public:
         }
         CancelSynchronousIo(worker_.native_handle());
     }
-    bool Start(uint64_t generation, const std::wstring& path) {
+    bool Start(uint64_t generation, const std::wstring& path,
+               std::optional<SaveTargetRequest> overwrite_request = {}) {
         Cancel();
         if (!state_) {
             static auto* budget = new PreviewResourceBudget(4);
@@ -60,7 +63,7 @@ public:
                     (void)lease;
                     ThreadErrorMode mode;
                     for (;;) {
-                        Result request;
+                        Request request;
                         uint64_t serial = 0;
                         {
                             std::unique_lock lock(state->mutex);
@@ -70,17 +73,31 @@ public:
                             state->pending.reset();
                             serial = state->serial;
                         }
-                        try { probe(request); }
+                        auto& result = request.result;
+                        try {
+                            probe(result);
+                            if (request.overwrite && result.attributes != INVALID_FILE_ATTRIBUTES &&
+                                !(result.attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                                const auto cancelled = [&] {
+                                    std::lock_guard lock(state->mutex);
+                                    return state->stop || serial != state->serial;
+                                };
+                                auto save = CaptureSaveConfirmation(*request.overwrite, cancelled);
+                                if (save.state == SaveRevalidationState::ConfirmOverwrite && save.snapshot &&
+                                    save.snapshot->Path() == result.path)
+                                    result.overwrite_candidate = std::move(save.snapshot);
+                            }
+                        }
                         catch (...) {
-                            request.attributes = INVALID_FILE_ATTRIBUTES;
-                            request.error = ERROR_GEN_FAILURE;
-                            request.space_known = false;
-                            request.free_bytes = 0;
-                            request.parent_attributes = INVALID_FILE_ATTRIBUTES;
+                            result.attributes = INVALID_FILE_ATTRIBUTES;
+                            result.error = ERROR_GEN_FAILURE;
+                            result.space_known = false;
+                            result.free_bytes = 0;
+                            result.parent_attributes = INVALID_FILE_ATTRIBUTES;
                         }
                         std::lock_guard lock(state->mutex);
                         if (state->stop) return;
-                        if (serial == state->serial) state->result = std::move(request);
+                        if (serial == state->serial) state->result = std::move(result);
                     }
                 });
             } catch (...) { return false; }
@@ -88,7 +105,7 @@ public:
         }
         {
             std::lock_guard lock(state_->mutex);
-            state_->pending = Result{generation, path};
+            state_->pending = Request{Result{generation, path}, std::move(overwrite_request)};
         }
         state_->wake.notify_one();
         return true;
@@ -102,6 +119,10 @@ public:
         return {};
     }
 private:
+    struct Request {
+        Result result;
+        std::optional<SaveTargetRequest> overwrite;
+    };
     struct ThreadErrorMode {
         DWORD previous = 0;
         bool changed = SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &previous) != FALSE;
@@ -112,7 +133,8 @@ private:
         std::condition_variable wake;
         bool stop = false;
         uint64_t serial = 0;
-        std::optional<Result> pending, result;
+        std::optional<Request> pending;
+        std::optional<Result> result;
     };
     static void ReadAttributes(Result& result) {
         result.attributes = INVALID_FILE_ATTRIBUTES;

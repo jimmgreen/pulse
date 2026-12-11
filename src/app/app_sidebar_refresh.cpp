@@ -237,6 +237,7 @@ bool TickSidebarRefresh(AppState& state, ULONGLONG now) {
                 const DWORD current = ListedLetters(result.drives);
                 result.system_networks = std::move(state.sidebar.system_networks);
                 state.sidebar = std::move(result);
+                SyncVisibleWatches(state);
                 SyncDeviceSidebar(state);
                 SyncSavedSearchSidebar(state);
                 ApplyRecycleOccupancy(state);

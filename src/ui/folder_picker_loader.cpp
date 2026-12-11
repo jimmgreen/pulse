@@ -785,24 +785,38 @@ void PickerLoader::PrepareSaveDirectories(uint64_t generation, SaveTargetRequest
     target_->changed.notify_one();
 }
 
-void PickerLoader::ValidateSave(uint64_t generation, SaveTargetRequest request) {
+void PickerLoader::ValidateSave(uint64_t generation, SaveTargetRequest request,
+                                std::optional<SaveConfirmationSnapshot> overwrite_consent) {
     std::lock_guard guard(target_->lock);
     ++target_->serial;
-    target_->pending = [target = target_.get(), generation, request = std::move(request)](uint64_t serial) {
+    target_->pending = [target = target_.get(), generation, request = std::move(request),
+                        overwrite_consent = std::move(overwrite_consent)](uint64_t serial) {
         auto cancelled = [&] { return target->serial.load() != serial; };
         if (cancelled()) return;
         auto result = std::make_unique<PickerValidation>();
         result->generation = generation;
         const auto resolved = ResolveSaveTarget(request);
         result->failed_path = resolved.path.empty() ? request.filename : resolved.path;
-        auto save = CaptureSaveConfirmation(request, cancelled);
-        // Initially typing a folder retains the existing navigation behavior.
-        // A folder replacing a confirmed file is never treated as navigation.
-        if (save.error == ERROR_DIRECTORY && !cancelled()) {
-            const auto initial = ValidateSaveTarget(request);
-            if (initial.state == SaveTargetState::TargetDirectory) result->navigate = initial.path;
-            else ApplySaveSnapshot(*result, std::move(save));
-        } else ApplySaveSnapshot(*result, std::move(save));
+        if (overwrite_consent) {
+            if (resolved.state != SaveTargetState::Resolved || resolved.path != overwrite_consent->Path() ||
+                resolved.filter_index != overwrite_consent->FilterIndex()) {
+                result->error = ERROR_FILE_INVALID;
+            } else {
+                auto save = RevalidateSaveConfirmation(*overwrite_consent, cancelled);
+                result->overwrite_confirmed = save.state == SaveRevalidationState::Ready && save.snapshot &&
+                    save.snapshot->TargetExists();
+                ApplySaveSnapshot(*result, std::move(save));
+                // The host's OnOverwrite callback still governs replacement.
+                result->overwrite_required |= result->overwrite_confirmed;
+            }
+        } else {
+            auto save = CaptureSaveConfirmation(request, cancelled);
+            if (save.error == ERROR_DIRECTORY && !cancelled()) {
+                const auto initial = ValidateSaveTarget(request);
+                if (initial.state == SaveTargetState::TargetDirectory) result->navigate = initial.path;
+                else ApplySaveSnapshot(*result, std::move(save));
+            } else ApplySaveSnapshot(*result, std::move(save));
+        }
         if (target->capture_save_followup && !result->error && !result->save_file_ok_checked &&
             result->save_snapshot && result->paths.size() == 1) {
             picker_save::Stamp before;

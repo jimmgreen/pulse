@@ -529,8 +529,12 @@ ArgAsk AskOpenWith(AppState& s, const json::Value& args) {
 ArgAsk AskCloudPin(AppState& s, bool keep) {
     const Tab* tab = ActiveTab(s);
     const Target t = SelectionTarget(s);
-    if (!tab || t.paths.empty() || !IsUnderCloudFilesRoot(tab->current_path)) return NoCard(ArgAsk::State::Fail);
-    const std::wstring provider = CloudRootLabelFor(t.paths[0]);
+    if (!tab || t.paths.size() != tab->SelectedCount() || !AreCloudFilesPaths(t.paths))
+        return NoCard(ArgAsk::State::Fail);
+    std::wstring provider = CloudRootLabelFor(t.paths.front());
+    if (provider.empty() || std::any_of(std::next(t.paths.begin()), t.paths.end(), [&](const std::wstring& path) {
+            return CloudRootLabelFor(path) != provider;
+        })) provider = Text(I::CloudProviderGeneric);
     ArgAsk a;
     a.icon = AskIcon::Cloud;
     a.title = Text(keep ? I::AiCloudKeepT : I::AiCloudFreeT);

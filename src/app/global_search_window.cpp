@@ -4002,6 +4002,11 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("present-done");
         if (activation.Generation() != opening_generation) return true;
         const bool focused = GetForegroundWindow() == hwnd;
         if (focused) { activation.Activated(); SetFocus(edit); }
+        if (!focused && trigger == app::SearchTrigger::DoubleCtrl && GetForegroundWindow() == opening_foreground) {
+            // The OS may deny focus even for a user gesture. Put the popup
+            // above regular windows so it remains accessible by click.
+            SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
         diagnostics::runtime::Event("search_activation_attempt", {{"id", diagnostic_id},
             {"accepted", activated}, {"direct_accepted", foreground_attempt.direct_accepted},
             {"mouse_pulse_sent", foreground_attempt.mouse_pulse_sent}, {"pulse_error", foreground_attempt.pulse_error},

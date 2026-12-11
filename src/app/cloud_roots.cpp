@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cwctype>
 #include <memory>
+#include <string_view>
 
 namespace pulse::app {
 namespace {
@@ -237,15 +238,56 @@ std::vector<CloudRoot> ReadSyncRootCloudRoots(const CloudRegistry& registry) {
     return out;
 }
 
+namespace {
+std::wstring ResolveLocalCloudFolder(const std::wstring& path) {
+    const std::wstring plain = NormalizeCloudRootPath(path);
+    if (plain.size() < 3 || plain[1] != L':' || plain[2] != L'\\') return {};
+    const std::wstring drive = plain.substr(0, 3);
+    if (GetDriveTypeW(drive.c_str()) != DRIVE_FIXED) return {};
+    const std::wstring extended = L"\\\\?\\" + plain;
+    const HANDLE folder = CreateFileW(extended.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (folder == INVALID_HANDLE_VALUE) return {};
+    constexpr DWORD flags = FILE_NAME_NORMALIZED | VOLUME_NAME_GUID;
+    const DWORD needed = GetFinalPathNameByHandleW(folder, nullptr, 0, flags);
+    std::wstring resolved(needed, L'\0');
+    const DWORD length = needed ? GetFinalPathNameByHandleW(folder, resolved.data(), needed, flags) : 0;
+    CloseHandle(folder);
+    if (!length || length >= needed) return {};
+    resolved.resize(length);
+    return resolved;
+}
+} // namespace
+
 void MergeCloudRoots(std::vector<CloudRoot>& into, std::vector<CloudRoot> more,
                      const std::function<bool(const std::wstring&)>& is_directory) {
+    std::vector<std::optional<std::wstring>> resolved(into.size());
     for (auto& root : more) {
         if (root.path.empty()) continue;
-        const bool listed = std::any_of(into.begin(), into.end(),
+        auto listed = std::find_if(into.begin(), into.end(),
             [&](const CloudRoot& r) { return SameCloudRootPath(r.path, root.path); });
-        if (listed) continue;
+        if (listed != into.end()) continue;
         if (is_directory && !is_directory(root.path)) continue;
+        std::optional<std::wstring> final_path;
+        for (size_t i = 0; i < into.size(); ++i) {
+            auto& existing = into[i];
+            if (root.label.empty() || !EqualsNoCase(existing.label, root.label)) continue;
+            if (!final_path) final_path = ResolveLocalCloudFolder(root.path);
+            if (final_path->empty()) break;
+            auto& existing_path = resolved[i];
+            if (!existing_path) existing_path = ResolveLocalCloudFolder(existing.path);
+            if (existing_path->empty() || !EqualsNoCase(*existing_path, *final_path)) continue;
+            // Keep the registered sync path for status and pin operations, and
+            // retain the navigation entry's label, position and Shell icon.
+            if (root.source == CloudRootSource::SyncRoot && existing.source == CloudRootSource::NavigationPane)
+                existing.path = std::move(root.path);
+            listed = into.begin() + static_cast<std::ptrdiff_t>(i);
+            break;
+        }
+        if (listed != into.end()) continue;
         into.push_back(std::move(root));
+        resolved.push_back(std::move(final_path));
     }
 }
 
@@ -261,47 +303,77 @@ void PublishCloudFilesRoots(std::vector<std::wstring> roots) {
 }
 
 namespace {
-// Pane paths may carry the long-path prefix; sync roots never do.
-std::wstring WithoutLongPrefix(const std::wstring& raw) {
-    if (raw.rfind(L"\\\\?\\UNC\\", 0) == 0) return L"\\\\" + raw.substr(8);
-    if (raw.rfind(L"\\\\?\\", 0) == 0) return raw.substr(4);
-    return raw;
-}
 bool PathUnderRoot(const std::wstring& path, const std::wstring& root) {
-    if (root.empty() || path.size() < root.size() ||
-        _wcsnicmp(path.c_str(), root.c_str(), root.size()) != 0) return false;
-    return path.size() == root.size() || path[root.size()] == L'\\' || root.back() == L'\\';
+    std::wstring_view tail(path);
+    std::wstring_view root_tail(root);
+    if (tail.starts_with(L"\\\\?\\UNC\\")) {
+        if (!root_tail.starts_with(L"\\\\")) return false;
+        tail.remove_prefix(8);
+        root_tail.remove_prefix(2);
+    } else if (tail.starts_with(L"\\\\?\\")) {
+        tail.remove_prefix(4);
+    }
+    if (root_tail.empty() || tail.size() < root_tail.size() ||
+        _wcsnicmp(tail.data(), root_tail.data(), root_tail.size()) != 0) return false;
+    return tail.size() == root_tail.size() || tail[root_tail.size()] == L'\\' || root_tail.back() == L'\\';
 }
-std::atomic<std::shared_ptr<const std::vector<std::pair<std::wstring, std::wstring>>>> g_cloud_root_labels;
+
+bool IsUnderAnyRoot(const std::wstring& path, const std::vector<std::wstring>& roots) {
+    return path.size() >= 3 && std::any_of(roots.begin(), roots.end(), [&](const std::wstring& root) {
+        return PathUnderRoot(path, root);
+    });
+}
+
+std::atomic<std::shared_ptr<const std::vector<CloudRootLocation>>> g_cloud_root_labels;
+using LauncherFolders = std::vector<std::pair<std::wstring, std::wstring>>;
+std::atomic<std::shared_ptr<const LauncherFolders>> g_launcher_folders;
 } // namespace
 
-bool IsUnderCloudFilesRoot(const std::wstring& raw) {
+bool IsUnderCloudFilesRoot(const std::wstring& path) {
     const auto roots = g_cloud_files_roots.load();
-    if (!roots || roots->empty() || raw.size() < 3) return false;
-    const std::wstring path = WithoutLongPrefix(raw);
-    for (const auto& root : *roots)
-        if (PathUnderRoot(path, root)) return true;
-    return false;
+    return roots && IsUnderAnyRoot(path, *roots);
+}
+
+bool AreCloudFilesPaths(const std::vector<std::wstring>& paths) {
+    const auto roots = g_cloud_files_roots.load();
+    return roots && !roots->empty() && !paths.empty() &&
+           std::all_of(paths.begin(), paths.end(), [&](const std::wstring& path) {
+               return IsUnderAnyRoot(path, *roots);
+           });
 }
 
 void PublishCloudRootLabels(const std::vector<CloudRoot>& roots) {
-    auto labels = std::make_shared<std::vector<std::pair<std::wstring, std::wstring>>>();
+    auto labels = std::make_shared<std::vector<CloudRootLocation>>();
     for (const auto& root : roots) {
         std::wstring path = NormalizeCloudRootPath(root.path);
-        if (!path.empty() && !root.label.empty()) labels->emplace_back(std::move(path), root.label);
+        if (path.empty() || root.label.empty()) continue;
+        const std::wstring icon_path = root.source == CloudRootSource::NavigationPane && !root.id.empty()
+            ? L"::" + root.id : std::wstring();
+        labels->push_back({std::move(path), root.label, icon_path});
     }
-    g_cloud_root_labels.store(
-        std::shared_ptr<const std::vector<std::pair<std::wstring, std::wstring>>>(std::move(labels)));
+    g_cloud_root_labels.store(std::move(labels));
 }
 
-std::wstring CloudRootLabelFor(const std::wstring& raw) {
+namespace {
+const CloudRootLocation* FindCloudRoot(const std::wstring& path, const std::vector<CloudRootLocation>& labels) {
+    const CloudRootLocation* best = nullptr;
+    for (const auto& entry : labels)
+        if (PathUnderRoot(path, entry.path) && (!best || entry.path.size() > best->path.size())) best = &entry;
+    return best;
+}
+} // namespace
+
+std::optional<CloudRootLocation> CloudRootForPath(const std::wstring& path) {
     const auto labels = g_cloud_root_labels.load();
-    if (!labels || raw.size() < 3) return {};
-    const std::wstring path = WithoutLongPrefix(raw);
-    const std::pair<std::wstring, std::wstring>* best = nullptr;
-    for (const auto& entry : *labels)
-        if (PathUnderRoot(path, entry.first) && (!best || entry.first.size() > best->first.size())) best = &entry;
-    return best ? best->second : std::wstring();
+    const auto* best = labels && path.size() >= 3 ? FindCloudRoot(path, *labels) : nullptr;
+    if (best) return *best;
+    return std::nullopt;
+}
+
+std::wstring CloudRootLabelFor(const std::wstring& path) {
+    const auto labels = g_cloud_root_labels.load();
+    const auto* best = labels && path.size() >= 3 ? FindCloudRoot(path, *labels) : nullptr;
+    return best ? best->label : std::wstring();
 }
 
 std::wstring CurrentUserSidString() {
@@ -409,13 +481,31 @@ std::vector<ThisPcLauncher> ReadThisPcLaunchers(const CloudRegistry& registry) {
 
 std::vector<ThisPcLauncher> CurrentThisPcLaunchers() {
     // Isolated test instances read their private fixture instead.
+    CloudRegistry registry = CloudRegistry::System();
     if (GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", nullptr, 0) > 0) {
         wchar_t prefix[512]{};
         const DWORD n = GetEnvironmentVariableW(L"PULSE_TEST_CLOUD_REG", prefix, ARRAYSIZE(prefix));
         if (n > 0 && n < ARRAYSIZE(prefix))
-            return ReadThisPcLaunchers(CloudRegistry::Fixture(prefix, L"S-1-5-21-pulse-test"));
+            registry = CloudRegistry::Fixture(prefix, L"S-1-5-21-pulse-test");
     }
-    return ReadThisPcLaunchers(CloudRegistry::System());
+    auto launchers = ReadThisPcLaunchers(registry);
+    auto folders = std::make_shared<LauncherFolders>();
+    for (const auto& launcher : launchers) {
+        if (!launcher.target.empty())
+            folders->emplace_back(kThisPcLauncherPrefix + launcher.clsid, launcher.target);
+    }
+    g_launcher_folders.store(std::move(folders));
+    return launchers;
+}
+
+std::wstring ThisPcLauncherFolder(const std::wstring& shell_path) {
+    const auto folders = g_launcher_folders.load();
+    if (folders) {
+        for (const auto& [id, folder] : *folders) {
+            if (EqualsNoCase(id, shell_path)) return folder;
+        }
+    }
+    return {};
 }
 
 } // namespace pulse::app

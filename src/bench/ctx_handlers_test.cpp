@@ -486,6 +486,8 @@ void TestPlaceholderFlyoutFills() {
 class InitFailingExtension final : public IShellExtInit, public IContextMenu {
 public:
     HRESULT init_result = E_FAIL;
+    unsigned initializations = 0;
+    unsigned queries = 0;
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
         if (!out) return E_POINTER;
         *out = nullptr;
@@ -501,10 +503,13 @@ public:
     ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
     ULONG STDMETHODCALLTYPE Release() override { return --refs_; }
     HRESULT STDMETHODCALLTYPE Initialize(PCIDLIST_ABSOLUTE, IDataObject*, HKEY) override {
+        ++initializations;
         return init_result;
     }
-    HRESULT STDMETHODCALLTYPE QueryContextMenu(HMENU, UINT, UINT, UINT, UINT) override {
-        return MAKE_HRESULT(SEVERITY_SUCCESS, 0, 0);
+    HRESULT STDMETHODCALLTYPE QueryContextMenu(HMENU menu, UINT, UINT first, UINT, UINT) override {
+        ++queries;
+        return AppendMenuW(menu, MF_STRING, first, L"Compare")
+            ? MAKE_HRESULT(SEVERITY_SUCCESS, 0, 1) : E_FAIL;
     }
     HRESULT STDMETHODCALLTYPE InvokeCommand(CMINVOKECOMMANDINFO*) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE GetCommandString(UINT_PTR, UINT, UINT*, CHAR*, UINT) override {
@@ -530,6 +535,87 @@ void TestInitializeFailureDropsExtension() {
         static_cast<IShellExtInit*>(&ok), bind, &menu);
     Check(SUCCEEDED(ok_hr) && menu, "an initialized extension yields its menu");
     if (menu) menu->Release();
+}
+
+class ClassicMenuFactory final : public IClassFactory {
+public:
+    InitFailingExtension extension;
+    HRESULT direct_result = S_OK;
+    HRESULT unknown_result = CLASS_E_CLASSNOTAVAILABLE;
+    std::vector<IID> requests;
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (iid != IID_IUnknown && iid != IID_IClassFactory) return E_NOINTERFACE;
+        *out = static_cast<IClassFactory*>(this);
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
+    ULONG STDMETHODCALLTYPE Release() override { return --refs_; }
+    HRESULT STDMETHODCALLTYPE CreateInstance(IUnknown* outer, REFIID iid, void** out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (outer) return CLASS_E_NOAGGREGATION;
+        requests.push_back(iid);
+        const HRESULT hr = iid == IID_IContextMenu ? direct_result : unknown_result;
+        return FAILED(hr) ? hr : extension.QueryInterface(iid, out);
+    }
+    HRESULT STDMETHODCALLTYPE LockServer(BOOL) override { return S_OK; }
+
+private:
+    ULONG refs_ = 1;
+};
+
+void TestClassicMenuActivation() {
+    struct Case {
+        HRESULT direct_result;
+        HRESULT unknown_result;
+        HRESULT init_result;
+        HRESULT expected;
+        bool retries;
+        const char* name;
+    };
+    const Case cases[] = {
+        {S_OK, CLASS_E_CLASSNOTAVAILABLE, S_OK, S_OK, false,
+         "classic factory that rejects IUnknown supplies a menu in one activation"},
+        {S_OK, S_OK, S_OK, S_OK, false, "regular classic factory uses a single activation"},
+        {E_NOINTERFACE, S_OK, S_OK, S_OK, true, "classic activation falls back on E_NOINTERFACE"},
+        {CLASS_E_CLASSNOTAVAILABLE, S_OK, S_OK, S_OK, true,
+         "classic activation falls back on CLASS_E_CLASSNOTAVAILABLE"},
+        {E_ACCESSDENIED, S_OK, S_OK, E_ACCESSDENIED, false, "access denial is returned without a retry"},
+        {S_OK, S_OK, E_INVALIDARG, E_INVALIDARG, false, "failed Initialize drops the menu without a retry"},
+    };
+    for (const auto& test : cases) {
+        ClassicMenuFactory factory;
+        factory.direct_result = test.direct_result;
+        factory.unknown_result = test.unknown_result;
+        factory.extension.init_result = test.init_result;
+        pulse::shell::CtxHandlerDesc handler;
+        DWORD cookie = 0;
+        if (FAILED(CoCreateGuid(&handler.clsid)) ||
+            FAILED(CoRegisterClassObject(handler.clsid, &factory, CLSCTX_LOCAL_SERVER, REGCLS_MULTIPLEUSE, &cookie))) {
+            Check(false, "register isolated classic menu factory");
+            continue;
+        }
+        pulse::shell::CtxBind bind;
+        pulse::shell::CtxHandlerSlot slot;
+        const HRESULT hr = pulse::shell::QueryOneHandler(handler, bind, nullptr, 1, 0x7fff, CMF_NORMAL, slot);
+        std::vector<pulse::shell::CtxItemOut> items;
+        pulse::shell::CollectHandlerItems(slot, false, items);
+        pulse::shell::ReleaseHandlerSlot(slot);
+        CoRevokeClassObject(cookie);
+        const auto& requests = factory.requests;
+        const bool expected_requests = requests.size() == (test.retries ? 2u : 1u) &&
+            requests.front() == IID_IContextMenu && (!test.retries || requests.back() == IID_IUnknown);
+        const bool expected_menu = SUCCEEDED(test.expected)
+            ? items.size() == 1 && items.front().text == L"Compare" && factory.extension.queries == 1
+            : items.empty() && factory.extension.queries == 0;
+        const unsigned expected_initializations = test.expected == E_ACCESSDENIED ? 0u : 1u;
+        Check(hr == test.expected && expected_requests && expected_menu &&
+            factory.extension.initializations == expected_initializations && factory.extension.refs() == 1, test.name);
+    }
 }
 
 // A drive reads Drive + Folder; a folder Directory + Folder + AllFilesystem-
@@ -1072,6 +1158,12 @@ int wmain(int argc, wchar_t** argv) {
         CoUninitialize();
         return passed ? 0 : 1;
     }
+    if (argc > 1 && wcscmp(argv[1], L"--classic-activation") == 0) {
+        TestInitializeFailureDropsExtension();
+        TestClassicMenuActivation();
+        CoUninitialize();
+        return passed ? 0 : 1;
+    }
     TestDynamicMenu(false);
     TestDynamicMenu(true);
     TestDynamicMenu(true, true);
@@ -1086,6 +1178,7 @@ int wmain(int argc, wchar_t** argv) {
     TestSendToFillsAsync();
     TestPlaceholderFlyoutFills();
     TestInitializeFailureDropsExtension();
+    TestClassicMenuActivation();
     TestLocationHandlerKeys();
     TestOpenWithForPrograms();
     TestDefaultMenuConditionalVerbs();

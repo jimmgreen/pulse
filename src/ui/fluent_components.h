@@ -555,6 +555,8 @@ public:
     void SetCompositor(Compositor* compositor) noexcept;
     void SetScale(float scale) noexcept;
     void InvalidateTypography() noexcept;
+    // Prepare the drawing fonts when measuring controls before the first frame.
+    void EnsureTextFormats();
     float Scale() const noexcept { return scale_; }
 
     // Call once before drawing a frame. Updating brush colors does not allocate resources.
@@ -766,7 +768,6 @@ private:
     // A two-stop linear gradient brush from a small cache keyed by the colour
     // pair; the caller sets its start and end points. Null if creation failed.
     ID2D1LinearGradientBrush* CachedGradient(const D2D1_COLOR_F& from, const D2D1_COLOR_F& to);
-    void EnsureTextFormats();
     void EnsureStrokeStyle();
     IDWriteTextFormat* BodyFormat() const noexcept;
     IDWriteTextFormat* CaptionFormat() const noexcept;

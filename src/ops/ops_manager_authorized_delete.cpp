@@ -6,6 +6,7 @@
 #include "transfer_rate_estimator.h"
 #include "transfer_eta_estimator.h"
 #include "recursive_eta_estimator.h"
+#include "multi_root_eta.h"
 #include "../common/localization.h"
 #include "../common/runtime_log.h"
 #include "../common/delete_diagnostics.h"
@@ -192,6 +193,19 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
     bool child_rate_started = false;
     RecursiveEtaEstimator recursive_eta;
     OperationEta advisory;
+    // Several roots: a whole-selection countdown from the finished roots; the
+    // current root's own interval only feeds it (see MultiRootEta).
+    MultiRootEta selection_eta;
+    selection_eta.Reset(req.sources.size());
+    bool root_in_flight = false;
+    uint64_t root_eta_started = 0;
+    const auto presented_eta = [&]() -> OperationEta {
+        if (req.sources.size() <= 1) return advisory;
+        const uint64_t now_eta = eta_now();
+        return selection_eta.Estimate(task_id, GetTickCount64(), now_eta - started, root_in_flight,
+                                      root_in_flight ? now_eta - root_eta_started : 0,
+                                      advisory.task_id == task_id ? &advisory : nullptr);
+    };
     const auto update_rate = [&](OpStatus& status) {
         // Only confirmed source deletions count, including on the elevated path.
         // Skipped sources reduce remaining work without inflating the delete rate.
@@ -209,7 +223,7 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
                 advisory.sample_tick = GetTickCount64();
                 advisory.stage = eta_now() - started < 3000 ? EtaStage::Learning : EtaStage::Unknown;
             }
-            status.eta_detail = advisory;
+            status.eta_detail = presented_eta();
             status.eta_seconds = 0; // inferred ranges never masquerade as authoritative legacy totals
         }
     };
@@ -235,6 +249,7 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
                 const DWORD code = GetLastError();
                 if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) {
                     ++skipped;
+                    selection_eta.RootSettledWithoutSample();
                     continue;
                 }
             }
@@ -258,6 +273,8 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
         bool retrying = false;
         const uint64_t root_started = GetTickCount64();
         const uint64_t recursive_started_at = eta_now();
+        root_in_flight = true;
+        root_eta_started = recursive_started_at;
         uint64_t root_children = 0;
         ElevatedTransferCallbacks callbacks;
         callbacks.authorization = [&](bool awaiting) {
@@ -308,12 +325,8 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
                     advisory.sample_tick = GetTickCount64(); // presentation uses the wall clock, cost learning does not
                     if (advisory.stage == EtaStage::Learning && eta_now() - started >= 3000)
                         advisory.stage = EtaStage::Unknown;
-                    // A current-root interval is not a whole-selection countdown.
-                    if (req.sources.size() != 1 && (advisory.stage == EtaStage::Range || advisory.stage == EtaStage::Finishing)) {
-                        advisory.stage = EtaStage::Unknown;
-                        advisory.lower_seconds = advisory.upper_seconds = 0;
-                        advisory.source = EtaSource::None;
-                    }
+                    // With several roots this current-root interval is never shown as
+                    // the selection's countdown; presented_eta() folds it into one.
                 }
             }
             const auto update = [&](OpStatus& status) {
@@ -347,7 +360,7 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
                 status.completed_items = completed.size();
                 status.scanned_items = scan.scanned_items;
                 status.scanned_bytes = scan.scanned_bytes;
-                if (tree_work) status.eta_detail = advisory;
+                if (tree_work) status.eta_detail = presented_eta();
                 status.phase = scan.moving ? OpPhase::Running : OpPhase::Scanning;
                 if (req.sources.size() <= 1) {
                     status.percent = -1.0f;
@@ -515,6 +528,10 @@ void OpsManager::RunAuthorizedDelete(const OpRequest& req, uint64_t task_id) {
         }
         completed.insert(completed.end(), result.sources.begin(), result.sources.end());
         child_base += root_children;
+        root_in_flight = false;
+        if (SUCCEEDED(result.hr) && !result.cancelled && !item_skipped && !result.sources.empty())
+            selection_eta.RootDone(eta_now() - root_eta_started);
+        else selection_eta.RootSettledWithoutSample();
         if (permanent) completed_roots.insert(result.sources.begin(), result.sources.end());
         const auto finish_item = [&](OpStatus& status) {
             // A retried attempt on a reused elevated session never invokes the

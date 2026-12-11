@@ -1,4 +1,5 @@
 #include "../ui/shell_icons.h"
+#include "../fs/cloud_state.h"
 #include "../ui/thumbnail_artwork_layout.h"
 #include <shellapi.h>
 #include <cstdio>
@@ -309,6 +310,13 @@ struct ShellIconCacheTestAccess {
                   "fixed-icon and unknown types keep the generic icon on a spinning drive");
             check(ShellIconCache::NeedsExactIcon(L"e.exe", false, L"Q:\\data\\e.exe"),
                   "programs still resolve per file on a spinning drive");
+            check(!ShellIconCache::NeedsExactIcon(L"online.docx", false, L"C:\\Sync\\online.docx",
+                                                 pulse::fs::kAttrRecallOnDataAccess) &&
+                      !ShellIconCache::NeedsExactIcon(L"online.ico", false, L"C:\\Sync\\online.ico",
+                                                     FILE_ATTRIBUTE_OFFLINE) &&
+                      ShellIconCache::NeedsExactIcon(L"local.docx", false, L"C:\\Sync\\local.docx",
+                                                     FILE_ATTRIBUTE_ARCHIVE),
+                  "online files use type icons without asking an icon handler to open their path");
             set(L"Pulse.TestPerFile3\\DefaultIcon", nullptr, L"%1");
             const bool cached = !ShellIconCache::NeedsExactIcon(L"c.pulsepf3", false, L"Q:\\data\\c.pulsepf3");
             cache.InvalidateAssociations();

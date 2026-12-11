@@ -704,10 +704,7 @@ std::vector<std::wstring> ConditionalShellVerbs(const std::vector<std::wstring>&
     return verbs;
 }
 
-HRESULT InitContextMenuExtension(IUnknown* extension, const CtxBind& bind, IContextMenu** menu) {
-    if (!menu) return E_POINTER;
-    *menu = nullptr;
-    if (!extension) return E_INVALIDARG;
+static HRESULT InitializeShellExtension(IUnknown* extension, const CtxBind& bind) {
     IShellExtInit* init = nullptr;
     if (SUCCEEDED(extension->QueryInterface(IID_PPV_ARGS(&init))) && init) {
         // Called anyway, WorkFolders (E_INVALIDARG), Portable Devices and
@@ -715,10 +712,19 @@ HRESULT InitContextMenuExtension(IUnknown* extension, const CtxBind& bind, ICont
         // 包含到库中 that Explorer never shows; Open With fails on a drive.
         const HRESULT hr = init->Initialize(bind.folder, bind.data, bind.assoc);
         init->Release();
-        if (FAILED(hr)) return hr;
+        return hr;
     }
-    const HRESULT hr = extension->QueryInterface(IID_PPV_ARGS(menu));
-    return SUCCEEDED(hr) && !*menu ? E_NOINTERFACE : hr;
+    return S_OK;
+}
+
+HRESULT InitContextMenuExtension(IUnknown* extension, const CtxBind& bind, IContextMenu** menu) {
+    if (!menu) return E_POINTER;
+    *menu = nullptr;
+    if (!extension) return E_INVALIDARG;
+    const HRESULT init_hr = InitializeShellExtension(extension, bind);
+    if (FAILED(init_hr)) return init_hr;
+    const HRESULT menu_hr = extension->QueryInterface(IID_PPV_ARGS(menu));
+    return SUCCEEDED(menu_hr) && !*menu ? E_NOINTERFACE : menu_hr;
 }
 
 namespace {
@@ -1021,9 +1027,15 @@ HRESULT QueryOneHandler(const CtxHandlerDesc& handler, const CtxBind& bind,
         if (site) site->Release();
         if (items) items->Release();
     } else {
-        IUnknown* unk = nullptr;
-        hr = CoCreateInstance(handler.clsid, nullptr, CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER,
-                              IID_IUnknown, reinterpret_cast<void**>(&unk));
+        constexpr DWORD context = CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER;
+        IContextMenu* menu = nullptr;
+        // Some factories, including Beyond Compare, choose the extension
+        // implementation from the requested interface and reject IUnknown.
+        hr = CoCreateInstance(handler.clsid, nullptr, context, IID_PPV_ARGS(&menu));
+        IUnknown* unk = menu;
+        if (hr == E_NOINTERFACE || hr == CLASS_E_CLASSNOTAVAILABLE) {
+            hr = CoCreateInstance(handler.clsid, nullptr, context, IID_PPV_ARGS(&unk));
+        }
         if (FAILED(hr) || !unk) return FAILED(hr) ? hr : E_FAIL;
 
         IObjectWithSite* with_site = nullptr;
@@ -1037,7 +1049,15 @@ HRESULT QueryOneHandler(const CtxHandlerDesc& handler, const CtxBind& bind,
             }
             if (items) items->Release();
         }
-        hr = InitContextMenuExtension(unk, bind, &slot.menu);
+        if (menu) {
+            hr = InitializeShellExtension(menu, bind);
+            if (SUCCEEDED(hr)) {
+                slot.menu = menu;
+                unk = nullptr;
+            }
+        } else {
+            hr = InitContextMenuExtension(unk, bind, &slot.menu);
+        }
         if (FAILED(hr) || !slot.menu) {
             if (with_site && slot.site) with_site->SetSite(nullptr);
             if (slot.site) {
@@ -1046,7 +1066,7 @@ HRESULT QueryOneHandler(const CtxHandlerDesc& handler, const CtxBind& bind,
             }
         }
         if (with_site) with_site->Release();
-        unk->Release();
+        if (unk) unk->Release();
     }
     if (FAILED(hr) || !slot.menu) {
         ReleaseHandlerSlot(slot);

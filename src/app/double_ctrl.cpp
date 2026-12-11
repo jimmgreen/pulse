@@ -5,6 +5,8 @@
 namespace pulse {
 namespace {
 constexpr UINT kTrigger = WM_APP + 1;
+constexpr DWORD kHookRetryMs = 2000;
+constexpr DWORD kHookRenewMs = 30000;
 bool IsCtrl(UINT key) { return key == VK_LCONTROL || key == VK_RCONTROL; }
 }
 bool DoubleCtrlDetector::Blocked(UINT except) const {
@@ -13,7 +15,7 @@ bool DoubleCtrlDetector::Blocked(UINT except) const {
     return false;
 }
 
-bool DoubleCtrlDetector::PhysicalKey(UINT key, bool down, uint64_t now, bool injected) {
+bool DoubleCtrlDetector::PhysicalKey(UINT key, bool down, uint32_t now, bool injected) {
     if (key >= pressed_.size()) { Interrupt(); return false; }
     // Either source can release an unclassified startup hold. Never clear a
     // known hold from the other source. Repeated downs remain blocked.
@@ -55,15 +57,24 @@ void DoubleCtrlDetector::Interrupt() {
     phase_ = pressed_[VK_LCONTROL] || pressed_[VK_RCONTROL] ? Phase::Spoiled : Phase::Idle;
 }
 
-bool DoubleCtrlWatcher::QuietMoment() {
+void DoubleCtrlDetector::DiscardReleasedKeys() {
+    for (UINT key = 1; key < pressed_.size(); ++key) {
+        if ((pressed_[key] || injected_[key]) && !(GetAsyncKeyState(static_cast<int>(key)) & 0x8000))
+            pressed_[key] = injected_[key] = false;
+    }
+    Interrupt();
+}
+
+bool DoubleCtrlWatcher::PresentationActive() {
     QUERY_USER_NOTIFICATION_STATE state{};
     if (FAILED(SHQueryUserNotificationState(&state))) return false;
-    return state == QUNS_BUSY || state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE;
+    return state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE;
 }
 
 void DoubleCtrlWatcher::Update(HWND target, UINT message, bool enabled, uint32_t gap_ms) {
     std::lock_guard lock(lifecycle_);
-    if (enabled && target && Running() && target_ == target && message_ == message && gap_ == gap_ms) return;
+    if (enabled && target && thread_.joinable() && target_ == target && message_ == message && gap_ == gap_ms &&
+        WaitForSingleObject(thread_.native_handle(), 0) == WAIT_TIMEOUT) return;
     StopLocked();
     target_ = target;
     message_ = message;
@@ -90,7 +101,6 @@ void DoubleCtrlWatcher::Update(HWND target, UINT message, bool enabled, uint32_t
     }
     // Run publishes readiness on both success and failure. No thread-ID polling.
     WaitForSingleObject(ready_, INFINITE);
-    if (!Running()) StopLocked();
 }
 
 void DoubleCtrlWatcher::Stop() {
@@ -116,8 +126,14 @@ LRESULT CALLBACK DoubleCtrlWatcher::KeyboardProc(int code, WPARAM wparam, LPARAM
         UINT key = event.vkCode;
         if (key == VK_CONTROL) key = (event.flags & LLKHF_EXTENDED) ? VK_RCONTROL : VK_LCONTROL;
         const bool down = wparam == WM_KEYDOWN || wparam == WM_SYSKEYDOWN;
-        if (current_->detector_.PhysicalKey(key, down, GetTickCount64(),
-                (event.flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED)) != 0))
+        const bool injected = (event.flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED)) != 0;
+        // After an idle interval, a release lost at a desktop or device change
+        // must not leave a permanent blocker. Async state here precedes this keydown.
+        if (down && IsCtrl(key) && !injected &&
+            event.time - current_->last_input_ > DoubleCtrlDetector::kHoldMs + current_->gap_)
+            current_->detector_.DiscardReleasedKeys();
+        current_->last_input_ = event.time;
+        if (current_->detector_.PhysicalKey(key, down, event.time, injected))
             PostThreadMessageW(GetCurrentThreadId(), kTrigger, current_->generation_.load(), 0);
     }
     return CallNextHookEx(nullptr, code, wparam, lparam);
@@ -142,55 +158,75 @@ LRESULT CALLBACK DoubleCtrlWatcher::MouseProc(int code, WPARAM wparam, LPARAM lp
         }
         // Track buttons outside a gesture too: an already held button blocks Ctrl.
         // Injected mouse input contaminates, but can never create a Ctrl tap.
-        if (key) current_->detector_.PhysicalKey(key, down, GetTickCount64(),
-            (reinterpret_cast<const MSLLHOOKSTRUCT*>(lparam)->flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) != 0);
+        const auto& event = *reinterpret_cast<const MSLLHOOKSTRUCT*>(lparam);
+        current_->last_input_ = event.time;
+        if (key) current_->detector_.PhysicalKey(key, down, event.time,
+            (event.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) != 0);
         else current_->detector_.Interrupt();
     }
     return CallNextHookEx(nullptr, code, wparam, lparam);
 }
 
-void DoubleCtrlWatcher::Run() {
-    current_ = this;
+bool DoubleCtrlWatcher::RenewHooks(HHOOK& keyboard, HHOOK& mouse) {
+    const auto module = GetModuleHandleW(nullptr);
+    const HHOOK new_keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, KeyboardProc, module, 0);
+    if (!new_keyboard) {
+        error_ = GetLastError();
+        return false;
+    }
+    const HHOOK new_mouse = SetWindowsHookExW(WH_MOUSE_LL, MouseProc, module, 0);
+    if (!new_mouse) {
+        error_ = GetLastError();
+        UnhookWindowsHookEx(new_keyboard);
+        return false;
+    }
+    if (mouse) UnhookWindowsHookEx(mouse);
+    if (keyboard) UnhookWindowsHookEx(keyboard);
+    keyboard = new_keyboard;
+    mouse = new_mouse;
     detector_ = {};
     detector_.SetGap(gap_);
-    MSG msg{};
-    PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
-    const auto module = GetModuleHandleW(nullptr);
-    const HHOOK keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, KeyboardProc, module, 0);
-    HHOOK mouse = nullptr;
-    if (!keyboard) error_ = GetLastError();
-    else {
-        // Install together, not lazily from a callback: no gap can miss a click
-        // or wheel between taps, and callbacks never install hooks.
-        mouse = SetWindowsHookExW(WH_MOUSE_LL, MouseProc, module, 0);
-        if (!mouse) error_ = GetLastError();
-    }
-    // Seed after installation; callbacks run only when this thread pumps.
-    // GetAsyncKeyState in a hook cannot report the current event's new state.
+    last_input_ = GetTickCount();
     for (UINT key = 1; key < 256; ++key) {
         if (key == VK_CONTROL || key == VK_SHIFT || key == VK_MENU) continue;
         if (GetAsyncKeyState(static_cast<int>(key)) & 0x8000) detector_.Prime(key);
     }
-    running_ = keyboard && mouse;
+    error_ = ERROR_SUCCESS;
+    running_ = true;
+    return true;
+}
+
+void DoubleCtrlWatcher::Run() {
+    current_ = this;
+    MSG msg{};
+    PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+    HHOOK keyboard = nullptr, mouse = nullptr;
+    auto next_renew = GetTickCount64() + (RenewHooks(keyboard, mouse) ? kHookRenewMs : kHookRetryMs);
     SetEvent(ready_);
-    if (Running()) {
-        const auto generation = generation_.load();
-        bool done = false;
-        while (!done) {
-            const DWORD wait = MsgWaitForMultipleObjectsEx(1, &stop_, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-            if (wait == WAIT_OBJECT_0) break;
-            if (wait == WAIT_FAILED) { error_ = GetLastError(); break; }
-            for (int count = 0; count < 64 && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE); ++count) {
-                if (msg.message == WM_QUIT) { done = true; break; }
-                if (msg.message == kTrigger && !msg.hwnd) {
-                    if (Running() && generation == generation_.load() && msg.wParam == generation)
-                        PostMessageW(target_, message_, generation, 0);
-                } else {
-                    TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
+    const auto generation = generation_.load();
+    bool done = false;
+    while (!done) {
+        const auto before = GetTickCount64();
+        const DWORD remaining = before < next_renew ? static_cast<DWORD>(next_renew - before) : 0;
+        const DWORD wait = MsgWaitForMultipleObjectsEx(1, &stop_, remaining, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (wait == WAIT_OBJECT_0) break;
+        if (wait == WAIT_FAILED) { error_ = GetLastError(); break; }
+        for (int count = 0; count < 64 && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE); ++count) {
+            if (msg.message == WM_QUIT) { done = true; break; }
+            if (msg.message == kTrigger && !msg.hwnd) {
+                if (Running() && generation == generation_.load() && msg.wParam == generation)
+                    PostMessageW(target_, message_, generation, 0);
+            } else {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
             }
         }
+        const auto now = GetTickCount64();
+        if (done || now < next_renew) continue;
+        // Windows can silently remove a low-level hook. Replace it on the
+        // hook thread between gestures, and retry transient registration failures.
+        if (detector_.Pending(static_cast<uint32_t>(now))) next_renew = now + 100;
+        else next_renew = now + (RenewHooks(keyboard, mouse) ? kHookRenewMs : kHookRetryMs);
     }
     running_ = false;
     if (mouse) UnhookWindowsHookEx(mouse);

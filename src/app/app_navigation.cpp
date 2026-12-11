@@ -3615,14 +3615,9 @@ void SetGroupBy(AppState& s, int group_by) {
 static void OpenThisPcLauncher(AppState& s, const fs::DirEntry& e) {
     const std::wstring_view prefix = app::kThisPcLauncherPrefix;
     if (!std::wstring_view(e.full_path).starts_with(prefix)) return;
-    const std::wstring clsid = e.full_path.substr(prefix.size());
-    for (const auto& launcher : app::CurrentThisPcLaunchers()) {
-        if (_wcsicmp(launcher.clsid.c_str(), clsid.c_str()) != 0) continue;
-        if (!launcher.target.empty()) {
-            NavigateTo(s, launcher.target);
-            return;
-        }
-        break;
+    if (const std::wstring folder = app::ThisPcLauncherFolder(e.full_path); !folder.empty()) {
+        NavigateTo(s, folder);
+        return;
     }
     wchar_t data[MAX_PATH]{};
     const DWORD n = GetEnvironmentVariableW(L"PULSE_TEST_DATA_DIR", data, ARRAYSIZE(data));

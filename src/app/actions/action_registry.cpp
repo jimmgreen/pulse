@@ -570,7 +570,9 @@ void FillGit(AppState& s, ActionView& v) {
 
 void FillCloudPin(AppState& s, ActionView& v) {
     if (!NeedSelection(s, v)) return;
-    if (!IsUnderCloudFilesRoot(ActiveTab(s)->current_path)) Off(v, I::AiCloudNotCloud);
+    const Tab& tab = *ActiveTab(s);
+    const auto paths = SelectedFullPaths(tab);
+    if (paths.size() != tab.SelectedCount() || !AreCloudFilesPaths(paths)) Off(v, I::AiCloudNotCloud);
 }
 
 // 下载并预览: one selected file that is online-only now.

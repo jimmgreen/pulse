@@ -651,6 +651,7 @@ struct DialogJump::Impl {
     std::atomic<HWND> service{nullptr};
     std::atomic<UINT> context_message{0};
     std::atomic<HWND> bar_window{nullptr};
+    std::atomic<HWND> focus_dialog{nullptr};
     std::atomic<bool> showing{false};
     std::atomic<bool> ready{false};
 
@@ -995,10 +996,12 @@ void DialogJump::Impl::Attach(const DialogInfo& info) {
     UpdatePalette();
     Place();
     showing = true;
+    focus_dialog = edit ? info.dialog : nullptr;
 }
 
 void DialogJump::Impl::Detach() {
     bar.glass.session.reset();
+    focus_dialog = nullptr;
     search_requested = false;
     pressed_hit = Hot::None;
     last_interaction_tick = 0;
@@ -2250,9 +2253,12 @@ LRESULT DialogJump::Impl::HandleBar(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     }
-    case kMsgFocus:
-        FocusEdit();
+    case kMsgFocus: {
+        const HWND foreground = GetForegroundWindow();
+        if (!wp || (reinterpret_cast<HWND>(wp) == dlg.dialog &&
+                    (foreground == dlg.dialog || OwnWindow(foreground)))) FocusEdit();
         return 0;
+    }
     case kMsgIndexResult:
         OnIndexResult(static_cast<uint32_t>(wp));
         return 0;
@@ -2373,9 +2379,11 @@ void DialogJump::SetContext(DialogJumpContext context) {
 
 bool DialogJump::FocusSearch() {
     const HWND bar = impl_->bar_window.load();
-    if (!bar || !impl_->showing.load()) return false;
-    PostMessageW(bar, kMsgFocus, 0, 0);
-    return true;
+    const HWND dialog = impl_->focus_dialog.load();
+    const HWND foreground = GetForegroundWindow();
+    if (!bar || !dialog || !foreground || !IsWindowVisible(bar)) return false;
+    if (foreground != dialog && foreground != bar && GetWindow(foreground, GW_OWNER) != bar) return false;
+    return PostMessageW(bar, kMsgFocus, reinterpret_cast<WPARAM>(dialog), 0) != FALSE;
 }
 } // namespace pulse::app
 
