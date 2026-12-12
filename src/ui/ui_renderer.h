@@ -31,6 +31,7 @@
 #include "window_switcher_view.h"
 #include "tab_mru_view.h"
 #include "window_glass_backdrop.h"
+#include "pulse_glass_style.h"
 
 namespace pulse::ui::command_icons { enum class Icon; }
 
@@ -1559,6 +1560,7 @@ private:
     std::shared_ptr<InFrameFlyoutGlass> in_frame_flyout_;
     WindowGlassSettings flyout_settings_{};
     WindowMaterial material_;
+    PulseGlassStyle glass_style_;
     std::shared_ptr<WindowGlassPlate> window_glass_;
     std::shared_ptr<MainLiveGlass> live_glass_;
     std::shared_ptr<WindowUnderlaySource> underlay_source_;

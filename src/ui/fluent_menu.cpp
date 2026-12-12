@@ -1748,7 +1748,8 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                     ? (hover_light ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f) : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.09f))
                     : (dark_ ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f) : D2D1::ColorF(0.0f, 0.0f, 0.0f, 9.0f / 255.0f));
                 fill.a *= (std::max)(0.0f, row_alpha(plate_row));
-                painter_.FillRoundedRect(r, plate_radius_dip_ * scale_, fill);
+                if (!painter_.Glass().Widget(GlassWidget::MenuItem, r, {true, true}, {}))
+                    painter_.FillRoundedRect(r, plate_radius_dip_ * scale_, fill);
             } else {
                 pf += 2;
                 pm.Hide();
@@ -1911,7 +1912,8 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                 const float top = y + (model.RowHeightPx(i) - 22.0f * scale_) * .5f;
                 const auto button = D2D1::RectF(right - 24.0f * scale_, top, right, top + 22.0f * scale_);
                 const bool hot = i == hover_row && it->enabled;
-                if (hot) painter_.FillRoundedRect(button, 5.0f * scale_, active_row_theme->fill_hover);
+                if (hot && !painter_.Glass().Widget(GlassWidget::Quiet, button, {true, true}))
+                    painter_.FillRoundedRect(button, 5.0f * scale_, active_row_theme->fill_hover);
                 const auto ink = !it->enabled ? active_row_theme->text_disabled : hot ? active_row_theme->accent : active_row_theme->text_secondary;
                 const auto icon = D2D1::RectF(button.left + 4*scale_, top + 3*scale_, right - 4*scale_, top + 19*scale_);
                 DrawStoreIcon(dc, it->trailing_vector_icon, icon, ink, 1.35f*scale_);
@@ -1921,7 +1923,8 @@ bool FluentMenu::RenderSurface(const FluentMenuModel& model, int hover_row, int 
                 const float top = y + (model.RowHeightPx(i) - 22.0f * scale_) * .5f;
                 const auto button = D2D1::RectF(right - 26.0f * scale_, top, right, top + 22.0f * scale_);
                 const bool hot = i == hover_row && it->enabled;
-                if (hot) painter_.FillRoundedRect(button, 5.0f * scale_, theme.fill_hover);
+                if (hot && !painter_.Glass().Widget(GlassWidget::Quiet, button, {true, true}))
+                    painter_.FillRoundedRect(button, 5.0f * scale_, theme.fill_hover);
                 auto ink = !it->enabled ? theme.text_disabled : it->trailing_lit ? theme.accent : theme.text_secondary;
                 // A column of 📌 reads as noise: idle pins stay faint until
                 // their row is hovered; pinned / lit ones keep full ink.

@@ -1,5 +1,6 @@
 #pragma once
 #include "store_icons.h"
+#include "pulse_glass_style.h"
 
 #include "ui_compositor.h"
 #include "drive_capacity.h"
@@ -552,6 +553,11 @@ public:
                              const D2D1_COLOR_F& color, IDWriteTextFormat* format);
     explicit Painter(Compositor* compositor = nullptr) noexcept;
 
+    // The main scene supplies the backdrop already drawn in this frame.
+    // Independent menu/dialog painters own their device resources.
+    void BindGlass(PulseGlassStyle* scene) noexcept { scene_glass_ = scene; }
+    PulseGlassStyle& Glass() noexcept { return scene_glass_ ? *scene_glass_ : local_glass_; }
+
     void SetCompositor(Compositor* compositor) noexcept;
     void SetScale(float scale) noexcept;
     void InvalidateTypography() noexcept;
@@ -717,6 +723,8 @@ public:
     static bool Contains(const D2D1_RECT_F& bounds, float x, float y) noexcept;
 
 private:
+    PulseGlassStyle local_glass_;
+    PulseGlassStyle* scene_glass_ = nullptr;
     enum class BrushId : size_t {
         Background,
         Text,

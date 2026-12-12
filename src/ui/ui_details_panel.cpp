@@ -126,7 +126,7 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
     const float cardRadius = theme.radius_control * s;
     // Share the sidebar sheet so both sides retain the same transparency; in
     // Liquid Glass mode the L1 glass panel already provides the rim.
-    if (!painter_.GlassMode()) {
+    if (!glass_style_.Draw(GlassPart::Inspector, card) && !painter_.GlassMode()) {
         MakeBrush(dc, theme.stroke_card, brStrokeCard_);
         dc->DrawRoundedRectangle(D2D1::RoundedRect(
             D2D1::RectF(card.left + 0.5f * s, card.top + 0.5f * s,

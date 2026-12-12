@@ -3999,8 +3999,8 @@ ui::WindowViewModel BuildVm(AppState& s, bool probe_details) {
     vm.window_glass = eff.glass;
     // Also set here (not only when painting) so hit testing sees the
     // same enabled 侧边栏与标题栏 slider as the frame that drew it.
-    vm.backdrop_enabled = !(s.shot_high_contrast || ui::IsHighContrast()) &&
-                          s.compositor.UsesTransparentComposition() && s.backdropActive;
+    vm.high_contrast = s.shot_high_contrast || ui::IsHighContrast();
+    vm.backdrop_enabled = !vm.high_contrast && s.compositor.UsesTransparentComposition() && s.backdropActive;
     vm.safe_mode = s.safeMode;
     {
         // Toolbar "Group" button: views that draw group headers, in groupable

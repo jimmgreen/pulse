@@ -1490,6 +1490,7 @@ struct WindowViewModel {
     bool maximized = false;
     bool dark = false;
     bool backdrop_enabled = false;
+    bool high_contrast = false;
     WindowGlassSettings window_glass;
     WindowEffect window_effect = WindowEffect::MicaAlt;
     std::wstring background_image;

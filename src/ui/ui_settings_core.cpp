@@ -108,6 +108,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
     const float card_soft=IsGeneralSettingsPage(vm.settings_page) && !dark_ui && !IsHighContrast() ? 0.55f : 1.0f;
     auto draw_card=[&](D2D1_RECT_F r) {
         if(r.bottom<=r.top) return;
+        if (glass_style_.Widget(GlassWidget::Card, r, {})) return;
         if (glass_mode) {
             const float op_scale = std::clamp(
                 0.45f + 0.55f * (static_cast<float>(vm.window_glass.opacity) / 60.0f), 0.45f, 1.15f);
@@ -259,11 +260,17 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         const float range=static_cast<float>((std::max)(1,max_value-min_value));
         const auto x_of=[&](int v){return g.left+span*std::clamp(static_cast<float>(v-min_value)/range,0.0f,1.0f);};
         const float x=x_of(value);
-        const float th=4*scale_;
-        MakeBrush(dc,WithAlpha(theme.text,0.16f),brFillHover_);
-        dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(g.left,g.cy-th/2,g.right,g.cy+th/2),th/2,th/2),brFillHover_.get());
-        MakeBrush(dc,theme.accent,brAccent_);
-        if(x>g.left) dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(g.left,g.cy-th/2,x,g.cy+th/2),th/2,th/2),brAccent_.get());
+        const auto rail = D2D1::RectF(g.left - 9 * scale_, g.cy - 7 * scale_,
+                                      g.right + 9 * scale_, g.cy + 7 * scale_);
+        const bool liquid = glass_style_.Widget(GlassWidget::Slider, rail,
+            {true, hot, hot && vm.button_pressed}, theme.accent, (x - g.left) / span);
+        if (!liquid) {
+            const float th=4*scale_;
+            MakeBrush(dc,WithAlpha(theme.text,0.16f),brFillHover_);
+            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(g.left,g.cy-th/2,g.right,g.cy+th/2),th/2,th/2),brFillHover_.get());
+            MakeBrush(dc,theme.accent,brAccent_);
+            if(x>g.left) dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(g.left,g.cy-th/2,x,g.cy+th/2),th/2,th/2),brAccent_.get());
+        }
         for(int i=0;i<3;++i) {
             if(ticks[i]<0) continue;
             const float tx=x_of(ticks[i]);
@@ -280,14 +287,16 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 at_start ? fluent::HorizontalAlignment::Left : at_end ? fluent::HorizontalAlignment::Right
                                                                     : fluent::HorizontalAlignment::Center);
         }
-        MakeBrush(dc, glass_mode ? (dark_ui ? HexColor(0x28303D) : HexColor(0xFFFFFF))
-                                 : WithAlpha(theme.surface_card, 1.0f), brFillInput_);
-        MakeBrush(dc,theme.stroke_card,brStrokeCard_);
-        const float outer=9*scale_;
-        dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x,g.cy),outer,outer),brFillInput_.get());
-        dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x,g.cy),outer,outer),brStrokeCard_.get(),1);
-        const float inner=(hot ? 6.0f : 5.0f)*scale_;
-        dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x,g.cy),inner,inner),brAccent_.get());
+        if (!liquid) {
+            MakeBrush(dc, glass_mode ? (dark_ui ? HexColor(0x28303D) : HexColor(0xFFFFFF))
+                                     : WithAlpha(theme.surface_card, 1.0f), brFillInput_);
+            MakeBrush(dc,theme.stroke_card,brStrokeCard_);
+            const float outer=9*scale_;
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x,g.cy),outer,outer),brFillInput_.get());
+            dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x,g.cy),outer,outer),brStrokeCard_.get(),1);
+            const float inner=(hot ? 6.0f : 5.0f)*scale_;
+            dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x,g.cy),inner,inner),brAccent_.get());
+        }
         painter_.DrawText(value_text ? std::wstring(value_text) : std::to_wstring(value)+unit,D2D1::RectF(g.right+10*scale_,g.cy-10*scale_,cells[2].right,g.cy+10*scale_),
             compositor_->TextFormat(),theme.text,fluent::HorizontalAlignment::Right);
     };
@@ -461,13 +470,17 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 MakeBrush(dc,WithAlpha(theme.text,0.12f),brStrokeCard_);
                 dc->DrawRoundedRectangle(track,brStrokeCard_.get(),1);
                 const float thumb_x=geom.left+(geom.right-geom.left)*std::clamp(static_cast<float>(hsl[i])/static_cast<float>(max_value),0.0f,1.0f);
-                MakeBrush(dc, glass_mode ? (dark_ui ? HexColor(0x28303D) : HexColor(0xFFFFFF))
-                                         : WithAlpha(theme.surface_card,1.0f), brFillInput_);
-                dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(thumb_x,cy),10*scale_,10*scale_),brFillInput_.get());
-                MakeBrush(dc,theme.stroke_card,brStrokeCard_);
-                dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(thumb_x,cy),10*scale_,10*scale_),brStrokeCard_.get(),1);
-                MakeBrush(dc,current,brAccent_);
-                dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(thumb_x,cy),6.5f*scale_,6.5f*scale_),brAccent_.get());
+                const auto knob = D2D1::RectF(thumb_x - 9 * scale_, cy - 9 * scale_,
+                                               thumb_x + 9 * scale_, cy + 9 * scale_);
+                if (!glass_style_.Widget(GlassWidget::Accent, knob, {}, current)) {
+                    MakeBrush(dc, glass_mode ? (dark_ui ? HexColor(0x28303D) : HexColor(0xFFFFFF))
+                                             : WithAlpha(theme.surface_card,1.0f), brFillInput_);
+                    dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(thumb_x,cy),10*scale_,10*scale_),brFillInput_.get());
+                    MakeBrush(dc,theme.stroke_card,brStrokeCard_);
+                    dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(thumb_x,cy),10*scale_,10*scale_),brStrokeCard_.get(),1);
+                    MakeBrush(dc,current,brAccent_);
+                    dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(thumb_x,cy),6.5f*scale_,6.5f*scale_),brAccent_.get());
+                }
                 const std::wstring value=std::to_wstring(hsl[i])+(i==0 ? L"\x00B0" : L"%");
                 painter_.DrawText(value,D2D1::RectF(geom.right+10*scale_,cy-10*scale_,cells[2].right,cy+10*scale_),
                     compositor_->TextFormat(),theme.text,fluent::HorizontalAlignment::Right);

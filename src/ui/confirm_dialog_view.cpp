@@ -337,6 +337,9 @@ void DrawConfirmDialog(Compositor& compositor, fluent::Painter& painter, const T
                        const ConfirmDialogFormats& formats, const ConfirmDialogVisual& visual,
                        bool dark, bool high_contrast) {
     const float scale = painter.Scale();
+    auto& glass = painter.Glass();
+    const bool plate = !high_contrast &&
+        glass.Widget(GlassWidget::Menu, D2D1::RectF(0, 0, l.width, l.height), {});
 
     fluent::ControlState close_state{};
     close_state.hovered = visual.hover == kConfirmClose;
@@ -357,9 +360,11 @@ void DrawConfirmDialog(Compositor& compositor, fluent::Painter& painter, const T
             : dark ? HexColor(0xFFFFFF, 0.0698f) : HexColor(0x000000, 0.0578f);
         {
             RiseIn in(compositor, visual.rows_in[0], rise);
-            painter.StrokeRoundedRect(D2D1::RectF(l.card.left + 0.5f, l.card.top + 0.5f,
-                                                  l.card.right - 0.5f, l.card.bottom - 0.5f),
-                                      Dip(scale, 6.0f), stroke, 1.0f);
+            if (!glass.Widget(GlassWidget::Card, l.card, {})) {
+                painter.StrokeRoundedRect(D2D1::RectF(l.card.left + 0.5f, l.card.top + 0.5f,
+                                                      l.card.right - 0.5f, l.card.bottom - 0.5f),
+                                          Dip(scale, 6.0f), stroke, 1.0f);
+            }
         }
         const std::wstring_view glyph = spec.item_glyph.empty()
             ? std::wstring_view(L"\xE8A5") : std::wstring_view(spec.item_glyph);
@@ -415,12 +420,13 @@ void DrawConfirmDialog(Compositor& compositor, fluent::Painter& painter, const T
         DrawDialogParagraph(compositor, formats.note.get(), l.note, spec.note, theme.text);
     }
 
-    // Footer band: the one the file-operation dialogs share.
-    painter.FillRoundedRect(l.footer, 0, high_contrast ? theme.bg
-                            : dark ? HexColor(0x000000, 0.2f) : HexColor(0x000000, 0.045f));
-    painter.FillRoundedRect(D2D1::RectF(l.footer.left, l.footer.top, l.footer.right,
-                                        l.footer.top + 1.0f),
-                            0, theme.stroke_divider);
+    if (!plate || !glass.Draw(GlassPart::Shelf, l.footer)) {
+        painter.FillRoundedRect(l.footer, 0, high_contrast ? theme.bg
+                                : dark ? HexColor(0x000000, 0.2f) : HexColor(0x000000, 0.045f));
+        painter.FillRoundedRect(D2D1::RectF(l.footer.left, l.footer.top, l.footer.right,
+                                            l.footer.top + 1.0f),
+                                0, theme.stroke_divider);
+    }
 
     auto state_for = [&](int id) {
         fluent::ControlState state{};
@@ -462,7 +468,10 @@ void DrawConfirmDialog(Compositor& compositor, fluent::Painter& painter, const T
         }
         // The focus ring travelling between buttons (the window springs focus_rect).
         const bool ring = visual.show_focus && visual.focus_glide;
-        if (ring) painter.DrawFocusRing(visual.focus_rect, Dip(scale, theme.radius_control));
+        const auto focus_radius = [&](D2D1_RECT_F r) {
+            return plate ? (r.bottom - r.top) * 0.5f : Dip(scale, theme.radius_control);
+        };
+        if (ring) painter.DrawFocusRing(visual.focus_rect, focus_radius(visual.focus_rect));
         // The shared accent ring vanishes against a filled button; add the Fluent
         // outer ring in the text colour.
         if (visual.show_focus && visual.focus == kConfirmPrimary) {
@@ -470,7 +479,7 @@ void DrawConfirmDialog(Compositor& compositor, fluent::Painter& painter, const T
             const float gap = Dip(scale, 3.0f);
             painter.StrokeRoundedRect(D2D1::RectF(r.left - gap, r.top - gap,
                                                   r.right + gap, r.bottom + gap),
-                                      Dip(scale, theme.radius_control) + gap, theme.text,
+                                      focus_radius(r) + gap, theme.text,
                                       Dip(scale, 1.5f));
         }
     }

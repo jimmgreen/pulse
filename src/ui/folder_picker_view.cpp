@@ -864,6 +864,8 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
     const float scale = l.scale;
     const float radius = Dip(scale, theme.radius_control);
     const bool adaptive = c.adaptive_ink && c.adaptive_ink->Valid() && !high_contrast;
+    auto& glass = painter.Glass();
+    const bool native = !adaptive && !high_contrast && glass.Active();
     const float inv_scale = 1.0f / std::max(0.1f, scale);
     const D2D1_SIZE_F win_dip{std::max(1.0f, l.width * inv_scale), std::max(1.0f, l.height * inv_scale)};
     const auto to_dip = [&](const D2D1_RECT_F& px) noexcept -> D2D1_RECT_F {
@@ -927,8 +929,10 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
     };
 
     if (high_contrast || (c.frame_title_alpha >= 1.0f && c.frame_sheet_alpha >= 1.0f)) {
-        painter.FillRoundedRect(l.title, 0, theme.surface_title);
-        painter.FillRoundedRect(l.footer, 0, theme.surface_sheet);
+        if (!native || !glass.Draw(GlassPart::Shelf, l.title))
+            painter.FillRoundedRect(l.title, 0, theme.surface_title);
+        if (!native || !glass.Draw(GlassPart::Shelf, l.footer))
+            painter.FillRoundedRect(l.footer, 0, theme.surface_sheet);
     } else {
         // Translucent frame: the title layer over everything, the sheet below the title.
         const auto right_of = [&](D2D1_RECT_F r) { r.left = std::max(r.left, c.frame_left); return r; };
@@ -1006,7 +1010,8 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
         const float mid_y = (l.strip.top + l.strip.bottom) * 0.5f;
         const float cap_w = CaptionWidth(painter, scale, c.strip_caption);
         if (l.open_folder_menu.right > l.open_folder_menu.left) {
-            if (c.hover == kPickOpenFolderMenu || c.pressed == kPickOpenFolderMenu)
+            if ((c.hover == kPickOpenFolderMenu || c.pressed == kPickOpenFolderMenu) &&
+                !(native && glass.Widget(GlassWidget::Quiet, l.open_folder_menu, StateFor(c, kPickOpenFolderMenu))))
                 painter.FillRoundedRect(l.open_folder_menu, Dip(scale, 5.0f), WithAlpha(theme.text, 0.09f));
             const float cx = l.open_folder_menu.right - Dip(scale, 8.0f), half = Dip(scale, 6.0f);
             DrawStoreIcon(dc, StoreIcon::ChevronDown, D2D1::RectF(cx - half, mid_y - half, cx + half, mid_y + half), theme.text_secondary, 1.3f);
@@ -1036,8 +1041,12 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
                 chip_theme = MakeTheme(cs.light_ink, theme.accent);
                 ApplyGlass(chip_theme, cs.light_ink);
             }
-            painter.FillRoundedRect(r, chip_pill, chip_fill);
-            painter.StrokeRoundedRect(r, chip_pill, chip_stroke, std::max(1.0f, Dip(scale, 1.0f)));
+            auto state = StateFor(c, id);
+            state.selected = on;
+            if (!native || !glass.Widget(on ? GlassWidget::MenuItem : GlassWidget::Button, r, state, theme.accent)) {
+                painter.FillRoundedRect(r, chip_pill, chip_fill);
+                painter.StrokeRoundedRect(r, chip_pill, chip_stroke, std::max(1.0f, Dip(scale, 1.0f)));
+            }
             float x = r.left + Dip(scale, 10.0f);
             const auto icon_box = D2D1::RectF(x, mid_y - Dip(scale, 6.5f), x + Dip(scale, 13.0f), mid_y + Dip(scale, 6.5f));
             const D2D1_COLOR_F icon_col = on ? ink : (icon_kind == 2 ? (high_contrast ? theme.text : resolve_ink(icon_box, AdaptiveInkRole::Accent, chip_fill).color) : chip_muted);
@@ -1075,7 +1084,7 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
             if (r.right <= r.left || r.bottom <= r.top) return;
             auto st = StateFor(c, id, enabled);
             const Theme btn_theme = zone_theme_for(r);
-            if (enabled && (st.hovered || st.pressed)) {
+            if (enabled && (st.hovered || st.pressed) && !(native && glass.Widget(GlassWidget::Quiet, r, st))) {
                 painter.FillRoundedRect(r, Dip(scale, 6.0f), WithAlpha(btn_theme.text, st.pressed ? 0.11f : 0.06f));
             }
             const float cx = (r.left + r.right) * 0.5f;
@@ -1129,7 +1138,7 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
         if (!c.undo_jump_text.empty() && l.undo_jump.right > l.undo_jump.left && l.auto_jump_notice.right <= l.auto_jump_notice.left) {
             const auto ust = StateFor(c, kPickUndoJump);
             const Theme utheme = zone_theme_for(l.undo_jump);
-            if (ust.enabled && (ust.hovered || ust.pressed))
+            if (ust.enabled && (ust.hovered || ust.pressed) && !(native && glass.Widget(GlassWidget::Quiet, l.undo_jump, ust)))
                 painter.FillRoundedRect(l.undo_jump, Dip(scale, 6.0f), ust.pressed ? utheme.fill_pressed : utheme.fill_hover);
             if (ust.keyboard_focus) painter.DrawFocusRing(l.undo_jump, Dip(scale, 6.0f));
             const float u_cy = (l.undo_jump.top + l.undo_jump.bottom) * 0.5f;
@@ -1155,8 +1164,10 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
                 ApplyGlass(nf_theme, ns.light_ink);
                 nf_theme.accent = GlassAccentInk(theme.accent, ns.light_ink);
             }
-            painter.FillRoundedRect(l.new_folder, nr, nbg);
-            painter.StrokeRoundedRect(l.new_folder, nr, nstroke, std::max(1.0f, Dip(scale, 1.0f)));
+            if (!native || !glass.Widget(GlassWidget::Button, l.new_folder, nst)) {
+                painter.FillRoundedRect(l.new_folder, nr, nbg);
+                painter.StrokeRoundedRect(l.new_folder, nr, nstroke, std::max(1.0f, Dip(scale, 1.0f)));
+            }
             if (nst.keyboard_focus) painter.DrawFocusRing(l.new_folder, nr);
             const float n_cy = (l.new_folder.top + l.new_folder.bottom) * 0.5f;
             const float icon_sz = Dip(scale, 14.0f);
@@ -1203,7 +1214,8 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
             dc->DrawBitmap(c.pulse_logo, &target, 1.0f, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
         }
         // Compact content-hugging .pgrp card framing caption + file chips + action button.
-        if (l.pulse_card.right > l.pulse_card.left && l.pulse_card.bottom > l.pulse_card.top) {
+        if (l.pulse_card.right > l.pulse_card.left && l.pulse_card.bottom > l.pulse_card.top &&
+            !(native && glass.Widget(GlassWidget::Card, l.pulse_card, {}))) {
             painter.FillRoundedRect(l.pulse_card, Dip(scale, 8.0f), high_contrast ? theme.bg : theme.surface_card);
             painter.StrokeRoundedRect(l.pulse_card, Dip(scale, 8.0f), high_contrast ? theme.text : theme.stroke_card, std::max(1.0f, Dip(scale, 1.0f)));
         }
@@ -1258,11 +1270,15 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
             const bool item_sel = item_en && c.pulse_selection[i].selected;
             const auto st = StateFor(c, kPickPulseFileBase + static_cast<int>(i), item_en);
             const float chip_r = Dip(scale, 6.0f);
-            if (item_sel) {
-                painter.FillRoundedRect(r, chip_r, high_contrast ? theme.fill_selected : WithAlpha(theme.accent, 0.10f));
-                painter.StrokeRoundedRect(r, chip_r, high_contrast ? theme.accent : WithAlpha(theme.accent, 0.42f), std::max(1.0f, Dip(scale, 1.0f)));
-            } else if (item_en && (st.hovered || st.pressed)) {
-                painter.FillRoundedRect(r, chip_r, st.pressed ? theme.fill_pressed : theme.fill_hover);
+            auto item_state = st;
+            item_state.selected = item_sel;
+            if (!native || !glass.Widget(GlassWidget::MenuItem, r, item_state, theme.accent)) {
+                if (item_sel) {
+                    painter.FillRoundedRect(r, chip_r, high_contrast ? theme.fill_selected : WithAlpha(theme.accent, 0.10f));
+                    painter.StrokeRoundedRect(r, chip_r, high_contrast ? theme.accent : WithAlpha(theme.accent, 0.42f), std::max(1.0f, Dip(scale, 1.0f)));
+                } else if (item_en && (st.hovered || st.pressed)) {
+                    painter.FillRoundedRect(r, chip_r, st.pressed ? theme.fill_pressed : theme.fill_hover);
+                }
             }
             if (st.keyboard_focus) painter.DrawFocusRing(r, chip_r);
 
@@ -1346,8 +1362,10 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
                 border = theme.stroke_card;
                 draw_border = true;
             }
-            painter.FillRoundedRect(l.pulse_use, br, bg);
-            if (draw_border) painter.StrokeRoundedRect(l.pulse_use, br, border, std::max(1.0f, Dip(scale, 1.0f)));
+            if (!native || !glass.Widget(pri ? GlassWidget::Accent : GlassWidget::Button, l.pulse_use, ust, bg)) {
+                painter.FillRoundedRect(l.pulse_use, br, bg);
+                if (draw_border) painter.StrokeRoundedRect(l.pulse_use, br, border, std::max(1.0f, Dip(scale, 1.0f)));
+            }
             if (ust.keyboard_focus) painter.DrawFocusRing(l.pulse_use, br);
 
             const float kw = CaptionWidth(painter, scale, L"Alt 0") + Dip(scale, 10.0f);
@@ -1403,7 +1421,7 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
             painter.FillRoundedRect(rect, pill, fill);
             painter.StrokeRoundedRect(rect, pill, border_col, line);
             ink = on ? accent_col : resolve_ink(rect, AdaptiveInkRole::Secondary, fill).color;
-        } else {
+        } else if (!native || !glass.Widget(on ? GlassWidget::MenuItem : GlassWidget::Button, rect, state, theme.accent)) {
             painter.FillRoundedRect(rect, pill, fill);
             if (!on && (state.hovered || state.pressed) && filter.enabled)
                 painter.FillRoundedRect(rect, pill, state.pressed ? theme.fill_selected : theme.fill_hover);
@@ -1466,7 +1484,7 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
     if (c.filter_tools_visible && l.sort_sync.right > l.sort_sync.left) {
         const auto st = StateFor(c, kPickSortSync);
         const Theme t = zone_theme_for(l.sort_sync);
-        if (st.hovered || st.pressed)
+        if ((st.hovered || st.pressed) && !(native && glass.Widget(GlassWidget::Quiet, l.sort_sync, st)))
             painter.FillRoundedRect(l.sort_sync, Dip(scale, 5.0f), st.pressed ? t.fill_selected : t.fill_hover);
         const D2D1_COLOR_F ink = adaptive
             ? resolve_ink(l.sort_sync, (st.hovered || c.sort_synced) ? AdaptiveInkRole::Primary : AdaptiveInkRole::Secondary).color
@@ -1864,14 +1882,16 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
         const float cb_sz = Dip(scale, 16.0f);
         const float cb_cy = (l.tray_remove.top + l.tray_remove.bottom) * 0.5f;
         const auto box = D2D1::RectF(l.tray_remove.left, cb_cy - cb_sz * 0.5f, l.tray_remove.left + cb_sz, cb_cy + cb_sz * 0.5f);
-        if (st.checked) {
-            painter.FillRoundedRect(box, Dip(scale, 4.0f), high_contrast ? theme.text : theme.accent);
-            DrawStoreIcon(dc, StoreIcon::Check, D2D1::RectF(box.left + Dip(scale, 2.5f), box.top + Dip(scale, 2.5f),
-                                                            box.right - Dip(scale, 2.5f), box.bottom - Dip(scale, 2.5f)),
-                          high_contrast ? theme.bg : theme.accent_text, 1.5f);
-        } else {
-            painter.FillRoundedRect(box, Dip(scale, 4.0f), st.hovered ? theme.fill_hover : theme.surface_card);
-            painter.StrokeRoundedRect(box, Dip(scale, 4.0f), high_contrast ? theme.text : theme.stroke_card, std::max(1.0f, Dip(scale, 1.0f)));
+        if (!native || !glass.Widget(GlassWidget::Check, box, st, theme.accent)) {
+            if (st.checked) {
+                painter.FillRoundedRect(box, Dip(scale, 4.0f), high_contrast ? theme.text : theme.accent);
+                DrawStoreIcon(dc, StoreIcon::Check, D2D1::RectF(box.left + Dip(scale, 2.5f), box.top + Dip(scale, 2.5f),
+                                                                box.right - Dip(scale, 2.5f), box.bottom - Dip(scale, 2.5f)),
+                              high_contrast ? theme.bg : theme.accent_text, 1.5f);
+            } else {
+                painter.FillRoundedRect(box, Dip(scale, 4.0f), st.hovered ? theme.fill_hover : theme.surface_card);
+                painter.StrokeRoundedRect(box, Dip(scale, 4.0f), high_contrast ? theme.text : theme.stroke_card, std::max(1.0f, Dip(scale, 1.0f)));
+            }
         }
         if (st.keyboard_focus) painter.DrawFocusRing(l.tray_remove, Dip(scale, 4.0f));
         const float lx = box.right + Dip(scale, 7.0f);
@@ -1927,6 +1947,7 @@ void DrawPickerChrome(Compositor& compositor, fluent::Painter& painter, const Th
         painter.DrawButton({primary_rect, L"", {}, fluent::ButtonKind::Primary, primary});
         const bool dark_theme = 0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f;
         const D2D1_COLOR_F pfg = high_contrast ? (primary.enabled ? theme.accent_text : theme.text_disabled)
+            : !primary.enabled && native ? theme.text_disabled
             : !primary.enabled ? (dark_theme ? WithAlpha(HexColor(0xFFFFFF), 0.43f) : WithAlpha(HexColor(0xFFFFFF), 0.90f))
             : primary.pressed ? WithAlpha(theme.accent_text, 0.63f) : theme.accent_text;
         const auto ptext = FitEnd(compositor, compositor.TabActiveFormat(), c.primary_text, std::max(0.0f, primary_rect.right - primary_rect.left - Dip(scale, 16.0f)));

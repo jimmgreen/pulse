@@ -1,0 +1,313 @@
+#include "pulse_glass_controls.h"
+
+#ifdef PULSE_NATIVE_GLASS_UI
+#include "fluent_components.h"
+#include <lg/Button.h>
+#include <lg/Checkbox.h>
+#include <lg/Input.h>
+#include <lg/Progress.h>
+#include <lg/RadioGroup.h>
+#include <lg/Segmented.h>
+#include <lg/Slider.h>
+#include <lg/Switch.h>
+#include <algorithm>
+#include <cmath>
+#include <type_traits>
+
+namespace pulse::ui {
+namespace {
+
+// The host arranges children once to establish the sampling source. Pulse
+// supplies the final rectangles and input snapshots in its own z-order.
+template<class T>
+class Hosted final : public T {
+public:
+    void Render(lg::Painter& painter, const lg::Theme& theme, lg::Rect rect,
+                const fluent::ControlState& state) {
+        this->Enabled(state.enabled);
+        if constexpr (std::is_same_v<T, lg::RadioGroup>) {
+            this->SingleChecked(state.checked);
+            const auto extent = T::Measure({rect.w, rect.h}, theme);
+            rect.x -= (extent.w - rect.w) * 0.5f;
+            rect.y -= (extent.h - rect.h) * 0.5f;
+            rect.w = extent.w;
+            rect.h = extent.h;
+        }
+        T::Arrange(rect);
+        if constexpr (!std::is_same_v<T, lg::Input>) {
+            this->hovered_ = state.enabled && state.hovered;
+            this->pressed_ = state.enabled && state.pressed;
+            this->pointer_ = {rect.w * 0.5f, rect.h * 0.5f};
+            // Snap the library's internal spring to this specific row. Pulse
+            // already owns the animation clock, including reduced motion.
+            T::TickMotion(0.0f);
+            this->hover_x_.Snap(this->hovered_ ? 0.45f : 0.0f);
+            this->hover_y_.Snap(this->hovered_ ? 0.45f : 0.0f);
+            this->press_.Snap(this->pressed_ ? 0.75f : 0.0f);
+        }
+        T::Prepare(painter, theme);
+        T::Draw(painter, theme);
+    }
+    // The library advances busy indicators only after a draw. Prime once under
+    // an empty clip, then advance to Pulse's absolute phase, including wrap.
+    void RenderCycle(lg::Painter& painter, const lg::Theme& theme, lg::Rect rect,
+                     float progress, float period) {
+        T::Arrange(rect);
+        T::Prepare(painter, theme);
+        if (!started_) {
+            painter.PushClip({0, 0, 0, 0}, false);
+            T::Draw(painter, theme);
+            painter.PopClip();
+            started_ = true;
+        }
+        const float turn = progress - std::floor(progress);
+        const float delta = turn - last_cycle_;
+        T::TickMotion((delta < 0.0f ? 1.0f + delta : delta) * period);
+        last_cycle_ = turn;
+        T::Draw(painter, theme);
+    }
+private:
+    bool started_ = false;
+    float last_cycle_ = 0.0f;
+protected:
+    void Prepare(lg::Painter&, const lg::Theme&) override {}
+    void Draw(lg::Painter&, const lg::Theme&) override {}
+};
+
+lg::Color Opacity(lg::Color c, float a) {
+    c.a = a;
+    return c;
+}
+
+// During a Pulse-driven toggle the row supplies an eased fraction. The
+// retained switch owns both endpoints. Use the kit's travelling lens between
+// them so a second row cannot inherit the previous row's velocity.
+void DrawTravellingSwitch(lg::Painter& painter, lg::Control& owner, lg::Rect rect,
+                          const lg::Material& finish, lg::Color accent, bool dark, float t) {
+    const float unit = rect.w / 137.0f;
+    const float cy = rect.y + rect.h * 0.5f;
+    const lg::Rect track{rect.x, cy - 30 * unit, rect.w, 60 * unit};
+    const auto base = lg::Color::Hex(dark ? 0x505f74 : 0xb3c5dd);
+    const lg::GlassOverlay layers[] = {
+        {lg::OverlayKind::Rect, track, 30 * unit, base},
+        {lg::OverlayKind::Rect, track, 30 * unit, Opacity(accent, t)}
+    };
+    for (const auto& layer : layers)
+        painter.FillRoundedRect(layer.rect, layer.radius, layer.color);
+    const float press = 4 * t * (1 - t);
+    auto optics = lg::kit::ScaleOptics(lg::kit::SliderOptics(), 51.0f * 1.55f / 120.0f);
+    optics.refraction = 26.0f;
+    optics.corner_radius = 999.0f;
+    auto lens = lg::kit::PressedLens(press, 81, 51, 81 * 1.55f, 51 * 1.55f, 1.0f, optics);
+    lens.unit = unit;
+    lens.frost_center = {1, 1, 1};
+    lens.frost_edge = {0.914f, 0.922f, 0.937f};
+    const float cx = track.x + (45 + 47 * t) * unit;
+    const lg::Rect knob{cx - lens.hx * unit, cy - lens.hy * unit, 2 * lens.hx * unit, 2 * lens.hy * unit};
+    lg::GlassPaint glass;
+    glass.shape = {knob, knob.h * 0.5f};
+    glass.material = finish;
+    glass.material.optics = lg::GlassOptics::Kit;
+    glass.mode = lg::KitMode::Refract;
+    glass.has_lens = true;
+    glass.lens = lens;
+    glass.press = press;
+    glass.dark = dark;
+    glass.overlays = layers;
+    glass.overlay_count = 2;
+    lg::PaintGlass(painter, owner, glass);
+}
+} // namespace
+
+struct PulseGlassControls::Impl final : lg::rt::Host {
+    lg::Theme theme{};
+    lg::StackPanel& root;
+    Hosted<lg::Button>& button = root.Add<Hosted<lg::Button>>();
+    Hosted<lg::Checkbox>& check = root.Add<Hosted<lg::Checkbox>>();
+    Hosted<lg::RadioGroup>& radio = root.Add<Hosted<lg::RadioGroup>>();
+    Hosted<lg::Switch>& toggle = root.Add<Hosted<lg::Switch>>();
+    Hosted<lg::Slider>& slider = root.Add<Hosted<lg::Slider>>();
+    Hosted<lg::Input>& input = root.Add<Hosted<lg::Input>>();
+    Hosted<lg::Progress>& progress = root.Add<Hosted<lg::Progress>>();
+    Hosted<lg::Progress>& activity = root.Add<Hosted<lg::Progress>>();
+    Hosted<lg::Spinner>& spinner = root.Add<Hosted<lg::Spinner>>();
+    Hosted<lg::Segmented>& segment = root.Add<Hosted<lg::Segmented>>();
+
+    explicit Impl(lg::StackPanel& owner) : root(owner) {
+        check.SizeClass(lg::CheckboxSize::Small);
+        radio.Item(L"").SizeClass(lg::CheckboxSize::Small);
+        toggle.SizeClass(lg::SwitchSize::Small);
+        slider.SizeClass(lg::SliderSize::Small).ShowValue(false).Range(0.0f, 1.0f);
+        input.SizeClass(lg::InputSize::Small).Clearable(false);
+        progress.ShowValue(false);
+        activity.ShowValue(false).Indeterminate(true);
+        spinner.SizeClass(lg::SpinnerSize::Large);
+        segment.Item(L"").SizeClass(lg::GlassSize::Small).FillWidth(true);
+        lg::Control::BindHostRecursive(&root, this);
+    }
+    ~Impl() override { lg::Control::BindHostRecursive(&root, nullptr); }
+
+    // Input, accessibility, focus and invalidation stay on the original HWND.
+    void HostInvalidate(const lg::Rect&) override {}
+    void HostAnimate(lg::Control*) override {}
+    void HostRelayout() override {}
+    void HostSetFocus(lg::Control*) override {}
+    lg::Control* HostFocused() const noexcept override { return nullptr; }
+    bool HostKeyboardFocus() const noexcept override { return false; }
+    const lg::Theme& HostTheme() const noexcept override { return theme; }
+    void HostForget(lg::Control*) override {}
+};
+
+PulseGlassControls::PulseGlassControls(lg::StackPanel& owner) : impl_(std::make_unique<Impl>(owner)) {}
+PulseGlassControls::~PulseGlassControls() = default;
+
+bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, const lg::Material& material,
+                               GlassWidget kind, lg::Rect rect, const fluent::ControlState& state,
+                               lg::Color color, float position, int stops) {
+    if (rect.w < 1.0f || rect.h < 1.0f) return false;
+    auto& c = *impl_;
+    c.theme = theme;
+    c.theme.motion_scale = 0;
+    const bool dark = theme.bg.g < 0.5f;
+    const bool active = state.enabled && (state.hovered || state.pressed || state.focused);
+    const float cy = rect.y + rect.h * 0.5f;
+    const float radius = std::min(rect.w, rect.h) * 0.5f;
+    const auto white = lg::Color::Hex(0xffffff);
+    const auto ink = dark ? white : lg::Color::Hex(0x1a3658);
+    const auto neutral = dark ? lg::Color::Hex(0x273f5f) : white;
+    const auto accent = color.a > 0.0f ? color : lg::Color::Hex(0x237ff4);
+    switch (kind) {
+    case GlassWidget::Check:
+        c.check.Checked(state.checked).AccentColor(accent);
+        c.check.Render(painter, theme, rect, state);
+        return true;
+    case GlassWidget::Radio:
+        c.radio.AccentColor(accent);
+        c.radio.Render(painter, theme, rect, state);
+        if (!state.checked) {
+            const auto edge = Opacity(active ? accent : ink, active ? 0.66f : state.enabled ? 0.32f : 0.17f);
+            painter.StrokeRoundedRect(rect, radius, edge, 1.0f);
+        }
+        return true;
+    case GlassWidget::Switch: {
+        const float t = state.check_progress;
+        if (state.enabled && t > 0.0f && t < 1.0f) {
+            DrawTravellingSwitch(painter, c.root, rect, material, accent, dark, t);
+        } else {
+            c.toggle.On(t < 0 ? state.checked : t >= 0.5f).AccentColor(accent);
+            c.toggle.Render(painter, theme, rect, state);
+        }
+        const lg::Rect track{rect.x, cy - 11.0f, rect.w, 22.0f};
+        painter.DrawInnerLight(track, 11.0f, Opacity(white, active ? 0.72f : 0.38f), Opacity(ink, 0.17f));
+        return true;
+    }
+    case GlassWidget::Slider:
+        if (rect.w < 32.0f) return false;
+        rect.y = cy - 12.5f;
+        rect.h = 25.0f;
+        // Keep the centre of the thumb over the same logical stop as hit testing.
+        c.slider.Value((16.5f + std::max(0.0f, rect.w - 33.0f) *
+                        std::clamp(position, 0.0f, 1.0f)) / rect.w).AccentColor(accent);
+        c.slider.Render(painter, theme, rect, state);
+        if (stops > 2) {
+            for (int i = 0; i < stops; ++i) {
+                const float t = static_cast<float>(i) / static_cast<float>(stops - 1);
+                if (std::abs(t - position) * rect.w < 18.0f) continue;
+                const float x = rect.x + 15.0f + (rect.w - 30.0f) * t;
+                painter.FillRoundedRect({x - 1.3f, cy - 1.3f, 2.6f, 2.6f}, 1.3f,
+                                        Opacity(t < position ? white : ink, 0.68f));
+            }
+        }
+        return true;
+    case GlassWidget::Progress:
+        if (rect.w < 24.0f) return false;
+        c.progress.AccentColor(accent).Value(std::clamp(position, 0.0f, 1.0f));
+        c.progress.Render(painter, theme, rect, state);
+        return true;
+    // motion_scale=0 uses the library's slow periods. The phase is still
+    // supplied by Pulse so its reduced-motion and pause policies win.
+    case GlassWidget::Activity:
+        if (rect.w < 24.0f) return false;
+        c.activity.AccentColor(accent);
+        c.activity.RenderCycle(painter, theme, rect, position, 1.6f * 3.0f);
+        return true;
+    case GlassWidget::Spinner:
+        c.spinner.Color(accent);
+        c.spinner.RenderCycle(painter, theme, rect, position, 0.9f * 3.0f);
+        return true;
+    case GlassWidget::Tag:
+        painter.FillRoundedRect(rect, radius, color);
+        painter.DrawInnerLight(rect, radius, Opacity(white, 0.75f), Opacity(ink, 0.27f));
+        painter.StrokeRoundedRect(rect, radius, Opacity(white, 0.50f), 0.7f);
+        return true;
+    case GlassWidget::Field:
+        if (rect.w < 32.0f) return false;
+        c.input.Material(material);
+        c.input.Render(painter, theme, rect, state);
+        painter.FillRoundedRect(rect, radius, Opacity(neutral, dark ? 0.50f : 0.23f));
+        if (active && !state.keyboard_focus) painter.StrokeRoundedRect(rect, radius,
+            Opacity(accent, state.focused ? 0.89f : 0.42f), state.focused ? 1.6f : 1.0f);
+        return true;
+    case GlassWidget::Track:
+        painter.FillRoundedRect(rect, radius, Opacity(ink, dark ? 0.12f : 0.08f));
+        painter.StrokeRoundedRect(rect, radius, Opacity(white, dark ? 0.17f : 0.45f), 0.85f);
+        return true;
+    case GlassWidget::Segment:
+        if (!state.selected && !state.checked && !active) return true;
+        if (state.selected || state.checked) {
+            c.segment.Material(material);
+            c.segment.Render(painter, theme, {rect.x - 7.0f, cy - 20.0f, rect.w + 14.0f, 40.0f}, state);
+            return true;
+        }
+        break;
+    case GlassWidget::Menu:
+    case GlassWidget::Tooltip:
+    case GlassWidget::Card:
+    case GlassWidget::MenuItem: {
+        if (kind == GlassWidget::MenuItem && !active && !state.selected && !state.checked) return true;
+        const bool panel = kind == GlassWidget::Menu || kind == GlassWidget::Tooltip;
+        const float r = std::min(radius, panel ? 14.0f : 10.0f);
+        const bool item = kind == GlassWidget::MenuItem;
+        const bool toned = kind == GlassWidget::Card && color.a > 0;
+        const auto tint = (item || toned) && color.a > 0 ? color : neutral;
+        if (panel) {
+            lg::GlassPaint glass;
+            glass.material = lg::Material::Frosted();
+            glass.shape = {rect, r};
+            glass.dark = dark;
+            glass.alpha = 0.93f;
+            lg::PaintGlass(painter, c.root, glass);
+        }
+        const float strength = panel ? 0.72f : toned ? 0.87f : item ? (state.selected ? 0.24f : 0.41f) : 0.32f;
+        painter.FillRoundedRectLinear(rect, r, Opacity(tint, strength), Opacity(tint, strength * 0.88f));
+        painter.StrokeRoundedRect(rect, r, Opacity(white, dark ? 0.18f : 0.68f), 1.0f);
+        painter.DrawInnerLight(rect, r, Opacity(white, dark ? 0.21f : 0.5f), Opacity(ink, 0.09f));
+        return true;
+    }
+    case GlassWidget::ScrollThumb:
+        painter.FillRoundedRectLinear(rect, radius, color, Opacity(color, color.a * 0.83f));
+        painter.StrokeRoundedRect(rect, radius, Opacity(white, color.a * 0.65f), 0.85f);
+        return true;
+    case GlassWidget::Badge:
+    case GlassWidget::Button:
+    case GlassWidget::Quiet:
+    case GlassWidget::Accent:
+        break;
+    }
+    if (kind == GlassWidget::Quiet && !active && !state.selected && !state.checked) return true;
+    const bool colored = kind == GlassWidget::Accent || kind == GlassWidget::Badge;
+    auto lens = material;
+    lens.shadow *= 0.46f;
+    if (colored && color.a > 0.0f) {
+        lens = lg::Material::Tinted(color);
+        lens.shadow *= 0.35f;
+    }
+    c.button.Material(lens);
+    c.button.Render(painter, theme, rect, state);
+    if (!colored && state.enabled) {
+        painter.FillRoundedRect(rect, radius, Opacity(neutral, active ? 0.46f : 0.28f));
+    }
+    return true;
+}
+} // namespace pulse::ui
+#endif

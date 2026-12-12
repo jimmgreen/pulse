@@ -549,8 +549,15 @@ void MainRenderer::DrawPaneSizeSlider(const PaneViewModel& pane, int pane_index,
     if (dip > 0.0f && width > 1.0f && drawn.right - drawn.left > 0.5f) {
         const float alpha = std::clamp((drawn.right - drawn.left) / width, 0.0f, 1.0f);
         dc->PushAxisAlignedClip(drawn, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        const float center = (full.top + full.bottom) * 0.5f;
+        const float x0 = full.left + kIconSizeTrackLeft * scale_;
+        const float x1 = full.right - kIconSizeTrackRight * scale_;
+        const auto rail = D2D1::RectF(x0 - 6.5f * scale_, center - 5 * scale_,
+                                      x1 + 6.5f * scale_, center + 5 * scale_);
+        const bool liquid = glass_style_.Widget(GlassWidget::Slider, rail, {true, hovered},
+                                                theme.accent, IconSizeSliderPosition(dip));
         MakeBrush(dc, theme.text_secondary, brFillHover_);
-        DrawIconSizeSlider(dc, brFillHover_.get(), full, dip, scale_, scale_, theme, hovered, alpha);
+        DrawIconSizeSlider(dc, brFillHover_.get(), full, dip, scale_, scale_, theme, hovered, alpha, !liquid);
         dc->PopAxisAlignedClip();
     }
     if (motion && dip > 0.0f && motion_now_ < motion->label_until) {
@@ -1924,7 +1931,8 @@ void EnsureRoundCapStroke(ID2D1DeviceContext* dc, ComPtr<ID2D1StrokeStyle>& stro
 // a round-capped tick or dash. Antialiased per primitive with the box edges on
 // whole device pixels and the hairline centred on a pixel row, so it stays
 // crisp. state: 0 off, 1 checked, 2 mixed. progress draws the tick in (0..1).
-void DrawItemCheckBox(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* brush, ID2D1StrokeStyle* round,
+void DrawItemCheckBox(PulseGlassStyle& glass, ID2D1DeviceContext* dc,
+                      ID2D1SolidColorBrush* brush, ID2D1StrokeStyle* round,
                       D2D1_RECT_F box, float scale, const Theme& theme, bool high_contrast,
                       int state, bool hot, float progress, float alpha) {
     if (!dc || !brush) return;
@@ -1935,6 +1943,22 @@ void DrawItemCheckBox(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* brush, ID2D1
     box.top = std::round(box.top);
     box.right = box.left + side;
     box.bottom = box.top + side;
+    if (!high_contrast && glass.Active()) {
+        // Keep Pulse's animated pen and mixed-state dash above a glass well.
+        const bool complete = state == 1 && progress >= 1.0f;
+        if (alpha < 1.0f) {
+            const float pad = 5.0f * scale;
+            const auto bounds = D2D1::RectF(box.left - pad, box.top - pad, box.right + pad, box.bottom + pad);
+            dc->PushLayer(D2D1::LayerParameters1(bounds, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                                 D2D1::IdentityMatrix(), alpha), nullptr);
+        }
+        const bool drawn = glass.Widget(GlassWidget::Check, box, {.hovered = hot, .checked = complete}, theme.accent);
+        if (alpha < 1.0f) dc->PopLayer();
+        if (drawn && (state == 0 || complete)) {
+            dc->SetAntialiasMode(saved);
+            return;
+        }
+    }
     const float radius = 4.0f * scale;
     const bool dark = theme.bg.r < 0.5f;
     const auto with = [alpha](D2D1_COLOR_F c) { c.a *= alpha; return c; };
@@ -2588,6 +2612,13 @@ constexpr int kFolderCardTextureCount = 8;
 constexpr uint32_t kFolderCardSwatch[kFolderCardTextureCount] = {
     0xC3C8D0, 0xD6C3A0, 0x6E4FA8, 0xA21E14, 0x2F5A3C, 0xB8C6E3, 0x4A2F3E, 0xD5D9E0};
 constexpr int kFolderCardTint = 0x1000000;  // cover code flag: silver silk recoloured, low 24 bits RGB
+constexpr int kFolderCardGlass = 0x2000000; // a solid colour under the clear flap, no texture to decode
+int GlassFolderCover(uint32_t seed) {
+    static constexpr int colors[] = {0xff9321, 0x00b89f, 0x44a1ed, 0x9156ef, 0x277ffc, 0xef607f};
+    // Mix the path hash before choosing a hue, including for sibling folders.
+    const auto mixed = static_cast<uint32_t>(seed * 2654435761u);
+    return kFolderCardGlass | colors[(static_cast<uint64_t>(mixed) * std::size(colors)) >> 32];
+}
 uint32_t FolderCardSeed(const std::wstring& path) {
     uint32_t h = 2166136261u;
     for (const wchar_t c : path) {
@@ -2794,13 +2825,14 @@ int MainRenderer::FolderCardCoverFor(const ListEntryView& entry, bool empty, uin
     if (own >= app::kFolderLookTextureFirst && own <= app::kFolderLookTextureLast) return own - 1;
     if (own >= app::kFolderLookColorFirst && own < app::kFolderLookColorFirst + app::kFolderLookColorCount)
         return kFolderCardTint | static_cast<int>(app::kFolderLookColors[own - app::kFolderLookColorFirst]);
-    if (empty) return 7;
+    if (empty) return glass_style_.Active() && !folder_card_preset_ ? GlassFolderCover(seed) : 7;
     if (want_photo) *want_photo = folder_card_photos_;
     if (folder_card_tags_ && entry.tag_dot_count > 0)
         return kFolderCardTint | static_cast<int>(FolderCardRgb(entry.tag_dots[0]));
     if (folder_card_tags_ && (folder_card_tag_rgb_ & static_cast<uint32_t>(kFolderCardTint)))
         return kFolderCardTint | static_cast<int>(folder_card_tag_rgb_ & 0xFFFFFFu);
     if (folder_card_preset_ >= 1 && folder_card_preset_ <= 7) return folder_card_preset_ - 1;
+    if (glass_style_.Active()) return GlassFolderCover(seed);
     static constexpr int kMix[] = {0, 2, 1, 3, 4, 5};  // 混搭: silver violet champagne crimson jade mist
     return kMix[(seed >> 20) % 6];
 }
@@ -2918,9 +2950,11 @@ void MainRenderer::DrawFolderCard(ID2D1DeviceContext* dc, const D2D1_RECT_F& des
     const float k = side / 256.0f;
     // The card fills x 8..248, y 52..244 of the 256-unit tile box.
     if (artwork) *artwork = D2D1::RectF(x0 + 8.0f * k, y0 + 52.0f * k, x0 + 248.0f * k, y0 + 244.0f * k);
-    const FolderCardSkin* skin = photo ? nullptr : FolderCardSkinFor(dc, cover);
-    const uint32_t swatch = (cover & kFolderCardTint) ? (static_cast<uint32_t>(cover) & 0xFFFFFFu)
-                                                       : kFolderCardSwatch[std::clamp(cover, 0, kFolderCardTextureCount - 1)];
+    const bool glass_cover = !photo && (cover & kFolderCardGlass);
+    const FolderCardSkin* skin = photo || glass_cover ? nullptr : FolderCardSkinFor(dc, cover);
+    const uint32_t swatch = (cover & (kFolderCardTint | kFolderCardGlass))
+        ? (static_cast<uint32_t>(cover) & 0xFFFFFFu)
+        : kFolderCardSwatch[std::clamp(cover, 0, kFolderCardTextureCount - 1)];
     const float swatch_lum = (0.2126f * (swatch >> 16 & 0xFF) + 0.7152f * (swatch >> 8 & 0xFF) + 0.0722f * (swatch & 0xFF)) / 255.0f;
     const int tone = (photo ? 0.6f : skin ? skin->lum : swatch_lum) > 0.5f ? 0 : 1;
     D2D1_MATRIX_3X2_F previous;
@@ -3006,6 +3040,10 @@ void MainRenderer::DrawFolderCard(ID2D1DeviceContext* dc, const D2D1_RECT_F& des
     else dc->FillGeometry(folder_card_back_.get(), solid(D2D1::ColorF(swatch)));
     dc->FillGeometry(folder_card_back_.get(), folder_card_sheen_.get());
     dc->DrawGeometry(folder_card_back_.get(), solid(D2D1::ColorF(1.0f, 1.0f, 1.0f, tone == 0 ? 0.6f : 0.22f)), 0.8f);
+    if (glass_cover && !empty) {
+        const auto page = D2D1::RoundedRect(D2D1::RectF(10, 40, 230, 164), 13.0f, 13.0f);
+        dc->FillRoundedRectangle(page, solid(D2D1::ColorF(0xffffff, 0.94f)));
+    }
     // Hover: up to four pages fan out of the pocket, behind the flap.
     if (!empty && folder_card_fan_ && t > 0.002f && side >= 48.0f) {
         struct Fan { float dx, dy, angle; };
@@ -3050,15 +3088,24 @@ void MainRenderer::DrawFolderCard(ID2D1DeviceContext* dc, const D2D1_RECT_F& des
     dc->FillGeometry(folder_card_front_.get(), solid(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.14f)));
     dc->SetTransform(front_card);
     if (front_brush.get()) dc->FillGeometry(folder_card_front_.get(), front_brush.get());
+    else if (glass_cover) dc->FillGeometry(folder_card_front_.get(), solid(D2D1::ColorF(swatch)));
     else {
         const D2D1_COLOR_F c = D2D1::ColorF(swatch);
         dc->FillGeometry(folder_card_front_.get(), solid(D2D1::ColorF(c.r + (1.0f - c.r) * 0.2f, c.g + (1.0f - c.g) * 0.2f,
                                                                        c.b + (1.0f - c.b) * 0.2f)));
     }
-    dc->FillGeometry(folder_card_front_.get(), folder_card_veil_[tone].get());
-    folder_card_spec_[tone]->SetOpacity(0.55f + 0.45f * std::clamp(t, 0.0f, 1.0f));
-    dc->FillGeometry(folder_card_front_.get(), folder_card_spec_[tone].get());
-    dc->DrawGeometry(folder_card_front_.get(), folder_card_rim_[tone].get(), 1.3f);
+    if (glass_cover) {
+        // The upper lip catches light from the page. Leave the bottom saturated.
+        const float frost = std::clamp(folder_card_glass_ / 100.0f, 0.0f, 1.0f);
+        folder_card_spec_[0]->SetOpacity(0.65f + 0.35f * frost);
+        dc->FillGeometry(folder_card_front_.get(), folder_card_spec_[0].get());
+        dc->DrawGeometry(folder_card_front_.get(), folder_card_rim_[0].get(), 1.6f);
+    } else {
+        dc->FillGeometry(folder_card_front_.get(), folder_card_veil_[tone].get());
+        folder_card_spec_[tone]->SetOpacity(0.55f + 0.45f * std::clamp(t, 0.0f, 1.0f));
+        dc->FillGeometry(folder_card_front_.get(), folder_card_spec_[tone].get());
+        dc->DrawGeometry(folder_card_front_.get(), folder_card_rim_[tone].get(), 1.3f);
+    }
     dc->SetTransform(box);
     if (layered) dc->PopLayer();
     dc->SetTransform(previous);
@@ -4345,7 +4392,11 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
     const bool split = !embedded_ && (vm.pane_slots.size() > 1 || vm.layout_controls.pane_names.size() > 1);
     const bool multi_pane = !embedded_ && vm.pane_slots.size() > 1 && vm.layout_controls.zoom_index < 0;
     const bool glass_pane = (!embedded_ || external_glass_backdrop_) && glass_backdrop_active_ && !IsHighContrast();
-    const float card_top = split ? pane_rect.top : (std::min)(pane_rect.bottom, pane_rect.top + pane_header_height_);
+    // The native surface includes the pane title. Its text and hit rectangles
+    // continue to use the same pane_header_height_ and scroll origin.
+    const bool native_card = glass_style_.Active() && !glass_pane && pane_alpha_ < 0.0f;
+    const float card_top = split || native_card ? pane_rect.top
+        : (std::min)(pane_rect.bottom, pane_rect.top + pane_header_height_);
 
     GlassBackdropZoneMetrics pane_glass{};
     Theme pane_theme_storage = base_theme;
@@ -4456,7 +4507,8 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
         hover_t = pm.hover_t;
     }
 
-    const float card_radius = (glass_pane ? 12.0f : (split ? 10.0f : theme.radius_control)) * scale_;
+    const float card_radius = (native_card ? 17.0f : glass_pane ? 12.0f :
+        split ? 10.0f : theme.radius_control) * scale_;
     if (multi_pane && focus_t > 0.004f && !IsHighContrast()) {
         // Active card elevation (--shadow) and outer accent halo (3px -> 4px on toolbar hover),
         // drawn before PushAxisAlignedClip(bounds) so the outer ring and drop shadow are unclipped.
@@ -4497,7 +4549,8 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
     const D2D1_COLOR_F resolved_card_rgb = (multi_pane && dim_inactive_panes_ && !IsHighContrast())
         ? MixColor(dim_card, theme.surface_card, focus_t)
         : theme.surface_card;
-    if (glass_pane) {
+    const bool styled = native_card && glass_style_.Draw(GlassPart::Pane, pane_rect);
+    if (glass_pane || styled) {
         if (multi_pane && dim_inactive_panes_ && focus_t < 0.996f) {
             const float dim_a = (dark_ui ? 0.10f : 0.055f) * (1.0f - focus_t);
             MakeBrush(dc, D2D1::ColorF(0.0f, 0.0f, 0.0f, dim_a), brFillHover_);
@@ -4688,10 +4741,12 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
             const D2D1_RECT_F groove_rc = D2D1::RectF(
                 detailsRc.left - 2.0f * scale_, detailsRc.top,
                 (hasWall ? wallRc.right : mediumRc.right) + 2.0f * scale_, detailsRc.bottom);
-            FillRoundedRect(dc, brFillHover_.get(), groove_rc.left, groove_rc.top,
-                            groove_rc.right - groove_rc.left, groove_rc.bottom - groove_rc.top,
-                            hdr_theme.radius_control * scale_);
-            if (glass_pane) {
+            const bool glass_track = glass_style_.Widget(GlassWidget::Track, groove_rc, {});
+            if (!glass_track)
+                FillRoundedRect(dc, brFillHover_.get(), groove_rc.left, groove_rc.top,
+                                groove_rc.right - groove_rc.left, groove_rc.bottom - groove_rc.top,
+                                hdr_theme.radius_control * scale_);
+            if (!glass_track && glass_pane) {
                 painter_.StrokeRoundedRect(groove_rc, hdr_theme.radius_control * scale_, hdr_theme.stroke_divider);
                 DrawGlassCapsuleSpecularRim(dc, groove_rc, hdr_theme.radius_control * scale_, scale_, hdr_dark, false);
             }
@@ -4710,7 +4765,13 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
                                                             : HitTestResult::PaneMediumIcons;
             const bool hot = (focused || split) && vm.hover_region == static_cast<int>(selected) &&
                              vm.hover_control_index == pane_index;
-            if (split) {
+            fluent::ControlState segment{};
+            segment.selected = true;
+            segment.hovered = hot;
+            segment.pressed = hot && vm.button_pressed;
+            if (glass_style_.Widget(GlassWidget::Segment, block, segment, hdr_theme.accent)) {
+                // The moving block still follows the existing pane transition.
+            } else if (split) {
                 const float pill_h = 24.0f * scale_;
                 const float pill_top = bounds.top + (pane_header_height_ - pill_h) * 0.5f;
                 const D2D1_RECT_F pill_rc = D2D1::RectF(block.left + 1.0f * scale_, pill_top,
@@ -5302,7 +5363,8 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
             const Theme& check_t = (glass_pane && active_pane_glass_cols_ && active_pane_glass_cols_->active && active_pane_glass_cols_->count > 0)
                 ? active_pane_glass_cols_->themes[0] : pane_theme;
             MakeBrush(dc, glass_pane ? check_t.accent : accent_ink, brTagDot_);
-            DrawItemCheckBox(dc, brTagDot_.get(), roundCapStroke_.get(), box, scale_, check_t, IsHighContrast(),
+            DrawItemCheckBox(painter_.Glass(), dc, brTagDot_.get(), roundCapStroke_.get(), box, scale_,
+                             check_t, IsHighContrast(),
                              picked == 0 ? 0 : picked >= total ? 1 : 2, hot, 1.0f, 1.0f);
         }
         int col_header_idx = 0;
@@ -5611,7 +5673,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
         } else {
             frameColor = lerp_rgba(line_color, WithAlpha(accent_ink, 0.55f), focus_t);
         }
-    } else if (glass_pane) {
+    } else if (glass_pane || styled) {
         frameColor = target ? WithAlpha(accent_ink, 0.34f) : D2D1::ColorF(0, 0.0f);
     } else {
         if (focused) frameColor = IsHighContrast() ? theme.accent : WithAlpha(theme.accent, 0.24f);
@@ -7787,7 +7849,8 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                     EnsureRoundCapStroke(dc, roundCapStroke_);
                     MakeBrush(dc, theme.accent, brTagDot_);
                     // Shown only because several are selected: faint until hovered.
-                    DrawItemCheckBox(dc, brTagDot_.get(), roundCapStroke_.get(), box, scale_, theme, IsHighContrast(),
+                    DrawItemCheckBox(painter_.Glass(), dc, brTagDot_.get(), roundCapStroke_.get(), box, scale_,
+                                     theme, IsHighContrast(),
                                      (selected || inherited_check) ? 1 : 0, hover && !inherited_check, check_tick,
                                      inherited_check && !selected ? 0.62f : !hover && !selected ? 0.5f : 1.0f);
                 }

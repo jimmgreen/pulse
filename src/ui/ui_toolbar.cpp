@@ -724,6 +724,17 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                 painter_.DrawTextFieldFrame(layout.address, address_state);
             }
         }
+        if (glass_style_.Active() && !searchOverlay) {
+            D2D1_RECT_F group{};
+            for (int i = 0; i < 3; ++i) {
+                const auto& button = layout.navigation[i];
+                if (button.right <= button.left || button.bottom <= button.top) continue;
+                if (group.right <= group.left) group = button;
+                else if (button.left >= group.right && button.left - group.right <= 12.0f * scale_)
+                    group.right = button.right;
+            }
+            glass_style_.Draw(GlassPart::Navigation, group);
+        }
         const wchar_t* nav_glyphs[] = {kIconBack,kIconForward,kIconUp,kIconRefresh};
         const HitTestResult::Region nav_hits[] = {HitTestResult::NavBack,HitTestResult::NavForward,HitTestResult::NavUp,HitTestResult::NavRefresh};
         if (plates) {
@@ -1540,7 +1551,7 @@ void MainRenderer::DrawSelectionChip(const WindowViewModel& vm, const ToolbarSel
         if (DrawInFrameFlyout(card, radius, surface)) pal = MakeSnackPalette(surface, false);
         else DrawSnackPlate(dc, card, radius, pal, scale_, IsHighContrast());
         text_background_=pal.plate;
-    } else {
+    } else if (glass_chip || !glass_style_.Draw(GlassPart::Command, sel.chip)) {
         FillRect(dc,brStrokeDivider_.get(),sel.chip.left-7*scale_,sel.chip.top+7*scale_,scale_,18*scale_);
         D2D1_COLOR_F fill=theme.accent;
         if (glass_chip) {

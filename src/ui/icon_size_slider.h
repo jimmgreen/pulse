@@ -33,7 +33,7 @@ inline float IconSizeSliderValueAt(const D2D1_RECT_F& bounds, float x, float sca
 // windows that draw logical DIPs through their render target's DPI.
 inline void DrawIconSizeSlider(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* brush,
     const D2D1_RECT_F& bounds, float dip, float scale, float preset_scale,
-    const Theme& theme, bool hovered, float alpha = 1) {
+    const Theme& theme, bool hovered, float alpha = 1, bool draw_track = true) {
     if (!dc || !brush || bounds.right - bounds.left < 36 * scale) return;
     const auto color = [&](D2D1_COLOR_F value, float opacity = 1.0f) { value.a = alpha * opacity; brush->SetColor(value); };
     const auto fill = [&](D2D1_RECT_F rect, float radius, D2D1_COLOR_F value, float opacity = 1.0f) {
@@ -47,6 +47,7 @@ inline void DrawIconSizeSlider(ID2D1DeviceContext* dc, ID2D1SolidColorBrush* bru
         bounds.left + .5f * sw + 7 * scale, cy + 3.5f * scale}, 2 * scale, 2 * scale), brush, sw);
     dc->DrawRoundedRectangle(D2D1::RoundedRect({bounds.right - .5f * sw - 12 * scale, cy - 6 * scale,
         bounds.right - .5f * sw, cy + 6 * scale}, 3 * scale, 3 * scale), brush, sw);
+    if (!draw_track) return;
     fill({x0, cy - scale, x1, cy + scale}, scale, theme.text_secondary, .4f);
     fill({x0, cy - scale, tx, cy + scale}, scale, theme.accent);
     for (const float stop : IconSizeSliderStops(preset_scale)) {

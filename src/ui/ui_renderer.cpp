@@ -418,6 +418,7 @@ void MainRenderer::TrimGlassCaches() noexcept {
 }
 
 void MainRenderer::OnMinimize(HWND hwnd) {
+    glass_style_.Reset();
     glass_brushes_.Reset();
     glass_preview_thumbs_.reset();
     for (auto& p : pane_glass_cols_cache_) p.reset();
@@ -514,6 +515,7 @@ void MainRenderer::SetCompositor(Compositor* comp) {
     folder_card_sheen_.reset();
     folder_card_glass_built_ = -1;
     folder_card_dc_ = nullptr;
+    glass_style_.Reset();
     empty_folder_dc_ = nullptr;
     logo_bitmap_.reset();
     logo_dc_ = nullptr;
@@ -539,6 +541,7 @@ void MainRenderer::SetCompositor(Compositor* comp) {
     glass_preview_thumbs_.reset();
     material_.SetCompositor(comp);
     painter_.SetCompositor(comp);
+    painter_.BindGlass(&glass_style_);
     if (!comp) {
         // Closing one window must not empty the caches the others draw from.
         if (owned_caches_) ResetRenderCaches(*owned_caches_);
@@ -1538,7 +1541,8 @@ bool MainRenderer::DrawInFrameFlyout(const D2D1_RECT_F& card, float radius, Them
     // Post-scene hover cards and notifications share the same target before Present.
     // The scene's painter glass flag has already been restored at that point.
     const bool native = flyout_native_backdrop_ && live_glass_ && live_glass_->Attached();
-    if ((!flyout_backdrop_pixels_ && !native) || !flyout_settings_.menus || !compositor_) return false;
+    if (!flyout_settings_.menus || !compositor_) return false;
+    if (!flyout_backdrop_pixels_ && !native && !glass_style_.Active()) return false;
     // Popup policy reads Windows preferences and battery status; never poll those on every video frame.
     static thread_local ULONGLONG policy_due = 0;
     static thread_local bool allows_material = false;
@@ -1548,6 +1552,9 @@ bool MainRenderer::DrawInFrameFlyout(const D2D1_RECT_F& card, float radius, Them
         policy_due = now + 500;
     }
     if (!allows_material) return false;
+    if (!flyout_backdrop_pixels_ && !native) {
+        return glass_style_.Draw(GlassPart::Flyout, card, false, opacity);
+    }
     auto* dc = compositor_->Dc();
     ComPtr<ID2D1Image> target;
     dc->GetTarget(&target);
@@ -2313,7 +2320,7 @@ void MainRenderer::DrawButton(const D2D1_RECT_F& rc, const Theme& theme, const D
     const std::wstring& glyph, const std::wstring& fallback,
     const D2D1_COLOR_F& fg, bool /*round_right*/, bool /*round_left*/, float size_factor) {
     ID2D1DeviceContext* dc = compositor_->Dc();
-    if (bg.a > 0.0f) { // transparent = resting state; hover fill is drawn on interaction only
+    if (bg.a > 0.0f && !glass_style_.Widget(GlassWidget::Accent, rc, {true, true}, bg)) {
         MakeBrush(dc, bg, brFillHover_);
         float r = theme.radius_control * scale_;
         FillRoundedRect(dc, brFillHover_.get(), rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, r);
@@ -2588,6 +2595,10 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     flyout_settings_.menus = flyout_settings_.menus && !vm.safe_mode;
     if (vm.window_effect != WindowEffect::LiquidGlass) in_frame_flyout_.reset();
     Theme theme = base_theme;
+    const bool system_colors = vm.high_contrast || IsHighContrast();
+    glass_style_.Begin(compositor_ ? compositor_->Dc() : nullptr, vm, theme, scale_, embedded_, system_colors);
+    // An embedded browser owns its outer surface but still hosts shared widgets.
+    painter_.BindGlass(embedded_ && !system_colors && !vm.safe_mode ? nullptr : &glass_style_);
     if (!IsHighContrast()) SetFolderAccent(base_theme.accent);
     const bool glass_text = (!embedded_ || external_glass_backdrop_) && vm.window_effect == WindowEffect::LiquidGlass && !IsHighContrast();
     if (vm.button_pressed) theme.fill_hover = theme.fill_pressed;
@@ -2800,7 +2811,11 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
         }
     }
 #endif
-    if (embedded_ && !use_external_glass) {
+    const bool native_canvas = glass_style_.DrawBackdrop(rect);
+    if (native_canvas) {
+        material_.ReleaseIfLoaded();
+        backdrop_drawn = true;
+    } else if (embedded_ && !use_external_glass) {
         // The host window owns the backdrop; only the shared sheet is tinted.
     } else if (image_mode) {
         backdrop_drawn = material_.DrawSourceCover(dc, rect, vm.background_image,
@@ -2952,7 +2967,7 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
 #endif
     // Embedded pickers own their HWND lens / static plate. Keep the main layout
     // embedded without painting a second title/sheet/pane over the verified material.
-    if (embedded_ && vm.window_effect == WindowEffect::LiquidGlass && vm.backdrop_enabled)
+    if (native_canvas || (embedded_ && vm.window_effect == WindowEffect::LiquidGlass && vm.backdrop_enabled))
         layers = ClearGlassFrameLayers(layers);
     // 面板做成卡片: over a wallpaper the panels float apart with the wallpaper
     // between them (no shared sheet; the cards carry its cover).
@@ -4037,7 +4052,9 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
         // 下划线 leaves the active tab open with an accent line along its foot;
         // 胶囊 floats every tab as a 30 DIP pill, the active one a raised card.
         const float r = shape.top_radius;
-        const LookTabs tab_look = IsHighContrast() ? LookTabs::Card : CurrentLookTabs();
+        const LookTabs requested_tabs = IsHighContrast() ? LookTabs::Card : CurrentLookTabs();
+        const LookTabs tab_look = glass_style_.Active() && requested_tabs == LookTabs::Card
+            ? LookTabs::Pill : requested_tabs;
         if (tab_look != LookTabs::Card) {
             if (part != 2) {
                 const D2D1_COLOR_F line_ink = (!vm.window_active) ? theme.text_disabled
@@ -4045,20 +4062,23 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                     : glass_mode ? GlassAccentInk(theme.accent, dark_ui)
                     : vm.dark ? MixColor(theme.accent, HexColor(0xFFFFFF), 0.22f) : theme.accent;
                 if (tab_look == LookTabs::Pill) {
-                    const float ph = std::max(0.0f, std::min(30.0f * scale_, tabH - 4.0f * scale_));
+                    const float height = glass_style_.Active() ? 36.0f : 30.0f;
+                    const float ph = std::max(0.0f, std::min(height * scale_, tabH - 4.0f * scale_));
                     const float py = std::round(tabY + (tabH - ph) * 0.5f);
                     const D2D1_RECT_F pill = D2D1::RectF(left + scale_, py, left + tabW - scale_, py + ph);
                     const auto rr = D2D1::RoundedRect(pill, ph * 0.5f, ph * 0.5f);
                     if (active || raised) {
-                        MakeBrush(dc, WithAlpha(HexColor(0x000000), dark_ui ? 0.22f : 0.07f), brFillPressed_);
-                        dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pill.left, pill.top + scale_, pill.right, pill.bottom + scale_),
-                                                                   ph * 0.5f, ph * 0.5f), brFillPressed_.get());
-                        MakeBrush(dc, glass_mode ? theme.tab_active_bg : theme.surface_card, brFillSelected_);
-                        dc->FillRoundedRectangle(rr, brFillSelected_.get());
-                        MakeBrush(dc, theme.stroke_card, brStrokeCard_);
-                        dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pill.left + 0.5f * scale_, pill.top + 0.5f * scale_,
-                                                                               pill.right - 0.5f * scale_, pill.bottom - 0.5f * scale_),
-                                                                   ph * 0.5f, ph * 0.5f), brStrokeCard_.get(), scale_);
+                        if (!glass_style_.Draw(GlassPart::Tab, pill, hovered)) {
+                            MakeBrush(dc, WithAlpha(HexColor(0x000000), dark_ui ? 0.22f : 0.07f), brFillPressed_);
+                            dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pill.left, pill.top + scale_, pill.right, pill.bottom + scale_),
+                                                                       ph * 0.5f, ph * 0.5f), brFillPressed_.get());
+                            MakeBrush(dc, glass_mode ? theme.tab_active_bg : theme.surface_card, brFillSelected_);
+                            dc->FillRoundedRectangle(rr, brFillSelected_.get());
+                            MakeBrush(dc, theme.stroke_card, brStrokeCard_);
+                            dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(pill.left + 0.5f * scale_, pill.top + 0.5f * scale_,
+                                                                                   pill.right - 0.5f * scale_, pill.bottom - 0.5f * scale_),
+                                                                       ph * 0.5f, ph * 0.5f), brStrokeCard_.get(), scale_);
+                        }
                     } else if (hovered || vm.tabs[i].color_rgb) {
                         D2D1_COLOR_F tint = vm.tabs[i].color_rgb ? HexColor(vm.tabs[i].color_rgb) : theme.fill_hover;
                         if (vm.tabs[i].color_rgb) tint.a *= hovered ? 0.16f : 0.10f;
@@ -4935,6 +4955,10 @@ void MainRenderer::DrawStatusBar(const WindowViewModel& vm, const D2D1_RECT_F& f
     IDWriteTextFormat* small_fmt = compositor_->SmallFormat();
     const StatusBarMetrics sb = MakeStatusBarMetrics(
         vm, full, scale_, status_height_, factory, small_fmt);
+    if (glass_style_.Active() && sb.bar.bottom > sb.bar.top + 4.0f * scale_) {
+        glass_style_.Draw(GlassPart::Status, {sb.bar.left + scale_, sb.bar.top + scale_,
+                                               sb.bar.right - scale_, sb.bar.bottom - scale_});
+    }
     const bool bar_glass = painter_.GlassMode();
     Theme theme = in_theme;
     bool bar_dark = ThemeIsDark(theme);

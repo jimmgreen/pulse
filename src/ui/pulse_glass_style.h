@@ -1,0 +1,54 @@
+#pragma once
+#include <d2d1_1.h>
+#include <memory>
+
+namespace pulse::ui {
+
+struct Theme;
+struct WindowViewModel;
+namespace fluent { struct ControlState; }
+
+// Pulse keeps its layout, input, text and automation. LiquidGlassUI owns the
+// visual controls, including the material under the content.
+enum class GlassWidget {
+    Button, Quiet, Accent, Field, Check, Radio, Switch, Slider, Track, Segment,
+    Badge, Menu, MenuItem, Tooltip, ScrollThumb, Progress, Activity, Spinner, Tag, Card
+};
+
+enum class GlassPart {
+    Pane, Inspector, Tab, Navigation, Field, Selected, Command, Shelf, Status, Flyout
+};
+
+// Per MainRenderer. Coordinates stay in Pulse client pixels, including partially
+// repainted frames. Pickers and builds without LiquidGlassUI use the old paths.
+class PulseGlassStyle {
+public:
+#ifdef PULSE_NATIVE_GLASS_UI
+    void Begin(ID2D1DeviceContext* dc, const WindowViewModel& vm, Theme& theme,
+               float scale, bool embedded, bool high_contrast);
+    void BeginControls(ID2D1DeviceContext* dc, bool dark, float scale, bool high_contrast);
+    bool Widget(GlassWidget kind, D2D1_RECT_F rect, const fluent::ControlState& state,
+                D2D1_COLOR_F color = {}, float position = 0.0f, int stops = 0);
+    bool DrawBackdrop(D2D1_RECT_F bounds);
+    bool Draw(GlassPart part, D2D1_RECT_F rect, bool hot = false, float alpha = 1.0f);
+    void Reset() noexcept { state_.reset(); }
+    bool Active() const noexcept { return !!state_; }
+    bool Refracting() const noexcept;
+#else
+    void Begin(ID2D1DeviceContext*, const WindowViewModel&, Theme&, float, bool, bool) {}
+    void BeginControls(ID2D1DeviceContext*, bool, float, bool) {}
+    bool Widget(GlassWidget, D2D1_RECT_F, const fluent::ControlState&,
+                D2D1_COLOR_F = {}, float = 0.0f, int = 0) { return false; }
+    bool DrawBackdrop(D2D1_RECT_F) { return false; }
+    bool Draw(GlassPart, D2D1_RECT_F, bool = false, float = 1.0f) { return false; }
+    void Reset() noexcept {}
+    bool Active() const noexcept { return false; }
+    bool Refracting() const noexcept { return false; }
+#endif
+
+private:
+    struct State;
+    std::shared_ptr<State> state_;
+};
+
+} // namespace pulse::ui

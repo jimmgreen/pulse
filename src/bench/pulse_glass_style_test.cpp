@@ -1,0 +1,148 @@
+#include "../ui/fluent_components.h"
+#include "../ui/pulse_glass_style.h"
+#include "../ui/ui_view_model.h"
+#include "../ui/FluentTokens.h"
+#include <d3d11.h>
+#include <wrl/client.h>
+#include <cstdio>
+#include <memory>
+
+namespace {
+using namespace pulse::ui;
+using Microsoft::WRL::ComPtr;
+int failures = 0;
+void Check(bool ok, const char* what) {
+    std::printf("[%s] %s\n", ok ? "PASS" : "FAIL", what);
+    failures += !ok;
+}
+
+// A successful EndDraw alone does not guarantee that a translucent title bar
+// has any pixels beneath it. Read the canvas outside the test lenses.
+bool HasCanvas(ID2D1DeviceContext* dc, ID2D1Bitmap1* target, bool dark) {
+    ComPtr<ID2D1Bitmap1> copy;
+    const D2D1_SIZE_U size = target->GetPixelSize();
+    const auto props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, target->GetPixelFormat());
+    if (FAILED(dc->CreateBitmap(size, nullptr, 0, props, &copy)) ||
+        FAILED(copy->CopyFromBitmap(nullptr, target, nullptr))) return false;
+    D2D1_MAPPED_RECT data{};
+    if (FAILED(copy->Map(D2D1_MAP_OPTIONS_READ, &data))) return false;
+    const auto* top = data.bits + 4 * data.pitch + 4 * 8;
+    const auto* bottom = data.bits + (size.height - 5) * data.pitch + 4 * (size.width - 9);
+    const bool ok = top[3] == 255 && bottom[3] == 255 && (top[1] < 128) == dark &&
+        (top[0] != bottom[0] || top[1] != bottom[1] || top[2] != bottom[2]);
+    return SUCCEEDED(copy->Unmap()) && ok;
+}
+
+void ExerciseWidgets(PulseGlassStyle& style, float scale) {
+    const auto tint = D2D1::ColorF(0x1770df);
+    const auto draw = [&](GlassWidget kind, float x, float y, float w, float h, int state) {
+        fluent::ControlState control{};
+        control.checked = state == 1 || state == 2;
+        control.hovered = state == 1;
+        control.pressed = state == 2;
+        control.focused = state == 2;
+        control.enabled = state != 3;
+        return style.Widget(kind, {x * scale, y * scale, (x + w) * scale, (y + h) * scale},
+                            control, tint, 0.4f, 4);
+    };
+    for (int state = 0; state < 4; ++state) {
+        const float y = 74.0f + 40.0f * static_cast<float>(state);
+        Check(draw(GlassWidget::Switch, 20, y, 42, 22, state) &&
+              draw(GlassWidget::Check, 74, y, 18, 18, state) &&
+              draw(GlassWidget::Radio, 107, y, 18, 18, state), "switch, checkbox, radio states");
+        Check(draw(GlassWidget::Slider, 142, y, 111, 24, state) &&
+              draw(GlassWidget::Segment, 270, y, 46, 26, state) &&
+              draw(GlassWidget::Button, 328, y, 56, 26, state), "slider, segment, button states");
+    }
+    fluent::ControlState moving{};
+    moving.checked = true;
+    moving.check_progress = 0.5f;
+    Check(style.Widget(GlassWidget::Switch, {440, 100, 482, 122}, moving, tint), "mid-transition liquid switch");
+    Check(draw(GlassWidget::Field, 14, 240, 110, 28, 2) &&
+          draw(GlassWidget::Progress, 140, 250, 105, 6, 0) &&
+          draw(GlassWidget::Badge, 266, 242, 50, 20, 0), "focused input, progress, badge");
+    for (float phase : {0.72f, 0.14f}) {
+        Check(style.Widget(GlassWidget::Activity, {26, 286, 195, 292}, {}, tint, phase) &&
+              style.Widget(GlassWidget::Spinner, {210, 270, 244, 304}, {}, tint, phase) &&
+              style.Widget(GlassWidget::Tag, {252, 284, 264, 296}, {}, tint),
+              "busy controls and tag draw before and after wrap");
+    }
+}
+
+bool Run() {
+    ComPtr<ID3D11Device> d3d;
+    ComPtr<IDXGIDevice> dxgi;
+    ComPtr<ID2D1Device> device;
+    ComPtr<ID2D1DeviceContext> dc;
+    ComPtr<ID2D1Bitmap1> bitmap;
+    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &d3d, nullptr, nullptr)) ||
+        FAILED(d3d.As(&dxgi)) || FAILED(D2D1CreateDevice(dxgi.Get(), nullptr, &device)) ||
+        FAILED(device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc)) ||
+        FAILED(dc->CreateBitmap({600, 420}, nullptr, 0, D2D1::BitmapProperties1(
+            D2D1_BITMAP_OPTIONS_TARGET, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+                                                         D2D1_ALPHA_MODE_PREMULTIPLIED)), &bitmap))) return false;
+    dc->SetTarget(bitmap.Get());
+    PulseGlassStyle style;
+    auto vm = std::make_unique<WindowViewModel>();
+    vm->window_effect = WindowEffect::MicaAlt;
+    Theme theme{};
+    constexpr D2D1_RECT_F full{0, 0, 600, 420};
+    for (int pass = 0; pass < 2; ++pass) {
+        vm->dark = pass != 0;
+        style.Begin(dc.Get(), *vm, theme, pass ? 1.5f : 1.0f, false, false);
+        Check(style.Active(), "native material enabled");
+        dc->BeginDraw();
+        dc->Clear(D2D1::ColorF(0, 0.0f));
+        dc->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
+        dc->SetTransform(D2D1::Matrix3x2F::Identity());
+        Check(style.DrawBackdrop(full), "LiquidGlassUI host drew backdrop");
+        Check(style.Draw(GlassPart::Pane, {16, 90, 420, 404}) && style.Refracting(), "real panel refraction");
+        ExerciseWidgets(style, pass ? 1.5f : 1.0f);
+        dc->SetTransform(D2D1::Matrix3x2F::Translation(2, 3));
+        Check(style.Draw(GlassPart::Field, {35, 22, 398, 72}, true), "address lens");
+        Check(!style.Draw(GlassPart::Selected, {0, 0, 0, 3}), "degenerate plate skipped");
+        D2D1_MATRIX_3X2_F after{};
+        dc->GetTransform(&after);
+        Check(after._11 == 1 && after._22 == 1 && after._31 == 2 && after._32 == 3 &&
+              dc->GetTextAntialiasMode() == D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE, "host D2D state restored");
+        const HRESULT hr = dc->EndDraw();
+        if (FAILED(hr)) std::printf("EndDraw: 0x%08lx\n", static_cast<unsigned long>(hr));
+        Check(SUCCEEDED(hr), "WARP submitted optical passes");
+        Check(SUCCEEDED(hr) && HasCanvas(dc.Get(), bitmap.Get(), vm->dark), "opaque themed canvas behind title and footer");
+    }
+    PulseGlassStyle popup;
+    popup.BeginControls(dc.Get(), false, 1.0f, false);
+    dc->BeginDraw();
+    dc->SetTransform(D2D1::Matrix3x2F::Identity());
+    Check(popup.Widget(GlassWidget::Menu, full, {}), "detached menu surface");
+    ExerciseWidgets(popup, 1.0f);
+    Check(SUCCEEDED(dc->EndDraw()), "detached control host submitted");
+    vm->background_image = L"user-wallpaper";
+    style.Begin(dc.Get(), *vm, theme, 1.0f, false, false);
+    Check(!style.DrawBackdrop(full), "wallpaper remains owned by Pulse");
+    vm->background_image.clear();
+    vm->window_effect = WindowEffect::LiquidGlass;
+    style.Begin(dc.Get(), *vm, theme, 1.0f, false, false);
+    Check(!style.DrawBackdrop(full), "live desktop remains owned by Pulse");
+    style.Begin(dc.Get(), *vm, theme, 1.0f, true, false);
+    Check(!style.Active(), "embedded picker keeps its renderer");
+    style.Begin(dc.Get(), *vm, theme, 1.0f, false, true);
+    Check(!style.Active(), "high contrast keeps its renderer");
+    vm->safe_mode = true;
+    style.Begin(dc.Get(), *vm, theme, 1.0f, false, false);
+    Check(!style.Active(), "safe mode keeps its renderer");
+    return true;
+}
+} // namespace
+
+int main() {
+    SetEnvironmentVariableW(L"PULSE_GLASS_UI", L"regular");
+    const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (FAILED(init)) return 2;
+    const bool created = Run();
+    CoUninitialize();
+    Check(created, "offscreen graphics device");
+    return failures == 0 ? 0 : 1;
+}

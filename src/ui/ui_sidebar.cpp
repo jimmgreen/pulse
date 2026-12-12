@@ -753,12 +753,14 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
             fill = dark_ui ? D2D1_COLOR_F{1.0f, 1.0f, 1.0f, 26.0f / 255.0f}
                            : D2D1_COLOR_F{0.0f, 0.0f, 0.0f, 20.0f / 255.0f};
         }
-        MakeBrush(dc, fill, brFillSelected_);
-        FillRoundedRect(dc, brFillSelected_.get(), pill.left, pill.top,
-                        pill.right - pill.left, pill.bottom - pill.top, radius);
-        if (glass_mode && !compact) {
-            painter_.StrokeRoundedRect(pill, radius, WithAlpha(accent_fg, dark_ui ? 0.30f : 0.24f), 1.0f);
-            DrawGlassCapsuleSpecularRim(dc, pill, radius, scale_, dark_ui, false);
+        if (!glass_style_.Draw(GlassPart::Selected, pill)) {
+            MakeBrush(dc, fill, brFillSelected_);
+            FillRoundedRect(dc, brFillSelected_.get(), pill.left, pill.top,
+                            pill.right - pill.left, pill.bottom - pill.top, radius);
+            if (glass_mode && !compact) {
+                painter_.StrokeRoundedRect(pill, radius, WithAlpha(accent_fg, dark_ui ? 0.30f : 0.24f), 1.0f);
+                DrawGlassCapsuleSpecularRim(dc, pill, radius, scale_, dark_ui, false);
+            }
         }
         if (compact) {
             // Rail: an accent bar at the pill's left edge marks the current place.
@@ -918,10 +920,12 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
         for (const auto& slot : slots) {
             apply_band(slot.rc);
             if (slot.kind == SidebarSlot::TrayPanel) {
-                MakeBrush(dc, vm.tray_drop ? theme.fill_selected : theme.surface_flyout, brFillHover_);
-                FillRoundedRect(dc, brFillHover_.get(), slot.rc.left, slot.rc.top,
-                    slot.rc.right - slot.rc.left, slot.rc.bottom - slot.rc.top,
-                    theme.radius_control * scale_);
+                if (vm.tray_drop || !glass_style_.Draw(GlassPart::Shelf, slot.rc)) {
+                    MakeBrush(dc, vm.tray_drop ? theme.fill_selected : theme.surface_flyout, brFillHover_);
+                    FillRoundedRect(dc, brFillHover_.get(), slot.rc.left, slot.rc.top,
+                        slot.rc.right - slot.rc.left, slot.rc.bottom - slot.rc.top,
+                        theme.radius_control * scale_);
+                }
                 DrawIconText(slot.rc.left, slot.rc.top, slot.rc.right - slot.rc.left,
                     slot.rc.bottom - slot.rc.top, kIconTray, L"Tray", theme.accent, 0.9f);
                 if (vm.tray_deck.total_count > 0) {

@@ -59,3 +59,34 @@ target_compile_options(pulse_liquid_glass PRIVATE /W4 /permissive- /utf-8)
 target_compile_definitions(pulse_liquid_glass PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_include_directories(pulse_liquid_glass PRIVATE "${PULSE_GLASS_DIR}" "${PULSE_GENERATED_SHADER_DIR}")
 target_link_libraries(pulse_liquid_glass PUBLIC d2d1 dxguid)
+
+# Optional native preview. Keep the stock renderer and dependency graph when unset.
+set(PULSE_LIQUIDGLASSUI_DIR "" CACHE PATH "Source directory of LiquidGlassUI for the native Pulse preview")
+if(PULSE_LIQUIDGLASSUI_DIR)
+    if(NOT EXISTS "${PULSE_LIQUIDGLASSUI_DIR}/include/lg/GlassPaint.h")
+        message(FATAL_ERROR "PULSE_LIQUIDGLASSUI_DIR must point at a LiquidGlassUI checkout")
+    endif()
+    add_subdirectory("${PULSE_LIQUIDGLASSUI_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/LiquidGlassUI" EXCLUDE_FROM_ALL)
+    # Pulse advertises 8.1 to its own sources. LiquidGlassUI's Win32 runtime uses
+    # the per-monitor DPI APIs. Limit the newer SDK surface to its directory.
+    get_property(_lg_flags DIRECTORY "${PULSE_LIQUIDGLASSUI_DIR}" PROPERTY COMPILE_DEFINITIONS)
+    list(FILTER _lg_flags EXCLUDE REGEX "^(_WIN32_WINNT|WINVER)=")
+    set_property(DIRECTORY "${PULSE_LIQUIDGLASSUI_DIR}" PROPERTY COMPILE_DEFINITIONS
+                 ${_lg_flags} _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+    # Let the external controls target use its own warning level.
+    get_target_property(_lg_options liquidglass COMPILE_OPTIONS)
+    list(REMOVE_ITEM _lg_options "/W4")
+    set_property(TARGET liquidglass PROPERTY COMPILE_OPTIONS ${_lg_options})
+    # The galleries should exercise the very same widgets as the app.
+    add_executable(pulse_glass_style_test EXCLUDE_FROM_ALL src/bench/pulse_glass_style_test.cpp)
+    target_compile_features(pulse_glass_style_test PRIVATE cxx_std_20)
+    target_compile_definitions(pulse_glass_style_test PRIVATE PULSE_WINDOW_GLASS=1)
+    target_link_libraries(pulse_glass_style_test PRIVATE d3d11 d2d1 dxgi)
+    foreach(_target IN ITEMS pulse pulse_glass_style_test pulse_fluent_gallery pulse_dialog_gallery)
+        if(NOT _target STREQUAL "pulse")
+            target_sources(${_target} PRIVATE src/ui/pulse_glass_style.cpp src/ui/pulse_glass_controls.cpp)
+        endif()
+        target_compile_definitions(${_target} PRIVATE PULSE_NATIVE_GLASS_UI=1)
+        target_link_libraries(${_target} PRIVATE liquidglass::liquidglass)
+    endforeach()
+endif()

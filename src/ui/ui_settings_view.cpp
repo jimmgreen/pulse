@@ -135,7 +135,9 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
 
     bool nav_dark = ThemeIsDark(nav_theme);
     const bool dark_ui = ThemeIsDark(content_theme);
-    if (!glass_mode) {
+    if (glass_style_.Active() && !glass_mode) {
+        glass_style_.Draw(GlassPart::Pane, lay.content);
+    } else if (!glass_mode) {
         D2D1_COLOR_F nav_bg = nav_theme.tab_bg;
         if (vm.backdrop_enabled) {
             // Follows 侧边栏与标题栏: as before at 10, solid at 0, gone at 100.
@@ -295,11 +297,13 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
             const D2D1_RECT_F rc = settings_nav_pill_.Update(
                 1, nav_page, lay.nav_row[nav_page], motion_frame_, now, 200);
             apply_nav_band(rc);
-            MakeBrush(dc, theme.fill_selected, brFillSelected_);
-            FillRoundedRect(dc, brFillSelected_.get(), rc.left, rc.top,
-                            rc.right - rc.left, rc.bottom - rc.top, 6.0f * scale_);
-            if (glass_mode) {
-                DrawGlassCapsuleSpecularRim(dc, rc, 6.0f * scale_, scale_, nav_dark, false);
+            if (!glass_style_.Draw(GlassPart::Selected, rc)) {
+                MakeBrush(dc, theme.fill_selected, brFillSelected_);
+                FillRoundedRect(dc, brFillSelected_.get(), rc.left, rc.top,
+                                rc.right - rc.left, rc.bottom - rc.top, 6.0f * scale_);
+                if (glass_mode) {
+                    DrawGlassCapsuleSpecularRim(dc, rc, 6.0f * scale_, scale_, nav_dark, false);
+                }
             }
             MakeBrush(dc, theme.accent, brFillSelected_);
             const float bar_h = (std::min)(20.0f * scale_, (rc.bottom - rc.top) * 0.45f);

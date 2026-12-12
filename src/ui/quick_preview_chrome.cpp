@@ -543,6 +543,8 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
     const float s = scale_;
     const float width = static_cast<float>(compositor_.Width());
     const float header = HeaderHeight();
+    auto& glass = find_painter_.Glass();
+    glass.BeginControls(dc, dark_, s, p.high_contrast);
     ComPtr<ID2D1SolidColorBrush> bg, hover, ink, dim;
     CreateUiBrush(dc, p.bg, &bg);
     CreateUiBrush(dc, p.hover, &hover);
@@ -604,7 +606,10 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
     const auto icon_button = [&](ChromeButton which, const D2D1_RECT_F& rect, const wchar_t* glyph,
                                  bool enabled) {
         const bool hot = chrome_hover_ == which;
-        if (hot && hover.get())
+        const bool selected = which == ChromeButton::Info && enabled && info_open_;
+        const auto style = selected ? GlassWidget::MenuItem : GlassWidget::Button;
+        if (!glass.Widget(style, rect, {.enabled = enabled, .hovered = hot, .selected = selected}, p.accent)
+            && hot && hover.get())
             dc->FillRoundedRectangle(D2D1::RoundedRect(rect, 7.0f * s, 7.0f * s), hover.get());
         ComPtr<ID2D1SolidColorBrush> brush;
         CreateUiBrush(dc, hot && p.high_contrast ? p.on_hover : enabled ? p.ink2 : p.ink3, &brush);
@@ -620,7 +625,7 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
             ComPtr<ID2D1SolidColorBrush> pill;
             CreateUiBrush(dc, HexColor(0xFFFFFF, 0.08f), &pill);
             const float pr = (header_.counter.bottom - header_.counter.top) * 0.5f;
-            if (pill.get()) {
+            if (!glass.Widget(GlassWidget::Button, header_.counter, {}) && pill.get()) {
                 dc->FillRoundedRectangle(D2D1::RoundedRect(header_.counter, pr, pr), pill.get());
                 pill->SetColor(HexColor(0xFFFFFF, 0.12f));
                 const D2D1_RECT_F edge = D2D1::RectF(header_.counter.left + 0.5f, header_.counter.top + 0.5f,
@@ -646,7 +651,8 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
         ComPtr<ID2D1SolidColorBrush> brush;
         CreateUiBrush(dc, fill, &brush);
         const D2D1_ROUNDED_RECT shape{header_.open, 6.0f * s, 6.0f * s};
-        if (brush.get()) dc->FillRoundedRectangle(shape, brush.get());
+        if (!glass.Widget(GlassWidget::Accent, header_.open, {.hovered = hot}, fill) && brush.get())
+            dc->FillRoundedRectangle(shape, brush.get());
         if (p.high_contrast && hot) {
             ComPtr<ID2D1SolidColorBrush> ring;
             CreateUiBrush(dc, p.ink, &ring);
@@ -683,7 +689,8 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
         const D2D1_COLOR_F active_bg = p.high_contrast ? p.accent : hot ? theme.fill_hover : theme.fill_selected;
         ComPtr<ID2D1SolidColorBrush> fill;
         CreateUiBrush(dc, active_bg, &fill);
-        if (fill.get()) dc->FillRoundedRectangle(shape, fill.get());
+        if (!glass.Widget(GlassWidget::MenuItem, header_.pin, {.hovered = hot, .selected = true}, theme.accent)
+            && fill.get()) dc->FillRoundedRectangle(shape, fill.get());
         ComPtr<ID2D1SolidColorBrush> brush;
         CreateUiBrush(dc, active_ink, &brush);
         if (brush.get() && !command_icons::DrawGlyph(dc, brush.get(), kPinGlyph, header_.pin, glyph_size))
@@ -694,7 +701,7 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
     if (header_.rotate.right > header_.rotate.left) {
         const bool bitmap = native_kind_ == NativeKind::Bitmap;
         icon_button(ChromeButton::Rotate, header_.rotate, L"\xE7AD", bitmap && frame_count_ <= 1);
-        if (info_open_ && bitmap && hover.get() && chrome_hover_ != ChromeButton::Info)
+        if (!glass.Active() && info_open_ && bitmap && hover.get() && chrome_hover_ != ChromeButton::Info)
             dc->FillRoundedRectangle(D2D1::RoundedRect(header_.info, 7.0f * s, 7.0f * s), hover.get());
         icon_button(ChromeButton::Info, header_.info, L"\xE946", bitmap);
     }
@@ -706,9 +713,12 @@ void QuickPreviewWindow::DrawHeader(ID2D1DeviceContext* dc, const ChromePalette&
     if (close_hover_) {
         ComPtr<ID2D1SolidColorBrush> red;
         // As the main title bar's close: the theme pack's danger when white reads on it.
-        CreateUiBrush(dc, p.high_contrast ? p.hover
-                          : CaptionCloseFill(ThemePackColorOr("danger", dark_, HexColor(0xC42B1C))), &red);
-        if (red.get()) dc->FillRectangle(header_.close, red.get());
+        const auto color = p.high_contrast ? p.hover
+            : CaptionCloseFill(ThemePackColorOr("danger", dark_, HexColor(0xC42B1C)));
+        if (!glass.Widget(GlassWidget::Accent, header_.close, {.hovered = true}, color)) {
+            CreateUiBrush(dc, color, &red);
+            if (red.get()) dc->FillRectangle(header_.close, red.get());
+        }
     }
     ComPtr<ID2D1SolidColorBrush> close_ink;
     CreateUiBrush(dc, close_hover_ ? (p.high_contrast ? p.on_hover : HexColor(0xFFFFFF)) : p.ink,
@@ -934,11 +944,15 @@ void QuickPreviewWindow::DrawFooter(ID2D1DeviceContext* dc, const ChromePalette&
     }
     const float s = scale_;
     const D2D1_RECT_F bar = FooterRect();
+    // An embedded preview has a footer even when it has no header.
+    auto& glass = find_painter_.Glass();
+    glass.BeginControls(dc, dark_, s, p.high_contrast);
     ComPtr<ID2D1SolidColorBrush> bg, line;
     CreateUiBrush(dc, p.bg, &bg);
     CreateUiBrush(dc, p.line, &line);
     if (bg.get()) dc->FillRectangle(bar, bg.get());
-    if (line.get()) dc->FillRectangle(D2D1::RectF(bar.left, bar.top, bar.right, bar.top + (std::max)(1.0f, std::round(s))), line.get());
+    if (!glass.Draw(GlassPart::Status, bar) && line.get())
+        dc->FillRectangle(D2D1::RectF(bar.left, bar.top, bar.right, bar.top + (std::max)(1.0f, std::round(s))), line.get());
     IDWriteTextFormat* format = compositor_.SmallFormat();
     if (!format) return;
     // Right: type controls, laid out right to left.
@@ -948,13 +962,15 @@ void QuickPreviewWindow::DrawFooter(ID2D1DeviceContext* dc, const ChromePalette&
         it->rect = D2D1::RectF(right - w, bar.top + 4.0f * s, right, bar.bottom - 4.0f * s);
         right = it->rect.left - 4.0f * s;
         const bool hot = footer_hover_ == it->id;
-        if (hot || it->on) {
+        const auto kind = it->on ? GlassWidget::Accent : GlassWidget::Button;
+        const bool chip = glass.Widget(kind, it->rect, {.hovered = hot, .checked = it->on}, p.accent);
+        if (!chip && (hot || it->on)) {
             ComPtr<ID2D1SolidColorBrush> hover;
             CreateUiBrush(dc, p.hover, &hover);
             if (hover.get()) dc->FillRoundedRectangle(D2D1::RoundedRect(it->rect, 6.0f * s, 6.0f * s), hover.get());
         }
-        DrawUiText(dc, it->text, format, it->rect, hot && p.high_contrast ? p.on_hover : p.ink2,
-                   DWRITE_TEXT_ALIGNMENT_CENTER);
+        const auto ink = chip && it->on ? p.on_accent : hot && p.high_contrast ? p.on_hover : p.ink2;
+        DrawUiText(dc, it->text, format, it->rect, ink, DWRITE_TEXT_ALIGNMENT_CENTER);
         if (footer_focus_ == it->id) {
             // Keyboard focus: a 2 px accent ring just outside the chip.
             ComPtr<ID2D1SolidColorBrush> ring;
@@ -962,7 +978,8 @@ void QuickPreviewWindow::DrawFooter(ID2D1DeviceContext* dc, const ChromePalette&
             const float stroke = (std::max)(1.0f, std::round(2.0f * s));
             const D2D1_RECT_F r = D2D1::RectF(it->rect.left - stroke * 0.5f, it->rect.top - stroke * 0.5f,
                                               it->rect.right + stroke * 0.5f, it->rect.bottom + stroke * 0.5f);
-            if (ring.get()) dc->DrawRoundedRectangle(D2D1::RoundedRect(r, 7.0f * s, 7.0f * s), ring.get(), stroke);
+            const float radius = chip ? (r.bottom - r.top) * 0.5f : 7.0f * s;
+            if (ring.get()) dc->DrawRoundedRectangle(D2D1::RoundedRect(r, radius, radius), ring.get(), stroke);
         }
     }
     // Then the passive keyboard hint, if there is room for it.
