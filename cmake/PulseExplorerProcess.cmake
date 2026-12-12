@@ -1,6 +1,7 @@
 # Production Explorer launch replacement shares one parser and route across hooks.
 add_library(pulse_explorer_launch STATIC src/common/explorer_launch_request.cpp)
 target_link_libraries(pulse_explorer_launch PUBLIC shell32)
+target_link_libraries(pulse_launcher PRIVATE pulse_explorer_launch)
 
 add_library(pulse_explorer_process STATIC src/shell_bridge/explorer_process_route.cpp src/app/open_request_pipe.cpp)
 target_link_libraries(pulse_explorer_process PUBLIC pulse_explorer_launch

@@ -1,5 +1,6 @@
 #include "../shell_bridge/direct_reveal_hook.h"
 #include "../shell_bridge/explorer_process_route.h"
+#include "../common/explorer_launch_request.h"
 #include <detours.h>
 #include <wrl/client.h>
 #include <cstdio>
@@ -293,6 +294,68 @@ static int TestExecuteExFlags(const std::filesystem::path& fixture) {
     check(result == DirectRevealResult::Unsupported && FallbackShellExecuteExA(result, NativeExecuteExA, &ansi) &&
         native_info == &ansi && native_a_input.fMask == ansi.fMask && native_a_input.lpFile == ansi.lpFile,
         "ANSI UNC reconnection preserves the original Shell request");
+    const auto explorer = pulse::explorer_launch::SystemExplorer();
+    const auto folder_args = L"/n, /E,\"" + target + L"\"";
+    const auto select_args = L"/n,/e,/select, \"" + target + L"\\item, 中文.txt\"";
+    const auto before_folder = opened, before_select = sent;
+    wide = {sizeof(wide)};
+    wide.nShow = SW_SHOWNORMAL;
+    wide.lpFile = explorer.c_str();
+    wide.lpParameters = folder_args.c_str();
+    wide.fMask = process_mask;
+    check(DispatchDirectShellExecuteExW(&wide, Send, OpenFolder) == DirectRevealResult::Accepted &&
+        opened == before_folder + 1 && opened_folder == target && sent == before_select,
+        "ShellExecuteEx dispatches the exact folder after multiple Explorer switches");
+    check(DispatchDirectShellExecuteW(L"open", explorer.c_str(), select_args.c_str(), nullptr,
+        SW_SHOWNORMAL, Send, OpenFolder) == DirectRevealResult::Accepted &&
+        sent == before_select + 1 && selected == target + L"\\item, 中文.txt" && opened == before_folder + 1,
+        "ShellExecute dispatches one reveal after multiple Explorer switches");
+    wide.lpParameters = L"/n,/root,C:\\";
+    check(DispatchDirectShellExecuteExW(&wide, Send, OpenFolder) == DirectRevealResult::Unsupported &&
+        sent == before_select + 1 && opened == before_folder + 1,
+        "unsupported Explorer namespace never produces a partial dispatch");
+    {
+        pulse::shell_bridge::explorer_process::NativeFallbackScope scope;
+        wide.lpParameters = folder_args.c_str();
+        check(DispatchDirectShellExecuteExW(&wide, Send, OpenFolder) == DirectRevealResult::NotHandled &&
+            opened == before_folder + 1, "explicit native folder fallback does not re-enter Pulse");
+    }
+    wide.lpFile = target.c_str();
+    wide.lpParameters = nullptr;
+    wide.lpVerb = L"open";
+    const auto before_reuse = opened;
+    result = DispatchDirectShellExecuteExW(&wide, Send, OpenFolder);
+    check(result == DirectRevealResult::Accepted && CompleteDirectShellExecuteEx(&wide, result) &&
+        opened == before_reuse + 1 && opened_folder == target && !wide.hProcess,
+        "normal explicit process-style folder open reuses Pulse exactly once");
+    reply = DirectRevealResult::Rejected;
+    const auto before_cold = native;
+    result = DispatchDirectShellExecuteExW(&wide, Send, OpenFolder);
+    check(result == DirectRevealResult::Rejected && FallbackShellExecuteExW(result, NativeExecuteEx, &wide) &&
+        opened == before_reuse + 2 && native == before_cold + 1 && native_info == &wide &&
+        native_file_w == target && native_w_input.lpVerb == wide.lpVerb && native_w_input.fMask == process_mask &&
+        wide.hProcess == reinterpret_cast<HANDLE>(0x1234),
+        "no receiver preserves the registered directory verb for cold start");
+    {
+        pulse::shell_bridge::explorer_process::NativeFallbackScope scope;
+        const auto before = native;
+        check(FallbackShellExecuteExW(DirectRevealResult::Indeterminate, NativeExecuteEx, &wide) &&
+            native == before + 1 && native_file_w == explorer && native_parameters_w == L"\"" + target + L"\"",
+            "an uncertain delivery cannot replay the registered Pulse verb");
+    }
+    reply = DirectRevealResult::Accepted;
+    const auto before_association = opened;
+    for (const auto mask : {ULONG(SEE_MASK_NOCLOSEPROCESS), ULONG(SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC),
+            ULONG(SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI), process_mask}) {
+        wide.fMask = mask;
+        wide.nShow = mask == process_mask ? SW_SHOWDEFAULT : SW_SHOWNORMAL;
+        const auto before = native;
+        result = DispatchDirectShellExecuteExW(&wide, Send, OpenFolder);
+        check(result == DirectRevealResult::Unsupported && FallbackShellExecuteExW(result, NativeExecuteEx, &wide) &&
+            opened == before_association && native == before + 1 && native_info == &wide && native_file_w == target &&
+            native_w_input.fMask == mask && wide.hProcess == reinterpret_cast<HANDLE>(0x1234),
+            "handle request outside normal foreground reuse keeps the association and real output");
+    }
     std::printf("RESULT checks=%u failures=%u\n", checks, failures);
     return failures ? 1 : 0;
 }
@@ -370,6 +433,14 @@ int main(int argc, char** argv) {
                   native_a_input.fMask==SEE_MASK_NOCLOSEPROCESS && native_scope &&
                   info.hProcess==reinterpret_cast<HANDLE>(0x1234) && GetLastError()==last_before,
                   "ANSI default verb preserves directory, contract and native handle");
+            info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+            reply = pulse::DirectRevealResult::Rejected;
+            const auto cold = DispatchDirectShellExecuteExA(&info, Send, OpenFolder);
+            check(cold == pulse::DirectRevealResult::Rejected &&
+                FallbackShellExecuteExA(cold, NativeExecuteExA, &info) && native == count + 2 &&
+                native_info == &info && native_file_a == path && native_a_input.fMask == info.fMask &&
+                info.hProcess == reinterpret_cast<HANDLE>(0x1234),
+                "ANSI process-style open without a receiver keeps its directory association");
         }
         RemoveDirectoryW(folder.c_str());
         return fails ? 1 : 0;

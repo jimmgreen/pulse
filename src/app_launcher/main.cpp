@@ -1,3 +1,4 @@
+#include "folder_entry.h"
 #include "../app/win_e_fast_entry.h"
 #include "../app/single_instance_coordinator.h"
 #include "../common/dialog_bundle.h"
@@ -39,9 +40,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arguments, int show) {
         wait = true; tail.erase(0, std::size(wait_flag) - 1);
     }
     int argc = 0;
-    LPWSTR* argv = CommandLineToArgvW((L"pulse.exe " + tail).c_str(), &argc);
+    const auto command_line = L"pulse.exe " + tail;
+    LPWSTR* argv = CommandLineToArgvW(command_line.c_str(), &argc);
     const bool mcp = argv && argc == 2 && wcscmp(argv[1], L"--mcp-stdio") == 0;
     const auto shell_target = pulse::shell_open_entry::Parse(argc, argv);
+    const auto folder = shell_target.empty() ?
+        pulse::launcher::PrepareFolderEntry(command_line, argc, argv, tail) : pulse::browse::Match::Supported;
+    if (folder == pulse::browse::Match::Unsupported) {
+        LocalFree(argv);
+        return ERROR_INVALID_PARAMETER;
+    }
     for (int i = 1; argv && i < argc; ++i)
         if (wcscmp(argv[i], L"--ai") == 0 || wcscmp(argv[i], L"--mcp") == 0 || wcscmp(argv[i], L"--mcp-stdio") == 0 ||
             wcscmp(argv[i], L"--seed-shell-verbs") == 0 || wcscmp(argv[i], L"--shot") == 0 ||
@@ -131,6 +139,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arguments, int show) {
     if (any) DeleteProcThreadAttributeList(extended.lpAttributeList);
     for (HANDLE handle : inherited) if (handle) CloseHandle(handle);
     if (!created) return LaunchFailed(launch_error, shell_target, 3);
+    // The caller started the stable entry. Pass its foreground permission on
+    // to the host, which may in turn forward to an existing Pulse instance.
+    if (folder == pulse::browse::Match::Supported && show != SW_HIDE && show != SW_SHOWNOACTIVATE &&
+        show != SW_SHOWNA && show != SW_SHOWMINNOACTIVE)
+        AllowSetForegroundWindow(process.dwProcessId);
     // Once the host exists its delivery outcome is unknown. Never open Explorer
     // on a wait timeout or host exit: it may already have dispatched this request.
     CloseHandle(process.hThread);

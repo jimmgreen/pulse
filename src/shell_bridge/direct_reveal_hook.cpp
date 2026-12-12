@@ -209,28 +209,15 @@ bool ResolveExplorerParameters(const wchar_t* parameters, DirectShellAction& act
     path.clear();
     try {
         if (!parameters) return false;
-        std::wstring_view args = TrimWhitespace(parameters);
-        if (args.empty()) return false;
-        if (StartsWithInsensitive(args, L"/select,")) {
-            args.remove_prefix(8);
-            args = TrimWhitespace(args);
-            const bool quoted = StripMatchingQuotes(args);
-            if (!IsLocalDrivePath(args) || args.find(L'"') != args.npos || (!quoted && args.find(L',') != args.npos))
-                return false;
+        browse::Request request;
+        if (explorer_launch::ClassifyShellParameters(parameters, request) != browse::Match::Supported)
+            return false;
+        if (request.intent == browse::Intent::Reveal) {
             action = DirectShellAction::Reveal;
-            path.assign(args);
+            path = std::move(request.path);
             return true;
         }
-        // Optional single /e, or /n, folder-open switch; other explicit Explorer browse shapes are unsupported.
-        if (StartsWithInsensitive(args, L"/e,") || StartsWithInsensitive(args, L"/n,")) {
-            args.remove_prefix(3);
-            args = TrimWhitespace(args);
-        }
-        if (args.empty() || args.front() == L'/' || args.front() == L'-') return false;
-        const bool quoted = StripMatchingQuotes(args);
-        if (!IsLocalDrivePath(args) || args.find(L'"') != args.npos || (!quoted && args.find(L',') != args.npos))
-            return false;
-        return ResolveLocalDirectoryOrShortcut(std::wstring(args), action, path, depth);
+        return ResolveLocalDirectoryOrShortcut(std::move(request.path), action, path, depth);
     } catch (...) {
         action = DirectShellAction::None;
         path.clear();
@@ -252,6 +239,7 @@ bool ShiftHeld() noexcept {
 }
 
 constexpr ULONG kLegacyExecuteExIcon = 0x00000010; // Ignored by Windows Vista and later.
+constexpr ULONG kProcessOpenMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
 constexpr ULONG kDirectExecuteExMask =
     SEE_MASK_INVOKEIDLIST |
     kLegacyExecuteExIcon |
@@ -271,6 +259,11 @@ bool SupportedExecuteExMask(ULONG mask) noexcept {
     // INVOKEIDLIST includes IDLIST. The high bit on its own is not a documented flag.
     return !(mask & ~kDirectExecuteExMask) &&
         (mask & SEE_MASK_INVOKEIDLIST) != (SEE_MASK_INVOKEIDLIST & ~SEE_MASK_IDLIST);
+}
+
+bool CanReuseFolderWindow(ULONG mask, INT show, LPCWSTR verb, LPCWSTR parameters) noexcept {
+    return show == SW_SHOWNORMAL && (mask & kProcessOpenMask) == kProcessOpenMask &&
+        (!verb || !*verb || !_wcsicmp(verb, L"open")) && (!parameters || !*parameters);
 }
 
 bool ExpandExecuteExPath(ULONG mask, LPCWSTR& value, std::wstring& expanded) {
@@ -701,15 +694,15 @@ bool NativeBrowseArgumentsA(pulse::DirectRevealResult result, LPCSTR verb, LPCST
             WideToAnsiLossless(image, explorer) && WideToAnsiLossless(command, arguments);
     } catch (...) { return false; }
 }
-// NOCLOSEPROCESS requires the real Shell association and its real hProcess,
-// even if that association already selects Pulse. There is no rejected Pulse
-// submission to exempt in this narrow case. A native-retention ticket before
-// the call could bind its new Explorer window before the call has even returned.
+// Preserve the real directory association and hProcess. If no running Pulse
+// accepted a normal open, its registered verb can still cold-start Pulse.
+// Never resubmit an indeterminate request to that verb.
 bool KeepDirectoryAssociation(pulse::DirectRevealResult result, ULONG mask,
                               LPCWSTR verb, LPCWSTR file, LPCWSTR parameters, INT show) noexcept {
-    constexpr ULONG tolerated = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
-    if (result != pulse::DirectRevealResult::Unsupported || !(mask & SEE_MASK_NOCLOSEPROCESS) ||
-        (mask & ~tolerated) || (show != SW_SHOWNORMAL && show != SW_SHOWDEFAULT) ||
+    if (result != pulse::DirectRevealResult::Unsupported &&
+        !(result == pulse::DirectRevealResult::Rejected && CanReuseFolderWindow(mask, show, verb, parameters))) return false;
+    if (!(mask & SEE_MASK_NOCLOSEPROCESS) ||
+        (mask & ~kProcessOpenMask) || (show != SW_SHOWNORMAL && show != SW_SHOWDEFAULT) ||
         (verb && *verb && _wcsicmp(verb,L"open") != 0) || (parameters && *parameters) ||
         !file || !IsLocalDrivePath(file)) return false;
     const wchar_t root[]{file[0],L':',L'\\',L'\0'};
@@ -720,7 +713,8 @@ bool KeepDirectoryAssociation(pulse::DirectRevealResult result, ULONG mask,
         !(attrs & FILE_ATTRIBUTE_REPARSE_POINT);
 }
 bool KeepDirectoryAssociationA(pulse::DirectRevealResult result, const SHELLEXECUTEINFOA& info) noexcept {
-    if (result != pulse::DirectRevealResult::Unsupported || !(info.fMask & SEE_MASK_NOCLOSEPROCESS)) return false;
+    if (!(info.fMask & SEE_MASK_NOCLOSEPROCESS) || (result != pulse::DirectRevealResult::Unsupported &&
+        result != pulse::DirectRevealResult::Rejected)) return false;
     try {
         std::wstring verb,file,params;
         if (!AnsiToWide(info.lpVerb,verb) || !AnsiToWide(info.lpFile,file) || !AnsiToWide(info.lpParameters,params)) return false;
@@ -920,12 +914,14 @@ pulse::DirectRevealResult DispatchExWide(const SHELLEXECUTEINFOW* info,
     try {
         ExecuteExTarget target;
         if (!target.Read(*info)) return pulse::DirectRevealResult::Unsupported;
-        const DWORD target_attributes = target.file && *target.file ? GetFileAttributesW(target.file) : INVALID_FILE_ATTRIBUTES;
-        if ((info->fMask & SEE_MASK_NOCLOSEPROCESS) && target_attributes != INVALID_FILE_ATTRIBUTES &&
-            (target_attributes & FILE_ATTRIBUTE_DIRECTORY)) {
-            // A caller asking for hProcess on a physical folder gets the real
-            // association and its real process (KeepDirectoryAssociation). A
-            // folder shortcut is still opened by Pulse, without a synthetic handle.
+        // A normal foreground Process.Start-style open requests a handle if a
+        // process is created. Reusing Pulse creates none. Keep bare handle
+        // requests and SW_SHOWDEFAULT on the original association path.
+        const bool needs_handle = (info->fMask & SEE_MASK_NOCLOSEPROCESS) &&
+            !CanReuseFolderWindow(info->fMask, info->nShow, info->lpVerb, info->lpParameters);
+        const DWORD target_attributes = needs_handle && target.file && *target.file
+            ? GetFileAttributesW(target.file) : INVALID_FILE_ATTRIBUTES;
+        if (target_attributes != INVALID_FILE_ATTRIBUTES && (target_attributes & FILE_ATTRIBUTE_DIRECTORY)) {
             DirectShellAction action = DirectShellAction::None;
             std::wstring path;
             if (!ResolveDirectShellTarget(info->lpVerb, target.file, info->lpParameters, target.directory, action, path)) {

@@ -78,6 +78,17 @@ int wmain(int argc, wchar_t** argv) {
     command = explorer_launch::Quote(explorer) + L" /select, " + explorer_launch::Quote(folder);
     check(route() && result && captured.find(L" --browse-v1 select ") != std::wstring::npos,
         "split select argv reaches unified reveal intent");
+    command = explorer_launch::Quote(explorer) + L" /n,/e," + explorer_launch::Quote(folder);
+    check(route() && result && captured.ends_with(L" --browse-v1 folder " + explorer_launch::Quote(folder)),
+        "compound Explorer folder arguments dispatch the exact folder");
+    command = explorer_launch::Quote(explorer) + L" /e, /select, " + explorer_launch::Quote(folder);
+    check(route() && result && captured.ends_with(L" --browse-v1 select " + explorer_launch::Quote(folder)),
+        "Explorer folder modifiers do not swallow a selection");
+    {
+        NativeFallbackScope scope;
+        const auto previous_calls = calls;
+        check(!route() && calls == previous_calls, "explicit native launch with modifiers stays native");
+    }
     command = saved_command;
     enabled = false; const unsigned before = calls;
     check(!route() && calls == before, "gate revocation bypasses redirect"); enabled = true;
