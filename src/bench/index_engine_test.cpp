@@ -13,6 +13,9 @@
 #include <iterator>
 #include <string_view>
 #include <chrono>
+#include <psapi.h>
+#include <random>
+#include <unordered_set>
 
 namespace pulse::index {
 struct UsnStreamTestAccess {
@@ -1087,6 +1090,8 @@ struct EngineTestAccess {
         if (ec) std::cout << "cleanup_error=" << ec.value() << "\n";
         return ok;
     }
+    static bool OverlayProperties();
+    static bool OverlayLoad(bool with_meta = false);
     static bool OverlayContainersFixture() {
         bool ok = true;
         auto check = [&](bool value, const char* label) {
@@ -1119,6 +1124,7 @@ struct EngineTestAccess {
         check(set.erase(42) == 1 && !set.contains(42) && set.size() == 1, "overlay set erase is exact");
         set.clear();
         check(set.empty() && !set.contains(-7), "overlay set clear drops all keys");
+        check(OverlayProperties(), "40000 overlay operations match reference containers including signed boundaries");
         return ok;
     }
     static bool ReopenCache(const std::wstring& directory) {
@@ -2724,6 +2730,8 @@ struct EngineTestAccess {
 
 } // namespace pulse::index
 
+#include "index_overlay_properties.inl"
+
 using namespace pulse::index;
 namespace {
 int failures = 0;
@@ -2813,6 +2821,8 @@ int wmain(int argc, wchar_t** argv) {
             argc == 6 ? static_cast<uint32_t>(wcstoul(argv[5], nullptr, 10)) : 0) ? 0 : 1;
     if (argc == 2 && std::wstring_view(argv[1]) == L"--hierarchy-only") return EngineTestAccess::HierarchyFixture() ? 0 : 1;
     if (argc == 2 && std::wstring_view(argv[1]) == L"--overlay-only") return EngineTestAccess::OverlayContainersFixture() ? 0 : 1;
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--overlay-load") return EngineTestAccess::OverlayLoad() ? 0 : 1;
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--overlay-meta") return EngineTestAccess::OverlayLoad(true) ? 0 : 1;
     if (argc == 2 && std::wstring_view(argv[1]) == L"--usn-coalesce-only") return EngineTestAccess::UsnCoalesceFixture() ? 0 : 1;
     const bool quiet = argc > 1 && std::wstring_view(argv[1]) == L"--quiet-maintenance-only";
     if (!SetEnvironmentVariableW(L"PULSE_INDEX_DIAGNOSTICS", quiet ? nullptr : L"1")) return 2;

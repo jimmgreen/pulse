@@ -1,11 +1,12 @@
 // Included after EngineTestAccess in index_capacity_test.cpp. No service, MFT,
-// user paths or working-set trimming. Run make, rare and broad in separate processes.
+// user paths or working-set trimming. Run make and each query in separate processes.
 namespace pulse::index {
 bool EngineTestAccess::Residency(const std::string& mode, const std::filesystem::path& dir) {
     namespace fs = std::filesystem;
     constexpr uint32_t count = 160000;
     const auto file = (dir / L"synthetic-residency.bin").wstring();
-    if (mode != "make" && mode != "rare" && mode != "broad" && mode != "absent" && mode != "map-only") return false;
+    const bool ledger = mode == "broad" || mode == "compound" || mode == "size";
+    if (!ledger && mode != "make" && mode != "rare" && mode != "absent" && mode != "map-only") return false;
     if (mode == "make" && !fs::create_directory(dir)) return false;  // exclusive fixture
     if (!fs::is_directory(dir)) return false;
     SetEnvironmentVariableW(L"LOCALAPPDATA", dir.c_str());
@@ -87,17 +88,20 @@ bool EngineTestAccess::Residency(const std::string& mode, const std::filesystem:
     };
     if (!snapshot("mapped") || !snapshot("control")) return false;
     Query q;
-    q.needle = mode == "broad" ? L"ledger" : mode == "rare" ? L"wqz" : L"zzqzx";
+    const std::wstring token = ledger ? L"ledger" : mode == "rare" ? L"wqz" : L"zzqzx";
+    q.needle = token;
+    if (mode == "compound") q.needle += L" ext:txt";
+    if (mode == "size") q.needle += L" size:<1";
     q.limit = 16;
     q.rank = false;
-    const uint32_t expected = mode == "broad" ? count * 7 / 8 : mode == "rare" ? 1u : 0u;
+    const uint32_t expected = ledger ? count * 7 / 8 : mode == "rare" ? 1u : 0u;
     for (int pass = 0; pass < 2; ++pass) {
         const auto search_start = std::chrono::steady_clock::now();
         const auto result = engine.Search(q);
         printf("search_us=%lld\n", micros(search_start));
         printf("pass=%d total=%zu hits=%zu\n", pass, size_t(result.total), result.hits.size());
         if (result.total != expected || result.hits.size() != (std::min)(uint32_t(q.limit), expected)) return false;
-        for (const auto& hit : result.hits) if (hit.path.find(q.needle) == std::wstring::npos) return false;
+        for (const auto& hit : result.hits) if (hit.path.find(token) == std::wstring::npos) return false;
         if (!snapshot(pass ? "repeat" : "searched")) return false;
     }
     return true;

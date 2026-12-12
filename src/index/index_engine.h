@@ -330,6 +330,17 @@ private:
         bool has_name = false;
         bool has_attr = false;
         Attr attr{};
+
+        void ApplyTo(Node& node) const noexcept {
+            if (has_meta) {
+                node.parent = parent;
+                node.flags = flags;
+            }
+            if (has_name) {
+                node.off = off;
+                node.len = len;
+            }
+        }
     };
 
     struct MatchSet {

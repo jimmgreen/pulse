@@ -914,17 +914,7 @@ Node Engine::NodeAt(int32_t i) const {
     } else {
         n = live_.nodes[static_cast<size_t>(i - base)];
     }
-    auto it = patches_.find(i);
-    if (it != patches_.end()) {
-        if (it->second.has_meta) {
-            n.parent = it->second.parent;
-            n.flags = it->second.flags;
-        }
-        if (it->second.has_name) {
-            n.off = it->second.off;
-            n.len = it->second.len;
-        }
-    }
+    if (const auto it = patches_.find(i); it != patches_.end()) it->second.ApplyTo(n);
     return n;
 }
 
@@ -1176,18 +1166,18 @@ void Engine::AddForTest(std::wstring path, std::wstring name, bool is_dir,
 
 bool Engine::MatchNodeLocked(int32_t i, const CompiledQuery& q, int32_t prefix_node,
                              bool folders_only, bool use_attrs) const {
-    if (IsTomb(i)) return false;
-    for (int32_t root : inactive_volume_roots_)
-        if (IsUnderLocked(i, root)) return false;
+    if (tombstones_.contains(i)) return false;
     const Node n = NodeAt(i);
     if (n.parent < 0) return false;
     if (n.flags & (kFlagHidden | kFlagDeleted)) return false;
+    for (int32_t root : inactive_volume_roots_)
+        if (IsUnderLocked(i, root)) return false;
     const bool is_dir = (n.flags & kFlagDir) != 0;
     if (folders_only && !is_dir) return false;
     if (prefix_node >= 0 && !IsUnderLocked(i, prefix_node)) return false;
     if (q.groups.empty()) return true;
     const std::wstring_view nm = NameOf(i);
-    const Attr a = AttrAt(i);
+    const Attr a = use_attrs ? AttrAt(i) : Attr{};
 
     auto match_term = [&](const Term& t) -> bool {
         if (t.folder && !is_dir) return false;
@@ -1409,13 +1399,13 @@ void Engine::CollectMatchesLocked(const CompiledQuery& cq, int32_t prefix_node,
     bool has_second_bucket = false;
     uint32_t second_bucket = 0;
     uint32_t second_count = UINT32_MAX;
+    auto bucket_span = [](const uint32_t* starts, uint32_t bucket) -> uint32_t {
+        if (!starts) return UINT32_MAX;
+        const uint32_t a = starts[bucket], b = starts[bucket + 1];
+        return (a <= b && b <= starts[kPrefixBuckets]) ? (b - a) : UINT32_MAX;
+    };
     if (map_ && map_->n > 0 && cq.groups.size() == 1) {
         const auto& group = cq.groups[0];
-        auto bucket_span = [&](const uint32_t* starts, uint32_t bucket) -> uint32_t {
-            if (!starts) return UINT32_MAX;
-            const uint32_t a = starts[bucket], b = starts[bucket + 1];
-            return (a <= b && b <= starts[kPrefixBuckets]) ? (b - a) : UINT32_MAX;
-        };
         for (size_t i = 0; i < group.size(); ++i) {
             const Term& t = group[i];
             if (t.name_not || t.name_in_path || t.name.empty() ||
@@ -1482,9 +1472,8 @@ void Engine::CollectMatchesLocked(const CompiledQuery& cq, int32_t prefix_node,
         const bool single_char = term.name.size() == 1;
         const uint32_t bucket = driver_bucket;
         const int32_t subtree_end = (prefix_node >= 0) ? SubtreeEndLocked(prefix_node) : -1;
-        // Overlay visibility changes are written as patches (see
-        // RefreshSubtreeVisibilityLocked), so an id without a patch or tombstone
-        // still matches exactly as its mapped node says, even with a backlog.
+        // A simple literal needs the current visibility and parent, but never
+        // size or time. Renamed nodes use the live name pool in the pass below.
         const bool direct_literal = QueryIsSimpleName(cq) &&
             term.name_how == NameHow::Substring && prefix_node < 0 && !folders_only &&
             inactive_volume_roots_.empty();
@@ -1548,14 +1537,12 @@ void Engine::CollectMatchesLocked(const CompiledQuery& cq, int32_t prefix_node,
                 if (local_id < 0 || static_cast<uint32_t>(local_id) >= mapped.n ||
                     global_first < 0 || local_id >= BaseCount() - global_first) continue;
                 const int32_t id = global_first + local_id;
-                if (id < 0 || id >= BaseCount()) continue;
-                // Postings depend only on the snapshot name, so they still bound
-                // ids whose patch kept that name; renamed ids are checked below.
+                if (tombstones_.contains(id)) continue;
                 const auto patch = patches_.find(id);
                 if (patch != patches_.end() && patch->second.has_name) continue;
-                if (direct_literal && patch == patches_.end() && !tombstones_.contains(id)) {
-                    if (local_id < 0 || local_id >= static_cast<int32_t>(mapped.n)) continue;
-                    const Node& node = mapped.nodes[static_cast<size_t>(local_id)];
+                if (direct_literal) {
+                    Node node = mapped.nodes[static_cast<size_t>(local_id)];
+                    if (patch != patches_.end()) patch->second.ApplyTo(node);
                     if (node.parent >= 0 && !(node.flags & (kFlagHidden | kFlagDeleted)) &&
                         (single_char || ContainsFolded(mapped.pool + node.off, node.len, term.name)))
                         ids.Add(id);
@@ -1568,13 +1555,20 @@ void Engine::CollectMatchesLocked(const CompiledQuery& cq, int32_t prefix_node,
         if (term.pinyin && pinyin_ready_.load() && pinyin_snapshot_ == map_.get() &&
             pinyin_version_ == kPinyinDataVersion) {
             std::span<const int32_t> candidates = PinyinChineseIdsLocked();
-            // Every adjacent Latin pair in a successful match must exist in the
-            // pronunciation graph. Pick its smallest posting without expanding paths.
+            // Pronunciations emit only a-z. Two consecutive non-letters must
+            // occur together in the name. Mixed pairs can cross a syllable.
+            const auto latin = [](wchar_t c) { return c >= L'a' && c <= L'z'; };
             for (size_t i = 1; i < term.name.size(); ++i) {
                 const wchar_t a = FoldChar(term.name[i - 1]), b = FoldChar(term.name[i]);
-                if (a < L'a' || a > L'z' || b < L'a' || b > L'z') continue;
-                const auto posting = PinyinPairIdsLocked(static_cast<size_t>((a - L'a') * 26 + (b - L'a')));
-                if (posting.size() < candidates.size()) candidates = posting;
+                if (latin(a) && latin(b)) {
+                    const auto posting = PinyinPairIdsLocked(static_cast<size_t>((a - L'a') * 26 + (b - L'a')));
+                    if (posting.size() < candidates.size()) candidates = posting;
+                } else if (!latin(a) && !latin(b) && map_->prefix1_all_chars && map_->prefix2_ids) {
+                    const uint32_t literal_bucket = PairBucket(std::wstring_view(term.name).substr(i - 1, 2));
+                    const uint32_t count = bucket_span(map_->prefix2_start, literal_bucket);
+                    if (count < candidates.size())
+                        candidates = {map_->prefix2_ids + map_->prefix2_start[literal_bucket], count};
+                }
             }
             size_t checked = 0;
             for (int32_t id : candidates) {
