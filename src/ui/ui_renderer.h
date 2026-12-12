@@ -2272,6 +2272,11 @@ private:
     ID2D1DeviceContext5* FluentRasterContext();
     void PrepareFluentSvgBitmaps(const std::vector<std::pair<int, D2D1_RECT_F>>& requests);
     std::unordered_map<uint64_t, ComPtr<ID2D1Bitmap1>> fluent_bitmaps_;
+    // The folder artwork is tinted from the theme accent (see SetFolderAccent).
+    void SetFolderAccent(const D2D1_COLOR_F& accent);
+    D2D1_COLOR_F folder_accent_{};
+    uint32_t folder_accent_rgb_ = 0;
+    bool folder_accent_set_ = false;
     ID2D1Bitmap1* FluentSvgBitmap(int resource_id, ID2D1SvgDocument* svg, int size_q, int fx, int fy);
     ID2D1DeviceContext* logo_dc_ = nullptr;
     float logo_scale_ = 0.0f;

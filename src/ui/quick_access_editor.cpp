@@ -284,7 +284,7 @@ bool DrawRowArtwork(State& s, ID2D1DeviceContext* dc, const std::wstring& glyph,
     auto it = s.artwork.find(id);
     if (it == s.artwork.end()) {
         ComPtr<ID2D1SvgDocument> document;
-        LoadFluentSvg(dc5.get(), id, document);
+        LoadFluentSvg(dc5.get(), id, document, nullptr, &s.theme.accent);
         it = s.artwork.emplace(id, std::move(document)).first;
     }
     return it->second.get() && DrawFluentSvgFitted(dc5.get(), it->second.get(), box, opacity);
