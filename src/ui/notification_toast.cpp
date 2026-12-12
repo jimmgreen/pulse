@@ -480,7 +480,9 @@ void NotificationToast::Draw(Compositor& compositor, const Theme& theme, float s
         }
     }
     close_ = D2D1::RectF(card_.right - px(8.0f + 24.0f), line_mid - px(12.0f), card_.right - px(8.0f), line_mid + px(12.0f));
-    if (visible_ && (Contains(close_, cx, cy) || pressed_close_)) painter_.FillRoundedRect(close_, px(12.0f), pal.hover);
+    const bool close_hot = visible_ && (Contains(close_, cx, cy) || pressed_close_);
+    if (!painter_.Glass().Widget(GlassWidget::Quiet, close_, {.hovered = close_hot, .pressed = pressed_close_}) && close_hot)
+        painter_.FillRoundedRect(close_, px(12.0f), pal.hover);
     {
         const float c = (close_.left + close_.right) * 0.5f, arm = px(3.5f);
         brush->SetColor(pal.text_secondary);
@@ -601,11 +603,12 @@ void NotificationToast::DrawSnack(Compositor& compositor, const Theme& theme, fl
         const D2D1_RECT_F wash = pressed ? D2D1::RectF(button.left + px(1.5f), button.top + px(1.0f),
                                                        button.right - px(1.5f), button.bottom - px(1.0f))
                                          : button;
-        if (i == 0 && !high_contrast) {
-            // The first button reads as one: a wash of the accent, deeper under the cursor.
+        const bool liquid = painter_.Glass().Widget(i == 0 ? GlassWidget::MenuItem : GlassWidget::Button, wash,
+            {.hovered = hot, .pressed = pressed, .selected = i == 0}, theme.accent);
+        if (!liquid && i == 0 && !high_contrast) {
             painter_.FillRoundedRect(wash, px(13.0f), hot ? SnackAlpha(pal.accent_wash, pal.accent_wash.a * 1.8f)
-                                                            : pal.accent_wash);
-        } else if (hot) {
+                                                         : pal.accent_wash);
+        } else if (!liquid && hot) {
             painter_.FillRoundedRect(wash, px(13.0f), pal.hover);
         }
         draw(labels[i].get(), x + px(8.0f), label_w + 1.0f, height, top, i == 0 ? pal.accent : pal.text_secondary);
@@ -615,15 +618,19 @@ void NotificationToast::DrawSnack(Compositor& compositor, const Theme& theme, fl
         x += px(6.0f);
         const float chip_w = key_w - px(6.0f);
         const D2D1_RECT_F chip = D2D1::RectF(x, mid - px(9.0f), x + chip_w, mid + px(9.0f));
-        D2D1_COLOR_F edge = pal.text_secondary;
-        edge.a *= 0.6f;
-        painter_.StrokeRoundedRect(chip, px(4.0f), edge, px(1.0f));
+        if (!painter_.Glass().Widget(GlassWidget::Card, chip, {})) {
+            D2D1_COLOR_F edge = pal.text_secondary;
+            edge.a *= 0.6f;
+            painter_.StrokeRoundedRect(chip, px(4.0f), edge, px(1.0f));
+        }
         draw(key.get(), x + px(5.0f), chip_w - px(10.0f) + 1.0f, px(18.0f), chip.top, pal.text_secondary);
         x = chip.right;
     }
     // Close: a small x in a round hover target.
     close_ = D2D1::RectF(card_.right - px(6.0f + 24.0f), mid - px(12.0f), card_.right - px(6.0f), mid + px(12.0f));
-    if (visible_ && (Contains(close_, cx, cy) || pressed_close_)) painter_.FillRoundedRect(close_, px(12.0f), pal.hover);
+    const bool close_hot = visible_ && (Contains(close_, cx, cy) || pressed_close_);
+    if (!painter_.Glass().Widget(GlassWidget::Quiet, close_, {.hovered = close_hot, .pressed = pressed_close_}) && close_hot)
+        painter_.FillRoundedRect(close_, px(12.0f), pal.hover);
     {
         const float c = (close_.left + close_.right) * 0.5f, arm = px(3.5f);
         brush->SetColor(pal.text_secondary);

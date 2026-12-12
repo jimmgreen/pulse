@@ -2,6 +2,7 @@
 #include "ui_renderer.h"
 #include "../fs/cloud_state.h"
 #include "preview_footer_layout.h"
+#include "thumbnail_artwork_layout.h"
 #include "ui_renderer_internal.h"
 #include "window_glass_theme.h"
 #include "../common/localization.h"
@@ -153,8 +154,13 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
         const auto old = fmt->GetTextAlignment();
         fmt->SetTextAlignment(right ? DWRITE_TEXT_ALIGNMENT_TRAILING
                                     : DWRITE_TEXT_ALIGNMENT_LEADING);
-        DrawTextRect(dc, fmt, brText_.get(), str, rc.left, rc.top,
-                     rc.right - rc.left, rc.bottom - rc.top);
+        if (glass_style_.Active() && !right) {
+            DrawGlassTextEndEllipsis(fmt, brText_.get(), str, rc.left, rc.top,
+                                     rc.right - rc.left, rc.bottom - rc.top);
+        } else {
+            DrawTextRect(dc, fmt, brText_.get(), str, rc.left, rc.top,
+                         rc.right - rc.left, rc.bottom - rc.top);
+        }
         fmt->SetTextAlignment(old);
     };
     const auto isSectionCollapsed = [&](int id) -> bool {
@@ -168,7 +174,8 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
     };
     auto section = [&](const wchar_t* label, float y, int id) {
         const bool hovered = IsHovered(vm, HitTestResult::DetailsSection, id);
-        if (hovered) {
+        if (hovered && !glass_style_.Widget(GlassWidget::MenuItem, {panel.left + 6 * s, y,
+                panel.right - 6 * s, y + 28 * s}, {.hovered = true})) {
             MakeBrush(dc, theme.fill_hover, brFillHover_);
             FillRoundedRect(dc, brFillHover_.get(), panel.left + 6.0f * s, y,
                             panel.right - panel.left - 12.0f * s, 28.0f * s, 6.0f * s);
@@ -210,16 +217,23 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
                      rc.right - rc.left, rc.bottom - rc.top);
         fmt->SetTextAlignment(oldAlignment);
     };
+    auto& controls = glass_style_.Active() ? glass_style_ : painter_.Glass();
+    const auto glass_action = [&](D2D1_RECT_F rc, bool hot, bool primary = false) {
+        return controls.Widget(primary ? GlassWidget::Accent : GlassWidget::Button,
+            rc, {.hovered = hot}, primary ? theme.accent : D2D1_COLOR_F{});
+    };
     auto ghostButton = [&](const D2D1_RECT_F& rc, const wchar_t* glyph,
                            const std::wstring& label, bool hovered) {
-        if (hovered) {
-            MakeBrush(dc, theme.fill_hover, brFillHover_);
-            FillRoundedRect(dc, brFillHover_.get(), rc.left, rc.top,
-                            rc.right - rc.left, rc.bottom - rc.top, 6.0f * s);
+        if (!glass_action(rc, hovered)) {
+            if (hovered) {
+                MakeBrush(dc, theme.fill_hover, brFillHover_);
+                FillRoundedRect(dc, brFillHover_.get(), rc.left, rc.top,
+                                rc.right - rc.left, rc.bottom - rc.top, 6.0f * s);
+            }
+            MakeBrush(dc, theme.stroke_card, brStrokeCard_);
+            dc->DrawRoundedRectangle(D2D1::RoundedRect(rc, 6.0f * s, 6.0f * s),
+                                     brStrokeCard_.get(), 1.0f);
         }
-        MakeBrush(dc, theme.stroke_card, brStrokeCard_);
-        dc->DrawRoundedRectangle(D2D1::RoundedRect(rc, 6.0f * s, 6.0f * s),
-                                 brStrokeCard_.get(), 1.0f);
         if (glyph) DrawIconText(rc.left + 6.0f * s, rc.top, 20.0f * s,
                                 rc.bottom - rc.top, glyph, L"?", theme.text_secondary, 0.72f);
         text(label, D2D1::RectF(rc.left + 28.0f * s, rc.top, rc.right - 4.0f * s, rc.bottom),
@@ -413,7 +427,8 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
         const D2D1_RECT_F well = columns.well;
         // A quiet backdrop: the well reads as a frame while the preview loads
         // or when the type has none.
-        painter_.FillRoundedRect(well, 8.0f * s, WithAlpha(theme.text, dark_ui ? 0.06f : 0.04f));
+        if (!controls.Widget(GlassWidget::Card, well, {}))
+            painter_.FillRoundedRect(well, 8.0f * s, WithAlpha(theme.text, dark_ui ? 0.06f : 0.04f));
         if (vm.details.multi_count <= 1) {
             // The type's glyph, under the preview host: what shows while it
             // loads or when the type has no preview.
@@ -443,7 +458,26 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
     if (d.preview_enabled && previewH > 0.0f) {
         const auto preview = D2D1::RectF(panel.left + pad, previewTop,
             panel.right - pad, previewTop + previewH);
+        const bool glass_well = controls.Widget(GlassWidget::Card, preview, {});
         if (d.multi_count <= 1) {
+            // The child preview host takes over once ready. Reuse only an
+            // already uploaded still for the same file while it starts.
+            if (glass_well) {
+                const auto inner = D2D1::RectF(preview.left + 8 * s, preview.top + 8 * s,
+                                               preview.right - 8 * s, preview.bottom - 8 * s);
+                if (inner.right > inner.left && inner.bottom > inner.top) {
+                    const bool cached = !d.is_dir && IsPictureCanvasPath(d.path) &&
+                        thumbnail_cache_.DrawCachedGridThumbnail(dc, inner, d.path, d.attrs, 256,
+                            d.modified_value, d.size_value, 1.0f, false, nullptr) == PreviewDrawResult::Bitmap;
+                    if (!cached && inner.bottom - inner.top >= 48 * s) {
+                        const float cx = (preview.left + preview.right) * 0.5f;
+                        const float cy = (preview.top + preview.bottom) * 0.5f;
+                        DrawIconText(cx - 24 * s, cy - 24 * s, 48 * s, 48 * s,
+                                     d.is_dir ? L"\xE8B7" : kIconFile, L"",
+                                     WithAlpha(theme.text_secondary, 0.5f), 1.0f);
+                    }
+                }
+            }
             details_preview_bounds_ = D2D1::RectF(preview.left + 2.0f * s,
                 preview.top + 2.0f * s, preview.right - 2.0f * s, preview.bottom - 2.0f * s);
             if (!d.is_dir) {
@@ -458,7 +492,8 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
         }
     }
     const auto toggle = hit.preview_toggle;
-    if (IsHovered(vm, HitTestResult::DetailsPreviewToggle)) {
+    const bool toggle_hot = IsHovered(vm, HitTestResult::DetailsPreviewToggle);
+    if (toggle_hot && !controls.Widget(GlassWidget::Quiet, toggle, {.hovered = true})) {
         MakeBrush(dc, theme.fill_hover, brFillHover_);
         FillRoundedRect(dc, brFillHover_.get(), toggle.left, toggle.top,
             toggle.right - toggle.left, toggle.bottom - toggle.top, 4.0f * s);
@@ -548,13 +583,14 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
         if (d.multi_count <= 1) {
             const bool starHot = IsHovered(vm, HitTestResult::DetailsStar);
             const bool renHot = IsHovered(vm, HitTestResult::DetailsRename);
-            if (starHot || d.starred) {
+            if ((starHot || d.starred) &&
+                !controls.Widget(GlassWidget::Quiet, hit.star, {.hovered = starHot, .selected = d.starred})) {
                 MakeBrush(dc, d.starred ? WithAlpha(theme.accent, starHot ? 0.28f : 0.18f)
                                         : theme.fill_hover, brFillHover_);
                 FillRoundedRect(dc, brFillHover_.get(), hit.star.left, hit.star.top,
                                 22.0f * s, 22.0f * s, 5.0f * s);
             }
-            if (renHot) {
+            if (renHot && !controls.Widget(GlassWidget::Quiet, hit.rename, {.hovered = true})) {
                 MakeBrush(dc, theme.fill_hover, brFillHover_);
                 FillRoundedRect(dc, brFillHover_.get(), hit.rename.left, hit.rename.top,
                                 22.0f * s, 22.0f * s, 5.0f * s);
@@ -567,7 +603,8 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
                     ? (dark_ui ? MixColor(theme.accent, HexColor(0xFFFFFF), 0.36f)
                                : MixColor(theme.accent, HexColor(0x04070D), 0.30f))
                     : (vm.details.preview_enabled ? theme.accent : theme.text_secondary);
-                if (prevHot || vm.details.preview_enabled) {
+                if ((prevHot || vm.details.preview_enabled) && !controls.Widget(GlassWidget::Quiet,
+                        hit.preview_enable, {.hovered = prevHot, .selected = vm.details.preview_enabled})) {
                     MakeBrush(dc, vm.details.preview_enabled
                         ? WithAlpha(theme.accent, prevHot ? 0.32f : 0.22f) : theme.fill_hover,
                         brFillHover_);
@@ -619,7 +656,9 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
                              const wchar_t* fallback, const wchar_t* label, bool hovered,
                              bool primary, int64_t copied_ms = -1) {
             D2D1_COLOR_F primary_fg = theme.accent_text;
-            if (primary) {
+            if (glass_action(rc, hovered, primary)) {
+                if (primary) primary_fg = AutoAccentText(theme.accent);
+            } else if (primary) {
                 const bool glass_btn = painter_.GlassMode();
                 const D2D1_COLOR_F fill = glass_btn
                     ? GlassPrimaryCtaFill(theme.accent, hovered, false, true, dark_ui)
@@ -780,16 +819,18 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
             {
                 const bool hot = IsHovered(vm, HitTestResult::DetailsAttrToggle, 2);
                 const auto& rc = hit.attr_advanced;
-                if (hot) {
-                    MakeBrush(dc, theme.fill_hover, brFillHover_);
-                    FillRoundedRect(dc, brFillHover_.get(), rc.left, rc.top,
-                                    rc.right - rc.left, rc.bottom - rc.top, 6.0f * s);
-                }
-                MakeBrush(dc, theme.stroke_card, brStrokeCard_);
-                dc->DrawRoundedRectangle(D2D1::RoundedRect(rc, 6.0f * s, 6.0f * s),
-                                         brStrokeCard_.get(), 1.0f);
-                if (painter_.GlassMode()) {
-                    DrawGlassCapsuleSpecularRim(dc, rc, 6.0f * s, s, dark_ui, hot);
+                if (!glass_action(rc, hot)) {
+                    if (hot) {
+                        MakeBrush(dc, theme.fill_hover, brFillHover_);
+                        FillRoundedRect(dc, brFillHover_.get(), rc.left, rc.top,
+                                        rc.right - rc.left, rc.bottom - rc.top, 6.0f * s);
+                    }
+                    MakeBrush(dc, theme.stroke_card, brStrokeCard_);
+                    dc->DrawRoundedRectangle(D2D1::RoundedRect(rc, 6.0f * s, 6.0f * s),
+                                             brStrokeCard_.get(), 1.0f);
+                    if (painter_.GlassMode()) {
+                        DrawGlassCapsuleSpecularRim(dc, rc, 6.0f * s, s, dark_ui, hot);
+                    }
                 }
                 IDWriteTextFormat* fmt = compositor_->SmallFormat();
                 if (fmt) {
@@ -818,17 +859,24 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
                 D2D1_COLOR_F fill = chip.color;
                 fill.a *= chip.assigned ? (hot ? 0.34f : 0.24f)
                                         : (hot ? 0.10f : 0.05f);
-                MakeBrush(dc, fill, brFillHover_);
-                FillRoundedRect(dc, brFillHover_.get(), rc.left, rc.top,
-                                rc.right - rc.left, rc.bottom - rc.top, 11.0f * s);
-                D2D1_COLOR_F border = chip.color;
-                border.a *= chip.assigned ? 0.55f : 0.22f;
-                MakeBrush(dc, border, brStrokeCard_);
-                dc->DrawRoundedRectangle(D2D1::RoundedRect(rc, 11.0f * s, 11.0f * s),
-                                         brStrokeCard_.get(), 1.0f);
-                MakeBrush(dc, chip.color, brTagDot_);
-                dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(rc.left + 11.0f * s,
-                    (rc.top + rc.bottom) * 0.5f), 3.5f * s, 3.5f * s), brTagDot_.get());
+                if (controls.Widget(GlassWidget::Card, rc, {.hovered = hot})) {
+                    painter_.FillRoundedRect(rc, 10.0f * s, fill);
+                    const float center = (rc.top + rc.bottom) * 0.5f;
+                    controls.Widget(GlassWidget::Tag, {rc.left + 5 * s, center - 6 * s,
+                        rc.left + 17 * s, center + 6 * s}, {.hovered = hot}, chip.color);
+                } else {
+                    MakeBrush(dc, fill, brFillHover_);
+                    FillRoundedRect(dc, brFillHover_.get(), rc.left, rc.top,
+                                    rc.right - rc.left, rc.bottom - rc.top, 11.0f * s);
+                    D2D1_COLOR_F border = chip.color;
+                    border.a *= chip.assigned ? 0.55f : 0.22f;
+                    MakeBrush(dc, border, brStrokeCard_);
+                    dc->DrawRoundedRectangle(D2D1::RoundedRect(rc, 11.0f * s, 11.0f * s),
+                                             brStrokeCard_.get(), 1.0f);
+                    MakeBrush(dc, chip.color, brTagDot_);
+                    dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(rc.left + 11.0f * s,
+                        (rc.top + rc.bottom) * 0.5f), 3.5f * s, 3.5f * s), brTagDot_.get());
+                }
                 const D2D1_COLOR_F saved_bg = text_background_;
                 text_background_ = BlendOver(fill, theme.bg);
                 // The chip caps its text at 72 DIP: a longer name ends in "…", not cut.
@@ -919,8 +967,10 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
                 const size_t nlines = (std::min<size_t>)(6, d.git_preview_lines.size());
                 const float box_h = 10.0f * s + static_cast<float>(nlines) * 16.0f * s;
                 const D2D1_RECT_F box = D2D1::RectF(secL, y, secR, y + box_h);
-                painter_.FillRoundedRect(box, 6.0f * s, painter_.GlassMode() ? theme.fill_input : theme.surface_card);
-                painter_.StrokeRoundedRect(box, 6.0f * s, theme.stroke_card, 1.0f);
+                if (!controls.Widget(GlassWidget::Card, box, {})) {
+                    painter_.FillRoundedRect(box, 6.0f * s, painter_.GlassMode() ? theme.fill_input : theme.surface_card);
+                    painter_.StrokeRoundedRect(box, 6.0f * s, theme.stroke_card, 1.0f);
+                }
                 const D2D1_COLOR_F add_bg = dark_ui ? D2D1::ColorF(0x3DD68C, 0.16f) : D2D1::ColorF(0x1F9D55, 0.12f);
                 const D2D1_COLOR_F del_bg = dark_ui ? D2D1::ColorF(0xFF6369, 0.16f) : D2D1::ColorF(0xE5484D, 0.11f);
                 const D2D1_COLOR_F add_fg = dark_ui ? D2D1::ColorF(0x3DD68C) : D2D1::ColorF(0x1A7F37);

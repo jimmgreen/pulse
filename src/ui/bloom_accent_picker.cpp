@@ -420,7 +420,6 @@ D2D1_COLOR_F BloomAccentPicker::SampleConic(float css_deg) const noexcept {
 
 void BloomAccentPicker::Draw(ID2D1DeviceContext* dc, const Theme& theme, PulseGlassStyle* glass) const {
     if (!dc || disk_w_ <= 1.0f) return;
-    (void)theme;
     const D2D1_POINT_2F c = Center();
     const float u = UnitToPx();
     const float radius = disk_w_ * 0.5f;
@@ -450,32 +449,40 @@ void BloomAccentPicker::Draw(ID2D1DeviceContext* dc, const Theme& theme, PulseGl
     const float outer_r = radius * ring_sc;
     float inner_r = radius * solid_sc;
     if (inner_r > outer_r - 1.5f) inner_r = outer_r - 1.5f;
+    if (glass && glass->Widget(GlassWidget::Button,
+            {c.x - radius, c.y - radius, c.x + radius, c.y + radius}, {})) {
+        const float width = (std::min)(radius * 0.095f, (std::max)(1.0f, (outer_r - inner_r) * 0.32f));
+        ComPtr<ID2D1SolidColorBrush> rim;
+        if (SUCCEEDED(dc->CreateSolidColorBrush(theme.accent, &rim.p)))
+            dc->DrawEllipse(D2D1::Ellipse(c, radius - width, radius - width), rim.get(), width);
+    } else {
 
-    ComPtr<ID2D1Factory> factory;
-    dc->GetFactory(&factory.p);
-    ComPtr<ID2D1SolidColorBrush> ring_br;
-    dc->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 1), &ring_br.p);
-    if (factory.get() && ring_br.get()) {
-        ComPtr<ID2D1StrokeStyle> round_cap;
-        D2D1_STROKE_STYLE_PROPERTIES caps{};
-        caps.startCap = D2D1_CAP_STYLE_ROUND;
-        caps.endCap = D2D1_CAP_STYLE_ROUND;
-        caps.dashCap = D2D1_CAP_STYLE_ROUND;
-        caps.lineJoin = D2D1_LINE_JOIN_ROUND;
-        caps.miterLimit = 1.0f;
-        factory->CreateStrokeStyle(caps, nullptr, 0, &round_cap);
-        constexpr int kSeg = 128;
-        const float mid_r = (outer_r + inner_r) * 0.5f;
-        const float width = (std::max)(1.8f, outer_r - inner_r);
-        for (int i = 0; i < kSeg; ++i) {
-            const float css0 = static_cast<float>(i) * (360.0f / kSeg);
-            const float css1 = static_cast<float>(i + 1) * (360.0f / kSeg);
-            ring_br->SetColor(SampleConic((css0 + css1) * 0.5f));
-            const float a0 = css0 * kPi / 180.0f - kPi * 0.5f;
-            const float a1 = css1 * kPi / 180.0f - kPi * 0.5f;
-            dc->DrawLine(D2D1::Point2F(c.x + std::cos(a0) * mid_r, c.y + std::sin(a0) * mid_r),
-                         D2D1::Point2F(c.x + std::cos(a1) * mid_r, c.y + std::sin(a1) * mid_r),
-                         ring_br.get(), width, round_cap.get());
+        ComPtr<ID2D1Factory> factory;
+        dc->GetFactory(&factory.p);
+        ComPtr<ID2D1SolidColorBrush> ring_br;
+        dc->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 1), &ring_br.p);
+        if (factory.get() && ring_br.get()) {
+            ComPtr<ID2D1StrokeStyle> round_cap;
+            D2D1_STROKE_STYLE_PROPERTIES caps{};
+            caps.startCap = D2D1_CAP_STYLE_ROUND;
+            caps.endCap = D2D1_CAP_STYLE_ROUND;
+            caps.dashCap = D2D1_CAP_STYLE_ROUND;
+            caps.lineJoin = D2D1_LINE_JOIN_ROUND;
+            caps.miterLimit = 1.0f;
+            factory->CreateStrokeStyle(caps, nullptr, 0, &round_cap);
+            constexpr int kSeg = 128;
+            const float mid_r = (outer_r + inner_r) * 0.5f;
+            const float width = (std::max)(1.8f, outer_r - inner_r);
+            for (int i = 0; i < kSeg; ++i) {
+                const float css0 = static_cast<float>(i) * (360.0f / kSeg);
+                const float css1 = static_cast<float>(i + 1) * (360.0f / kSeg);
+                ring_br->SetColor(SampleConic((css0 + css1) * 0.5f));
+                const float a0 = css0 * kPi / 180.0f - kPi * 0.5f;
+                const float a1 = css1 * kPi / 180.0f - kPi * 0.5f;
+                dc->DrawLine(D2D1::Point2F(c.x + std::cos(a0) * mid_r, c.y + std::sin(a0) * mid_r),
+                             D2D1::Point2F(c.x + std::cos(a1) * mid_r, c.y + std::sin(a1) * mid_r),
+                             ring_br.get(), width, round_cap.get());
+            }
         }
     }
 

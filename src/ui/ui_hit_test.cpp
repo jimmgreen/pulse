@@ -214,7 +214,7 @@ HitTestResult MainRenderer::HitTest(const WindowViewModel& vm, const D2D1_RECT_F
             return r;
         }
         if (strip_on && !strip.item_rects.empty() && strip.total_rows > strip.rows) {
-            const auto pager = MakeTabPagerLayout(rect.right, kTabRowHeight * scale_, strip.rows, scale_);
+            const auto pager = MakeTabPagerLayout(rect.right, TabRowDip() * scale_, strip.rows, scale_);
             if (tab_first_row_ > 0 && ContainsPt(pager.up, x, y)) {
                 r.region = HitTestResult::TabScroll; r.index = -1; return r;
             }

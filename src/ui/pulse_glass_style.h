@@ -12,11 +12,11 @@ namespace fluent { struct ControlState; }
 // visual controls, including the material under the content.
 enum class GlassWidget {
     Button, Quiet, Accent, Field, Check, Radio, Switch, Slider, Track, Segment,
-    Badge, Menu, MenuItem, Tooltip, ScrollThumb, Progress, Activity, Spinner, Tag, Card
+    Badge, Menu, MenuItem, Tooltip, ScrollThumb, Progress, Activity, Spinner, Tag, Card, Sheet
 };
 
 enum class GlassPart {
-    Pane, Inspector, Tab, Navigation, Field, Selected, Command, Shelf, Status, Flyout
+    Pane, Inspector, Tab, Navigation, Field, Selected, Command, Shelf, Status, Flyout, Sidebar, Toolbar, File
 };
 
 // Per MainRenderer. Coordinates stay in Pulse client pixels, including partially
@@ -33,6 +33,7 @@ public:
     bool Draw(GlassPart part, D2D1_RECT_F rect, bool hot = false, float alpha = 1.0f);
     void Reset() noexcept { state_.reset(); }
     bool Active() const noexcept { return !!state_; }
+    bool Workspace() const noexcept;
     bool Refracting() const noexcept;
 #else
     void Begin(ID2D1DeviceContext*, const WindowViewModel&, Theme&, float, bool, bool) {}
@@ -43,6 +44,7 @@ public:
     bool Draw(GlassPart, D2D1_RECT_F, bool = false, float = 1.0f) { return false; }
     void Reset() noexcept {}
     bool Active() const noexcept { return false; }
+    bool Workspace() const noexcept { return false; }
     bool Refracting() const noexcept { return false; }
 #endif
 

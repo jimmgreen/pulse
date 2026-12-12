@@ -86,16 +86,19 @@ struct Surface {
 
 Surface SurfaceFor(GlassPart part) {
     switch (part) {
-    case GlassPart::Pane:       return {17, 0.66f, 0.67f, true};
-    case GlassPart::Inspector:  return {17, 0.49f, 0.55f, true};
-    case GlassPart::Tab:        return {13, 0.58f, 0.58f, true};
-    case GlassPart::Navigation: return {20, 0.33f, 0.38f, true};
-    case GlassPart::Field:      return {20, 0.44f, 0.46f, true};
-    case GlassPart::Selected:   return {12, 0.44f, 0.37f, true};
-    case GlassPart::Command:    return {12, 0.47f, 0.43f, true};
-    case GlassPart::Shelf:      return {13, 0.33f, 0.40f, true};
-    case GlassPart::Status:     return {11, 0.19f, 0.23f, false};
-    case GlassPart::Flyout:     return {15, 0.91f, 0.94f, false};
+    case GlassPart::Pane:       return {25, 0.80f, 0.77f, true};
+    case GlassPart::Inspector:  return {23, 0.63f, 0.67f, true};
+    case GlassPart::Tab:        return {22, 0.62f, 0.60f, true};
+    case GlassPart::Navigation: return {24, 0.28f, 0.36f, true};
+    case GlassPart::Field:      return {25, 0.43f, 0.46f, true};
+    case GlassPart::Selected:   return {23, 0.62f, 0.50f, true};
+    case GlassPart::Command:    return {22, 0.49f, 0.47f, true};
+    case GlassPart::Shelf:      return {20, 0.43f, 0.50f, true};
+    case GlassPart::Status:     return {22, 0.39f, 0.51f, true};
+    case GlassPart::Flyout:     return {22, 0.90f, 0.94f, true};
+    case GlassPart::Sidebar:    return {26, 0.43f, 0.57f, true};
+    case GlassPart::Toolbar:    return {28, 0.38f, 0.51f, true};
+    case GlassPart::File:       return {17, 0.46f, 0.36f, false};
     }
     return {};
 }
@@ -132,8 +135,8 @@ void StyleTheme(Theme& theme, bool dark) {
     theme.fill_input = rgb(0xffffff, 0x102039, 0.53f);
     theme.fill_input_hover = rgb(0xffffff, 0x172b48, 0.72f);
     theme.address_bg = theme.fill_input;
-    theme.radius_control = 10.0f;
-    theme.radius_flyout = 15.0f;
+    theme.radius_control = 13.0f;
+    theme.radius_flyout = 21.0f;
 }
 } // namespace
 
@@ -147,7 +150,7 @@ struct PulseGlassStyle::State {
     float scale = 1.0f;
     bool dark = false;
     bool configured = false;
-    bool mesh = false;
+    bool workspace = false;
     bool painted = false;
     bool refracting = false;
     bool existing_glass = false;
@@ -162,9 +165,9 @@ void PulseGlassStyle::Begin(ID2D1DeviceContext* dc, const WindowViewModel& vm, T
     auto& s = *state_;
     s.existing_glass = vm.window_effect == WindowEffect::LiquidGlass;
     // Keep existing wallpaper and live desktop sources in charge of their frames.
-    s.mesh = vm.background_image.empty() &&
+    s.workspace = vm.background_image.empty() &&
         (vm.window_effect == WindowEffect::MicaAlt || vm.window_effect == WindowEffect::None);
-    if (s.mesh) StyleTheme(theme, vm.dark);
+    if (s.workspace) StyleTheme(theme, vm.dark);
 }
 
 void PulseGlassStyle::BeginControls(ID2D1DeviceContext* dc, bool dark, float scale, bool high_contrast) {
@@ -189,18 +192,15 @@ void PulseGlassStyle::BeginControls(ID2D1DeviceContext* dc, bool dark, float sca
     s.existing_glass = false;
     // Standalone windows opt into the workspace by explicitly calling DrawBackdrop.
     // Begin() overrides this for the main window's wallpaper and live material.
-    s.mesh = true;
+    s.workspace = true;
     if (!s.configured || s.dark != dark) {
         s.configured = true;
         s.dark = dark;
         s.theme = lg::rt::MakeGlassTheme(dark);
-        auto shader = lg::WorkspaceBackdrop(dark);
-        shader.shape.swirl = 0.60f;
-        shader.shape.distortion = 1.15f;
-        using C = lg::Color;
-        shader.palette = dark
-            ? lg::ShaderPalette::Of({C::Hex(0x205183), C::Hex(0x513260), C::Hex(0x102342), C::Hex(0x125059)})
-            : lg::ShaderPalette::Of({C::Hex(0x85c7ff), C::Hex(0xffdfeb), C::Hex(0xc2d8ff), C::Hex(0x81e1de)});
+        // Static, defocused daylight and moonlight from the desktop kit. Its
+        // glass host samples the same scene for all lenses in the window.
+        auto shader = lg::SaplingsBackdrop(dark);
+        shader.grain = 0.023f;
         s.host.BackdropColor(s.theme.bg).BackdropShader(shader);
         const auto finish = SelectedFinish();
         s.material = finish == Finish::Clear ? lg::Material::Clear()
@@ -243,13 +243,15 @@ bool PulseGlassStyle::Widget(GlassWidget kind, D2D1_RECT_F rect, const fluent::C
 }
 
 bool PulseGlassStyle::DrawBackdrop(D2D1_RECT_F bounds) {
-    if (!state_ || !state_->mesh || bounds.right <= bounds.left || bounds.bottom <= bounds.top) return false;
+    if (!state_ || !state_->workspace || bounds.right <= bounds.left || bounds.bottom <= bounds.top) return false;
     auto& s = *state_;
     PaintScope scope(s.painter, s.dc.Get(), s.scale);
     s.host.Paint(s.painter, ToDip(bounds, s.scale), s.theme);
     s.painted = true;
     return true;
 }
+
+bool PulseGlassStyle::Workspace() const noexcept { return state_ && state_->workspace; }
 
 bool PulseGlassStyle::Refracting() const noexcept {
     return state_ && state_->refracting;
@@ -263,7 +265,7 @@ bool PulseGlassStyle::Draw(GlassPart part, D2D1_RECT_F rect, bool hot, float alp
     const Surface style = SurfaceFor(part);
     const float r = std::min(style.radius, 0.5f * std::min(box.w, box.h));
     const bool panel = part == GlassPart::Pane || part == GlassPart::Inspector;
-    const bool selected = part == GlassPart::Selected;
+    const bool selected = part == GlassPart::Selected || part == GlassPart::File;
     const bool dark = s.dark;
     const bool trim = s.existing_glass && panel;
     const float amount = std::clamp(alpha, 0.0f, 1.0f);
@@ -272,7 +274,7 @@ bool PulseGlassStyle::Draw(GlassPart part, D2D1_RECT_F rect, bool hot, float alp
                                                    (hot ? 0.10f : 0.0f), 0.0f, 0.98f);
     using C = lg::Color;
     PaintScope scope(s.painter, s.dc.Get(), s.scale);
-    if (!trim && part != GlassPart::Status) {
+    if (!trim && part != GlassPart::File) {
         const lg::Rect shadow{box.x, box.y + 1.5f, box.w, box.h};
         s.painter.FillRoundedRect(shadow, r, C::Hex(0x102b51, amount * (dark ? 0.15f : 0.07f)));
     }
@@ -281,11 +283,12 @@ bool PulseGlassStyle::Draw(GlassPart part, D2D1_RECT_F rect, bool hot, float alp
         glass.shape = {box, r};
         glass.dark = dark;
         glass.alpha = amount;
-        glass.material = panel ? lg::Material::PulseGlass() : s.material;
+        glass.material = s.material;
         if (panel) {
-            glass.material.thickness = 16.0f;
-            glass.material.opacity = 65.0f;
-            glass.material.pulse_frost = 0.36f * weight;
+            // Use the rounded lens contour for the full panel and its rim.
+            glass.material.tint *= 0.58f;
+            glass.material.shadow = 0.28f;
+            glass.rest_height = std::min(box.h, 56.0f);
         } else {
             glass.material.tint *= 0.41f;
             glass.material.shadow = 0.36f;
@@ -294,8 +297,8 @@ bool PulseGlassStyle::Draw(GlassPart part, D2D1_RECT_F rect, bool hot, float alp
         if (lg::PaintGlass(s.painter, s.owner, glass)) s.refracting = true;
     }
     if (!trim) {
-        const auto top = selected ? (dark ? 0x4e9af8u : 0xe6f5ffu) : (dark ? 0x213552u : 0xffffffu);
-        const auto bottom = selected ? (dark ? 0x246cd2u : 0xa8d4ffu) : (dark ? 0x101f36u : 0xf0f7ffu);
+        const auto top = selected ? (dark ? 0x68b3ffu : 0xf3fcffu) : (dark ? 0x243244u : 0xffffffu);
+        const auto bottom = selected ? (dark ? 0x227bdfu : 0x79c0ffu) : (dark ? 0x101926u : 0xf4f9ffu);
         const float a = s.painted && style.lens ? color_alpha * 0.83f : color_alpha;
         s.painter.FillRoundedRectLinear(box, r, C::Hex(top, a), C::Hex(bottom, a * (panel ? 0.96f : 0.81f)));
     }

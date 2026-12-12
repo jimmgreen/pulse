@@ -1,5 +1,7 @@
 #include "../ui/fluent_components.h"
 #include "../ui/pulse_glass_color_picker.h"
+#include "../ui/tab_mru_view.h"
+#include "../ui/window_switcher_view.h"
 #include "../ui/pulse_glass_style.h"
 #include "../ui/ui_view_model.h"
 #include "../ui/FluentTokens.h"
@@ -114,6 +116,54 @@ void ExerciseWidgets(PulseGlassStyle& style, float scale) {
     }
 }
 
+void ExerciseSwitchers(ID2D1DeviceContext* dc, PulseGlassStyle& style, const Theme& theme) {
+    ComPtr<IDWriteFactory> factory;
+    ComPtr<IDWriteTextFormat> font;
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                  reinterpret_cast<IUnknown**>(factory.GetAddressOf()))) ||
+        FAILED(factory->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 13, L"en-us", &font))) {
+        Check(false, "switcher text formats");
+        return;
+    }
+    constexpr D2D1_RECT_F client{0, 0, 600, 420};
+    TabMruView recent;
+    TabMruData tabs;
+    tabs.rows = {{L"Photos", L"C:\\Sample"}, {L"Video", L"C:\\Sample"}};
+    tabs.hints = {{{true, L"Esc"}, {false, L"Close"}}};
+    recent.Show(tabs, client, 1, nullptr);
+    WindowSwitcherView switcher;
+    WindowSwitcherData windows;
+    for (const auto* name : {L"Photos", L"Video"}) {
+        WindowSwitcherCard card;
+        card.name = name;
+        card.tabs = {name};
+        windows.cards.push_back(std::move(card));
+    }
+    switcher.Show(windows, client, 1, nullptr);
+    int plates = 0;
+    const auto surface = [&](D2D1_RECT_F r, float, Theme&, float opacity) {
+        const bool drawn = style.Draw(GlassPart::Flyout, r, false, opacity);
+        if (drawn) ++plates;
+        return drawn;
+    };
+    Sleep(300); // Allow both real opening motions to settle before the single offscreen draw.
+    Check(recent.SetHover(1) && switcher.SetHover(1), "both switchers accept a second-item hover");
+    recent.Draw(dc, factory.Get(), font.Get(), theme, surface, &style);
+    switcher.Draw(dc, factory.Get(), font.Get(), theme, surface, &style);
+    Check(plates == 2, "both switchers draw into the shared glass scene");
+    bool row_hit = false, card_hit = false;
+    for (int y = 0; y < 420; y += 8) {
+        for (int x = 0; x < 600; x += 8) {
+            row_hit |= recent.HitRow(static_cast<float>(x), static_cast<float>(y)) == 1;
+            card_hit |= switcher.HitCard(static_cast<float>(x), static_cast<float>(y)) == 1;
+        }
+    }
+    Check(row_hit && card_hit, "switcher hit regions follow their second items");
+    recent.Hide();
+    switcher.Hide();
+}
+
 bool Run() {
     ComPtr<ID3D11Device> d3d;
     ComPtr<IDXGIDevice> dxgi;
@@ -143,10 +193,15 @@ bool Run() {
         dc->SetTransform(D2D1::Matrix3x2F::Identity());
         Check(style.DrawBackdrop(full), "LiquidGlassUI host drew backdrop");
         Check(style.Draw(GlassPart::Pane, {16, 90, 420, 404}) && style.Refracting(), "real panel refraction");
+        ExerciseSwitchers(dc.Get(), style, theme);
         ExerciseWidgets(style, pass ? 1.5f : 1.0f);
         ExerciseColorPicker(dc.Get(), vm->dark, pass ? 1.5f : 1.0f);
         dc->SetTransform(D2D1::Matrix3x2F::Translation(2, 3));
         Check(style.Draw(GlassPart::Field, {35, 22, 398, 72}, true), "address lens");
+        Check(style.Workspace() && style.Draw(GlassPart::Sidebar, {10, 20, 162, 394}) &&
+              style.Draw(GlassPart::Toolbar, {175, 20, 580, 74}), "independent sidebar and navigation surfaces");
+        Check(style.Widget(GlassWidget::Sheet, {172, 90, 580, 385}, {}) &&
+              style.Draw(GlassPart::File, {207, 128, 565, 172}), "kit card and file selection");
         Check(!style.Draw(GlassPart::Selected, {0, 0, 0, 3}), "degenerate plate skipped");
         D2D1_MATRIX_3X2_F after{};
         dc->GetTransform(&after);

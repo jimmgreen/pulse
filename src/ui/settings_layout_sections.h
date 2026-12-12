@@ -116,7 +116,8 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
     // Wide pages: the section titles take a column of their own and the cards
     // sit right of it, so the extra width is structure instead of empty card.
     const float page_left = l.content.left + 20*scale, right = l.content.right - 20*scale;
-    const bool side = right - page_left >= kSectionSideMinPage*scale;
+    const bool glass = painter && painter->GlassWorkspace();
+    const bool side = !glass && right - page_left >= kSectionSideMinPage*scale;
     const float side_w = side ? (right - page_left >= 1120*scale ? 220.0f : 184.0f)*scale : 0.0f;
     const float left = side ? page_left + side_w + 28*scale : page_left;
     l.section_side = side;
@@ -192,7 +193,8 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
         if (child && band_top < 0.0f) band_top = y;
         if (!child && group_index >= 0) ++l.section_rows[group_index];
         group_has_row = true; previous_child = child;
-        auto r = D2D1::RectF(child ? left + child_inset : left, y, right, y + h*scale);
+        const float breathing_room = glass && !child && h >= 60.0f && h <= 72.0f ? 6.0f : 0.0f;
+        auto r = D2D1::RectF(child ? left + child_inset : left, y, right, y + (h + breathing_room)*scale);
         y = r.bottom;
         return r;
     };
@@ -242,7 +244,9 @@ float LayoutSettingsGeneral(SettingsLayout& l, const WindowViewModel& vm, float 
             right-16*scale,l.accent_card.top+(96*scale+picker)/2);
         {
             const bool open=(vm.settings_expanded & 32u)!=0;
-            const float bw=button_w(open ? I::AccentCustomDone : I::AccentCustom,72)+22*scale;
+            // The separate glass disclosure toggles. The well always says Custom.
+            const float bw = button_w(open && !glass ? I::AccentCustomDone : I::AccentCustom, 72) +
+                             (glass ? 28 : 22) * scale;
             const float mid=(l.accent_card.top+l.accent_card.bottom)/2;
             l.accent_custom_button=D2D1::RectF(l.accent_picker.left-20*scale-bw,mid-16*scale,l.accent_picker.left-20*scale,mid+16*scale);
             if(open) {

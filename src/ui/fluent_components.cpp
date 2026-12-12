@@ -2896,7 +2896,16 @@ void Painter::DrawScrollbar(const ScrollbarSpec& spec) {
                                : dark_ ? Rgba(0xFFFFFF, 139)
                                        : Rgba(0x000000, 114);
     foreground.a *= opacity;
-    if (!Glass().Widget(GlassWidget::ScrollThumb, thumb, {}, foreground))
+    auto grip = thumb;
+    if (Glass().Active()) {
+        // Keep the larger drag target, but leave the panel's end caps clear.
+        const float pad = (std::min)(11.0f * scale_, Height(thumb) * 0.20f);
+        if (Height(thumb) > Width(thumb)) {
+            grip.top = (std::max)(grip.top, spec.viewport.top + pad);
+            grip.bottom = (std::min)(grip.bottom, spec.viewport.bottom - pad);
+        }
+    }
+    if (!Glass().Widget(GlassWidget::ScrollThumb, grip, {}, foreground))
         FillRoundedRect(thumb, std::min(Width(thumb), Height(thumb)) * 0.5f, foreground);
 }
 

@@ -108,7 +108,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
     const float card_soft=IsGeneralSettingsPage(vm.settings_page) && !dark_ui && !IsHighContrast() ? 0.55f : 1.0f;
     auto draw_card=[&](D2D1_RECT_F r) {
         if(r.bottom<=r.top) return;
-        if (glass_style_.Widget(GlassWidget::Card, r, {})) return;
+        if (glass_style_.Widget(GlassWidget::Sheet, r, {})) return;
         if (glass_mode) {
             const float op_scale = std::clamp(
                 0.45f + 0.55f * (static_cast<float>(vm.window_glass.opacity) / 60.0f), 0.45f, 1.15f);
@@ -178,7 +178,11 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         }
         if(!desc.empty()) {
             const auto bounds=D2D1::RectF(r.left+54*scale_,r.top+35*scale_,right,r.top+(35+description_height)*scale_);
-            if(description_height<=21.0f) text(desc,bounds,true);
+            if (description_height <= 21.0f && glass_style_.Active()) {
+                MakeBrush(dc, theme.text_secondary, brTextSecondary_);
+                DrawGlassTextEndEllipsis(compositor_->SmallFormat(), brTextSecondary_.get(), desc,
+                    bounds.left, bounds.top, (std::max)(0.0f, bounds.right - bounds.left), bounds.bottom - bounds.top);
+            } else if(description_height<=21.0f) text(desc,bounds,true);
             else {
                 ComPtr<IDWriteTextLayout> description;
                 if(SUCCEEDED(compositor_->DwriteFactory()->CreateTextLayout(desc.c_str(),static_cast<UINT32>(desc.size()),
@@ -193,7 +197,8 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
     };
     auto toggle=[&](D2D1_RECT_F r,I title,I desc,const wchar_t* icon,bool on,int hit,float text_right=0.0f) {
         if(r.bottom<=r.top) return;
-        if(IsHovered(vm,H::SettingsToggle,hit)) {
+        if (IsHovered(vm, H::SettingsToggle, hit) &&
+            !glass_style_.Widget(GlassWidget::MenuItem, r, {.hovered = true})) {
             MakeBrush(dc,theme.fill_hover,brFillHover_);
             FillRoundedRect(dc,brFillHover_.get(),r.left+2*scale_,r.top+2*scale_,r.right-r.left-4*scale_,r.bottom-r.top-4*scale_,6*scale_);
         }
@@ -403,15 +408,57 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
         for(int i=0;i<3;++i) {
             const auto r=lay.theme_tile[i];auto preview=r;preview.bottom-=22*scale_;
             const bool selected=vm.settings_theme==theme_values[i];
-            MakeBrush(dc,i==0 ? HexColor(0xF1F3EE) : HexColor(0x1A1A1A),brFillHover_);
-            dc->FillRoundedRectangle(D2D1::RoundedRect(preview,5*scale_,5*scale_),brFillHover_.get());
-            MakeBrush(dc,i==0 ? HexColor(0xFFFFFF) : HexColor(0x333333),brFillHover_);
-            FillRoundedRect(dc,brFillHover_.get(),preview.left+7*scale_,preview.top+8*scale_,preview.right-preview.left-14*scale_,8*scale_,2*scale_);
-            FillRoundedRect(dc,brFillHover_.get(),preview.left+7*scale_,preview.top+21*scale_,14*scale_,preview.bottom-preview.top-28*scale_,2*scale_);
-            if(i==2) {MakeBrush(dc,HexColor(0xF1F3EE),brFillHover_); FillRect(dc,brFillHover_.get(),preview.left+7*scale_,preview.top+8*scale_,(preview.right-preview.left)/2-7*scale_,preview.bottom-preview.top-15*scale_);}
-            MakeBrush(dc,selected ? theme.accent : IsHovered(vm,H::SettingsTheme,theme_values[i]) ? theme.text_secondary : theme.stroke_card,brStrokeCard_);
-            dc->DrawRoundedRectangle(D2D1::RoundedRect(preview,5*scale_,5*scale_),brStrokeCard_.get(),selected ? 2*scale_ : 1);
-            if(selected) DrawIconText(preview.right-23*scale_,preview.top+3*scale_,20*scale_,20*scale_,L"\xE73E",L"",theme.accent,0.7f);
+            if (glass_style_.Active()) {
+                // Keep the sample's own appearance independent of the surrounding theme.
+                const auto half = [&](bool night) {
+                    const auto sky = HexColor(night ? 0x102a48 : 0xafdbfa);
+                    const auto pane = HexColor(night ? 0x36516b : 0xf3fbff, 0.87f);
+                    const auto light = HexColor(night ? 0x79caff : 0xffffff, 0.87f);
+                    const float unit = (std::min)(scale_, (preview.right - preview.left) / 88.0f);
+                    const auto mini = [&](float l, float t, float r, float d, float radius, D2D1_COLOR_F fill) {
+                        painter_.FillRoundedRect({preview.left + l * unit, preview.top + t * scale_,
+                            preview.left + r * unit, preview.top + d * scale_}, radius * unit, fill);
+                    };
+                    glass_style_.Widget(GlassWidget::Card, preview, {}, sky);
+                    mini(6, 6, 82, 15, 4.5f, pane);
+                    mini(9, 9, 25, 12, 1.5f, light);
+                    mini(6, 19, 23, 50, 6, pane);
+                    mini(27, 19, 82, 50, 6, pane);
+                    mini(32, 25, 49, 44, 4, HexColor(night ? 0x4398ba : 0x70ccc1));
+                    mini(53, 25, 77, 29, 2, HexColor(night ? 0xa8daff : 0x75aadb));
+                    mini(53, 34, 70, 38, 2, HexColor(night ? 0x76b2da : 0xadd0ec));
+                };
+                if (i == 2) {
+                    const float mid = std::round((preview.left + preview.right) * 0.5f);
+                    for (int side = 0; side < 2; ++side) {
+                        auto clip = preview;
+                        if (side == 0) clip.right = mid;
+                        else clip.left = mid;
+                        dc->PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
+                        half(side == 1);
+                        dc->PopAxisAlignedClip();
+                    }
+                } else {
+                    half(i == 1);
+                }
+                const bool hot = IsHovered(vm, H::SettingsTheme, theme_values[i]);
+                painter_.StrokeRoundedRect(preview, 10 * scale_,
+                    selected ? theme.accent : hot ? theme.text_secondary : theme.stroke_card,
+                    selected ? 2 * scale_ : 1.0f);
+                if (selected) glass_style_.Widget(GlassWidget::Check,
+                    {preview.right - 21 * scale_, preview.top + 3 * scale_,
+                     preview.right - 3 * scale_, preview.top + 21 * scale_}, {.checked = true}, theme.accent);
+            } else {
+                MakeBrush(dc,i==0 ? HexColor(0xF1F3EE) : HexColor(0x1A1A1A),brFillHover_);
+                dc->FillRoundedRectangle(D2D1::RoundedRect(preview,5*scale_,5*scale_),brFillHover_.get());
+                MakeBrush(dc,i==0 ? HexColor(0xFFFFFF) : HexColor(0x333333),brFillHover_);
+                FillRoundedRect(dc,brFillHover_.get(),preview.left+7*scale_,preview.top+8*scale_,preview.right-preview.left-14*scale_,8*scale_,2*scale_);
+                FillRoundedRect(dc,brFillHover_.get(),preview.left+7*scale_,preview.top+21*scale_,14*scale_,preview.bottom-preview.top-28*scale_,2*scale_);
+                if(i==2) {MakeBrush(dc,HexColor(0xF1F3EE),brFillHover_); FillRect(dc,brFillHover_.get(),preview.left+7*scale_,preview.top+8*scale_,(preview.right-preview.left)/2-7*scale_,preview.bottom-preview.top-15*scale_);}
+                MakeBrush(dc,selected ? theme.accent : IsHovered(vm,H::SettingsTheme,theme_values[i]) ? theme.text_secondary : theme.stroke_card,brStrokeCard_);
+                dc->DrawRoundedRectangle(D2D1::RoundedRect(preview,5*scale_,5*scale_),brStrokeCard_.get(),selected ? 2*scale_ : 1);
+                if(selected) DrawIconText(preview.right-23*scale_,preview.top+3*scale_,20*scale_,20*scale_,L"\xE73E",L"",theme.accent,0.7f);
+            }
             painter_.DrawText(l10n::Get(theme_names[i]),D2D1::RectF(r.left,preview.bottom+2*scale_,r.right,r.bottom),compositor_->SmallFormat(),theme.text,fluent::HorizontalAlignment::Center);
         }
         
@@ -499,7 +546,7 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
                 const float thumb_x=geom.left+(geom.right-geom.left)*std::clamp(static_cast<float>(hsl[i])/static_cast<float>(max_value),0.0f,1.0f);
                 const auto knob = D2D1::RectF(thumb_x - 9 * scale_, cy - 9 * scale_,
                                                thumb_x + 9 * scale_, cy + 9 * scale_);
-                if (!glass_style_.Widget(GlassWidget::Accent, knob, {}, current)) {
+                if (!glass_style_.Widget(GlassWidget::Tag, knob, {}, current)) {
                     MakeBrush(dc, glass_mode ? (dark_ui ? HexColor(0x28303D) : HexColor(0xFFFFFF))
                                              : WithAlpha(theme.surface_card,1.0f), brFillInput_);
                     dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(thumb_x,cy),10*scale_,10*scale_),brFillInput_.get());
@@ -551,7 +598,11 @@ void MainRenderer::DrawSettingsCore(const WindowViewModel& vm, const D2D1_RECT_F
             MakeBrush(dc, ring_col, brStrokeCard_);
             dc->DrawRoundedRectangle(D2D1::RoundedRect(ring_rc, (std::max)(0.0f, thumb_r - ring_in), (std::max)(0.0f, thumb_r - ring_in)),
                 brStrokeCard_.get(), ring_w);
-            if(selected) {
+            if (selected && glass_style_.Active()) {
+                glass_style_.Widget(GlassWidget::Check,
+                    {preview.right - 21 * scale_, preview.bottom - 21 * scale_,
+                     preview.right - 3 * scale_, preview.bottom - 3 * scale_}, {.checked = true}, raw_accent);
+            } else if (selected) {
                 const auto center=D2D1::Point2F(preview.right-10*scale_,preview.bottom-10*scale_);
                 MakeBrush(dc, vm.dark ? D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.42f) : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.88f), brFillInput_);
                 dc->FillEllipse(D2D1::Ellipse(center, 8.5f * scale_, 8.5f * scale_), brFillInput_.get());

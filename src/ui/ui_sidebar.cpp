@@ -346,6 +346,13 @@ void MainRenderer::DrawSidebar(const WindowViewModel& vm, const D2D1_RECT_F& rec
             L"Pulse.SidebarThumb.Failed", L"Pulse.SidebarThumb.Checks", L"Pulse.SidebarThumb.Checked"})
         RemovePropW(notify_hwnd_, key);
 #endif
+    if (glass_style_.Workspace()) {
+        const auto panel = SidebarRect(rect.right, rect.bottom);
+        const float dx = std::min(6.0f * scale_, (panel.right - panel.left) * 0.08f);
+        const float dy = (floating_chrome_ ? 7.0f : 4.0f) * scale_;
+        glass_style_.Draw(GlassPart::Sidebar, {panel.left + dx, panel.top + dy,
+                                               panel.right - dx, panel.bottom - dy});
+    }
     const bool folding = collapse_anim_ && rect.right / scale_ >= kSidebarRailWindowDip;
     if (!folding) {
         DrawSidebarPass(vm, rect, theme, false, 0.0f, 1.0f);
@@ -730,7 +737,8 @@ void MainRenderer::DrawSidebarPass(const WindowViewModel& vm, const D2D1_RECT_F&
         apply_band(sm.hover_rect);
         D2D1_COLOR_F fill = theme.fill_hover;
         fill.a *= sm.hover_alpha;
-        painter_.FillRoundedRect(sm.hover_rect, sm.hover_radius, fill);
+        if (!glass_style_.Draw(GlassPart::Command, sm.hover_rect, true, sm.hover_alpha * 0.60f))
+            painter_.FillRoundedRect(sm.hover_rect, sm.hover_radius, fill);
     }
     if (pill_slot >= 0) {
         const auto& slot = slots[static_cast<size_t>(pill_slot)];

@@ -1,5 +1,6 @@
 #include "tab_mru_view.h"
 #include "FluentTokens.h"
+#include "pulse_glass_style.h"
 #include "typography.h"
 #include "window_switcher_view.h"
 
@@ -157,7 +158,7 @@ void TabMruView::EnsureFormats(IDWriteFactory* dwrite, IDWriteTextFormat* base) 
 }
 
 void TabMruView::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTextFormat* base_format,
-                      const Theme& base_theme, const FlyoutPlatePainter& plate) {
+                      const Theme& base_theme, const FlyoutPlatePainter& plate, PulseGlassStyle* glass) {
     Theme theme = base_theme;
     if (!IsOpen() || !dc || !dwrite || data_.rows.empty()) return;
     const uint64_t now = motion::NowMs();
@@ -204,7 +205,7 @@ void TabMruView::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTex
         dc->SetTransform(D2D1::Matrix3x2F::Scale(panel_scale, panel_scale, centre) * base_transform);
 
     // Flyout: soft shadow, opaque flyout surface, hairline.
-    const float pr = kPanelRadius * s;
+    const float pr = (glass && glass->Active() ? 22.0f : kPanelRadius) * s;
     if (!plate || !plate(panel_, pr, theme, fade)) {
         for (int i = 5; i >= 1; --i) {
             const float g = static_cast<float>(i) * 2.5f * s;
@@ -213,7 +214,7 @@ void TabMruView::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTex
         }
         fill(panel_, pr, Solid(theme.surface_flyout, theme.bg));
     }
-    stroke(panel_, pr, theme.stroke_card, std::max(1.0f, s));
+    if (!glass || !glass->Active()) stroke(panel_, pr, theme.stroke_card, std::max(1.0f, s));
 
     // Title row: 最近使用的标签 ............ N 个
     const float inner_l = panel_.left + (kPad + 6.0f) * s, inner_r = panel_.right - (kPad + 6.0f) * s;
@@ -227,8 +228,10 @@ void TabMruView::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTex
 
     const int count = static_cast<int>(data_.rows.size());
     const float rr = kRowRadius * s;
-    if (open_ && hover_ >= 0 && hover_ < count && hover_ != data_.selected)
-        fill(row_rects_[static_cast<size_t>(hover_)], rr, theme.fill_hover);
+    if (open_ && hover_ >= 0 && hover_ < count && hover_ != data_.selected) {
+        const auto row = row_rects_[static_cast<size_t>(hover_)];
+        if (!glass || !glass->Draw(GlassPart::Command, row, true, fade * 0.63f)) fill(row, rr, theme.fill_hover);
+    }
     const int sel = std::clamp(data_.selected, 0, count - 1);
     const bool high_contrast = IsHighContrast();
     // High-contrast foreground and background must select the same row in the same frame.
@@ -236,9 +239,11 @@ void TabMruView::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTex
     {
         const D2D1_RECT_F r = ring_.Update(context_, sel, row_rects_[static_cast<size_t>(sel)], frame_, now, kRingSpring);
         if (ring_.Active(now)) moving = true;
-        fill(r, rr, theme.fill_selected);
-        const float h = 0.75f * s;  // 1.5 DIP ring inside the row
-        stroke(D2D1::RectF(r.left + h, r.top + h, r.right - h, r.bottom - h), rr - h, theme.accent, 1.5f * s);
+        if (!glass || !glass->Draw(GlassPart::Selected, r, false, fade)) {
+            fill(r, rr, theme.fill_selected);
+            const float h = 0.75f * s;
+            stroke(D2D1::RectF(r.left + h, r.top + h, r.right - h, r.bottom - h), rr - h, theme.accent, 1.5f * s);
+        }
     }
 
     const auto highlight_ink = high_contrast ? ColorFromRef(GetSysColor(COLOR_HIGHLIGHTTEXT)) : theme.text;
@@ -291,8 +296,10 @@ void TabMruView::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTex
             const float tw = MeasureTextWidth(dwrite, f_hint_, part.text);
             if (part.kbd) {
                 const D2D1_RECT_F cap = D2D1::RectF(hx, fy0 + 1.0f * s, hx + tw + 2.0f * kbd_pad, fy1 - 1.0f * s);
-                fill(cap, 4.0f * s, Fade(theme.text, 0.06f));
-                stroke(cap, 4.0f * s, theme.stroke_card, std::max(1.0f, s));
+                if (!glass || !glass->Draw(GlassPart::Command, cap, false, fade)) {
+                    fill(cap, 4.0f * s, Fade(theme.text, 0.06f));
+                    stroke(cap, 4.0f * s, theme.stroke_card, std::max(1.0f, s));
+                }
                 text(f_hint_, part.text, D2D1::RectF(cap.left + kbd_pad, cap.top, cap.right - kbd_pad + 1.0f, cap.bottom),
                      theme.text);
                 hx = cap.right + part_gap;

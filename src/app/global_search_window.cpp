@@ -2199,6 +2199,8 @@ struct GlobalSearchWindow::Impl {
             FillC(rect, fallback, radius);
     }
     void RowSurface(D2D1_RECT_F rect, const Palette& p, bool selected_row, float radius) {
+        if (selected_row && !adaptive_glass_active && target.Get() == compositor.Dc() &&
+            painter.Glass().Draw(ui::GlassPart::Selected, rect)) return;
         if (!GlassControl(ui::GlassWidget::MenuItem, rect,
                           {.hovered = !selected_row, .selected = selected_row},
                           selected_row ? p.accent : D2D1_COLOR_F{}))
@@ -2272,7 +2274,7 @@ struct GlobalSearchWindow::Impl {
             const float w = width * 0.28f, x = -w + (width + w) * t;
             FillC({std::max(0.0f, x), Header() - 1, std::min(width, x + w), Header() + 1}, WithAlpha(p.accent_text, 0.9f));
         }
-        FillC({0, Header(), width, Header() + 1}, p.line);
+        if (!painter.Glass().Refracting()) FillC({0, Header(), width, Header() + 1}, p.line);
     }
     void DrawChip(D2D1_RECT_F rect, const std::wstring& text, bool on, bool hovered, bool enabled, UINT32 dot, const Palette& p,
                   const std::wstring& count = {}, bool dim = false) {
@@ -2331,7 +2333,7 @@ struct GlobalSearchWindow::Impl {
         if (side <= 0) return;
         const float top = Header() + 1, bottom = ListBottom();
         ScopedAdaptiveSurface side_guard(*this, adaptive_draw_enabled, side_scrim_fill);
-        FillC({side, top, side + 1, bottom}, p.line);
+        if (!painter.Glass().Refracting()) FillC({side, top, side + 1, bottom}, p.line);
         // The sidebar scrolls when its sections do not fit (short windows, many places).
         side_scroll = std::clamp(side_scroll, 0.0f, std::max(0.0f, side_content - (bottom - top)));
         const float off = side_scroll;
@@ -2352,7 +2354,8 @@ struct GlobalSearchWindow::Impl {
             scope_motion.SetAnimationsEnabled(animations && !ui::IsHighContrast());
             const auto plate = scope_motion.Update(2, scope, plate_target, frame, ui::motion::NowMs(), ui::motion::spring::Snappy);
             RowSurface(plate, p, true, 6);
-            FillC({plate.left, plate.top + 8, plate.left + 3, plate.bottom - 8}, p.accent, 1.5f);
+            if (!painter.Glass().Refracting())
+                FillC({plate.left, plate.top + 8, plate.left + 3, plate.bottom - 8}, p.accent, 1.5f);
         }
         float row_y = top + 32 - off;
         for (size_t i = 0; i < scopes.size(); ++i) {
@@ -3206,7 +3209,7 @@ struct GlobalSearchWindow::Impl {
     void DrawFooter(const Palette& p) {
         const float bottom = ListBottom(), mid = bottom + kFooter / 2;
         ScopedAdaptiveSurface foot_guard(*this, adaptive_draw_enabled, footer_scrim_fill);
-        FillC({0, bottom, width, bottom + 1}, p.line);
+        if (!painter.Glass().Refracting()) FillC({0, bottom, width, bottom + 1}, p.line);
         float x = 20;
         const bool waiting = busy || (providers.network_expected && !providers.network_ready && !content_mode && HasSearchQuery());
         if (HasSearchQuery() || !browse_folder.empty()) {
@@ -3375,8 +3378,10 @@ PULSE_ANIMATION_SEARCH_TRACE_STAGE("target-ready");
             if (!optical) {
                 const bool canvas = workspace && scene.DrawBackdrop({0, 0, width, height});
                 if (canvas) {
-                    scene.Draw(ui::GlassPart::Pane, {SideWidth(), Header() + 1, width, ListBottom()});
-                    scene.Draw(ui::GlassPart::Status, {0, ListBottom() + 1, width, height});
+                    const float rail = SideWidth();
+                    if (rail > 0) scene.Draw(ui::GlassPart::Sidebar, {4, Header() + 1, rail - 2, ListBottom() - 2});
+                    scene.Draw(ui::GlassPart::Pane, {rail + 2, Header() + 1, width - 4, ListBottom() - 2});
+                    scene.Draw(ui::GlassPart::Status, {4, ListBottom() + 2, width - 4, height - 2});
                 } else {
                     brush->SetColor(tint);
                     target->FillRectangle({0, 0, width, height}, brush.Get());

@@ -556,6 +556,9 @@ public:
     // The main scene supplies the backdrop already drawn in this frame.
     // Independent menu/dialog painters own their device resources.
     void BindGlass(PulseGlassStyle* scene) noexcept { scene_glass_ = scene; }
+    bool GlassWorkspace() const noexcept {
+        return scene_glass_ ? scene_glass_->Workspace() : local_glass_.Workspace();
+    }
     PulseGlassStyle& Glass() noexcept { return scene_glass_ ? *scene_glass_ : local_glass_; }
 
     void SetCompositor(Compositor* compositor) noexcept;

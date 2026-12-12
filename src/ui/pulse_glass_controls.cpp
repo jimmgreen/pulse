@@ -3,6 +3,7 @@
 #ifdef PULSE_NATIVE_GLASS_UI
 #include "fluent_components.h"
 #include <lg/Button.h>
+#include <lg/Card.h>
 #include <lg/Checkbox.h>
 #include <lg/ColorPicker.h>
 #include <lg/Input.h>
@@ -20,6 +21,18 @@ namespace {
 
 // The host arranges children once to establish the sampling source. Pulse
 // supplies the final rectangles and input snapshots in its own z-order.
+class GlassSheet final : public lg::Card {
+public:
+    void Render(lg::Painter& painter, const lg::Theme& theme, const lg::Material& material,
+                lg::Rect bounds, float radius, float opacity) {
+        Material(material).Radius(radius).Coverage(opacity);
+        Arrange(bounds);
+        lg::Card::Draw(painter, theme);
+    }
+private:
+    void Draw(lg::Painter&, const lg::Theme&) override {}
+};
+
 template<class T>
 class Hosted final : public T {
 public:
@@ -123,6 +136,7 @@ void DrawTravellingSwitch(lg::Painter& painter, lg::Control& owner, lg::Rect rec
 struct PulseGlassControls::Impl final : lg::rt::Host {
     lg::Theme theme{};
     lg::StackPanel& root;
+    GlassSheet& sheet = root.Add<GlassSheet>();
     Hosted<lg::Button>& button = root.Add<Hosted<lg::Button>>();
     Hosted<lg::Checkbox>& check = root.Add<Hosted<lg::Checkbox>>();
     Hosted<lg::ColorPicker>& swatch = root.Add<Hosted<lg::ColorPicker>>();
@@ -249,6 +263,9 @@ bool PulseGlassControls::Paint(lg::Painter& painter, const lg::Theme& theme, con
         painter.FillRoundedRect(rect, radius, Opacity(neutral, dark ? 0.50f : 0.23f));
         if (active && !state.keyboard_focus) painter.StrokeRoundedRect(rect, radius,
             Opacity(accent, state.focused ? 0.89f : 0.42f), state.focused ? 1.6f : 1.0f);
+        return true;
+    case GlassWidget::Sheet:
+        c.sheet.Render(painter, theme, material, rect, std::min(21.0f, radius), dark ? 0.58f : 0.68f);
         return true;
     case GlassWidget::Track:
         painter.FillRoundedRect(rect, radius, Opacity(ink, dark ? 0.12f : 0.08f));

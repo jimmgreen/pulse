@@ -1,5 +1,5 @@
 #include <chrono>
-#include "file_item_selection.h"
+#include "thumbnail_artwork_layout.h"
 // ui_pane_list.cpp — Pane, list, empty states, columns, and icons.
 #include "ui_renderer.h"
 #include "lumatext_renderer.h"
@@ -3088,7 +3088,11 @@ void MainRenderer::DrawFolderCard(ID2D1DeviceContext* dc, const D2D1_RECT_F& des
     dc->FillGeometry(folder_card_front_.get(), solid(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.14f)));
     dc->SetTransform(front_card);
     if (front_brush.get()) dc->FillGeometry(folder_card_front_.get(), front_brush.get());
-    else if (glass_cover) dc->FillGeometry(folder_card_front_.get(), solid(D2D1::ColorF(swatch)));
+    else if (glass_cover) {
+        const float frost = std::clamp(folder_card_glass_ / 100.0f, 0.0f, 1.0f);
+        const float alpha = glass_style_.Active() ? 0.53f + 0.37f * frost : 1.0f;
+        dc->FillGeometry(folder_card_front_.get(), solid(D2D1::ColorF(swatch, alpha)));
+    }
     else {
         const D2D1_COLOR_F c = D2D1::ColorF(swatch);
         dc->FillGeometry(folder_card_front_.get(), solid(D2D1::ColorF(c.r + (1.0f - c.r) * 0.2f, c.g + (1.0f - c.g) * 0.2f,
@@ -3199,9 +3203,34 @@ PreviewDrawResult MainRenderer::DrawEntryThumbnail(ID2D1DeviceContext* dc,
     }
     // A phone's file is asked for by its shell id: the preview host takes
     // the device's own thumbnail (never the file).
-    return thumbnail_cache_.DrawGridThumbnail(dc, dest, entry.thumb_path.empty() ? entry.path : entry.thumb_path,
-        entry.attrs, pixels, generation, entry.modified_value, entry.size_value, opacity, align_bottom, artwork,
-        duration);
+    const auto& path = entry.thumb_path.empty() ? entry.path : entry.thumb_path;
+    const auto paint = [&] {
+        return thumbnail_cache_.DrawGridThumbnail(dc, dest, path, entry.attrs, pixels, generation,
+            entry.modified_value, entry.size_value, opacity, align_bottom, artwork, duration);
+    };
+    // Clip just the fitted photo. Never change what the decoder requests, the
+    // baseline used by badges, or the transparent margins of Shell artwork.
+    uint32_t w = 0, h = 0;
+    if (!glass_style_.Active() || !dc || opacity <= 0.0f ||
+        (mode != ViewMode::LargeIcons && mode != ViewMode::ExtraLargeIcons) ||
+        !IsPictureCanvasPath(path) ||
+        !thumbnail_cache_.CachedDimensions(path, entry.modified_value, entry.size_value, w, h))
+        return paint();
+    const auto photo = ContainedThumbnailRect(dest, w, h, {}, align_bottom);
+    const float short_edge = std::min(photo.right - photo.left, photo.bottom - photo.top);
+    if (short_edge < 32.0f * scale_) return paint();
+    const float radius = std::min(15.0f * scale_, short_edge * 0.12f);
+    const auto edge = D2D1::RoundedRect(photo, radius, radius);
+    ComPtr<ID2D1Factory> factory;
+    ComPtr<ID2D1RoundedRectangleGeometry> mask;
+    dc->GetFactory(&factory);
+    if (!factory.get() || FAILED(factory->CreateRoundedRectangleGeometry(edge, &mask))) return paint();
+    dc->PushLayer(D2D1::LayerParameters1(photo, mask.get()), nullptr);
+    const auto result = paint();
+    dc->PopLayer();
+    if (result == PreviewDrawResult::Bitmap)
+        painter_.StrokeRoundedRect(photo, radius, D2D1::ColorF(0xffffff, 0.55f * opacity), 1.0f);
+    return result;
 }
 
 void MainRenderer::PrefetchNextScreen(const PaneViewModel& vm, int first, int last, uint32_t pixels,
@@ -4507,7 +4536,7 @@ void MainRenderer::DrawSinglePane(const WindowViewModel& vm, const PaneViewModel
         hover_t = pm.hover_t;
     }
 
-    const float card_radius = (native_card ? 17.0f : glass_pane ? 12.0f :
+    const float card_radius = (native_card ? 25.0f : glass_pane ? 12.0f :
         split ? 10.0f : theme.radius_control) * scale_;
     if (multi_pane && focus_t > 0.004f && !IsHighContrast()) {
         // Active card elevation (--shadow) and outer accent halo (3px -> 4px on toolbar hover),
@@ -6980,7 +7009,7 @@ void MainRenderer::DrawList(const PaneViewModel& vm, float x, float y, float w, 
                            : (zebra_dark ? 0.055f : 0.18f))
         : WithAlpha(theme.text, zebra_dark ? 0.035f : 0.025f);
     FileItemSelectionPainter selection_painter(dc, theme, scale_, pane_focused,
-                                              IsHighContrast(), list_selection_outline_, split_mode);
+                                              IsHighContrast(), list_selection_outline_, split_mode, &painter_.Glass());
 
     // Rows slide into place after small inserts/removals and new rows flash
     // (ui_motion.h ListShiftMotion). Same folder, view, filter and scroll only.

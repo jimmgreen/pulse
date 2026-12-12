@@ -613,8 +613,8 @@ void MainRenderer::SetScale(float scale) {
     pane_header_height_ = (pane_header_folded_ ? 0.0f : 40.0f) * scale;
     column_header_height_ = 32.0f * scale;
     row_height_ = row_height_dip_ * scale;
-    margin_ = 4.0f * scale;
-    gap_ = gap_dip_ * scale;
+    margin_ = (floating_chrome_ ? 9.0f : 4.0f) * scale;
+    gap_ = (gap_dip_ + (floating_chrome_ ? 5.0f : 0.0f)) * scale;
     control_gap_ = 4.0f * scale;
     painter_.SetScale(scale);
     icon_cache_.SetScale(scale);
@@ -2597,6 +2597,14 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     Theme theme = base_theme;
     const bool system_colors = vm.high_contrast || IsHighContrast();
     glass_style_.Begin(compositor_ ? compositor_->Dc() : nullptr, vm, theme, scale_, embedded_, system_colors);
+    // Change geometry before building this frame's hit maps. Keep the compact
+    // workspace on short displays, and leave embedded and system layouts intact.
+    const bool floating = glass_style_.Workspace() && rect.right >= 760 * scale_ && rect.bottom >= 620 * scale_;
+    if (floating_chrome_ != floating) {
+        floating_chrome_ = floating;
+        SetScale(scale_);
+        UpdateTabLayout(vm, rect.right);
+    }
     // An embedded browser owns its outer surface but still hosts shared widgets.
     painter_.BindGlass(embedded_ && !system_colors && !vm.safe_mode ? nullptr : &glass_style_);
     if (!IsHighContrast()) SetFolderAccent(base_theme.accent);
@@ -3836,9 +3844,9 @@ void MainRenderer::Render(const WindowViewModel& vm, const D2D1_RECT_F& rect,
     if (window_overview_.IsOpen())
         window_overview_.Draw(dc, compositor_->DwriteFactory(), compositor_->TextFormat(), theme);
     if (window_switcher_.IsOpen())
-        window_switcher_.Draw(dc, compositor_->DwriteFactory(), compositor_->TextFormat(), theme, optical_plate);
+        window_switcher_.Draw(dc, compositor_->DwriteFactory(), compositor_->TextFormat(), theme, optical_plate, &glass_style_);
     if (tab_mru_.IsOpen())
-        tab_mru_.Draw(dc, compositor_->DwriteFactory(), compositor_->TextFormat(), theme, optical_plate);
+        tab_mru_.Draw(dc, compositor_->DwriteFactory(), compositor_->TextFormat(), theme, optical_plate, &glass_style_);
 
     frame_perf_.render_us = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now() - perf_start).count());
@@ -4062,7 +4070,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
                     : glass_mode ? GlassAccentInk(theme.accent, dark_ui)
                     : vm.dark ? MixColor(theme.accent, HexColor(0xFFFFFF), 0.22f) : theme.accent;
                 if (tab_look == LookTabs::Pill) {
-                    const float height = glass_style_.Active() ? 36.0f : 30.0f;
+                    const float height = glass_style_.Active() ? 40.0f : 30.0f;
                     const float ph = std::max(0.0f, std::min(height * scale_, tabH - 4.0f * scale_));
                     const float py = std::round(tabY + (tabH - ph) * 0.5f);
                     const D2D1_RECT_F pill = D2D1::RectF(left + scale_, py, left + tabW - scale_, py + ph);
@@ -4716,7 +4724,7 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
         }
     }
     if (!strip.item_rects.empty() && strip.total_rows > strip.rows) {
-        const auto pager = MakeTabPagerLayout(right, kTabRowHeight * scale_, strip.rows, scale_);
+        const auto pager = MakeTabPagerLayout(right, TabRowDip() * scale_, strip.rows, scale_);
         for (const int direction : {-1, 1}) {
             const bool enabled = direction < 0 ? tab_first_row_ > 0 : tab_first_row_ < strip.total_rows - strip.rows;
             const auto button = direction < 0 ? pager.up : pager.down;
@@ -4774,7 +4782,9 @@ void MainRenderer::DrawTitleBar(const WindowViewModel& vm, const D2D1_RECT_F& re
     const float groupHalf=(std::min)(18.0f*scale_,h*0.5f-4.0f*scale_);
     const float groupTop = h * 0.5f - groupHalf;
     const float groupBottom = h * 0.5f + groupHalf;
-    if (!IsHighContrast()) {
+    if (glass_style_.Active() && !glass_mode) {
+        glass_style_.Draw(GlassPart::Navigation, {chrome.group_left, groupTop, chrome.group_right, groupBottom});
+    } else if (!IsHighContrast()) {
         const D2D1_COLOR_F pill_fill = glass_mode
             ? theme.fill_input
             : WithAlpha(theme.text, dark_ui ? 0.06f : 0.045f);
@@ -4956,8 +4966,10 @@ void MainRenderer::DrawStatusBar(const WindowViewModel& vm, const D2D1_RECT_F& f
     const StatusBarMetrics sb = MakeStatusBarMetrics(
         vm, full, scale_, status_height_, factory, small_fmt);
     if (glass_style_.Active() && sb.bar.bottom > sb.bar.top + 4.0f * scale_) {
-        glass_style_.Draw(GlassPart::Status, {sb.bar.left + scale_, sb.bar.top + scale_,
-                                               sb.bar.right - scale_, sb.bar.bottom - scale_});
+        const float inset = (floating_chrome_ ? 4.0f : 1.0f) * scale_;
+        const float vertical = (floating_chrome_ ? 5.0f : 1.0f) * scale_;
+        glass_style_.Draw(GlassPart::Status, {sb.bar.left + inset, sb.bar.top + vertical,
+                                               sb.bar.right - inset, sb.bar.bottom - vertical});
     }
     const bool bar_glass = painter_.GlassMode();
     Theme theme = in_theme;
@@ -5568,7 +5580,7 @@ void MainRenderer::UpdateTabLayout(const WindowViewModel& vm, float width) {
     tab_rows_mode_ = vm.tab_layout;
     title_bar_height_ = (embedded_ ? embedded_top_dip_ :
         TitleAddress() ? kTitleBarHeight :
-        TabStripShown() ? kTabRowHeight * static_cast<float>(strip.rows) : kTabRowHeight) * scale_;
+        TabStripShown() ? TabRowDip() * static_cast<float>(strip.rows) : TabRowDip()) * scale_;
 }
 
 MainRenderer::TabStripMetrics MainRenderer::ComputeTabStrip(
@@ -5638,27 +5650,27 @@ MainRenderer::TabStripMetrics MainRenderer::ComputeTabStrip(
         m.rows = layout.visible_rows;
         m.total_rows = layout.rows;
         m.y = 4.0f * scale_;
-        m.h = (kTabRowHeight - 4.0f) * scale_;
+        m.h = (TabRowDip() - 4.0f) * scale_;
         m.pitch = 120.0f * scale_;
         for (size_t i = 0; i < chip_slots.size(); ++i) {
             const auto& slot = layout.slots[chip_slots[i]];
             const int row = layout.VisibleRow(slot.row);
             m.chips[i].left = slot.x * scale_;
-            m.chips[i].top = row < 0 ? -100.0f * scale_ : m.y + (static_cast<float>(row) * kTabRowHeight) * scale_;
+            m.chips[i].top = row < 0 ? -100.0f * scale_ : m.y + (static_cast<float>(row) * TabRowDip()) * scale_;
         }
         m.item_rects.resize(vm.tabs.size());
         for (size_t i = 0; i < vm.tabs.size(); ++i) {
             const auto& slot = layout.slots[tab_slots[i]];
             const int row = layout.VisibleRow(slot.row);
             if (row < 0) continue;
-            const float top = m.y + (static_cast<float>(row) * kTabRowHeight) * scale_;
+            const float top = m.y + (static_cast<float>(row) * TabRowDip()) * scale_;
             m.item_rects[i] = D2D1::RectF(slot.x * scale_, top,
                 (slot.x + (std::max)(0.5f, slot.width - 2.0f)) * scale_, top + m.h);
         }
         const auto& plus=layout.slots.back();
         const int plus_row=layout.VisibleRow(plus.row);
         m.new_x=plus.x*scale_;
-        m.new_y=plus_row<0 ? -100*scale_ : m.y+(plus_row*kTabRowHeight)*scale_;
+        m.new_y=plus_row<0 ? -100*scale_ : m.y+(plus_row*TabRowDip())*scale_;
         return m;
     }
 
@@ -5754,7 +5766,7 @@ MainRenderer::TabStripMetrics MainRenderer::ComputeTabStrip(
     if (m.active < 0) m.active_w = m.w;
     m.y = 4.0f * scale_;
     m.new_y = m.y;
-    m.h = !TitleAddress() && !embedded_ ? (kTabRowHeight - 4.0f) * scale_ : title_bar_height_ - 8.0f * scale_;
+    m.h = !TitleAddress() && !embedded_ ? (TabRowDip() - 4.0f) * scale_ : title_bar_height_ - 8.0f * scale_;
     // Drag math counts in slots of the active tab (see TabPitchPx).
     m.pitch = (active_any >= 0 && vm.tabs[static_cast<size_t>(active_any)].pinned ? pinnedW
                : m.active_w > 0.0f ? m.active_w : m.w) + control_gap_;

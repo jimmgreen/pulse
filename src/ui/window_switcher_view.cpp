@@ -1,5 +1,6 @@
 #include "window_switcher_view.h"
 #include "FluentTokens.h"
+#include "pulse_glass_style.h"
 #include "typography.h"
 
 #include <algorithm>
@@ -205,7 +206,7 @@ void WindowSwitcherView::EnsureFormats(IDWriteFactory* dwrite, IDWriteTextFormat
 }
 
 void WindowSwitcherView::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTextFormat* base_format,
-                              const Theme& base_theme, const FlyoutPlatePainter& plate) {
+                              const Theme& base_theme, const FlyoutPlatePainter& plate, PulseGlassStyle* glass) {
     Theme theme = base_theme;
     if (!IsOpen() || !dc || !dwrite || data_.cards.empty()) return;
     const uint64_t now = motion::NowMs();
@@ -259,7 +260,7 @@ void WindowSwitcherView::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, ID
     const D2D1_POINT_2F centre = D2D1::Point2F((panel_.left + panel_.right) * 0.5f, (panel_.top + panel_.bottom) * 0.5f);
     if (panel_scale != 1.0f)
         dc->SetTransform(D2D1::Matrix3x2F::Scale(panel_scale, panel_scale, centre) * base_transform);
-    const float radius = 14.0f * s;
+    const float radius = (glass && glass->Active() ? 22.0f : 14.0f) * s;
     if (!plate || !plate(panel_, radius, theme, fade)) {
         for (int i = 6; i >= 1; --i) {
             const float g = static_cast<float>(i) * 2.5f * s;
@@ -269,7 +270,7 @@ void WindowSwitcherView::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, ID
         const D2D1_COLOR_F surface = Opaque(theme.surface_flyout, theme.bg);
         fill(panel_, radius, surface);
     }
-    stroke(panel_, radius, theme.stroke_card, std::max(1.0f, s));
+    if (!glass || !glass->Active()) stroke(panel_, radius, theme.stroke_card, std::max(1.0f, s));
 
     const float cr = 10.0f * s;
     const int count = static_cast<int>(data_.cards.size());
@@ -288,7 +289,9 @@ void WindowSwitcherView::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, ID
         if (r.right <= r.left) continue;
         const float k = rise(i);
         alpha = fade * std::clamp(k * 1.6f, 0.0f, 1.0f);
-        fill(shifted(r, k), cr, Alpha(theme.text, 0.035f));
+        const auto tile = shifted(r, k);
+        if (!glass || !glass->Draw(GlassPart::Shelf, tile, false, alpha * 0.68f))
+            fill(tile, cr, Alpha(theme.text, 0.035f));
     }
     alpha = fade;
 
@@ -304,7 +307,8 @@ void WindowSwitcherView::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, ID
     if (hover_live) plate_target_ = card_rects_[static_cast<size_t>(hover_)];
     if (hover_alpha_ > 0.0f) {
         const D2D1_RECT_F pr = plate_.Update(context_, hover_live ? hover_ : -2, plate_target_, frame_, now, motion::spring::Plate);
-        fill(pr, cr, Alpha(theme.text, 0.05f * hover_alpha_));
+        if (!glass || !glass->Draw(GlassPart::Command, pr, true, hover_alpha_ * fade))
+            fill(pr, cr, Alpha(theme.text, 0.05f * hover_alpha_));
         if (plate_.Active(now) || (hover_alpha_ < 1.0f && hover_alpha_ > 0.0f)) moving = true;
     } else {
         plate_.Hide();
@@ -317,8 +321,10 @@ void WindowSwitcherView::Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, ID
         sel_rect = shifted(sel_rect, rise(static_cast<size_t>(sel)));
         const D2D1_RECT_F rr = ring_.Update(context_, sel, sel_rect, frame_, now, kRingSpring);
         if (ring_.Active(now)) moving = true;
-        fill(rr, cr, Alpha(theme.accent, 0.12f));
-        stroke(D2D1::RectF(rr.left + s, rr.top + s, rr.right - s, rr.bottom - s), cr, theme.accent, 2.0f * s);
+        if (!glass || !glass->Draw(GlassPart::Selected, rr, true, fade)) {
+            fill(rr, cr, Alpha(theme.accent, 0.12f));
+            stroke(D2D1::RectF(rr.left + s, rr.top + s, rr.right - s, rr.bottom - s), cr, theme.accent, 2.0f * s);
+        }
     }
 
     for (size_t i = 0; i < data_.cards.size(); ++i) {

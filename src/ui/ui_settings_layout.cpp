@@ -22,6 +22,17 @@ SettingsLayout MakeSettingsLayout(const WindowViewModel& vm, const D2D1_RECT_F& 
         rect.right - rect.left < 1000 * scale ? 200.0f : 220.0f) * scale;
     l.nav = D2D1::RectF(l.body.left, l.body.top, l.body.left + nav_width, l.body.bottom);
     l.content = D2D1::RectF(l.nav.right, l.body.top, l.body.right, l.body.bottom);
+    if (painter && painter->GlassWorkspace()) {
+        const float inset = nav_width >= 100 * scale ? 8 * scale : 3 * scale;
+        l.nav.left += inset;
+        l.nav.top += 4 * scale;
+        l.nav.bottom -= 5 * scale;
+        l.content.left += 10 * scale;
+        l.content.right -= 10 * scale;
+        l.content.top += 4 * scale;
+        l.content.bottom -= 5 * scale;
+        l.content_radius = 24 * scale;
+    }
 #ifdef PULSE_WINDOW_GLASS
     if (vm.window_effect == WindowEffect::LiquidGlass && !IsHighContrast()) {
         const float dx = std::round(6.0f * scale), dy = std::round(5.0f * scale);

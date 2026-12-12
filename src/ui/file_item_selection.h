@@ -1,6 +1,7 @@
 #pragma once
 #include "FluentTokens.h"
 #include "theme_look.h"
+#include "pulse_glass_style.h"
 #include <d2d1_1.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -11,8 +12,8 @@ class FileItemSelectionPainter {
 public:
     FileItemSelectionPainter(ID2D1DeviceContext* dc, const Theme& theme, float scale,
                              bool active, bool high_contrast, bool outline,
-                             bool split_mode = false)
-        : dc_(dc), theme_(theme), scale_(scale), active_(active),
+                             bool split_mode = false, PulseGlassStyle* glass = nullptr)
+        : dc_(dc), theme_(theme), glass_(high_contrast ? nullptr : glass), scale_(scale), active_(active),
           outline_(split_mode ? (active || high_contrast) : outline),
           split_mode_(split_mode), style_(high_contrast ? LookSelection::Bar : CurrentLookSelection()) {
         const bool dark = 0.2126f * theme.bg.r + 0.7152f * theme.bg.g + 0.0722f * theme.bg.b < 0.5f;
@@ -59,6 +60,7 @@ public:
         return WithAlpha(MixColor(a, b, t), a.a + (b.a - a.a) * t);
     }
     void Hover(D2D1_RECT_F cell) const {
+        if (glass_ && glass_->Draw(GlassPart::Command, Bounds(cell, scale_), true, 0.57f)) return;
         const float radius = (split_mode_ ? 6.0f : theme_.radius_control) * scale_;
         if (hover_) dc_->FillRoundedRectangle(D2D1::RoundedRect(Bounds(cell, scale_),
             radius, radius), hover_.Get());
@@ -66,7 +68,9 @@ public:
     // bar: the accent bar at the left edge (off where an item check box marks the row).
     void Selected(D2D1_RECT_F cell, bool bar = true) const {
         const auto sel = Bounds(cell, scale_);
-        const float radius = (split_mode_ ? 6.0f : theme_.radius_control) * scale_;
+        const bool liquid = glass_ && glass_->Active();
+        const float radius = liquid ? (std::min)(17.0f * scale_, 0.5f * (sel.bottom - sel.top))
+                                    : (split_mode_ ? 6.0f : theme_.radius_control) * scale_;
         const auto rr = D2D1::RoundedRect(sel, radius, radius);
         if (style_ == LookSelection::Outline && ring_) {
             if (ring_fill_) dc_->FillRoundedRectangle(rr, ring_fill_.Get());
@@ -77,17 +81,20 @@ public:
             return;
         }
         if (style_ == LookSelection::Fill) bar = false;
-        if (gradient_) {
-            gradient_->SetStartPoint({sel.left, 0}); gradient_->SetEndPoint({sel.right, 0});
-            dc_->FillRoundedRectangle(rr, gradient_.Get());
-        } else if (fill_) dc_->FillRoundedRectangle(rr, fill_.Get());
+        const bool glass = glass_ && glass_->Draw(GlassPart::File, sel, false, active_ ? 1.0f : 0.53f);
+        if (!glass) {
+            if (gradient_) {
+                gradient_->SetStartPoint({sel.left, 0}); gradient_->SetEndPoint({sel.right, 0});
+                dc_->FillRoundedRectangle(rr, gradient_.Get());
+            } else if (fill_) dc_->FillRoundedRectangle(rr, fill_.Get());
+        }
         if (outline_ && outline_brush_ && sel.right - sel.left > 2 * scale_) {
             const float half = 0.5f * scale_;
             const float in_r = (std::max)(0.0f, radius - half);
             dc_->DrawRoundedRectangle(D2D1::RoundedRect({sel.left + half, sel.top + half,
                 sel.right - half, sel.bottom - half}, in_r, in_r), outline_brush_.Get(), scale_);
         }
-        if (bar && active_ && accent_) {
+        if (bar && active_ && accent_ && !glass) {
             if (split_mode_) {
                 const float height = (std::max)(8.0f * scale_, sel.bottom - sel.top - 12.0f * scale_);
                 const float y = (sel.top + sel.bottom - height) * 0.5f;
@@ -104,6 +111,7 @@ public:
 private:
     ID2D1DeviceContext* dc_;
     const Theme& theme_;
+    PulseGlassStyle* glass_;
     float scale_;
     bool active_, outline_, split_mode_ = false;
     LookSelection style_ = LookSelection::Bar;

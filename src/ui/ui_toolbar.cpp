@@ -490,6 +490,13 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     const float left = ToolbarLeft(rect.right);
     const bool compact = ToolbarCompact(rect.right);
     auto layout = ToolbarLayoutAt(rect.right,NewButtonWidthPx(compact),vm.pane.filter_expand);
+    if (floating_chrome_ && !TitleAddress()) {
+        const auto strip = ToolbarRect(rect.right);
+        const float pad = 3.0f * scale_;
+        glass_style_.Draw(GlassPart::Toolbar, {ToolbarLeft(rect.right) + pad, strip.top,
+                                              ToolbarRight(rect.right) - pad,
+                                              strip.top + NavigationHeightDip() * scale_});
+    }
 
     const bool tb_glass = painter_.GlassMode() && !IsHighContrast() &&
                           frame_rect_.right > frame_rect_.left && frame_rect_.bottom > frame_rect_.top;
@@ -976,8 +983,12 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                     if (tint_brush.get()) FillRoundedRect(dc, tint_brush.get(), seg.rc.left, seg.rc.top,
                         seg.rc.right - seg.rc.left, seg.rc.bottom - seg.rc.top, seg_theme.radius_control * scale_);
                 }
-                float text_left = seg.rc.left + 8 * scale_;
-                if (seg.alias) {
+                // A stationary, overlong path should not begin with half a character.
+                // Preserve the real segment bounds for hit testing and wheel scrolling.
+                const bool left_tail = glass_style_.Active() && !seg.current && strip.overflow > 0.0f &&
+                    strip.offset < 0.5f && seg.rc.left < strip.view.left - 1.0f;
+                float text_left = left_tail ? strip.view.left + 2 * scale_ : seg.rc.left + 8 * scale_;
+                if (seg.alias && !left_tail) {
                     // 别名 crumb: the mark, then the alias.
                     const float m = kAliasMarkDip * scale_;
                     const float my = std::round((seg.rc.top + seg.rc.bottom - m) * 0.5f);
@@ -996,9 +1007,15 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
                     ? (i + 1 == placed.size() ? compositor_->TabActiveFormat() : compositor_->FileNameFormat())
                     : AddressTitleStyle() ? compositor_->SmallFormat()
                     : seg.current ? AddressCurrentFormat() : compositor_->AddressFormat();
-                DrawGlassTextEndEllipsis(crumb_fmt, brText_.get(), seg.text,
-                    text_left, seg.rc.top, (std::max)(0.0f, seg.rc.right - text_left),
-                    seg.rc.bottom - seg.rc.top);
+                const float text_width = (std::max)(0.0f, seg.rc.right - text_left);
+                if (left_tail) {
+                    if (text_width >= 14 * scale_)
+                        DrawGlassTextEndEllipsis(crumb_fmt, brText_.get(), L"\x2026", text_left,
+                            seg.rc.top, text_width, seg.rc.bottom - seg.rc.top);
+                } else {
+                    DrawGlassTextEndEllipsis(crumb_fmt, brText_.get(), seg.text,
+                        text_left, seg.rc.top, text_width, seg.rc.bottom - seg.rc.top);
+                }
                 if (seg_override) {
                     text_background_ = theme.bg;
                     painter_.SetGlassMode(true, left_m.recommended_veil_alpha);
@@ -1078,7 +1095,7 @@ void MainRenderer::DrawToolbar(const WindowViewModel& vm, const D2D1_RECT_F& rec
     MakeBrush(dc,theme.stroke_divider,brStrokeDivider_);
     // Under the address row, or under the command row when the address row
     // moved into the title bar (nothing to separate when both are gone).
-    if (embedded_ || !TitleAddress() || (ui_chrome_.command_row && !CommandRowAtBottom()))
+    if (!floating_chrome_ && (embedded_ || !TitleAddress() || (ui_chrome_.command_row && !CommandRowAtBottom())))
         FillRect(dc,brStrokeDivider_.get(),left+margin_,title_bar_height_+NavigationHeightDip()*scale_,ToolbarSpan(rect.right)-2*margin_,scale_);
     // Embedded hosts (the file picker) keep the address row only; 命令行 off
     // (界面布局) drops the command row.

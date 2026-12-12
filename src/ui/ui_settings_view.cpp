@@ -136,6 +136,7 @@ void MainRenderer::DrawSettings(const WindowViewModel& vm, const D2D1_RECT_F& re
     bool nav_dark = ThemeIsDark(nav_theme);
     const bool dark_ui = ThemeIsDark(content_theme);
     if (glass_style_.Active() && !glass_mode) {
+        glass_style_.Draw(GlassPart::Sidebar, lay.nav);
         glass_style_.Draw(GlassPart::Pane, lay.content);
     } else if (!glass_mode) {
         D2D1_COLOR_F nav_bg = nav_theme.tab_bg;

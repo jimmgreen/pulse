@@ -17,6 +17,7 @@
 #include "ui_motion.h"
 
 namespace pulse::ui {
+class PulseGlassStyle;
 
 struct Theme;
 
@@ -49,7 +50,8 @@ public:
     bool SetHover(int row) noexcept;
     int HitRow(float x, float y) const noexcept;
     bool Contains(float x, float y) const noexcept;
-    void Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTextFormat* base_format, const Theme& theme, const FlyoutPlatePainter& plate = {});
+    void Draw(ID2D1DeviceContext* dc, IDWriteFactory* dwrite, IDWriteTextFormat* base_format,
+              const Theme& theme, const FlyoutPlatePainter& plate = {}, PulseGlassStyle* glass = nullptr);
 
 private:
     void Layout();
