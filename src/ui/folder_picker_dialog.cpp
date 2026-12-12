@@ -5478,17 +5478,25 @@ private:
             }
             auto button_rect = rect;
             std::wstring caption = FormatCustomControlCaption(control.label);
+            auto* const secondary_format = compositor_.SmallFormat();
+            auto* const value_format = compositor_.FileNameFormat();
+            const bool drop_down = control.kind == 3 || control.kind == 4;
+            const bool section = control.kind == 1 && control.prominent;
+            auto* const label_format = drop_down || section ? value_format : secondary_format;
             const auto measure = [&](std::wstring_view text) {
-                return typography::MeasureLine(&compositor_, compositor_.TextFormat(), text);
+                return typography::MeasureLine(&compositor_, label_format, text);
             };
             if (const auto* item = SelectedComboItem(control)) {
                 caption = FormatCustomControlCaption(item->label);
                 const auto display_label = FormatCustomControlCaption(control.label);
                 if (!display_label.empty()) {
                     auto field_label = rect;
-                    field_label.right = rect.left + std::min(measure(display_label), (rect.right - rect.left) * 0.42f);
-                    painter_.DrawText(FitTextEnd(display_label, field_label.right - field_label.left, measure),
-                        field_label, compositor_.TextFormat(), (state & 1) ? theme.text_secondary : theme.text_disabled);
+                    const auto measure_label = [&](std::wstring_view text) {
+                        return typography::MeasureLine(&compositor_, secondary_format, text);
+                    };
+                    field_label.right = rect.left + std::min(measure_label(display_label), (rect.right - rect.left) * 0.42f);
+                    painter_.DrawText(FitTextEnd(display_label, field_label.right - field_label.left, measure_label),
+                        field_label, secondary_format, (state & 1) ? theme.text_secondary : theme.text_disabled);
                     button_rect.left = field_label.right + 8 * scale_;
                 }
             }
@@ -5500,12 +5508,10 @@ private:
                 FitTextEnd(caption, std::max(0.0f, button_rect.right - button_rect.left - pad_reserve), measure);
             if (control.kind == 1 || control.kind == kPickerCustomText) {
                 if (!label.empty()) {
-                    const bool inline_caption = flow && i < custom_flow_.boxes.size() && custom_flow_.boxes[i].inline_caption;
-                    auto* format = (!inline_caption && control.kind == 1 && flow) ? compositor_.SmallFormat() : compositor_.TextFormat();
                     const auto color = control.kind == 1
                         ? (control.prominent ? theme.text : theme.text_secondary)
                         : ((state & 1) ? theme.text_secondary : theme.text_disabled);
-                    painter_.DrawText(label, rect, format, color);
+                    painter_.DrawText(label, rect, label_format, color);
                 }
             }
             else {
@@ -5514,7 +5520,7 @@ private:
                 visual.hovered = chrome_.hover == id; visual.pressed = chrome_.pressed == id;
                 visual.keyboard_focus = chrome_.show_focus && focus_ == id;
                 if(control.kind==8) {visual.focused=GetFocus()==custom_edits_[i];painter_.DrawTextFieldFrame(rect,visual,true);continue;}
-                if(control.kind==7) {visual.checked=control.checked;painter_.DrawCheckBox(rect,label,visual);continue;}
+                if(control.kind==7) {visual.checked=control.checked;painter_.DrawCheckBox(rect, label, visual, label_format);continue;}
                 if(control.kind==6) {
                     const bool segmented = flow && i < custom_flow_.boxes.size() && custom_flow_.boxes[i].segmented_radio;
                     if (segmented) {
@@ -5541,6 +5547,7 @@ private:
                             seg.state.keyboard_focus = visual.keyboard_focus && seg.state.selected;
                             const auto seg_label = FitTextEnd(FormatCustomControlCaption(item.label),
                                 std::max(0.0f, rrect.right - rrect.left - 12.0f * scale_), measure);
+                            seg.text_format = label_format;
                             seg.text = seg_label;
                             painter_.DrawSegmentedItem(seg);
                         }
@@ -5556,12 +5563,13 @@ private:
                         row_state.checked=control.has_selected && control.selected_item_id==item.id;
                         const auto radio_label = FitTextEnd(FormatCustomControlCaption(item.label),
                             std::max(0.0f, rrect.right - rrect.left - 28.0f * scale_), measure);
-                        painter_.DrawRadioButton(rrect, radio_label, row_state);
+                        painter_.DrawRadioButton(rrect, radio_label, row_state, 20.0f, label_format);
                     }
                     continue;
                 }
                 fluent::ButtonSpec button{button_rect,label,{},fluent::ButtonKind::Standard,visual};
-                button.drop_down=control.kind==3 || control.kind==4;
+                button.drop_down = drop_down;
+                button.text_format = label_format;
                 painter_.DrawButton(button);
             }
         }

@@ -311,7 +311,7 @@ void MainRenderer::DrawDetailsPanel(const WindowViewModel& vm, const D2D1_RECT_F
                 st.enabled = d.save_after_available;
                 st.checked = checked;
                 st.hovered = st.enabled && IsHovered(vm, region);
-                painter_.DrawCheckBox(row, l10n::Get(label), st);
+                painter_.DrawCheckBox(row, l10n::Get(label), st, compositor_->SmallFormat());
             };
             draw_after(layout.after_show, l10n::StringId::PickerSaveAfterShowShort, d.save_after_show, HitTestResult::DetailsSaveAfterShow);
             draw_after(layout.after_copy, l10n::StringId::PickerSaveAfterCopyShort, d.save_after_copy, HitTestResult::DetailsSaveAfterCopy);

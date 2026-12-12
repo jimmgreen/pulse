@@ -1462,7 +1462,7 @@ void Painter::DrawTextField(const TextFieldSpec& spec) {
 }
 
 void Painter::DrawCheckBox(const D2D1_RECT_F& bounds, std::wstring_view text,
-                           const ControlState& state) {
+                           const ControlState& state, IDWriteTextFormat* text_format) {
     if (!theme_ || !compositor_) {
         return;
     }
@@ -1521,14 +1521,14 @@ void Painter::DrawCheckBox(const D2D1_RECT_F& bounds, std::wstring_view text,
     }
     DrawText(text,
              D2D1::RectF(box.right + Px(8.0f), bounds.top, bounds.right, bounds.bottom),
-             BodyFormat(), foreground);
+             text_format ? text_format : BodyFormat(), foreground);
     if (state.keyboard_focus) {
         DrawFocusRing(box, radius);
     }
 }
 
 void Painter::DrawRadioButton(const D2D1_RECT_F& bounds, std::wstring_view text,
-                              const ControlState& state, float indicator_dip) {
+                              const ControlState& state, float indicator_dip, IDWriteTextFormat* text_format) {
     if (!theme_ || !compositor_) {
         return;
     }
@@ -1579,7 +1579,7 @@ void Painter::DrawRadioButton(const D2D1_RECT_F& bounds, std::wstring_view text,
     DrawText(text,
              D2D1::RectF(bounds.left + indicator + Px(8.0f), bounds.top,
                          bounds.right, bounds.bottom),
-             BodyFormat(), state.enabled ? theme_->text : theme_->text_disabled);
+             text_format ? text_format : BodyFormat(), state.enabled ? theme_->text : theme_->text_disabled);
     if (state.keyboard_focus) {
         DrawFocusRing(D2D1::RectF(bounds.left, top, bounds.left + indicator, top + indicator),
                       indicator * 0.5f);

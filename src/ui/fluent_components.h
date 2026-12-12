@@ -600,9 +600,10 @@ public:
                            bool hosted_edit = false, D2D1_COLOR_F* edit_layer_fill = nullptr, bool share_glass_surface = false);
     void DrawTextField(const TextFieldSpec& spec);
     void DrawCheckBox(const D2D1_RECT_F& bounds, std::wstring_view text,
-                      const ControlState& state);
+                      const ControlState& state, IDWriteTextFormat* text_format = nullptr);
     void DrawRadioButton(const D2D1_RECT_F& bounds, std::wstring_view text,
-                         const ControlState& state, float indicator_dip = 20.0f);
+                         const ControlState& state, float indicator_dip = 20.0f,
+                         IDWriteTextFormat* text_format = nullptr);
     void DrawSwitch(const D2D1_RECT_F& bounds, std::wstring_view text,
                     const ControlState& state);
     void DrawTitleBarButton(const D2D1_RECT_F& bounds, TitleBarButtonRole role,
