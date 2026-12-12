@@ -2027,7 +2027,10 @@ private:
             ++embedded_state_.generation;
             const auto candidate_generation = embedded_state_.generation;
             TraceFolderSubmit(L"file_ok_enter", validation->paths.size());
+            const auto previous_file_ok = embedded_file_ok_generation_;
+            embedded_file_ok_generation_ = candidate_generation;
             const HRESULT accepted = NotifyEmbedded(PickerDialogEvent::FileOk);
+            embedded_file_ok_generation_ = previous_file_ok;
             TraceFolderSubmit(L"file_ok_return", static_cast<uint32_t>(accepted));
             if (!FlushPaintedEdits()) { TraceFolderSubmit(L"file_ok_edits_failed"); return; }
             if (done_ || !legacy_browse_ok_ || candidate_generation != embedded_state_.generation ||
@@ -5592,6 +5595,22 @@ private:
         }
         Relayout(); ScrollCustom(0); Invalidate(); return S_OK;
     }
+    bool EchoesValidatedCandidate(const std::wstring& text) const {
+        if (!embedded_file_ok_generation_ || embedded_file_ok_generation_ != embedded_state_.generation ||
+            !basket_.empty() || InArchive() || embedded_state_.candidates.size() != 1 ||
+            text.empty() || text.find_first_of(L"\\/:") != std::wstring::npos) return false;
+        const auto& path = embedded_state_.candidate;
+        if (path.empty() || !PickerFilenameEchoesSelection(text, PickerLeafName(path), path)) return false;
+        if (mode_ == PickerMode::Save) {
+            // A matching stem alone could change the folder or the output format.
+            auto request = SaveDraftRequest();
+            request.filename = text;
+            const auto resolved = ResolveSaveTarget(request);
+            return resolved.state == SaveTargetState::Resolved && SamePickerPath(resolved.path, path);
+        }
+        return !filename_from_selection_ && (mode_ == PickerMode::File || mode_ == PickerMode::Image) &&
+            SamePickerPath(filename_text_, path);
+    }
     // One selected file whose name the caller echoes through SetFileName.
     // Typed names would drop the selection and append the first filter's
     // extension (Excel: "photo" -> "photo.emf" not found).
@@ -5611,6 +5630,14 @@ private:
         // including a FileOk callback whose candidate used the old filename/extension.
         auto copied = text;
         if (kind == PULSE_PICKER_UI_V2_TEXT_FILENAME && copied == filename_text_) return S_OK;
+        if (kind == PULSE_PICKER_UI_V2_TEXT_FILENAME && EchoesValidatedCandidate(copied)) {
+            // Office reads back its leaf/stem during FileOk. Expose that spelling
+            // to the caller, but retain the user's path in the edit on veto.
+            embedded_state_.filename.swap(copied);
+            const HRESULT hr = NotifyEmbedded(PickerDialogEvent::Snapshot);
+            if (embedded_state_.generation == embedded_file_ok_generation_) embedded_state_.filename.swap(copied);
+            return hr;
+        }
         if (kind == PULSE_PICKER_UI_V2_TEXT_DEFAULT_EXTENSION && copied == spec_.default_extension) return S_OK;
         if (kind == PULSE_PICKER_UI_V2_TEXT_TITLE) {
             chrome_.title = copied; spec_.title = std::move(copied); spec_.explicit_title = true;
@@ -11162,6 +11189,7 @@ private:
     std::deque<PendingNavigation> pending_navigation_;
     PickerDialogSnapshot embedded_state_;
     unsigned embedded_callback_depth_ = 0;
+    uint64_t embedded_file_ok_generation_ = 0;
     bool embedded_ready_ = false, embedded_folder_pending_ = false;
     bool submit_ready_ = false, pending_submit_ = false;
     bool embedded_folder_committed_ = false;
